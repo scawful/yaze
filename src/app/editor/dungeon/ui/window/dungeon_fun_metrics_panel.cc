@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/ui_helpers.h"
@@ -60,6 +61,9 @@ void DungeonFunMetricsPanel::SetRom(Rom* rom) {
     tables_loaded_ = false;
     registry_checked_ = false;
     rom_snapshot_cache_.clear();
+    entry_profiles_path_.clear();
+    entry_profile_.reset();
+    entry_profile_error_.clear();
     measured_route_.reset();
     baseline_route_.reset();
     route_error_.clear();
@@ -73,6 +77,9 @@ void DungeonFunMetricsPanel::SetRom(Rom* rom) {
 void DungeonFunMetricsPanel::SetProject(project::YazeProject* project) {
   if (project_ != project) {
     project_ = project;
+    entry_profiles_path_.clear();
+    entry_profile_.reset();
+    entry_profile_error_.clear();
     route_plan_name_.clear();
     route_plan_error_.clear();
     route_legs_.clear();
@@ -438,6 +445,56 @@ void DungeonFunMetricsPanel::DrawRoutePacing(
     const zelda3::FunMetricsOptions& options) {
   if (!ImGui::CollapsingHeader("Route pacing") || !rom_)
     return;
+  if (ImGui::TreeNode("Dungeon entry kit")) {
+    bool reload =
+        ImGui::InputText("Dungeon stop", entry_stop_, sizeof(entry_stop_));
+    if (ImGui::Button("Open entry profiles...")) {
+      util::FileDialogOptions dialog;
+      dialog.filters.push_back({"Dungeon entry profiles", "json"});
+      auto path = util::FileDialogWrapper::ShowOpenFileDialog(dialog);
+      if (!path.empty()) {
+        entry_profiles_path_ = path;
+        reload = true;
+      }
+    }
+    if (reload && !entry_profiles_path_.empty()) {
+      auto read =
+          zelda3::ReadDungeonEntryProfile(entry_profiles_path_, entry_stop_);
+      entry_profile_.reset();
+      entry_profile_error_.clear();
+      if (read.ok()) {
+        entry_profile_ = std::move(*read);
+        entry_hp_ = entry_profile_->capacity_reference * 8;
+        entry_magic_ = entry_profile_->magic_max;
+      } else
+        entry_profile_error_ = std::string(read.status().message());
+    }
+    if (!entry_profile_error_.empty())
+      ImGui::TextWrapped("%s", entry_profile_error_.c_str());
+    if (entry_profile_) {
+      const auto& p = *entry_profile_;
+      ImGui::Text("%s: %d to %d hearts, reference %d", p.name.c_str(),
+                  p.capacity_min, p.capacity_max, p.capacity_reference);
+      ImGui::TextWrapped("Entry items: %s",
+                         absl::StrJoin(p.available_items, ", ").c_str());
+      ImGui::TextWrapped("Optional pickups: %s",
+                         absl::StrJoin(p.optional_items, ", ").c_str());
+      ImGui::TextWrapped("Earned inside: %s",
+                         absl::StrJoin(p.earned_inside, ", ").c_str());
+      ImGui::TextWrapped("%s", p.source.c_str());
+      ImGui::SliderInt("Remaining HP (eighth hearts)", &entry_hp_,
+                       p.current_hp_min, p.capacity_max * 8);
+      ImGui::SliderInt("Remaining magic", &entry_magic_, p.magic_min,
+                       p.magic_max);
+      for (const auto& a : p.actions) {
+        ImGui::TextWrapped("%s (requires %s)", a.name.c_str(), a.item.c_str());
+        for (const auto& u : p.magic_upgrades)
+          ImGui::BulletText("%s magic: %d uses", u.c_str(),
+                            a.UsesAt(entry_magic_, u));
+      }
+    }
+    ImGui::TreePop();
+  }
   if (ImGui::Button("Open route plan...")) {
     util::FileDialogOptions dialog;
     dialog.filters.push_back({"Dungeon route plans", "json"});
@@ -515,6 +572,12 @@ void DungeonFunMetricsPanel::DrawRoutePacing(
     if (v.previous_visit >= 0) {
       ImGui::SameLine();
       ImGui::TextDisabled("(previously visit %d)", v.previous_visit + 1);
+    }
+    if (entry_profile_ && v.peak_hit_hearts > 0.0) {
+      int damage = static_cast<int>(std::round(v.peak_hit_hearts * 8));
+      ImGui::TextDisabled("One peak hit with %s mail: %d HP remaining from %d",
+                          zelda3::MailTierName(options.mail_tier),
+                          std::max(0, entry_hp_ - damage), entry_hp_);
     }
     if (baseline_route_) {
       const auto& b = baseline_route_->visits[i];

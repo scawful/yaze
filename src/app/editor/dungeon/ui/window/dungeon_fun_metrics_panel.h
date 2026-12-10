@@ -106,6 +106,12 @@ class DungeonFunMetricsPanel : public WindowContent {
   std::string route_error_;
   std::string route_plan_error_;
   std::string route_plan_name_;
+  std::filesystem::path entry_profiles_path_;
+  std::string entry_profile_error_;
+  std::optional<zelda3::DungeonEntryProfile> entry_profile_;
+  char entry_stop_[32] = "D6";
+  int entry_hp_ = 24;
+  int entry_magic_ = 64;
   zelda3::DungeonRouteLegs route_legs_;
   std::optional<zelda3::DungeonRoutePacing> measured_route_;
   std::optional<zelda3::DungeonRoutePacing> baseline_route_;

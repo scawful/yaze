@@ -264,6 +264,26 @@ struct DungeonRoutePacing {
   int longest_encounter_stretch = 0;
 };
 
+// An authored campaign scenario. HP uses eighths of a heart and magic uses
+// the engine's meter units. Entry items and optional pickups stay distinct.
+struct DungeonEntryProfile {
+  std::string stop, name, source;
+  std::vector<std::string> available_items, optional_items, earned_inside;
+  int capacity_min = 0, capacity_reference = 0, capacity_max = 0;
+  int current_hp_min = 0, magic_min = 0, magic_max = 0;
+  std::vector<MailTier> mail;
+  std::vector<std::string> magic_upgrades;
+  struct Action {
+    std::string name, item, source;
+    std::array<int, 3> magic_cost;  // Normal, half and quarter magic.
+    int repetition_limit;
+    int UsesAt(int magic, std::string_view upgrade) const;
+  };
+  std::vector<Action> actions;
+};
+absl::StatusOr<DungeonEntryProfile> ReadDungeonEntryProfile(
+    const std::filesystem::path& path, const std::string& stop);
+
 // Both the Workbench and z3ed accept comma-separated hex room IDs.
 absl::StatusOr<std::vector<int>> ParseDungeonRouteVisits(
     std::string_view sequence, int room_count);

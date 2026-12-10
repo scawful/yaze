@@ -142,13 +142,15 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
     auto input = zelda3::MakeRoomCollisionInput(*room);
     // The loaded layout is a primary-list prefix ($018834), before the room
     // stream ($01884A). Preserve that order and the selected object's identity.
-    const auto& layout = room->GetLayout().GetObjects();
+    zelda3::RoomLayout current_layout(room->rom());
+    const auto layout_status = current_layout.LoadLayout(room->layout_id());
+    const auto& layout = current_layout.GetObjects();
     input.objects.insert(input.objects.begin(), layout.begin(), layout.end());
     const bool custom_objects =
         std::any_of(input.objects.begin(), input.objects.end(),
                     zelda3::HasActiveCustomObjectOverride);
     const auto mappings =
-        custom_objects
+        (custom_objects || !layout_status.ok())
             ? std::vector<zelda3::StaircaseSlotResolution>{}
             : zelda3::ResolveVanillaStaircaseSlots(*room->rom(), input);
     int found = -1;
@@ -159,7 +161,8 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
         break;
       }
     }
-    storage->SetInt(inspect_key, custom_objects ? 3 : (found >= 0 ? 1 : 2));
+    const int lookup_status = custom_objects ? 3 : (found >= 0 ? 1 : 2);
+    storage->SetInt(inspect_key, layout_status.ok() ? lookup_status : 4);
     if (found >= 0) {
       route = found + 1;
       storage->SetInt(route_key, route);
@@ -168,6 +171,10 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
   }
   if (room->has_custom_collision()) {
     ImGui::TextWrapped("Stair lookup is unavailable with custom collision.");
+  } else if (storage->GetInt(inspect_key, 0) == 4) {
+    ImGui::TextWrapped(
+        "Stair lookup is unavailable because the room layout could not be "
+        "decoded.");
   } else if (storage->GetInt(inspect_key, 0) == 3) {
     ImGui::TextWrapped(
         "Stair lookup is unavailable with active custom object overrides.");

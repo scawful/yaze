@@ -22,6 +22,8 @@
 #include "rom/transaction.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_collision.h"
+#include "zelda3/dungeon/dungeon_fun_metrics.h"
+#include "zelda3/dungeon/dungeon_kit_route.h"
 #include "zelda3/dungeon/dungeon_path_audit.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
@@ -543,6 +545,11 @@ void EmitWitnessPath(resources::OutputFormatter& formatter,
 void EmitPathFinding(resources::OutputFormatter& formatter,
                      const zelda3::DungeonPathAuditFinding& finding) {
   formatter.BeginObject();
+  if (finding.code == "cart_bypass_on_foot" ||
+      finding.code == "cart_bypass_with_feather") {
+    formatter.AddField("scope", "geometry_advisory");
+    formatter.AddField("gameplay_verdict", "unknown");
+  }
   formatter.AddField("code", finding.code);
   formatter.AddField("id", finding.code);
   formatter.AddField("severity",
@@ -592,6 +599,139 @@ void EmitPortalPair(resources::OutputFormatter& formatter,
                      static_cast<int>(pair.witness_path.size()));
   EmitWitnessPath(formatter, pair.witness_path);
   formatter.EndObject();
+}
+
+bool HasKitRouteArgs(const resources::ArgumentParser& parser) {
+  for (const char* name : {"from", "to", "kit", "without", "entry-profiles",
+                           "entry-stop", "allow-cart"})
+    if (parser.GetString(name) || parser.HasFlag(name))
+      return true;
+  return false;
+}
+
+absl::StatusOr<zelda3::KitRouteEndpoint> ParseKitEndpoint(
+    const std::string& text) {
+  zelda3::KitRouteEndpoint point;
+  const auto split = text.find('@');
+  if (split == std::string::npos) {
+    if (text.empty())
+      return absl::InvalidArgumentError("Empty endpoint");
+    point.portal = text;
+    return point;
+  }
+  std::vector<std::string> coords = absl::StrSplit(text.substr(split + 1), ',');
+  if (!ParseHexString(text.substr(0, split), &point.room) ||
+      coords.size() != 3 || !absl::SimpleAtoi(coords[0], &point.x) ||
+      !absl::SimpleAtoi(coords[1], &point.y) ||
+      !absl::SimpleAtoi(coords[2], &point.layer) || point.x < 0 ||
+      point.x > 62 || point.y < 0 || point.y > 62 || point.layer < 0 ||
+      point.layer > 1)
+    return absl::InvalidArgumentError(
+        "Use a portal ID or hex_room@decimal_x,y,layer");
+  return point;
+}
+
+absl::StatusOr<std::set<std::string>> ParseKitNames(const std::string& text) {
+  std::set<std::string> names;
+  for (absl::string_view name : absl::StrSplit(text, ',')) {
+    if (name.empty() || name.size() > 64 ||
+        !std::all_of(name.begin(), name.end(), [](char c) {
+          return absl::ascii_islower(c) || absl::ascii_isdigit(c) || c == '_';
+        }))
+      return absl::InvalidArgumentError(
+          "Kit capabilities use lower_case identifiers joined by commas");
+    names.emplace(name);
+  }
+  return names;
+}
+
+absl::Status EmitKitRoute(Rom& rom, const std::vector<int>& rooms,
+                          const zelda3::DungeonPathAuditOptions& options,
+                          const resources::ArgumentParser& parser,
+                          resources::OutputFormatter& out) {
+  zelda3::DungeonKitRouteQuery query;
+  const auto from = *parser.GetString("from");
+  const auto to = *parser.GetString("to");
+  ASSIGN_OR_RETURN(query.from, ParseKitEndpoint(from));
+  ASSIGN_OR_RETURN(query.to, ParseKitEndpoint(to));
+  std::optional<zelda3::DungeonEntryProfile> profile;
+  std::string profile_sha256;
+  if (const auto path = parser.GetString("entry-profiles")) {
+    ASSIGN_OR_RETURN(profile_sha256,
+                     core::ComputeSourceArtifactFileSha256(*path));
+    ASSIGN_OR_RETURN(profile, zelda3::ReadDungeonEntryProfile(
+                                  *path, *parser.GetString("entry-stop")));
+    ASSIGN_OR_RETURN(auto after_sha256,
+                     core::ComputeSourceArtifactFileSha256(*path));
+    if (after_sha256 != profile_sha256)
+      return absl::AbortedError("Entry profiles changed during read");
+    query.inventory.insert(profile->available_items.begin(),
+                           profile->available_items.end());
+  } else {
+    ASSIGN_OR_RETURN(query.inventory, ParseKitNames(*parser.GetString("kit")));
+  }
+  const bool allow_cart = parser.HasFlag("allow-cart");
+  if (allow_cart)
+    query.inventory.insert("cart");
+  if (auto withheld = parser.GetString("without")) {
+    ASSIGN_OR_RETURN(query.withheld, ParseKitNames(*withheld));
+  }
+  ASSIGN_OR_RETURN(auto result, zelda3::FindDungeonKitRouteFromRom(
+                                    rom, rooms, query, options));
+  out.BeginObject("Dungeon Kit Route");
+  out.AddField("schema", "yaze.dungeon.kit_route.v1");
+  out.AddField("from", from);
+  out.AddField("to", to);
+  out.AddField("rom_sha256",
+               core::ComputeSourceArtifactSha256(
+                   {reinterpret_cast<const char*>(rom.data()), rom.size()}));
+  out.AddRawJsonField("rooms", nlohmann::json(rooms).dump());
+  if (profile) {
+    out.BeginObject("entry_profile");
+    out.AddField("stop", profile->stop);
+    out.AddField("source", profile->source);
+    out.AddField("catalog_sha256", profile_sha256);
+    out.AddRawJsonField("baseline_items",
+                        nlohmann::json(profile->available_items).dump());
+    out.AddRawJsonField("optional_items_not_assumed",
+                        nlohmann::json(profile->optional_items).dump());
+    out.AddRawJsonField("earned_inside_not_assumed",
+                        nlohmann::json(profile->earned_inside).dump());
+    out.EndObject();
+  }
+  out.AddRawJsonField("inventory", nlohmann::json(query.inventory).dump());
+  out.AddField("cart_boarding_admitted", query.inventory.count("cart") != 0 &&
+                                             !query.withheld.count("cart"));
+  out.AddField("feather_jumps_admitted",
+               query.inventory.count("feather") != 0 &&
+                   !query.withheld.count("feather") &&
+                   options.feather_span_tiles > 0);
+  out.AddRawJsonField("withheld", nlohmann::json(query.withheld).dump());
+  out.AddRawJsonField("unmodeled_active_inventory",
+                      nlohmann::json(result.unmodeled_inventory).dump());
+  out.AddRawJsonField("missing_collision_rooms",
+                      nlohmann::json(result.missing_collision_rooms).dump());
+  out.AddField("status",
+               result.status == zelda3::KitRouteStatus::kPotentialRoute
+                   ? "potential_route"
+               : result.status == zelda3::KitRouteStatus::kAbsentInModel
+                   ? "absent_in_model"
+                   : "unknown");
+  out.AddField("reason", result.reason);
+  out.AddField("states_reached", result.states_reached);
+  out.AddField("feather_span_tiles", options.feather_span_tiles);
+  out.AddField("gameplay_verdict", "unknown");
+  out.AddField("scope",
+               "Static 2x2 foot anchors on both layers, modeled Feather jumps, "
+               "boarding and dismounting at rail stops, open doors, seams and "
+               "unique reciprocal stairs within selected rooms.");
+  out.AddField("unmodeled",
+               "Cart spawn and momentum, dynamic forms, switches, locks, "
+               "damage and health, enemies, warps, falls, reloads and ROM "
+               "script effects. Portal endpoints denote approaches.");
+  EmitWitnessPath(out, result.witness);
+  out.EndObject();
+  return absl::OkStatus();
 }
 
 // This mode uses the same project-owned replay evaluator as the Oracle Review
@@ -687,10 +827,30 @@ absl::Status DungeonPathAuditCommandHandler::ValidateArgs(
     RETURN_IF_ERROR(parser.RequireArgs({"assert", "receipt", "oracle-root"}));
     if (parser.GetString("room") || parser.GetString("rooms") ||
         parser.GetString("entrance") || parser.HasFlag("all") ||
-        parser.GetString("feather-span") || parser.HasFlag("only-issues"))
+        parser.GetString("feather-span") || parser.HasFlag("only-issues") ||
+        HasKitRouteArgs(parser))
       return absl::InvalidArgumentError(
           "Choose a replay assertion or a static path audit");
     return absl::OkStatus();
+  }
+  if (HasKitRouteArgs(parser)) {
+    RETURN_IF_ERROR(parser.RequireArgs({"from", "to"}));
+    if (parser.GetString("entry-profiles") ||
+        parser.HasFlag("entry-profiles") || parser.GetString("entry-stop") ||
+        parser.HasFlag("entry-stop")) {
+      RETURN_IF_ERROR(parser.RequireArgs({"entry-profiles", "entry-stop"}));
+      if (parser.GetString("kit") || parser.HasFlag("kit"))
+        return absl::InvalidArgumentError("Choose --kit or an entry profile");
+    } else {
+      RETURN_IF_ERROR(parser.RequireArgs({"kit"}));
+    }
+    if (parser.HasExplicitValue("allow-cart") || parser.HasFlag("all") ||
+        parser.GetString("entrance") || parser.HasFlag("only-issues") ||
+        parser.GetString("room").has_value() ==
+            parser.GetString("rooms").has_value() ||
+        (parser.HasFlag("without") && !parser.GetString("without")))
+      return absl::InvalidArgumentError(
+          "Kit routes require --room or --rooms and explicit valued flags");
   }
   if (auto span = parser.GetInt("feather-span"); span.ok()) {
     if (span.value() < 0 || span.value() > 16) {
@@ -743,6 +903,9 @@ absl::Status DungeonPathAuditCommandHandler::Execute(
       parser.GetString("rooms").has_value()) {
     ASSIGN_OR_RETURN(rooms, ParseRooms(rom, parser));
   }
+
+  if (HasKitRouteArgs(parser))
+    return EmitKitRoute(*rom, rooms, options, parser, formatter);
 
   // An unreadable stream must not become an empty, apparently safe path map.
   for (int room_id : rooms) {

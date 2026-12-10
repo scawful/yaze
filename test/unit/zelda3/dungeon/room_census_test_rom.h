@@ -95,6 +95,13 @@ inline std::vector<uint8_t> BuildRoomCensusTestRom() {
     data[pc + 1] = (value >> 8) & 0xFF;
     data[pc + 2] = (value >> 16) & 0xFF;
   };
+  // Authentic ALTTP loads of the stair, scroll-door, fall and warp header
+  // bytes. An erased code bank has no recognized transition implementation.
+  write(0xC3D0, {0xbf, 0x01, 0xc0, 0x7e, 0x85, 0xa0});
+  write(0x13670, {0xaf, 0x04, 0xc0, 0x7e, 0x85, 0xa0});
+  write(0x13711, {0xaf, 0x03, 0xc0, 0x7e, 0x85, 0xa0});
+  write(0x394BA, {0xaf, 0x00, 0xc0, 0x7e, 0x85, 0xa0});
+  write(0x3D146, {0xaf, 0x00, 0xc0, 0x7e, 0x85, 0xa0});
   // Object streams: header, layer terminators, door marker.
   write_long(kRoomObjectPointer, PcToSnes(kTestObjectPointerTablePc));
   write(kTestObjectDataPc,

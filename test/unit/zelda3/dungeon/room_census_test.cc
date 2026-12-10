@@ -72,6 +72,19 @@ TEST_F(DungeonTransitionResolverTest, DistinguishesOverrideReturnAndRawHeader) {
   EXPECT_EQ(back.destination, 0xcc);
 }
 
+TEST_F(DungeonTransitionResolverTest, ErasedHookIsNotAVanillaHeaderLoad) {
+  Put(0x361E00, {0, 0, 0, 0});
+  for (const uint8_t fill : {0x00, 0xff}) {
+    std::fill_n(rom.mutable_vector().begin() + 0xc3d0, 6, fill);
+    const auto result = ResolveDungeonTransition(rom, 0xcc, 1, 0);
+    EXPECT_EQ(result.vanilla_destination, 0);
+    EXPECT_EQ(result.method, DungeonTransitionMethod::kUnsupported);
+    EXPECT_EQ(result.destination, -1);
+  }
+  Put(0xc3d0, {0xbf, 1, 0xc0, 0x7e, 0x85, 0xa0});
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0xcc, 1, 0).destination, 0);
+}
+
 TEST_F(DungeonTransitionResolverTest, ChecksStagedHeaderForBothExpandedRanges) {
   Put(0x110000 + 2 * 0x12f, {0xff, 0x7f});
   auto se = ResolveDungeonTransition(rom, 0xcc, 2, 0xce);

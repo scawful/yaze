@@ -1060,6 +1060,108 @@ absl::StatusOr<std::vector<int>> ParseDungeonRouteVisits(
   return visits;
 }
 
+int DungeonEntryProfile::Action::UsesAt(int magic,
+                                        std::string_view upgrade) const {
+  const int tier =
+      upgrade == "normal"
+          ? 0
+          : (upgrade == "half" ? 1 : (upgrade == "quarter" ? 2 : -1));
+  if (tier < 0 || magic < 0 || magic_cost[tier] <= 0)
+    return 0;
+  return std::min(repetition_limit, magic / magic_cost[tier]);
+}
+
+absl::StatusOr<DungeonEntryProfile> ReadDungeonEntryProfile(
+    const std::filesystem::path& path, const std::string& stop) {
+  std::ifstream input(path);
+  if (!input)
+    return absl::NotFoundError("Cannot open entry profiles " + path.string());
+  try {
+    const auto catalog = nlohmann::json::parse(input);
+    if (catalog.at("schema_version") != 1 || !catalog.at("stops").is_object())
+      return absl::InvalidArgumentError(
+          "Expected v1 entry profiles with named stops");
+    DungeonEntryProfile p;
+    p.stop = stop;
+    if (!catalog.at("stops").contains(stop))
+      return absl::NotFoundError("Unknown entry stop " + stop);
+    const auto& row = catalog.at("stops").at(stop);
+    p.source = catalog.at("source");
+    p.name = row.at("name");
+    p.available_items =
+        row.at("available_items").get<std::vector<std::string>>();
+    p.optional_items = row.at("optional_items").get<std::vector<std::string>>();
+    p.earned_inside = row.at("earned_inside").get<std::vector<std::string>>();
+    std::set<std::string> ids;
+    for (const auto* group :
+         {&p.available_items, &p.optional_items, &p.earned_inside}) {
+      for (const auto& item : *group) {
+        if (item.empty() || !ids.insert(item).second)
+          return absl::InvalidArgumentError(
+              "Empty or overlapping entry item in " + stop);
+      }
+    }
+    const auto& cap = row.at("capacity_hearts");
+    p.capacity_min = cap.at(0);
+    p.capacity_reference = cap.at(1);
+    p.capacity_max = cap.at(2);
+    p.current_hp_min = row.at("minimum_current_hp");
+    p.magic_min = row.at("magic_meter").at(0);
+    p.magic_max = row.at("magic_meter").at(1);
+    if (!cap.is_array() || cap.size() != 3 || p.capacity_min < 1 ||
+        p.capacity_reference < p.capacity_min ||
+        p.capacity_max < p.capacity_reference || p.capacity_max > 20 ||
+        p.current_hp_min < 1 || p.current_hp_min > 8 * p.capacity_min ||
+        p.magic_min < 0 || p.magic_min > p.magic_max || p.magic_max > 128)
+      return absl::InvalidArgumentError("Invalid HP or magic range in " + stop);
+    for (const auto& name : row.at("mail").get<std::vector<std::string>>()) {
+      auto tier = ParseMailTier(name);
+      if (!tier ||
+          std::find(p.mail.begin(), p.mail.end(), *tier) != p.mail.end())
+        return absl::InvalidArgumentError("Invalid or duplicate mail in " +
+                                          stop);
+      p.mail.push_back(*tier);
+    }
+    p.magic_upgrades = row.at("magic_upgrades").get<std::vector<std::string>>();
+    std::set<std::string> upgrades;
+    for (const auto& mode : p.magic_upgrades)
+      if ((mode != "normal" && mode != "half" && mode != "quarter") ||
+          !upgrades.insert(mode).second)
+        return absl::InvalidArgumentError("Invalid magic upgrade in " + stop);
+    if (p.mail.empty() || p.magic_upgrades.empty() || p.name.empty() ||
+        p.source.empty())
+      return absl::InvalidArgumentError("Incomplete entry profile " + stop);
+    for (const auto& a : catalog.at("actions")) {
+      DungeonEntryProfile::Action action;
+      action.item = a.at("item");
+      if (!ids.contains(action.item) ||
+          std::find(p.earned_inside.begin(), p.earned_inside.end(),
+                    action.item) != p.earned_inside.end())
+        continue;
+      action.name = a.at("name");
+      action.source = a.at("source");
+      const auto& costs = a.at("magic_cost");
+      if (!costs.is_array() || costs.size() != 3)
+        return absl::InvalidArgumentError("Expected three magic costs for " +
+                                          action.name);
+      action.magic_cost = costs.get<std::array<int, 3>>();
+      action.repetition_limit = a.at("repetition_limit");
+      if (action.name.empty() || action.source.empty() ||
+          action.repetition_limit < 1 ||
+          std::any_of(
+              action.magic_cost.begin(), action.magic_cost.end(),
+              [](int v) { return v < 1 || v > 128; }))
+        return absl::InvalidArgumentError("Invalid action budget " +
+                                          action.name);
+      p.actions.push_back(std::move(action));
+    }
+    return p;
+  } catch (const nlohmann::json::exception& e) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid entry profile %s: %s", stop, e.what()));
+  }
+}
+
 absl::StatusOr<DungeonRouteLegs> LoadDungeonRouteLegs(
     const std::filesystem::path& path, int room_count) {
   std::ifstream input(path);

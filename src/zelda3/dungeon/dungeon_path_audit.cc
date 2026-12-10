@@ -1,4 +1,5 @@
 #include "zelda3/dungeon/dungeon_path_audit.h"
+#include "zelda3/dungeon/dungeon_kit_route.h"
 
 #include <algorithm>
 #include <array>
@@ -24,6 +25,8 @@
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/door_position.h"
 #include "zelda3/dungeon/door_types.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/game_tilemap_comparison.h"
 #include "zelda3/dungeon/minecart_object_semantics.h"
 #include "zelda3/dungeon/object_drawer.h"
@@ -1589,8 +1592,8 @@ void AddGraphEdge(
   }
 }
 
-void BuildExtraEdges(GraphContext& ctx, bool include_inter_room,
-                     int room_count) {
+void BuildExtraEdges(GraphContext& ctx, bool include_inter_room, int room_count,
+                     bool exact_stairs = false) {
   std::unordered_map<int, int> room_id_to_idx;
   for (size_t i = 0; i < ctx.rooms.size(); ++i) {
     room_id_to_idx[ctx.rooms[i].room_id] = static_cast<int>(i);
@@ -1780,15 +1783,20 @@ void BuildExtraEdges(GraphContext& ctx, bool include_inter_room,
       int dst_x = -1;
       int dst_y = -1;
       int dst_layer = 0;
+      int reciprocal_count = 0;
       for (const auto& q : room_b.portals) {
         if (q.kind == "stair" && q.target_room_id == room_a.room_id &&
             q.approach_x >= 0) {
           dst_x = q.approach_x;
           dst_y = q.approach_y;
           dst_layer = q.approach_layer;
-          break;
+          ++reciprocal_count;
+          if (!exact_stairs)
+            break;
         }
       }
+      if (exact_stairs && reciprocal_count != 1)
+        continue;
       if (dst_x < 0) {
         for (const auto& q : room_b.portals) {
           if (q.kind == "stair" && q.approach_x >= 0) {
@@ -1817,7 +1825,7 @@ struct BfsResult {
 };
 
 BfsResult RunBfs(const GraphContext& ctx, const std::vector<int>& start_states,
-                 PathCapability cap, int restrict_room_idx = -1) {
+                 bool allow_feather, bool allow_cart, int restrict_room_idx) {
   const int total_states = static_cast<int>(ctx.rooms.size()) * kStatesPerRoom;
   BfsResult res;
   res.parent.assign(static_cast<size_t>(total_states), -1);
@@ -1850,9 +1858,6 @@ BfsResult RunBfs(const GraphContext& ctx, const std::vector<int>& start_states,
     q.push_back(nxt);
   };
 
-  const bool allow_feather = (cap == PathCapability::kFootFeather ||
-                              cap == PathCapability::kFootFeatherCart);
-  const bool allow_cart = (cap == PathCapability::kFootFeatherCart);
   // Cardinal jump reach k_max = feather_span + 2 (so 2x2 Link hitbox clears up
   // to `feather_span` pit tiles, e.g. span=3 => clears 3-tile pit, blocked by
   // 4-tile pit). Diagonal step length is sqrt(2) tiles, so cap diagonal k by
@@ -1984,6 +1989,14 @@ BfsResult RunBfs(const GraphContext& ctx, const std::vector<int>& start_states,
   }
 
   return res;
+}
+
+BfsResult RunBfs(const GraphContext& ctx, const std::vector<int>& starts,
+                 PathCapability cap, int restrict_room_idx = -1) {
+  return RunBfs(ctx, starts,
+                cap == PathCapability::kFootFeather ||
+                    cap == PathCapability::kFootFeatherCart,
+                cap == PathCapability::kFootFeatherCart, restrict_room_idx);
 }
 
 std::vector<PathWitnessStep> ReconstructWitness(const GraphContext& ctx,
@@ -2605,9 +2618,7 @@ DungeonPathAuditReport AuditDungeonPaths(
           f.code = (pair.min_capability == PathCapability::kFoot)
                        ? "cart_bypass_on_foot"
                        : "cart_bypass_with_feather";
-          f.severity = (pair.min_capability == PathCapability::kFoot)
-                           ? MinecartAuditSeverity::kError
-                           : MinecartAuditSeverity::kWarning;
+          f.severity = MinecartAuditSeverity::kWarning;
           f.room_id = room.room_id;
           f.target_room_id = room.room_id;
           f.x = pa.x;
@@ -2618,7 +2629,8 @@ DungeonPathAuditReport AuditDungeonPaths(
           f.witness_path = pair.witness_path;
           f.message = absl::StrFormat(
               "%s -> %s is bridged by a minecart track (%d rail tiles%s) but "
-              "can be traversed using %s in %zu steps.",
+              "also has a modeled %s route (%zu witness samples). Review the "
+              "intended entry and protected goal.",
               pa.id, pb.id, rail_info.steps,
               rail_info.crosses_hazard_or_shutter ? ", crossing pit/shutter"
                                                   : ", over dry floor",
@@ -2834,8 +2846,7 @@ DungeonPathAuditReport AuditDungeonPaths(
           const bool on_foot = bf.dist[static_cast<size_t>(*foot_b)] >= 0;
           DungeonPathAuditFinding f;
           f.code = on_foot ? "cart_bypass_on_foot" : "cart_bypass_with_feather";
-          f.severity = on_foot ? MinecartAuditSeverity::kError
-                               : MinecartAuditSeverity::kWarning;
+          f.severity = MinecartAuditSeverity::kWarning;
           f.room_id = room_a.room_id;
           f.target_room_id = room_b.room_id;
           f.x = seam_a->x;
@@ -2846,8 +2857,10 @@ DungeonPathAuditReport AuditDungeonPaths(
               on_foot ? PathCapability::kFoot : PathCapability::kFootFeather;
           f.witness_path = ReconstructWitness(ctx, on_foot ? bf : bj, *foot_b);
           f.message = absl::StrFormat(
-              "Cross-room minecart crossing %s -> %s (0x%02X -> 0x%02X) can be "
-              "bypassed using %s in %zu steps.",
+              "Cross-room rail seam %s -> %s (0x%02X -> 0x%02X) has a modeled "
+              "%s route "
+              "(%zu witness samples). Review the intended entry and protected "
+              "goal.",
               seam_a->id, seam_b->id, room_a.room_id, room_b.room_id,
               PathCapabilityName(f.min_capability), f.witness_path.size());
           FinalizeFinding(f);
@@ -2868,14 +2881,10 @@ DungeonPathAuditReport AuditDungeonPaths(
   return report;
 }
 
-DungeonPathAuditReport AuditDungeonPathsFromRom(
-    Rom* rom, const std::vector<int>& room_ids,
-    const DungeonPathAuditOptions& options) {
-  DungeonPathAuditOptions resolved = options;
-  if (rom != nullptr && rom->is_loaded()) {
-    resolved.room_count = ResolveRoomCount(rom->vector());
-  }
-
+namespace {
+std::vector<DungeonPathRoomInput> LoadPathInputs(
+    Rom* rom, const std::vector<int>& room_ids, int room_count,
+    bool require_complete_input = false) {
   std::unique_ptr<GameData> game_data;
   bool game_data_loaded = false;
   if (rom != nullptr && rom->is_loaded() && HasNonZeroTileAttributes(*rom, 0)) {
@@ -2902,6 +2911,14 @@ DungeonPathAuditReport AuditDungeonPathsFromRom(
     input.stair_slots_by_object.assign(input.objects.size(), -1);
 
     auto cmap = LoadCustomCollisionMap(rom, room_id);
+    // A vanilla-size ROM has no Oracle pointer table. When the table exists,
+    // a decoding error must not silently turn a corrupt override into dry floor.
+    if (require_complete_input &&
+        (!room.object_load_status().ok() ||
+         (!cmap.ok() && rom->size() > kCustomCollisionRoomPointers))) {
+      inputs.push_back(std::move(input));
+      continue;
+    }
     if (cmap.ok() && cmap.value().has_data) {
       input.custom_collision = std::move(cmap.value());
     }
@@ -2946,7 +2963,7 @@ DungeonPathAuditReport AuditDungeonPathsFromRom(
             input.stair_slots_by_object[res.object_index - prefix] = slot;
             const auto transition = ResolveDungeonTransition(
                 *rom, room_id, slot + 1, room.staircase_room(slot));
-            if (IsDungeonRoomId(transition.destination, resolved.room_count)) {
+            if (IsDungeonRoomId(transition.destination, room_count)) {
               input.stair_targets[slot] = transition.destination;
             }
           }
@@ -2957,7 +2974,145 @@ DungeonPathAuditReport AuditDungeonPathsFromRom(
     inputs.push_back(std::move(input));
   }
 
-  return AuditDungeonPaths(inputs, resolved);
+  return inputs;
+}
+}  // namespace
+
+DungeonPathAuditReport AuditDungeonPathsFromRom(
+    Rom* rom, const std::vector<int>& room_ids,
+    const DungeonPathAuditOptions& options) {
+  auto resolved = options;
+  if (rom && rom->is_loaded())
+    resolved.room_count = ResolveRoomCount(rom->vector());
+  return AuditDungeonPaths(LoadPathInputs(rom, room_ids, resolved.room_count),
+                           resolved);
+}
+
+namespace {
+absl::StatusOr<std::vector<int>> ResolveKitEndpoint(
+    const std::vector<PreparedRoom>& rooms, const KitRouteEndpoint& endpoint,
+    bool start) {
+  std::vector<int> states;
+  int matches = 0;
+  for (size_t i = 0; i < rooms.size(); ++i) {
+    const auto& room = rooms[i];
+    if (endpoint.portal.empty()) {
+      if (room.room_id != endpoint.room)
+        continue;
+      ++matches;
+      if (endpoint.layer < 0 || endpoint.layer > 1 ||
+          !InFootBounds(endpoint.x, endpoint.y))
+        return absl::InvalidArgumentError(
+            "Anchor must fit a 2x2 footprint on layer 0 or 1");
+      if (room.FootWalkable(endpoint.layer, endpoint.x, endpoint.y))
+        states.push_back(
+            EncodeFootState(i, endpoint.layer, endpoint.x, endpoint.y));
+    } else {
+      for (const auto& portal : room.portals) {
+        if (portal.id != endpoint.portal)
+          continue;
+        ++matches;
+        states = PortalEntryStates(i, portal, /*include_cart=*/false);
+      }
+    }
+  }
+  if (matches != 1)
+    return absl::InvalidArgumentError(
+        "Endpoint must identify exactly one portal or selected room");
+  if (start && states.size() > 1)
+    return absl::InvalidArgumentError(
+        "Start portal has two faces; specify its room@x,y,layer anchor");
+  return states;
+}
+}  // namespace
+
+absl::StatusOr<DungeonKitRouteResult> FindDungeonKitRoute(
+    const std::vector<DungeonPathRoomInput>& inputs,
+    const DungeonKitRouteQuery& query, const DungeonPathAuditOptions& options) {
+  if (inputs.empty() || inputs.size() > kMaxKitRouteRooms ||
+      options.feather_span_tiles < 0 || options.feather_span_tiles > 16 ||
+      query.withheld.count("foot"))
+    return absl::InvalidArgumentError(
+        "Kit routes require 1..16 rooms, foot traversal, and feather span "
+        "0..16");
+  std::set<int> room_ids;
+  DungeonKitRouteResult result;
+  for (const auto& input : inputs) {
+    if (!IsDungeonRoomId(input.room_id, options.room_count) ||
+        !room_ids.insert(input.room_id).second)
+      return absl::InvalidArgumentError("Invalid or duplicate kit route room");
+    if (!input.has_collision_maps)
+      result.missing_collision_rooms.push_back(input.room_id);
+  }
+  const auto active = [&](const std::string& name) {
+    return query.inventory.count(name) && !query.withheld.count(name);
+  };
+  for (const auto& name : query.inventory)
+    if (active(name) && name != "cart" && name != "feather" && name != "foot")
+      result.unmodeled_inventory.insert(name);
+  if (!result.missing_collision_rooms.empty()) {
+    result.reason = "Collision maps are missing for selected rooms";
+    return result;
+  }
+
+  std::vector<PreparedRoom> rooms;
+  rooms.reserve(inputs.size());
+  for (const auto& input : inputs)
+    rooms.push_back(PrepareRoom(input, options, rooms.size()));
+  auto starts = ResolveKitEndpoint(rooms, query.from, true);
+  if (!starts.ok())
+    return starts.status();
+  auto targets = ResolveKitEndpoint(rooms, query.to, false);
+  if (!targets.ok())
+    return targets.status();
+  if (starts->empty() || targets->empty()) {
+    result.reason = "Endpoint has no walkable 2x2 foot anchor";
+    return result;
+  }
+  GraphContext ctx{rooms, options.feather_span_tiles};
+  BuildBoardingTables(ctx);
+  BuildExtraEdges(ctx, options.include_inter_room, options.room_count,
+                  /*exact_stairs=*/true);
+  const auto bfs = RunBfs(ctx, *starts, active("feather"), active("cart"), -1);
+  result.states_reached =
+      std::count_if(bfs.dist.begin(), bfs.dist.end(),
+                    [](int distance) { return distance >= 0; });
+  int hit = PickBestTargetState(bfs, *targets);
+  if (hit >= 0) {
+    result.status = KitRouteStatus::kPotentialRoute;
+    result.reason =
+        "A modeled route reaches the goal foot anchor with the admitted "
+        "actions";
+    result.witness = ReconstructWitness(ctx, bfs, hit);
+  } else if (!result.unmodeled_inventory.empty()) {
+    result.reason =
+        "No modeled witness; active inventory contains unmodeled mechanics";
+  } else {
+    result.status = KitRouteStatus::kAbsentInModel;
+    result.reason =
+        "The finite selected-room graph has no route for the modeled kit";
+  }
+  return result;
+}
+
+absl::StatusOr<DungeonKitRouteResult> FindDungeonKitRouteFromRom(
+    Rom& rom, const std::vector<int>& ids, const DungeonKitRouteQuery& query,
+    const DungeonPathAuditOptions& options) {
+  auto resolved = options;
+  if (!rom.is_loaded() || ids.empty() || ids.size() > kMaxKitRouteRooms)
+    return absl::InvalidArgumentError(
+        "Select 1..16 rooms from a loaded cartridge");
+  resolved.room_count = ResolveRoomCount(rom.vector());
+  for (int id : ids) {
+    if (!IsDungeonRoomId(id, resolved.room_count))
+      return absl::InvalidArgumentError("Kit route room outside cartridge");
+    auto stream = InspectDungeonObjectStream(rom, id);
+    if (!stream.ok())
+      return stream.status();
+  }
+  return FindDungeonKitRoute(LoadPathInputs(&rom, ids, resolved.room_count,
+                                            /*require_complete_input=*/true),
+                             query, resolved);
 }
 
 std::vector<int> DiscoverDungeonRoomsFromEntrance(

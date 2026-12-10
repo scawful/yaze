@@ -259,7 +259,14 @@ void EmitVanillaReference(resources::OutputFormatter& formatter,
 absl::Status DungeonFunScoreCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
   const bool route = parser.GetString("route").has_value();
-  for (const char* name : {"route", "baseline-rom", "route-plan"}) {
+  const auto profiles = parser.GetString("entry-profiles");
+  const auto stop = parser.GetString("entry-stop");
+  if (profiles.has_value() != stop.has_value() ||
+      ((profiles || stop) && !route))
+    return absl::InvalidArgumentError(
+        "--entry-profiles and --entry-stop require each other and --route");
+  for (const char* name : {"route", "baseline-rom", "route-plan",
+                           "entry-profiles", "entry-stop"}) {
     if ((parser.HasFlag(name) || parser.HasExplicitValue(name)) &&
         parser.GetString(name).value_or("").empty()) {
       return absl::InvalidArgumentError(
@@ -418,6 +425,24 @@ absl::Status DungeonFunScoreCommandHandler::Execute(
     auto route = LoadRoutePacing(rom, *visits, options);
     if (!route.ok())
       return route.status();
+    std::optional<zelda3::DungeonEntryProfile> entry;
+    std::vector<zelda3::DungeonRoutePacing> by_mail;
+    if (auto path = parser.GetString("entry-profiles")) {
+      auto profile = zelda3::ReadDungeonEntryProfile(
+          *path, *parser.GetString("entry-stop"));
+      if (!profile.ok())
+        return profile.status();
+      entry = std::move(*profile);
+      for (auto tier : entry->mail) {
+        auto tier_options = options;
+        tier_options.mail_tier = tier;
+        tier_options.expected_hearts = entry->capacity_reference;
+        auto sample = LoadRoutePacing(rom, *visits, tier_options);
+        if (!sample.ok())
+          return sample.status();
+        by_mail.push_back(std::move(*sample));
+      }
+    }
     std::optional<zelda3::DungeonRouteLegs> notes;
     const auto plan = parser.GetString("route-plan");
     if (plan) {
@@ -448,6 +473,78 @@ absl::Status DungeonFunScoreCommandHandler::Execute(
                                               ? loaded_registry->source_path()
                                               : std::string("vanilla"));
     EmitRoutePacing(formatter, "candidate", *rom, *route);
+    if (entry) {
+      const auto& p = *entry;
+      formatter.BeginObject("entry_profile");
+      formatter.AddField("stop", p.stop);
+      formatter.AddField("name", p.name);
+      formatter.AddField("source", p.source);
+      formatter.AddField("profiles_path", *parser.GetString("entry-profiles"));
+      formatter.AddField(
+          "scope",
+          std::string("author_scenarios_without_observed_arrival_or_refills"));
+      auto strings = [&](const char* key,
+                         const std::vector<std::string>& values) {
+        formatter.BeginArray(key);
+        for (const auto& x : values)
+          formatter.AddArrayItem(x);
+        formatter.EndArray();
+      };
+      strings("available_items", p.available_items);
+      strings("optional_items", p.optional_items);
+      strings("earned_inside", p.earned_inside);
+      strings("magic_upgrades", p.magic_upgrades);
+      formatter.AddField("low_capacity_hearts", p.capacity_min);
+      formatter.AddField("reference_capacity_hearts", p.capacity_reference);
+      formatter.AddField("high_capacity_hearts", p.capacity_max);
+      formatter.AddField("minimum_current_hp_eighths", p.current_hp_min);
+      formatter.AddField("minimum_magic", p.magic_min);
+      formatter.AddField("maximum_magic", p.magic_max);
+      formatter.BeginArray("incoming_hits");
+      for (size_t j = 0; j < p.mail.size(); ++j) {
+        for (size_t i = 0; i < by_mail[j].visits.size(); ++i) {
+          const auto& v = by_mail[j].visits[i];
+          int damage = static_cast<int>(std::round(v.peak_hit_hearts * 8));
+          formatter.BeginObject();
+          formatter.AddField("visit_index", static_cast<int>(i));
+          formatter.AddHexField("room", v.room_id, 3);
+          formatter.AddField("mail", zelda3::MailTierName(p.mail[j]));
+          formatter.AddField("peak_hit_hp_eighths", damage);
+          // A hit for D HP knocks out a player at D HP or below.
+          formatter.AddField("minimum_hp_to_survive_one_peak_hit", damage + 1);
+          formatter.AddField("low_current_hp_survives_one_hit",
+                             p.current_hp_min > damage);
+          formatter.AddField("reference_full_hp_survives_one_hit",
+                             p.capacity_reference * 8 > damage);
+          formatter.AddField("high_full_hp_survives_one_hit",
+                             p.capacity_max * 8 > damage);
+          formatter.EndObject();
+        }
+      }
+      formatter.EndArray();
+      formatter.BeginArray("resource_budgets");
+      for (const auto& a : p.actions)
+        for (const auto& up : p.magic_upgrades) {
+          int cost = a.magic_cost[up == "normal" ? 0 : (up == "half" ? 1 : 2)];
+          formatter.BeginObject();
+          formatter.AddField("action", a.name);
+          formatter.AddField("requires_item", a.item);
+          formatter.AddField(
+              "item_optional",
+              std::find(p.optional_items.begin(), p.optional_items.end(),
+                        a.item) != p.optional_items.end());
+          formatter.AddField("magic_upgrade", up);
+          formatter.AddField("magic_per_use", cost);
+          formatter.AddField("uses_at_minimum_magic",
+                             a.UsesAt(p.magic_min, up));
+          formatter.AddField("uses_at_maximum_magic",
+                             a.UsesAt(p.magic_max, up));
+          formatter.AddField("source", a.source);
+          formatter.EndObject();
+        }
+      formatter.EndArray();
+      formatter.EndObject();
+    }
     if (before) {
       EmitRoutePacing(formatter, "baseline", baseline, *before);
       formatter.BeginArray("changed_visits");

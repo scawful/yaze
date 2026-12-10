@@ -1,4 +1,5 @@
 #include "zelda3/dungeon/dungeon_path_audit.h"
+#include "zelda3/dungeon/dungeon_kit_route.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include "cli/service/resources/command_context.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
+#include "unit/zelda3/dungeon/room_census_test_rom.h"
 #include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/room_object.h"
@@ -110,6 +112,76 @@ int CountFindings(const std::vector<DungeonPathAuditFinding>& findings,
 // 1. Cart bypass on foot vs wide chasm requiring cart
 // ---------------------------------------------------------------------------
 
+TEST(DungeonKitRouteTest, WalksAroundPitWithCartAndFeatherWithheld) {
+  auto room = MakeWalledFloorRoom(0x97);
+  FillRectAttr(room, 24, 40, 31, 59, 0x20);
+  AddHorizRail(room, 14, 42, 48, true, true);
+  DungeonKitRouteQuery query{.from = {.room = 0x97, .x = 12, .y = 48},
+                             .to = {.room = 0x97, .x = 45, .y = 48},
+                             .inventory = {"cart", "feather"},
+                             .withheld = {"cart", "feather"}};
+  auto result = FindDungeonKitRoute({room}, query);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_EQ(result->status, KitRouteStatus::kPotentialRoute);
+  ASSERT_GT(result->witness.size(), 1u);
+  EXPECT_EQ(result->witness.back().x, 45);
+  EXPECT_TRUE(
+      std::all_of(result->witness.begin() + 1, result->witness.end(),
+                  [](const auto& step) { return step.mode == "foot"; }));
+  EXPECT_TRUE(std::any_of(result->witness.begin(), result->witness.end(),
+                          [](const auto& step) { return step.y <= 38; }));
+}
+
+TEST(DungeonKitRouteTest, CartAndFeatherHaveIndependentEdges) {
+  auto room = MakeWalledFloorRoom(0x97);
+  FillRectAttr(room, 28, 4, 33, 59, 0x20);
+  AddHorizRail(room, 14, 42, 48, true, true);
+  DungeonKitRouteQuery query{.from = {.room = 0x97, .x = 10, .y = 48},
+                             .to = {.room = 0x97, .x = 46, .y = 48},
+                             .inventory = {"cart", "feather"},
+                             .withheld = {"feather"}};
+  auto route = [&](KitRouteStatus expected) {
+    auto result = FindDungeonKitRoute({room}, query);
+    EXPECT_TRUE(result.ok()) << result.status();
+    if (!result.ok())
+      return std::set<std::string>{};
+    EXPECT_EQ(result->status, expected);
+    std::set<std::string> actions;
+    for (const auto& step : result->witness)
+      actions.insert(step.mode);
+    return actions;
+  };
+  EXPECT_TRUE(route(KitRouteStatus::kPotentialRoute).count("board_cart"));
+  query.withheld = {"cart"};
+  route(KitRouteStatus::kAbsentInModel);
+  // An additional two-tile chasm after the boarding/disembarkation points
+  // requires a separate jump. Neither item alone now reaches the goal.
+  FillRectAttr(room, 49, 4, 50, 59, 0x20);
+  query.to.x = 54;
+  query.withheld = {"feather"};
+  route(KitRouteStatus::kAbsentInModel);
+  query.withheld.clear();
+  const auto actions = route(KitRouteStatus::kPotentialRoute);
+  EXPECT_TRUE(actions.count("feather_jump"));
+  EXPECT_TRUE(actions.count("board_cart"));
+  EXPECT_TRUE(actions.count("dismount_cart"));
+  query.withheld = {"feather"};
+  query.inventory.insert("goron_mask");
+  route(KitRouteStatus::kUnknown);
+}
+
+TEST(DungeonKitRouteTest, MissingCollisionAndAmbiguousPortalsDoNotSupplyPaths) {
+  auto room = MakeWalledFloorRoom(0x97);
+  DungeonKitRouteQuery query{.from = {.room = 0x97, .x = 10, .y = 10},
+                             .to = {.portal = "not-present"}};
+  EXPECT_FALSE(FindDungeonKitRoute({room}, query).ok());
+  room.has_collision_maps = false;
+  auto result = FindDungeonKitRoute({room}, query);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_EQ(result->status, KitRouteStatus::kUnknown);
+  EXPECT_EQ(result->missing_collision_rooms, (std::vector<int>{0x97}));
+}
+
 TEST(DungeonPathAuditTest, DetectsCartBypassOnFootAroundPitWithWitnessPath) {
   // Room 0x97 style: horizontal rail bridges a pit at x=24..31, y=40..54,
   // but rows y=20..39 are dry sand so Link can walk around the pit on foot!
@@ -122,6 +194,9 @@ TEST(DungeonPathAuditTest, DetectsCartBypassOnFootAroundPitWithWitnessPath) {
   const auto& audit = report.rooms[0];
 
   EXPECT_EQ(CountFindings(audit.findings, "cart_bypass_on_foot"), 1);
+  for (const auto& finding : audit.findings)
+    if (finding.code == "cart_bypass_on_foot")
+      EXPECT_EQ(finding.severity, MinecartAuditSeverity::kWarning);
   ASSERT_EQ(audit.portal_pairs.size(), 1u);
   EXPECT_EQ(audit.portal_pairs[0].min_capability, PathCapability::kFoot);
   EXPECT_TRUE(audit.portal_pairs[0].cart_connected);
@@ -707,6 +782,25 @@ TEST(DungeonPathAuditCliTest,
           .ok());
 }
 
+TEST(DungeonPathAuditCliTest, KitQueriesDeclareUnmodeledInventory) {
+  cli::handlers::DungeonPathAuditCommandHandler handler;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(test::BuildRoomCensusTestRom()).ok());
+  std::string output;
+  auto status =
+      handler.Run({"--room=0x25", "--kit=feather,goron_mask", "--allow-cart",
+                   "--without=feather", "--from=0x25@8,8,0", "--to=0x25@8,10,0",
+                   "--format=json"},
+                  &rom, &output);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_THAT(output, HasSubstr("yaze.dungeon.kit_route.v1"));
+  EXPECT_THAT(output, HasSubstr("\"cart_boarding_admitted\": true"));
+  EXPECT_THAT(output, HasSubstr("\"feather_jumps_admitted\": false"));
+  EXPECT_THAT(output, HasSubstr("goron_mask"));
+  EXPECT_THAT(output, HasSubstr("\"status\": \"unknown\""));
+  EXPECT_THAT(output, HasSubstr("missing_collision_rooms"));
+}
+
 TEST(DungeonPathAuditCliTest, ValidateArgsAndRunOnSyntheticRom) {
   cli::handlers::DungeonPathAuditCommandHandler handler;
   EXPECT_FALSE(handler.ValidateArgs(cli::resources::ArgumentParser({})).ok());
@@ -723,7 +817,9 @@ TEST(DungeonPathAuditCliTest, ValidateArgsAndRunOnSyntheticRom) {
                    .ok());
 
   Rom rom;
-  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  // A zero-filled cartridge has no object pointer table, so it cannot be used
+  // as an empty walkable room. Use the shared fixture's terminated stream.
+  ASSERT_TRUE(rom.LoadFromData(test::BuildRoomCensusTestRom()).ok());
   std::string json_out;
   ASSERT_TRUE(handler
                   .Run({"--room=0x25", "--feather-span=3", "--format=json"},

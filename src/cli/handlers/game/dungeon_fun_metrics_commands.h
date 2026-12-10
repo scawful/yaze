@@ -22,7 +22,7 @@ class DungeonFunScoreCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "dungeon-fun-score [--room <hex> | --rooms <hex,hex,...> | "
            "--dungeon <id> | --route <hex,hex,...> [--baseline-rom <path>] "
-           "[--route-plan <path>]] "
+           "[--route-plan <path>] [--entry-profiles <path> --entry-stop <id>]] "
            "[--mail <green|blue|red>] [--hearts <N>] "
            "[--vanilla] [--registry <path>] [--format <json|text>]";
   }

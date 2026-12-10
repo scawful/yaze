@@ -473,6 +473,17 @@ TEST(DungeonEditCommandsTest, StaircaseReportIsOptInAndReadOnly) {
   EXPECT_EQ(basic.at("staircases"), detailed.at("staircases"));
   EXPECT_EQ(rom.vector(), before);
   EXPECT_FALSE(rom.dirty());
+
+  // A broken dispatcher still exposes the vanilla candidate, but it must not
+  // appear as the label or the usable destination.
+  put(0xC3D0, {0, 0, 0, 0, 0, 0});
+  ASSERT_TRUE(
+      handler.Run({"--room=0x00", "--format=json"}, &rom, &output).ok());
+  const auto unknown = nlohmann::json::parse(output).at("staircases").at(0);
+  EXPECT_EQ(unknown.at("label"), "Unresolved stair");
+  EXPECT_EQ(unknown.at("status"), "unsupported_dispatch");
+  EXPECT_EQ(unknown.at("vanilla_destination_room"), "0x000");
+  EXPECT_FALSE(unknown.contains("destination_room"));
 }
 
 TEST(DungeonEditCommandsTest, ChestReadbackHonorsExplicitProjectReceiptLabel) {

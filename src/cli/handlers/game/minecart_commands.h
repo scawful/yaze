@@ -40,7 +40,10 @@ class DungeonPathAuditCommandHandler : public resources::CommandHandler {
     return "dungeon-path-audit [--room <hex> | --rooms <hex,hex,...> | "
            "--entrance <hex> | --all | --assert <check> --receipt <file> "
            "--oracle-root <trusted_checkout>] [--feather-span <tiles>] "
-           "[--only-issues] [--format <json|text>]";
+           "[--from <portal_or_anchor> --to <portal_or_anchor> "
+           "(--kit <names> | --entry-profiles <file> --entry-stop <id>) "
+           "[--allow-cart] [--without <names>]] [--only-issues] [--format "
+           "<json|text>]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;

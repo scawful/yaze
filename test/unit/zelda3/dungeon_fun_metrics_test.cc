@@ -38,6 +38,16 @@ TEST(DungeonRoutePacingTest, KeepsRepeatedVisitsAndEncounterBreaks) {
   EXPECT_EQ(report.visits[3].previous_visit, 2);
 }
 
+TEST(DungeonEntryProfileTest, MagicCostCanStayFlatAtHigherUpgrade) {
+  const DungeonEntryProfile::Action spin{
+      "spin", "greatblade", "handler", {16, 8, 8}, 4};
+  EXPECT_EQ(spin.UsesAt(0, "normal"), 0);
+  EXPECT_EQ(spin.UsesAt(24, "normal"), 1);
+  EXPECT_EQ(spin.UsesAt(24, "half"), 3);
+  EXPECT_EQ(spin.UsesAt(24, "quarter"), 3);
+  EXPECT_EQ(spin.UsesAt(128, "quarter"), 4);
+}
+
 TEST(DungeonRoutePacingTest, ReadsAuthoredReferencesAndRejectsIncompletePlans) {
   const auto stamp =
       std::chrono::steady_clock::now().time_since_epoch().count();

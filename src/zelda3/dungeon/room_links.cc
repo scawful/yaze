@@ -374,9 +374,8 @@ DungeonTransitionResolution ResolveDungeonTransition(
   if (bytes.size() < hook.pc + 6)
     return result;
   const uint32_t instruction = internal::ReadRoomLayoutLe32(bytes, hook.pc);
-  if ((instruction == hook.vanilla_load &&
-       internal::ReadRoomLayoutLe16(bytes, hook.pc + 4) == 0xa085) ||
-      (!has_header && (instruction == 0 || instruction == 0xffffffff))) {
+  if (instruction == hook.vanilla_load &&
+      internal::ReadRoomLayoutLe16(bytes, hook.pc + 4) == 0xa085) {
     result.method = DungeonTransitionMethod::kVanillaHeader;
     result.destination = result.vanilla_destination;
     return result;
