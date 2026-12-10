@@ -80,7 +80,9 @@ absl::StatusOr<Json> FindDeclaredDungeonActionRoutes(
                                                      (c >= 'a' && c <= 'f');
                                             }),
             "Expected a lowercase ROM SHA-256");
-    if (graph.at("rom_sha256") != sha)
+    const auto* graph_sha =
+        graph.at("rom_sha256").get_ptr<const std::string*>();
+    if (!graph_sha || std::string_view(*graph_sha) != sha)
       return absl::FailedPreconditionError(
           "Action graph ROM SHA-256 differs from the loaded cartridge");
     Require(q.hp > 0 && q.hp <= 160 && q.magic >= 0 && q.magic <= 128,
@@ -212,7 +214,7 @@ absl::StatusOr<Json> FindDeclaredDungeonActionRoutes(
     }
     return Json{
         {"schema", "yaze.dungeon.action_route.v1"},
-        {"rom_sha256", sha},
+        {"rom_sha256", *graph_sha},
         {"from", q.from},
         {"to", q.to},
         {"status", witnesses.empty() ? "unknown_no_feasible_declared_route"

@@ -19,6 +19,16 @@ namespace yaze::editor {
 
 namespace {
 
+// Persist the last explicit lookup in this inspector's ImGui storage.
+enum StairLookupStatus {
+  kNotInspected,
+  kSlotFound,
+  kNoTrigger,
+  kCustomOverride,
+  kStaleMapping,
+  kUnreadableLayout,
+};
+
 // Fingerprint the authored inputs to the vanilla stair resolver. Rendering,
 // palette refreshes, and destination header writes must not invalidate a
 // selected stair's mapping; object/door/layout changes can.
@@ -122,8 +132,9 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
     storage->SetInt(selected_key, selected);
     storage->SetInt(revision_low_key, revision_low);
     storage->SetInt(revision_high_key, revision_high);
-    storage->SetInt(inspect_key,
-                    storage->GetBool(auto_route_key, false) ? 4 : 0);
+    storage->SetInt(inspect_key, storage->GetBool(auto_route_key, false)
+                                     ? kStaleMapping
+                                     : kNotInspected);
   }
   bool inspect = false;
   {
@@ -161,32 +172,40 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
         break;
       }
     }
-    const int lookup_status = custom_objects ? 3 : (found >= 0 ? 1 : 2);
-    storage->SetInt(inspect_key, layout_status.ok() ? lookup_status : 4);
+    StairLookupStatus status = kNoTrigger;
+    if (!layout_status.ok()) {
+      status = kUnreadableLayout;
+    } else if (custom_objects) {
+      status = kCustomOverride;
+    } else if (found >= 0) {
+      status = kSlotFound;
+    }
+    storage->SetInt(inspect_key, status);
     if (found >= 0) {
       route = found + 1;
       storage->SetInt(route_key, route);
       storage->SetBool(auto_route_key, true);
     }
   }
+  const int lookup_status = storage->GetInt(inspect_key, kNotInspected);
   if (room->has_custom_collision()) {
     ImGui::TextWrapped("Stair lookup is unavailable with custom collision.");
-  } else if (storage->GetInt(inspect_key, 0) == 4) {
+  } else if (lookup_status == kUnreadableLayout) {
     ImGui::TextWrapped(
         "Stair lookup is unavailable because the room layout could not be "
         "decoded.");
-  } else if (storage->GetInt(inspect_key, 0) == 3) {
+  } else if (lookup_status == kCustomOverride) {
     ImGui::TextWrapped(
         "Stair lookup is unavailable with active custom object overrides.");
-  } else if (storage->GetInt(inspect_key, 0) == 1) {
+  } else if (lookup_status == kSlotFound) {
     ImGui::TextWrapped("Selected stair: header slot %d (zero-based index %d).",
                        route, route - 1);
-  } else if (storage->GetInt(inspect_key, 0) == 2) {
+  } else if (lookup_status == kNoTrigger) {
     ImGui::TextWrapped(
         "No unambiguous staircase trigger was found. The selected "
         "object may not be a supported stair, or its trigger may "
         "be overwritten, overlapping, outside the room or overflowing.");
-  } else if (storage->GetInt(inspect_key, 0) == 4) {
+  } else if (lookup_status == kStaleMapping) {
     ImGui::TextWrapped(
         "Selected stair mapping is stale. Find the slot again. "
         "The rows below still edit their explicit header slots.");
@@ -226,7 +245,7 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
         return status.ok();
       };
       ImGui::TableNextRow();
-      if (row == route && storage->GetInt(inspect_key, 0) == 1) {
+      if (row == route && lookup_status == kSlotFound) {
         ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,
                                ImGui::GetColorU32(ImGuiCol_Header));
       }

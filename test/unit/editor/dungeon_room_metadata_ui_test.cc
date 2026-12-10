@@ -23,6 +23,8 @@
 #include "dungeon_workbench_test_peer.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
+#include "rom/snes.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/pit_damage_table.h"
 #include "zelda3/resource_labels.h"
 
@@ -34,6 +36,13 @@ constexpr std::array<const char*, 10> kRoomPropertyFields = {
     "RoomHeaderFloor2",   "RoomHeaderPalette",  "RoomHeaderSpriteset",
     "RoomHeaderMessage",  "RoomHeaderBg2",      "RoomHeaderEffect",
     "RoomHeaderCollision"};
+
+std::vector<uint8_t> RomWithEmptyLayout(int layout_id) {
+  std::vector<uint8_t> bytes(0x100000, 0);
+  const auto start = SnesToPc(zelda3::kRoomLayoutPointers.at(layout_id));
+  bytes[start] = bytes[start + 1] = 0xFF;
+  return bytes;
+}
 
 class DungeonRoomMetadataUiTest : public ::testing::Test {
  protected:
@@ -885,7 +894,7 @@ TEST_F(DungeonRoomMetadataUiTest, StairPlaneEditTargetsOnlySelectedHeaderSlot) {
 TEST_F(DungeonRoomMetadataUiTest,
        SelectedStairLookupIdentifiesSlotWithoutHidingOtherRows) {
   Rom rom;
-  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  ASSERT_TRUE(rom.LoadFromData(RomWithEmptyLayout(rooms_[0].layout_id())).ok());
   rooms_[0].SetRom(&rom);
   rooms_[1].SetRom(&rom);
   viewer_.RefreshRomBackedState(&rom, nullptr, &rooms_, room_id_);
@@ -914,7 +923,7 @@ TEST_F(DungeonRoomMetadataUiTest,
 TEST_F(DungeonRoomMetadataUiTest,
        MovingSelectedStairWarnsWithoutRetargetingExplicitHeaderRows) {
   Rom rom;
-  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  ASSERT_TRUE(rom.LoadFromData(RomWithEmptyLayout(rooms_[0].layout_id())).ok());
   rooms_[0].SetRom(&rom);
   rooms_[1].SetRom(&rom);
   viewer_.RefreshRomBackedState(&rom, nullptr, &rooms_, room_id_);
@@ -966,7 +975,7 @@ TEST_F(DungeonRoomMetadataUiTest,
   } restore_custom_mode;
   core::FeatureFlags::get().kEnableCustomObjects = false;
   Rom rom;
-  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  ASSERT_TRUE(rom.LoadFromData(RomWithEmptyLayout(rooms_[0].layout_id())).ok());
   rooms_[0].SetRom(&rom);
   rooms_[1].SetRom(&rom);
   viewer_.RefreshRomBackedState(&rom, nullptr, &rooms_, room_id_);
@@ -999,7 +1008,7 @@ TEST_F(DungeonRoomMetadataUiTest,
        DestinationEditKeepsInspectedStairSlotForNextPlaneEdit) {
   simulate_product_refresh_ = true;
   Rom rom;
-  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  ASSERT_TRUE(rom.LoadFromData(RomWithEmptyLayout(rooms_[0].layout_id())).ok());
   rooms_[0].SetRom(&rom);
   rooms_[1].SetRom(&rom);
   viewer_.RefreshRomBackedState(&rom, nullptr, &rooms_, room_id_);
@@ -1031,6 +1040,27 @@ TEST_F(DungeonRoomMetadataUiTest,
   ASSERT_EQ(edits_.size(), 2u);
   EXPECT_EQ(edits_[1].request.field, RoomMetadataField::kStaircasePlane);
   EXPECT_EQ(edits_[1].request.index, 1);
+}
+
+TEST_F(DungeonRoomMetadataUiTest, UnterminatedLayoutCannotAssignStairSlot) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  rooms_[0].SetRom(&rom);
+  viewer_.RefreshRomBackedState(&rom, nullptr, &rooms_, room_id_);
+  ASSERT_TRUE(
+      rooms_[0].AddObject(zelda3::RoomObject(0x138, 10, 10, 0, 1)).ok());
+  rooms_[0].ClearSaveDirtyState();
+  viewer_.object_interaction().SetSelectedObjects({0});
+  show_destinations_ = true;
+  DrawFrame();
+  DrawFrame();
+  Click("FindStairSlot");
+  EXPECT_NE(logged_text_.find("layout could not be decoded"),
+            std::string::npos);
+  EXPECT_EQ(logged_text_.find("Selected stair: header slot"),
+            std::string::npos);
+  EXPECT_TRUE(edits_.empty());
+  EXPECT_FALSE(rooms_[0].HasUnsavedChanges());
 }
 
 TEST_F(DungeonRoomMetadataUiTest,
