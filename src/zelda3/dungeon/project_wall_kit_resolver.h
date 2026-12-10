@@ -103,6 +103,7 @@ class ProjectWallKitResolver {
         sheet_window_remaps;
     std::optional<PaletteSpec> palette_spec;
     std::optional<DoorFramePatternSet> door_frames;
+    std::set<int> native_grand_exit_rooms;
   };
 
   absl::StatusOr<const CachedProfileAssets*> LoadProfileAssets(

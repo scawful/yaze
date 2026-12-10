@@ -873,6 +873,26 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
 
   if (HasNonNullField(kit_json, "door_frames") &&
       kit_json["door_frames"].is_object()) {
+    const auto& frame_config = kit_json["door_frames"];
+    if (frame_config.contains("native_grand_exit_rooms")) {
+      const auto& rooms = frame_config["native_grand_exit_rooms"];
+      if (!rooms.is_array()) {
+        return absl::InvalidArgumentError(
+            "native_grand_exit_rooms must be an array of room IDs");
+      }
+      for (const auto& room : rooms) {
+        ASSIGN_OR_RETURN(auto room_id,
+                         ParseHexWordJson(room, "native_grand_exit_rooms"));
+        const auto owner = room_to_profile_.find(room_id);
+        if (owner == room_to_profile_.end() ||
+            profiles_.at(owner->second).kit != kit_id ||
+            !assets->native_grand_exit_rooms.insert(room_id).second) {
+          return absl::InvalidArgumentError(
+              "native_grand_exit_rooms must name unique rooms owned by the "
+              "kit");
+        }
+      }
+    }
     const nlohmann::json* df_json = &kit_json["door_frames"];
     nlohmann::json loaded_df;
     std::filesystem::path frame_source;
@@ -1119,7 +1139,13 @@ ProjectWallKitResolver::ResolveForRoom(int room_id, const Rom& rom) const {
   if (room_it == room_to_profile_.end()) {
     return std::nullopt;
   }
-  return ResolveForProfile(room_it->second, rom);
+  ASSIGN_OR_RETURN(auto assets, LoadProfileAssets(room_it->second));
+  ASSIGN_OR_RETURN(auto profile, BuildWallKitRoomProfile(*assets, rom));
+  if (assets->native_grand_exit_rooms.contains(room_id) &&
+      profile.door_frames) {
+    profile.door_frames->grand_exit_s.clear();
+  }
+  return std::optional<WallKitRoomProfile>(std::move(profile));
 }
 
 absl::StatusOr<std::optional<WallKitRoomProfile>>

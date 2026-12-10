@@ -1205,6 +1205,54 @@ TEST(DungeonWallKitMetadataTest,
   EXPECT_EQ((*tall)->door_frames->grand_exit_s.front(), 0x1234u);
   EXPECT_EQ((*tall)->door_frames->grand_exit_s[20], 0x3100u);
   EXPECT_EQ((*tall)->door_frames->grand_exit_s.back(), 0x313Bu);
+
+  // WSR4 adds an NGX1 pointer after APR1, preserving the 63-byte header.
+  auto native_bytes = expanded;
+  std::copy_n("WSR4", 4, native_bytes.begin() + LoRomPc(layout.descriptor()));
+  const uint32_t native_table = 0x338500;
+  PutSnesLe(native_bytes, kDoorFrameStylePtr + 20, native_table, 3);
+  for (size_t i = 0; i < 4; ++i)
+    PutSnesLe(native_bytes, native_table + i, "NGX1"[i], 1);
+  PutSnesLe(native_bytes, native_table + 4, 1, 2);
+  PutSnesLe(native_bytes, native_table + 6, 0x014E, 2);
+  Rom unchanged_room;
+  ASSERT_TRUE(unchanged_room.LoadFromData(native_bytes).ok());
+  auto native_meta = LoadWallKitMetadata(unchanged_room);
+  ASSERT_TRUE(native_meta.ok() && native_meta->has_value());
+  EXPECT_EQ((*native_meta)->metadata_version, 4);
+  auto unaffected = (*native_meta)->ResolveRoom(unchanged_room, 0x014F);
+  ASSERT_TRUE(unaffected.ok() && unaffected->has_value());
+  EXPECT_EQ((*unaffected)->door_frames->grand_exit_s.size(), 80u);
+  PutSnesLe(native_bytes, native_table + 6, 0x014F, 2);
+  Rom native_room;
+  ASSERT_TRUE(native_room.LoadFromData(native_bytes).ok());
+  auto native = (*native_meta)->ResolveRoom(native_room, 0x014F);
+  ASSERT_TRUE(native.ok() && native->has_value() && (*native)->door_frames);
+  EXPECT_TRUE((*native)->door_frames->grand_exit_s.empty());
+  EXPECT_EQ((*native)->door_frames->door_patterns,
+            (*tall)->door_frames->door_patterns);
+  EXPECT_EQ((*native)->door_frames->stair_up_n,
+            (*tall)->door_frames->stair_up_n);
+  EXPECT_EQ((*native)->door_frames->stair_down_n,
+            (*tall)->door_frames->stair_down_n);
+  for (int fault = 0; fault < 5; ++fault) {
+    auto malformed = native_bytes;
+    if (fault == 0) {
+      PutSnesLe(malformed, native_table + 4, 0xFFFF, 2);
+    } else if (fault == 1) {
+      PutSnesLe(malformed, native_table + 6, 0x0150, 2);
+    } else if (fault == 2) {
+      PutSnesLe(malformed, native_table + 4, 2, 2);
+      PutSnesLe(malformed, native_table + 8, 0x014F, 2);
+    } else if (fault == 3) {
+      PutSnesLe(malformed, kDoorFrameStylePtr + 20, 0x7E8000, 3);
+    } else {
+      PutSnesLe(malformed, native_table, 0, 1);
+    }
+    Rom invalid;
+    ASSERT_TRUE(invalid.LoadFromData(malformed).ok());
+    EXPECT_FALSE((*native_meta)->ResolveRoom(invalid, 0x014F).ok());
+  }
   PutSnesLe(expanded, kDoorFrameStylePtr + 19, 0x77, 1);
   Rom bad_apron;
   ASSERT_TRUE(bad_apron.LoadFromData(expanded).ok());

@@ -433,6 +433,59 @@ TEST(ProjectWallKitResolverTest, ReadsSouthExitStampAtItsDeclaredOrigin) {
   EXPECT_EQ((*prior)->door_frames->grand_exit_s.size(), 60u);
 }
 
+TEST(ProjectWallKitResolverTest, NativeGrandExitIsRoomLocalAndPreservesKit) {
+  TempCodeFolder folder;
+  folder.WriteFile("Dungeons/Data/wall_profiles/wall_profiles.json", R"({
+    "profiles":[{"id":1,"name":"stone","words":"stone.words.json","kit":"stone"}],
+    "groups":[{"name":"hall","profile":"stone","rooms":["030","056"]}]
+  })");
+  folder.WriteFile("Dungeons/Data/wall_profiles/stone.words.json",
+                   R"({"profile":"stone","classes":{}})");
+  nlohmann::json kit = {
+      {"sync_style", "85"},
+      {"door_frames",
+       {{"json", "frames.json"}, {"native_grand_exit_rooms", {"056"}}}}};
+  const nlohmann::json frames = {
+      {"south_fancy_exit",
+       {{"stamp", "G"}, {"size", {10, 6}}, {"origin", {-3, -2}}}},
+      {"stamps",
+       {{"G",
+         {{"width", 10},
+          {"height", 6},
+          {"words", std::vector<uint16_t>(60, 0x2922)}}}}}};
+  folder.WriteFile("Dungeons/Data/kits/frames.json", frames.dump());
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  auto load = [&]() {
+    folder.WriteFile("Dungeons/Data/kits/stone.kit.json", kit.dump());
+    return ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+  };
+  auto resolver = load();
+  ASSERT_TRUE(resolver.ok() && resolver->has_value());
+  auto native = (**resolver).ResolveForRoom(0x56, rom);
+  ASSERT_TRUE(native.ok() && native->has_value() && (*native)->door_frames);
+  EXPECT_TRUE((*native)->door_frames->grand_exit_s.empty());
+  auto neighbor = (**resolver).ResolveForRoom(0x30, rom);
+  ASSERT_TRUE(neighbor.ok() && neighbor->has_value() &&
+              (*neighbor)->door_frames);
+  EXPECT_EQ((*neighbor)->door_frames->grand_exit_s.size(), 60u);
+  auto profile = (**resolver).ResolveForProfile("stone", rom);
+  ASSERT_TRUE(profile.ok() && profile->has_value() && (*profile)->door_frames);
+  EXPECT_EQ((*profile)->door_frames->grand_exit_s.size(), 60u);
+  EXPECT_TRUE((**resolver)
+                  .ResolveForRoom(0x56, rom)
+                  .value()
+                  ->door_frames->grand_exit_s.empty());
+
+  for (const auto& bad : {nlohmann::json("056"), nlohmann::json({"056", "056"}),
+                          nlohmann::json({"057"})}) {
+    kit["door_frames"]["native_grand_exit_rooms"] = bad;
+    auto invalid = load();
+    ASSERT_TRUE(invalid.ok() && invalid->has_value());
+    EXPECT_FALSE((**invalid).ResolveForRoom(0x56, rom).ok());
+  }
+}
+
 TEST(ProjectWallKitResolverTest,
      DecodesSyncStreams3bppAndJsonDoorFramesSafely) {
   TempCodeFolder folder;

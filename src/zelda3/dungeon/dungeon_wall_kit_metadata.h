@@ -41,7 +41,7 @@ struct DoorFramePatternSet {
 };
 
 // Read-only runtime view resolved for a single dungeon room from a compiled
-// WKPM v1 (WSR1 / WSR2 / WSR3) wall-kit metadata block or project wall-kit
+// WKPM v1 (WSR1 / WSR2 / WSR3 / WSR4) wall-kit metadata block or project wall-kit
 // profile. Never write these resolved overrides back into room headers,
 // object caches, or source files.
 struct WallKitRoomProfile {
@@ -67,7 +67,7 @@ struct WallKitRoomProfile {
 };
 
 // Parsed header and validated table pointers for a compiled WKPM v1 (WSR1, WSR2,
-// or WSR3) dungeon wall-kit render metadata block embedded in a LoROM image.
+// WSR3 or WSR4) dungeon wall-kit render metadata block embedded in a LoROM image.
 struct DungeonWallKitMetadata {
   static constexpr uint8_t kSupportedVersion = 1;
   static constexpr size_t kDispatchPc = 0x6636;
@@ -75,6 +75,8 @@ struct DungeonWallKitMetadata {
   static constexpr size_t kDescriptorBytes = 40;    // "WSR1", u16, 4*u8, 10*dl
   static constexpr size_t kDescriptorBytesV2 = 55;  // WSR1 + 3*u8 + 4*dl
   static constexpr size_t kDescriptorBytesV3 = 63;  // WSR2 + 2*u8 + 2*dl
+  // WSR4 keeps the WSR3 header and adds a mandatory NGX1 pointer after the
+  // DFR1 records/terminator and optional APR1 style list.
   static constexpr size_t kSub1ClassCount = 0xF8;
   static constexpr size_t kSub2ClassCount = 0x40;
   static constexpr size_t kKitHighMaskBytes = 64;
@@ -167,9 +169,11 @@ struct DungeonWallKitMetadata {
   // Resolves the complete read-only render profile for an explicit 1-based
   // `profile_id` (or 0 for vanilla with optional kit high-palette mask from
   // `header_blockset`). Enables live read-only profile auditioning in the UI.
+  // ResolveRoom supplies room context for room-specific native drawing choices.
   absl::StatusOr<std::optional<WallKitRoomProfile>> ResolveProfile(
       const Rom& rom, uint8_t profile_id,
-      std::optional<uint8_t> header_blockset = std::nullopt) const;
+      std::optional<uint8_t> header_blockset = std::nullopt,
+      std::optional<int> room_id = std::nullopt) const;
 
   // Resolves the complete read-only render profile for `room_id`. The optional
   // current (possibly unsaved) `header_blockset` can select a kit high-palette
