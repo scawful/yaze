@@ -126,6 +126,18 @@ TEST(DungeonKeyBalanceTest, BigKeyStatusAndKeyDropSprites) {
   EXPECT_EQ(Find(with_big, "D2").status, "surplus");
 }
 
+TEST(DungeonKeyBalanceTest, RepeatedLockObjectsAreEvidenceWithoutAKeyCost) {
+  ProgressionRoom room = MakeRoom(0x030, "D2");
+  room.big_key_lock_objects = 2;
+  room.content.chests.push_back({0x0C, true, "Boomerang"});
+  const auto balances = ComputeDungeonKeyBalances({room}, TestIds());
+  const auto& result = Find(balances, "D2");
+  EXPECT_EQ(result.big_key_lock_objects_by_room.at(0x030), 2);
+  EXPECT_EQ(result.balance, 0);
+  EXPECT_EQ(result.big_key_sinks, 1);
+  EXPECT_EQ(result.status, "no_big_key");
+}
+
 TEST(DungeonKeyBalanceTest, RoomsWithoutOwnerAreSkipped) {
   ProgressionRoom room = MakeRoom(0x030, "");
   room.doors.push_back(Door(0, 0x1C, 0, 8));

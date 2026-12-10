@@ -210,7 +210,11 @@ absl::StatusOr<std::vector<ProgressionRoom>> ReadProgressionRooms(
               0) {
         continue;
       }
-      object_ids.insert(static_cast<int>(object.id_) & 0xFFFF);
+      const int id = static_cast<int>(object.id_) & 0xFFFF;
+      if (id == 0xF98) {
+        ++out.big_key_lock_objects;
+      }
+      object_ids.insert(id);
     }
     out.object_ids.assign(object_ids.begin(), object_ids.end());
 
@@ -305,6 +309,10 @@ std::vector<DungeonKeyBalance> ComputeDungeonKeyBalances(
     std::map<int, const ProgressionRoom*> by_id;
     for (const ProgressionRoom* room : group) {
       balance.rooms.push_back(room->room_id);
+      if (room->big_key_lock_objects > 0) {
+        balance.big_key_lock_objects_by_room[room->room_id] =
+            room->big_key_lock_objects;
+      }
       by_id[room->room_id] = room;
     }
 
@@ -435,7 +443,8 @@ std::vector<DungeonKeyBalance> ComputeDungeonKeyBalances(
       balance.status = "ok";
 
     balance.notes.push_back(
-        "key blocks are not modeled by yaze; they are not counted as sinks");
+        "0xF98 placements are listed separately. Key balance models doors and "
+        "chests.");
     if (!balance.unopenable_big_key_door_rooms.empty()) {
       balance.notes.push_back(
           "unopenable big key doors (0x2C) are listed, not counted");
@@ -666,6 +675,14 @@ absl::Status DungeonKeyBalanceCommandHandler::Execute(
 
   std::vector<std::string> failing;
   formatter.BeginObject("Dungeon Key Balance");
+  // Hash the decoded bytes used by the census, excluding any copier header.
+  formatter.AddField(
+      "rom_payload_sha256",
+      core::ComputeSourceArtifactSha256(std::string_view(
+          reinterpret_cast<const char*>(rom->data()), rom->size())));
+  if (auto project = parser.GetString("project"); project.has_value()) {
+    formatter.AddField("owner_project", *project);
+  }
   formatter.AddRawText(FormatKeyBalanceTable(selected));
   formatter.BeginArray("dungeons");
   for (const DungeonKeyBalance* balance : selected) {
@@ -681,6 +698,14 @@ absl::Status DungeonKeyBalanceCommandHandler::Execute(
     formatter.AddField("big_key_sources", balance->big_key_sources);
     formatter.AddField("big_key_sinks", balance->big_key_sinks);
     formatter.AddField("status", balance->status);
+    formatter.BeginArray("object_0xf98_placements");
+    for (const auto& [room_id, count] : balance->big_key_lock_objects_by_room) {
+      formatter.BeginObject();
+      formatter.AddHexField("room", room_id, 3);
+      formatter.AddField("count", count);
+      formatter.EndObject();
+    }
+    formatter.EndArray();
     formatter.BeginArray("sources");
     for (const auto& source : balance->sources) {
       formatter.BeginObject();

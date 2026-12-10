@@ -36,6 +36,7 @@ struct ProgressionRoom {
   std::vector<int> object_ids;        // unique, sorted
   std::vector<int> collision_values;  // custom collision overrides, unique
   std::string object_stream_error;    // empty when the room loaded cleanly
+  int big_key_lock_objects = 0;       // raw 0xF98 placements, including repeats
 };
 
 // ---------------------------------------------------------------------------
@@ -85,6 +86,7 @@ struct DungeonKeyBalance {
   int balance = 0;               // small_keys - small_key_doors
   int big_key_sources = 0;
   int big_key_sinks = 0;
+  std::map<int, int> big_key_lock_objects_by_room;
   // UnopenableBigKeyDoor (0x2C) entries: listed, not counted as sinks.
   std::vector<int> unopenable_big_key_door_rooms;
   // ok, short, no_big_key or surplus (in that priority: short first).
