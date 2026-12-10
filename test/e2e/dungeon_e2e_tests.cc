@@ -30,8 +30,7 @@ void RegisterDungeonE2ETests(ImGuiTestEngine* engine, Controller* controller) {
   // Smoke Tests (dungeon_editor_smoke_test.h)
   // =========================================================================
   {
-    ImGuiTest* test =
-        IM_REGISTER_TEST(engine, "DungeonE2E", "SmokeTest");
+    ImGuiTest* test = IM_REGISTER_TEST(engine, "DungeonE2E", "SmokeTest");
     test->TestFunc = E2ETest_DungeonEditorV2SmokeTest;
     test->UserData = controller;
   }
@@ -47,8 +46,8 @@ void RegisterDungeonE2ETests(ImGuiTestEngine* engine, Controller* controller) {
   }
 
   {
-    ImGuiTest* test =
-        IM_REGISTER_TEST(engine, "DungeonE2E_ObjectDrawing", "MultiLayerObjects");
+    ImGuiTest* test = IM_REGISTER_TEST(engine, "DungeonE2E_ObjectDrawing",
+                                       "MultiLayerObjects");
     test->TestFunc = yaze::test::E2ETest_DungeonObjectDrawing_MultiLayerObjects;
     test->UserData = controller;
   }
@@ -61,9 +60,10 @@ void RegisterDungeonE2ETests(ImGuiTestEngine* engine, Controller* controller) {
   }
 
   {
-    ImGuiTest* test =
-        IM_REGISTER_TEST(engine, "DungeonE2E_ObjectDrawing", "ObjectRepositioning");
-    test->TestFunc = yaze::test::E2ETest_DungeonObjectDrawing_ObjectRepositioning;
+    ImGuiTest* test = IM_REGISTER_TEST(engine, "DungeonE2E_ObjectDrawing",
+                                       "ObjectRepositioning");
+    test->TestFunc =
+        yaze::test::E2ETest_DungeonObjectDrawing_ObjectRepositioning;
     test->UserData = controller;
   }
 
@@ -71,8 +71,7 @@ void RegisterDungeonE2ETests(ImGuiTestEngine* engine, Controller* controller) {
   // Canvas Interaction Tests (dungeon_canvas_interaction_test.h)
   // =========================================================================
   {
-    ImGuiTest* test =
-        IM_REGISTER_TEST(engine, "DungeonE2E_Canvas", "PanZoom");
+    ImGuiTest* test = IM_REGISTER_TEST(engine, "DungeonE2E_Canvas", "PanZoom");
     test->TestFunc = E2ETest_DungeonCanvas_PanZoom;
     test->UserData = controller;
   }
@@ -85,8 +84,7 @@ void RegisterDungeonE2ETests(ImGuiTestEngine* engine, Controller* controller) {
   }
 
   {
-    ImGuiTest* test =
-        IM_REGISTER_TEST(engine, "DungeonE2E_Canvas", "GridSnap");
+    ImGuiTest* test = IM_REGISTER_TEST(engine, "DungeonE2E_Canvas", "GridSnap");
     test->TestFunc = E2ETest_DungeonCanvas_GridSnap;
     test->UserData = controller;
   }
@@ -102,15 +100,13 @@ void RegisterDungeonE2ETests(ImGuiTestEngine* engine, Controller* controller) {
   // Layer Rendering Tests (dungeon_layer_rendering_test.h)
   // =========================================================================
   {
-    ImGuiTest* test =
-        IM_REGISTER_TEST(engine, "DungeonE2E_Layer", "ToggleBG1");
+    ImGuiTest* test = IM_REGISTER_TEST(engine, "DungeonE2E_Layer", "ToggleBG1");
     test->TestFunc = yaze::test::E2ETest_DungeonLayers_ToggleBG1;
     test->UserData = controller;
   }
 
   {
-    ImGuiTest* test =
-        IM_REGISTER_TEST(engine, "DungeonE2E_Layer", "ToggleBG2");
+    ImGuiTest* test = IM_REGISTER_TEST(engine, "DungeonE2E_Layer", "ToggleBG2");
     test->TestFunc = yaze::test::E2ETest_DungeonLayers_ToggleBG2;
     test->UserData = controller;
   }
