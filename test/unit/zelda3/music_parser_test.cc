@@ -306,7 +306,7 @@ TEST_F(SpcSerializerTest, ZeroCommandOperandDoesNotTerminateTrack) {
   ASSERT_EQ(first_track, 20);
   ASSERT_EQ(second_track, first_track + 3);
   EXPECT_THAT(std::vector<uint8_t>(data.begin() + first_track,
-                                  data.begin() + second_track),
+                                   data.begin() + second_track),
               ::testing::ElementsAre(0xED, 0x00, kTrackEnd));
   EXPECT_THAT(std::vector<uint8_t>(data.begin() + second_track, data.end()),
               ::testing::ElementsAre(0xE0, 0x00, kTrackEnd));
