@@ -41,7 +41,7 @@ struct DoorFramePatternSet {
 };
 
 // Read-only runtime view resolved for a single dungeon room from a compiled
-// WKPM v1 (WSR1 / WSR2 / WSR3) wall-kit metadata block or project wall-kit
+// WKPM v1 (WSR1 / WSR2 / WSR3 / WSR4) wall-kit metadata block or project wall-kit
 // profile. Never write these resolved overrides back into room headers,
 // object caches, or source files.
 struct WallKitRoomProfile {
@@ -67,7 +67,7 @@ struct WallKitRoomProfile {
 };
 
 // Parsed header and validated table pointers for a compiled WKPM v1 (WSR1, WSR2,
-// or WSR3) dungeon wall-kit render metadata block embedded in a LoROM image.
+// WSR3 or WSR4) dungeon wall-kit render metadata block embedded in a LoROM image.
 struct DungeonWallKitMetadata {
   static constexpr uint8_t kSupportedVersion = 1;
   static constexpr size_t kDispatchPc = 0x6636;
@@ -75,6 +75,8 @@ struct DungeonWallKitMetadata {
   static constexpr size_t kDescriptorBytes = 40;    // "WSR1", u16, 4*u8, 10*dl
   static constexpr size_t kDescriptorBytesV2 = 55;  // WSR1 + 3*u8 + 4*dl
   static constexpr size_t kDescriptorBytesV3 = 63;  // WSR2 + 2*u8 + 2*dl
+  // WSR4 keeps the WSR3 header and adds a mandatory NGX1 pointer after the
+  // DFR1 records/terminator and optional APR1 style list.
   static constexpr size_t kSub1ClassCount = 0xF8;
   static constexpr size_t kSub2ClassCount = 0x40;
   static constexpr size_t kKitHighMaskBytes = 64;

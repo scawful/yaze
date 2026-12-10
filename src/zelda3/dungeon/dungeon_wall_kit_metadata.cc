@@ -134,8 +134,9 @@ absl::StatusOr<std::optional<DungeonWallKitMetadata>> LoadWallKitMetadata(
                              &metadata.descriptor)) {
       return MalformedDescriptorError();
     }
-  } else if (MatchesMagic(bytes, desc_pc, "WSR3")) {
-    metadata.metadata_version = 3;
+  } else if (MatchesMagic(bytes, desc_pc, "WSR3") ||
+             MatchesMagic(bytes, desc_pc, "WSR4")) {
+    metadata.metadata_version = MatchesMagic(bytes, desc_pc, "WSR4") ? 4 : 3;
     if (!TryResolveLoRomSpan(bytes, descriptor_snes,
                              DungeonWallKitMetadata::kDescriptorBytesV3,
                              &metadata.descriptor)) {
@@ -628,6 +629,7 @@ DungeonWallKitMetadata::ResolveProfile(
       if (bytes[terminator] != 0)
         return MalformedDescriptorError();
       std::array<bool, 256> apron_styles{};
+      size_t extension_bytes = df_bytes;
       if (MatchesMagic(bytes, terminator + 1, "APR1")) {
         if (!TryResolveLoRomSpan(bytes, door_frame_style_table.snes,
                                  df_bytes + 5, nullptr))
@@ -651,6 +653,36 @@ DungeonWallKitMetadata::ResolveProfile(
           if (!has_frame)
             return MalformedDescriptorError();
           apron_styles[style] = true;
+        }
+        extension_bytes += 5 + count;
+      }
+      bool native_grand_exit = false;
+      if (metadata_version >= 4) {
+        if (!TryResolveLoRomSpan(bytes, door_frame_style_table.snes,
+                                 extension_bytes + 3, nullptr)) {
+          return MalformedDescriptorError();
+        }
+        const uint32_t native_snes =
+            ReadLe24(bytes, door_frame_style_table.pc + extension_bytes);
+        WallKitTablePointer native_table;
+        if (!TryResolveLoRomSpan(bytes, native_snes, 6, &native_table) ||
+            !MatchesMagic(bytes, native_table.pc, "NGX1")) {
+          return MalformedDescriptorError();
+        }
+        const size_t count = ReadLe16(bytes, native_table.pc + 4);
+        if (count > room_count ||
+            !TryResolveLoRomSpan(bytes, native_snes, 6 + count * 2, nullptr)) {
+          return MalformedDescriptorError();
+        }
+        std::vector<bool> seen(room_count, false);
+        for (size_t i = 0; i < count; ++i) {
+          const uint16_t native_room =
+              ReadLe16(bytes, native_table.pc + 6 + i * 2);
+          if (native_room >= room_count || seen[native_room]) {
+            return MalformedDescriptorError();
+          }
+          seen[native_room] = true;
+          native_grand_exit |= native_room == room_id;
         }
       }
       for (size_t i = 0; i < door_frame_style_count; ++i) {
@@ -722,6 +754,9 @@ DungeonWallKitMetadata::ResolveProfile(
           if (!status.ok()) {
             return status;
           }
+        }
+        if (native_grand_exit) {
+          patterns.grand_exit_s.clear();
         }
         if (!patterns.empty()) {
           result.door_frames = std::move(patterns);
