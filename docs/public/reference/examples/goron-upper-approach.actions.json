@@ -1,0 +1,32 @@
+{
+  "schema": "yaze.dungeon.action_graph.v1",
+  "rom_sha256": "d53a60124de8329723afe715e35a1b8d63973379ca5afb50b638ee9d6d6a1512",
+  "portals": ["89-upper-west", "88-peg-gap", "78-south-door"],
+  "unmodeled_mechanics": [
+    "Acquiring the initial upper west position before Hammer",
+    "Enemy movement, damage and magic consumption in live play",
+    "Door trigger and arrival behavior during gameplay"
+  ],
+  "arcs": [
+    {
+      "id": "walk-to-gap",
+      "from": "89-upper-west",
+      "to": "88-peg-gap",
+      "action": "Walk from the upper west door to the gap in the peg rows",
+      "trace_ref": "Reproducible foot-only dungeon-path-audit witness, states 0..35, ending in room 0x88 at Tile8 (32,10). See the paired command in dungeon-design-validation.md. Zero resource use is an authored assumption.",
+      "required_items": [],
+      "hp_cost": {"green": 0, "blue": 0, "red": 0},
+      "magic_cost": {"normal": 0, "half": 0, "quarter": 0}
+    },
+    {
+      "id": "walk-to-miniboss-door",
+      "from": "88-peg-gap",
+      "to": "78-south-door",
+      "action": "Walk north through the gap to the miniboss entrance",
+      "trace_ref": "Same foot-only witness, states 35..43, ending in room 0x78 at Tile8 (31,60). Zero resource use is an authored assumption.",
+      "required_items": [],
+      "hp_cost": {"green": 0, "blue": 0, "red": 0},
+      "magic_cost": {"normal": 0, "half": 0, "quarter": 0}
+    }
+  ]
+}

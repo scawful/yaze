@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <fstream>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -22,6 +23,7 @@
 #include "rom/transaction.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_collision.h"
+#include "zelda3/dungeon/dungeon_action_route.h"
 #include "zelda3/dungeon/dungeon_fun_metrics.h"
 #include "zelda3/dungeon/dungeon_kit_route.h"
 #include "zelda3/dungeon/dungeon_path_audit.h"
@@ -645,6 +647,156 @@ absl::StatusOr<std::set<std::string>> ParseKitNames(const std::string& text) {
   return names;
 }
 
+bool ActionOptionPresent(const resources::ArgumentParser& p, const char* key) {
+  return p.HasFlag(key) || p.GetString(key).has_value();
+}
+
+bool HasActionRouteArgs(const resources::ArgumentParser& p) {
+  for (auto key : {"action-graph", "scenario", "optional-items", "hp", "magic",
+                   "mail", "magic-upgrade"})
+    if (ActionOptionPresent(p, key))
+      return true;
+  return false;
+}
+
+absl::Status ValidateActionRoute(const resources::ArgumentParser& p) {
+  RETURN_IF_ERROR(p.RequireArgs({"action-graph", "from", "to"}));
+  for (auto key : {"all", "assert", "receipt", "oracle-root", "room", "rooms",
+                   "entrance", "only-issues", "feather-span", "allow-cart"})
+    if (ActionOptionPresent(p, key))
+      return absl::InvalidArgumentError(
+          "Action graph cannot be combined with --" + std::string(key));
+  for (auto key : {"action-graph", "from", "to", "entry-profiles", "entry-stop",
+                   "scenario", "optional-items", "kit", "without", "hp",
+                   "magic", "mail", "magic-upgrade"}) {
+    if (!ActionOptionPresent(p, key))
+      continue;
+    auto value = p.GetString(key);
+    if (!value || value->empty() || value->starts_with("--") ||
+        p.GetStrings(key).size() != 1)
+      return absl::InvalidArgumentError("Expected one value for --" +
+                                        std::string(key));
+  }
+  if (ActionOptionPresent(p, "entry-profiles") ||
+      ActionOptionPresent(p, "entry-stop") ||
+      ActionOptionPresent(p, "scenario") ||
+      ActionOptionPresent(p, "optional-items")) {
+    RETURN_IF_ERROR(
+        p.RequireArgs({"entry-profiles", "entry-stop", "scenario"}));
+    if (ActionOptionPresent(p, "kit") || ActionOptionPresent(p, "hp") ||
+        ActionOptionPresent(p, "magic"))
+      return absl::InvalidArgumentError(
+          "Choose an entry scenario or explicit kit and resource amounts");
+  } else {
+    RETURN_IF_ERROR(p.RequireArgs({"kit", "hp", "magic"}));
+  }
+  return absl::OkStatus();
+}
+absl::Status EmitActionRoute(Rom& rom, const resources::ArgumentParser& p,
+                             resources::OutputFormatter& out) {
+  zelda3::DungeonActionBudget q;
+  q.from = *p.GetString("from");
+  q.to = *p.GetString("to");
+  nlohmann::json metadata;
+  std::optional<zelda3::DungeonEntryProfile> profile;
+  if (auto path = p.GetString("entry-profiles")) {
+    ASSIGN_OR_RETURN(auto before, core::ComputeSourceArtifactFileSha256(*path));
+    ASSIGN_OR_RETURN(profile, zelda3::ReadDungeonEntryProfile(
+                                  *path, *p.GetString("entry-stop")));
+    ASSIGN_OR_RETURN(auto after, core::ComputeSourceArtifactFileSha256(*path));
+    if (before != after)
+      return absl::AbortedError("Entry profiles changed during read");
+    auto scenario = *p.GetString("scenario");
+    if (scenario == "low") {
+      q.hp = profile->current_hp_min;
+      q.magic = profile->magic_min;
+    } else if (scenario == "typical") {
+      q.hp = 8 * profile->capacity_reference;
+      q.magic = (profile->magic_min + profile->magic_max) / 2;
+    } else if (scenario == "high") {
+      q.hp = 8 * profile->capacity_max;
+      q.magic = profile->magic_max;
+    } else
+      return absl::InvalidArgumentError(
+          "Expected scenario low, typical, or high");
+    q.inventory.insert(profile->available_items.begin(),
+                       profile->available_items.end());
+    std::set<std::string> selected;
+    if (auto s = p.GetString("optional-items")) {
+      ASSIGN_OR_RETURN(selected, ParseKitNames(*s));
+      for (const auto& item : selected) {
+        if (std::find(profile->optional_items.begin(),
+                      profile->optional_items.end(),
+                      item) == profile->optional_items.end())
+          return absl::InvalidArgumentError(
+              "Item is outside the profile's optional inventory: " + item);
+        q.inventory.insert(item);
+      }
+    }
+    metadata = {
+        {"stop", profile->stop},
+        {"scenario", scenario},
+        {"catalog_sha256", after},
+        {"source", profile->source},
+        {"selected_optional_items", selected},
+        {"resource_policy",
+         "low: minimum current HP and magic; typical: full reference hearts "
+         "and midpoint magic; high: full maximum hearts and magic"}};
+  } else {
+    ASSIGN_OR_RETURN(q.inventory, ParseKitNames(*p.GetString("kit")));
+    ASSIGN_OR_RETURN(q.hp, p.GetInt("hp"));
+    ASSIGN_OR_RETURN(q.magic, p.GetInt("magic"));
+  }
+  if (auto s = p.GetString("without")) {
+    ASSIGN_OR_RETURN(q.withheld, ParseKitNames(*s));
+  }
+  const auto carried = [&](const std::string& item) {
+    return q.inventory.contains(item) && !q.withheld.contains(item);
+  };
+  q.mail = p.GetString("mail").value_or(carried("red_mail")    ? "red"
+                                        : carried("blue_mail") ? "blue"
+                                                               : "green");
+  q.magic_upgrade = p.GetString("magic-upgrade")
+                        .value_or(carried("quarter_magic") ? "quarter"
+                                  : carried("half_magic")  ? "half"
+                                                           : "normal");
+  if (profile) {
+    const auto mail = zelda3::ParseMailTier(q.mail);
+    if (!mail ||
+        std::find(profile->mail.begin(), profile->mail.end(), *mail) ==
+            profile->mail.end() ||
+        std::find(profile->magic_upgrades.begin(),
+                  profile->magic_upgrades.end(),
+                  q.magic_upgrade) == profile->magic_upgrades.end())
+      return absl::InvalidArgumentError(
+          "Selected mail or upgrade outside the entry profile");
+  }
+  std::ifstream f(*p.GetString("action-graph"),
+                  std::ios::binary | std::ios::ate);
+  if (!f)
+    return absl::NotFoundError("Cannot open action graph");
+  auto size = f.tellg();
+  if (size < 0 || size > 4 * 1024 * 1024)
+    return absl::InvalidArgumentError(
+        "Action graph exceeds 4 MiB or cannot be read");
+  std::string bytes(static_cast<size_t>(size), char{});
+  f.seekg(0);
+  if (!f.read(bytes.data(), size))
+    return absl::DataLossError("Cannot read action graph");
+  const auto sha = core::ComputeSourceArtifactSha256(
+      {reinterpret_cast<const char*>(rom.data()), rom.size()});
+  ASSIGN_OR_RETURN(auto result,
+                   zelda3::FindDeclaredDungeonActionRoutes(bytes, sha, q));
+  result["action_graph_sha256"] = core::ComputeSourceArtifactSha256(bytes);
+  if (profile)
+    result["entry_profile"] = std::move(metadata);
+  out.BeginObject("Dungeon Action Route");
+  for (auto i = result.begin(); i != result.end(); ++i)
+    out.AddRawJsonField(i.key(), i.value().dump());
+  out.EndObject();
+  return absl::OkStatus();
+}
+
 absl::Status EmitKitRoute(Rom& rom, const std::vector<int>& rooms,
                           const zelda3::DungeonPathAuditOptions& options,
                           const resources::ArgumentParser& parser,
@@ -821,6 +973,8 @@ absl::Status EvaluateD4Replay(const Rom& rom,
 
 absl::Status DungeonPathAuditCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
+  if (HasActionRouteArgs(parser))
+    return ValidateActionRoute(parser);
   if (parser.GetString("assert") || parser.GetString("receipt") ||
       parser.GetString("oracle-root") || parser.HasFlag("assert") ||
       parser.HasFlag("receipt") || parser.HasFlag("oracle-root")) {
@@ -874,6 +1028,8 @@ absl::Status DungeonPathAuditCommandHandler::ValidateArgs(
 absl::Status DungeonPathAuditCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
+  if (parser.GetString("action-graph"))
+    return EmitActionRoute(*rom, parser, formatter);
   if (parser.GetString("assert"))
     return EvaluateD4Replay(*rom, parser, formatter);
   zelda3::DungeonPathAuditOptions options;

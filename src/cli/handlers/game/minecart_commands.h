@@ -38,7 +38,12 @@ class DungeonPathAuditCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "dungeon-path-audit [--room <hex> | --rooms <hex,hex,...> | "
-           "--entrance <hex> | --all | --assert <check> --receipt <file> "
+           "--entrance <hex> | --all | --action-graph <file> --from <portal> "
+           "--to <portal> "
+           " (--kit <names> --hp <1..160> --magic <0..128> | --entry-profiles "
+           "<file> --entry-stop <id> --scenario low|typical|high "
+           "[--optional-items <names>]) [--without <names>] [--mail <tier>] "
+           "[--magic-upgrade <tier>] | --assert <check> --receipt <file> "
            "--oracle-root <trusted_checkout>] [--feather-span <tiles>] "
            "[--from <portal_or_anchor> --to <portal_or_anchor> "
            "(--kit <names> | --entry-profiles <file> --entry-stop <id>) "

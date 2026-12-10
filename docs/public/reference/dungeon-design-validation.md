@@ -38,3 +38,28 @@ The second query withholds the Hammer and finds candidate movement through a par
 In Fun & Difficulty → Route pacing, enter the visited rooms in order. Measure the route, keep a baseline, edit and measure again. Dungeon entry kit loads the same project profiles as the CLI. Open a route plan to see authored interactions, evidence and reference comparisons beside the room. For a saved pair of cartridges, add `--baseline-rom=FILE` to `dungeon-fun-score --route=...`. The report includes both ROM hashes and changes by visit index.
 
 The Goron firing-floor example compares the same player decision against a bank shot in Moonlit Grotto, tracking a magnetic ball in Explorer's Crypt, and a ranged crystal switch in Tower of Hera. It also includes the actual Goron review. Try it with `--route=D7,C8,D7` and `--route-plan=docs/public/reference/examples/goron-firing-floor.route.json`. A visible aiming mark can improve the shot while combat counts stay identical. Use the cited question and native camera frames to judge that change. [Loadable reference plan](examples/goron-firing-floor.route.json)
+
+## Compare surviving action routes
+
+Use an action graph when the designer has identified specific portal-to-portal actions and can declare their costs. Each arc names the action, required items and a trace reference. It supplies HP costs for green, blue and red mail in eighths of a heart, and magic costs for normal, half and quarter magic in native meter units. An optional `reach` object gives integer `distance`, `maximum` and a common `unit` of `pixels`, `tile8` or `tile16`. The input hash must match the loaded cartridge.
+
+The checked-in Goron example covers the **upper west position in $89 through the peg gap in $88 to the $78 door** on the private parked-cart cartridge. Reproduce the cited geometry with the first command. The second command asks whether the supplied actions fit a depleted player's budget. Its zero HP and magic costs are modeling assumptions. The approach to that starting position and damage during play remain open.
+
+```sh
+z3ed dungeon-path-audit --rom="$cart" --rooms=0x78,0x88,0x89 \
+  '--from=0x89:door_W_pos0_0x00(2,15)' '--to=0x78:door_S_pos7_0x00(30,58)' \
+  --kit=foot --without=hammer,feather,cart --format=json
+
+graph=docs/public/reference/examples/goron-upper-approach.actions.json
+z3ed dungeon-path-audit --rom="$cart" --action-graph="$graph" \
+  --from=89-upper-west --to=78-south-door --kit=foot --hp=1 --magic=0 --format=json
+
+z3ed dungeon-path-audit --rom="$cart" --action-graph="$graph" \
+  --from=89-upper-west --to=78-south-door \
+  --entry-profiles="$oracle/Data/qa/dungeon_entry_profiles.json" --entry-stop=D6 \
+  --scenario=typical --optional-items=blue_mail,half_magic --without=hammer --format=json
+```
+
+The search returns one ordered witness for each nondominated remaining HP and magic pair. An action that spends all current HP is lethal. Spending the last magic unit is allowed. Each witness reports per-step costs, the final resources and its citations. A zero-cost cycle cannot produce a second witness with the same budget. When no declared path survives, the result is `unknown_no_feasible_declared_route`; the graph also lists unmodeled mechanics and arcs blocked at the explored states.
+
+Profile scenarios use the catalog's minimum current HP and magic for `low`, full reference hearts and midpoint magic for `typical`, and full maximum hearts and magic for `high`. These are sensitivity cases. Optional pickups require explicit selection. The highest carried mail and magic upgrade apply by default. Use `--mail` and `--magic-upgrade` to choose a lower carried tier. Withheld inventory and items earned inside the dungeon are excluded from the starting kit.

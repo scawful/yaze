@@ -1,4 +1,5 @@
 #include "zelda3/dungeon/dungeon_path_audit.h"
+#include "zelda3/dungeon/dungeon_action_route.h"
 #include "zelda3/dungeon/dungeon_kit_route.h"
 
 #include <algorithm>
@@ -836,4 +837,167 @@ TEST(DungeonPathAuditCliTest, ValidateArgsAndRunOnSyntheticRom) {
 }
 
 }  // namespace
+namespace {
+using ActionJson = nlohmann::json;
+
+ActionJson DeclaredArc(std::string id, std::string from, std::string to, int hp,
+                       int magic) {
+  return {
+      {"id", id},
+      {"action", "fixture: " + id},
+      {"from", from},
+      {"to", to},
+      {"required_items", ActionJson::array()},
+      {"trace_ref", "test fixture: explicit costs for " + id},
+      {"hp_cost", {{"green", hp}, {"blue", hp}, {"red", hp}}},
+      {"magic_cost", {{"normal", magic}, {"half", magic}, {"quarter", magic}}}};
+}
+
+ActionJson BudgetFixture() {
+  auto hazard = DeclaredArc("hazard", "source", "goal", 8, 0);
+  hazard["hp_cost"]["blue"] = 4;
+  auto spell = DeclaredArc("spell", "source", "goal", 0, 8);
+  spell["required_items"] = {"fire_rod"};
+  spell["magic_cost"]["half"] = 4;
+  auto span = DeclaredArc("jump", "source", "goal", 0, 0);
+  span["reach"] = {{"unit", "tile8"}, {"distance", 4}, {"maximum", 3}};
+  return {{"schema", "yaze.dungeon.action_graph.v1"},
+          {"rom_sha256", std::string(64, 'a')},
+          {"portals", {"source", "mid", "goal"}},
+          {"unmodeled_mechanics", {"enemy timing"}},
+          {"arcs",
+           {hazard, spell, span, DeclaredArc("detour", "source", "mid", 1, 1),
+            DeclaredArc("finish", "mid", "goal", 0, 0),
+            DeclaredArc("wait", "mid", "mid", 0, 0)}}};
+}
+
+TEST(DungeonActionRouteTest, ParetoTradeoffsAndWitnesses) {
+  auto graph = BudgetFixture();
+  DungeonActionBudget q;
+  q.from = "source";
+  q.to = "goal";
+  q.hp = 12;
+  q.magic = 8;
+  q.inventory = {"fire_rod"};
+  auto result = FindDeclaredDungeonActionRoutes(
+      graph.dump(), graph["rom_sha256"].get<std::string>(), q);
+  ASSERT_TRUE(result.ok()) << result.status();
+  const auto& witnesses = result->at("witnesses");
+  ASSERT_EQ(witnesses.size(), 3);
+  std::set<std::pair<int, int>> survivors;
+  for (const auto& path : witnesses) {
+    survivors.emplace(path.at("remaining_hp").get<int>(),
+                      path.at("remaining_magic").get<int>());
+    EXPECT_EQ(path.at("steps").back().at("to"), "goal");
+    EXPECT_FALSE(
+        path.at("steps").front().at("trace_ref").get<std::string>().empty());
+  }
+  const std::set<std::pair<int, int>> expected = {{4, 8}, {12, 0}, {11, 7}};
+  EXPECT_EQ(survivors, expected);
+  EXPECT_EQ(result->at("arcs_blocked_at_explored_states").at("reach"),
+            ActionJson::array({"jump"}));
+}
+
+TEST(DungeonActionRouteTest, InexpensiveDetourAndLethalShortcut) {
+  const auto graph = BudgetFixture();
+  DungeonActionBudget q;
+  q.from = "source";
+  q.to = "goal";
+  q.hp = 8;
+  q.magic = 2;
+  q.inventory = {"fire_rod"};
+  q.withheld = {"fire_rod"};
+  auto result =
+      FindDeclaredDungeonActionRoutes(graph.dump(), std::string(64, 'a'), q);
+  ASSERT_TRUE(result.ok()) << result.status();
+  const auto& witnesses = result->at("witnesses");
+  ASSERT_EQ(witnesses.size(), 1);
+  EXPECT_EQ(witnesses[0]["remaining_hp"], 7);
+  EXPECT_EQ(witnesses[0]["remaining_magic"], 1);
+  EXPECT_EQ(witnesses[0]["steps"][0]["arc"], "detour");
+  EXPECT_EQ(result->at("arcs_blocked_at_explored_states").at("items"),
+            ActionJson::array({"spell"}));
+  q.hp = 1;
+  q.magic = 0;
+  result =
+      FindDeclaredDungeonActionRoutes(graph.dump(), std::string(64, 'a'), q);
+  ASSERT_TRUE(result.ok());
+  EXPECT_EQ(result->at("status"), "unknown_no_feasible_declared_route");
+  EXPECT_TRUE(result->at("witnesses").empty());
+  EXPECT_EQ(result->at("unmodeled_mechanics"),
+            ActionJson::array({"enemy timing"}));
+}
+
+TEST(DungeonActionRouteTest, TiersAndMeasuredReach) {
+  auto graph = BudgetFixture();
+  DungeonActionBudget q;
+  q.from = "source";
+  q.to = "goal";
+  q.hp = 5;
+  q.magic = 4;
+  q.inventory = {"blue_mail", "half_magic", "fire_rod"};
+  q.mail = "blue";
+  q.magic_upgrade = "half";
+  auto result =
+      FindDeclaredDungeonActionRoutes(graph.dump(), std::string(64, 'a'), q);
+  ASSERT_TRUE(result.ok()) << result.status();
+  ASSERT_EQ(result->at("witnesses").size(), 3);
+  graph["arcs"][2]["reach"]["maximum"] = 4;
+  result =
+      FindDeclaredDungeonActionRoutes(graph.dump(), std::string(64, 'a'), q);
+  ASSERT_TRUE(result.ok());
+  ASSERT_EQ(result->at("witnesses").size(), 1);
+  EXPECT_EQ(result->at("witnesses")[0]["steps"][0]["reach"]["unit"], "tile8");
+  q.withheld.insert("blue_mail");
+  EXPECT_FALSE(
+      FindDeclaredDungeonActionRoutes(graph.dump(), std::string(64, 'a'), q)
+          .ok());
+}
+
+TEST(DungeonActionRouteTest,
+     RejectsWrongCartAndMalformedCostsEvenOnUnselectedTier) {
+  auto graph = BudgetFixture();
+  DungeonActionBudget q;
+  q.from = "source";
+  q.to = "goal";
+  q.hp = 8;
+  q.magic = 0;
+  EXPECT_EQ(
+      FindDeclaredDungeonActionRoutes(graph.dump(), std::string(64, 'b'), q)
+          .status()
+          .code(),
+      absl::StatusCode::kFailedPrecondition);
+  for (const ActionJson& invalid :
+       {ActionJson(-1), ActionJson(0.5), ActionJson("0")}) {
+    graph["arcs"][0]["hp_cost"]["red"] = invalid;
+    EXPECT_FALSE(
+        FindDeclaredDungeonActionRoutes(graph.dump(), std::string(64, 'a'), q)
+            .ok());
+  }
+}
+
+TEST(DungeonActionRouteTest, HandlerSeparatesGraphAndGeometryInputs) {
+  cli::handlers::DungeonPathAuditCommandHandler handler;
+  using cli::resources::ArgumentParser;
+  std::vector<std::string> args = {"--action-graph=fixture.json",
+                                   "--from",
+                                   "source",
+                                   "--to=goal",
+                                   "--kit=foot",
+                                   "--hp=1",
+                                   "--magic",
+                                   "0"};
+  EXPECT_TRUE(handler.ValidateArgs(ArgumentParser(args)).ok());
+  args.push_back("--room=0x89");
+  EXPECT_FALSE(handler.ValidateArgs(ArgumentParser(args)).ok());
+  std::vector<std::string> profile = {"--action-graph",     "g",
+                                      "--from=s",           "--to=t",
+                                      "--entry-profiles=p", "--entry-stop=D6",
+                                      "--scenario=low"};
+  EXPECT_TRUE(handler.ValidateArgs(ArgumentParser(profile)).ok());
+  profile.push_back("--kit=hammer");
+  EXPECT_FALSE(handler.ValidateArgs(ArgumentParser(profile)).ok());
+}
+}  // namespace
+
 }  // namespace yaze::zelda3

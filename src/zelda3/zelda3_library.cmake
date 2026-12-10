@@ -70,6 +70,7 @@ set(
   zelda3/dungeon/room_object.cc
   zelda3/dungeon/dungeon_design_audit.cc
   zelda3/dungeon/dungeon_fun_metrics.cc
+  zelda3/dungeon/dungeon_action_route.cc
   zelda3/dungeon/dungeon_key_order.cc
   zelda3/dungeon/dungeon_path_audit.cc
   zelda3/dungeon/minecart_audit.cc
