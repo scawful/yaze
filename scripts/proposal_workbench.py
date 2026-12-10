@@ -6,6 +6,7 @@ No operation writes the original project, imports pixel mockups, or launches app
 """
 import argparse
 import configparser
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -318,6 +319,32 @@ def validate_paths(root, config):
     return rom
 
 
+def prepare_bundle_manifest(draft, history, rom_rel):
+    """Preserve the inherited receipt and describe the actual copied draft."""
+    manifest = draft / "manifest.json"
+    data = {}
+    if manifest.exists():
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Bundle manifest.json must contain an object")
+        manifest.rename(history / manifest.name)
+    with (draft / rom_rel).open("rb") as stream:
+        checksum = hashlib.file_digest(stream, "sha1").hexdigest()
+    config = descriptor(draft / "project.yaze")
+    now = datetime.now(timezone.utc).isoformat()
+    data.setdefault("version", 2)
+    data.setdefault("createdAt", now)
+    data["lastModifiedAt"] = now
+    data["name"] = config.get("project", "name", fallback="Proposal draft")
+    data["romChecksum"] = checksum
+    if "rom_sha1" in data:
+        data["rom_sha1"] = checksum
+    # A copied draft was not saved by the source bundle's historical editor.
+    # Its original producer and checksum remain verbatim in inherited-history.
+    data.pop("editorProducer", None)
+    write_json(manifest, data)
+
+
 def sanitize_draft_hack_manifest(draft, rom_rel):
     """Rewrite draft hack_manifest build_pipeline paths to stay isolated and distinct."""
     draft_config = descriptor(draft / "project.yaze")
@@ -451,6 +478,7 @@ def prepare(project, output, domain, target, proposal_id, entrance=None,
     changes["project", "name"] = f"{config.get('project', 'name', fallback='Project')} — {proposal_id} draft"
     (draft / "project.yaze").write_text(replace_fields(text, changes))
     rom_rel = rom.relative_to(project).as_posix()
+    prepare_bundle_manifest(draft, history, rom_rel)
     sanitize_draft_hack_manifest(draft, rom_rel)
     validate_paths(draft, descriptor(draft / "project.yaze"))
     baseline_rom = output / "baseline.rom"
