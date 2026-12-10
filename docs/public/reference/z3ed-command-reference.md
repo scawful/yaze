@@ -453,6 +453,10 @@ commands that name the flag explicitly, such as `--native-source` imports and
 - `overworld-list-items --map <hex>`
 - `overworld-get-entrance --entrance <hex> [--experimental-page-tile16]` (read-only; the flag admits a revision-5 native page Tile16 ROM for inspection)
 - `overworld-tile-stats [--map <hex>] [--world <light|dark|special>] [--tile <hex> [--details]] [--top <n>]`
+- `overworld-tile16-workspace --map <hex> [--terrain-catalog <file>] [--biome-catalog <file>] [--scratch <file>] [--include-biome] [--include-scratch] [--catalog <file>]`
+  emits one agent JSON packet (free/used/pinned, material tags, duplicate
+  groups, optional biome + scratch). Contract:
+  `docs/public/reference/tile16-workspace-agents.md`.
 - `overworld-tile16-refs [--overlay-asm <file.asm>] [--free [--asm-root <dir>]] [--pins <pins.json>]`
 - `overworld-render --screen <hex> --out <file.png> [--overlays <list>] [--phase <0|1|2>] [--scale <float>]`
 - `overworld-add-sprite --screen <hex> --phase <0|1|2> --id <hex> --x <tile> --y <tile> [--replace-index <n>] [--write]`

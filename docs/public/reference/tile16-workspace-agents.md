@@ -2,7 +2,12 @@
 
 Agents building or auditing overworld maps should use one workspace packet
 instead of stitching inventory, reuse audit, terrain labels, biome recipes, and
-scratch brushes by hand.
+scratch brushes by hand. This document is the **only** agent content-planning
+contract for Tile16 / sheet work — do not invent a parallel catalog.
+
+Campaign scratch artifacts (Abyss reclaim example) live under yaze
+`.context/scratchpad/tile16-content-campaign/` (workspace JSON, remaps on a
+disposable ROM, sheet gates, scratch brushes, terrain catalog).
 
 ## Canonical flow
 
