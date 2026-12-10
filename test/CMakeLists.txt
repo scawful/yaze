@@ -488,6 +488,7 @@ if(YAZE_BUILD_TESTS)
     unit/rom/planned_writes_test.cc
     unit/rom/private_lyra_reservation_test.cc
     unit/emu/emulator_test.cc
+    unit/emu/breakpoint_manager_test.cc
     unit/emu/cpu_flags_test.cc
     unit/emu/underworld_tile_type_replay_test.cc
     unit/emu/snes_io_reset_test.cc

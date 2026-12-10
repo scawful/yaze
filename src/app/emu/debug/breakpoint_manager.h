@@ -3,7 +3,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -30,12 +32,18 @@ class BreakpointManager {
     READ,        // Break when this address is read
     WRITE,       // Break when this address is written
     ACCESS,      // Break when this address is read OR written
-    CONDITIONAL  // Break when condition evaluates to true
+    CONDITIONAL  // Execute at this address only when a condition matches
   };
 
   enum class CpuType {
     CPU_65816,  // Main CPU
     SPC700      // Audio CPU
+  };
+
+  struct ExecuteRegisters {
+    uint16_t a;
+    uint16_t x;
+    uint16_t y;
   };
 
   struct Breakpoint {
@@ -84,7 +92,15 @@ class BreakpointManager {
    * @param cpu Which CPU is executing
    * @return true if breakpoint hit
    */
-  bool ShouldBreakOnExecute(uint32_t pc, CpuType cpu);
+  bool ShouldBreakOnExecute(
+      uint32_t pc, CpuType cpu,
+      std::optional<ExecuteRegisters> registers = std::nullopt);
+
+  // One unsigned comparison (==, !=, <, <=, >, >=) against a decimal,
+  // $hex or 0xhex literal. Execute operands: A/X/Y (full registers), PC or
+  // address. Memory operands: value, PC or address. Only CONDITIONAL
+  // requires a nonempty expression. Invalid conditions never trigger.
+  static bool IsValidCondition(Type type, std::string_view condition);
 
   /**
    * @brief Check if execution should break on memory access
@@ -132,8 +148,6 @@ class BreakpointManager {
   uint32_t next_id_ = 1;
   const Breakpoint* last_hit_ = nullptr;
 
-  bool EvaluateCondition(const std::string& condition, uint32_t pc,
-                         uint32_t address, uint8_t value);
 };
 
 }  // namespace emu

@@ -125,8 +125,10 @@ int Emulator::get_interpolation_type() const {
 
 void Emulator::ConfigureCpuDebugCallbacks() {
   snes_.cpu().on_breakpoint_hit_ = [this](uint32_t pc) -> bool {
+    const auto& cpu = snes_.cpu();
     return breakpoint_manager_.ShouldBreakOnExecute(
-        pc, BreakpointManager::CpuType::CPU_65816);
+        pc, BreakpointManager::CpuType::CPU_65816,
+        BreakpointManager::ExecuteRegisters{cpu.A, cpu.X, cpu.Y});
   };
 
   snes_.cpu().on_instruction_executed_ =

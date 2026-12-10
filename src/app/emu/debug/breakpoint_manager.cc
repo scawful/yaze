@@ -1,11 +1,174 @@
 #include "app/emu/debug/breakpoint_manager.h"
 
 #include <algorithm>
+#include <charconv>
+#include <system_error>
 
 #include "util/log.h"
 
 namespace yaze {
 namespace emu {
+namespace {
+
+enum class Operand { kPc, kAddress, kValue, kA, kX, kY };
+enum class Comparison { kEq, kNe, kLt, kLe, kGt, kGe };
+
+struct Condition {
+  Operand operand;
+  Comparison comparison;
+  uint32_t literal;
+};
+
+std::string_view Trim(std::string_view text) {
+  constexpr std::string_view kWhitespace = " \t\n\r\f\v";
+  const auto first = text.find_first_not_of(kWhitespace);
+  if (first == std::string_view::npos) {
+    return {};
+  }
+  return text.substr(first, text.find_last_not_of(kWhitespace) - first + 1);
+}
+
+bool IsExecution(BreakpointManager::Type type) {
+  return type == BreakpointManager::Type::EXECUTE ||
+         type == BreakpointManager::Type::CONDITIONAL;
+}
+
+std::optional<Condition> ParseCondition(BreakpointManager::Type type,
+                                        std::string_view text) {
+  const auto operator_start = text.find_first_of("=!<>");
+  if (operator_start == std::string_view::npos) {
+    return std::nullopt;
+  }
+  const auto name = Trim(text.substr(0, operator_start));
+  const bool execution = IsExecution(type);
+  Operand operand;
+  uint32_t max_literal = 0xFFFFFF;
+  if (name == "pc" || name == "PC") {
+    operand = Operand::kPc;
+  } else if (name == "address") {
+    operand = Operand::kAddress;
+  } else if (!execution && name == "value") {
+    operand = Operand::kValue;
+    max_literal = 0xFF;
+  } else if (execution && (name == "A" || name == "a")) {
+    operand = Operand::kA;
+    max_literal = 0xFFFF;
+  } else if (execution && (name == "X" || name == "x")) {
+    operand = Operand::kX;
+    max_literal = 0xFFFF;
+  } else if (execution && (name == "Y" || name == "y")) {
+    operand = Operand::kY;
+    max_literal = 0xFFFF;
+  } else {
+    return std::nullopt;
+  }
+
+  const auto expr = text.substr(operator_start);
+  Comparison comparison;
+  size_t operator_length = 2;
+  if (expr.starts_with("==")) {
+    comparison = Comparison::kEq;
+  } else if (expr.starts_with("!=")) {
+    comparison = Comparison::kNe;
+  } else if (expr.starts_with("<=")) {
+    comparison = Comparison::kLe;
+  } else if (expr.starts_with(">=")) {
+    comparison = Comparison::kGe;
+  } else if (expr.front() == '<') {
+    comparison = Comparison::kLt;
+    operator_length = 1;
+  } else if (expr.front() == '>') {
+    comparison = Comparison::kGt;
+    operator_length = 1;
+  } else {
+    return std::nullopt;
+  }
+
+  auto literal = Trim(expr.substr(operator_length));
+  int base = 10;
+  if (literal.starts_with("$")) {
+    base = 16;
+    literal.remove_prefix(1);
+  } else if (literal.starts_with("0x") || literal.starts_with("0X")) {
+    base = 16;
+    literal.remove_prefix(2);
+  }
+  if (literal.empty()) {
+    return std::nullopt;
+  }
+  uint32_t number = 0;
+  const auto end = literal.data() + literal.size();
+  const auto [parsed_end, error] =
+      std::from_chars(literal.data(), end, number, base);
+  if (error != std::errc{} || parsed_end != end || number > max_literal) {
+    return std::nullopt;
+  }
+  return Condition{operand, comparison, number};
+}
+
+bool EvaluateCondition(
+    BreakpointManager::Type type, std::string_view condition, uint32_t pc,
+    uint32_t address, uint8_t value,
+    const std::optional<BreakpointManager::ExecuteRegisters>& registers) {
+  if (Trim(condition).empty()) {
+    return type != BreakpointManager::Type::CONDITIONAL;
+  }
+  const auto parsed = ParseCondition(type, condition);
+  if (!parsed) {
+    return false;
+  }
+  uint32_t actual = 0;
+  switch (parsed->operand) {
+    case Operand::kPc:
+      actual = pc;
+      break;
+    case Operand::kAddress:
+      actual = address;
+      break;
+    case Operand::kValue:
+      actual = value;
+      break;
+    case Operand::kA:
+    case Operand::kX:
+    case Operand::kY:
+      if (!registers) {
+        return false;
+      }
+      if (parsed->operand == Operand::kA) {
+        actual = registers->a;
+      } else if (parsed->operand == Operand::kX) {
+        actual = registers->x;
+      } else {
+        actual = registers->y;
+      }
+      break;
+  }
+
+  switch (parsed->comparison) {
+    case Comparison::kEq:
+      return actual == parsed->literal;
+    case Comparison::kNe:
+      return actual != parsed->literal;
+    case Comparison::kLt:
+      return actual < parsed->literal;
+    case Comparison::kLe:
+      return actual <= parsed->literal;
+    case Comparison::kGt:
+      return actual > parsed->literal;
+    case Comparison::kGe:
+      return actual >= parsed->literal;
+  }
+  return false;
+}
+
+}  // namespace
+
+bool BreakpointManager::IsValidCondition(Type type, std::string_view condition) {
+  if (Trim(condition).empty()) {
+    return type != Type::CONDITIONAL;
+  }
+  return ParseCondition(type, condition).has_value();
+}
 
 uint32_t BreakpointManager::AddBreakpoint(uint32_t address, Type type,
                                           CpuType cpu,
@@ -50,27 +213,20 @@ void BreakpointManager::SetEnabled(uint32_t id, bool enabled) {
   }
 }
 
-bool BreakpointManager::ShouldBreakOnExecute(uint32_t pc, CpuType cpu) {
+bool BreakpointManager::ShouldBreakOnExecute(
+    uint32_t pc, CpuType cpu, std::optional<ExecuteRegisters> registers) {
   for (auto& [id, bp] : breakpoints_) {
-    if (!bp.enabled || bp.cpu != cpu || bp.type != Type::EXECUTE) {
+    if (!bp.enabled || bp.cpu != cpu || !IsExecution(bp.type) ||
+        bp.address != pc ||
+        !EvaluateCondition(bp.type, bp.condition, pc, pc, 0, registers)) {
       continue;
     }
 
-    if (bp.address == pc) {
-      bp.hit_count++;
-      last_hit_ = &bp;
-
-      // Check condition if present
-      if (!bp.condition.empty()) {
-        if (!EvaluateCondition(bp.condition, pc, pc, 0)) {
-          continue;  // Condition not met
-        }
-      }
-
-      LOG_INFO("Breakpoint", "Hit breakpoint #%d at PC=$%06X (hits=%d)", id, pc,
-               bp.hit_count);
-      return true;
-    }
+    bp.hit_count++;
+    last_hit_ = &bp;
+    LOG_INFO("Breakpoint", "Hit breakpoint #%d at PC=$%06X (hits=%d)", id, pc,
+             bp.hit_count);
+    return true;
   }
   return false;
 }
@@ -99,16 +255,10 @@ bool BreakpointManager::ShouldBreakOnMemoryAccess(uint32_t address,
         continue;  // Not a memory breakpoint
     }
 
-    if (applies) {
+    if (applies && EvaluateCondition(bp.type, bp.condition, pc, address, value,
+                                     std::nullopt)) {
       bp.hit_count++;
       last_hit_ = &bp;
-
-      // Check condition if present
-      if (!bp.condition.empty()) {
-        if (!EvaluateCondition(bp.condition, pc, address, value)) {
-          continue;
-        }
-      }
 
       LOG_INFO(
           "Breakpoint",
@@ -174,24 +324,6 @@ void BreakpointManager::ResetHitCounts() {
   for (auto& [id, bp] : breakpoints_) {
     bp.hit_count = 0;
   }
-}
-
-bool BreakpointManager::EvaluateCondition(const std::string& condition,
-                                          uint32_t pc, uint32_t address,
-                                          uint8_t value) {
-  // Simple condition evaluation for now
-  // Future: Could integrate Lua or expression parser
-
-  if (condition.empty()) {
-    return true;  // No condition = always true
-  }
-
-  // Support simple comparisons: "value > 10", "value == 0xFF", etc.
-  // Format: "value OPERATOR number"
-
-  // For now, just return true (conditions not implemented yet)
-  // TODO: Implement proper expression evaluation
-  return true;
 }
 
 }  // namespace emu
