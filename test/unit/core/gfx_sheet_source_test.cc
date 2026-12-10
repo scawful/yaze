@@ -967,15 +967,10 @@ TEST_F(GfxSheetSourceTest,
 TEST_F(GfxSheetSourceTest, WorldSavePreservesSharedFileBindingMetadata) {
   spec["sheets"] =
       Json::array({{{"global_sheet", "0xDF"},
-                    {"worlds", {0}},
+                    {"worlds", {0, 3}},
                     {"source", "223.txt"},
                     {"decoded_sha256", GfxSheetSource::DecodedSha256(pixels)},
-                    {"why", "LW"}},
-                   {{"global_sheet", "0xDF"},
-                    {"worlds", {3}},
-                    {"source", "223.txt"},
-                    {"decoded_sha256", GfxSheetSource::DecodedSha256(pixels)},
-                    {"why", "Dungeon"}}});
+                    {"why", "Shared LW and Dungeon source"}}});
   Bind();
   auto source = GfxSheetSource::Load(project);
   ASSERT_TRUE(source.ok()) << source.status();
@@ -983,8 +978,10 @@ TEST_F(GfxSheetSourceTest, WorldSavePreservesSharedFileBindingMetadata) {
   changed[0] = 6;
   auto plan = source->Prepare(project, {}, {{{3, 0xDF}, changed}});
   ASSERT_TRUE(plan.ok()) << plan.status();
-  EXPECT_EQ(plan->world_sheets.at({0, 0xDF}).worlds, std::vector<uint8_t>({0}));
-  EXPECT_EQ(plan->world_sheets.at({3, 0xDF}).worlds, std::vector<uint8_t>({3}));
+  EXPECT_EQ(plan->world_sheets.at({0, 0xDF}).worlds,
+            std::vector<uint8_t>({0, 3}));
+  EXPECT_EQ(plan->world_sheets.at({3, 0xDF}).worlds,
+            std::vector<uint8_t>({0, 3}));
   EXPECT_EQ(plan->world_sheets.at({0, 0xDF}).pixels, changed);
   for (const auto& update : plan->updates)
     Write(update.target, update.after);
