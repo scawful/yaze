@@ -163,6 +163,26 @@ TEST_F(SheetSyncTest, SyncShowsStoreChangesInTheArena) {
   EXPECT_EQ(SyncArenaFromStore(state_), 0);
 }
 
+TEST_F(SheetSyncTest, WorldUndoDoesNotPaintTheCurrentlyDisplayedWorld) {
+  using World = zelda3::GfxSheetWindowWorld;
+  const auto visible = StoreSheet();
+  const std::vector<uint8_t> before(kSheetBytes, 3);
+  auto after = before;
+  after[9] = 6;
+  data_->source_world_sheet_pixels[3][kSheet] = after;
+  state_.oosg_edit_world = World::kLightWorld;
+  auto diff = MakeSheetPixelDiff(kSheet, before, after);
+  diff.world = World::kDungeon;
+  ASSERT_TRUE(ApplySheetPixelDiff(state_, diff, false).ok());
+  EXPECT_EQ(data_->source_world_sheet_pixels[3][kSheet], before);
+  EXPECT_EQ(StoreSheet(), visible);
+  EXPECT_EQ(bitmap_->vector(), visible);
+  EXPECT_TRUE(state_.oosg_modified_worlds.at(kSheet).contains(World::kDungeon));
+  ASSERT_TRUE(ApplySheetPixelDiff(state_, diff, true).ok());
+  EXPECT_EQ(data_->source_world_sheet_pixels[3][kSheet], after);
+  EXPECT_EQ(StoreSheet(), visible);
+}
+
 TEST_F(SheetSyncTest, UndoKeepsOnlyChangedPixelsAndReplaysThroughTheStore) {
   auto edited = Pattern();
   edited[1] = 7;
