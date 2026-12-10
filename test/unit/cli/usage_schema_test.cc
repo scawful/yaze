@@ -61,9 +61,9 @@ TEST(UsageSchemaTest, AlternativesAreNeverRequired) {
 }
 
 TEST(UsageSchemaTest, MultiFlagAlternativeDoesNotRequireWriteOutput) {
-  const auto schema = UsageParametersToJsonSchema(ParseUsageParameters(
-      "gfx-import --sheet <id> --png <file> "
-      "(--dry-run | --write --out <rom file>)"));
+  const auto schema = UsageParametersToJsonSchema(
+      ParseUsageParameters("gfx-import --sheet <id> --png <file> "
+                           "(--dry-run | --write --out <rom file>)"));
   EXPECT_EQ(schema["required"],
             nlohmann::ordered_json::array({"sheet", "png"}));
   EXPECT_EQ(schema["properties"]["out"]["description"], "rom file");
@@ -74,14 +74,12 @@ TEST(UsageSchemaTest, AlternativesOnlyAffectTheirOwnScope) {
       ParseUsageParameters("cmd --room <hex> "
                            "(--sprite-index <idx> | (--x <even> --y <even>)) "
                            "(--channel <0..31>) [--write]"),
-      ElementsAre(Flag("room", true, "hex"),
-                  Flag("sprite-index", false, "idx"), Flag("x", false, "even"),
-                  Flag("y", false, "even"), Flag("channel", true, "0..31"),
-                  Flag("write", false)));
-  EXPECT_THAT(
-      ParseUsageParameters("cmd --a <x> --b <y> | --c <z> --d <w>"),
-      ElementsAre(Flag("a", false, "x"), Flag("b", false, "y"),
-                  Flag("c", false, "z"), Flag("d", false, "w")));
+      ElementsAre(Flag("room", true, "hex"), Flag("sprite-index", false, "idx"),
+                  Flag("x", false, "even"), Flag("y", false, "even"),
+                  Flag("channel", true, "0..31"), Flag("write", false)));
+  EXPECT_THAT(ParseUsageParameters("cmd --a <x> --b <y> | --c <z> --d <w>"),
+              ElementsAre(Flag("a", false, "x"), Flag("b", false, "y"),
+                          Flag("c", false, "z"), Flag("d", false, "w")));
 }
 
 TEST(UsageSchemaTest, PlaceholdersWithSpacesStayIntactWithoutChoices) {
