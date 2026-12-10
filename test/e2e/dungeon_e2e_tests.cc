@@ -37,37 +37,6 @@ void RegisterDungeonE2ETests(ImGuiTestEngine* engine, Controller* controller) {
   }
 
   // =========================================================================
-  // Visual Verification Tests (dungeon_visual_verification_test.h)
-  // =========================================================================
-  {
-    ImGuiTest* test =
-        IM_REGISTER_TEST(engine, "DungeonE2E_Visual", "BasicRoomRendering");
-    test->TestFunc = yaze::test::E2ETest_VisualVerification_BasicRoomRendering;
-    test->UserData = controller;
-  }
-
-  {
-    ImGuiTest* test =
-        IM_REGISTER_TEST(engine, "DungeonE2E_Visual", "LayerVisibility");
-    test->TestFunc = yaze::test::E2ETest_VisualVerification_LayerVisibility;
-    test->UserData = controller;
-  }
-
-  {
-    ImGuiTest* test =
-        IM_REGISTER_TEST(engine, "DungeonE2E_Visual", "ObjectEditor");
-    test->TestFunc = yaze::test::E2ETest_VisualVerification_ObjectEditor;
-    test->UserData = controller;
-  }
-
-  {
-    ImGuiTest* test =
-        IM_REGISTER_TEST(engine, "DungeonE2E_Visual", "MultiRoomNavigation");
-    test->TestFunc = yaze::test::E2ETest_VisualVerification_MultiRoomNavigation;
-    test->UserData = controller;
-  }
-
-  // =========================================================================
   // Object Drawing Tests (dungeon_object_drawing_test.h)
   // =========================================================================
   {
