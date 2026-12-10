@@ -1,4 +1,5 @@
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -140,6 +141,35 @@ class ProposalWorkbenchTest(unittest.TestCase):
         self.assertEqual((self.out / "inherited-history/project.yaze.native-save.json").read_text(),
                          '{"old":true}')
         self.assertEqual((self.out / "inherited-history/built.sfc").read_bytes(), b"stale build")
+
+    def test_draft_manifest_binds_copied_rom_and_preserves_inherited_receipt(self):
+        inherited = '{"version":2,"romChecksum":"stale","rom_sha1":"old",' \
+                    '"editorProducer":{"cliSourceCommit":"historical"},' \
+                    '"user_metadata":{"note":"keep this"}}\n'
+        (self.project / "manifest.json").write_text(inherited)
+        before = workbench.inventory(self.project)
+        self.prepare()
+        draft = self.out / "Draft.yazeproj"
+        manifest = json.loads((draft / "manifest.json").read_text())
+        checksum = hashlib.sha1((draft / "rom").read_bytes()).hexdigest()
+        self.assertEqual(manifest["romChecksum"], checksum)
+        self.assertEqual(manifest["rom_sha1"], checksum)
+        self.assertNotIn("editorProducer", manifest)
+        self.assertEqual(manifest["user_metadata"], {"note": "keep this"})
+        self.assertIn("shore-04 draft", manifest["name"])
+        self.assertEqual((self.out / "inherited-history/manifest.json").read_text(),
+                         inherited)
+        self.assertEqual(workbench.inventory(self.project), before)
+        self.assertEqual(workbench.feedback(self.out)["changed_files"], [])
+
+    def test_draft_without_manifest_gets_current_checksum_without_save_claim(self):
+        self.prepare()
+        draft = self.out / "Draft.yazeproj"
+        manifest = json.loads((draft / "manifest.json").read_text())
+        self.assertEqual(manifest["romChecksum"],
+                         hashlib.sha1((draft / "rom").read_bytes()).hexdigest())
+        self.assertNotIn("editorProducer", manifest)
+        self.assertFalse((draft / "project.yaze.native-save.json").exists())
 
     def test_preserves_labels_and_relocates_only_known_fields(self):
         self.prepare()
