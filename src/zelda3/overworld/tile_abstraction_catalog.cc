@@ -788,4 +788,48 @@ absl::StatusOr<TileAbstractionCatalog> BuildTileAbstractionCatalog(
   return catalog;
 }
 
+std::vector<SheetTile16Use> Tile16sForSheet(
+    const TileAbstractionCatalog& catalog, int sheet_id) {
+  std::map<uint16_t, SheetTile16Use> global;
+  std::map<std::pair<uint16_t, uint16_t>, SheetTile16Use> pages;
+  for (const auto& chr : catalog.sheet_chrs) {
+    if (chr.sheet_id != sheet_id) {
+      continue;
+    }
+    for (uint16_t id : chr.global_tile16_ids) {
+      auto& use = global[id];
+      use.tile16_id = id;
+      use.page_local = false;
+      for (int map_id : chr.screens) {
+        if (std::find(use.maps.begin(), use.maps.end(), map_id) ==
+            use.maps.end()) {
+          use.maps.push_back(map_id);
+        }
+      }
+    }
+    for (const auto& [map_id, tile_id] : chr.page_tile16_ids) {
+      auto& use = pages[{static_cast<uint16_t>(map_id), tile_id}];
+      use.tile16_id = tile_id;
+      use.page_local = true;
+      if (std::find(use.maps.begin(), use.maps.end(), map_id) ==
+          use.maps.end()) {
+        use.maps.push_back(map_id);
+      }
+    }
+  }
+  std::vector<SheetTile16Use> out;
+  out.reserve(global.size() + pages.size());
+  for (auto& [id, use] : global) {
+    (void)id;
+    std::sort(use.maps.begin(), use.maps.end());
+    out.push_back(std::move(use));
+  }
+  for (auto& [key, use] : pages) {
+    (void)key;
+    std::sort(use.maps.begin(), use.maps.end());
+    out.push_back(std::move(use));
+  }
+  return out;
+}
+
 }  // namespace yaze::zelda3

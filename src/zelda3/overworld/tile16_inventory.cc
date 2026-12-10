@@ -150,8 +150,14 @@ bool MatchesSearchText(const Tile16InventoryEntry& entry,
            absl::AsciiStrToLower(hay).find(lower_needle) != std::string::npos;
   };
   if (contains_ci(entry.label) || contains_ci(entry.name) ||
-      contains_ci(entry.category) || contains_ci(entry.subcategory)) {
+      contains_ci(entry.category) || contains_ci(entry.subcategory) ||
+      contains_ci(entry.terrain.name) || contains_ci(entry.terrain.entry_id)) {
     return true;
+  }
+  for (const auto& tag : entry.material_tags) {
+    if (contains_ci(tag)) {
+      return true;
+    }
   }
   for (const auto& src : entry.pin_sources) {
     if (contains_ci(src)) {
@@ -413,6 +419,15 @@ absl::StatusOr<Tile16Catalog> ParseTile16CatalogJson(
           }
         }
       }
+      if (tile_obj.contains("required_gfx_slots") &&
+          tile_obj["required_gfx_slots"].is_array()) {
+        for (const auto& slot : tile_obj["required_gfx_slots"]) {
+          uint8_t slot_id = 0;
+          if (ParseHexOrIntU8(slot, &slot_id)) {
+            entry.required_gfx_slots.push_back(slot_id);
+          }
+        }
+      }
       catalog.tiles[entry.tile16_id] = std::move(entry);
     }
   }
@@ -583,6 +598,7 @@ absl::StatusOr<Tile16InventoryReport> BuildTile16Inventory(
             merged_pins.insert("catalog");
           }
         }
+        entry.required_gfx_slots = cat_entry->required_gfx_slots;
       } else if (!options.catalog->categories.empty()) {
         for (const auto& cat : options.catalog->categories) {
           if (entry.tile_id >= cat.range_start &&
@@ -603,6 +619,24 @@ absl::StatusOr<Tile16InventoryReport> BuildTile16Inventory(
       entry.label = absl::StrFormat("Tile $%03X", entry.tile_id);
     }
     entry.pin_sources.assign(merged_pins.begin(), merged_pins.end());
+
+    if (options.terrain_by_tile != nullptr) {
+      if (auto it = options.terrain_by_tile->find(entry.tile_id);
+          it != options.terrain_by_tile->end()) {
+        entry.has_terrain = true;
+        entry.terrain = it->second;
+        entry.material_tags = it->second.tags;
+        if (!it->second.name.empty() &&
+            (entry.label.empty() ||
+             entry.label == absl::StrFormat("Tile $%03X", entry.tile_id))) {
+          entry.label = it->second.name;
+        }
+        ++report.terrain_matched_tiles;
+        for (const auto& tag : entry.material_tags) {
+          ++report.material_tag_counts[tag];
+        }
+      }
+    }
 
     // Sort top maps descending by count
     auto& maps_vec = per_tile_maps[id];
@@ -646,9 +680,15 @@ absl::StatusOr<Tile16InventoryReport> BuildTile16Inventory(
     ++report.category_counts[entry.category];
   }
 
+  report.terrain_catalog_loaded =
+      options.terrain_by_tile != nullptr && !options.terrain_by_tile->empty();
   for (const auto& [cat, count] : report.category_counts) {
     (void)count;
     report.available_categories.push_back(cat);
+  }
+  for (const auto& [tag, count] : report.material_tag_counts) {
+    (void)count;
+    report.available_material_tags.push_back(tag);
   }
   return report;
 }
@@ -682,6 +722,29 @@ std::vector<int> FilterAndSortTile16Inventory(
 
     if (!query.category.empty() && entry.category != query.category) {
       continue;
+    }
+
+    if (!query.material_tag.empty()) {
+      const auto& tags = entry.material_tags;
+      if (std::find(tags.begin(), tags.end(), query.material_tag) ==
+          tags.end()) {
+        continue;
+      }
+    }
+
+    switch (query.duplicates) {
+      case Tile16DuplicateFilter::kDuplicatesOnly:
+        if (!entry.in_duplicate_group) {
+          continue;
+        }
+        break;
+      case Tile16DuplicateFilter::kRetireableOnly:
+        if (!entry.is_retireable_duplicate) {
+          continue;
+        }
+        break;
+      case Tile16DuplicateFilter::kAny:
+        break;
     }
 
     switch (query.hazard) {
@@ -750,6 +813,45 @@ std::vector<int> FilterAndSortTile16Inventory(
   };
   std::sort(indices.begin(), indices.end(), cmp);
   return indices;
+}
+
+void AttachTile16DuplicateSummaries(
+    Tile16InventoryReport* report,
+    std::vector<Tile16DuplicateGroupSummary> groups) {
+  if (report == nullptr) {
+    return;
+  }
+  for (auto& entry : report->entries) {
+    entry.in_duplicate_group = false;
+    entry.is_duplicate_canonical = false;
+    entry.is_retireable_duplicate = false;
+    entry.duplicate_same_tile_types = true;
+    entry.duplicate_canonical_id = 0;
+  }
+  report->duplicate_groups = std::move(groups);
+  for (const auto& group : report->duplicate_groups) {
+    for (uint16_t id : group.member_ids) {
+      if (id >= report->entries.size()) {
+        continue;
+      }
+      auto& entry = report->entries[id];
+      entry.in_duplicate_group = true;
+      entry.duplicate_canonical_id = group.canonical_id;
+      entry.duplicate_same_tile_types = group.same_tile_types;
+      if (id == group.canonical_id) {
+        entry.is_duplicate_canonical = true;
+      }
+    }
+    for (uint16_t id : group.retireable_ids) {
+      if (id >= report->entries.size()) {
+        continue;
+      }
+      report->entries[id].is_retireable_duplicate = true;
+      report->entries[id].in_duplicate_group = true;
+      report->entries[id].duplicate_canonical_id = group.canonical_id;
+      report->entries[id].duplicate_same_tile_types = group.same_tile_types;
+    }
+  }
 }
 
 absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(

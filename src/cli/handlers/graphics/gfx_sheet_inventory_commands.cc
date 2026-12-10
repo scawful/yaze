@@ -1,6 +1,7 @@
 #include "cli/handlers/graphics/gfx_sheet_inventory_commands.h"
 
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -13,6 +14,7 @@
 #include "absl/strings/str_split.h"
 #include "absl/strings/strip.h"
 #include "app/gfx/types/graphics_sheet_constants.h"
+#include "cli/handlers/game/overworld_tile16_refs.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/project.h"
 #include "hacks/oracle/oracle_rom_safety_preflight.h"
@@ -20,8 +22,12 @@
 #include "rom/rom.h"
 #include "util/hex.h"
 #include "util/macro.h"
+#include "zelda3/game_data.h"
+#include "zelda3/gfx_sheet_consumers.h"
 #include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/gfx_sheet_storage.h"
+#include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/tile_abstraction_catalog.h"
 
 namespace yaze {
 namespace cli {
@@ -164,6 +170,105 @@ absl::Status GfxSheetInventoryCommandHandler::Execute(
   formatter.AddField("unreferenced_sheets", unreferenced);
   formatter.AddField("reserved_sheets",
                      static_cast<int>(options.reserved_sheets.size()));
+  return absl::OkStatus();
+}
+
+absl::Status GfxSheetWorkspaceCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  const auto sheet = parser.GetString("sheet");
+  if (!sheet.has_value() || sheet->empty()) {
+    return absl::InvalidArgumentError("--sheet <hex> is required");
+  }
+  return ParseSheetList(*sheet, "sheet").status();
+}
+
+absl::Status GfxSheetWorkspaceCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::InvalidArgumentError("ROM not loaded");
+  }
+  ASSIGN_OR_RETURN(
+      const auto sheets,
+      ParseSheetList(parser.GetString("sheet").value_or(""), "sheet"));
+  if (sheets.size() != 1) {
+    return absl::InvalidArgumentError("--sheet expects one sheet id");
+  }
+  const uint16_t sheet_id = *sheets.begin();
+
+  std::optional<zelda3::GfxSheetWindowWorld> world;
+  if (auto world_arg = parser.GetString("world");
+      world_arg.has_value() && !world_arg->empty()) {
+    ASSIGN_OR_RETURN(world, zelda3::ParseGfxSheetWindowWorld(*world_arg));
+  }
+
+  zelda3::GfxSheetInventoryOptions options =
+      core::BuildGfxSheetInventoryOptions(project_, world);
+  options.window_world = world;
+  const auto areas = zelda3::CollectOverworldAreaGfx(*rom);
+  const auto rooms = zelda3::CollectRoomGfx(*rom);
+  ASSIGN_OR_RETURN(const auto inventory,
+                   zelda3::BuildGfxSheetInventory(*rom, areas, rooms, options));
+
+  const zelda3::TileAbstractionCatalog* tile16 = nullptr;
+  std::optional<zelda3::TileAbstractionCatalog> owned_catalog;
+  std::unique_ptr<zelda3::GameData> game_data;
+  if (parser.HasFlag("include-tile16")) {
+    game_data = std::make_unique<zelda3::GameData>();
+    zelda3::LoadOptions gd_opts;
+    gd_opts.expand_rom = false;
+    RETURN_IF_ERROR(zelda3::LoadGameData(*rom, *game_data, gd_opts));
+    zelda3::Overworld overworld(rom, game_data.get());
+    RETURN_IF_ERROR(overworld.Load(rom));
+    zelda3::TileAbstractionCatalogOptions cat_opts;
+    cat_opts.resolve_graphics_sources = true;
+    if (auto overlay_refs = overworld::CollectOverlayStreamTile16Refs(*rom);
+        overlay_refs.ok()) {
+      cat_opts.overlay_users = *overlay_refs;
+    }
+    ASSIGN_OR_RETURN(owned_catalog,
+                     zelda3::BuildTileAbstractionCatalog(overworld, cat_opts));
+    tile16 = &*owned_catalog;
+  }
+
+  std::vector<zelda3::GfxSheetObjectHit> object_hits;
+  if (parser.HasFlag("include-room-objects")) {
+    object_hits =
+        zelda3::CollectRoomObjectHitsForSheet(rom, inventory, sheet_id);
+  }
+
+  ASSIGN_OR_RETURN(const auto report,
+                   zelda3::BuildGfxSheetConsumerReport(inventory, sheet_id,
+                                                       tile16, object_hits));
+  formatter.AddField("sheet", absl::StrFormat("0x%02X", report.sheet_id));
+  formatter.AddField("engine_loaded", report.engine_loaded);
+  formatter.AddField("reserved", report.reserved);
+  formatter.AddField("free_16x16_blocks", report.free_16x16_blocks);
+  formatter.AddField("shared_sheet_domains", report.shared_sheet_domains);
+  formatter.AddField("consumer_count",
+                     static_cast<int>(report.consumers.size()));
+  if (report.shared_sheet_domains > 1) {
+    formatter.AddField(
+        "shared_warning",
+        "Sheet is used by more than one domain (overworld, dungeon, sprite, "
+        "or engine). Edits affect every consumer.");
+  }
+  formatter.BeginArray("consumers");
+  for (const auto& row : report.consumers) {
+    formatter.BeginObject();
+    formatter.AddField("kind", row.kind);
+    formatter.AddField("id", row.id);
+    formatter.AddField("label", row.label);
+    if (row.context_id >= 0) {
+      formatter.AddField("context_id", row.context_id);
+    }
+    if (row.has_tile16) {
+      formatter.AddField("tile16", absl::StrFormat("0x%03X", row.tile16_id));
+      formatter.AddField("page_local", row.page_local);
+    }
+    formatter.EndObject();
+  }
+  formatter.EndArray();
   return absl::OkStatus();
 }
 

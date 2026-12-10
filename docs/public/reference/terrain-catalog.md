@@ -116,10 +116,17 @@ definition fingerprint and profile fingerprint exactly. A mismatch leaves a
 tile unclassified. No wildcard fallback applies a label to changed graphics.
 Fingerprints use FNV-1a for stable change detection, not cryptographic security.
 
+## Inventory / agent browse
+
+Tile16 Inventory joins this catalog by tile ID for material-tag browse and
+inline label editing (writes `suggested` or `reviewed` bindings). Agents should
+prefer `overworld-tile16-workspace` (see
+[tile16-workspace-agents.md](tile16-workspace-agents.md)). Exact fingerprint
+`Resolve` remains required for export-time classification; inventory browse uses
+`IndexByTileId` and does not silently reclassify changed graphics.
+
 ## Remaining authoring work
 
-This first slice supplies project persistence, validated labels and ROM
-inspection. Native filtering/label editing, reusable object footprints,
-cross-map usage indexing, collision transactions and agent painting remain
-separate implementation steps. New collision writes must resolve the shared
+Reusable object footprints, cross-map usage indexing, collision transactions and
+full agent painting remain separate. New collision writes must resolve the shared
 Tile8-to-Tile16-to-map impact before changing behavior.

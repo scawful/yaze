@@ -7,6 +7,7 @@
 
 #include "absl/status/status.h"
 #include "absl/types/span.h"
+#include "zelda3/gfx_sheet_storage.h"
 
 namespace yaze {
 namespace zelda3 {
@@ -71,6 +72,27 @@ absl::Status ApplySheetPixelDiff(GraphicsEditorState& state,
 /// Refreshes the Arena bitmaps whose store revision moved since their last
 /// refresh. Returns how many were refreshed.
 int SyncArenaFromStore(GraphicsEditorState& state);
+
+/// True when `sheet` sits in an OOSG window and GameData can resolve a
+/// per-world plane (ROM header or source world sheets).
+bool CanEditOosgWorldSheet(const GraphicsEditorState& state, uint16_t sheet);
+
+/// How many window worlds the loaded layout exposes (4 for v1, 5 for v2).
+int OosgEditableWorldCount(const GraphicsEditorState& state);
+
+/// Friendly label for the pixel-editor world combo (LW / DW / …).
+const char* OosgWorldDisplayName(zelda3::GfxSheetWindowWorld world);
+
+/// Copies `GraphicsSheetPixels(sheet, world)` into the session sheet store and
+/// Arena so the pixel editor shows that world's plane. Does not mark modified.
+absl::Status LoadOosgWorldIntoEditor(GraphicsEditorState& state, uint16_t sheet,
+                                     zelda3::GfxSheetWindowWorld world);
+
+/// Writes the current store pixels for `sheet` into
+/// `GameData::window_graphics_buffers[world]` so dungeon/overworld previews
+/// match the editor. No-op without a ROM window header.
+void SyncEditorSheetToOosgWindow(GraphicsEditorState& state, uint16_t sheet,
+                                 zelda3::GfxSheetWindowWorld world);
 
 }  // namespace editor
 }  // namespace yaze

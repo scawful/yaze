@@ -431,6 +431,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<SpriteDoctorCommandHandler>());
   handlers.push_back(std::make_unique<GraphicsDoctorCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetInventoryCommandHandler>());
+  handlers.push_back(std::make_unique<GfxSheetWorkspaceCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetWindowUpgradeCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetWindowSetWorldCommandHandler>());
   handlers.push_back(std::make_unique<GraphicsContextCommandHandler>());

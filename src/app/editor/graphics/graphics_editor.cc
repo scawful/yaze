@@ -584,6 +584,10 @@ void GraphicsEditor::Initialize() {
   state_.on_sheet_modified = [this](uint16_t sheet_id) {
     last_modified_sheet_ = sheet_id;
     ++sheet_edit_revision_;
+    if (CanEditOosgWorldSheet(state_, sheet_id)) {
+      SyncEditorSheetToOosgWindow(state_, sheet_id, state_.oosg_edit_world);
+      state_.oosg_modified_worlds[sheet_id] = state_.oosg_edit_world;
+    }
   };
   pixel_editor_panel_->SetSaveCallback([this]() { return Save(); });
   pixel_editor_panel_->SetPaletteCatalogProvider(
@@ -1770,8 +1774,16 @@ absl::Status GraphicsEditor::SaveRomOwnedSheetsInPlace() {
     const auto stored = game_data()->sheet_store.Sheet(id);
     std::vector<uint8_t> pixels(stored.begin(), stored.end());
     const auto snes_data = gfx::IndexedToSnesSheet(pixels, /*bpp=*/3);
-    auto result = zelda3::WriteGfxSheet(scratch, id, snes_data, prepared.policy,
-                                        prepared.tables);
+    std::optional<zelda3::GfxSheetWindowWorld> world;
+    if (const auto it = state_.oosg_modified_worlds.find(id);
+        it != state_.oosg_modified_worlds.end()) {
+      world = it->second;
+    }
+    auto result = world.has_value()
+                      ? zelda3::WriteGfxSheetForWorld(
+                            scratch, id, world, snes_data, prepared.policy)
+                      : zelda3::WriteGfxSheet(scratch, id, snes_data,
+                                              prepared.policy, prepared.tables);
     if (!result.ok()) {
       return absl::Status(result.status().code(),
                           absl::StrFormat("Graphics sheet 0x%02X not saved: %s",
@@ -1938,8 +1950,17 @@ absl::Status GraphicsEditor::SaveRomData() {
         const auto stored = game_data()->sheet_store.Sheet(sheet_id);
         std::vector<uint8_t> pixels(stored.begin(), stored.end());
         const auto snes_data = gfx::IndexedToSnesSheet(pixels, /*bpp=*/3);
-        auto result = zelda3::WriteGfxSheet(*rom_, sheet_id, snes_data,
-                                            prepared.policy, prepared.tables);
+        std::optional<zelda3::GfxSheetWindowWorld> world;
+        if (const auto it = state_.oosg_modified_worlds.find(sheet_id);
+            it != state_.oosg_modified_worlds.end()) {
+          world = it->second;
+        }
+        auto result =
+            world.has_value()
+                ? zelda3::WriteGfxSheetForWorld(*rom_, sheet_id, world,
+                                                snes_data, prepared.policy)
+                : zelda3::WriteGfxSheet(*rom_, sheet_id, snes_data,
+                                        prepared.policy, prepared.tables);
         if (!result.ok()) {
           restore();
           return absl::Status(
@@ -2129,9 +2150,18 @@ GraphicsEditor::PlanGraphicsSave() {
     entry.sheet_id = sheet_id;
     const auto stored = game_data()->sheet_store.Sheet(sheet_id);
     const std::vector<uint8_t> pixels(stored.begin(), stored.end());
-    auto result = zelda3::WriteGfxSheet(
-        scratch, sheet_id, gfx::IndexedToSnesSheet(pixels, /*bpp=*/3),
-        prepared.policy, prepared.tables);
+    const auto snes_data = gfx::IndexedToSnesSheet(pixels, /*bpp=*/3);
+    std::optional<zelda3::GfxSheetWindowWorld> world;
+    if (const auto it = state_.oosg_modified_worlds.find(sheet_id);
+        it != state_.oosg_modified_worlds.end()) {
+      world = it->second;
+    }
+    auto result =
+        world.has_value()
+            ? zelda3::WriteGfxSheetForWorld(scratch, sheet_id, world, snes_data,
+                                            prepared.policy)
+            : zelda3::WriteGfxSheet(scratch, sheet_id, snes_data,
+                                    prepared.policy, prepared.tables);
     if (!result.ok()) {
       entry.refusal = std::string(result.status().message());
     } else {
@@ -2801,12 +2831,24 @@ absl::Status GraphicsEditor::SelectLinkForm(int index) {
   return link_sprite_panel_->SelectForm(index);
 }
 
+void GraphicsEditor::SetOosgEditWorld(zelda3::GfxSheetWindowWorld world) {
+  state_.oosg_edit_world = world;
+}
+
+zelda3::GfxSheetWindowWorld GraphicsEditor::oosg_edit_world() const {
+  return state_.oosg_edit_world;
+}
+
 void GraphicsEditor::SelectSheet(uint16_t sheet_id) {
   if (sheet_id >= zelda3::kNumGfxSheets) {
     return;
   }
   state_.SelectSheet(sheet_id);
   state_.requested_sheet_tab = sheet_id;
+  if (CanEditOosgWorldSheet(state_, sheet_id)) {
+    LoadOosgWorldIntoEditor(state_, sheet_id, state_.oosg_edit_world)
+        .IgnoreError();
+  }
   if (sheet_browser_panel_) {
     ApplyUsageDefaultPaletteIfNeeded(state_, sheet_id,
                                      sheet_browser_panel_->inventory(),

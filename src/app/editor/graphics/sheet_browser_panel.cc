@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <vector>
 
@@ -43,6 +44,7 @@
 #include "util/indexed_png.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
+#include "zelda3/gfx_sheet_consumers.h"
 #include "zelda3/gfx_sheet_png.h"
 #include "zelda3/resource_labels.h"
 
@@ -1871,6 +1873,29 @@ void SheetBrowserPanel::DrawInspectorWhereUsed(
     room_blocksets = entry.usage.room_blocksets;
     sprite_labels = entry.labels;
     engine_loaded = entry.engine_loaded;
+    if (auto consumers =
+            zelda3::BuildGfxSheetConsumerReport(*inventory_, sheet_id);
+        consumers.ok()) {
+      std::map<std::string, int> counts;
+      for (const auto& row : consumers->consumers) {
+        ++counts[row.kind];
+      }
+      if (!counts.empty()) {
+        std::string summary;
+        for (const auto& [kind, count] : counts) {
+          if (!summary.empty()) {
+            summary += "  ";
+          }
+          summary += absl::StrFormat("%s %d", kind, count);
+        }
+        ImGui::TextDisabled("%s", summary.c_str());
+        if (consumers->shared_sheet_domains > 1) {
+          ImGui::TextColored(
+              gui::GetWarningColor(), "%s",
+              "Shared sheet: edits affect more than one domain.");
+        }
+      }
+    }
   }
 
   const bool has_assoc_links =

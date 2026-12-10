@@ -37,6 +37,8 @@ class OverworldTile16StatsCommandHandler : public resources::CommandHandler {
         {"--usage", "Usage filter: all|used|unused|single (default all)",
          "all"},
         {"--category", "Filter by catalog or heuristic category name", ""},
+        {"--material-tag",
+         "Filter by terrain catalog material tag (grass/sand/…)", ""},
         {"--hazard", "Hazard filter: any|hazard|portal|minish|clean", "any"},
         {"--pinned",
          "ASM/overlay pin filter: any|include|only|exclude (defaults to "
@@ -135,6 +137,59 @@ class OverworldTile16SwapCommandHandler : public resources::CommandHandler {
            "[--pins <file.json[,...]>] [--project <path>] [--asm-root <dir>] "
            "[--allow-pinned] [--force] [--write] [--output <rom.sfc>] "
            "[--allow-project-rom] [--json] [--format <json|text>]";
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// `z3ed overworld-tile16-workspace`
+// One agent-facing JSON packet: inventory + material tags + duplicates +
+// optional biome catalog / scratch pages / free-slot hints.
+class OverworldTile16WorkspaceCommandHandler
+    : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "overworld-tile16-workspace"; }
+
+  std::string GetDescription() const {
+    return "Emit a combined Tile16 workspace packet for agents: bank free "
+           "counts, categories, material tags, duplicate groups, and optional "
+           "biome/scratch context";
+  }
+
+  Descriptor Describe() const override {
+    Descriptor descriptor;
+    descriptor.display_name = GetName();
+    descriptor.summary = GetDescription();
+    descriptor.todo_reference = "todo#tile16-workspace-agents";
+    descriptor.entries = {
+        {"--map", "Map ID in hex (required for duplicates / sheet context)",
+         ""},
+        {"--world", "World when --map omitted: 0|lw, 1|dw, 2|sw", "0"},
+        {"--catalog", "Optional abyss tile16 catalog JSON", ""},
+        {"--terrain-catalog", "Optional terrain catalog JSON override", ""},
+        {"--biome-catalog", "Optional lyra_biome_catalog.json path", ""},
+        {"--scratch", "Optional scratch_sets.json / ScratchPad.dat path", ""},
+        {"--include-biome", "Attach biome recipes when biome catalog found",
+         ""},
+        {"--include-scratch",
+         "Attach scratch page summaries when --scratch set", ""},
+        {"--pins", "Optional tile16_pins.json path(s)", ""},
+        {"--project", "Optional project/code path for auto-discovery", ""},
+        {"--asm-root", "Optional ASM/code root for auto-discovery", ""},
+        {"--limit", "Max labeled tiles to emit (default 128, 0 = all)", "128"},
+        {"--json", "Emit JSON (equivalent to --format json)", ""},
+        {"--format", "Output format: json or text", "json"},
+    };
+    return descriptor;
+  }
+
+  std::string GetUsage() const override {
+    return "overworld-tile16-workspace --map <hex> [--terrain-catalog <file>] "
+           "[--biome-catalog <file>] [--scratch <file>] [--include-biome] "
+           "[--include-scratch] [--catalog <file>] [--limit <n>] [--json]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;

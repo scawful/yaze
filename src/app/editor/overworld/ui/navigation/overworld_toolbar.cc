@@ -563,8 +563,19 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
             absl::StrFormat("OverworldToolbar/world:%d", world_index), "button",
             ImGui::GetItemID());
         if (ImGui::IsItemHovered()) {
-          const std::string tip =
+          std::string tip =
               WithHint(kWorldNames[world_index], kWorldShortcuts[world_index]);
+          if (world_index == 2 && overworld != nullptr &&
+              overworld->oost_header().has_value() &&
+              !overworld->HasWorld2Tile16Bank()) {
+            tip +=
+                "\n\nTile16 bank: shared with Light World (OOST World-2 "
+                "inactive). New Special definitions consume LW IDs.";
+          } else if (world_index >= 0 && overworld != nullptr &&
+                     overworld->HasDedicatedWorldTile16(world_index)) {
+            tip += "\n\nTile16 bank: ";
+            tip += overworld->Tile16BankLabelForWorld(world_index);
+          }
           ImGui::SetTooltip("%s", tip.c_str());
         }
       }

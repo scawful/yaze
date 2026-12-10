@@ -10,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -245,6 +246,7 @@ struct OverworldScratchUiState {
   std::array<char, 16> preview_map_buf{};
   std::array<char, 16> palette_override_buf{};
   std::array<char, 64> page_category_buf{};
+  std::array<char, 64> page_biome_buf{};
 
   // Cached non-destructive OverworldMap copy for pages with palette/GFX
   // overrides so 60 FPS ImGui frames never rebuild 4,096 Tile16s every frame.
@@ -1768,6 +1770,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                 ui.palette_override_buf.data(), ui.palette_override_buf.size());
     CopyTextBuf(ctx_page.category, ui.page_category_buf.data(),
                 ui.page_category_buf.size());
+    CopyTextBuf(ctx_page.biome_id, ui.page_biome_buf.data(),
+                ui.page_biome_buf.size());
   }
 
   // --- 1. Top Context Bar (Name + Palette/Map Lock Pill + Tool Badge) ---
@@ -2735,6 +2739,13 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         }
 
         SetNextItemWidth(-1.0f);
+        InputTextWithHint(
+            "##PageCategory", "Material/category (sand, cliff, grass...)",
+            ui.page_category_buf.data(), ui.page_category_buf.size());
+        SetNextItemWidth(-1.0f);
+        InputTextWithHint("##PageBiome", "Biome id (lyra_std, abyss_...)",
+                          ui.page_biome_buf.data(), ui.page_biome_buf.size());
+        SetNextItemWidth(-1.0f);
         InputTextWithHint("##PageTags", "Layout tags (csv)",
                           ui.page_tags.data(), ui.page_tags.size());
         SetNextItemWidth(-1.0f);
@@ -2743,9 +2754,16 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                           ui.page_notes.data(), ui.page_notes.size());
         if (SmallButton(ICON_MD_CHECK " Apply Page Notes")) {
           BeginScratchEdit();
-          const auto st = scratch_workspace_.SetPageMetadata(
-              ScratchWorkspace::ParseTagsCsv(ui.page_tags.data()),
-              ui.page_notes.data());
+          auto st =
+              scratch_workspace_.SetPageCategory(ui.page_category_buf.data());
+          if (st.ok()) {
+            st = scratch_workspace_.SetPageBiomeId(ui.page_biome_buf.data());
+          }
+          if (st.ok()) {
+            st = scratch_workspace_.SetPageMetadata(
+                ScratchWorkspace::ParseTagsCsv(ui.page_tags.data()),
+                ui.page_notes.data());
+          }
           FinishScratchEdit("Update scratch layout metadata");
           report(st);
           if (st.ok()) {
@@ -3191,6 +3209,37 @@ absl::Status OverworldEditor::SaveCurrentSelectionIntoActiveScratchPage() {
                       static_cast<unsigned long long>(cur.next_pattern_id));
   auto placed =
       scratch_workspace_.CaptureIntoCurrentPage(captured, pat_name, "stamp");
+  if (placed.ok() && terrain_catalog_.has_value()) {
+    const auto index = terrain_catalog_->IndexByTileId();
+    std::map<std::string, int> tag_votes;
+    for (int id : captured.tile_ids) {
+      if (TileBrush::IsTransparent(id)) {
+        continue;
+      }
+      if (auto it = index.find(id); it != index.end()) {
+        for (const auto& tag : it->second.tags) {
+          ++tag_votes[tag];
+        }
+      }
+    }
+    std::string best_tag;
+    int best_count = 0;
+    for (const auto& [tag, count] : tag_votes) {
+      if (count > best_count) {
+        best_count = count;
+        best_tag = tag;
+      }
+    }
+    if (!best_tag.empty() && scratch_workspace_.current().category.empty()) {
+      (void)scratch_workspace_.SetPageCategory(best_tag);
+      auto tags = scratch_workspace_.current().tags;
+      if (std::find(tags.begin(), tags.end(), best_tag) == tags.end()) {
+        tags.push_back(best_tag);
+        (void)scratch_workspace_.SetPageMetadata(
+            tags, scratch_workspace_.current().notes);
+      }
+    }
+  }
   FinishScratchEdit("Pack selection into active scratch page");
   RETURN_IF_ERROR(placed.status());
   scratch_select_active_ = true;
@@ -3216,6 +3265,33 @@ absl::Status OverworldEditor::SaveCurrentSelectionToScratch() {
   }
   BeginScratchEdit();
   const auto status = scratch_workspace_.Capture(captured, current_map_);
+  if (status.ok() && terrain_catalog_.has_value()) {
+    const auto index = terrain_catalog_->IndexByTileId();
+    std::map<std::string, int> tag_votes;
+    for (int id : captured.tile_ids) {
+      if (TileBrush::IsTransparent(id)) {
+        continue;
+      }
+      if (auto it = index.find(id); it != index.end()) {
+        for (const auto& tag : it->second.tags) {
+          ++tag_votes[tag];
+        }
+      }
+    }
+    std::string best_tag;
+    int best_count = 0;
+    for (const auto& [tag, count] : tag_votes) {
+      if (count > best_count) {
+        best_count = count;
+        best_tag = tag;
+      }
+    }
+    if (!best_tag.empty()) {
+      (void)scratch_workspace_.SetPageCategory(best_tag);
+      std::vector<std::string> tags = {best_tag};
+      (void)scratch_workspace_.SetPageMetadata(tags, "");
+    }
+  }
   FinishScratchEdit("Capture map selection in scratch layout");
   RETURN_IF_ERROR(status);
   scratch_select_active_ = false;

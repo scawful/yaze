@@ -126,4 +126,97 @@ int SyncArenaFromStore(GraphicsEditorState& state) {
   return refreshed;
 }
 
+bool CanEditOosgWorldSheet(const GraphicsEditorState& state, uint16_t sheet) {
+  if (state.game_data == nullptr) {
+    return false;
+  }
+  if (state.game_data->gfx_sheet_window.has_value() &&
+      state.game_data->gfx_sheet_window->ContainsSheet(sheet)) {
+    return true;
+  }
+  // Source-only projects may still have per-world rows without a ROM header.
+  for (size_t w = 0; w < zelda3::kGfxSheetWindowMaxWorlds; ++w) {
+    if (state.game_data->HasSourceWorldSheetForWorld(
+            sheet, static_cast<zelda3::GfxSheetWindowWorld>(w))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+int OosgEditableWorldCount(const GraphicsEditorState& state) {
+  if (state.game_data == nullptr) {
+    return 0;
+  }
+  if (state.game_data->gfx_sheet_window.has_value()) {
+    return static_cast<int>(state.game_data->gfx_sheet_window->world_count);
+  }
+  // Source-only: expose every world that has at least one sheet claim, up to 5.
+  int max_world = 0;
+  for (size_t w = 0; w < zelda3::kGfxSheetWindowMaxWorlds; ++w) {
+    if (!state.game_data->source_world_sheet_pixels[w].empty()) {
+      max_world = static_cast<int>(w) + 1;
+    }
+  }
+  return max_world;
+}
+
+const char* OosgWorldDisplayName(zelda3::GfxSheetWindowWorld world) {
+  switch (world) {
+    case zelda3::GfxSheetWindowWorld::kLightWorld:
+      return "LW";
+    case zelda3::GfxSheetWindowWorld::kDarkWorld:
+      return "DW";
+    case zelda3::GfxSheetWindowWorld::kSpecialWorld:
+      return "Special";
+    case zelda3::GfxSheetWindowWorld::kDungeon:
+      return "Dungeon";
+    case zelda3::GfxSheetWindowWorld::kMinish:
+      return "Minish";
+  }
+  return "?";
+}
+
+absl::Status LoadOosgWorldIntoEditor(GraphicsEditorState& state, uint16_t sheet,
+                                     zelda3::GfxSheetWindowWorld world) {
+  auto* store = ActiveSheetStore(state);
+  if (store == nullptr || !store->HasSheet(sheet)) {
+    return absl::FailedPreconditionError(
+        "Graphics for this ROM are not loaded");
+  }
+  if (state.game_data == nullptr) {
+    return absl::FailedPreconditionError("No game data");
+  }
+  const auto pixels = state.game_data->GraphicsSheetPixels(sheet, world);
+  if (pixels.size() != kSheetBytes) {
+    return absl::NotFoundError(absl::StrFormat(
+        "No %s plane for sheet $%02X", OosgWorldDisplayName(world), sheet));
+  }
+  const auto current = store->Sheet(sheet);
+  if (current.size() == pixels.size() &&
+      std::equal(pixels.begin(), pixels.end(), current.begin())) {
+    RefreshArenaSheet(state, sheet);
+    return absl::OkStatus();
+  }
+  RETURN_IF_ERROR(store->WriteSheet(sheet, pixels));
+  RefreshArenaSheet(state, sheet);
+  return absl::OkStatus();
+}
+
+void SyncEditorSheetToOosgWindow(GraphicsEditorState& state, uint16_t sheet,
+                                 zelda3::GfxSheetWindowWorld world) {
+  auto* store = ActiveSheetStore(state);
+  if (store == nullptr || !store->HasSheet(sheet) ||
+      state.game_data == nullptr ||
+      !state.game_data->gfx_sheet_window.has_value() ||
+      !state.game_data->gfx_sheet_window->ContainsSheet(sheet)) {
+    return;
+  }
+  const auto pixels = store->Sheet(sheet);
+  if (pixels.size() != kSheetBytes) {
+    return;
+  }
+  state.game_data->SetWindowSheetPixels(world, sheet, pixels);
+}
+
 }  // namespace yaze::editor

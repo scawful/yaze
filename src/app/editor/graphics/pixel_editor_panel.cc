@@ -985,17 +985,71 @@ void PixelEditorPanel::DrawActiveContextBar() {
         high_half = true;
       }
       const bool is_shared_global = state_->current_sheet_id < 0xDF;
+      const bool oosg =
+          !is_shared_global &&
+          CanEditOosgWorldSheet(*state_, state_->current_sheet_id);
+      const std::string world_line =
+          oosg ? absl::StrFormat("\nEditing world: %s",
+                                 OosgWorldDisplayName(state_->oosg_edit_world))
+               : std::string();
       ImGui::SetTooltip(
-          "Sheet $%02X · Role: %s\n%s (3BPP 0–7 -> %s half)\nClick for "
+          "Sheet $%02X · Role: %s\n%s (3BPP 0–7 -> %s half)%s\nClick for "
           "inspector & diagnostics",
           state_->current_sheet_id, role_info.full_name,
-          is_shared_global ? "Shared Global $00–$DE" : "Isolated OOSG $DF–$FE",
-          high_half ? "high 8–15" : "low 0–7");
+          is_shared_global ? "Shared Global $00–$DE" : "OOSG window $DF–$FE",
+          high_half ? "high 8–15" : "low 0–7", world_line.c_str());
     }
   }
   if (ImGui::BeginPopup("Pixel Inspector")) {
     DrawInspectorPopupContent();
     ImGui::EndPopup();
+  }
+
+  // Per-world OOSG plane picker — matches what dungeon/overworld canvases draw.
+  if (scratch == nullptr &&
+      CanEditOosgWorldSheet(*state_, state_->current_sheet_id)) {
+    const int world_count = OosgEditableWorldCount(*state_);
+    if (world_count > 0) {
+      if (static_cast<int>(state_->oosg_edit_world) >= world_count) {
+        state_->oosg_edit_world = zelda3::GfxSheetWindowWorld::kDungeon;
+        if (static_cast<int>(state_->oosg_edit_world) >= world_count) {
+          state_->oosg_edit_world = zelda3::GfxSheetWindowWorld::kLightWorld;
+        }
+      }
+      const float combo_w = gui::ScaledPx(88.0f);
+      place_inline(combo_w);
+      ImGui::SetNextItemWidth(combo_w);
+      const int current = static_cast<int>(state_->oosg_edit_world);
+      if (ImGui::BeginCombo("##OosgEditWorld",
+                            OosgWorldDisplayName(state_->oosg_edit_world))) {
+        for (int w = 0; w < world_count; ++w) {
+          const auto world = static_cast<zelda3::GfxSheetWindowWorld>(w);
+          const bool selected = w == current;
+          if (ImGui::Selectable(OosgWorldDisplayName(world), selected) &&
+              !selected) {
+            FinishReleasedGesture();
+            CancelActiveStroke();
+            if (state_->modified_sheets.contains(state_->current_sheet_id)) {
+              SyncEditorSheetToOosgWindow(*state_, state_->current_sheet_id,
+                                          state_->oosg_edit_world);
+            }
+            state_->oosg_edit_world = world;
+            LoadOosgWorldIntoEditor(*state_, state_->current_sheet_id, world)
+                .IgnoreError();
+          }
+          if (selected) {
+            ImGui::SetItemDefaultFocus();
+          }
+        }
+        ImGui::EndCombo();
+      }
+      gui::AutoRegisterLastItem("combo", "OOSG edit world");
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Which OOSG window world this sheet paints.\n"
+            "Dungeon rooms and overworld maps read their assigned world.");
+      }
+    }
   }
 
   // Optional custom multi-page stepper when editing a multi-page manifest asset.
@@ -5460,6 +5514,10 @@ void PixelEditorPanel::EndStroke() {
   RefreshArenaSheet(*state_, sheet);
   if (diff.empty()) {
     return;
+  }
+  if (CanEditOosgWorldSheet(*state_, sheet)) {
+    SyncEditorSheetToOosgWindow(*state_, sheet, state_->oosg_edit_world);
+    state_->oosg_modified_worlds[sheet] = state_->oosg_edit_world;
   }
   if (live_preview_enabled_) {
     state_->MarkSheetModified(sheet);

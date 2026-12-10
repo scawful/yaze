@@ -44,6 +44,8 @@ struct OverworldAreaGfxInfo {
   std::array<uint8_t, 16> static_graphics{};
   // Sprite graphics set per game state (beginning, first part, second part).
   std::array<uint8_t, 3> sprite_graphics{};
+  // Vanilla/expanded subscreen overlay id (0x00FF = none).
+  uint16_t subscreen_overlay = 0x00FF;
 };
 
 struct RoomGfxInfo {

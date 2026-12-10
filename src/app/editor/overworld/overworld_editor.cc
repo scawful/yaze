@@ -9,6 +9,7 @@
 #include "app/editor/overworld/ui/tiles/scratch_space.h"
 #include "app/editor/overworld/ui/tiles/shape_presets_view.h"
 #include "app/editor/palette/palette_editor.h"
+#include "nlohmann/json.hpp"
 #include "rom/transaction.h"
 #include "util/i18n/tr.h"
 #include "util/rom_hash.h"
@@ -1065,6 +1066,7 @@ absl::Status OverworldEditor::Load() {
   RETURN_IF_ERROR(LoadGraphics());
   LoadTile16Protection();
   LoadDefaultTile16Catalog();
+  LoadDefaultTerrainCatalog();
   tile16_bound_world_bank_ = -1;
   if (overworld_.is_lyra_preview()) {
     lyra_loaded_rom_sha1_ = util::ComputeSha1Hex(rom_->data(), rom_->size());
@@ -3375,12 +3377,16 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
   if (editor_set == nullptr || editor_set->GetGraphicsEditor() == nullptr) {
     return absl::FailedPreconditionError("Graphics editor is unavailable");
   }
+  auto* gfx_editor = editor_set->GetGraphicsEditor();
+  if (auto world = zelda3::WindowWorldForOverworldMap(source_map_id);
+      world.has_value()) {
+    gfx_editor->SetOosgEditWorld(*world);
+  }
   const bool was_open = dependencies_.window_manager != nullptr &&
                         dependencies_.window_manager->IsWindowOpen(
                             dependencies_.session_id, "graphics.pixel_editor");
   RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
-  RETURN_IF_ERROR(
-      editor_set->GetGraphicsEditor()->OpenInContext(std::move(*context)));
+  RETURN_IF_ERROR(gfx_editor->OpenInContext(std::move(*context)));
   PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
                                  dependencies_.session_id, was_open,
                                  stay_in_overworld);
@@ -3401,11 +3407,16 @@ absl::Status OverworldEditor::OpenSheetInGraphicsEditor(
   if (editor_set == nullptr || editor_set->GetGraphicsEditor() == nullptr) {
     return absl::FailedPreconditionError("Graphics editor is unavailable");
   }
+  auto* gfx_editor = editor_set->GetGraphicsEditor();
+  if (auto world = zelda3::WindowWorldForOverworldMap(current_map_);
+      world.has_value()) {
+    gfx_editor->SetOosgEditWorld(*world);
+  }
   const bool was_open = dependencies_.window_manager != nullptr &&
                         dependencies_.window_manager->IsWindowOpen(
                             dependencies_.session_id, "graphics.pixel_editor");
   RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
-  editor_set->GetGraphicsEditor()->SelectSheet(static_cast<uint16_t>(sheet_id));
+  gfx_editor->SelectSheet(static_cast<uint16_t>(sheet_id));
   PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
                                  dependencies_.session_id, was_open,
                                  stay_in_overworld);
@@ -4639,8 +4650,55 @@ absl::Status OverworldEditor::CloneTile16ToSlot(int dest_id) {
 }
 
 absl::Status OverworldEditor::CloneTile16ToFirstUnused() {
-  const auto dest =
-      FindFirstUnusedTile16(tile16_usage_snapshot(), current_tile16_);
+  const int world = current_world_id();
+  const bool shared_special =
+      world == 2 && !overworld_.HasDedicatedWorldTile16(2);
+  const auto& usage = tile16_usage_snapshot();
+  int unused_unpinned = 0;
+  for (int id = 0; id < static_cast<int>(usage.map_counts.size()); ++id) {
+    if (usage.map_counts[id] == 0 &&
+        protected_tile16_.find(id) == protected_tile16_.end()) {
+      ++unused_unpinned;
+    }
+  }
+  if (shared_special && unused_unpinned <= 8 && dependencies_.toast_manager) {
+    dependencies_.toast_manager->Show(
+        absl::StrFormat(
+            "Special World shares LW Tile16 bank — only %d free IDs left. "
+            "Prefer reuse/remap before cloning.",
+            unused_unpinned),
+        ToastType::kWarning);
+  }
+
+  // Surface sheet-compatible reuse candidates before allocating a new ID.
+  zelda3::Tile16ReuseAuditOptions reuse_opts;
+  reuse_opts.map_id = current_map_;
+  reuse_opts.find_for_map = true;
+  reuse_opts.role = zelda3::Tile16Role::kCliff;
+  reuse_opts.max_candidates = 6;
+  for (const auto& [id, reason] : protected_tile16_) {
+    (void)reason;
+    if (id >= 0 && id < zelda3::kNumTile16Individual) {
+      reuse_opts.protected_ids.insert(static_cast<uint16_t>(id));
+    }
+  }
+  if (auto reuse =
+          zelda3::AnalyzeOverworldMapTile16Reuse(overworld_, reuse_opts);
+      reuse.ok() && !reuse->role_candidates.empty() &&
+      dependencies_.toast_manager) {
+    std::vector<std::string> ids;
+    for (size_t i = 0; i < std::min<size_t>(3, reuse->role_candidates.size());
+         ++i) {
+      ids.push_back(
+          absl::StrFormat("0x%03X", reuse->role_candidates[i].tile_id));
+    }
+    dependencies_.toast_manager->Show(
+        absl::StrFormat("Reuse candidates before clone: %s",
+                        absl::StrJoin(ids, ", ")),
+        ToastType::kInfo);
+  }
+
+  const auto dest = FindFirstUnusedTile16(usage, current_tile16_);
   if (!dest.has_value()) {
     const auto status = absl::FailedPreconditionError("No unused Tile16 slot");
     if (dependencies_.toast_manager) {
@@ -5006,6 +5064,78 @@ absl::Status OverworldEditor::LoadTile16Catalog(const std::string& path) {
   ASSIGN_OR_RETURN(auto loaded, zelda3::LoadTile16CatalogFromFile(path));
   tile16_catalog_ = std::move(loaded);
   return absl::OkStatus();
+}
+
+void OverworldEditor::LoadDefaultTerrainCatalog() {
+  terrain_catalog_.reset();
+  terrain_catalog_path_.clear();
+  auto* project = TerrainProject();
+  if (project == nullptr || project->terrain_catalog_file.empty()) {
+    return;
+  }
+  const std::string path =
+      project->GetAbsolutePath(project->terrain_catalog_file);
+  std::error_code ec;
+  if (!std::filesystem::exists(path, ec) || ec) {
+    terrain_catalog_path_ = path;
+    return;
+  }
+  auto loaded = core::TerrainCatalog::LoadFromFile(path);
+  if (loaded.ok()) {
+    terrain_catalog_ = std::move(*loaded);
+    terrain_catalog_path_ = path;
+  }
+}
+
+absl::Status OverworldEditor::LoadTerrainCatalog(const std::string& path) {
+  ASSIGN_OR_RETURN(auto loaded, core::TerrainCatalog::LoadFromFile(path));
+  terrain_catalog_ = std::move(loaded);
+  terrain_catalog_path_ = path;
+  return absl::OkStatus();
+}
+
+absl::Status OverworldEditor::EnsureTerrainCatalogForEdit() {
+  if (terrain_catalog_.has_value()) {
+    if (terrain_catalog_path_.empty()) {
+      auto* project = TerrainProject();
+      if (project != nullptr && !project->terrain_catalog_file.empty()) {
+        terrain_catalog_path_ =
+            project->GetAbsolutePath(project->terrain_catalog_file);
+      }
+    }
+    if (terrain_catalog_path_.empty()) {
+      return absl::FailedPreconditionError(
+          "Terrain catalog has no save path; set terrain_catalog_file in the "
+          "project");
+    }
+    return absl::OkStatus();
+  }
+  auto* project = TerrainProject();
+  if (project == nullptr || project->terrain_catalog_file.empty()) {
+    return absl::FailedPreconditionError(
+        "Set [files] terrain_catalog_file in the project to author material "
+        "tags");
+  }
+  terrain_catalog_path_ =
+      project->GetAbsolutePath(project->terrain_catalog_file);
+  std::error_code ec;
+  if (std::filesystem::exists(terrain_catalog_path_, ec) && !ec) {
+    return LoadTerrainCatalog(terrain_catalog_path_);
+  }
+  const std::string game_id = project->name.empty() ? "project" : project->name;
+  terrain_catalog_ = core::TerrainCatalog();
+  terrain_catalog_->mutable_document() = {{"schema_version", 1},
+                                          {"game_id", game_id},
+                                          {"entries", nlohmann::json::array()}};
+  return absl::OkStatus();
+}
+
+absl::Status OverworldEditor::SaveTerrainCatalog() {
+  RETURN_IF_ERROR(EnsureTerrainCatalogForEdit());
+  if (!terrain_catalog_.has_value()) {
+    return absl::FailedPreconditionError("No terrain catalog loaded");
+  }
+  return terrain_catalog_->SaveToFile(terrain_catalog_path_);
 }
 
 std::map<uint16_t, std::set<std::string>>

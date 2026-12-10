@@ -84,7 +84,9 @@ class DungeonAbyssGbcController {
       views_;
   std::map<std::string, absl::Status> view_errors_;
 
-  bool gbc_view_ = false;
+  // Default on so Abyss rooms show the GBC look when styles.json exists.
+  // Unstyled rooms stay SNES; the room-header radio still switches back.
+  bool gbc_view_ = true;
   uint64_t generation_ = 1;
   std::unordered_map<int, Applied> applied_;
 

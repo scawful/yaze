@@ -52,6 +52,8 @@ struct ScratchPage {
   std::string name = "Scratch Space";
   std::string
       category;  // e.g. "Castle", "Kalyxo", "Lyra", "Goron", "Sky", "Abyss", "Custom"
+  // Optional biome catalog id (e.g. lyra_std) for agent brush matching.
+  std::string biome_id;
   int width = 16;
   int height = 16;
   bool in_use = false;
@@ -122,6 +124,7 @@ class ScratchWorkspace {
   absl::Status SetPageMetadata(std::vector<std::string> tags,
                                absl::string_view notes);
   absl::Status SetPageCategory(absl::string_view category);
+  absl::Status SetPageBiomeId(absl::string_view biome_id);
   absl::Status SetPagePreviewContext(int preview_map, bool lock_preview_map,
                                      std::optional<int> palette_override,
                                      std::map<int, int> gfx_slot_overrides);

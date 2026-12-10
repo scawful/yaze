@@ -167,6 +167,16 @@ struct TileAbstractionCatalog {
 absl::StatusOr<TileAbstractionCatalog> BuildTileAbstractionCatalog(
     Overworld& overworld, const TileAbstractionCatalogOptions& options = {});
 
+struct SheetTile16Use {
+  uint16_t tile16_id = 0;
+  bool page_local = false;
+  std::vector<int> maps;
+};
+
+// Roll L0 (sheet, chr) rows into one Tile16 list for a graphics sheet.
+std::vector<SheetTile16Use> Tile16sForSheet(
+    const TileAbstractionCatalog& catalog, int sheet_id);
+
 }  // namespace yaze::zelda3
 
 #endif  // YAZE_ZELDA3_OVERWORLD_TILE_ABSTRACTION_CATALOG_H

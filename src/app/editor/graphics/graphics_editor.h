@@ -363,6 +363,9 @@ class GraphicsEditor : public Editor {
   void ToggleGrid();
   void PrevSheet();
   void SelectSheet(uint16_t sheet_id);
+  // Prefer this OOSG window world when opening sheets from an overworld map.
+  void SetOosgEditWorld(zelda3::GfxSheetWindowWorld world);
+  zelda3::GfxSheetWindowWorld oosg_edit_world() const;
   // Selects `sheet_id`, optionally applies a map/room preview palette and
   // context-preserving source preview (live preview + return-to-source), and
   // focuses Pixel Editor.

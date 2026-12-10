@@ -51,6 +51,37 @@ class GfxSheetInventoryCommandHandler : public resources::CommandHandler {
                        resources::OutputFormatter& formatter) override;
 };
 
+// Who uses one graphics sheet: tables, subscreens, sprites, dungeon rooms,
+// and optional overworld Tile16 rollup.
+class GfxSheetWorkspaceCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "gfx-sheet-workspace"; }
+
+  std::string GetUsage() const override {
+    return "gfx-sheet-workspace --sheet <hex> [--world lw|dw|special|dungeon] "
+           "[--include-tile16] [--include-room-objects] [--format json|text]";
+  }
+
+  std::string GetDefaultFormat() const override { return "json"; }
+  std::string GetOutputTitle() const override {
+    return "Graphics Sheet Workspace";
+  }
+  bool RequiresRom() const override { return true; }
+
+  Descriptor Describe() const override {
+    Descriptor desc;
+    desc.display_name = "gfx-sheet-workspace";
+    desc.summary =
+        "List overworld, dungeon, sprite, subscreen, and Tile16 consumers of "
+        "one graphics sheet.";
+    return desc;
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 }  // namespace cli
 }  // namespace yaze
 

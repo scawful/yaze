@@ -50,6 +50,8 @@ class Tile16InventoryPanel : public EditorPanel {
   void DrawFilterControls(OverworldEditor* editor);
   void DrawInventoryTable(OverworldEditor* editor);
   void DrawSwapTool(OverworldEditor* editor);
+  void DrawDuplicatesSection(OverworldEditor* editor);
+  void DrawMaterialLabelEditor(OverworldEditor* editor);
   int CountActiveAdvancedFilters() const;
 
   // Cached report & invalidation key
@@ -62,6 +64,7 @@ class Tile16InventoryPanel : public EditorPanel {
   bool cached_oost_w1_ = false;
   bool cached_oost_w2_ = false;
   bool cached_catalog_loaded_ = false;
+  bool cached_terrain_loaded_ = false;
   bool inventory_dirty_ = true;
   bool filter_dirty_ = true;
 
@@ -76,6 +79,18 @@ class Tile16InventoryPanel : public EditorPanel {
   bool show_more_filters_ = false;
   bool swap_section_open_ = false;
   bool swap_section_open_requested_ = false;
+  bool duplicates_section_open_ = true;
+  bool label_section_open_ = false;
+
+  // Material label edit buffers (selected Tile16)
+  int label_edit_tile_ = -1;
+  char label_name_buf_[128] = {};
+  char label_category_buf_[64] = {};
+  char label_tags_buf_[160] = {};
+  char label_entry_id_buf_[96] = {};
+  int label_review_idx_ = 0;  // 0=suggested, 1=reviewed
+  std::string label_feedback_;
+  bool label_feedback_is_error_ = false;
 
   // Swap / Replace / Relocate state
   int swap_tile_a_ = 0;

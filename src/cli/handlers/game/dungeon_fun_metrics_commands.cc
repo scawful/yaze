@@ -79,6 +79,26 @@ bool MatchesDungeonFilter(const zelda3::RoomCensusOwner& owner,
   if (ParseHexString(needle, &numeric_id) && numeric_id == owner.dungeon_id) {
     return true;
   }
+  // Oracle stop labels (D1..D8) map onto the reused ALTTP dungeon_id slots that
+  // room-census still exposes as ID0C / "Palace of Darkness", etc.
+  static constexpr struct {
+    const char* label;
+    int dungeon_id;
+  } kOracleAliases[] = {
+      {"d1", 0x0C},  // Mushroom Grotto (PoD slot)
+      {"mushroom", 0x0C}, {"mushroom_grotto", 0x0C}, {"mushroom grotto", 0x0C},
+      {"d2", 0x0A},  // Tail Palace
+      {"d3", 0x02},  // Kalyxo Castle
+      {"d4", 0x0B},  // Zora Temple
+      {"d5", 0x0D},  // Glacia Estate
+      {"d6", 0x0E},  // Goron Mines
+      {"d7", 0x08},  // Dragon Ship
+  };
+  for (const auto& alias : kOracleAliases) {
+    if (needle == alias.label && owner.dungeon_id == alias.dungeon_id) {
+      return true;
+    }
+  }
   return false;
 }
 

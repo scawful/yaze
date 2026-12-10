@@ -18,6 +18,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
+#include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "util/i18n/tr.h"
@@ -224,15 +225,29 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   if (ImGui::SmallButton(tr("Inventory##OpenTile16Inventory"))) {
     editor_->OpenTile16InventoryManager(editor_->current_tile16_id());
   }
-  if (editor_->overworld_.HasWorld1Tile16Bank()) {
-    const std::string bank_label =
-        editor_->overworld_.Tile16BankLabelForWorld(editor_->current_world_);
-    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-    const ImVec4 color =
-        editor_->overworld_.HasDedicatedWorldTile16(editor_->current_world_)
-            ? gui::ConvertColorToImVec4(theme.success)
-            : gui::ConvertColorToImVec4(theme.info);
-    ImGui::TextColored(color, "%s %s", ICON_MD_STORAGE, bank_label.c_str());
+  {
+    const bool any_oost = editor_->overworld_.HasWorld1Tile16Bank() ||
+                          editor_->overworld_.HasWorld2Tile16Bank() ||
+                          editor_->overworld_.oost_header().has_value();
+    const int world = editor_->current_world_;
+    const bool dedicated = editor_->overworld_.HasDedicatedWorldTile16(world);
+    // Special World without an active World-2 bank silently shares LW IDs.
+    const bool shared_special = world == 2 && !dedicated &&
+                                editor_->overworld_.oost_header().has_value();
+    if (any_oost || shared_special) {
+      const std::string bank_label =
+          editor_->overworld_.Tile16BankLabelForWorld(world);
+      const ImVec4 color = dedicated ? gui::GetSuccessVec4()
+                                     : (shared_special ? gui::GetWarningVec4()
+                                                       : gui::GetInfoColor());
+      ImGui::TextColored(color, "%s %s", ICON_MD_STORAGE, bank_label.c_str());
+      if (shared_special && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Special World Tile16 edits use the shared Light World bank.\n"
+            "OOST World-2 is inactive on this ROM — new Special shapes "
+            "consume Light World IDs.");
+      }
+    }
   }
   RefreshTile16Order(tile16_grid_hovered_);
   // A range exists only in Tile ID order and only around the current brush.

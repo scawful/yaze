@@ -292,6 +292,13 @@ absl::StatusOr<ScratchPage> ParsePage(const Json& root, bool legacy) {
     }
     page.category = root["category"].get<std::string>();
   }
+  if (root.contains("biome_id")) {
+    if (!root["biome_id"].is_string() ||
+        root["biome_id"].get_ref<const std::string&>().size() > 64) {
+      return InvalidScratch();
+    }
+    page.biome_id = root["biome_id"].get<std::string>();
+  }
   for (const auto* key : {"width", "height"}) {
     if (root.contains(key) && !IsInteger(root[key], 1, 32))
       return InvalidScratch();
@@ -599,6 +606,9 @@ bool ApplyPatternBookIntoState(const Json& root, ScratchWorkspaceState& merged,
     if (lo.contains("category") && lo["category"].is_string()) {
       page->category = lo["category"].get<std::string>().substr(0, 64);
     }
+    if (lo.contains("biome_id") && lo["biome_id"].is_string()) {
+      page->biome_id = lo["biome_id"].get<std::string>().substr(0, 64);
+    }
     if (lo.contains("width") && IsInteger(lo["width"], 1, 32)) {
       page->width = lo["width"].get<int>();
     }
@@ -795,8 +805,9 @@ std::string ScratchWorkspace::JoinTagsCsv(
 
 bool ScratchPage::operator==(const ScratchPage& other) const {
   return id == other.id && name == other.name && category == other.category &&
-         width == other.width && height == other.height &&
-         in_use == other.in_use && source_map == other.source_map &&
+         biome_id == other.biome_id && width == other.width &&
+         height == other.height && in_use == other.in_use &&
+         source_map == other.source_map &&
          lock_preview_map == other.lock_preview_map &&
          palette_override == other.palette_override &&
          gfx_slot_overrides == other.gfx_slot_overrides &&
@@ -1113,6 +1124,16 @@ absl::Status ScratchWorkspace::SetPageCategory(absl::string_view category) {
   return absl::OkStatus();
 }
 
+absl::Status ScratchWorkspace::SetPageBiomeId(absl::string_view biome_id) {
+  std::string trimmed(absl::StripAsciiWhitespace(biome_id));
+  if (trimmed.size() > 64) {
+    return absl::InvalidArgumentError(
+        "Scratch biome_id must be 64 bytes or fewer");
+  }
+  current().biome_id = std::move(trimmed);
+  return absl::OkStatus();
+}
+
 absl::Status ScratchWorkspace::SetPagePreviewContext(
     int preview_map, bool lock_preview_map, std::optional<int> palette_override,
     std::map<int, int> gfx_slot_overrides) {
@@ -1354,6 +1375,9 @@ std::string ScratchWorkspace::Serialize() const {
     if (!page.category.empty()) {
       entry["category"] = page.category;
     }
+    if (!page.biome_id.empty()) {
+      entry["biome_id"] = page.biome_id;
+    }
     if (page.lock_preview_map) {
       entry["lock_preview_map"] = true;
     }
@@ -1503,6 +1527,9 @@ std::string ScratchWorkspace::ExportPatternBookJson() const {
     so["name"] = page.name;
     if (!page.category.empty()) {
       so["category"] = page.category;
+    }
+    if (!page.biome_id.empty()) {
+      so["biome_id"] = page.biome_id;
     }
     if (page.source_map >= 0) {
       so["preview_map"] = absl::StrFormat("0x%02X", page.source_map);

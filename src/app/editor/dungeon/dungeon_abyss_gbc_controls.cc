@@ -170,7 +170,9 @@ void DungeonAbyssGbcController::DrawRoomControls(zelda3::Room& room,
   if (!config_.has_value()) {
     return;  // Not an Oracle project with Abyss GBC data.
   }
-  if (!ImGui::CollapsingHeader(ICON_MD_GAMEPAD " Eon Abyss GBC##AbyssGbc")) {
+  // Open by default so the GBC/Kalyxo radio is obvious when Abyss data exists.
+  if (!ImGui::CollapsingHeader(ICON_MD_GAMEPAD " Eon Abyss GBC##AbyssGbc",
+                               ImGuiTreeNodeFlags_DefaultOpen)) {
     return;
   }
   const int room_id = room.id();

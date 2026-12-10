@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "absl/strings/str_split.h"
+#include "absl/strings/strip.h"
 #include "app/editor/core/panel_registration.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/panels/overworld_panel_access.h"
@@ -18,6 +21,7 @@
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
+#include "zelda3/overworld/tile16_reuse_analyzer.h"
 
 namespace yaze::editor {
 namespace {
@@ -92,10 +96,12 @@ void Tile16InventoryPanel::Draw(bool* p_open) {
   const bool oost_w1 = editor->overworld().HasWorld1Tile16Bank();
   const bool oost_w2 = editor->overworld().HasWorld2Tile16Bank();
   const bool cat_loaded = editor->tile16_catalog() != nullptr;
+  const bool terrain_loaded = editor->terrain_catalog() != nullptr;
   if (inventory_dirty_ || !report_.has_value() ||
       cached_usage_gen_ != usage.generation || cached_world_ != cur_world ||
       cached_map_ != cur_map || cached_oost_w1_ != oost_w1 ||
-      cached_oost_w2_ != oost_w2 || cached_catalog_loaded_ != cat_loaded) {
+      cached_oost_w2_ != oost_w2 || cached_catalog_loaded_ != cat_loaded ||
+      cached_terrain_loaded_ != terrain_loaded) {
     RebuildInventory(editor);
   }
   if (filter_dirty_ && report_.has_value()) {
@@ -103,6 +109,10 @@ void Tile16InventoryPanel::Draw(bool* p_open) {
   }
 
   DrawHeaderSummary(editor);
+  ImGui::Separator();
+  DrawDuplicatesSection(editor);
+  ImGui::Separator();
+  DrawMaterialLabelEditor(editor);
   ImGui::Separator();
   DrawSwapTool(editor);
   ImGui::Separator();
@@ -115,11 +125,17 @@ void Tile16InventoryPanel::RebuildInventory(OverworldEditor* editor) {
   report_.reset();
   report_error_.clear();
 
+  std::map<int, core::TerrainTileAnnotation> terrain_index;
+  if (const auto* terrain = editor->terrain_catalog()) {
+    terrain_index = terrain->IndexByTileId();
+  }
+
   zelda3::Tile16InventoryBuildOptions opts;
   opts.target_world = editor->current_world_id();
   opts.selected_map_id = editor->current_map_id();
   opts.catalog = editor->tile16_catalog();
   opts.external_pins = editor->CollectTile16PinSources();
+  opts.terrain_by_tile = terrain_index.empty() ? nullptr : &terrain_index;
 
   auto built = zelda3::BuildTile16Inventory(editor->overworld(), opts);
   if (!built.ok()) {
@@ -131,6 +147,29 @@ void Tile16InventoryPanel::RebuildInventory(OverworldEditor* editor) {
       std::snprintf(catalog_path_buf_, sizeof(catalog_path_buf_), "%s",
                     report_->catalog_path.c_str());
     }
+
+    // Attach per-map pixel duplicates for the current map when possible.
+    zelda3::Tile16ReuseAuditOptions reuse_opts;
+    reuse_opts.map_id = editor->current_map_id();
+    for (const auto& [id, sources] : opts.external_pins) {
+      (void)sources;
+      reuse_opts.protected_ids.insert(id);
+    }
+    if (auto reuse = zelda3::AnalyzeOverworldMapTile16Reuse(editor->overworld(),
+                                                            reuse_opts);
+        reuse.ok()) {
+      std::vector<zelda3::Tile16DuplicateGroupSummary> summaries;
+      summaries.reserve(reuse->duplicate_groups.size());
+      for (const auto& group : reuse->duplicate_groups) {
+        zelda3::Tile16DuplicateGroupSummary summary;
+        summary.canonical_id = group.canonical_id;
+        summary.same_tile_types = group.same_tile_types;
+        summary.member_ids = group.member_ids;
+        summary.retireable_ids = group.retireable_ids;
+        summaries.push_back(std::move(summary));
+      }
+      zelda3::AttachTile16DuplicateSummaries(&*report_, std::move(summaries));
+    }
   }
 
   cached_usage_gen_ = editor->tile16_usage_snapshot_generation();
@@ -139,6 +178,7 @@ void Tile16InventoryPanel::RebuildInventory(OverworldEditor* editor) {
   cached_oost_w1_ = editor->overworld().HasWorld1Tile16Bank();
   cached_oost_w2_ = editor->overworld().HasWorld2Tile16Bank();
   cached_catalog_loaded_ = editor->tile16_catalog() != nullptr;
+  cached_terrain_loaded_ = editor->terrain_catalog() != nullptr;
   inventory_dirty_ = false;
   filter_dirty_ = true;
 }
@@ -172,6 +212,12 @@ int Tile16InventoryPanel::CountActiveAdvancedFilters() const {
   if (query_.pin != defaults.pin) {
     ++active;
   }
+  if (!query_.material_tag.empty()) {
+    ++active;
+  }
+  if (query_.duplicates != defaults.duplicates) {
+    ++active;
+  }
   return active;
 }
 
@@ -187,10 +233,19 @@ void Tile16InventoryPanel::DrawHeaderSummary(OverworldEditor* editor) {
 
   ImGui::Text("%s %s", ICON_MD_STORAGE, world_name);
   ImGui::SameLine();
-  const ImVec4 bank_color = editor->overworld().HasDedicatedWorldTile16(world)
-                                ? gui::GetSuccessVec4()
-                                : gui::ConvertColorToImVec4(theme.info);
+  const bool dedicated = editor->overworld().HasDedicatedWorldTile16(world);
+  const bool shared_special =
+      world == 2 && !dedicated && editor->overworld().oost_header().has_value();
+  const ImVec4 bank_color =
+      dedicated ? gui::GetSuccessVec4()
+                : (shared_special ? gui::GetWarningVec4()
+                                  : gui::ConvertColorToImVec4(theme.info));
   ImGui::TextColored(bank_color, "[%s]", bank_label.c_str());
+  if (shared_special && ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "Special World shares the Light World Tile16 bank.\n"
+        "Activate OOST World-2 on the ROM to give Special its own 4096 IDs.");
+  }
 
   const char* details_lbl = show_details_ ? tr("Details##Tile16InvDetails")
                                           : tr("Details##Tile16InvDetails");
@@ -228,8 +283,19 @@ void Tile16InventoryPanel::DrawHeaderSummary(OverworldEditor* editor) {
   }
 
   const auto& r = *report_;
+  if (shared_special) {
+    ImGui::TextColored(gui::GetWarningVec4(),
+                       "%s Special uses shared LW bank (World-2 inactive)",
+                       ICON_MD_WARNING);
+  }
   if (!show_details_) {
-    ImGui::TextDisabled("Used: %d · Free: %d", r.used_tiles, r.unused_tiles);
+    const bool tight = r.unused_tiles < 400;
+    if (tight) {
+      ImGui::TextColored(gui::GetWarningVec4(), "Used: %d · Free: %d",
+                         r.used_tiles, r.unused_tiles);
+    } else {
+      ImGui::TextDisabled("Used: %d · Free: %d", r.used_tiles, r.unused_tiles);
+    }
     if (r.portal_64_tiles > 0) {
       ImGui::SameLine();
       ImGui::TextColored(gui::ConvertColorToImVec4(theme.accent), "$64:%d",
@@ -242,9 +308,15 @@ void Tile16InventoryPanel::DrawHeaderSummary(OverworldEditor* editor) {
     return;
   }
 
-  ImGui::TextDisabled(
-      "Used: %d  |  Unused (0-ref): %d  |  1-Use: %d  |  Pinned: %d",
-      r.used_tiles, r.unused_tiles, r.single_use_tiles, r.pinned_tiles);
+  {
+    const bool tight = r.unused_tiles < 400;
+    const ImVec4 count_color =
+        tight ? gui::GetWarningVec4() : gui::GetTextSecondaryVec4();
+    ImGui::TextColored(
+        count_color,
+        "Used: %d  |  Unused (0-ref): %d  |  1-Use: %d  |  Pinned: %d",
+        r.used_tiles, r.unused_tiles, r.single_use_tiles, r.pinned_tiles);
+  }
   if (r.portal_64_tiles > 0) {
     ImGui::SameLine();
     ImGui::TextColored(gui::ConvertColorToImVec4(theme.accent), "  $64:%d",
@@ -421,6 +493,41 @@ void Tile16InventoryPanel::DrawFilterControls(OverworldEditor* editor) {
     if (ImGui::Combo("##InvPins", &pin_idx, pin_items,
                      IM_ARRAYSIZE(pin_items))) {
       query_.pin = static_cast<zelda3::Tile16PinFilter>(pin_idx);
+      filter_dirty_ = true;
+    }
+
+    ImGui::TableNextColumn();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    const char* tag_preview = query_.material_tag.empty()
+                                  ? "All Material Tags"
+                                  : query_.material_tag.c_str();
+    if (ImGui::BeginCombo("##InvMaterialTag", tag_preview)) {
+      if (ImGui::Selectable("All Material Tags", query_.material_tag.empty())) {
+        query_.material_tag.clear();
+        filter_dirty_ = true;
+      }
+      if (report_.has_value()) {
+        for (const auto& tag : report_->available_material_tags) {
+          const bool selected = (query_.material_tag == tag);
+          const int cnt = report_->material_tag_counts.at(tag);
+          const std::string item = absl::StrFormat("%s (%d)", tag, cnt);
+          if (ImGui::Selectable(item.c_str(), selected)) {
+            query_.material_tag = tag;
+            filter_dirty_ = true;
+          }
+        }
+      }
+      ImGui::EndCombo();
+    }
+
+    ImGui::TableNextColumn();
+    const char* dupe_items[] = {"All Tiles", "Duplicates Only",
+                                "Retireable Dupes"};
+    int dupe_idx = static_cast<int>(query_.duplicates);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::Combo("##InvDuplicates", &dupe_idx, dupe_items,
+                     IM_ARRAYSIZE(dupe_items))) {
+      query_.duplicates = static_cast<zelda3::Tile16DuplicateFilter>(dupe_idx);
       filter_dirty_ = true;
     }
 
@@ -882,6 +989,204 @@ void Tile16InventoryPanel::DrawSwapTool(OverworldEditor* editor) {
         swap_feedback_is_error_ = true;
       }
     }
+  }
+}
+
+void Tile16InventoryPanel::DrawDuplicatesSection(OverworldEditor* editor) {
+  if (!report_.has_value()) {
+    return;
+  }
+  const int group_count = static_cast<int>(report_->duplicate_groups.size());
+  const std::string header = absl::StrFormat(
+      "%s Duplicates (%d groups)##InvDupes", ICON_MD_CONTENT_COPY, group_count);
+  ImGui::SetNextItemOpen(duplicates_section_open_, ImGuiCond_Once);
+  duplicates_section_open_ = ImGui::CollapsingHeader(header.c_str());
+  if (!duplicates_section_open_) {
+    return;
+  }
+  if (group_count == 0) {
+    ImGui::TextDisabled("%s",
+                        tr("No pixel-duplicate Tile16 groups on this map."));
+    return;
+  }
+
+  ImGui::TextWrapped(
+      "%s",
+      tr("Remap retires duplicate references onto the canonical ID "
+         "(definitions stay; map cells A->B). Collision mismatch requires "
+         "Force."));
+
+  for (size_t gi = 0; gi < report_->duplicate_groups.size(); ++gi) {
+    const auto& group = report_->duplicate_groups[gi];
+    gui::IdScope group_scope(static_cast<int>(gi));
+    std::string members;
+    for (size_t i = 0; i < group.member_ids.size(); ++i) {
+      if (i > 0) {
+        members += ", ";
+      }
+      members += absl::StrFormat("0x%03X", group.member_ids[i]);
+    }
+    ImGui::BulletText("Canonical 0x%03X  [%s]%s", group.canonical_id,
+                      members.c_str(),
+                      group.same_tile_types ? "" : "  (collision differs)");
+    for (uint16_t retire_id : group.retireable_ids) {
+      gui::IdScope retire_scope(static_cast<int>(retire_id));
+      ImGui::Indent();
+      const bool blocked = !group.same_tile_types && !override_safety_guard_;
+      {
+        gui::DisabledScope disable_remap(blocked);
+        if (ImGui::SmallButton(absl::StrFormat("Remap 0x%03X -> 0x%03X",
+                                               retire_id, group.canonical_id)
+                                   .c_str())) {
+          zelda3::Tile16SwapRequest req;
+          req.tile_a = retire_id;
+          req.tile_b = group.canonical_id;
+          req.mode = zelda3::Tile16SwapMode::kRemapReferences;
+          req.scope = zelda3::Tile16SwapScope::kWorld;
+          req.target_world = editor->current_world_id();
+          req.target_map_id = editor->current_map_id();
+          req.allow_pinned = override_safety_guard_;
+          req.allow_overwrite_used_target = override_safety_guard_;
+          req.catalog = editor->tile16_catalog();
+          req.external_pins = editor->CollectTile16PinSources();
+          auto status = editor->ApplyUndoableTile16Swap(req);
+          if (status.ok()) {
+            swap_feedback_ = absl::StrFormat(
+                "Remapped duplicate 0x%03X -> canonical 0x%03X. Cmd/Ctrl+Z to "
+                "undo.",
+                retire_id, group.canonical_id);
+            swap_feedback_is_error_ = false;
+            inventory_dirty_ = true;
+          } else {
+            swap_feedback_ = std::string(status.message());
+            swap_feedback_is_error_ = true;
+          }
+        }
+      }
+      if (blocked &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(
+            "%s",
+            tr("Collision types differ. Enable Force in Swap tool first."));
+      }
+      ImGui::Unindent();
+    }
+  }
+  if (!swap_feedback_.empty()) {
+    ImGui::TextColored(
+        swap_feedback_is_error_ ? gui::GetWarningVec4() : gui::GetSuccessVec4(),
+        "%s", swap_feedback_.c_str());
+  }
+}
+
+void Tile16InventoryPanel::DrawMaterialLabelEditor(OverworldEditor* editor) {
+  ImGui::SetNextItemOpen(label_section_open_, ImGuiCond_Once);
+  label_section_open_ = ImGui::CollapsingHeader(
+      absl::StrFormat("%s Material Label / Tags##InvLabels", ICON_MD_LABEL)
+          .c_str());
+  if (!label_section_open_) {
+    return;
+  }
+
+  const int selected = editor->current_tile16_id();
+  if (selected < 0 || selected > kMaxTile16Id) {
+    ImGui::TextDisabled("%s", tr("Select a Tile16 to edit material tags."));
+    return;
+  }
+
+  if (label_edit_tile_ != selected) {
+    label_edit_tile_ = selected;
+    label_name_buf_[0] = '\0';
+    label_category_buf_[0] = '\0';
+    label_tags_buf_[0] = '\0';
+    label_entry_id_buf_[0] = '\0';
+    label_review_idx_ = 0;
+    label_feedback_.clear();
+    if (report_.has_value() &&
+        static_cast<size_t>(selected) < report_->entries.size()) {
+      const auto& e = report_->entries[selected];
+      if (e.has_terrain) {
+        std::snprintf(label_name_buf_, sizeof(label_name_buf_), "%s",
+                      e.terrain.name.c_str());
+        std::snprintf(label_category_buf_, sizeof(label_category_buf_), "%s",
+                      e.terrain.category.c_str());
+        std::snprintf(label_entry_id_buf_, sizeof(label_entry_id_buf_), "%s",
+                      e.terrain.entry_id.c_str());
+        std::snprintf(label_tags_buf_, sizeof(label_tags_buf_), "%s",
+                      absl::StrJoin(e.material_tags, ",").c_str());
+        label_review_idx_ = e.terrain.review_state == "reviewed" ? 1 : 0;
+      } else {
+        std::snprintf(label_name_buf_, sizeof(label_name_buf_), "%s",
+                      e.label.c_str());
+        std::snprintf(label_category_buf_, sizeof(label_category_buf_), "%s",
+                      e.category.empty() ? "ground" : e.category.c_str());
+        std::snprintf(label_entry_id_buf_, sizeof(label_entry_id_buf_),
+                      "tile.%03x", selected);
+      }
+    }
+  }
+
+  ImGui::Text("Tile 0x%03X", selected);
+  if (!editor->terrain_catalog_path().empty()) {
+    ImGui::TextDisabled("%s", editor->terrain_catalog_path().c_str());
+  } else {
+    ImGui::TextDisabled(
+        "%s", tr("No terrain_catalog_file in project — save will ask to create "
+                 "one."));
+  }
+  ImGui::InputTextWithHint("##InvLabelName", tr("Display name"),
+                           label_name_buf_, sizeof(label_name_buf_));
+  ImGui::InputTextWithHint("##InvLabelCat", tr("Category (ground/relief/...)"),
+                           label_category_buf_, sizeof(label_category_buf_));
+  ImGui::InputTextWithHint("##InvLabelTags",
+                           tr("Material tags csv (grass,sand,cliff_face)"),
+                           label_tags_buf_, sizeof(label_tags_buf_));
+  ImGui::InputTextWithHint("##InvLabelId", tr("Entry id"), label_entry_id_buf_,
+                           sizeof(label_entry_id_buf_));
+  const char* review_items[] = {"suggested", "reviewed"};
+  ImGui::Combo("##InvLabelReview", &label_review_idx_, review_items,
+               IM_ARRAYSIZE(review_items));
+
+  if (ImGui::Button(tr("Save Material Label##InvSaveLabel"))) {
+    auto ensure = editor->EnsureTerrainCatalogForEdit();
+    if (!ensure.ok()) {
+      label_feedback_ = std::string(ensure.message());
+      label_feedback_is_error_ = true;
+    } else if (auto* catalog = editor->mutable_terrain_catalog()) {
+      std::vector<std::string> tags;
+      for (absl::string_view part : absl::StrSplit(label_tags_buf_, ',')) {
+        part = absl::StripAsciiWhitespace(part);
+        if (!part.empty()) {
+          tags.emplace_back(part);
+        }
+      }
+      auto upsert = catalog->UpsertTileLabel(
+          core::kAlttpOverworldTile16Adapter, selected, label_entry_id_buf_,
+          label_name_buf_, label_category_buf_, review_items[label_review_idx_],
+          tags);
+      if (!upsert.ok()) {
+        label_feedback_ = std::string(upsert.message());
+        label_feedback_is_error_ = true;
+      } else {
+        auto save = editor->SaveTerrainCatalog();
+        if (!save.ok()) {
+          label_feedback_ = std::string(save.message());
+          label_feedback_is_error_ = true;
+        } else {
+          label_feedback_ =
+              absl::StrFormat("Saved material label for 0x%03X (%s).", selected,
+                              review_items[label_review_idx_]);
+          label_feedback_is_error_ = false;
+          inventory_dirty_ = true;
+        }
+      }
+    }
+  }
+
+  if (!label_feedback_.empty()) {
+    ImGui::TextColored(label_feedback_is_error_ ? gui::GetWarningVec4()
+                                                : gui::GetSuccessVec4(),
+                       "%s", label_feedback_.c_str());
   }
 }
 

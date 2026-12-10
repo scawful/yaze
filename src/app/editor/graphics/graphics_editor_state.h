@@ -15,6 +15,7 @@
 #include "app/gfx/types/graphics_sheet_constants.h"
 #include "app/gfx/types/snes_palette.h"
 #include "imgui/imgui.h"
+#include "zelda3/gfx_sheet_storage.h"
 
 namespace yaze {
 namespace zelda3 {
@@ -128,6 +129,14 @@ class GraphicsEditorState {
   uint16_t current_sheet_id = 0;
   std::set<uint16_t> open_sheets;
   std::set<uint16_t> selected_sheets;  // Multi-select support
+
+  // Per-world OOSG ($DF–$FE) plane shown in the pixel editor. Defaults to the
+  // dungeon window so room canvases match what you paint. Only meaningful when
+  // GameData has a gfx_sheet_window (or source world sheets).
+  zelda3::GfxSheetWindowWorld oosg_edit_world =
+      zelda3::GfxSheetWindowWorld::kDungeon;
+  // Sheet id -> world last painted, so Save can call WriteGfxSheetForWorld.
+  std::map<uint16_t, zelda3::GfxSheetWindowWorld> oosg_modified_worlds;
 
   // --- Editing State ---
   PixelTool current_tool = PixelTool::kPencil;
@@ -279,7 +288,10 @@ class GraphicsEditorState {
   /**
    * @brief Clear modification tracking (after save)
    */
-  void ClearModifiedSheets() { modified_sheets.clear(); }
+  void ClearModifiedSheets() {
+    modified_sheets.clear();
+    oosg_modified_worlds.clear();
+  }
 
   /**
    * @brief Clear specific sheets from modification tracking
@@ -287,6 +299,7 @@ class GraphicsEditorState {
   void ClearModifiedSheets(const std::set<uint16_t>& sheet_ids) {
     for (auto sheet_id : sheet_ids) {
       modified_sheets.erase(sheet_id);
+      oosg_modified_worlds.erase(sheet_id);
     }
   }
 

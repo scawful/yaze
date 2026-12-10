@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -19,12 +21,17 @@
 #include "cli/util/hex_util.h"
 #include "core/features.h"
 #include "core/project.h"
+#include "core/terrain_catalog.h"
+#include "nlohmann/json.hpp"
 #include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/transaction.h"
 #include "util/macro.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_tile16_bank.h"
+#include "zelda3/overworld/scratch_workspace.h"
 #include "zelda3/overworld/tile16_inventory.h"
+#include "zelda3/overworld/tile16_reuse_analyzer.h"
+#include "zelda3/overworld/tile_abstraction_catalog.h"
 
 namespace yaze::cli::handlers {
 namespace {
@@ -325,6 +332,18 @@ absl::Status OverworldTile16StatsCommandHandler::Execute(
       pins[id].insert(reasons.begin(), reasons.end());
   }
 
+  std::map<int, core::TerrainTileAnnotation> terrain_index;
+  std::optional<core::TerrainCatalog> terrain_catalog;
+  if (project_ != nullptr && !project_->terrain_catalog_file.empty()) {
+    const std::string terrain_path =
+        project_->GetAbsolutePath(project_->terrain_catalog_file);
+    if (auto loaded = core::TerrainCatalog::LoadFromFile(terrain_path);
+        loaded.ok()) {
+      terrain_catalog = std::move(*loaded);
+      terrain_index = terrain_catalog->IndexByTileId();
+    }
+  }
+
   zelda3::Tile16InventoryBuildOptions build_opts;
   build_opts.target_world = map_filter.has_value()
                                 ? zelda3::WorldForOverworldMap(*map_filter)
@@ -332,6 +351,7 @@ absl::Status OverworldTile16StatsCommandHandler::Execute(
   build_opts.selected_map_id = map_filter;
   build_opts.catalog = catalog.has_value() ? &*catalog : nullptr;
   build_opts.external_pins = std::move(pins);
+  build_opts.terrain_by_tile = terrain_index.empty() ? nullptr : &terrain_index;
 
   ASSIGN_OR_RETURN(const auto report,
                    zelda3::BuildTile16Inventory(overworld, build_opts));
@@ -360,6 +380,7 @@ absl::Status OverworldTile16StatsCommandHandler::Execute(
   query.sort = sort_mode;
   query.usage = usage_filter;
   query.category = parser.GetString("category").value_or("");
+  query.material_tag = parser.GetString("material-tag").value_or("");
   query.hazard = hazard_filter;
   query.pin = pin_filter;
   query.search_text = parser.GetString("search").value_or("");
@@ -425,6 +446,14 @@ absl::Status OverworldTile16StatsCommandHandler::Execute(
   }
   formatter.EndObject();
 
+  formatter.AddField("terrain_catalog_loaded", report.terrain_catalog_loaded);
+  formatter.AddField("terrain_matched_tiles", report.terrain_matched_tiles);
+  formatter.BeginObject("material_tags");
+  for (const auto& [tag, count] : report.material_tag_counts) {
+    formatter.AddField(tag, count);
+  }
+  formatter.EndObject();
+
   formatter.BeginArray("tiles");
   for (size_t i = 0; i < emit_count; ++i) {
     const auto& e = report.entries[matched[i]];
@@ -434,6 +463,17 @@ absl::Status OverworldTile16StatsCommandHandler::Execute(
     formatter.AddField("category", e.category);
     if (!e.subcategory.empty()) {
       formatter.AddField("subcategory", e.subcategory);
+    }
+    if (!e.material_tags.empty()) {
+      formatter.BeginArray("material_tags");
+      for (const auto& tag : e.material_tags) {
+        formatter.AddArrayItem(tag);
+      }
+      formatter.EndArray();
+    }
+    if (e.has_terrain) {
+      formatter.AddField("terrain_entry_id", e.terrain.entry_id);
+      formatter.AddField("terrain_review_state", e.terrain.review_state);
     }
     formatter.AddField("count", e.CountForScope(query.scope));
     formatter.AddField("global_count", e.total_count);
@@ -450,6 +490,13 @@ absl::Status OverworldTile16StatsCommandHandler::Execute(
     formatter.AddField("asm_pinned", e.asm_pinned);
     if (!e.pin_sources.empty()) {
       formatter.AddField("pin_sources", absl::StrJoin(e.pin_sources, ", "));
+    }
+    if (!e.required_gfx_slots.empty()) {
+      formatter.BeginArray("required_gfx_slots");
+      for (uint8_t slot : e.required_gfx_slots) {
+        formatter.AddArrayItem(absl::StrFormat("%d", slot));
+      }
+      formatter.EndArray();
     }
     formatter.BeginArray("tile_types");
     for (uint8_t tt : e.tile_types) {
@@ -686,6 +733,325 @@ absl::Status OverworldTile16SwapCommandHandler::Execute(
   }
   formatter.AddField("written", true);
   formatter.AddField("summary", undo_record.description);
+  return absl::OkStatus();
+}
+
+// =============================================================================
+// OverworldTile16WorkspaceCommandHandler
+// =============================================================================
+
+absl::Status OverworldTile16WorkspaceCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  if (const auto map = parser.GetString("map");
+      map.has_value() && !map->empty()) {
+    RETURN_IF_ERROR(
+        ParseHexIntArg(*map, "--map", 0, zelda3::kExpandedMapCount - 1)
+            .status());
+  }
+  if (const auto lim = parser.GetString("limit");
+      lim.has_value() && !lim->empty()) {
+    int n = 0;
+    if (!absl::SimpleAtoi(*lim, &n) || n < 0) {
+      return absl::InvalidArgumentError("--limit must be >= 0");
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status OverworldTile16WorkspaceCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+
+  std::optional<int> map_filter;
+  if (const auto m = parser.GetString("map"); m.has_value() && !m->empty()) {
+    ASSIGN_OR_RETURN(map_filter, ParseHexIntArg(*m, "--map", 0,
+                                                zelda3::kExpandedMapCount - 1));
+  }
+  std::optional<int> world_filter;
+  if (const auto w = parser.GetString("world"); w.has_value() && !w->empty()) {
+    ASSIGN_OR_RETURN(world_filter, ParseWorldArg(*w, /*allow_all=*/false));
+  }
+  int limit = 128;
+  if (const auto lim = parser.GetString("limit");
+      lim.has_value() && !lim->empty()) {
+    (void)absl::SimpleAtoi(*lim, &limit);
+  }
+
+  zelda3::Overworld overworld(rom);
+  RETURN_IF_ERROR(overworld.Load(rom));
+
+  std::optional<zelda3::Tile16Catalog> catalog;
+  std::map<uint16_t, std::set<std::string>> pins;
+  RETURN_IF_ERROR(
+      LoadOptionalCatalogAndPins(*rom, project_, parser, &catalog, &pins));
+
+  std::map<int, core::TerrainTileAnnotation> terrain_index;
+  std::optional<core::TerrainCatalog> terrain_catalog;
+  std::string terrain_path;
+  if (const auto override_path = parser.GetString("terrain-catalog");
+      override_path.has_value() && !override_path->empty()) {
+    terrain_path = *override_path;
+  } else if (project_ != nullptr && !project_->terrain_catalog_file.empty()) {
+    terrain_path = project_->GetAbsolutePath(project_->terrain_catalog_file);
+  }
+  if (!terrain_path.empty()) {
+    if (auto loaded = core::TerrainCatalog::LoadFromFile(terrain_path);
+        loaded.ok()) {
+      terrain_catalog = std::move(*loaded);
+      terrain_index = terrain_catalog->IndexByTileId();
+    }
+  }
+
+  zelda3::Tile16InventoryBuildOptions build_opts;
+  build_opts.target_world = map_filter.has_value()
+                                ? zelda3::WorldForOverworldMap(*map_filter)
+                                : world_filter.value_or(0);
+  build_opts.selected_map_id = map_filter;
+  build_opts.catalog = catalog.has_value() ? &*catalog : nullptr;
+  build_opts.external_pins = pins;
+  build_opts.terrain_by_tile = terrain_index.empty() ? nullptr : &terrain_index;
+
+  ASSIGN_OR_RETURN(auto report,
+                   zelda3::BuildTile16Inventory(overworld, build_opts));
+
+  if (map_filter.has_value()) {
+    zelda3::Tile16ReuseAuditOptions reuse_opts;
+    reuse_opts.map_id = *map_filter;
+    for (const auto& [id, sources] : pins) {
+      (void)sources;
+      reuse_opts.protected_ids.insert(id);
+    }
+    if (auto reuse =
+            zelda3::AnalyzeOverworldMapTile16Reuse(overworld, reuse_opts);
+        reuse.ok()) {
+      std::vector<zelda3::Tile16DuplicateGroupSummary> summaries;
+      for (const auto& group : reuse->duplicate_groups) {
+        zelda3::Tile16DuplicateGroupSummary summary;
+        summary.canonical_id = group.canonical_id;
+        summary.same_tile_types = group.same_tile_types;
+        summary.member_ids = group.member_ids;
+        summary.retireable_ids = group.retireable_ids;
+        summaries.push_back(std::move(summary));
+      }
+      zelda3::AttachTile16DuplicateSummaries(&report, std::move(summaries));
+    }
+  }
+
+  formatter.AddField("command", "overworld-tile16-workspace");
+  formatter.AddField("active_bank", report.active_bank_label);
+  formatter.AddField("target_world", report.target_world);
+  if (map_filter.has_value()) {
+    formatter.AddField("map_id", HexMap(*map_filter));
+  }
+  formatter.AddField("oost_present", report.oost_present);
+  formatter.AddField("oost_world1_active", report.oost_world1_active);
+  formatter.AddField("oost_world2_active", report.oost_world2_active);
+  formatter.AddField("total_tiles", report.total_tiles);
+  formatter.AddField("used_tiles", report.used_tiles);
+  formatter.AddField("unused_tiles", report.unused_tiles);
+  formatter.AddField("single_use_tiles", report.single_use_tiles);
+  formatter.AddField("pinned_tiles", report.pinned_tiles);
+  formatter.AddField("catalog_loaded", report.catalog_loaded);
+  formatter.AddField("terrain_catalog_loaded", report.terrain_catalog_loaded);
+  formatter.AddField("terrain_matched_tiles", report.terrain_matched_tiles);
+  if (!terrain_path.empty()) {
+    formatter.AddField("terrain_catalog_path", terrain_path);
+  }
+
+  formatter.BeginObject("categories");
+  for (const auto& [cat, count] : report.category_counts) {
+    formatter.AddField(cat, count);
+  }
+  formatter.EndObject();
+  formatter.BeginObject("material_tags");
+  for (const auto& [tag, count] : report.material_tag_counts) {
+    formatter.AddField(tag, count);
+  }
+  formatter.EndObject();
+
+  // Free Tile16 / CHR pressure from abstraction catalog (best-effort).
+  if (auto abs_cat = zelda3::BuildTileAbstractionCatalog(overworld);
+      abs_cat.ok()) {
+    int free_tile16 = 0;
+    for (const auto& entry : abs_cat->tile16_entries) {
+      if (entry.status == zelda3::Tile16UsageStatus::kFree) {
+        ++free_tile16;
+      }
+    }
+    formatter.AddField("free_tile16_ids", free_tile16);
+    formatter.AddField("tile32_free_capacity",
+                       abs_cat->tile32_pool.free_capacity);
+    int free_chr = 0;
+    for (const auto& sheet : abs_cat->loaded_sheets) {
+      free_chr += static_cast<int>(sheet.unused_chrs_on_loaded_sheets.size());
+    }
+    formatter.AddField("free_chr_on_loaded_sheets", free_chr);
+  }
+
+  formatter.BeginArray("duplicate_groups");
+  for (const auto& group : report.duplicate_groups) {
+    formatter.BeginObject();
+    formatter.AddField("canonical_id", HexTile(group.canonical_id));
+    formatter.AddField("same_tile_types", group.same_tile_types);
+    formatter.BeginArray("member_ids");
+    for (uint16_t id : group.member_ids) {
+      formatter.AddArrayItem(HexTile(id));
+    }
+    formatter.EndArray();
+    formatter.BeginArray("retireable_ids");
+    for (uint16_t id : group.retireable_ids) {
+      formatter.AddArrayItem(HexTile(id));
+    }
+    formatter.EndArray();
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+
+  zelda3::Tile16InventoryQuery query;
+  query.scope = map_filter.has_value()
+                    ? zelda3::Tile16InventoryScope::kSelectedMap
+                    : zelda3::Tile16InventoryScope::kGlobal;
+  query.sort = zelda3::Tile16InventorySort::kTileIdAsc;
+  const auto matched = zelda3::FilterAndSortTile16Inventory(report, query);
+  const size_t emit_count =
+      (limit > 0) ? std::min(matched.size(), static_cast<size_t>(limit))
+                  : matched.size();
+  formatter.AddField("labeled_tile_limit", limit);
+  formatter.AddField("labeled_tile_count", static_cast<int>(emit_count));
+  formatter.BeginArray("tiles");
+  for (size_t i = 0; i < emit_count; ++i) {
+    const auto& e = report.entries[matched[i]];
+    if (!e.has_terrain && e.material_tags.empty() && !e.from_catalog &&
+        !e.in_duplicate_group) {
+      continue;
+    }
+    formatter.BeginObject();
+    formatter.AddField("tile16", HexTile(e.tile_id));
+    formatter.AddField("label", e.label);
+    formatter.AddField("category", e.category);
+    formatter.AddField("count", e.CountForScope(query.scope));
+    if (!e.material_tags.empty()) {
+      formatter.BeginArray("material_tags");
+      for (const auto& tag : e.material_tags) {
+        formatter.AddArrayItem(tag);
+      }
+      formatter.EndArray();
+    }
+    if (e.has_terrain) {
+      formatter.AddField("terrain_entry_id", e.terrain.entry_id);
+      formatter.AddField("terrain_review_state", e.terrain.review_state);
+    }
+    formatter.AddField("in_duplicate_group", e.in_duplicate_group);
+    if (e.in_duplicate_group) {
+      formatter.AddField("duplicate_canonical_id",
+                         HexTile(e.duplicate_canonical_id));
+      formatter.AddField("is_retireable_duplicate", e.is_retireable_duplicate);
+      formatter.AddField("duplicate_same_tile_types",
+                         e.duplicate_same_tile_types);
+    }
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+
+  const bool include_biome = parser.HasFlag("include-biome") ||
+                             (parser.GetString("biome-catalog").has_value() &&
+                              !parser.GetString("biome-catalog")->empty());
+  if (include_biome) {
+    std::string biome_path;
+    if (const auto p = parser.GetString("biome-catalog");
+        p.has_value() && !p->empty()) {
+      biome_path = *p;
+    } else if (project_ != nullptr && !project_->code_folder.empty()) {
+      biome_path = (std::filesystem::path(
+                        project_->GetAbsolutePath(project_->code_folder)) /
+                    "Data" / "overworld" / "lyra_biome_catalog.json")
+                       .string();
+    }
+    formatter.AddField("biome_catalog_path", biome_path);
+    std::error_code ec;
+    if (!biome_path.empty() && std::filesystem::exists(biome_path, ec) && !ec) {
+      std::ifstream in(biome_path);
+      if (in) {
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        auto j = nlohmann::json::parse(ss.str(), nullptr, false);
+        if (!j.is_discarded() && j.is_object()) {
+          formatter.BeginArray("biome_ids");
+          if (j.contains("biomes") && j["biomes"].is_object()) {
+            for (auto it = j["biomes"].begin(); it != j["biomes"].end(); ++it) {
+              formatter.AddArrayItem(it.key());
+            }
+          }
+          formatter.EndArray();
+          formatter.AddField("biome_catalog_loaded", true);
+        } else {
+          formatter.AddField("biome_catalog_loaded", false);
+        }
+      }
+    } else {
+      formatter.AddField("biome_catalog_loaded", false);
+    }
+  }
+
+  const bool include_scratch = parser.HasFlag("include-scratch") ||
+                               (parser.GetString("scratch").has_value() &&
+                                !parser.GetString("scratch")->empty());
+  if (include_scratch) {
+    const std::string scratch_path = parser.GetString("scratch").value_or("");
+    formatter.AddField("scratch_path", scratch_path);
+    if (!scratch_path.empty()) {
+      zelda3::ScratchWorkspace ws;
+      if (auto st = ws.Load(scratch_path); st.ok()) {
+        formatter.AddField("scratch_loaded", true);
+        formatter.BeginArray("scratch_pages");
+        for (const auto& page : ws.state().pages) {
+          formatter.BeginObject();
+          formatter.AddField("id", static_cast<int>(page.id));
+          formatter.AddField("name", page.name);
+          formatter.AddField("category", page.category);
+          if (!page.biome_id.empty()) {
+            formatter.AddField("biome_id", page.biome_id);
+          }
+          formatter.AddField("width", page.width);
+          formatter.AddField("height", page.height);
+          formatter.AddField("source_map", page.source_map);
+          formatter.BeginArray("tags");
+          for (const auto& tag : page.tags) {
+            formatter.AddArrayItem(tag);
+          }
+          formatter.EndArray();
+          std::vector<uint16_t> tile_ids;
+          for (int y = 0; y < page.height; ++y) {
+            for (int x = 0; x < page.width; ++x) {
+              const int cell = page.tile_data[x][y];
+              if (cell >= 0) {
+                tile_ids.push_back(static_cast<uint16_t>(cell));
+              }
+            }
+          }
+          std::sort(tile_ids.begin(), tile_ids.end());
+          tile_ids.erase(std::unique(tile_ids.begin(), tile_ids.end()),
+                         tile_ids.end());
+          formatter.BeginArray("tile_ids");
+          for (uint16_t id : tile_ids) {
+            formatter.AddArrayItem(HexTile(id));
+          }
+          formatter.EndArray();
+          formatter.EndObject();
+        }
+        formatter.EndArray();
+      } else {
+        formatter.AddField("scratch_loaded", false);
+        formatter.AddField("scratch_error", std::string(st.message()));
+      }
+    } else {
+      formatter.AddField("scratch_loaded", false);
+    }
+  }
+
   return absl::OkStatus();
 }
 

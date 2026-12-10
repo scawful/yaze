@@ -57,6 +57,7 @@
 #include "app/gui/core/input.h"
 #include "app/gui/layout/adaptive_sheet_layout.h"
 #include "app/gui/widgets/tile_selector_widget.h"
+#include "core/terrain_catalog.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "zelda3/overworld/overworld.h"
@@ -793,6 +794,19 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
     return tile16_catalog_.has_value() ? &*tile16_catalog_ : nullptr;
   }
   absl::Status LoadTile16Catalog(const std::string& path);
+  /// Project terrain catalog (material tags / semantic labels).
+  const core::TerrainCatalog* terrain_catalog() const {
+    return terrain_catalog_.has_value() ? &*terrain_catalog_ : nullptr;
+  }
+  core::TerrainCatalog* mutable_terrain_catalog() {
+    return terrain_catalog_.has_value() ? &*terrain_catalog_ : nullptr;
+  }
+  const std::string& terrain_catalog_path() const {
+    return terrain_catalog_path_;
+  }
+  absl::Status LoadTerrainCatalog(const std::string& path);
+  absl::Status EnsureTerrainCatalogForEdit();
+  absl::Status SaveTerrainCatalog();
   std::map<uint16_t, std::set<std::string>> CollectTile16PinSources() const;
   /// No-ops until a watched graphics sheet revision changes, then rebuilds the
   /// Tile16 preview from the new pixels.
@@ -1488,6 +1502,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   void LoadTile16Protection();
   void LoadDefaultTile16Catalog();
+  void LoadDefaultTerrainCatalog();
   void RebuildTile16UsageSnapshot();
   void NoteTile16GraphicsBaseline();
   uint64_t Tile16GraphicsRevision() const;
@@ -1497,6 +1512,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   std::unordered_map<int, std::string> protected_tile16_;
   absl::Status tile16_protection_status_;
   std::optional<zelda3::Tile16Catalog> tile16_catalog_;
+  std::optional<core::TerrainCatalog> terrain_catalog_;
+  std::string terrain_catalog_path_;
   std::optional<int> tile16_inventory_prefill_a_;
   int tile16_bound_world_bank_ = -1;
   bool tile16_usage_maps_dirty_ = true;

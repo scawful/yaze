@@ -83,5 +83,28 @@ TEST(TerrainCatalogTest, SupportsEmptyProjectCatalogAndKnownFingerprintVector) {
   EXPECT_EQ(TerrainFingerprint("hello"), "fnv1a64:a430d84680aabd0b");
   EXPECT_NE(TerrainFingerprint("hello"), TerrainFingerprint("Hello"));
 }
+
+TEST(TerrainCatalogTest, IndexesByTileIdAndUpsertsMaterialTags) {
+  auto j = Example();
+  j["entries"][0]["tags"] = {"sand", "foreground"};
+  j["entries"][0]["review_state"] = "reviewed";
+  auto catalog = TerrainCatalog::Parse(j.dump());
+  ASSERT_TRUE(catalog.ok()) << catalog.status();
+  const auto index = catalog->IndexByTileId("example.tiles.v1");
+  ASSERT_EQ(index.count(42), 1u);
+  EXPECT_EQ(index.at(42).name, "Palm canopy");
+  EXPECT_EQ(index.at(42).review_state, "reviewed");
+  ASSERT_EQ(index.at(42).tags.size(), 2u);
+
+  ASSERT_TRUE(catalog
+                  ->UpsertTileLabel("example.tiles.v1", 99, "dirt.patch",
+                                    "Dirt patch", "ground", "suggested",
+                                    {"dirt", "path"})
+                  .ok());
+  const auto updated = catalog->IndexByTileId("example.tiles.v1");
+  ASSERT_EQ(updated.count(99), 1u);
+  EXPECT_EQ(updated.at(99).entry_id, "dirt.patch");
+  EXPECT_EQ(updated.at(99).tags.front(), "dirt");
+}
 }  // namespace
 }  // namespace yaze::core

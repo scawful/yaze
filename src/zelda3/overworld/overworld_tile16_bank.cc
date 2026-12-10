@@ -368,6 +368,11 @@ std::string FormatTile16BankLabel(
                              (header->world2_snes >> 16) & 0xFFu,
                              header->world2_snes & 0xFFFFu);
     }
+    if (world == 2 && !header->world2_active()) {
+      return absl::StrFormat("Shared OOST ($%02X:%04X; World-2 inactive)",
+                             (header->world0_snes >> 16) & 0xFFu,
+                             header->world0_snes & 0xFFFFu);
+    }
     return absl::StrFormat("Shared OOST ($%02X:%04X)",
                            (header->world0_snes >> 16) & 0xFFu,
                            header->world0_snes & 0xFFFFu);

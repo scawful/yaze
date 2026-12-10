@@ -1026,6 +1026,12 @@ absl::Status OverworldTile16DefineCommandHandler::ExecuteWithContext(
       formatter.AddField("asm_root", *asm_root);
       formatter.AddField("asm_files_scanned", free_stats.asm_files_scanned);
     }
+    if (free_candidates <= 16) {
+      formatter.AddField(
+          "allocation_pressure",
+          "Tile16 free pool is tight; run overworld-tile16-workspace / "
+          "overworld-tile16-reuse-audit and prefer remap/reuse before define");
+    }
   }
   formatter.AddField("problem_count", static_cast<int>(problems.size()));
   if (!problems.empty()) {

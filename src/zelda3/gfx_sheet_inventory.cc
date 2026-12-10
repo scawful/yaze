@@ -326,6 +326,7 @@ std::map<int, OverworldAreaGfxInfo> CollectOverworldAreaGfx(
     for (int i = 0; i < 16; ++i) {
       info.static_graphics[i] = map.static_graphics(i);
     }
+    info.subscreen_overlay = map.subscreen_overlay();
     areas[index] = info;
   }
   return areas;

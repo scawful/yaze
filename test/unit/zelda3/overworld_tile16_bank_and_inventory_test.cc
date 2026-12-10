@@ -394,6 +394,7 @@ TEST(Tile16InventoryTest, ParsesCanonicalAbyssCatalogJson) {
         "walkable_minish_only": false,
         "portal_flag": false,
         "art_source": "oosg_w1_0xDF",
+        "required_gfx_slots": [3, 4],
         "pinned": false
       },
       {
@@ -424,6 +425,9 @@ TEST(Tile16InventoryTest, ParsesCanonicalAbyssCatalogJson) {
   EXPECT_EQ(bridge->category, "bridges_walkable");
   EXPECT_EQ(bridge->art_source, "oosg_w1_0xDF");
   EXPECT_FALSE(bridge->portal_flag);
+  ASSERT_EQ(bridge->required_gfx_slots.size(), 2u);
+  EXPECT_EQ(bridge->required_gfx_slots[0], 3);
+  EXPECT_EQ(bridge->required_gfx_slots[1], 4);
 
   const auto* portal = cat.Find(0x142);
   ASSERT_NE(portal, nullptr);
@@ -532,6 +536,57 @@ TEST(Tile16InventoryTest, ComputesCountsHazardsPinsFiltersAndSorts) {
   q_pins.pin = Tile16PinFilter::kPinnedOnly;
   const auto pinned = FilterAndSortTile16Inventory(r, q_pins);
   ASSERT_EQ(pinned.size(), 2u);
+}
+
+TEST(Tile16InventoryTest, JoinsTerrainMaterialTagsAndDuplicateFilter) {
+  Rom rom = BuildTestOverworldRom(/*enable_oost_world1=*/true);
+  Overworld ow(&rom);
+  ASSERT_TRUE(ow.Load(&rom).ok());
+
+  std::map<int, core::TerrainTileAnnotation> terrain;
+  terrain[0x302] = {.entry_id = "bridge.wood",
+                    .name = "Wood bridge",
+                    .category = "ground",
+                    .review_state = "reviewed",
+                    .tags = {"bridge", "wood"}};
+  terrain[0x800] = {.entry_id = "bush.cut",
+                    .name = "Cuttable bush",
+                    .category = "props",
+                    .review_state = "suggested",
+                    .tags = {"bush"}};
+
+  Tile16InventoryBuildOptions opts;
+  opts.target_world = 1;
+  opts.selected_map_id = 0x40;
+  opts.terrain_by_tile = &terrain;
+  auto report_or = BuildTile16Inventory(ow, opts);
+  ASSERT_TRUE(report_or.ok()) << report_or.status();
+  auto report = std::move(*report_or);
+  EXPECT_TRUE(report.terrain_catalog_loaded);
+  EXPECT_EQ(report.terrain_matched_tiles, 2);
+  EXPECT_TRUE(report.entries[0x302].has_terrain);
+  EXPECT_EQ(report.entries[0x302].label, "Wood bridge");
+
+  Tile16InventoryQuery q_tag;
+  q_tag.material_tag = "bridge";
+  const auto tagged = FilterAndSortTile16Inventory(report, q_tag);
+  ASSERT_EQ(tagged.size(), 1u);
+  EXPECT_EQ(report.entries[tagged[0]].tile_id, 0x302);
+
+  std::vector<Tile16DuplicateGroupSummary> groups;
+  groups.push_back({.canonical_id = 0x302,
+                    .same_tile_types = true,
+                    .member_ids = {0x302, 0x800},
+                    .retireable_ids = {0x800}});
+  AttachTile16DuplicateSummaries(&report, std::move(groups));
+  EXPECT_TRUE(report.entries[0x800].is_retireable_duplicate);
+  EXPECT_EQ(report.entries[0x800].duplicate_canonical_id, 0x302);
+
+  Tile16InventoryQuery q_dupes;
+  q_dupes.duplicates = Tile16DuplicateFilter::kRetireableOnly;
+  const auto retireable = FilterAndSortTile16Inventory(report, q_dupes);
+  ASSERT_EQ(retireable.size(), 1u);
+  EXPECT_EQ(report.entries[retireable[0]].tile_id, 0x800);
 }
 
 TEST(Tile16SwapTest, SafeSwapRemapRelocateGuardsAndUndoRedo) {

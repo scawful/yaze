@@ -1,4 +1,6 @@
 #include "zelda3/gfx_sheet_inventory.h"
+#include "zelda3/gfx_sheet_consumers.h"
+#include "zelda3/overworld/tile_abstraction_catalog.h"
 
 #include <gtest/gtest.h>
 
@@ -306,6 +308,72 @@ TEST(GfxSheetInventoryTest,
   EXPECT_TRUE(inv->sheets[0xDF].error.empty());
   EXPECT_TRUE(inv->sheets[0xFE].has_block_stats);
   EXPECT_TRUE(inv->sheets[0xFE].error.empty());
+}
+
+TEST(GfxSheetConsumerTest, JoinsTablesTile16OverlaysAndLiftables) {
+  zelda3::GfxSheetInventory inventory;
+  inventory.sheets.resize(0x91);
+  auto& sheet = inventory.sheets[0x90];
+  sheet.gfx = 0x90;
+  sheet.usage.ow_areas_static = {0x40};
+  sheet.usage.spritesets = {5};
+  sheet.usage.room_blocksets = {3};
+  inventory.overworld_areas[0x40].subscreen_overlay = 0x0095;
+  inventory.rooms[0x012].blockset = 3;
+
+  zelda3::TileAbstractionCatalog catalog;
+  zelda3::SheetChrUsage chr;
+  chr.sheet_id = 0x90;
+  chr.global_tile16_ids = {0x302};
+  chr.screens = {0x40};
+  catalog.sheet_chrs.push_back(chr);
+  zelda3::Tile16UsageEntry tile_entry;
+  tile_entry.tile_id = 0x302;
+  tile_entry.overlay_users = {"ov40"};
+  catalog.tile16_entries.push_back(tile_entry);
+
+  zelda3::GfxSheetObjectHit pot;
+  pot.room_id = 0x012;
+  pot.object_id = 0xFAF;
+  pot.role = "liftable-pot";
+  zelda3::GfxSheetObjectHit wall;
+  wall.room_id = 0x012;
+  wall.object_id = 0x100;
+  auto report = zelda3::BuildGfxSheetConsumerReport(inventory, 0x90, &catalog,
+                                                    {pot, wall});
+  ASSERT_TRUE(report.ok()) << report.status();
+  EXPECT_GE(report->shared_sheet_domains, 2);
+  bool saw_tile = false;
+  bool saw_sub = false;
+  bool saw_overlay = false;
+  bool saw_object = false;
+  bool saw_pot = false;
+  for (const auto& row : report->consumers) {
+    if (row.kind == "overworld_tile16" && row.tile16_id == 0x302) {
+      saw_tile = true;
+    }
+    if (row.kind == "overworld_subscreen") {
+      saw_sub = true;
+    }
+    if (row.kind == "overworld_overlay" && row.id == "ov40") {
+      saw_overlay = true;
+    }
+    if (row.kind == "dungeon_object" && row.id == "obj:0x100") {
+      saw_object = true;
+    }
+    if (row.kind == "dungeon_liftable" && row.id == "obj:0xFAF") {
+      saw_pot = true;
+    }
+  }
+  EXPECT_TRUE(saw_tile);
+  EXPECT_TRUE(saw_sub);
+  EXPECT_TRUE(saw_overlay);
+  EXPECT_TRUE(saw_object);
+  EXPECT_TRUE(saw_pot);
+
+  const auto rolled = zelda3::Tile16sForSheet(catalog, 0x90);
+  ASSERT_EQ(rolled.size(), 1u);
+  EXPECT_EQ(rolled[0].tile16_id, 0x302);
 }
 
 }  // namespace

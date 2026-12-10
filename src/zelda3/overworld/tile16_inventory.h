@@ -15,6 +15,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "app/gfx/types/snes_tile.h"
+#include "core/terrain_catalog.h"
 #include "zelda3/overworld/overworld.h"
 
 namespace yaze::zelda3 {
@@ -50,6 +51,8 @@ struct Tile16CatalogEntry {
   bool pinned = false;
   std::vector<std::string> pin_sources;
   std::vector<uint16_t> migrated_from_legacy_ids;
+  // Optional sheet/slot constraints from catalog JSON (kept on load).
+  std::vector<uint8_t> required_gfx_slots;
 };
 
 struct Tile16Catalog {
@@ -114,6 +117,12 @@ enum class Tile16PinFilter {
   kUnpinnedOnly = 2,
 };
 
+enum class Tile16DuplicateFilter {
+  kAny = 0,
+  kDuplicatesOnly = 1,
+  kRetireableOnly = 2,
+};
+
 struct Tile16InventoryEntry {
   uint16_t tile_id = 0;
   int total_count = 0;
@@ -135,6 +144,17 @@ struct Tile16InventoryEntry {
   std::vector<std::string> pin_sources;
   bool from_catalog = false;
   bool is_blank_def = false;
+  std::vector<uint8_t> required_gfx_slots;
+  std::vector<std::string> material_tags;
+  core::TerrainTileAnnotation terrain;
+  bool has_terrain = false;
+
+  // Populated when AttachTile16ReuseDuplicates is called.
+  bool in_duplicate_group = false;
+  bool is_duplicate_canonical = false;
+  bool is_retireable_duplicate = false;
+  bool duplicate_same_tile_types = true;
+  uint16_t duplicate_canonical_id = 0;
 
   int CountForScope(Tile16InventoryScope scope) const {
     switch (scope) {
@@ -161,7 +181,16 @@ struct Tile16InventoryBuildOptions {
   const Tile16Catalog* catalog = nullptr;
   // External ASM/overlay pin sources keyed by Tile16 ID.
   std::map<uint16_t, std::set<std::string>> external_pins;
+  // Optional terrain material annotations keyed by Tile16 ID.
+  const std::map<int, core::TerrainTileAnnotation>* terrain_by_tile = nullptr;
   int max_top_maps = 6;
+};
+
+struct Tile16DuplicateGroupSummary {
+  uint16_t canonical_id = 0;
+  bool same_tile_types = true;
+  std::vector<uint16_t> member_ids;
+  std::vector<uint16_t> retireable_ids;
 };
 
 struct Tile16InventoryReport {
@@ -173,6 +202,8 @@ struct Tile16InventoryReport {
   bool oost_world2_active = false;
   bool catalog_loaded = false;
   std::string catalog_path;
+  bool terrain_catalog_loaded = false;
+  int terrain_matched_tiles = 0;
 
   int total_tiles = 0;
   int used_tiles = 0;
@@ -185,6 +216,9 @@ struct Tile16InventoryReport {
 
   std::map<std::string, int> category_counts;
   std::vector<std::string> available_categories;
+  std::map<std::string, int> material_tag_counts;
+  std::vector<std::string> available_material_tags;
+  std::vector<Tile16DuplicateGroupSummary> duplicate_groups;
   std::vector<Tile16InventoryEntry> entries;
 };
 
@@ -193,8 +227,10 @@ struct Tile16InventoryQuery {
   Tile16InventorySort sort = Tile16InventorySort::kFreqHighToLow;
   Tile16InventoryUsageFilter usage = Tile16InventoryUsageFilter::kAll;
   std::string category;
+  std::string material_tag;
   Tile16HazardFilter hazard = Tile16HazardFilter::kAny;
   Tile16PinFilter pin = Tile16PinFilter::kAny;
+  Tile16DuplicateFilter duplicates = Tile16DuplicateFilter::kAny;
   std::string search_text;
 };
 
@@ -207,6 +243,12 @@ absl::StatusOr<Tile16InventoryReport> BuildTile16Inventory(
 // `query.sort`.
 std::vector<int> FilterAndSortTile16Inventory(
     const Tile16InventoryReport& report, const Tile16InventoryQuery& query);
+
+// Attach pixel-duplicate groups (from reuse audit) onto inventory entries and
+// report.duplicate_groups. Safe to call with an empty vector.
+void AttachTile16DuplicateSummaries(
+    Tile16InventoryReport* report,
+    std::vector<Tile16DuplicateGroupSummary> groups);
 
 // =============================================================================
 // Safe Tile16 Swap / Replace / Relocate Engine (with Preview & Undo/Redo)
