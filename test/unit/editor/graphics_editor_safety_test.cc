@@ -445,7 +445,11 @@ TEST_F(GraphicsEditorSafetyTest, WorldPaintSwitchAndSavePreservesBothPlanes) {
   for (const bool paint_second_world : {false, true}) {
     SCOPED_TRACE(paint_second_world);
     auto fixture = test::BuildWindowGfxSheetTestRom();
-    const std::vector<uint8_t> lw(4096, 2), dg(4096, 3);
+    std::vector<uint8_t> lw(4096, 2), dg(4096, 3);
+    // Give the original streams room for the constant-color edits; allocation
+    // policy is covered by the writer tests, not this navigation regression.
+    lw[7] = 4;
+    dg[8] = 6;
     auto cursor = test::StoreWindowCompressedSheet(
         fixture.bytes, World::kLightWorld, sheet, 0x2F0000,
         gfx::IndexedToSnesSheet(lw, 3));
