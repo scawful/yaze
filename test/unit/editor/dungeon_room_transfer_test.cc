@@ -5,6 +5,7 @@
 
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 
 namespace yaze::editor {
 namespace {
@@ -74,6 +75,55 @@ TEST(DungeonRoomTransferTest, JsonRoundTripPreservesSpecialFieldsAndRawValues) {
   EXPECT_TRUE(parsed->contents.sprites[0].deleted);
   EXPECT_EQ(parsed->metadata.pit_target_layer, 2);
   EXPECT_EQ(parsed->contents.objects[0].rom(), nullptr);
+}
+
+TEST(DungeonRoomTransferTest, RoomIdRoundTripIncludesExpandedRoomBoundaries) {
+  for (const int room_id : {0x6A, 0x127, 0x128, 0x13F, 0x140, 0x14D, 0x14F}) {
+    SCOPED_TRACE(room_id);
+    auto document = Document();
+    document.source_room_id = room_id;
+    const auto serialized = SerializeDungeonRoomDocument(document);
+    ASSERT_TRUE(serialized.ok()) << serialized.status();
+    const auto parsed = ParseDungeonRoomDocument(*serialized);
+    ASSERT_TRUE(parsed.ok()) << parsed.status();
+    EXPECT_EQ(parsed->source_room_id, room_id);
+  }
+}
+
+TEST(DungeonRoomTransferTest, ImportedProvenanceDoesNotSetDestinationCapacity) {
+  auto source = Document();
+  source.source_room_id = 0x14D;
+  Rom legacy_rom;
+  ASSERT_TRUE(legacy_rom.LoadFromData(std::vector<uint8_t>(0x100000)).ok());
+
+  const zelda3::Room target(0x6A, &legacy_rom);
+  const auto plan = PlanDungeonRoomTransfer(target, source, {kTransferItems});
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  EXPECT_EQ(plan->after.source_room_id, target.id());
+  ASSERT_EQ(plan->after.contents.items.size(), 1u);
+  EXPECT_EQ(plan->after.contents.items[0].position,
+            source.contents.items[0].position);
+  EXPECT_EQ(plan->after.contents.items[0].item, source.contents.items[0].item);
+
+  const zelda3::Room missing(0x128, &legacy_rom);
+  EXPECT_EQ(PlanDungeonRoomTransfer(missing, source, {kTransferItems})
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+}
+
+TEST(DungeonRoomTransferTest, RejectsSourceRoomIdsOutsideInterchangeRange) {
+  for (const int room_id : {-1, zelda3::kMaxExpandedDungeonRooms}) {
+    SCOPED_TRACE(room_id);
+    auto document = Document();
+    document.source_room_id = room_id;
+    EXPECT_EQ(SerializeDungeonRoomDocument(document).status().code(),
+              absl::StatusCode::kInvalidArgument);
+    auto json = DocumentJson();
+    json["source_room_id"] = room_id;
+    EXPECT_EQ(ParseDungeonRoomDocument(json.dump()).status().code(),
+              absl::StatusCode::kInvalidArgument);
+  }
 }
 
 TEST(DungeonRoomTransferTest,
@@ -821,7 +871,7 @@ TEST_P(DungeonRoomDocumentInvalidTest, RejectsMalformedFieldWithoutNarrowing) {
       j["chests"][0]["id"] = 256;
       break;
     case 28:
-      j["source_room_id"] = 296;
+      j["source_room_id"] = zelda3::kMaxExpandedDungeonRooms;
       break;
     case 29:
       j["objects"][2]["options"] = 12;

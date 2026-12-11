@@ -125,16 +125,23 @@ absl::Status DungeonEditorV2::EnsureRoomTransferLoaded(int room_id) {
     }
     RETURN_IF_ERROR(zelda3::ReadDungeonSpriteStream(*rom_, room_id).status());
   }
+  const int contiguous_room_count =
+      zelda3::ResolveContiguousRoomCount(rom_->vector());
   if (!existing || !existing->ArePotItemsLoaded()) {
     if (existing && existing->pot_items_dirty()) {
       return absl::FailedPreconditionError(
           "Finish loading the room's pot-item edits first");
     }
-    RETURN_IF_ERROR(zelda3::ReadDungeonPotItemStream(*rom_, room_id).status());
+    // Split-table rooms have no pot-item pointer. Room::LoadPotItems
+    // materializes their empty list without reading the contiguous table.
+    if (room_id < contiguous_room_count) {
+      RETURN_IF_ERROR(
+          zelda3::ReadDungeonPotItemStream(*rom_, room_id).status());
+    }
   }
   if ((!existing || !existing->AreObjectsLoaded()) &&
-      zelda3::HasCustomCollisionPointerTable(
-          rom_->size(), zelda3::ResolveContiguousRoomCount(rom_->vector()))) {
+      zelda3::HasCustomCollisionPointerTable(rom_->size(),
+                                             contiguous_room_count)) {
     RETURN_IF_ERROR(zelda3::LoadCustomCollisionMap(rom_, room_id).status());
   }
   RETURN_IF_ERROR(EnsureConnectionRoomLoaded(room_id));

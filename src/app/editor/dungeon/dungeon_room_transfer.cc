@@ -7,6 +7,7 @@
 #include "app/editor/dungeon/interaction/sprite_interaction_handler.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/chest_edit.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 
 namespace yaze::editor {
@@ -67,8 +68,10 @@ absl::Status ValidateObjectReplacement(
 
 absl::Status ValidateDomains(const DungeonRoomDocument& document,
                              uint16_t domains) {
+  // The source ID records provenance and travels between ROMs. The current
+  // ROM's actual range is checked when loading a live source or destination.
   if (document.source_room_id < 0 ||
-      document.source_room_id >= zelda3::kNumberOfRooms) {
+      document.source_room_id >= zelda3::kMaxExpandedDungeonRooms) {
     return absl::InvalidArgumentError(
         "Room document has an invalid source room ID");
   }

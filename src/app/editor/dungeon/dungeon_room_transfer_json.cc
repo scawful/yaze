@@ -9,6 +9,7 @@
 
 #include "nlohmann/json.hpp"
 #include "util/macro.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/expanded_entity_catalog.h"
 
 namespace yaze::editor {
@@ -271,8 +272,8 @@ absl::StatusOr<DungeonRoomDocument> ParseDungeonRoomDocument(
           "Unsupported room document format or version");
     }
     DungeonRoomDocument document;
-    document.source_room_id =
-        Integer(j.at("source_room_id"), 0, zelda3::kNumberOfRooms - 1);
+    document.source_room_id = Integer(j.at("source_room_id"), 0,
+                                      zelda3::kMaxExpandedDungeonRooms - 1);
     document.metadata = MetadataFromJson(j.at("metadata"));
     for (const auto& o :
          Array(j.at("objects"), kMaxDungeonRoomDocumentObjects)) {
