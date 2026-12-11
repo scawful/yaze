@@ -319,10 +319,12 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
         "%d reference images still need native graphics binding.",
         workspace_.unbound_references);
   }
-  if (!workspace_.context_note.empty())
+  if (!workspace_.context_note.empty()) {
+    ImGui::TextUnformatted("Review focus");
     ImGui::TextWrapped("%s", workspace_.context_note.c_str());
+  }
   ImGui::Separator();
-  ImGui::TextUnformatted("What changed?");
+  ImGui::TextUnformatted("Your feedback");
   ImGui::SameLine();
   if (!note_error_.empty()) {
     gui::StatusBadge("Save error", gui::ButtonType::Error, ICON_MD_ERROR);

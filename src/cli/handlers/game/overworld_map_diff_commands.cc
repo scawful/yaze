@@ -19,6 +19,7 @@
 #include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_exit.h"
@@ -261,7 +262,8 @@ absl::Status LoadOverworldForDiff(Rom* rom, LoadedOverworld* out) {
   return absl::OkStatus();
 }
 
-MapDiffSnapshot MakeMapDiffSnapshot(LoadedOverworld& loaded, int map_id) {
+MapDiffSnapshot MakeMapDiffSnapshot(Rom* rom, LoadedOverworld& loaded,
+                                    int map_id) {
   MapDiffSnapshot snapshot;
   snapshot.map_id = map_id;
   snapshot.parent = map_id;
@@ -319,22 +321,35 @@ MapDiffSnapshot MakeMapDiffSnapshot(LoadedOverworld& loaded, int map_id) {
   }
 
   const auto add_entrance = [&](const zelda3::OverworldEntrance& entrance,
-                                const char* kind) {
+                                bool is_hole) {
     if (entrance.deleted || static_cast<int>(entrance.map_id_) != map_id) {
       return;
     }
     MapDiffEntity entity;
-    entity.kind = kind;
+    entity.kind = is_hole ? "hole" : "entrance";
     entity.id = entrance.entrance_id_;
     entity.x = entrance.game_x_;
     entity.y = entrance.game_y_;
+    if (!is_hole) {
+      const zelda3::RoomEntrance indoor(rom, entrance.entrance_id_);
+      if (indoor.load_status().ok()) {
+        entity.detail = absl::StrFormat(
+            "room 0x%04X, blockset 0x%02X, entry pixel (%u,%u), "
+            "camera scroll (%u,%u), camera trigger (%u,%u), "
+            "return door tilemap 0x%04X",
+            static_cast<uint16_t>(indoor.room_), indoor.blockset_,
+            indoor.x_position_, indoor.y_position_, indoor.camera_x_,
+            indoor.camera_y_, indoor.camera_trigger_x_,
+            indoor.camera_trigger_y_, static_cast<uint16_t>(indoor.exit_));
+      }
+    }
     snapshot.entrances.push_back(std::move(entity));
   };
   for (const zelda3::OverworldEntrance& entrance : ow.entrances()) {
-    add_entrance(entrance, "entrance");
+    add_entrance(entrance, false);
   }
   for (const zelda3::OverworldEntrance& hole : ow.holes()) {
-    add_entrance(hole, "hole");
+    add_entrance(hole, true);
   }
 
   const auto* exits = ow.exits();
@@ -350,8 +365,11 @@ MapDiffSnapshot MakeMapDiffSnapshot(LoadedOverworld& loaded, int map_id) {
       entity.x = exit.game_x_;
       entity.y = exit.game_y_;
       entity.detail = absl::StrFormat(
-          "player pixel (%d,%d), door types 0x%04X/0x%04X", exit.x_player_,
-          exit.y_player_, exit.door_type_1_, exit.door_type_2_);
+          "player pixel (%u,%u), door types 0x%04X/0x%04X, "
+          "camera scroll (%u,%u), camera center (%u,%u), VRAM 0x%04X",
+          exit.x_player_, exit.y_player_, exit.door_type_1_, exit.door_type_2_,
+          exit.x_scroll_, exit.y_scroll_, exit.x_camera_, exit.y_camera_,
+          exit.map_pos_);
       snapshot.exits.push_back(std::move(entity));
     }
   }
@@ -683,8 +701,9 @@ absl::Status OverworldMapDiffCommandHandler::Execute(
   std::vector<MapDiffResult> diffs;
   diffs.reserve(map_ids.size());
   for (int map_id : map_ids) {
-    diffs.push_back(DiffMapSnapshots(MakeMapDiffSnapshot(before_world, map_id),
-                                     MakeMapDiffSnapshot(after_world, map_id)));
+    diffs.push_back(
+        DiffMapSnapshots(MakeMapDiffSnapshot(&baseline, before_world, map_id),
+                         MakeMapDiffSnapshot(rom, after_world, map_id)));
   }
 
   std::vector<std::string> changed_ids;
