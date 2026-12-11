@@ -56,6 +56,7 @@ runs:
       env:
         BUILD_JOBS: ${{ inputs.jobs }}
         BUILD_TARGETS: ${{ inputs.targets }}
+        YAZE_LINK_REPORTER: ${{ github.action_path }}/report-linux-links.sh
       run: |
         set -euo pipefail
         build_args=(
@@ -68,6 +69,12 @@ runs:
           build_args+=(--target "${targets[@]}")
         fi
         echo "Using $BUILD_JOBS parallel jobs"
+        if [[ "$RUNNER_OS" == Linux && "${{ inputs.preset }}" == ci-linux ]]; then
+          # Emit resource samples outside Ninja's buffered command output.
+          bash "$YAZE_LINK_REPORTER" &
+          reporter_pid=$!
+          trap 'kill "$reporter_pid" 2>/dev/null || true; wait "$reporter_pid" 2>/dev/null || true' EXIT
+        fi
         cmake "${build_args[@]}"
 
     - name: Build project (Windows)
