@@ -293,7 +293,14 @@ EditorManager::ProposalQueueOwner EditorManager::ResolveProposalQueueOwner(
   namespace fs = std::filesystem;
   const auto queue_for_project = [&](const std::string& project_file)
       -> std::optional<ProposalQueueOwner> {
-    if (project_file.empty() || core::IsProposalDraftProject(project_file)) {
+    if (project_file.empty()) {
+      return std::nullopt;
+    }
+    // The Workbench already validated this draft when it opened. It cannot
+    // own the inbox, so polling for inbox changes need not rehash its baseline.
+    if (SessionCoordinator::PathsReferToSameBackingFile(
+            project_file, workspace.project_file.string()) ||
+        core::IsProposalDraftProject(project_file)) {
       return std::nullopt;
     }
     std::error_code ec;
