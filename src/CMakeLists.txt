@@ -145,6 +145,11 @@ add_subdirectory(hacks/oracle)
 include(app/net/net_library.cmake)
 
 include(app/gui/gui_library.cmake)
+if(TARGET yaze_nfd_file_dialog)
+  # dungeon_map.cc uses FileDialogWrapper. Keep its static link dependency
+  # with the consuming archive, without inheriting NFD compile settings.
+  target_link_libraries(yaze_zelda3 INTERFACE "$<LINK_ONLY:yaze_nfd_file_dialog>")
+endif()
 # NOTE: app/core/core_library.cmake merged into app/app.cmake
 
 # Define core application library early (needed by agent)
