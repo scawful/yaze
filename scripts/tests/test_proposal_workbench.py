@@ -57,6 +57,31 @@ class ProposalWorkbenchTest(unittest.TestCase):
         self.assertNotEqual((draft / "rom").stat().st_ino,
                             (self.project / "rom").stat().st_ino)
 
+    def test_preview_area_metadata_and_transfers_are_snapshotted(self):
+        preview = self.project / "preview"
+        area = preview / "cove"
+        area.mkdir(parents=True)
+        metadata = area / "metadata.json"
+        transfer = area / "tiles.4bpp"
+        transfer.write_bytes(bytes(32))
+        (preview / "manifest.json").write_text(json.dumps({"areas": [{
+            "metadata_path": "cove/metadata.json",
+            "transfers": [{"path": "cove/tiles.4bpp"}],
+        }]}))
+        (self.project / "project.yaze").write_text(self.text.replace(
+            "code_folder=source", "code_folder=source\noverworld_graphics_preview=preview/manifest.json"))
+
+        with self.assertRaisesRegex(ValueError, "Missing graphics preview input: .*metadata.json"):
+            self.prepare()
+        self.assertFalse(self.out.exists())
+
+        metadata.write_text('{"palette": null}')
+        self.prepare()
+        for source in (metadata, transfer):
+            relative = source.relative_to(self.project)
+            self.assertEqual((self.out / "Draft.yazeproj" / relative).read_bytes(), source.read_bytes())
+            self.assertEqual((self.out / "baseline-files" / relative).read_bytes(), source.read_bytes())
+
     def test_dungeon_uses_explicit_room_and_entrance(self):
         self.prepare("dungeon", 0x25, 0x31)
         plan = workbench.launch_plan(self.out, Path("/opt/yaze"))

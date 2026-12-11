@@ -244,8 +244,15 @@ def snapshot_inputs(project, config, output):
                     for item in node:
                         collect_preview_paths(item)
                 elif isinstance(node, dict):
-                    if isinstance(node.get("path"), str):
-                        collect(checked_path(preview.parent, node["path"]))
+                    # Area metadata holds palette and tile overrides that
+                    # the native editor loads alongside raw graphics spans.
+                    for key in ("path", "metadata_path"):
+                        value = node.get(key)
+                        if isinstance(value, str) and value:
+                            asset = checked_path(preview.parent, value)
+                            if not asset.is_file():
+                                raise ValueError(f"Missing graphics preview input: {asset}")
+                            collect(asset)
                     for item in node.values():
                         collect_preview_paths(item)
             collect_preview_paths(json.loads(preview.read_text()))
