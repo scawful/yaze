@@ -467,7 +467,8 @@ absl::Status EditorManager::OpenQueuedProposalFromWorkbench(
 }
 
 absl::Status EditorManager::OpenProposalDraft(
-    const std::filesystem::path& root) {
+    const std::filesystem::path& root,
+    core::ProposalWorkspace* opened_workspace) {
   CaptureActiveProjectEditingState();
   if (HasAnySessionPendingUnsavedWork() || HasPendingUnsavedSessionAction()) {
     const absl::Status status = absl::FailedPreconditionError(
@@ -518,6 +519,9 @@ absl::Status EditorManager::OpenProposalDraft(
                           ToastType::kError, 5.0f);
       return layout_status;
     }
+  }
+  if (opened_workspace != nullptr) {
+    *opened_workspace = std::move(*draft);
   }
   return absl::OkStatus();
 }

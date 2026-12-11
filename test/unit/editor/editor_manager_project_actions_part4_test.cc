@@ -1416,8 +1416,19 @@ TEST_F(EditorControlRomSwapTest,
 
   ASSERT_TRUE(core::LoadProposalWorkspace(prop_root).ok());
 
-  const auto resp = Execute(
-      {{"command", "proposal.open_draft"}, {"path", prop_root.string()}});
+  const auto request =
+      nlohmann::json{{"command", "proposal.open_draft"},
+                     {"path", (prop_root / "proposal.json").string()}};
+  const auto preserved_source = prop_root / "baseline-files/project.yaze";
+  std::ofstream(preserved_source, std::ios::app) << "\n# changed baseline\n";
+  const auto rejected = Execute(request);
+  EXPECT_EQ(rejected["http_status"], 409) << rejected.dump();
+  EXPECT_EQ(rejected["error"], "Proposal source baseline changed");
+  ExpectUnchanged();
+  std::filesystem::copy_file(draft / "project.yaze", preserved_source,
+                             std::filesystem::copy_options::overwrite_existing);
+
+  const auto resp = Execute(request);
   ASSERT_EQ(resp["http_status"], 200) << resp.dump();
   EXPECT_EQ(std::filesystem::weakly_canonical(
                 resp["proposal_root"].get<std::string>()),

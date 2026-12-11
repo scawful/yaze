@@ -1016,38 +1016,32 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         fail(409,
              "Proposal switch blocked: " + DescribeAllPendingUnsavedWork());
       } else {
-        auto draft = core::LoadProposalWorkspace(root);
-        if (!draft.ok()) {
-          fail(HttpStatusForAbsl(draft.status()),
-               std::string(draft.status().message()));
+        core::ProposalWorkspace draft;
+        const auto open_status = OpenProposalDraft(root, &draft);
+        if (!open_status.ok()) {
+          fail(HttpStatusForAbsl(open_status),
+               std::string(open_status.message()));
         } else {
-          const auto open_status = OpenProposalDraft(root);
-          if (!open_status.ok()) {
-            fail(HttpStatusForAbsl(open_status),
-                 std::string(open_status.message()));
-          } else {
-            SetAutoReloadCleanOnExternalChange(true);
-            if (draft->domain == "dungeon") {
-              // OpenProposalDraft already activated the target room through
-              // SetDungeonProposalLayoutMode.
-              response["room"] = draft->target;
-            } else if (draft->domain == "overworld") {
-              response["map_id"] = draft->target;
+          SetAutoReloadCleanOnExternalChange(true);
+          if (draft.domain == "dungeon") {
+            // OpenProposalDraft already activated the target room through
+            // SetDungeonProposalLayoutMode.
+            response["room"] = draft.target;
+          } else if (draft.domain == "overworld") {
+            response["map_id"] = draft.target;
+          }
+          if (auto* controller =
+                  yaze::Application::Instance().GetController()) {
+            controller->ShowWindow();
+            if (SDL_Window* native_window = controller->window()) {
+              SDL_RaiseWindow(native_window);
             }
-            if (auto* controller =
-                    yaze::Application::Instance().GetController()) {
-              controller->ShowWindow();
-              if (SDL_Window* native_window = controller->window()) {
-                SDL_RaiseWindow(native_window);
-              }
-            }
-            response["proposal_root"] = draft->root.string();
-            response["proposal_path"] =
-                (draft->root / "proposal.json").string();
-            response["project_path"] = current_project_.filepath;
-            if (const auto* rom = GetCurrentRom(); rom && rom->is_loaded()) {
-              response["rom_path"] = rom->filename();
-            }
+          }
+          response["proposal_root"] = draft.root.string();
+          response["proposal_path"] = (draft.root / "proposal.json").string();
+          response["project_path"] = current_project_.filepath;
+          if (const auto* rom = GetCurrentRom(); rom && rom->is_loaded()) {
+            response["rom_path"] = rom->filename();
           }
         }
       }

@@ -1401,11 +1401,13 @@ std::string ResolveDefaultYazeAppTarget() {
 
 absl::StatusOr<std::string> DefaultHttpPost(
     int port, const std::string& path, const std::string& json_body,
-    const std::vector<std::pair<std::string, std::string>>& headers) {
+    const std::vector<std::pair<std::string, std::string>>& headers,
+    bool opening_workbench = false) {
 #if defined(YAZE_REVIEW_PROPOSAL_HAS_HTTPLIB)
   httplib::Client client("127.0.0.1", port);
   client.set_connection_timeout(2, 0);
-  client.set_read_timeout(5, 0);
+  // Opening a portable draft validates the complete baseline before replying.
+  client.set_read_timeout(opening_workbench ? 45 : 5, 0);
   client.set_write_timeout(5, 0);
 
   httplib::Headers req_headers;
@@ -1414,6 +1416,10 @@ absl::StatusOr<std::string> DefaultHttpPost(
   }
   auto res = client.Post(path, req_headers, json_body, "application/json");
   if (!res) {
+    if (opening_workbench && res.error() == httplib::Error::Read) {
+      return absl::DeadlineExceededError(
+          "The editor did not reply to the proposal open request");
+    }
     return absl::UnavailableError(
         absl::StrFormat("Editor control unreachable at 127.0.0.1:%d (%s)", port,
                         httplib::to_string(res.error())));
@@ -1435,6 +1441,7 @@ absl::StatusOr<std::string> DefaultHttpPost(
   (void)path;
   (void)json_body;
   (void)headers;
+  (void)opening_workbench;
   return absl::UnimplementedError("HTTP support is not built into z3ed");
 #endif
 }
@@ -1728,7 +1735,14 @@ absl::Status ProposalOpenCommandHandler::Execute(
   const std::string command =
       DetectProposalControlCommand(abs_packet, &packet_sha256);
 
-  const auto http_post = http_post_ ? http_post_ : DefaultHttpPost;
+  HttpPostFn http_post = http_post_;
+  if (!http_post) {
+    http_post = [opening_workbench = command == "proposal.open_draft"](
+                    int port, const std::string& path, const std::string& body,
+                    const auto& headers) {
+      return DefaultHttpPost(port, path, body, headers, opening_workbench);
+    };
+  }
   const std::vector<std::pair<std::string, std::string>> headers = {
       {"X-Yaze-Control", "1"},
   };

@@ -714,7 +714,9 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
       const core::ProposalWorkspace& workspace) const;
   absl::Status OpenProposalInboxForWorkspace(
       const core::ProposalWorkspace& workspace);
-  absl::Status OpenProposalDraft(const std::filesystem::path& root);
+  absl::Status OpenProposalDraft(
+      const std::filesystem::path& root,
+      core::ProposalWorkspace* opened_workspace = nullptr);
   absl::Status OpenQueuedProposal(const core::ProposalQueueEntry& entry);
   absl::Status OpenQueuedProposalFromWorkbench(
       const core::ProposalWorkspace& workspace,
