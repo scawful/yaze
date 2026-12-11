@@ -102,6 +102,14 @@ struct LayerView {
 absl::Status DungeonTileTypesCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
   RETURN_IF_ERROR(parser.RequireArgs({"room"}));
+  for (const auto* option : {"room-state", "room-states", "state-root"}) {
+    if (parser.HasFlag(option) || parser.GetString(option).has_value()) {
+      return absl::InvalidArgumentError(absl::StrCat(
+          "dungeon-tile-types cannot replay named room states (--", option,
+          "). Use dungeon-room-states to inspect the named collision "
+          "profile."));
+    }
+  }
   if (const auto layer = parser.GetString("layer"); layer.has_value()) {
     const std::string value = absl::AsciiStrToLower(*layer);
     if (value != "upper" && value != "lower" && value != "both") {
@@ -156,10 +164,11 @@ absl::Status DungeonTileTypesCommandHandler::Execute(
 
   // The maps come from the room's drawn tilemaps, so the room is rendered the
   // way dungeon-render and the game-state parity test render it.
+  zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
+  RETURN_IF_ERROR(room.object_load_status());
   auto game_data_owner = std::make_unique<zelda3::GameData>();
   auto& game_data = *game_data_owner;
   RETURN_IF_ERROR(zelda3::LoadGameData(*rom, game_data));
-  zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
   room.SetGameData(&game_data);
   room.SetAnimatedFrame(animated_frame);
   if (!parser.HasFlag("no-project-wall-kits") && project_ != nullptr &&

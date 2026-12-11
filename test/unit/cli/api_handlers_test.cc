@@ -21,6 +21,7 @@
 #include "cli/service/command_registry.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -1107,10 +1108,18 @@ TEST(ProposalOpenCommandTest, PostsWithControlHeaderToRunningEditor) {
   httplib::Server mock_editor;
   std::string seen_header;
   json seen_body;
+  std::atomic<int> calls{0};
   mock_editor.Post("/api/v1/editor/control", [&](const httplib::Request& req,
                                                  httplib::Response& res) {
     seen_header = req.get_header_value("X-Yaze-Control");
     seen_body = json::parse(req.body);
+    if (++calls == 1) {
+      res.status = 504;
+      res.set_content(
+          R"({"protocol":"yaze-editor-control/v1","status":"error","error":"Editor did not process the command; cancelled without execution"})",
+          "application/json");
+      return;
+    }
     res.status = 200;
     res.set_content(R"({"protocol":"yaze-editor-control/v1","status":"ok"})",
                     "application/json");
@@ -1130,6 +1139,7 @@ TEST(ProposalOpenCommandTest, PostsWithControlHeaderToRunningEditor) {
   server_thread.join();
 
   ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(calls.load(), 2);
   EXPECT_EQ(seen_header, "1");
   EXPECT_EQ(seen_body["command"], "proposal.open_draft");
   const json out_doc = json::parse(output);

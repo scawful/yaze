@@ -1415,6 +1415,19 @@ absl::StatusOr<std::string> DefaultHttpPost(
     req_headers.emplace(k, v);
   }
   auto res = client.Post(path, req_headers, json_body, "application/json");
+  // Startup can occupy the first editor frame past its five-second queue
+  // deadline. Retry once only when the editor confirms it cancelled the
+  // queued open. A read timeout can mean the open already executed.
+  if (opening_workbench && res && res->status == 504) {
+    const auto body = json::parse(res->body, nullptr, false);
+    if (body.is_object() &&
+        body.value("protocol", json()) == "yaze-editor-control/v1" &&
+        body.value("status", json()) == "error" &&
+        body.value("error", json()) ==
+            "Editor did not process the command; cancelled without execution") {
+      res = client.Post(path, req_headers, json_body, "application/json");
+    }
+  }
   if (!res) {
     if (opening_workbench && res.error() == httplib::Error::Read) {
       return absl::DeadlineExceededError(

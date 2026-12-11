@@ -1,6 +1,7 @@
 #include "cli/handlers/game/dungeon_render_commands.h"
 #include "cli/handlers/game/dungeon_edit_commands.h"
 #include "cli/handlers/game/dungeon_render_object_plan.h"
+#include "cli/handlers/game/dungeon_tile_type_commands.h"
 
 #include <algorithm>
 #include <chrono>
@@ -1457,6 +1458,19 @@ TEST_F(DungeonRenderObjectPlanTest,
   EXPECT_NE(state_room.status().message().find("explicit runtime water state"),
             std::string_view::npos)
       << state_room.status();
+
+  handlers::DungeonTileTypesCommandHandler tile_types;
+  std::string output;
+  const auto replay =
+      tile_types.Run({"--room=0x25", "--format=json"}, &rom_, &output);
+  EXPECT_TRUE(absl::IsFailedPrecondition(replay)) << replay;
+  EXPECT_NE(replay.message().find("explicit runtime water state"),
+            std::string_view::npos);
+  EXPECT_EQ(output.find("tile_types_replayed"), std::string::npos);
+  const std::vector<std::string> named_args = {"--room=0x25",
+                                               "--room-state=closed"};
+  EXPECT_TRUE(absl::IsInvalidArgument(
+      tile_types.ValidateArgs(resources::ArgumentParser(named_args))));
 
   // Corrupted fallback helper still fails closed.
   auto malformed_bytes = rom_.vector();
