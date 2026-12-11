@@ -554,7 +554,8 @@ ProjectWallKitResolver::GraphicsRoutes(std::string_view kit) const {
       routes.push_back(std::move(route));
     }
   }
-  for (const auto& [id, pixels] : dungeon_base_sheets_) {
+  for (const auto& sheet : dungeon_base_sheets_) {
+    const auto id = sheet.first;
     if (std::none_of(routes.begin(), routes.end(), [id](const auto& route) {
           return route.expected_sheet == id;
         })) {
