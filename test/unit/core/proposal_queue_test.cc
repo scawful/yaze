@@ -588,6 +588,26 @@ TEST_F(ProposalQueueTest, CopyPacketStagesIntoWorkspacePacketsDir) {
             "draft bytes");
   ExpectCopiedRetry(offer, *offered);
 
+  const auto receipt_path =
+      src_dir / "Draft.yazeproj" / "project.yaze.native-save.json";
+  const auto receipt = json{{"kind", "yaze.native_save.v1"},
+                            {"receipt_path", receipt_path.generic_string()}}
+                           .dump();
+  Write(receipt_path, receipt);
+  auto saved = OfferProposalToQueue(root / "by-reference", src_dir);
+  ASSERT_TRUE(saved.ok()) << saved.status();
+  EXPECT_TRUE(VerifyProposalQueueEntry(*saved).ok());
+  const auto prior_queue = Read(ProposalQueueFile(dir));
+  auto refused = offer();
+  EXPECT_TRUE(absl::IsFailedPrecondition(refused.status()));
+  EXPECT_NE(refused.status().message().find("private copy"), std::string::npos);
+  EXPECT_EQ(Read(receipt_path), receipt);
+  EXPECT_EQ(Read(ProposalQueueFile(dir)), prior_queue);
+  EXPECT_FALSE(fs::exists(fs::path(offered->packet_path).parent_path() / "r2"));
+
+  fs::create_directory(src_dir / "inherited-history");
+  fs::rename(receipt_path, src_dir / "inherited-history" / "owner.json");
+  EXPECT_FALSE(VerifyProposalQueueEntry(*saved).ok());
   Write("ephemeral_scratch/pkt-1/Draft.yazeproj/rom", "revised draft");
   auto second = offer();
   ASSERT_TRUE(second.ok()) << second.status();
@@ -597,6 +617,13 @@ TEST_F(ProposalQueueTest, CopyPacketStagesIntoWorkspacePacketsDir) {
             std::vector<std::string>{offered->packet_path});
   EXPECT_EQ(Read(fs::path(second->packet_path) / "Draft.yazeproj/rom"),
             "revised draft");
+  EXPECT_EQ(
+      Read(fs::path(second->packet_path) / "inherited-history/owner.json"),
+      receipt);
+  auto retry = offer();
+  ASSERT_TRUE(retry.ok()) << retry.status();
+  EXPECT_EQ(retry->revision_sha256, second->revision_sha256);
+  EXPECT_EQ(retry->revision, 2);
   EXPECT_EQ(Read(fs::path(offered->packet_path) / "Draft.yazeproj/rom"),
             "draft bytes");
 

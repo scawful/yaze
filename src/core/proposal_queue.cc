@@ -317,8 +317,20 @@ absl::Status InspectWorkspace(const fs::path& path,
   }
   if (out.candidate_sha256.empty())
     return absl::FailedPreconditionError("Draft ROM disappeared");
-  if (copy_digest)
+  if (copy_digest) {
+    // A native Save receipt binds its absolute owner path. Keep it in the
+    // revision inventory for offers by reference and historical verification.
+    const auto receipt =
+        workspace.project_file.filename().string() + ".native-save.json";
+    if (inventory.contains(receipt)) {
+      return absl::FailedPreconditionError(
+          "Cannot copy a draft with a location-bound native Save receipt: " +
+          (draft / receipt).string() +
+          ". Make a private copy of the packet, move that copy's receipt "
+          "from the draft into packet history, then offer the copy.");
+    }
     *copy_digest = ContentRevision({packet_sha, inventory});
+  }
   out.revision_sha256 =
       ContentRevision({PortablePath(out.source_anchor, out.packet_path),
                        packet_sha, inventory});
