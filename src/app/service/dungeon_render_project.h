@@ -53,6 +53,13 @@ inline absl::Status BindDungeonRenderProject(
           auto resolver,
           zelda3::ProjectWallKitResolver::LoadFromCodeFolder(code_folder));
       if (resolver.has_value() && resolver->HasRoom(room_id)) {
+        // A profile without a kit supplies only wall words. Keep those in
+        // the Abyss, just like compiled WallSel. Decide before resolution:
+        // the resolver adds shared base sheets even to words-only profiles.
+        if (req.abyss_world_preview &&
+            !resolver->KitNameForRoom(room_id).empty()) {
+          return absl::OkStatus();
+        }
         ASSIGN_OR_RETURN(req.project_wall_profile_fallback,
                          resolver->ResolveForRoom(room_id, active_rom));
         project_wall_profile_name = resolver->ProfileNameForRoom(room_id);

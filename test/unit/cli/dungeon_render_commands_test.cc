@@ -3150,6 +3150,45 @@ TEST(DungeonRenderWallKitTest, ProjectWallKitFallbackAndWsr2RenderCleanly) {
   }
   EXPECT_EQ(read_file(png_wsr2_abyss), read_file(png_base_abyss));
 
+  // A project kit with Light World graphics must not override the style.
+  auto project_abyss = [&](const std::string& name, bool disabled,
+                           bool expect_words) {
+    const auto png = dir / (name + ".png");
+    std::vector<std::string> args = {"--rom=" + base_rom_path.string(),
+                                     "--room=0x05",
+                                     "--project-context=" + proj.filepath,
+                                     "--abyss-gbc",
+                                     "--abyss-dir=" + abyss_dir.string(),
+                                     "--output=" + png.string(),
+                                     "--format=json"};
+    if (disabled)
+      args.push_back("--no-project-wall-kits");
+    std::string out;
+    const auto status = handler.Run(args, nullptr, &out);
+    ASSERT_TRUE(status.ok()) << status << "\n" << out;
+    const auto json = nlohmann::json::parse(out);
+    if (expect_words) {
+      EXPECT_EQ(json.at("wall_profile_source"), "project_wall_kit");
+      EXPECT_EQ(json.at("wall_kit_profile").at("profile_id"), 1);
+      EXPECT_EQ(json.at("wall_kit_profile").at("class_word_overrides"), 1);
+    } else {
+      EXPECT_FALSE(json.contains("wall_kit_profile"));
+      EXPECT_EQ(read_file(png), read_file(png_base_abyss));
+    }
+  };
+  project_abyss("light_kit", false, false);
+
+  // The same wall words without the kit still apply in the Abyss.
+  {
+    const auto manifest =
+        dir / "Dungeons" / "Data" / "wall_profiles" / "wall_profiles.json";
+    auto doc = nlohmann::json::parse(read_file(manifest));
+    doc.at("profiles").at(0).erase("kit");
+    std::ofstream(manifest) << doc.dump();
+  }
+  project_abyss("project_words", false, true);
+  project_abyss("disabled_words", true, false);
+
   // Words-only Abyss WallSel profile (sync_style == 0, no kit overrides)
   // remains active under --abyss-gbc.
   auto abyss_words_bytes = wsr2_bytes;

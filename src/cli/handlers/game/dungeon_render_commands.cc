@@ -617,7 +617,7 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
                                     : nullptr);
   RETURN_IF_ERROR(app::service::BindDungeonRenderProject(
       active_rom, project_, manifest,
-      compiled == nullptr && !try_kit && !abyss_view &&
+      compiled == nullptr && !try_kit &&
           !parser.HasFlag("no-project-wall-kits"),
       req, expanded_catalog, project_wall_profile_name, project_wall_kit_name));
 
