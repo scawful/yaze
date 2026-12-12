@@ -1149,10 +1149,31 @@ Room::ResolveActiveWallProfile() const {
       if (!metadata.ok()) {
         return metadata.status();
       }
+      std::optional<CompiledWallProfile> profile;
       if (metadata->has_value()) {
-        return (*metadata)->ResolveRoom(*rom_, room_id_, blockset_);
+        ASSIGN_OR_RETURN(profile,
+                         (*metadata)->ResolveRoom(*rom_, room_id_, blockset_));
+      } else {
+        profile = project_wall_profile_fallback_;
       }
-      return project_wall_profile_fallback_;
+      if (profile && profile->primary_world_override && !abyss_world_preview_ &&
+          !abyss_style_preview_) {
+        const auto& patch = *profile->primary_world_override;
+        if (patch.room_id == room_id_) {
+          for (const auto& [index, word] : patch.palette_words) {
+            if (index >= profile->expanded_palette_words.size()) {
+              return absl::FailedPreconditionError(
+                  "Room palette override exceeds expanded palette");
+            }
+            profile->expanded_palette_words[index] = word;
+          }
+          for (const auto& [object, words] : patch.class_words)
+            profile->class_words[object] = words;
+          for (const auto& [sheet, pixels] : patch.sheets)
+            profile->sheet_overrides[sheet] = pixels;
+        }
+      }
+      return profile;
     }
   }
 }
@@ -1626,6 +1647,7 @@ void Room::SetAbyssStylePreview(
   if (abyss_style_preview_ == view)
     return;
   abyss_style_preview_ = std::move(view);
+  compiled_wall_profile_loaded_ = false;
   SetDungeonPaletteOverride(abyss_style_preview_
                                 ? std::optional(abyss_style_preview_->palette)
                                 : std::nullopt);

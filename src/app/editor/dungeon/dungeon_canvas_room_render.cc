@@ -158,6 +158,12 @@ void DungeonCanvasViewer::PrepareRoomStateForCanvas(zelda3::Room& room,
   if (project_wall_kits_ != nullptr) {
     project_wall_kits_->ApplyToRoom(room);
   }
+  // Unassigned rooms still follow the selected world. Leave any explicit
+  // named style preview intact.
+  if (abyss_gbc_ != nullptr) {
+    room.SetAbyssWorldPreview(abyss_gbc_->gbc_view() &&
+                              abyss_gbc_->available());
+  }
   if (animate_tiles_ && ImGui::GetCurrentContext() != nullptr) {
     constexpr float kAnimFrameSeconds = 1.0f / 6.0f;
     anim_timer_seconds_ += std::max(0.0f, ImGui::GetIO().DeltaTime);

@@ -63,6 +63,17 @@ struct WallKitRoomProfile {
   std::vector<uint16_t> expanded_palette_words;
   std::optional<DoorFramePatternSet> door_frames;
 
+  // Verified room-specific data, separate from shared kit assets. The renderer
+  // materializes the changes on a copy only in the matching world and room.
+  struct PrimaryWorldOverride {
+    int room_id = -1;
+    std::map<uint16_t, std::vector<uint16_t>> class_words;
+    std::map<uint16_t, std::vector<uint8_t>> sheets;
+    std::map<size_t, uint16_t> palette_words;
+    bool operator==(const PrimaryWorldOverride&) const = default;
+  };
+  std::optional<PrimaryWorldOverride> primary_world_override;
+
   bool operator==(const WallKitRoomProfile&) const = default;
 };
 

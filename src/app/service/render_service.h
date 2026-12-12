@@ -163,6 +163,7 @@ struct RenderRequest {
   // Optional caller-resolved expanded object/door catalog (including
   // project-source JSON fallbacks for uncompiled ROMs).
   const zelda3::ExpandedEntityCatalog* expanded_catalog = nullptr;
+  bool abyss_world_preview = false;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,

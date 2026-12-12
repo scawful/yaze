@@ -9,6 +9,7 @@
 #include "absl/status/status.h"
 #include "app/gfx/types/snes_tile.h"
 #include "app/gfx/util/compression.h"
+#include "hacks/oracle/room_preview_rules.h"
 #include "rom/rom.h"
 #include "zelda3/game_data.h"
 
@@ -802,6 +803,16 @@ DungeonWallKitMetadata::ResolveProfile(const Rom& rom, uint8_t profile_id,
     }
   }
 
+  if (room_id && metadata_version == 3 &&
+      room_preview_rules::MatchesProfile(*room_id, result) &&
+      room_preview_rules::MatchesCompiledSelector(bytes)) {
+    std::vector<uint8_t> pixels;
+    const auto status = decode_lz2_sheet_stream(
+        ReadLe24(bytes, room_preview_rules::kSheetEntryPc + 3), &pixels);
+    if (!status.ok())
+      return status;
+    room_preview_rules::AttachVerifiedSheet(std::move(pixels), result);
+  }
   return result;
 }
 

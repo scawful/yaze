@@ -1278,6 +1278,14 @@ class Room {
   /// dirty so the next RenderRoomGraphics() picks them up.
   // Generated world art is the base layer beneath editable wall-kit previews.
   void SetAbyssStylePreview(std::shared_ptr<const abyss_gbc::StyleView> view);
+  // A room may have no alternate sheet set while still being in the Abyss.
+  void SetAbyssWorldPreview(bool enabled) {
+    if (abyss_world_preview_ == enabled)
+      return;
+    abyss_world_preview_ = enabled;
+    compiled_wall_profile_loaded_ = false;
+    MarkGraphicsDirty();
+  }
   const std::shared_ptr<const abyss_gbc::StyleView>& abyss_style_preview()
       const {
     return abyss_style_preview_;
@@ -1459,6 +1467,7 @@ class Room {
 
   std::array<uint8_t, 0x10000> current_gfx16_;
   std::shared_ptr<const abyss_gbc::StyleView> abyss_style_preview_;
+  bool abyss_world_preview_ = false;
   std::map<uint16_t, std::vector<uint8_t>> graphics_sheet_overrides_;
   std::map<uint8_t, uint16_t> background_palette_overrides_;
   bool ignore_tile_patterns_preview_ = false;

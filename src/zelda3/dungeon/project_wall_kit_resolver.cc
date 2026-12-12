@@ -13,6 +13,7 @@
 #include "absl/strings/str_format.h"
 #include "app/gfx/types/snes_tile.h"
 #include "app/gfx/util/compression.h"
+#include "hacks/oracle/room_preview_rules.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "util/macro.h"
@@ -1141,6 +1142,17 @@ ProjectWallKitResolver::ResolveForRoom(int room_id, const Rom& rom) const {
   }
   ASSIGN_OR_RETURN(auto assets, LoadProfileAssets(room_it->second));
   ASSIGN_OR_RETURN(auto profile, BuildWallKitRoomProfile(*assets, rom));
+  if (room_preview_rules::MatchesProfile(room_id, profile)) {
+    const auto kit = KitNameForRoom(room_id);
+    if (room_preview_rules::MatchesProjectSelector(
+            room_it->second, kit, KitJsonPath(kit), code_folder_)) {
+      ASSIGN_OR_RETURN(
+          const auto sheet,
+          ResolveSafeSubpath(kits_dir_, room_preview_rules::kRoomSheet));
+      ASSIGN_OR_RETURN(auto pixels, DecodeTextSheetGrid(sheet));
+      room_preview_rules::AttachVerifiedSheet(std::move(pixels), profile);
+    }
+  }
   if (assets->native_grand_exit_rooms.contains(room_id) &&
       profile.door_frames) {
     profile.door_frames->grand_exit_s.clear();

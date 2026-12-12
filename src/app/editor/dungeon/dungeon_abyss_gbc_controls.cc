@@ -137,6 +137,7 @@ void DungeonAbyssGbcController::ApplyToRoom(zelda3::Room& room) {
     }
     applied.generation = generation_;
   }
+  room.SetAbyssWorldPreview(gbc_view_ && config_.has_value());
   room.SetAbyssStylePreview(applied.view);
 }
 
@@ -203,7 +204,8 @@ void DungeonAbyssGbcController::DrawRoomControls(zelda3::Room& room,
     }
   }
   if (gbc_view_ && current.empty()) {
-    ImGui::TextDisabled("This room has no GBC style; it keeps the SNES look.");
+    ImGui::TextDisabled(
+        "No GBC style assigned. Choose Kalyxo for primary-world overrides.");
   }
 
   // 2. Style assignment (styles.json).

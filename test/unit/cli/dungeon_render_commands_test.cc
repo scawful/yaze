@@ -33,6 +33,7 @@
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "fixtures/expanded_overworld/native_directory_fixture.h"
+#include "hacks/oracle/room_preview_rules.h"
 #include "rom/snes.h"
 #include "test_utils/expanded_entrance_fixture.h"
 #include "unit/zelda3/compiled_wall_profile_test_rom.h"
@@ -1133,6 +1134,68 @@ class DungeonRenderObjectPlanTest : public ::testing::Test {
     EXPECT_EQ(rom_.filename(), "read-only-source.sfc");
   }
 };
+
+TEST_F(DungeonRenderObjectPlanTest, PrimaryWorldOverrideIsLocalAndReversible) {
+  zelda3::WallKitRoomProfile profile;
+  profile.sync_style = 0x85;
+  profile.expanded_palette_words.assign(90, 0x1234);
+  profile.class_words[0x33] = {0x1CC6};
+  profile.sheet_overrides[0x22].assign(4096, 1);
+  auto& patch = profile.primary_world_override.emplace();
+  patch.room_id = 0x37;
+  patch.class_words[0x33] = {0x18C6};
+  patch.palette_words[72] = 0x18CD;
+  patch.sheets[0x22].assign(4096, 2);
+  auto data = std::make_unique<zelda3::GameData>();
+  auto room =
+      std::make_unique<zelda3::Room>(zelda3::LoadRoomFromRom(&rom_, 0x37));
+  room->SetGameData(data.get());
+  room->SetProjectWallProfileFallback(profile);
+  for (bool abyss : {false, true, false}) {
+    room->SetAbyssWorldPreview(abyss);
+    EXPECT_FALSE(room->compiled_wall_profile_loaded());
+    room->LoadRoomGraphics();
+    ASSERT_TRUE(room->compiled_wall_profile_loaded());
+    const auto& active = room->compiled_wall_profile();
+    ASSERT_TRUE(active.has_value());
+    EXPECT_EQ(active->class_words.at(0x33).front(), abyss ? 0x1CC6 : 0x18C6);
+    EXPECT_EQ(active->expanded_palette_words.at(72), abyss ? 0x1234 : 0x18CD);
+    EXPECT_EQ(active->sheet_overrides.at(0x22).front(), abyss ? 1 : 2);
+  }
+  auto neighbor =
+      std::make_unique<zelda3::Room>(zelda3::LoadRoomFromRom(&rom_, 0x38));
+  neighbor->SetProjectWallProfileFallback(profile);
+  const auto other = neighbor->ResolveActiveWallProfile();
+  ASSERT_TRUE(other.ok() && other->has_value());
+  EXPECT_EQ(**other, profile);
+  profile.expanded_palette_words.resize(72);
+  room->SetProjectWallProfileFallback(profile);
+  EXPECT_TRUE(
+      absl::IsFailedPrecondition(room->ResolveActiveWallProfile().status()));
+  ExpectSourceUnchanged();
+}
+
+TEST_F(DungeonRenderObjectPlanTest, SpillwayRequiresSelectorAndVerifiedDonor) {
+  zelda3::WallKitRoomProfile profile;
+  EXPECT_FALSE(zelda3::room_preview_rules::MatchesProfile(0x37, profile));
+  profile.profile_id = 10;
+  profile.sync_style = 0x85;
+  profile.expanded_palette_words.resize(
+      zelda3::DungeonWallKitMetadata::kExpandedPaletteWordCount);
+  profile.sheet_overrides[0x22].resize(4096);
+  EXPECT_TRUE(zelda3::room_preview_rules::MatchesProfile(0x37, profile));
+  EXPECT_FALSE(zelda3::room_preview_rules::MatchesProfile(0x38, profile));
+  EXPECT_FALSE(
+      zelda3::room_preview_rules::MatchesCompiledSelector(rom_.vector()));
+  EXPECT_FALSE(zelda3::room_preview_rules::MatchesCompiledSelector(
+      std::vector<uint8_t>(0x400000)));
+  zelda3::room_preview_rules::AttachVerifiedSheet(std::vector<uint8_t>(4096),
+                                                  profile);
+  EXPECT_FALSE(profile.primary_world_override.has_value());
+  profile.sheet_window_remaps[0x22] = {};
+  EXPECT_FALSE(zelda3::room_preview_rules::MatchesProfile(0x37, profile));
+  ExpectSourceUnchanged();
+}
 
 TEST_F(DungeonRenderObjectPlanTest, EmptyPlanPreservesEveryByte) {
   const auto preview = handlers::StageDungeonRenderObjectPlan(rom_, 0, Plan());

@@ -7,6 +7,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -24,6 +25,7 @@
 #include "core/custom_gfx_wall_kit.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/gfx_sheet_source.h"
+#include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "util/macro.h"
@@ -567,6 +569,7 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   const auto abyss_style = parser.GetString("abyss-style");
   const bool abyss_view =
       parser.HasFlag("abyss-gbc") || abyss_style.has_value();
+  req.abyss_world_preview = abyss_view;
   std::optional<AbyssGbcRoomView> abyss_room_view;
   if (abyss_view) {
     ASSIGN_OR_RETURN(const auto abyss_dir,
@@ -883,6 +886,20 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     formatter.AddField("slot", static_cast<int>(slot));
     const auto installed = result.graphics_sheets[slot];
     formatter.AddHexField("sheet", installed, 2);
+    // Kit routes describe the shared binding. Report a room-specific
+    // replacement separately so the base asset isn't mistaken for the donor.
+    if (!abyss_view && result.wall_kit_profile &&
+        result.wall_kit_profile->primary_world_override) {
+      const auto& patch = *result.wall_kit_profile->primary_world_override;
+      if (auto it = patch.sheets.find(installed);
+          patch.room_id == room_id && it != patch.sheets.end()) {
+        const auto& pixels = it->second;
+        formatter.AddField(
+            "room_sheet_pixels_sha256",
+            core::ComputeSourceArtifactSha256(std::string_view(
+                reinterpret_cast<const char*>(pixels.data()), pixels.size())));
+      }
+    }
     if (!routes.empty() && slot < 8) {
       formatter.BeginArray("kit_routes");
       for (const auto& route : routes) {

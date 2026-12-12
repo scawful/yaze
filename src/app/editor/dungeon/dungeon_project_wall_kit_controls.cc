@@ -99,6 +99,9 @@ void DungeonProjectWallKitController::ApplyToRoom(zelda3::Room& room) {
         effective->palette = zelda3::DungeonWallKitMetadata::kNoOverride;
       }
       effective->expanded_palette_words = ov_it->second;
+      // Explicit palette edits take precedence over automatic preview colors.
+      if (effective->primary_world_override)
+        effective->primary_world_override->palette_words.clear();
     }
   }
   room.SetProjectWallProfileFallback(std::move(effective));
