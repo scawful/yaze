@@ -186,6 +186,15 @@ void DungeonCanvasViewer::DrawRoomStatePreviewContent(
   if (!preview->ArePotItemsLoaded()) {
     preview->LoadPotItems();
   }
+  // The detached room replaces the object stream, but still uses the
+  // project's wall kit and world selection. Refresh cached previews too.
+  if (project_wall_kits_ != nullptr) {
+    project_wall_kits_->ApplyToRoom(*preview);
+  }
+  if (abyss_gbc_ != nullptr) {
+    preview->SetAbyssWorldPreview(abyss_gbc_->gbc_view() &&
+                                  abyss_gbc_->available());
+  }
   preview->PrepareForRender(entrance_blockset);
 
   gfx::Bitmap& composite =
