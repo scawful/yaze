@@ -1135,6 +1135,53 @@ class DungeonRenderObjectPlanTest : public ::testing::Test {
   }
 };
 
+TEST_F(DungeonRenderObjectPlanTest, CollisionDistinguishesFloorFromAbsence) {
+  constexpr int room = 0x38;
+  constexpr int blob = zelda3::kCustomCollisionDataPosition;
+  Long(zelda3::kCustomCollisionRoomPointers + room * 3, PcToSnes(blob));
+  // At (1,1), three adjacent overrides: floor, solid and straight rail.
+  ASSERT_TRUE(
+      rom_.WriteVector(blob, {0x41, 0x00, 3, 1, 0, 0xFF, 0xB0, 0xFF, 0xFF})
+          .ok());
+  rom_.set_dirty(false);
+  baseline_ = rom_.vector();
+  auto data = std::make_unique<zelda3::GameData>();
+  data->graphics_buffer.assign(256 * 4096, 0);
+  data->gfx_sheet_table.count = 255;
+  app::service::RenderService service(&rom_, data.get());
+  app::service::RenderRequest request;
+  request.room_id = room;
+  const auto plain = service.RenderDungeonRoom(request);
+  ASSERT_TRUE(plain.ok()) << plain.status();
+  const auto base = util::DecodePng(plain->png_data);
+  ASSERT_TRUE(base.ok()) << base.status();
+
+  auto check = [&](uint32_t flags, bool floor, bool solid, bool rail) {
+    request.overlay_flags = flags;
+    const auto result = service.RenderDungeonRoom(request);
+    ASSERT_TRUE(result.ok()) << result.status();
+    const auto image = util::DecodePng(result->png_data);
+    ASSERT_TRUE(image.ok()) << image.status();
+    ASSERT_EQ(image->rgba.size(), base->rgba.size());
+    for (int x = 0; x <= 4; ++x) {
+      const size_t pixel = (12 * 512 + x * 8 + 4) * 4;
+      const bool changed = !std::equal(base->rgba.begin() + pixel,
+                                       base->rgba.begin() + pixel + 4,
+                                       image->rgba.begin() + pixel);
+      EXPECT_EQ(changed,
+                (x == 1 && floor) || (x == 2 && solid) || (x == 3 && rail))
+          << "cell " << x;
+    }
+  };
+  using namespace app::service::RenderOverlay;
+  check(kCollision, true, true, true);
+  check(kTrack, false, false, true);
+  check(kCollision | kTrack, true, true, true);
+  request.room_state.emplace().room_id = room;
+  check(kCollision, false, true, true);
+  ExpectSourceUnchanged();
+}
+
 TEST_F(DungeonRenderObjectPlanTest, PrimaryWorldOverrideIsLocalAndReversible) {
   zelda3::WallKitRoomProfile profile;
   profile.sync_style = 0x85;

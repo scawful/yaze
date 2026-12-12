@@ -1078,26 +1078,27 @@ void RenderService::ApplyOverlays(
     }
   }
 
-  // Custom collision overlay — one colored square per non-zero tile.
+  // Custom collision uses presence, including explicit floor overrides.
   if (!state_collision && ((flags & RenderOverlay::kCollision) ||
                            (flags & RenderOverlay::kTrack))) {
     const auto& cc = room.custom_collision();
     if (cc.has_data) {
       for (int ty = 0; ty < 64; ++ty) {
         for (int tx = 0; tx < 64; ++tx) {
-          const uint8_t val = cc.tiles[ty * 64 + tx];
-          if (val == 0)
+          const size_t cell = static_cast<size_t>(ty) * 64 + tx;
+          if (!cc.HasOverride(cell))
             continue;
 
-          // kCollision shows all non-zero tiles; kTrack shows only track tiles.
+          const uint8_t val = cc.tiles[cell];
           const bool is_track =
               (val >= 0xB0 && val <= 0xBE) || (val >= 0xD0 && val <= 0xD3);
           if (!(flags & RenderOverlay::kCollision) && !is_track)
             continue;
 
-          const auto c = CollisionColor(val);
-          if (c.a == 0)
-            continue;
+          // Workbench shows authored floor in green at 28% opacity.
+          // Zero in an effective room-state map still means no fill.
+          const auto c =
+              val == 0 ? TileColor{60, 200, 105, 72} : CollisionColor(val);
           draw.DrawFilledRect(static_cast<float>(tx * 8),
                               static_cast<float>(ty * 8), 8.0f, 8.0f, c.r, c.g,
                               c.b, c.a);
