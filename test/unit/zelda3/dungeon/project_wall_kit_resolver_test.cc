@@ -428,6 +428,84 @@ TEST(ProjectWallKitResolverTest, EditsAnAssemblerOwnedStairThroughItsKit) {
   EXPECT_FALSE(PublishFrameChanges(*updates).ok());
 }
 
+TEST(ProjectWallKitResolverTest, BorrowsOnlyTheRequestedRowOrPalette) {
+  TempCodeFolder folder;
+  const std::filesystem::path dir = "Dungeons/Data/kits";
+  const std::filesystem::path profiles = "Dungeons/Data/wall_profiles";
+  folder.WriteFile(profiles / "wall_profiles.json", R"({"profiles":[
+    {"id":1,"name":"local","words":"local.words.json","kit":"local"}],
+    "groups":[{"name":"local","profile":"local","rooms":["054"]}]})");
+  folder.WriteFile(profiles / "local.words.json",
+                   R"({"profile":"local","classes":{"001":["$1242"]}})");
+  folder.WriteFile(dir / "owner.kit.json", R"({
+    "kit":"owner","sync_style":"81","private_row":"18",
+    "char_map":{"242":"180"},
+    "sheets":[{"slot":6,"sheet":"F4","copy_of":"1D","source":"high.txt",
+               "high_palette_chars":["180"]}],
+    "palette":{"copy_offset":"0","splices":[{"first":0,"words":["1234"]}]}
+  })");
+  folder.WriteFile(dir / "high.txt", MakeUniformTextGrid('6'));
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  for (bool row : {false, true}) {
+    folder.WriteFile(
+        dir / "local.kit.json",
+        row ? R"({
+      "share_row_kit":"owner","sync_style":"89",
+      "expanded_palette":{"copy_offset":"0","splices":[{"first":0,"words":["4567"]}]}
+    })"
+            : R"({"share_palette_kit":"owner","sync_style":"89"})");
+    auto resolver = ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+    ASSERT_TRUE(resolver.ok() && resolver->has_value());
+    auto profile = (**resolver).ResolveForRoom(0x54, rom);
+    ASSERT_TRUE(profile.ok()) << profile.status();
+    ASSERT_TRUE(profile->has_value());
+    const auto& p = **profile;
+    EXPECT_EQ(p.profile_id, 1);
+    EXPECT_EQ(p.sync_style, 0x89);
+    EXPECT_EQ(p.class_words.at(1).front(), row ? 0x1180 : 0x1242);
+    ASSERT_EQ(p.expanded_palette_words.size(), 90);
+    EXPECT_EQ(p.expanded_palette_words.front(), row ? 0x4567 : 0x1234);
+    EXPECT_EQ(p.slot6_high_palette, row ? 1 : 0);
+    auto routes = (**resolver).GraphicsRoutes("local");
+    ASSERT_TRUE(routes.ok()) << routes.status();
+    ASSERT_EQ(routes->size(), row ? 1 : 0);
+    if (row) {
+      EXPECT_EQ(routes->front().expected_sheet, 0xF4);
+      EXPECT_EQ(routes->front().source_sheet, 0x1D);
+      EXPECT_EQ(p.sheet_overrides.at(0x1D)[0], 6);
+      EXPECT_EQ(p.sheet_overrides.at(0xF4)[0], 6);
+    } else {
+      EXPECT_TRUE(p.sheet_overrides.empty());
+    }
+  }
+}
+
+TEST(ProjectWallKitResolverTest, RefusesInvalidSharedOwners) {
+  TempCodeFolder folder;
+  const std::filesystem::path dir = "Dungeons/Data/kits";
+  folder.WriteFile("Dungeons/Data/wall_profiles/wall_profiles.json", R"({
+    "profiles":[{"id":1,"name":"local","kit":"local","words":"local.words.json"}],
+    "groups":[{"name":"local","profile":"local","rooms":["054"]}]})");
+  folder.WriteFile("Dungeons/Data/wall_profiles/local.words.json",
+                   R"({"profile":"local","classes":{"001":["$1242"]}})");
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  for (const char* field : {"share_palette_kit", "share_row_kit"}) {
+    folder.WriteFile(dir / "owner.kit.json",
+                     nlohmann::json{{field, "local"}}.dump());
+    for (const char* target : {"owner", "local", "missing", "../outside"}) {
+      SCOPED_TRACE(std::string(field) + " " + target);
+      folder.WriteFile(dir / "local.kit.json",
+                       nlohmann::json{{field, target}}.dump());
+      auto resolver = ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+      ASSERT_TRUE(resolver.ok() && resolver->has_value());
+      EXPECT_FALSE((**resolver).ResolveForRoom(0x54, rom).ok());
+      EXPECT_FALSE((**resolver).GraphicsRoutes("local").ok());
+    }
+  }
+}
+
 TEST(ProjectWallKitResolverTest, LocalProfileKeepsItsWordsAndInheritsGraphics) {
   TempCodeFolder folder;
   const std::filesystem::path dir = "Dungeons/Data/kits";

@@ -326,6 +326,57 @@ absl::StatusOr<KitSource> ResolveKitGraphicsSource(
   return owner;
 }
 
+// Match gen_wall_profiles.py's one-hop references. Only materialize the
+// borrowed fields in this preview. The local kit still owns its style,
+// profile, sync streams and door frames.
+absl::StatusOr<KitSource> ResolvePreviewKit(
+    const std::filesystem::path& directory, const std::string& name) {
+  ASSIGN_OR_RETURN(auto kit, ResolveKitGraphicsSource(directory, name));
+  auto& def = kit.definition;
+  for (const char* field : {"share_palette_kit", "share_row_kit"}) {
+    if (!HasNonNullField(def, field))
+      continue;
+    const auto& ref = def.at(field);
+    if (!ref.is_string() || ref == kit.name)
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s: %s requires a distinct kit", kit.name, field));
+    ASSIGN_OR_RETURN(auto owner, ReadKit(directory, ref.get<std::string>()));
+    const auto& src = owner.definition;
+    if (HasNonNullField(src, field) ||
+        HasNonNullField(src, "graphics_source_kit") ||
+        (src.contains("kit") && src.at("kit") != owner.name))
+      return absl::FailedPreconditionError(
+          absl::StrFormat("%s: %s needs a physical owner", kit.name, field));
+    if (std::string_view(field) == "share_palette_kit") {
+      if (HasNonNullField(def, "palette") ||
+          HasNonNullField(def, "expanded_palette") ||
+          !src.contains("palette") || !src.at("palette").is_object() ||
+          src.at("palette").empty())
+        return absl::FailedPreconditionError(
+            "share_palette_kit needs a distinct physical palette owner");
+      def["palette"] = src.at("palette");
+      continue;
+    }
+    if (HasNonNullField(def, "private_row") ||
+        !HasNonNullField(src, "private_row"))
+      return absl::FailedPreconditionError(
+          "share_row_kit requires a distinct private_row owner");
+    RETURN_IF_ERROR(
+        ParseHexByteJson(src.at("private_row"), "private_row").status());
+    for (const char* key :
+         {"sheets", "char_map", "tile_types", "floor_in_place"}) {
+      if (HasNonNullField(def, key) && !def.at(key).empty())
+        return absl::FailedPreconditionError(
+            absl::StrFormat("share_row_kit conflicts with local %s", key));
+    }
+    for (const char* key : {"sheets", "char_map"}) {
+      if (HasNonNullField(src, key))
+        def[key] = src.at(key);
+    }
+  }
+  return kit;
+}
+
 }  // namespace
 
 absl::StatusOr<std::optional<ProjectWallKitResolver>>
@@ -541,8 +592,7 @@ std::string ProjectWallKitResolver::KitNameForProfile(
 
 absl::StatusOr<std::vector<ProjectWallKitResolver::GraphicsRoute>>
 ProjectWallKitResolver::GraphicsRoutes(std::string_view kit) const {
-  ASSIGN_OR_RETURN(auto owner,
-                   ResolveKitGraphicsSource(kits_dir_, std::string(kit)));
+  ASSIGN_OR_RETURN(auto owner, ResolvePreviewKit(kits_dir_, std::string(kit)));
   std::vector<GraphicsRoute> routes;
   for (const char* field : {"sheets", "oosg_remaps", "sync_streams"}) {
     auto rows = owner.definition.find(field);
@@ -693,7 +743,7 @@ std::filesystem::path ProjectWallKitResolver::KitJsonPath(
 
 absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
     const std::string& kit_id, CachedProfileAssets* assets) const {
-  ASSIGN_OR_RETURN(auto owner, ResolveKitGraphicsSource(kits_dir_, kit_id));
+  ASSIGN_OR_RETURN(auto owner, ResolvePreviewKit(kits_dir_, kit_id));
   const auto& kit_json = owner.definition;
   const auto& kit_path = owner.path;
   const bool local_words = kit_id != owner.name;
