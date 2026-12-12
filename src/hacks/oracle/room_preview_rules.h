@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -12,6 +13,73 @@
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 
 namespace yaze::zelda3::room_preview_rules {
+
+inline constexpr std::string_view kWallSelector =
+    "14cc74690001b57d1abdd48d8e7da7bc47d7ff8ed9e5f7bc284b7e246f90f044";
+
+// WKPM describes the ordinary room table, but not WallSel_Common's
+// world-specific branches. Only interpret the extra table when both hooks,
+// the dispatcher and its WKPM table addresses match the verified revision.
+// Read the bindings from the image, not a second list of shared rooms.
+inline std::optional<uint8_t> CompiledAbyssProfile(
+    const std::vector<uint8_t>& bytes, const DungeonWallKitMetadata& meta,
+    int room) {
+  constexpr size_t kSub1 = 0x226EDD;
+  constexpr size_t kDispatchEnd = 0x226FB6;
+  constexpr size_t kTable = 0x226288;
+  constexpr size_t kEnd = 0x22629F;
+  if (bytes.size() < kDispatchEnd || room < 0 || room >= meta.room_count ||
+      meta.room_profile.pc != 0x226138 || meta.room_count != 0x150 ||
+      meta.profile_base.pc != kEnd || meta.sub1_class.pc != 0x226000 ||
+      meta.sub2_class.pc != 0x2260F8 || meta.slot_src.pc != 0x344000 ||
+      meta.slot_len.pc != 0x3457B8 || meta.data.pc != 0x31B000 ||
+      meta.profile_count != 46) {
+    return std::nullopt;
+  }
+  const auto* data = reinterpret_cast<const char*>(bytes.data());
+  std::string dispatch(data + 0x8979, 4);
+  dispatch.append(data + 0x89AE, 4);
+  dispatch.append(data + kSub1, kDispatchEnd - kSub1);
+  if (core::ComputeSourceArtifactSha256(dispatch) !=
+      "ca6553a8d37dca10e193a875d175a957a0654fb63ccec6bd47cd98eeb69e98af")
+    return std::nullopt;
+
+  // The verified code branches before the scan for the finale and $AC.
+  if (room == 0 || room == 0x10)
+    return 0;
+  if (room == 0xAC)
+    return 4;
+  std::optional<uint8_t> selected;
+  for (size_t pos = kTable; pos + 1 < kEnd; pos += 3) {
+    const int id = bytes[pos] | (bytes[pos + 1] << 8);
+    if (id == 0xFFFF)
+      return selected;
+    if (pos + 2 >= kEnd || id >= meta.room_count || bytes[pos + 2] == 0 ||
+        bytes[pos + 2] > meta.profile_count)
+      return std::nullopt;
+    if (id == room && !selected)
+      selected = bytes[pos + 2];
+  }
+  return std::nullopt;
+}
+
+// Verify HeaderGfx independently. The raw entrance rows alone cannot
+// describe the volcanic reload in the alternate world.
+inline bool MatchesAbyssHeader(const std::vector<uint8_t>& bytes) {
+  if (bytes.size() < 0x2271FA)
+    return false;
+  const auto* data = reinterpret_cast<const char*>(bytes.data());
+  std::string header(data + 0xB641, 4);
+  header.append(data + 0x227139, 0x2271FA - 0x227139);
+  return core::ComputeSourceArtifactSha256(header) ==
+         "97215558dc7c954d4bb12c8ef708620d2b74c4d428eed95f6202d86f81f75976";
+}
+
+inline bool MatchesProjectWallSelector(const std::filesystem::path& code) {
+  const auto selector = core::ComputeSourceArtifactFileSha256(
+      code / "Dungeons" / "wall_profile_selector.asm");
+  return selector.ok() && *selector == kWallSelector;
+}
 
 // WSR3 does not describe the extra dispatch in WallSel_Sub1, the palette
 // wrapper or the per-room stream table. Recognize just the verified selector
@@ -45,14 +113,12 @@ inline bool MatchesProjectSelector(std::string_view name, std::string_view kit,
       dungeons / "abyss_gbc_interiors.asm");
   constexpr std::string_view kKit =
       "21e0d652a42f51efc83bbe310f9286c7f3beeac2dba33606b84a80d1035f8ec9";
-  constexpr std::string_view kSelector =
-      "14cc74690001b57d1abdd48d8e7da7bc47d7ff8ed9e5f7bc284b7e246f90f044";
   constexpr std::string_view kWrapper =
       "8f4d92ec45ea0c1f5563ebb46d3aa0623bdc85c52434481e7f0a1bd508aa6ecc";
   constexpr std::string_view kAlternate =
       "400a2abebf2920b0a8b488d8e1f30f0d50ff71dd127e495b6e2f519ee496e6fc";
   return definition.ok() && *definition == kKit && selector.ok() &&
-         *selector == kSelector && wrapper.ok() &&
+         *selector == kWallSelector && wrapper.ok() &&
          (*wrapper == kWrapper || *wrapper == kAlternate);
 }
 

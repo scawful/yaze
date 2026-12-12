@@ -371,6 +371,11 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   RETURN_IF_ERROR(room.object_load_status());
   room.SetAbyssWorldPreview(req.abyss_world_preview);
   room.SetGameData(game_data_);
+  if (req.preview_header) {
+    entrance_blockset = req.preview_header->main_blockset;
+    room.SetBlockset(req.preview_header->secondary_blockset);
+    room.SetPalette(req.preview_header->palette);
+  }
   if (entrance_blockset.has_value()) {
     room.SetRenderEntranceBlockset(*entrance_blockset);
   }

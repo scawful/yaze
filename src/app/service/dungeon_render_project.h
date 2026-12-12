@@ -49,9 +49,9 @@ inline absl::Status BindDungeonRenderProject(
                      zelda3::LoadWallKitMetadata(active_rom));
     if (!compiled_meta.has_value()) {
       const auto code_folder = project->GetAbsolutePath(project->code_folder);
-      ASSIGN_OR_RETURN(
-          auto resolver,
-          zelda3::ProjectWallKitResolver::LoadFromCodeFolder(code_folder));
+      ASSIGN_OR_RETURN(auto resolver,
+                       zelda3::ProjectWallKitResolver::LoadFromCodeFolder(
+                           code_folder, req.abyss_world_preview));
       if (resolver.has_value() && resolver->HasRoom(room_id)) {
         // A profile without a kit supplies only wall words. Keep those in
         // the Abyss, just like compiled WallSel. Decide before resolution:

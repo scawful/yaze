@@ -26,6 +26,7 @@
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/gfx_sheet_source.h"
 #include "core/source_artifact_publisher.h"
+#include "hacks/oracle/room_preview_rules.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "util/macro.h"
@@ -583,7 +584,9 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
       if (!try_kit.has_value()) {
         ASSIGN_OR_RETURN(const auto compiled_meta,
                          zelda3::LoadWallKitMetadata(active_rom));
-        if (compiled_meta.has_value()) {
+        if (compiled_meta.has_value() &&
+            !zelda3::room_preview_rules::CompiledAbyssProfile(
+                active_rom.vector(), *compiled_meta, room_id)) {
           ASSIGN_OR_RETURN(const auto compiled_profile,
                            compiled_meta->ResolveRoom(active_rom, room_id));
           if (compiled_profile.has_value()) {
@@ -620,6 +623,26 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
       compiled == nullptr && !try_kit &&
           !parser.HasFlag("no-project-wall-kits"),
       req, expanded_catalog, project_wall_profile_name, project_wall_kit_name));
+
+  // Explicit Abyss models the pre-crystal HeaderGfx branch. A primary
+  // preview never infers retry state from the room number.
+  if (abyss_view && room_id == 0xAC && !try_kit) {
+    namespace rules = zelda3::room_preview_rules;
+    ASSIGN_OR_RETURN(const auto meta, zelda3::LoadWallKitMetadata(active_rom));
+    const bool volcanic =
+        meta
+            ? (rules::CompiledAbyssProfile(active_rom.vector(), *meta,
+                                           room_id) == 4 &&
+               rules::MatchesAbyssHeader(active_rom.vector()))
+            : (req.project_wall_profile_fallback &&
+               req.project_wall_profile_fallback->profile_id == 4 && project_ &&
+               rules::MatchesProjectWallSelector(
+                   project_->GetAbsolutePath(project_->code_folder)));
+    if (volcanic) {
+      req.preview_header = app::service::RenderRequest::PreviewHeader{
+          .main_blockset = 0x0D, .secondary_blockset = 0x0D, .palette = 0x18};
+    }
+  }
 
   auto result_or = render_service.RenderDungeonRoom(req);
   if (!result_or.ok())
@@ -782,6 +805,10 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     formatter.EndObject();
   }
   formatter.AddHexField("main_blockset", result.main_blockset, 2);
+  if (req.preview_header) {
+    formatter.AddHexField("secondary_blockset", result.effective_blockset, 2);
+    formatter.AddHexField("header_palette", req.preview_header->palette, 2);
+  }
   if (result.resolved_animated_sheet >= 0) {
     formatter.AddHexField("animated_sheet", result.resolved_animated_sheet, 2);
   }

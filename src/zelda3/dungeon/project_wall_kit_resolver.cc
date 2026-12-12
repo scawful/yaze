@@ -330,7 +330,7 @@ absl::StatusOr<KitSource> ResolveKitGraphicsSource(
 
 absl::StatusOr<std::optional<ProjectWallKitResolver>>
 ProjectWallKitResolver::LoadFromCodeFolder(
-    const std::filesystem::path& code_folder) {
+    const std::filesystem::path& code_folder, bool abyss_world) {
   if (code_folder.empty()) {
     return std::nullopt;
   }
@@ -428,9 +428,25 @@ ProjectWallKitResolver::LoadFromCodeFolder(
           resolver.kit_ids_.insert(spec.kit);
         }
       }
+      if (abyss_world && spec.kit.empty() && entry.contains("diag_both") &&
+          entry["diag_both"] == "face") {
+        const auto pal = entry.find("diag_both_pal");
+        auto& colors = spec.diagonal_face_palettes.emplace();
+        if (pal == entry.end() ||
+            (pal->is_array() && pal->size() != colors.size())) {
+          return absl::DataLossError("Expected one or five diag_both palettes");
+        }
+        for (size_t i = 0; i < colors.size(); ++i) {
+          const auto& color = pal->is_array() ? (*pal)[i] : *pal;
+          if (!color.is_number_integer() || color < 0 || color > 7)
+            return absl::DataLossError("Invalid diag_both palette");
+          colors[i] = color.get<uint8_t>();
+        }
+      }
       resolver.profiles_[spec.name] = std::move(spec);
     }
 
+    std::map<int, std::string> alternate;
     for (const auto& group : doc["groups"]) {
       if (!group.is_object() || !group.contains("profile") ||
           !group["profile"].is_string() || !group.contains("rooms") ||
@@ -438,8 +454,9 @@ ProjectWallKitResolver::LoadFromCodeFolder(
         return absl::DataLossError(absl::StrFormat(
             "Malformed group entry in %s", manifest_path.string()));
       }
-      if (HasNonNullField(group, "world") && group["world"].is_string() &&
-          group["world"].get<std::string>() == "abyss") {
+      const bool abyss_only =
+          HasNonNullField(group, "world") && group["world"] == "abyss";
+      if (abyss_only && !abyss_world) {
         continue;
       }
       const std::string profile_name = group["profile"].get<std::string>();
@@ -460,7 +477,27 @@ ProjectWallKitResolver::LoadFromCodeFolder(
               "Invalid room ID '%s' in %s", room_entry.get<std::string>(),
               manifest_path.string()));
         }
-        resolver.room_to_profile_[static_cast<int>(*room_id_or)] = profile_name;
+        if (abyss_only) {
+          // WallSel scans the alternate table before the ordinary binding.
+          alternate.try_emplace(static_cast<int>(*room_id_or), profile_name);
+        } else {
+          resolver.room_to_profile_[static_cast<int>(*room_id_or)] =
+              profile_name;
+        }
+      }
+    }
+    for (const auto& [room, profile] : alternate)
+      resolver.room_to_profile_[room] = profile;
+
+    // The selector handles these branches outside the manifest groups.
+    if (abyss_world) {
+      if (room_preview_rules::MatchesProjectWallSelector(code_folder)) {
+        for (const int room : {0x00, 0x10, 0xAC})
+          resolver.room_to_profile_.erase(room);
+        for (const auto& [name, spec] : resolver.profiles_) {
+          if (spec.id == 4 && spec.kit.empty())
+            resolver.room_to_profile_[0xAC] = name;
+        }
       }
     }
   }
@@ -1025,6 +1062,24 @@ ProjectWallKitResolver::LoadProfileAssets(
   assets.profile_id = spec.id;
   assets.class_words = words_or->classes();
 
+  // The wall compiler expands diag_both=face after reading the authored
+  // classes. Colors follow characters from void to floor, even when flipped.
+  if (spec.diagonal_face_palettes) {
+    constexpr std::array<uint16_t, 5> chars = {0x49, 0x4A, 0x4B, 0x9C, 0xAB};
+    for (int object = 0x15; object <= 0x20; ++object) {
+      auto& words = assets.class_words[object];
+      words.clear();
+      const int direction = (object - 0x15) % 4;
+      const bool flip_y = (direction & 1) != 0;
+      const uint16_t flips =
+          (flip_y ? 0x8000 : 0) | ((direction & 2) ? 0x4000 : 0);
+      for (size_t i = 0; i < chars.size(); ++i) {
+        const size_t index = flip_y ? chars.size() - i - 1 : i;
+        const uint16_t palette = (*spec.diagonal_face_palettes)[index];
+        words.push_back(flips | (palette << 10) | chars[index]);
+      }
+    }
+  }
   if (!spec.kit.empty()) {
     absl::Status status = ApplyKitFileToAssets(spec.kit, &assets);
     if (!status.ok()) {

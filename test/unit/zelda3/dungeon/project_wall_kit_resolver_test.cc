@@ -68,6 +68,69 @@ TEST(ProjectWallKitResolverTest, ReturnsNulloptWhenManifestAbsent) {
   EXPECT_FALSE(res->has_value());
 }
 
+TEST(ProjectWallKitResolverTest, AbyssGroupPrecedesOrdinaryInEitherOrder) {
+  TempCodeFolder folder;
+  folder.WriteFile("Dungeons/Data/wall_profiles/wall_profiles.json", R"({
+    "profiles": [
+      {"id": 1, "name": "ordinary", "words": "normal.json", "kit": "light"},
+      {"id": 4, "name": "alternate", "words": "other.json"}
+    ],
+    "groups": [
+      {"profile": "ordinary", "rooms": ["107"]},
+      {"profile": "alternate", "world": "abyss", "rooms": ["102","107","122"]},
+      {"profile": "ordinary", "rooms": ["102","0AC"]}
+    ]
+  })");
+  const auto normal = ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+  const auto abyss =
+      ProjectWallKitResolver::LoadFromCodeFolder(folder.path(), true);
+  ASSERT_TRUE(normal.ok() && normal->has_value());
+  ASSERT_TRUE(abyss.ok() && abyss->has_value());
+  for (int room : {0x102, 0x107}) {
+    EXPECT_EQ((*normal)->ProfileNameForRoom(room), "ordinary");
+    EXPECT_EQ((*normal)->KitNameForRoom(room), "light");
+    EXPECT_EQ((*abyss)->ProfileNameForRoom(room), "alternate");
+    EXPECT_TRUE((*abyss)->KitNameForRoom(room).empty());
+  }
+  EXPECT_FALSE((*normal)->HasRoom(0x122));
+  EXPECT_TRUE((*abyss)->HasRoom(0x122));
+  // An unrelated project with profile four has no special $AC dispatch.
+  EXPECT_EQ((*abyss)->ProfileNameForRoom(0xAC), "ordinary");
+}
+
+TEST(ProjectWallKitResolverTest, AbyssFacePaletteFollowsFlippedCharacters) {
+  TempCodeFolder folder;
+  folder.WriteFile("Dungeons/Data/wall_profiles/wall_profiles.json", R"({
+    "profiles": [
+      {"id":4, "name":"face", "words":"face.json",
+       "diag_both":"face", "diag_both_pal":[1,2,3,4,5]}
+    ],
+    "groups": [{"profile":"face","rooms":["10E"]}]
+  })");
+  folder.WriteFile("Dungeons/Data/wall_profiles/face.json", R"({
+    "profile":"face", "classes":{"001":["$0840","$0841","$0842","$0843",
+                                       "$0844","$0845","$0846","$0847"]}
+  })");
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  for (bool alternate : {false, true}) {
+    auto resolver =
+        ProjectWallKitResolver::LoadFromCodeFolder(folder.path(), alternate);
+    ASSERT_TRUE(resolver.ok() && resolver->has_value());
+    auto result = (*resolver)->ResolveForRoom(0x10E, rom);
+    ASSERT_TRUE(result.ok() && result->has_value());
+    const auto& words = (*result)->class_words;
+    EXPECT_EQ(words.size(), alternate ? 13u : 1u);
+    if (alternate) {
+      EXPECT_EQ(words.at(0x19), (std::vector<uint16_t>{0x0449, 0x084A, 0x0C4B,
+                                                       0x109C, 0x14AB}));
+      EXPECT_EQ(words.at(0x1C), (std::vector<uint16_t>{0xD4AB, 0xD09C, 0xCC4B,
+                                                       0xC84A, 0xC449}));
+      EXPECT_EQ(words.at(0x1B), words.at(0x17));
+    }
+  }
+}
+
 TEST(ProjectWallKitResolverTest,
      ResolvesSheetsWindowRemapsCharMapAndPalettesWithoutAbyssGroups) {
   TempCodeFolder folder;

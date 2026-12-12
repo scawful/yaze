@@ -1,6 +1,7 @@
 #include "room.h"
 
 #include "hacks/oracle/abyss_gbc_style.h"
+#include "hacks/oracle/room_preview_rules.h"
 
 #include <yaze.h>
 
@@ -1151,6 +1152,12 @@ Room::ResolveActiveWallProfile() const {
       }
       std::optional<CompiledWallProfile> profile;
       if (metadata->has_value()) {
+        if (abyss_world_preview_) {
+          if (const auto id = room_preview_rules::CompiledAbyssProfile(
+                  rom_->vector(), **metadata, room_id_)) {
+            return (*metadata)->ResolveProfile(*rom_, *id, blockset_, room_id_);
+          }
+        }
         ASSIGN_OR_RETURN(profile,
                          (*metadata)->ResolveRoom(*rom_, room_id_, blockset_));
       } else {

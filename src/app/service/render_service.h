@@ -164,6 +164,14 @@ struct RenderRequest {
   // project-source JSON fallbacks for uncompiled ROMs).
   const zelda3::ExpandedEntityCatalog* expanded_catalog = nullptr;
   bool abyss_world_preview = false;
+  // Runtime graphics selected after the entrance and room header are read.
+  // Applied to the temporary room only, before composing its style sheets.
+  struct PreviewHeader {
+    uint8_t main_blockset;
+    uint8_t secondary_blockset;
+    uint8_t palette;
+  };
+  std::optional<PreviewHeader> preview_header;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,

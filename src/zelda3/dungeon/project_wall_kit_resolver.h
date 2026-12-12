@@ -29,12 +29,13 @@ namespace yaze::zelda3 {
 //   <code_folder>/Dungeons/Data/wall_profiles/<words>.words.json
 //   <code_folder>/Dungeons/Data/kits/<kit>.kit.json
 // and their referenced 3bpp sheets/palettes without modifying ROM or project
-// files. Groups tagged with `"world": "abyss"` are skipped so shared light-world
-// rooms keep their normal look outside that overlay mode.
+// files. Groups tagged with `"world": "abyss"` take precedence only when
+// loading the alternate world.
 class ProjectWallKitResolver {
  public:
   static absl::StatusOr<std::optional<ProjectWallKitResolver>>
-  LoadFromCodeFolder(const std::filesystem::path& code_folder);
+  LoadFromCodeFolder(const std::filesystem::path& code_folder,
+                     bool abyss_world = false);
 
   bool empty() const {
     return room_to_profile_.empty() && profiles_.empty() && kit_ids_.empty();
@@ -80,6 +81,7 @@ class ProjectWallKitResolver {
     std::string name;
     std::string words;
     std::string kit;
+    std::optional<std::array<uint8_t, 5>> diagonal_face_palettes;
   };
 
   struct PaletteSplice {
