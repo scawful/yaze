@@ -9,8 +9,7 @@ struct RemoteRoomViewerView: View {
   @ScaledMetric(relativeTo: .body) private var scalePickerMaxWidth: CGFloat = 260
 
   @State private var selectedRoomId: Int = 0
-  @State private var roomImage: UIImage?
-  @State private var metadata: RoomMetadataResponse?
+  @State private var loadedRoom: LoadedRoom?
   @State private var isLoading = false
   @State private var errorMessage = ""
   @State private var scale: Float = 2.0
@@ -21,20 +20,24 @@ struct RemoteRoomViewerView: View {
   @State private var refreshID = 0
   @State private var fitToView = true
 
-  private struct Request: Hashable {
-    let room: Int
-    let scale: Float
-    let overlays: [String]
-    let host: String?
-    let connected: Bool
-    let refresh: Int
+  private struct LoadedRoom {
+    let request: RemoteRoomRequest
+    let image: UIImage
+    let metadata: RoomMetadataResponse
   }
 
-  private var request: Request {
-    Request(room: selectedRoomId, scale: scale,
-            overlays: activeOverlays.map(\.rawValue).sorted(),
-            host: apiClient.connectedHost?.baseURL, connected: apiClient.isConnected,
-            refresh: refreshID)
+  // SwiftUI can redraw before the new task clears the preceding result.
+  // Never apply a new overlay scale or room label to that previous image.
+  private var currentRoom: LoadedRoom? {
+    guard let loadedRoom, loadedRoom.request == request else { return nil }
+    return loadedRoom
+  }
+
+  private var request: RemoteRoomRequest {
+    RemoteRoomRequest(
+      room: selectedRoomId, scale: scale, overlays: activeOverlays.map(\.rawValue),
+      host: apiClient.connectedHost?.baseURL, connected: apiClient.isConnected,
+      refresh: refreshID)
   }
 
   private var allRooms: [RoomSummary] {
@@ -56,12 +59,12 @@ struct RemoteRoomViewerView: View {
       if !apiClient.isConnected {
         ContentUnavailableView("Desktop disconnected", systemImage: "desktopcomputer",
           description: Text("Return to Desktop Connection to reconnect and review rooms."))
-      } else if isLoading {
+      } else if isLoading || (loadedRoom != nil && currentRoom == nil) {
         Spacer()
         ProgressView("Rendering room...")
         Spacer()
-      } else if let image = roomImage {
-        roomImageView(image)
+      } else if let room = currentRoom {
+        roomImageView(room.image)
       } else if !errorMessage.isEmpty {
         Spacer()
         ContentUnavailableView {
@@ -98,7 +101,7 @@ struct RemoteRoomViewerView: View {
           Image(systemName: "info.circle")
         }
         .accessibilityLabel("Room details")
-        .disabled(metadata == nil || isLoading)
+        .disabled(currentRoom == nil || isLoading)
       }
       ToolbarItem(placement: .topBarTrailing) {
         Button {
@@ -218,7 +221,7 @@ struct RemoteRoomViewerView: View {
       let ratio = image.size.width / max(image.size.height, 1)
       let width = fitToView
         ? min(geometry.size.width, geometry.size.height * ratio)
-        : image.size.width
+        : request.displayWidth(imageWidth: image.size.width, zoom: scale)
       ScrollView([.horizontal, .vertical]) {
         Image(uiImage: image)
           .interpolation(.none)
@@ -268,7 +271,7 @@ struct RemoteRoomViewerView: View {
   private var metadataSheet: some View {
     NavigationStack {
       List {
-        if let meta = metadata {
+        if let meta = currentRoom?.metadata {
           Section("Room Properties") {
             metadataRow("Room ID", String(format: "0x%03X (%d)", meta.roomId, meta.roomId))
             metadataRow("Blockset", "\(meta.blockset)")
@@ -354,10 +357,9 @@ struct RemoteRoomViewerView: View {
   // MARK: - Data loading
 
   @MainActor
-  private func loadRoom(_ requested: Request) async {
+  private func loadRoom(_ requested: RemoteRoomRequest) async {
     guard !Task.isCancelled, requested == request else { return }
-    roomImage = nil
-    metadata = nil
+    loadedRoom = nil
     errorMessage = ""
     isLoading = requested.connected
     guard requested.connected else { return }
@@ -372,8 +374,7 @@ struct RemoteRoomViewerView: View {
       guard let image = UIImage(data: data), meta.roomId == requested.room else {
         throw URLError(.cannotDecodeContentData)
       }
-      roomImage = image
-      metadata = meta
+      loadedRoom = LoadedRoom(request: requested, image: image, metadata: meta)
       isLoading = false
     } catch {
       guard !Task.isCancelled, requested == request else { return }

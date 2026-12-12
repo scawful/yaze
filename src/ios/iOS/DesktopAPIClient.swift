@@ -234,6 +234,30 @@ struct CommandExecuteResponse: Codable {
   let result: AnyCodable?
 }
 
+/// Identity of a Room Viewer's desktop render. Plain rooms are nearest-neighbor
+/// pixels, so their zoom is local. Overlay strokes depend on the output scale.
+struct RemoteRoomRequest: Hashable {
+  let room: Int
+  let scale: Float
+  let overlays: [String]
+  let host: String?
+  let connected: Bool
+  let refresh: Int
+
+  init(room: Int, scale: Float, overlays: [String], host: String?, connected: Bool, refresh: Int) {
+    self.room = room
+    self.scale = overlays.isEmpty ? 1 : scale
+    self.overlays = overlays.sorted()
+    self.host = host
+    self.connected = connected
+    self.refresh = refresh
+  }
+
+  func displayWidth(imageWidth: CGFloat, zoom: Float) -> CGFloat {
+    imageWidth * CGFloat(zoom / scale)
+  }
+}
+
 struct RoomMetadataResponse: Codable {
   let roomId: Int
   let blockset: Int

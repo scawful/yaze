@@ -43,7 +43,35 @@ private final class MockDesktopProtocol: URLProtocol {
 
 @main
 struct ConnectionHarness {
+  static func testRoomZoomRequests() {
+    func request(_ zoom: Float, _ layers: [String] = [], room: Int = 116,
+                 host: String = "desktop", connected: Bool = true,
+                 refresh: Int = 0) -> RemoteRoomRequest {
+      RemoteRoomRequest(room: room, scale: zoom, overlays: layers,
+                        host: host, connected: connected, refresh: refresh)
+    }
+    let initial = request(2)
+    precondition(initial.scale == 1)
+    for zoom: Float in [1, 2, 3, 4] {
+      let plain = request(zoom)
+      let grid = request(zoom, ["grid"])
+      // SwiftUI restarts both HTTP calls only when its task identity changes.
+      precondition(plain == initial && grid != plain)
+      precondition(grid.scale == zoom)
+      let width = CGFloat(512 * zoom)
+      precondition(plain.displayWidth(imageWidth: 512, zoom: zoom) == width)
+      precondition(grid.displayWidth(imageWidth: width, zoom: zoom) == width)
+    }
+    precondition(request(2, ["grid"]) != request(4, ["grid"]))
+    precondition(request(2, ["grid", "water"]) == request(2, ["water", "grid"]))
+    precondition(request(2, room: 117) != initial)
+    precondition(request(2, host: "other") != initial)
+    precondition(request(2, connected: false) != initial)
+    precondition(request(2, refresh: 1) != initial)
+  }
+
   @MainActor static func main() async throws {
+    testRoomZoomRequests()
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [MockDesktopProtocol.self]
     let api = DesktopAPIClient(
