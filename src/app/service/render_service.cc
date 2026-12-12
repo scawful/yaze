@@ -368,6 +368,7 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
                  ? zelda3::LoadRoomFromRomWithObjectStream(
                        rom_, req.room_id, *req.object_stream_override)
                  : zelda3::LoadRoomFromRom(rom_, req.room_id));
+  RETURN_IF_ERROR(room.object_load_status());
   room.SetGameData(game_data_);
   if (entrance_blockset.has_value()) {
     room.SetRenderEntranceBlockset(*entrance_blockset);

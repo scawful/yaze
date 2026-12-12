@@ -1346,6 +1346,78 @@ TEST_F(DungeonRenderObjectPlanTest,
   ExpectSourceUnchanged();
 }
 
+TEST_F(DungeonRenderObjectPlanTest, FailedNativeLoadDoesNotPublishPng) {
+  // Supply valid graphics so the command reaches the compiled object loader.
+  const auto gfx = test::BuildGfxSheetTestRom();
+  const zelda3::GfxSheetPointerTables tables;
+  auto& bytes = rom_.mutable_vector();
+  for (const auto pc : {tables.bank, tables.high, tables.low}) {
+    std::copy_n(gfx.bytes.begin() + pc, tables.usable_rows, bytes.begin() + pc);
+  }
+  const auto start = test::GfxSheetTestRom::kSheetDataStart;
+  std::copy(gfx.bytes.begin() + start, gfx.bytes.end(), bytes.begin() + start);
+  InstallCompiledObjectHook();
+
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      ("yaze_render_state_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  ASSERT_TRUE(std::filesystem::create_directory(dir));
+  const absl::Cleanup cleanup = [&] {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  };
+  const auto manifest = dir / "room_states.json";
+  std::ofstream(manifest)
+      << R"({"version":1,"rooms":[{"room_id":"0x37","states":[
+    {"name":"open","when":[],"objects":"native","collision":"native"},
+    {"name":"closed","when":[],"objects":{"file":"closed.bin"},"collision":"native"}
+  ]}]})";
+  // Reuse the fixture's valid empty stream as the explicit state.
+  std::ofstream(dir / "closed.bin", std::ios::binary)
+      .write(reinterpret_cast<const char*>(rom_.data() + kOther), 10);
+  const auto output = dir / "room.png";
+  auto render = [&](std::string room, std::string state = "") {
+    std::vector<std::string> args{"--room=" + room, "--output",
+                                  output.string()};
+    if (!state.empty()) {
+      args.insert(args.end(), {"--room-state=" + state,
+                               "--room-states=" + manifest.string(),
+                               "--state-root=" + dir.string()});
+    }
+    handlers::DungeonRenderCommandHandler handler;
+    resources::OutputFormatter formatter(
+        resources::OutputFormatter::Format::kJson);
+    return handler.Execute(&rom_, resources::ArgumentParser(args), formatter);
+  };
+
+  const auto missing = render("0x37");
+  ASSERT_TRUE(absl::IsFailedPrecondition(missing)) << missing;
+  EXPECT_NE(missing.message().find("explicit runtime water state"),
+            std::string_view::npos);
+  EXPECT_FALSE(std::filesystem::exists(output));
+
+  const auto closed = render("0x37", "closed");
+  ASSERT_TRUE(closed.ok()) << closed;
+  ASSERT_GT(std::filesystem::file_size(output), 0u);
+
+  // A named state can still delegate to the same failing native loader.
+  const std::string sentinel = "preserve prior output";
+  std::ofstream(output, std::ios::binary) << sentinel;
+  const auto open = render("0x37", "open");
+  ASSERT_TRUE(absl::IsFailedPrecondition(open)) << open;
+  EXPECT_NE(open.message().find("explicit runtime water state"),
+            std::string_view::npos);
+  EXPECT_EQ(test::native_overworld::ReadBytes(output),
+            std::vector<uint8_t>(sentinel.begin(), sentinel.end()));
+  ASSERT_TRUE(std::filesystem::remove(output));
+  const auto ordinary = render("0x38");
+  ASSERT_TRUE(ordinary.ok()) << ordinary;
+  EXPECT_GT(std::filesystem::file_size(output), 0u);
+  ExpectSourceUnchanged();
+}
+
 TEST_F(DungeonRenderObjectPlanTest,
        CompiledHookRefusesStageAndAllowsReadOnlyPreview) {
   InstallCompiledObjectHook();
@@ -1787,9 +1859,32 @@ TEST(DungeonApplyObjectPlanSchemaTest, RegisteredAndDiscoverable) {
   EXPECT_EQ(schema["properties"]["write"]["type"], "boolean");
 }
 
+// The wall metadata fixture alone has no native room object table.
+constexpr int kRenderObjectTablePc = 0x70000;
+
+std::vector<uint8_t> RenderableWallProfileRom() {
+  auto bytes = zelda3::test::CompiledWallProfileRom();
+  const auto put_pointer = [&](int pc, int target) {
+    const auto snes = PcToSnes(target);
+    for (int i = 0; i < 3; ++i) {
+      bytes[pc + i] = static_cast<uint8_t>(snes >> (8 * i));
+    }
+  };
+  put_pointer(zelda3::kRoomObjectPointer, kRenderObjectTablePc);
+  for (int room = 0; room < zelda3::kLegacyDungeonRoomCount; ++room) {
+    put_pointer(kRenderObjectTablePc + room * 3, 0x100000);
+  }
+  constexpr uint8_t empty[] = {0,    0,    0xFF, 0xFF, 0xFF,
+                               0xFF, 0xF0, 0xFF, 0xFF, 0xFF};
+  std::copy(std::begin(empty), std::end(empty), bytes.begin() + 0x100000);
+  put_pointer(zelda3::kRoomObjectLayoutPointer, 0x100100);
+  bytes[0x100100] = bytes[0x100101] = 0xFF;
+  return bytes;
+}
+
 TEST(DungeonRenderWallKitTest,
      RenderServicePopulatesWallKitMetadataAndVanillaLeavesEmpty) {
-  auto bytes = zelda3::test::CompiledWallProfileRom();
+  auto bytes = RenderableWallProfileRom();
   for (uint16_t i = 0; i < 20; ++i) {
     const uint16_t word =
         static_cast<uint16_t>(i * zelda3::kDungeonPaletteBytes);
@@ -1877,7 +1972,7 @@ TEST(DungeonRenderWallKitTest,
     payloads.push_back(std::move(bin));
   }
 
-  auto bytes = zelda3::test::CompiledWallProfileRom();
+  auto bytes = RenderableWallProfileRom();
   for (uint16_t i = 0; i < 20; ++i) {
     const uint16_t word =
         static_cast<uint16_t>(i * zelda3::kDungeonPaletteBytes);
@@ -1921,7 +2016,7 @@ TEST(DungeonRenderWallKitTest,
 
   // Place object 0x32 subtype 0x0F in room 0xBC's object stream.
   constexpr size_t kRoomStreamPc = 0x100200;
-  const uint32_t ptr_pc = zelda3::kRoomObjectPointer + 0xBC * 3;
+  const uint32_t ptr_pc = kRenderObjectTablePc + 0xBC * 3;
   bytes[ptr_pc + 0] = 0x00;
   bytes[ptr_pc + 1] = 0x82;
   bytes[ptr_pc + 2] = 0x20;  // $20:8200 -> PC 0x100200
@@ -1932,8 +2027,8 @@ TEST(DungeonRenderWallKitTest,
   bytes[kRoomStreamPc + 2] = encoded.b1;
   bytes[kRoomStreamPc + 3] = encoded.b2;
   bytes[kRoomStreamPc + 4] = encoded.b3;
-  bytes[kRoomStreamPc + 5] = 0xFF;
-  bytes[kRoomStreamPc + 6] = 0xFF;
+  // Include all three list terminators and the empty door list.
+  std::copy_n(bytes.begin() + 0x100002, 8, bytes.begin() + kRoomStreamPc + 5);
 
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(bytes).ok());
@@ -2284,7 +2379,7 @@ TEST(DungeonRenderWallKitTest,
 
 TEST(DungeonRenderAnimatedSheetTest,
      RenderServiceReportsAndOverridesAnimatedSheetAndFrame) {
-  auto bytes = zelda3::test::CompiledWallProfileRom();
+  auto bytes = RenderableWallProfileRom();
   constexpr size_t kOperandPc = 0x10275;  // LDA.l operand at USDASM $028275.
   constexpr size_t kTablePc = 0x180000;
   const uint32_t table_snes = PcToSnes(kTablePc);
