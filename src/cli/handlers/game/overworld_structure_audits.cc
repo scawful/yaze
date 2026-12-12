@@ -1039,11 +1039,18 @@ ResolvedQuadrants ResolveQuadrants(const Tile16CollisionCatalog& catalog,
       break;
     }
   }
-  if (!found && tile_id < catalog.base_quadrants.size()) {
-    out.types = catalog.base_quadrants[tile_id];
-    if (tile_id < catalog.base_tile8_ids.size()) {
-      out.tile8_ids = catalog.base_tile8_ids[tile_id];
-      out.has_tile8_ids = true;
+  if (!found) {
+    const Tile16CollisionBank* bank = &catalog;
+    if (auto it = catalog.world_banks.find(OverworldWorld(map_id));
+        it != catalog.world_banks.end()) {
+      bank = &it->second;
+    }
+    if (tile_id < bank->base_quadrants.size()) {
+      out.types = bank->base_quadrants[tile_id];
+      if (tile_id < bank->base_tile8_ids.size()) {
+        out.tile8_ids = bank->base_tile8_ids[tile_id];
+        out.has_tile8_ids = true;
+      }
     }
   }
   if (out.has_tile8_ids) {
@@ -1637,12 +1644,19 @@ absl::StatusOr<PlacementAuditReport> RunOverworldPlacementAudit(
     zelda3::Overworld& overworld, const PlacementAuditOptions& options) {
   const auto tile_types = overworld.all_tiles_types();
   Tile16CollisionCatalog catalog;
-  catalog.base_quadrants.resize(overworld.tiles16().size());
-  catalog.base_tile8_ids.resize(overworld.tiles16().size());
-  for (size_t i = 0; i < overworld.tiles16().size(); ++i) {
-    catalog.base_quadrants[i] =
-        QuadrantsFromTile16(overworld.tiles16()[i], tile_types);
-    catalog.base_tile8_ids[i] = Tile8IdsFromTile16(overworld.tiles16()[i]);
+  auto fill_bank = [&](Tile16CollisionBank& bank, int world) {
+    const auto& defs = overworld.tiles16_for_world(world);
+    bank.base_quadrants.reserve(defs.size());
+    bank.base_tile8_ids.reserve(defs.size());
+    for (const auto& def : defs) {
+      bank.base_quadrants.push_back(QuadrantsFromTile16(def, tile_types));
+      bank.base_tile8_ids.push_back(Tile8IdsFromTile16(def));
+    }
+  };
+  fill_bank(catalog, 0);
+  for (int world : {1, 2}) {
+    if (overworld.HasDedicatedWorldTile16(world))
+      fill_bank(catalog.world_banks[world], world);
   }
   for (const auto& row : overworld.page_tile16()) {
     gfx::Tile16 tile(
@@ -1657,6 +1671,12 @@ absl::StatusOr<PlacementAuditReport> RunOverworldPlacementAudit(
     catalog.page_overrides.push_back(std::move(ov));
   }
 
+  // A filtered child screen can still have neighbors across the page edge.
+  auto area = options.only_map;
+  if (area) {
+    if (const auto* map = overworld.overworld_map(*area); map != nullptr)
+      area = map->parent();
+  }
   const int map_count = overworld.materialized_map_count();
   std::vector<MapGrid> maps;
   maps.reserve(static_cast<size_t>(std::max(map_count, 0)));
@@ -1666,9 +1686,9 @@ absl::StatusOr<PlacementAuditReport> RunOverworldPlacementAudit(
     grid.cells = ExtractCells(overworld, map_id);
     maps.push_back(std::move(grid));
     if ((options.world < 0 || OverworldWorld(map_id) == options.world) &&
-        (!options.only_map.has_value() || *options.only_map == map_id ||
+        (!area || *area == map_id ||
          (overworld.overworld_map(map_id) != nullptr &&
-          overworld.overworld_map(map_id)->parent() == *options.only_map))) {
+          overworld.overworld_map(map_id)->parent() == *area))) {
       if (auto per_map_types = overworld.GetTile8CollisionTypes(map_id);
           per_map_types.ok()) {
         catalog.map_tile_types[map_id] = *per_map_types;
@@ -1686,12 +1706,8 @@ absl::StatusOr<PlacementAuditReport> RunOverworldPlacementAudit(
   if (options.sprite_id.has_value()) {
     query.sprite_id = *options.sprite_id;
   }
-  if (options.only_map.has_value()) {
-    if (const auto* map = overworld.overworld_map(*options.only_map);
-        map != nullptr) {
-      query.map_id = map->parent();
-    }
-  }
+  if (area)
+    query.map_id = *area;
 
   ASSIGN_OR_RETURN(const auto sprites,
                    overworld::CollectOverworldSprites(overworld, query));

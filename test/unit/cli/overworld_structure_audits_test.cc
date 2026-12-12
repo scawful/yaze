@@ -243,6 +243,45 @@ TEST(OverworldStructureAuditTest, PlacementAuditFlagsGroundHazardsAndOob) {
   EXPECT_EQ(count_kind("oob"), 1);
 }
 
+TEST(OverworldStructureAuditTest, PlacementUsesPhysicalWorldAndNeighborBanks) {
+  Tile16CollisionCatalog catalog;
+  catalog.base_quadrants.assign(2, {0x01, 0x01, 0x01, 0x01});
+  catalog.base_tile8_ids.assign(2, {1, 1, 1, 1});
+  auto& dark = catalog.world_banks[1];
+  dark.base_quadrants.assign(2, {0, 0, 0, 0});
+  dark.base_tile8_ids.assign(2, {7, 7, 7, 7});
+  auto& special = catalog.world_banks[2];
+  special.base_quadrants.assign(2, {0x20, 0x20, 0x20, 0x20});
+  special.base_tile8_ids.assign(2, {8, 8, 8, 8});
+  const std::vector<MapGrid> maps = {Grid(0, 1), Grid(0x40, 1), Grid(0x41, 1),
+                                     Grid(0x80, 1)};
+  const std::vector<SpritePlacementInput> sprites = {
+      {0x00, 32, 32, 1, 0, 1, 1, 0x52},
+      {0x40, 64, 32, 1, 0, 31, 5, 0x52},
+      {0x80, 32, 32, 1, 0, 1, 1, 0x52}};
+  PlacementAuditOptions opts;
+  opts.include_ok = true;
+  const auto all = AuditSpritePlacements(maps, catalog, sprites, opts);
+  ASSERT_EQ(all.findings.size(), 3u);
+  EXPECT_EQ(all.findings[0].quadrant_tile8_ids[0], 1);
+  EXPECT_EQ(all.findings[1].quadrant_tile8_ids[0], 7);
+  EXPECT_EQ(all.findings[1].walkable_neighbors, 4);
+  EXPECT_EQ(all.findings[2].quadrant_tile8_ids[0], 8);
+  EXPECT_EQ(all.findings[2].quadrant_types[0], 0x20);
+
+  // East neighbor uses its own sheet collision table, then its page override.
+  opts.world = 1;
+  catalog.map_tile_types[0x41][7] = 0x01;
+  auto dark_only = AuditSpritePlacements(maps, catalog, sprites, opts);
+  ASSERT_EQ(dark_only.findings.size(), 1u);
+  EXPECT_EQ(dark_only.findings[0].walkable_neighbors, 3);
+  catalog.page_overrides.push_back({0x41, 1, {}, {9, 9, 9, 9}, true});
+  dark_only = AuditSpritePlacements(maps, catalog, sprites, opts);
+  ASSERT_EQ(dark_only.findings.size(), 1u);
+  EXPECT_EQ(dark_only.findings[0].walkable_neighbors, 4);
+  EXPECT_EQ(dark_only.findings[0].quadrant_tile8_ids[0], 7);
+}
+
 TEST(OverworldStructureAuditTest,
      PlacementAuditHonorsHabitatsLargeAreasAndPageOverrides) {
   MapGrid nw = Grid(0xB0, 0x010);

@@ -161,12 +161,16 @@ std::optional<std::string> DescribeTile16TypeAnomaly(
     const std::array<uint8_t, 4>& types,
     const std::array<uint16_t, 4>* tile8_ids = nullptr);
 
-// 4-quadrant OverworldTileTypes per Tile16, with optional per-map page
-// overrides (TL, TR, BL, BR), Tile8 character IDs, and per-map collision
-// tables.
-struct Tile16CollisionCatalog {
+// Per-Tile16 quadrant types and character IDs (TL, TR, BL, BR).
+struct Tile16CollisionBank {
   std::vector<std::array<uint8_t, 4>> base_quadrants;
   std::vector<std::array<uint16_t, 4>> base_tile8_ids;
+};
+
+// Unbanked worlds share the base definitions. A physical page override wins
+// over either bank, then the page's collision table resolves the character IDs.
+struct Tile16CollisionCatalog : Tile16CollisionBank {
+  std::unordered_map<int, Tile16CollisionBank> world_banks;
   struct Override {
     int map_id = 0;
     uint16_t tile_id = 0;
