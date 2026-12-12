@@ -87,9 +87,15 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
   else()
     message(STATUS "Source artifact SHA256: portable (OpenSSL Crypto unavailable)")
   endif()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       gRPC_SSL_PROVIDER STREQUAL "module" AND TARGET crypto)
+  # Receipt verification hashes the entire producer executable on each save.
+  # Use the EVP implementation already built by gRPC, with its own headers.
+  target_link_libraries(yaze_util PRIVATE crypto)
+  target_compile_definitions(yaze_util PRIVATE YAZE_SOURCE_SHA256_OPENSSL)
+  message(STATUS "Source artifact SHA256: bundled gRPC BoringSSL EVP")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  # Keep the bundled gRPC crypto provider; do not introduce system libcrypto.
-  message(STATUS "Source artifact SHA256: portable (bundled gRPC crypto preserved)")
+  message(STATUS "Source artifact SHA256: portable (bundled gRPC crypto unavailable)")
 endif()
 
 # Add Abseil dependencies
