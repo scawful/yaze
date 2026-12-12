@@ -29,6 +29,15 @@
 namespace yaze::editor {
 
 struct DungeonWallKitStudioPanelTestPeer {
+  static void OpenIntegrityPage(DungeonWallKitStudioPanel& panel) {
+    panel.studio_page_ = DungeonWallKitStudioPanel::StudioPage::Integrity;
+  }
+
+  static const auto& ReAuditConstruction(DungeonWallKitStudioPanel& panel) {
+    panel.RefreshRoomAudits();
+    return panel.construction_findings_;
+  }
+
   static void SetPlaced(DungeonWallKitStudioPanel& panel, int room_id,
                         std::set<int> rooms, const std::string& code_folder) {
     auto placed = std::make_shared<DungeonWallKitStudioPanel::PlacedPattern>();
@@ -487,6 +496,24 @@ TEST_F(DungeonWallKitStudioPanelTest,
   ImGui::End();
   ImGui::EndFrame();
 
+  const auto log_path = root_ / "integrity-page.txt";
+  room.GetTileObjects() = {zelda3::RoomObject(0x138, 30, 34, 0),
+                           zelda3::RoomObject(0x22, 32, 37, 0)};
+  panel.InvalidateAuditCache();
+  DungeonWallKitStudioPanelTestPeer::OpenIntegrityPage(panel);
+  ImGui::NewFrame();
+  ImGui::SetNextWindowSize(ImVec2(700, 800));
+  ImGui::Begin("WallKitStudioTest");
+  ImGui::LogToFile(0, log_path.string().c_str());
+  panel.Draw(nullptr);
+  ImGui::LogFinish();
+  ImGui::End();
+  ImGui::EndFrame();
+  const std::string text = ReadTextFile(log_path);
+  EXPECT_NE(text.find("Construction review"), std::string::npos);
+  EXPECT_NE(text.find("landing row, starting at (32,37) on BG1"),
+            std::string::npos);
+
   panel.OnClose();
   ImGui::DestroyContext(ctx);
   ImGui::SetCurrentContext(previous);
@@ -661,6 +688,34 @@ TEST_F(DungeonWallKitStudioPanelTest,
   EXPECT_NE(ReadTextFile(kit_path).find("$2468"), std::string::npos);
 
   panel.OnClose();
+}
+
+TEST_F(DungeonWallKitStudioPanelTest,
+       ReAuditReadsCurrentEditsAndClearsOldFindings) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  DungeonRoomStore rooms(&rom);
+  DungeonWallKitStudioPanel panel;
+  panel.SetRom(&rom);
+  panel.SetRooms(&rooms);
+  panel.SetCurrentRoomId(0x05);
+  auto& room = rooms[5];
+  room.GetTileObjects() = {zelda3::RoomObject(0x138, 30, 34, 0),
+                           zelda3::RoomObject(0x22, 32, 37, 0)};
+  const auto& rejected =
+      DungeonWallKitStudioPanelTestPeer::ReAuditConstruction(panel);
+  ASSERT_EQ(rejected.size(), 1);
+  EXPECT_EQ(rejected.front().id, "spiral_landing_contact");
+
+  room.GetTileObjects()[1].y_++;
+  EXPECT_TRUE(
+      DungeonWallKitStudioPanelTestPeer::ReAuditConstruction(panel).empty());
+  room.GetTileObjects() = {zelda3::RoomObject(0xC0, 62, 10, 2)};
+  EXPECT_EQ(
+      DungeonWallKitStudioPanelTestPeer::ReAuditConstruction(panel).size(), 1);
+  panel.SetCurrentRoomId(6);
+  EXPECT_TRUE(
+      DungeonWallKitStudioPanelTestPeer::ReAuditConstruction(panel).empty());
 }
 
 TEST_F(DungeonWallKitStudioPanelTest,

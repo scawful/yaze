@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <cctype>
 #include <fstream>
 #include <iterator>
@@ -14,10 +15,14 @@
 #endif
 
 #include "absl/strings/ascii.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
+#include "zelda3/dungeon/object_drawer.h"
+#include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/pit_damage_table.h"
+#include "zelda3/dungeon/project_wall_kit_resolver.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -171,7 +176,183 @@ bool RoomPointsTo(const Room* candidate, int target_room_id) {
   return false;
 }
 
+struct Landing {
+  size_t stair;
+  int y, bg;
+  std::bitset<DrawContext::kMaxTilesX> columns;
+};
+
+// Protect each column actually drawn on the last raster row. The approach is
+// one row below it on the same physical BG. Clip at the bottom of the room.
+void RecordSpiralLanding(size_t i,
+                         const std::vector<ObjectDrawer::TileTrace>& writes,
+                         std::vector<Landing>& landings) {
+  const int last = std::max_element(writes.begin(), writes.end(),
+                                    [](const auto& a, const auto& b) {
+                                      return a.y_tile < b.y_tile;
+                                    })
+                       ->y_tile;
+  if (last + 1 >= DrawContext::kMaxTilesY)
+    return;
+  for (int bg : {0, 1}) {
+    Landing landing{i, last + 1, bg, {}};
+    for (const auto& w : writes)
+      if (w.y_tile == last && w.layer == bg)
+        landing.columns.set(w.x_tile);
+    if (landing.columns.any())
+      landings.push_back(landing);
+  }
+}
+
+void ReviewLandingWrites(size_t i, const RoomObject& obj,
+                         const std::vector<ObjectDrawer::TileTrace>& writes,
+                         const std::vector<Landing>& landings,
+                         std::vector<RoomConstructionFinding>& findings) {
+  for (const auto& landing : landings) {
+    std::bitset<DrawContext::kMaxTilesX> hits;
+    int first_x = DrawContext::kMaxTilesX;
+    for (const auto& w : writes) {
+      if (w.y_tile == landing.y && w.layer == landing.bg &&
+          landing.columns.test(w.x_tile)) {
+        hits.set(w.x_tile);
+        first_x = std::min(first_x, static_cast<int>(w.x_tile));
+      }
+    }
+    if (hits.any()) {
+      findings.push_back(
+          {"spiral_landing_contact",
+           absl::StrFormat(
+               "Object #%d $%03X at (%d,%d), list %d writes %d tile(s) on "
+               "the $138 stair #%d landing row, starting at (%d,%d) on BG%d.",
+               i, obj.id_, obj.x_, obj.y_, obj.GetLayerValue(), hits.count(),
+               landing.stair, first_x, landing.y, landing.bg + 1),
+           first_x, landing.y});
+    }
+  }
+}
+
 }  // namespace
+
+std::vector<RoomConstructionFinding> ReviewRoomConstruction(
+    Rom& rom, const Room& room, const ProjectWallKitResolver* project_kits) {
+  std::vector<RoomConstructionFinding> findings;
+  const auto& objects = room.GetTileObjects();
+  bool needs_draw_review = false;
+  for (size_t i = 0; i < objects.size(); ++i) {
+    const auto& obj = objects[i];
+    if (!UsesRoomObjectStream(obj) || obj.is_expanded_)
+      continue;
+    if (obj.id_ == 0x138 || obj.id_ == 0x05D)
+      needs_draw_review = true;
+    if (obj.id_ != 0x0C0 || HasActiveCustomObjectOverride(obj))
+      continue;
+    // A $C0 stamp repeats 4x4 blocks. Clipped selection bounds lose the
+    // overflow on the east / south room edge.
+    const int right = obj.x_ + 4 * (1 + ((obj.size_ >> 2) & 3));
+    const int bottom = obj.y_ + 4 * (1 + (obj.size_ & 3));
+    if (right > DrawContext::kMaxTilesX || bottom > DrawContext::kMaxTilesY) {
+      findings.push_back(
+          {"ceiling_outside_room",
+           absl::StrFormat(
+               "Ceiling #%d $0C0 at (%d,%d), size %d, list %d reaches (%d,%d) "
+               "inclusive beyond the 64x64 room.",
+               i, obj.x_, obj.y_, obj.size_, obj.GetLayerValue(), right - 1,
+               bottom - 1),
+           obj.x_, obj.y_});
+    }
+  }
+  if (!needs_draw_review)
+    return findings;
+
+  // The CLI supplies a project resolver only for ROMs without compiled kits.
+  // A native room already carries its selected preview or source fallback.
+  auto profile = project_kits && project_kits->HasRoom(room.id())
+                     ? project_kits->ResolveForRoom(room.id(), rom)
+                     : room.ResolveActiveWallProfile();
+  if (!profile.ok()) {
+    findings.push_back(
+        {"construction_review_incomplete",
+         absl::StrCat("Cannot resolve wall profile for construction review: ",
+                      profile.status().message()),
+         0, 0});
+    return findings;
+  }
+  ObjectDrawer drawer(&rom, room.id());
+  drawer.SetCompiledWallProfileOverride(*profile);
+  drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
+  drawer.SetRoomTag2(static_cast<int>(room.tag2()));
+  gfx::BackgroundBuffer bg1(512, 512), bg2(512, 512);
+  gfx::PaletteGroup palette;
+  std::vector<ObjectDrawer::TileTrace> writes;
+  drawer.SetTraceCollector(&writes, /*trace_only=*/true);
+
+  std::vector<Landing> landings;
+  for (int list = 0; list < 3; ++list) {
+    for (size_t i = 0; i < objects.size(); ++i) {
+      const auto& obj = objects[i];
+      if (obj.GetLayerValue() != list || !UsesRoomObjectStream(obj) ||
+          obj.is_expanded_)
+        continue;
+      const bool stair = obj.id_ == 0x138;
+      const bool cover = obj.id_ == 0x022 || obj.id_ == 0x069 ||
+                         obj.id_ == 0x060 || obj.id_ == 0x0C0 ||
+                         (obj.id_ >= 0x0C4 && obj.id_ <= 0x0C7);
+      if (!stair && obj.id_ != 0x05D && !(cover && !landings.empty()))
+        continue;
+      if (HasActiveCustomObjectOverride(obj))
+        continue;
+
+      // The selected kit replaces the entire pattern. With a short span the
+      // runtime can read previous scratch words and the editor draws a fallback.
+      if (*profile && obj.id_ != 0x0C4) {
+        // $C4 reads the room floor after profile substitution.
+        const auto& classes = (*profile)->class_words;
+        const auto words = classes.find(obj.id_);
+        const auto& registry = DrawRoutineRegistry::Get();
+        const auto* routine =
+            registry.GetRoutineInfo(registry.GetRoutineIdForObject(obj.id_));
+        if (words != classes.end() && routine &&
+            static_cast<int>(words->second.size()) < routine->min_tiles) {
+          findings.push_back(
+              {"short_wall_profile_pattern",
+               absl::StrFormat(
+                   "Object #%d $%03X at (%d,%d), list %d: wall profile %d "
+                   "supplies %d words. %s requires %d. Review the incomplete "
+                   "draw.",
+                   i, obj.id_, obj.x_, obj.y_, list, (*profile)->profile_id,
+                   words->second.size(), routine->name, routine->min_tiles),
+               obj.x_, obj.y_});
+          continue;
+        }
+      }
+      if (obj.id_ == 0x05D)
+        continue;
+
+      // Match the independent per-object drawer trace used for design review.
+      // The protected row is below the last actual stair write on each BG.
+      RoomObject placed = obj;
+      placed.layer_ = MapRoomObjectListIndexToDrawLayer(list);
+      writes.clear();
+      const auto status =
+          drawer.DrawObject(placed, bg1, bg2, palette, room.GetDungeonState());
+      if (!status.ok() || writes.empty()) {
+        findings.push_back(
+            {"construction_review_incomplete",
+             absl::StrFormat(
+                 "No usable draw trace for #%d $%03X at (%d,%d): %s", i,
+                 obj.id_, obj.x_, obj.y_,
+                 status.ok() ? "empty" : status.message()),
+             obj.x_, obj.y_});
+        continue;
+      }
+      if (stair)
+        RecordSpiralLanding(i, writes, landings);
+      else
+        ReviewLandingWrites(i, obj, writes, landings, findings);
+    }
+  }
+  return findings;
+}
 
 RoomStairAuditReport AuditRoomStairs(
     int room_id, const std::function<const Room*(int)>& room_lookup) {

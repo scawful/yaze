@@ -118,6 +118,88 @@ std::vector<uint8_t> BuildSyntheticWallKitRomTwoProfiles() {
   return buf;
 }
 
+TEST(RoomConstructionTest, ChecksRawCeilingExtentsBeforeClipping) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000)).ok());
+  Room room(0, &rom);
+  for (const auto& obj :
+       {RoomObject(0xC0, 62, 10, 2), RoomObject(0xC0, 10, 62, 8),
+        RoomObject(0xC0, 16, 62, 8), RoomObject(0xC0, 52, 60, 8),
+        RoomObject(0xC2, 62, 62, 8)})
+    ASSERT_TRUE(room.AddObject(obj).ok());
+
+  const auto findings = ReviewRoomConstruction(rom, room);
+  ASSERT_EQ(findings.size(), 3);
+  EXPECT_EQ(findings[0].id, "ceiling_outside_room");
+  EXPECT_NE(findings[0].message.find("(65,21) inclusive"), std::string::npos);
+  EXPECT_NE(findings[1].message.find("(21,65) inclusive"), std::string::npos);
+  EXPECT_NE(findings[2].message.find("(27,65) inclusive"), std::string::npos);
+}
+
+TEST(RoomConstructionTest, UsesLaterWritesOnTheSpiralLandingAndSamePhysicalBg) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000)).ok());
+  Room room(0, &rom);
+  // Interleave the working vector. List 2 draws after list 0 on BG1.
+  for (const auto& obj :
+       {RoomObject(0x22, 27, 37, 0, 2),
+        RoomObject(0xC7, 29, 37, 0, 0),  // earlier floor
+        RoomObject(0x138, 30, 34, 0), RoomObject(0x22, 32, 37, 0),
+        RoomObject(0xC7, 29, 37, 0),
+        RoomObject(0x22, 32, 37, 0, 1),  // other BG
+        RoomObject(0x22, 34, 37, 0),     // beside landing
+        RoomObject(0x22, 30, 38, 0),     // below landing
+        RoomObject(0x21, 30, 37, 0)})    // other class
+    ASSERT_TRUE(room.AddObject(obj).ok());
+
+  const auto findings = ReviewRoomConstruction(rom, room);
+  ASSERT_EQ(findings.size(), 3);
+  for (const auto& f : findings) {
+    EXPECT_EQ(f.id, "spiral_landing_contact");
+    EXPECT_EQ(f.y, 37);
+  }
+  EXPECT_EQ(findings[0].x, 32);
+  EXPECT_EQ(findings[1].x, 30);
+  EXPECT_EQ(findings[2].x, 30);
+  EXPECT_NE(findings[0].message.find("2 tile(s)"), std::string::npos);
+  EXPECT_NE(findings[1].message.find("3 tile(s)"), std::string::npos);
+  EXPECT_NE(findings[2].message.find("1 tile(s)"), std::string::npos);
+}
+
+TEST(RoomConstructionTest, ABottomSpiralAndOutOfRoomLandingAreUnflagged) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000)).ok());
+  Room room(0, &rom);
+  for (const auto& obj :
+       {RoomObject(0x139, 30, 34, 0), RoomObject(0x69, 32, 35, 0),
+        RoomObject(0x138, 30, 61, 0), RoomObject(0x22, 31, 0, 0)})
+    ASSERT_TRUE(room.AddObject(obj).ok());
+  EXPECT_TRUE(ReviewRoomConstruction(rom, room).empty());
+}
+
+TEST(RoomConstructionTest, BigRailChecksOnlyTheSelectedProfilePattern) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000)).ok());
+  Room room(0, &rom);
+  ASSERT_TRUE(room.AddObject(RoomObject(0x5D, 30, 35, 0)).ok());
+  CompiledWallProfile kit;
+  kit.profile_id = 3;
+  kit.class_words[0x5D].resize(8);
+  room.SetCustomWallProfilePreview(kit);
+  const auto short_span = ReviewRoomConstruction(rom, room);
+  ASSERT_EQ(short_span.size(), 1);
+  EXPECT_EQ(short_span[0].id, "short_wall_profile_pattern");
+  EXPECT_NE(short_span[0].message.find("supplies 8 words"), std::string::npos);
+  EXPECT_NE(short_span[0].message.find("requires 15"), std::string::npos);
+
+  kit.class_words[0x5D].resize(15);
+  room.SetCustomWallProfilePreview(kit);
+  EXPECT_TRUE(ReviewRoomConstruction(rom, room).empty());
+  kit.class_words.clear();
+  room.SetCustomWallProfilePreview(kit);
+  EXPECT_TRUE(ReviewRoomConstruction(rom, room).empty());
+}
+
 TEST(DungeonRoomDiagnosticsTest, AuditRoomStairsDetectsOneWayAndSuggestsFix) {
   // Exact Shrine 2 Power softlock scenario:
   // Room $084 -> stair1 = $86; Room $086 -> stair1..4 = $74 (stale!).

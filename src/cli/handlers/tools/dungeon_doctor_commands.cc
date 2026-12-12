@@ -14,12 +14,15 @@
 #include "absl/strings/str_format.h"
 #include "cli/handlers/tools/diagnostic_types.h"
 #include "rom/rom.h"
+#include "util/macro.h"
 #include "zelda3/dungeon/chest_edit.h"
 #include "zelda3/dungeon/dimension_service.h"
 #include "zelda3/dungeon/door_position.h"
+#include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_validator.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/project_wall_kit_resolver.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_layout.h"
 #include "zelda3/dungeon/room_object.h"
@@ -637,7 +640,9 @@ void CheckWallCornerArms(Rom* rom, const zelda3::Room& room, int room_id,
   }
 }
 
-RoomDiagnostic DiagnoseRoom(Rom* rom, int room_id) {
+RoomDiagnostic DiagnoseRoom(
+    Rom* rom, int room_id,
+    const std::optional<zelda3::ProjectWallKitResolver>& project_kits) {
   RoomDiagnostic diag;
   diag.room_id = room_id;
 
@@ -672,6 +677,19 @@ RoomDiagnostic DiagnoseRoom(Rom* rom, int room_id) {
 
   diag.objects_valid = result.is_valid;
   diag.sprites_valid = result.is_valid;
+
+  for (const auto& review : zelda3::ReviewRoomConstruction(
+           *rom, room, project_kits ? &*project_kits : nullptr)) {
+    DiagnosticFinding finding;
+    finding.id = review.id;
+    finding.severity = DiagnosticSeverity::kWarning;
+    finding.message = review.message;
+    finding.location =
+        absl::StrFormat("Room $%03X (%d,%d)", room_id, review.x, review.y);
+    finding.fixable = false;
+    finding.jump_target = JumpTarget{"dungeon", room_id, review.x, review.y};
+    diag.findings.push_back(std::move(finding));
+  }
 
   // Convert validation warnings to findings
   for (const auto& warning : result.warnings) {
@@ -811,6 +829,17 @@ void CheckUnusedRooms(const std::vector<RoomDiagnostic>& diagnostics,
 absl::Status DungeonDoctorCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
+  // Use the same source-kit fallback as dungeon-render for an authoring ROM.
+  // Compiled metadata takes precedence. Resolve the project index once per scan.
+  std::optional<zelda3::ProjectWallKitResolver> project_kits;
+  if (project_ && !project_->code_folder.empty()) {
+    ASSIGN_OR_RETURN(auto compiled, zelda3::LoadWallKitMetadata(*rom));
+    if (!compiled) {
+      ASSIGN_OR_RETURN(project_kits,
+                       zelda3::ProjectWallKitResolver::LoadFromCodeFolder(
+                           project_->GetAbsolutePath(project_->code_folder)));
+    }
+  }
   bool verbose = parser.HasFlag("verbose");
   bool all_rooms = parser.HasFlag("all");
   bool deep_scan = parser.HasFlag("deep");
@@ -844,7 +873,7 @@ absl::Status DungeonDoctorCommandHandler::Execute(
           absl::StrFormat("Room ID must be between 0 and %d", room_count - 1));
     }
 
-    auto diag = DiagnoseRoom(rom, room_id);
+    auto diag = DiagnoseRoom(rom, room_id, project_kits);
     diagnostics.push_back(diag);
     total_objects = diag.object_count;
     total_sprites = diag.sprite_count;
@@ -877,7 +906,7 @@ absl::Status DungeonDoctorCommandHandler::Execute(
     }
 
     for (int room_id = 0; room_id < room_count; ++room_id) {
-      auto diag = DiagnoseRoom(rom, room_id);
+      auto diag = DiagnoseRoom(rom, room_id, project_kits);
       diagnostics.push_back(diag);
       total_objects += diag.object_count;
       total_sprites += diag.sprite_count;
@@ -931,7 +960,7 @@ absl::Status DungeonDoctorCommandHandler::Execute(
     for (int room_id : sample_rooms) {
       if (room_id >= room_count)
         continue;
-      auto diag = DiagnoseRoom(rom, room_id);
+      auto diag = DiagnoseRoom(rom, room_id, project_kits);
       diagnostics.push_back(diag);
       total_objects += diag.object_count;
       total_sprites += diag.sprite_count;

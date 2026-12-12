@@ -63,6 +63,21 @@ struct RoomPitAuditReport {
   std::string summary;
 };
 
+class ProjectWallKitResolver;
+
+struct RoomConstructionFinding {
+  std::string id;
+  std::string message;
+  int x = 0;
+  int y = 0;
+};
+
+// Reviews the current object vector in encoded draw order. Coordinates are
+// Tile8 units. Findings are advisory and never edit room or ROM data.
+std::vector<RoomConstructionFinding> ReviewRoomConstruction(
+    Rom& rom, const Room& room,
+    const ProjectWallKitResolver* project_kits = nullptr);
+
 // Audits a room's 4 staircase destination slots against target reciprocity and
 // incoming stairs from all other rooms in the dungeon room table.
 RoomStairAuditReport AuditRoomStairs(

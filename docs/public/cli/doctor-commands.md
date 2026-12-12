@@ -116,6 +116,27 @@ z3ed dungeon-doctor --rom zelda3.sfc --room 0x10
 z3ed dungeon-doctor --rom zelda3.sfc --format json --verbose
 ```
 
+For dungeon edits, open **Dungeon → Wall-Kit & Room Studio → Integrity and stairs → Re-Audit**
+to review the current room. A dirty object-stream save logs the same construction
+findings. To check the reopened file headlessly, use the matching project when
+the room uses source-defined wall kits.
+
+```sh
+z3ed dungeon-doctor --rom=edited.sfc --project-context=project.yaze --room=0x038 --format=json
+```
+
+| Finding | What to inspect |
+|---|---|
+| `spiral_landing_contact` | A later rail, ceiling or floor writes on the same BG one row below a top spiral stair (`$138`). The message gives both indices and the number of distinct landing tiles touched. |
+| `ceiling_outside_room` | A large ceiling (`$0C0`) extends beyond the 64×64 Tile8 room. The endpoint includes the part the editor clips. |
+| `short_wall_profile_pattern` | The chosen wall kit supplies fewer tile words than the reviewed object's draw routine requires. Inspect the source kit and the entrance-bound render. |
+| `construction_review_incomplete` | A required profile or per-object trace could not be resolved. |
+
+These advisory findings preserve intentional overlaps. Compare a saved room with
+its donor and previous revision at the same graphics entrance. The per-object
+trace identifies candidate writes. Final pixels, tilemap spill effects and
+player movement require their own checks.
+
 ### Validates
 - Room header pointers
 - Object counts (max 400 before lag)

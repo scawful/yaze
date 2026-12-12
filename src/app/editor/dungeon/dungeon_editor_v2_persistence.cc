@@ -1443,6 +1443,11 @@ absl::Status DungeonEditorV2::SaveRoomData(int room_id) {
   {
     zelda3::DungeonValidator validator;
     const auto result = validator.ValidateRoom(room);
+    if (room.object_stream_dirty()) {
+      for (const auto& finding : zelda3::ReviewRoomConstruction(*rom_, room))
+        LOG_WARN("DungeonEditorV2", "Room 0x%03X construction: %s", room_id,
+                 finding.message.c_str());
+    }
     for (const auto& w : result.warnings) {
       LOG_WARN("DungeonEditorV2", "Room 0x%03X validation warning: %s", room_id,
                w.c_str());

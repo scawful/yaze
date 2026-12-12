@@ -765,6 +765,7 @@ void DungeonWallKitStudioPanel::RefreshRoomAudits() {
   audit_dirty_ = false;
   stair_audit_ = {};
   pit_audit_ = {};
+  construction_findings_.clear();
   custom_collision_count_ = 0;
 
   if (rooms_ == nullptr || current_room_id_ < 0 ||
@@ -779,6 +780,8 @@ void DungeonWallKitStudioPanel::RefreshRoomAudits() {
   stair_audit_ = zelda3::AuditRoomStairs(
       current_room_id_, [this](int id) { return LookupRoomForAudit(id); });
   pit_audit_ = zelda3::AuditRoomPits(rom_, *room);
+  if (rom_ && rom_->is_loaded())
+    construction_findings_ = zelda3::ReviewRoomConstruction(*rom_, *room);
   custom_collision_count_ = zelda3::CountRoomCustomCollisionOverrides(*room);
 }
 
@@ -1016,7 +1019,8 @@ void DungeonWallKitStudioPanel::Draw(bool* p_open) {
       case StudioPage::Stage:
         return "Stage a kit";
       case StudioPage::Integrity:
-        return stair_audit_.warning_count > 0 ||
+        return !construction_findings_.empty() ||
+                       stair_audit_.warning_count > 0 ||
                        pit_audit_.classification ==
                            zelda3::RoomPitClassification::kHolewarpRisk
                    ? "Integrity and stairs (!)"
@@ -4283,6 +4287,14 @@ void DungeonWallKitStudioPanel::DrawOverlayBadge(zelda3::Room& room) {
 
 void DungeonWallKitStudioPanel::DrawIntegrityTab(zelda3::Room& room) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+
+  if (!construction_findings_.empty()) {
+    ImGui::TextColored(static_cast<ImVec4>(theme.accent),
+                       "Construction review");
+    for (const auto& finding : construction_findings_)
+      ImGui::TextWrapped("%s", finding.message.c_str());
+    ImGui::Separator();
+  }
 
   // --- Section 1: Staircase Destination & Reciprocity Audit ---
   ImGui::TextColored(static_cast<ImVec4>(theme.accent),

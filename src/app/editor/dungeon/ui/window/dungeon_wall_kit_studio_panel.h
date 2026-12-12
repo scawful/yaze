@@ -560,6 +560,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
   std::vector<std::unique_ptr<zelda3::Room>> header_fallback_cache_;
   zelda3::RoomStairAuditReport stair_audit_;
   zelda3::RoomPitAuditReport pit_audit_;
+  std::vector<zelda3::RoomConstructionFinding> construction_findings_;
   int custom_collision_count_ = 0;
 
   DungeonProjectWallKitController* project_wall_kits_ = nullptr;

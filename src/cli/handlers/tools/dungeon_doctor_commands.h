@@ -27,7 +27,8 @@ class DungeonDoctorCommandHandler : public resources::CommandHandler {
 
   std::string GetUsage() const override {
     return "dungeon-doctor --rom <path> [--room <id>] [--all] "
-           "[--format json|text] [--verbose]";
+           "[--project-context <project.yaze>] [--format json|text] "
+           "[--verbose]";
   }
 
   std::string GetDefaultFormat() const override { return "text"; }
@@ -37,14 +38,15 @@ class DungeonDoctorCommandHandler : public resources::CommandHandler {
   Descriptor Describe() const override {
     Descriptor desc;
     desc.display_name = "dungeon-doctor";
-    desc.summary = "Diagnose dungeon room data including object counts, "
-                   "sprite limits, chest conflicts, and bounds checking.";
+    desc.summary =
+        "Diagnose dungeon room data including object counts, "
+        "sprite limits, chest conflicts, ceiling extents, stair landings and "
+        "wall-kit patterns.";
     desc.todo_reference = "todo#dungeon-doctor";
     return desc;
   }
 
-  absl::Status ValidateArgs(
-      const resources::ArgumentParser& parser) override {
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
     return absl::OkStatus();
   }
 
@@ -55,4 +57,3 @@ class DungeonDoctorCommandHandler : public resources::CommandHandler {
 }  // namespace yaze::cli
 
 #endif  // YAZE_CLI_HANDLERS_TOOLS_DUNGEON_DOCTOR_COMMANDS_H
-
