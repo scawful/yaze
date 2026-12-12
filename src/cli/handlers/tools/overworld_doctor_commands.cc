@@ -619,6 +619,25 @@ absl::Status OverworldDoctorCommandHandler::Execute(
     }
   }
 
+  // Check the whole table before either output path emits the summary.
+  // Map 0 is valid. A uniform table is suspect regardless of the map ID.
+  ASSIGN_OR_RETURN(auto exits, zelda3::LoadExits(rom));
+  const auto exit_stats =
+      BuildDistribution(exits, [](const auto& exit) { return exit.map_id_; });
+  if (exit_stats.total > 1 && exit_stats.unique == 1) {
+    DiagnosticFinding finding;
+    finding.id = "exit_map_collapse";
+    finding.finding_key = "overworld.exit_map_collapse";
+    finding.severity = DiagnosticSeverity::kError;
+    finding.message =
+        absl::StrFormat("All %d overworld exits point to map 0x%02X",
+                        exit_stats.total, exit_stats.most_common_map);
+    finding.location = "overworld exit map table";
+    finding.suggested_action =
+        "Compare the exit destinations with a known-good copy of this ROM.";
+    report.AddFinding(finding);
+  }
+
   // Load baseline if provided
   std::string resolved_baseline;
   auto baseline_rom = LoadBaselineRom(baseline_path, &resolved_baseline);
@@ -661,15 +680,14 @@ absl::Status OverworldDoctorCommandHandler::Execute(
 
   // Entity coverage (text mode only for now)
   if (!is_json) {
-    ASSIGN_OR_RETURN(auto exits, zelda3::LoadExits(rom));
     ASSIGN_OR_RETURN(auto entrances, zelda3::LoadEntrances(rom));
 
-    auto exit_stats =
-        BuildDistribution(exits, [](const auto& exit) { return exit.map_id_; });
     auto entrance_stats = BuildDistribution(entrances, [](const auto& ent) {
       return static_cast<uint16_t>(ent.map_id_);
     });
-    const auto item_map = [](const auto& item) { return item.map_id_; };
+    const auto item_map = [](const auto& item) {
+      return item.map_id_;
+    };
     MapDistributionStats item_stats;
     if (report.features.native_map_capacity > 0) {
       // A compiled loader call can occupy the old table operand. Resolve
