@@ -537,7 +537,8 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
     overworld.SetGraphicsPreview(req.graphics_preview);
   }
   if (!req.graphics_display_overrides.empty()) {
-    overworld.SetGraphicsDisplayOverrides(req.graphics_display_overrides);
+    RETURN_IF_ERROR(
+        overworld.SetGraphicsDisplayOverrides(req.graphics_display_overrides));
   }
 
   const auto* requested = overworld.overworld_map(req.screen_id);

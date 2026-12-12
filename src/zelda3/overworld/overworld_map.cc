@@ -23,6 +23,7 @@
 #include "zelda3/overworld/expanded_overworld_terrain_source.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_version_helper.h"
+#include "zelda3/overworld/physical_page_display.h"
 
 namespace yaze::zelda3 {
 
@@ -1989,6 +1990,13 @@ void OverworldMap::CopyAnimatedSheetIntoSlot7() {
 
 absl::Status OverworldMap::BuildTiles16Gfx(std::vector<gfx::Tile16>& tiles16,
                                            int count) {
+  // Recheck unsaved edits at render time, including page-specific definitions.
+  for (const auto& [page, rules] : graphics_display_override_.physical_pages) {
+    if (page != index_)
+      return absl::FailedPreconditionError(
+          "Display override belongs to another page");
+    RETURN_IF_ERROR(ValidateDisplaySources(rules, tiles16, page));
+  }
   constexpr size_t kBlocksetBytes = 0x100000;
   constexpr size_t kTilesetBytes = 0x10000;
   if (current_blockset_.size() == 0)

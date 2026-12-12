@@ -17,11 +17,42 @@ using PreviewTile8 = std::array<uint8_t, 64>;
 using AreaGraphicsPreview = std::map<uint16_t, PreviewTile8>;
 using OverworldGraphicsPreview = std::map<int, AreaGraphicsPreview>;
 
+// Guards are effective semantic Tile16 words (TL, TR, BL, BR), never
+// character numbers from a compiled resident pack.
+struct PhysicalPageDisplayRule {
+  uint16_t donor_tile16;
+  std::array<uint16_t, 4> source_words;
+  std::array<uint16_t, 4> donor_source_words;
+  bool operator==(const PhysicalPageDisplayRule&) const = default;
+
+  std::array<uint16_t, 4> MirroredWords() const {
+    std::array<uint16_t, 4> result;
+    for (int q = 0; q < 4; ++q)
+      result[q] = donor_source_words[q ^ 1] ^ 0x4000;
+    return result;
+  }
+};
+
 struct AreaGraphicsDisplayOverride {
   std::optional<std::array<uint16_t, 128>> bg_palette_words;
   std::map<uint16_t, std::array<uint16_t, 4>> display_words;
+  using PageRules = std::map<uint16_t, PhysicalPageDisplayRule>;
+  std::map<int, PageRules> physical_pages;
+
+  // Materialize only the requested page. A parent is itself a physical page,
+  // so its own rules must never enter the inherited area-wide display words.
+  AreaGraphicsDisplayOverride ForPage(int page) const {
+    AreaGraphicsDisplayOverride result{bg_palette_words, display_words, {}};
+    if (auto it = physical_pages.find(page); it != physical_pages.end()) {
+      result.physical_pages.emplace(*it);
+      for (const auto& [tile, rule] : it->second)
+        result.display_words[tile] = rule.MirroredWords();
+    }
+    return result;
+  }
   bool empty() const {
-    return !bg_palette_words.has_value() && display_words.empty();
+    return !bg_palette_words.has_value() && display_words.empty() &&
+           physical_pages.empty();
   }
   bool operator==(const AreaGraphicsDisplayOverride&) const = default;
 };

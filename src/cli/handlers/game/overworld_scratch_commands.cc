@@ -734,7 +734,8 @@ absl::Status OverworldScratchRenderCommandHandler::ExecuteWithContext(
     ow.SetGraphicsPreview(graphics_preview.preview);
   }
   if (!graphics_preview.display_overrides.empty()) {
-    ow.SetGraphicsDisplayOverrides(graphics_preview.display_overrides);
+    RETURN_IF_ERROR(
+        ow.SetGraphicsDisplayOverrides(graphics_preview.display_overrides));
   }
   if (render_map_id >= ow.materialized_map_count()) {
     return absl::FailedPreconditionError(absl::StrFormat(

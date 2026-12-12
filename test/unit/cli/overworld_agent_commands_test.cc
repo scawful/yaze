@@ -24,6 +24,7 @@
 #include "core/rom_settings.h"
 #include "core/source_artifact_publisher.h"
 #include "oracle_rom_fixture.h"
+#include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "util/indexed_png.h"
@@ -31,6 +32,7 @@
 #include "zelda3/overworld/expanded_overworld_terrain_source.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_collision_audit.h"
+#include "zelda3/overworld/physical_page_display.h"
 
 namespace yaze::cli {
 namespace {
@@ -548,6 +550,10 @@ TEST(OverworldRenderServiceTest, AddedScreenUsesMaterializedMapCount) {
   core::FeatureFlags::get().overworld.kLoadCustomOverworld = true;
   Rom rom;
   ASSERT_TRUE(rom.LoadFromFile(fixture).ok());
+  // A raw fixture has no project descriptor. Respect the same explicit
+  // revision-5 read opt-in as z3ed, leaving ordinary fixtures unchanged.
+  if (rom::EnvRequestsExperimentalPageTile16())
+    rom.EnableExperimentalPageTile16();
   const auto layout = rom.InspectLyraLayout();
   const bool expanded = rom::IsNativeSpecialOverworldLayout(layout) &&
                         layout.capacity == zelda3::kExpandedMapCount;
@@ -617,6 +623,83 @@ class OverworldRenderGraphicsPreviewTest : public ::testing::Test {
   std::filesystem::path root_;
   project::YazeProject project_;
 };
+
+TEST_F(OverworldRenderGraphicsPreviewTest,
+       PhysicalDisplayIsPageLocalAndGuarded) {
+  const nlohmann::json rule = {
+      {"parent_map", 0x90},
+      {"page", 0x90},
+      {"tile16", 2},
+      {"source_words", {5, 6, 7, 8}},
+      {"donor_tile16", 1},
+      {"donor_source_words", {1, 0x4002, 0x8003, 0x2004}},
+      {"transform", "mirror_x"}};
+  nlohmann::json manifest = {
+      {"schema_version", 1},
+      {"areas", nlohmann::json::array()},
+      {"physical_page_display_words", nlohmann::json::array({rule})}};
+  auto load = [&]() {
+    std::ofstream(Manifest()) << manifest.dump();
+    return handlers::ResolveOverworldRenderGraphicsPreview(&project_,
+                                                           std::nullopt);
+  };
+  const auto preview = load();
+  ASSERT_TRUE(preview.ok()) << preview.status();
+  EXPECT_TRUE(preview->preview.empty());
+  auto parent = preview->display_overrides.at(0x90);
+  parent.display_words[3] = {9, 10, 11, 12};
+  const auto page = parent.ForPage(0x90);
+  const auto sibling = parent.ForPage(0x91);
+  EXPECT_EQ(page.display_words.at(2),
+            (std::array<uint16_t, 4>{2, 0x4001, 0x6004, 0xC003}));
+  EXPECT_FALSE(sibling.display_words.contains(2));
+  EXPECT_TRUE(sibling.physical_pages.empty());
+  EXPECT_EQ(page.display_words.at(3), sibling.display_words.at(3));
+  EXPECT_FALSE(parent.display_words.contains(2));
+  const auto& rules = page.physical_pages.at(0x90);
+  std::vector<gfx::Tile16> defs(3);
+  auto tile = [](int a, int b, int c, int d) {
+    return gfx::Tile16(gfx::WordToTileInfo(a), gfx::WordToTileInfo(b),
+                       gfx::WordToTileInfo(c), gfx::WordToTileInfo(d));
+  };
+  defs[1] = tile(1, 0x4002, 0x8003, 0x2004);
+  defs[2] = tile(5, 6, 7, 8);
+  EXPECT_TRUE(zelda3::ValidateDisplaySources(rules, defs, 0x90).ok());
+  defs[2] = tile(5, 6, 7, 9);
+  EXPECT_FALSE(zelda3::ValidateDisplaySources(rules, defs, 0x90).ok());
+  defs[2] = tile(5, 6, 7, 8);
+  defs[1] = tile(1, 2, 0x8003, 0x2004);
+  EXPECT_FALSE(zelda3::ValidateDisplaySources(rules, defs, 0x90).ok());
+
+  auto& entries = manifest["physical_page_display_words"];
+  entries[0]["page"] = 0x91;
+  auto child = load();
+  ASSERT_TRUE(child.ok()) << child.status();
+  const auto& inherited = child->display_overrides.at(0x90);
+  EXPECT_TRUE(inherited.ForPage(0x90).empty());
+  EXPECT_TRUE(inherited.ForPage(0x91).display_words.contains(2));
+  entries = nlohmann::json::array({rule, rule});
+  EXPECT_FALSE(load().ok());
+  entries[1]["tile16"] = 1;
+  EXPECT_FALSE(load().ok());
+  for (const auto& [field, value] :
+       std::vector<std::pair<std::string, nlohmann::json>>{
+           {"page", 127},
+           {"parent_map", 192},
+           {"page", true},
+           {"tile16", -1},
+           {"tile16", 4096},
+           {"donor_tile16", 2},
+           {"transform", "rotate"},
+           {"source_words", {1, 2, 3}},
+           {"donor_source_words", {1, 2, 3, 65536}},
+           {"source_words", {1, 2, 3, false}},
+           {"typo", true}}) {
+    entries = nlohmann::json::array({rule});
+    entries[0][field] = value;
+    EXPECT_FALSE(load().ok()) << field;
+  }
+}
 
 TEST_F(OverworldRenderGraphicsPreviewTest, ProjectManifestLoadsByDefault) {
   for (const auto& flag :
@@ -694,6 +777,10 @@ TEST(OverworldRenderServiceTest, GraphicsPreviewRedrawsOnlyItsArea) {
   }
   Rom rom;
   ASSERT_TRUE(rom.LoadFromFile(rom_path).ok());
+  // A raw fixture has no project descriptor. Respect the same explicit
+  // revision-5 read opt-in as z3ed, leaving ordinary fixtures unchanged.
+  if (rom::EnvRequestsExperimentalPageTile16())
+    rom.EnableExperimentalPageTile16();
   zelda3::GameData game_data;
   ASSERT_TRUE(zelda3::LoadGameData(rom, game_data).ok());
   app::service::RenderService service(&rom, &game_data);

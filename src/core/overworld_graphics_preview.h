@@ -325,6 +325,61 @@ inline absl::Status ApplyAreaPreviewMetadata(
   return absl::OkStatus();
 }
 
+inline absl::Status ReadPhysicalPageDisplayWords(
+    const nlohmann::json& entries,
+    zelda3::OverworldGraphicsDisplayOverrides& areas) {
+  if (!entries.is_array())
+    return absl::InvalidArgumentError(
+        "physical_page_display_words must be an array");
+  auto read = [](const nlohmann::json& value, int limit) -> int {
+    auto n = NonnegativeInt(value, "physical page display value");
+    return n.ok() && *n < limit ? *n : -1;
+  };
+  auto words = [&](const nlohmann::json& raw, auto& out) {
+    if (!raw.is_array() || raw.size() != 4)
+      return false;
+    for (size_t q = 0; q < 4; ++q) {
+      const int value = read(raw[q], 65536);
+      if (value < 0)
+        return false;
+      out[q] = static_cast<uint16_t>(value);
+    }
+    return true;
+  };
+  std::set<std::pair<int, int>> targets;
+  for (const auto& entry : entries) {
+    if (!entry.is_object() || entry.size() != 7 ||
+        entry.at("transform") != "mirror_x")
+      return absl::InvalidArgumentError("Invalid physical page display rule");
+    const int parent = read(entry.at("parent_map"), zelda3::kExpandedMapCount);
+    const int page = read(entry.at("page"), zelda3::kExpandedMapCount);
+    const int target = read(entry.at("tile16"), 4096);
+    const int donor = read(entry.at("donor_tile16"), 4096);
+    zelda3::PhysicalPageDisplayRule rule{};
+    if (parent < 128 || page < 128 || target < 0 || donor < 0 ||
+        !targets.emplace(page, target).second ||
+        !words(entry.at("source_words"), rule.source_words) ||
+        !words(entry.at("donor_source_words"), rule.donor_source_words)) {
+      return absl::InvalidArgumentError(
+          "Invalid or duplicate physical page display target or guard");
+    }
+    rule.donor_tile16 = static_cast<uint16_t>(donor);
+    areas[parent].physical_pages[page].emplace(target, rule);
+  }
+  for (const auto& [parent, area] : areas) {
+    for (const auto& [page, rules] : area.physical_pages) {
+      for (const auto& [target, rule] : rules) {
+        if (targets.contains({page, rule.donor_tile16}) ||
+            area.display_words.contains(target) ||
+            area.display_words.contains(rule.donor_tile16))
+          return absl::InvalidArgumentError(
+              "Ambiguous physical page display mapping");
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
 }  // namespace graphics_preview_internal
 
 // Explicit project-owned, read-only rendering configuration. Assets resolve
@@ -373,11 +428,15 @@ LoadOverworldGraphicsPreview(
     if (!version.ok())
       return version.status();
     if (*version == 2) {
+      if (document.contains("physical_page_display_words"))
+        return absl::InvalidArgumentError(
+            "Physical page displays require preview schema 1");
       return graphics_preview_internal::LoadVersion2(document, filename, files);
     }
     if (*version != 1 || !document.at("areas").is_array()) {
       return absl::InvalidArgumentError("Unsupported graphics preview schema");
     }
+    zelda3::OverworldGraphicsDisplayOverrides parsed;
     for (const auto& area : document.at("areas")) {
       const auto parent = graphics_preview_internal::NonnegativeInt(
           area.at("parent_map"), "parent_map");
@@ -460,12 +519,20 @@ LoadOverworldGraphicsPreview(
                   meta_path, files, tiles, override_data);
           if (!meta_status.ok())
             return meta_status;
-          if (display_overrides && !override_data.empty()) {
-            (*display_overrides)[*parent] = std::move(override_data);
+          if (!override_data.empty()) {
+            parsed[*parent] = std::move(override_data);
           }
         }
       }
     }
+    if (document.contains("physical_page_display_words")) {
+      auto status = graphics_preview_internal::ReadPhysicalPageDisplayWords(
+          document.at("physical_page_display_words"), parsed);
+      if (!status.ok())
+        return status;
+    }
+    if (display_overrides)
+      *display_overrides = std::move(parsed);
   } catch (const nlohmann::json::exception& e) {
     return absl::InvalidArgumentError(
         std::string("Invalid graphics preview: ") + e.what());

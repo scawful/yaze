@@ -625,7 +625,8 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
     ow.SetGraphicsPreview(graphics_preview.preview);
   }
   if (!graphics_preview.display_overrides.empty()) {
-    ow.SetGraphicsDisplayOverrides(graphics_preview.display_overrides);
+    RETURN_IF_ERROR(
+        ow.SetGraphicsDisplayOverrides(graphics_preview.display_overrides));
   }
 
   if (requested_map >= ow.materialized_map_count()) {
@@ -732,13 +733,7 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
     }
   }
 
-  // Display overrides map for parent area (if graphics-preview supplied words).
-  const auto display_it = graphics_preview.display_overrides.find(parent_map);
-  const auto* display_words =
-      (display_it != graphics_preview.display_overrides.end())
-          ? &display_it->second.display_words
-          : nullptr;
-
+  const auto& display_words = map->graphics_display_override().display_words;
   const auto& blockset = map->current_tile16_blockset();
   const auto& palette = map->current_palette();
 
@@ -764,8 +759,7 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
     const auto page_override = ow.FindPageTile16Definition(requested_map, tid);
     const gfx::Tile16 def =
         page_override.has_value() ? *page_override : base_tiles16[tid];
-    const bool has_display_ov =
-        display_words != nullptr && display_words->contains(tid);
+    const bool has_display_ov = display_words.contains(tid);
 
     Tile16CatalogEntry entry;
     entry.tile_id = tid;
@@ -946,7 +940,19 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
       ++anomaly_count;
     if (!e.palette_safe)
       ++unsafe_count;
-    tiles_json.push_back(EntryToJson(e, out_png_path.has_value()));
+    auto item = EntryToJson(e, out_png_path.has_value());
+    if (auto it = display_words.find(e.tile_id); it != display_words.end()) {
+      item["display_words"] = it->second;
+      const auto& pages = map->graphics_display_override().physical_pages;
+      if (auto page = pages.find(requested_map);
+          page != pages.end() && page->second.contains(e.tile_id)) {
+        const auto& rule = page->second.at(e.tile_id);
+        item["physical_page"] = requested_map;
+        item["source_words"] = rule.source_words;
+        item["donor_tile16"] = rule.donor_tile16;
+      }
+    }
+    tiles_json.push_back(std::move(item));
   }
 
   nlohmann::json sheets_json = nlohmann::json::array();
@@ -964,7 +970,8 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
       {"main_palette", absl::StrFormat("0x%02X", map->main_palette())},
       {"static_sheets", sheets_json},
       {"graphics_preview", graphics_preview.mode},
-      {"graphics_preview_applied", map->HasGraphicsPreview()},
+      {"graphics_preview_applied",
+       (map->HasGraphicsPreview() || map->HasGraphicsDisplayOverride())},
       {"matched_count", matched_count},
       {"returned_count", static_cast<int>(entries.size())},
       {"anomaly_count", anomaly_count},
@@ -1008,7 +1015,9 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
   if (!graphics_preview.manifest.empty()) {
     formatter.AddField("graphics_preview_manifest", graphics_preview.manifest);
   }
-  formatter.AddField("graphics_preview_applied", map->HasGraphicsPreview());
+  formatter.AddField(
+      "graphics_preview_applied",
+      (map->HasGraphicsPreview() || map->HasGraphicsDisplayOverride()));
   formatter.AddField("matched_count", matched_count);
   formatter.AddField("returned_count", static_cast<int>(entries.size()));
   formatter.AddField("anomaly_count", anomaly_count);

@@ -717,7 +717,8 @@ absl::StatusOr<std::vector<uint8_t>> RenderOverworldMapRgba(
           preview_path, nullptr, &display_overrides);
       if (preview_or.ok()) {
         ow.SetGraphicsPreview(std::move(*preview_or));
-        ow.SetGraphicsDisplayOverrides(std::move(display_overrides));
+        RETURN_IF_ERROR(
+            ow.SetGraphicsDisplayOverrides(std::move(display_overrides)));
       }
     }
   }

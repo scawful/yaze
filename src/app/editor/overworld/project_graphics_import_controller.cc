@@ -85,7 +85,8 @@ absl::Status OverworldEditor::RefreshPendingProjectGraphics() {
         preview[parent][id] = pixels;
   }
   overworld_.SetGraphicsPreview(std::move(preview));
-  overworld_.SetGraphicsDisplayOverrides(graphics_display_overrides_);
+  RETURN_IF_ERROR(
+      overworld_.SetGraphicsDisplayOverrides(graphics_display_overrides_));
   if (overworld_.is_loaded()) {
     current_graphics_set_.clear();
     const int map_count = std::min(overworld_.materialized_map_count(),

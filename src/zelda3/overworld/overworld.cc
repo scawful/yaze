@@ -35,6 +35,7 @@
 #include "zelda3/overworld/overworld_map.h"
 #include "zelda3/overworld/overworld_terrain_io.h"
 #include "zelda3/overworld/overworld_version_helper.h"
+#include "zelda3/overworld/physical_page_display.h"
 #include "zelda3/overworld/zscream_custom_layout.h"
 #include "zelda3/resource_labels.h"
 
@@ -392,6 +393,7 @@ absl::Status Overworld::Load(Rom* rom) {
 
     {
       gfx::ScopedTimer overworld_maps_timer("LoadOverworldMaps");
+      RETURN_IF_ERROR(ValidateDisplayPages(graphics_display_overrides_));
       RETURN_IF_ERROR(LoadOverworldMaps());
     }
 
@@ -1675,12 +1677,36 @@ void Overworld::SetGraphicsPreview(OverworldGraphicsPreview preview) {
   }
 }
 
-void Overworld::SetGraphicsDisplayOverrides(
+absl::Status Overworld::ValidateDisplayPages(
+    const OverworldGraphicsDisplayOverrides& overrides) const {
+  for (const auto& [parent, area] : overrides) {
+    for (const auto& [page, rules] : area.physical_pages) {
+      if (page < 0 || page >= materialized_map_count() ||
+          overworld_maps_[page].parent() != parent ||
+          (page != parent && overrides.contains(page))) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Physical display page 0x%02X does not resolve to parent 0x%02X",
+            page, parent));
+      }
+      const auto definitions = Tiles16ForMap(page);
+      RETURN_IF_ERROR(ValidateDisplaySources(rules, definitions, page));
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status Overworld::SetGraphicsDisplayOverrides(
     OverworldGraphicsDisplayOverrides overrides) {
+  // Editor preview metadata may arrive before the ROM. Load validates it
+  // once the page geometry and effective definitions are available.
+  if (is_loaded_) {
+    RETURN_IF_ERROR(ValidateDisplayPages(overrides));
+  }
   graphics_display_overrides_ = std::move(overrides);
   for (int i = 0; i < static_cast<int>(overworld_maps_.size()); ++i) {
     SyncAreaProperties(i);
   }
+  return absl::OkStatus();
 }
 
 void Overworld::SyncAreaProperties(int map_index) {
@@ -1701,10 +1727,10 @@ void Overworld::SyncAreaProperties(int map_index) {
   if (display_override == graphics_display_overrides_.end()) {
     display_override = graphics_display_overrides_.find(parent);
   }
-  map.SetGraphicsDisplayOverride(display_override ==
-                                         graphics_display_overrides_.end()
-                                     ? AreaGraphicsDisplayOverride{}
-                                     : display_override->second);
+  map.SetGraphicsDisplayOverride(
+      display_override == graphics_display_overrides_.end()
+          ? AreaGraphicsDisplayOverride{}
+          : display_override->second.ForPage(map_index));
   if (parent == map_index || parent < 0 ||
       static_cast<size_t>(parent) >= overworld_maps_.size()) {
     map.ClearInheritedAreaProperties();

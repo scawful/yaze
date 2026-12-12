@@ -573,7 +573,8 @@ class Overworld {
    */
   void SyncAreaProperties(int map_index);
   void SetGraphicsPreview(OverworldGraphicsPreview preview);
-  void SetGraphicsDisplayOverrides(OverworldGraphicsDisplayOverrides overrides);
+  absl::Status SetGraphicsDisplayOverrides(
+      OverworldGraphicsDisplayOverrides overrides);
 
   const std::optional<OosvOverlayHeader>& oosv_header() const {
     return oosv_header_;
@@ -1223,6 +1224,8 @@ class Overworld {
 
   std::vector<OverworldMap> overworld_maps_;
   OverworldGraphicsPreview graphics_preview_;
+  absl::Status ValidateDisplayPages(
+      const OverworldGraphicsDisplayOverrides& overrides) const;
   OverworldGraphicsDisplayOverrides graphics_display_overrides_;
   std::vector<OverworldEntrance> all_entrances_;
   std::vector<OverworldEntrance> all_holes_;

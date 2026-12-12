@@ -2905,7 +2905,7 @@ absl::Status OverworldEditor::SyncProjectGraphicsPreview(bool force) {
     graphics_display_overrides_.clear();
     graphics_preview_file_mtimes_.clear();
     overworld_.SetGraphicsPreview({});
-    overworld_.SetGraphicsDisplayOverrides({});
+    RETURN_IF_ERROR(overworld_.SetGraphicsDisplayOverrides({}));
   }
   std::vector<std::filesystem::path> files;
   zelda3::OverworldGraphicsDisplayOverrides display_overrides;
