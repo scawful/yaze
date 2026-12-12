@@ -40,8 +40,8 @@ class DungeonAbyssGbcController {
   // false when the project has no Abyss GBC data; the UI then stays hidden.
   bool available();
 
-  bool gbc_view() const { return gbc_view_; }
-  void set_gbc_view(bool enabled);
+  bool UsesAbyssWorld(int room_id);
+  void SetWorldOverride(std::optional<bool> abyss);
 
   const std::optional<zelda3::abyss_gbc::StyleConfig>& config() {
     EnsureLoaded();
@@ -84,9 +84,9 @@ class DungeonAbyssGbcController {
       views_;
   std::map<std::string, absl::Status> view_errors_;
 
-  // Default on so Abyss rooms show the GBC look when styles.json exists.
-  // Unstyled rooms stay SNES; the room-header radio still switches back.
-  bool gbc_view_ = true;
+  // In Auto, only rooms assigned an Abyss style use the alternate world.
+  // An explicit world selection applies even to rooms without a style.
+  std::optional<bool> abyss_override_;
   uint64_t generation_ = 1;
   std::unordered_map<int, Applied> applied_;
 

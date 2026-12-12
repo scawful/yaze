@@ -549,6 +549,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_connection_editor_test.cc
     unit/editor/dungeon_room_document_file_test.cc
     unit/editor/dungeon_room_transfer_editor_test.cc
+    unit/editor/dungeon_abyss_gbc_controls_test.cc
     unit/editor/dungeon_wall_kit_studio_panel_test.cc
     unit/editor/editor_registry_test.cc
     unit/editor/sidebar_sort_test.cc

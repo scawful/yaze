@@ -20,6 +20,7 @@ namespace abyss = zelda3::abyss_gbc;
 void DungeonAbyssGbcController::SetProject(
     const project::YazeProject* project) {
   project_ = project;
+  abyss_override_.reset();
   loaded_ = false;
   config_.reset();
   coverage_.reset();
@@ -35,9 +36,18 @@ bool DungeonAbyssGbcController::available() {
   return config_.has_value();
 }
 
-void DungeonAbyssGbcController::set_gbc_view(bool enabled) {
-  if (gbc_view_ != enabled) {
-    gbc_view_ = enabled;
+bool DungeonAbyssGbcController::UsesAbyssWorld(int room_id) {
+  EnsureLoaded();
+  if (!config_)
+    return false;
+  if (abyss_override_.has_value())
+    return *abyss_override_;
+  return config_->StyleForRoom(room_id).style != nullptr;
+}
+
+void DungeonAbyssGbcController::SetWorldOverride(std::optional<bool> abyss) {
+  if (abyss_override_ != abyss) {
+    abyss_override_ = abyss;
     ++generation_;
   }
 }
@@ -125,19 +135,18 @@ std::string DungeonAbyssGbcController::GeneratedStyleForRoom(
 }
 
 void DungeonAbyssGbcController::ApplyToRoom(zelda3::Room& room) {
-  if (gbc_view_)
-    EnsureLoaded();
+  const bool abyss = UsesAbyssWorld(room.id());
   auto& applied = applied_[room.id()];
   if (applied.generation != generation_) {
     applied.view.reset();
-    if (gbc_view_ && config_) {
+    if (abyss) {
       const auto assignment = config_->StyleForRoom(room.id());
       if (assignment.style)
         applied.view = ViewForStyle(assignment.style->name);
     }
     applied.generation = generation_;
   }
-  room.SetAbyssWorldPreview(gbc_view_ && config_.has_value());
+  room.SetAbyssWorldPreview(abyss);
   room.SetAbyssStylePreview(applied.view);
 }
 
@@ -181,29 +190,40 @@ void DungeonAbyssGbcController::DrawRoomControls(zelda3::Room& room,
   const std::string current =
       assignment.style != nullptr ? assignment.style->name : "";
 
-  // 1. View toggle. Global: the game picks the look from world state
-  //    ($7EF3CA == $40), not per room.
+  // Explicit choices follow the global world flag ($7EF3CA == $40).
   ImGui::TextUnformatted("View:");
   ImGui::SameLine();
-  if (ImGui::RadioButton("Kalyxo (SNES)##AbyssView", !gbc_view_)) {
-    set_gbc_view(false);
+  if (ImGui::RadioButton("Auto##AbyssView", !abyss_override_.has_value())) {
+    SetWorldOverride(std::nullopt);
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "Use Eon Abyss for rooms with an assigned GBC style "
+        "and Kalyxo for all other rooms.");
   }
   ImGui::SameLine();
-  if (ImGui::RadioButton("Eon Abyss (GBC)##AbyssView", gbc_view_)) {
-    set_gbc_view(true);
+  if (ImGui::RadioButton("Kalyxo (SNES)##AbyssView",
+                         abyss_override_ == false)) {
+    SetWorldOverride(false);
+  }
+  ImGui::SameLine();
+  if (ImGui::RadioButton("Eon Abyss (GBC)##AbyssView",
+                         abyss_override_ == true)) {
+    SetWorldOverride(true);
   }
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         "Preview only: swaps in the room style's generated GBC sheets and "
         "palette. Room data and the ROM are unchanged.");
   }
-  if (gbc_view_ && !current.empty() && views_.count(current) == 0) {
+  const bool abyss = UsesAbyssWorld(room_id);
+  if (abyss && !current.empty() && views_.count(current) == 0) {
     if (auto it = view_errors_.find(current); it != view_errors_.end()) {
       ImGui::TextColored(gui::GetWarningColor(), "%s",
                          std::string(it->second.message()).c_str());
     }
   }
-  if (gbc_view_ && current.empty()) {
+  if (abyss && current.empty()) {
     ImGui::TextDisabled(
         "No GBC style assigned. Choose Kalyxo for primary-world overrides.");
   }

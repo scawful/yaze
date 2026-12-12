@@ -192,8 +192,7 @@ void DungeonCanvasViewer::DrawRoomStatePreviewContent(
     project_wall_kits_->ApplyToRoom(*preview);
   }
   if (abyss_gbc_ != nullptr) {
-    preview->SetAbyssWorldPreview(abyss_gbc_->gbc_view() &&
-                                  abyss_gbc_->available());
+    preview->SetAbyssWorldPreview(abyss_gbc_->UsesAbyssWorld(preview->id()));
   }
   preview->PrepareForRender(entrance_blockset);
 
