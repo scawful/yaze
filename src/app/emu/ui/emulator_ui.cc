@@ -315,12 +315,12 @@ void RenderNavBar(Emulator* emu) {
 
   // Input capture status indicator (like modern emulators)
   const auto input_config = emu->input_manager().GetConfig();
-  if (io.WantCaptureKeyboard && !input_config.ignore_imgui_text_input) {
+  if (io.WantTextInput && !input_config.ignore_imgui_text_input) {
     // ImGui is capturing keyboard (typing in UI)
     ImGui::TextColored(ConvertColorToImVec4(theme.warning),
                        ICON_MD_KEYBOARD " UI");
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Keyboard captured by UI\nGame input disabled");
+      ImGui::SetTooltip("Typing in a text field\nGame keys disabled");
     }
   } else {
     // Emulator can receive input

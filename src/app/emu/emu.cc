@@ -257,7 +257,7 @@ int main(int argc, char** argv) {
 
       if (loaded) {
         // Poll input before each frame for proper edge detection
-        input_manager_.Poll(&snes_, 1);
+        input_manager_.Poll(&snes_);
         snes_.RunFrame();
         frame_count++;
 

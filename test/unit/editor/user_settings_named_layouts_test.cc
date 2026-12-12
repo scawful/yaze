@@ -32,6 +32,23 @@ std::string MakeSampleLayoutJson(const std::string& name) {
   return DockTreeToJson(tree).dump();
 }
 
+TEST(UserSettingsEmulatorTest, ForceGameInputSurvivesReload) {
+  auto path = TempSettingsPath("force_game_input");
+  UserSettings settings;
+  settings.SetSettingsFilePathForTesting(path.string());
+  EXPECT_TRUE(settings.prefs().emulator_force_game_input);
+  for (bool force : {false, true}) {
+    settings.prefs().emulator_force_game_input = force;
+    ASSERT_TRUE(settings.Save().ok());
+    UserSettings restored;
+    restored.SetSettingsFilePathForTesting(path.string());
+    restored.prefs().emulator_force_game_input = !force;
+    ASSERT_TRUE(restored.Load().ok());
+    EXPECT_EQ(restored.prefs().emulator_force_game_input, force);
+  }
+  std::filesystem::remove_all(path.parent_path());
+}
+
 TEST(UserSettingsNamedLayoutsTest, JsonRoundTripPreservesNamedLayouts) {
   auto path = TempSettingsPath("json_roundtrip");
   std::filesystem::remove(path);

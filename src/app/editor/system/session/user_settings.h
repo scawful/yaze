@@ -177,6 +177,7 @@ class UserSettings {
     // Emulator: keep ticking/audio when emulator panels are hidden.
     // Default off — switching editors pauses the SNES.
     bool emulator_keep_running_in_background = false;
+    bool emulator_force_game_input = true;
 
     // Legacy persisted name. This acknowledges experimental warnings and lets
     // supported writers use their normal posture; it never hides an editor or

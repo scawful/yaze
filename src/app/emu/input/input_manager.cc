@@ -60,7 +60,8 @@ void InputManager::Poll(Snes* snes, int player) {
   if (!snes || !backend_)
     return;
 
-  ControllerState physical_state = backend_->Poll(player);
+  // Backends number players from 1. Snes::SetButtonState uses ports 0 and 1.
+  ControllerState physical_state = backend_->Poll(player + 1);
 
   // Combine physical input with agent-controlled input (OR operation)
   // Use atomic load for thread-safe access from gRPC thread
@@ -100,16 +101,11 @@ InputConfig InputManager::GetConfig() const {
 void InputManager::SetConfig(const InputConfig& config) {
   config_ = config;
   if (!config_.continuous_polling) {
-    LOG_WARN("InputManager",
-             "continuous_polling disabled in config; forcing it ON to keep edge "
-             "detection working for menus (event-based path is not wired)");
+    LOG_WARN(
+        "InputManager",
+        "continuous_polling disabled in config; forcing it ON to keep edge "
+        "detection working for menus (event-based path is not wired)");
     config_.continuous_polling = true;
-  }
-  // Always ignore ImGui text input capture for game controls to avoid blocking
-  if (!config_.ignore_imgui_text_input) {
-    LOG_WARN("InputManager",
-             "ignore_imgui_text_input was false; forcing true so game input is not blocked");
-    config_.ignore_imgui_text_input = true;
   }
   ApplyDefaultKeyBindings(config_);
   if (backend_) {

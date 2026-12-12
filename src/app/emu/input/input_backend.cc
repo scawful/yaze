@@ -13,18 +13,30 @@ namespace emu {
 namespace input {
 
 void ApplyDefaultKeyBindings(InputConfig& config) {
-  if (config.key_a == 0) config.key_a = platform::kKeyX;
-  if (config.key_b == 0) config.key_b = platform::kKeyZ;
-  if (config.key_x == 0) config.key_x = platform::kKeyS;
-  if (config.key_y == 0) config.key_y = platform::kKeyA;
-  if (config.key_l == 0) config.key_l = platform::kKeyD;
-  if (config.key_r == 0) config.key_r = platform::kKeyC;
-  if (config.key_start == 0) config.key_start = platform::kKeyReturn;
-  if (config.key_select == 0) config.key_select = platform::kKeyRShift;
-  if (config.key_up == 0) config.key_up = platform::kKeyUp;
-  if (config.key_down == 0) config.key_down = platform::kKeyDown;
-  if (config.key_left == 0) config.key_left = platform::kKeyLeft;
-  if (config.key_right == 0) config.key_right = platform::kKeyRight;
+  if (config.key_a == 0)
+    config.key_a = platform::kKeyX;
+  if (config.key_b == 0)
+    config.key_b = platform::kKeyZ;
+  if (config.key_x == 0)
+    config.key_x = platform::kKeyS;
+  if (config.key_y == 0)
+    config.key_y = platform::kKeyA;
+  if (config.key_l == 0)
+    config.key_l = platform::kKeyD;
+  if (config.key_r == 0)
+    config.key_r = platform::kKeyC;
+  if (config.key_start == 0)
+    config.key_start = platform::kKeyReturn;
+  if (config.key_select == 0)
+    config.key_select = platform::kKeyRShift;
+  if (config.key_up == 0)
+    config.key_up = platform::kKeyUp;
+  if (config.key_down == 0)
+    config.key_down = platform::kKeyDown;
+  if (config.key_left == 0)
+    config.key_left = platform::kKeyLeft;
+  if (config.key_right == 0)
+    config.key_right = platform::kKeyRight;
 }
 
 /**
@@ -69,50 +81,61 @@ class SDL2InputBackend : public IInputBackend {
       SDL_PumpEvents();
 
       // Continuous polling mode (for games)
-      // Continuous polling mode (for games)
       platform::KeyboardState keyboard_state = SDL_GetKeyboardState(nullptr);
 
-      // Do NOT block emulator input when ImGui wants text; games rely on edge detection
-      // and we don't want UI focus to interfere with controller state.
-
       // Map keyboard to SNES buttons
-      state.SetButton(SnesButton::B,
-                      keyboard_state[platform::GetScancodeFromKey(config_.key_b)]);
-      state.SetButton(SnesButton::Y,
-                      keyboard_state[platform::GetScancodeFromKey(config_.key_y)]);
+      state.SetButton(
+          SnesButton::B,
+          keyboard_state[platform::GetScancodeFromKey(config_.key_b)]);
+      state.SetButton(
+          SnesButton::Y,
+          keyboard_state[platform::GetScancodeFromKey(config_.key_y)]);
       state.SetButton(
           SnesButton::SELECT,
           keyboard_state[platform::GetScancodeFromKey(config_.key_select)]);
       state.SetButton(
           SnesButton::START,
           keyboard_state[platform::GetScancodeFromKey(config_.key_start)]);
-      state.SetButton(SnesButton::UP,
-                      keyboard_state[platform::GetScancodeFromKey(config_.key_up)]);
-      state.SetButton(SnesButton::DOWN,
-                      keyboard_state[platform::GetScancodeFromKey(config_.key_down)]);
-      state.SetButton(SnesButton::LEFT,
-                      keyboard_state[platform::GetScancodeFromKey(config_.key_left)]);
+      state.SetButton(
+          SnesButton::UP,
+          keyboard_state[platform::GetScancodeFromKey(config_.key_up)]);
+      state.SetButton(
+          SnesButton::DOWN,
+          keyboard_state[platform::GetScancodeFromKey(config_.key_down)]);
+      state.SetButton(
+          SnesButton::LEFT,
+          keyboard_state[platform::GetScancodeFromKey(config_.key_left)]);
       state.SetButton(
           SnesButton::RIGHT,
           keyboard_state[platform::GetScancodeFromKey(config_.key_right)]);
-      state.SetButton(SnesButton::A,
-                      keyboard_state[platform::GetScancodeFromKey(config_.key_a)]);
-      state.SetButton(SnesButton::X,
-                      keyboard_state[platform::GetScancodeFromKey(config_.key_x)]);
-      state.SetButton(SnesButton::L,
-                      keyboard_state[platform::GetScancodeFromKey(config_.key_l)]);
-      state.SetButton(SnesButton::R,
-                      keyboard_state[platform::GetScancodeFromKey(config_.key_r)]);
+      state.SetButton(
+          SnesButton::A,
+          keyboard_state[platform::GetScancodeFromKey(config_.key_a)]);
+      state.SetButton(
+          SnesButton::X,
+          keyboard_state[platform::GetScancodeFromKey(config_.key_x)]);
+      state.SetButton(
+          SnesButton::L,
+          keyboard_state[platform::GetScancodeFromKey(config_.key_l)]);
+      state.SetButton(
+          SnesButton::R,
+          keyboard_state[platform::GetScancodeFromKey(config_.key_r)]);
 
       // Debug: Log when any button is pressed
       static int button_log_count = 0;
       if (state.buttons != 0 && button_log_count++ < 100) {
-        LOG_INFO("InputBackend", "SDL2 Poll: buttons=0x%04X (keyboard detected)",
-                  state.buttons);
+        LOG_INFO("InputBackend",
+                 "SDL2 Poll: buttons=0x%04X (keyboard detected)",
+                 state.buttons);
       }
     } else {
       // Event-based mode (use cached event state)
       state = event_state_;
+    }
+
+    if (!config_.ignore_imgui_text_input && ImGui::GetCurrentContext() &&
+        ImGui::GetIO().WantTextInput) {
+      state.Clear();
     }
 
     // TODO: Add gamepad support

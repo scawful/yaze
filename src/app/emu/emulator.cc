@@ -88,6 +88,9 @@ void Emulator::Cleanup() {
 void Emulator::SetInputConfig(const input::InputConfig& config) {
   input_config_ = config;
   input_manager_.SetConfig(input_config_);
+  if (input_config_changed_callback_) {
+    input_config_changed_callback_(input_manager_.GetConfig());
+  }
 }
 
 void Emulator::set_use_sdl_audio_stream(bool enabled) {
