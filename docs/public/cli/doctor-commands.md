@@ -45,6 +45,18 @@ z3ed overworld-doctor --rom zelda3.sfc --format json
 - Tile16 layout (vanilla or expanded). The doctor does not judge tile16 entries: every 16-bit value is a legal tile word, so damage cannot be told apart from edits. Compare against a backup with `rom-compare` instead.
 - Map pointer validity for all 160+ maps
 
+### When every exit points to one map
+
+Run `z3ed overworld-doctor --rom game.sfc --verbose` to see the exit
+distribution. An individual destination of `0x00` is valid. If the table has
+multiple exits and every destination is identical, the doctor reports
+`exit_map_collapse` for **any** map ID. The JSON report includes this finding
+in `error_count` and sets `has_problems` to true, even without a baseline.
+
+Compare the destinations with a known-good copy of the same project before
+editing. The check cannot infer intended destinations or detect every
+incorrect exit in a mixed table. It does not rewrite exits.
+
 ## overworld-allocation
 
 Read-only map of overworld area IDs `$00-$BF`, with an optional check of
