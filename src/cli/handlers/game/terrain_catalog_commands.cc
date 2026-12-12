@@ -313,24 +313,48 @@ absl::Status OverworldTerrainCatalogCommandHandler::Execute(
         "Map graphics or palette did not resolve");
   }
   const auto profile_id = core::TerrainFingerprint(profile.dump());
-  std::map<int, json> occurrences;
+  // The area can span four physical pages. Definitions are semantic words
+  // from the world's bank with page overrides, never display-only mirrors.
+  struct Record {
+    gfx::Tile16 tile;
+    int page;
+    json occurrences = json::array();
+  };
+  std::map<int, Record> by_id;
+  const auto& base = ow->tiles16_for_map_base(parent);
   auto& tiles = ow->GetMapTiles(world);
   for (int y = 0; y < height; ++y) {
     for (int x = 0; x < width; ++x) {
       const int id = tiles[origin_x + x][origin_y + y];
-      if (id >= static_cast<int>(ow->tiles16().size())) {
+      if (id >= static_cast<int>(base.size())) {
         return absl::DataLossError(
             "Map references an unavailable Tile16 definition");
       }
-      if (!occurrences.count(id))
-        occurrences[id] = json::array();
-      occurrences[id].push_back({x, y});
+      const int page = parent + x / 32 + (y / 32) * 8;
+      const auto tile =
+          ow->FindPageTile16Definition(page, id).value_or(base[id]);
+      auto [it, inserted] = by_id.try_emplace(id, tile, page);
+      if (!inserted && it->second.tile != tile) {
+        // A v1 record has a single word tuple and fingerprint per Tile16.
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Tile16 0x%03X has conflicting definitions on pages 0x%02X and "
+            "0x%02X in this area",
+            id, it->second.page, page));
+      }
+      it->second.occurrences.push_back({x, y});
     }
   }
   json records = json::array();
   const auto types = ow->all_tiles_types();
-  for (const auto& [id, uses] : occurrences) {
-    const auto& tile = ow->tiles16()[id];
+  for (const auto& [id, record] : by_id) {
+    const auto& tile = record.tile;
+    const auto& uses = record.occurrences;
+    const auto* pixel_map = map;
+    if (record.page != parent && (ow->HasPageTile16Override(record.page, id) ||
+                                  ow->HasPageTile16Override(parent, id))) {
+      RETURN_IF_ERROR(ow->EnsureMapBuilt(record.page));
+      pixel_map = ow->overworld_map(record.page);
+    }
     const gfx::TileInfo quadrants[] = {tile.tile0_, tile.tile1_, tile.tile2_,
                                        tile.tile3_};
     json pieces = json::array();
@@ -385,7 +409,7 @@ absl::Status OverworldTerrainCatalogCommandHandler::Execute(
     if (catalog)
       labels = catalog->Resolve(kAdapter, id, definition_id, profile_id);
     json pixels = json::array();
-    const auto& blockset = map->current_tile16_blockset();
+    const auto& blockset = pixel_map->current_tile16_blockset();
     for (int py = 0; py < 16; ++py) {
       for (int px = 0; px < 16; ++px) {
         const size_t offset = (id / 8) * 2048 + (id % 8) * 16 + py * 128 + px;

@@ -160,8 +160,9 @@ bool ResolveTile16ForMap(const Overworld& overworld, int map_id,
     *out = *override_tile;
     return true;
   }
-  if (tile16_id < overworld.tiles16().size()) {
-    *out = overworld.tiles16()[tile16_id];
+  const auto& base = overworld.tiles16_for_map_base(map_id);
+  if (tile16_id < base.size()) {
+    *out = base[tile16_id];
     return true;
   }
   return false;

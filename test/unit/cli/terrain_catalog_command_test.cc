@@ -1,10 +1,12 @@
 #include "cli/handlers/game/terrain_catalog_commands.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -17,6 +19,8 @@
 #include "nlohmann/json.hpp"
 #include "oracle_rom_fixture.h"
 #include "rom/rom.h"
+#include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_collision_audit.h"
 
 namespace yaze::cli {
 namespace {
@@ -51,9 +55,9 @@ class TerrainCatalogCommandTest : public ::testing::Test {
   }
 
   absl::Status Run(std::vector<std::string> args, const std::string& name,
-                   json* out = nullptr) {
+                   json* out = nullptr, std::string map = "0x33") {
     const auto path = root_ / (name + ".json");
-    args.insert(args.begin(), {"--map=0x33", "--out=" + path.string()});
+    args.insert(args.begin(), {"--map=" + map, "--out=" + path.string()});
     args.push_back("--format=json");
     handlers::OverworldTerrainCatalogCommandHandler handler;
     std::string output;
@@ -90,6 +94,85 @@ class TerrainCatalogCommandTest : public ::testing::Test {
   std::filesystem::path root_;
   core::RomAddressOverrides overrides_;
 };
+
+TEST_F(TerrainCatalogCommandTest, WorldBankMatchesCollisionAndCatalog) {
+  rom_.EnableExperimentalPageTile16();
+  auto ow = std::make_unique<zelda3::Overworld>(&rom_);
+  const auto loaded = ow->Load(&rom_);
+  ASSERT_TRUE(loaded.ok()) << loaded;
+  if (!ow->HasDedicatedWorldTile16(1))
+    GTEST_SKIP() << "Needs a dedicated second-world Tile16 bank";
+  constexpr int page = 0x56;
+  const auto defs = ow->Tiles16ForMap(page);
+  const auto types = ow->GetTile8CollisionTypes(page);
+  ASSERT_TRUE(types.ok()) << types.status();
+  const auto audit = zelda3::AuditOverworldMapCollision(*ow, &rom_, page);
+  ASSERT_TRUE(audit.valid) << audit.error;
+  const auto original = rom_.vector();
+  json catalog;
+  const auto status =
+      Run({"--graphics-preview=off"}, "world", &catalog, "0x56");
+  ASSERT_TRUE(status.ok()) << status;
+  const int parent = catalog.at("parent_area");
+  const int dx = ((page % 8) - (parent % 8)) * 32;
+  const int dy = ((page / 8) - (parent / 8)) * 32;
+  int count = 0;
+  for (const auto& row : catalog.at("records")) {
+    const size_t id = row.at("tile_id");
+    ASSERT_LT(id, defs.size());
+    const auto& def = defs[id];
+    const gfx::TileInfo tiles[]{def.tile0_, def.tile1_, def.tile2_, def.tile3_};
+    std::array<uint8_t, 4> expected;
+    for (int q = 0; q < 4; ++q) {
+      EXPECT_EQ(row.at("quadrants")[q].at("raw_word"),
+                gfx::TileInfoToWord(tiles[q]));
+      expected[q] = (*types)[tiles[q].id_ & 0x1FF];
+    }
+    for (const auto& xy : row.at("occurrences")) {
+      const int x = xy[0].get<int>() - dx;
+      const int y = xy[1].get<int>() - dy;
+      if (x < 0 || y < 0 || x >= 32 || y >= 32)
+        continue;
+      const auto& cell = audit.Cell(x, y);
+      EXPECT_EQ(cell.tile16_id, id);
+      EXPECT_EQ(cell.quad_tile_types, expected);
+      ++count;
+    }
+  }
+  EXPECT_EQ(count, 1024);
+  EXPECT_EQ(rom_.vector(), original);
+}
+
+TEST_F(TerrainCatalogCommandTest, PageOverridePrecedesWorldBankInCollision) {
+  if (rom_.InspectLyraLayout().revision != 5)
+    GTEST_SKIP() << "Needs native page definitions";
+  rom_.EnableExperimentalPageTile16();
+  auto ow = std::make_unique<zelda3::Overworld>(&rom_);
+  const auto loaded = ow->Load(&rom_);
+  ASSERT_TRUE(loaded.ok()) << loaded;
+  constexpr uint16_t page = 0x90;
+  const auto types = ow->GetTile8CollisionTypes(page);
+  ASSERT_TRUE(types.ok()) << types.status();
+  const auto& base = ow->tiles16_for_map_base(page);
+  ASSERT_GT(base.size(), 1u);
+  const uint8_t ordinary = (*types)[base[1].tile0_.id_ & 0x1FF];
+  uint16_t other = 0;
+  while (other < types->size() && (*types)[other] == ordinary)
+    ++other;
+  ASSERT_LT(other, types->size());
+  const std::array<uint16_t, 1> pages{page};
+  const std::array<rom::NativePageTile16Definition, 1> defs{
+      rom::NativePageTile16Definition{page, 1, {other, other, other, other}}};
+  const auto original = rom_.vector();
+  const auto imported = ow->ImportPageTile16(pages, defs);
+  ASSERT_TRUE(imported.ok()) << imported;
+  ow->GetMapTiles(2)[0][64] = 1;
+  const auto audit = zelda3::AuditOverworldMapCollision(*ow, &rom_, page);
+  ASSERT_TRUE(audit.valid) << audit.error;
+  for (auto type : audit.Cell(0, 0).quad_tile_types)
+    EXPECT_EQ(type, (*types)[other]);
+  EXPECT_EQ(rom_.vector(), original);
+}
 
 // The most used BG slot whose characters are all ordinary sheet pixels.
 int BusiestSheetSlot(const json& catalog) {
