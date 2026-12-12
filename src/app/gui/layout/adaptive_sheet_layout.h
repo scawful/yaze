@@ -135,7 +135,7 @@ inline AdaptiveSheetGridLayout ResolveAdaptiveSheetGridLayout(
         1, item_count);
   }
 
-  const int rows = (item_count + columns - 1) / columns;
+  const int rows = (item_count - 1) / columns + 1;
   const float item_width = source_item_width * scale;
   const float item_height = source_item_height * scale;
   return {

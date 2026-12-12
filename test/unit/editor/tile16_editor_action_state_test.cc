@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -106,6 +107,14 @@ TEST(Tile16EditorActionStateTest, ActionRowCountHandlesNarrowLayouts) {
   EXPECT_EQ(ComputeTile16ActionRowCount(/*action_count=*/3,
                                         /*column_count=*/0),
             3);
+}
+
+TEST(Tile16EditorActionStateTest, LargeActionCountsRoundUpWithoutOverflow) {
+  constexpr int kMax = std::numeric_limits<int>::max();
+  EXPECT_EQ(ComputeTile16ActionRowCount(kMax, 2), kMax / 2 + 1);
+  EXPECT_EQ(ComputeTile16ActionRowCount(kMax - 1, 2), kMax / 2);
+  EXPECT_EQ(ComputeTile16ActionRowCount(kMax, kMax), 1);
+  EXPECT_EQ(ComputeTile16ActionRowCount(kMax, 0), kMax);
 }
 
 TEST(Tile16EditorActionStateTest, PaletteButtonSizeStaysUsableWhenNarrow) {
