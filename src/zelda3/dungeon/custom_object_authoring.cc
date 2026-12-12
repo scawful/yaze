@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -155,6 +156,87 @@ absl::StatusOr<std::string> ReadText(const fs::path& path) {
     return absl::NotFoundError(absl::StrCat("Cannot read ", path.string()));
   }
   return std::string(std::istreambuf_iterator<char>(input), {});
+}
+
+// Read just the supported Oracle include path and literal tile table. Never
+// execute assembly or guess the outcome of a conditional around the patch.
+std::optional<std::array<uint16_t, 4>> ReadGlovePotWords(
+    const fs::path& root, const fs::path& objects) {
+  if (root.empty() || objects.lexically_normal() !=
+                          CustomObjectSourceDataFolder(root).lexically_normal())
+    return std::nullopt;
+  auto lines = [](const fs::path& path) {
+    std::vector<std::string> result;
+    auto text = ReadText(path);
+    if (text.ok()) {
+      for (const auto& line : SplitLines(*text)) {
+        std::string code(Trim(StripComment(line.text)));
+        absl::RemoveExtraAsciiWhitespace(&code);
+        if (!code.empty())
+          result.push_back(std::move(code));
+      }
+    }
+    return result;
+  };
+  const auto flags = lines(root / "Config/module_flags.asm");
+  const auto main = lines(root / "Oracle_main.asm");
+  const auto modules = lines(root / "Dungeons/dungeons.asm");
+  const auto handler = lines(CustomObjectHandlerSourcePath(root));
+  // Only accept a unique occurrence at the expected conditional depth.
+  auto locate = [](const auto& source, std::string_view target, int depth) {
+    size_t hit = source.size();
+    int level = 0;
+    for (size_t i = 0; i < source.size(); ++i) {
+      const auto& line = source[i];
+      if (line == target || (target.starts_with("org ") &&
+                             absl::EqualsIgnoreCase(line, target))) {
+        if (level != depth || hit != source.size())
+          return source.size();
+        hit = i;
+      }
+      if (line.starts_with("if ") || line.starts_with("macro ") ||
+          line.starts_with("while "))
+        ++level;
+      if (line == "endif" || line == "endmacro" || line == "endwhile")
+        --level;
+      if (level < 0 || (line.starts_with("!DISABLE_DUNGEON") && line != target))
+        return source.size();
+    }
+    return level == 0 ? hit : source.size();
+  };
+  const auto include = locate(main, "incsrc \"Dungeons/dungeons.asm\"", 1);
+  if (include == main.size())
+    return std::nullopt;
+  // Logging is optional and does not select the dungeon module.
+  size_t guard = include;
+  if (guard && main[guard - 1].starts_with("%log_section(") &&
+      main[guard - 1].ends_with(")") &&
+      main[guard - 1].find(':') == std::string::npos)
+    --guard;
+  if (!guard || main[guard - 1] != "if !DISABLE_DUNGEON == 0" ||
+      locate(flags, "!DISABLE_DUNGEON = 0", 0) == flags.size() ||
+      locate(main, "incsrc \"Config/module_flags.asm\"", 0) >= include ||
+      locate(modules, "incsrc \"Dungeons/Objects/object_handler.asm\"", 0) ==
+          modules.size())
+    return std::nullopt;
+  const auto org = locate(handler, "org $00A9AC", 0);
+  if (org == handler.size())
+    return std::nullopt;
+  std::string block = handler[org];
+  for (size_t i = org + 1;
+       i < handler.size() && !handler[i].starts_with("org "); ++i)
+    absl::StrAppend(&block, "\n", handler[i]);
+  auto table = ParseDungeonTilePatterns(block);
+  if (!table.ok() || table->words.size() != 4)
+    return std::nullopt;
+  std::array<uint16_t, 4> words;
+  for (size_t i = 0; i < words.size(); ++i) {
+    auto it = table->words.find(0x29AC + 2 * i);
+    if (it == table->words.end())
+      return std::nullopt;
+    words[i] = it->second;
+  }
+  return words;
 }
 
 absl::StatusOr<std::optional<std::vector<uint8_t>>> ReadOptionalBytes(
@@ -754,6 +836,8 @@ absl::StatusOr<CustomObjectSourceTables> LoadCustomObjectHandlerSource(
 
 void SyncCustomObjectSourceSlots(CustomObjectManager& manager,
                                  const std::filesystem::path& code_folder) {
+  manager.SetGlovePotWords(
+      ReadGlovePotWords(code_folder, manager.GetBasePath()));
   constexpr int kSourceAdmittedIds[] = {0x31, 0x54, 0x6E};
   for (int id : kSourceAdmittedIds) {
     manager.ClearSourceDeclaredSlots(id);

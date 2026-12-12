@@ -999,6 +999,7 @@ void EditorManager::HandleSessionSwitched(size_t new_index, RomSession* session,
       if (can_preserve_source_counts) {
         custom_object_state.source_declared_counts =
             existing_state->source_declared_counts;
+        custom_object_state.glove_pot_words = existing_state->glove_pot_words;
       }
       custom_object_manager.ActivateRuntimeContext(session->session_id(),
                                                    custom_object_state);

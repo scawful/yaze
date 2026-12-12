@@ -29,6 +29,36 @@ namespace yaze {
 namespace zelda3 {
 namespace {
 
+// $FAB retains its native draw routine and object identity. Admit the source
+// words only for an untouched table and the matching $FAF graphics donor.
+bool CanPreviewGlovePot(const Rom& rom, const std::array<uint16_t, 4>& words,
+                        const DungeonTilePatterns* patterns,
+                        const std::map<uint32_t, uint16_t>* overrides) {
+  const auto& bytes = rom.vector();
+  if (bytes.size() < 0xB309)
+    return false;
+  const auto word = [&](size_t pc) {
+    return bytes[pc] | (bytes[pc + 1] << 8);
+  };
+  constexpr int kTarget = 0x29AC, kDonor = 0x29D4;
+  constexpr int kGloveEntry = kRoomObjectSubtype3 + 2 * (0xFAB - 0xF80);
+  constexpr int kPotEntry = kRoomObjectSubtype3 + 2 * (0xFAF - 0xF80);
+  if (kRoomObjectTileAddress + word(kGloveEntry) != kTarget ||
+      kRoomObjectTileAddress + word(kPotEntry) != kDonor ||
+      word(kGloveEntry + 0x100) != 0xB306 || bytes[0xB306] != 0xA9 ||
+      word(0xB307) != 0x1010)
+    return false;
+  constexpr uint16_t before[] = {0x0DE5, 0x0DF5, 0x4DE5, 0x4DF5};
+  for (size_t i = 0; i < words.size(); ++i) {
+    const uint32_t pc = kTarget + 2 * i;
+    if (word(pc) != before[i] || word(kDonor + 2 * i) != words[i] ||
+        (patterns && patterns->words.contains(pc)) ||
+        (overrides && overrides->contains(pc)))
+      return false;
+  }
+  return true;
+}
+
 bool LockSurface(SDL_Surface* surface) {
 #if SDL_MAJOR_VERSION >= 3
   return SDL_LockSurface(surface);
@@ -549,6 +579,18 @@ absl::Status ObjectDrawer::DrawObject(
       return parsed.status();
     source_tiles = std::move(*parsed);
     render_tiles = source_tiles;
+  }
+  if (object.id_ == 0xFAB && rom_) {
+    const auto& words = custom_objects_
+                            ? custom_objects_->glove_pot_words()
+                            : CustomObjectManager::Get().glove_pot_words();
+    if (words && CanPreviewGlovePot(*rom_, *words, patterns->get(),
+                                    tile_pattern_word_overrides_)) {
+      source_tiles.clear();
+      for (uint16_t word : *words)
+        source_tiles.push_back(gfx::WordToTileInfo(word));
+      render_tiles = source_tiles;
+    }
   }
   // Runtime selector wins only for its declared class in this room. Keep the
   // authored object cache and the legacy source publication tokens untouched.

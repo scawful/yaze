@@ -768,6 +768,7 @@ void CustomObjectManager::Initialize(const std::string& custom_objects_folder) {
   ActiveContext().state.base_path = custom_objects_folder;
   ActiveContext().state.object32_runtime_count = kObject32DefaultCount;
   ActiveContext().state.source_declared_counts.clear();
+  ActiveContext().state.glove_pot_words.reset();
   InvalidateCaches();
 #if !defined(NDEBUG)
   LOG_INFO("CustomObjectManager", "Initialize: base_path='%s'",
@@ -793,6 +794,15 @@ void CustomObjectManager::ClearObjectFileMap() {
 void CustomObjectManager::SetTilePatternsSource(const std::string& path) {
   ActiveContext().state.dungeon_tile_patterns = path;
   InvalidateCaches();
+}
+
+void CustomObjectManager::SetGlovePotWords(
+    std::optional<std::array<uint16_t, 4>> words) {
+  auto& current = ActiveContext().state.glove_pot_words;
+  if (current != words) {
+    current = words;
+    InvalidateCaches();
+  }
 }
 
 absl::StatusOr<std::shared_ptr<const DungeonTilePatterns>>
@@ -928,6 +938,7 @@ CustomObjectRenderSnapshot CustomObjectManager::CaptureRenderSnapshot(
   CustomObjectRenderSnapshot snapshot;
   snapshot.enabled_ = enabled;
   snapshot.tile_patterns_ = GetTilePatterns();
+  snapshot.glove_pot_words_ = glove_pot_words();
   if (!enabled) {
     return snapshot;
   }

@@ -140,6 +140,7 @@ struct CustomObjectSlotBinding {
 class CustomObjectRenderSnapshot {
  public:
   bool enabled() const { return enabled_; }
+  const auto& glove_pot_words() const { return glove_pot_words_; }
   absl::StatusOr<std::shared_ptr<const DungeonTilePatterns>> tile_patterns()
       const {
     return tile_patterns_;
@@ -150,6 +151,7 @@ class CustomObjectRenderSnapshot {
  private:
   friend class CustomObjectManager;
   bool enabled_ = false;
+  std::optional<std::array<uint16_t, 4>> glove_pot_words_;
   absl::StatusOr<std::shared_ptr<const DungeonTilePatterns>> tile_patterns_ =
       std::shared_ptr<const DungeonTilePatterns>{};
   std::unordered_map<
@@ -172,6 +174,8 @@ class CustomObjectManager {
     // Subtype counts for 0x31/0x54 admitted from the project's
     // object_handler.asm (see AdmitSourceDeclaredSlots). Absent = defaults.
     std::unordered_map<int, int> source_declared_counts;
+    // Read-only object-handler graphics, separate from editable tile patterns.
+    std::optional<std::array<uint16_t, 4>> glove_pot_words;
 
     bool operator==(const State&) const = default;
   };
@@ -190,6 +194,10 @@ class CustomObjectManager {
   void ClearObjectFileMap();
   // Independent of custom-object dispatch. Empty path restores ROM patterns.
   void SetTilePatternsSource(const std::string& path);
+  void SetGlovePotWords(std::optional<std::array<uint16_t, 4>> words);
+  const auto& glove_pot_words() const {
+    return ActiveContext().state.glove_pot_words;
+  }
   absl::StatusOr<std::shared_ptr<const DungeonTilePatterns>> GetTilePatterns();
   bool HasCustomFileMap() const;
 

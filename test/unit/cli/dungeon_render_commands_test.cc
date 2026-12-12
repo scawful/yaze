@@ -4,6 +4,7 @@
 #include "cli/handlers/game/dungeon_tile_type_commands.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -24,6 +26,7 @@
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
 #include "absl/strings/str_format.h"
+#include "app/gfx/render/background_buffer.h"
 #include "app/gfx/util/compression.h"
 #include "app/service/render_service.h"
 #include "cli/handlers/command_handlers.h"
@@ -41,10 +44,12 @@
 #include "util/indexed_png.h"
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/custom_object_authoring.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/dungeon_wall_profile.h"
 #include "zelda3/dungeon/entrance_layout.h"
+#include "zelda3/dungeon/object_drawer.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/oosr2_room_inspection.h"
 #include "zelda3/dungeon/room.h"
@@ -1220,6 +1225,139 @@ TEST_F(DungeonRenderObjectPlanTest, PrimaryWorldOverrideIsLocalAndReversible) {
   EXPECT_TRUE(
       absl::IsFailedPrecondition(room->ResolveActiveWallProfile().status()));
   ExpectSourceUnchanged();
+}
+
+TEST_F(DungeonRenderCommandsTest, GlovePotWordsFollowActiveObjectSource) {
+  auto& manager = zelda3::CustomObjectManager::Get();
+  const auto prior = manager.SnapshotState();
+  const absl::Cleanup restore = [&] {
+    manager.RestoreState(prior);
+  };
+  const auto data = zelda3::CustomObjectSourceDataFolder(directory_);
+  std::filesystem::create_directories(data);
+  std::filesystem::create_directories(directory_ / "Config");
+  manager.Initialize(data.string());
+  const auto main = directory_ / "Oracle_main.asm";
+  const auto flags = directory_ / "Config/module_flags.asm";
+  const auto modules = directory_ / "Dungeons/dungeons.asm";
+  const auto handler = zelda3::CustomObjectHandlerSourcePath(directory_);
+  const auto sync = [&] {
+    zelda3::SyncCustomObjectSourceSlots(manager, directory_);
+    return manager.glove_pot_words();
+  };
+  EXPECT_FALSE(sync());
+  std::ofstream(main) << R"(incsrc "Config/module_flags.asm"
+if !DISABLE_DUNGEON == 0
+  %log_section("Dungeon", !LOG_DUNGEON)
+  incsrc "Dungeons/dungeons.asm"
+endif
+)";
+  std::ofstream(flags) << "!DISABLE_DUNGEON   = 0\n";
+  std::ofstream(modules) << "incsrc \"Dungeons/Objects/object_handler.asm\"\n";
+  constexpr auto patch = "org $00A9AC\ndw $0D28, $0D38, $4D28, $4D38\n";
+  std::ofstream(handler) << patch;
+  const std::array<uint16_t, 4> words{0x0D28, 0x0D38, 0x4D28, 0x4D38};
+  EXPECT_EQ(sync(), words);
+  const auto frozen = manager.CaptureRenderSnapshot(false);
+  std::ofstream(modules, std::ios::app) << "incsrc \"Dungeons/d7.asm\"\n";
+  std::ofstream(handler, std::ios::app) << "; harmless revision\n";
+  EXPECT_EQ(sync(), words);
+  std::ofstream(main) << R"(incsrc "Config/module_flags.asm"
+if !DISABLE_DUNGEON == 0
+  incsrc "Dungeons/dungeons.asm"
+endif
+)";
+  std::ofstream(handler) << "org $00a9ac\ndw $0D28, $0D38\ndw $4D28, $4D38\n";
+  EXPECT_EQ(sync(), words);
+  std::ofstream(handler, std::ios::app) << patch;
+  EXPECT_FALSE(sync());
+  std::ofstream(handler) << patch;
+  std::ofstream(flags) << "if 0\n!DISABLE_DUNGEON = 0\nendif\n";
+  EXPECT_FALSE(sync());
+  std::ofstream(flags) << "!DISABLE_DUNGEON = 1\n";
+  EXPECT_FALSE(sync());
+  EXPECT_EQ(frozen.glove_pot_words(), words);
+  std::ofstream(flags) << "!DISABLE_DUNGEON = 0\n";
+  std::ofstream(handler) << "if 0\n" << patch << "endif\n";
+  EXPECT_FALSE(sync());
+  std::ofstream(handler) << patch << patch;
+  EXPECT_FALSE(sync());
+  std::ofstream(handler) << "org $00A9AC\ndw $0D28, $0D38\n";
+  EXPECT_FALSE(sync());
+  std::ofstream(handler) << patch;
+  std::ofstream(modules)
+      << "; incsrc \"Dungeons/Objects/object_handler.asm\"\n";
+  EXPECT_FALSE(sync());
+  std::ofstream(modules) << "incsrc \"Dungeons/Objects/object_handler.asm\"\n";
+  manager.Initialize((directory_ / "foreign").string());
+  EXPECT_FALSE(sync());
+}
+
+TEST_F(DungeonRenderCommandsTest, GlovePotPreviewOnlyChangesNativeRaster) {
+  auto& manager = zelda3::CustomObjectManager::Get();
+  const auto prior = manager.SnapshotState();
+  const absl::Cleanup restore = [&] {
+    manager.RestoreState(prior);
+  };
+  manager.RestoreState({});
+  constexpr int glove = zelda3::kRoomObjectSubtype3 + 2 * (0xFAB - 0xF80);
+  constexpr int pot = zelda3::kRoomObjectSubtype3 + 2 * (0xFAF - 0xF80);
+  constexpr std::array<uint16_t, 4> plain{0x0DE5, 0x0DF5, 0x4DE5, 0x4DF5};
+  constexpr std::array<uint16_t, 4> art{0x0D28, 0x0D38, 0x4D28, 0x4D38};
+  ASSERT_TRUE(
+      rom_.WriteShort(glove, 0x29AC - zelda3::kRoomObjectTileAddress).ok());
+  ASSERT_TRUE(
+      rom_.WriteShort(pot, 0x29D4 - zelda3::kRoomObjectTileAddress).ok());
+  ASSERT_TRUE(rom_.WriteShort(glove + 0x100, 0xB306).ok());
+  ASSERT_TRUE(rom_.WriteVector(0xB306, {0xA9, 0x10, 0x10}).ok());
+  for (size_t i = 0; i < 4; ++i) {
+    ASSERT_TRUE(rom_.WriteShort(0x29AC + i * 2, plain[i]).ok());
+    ASSERT_TRUE(rom_.WriteShort(0x29D4 + i * 2, art[i]).ok());
+  }
+  const auto original = rom_.vector();
+  const auto base = manager.CaptureRenderSnapshot(false);
+  manager.SetGlovePotWords(art);
+  const auto preview = manager.CaptureRenderSnapshot(false);
+  manager.SetGlovePotWords(std::nullopt);
+  zelda3::RoomObject obj(0xFAB, 8, 12, 0);
+  gfx::BackgroundBuffer bg1(512, 512), bg2(512, 512);
+  const auto draw = [&](const zelda3::CustomObjectRenderSnapshot& snapshot,
+                        const std::map<uint32_t, uint16_t>* overrides =
+                            nullptr) {
+    zelda3::ObjectDrawer drawer(&rom_, 0, nullptr, &snapshot);
+    drawer.SetCompiledWallProfileOverride(std::nullopt);
+    drawer.SetTilePatternWordOverrides(overrides);
+    std::vector<zelda3::ObjectDrawer::TileTrace> trace;
+    drawer.SetTraceCollector(&trace, true);
+    EXPECT_TRUE(drawer.DrawObject(obj, bg1, bg2, gfx::PaletteGroup{}).ok());
+    EXPECT_EQ(trace.size(), 4u);
+    std::array<uint16_t, 4> raster{};
+    for (const auto& cell : trace) {
+      EXPECT_EQ(cell.object_id, 0xFAB);
+      const int i = 2 * (cell.x_tile - 8) + cell.y_tile - 12;
+      raster.at(i) =
+          cell.tile_id | ((cell.flags >> 3) << 10) | ((cell.flags & 1) << 14);
+    }
+    return raster;
+  };
+  EXPECT_EQ(draw(base), plain);
+  EXPECT_EQ(draw(preview), art);
+  EXPECT_EQ(draw(base), plain);
+  const std::map<uint32_t, uint16_t> staged{{0x29AC, 0x0D12}};
+  auto edited = plain;
+  edited[0] = 0x0D12;
+  EXPECT_EQ(draw(preview, &staged), edited);
+  EXPECT_EQ(rom_.vector(), original);
+  for (int pc : {pot, glove + 0x100, 0xB306, 0x29D4}) {
+    SCOPED_TRACE(pc);
+    rom_.mutable_data()[pc] ^= 1;
+    EXPECT_EQ(draw(preview), plain);
+    rom_.mutable_data()[pc] ^= 1;
+  }
+  ASSERT_TRUE(rom_.WriteShort(0x29AC, edited[0]).ok());
+  zelda3::RoomObject fresh(0xFAB, 8, 12, 0);
+  obj = fresh;
+  EXPECT_EQ(draw(preview), edited);
 }
 
 TEST_F(DungeonRenderObjectPlanTest, SpillwayRequiresSelectorAndVerifiedDonor) {
