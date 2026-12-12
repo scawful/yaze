@@ -683,7 +683,14 @@ def feedback(root, z3ed=None):
         (ephemeral if is_ephemeral_runtime_file(p) else files).append(change)
     saved, note_draft = saved_feedback(root)
     rom = within(draft, data["rom"])
-    edited_hash = after[rom.relative_to(draft).as_posix()]
+    edited_hash = after.get(rom.relative_to(draft).as_posix())
+    if edited_hash is None:
+        # A case-only rename can leave the descriptor valid but change the
+        # spelling returned by scandir. Require the same inventoried file.
+        edited_hash = digest(rom)
+        if not any(sha == edited_hash and rom.samefile(draft / name)
+                   for name, sha in after.items()):
+            raise ValueError("Draft ROM changed during feedback; retry after saving")
     spans = []
     if edited_hash != data["baseline_rom_sha256"]:
         with (root / "baseline.rom").open("rb") as base, rom.open("rb") as edited:

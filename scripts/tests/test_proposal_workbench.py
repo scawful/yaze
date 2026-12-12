@@ -271,6 +271,32 @@ class ProposalWorkbenchTest(unittest.TestCase):
         self.assertEqual(report["rom_changed_spans"], [])
         self.assertEqual([c["path"] for c in report["changed_files"]], ["source/sky.bin"])
 
+    def test_feedback_preserves_case_only_rom_rename(self):
+        self.prepare()
+        draft = self.out / "Draft.yazeproj"
+        (draft / "rom").rename(draft / "ROM")
+        if not (draft / "rom").exists():
+            self.skipTest("Descriptor no longer resolves on case-sensitive filesystems")
+        report = workbench.feedback(self.out)
+        self.assertEqual(report["semantic_diff"]["status"], "rom_unchanged")
+        self.assertEqual([c["path"] for c in report["changed_files"]], ["ROM", "rom"])
+        (draft / "ROM").write_bytes(bytes(range(255)))
+        with mock.patch.object(workbench, "z3ed_json",
+                               return_value={"mode": "area", "maps": []}):
+            report = workbench.feedback(self.out)
+        self.assertEqual(report["rom_changed_spans"], [{"offset": 255, "length": 1}])
+        self.assertEqual(report["semantic_diff"]["status"], "compared")
+
+    def test_feedback_rejects_uninventoried_rom_with_same_bytes_as_an_asset(self):
+        self.prepare()
+        draft = self.out / "Draft.yazeproj"
+        (draft / "copy").write_bytes((draft / "rom").read_bytes())
+        after = workbench.inventory(draft)
+        del after["rom"]
+        with mock.patch.object(workbench, "inventory", return_value=after):
+            with self.assertRaisesRegex(ValueError, "ROM changed during feedback"):
+                workbench.feedback(self.out)
+
     def test_feedback_rejects_changed_rom_during_comparison(self):
         self.prepare()
         edited = self.out / "Draft.yazeproj/rom"
