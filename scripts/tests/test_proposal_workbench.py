@@ -1,10 +1,12 @@
 import importlib.util
 import hashlib
+import io
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location(
     "proposal_workbench", Path(__file__).parents[1] / "proposal_workbench.py")
@@ -257,6 +259,70 @@ class ProposalWorkbenchTest(unittest.TestCase):
         self.assertEqual(workbench.byte_spans(b"abc", b"abc"), [])
         self.assertEqual(workbench.byte_spans(b"abc", b"ab"), [{"offset": 2, "length": 1}])
         self.assertEqual(workbench.byte_spans(b"a", b"abc"), [{"offset": 1, "length": 2}])
+
+    def test_feedback_identical_rom_skips_comparison_but_checks_sources(self):
+        self.prepare()
+        (self.out / "Draft.yazeproj/source/sky.bin").write_bytes(b"new image")
+        with mock.patch.object(workbench, "stream_byte_spans") as spans, \
+                mock.patch.object(workbench, "z3ed_json") as compare:
+            report = workbench.feedback(self.out)
+        spans.assert_not_called()
+        compare.assert_not_called()
+        self.assertEqual(report["rom_changed_spans"], [])
+        self.assertEqual([c["path"] for c in report["changed_files"]], ["source/sky.bin"])
+
+    def test_feedback_rejects_changed_rom_during_comparison(self):
+        self.prepare()
+        edited = self.out / "Draft.yazeproj/rom"
+        edited.write_bytes(b"first save")
+
+        def concurrent_save(*args):
+            edited.write_bytes(b"second save")
+            return {"maps": [], "mode": "area"}
+
+        with mock.patch.object(workbench, "z3ed_json", side_effect=concurrent_save):
+            with self.assertRaisesRegex(ValueError, "ROM changed during feedback"):
+                workbench.feedback(self.out)
+
+    def test_feedback_missing_or_symlinked_baseline_refused(self):
+        self.prepare()
+        captured = self.out / "baseline-files/source"
+        captured.rename(self.out / "stored")
+        with self.assertRaisesRegex(ValueError, "source baseline changed"):
+            workbench.feedback(self.out)
+        captured.symlink_to(self.out / "stored", target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "Symlink"):
+            workbench.feedback(self.out)
+
+    def test_baseline_inventory_cannot_reference_an_external_file(self):
+        self.prepare()
+        manifest = self.out / "baseline-files.json"
+        entries = json.loads(manifest.read_text())
+        entries["../../Original.yazeproj/source/sky.bin"] = entries["source/sky.bin"]
+        manifest.write_text(json.dumps(entries))
+        packet = self.out / "proposal.json"
+        data = json.loads(packet.read_text())
+        data["baseline_files_inventory_sha256"] = workbench.digest(manifest)
+        packet.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "source baseline changed"):
+            workbench.feedback(self.out)
+
+    def test_sparse_changes_skip_equal_pages_and_coalesce_at_boundaries(self):
+        page = 16384
+        original = bytes(page * 6)
+        edited = bytearray(original)
+        edited[page - 1:page + 1] = b"xy"
+        edited[2 * page - 1] = 1
+        edited[4 * page:] = b"x" * (2 * page + 7)
+        expected = [{"offset": page - 1, "length": 2},
+                    {"offset": 2 * page - 1, "length": 1},
+                    {"offset": 4 * page, "length": 2 * page + 7}]
+        for left, right in ((original, edited), (edited, original)):
+            with mock.patch.object(workbench, "zip_longest",
+                                   wraps=workbench.zip_longest) as scan:
+                result = workbench.stream_byte_spans(io.BytesIO(left), io.BytesIO(right))
+            self.assertEqual(result, expected)
+            self.assertEqual(scan.call_count, 5)  # two full pages skipped
 
     def test_prepare_sanitizes_external_and_equal_hack_manifest_pipeline_paths(self):
         manifest_file = self.project / "source/hack_manifest.json"

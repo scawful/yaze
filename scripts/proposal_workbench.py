@@ -8,6 +8,8 @@ import argparse
 import configparser
 from datetime import datetime, timezone
 import hashlib
+from io import BytesIO
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
@@ -53,8 +55,13 @@ def is_ephemeral_runtime_file(relative_path):
 
 
 def digest(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+    # Most project assets are tiny. Avoid zeroing file_digest's 256 KiB
+    # buffer for every individual source, while still bounding large reads.
+    sha = hashlib.sha256()
+    with open(path, "rb", buffering=0) as stream:
+        while block := stream.read(65536):
+            sha.update(block)
+    return sha.hexdigest()
 
 
 def write_json(path, value):
@@ -63,16 +70,41 @@ def write_json(path, value):
         stream.write("\n")
 
 
+def is_junction(path):
+    # Windows junctions can also lead outside the bundle. Python 3.11
+    # predates os.path.isjunction, but exposes the directory reparse tag.
+    if os.name != "nt":
+        return False
+    if hasattr(os.path, "isjunction"):
+        return os.path.isjunction(path)
+    import stat
+    return os.lstat(path).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+
+
+def inventory_files(root):
+    """Walk an isolated tree without resolving each file's ancestors anew."""
+    if root.is_symlink() or is_junction(root):
+        raise ValueError(f"Symlink is not an isolated proposal asset: {root}")
+    pending = [(root, "")]
+    while pending:
+        directory, prefix = pending.pop()
+        with os.scandir(directory) as entries:
+            subdirs = []
+            for entry in sorted(entries, key=lambda item: item.name):
+                name = prefix + entry.name
+                if entry.is_symlink() or is_junction(entry.path):
+                    raise ValueError(f"Symlink is not an isolated proposal asset: {entry.path}")
+                if entry.is_dir(follow_symlinks=False):
+                    subdirs.append((entry.path, name + "/"))
+                elif entry.is_file(follow_symlinks=False):
+                    yield name, entry.path
+                else:
+                    raise ValueError(f"Unsupported bundle entry: {entry.path}")
+            pending.extend(reversed(subdirs))
+
+
 def inventory(root):
-    result = {}
-    for path in sorted(root.rglob("*")):
-        if path.is_symlink():
-            raise ValueError(f"Symlink is not an isolated proposal asset: {path}")
-        if path.is_file():
-            result[path.relative_to(root).as_posix()] = digest(path)
-        elif not path.is_dir():
-            raise ValueError(f"Unsupported bundle entry: {path}")
-    return result
+    return {name: digest(path) for name, path in inventory_files(root)}
 
 
 def within(root, value):
@@ -541,9 +573,15 @@ def load_packet(root):
                         ("baseline.rom", "baseline_rom_sha256")):
         if digest(root / name) != data[field]:
             raise ValueError(f"Proposal baseline changed: {name}")
-    for relative, sha in json.loads((root / "baseline-files.json").read_text()).items():
-        if digest(within(root / "baseline-files", relative)) != sha:
+    # Derive paths from the directory entries, never from untrusted keys.
+    expected = json.loads((root / "baseline-files.json").read_text())
+    if not isinstance(expected, dict):
+        raise ValueError("Invalid proposal source baseline inventory")
+    for relative, path in inventory_files(root / "baseline-files"):
+        if relative in expected and digest(path) != expected.pop(relative):
             raise ValueError(f"Proposal source baseline changed: {relative}")
+    if expected:
+        raise ValueError(f"Proposal source baseline changed: {next(iter(expected))}")
     draft = within(root, data["draft_project"])
     rom = validate_paths(draft, descriptor(checked_path(draft, "project.yaze")))
     if checked_path(draft, data["rom"]) != rom:
@@ -572,16 +610,31 @@ def launch_plan(root, executable):
 
 def byte_spans(before, after):
     """Coalesce contiguous byte changes; report offsets, never whole ROM data."""
-    result, start = [], None
-    for index in range(max(len(before), len(after))):
-        changed = before[index:index + 1] != after[index:index + 1]
-        if changed and start is None:
-            start = index
-        if start is not None and (not changed or index == max(len(before), len(after)) - 1):
-            end = index if not changed else index + 1
-            result.append({"offset": start, "length": end - start})
-            start = None
-    return result
+    return stream_byte_spans(BytesIO(before), BytesIO(after))
+
+
+def stream_byte_spans(before, after):
+    """Skip identical pages in native bytes comparison, including on large drafts."""
+    result, start, offset = [], None, 0
+    while True:
+        left, right = before.read(16384), after.read(16384)
+        if left == right:
+            if start is not None:
+                result.append({"offset": start, "length": offset - start})
+                start = None
+            if not left:
+                return result
+        else:
+            # None marks absent bytes on append/truncate. A run may continue
+            # across several pages, or end on the very first unchanged byte.
+            for index, (a, b) in enumerate(zip_longest(left, right), offset):
+                if a != b:
+                    if start is None:
+                        start = index
+                elif start is not None:
+                    result.append({"offset": start, "length": index - start})
+                    start = None
+        offset += max(len(left), len(right))
 
 
 def saved_feedback(root):
@@ -629,13 +682,17 @@ def feedback(root, z3ed=None):
         change = {"path": p, "before_sha256": before.get(p), "after_sha256": after.get(p)}
         (ephemeral if is_ephemeral_runtime_file(p) else files).append(change)
     saved, note_draft = saved_feedback(root)
-    spans = byte_spans((root / "baseline.rom").read_bytes(),
-                      within(draft, data["rom"]).read_bytes())
+    rom = within(draft, data["rom"])
+    edited_hash = after[rom.relative_to(draft).as_posix()]
+    spans = []
+    if edited_hash != data["baseline_rom_sha256"]:
+        with (root / "baseline.rom").open("rb") as base, rom.open("rb") as edited:
+            spans = stream_byte_spans(base, edited)
     semantic = {"status": "rom_unchanged"}
     if spans:
         dungeon = data["domain"] == "dungeon"
         args = ["dungeon-room-diff" if dungeon else "overworld-map-diff",
-                f"--rom={within(draft, data['rom'])}", f"--baseline={root / 'baseline.rom'}",
+                f"--rom={rom}", f"--baseline={root / 'baseline.rom'}",
                 f"--{'room' if dungeon else 'map'}={data['target']:#x}"]
         if dungeon:
             # z3ed takes a regular entrance ID, not the unified editor slot;
@@ -658,12 +715,14 @@ def feedback(root, z3ed=None):
             semantic = {"status": "compared", "report": report}
         except (ValueError, OSError) as error:
             semantic = {"status": "unavailable", "reason": str(error)}
+    if digest(rom) != edited_hash:
+        raise ValueError("Draft ROM changed during feedback; retry after saving")
     return {"schema": FEEDBACK_SCHEMA, "proposal_id": data["proposal_id"],
             "domain": data["domain"], "target": data["target"],
             "context_note": data.get("context_note", ""),
             "graphics_entrance_slot": data["graphics_entrance_slot"],
             "baseline_rom_sha256": data["baseline_rom_sha256"],
-            "edited_rom_sha256": digest(within(draft, data["rom"])),
+            "edited_rom_sha256": edited_hash,
             "changed_files": files, "ephemeral_changed_files": ephemeral,
             "saved_feedback": saved, "note_draft": note_draft,
             "rom_changed_spans": spans,
