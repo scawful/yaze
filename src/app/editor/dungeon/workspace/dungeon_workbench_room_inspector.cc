@@ -25,6 +25,7 @@
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/centered_icon_button.h"
+#include "hacks/oracle/dungeon_object_label.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "util/i18n/tr.h"
@@ -147,7 +148,10 @@ bool DungeonWorkbenchContent::DrawObjectPlacementInspector(
   workbench::DrawInspectorSectionHeader(ICON_MD_ADD_CIRCLE " Placing object");
   {
     gui::StyleColorGuard name_color(ImGuiCol_Text, theme.text_primary);
-    ImGui::TextWrapped("%s", zelda3::GetObjectName(object.id_).c_str());
+    ImGui::TextWrapped("%s", zelda3::ResolveDungeonObjectLabel(
+                                 object.id_, viewer.current_room_id(),
+                                 viewer.project(), viewer.rom())
+                                 .name.c_str());
   }
   ImGui::TextDisabled("0x%03X", object.id_);
 
@@ -324,7 +328,10 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
         size_t idx = indices[i];
         if (idx < objects.size()) {
           auto& obj = objects[idx];
-          std::string name = zelda3::GetObjectName(obj.id_);
+          std::string name =
+              zelda3::ResolveDungeonObjectLabel(obj.id_, room_id,
+                                                viewer.project(), viewer.rom())
+                  .name;
           ImGui::BulletText(tr("0x%03X %s"), obj.id_, name.c_str());
         }
       }
@@ -507,16 +514,22 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
         // Stream changes can reorder and replace the room's object vector.
         // Keep this frame's property values independent of that storage.
         const auto obj = objects[idx];
-        const std::string obj_name = zelda3::GetObjectName(obj.id_);
+        const auto object_label = zelda3::ResolveDungeonObjectLabel(
+            obj.id_, room_id, viewer.project(), viewer.rom());
         const bool uses_room_stream = zelda3::UsesRoomObjectStream(obj);
         int displayed_layer = obj.GetLayerValue();
         const auto chest_index = zelda3::ChestIndexForObject(objects, idx);
         const bool editable =
             viewer.IsObjectInteractionEnabled() && !viewer.header_read_only();
 
-        ImGui::TextWrapped("%s  ($%03X)", obj_name.c_str(), obj.id_);
+        ImGui::TextWrapped("%s  ($%03X)", object_label.name.c_str(), obj.id_);
         if (ImGui::IsItemHovered()) {
           ImGui::BeginTooltip();
+          if (object_label.interaction) {
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24);
+            ImGui::TextUnformatted(object_label.interaction);
+            ImGui::PopTextWrapPos();
+          }
           ImGui::Text("Object %zu, %s (Type %d)", idx,
                       GetObjectCategory(obj.id_),
                       zelda3::GetObjectSubtype(obj.id_));

@@ -17,6 +17,7 @@
 #include "app/gui/core/theme_manager.h"
 #include "core/project.h"
 #include "dungeon_canvas_viewer.h"
+#include "hacks/oracle/dungeon_object_label.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/chest_edit.h"
 #include "zelda3/dungeon/custom_collision.h"
@@ -519,7 +520,10 @@ void DungeonCanvasViewer::HandleTouchLongPressContextMenu(
       if (indices.size() == 1) {
         const auto& objects = room.GetTileObjects();
         if (indices[0] < objects.size()) {
-          std::string name = zelda3::GetObjectName(objects[indices[0]].id_);
+          std::string name =
+              zelda3::ResolveDungeonObjectLabel(
+                  objects[indices[0]].id_, current_room_id(), project_, rom_)
+                  .name;
           ImGui::TextDisabled(tr("Object: %03X %s"), objects[indices[0]].id_,
                               name.c_str());
           ImGui::Separator();
@@ -591,7 +595,9 @@ void DungeonCanvasViewer::DrawObjectPositionOutlines(
 
     gui::DrawRect(rt, canvas_x, canvas_y, width, height, outline_color);
 
-    std::string name = zelda3::GetObjectName(obj.id_);
+    std::string name = zelda3::ResolveDungeonObjectLabel(
+                           obj.id_, current_room_id(), project_, rom_)
+                           .name;
     if (name.length() > 12) {
       name = name.substr(0, 10) + "..";
     }

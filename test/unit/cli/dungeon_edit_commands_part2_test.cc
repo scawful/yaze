@@ -1,5 +1,9 @@
 #include "unit/cli/dungeon_edit_commands_test_support.h"
 
+#include "absl/cleanup/cleanup.h"
+#include "hacks/oracle/dungeon_object_label.h"
+#include "unique_temp_path.h"
+
 namespace yaze::cli {
 namespace {
 
@@ -638,6 +642,74 @@ TEST(DungeonEditCommandsTest,
   EXPECT_FALSE(rom.dirty());
   EXPECT_EQ(ReadFile(cleanup.rom_path), disk_before);
   EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+}
+
+TEST(DungeonEditCommandsTest, KeyBlockLabelRequiresBoundOracleProject) {
+  const auto root = test::UniqueTempPath("key_block_label");
+  ASSERT_TRUE(std::filesystem::create_directories(root));
+  const absl::Cleanup cleanup = [&] {
+    std::filesystem::remove_all(root);
+  };
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+  const auto encoded =
+      zelda3::RoomObject(0xF98, 52, 42, 2).EncodeObjectToBytes();
+  rom.mutable_data()[kObjectDataPc + 2] = encoded.b1;
+  rom.mutable_data()[kObjectDataPc + 3] = encoded.b2;
+  rom.mutable_data()[kObjectDataPc + 4] = encoded.b3;
+  const auto before = rom.vector();
+  rom.set_filename((root / "rom").string());
+  WriteRomFile(rom, root / "rom");
+  rom.set_dirty(false);
+  project::YazeProject project;
+  project.name = "Oracle of Secrets";
+  project.filepath = (root / "project.yaze").string();
+  project.rom_filename = rom.filename();
+  project.hack_manifest_file = (root / "manifest.json").string();
+  const std::string manifest =
+      R"({"manifest_version":3,"hack_name":"Oracle of Secrets"})";
+  std::ofstream(project.hack_manifest_file) << manifest;
+  ASSERT_TRUE(project.Save().ok());
+
+  const auto resolve = [&](int id, int room) {
+    return zelda3::ResolveDungeonObjectLabel(id, room, &project, &rom);
+  };
+  EXPECT_EQ(resolve(0xF98, 0x48).name, "Big key lock");
+  ASSERT_TRUE(project.hack_manifest.LoadFromString(manifest).ok());
+  EXPECT_EQ(resolve(0xF98, 0x48).name, "Small Key Block");
+  EXPECT_THAT(resolve(0xF98, 0x65).interaction,
+              testing::HasSubstr("spends no key"));
+  EXPECT_EQ(resolve(0xFB1, 0x48).name, zelda3::GetObjectName(0xFB1));
+  EXPECT_EQ(resolve(0xFB1, 0x48).interaction, nullptr);
+  project.rom_filename = (root / "unrelated.sfc").string();
+  EXPECT_EQ(resolve(0xF98, 0x48).name, "Big key lock");
+
+  for (const std::string flag : {"--project=", "--project-context=", ""}) {
+    handlers::DungeonDescribeRoomCommandHandler handler;
+    std::vector<std::string> args = {"--room=0", "--include-objects",
+                                     "--format=json"};
+    if (!flag.empty())
+      args.push_back(flag + project.filepath);
+    std::string output;
+    const auto status = handler.Run(args, &rom, &output);
+    ASSERT_TRUE(status.ok()) << status;
+    const auto obj = nlohmann::json::parse(output).at("objects").at(0);
+    ASSERT_EQ(obj.at("object_id"), "0xF98");
+    EXPECT_EQ(obj.at("name"),
+              flag.empty() ? "Big key lock" : "Small Key Block");
+    EXPECT_EQ(obj.at("name_source"), flag.empty() ? "vanilla_object_catalog"
+                                                  : "oracle_project_keyblock");
+    EXPECT_EQ(obj.contains("interaction_note"), !flag.empty());
+  }
+  handlers::DungeonExportRoomCommandHandler export_room;
+  std::string output;
+  EXPECT_FALSE(export_room
+                   .Run({"--room=0x48", "--project=one.yaze",
+                         "--project-context=other.yaze"},
+                        &rom, &output)
+                   .ok());
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_EQ(ReadFile(root / "rom"), before);
 }
 
 TEST(DungeonEditCommandsTest, DescribeRoomKeepsUnicodeObjectNames) {

@@ -23,6 +23,7 @@
 #include "core/dungeon_stream_layout_adapter.h"
 #include "core/hack_manifest.h"
 #include "core/source_artifact_publisher.h"
+#include "hacks/oracle/dungeon_object_label.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "rom/transaction.h"
@@ -530,8 +531,12 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
       formatter.BeginObject();
       formatter.AddHexField("object_id", static_cast<uint16_t>(object.id_), 3);
       formatter.AddField("entity_kind", "room_object");
-      formatter.AddField("name", zelda3::GetObjectName(object.id_));
-      formatter.AddField("name_source", "vanilla_object_catalog");
+      const auto label =
+          zelda3::ResolveDungeonObjectLabel(object.id_, room_id, project, rom);
+      formatter.AddField("name", label.name);
+      formatter.AddField("name_source", label.source);
+      if (label.interaction)
+        formatter.AddField("interaction_note", label.interaction);
       formatter.AddField("coordinate_space", "room_tile8");
       formatter.AddField("subtype", zelda3::RoomObject::DetermineObjectType(
                                         encoded.b1, encoded.b3));

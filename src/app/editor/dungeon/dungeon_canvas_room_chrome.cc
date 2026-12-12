@@ -29,6 +29,7 @@
 #include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/themed_widgets.h"
+#include "hacks/oracle/dungeon_object_label.h"
 #include "imgui/imgui.h"
 #include "util/log.h"
 #include "util/macro.h"
@@ -799,7 +800,9 @@ void DrawDungeonRoomPropertyFields(
 void DungeonCanvasViewer::DisplayObjectInfo(const gui::CanvasRuntime& rt,
                                             const zelda3::RoomObject& object,
                                             int canvas_x, int canvas_y) {
-  std::string name = zelda3::GetObjectName(object.id_);
+  std::string name = zelda3::ResolveDungeonObjectLabel(
+                         object.id_, current_room_id(), project_, rom_)
+                         .name;
   std::string info_text;
   if (object.id_ >= 0x100) {
     info_text =

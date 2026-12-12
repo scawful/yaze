@@ -245,6 +245,21 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
       project_path.has_value()) {
     config.project_context_path = *project_path;
   }
+  // Saved-room readers also receive --project from review scripts. Never
+  // silently discard a supplied project or pick between two different ones.
+  if (GetName() == "dungeon-export-room" ||
+      GetName() == "dungeon-describe-room") {
+    const auto project = parser.GetString("project");
+    if (project || parser.HasFlag("project")) {
+      if (!project || project->empty() || project->starts_with("--"))
+        return absl::InvalidArgumentError("--project requires a project file");
+      if (config.project_context_path &&
+          *config.project_context_path != *project)
+        return absl::InvalidArgumentError(
+            "--project and --project-context disagree");
+      config.project_context_path = *project;
+    }
+  }
 
   // Check for --mock-rom flag
   const bool image_render = GetName() == "overworld-render" ||

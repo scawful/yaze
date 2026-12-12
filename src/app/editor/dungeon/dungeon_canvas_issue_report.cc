@@ -28,6 +28,7 @@
 #ifdef YAZE_WITH_GRPC
 #include "app/service/screenshot_utils.h"
 #endif
+#include "hacks/oracle/dungeon_object_label.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 #include "util/macro.h"
@@ -580,8 +581,6 @@ std::string FormatPaletteDebugEventForReport(
                          event.message.c_str());
 }
 
-using zelda3::GetObjectName;
-
 }  // namespace
 
 std::string DungeonCanvasViewer::BuildRoomMetadataSummary(
@@ -672,7 +671,10 @@ std::string DungeonCanvasViewer::BuildDrawIssueReport(const zelda3::Room& room,
         const auto& obj = objects[index];
         report += absl::StrFormat(
             "\nObject: id=0x%03X name=%s pos=(%d,%d) size=0x%02X %s", obj.id_,
-            GetObjectName(obj.id_).c_str(), obj.x_, obj.y_, obj.size_,
+            zelda3::ResolveDungeonObjectLabel(obj.id_, current_room_id(),
+                                              project_, rom_)
+                .name.c_str(),
+            obj.x_, obj.y_, obj.size_,
             BuildSelectedObjectSemanticsSummary(obj).c_str());
         if (auto tiles = obj.GetTiles(); tiles.ok()) {
           report += "\n";
@@ -850,7 +852,11 @@ std::string DungeonCanvasViewer::BuildSelectionIssueReport(
       const auto& obj = objects[index];
       report += absl::StrFormat(
           "\n- object[%zu] id=0x%03X name=%s pos=(%d,%d) size=0x%02X %s", index,
-          obj.id_, GetObjectName(obj.id_).c_str(), obj.x_, obj.y_, obj.size_,
+          obj.id_,
+          zelda3::ResolveDungeonObjectLabel(obj.id_, current_room_id(),
+                                            project_, rom_)
+              .name.c_str(),
+          obj.x_, obj.y_, obj.size_,
           BuildSelectedObjectSemanticsSummary(obj).c_str());
       auto [bounds_x, bounds_y, bounds_w, bounds_h] =
           zelda3::DimensionService::Get().GetSelectionBoundsPixels(obj);
