@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -8,6 +9,7 @@
 #include "cli/handlers/tools/overworld_doctor_commands.h"
 #include "cli/handlers/tools/rom_doctor_commands.h"
 #include "rom/rom.h"
+#include "zelda3/overworld/overworld_exit.h"
 
 namespace yaze::cli {
 namespace {
@@ -36,6 +38,46 @@ Rom MakeExpandedTile16Rom() {
 
 std::vector<uint8_t> Bytes(const Rom& rom, uint32_t addr, size_t count) {
   return {rom.data() + addr, rom.data() + addr + count};
+}
+
+TEST(OverworldDoctorExitTest, ReportsCollapsedTableWithoutRepairingIt) {
+  for (uint8_t map : {0x00, 0x2A}) {
+    SCOPED_TRACE(static_cast<int>(map));
+    auto data = MakeExpandedTile16Rom().vector();
+    std::fill_n(data.begin() + zelda3::OWExitMapId, zelda3::kNumOverworldExits,
+                map);
+    Rom rom;
+    ASSERT_TRUE(rom.LoadFromData(data).ok());
+    OverworldDoctorCommandHandler handler;
+    std::string out;
+    ASSERT_TRUE(handler.Run({"--fix", "--format=json"}, &rom, &out).ok());
+    const auto report = nlohmann::json::parse(out);
+    EXPECT_TRUE(report.at("has_problems").get<bool>());
+    EXPECT_GT(report.at("error_count").get<int>(), 0);
+    int matches = 0;
+    for (const auto& item : report.at("findings")) {
+      const auto finding = nlohmann::json::parse(item.get<std::string>());
+      if (finding.at("id") == "exit_map_collapse") {
+        ++matches;
+        EXPECT_EQ(finding.at("severity"), "error");
+        EXPECT_FALSE(finding.at("fixable").get<bool>());
+      }
+    }
+    EXPECT_EQ(matches, 1);
+    EXPECT_EQ(Bytes(rom, zelda3::OWExitMapId, zelda3::kNumOverworldExits),
+              std::vector<uint8_t>(zelda3::kNumOverworldExits, map));
+  }
+}
+
+TEST(OverworldDoctorExitTest, AllowsMapZeroAndRepeatedDestinations) {
+  auto data = MakeExpandedTile16Rom().vector();
+  data[zelda3::OWExitMapId + zelda3::kNumOverworldExits - 1] = 0x0B;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  OverworldDoctorCommandHandler handler;
+  std::string out;
+  ASSERT_TRUE(handler.Run({"--format=json"}, &rom, &out).ok());
+  EXPECT_EQ(out.find("exit_map_collapse"), std::string::npos) << out;
 }
 
 TEST(OverworldDoctorTile16Test, FixLeavesValidTile16EntriesAlone) {
