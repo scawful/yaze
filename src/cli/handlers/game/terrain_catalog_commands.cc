@@ -8,6 +8,7 @@
 #include <sstream>
 
 #include "absl/strings/str_format.h"
+#include "app/service/project_render_data.h"
 #include "cli/handlers/game/overworld_inspect.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/util/hex_util.h"
@@ -255,9 +256,11 @@ absl::Status OverworldTerrainCatalogCommandHandler::Execute(
   }
   auto data_owner = std::make_unique<zelda3::GameData>();
   auto& data = *data_owner;
-  zelda3::LoadOptions options;
-  options.expand_rom = false;
-  RETURN_IF_ERROR(zelda3::LoadGameData(*rom, data, options));
+  // The catalog's explicit off mode reads ROM sheets (including compiled
+  // comparisons). Otherwise use the same authenticated sources as the renderer,
+  // even when the project has no additional preview transfers.
+  RETURN_IF_ERROR(app::service::LoadProjectRenderGameData(
+      *rom, preview.mode == "off" ? nullptr : project, data));
   auto ow = std::make_unique<zelda3::Overworld>(rom);
   ow->SetGameData(&data);
   RETURN_IF_ERROR(ow->Load(rom));
@@ -387,9 +390,11 @@ absl::Status OverworldTerrainCatalogCommandHandler::Execute(
             "which has no graphics source",
             id, quadrant_index, q.id_, q.id_ / 64));
       } else {
-        ASSIGN_OR_RETURN(mask, zelda3::Tile8SourceTransparency(
-                                   data.graphics_buffer, source.sheet, q.id_,
-                                   q.horizontal_mirror_, q.vertical_mirror_));
+        const auto pixels = data.GraphicsSheetPixels(
+            source.sheet, data.OverworldMapWindowWorld(parent));
+        ASSIGN_OR_RETURN(
+            mask, zelda3::Tile8SourceTransparency(
+                      pixels, q.id_, q.horizontal_mirror_, q.vertical_mirror_));
       }
       for (int py = 0; py < 8; ++py) {
         for (int px = 0; px < 8; ++px) {

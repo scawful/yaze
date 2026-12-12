@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "core/gfx_sheet_source.h"
 #include "core/project.h"
 #include "core/rom_settings.h"
 #include "core/source_artifact_publisher.h"
@@ -317,6 +318,72 @@ TEST_F(TerrainCatalogCommandTest, ProjectContextSuppliesThePreview) {
                    .at("applied"));
   EXPECT_EQ(core::RomSettings::Get().address_overrides().addresses,
             overrides_.addresses);
+}
+
+TEST_F(TerrainCatalogCommandTest, BoundSheetsWorkWithoutPreviewTransfers) {
+  rom_.EnableExperimentalPageTile16();
+  const auto original = rom_.vector();
+  json raw;
+  const auto status = Run({"--graphics-preview=off"}, "raw", &raw);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto& records = raw.at("records");
+  const auto sample =
+      std::find_if(records.begin(), records.end(), [](const auto& record) {
+        const auto& q = record.at("quadrants").at(0);
+        return q.at("graphics_source").at("sheet") >= 0xDF &&
+               q.at("graphics_source").at("palette_half") == "high" &&
+               q.at("transparent_pixels") != 64;
+      });
+  if (sample == records.end())
+    GTEST_SKIP() << "Needs an expanded sheet in the source ROM";
+
+  const auto& source = sample->at("quadrants")[0].at("graphics_source");
+  const auto dir = root_ / "Data/graphics";
+  std::filesystem::create_directories(dir);
+  const std::vector<uint8_t> clear(4096, 0);
+  std::ofstream(dir / "sheet.txt") << core::GfxSheetSource::EncodeText(clear);
+  const json sheet = {
+      {"global_sheet", source.at("sheet")},
+      {"source", "sheet.txt"},
+      {"decoded_sha256", core::GfxSheetSource::DecodedSha256(clear)},
+      {"worlds", {0}},
+      {"why", "Test world-specific source transparency"}};
+  const json spec = {{"schema_version", 2},
+                     {"start", "0x40D000"},
+                     {"capacity", 12288},
+                     {"encoding", "lz2"},
+                     {"sheets", json::array({sheet})}};
+  const auto text = spec.dump();
+  const auto file = dir / "source_sprite_sheets.json";
+  std::ofstream(file) << text;
+  project::YazeProject project;
+  ASSERT_TRUE(project.Create("bound", root_.string()).ok());
+  project.code_folder = root_.string();
+  project.graphics_sheets.source_spec =
+      "Data/graphics/source_sprite_sheets.json";
+  project.graphics_sheets.source_spec_sha1 =
+      core::GfxSheetSource::SpecSha1(text);
+  ASSERT_TRUE(project.Save().ok());
+  const auto context = "--project-context=" + project.filepath;
+
+  json bound;
+  const auto result = Run({context}, "bound", &bound);
+  ASSERT_TRUE(result.ok()) << result;
+  const auto& rendered = bound.at("records").at(sample - records.begin());
+  EXPECT_EQ(rendered.at("definition_fingerprint"),
+            sample->at("definition_fingerprint"));
+  EXPECT_EQ(rendered.at("occurrences"), sample->at("occurrences"));
+  EXPECT_NE(rendered.at("pixels"), sample->at("pixels"));
+  EXPECT_EQ(rendered.at("quadrants")[0].at("transparent_pixels"), 64);
+  EXPECT_EQ(rendered.at("transparent_mask")[0], 1);
+  std::ofstream(file, std::ios::app) << " ";
+  const auto refused = Run({context}, "stale", nullptr);
+  EXPECT_FALSE(refused.ok());
+  EXPECT_FALSE(std::filesystem::exists(root_ / "stale.json"));
+  json off;
+  ASSERT_TRUE(Run({context, "--graphics-preview=off"}, "off", &off).ok());
+  EXPECT_EQ(off.at("records"), records);
+  EXPECT_EQ(rom_.vector(), original);
 }
 
 TEST_F(TerrainCatalogCommandTest, UnavailablePreviewsRefuseWithoutOutput) {
