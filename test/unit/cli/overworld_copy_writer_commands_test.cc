@@ -616,6 +616,67 @@ TEST_F(CopyWriterCommandTest, DefineWritesQuadrantsToACopyOnly) {
   EXPECT_EQ(ReadFile(out2), expected);
 }
 
+TEST_F(CopyWriterCommandTest, PaletteOnlyChangesThreeBitsPerQuadrant) {
+  std::vector<uint8_t> image(0x200000, 0);
+  image[0x140145] = 3;
+  const std::array<uint16_t, 4> original{0xC155, 0x2456, 0x5878, 0x9FBC};
+  const size_t offset = kTable + 0x101 * 8;
+  for (size_t q = 0; q < original.size(); ++q)
+    SetWord(image, offset + 2 * q, original[q]);
+  const auto input = Save("input.sfc", image);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(input.string()).ok());
+  handlers::OverworldTile16DefineCommandHandler handler;
+  absl::Status status;
+  const nlohmann::json def = {
+      {"id", "101"}, {"before", original}, {"palette", 0}};
+  const auto copy = dir_ / "recolored.sfc";
+  auto invoke = [&](const nlohmann::json& entry,
+                    const std::filesystem::path& out) {
+    return RunJson(handler, rom,
+                   {"--defs=" + nlohmann::json::array({entry}).dump(),
+                    "--out=" + out.string()},
+                   &status);
+  };
+  const auto result = invoke(def, copy);
+  ASSERT_TRUE(status.ok()) << status << result.dump();
+  EXPECT_EQ(result["verified_reload"], true);
+  auto expected = image;
+  const std::array<uint16_t, 4> changed{0xC155, 0x2056, 0x4078, 0x83BC};
+  for (size_t q = 0; q < changed.size(); ++q)
+    SetWord(expected, offset + 2 * q, changed[q]);
+  EXPECT_EQ(ReadFile(copy), expected);
+  const auto refused = dir_ / "refused.sfc";
+  for (const auto& patch :
+       std::vector<nlohmann::json>{{{"palette", -1}},
+                                   {{"palette", 8}},
+                                   {{"palette", true}},
+                                   {{"palette", 0.5}},
+                                   {{"palette", UINT64_MAX}},
+                                   {{"id", "auto"}},
+                                   {{"before", nullptr}},
+                                   {{"before", {0, 0, 0, 0}}},
+                                   {{"quads", original}},
+                                   {{"words", original}}}) {
+    auto invalid = def;
+    invalid.merge_patch(patch);
+    invoke(invalid, refused);
+    EXPECT_FALSE(status.ok()) << invalid;
+    EXPECT_FALSE(std::filesystem::exists(refused));
+  }
+  // Oversized JSON integers must not wrap onto a real tile or matching word.
+  auto invalid = def;
+  invalid["id"] = (uint64_t{1} << 32) + 0x101;
+  invoke(invalid, refused);
+  EXPECT_FALSE(status.ok());
+  invalid = def;
+  invalid["before"][0] = (uint64_t{1} << 32) + original[0];
+  invoke(invalid, refused);
+  EXPECT_FALSE(status.ok());
+  EXPECT_FALSE(std::filesystem::exists(refused));
+  EXPECT_EQ(ReadFile(input), image);
+}
+
 TEST_F(CopyWriterCommandTest, DefineRefusesTheWholeBatchOnAnyProblem) {
   std::vector<uint8_t> image(0x200000, 0);
   image[0x140145] = 3;

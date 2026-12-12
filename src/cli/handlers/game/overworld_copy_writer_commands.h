@@ -96,7 +96,8 @@ class OverworldTile16RemapCommandHandler : public resources::CommandHandler {
 // images get refreshed directory CRCs, as in overworld-tile16-remap.
 //
 // --defs is a JSON file or inline JSON: [{"id", "name"?, "quads", "before"?}]
-// or {"tiles": [...]}.
+// or {"tiles": [...]}. An explicit id with before[4] and palette (0-7)
+// updates only the palette bits of its four guarded words.
 class OverworldTile16DefineCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "overworld-tile16-define"; }

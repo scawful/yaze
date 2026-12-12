@@ -18,6 +18,27 @@ This guide demonstrates practical workflows using z3ed CLI for common ROM hackin
 
 ## Basic ROM Editing Workflow
 
+### Change the palette row of an existing Tile16
+
+For the shared table, inspect the Tile16 in its map context. Copy its four
+quadrant words in top-left, top-right, bottom-left, bottom-right order into
+the `before` guard. Set `palette` to one row (0–7) for all four quadrants. Each quadrant keeps its character, flips and priority.
+The edit affects every map placement using this definition in the selected
+table. Pass the editing project context to include its pin ledgers.
+
+```sh
+z3ed overworld-tile-stats --rom=workshop.sfc --screen=03 --tile=101 --details
+defs='[{"id":"101","before":["C155","2456","5878","9FBC"],"palette":2}]'
+z3ed overworld-tile16-define --rom=workshop.sfc --defs="$defs"
+z3ed overworld-tile16-define --rom=workshop.sfc --defs="$defs" --out=edited.sfc
+z3ed overworld-render --rom=edited.sfc --screen=03 --out=edited-map.png
+```
+
+Replace the example ID, words and map with those from your image. A stale
+quadrant refuses the entire batch. Native overworld renders also require
+the saved copy’s matching `--project-context`. For independent rows or
+new characters, use the existing four-word `quads` form.
+
 ### Draw a dungeon wall from its walkable edge
 
 `dungeon-compose-walls` emits a version-1 native object plan on standard

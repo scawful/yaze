@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -641,6 +642,7 @@ absl::Status OverworldTile16RemapCommandHandler::ExecuteWithContext(
 
 namespace {
 
+constexpr uint16_t kPaletteMask = (kPaletteCount - 1) << kPaletteShift;
 constexpr uint16_t kPriorityBit = 0x2000;
 constexpr uint16_t kHFlipBit = 0x4000;
 constexpr uint16_t kVFlipBit = 0x8000;
@@ -659,8 +661,13 @@ struct Tile16Define {
 
 absl::StatusOr<int> DefsHexInt(const nlohmann::json& value,
                                const std::string& what) {
-  if (value.is_number_integer())
+  if (value.is_number_integer()) {
+    if (value < 0 || value > std::numeric_limits<int>::max()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s must fit a nonnegative integer", what));
+    }
     return value.get<int>();
+  }
   int parsed = 0;
   if (value.is_string() &&
       ::yaze::util::ParseHexString(value.get<std::string>(), &parsed)) {
@@ -679,8 +686,7 @@ absl::StatusOr<bool> DefsFlag(const nlohmann::json& quad,
     const auto& value = quad[key];
     if (value.is_boolean())
       return value.get<bool>();
-    if (value.is_number_integer() &&
-        (value.get<int>() == 0 || value.get<int>() == 1)) {
+    if (value.is_number_integer() && (value == 0 || value == 1)) {
       return value.get<int>() == 1;
     }
     return absl::InvalidArgumentError(
@@ -714,8 +720,8 @@ absl::StatusOr<uint16_t> ParseQuadWord(const nlohmann::json& quad,
   for (const char* key : {"pal", "palette"}) {
     if (!quad.contains(key))
       continue;
-    if (!quad[key].is_number_integer() || quad[key].get<int>() < 0 ||
-        quad[key].get<int>() >= kPaletteCount) {
+    if (!quad[key].is_number_integer() || quad[key] < 0 ||
+        quad[key] >= kPaletteCount) {
       return absl::InvalidArgumentError(
           absl::StrFormat("%s.%s must be an integer 0-7", what, key));
     }
@@ -766,8 +772,8 @@ absl::StatusOr<nlohmann::json> LoadDefsJson(const std::string& arg) {
     doc = doc["tiles"];
   if (!doc.is_array() || doc.empty()) {
     return absl::InvalidArgumentError(
-        "--defs must be a non-empty JSON array of {id, quads, before?, "
-        "name?} (or an object with a \"tiles\" array)");
+        "--defs must be a non-empty array of Tile16 definitions "
+        "(or an object with a \"tiles\" array)");
   }
   return doc;
 }
@@ -793,16 +799,35 @@ absl::StatusOr<Tile16Define> ParseTile16Define(const nlohmann::json& entry,
   } else {
     ASSIGN_OR_RETURN(def.id, DefsHexInt(entry["id"], where + ".id"));
   }
-  const char* quads_key = entry.contains("quads") ? "quads" : "words";
-  if (!entry.contains(quads_key)) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("%s needs \"quads\" (4 quadrants)", where));
-  }
-  ASSIGN_OR_RETURN(def.words,
-                   ParseQuadWords(entry[quads_key], where + "." + quads_key));
   if (entry.contains("before")) {
     ASSIGN_OR_RETURN(def.before,
                      ParseQuadWords(entry["before"], where + ".before"));
+  }
+  if (entry.contains("palette")) {
+    if (def.auto_id || !def.before || entry.contains("quads") ||
+        entry.contains("words")) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s.palette needs an explicit id and before, and "
+                          "excludes quads and words",
+                          where));
+    }
+    const auto& row = entry["palette"];
+    if (!row.is_number_integer() || row < 0 || row >= kPaletteCount) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s.palette must be an integer 0-7", where));
+    }
+    const int palette_bits = row.get<int>() << kPaletteShift;
+    for (size_t q = 0; q < def.words.size(); ++q) {
+      def.words[q] = ((*def.before)[q] & ~kPaletteMask) | palette_bits;
+    }
+  } else {
+    const char* quads_key = entry.contains("quads") ? "quads" : "words";
+    if (!entry.contains(quads_key)) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "%s needs four quads or a guarded palette row", where));
+    }
+    ASSIGN_OR_RETURN(def.words,
+                     ParseQuadWords(entry[quads_key], where + "." + quads_key));
   }
   return def;
 }
@@ -822,13 +847,13 @@ OverworldTile16DefineCommandHandler::Describe() const {
   Descriptor descriptor;
   descriptor.display_name = "Overworld Tile16 Define";
   descriptor.summary =
-      "Write tile16 definitions (4 tile8 quadrants with flip, palette and "
-      "priority) to explicit or auto-allocated free IDs. Dry run by default; "
-      "--out writes a copy, never the input. Lyra images keep valid CRCs.";
+      "Define four Tile8 quadrants or set one palette row on a guarded Tile16. "
+      "Dry run by default. --out writes a verified copy.";
   descriptor.todo_reference = "todo#oracle-z3ed-behavior";
   descriptor.entries = {
       {"--defs",
-       "JSON file or inline JSON: [{id|\"auto\", quads[4], before?, name?}]",
+       "JSON entries: {id, quads[4], before?, name?} or {id, before[4], "
+       "palette: 0..7}",
        ""},
       {"--world",
        "Target Tile16 table world: 0|lw (shared, default), 1|dw (OOST World "

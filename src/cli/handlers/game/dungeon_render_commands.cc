@@ -428,7 +428,9 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
         "A compiled build render requires its project context");
   }
   zelda3::LoadOptions load_options;
-  if (compiled != nullptr) {
+  // Both the compiled receipt and an object plan identify the original ROM
+  // body. Padding a vanilla image here would invalidate that identity.
+  if (compiled != nullptr || object_plan.has_value()) {
     load_options.expand_rom = false;
   }
   if (project_ != nullptr) {

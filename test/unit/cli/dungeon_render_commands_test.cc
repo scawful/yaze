@@ -1134,6 +1134,19 @@ class DungeonRenderObjectPlanTest : public ::testing::Test {
     baseline_ = rom_.vector();
   }
 
+  void InstallTestGraphics() {
+    const auto gfx = test::BuildGfxSheetTestRom();
+    const zelda3::GfxSheetPointerTables tables;
+    auto& bytes = rom_.mutable_vector();
+    for (const auto pc : {tables.bank, tables.high, tables.low}) {
+      std::copy_n(gfx.bytes.begin() + pc, tables.usable_rows,
+                  bytes.begin() + pc);
+    }
+    const auto start = test::GfxSheetTestRom::kSheetDataStart;
+    std::copy(gfx.bytes.begin() + start, gfx.bytes.end(),
+              bytes.begin() + start);
+  }
+
   void ExpectSourceUnchanged() {
     EXPECT_EQ(rom_.vector(), baseline_);
     EXPECT_FALSE(rom_.dirty());
@@ -1630,14 +1643,7 @@ TEST_F(DungeonRenderObjectPlanTest,
 
 TEST_F(DungeonRenderObjectPlanTest, FailedNativeLoadDoesNotPublishPng) {
   // Supply valid graphics so the command reaches the compiled object loader.
-  const auto gfx = test::BuildGfxSheetTestRom();
-  const zelda3::GfxSheetPointerTables tables;
-  auto& bytes = rom_.mutable_vector();
-  for (const auto pc : {tables.bank, tables.high, tables.low}) {
-    std::copy_n(gfx.bytes.begin() + pc, tables.usable_rows, bytes.begin() + pc);
-  }
-  const auto start = test::GfxSheetTestRom::kSheetDataStart;
-  std::copy(gfx.bytes.begin() + start, gfx.bytes.end(), bytes.begin() + start);
+  InstallTestGraphics();
   InstallCompiledObjectHook();
 
   const auto dir =
@@ -1947,6 +1953,31 @@ class DungeonApplyObjectPlanTest : public DungeonRenderObjectPlanTest {
     ASSERT_TRUE(handlers::IsNativeDungeonLayout(rom_));
   }
 };
+
+TEST_F(DungeonApplyObjectPlanTest, PreviewKeepsOneMiBPlanIdentity) {
+  InstallTestGraphics();
+  auto image = rom_.vector();
+  image.resize(test::GfxSheetTestRom::kRomSize);
+  ASSERT_TRUE(rom_.LoadFromData(image).ok());
+  FileBaseline();
+  const auto plan =
+      Plan(nlohmann::json::array({{{"op", "replace"},
+                                   {"index", 0},
+                                   {"before", Object(5, 10, 3)},
+                                   {"object", Object(5, 12, 3)}}}));
+  std::ofstream(plan_path_) << plan;
+  const auto png = directory_ / "preview.png";
+  handlers::DungeonRenderCommandHandler render;
+  std::string report;
+  const auto status = render.Run({"--room=0", "--output=" + png.string(),
+                                  "--object-plan=" + plan_path_.string()},
+                                 &rom_, &report);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_GT(std::filesystem::file_size(png), 0u);
+  EXPECT_EQ(rom_.vector(), image);
+  EXPECT_EQ(ReadBytes(source_), image);
+  EXPECT_TRUE(Apply(plan, true).ok());
+}
 
 TEST_F(DungeonApplyObjectPlanTest, DryRunAndOneSaveReopenMatchPreviewExactly) {
   const auto plan = Edits();
