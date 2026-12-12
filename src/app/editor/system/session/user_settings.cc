@@ -471,6 +471,8 @@ absl::Status LoadPreferencesFromIni(const std::filesystem::path& path,
     // Status Bar
     else if (key == "show_status_bar") {
       prefs->show_status_bar = (val == "1");
+    } else if (key == "emulator_force_game_input") {
+      prefs->emulator_force_game_input = (val == "1");
     } else if (key == "emulator_keep_running_in_background") {
       prefs->emulator_keep_running_in_background = (val == "1");
     } else if (key == "show_experimental_editors") {
@@ -637,6 +639,8 @@ absl::Status SavePreferencesToIni(const std::filesystem::path& path,
 
   // Status Bar
   ss << "show_status_bar=" << (prefs.show_status_bar ? 1 : 0) << "\n";
+  ss << "emulator_force_game_input="
+     << (prefs.emulator_force_game_input ? 1 : 0) << "\n";
   ss << "emulator_keep_running_in_background="
      << (prefs.emulator_keep_running_in_background ? 1 : 0) << "\n";
   ss << "show_experimental_editors="
@@ -1214,6 +1218,8 @@ absl::Status LoadPreferencesFromJson(const std::filesystem::path& path,
 
   if (root.contains("emulator")) {
     const auto& emulator = root["emulator"];
+    prefs->emulator_force_game_input =
+        emulator.value("force_game_input", prefs->emulator_force_game_input);
     prefs->emulator_keep_running_in_background =
         emulator.value("keep_running_in_background",
                        prefs->emulator_keep_running_in_background);
@@ -1496,6 +1502,7 @@ absl::Status SavePreferencesToJson(const std::filesystem::path& path,
   };
 
   root["emulator"] = {
+      {"force_game_input", prefs.emulator_force_game_input},
       {"keep_running_in_background", prefs.emulator_keep_running_in_background},
   };
 

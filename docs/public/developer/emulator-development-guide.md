@@ -104,6 +104,19 @@ These remaining issues are **straightforward to fix** compared to the timing/ins
    - Navigate to `View > Emulator` from the menu
    - Click the **Play (▶)** button in the emulator toolbar
 
+#### Keyboard input while editing text
+
+**Force Game Input** defaults to on. The game receives mapped keyboard keys
+even while a text field is active. Turn it off to keep typing from moving
+the player. Keyboard Config exposes the same choice as **Allow input while
+typing in UI**. Select **Apply Changes** there. The editor saves this choice
+under `emulator.force_game_input` and restores it on startup.
+
+For a headless regression check, run `yaze_test_unit` with
+`--gtest_filter=InputBackendTest.KeyboardCaptureHonorsForceGameInput:UserSettingsEmulatorTest.ForceGameInputSurvivesReload`.
+The tests inject keyboard events, check the first controller port and reload
+both settings from temporary storage. They require no game image.
+
 ### Method 2: Standalone Emulator (`yaze_emu`)
 
 For headless testing and debugging:

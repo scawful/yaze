@@ -9,7 +9,9 @@ namespace input {
 
 SDL3InputBackend::SDL3InputBackend() = default;
 
-SDL3InputBackend::~SDL3InputBackend() { Shutdown(); }
+SDL3InputBackend::~SDL3InputBackend() {
+  Shutdown();
+}
 
 bool SDL3InputBackend::Initialize(const InputConfig& config) {
   if (initialized_) {
@@ -49,7 +51,8 @@ void SDL3InputBackend::Shutdown() {
 }
 
 ControllerState SDL3InputBackend::Poll(int player) {
-  if (!initialized_) return ControllerState{};
+  if (!initialized_)
+    return ControllerState{};
 
   ControllerState state;
 
@@ -63,12 +66,6 @@ ControllerState SDL3InputBackend::Poll(int player) {
     // SDL3: SDL_GetKeyboardState returns const bool* instead of const Uint8*
     platform::KeyboardState keyboard_state = SDL_GetKeyboardState(nullptr);
 
-    // Respect ImGui text capture unless explicitly overridden
-    ImGuiIO& io = ImGui::GetIO();
-    if (io.WantTextInput && !config_.ignore_imgui_text_input) {
-      return ControllerState{};
-    }
-
     // Map keyboard to SNES buttons using SDL3 API
     // Use platform::IsKeyPressed helper to handle bool* vs Uint8* difference
     state.SetButton(
@@ -79,16 +76,14 @@ ControllerState SDL3InputBackend::Poll(int player) {
         SnesButton::Y,
         platform::IsKeyPressed(keyboard_state,
                                SDL_GetScancodeFromKey(config_.key_y, nullptr)));
-    state.SetButton(
-        SnesButton::SELECT,
-        platform::IsKeyPressed(
-            keyboard_state,
-            SDL_GetScancodeFromKey(config_.key_select, nullptr)));
-    state.SetButton(
-        SnesButton::START,
-        platform::IsKeyPressed(
-            keyboard_state,
-            SDL_GetScancodeFromKey(config_.key_start, nullptr)));
+    state.SetButton(SnesButton::SELECT,
+                    platform::IsKeyPressed(
+                        keyboard_state,
+                        SDL_GetScancodeFromKey(config_.key_select, nullptr)));
+    state.SetButton(SnesButton::START,
+                    platform::IsKeyPressed(
+                        keyboard_state,
+                        SDL_GetScancodeFromKey(config_.key_start, nullptr)));
     state.SetButton(
         SnesButton::UP,
         platform::IsKeyPressed(
@@ -101,11 +96,10 @@ ControllerState SDL3InputBackend::Poll(int player) {
         SnesButton::LEFT,
         platform::IsKeyPressed(
             keyboard_state, SDL_GetScancodeFromKey(config_.key_left, nullptr)));
-    state.SetButton(
-        SnesButton::RIGHT,
-        platform::IsKeyPressed(
-            keyboard_state,
-            SDL_GetScancodeFromKey(config_.key_right, nullptr)));
+    state.SetButton(SnesButton::RIGHT,
+                    platform::IsKeyPressed(
+                        keyboard_state,
+                        SDL_GetScancodeFromKey(config_.key_right, nullptr)));
     state.SetButton(
         SnesButton::A,
         platform::IsKeyPressed(keyboard_state,
@@ -122,14 +116,17 @@ ControllerState SDL3InputBackend::Poll(int player) {
         SnesButton::R,
         platform::IsKeyPressed(keyboard_state,
                                SDL_GetScancodeFromKey(config_.key_r, nullptr)));
-
-    // Poll gamepad if enabled
-    if (config_.enable_gamepad) {
-      PollGamepad(state, player);
-    }
   } else {
-    // Event-based mode (use cached event state)
     state = event_state_;
+  }
+
+  // Text capture applies to the keyboard only.
+  if (!config_.ignore_imgui_text_input && ImGui::GetCurrentContext() &&
+      ImGui::GetIO().WantTextInput) {
+    state.Clear();
+  }
+  if (config_.continuous_polling && config_.enable_gamepad) {
+    PollGamepad(state, player);
   }
 
   return state;
@@ -139,7 +136,8 @@ void SDL3InputBackend::PollGamepad(ControllerState& state, int player) {
   int gamepad_index = (player > 0 && player <= 4) ? player - 1 : 0;
   platform::GamepadHandle gamepad = gamepads_[gamepad_index];
 
-  if (!gamepad) return;
+  if (!gamepad)
+    return;
 
   // Map gamepad buttons to SNES buttons using SDL3 Gamepad API
   // SDL3 uses SDL_GAMEPAD_BUTTON_* with directional naming (SOUTH, EAST, etc.)
@@ -155,7 +153,8 @@ void SDL3InputBackend::PollGamepad(ControllerState& state, int player) {
   if (platform::GetGamepadButton(gamepad, platform::kGamepadButtonY)) {
     state.SetButton(SnesButton::Y, true);
   }
-  if (platform::GetGamepadButton(gamepad, platform::kGamepadButtonLeftShoulder)) {
+  if (platform::GetGamepadButton(gamepad,
+                                 platform::kGamepadButtonLeftShoulder)) {
     state.SetButton(SnesButton::L, true);
   }
   if (platform::GetGamepadButton(gamepad,
@@ -184,8 +183,10 @@ void SDL3InputBackend::PollGamepad(ControllerState& state, int player) {
   }
 
   // Left analog stick for D-pad (with deadzone)
-  int16_t axis_x = platform::GetGamepadAxis(gamepad, platform::kGamepadAxisLeftX);
-  int16_t axis_y = platform::GetGamepadAxis(gamepad, platform::kGamepadAxisLeftY);
+  int16_t axis_x =
+      platform::GetGamepadAxis(gamepad, platform::kGamepadAxisLeftX);
+  int16_t axis_y =
+      platform::GetGamepadAxis(gamepad, platform::kGamepadAxisLeftY);
 
   if (axis_x < -kAxisDeadzone) {
     state.SetButton(SnesButton::LEFT, true);
@@ -201,7 +202,8 @@ void SDL3InputBackend::PollGamepad(ControllerState& state, int player) {
 }
 
 void SDL3InputBackend::ProcessEvent(void* event) {
-  if (!initialized_ || !event) return;
+  if (!initialized_ || !event)
+    return;
 
   SDL_Event* sdl_event = static_cast<SDL_Event*>(event);
 
@@ -227,7 +229,8 @@ void SDL3InputBackend::HandleGamepadEvent(const SDL_Event& event) {
       if (!gamepads_[i]) {
         gamepads_[i] = SDL_OpenGamepad(event.gdevice.which);
         if (gamepads_[i]) {
-          LOG_INFO("InputBackend", "SDL3 Gamepad connected for player %d", i + 1);
+          LOG_INFO("InputBackend", "SDL3 Gamepad connected for player %d",
+                   i + 1);
         }
         break;
       }
@@ -239,7 +242,8 @@ void SDL3InputBackend::HandleGamepadEvent(const SDL_Event& event) {
           SDL_GetGamepadID(gamepads_[i]) == event.gdevice.which) {
         SDL_CloseGamepad(gamepads_[i]);
         gamepads_[i] = nullptr;
-        LOG_INFO("InputBackend", "SDL3 Gamepad disconnected for player %d", i + 1);
+        LOG_INFO("InputBackend", "SDL3 Gamepad disconnected for player %d",
+                 i + 1);
         break;
       }
     }
@@ -251,21 +255,20 @@ void SDL3InputBackend::HandleGamepadEvent(const SDL_Event& event) {
       if (!gamepads_[i]) {
         gamepads_[i] = platform::OpenGamepad(event.cdevice.which);
         if (gamepads_[i]) {
-          LOG_INFO("InputBackend", "Gamepad connected for player " +
-                                       std::to_string(i + 1));
+          LOG_INFO("InputBackend",
+                   "Gamepad connected for player " + std::to_string(i + 1));
         }
         break;
       }
     }
   } else if (event.type == SDL_CONTROLLERDEVICEREMOVED) {
     for (int i = 0; i < 4; ++i) {
-      if (gamepads_[i] && SDL_JoystickInstanceID(
-                              SDL_GameControllerGetJoystick(gamepads_[i])) ==
-                              event.cdevice.which) {
+      if (gamepads_[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(
+                              gamepads_[i])) == event.cdevice.which) {
         platform::CloseGamepad(gamepads_[i]);
         gamepads_[i] = nullptr;
-        LOG_INFO("InputBackend", "Gamepad disconnected for player " +
-                                     std::to_string(i + 1));
+        LOG_INFO("InputBackend",
+                 "Gamepad disconnected for player " + std::to_string(i + 1));
         break;
       }
     }
@@ -301,7 +304,9 @@ void SDL3InputBackend::UpdateEventState(int keycode, bool pressed) {
     event_state_.SetButton(SnesButton::RIGHT, pressed);
 }
 
-InputConfig SDL3InputBackend::GetConfig() const { return config_; }
+InputConfig SDL3InputBackend::GetConfig() const {
+  return config_;
+}
 
 void SDL3InputBackend::SetConfig(const InputConfig& config) {
   config_ = config;
@@ -318,9 +323,13 @@ void SDL3InputBackend::SetConfig(const InputConfig& config) {
   }
 }
 
-std::string SDL3InputBackend::GetBackendName() const { return "SDL3"; }
+std::string SDL3InputBackend::GetBackendName() const {
+  return "SDL3";
+}
 
-bool SDL3InputBackend::IsInitialized() const { return initialized_; }
+bool SDL3InputBackend::IsInitialized() const {
+  return initialized_;
+}
 
 }  // namespace input
 }  // namespace emu

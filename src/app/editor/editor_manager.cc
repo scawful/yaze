@@ -1924,6 +1924,20 @@ void EditorManager::InitializeServices() {
         });
   }
   agent_ui_->ApplyUserSettingsDefaults();
+  auto input_config = emulator_.input_manager().GetConfig();
+  input_config.ignore_imgui_text_input =
+      user_settings_.prefs().emulator_force_game_input;
+  emulator_.SetInputConfig(input_config);
+  emulator_.set_input_config_changed_callback(
+      [this](const emu::input::InputConfig& config) {
+        auto& force = user_settings_.prefs().emulator_force_game_input;
+        if (force != config.ignore_imgui_text_input) {
+          force = config.ignore_imgui_text_input;
+          settings_dirty_ = true;
+          settings_dirty_timestamp_ = TimingManager::Get().GetElapsedTime();
+        }
+      });
+
   // Apply sprite naming preference globally.
   yaze::zelda3::SetPreferHmagicSpriteNames(
       user_settings_.prefs().prefer_hmagic_sprite_names);

@@ -23,7 +23,8 @@ class InputManager {
                       InputBackendFactory::BackendType::SDL2);
   void Initialize(std::unique_ptr<IInputBackend> backend);
   void Shutdown();
-  void Poll(Snes* snes, int player = 1);
+  // Zero-based SNES controller port.
+  void Poll(Snes* snes, int player = 0);
   void ProcessEvent(void* event);
 
   IInputBackend* backend() { return backend_.get(); }
