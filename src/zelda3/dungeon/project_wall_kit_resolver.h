@@ -81,6 +81,7 @@ class ProjectWallKitResolver {
     std::string name;
     std::string words;
     std::string kit;
+    bool blank_column_caps = false;
     std::optional<std::array<uint8_t, 5>> diagonal_face_palettes;
   };
 
@@ -108,6 +109,8 @@ class ProjectWallKitResolver {
     std::set<int> native_grand_exit_rooms;
   };
 
+  absl::Status LoadProfileWords(const ProfileSpec& spec,
+                                CachedProfileAssets& assets) const;
   absl::StatusOr<const CachedProfileAssets*> LoadProfileAssets(
       const std::string& profile_name) const;
   absl::StatusOr<const CachedProfileAssets*> LoadKitAssets(

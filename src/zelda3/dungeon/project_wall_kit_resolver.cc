@@ -479,6 +479,14 @@ ProjectWallKitResolver::LoadFromCodeFolder(
           resolver.kit_ids_.insert(spec.kit);
         }
       }
+      if (HasNonNullField(entry, "column_caps")) {
+        if (entry.at("column_caps") != "blank") {
+          return absl::DataLossError(absl::StrFormat(
+              "Profile '%s' requires column_caps to be blank or unset",
+              spec.name));
+        }
+        spec.blank_column_caps = true;
+      }
       if (abyss_world && spec.kit.empty() && entry.contains("diag_both") &&
           entry["diag_both"] == "face") {
         const auto pal = entry.find("diag_both_pal");
@@ -741,6 +749,31 @@ std::filesystem::path ProjectWallKitResolver::KitJsonPath(
   return *path_or;
 }
 
+absl::Status ProjectWallKitResolver::LoadProfileWords(
+    const ProfileSpec& spec, CachedProfileAssets& assets) const {
+  ASSIGN_OR_RETURN(auto path,
+                   ResolveSafeSubpath(wall_profiles_dir_, spec.words));
+  ASSIGN_OR_RETURN(auto words, DungeonWallWordsFile::LoadFromFile(path));
+  assets.profile_id = spec.id;
+  assets.class_words = words.classes();
+
+  // Match gen_wall_profiles.py before applying the kit's character map.
+  // Door-flank columns retain their native inner words and flips. Only the
+  // two cells extending into the ceiling get the ceiling tile.
+  if (spec.blank_column_caps) {
+    constexpr uint16_t kCeiling = 0x3C15;
+    assets.class_words[0x005] = {kCeiling, 0x0960, 0x0940, 0x0970,
+                                 kCeiling, 0x4960, 0x4940, 0x4970};
+    assets.class_words[0x006] = {0x8970, 0x8940, 0x8960, kCeiling,
+                                 0xC970, 0xC940, 0xC960, kCeiling};
+    assets.class_words[0x065] = {kCeiling, 0x0961, 0x0941, 0x0971,
+                                 kCeiling, 0x8961, 0x8941, 0x8971};
+    assets.class_words[0x066] = {0x4971, 0x4941, 0x4961, kCeiling,
+                                 0xC971, 0xC941, 0xC961, kCeiling};
+  }
+  return absl::OkStatus();
+}
+
 absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
     const std::string& kit_id, CachedProfileAssets* assets) const {
   ASSIGN_OR_RETURN(auto owner, ResolvePreviewKit(kits_dir_, kit_id));
@@ -752,17 +785,7 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
       HasNonNullField(kit_json, "profile") && kit_json["profile"].is_string()) {
     const auto prof_it = profiles_.find(kit_json["profile"].get<std::string>());
     if (prof_it != profiles_.end()) {
-      assets->profile_id = prof_it->second.id;
-      auto words_path_or =
-          ResolveSafeSubpath(wall_profiles_dir_, prof_it->second.words);
-      if (!words_path_or.ok()) {
-        return words_path_or.status();
-      }
-      auto words_or = DungeonWallWordsFile::LoadFromFile(*words_path_or);
-      if (!words_or.ok()) {
-        return words_or.status();
-      }
-      assets->class_words = words_or->classes();
+      RETURN_IF_ERROR(LoadProfileWords(prof_it->second, *assets));
     }
   }
 
@@ -1099,18 +1122,8 @@ ProjectWallKitResolver::LoadProfileAssets(
   }
   const ProfileSpec& spec = prof_it->second;
 
-  auto words_path_or = ResolveSafeSubpath(wall_profiles_dir_, spec.words);
-  if (!words_path_or.ok()) {
-    return words_path_or.status();
-  }
-  auto words_or = DungeonWallWordsFile::LoadFromFile(*words_path_or);
-  if (!words_or.ok()) {
-    return words_or.status();
-  }
-
   CachedProfileAssets assets;
-  assets.profile_id = spec.id;
-  assets.class_words = words_or->classes();
+  RETURN_IF_ERROR(LoadProfileWords(spec, assets));
 
   // The wall compiler expands diag_both=face after reading the authored
   // classes. Colors follow characters from void to floor, even when flipped.
@@ -1152,18 +1165,10 @@ ProjectWallKitResolver::LoadKitAssets(const std::string& kit_id) const {
   if (!matched_profile.empty()) {
     const auto prof_it = profiles_.find(matched_profile);
     if (prof_it != profiles_.end()) {
-      assets.profile_id = prof_it->second.id;
-      if (!prof_it->second.words.empty()) {
-        auto words_path_or =
-            ResolveSafeSubpath(wall_profiles_dir_, prof_it->second.words);
-        if (!words_path_or.ok()) {
-          return words_path_or.status();
-        }
-        auto words_or = DungeonWallWordsFile::LoadFromFile(*words_path_or);
-        if (!words_or.ok()) {
-          return words_or.status();
-        }
-        assets.class_words = words_or->classes();
+      if (prof_it->second.words.empty()) {
+        assets.profile_id = prof_it->second.id;
+      } else {
+        RETURN_IF_ERROR(LoadProfileWords(prof_it->second, assets));
       }
     }
   }

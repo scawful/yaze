@@ -98,6 +98,68 @@ TEST(ProjectWallKitResolverTest, AbyssGroupPrecedesOrdinaryInEitherOrder) {
   EXPECT_EQ((*abyss)->ProfileNameForRoom(0xAC), "ordinary");
 }
 
+TEST(ProjectWallKitResolverTest, BlankColumnCapsPrecedeKitCharacterMapping) {
+  TempCodeFolder folder;
+  folder.WriteFile("Dungeons/Data/wall_profiles/wall_profiles.json", R"({
+    "profiles": [
+      {"id":2,"name":"wood","words":"wood.json","kit":"beam","column_caps":"blank"},
+      {"id":3,"name":"decor","words":"wood.json"},
+      {"id":4,"name":"ordinary","words":"wood.json","column_caps":null}
+    ],
+    "groups": [{"profile":"wood","rooms":["021"]},
+               {"profile":"decor","rooms":["098"]}]
+  })");
+  folder.WriteFile("Dungeons/Data/wall_profiles/wood.json", R"({
+    "profile":"wood","classes":{"001":["$0840","$0841","$0842","$0843",
+                                      "$0844","$0845","$0846","$0847"]}
+  })");
+  folder.WriteFile("Dungeons/Data/kits/beam.kit.json", R"({
+    "kit":"beam","profile":"wood","char_map":{"015":"180","160":"181"}
+  })");
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  auto resolver = ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+  ASSERT_TRUE(resolver.ok() && resolver->has_value());
+  const auto& r = **resolver;
+  for (const auto& result :
+       {r.ResolveForRoom(0x21, rom), r.ResolveForProfile("wood", rom),
+        r.ResolveForKit("beam", rom)}) {
+    ASSERT_TRUE(result.ok() && result->has_value()) << result.status();
+    const auto& words = (*result)->class_words;
+    ASSERT_EQ(words.size(), 5u);
+    EXPECT_EQ(words.at(0x001).front(), 0x0840);
+    EXPECT_EQ(words.at(0x005),
+              (std::vector<uint16_t>{0x3D80, 0x0981, 0x0940, 0x0970, 0x3D80,
+                                     0x4981, 0x4940, 0x4970}));
+    EXPECT_EQ(words.at(0x006),
+              (std::vector<uint16_t>{0x8970, 0x8940, 0x8981, 0x3D80, 0xC970,
+                                     0xC940, 0xC981, 0x3D80}));
+    EXPECT_EQ(words.at(0x065),
+              (std::vector<uint16_t>{0x3D80, 0x0961, 0x0941, 0x0971, 0x3D80,
+                                     0x8961, 0x8941, 0x8971}));
+    EXPECT_EQ(words.at(0x066),
+              (std::vector<uint16_t>{0x4971, 0x4941, 0x4961, 0x3D80, 0xC971,
+                                     0xC941, 0xC961, 0x3D80}));
+  }
+  for (const auto& result :
+       {r.ResolveForRoom(0x98, rom), r.ResolveForProfile("ordinary", rom)}) {
+    ASSERT_TRUE(result.ok() && result->has_value()) << result.status();
+    EXPECT_EQ((*result)->class_words.size(), 1u);
+    EXPECT_EQ((*result)->class_words.at(0x001).front(), 0x0840);
+  }
+}
+
+TEST(ProjectWallKitResolverTest, RejectsUnrecognizedColumnCaps) {
+  TempCodeFolder folder;
+  folder.WriteFile("Dungeons/Data/wall_profiles/wall_profiles.json", R"({
+    "profiles":[{"id":2,"name":"wood","words":"wood.json","column_caps":"erase"}],
+    "groups":[]
+  })");
+  auto resolver = ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+  EXPECT_EQ(resolver.status().code(), absl::StatusCode::kDataLoss);
+  EXPECT_NE(resolver.status().message().find("column_caps"), std::string::npos);
+}
+
 TEST(ProjectWallKitResolverTest, AbyssFacePaletteFollowsFlippedCharacters) {
   TempCodeFolder folder;
   folder.WriteFile("Dungeons/Data/wall_profiles/wall_profiles.json", R"({
