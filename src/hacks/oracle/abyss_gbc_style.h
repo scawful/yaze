@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -136,6 +137,14 @@ struct StyleView {
   std::map<uint16_t, std::vector<uint8_t>> sheet_overrides;
   // 90 colors; see Room::SetDungeonPaletteOverride.
   gfx::SnesPalette palette;
+  // Room-specific header substitutions belong to a per-room copy, never
+  // the shared style or the saved dungeon header.
+  struct Header {
+    uint8_t main_blockset;
+    uint8_t secondary_blockset;
+    uint8_t palette;
+  };
+  std::optional<Header> header;
 };
 
 // Decodes `style`'s generated sheets from `data_dir` and its palette words.

@@ -3,6 +3,7 @@
 #include <string>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/dungeon/dungeon_abyss_gbc_controls.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/project.h"
@@ -14,10 +15,14 @@
 namespace yaze::editor {
 
 void DungeonProjectWallKitController::SetProject(
-    const project::YazeProject* project) {
+    const project::YazeProject* project, DungeonAbyssGbcController* worlds) {
+  if (project_ != project)
+    live_palette_overrides_.clear();
   project_ = project;
+  worlds_ = worlds;
   loaded_ = false;
   resolver_.reset();
+  abyss_resolver_.reset();
   applied_.clear();
   code_folder_.clear();
   load_status_ = absl::OkStatus();
@@ -45,6 +50,8 @@ void DungeonProjectWallKitController::EnsureLoaded() {
 void DungeonProjectWallKitController::Reload() {
   loaded_ = true;
   resolver_.reset();
+  abyss_resolver_.reset();
+  abyss_status_ = absl::OkStatus();
   applied_.clear();
   code_folder_.clear();
   ++generation_;
@@ -67,13 +74,32 @@ void DungeonProjectWallKitController::ApplyToRoom(zelda3::Room& room) {
   if (enabled_) {
     EnsureLoaded();
   }
+  const bool abyss = worlds_ && worlds_->UsesAbyssWorld(room.id());
+  if (worlds_)
+    room.SetAbyssWorldPreview(abyss);
   auto& applied = applied_[room.id()];
-  if (applied.generation != generation_ || applied.rom != room.rom()) {
+  if (applied.generation != generation_ || applied.rom != room.rom() ||
+      applied.abyss != abyss) {
     applied.profile.reset();
     applied.status = absl::OkStatus();
-    if (enabled_ && resolver_ && resolver_->HasRoom(room.id()) &&
+    if (enabled_ && abyss && resolver_ && !abyss_resolver_ &&
+        abyss_status_.ok()) {
+      auto loaded = zelda3::ProjectWallKitResolver::LoadFromCodeFolder(
+          code_folder_, /*abyss_world=*/true);
+      if (loaded.ok())
+        abyss_resolver_ = std::move(*loaded);
+      else
+        abyss_status_ = loaded.status();
+    }
+    if (abyss)
+      applied.status = abyss_status_;
+    // As in BindDungeonRenderProject, only wall words carry over. The
+    // alternate world's generated sheets and palette supply the art.
+    const auto& source = abyss ? abyss_resolver_ : resolver_;
+    if (enabled_ && source && source->HasRoom(room.id()) &&
+        (!abyss || source->KitNameForRoom(room.id()).empty()) &&
         room.rom() != nullptr && room.rom()->is_loaded()) {
-      auto resolved = resolver_->ResolveForRoom(room.id(), *room.rom());
+      auto resolved = source->ResolveForRoom(room.id(), *room.rom());
       if (resolved.ok()) {
         applied.profile = std::move(*resolved);
       } else {
@@ -81,6 +107,7 @@ void DungeonProjectWallKitController::ApplyToRoom(zelda3::Room& room) {
       }
     }
     applied.generation = generation_;
+    applied.abyss = abyss;
     applied.rom = room.rom();
   }
 
@@ -130,7 +157,9 @@ void DungeonProjectWallKitController::DrawRoomControls(zelda3::Room& room) {
     return;
   }
   const int room_id = room.id();
-  if (!resolver_->HasRoom(room_id)) {
+  const bool abyss = worlds_ && worlds_->UsesAbyssWorld(room_id);
+  if (!resolver_->HasRoom(room_id) &&
+      !(abyss && abyss_resolver_ && abyss_resolver_->HasRoom(room_id))) {
     return;
   }
 
@@ -156,8 +185,19 @@ void DungeonProjectWallKitController::DrawRoomControls(zelda3::Room& room) {
     ApplyToRoom(room);
   }
 
-  const std::string profile_name = resolver_->ProfileNameForRoom(room_id);
-  const std::string kit_name = resolver_->KitNameForRoom(room_id);
+  const auto& source = abyss ? abyss_resolver_ : resolver_;
+  if (abyss && !abyss_status_.ok()) {
+    ImGui::TextColored(gui::GetWarningColor(), "%s",
+                       std::string(abyss_status_.message()).c_str());
+    return;
+  }
+  if (!source || !source->HasRoom(room_id) ||
+      (abyss && !source->KitNameForRoom(room_id).empty())) {
+    ImGui::TextDisabled("No project wall profile for this view");
+    return;
+  }
+  const std::string profile_name = source->ProfileNameForRoom(room_id);
+  const std::string kit_name = source->KitNameForRoom(room_id);
   std::string label =
       kit_name.empty() ? profile_name
                        : absl::StrFormat("%s (kit %s)", profile_name, kit_name);

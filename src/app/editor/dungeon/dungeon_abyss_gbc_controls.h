@@ -14,6 +14,7 @@
 #include "hacks/oracle/abyss_gbc_style.h"
 
 namespace yaze {
+class Rom;
 namespace project {
 struct YazeProject;
 }  // namespace project
@@ -64,6 +65,7 @@ class DungeonAbyssGbcController {
  private:
   struct Applied {
     uint64_t generation = 0;
+    const Rom* rom = nullptr;
     std::shared_ptr<const zelda3::abyss_gbc::StyleView> view;
   };
 

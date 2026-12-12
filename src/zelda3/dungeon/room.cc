@@ -1300,6 +1300,14 @@ gfx::SnesPalette Room::ResolveActiveDungeonPalette() const {
     ApplyBackgroundPaletteOverrides(background_palette_overrides_, &palette);
     return palette;
   }
+  // Keep the generated palette separate from an explicit palette edit, so
+  // entering and leaving an alternate world cannot overwrite the edit.
+  if (abyss_style_preview_ && !abyss_style_preview_->palette.empty() &&
+      !palette_preview_) {
+    auto palette = abyss_style_preview_->palette;
+    ApplyBackgroundPaletteOverrides(background_palette_overrides_, &palette);
+    return palette;
+  }
   if (!game_data_ || game_data_->palette_groups.dungeon_main.empty()) {
     return {};
   }
@@ -1370,6 +1378,22 @@ void Room::LoadRoomGraphics(std::optional<uint8_t> entrance_blockset) {
     LOG_ERROR("Room", "%s", compiled.status().ToString().c_str());
     return;
   }
+  // Use render-local rows. SetBlockset/SetPalette would dirty the saved room
+  // and SetRenderEntranceBlockset would leak the alternate main row on exit.
+  const auto* header =
+      abyss_world_preview_ && abyss_style_preview_ &&
+              abyss_style_preview_->header &&
+              wall_kit_preview_mode_ == WallKitPreviewMode::kAuto &&
+              compiled_wall_profile_ && compiled_wall_profile_->profile_id == 4
+          ? &*abyss_style_preview_->header
+          : nullptr;
+  if (header) {
+    compiled_wall_profile_->blockset = header->secondary_blockset;
+    if (!palette_preview_ &&
+        header->palette < game_data_->paletteset_ids.size())
+      compiled_wall_profile_->palette =
+          game_data_->paletteset_ids[header->palette][0];
+  }
   const uint8_t render_blockset =
       compiled_wall_profile_ && compiled_wall_profile_->blockset != 0xFF
           ? compiled_wall_profile_->blockset
@@ -1377,7 +1401,8 @@ void Room::LoadRoomGraphics(std::optional<uint8_t> entrance_blockset) {
   const auto& room_gfx = game_data_->room_blockset_ids;
   const auto& sprite_gfx = game_data_->spriteset_ids;
   const uint8_t requested_main_blockset =
-      entrance_blockset.value_or(render_entrance_blockset_);
+      header ? header->main_blockset
+             : entrance_blockset.value_or(render_entrance_blockset_);
   // The game takes the main blockset ($0AA1) from the entrance the dungeon
   // was entered through, never from the room header. Without an explicit
   // entrance, use the room's dungeon default (room_default_entrance.h); the
@@ -1655,9 +1680,7 @@ void Room::SetAbyssStylePreview(
     return;
   abyss_style_preview_ = std::move(view);
   compiled_wall_profile_loaded_ = false;
-  SetDungeonPaletteOverride(abyss_style_preview_
-                                ? std::optional(abyss_style_preview_->palette)
-                                : std::nullopt);
+  MarkGraphicsDirty();
 }
 
 const uint8_t* Room::GraphicsSheetSource(int sheet_id) const {
@@ -1934,6 +1957,8 @@ absl::Status Room::RenderRoomGraphicsChecked() {
   const int palette_id = ResolveRenderPaletteId();
   const bool palette_overridden = (dungeon_palette_override_.has_value() &&
                                    !dungeon_palette_override_->empty()) ||
+                                  (abyss_style_preview_ && !palette_preview_ &&
+                                   !abyss_style_preview_->palette.empty()) ||
                                   HasWallKitExpandedPalette();
   auto bg1_palette = ResolveActiveDungeonPalette();
 

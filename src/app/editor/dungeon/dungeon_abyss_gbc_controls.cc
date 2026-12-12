@@ -9,6 +9,7 @@
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "core/project.h"
+#include "hacks/oracle/room_preview_rules.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/room.h"
 
@@ -137,14 +138,28 @@ std::string DungeonAbyssGbcController::GeneratedStyleForRoom(
 void DungeonAbyssGbcController::ApplyToRoom(zelda3::Room& room) {
   const bool abyss = UsesAbyssWorld(room.id());
   auto& applied = applied_[room.id()];
-  if (applied.generation != generation_) {
+  if (applied.generation != generation_ || applied.rom != room.rom()) {
     applied.view.reset();
     if (abyss) {
       const auto assignment = config_->StyleForRoom(room.id());
       if (assignment.style)
         applied.view = ViewForStyle(assignment.style->name);
+      if (applied.view && room.id() == 0xAC && room.rom() && project_) {
+        auto meta = zelda3::LoadWallKitMetadata(*room.rom());
+        if (meta.ok()) {
+          auto header = zelda3::room_preview_rules::AbyssHeader(
+              room.id(), room.rom()->vector(), *meta,
+              project_->GetAbsolutePath(project_->code_folder));
+          if (header) {
+            auto local = std::make_shared<abyss::StyleView>(*applied.view);
+            local->header = header;
+            applied.view = std::move(local);
+          }
+        }
+      }
     }
     applied.generation = generation_;
+    applied.rom = room.rom();
   }
   room.SetAbyssWorldPreview(abyss);
   room.SetAbyssStylePreview(applied.view);

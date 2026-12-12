@@ -142,7 +142,7 @@ void DungeonEditorV2::SetDependencies(const EditorDependencies& deps) {
   Editor::SetDependencies(deps);
   room_selector_.SetProject(deps.project);
   abyss_gbc_.SetProject(deps.project);
-  project_wall_kits_.SetProject(deps.project);
+  project_wall_kits_.SetProject(deps.project, &abyss_gbc_);
   InvalidateGraphicsKitIndex();
   if (entrance_navigator_panel_)
     entrance_navigator_panel_->SetProject(deps.project);

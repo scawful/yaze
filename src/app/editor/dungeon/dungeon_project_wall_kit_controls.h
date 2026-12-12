@@ -20,13 +20,15 @@ class Room;
 }  // namespace zelda3
 
 namespace editor {
+class DungeonAbyssGbcController;
 
 // Applies project-source wall-kit profiles (wall_profiles.json + kits/*.kit.json)
 // as a read-only fallback on rooms when the loaded ROM does not have compiled
 // WKPM metadata. Compiled ROM profiles always take precedence automatically.
 class DungeonProjectWallKitController {
  public:
-  void SetProject(const project::YazeProject* project);
+  void SetProject(const project::YazeProject* project,
+                  DungeonAbyssGbcController* worlds = nullptr);
 
   bool available();
   bool enabled() const { return enabled_; }
@@ -49,6 +51,7 @@ class DungeonProjectWallKitController {
  private:
   struct Applied {
     uint64_t generation = 0;
+    bool abyss = false;
     const Rom* rom = nullptr;
     absl::Status status;
     std::optional<zelda3::WallKitRoomProfile> profile;
@@ -57,10 +60,13 @@ class DungeonProjectWallKitController {
   void EnsureLoaded();
 
   const project::YazeProject* project_ = nullptr;
+  DungeonAbyssGbcController* worlds_ = nullptr;
   std::filesystem::path code_folder_;
   bool loaded_ = false;
   absl::Status load_status_;
   std::optional<zelda3::ProjectWallKitResolver> resolver_;
+  std::optional<zelda3::ProjectWallKitResolver> abyss_resolver_;
+  absl::Status abyss_status_;
   bool enabled_ = true;
   uint64_t generation_ = 1;
   std::unordered_map<int, Applied> applied_;

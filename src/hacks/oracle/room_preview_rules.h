@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/source_artifact_publisher.h"
+#include "hacks/oracle/abyss_gbc_style.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 
 namespace yaze::zelda3::room_preview_rules {
@@ -79,6 +80,23 @@ inline bool MatchesProjectWallSelector(const std::filesystem::path& code) {
   const auto selector = core::ComputeSourceArtifactFileSha256(
       code / "Dungeons" / "wall_profile_selector.asm");
   return selector.ok() && *selector == kWallSelector;
+}
+
+// The caller selects the alternate world. Require the matching pre-crystal
+// graphics branch independently of any user-selected style or palette.
+inline std::optional<abyss_gbc::StyleView::Header> AbyssHeader(
+    int room, const std::vector<uint8_t>& bytes,
+    const std::optional<DungeonWallKitMetadata>& metadata,
+    const std::filesystem::path& code) {
+  if (room != 0xAC)
+    return std::nullopt;
+  const bool verified =
+      metadata ? CompiledAbyssProfile(bytes, *metadata, room) == 4 &&
+                     MatchesAbyssHeader(bytes)
+               : !code.empty() && MatchesProjectWallSelector(code);
+  if (!verified)
+    return std::nullopt;
+  return abyss_gbc::StyleView::Header{0x0D, 0x0D, 0x18};
 }
 
 // WSR3 does not describe the extra dispatch in WallSel_Sub1, the palette

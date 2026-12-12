@@ -629,18 +629,14 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   if (abyss_view && room_id == 0xAC && !try_kit) {
     namespace rules = zelda3::room_preview_rules;
     ASSIGN_OR_RETURN(const auto meta, zelda3::LoadWallKitMetadata(active_rom));
-    const bool volcanic =
-        meta
-            ? (rules::CompiledAbyssProfile(active_rom.vector(), *meta,
-                                           room_id) == 4 &&
-               rules::MatchesAbyssHeader(active_rom.vector()))
-            : (req.project_wall_profile_fallback &&
-               req.project_wall_profile_fallback->profile_id == 4 && project_ &&
-               rules::MatchesProjectWallSelector(
-                   project_->GetAbsolutePath(project_->code_folder)));
-    if (volcanic) {
+    const auto header = rules::AbyssHeader(
+        room_id, active_rom.vector(), meta,
+        project_ ? project_->GetAbsolutePath(project_->code_folder) : "");
+    if (header &&
+        (meta || (req.project_wall_profile_fallback &&
+                  req.project_wall_profile_fallback->profile_id == 4))) {
       req.preview_header = app::service::RenderRequest::PreviewHeader{
-          .main_blockset = 0x0D, .secondary_blockset = 0x0D, .palette = 0x18};
+          header->main_blockset, header->secondary_blockset, header->palette};
     }
   }
 
