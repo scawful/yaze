@@ -1,4 +1,5 @@
 #include "cli/handlers/game/dungeon_render_commands.h"
+#include "cli/handlers/game/dungeon_commands.h"
 #include "cli/handlers/game/dungeon_edit_commands.h"
 #include "cli/handlers/game/dungeon_render_object_plan.h"
 #include "cli/handlers/game/dungeon_tile_type_commands.h"
@@ -1592,6 +1593,39 @@ TEST_F(DungeonRenderObjectPlanTest,
                                            rom_, 0, plan, &protected_allocation)
                                            .status()));
   ExpectSourceUnchanged();
+}
+
+TEST_F(DungeonRenderObjectPlanTest,
+       ListObjectsDistinguishesFailedAndEmptyLoads) {
+  InstallCompiledObjectHook();
+  rom_.set_filename("");  // Use the in-memory ROM without a filesystem binding.
+  handlers::DungeonListObjectsCommandHandler handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--room=0x37", "--format=json"}, &rom_, &output);
+  ASSERT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  const auto failed = nlohmann::json::parse(output).at("Dungeon Room Objects");
+  EXPECT_EQ(failed.at("status"), "error");
+  EXPECT_EQ(failed.at("error"), status.ToString());
+  EXPECT_NE(status.message().find("explicit runtime water state"),
+            std::string_view::npos);
+  EXPECT_FALSE(failed.contains("objects"));
+  EXPECT_FALSE(failed.contains("total_objects"));
+
+  for (const auto& [room, count] : {std::pair{"0x31", 0}, {"0x00", 2}}) {
+    ASSERT_TRUE(handler
+                    .Run({std::string("--room=") + room, "--format=json"},
+                         &rom_, &output)
+                    .ok())
+        << output;
+    const auto result =
+        nlohmann::json::parse(output).at("Dungeon Room Objects");
+    EXPECT_EQ(result.at("status"), "success");
+    EXPECT_EQ(result.at("total_objects"), count);
+    EXPECT_EQ(result.at("objects").size(), count);
+  }
+  EXPECT_EQ(rom_.vector(), baseline_);
+  EXPECT_FALSE(rom_.dirty());
 }
 
 TEST_F(DungeonRenderObjectPlanTest, FailedNativeLoadDoesNotPublishPng) {

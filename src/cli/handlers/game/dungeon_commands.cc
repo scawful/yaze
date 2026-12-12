@@ -988,20 +988,23 @@ absl::Status DungeonListObjectsCommandHandler::Execute(
   formatter.BeginObject("Dungeon Room Objects");
   formatter.AddField("room_id", room_id);
 
-  // Use existing dungeon system
+  auto fail = [&](const absl::Status& status) {
+    formatter.AddField("status", "error");
+    formatter.AddField("error", status.ToString());
+    formatter.EndObject();
+    return status;
+  };
   zelda3::DungeonEditorSystem dungeon_editor(rom);
   auto room_or = dungeon_editor.GetRoom(room_id);
   if (!room_or.ok()) {
-    formatter.AddField("status", "error");
-    formatter.AddField("error", room_or.status().ToString());
-    formatter.EndObject();
-    return room_or.status();
+    return fail(room_or.status());
   }
 
   auto& room = room_or.value();
-
-  // Load objects if not already loaded (GetTileObjects might be empty otherwise)
   room.LoadObjects();
+  if (!room.object_load_status().ok()) {
+    return fail(room.object_load_status());
+  }
 
   const auto& objects = room.GetTileObjects();
   formatter.AddField("total_objects", static_cast<int>(objects.size()));
