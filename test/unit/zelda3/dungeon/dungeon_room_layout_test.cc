@@ -497,6 +497,24 @@ TEST(DungeonRoomLayoutTest,
 
 TEST(DungeonRoomLayoutTest, DungeonDoctorAcceptsOosrV2AndWarnsOnDefaultScope) {
   V2RoomRom fixture;
+  // Stage a valid empty three-layer object stream at $23:8000 for every
+  // contiguous room (0x000..0x13F) and OOSR v2 split room (0x140..0x14F) so
+  // Room::LoadObjects succeeds while leaving the contiguous poison intact.
+  const uint32_t empty_stream_snes = 0x238000;
+  const uint32_t empty_stream_pc = SnesToPc(empty_stream_snes);
+  const std::array<uint8_t, 8> empty_objects{0x00, 0x00, 0xFF, 0xFF,
+                                             0xFF, 0xFF, 0xFF, 0xFF};
+  std::copy(empty_objects.begin(), empty_objects.end(),
+            fixture.bytes.begin() + empty_stream_pc);
+  for (int room = 0; room < kMaxOosrV1DungeonRooms; ++room) {
+    Put24(fixture.bytes, V2RoomRom::kContiguousObjectTablePc + room * 3,
+          empty_stream_snes);
+  }
+  const uint32_t v2_object_table_pc = SnesToPc(kOosrV2ObjectPointersSnes);
+  for (int room = kOosrV2RoomBase; room < kMaxOosrV2DungeonRooms; ++room) {
+    Put24(fixture.bytes, v2_object_table_pc + (room - kOosrV2RoomBase) * 3,
+          empty_stream_snes);
+  }
   fixture.Load();
   cli::DungeonDoctorCommandHandler doctor;
   std::string output;
@@ -544,6 +562,28 @@ TEST(DungeonRoomLayoutTest, DungeonDoctorAcceptsOosrV2AndWarnsOnDefaultScope) {
   EXPECT_EQ(json.at("total_rooms"), 336);
   EXPECT_EQ(json.at("rooms").size(), 336u);
   EXPECT_EQ(json.at("error_rooms"), 0);
+}
+
+TEST(DungeonRoomLayoutTest,
+     DungeonDoctorReportsUnstagedOosrV2ObjectPointerAsError) {
+  V2RoomRom fixture;
+  fixture.Load();
+  cli::DungeonDoctorCommandHandler doctor;
+  std::string output;
+
+  const absl::Status status =
+      doctor.Run({"--room=0x14F", "--format=json"}, &fixture.rom, &output);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto json = nlohmann::json::parse(output);
+  EXPECT_EQ(json.at("error_rooms"), 1);
+  ASSERT_EQ(json.at("rooms").size(), 1u);
+  const auto room_diag =
+      nlohmann::json::parse(json.at("rooms")[0].get<std::string>());
+  EXPECT_FALSE(room_diag.at("objects_valid").get<bool>());
+  EXPECT_FALSE(room_diag.at("sprites_valid").get<bool>());
+  ASSERT_EQ(room_diag.at("findings").size(), 1u);
+  EXPECT_EQ(room_diag.at("findings")[0].at("id"), "object_load_failed");
+  EXPECT_EQ(room_diag.at("findings")[0].at("severity"), "error");
 }
 
 // Staged authoring ROMs keep the vanilla `LDA long,X` loader operands. Asar's
