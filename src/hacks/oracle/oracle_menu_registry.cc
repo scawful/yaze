@@ -9,10 +9,12 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
 #include "absl/strings/ascii.h"
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/strip.h"
 #include "util/macro.h"
@@ -109,27 +111,66 @@ bool ParseIncbinLine(const std::string& line, std::string* inline_label_out,
   return true;
 }
 
-bool ParseMenuOffsetLine(const std::string& line, int* row_out, int* col_out,
-                         std::string* note_out) {
-  static const std::regex kPattern(
-      R"(^\s*dw\s+menu_offset\(\s*([0-9]+)\s*,\s*([0-9]+)\s*\)(.*)$)",
+struct ParsedMenuOffsetLine {
+  int row = 0;
+  int col = 0;
+  std::string note;
+  std::string prefix;
+  std::string middle;
+  std::string suffix;
+};
+
+bool MatchMenuOffsetLine(const std::string& line,
+                         ParsedMenuOffsetLine* parsed_out) {
+  // Matches `dw menu_offset(y, x)` (Oracle Core/symbols.asm:845:
+  // `function menu_offset(y,x) = (y*64)+(x*2)`).
+  static const std::regex kMacroPattern(
+      R"(^(\s*dw\s+menu_offset\(\s*)([0-9]+)(\s*,\s*)([0-9]+)(\s*\).*)$)",
       std::regex::icase);
+  // Matches the expanded raw form `dw (y*64)+(x*2)` used by
+  // Menu_ItemCursorPositions entries $19..$22 in Menu/menu_select_item.asm.
+  static const std::regex kRawPattern(
+      R"(^(\s*dw\s+\(\s*)([0-9]+)(\s*\*\s*64\s*\)\s*\+\s*\(\s*)([0-9]+)(\s*\*\s*2\s*\)\s*(?:;.*)?)$)",
+      std::regex::icase);
+
   std::smatch match;
-  if (!std::regex_match(line, match, kPattern)) {
+  if (!std::regex_match(line, match, kMacroPattern) &&
+      !std::regex_match(line, match, kRawPattern)) {
     return false;
   }
 
-  *row_out = std::stoi(match[1].str());
-  *col_out = std::stoi(match[2].str());
-
-  std::string trailing = match[3].str();
-  const size_t semicolon = trailing.find(';');
-  if (semicolon != std::string::npos) {
-    *note_out =
-        std::string(absl::StripAsciiWhitespace(trailing.substr(semicolon + 1)));
-  } else {
-    note_out->clear();
+  int row = 0;
+  int col = 0;
+  if (!absl::SimpleAtoi(match[2].str(), &row) ||
+      !absl::SimpleAtoi(match[4].str(), &col)) {
+    return false;
   }
+
+  parsed_out->row = row;
+  parsed_out->col = col;
+  parsed_out->prefix = match[1].str();
+  parsed_out->middle = match[3].str();
+  parsed_out->suffix = match[5].str();
+
+  const size_t semicolon = parsed_out->suffix.find(';');
+  if (semicolon != std::string::npos) {
+    parsed_out->note = std::string(
+        absl::StripAsciiWhitespace(parsed_out->suffix.substr(semicolon + 1)));
+  } else {
+    parsed_out->note.clear();
+  }
+  return true;
+}
+
+bool ParseMenuOffsetLine(const std::string& line, int* row_out, int* col_out,
+                         std::string* note_out) {
+  ParsedMenuOffsetLine parsed;
+  if (!MatchMenuOffsetLine(line, &parsed)) {
+    return false;
+  }
+  *row_out = parsed.row;
+  *col_out = parsed.col;
+  *note_out = std::move(parsed.note);
   return true;
 }
 
@@ -654,9 +695,6 @@ absl::StatusOr<OracleMenuComponentEditResult> SetOracleMenuComponentOffset(
   int old_col = -1;
   std::string old_line;
   std::string new_line;
-  static const std::regex kRewritePattern(
-      R"(^(\s*dw\s+menu_offset\(\s*)([0-9]+)(\s*,\s*)([0-9]+)(\s*\).*)$)",
-      std::regex::icase);
 
   for (size_t i = 0; i < lines.size(); ++i) {
     const std::string& line = lines[i];
@@ -675,27 +713,18 @@ absl::StatusOr<OracleMenuComponentEditResult> SetOracleMenuComponentOffset(
       continue;
     }
 
-    int parsed_row = 0;
-    int parsed_col = 0;
-    std::string note;
-    if (!ParseMenuOffsetLine(line, &parsed_row, &parsed_col, &note)) {
+    ParsedMenuOffsetLine parsed;
+    if (!MatchMenuOffsetLine(line, &parsed)) {
       continue;
     }
 
     if (current_index == index) {
-      std::smatch match;
-      if (!std::regex_match(line, match, kRewritePattern)) {
-        return absl::InternalError(absl::StrFormat(
-            "Matched menu_offset but rewrite failed at %s:%d",
-            RelativePathString(root, asm_path), static_cast<int>(i + 1)));
-      }
-
       target_line = static_cast<int>(i + 1);
-      old_row = parsed_row;
-      old_col = parsed_col;
+      old_row = parsed.row;
+      old_col = parsed.col;
       old_line = line;
-      new_line = absl::StrFormat("%s%d%s%d%s", match[1].str(), row,
-                                 match[3].str(), col, match[5].str());
+      new_line = absl::StrFormat("%s%d%s%d%s", parsed.prefix, row,
+                                 parsed.middle, col, parsed.suffix);
       break;
     }
     ++current_index;

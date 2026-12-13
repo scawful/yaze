@@ -220,4 +220,241 @@ TEST(OracleMenuRegistryTest, ValidateDetectsIndexGapsAndDuplicateCoordinates) {
   EXPECT_TRUE(has_duplicate_coordinate);
 }
 
+TEST(OracleMenuRegistryTest,
+     RawOffsetFormParsesToMacroEquivalentAndRoundTrips) {
+  const std::filesystem::path root = MakeTempRoot();
+  const std::filesystem::path menu_entry = root / "Menu" / "menu.asm";
+  const std::filesystem::path menu_select =
+      root / "Menu" / "menu_select_item.asm";
+
+  WriteTextFile(menu_entry, "incsrc \"menu_select_item.asm\"\n");
+  WriteTextFile(menu_select,
+                "Menu_ItemCursorPositions:\n"
+                "  dw menu_offset(15,16) ; macro control\n"
+                "  dw (15*64)+(16*2)     ; $19 Portal Rod  (row 20, col 21)\n"
+                "  DW ( 9 * 64 ) + ( 13 * 2 ) ; goldstar spaced\n");
+
+  auto registry_or = BuildOracleMenuRegistry(root);
+  ASSERT_TRUE(registry_or.ok()) << registry_or.status();
+  const auto& components = registry_or->components;
+  ASSERT_EQ(components.size(), 3u);
+
+  // Control: macro form parses identically to before.
+  EXPECT_EQ(components[0].index, 0);
+  EXPECT_EQ(components[0].row, 15);
+  EXPECT_EQ(components[0].col, 16);
+  EXPECT_EQ(components[0].note, "macro control");
+
+  // Example: raw (R*64)+(C*2) form parses to the exact macro-equivalent (R, C).
+  EXPECT_EQ(components[1].index, 1);
+  EXPECT_EQ(components[1].row, components[0].row);
+  EXPECT_EQ(components[1].col, components[0].col);
+  EXPECT_EQ(components[1].note, "$19 Portal Rod  (row 20, col 21)");
+
+  // Whitespace + uppercase DW variant also parses to (row, col).
+  EXPECT_EQ(components[2].index, 2);
+  EXPECT_EQ(components[2].row, 9);
+  EXPECT_EQ(components[2].col, 13);
+  EXPECT_EQ(components[2].note, "goldstar spaced");
+
+  // No-op round-trip on raw form reports unchanged.
+  auto noop_or = SetOracleMenuComponentOffset(root, "Menu/menu_select_item.asm",
+                                              "Menu_ItemCursorPositions", 1, 15,
+                                              16, false);
+  ASSERT_TRUE(noop_or.ok()) << noop_or.status();
+  EXPECT_FALSE(noop_or->changed);
+  EXPECT_EQ(noop_or->old_line, noop_or->new_line);
+
+  // Dry-run and write on raw entry preserve raw form, padding, and comment.
+  auto preview_raw_or = SetOracleMenuComponentOffset(
+      root, "Menu/menu_select_item.asm", "Menu_ItemCursorPositions", 1, 12, 19,
+      false);
+  ASSERT_TRUE(preview_raw_or.ok()) << preview_raw_or.status();
+  EXPECT_TRUE(preview_raw_or->changed);
+  EXPECT_FALSE(preview_raw_or->write_applied);
+  EXPECT_EQ(preview_raw_or->old_row, 15);
+  EXPECT_EQ(preview_raw_or->old_col, 16);
+  EXPECT_EQ(preview_raw_or->new_line,
+            "  dw (12*64)+(19*2)     ; $19 Portal Rod  (row 20, col 21)");
+  EXPECT_NE(ReadTextFile(menu_select).find("dw (15*64)+(16*2)"),
+            std::string::npos);
+
+  auto write_raw_or =
+      SetOracleMenuComponentOffset(root, "Menu/menu_select_item.asm",
+                                   "Menu_ItemCursorPositions", 1, 12, 19, true);
+  ASSERT_TRUE(write_raw_or.ok()) << write_raw_or.status();
+  EXPECT_TRUE(write_raw_or->changed);
+  EXPECT_TRUE(write_raw_or->write_applied);
+  EXPECT_EQ(write_raw_or->new_line,
+            "  dw (12*64)+(19*2)     ; $19 Portal Rod  (row 20, col 21)");
+
+  // Spaced uppercase raw entry preserves its exact spacing and DW casing.
+  auto write_spaced_or =
+      SetOracleMenuComponentOffset(root, "Menu/menu_select_item.asm",
+                                   "Menu_ItemCursorPositions", 2, 6, 4, true);
+  ASSERT_TRUE(write_spaced_or.ok()) << write_spaced_or.status();
+  EXPECT_EQ(write_spaced_or->new_line,
+            "  DW ( 6 * 64 ) + ( 4 * 2 ) ; goldstar spaced");
+
+  // Control: macro entry still round-trips in menu_offset(...) form.
+  auto write_macro_or =
+      SetOracleMenuComponentOffset(root, "Menu/menu_select_item.asm",
+                                   "Menu_ItemCursorPositions", 0, 6, 1, true);
+  ASSERT_TRUE(write_macro_or.ok()) << write_macro_or.status();
+  EXPECT_EQ(write_macro_or->new_line, "  dw menu_offset(6,1) ; macro control");
+
+  // Re-parse after writes to confirm full round-trip fidelity.
+  auto reread_or = BuildOracleMenuRegistry(root);
+  ASSERT_TRUE(reread_or.ok()) << reread_or.status();
+  ASSERT_EQ(reread_or->components.size(), 3u);
+  EXPECT_EQ(reread_or->components[0].row, 6);
+  EXPECT_EQ(reread_or->components[0].col, 1);
+  EXPECT_EQ(reread_or->components[1].row, 12);
+  EXPECT_EQ(reread_or->components[1].col, 19);
+  EXPECT_EQ(reread_or->components[2].row, 6);
+  EXPECT_EQ(reread_or->components[2].col, 4);
+
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+}
+
+TEST(OracleMenuRegistryTest, MenuItemCursorPositionsParsesAll34LogicalEntries) {
+  const std::filesystem::path root = MakeTempRoot();
+  const std::filesystem::path menu_entry = root / "Menu" / "menu.asm";
+  const std::filesystem::path menu_select =
+      root / "Menu" / "menu_select_item.asm";
+
+  // Mirrors Oracle Menu/menu_select_item.asm:76-121 verbatim:
+  // 24 macro entries ($01..$18) + 10 raw entries ($19..$22) = 34 entries
+  // (no $00 entry; callers index Menu_ItemCursorPositions-2, Y).
+  WriteTextFile(menu_entry, "incsrc \"menu_select_item.asm\"\n");
+  WriteTextFile(
+      menu_select,
+      "Menu_ItemCursorPositions:\n"
+      "  ; Logical IDs $01..$06\n"
+      "  dw menu_offset(6,1)   ; $01 Bow         (row 11, col 6)\n"
+      "  dw menu_offset(6,4)   ; $02 Boomerang   (row 11, col 9)\n"
+      "  dw menu_offset(6,7)   ; $03 Hookshot    (row 11, col 12)\n"
+      "  dw menu_offset(6,10)  ; $04 Bombs       (row 11, col 15)\n"
+      "  dw menu_offset(9,4)   ; $05 Powder      (row 14, col 9)\n"
+      "  dw menu_offset(6,19)  ; $06 Bottle 1    (row 11, col 24)\n"
+      "  ; Logical IDs $07..$0C\n"
+      "  dw menu_offset(9,1)   ; $07 Hammer      (row 14, col 6)\n"
+      "  dw menu_offset(12,1)  ; $08 Lamp        (row 17, col 6)\n"
+      "  dw menu_offset(9,7)   ; $09 Fire Rod    (row 14, col 12)\n"
+      "  dw menu_offset(9,10)  ; $0A Ice Rod     (row 14, col 15)\n"
+      "  dw menu_offset(15,10) ; $0B Mirror      (row 20, col 15)\n"
+      "  dw menu_offset(9,19)  ; $0C Bottle 2    (row 14, col 24)\n"
+      "  ; Logical IDs $0D..$12\n"
+      "  dw menu_offset(15,1)  ; $0D Ocarina     (row 20, col 6)\n"
+      "  dw menu_offset(12,4)  ; $0E Book        (row 17, col 9)\n"
+      "  dw menu_offset(12,7)  ; $0F Somaria     (row 17, col 12)\n"
+      "  dw menu_offset(15,7)  ; $10 Fishing Rod (row 20, col 12)\n"
+      "  dw menu_offset(15,4)  ; $11 Feather     (row 20, col 9)\n"
+      "  dw menu_offset(12,19) ; $12 Bottle 3    (row 17, col 24)\n"
+      "  ; Logical IDs $13..$18\n"
+      "  dw menu_offset(18,1)  ; $13 Deku Mask (Equipment)\n"
+      "  dw menu_offset(18,4)  ; $14 Zora Mask (Equipment)\n"
+      "  dw menu_offset(18,7)  ; $15 Wolf Mask (Equipment)\n"
+      "  dw menu_offset(18,10) ; $16 Bunny Hood (Equipment)\n"
+      "  dw menu_offset(18,13) ; $17 Stone Mask (Equipment)\n"
+      "  dw menu_offset(15,19) ; $18 Bottle 4    (row 20, col 24)\n"
+      "  ; Logical IDs $19..$22 (raw arithmetic form)\n"
+      "  dw (15*64)+(16*2)     ; $19 Portal Rod  (row 20, col 21)\n"
+      "  dw (9*64)+(13*2)      ; $1A Goldstar    (row 14, col 18)\n"
+      "  dw (12*64)+(10*2)     ; $1B Byrna       (row 17, col 15)\n"
+      "  dw (6*64)+(13*2)      ; $1C Bombchu     (row 11, col 18)\n"
+      "  dw (12*64)+(13*2)     ; $1D Gust Jar    (row 17, col 18)\n"
+      "  dw (15*64)+(19*2)     ; $1E Garo Mask   (Equipment)\n"
+      "  dw (6*64)+(16*2)      ; $1F Clockwork Beetle (row 11, col 21)\n"
+      "  dw (9*64)+(16*2)      ; $20 Switch Hook      (row 14, col 21)\n"
+      "  dw (12*64)+(16*2)     ; $21 Lens of Truth    (row 17, col 21)\n"
+      "  dw (15*64)+(13*2)     ; $22 Tempest Harp     (row 20, col 18)\n"
+      "Menu_ItemCursorPositions_End:\n");
+
+  auto registry_or = BuildOracleMenuRegistry(root);
+  ASSERT_TRUE(registry_or.ok()) << registry_or.status();
+  const auto& components = registry_or->components;
+  ASSERT_EQ(components.size(), 34u);
+
+  for (int i = 0; i < 34; ++i) {
+    EXPECT_EQ(components[static_cast<size_t>(i)].table_label,
+              "Menu_ItemCursorPositions");
+    EXPECT_EQ(components[static_cast<size_t>(i)].index, i);
+  }
+
+  // Macro boundary entries ($01 and $18).
+  EXPECT_EQ(components[0].row, 6);
+  EXPECT_EQ(components[0].col, 1);
+  EXPECT_EQ(components[23].row, 15);
+  EXPECT_EQ(components[23].col, 19);
+
+  // All 10 raw entries ($19..$22 -> indices 24..33).
+  struct ExpectedEntry {
+    int index;
+    int row;
+    int col;
+  };
+  constexpr ExpectedEntry kExpectedRawEntries[] = {
+      {24, 15, 16}, {25, 9, 13}, {26, 12, 10}, {27, 6, 13},  {28, 12, 13},
+      {29, 15, 19}, {30, 6, 16}, {31, 9, 16},  {32, 12, 16}, {33, 15, 13},
+  };
+  for (const auto& expected : kExpectedRawEntries) {
+    const auto& entry = components[static_cast<size_t>(expected.index)];
+    EXPECT_EQ(entry.row, expected.row) << "index=" << expected.index;
+    EXPECT_EQ(entry.col, expected.col) << "index=" << expected.index;
+  }
+
+  // Validation: 0 errors, and $1E Garo Mask sharing (15,19) with $18 Bottle 4
+  // is now visible as a duplicate_component_coordinate warning.
+  const auto report = ValidateOracleMenuRegistry(registry_or.value(), 31, 31);
+  EXPECT_EQ(report.errors, 0);
+  const bool has_dup_15_19 = std::any_of(
+      report.issues.begin(), report.issues.end(),
+      [](const OracleMenuValidationIssue& issue) {
+        return issue.code == "duplicate_component_coordinate" &&
+               issue.message.find("menu_offset(15,19)") != std::string::npos;
+      });
+  EXPECT_TRUE(has_dup_15_19);
+
+  // Editing the last raw entry ($22, index 33) rewrites in raw form cleanly.
+  auto edit_last_or =
+      SetOracleMenuComponentOffset(root, "Menu/menu_select_item.asm",
+                                   "Menu_ItemCursorPositions", 33, 12, 7, true);
+  ASSERT_TRUE(edit_last_or.ok()) << edit_last_or.status();
+  EXPECT_EQ(edit_last_or->old_row, 15);
+  EXPECT_EQ(edit_last_or->old_col, 13);
+  EXPECT_EQ(edit_last_or->new_line,
+            "  dw (12*64)+(7*2)     ; $22 Tempest Harp     (row 20, col 18)");
+
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+}
+
+TEST(OracleMenuRegistryTest, RawOffsetRejectsNonMenuOffsetArithmetic) {
+  const std::filesystem::path root = MakeTempRoot();
+  const std::filesystem::path menu_asm = root / "Menu" / "menu.asm";
+
+  WriteTextFile(menu_asm,
+                "Menu_ItemCursorPositions:\n"
+                "  dw (15*64)+(16*2)+2  ; trailing arithmetic\n"
+                "  dw (15*32)+(16*2)    ; wrong row multiplier\n"
+                "  dw (15*64)+(16*4)    ; wrong col multiplier\n"
+                "  dw (15*64)-(16*2)    ; subtraction\n"
+                "  ; dw (15*64)+(16*2)  ; commented out\n"
+                "  dw (99999999999999999999*64)+(1*2) ; overflow\n"
+                "  dw (15*64)+(16*2)    ; valid\n");
+
+  auto registry_or = BuildOracleMenuRegistry(root);
+  ASSERT_TRUE(registry_or.ok()) << registry_or.status();
+  ASSERT_EQ(registry_or->components.size(), 1u);
+  EXPECT_EQ(registry_or->components[0].index, 0);
+  EXPECT_EQ(registry_or->components[0].row, 15);
+  EXPECT_EQ(registry_or->components[0].col, 16);
+  EXPECT_EQ(registry_or->components[0].note, "valid");
+
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+}
+
 }  // namespace yaze::core
