@@ -2285,5 +2285,264 @@ TEST(ProjectAdoptRomTest, RollbackRefusesToOverwriteConcurrentExternalEdit) {
   EXPECT_EQ(ReadTextFile(project_file), external_edit);
 }
 
+TEST(ProjectAdoptRomTest,
+     EndToEndLedgerAppendFailureWithExternalProjectEditRefusesRollback) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "EndToEndRefusedDesc.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0xD1);
+  const std::string rom_sha1 = util::ComputeFileSha1Hex(rom_path.string());
+  const auto rom_sha256_or = core::ComputeSourceArtifactFileSha256(rom_path);
+  ASSERT_TRUE(rom_sha256_or.ok());
+
+  const fs::path project_file = bundle / "project.yaze";
+  const fs::path manifest_file = bundle / "manifest.json";
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("EndToEndRefusedDesc")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+  {
+    nlohmann::json manifest;
+    manifest["romChecksum"] = kOtherSha1;
+    std::ofstream mf(manifest_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    mf << manifest.dump(2) << "\n";
+  }
+  const std::string project_before = ReadTextFile(project_file);
+  const std::string manifest_before = ReadTextFile(manifest_file);
+  const std::string external_project_edit =
+      MakeProjectYaze("EndToEndRefusedDesc") +
+      "\n[rom]\nexpected_hash=" + std::string(40, '7') +
+      "\n# edited concurrently by another tool\n";
+
+  int hook_calls = 0;
+  fs::path captured_ledger_path;
+  std::string captured_record_json;
+  std::string project_during_hook;
+  std::string manifest_during_hook;
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  adopt.SetLedgerAppendHookForTest(
+      [&](const fs::path& hook_ledger_path,
+          const std::string& record_json) -> absl::Status {
+        ++hook_calls;
+        captured_ledger_path = hook_ledger_path;
+        captured_record_json = record_json;
+        project_during_hook = ReadTextFile(project_file);
+        manifest_during_hook = ReadTextFile(manifest_file);
+        {
+          std::ofstream pf(project_file,
+                           std::ios::out | std::ios::binary | std::ios::trunc);
+          pf << external_project_edit;
+        }
+        return absl::InternalError("injected ledger append failure");
+      });
+
+  std::string out;
+  auto status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--reason=end-to-end refused rollback", "--format=json"},
+                nullptr, &out);
+
+  ASSERT_EQ(hook_calls, 1);
+  EXPECT_EQ(captured_ledger_path, fs::absolute(bundle).lexically_normal() /
+                                      ".workspace" / "rom-adoptions.jsonl");
+  const auto record = json::parse(captured_record_json, nullptr, false);
+  ASSERT_FALSE(record.is_discarded()) << captured_record_json;
+  EXPECT_EQ(record.value("new_sha256", ""), *rom_sha256_or);
+  EXPECT_EQ(record.value("reason", ""), "end-to-end refused rollback");
+
+  // Confirm adoption wrote both descriptor and manifest before the hook ran.
+  EXPECT_NE(project_during_hook, project_before);
+  EXPECT_NE(project_during_hook.find(rom_sha1), std::string::npos)
+      << project_during_hook;
+  EXPECT_NE(manifest_during_hook, manifest_before);
+  EXPECT_NE(manifest_during_hook.find(rom_sha1), std::string::npos)
+      << manifest_during_hook;
+
+  // Rollback must refuse to overwrite the external edit to project.yaze while
+  // still restoring the untouched manifest.json byte-identical.
+  EXPECT_EQ(status.code(), absl::StatusCode::kInternal);
+  const std::string msg(status.message());
+  EXPECT_NE(msg.find("injected ledger append failure"), std::string::npos)
+      << msg;
+  EXPECT_NE(msg.find("descriptor rollback failed"), std::string::npos) << msg;
+  EXPECT_NE(msg.find("Refusing to restore"), std::string::npos) << msg;
+  EXPECT_NE(msg.find("file changed on disk after adoption write"),
+            std::string::npos)
+      << msg;
+  EXPECT_EQ(msg.find("manifest rollback failed"), std::string::npos) << msg;
+  EXPECT_EQ(ReadTextFile(project_file), external_project_edit);
+  EXPECT_EQ(ReadTextFile(manifest_file), manifest_before);
+  EXPECT_FALSE(fs::exists(bundle / ".workspace" / "rom-adoptions.jsonl"));
+}
+
+TEST(
+    ProjectAdoptRomTest,
+    EndToEndLedgerAppendFailureWithExternalDescriptorAndManifestEditsRefusesBoth) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "EndToEndRefusedBoth.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0xD2);
+  const std::string rom_sha1 = util::ComputeFileSha1Hex(rom_path.string());
+  ASSERT_NE(rom_sha1, std::string(40, '6'));
+
+  const fs::path project_file = bundle / "project.yaze";
+  const fs::path manifest_file = bundle / "manifest.json";
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("EndToEndRefusedBoth")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+  {
+    nlohmann::json manifest;
+    manifest["romChecksum"] = kOtherSha1;
+    std::ofstream mf(manifest_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    mf << manifest.dump(2) << "\n";
+  }
+  const std::string external_project_edit =
+      MakeProjectYaze("EndToEndRefusedBoth") +
+      "\n[rom]\nexpected_hash=" + std::string(40, '8') +
+      "\n# external descriptor edit\n";
+  nlohmann::json external_manifest_json;
+  external_manifest_json["romChecksum"] = std::string(40, '6');
+  const std::string external_manifest_edit =
+      external_manifest_json.dump(2) + "\n";
+
+  int hook_calls = 0;
+  std::string manifest_during_hook;
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  adopt.SetLedgerAppendHookForTest(
+      [&](const fs::path&, const std::string&) -> absl::Status {
+        ++hook_calls;
+        manifest_during_hook = ReadTextFile(manifest_file);
+        {
+          std::ofstream pf(project_file,
+                           std::ios::out | std::ios::binary | std::ios::trunc);
+          pf << external_project_edit;
+        }
+        {
+          std::ofstream mf(manifest_file,
+                           std::ios::out | std::ios::binary | std::ios::trunc);
+          mf << external_manifest_edit;
+        }
+        return absl::InternalError("injected ledger append failure");
+      });
+
+  std::string out;
+  auto status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--reason=end-to-end refused both", "--format=json"},
+                nullptr, &out);
+
+  ASSERT_EQ(hook_calls, 1);
+  // Same-size edit on manifest.json exercises the post-write SHA-256 check.
+  EXPECT_EQ(external_manifest_edit.size(), manifest_during_hook.size());
+  EXPECT_EQ(status.code(), absl::StatusCode::kInternal);
+  const std::string msg(status.message());
+  EXPECT_NE(msg.find("injected ledger append failure; descriptor rollback "
+                     "failed (Refusing to restore "),
+            std::string::npos)
+      << msg;
+  EXPECT_NE(msg.find("); manifest rollback failed (Refusing to restore "),
+            std::string::npos)
+      << msg;
+  EXPECT_NE(msg.find("file changed on disk after adoption write"),
+            std::string::npos)
+      << msg;
+  EXPECT_EQ(ReadTextFile(project_file), external_project_edit);
+  EXPECT_EQ(ReadTextFile(manifest_file), external_manifest_edit);
+  EXPECT_FALSE(fs::exists(bundle / ".workspace" / "rom-adoptions.jsonl"));
+}
+
+TEST(ProjectAdoptRomTest,
+     EndToEndLedgerAppendFailureWithoutExternalEditRestoresByteIdentical) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "EndToEndControlRollback.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0xD3);
+  const std::string rom_sha1 = util::ComputeFileSha1Hex(rom_path.string());
+  const auto rom_sha256_or = core::ComputeSourceArtifactFileSha256(rom_path);
+  ASSERT_TRUE(rom_sha256_or.ok());
+
+  const fs::path project_file = bundle / "project.yaze";
+  const fs::path manifest_file = bundle / "manifest.json";
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("EndToEndControlRollback")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+  {
+    nlohmann::json manifest;
+    manifest["romChecksum"] = kOtherSha1;
+    std::ofstream mf(manifest_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    mf << manifest.dump(2) << "\n";
+  }
+  const std::string project_before = ReadTextFile(project_file);
+  const std::string manifest_before = ReadTextFile(manifest_file);
+
+  int hook_calls = 0;
+  std::string project_during_hook;
+  std::string manifest_during_hook;
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  adopt.SetLedgerAppendHookForTest(
+      [&](const fs::path&, const std::string&) -> absl::Status {
+        ++hook_calls;
+        project_during_hook = ReadTextFile(project_file);
+        manifest_during_hook = ReadTextFile(manifest_file);
+        return absl::InternalError("injected ledger append failure");
+      });
+
+  std::string out;
+  auto status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--reason=control clean rollback", "--format=json"},
+                nullptr, &out);
+
+  ASSERT_EQ(hook_calls, 1);
+  EXPECT_NE(project_during_hook, project_before);
+  EXPECT_NE(project_during_hook.find(rom_sha1), std::string::npos)
+      << project_during_hook;
+  EXPECT_NE(manifest_during_hook, manifest_before);
+  EXPECT_NE(manifest_during_hook.find(rom_sha1), std::string::npos)
+      << manifest_during_hook;
+
+  EXPECT_EQ(status.code(), absl::StatusCode::kInternal);
+  EXPECT_EQ(std::string(status.message()), "injected ledger append failure");
+  EXPECT_EQ(ReadTextFile(project_file), project_before);
+  EXPECT_EQ(ReadTextFile(manifest_file), manifest_before);
+  EXPECT_FALSE(fs::exists(bundle / ".workspace" / "rom-adoptions.jsonl"));
+
+  // Clearing the test hook restores standard adoption and ledger persistence.
+  adopt.SetLedgerAppendHookForTest(nullptr);
+  std::string rerun_out;
+  auto rerun_status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--reason=after clearing test hook", "--format=json"},
+                nullptr, &rerun_out);
+  ASSERT_TRUE(rerun_status.ok()) << rerun_status.message() << "\n" << rerun_out;
+  const auto doc = json::parse(rerun_out, nullptr, false);
+  ASSERT_FALSE(doc.is_discarded()) << rerun_out;
+  EXPECT_EQ(doc.value("status", ""), "adopted");
+  EXPECT_TRUE(doc.value("record_written", false));
+  EXPECT_EQ(doc.value("new_sha256", ""), *rom_sha256_or);
+  EXPECT_TRUE(
+      fs::is_regular_file(bundle / ".workspace" / "rom-adoptions.jsonl"));
+}
+
 }  // namespace
 }  // namespace yaze::cli

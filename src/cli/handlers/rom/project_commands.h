@@ -3,8 +3,10 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -54,6 +56,15 @@ class ProjectAdoptRomCommandHandler : public resources::CommandHandler {
   static absl::Status VerifyRollbackCopy(const RollbackCopy& copy);
   static absl::Status RestoreVerifiedRollbackCopy(const RollbackCopy& copy);
 
+  // Test seam: overrides the adoption ledger append step when set.
+  // Production leaves this empty and uses the standard atomic ledger append.
+  using LedgerAppendHook =
+      std::function<absl::Status(const std::filesystem::path& ledger_path,
+                                 const std::string& record_json)>;
+  void SetLedgerAppendHookForTest(LedgerAppendHook hook) {
+    ledger_append_hook_for_test_ = std::move(hook);
+  }
+
   std::string GetName() const override { return "project-adopt-rom"; }
   std::string GetUsage() const override {
     return "project-adopt-rom --project <path> --rom <path> "
@@ -65,6 +76,9 @@ class ProjectAdoptRomCommandHandler : public resources::CommandHandler {
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
                        resources::OutputFormatter& formatter) override;
+
+ private:
+  LedgerAppendHook ledger_append_hook_for_test_;
 };
 
 /**

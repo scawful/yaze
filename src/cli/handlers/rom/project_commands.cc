@@ -874,7 +874,9 @@ absl::Status ProjectAdoptRomCommandHandler::Execute(
     record["new_crc32"] = new_identity.crc32;
     record["reason"] = reason;
     const absl::Status append_status =
-        AppendAdoptionRecord(ledger_path, record);
+        ledger_append_hook_for_test_
+            ? ledger_append_hook_for_test_(ledger_path, record.dump())
+            : AppendAdoptionRecord(ledger_path, record);
     if (!append_status.ok()) {
       return fail_with_rollback(append_status);
     }
