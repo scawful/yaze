@@ -230,12 +230,22 @@ DungeonConnectedRoomLinkDiagnostics CollectDungeonConnectedRoomLinkDiagnostics(
     // Room 000 is a valid destination. The runtime writes the header byte to
     // $A0 and keeps $A1, so $119 slot $1D leads to $11D; zero is not a
     // sentinel for a consumed slot.
-    const int stair_room =
-        slot_consumed[slot] && room.rom()
-            ? zelda3::ResolveDungeonTransition(*room.rom(), room_id, slot + 1,
-                                               room.staircase_room(slot))
-                  .destination
-            : room.staircase_destination_room(slot);
+    int stair_room = room.staircase_destination_room(slot);
+    if (slot_consumed[slot] && room.rom()) {
+      const auto transition = zelda3::ResolveDungeonTransition(
+          *room.rom(), room_id, slot + 1, room.staircase_room(slot));
+      if (transition.method == zelda3::DungeonTransitionMethod::kUnsupported) {
+        DungeonStaircaseIssue issue;
+        issue.from_room_id = room_id;
+        issue.kind = DungeonStaircaseIssueKind::UnreadableStairCode;
+        issue.slot_index = slot;
+        issue.header_room_id = stair_room;
+        issue.object_id = slot_object_id[slot];
+        result.staircase_issues.push_back(issue);
+        continue;
+      }
+      stair_room = transition.destination;
+    }
     const bool header_valid = stair_room >= 0 && stair_room < active_room_count;
     if (slot_consumed[slot]) {
       if (header_valid) {
@@ -380,6 +390,12 @@ std::string FormatDungeonStaircaseIssueDescription(
           "header value %s)",
           issue.slot_index, object_str, header_str);
     }
+    case DungeonStaircaseIssueKind::UnreadableStairCode:
+      return absl::StrFormat(
+          "Staircase destination unknown at slot %d (placed object 0x%03X, "
+          "header points to [%03X]): this ROM's stair code is not recognized",
+          issue.slot_index, static_cast<unsigned>(issue.object_id),
+          static_cast<unsigned>(issue.header_room_id));
     case DungeonStaircaseIssueKind::ExtraPlacedObject: {
       const std::string object_str =
           (issue.object_id >= 0)

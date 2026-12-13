@@ -92,6 +92,10 @@ enum class DungeonStaircaseIssueKind : uint8_t {
   // Placed interroom-stair object beyond the 4 header slots. The runtime
   // can only consume four; extras can never be reached.
   ExtraPlacedObject,
+  // Placed interroom-stair object whose destination Yaze cannot tell, because
+  // the ROM's stair code is neither the stock loader nor a supported override.
+  // The header byte itself may be fine.
+  UnreadableStairCode,
 };
 
 // Captures one anomaly found while resolving a room's staircase connectivity.
@@ -99,9 +103,9 @@ enum class DungeonStaircaseIssueKind : uint8_t {
 struct DungeonStaircaseIssue {
   int from_room_id = -1;
   DungeonStaircaseIssueKind kind = DungeonStaircaseIssueKind::UnusedHeader;
-  int slot_index = -1;      // 0..3 for UnusedHeader/MissingDestination.
+  int slot_index = -1;      // 0..3, or -1 for ExtraPlacedObject.
   int header_room_id = -1;  // Header destination value (raw, may be invalid).
-  int16_t object_id = -1;   // Placed object id (MissingDestination/Extra).
+  int16_t object_id = -1;   // Placed object id, -1 for UnusedHeader.
 };
 
 struct DungeonConnectedRoomLinkDiagnostics {

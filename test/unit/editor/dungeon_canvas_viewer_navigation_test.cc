@@ -36,6 +36,7 @@
 #include "gtest/gtest.h"
 #include "imgui/imgui_internal.h"
 #include "rom/snes.h"
+#include "test_utils/vanilla_transition_loaders.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/palette_debug.h"
 #include "zelda3/game_data.h"
@@ -3702,6 +3703,7 @@ TEST(DungeonCanvasViewerConnectedGraphTest,
 TEST(DungeonCanvasViewerConnectedGraphTest,
      BuildConnectedRoomGraphKeepsCrossBlocksetStaircaseTargets) {
   std::vector<uint8_t> rom_data(0x8000, 0);
+  ::yaze::test::InstallVanillaStairLoader(rom_data);
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
 
@@ -3735,8 +3737,10 @@ TEST(DungeonCanvasViewerConnectedGraphTest,
 
 TEST(DungeonCanvasViewerConnectedGraphTest,
      BuildConnectedRoomGraphReachesRoomZeroThroughStaircase) {
+  std::vector<uint8_t> rom_data(0x8000, 0);
+  ::yaze::test::InstallVanillaStairLoader(rom_data);
   Rom rom;
-  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x8000, 0)).ok());
+  ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
   DungeonRoomStore rooms(&rom);
   auto& start = rooms[0x10];
   ClearRoomLinks(&start);
@@ -3758,6 +3762,37 @@ TEST(DungeonCanvasViewerConnectedGraphTest,
   ASSERT_EQ(graph.links.size(), 1u);
   EXPECT_EQ(graph.links[0].to_room_id, 0);
   EXPECT_EQ(graph.links[0].type, DungeonConnectedLinkType::Staircase);
+}
+
+// A ROM whose stair code has been replaced by something Yaze cannot read gets no
+// guessed link. The report must blame the code, not the valid header byte.
+TEST(DungeonCanvasViewerConnectedGraphTest,
+     BuildConnectedRoomGraphReportsUnreadableStairCodeInsteadOfBadHeader) {
+  std::vector<uint8_t> rom_data(0x8000, 0);
+  ::yaze::test::InstallVanillaStairLoader(rom_data);
+  rom_data[0xC3D0] = 0x5C;  // JML to a custom stair routine.
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
+  DungeonRoomStore rooms(&rom);
+  auto& start = rooms[0x10];
+  ClearRoomLinks(&start);
+  start.SetStaircaseRoom(0, 0x40);
+  ASSERT_TRUE(start.AddObject(zelda3::RoomObject(0x138, 4, 5, 0, 0)).ok());
+  start.SetLoaded(true);
+  DungeonCanvasViewer viewer(&rom);
+  viewer.SetRooms(&rooms);
+
+  const auto graph =
+      DungeonCanvasViewerTestPeer::BuildConnectedRoomGraph(viewer, 0x10);
+
+  EXPECT_EQ(graph.room_count, 1);
+  EXPECT_TRUE(graph.links.empty());
+  ASSERT_EQ(graph.staircase_issues.size(), 1u);
+  EXPECT_EQ(graph.staircase_issues[0].kind,
+            DungeonStaircaseIssueKind::UnreadableStairCode);
+  EXPECT_EQ(graph.staircase_issues[0].slot_index, 0);
+  EXPECT_EQ(graph.staircase_issues[0].header_room_id, 0x40);
+  EXPECT_EQ(graph.staircase_issues[0].object_id, 0x138);
 }
 
 TEST(DungeonCanvasViewerConnectedGraphTest,
@@ -3932,6 +3967,15 @@ TEST(DungeonCanvasViewerConnectedGraphTest,
       "Estimated missing staircase destination at slot 1 (placed object 0x138, "
       "header value 0xFFFF (out of range))");
 
+  DungeonStaircaseIssue unreadable{};
+  unreadable.kind = DungeonStaircaseIssueKind::UnreadableStairCode;
+  unreadable.slot_index = 0;
+  unreadable.header_room_id = 0x40;
+  unreadable.object_id = 0x138;
+  EXPECT_EQ(FormatDungeonStaircaseIssueDescription(unreadable),
+            "Staircase destination unknown at slot 0 (placed object 0x138, "
+            "header points to [040]): this ROM's stair code is not recognized");
+
   DungeonStaircaseIssue extra{};
   extra.kind = DungeonStaircaseIssueKind::ExtraPlacedObject;
   extra.object_id = 0x138;
@@ -3943,6 +3987,7 @@ TEST(DungeonCanvasViewerConnectedGraphTest,
 TEST(DungeonCanvasViewerConnectedGraphTest,
      BuildConnectedRoomGraphAggregatesStaircaseIssueEntries) {
   std::vector<uint8_t> rom_data(0x8000, 0);
+  ::yaze::test::InstallVanillaStairLoader(rom_data);
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
 
@@ -4263,6 +4308,7 @@ TEST(DungeonCanvasViewerConnectedGraphTest,
   ASSERT_TRUE(LoadOracleProject(&project, root).ok());
 
   std::vector<uint8_t> rom_data(0x8000, 0);
+  ::yaze::test::InstallVanillaStairLoader(rom_data);
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
 
@@ -4304,6 +4350,7 @@ TEST(DungeonCanvasViewerConnectedGraphTest,
 TEST(DungeonCanvasViewerConnectedGraphTest,
      ApplyConnectedStaircaseIssueAutoFixesPreservesUnverifiedHeaders) {
   std::vector<uint8_t> rom_data(0x8000, 0);
+  ::yaze::test::InstallVanillaStairLoader(rom_data);
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
 
@@ -4370,6 +4417,7 @@ TEST(DungeonCanvasViewerConnectedGraphTest,
 TEST(DungeonCanvasViewerConnectedGraphTest,
      BuildConnectedRoomGraphWithoutProjectFallsBackToFullTransitiveScope) {
   std::vector<uint8_t> rom_data(0x8000, 0);
+  ::yaze::test::InstallVanillaStairLoader(rom_data);
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
 
@@ -4405,6 +4453,7 @@ TEST(
   // (minmax pair, type) tuple and silently collapsed both instances into
   // a single visible edge, hiding which slot was misconfigured.
   std::vector<uint8_t> rom_data(0x8000, 0);
+  ::yaze::test::InstallVanillaStairLoader(rom_data);
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
 

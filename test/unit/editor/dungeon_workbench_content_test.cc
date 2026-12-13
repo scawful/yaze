@@ -49,6 +49,7 @@
 #include "imgui/imgui_internal.h"
 #include "rom/snes.h"
 #include "test_utils/expanded_entrance_fixture.h"
+#include "test_utils/vanilla_transition_loaders.h"
 #include "util/file_util.h"
 #include "util/platform_paths.h"
 #include "yaze_test_paths.h"
@@ -2775,7 +2776,13 @@ TEST_F(DungeonWorkbenchPitDamageUiTest,
   const std::deque<int> recent_rooms;
   auto content = MakeWorkbenchForToolStateTests(current_room_id, recent_rooms);
   Rom rom;
-  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x8000, 0)).ok());
+  std::vector<uint8_t> rom_data;
+  ::yaze::test::InstallVanillaHolewarpLoaders(rom_data);
+  ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
+  // No room layouts here, only the placed objects.
+  ASSERT_TRUE(
+      rom.WriteWord(SnesToPc(zelda3::kRoomLayoutPointers.front()), 0xFFFF)
+          .ok());
   zelda3::GameData game_data;
   game_data.pit_damage_table = MakePitDamageTable({0x001, 0x010});
   auto& table = game_data.pit_damage_table;
@@ -2839,7 +2846,9 @@ TEST_F(DungeonWorkbenchPitDamageUiTest,
 TEST_F(DungeonWorkbenchPitDamageUiTest,
        CachedOverviewRefreshesAfterCollisionPaintImportUndoRedo) {
   Rom rom;
-  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  std::vector<uint8_t> rom_data(0x200000, 0);
+  ::yaze::test::InstallVanillaHolewarpLoaders(rom_data);
+  ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
   ASSERT_TRUE(
       rom.WriteWord(SnesToPc(zelda3::kRoomLayoutPointers.front()), 0xFFFF)
           .ok());
