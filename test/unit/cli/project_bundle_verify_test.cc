@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <iostream>
 #include <iterator>
 #include <optional>
 #include <sstream>
@@ -1974,6 +1975,314 @@ TEST(ProjectAdoptRomTest, RejectsInvalidOldSha256Values) {
   }
   EXPECT_EQ(ReadTextFile(project_file), project_before);
   EXPECT_FALSE(fs::exists(bundle / ".workspace" / "rom-adoptions.jsonl"));
+}
+
+struct ScopedCerrCapture {
+  std::ostringstream buffer;
+  std::streambuf* previous = nullptr;
+  ScopedCerrCapture() : previous(std::cerr.rdbuf(buffer.rdbuf())) {}
+  ~ScopedCerrCapture() { std::cerr.rdbuf(previous); }
+  std::string str() const { return buffer.str(); }
+};
+
+TEST(ProjectAdoptRomTest,
+     OldSha256SourceAndWarningWhenFlagIgnoredByExistingLedger) {
+  ScopedTempDir tmp;
+  handlers::ProjectAdoptRomCommandHandler adopt;
+
+  // Control 1: empty ledger without --old-sha256 -> source="none", no warning.
+  const fs::path bundle_none = tmp.path / "SourceNone.yazeproj";
+  CreateFullBundle(bundle_none);
+  const fs::path rom_none = bundle_none / "rom";
+  WriteRomFill(rom_none, 0x8000, 0xC1);
+  {
+    std::ofstream pf(bundle_none / "project.yaze",
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("SourceNone")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+  {
+    ScopedCerrCapture cerr_capture;
+    std::string out;
+    auto status = adopt.Run({"--project=" + bundle_none.string(),
+                             "--rom=" + rom_none.string(), "--format=json"},
+                            nullptr, &out);
+    ASSERT_TRUE(status.ok()) << status.message() << "\n" << out;
+    const auto doc = json::parse(out, nullptr, false);
+    ASSERT_FALSE(doc.is_discarded()) << out;
+    EXPECT_EQ(doc.value("old_sha256", "unexpected"), "");
+    EXPECT_EQ(doc.value("old_sha256_source", ""), "none");
+    ASSERT_TRUE(doc.contains("warnings") && doc["warnings"].is_array());
+    EXPECT_TRUE(doc["warnings"].empty()) << out;
+    EXPECT_TRUE(cerr_capture.str().empty()) << cerr_capture.str();
+  }
+
+  // Control 2: empty ledger with --old-sha256 -> source="flag", no warning.
+  const fs::path bundle = tmp.path / "SourceFlagLedger.yazeproj";
+  CreateFullBundle(bundle);
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0xC2);
+  const auto rom_v1_sha256_or = core::ComputeSourceArtifactFileSha256(rom_path);
+  ASSERT_TRUE(rom_v1_sha256_or.ok());
+  {
+    std::ofstream pf(bundle / "project.yaze",
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("SourceFlagLedger")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+  const std::string seed_sha256(64, 'c');
+  {
+    ScopedCerrCapture cerr_capture;
+    std::string out;
+    auto status = adopt.Run(
+        {"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+         "--old-sha256=" + seed_sha256, "--reason=initial", "--format=json"},
+        nullptr, &out);
+    ASSERT_TRUE(status.ok()) << status.message() << "\n" << out;
+    const auto doc = json::parse(out, nullptr, false);
+    ASSERT_FALSE(doc.is_discarded()) << out;
+    EXPECT_EQ(doc.value("old_sha256", ""), seed_sha256);
+    EXPECT_EQ(doc.value("old_sha256_source", ""), "flag");
+    ASSERT_TRUE(doc.contains("warnings") && doc["warnings"].is_array());
+    EXPECT_TRUE(doc["warnings"].empty()) << out;
+    EXPECT_TRUE(cerr_capture.str().empty()) << cerr_capture.str();
+  }
+
+  // Example: ledger already has entries + --old-sha256 passed -> flag ignored,
+  // old_sha256_source="ledger", warning in output and on stderr.
+  WriteRomFill(rom_path, 0x8000, 0xC3);
+  const auto rom_v2_sha256_or = core::ComputeSourceArtifactFileSha256(rom_path);
+  ASSERT_TRUE(rom_v2_sha256_or.ok());
+  const std::string ignored_sha256(64, 'd');
+  {
+    ScopedCerrCapture cerr_capture;
+    std::string out;
+    auto status = adopt.Run(
+        {"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+         "--old-sha256=" + ignored_sha256, "--reason=second", "--format=json"},
+        nullptr, &out);
+    ASSERT_TRUE(status.ok()) << status.message() << "\n" << out;
+    const auto doc = json::parse(out, nullptr, false);
+    ASSERT_FALSE(doc.is_discarded()) << out;
+    EXPECT_EQ(doc.value("old_sha256", ""), *rom_v1_sha256_or);
+    EXPECT_EQ(doc.value("old_sha256_source", ""), "ledger");
+    ASSERT_TRUE(doc.contains("warnings") && doc["warnings"].is_array());
+    ASSERT_EQ(doc["warnings"].size(), 1u) << out;
+    const std::string warning = doc["warnings"][0].get<std::string>();
+    EXPECT_NE(warning.find("Ignoring --old-sha256"), std::string::npos)
+        << warning;
+    EXPECT_NE(warning.find(*rom_v1_sha256_or), std::string::npos) << warning;
+    EXPECT_NE(cerr_capture.str().find("Warning: Ignoring --old-sha256"),
+              std::string::npos)
+        << cerr_capture.str();
+  }
+
+  // Verify text output also surfaces old_sha256_source and warning line (noop).
+  {
+    ScopedCerrCapture cerr_capture;
+    std::string text_out;
+    auto status =
+        adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                   "--old-sha256=" + ignored_sha256, "--format=text"},
+                  nullptr, &text_out);
+    ASSERT_TRUE(status.ok()) << status.message() << "\n" << text_out;
+    EXPECT_NE(text_out.find("old_sha256_source"), std::string::npos)
+        << text_out;
+    EXPECT_NE(text_out.find("ledger"), std::string::npos) << text_out;
+    EXPECT_NE(text_out.find("Ignoring --old-sha256"), std::string::npos)
+        << text_out;
+    EXPECT_NE(cerr_capture.str().find("Warning: Ignoring --old-sha256"),
+              std::string::npos)
+        << cerr_capture.str();
+  }
+
+  // Control 3: existing ledger without --old-sha256 -> source="ledger",
+  // no warning emitted.
+  WriteRomFill(rom_path, 0x8000, 0xC4);
+  {
+    ScopedCerrCapture cerr_capture;
+    std::string out;
+    auto status =
+        adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                   "--reason=third", "--format=json"},
+                  nullptr, &out);
+    ASSERT_TRUE(status.ok()) << status.message() << "\n" << out;
+    const auto doc = json::parse(out, nullptr, false);
+    ASSERT_FALSE(doc.is_discarded()) << out;
+    EXPECT_EQ(doc.value("old_sha256", ""), *rom_v2_sha256_or);
+    EXPECT_EQ(doc.value("old_sha256_source", ""), "ledger");
+    ASSERT_TRUE(doc.contains("warnings") && doc["warnings"].is_array());
+    EXPECT_TRUE(doc["warnings"].empty()) << out;
+    EXPECT_TRUE(cerr_capture.str().empty()) << cerr_capture.str();
+  }
+}
+
+TEST(ProjectAdoptRomTest,
+     OldSha256IgnoredWarningWhenNonEmptyLedgerHasNoValidHash) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "LegacyLedger.yazeproj";
+  CreateFullBundle(bundle);
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0xC5);
+  {
+    std::ofstream pf(bundle / "project.yaze",
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("LegacyLedger")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+  fs::create_directories(bundle / ".workspace");
+  {
+    std::ofstream ledger(bundle / ".workspace" / "rom-adoptions.jsonl",
+                         std::ios::out | std::ios::binary | std::ios::trunc);
+    ledger << "{\"legacy\": true}\n";
+  }
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  ScopedCerrCapture cerr_capture;
+  std::string out;
+  const std::string ignored_sha256(64, 'e');
+  auto status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--old-sha256=" + ignored_sha256, "--format=json"},
+                nullptr, &out);
+  ASSERT_TRUE(status.ok()) << status.message() << "\n" << out;
+  const auto doc = json::parse(out, nullptr, false);
+  ASSERT_FALSE(doc.is_discarded()) << out;
+  EXPECT_EQ(doc.value("old_sha256", "unexpected"), "");
+  EXPECT_EQ(doc.value("old_sha256_source", ""), "none");
+  ASSERT_TRUE(doc.contains("warnings") && doc["warnings"].is_array());
+  ASSERT_EQ(doc["warnings"].size(), 1u) << out;
+  EXPECT_NE(doc["warnings"][0].get<std::string>().find("Ignoring --old-sha256"),
+            std::string::npos);
+  EXPECT_NE(cerr_capture.str().find("Warning: Ignoring --old-sha256"),
+            std::string::npos);
+}
+
+TEST(ProjectAdoptRomTest,
+     CorruptedRollbackCopyRefusesRestoreAndPreservesDiskFile) {
+  ScopedTempDir tmp;
+  const fs::path project_file = tmp.path / "project.yaze";
+  const std::string original = MakeProjectYaze("RollbackVerify") +
+                               "\n[rom]\nexpected_hash=" + kOtherSha1 + "\n";
+  const std::string updated = MakeProjectYaze("RollbackVerify") +
+                              "\n[rom]\nexpected_hash=" + std::string(40, 'f') +
+                              "\n";
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << original;
+  }
+
+  auto copy_or = handlers::ProjectAdoptRomCommandHandler::CaptureRollbackCopy(
+      project_file);
+  ASSERT_TRUE(copy_or.ok()) << copy_or.status().message();
+  EXPECT_EQ(copy_or->expected_size, original.size());
+  EXPECT_EQ(copy_or->expected_sha256,
+            core::ComputeSourceArtifactSha256(original));
+
+  // Simulate adoption write + post-write digest capture.
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << updated;
+  }
+  ASSERT_TRUE(handlers::ProjectAdoptRomCommandHandler::RecordPostWriteIdentity(
+                  &(*copy_or))
+                  .ok());
+
+  // Same-size byte corruption (SHA-256 mismatch): must refuse and not write.
+  auto flipped = *copy_or;
+  ASSERT_FALSE(flipped.contents.empty());
+  flipped.contents[0] ^= 0x01;
+  auto flip_status =
+      handlers::ProjectAdoptRomCommandHandler::RestoreVerifiedRollbackCopy(
+          flipped);
+  EXPECT_EQ(flip_status.code(), absl::StatusCode::kDataLoss);
+  EXPECT_NE(std::string(flip_status.message()).find("failed integrity check"),
+            std::string::npos);
+  EXPECT_NE(std::string(flip_status.message()).find("sha256="),
+            std::string::npos);
+  EXPECT_EQ(ReadTextFile(project_file), updated);
+
+  // Truncated copy (size + SHA-256 mismatch): must refuse and not write.
+  auto truncated = *copy_or;
+  truncated.contents.pop_back();
+  auto trunc_status =
+      handlers::ProjectAdoptRomCommandHandler::RestoreVerifiedRollbackCopy(
+          truncated);
+  EXPECT_EQ(trunc_status.code(), absl::StatusCode::kDataLoss);
+  EXPECT_NE(std::string(trunc_status.message()).find("failed integrity check"),
+            std::string::npos);
+  EXPECT_NE(std::string(trunc_status.message()).find("size="),
+            std::string::npos);
+  EXPECT_EQ(ReadTextFile(project_file), updated);
+
+  // Malformed expected digest: must refuse and not write.
+  auto bad_digest = *copy_or;
+  bad_digest.expected_sha256 = "not-a-sha256";
+  auto bad_digest_status =
+      handlers::ProjectAdoptRomCommandHandler::RestoreVerifiedRollbackCopy(
+          bad_digest);
+  EXPECT_EQ(bad_digest_status.code(), absl::StatusCode::kDataLoss);
+  EXPECT_NE(
+      std::string(bad_digest_status.message()).find("invalid expected SHA-256"),
+      std::string::npos);
+  EXPECT_EQ(ReadTextFile(project_file), updated);
+
+  // Control: intact rollback copy restores original bytes exactly.
+  auto ok_status =
+      handlers::ProjectAdoptRomCommandHandler::RestoreVerifiedRollbackCopy(
+          *copy_or);
+  ASSERT_TRUE(ok_status.ok()) << ok_status.message();
+  EXPECT_EQ(ReadTextFile(project_file), original);
+}
+
+TEST(ProjectAdoptRomTest, RollbackRefusesToOverwriteConcurrentExternalEdit) {
+  ScopedTempDir tmp;
+  const fs::path project_file = tmp.path / "project.yaze";
+  const std::string original = MakeProjectYaze("ConcurrentEdit") +
+                               "\n[rom]\nexpected_hash=" + kOtherSha1 + "\n";
+  const std::string updated = MakeProjectYaze("ConcurrentEdit") +
+                              "\n[rom]\nexpected_hash=" + std::string(40, '9') +
+                              "\n";
+  const std::string external_edit =
+      MakeProjectYaze("ConcurrentEdit") +
+      "\n[rom]\nexpected_hash=" + std::string(40, '8') +
+      "\n# edited by another tool\n";
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << original;
+  }
+
+  auto copy_or = handlers::ProjectAdoptRomCommandHandler::CaptureRollbackCopy(
+      project_file);
+  ASSERT_TRUE(copy_or.ok()) << copy_or.status().message();
+
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << updated;
+  }
+  ASSERT_TRUE(handlers::ProjectAdoptRomCommandHandler::RecordPostWriteIdentity(
+                  &(*copy_or))
+                  .ok());
+
+  // Simulate an external edit landing between our write and rollback.
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << external_edit;
+  }
+
+  auto status =
+      handlers::ProjectAdoptRomCommandHandler::RestoreVerifiedRollbackCopy(
+          *copy_or);
+  EXPECT_EQ(status.code(), absl::StatusCode::kAborted);
+  EXPECT_NE(std::string(status.message())
+                .find("changed on disk after adoption write"),
+            std::string::npos);
+  EXPECT_EQ(ReadTextFile(project_file), external_edit);
 }
 
 }  // namespace

@@ -1,6 +1,7 @@
 #include "cli/handlers/rom/project_commands.h"
 
 #include <cctype>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -272,6 +273,8 @@ struct BundleManifestPlan {
   bool exists = false;
   fs::path manifest_path;
   std::string raw_before;
+  size_t raw_before_size = 0;
+  std::string raw_before_sha256;
   std::string old_manifest_sha1;
   bool has_rom_checksum_key = false;
   bool has_rom_sha1_key = false;
@@ -293,6 +296,8 @@ absl::StatusOr<BundleManifestPlan> InspectBundleManifest(
   }
   plan.exists = true;
   ASSIGN_OR_RETURN(plan.raw_before, ReadFileBytes(plan.manifest_path));
+  plan.raw_before_size = plan.raw_before.size();
+  plan.raw_before_sha256 = core::ComputeSourceArtifactSha256(plan.raw_before);
   plan.parsed = nlohmann::json::parse(plan.raw_before, nullptr,
                                       /*allow_exceptions=*/false);
   if (plan.parsed.is_discarded() || !plan.parsed.is_object()) {
@@ -462,6 +467,113 @@ absl::Status AppendAdoptionRecord(const fs::path& ledger_path,
 
 }  // namespace
 
+absl::StatusOr<ProjectAdoptRomCommandHandler::RollbackCopy>
+ProjectAdoptRomCommandHandler::CaptureRollbackCopy(
+    const std::filesystem::path& path) {
+  if (path.empty()) {
+    return absl::InvalidArgumentError(
+        "Cannot capture rollback copy for empty path");
+  }
+  std::error_code ec;
+  if (!fs::is_regular_file(path, ec) || ec) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Cannot capture rollback copy: not a regular file: %s", path.string()));
+  }
+  ASSIGN_OR_RETURN(std::string contents, ReadFileBytes(path));
+  const std::string sha256 = core::ComputeSourceArtifactSha256(contents);
+  if (!IsExactHexDigest(sha256, 64)) {
+    return absl::InternalError(absl::StrFormat(
+        "Failed to compute rollback SHA-256 for %s", path.string()));
+  }
+  RollbackCopy copy;
+  copy.target_path = path;
+  copy.expected_size = contents.size();
+  copy.expected_sha256 = sha256;
+  copy.contents = std::move(contents);
+  return copy;
+}
+
+absl::Status ProjectAdoptRomCommandHandler::RecordPostWriteIdentity(
+    RollbackCopy* copy) {
+  if (copy == nullptr || copy->target_path.empty()) {
+    return absl::InvalidArgumentError(
+        "Cannot record post-write identity for empty rollback target");
+  }
+  ASSIGN_OR_RETURN(const std::string current_bytes,
+                   ReadFileBytes(copy->target_path));
+  const std::string current_sha256 =
+      core::ComputeSourceArtifactSha256(current_bytes);
+  if (!IsExactHexDigest(current_sha256, 64)) {
+    return absl::InternalError(
+        absl::StrFormat("Failed to compute post-write SHA-256 for %s",
+                        copy->target_path.string()));
+  }
+  copy->post_write_size = current_bytes.size();
+  copy->post_write_sha256 = current_sha256;
+  return absl::OkStatus();
+}
+
+absl::Status ProjectAdoptRomCommandHandler::VerifyRollbackCopy(
+    const RollbackCopy& copy) {
+  if (copy.target_path.empty()) {
+    return absl::InvalidArgumentError(
+        "Refusing to restore rollback copy: target path is empty");
+  }
+  if (!IsExactHexDigest(copy.expected_sha256, 64)) {
+    return absl::DataLossError(absl::StrFormat(
+        "Refusing to restore %s: rollback copy has invalid expected SHA-256 "
+        "('%s')",
+        copy.target_path.string(), copy.expected_sha256));
+  }
+  const std::string actual_sha256 =
+      core::ComputeSourceArtifactSha256(copy.contents);
+  if (copy.contents.size() != copy.expected_size ||
+      actual_sha256 != copy.expected_sha256) {
+    return absl::DataLossError(absl::StrFormat(
+        "Refusing to restore %s: saved rollback copy failed integrity check "
+        "(expected size=%zu sha256=%s; actual size=%zu sha256=%s)",
+        copy.target_path.string(), copy.expected_size, copy.expected_sha256,
+        copy.contents.size(), actual_sha256));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ProjectAdoptRomCommandHandler::RestoreVerifiedRollbackCopy(
+    const RollbackCopy& copy) {
+  RETURN_IF_ERROR(VerifyRollbackCopy(copy));
+
+  if (copy.post_write_size.has_value() != copy.post_write_sha256.has_value()) {
+    return absl::DataLossError(absl::StrFormat(
+        "Refusing to restore %s: incomplete post-write identity metadata",
+        copy.target_path.string()));
+  }
+  if (copy.post_write_sha256.has_value()) {
+    if (!IsExactHexDigest(*copy.post_write_sha256, 64)) {
+      return absl::DataLossError(absl::StrFormat(
+          "Refusing to restore %s: invalid post-write SHA-256 ('%s')",
+          copy.target_path.string(), *copy.post_write_sha256));
+    }
+    auto current_or = ReadFileBytes(copy.target_path);
+    if (!current_or.ok()) {
+      return absl::AbortedError(absl::StrFormat(
+          "Refusing to restore %s: cannot verify current file on disk (%s)",
+          copy.target_path.string(), current_or.status().message()));
+    }
+    const std::string current_sha256 =
+        core::ComputeSourceArtifactSha256(*current_or);
+    if (current_or->size() != *copy.post_write_size ||
+        current_sha256 != *copy.post_write_sha256) {
+      return absl::AbortedError(absl::StrFormat(
+          "Refusing to restore %s: file changed on disk after adoption write "
+          "(expected size=%zu sha256=%s; actual size=%zu sha256=%s)",
+          copy.target_path.string(), *copy.post_write_size,
+          *copy.post_write_sha256, current_or->size(), current_sha256));
+    }
+  }
+
+  return RestoreFileAtomically(copy.target_path, copy.contents);
+}
+
 resources::CommandHandler::Descriptor ProjectAdoptRomCommandHandler::Describe()
     const {
   Descriptor descriptor;
@@ -476,7 +588,7 @@ resources::CommandHandler::Descriptor ProjectAdoptRomCommandHandler::Describe()
       {"--rom", "ROM file configured by the project to verify and adopt", ""},
       {"--old-sha256",
        "Optional 64-hex prior ROM SHA-256 used only when the adoption ledger "
-       "is empty",
+       "is empty (ignored with a warning once the ledger has entries)",
        ""},
       {"--reason", "Human-readable reason for adopting the ROM identity", ""},
       {"--dry-run", "Validate and report planned hash changes without writing",
@@ -595,9 +707,30 @@ absl::Status ProjectAdoptRomCommandHandler::Execute(
 
   const fs::path ledger_path = AdoptionLedgerPath(target);
   const LedgerHistory ledger_history = ReadAdoptionLedgerHistory(ledger_path);
-  const std::string old_sha256 = ledger_history.has_entries
-                                     ? ledger_history.last_sha256
-                                     : old_sha256_arg.value_or("");
+  std::string old_sha256;
+  std::string old_sha256_source = "none";
+  std::vector<std::string> warnings;
+  if (ledger_history.has_entries) {
+    old_sha256 = ledger_history.last_sha256;
+    old_sha256_source = old_sha256.empty() ? "none" : "ledger";
+    if (old_sha256_arg.has_value()) {
+      std::string warning =
+          !old_sha256.empty()
+              ? absl::StrFormat(
+                    "Ignoring --old-sha256 (%s) because adoption ledger %s "
+                    "already has entries; using ledger old_sha256 (%s)",
+                    *old_sha256_arg, ledger_path.string(), old_sha256)
+              : absl::StrFormat(
+                    "Ignoring --old-sha256 (%s) because adoption ledger %s "
+                    "already has entries",
+                    *old_sha256_arg, ledger_path.string());
+      warnings.push_back(std::move(warning));
+    }
+  } else if (old_sha256_arg.has_value()) {
+    old_sha256 = *old_sha256_arg;
+    old_sha256_source = "flag";
+  }
+
   const std::string target_expected_hash =
       needs_descriptor_update ? new_identity.sha1 : old_expected_hash;
   const std::string target_manifest_sha1 =
@@ -611,12 +744,33 @@ absl::Status ProjectAdoptRomCommandHandler::Execute(
     // Re-check editor lock immediately before mutating project metadata.
     RETURN_IF_ERROR(CheckEditorLockFree(project));
 
-    std::string before_descriptor_bytes;
+    // Capture verified rollback copies (size + sha256) before any metadata
+    // writes occur so a later failure can verify and restore pre-write bytes.
+    std::optional<RollbackCopy> descriptor_rollback;
+    if (needs_descriptor_update) {
+      ASSIGN_OR_RETURN(descriptor_rollback,
+                       CaptureRollbackCopy(fs::path(project.filepath)));
+    }
+    std::optional<RollbackCopy> manifest_rollback;
+    if (needs_manifest_update) {
+      ASSIGN_OR_RETURN(manifest_rollback,
+                       CaptureRollbackCopy(manifest_plan.manifest_path));
+      if (manifest_rollback->expected_size != manifest_plan.raw_before_size ||
+          manifest_rollback->expected_sha256 !=
+              manifest_plan.raw_before_sha256) {
+        return absl::AbortedError(absl::StrFormat(
+            "Bundle manifest.json changed on disk before adoption write: %s",
+            manifest_plan.manifest_path.string()));
+      }
+    }
+
     auto rollback_metadata = [&]() -> std::string {
       std::string errors;
       if (descriptor_updated) {
-        absl::Status rb = RestoreFileAtomically(fs::path(project.filepath),
-                                                before_descriptor_bytes);
+        absl::Status rb =
+            descriptor_rollback.has_value()
+                ? RestoreVerifiedRollbackCopy(*descriptor_rollback)
+                : absl::DataLossError("missing descriptor rollback copy");
         if (rb.ok()) {
           descriptor_updated = false;
         } else {
@@ -625,8 +779,10 @@ absl::Status ProjectAdoptRomCommandHandler::Execute(
         }
       }
       if (manifest_updated) {
-        absl::Status rb = RestoreFileAtomically(manifest_plan.manifest_path,
-                                                manifest_plan.raw_before);
+        absl::Status rb =
+            manifest_rollback.has_value()
+                ? RestoreVerifiedRollbackCopy(*manifest_rollback)
+                : absl::DataLossError("missing manifest rollback copy");
         if (rb.ok()) {
           manifest_updated = false;
         } else {
@@ -649,8 +805,6 @@ absl::Status ProjectAdoptRomCommandHandler::Execute(
           absl::StrFormat("%s; %s", cause.message(), rollback_errors));
     };
     if (needs_descriptor_update) {
-      ASSIGN_OR_RETURN(before_descriptor_bytes,
-                       ReadFileBytes(fs::path(project.filepath)));
       absl::Status desc_status = project.UpdateDescriptorKeyOnDisk(
           "rom", "expected_hash", new_identity.sha1);
       if (!desc_status.ok() &&
@@ -662,6 +816,11 @@ absl::Status ProjectAdoptRomCommandHandler::Execute(
         return desc_status;
       }
       descriptor_updated = true;
+      absl::Status post_desc_status =
+          RecordPostWriteIdentity(&(*descriptor_rollback));
+      if (!post_desc_status.ok()) {
+        return fail_with_rollback(post_desc_status);
+      }
     }
 
     if (needs_manifest_update) {
@@ -685,6 +844,11 @@ absl::Status ProjectAdoptRomCommandHandler::Execute(
         return fail_with_rollback(manifest_status);
       }
       manifest_updated = true;
+      absl::Status post_manifest_status =
+          RecordPostWriteIdentity(&(*manifest_rollback));
+      if (!post_manifest_status.ok()) {
+        return fail_with_rollback(post_manifest_status);
+      }
     }
 
     // Guard against concurrent modification of the ROM while adopting.
@@ -705,6 +869,7 @@ absl::Status ProjectAdoptRomCommandHandler::Execute(
     record["old_manifest_sha1"] = manifest_plan.old_manifest_sha1;
     record["new_manifest_sha1"] = target_manifest_sha1;
     record["old_sha256"] = old_sha256;
+    record["old_sha256_source"] = old_sha256_source;
     record["new_sha256"] = new_sha256;
     record["new_crc32"] = new_identity.crc32;
     record["reason"] = reason;
@@ -728,6 +893,7 @@ absl::Status ProjectAdoptRomCommandHandler::Execute(
   formatter.AddField("old_manifest_sha1", manifest_plan.old_manifest_sha1);
   formatter.AddField("new_manifest_sha1", target_manifest_sha1);
   formatter.AddField("old_sha256", old_sha256);
+  formatter.AddField("old_sha256_source", old_sha256_source);
   formatter.AddField("new_sha256", new_sha256);
   formatter.AddField("new_sha1", new_identity.sha1);
   formatter.AddField("new_file_sha1", new_file_sha1);
@@ -739,6 +905,16 @@ absl::Status ProjectAdoptRomCommandHandler::Execute(
   formatter.AddField("manifest_updated", manifest_updated);
   formatter.AddField("record_written", record_written);
   formatter.AddField("record_path", ledger_path.string());
+  for (const auto& warning : warnings) {
+    std::cerr << "Warning: " << warning << '\n';
+  }
+  if (formatter.IsJson() || !warnings.empty()) {
+    formatter.BeginArray("warnings");
+    for (const auto& warning : warnings) {
+      formatter.AddArrayItem(warning);
+    }
+    formatter.EndArray();
+  }
   return absl::OkStatus();
 }
 

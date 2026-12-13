@@ -1,6 +1,13 @@
 #ifndef YAZE_SRC_CLI_HANDLERS_PROJECT_COMMANDS_H_
 #define YAZE_SRC_CLI_HANDLERS_PROJECT_COMMANDS_H_
 
+#include <cstddef>
+#include <filesystem>
+#include <optional>
+#include <string>
+
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "cli/service/resources/command_handler.h"
 
 namespace yaze {
@@ -30,6 +37,23 @@ class ProjectAdoptNativeOverworldCommandHandler
 
 class ProjectAdoptRomCommandHandler : public resources::CommandHandler {
  public:
+  struct RollbackCopy {
+    std::filesystem::path target_path;
+    std::string contents;
+    size_t expected_size = 0;
+    std::string expected_sha256;
+    // Optional digest recorded right after our write so rollback refuses to
+    // clobber a concurrent external edit made before rollback runs.
+    std::optional<size_t> post_write_size;
+    std::optional<std::string> post_write_sha256;
+  };
+
+  static absl::StatusOr<RollbackCopy> CaptureRollbackCopy(
+      const std::filesystem::path& path);
+  static absl::Status RecordPostWriteIdentity(RollbackCopy* copy);
+  static absl::Status VerifyRollbackCopy(const RollbackCopy& copy);
+  static absl::Status RestoreVerifiedRollbackCopy(const RollbackCopy& copy);
+
   std::string GetName() const override { return "project-adopt-rom"; }
   std::string GetUsage() const override {
     return "project-adopt-rom --project <path> --rom <path> "
