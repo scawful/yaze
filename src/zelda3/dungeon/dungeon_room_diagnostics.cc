@@ -38,28 +38,6 @@ bool IsPitObjectId(int16_t id) {
   return id == 0x0A4 || id == 0x0C2;
 }
 
-bool IsStairObjectId(int16_t id) {
-  switch (id) {
-    case 0x05D:
-    case 0x05E:
-    case 0x05F:
-    case 0x071:
-    case 0x072:
-    case 0x12D:
-    case 0x12E:
-    case 0x133:
-    case 0x138:
-    case 0x139:
-    case 0x13A:
-    case 0x13B:
-    case 0x13C:
-    case 0x13D:
-      return true;
-    default:
-      return false;
-  }
-}
-
 std::optional<int> ParseRoomIdJson(const ordered_json& value,
                                    bool* saw_0x_prefix = nullptr) {
   if (value.is_number_integer()) {
@@ -574,6 +552,41 @@ absl::StatusOr<std::vector<RoomConstructionFinding>> ReviewNewWallCovers(
   return findings;
 }
 
+bool IsStairObjectId(int16_t id) {
+  switch (id) {
+    // Inter-room header stairs ($06B0 table in usdasm bank_01.asm):
+    case 0x12D:  // Interroom stairs (up)
+    case 0x12E:  // Interroom stairs (down)
+    case 0x12F:  // Interroom stairs B (down)
+    case 0x138:  // Interroom spiral stairs up (top)
+    case 0x139:  // Interroom spiral stairs down (top)
+    case 0x13A:  // Interroom spiral stairs up (bottom)
+    case 0x13B:  // Interroom spiral stairs down (bottom)
+    case 0xF9E:  // Interroom straight stairs up (north, top)
+    case 0xF9F:  // Interroom straight stairs down (north, top)
+    case 0xFA0:  // Interroom straight stairs up (south, top)
+    case 0xFA1:  // Interroom straight stairs down (south, top)
+    case 0xFA6:  // Interroom straight stairs up (north, bottom)
+    case 0xFA7:  // Interroom straight stairs down (north, bottom)
+    case 0xFA8:  // Interroom straight stairs up (south, bottom)
+    case 0xFA9:  // Interroom straight stairs down (south, bottom)
+    // Intra-room auto and water-hop stairs ($06B8 / $06EC tables):
+    case 0x130:  // Intraroom stairs north B
+    case 0x131:  // Intraroom stairs north (separate layers)
+    case 0x132:  // Intraroom stairs north (merged layers)
+    case 0x133:  // Intraroom stairs north (swim layer)
+    case 0x135:  // Water-hop stairs A
+    case 0x136:  // Water-hop stairs B
+    case 0xF9B:  // Intraroom stairs south
+    case 0xF9C:  // Intraroom stairs south (separate layers)
+    case 0xF9D:  // Intraroom stairs south (merged layers)
+    case 0xFB3:  // Intraroom stairs south (swim layer)
+      return true;
+    default:
+      return false;
+  }
+}
+
 RoomStairSlotUses ClassifyRoomStairSlots(const RoomLinkFacts& facts,
                                          const std::set<uint8_t>& warp_tag_ids,
                                          int room_count) {
@@ -623,7 +636,7 @@ RoomStairAuditReport AuditRoomStairs(
   }
 
   for (const auto& obj : room->GetTileObjects()) {
-    if (IsStairObjectId(obj.id_)) {
+    if (UsesRoomObjectStream(obj) && IsStairObjectId(obj.id_)) {
       ++report.stair_object_count;
     }
   }

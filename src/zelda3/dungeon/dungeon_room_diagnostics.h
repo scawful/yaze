@@ -114,6 +114,12 @@ absl::StatusOr<std::vector<RoomConstructionFinding>> ReviewNewWallCovers(
     Rom& previous_rom, const Room& previous,
     const ProjectWallKitResolver* previous_kits);
 
+// Returns true for ALTTP staircase room objects: the 15 inter-room header
+// stairs ($06B0: 0x12D-0x12F, 0x138-0x13B, 0xF9E-0xFA1, 0xFA6-0xFA9) and the
+// 10 intra-room auto/water-hop stairs ($06B8/$06EC: 0x130-0x133, 0x135-0x136,
+// 0xF9B-0xF9D, 0xFB3).
+bool IsStairObjectId(int16_t id);
+
 // Classifies each header stair slot of `facts` (CollectRoomLinkFacts).
 RoomStairSlotUses ClassifyRoomStairSlots(
     const RoomLinkFacts& facts, const std::set<uint8_t>& warp_tag_ids = {},

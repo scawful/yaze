@@ -1740,6 +1740,32 @@ TEST(DungeonDoctorTest, FlagsWallCornerWithoutJoiningRuns) {
   EXPECT_FALSE(HasFindingId(edge, "wall_corner_missing_arm"));
 }
 
+TEST(DungeonDoctorTest, WallCornerJoinUsesSharedStairPredicate) {
+  // Previously missed lower straight stair (0xFA6) closes the corner's E arm.
+  const auto lower_stair_join = RunDoctorFindings({
+      zelda3::RoomObject(0x062, 30, 26, 2, 0),
+      zelda3::RoomObject(0x106, 30, 30, 0, 0),
+      zelda3::RoomObject(0xFA6, 34, 30, 0, 0),
+  });
+  EXPECT_FALSE(HasFindingId(lower_stair_join, "wall_corner_missing_arm"));
+
+  // Non-stairs (0x134 Block previously swept into 0x12D..0x13F, and 0x05D
+  // Thick rail) do not close a wall corner arm.
+  const auto block_not_stair = RunDoctorFindings({
+      zelda3::RoomObject(0x062, 30, 26, 2, 0),
+      zelda3::RoomObject(0x106, 30, 30, 0, 0),
+      zelda3::RoomObject(0x134, 34, 30, 0, 0),
+  });
+  EXPECT_TRUE(HasFindingId(block_not_stair, "wall_corner_missing_arm"));
+
+  const auto rail_not_stair = RunDoctorFindings({
+      zelda3::RoomObject(0x062, 30, 26, 2, 0),
+      zelda3::RoomObject(0x106, 30, 30, 0, 0),
+      zelda3::RoomObject(0x05D, 34, 30, 0, 0),
+  });
+  EXPECT_TRUE(HasFindingId(rail_not_stair, "wall_corner_missing_arm"));
+}
+
 TEST(DungeonNativeChestTest, SetChestItemWritesOnlyTheReceiptByte) {
   const zelda3::RoomObject chest(0xF99, 4, 4, 0, 0);
   NativeChestRom fixture(NativeRoomWithChestsImage({chest}, {{0x0000, 0x24}}));

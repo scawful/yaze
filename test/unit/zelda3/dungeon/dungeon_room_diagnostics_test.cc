@@ -483,6 +483,77 @@ TEST(DungeonRoomDiagnosticsTest, AuditRoomStairsStillFixesUsedOneWayStair) {
   EXPECT_EQ(report.slots[0].note.find("placement order"), std::string::npos);
 }
 
+TEST(DungeonRoomDiagnosticsTest, IsStairObjectIdMatchesAlttpStaircaseTables) {
+  // All 15 inter-room header stairs ($06B0) and 10 intra-room auto/water-hop
+  // stairs ($06B8 / $06EC) in usdasm bank_01.asm.
+  constexpr int16_t kExpectedStairIds[] = {
+      0x12D, 0x12E, 0x12F, 0x130, 0x131, 0x132, 0x133, 0x135, 0x136,
+      0x138, 0x139, 0x13A, 0x13B, 0xF9B, 0xF9C, 0xF9D, 0xF9E, 0xF9F,
+      0xFA0, 0xFA1, 0xFA6, 0xFA7, 0xFA8, 0xFA9, 0xFB3,
+  };
+  for (int16_t id : kExpectedStairIds) {
+    EXPECT_TRUE(IsStairObjectId(id)) << "expected stair id=" << id;
+  }
+
+  // Non-stairs previously miscounted by dungeon_room_diagnostics.cc or
+  // dungeon_doctor_commands.cc, plus decorative non-table IDs and sentinels.
+  constexpr int16_t kNonStairIds[] = {
+      -1,    0x000, 0x021, 0x05D, 0x05E, 0x05F, 0x071,
+      0x072, 0x134, 0x137, 0x13C, 0x13D, 0x13E, 0x13F,
+      0xFA2, 0xFA3, 0xFA4, 0xFA5, 0xFB4, 0xFB5, 0xFB6,
+  };
+  for (int16_t id : kNonStairIds) {
+    EXPECT_FALSE(IsStairObjectId(id)) << "unexpected stair id=" << id;
+  }
+}
+
+TEST(DungeonRoomDiagnosticsTest, AuditRoomStairsCountsOnlyRealStairObjects) {
+  std::unordered_map<int, Room> rooms;
+  for (int id : {0x10, 0x11, 0x12, 0x13}) {
+    rooms.emplace(id, Room(id, nullptr));
+  }
+
+  // Failing example: rails and other non-stair objects must count as 0 stairs.
+  rooms.at(0x10).SetTileObjects({
+      RoomObject(0x05D, 10, 10, 4, 0),  // Thick rail
+      RoomObject(0x05E, 10, 14, 2, 0),  // Blocks
+      RoomObject(0x05F, 10, 18, 2, 0),  // Long rail
+      RoomObject(0x071, 20, 10, 2, 0),  // Carpet trim
+      RoomObject(0x072, 24, 10, 0, 0),  // Nothing
+      RoomObject(0x13C, 12, 22, 0, 0),  // Sanctuary wall
+      RoomObject(0x13D, 12, 30, 0, 0),  // Sanctuary pew
+  });
+
+  // Controls: previously missed inter-room stairs count 1 each.
+  rooms.at(0x11).SetTileObjects({
+      RoomObject(0x12F, 16, 16, 0, 0),  // Interroom stairs B (down)
+  });
+  rooms.at(0x12).SetTileObjects({
+      RoomObject(0xF9E, 16, 16, 0, 0),  // Interroom straight stairs up (N, top)
+  });
+
+  // Mixed room: real stairs are counted; rails and non-stream entries are not.
+  RoomObject torch_with_stair_id(0x12F, 8, 8, 0, 0);
+  torch_with_stair_id.set_options(ObjectOption::Torch);
+  rooms.at(0x13).SetTileObjects({
+      RoomObject(0x05D, 10, 10, 4, 0),  // Thick rail (not a stair)
+      RoomObject(0x12F, 16, 16, 0, 0),  // Interroom stairs B (down)
+      RoomObject(0xF9E, 24, 16, 0, 0),  // Straight stairs up (N, top)
+      RoomObject(0xFA6, 32, 16, 0, 0),  // Straight stairs up (N, bottom)
+      torch_with_stair_id,
+  });
+
+  auto lookup = [&](int id) -> const Room* {
+    auto it = rooms.find(id);
+    return it == rooms.end() ? nullptr : &it->second;
+  };
+
+  EXPECT_EQ(AuditRoomStairs(0x10, lookup).stair_object_count, 0);
+  EXPECT_EQ(AuditRoomStairs(0x11, lookup).stair_object_count, 1);
+  EXPECT_EQ(AuditRoomStairs(0x12, lookup).stair_object_count, 1);
+  EXPECT_EQ(AuditRoomStairs(0x13, lookup).stair_object_count, 3);
+}
+
 TEST(DungeonRoomDiagnosticsTest, AuditRoomPitsClassifiesAllCases) {
   std::vector<uint8_t> rom_bytes(0x80000, 0);
   // Configure RoomsWithPitDamage table at SNES $00:990C (PC 0x0190C) with 2 entries.

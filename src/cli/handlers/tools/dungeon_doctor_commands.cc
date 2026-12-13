@@ -498,18 +498,13 @@ const char* WallCornerArmSides(int16_t id) {
   }
 }
 
-bool IsStairObjectId(int16_t id) {
-  const int v = id & 0xFFF;
-  return (v >= 0x12D && v <= 0x13F) || (v >= 0xF9B && v <= 0xFA2);
-}
-
 // Wall columns and deep walls (0x005-0x008) and diagonal walls (0x009-0x020).
 bool IsWallStructureObjectId(int16_t id) {
   return id >= 0x005 && id <= 0x020;
 }
 
 bool CanJoinWallCorner(int16_t id) {
-  return IsWallRimObjectId(id) || IsStairObjectId(id) ||
+  return IsWallRimObjectId(id) || zelda3::IsStairObjectId(id) ||
          IsWallStructureObjectId(id);
 }
 
