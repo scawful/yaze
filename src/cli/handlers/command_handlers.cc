@@ -154,6 +154,7 @@ CreateCliCommandHandlers() {
 
   // Project bundle management
   handlers.push_back(std::make_unique<ProjectBundleVerifyCommandHandler>());
+  handlers.push_back(std::make_unique<ProjectAdoptRomCommandHandler>());
   handlers.push_back(
       std::make_unique<ProjectAdoptNativeOverworldCommandHandler>());
   handlers.push_back(std::make_unique<ProjectBundlePackCommandHandler>());

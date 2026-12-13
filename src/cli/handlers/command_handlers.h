@@ -117,6 +117,7 @@ class EmulatorGetMetricsCommandHandler;
 
 // Project bundle management
 class ProjectBundleVerifyCommandHandler;
+class ProjectAdoptRomCommandHandler;
 class ProjectBundlePackCommandHandler;
 class ProjectBundleUnpackCommandHandler;
 

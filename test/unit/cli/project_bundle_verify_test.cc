@@ -4,6 +4,7 @@
 // No ROM fixture required.
 
 #include "cli/handlers/rom/project_bundle_verify_commands.h"
+#include "cli/handlers/rom/project_commands.h"
 
 #include <cctype>
 #include <cstdint>
@@ -11,17 +12,29 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <iterator>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
+#if defined(__APPLE__) || defined(__linux__)
+#include <unistd.h>
+#endif
+
 #include <gtest/gtest.h>
 
+#include "absl/flags/declare.h"
+#include "absl/flags/flag.h"
 #include "absl/status/status.h"
+#include "core/project_editor_lock.h"
+#include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
 #include "unique_temp_path.h"
 #include "util/rom_hash.h"
+
+ABSL_DECLARE_FLAG(std::string, rom);
 
 namespace yaze::cli {
 namespace {
@@ -1195,6 +1208,772 @@ TEST(ProjectBundleVerifyTest, CheckRomHashMismatchFails) {
     }
   }
   EXPECT_TRUE(found_fail) << "Expected rom_hash_check fail\n" << out;
+}
+
+// ============================================================================
+// project-adopt-rom tests
+// ============================================================================
+
+std::string ReadTextFile(const fs::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in),
+                     std::istreambuf_iterator<char>());
+}
+
+void WriteRomFill(const fs::path& path, size_t size, uint8_t fill) {
+  std::vector<uint8_t> data(size, fill);
+  std::ofstream out(path, std::ios::out | std::ios::binary | std::ios::trunc);
+  out.write(reinterpret_cast<const char*>(data.data()),
+            static_cast<std::streamsize>(data.size()));
+}
+
+struct ScopedGlobalRomFlag {
+  std::string previous;
+  explicit ScopedGlobalRomFlag(const std::string& value)
+      : previous(absl::GetFlag(FLAGS_rom)) {
+    absl::SetFlag(&FLAGS_rom, value);
+  }
+  ~ScopedGlobalRomFlag() { absl::SetFlag(&FLAGS_rom, previous); }
+};
+
+TEST(ProjectAdoptRomTest,
+     IdentityMismatchAdoptedUpdatesDescriptorManifestAndLedger) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "Adopt.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0x11);
+  const std::string rom_v1_sha1 = util::ComputeFileSha1Hex(rom_path.string());
+  const auto rom_v1_sha256_or = core::ComputeSourceArtifactFileSha256(rom_path);
+  ASSERT_TRUE(rom_v1_sha256_or.ok());
+
+  // Seed project.yaze and manifest.json with stale hashes.
+  {
+    std::ofstream pf(bundle / "project.yaze",
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("AdoptTest")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+  {
+    nlohmann::json manifest;
+    manifest["romChecksum"] = kOtherSha1;
+    std::ofstream mf(bundle / "manifest.json",
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    mf << manifest.dump(2) << "\n";
+  }
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out;
+  auto status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--reason=reconcile after promote_live_rom", "--format=json"},
+                nullptr, &out);
+  ASSERT_TRUE(status.ok()) << status.message() << "\n" << out;
+
+  const auto doc = json::parse(out, nullptr, false);
+  ASSERT_FALSE(doc.is_discarded()) << out;
+  EXPECT_EQ(doc.value("status", ""), "adopted");
+  EXPECT_TRUE(doc.value("changed", false));
+  EXPECT_FALSE(doc.value("dry_run", true));
+  EXPECT_EQ(doc.value("old_expected_hash", ""), kOtherSha1);
+  EXPECT_EQ(doc.value("new_expected_hash", ""), rom_v1_sha1);
+  EXPECT_EQ(doc.value("old_sha256", ""), "");
+  EXPECT_EQ(doc.value("new_sha256", ""), *rom_v1_sha256_or);
+  EXPECT_EQ(doc.value("reason", ""), "reconcile after promote_live_rom");
+  EXPECT_TRUE(doc.value("descriptor_updated", false));
+  EXPECT_TRUE(doc.value("manifest_updated", false));
+  EXPECT_TRUE(doc.value("record_written", false));
+
+  // Bundle verification with --check-rom-hash must now pass.
+  handlers::ProjectBundleVerifyCommandHandler verify;
+  std::string verify_out;
+  auto verify_status = verify.Run(
+      {"--project=" + bundle.string(), "--check-rom-hash", "--format=json"},
+      nullptr, &verify_out);
+  EXPECT_TRUE(verify_status.ok()) << verify_status.message() << "\n"
+                                  << verify_out;
+
+  // Second out-of-band ROM write -> adopting again records BOTH old and new SHA-256.
+  WriteRomFill(rom_path, 0x8000, 0x22);
+  const std::string rom_v2_sha1 = util::ComputeFileSha1Hex(rom_path.string());
+  const auto rom_v2_sha256_or = core::ComputeSourceArtifactFileSha256(rom_path);
+  ASSERT_TRUE(rom_v2_sha256_or.ok());
+  ASSERT_NE(*rom_v1_sha256_or, *rom_v2_sha256_or);
+
+  std::string out2;
+  auto status2 =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--reason=restore from backup", "--format=json"},
+                nullptr, &out2);
+  ASSERT_TRUE(status2.ok()) << status2.message() << "\n" << out2;
+
+  const auto doc2 = json::parse(out2, nullptr, false);
+  ASSERT_FALSE(doc2.is_discarded()) << out2;
+  EXPECT_EQ(doc2.value("status", ""), "adopted");
+  EXPECT_EQ(doc2.value("old_expected_hash", ""), rom_v1_sha1);
+  EXPECT_EQ(doc2.value("new_expected_hash", ""), rom_v2_sha1);
+  EXPECT_EQ(doc2.value("old_sha256", ""), *rom_v1_sha256_or);
+  EXPECT_EQ(doc2.value("new_sha256", ""), *rom_v2_sha256_or);
+  EXPECT_EQ(doc2.value("reason", ""), "restore from backup");
+
+  const fs::path ledger = bundle / ".workspace" / "rom-adoptions.jsonl";
+  ASSERT_TRUE(fs::exists(ledger));
+  std::istringstream lines(ReadTextFile(ledger));
+  std::vector<json> entries;
+  for (std::string line; std::getline(lines, line);) {
+    if (!line.empty()) {
+      auto parsed = json::parse(line, nullptr, false);
+      ASSERT_FALSE(parsed.is_discarded()) << line;
+      entries.push_back(std::move(parsed));
+    }
+  }
+  ASSERT_EQ(entries.size(), 2u);
+  EXPECT_EQ(entries[0].value("new_sha256", ""), *rom_v1_sha256_or);
+  EXPECT_EQ(entries[1].value("old_sha256", ""), *rom_v1_sha256_or);
+  EXPECT_EQ(entries[1].value("new_sha256", ""), *rom_v2_sha256_or);
+  EXPECT_EQ(entries[1].value("reason", ""), "restore from backup");
+}
+
+TEST(ProjectAdoptRomTest, UnchangedRomIsNoOp) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "Unchanged.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0x33);
+  const std::string actual_sha1 = util::ComputeFileSha1Hex(rom_path.string());
+  const auto actual_sha256_or = core::ComputeSourceArtifactFileSha256(rom_path);
+  ASSERT_TRUE(actual_sha256_or.ok());
+
+  const fs::path project_file = bundle / "project.yaze";
+  const fs::path manifest_file = bundle / "manifest.json";
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("UnchangedTest")
+       << "\n[rom]\nexpected_hash=" << actual_sha1 << "\n";
+  }
+  {
+    nlohmann::json manifest;
+    manifest["romChecksum"] = actual_sha1;
+    std::ofstream mf(manifest_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    mf << manifest.dump(2) << "\n";
+  }
+  const std::string project_before = ReadTextFile(project_file);
+  const std::string manifest_before = ReadTextFile(manifest_file);
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out;
+  auto status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--reason=noop check", "--format=json"},
+                nullptr, &out);
+  ASSERT_TRUE(status.ok()) << status.message() << "\n" << out;
+
+  const auto doc = json::parse(out, nullptr, false);
+  ASSERT_FALSE(doc.is_discarded()) << out;
+  EXPECT_EQ(doc.value("status", ""), "noop");
+  EXPECT_FALSE(doc.value("changed", true));
+  EXPECT_FALSE(doc.value("descriptor_updated", true));
+  EXPECT_FALSE(doc.value("manifest_updated", true));
+  EXPECT_FALSE(doc.value("record_written", true));
+  EXPECT_EQ(doc.value("new_sha256", ""), *actual_sha256_or);
+  EXPECT_EQ(ReadTextFile(project_file), project_before);
+  EXPECT_EQ(ReadTextFile(manifest_file), manifest_before);
+  EXPECT_FALSE(fs::exists(bundle / ".workspace" / "rom-adoptions.jsonl"));
+}
+
+TEST(ProjectAdoptRomTest, DryRunDoesNotMutateProjectManifestOrLedger) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "DryRun.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0x44);
+  const fs::path project_file = bundle / "project.yaze";
+  const fs::path manifest_file = bundle / "manifest.json";
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("DryRunTest")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+  {
+    nlohmann::json manifest;
+    manifest["romChecksum"] = kOtherSha1;
+    std::ofstream mf(manifest_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    mf << manifest.dump(2) << "\n";
+  }
+  const std::string project_before = ReadTextFile(project_file);
+  const std::string manifest_before = ReadTextFile(manifest_file);
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out;
+  auto status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--reason=preview", "--dry-run", "--format=json"},
+                nullptr, &out);
+  ASSERT_TRUE(status.ok()) << status.message() << "\n" << out;
+
+  const auto doc = json::parse(out, nullptr, false);
+  ASSERT_FALSE(doc.is_discarded()) << out;
+  EXPECT_EQ(doc.value("status", ""), "dry_run");
+  EXPECT_TRUE(doc.value("changed", false));
+  EXPECT_TRUE(doc.value("dry_run", false));
+  EXPECT_FALSE(doc.value("descriptor_updated", true));
+  EXPECT_FALSE(doc.value("manifest_updated", true));
+  EXPECT_FALSE(doc.value("record_written", true));
+  EXPECT_EQ(ReadTextFile(project_file), project_before);
+  EXPECT_EQ(ReadTextFile(manifest_file), manifest_before);
+  EXPECT_FALSE(fs::exists(bundle / ".workspace" / "rom-adoptions.jsonl"));
+}
+
+TEST(ProjectAdoptRomTest, RefusesWhenEditorLockIsLive) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "Locked.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0x55);
+  const fs::path project_file = bundle / "project.yaze";
+  const fs::path lock_file = tmp.path / ".rom-editor.lock";
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("LockedTest")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1
+       << "\neditor_lock_file=../.rom-editor.lock\n";
+  }
+  // pid=0 is treated as live across all platforms by InspectEditorLockFile.
+  {
+    core::EditorLockRecord rec;
+    rec.owner = "yaze-editor";
+    rec.pid = 0;
+    rec.since = "2026-12-13T12:00:00+00:00";
+    std::ofstream lf(lock_file, std::ios::out | std::ios::binary);
+    lf << core::SerializeEditorLock(rec);
+  }
+  const std::string project_before = ReadTextFile(project_file);
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out;
+  auto status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--reason=should fail", "--format=json"},
+                nullptr, &out);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_NE(std::string(status.message()).find("yaze-editor"),
+            std::string::npos);
+  EXPECT_EQ(ReadTextFile(project_file), project_before);
+  EXPECT_FALSE(fs::exists(bundle / ".workspace" / "rom-adoptions.jsonl"));
+}
+
+TEST(ProjectAdoptRomTest, RefusesWhenEditorLockIsUnreadable) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "CorruptLock.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0x56);
+  const fs::path project_file = bundle / "project.yaze";
+  const fs::path lock_file = tmp.path / ".rom-editor.lock";
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("CorruptLockTest")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1
+       << "\neditor_lock_file=../.rom-editor.lock\n";
+  }
+  {
+    std::ofstream lf(lock_file, std::ios::out | std::ios::binary);
+    lf << "{not valid json";
+  }
+  const std::string project_before = ReadTextFile(project_file);
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out;
+  auto status = adopt.Run({"--project=" + bundle.string(),
+                           "--rom=" + rom_path.string(), "--format=json"},
+                          nullptr, &out);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(ReadTextFile(project_file), project_before);
+}
+
+#if defined(__APPLE__) || defined(__linux__)
+TEST(ProjectAdoptRomTest, AllowsStaleEditorLockOnPosix) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "StaleLock.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0x57);
+  const fs::path project_file = bundle / "project.yaze";
+  const fs::path lock_file = tmp.path / ".rom-editor.lock";
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("StaleLockTest")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1
+       << "\neditor_lock_file=../.rom-editor.lock\n";
+  }
+  {
+    core::EditorLockRecord rec;
+    rec.owner = "crashed-yaze";
+    rec.pid = static_cast<long>(::getpid());
+    rec.start = "Mon Jan  1 00:00:00 1970";
+    rec.since = "2026-12-13T12:00:00+00:00";
+    std::ofstream lf(lock_file, std::ios::out | std::ios::binary);
+    lf << core::SerializeEditorLock(rec);
+  }
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out;
+  auto status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--reason=stale lock recovery", "--format=json"},
+                nullptr, &out);
+  ASSERT_TRUE(status.ok()) << status.message() << "\n" << out;
+  const auto doc = json::parse(out, nullptr, false);
+  ASSERT_FALSE(doc.is_discarded()) << out;
+  EXPECT_EQ(doc.value("status", ""), "adopted");
+}
+#endif
+
+TEST(ProjectAdoptRomTest, RejectsUnrelatedRomPath) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "MismatchPath.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path other_rom = tmp.path / "other.sfc";
+  WriteRomFill(other_rom, 0x8000, 0x66);
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out;
+  auto status = adopt.Run({"--project=" + bundle.string(),
+                           "--rom=" + other_rom.string(), "--format=json"},
+                          nullptr, &out);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
+}
+
+TEST(ProjectAdoptRomTest, UpdatesDualManifestHashFieldsWithoutDisagreement) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "DualManifest.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0x77);
+  {
+    std::ofstream pf(bundle / "project.yaze",
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("DualManifestTest")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+  {
+    nlohmann::json manifest;
+    manifest["romChecksum"] = kOtherSha1;
+    manifest["rom_sha1"] = kOtherSha1;
+    std::ofstream mf(bundle / "manifest.json",
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    mf << manifest.dump(2) << "\n";
+  }
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out;
+  auto status = adopt.Run({"--project=" + bundle.string(),
+                           "--rom=" + rom_path.string(), "--format=json"},
+                          nullptr, &out);
+  ASSERT_TRUE(status.ok()) << status.message() << "\n" << out;
+
+  handlers::ProjectBundleVerifyCommandHandler verify;
+  std::string verify_out;
+  auto verify_status = verify.Run(
+      {"--project=" + bundle.string(), "--check-rom-hash", "--format=json"},
+      nullptr, &verify_out);
+  EXPECT_TRUE(verify_status.ok()) << verify_status.message() << "\n"
+                                  << verify_out;
+}
+
+TEST(ProjectAdoptRomTest, StandaloneHeaderedRomStripsSmcForExpectedHash) {
+  ScopedTempDir tmp;
+  const fs::path rom_path = tmp.path / "headered.sfc";
+  const std::vector<uint8_t> header(0x200, 0x7E);
+  const std::vector<uint8_t> body(0x100000, 0x2A);
+  {
+    std::ofstream rom(rom_path, std::ios::out | std::ios::binary);
+    rom.write(reinterpret_cast<const char*>(header.data()),
+              static_cast<std::streamsize>(header.size()));
+    rom.write(reinterpret_cast<const char*>(body.data()),
+              static_cast<std::streamsize>(body.size()));
+  }
+  const std::string body_sha1 = util::ComputeSha1Hex(body.data(), body.size());
+  const std::string raw_sha1 = util::ComputeFileSha1Hex(rom_path.string());
+  ASSERT_NE(body_sha1, raw_sha1);
+
+  const fs::path project_path = tmp.path / "standalone.yaze";
+  {
+    std::ofstream pf(project_path, std::ios::out | std::ios::binary);
+    pf << MakeProjectYaze("StandaloneHeadered", "headered.sfc")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out;
+  auto status = adopt.Run(
+      {"--project=" + project_path.string(), "--rom=" + rom_path.string(),
+       "--reason=headered rom adoption", "--format=json"},
+      nullptr, &out);
+  ASSERT_TRUE(status.ok()) << status.message() << "\n" << out;
+
+  const auto doc = json::parse(out, nullptr, false);
+  ASSERT_FALSE(doc.is_discarded()) << out;
+  EXPECT_EQ(doc.value("new_expected_hash", ""), body_sha1);
+  EXPECT_EQ(doc.value("new_file_sha1", ""), raw_sha1);
+
+  handlers::ProjectBundleVerifyCommandHandler verify;
+  std::string verify_out;
+  auto verify_status = verify.Run({"--project=" + project_path.string(),
+                                   "--check-rom-hash", "--format=json"},
+                                  nullptr, &verify_out);
+  EXPECT_TRUE(verify_status.ok()) << verify_status.message() << "\n"
+                                  << verify_out;
+}
+
+TEST(ProjectAdoptRomTest, ResolvesGlobalRomFlagFallback) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "GlobalFlag.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0x88);
+  {
+    std::ofstream pf(bundle / "project.yaze",
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("GlobalFlagTest")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+
+  // Simulates z3ed ParseGlobalFlags consuming --rom into FLAGS_rom.
+  ScopedGlobalRomFlag rom_flag(rom_path.string());
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out;
+  auto status = adopt.Run(
+      {"--project=" + bundle.string(), "--reason=global flag", "--format=json"},
+      nullptr, &out);
+  ASSERT_TRUE(status.ok()) << status.message() << "\n" << out;
+  const auto doc = json::parse(out, nullptr, false);
+  ASSERT_FALSE(doc.is_discarded()) << out;
+  EXPECT_EQ(doc.value("status", ""), "adopted");
+}
+
+TEST(ProjectAdoptRomTest, DryRunDoesNotCreateMissingBundleProjectYaze) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "BareBundle.yazeproj";
+  fs::create_directories(bundle);
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0x99);
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out;
+  auto status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--dry-run", "--format=json"},
+                nullptr, &out);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_FALSE(fs::exists(bundle / "project.yaze"));
+}
+
+TEST(ProjectAdoptRomTest,
+     LedgerAppendFailureRollsBackDescriptorAndManifestAndAllowsRerun) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "RollbackLedgerDir.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0xA1);
+  const std::string rom_sha1 = util::ComputeFileSha1Hex(rom_path.string());
+  const auto rom_sha256_or = core::ComputeSourceArtifactFileSha256(rom_path);
+  ASSERT_TRUE(rom_sha256_or.ok());
+
+  const fs::path project_file = bundle / "project.yaze";
+  const fs::path manifest_file = bundle / "manifest.json";
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("RollbackTest")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+  {
+    nlohmann::json manifest;
+    manifest["romChecksum"] = kOtherSha1;
+    std::ofstream mf(manifest_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    mf << manifest.dump(2) << "\n";
+  }
+  const std::string project_before = ReadTextFile(project_file);
+  const std::string manifest_before = ReadTextFile(manifest_file);
+
+  // Block ledger append portably (even as root / on Windows) by placing a
+  // directory at the ledger file path.
+  const fs::path ledger_path = bundle / ".workspace" / "rom-adoptions.jsonl";
+  fs::create_directories(ledger_path);
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out;
+  auto status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--reason=should roll back", "--format=json"},
+                nullptr, &out);
+  EXPECT_FALSE(status.ok()) << out;
+  EXPECT_EQ(ReadTextFile(project_file), project_before);
+  EXPECT_EQ(ReadTextFile(manifest_file), manifest_before);
+
+  // After clearing the ledger failure, rerunning must adopt (not no-op) and
+  // write the ledger record.
+  fs::remove(ledger_path);
+  std::string rerun_out;
+  auto rerun_status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--reason=retry after fix", "--format=json"},
+                nullptr, &rerun_out);
+  ASSERT_TRUE(rerun_status.ok()) << rerun_status.message() << "\n" << rerun_out;
+
+  const auto doc = json::parse(rerun_out, nullptr, false);
+  ASSERT_FALSE(doc.is_discarded()) << rerun_out;
+  EXPECT_EQ(doc.value("status", ""), "adopted");
+  EXPECT_TRUE(doc.value("record_written", false));
+  EXPECT_EQ(doc.value("new_expected_hash", ""), rom_sha1);
+  EXPECT_EQ(doc.value("new_sha256", ""), *rom_sha256_or);
+  ASSERT_TRUE(fs::is_regular_file(ledger_path));
+  std::istringstream lines(ReadTextFile(ledger_path));
+  std::string line;
+  ASSERT_TRUE(std::getline(lines, line));
+  const auto entry = json::parse(line, nullptr, false);
+  ASSERT_FALSE(entry.is_discarded()) << line;
+  EXPECT_EQ(entry.value("new_sha256", ""), *rom_sha256_or);
+  EXPECT_EQ(entry.value("reason", ""), "retry after fix");
+}
+
+TEST(ProjectAdoptRomTest, LedgerParentCollisionRollsBackDescriptorAndManifest) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "RollbackParentFile.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0xA2);
+  const fs::path project_file = bundle / "project.yaze";
+  const fs::path manifest_file = bundle / "manifest.json";
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("ParentCollisionTest")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+  {
+    nlohmann::json manifest;
+    manifest["romChecksum"] = kOtherSha1;
+    std::ofstream mf(manifest_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    mf << manifest.dump(2) << "\n";
+  }
+  const std::string project_before = ReadTextFile(project_file);
+  const std::string manifest_before = ReadTextFile(manifest_file);
+
+  // Placing a regular file at .workspace prevents creating the ledger dir.
+  {
+    std::ofstream blocker(bundle / ".workspace",
+                          std::ios::out | std::ios::binary);
+    blocker << "not a directory";
+  }
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out;
+  auto status =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--reason=parent collision", "--format=json"},
+                nullptr, &out);
+  EXPECT_FALSE(status.ok()) << out;
+  EXPECT_EQ(ReadTextFile(project_file), project_before);
+  EXPECT_EQ(ReadTextFile(manifest_file), manifest_before);
+}
+
+TEST(ProjectAdoptRomTest,
+     FirstAdoptionUsesOptionalOldSha256AndIgnoresOverrideOnceLedgerHasEntries) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "OldSha256Override.yazeproj";
+  CreateFullBundle(bundle);
+
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0xB1);
+  const auto rom_v1_sha256_or = core::ComputeSourceArtifactFileSha256(rom_path);
+  ASSERT_TRUE(rom_v1_sha256_or.ok());
+  {
+    std::ofstream pf(bundle / "project.yaze",
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("OldSha256Test")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+
+  const std::string kUpperBlock = "ABCDEF0123456789";
+  const std::string kLowerBlock = "abcdef0123456789";
+  const std::string prior_upper =
+      kUpperBlock + kUpperBlock + kUpperBlock + kUpperBlock;
+  const std::string prior_lower =
+      kLowerBlock + kLowerBlock + kLowerBlock + kLowerBlock;
+  ASSERT_EQ(prior_upper.size(), 64u);
+  ASSERT_EQ(prior_lower.size(), 64u);
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out1;
+  auto status1 =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--old-sha256=" + prior_upper, "--reason=reconcile initial",
+                 "--format=json"},
+                nullptr, &out1);
+  ASSERT_TRUE(status1.ok()) << status1.message() << "\n" << out1;
+
+  const auto doc1 = json::parse(out1, nullptr, false);
+  ASSERT_FALSE(doc1.is_discarded()) << out1;
+  EXPECT_EQ(doc1.value("status", ""), "adopted");
+  EXPECT_EQ(doc1.value("old_sha256", ""), prior_lower);
+  EXPECT_EQ(doc1.value("new_sha256", ""), *rom_v1_sha256_or);
+
+  // Second adoption with a non-empty ledger must record the prior ledger entry
+  // and ignore --old-sha256.
+  WriteRomFill(rom_path, 0x8000, 0xB2);
+  const auto rom_v2_sha256_or = core::ComputeSourceArtifactFileSha256(rom_path);
+  ASSERT_TRUE(rom_v2_sha256_or.ok());
+  const std::string ignored_sha256(64, '1');
+  ASSERT_NE(ignored_sha256, *rom_v1_sha256_or);
+
+  std::string out2;
+  auto status2 =
+      adopt.Run({"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+                 "--old-sha256=" + ignored_sha256, "--reason=second adoption",
+                 "--format=json"},
+                nullptr, &out2);
+  ASSERT_TRUE(status2.ok()) << status2.message() << "\n" << out2;
+
+  const auto doc2 = json::parse(out2, nullptr, false);
+  ASSERT_FALSE(doc2.is_discarded()) << out2;
+  EXPECT_EQ(doc2.value("status", ""), "adopted");
+  EXPECT_EQ(doc2.value("old_sha256", ""), *rom_v1_sha256_or);
+  EXPECT_EQ(doc2.value("new_sha256", ""), *rom_v2_sha256_or);
+
+  const fs::path ledger = bundle / ".workspace" / "rom-adoptions.jsonl";
+  std::istringstream lines(ReadTextFile(ledger));
+  std::vector<json> entries;
+  for (std::string line; std::getline(lines, line);) {
+    if (!line.empty()) {
+      auto parsed = json::parse(line, nullptr, false);
+      ASSERT_FALSE(parsed.is_discarded()) << line;
+      entries.push_back(std::move(parsed));
+    }
+  }
+  ASSERT_EQ(entries.size(), 2u);
+  EXPECT_EQ(entries[0].value("old_sha256", ""), prior_lower);
+  EXPECT_EQ(entries[0].value("new_sha256", ""), *rom_v1_sha256_or);
+  EXPECT_EQ(entries[1].value("old_sha256", ""), *rom_v1_sha256_or);
+  EXPECT_EQ(entries[1].value("new_sha256", ""), *rom_v2_sha256_or);
+}
+
+TEST(ProjectAdoptRomTest, FirstAdoptionWithoutOldSha256AndWithEmptyLedgerFile) {
+  ScopedTempDir tmp;
+
+  // Control: first adoption without --old-sha256 records empty old_sha256.
+  const fs::path bundle_a = tmp.path / "WithoutOldSha.yazeproj";
+  CreateFullBundle(bundle_a);
+  const fs::path rom_a = bundle_a / "rom";
+  WriteRomFill(rom_a, 0x8000, 0xB3);
+  {
+    std::ofstream pf(bundle_a / "project.yaze",
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("WithoutOldSha")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  std::string out_a;
+  auto status_a = adopt.Run({"--project=" + bundle_a.string(),
+                             "--rom=" + rom_a.string(), "--format=json"},
+                            nullptr, &out_a);
+  ASSERT_TRUE(status_a.ok()) << status_a.message() << "\n" << out_a;
+  const auto doc_a = json::parse(out_a, nullptr, false);
+  ASSERT_FALSE(doc_a.is_discarded()) << out_a;
+  EXPECT_EQ(doc_a.value("old_sha256", "unexpected"), "");
+
+  // Pre-existing 0-byte ledger file still counts as empty -> uses --old-sha256.
+  const fs::path bundle_b = tmp.path / "EmptyLedgerFile.yazeproj";
+  CreateFullBundle(bundle_b);
+  const fs::path rom_b = bundle_b / "rom";
+  WriteRomFill(rom_b, 0x8000, 0xB4);
+  {
+    std::ofstream pf(bundle_b / "project.yaze",
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("EmptyLedgerFile")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+  fs::create_directories(bundle_b / ".workspace");
+  {
+    std::ofstream empty_ledger(
+        bundle_b / ".workspace" / "rom-adoptions.jsonl",
+        std::ios::out | std::ios::binary | std::ios::trunc);
+  }
+
+  const std::string prior_sha256(64, 'a');
+  std::string out_b;
+  auto status_b =
+      adopt.Run({"--project=" + bundle_b.string(), "--rom=" + rom_b.string(),
+                 "--old-sha256=" + prior_sha256, "--format=json"},
+                nullptr, &out_b);
+  ASSERT_TRUE(status_b.ok()) << status_b.message() << "\n" << out_b;
+  const auto doc_b = json::parse(out_b, nullptr, false);
+  ASSERT_FALSE(doc_b.is_discarded()) << out_b;
+  EXPECT_EQ(doc_b.value("old_sha256", ""), prior_sha256);
+}
+
+TEST(ProjectAdoptRomTest, RejectsInvalidOldSha256Values) {
+  ScopedTempDir tmp;
+  const fs::path bundle = tmp.path / "InvalidOldSha.yazeproj";
+  CreateFullBundle(bundle);
+  const fs::path rom_path = bundle / "rom";
+  WriteRomFill(rom_path, 0x8000, 0xB5);
+  const fs::path project_file = bundle / "project.yaze";
+  {
+    std::ofstream pf(project_file,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    pf << MakeProjectYaze("InvalidOldSha")
+       << "\n[rom]\nexpected_hash=" << kOtherSha1 << "\n";
+  }
+  const std::string project_before = ReadTextFile(project_file);
+
+  const std::vector<std::vector<std::string>> bad_invocations = {
+      {"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+       "--old-sha256=deadbeef", "--format=json"},
+      {"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+       "--old-sha256=" + std::string(63, 'a'), "--format=json"},
+      {"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+       "--old-sha256=" + std::string(65, 'a'), "--format=json"},
+      {"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+       "--old-sha256=0x" + std::string(64, 'a'), "--format=json"},
+      {"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+       "--old-sha256=" + std::string(64, 'g'), "--format=json"},
+      {"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+       "--old-sha256=", "--format=json"},
+      {"--project=" + bundle.string(), "--rom=" + rom_path.string(),
+       "--format=json", "--old-sha256"},
+  };
+
+  handlers::ProjectAdoptRomCommandHandler adopt;
+  for (const auto& args : bad_invocations) {
+    std::string out;
+    auto status = adopt.Run(args, nullptr, &out);
+    EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument) << out;
+  }
+  EXPECT_EQ(ReadTextFile(project_file), project_before);
+  EXPECT_FALSE(fs::exists(bundle / ".workspace" / "rom-adoptions.jsonl"));
 }
 
 }  // namespace

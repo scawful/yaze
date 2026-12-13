@@ -28,6 +28,21 @@ class ProjectAdoptNativeOverworldCommandHandler
                        resources::OutputFormatter& formatter) override;
 };
 
+class ProjectAdoptRomCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "project-adopt-rom"; }
+  std::string GetUsage() const override {
+    return "project-adopt-rom --project <path> --rom <path> "
+           "[--old-sha256 <64-hex>] [--reason <text>] [--dry-run] "
+           "[--format <json|text>]";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 /**
  * @brief Command handler for initializing new projects
  */

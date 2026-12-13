@@ -409,10 +409,21 @@ void CommandRegistry::RegisterHandlers(
             "z3ed overworld-add-item --rom=work.sfc --screen=0x40 "
             "--id=0x86 --x=10 --y=8 --write --format=json"};
       }
-    } else if (name.find("project-bundle-") == 0) {
+    } else if (name.find("project-bundle-") == 0 ||
+               name == "project-adopt-rom") {
       metadata.category = "project";
       metadata.requires_rom = false;
-      if (name == "project-bundle-verify") {
+      if (name == "project-adopt-rom") {
+        metadata.description =
+            "Adopt a new ROM identity after an out-of-band write";
+        metadata.examples = {
+            "z3ed project-adopt-rom --project MyProject.yazeproj "
+            "--rom MyProject.yazeproj/rom --reason=\"reconcile\" --dry-run "
+            "--format=json",
+            "z3ed project-adopt-rom --project MyProject.yazeproj "
+            "--rom MyProject.yazeproj/rom --reason=\"reconcile\" "
+            "--format=json"};
+      } else if (name == "project-bundle-verify") {
         metadata.description = "Project bundle verification";
         metadata.examples = {
             "z3ed project-bundle-verify --project MyProject.yazeproj "
