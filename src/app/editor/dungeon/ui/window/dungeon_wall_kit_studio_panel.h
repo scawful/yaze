@@ -89,6 +89,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
     if (rom_ != rom) {
       rom_ = rom;
       header_fallback_cache_.clear();
+      stair_slot_uses_cache_.clear();
       audit_dirty_ = true;
       InvalidateWallKitMetadataCache();
       InvalidateKitProfileCache();
@@ -104,6 +105,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
     if (project_ != project) {
       project_ = project;
       manifest_scanned_ = false;
+      stair_slot_uses_cache_.clear();
+      audit_dirty_ = true;
     }
   }
   void SetProjectWallKitController(
@@ -113,6 +116,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void SetRooms(DungeonRoomStore* rooms) {
     rooms_ = rooms;
     audit_dirty_ = true;
+    stair_slot_uses_cache_.clear();
   }
   DungeonRoomStore* rooms() const { return rooms_; }
   void SetCurrentRoomId(int room_id) {
@@ -136,6 +140,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
   }
   void InvalidateAuditCache() {
     audit_dirty_ = true;
+    stair_slot_uses_cache_.clear();
     InvalidateWallKitMetadataCache();
   }
   void InvalidateWallKitMetadataCache() {
@@ -356,6 +361,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
                                         std::string_view words_file_rel = "");
   void RefreshRoomAudits();
   const zelda3::Room* LookupRoomForAudit(int room_id);
+  zelda3::RoomStairSlotUsesResolution LookupRoomStairSlotUsesForAudit(
+      int room_id, const std::set<uint8_t>& warp_tags);
   void ApplyWallKitPreview(zelda3::Room& room,
                            zelda3::Room::WallKitPreviewMode mode,
                            uint8_t forced_profile_id);
@@ -558,6 +565,12 @@ class DungeonWallKitStudioPanel : public WindowContent {
   // rooms.
   bool audit_dirty_ = true;
   std::vector<std::unique_ptr<zelda3::Room>> header_fallback_cache_;
+  struct CachedRoomStairSlotUses {
+    bool populated = false;
+    zelda3::RoomStairSlotUsesResolution result;
+  };
+  std::vector<CachedRoomStairSlotUses> stair_slot_uses_cache_;
+  std::set<uint8_t> stair_slot_uses_cache_warp_tags_;
   zelda3::RoomStairAuditReport stair_audit_;
   // Why stair slot use is unknown for the current room; empty when known.
   // While set, no slot offers a Fix.

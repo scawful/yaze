@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -454,6 +455,337 @@ TEST(DungeonRoomDiagnosticsTest,
                 RoomStairSlotUse::kWarpTag, RoomStairSlotUse::kWarpTag,
                 RoomStairSlotUse::kWarpTag, RoomStairSlotUse::kWarpTag}));
   EXPECT_EQ(ClassifyRoomStairSlots(tagged)[0], RoomStairSlotUse::kUnused);
+}
+
+// Incoming stairs and reciprocity apply the same used/unused rule to other
+// rooms: unused leftover header bytes, teleport doors and warp tags in another
+// room must not appear in `incoming_stair_rooms`, while a real two-way stair
+// (control: $028 <-> $038) stays listed and reciprocal.
+// Note: `{0x28, 0x18, 0x48, 0x39}` is a synthetic unit fixture matching
+// `AuditRoomStairsTreatsUnusedSlotsAsNotAFault`, not the live ROM header.
+TEST(DungeonRoomDiagnosticsTest,
+     AuditRoomStairsSkipsOtherRoomsUnusedSlotsAndKeepsTwoWayControl) {
+  std::unordered_map<int, Room> rooms;
+  for (int id : {0x28, 0x37, 0x38, 0x39, 0x40, 0x50, 0x52}) {
+    rooms.emplace(id, Room(id, nullptr));
+  }
+  const std::array<uint8_t, 4> room38_bytes{0x28, 0x18, 0x48, 0x39};
+  for (int i = 0; i < 4; ++i) {
+    rooms.at(0x38).SetStaircaseRoom(i, room38_bytes[i]);
+  }
+  rooms.at(0x28).SetStaircaseRoom(0, 0x38);  // Real two-way stair (control).
+  rooms.at(0x37).SetStaircaseRoom(0, 0x38);  // Unused leftover byte.
+  rooms.at(0x39).SetStaircaseRoom(0, 0x28);  // Used stair elsewhere.
+  rooms.at(0x39).SetStaircaseRoom(1, 0x38);  // Unused leftover byte to $038.
+  rooms.at(0x40).SetStaircaseRoom(0, 0x41);  // Unrelated room (header filter).
+  rooms.at(0x50).SetStaircaseRoom(3, 0x38);  // East teleport door, not a stair.
+  rooms.at(0x52).SetStaircaseRoom(0, 0x38);  // Warp tag slot, not a stair.
+
+  auto lookup = [&](int id) -> const Room* {
+    auto it = rooms.find(id);
+    return it == rooms.end() ? nullptr : &it->second;
+  };
+
+  std::unordered_map<int, RoomStairSlotUses> uses_by_room;
+  {
+    RoomLinkFacts facts;
+    facts.room_id = 0x38;
+    facts.stair_bytes = room38_bytes;
+    facts.stair_slot_used[0] = true;
+    uses_by_room[0x38] = ClassifyRoomStairSlots(facts);
+  }
+  {
+    RoomLinkFacts facts;
+    facts.room_id = 0x28;
+    facts.stair_bytes = {0x38, 0, 0, 0};
+    facts.stair_slot_used[0] = true;
+    uses_by_room[0x28] = ClassifyRoomStairSlots(facts);
+  }
+  {
+    RoomLinkFacts facts;
+    facts.room_id = 0x37;
+    facts.stair_bytes = {0x38, 0, 0, 0};
+    uses_by_room[0x37] = ClassifyRoomStairSlots(facts);
+  }
+  {
+    RoomLinkFacts facts;
+    facts.room_id = 0x39;
+    facts.stair_bytes = {0x28, 0x38, 0, 0};
+    facts.stair_slot_used[0] = true;
+    uses_by_room[0x39] = ClassifyRoomStairSlots(facts);
+  }
+  {
+    RoomLinkFacts facts;
+    facts.room_id = 0x40;
+    facts.stair_bytes = {0x41, 0, 0, 0};
+    facts.stair_slot_used[0] = true;
+    uses_by_room[0x40] = ClassifyRoomStairSlots(facts);
+  }
+  {
+    RoomLinkFacts facts;
+    facts.room_id = 0x50;
+    facts.stair_bytes = {0, 0, 0, 0x38};
+    RoomLinkFacts::Door teleport;
+    teleport.direction = static_cast<int>(DoorDirection::East);
+    teleport.outer = true;
+    teleport.role = RoomDoorRole::kTeleport;
+    facts.doors.push_back(teleport);
+    uses_by_room[0x50] = ClassifyRoomStairSlots(facts);
+  }
+  {
+    RoomLinkFacts facts;
+    facts.room_id = 0x52;
+    facts.tag1 = 0x40;
+    facts.stair_bytes = {0x38, 0, 0, 0};
+    uses_by_room[0x52] = ClassifyRoomStairSlots(facts, {0x40});
+  }
+
+  std::vector<int> queried_rooms;
+  auto uses_lookup = [&](int id) -> std::optional<RoomStairSlotUses> {
+    queried_rooms.push_back(id);
+    auto it = uses_by_room.find(id);
+    if (it == uses_by_room.end()) {
+      return std::nullopt;
+    }
+    return it->second;
+  };
+
+  const auto report =
+      AuditRoomStairs(0x38, lookup, &uses_by_room.at(0x38), uses_lookup);
+  EXPECT_EQ(report.incoming_stair_rooms, (std::vector<int>{0x28}));
+  EXPECT_TRUE(report.incoming_unclassified_rooms.empty());
+  EXPECT_TRUE(report.slots[0].is_reciprocal);
+  EXPECT_EQ(report.warning_count, 0);
+  EXPECT_EQ(report.unused_count, 3);
+  // Header pre-filter skips unrelated rooms ($040) and queries each matching
+  // candidate ($028, $037, $039, $050, $052) at most once.
+  EXPECT_EQ(queried_rooms, (std::vector<int>{0x28, 0x37, 0x39, 0x50, 0x52}));
+
+  // Same result when resolving the current room through `slot_uses_lookup`.
+  const auto via_lookup_only =
+      AuditRoomStairs(0x38, lookup, nullptr, uses_lookup);
+  EXPECT_EQ(via_lookup_only.incoming_stair_rooms, (std::vector<int>{0x28}));
+  EXPECT_TRUE(via_lookup_only.incoming_unclassified_rooms.empty());
+  EXPECT_TRUE(via_lookup_only.slots[0].is_reciprocal);
+  EXPECT_EQ(via_lookup_only.warning_count, 0);
+  EXPECT_EQ(via_lookup_only.unused_count, 3);
+}
+
+// Unused leftover bytes on other rooms (or on the current room itself) must
+// never fake reciprocity, suggest a bogus Fix, or block a real Fix.
+TEST(DungeonRoomDiagnosticsTest,
+     AuditRoomStairsUnusedIncomingDoesNotSuggestOrBlockFix) {
+  std::unordered_map<int, Room> rooms;
+  for (int id : {0x37, 0x74, 0x84, 0x86}) {
+    rooms.emplace(id, Room(id, nullptr));
+  }
+  rooms.at(0x86).SetStaircaseRoom(0, 0x74);  // Used stale one-way stair.
+  rooms.at(0x86).SetStaircaseRoom(1, 0x84);  // Unused leftover byte on $086.
+  rooms.at(0x74).SetStaircaseRoom(0, 0x86);  // Unused leftover byte on dest.
+  rooms.at(0x37).SetStaircaseRoom(0, 0x86);  // Unused leftover byte elsewhere.
+
+  auto lookup = [&](int id) -> const Room* {
+    auto it = rooms.find(id);
+    return it == rooms.end() ? nullptr : &it->second;
+  };
+
+  std::unordered_map<int, RoomStairSlotUses> uses_by_room;
+  uses_by_room[0x86] = {RoomStairSlotUse::kStair, RoomStairSlotUse::kUnused,
+                        RoomStairSlotUse::kUnused, RoomStairSlotUse::kUnused};
+  uses_by_room[0x74] = {RoomStairSlotUse::kUnused, RoomStairSlotUse::kUnused,
+                        RoomStairSlotUse::kUnused, RoomStairSlotUse::kUnused};
+  uses_by_room[0x37] = {RoomStairSlotUse::kUnused, RoomStairSlotUse::kUnused,
+                        RoomStairSlotUse::kUnused, RoomStairSlotUse::kUnused};
+  uses_by_room[0x84] = {RoomStairSlotUse::kStair, RoomStairSlotUse::kUnused,
+                        RoomStairSlotUse::kUnused, RoomStairSlotUse::kUnused};
+
+  auto uses_lookup = [&](int id) -> std::optional<RoomStairSlotUses> {
+    auto it = uses_by_room.find(id);
+    if (it == uses_by_room.end()) {
+      return std::nullopt;
+    }
+    return it->second;
+  };
+
+  // Without a real incoming stair from $084, neither $074's nor $037's unused
+  // header byte counts as incoming, fakes reciprocity, or offers Fix->$037.
+  const auto without_real_incoming =
+      AuditRoomStairs(0x86, lookup, &uses_by_room.at(0x86), uses_lookup);
+  EXPECT_TRUE(without_real_incoming.incoming_stair_rooms.empty());
+  EXPECT_TRUE(without_real_incoming.incoming_unclassified_rooms.empty());
+  EXPECT_FALSE(without_real_incoming.slots[0].is_reciprocal);
+  EXPECT_EQ(without_real_incoming.warning_count, 1);
+  EXPECT_FALSE(
+      without_real_incoming.slots[0].suggested_return_room.has_value());
+
+  // Adding a real stair $084 -> $086 yields Fix->$084 despite both $037's
+  // unused incoming byte and $086's own unused slot 1 holding 0x84.
+  rooms.at(0x84).SetStaircaseRoom(0, 0x86);
+  const auto with_real_incoming =
+      AuditRoomStairs(0x86, lookup, &uses_by_room.at(0x86), uses_lookup);
+  EXPECT_EQ(with_real_incoming.incoming_stair_rooms, (std::vector<int>{0x84}));
+  EXPECT_TRUE(with_real_incoming.incoming_unclassified_rooms.empty());
+  EXPECT_FALSE(with_real_incoming.slots[0].is_reciprocal);
+  ASSERT_TRUE(with_real_incoming.slots[0].suggested_return_room.has_value());
+  EXPECT_EQ(*with_real_incoming.slots[0].suggested_return_room, 0x84);
+}
+
+// Source rooms that cannot be classified (e.g. D4 water-state rooms
+// $025/$026/$037 on the live ROM) must be listed separately in
+// `incoming_unclassified_rooms`, excluded from `incoming_stair_rooms`, and
+// never offered as a Fix target. Any unclassified incoming source without a
+// return slot in `outgoing_dests` also withholds Fix suggestions, while a
+// control where the unclassified room has a return slot still offers Fix.
+TEST(DungeonRoomDiagnosticsTest,
+     AuditRoomStairsExcludesUnclassifiableSourcesFromIncomingAndFix) {
+  std::unordered_map<int, Room> rooms;
+  for (int id : {0x20, 0x28, 0x37, 0x38, 0x84}) {
+    rooms.emplace(id, Room(id, nullptr));
+  }
+  rooms.at(0x28).SetStaircaseRoom(0, 0x20);  // Used one-way stair -> $020.
+  rooms.at(0x37).SetStaircaseRoom(0, 0x28);  // Unclassifiable source -> $028.
+
+  auto lookup = [&](int id) -> const Room* {
+    auto it = rooms.find(id);
+    return it == rooms.end() ? nullptr : &it->second;
+  };
+
+  std::unordered_map<int, RoomStairSlotUses> uses_by_room;
+  uses_by_room[0x28] = {RoomStairSlotUse::kStair, RoomStairSlotUse::kUnused,
+                        RoomStairSlotUse::kUnused, RoomStairSlotUse::kUnused};
+  uses_by_room[0x20] = {RoomStairSlotUse::kUnused, RoomStairSlotUse::kUnused,
+                        RoomStairSlotUse::kUnused, RoomStairSlotUse::kUnused};
+  uses_by_room[0x38] = {RoomStairSlotUse::kStair, RoomStairSlotUse::kUnused,
+                        RoomStairSlotUse::kUnused, RoomStairSlotUse::kUnused};
+  uses_by_room[0x84] = {RoomStairSlotUse::kStair, RoomStairSlotUse::kUnused,
+                        RoomStairSlotUse::kUnused, RoomStairSlotUse::kUnused};
+  // $037 intentionally omitted so `optional_lookup` returns std::nullopt.
+
+  auto optional_lookup = [&](int id) -> std::optional<RoomStairSlotUses> {
+    auto it = uses_by_room.find(id);
+    if (it == uses_by_room.end()) {
+      return std::nullopt;
+    }
+    return it->second;
+  };
+
+  // Example 1: lookup returns std::nullopt for $037; $037 must not appear in
+  // `incoming_stair_rooms` or drive Fix->$037.
+  const auto nullopt_report =
+      AuditRoomStairs(0x28, lookup, &uses_by_room.at(0x28), optional_lookup);
+  EXPECT_TRUE(nullopt_report.incoming_stair_rooms.empty());
+  ASSERT_EQ(nullopt_report.incoming_unclassified_rooms.size(), 1u);
+  EXPECT_EQ(nullopt_report.incoming_unclassified_rooms[0].room_id, 0x37);
+  EXPECT_FALSE(nullopt_report.incoming_unclassified_rooms[0].reason.empty());
+  EXPECT_FALSE(nullopt_report.slots[0].is_reciprocal);
+  EXPECT_EQ(nullopt_report.warning_count, 1);
+  EXPECT_FALSE(nullopt_report.slots[0].suggested_return_room.has_value());
+
+  // Example 2: explicit error reason (D4 water-state message) alongside a real
+  // two-way stair control ($028 <-> $038).
+  constexpr char kWaterStateReason[] =
+      "D4 water room objects require an explicit runtime water state";
+  auto reason_lookup = [&](int id) -> RoomStairSlotUsesResolution {
+    if (id == 0x37) {
+      return RoomStairSlotUsesResolution::Unclassified(kWaterStateReason);
+    }
+    auto it = uses_by_room.find(id);
+    if (it == uses_by_room.end()) {
+      return std::nullopt;
+    }
+    return it->second;
+  };
+  rooms.at(0x28).SetStaircaseRoom(0, 0x38);
+  rooms.at(0x38).SetStaircaseRoom(0, 0x28);
+  const auto control_report =
+      AuditRoomStairs(0x28, lookup, &uses_by_room.at(0x28), reason_lookup);
+  EXPECT_EQ(control_report.incoming_stair_rooms, (std::vector<int>{0x38}));
+  EXPECT_EQ(control_report.incoming_unclassified_rooms,
+            (std::vector<UnclassifiedIncomingRoom>{{0x37, kWaterStateReason}}));
+  EXPECT_TRUE(control_report.slots[0].is_reciprocal);
+  EXPECT_EQ(control_report.warning_count, 0);
+
+  // Example 3: unclassifiable incoming room ($037) with no return slot in
+  // `outgoing_dests` could be a second one-way stair into $028, so Fix->$038
+  // must be withheld on both one-way and points-to-self slots.
+  rooms.at(0x28).SetStaircaseRoom(0, 0x20);
+  const auto withheld_one_way =
+      AuditRoomStairs(0x28, lookup, &uses_by_room.at(0x28), reason_lookup);
+  EXPECT_EQ(withheld_one_way.incoming_stair_rooms, (std::vector<int>{0x38}));
+  EXPECT_EQ(withheld_one_way.incoming_unclassified_rooms,
+            (std::vector<UnclassifiedIncomingRoom>{{0x37, kWaterStateReason}}));
+  EXPECT_FALSE(withheld_one_way.slots[0].is_reciprocal);
+  EXPECT_EQ(withheld_one_way.warning_count, 1);
+  EXPECT_FALSE(withheld_one_way.slots[0].suggested_return_room.has_value());
+  EXPECT_NE(withheld_one_way.slots[0].note.find(
+                "Fix withheld: $037 could not be classified"),
+            std::string::npos);
+
+  rooms.at(0x28).SetStaircaseRoom(0, 0x28);  // Points to self.
+  const auto withheld_self =
+      AuditRoomStairs(0x28, lookup, &uses_by_room.at(0x28), reason_lookup);
+  EXPECT_TRUE(withheld_self.slots[0].points_to_self);
+  EXPECT_EQ(withheld_self.warning_count, 1);
+  EXPECT_FALSE(withheld_self.slots[0].suggested_return_room.has_value());
+  EXPECT_NE(withheld_self.slots[0].note.find(
+                "Fix withheld: $037 could not be classified"),
+            std::string::npos);
+
+  // Unused slot 1 pointing to $037 does not count as a return slot.
+  rooms.at(0x28).SetStaircaseRoom(0, 0x20);
+  rooms.at(0x28).SetStaircaseRoom(1, 0x37);
+  const auto unused_return_report =
+      AuditRoomStairs(0x28, lookup, &uses_by_room.at(0x28), reason_lookup);
+  EXPECT_FALSE(unused_return_report.slots[0].suggested_return_room.has_value());
+  EXPECT_NE(unused_return_report.slots[0].note.find(
+                "Fix withheld: $037 could not be classified"),
+            std::string::npos);
+
+  // Control: once $028 has a used stair returning to $037 (`outgoing_dests`
+  // contains $037), $038 is the sole unreciprocated candidate and Fix->$038 is
+  // offered again on both one-way and points-to-self slots.
+  const RoomStairSlotUses two_stair_uses = {
+      RoomStairSlotUse::kStair, RoomStairSlotUse::kStair,
+      RoomStairSlotUse::kUnused, RoomStairSlotUse::kUnused};
+  const auto reciprocated_one_way =
+      AuditRoomStairs(0x28, lookup, &two_stair_uses, reason_lookup);
+  EXPECT_EQ(reciprocated_one_way.incoming_stair_rooms,
+            (std::vector<int>{0x38}));
+  EXPECT_EQ(reciprocated_one_way.incoming_unclassified_rooms,
+            (std::vector<UnclassifiedIncomingRoom>{{0x37, kWaterStateReason}}));
+  EXPECT_FALSE(reciprocated_one_way.slots[0].is_reciprocal);
+  ASSERT_TRUE(reciprocated_one_way.slots[0].suggested_return_room.has_value());
+  EXPECT_EQ(*reciprocated_one_way.slots[0].suggested_return_room, 0x38);
+  EXPECT_FALSE(reciprocated_one_way.slots[1].is_reciprocal);
+  EXPECT_FALSE(reciprocated_one_way.slots[1].suggested_return_room.has_value());
+  EXPECT_NE(reciprocated_one_way.slots[1].note.find("Unverified"),
+            std::string::npos);
+  EXPECT_EQ(reciprocated_one_way.warning_count, 2);
+
+  rooms.at(0x28).SetStaircaseRoom(0, 0x28);  // Points to self control.
+  const auto reciprocated_self =
+      AuditRoomStairs(0x28, lookup, &two_stair_uses, reason_lookup);
+  EXPECT_TRUE(reciprocated_self.slots[0].points_to_self);
+  ASSERT_TRUE(reciprocated_self.slots[0].suggested_return_room.has_value());
+  EXPECT_EQ(*reciprocated_self.slots[0].suggested_return_room, 0x38);
+
+  // Example 4: when the destination itself ($037) is unclassifiable, it is not
+  // marked reciprocal and no Fix overwrites the unverified link (even with a
+  // real unreciprocated incoming stair from $084).
+  rooms.at(0x28).SetStaircaseRoom(1, 0x00);
+  rooms.at(0x28).SetStaircaseRoom(0, 0x37);
+  rooms.at(0x38).SetStaircaseRoom(0, 0x00);
+  rooms.at(0x84).SetStaircaseRoom(0, 0x28);
+  const auto unverified_dest =
+      AuditRoomStairs(0x28, lookup, &uses_by_room.at(0x28), reason_lookup);
+  EXPECT_EQ(unverified_dest.incoming_stair_rooms, (std::vector<int>{0x84}));
+  EXPECT_EQ(unverified_dest.incoming_unclassified_rooms,
+            (std::vector<UnclassifiedIncomingRoom>{{0x37, kWaterStateReason}}));
+  EXPECT_FALSE(unverified_dest.slots[0].is_reciprocal);
+  EXPECT_EQ(unverified_dest.warning_count, 1);
+  EXPECT_FALSE(unverified_dest.slots[0].suggested_return_room.has_value());
+  EXPECT_NE(unverified_dest.slots[0].note.find("Unverified"),
+            std::string::npos);
 }
 
 // Control: a slot a stair is known to use keeps the one-way warning and Fix.

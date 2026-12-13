@@ -141,21 +141,62 @@ absl::Status AtomicWriteString(const std::filesystem::path& path,
   return absl::OkStatus();
 }
 
-bool RoomPointsTo(const Room* candidate, int target_room_id) {
+bool IsStairSlotUse(RoomStairSlotUse use) {
+  return use == RoomStairSlotUse::kUnknown || use == RoomStairSlotUse::kStair ||
+         use == RoomStairSlotUse::kStairEstimated;
+}
+
+bool RoomHasHeaderTarget(const Room* candidate, int target_room_id) {
   if (candidate == nullptr) {
     return false;
   }
   for (int i = 0; i < 4; ++i) {
-    if (candidate->staircase_room(i) == 0 &&
-        candidate->staircase_destination_room(i) != target_room_id) {
-      continue;
-    }
-    if (candidate->staircase_destination_room(i) == target_room_id &&
-        candidate->staircase_room(i) != 0) {
+    if (candidate->staircase_room(i) != 0 &&
+        candidate->staircase_destination_room(i) == target_room_id) {
       return true;
     }
   }
   return false;
+}
+
+bool RoomPointsTo(const Room* candidate, int target_room_id,
+                  const RoomStairSlotUses* candidate_uses) {
+  if (candidate == nullptr) {
+    return false;
+  }
+  for (int i = 0; i < 4; ++i) {
+    if (candidate->staircase_room(i) == 0 ||
+        candidate->staircase_destination_room(i) != target_room_id) {
+      continue;
+    }
+    if (candidate_uses != nullptr &&
+        !IsStairSlotUse((*candidate_uses)[static_cast<size_t>(i)])) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+bool HasUnclassifiedIncomingRoom(
+    const std::vector<UnclassifiedIncomingRoom>& rooms, int room_id) {
+  const auto it =
+      std::lower_bound(rooms.begin(), rooms.end(), room_id,
+                       [](const UnclassifiedIncomingRoom& entry, int target) {
+                         return entry.room_id < target;
+                       });
+  return it != rooms.end() && it->room_id == room_id;
+}
+
+std::string FormatRoomIdList(const std::vector<int>& room_ids) {
+  std::string out;
+  for (size_t i = 0; i < room_ids.size(); ++i) {
+    if (i > 0) {
+      absl::StrAppend(&out, ", ");
+    }
+    absl::StrAppend(&out, absl::StrFormat("$%03X", room_ids[i]));
+  }
+  return out;
 }
 
 // The CLI supplies a project resolver only for ROMs without compiled kits.
@@ -623,7 +664,8 @@ RoomStairSlotUses ClassifyRoomStairSlots(const RoomLinkFacts& facts,
 
 RoomStairAuditReport AuditRoomStairs(
     int room_id, const std::function<const Room*(int)>& room_lookup,
-    const RoomStairSlotUses* slot_uses) {
+    const RoomStairSlotUses* slot_uses,
+    const RoomStairSlotUsesLookup& slot_uses_lookup) {
   RoomStairAuditReport report;
   report.room_id = room_id;
   if (!room_lookup || room_id < 0 || room_id >= kMaxNumberOfRooms) {
@@ -647,11 +689,33 @@ RoomStairAuditReport AuditRoomStairs(
       continue;
     }
     const Room* other = room_lookup(other_id);
-    if (other == nullptr) {
+    if (!RoomHasHeaderTarget(other, room_id)) {
       continue;
     }
-    if (RoomPointsTo(other, room_id)) {
+    if (slot_uses_lookup) {
+      const RoomStairSlotUsesResolution other_res = slot_uses_lookup(other_id);
+      if (!other_res.uses.has_value()) {
+        report.incoming_unclassified_rooms.push_back(
+            {other_id, other_res.error.empty()
+                           ? "slot classification unavailable"
+                           : other_res.error});
+        continue;
+      }
+      if (RoomPointsTo(other, room_id, &*other_res.uses)) {
+        report.incoming_stair_rooms.push_back(other_id);
+      }
+    } else if (RoomPointsTo(other, room_id, nullptr)) {
       report.incoming_stair_rooms.push_back(other_id);
+    }
+  }
+
+  std::optional<RoomStairSlotUses> resolved_self_uses;
+  const RoomStairSlotUses* self_uses = slot_uses;
+  if (self_uses == nullptr && slot_uses_lookup) {
+    const RoomStairSlotUsesResolution self_res = slot_uses_lookup(room_id);
+    if (self_res.uses.has_value()) {
+      resolved_self_uses = *self_res.uses;
+      self_uses = &*resolved_self_uses;
     }
   }
 
@@ -660,14 +724,27 @@ RoomStairAuditReport AuditRoomStairs(
   std::set<int> outgoing_dests;
   for (int i = 0; i < 4; ++i) {
     const uint8_t raw = room->staircase_room(i);
-    if (raw != 0) {
-      outgoing_dests.insert(room->staircase_destination_room(i));
+    if (raw == 0) {
+      continue;
     }
+    const RoomStairSlotUse use = self_uses
+                                     ? (*self_uses)[static_cast<size_t>(i)]
+                                     : RoomStairSlotUse::kUnknown;
+    if (!IsStairSlotUse(use)) {
+      continue;
+    }
+    outgoing_dests.insert(room->staircase_destination_room(i));
   }
   std::vector<int> unreciprocated_incoming;
   for (int inc : report.incoming_stair_rooms) {
     if (!outgoing_dests.contains(inc)) {
       unreciprocated_incoming.push_back(inc);
+    }
+  }
+  std::vector<int> unreciprocated_unclassified;
+  for (const auto& entry : report.incoming_unclassified_rooms) {
+    if (!outgoing_dests.contains(entry.room_id)) {
+      unreciprocated_unclassified.push_back(entry.room_id);
     }
   }
 
@@ -685,7 +762,7 @@ RoomStairAuditReport AuditRoomStairs(
     }
 
     ++report.configured_count;
-    slot.use = slot_uses ? (*slot_uses)[static_cast<size_t>(i)]
+    slot.use = self_uses ? (*self_uses)[static_cast<size_t>(i)]
                          : RoomStairSlotUse::kUnknown;
     if (slot.use == RoomStairSlotUse::kUnused) {
       ++report.unused_count;
@@ -720,24 +797,45 @@ RoomStairAuditReport AuditRoomStairs(
       ++report.warning_count;
       slot.note = absl::StrCat("Points to self (softlock risk)", estimated);
       if (may_suggest && unreciprocated_incoming.size() == 1) {
-        slot.suggested_return_room = unreciprocated_incoming.front();
+        if (unreciprocated_unclassified.empty()) {
+          slot.suggested_return_room = unreciprocated_incoming.front();
+        } else {
+          absl::StrAppend(&slot.note, " (Fix withheld: ",
+                          FormatRoomIdList(unreciprocated_unclassified),
+                          " could not be classified)");
+        }
       }
       continue;
     }
 
-    const Room* dest = room_lookup(slot.destination_room);
-    if (dest != nullptr && RoomPointsTo(dest, room_id)) {
+    if (std::binary_search(report.incoming_stair_rooms.begin(),
+                           report.incoming_stair_rooms.end(),
+                           slot.destination_room)) {
       slot.is_reciprocal = true;
       slot.note =
           absl::StrFormat("Reciprocal with $%03X", slot.destination_room);
+    } else if (HasUnclassifiedIncomingRoom(report.incoming_unclassified_rooms,
+                                           slot.destination_room)) {
+      ++report.warning_count;
+      slot.note = absl::StrFormat(
+          "Unverified ($%03X could not be classified; header links back)%s",
+          slot.destination_room, estimated);
     } else {
       ++report.warning_count;
       if (may_suggest && unreciprocated_incoming.size() == 1 &&
           (unreciprocated_incoming.front() >> 8) == (room_id >> 8)) {
-        slot.suggested_return_room = unreciprocated_incoming.front();
-        slot.note = absl::StrFormat(
-            "One-way -> $%03X (incoming from $%03X has no return!)",
-            slot.destination_room, *slot.suggested_return_room);
+        if (unreciprocated_unclassified.empty()) {
+          slot.suggested_return_room = unreciprocated_incoming.front();
+          slot.note = absl::StrFormat(
+              "One-way -> $%03X (incoming from $%03X has no return!)",
+              slot.destination_room, *slot.suggested_return_room);
+        } else {
+          slot.note = absl::StrFormat(
+              "One-way ($%03X does not link back; Fix withheld: %s could not "
+              "be classified)",
+              slot.destination_room,
+              FormatRoomIdList(unreciprocated_unclassified));
+        }
       } else {
         slot.note = absl::StrFormat("One-way ($%03X does not link back)%s",
                                     slot.destination_room, estimated);

@@ -764,6 +764,70 @@ const zelda3::Room* DungeonWallKitStudioPanel::LookupRoomForAudit(int room_id) {
   return header_fallback_cache_[static_cast<size_t>(room_id)].get();
 }
 
+zelda3::RoomStairSlotUsesResolution
+DungeonWallKitStudioPanel::LookupRoomStairSlotUsesForAudit(
+    int room_id, const std::set<uint8_t>& warp_tags) {
+  const int room_count = rooms_
+                             ? static_cast<int>(rooms_->size())
+                             : (rom_ && rom_->is_loaded()
+                                    ? zelda3::ResolveRoomCount(rom_->vector())
+                                    : zelda3::kNumberOfRooms);
+  if (rom_ == nullptr || !rom_->is_loaded()) {
+    return zelda3::RoomStairSlotUsesResolution::Unclassified("no ROM loaded");
+  }
+  if (room_id < 0 || room_id >= room_count) {
+    return zelda3::RoomStairSlotUsesResolution::Unclassified(
+        "room ID out of range");
+  }
+  if (rooms_ != nullptr) {
+    if (const auto* loaded = rooms_->GetIfLoaded(room_id); loaded != nullptr) {
+      if (!loaded->object_load_status().ok()) {
+        return zelda3::RoomStairSlotUsesResolution::Unclassified(
+            std::string(loaded->object_load_status().message()));
+      }
+      if (loaded->AreObjectsLoaded()) {
+        const auto facts = zelda3::CollectRoomLinkFacts(rom_, *loaded, nullptr);
+        if (!facts.ok()) {
+          return zelda3::RoomStairSlotUsesResolution::Unclassified(
+              std::string(facts.status().message()));
+        }
+        return zelda3::ClassifyRoomStairSlots(*facts, warp_tags, room_count);
+      }
+    }
+  }
+  if (stair_slot_uses_cache_warp_tags_ != warp_tags) {
+    stair_slot_uses_cache_.clear();
+    stair_slot_uses_cache_warp_tags_ = warp_tags;
+  }
+  if (static_cast<int>(stair_slot_uses_cache_.size()) < room_count) {
+    stair_slot_uses_cache_.resize(static_cast<size_t>(room_count));
+  }
+  auto& entry = stair_slot_uses_cache_[static_cast<size_t>(room_id)];
+  if (!entry.populated) {
+    entry.populated = true;
+    zelda3::Room loaded_room = zelda3::LoadRoomHeaderFromRom(rom_, room_id);
+    loaded_room.LoadObjects();
+    if (!loaded_room.object_load_status().ok()) {
+      entry.result = zelda3::RoomStairSlotUsesResolution::Unclassified(
+          std::string(loaded_room.object_load_status().message()));
+    } else if (!loaded_room.AreObjectsLoaded()) {
+      entry.result = zelda3::RoomStairSlotUsesResolution::Unclassified(
+          "room objects not loaded");
+    } else {
+      const auto facts =
+          zelda3::CollectRoomLinkFacts(rom_, loaded_room, nullptr);
+      if (!facts.ok()) {
+        entry.result = zelda3::RoomStairSlotUsesResolution::Unclassified(
+            std::string(facts.status().message()));
+      } else {
+        entry.result =
+            zelda3::ClassifyRoomStairSlots(*facts, warp_tags, room_count);
+      }
+    }
+  }
+  return entry.result;
+}
+
 void DungeonWallKitStudioPanel::RefreshRoomAudits() {
   audit_dirty_ = false;
   stair_audit_ = {};
@@ -784,25 +848,37 @@ void DungeonWallKitStudioPanel::RefreshRoomAudits() {
   // Which slots a stair, teleport door or warp tag reads, by the same rules
   // as the connected room graph. Without this, unused header bytes would be
   // reported as broken stairs and offered a Fix.
+  const std::set<uint8_t> warp_tags =
+      project_ ? zelda3::RoomCensusWarpTagsFromManifest(project_->hack_manifest)
+               : std::set<uint8_t>{};
   std::optional<zelda3::RoomStairSlotUses> slot_uses;
   if (rom_ && rom_->is_loaded()) {
-    const auto facts = zelda3::CollectRoomLinkFacts(rom_, *room, nullptr);
-    if (facts.ok()) {
-      const std::set<uint8_t> warp_tags =
-          project_
-              ? zelda3::RoomCensusWarpTagsFromManifest(project_->hack_manifest)
-              : std::set<uint8_t>{};
-      slot_uses = zelda3::ClassifyRoomStairSlots(
-          *facts, warp_tags, static_cast<int>(rooms_->size()));
+    if (!room->object_load_status().ok()) {
+      stair_slot_use_error_ = std::string(room->object_load_status().message());
     } else {
-      stair_slot_use_error_ = std::string(facts.status().message());
+      const auto facts = zelda3::CollectRoomLinkFacts(rom_, *room, nullptr);
+      if (facts.ok()) {
+        slot_uses = zelda3::ClassifyRoomStairSlots(
+            *facts, warp_tags, static_cast<int>(rooms_->size()));
+      } else {
+        stair_slot_use_error_ = std::string(facts.status().message());
+      }
     }
   } else {
     stair_slot_use_error_ = "no ROM loaded";
   }
   stair_audit_ = zelda3::AuditRoomStairs(
       current_room_id_, [this](int id) { return LookupRoomForAudit(id); },
-      slot_uses ? &*slot_uses : nullptr);
+      slot_uses ? &*slot_uses : nullptr,
+      [this, &warp_tags,
+       &slot_uses](int id) -> zelda3::RoomStairSlotUsesResolution {
+        if (id == current_room_id_) {
+          return slot_uses ? zelda3::RoomStairSlotUsesResolution(*slot_uses)
+                           : zelda3::RoomStairSlotUsesResolution::Unclassified(
+                                 stair_slot_use_error_);
+        }
+        return LookupRoomStairSlotUsesForAudit(id, warp_tags);
+      });
   pit_audit_ = zelda3::AuditRoomPits(rom_, *room);
   if (rom_ && rom_->is_loaded())
     construction_findings_ = zelda3::ReviewRoomConstruction(*rom_, *room);
@@ -1138,6 +1214,7 @@ void DungeonWallKitStudioPanel::Draw(bool* p_open) {
                     room->palette());
         if (ImGui::Button(ICON_MD_REFRESH " Re-Audit")) {
           header_fallback_cache_.clear();
+          stair_slot_uses_cache_.clear();
           InvalidateWallKitMetadataCache();
           RefreshRoomAudits();
           SyncProjectManifests(true);
@@ -4424,9 +4501,34 @@ void DungeonWallKitStudioPanel::DrawIntegrityTab(zelda3::Room& room) {
         on_jump_to_room_(src_room);
       }
     }
-  } else {
+  } else if (stair_audit_.incoming_unclassified_rooms.empty()) {
     ImGui::TextDisabled("No other rooms point a staircase into $%03X.",
                         current_room_id_);
+  } else {
+    ImGui::TextDisabled("No classified rooms point a staircase into $%03X.",
+                        current_room_id_);
+  }
+  if (!stair_audit_.incoming_unclassified_rooms.empty()) {
+    gui::IdScope unclass_scope("UnclassifiedIncoming");
+    gui::TextWrapScope wrap(0.0f);
+    ImGui::TextColored(static_cast<ImVec4>(theme.warning),
+                       ICON_MD_INFO
+                       " Unclassified rooms with a header byte targeting $%03X "
+                       "(excluded from incoming stairs and Fix):",
+                       current_room_id_);
+    for (const auto& entry : stair_audit_.incoming_unclassified_rooms) {
+      gui::IdScope unclass_id(entry.room_id);
+      const std::string btn = absl::StrFormat("$%03X", entry.room_id);
+      if (on_jump_to_room_) {
+        if (ImGui::SmallButton(btn.c_str())) {
+          on_jump_to_room_(entry.room_id);
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", entry.reason.c_str());
+      } else {
+        ImGui::TextDisabled("$%03X: %s", entry.room_id, entry.reason.c_str());
+      }
+    }
   }
 
   ImGui::Spacing();

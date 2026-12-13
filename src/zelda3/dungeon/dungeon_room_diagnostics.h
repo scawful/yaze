@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -38,6 +39,33 @@ enum class RoomStairSlotUse : uint8_t {
 };
 using RoomStairSlotUses = std::array<RoomStairSlotUse, 4>;
 
+// Result of classifying a room's 4 header stair slots. When `uses` is empty,
+// `error` explains why classification could not run (for example, a D4 water
+// room that requires an explicit runtime water state).
+struct RoomStairSlotUsesResolution {
+  std::optional<RoomStairSlotUses> uses;
+  std::string error;
+
+  RoomStairSlotUsesResolution() = default;
+  RoomStairSlotUsesResolution(std::nullopt_t) {}
+  RoomStairSlotUsesResolution(RoomStairSlotUses resolved_uses)
+      : uses(resolved_uses) {}
+  RoomStairSlotUsesResolution(std::optional<RoomStairSlotUses> resolved_uses,
+                              std::string reason = "")
+      : uses(resolved_uses), error(std::move(reason)) {}
+
+  static RoomStairSlotUsesResolution Unclassified(std::string reason) {
+    return RoomStairSlotUsesResolution(std::nullopt, std::move(reason));
+  }
+};
+
+struct UnclassifiedIncomingRoom {
+  int room_id = -1;
+  std::string reason;
+
+  bool operator==(const UnclassifiedIncomingRoom&) const = default;
+};
+
 struct RoomStairSlotAudit {
   int slot_index = 0;              // 0..3
   uint8_t raw_room_byte = 0;       // Room header byte
@@ -58,6 +86,11 @@ struct RoomStairAuditReport {
   int room_id = -1;
   std::array<RoomStairSlotAudit, 4> slots{};
   std::vector<int> incoming_stair_rooms;
+  // Other rooms whose header targets `room_id`, but whose stair slots could not
+  // be classified (e.g. runtime water-state rooms). Excluded from
+  // `incoming_stair_rooms` and Fix targets; any entry without a return slot
+  // also withholds Fix suggestions.
+  std::vector<UnclassifiedIncomingRoom> incoming_unclassified_rooms;
   int configured_count = 0;
   int unused_count = 0;  // Configured slots nothing in the room reads.
   int warning_count = 0;
@@ -125,13 +158,23 @@ RoomStairSlotUses ClassifyRoomStairSlots(
     const RoomLinkFacts& facts, const std::set<uint8_t>& warp_tag_ids = {},
     int room_count = 0x128);
 
+using RoomStairSlotUsesLookup = std::function<RoomStairSlotUsesResolution(int)>;
+
 // Audits a room's 4 staircase destination slots against target reciprocity and
 // incoming stairs from all other rooms in the dungeon room table. With
 // `slot_uses`, unused, teleport-door and warp-tag slots are described but not
-// counted as warnings. Without it every configured slot is audited as a stair.
+// counted as warnings. With `slot_uses_lookup`, candidate source rooms (whose
+// header has a nonzero byte targeting `room_id`) are classified by the same
+// rule so unused, teleport-door and warp-tag slots in other rooms are skipped
+// for incoming stairs and reciprocity. Source rooms that `slot_uses_lookup`
+// cannot classify are listed in `incoming_unclassified_rooms` and excluded from
+// `incoming_stair_rooms` and Fix targets; any unclassified incoming source
+// without a return slot also withholds Fix suggestions. When `slot_uses_lookup`
+// is empty, every configured slot in other rooms is audited as a stair.
 RoomStairAuditReport AuditRoomStairs(
     int room_id, const std::function<const Room*(int)>& room_lookup,
-    const RoomStairSlotUses* slot_uses = nullptr);
+    const RoomStairSlotUses* slot_uses = nullptr,
+    const RoomStairSlotUsesLookup& slot_uses_lookup = {});
 
 // Audits a room's pit objects, custom-collision pit tiles, RoomsWithPitDamage
 // membership, and holewarp destination safety.
