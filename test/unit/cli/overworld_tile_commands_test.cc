@@ -4553,30 +4553,39 @@ TEST(OverworldSetAreaPaletteCommandTest, WriteZSCustomV3AndVanillaPaths) {
   EXPECT_EQ(v3_written[zelda3::kOverworldPalettesScreenToSetNew + 0x52], 0x1E);
   EXPECT_EQ(v3_written[zelda3::OverworldCustomMainPaletteArray + 0x52], 0x02);
 
-  // Vanilla (non-Lyra): writes 0x7D1C + map; refuses maps >= 0x80.
-  std::vector<uint8_t> vanilla_bytes(0x100000, 0x00);
-  vanilla_bytes[zelda3::OverworldCustomASMHasBeenApplied] = 0xFF;
-  vanilla_bytes[zelda3::kOverworldMapPaletteIds + 0x12] = 0x04;
-  Rom vanilla_rom;
-  ASSERT_TRUE(vanilla_rom.LoadFromData(vanilla_bytes).ok());
-  const auto van_out = test::UniqueTempPath("ow_area_pal_van", ".sfc");
-  auto van_cleanup = absl::MakeCleanup([&] {
-    std::error_code ec;
-    std::filesystem::remove(van_out, ec);
-  });
-  const auto van_json =
-      RunAreaPaletteJson({"--map=0x12", "--palette=0x07",
-                          "--output=" + van_out.string(), "--write"},
-                         &vanilla_rom, &status);
-  ASSERT_TRUE(status.ok()) << status << "\n" << van_json.dump();
-  EXPECT_EQ(van_json["Overworld Area Palette Write"]["storage_mode"],
-            "vanilla");
-  const auto van_written = ReadAll(van_out);
-  EXPECT_EQ(van_written[zelda3::kOverworldMapPaletteIds + 0x12], 0x07);
+  // Vanilla (non-Lyra): writes 0x7D1C + map; refuses maps >= 0x80. The stock
+  // 1 MiB ROM ends before the ZSCustomOverworld version byte; an expanded but
+  // unpatched ROM holds 0xFF there.
+  for (const size_t rom_size : {size_t{0x100000}, size_t{0x200000}}) {
+    SCOPED_TRACE(rom_size);
+    std::vector<uint8_t> vanilla_bytes(rom_size, 0x00);
+    if (zelda3::OverworldCustomASMHasBeenApplied < vanilla_bytes.size()) {
+      vanilla_bytes[zelda3::OverworldCustomASMHasBeenApplied] = 0xFF;
+    }
+    vanilla_bytes[zelda3::kOverworldMapPaletteIds + 0x12] = 0x04;
+    Rom vanilla_rom;
+    ASSERT_TRUE(vanilla_rom.LoadFromData(vanilla_bytes).ok());
+    const auto van_out = test::UniqueTempPath("ow_area_pal_van", ".sfc");
+    auto van_cleanup = absl::MakeCleanup([&] {
+      std::error_code ec;
+      std::filesystem::remove(van_out, ec);
+    });
+    const auto van_json =
+        RunAreaPaletteJson({"--map=0x12", "--palette=0x07",
+                            "--output=" + van_out.string(), "--write"},
+                           &vanilla_rom, &status);
+    ASSERT_TRUE(status.ok()) << status << "\n" << van_json.dump();
+    EXPECT_EQ(van_json["Overworld Area Palette Write"]["storage_mode"],
+              "vanilla");
+    // Exactly one byte of the written ROM differs.
+    auto expected = vanilla_bytes;
+    expected[zelda3::kOverworldMapPaletteIds + 0x12] = 0x07;
+    EXPECT_TRUE(ReadAll(van_out) == expected);
 
-  RunAreaPaletteJson({"--map=0x80", "--palette=0x07", "--dry-run"},
-                     &vanilla_rom, &status);
-  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+    RunAreaPaletteJson({"--map=0x80", "--palette=0x07", "--dry-run"},
+                       &vanilla_rom, &status);
+    EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+  }
 }
 
 TEST(OverworldSetPaletteGroupCommandTest, WriteLyraLegacyGroupFixesAux2) {
