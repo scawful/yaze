@@ -26,6 +26,7 @@
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/pit_damage_table.h"
 #include "zelda3/dungeon/project_wall_kit_resolver.h"
+#include "zelda3/dungeon/room_links.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -573,8 +574,43 @@ absl::StatusOr<std::vector<RoomConstructionFinding>> ReviewNewWallCovers(
   return findings;
 }
 
+RoomStairSlotUses ClassifyRoomStairSlots(const RoomLinkFacts& facts,
+                                         const std::set<uint8_t>& warp_tag_ids,
+                                         int room_count) {
+  RoomStairSlotUses uses;
+  uses.fill(RoomStairSlotUse::kUnused);
+  const auto self = [&facts](int id) -> const RoomLinkFacts* {
+    return id == facts.room_id ? &facts : nullptr;
+  };
+  for (const auto& link :
+       CollectRoomLinks(facts.room_id, self, warp_tag_ids,
+                        std::max(room_count, facts.room_id + 1))) {
+    if (link.slot < 0 || link.slot >= 4)
+      continue;
+    auto& use = uses[static_cast<size_t>(link.slot)];
+    switch (link.kind) {
+      case RoomReferenceKind::kStair:
+        use = facts.stair_slot_estimated[link.slot]
+                  ? RoomStairSlotUse::kStairEstimated
+                  : RoomStairSlotUse::kStair;
+        break;
+      case RoomReferenceKind::kTeleportDoor:
+        if (use == RoomStairSlotUse::kUnused)
+          use = RoomStairSlotUse::kTeleportDoor;
+        break;
+      case RoomReferenceKind::kWarpTag:
+        use = RoomStairSlotUse::kWarpTag;
+        break;
+      default:
+        break;
+    }
+  }
+  return uses;
+}
+
 RoomStairAuditReport AuditRoomStairs(
-    int room_id, const std::function<const Room*(int)>& room_lookup) {
+    int room_id, const std::function<const Room*(int)>& room_lookup,
+    const RoomStairSlotUses* slot_uses) {
   RoomStairAuditReport report;
   report.room_id = room_id;
   if (!room_lookup || room_id < 0 || room_id >= kMaxNumberOfRooms) {
@@ -636,20 +672,41 @@ RoomStairAuditReport AuditRoomStairs(
     }
 
     ++report.configured_count;
+    slot.use = slot_uses ? (*slot_uses)[static_cast<size_t>(i)]
+                         : RoomStairSlotUse::kUnknown;
+    if (slot.use == RoomStairSlotUse::kUnused) {
+      ++report.unused_count;
+      slot.note =
+          absl::StrFormat("Unused: no stair or door here reads it (byte $%02X)",
+                          slot.raw_room_byte);
+      continue;
+    }
+    if (slot.use == RoomStairSlotUse::kTeleportDoor ||
+        slot.use == RoomStairSlotUse::kWarpTag) {
+      slot.note = absl::StrFormat("%s -> $%03X (not a stair)",
+                                  slot.use == RoomStairSlotUse::kTeleportDoor
+                                      ? "Teleport door"
+                                      : "Warp tag",
+                                  slot.destination_room);
+      continue;
+    }
+    const bool may_suggest = slot.use != RoomStairSlotUse::kStairEstimated;
+    const char* estimated =
+        may_suggest ? "" : " (stair slot by placement order)";
     slot.destination_valid =
         (slot.destination_room >= 0 && slot.destination_room < kNumberOfRooms);
     slot.points_to_self = (slot.destination_room == room_id);
 
     if (!slot.destination_valid) {
       ++report.warning_count;
-      slot.note = absl::StrFormat("Out-of-range destination 0x%03X",
-                                  slot.destination_room);
+      slot.note = absl::StrFormat("Out-of-range destination 0x%03X%s",
+                                  slot.destination_room, estimated);
       continue;
     }
     if (slot.points_to_self) {
       ++report.warning_count;
-      slot.note = "Points to self (softlock risk)";
-      if (unreciprocated_incoming.size() == 1) {
+      slot.note = absl::StrCat("Points to self (softlock risk)", estimated);
+      if (may_suggest && unreciprocated_incoming.size() == 1) {
         slot.suggested_return_room = unreciprocated_incoming.front();
       }
       continue;
@@ -662,15 +719,15 @@ RoomStairAuditReport AuditRoomStairs(
           absl::StrFormat("Reciprocal with $%03X", slot.destination_room);
     } else {
       ++report.warning_count;
-      if (unreciprocated_incoming.size() == 1 &&
+      if (may_suggest && unreciprocated_incoming.size() == 1 &&
           (unreciprocated_incoming.front() >> 8) == (room_id >> 8)) {
         slot.suggested_return_room = unreciprocated_incoming.front();
         slot.note = absl::StrFormat(
             "One-way -> $%03X (incoming from $%03X has no return!)",
             slot.destination_room, *slot.suggested_return_room);
       } else {
-        slot.note = absl::StrFormat("One-way ($%03X does not link back)",
-                                    slot.destination_room);
+        slot.note = absl::StrFormat("One-way ($%03X does not link back)%s",
+                                    slot.destination_room, estimated);
       }
     }
   }

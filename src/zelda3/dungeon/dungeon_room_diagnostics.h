@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,6 +23,21 @@ class Rom;
 
 namespace yaze::zelda3 {
 
+struct RoomLinkFacts;
+
+// What reads each header stair slot of a room, from the same link rules as
+// the connected room graph. A nonzero byte that nothing reads is unused, not a
+// broken stair.
+enum class RoomStairSlotUse : uint8_t {
+  kUnknown = 0,     // Not classified; audited as a stair.
+  kStair,           // A stair object uses it (staircase replay).
+  kStairEstimated,  // A stair object uses it by placement order only.
+  kTeleportDoor,    // An east or west teleport door reads slot 3 or 4.
+  kWarpTag,         // A project warp tag reads it as a quadrant slot.
+  kUnused,          // Nothing in the room reads it.
+};
+using RoomStairSlotUses = std::array<RoomStairSlotUse, 4>;
+
 struct RoomStairSlotAudit {
   int slot_index = 0;              // 0..3
   uint8_t raw_room_byte = 0;       // Room header byte
@@ -31,6 +47,9 @@ struct RoomStairSlotAudit {
   bool destination_valid = false;  // Target room exists in [0, kNumberOfRooms)
   bool points_to_self = false;
   bool is_reciprocal = false;  // Target has a stair pointing back here
+  RoomStairSlotUse use = RoomStairSlotUse::kUnknown;
+  // Offered only for a slot a stair is known to use; never for an unused,
+  // door or warp-tag slot, or one assigned by placement order.
   std::optional<int> suggested_return_room;
   std::string note;
 };
@@ -40,6 +59,7 @@ struct RoomStairAuditReport {
   std::array<RoomStairSlotAudit, 4> slots{};
   std::vector<int> incoming_stair_rooms;
   int configured_count = 0;
+  int unused_count = 0;  // Configured slots nothing in the room reads.
   int warning_count = 0;
   int stair_object_count = 0;
 };
@@ -94,10 +114,18 @@ absl::StatusOr<std::vector<RoomConstructionFinding>> ReviewNewWallCovers(
     Rom& previous_rom, const Room& previous,
     const ProjectWallKitResolver* previous_kits);
 
+// Classifies each header stair slot of `facts` (CollectRoomLinkFacts).
+RoomStairSlotUses ClassifyRoomStairSlots(
+    const RoomLinkFacts& facts, const std::set<uint8_t>& warp_tag_ids = {},
+    int room_count = 0x128);
+
 // Audits a room's 4 staircase destination slots against target reciprocity and
-// incoming stairs from all other rooms in the dungeon room table.
+// incoming stairs from all other rooms in the dungeon room table. With
+// `slot_uses`, unused, teleport-door and warp-tag slots are described but not
+// counted as warnings. Without it every configured slot is audited as a stair.
 RoomStairAuditReport AuditRoomStairs(
-    int room_id, const std::function<const Room*(int)>& room_lookup);
+    int room_id, const std::function<const Room*(int)>& room_lookup,
+    const RoomStairSlotUses* slot_uses = nullptr);
 
 // Audits a room's pit objects, custom-collision pit tiles, RoomsWithPitDamage
 // membership, and holewarp destination safety.

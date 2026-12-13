@@ -559,6 +559,9 @@ class DungeonWallKitStudioPanel : public WindowContent {
   bool audit_dirty_ = true;
   std::vector<std::unique_ptr<zelda3::Room>> header_fallback_cache_;
   zelda3::RoomStairAuditReport stair_audit_;
+  // Why stair slot use is unknown for the current room; empty when known.
+  // While set, no slot offers a Fix.
+  std::string stair_slot_use_error_;
   zelda3::RoomPitAuditReport pit_audit_;
   std::vector<zelda3::RoomConstructionFinding> construction_findings_;
   int custom_collision_count_ = 0;

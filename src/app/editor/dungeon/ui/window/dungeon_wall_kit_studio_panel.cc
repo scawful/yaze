@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -35,6 +36,8 @@
 #include "zelda3/dungeon/dungeon_tile_patterns.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/game_tilemap_comparison.h"
+#include "zelda3/dungeon/room_census.h"
+#include "zelda3/dungeon/room_links.h"
 #include "zelda3/dungeon/room_object.h"
 #include "zelda3/game_data.h"
 
@@ -764,6 +767,7 @@ const zelda3::Room* DungeonWallKitStudioPanel::LookupRoomForAudit(int room_id) {
 void DungeonWallKitStudioPanel::RefreshRoomAudits() {
   audit_dirty_ = false;
   stair_audit_ = {};
+  stair_slot_use_error_.clear();
   pit_audit_ = {};
   construction_findings_.clear();
   custom_collision_count_ = 0;
@@ -777,8 +781,28 @@ void DungeonWallKitStudioPanel::RefreshRoomAudits() {
     return;
   }
 
+  // Which slots a stair, teleport door or warp tag reads, by the same rules
+  // as the connected room graph. Without this, unused header bytes would be
+  // reported as broken stairs and offered a Fix.
+  std::optional<zelda3::RoomStairSlotUses> slot_uses;
+  if (rom_ && rom_->is_loaded()) {
+    const auto facts = zelda3::CollectRoomLinkFacts(rom_, *room, nullptr);
+    if (facts.ok()) {
+      const std::set<uint8_t> warp_tags =
+          project_
+              ? zelda3::RoomCensusWarpTagsFromManifest(project_->hack_manifest)
+              : std::set<uint8_t>{};
+      slot_uses = zelda3::ClassifyRoomStairSlots(
+          *facts, warp_tags, static_cast<int>(rooms_->size()));
+    } else {
+      stair_slot_use_error_ = std::string(facts.status().message());
+    }
+  } else {
+    stair_slot_use_error_ = "no ROM loaded";
+  }
   stair_audit_ = zelda3::AuditRoomStairs(
-      current_room_id_, [this](int id) { return LookupRoomForAudit(id); });
+      current_room_id_, [this](int id) { return LookupRoomForAudit(id); },
+      slot_uses ? &*slot_uses : nullptr);
   pit_audit_ = zelda3::AuditRoomPits(rom_, *room);
   if (rom_ && rom_->is_loaded())
     construction_findings_ = zelda3::ReviewRoomConstruction(*rom_, *room);
@@ -4304,10 +4328,17 @@ void DungeonWallKitStudioPanel::DrawIntegrityTab(zelda3::Room& room) {
   ImGui::TextColored(static_cast<ImVec4>(theme.accent),
                      ICON_MD_STAIRS " Staircase Destinations & Reciprocity");
   ImGui::TextDisabled(
-      "Stair objects in room: %d  |  Configured slots: %d/4  |  "
+      "Stair objects in room: %d  |  Configured slots: %d/4 (%d unused)  |  "
       "Warnings: %d",
       stair_audit_.stair_object_count, stair_audit_.configured_count,
-      stair_audit_.warning_count);
+      stair_audit_.unused_count, stair_audit_.warning_count);
+  if (!stair_slot_use_error_.empty()) {
+    ImGui::TextColored(static_cast<ImVec4>(theme.warning),
+                       ICON_MD_INFO
+                       " Could not tell which slots a stair "
+                       "uses (%s). Fix is off.",
+                       stair_slot_use_error_.c_str());
+  }
 
   if (ImGui::BeginTable("##StairAuditTable", 4,
                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
@@ -4332,7 +4363,10 @@ void DungeonWallKitStudioPanel::DrawIntegrityTab(zelda3::Room& room) {
       }
 
       ImGui::TableSetColumnIndex(2);
-      if (!slot.is_configured) {
+      if (!slot.is_configured ||
+          slot.use == zelda3::RoomStairSlotUse::kUnused ||
+          slot.use == zelda3::RoomStairSlotUse::kTeleportDoor ||
+          slot.use == zelda3::RoomStairSlotUse::kWarpTag) {
         ImGui::TextDisabled("%s", slot.note.c_str());
       } else if (slot.is_reciprocal) {
         ImGui::TextColored(static_cast<ImVec4>(theme.success),
@@ -4348,7 +4382,8 @@ void DungeonWallKitStudioPanel::DrawIntegrityTab(zelda3::Room& room) {
           on_jump_to_room_(slot.destination_room);
         }
       }
-      if (slot.suggested_return_room.has_value() && on_metadata_edit_) {
+      if (slot.suggested_return_room.has_value() && on_metadata_edit_ &&
+          stair_slot_use_error_.empty()) {
         if (slot.is_configured && slot.destination_valid && on_jump_to_room_) {
           ImGui::SameLine();
         }

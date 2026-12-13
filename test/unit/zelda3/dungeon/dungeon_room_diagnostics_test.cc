@@ -14,10 +14,12 @@
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
+#include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/dungeon_wall_profile.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_links.h"
 #include "zelda3/dungeon/room_object.h"
 
 namespace yaze::zelda3 {
@@ -358,6 +360,127 @@ TEST(DungeonRoomDiagnosticsTest, AuditRoomStairsDetectsOneWayAndSuggestsFix) {
     EXPECT_TRUE(fixed_report.slots[i].is_reciprocal);
     EXPECT_FALSE(fixed_report.slots[i].suggested_return_room.has_value());
   }
+}
+
+// Leftover header bytes that no stair reads were shown as red "One-way" rows
+// and offered a Fix that would rewrite them (room $038 on a real ROM has one
+// used slot and three leftovers).
+TEST(DungeonRoomDiagnosticsTest, AuditRoomStairsTreatsUnusedSlotsAsNotAFault) {
+  std::unordered_map<int, Room> rooms;
+  for (int id : {0x28, 0x37, 0x38}) {
+    rooms.emplace(id, Room(id, nullptr));
+  }
+  const std::array<uint8_t, 4> bytes{0x28, 0x18, 0x48, 0x39};
+  for (int i = 0; i < 4; ++i) {
+    rooms.at(0x38).SetStaircaseRoom(i, bytes[i]);
+  }
+  rooms.at(0x28).SetStaircaseRoom(0, 0x38);  // Slot 1 is a real pair.
+  rooms.at(0x37).SetStaircaseRoom(0, 0x38);  // Incoming, never returned.
+  auto lookup = [&](int id) -> const Room* {
+    auto it = rooms.find(id);
+    return it == rooms.end() ? nullptr : &it->second;
+  };
+
+  RoomLinkFacts facts;
+  facts.room_id = 0x38;
+  facts.stair_bytes = bytes;
+  facts.stair_slot_used[0] = true;
+  const RoomStairSlotUses uses = ClassifyRoomStairSlots(facts);
+  EXPECT_EQ(uses, (RoomStairSlotUses{
+                      RoomStairSlotUse::kStair, RoomStairSlotUse::kUnused,
+                      RoomStairSlotUse::kUnused, RoomStairSlotUse::kUnused}));
+
+  const auto report = AuditRoomStairs(0x38, lookup, &uses);
+  EXPECT_EQ(report.configured_count, 4);
+  EXPECT_EQ(report.unused_count, 3);
+  EXPECT_EQ(report.warning_count, 0);
+  EXPECT_TRUE(report.slots[0].is_reciprocal);
+  for (int i = 1; i < 4; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(report.slots[i].use, RoomStairSlotUse::kUnused);
+    EXPECT_FALSE(report.slots[i].suggested_return_room.has_value());
+    EXPECT_EQ(report.slots[i].note.rfind("Unused", 0), 0u)
+        << report.slots[i].note;
+  }
+}
+
+TEST(DungeonRoomDiagnosticsTest,
+     AuditRoomStairsSeparatesDoorWarpTagAndEstimatedSlots) {
+  RoomLinkFacts facts;
+  facts.room_id = 0x50;
+  facts.stair_bytes = {0x51, 0x00, 0x60, 0x61};
+  facts.stair_slot_used[0] = true;
+  facts.stair_slot_estimated[0] = true;
+  RoomLinkFacts::Door teleport;
+  teleport.direction = static_cast<int>(DoorDirection::East);
+  teleport.outer = true;
+  teleport.role = RoomDoorRole::kTeleport;
+  facts.doors.push_back(teleport);
+  const RoomStairSlotUses uses = ClassifyRoomStairSlots(facts);
+  EXPECT_EQ(uses,
+            (RoomStairSlotUses{
+                RoomStairSlotUse::kStairEstimated, RoomStairSlotUse::kUnused,
+                RoomStairSlotUse::kUnused, RoomStairSlotUse::kTeleportDoor}));
+
+  std::unordered_map<int, Room> rooms;
+  for (int id : {0x4F, 0x50, 0x51}) {
+    rooms.emplace(id, Room(id, nullptr));
+  }
+  for (int i = 0; i < 4; ++i) {
+    rooms.at(0x50).SetStaircaseRoom(i, facts.stair_bytes[i]);
+  }
+  rooms.at(0x4F).SetStaircaseRoom(0, 0x50);  // Incoming, never returned.
+  auto lookup = [&](int id) -> const Room* {
+    auto it = rooms.find(id);
+    return it == rooms.end() ? nullptr : &it->second;
+  };
+  const auto report = AuditRoomStairs(0x50, lookup, &uses);
+  // The stair is still one-way, but its slot is only a placement-order guess,
+  // so no header rewrite is offered.
+  EXPECT_EQ(report.warning_count, 1);
+  EXPECT_FALSE(report.slots[0].is_reciprocal);
+  EXPECT_FALSE(report.slots[0].suggested_return_room.has_value());
+  EXPECT_NE(report.slots[0].note.find("placement order"), std::string::npos);
+  EXPECT_EQ(report.unused_count, 1);
+  EXPECT_EQ(report.slots[3].use, RoomStairSlotUse::kTeleportDoor);
+  EXPECT_FALSE(report.slots[3].suggested_return_room.has_value());
+
+  RoomLinkFacts tagged;
+  tagged.room_id = 0x52;
+  tagged.tag1 = 0x40;
+  tagged.stair_bytes = {0x53, 0x54, 0x55, 0x56};
+  EXPECT_EQ(ClassifyRoomStairSlots(tagged, {0x40}),
+            (RoomStairSlotUses{
+                RoomStairSlotUse::kWarpTag, RoomStairSlotUse::kWarpTag,
+                RoomStairSlotUse::kWarpTag, RoomStairSlotUse::kWarpTag}));
+  EXPECT_EQ(ClassifyRoomStairSlots(tagged)[0], RoomStairSlotUse::kUnused);
+}
+
+// Control: a slot a stair is known to use keeps the one-way warning and Fix.
+TEST(DungeonRoomDiagnosticsTest, AuditRoomStairsStillFixesUsedOneWayStair) {
+  std::unordered_map<int, Room> rooms;
+  for (int id : {0x74, 0x84, 0x86}) {
+    rooms.emplace(id, Room(id, nullptr));
+  }
+  rooms.at(0x84).SetStaircaseRoom(0, 0x86);
+  rooms.at(0x86).SetStaircaseRoom(0, 0x74);
+  auto lookup = [&](int id) -> const Room* {
+    auto it = rooms.find(id);
+    return it == rooms.end() ? nullptr : &it->second;
+  };
+  RoomLinkFacts facts;
+  facts.room_id = 0x86;
+  facts.stair_bytes = {0x74, 0, 0, 0};
+  facts.stair_slot_used[0] = true;
+  const RoomStairSlotUses uses = ClassifyRoomStairSlots(facts);
+  ASSERT_EQ(uses[0], RoomStairSlotUse::kStair);
+
+  const auto report = AuditRoomStairs(0x86, lookup, &uses);
+  EXPECT_EQ(report.warning_count, 1);
+  EXPECT_EQ(report.unused_count, 0);
+  ASSERT_TRUE(report.slots[0].suggested_return_room.has_value());
+  EXPECT_EQ(*report.slots[0].suggested_return_room, 0x84);
+  EXPECT_EQ(report.slots[0].note.find("placement order"), std::string::npos);
 }
 
 TEST(DungeonRoomDiagnosticsTest, AuditRoomPitsClassifiesAllCases) {
