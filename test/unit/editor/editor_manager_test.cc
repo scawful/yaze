@@ -1,6 +1,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -820,6 +822,25 @@ TEST_F(EditorManagerTest,
 
   // Legacy 296-room ROM accepts "$097" / "0x97" (151) and rejects "$128" (296).
   auto legacy = ::yaze::test::BuildGfxSheetTestRom();
+  // Room object pointer table, with an empty room staged at $097. A room whose
+  // pointer is not set cannot be opened.
+  constexpr size_t kObjectTablePc = 0x070000;
+  constexpr size_t kEmptyRoomPc = 0x060000;
+  const auto stage_empty_room = [&](std::vector<uint8_t>& bytes, int room) {
+    const auto put_pointer = [&](size_t at, uint32_t snes) {
+      for (int i = 0; i < 3; ++i) {
+        bytes[at + i] = static_cast<uint8_t>(snes >> (8 * i));
+      }
+    };
+    put_pointer(zelda3::kRoomObjectPointer, PcToSnes(kObjectTablePc));
+    put_pointer(kObjectTablePc + 3 * room, PcToSnes(kEmptyRoomPc));
+    // Two header bytes, then three empty object lists and an empty door list.
+    constexpr std::array<uint8_t, 12> kEmptyRoom = {
+        0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    std::copy(kEmptyRoom.begin(), kEmptyRoom.end(),
+              bytes.begin() + kEmptyRoomPc);
+  };
+  stage_empty_room(legacy.bytes, 0x97);
   const auto legacy_path = write_rom("legacy.sfc", legacy.bytes);
   ASSERT_OK(editor_manager_->OpenRomOrProject(legacy_path.string()));
   ASSERT_EQ(zelda3::ResolveRoomCount(editor_manager_->GetCurrentRom()), 296);
@@ -833,6 +854,12 @@ TEST_F(EditorManagerTest,
       {{"command", "dungeon.select"}, {"room", "0x97"}, {"mode", "focused"}});
   ASSERT_EQ(sel_hex["http_status"], 200) << sel_hex.dump();
   EXPECT_EQ(sel_hex["room"].get<int>(), 0x97);
+
+  // In range but with no room data: refused as missing, not as a bad ID.
+  EXPECT_EQ(exec({{"command", "dungeon.select"},
+                  {"room", "$098"},
+                  {"mode", "focused"}})["http_status"],
+            404);
 
   EXPECT_EQ(
       exec({{"command", "dungeon.select"}, {"room", "$128"}})["http_status"],
@@ -877,6 +904,8 @@ TEST_F(EditorManagerTest,
         PcToSnes(empty_stream_pc));
   put24(SnesToPc(zelda3::kOosrV2DoorPointersSnes) + 3 * 15,
         PcToSnes(empty_stream_pc + 2));
+
+  stage_empty_room(expanded, 0x128);
 
   const auto expanded_path = write_rom("expanded.sfc", expanded);
   ASSERT_OK(editor_manager_->OpenRomOrProject(expanded_path.string()));
