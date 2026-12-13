@@ -4288,14 +4288,16 @@ void DungeonWallKitStudioPanel::DrawOverlayBadge(zelda3::Room& room) {
 void DungeonWallKitStudioPanel::DrawIntegrityTab(zelda3::Room& room) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
-  if (!construction_findings_.empty()) {
-    ImGui::TextColored(static_cast<ImVec4>(theme.accent),
-                       "Construction review");
-    for (const auto& finding : construction_findings_)
-      ImGui::TextWrapped("%s", finding.message.c_str());
-  }
+  ImGui::TextColored(static_cast<ImVec4>(theme.accent), "Construction review");
+  for (const auto& finding : construction_findings_)
+    ImGui::TextWrapped("%s", finding.message.c_str());
   // Re-Audit sees only the open room, so say what a clean result leaves out.
-  ImGui::TextWrapped("%s", zelda3::kPreviousVersionNotComparedNote);
+  // The icon and color keep the note from reading as one more finding.
+  {
+    gui::TextWrapScope wrap(0.0f);
+    ImGui::TextColored(static_cast<ImVec4>(theme.warning), "%s %s",
+                       ICON_MD_INFO, zelda3::kPreviousVersionNotComparedNote);
+  }
   ImGui::Separator();
 
   // --- Section 1: Staircase Destination & Reciprocity Audit ---

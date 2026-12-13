@@ -9,6 +9,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/cleanup/cleanup.h"
@@ -496,23 +497,37 @@ TEST_F(DungeonWallKitStudioPanelTest,
   ImGui::End();
   ImGui::EndFrame();
 
-  const auto log_path = root_ / "integrity-page.txt";
-  room.GetTileObjects() = {zelda3::RoomObject(0x138, 30, 34, 0),
-                           zelda3::RoomObject(0x22, 32, 37, 0)};
-  panel.InvalidateAuditCache();
   DungeonWallKitStudioPanelTestPeer::OpenIntegrityPage(panel);
-  ImGui::NewFrame();
-  ImGui::SetNextWindowSize(ImVec2(700, 800));
-  ImGui::Begin("WallKitStudioTest");
-  ImGui::LogToFile(0, log_path.string().c_str());
-  panel.Draw(nullptr);
-  ImGui::LogFinish();
-  ImGui::End();
-  ImGui::EndFrame();
-  const std::string text = ReadTextFile(log_path);
-  EXPECT_NE(text.find("Construction review"), std::string::npos);
-  EXPECT_NE(text.find("landing row, starting at (32,37) on BG1"),
+  const auto page_text = [&](const char* file,
+                             std::vector<zelda3::RoomObject> objects) {
+    const auto log_path = root_ / file;
+    room.GetTileObjects() = std::move(objects);
+    panel.InvalidateAuditCache();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize(ImVec2(900, 800));
+    ImGui::Begin("WallKitStudioTest");
+    ImGui::LogToFile(0, log_path.string().c_str());
+    panel.Draw(nullptr);
+    ImGui::LogFinish();
+    ImGui::End();
+    ImGui::EndFrame();
+    return ReadTextFile(log_path);
+  };
+  const std::string warned =
+      page_text("warned.txt", {zelda3::RoomObject(0x138, 30, 34, 0),
+                               zelda3::RoomObject(0x22, 32, 37, 0)});
+  EXPECT_NE(warned.find("landing row, starting at (32,37) on BG1"),
             std::string::npos);
+  const std::string clean =
+      page_text("clean.txt", {zelda3::RoomObject(0x138, 30, 34, 0)});
+  EXPECT_EQ(clean.find("landing row"), std::string::npos);
+  // A clean room still has to say that the comparison did not run.
+  for (const auto& text : {warned, clean}) {
+    const size_t heading = text.find("Construction review");
+    ASSERT_NE(heading, std::string::npos);
+    EXPECT_NE(text.find("Not compared with an earlier version.", heading),
+              std::string::npos);
+  }
 
   panel.OnClose();
   ImGui::DestroyContext(ctx);
