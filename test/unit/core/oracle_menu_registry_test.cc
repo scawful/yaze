@@ -457,4 +457,91 @@ TEST(OracleMenuRegistryTest, RawOffsetRejectsNonMenuOffsetArithmetic) {
   std::filesystem::remove_all(root, ec);
 }
 
+TEST(OracleMenuRegistryTest, BuildRegistryStripsCrlfAndMatchesLfEntries) {
+  const std::filesystem::path base = MakeTempRoot();
+  const std::filesystem::path lf_root = base / "lf";
+  const std::filesystem::path crlf_root = base / "crlf";
+
+  const std::string kMenuEntryLf = "incsrc \"menu_select_item.asm\"\n";
+  const std::string kMenuEntryCrlf = "incsrc \"menu_select_item.asm\"\r\n";
+
+  const std::string kMenuSelectLf =
+      "Menu_ItemCursorPositions:\n"
+      "  dw menu_offset(6,1)   ; $01 Bow\n"
+      "  dw (15*64)+(16*2)     ; $19 Portal Rod\n"
+      "  dw menu_offset(9,4)\n"
+      "  dw (9*64)+(13*2)\n";
+  const std::string kMenuSelectCrlf =
+      "Menu_ItemCursorPositions:\r\n"
+      "  dw menu_offset(6,1)   ; $01 Bow\r\n"
+      "  dw (15*64)+(16*2)     ; $19 Portal Rod\r\n"
+      "  dw menu_offset(9,4)\r\n"
+      "  dw (9*64)+(13*2)\r\n";
+
+  WriteTextFile(lf_root / "Menu" / "menu.asm", kMenuEntryLf);
+  WriteTextFile(lf_root / "Menu" / "menu_select_item.asm", kMenuSelectLf);
+
+  const std::filesystem::path crlf_select =
+      crlf_root / "Menu" / "menu_select_item.asm";
+  WriteTextFile(crlf_root / "Menu" / "menu.asm", kMenuEntryCrlf);
+  WriteTextFile(crlf_select, kMenuSelectCrlf);
+
+  // Control: LF fixture parses all 4 entries (macro + raw, commented + bare).
+  auto lf_or = BuildOracleMenuRegistry(lf_root);
+  ASSERT_TRUE(lf_or.ok()) << lf_or.status();
+  const auto& lf_components = lf_or->components;
+  ASSERT_EQ(lf_components.size(), 4u);
+  EXPECT_EQ(lf_components[0].row, 6);
+  EXPECT_EQ(lf_components[0].col, 1);
+  EXPECT_EQ(lf_components[0].note, "$01 Bow");
+  EXPECT_EQ(lf_components[1].row, 15);
+  EXPECT_EQ(lf_components[1].col, 16);
+  EXPECT_EQ(lf_components[1].note, "$19 Portal Rod");
+  EXPECT_EQ(lf_components[2].row, 9);
+  EXPECT_EQ(lf_components[2].col, 4);
+  EXPECT_EQ(lf_components[2].note, "");
+  EXPECT_EQ(lf_components[3].row, 9);
+  EXPECT_EQ(lf_components[3].col, 13);
+  EXPECT_EQ(lf_components[3].note, "");
+
+  // Example: CRLF fixture strips trailing '\r' and matches LF entry-for-entry.
+  auto crlf_or = BuildOracleMenuRegistry(crlf_root);
+  ASSERT_TRUE(crlf_or.ok()) << crlf_or.status();
+  const auto& crlf_components = crlf_or->components;
+  ASSERT_EQ(crlf_components.size(), lf_components.size());
+  for (size_t i = 0; i < lf_components.size(); ++i) {
+    EXPECT_EQ(crlf_components[i].table_label, lf_components[i].table_label)
+        << "i=" << i;
+    EXPECT_EQ(crlf_components[i].index, lf_components[i].index) << "i=" << i;
+    EXPECT_EQ(crlf_components[i].row, lf_components[i].row) << "i=" << i;
+    EXPECT_EQ(crlf_components[i].col, lf_components[i].col) << "i=" << i;
+    EXPECT_EQ(crlf_components[i].note, lf_components[i].note) << "i=" << i;
+    EXPECT_EQ(crlf_components[i].asm_path, lf_components[i].asm_path)
+        << "i=" << i;
+    EXPECT_EQ(crlf_components[i].line, lf_components[i].line) << "i=" << i;
+  }
+
+  // Indexer and writer agree on CRLF files and preserve CRLF line endings.
+  auto edit_or =
+      SetOracleMenuComponentOffset(crlf_root, "Menu/menu_select_item.asm",
+                                   "Menu_ItemCursorPositions", 1, 12, 19, true);
+  ASSERT_TRUE(edit_or.ok()) << edit_or.status();
+  EXPECT_TRUE(edit_or->changed);
+  EXPECT_TRUE(edit_or->write_applied);
+  EXPECT_EQ(edit_or->new_line, "  dw (12*64)+(19*2)     ; $19 Portal Rod");
+  EXPECT_NE(ReadTextFile(crlf_select)
+                .find("  dw (12*64)+(19*2)     ; $19 Portal Rod\r\n"),
+            std::string::npos);
+
+  auto reread_or = BuildOracleMenuRegistry(crlf_root);
+  ASSERT_TRUE(reread_or.ok()) << reread_or.status();
+  ASSERT_EQ(reread_or->components.size(), 4u);
+  EXPECT_EQ(reread_or->components[1].row, 12);
+  EXPECT_EQ(reread_or->components[1].col, 19);
+  EXPECT_EQ(reread_or->components[1].note, "$19 Portal Rod");
+
+  std::error_code ec;
+  std::filesystem::remove_all(base, ec);
+}
+
 }  // namespace yaze::core

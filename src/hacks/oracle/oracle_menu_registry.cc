@@ -394,6 +394,9 @@ absl::StatusOr<OracleMenuRegistry> BuildOracleMenuRegistry(
     int line_no = 0;
     while (std::getline(file, line)) {
       ++line_no;
+      if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+      }
 
       std::string global_label;
       if (ParseGlobalLabel(line, &global_label)) {

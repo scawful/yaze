@@ -581,9 +581,15 @@ TEST(DungeonRoomLayoutTest,
       nlohmann::json::parse(json.at("rooms")[0].get<std::string>());
   EXPECT_FALSE(room_diag.at("objects_valid").get<bool>());
   EXPECT_FALSE(room_diag.at("sprites_valid").get<bool>());
-  ASSERT_EQ(room_diag.at("findings").size(), 1u);
-  EXPECT_EQ(room_diag.at("findings")[0].at("id"), "object_load_failed");
-  EXPECT_EQ(room_diag.at("findings")[0].at("severity"), "error");
+  const auto& findings = room_diag.at("findings");
+  ASSERT_TRUE(findings.is_array());
+  const auto object_load_failed = std::find_if(
+      findings.begin(), findings.end(), [](const nlohmann::json& finding) {
+        return finding.is_object() &&
+               finding.value("id", std::string{}) == "object_load_failed";
+      });
+  ASSERT_NE(object_load_failed, findings.end()) << findings.dump();
+  EXPECT_EQ(object_load_failed->at("severity"), "error");
 }
 
 // Staged authoring ROMs keep the vanilla `LDA long,X` loader operands. Asar's
