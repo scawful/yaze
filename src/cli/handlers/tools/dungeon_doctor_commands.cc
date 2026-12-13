@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <iostream>
+#include <optional>
 #include <queue>
 #include <tuple>
 #include <unordered_set>
@@ -11,8 +12,11 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "cli/handlers/tools/diagnostic_types.h"
+#include "core/project.h"
+#include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/chest_edit.h"
@@ -640,9 +644,82 @@ void CheckWallCornerArms(Rom* rom, const zelda3::Room& room, int room_id,
   }
 }
 
+// The project's source wall kits, for a ROM that carries no compiled kits.
+absl::StatusOr<std::optional<zelda3::ProjectWallKitResolver>> SourceKitsFor(
+    const Rom& rom, const project::YazeProject* project) {
+  std::optional<zelda3::ProjectWallKitResolver> kits;
+  if (project && !project->code_folder.empty()) {
+    ASSIGN_OR_RETURN(auto compiled, zelda3::LoadWallKitMetadata(rom));
+    if (!compiled) {
+      ASSIGN_OR_RETURN(kits,
+                       zelda3::ProjectWallKitResolver::LoadFromCodeFolder(
+                           project->GetAbsolutePath(project->code_folder)));
+    }
+  }
+  return kits;
+}
+
+// An earlier ROM the rooms are compared with, and which rooms it could serve.
+struct PreviousVersion {
+  Rom rom;
+  std::optional<zelda3::ProjectWallKitResolver> kits;
+  int room_count = 0;
+  int rooms_compared = 0;
+  std::vector<int> rooms_not_compared;
+  std::vector<std::string> errors;
+};
+
+void AddConstructionFindings(
+    const std::vector<zelda3::RoomConstructionFinding>& reviews, int room_id,
+    std::vector<DiagnosticFinding>& findings) {
+  for (const auto& review : reviews) {
+    DiagnosticFinding finding;
+    finding.id = review.id;
+    finding.severity = DiagnosticSeverity::kWarning;
+    finding.message = review.message;
+    finding.location =
+        absl::StrFormat("Room $%03X (%d,%d)", room_id, review.x, review.y);
+    finding.fixable = false;
+    finding.jump_target = JumpTarget{"dungeon", room_id, review.x, review.y};
+    findings.push_back(std::move(finding));
+  }
+}
+
+void CompareWithPreviousVersion(
+    Rom& rom, const zelda3::Room& room, int room_id,
+    const std::optional<zelda3::ProjectWallKitResolver>& project_kits,
+    PreviousVersion& previous, std::vector<DiagnosticFinding>& findings) {
+  // Nothing in an empty room can cover a wall.
+  if (room.GetTileObjects().empty()) {
+    ++previous.rooms_compared;
+    return;
+  }
+  if (room_id < previous.room_count) {
+    zelda3::Room earlier =
+        zelda3::LoadRoomHeaderFromRom(&previous.rom, room_id);
+    earlier.LoadObjects();
+    // An empty earlier room has no walls, so everything would look new.
+    if (earlier.object_load_status().ok() &&
+        !earlier.GetTileObjects().empty()) {
+      const auto reviews = zelda3::ReviewNewWallCovers(
+          rom, room, project_kits ? &*project_kits : nullptr, previous.rom,
+          earlier, previous.kits ? &*previous.kits : nullptr);
+      if (reviews.ok()) {
+        ++previous.rooms_compared;
+        AddConstructionFindings(*reviews, room_id, findings);
+        return;
+      }
+      previous.errors.push_back(
+          absl::StrFormat("0x%02X: %s", room_id, reviews.status().message()));
+    }
+  }
+  previous.rooms_not_compared.push_back(room_id);
+}
+
 RoomDiagnostic DiagnoseRoom(
     Rom* rom, int room_id,
-    const std::optional<zelda3::ProjectWallKitResolver>& project_kits) {
+    const std::optional<zelda3::ProjectWallKitResolver>& project_kits,
+    PreviousVersion* previous) {
   RoomDiagnostic diag;
   diag.room_id = room_id;
 
@@ -663,6 +740,8 @@ RoomDiagnostic DiagnoseRoom(
     finding.location = absl::StrFormat("Room 0x%02X", room_id);
     finding.fixable = false;
     diag.findings.push_back(std::move(finding));
+    if (previous != nullptr)
+      previous->rooms_not_compared.push_back(room_id);
     return diag;
   }
   diag.object_count = static_cast<int>(room.GetTileObjects().size());
@@ -678,18 +757,13 @@ RoomDiagnostic DiagnoseRoom(
   diag.objects_valid = result.is_valid;
   diag.sprites_valid = result.is_valid;
 
-  for (const auto& review : zelda3::ReviewRoomConstruction(
-           *rom, room, project_kits ? &*project_kits : nullptr)) {
-    DiagnosticFinding finding;
-    finding.id = review.id;
-    finding.severity = DiagnosticSeverity::kWarning;
-    finding.message = review.message;
-    finding.location =
-        absl::StrFormat("Room $%03X (%d,%d)", room_id, review.x, review.y);
-    finding.fixable = false;
-    finding.jump_target = JumpTarget{"dungeon", room_id, review.x, review.y};
-    diag.findings.push_back(std::move(finding));
-  }
+  AddConstructionFindings(
+      zelda3::ReviewRoomConstruction(*rom, room,
+                                     project_kits ? &*project_kits : nullptr),
+      room_id, diag.findings);
+  if (previous != nullptr)
+    CompareWithPreviousVersion(*rom, room, room_id, project_kits, *previous,
+                               diag.findings);
 
   // Convert validation warnings to findings
   for (const auto& warning : result.warnings) {
@@ -831,15 +905,23 @@ absl::Status DungeonDoctorCommandHandler::Execute(
     resources::OutputFormatter& formatter) {
   // Use the same source-kit fallback as dungeon-render for an authoring ROM.
   // Compiled metadata takes precedence. Resolve the project index once per scan.
-  std::optional<zelda3::ProjectWallKitResolver> project_kits;
-  if (project_ && !project_->code_folder.empty()) {
-    ASSIGN_OR_RETURN(auto compiled, zelda3::LoadWallKitMetadata(*rom));
-    if (!compiled) {
-      ASSIGN_OR_RETURN(project_kits,
-                       zelda3::ProjectWallKitResolver::LoadFromCodeFolder(
-                           project_->GetAbsolutePath(project_->code_folder)));
+  ASSIGN_OR_RETURN(const auto project_kits, SourceKitsFor(*rom, project_));
+  std::optional<PreviousVersion> previous;
+  if (const auto path = parser.GetString("baseline")) {
+    previous.emplace();
+    RETURN_IF_ERROR(
+        previous->rom.LoadFromFile(*path, {.load_resource_labels = false}));
+    if (previous->rom.vector() == rom->vector()) {
+      return absl::InvalidArgumentError(
+          "--baseline has the same bytes as --rom, so it cannot show a "
+          "change. Pass an earlier version.");
     }
+    if (rom::EnvRequestsExperimentalPageTile16())
+      previous->rom.EnableExperimentalPageTile16();
+    ASSIGN_OR_RETURN(previous->kits, SourceKitsFor(previous->rom, project_));
+    previous->room_count = zelda3::ResolveRoomCount(previous->rom);
   }
+  PreviousVersion* const previous_version = previous ? &*previous : nullptr;
   bool verbose = parser.HasFlag("verbose");
   bool all_rooms = parser.HasFlag("all");
   bool deep_scan = parser.HasFlag("deep");
@@ -873,7 +955,7 @@ absl::Status DungeonDoctorCommandHandler::Execute(
           absl::StrFormat("Room ID must be between 0 and %d", room_count - 1));
     }
 
-    auto diag = DiagnoseRoom(rom, room_id, project_kits);
+    auto diag = DiagnoseRoom(rom, room_id, project_kits, previous_version);
     diagnostics.push_back(diag);
     total_objects = diag.object_count;
     total_sprites = diag.sprite_count;
@@ -906,7 +988,7 @@ absl::Status DungeonDoctorCommandHandler::Execute(
     }
 
     for (int room_id = 0; room_id < room_count; ++room_id) {
-      auto diag = DiagnoseRoom(rom, room_id, project_kits);
+      auto diag = DiagnoseRoom(rom, room_id, project_kits, previous_version);
       diagnostics.push_back(diag);
       total_objects += diag.object_count;
       total_sprites += diag.sprite_count;
@@ -960,7 +1042,7 @@ absl::Status DungeonDoctorCommandHandler::Execute(
     for (int room_id : sample_rooms) {
       if (room_id >= room_count)
         continue;
-      auto diag = DiagnoseRoom(rom, room_id, project_kits);
+      auto diag = DiagnoseRoom(rom, room_id, project_kits, previous_version);
       diagnostics.push_back(diag);
       total_objects += diag.object_count;
       total_sprites += diag.sprite_count;
@@ -1014,6 +1096,34 @@ absl::Status DungeonDoctorCommandHandler::Execute(
   formatter.AddField("error_rooms", error_rooms);
   formatter.AddField("total_objects", total_objects);
   formatter.AddField("total_sprites", total_sprites);
+
+  // A clean result must not be read as covering a comparison that did not run.
+  formatter.AddField("previous_version_check", previous ? "run" : "not_run");
+  const size_t not_compared =
+      previous ? previous->rooms_not_compared.size() : diagnostics.size();
+  if (not_compared == diagnostics.size()) {
+    formatter.AddField("previous_version_note",
+                       zelda3::kPreviousVersionNotComparedNote);
+  } else if (not_compared > 0) {
+    formatter.AddField(
+        "previous_version_note",
+        absl::StrFormat("%d room(s) could not be compared with the earlier "
+                        "version. New ceilings or floors over walls were not "
+                        "checked there.",
+                        not_compared));
+  }
+  if (previous) {
+    formatter.AddField("previous_version_rooms_compared",
+                       previous->rooms_compared);
+    formatter.BeginArray("previous_version_rooms_not_compared");
+    for (int room_id : previous->rooms_not_compared)
+      formatter.AddArrayItem(absl::StrFormat("0x%02X", room_id));
+    formatter.EndArray();
+    formatter.BeginArray("previous_version_errors");
+    for (const auto& error : previous->errors)
+      formatter.AddArrayItem(error);
+    formatter.EndArray();
+  }
 
   formatter.BeginArray("rooms");
   for (const auto& diag : diagnostics) {

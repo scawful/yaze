@@ -232,6 +232,71 @@ TEST(RoomConstructionTest, NormalOverlapsAroundAFramedStairStayClean) {
     ADD_FAILURE() << f.id << ": " << f.message;
 }
 
+Room RoomWith(Rom& rom, const std::vector<RoomObject>& objects) {
+  Room room(0xCE, &rom);
+  for (const auto& obj : objects)
+    EXPECT_TRUE(room.AddObject(obj).ok());
+  return room;
+}
+
+std::vector<RoomConstructionFinding> NewCovers(
+    Rom& rom, const std::vector<RoomObject>& before,
+    const std::vector<RoomObject>& after) {
+  const Room previous = RoomWith(rom, before), current = RoomWith(rom, after);
+  const auto findings =
+      ReviewNewWallCovers(rom, current, nullptr, rom, previous, nullptr);
+  EXPECT_TRUE(findings.ok()) << findings.status();
+  return findings.value_or(std::vector<RoomConstructionFinding>{});
+}
+
+TEST(NewWallCoverTest, FlagsCeilingsAndFloorsThatNewlyCoverAWall) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000)).ok());
+  const std::vector<RoomObject> before = {RoomObject(0x001, 42, 24, 4),
+                                          RoomObject(0x002, 43, 34, 8)};
+  auto after = before;
+  for (int x : {44, 46, 48})
+    after.push_back(RoomObject(0x60, x, 18, 4));
+  after.push_back(RoomObject(0xC4, 46, 32, 0));
+  after.push_back(RoomObject(0xC4, 46, 36, 0));
+  after.push_back(RoomObject(0xC4, 50, 36, 0));
+
+  const auto findings = NewCovers(rom, before, after);
+  ASSERT_EQ(findings.size(), 6);
+  for (size_t i = 0; i < 6; ++i) {
+    EXPECT_EQ(findings[i].id,
+              i < 3 ? "new_ceiling_over_wall" : "new_floor_over_wall");
+    EXPECT_NE(findings[i].message.find(i < 3 ? "4 tile(s)" : "8 tile(s)"),
+              std::string::npos)
+        << findings[i].message;
+  }
+  EXPECT_NE(findings[0].message.find("Object #2 $060"), std::string::npos);
+  EXPECT_NE(findings[0].message.find("wall #0 $001"), std::string::npos);
+  EXPECT_NE(findings[3].message.find("wall #1 $002"), std::string::npos);
+  // Going back to the earlier version adds no cover.
+  EXPECT_TRUE(NewCovers(rom, after, before).empty());
+}
+
+TEST(NewWallCoverTest, ExistingAndNormalOverlapsStayClean) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000)).ok());
+  const RoomObject wall(0x001, 42, 24, 4);
+  const RoomObject cover(0x60, 44, 18, 4);
+  // The same overlap in both versions, at another index.
+  EXPECT_TRUE(
+      NewCovers(rom, {wall, cover}, {RoomObject(0x21, 2, 2, 0), wall, cover})
+          .empty());
+  // Drawn before the wall, or repainted by a later wall.
+  EXPECT_TRUE(NewCovers(rom, {wall}, {cover, wall}).empty());
+  EXPECT_TRUE(NewCovers(rom, {wall}, {wall, cover, wall}).empty());
+  // On the other BG, beside the wall, or over something that is not a wall.
+  EXPECT_TRUE(
+      NewCovers(rom, {wall}, {wall, RoomObject(0x60, 44, 18, 4, 1)}).empty());
+  EXPECT_TRUE(
+      NewCovers(rom, {wall}, {wall, RoomObject(0xC4, 42, 28, 0)}).empty());
+  EXPECT_TRUE(NewCovers(rom, {}, {RoomObject(0x21, 44, 24, 0), cover}).empty());
+}
+
 TEST(RoomConstructionTest, BigRailChecksOnlyTheSelectedProfilePattern) {
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000)).ok());

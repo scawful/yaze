@@ -78,6 +78,22 @@ std::vector<RoomConstructionFinding> ReviewRoomConstruction(
     Rom& rom, const Room& room,
     const ProjectWallKitResolver* project_kits = nullptr);
 
+// Said wherever a review ran without an earlier version of the room, so that a
+// clean result is not read as covering this comparison.
+inline constexpr char kPreviousVersionNotComparedNote[] =
+    "Not compared with an earlier version. New ceilings or floors over walls "
+    "were not checked.";
+
+// Reports each ceiling ($060, $0C0) or floor ($0C4-$0C7) that is now the last
+// cover on a wall cell the previous version left uncovered. Cells that were
+// already covered, or that a later wall repaints, are not reported. Only the
+// room's own objects are compared, not its fixed layout or doors. Returns an
+// error, not a clean result, when either version cannot be traced.
+absl::StatusOr<std::vector<RoomConstructionFinding>> ReviewNewWallCovers(
+    Rom& rom, const Room& room, const ProjectWallKitResolver* project_kits,
+    Rom& previous_rom, const Room& previous,
+    const ProjectWallKitResolver* previous_kits);
+
 // Audits a room's 4 staircase destination slots against target reciprocity and
 // incoming stairs from all other rooms in the dungeon room table.
 RoomStairAuditReport AuditRoomStairs(

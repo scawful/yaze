@@ -1,14 +1,17 @@
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bitset>
 #include <cctype>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <set>
 #include <system_error>
 #include <unordered_map>
+#include <utility>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -176,6 +179,47 @@ bool RoomPointsTo(const Room* candidate, int target_room_id) {
   return false;
 }
 
+// The CLI supplies a project resolver only for ROMs without compiled kits.
+// A native room already carries its selected preview or source fallback.
+absl::StatusOr<std::optional<CompiledWallProfile>> ResolveReviewProfile(
+    Rom& rom, const Room& room, const ProjectWallKitResolver* project_kits) {
+  return project_kits && project_kits->HasRoom(room.id())
+             ? project_kits->ResolveForRoom(room.id(), rom)
+             : room.ResolveActiveWallProfile();
+}
+
+// Traces a room's objects one at a time without drawing pixels, the way the
+// design review does.
+class RoomObjectTracer {
+ public:
+  RoomObjectTracer(Rom& rom, const Room& room,
+                   const std::optional<CompiledWallProfile>& profile)
+      : room_(room), drawer_(&rom, room.id()) {
+    drawer_.SetCompiledWallProfileOverride(profile);
+    drawer_.SetRoomFloorGraphics(room.floor1(), room.floor2());
+    drawer_.SetRoomTag2(static_cast<int>(room.tag2()));
+    drawer_.SetTraceCollector(&writes_, /*trace_only=*/true);
+  }
+  RoomObjectTracer(const RoomObjectTracer&) = delete;
+  RoomObjectTracer& operator=(const RoomObjectTracer&) = delete;
+
+  absl::Status Trace(const RoomObject& obj) {
+    RoomObject placed = obj;
+    placed.layer_ = MapRoomObjectListIndexToDrawLayer(obj.GetLayerValue());
+    writes_.clear();
+    return drawer_.DrawObject(placed, bg1_, bg2_, palette_,
+                              room_.GetDungeonState());
+  }
+  const std::vector<ObjectDrawer::TileTrace>& writes() const { return writes_; }
+
+ private:
+  const Room& room_;
+  std::vector<ObjectDrawer::TileTrace> writes_;
+  gfx::BackgroundBuffer bg1_{512, 512}, bg2_{512, 512};
+  gfx::PaletteGroup palette_;
+  ObjectDrawer drawer_;
+};
+
 // Cells of the 64x64 room, one bit each.
 using RoomCells =
     std::bitset<DrawContext::kMaxTilesX * DrawContext::kMaxTilesY>;
@@ -298,6 +342,69 @@ void ReviewLandingWrites(size_t i, const RoomObject& obj,
   }
 }
 
+bool IsReviewedWall(int16_t id) {
+  // Faces, columns and diagonals, then the side walls, then every corner.
+  return (id >= 0x001 && id <= 0x020) || (id >= 0x061 && id <= 0x064) ||
+         (id >= 0x100 && id <= 0x11B);
+}
+
+bool IsReviewedCeiling(int16_t id) {
+  return id == 0x060 || id == 0x0C0;
+}
+
+bool IsReviewedFloor(int16_t id) {
+  return id >= 0x0C4 && id <= 0x0C7;
+}
+
+// The last wall drawn on a cell, and the last ceiling or floor drawn after it.
+// Both are indices into the room's objects, or -1.
+struct WallCell {
+  int wall = -1;
+  int cover = -1;
+};
+using WallCells = std::array<std::vector<WallCell>, 2>;  // per BG
+
+absl::StatusOr<WallCells> FindWallCovers(
+    Rom& rom, const Room& room, const ProjectWallKitResolver* project_kits) {
+  const auto profile = ResolveReviewProfile(rom, room, project_kits);
+  if (!profile.ok())
+    return profile.status();
+  RoomObjectTracer tracer(rom, room, *profile);
+
+  WallCells cells;
+  for (auto& bg : cells)
+    bg.resize(RoomCells().size());
+  const auto& objects = room.GetTileObjects();
+  for (int list = 0; list < 3; ++list) {
+    for (size_t i = 0; i < objects.size(); ++i) {
+      const auto& obj = objects[i];
+      if (obj.GetLayerValue() != list || !UsesRoomObjectStream(obj) ||
+          obj.is_expanded_ || HasActiveCustomObjectOverride(obj))
+        continue;
+      const bool wall = IsReviewedWall(obj.id_);
+      if (!wall && !IsReviewedCeiling(obj.id_) && !IsReviewedFloor(obj.id_))
+        continue;
+      if (const auto status = tracer.Trace(obj); !status.ok())
+        return status;
+      // A wall or cover that draws nothing would pass as clean.
+      if (tracer.writes().empty())
+        return absl::FailedPreconditionError(
+            absl::StrFormat("no usable draw trace for #%d $%03X at (%d,%d)", i,
+                            obj.id_, obj.x_, obj.y_));
+      for (const auto& w : tracer.writes()) {
+        if (w.layer > 1 || !TraceInRoom(w))
+          continue;
+        auto& cell = cells[w.layer][CellIndex(w.x_tile, w.y_tile)];
+        if (wall)
+          cell = {static_cast<int>(i), -1};
+        else if (cell.wall >= 0)
+          cell.cover = static_cast<int>(i);
+      }
+    }
+  }
+  return cells;
+}
+
 }  // namespace
 
 std::vector<RoomConstructionFinding> ReviewRoomConstruction(
@@ -331,11 +438,7 @@ std::vector<RoomConstructionFinding> ReviewRoomConstruction(
   if (!needs_draw_review)
     return findings;
 
-  // The CLI supplies a project resolver only for ROMs without compiled kits.
-  // A native room already carries its selected preview or source fallback.
-  auto profile = project_kits && project_kits->HasRoom(room.id())
-                     ? project_kits->ResolveForRoom(room.id(), rom)
-                     : room.ResolveActiveWallProfile();
+  const auto profile = ResolveReviewProfile(rom, room, project_kits);
   if (!profile.ok()) {
     findings.push_back(
         {"construction_review_incomplete",
@@ -344,14 +447,8 @@ std::vector<RoomConstructionFinding> ReviewRoomConstruction(
          0, 0});
     return findings;
   }
-  ObjectDrawer drawer(&rom, room.id());
-  drawer.SetCompiledWallProfileOverride(*profile);
-  drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
-  drawer.SetRoomTag2(static_cast<int>(room.tag2()));
-  gfx::BackgroundBuffer bg1(512, 512), bg2(512, 512);
-  gfx::PaletteGroup palette;
-  std::vector<ObjectDrawer::TileTrace> writes;
-  drawer.SetTraceCollector(&writes, /*trace_only=*/true);
+  RoomObjectTracer tracer(rom, room, *profile);
+  const auto& writes = tracer.writes();
 
   std::vector<StairTiles> stairs;
   std::vector<Landing> landings;
@@ -363,8 +460,7 @@ std::vector<RoomConstructionFinding> ReviewRoomConstruction(
         continue;
       const bool stair = obj.id_ == 0x138;
       const bool cover = obj.id_ == 0x022 || obj.id_ == 0x069 ||
-                         obj.id_ == 0x060 || obj.id_ == 0x0C0 ||
-                         (obj.id_ >= 0x0C4 && obj.id_ <= 0x0C7);
+                         IsReviewedCeiling(obj.id_) || IsReviewedFloor(obj.id_);
       if (!stair && obj.id_ != 0x05D && !(cover && !stairs.empty()))
         continue;
       if (HasActiveCustomObjectOverride(obj))
@@ -396,13 +492,9 @@ std::vector<RoomConstructionFinding> ReviewRoomConstruction(
       if (obj.id_ == 0x05D)
         continue;
 
-      // Match the independent per-object drawer trace used for design review.
-      // The protected row is below the last actual stair write on each BG.
-      RoomObject placed = obj;
-      placed.layer_ = MapRoomObjectListIndexToDrawLayer(list);
-      writes.clear();
-      const auto status =
-          drawer.DrawObject(placed, bg1, bg2, palette, room.GetDungeonState());
+      // The protected landing row is below the last actual stair write on
+      // each BG.
+      const auto status = tracer.Trace(obj);
       if (!status.ok() || writes.empty()) {
         findings.push_back(
             {"construction_review_incomplete",
@@ -421,6 +513,62 @@ std::vector<RoomConstructionFinding> ReviewRoomConstruction(
         ReviewLandingWrites(i, obj, writes, landings, findings);
       }
     }
+  }
+  return findings;
+}
+
+absl::StatusOr<std::vector<RoomConstructionFinding>> ReviewNewWallCovers(
+    Rom& rom, const Room& room, const ProjectWallKitResolver* project_kits,
+    Rom& previous_rom, const Room& previous,
+    const ProjectWallKitResolver* previous_kits) {
+  const auto failed = [](const char* version, const absl::Status& status) {
+    return absl::Status(status.code(),
+                        absl::StrCat(version, " room: ", status.message()));
+  };
+  const auto before = FindWallCovers(previous_rom, previous, previous_kits);
+  if (!before.ok())
+    return failed("earlier", before.status());
+  const auto after = FindWallCovers(rom, room, project_kits);
+  if (!after.ok())
+    return failed("current", after.status());
+
+  // Group the newly covered cells by the object that covers them.
+  struct NewCover {
+    int tiles = 0;
+    size_t first_cell = 0;
+    int wall = -1;
+  };
+  std::map<std::pair<int, int>, NewCover> covers;  // {object, BG}
+  for (int bg : {0, 1}) {
+    for (size_t cell = 0; cell < RoomCells().size(); ++cell) {
+      const auto& now = (*after)[bg][cell];
+      if (now.cover < 0 || (*before)[bg][cell].cover >= 0)
+        continue;
+      auto& cover = covers[{now.cover, bg}];
+      if (cover.tiles++ == 0) {
+        cover.first_cell = cell;
+        cover.wall = now.wall;
+      }
+    }
+  }
+
+  std::vector<RoomConstructionFinding> findings;
+  const auto& objects = room.GetTileObjects();
+  for (const auto& [key, cover] : covers) {
+    const auto& [index, bg] = key;
+    const auto& obj = objects[index];
+    const int x = static_cast<int>(cover.first_cell) % DrawContext::kMaxTilesX;
+    const int y = static_cast<int>(cover.first_cell) / DrawContext::kMaxTilesX;
+    findings.push_back(
+        {IsReviewedCeiling(obj.id_) ? "new_ceiling_over_wall"
+                                    : "new_floor_over_wall",
+         absl::StrFormat(
+             "Object #%d $%03X at (%d,%d), list %d covers %d tile(s) of wall "
+             "#%d $%03X that the earlier version left uncovered, starting at "
+             "(%d,%d) on BG%d.",
+             index, obj.id_, obj.x_, obj.y_, obj.GetLayerValue(), cover.tiles,
+             cover.wall, objects[cover.wall].id_, x, y, bg + 1),
+         x, y});
   }
   return findings;
 }

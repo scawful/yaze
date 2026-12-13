@@ -1,4 +1,6 @@
 #include "unit/cli/dungeon_edit_commands_test_support.h"
+#include "unit/zelda3/dungeon/room_census_test_rom.h"
+#include "zelda3/dungeon/dungeon_room_diagnostics.h"
 
 namespace yaze::cli {
 namespace {
@@ -1286,6 +1288,174 @@ std::vector<nlohmann::json> ParseDoctorFindingObjects(
                       : entry);
   }
   return out;
+}
+
+std::vector<uint8_t> CensusRomWithRoom25(
+    const std::vector<zelda3::RoomObject>& objects, bool drawable = true) {
+  auto bytes = zelda3::test::BuildRoomCensusTestRom();
+  std::vector<std::vector<uint8_t>> stream;
+  for (const auto& object : objects) {
+    const auto encoded = object.EncodeObjectToBytes();
+    stream.push_back({encoded.b1, encoded.b2, encoded.b3});
+  }
+  zelda3::test::SetTestRoom(bytes, 0x25,
+                            zelda3::test::kTestObjectDataPc + 0x400,
+                            zelda3::test::TestRoomStream(stream), 0x9100, {});
+  if (drawable) {
+    // The fixture's header table overwrites the object tile pointers.
+    for (int id : {0x001, 0x060})
+      bytes[zelda3::kRoomObjectSubtype1 + id * 2 + 1] = 0;
+  }
+  return bytes;
+}
+
+TEST(DungeonDoctorTest, SaysWhenAnEarlierVersionWasNotCompared) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(CensusRomWithRoom25(
+                                   {zelda3::RoomObject(0x001, 42, 24, 4),
+                                    zelda3::RoomObject(0x060, 44, 18, 4)}))
+                  .ok());
+  DungeonDoctorCommandHandler doctor;
+  std::string output;
+  ASSERT_TRUE(doctor.Run({"--room=0x25", "--format=json"}, &rom, &output).ok());
+  const auto json = nlohmann::json::parse(output);
+  EXPECT_EQ(json.value("previous_version_check", ""), "not_run");
+  EXPECT_EQ(json.value("previous_version_note", ""),
+            zelda3::kPreviousVersionNotComparedNote);
+  for (const auto& finding : ParseDoctorFindingObjects(json))
+    EXPECT_NE(finding.value("id", ""), "new_ceiling_over_wall");
+
+  output.clear();
+  ASSERT_TRUE(doctor.Run({"--room=0x25", "--format=text"}, &rom, &output).ok());
+  EXPECT_THAT(output, HasSubstr(zelda3::kPreviousVersionNotComparedNote));
+}
+
+TEST(DungeonDoctorTest, BaselineReportsOnlyNewCoversAndUncomparedRooms) {
+  const zelda3::RoomObject wall(0x001, 42, 24, 4);
+  const zelda3::RoomObject cover(0x060, 44, 18, 4);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  Rom before;
+  ASSERT_TRUE(before.LoadFromData(CensusRomWithRoom25({wall})).ok());
+  WriteRomFile(before, cleanup.rom_path);
+  const std::string baseline = "--baseline=" + cleanup.rom_path.string();
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(CensusRomWithRoom25({wall, cover})).ok());
+  DungeonDoctorCommandHandler doctor;
+  std::string output;
+  ASSERT_TRUE(
+      doctor.Run({"--room=0x25", baseline, "--format=json"}, &rom, &output)
+          .ok());
+  auto json = nlohmann::json::parse(output);
+  EXPECT_EQ(json.value("previous_version_check", ""), "run");
+  EXPECT_EQ(json.value("previous_version_rooms_compared", -1), 1);
+  int covers = 0;
+  for (const auto& finding : ParseDoctorFindingObjects(json))
+    covers += finding.value("id", "") == "new_ceiling_over_wall";
+  EXPECT_EQ(covers, 1);
+
+  // Room $25 is empty in this earlier ROM, so there is nothing to compare.
+  Rom empty;
+  ASSERT_TRUE(empty.LoadFromData(CensusRomWithRoom25({})).ok());
+  WriteRomFile(empty, cleanup.rom_path);
+  output.clear();
+  ASSERT_TRUE(
+      doctor.Run({"--room=0x25", baseline, "--format=json"}, &rom, &output)
+          .ok());
+  json = nlohmann::json::parse(output);
+  EXPECT_EQ(json.value("previous_version_rooms_compared", -1), 0);
+  EXPECT_EQ(json.value("previous_version_rooms_not_compared",
+                       nlohmann::json::array()),
+            nlohmann::json::array({"0x25"}));
+  EXPECT_EQ(json.value("previous_version_note", ""),
+            zelda3::kPreviousVersionNotComparedNote);
+}
+
+TEST(DungeonDoctorTest, AnUnloadableRoomIsListedAndAnEmptyRoomNeedsNoNote) {
+  const auto before_bytes =
+      CensusRomWithRoom25({zelda3::RoomObject(0x001, 42, 24, 4)});
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  Rom before;
+  ASSERT_TRUE(before.LoadFromData(before_bytes).ok());
+  WriteRomFile(before, cleanup.rom_path);
+  const auto run = [&](const std::vector<uint8_t>& bytes) {
+    Rom rom;
+    EXPECT_TRUE(rom.LoadFromData(bytes).ok());
+    DungeonDoctorCommandHandler doctor;
+    std::string output;
+    EXPECT_TRUE(
+        doctor
+            .Run({"--room=0x25", "--baseline=" + cleanup.rom_path.string(),
+                  "--format=json"},
+                 &rom, &output)
+            .ok());
+    return nlohmann::json::parse(output);
+  };
+
+  auto unloadable = before_bytes;
+  std::fill_n(
+      unloadable.begin() + zelda3::test::kTestObjectPointerTablePc + 0x25 * 3,
+      3, 0xFF);
+  auto json = run(unloadable);
+  EXPECT_EQ(json.value("previous_version_rooms_not_compared",
+                       nlohmann::json::array()),
+            nlohmann::json::array({"0x25"}));
+  EXPECT_EQ(json.value("previous_version_note", ""),
+            zelda3::kPreviousVersionNotComparedNote);
+
+  // Nothing in an empty room can cover a wall.
+  json = run(CensusRomWithRoom25({}));
+  EXPECT_EQ(json.value("previous_version_rooms_compared", -1), 1);
+  EXPECT_FALSE(json.contains("previous_version_note"));
+}
+
+TEST(DungeonDoctorTest, AnUntraceableRoomIsNotComparedRatherThanClean) {
+  const zelda3::RoomObject wall(0x001, 42, 24, 4);
+  const zelda3::RoomObject cover(0x060, 44, 18, 4);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  Rom before;
+  ASSERT_TRUE(before.LoadFromData(CensusRomWithRoom25({wall}, false)).ok());
+  WriteRomFile(before, cleanup.rom_path);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(CensusRomWithRoom25({wall, cover})).ok());
+  DungeonDoctorCommandHandler doctor;
+  std::string output;
+  ASSERT_TRUE(
+      doctor
+          .Run({"--room=0x25", "--baseline=" + cleanup.rom_path.string(),
+                "--format=json"},
+               &rom, &output)
+          .ok());
+  const auto json = nlohmann::json::parse(output);
+  EXPECT_EQ(json.value("previous_version_rooms_compared", -1), 0);
+  EXPECT_EQ(json.value("previous_version_note", ""),
+            zelda3::kPreviousVersionNotComparedNote);
+  ASSERT_EQ(json["previous_version_errors"].size(), 1);
+  EXPECT_THAT(json["previous_version_errors"][0].get<std::string>(),
+              HasSubstr("0x25: earlier room: no usable draw trace for #0"));
+}
+
+TEST(DungeonDoctorTest, RefusesABaselineThatCannotShowAChange) {
+  const auto bytes =
+      CensusRomWithRoom25({zelda3::RoomObject(0x001, 42, 24, 4)});
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  DungeonDoctorCommandHandler doctor;
+  std::string output;
+  EXPECT_FALSE(doctor
+                   .Run({"--room=0x25", "--baseline=/no/such/earlier.sfc",
+                         "--format=json"},
+                        &rom, &output)
+                   .ok());
+  // The same bytes would always look clean.
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  output.clear();
+  const auto same =
+      doctor.Run({"--room=0x25", "--baseline=" + cleanup.rom_path.string(),
+                  "--format=json"},
+                 &rom, &output);
+  EXPECT_EQ(same.code(), absl::StatusCode::kInvalidArgument) << same;
 }
 
 bool HasFindingId(const std::vector<nlohmann::json>& findings,

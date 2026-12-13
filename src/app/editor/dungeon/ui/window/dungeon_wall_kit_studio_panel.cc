@@ -4293,8 +4293,10 @@ void DungeonWallKitStudioPanel::DrawIntegrityTab(zelda3::Room& room) {
                        "Construction review");
     for (const auto& finding : construction_findings_)
       ImGui::TextWrapped("%s", finding.message.c_str());
-    ImGui::Separator();
   }
+  // Re-Audit sees only the open room, so say what a clean result leaves out.
+  ImGui::TextWrapped("%s", zelda3::kPreviousVersionNotComparedNote);
+  ImGui::Separator();
 
   // --- Section 1: Staircase Destination & Reciprocity Audit ---
   ImGui::TextColored(static_cast<ImVec4>(theme.accent),

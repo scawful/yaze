@@ -125,13 +125,33 @@ the room uses source-defined wall kits.
 z3ed dungeon-doctor --rom=edited.sfc --project-context=project.yaze --room=0x038 --format=json
 ```
 
+Pass an earlier ROM with `--baseline` to also find ceilings and floors that newly
+cover a wall. `--project-context` applies to both ROMs.
+
+```sh
+z3ed dungeon-doctor --rom=edited.sfc --baseline=earlier.sfc --project-context=project.yaze --room=0x0CE --format=json
+```
+
+Without `--baseline`, `previous_version_check` is `not_run` and
+`previous_version_note` says the comparison was not made. A room that is empty in
+the earlier ROM, or that cannot be loaded or traced in either ROM, is listed in
+`previous_version_rooms_not_compared`. `previous_version_errors` gives the reason
+for a failed trace, such as an earlier ROM that lacks the graphics a newer wall
+kit needs. **Re-Audit** shows the same note, because it reviews only the open room.
+
 | Finding | What to inspect |
 |---|---|
 | `spiral_stair_contact` | A later rail, ceiling or floor covers tiles of a top spiral stair (`$138`) itself on the same BG. A framed wall-kit stair is larger than the plain one, so use the matching project. |
+| `new_ceiling_over_wall` | A ceiling (`$060`, `$0C0`) is now the last cover on wall tiles that the `--baseline` room left uncovered. The message names the wall. |
+| `new_floor_over_wall` | The same for a floor (`$0C4`–`$0C7`). |
 | `spiral_landing_contact` | A later rail, ceiling or floor writes on the same BG one row below a top spiral stair (`$138`). The message gives both indices and the number of distinct landing tiles touched. |
 | `ceiling_outside_room` | A large ceiling (`$0C0`) extends beyond the 64×64 Tile8 room. The endpoint includes the part the editor clips. |
 | `short_wall_profile_pattern` | The chosen wall kit supplies fewer tile words than the reviewed object's draw routine requires. Inspect the source kit and the entrance-bound render. |
 | `construction_review_incomplete` | A required profile or per-object trace could not be resolved. |
+
+The `--baseline` comparison covers walls that are room objects. It skips walls
+from the fixed room layout, doors and custom-drawn objects, and it accepts any
+overlap the earlier version already had.
 
 These advisory findings preserve intentional overlaps. Compare a saved room with
 its donor and previous revision at the same graphics entrance. The per-object

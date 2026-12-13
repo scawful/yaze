@@ -27,8 +27,8 @@ class DungeonDoctorCommandHandler : public resources::CommandHandler {
 
   std::string GetUsage() const override {
     return "dungeon-doctor --rom <path> [--room <id>] [--all] "
-           "[--project-context <project.yaze>] [--format json|text] "
-           "[--verbose]";
+           "[--project-context <project.yaze>] [--baseline <earlier.sfc>] "
+           "[--format json|text] [--verbose]";
   }
 
   std::string GetDefaultFormat() const override { return "text"; }
@@ -41,7 +41,8 @@ class DungeonDoctorCommandHandler : public resources::CommandHandler {
     desc.summary =
         "Diagnose dungeon room data including object counts, "
         "sprite limits, chest conflicts, ceiling extents, spiral stairs and "
-        "wall-kit patterns.";
+        "wall-kit patterns. --baseline also reports ceilings and floors that "
+        "newly cover a wall.";
     desc.todo_reference = "todo#dungeon-doctor";
     return desc;
   }
