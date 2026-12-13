@@ -176,6 +176,73 @@ bool RoomPointsTo(const Room* candidate, int target_room_id) {
   return false;
 }
 
+// Cells of the 64x64 room, one bit each.
+using RoomCells =
+    std::bitset<DrawContext::kMaxTilesX * DrawContext::kMaxTilesY>;
+
+size_t CellIndex(int x, int y) {
+  return static_cast<size_t>(y * DrawContext::kMaxTilesX + x);
+}
+
+size_t FirstCell(const RoomCells& cells) {
+  size_t cell = 0;
+  while (cell < cells.size() && !cells.test(cell))
+    ++cell;
+  return cell;
+}
+
+bool TraceInRoom(const ObjectDrawer::TileTrace& w) {
+  return w.x_tile >= 0 && w.x_tile < DrawContext::kMaxTilesX && w.y_tile >= 0 &&
+         w.y_tile < DrawContext::kMaxTilesY;
+}
+
+// The cells a stair drew on one BG. A framed wall kit draws more of them than
+// the plain 4x3 stair does.
+struct StairTiles {
+  size_t stair;
+  int bg;
+  RoomCells cells;
+};
+
+void RecordStairTiles(size_t i,
+                      const std::vector<ObjectDrawer::TileTrace>& writes,
+                      std::vector<StairTiles>& stairs) {
+  for (int bg : {0, 1}) {
+    StairTiles stair{i, bg, {}};
+    for (const auto& w : writes)
+      if (w.layer == bg && TraceInRoom(w))
+        stair.cells.set(CellIndex(w.x_tile, w.y_tile));
+    if (stair.cells.any())
+      stairs.push_back(stair);
+  }
+}
+
+void ReviewStairWrites(size_t i, const RoomObject& obj,
+                       const std::vector<ObjectDrawer::TileTrace>& writes,
+                       const std::vector<StairTiles>& stairs,
+                       std::vector<RoomConstructionFinding>& findings) {
+  for (const auto& stair : stairs) {
+    RoomCells hits;
+    for (const auto& w : writes)
+      if (w.layer == stair.bg && TraceInRoom(w))
+        hits.set(CellIndex(w.x_tile, w.y_tile));
+    hits &= stair.cells;
+    if (hits.none())
+      continue;
+    const int first = static_cast<int>(FirstCell(hits));
+    const int x = first % DrawContext::kMaxTilesX;
+    const int y = first / DrawContext::kMaxTilesX;
+    findings.push_back(
+        {"spiral_stair_contact",
+         absl::StrFormat(
+             "Object #%d $%03X at (%d,%d), list %d covers %d tile(s) of the "
+             "$138 stair #%d itself, starting at (%d,%d) on BG%d.",
+             i, obj.id_, obj.x_, obj.y_, obj.GetLayerValue(), hits.count(),
+             stair.stair, x, y, stair.bg + 1),
+         x, y});
+  }
+}
+
 struct Landing {
   size_t stair;
   int y, bg;
@@ -286,6 +353,7 @@ std::vector<RoomConstructionFinding> ReviewRoomConstruction(
   std::vector<ObjectDrawer::TileTrace> writes;
   drawer.SetTraceCollector(&writes, /*trace_only=*/true);
 
+  std::vector<StairTiles> stairs;
   std::vector<Landing> landings;
   for (int list = 0; list < 3; ++list) {
     for (size_t i = 0; i < objects.size(); ++i) {
@@ -297,7 +365,7 @@ std::vector<RoomConstructionFinding> ReviewRoomConstruction(
       const bool cover = obj.id_ == 0x022 || obj.id_ == 0x069 ||
                          obj.id_ == 0x060 || obj.id_ == 0x0C0 ||
                          (obj.id_ >= 0x0C4 && obj.id_ <= 0x0C7);
-      if (!stair && obj.id_ != 0x05D && !(cover && !landings.empty()))
+      if (!stair && obj.id_ != 0x05D && !(cover && !stairs.empty()))
         continue;
       if (HasActiveCustomObjectOverride(obj))
         continue;
@@ -345,10 +413,13 @@ std::vector<RoomConstructionFinding> ReviewRoomConstruction(
              obj.x_, obj.y_});
         continue;
       }
-      if (stair)
+      if (stair) {
+        RecordStairTiles(i, writes, stairs);
         RecordSpiralLanding(i, writes, landings);
-      else
+      } else {
+        ReviewStairWrites(i, obj, writes, stairs, findings);
         ReviewLandingWrites(i, obj, writes, landings, findings);
+      }
     }
   }
   return findings;

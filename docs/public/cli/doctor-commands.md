@@ -127,6 +127,7 @@ z3ed dungeon-doctor --rom=edited.sfc --project-context=project.yaze --room=0x038
 
 | Finding | What to inspect |
 |---|---|
+| `spiral_stair_contact` | A later rail, ceiling or floor covers tiles of a top spiral stair (`$138`) itself on the same BG. A framed wall-kit stair is larger than the plain one, so use the matching project. |
 | `spiral_landing_contact` | A later rail, ceiling or floor writes on the same BG one row below a top spiral stair (`$138`). The message gives both indices and the number of distinct landing tiles touched. |
 | `ceiling_outside_room` | A large ceiling (`$0C0`) extends beyond the 64×64 Tile8 room. The endpoint includes the part the editor clips. |
 | `short_wall_profile_pattern` | The chosen wall kit supplies fewer tile words than the reviewed object's draw routine requires. Inspect the source kit and the entrance-bound render. |

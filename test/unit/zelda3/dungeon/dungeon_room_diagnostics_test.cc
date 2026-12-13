@@ -177,6 +177,61 @@ TEST(RoomConstructionTest, ABottomSpiralAndOutOfRoomLandingAreUnflagged) {
   EXPECT_TRUE(ReviewRoomConstruction(rom, room).empty());
 }
 
+// A wall kit with a framed stair stamps 6x4 tiles one column west of the
+// object. Its last row is y=37 here, where the plain 4x3 stair ends at y=36.
+CompiledWallProfile FramedStairKit() {
+  CompiledWallProfile kit;
+  kit.profile_id = 4;
+  kit.door_frames.emplace();
+  kit.door_frames->stair_up_n.assign(DungeonWallKitMetadata::kStairPatternWords,
+                                     0x0804);
+  return kit;
+}
+
+TEST(RoomConstructionTest, FlagsRailsAndFloorOnAFramedStairsOwnTiles) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000)).ok());
+  Room room(0, &rom);
+  room.SetCustomWallProfilePreview(FramedStairKit());
+  for (const auto& obj :
+       {RoomObject(0x138, 30, 34, 0), RoomObject(0x22, 32, 37, 0),
+        RoomObject(0xC7, 29, 37, 0), RoomObject(0x22, 27, 37, 0)})
+    ASSERT_TRUE(room.AddObject(obj).ok());
+
+  std::vector<RoomConstructionFinding> stair, landing;
+  for (const auto& f : ReviewRoomConstruction(rom, room))
+    (f.id == "spiral_stair_contact" ? stair : landing).push_back(f);
+  ASSERT_EQ(stair.size(), 3);
+  EXPECT_NE(stair[0].message.find("Object #1 $022"), std::string::npos);
+  EXPECT_NE(stair[0].message.find("3 tile(s)"), std::string::npos);
+  EXPECT_NE(stair[1].message.find("Object #2 $0C7"), std::string::npos);
+  EXPECT_NE(stair[1].message.find("4 tile(s)"), std::string::npos);
+  EXPECT_NE(stair[2].message.find("Object #3 $022"), std::string::npos);
+  EXPECT_NE(stair[2].message.find("2 tile(s)"), std::string::npos);
+  EXPECT_EQ(stair[0].x, 32);
+  EXPECT_EQ(stair[0].y, 37);
+  ASSERT_EQ(landing.size(), 1);
+  EXPECT_EQ(landing[0].id, "spiral_landing_contact");
+  EXPECT_EQ(landing[0].y, 38);
+}
+
+TEST(RoomConstructionTest, NormalOverlapsAroundAFramedStairStayClean) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000)).ok());
+  Room room(0, &rom);
+  room.SetCustomWallProfilePreview(FramedStairKit());
+  for (const auto& obj :
+       {RoomObject(0xC7, 29, 36, 0),   // floor under the stair, drawn first
+        RoomObject(0x001, 24, 34, 8),  // wall the stair is set into
+        RoomObject(0x138, 30, 34, 0),
+        RoomObject(0x22, 35, 37, 0),      // rail that ends at the frame
+        RoomObject(0x22, 25, 37, 0),      // rail on the other side
+        RoomObject(0x22, 30, 36, 0, 1)})  // same cells on the other BG
+    ASSERT_TRUE(room.AddObject(obj).ok());
+  for (const auto& f : ReviewRoomConstruction(rom, room))
+    ADD_FAILURE() << f.id << ": " << f.message;
+}
+
 TEST(RoomConstructionTest, BigRailChecksOnlyTheSelectedProfilePattern) {
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000)).ok());

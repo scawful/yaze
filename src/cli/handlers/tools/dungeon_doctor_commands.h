@@ -40,7 +40,7 @@ class DungeonDoctorCommandHandler : public resources::CommandHandler {
     desc.display_name = "dungeon-doctor";
     desc.summary =
         "Diagnose dungeon room data including object counts, "
-        "sprite limits, chest conflicts, ceiling extents, stair landings and "
+        "sprite limits, chest conflicts, ceiling extents, spiral stairs and "
         "wall-kit patterns.";
     desc.todo_reference = "todo#dungeon-doctor";
     return desc;
