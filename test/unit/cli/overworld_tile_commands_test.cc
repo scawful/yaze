@@ -70,6 +70,29 @@ void UnsetTestEnv(const char* name) {
 #endif
 }
 
+class ScopedUnsetTestEnv {
+ public:
+  explicit ScopedUnsetTestEnv(const char* name) : name_(name) {
+    if (const char* saved = std::getenv(name_)) {
+      previous_ = saved;
+    }
+    UnsetTestEnv(name_);
+  }
+  ~ScopedUnsetTestEnv() {
+    if (previous_.has_value()) {
+      SetTestEnv(name_, previous_->c_str());
+    } else {
+      UnsetTestEnv(name_);
+    }
+  }
+  ScopedUnsetTestEnv(const ScopedUnsetTestEnv&) = delete;
+  ScopedUnsetTestEnv& operator=(const ScopedUnsetTestEnv&) = delete;
+
+ private:
+  const char* name_;
+  std::optional<std::string> previous_;
+};
+
 using overworld::AreaTileLocation;
 using overworld::ResolveAreaTileLocation;
 using ::testing::HasSubstr;
@@ -1883,6 +1906,7 @@ TEST_F(OverworldTileRomTest, NativeSpriteEditUsesNormalSaveAndReopens) {
 // admission or native-save refuses before mutation (queue111).
 TEST(OverworldSpriteAdmissionTest,
      NativeSpriteDryRunPropagatesRevision5PageTile16Admission) {
+  ScopedUnsetTestEnv clear_rev5_env(rom::kExperimentalPageTile16EnvVar);
   test::native_overworld::NativeDirectoryFixture fixture(192);
   fixture.SeedNativeSpritePrefix();
   // One phase-1 sprite on map $00 so remove/add have a real list to stage.
@@ -3554,6 +3578,7 @@ TEST_P(OverworldEndpointPlanTest, ReadOnlyScopeRefusesWithoutStagingOutput) {
 }
 
 TEST_P(OverworldEndpointPlanTest, GetEntranceAdmitsRevision5OnlyWhenExplicit) {
+  ScopedUnsetTestEnv clear_rev5_env(rom::kExperimentalPageTile16EnvVar);
   const auto inspect = [&](bool opt_in, std::string* out) {
     Rom rom;
     EXPECT_TRUE(rom.LoadFromFile(input_.string()).ok());
@@ -3621,6 +3646,7 @@ TEST_P(OverworldEndpointPlanTest, EnvOptInAdmitsRevision5ReadsOnlyWhenOne) {
 
 TEST_P(OverworldEndpointPlanTest,
        TileCommandsRequireExplicitRevision5AndReopen) {
+  ScopedUnsetTestEnv clear_rev5_env(rom::kExperimentalPageTile16EnvVar);
   const auto flags = core::FeatureFlags::get();
   auto restore = absl::MakeCleanup([&] { core::FeatureFlags::get() = flags; });
   core::FeatureFlags::get().overworld.kSaveOverworldMaps = true;

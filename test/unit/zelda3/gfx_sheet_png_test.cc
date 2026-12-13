@@ -1582,9 +1582,10 @@ TEST(GfxSheetPngCommandTest, RemapToPaletteImportsADonorCropAndReadsBack) {
                   donor_path.string(),
                   *util::EncodeRgbaPng(donor.width, donor.height, donor.rgba))
                   .ok());
+  const auto row = RemapTestRow();
   std::string rgb = "--remap-to-palette=rgb:";
   for (size_t i = 0; i < 8; ++i) {
-    const auto& c = RemapTestRow()[i];
+    const auto& c = row[i];
     rgb += absl::StrFormat("%s#%02X%02X%02X", i ? "," : "", c[0], c[1], c[2]);
   }
   {
