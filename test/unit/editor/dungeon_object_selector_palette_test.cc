@@ -1696,6 +1696,14 @@ TEST(DungeonObjectCategoryTest,
       0xFA1, 0xFA6, 0xFA7, 0xFA8, 0xFA9, 0xFB3, 0xFB4, 0xFB5, 0xFB6};
   for (const int id : stairs) {
     const auto name = zelda3::GetObjectName(id);
+    if (id >= 0xFB4 && id <= 0xFB6) {
+      // Legacy category membership kept unchanged in the names-only fix;
+      // usdasm maps $234-$236 to unused 3x2/6x3 obj1614 placeholders.
+      EXPECT_NE(name.find("Unused"), std::string::npos) << id << ": " << name;
+      EXPECT_EQ(name.find("stairs"), std::string::npos) << id << ": " << name;
+      EXPECT_EQ(name.find("Ladder"), std::string::npos) << id << ": " << name;
+      continue;
+    }
     EXPECT_TRUE(name.find("stairs") != std::string::npos ||
                 name.find("Ladder") != std::string::npos)
         << id << ": " << name;

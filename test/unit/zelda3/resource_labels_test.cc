@@ -302,8 +302,51 @@ TEST_F(ResourceLabelsTest, RoomObjectLabelsUseCanonicalDungeonNames) {
   const auto& type3 = Zelda3Labels::GetType3RoomObjectNames();
   ASSERT_GT(type3.size(), 0x55u);
   EXPECT_EQ(type3[0x0D], GetObjectName(0xF8D));
-  EXPECT_EQ(type3[0x37], "4x4 decor A ↔");
+  EXPECT_EQ(type3[0x37], "Unused (rightwards 6x3 B)");
   EXPECT_EQ(type3[0x55], "Utility 3x5 decor");
+}
+
+TEST_F(ResourceLabelsTest, Type3ObjectNamesMatchUsdasmDrawTable) {
+  const auto& type3 = Zelda3Labels::GetType3RoomObjectNames();
+  ASSERT_EQ(type3.size(), 128u);
+  for (int id = 0xF80; id <= 0xFFF; ++id) {
+    const std::string name = GetObjectName(id);
+    EXPECT_FALSE(name.empty()) << "id=" << id;
+    EXPECT_EQ(name, type3[id - 0xF80]) << "id=" << id;
+  }
+
+  // usdasm bank_01.asm .type1_subtype_3_routine:
+  // $234-$239 (0xFB4-0xFB9) all reference obj1614 via
+  // RoomDraw_ChestPlatformVerticalWall (3x2) or RoomDraw_DrawRightwards3x6
+  // (6x3), never stairs, ladders, or repeatable 4x4 decor.
+  const std::string fb4_name = GetObjectName(0xFB4);
+  EXPECT_EQ(fb4_name, "Unused (chest platform 3x2 A)");
+  EXPECT_EQ(fb4_name.find("stairs"), std::string::npos);
+  EXPECT_EQ(fb4_name.find("Stairs"), std::string::npos);
+
+  EXPECT_EQ(GetObjectName(0xFB5), "Unused (chest platform 3x2 B)");
+  EXPECT_EQ(GetObjectName(0xFB5).find("Ladder"), std::string::npos);
+  EXPECT_EQ(GetObjectName(0xFB6), "Unused (rightwards 6x3 A)");
+  EXPECT_EQ(GetObjectName(0xFB6).find("Ladder"), std::string::npos);
+  EXPECT_EQ(GetObjectName(0xFB7), "Unused (rightwards 6x3 B)");
+  EXPECT_EQ(GetObjectName(0xFB8), "Unused (chest platform 3x2 C)");
+  EXPECT_EQ(GetObjectName(0xFB9), "Unused (chest platform 3x2 D)");
+
+  // $22B (0xFAB) -> RoomDraw_WeirdGloveRequiredPot;
+  // $230 (0xFB0) -> RoomDraw_WeirdUglyPot.
+  EXPECT_EQ(GetObjectName(0xFAB), "Liftable pot (glove)");
+  EXPECT_EQ(GetObjectName(0xFB0), "Liftable pot (alt)");
+
+  // Control: $21E (0xF9E) -> RoomDraw_StraightInterroomStairsGoingUpNorthUpper
+  // remains a stair name, along with the other genuine Subtype-3 stair IDs.
+  const std::string f9e_name = GetObjectName(0xF9E);
+  EXPECT_EQ(f9e_name, "Interroom straight stairs up (north, top)");
+  EXPECT_NE(f9e_name.find("stairs"), std::string::npos);
+  for (int stair_id : {0xF9B, 0xF9C, 0xF9D, 0xF9E, 0xF9F, 0xFA0, 0xFA1, 0xFA6,
+                       0xFA7, 0xFA8, 0xFA9, 0xFB3}) {
+    EXPECT_NE(GetObjectName(stair_id).find("stairs"), std::string::npos)
+        << "id=" << stair_id;
+  }
 }
 
 TEST_F(ResourceLabelsTest, ResourceExportIncludesRoomObjectLabels) {
