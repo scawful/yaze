@@ -565,5 +565,72 @@ TEST(ProjectWorkspaceTest, CanonicalTargetAndEligibilityFilterWorkAsExpected) {
       "/Users/a/.workspace/sandboxes/s/project.yaze"));
 }
 
+TEST(ProjectWorkspaceTest, RomAdoptionLedgerPathAndRoundTrip) {
+  ScopedDir dir(yaze::test::UniqueTempPath("rom_adoption_ledger"));
+  const fs::path bundle = dir.path() / "Oracle.yazeproj";
+  const fs::path bundle_project = bundle / "project.yaze";
+  const fs::path private_project = bundle / "project.private.yaze";
+  const fs::path standalone = dir.path() / "Standalone.yaze";
+  fs::create_directories(bundle);
+  WriteFile(bundle_project, "[project]\nname=Oracle\n");
+  WriteFile(private_project, "[project]\nname=Private\n");
+  WriteFile(standalone, "[project]\nname=Standalone\n");
+  WriteFile(bundle / "manifest.json",
+            "{\n  \"name\": \"Oracle\",\n  \"romChecksum\": "
+            "\"ABCDEF0123456789ABCDEF0123456789ABCDEF01\"\n}\n");
+
+  const fs::path expected_bundle_ledger =
+      fs::absolute(bundle).lexically_normal() / ".workspace" /
+      "rom-adoptions.jsonl";
+  EXPECT_EQ(RomAdoptionLedgerPath(bundle), expected_bundle_ledger);
+  EXPECT_EQ(RomAdoptionLedgerPath(bundle_project), expected_bundle_ledger);
+  EXPECT_EQ(RomAdoptionLedgerPath(private_project),
+            fs::absolute(bundle).lexically_normal() /
+                ".project.private.yaze.adoptions.jsonl");
+  EXPECT_EQ(RomAdoptionLedgerPath(standalone),
+            fs::absolute(dir.path()).lexically_normal() /
+                ".Standalone.yaze.adoptions.jsonl");
+  EXPECT_EQ(ReadBundleManifestRomSha1(bundle),
+            "abcdef0123456789abcdef0123456789abcdef01");
+
+  EXPECT_FALSE(
+      ReadRomAdoptionLedgerHistory(expected_bundle_ledger).has_entries);
+
+  const std::string sha256_v1(64, 'a');
+  const std::string sha256_v2(64, 'b');
+  RomAdoptionLedgerRecord first;
+  first.project = bundle_project.string();
+  first.rom = (bundle / "rom").string();
+  first.old_expected_hash = "deadbeef";
+  first.new_expected_hash = "cafebabe";
+  first.old_manifest_sha1 = std::string(40, '1');
+  first.new_manifest_sha1 = std::string(40, '2');
+  first.old_sha256_source = "none";
+  first.new_sha256 = sha256_v1;
+  first.new_crc32 = "cafebabe";
+  first.reason = "first adopt";
+  ASSERT_TRUE(
+      AppendRomAdoptionLedgerRecord(expected_bundle_ledger, first).ok());
+
+  const auto after_first = ReadRomAdoptionLedgerHistory(expected_bundle_ledger);
+  EXPECT_TRUE(after_first.has_entries);
+  EXPECT_EQ(after_first.last_sha256, sha256_v1);
+
+  RomAdoptionLedgerRecord second = first;
+  second.old_sha256 = after_first.last_sha256;
+  second.old_sha256_source = "ledger";
+  second.new_sha256 = sha256_v2;
+  second.reason = "second adopt";
+  ASSERT_TRUE(
+      AppendRomAdoptionLedgerRecord(expected_bundle_ledger, second).ok());
+
+  const auto after_second =
+      ReadRomAdoptionLedgerHistory(expected_bundle_ledger);
+  EXPECT_TRUE(after_second.has_entries);
+  EXPECT_EQ(after_second.last_sha256, sha256_v2);
+  EXPECT_THAT(ReadFile(expected_bundle_ledger),
+              HasSubstr("\"reason\":\"second adopt\""));
+}
+
 }  // namespace
 }  // namespace yaze::project

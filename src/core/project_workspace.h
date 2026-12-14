@@ -114,6 +114,57 @@ std::string CanonicalProjectOpenTarget(const std::string& project_filepath);
 // never overwrite the user's global auto-restore target.
 bool IsEligibleGlobalLastProjectPath(const std::string& project_path);
 
+// Reads the normalized lowercase ROM SHA-1 from `<bundle_dir>/manifest.json`
+// (`romChecksum` or `rom_sha1`), or "" if missing, unreadable, or invalid.
+std::string ReadBundleManifestRomSha1(const std::filesystem::path& bundle_dir);
+
+// Resolves the append-only ROM identity adoption ledger path for a project.
+// For a `.yazeproj` bundle (or its canonical `<bundle>/project.yaze`), returns
+// `<abs_bundle>/.workspace/rom-adoptions.jsonl`. For a standalone `.yaze`
+// descriptor (including a distinct `.yaze` inside a bundle such as
+// `project.private.yaze`), returns `<abs_parent>/.<filename>.adoptions.jsonl`.
+std::filesystem::path RomAdoptionLedgerPath(
+    const std::filesystem::path& project_path);
+
+struct RomAdoptionLedgerHistory {
+  bool has_entries = false;
+  std::string last_sha256;
+};
+
+// Scans an existing JSONL adoption ledger and extracts the most recent valid
+// 64-hex `new_sha256` digest so subsequent adoptions chain `old_sha256`.
+RomAdoptionLedgerHistory ReadRomAdoptionLedgerHistory(
+    const std::filesystem::path& ledger_path);
+
+// Canonical 12-field adoption ledger record shared by CLI (`project-adopt-rom`)
+// and GUI ("Adopt this ROM" / ROM hash adoption) call sites. When `adopted_at`
+// is empty, FormatRomAdoptionLedgerRecordJson stamps the current UTC RFC3339
+// timestamp.
+struct RomAdoptionLedgerRecord {
+  std::string adopted_at;
+  std::string project;
+  std::string rom;
+  std::string old_expected_hash;
+  std::string new_expected_hash;
+  std::string old_manifest_sha1;
+  std::string new_manifest_sha1;
+  std::string old_sha256;
+  std::string old_sha256_source;
+  std::string new_sha256;
+  std::string new_crc32;
+  std::string reason;
+};
+
+absl::StatusOr<std::string> FormatRomAdoptionLedgerRecordJson(
+    const RomAdoptionLedgerRecord& record);
+
+absl::Status AppendRomAdoptionLedgerLine(
+    const std::filesystem::path& ledger_path, absl::string_view record_json);
+
+absl::Status AppendRomAdoptionLedgerRecord(
+    const std::filesystem::path& ledger_path,
+    const RomAdoptionLedgerRecord& record);
+
 }  // namespace yaze::project
 
 #endif  // YAZE_CORE_PROJECT_WORKSPACE_H_

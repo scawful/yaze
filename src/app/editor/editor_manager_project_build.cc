@@ -161,13 +161,92 @@ void EditorManager::StageDescriptorSaveConflict(
   }
 }
 
-absl::Status EditorManager::RecordProjectRomHash(const std::string& adopted) {
+void EditorManager::RecordGuiRomAdoptionLedger(
+    const std::string& project_filepath, const std::string& rom_path_input,
+    const std::string& old_expected_hash, const std::string& new_expected_hash,
+    const std::string& old_manifest_sha1, const std::string& new_manifest_sha1,
+    const std::string& new_crc32, absl::string_view reason) {
+  namespace fs = std::filesystem;
+  if (project_filepath.empty()) {
+    return;
+  }
+  const fs::path ledger_path = project::RomAdoptionLedgerPath(project_filepath);
+  if (ledger_path.empty()) {
+    return;
+  }
+  std::error_code ec;
+  fs::path abs_project = fs::absolute(fs::path(project_filepath), ec);
+  if (ec) {
+    abs_project = fs::path(project_filepath);
+    ec.clear();
+  }
+  abs_project = abs_project.lexically_normal();
+
+  fs::path rom_abs;
+  if (!rom_path_input.empty()) {
+    rom_abs = fs::absolute(fs::path(rom_path_input), ec);
+    if (ec) {
+      rom_abs = fs::path(rom_path_input);
+      ec.clear();
+    }
+    rom_abs = rom_abs.lexically_normal();
+  }
+
+  const auto history = project::ReadRomAdoptionLedgerHistory(ledger_path);
+  std::string new_sha256;
+  if (!rom_abs.empty()) {
+    if (auto sha256_or = core::ComputeSourceArtifactFileSha256(rom_abs);
+        sha256_or.ok()) {
+      new_sha256 = *sha256_or;
+    } else {
+      LOG_WARN("EditorManager",
+               "ROM adoption ledger SHA-256 computation skipped for %s: %s",
+               rom_abs.string().c_str(),
+               std::string(sha256_or.status().message()).c_str());
+    }
+  }
+
+  project::RomAdoptionLedgerRecord record;
+  record.project = abs_project.string();
+  record.rom = rom_abs.string();
+  record.old_expected_hash =
+      std::string(absl::StripAsciiWhitespace(old_expected_hash));
+  record.new_expected_hash =
+      std::string(absl::StripAsciiWhitespace(new_expected_hash));
+  record.old_manifest_sha1 = old_manifest_sha1;
+  record.new_manifest_sha1 = new_manifest_sha1;
+  if (history.has_entries && !history.last_sha256.empty()) {
+    record.old_sha256 = history.last_sha256;
+    record.old_sha256_source = "ledger";
+  } else {
+    record.old_sha256_source = "none";
+  }
+  record.new_sha256 = new_sha256;
+  record.new_crc32 = new_crc32;
+  record.reason = std::string(reason);
+  if (auto status = project::AppendRomAdoptionLedgerRecord(ledger_path, record);
+      !status.ok()) {
+    LOG_WARN("EditorManager", "ROM adoption ledger not updated (%s): %s",
+             ledger_path.string().c_str(),
+             std::string(status.message()).c_str());
+  }
+}
+
+absl::Status EditorManager::RecordProjectRomHash(const std::string& adopted,
+                                                 absl::string_view reason) {
   if (!current_project_.project_opened()) {
     return absl::FailedPreconditionError("No project is open");
   }
   // Write only expected_hash in the project descriptor (and manifest romChecksum
   // on .yazeproj bundles), preserving comments and external formatting.
   const std::string previous = current_project_.rom_metadata.expected_hash;
+  const std::filesystem::path bundle =
+      std::filesystem::path(current_project_.filepath).parent_path();
+  const bool has_bundle_manifest =
+      bundle.extension() == ".yazeproj" &&
+      std::filesystem::exists(bundle / "manifest.json");
+  const std::string old_manifest_sha1 =
+      has_bundle_manifest ? project::ReadBundleManifestRomSha1(bundle) : "";
   absl::Status status;
   if (!current_project_.filepath.empty() &&
       current_project_.format == project::ProjectFormat::kYazeNative &&
@@ -194,16 +273,32 @@ absl::Status EditorManager::RecordProjectRomHash(const std::string& adopted) {
     return status;
   }
   const std::string sha1 = rom_lifecycle_.current_rom_sha1();
-  const std::filesystem::path bundle =
-      std::filesystem::path(current_project_.filepath).parent_path();
-  if (sha1.size() == 40 && bundle.extension() == ".yazeproj" &&
-      std::filesystem::exists(bundle / "manifest.json")) {
+  std::string new_manifest_sha1 = old_manifest_sha1;
+  if (sha1.size() == 40 && has_bundle_manifest) {
     if (auto manifest_status =
             project::UpdateBundleManifestRomChecksum(bundle, sha1);
         !manifest_status.ok()) {
       LOG_WARN("EditorManager", "manifest romChecksum not updated: %s",
                std::string(manifest_status.message()).c_str());
+    } else {
+      new_manifest_sha1 = sha1;
     }
+  }
+  const bool hash_changed = absl::StripAsciiWhitespace(previous) !=
+                            absl::StripAsciiWhitespace(adopted);
+  const bool manifest_changed = old_manifest_sha1 != new_manifest_sha1;
+  if (hash_changed || manifest_changed) {
+    std::string rom_path;
+    if (auto* rom = GetCurrentRom();
+        rom != nullptr && !rom->filename().empty()) {
+      rom_path = rom->filename();
+    } else if (!current_project_.rom_filename.empty()) {
+      rom_path =
+          current_project_.GetAbsolutePath(current_project_.rom_filename);
+    }
+    RecordGuiRomAdoptionLedger(current_project_.filepath, rom_path, previous,
+                               adopted, old_manifest_sha1, new_manifest_sha1,
+                               rom_lifecycle_.current_rom_hash(), reason);
   }
   // Graphics layout resolution reads the session's copy of the project.
   if (session_coordinator_) {

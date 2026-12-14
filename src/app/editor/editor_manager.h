@@ -252,7 +252,9 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status AdoptCurrentRomHashForProject();
   /// Write `hash` as the project's expected hash, as AdoptCurrentRomHashForProject
   /// does for the hash it picks.
-  absl::Status RecordProjectRomHash(const std::string& hash);
+  absl::Status RecordProjectRomHash(
+      const std::string& hash,
+      absl::string_view reason = "gui: Adopt current ROM hash");
 
   // User opens (Open ROM, recent files, the web drop zone, backups) show ROM
   // load options for a raw ROM with no remembered choice. Startup,
@@ -1097,6 +1099,14 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
       size_t previous_session_count);
   void StageDescriptorSaveConflict(
       std::optional<std::string> pending_rom_hash_adoption = std::nullopt);
+  void RecordGuiRomAdoptionLedger(const std::string& project_filepath,
+                                  const std::string& rom_path_input,
+                                  const std::string& old_expected_hash,
+                                  const std::string& new_expected_hash,
+                                  const std::string& old_manifest_sha1,
+                                  const std::string& new_manifest_sha1,
+                                  const std::string& new_crc32,
+                                  absl::string_view reason);
   void ApplyCurrentProjectRuntimeContext();
   absl::StatusOr<const project::YazeProject*>
   PrepareActiveProjectContextForSave();

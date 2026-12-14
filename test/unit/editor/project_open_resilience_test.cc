@@ -31,11 +31,13 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/util/palette_manager.h"
 #include "cli/handlers/rom/project_bundle_verify_commands.h"
+#include "cli/handlers/rom/project_commands.h"
 #include "core/features.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/gfx_sheet_source.h"
 #include "core/project.h"
 #include "core/project_workspace.h"
+#include "core/source_artifact_publisher.h"
 #include "editor_test_support.h"
 #include "imgui/imgui.h"
 #include "oracle_rom_fixture.h"
@@ -1301,6 +1303,204 @@ TEST_F(ProjectOpenResilienceTest,
   manager_->PollExternalRomChangeForTest();
   EXPECT_FALSE(manager_->external_rom_dirty_conflict_pending());
   EXPECT_FALSE(manager_->status_bar()->has_notification_for_test());
+}
+
+TEST_F(ProjectOpenResilienceTest,
+       GuiAdoptThisRomAppendsLedgerEntryAndChainsWithCliControl) {
+  auto b = CreateSourceBundle("GuiLedgerAdopt", "deadbeef",
+                              /*adopt_hash_on_open=*/false);
+  const fs::path ledger_path =
+      b.bundle_dir / ".workspace" / "rom-adoptions.jsonl";
+  const auto rom_v1_sha256_or =
+      core::ComputeSourceArtifactFileSha256(b.rom_path);
+  ASSERT_OK(rom_v1_sha256_or.status());
+
+  ASSERT_OK(manager_->OpenRomOrProject(b.bundle_dir.string()));
+  ASSERT_TRUE(manager_->has_pending_project_open_attention());
+  EXPECT_FALSE(fs::exists(ledger_path));
+
+  // GUI "Adopt this ROM" must append exactly one canonical JSONL ledger entry.
+  ASSERT_OK(manager_->AdoptPendingProjectOpenAttention());
+  ASSERT_TRUE(fs::exists(ledger_path));
+  const auto lines_after_gui = SplitLines(ReadText(ledger_path));
+  ASSERT_EQ(lines_after_gui.size(), 1u);
+
+  const auto gui_entry = nlohmann::ordered_json::parse(
+      lines_after_gui[0], nullptr, /*allow_exceptions=*/false);
+  ASSERT_FALSE(gui_entry.is_discarded()) << lines_after_gui[0];
+  std::vector<std::string> gui_keys;
+  for (auto it = gui_entry.begin(); it != gui_entry.end(); ++it) {
+    gui_keys.push_back(it.key());
+  }
+  const std::vector<std::string> expected_keys = {
+      "adopted_at",        "project",           "rom",
+      "old_expected_hash", "new_expected_hash", "old_manifest_sha1",
+      "new_manifest_sha1", "old_sha256",        "old_sha256_source",
+      "new_sha256",        "new_crc32",         "reason",
+  };
+  EXPECT_EQ(gui_keys, expected_keys);
+  EXPECT_FALSE(gui_entry.value("adopted_at", "").empty());
+  EXPECT_EQ(gui_entry.value("project", ""),
+            fs::absolute(b.project_path).lexically_normal().string());
+  EXPECT_EQ(gui_entry.value("rom", ""),
+            fs::absolute(b.rom_path).lexically_normal().string());
+  EXPECT_EQ(gui_entry.value("old_expected_hash", ""), "deadbeef");
+  EXPECT_EQ(gui_entry.value("new_expected_hash", ""), b.rom_hashes.crc32);
+  EXPECT_EQ(gui_entry.value("old_manifest_sha1", ""), std::string(40, '1'));
+  EXPECT_EQ(gui_entry.value("new_manifest_sha1", ""), b.rom_hashes.sha1);
+  EXPECT_EQ(gui_entry.value("old_sha256", ""), "");
+  EXPECT_EQ(gui_entry.value("old_sha256_source", ""), "none");
+  EXPECT_EQ(gui_entry.value("new_sha256", ""), *rom_v1_sha256_or);
+  EXPECT_EQ(gui_entry.value("new_crc32", ""), b.rom_hashes.crc32);
+  EXPECT_EQ(gui_entry.value("reason", ""), "gui: Adopt this ROM");
+
+  // Mutate the ROM on disk, close the editor session, and run CLI adopt:
+  // CLI must append a 2nd line and chain old_sha256 from the GUI's entry.
+  ResetManager();
+  const std::string rom_v1_raw = ReadText(b.rom_path);
+  std::vector<uint8_t> rom_v2_bytes(rom_v1_raw.begin(), rom_v1_raw.end());
+  ASSERT_GT(rom_v2_bytes.size(), 0x1235u);
+  rom_v2_bytes[0x1234] ^= 0x5A;
+  WriteBytes(b.rom_path, rom_v2_bytes);
+  const auto rom_v2_hashes =
+      util::ComputeRomIdentityHashes(rom_v2_bytes.data(), rom_v2_bytes.size());
+  const auto rom_v2_sha256_or =
+      core::ComputeSourceArtifactFileSha256(b.rom_path);
+  ASSERT_OK(rom_v2_sha256_or.status());
+
+  cli::handlers::ProjectAdoptRomCommandHandler cli_adopt;
+  std::string cli_out;
+  ASSERT_OK(cli_adopt.Run(
+      {"--project=" + b.bundle_dir.string(), "--rom=" + b.rom_path.string(),
+       "--reason=cli follow-up", "--format=json"},
+      nullptr, &cli_out));
+  const auto cli_doc =
+      Json::parse(cli_out, nullptr, /*allow_exceptions=*/false);
+  ASSERT_FALSE(cli_doc.is_discarded()) << cli_out;
+  EXPECT_EQ(cli_doc.value("status", ""), "adopted");
+  EXPECT_TRUE(cli_doc.value("record_written", false));
+  EXPECT_EQ(cli_doc.value("old_sha256_source", ""), "ledger");
+  EXPECT_EQ(cli_doc.value("old_sha256", ""), *rom_v1_sha256_or);
+  EXPECT_EQ(cli_doc.value("record_path", ""),
+            fs::absolute(ledger_path).lexically_normal().string());
+
+  const auto lines_after_cli = SplitLines(ReadText(ledger_path));
+  ASSERT_EQ(lines_after_cli.size(), 2u);
+  const auto cli_entry = nlohmann::ordered_json::parse(
+      lines_after_cli[1], nullptr, /*allow_exceptions=*/false);
+  ASSERT_FALSE(cli_entry.is_discarded()) << lines_after_cli[1];
+  std::vector<std::string> cli_keys;
+  for (auto it = cli_entry.begin(); it != cli_entry.end(); ++it) {
+    cli_keys.push_back(it.key());
+  }
+  EXPECT_EQ(cli_keys, expected_keys);
+  EXPECT_EQ(cli_entry.value("old_expected_hash", ""), b.rom_hashes.crc32);
+  EXPECT_EQ(cli_entry.value("new_expected_hash", ""), rom_v2_hashes.sha1);
+  EXPECT_EQ(cli_entry.value("old_manifest_sha1", ""), b.rom_hashes.sha1);
+  EXPECT_EQ(cli_entry.value("new_manifest_sha1", ""), rom_v2_hashes.sha1);
+  EXPECT_EQ(cli_entry.value("old_sha256", ""), *rom_v1_sha256_or);
+  EXPECT_EQ(cli_entry.value("old_sha256_source", ""), "ledger");
+  EXPECT_EQ(cli_entry.value("new_sha256", ""), *rom_v2_sha256_or);
+  EXPECT_EQ(cli_entry.value("new_crc32", ""), rom_v2_hashes.crc32);
+  EXPECT_EQ(cli_entry.value("reason", ""), "cli follow-up");
+}
+
+TEST_F(ProjectOpenResilienceTest,
+       CliAdoptRomControlWritesUnchangedLedgerFormat) {
+  auto b = CreateSourceBundle("CliLedgerControl", "deadbeef",
+                              /*adopt_hash_on_open=*/false);
+  const fs::path ledger_path =
+      b.bundle_dir / ".workspace" / "rom-adoptions.jsonl";
+  const auto rom_sha256_or = core::ComputeSourceArtifactFileSha256(b.rom_path);
+  ASSERT_OK(rom_sha256_or.status());
+
+  cli::handlers::ProjectAdoptRomCommandHandler cli_adopt;
+  std::string cli_out;
+  ASSERT_OK(cli_adopt.Run(
+      {"--project=" + b.bundle_dir.string(), "--rom=" + b.rom_path.string(),
+       "--reason=cli control", "--format=json"},
+      nullptr, &cli_out));
+  ASSERT_TRUE(fs::exists(ledger_path));
+  const auto lines = SplitLines(ReadText(ledger_path));
+  ASSERT_EQ(lines.size(), 1u);
+
+  const auto entry = nlohmann::ordered_json::parse(lines[0], nullptr,
+                                                   /*allow_exceptions=*/false);
+  ASSERT_FALSE(entry.is_discarded()) << lines[0];
+  std::vector<std::string> keys;
+  for (auto it = entry.begin(); it != entry.end(); ++it) {
+    keys.push_back(it.key());
+  }
+  const std::vector<std::string> expected_keys = {
+      "adopted_at",        "project",           "rom",
+      "old_expected_hash", "new_expected_hash", "old_manifest_sha1",
+      "new_manifest_sha1", "old_sha256",        "old_sha256_source",
+      "new_sha256",        "new_crc32",         "reason",
+  };
+  EXPECT_EQ(keys, expected_keys);
+  EXPECT_EQ(entry.value("old_expected_hash", ""), "deadbeef");
+  EXPECT_EQ(entry.value("new_expected_hash", ""), b.rom_hashes.sha1);
+  EXPECT_EQ(entry.value("old_manifest_sha1", ""), std::string(40, '1'));
+  EXPECT_EQ(entry.value("new_manifest_sha1", ""), b.rom_hashes.sha1);
+  EXPECT_EQ(entry.value("old_sha256", ""), "");
+  EXPECT_EQ(entry.value("old_sha256_source", ""), "none");
+  EXPECT_EQ(entry.value("new_sha256", ""), *rom_sha256_or);
+  EXPECT_EQ(entry.value("new_crc32", ""), b.rom_hashes.crc32);
+  EXPECT_EQ(entry.value("reason", ""), "cli control");
+}
+
+TEST_F(ProjectOpenResilienceTest,
+       GuiAdoptCurrentRomHashAppendsOneLineAndNonRomPathsWriteNone) {
+  // Cancelled ROM attention must not write a ledger entry.
+  auto cancelled = CreateSourceBundle("CancelNoLedger", "00000000",
+                                      /*adopt_hash_on_open=*/false);
+  const fs::path cancel_ledger =
+      cancelled.bundle_dir / ".workspace" / "rom-adoptions.jsonl";
+  ASSERT_OK(manager_->OpenRomOrProject(cancelled.bundle_dir.string()));
+  ASSERT_TRUE(manager_->has_pending_project_open_attention());
+  manager_->CancelPendingProjectOpenAttention();
+  EXPECT_FALSE(fs::exists(cancel_ledger));
+
+  // Adopting a graphics spec SHA-1 mismatch must not write a ROM ledger entry.
+  auto spec_only =
+      CreateSourceBundle("SpecNoLedger", "",
+                         /*adopt_hash_on_open=*/false, std::string(40, 'a'));
+  const fs::path spec_ledger =
+      spec_only.bundle_dir / ".workspace" / "rom-adoptions.jsonl";
+  ASSERT_OK(manager_->OpenRomOrProject(spec_only.bundle_dir.string()));
+  ASSERT_TRUE(manager_->has_pending_project_open_attention());
+  EXPECT_EQ(
+      manager_->pending_project_open_attention()->kind,
+      EditorManager::ProjectOpenAttention::Kind::kGraphicsSpecSha1Mismatch);
+  ASSERT_OK(manager_->AdoptPendingProjectOpenAttention());
+  EXPECT_FALSE(fs::exists(spec_ledger));
+
+  // In-session "Adopt Current ROM Hash" appends one entry when adopting, and a
+  // repeated no-op call does not append a duplicate line.
+  ResetManager();
+  auto adopt_cur = CreateSourceBundle("AdoptCurrentLedger", "",
+                                      /*adopt_hash_on_open=*/false);
+  ASSERT_TRUE(project::UpdateProjectDescriptorKey(adopt_cur.project_path, "rom",
+                                                  "expected_hash", "")
+                  .ok());
+  const fs::path cur_ledger =
+      adopt_cur.bundle_dir / ".workspace" / "rom-adoptions.jsonl";
+  ASSERT_OK(manager_->OpenRomOrProject(adopt_cur.bundle_dir.string()));
+  EXPECT_FALSE(fs::exists(cur_ledger));
+
+  ASSERT_OK(manager_->AdoptCurrentRomHashForProject());
+  ASSERT_TRUE(fs::exists(cur_ledger));
+  const auto first_lines = SplitLines(ReadText(cur_ledger));
+  ASSERT_EQ(first_lines.size(), 1u);
+  const auto entry = Json::parse(first_lines[0], nullptr,
+                                 /*allow_exceptions=*/false);
+  ASSERT_FALSE(entry.is_discarded()) << first_lines[0];
+  EXPECT_EQ(entry.value("old_expected_hash", ""), "");
+  EXPECT_EQ(entry.value("new_expected_hash", ""), adopt_cur.rom_hashes.sha1);
+  EXPECT_EQ(entry.value("reason", ""), "gui: Adopt current ROM hash");
+
+  ASSERT_OK(manager_->AdoptCurrentRomHashForProject());
+  EXPECT_EQ(SplitLines(ReadText(cur_ledger)).size(), 1u);
 }
 
 }  // namespace

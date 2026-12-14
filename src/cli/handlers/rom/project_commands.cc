@@ -19,8 +19,6 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
-#include "absl/time/clock.h"
-#include "absl/time/time.h"
 #include "core/asar_wrapper.h"
 #include "core/planning_ops_index.h"
 #include "core/project.h"
@@ -358,52 +356,6 @@ absl::StatusOr<BundleManifestPlan> InspectBundleManifest(
   return plan;
 }
 
-fs::path AdoptionLedgerPath(const ProjectTargetInfo& target) {
-  if (target.is_bundle) {
-    return target.bundle_root / ".workspace" / "rom-adoptions.jsonl";
-  }
-  return target.descriptor_path.parent_path() /
-         ("." + target.descriptor_path.filename().string() +
-          ".adoptions.jsonl");
-}
-
-struct LedgerHistory {
-  bool has_entries = false;
-  std::string last_sha256;
-};
-
-LedgerHistory ReadAdoptionLedgerHistory(const fs::path& ledger_path) {
-  LedgerHistory history;
-  std::error_code ec;
-  if (!fs::is_regular_file(ledger_path, ec) || ec) {
-    return history;
-  }
-  auto bytes_or = ReadFileBytes(ledger_path);
-  if (!bytes_or.ok()) {
-    return history;
-  }
-  std::istringstream stream(*bytes_or);
-  std::string line;
-  while (std::getline(stream, line)) {
-    const absl::string_view trimmed = absl::StripAsciiWhitespace(line);
-    if (trimmed.empty()) {
-      continue;
-    }
-    history.has_entries = true;
-    auto entry = nlohmann::json::parse(trimmed.begin(), trimmed.end(), nullptr,
-                                       /*allow_exceptions=*/false);
-    if (!entry.is_discarded() && entry.is_object() &&
-        entry.contains("new_sha256") && entry.at("new_sha256").is_string()) {
-      const std::string candidate =
-          NormalizeHexDigest(entry.at("new_sha256").get<std::string>());
-      if (IsExactHexDigest(candidate, 64)) {
-        history.last_sha256 = candidate;
-      }
-    }
-  }
-  return history;
-}
-
 absl::Status RestoreFileAtomically(const fs::path& path,
                                    absl::string_view contents) {
   std::error_code ec;
@@ -423,46 +375,6 @@ absl::Status RestoreFileAtomically(const fs::path& path,
     fs::permissions(write_target, prior_status.permissions(), perm_ec);
   }
   return absl::OkStatus();
-}
-
-absl::Status AppendAdoptionRecord(const fs::path& ledger_path,
-                                  const nlohmann::ordered_json& record) {
-  std::error_code ec;
-  if (!ledger_path.parent_path().empty()) {
-    fs::create_directories(ledger_path.parent_path(), ec);
-    if (ec) {
-      return absl::InternalError(
-          absl::StrFormat("Cannot create adoption ledger directory %s: %s",
-                          ledger_path.parent_path().string(), ec.message()));
-    }
-    if (!fs::is_directory(ledger_path.parent_path(), ec) || ec) {
-      return absl::FailedPreconditionError(
-          absl::StrFormat("Adoption ledger parent path is not a directory: %s",
-                          ledger_path.parent_path().string()));
-    }
-  }
-  std::string existing;
-  const bool ledger_exists = fs::exists(ledger_path, ec);
-  if (ec) {
-    return absl::InternalError(
-        absl::StrFormat("Cannot stat adoption ledger %s: %s",
-                        ledger_path.string(), ec.message()));
-  }
-  if (ledger_exists) {
-    if (!fs::is_regular_file(ledger_path, ec) || ec) {
-      return absl::FailedPreconditionError(
-          absl::StrFormat("Adoption ledger path is not a regular file: %s",
-                          ledger_path.string()));
-    }
-    ASSIGN_OR_RETURN(existing, ReadFileBytes(ledger_path));
-    if (!existing.empty() && existing.back() != '\n') {
-      existing.push_back('\n');
-    }
-  }
-  existing.append(record.dump());
-  existing.push_back('\n');
-  return project::WriteProjectFileAtomically(ledger_path.string(), existing,
-                                             /*replace_existing=*/true);
 }
 
 }  // namespace
@@ -705,8 +617,10 @@ absl::Status ProjectAdoptRomCommandHandler::Execute(
        needs_descriptor_update);
   const bool changed = needs_descriptor_update || needs_manifest_update;
 
-  const fs::path ledger_path = AdoptionLedgerPath(target);
-  const LedgerHistory ledger_history = ReadAdoptionLedgerHistory(ledger_path);
+  const fs::path ledger_path = project::RomAdoptionLedgerPath(
+      target.is_bundle ? target.bundle_root : target.descriptor_path);
+  const project::RomAdoptionLedgerHistory ledger_history =
+      project::ReadRomAdoptionLedgerHistory(ledger_path);
   std::string old_sha256;
   std::string old_sha256_source = "none";
   std::vector<std::string> warnings;
@@ -859,24 +773,27 @@ absl::Status ProjectAdoptRomCommandHandler::Execute(
           "project-adopt-rom after the concurrent writer stops"));
     }
 
-    nlohmann::ordered_json record;
-    record["adopted_at"] =
-        absl::FormatTime(absl::RFC3339_full, absl::Now(), absl::UTCTimeZone());
-    record["project"] = project.filepath;
-    record["rom"] = rom_abs.string();
-    record["old_expected_hash"] = old_expected_hash;
-    record["new_expected_hash"] = target_expected_hash;
-    record["old_manifest_sha1"] = manifest_plan.old_manifest_sha1;
-    record["new_manifest_sha1"] = target_manifest_sha1;
-    record["old_sha256"] = old_sha256;
-    record["old_sha256_source"] = old_sha256_source;
-    record["new_sha256"] = new_sha256;
-    record["new_crc32"] = new_identity.crc32;
-    record["reason"] = reason;
+    project::RomAdoptionLedgerRecord ledger_record;
+    ledger_record.project = project.filepath;
+    ledger_record.rom = rom_abs.string();
+    ledger_record.old_expected_hash = old_expected_hash;
+    ledger_record.new_expected_hash = target_expected_hash;
+    ledger_record.old_manifest_sha1 = manifest_plan.old_manifest_sha1;
+    ledger_record.new_manifest_sha1 = target_manifest_sha1;
+    ledger_record.old_sha256 = old_sha256;
+    ledger_record.old_sha256_source = old_sha256_source;
+    ledger_record.new_sha256 = new_sha256;
+    ledger_record.new_crc32 = new_identity.crc32;
+    ledger_record.reason = reason;
+    const auto record_json_or =
+        project::FormatRomAdoptionLedgerRecordJson(ledger_record);
     const absl::Status append_status =
-        ledger_append_hook_for_test_
-            ? ledger_append_hook_for_test_(ledger_path, record.dump())
-            : AppendAdoptionRecord(ledger_path, record);
+        !record_json_or.ok()
+            ? record_json_or.status()
+            : (ledger_append_hook_for_test_
+                   ? ledger_append_hook_for_test_(ledger_path, *record_json_or)
+                   : project::AppendRomAdoptionLedgerLine(ledger_path,
+                                                          *record_json_or));
     if (!append_status.ok()) {
       return fail_with_rollback(append_status);
     }

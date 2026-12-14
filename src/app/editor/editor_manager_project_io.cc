@@ -2790,6 +2790,15 @@ absl::Status EditorManager::AdoptPendingProjectOpenAttention() {
     if (att.adopt_rom_hash.empty()) {
       return absl::FailedPreconditionError("Missing ROM identity to adopt");
     }
+    const std::string old_expected_hash =
+        target_proj.rom_metadata.expected_hash;
+    const std::filesystem::path bundle =
+        std::filesystem::path(att.project_filepath).parent_path();
+    const bool has_bundle_manifest =
+        bundle.extension() == ".yazeproj" &&
+        std::filesystem::exists(bundle / "manifest.json");
+    const std::string old_manifest_sha1 =
+        has_bundle_manifest ? project::ReadBundleManifestRomSha1(bundle) : "";
     auto update_status = target_proj.UpdateDescriptorKeyOnDisk(
         "rom", "expected_hash", att.adopt_rom_hash);
     if (!update_status.ok()) {
@@ -2801,18 +2810,27 @@ absl::Status EditorManager::AdoptPendingProjectOpenAttention() {
         return update_status;
       }
     }
-    const std::filesystem::path bundle =
-        std::filesystem::path(att.project_filepath).parent_path();
-    if (att.rom_mismatch.loaded_sha1.size() == 40 &&
-        bundle.extension() == ".yazeproj" &&
-        std::filesystem::exists(bundle / "manifest.json")) {
+    std::string new_manifest_sha1 = old_manifest_sha1;
+    if (att.rom_mismatch.loaded_sha1.size() == 40 && has_bundle_manifest) {
       if (auto manifest_status = project::UpdateBundleManifestRomChecksum(
               bundle, att.rom_mismatch.loaded_sha1);
           !manifest_status.ok()) {
         LOG_WARN("EditorManager", "manifest romChecksum not updated: %s",
                  std::string(manifest_status.message()).c_str());
+      } else {
+        new_manifest_sha1 = att.rom_mismatch.loaded_sha1;
       }
     }
+    const std::string rom_path =
+        !att.rom_mismatch.rom_path.empty()
+            ? att.rom_mismatch.rom_path
+            : (!target_proj.rom_filename.empty()
+                   ? target_proj.GetAbsolutePath(target_proj.rom_filename)
+                   : "");
+    RecordGuiRomAdoptionLedger(
+        att.project_filepath, rom_path, old_expected_hash, att.adopt_rom_hash,
+        old_manifest_sha1, new_manifest_sha1, att.rom_mismatch.loaded_crc32,
+        "gui: Adopt this ROM");
   } else {
     auto recheck = core::GfxSheetSource::InspectSpecSha1Mismatch(target_proj);
     if (recheck.has_value()) {
@@ -2997,14 +3015,38 @@ absl::Status EditorManager::ConfirmOverwriteDescriptorConflict() {
       const std::string sha1 = rom_lifecycle_.current_rom_sha1();
       const std::filesystem::path bundle =
           std::filesystem::path(current_project_.filepath).parent_path();
-      if (sha1.size() == 40 && bundle.extension() == ".yazeproj" &&
-          std::filesystem::exists(bundle / "manifest.json")) {
+      const bool has_bundle_manifest =
+          bundle.extension() == ".yazeproj" &&
+          std::filesystem::exists(bundle / "manifest.json");
+      const std::string old_manifest_sha1 =
+          has_bundle_manifest ? project::ReadBundleManifestRomSha1(bundle) : "";
+      std::string new_manifest_sha1 = old_manifest_sha1;
+      if (sha1.size() == 40 && has_bundle_manifest) {
         if (auto manifest_status =
                 project::UpdateBundleManifestRomChecksum(bundle, sha1);
             !manifest_status.ok()) {
           LOG_WARN("EditorManager", "manifest romChecksum not updated: %s",
                    std::string(manifest_status.message()).c_str());
+        } else {
+          new_manifest_sha1 = sha1;
         }
+      }
+      if (absl::StripAsciiWhitespace(prev_expected_hash) !=
+              absl::StripAsciiWhitespace(*pending_adopt) ||
+          old_manifest_sha1 != new_manifest_sha1) {
+        std::string rom_path;
+        if (auto* rom = GetCurrentRom();
+            rom != nullptr && !rom->filename().empty()) {
+          rom_path = rom->filename();
+        } else if (!current_project_.rom_filename.empty()) {
+          rom_path =
+              current_project_.GetAbsolutePath(current_project_.rom_filename);
+        }
+        RecordGuiRomAdoptionLedger(
+            current_project_.filepath, rom_path, prev_expected_hash,
+            *pending_adopt, old_manifest_sha1, new_manifest_sha1,
+            rom_lifecycle_.current_rom_hash(),
+            "gui: Adopt current ROM hash (overwrite conflict)");
       }
     }
     status_bar_.ClearNotification();

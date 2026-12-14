@@ -1,5 +1,6 @@
 #include "core/project_workspace.h"
 
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
@@ -13,7 +14,10 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "absl/time/clock.h"
+#include "absl/time/time.h"
 #include "core/project.h"
+#include "util/json.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"
 
@@ -814,6 +818,239 @@ std::string FormatRomIdentityMismatchFields(
                 info.rom_mtime.empty() ? "unknown" : info.rom_mtime,
                 info.newest_backup.empty() ? "(none)" : info.newest_backup));
   return out;
+}
+
+namespace {
+
+std::string NormalizeLedgerHexDigest(absl::string_view value) {
+  std::string out(absl::StripAsciiWhitespace(value));
+  if (absl::StartsWithIgnoreCase(out, "0x")) {
+    out.erase(0, 2);
+  }
+  absl::AsciiStrToLower(&out);
+  return out;
+}
+
+bool IsExactLedgerHexDigest(absl::string_view value, size_t expected_len) {
+  if (value.size() != expected_len) {
+    return false;
+  }
+  for (char ch : value) {
+    if (!std::isxdigit(static_cast<unsigned char>(ch))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+absl::StatusOr<std::string> ReadLedgerFileBytes(const fs::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    return absl::NotFoundError(
+        absl::StrFormat("Cannot open file: %s", path.string()));
+  }
+  std::ostringstream buffer;
+  buffer << input.rdbuf();
+  if (input.bad()) {
+    return absl::DataLossError(
+        absl::StrFormat("Failed reading file: %s", path.string()));
+  }
+  return buffer.str();
+}
+
+}  // namespace
+
+std::string ReadBundleManifestRomSha1(const std::filesystem::path& bundle_dir) {
+  if (bundle_dir.empty()) {
+    return "";
+  }
+  const fs::path manifest_path = bundle_dir / "manifest.json";
+  std::error_code ec;
+  if (!fs::is_regular_file(manifest_path, ec) || ec) {
+    return "";
+  }
+  auto bytes_or = ReadLedgerFileBytes(manifest_path);
+  if (!bytes_or.ok()) {
+    return "";
+  }
+#if defined(YAZE_WITH_JSON)
+  const auto parsed = nlohmann::json::parse(*bytes_or, nullptr,
+                                            /*allow_exceptions=*/false);
+  if (parsed.is_discarded() || !parsed.is_object()) {
+    return "";
+  }
+  if (parsed.contains("romChecksum") && parsed.at("romChecksum").is_string()) {
+    const std::string normalized =
+        NormalizeLedgerHexDigest(parsed.at("romChecksum").get<std::string>());
+    if (!normalized.empty()) {
+      return normalized;
+    }
+  }
+  if (parsed.contains("rom_sha1") && parsed.at("rom_sha1").is_string()) {
+    const std::string normalized =
+        NormalizeLedgerHexDigest(parsed.at("rom_sha1").get<std::string>());
+    if (!normalized.empty()) {
+      return normalized;
+    }
+  }
+#endif
+  return "";
+}
+
+std::filesystem::path RomAdoptionLedgerPath(
+    const std::filesystem::path& project_path) {
+  if (project_path.empty()) {
+    return {};
+  }
+  std::error_code ec;
+  fs::path abs_input = fs::absolute(project_path, ec);
+  if (ec) {
+    abs_input = project_path;
+    ec.clear();
+  }
+  abs_input = abs_input.lexically_normal();
+
+  const std::string bundle_root_str =
+      YazeProject::ResolveBundleRoot(abs_input.string());
+  if (!bundle_root_str.empty()) {
+    fs::path abs_bundle = fs::absolute(fs::path(bundle_root_str), ec);
+    if (ec) {
+      abs_bundle = fs::path(bundle_root_str);
+      ec.clear();
+    }
+    abs_bundle = abs_bundle.lexically_normal();
+    const fs::path canonical_bundle_project =
+        (abs_bundle / "project.yaze").lexically_normal();
+    const bool is_distinct_yaze_descriptor =
+        absl::AsciiStrToLower(abs_input.extension().string()) == ".yaze" &&
+        abs_input != canonical_bundle_project;
+    if (!is_distinct_yaze_descriptor) {
+      return abs_bundle / ".workspace" / "rom-adoptions.jsonl";
+    }
+  } else if (abs_input.extension() == ".yazeproj") {
+    return abs_input / ".workspace" / "rom-adoptions.jsonl";
+  } else if (abs_input.filename() == "project.yaze" &&
+             abs_input.parent_path().extension() == ".yazeproj") {
+    return abs_input.parent_path() / ".workspace" / "rom-adoptions.jsonl";
+  }
+
+  return abs_input.parent_path() /
+         ("." + abs_input.filename().string() + ".adoptions.jsonl");
+}
+
+RomAdoptionLedgerHistory ReadRomAdoptionLedgerHistory(
+    const std::filesystem::path& ledger_path) {
+  RomAdoptionLedgerHistory history;
+  std::error_code ec;
+  if (ledger_path.empty() || !fs::is_regular_file(ledger_path, ec) || ec) {
+    return history;
+  }
+  auto bytes_or = ReadLedgerFileBytes(ledger_path);
+  if (!bytes_or.ok()) {
+    return history;
+  }
+  std::istringstream stream(*bytes_or);
+  std::string line;
+  while (std::getline(stream, line)) {
+    const absl::string_view trimmed = absl::StripAsciiWhitespace(line);
+    if (trimmed.empty()) {
+      continue;
+    }
+    history.has_entries = true;
+#if defined(YAZE_WITH_JSON)
+    auto entry = nlohmann::json::parse(trimmed.begin(), trimmed.end(), nullptr,
+                                       /*allow_exceptions=*/false);
+    if (!entry.is_discarded() && entry.is_object() &&
+        entry.contains("new_sha256") && entry.at("new_sha256").is_string()) {
+      const std::string candidate =
+          NormalizeLedgerHexDigest(entry.at("new_sha256").get<std::string>());
+      if (IsExactLedgerHexDigest(candidate, 64)) {
+        history.last_sha256 = candidate;
+      }
+    }
+#endif
+  }
+  return history;
+}
+
+absl::StatusOr<std::string> FormatRomAdoptionLedgerRecordJson(
+    const RomAdoptionLedgerRecord& record) {
+#if defined(YAZE_WITH_JSON)
+  nlohmann::ordered_json json_record;
+  json_record["adopted_at"] =
+      record.adopted_at.empty()
+          ? absl::FormatTime(absl::RFC3339_full, absl::Now(),
+                             absl::UTCTimeZone())
+          : record.adopted_at;
+  json_record["project"] = record.project;
+  json_record["rom"] = record.rom;
+  json_record["old_expected_hash"] = record.old_expected_hash;
+  json_record["new_expected_hash"] = record.new_expected_hash;
+  json_record["old_manifest_sha1"] = record.old_manifest_sha1;
+  json_record["new_manifest_sha1"] = record.new_manifest_sha1;
+  json_record["old_sha256"] = record.old_sha256;
+  json_record["old_sha256_source"] =
+      record.old_sha256_source.empty() ? "none" : record.old_sha256_source;
+  json_record["new_sha256"] = record.new_sha256;
+  json_record["new_crc32"] = record.new_crc32;
+  json_record["reason"] = record.reason;
+  return json_record.dump();
+#else
+  (void)record;
+  return absl::UnimplementedError(
+      "JSON support is required to serialize ROM adoption ledger records");
+#endif
+}
+
+absl::Status AppendRomAdoptionLedgerLine(
+    const std::filesystem::path& ledger_path, absl::string_view record_json) {
+  if (ledger_path.empty()) {
+    return absl::InvalidArgumentError("Adoption ledger path is empty");
+  }
+  std::error_code ec;
+  if (!ledger_path.parent_path().empty()) {
+    fs::create_directories(ledger_path.parent_path(), ec);
+    if (ec) {
+      return absl::InternalError(
+          absl::StrFormat("Cannot create adoption ledger directory %s: %s",
+                          ledger_path.parent_path().string(), ec.message()));
+    }
+    if (!fs::is_directory(ledger_path.parent_path(), ec) || ec) {
+      return absl::FailedPreconditionError(
+          absl::StrFormat("Adoption ledger parent path is not a directory: %s",
+                          ledger_path.parent_path().string()));
+    }
+  }
+  std::string existing;
+  const bool ledger_exists = fs::exists(ledger_path, ec);
+  if (ec) {
+    return absl::InternalError(
+        absl::StrFormat("Cannot stat adoption ledger %s: %s",
+                        ledger_path.string(), ec.message()));
+  }
+  if (ledger_exists) {
+    if (!fs::is_regular_file(ledger_path, ec) || ec) {
+      return absl::FailedPreconditionError(
+          absl::StrFormat("Adoption ledger path is not a regular file: %s",
+                          ledger_path.string()));
+    }
+    ASSIGN_OR_RETURN(existing, ReadLedgerFileBytes(ledger_path));
+    if (!existing.empty() && existing.back() != '\n') {
+      existing.push_back('\n');
+    }
+  }
+  existing.append(record_json.data(), record_json.size());
+  existing.push_back('\n');
+  return WriteProjectFileAtomically(ledger_path.string(), existing,
+                                    /*replace_existing=*/true);
+}
+
+absl::Status AppendRomAdoptionLedgerRecord(
+    const std::filesystem::path& ledger_path,
+    const RomAdoptionLedgerRecord& record) {
+  ASSIGN_OR_RETURN(const std::string record_json,
+                   FormatRomAdoptionLedgerRecordJson(record));
+  return AppendRomAdoptionLedgerLine(ledger_path, record_json);
 }
 
 }  // namespace yaze::project

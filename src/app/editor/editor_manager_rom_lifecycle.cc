@@ -694,12 +694,16 @@ absl::Status EditorManager::ReloadProjectRomImpl(bool discard_unsaved) {
   std::optional<project::YazeProject> previous_project_context;
   std::string adopted_rom_hash;
   std::string adopted_rom_sha1;
+  std::string adopted_rom_crc32;
+  std::string previous_expected_hash;
   std::string adopted_spec_sha1;
   if (current_project_.project_opened() &&
       current_project_.rom_metadata.adopt_hash_on_open) {
     project::YazeProject candidate = current_project_;
+    previous_expected_hash = candidate.rom_metadata.expected_hash;
     const auto hashes = util::ComputeRomIdentityHashes(replacement_rom.data(),
                                                        replacement_rom.size());
+    adopted_rom_crc32 = hashes.crc32;
     const std::string record = project::RomHashToRecordOnOpen(
         candidate.rom_metadata.expected_hash, hashes.sha1, hashes.crc32);
     if (!record.empty() && record != candidate.rom_metadata.expected_hash) {
@@ -772,6 +776,7 @@ absl::Status EditorManager::ReloadProjectRomImpl(bool discard_unsaved) {
         !current_project_.CheckDescriptorUnchangedOnDisk().ok()) {
       (void)current_project_.RefreshDescriptorBaselineFromDisk();
     }
+    bool rom_descriptor_updated = false;
     if (!adopted_rom_hash.empty()) {
       if (!current_project_.filepath.empty() &&
           current_project_.format == project::ProjectFormat::kYazeNative &&
@@ -780,6 +785,7 @@ absl::Status EditorManager::ReloadProjectRomImpl(bool discard_unsaved) {
             "rom", "expected_hash", adopted_rom_hash);
         if (st.ok()) {
           current_project_.rom_metadata.expected_hash = adopted_rom_hash;
+          rom_descriptor_updated = true;
         } else {
           LOG_WARN("EditorManager",
                    "Reload ROM expected_hash update skipped: %s",
@@ -787,7 +793,9 @@ absl::Status EditorManager::ReloadProjectRomImpl(bool discard_unsaved) {
         }
       } else {
         current_project_.rom_metadata.expected_hash = adopted_rom_hash;
-        (void)current_project_.Save();
+        if (current_project_.Save().ok()) {
+          rom_descriptor_updated = true;
+        }
       }
     }
     if (!adopted_spec_sha1.empty()) {
@@ -804,14 +812,27 @@ absl::Status EditorManager::ReloadProjectRomImpl(bool discard_unsaved) {
         (void)current_project_.Save();
       }
     }
+    std::string old_manifest_sha1;
+    std::string new_manifest_sha1;
     if (adopted_rom_sha1.size() == 40 && !current_project_.filepath.empty()) {
       const auto bundle =
           std::filesystem::path(current_project_.filepath).parent_path();
       if (bundle.extension() == ".yazeproj" &&
           std::filesystem::exists(bundle / "manifest.json")) {
-        (void)project::UpdateBundleManifestRomChecksum(bundle,
-                                                       adopted_rom_sha1);
+        old_manifest_sha1 = project::ReadBundleManifestRomSha1(bundle);
+        new_manifest_sha1 = old_manifest_sha1;
+        if (project::UpdateBundleManifestRomChecksum(bundle, adopted_rom_sha1)
+                .ok()) {
+          new_manifest_sha1 = adopted_rom_sha1;
+        }
       }
+    }
+    if (rom_descriptor_updated || old_manifest_sha1 != new_manifest_sha1) {
+      RecordGuiRomAdoptionLedger(
+          current_project_.filepath, reload_path, previous_expected_hash,
+          current_project_.rom_metadata.expected_hash, old_manifest_sha1,
+          new_manifest_sha1, adopted_rom_crc32,
+          "gui: adopt_hash_on_open (reload)");
     }
     if (auto* reloaded_session = session_coordinator_->GetActiveRomSession();
         reloaded_session && reloaded_session->project_context) {

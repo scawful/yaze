@@ -1404,7 +1404,8 @@ void EditorManager::MaybeAdoptRomHashOnOpen() {
   const std::string record = project::RomHashToRecordOnOpen(
       previous, sha1, rom_lifecycle_.current_rom_hash());
   if (!record.empty()) {
-    if (auto status = RecordProjectRomHash(record); !status.ok()) {
+    if (auto status = RecordProjectRomHash(record, "gui: adopt_hash_on_open");
+        !status.ok()) {
       LOG_WARN("EditorManager", "ROM hash adopt failed: %s",
                std::string(status.message()).c_str());
       toast_manager_.Show(
@@ -1422,10 +1423,25 @@ void EditorManager::MaybeAdoptRomHashOnOpen() {
       std::filesystem::path(current_project_.filepath).parent_path();
   if (sha1.size() == 40 && bundle.extension() == ".yazeproj" &&
       std::filesystem::exists(bundle / "manifest.json")) {
+    const std::string old_manifest_sha1 =
+        project::ReadBundleManifestRomSha1(bundle);
     if (auto status = project::UpdateBundleManifestRomChecksum(bundle, sha1);
         !status.ok()) {
       LOG_WARN("EditorManager", "manifest romChecksum not updated: %s",
                std::string(status.message()).c_str());
+    } else if (record.empty() && old_manifest_sha1 != sha1) {
+      std::string rom_path;
+      if (auto* rom = GetCurrentRom();
+          rom != nullptr && !rom->filename().empty()) {
+        rom_path = rom->filename();
+      } else if (!current_project_.rom_filename.empty()) {
+        rom_path =
+            current_project_.GetAbsolutePath(current_project_.rom_filename);
+      }
+      RecordGuiRomAdoptionLedger(current_project_.filepath, rom_path, previous,
+                                 previous, old_manifest_sha1, sha1,
+                                 rom_lifecycle_.current_rom_hash(),
+                                 "gui: adopt_hash_on_open");
     }
   }
   if (rom_changed && !record.empty()) {
