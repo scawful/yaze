@@ -28,6 +28,10 @@ python3 -B scripts/pixel_art/dungeon_inventory.py --refresh-pins --dry-run \
 python3 -B scripts/pixel_art/dungeon_inventory.py --refresh-pins \
   --family-bindings scripts/pixel_art/contracts/dungeon_object_families.json
 
+# Pass --accept-reviewed-counts only after reviewing REVIEW_REQUIRED count/range changes.
+python3 -B scripts/pixel_art/dungeon_inventory.py --refresh-pins --accept-reviewed-counts \
+  --family-bindings scripts/pixel_art/contracts/dungeon_object_families.json
+
 # Focused positive and failure controls, including changed-source rejection.
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
   -s scripts/pixel_art/tests -p 'test_dungeon_inventory.py' -v
@@ -114,7 +118,12 @@ diff and any `REVIEW_REQUIRED` notices on `stderr`, then rerun with
 `--refresh-pins` still enforces the full finite grammar, duplicate checks, and
 family/profile validation before writing; newly registered routines default to
 `UNCLASSIFIED_MULTIPURPOSE_PRIMITIVE` with `primary_family_id: null` until
-reviewed. The source contract's baseline commit stays distinct from the
+reviewed. Any change to `expected_counts` or `routine_range` prints
+`REVIEW_REQUIRED` notices and exits non-zero without writing unless
+`--accept-reviewed-counts` is passed after review. `--refresh-pins` preserves
+each JSON file's existing ASCII/UTF-8 escaping and warns on `stderr` when the
+Git working tree is dirty because `source_commit` is read from `HEAD`. The
+source contract's baseline commit stays distinct from the
 generated `checkout_commit`: unrelated later commits are allowed if all source
 fingerprints still match. A copied source tree without Git reports
 `checkout_commit: null`.
