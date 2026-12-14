@@ -1236,12 +1236,15 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
 
   std::string prop = absl::AsciiStrToLower(property);
   // Header bytes 10-13: staircase 1..4 destination rooms. Accept the
-  // dungeon-room-header field names (stairN_room) as aliases.
+  // dungeon-room-header names (stairN_room) and dungeon-room-diff names
+  // (staircaseN_room), plus short stairN / staircaseN aliases.
   int stair_index = -1;
   for (int i = 0; i < 4; ++i) {
-    const std::string name = absl::StrFormat("stair%d", i + 1);
-    if (prop == name || prop == name + "_room") {
-      prop = name;
+    const std::string short_name = absl::StrFormat("stair%d", i + 1);
+    const std::string long_name = absl::StrFormat("staircase%d", i + 1);
+    if (prop == short_name || prop == short_name + "_room" ||
+        prop == long_name || prop == long_name + "_room") {
+      prop = short_name;
       stair_index = i;
       break;
     }
@@ -1338,8 +1341,13 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
                     ? ZELDA3_BG2_DARK_ROOM
                     : static_cast<background2>(room.layer2_mode() & 0x07));
   } else {
-    const absl::Status property_status = absl::InvalidArgumentError(
-        absl::StrFormat("Unsupported property: %s", property));
+    const absl::Status property_status =
+        absl::InvalidArgumentError(absl::StrFormat(
+            "Unsupported property: %s (supported: palette, blockset, "
+            "spriteset, layout, layout_id, floor1, floor2, effect, tag1, "
+            "tag2, holewarp, dark, stair1..stair4, stair1_room..stair4_room, "
+            "staircase1..staircase4, staircase1_room..staircase4_room)",
+            property));
     formatter.AddField("status", "error");
     formatter.AddField("error", std::string(property_status.message()));
     formatter.EndObject();

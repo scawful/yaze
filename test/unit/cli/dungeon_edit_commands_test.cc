@@ -2171,45 +2171,60 @@ TEST(DungeonNativeObjectRouteTest, RoomStairPropertiesChangeOneHeaderByte) {
     return std::make_pair(status, output);
   };
 
-  // Header bytes 10-13 are the stair1..stair4 destination rooms; accept both
-  // the short names and the dungeon-room-header field names.
+  // Header bytes 10-13 are the stair1..stair4 destination rooms; accept the
+  // short names, dungeon-room-header names (stairN_room), and
+  // dungeon-room-diff names (staircaseN / staircaseN_room).
   for (int slot = 0; slot < 4; ++slot) {
-    for (const char* suffix : {"", "_room"}) {
-      const std::string property =
-          absl::StrFormat("stair%d%s", slot + 1, suffix);
-      SCOPED_TRACE(property);
-      const size_t field_pc =
-          static_cast<size_t>(kRoomHeaderDataPc + 10 + slot);
-      const uint8_t original = kRoomHeaderSentinel[10 + slot];
-      const uint8_t edited = static_cast<uint8_t>(original ^ 0x5A);
-      auto [status, output] =
-          set_prop(property, absl::StrFormat("0x%02X", edited));
-      ASSERT_TRUE(status.ok()) << status << output;
-      const auto out =
-          nlohmann::json::parse(output).at("Dungeon Room Property Set");
-      EXPECT_EQ(out.at("layout"), "native");
-      EXPECT_EQ(out.at("verified_reload"), true);
-      EXPECT_EQ(out.at("changed_bytes"), 1);
-      for (size_t pc = 0; pc < before.size(); ++pc) {
-        if (pc == field_pc) {
-          EXPECT_EQ(rom.vector()[pc], edited);
-        } else {
-          EXPECT_EQ(rom.vector()[pc], before[pc])
-              << absl::StrFormat("0x%06X", pc);
+    for (const char* prefix : {"stair", "staircase"}) {
+      for (const char* suffix : {"", "_room"}) {
+        const std::string property =
+            absl::StrFormat("%s%d%s", prefix, slot + 1, suffix);
+        SCOPED_TRACE(property);
+        const size_t field_pc =
+            static_cast<size_t>(kRoomHeaderDataPc + 10 + slot);
+        const uint8_t original = kRoomHeaderSentinel[10 + slot];
+        const uint8_t edited = static_cast<uint8_t>(original ^ 0x5A);
+        auto [status, output] =
+            set_prop(property, absl::StrFormat("0x%02X", edited));
+        ASSERT_TRUE(status.ok()) << status << output;
+        const auto out =
+            nlohmann::json::parse(output).at("Dungeon Room Property Set");
+        EXPECT_EQ(out.at("layout"), "native");
+        EXPECT_EQ(out.at("verified_reload"), true);
+        EXPECT_EQ(out.at("changed_bytes"), 1);
+        for (size_t pc = 0; pc < before.size(); ++pc) {
+          if (pc == field_pc) {
+            EXPECT_EQ(rom.vector()[pc], edited);
+          } else {
+            EXPECT_EQ(rom.vector()[pc], before[pc])
+                << absl::StrFormat("0x%06X", pc);
+          }
         }
-      }
-      EXPECT_EQ(ReadFile(cleanup.rom_path), rom.vector());
-      EXPECT_EQ(zelda3::LoadRoomFromRom(&rom, 0).staircase_room(slot), edited);
+        EXPECT_EQ(ReadFile(cleanup.rom_path), rom.vector());
+        EXPECT_EQ(zelda3::LoadRoomFromRom(&rom, 0).staircase_room(slot),
+                  edited);
 
-      auto [restore_status, restore_output] =
-          set_prop(property, absl::StrFormat("0x%02X", original));
-      ASSERT_TRUE(restore_status.ok()) << restore_status << restore_output;
-      EXPECT_EQ(rom.vector(), before);
+        auto [restore_status, restore_output] =
+            set_prop(property, absl::StrFormat("0x%02X", original));
+        ASSERT_TRUE(restore_status.ok()) << restore_status << restore_output;
+        EXPECT_EQ(rom.vector(), before);
+      }
     }
   }
 
   auto [bad_status, bad_output] = set_prop("stair2", "0x100");
   EXPECT_EQ(bad_status.code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(rom.vector(), before);
+
+  auto [bad_long_status, bad_long_output] =
+      set_prop("staircase1_room", "0x100");
+  EXPECT_EQ(bad_long_status.code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(rom.vector(), before);
+
+  auto [unknown_status, unknown_output] = set_prop("staircase5_room", "0x5E");
+  EXPECT_EQ(unknown_status.code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(std::string(unknown_status.message()),
+              HasSubstr("staircase1_room..staircase4_room"));
   EXPECT_EQ(rom.vector(), before);
 }
 
