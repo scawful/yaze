@@ -17,6 +17,7 @@ class Rom;
 
 namespace yaze::zelda3 {
 class Room;
+class RoomObjectLabelTable;
 }  // namespace yaze::zelda3
 
 namespace yaze::cli::handlers {
@@ -29,6 +30,12 @@ struct RoomDiffObject {
   int y = 0;
   int size = 0;
   int layer = 0;
+  // Display name and its source ("vanilla", "custom" or "unknown"). Not part
+  // of object identity; JSON output only.
+  std::string name;
+  std::string name_source;
+  // Catalog name when a project label replaced it; empty otherwise.
+  std::string vanilla_name;
   // Hit-test bounds in 8px tiles. Width 0 means "not computed"; only the
   // overlay output needs them.
   int bounds_x = 0;
@@ -244,8 +251,9 @@ std::string RoomDiffOverlayJson(const std::vector<RoomDiffResult>& diffs,
 
 // Converts a loaded room (header, objects, torches, blocks, sprites) into the
 // diff view. `with_bounds` computes object hit-test bounds for the overlay.
-RoomDiffSnapshot MakeRoomDiffSnapshot(const zelda3::Room& room, int room_id,
-                                      bool with_bounds);
+RoomDiffSnapshot MakeRoomDiffSnapshot(
+    const zelda3::Room& room, int room_id, bool with_bounds,
+    const zelda3::RoomObjectLabelTable* object_labels = nullptr);
 
 // Loads one room with the shared Room loaders and converts it.
 absl::StatusOr<RoomDiffSnapshot> LoadRoomDiffSnapshot(Rom* rom, int room_id,
@@ -273,7 +281,8 @@ class DungeonRoomDiffCommandHandler : public resources::CommandHandler {
            "[--rooms <hex id,...>] [--all] [--emit-overlay <path.json>] "
            "[--graphics-entrance <hex id>] [--animated-frame <0|1|2>] "
            "[--project-context <project.yaze>] [--no-project-wall-kits] "
-           "[--sprite-registry <path>] [--format <json|text>]";
+           "[--sprite-registry <path>] [--object-labels <object_labels.json>] "
+           "[--format <json|text>]";
   }
   std::string GetDefaultFormat() const override { return "text"; }
   // No title: text mode prints only the change sentences.

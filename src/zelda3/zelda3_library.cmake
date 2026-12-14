@@ -68,6 +68,7 @@ set(
   zelda3/dungeon/room_layout.cc
   zelda3/dungeon/room_links.cc
   zelda3/dungeon/room_object.cc
+  zelda3/dungeon/room_object_labels.cc
   zelda3/dungeon/dungeon_design_audit.cc
   zelda3/dungeon/dungeon_fun_metrics.cc
   zelda3/dungeon/dungeon_action_route.cc

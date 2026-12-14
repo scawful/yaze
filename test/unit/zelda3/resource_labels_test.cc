@@ -11,6 +11,7 @@
 #include "gtest/gtest.h"
 #include "unique_temp_path.h"
 #include "zelda3/dungeon/room_object.h"
+#include "zelda3/dungeon/room_object_labels.h"
 #include "zelda3/sprite/sprite.h"
 #include "zelda3/zelda3_labels.h"
 
@@ -455,6 +456,87 @@ TEST(TileTypeNamesTest, CustomHookNamesReplaceOnlyCustomAllocations) {
   EXPECT_EQ(oracle[0x20], "Pit");
   EXPECT_EQ(oracle[0xD8], vanilla[0xD8]);
   EXPECT_EQ(oracle[0xEA], vanilla[0xEA]);
+}
+
+// Agents once called the 0x121 barrels in Oracle room $AF "ice pillars"
+// because the object list printed ids without names.
+TEST(RoomObjectNameTest, ResolvesVanillaCatalogNamesAcrossSubtypes) {
+  const auto barrel = ResolveRoomObjectName(0x121);
+  EXPECT_EQ(barrel.name, "Barrel");
+  EXPECT_EQ(barrel.source, RoomObjectNameSource::kVanilla);
+  EXPECT_TRUE(barrel.vanilla_name.empty());
+  EXPECT_EQ(ResolveRoomObjectName(0x12D).name, "Interroom stairs (up)");
+  EXPECT_EQ(ResolveRoomObjectName(0x11C).name, "Large brazier");
+  // Type 1 and Type 3 samples.
+  EXPECT_EQ(ResolveRoomObjectName(0x000).name, "Ceiling ↔");
+  EXPECT_EQ(ResolveRoomObjectName(0xF80).name, "Waterfall face (empty)");
+  EXPECT_EQ(ResolveRoomObjectName(0xFAB).name, "Liftable pot (glove)");
+  EXPECT_STREQ(FindVanillaObjectName(0x121), "Barrel");
+  EXPECT_STREQ(RoomObjectNameSourceString(RoomObjectNameSource::kVanilla),
+               "vanilla");
+  EXPECT_STREQ(RoomObjectNameSourceString(RoomObjectNameSource::kCustom),
+               "custom");
+}
+
+TEST(RoomObjectNameTest, OutOfRangeIdsAreUnknownNotGuessed) {
+  // 0xF8-0xFF are Type 3 marker bytes, 0x140+ is past the Type 2 table and
+  // 0x200-0xF7F is not a decoded object id.
+  for (const int id : {0x0F8, 0x140, 0x150, 0x200, 0x7FF, -1}) {
+    EXPECT_EQ(FindVanillaObjectName(id), nullptr) << id;
+    EXPECT_EQ(ResolveRoomObjectName(id).source, RoomObjectNameSource::kUnknown)
+        << id;
+  }
+  EXPECT_EQ(ResolveRoomObjectName(0x150).name, "Unknown 0x150");
+  EXPECT_EQ(ResolveRoomObjectName(0x0F8).name, "Unknown 0x0F8");
+  EXPECT_STREQ(RoomObjectNameSourceString(RoomObjectNameSource::kUnknown),
+               "unknown");
+}
+
+TEST(RoomObjectNameTest, TableObjectsAndExpandedRecordsAreNotCatalogIds) {
+  RoomObject torch(0x150, 4, 4, 0, 0);
+  torch.set_options(ObjectOption::Torch);
+  EXPECT_EQ(ResolveRoomObjectName(torch, nullptr).name, "Lightable torch");
+  RoomObject block(0xE00, 4, 4, 0, 0);
+  block.set_options(ObjectOption::Block);
+  EXPECT_EQ(ResolveRoomObjectName(block, nullptr).name, "Pushable block");
+
+  // A $F7 record without a catalog must not report the vanilla 0xF7 name.
+  RoomObject expanded(0xF7, 4, 4, 0, 0);
+  expanded.is_expanded_ = true;
+  expanded.expanded_id_ = 0x012;
+  const auto name = ResolveRoomObjectName(expanded, nullptr);
+  EXPECT_EQ(name.name, "Unknown expanded 0x012");
+  EXPECT_EQ(name.source, RoomObjectNameSource::kUnknown);
+}
+
+TEST(RoomObjectLabelTableTest, LoadsProjectNamesForRepurposedIds) {
+  auto table = RoomObjectLabelTable::LoadFromString(R"({
+    "schema_version": 1,
+    "objects": [
+      {"id": "0x11C", "name": "Minish pot", "note": "portal"},
+      {"id": 3971, "name": "Decimal id"}
+    ]})");
+  ASSERT_TRUE(table.ok()) << table.status();
+  ASSERT_NE(table->Find(0x11C), nullptr);
+  EXPECT_EQ(*table->Find(0x11C), "Minish pot");
+  ASSERT_NE(table->Find(0xF83), nullptr);
+  EXPECT_EQ(table->Find(0x121), nullptr);
+  EXPECT_EQ(table->size(), 2u);
+}
+
+TEST(RoomObjectLabelTableTest, RejectsMalformedTables) {
+  for (const char* text : {
+           R"({"objects": [{"id": "0x11C"}]})",
+           R"({"objects": [{"id": "0x300", "name": "Not decoded"}]})",
+           R"({"objects": [{"id": "0x11C", "name": ""}]})",
+           R"({"objects": [{"id": "0x11C", "name": "A"},
+                           {"id": "0x11C", "name": "B"}]})",
+           R"({"schema_version": 2, "objects": []})",
+           R"({"labels": []})",
+           "not json",
+       }) {
+    EXPECT_FALSE(RoomObjectLabelTable::LoadFromString(text).ok()) << text;
+  }
 }
 
 }  // namespace yaze::zelda3

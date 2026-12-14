@@ -3,11 +3,14 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
+#include <utility>
 
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/room_object.h"
+#include "zelda3/dungeon/room_object_labels.h"
 
 namespace yaze::zelda3 {
 
@@ -66,6 +69,37 @@ inline DungeonObjectLabel ResolveDungeonObjectLabel(
     }
   }
   return {GetObjectName(object_id)};
+}
+
+// Name for a decoded room object as list/diff tools print it. Expanded ($F7)
+// records use `catalog`. For other ids a hack name wins (the code-verified
+// label above, then the project's `labels` table) with the vanilla name kept in
+// vanilla_name; otherwise the vanilla catalog ("Unknown 0x###" when it has no
+// entry).
+inline RoomObjectName ResolveRoomObjectDisplayName(
+    const RoomObject& object, int room_id, const project::YazeProject* project,
+    const Rom* rom, const ExpandedEntityCatalog* catalog,
+    const RoomObjectLabelTable* labels = nullptr) {
+  RoomObjectName resolved = ResolveRoomObjectName(object, catalog);
+  const bool special =
+      (object.options() & (ObjectOption::Torch | ObjectOption::Block)) !=
+      ObjectOption::Nothing;
+  if (object.is_expanded_ || special)
+    return resolved;
+  const auto label =
+      ResolveDungeonObjectLabel(object.id_, room_id, project, rom);
+  const std::string* project_name =
+      labels != nullptr ? labels->Find(object.id_) : nullptr;
+  std::string custom;
+  if (std::string_view(label.source) != "vanilla_object_catalog") {
+    custom = label.name;
+  } else if (project_name != nullptr) {
+    custom = *project_name;
+  } else {
+    return resolved;
+  }
+  return {std::move(custom), RoomObjectNameSource::kCustom,
+          std::move(resolved.name)};
 }
 
 }  // namespace yaze::zelda3

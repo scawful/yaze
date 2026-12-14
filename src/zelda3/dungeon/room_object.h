@@ -838,6 +838,36 @@ inline int GetObjectSubtype(int object_id) {
   return 0;  // Unknown
 }
 
+// Where a resolved object name came from. Tools print these as "vanilla",
+// "custom" (expanded catalog or hack label) and "unknown" (no catalog entry).
+enum class RoomObjectNameSource { kVanilla, kCustom, kUnknown };
+
+const char* RoomObjectNameSourceString(RoomObjectNameSource source);
+
+struct RoomObjectName {
+  std::string name;
+  RoomObjectNameSource source = RoomObjectNameSource::kUnknown;
+  // Set when a project name replaced the vanilla catalog name of the same id
+  // (a repurposed vanilla object). Empty otherwise.
+  std::string vanilla_name;
+};
+
+// The vanilla catalog entry for a decoded object id (Type 1 0x000-0x0FF,
+// Type 2 0x100-0x1FF, Type 3 0xF80-0xFFF), or nullptr when the id has no
+// entry. The pointer refers to static storage.
+const char* FindVanillaObjectName(int object_id);
+
+// Vanilla catalog name for `object_id`; an id without an entry resolves to
+// "Unknown 0x###" with source kUnknown.
+RoomObjectName ResolveRoomObjectName(int object_id);
+
+// As above, but an expanded ($F7) object resolves through `catalog`: its
+// display name (source kCustom) when the catalog defines it, else
+// "Unknown expanded 0x###" (kUnknown). Never reports the vanilla $F7 entry for
+// an expanded record.
+RoomObjectName ResolveRoomObjectName(const RoomObject& object,
+                                     const ExpandedEntityCatalog* catalog);
+
 }  // namespace zelda3
 }  // namespace yaze
 

@@ -27,6 +27,7 @@
 #include "cli/handlers/game/dungeon_expanded_commands.h"
 #include "cli/handlers/game/entity_diff.h"
 #include "cli/util/hex_util.h"
+#include "hacks/oracle/dungeon_object_label.h"
 #include "nlohmann/json.hpp"
 #include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
@@ -431,6 +432,11 @@ json ObjectJson(const RoomDiffObjectRef& ref) {
   entry["index"] = ref.index;
   entry["kind"] = ref.object.kind;
   entry["id"] = HexId(ref.object.id);
+  entry["name"] = ref.object.name;
+  entry["name_source"] = ref.object.name_source;
+  if (!ref.object.vanilla_name.empty()) {
+    entry["vanilla_name"] = ref.object.vanilla_name;
+  }
   entry["x"] = ref.object.x;
   entry["y"] = ref.object.y;
   entry["size"] = HexId(ref.object.size);
@@ -508,6 +514,11 @@ json BuildRoomDiffJson(const RoomDiffResult& diff) {
     json entry;
     entry["kind"] = change.after.object.kind;
     entry["id"] = HexId(change.after.object.id);
+    entry["name"] = change.after.object.name;
+    entry["name_source"] = change.after.object.name_source;
+    if (!change.after.object.vanilla_name.empty()) {
+      entry["vanilla_name"] = change.after.object.vanilla_name;
+    }
     entry["size"] = HexId(change.after.object.size);
     entry["from"] = ObjectPlaceJson(change.before);
     entry["to"] = ObjectPlaceJson(change.after);
@@ -518,6 +529,11 @@ json BuildRoomDiffJson(const RoomDiffResult& diff) {
     json entry;
     entry["kind"] = change.after.object.kind;
     entry["id"] = HexId(change.after.object.id);
+    entry["name"] = change.after.object.name;
+    entry["name_source"] = change.after.object.name_source;
+    if (!change.after.object.vanilla_name.empty()) {
+      entry["vanilla_name"] = change.after.object.vanilla_name;
+    }
     entry["x"] = change.after.object.x;
     entry["y"] = change.after.object.y;
     entry["layer"] = change.after.object.layer;
@@ -1355,8 +1371,9 @@ std::string RoomDiffOverlayJson(const std::vector<RoomDiffResult>& diffs,
   return root.dump(2);
 }
 
-RoomDiffSnapshot MakeRoomDiffSnapshot(const zelda3::Room& room, int room_id,
-                                      bool with_bounds) {
+RoomDiffSnapshot MakeRoomDiffSnapshot(
+    const zelda3::Room& room, int room_id, bool with_bounds,
+    const zelda3::RoomObjectLabelTable* object_labels) {
   RoomDiffSnapshot snapshot;
   snapshot.room_id = room_id;
 
@@ -1375,6 +1392,12 @@ RoomDiffSnapshot MakeRoomDiffSnapshot(const zelda3::Room& room, int room_id,
     entry.y = object.y();
     entry.size = object.size();
     entry.layer = object.GetLayerValue();
+    const auto name = zelda3::ResolveRoomObjectDisplayName(
+        object, room_id, nullptr, room.rom(), room.expanded_catalog(),
+        object_labels);
+    entry.name = name.name;
+    entry.name_source = zelda3::RoomObjectNameSourceString(name.source);
+    entry.vanilla_name = name.vanilla_name;
     if (with_bounds) {
       if (entry.kind == "object") {
         const auto [bounds_x, bounds_y, bounds_w, bounds_h] =
@@ -1465,7 +1488,8 @@ RoomDiffSnapshot MakeRoomDiffSnapshot(const zelda3::Room& room, int room_id,
 absl::StatusOr<RoomDiffSnapshot> LoadRoomDiffSnapshot(
     Rom* rom, int room_id, bool with_bounds,
     const zelda3::ExpandedEntityCatalog* expanded_catalog = nullptr,
-    bool expanded_object_records = false) {
+    bool expanded_object_records = false,
+    const zelda3::RoomObjectLabelTable* object_labels = nullptr) {
   if (rom == nullptr || !rom->is_loaded()) {
     return absl::FailedPreconditionError("ROM is not loaded");
   }
@@ -1482,7 +1506,7 @@ absl::StatusOr<RoomDiffSnapshot> LoadRoomDiffSnapshot(
   room.LoadTorches();
   room.LoadBlocks();
   room.LoadSprites();
-  return MakeRoomDiffSnapshot(room, room_id, with_bounds);
+  return MakeRoomDiffSnapshot(room, room_id, with_bounds, object_labels);
 }
 
 std::vector<int> RoomDiffObjectIds(const RoomDiffSnapshot& snapshot) {
@@ -1563,6 +1587,10 @@ absl::Status DungeonRoomDiffCommandHandler::Execute(
       ResolveExpandedRoomReadContext(baseline, parser, project_);
   const auto rom_expanded =
       ResolveExpandedRoomReadContext(*rom, parser, project_);
+  ASSIGN_OR_RETURN(const auto loaded_labels,
+                   LoadRoomObjectLabels(parser, project_));
+  // A discovered table that does not parse was reported on stderr.
+  const zelda3::RoomObjectLabelTable* object_labels = loaded_labels.get();
 
   std::vector<RoomDiffResult> diffs;
   diffs.reserve(room_ids.size());
@@ -1572,13 +1600,13 @@ absl::Status DungeonRoomDiffCommandHandler::Execute(
     const int room_id = room_ids[index];
     ASSIGN_OR_RETURN(
         const RoomDiffSnapshot before,
-        LoadRoomDiffSnapshot(&baseline, room_id, with_bounds,
-                             baseline_expanded.catalog(),
-                             baseline_expanded.expanded_object_records));
-    ASSIGN_OR_RETURN(
-        const RoomDiffSnapshot after,
-        LoadRoomDiffSnapshot(rom, room_id, with_bounds, rom_expanded.catalog(),
-                             rom_expanded.expanded_object_records));
+        LoadRoomDiffSnapshot(
+            &baseline, room_id, with_bounds, baseline_expanded.catalog(),
+            baseline_expanded.expanded_object_records, object_labels));
+    ASSIGN_OR_RETURN(const RoomDiffSnapshot after,
+                     LoadRoomDiffSnapshot(
+                         rom, room_id, with_bounds, rom_expanded.catalog(),
+                         rom_expanded.expanded_object_records, object_labels));
     diffs.push_back(DiffRoomSnapshots(before, after));
     if (!diffs.back().HasDataChanges()) {
       art_object_ids[index] = RoomDiffObjectIds(after);

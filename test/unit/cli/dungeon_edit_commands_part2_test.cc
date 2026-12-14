@@ -732,6 +732,161 @@ TEST(DungeonEditCommandsTest, DescribeRoomKeepsUnicodeObjectNames) {
   EXPECT_EQ(rom.vector(), before);
 }
 
+// Room $AF's 0x121 barrels were once reported as "ice pillars" because this
+// list printed ids without names.
+TEST(DungeonEditCommandsTest, ListObjectsNamesEveryObject) {
+  const auto root = test::UniqueTempPath("list_objects_names");
+  ASSERT_TRUE(std::filesystem::create_directories(root));
+  const absl::Cleanup cleanup = [&] {
+    std::filesystem::remove_all(root);
+  };
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+  const auto barrel =
+      zelda3::RoomObject(0x121, 50, 20, 0).EncodeObjectToBytes();
+  rom.mutable_data()[kObjectDataPc + 2] = barrel.b1;
+  rom.mutable_data()[kObjectDataPc + 3] = barrel.b2;
+  rom.mutable_data()[kObjectDataPc + 4] = barrel.b3;
+  const auto before = rom.vector();
+
+  const auto list = [&](std::vector<std::string> args) {
+    handlers::DungeonListObjectsCommandHandler handler;
+    args.insert(args.begin(), {"--room=0x00", "--format=json"});
+    std::string output;
+    const auto status = handler.Run(args, &rom, &output);
+    EXPECT_TRUE(status.ok()) << status;
+    return status.ok()
+               ? nlohmann::json::parse(output).at("Dungeon Room Objects")
+               : nlohmann::json();
+  };
+  const auto find = [](const nlohmann::json& objects, int id) {
+    for (const auto& object : objects) {
+      if (object.at("id") == id)
+        return object;
+    }
+    return nlohmann::json();
+  };
+
+  const auto plain = list({});
+  ASSERT_TRUE(plain.contains("objects"));
+  EXPECT_FALSE(plain.contains("object_labels"));
+  for (const auto& object : plain.at("objects")) {
+    EXPECT_FALSE(object.at("name").get<std::string>().empty()) << object;
+    EXPECT_TRUE(object.contains("name_source")) << object;
+    EXPECT_TRUE(object.contains("id_hex")) << object;  // existing field kept
+  }
+  const auto barrel_entry = find(plain.at("objects"), 0x121);
+  ASSERT_FALSE(barrel_entry.is_null());
+  EXPECT_EQ(barrel_entry.at("name"), "Barrel");
+  EXPECT_EQ(barrel_entry.at("name_source"), "vanilla");
+  EXPECT_FALSE(barrel_entry.contains("vanilla_name"));
+  EXPECT_EQ(find(plain.at("objects"), 0x112).at("name"),
+            zelda3::FindVanillaObjectName(0x112));
+  EXPECT_EQ(find(plain.at("objects"), 0xF92).at("name"),
+            zelda3::FindVanillaObjectName(0xF92));
+  const auto torch = find(plain.at("objects"), 0x150);
+  if (!torch.is_null()) {
+    EXPECT_EQ(torch.at("name"), "Lightable torch");
+  }
+
+  // A project table renames a repurposed vanilla id and keeps the vanilla
+  // name beside it.
+  const auto labels = root / "object_labels.json";
+  std::ofstream(labels)
+      << R"({"schema_version":1,"objects":[{"id":"0x112","name":"Hack pot"}]})";
+  const auto labeled = list({"--object-labels=" + labels.string()});
+  EXPECT_EQ(labeled.at("object_labels"), labels.string());
+  const auto renamed = find(labeled.at("objects"), 0x112);
+  EXPECT_EQ(renamed.at("name"), "Hack pot");
+  EXPECT_EQ(renamed.at("name_source"), "custom");
+  EXPECT_EQ(renamed.at("vanilla_name"), zelda3::FindVanillaObjectName(0x112));
+  EXPECT_EQ(find(labeled.at("objects"), 0x121).at("name_source"), "vanilla");
+
+  // describe-room uses the same table under its own name_source vocabulary.
+  handlers::DungeonDescribeRoomCommandHandler describe;
+  std::string output;
+  ASSERT_TRUE(describe
+                  .Run({"--room=0x00", "--include-objects", "--format=json",
+                        "--object-labels=" + labels.string()},
+                       &rom, &output)
+                  .ok());
+  const auto described = nlohmann::json::parse(output).at("objects");
+  EXPECT_EQ(described.at(0).at("name"), "Barrel");
+  EXPECT_EQ(described.at(0).at("name_source"), "vanilla_object_catalog");
+  EXPECT_EQ(described.at(1).at("name"), "Hack pot");
+  EXPECT_EQ(described.at(1).at("name_source"), "project_object_labels");
+  EXPECT_EQ(described.at(1).at("vanilla_name"),
+            zelda3::FindVanillaObjectName(0x112));
+
+  // A table found next to --manifest is used without --object-labels.
+  std::filesystem::create_directories(root / "Data/dungeons");
+  std::filesystem::copy_file(labels, root / "Data/dungeons/object_labels.json");
+  std::filesystem::create_directories(root / "Roms");
+  std::ofstream(root / "Roms/hack_manifest.json")
+      << R"({"manifest_version":3,"hack_name":"Test Hack"})";
+  const auto discovered =
+      list({"--manifest=" + (root / "Roms/hack_manifest.json").string()});
+  EXPECT_EQ(find(discovered.at("objects"), 0x112).at("name"), "Hack pot");
+
+  // A missing explicit table is an error, not a silent vanilla fallback.
+  handlers::DungeonListObjectsCommandHandler handler;
+  EXPECT_FALSE(handler
+                   .Run({"--room=0x00", "--format=json",
+                         "--object-labels=" + (root / "missing").string()},
+                        &rom, &output)
+                   .ok());
+  EXPECT_EQ(rom.vector(), before);
+}
+
+// A broken table found by discovery must not stop a read-only listing; the
+// same file passed explicitly is an error.
+TEST(DungeonEditCommandsTest, DiscoveredMalformedObjectLabelsWarnAndFallBack) {
+  const auto root = test::UniqueTempPath("list_objects_bad_labels");
+  ASSERT_TRUE(std::filesystem::create_directories(root / "Data/dungeons"));
+  ASSERT_TRUE(std::filesystem::create_directories(root / "Roms"));
+  const absl::Cleanup cleanup = [&] {
+    std::filesystem::remove_all(root);
+  };
+  const auto labels = root / "Data/dungeons/object_labels.json";
+  std::ofstream(labels) << R"({"objects": [{"id": "0x112"}]})";
+  const auto manifest = root / "Roms/hack_manifest.json";
+  std::ofstream(manifest) << R"({"manifest_version":3,"hack_name":"Test"})";
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+
+  handlers::DungeonListObjectsCommandHandler list;
+  std::string output;
+  const auto status = list.Run(
+      {"--room=0x00", "--format=json", "--manifest=" + manifest.string()}, &rom,
+      &output);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto result = nlohmann::json::parse(output).at("Dungeon Room Objects");
+  EXPECT_FALSE(result.contains("object_labels"));
+  EXPECT_THAT(result.at("object_labels_warning").get<std::string>(),
+              testing::HasSubstr(labels.string()));
+  for (const auto& object : result.at("objects")) {
+    if (object.at("id") == 0x112) {
+      EXPECT_EQ(object.at("name"), zelda3::FindVanillaObjectName(0x112));
+      EXPECT_EQ(object.at("name_source"), "vanilla");
+    }
+  }
+
+  handlers::DungeonDescribeRoomCommandHandler describe;
+  ASSERT_TRUE(describe
+                  .Run({"--room=0x00", "--include-objects", "--format=json",
+                        "--manifest=" + manifest.string()},
+                       &rom, &output)
+                  .ok());
+  EXPECT_TRUE(nlohmann::json::parse(output).contains("object_labels_warning"));
+
+  handlers::DungeonListObjectsCommandHandler explicit_list;
+  EXPECT_FALSE(explicit_list
+                   .Run({"--room=0x00", "--format=json",
+                         "--object-labels=" + labels.string()},
+                        &rom, &output)
+                   .ok());
+}
+
 TEST(DungeonEditCommandsTest, SetCollisionTileRejectsRoomIdOutOfRange) {
   handlers::DungeonSetCollisionTileCommandHandler handler;
   std::string output;
