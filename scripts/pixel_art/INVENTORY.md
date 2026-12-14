@@ -20,6 +20,14 @@ python3 -B scripts/pixel_art/dungeon_inventory.py \
   --family-bindings scripts/pixel_art/contracts/dungeon_object_families.json \
   --output /tmp/yaze-dungeon-inventory.json
 
+# Preview a reviewed pin refresh as a unified diff without writing any files.
+python3 -B scripts/pixel_art/dungeon_inventory.py --refresh-pins --dry-run \
+  --family-bindings scripts/pixel_art/contracts/dungeon_object_families.json
+
+# Apply a reviewed pin refresh after inspecting the dry-run diff and notices.
+python3 -B scripts/pixel_art/dungeon_inventory.py --refresh-pins \
+  --family-bindings scripts/pixel_art/contracts/dungeon_object_families.json
+
 # Focused positive and failure controls, including changed-source rejection.
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
   -s scripts/pixel_art/tests -p 'test_dungeon_inventory.py' -v
@@ -82,7 +90,9 @@ captures all 19 source files and checks **every fingerprint before parsing any
 of that captured C++ text**. It then parses those captured bytes, avoiding a
 second source read during extraction. `SOURCE_FINGERPRINT_MISMATCH` lists the
 changed or missing sources and prevents output creation. Source comments count
-as drift too. There is no automatic fingerprint refresh.
+as drift too. There is no automatic fingerprint refresh during `--check` or
+inventory generation; refreshing pins requires an explicit `--refresh-pins`
+invocation.
 
 The extractor accepts a finite grammar: literal map assignments, bounded
 inclusive range/list loops, complete designated routine registrations, literal
@@ -98,10 +108,16 @@ so `python -O` does not disable validation.
 
 When intended renderer changes invalidate the pins, review the new definitions,
 update the finite grammar and dispatcher annotations where needed, then refresh
-the contract deliberately and rerun the focused tests. The source contract's
-baseline commit stays distinct from the generated `checkout_commit`: unrelated
-later commits are allowed if all source fingerprints still match. A copied
-source tree without Git reports `checkout_commit: null`.
+the contract deliberately with `--refresh-pins --dry-run` (review the unified
+diff and any `REVIEW_REQUIRED` notices on `stderr`, then rerun with
+`--refresh-pins` to write atomically) and rerun the focused tests.
+`--refresh-pins` still enforces the full finite grammar, duplicate checks, and
+family/profile validation before writing; newly registered routines default to
+`UNCLASSIFIED_MULTIPURPOSE_PRIMITIVE` with `primary_family_id: null` until
+reviewed. The source contract's baseline commit stays distinct from the
+generated `checkout_commit`: unrelated later commits are allowed if all source
+fingerprints still match. A copied source tree without Git reports
+`checkout_commit: null`.
 
 The `9a0316176ed5668d12c5135be757f3adc83578c2` source review updates the
 earlier `15e137bc2df7531f677cad407c166d142c7cb33c` pins for two intended
