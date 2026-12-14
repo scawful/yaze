@@ -589,5 +589,172 @@ TEST(ExpandedTablesLayoutTest, ExpandedChests512WorksOnNativeLayout) {
   EXPECT_FALSE(verify_room.GetChests()[0].size);
 }
 
+void SeedPreOosxOverflowEntrances(std::vector<uint8_t>* rom) {
+  ASSERT_GE(rom->size(), rom::kPreOosxOwEntranceExtPc +
+                             3u * rom::kExpandedOwEntranceMinExtPlaneBytes);
+  (*rom)[kOverworldEntranceExpandedFlagPos] = 0xB8;
+  for (int i = 0; i < kNumOverworldEntrances; ++i) {
+    Put16(rom, kOverworldEntranceMap + i * 2, 0x0000);
+    Put16(rom, kOverworldEntrancePos + i * 2, 0x0100);
+    (*rom)[kOverworldEntranceEntranceId + i] = static_cast<uint8_t>(i & 0x7F);
+  }
+  const size_t ext_pc = rom::kPreOosxOwEntranceExtPc;
+  std::fill(
+      rom->begin() + ext_pc,
+      rom->begin() + ext_pc + 3u * rom::kExpandedOwEntranceMinExtPlaneBytes,
+      0xFF);
+  struct SeedRow {
+    uint16_t screen;
+    uint16_t pos;
+    uint8_t ent_id;
+  };
+  constexpr std::array<SeedRow, 6> kRows = {{
+      {0x0063, 0x035C, 0x33},
+      {0x0063, 0x0360, 0x33},
+      {0x0063, 0x0362, 0x33},
+      {0x0018, 0x10BC, 0x87},
+      {0x0090, 0x031E, 0x88},
+      {0x00A0, 0x08CE, 0x47},
+  }};
+  for (size_t s = 0; s < kRows.size(); ++s) {
+    Put16(rom, ext_pc + s * 2u, kRows[s].screen);
+    Put16(rom, ext_pc + rom::kExpandedOwEntranceMinExtPlaneBytes + s * 2u,
+          kRows[s].pos);
+    (*rom)[ext_pc + 2u * rom::kExpandedOwEntranceMinExtPlaneBytes + s] =
+        kRows[s].ent_id;
+  }
+}
+
+TEST(ExpandedTablesLayoutTest,
+     PreOosxOverflowEntrancesLoadSaveAndRefuseInvalidSlots) {
+  std::vector<uint8_t> data(0x400000, 0);
+  SeedPreOosxOverflowEntrances(&data);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+
+  const auto oosx = rom::InspectExpandedTables(rom);
+  ASSERT_TRUE(oosx.ok());
+  EXPECT_FALSE(oosx->has_value());
+
+  const auto split = rom::InspectSplitOverworldEntrances(rom);
+  ASSERT_TRUE(split.ok() && split->has_value());
+  EXPECT_TRUE((*split)->is_pre_oosx());
+  EXPECT_EQ((*split)->capacity, 256u);
+  EXPECT_EQ((*split)->base_count, 129u);
+  EXPECT_EQ((*split)->ext_map_pc(), rom::kPreOosxOwEntranceExtPc);
+
+  const auto profile = DetectOverworldRomProfile(rom);
+  EXPECT_FALSE(profile.has_expanded_tables);
+  EXPECT_TRUE(profile.has_expanded_entrances);
+  EXPECT_FALSE(profile.holes_merged_with_entrances);
+
+  auto entrances_or = LoadEntrances(&rom);
+  ASSERT_TRUE(entrances_or.ok()) << entrances_or.status();
+  auto entrances = *entrances_or;
+  ASSERT_EQ(entrances.size(), 256u);
+  EXPECT_FALSE(entrances[132].deleted);
+  EXPECT_EQ(entrances[132].map_id_, 0x0018);
+  EXPECT_EQ(entrances[132].map_pos_, 0x10BC);
+  EXPECT_EQ(entrances[132].entrance_id_, 0x87);
+  EXPECT_TRUE(entrances[138].deleted);
+
+  // Author Maple's Home door on OW $6F (15,5) -> map_pos $029E, Ent $85.
+  entrances[138] = OverworldEntrance(/*x=*/512 * 7 + 16 * 15,
+                                     /*y=*/512 * 5 + 16 * 5,
+                                     /*entrance_id=*/0x85, /*map_id=*/0x6F,
+                                     /*map_pos=*/0x029E, /*hole=*/false);
+  entrances[138].deleted = false;
+  ASSERT_TRUE(SaveEntrances(&rom, entrances, /*expanded_entrances=*/true).ok());
+
+  EXPECT_EQ(Get16(rom.vector(), (*split)->ext_map_pc() + 9 * 2), 0x006F);
+  EXPECT_EQ(Get16(rom.vector(), (*split)->ext_pos_pc() + 9 * 2), 0x029E);
+  EXPECT_EQ(rom.vector()[(*split)->ext_id_pc() + 9], 0x85);
+  EXPECT_EQ(Get16(rom.vector(), (*split)->ext_map_pc() + 127 * 2), 0xFFFF);
+  EXPECT_EQ(Get16(rom.vector(), (*split)->ext_pos_pc() + 127 * 2), 0xFFFF);
+  EXPECT_EQ(rom.vector()[(*split)->ext_id_pc() + 127], 0xFF);
+
+  auto reloaded = LoadEntrances(&rom);
+  ASSERT_TRUE(reloaded.ok()) << reloaded.status();
+  EXPECT_FALSE((*reloaded)[138].deleted);
+  EXPECT_EQ((*reloaded)[138].map_id_, 0x006F);
+  EXPECT_EQ((*reloaded)[138].map_pos_, 0x029E);
+  EXPECT_EQ((*reloaded)[138].entrance_id_, 0x85);
+
+  // Refuse slots beyond game capacity (256) and refuse wiping slot 0 (row 129).
+  auto oversized = entrances;
+  oversized.push_back(OverworldEntrance());
+  EXPECT_EQ(SaveEntrances(&rom, oversized, true).code(),
+            absl::StatusCode::kInvalidArgument);
+
+  auto wipe_slot0 = entrances;
+  wipe_slot0[129].deleted = true;
+  EXPECT_EQ(SaveEntrances(&rom, wipe_slot0, true).code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  // Control: vanilla 2MB ROM with no overflow table stays at 129 rows.
+  std::vector<uint8_t> vanilla_bytes(0x200000, 0);
+  vanilla_bytes[kOverworldEntranceExpandedFlagPos] = 0xB8;
+  Rom vanilla;
+  ASSERT_TRUE(vanilla.LoadFromData(vanilla_bytes).ok());
+  const auto vanilla_split = rom::InspectSplitOverworldEntrances(vanilla);
+  ASSERT_TRUE(vanilla_split.ok());
+  EXPECT_FALSE(vanilla_split->has_value());
+  auto vanilla_entrances = LoadEntrances(&vanilla);
+  ASSERT_TRUE(vanilla_entrances.ok());
+  EXPECT_EQ(vanilla_entrances->size(), 129u);
+  EXPECT_EQ(SaveEntrances(&vanilla, entrances, false).code(),
+            absl::StatusCode::kInvalidArgument);
+
+  // Control: 4MB ROM with populated pad slot 127 is not admitted as pre-OOSX.
+  auto bad_pad = data;
+  Put16(&bad_pad, rom::kPreOosxOwEntranceExtPc + 127 * 2, 0x0010);
+  Put16(&bad_pad,
+        rom::kPreOosxOwEntranceExtPc +
+            rom::kExpandedOwEntranceMinExtPlaneBytes + 127 * 2,
+        0x0100);
+  bad_pad[rom::kPreOosxOwEntranceExtPc +
+          2u * rom::kExpandedOwEntranceMinExtPlaneBytes + 127] = 0x10;
+  const auto bad_pad_split = rom::InspectSplitOverworldEntrances(bad_pad);
+  ASSERT_TRUE(bad_pad_split.ok());
+  EXPECT_FALSE(bad_pad_split->has_value());
+}
+
+TEST(ExpandedTablesLayoutTest, PreOosxOverflowNativeEndpointSaveAndGuards) {
+  NativeDirectoryFixture fixture(192);
+  fixture.bytes.resize(0x400000, 0);
+  fixture.SeedNativeSpritePrefix();
+  fixture.UpgradeToRevision4();
+  for (int map = 0; map < 192; ++map) {
+    fixture.bytes[fixture.Entry(7).pc_address + map] =
+        static_cast<uint8_t>(map);
+    fixture.bytes[fixture.Entry(30).pc_address + map] = 0;
+  }
+  fixture.Seal();
+  SeedPreOosxOverflowEntrances(&fixture.bytes);
+
+  rom::NativeOverworldEndpointEdits edits;
+  edits.entrances.push_back(
+      {138, {0xFFFF, 0xFFFF, 0xFF}, {0x006F, 0x029E, 0x85}});
+  auto writes = rom::PlanNativeOverworldEndpointSave(fixture.bytes, edits);
+  ASSERT_TRUE(writes.ok()) << writes.status();
+  ASSERT_EQ(writes->size(), 3u);
+
+  rom::NativeOverworldEndpointEdits out_of_range;
+  out_of_range.entrances.push_back(
+      {256, {0xFFFF, 0xFFFF, 0xFF}, {0x006F, 0x029E, 0x85}});
+  EXPECT_EQ(rom::PlanNativeOverworldEndpointSave(fixture.bytes, out_of_range)
+                .status()
+                .code(),
+            absl::StatusCode::kOutOfRange);
+
+  rom::NativeOverworldEndpointEdits wipe_slot0;
+  wipe_slot0.entrances.push_back(
+      {129, {0x0063, 0x035C, 0x33}, {0xFFFF, 0xFFFF, 0xFF}});
+  EXPECT_EQ(rom::PlanNativeOverworldEndpointSave(fixture.bytes, wipe_slot0)
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

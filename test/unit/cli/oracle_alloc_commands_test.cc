@@ -369,5 +369,73 @@ TEST(OracleAllocCommandsTest, RegisteredInOracleCategoryAndTextFormat) {
   EXPECT_NE(out.find("chest"), std::string::npos);
 }
 
+TEST(OracleAllocCommandsTest,
+     PreOosxOverflowEntrancesReport256CapacityWithoutMergingHoles) {
+  auto bytes = BuildLegacyTestRom();
+  bytes.resize(0x400000, 0);
+  // Fill all 129 base rows and populate pre-OOSX Bank $5E overflow slots 0..5.
+  for (int i = 0; i < zelda3::kNumOverworldEntrances; ++i) {
+    Put16(&bytes, zelda3::kOverworldEntranceMap + i * 2, 0x0000);
+    Put16(&bytes, zelda3::kOverworldEntrancePos + i * 2, 0x0100);
+    bytes[zelda3::kOverworldEntranceEntranceId + i] =
+        static_cast<uint8_t>(i & 0x7F);
+  }
+  const size_t ext_pc = rom::kPreOosxOwEntranceExtPc;
+  std::fill(
+      bytes.begin() + ext_pc,
+      bytes.begin() + ext_pc + 3u * rom::kExpandedOwEntranceMinExtPlaneBytes,
+      0xFF);
+  struct SeedRow {
+    uint16_t screen;
+    uint16_t pos;
+    uint8_t ent_id;
+  };
+  const std::vector<SeedRow> rows = {
+      {0x0063, 0x035C, 0x33}, {0x0063, 0x0360, 0x33}, {0x0063, 0x0362, 0x33},
+      {0x0018, 0x10BC, 0x87}, {0x0090, 0x031E, 0x88}, {0x00A0, 0x08CE, 0x47},
+  };
+  for (size_t s = 0; s < rows.size(); ++s) {
+    Put16(&bytes, ext_pc + s * 2u, rows[s].screen);
+    Put16(&bytes, ext_pc + rom::kExpandedOwEntranceMinExtPlaneBytes + s * 2u,
+          rows[s].pos);
+    bytes[ext_pc + 2u * rom::kExpandedOwEntranceMinExtPlaneBytes + s] =
+        rows[s].ent_id;
+  }
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  OracleAllocStatusCommandHandler status_handler;
+  std::string out;
+  ASSERT_TRUE(status_handler.Run({"--json"}, &rom, &out).ok()) << out;
+  const auto j = nlohmann::json::parse(out, nullptr, false);
+  ASSERT_FALSE(j.is_discarded()) << out;
+  EXPECT_FALSE(j["layout"]["oosx_present"].get<bool>());
+  EXPECT_FALSE(j["layout"]["holes_merged_with_entrances"].get<bool>());
+  EXPECT_EQ(j["slots"]["ow-entrance"]["capacity"], 256);
+  EXPECT_EQ(j["slots"]["ow-entrance"]["used"], 135);
+  EXPECT_EQ(j["slots"]["ow-entrance"]["free"], 121);
+  EXPECT_EQ(j["slots"]["ow-entrance"]["next_id"], 135);
+  EXPECT_EQ(j["slots"]["ow-entrance"]["source"],
+            "pre-OOSX overflow ($1B:B96F + $5E:8000)");
+  EXPECT_FALSE(j["slots"]["hole"]["blocked"].get<bool>());
+
+  OracleAllocNextCommandHandler next_handler;
+  out.clear();
+  ASSERT_TRUE(
+      next_handler.Run({"--kind=ow-entrance", "--json"}, &rom, &out).ok());
+  const auto next_j = nlohmann::json::parse(out);
+  EXPECT_EQ(next_j["next_id"], 135);
+  EXPECT_EQ(next_j["region"], "extended");
+
+  // Control: vanilla ROM without Bank $5E overflow stays at capacity 129.
+  Rom vanilla;
+  ASSERT_TRUE(vanilla.LoadFromData(BuildLegacyTestRom()).ok());
+  out.clear();
+  ASSERT_TRUE(status_handler.Run({"--json"}, &vanilla, &out).ok());
+  const auto vj = nlohmann::json::parse(out);
+  EXPECT_EQ(vj["slots"]["ow-entrance"]["capacity"], 129);
+  EXPECT_EQ(vj["slots"]["ow-entrance"]["source"], "legacy ($1B:B96F)");
+}
+
 }  // namespace
 }  // namespace yaze::cli::handlers

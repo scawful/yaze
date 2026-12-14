@@ -1292,6 +1292,7 @@ absl::Status ApplyNativeEndpointPlan(
   zelda3::Overworld target(&staged);
   RETURN_IF_ERROR(target.Load(&staged));
   const bool expanded = target.mutable_entrances()->size() == 256;
+  const bool use_hole_bit = target.holes_merged_with_entrances();
   rom::NativeOverworldEndpointEdits edits;
   try {
     const auto plan = EndpointJson::parse(text);
@@ -1330,7 +1331,7 @@ absl::Status ApplyNativeEndpointPlan(
         const int y = RequireJsonInt(value.at("y"), "y", 0, 4095);
         if (entrance) {
           auto& e = target.mutable_entrances()->at(row);
-          const auto old = EndpointRow(e, expanded);
+          const auto old = EndpointRow(e, use_hole_bit);
           CheckEndpointPreimage(operation, EndpointFields(old), true);
           if (e.deleted || e.is_hole_ || (x & 15) || (y & 15))
             throw std::out_of_range(
@@ -1344,7 +1345,7 @@ absl::Status ApplyNativeEndpointPlan(
               y != ((map % 64) / 8) * 512 + e.game_y_ * 16)
             throw std::out_of_range("Entrance position is outside its area");
           edits.entrances.push_back(
-              {static_cast<uint16_t>(row), old, EndpointRow(e, expanded)});
+              {static_cast<uint16_t>(row), old, EndpointRow(e, use_hole_bit)});
         } else {
           auto& e = target.mutable_exits()->at(row);
           const auto old = EndpointRow(e);

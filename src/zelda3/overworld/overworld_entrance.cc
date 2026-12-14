@@ -35,23 +35,23 @@ OverworldEntrance DecodeHoleRecord(uint16_t map_id, uint16_t map_pos,
 }
 
 absl::StatusOr<std::vector<OverworldEntrance>> LoadExpandedEntrances(
-    Rom* rom, const rom::ExpandedTablesDescriptor& desc) {
+    Rom* rom, const rom::SplitOverworldEntrancesLayout& split) {
   std::vector<OverworldEntrance> entrances;
-  entrances.reserve(desc.ow_ent_capacity);
-  for (uint16_t i = 0; i < desc.ow_ent_capacity; ++i) {
+  entrances.reserve(split.capacity);
+  for (uint16_t i = 0; i < split.capacity; ++i) {
     uint32_t map_pc = 0;
     uint32_t pos_pc = 0;
     uint32_t id_pc = 0;
-    const bool is_ext = i >= desc.ow_ent_base_count;
+    const bool is_ext = i >= split.base_count;
     if (!is_ext) {
-      map_pc = desc.ow_ent_base_map_pc() + i * 2u;
-      pos_pc = desc.ow_ent_base_pos_pc() + i * 2u;
-      id_pc = desc.ow_ent_base_id_pc() + i;
+      map_pc = split.base_map_pc() + i * 2u;
+      pos_pc = split.base_pos_pc() + i * 2u;
+      id_pc = split.base_id_pc() + i;
     } else {
-      const uint16_t ext_idx = i - desc.ow_ent_base_count;
-      map_pc = desc.ow_ent_ext_map_pc() + ext_idx * 2u;
-      pos_pc = desc.ow_ent_ext_pos_pc() + ext_idx * 2u;
-      id_pc = desc.ow_ent_ext_id_pc() + ext_idx;
+      const uint16_t ext_idx = i - split.base_count;
+      map_pc = split.ext_map_pc() + ext_idx * 2u;
+      pos_pc = split.ext_pos_pc() + ext_idx * 2u;
+      id_pc = split.ext_id_pc() + ext_idx;
     }
     ASSIGN_OR_RETURN(const auto map_id,
                      rom->ReadWord(static_cast<int>(map_pc)));
@@ -74,33 +74,41 @@ absl::StatusOr<std::vector<OverworldEntrance>> LoadExpandedEntrances(
 }
 
 absl::Status SaveExpandedEntrances(
-    Rom* rom, const rom::ExpandedTablesDescriptor& desc,
+    Rom* rom, const rom::SplitOverworldEntrancesLayout& split,
     const std::vector<OverworldEntrance>& entrances) {
-  if (entrances.size() > desc.ow_ent_capacity) {
+  if (entrances.size() > split.capacity) {
     return absl::InvalidArgumentError(
         "Too many records for the expanded entrance table");
   }
+  if (split.is_pre_oosx() && entrances.size() > split.base_count) {
+    const auto& slot0 = entrances[split.base_count];
+    if (slot0.deleted || slot0.map_id_ == 0x0000 || slot0.map_id_ == 0xFFFF) {
+      return absl::FailedPreconditionError(
+          "Pre-OOSX overflow slot 0 (row 129) must remain populated with a "
+          "non-zero map_id; $0000 or $FFFF triggers Overworld/entrances.asm "
+          "table reinitialization");
+    }
+  }
   for (size_t i = 0; i < entrances.size(); ++i) {
     const auto& record = entrances[i];
-    if (i < desc.ow_ent_base_count) {
+    if (i < split.base_count) {
+      RETURN_IF_ERROR(rom->WriteShort(
+          static_cast<int>(split.base_map_pc() + i * 2u), record.map_id_));
       RETURN_IF_ERROR(
-          rom->WriteShort(static_cast<int>(desc.ow_ent_base_map_pc() + i * 2u),
-                          record.map_id_));
-      RETURN_IF_ERROR(
-          rom->WriteShort(static_cast<int>(desc.ow_ent_base_pos_pc() + i * 2u),
+          rom->WriteShort(static_cast<int>(split.base_pos_pc() + i * 2u),
                           record.deleted ? 0xFFFF : record.map_pos_));
-      RETURN_IF_ERROR(rom->WriteByte(
-          static_cast<int>(desc.ow_ent_base_id_pc() + i), record.entrance_id_));
+      RETURN_IF_ERROR(rom->WriteByte(static_cast<int>(split.base_id_pc() + i),
+                                     record.entrance_id_));
     } else {
-      const size_t ext_idx = i - desc.ow_ent_base_count;
-      RETURN_IF_ERROR(rom->WriteShort(
-          static_cast<int>(desc.ow_ent_ext_map_pc() + ext_idx * 2u),
-          record.deleted ? 0xFFFF : record.map_id_));
-      RETURN_IF_ERROR(rom->WriteShort(
-          static_cast<int>(desc.ow_ent_ext_pos_pc() + ext_idx * 2u),
-          record.deleted ? 0xFFFF : record.map_pos_));
+      const size_t ext_idx = i - split.base_count;
       RETURN_IF_ERROR(
-          rom->WriteByte(static_cast<int>(desc.ow_ent_ext_id_pc() + ext_idx),
+          rom->WriteShort(static_cast<int>(split.ext_map_pc() + ext_idx * 2u),
+                          record.deleted ? 0xFFFF : record.map_id_));
+      RETURN_IF_ERROR(
+          rom->WriteShort(static_cast<int>(split.ext_pos_pc() + ext_idx * 2u),
+                          record.deleted ? 0xFFFF : record.map_pos_));
+      RETURN_IF_ERROR(
+          rom->WriteByte(static_cast<int>(split.ext_id_pc() + ext_idx),
                          record.deleted ? 0xFF : record.entrance_id_));
     }
   }
@@ -207,9 +215,10 @@ absl::StatusOr<std::vector<OverworldEntrance>> LoadEntrances(
     Rom* rom, const core::RomAddressOverrides& addresses) {
   if (!rom)
     return absl::InvalidArgumentError("Cannot load entrances without a ROM");
-  ASSIGN_OR_RETURN(const auto expanded_desc, rom::InspectExpandedTables(*rom));
-  if (expanded_desc.has_value() && expanded_desc->has_ow_entrances_256()) {
-    return LoadExpandedEntrances(rom, *expanded_desc);
+  ASSIGN_OR_RETURN(const auto split_entrances,
+                   rom::InspectSplitOverworldEntrances(*rom));
+  if (split_entrances.has_value()) {
+    return LoadExpandedEntrances(rom, *split_entrances);
   }
   std::vector<OverworldEntrance> entrances;
   int ow_entrance_map_ptr = kOverworldEntranceMap;
@@ -300,9 +309,10 @@ absl::Status SaveEntrances(Rom* rom,
   RETURN_IF_ERROR(layout.CheckOperation(OverworldLayoutDomain::kEntities,
                                         OverworldLayoutOperation::kSerialize,
                                         -1, 0));
-  ASSIGN_OR_RETURN(const auto expanded_desc, rom::InspectExpandedTables(*rom));
-  if (expanded_desc.has_value() && expanded_desc->has_ow_entrances_256()) {
-    return SaveExpandedEntrances(rom, *expanded_desc, entrances);
+  ASSIGN_OR_RETURN(const auto split_entrances,
+                   rom::InspectSplitOverworldEntrances(*rom));
+  if (split_entrances.has_value()) {
+    return SaveExpandedEntrances(rom, *split_entrances, entrances);
   }
   if (entrances.size() > (expanded_entrances
                               ? 256u

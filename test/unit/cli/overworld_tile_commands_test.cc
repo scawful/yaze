@@ -36,6 +36,7 @@
 #include "framework/rom_save_fault.h"
 #include "oracle_rom_fixture.h"
 #include "rom/expanded_overworld_layout_descriptor.h"
+#include "rom/expanded_tables_descriptor.h"
 #include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
 #include "rom/transaction.h"
@@ -3606,6 +3607,191 @@ TEST_P(OverworldEndpointPlanTest, GetEntranceAdmitsRevision5OnlyWhenExplicit) {
     EXPECT_EQ(plain, admitted);
   }
   EXPECT_EQ(ReadBytes(input_), original_);
+}
+
+TEST_P(OverworldEndpointPlanTest, PreOosxOverflowGetSetAndPlanEntrances) {
+  const bool is_rev5 = GetParam().second == 5;
+  auto with_admission = [&](std::vector<std::string> args) {
+    if (is_rev5) {
+      args.push_back("--experimental-page-tile16");
+    }
+    return args;
+  };
+
+  // Control: unchanged native ROM with no $5E:8000 overflow stays at 129 rows.
+  {
+    Rom control;
+    ASSERT_TRUE(control.LoadFromFile(input_.string()).ok());
+    if (is_rev5) {
+      control.EnableExperimentalPageTile16();
+    }
+    handlers::OverworldSetEntranceCommandHandler set_handler;
+    std::string out;
+    const auto status = set_handler.Run(
+        with_admission({"--index=138", "--map=0x6F", "--tile-x=15",
+                        "--tile-y=5", "--entrance-id=0x85", "--deleted=false",
+                        "--dry-run", "--format=json"}),
+        &control, &out);
+    EXPECT_EQ(status.code(), absl::StatusCode::kOutOfRange) << status;
+
+    handlers::OverworldGetEntranceCommandHandler get_handler;
+    out.clear();
+    EXPECT_EQ(get_handler
+                  .Run(with_admission({"--entrance=0x87", "--format=json"}),
+                       &control, &out)
+                  .code(),
+              absl::StatusCode::kNotFound);
+  }
+
+  // Editable pre-OOSX ROM: populate $5E:8000 slots 0..5 (no OOSX header).
+  auto& f = *fixture_;
+  const size_t ext_pc = rom::kPreOosxOwEntranceExtPc;
+  std::fill(
+      f.bytes.begin() + ext_pc,
+      f.bytes.begin() + ext_pc + 3u * rom::kExpandedOwEntranceMinExtPlaneBytes,
+      0xFF);
+  const uint16_t slot5_map = GetParam().first > 0xA0 ? 0x00A0 : 0x0090;
+  struct SeedRow {
+    uint16_t screen;
+    uint16_t pos;
+    uint8_t ent_id;
+  };
+  const std::array<SeedRow, 6> kRows = {{
+      {0x0063, 0x035C, 0x33},
+      {0x0063, 0x0360, 0x33},
+      {0x0063, 0x0362, 0x33},
+      {0x0018, 0x10BC, 0x87},
+      {0x0090, 0x031E, 0x88},
+      {slot5_map, 0x08CE, 0x47},
+  }};
+  for (size_t s = 0; s < kRows.size(); ++s) {
+    f.Word(ext_pc + s * 2u, kRows[s].screen);
+    f.Word(ext_pc + rom::kExpandedOwEntranceMinExtPlaneBytes + s * 2u,
+           kRows[s].pos);
+    f.bytes[ext_pc + 2u * rom::kExpandedOwEntranceMinExtPlaneBytes + s] =
+        kRows[s].ent_id;
+  }
+  const auto overflow_in = dir_ / "pre_oosx_input.sfc";
+  const auto overflow_out = dir_ / "pre_oosx_output.sfc";
+  test::native_overworld::WriteBytes(overflow_in, f.bytes);
+
+  // 1. overworld-get-entrance resolves overflow slot 3 -> index 132 (Ent 0x87).
+  {
+    Rom rom;
+    ASSERT_TRUE(rom.LoadFromFile(overflow_in.string()).ok());
+    handlers::OverworldGetEntranceCommandHandler get_handler;
+    std::string out;
+    ASSERT_TRUE(get_handler
+                    .Run(with_admission({"--entrance=0x87", "--format=json"}),
+                         &rom, &out)
+                    .ok())
+        << out;
+    const auto parsed = nlohmann::json::parse(out)["Overworld Entrance"];
+    EXPECT_EQ(parsed["marker_index"], 132);
+    EXPECT_EQ(parsed["map_id"], "0x18");
+    EXPECT_EQ(parsed["map_pos"], "0x10BC");
+  }
+
+  // 2. overworld-set-entrance dry-runs and writes Maple's Home at index 138.
+  {
+    Rom rom;
+    ASSERT_TRUE(rom.LoadFromFile(overflow_in.string()).ok());
+    if (is_rev5) {
+      rom.EnableExperimentalPageTile16();
+    }
+    handlers::OverworldSetEntranceCommandHandler set_handler;
+    std::string dry_out;
+    ASSERT_TRUE(set_handler
+                    .Run(with_admission(
+                             {"--index=138", "--map=0x6F", "--tile-x=15",
+                              "--tile-y=5", "--entrance-id=0x85",
+                              "--deleted=false", "--dry-run", "--format=json"}),
+                         &rom, &dry_out)
+                    .ok())
+        << dry_out;
+    const auto dry_json =
+        nlohmann::json::parse(dry_out)["Overworld Set Entrance"];
+    EXPECT_EQ(dry_json["index"], 138);
+    EXPECT_EQ(dry_json["after"]["map_id"], "0x6F");
+    EXPECT_EQ(dry_json["after"]["map_pos"], "0x029E");
+    EXPECT_EQ(dry_json["after"]["entrance_id"], "0x85");
+    EXPECT_EQ(dry_json["after"]["deleted"], false);
+    EXPECT_EQ(dry_json["changed_bytes"], 5);
+    EXPECT_EQ(dry_json["verified_reload"], true);
+    EXPECT_EQ(rom.vector(), f.bytes);
+
+    std::string write_out;
+    ASSERT_TRUE(
+        set_handler
+            .Run(with_admission(
+                     {"--index=138", "--map=0x6F", "--tile-x=15", "--tile-y=5",
+                      "--entrance-id=0x85", "--deleted=false", "--write",
+                      "--output=" + overflow_out.string(), "--format=json"}),
+                 &rom, &write_out)
+            .ok())
+        << write_out;
+    const auto saved = ReadBytes(overflow_out);
+    EXPECT_EQ(saved[ext_pc + 9 * 2], 0x6F);
+    EXPECT_EQ(saved[ext_pc + 9 * 2 + 1], 0x00);
+    EXPECT_EQ(saved[ext_pc + 0x100 + 9 * 2], 0x9E);
+    EXPECT_EQ(saved[ext_pc + 0x100 + 9 * 2 + 1], 0x02);
+    EXPECT_EQ(saved[ext_pc + 0x200 + 9], 0x85);
+    EXPECT_EQ(saved[ext_pc + 127 * 2], 0xFF);
+    EXPECT_EQ(saved[ext_pc + 127 * 2 + 1], 0xFF);
+
+    // Refuse out-of-range index 256 and pre-OOSX slot 0 (index 129) wipe.
+    std::string err_out;
+    EXPECT_EQ(
+        set_handler
+            .Run(with_admission({"--index=256", "--map=0x6F", "--tile-x=15",
+                                 "--tile-y=5", "--entrance-id=0x85",
+                                 "--deleted=false", "--dry-run"}),
+                 &rom, &err_out)
+            .code(),
+        absl::StatusCode::kOutOfRange);
+    EXPECT_EQ(
+        set_handler
+            .Run(with_admission({"--index=129", "--deleted=true", "--dry-run"}),
+                 &rom, &err_out)
+            .code(),
+        absl::StatusCode::kFailedPrecondition);
+  }
+
+  // 3. overworld-apply-endpoint-plan edits live overflow row 132 cleanly.
+  {
+    // The plan handler re-reads input_ and refuses a stale in-memory copy,
+    // so publish the pre-OOSX overflow bytes to that path first.
+    test::native_overworld::WriteBytes(input_, f.bytes);
+    ASSERT_TRUE(rom_.LoadFromFile(input_.string()).ok());
+    original_ = rom_.vector();
+    const std::vector<uint8_t> row132_bytes = {0x18, 0x00, 0xBC, 0x10, 0x87};
+    nlohmann::json plan = {
+        {"schema", "yaze.overworld-endpoint-plan.v1"},
+        {"source_rom_sha256", core::ComputeSourceArtifactSha256(
+                                  std::string(f.bytes.begin(), f.bytes.end()))},
+        {"entrance_layout", "expanded256"},
+        {"entrances",
+         nlohmann::json::array({{{"row", 132},
+                                 {"expected",
+                                  {{"map_word", 0x0018},
+                                   {"position", 0x10BC},
+                                   {"entrance_id", 0x87}}},
+                                 {"expected_crc32", yaze::util::ComputeRomHash(
+                                                        row132_bytes.data(),
+                                                        row132_bytes.size())},
+                                 {"value",
+                                  {{"map_id", 0x6F},
+                                   {"x", 512 * 7 + 16 * 14},
+                                   {"y", 512 * 5 + 16 * 5},
+                                   {"entrance_id", 0x87}}}}})},
+        {"returns", nlohmann::json::array()}};
+    std::string plan_out;
+    const absl::Status plan_status = Run(plan, true, {}, true, &plan_out);
+    ASSERT_TRUE(plan_status.ok()) << plan_status << " " << plan_out;
+    EXPECT_EQ(nlohmann::json::parse(
+                  plan_out)["Overworld Endpoint Plan"]["changed_bytes"],
+              3);
+  }
 }
 
 TEST_P(OverworldEndpointPlanTest, EnvOptInAdmitsRevision5ReadsOnlyWhenOne) {

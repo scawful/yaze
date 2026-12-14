@@ -123,8 +123,9 @@ Overworld::PrepareNativeEndpointSave(bool save_entrances,
   };
   ASSIGN_OR_RETURN(const auto current_expanded,
                    rom::InspectExpandedTables(*rom_));
-  const bool expanded_ow_entrances =
-      current_expanded.has_value() && current_expanded->has_ow_entrances_256();
+  ASSIGN_OR_RETURN(const auto current_split_entrances,
+                   rom::InspectSplitOverworldEntrances(*rom_));
+  const bool expanded_ow_entrances = current_split_entrances.has_value();
   const bool expanded_holes =
       current_expanded.has_value() && current_expanded->has_holes_64();
   const bool expanded_exits =
@@ -193,12 +194,11 @@ Overworld::PrepareNativeEndpointSave(bool save_entrances,
     const auto& options = layout_inspect_options_;
     const bool expanded = resolved_layout_.has_expanded_entrances;
     if (expanded_ow_entrances) {
-      if (!resolved_layout_.expanded_tables ||
-          !resolved_layout_.expanded_tables->has_ow_entrances_256()) {
+      if (!resolved_layout_.split_ow_entrances.has_value()) {
         return absl::FailedPreconditionError(
             "Native entrance storage changed after load");
       }
-      if (count != current_expanded->ow_ent_capacity) {
+      if (count != current_split_entrances->capacity) {
         return absl::FailedPreconditionError(
             "Native entrance capacity changed");
       }
@@ -242,7 +242,7 @@ Overworld::PrepareNativeEndpointSave(bool save_entrances,
         return absl::InvalidArgumentError(
             "Native entrance model map is outside the materialized domain");
       const bool zero_deleted_ext =
-          expanded_ow_entrances && row >= current_expanded->ow_ent_base_count;
+          expanded_ow_entrances && row >= current_split_entrances->base_count;
       const auto expected = EntranceRow(
           std::span<const int64_t>(saved).subspan(at, kEntranceSnapshotFields),
           use_hole_bit, zero_deleted_ext);
@@ -347,7 +347,7 @@ Overworld::PrepareNativeEndpointSave(bool save_entrances,
         const bool use_hole_bit =
             resolved_layout_.has_expanded_entrances && !expanded_ow_entrances;
         const bool zero_deleted_ext =
-            expanded_ow_entrances && row >= current_expanded->ow_ent_base_count;
+            expanded_ow_entrances && row >= current_split_entrances->base_count;
         edits.entrances.push_back(
             {row,
              EntranceRow(

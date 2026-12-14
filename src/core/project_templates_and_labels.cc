@@ -118,9 +118,11 @@ void InspectRomCapabilitiesIntoReport(
   }
 
   if (ow_layout.has_expanded_entrances) {
-    if (ow_layout.has_expanded_tables && ow_layout.expanded_tables &&
-        ow_layout.expanded_tables->has_ow_entrances_256()) {
-      mark_rom(&report->expanded_entrances, "OOSX 256 entrances");
+    if (ow_layout.split_ow_entrances.has_value()) {
+      mark_rom(&report->expanded_entrances,
+               ow_layout.split_ow_entrances->is_oosx()
+                   ? "OOSX 256 entrances"
+                   : "pre-OOSX 256 entrances ($5E:8000)");
     } else {
       mark_rom(&report->expanded_entrances, "expanded entrance table");
     }
