@@ -142,6 +142,10 @@ nlohmann::ordered_json DomainToJson(const OracleAllocDomainStatus& domain) {
   if (domain.blocked && !domain.blocked_reason.empty()) {
     j["blocked_reason"] = domain.blocked_reason;
   }
+  if (!domain.reserved_ids.empty()) {
+    j["reserved_ids"] = domain.reserved_ids;
+    j["reserved_reason"] = domain.reserved_reason;
+  }
   if (domain.first_free().has_value()) {
     j["next_id"] = *domain.first_free();
     j["next_id_hex"] = FormatAnySlotHex(domain.kind, *domain.first_free());
@@ -367,8 +371,24 @@ absl::StatusOr<OracleAllocStatusReport> InspectOracleAllocStatusImpl(
       d.source = "legacy ($1B:B96F)";
     }
     d.capacity = static_cast<int>(ow_entrances.size());
+    // Pre-OOSX overflow slots 6/7/8 belong to the Oracle build while they
+    // are still $FFFF: slot 6 is the Loomi Ent $89 margin, and the
+    // "Conditional slot #7/#8 init" in Overworld/entrances.asm writes Ent
+    // $8A / $8B there. A sealed OOSX header stops that init.
+    std::set<int> reserved_rows;
+    if (ow_layout.split_ow_entrances.has_value() &&
+        ow_layout.split_ow_entrances->is_pre_oosx()) {
+      const int base = ow_layout.split_ow_entrances->base_count;
+      reserved_rows = {base + 6, base + 7, base + 8};
+      d.reserved_reason =
+          "pre-OOSX overflow slots 6-8: Loomi Ent $89 margin and the "
+          "Overworld/entrances.asm conditional Ent $8A/$8B init";
+    }
     for (size_t i = 0; i < ow_entrances.size(); ++i) {
-      if (ow_entrances[i].deleted) {
+      if (ow_entrances[i].deleted &&
+          reserved_rows.count(static_cast<int>(i)) != 0) {
+        d.reserved_ids.push_back(static_cast<int>(i));
+      } else if (ow_entrances[i].deleted) {
         d.free_ids.push_back(static_cast<int>(i));
       } else {
         ++d.used;

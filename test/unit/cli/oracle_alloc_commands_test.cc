@@ -272,6 +272,8 @@ TEST(OracleAllocCommandsTest, ExpandedOosrAndOosxStageAStatusAndNext) {
   EXPECT_EQ(j["slots"]["ow-entrance"]["capacity"], 256);
   EXPECT_EQ(j["slots"]["ow-entrance"]["used"], 130);
   EXPECT_EQ(j["slots"]["ow-entrance"]["next_id"], 130);
+  // Control: a sealed OOSX header stops the ASM slot init, so no reservation.
+  EXPECT_FALSE(j["slots"]["ow-entrance"].contains("reserved_ids"));
   EXPECT_EQ(j["slots"]["exit"]["capacity"], 256);
   EXPECT_EQ(j["slots"]["exit"]["source"], "OOSX $68:A040");
   EXPECT_EQ(j["slots"]["exit"]["next_id"], 0x4F);
@@ -413,8 +415,14 @@ TEST(OracleAllocCommandsTest,
   EXPECT_FALSE(j["layout"]["holes_merged_with_entrances"].get<bool>());
   EXPECT_EQ(j["slots"]["ow-entrance"]["capacity"], 256);
   EXPECT_EQ(j["slots"]["ow-entrance"]["used"], 135);
-  EXPECT_EQ(j["slots"]["ow-entrance"]["free"], 121);
-  EXPECT_EQ(j["slots"]["ow-entrance"]["next_id"], 135);
+  // Rows 135-137 (overflow slots 6/7/8) are reserved by the Oracle build:
+  // Loomi Ent $89 margin, and the conditional Ent $8A / $8B init in
+  // Overworld/entrances.asm that fills slots 7/8 while they are still $FFFF.
+  EXPECT_EQ(j["slots"]["ow-entrance"]["free"], 118);
+  EXPECT_EQ(j["slots"]["ow-entrance"]["next_id"], 138);
+  EXPECT_EQ(
+      j["slots"]["ow-entrance"].value("reserved_ids", nlohmann::json::array()),
+      nlohmann::json::array({135, 136, 137}));
   EXPECT_EQ(j["slots"]["ow-entrance"]["source"],
             "pre-OOSX overflow ($1B:B96F + $5E:8000)");
   EXPECT_FALSE(j["slots"]["hole"]["blocked"].get<bool>());
@@ -424,8 +432,25 @@ TEST(OracleAllocCommandsTest,
   ASSERT_TRUE(
       next_handler.Run({"--kind=ow-entrance", "--json"}, &rom, &out).ok());
   const auto next_j = nlohmann::json::parse(out);
-  EXPECT_EQ(next_j["next_id"], 135);
+  EXPECT_EQ(next_j["next_id"], 138);
   EXPECT_EQ(next_j["region"], "extended");
+
+  // A reserved slot the base ROM already holds counts as used, not reserved:
+  // the build's conditional init skips it, so nothing is hidden twice.
+  Put16(&bytes, ext_pc + 7u * 2u, 0x00AD);
+  Put16(&bytes, ext_pc + rom::kExpandedOwEntranceMinExtPlaneBytes + 7u * 2u,
+        0x0A9E);
+  bytes[ext_pc + 2u * rom::kExpandedOwEntranceMinExtPlaneBytes + 7u] = 0x8A;
+  Rom seeded;
+  ASSERT_TRUE(seeded.LoadFromData(bytes).ok());
+  out.clear();
+  ASSERT_TRUE(status_handler.Run({"--json"}, &seeded, &out).ok()) << out;
+  const auto sj = nlohmann::json::parse(out);
+  EXPECT_EQ(sj["slots"]["ow-entrance"]["used"], 136);
+  EXPECT_EQ(sj["slots"]["ow-entrance"]["free"], 118);
+  EXPECT_EQ(
+      sj["slots"]["ow-entrance"].value("reserved_ids", nlohmann::json::array()),
+      nlohmann::json::array({135, 137}));
 
   // Control: vanilla ROM without Bank $5E overflow stays at capacity 129.
   Rom vanilla;
@@ -435,6 +460,7 @@ TEST(OracleAllocCommandsTest,
   const auto vj = nlohmann::json::parse(out);
   EXPECT_EQ(vj["slots"]["ow-entrance"]["capacity"], 129);
   EXPECT_EQ(vj["slots"]["ow-entrance"]["source"], "legacy ($1B:B96F)");
+  EXPECT_FALSE(vj["slots"]["ow-entrance"].contains("reserved_ids"));
 }
 
 }  // namespace
