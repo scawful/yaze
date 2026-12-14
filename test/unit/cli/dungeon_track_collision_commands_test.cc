@@ -493,7 +493,7 @@ TEST(DungeonTrackCollisionCommandsTest,
                   &rom, &output);
 
   ASSERT_TRUE(status.ok()) << status << "\n" << output;
-  const auto report = nlohmann::json::parse(output);
+  const auto report = nlohmann::json::parse(output).at("Set Track Cell");
   EXPECT_EQ(report["new_tile"], "0xD0");
   EXPECT_EQ(report["cells_changed"], 1);
   EXPECT_EQ(report["readback_cells_changed"], 1);
@@ -530,7 +530,7 @@ TEST(DungeonTrackCollisionCommandsTest, SetTrackCellDryRunLeavesRomUnchanged) {
                   &rom, &output);
 
   ASSERT_TRUE(status.ok()) << status;
-  const auto report = nlohmann::json::parse(output);
+  const auto report = nlohmann::json::parse(output).at("Set Track Cell");
   EXPECT_EQ(report["mode"], "dry-run");
   EXPECT_EQ(report["diff"].size(), 1u);
   EXPECT_EQ(rom.vector(), before);
