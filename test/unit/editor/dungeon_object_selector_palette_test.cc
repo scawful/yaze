@@ -1691,22 +1691,13 @@ TEST(DungeonObjectCategoryTest, CategoriesMatchNamedObjectFamilies) {
 TEST(DungeonObjectCategoryTest,
      StairsChestsAndDoorwaysUseExactStoredObjectIds) {
   const std::vector<int> stairs = {
-      0x021, 0x12D, 0x12E, 0x12F, 0x130, 0x131, 0x132, 0x133, 0x135, 0x136,
-      0x138, 0x139, 0x13A, 0x13B, 0xF9B, 0xF9C, 0xF9D, 0xF9E, 0xF9F, 0xFA0,
-      0xFA1, 0xFA6, 0xFA7, 0xFA8, 0xFA9, 0xFB3, 0xFB4, 0xFB5, 0xFB6};
+      0x021, 0x12D, 0x12E, 0x12F, 0x130, 0x131, 0x132, 0x133, 0x135,
+      0x136, 0x138, 0x139, 0x13A, 0x13B, 0xF9B, 0xF9C, 0xF9D, 0xF9E,
+      0xF9F, 0xFA0, 0xFA1, 0xFA6, 0xFA7, 0xFA8, 0xFA9, 0xFB3};
   for (const int id : stairs) {
     const auto name = zelda3::GetObjectName(id);
-    if (id >= 0xFB4 && id <= 0xFB6) {
-      // Legacy category membership kept unchanged in the names-only fix;
-      // usdasm maps $234-$236 to unused 3x2/6x3 obj1614 placeholders.
-      EXPECT_NE(name.find("Unused"), std::string::npos) << id << ": " << name;
-      EXPECT_EQ(name.find("stairs"), std::string::npos) << id << ": " << name;
-      EXPECT_EQ(name.find("Ladder"), std::string::npos) << id << ": " << name;
-      continue;
-    }
-    EXPECT_TRUE(name.find("stairs") != std::string::npos ||
-                name.find("Ladder") != std::string::npos)
-        << id << ": " << name;
+    EXPECT_NE(name.find("stairs"), std::string::npos) << id << ": " << name;
+    EXPECT_EQ(name.find("Ladder"), std::string::npos) << id << ": " << name;
   }
   for (const auto& [category, expected] :
        std::vector<std::pair<std::string, std::vector<int>>>{
@@ -1720,6 +1711,24 @@ TEST(DungeonObjectCategoryTest,
     ASSERT_TRUE(actual.ok()) << actual.status();
     std::sort(actual->begin(), actual->end());
     EXPECT_EQ(*actual, expected);
+  }
+  for (int id = 0xFB4; id <= 0xFB9; ++id) {
+    SCOPED_TRACE(id);
+    const auto category = zelda3::ObjectCategories::GetObjectCategory(id);
+    ASSERT_TRUE(category.ok()) << category.status();
+    EXPECT_EQ(*category, "Special");
+    EXPECT_NE(*category, "Stairs");
+  }
+  const auto f9e_category = zelda3::ObjectCategories::GetObjectCategory(0xF9E);
+  ASSERT_TRUE(f9e_category.ok()) << f9e_category.status();
+  EXPECT_EQ(*f9e_category, "Stairs");
+  const auto fab_category = zelda3::ObjectCategories::GetObjectCategory(0xFAB);
+  ASSERT_TRUE(fab_category.ok()) << fab_category.status();
+  EXPECT_EQ(*fab_category, "Decorations");
+  for (const auto& category : zelda3::ObjectCategories::GetObjectCategories()) {
+    if (category.name == "Stairs") {
+      EXPECT_EQ(category.description.find("ladders"), std::string::npos);
+    }
   }
 }
 
@@ -1773,26 +1782,12 @@ TEST(DungeonObjectCategoryTest, SelectorFiltersUseSharedCategories) {
 
 TEST(DungeonObjectCategoryTest, FallbackSymbolsDescribeActualObjectFamilies) {
   DungeonObjectSelector selector;
-  for (const auto& [id, expected] :
-       std::vector<std::pair<int, std::string>>{{0x001, "|"},
-                                                {0x020, "|"},
-                                                {0x100, "|"},
-                                                {0xFA2, "|"},
-                                                {0x0C4, "_"},
-                                                {0x0D1, "_"},
-                                                {0x033, "_"},
-                                                {0x129, "~"},
-                                                {0x03A, "~"},
-                                                {0xFD6, "~"},
-                                                {0x021, "^"},
-                                                {0x12D, "^"},
-                                                {0xF9B, "^"},
-                                                {0xFB5, "^"},
-                                                {0x035, "D"},
-                                                {0xFF4, "D"},
-                                                {0xFF6, "D"},
-                                                {0xF99, "C"},
-                                                {0xFB1, "C"}}) {
+  for (const auto& [id, expected] : std::vector<std::pair<int, std::string>>{
+           {0x001, "|"}, {0x020, "|"}, {0x100, "|"}, {0xFA2, "|"}, {0x0C4, "_"},
+           {0x0D1, "_"}, {0x033, "_"}, {0x129, "~"}, {0x03A, "~"}, {0xFD6, "~"},
+           {0x021, "^"}, {0x12D, "^"}, {0xF9B, "^"}, {0xF9E, "^"}, {0xFB4, "S"},
+           {0xFB5, "S"}, {0x035, "D"}, {0xFF4, "D"}, {0xFF6, "D"}, {0xF99, "C"},
+           {0xFB1, "C"}}) {
     EXPECT_EQ(selector.object_type_symbol_for_testing(id), expected)
         << "object " << id;
   }

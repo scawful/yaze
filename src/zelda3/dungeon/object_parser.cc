@@ -790,9 +790,18 @@ int ObjectParser::GetSubtype3TileCount(int16_t object_id) const {
   if (object_id == 0xFCC) {
     return 48;
   }
+  // Unused waterfall-face placeholders (usdasm $234-$239):
+  // $234/$235/$238/$239 read 6 words (fixed 3x2 row-major);
+  // $236/$237 read 18 words (fixed 6x3 column-major via DrawRightwards3x6).
+  if (object_id == 0xFB4 || object_id == 0xFB5 || object_id == 0xFB8 ||
+      object_id == 0xFB9) {
+    return 6;
+  }
+  if (object_id == 0xFB6 || object_id == 0xFB7) {
+    return 18;
+  }
   // 4x4 single-pattern objects
-  if (object_id == 0xFAA || object_id == 0xFAE ||
-      (object_id >= 0xFB4 && object_id <= 0xFB9) || object_id == 0xFE2) {
+  if (object_id == 0xFAA || object_id == 0xFAE || object_id == 0xFE2) {
     return 16;
   }
   // Big wall decor aliases: RoomDraw_BigWallDecor calls

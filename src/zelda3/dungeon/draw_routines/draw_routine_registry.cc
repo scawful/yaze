@@ -460,9 +460,15 @@ void DrawRoutineRegistry::BuildObjectMapping() {
   object_to_routine_map_[0xFB1] = 114;
   object_to_routine_map_[0xFB2] = 114;
   object_to_routine_map_[0xFB3] = 86;
-  for (int id = 0xFB4; id <= 0xFB9; id++) {
-    object_to_routine_map_[id] = 16;
-  }
+  // usdasm bank_01.asm:843-848 (.type1_subtype_3_routine):
+  // $234/$235/$238/$239 -> RoomDraw_ChestPlatformVerticalWall (fixed 3x2),
+  // $236/$237 -> RoomDraw_DrawRightwards3x6 (fixed 6x3).
+  object_to_routine_map_[0xFB4] = DrawRoutineIds::kSingle3x2;
+  object_to_routine_map_[0xFB5] = DrawRoutineIds::kSingle3x2;
+  object_to_routine_map_[0xFB6] = DrawRoutineIds::kRightwards3x6;
+  object_to_routine_map_[0xFB7] = DrawRoutineIds::kRightwards3x6;
+  object_to_routine_map_[0xFB8] = DrawRoutineIds::kSingle3x2;
+  object_to_routine_map_[0xFB9] = DrawRoutineIds::kSingle3x2;
   object_to_routine_map_[0xFBA] = 102;
   object_to_routine_map_[0xFBB] = 102;
   object_to_routine_map_[0xFBC] = 103;

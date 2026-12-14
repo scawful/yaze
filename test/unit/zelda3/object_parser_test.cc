@@ -1026,6 +1026,58 @@ TEST_F(ObjectParserTest, EnabledStarSwitchAndLitTorchUseFixedTwoByTwoPayload) {
   }
 }
 
+TEST_F(ObjectParserTest,
+       UnusedSubtype3WaterfallPlaceholdersUseSixAndEighteenTilePayloads) {
+  auto& registry = zelda3::DrawRoutineRegistry::Get();
+
+  for (int id : {0xFB4, 0xFB5, 0xFB8, 0xFB9}) {
+    SCOPED_TRACE(::testing::Message() << "id=0x" << std::hex << id);
+    EXPECT_EQ(registry.GetRoutineIdForObject(id),
+              zelda3::DrawRoutineIds::kSingle3x2);
+
+    const auto subtype = parser_->GetObjectSubtype(id);
+    ASSERT_TRUE(subtype.ok());
+    EXPECT_EQ(subtype->max_tile_count, 6);
+
+    const auto tiles = parser_->ParseObject(id);
+    ASSERT_TRUE(tiles.ok());
+    EXPECT_EQ(tiles->size(), 6u);
+
+    const auto info = parser_->GetObjectDrawInfo(id);
+    EXPECT_EQ(info.tile_count, 6);
+    EXPECT_EQ(info.draw_routine_id, zelda3::DrawRoutineIds::kSingle3x2);
+  }
+
+  for (int id : {0xFB6, 0xFB7}) {
+    SCOPED_TRACE(::testing::Message() << "id=0x" << std::hex << id);
+    EXPECT_EQ(registry.GetRoutineIdForObject(id),
+              zelda3::DrawRoutineIds::kRightwards3x6);
+
+    const auto subtype = parser_->GetObjectSubtype(id);
+    ASSERT_TRUE(subtype.ok());
+    EXPECT_EQ(subtype->max_tile_count, 18);
+
+    const auto tiles = parser_->ParseObject(id);
+    ASSERT_TRUE(tiles.ok());
+    EXPECT_EQ(tiles->size(), 18u);
+
+    const auto info = parser_->GetObjectDrawInfo(id);
+    EXPECT_EQ(info.tile_count, 18);
+    EXPECT_EQ(info.draw_routine_id, zelda3::DrawRoutineIds::kRightwards3x6);
+  }
+
+  // Controls: straight interroom stairs (0xF9E, 16 tiles) and glove pot
+  // (0xFAB, default 8-tile subtype-3 span on Single2x2) stay unchanged.
+  const auto f9e_info = parser_->GetObjectDrawInfo(0xF9E);
+  EXPECT_EQ(f9e_info.tile_count, 16);
+  EXPECT_EQ(f9e_info.draw_routine_id,
+            zelda3::DrawRoutineIds::kStraightInterRoomStairs);
+
+  const auto fab_info = parser_->GetObjectDrawInfo(0xFAB);
+  EXPECT_EQ(fab_info.tile_count, 8);
+  EXPECT_EQ(fab_info.draw_routine_id, zelda3::DrawRoutineIds::kSingle2x2);
+}
+
 TEST_F(ObjectParserTest, InvalidObjectId) {
   auto result = parser_->ParseObject(-1);
   EXPECT_FALSE(result.ok());

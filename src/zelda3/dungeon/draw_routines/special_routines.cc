@@ -808,6 +808,16 @@ void DrawSingle2x2(const DrawContext& ctx) {
                                ctx.object.y_ + 1, ctx.tiles[3]);
 }
 
+void DrawSingle3x2(const DrawContext& ctx) {
+  // ASM: RoomDraw_ChestPlatformVerticalWall ($019BD9, bank_01.asm:5256-5275)
+  // writes 3 tiles across row 0 ($BF/$C2/$C5) then 3 across row 1
+  // ($CB/$CE/$D1) per RoomData_TilemapPointers (bank_01.asm:930-945).
+  if (ctx.tiles.size() < 6)
+    return;
+
+  DrawRowMajor(ctx.target_bg, ctx.object.x_, ctx.object.y_, 3, 2, ctx.tiles);
+}
+
 void DrawSingle4x4(const DrawContext& ctx) {
   // ASM: RoomDraw_4x4 ($0197ED), column-major 4x4 block (16 tiles).
   if (ctx.tiles.size() < 16)
@@ -2117,6 +2127,17 @@ void RegisterSpecialRoutines(std::vector<DrawRoutineInfo>& registry) {
       .base_width = 2,
       .base_height = 2,
       .min_tiles = 4,
+      .category = DrawRoutineInfo::Category::Special,
+  });
+
+  registry.push_back(DrawRoutineInfo{
+      .id = DrawRoutineIds::kSingle3x2,  // 135
+      .name = "Single3x2",
+      .function = DrawSingle3x2,
+      .draws_to_both_bgs = false,
+      .base_width = 3,
+      .base_height = 2,
+      .min_tiles = 6,
       .category = DrawRoutineInfo::Category::Special,
   });
 

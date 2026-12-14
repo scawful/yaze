@@ -168,8 +168,14 @@ int ExpectedSubtype3TileCount(int id) {
   if (id == 0xFCC) {
     return 48;
   }
-  if (id == 0xFAA || id == 0xFAE || (id >= 0xFB4 && id <= 0xFB9) ||
-      id == 0xFE2) {
+  // Unused waterfall-face placeholders: fixed 3x2 (6 tiles) / 6x3 (18 tiles).
+  if (id == 0xFB4 || id == 0xFB5 || id == 0xFB8 || id == 0xFB9) {
+    return 6;
+  }
+  if (id == 0xFB6 || id == 0xFB7) {
+    return 18;
+  }
+  if (id == 0xFAA || id == 0xFAE || id == 0xFE2) {
     return 16;
   }
   // Big wall decor aliases consume one 8x3 column-major payload.
