@@ -554,7 +554,11 @@ D4Water37ClosedCollision:
   EXPECT_TRUE(r25_high_def->objects.build_generated);
   EXPECT_FALSE(r25_high_def->objects.composite_asm);
   EXPECT_TRUE(absl::StrContains(r25_high_def->objects.build_producer,
-                                "d4_water_rooms.py"));
+                                "z3ed dungeon-room-states-derive"));
+  EXPECT_TRUE(absl::StrContains(r25_high_def->objects.build_producer,
+                                "--output=<project root>/Dungeons/generated"));
+  EXPECT_FALSE(absl::StrContains(r25_high_def->objects.build_producer,
+                                 "d4_water_rooms.py"));
   EXPECT_EQ(r25_high_def->collision.file,
             "Dungeons/generated/d4_water/25-high-collision.bin");
   EXPECT_TRUE(r25_high_def->collision.build_generated);
@@ -568,8 +572,8 @@ D4Water37ClosedCollision:
   EXPECT_TRUE(
       absl::StrContains(r25_absent.status().message(), "build_generated"))
       << r25_absent.status();
-  EXPECT_TRUE(
-      absl::StrContains(r25_absent.status().message(), "d4_water_rooms.py"))
+  EXPECT_TRUE(absl::StrContains(r25_absent.status().message(),
+                                "z3ed dungeon-room-states-derive"))
       << r25_absent.status();
 
   // When Dungeons/generated/ IS present on disk, read-only resolution reads the

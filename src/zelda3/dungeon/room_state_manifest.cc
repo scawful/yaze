@@ -322,8 +322,10 @@ std::string BuildGeneratedRoomStateProducer(const std::filesystem::path& path) {
   for (size_t i = 0; i + 1 < parts.size(); ++i) {
     if (parts[i] == "dungeons" && parts[i + 1] == "generated") {
       if (i + 2 < parts.size() && parts[i + 2] == "d4_water") {
-        return "Scripts/Rooms/d4_water_rooms.py --derive-saved "
-               "(via Scripts/Build/build_rom.sh)";
+        return "z3ed dungeon-room-states-derive --rom=<saved base ROM> "
+               "--root=<project root> "
+               "--output=<project root>/Dungeons/generated "
+               "(or Scripts/Build/build_rom.sh)";
       }
       return "Scripts/Build/build_rom.sh";
     }
