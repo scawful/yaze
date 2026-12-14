@@ -250,6 +250,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonRenderCommandHandler>());
   handlers.push_back(std::make_unique<DungeonTile8CatalogCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRoomStatesCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonRoomStatesDeriveCommandHandler>());
   handlers.push_back(std::make_unique<AnnotationListCommandHandler>());
   handlers.push_back(std::make_unique<AnnotationReplyCommandHandler>());
   handlers.push_back(std::make_unique<DungeonAbyssStyleCommandHandler>());
