@@ -3,14 +3,18 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include "nlohmann/json.hpp"
 
+#include "core/source_artifact_publisher.h"
 #include "hacks/oracle/room_preview_rules.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/door_frame_document.h"
@@ -130,6 +134,153 @@ WallSel_NotOracle:
       ProjectWallKitResolver::LoadFromCodeFolder(folder.path(), true);
   ASSERT_TRUE(abyss.ok() && abyss->has_value());
   EXPECT_EQ((*abyss)->ProfileNameForRoom(0xAC), "ordinary");
+}
+
+TEST(ProjectWallKitResolverTest,
+     WallSelectorAndSpillwayAcceptCurrentAndLegacyPins) {
+  constexpr std::string_view kExpectedCurrent =
+      "2f653b373a99e076a3be98319928a1ad3784893a6a2c523584ad9c3ce0d88c85";
+  constexpr std::string_view kUnknownSelector =
+      "2f653b373a99e076a3be98319928a1ad3784893a6a2c523584ad9c3ce0d88c84";
+
+  EXPECT_EQ(room_preview_rules::kWallSelectorCurrent, kExpectedCurrent);
+  EXPECT_TRUE(room_preview_rules::MatchesWallSelectorHash(
+      room_preview_rules::kWallSelectorCurrent));
+  EXPECT_TRUE(room_preview_rules::MatchesWallSelectorHash(
+      room_preview_rules::kWallSelector));
+
+  // Spillway $037 accepts both the current and legacy wall-selector pins with
+  // either verified abyss_gbc_interiors.asm wrapper revision.
+  for (const std::string_view selector :
+       {room_preview_rules::kWallSelectorCurrent,
+        room_preview_rules::kWallSelector}) {
+    for (const std::string_view wrapper :
+         {room_preview_rules::kSpillwayWrapper,
+          room_preview_rules::kSpillwayWrapperAlternate}) {
+      EXPECT_TRUE(room_preview_rules::MatchesProjectSelectorHashes(
+          "d4_zora_dark", "zora_dark_v10", room_preview_rules::kSpillwayKit,
+          selector, wrapper));
+    }
+  }
+
+  // Control: unknown or mismatched pins are still refused.
+  EXPECT_FALSE(room_preview_rules::MatchesWallSelectorHash(kUnknownSelector));
+  EXPECT_FALSE(room_preview_rules::MatchesWallSelectorHash(""));
+  for (const std::string_view wrapper :
+       {room_preview_rules::kSpillwayWrapper,
+        room_preview_rules::kSpillwayWrapperAlternate}) {
+    EXPECT_FALSE(room_preview_rules::MatchesProjectSelectorHashes(
+        "d4_zora_dark", "zora_dark_v10", room_preview_rules::kSpillwayKit,
+        kUnknownSelector, wrapper));
+    EXPECT_FALSE(room_preview_rules::MatchesProjectSelectorHashes(
+        "d4_zora_dark", "zora_dark_v10", room_preview_rules::kSpillwayKit, "",
+        wrapper));
+  }
+  EXPECT_FALSE(room_preview_rules::MatchesProjectSelectorHashes(
+      "d4_zora_dark", "zora_dark_v10", kUnknownSelector,
+      room_preview_rules::kWallSelectorCurrent,
+      room_preview_rules::kSpillwayWrapper));
+  EXPECT_FALSE(room_preview_rules::MatchesProjectSelectorHashes(
+      "d4_zora_dark", "zora_dark_v10", room_preview_rules::kSpillwayKit,
+      room_preview_rules::kWallSelectorCurrent, kUnknownSelector));
+  EXPECT_FALSE(room_preview_rules::MatchesProjectSelectorHashes(
+      "other_profile", "zora_dark_v10", room_preview_rules::kSpillwayKit,
+      room_preview_rules::kWallSelectorCurrent,
+      room_preview_rules::kSpillwayWrapper));
+  EXPECT_FALSE(room_preview_rules::MatchesProjectSelectorHashes(
+      "d4_zora_dark", "other_kit", room_preview_rules::kSpillwayKit,
+      room_preview_rules::kWallSelectorCurrent,
+      room_preview_rules::kSpillwayWrapper));
+
+  TempCodeFolder folder;
+  folder.WriteFile("Dungeons/Data/kits/zora_dark_v10.kit.json",
+                   R"({"kit":"zora_dark_v10"})");
+  folder.WriteFile("Dungeons/wall_profile_selector.asm",
+                   "; unknown selector\n");
+  folder.WriteFile("Dungeons/abyss_gbc_interiors.asm", "; unknown wrapper\n");
+  EXPECT_FALSE(room_preview_rules::MatchesProjectWallSelector(folder.path()));
+  EXPECT_FALSE(room_preview_rules::MatchesProjectSelector(
+      "d4_zora_dark", "zora_dark_v10",
+      folder.path() / "Dungeons" / "Data" / "kits" / "zora_dark_v10.kit.json",
+      folder.path()));
+}
+
+// Exercises file-backed kWallSelectorCurrent and spillway $037 resolution
+// against an actual Oracle source tree when YAZE_ORACLE_ROOT is set:
+//   YAZE_ORACLE_ROOT=~/src/hobby/oracle-of-secrets
+TEST(ProjectWallKitResolverTest,
+     OracleSourceTreeMatchesCurrentWallSelectorAndSpillway) {
+  const char* oracle_env = std::getenv("YAZE_ORACLE_ROOT");
+  if (!oracle_env || *oracle_env == '\0') {
+    GTEST_SKIP() << "Set YAZE_ORACLE_ROOT to run against an Oracle source tree";
+  }
+  const std::filesystem::path oracle_root(oracle_env);
+  const auto selector_path =
+      oracle_root / "Dungeons" / "wall_profile_selector.asm";
+  const auto kit_path =
+      oracle_root / "Dungeons" / "Data" / "kits" / "zora_dark_v10.kit.json";
+  const auto wrapper_path =
+      oracle_root / "Dungeons" / "abyss_gbc_interiors.asm";
+  const auto selector_hash =
+      core::ComputeSourceArtifactFileSha256(selector_path);
+  if (!selector_hash.ok() ||
+      *selector_hash != room_preview_rules::kWallSelectorCurrent) {
+    GTEST_SKIP() << "YAZE_ORACLE_ROOT wall_profile_selector.asm does not match "
+                    "kWallSelectorCurrent";
+  }
+
+  EXPECT_TRUE(room_preview_rules::MatchesProjectWallSelector(oracle_root));
+  const auto header = room_preview_rules::AbyssHeader(
+      0xAC, std::vector<uint8_t>{}, std::nullopt, oracle_root);
+  ASSERT_TRUE(header.has_value());
+  EXPECT_EQ(header->main_blockset, 0x0D);
+  EXPECT_EQ(header->secondary_blockset, 0x0D);
+  EXPECT_EQ(header->palette, 0x18);
+
+  const auto abyss =
+      ProjectWallKitResolver::LoadFromCodeFolder(oracle_root, true);
+  ASSERT_TRUE(abyss.ok() && abyss->has_value()) << abyss.status();
+  EXPECT_EQ((*abyss)->ProfileNameForRoom(0xAC), "abyss_gbc_ee_p5");
+
+  EXPECT_TRUE(room_preview_rules::MatchesProjectSelector(
+      "d4_zora_dark", "zora_dark_v10", kit_path, oracle_root));
+  const auto light_world =
+      ProjectWallKitResolver::LoadFromCodeFolder(oracle_root, false);
+  ASSERT_TRUE(light_world.ok() && light_world->has_value())
+      << light_world.status();
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  const auto spillway = (*light_world)->ResolveForRoom(0x37, rom);
+  ASSERT_TRUE(spillway.ok() && spillway->has_value()) << spillway.status();
+  ASSERT_TRUE((*spillway)->primary_world_override.has_value());
+  EXPECT_EQ((*spillway)->primary_world_override->room_id, 0x37);
+  EXPECT_TRUE((*spillway)->primary_world_override->sheets.contains(0x22));
+
+  // Control: real kit + real wrapper with a 1-line-mutated selector is refused.
+  TempCodeFolder mutated;
+  std::error_code ec;
+  const auto copied_kit =
+      mutated.path() / "Dungeons" / "Data" / "kits" / "zora_dark_v10.kit.json";
+  ASSERT_TRUE(std::filesystem::copy_file(kit_path, copied_kit, ec))
+      << ec.message();
+  ASSERT_TRUE(std::filesystem::copy_file(
+      wrapper_path, mutated.path() / "Dungeons" / "abyss_gbc_interiors.asm",
+      ec))
+      << ec.message();
+  {
+    std::ifstream in(selector_path, std::ios::binary);
+    ASSERT_TRUE(in.good());
+    std::ofstream out(mutated.path() / "Dungeons" / "wall_profile_selector.asm",
+                      std::ios::binary);
+    out << in.rdbuf() << "\n; unknown pin control\n";
+    ASSERT_TRUE(out.good());
+  }
+  EXPECT_FALSE(room_preview_rules::MatchesProjectWallSelector(mutated.path()));
+  EXPECT_FALSE(room_preview_rules::AbyssHeader(0xAC, std::vector<uint8_t>{},
+                                               std::nullopt, mutated.path())
+                   .has_value());
+  EXPECT_FALSE(room_preview_rules::MatchesProjectSelector(
+      "d4_zora_dark", "zora_dark_v10", copied_kit, mutated.path()));
 }
 
 TEST(ProjectWallKitResolverTest, BlankColumnCapsPrecedeKitCharacterMapping) {
