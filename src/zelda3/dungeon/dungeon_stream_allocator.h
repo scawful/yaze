@@ -182,8 +182,9 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStream(const Rom& rom,
 
 // Inspection also recognizes the read-only fallback of supported compiled
 // object loaders. It cannot select a live water state or authorize a write.
-absl::StatusOr<DungeonStreamRecord> InspectDungeonObjectStream(const Rom& rom,
-                                                               int room_id);
+absl::StatusOr<DungeonStreamRecord> InspectDungeonObjectStream(
+    const Rom& rom, int room_id,
+    std::optional<bool> expanded_records = std::nullopt);
 
 // Decode one room stream in a caller-owned bounded slice. Other bytes may
 // follow the terminator. Both offsets are relative to the start of the slice.

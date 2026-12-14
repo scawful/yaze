@@ -380,9 +380,14 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
         "Dungeon room ID must be in 0x000..0x%03X", room_count - 1));
   }
   const bool relationships = parser.HasFlag("include-relationships");
+  const auto expanded_ctx =
+      ResolveExpandedRoomReadContext(*rom, parser, project);
+  const zelda3::ExpandedEntityCatalog* expanded = expanded_ctx.catalog();
   if (export_room) {
     RETURN_IF_ERROR(ResolveRoomHeaderPcStrict(*rom, room_id).status());
-    RETURN_IF_ERROR(zelda3::InspectDungeonObjectStream(*rom, room_id).status());
+    RETURN_IF_ERROR(zelda3::InspectDungeonObjectStream(
+                        *rom, room_id, expanded_ctx.expanded_object_records)
+                        .status());
     RETURN_IF_ERROR(zelda3::ReadDungeonSpriteStream(*rom, room_id).status());
     RETURN_IF_ERROR(zelda3::ReadDungeonPotItemStream(*rom, room_id).status());
     RETURN_IF_ERROR(zelda3::ValidateDungeonTorchTable(*rom, room_id));
@@ -396,7 +401,8 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
     ASSIGN_OR_RETURN(const auto header_pc,
                      ResolveRoomHeaderPcStrict(*rom, room_id));
     ASSIGN_OR_RETURN(const auto stream,
-                     zelda3::InspectDungeonObjectStream(*rom, room_id));
+                     zelda3::InspectDungeonObjectStream(
+                         *rom, room_id, expanded_ctx.expanded_object_records));
     ASSIGN_OR_RETURN(const auto sprites,
                      zelda3::ReadDungeonSpriteStream(*rom, room_id));
     auto hash_bytes = [](const std::vector<uint8_t>& bytes) {
@@ -421,7 +427,8 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
   }
 
   // Load full room to get objects, doors, and stairs
-  zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
+  zelda3::Room room = zelda3::LoadRoomFromRom(
+      rom, room_id, expanded, expanded_ctx.expanded_object_records);
   RETURN_IF_ERROR(room.object_load_status());
   const bool include_objects =
       export_room || relationships || parser.HasFlag("include-objects");
@@ -503,12 +510,6 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
   formatter.AddField("object_count", object_count);
 
   formatter.EndObject();
-
-  // Best effort: ROM-compiled OOSO/OOSD tables name $F7 objects and 0x80+
-  // doors; --manifest/--project-root add the catalog overlay.
-  const auto expanded_catalog = TryLoadExpandedCliCatalog(*rom, parser);
-  const zelda3::ExpandedEntityCatalog* expanded =
-      expanded_catalog.has_value() ? &expanded_catalog->catalog : nullptr;
 
   if (include_objects) {
     formatter.BeginArray("objects");
@@ -1006,6 +1007,11 @@ absl::Status DungeonListObjectsCommandHandler::Execute(
   }
 
   auto& room = room_or.value();
+  const auto expanded_ctx =
+      ResolveExpandedRoomReadContext(*rom, parser, project_);
+  const zelda3::ExpandedEntityCatalog* expanded = expanded_ctx.catalog();
+  room.SetExpandedEntityCatalog(expanded);
+  room.SetExpandedObjectRecordsEnabled(expanded_ctx.expanded_object_records);
   room.LoadObjects();
   if (!room.object_load_status().ok()) {
     return fail(room.object_load_status());
@@ -1014,10 +1020,6 @@ absl::Status DungeonListObjectsCommandHandler::Execute(
   const auto& objects = room.GetTileObjects();
   formatter.AddField("total_objects", static_cast<int>(objects.size()));
   formatter.AddField("status", "success");
-
-  const auto expanded_catalog = TryLoadExpandedCliCatalog(*rom, parser);
-  const zelda3::ExpandedEntityCatalog* expanded =
-      expanded_catalog.has_value() ? &expanded_catalog->catalog : nullptr;
 
   formatter.BeginArray("objects");
   for (const auto& obj : objects) {
@@ -1066,6 +1068,11 @@ absl::Status DungeonObjectExtentsCommandHandler::Execute(
   }
 
   auto& room = room_or.value();
+  const auto expanded_ctx =
+      ResolveExpandedRoomReadContext(*rom, parser, project_);
+  const zelda3::ExpandedEntityCatalog* expanded = expanded_ctx.catalog();
+  room.SetExpandedEntityCatalog(expanded);
+  room.SetExpandedObjectRecordsEnabled(expanded_ctx.expanded_object_records);
   room.LoadObjects();
 
   const auto& objects = room.GetTileObjects();
@@ -1074,9 +1081,6 @@ absl::Status DungeonObjectExtentsCommandHandler::Execute(
 
   auto& dims = zelda3::DimensionService::Get();
   auto& geometry = zelda3::ObjectGeometry::Get();
-  const auto expanded_catalog = TryLoadExpandedCliCatalog(*rom, parser);
-  const zelda3::ExpandedEntityCatalog* expanded =
-      expanded_catalog.has_value() ? &expanded_catalog->catalog : nullptr;
   // $F7 footprints come from the catalog, not from the wire size nibble.
   zelda3::ExpandedEntityCatalog::ScopedActiveCatalog active_catalog(expanded);
 
@@ -1147,6 +1151,10 @@ absl::Status DungeonGetRoomTilesCommandHandler::Execute(
 
   auto& room = room_or.value();
 
+  const auto expanded_ctx =
+      ResolveExpandedRoomReadContext(*rom, parser, project_);
+  room.SetExpandedEntityCatalog(expanded_ctx.catalog());
+  room.SetExpandedObjectRecordsEnabled(expanded_ctx.expanded_object_records);
   room.LoadObjects();
 
   formatter.AddField("room_width", 64);

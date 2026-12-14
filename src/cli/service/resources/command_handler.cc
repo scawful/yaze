@@ -265,7 +265,13 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
   const bool image_render = GetName() == "overworld-render" ||
                             GetName() == "dungeon-render" ||
                             GetName() == "sprite-render";
-  if (image_render && !config.project_context_path) {
+  const bool dungeon_room_read = GetName() == "dungeon-describe-room" ||
+                                 GetName() == "dungeon-export-room" ||
+                                 GetName() == "dungeon-list-objects" ||
+                                 GetName() == "dungeon-object-extents" ||
+                                 GetName() == "dungeon-get-room-tiles" ||
+                                 GetName() == "dungeon-room-diff";
+  if ((image_render || dungeon_room_read) && !config.project_context_path) {
     // Match CommandContext::Initialize, including the top-level --rom flag.
     const auto path = std::filesystem::u8path(
         rom_context && rom_context->is_loaded()
@@ -275,8 +281,12 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
                                             .lexically_normal()
                                             .parent_path()
                                             .extension() == ".yazeproj") {
-      config.project_context_path =
-          (path.parent_path() / "project.yaze").string();
+      const auto sibling_project = path.parent_path() / "project.yaze";
+      std::error_code ec;
+      if (image_render ||
+          std::filesystem::is_regular_file(sibling_project, ec)) {
+        config.project_context_path = sibling_project.string();
+      }
     }
   }
   config.use_mock_rom = parser.HasFlag("mock-rom");

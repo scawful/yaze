@@ -644,6 +644,265 @@ bool RomHasExpandedObjectTable(std::span<const uint8_t> rom_bytes,
   return header_pc.ok() && HasMagic(rom_bytes, *header_pc, "OOSO");
 }
 
+namespace {
+
+std::string_view TrimAsciiView(std::string_view text) {
+  while (!text.empty() &&
+         std::isspace(static_cast<unsigned char>(text.front()))) {
+    text.remove_prefix(1);
+  }
+  while (!text.empty() &&
+         std::isspace(static_cast<unsigned char>(text.back()))) {
+    text.remove_suffix(1);
+  }
+  return text;
+}
+
+bool IsHexDigits(std::string_view text) {
+  if (text.empty()) {
+    return false;
+  }
+  return std::all_of(text.begin(), text.end(), [](char c) {
+    return std::isxdigit(static_cast<unsigned char>(c)) != 0;
+  });
+}
+
+bool IsOosoHeaderSymbol(std::string_view symbol) {
+  constexpr std::string_view kTarget = "OOSO_Header";
+  if (symbol == kTarget) {
+    return true;
+  }
+  if (symbol.size() <= kTarget.size() ||
+      symbol.substr(symbol.size() - kTarget.size()) != kTarget) {
+    return false;
+  }
+  const char sep = symbol[symbol.size() - kTarget.size() - 1];
+  return sep == '_' || sep == '.' || sep == ':';
+}
+
+bool SymbolsFileDeclaresOosoHeader(const fs::path& symbols_path) {
+  if (symbols_path.empty()) {
+    return false;
+  }
+  std::error_code ec;
+  if (!fs::is_regular_file(symbols_path, ec)) {
+    return false;
+  }
+  std::ifstream input(symbols_path);
+  if (!input.is_open()) {
+    return false;
+  }
+  std::string line;
+  while (std::getline(input, line)) {
+    if (line.find("OOSO_Header") == std::string::npos) {
+      continue;
+    }
+    std::string_view view(line);
+    const size_t comment = view.find_first_of(";#");
+    if (comment != std::string_view::npos) {
+      view = view.substr(0, comment);
+    }
+    view = TrimAsciiView(view);
+    if (view.empty()) {
+      continue;
+    }
+    // Mesen .mlb format: SnesPrgRom:<hex_addr>:<symbol>[:comment]
+    const size_t first_colon = view.find(':');
+    if (first_colon != std::string_view::npos) {
+      const std::string_view head = view.substr(0, first_colon);
+      if (head == "SnesPrgRom" || head == "PrgRom" || head == "P") {
+        const size_t second_colon = view.find(':', first_colon + 1);
+        if (second_colon != std::string_view::npos) {
+          const std::string_view addr =
+              view.substr(first_colon + 1, second_colon - first_colon - 1);
+          const size_t third_colon = view.find(':', second_colon + 1);
+          const std::string_view sym =
+              third_colon == std::string_view::npos
+                  ? view.substr(second_colon + 1)
+                  : view.substr(second_colon + 1,
+                                third_colon - second_colon - 1);
+          if (IsHexDigits(addr) && IsOosoHeaderSymbol(TrimAsciiView(sym))) {
+            return true;
+          }
+        }
+      }
+    }
+    // Asar/WLA .sym format: BB:AAAA SymbolName
+    size_t ws = 0;
+    while (ws < view.size() &&
+           !std::isspace(static_cast<unsigned char>(view[ws]))) {
+      ++ws;
+    }
+    if (ws > 0 && ws < view.size()) {
+      const std::string_view addr = view.substr(0, ws);
+      const size_t addr_colon = addr.find(':');
+      if (addr_colon == 2 && addr.size() == 7 &&
+          IsHexDigits(addr.substr(0, 2)) && IsHexDigits(addr.substr(3, 4))) {
+        std::string_view rest = TrimAsciiView(view.substr(ws));
+        size_t sym_end = 0;
+        while (sym_end < rest.size() &&
+               !std::isspace(static_cast<unsigned char>(rest[sym_end]))) {
+          ++sym_end;
+        }
+        if (IsOosoHeaderSymbol(rest.substr(0, sym_end))) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+bool RomFileHasExpandedObjectTable(const fs::path& rom_path,
+                                   uint32_t header_snes) {
+  if (rom_path.empty() || !IsValidLoRomAddress(header_snes)) {
+    return false;
+  }
+  std::error_code ec;
+  if (!fs::is_regular_file(rom_path, ec)) {
+    return false;
+  }
+  const uint64_t file_size = fs::file_size(rom_path, ec);
+  if (ec) {
+    return false;
+  }
+  const uint64_t smc_offset = (file_size % 0x8000u == 512u) ? 512u : 0u;
+  const uint64_t header_pc = smc_offset + SnesToPc(header_snes);
+  if (header_pc + 4 > file_size) {
+    return false;
+  }
+  std::ifstream input(rom_path, std::ios::binary);
+  if (!input.is_open()) {
+    return false;
+  }
+  input.seekg(static_cast<std::streamoff>(header_pc));
+  char magic[4] = {};
+  if (!input.read(magic, sizeof(magic))) {
+    return false;
+  }
+  return std::string_view(magic, sizeof(magic)) == "OOSO";
+}
+
+bool AsmFileDeclaresOosoHeader(const fs::path& asm_path) {
+  if (asm_path.empty()) {
+    return false;
+  }
+  std::error_code ec;
+  if (!fs::is_regular_file(asm_path, ec)) {
+    return false;
+  }
+  std::ifstream input(asm_path);
+  if (!input.is_open()) {
+    return false;
+  }
+  bool saw_label = false;
+  bool saw_magic = false;
+  std::string line;
+  while (std::getline(input, line)) {
+    std::string_view view(line);
+    const size_t comment = view.find(';');
+    if (comment != std::string_view::npos) {
+      view = view.substr(0, comment);
+    }
+    view = TrimAsciiView(view);
+    if (view.empty()) {
+      continue;
+    }
+    const size_t colon = view.find(':');
+    if (colon != std::string_view::npos) {
+      const std::string_view label = TrimAsciiView(view.substr(0, colon));
+      if (IsOosoHeaderSymbol(label)) {
+        saw_label = true;
+      }
+    }
+    if (view.find("\"OOSO\"") != std::string_view::npos) {
+      saw_magic = true;
+    }
+    if (saw_label && saw_magic) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool EntryPointIncludesOosoHeader(const fs::path& asm_entry_point) {
+  if (asm_entry_point.empty()) {
+    return false;
+  }
+  if (AsmFileDeclaresOosoHeader(asm_entry_point)) {
+    return true;
+  }
+  std::error_code ec;
+  if (!fs::is_regular_file(asm_entry_point, ec)) {
+    return false;
+  }
+  std::ifstream input(asm_entry_point);
+  if (!input.is_open()) {
+    return false;
+  }
+  const fs::path base_dir = asm_entry_point.parent_path();
+  std::string line;
+  while (std::getline(input, line)) {
+    std::string_view view(line);
+    const size_t comment = view.find(';');
+    if (comment != std::string_view::npos) {
+      view = view.substr(0, comment);
+    }
+    if (view.find("expanded_objects") == std::string_view::npos) {
+      continue;
+    }
+    const size_t q1 = view.find('"');
+    if (q1 == std::string_view::npos) {
+      continue;
+    }
+    const size_t q2 = view.find('"', q1 + 1);
+    if (q2 == std::string_view::npos || q2 <= q1 + 1) {
+      continue;
+    }
+    const fs::path rel(view.substr(q1 + 1, q2 - q1 - 1));
+    if (AsmFileDeclaresOosoHeader(base_dir / rel)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+bool ProjectBuildDeclaresExpandedObjectTable(
+    const ExpandedObjectBuildSources& sources) {
+  uint32_t header_snes = sources.header_snes;
+  if (sources.manifest != nullptr && sources.manifest->loaded() &&
+      sources.manifest->expanded_objects().has_value()) {
+    const auto& section = *sources.manifest->expanded_objects();
+    if (section.header_snes != 0) {
+      header_snes = section.header_snes;
+    }
+    const bool magic_matches =
+        section.header_magic.empty() || section.header_magic == "OOSO";
+    const bool opcode_matches =
+        !section.has_opcode || section.opcode == kExpandedObjectOpcode;
+    if (magic_matches && opcode_matches) {
+      return true;
+    }
+  }
+  if (SymbolsFileDeclaresOosoHeader(sources.symbols_path)) {
+    return true;
+  }
+  if (RomFileHasExpandedObjectTable(sources.output_rom_path, header_snes)) {
+    return true;
+  }
+  if (!sources.code_folder.empty() &&
+      AsmFileDeclaresOosoHeader(sources.code_folder / "Dungeons" / "Objects" /
+                                "expanded_objects.asm")) {
+    return true;
+  }
+  if (EntryPointIncludesOosoHeader(sources.asm_entry_point)) {
+    return true;
+  }
+  return false;
+}
+
 absl::Status ExpandedEntityCatalog::DecodeOosoBinary(
     std::span<const uint8_t> rom_bytes, uint32_t header_snes, bool required) {
   auto header_pc_or = LoRomToBoundedPc(header_snes, rom_bytes.size(),

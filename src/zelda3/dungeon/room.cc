@@ -867,15 +867,17 @@ RoomSize CalculateRoomSize(Rom* rom, int room_id) {
 // Loads a room from the ROM.
 // ASM: Bank 01, Underworld_LoadRoom ($01873A)
 Room LoadRoomFromRom(Rom* rom, int room_id) {
-  return LoadRoomFromRom(rom, room_id, nullptr);
+  return LoadRoomFromRom(rom, room_id, nullptr, false);
 }
 
 Room LoadRoomFromRom(Rom* rom, int room_id,
-                     const ExpandedEntityCatalog* catalog) {
+                     const ExpandedEntityCatalog* catalog,
+                     bool expanded_object_records) {
   // Use the header loader to get the base room with properties
   // ASM: JSR Underworld_LoadHeader ($01873A)
   Room room = LoadRoomHeaderFromRom(rom, room_id);
   room.SetExpandedEntityCatalog(catalog);
+  room.SetExpandedObjectRecordsEnabled(expanded_object_records);
 
   // Load additional room features
   //
@@ -901,11 +903,15 @@ Room LoadRoomFromRom(Rom* rom, int room_id,
 }
 
 Room LoadRoomFromRomWithObjectStream(Rom* rom, int room_id,
-                                     absl::Span<const uint8_t> encoded_stream) {
+                                     absl::Span<const uint8_t> encoded_stream,
+                                     const ExpandedEntityCatalog* catalog,
+                                     bool expanded_object_records) {
   // The header, chests, pots, torches, blocks and pits are the saved room's;
   // only the object stream (floors, layout, objects, doors) is replaced. This
   // matches a game-side selector that swaps the object pointer before the draw.
   Room room = LoadRoomHeaderFromRom(rom, room_id);
+  room.SetExpandedEntityCatalog(catalog);
+  room.SetExpandedObjectRecordsEnabled(expanded_object_records);
   room.LoadObjectsFromEncodedStream(encoded_stream);
   room.LoadChests();
   room.LoadPotItems();
@@ -2661,10 +2667,11 @@ void Room::ParseObjectsFromBytes(const uint8_t* data, int data_size,
   // Without a ROM (tests, previews) five-byte $F7 records stay enabled. A ROM
   // with the OOSO table uses them. A ROM without it (an Oracle edit ROM before
   // the ASM build installs OOSO at $73:9000) uses them only when the room was
-  // given a non-empty expanded catalog (bound code folder or manifest);
-  // otherwise it keeps vanilla three-byte object $F7.
+  // given a non-empty expanded catalog or an explicit build-recipe / code-folder
+  // OOSO declaration; otherwise it keeps vanilla three-byte object $F7.
   const bool expanded_records =
-      rom_ == nullptr || RomHasExpandedObjectTable(rom_->vector()) ||
+      rom_ == nullptr || expanded_object_records_enabled_ ||
+      RomHasExpandedObjectTable(rom_->vector()) ||
       (expanded_catalog_ && !expanded_catalog_->objects().empty());
 
   int pos = objects_location;

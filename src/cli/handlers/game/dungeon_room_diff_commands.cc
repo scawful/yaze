@@ -24,6 +24,7 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/types/snes_tile.h"
 #include "cli/handlers/game/dungeon_commands.h"
+#include "cli/handlers/game/dungeon_expanded_commands.h"
 #include "cli/handlers/game/entity_diff.h"
 #include "cli/util/hex_util.h"
 #include "nlohmann/json.hpp"
@@ -164,12 +165,16 @@ class RoomArtLoader {
   RoomArtLoader(Rom* rom, std::optional<int> graphics_entrance,
                 int animated_frame = 0,
                 const project::YazeProject* project = nullptr,
-                bool use_project_wall_kits = true)
+                bool use_project_wall_kits = true,
+                const zelda3::ExpandedEntityCatalog* expanded_catalog = nullptr,
+                bool expanded_object_records = false)
       : rom_(rom),
         graphics_entrance_(graphics_entrance),
         animated_frame_(animated_frame),
         project_(project),
-        use_project_wall_kits_(use_project_wall_kits) {}
+        use_project_wall_kits_(use_project_wall_kits),
+        expanded_catalog_(expanded_catalog),
+        expanded_object_records_(expanded_object_records) {}
 
   RoomArtSnapshot Load(int room_id, const std::vector<int>& object_ids) {
     RoomArtSnapshot art;
@@ -197,7 +202,8 @@ class RoomArtLoader {
       return art;
     }
     // The same steps dungeon-render takes before it encodes the image.
-    zelda3::Room room = zelda3::LoadRoomFromRom(rom_, room_id);
+    zelda3::Room room = zelda3::LoadRoomFromRom(
+        rom_, room_id, expanded_catalog_, expanded_object_records_);
     room.SetGameData(game_data_.get());
     room.SetAnimatedFrame(animated_frame_);
     if (use_project_wall_kits_ && project_ != nullptr &&
@@ -345,6 +351,8 @@ class RoomArtLoader {
   int animated_frame_ = 0;
   const project::YazeProject* project_ = nullptr;
   bool use_project_wall_kits_ = true;
+  const zelda3::ExpandedEntityCatalog* expanded_catalog_ = nullptr;
+  bool expanded_object_records_ = false;
   bool project_resolver_tried_ = false;
   std::optional<zelda3::ProjectWallKitResolver> project_resolver_;
   std::string project_resolver_error_;
@@ -1454,8 +1462,10 @@ RoomDiffSnapshot MakeRoomDiffSnapshot(const zelda3::Room& room, int room_id,
   return snapshot;
 }
 
-absl::StatusOr<RoomDiffSnapshot> LoadRoomDiffSnapshot(Rom* rom, int room_id,
-                                                      bool with_bounds) {
+absl::StatusOr<RoomDiffSnapshot> LoadRoomDiffSnapshot(
+    Rom* rom, int room_id, bool with_bounds,
+    const zelda3::ExpandedEntityCatalog* expanded_catalog = nullptr,
+    bool expanded_object_records = false) {
   if (rom == nullptr || !rom->is_loaded()) {
     return absl::FailedPreconditionError("ROM is not loaded");
   }
@@ -1464,6 +1474,8 @@ absl::StatusOr<RoomDiffSnapshot> LoadRoomDiffSnapshot(Rom* rom, int room_id,
         absl::StrFormat("Room ID out of range: 0x%X", room_id));
   }
   zelda3::Room room = zelda3::LoadRoomHeaderFromRom(rom, room_id);
+  room.SetExpandedEntityCatalog(expanded_catalog);
+  room.SetExpandedObjectRecordsEnabled(expanded_object_records);
   room.LoadObjects();
   // LoadObjects reads the object stream, doors and custom collision. Torches
   // and push blocks live in their own tables.
@@ -1547,16 +1559,26 @@ absl::Status DungeonRoomDiffCommandHandler::Execute(
   const auto overlay_path = parser.GetString("emit-overlay");
   const bool with_bounds = overlay_path.has_value();
 
+  const auto baseline_expanded =
+      ResolveExpandedRoomReadContext(baseline, parser, project_);
+  const auto rom_expanded =
+      ResolveExpandedRoomReadContext(*rom, parser, project_);
+
   std::vector<RoomDiffResult> diffs;
   diffs.reserve(room_ids.size());
   // Object ids of each room whose data is equal, for the shared-art check.
   std::vector<std::vector<int>> art_object_ids(room_ids.size());
   for (size_t index = 0; index < room_ids.size(); ++index) {
     const int room_id = room_ids[index];
-    ASSIGN_OR_RETURN(const RoomDiffSnapshot before,
-                     LoadRoomDiffSnapshot(&baseline, room_id, with_bounds));
-    ASSIGN_OR_RETURN(const RoomDiffSnapshot after,
-                     LoadRoomDiffSnapshot(rom, room_id, with_bounds));
+    ASSIGN_OR_RETURN(
+        const RoomDiffSnapshot before,
+        LoadRoomDiffSnapshot(&baseline, room_id, with_bounds,
+                             baseline_expanded.catalog(),
+                             baseline_expanded.expanded_object_records));
+    ASSIGN_OR_RETURN(
+        const RoomDiffSnapshot after,
+        LoadRoomDiffSnapshot(rom, room_id, with_bounds, rom_expanded.catalog(),
+                             rom_expanded.expanded_object_records));
     diffs.push_back(DiffRoomSnapshots(before, after));
     if (!diffs.back().HasDataChanges()) {
       art_object_ids[index] = RoomDiffObjectIds(after);
@@ -1572,9 +1594,12 @@ absl::Status DungeonRoomDiffCommandHandler::Execute(
                    ParseOptionalAnimatedFrame(parser));
   const bool use_project_wall_kits = !parser.HasFlag("no-project-wall-kits");
   RoomArtLoader baseline_art(&baseline, graphics_entrance, animated_frame,
-                             project_, use_project_wall_kits);
+                             project_, use_project_wall_kits,
+                             baseline_expanded.catalog(),
+                             baseline_expanded.expanded_object_records);
   RoomArtLoader rom_art(rom, graphics_entrance, animated_frame, project_,
-                        use_project_wall_kits);
+                        use_project_wall_kits, rom_expanded.catalog(),
+                        rom_expanded.expanded_object_records);
   std::vector<std::string> render_not_compared;
   std::string first_render_note;
   for (size_t index = 0; index < room_ids.size(); ++index) {

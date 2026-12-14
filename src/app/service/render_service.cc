@@ -363,11 +363,16 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   }
   zelda3::Room room =
       req.room_state.has_value()
-          ? zelda3::LoadRoomForState(rom_, *req.room_state)
+          ? zelda3::LoadRoomForState(rom_, *req.room_state,
+                                     req.expanded_catalog,
+                                     req.expanded_object_records)
           : (req.object_stream_override.has_value()
                  ? zelda3::LoadRoomFromRomWithObjectStream(
-                       rom_, req.room_id, *req.object_stream_override)
-                 : zelda3::LoadRoomFromRom(rom_, req.room_id));
+                       rom_, req.room_id, *req.object_stream_override,
+                       req.expanded_catalog, req.expanded_object_records)
+                 : zelda3::LoadRoomFromRom(rom_, req.room_id,
+                                           req.expanded_catalog,
+                                           req.expanded_object_records));
   RETURN_IF_ERROR(room.object_load_status());
   room.SetAbyssWorldPreview(req.abyss_world_preview);
   room.SetGameData(game_data_);
