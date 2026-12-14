@@ -5,12 +5,16 @@ from __future__ import annotations
 import argparse
 import ast
 from collections import Counter
+import copy
+import difflib
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 BASE = "src/zelda3/dungeon/"
 REG = BASE + "draw_routines/draw_routine_registry.cc"
@@ -453,8 +457,29 @@ def checkout_commit(root):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def build_inventory(source_root, contract_path=DEFAULT_CONTRACT, usdasm_root=None):
-    contract = read_json(contract_path)
+def dirty_tree_paths(root):
+    try:
+        result = subprocess.run(
+            ['git', '-C', str(root), '-c', 'core.quotepath=false', 'status', '--porcelain', '--untracked-files=no'],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    except OSError:
+        return []
+    if result.returncode != 0:
+        return []
+    paths = []
+    for line in result.stdout.splitlines():
+        if len(line) < 4:
+            continue
+        entry = line[3:]
+        if ' -> ' in entry:
+            old_path, new_path = entry.split(' -> ', 1)
+            paths.extend([old_path, new_path])
+        else:
+            paths.append(entry)
+    return sorted(set(paths))
+
+
+def _build_inventory_from_contract(source_root, contract, usdasm_root=None, *, enforce_population=True):
     source = Sources(source_root, contract, usdasm_root)
     constants = parse_constants(source)
     custom_lookup, _, _ = source.body(REG, 'int DrawRoutineRegistry::GetRoutineIdForObject(\n    int16_t object_id, bool custom_objects_enabled)')
@@ -468,7 +493,10 @@ def build_inventory(source_root, contract_path=DEFAULT_CONTRACT, usdasm_root=Non
     mappings = parse_mappings(source, constants)
     routines = parse_routines(source, constants)
     require(set(mappings) == id_set(contract['registry_ranges']), "SOURCE_POPULATION", "registry ID set")
-    require(set(routines) == id_set([contract['routine_range']]), "SOURCE_POPULATION", "routine ID set")
+    if enforce_population:
+        require(set(routines) == id_set([contract['routine_range']]), "SOURCE_POPULATION", "routine ID set")
+    else:
+        require(routines and set(routines) == set(range(len(routines))), "SOURCE_POPULATION", "non-contiguous routine ID set")
     require(not ({rid for rid, _ in mappings.values()} - routines.keys()), "SOURCE_POPULATION", "unregistered mapping")
     names, name_counts = {}, {}
     for typ, base in ((1, 0), (2, 0x100), (3, 0xF80)):
@@ -516,7 +544,8 @@ def build_inventory(source_root, contract_path=DEFAULT_CONTRACT, usdasm_root=Non
               'canonical_stream_unmapped_ids': sorted(valid - mappings.keys()),
               'unmapped_metadata_range_within_12bit': {'first': '0x140', 'last': '0xF7F', 'count': 3648},
               'custom_runtime_families': len(custom), 'custom_default_subtype_slots': sum(len(item['default_slots']) for item in custom)}
-    require(counts == contract['expected_counts'], "SOURCE_POPULATION", "counts differ from reviewed contract")
+    if enforce_population:
+        require(counts == contract['expected_counts'], "SOURCE_POPULATION", "counts differ from reviewed contract")
     inventory = {'schema_version': 1, 'kind': 'portable-source-backed-dungeon-object-metadata-inventory',
                  'source_root': '.', 'source_repository': 'yaze', 'source_commit': contract['source_commit'],
                  'checkout_commit': checkout_commit(source.root), 'source_files': contract['source_files'],
@@ -529,6 +558,10 @@ def build_inventory(source_root, contract_path=DEFAULT_CONTRACT, usdasm_root=Non
                  'actual_character_usage': 'NOT_MEASURED'}
     source.check_refs(inventory)
     return inventory
+
+
+def build_inventory(source_root, contract_path=DEFAULT_CONTRACT, usdasm_root=None):
+    return _build_inventory_from_contract(source_root, read_json(contract_path), usdasm_root)
 
 
 def validate_profile(profile, source_root, usdasm_root=None):
@@ -618,14 +651,11 @@ def validate_profile(profile, source_root, usdasm_root=None):
             'actual_character_usage': 'NOT_MEASURED'}
 
 
-def validate_families(inventory, bindings_path, profile_path=None, source_root=None, usdasm_root=None):
-    bindings_path = Path(bindings_path)
-    data = read_json(bindings_path)
+def _validate_families_data(inventory, data, profile, source_root=None, usdasm_root=None):
     require(data.get('schema_version') == 1 and data.get('kind') == 'routine_to_style_family_accounting',
             "FAMILY_BINDING", "unsupported bindings")
     require(data.get('source_commit') == inventory['source_commit'] and data.get('source_files') == inventory['source_files'],
             "FAMILY_SOURCE_MISMATCH", "binding source provenance differs")
-    profile = read_json(profile_path or bindings_path.parent / data['family_profile'])
     profile_result = validate_profile(profile, source_root or Path(__file__).resolve().parents[2], usdasm_root)
     families = profile['families']
     ids = {item['id'] for item in families}
@@ -673,6 +703,17 @@ def validate_families(inventory, bindings_path, profile_path=None, source_root=N
             'families': len(ids), 'profile_validation': profile_result, 'actual_character_usage': 'NOT_MEASURED'}
 
 
+def validate_families(inventory, bindings_path, profile_path=None, source_root=None, usdasm_root=None):
+    bindings_path = Path(bindings_path)
+    data = read_json(bindings_path)
+    require(data.get('schema_version') == 1 and data.get('kind') == 'routine_to_style_family_accounting',
+            "FAMILY_BINDING", "unsupported bindings")
+    require(data.get('source_commit') == inventory['source_commit'] and data.get('source_files') == inventory['source_files'],
+            "FAMILY_SOURCE_MISMATCH", "binding source provenance differs")
+    profile = read_json(profile_path or bindings_path.parent / data['family_profile'])
+    return _validate_families_data(inventory, data, profile, source_root, usdasm_root)
+
+
 def publish(output, payload, source_root):
     output = Path(output).absolute()
     require(output.suffix == '.json', "OUTPUT_PATH", "output must be a JSON artifact")
@@ -686,6 +727,322 @@ def publish(output, payload, source_root):
         raise InventoryError('OUTPUT_EXISTS: choose a fresh artifact path') from error
 
 
+def format_json(data, *, ensure_ascii=None, reference_text=None):
+    if ensure_ascii is None:
+        ensure_ascii = True if reference_text is None else reference_text.isascii()
+    return json.dumps(data, indent=2, ensure_ascii=ensure_ascii) + '\n'
+
+
+def _diff_label(path, source_root):
+    resolved = Path(path).resolve()
+    root = Path(source_root).resolve()
+    return resolved.relative_to(root).as_posix() if resolved.is_relative_to(root) else Path(path).name
+
+
+def _atomic_write_text(path, text):
+    target = Path(path)
+    require(target.is_file() and not target.is_symlink() and target.suffix == '.json',
+            "REFRESH_PINS", "pin target must be an existing regular JSON file")
+    mode = target.stat().st_mode & 0o777
+    data = text.encode('utf-8')
+    fd, tmp_name = tempfile.mkstemp(prefix=f'.{target.name}.', suffix='.tmp', dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _changed_annotation_refs(value, changed_sources, out):
+    if isinstance(value, dict):
+        if 'path' in value and 'line' in value and value['path'] in changed_sources:
+            out.append((value['path'], value['line']))
+        for child in value.values():
+            _changed_annotation_refs(child, changed_sources, out)
+    elif isinstance(value, list):
+        for child in value:
+            _changed_annotation_refs(child, changed_sources, out)
+
+
+def _diff_reviewed_counts(old_contract, new_contract):
+    changes = []
+    old_range = old_contract.get('routine_range')
+    new_range = new_contract.get('routine_range')
+    if old_range != new_range:
+        changes.append(('routine_range', old_range, new_range))
+    old_counts = old_contract.get('expected_counts') or {}
+    new_counts = new_contract.get('expected_counts') or {}
+    seen = set()
+    for key in list(new_counts.keys()) + list(old_counts.keys()):
+        if key in seen:
+            continue
+        seen.add(key)
+        old_val = old_counts.get(key)
+        new_val = new_counts.get(key)
+        if old_val != new_val:
+            changes.append((f'expected_counts {key}', old_val, new_val))
+    return changes
+
+
+def _format_count_review_notices(changed_counts):
+    return [f'REVIEW_REQUIRED: {label} {old}->{new}' for label, old, new in changed_counts]
+
+
+def _refresh_contract_data(source_root, contract, usdasm_root=None):
+    require(contract.get('schema_version') == 1 and
+            contract.get('kind') == 'yaze-dungeon-inventory-source-contract',
+            "SOURCE_CONTRACT", "unsupported contract")
+    root = Path(source_root).resolve()
+    refreshed = copy.deepcopy(contract)
+    seen, missing, changed_sources = set(), [], set()
+    for entry in refreshed['source_files']:
+        name = relative_source(entry['path'])
+        require(name not in seen, "SOURCE_CONTRACT", "duplicate source path")
+        seen.add(name)
+        path = (root / name).resolve()
+        require(path.is_relative_to(root), "SOURCE_CONTRACT", "source escapes root")
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            missing.append(name + ' (missing)')
+            continue
+        new_sha = digest(raw)
+        if new_sha != entry['sha256']:
+            changed_sources.add(name)
+            entry['sha256'] = new_sha
+    if usdasm_root is not None:
+        pin = refreshed['optional_usdasm_source']
+        require(pin['path'] == 'bank_01.asm', "SOURCE_CONTRACT", "unexpected external source")
+        try:
+            raw = (Path(usdasm_root) / 'bank_01.asm').read_bytes()
+        except OSError:
+            missing.append('usdasm/bank_01.asm (missing)')
+        else:
+            new_sha = digest(raw)
+            if new_sha != pin['sha256']:
+                changed_sources.add('usdasm/bank_01.asm')
+                pin['sha256'] = new_sha
+            usdasm_commit = checkout_commit(usdasm_root)
+            if usdasm_commit is not None:
+                pin['source_commit'] = usdasm_commit
+    require(not missing, "SOURCE_FINGERPRINT_MISMATCH", ', '.join(missing))
+    commit = checkout_commit(root)
+    if commit is not None:
+        refreshed['source_commit'] = commit
+    provisional = _build_inventory_from_contract(root, refreshed, usdasm_root, enforce_population=False)
+    routine_ids = [row['id'] for row in provisional['routines']]
+    refreshed['routine_range'] = [routine_ids[0], routine_ids[-1]]
+    refreshed['expected_counts'] = copy.deepcopy(provisional['counts'])
+    inventory = _build_inventory_from_contract(root, refreshed, usdasm_root, enforce_population=True)
+    changed_annotations = []
+    _changed_annotation_refs(refreshed['annotations'], changed_sources, changed_annotations)
+    changed_counts = _diff_reviewed_counts(contract, refreshed)
+    return refreshed, inventory, changed_sources, changed_annotations, changed_counts
+
+
+def _refresh_profile_data(profile, source_root, usdasm_root=None):
+    require(profile.get('schema_version') == 1, "FAMILY_PROFILE", "unsupported profile")
+    refreshed = copy.deepcopy(profile)
+    roots = {'yaze': Path(source_root).resolve()}
+    if usdasm_root is not None:
+        roots['usdasm'] = Path(usdasm_root).resolve()
+    commit = checkout_commit(roots['yaze'])
+    if (commit is not None and isinstance(refreshed.get('source_roots'), dict) and
+            isinstance(refreshed['source_roots'].get('yaze'), dict)):
+        refreshed['source_roots']['yaze']['commit'] = commit
+    sources = refreshed['sources']
+    require(isinstance(sources, dict) and sources, "FAMILY_PROFILE", "source references required")
+    cached, changed_refs = {}, []
+    for ref_id, item in sources.items():
+        root_name, relative = item['root'], Path(item['path'])
+        require(root_name in ('yaze', 'usdasm') and not relative.is_absolute() and
+                '..' not in relative.parts, "FAMILY_PROFILE", "invalid source root/path")
+        require((root_name == 'yaze' and relative.as_posix().startswith('src/') and relative.suffix in ('.cc', '.h')) or
+                (root_name == 'usdasm' and relative.as_posix() == 'bank_01.asm'),
+                "FAMILY_PROFILE", "unsupported profile source")
+        low, high = item['lines']
+        require(type(low) is int and type(high) is int and 1 <= low <= high,
+                "FAMILY_PROFILE", "invalid source line range")
+        if root_name not in roots:
+            continue
+        key = (root_name, relative.as_posix())
+        if key not in cached:
+            path = (roots[root_name] / relative).resolve()
+            require(path.is_relative_to(roots[root_name]), "FAMILY_PROFILE", "source escapes root")
+            try:
+                cached[key] = path.read_bytes()
+            except OSError as error:
+                raise InventoryError('FAMILY_SOURCE_MISMATCH: missing ' + relative.as_posix()) from error
+        data = cached[key]
+        new_sha = digest(data)
+        if new_sha != item['sha256']:
+            changed_refs.append((ref_id, relative.as_posix(), list(item['lines'])))
+            item['sha256'] = new_sha
+        try:
+            line_count = len(data.decode('utf-8').splitlines())
+        except UnicodeError as error:
+            raise InventoryError("FAMILY_PROFILE: source is not UTF-8") from error
+        require(high <= line_count, "FAMILY_PROFILE", "source range exceeds file")
+    validate_profile(refreshed, roots['yaze'], usdasm_root)
+    return refreshed, changed_refs
+
+
+def _refresh_bindings_data(inventory, data, profile, source_root, usdasm_root=None):
+    require(data.get('schema_version') == 1 and data.get('kind') == 'routine_to_style_family_accounting',
+            "FAMILY_BINDING", "unsupported bindings")
+    refreshed = copy.deepcopy(data)
+    refreshed['source_commit'] = inventory['source_commit']
+    refreshed['source_files'] = copy.deepcopy(inventory['source_files'])
+    routines = {row['id']: row for row in inventory['routines']}
+    existing_ids = set()
+    for row in refreshed['bindings']:
+        rid = row['routine_id']
+        require(rid not in existing_ids, "FAMILY_BINDING", f"duplicate routine ID: {rid}")
+        require(rid in routines, "FAMILY_BINDING", f"removed routine ID requires manual review: {rid}")
+        existing_ids.add(rid)
+        routine = routines[rid]
+        row['routine_name'] = routine['name']
+        row['source_basis'] = {'function': routine['function'], 'definition': routine['function_source'],
+                               'registration': routine['registration_source'], 'source_commit': inventory['source_commit']}
+        row['dispatch_exception_keys'] = sorted({key for obj in inventory['objects']
+                                                 if obj['routine_id_default'] == rid or obj['routine_id_custom_enabled'] == rid
+                                                 for key in obj['dispatch_exception_keys']})
+        for field, key, serializable in [('default_object_ids', 'routine_id_default', False),
+                                         ('custom_enabled_object_ids', 'routine_id_custom_enabled', False),
+                                         ('default_serializable_object_ids', 'routine_id_default', True)]:
+            if field in row:
+                row[field] = [obj['id'] for obj in inventory['objects'] if obj[key] == rid
+                              and (not serializable or obj['room_stream_representable'])]
+    new_ids = sorted(routines.keys() - existing_ids)
+    for rid in new_ids:
+        routine = routines[rid]
+        exceptions = sorted({key for obj in inventory['objects']
+                             if obj['routine_id_default'] == rid or obj['routine_id_custom_enabled'] == rid
+                             for key in obj['dispatch_exception_keys']})
+        refreshed['bindings'].append({
+            'routine_id': rid,
+            'routine_name': routine['name'],
+            'classification_status': 'UNCLASSIFIED_MULTIPURPOSE_PRIMITIVE',
+            'primary_family_id': None,
+            'secondary_family_ids': [],
+            'rationale': 'Newly registered routine added by --refresh-pins; requires reviewed art-family classification.',
+            'source_basis': {'function': routine['function'], 'definition': routine['function_source'],
+                             'registration': routine['registration_source'], 'source_commit': inventory['source_commit']},
+            'dispatch_exception_keys': exceptions,
+        })
+    counts = refreshed['counts']
+    counts['registered_routines'] = len(refreshed['bindings'])
+    counts['objects_joined'] = len(inventory['objects'])
+    counts['serializable_objects_joined'] = sum(obj['room_stream_representable'] for obj in inventory['objects'])
+    if 'classification_statuses' in counts:
+        actual = Counter(row['classification_status'] for row in refreshed['bindings'])
+        ordered = {key: actual[key] for key in counts['classification_statuses'] if key in actual}
+        for key, value in actual.items():
+            if key not in ordered:
+                ordered[key] = value
+        counts['classification_statuses'] = ordered
+    validation = _validate_families_data(inventory, refreshed, profile, source_root, usdasm_root)
+    return refreshed, new_ids, validation
+
+
+def _write_pin_updates(updates):
+    for target, old_text, new_text in updates:
+        if new_text != old_text:
+            require(target.is_file() and not target.is_symlink() and target.suffix == '.json',
+                    "REFRESH_PINS", "pin target must be an existing regular JSON file")
+    for target, old_text, new_text in updates:
+        if new_text != old_text:
+            _atomic_write_text(target, new_text)
+
+
+def _refresh_pins_plan(source_root, contract_path=DEFAULT_CONTRACT, usdasm_root=None,
+                       bindings_path=None, profile_path=None, *, dry_run=False):
+    contract_path = Path(contract_path)
+    contract = read_json(contract_path)
+    old_contract_text = contract_path.read_text(encoding='utf-8')
+    refreshed_contract, inventory, changed_sources, changed_annotations, changed_counts = _refresh_contract_data(
+        source_root, contract, usdasm_root)
+    pinned_paths = {relative_source(entry['path']) for entry in refreshed_contract['source_files']}
+    updates = [(contract_path, old_contract_text, format_json(refreshed_contract, reference_text=old_contract_text))]
+    new_routines, changed_profile_refs, family_validation = [], [], None
+    if bindings_path is not None:
+        bindings_path = Path(bindings_path)
+        bindings_data = read_json(bindings_path)
+        require(bindings_data.get('schema_version') == 1 and
+                bindings_data.get('kind') == 'routine_to_style_family_accounting',
+                "FAMILY_BINDING", "unsupported bindings")
+        old_bindings_text = bindings_path.read_text(encoding='utf-8')
+        resolved_profile_path = Path(profile_path) if profile_path else bindings_path.parent / bindings_data['family_profile']
+        profile_data = read_json(resolved_profile_path)
+        old_profile_text = resolved_profile_path.read_text(encoding='utf-8')
+        refreshed_profile, changed_profile_refs = _refresh_profile_data(profile_data, source_root, usdasm_root)
+        pinned_paths.update(
+            Path(item['path']).as_posix()
+            for item in refreshed_profile['sources'].values()
+            if item['root'] == 'yaze'
+        )
+        refreshed_bindings, new_routines, family_validation = _refresh_bindings_data(
+            inventory, bindings_data, refreshed_profile, source_root, usdasm_root)
+        updates.append((bindings_path, old_bindings_text, format_json(refreshed_bindings, reference_text=old_bindings_text)))
+        updates.append((resolved_profile_path, old_profile_text, format_json(refreshed_profile, reference_text=old_profile_text)))
+    dirty_tree_files = dirty_tree_paths(source_root) if checkout_commit(source_root) is not None else []
+    dirty_pinned_files = sorted(path for path in dirty_tree_files if path in pinned_paths)
+    if usdasm_root is not None and checkout_commit(usdasm_root) is not None:
+        usdasm_dirty = dirty_tree_paths(usdasm_root)
+        if 'bank_01.asm' in usdasm_dirty:
+            dirty_pinned_files = sorted(set(dirty_pinned_files) | {'usdasm/bank_01.asm'})
+        dirty_tree_files = sorted(set(dirty_tree_files) | {f'usdasm/{path}' for path in usdasm_dirty})
+    diffs, changed_files = [], []
+    for target, old_text, new_text in updates:
+        if new_text == old_text:
+            continue
+        label = _diff_label(target, source_root)
+        changed_files.append(label)
+        diff_lines = list(difflib.unified_diff(
+            old_text.splitlines(), new_text.splitlines(),
+            fromfile=f'a/{label}', tofile=f'b/{label}', lineterm=''))
+        if diff_lines:
+            diffs.append('\n'.join(diff_lines) + '\n')
+    count_review_notices = _format_count_review_notices(changed_counts)
+    result = {
+        'dry_run': dry_run,
+        'changed_files': changed_files,
+        'changed_sources': sorted(changed_sources),
+        'changed_annotation_refs': changed_annotations,
+        'changed_counts': changed_counts,
+        'count_review_notices': count_review_notices,
+        'new_routine_ids': new_routines,
+        'changed_profile_refs': changed_profile_refs,
+        'dirty_tree_files': dirty_tree_files,
+        'dirty_pinned_files': dirty_pinned_files,
+        'diff': ''.join(diffs),
+        'counts': inventory['counts'],
+        'family_binding_validation': family_validation,
+    }
+    return result, updates
+
+
+def refresh_pins(source_root, contract_path=DEFAULT_CONTRACT, usdasm_root=None,
+                 bindings_path=None, profile_path=None, *, dry_run=False,
+                 accept_reviewed_counts=False):
+    result, updates = _refresh_pins_plan(
+        source_root, contract_path, usdasm_root, bindings_path, profile_path, dry_run=dry_run)
+    if not dry_run:
+        if result['changed_counts'] and not accept_reviewed_counts:
+            raise InventoryError(
+                'REFRESH_PINS: ' + '; '.join(result['count_review_notices']) +
+                '; pass --accept-reviewed-counts after review')
+        _write_pin_updates(updates)
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-root', type=Path, default=Path(__file__).resolve().parents[2])
@@ -695,13 +1052,65 @@ def main(argv=None):
     parser.add_argument('--family-profile', type=Path)
     parser.add_argument('--output', type=Path, help='new JSON artifact outside source tree; existing paths refused')
     parser.add_argument('--check', action='store_true', help='print validation summary instead of full inventory')
+    parser.add_argument('--refresh-pins', action='store_true',
+                        help='explicitly rewrite pinned source hashes/metadata from --source-root after full grammar validation')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='with --refresh-pins, print unified diff without writing pin files')
+    parser.add_argument('--accept-reviewed-counts', action='store_true',
+                        help='with --refresh-pins, accept reviewed expected_counts or routine_range changes')
     args = parser.parse_args(argv)
     try:
         require(not args.family_profile or args.family_bindings, "FAMILY_BINDING", "--family-profile requires --family-bindings")
+        require(not args.dry_run or args.refresh_pins, "REFRESH_PINS", "--dry-run requires --refresh-pins")
+        require(not args.accept_reviewed_counts or args.refresh_pins, "REFRESH_PINS",
+                "--accept-reviewed-counts requires --refresh-pins")
+        if args.refresh_pins:
+            require(not args.output, "REFRESH_PINS", "--refresh-pins cannot be combined with --output")
+            require(not args.check, "REFRESH_PINS", "--refresh-pins cannot be combined with --check")
+            result, updates = _refresh_pins_plan(args.source_root, args.contract, args.usdasm_root,
+                                                 args.family_bindings, args.family_profile, dry_run=args.dry_run)
+            if result['dirty_pinned_files']:
+                print(
+                    f"WARNING: git working tree has uncommitted changes in pinned source file(s): "
+                    f"{', '.join(result['dirty_pinned_files'])}; source_commit from HEAD may not match hashed bytes",
+                    file=sys.stderr,
+                )
+            elif result['dirty_tree_files']:
+                print(
+                    f"WARNING: git working tree is dirty ({len(result['dirty_tree_files'])} tracked file(s) modified); "
+                    f"source_commit comes from HEAD",
+                    file=sys.stderr,
+                )
+            blocked = bool(result['changed_counts']) and not args.accept_reviewed_counts
+            if not blocked and not args.dry_run:
+                _write_pin_updates(updates)
+            if result['diff'] and (not blocked or args.dry_run):
+                sys.stdout.write(result['diff'])
+            mode = 'DRY RUN' if args.dry_run else ('REFUSED' if blocked else 'REFRESHED')
+            if blocked and not args.dry_run:
+                print("REFUSED: pin files not written (reviewed counts/routine_range changed)", file=sys.stderr)
+            elif result['changed_files']:
+                print(f"{mode}: {len(result['changed_files'])} file(s): {', '.join(result['changed_files'])}", file=sys.stderr)
+            else:
+                print(f"{mode}: no pin updates needed", file=sys.stderr)
+            for notice in result['count_review_notices']:
+                print(notice, file=sys.stderr)
+            if result['new_routine_ids']:
+                print(f"REVIEW_REQUIRED: newly registered routine IDs defaulted to UNCLASSIFIED_MULTIPURPOSE_PRIMITIVE: {result['new_routine_ids']}", file=sys.stderr)
+            if result['changed_annotation_refs']:
+                ann_summary = ', '.join(f"{path}:{line}" for path, line in result['changed_annotation_refs'])
+                print(f"REVIEW_REQUIRED: contract annotation lines in changed files: {ann_summary}", file=sys.stderr)
+            if result['changed_profile_refs']:
+                refs_summary = ', '.join(f"{ref_id} ({path}:{lines[0]}-{lines[1]})" for ref_id, path, lines in result['changed_profile_refs'])
+                print(f"REVIEW_REQUIRED: profile source line ranges in changed files: {refs_summary}", file=sys.stderr)
+            if blocked:
+                print("REFRESH_PINS: expected_counts or routine_range changed; inspect REVIEW_REQUIRED notices and re-run with --accept-reviewed-counts", file=sys.stderr)
+                return 2
+            return 0
         inventory = build_inventory(args.source_root, args.contract, args.usdasm_root)
         if args.family_bindings:
             inventory['family_binding_validation'] = validate_families(inventory, args.family_bindings, args.family_profile, args.source_root, args.usdasm_root)
-        payload = (json.dumps(inventory, indent=2, ensure_ascii=False) + '\n').encode('utf-8')
+        payload = format_json(inventory, ensure_ascii=False).encode('utf-8')
         if args.output:
             publish(args.output, payload, args.source_root)
         if args.check:

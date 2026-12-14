@@ -3153,9 +3153,9 @@ TEST(DungeonRenderWallKitTest, ProjectWallKitFallbackAndWsr2RenderCleanly) {
   }
   EXPECT_NE(read_file(png_wsr2), read_file(png_disabled));
 
-  // Under --abyss-gbc, Light-World kits (sync_style != 0 / blockset / palette /
-  // sheet remaps) are bypassed like runtime $7EF3CA==$40, while words-only
-  // Abyss profiles (sync_style == 0, blockset/palette == 0xFF) remain active.
+  // Under --abyss-gbc, runtime $7EF3CA==$40 drops Light-World sync_style,
+  // sync streams, expanded palettes, and door frames while keeping compiled
+  // wall words and unguarded row/room sheet remaps.
   const auto abyss_dir = dir / "abyss_gbc";
   std::filesystem::create_directories(abyss_dir);
   {
@@ -3210,10 +3210,16 @@ TEST(DungeonRenderWallKitTest, ProjectWallKitFallbackAndWsr2RenderCleanly) {
                     nullptr, &out);
     ASSERT_TRUE(st.ok()) << st << "\n" << out;
     const auto json = nlohmann::json::parse(out);
-    EXPECT_EQ(json.at("wall_profile_source"), "vanilla");
-    EXPECT_FALSE(json.contains("wall_kit_profile"));
+    EXPECT_EQ(json.at("wall_profile_source"), "compiled_wall_kit");
+    ASSERT_TRUE(json.contains("wall_kit_profile"));
+    EXPECT_EQ(json.at("wall_kit_profile").at("profile_id"), 1);
+    EXPECT_EQ(json.at("wall_kit_profile").at("class_word_overrides"), 1);
+    EXPECT_FALSE(json.at("wall_kit_profile").contains("sync_style"));
+    EXPECT_EQ(json.at("wall_kit_profile").at("sheet_overrides"), 1);
+    EXPECT_FALSE(json.at("wall_kit_profile").at("expanded_palette"));
   }
-  EXPECT_EQ(read_file(png_wsr2_abyss), read_file(png_base_abyss));
+  EXPECT_NE(read_file(png_wsr2_abyss), read_file(png_base_abyss));
+  EXPECT_NE(read_file(png_wsr2_abyss), read_file(png_wsr2));
 
   // A project kit with Light World graphics must not override the style.
   auto project_abyss = [&](const std::string& name, bool disabled,
@@ -3293,6 +3299,301 @@ TEST(DungeonRenderWallKitTest, ProjectWallKitFallbackAndWsr2RenderCleanly) {
     EXPECT_EQ(json.at("wall_kit_profile").at("profile_id"), 1);
     EXPECT_EQ(json.at("wall_kit_profile").at("class_word_overrides"), 1);
   }
+}
+
+TEST(DungeonRenderWallKitTest,
+     AbyssFallthroughKeepsRoomSheetsAndLightWorldStaysUnchanged) {
+  auto fixture = test::BuildOracleGfxSheetTestRom();
+  auto bytes = std::move(fixture.bytes);
+  if (bytes.size() < 0x240000) {
+    bytes.resize(0x240000, 0);
+  }
+  bytes[zelda3::kGfxGroupsPointer] = 0x73;
+  bytes[zelda3::kGfxGroupsPointer + 1] = 0xE0;
+  for (uint16_t i = 0; i < 20; ++i) {
+    const uint16_t word =
+        static_cast<uint16_t>(i * zelda3::kDungeonPaletteBytes);
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2] = word & 0xFF;
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2 + 1] = (word >> 8) & 0xFF;
+  }
+  for (int i = 0; i < 20; ++i) {
+    for (int c = 0; c < 90; ++c) {
+      const size_t pal_pc = zelda3::kDungeonsPalettes +
+                            static_cast<size_t>(i) * 180 +
+                            static_cast<size_t>(c) * 2;
+      const uint16_t color =
+          static_cast<uint16_t>(((i + 1) * 0x0421 + c * 0x0143) & 0x7FFF);
+      bytes[pal_pc] = color & 0xFF;
+      bytes[pal_pc + 1] = (color >> 8) & 0xFF;
+    }
+  }
+  bytes[zelda3::kRoomHeaderPointer] = 0x00;
+  bytes[zelda3::kRoomHeaderPointer + 1] = 0x80;
+  bytes[zelda3::kRoomHeaderPointer + 2] = 0x02;
+  bytes[zelda3::kRoomHeaderPointerBank] = 0x02;
+  bytes[0x010000 + 0x05 * 2] = 0x00;
+  bytes[0x010000 + 0x05 * 2 + 1] = 0x90;
+  bytes[zelda3::kRoomObjectPointer + 0] = 0x00;
+  bytes[zelda3::kRoomObjectPointer + 1] = 0x80;
+  bytes[zelda3::kRoomObjectPointer + 2] = 0x0E;
+  constexpr int kRoomObjTablePc = 0x070000;
+  for (int r = 0; r < zelda3::kLegacyDungeonRoomCount; ++r) {
+    bytes[kRoomObjTablePc + r * 3 + 0] = 0x00;
+    bytes[kRoomObjTablePc + r * 3 + 1] = 0x80;
+    bytes[kRoomObjTablePc + r * 3 + 2] = 0x20;
+  }
+  bytes[0x100002] = 0xFF;
+  bytes[0x100003] = 0xFF;
+  bytes[0x100004] = 0xFF;
+  bytes[0x100005] = 0xFF;
+  bytes[0x100006] = 0xF0;
+  bytes[0x100007] = 0xFF;
+  bytes[0x100008] = 0xFF;
+  bytes[0x100009] = 0xFF;
+  for (int l = 0; l < 8; ++l) {
+    bytes[zelda3::kRoomObjectLayoutPointer + l * 3 + 0] = 0x00;
+    bytes[zelda3::kRoomObjectLayoutPointer + l * 3 + 1] = 0x81;
+    bytes[zelda3::kRoomObjectLayoutPointer + l * 3 + 2] = 0x20;
+  }
+  bytes[0x100100] = 0xFF;
+  bytes[0x100101] = 0xFF;
+
+  const auto pc = [](uint32_t snes) {
+    return ((snes >> 16) & 0x7Fu) * 0x8000u + (snes & 0x7FFFu);
+  };
+  const auto put = [&](uint32_t snes, uint32_t val, int n) {
+    const uint32_t offset = pc(snes);
+    for (int i = 0; i < n; ++i) {
+      bytes[offset + i] = static_cast<uint8_t>((val >> (8 * i)) & 0xFF);
+    }
+  };
+
+  const auto wkpm = zelda3::test::CompiledWallProfileRom();
+  std::copy_n(wkpm.begin() + 0x6636, 4, bytes.begin() + 0x6636);
+  std::copy(wkpm.begin() + 0x226000, wkpm.begin() + 0x226800,
+            bytes.begin() + 0x226000);
+  put(0x44E005, 1, 1);     // room 0x05 -> profile 1
+  put(0x44E609, 0, 1);     // routed_kits = 0
+  put(0x44E440, 0xFF, 1);  // profile_blockset[0] = kNoOverride
+  put(0x44E450, 0xFF, 1);  // profile_palette[0] = kNoOverride
+  std::copy_n("WSR3", 4, bytes.begin() + pc(0x44E600));
+  put(0x44E600 + 40, 0, 1);         // row_remap_count = 0
+  put(0x44E600 + 41, 0, 1);         // sync_remap_count = 0
+  put(0x44E600 + 42, 1, 1);         // expanded_palette_count = 1
+  put(0x44E600 + 43, 0x44E800, 3);  // profile_sync_style
+  put(0x44E600 + 46, 0x44E810, 3);  // row_remap_table
+  put(0x44E600 + 49, 0x44E820, 3);  // sync_remap_table
+  put(0x44E600 + 52, 0x44E830, 3);  // expanded_palette_table
+  put(0x44E600 + 55, 1, 1);         // sync_stream_count = 1
+  put(0x44E600 + 56, 0, 1);         // door_frame_style_count = 0
+  put(0x44E600 + 57, 0x44E840, 3);  // sync_stream_table
+  put(0x44E600 + 60, 0x44E860, 3);  // door_frame_style_table
+  put(0x44E800, 0xAA, 1);           // profile 1 sync_style = 0xAA
+  put(0x44E830, 0xAA, 1);           // expanded_palette sync_style
+  put(0x44E831, 0x44EA00, 3);       // expanded_palette words
+  for (size_t i = 0; i < 90; ++i) {
+    put(0x44EA00 + static_cast<uint32_t>(i * 2),
+        static_cast<uint32_t>(0x3800 + i), 2);
+  }
+  std::vector<uint8_t> raw_sync(0x600, 0x77);
+  int sync_size = 0;
+  auto packed_sync = gfx::HyruleMagicCompress(
+      raw_sync.data(), static_cast<int>(raw_sync.size()), &sync_size, 0);
+  ASSERT_GT(sync_size, 0);
+  std::copy(packed_sync.begin(), packed_sync.begin() + sync_size,
+            bytes.begin() + pc(0x44E900));
+  put(0x44E840, 0xAA, 1);      // sync_stream sync_style
+  put(0x44E841, 0x01, 1);      // sync_stream remap_from = 0x01
+  put(0x44E842, 0x44E900, 3);  // sync_stream stream
+
+  // Wire $00:E78F -> GfxSheet_GetPtr_BgCA -> WallSel_RemapBg -> RoomSheetTable
+  // with an unguarded room-sheet entry for room 0x05 sheet 0x00 (pixel 7).
+  put(0x00E78F, 0x44EC0022, 4);
+  const std::array<uint8_t, 9> bg_ca = {0x22, 0x20, 0xEC, 0x44, 0xC2,
+                                        0x10, 0xFA, 0x28, 0x6B};
+  std::copy(bg_ca.begin(), bg_ca.end(), bytes.begin() + pc(0x44EC00));
+  const std::array<uint8_t, 71> remap_bg = {
+      0xAF, 0x1B, 0x00, 0x7E, 0xD0, 0x01, 0x6B, 0x5A, 0xDA, 0xE0, 0x00, 0x01,
+      0xB0, 0x3E, 0xA2, 0x00, 0x00, 0xE0, 0x06, 0x00, 0xB0, 0x34, 0xAF, 0xA0,
+      0x00, 0x7E, 0xDF, 0x00, 0xED, 0x44, 0xD0, 0x28, 0xAF, 0xA1, 0x00, 0x7E,
+      0xDF, 0x01, 0xED, 0x44, 0xD0, 0x1E, 0xA3, 0x01, 0xDF, 0x02, 0xED, 0x44,
+      0xD0, 0x16, 0xBF, 0x03, 0xED, 0x44, 0x85, 0xC8, 0xBF, 0x04, 0xED, 0x44,
+      0x85, 0xC9, 0xBF, 0x05, 0xED, 0x44, 0x85, 0xCA, 0xFA, 0x7A, 0x6B};
+  std::copy(remap_bg.begin(), remap_bg.end(), bytes.begin() + pc(0x44EC20));
+  put(0x44ED00, 0x0005, 2);
+  put(0x44ED02, 0x00, 1);
+  put(0x44ED03, 0x44EE00, 3);
+  std::vector<uint8_t> raw_room(0x600, 0xFF);
+  int room_size = 0;
+  auto packed_room = gfx::HyruleMagicCompress(
+      raw_room.data(), static_cast<int>(raw_room.size()), &room_size, 0);
+  ASSERT_GT(room_size, 0);
+  std::copy(packed_room.begin(), packed_room.begin() + room_size,
+            bytes.begin() + pc(0x44EE00));
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  auto meta_or = zelda3::LoadWallKitMetadata(rom);
+  ASSERT_TRUE(meta_or.ok() && meta_or->has_value()) << meta_or.status();
+
+  // Light World stays unchanged: sync_stream (0x01) applies; RoomSheetTable
+  // (0x00) is gated to Abyss only.
+  auto lw = (*meta_or)->ResolveRoom(rom, 0x05, std::nullopt, false);
+  ASSERT_TRUE(lw.ok() && lw->has_value()) << lw.status();
+  EXPECT_EQ((*lw)->sync_style, 0xAA);
+  EXPECT_EQ((*lw)->expanded_palette_words.size(), 90u);
+  EXPECT_EQ((*lw)->sheet_overrides.size(), 1u);
+  EXPECT_TRUE((*lw)->sheet_overrides.contains(0x01));
+  EXPECT_FALSE((*lw)->sheet_overrides.contains(0x00));
+
+  // Abyss keeps wall words and RoomSheetTable (0x00) while dropping sync_style,
+  // sync_stream (0x01), and expanded_palette.
+  auto abyss = (*meta_or)->ResolveRoom(rom, 0x05, std::nullopt, true);
+  ASSERT_TRUE(abyss.ok() && abyss->has_value()) << abyss.status();
+  EXPECT_EQ((*abyss)->sync_style, 0);
+  EXPECT_TRUE((*abyss)->expanded_palette_words.empty());
+  EXPECT_EQ((*abyss)->sheet_overrides.size(), 1u);
+  EXPECT_TRUE((*abyss)->sheet_overrides.contains(0x00));
+  EXPECT_FALSE((*abyss)->sheet_overrides.contains(0x01));
+
+  // In Abyss, WallSel_RoomSheetTable sheet 0x00 overrides the Abyss GBC style
+  // sheet 0x00 (matching Core/gfx_sheet_table.asm).
+  auto data = std::make_unique<zelda3::GameData>();
+  ASSERT_TRUE(zelda3::LoadGameData(rom, *data).ok());
+  auto style = std::make_shared<zelda3::abyss_gbc::StyleView>();
+  style->sheet_overrides[0x00] = std::vector<uint8_t>(4096, 3);
+  zelda3::Room loaded_room = zelda3::LoadRoomFromRom(&rom, 0x05);
+  loaded_room.SetGameData(data.get());
+  loaded_room.SetAbyssWorldPreview(true);
+  loaded_room.SetAbyssStylePreview(style);
+  loaded_room.LoadRoomGraphics();
+  ASSERT_TRUE(loaded_room.compiled_wall_profile_status().ok());
+  loaded_room.CopyRoomGraphicsToBuffer();
+  EXPECT_EQ(loaded_room.get_gfx_buffer()[0] & 0x07, 7);
+}
+
+TEST(CompiledWallProfileAcceptance, CompiledAbyssRoomsMatchOracleRuntime) {
+  const char* rom_env = std::getenv("YAZE_ORACLE_COMPILED_ROM");
+  if (!rom_env || *rom_env == '\0' || !std::filesystem::exists(rom_env)) {
+    GTEST_SKIP() << "Set YAZE_ORACLE_COMPILED_ROM to a compiled Oracle cart";
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(rom_env).ok());
+  const auto original = rom.vector();
+  auto data = std::make_unique<zelda3::GameData>();
+  ASSERT_TRUE(zelda3::LoadGameData(rom, *data).ok());
+  auto meta_or = zelda3::LoadWallKitMetadata(rom);
+  ASSERT_TRUE(meta_or.ok() && meta_or->has_value()) << meta_or.status();
+  const auto& meta = **meta_or;
+
+  // $0AC in Abyss: profile 4 with pre-crystal volcanic header $0D/$0D/$18.
+  EXPECT_EQ(zelda3::room_preview_rules::CompiledAbyssProfile(rom.vector(), meta,
+                                                             0x0AC),
+            std::optional<uint8_t>(4));
+  const auto ac_hdr =
+      zelda3::room_preview_rules::AbyssHeader(0x0AC, rom.vector(), meta, "");
+  ASSERT_TRUE(ac_hdr.has_value());
+  EXPECT_EQ(ac_hdr->main_blockset, 0x0D);
+  EXPECT_EQ(ac_hdr->secondary_blockset, 0x0D);
+  EXPECT_EQ(ac_hdr->palette, 0x18);
+  {
+    zelda3::Room room = zelda3::LoadRoomFromRom(&rom, 0x0AC);
+    room.SetGameData(data.get());
+    room.SetAbyssWorldPreview(true);
+    room.LoadRoomGraphics();
+    ASSERT_TRUE(room.compiled_wall_profile_status().ok());
+    ASSERT_TRUE(room.compiled_wall_profile().has_value());
+    EXPECT_EQ(room.compiled_wall_profile()->profile_id, 4);
+    EXPECT_EQ(room.compiled_wall_profile()->sync_style, 0);
+    EXPECT_FALSE(room.compiled_wall_profile()->class_words.empty());
+  }
+
+  // $114 in Abyss: shared-cave binding resolves to profile 4.
+  EXPECT_EQ(zelda3::room_preview_rules::CompiledAbyssProfile(rom.vector(), meta,
+                                                             0x114),
+            std::optional<uint8_t>(4));
+  {
+    zelda3::Room room = zelda3::LoadRoomFromRom(&rom, 0x114);
+    room.SetGameData(data.get());
+    room.SetAbyssWorldPreview(true);
+    room.LoadRoomGraphics();
+    ASSERT_TRUE(room.compiled_wall_profile_status().ok());
+    ASSERT_TRUE(room.compiled_wall_profile().has_value());
+    EXPECT_EQ(room.compiled_wall_profile()->profile_id, 4);
+    EXPECT_EQ(room.compiled_wall_profile()->sync_style, 0);
+    EXPECT_FALSE(room.compiled_wall_profile()->class_words.empty());
+  }
+
+  // $14D: Abyss falls through to profile 46 with unguarded RoomSheetTable
+  // sheets ($23/$1C) and no sync_style; Light World stays unchanged ($01/$13).
+  EXPECT_FALSE(zelda3::room_preview_rules::CompiledAbyssProfile(rom.vector(),
+                                                                meta, 0x14D)
+                   .has_value());
+  {
+    zelda3::Room abyss_14d = zelda3::LoadRoomFromRom(&rom, 0x14D);
+    abyss_14d.SetGameData(data.get());
+    abyss_14d.SetAbyssWorldPreview(true);
+    abyss_14d.LoadRoomGraphics();
+    ASSERT_TRUE(abyss_14d.compiled_wall_profile_status().ok());
+    ASSERT_TRUE(abyss_14d.compiled_wall_profile().has_value());
+    EXPECT_EQ(abyss_14d.compiled_wall_profile()->profile_id, 46);
+    EXPECT_EQ(abyss_14d.compiled_wall_profile()->sync_style, 0);
+    EXPECT_TRUE(
+        abyss_14d.compiled_wall_profile()->expanded_palette_words.empty());
+    EXPECT_TRUE(
+        abyss_14d.compiled_wall_profile()->sheet_overrides.contains(0x23));
+    EXPECT_TRUE(
+        abyss_14d.compiled_wall_profile()->sheet_overrides.contains(0x1C));
+    EXPECT_FALSE(
+        abyss_14d.compiled_wall_profile()->sheet_overrides.contains(0x01));
+    EXPECT_FALSE(
+        abyss_14d.compiled_wall_profile()->sheet_overrides.contains(0x13));
+
+    zelda3::Room lw_14d = zelda3::LoadRoomFromRom(&rom, 0x14D);
+    lw_14d.SetGameData(data.get());
+    lw_14d.LoadRoomGraphics();
+    ASSERT_TRUE(lw_14d.compiled_wall_profile_status().ok());
+    ASSERT_TRUE(lw_14d.compiled_wall_profile().has_value());
+    EXPECT_EQ(lw_14d.compiled_wall_profile()->profile_id, 46);
+    EXPECT_EQ(lw_14d.compiled_wall_profile()->sync_style, 0xAA);
+    EXPECT_TRUE(lw_14d.compiled_wall_profile()->sheet_overrides.contains(0x01));
+    EXPECT_TRUE(lw_14d.compiled_wall_profile()->sheet_overrides.contains(0x13));
+    EXPECT_FALSE(
+        lw_14d.compiled_wall_profile()->sheet_overrides.contains(0x23));
+    EXPECT_FALSE(
+        lw_14d.compiled_wall_profile()->sheet_overrides.contains(0x1C));
+  }
+
+  // $00C unchanged Abyss control: profile 4 words-only.
+  EXPECT_FALSE(zelda3::room_preview_rules::CompiledAbyssProfile(rom.vector(),
+                                                                meta, 0x00C)
+                   .has_value());
+  {
+    zelda3::Room room = zelda3::LoadRoomFromRom(&rom, 0x00C);
+    room.SetGameData(data.get());
+    room.SetAbyssWorldPreview(true);
+    room.LoadRoomGraphics();
+    ASSERT_TRUE(room.compiled_wall_profile_status().ok());
+    ASSERT_TRUE(room.compiled_wall_profile().has_value());
+    EXPECT_EQ(room.compiled_wall_profile()->profile_id, 4);
+    EXPECT_EQ(room.compiled_wall_profile()->sync_style, 0);
+    EXPECT_TRUE(room.compiled_wall_profile()->sheet_overrides.empty());
+    EXPECT_FALSE(room.compiled_wall_profile()->class_words.empty());
+  }
+
+  // $000 in Abyss: vanilla (no compiled wall profile).
+  EXPECT_EQ(zelda3::room_preview_rules::CompiledAbyssProfile(rom.vector(), meta,
+                                                             0x000),
+            std::optional<uint8_t>(0));
+  {
+    zelda3::Room room = zelda3::LoadRoomFromRom(&rom, 0x000);
+    room.SetGameData(data.get());
+    room.SetAbyssWorldPreview(true);
+    room.LoadRoomGraphics();
+    ASSERT_TRUE(room.compiled_wall_profile_status().ok());
+    EXPECT_FALSE(room.compiled_wall_profile().has_value());
+  }
+  EXPECT_EQ(rom.vector(), original);
 }
 
 }  // namespace

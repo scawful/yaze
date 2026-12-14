@@ -92,6 +92,74 @@ class DungeonRoomStatesCommandHandler : public resources::CommandHandler {
   std::string GetOutputTitle() const override { return "Dungeon Room States"; }
 };
 
+// Derive saved D4 water-room states and runtime tables from the canonical
+// saved Low room in the ROM without mutating the ROM.
+//
+// Usage:
+//   dungeon-room-states-derive --output=<dir> [--root=<dir>]
+//           [--room-states=<manifest.json>] [--state-root=<dir>]
+//           [--project-context=<project.yaze>]
+//           [--selected-pair-sha256=<low,high>] [--dry-run]
+//           [--format=<json|text>]
+class DungeonRoomStatesDeriveCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "dungeon-room-states-derive"; }
+  std::string GetUsage() const override {
+    return "dungeon-room-states-derive --output=<dir> [--root=<dir>] "
+           "[--room-states=<manifest.json>] [--state-root=<dir>] "
+           "[--project-context=<project.yaze>] "
+           "[--selected-pair-sha256=<low,high>] [--dry-run] "
+           "[--format=<json|text>]";
+  }
+
+  Descriptor Describe() const override {
+    auto descriptor = resources::CommandHandler::Describe();
+    descriptor.summary =
+        "Derive D4 water-room state streams and runtime ASM tables from the "
+        "saved canonical Room 0x25 Low stream without editing the ROM";
+    descriptor.entries = {
+        {"output",
+         "Generated output folder (writes d4_water/25-{low,high}.bin, "
+         "d4_water/25-{low,high}-collision.bin, and "
+         "water_gate_runtime_tables.asm)",
+         ""},
+        {"root",
+         "Project root holding Dungeons/ and Data/Rooms/d4_water/; defaults "
+         "to the project's code folder when --project-context is given",
+         ""},
+        {"room-states",
+         "Optional RoomStateManifest JSON supplying Room 0x25 low/high "
+         "templates instead of Data/Rooms/d4_water/25-{low,high}.bin",
+         ""},
+        {"state-root", "Folder the manifest's state files are relative to", ""},
+        {"project-context",
+         "Project file whose code folder provides the default root/manifest",
+         ""},
+        {"selected-pair-sha256",
+         "Test-only override <low_sha256>,<high_sha256> replacing the pinned "
+         "Room 0x25 template hashes (echoed in JSON output)",
+         ""},
+        {"dry-run",
+         "Run all validations and derivation without writing any files", ""}};
+    return descriptor;
+  }
+
+ protected:
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+  absl::Status ExecuteWithContext(
+      Rom* rom, const resources::ArgumentParser& parser,
+      resources::OutputFormatter& formatter,
+      const resources::CommandInvocationContext& invocation_context) override;
+
+ private:
+  std::string GetDefaultFormat() const override { return "json"; }
+  std::string GetOutputTitle() const override {
+    return "Dungeon Room States Derive";
+  }
+};
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze

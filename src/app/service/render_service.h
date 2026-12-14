@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -13,6 +14,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "app/gfx/core/bitmap.h"
+#include "hacks/oracle/abyss_gbc_style.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
@@ -167,6 +169,7 @@ struct RenderRequest {
   // recipe or code-folder symbols install OOSO at build time.
   bool expanded_object_records = false;
   bool abyss_world_preview = false;
+  std::shared_ptr<const zelda3::abyss_gbc::StyleView> abyss_style_preview;
   // Runtime graphics selected after the entrance and room header are read.
   // Applied to the temporary room only, before composing its style sheets.
   struct PreviewHeader {

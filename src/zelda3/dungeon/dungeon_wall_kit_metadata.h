@@ -184,14 +184,16 @@ struct DungeonWallKitMetadata {
   absl::StatusOr<std::optional<WallKitRoomProfile>> ResolveProfile(
       const Rom& rom, uint8_t profile_id,
       std::optional<uint8_t> header_blockset = std::nullopt,
-      std::optional<int> room_id = std::nullopt) const;
+      std::optional<int> room_id = std::nullopt, bool abyss_world = false,
+      bool skip_header_overrides = false) const;
 
   // Resolves the complete read-only render profile for `room_id`. The optional
   // current (possibly unsaved) `header_blockset` can select a kit high-palette
   // mask even when the room has no compiled profile binding.
   absl::StatusOr<std::optional<WallKitRoomProfile>> ResolveRoom(
       const Rom& rom, int room_id,
-      std::optional<uint8_t> header_blockset = std::nullopt) const;
+      std::optional<uint8_t> header_blockset = std::nullopt,
+      bool abyss_world = false) const;
 };
 
 using WallKitRenderMetadata = DungeonWallKitMetadata;

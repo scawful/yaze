@@ -1161,11 +1161,14 @@ Room::ResolveActiveWallProfile() const {
         if (abyss_world_preview_) {
           if (const auto id = room_preview_rules::CompiledAbyssProfile(
                   rom_->vector(), **metadata, room_id_)) {
-            return (*metadata)->ResolveProfile(*rom_, *id, blockset_, room_id_);
+            return (*metadata)->ResolveProfile(*rom_, *id, blockset_, room_id_,
+                                               /*abyss_world=*/true,
+                                               /*skip_header_overrides=*/true);
           }
         }
         ASSIGN_OR_RETURN(profile,
-                         (*metadata)->ResolveRoom(*rom_, room_id_, blockset_));
+                         (*metadata)->ResolveRoom(*rom_, room_id_, blockset_,
+                                                  abyss_world_preview_));
       } else {
         profile = project_wall_profile_fallback_;
       }
@@ -1699,6 +1702,15 @@ const uint8_t* Room::GraphicsSheetSource(int sheet_id) const {
   if (it != graphics_sheet_overrides_.end() &&
       it->second.size() == kSheetBytes) {
     return it->second.data();
+  }
+  // WallSel_RemapBg runs after AbyssGbc_RemapBg (Core/gfx_sheet_table.asm),
+  // so Abyss-surviving WallSel room/row sheets override the Abyss GBC style.
+  if (abyss_world_preview_ && compiled_wall_profile_) {
+    const auto ov = compiled_wall_profile_->sheet_overrides.find(key);
+    if (ov != compiled_wall_profile_->sheet_overrides.end() &&
+        ov->second.size() == kSheetBytes) {
+      return ov->second.data();
+    }
   }
   if (abyss_style_preview_) {
     const auto& sheets = abyss_style_preview_->sheet_overrides;
