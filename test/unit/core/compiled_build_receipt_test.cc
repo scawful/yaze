@@ -242,7 +242,27 @@ TEST_F(MovedCartridgeReceiptTest, RefusesMovedCartridgeWithDifferentBytes) {
   later[0x100] ^= 1;
   WriteFile(output_, later);  // A later Build replaced the target.
   PruneStage();
-  ExpectRefused("output ROM changed since the build");
+  ExpectRefused("superseded by a later Build");
+}
+
+TEST_F(MovedCartridgeReceiptTest, RefusesSupersededCartEvenWithAMatchingCopy) {
+  // Build A's cart survives in its staging folder and as a saved copy, but
+  // Build B has since replaced the project build target.
+  auto later = output_bytes_;
+  later[0x100] ^= 1;
+  WriteFile(output_, later);
+  ExpectRefused("superseded by a later Build");
+  const auto loaded = VerifyProjectBuildReceipt(
+      project_, receipt_, output_bytes_.data(), output_bytes_.size());
+  ASSERT_EQ(loaded.status().code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_NE(loaded.status().message().find("superseded by a later Build"),
+            std::string_view::npos)
+      << loaded.status();
+}
+
+TEST_F(MovedCartridgeReceiptTest, RefusesAnImplausibleRecordedByteCount) {
+  receipt_json_["artifacts"]["output_rom"]["size"] = 1ULL << 40;
+  ExpectRefused("byte count is too large");
 }
 
 TEST_F(MovedCartridgeReceiptTest, RefusesStagedBaseThatIsNotTheProjectRom) {

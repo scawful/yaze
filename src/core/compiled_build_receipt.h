@@ -42,8 +42,10 @@ struct CompiledBuildIdentity {
 // SHA-256 and byte count, not by where the build wrote them: the project ROM
 // must hold the recorded base bytes (and still satisfy expected_hash), and the
 // recorded output bytes must be held by `loaded_rom` when given, else by the
-// recorded output path or the project build target. A cartridge copied or
-// moved after the Build is therefore accepted; different bytes are refused.
+// project build target or, when no target file exists, the recorded output
+// path. A cartridge copied or moved after the Build is therefore accepted;
+// different bytes are refused, and so is a receipt whose build target now
+// holds other bytes (superseded by a later Build).
 // Any recorded manifest is re-hashed at its recorded path. The source tree is
 // not re-hashed, and the descriptor is bound only through its code folder and
 // base ROM. Returns Unimplemented without JSON support.

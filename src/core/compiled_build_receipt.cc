@@ -125,6 +125,9 @@ absl::StatusOr<RecordedBytes> Recorded(const Json& row,
     return Refused(absl::StrCat(what, " byte count is absent"));
   }
   recorded.size = row.at("size").get<uint64_t>();
+  if (recorded.size > kMaxRomBytes) {
+    return Refused(absl::StrCat(what, " byte count is too large"));
+  }
   return recorded;
 }
 
@@ -133,7 +136,7 @@ bool MatchesRecorded(std::string_view bytes, const RecordedBytes& recorded) {
          ComputeSourceArtifactSha256(bytes) == recorded.sha256;
 }
 
-// The canonical location of `text` when it is a regular file that holds
+// `text` when it is a canonical absolute path to a regular file that holds
 // exactly the recorded bytes; empty otherwise.
 fs::path HolderOf(const std::string& text, const RecordedBytes& recorded) {
   const auto path = fs::u8path(text);
@@ -142,8 +145,8 @@ fs::path HolderOf(const std::string& text, const RecordedBytes& recorded) {
     return {};
   }
   auto canonical = fs::weakly_canonical(path, error);
-  if (error || !fs::is_regular_file(canonical, error) || error ||
-      fs::file_size(canonical, error) != recorded.size || error) {
+  if (error || canonical != path || !fs::is_regular_file(canonical, error) ||
+      error || fs::file_size(canonical, error) != recorded.size || error) {
     return {};
   }
   const auto actual = ComputeSourceArtifactFileSha256(canonical);
@@ -241,15 +244,28 @@ absl::StatusOr<CompiledBuildIdentity> VerifyReceipt(
               recorded_output)) {
         return Refused("the loaded ROM is not the receipt's output");
       }
-      output = HolderOf(recorded_output.path, recorded_output);
-      if (output.empty()) {
-        output = HolderOf(project->GetAbsolutePath(project->build_target),
-                          recorded_output);
+      // The build target holds the latest Build. When it exists with other
+      // bytes this receipt was superseded, wherever copies of its cart remain.
+      ASSIGN_OR_RETURN(
+          const auto target,
+          Canonical(project->GetAbsolutePath(project->build_target),
+                    "the project build target"));
+      std::error_code target_error;
+      if (fs::exists(target, target_error) || target_error) {
+        if (HolderOf(PathText(target), recorded_output).empty()) {
+          return Refused(absl::StrCat(
+              "the output ROM changed since the build (superseded by a later "
+              "Build at the project build target): ",
+              PathText(target)));
+        }
+        output = target;
+      } else {
+        output = HolderOf(recorded_output.path, recorded_output);
       }
       if (output.empty() && loaded_rom == nullptr) {
         return Refused(absl::StrCat(
-            "the output ROM changed since the build and the project build "
-            "target does not hold it: ",
+            "the output ROM changed since the build or was moved, and the "
+            "project build target does not exist: ",
             recorded_output.path));
       }
     } else {

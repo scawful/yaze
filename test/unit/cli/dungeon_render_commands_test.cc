@@ -558,15 +558,12 @@ TEST_F(DungeonRenderCompiledBuildTest, ReceiptRefusesOtherBytesAndStaleOutput) {
       << wrong_rom;
   EXPECT_FALSE(std::filesystem::exists(png_));
 
-  // A later Build replaced the target. Other loaded bytes are still refused.
   auto stale = output_bytes_;
   stale[0x200] ^= 1;
   Write(target_, stale);
-  Rom later;
-  ASSERT_TRUE(later.LoadFromData(stale).ok());
-  const auto changed = handler.Run(Args(), &later, &formatted);
+  const auto changed = handler.Run(Args(), &rom_, &formatted);
   EXPECT_TRUE(absl::IsFailedPrecondition(changed)) << changed;
-  EXPECT_NE(changed.message().find("not the receipt's output"),
+  EXPECT_NE(changed.message().find("changed since the build"),
             absl::string_view::npos)
       << changed;
   ExpectNothingWritten();
