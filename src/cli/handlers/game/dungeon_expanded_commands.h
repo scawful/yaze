@@ -82,9 +82,10 @@ absl::StatusOr<ObjectPlanCatalog> LoadObjectPlanCatalog(
     const core::HackManifest* manifest);
 
 // `slug_or_hex` is a catalog slug or a hex id (0x001). Refuses ids that are
-// not compiled into the ROM table.
+// not compiled into the ROM table when `require_compiled_in_rom` is true.
 absl::StatusOr<uint16_t> ResolveExpandedObjectId(
-    const zelda3::ExpandedEntityCatalog& catalog, std::string_view slug_or_hex);
+    const zelda3::ExpandedEntityCatalog& catalog, std::string_view slug_or_hex,
+    bool require_compiled_in_rom = true);
 
 // `name_or_int` is a declared enum name or an integer 0..15.
 absl::StatusOr<uint8_t> ResolveExpandedParam(

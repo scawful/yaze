@@ -73,6 +73,30 @@ absl::StatusOr<DungeonRenderObjectPreview> PreviewDungeonRenderObjectPlan(
     const Rom& source, int room_id, const nlohmann::json& plan,
     const core::HackManifest* manifest = nullptr);
 
+struct DungeonObjectStreamPlanOptions {
+  // Optional encoded object stream (two header bytes followed by object lists
+  // and optional door list). When populated, this stream is staged directly and
+  // never falls back to `source_rom` (even if empty: 0-byte streams are
+  // refused).
+  std::optional<std::vector<uint8_t>> encoded_stream;
+  // Optional ROM for floor-layout checks, optional `rom_sha256` validation, and
+  // stream fallback only when `encoded_stream` is unset.
+  const Rom* source_rom = nullptr;
+  const core::HackManifest* manifest = nullptr;
+  // When true, the plan must specify `object_stream_sha256` matching the staged
+  // stream preimage.
+  bool require_object_stream_sha256 = true;
+  // When true, $F7 expanded object ids declared in the active JSON catalog are
+  // accepted without requiring them to be compiled into a ROM OOSO table.
+  bool allow_uncompiled_catalog = false;
+};
+
+// Stages a version-1 object plan onto an encoded object stream in memory.
+// Populates `encoded_object_stream` and leaves `rom` null.
+absl::StatusOr<DungeonRenderObjectPreview> StageDungeonObjectStreamPlan(
+    int room_id, const nlohmann::json& plan,
+    const DungeonObjectStreamPlanOptions& options);
+
 }  // namespace cli::handlers
 }  // namespace yaze
 

@@ -5,6 +5,7 @@
 #include <bitset>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -57,6 +58,17 @@ class Room;
 //     ]
 //   }
 inline constexpr int kRoomStateManifestVersion = 1;
+inline constexpr char kDefaultD4WaterControlAsmPath[] =
+    "Dungeons/d4_water_control.asm";
+inline constexpr char kDefaultSramAsmPath[] = "Core/sram.asm";
+
+// Returns true when `path` targets a gitignored build-generated room-state
+// artifact under `Dungeons/generated/`.
+bool IsBuildGeneratedRoomStatePath(const std::filesystem::path& path);
+
+// Returns the producer command responsible for generating `path` under
+// `Dungeons/generated/` (empty when `path` is not build-generated).
+std::string BuildGeneratedRoomStateProducer(const std::filesystem::path& path);
 
 // One save-RAM bit test. `set` true means (byte & mask) != 0.
 struct RoomStateCondition {
@@ -71,7 +83,19 @@ struct RoomStateCondition {
 // Where a state's data comes from. `native` means the saved room.
 struct RoomStateSource {
   bool native = true;
-  std::string file;  // Relative path; empty when native.
+  std::string file;  // Relative path; empty when native or composite.
+  // True when ASM discovery finds an incbin slice (:a..b), multiple incbins,
+  // or inline db/dw/dl/dd directives under the label rather than one whole bin.
+  bool composite_asm = false;
+  // True when `file` lives under `Dungeons/generated/` (a gitignored build
+  // output regenerated during ROM build, never edited in place).
+  bool build_generated = false;
+  std::string asm_label;
+  std::string unsupported_reason;
+  std::string build_producer;
+  // Every file path referenced by `incbin "..."` directives under this ASM
+  // label, including sliced/composite labels.
+  std::vector<std::string> referenced_files;
 
   bool operator==(const RoomStateSource&) const = default;
 };
@@ -107,6 +131,35 @@ absl::StatusOr<RoomStateManifest> ParseRoomStateManifest(
 absl::StatusOr<RoomStateManifest> LoadRoomStateManifestFile(
     const std::filesystem::path& path);
 
+// Discovers D4 room water states dynamically by tracing D4Water_SelectObjects
+// and D4Water_ApplyCollision in Dungeons/d4_water_control.asm. Labels built
+// from incbin slices (:a..b), multiple incbins, or inline db/dw data are
+// marked composite_asm with an explicit unsupported_reason instead of being
+// flattened to a raw .bin file. Labels pointing under Dungeons/generated/ keep
+// their generated path and are marked build_generated (read-only) with their
+// producer command.
+absl::StatusOr<RoomStateManifest> DiscoverRoomStatesFromD4WaterAsm(
+    const std::filesystem::path& root,
+    const std::filesystem::path& asm_path = {});
+
+// Identifies a composite ASM data label (incbin slice `:a..b`, multiple
+// incbins, or inline db/dw/dl/dd directives) that references a `.bin` file.
+struct CompositeAsmBinReference {
+  std::string asm_path;
+  std::string asm_label;
+  std::string bin_path;
+  std::string reason;
+};
+
+// Scans `asm_path` (defaulting to `<root>/Dungeons/d4_water_control.asm`) for
+// any composite/sliced/inline data label whose `incbin` references
+// `target_bin_path`. Returns std::nullopt when the ASM file does not exist or
+// no composite label references `target_bin_path`.
+absl::StatusOr<std::optional<CompositeAsmBinReference>>
+FindCompositeAsmReferenceForBin(const std::filesystem::path& root,
+                                const std::filesystem::path& target_bin_path,
+                                const std::filesystem::path& asm_path = {});
+
 // One record of the paired-water collision run format:
 // `dw offset : db count, value`, list ended by `dw $FFFF`. Offsets 0..4095
 // address COLMAPA ($7F2000) and 4096..8191 address COLMAPB ($7F3000), the same
@@ -137,12 +190,21 @@ struct ResolvedRoomState {
   // Empty when the state writes no collision.
   std::vector<RoomStateCollisionRun> collision_runs;
 
-  bool has_object_stream() const { return !definition.objects.native; }
+  bool has_object_stream() const {
+    return !definition.objects.native && !definition.objects.composite_asm;
+  }
 };
 
 // Reads the named state's files below `root` and validates them. Every error
 // names the room and the state.
 absl::StatusOr<ResolvedRoomState> ResolveRoomState(
+    const RoomStateManifest& manifest, int room_id, std::string_view state_name,
+    const std::filesystem::path& root);
+
+// Reads and validates only the named state's object stream below `root`.
+// Refuses composite/sliced ASM object labels and 0-byte .bin files while
+// leaving collision resolution independent.
+absl::StatusOr<ResolvedRoomState> ResolveRoomStateObjects(
     const RoomStateManifest& manifest, int room_id, std::string_view state_name,
     const std::filesystem::path& root);
 

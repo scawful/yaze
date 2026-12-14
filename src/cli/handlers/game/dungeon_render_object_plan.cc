@@ -118,7 +118,8 @@ absl::StatusOr<std::string> TokenText(const Json& value, const char* key) {
 // 0..15) and "flags" (0..15)}: one 5-byte $F7 record. The id must be compiled
 // into the ROM's OOSO table.
 absl::StatusOr<zelda3::RoomObject> ParseExpandedObject(
-    const Json& value, const CatalogProvider& catalog_provider) {
+    const Json& value, const CatalogProvider& catalog_provider,
+    bool require_compiled_in_rom = true) {
   RETURN_IF_ERROR(
       CheckKeys(value, {"expanded", "x", "y", "list"}, {"param", "flags"}));
   ASSIGN_OR_RETURN(const int x, Integer(value, "x", 62));
@@ -127,8 +128,9 @@ absl::StatusOr<zelda3::RoomObject> ParseExpandedObject(
   ASSIGN_OR_RETURN(const std::string token,
                    TokenText(value.at("expanded"), "expanded"));
   ASSIGN_OR_RETURN(const auto* catalog, catalog_provider());
-  ASSIGN_OR_RETURN(const uint16_t expanded_id,
-                   ResolveExpandedObjectId(*catalog, token));
+  ASSIGN_OR_RETURN(
+      const uint16_t expanded_id,
+      ResolveExpandedObjectId(*catalog, token, require_compiled_in_rom));
   const zelda3::ExpandedObjectDef* def = catalog->FindObject(expanded_id);
   int param = def->default_param;
   if (value.contains("param")) {
@@ -151,9 +153,11 @@ absl::StatusOr<zelda3::RoomObject> ParseExpandedObject(
 }
 
 absl::StatusOr<zelda3::RoomObject> ParseObject(
-    const Json& value, const CatalogProvider& catalog_provider) {
+    const Json& value, const CatalogProvider& catalog_provider,
+    bool require_compiled_in_rom = true) {
   if (value.is_object() && value.contains("expanded")) {
-    return ParseExpandedObject(value, catalog_provider);
+    return ParseExpandedObject(value, catalog_provider,
+                               require_compiled_in_rom);
   }
   RETURN_IF_ERROR(CheckKeys(value, {"id", "x", "y", "size", "list"}));
   ASSIGN_OR_RETURN(const int id, Integer(value, "id", 0xFFF));
@@ -492,6 +496,268 @@ absl::StatusOr<DungeonRenderObjectPreview> PreviewDungeonRenderObjectPlan(
     const core::HackManifest* manifest) {
   return StageDungeonRenderObjectPlanImpl(source, room_id, plan, manifest,
                                           /*allow_compiled_preview=*/true);
+}
+
+absl::StatusOr<DungeonRenderObjectPreview> StageDungeonObjectStreamPlan(
+    int room_id, const Json& plan,
+    const DungeonObjectStreamPlanOptions& options) {
+  const bool has_rom =
+      options.source_rom != nullptr && options.source_rom->is_loaded();
+  const int room_count =
+      has_rom ? zelda3::ResolveRoomCount(options.source_rom->vector())
+              : zelda3::kMaxExpandedDungeonRooms;
+  if (room_id < 0 || room_id >= room_count) {
+    return absl::InvalidArgumentError(
+        "Object stream plan requires a valid room id");
+  }
+  RETURN_IF_ERROR(CheckKeys(plan, {"version", "room", "edits"},
+                            {"rom_sha256", "object_stream_sha256"}));
+  ASSIGN_OR_RETURN(const int version, Integer(plan, "version", 1));
+  ASSIGN_OR_RETURN(const int plan_room, Integer(plan, "room", room_count - 1));
+  if (version != 1 || plan_room != room_id) {
+    return absl::FailedPreconditionError(
+        "Object-plan version or room does not match invocation");
+  }
+  if (plan.contains("rom_sha256")) {
+    if (!has_rom) {
+      return absl::FailedPreconditionError(
+          "Object-plan specifies 'rom_sha256' but no ROM is loaded");
+    }
+    if (!plan["rom_sha256"].is_string() ||
+        plan["rom_sha256"].get<std::string>() !=
+            HashBytes(options.source_rom->vector())) {
+      return absl::FailedPreconditionError(
+          "Object-plan ROM SHA-256 preimage differs");
+    }
+  }
+  if (!plan["edits"].is_array() || plan["edits"].size() > 4096) {
+    return absl::InvalidArgumentError(
+        "Object-plan edits must be an array of at most 4096 entries");
+  }
+
+  std::vector<uint8_t> initial_stream;
+  if (options.encoded_stream.has_value()) {
+    if (options.encoded_stream->empty()) {
+      return absl::InvalidArgumentError(
+          "Object stream is empty (0 bytes); refusing empty bin without ROM "
+          "fallback");
+    }
+    initial_stream = *options.encoded_stream;
+  } else if (has_rom) {
+    ASSIGN_OR_RETURN(const auto record, zelda3::ReadDungeonObjectStream(
+                                            *options.source_rom, room_id));
+    initial_stream = record.encoded_stream;
+  } else {
+    return absl::InvalidArgumentError(
+        "Object stream plan requires encoded stream bytes or a loaded ROM");
+  }
+  if (initial_stream.size() < 2) {
+    return absl::InvalidArgumentError(
+        "Object stream must contain at least a 2-byte room header");
+  }
+
+  const auto* active_catalog = zelda3::ExpandedEntityCatalog::ActiveCatalog();
+  const bool expanded_records =
+      !has_rom ||
+      zelda3::RomHasExpandedObjectTable(options.source_rom->vector()) ||
+      (active_catalog != nullptr && !active_catalog->objects().empty()) ||
+      options.allow_uncompiled_catalog;
+  ASSIGN_OR_RETURN(
+      const auto initial_extent,
+      zelda3::InspectDungeonObjectBytes(initial_stream, expanded_records));
+  if (initial_extent.size != initial_stream.size()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Object stream has trailing bytes (decoded %zu of %zu bytes)",
+        initial_extent.size, initial_stream.size()));
+  }
+
+  const std::string stream_hash = HashBytes(initial_stream);
+  if (options.require_object_stream_sha256) {
+    if (!plan.contains("object_stream_sha256") ||
+        !plan["object_stream_sha256"].is_string() ||
+        plan["object_stream_sha256"].get<std::string>().empty()) {
+      return absl::FailedPreconditionError(
+          "Object-plan requires 'object_stream_sha256' matching the target "
+          "object stream");
+    }
+  }
+  if (plan.contains("object_stream_sha256") &&
+      (!plan["object_stream_sha256"].is_string() ||
+       plan["object_stream_sha256"].get<std::string>() != stream_hash)) {
+    return absl::FailedPreconditionError(
+        "Object-plan stream SHA-256 preimage differs");
+  }
+
+  std::optional<zelda3::ExpandedEntityCatalog> rom_catalog;
+  const CatalogProvider catalog_provider =
+      [&]() -> absl::StatusOr<const zelda3::ExpandedEntityCatalog*> {
+    if (const auto* active = zelda3::ExpandedEntityCatalog::ActiveCatalog()) {
+      return active;
+    }
+    if (!has_rom) {
+      return absl::FailedPreconditionError(
+          "Expanded $F7 object plan entries require --objects-json, "
+          "--project-context, or a loaded ROM");
+    }
+    if (!rom_catalog.has_value()) {
+      zelda3::ExpandedEntityCatalog loaded;
+      RETURN_IF_ERROR(
+          loaded.LoadFromRom(*options.source_rom, options.manifest));
+      rom_catalog = std::move(loaded);
+    }
+    return &*rom_catalog;
+  };
+  const bool require_compiled_in_rom = !options.allow_uncompiled_catalog;
+
+  std::unique_ptr<Rom> scratch;
+  std::unique_ptr<zelda3::Room> room;
+  if (has_rom) {
+    ASSIGN_OR_RETURN(scratch, DetachedRom(options.source_rom->vector()));
+    room = std::make_unique<zelda3::Room>(
+        zelda3::LoadRoomHeaderFromRom(scratch.get(), room_id));
+  } else {
+    room = std::make_unique<zelda3::Room>(room_id, nullptr);
+  }
+  room->SetExpandedEntityCatalog(active_catalog);
+  room->LoadObjectsFromEncodedStream(initial_stream);
+
+  const auto original_objects = room->GetTileObjects();
+  const auto original_doors = Doors(*room);
+  const bool original_marker = room->door_marker();
+  std::map<int, std::optional<zelda3::RoomObject>, std::greater<int>> indexed;
+  std::vector<zelda3::RoomObject> appended;
+  auto check_floor = [&](const Json& edit,
+                         const zelda3::RoomObject& object) -> absl::Status {
+    if (edit.contains("layout_intent")) {
+      const auto& reason = edit["layout_intent"];
+      if (!reason.is_string() ||
+          reason.get_ref<const std::string&>().find_first_not_of(" \t\r\n") ==
+              std::string::npos) {
+        return absl::InvalidArgumentError(
+            "layout_intent needs a written reason");
+      }
+      return absl::OkStatus();
+    }
+    if (has_rom) {
+      return zelda3::CheckFloorLayout(*scratch, room_id, room->layout_id(),
+                                      object);
+    }
+    return absl::OkStatus();
+  };
+
+  for (const auto& edit : plan["edits"]) {
+    if (!edit.is_object() || !edit.contains("op") || !edit["op"].is_string()) {
+      return absl::InvalidArgumentError("Object edit requires a string 'op'");
+    }
+    const std::string op = edit["op"].get<std::string>();
+    if (op == "append") {
+      RETURN_IF_ERROR(CheckKeys(edit, {"op", "object"}, {"layout_intent"}));
+      ASSIGN_OR_RETURN(auto object,
+                       ParseObject(edit["object"], catalog_provider,
+                                   require_compiled_in_rom));
+      RETURN_IF_ERROR(check_floor(edit, object));
+      appended.push_back(std::move(object));
+      continue;
+    }
+    if (op != "replace" && op != "remove") {
+      return absl::InvalidArgumentError(
+          "Object-plan op must be append, replace or remove");
+    }
+    if (op == "replace") {
+      RETURN_IF_ERROR(CheckKeys(edit, {"op", "index", "before", "object"},
+                                {"layout_intent"}));
+    } else {
+      RETURN_IF_ERROR(CheckKeys(edit, {"op", "index", "before"}));
+    }
+    ASSIGN_OR_RETURN(const int index,
+                     Integer(edit, "index", std::numeric_limits<int>::max()));
+    ASSIGN_OR_RETURN(
+        const auto expected,
+        ParseObject(edit["before"], catalog_provider, require_compiled_in_rom));
+    if (index >= static_cast<int>(original_objects.size()) ||
+        Key(original_objects[index]) != Key(expected)) {
+      return absl::FailedPreconditionError(
+          "Object-plan index/before preimage differs");
+    }
+    if (indexed.contains(index)) {
+      return absl::InvalidArgumentError(
+          "Object-plan edits repeat an original stream index");
+    }
+    if (op == "replace") {
+      ASSIGN_OR_RETURN(auto object,
+                       ParseObject(edit["object"], catalog_provider,
+                                   require_compiled_in_rom));
+      RETURN_IF_ERROR(check_floor(edit, object));
+      indexed.emplace(index, std::move(object));
+    } else {
+      indexed.emplace(index, std::nullopt);
+    }
+  }
+  for (const auto& [index, object] : indexed) {
+    if (object.has_value()) {
+      RETURN_IF_ERROR(room->UpdateObject(index, *object));
+    } else {
+      RETURN_IF_ERROR(room->RemoveObject(index));
+    }
+  }
+  for (const auto& object : appended) {
+    RETURN_IF_ERROR(room->AddObject(object));
+  }
+  const auto expected_lists = Lists(*room);
+
+  std::vector<uint8_t> encoded_stream;
+  const auto encoded_objects = room->EncodeObjects();
+  encoded_stream.reserve(2 + encoded_objects.size());
+  encoded_stream.push_back(initial_stream[0]);
+  encoded_stream.push_back(initial_stream[1]);
+  encoded_stream.insert(encoded_stream.end(), encoded_objects.begin(),
+                        encoded_objects.end());
+  ASSIGN_OR_RETURN(
+      const auto encoded_extent,
+      zelda3::InspectDungeonObjectBytes(encoded_stream, expanded_records));
+  if (encoded_extent.size != encoded_stream.size()) {
+    return absl::FailedPreconditionError(
+        "Object stream plan encoded stream has trailing bytes");
+  }
+  room.reset();
+
+  std::unique_ptr<zelda3::Room> reopened;
+  if (has_rom) {
+    reopened = std::make_unique<zelda3::Room>(
+        zelda3::LoadRoomHeaderFromRom(scratch.get(), room_id));
+  } else {
+    reopened = std::make_unique<zelda3::Room>(room_id, nullptr);
+  }
+  reopened->SetExpandedEntityCatalog(active_catalog);
+  reopened->LoadObjectsFromEncodedStream(encoded_stream);
+  if (Lists(*reopened) != expected_lists ||
+      Doors(*reopened) != original_doors ||
+      reopened->door_marker() != original_marker ||
+      encoded_stream[0] != initial_stream[0] ||
+      encoded_stream[1] != initial_stream[1]) {
+    return absl::FailedPreconditionError(
+        "Object stream plan does not preserve object/header/door readback");
+  }
+
+  DungeonRenderObjectPreview result;
+  const auto& saved_objects = reopened->GetTileObjects();
+  ASSIGN_OR_RETURN(const auto erasures, zelda3::FindNewPitMaskFloorErasures(
+                                            original_objects, saved_objects));
+  for (const auto& erasure : erasures) {
+    const auto& mask = saved_objects[erasure.mask_index];
+    const auto& floor = saved_objects[erasure.floor_index];
+    result.pit_mask_warnings.push_back(
+        {erasure.mask_index, erasure.floor_index, mask.id_, mask.x(), mask.y(),
+         mask.size(), mask.GetLayerValue(), floor.id_, floor.x(), floor.y(),
+         floor.size(), erasure.overlap.x, erasure.overlap.y,
+         erasure.overlap.width, erasure.overlap.height});
+  }
+  result.encoded_object_stream = std::move(encoded_stream);
+  result.source_stream_sha256 = stream_hash;
+  result.objects_before = static_cast<int>(original_objects.size());
+  result.objects_after = static_cast<int>(reopened->GetTileObjects().size());
+  result.edit_count = static_cast<int>(plan["edits"].size());
+  return result;
 }
 
 void AddPitMaskWarnings(

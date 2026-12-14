@@ -2,6 +2,7 @@
 #include "cli/handlers/game/dungeon_commands.h"
 #include "cli/handlers/game/dungeon_edit_commands.h"
 #include "cli/handlers/game/dungeon_render_object_plan.h"
+#include "cli/handlers/game/dungeon_room_states_commands.h"
 #include "cli/handlers/game/dungeon_tile_type_commands.h"
 
 #include <algorithm>
@@ -57,6 +58,7 @@
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_layer_manager.h"
 #include "zelda3/dungeon/room_links.h"
+#include "zelda3/dungeon/room_state_manifest.h"
 
 ABSL_DECLARE_FLAG(bool, sandbox);
 
@@ -3594,6 +3596,770 @@ TEST(CompiledWallProfileAcceptance, CompiledAbyssRoomsMatchOracleRuntime) {
     EXPECT_FALSE(room.compiled_wall_profile().has_value());
   }
   EXPECT_EQ(rom.vector(), original);
+}
+
+namespace {
+
+struct ScopedRoomStateBinFixture {
+  std::filesystem::path root;
+  explicit ScopedRoomStateBinFixture(const std::string& tag) {
+    const auto stamp =
+        std::chrono::steady_clock::now().time_since_epoch().count();
+    root = std::filesystem::temp_directory_path() /
+           ("yaze_d4_room_state_bin_" + tag + "_" + std::to_string(stamp));
+    std::filesystem::create_directories(root / "Dungeons");
+    std::filesystem::create_directories(root / "Data" / "Rooms" / "d4_water");
+    std::filesystem::create_directories(root / "Data" / "dungeons");
+  }
+  ~ScopedRoomStateBinFixture() {
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+  }
+  void WriteBytes(const std::filesystem::path& rel,
+                  const std::vector<uint8_t>& bytes) const {
+    const auto full = root / rel;
+    std::filesystem::create_directories(full.parent_path());
+    std::ofstream out(full, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+  }
+  void WriteText(const std::filesystem::path& rel,
+                 const std::string& text) const {
+    const auto full = root / rel;
+    std::filesystem::create_directories(full.parent_path());
+    std::ofstream out(full, std::ios::trunc);
+    out << text;
+  }
+  std::vector<uint8_t> ReadBytes(const std::filesystem::path& rel) const {
+    std::ifstream in(root / rel, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(in),
+                                std::istreambuf_iterator<char>());
+  }
+};
+
+std::string Sha256Bytes(const std::vector<uint8_t>& bytes) {
+  return core::ComputeSourceArtifactSha256(std::string_view(
+      reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+}
+
+const std::vector<uint8_t> kD4TestStream = {0x21, 0x04, 0x10, 0x14, 0x61,
+                                            0xFF, 0xFF, 0xFF, 0xFF, 0xF0,
+                                            0xFF, 0xFF, 0xFF};
+
+void BuildMockRoom25Rom(Rom* rom, const std::vector<uint8_t>& room25_stream) {
+  constexpr int kTable = 0x70000;
+  constexpr int kData = 0x60000;
+  constexpr int kOther = 0x60100;
+  ASSERT_TRUE(rom->LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  auto write_long = [rom](int pc, uint32_t value) {
+    for (int byte = 0; byte < 3; ++byte) {
+      rom->mutable_data()[pc + byte] = (value >> (byte * 8)) & 0xFF;
+    }
+  };
+  write_long(zelda3::kRoomObjectPointer, PcToSnes(kTable));
+  write_long(zelda3::kRoomHeaderPointer, PcToSnes(0x20000));
+  rom->mutable_data()[zelda3::kRoomHeaderPointerBank] = PcToSnes(0x21000) >> 16;
+  const auto pot = PcToSnes(0xF000);
+  for (int room = 0; room < zelda3::kNumberOfRooms; ++room) {
+    write_long(kTable + room * 3, PcToSnes(room == 0x25 ? kData : kOther));
+    write_long(zelda3::kDoorPointers + room * 3,
+               PcToSnes(room == 0x25 ? kData + 11 : kOther + 8));
+    rom->mutable_data()[0x20000 + room * 2] = 0x00;
+    rom->mutable_data()[0x20001 + room * 2] = 0x90;
+    rom->mutable_data()[zelda3::kRoomItemsPointers + room * 2] = pot & 0xFF;
+    rom->mutable_data()[zelda3::kRoomItemsPointers + room * 2 + 1] =
+        (pot >> 8) & 0xFF;
+  }
+  ASSERT_TRUE(rom->WriteVector(0xF000, {0xFF, 0xFF}).ok());
+  ASSERT_TRUE(rom->WriteVector(kData, room25_stream).ok());
+  ASSERT_TRUE(rom->WriteVector(kOther, {0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+                                        0xF0, 0xFF, 0xFF, 0xFF})
+                  .ok());
+  rom->set_dirty(false);
+}
+
+constexpr char kD4TestWaterAsm[] = R"asm(
+!D4Water_High = $04
+!D4Water_Inlet = $10
+D4Water_SelectObjects:
+{
+  LDA.l $7E00A0 : CMP.w #$0025 : BEQ .dam
+  CMP.w #$0026 : BEQ .reservoir
+  CMP.w #$0037 : BEQ .spillway
+  .original
+  RTL
+  .dam
+  LDA.l WaterGateStates : AND.b #!D4Water_High : BEQ .dam_low
+  LDA.w #D4Water25High : RTL
+  .dam_low
+  LDA.w #D4Water25Low : RTL
+  .reservoir
+  LDA.l WaterGateStates : AND.b #!D4Water_High : BEQ .reservoir_low
+  LDA.w #D4Water26High : RTL
+  .reservoir_low
+  LDA.w #D4Water26Low : RTL
+  .spillway
+  LDA.l WaterGateStates : AND.b #!D4Water_Inlet : BNE .spill_open
+  LDA.w #D4Water37Closed : RTL
+  .spill_open
+  JMP .original
+}
+D4Water_ApplyCollision:
+{
+  LDA.b $A0 : CMP.w #$0025 : BNE .check26
+  LDA.l WaterGateStates : AND.b #!D4Water_High : BEQ .low25
+  LDA.w #D4Water25HighCollision : BRA .done
+  .low25
+  LDA.w #D4Water25LowCollision : BRA .done
+  .check26
+  CMP.w #$0026 : BNE .room37
+  LDA.l WaterGateStates : AND.b #!D4Water_High : BEQ .low26
+  JMP .done
+  .low26
+  LDA.w #D4Water26LowCollision : BRA .done
+  .room37
+  LDA.l WaterGateStates : AND.b #!D4Water_Inlet : BEQ .closed37
+  JMP .done
+  .closed37
+  LDA.w #D4Water37ClosedCollision
+  .done
+  RTS
+}
+D4Water25Low:  incbin "Data/Rooms/d4_water/25-low.bin"
+D4Water25High: incbin "Data/Rooms/d4_water/25-high.bin"
+D4Water25LowCollision:  incbin "Data/Rooms/d4_water/25-low-collision.bin"
+D4Water25HighCollision: incbin "Data/Rooms/d4_water/25-high-collision.bin"
+D4Water26LowCollision:  incbin "Data/Rooms/d4_water/26-low-collision.bin"
+D4Water26Low:
+  incbin "Data/Rooms/d4_water/26-low.bin":$0..$3
+  db $76
+  incbin "Data/Rooms/d4_water/26-low.bin":$4..$D
+D4Water26High:
+  incbin "Data/Rooms/d4_water/26-high.bin":$0..$D
+D4Water37Closed: incbin "Data/Rooms/d4_water/37-closed.bin"
+D4Water37ClosedCollision:
+  incbin "Data/Rooms/d4_water/37-closed-collision.bin":0..$20
+  dw $1CF7 : db $04, $08
+  dw $FFFF
+)asm";
+
+constexpr char kD4GeneratedWaterAsm[] = R"asm(
+!D4Water_High = $04
+D4Water_SelectObjects:
+{
+  LDA.l $7E00A0 : CMP.w #$0025 : BEQ .dam
+  RTL
+  .dam
+  LDA.l WaterGateStates : AND.b #!D4Water_High : BEQ .dam_low
+  LDA.w #D4Water25High : RTL
+  .dam_low
+  LDA.w #D4Water25Low : RTL
+}
+D4Water_ApplyCollision:
+{
+  LDA.b $A0 : CMP.w #$0025 : BNE .done
+  LDA.l WaterGateStates : AND.b #!D4Water_High : BEQ .low25
+  LDA.w #D4Water25HighCollision : BRA .done
+  .low25
+  LDA.w #D4Water25LowCollision : BRA .done
+  .done
+  RTS
+}
+D4Water25Low:  incbin "Dungeons/generated/d4_water/25-low.bin"
+D4Water25High: incbin "Dungeons/generated/d4_water/25-high.bin"
+D4Water25LowCollision:  incbin "Dungeons/generated/d4_water/25-low-collision.bin"
+D4Water25HighCollision: incbin "Dungeons/generated/d4_water/25-high-collision.bin"
+)asm";
+
+}  // namespace
+
+TEST(DungeonApplyObjectPlanRoomStateTest,
+     WritesShaPinnedBinAtomicallyWithoutBakAndSupportsExpandedSlugs) {
+  ScopedRoomStateBinFixture fx("write_ok");
+  fx.WriteText("Dungeons/d4_water_control.asm", kD4TestWaterAsm);
+  fx.WriteBytes("Data/Rooms/d4_water/25-low.bin", kD4TestStream);
+  fx.WriteBytes("Data/Rooms/d4_water/25-high.bin", kD4TestStream);
+  fx.WriteBytes("Data/Rooms/d4_water/25-low-collision.bin", {0xFF, 0xFF});
+  fx.WriteBytes("Data/Rooms/d4_water/25-high-collision.bin", {0xFF, 0xFF});
+  fx.WriteBytes("Data/Rooms/d4_water/37-closed.bin", kD4TestStream);
+  fx.WriteText("Data/dungeons/expanded_objects.json", R"json({
+    "schema_version": 1,
+    "objects": [
+      {
+        "id": "0x001",
+        "slug": "d4.water_valve",
+        "display_name": "Water Valve",
+        "default_param": 2
+      }
+    ]
+  })json");
+
+  const std::string initial_sha = Sha256Bytes(kD4TestStream);
+  const nlohmann::json plan = {
+      {"version", 1},
+      {"room", 0x25},
+      {"object_stream_sha256", initial_sha},
+      {"edits",
+       nlohmann::json::array({
+           {{"op", "append"},
+            {"object",
+             {{"id", 0x061}, {"x", 8}, {"y", 6}, {"size", 0}, {"list", 0}}}},
+           {{"op", "append"},
+            {"object",
+             {{"expanded", "d4.water_valve"},
+              {"x", 10},
+              {"y", 12},
+              {"list", 0}}}},
+       })},
+  };
+  fx.WriteText("plan.json", plan.dump());
+
+  handlers::DungeonApplyObjectPlanCommandHandler handler;
+  const std::string asm_arg =
+      "--room-states=" + (fx.root / "Dungeons/d4_water_control.asm").string();
+  const std::string plan_arg =
+      "--object-plan=" + (fx.root / "plan.json").string();
+  const std::string obj_json_arg =
+      "--objects-json=" +
+      (fx.root / "Data/dungeons/expanded_objects.json").string();
+
+  // Dry-run by default: succeeds ROM-less and leaves target .bin untouched.
+  {
+    std::string out;
+    const auto status =
+        handler.Run({"--room=0x25", "--room-state=high", asm_arg, plan_arg,
+                     obj_json_arg, "--format=json"},
+                    nullptr, &out);
+    ASSERT_TRUE(status.ok()) << status << "\n" << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_EQ(json.at("mode"), "dry-run");
+    EXPECT_EQ(json.at("target_kind"), "room_state_bin");
+    EXPECT_EQ(json.at("bin_file_written"), false);
+    EXPECT_EQ(json.at("objects_before"), 1);
+    EXPECT_EQ(json.at("objects_after"), 3);
+    EXPECT_EQ(fx.ReadBytes("Data/Rooms/d4_water/25-high.bin"), kD4TestStream);
+  }
+
+  // In-place --write: writes atomically, verifies reload, leaves ZERO .bak/.tmp files.
+  {
+    std::string out;
+    const auto status =
+        handler.Run({"--room=0x25", "--room-state=high", asm_arg, plan_arg,
+                     obj_json_arg, "--write", "--format=json"},
+                    nullptr, &out);
+    ASSERT_TRUE(status.ok()) << status << "\n" << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_EQ(json.at("mode"), "write");
+    EXPECT_EQ(json.at("bin_file_written"), true);
+    EXPECT_EQ(json.at("verified_reload"), true);
+    EXPECT_EQ(json.at("objects_after"), 3);
+
+    const auto written = fx.ReadBytes("Data/Rooms/d4_water/25-high.bin");
+    EXPECT_NE(written, kD4TestStream);
+    EXPECT_EQ(Sha256Bytes(written),
+              json.at("output_stream_sha256").get<std::string>());
+
+    zelda3::Room reopened(0x25, nullptr);
+    reopened.LoadObjectsFromEncodedStream(written);
+    ASSERT_EQ(reopened.GetTileObjects().size(), 3u);
+    EXPECT_TRUE(reopened.GetTileObjects()[2].is_expanded_);
+    EXPECT_EQ(reopened.GetTileObjects()[2].expanded_id_, 0x001);
+    EXPECT_EQ(reopened.GetTileObjects()[2].x(), 10);
+    EXPECT_EQ(reopened.GetTileObjects()[2].y(), 12);
+
+    for (const auto& entry :
+         std::filesystem::directory_iterator(fx.root / "Data/Rooms/d4_water")) {
+      const std::string name = entry.path().filename().string();
+      EXPECT_EQ(name.find(".bak"), std::string::npos) << name;
+      EXPECT_EQ(name.find(".tmp."), std::string::npos) << name;
+    }
+  }
+
+  // Standalone --bin with --out leaves source untouched and writes output bin.
+  {
+    const auto out_bin = fx.root / "out_25_low.bin";
+    std::string out;
+    const auto status = handler.Run(
+        {"--room=0x25",
+         "--bin=" + (fx.root / "Data/Rooms/d4_water/25-low.bin").string(),
+         "--out=" + out_bin.string(), plan_arg, obj_json_arg, "--write",
+         "--format=json"},
+        nullptr, &out);
+    ASSERT_TRUE(status.ok()) << status << "\n" << out;
+    EXPECT_EQ(fx.ReadBytes("Data/Rooms/d4_water/25-low.bin"), kD4TestStream);
+    EXPECT_TRUE(std::filesystem::is_regular_file(out_bin));
+    EXPECT_FALSE(std::filesystem::exists(out_bin.string() + ".bak"));
+  }
+
+  // Room 0x37 closed has clean single-incbin objects even though collision is sliced.
+  {
+    nlohmann::json plan37 = plan;
+    plan37["room"] = 0x37;
+    fx.WriteText("plan37.json", plan37.dump());
+    std::string out;
+    const auto status =
+        handler.Run({"--room=0x37", "--room-state=closed", asm_arg,
+                     "--object-plan=" + (fx.root / "plan37.json").string(),
+                     obj_json_arg, "--write", "--format=json"},
+                    nullptr, &out);
+    ASSERT_TRUE(status.ok()) << status << "\n" << out;
+    EXPECT_NE(fx.ReadBytes("Data/Rooms/d4_water/37-closed.bin"), kD4TestStream);
+  }
+}
+
+TEST(DungeonApplyObjectPlanRoomStateTest,
+     RefusesMissingOrMismatchedShaZeroByteBinCompositeAsmAndNativeState) {
+  ScopedRoomStateBinFixture fx("refusals");
+  fx.WriteText("Dungeons/d4_water_control.asm", kD4TestWaterAsm);
+  fx.WriteBytes("Data/Rooms/d4_water/25-high.bin", kD4TestStream);
+  fx.WriteBytes("Data/Rooms/d4_water/26-low.bin", kD4TestStream);
+  fx.WriteBytes("Data/Rooms/d4_water/26-high.bin", kD4TestStream);
+  fx.WriteBytes("Data/Rooms/d4_water/empty.bin", {});
+
+  handlers::DungeonApplyObjectPlanCommandHandler handler;
+  const std::string asm_arg =
+      "--room-states=" + (fx.root / "Dungeons/d4_water_control.asm").string();
+
+  // 1. Missing object_stream_sha256 is refused.
+  {
+    fx.WriteText("no_sha.json",
+                 R"json({"version":1,"room":37,"edits":[]})json");
+    std::string out;
+    const auto status = handler.Run(
+        {"--room=0x25", "--room-state=high", asm_arg,
+         "--object-plan=" + (fx.root / "no_sha.json").string(), "--write"},
+        nullptr, &out);
+    EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition) << status;
+    EXPECT_EQ(fx.ReadBytes("Data/Rooms/d4_water/25-high.bin"), kD4TestStream);
+  }
+
+  // 2. Mismatched object_stream_sha256 is refused.
+  {
+    fx.WriteText(
+        "bad_sha.json",
+        R"json({"version":1,"room":37,"object_stream_sha256":"0000","edits":[]})json");
+    std::string out;
+    const auto status = handler.Run(
+        {"--room=0x25", "--room-state=high", asm_arg,
+         "--object-plan=" + (fx.root / "bad_sha.json").string(), "--write"},
+        nullptr, &out);
+    EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition) << status;
+  }
+
+  // 3. 0-byte .bin is refused both ROM-less AND when a ROM is loaded (never falls back).
+  {
+    const std::string empty_sha = Sha256Bytes({});
+    const nlohmann::json empty_plan = {
+        {"version", 1},
+        {"room", 0x25},
+        {"object_stream_sha256", empty_sha},
+        {"edits", nlohmann::json::array()},
+    };
+    fx.WriteText("empty_plan.json", empty_plan.dump());
+    std::string out;
+    const auto no_rom = handler.Run(
+        {"--room=0x25",
+         "--bin=" + (fx.root / "Data/Rooms/d4_water/empty.bin").string(),
+         "--object-plan=" + (fx.root / "empty_plan.json").string()},
+        nullptr, &out);
+    EXPECT_EQ(no_rom.code(), absl::StatusCode::kInvalidArgument) << no_rom;
+
+    Rom rom;
+    ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+    out.clear();
+    const auto with_rom = handler.Run(
+        {"--room=0x25",
+         "--bin=" + (fx.root / "Data/Rooms/d4_water/empty.bin").string(),
+         "--object-plan=" + (fx.root / "empty_plan.json").string()},
+        &rom, &out);
+    EXPECT_EQ(with_rom.code(), absl::StatusCode::kInvalidArgument) << with_rom;
+
+    handlers::DungeonObjectStreamPlanOptions opts;
+    opts.encoded_stream = std::vector<uint8_t>{};
+    opts.source_rom = &rom;
+    const auto staged =
+        handlers::StageDungeonObjectStreamPlan(0x25, empty_plan, opts);
+    EXPECT_EQ(staged.status().code(), absl::StatusCode::kInvalidArgument)
+        << staged.status();
+  }
+
+  // 4. Composite ASM labels (incbin slices / inline db) are refused with a clear note.
+  {
+    const nlohmann::json plan26 = {
+        {"version", 1},
+        {"room", 0x26},
+        {"object_stream_sha256", Sha256Bytes(kD4TestStream)},
+        {"edits", nlohmann::json::array()},
+    };
+    fx.WriteText("plan26.json", plan26.dump());
+    std::string out;
+    const auto low = handler.Run(
+        {"--room=0x26", "--room-state=low", asm_arg,
+         "--object-plan=" + (fx.root / "plan26.json").string(), "--write"},
+        nullptr, &out);
+    EXPECT_EQ(low.code(), absl::StatusCode::kFailedPrecondition) << low;
+    EXPECT_NE(low.message().find("D4Water26Low"), std::string::npos) << low;
+    EXPECT_NE(low.message().find("incbin slices"), std::string::npos) << low;
+
+    out.clear();
+    const auto high = handler.Run(
+        {"--room=0x26", "--room-state=high", asm_arg,
+         "--object-plan=" + (fx.root / "plan26.json").string(), "--write"},
+        nullptr, &out);
+    EXPECT_EQ(high.code(), absl::StatusCode::kFailedPrecondition) << high;
+    EXPECT_NE(high.message().find("D4Water26High"), std::string::npos) << high;
+  }
+
+  // 5. Native state is refused for --room-state bin editing.
+  {
+    const nlohmann::json plan37 = {
+        {"version", 1},
+        {"room", 0x37},
+        {"object_stream_sha256", Sha256Bytes(kD4TestStream)},
+        {"edits", nlohmann::json::array()},
+    };
+    fx.WriteText("plan37_open.json", plan37.dump());
+    std::string out;
+    const auto open = handler.Run(
+        {"--room=0x37", "--room-state=open", asm_arg,
+         "--object-plan=" + (fx.root / "plan37_open.json").string()},
+        nullptr, &out);
+    EXPECT_EQ(open.code(), absl::StatusCode::kFailedPrecondition) << open;
+    EXPECT_NE(open.message().find("native"), std::string::npos) << open;
+  }
+}
+
+TEST(DungeonApplyObjectPlanRoomStateTest,
+     RefusesBuildGeneratedRoomStateWriteAndReportsProducer) {
+  ScopedRoomStateBinFixture fx("build_generated");
+  fx.WriteText("Dungeons/d4_water_control.asm", kD4GeneratedWaterAsm);
+  // Tracked templates exist on disk while Dungeons/generated/ is absent.
+  fx.WriteBytes("Data/Rooms/d4_water/25-low.bin", kD4TestStream);
+  fx.WriteBytes("Data/Rooms/d4_water/25-high.bin", kD4TestStream);
+
+  const nlohmann::json plan = {
+      {"version", 1},
+      {"room", 0x25},
+      {"object_stream_sha256", Sha256Bytes(kD4TestStream)},
+      {"edits",
+       nlohmann::json::array({
+           {{"op", "append"},
+            {"object",
+             {{"id", 0x061}, {"x", 8}, {"y", 6}, {"size", 0}, {"list", 0}}}},
+       })},
+  };
+  fx.WriteText("plan25.json", plan.dump());
+
+  handlers::DungeonApplyObjectPlanCommandHandler apply_handler;
+  const std::string asm_arg =
+      "--room-states=" + (fx.root / "Dungeons/d4_water_control.asm").string();
+  const std::string plan_arg =
+      "--object-plan=" + (fx.root / "plan25.json").string();
+
+  // Absent Dungeons/generated/: --write refuses with build_generated + producer
+  // and leaves tracked template Data/Rooms/d4_water/25-high.bin untouched.
+  {
+    std::string out;
+    const auto status = apply_handler.Run(
+        {"--room=0x25", "--room-state=high", asm_arg, plan_arg, "--write"},
+        nullptr, &out);
+    EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition) << status;
+    EXPECT_NE(status.message().find("build_generated"), std::string::npos)
+        << status;
+    EXPECT_NE(status.message().find("d4_water_rooms.py"), std::string::npos)
+        << status;
+    EXPECT_EQ(fx.ReadBytes("Data/Rooms/d4_water/25-high.bin"), kD4TestStream);
+  }
+
+  // Absent Dungeons/generated/: dry-run fails NotFound naming build_generated
+  // and producer rather than substituting the tracked template.
+  {
+    std::string out;
+    const auto status = apply_handler.Run(
+        {"--room=0x25", "--room-state=high", asm_arg, plan_arg}, nullptr, &out);
+    EXPECT_EQ(status.code(), absl::StatusCode::kNotFound) << status;
+    EXPECT_NE(status.message().find("build_generated"), std::string::npos)
+        << status;
+    EXPECT_NE(status.message().find("d4_water_rooms.py"), std::string::npos)
+        << status;
+  }
+
+  // Present Dungeons/generated/: read-only inspection and dry-run succeed and
+  // report build_generated metadata, while --write (both --room-state and
+  // --bin) still refuses and leaves generated bytes unchanged.
+  fx.WriteBytes("Dungeons/generated/d4_water/25-low.bin", kD4TestStream);
+  fx.WriteBytes("Dungeons/generated/d4_water/25-high.bin", kD4TestStream);
+  fx.WriteBytes("Dungeons/generated/d4_water/25-low-collision.bin",
+                {0xFF, 0xFF});
+  fx.WriteBytes("Dungeons/generated/d4_water/25-high-collision.bin",
+                {0xFF, 0xFF});
+
+  {
+    handlers::DungeonRoomStatesCommandHandler list_handler;
+    std::string out;
+    const auto status = list_handler.Run(
+        {"--room=0x25", asm_arg, "--format=json"}, nullptr, &out);
+    ASSERT_TRUE(status.ok()) << status << "\n" << out;
+    const auto json = nlohmann::json::parse(out);
+    bool found_high = false;
+    for (const auto& state : json.at("states")) {
+      if (state.at("name").get<std::string>() == "high") {
+        found_high = true;
+        EXPECT_EQ(state.at("objects").get<std::string>(),
+                  "build_generated:Dungeons/generated/d4_water/25-high.bin");
+        EXPECT_TRUE(state.at("build_generated").get<bool>());
+        EXPECT_TRUE(state.at("read_only").get<bool>());
+        EXPECT_NE(state.at("build_producer")
+                      .get<std::string>()
+                      .find("d4_water_rooms.py"),
+                  std::string::npos);
+      }
+    }
+    EXPECT_TRUE(found_high);
+  }
+
+  {
+    std::string out;
+    const auto dry = apply_handler.Run({"--room=0x25", "--room-state=high",
+                                        asm_arg, plan_arg, "--format=json"},
+                                       nullptr, &out);
+    ASSERT_TRUE(dry.ok()) << dry << "\n" << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_TRUE(json.at("build_generated").get<bool>());
+    EXPECT_TRUE(json.at("read_only").get<bool>());
+    EXPECT_NE(
+        json.at("build_producer").get<std::string>().find("d4_water_rooms.py"),
+        std::string::npos);
+    EXPECT_FALSE(json.at("bin_file_written").get<bool>());
+  }
+
+  {
+    std::string out;
+    const auto write_state = apply_handler.Run(
+        {"--room=0x25", "--room-state=high", asm_arg, plan_arg, "--write"},
+        nullptr, &out);
+    EXPECT_EQ(write_state.code(), absl::StatusCode::kFailedPrecondition)
+        << write_state;
+    EXPECT_NE(write_state.message().find("build_generated"), std::string::npos)
+        << write_state;
+    EXPECT_NE(write_state.message().find("d4_water_rooms.py"),
+              std::string::npos)
+        << write_state;
+    EXPECT_EQ(fx.ReadBytes("Dungeons/generated/d4_water/25-high.bin"),
+              kD4TestStream);
+  }
+
+  {
+    std::string out;
+    const auto write_bin = apply_handler.Run(
+        {"--room=0x25",
+         "--bin=" +
+             (fx.root / "Dungeons/generated/d4_water/25-high.bin").string(),
+         plan_arg, "--write"},
+        nullptr, &out);
+    EXPECT_EQ(write_bin.code(), absl::StatusCode::kFailedPrecondition)
+        << write_bin;
+    EXPECT_NE(write_bin.message().find("build_generated"), std::string::npos)
+        << write_bin;
+    EXPECT_NE(write_bin.message().find("d4_water_rooms.py"), std::string::npos)
+        << write_bin;
+    EXPECT_EQ(fx.ReadBytes("Dungeons/generated/d4_water/25-high.bin"),
+              kD4TestStream);
+  }
+}
+
+TEST(DungeonApplyObjectPlanRoomStateTest,
+     RefusesJsonManifestPointingAtSlicedAsmBin) {
+  ScopedRoomStateBinFixture fx("json_sliced");
+  fx.WriteText("Dungeons/d4_water_control.asm", kD4TestWaterAsm);
+  fx.WriteBytes("Data/Rooms/d4_water/26-low.bin", kD4TestStream);
+  fx.WriteBytes("Data/Rooms/d4_water/26-low-collision.bin", {0xFF, 0xFF});
+  fx.WriteBytes("Data/Rooms/d4_water/37-closed.bin", kD4TestStream);
+  fx.WriteBytes("Data/Rooms/d4_water/37-closed-collision.bin", {0xFF, 0xFF});
+  fx.WriteText("Dungeons/room_states.json", R"json({
+    "version": 1,
+    "source": "Dungeons/d4_water_control.asm",
+    "rooms": [
+      {
+        "room_id": "0x26",
+        "states": [
+          {
+            "name": "low",
+            "when": [{"address": "0x7EF411", "mask": "0x04", "set": false}],
+            "objects": {"file": "Data/Rooms/d4_water/26-low.bin"},
+            "collision": {"file": "Data/Rooms/d4_water/26-low-collision.bin"}
+          }
+        ]
+      },
+      {
+        "room_id": "0x37",
+        "states": [
+          {
+            "name": "closed",
+            "when": [{"address": "0x7EF411", "mask": "0x10", "set": false}],
+            "objects": {"file": "Data/Rooms/d4_water/37-closed.bin"},
+            "collision": {"file": "Data/Rooms/d4_water/37-closed-collision.bin"}
+          }
+        ]
+      }
+    ]
+  })json");
+
+  const nlohmann::json plan26 = {
+      {"version", 1},
+      {"room", 0x26},
+      {"object_stream_sha256", Sha256Bytes(kD4TestStream)},
+      {"edits",
+       nlohmann::json::array({
+           {{"op", "append"},
+            {"object",
+             {{"id", 0x061}, {"x", 8}, {"y", 6}, {"size", 0}, {"list", 0}}}},
+       })},
+  };
+  fx.WriteText("plan26.json", plan26.dump());
+
+  handlers::DungeonApplyObjectPlanCommandHandler handler;
+  const std::string json_arg =
+      "--room-states=" + (fx.root / "Dungeons/room_states.json").string();
+  const std::string root_arg = "--state-root=" + fx.root.string();
+
+  // Both dry-run and --write refuse the JSON route when project ASM slices
+  // Data/Rooms/d4_water/26-low.bin under D4Water26Low.
+  {
+    std::string out;
+    const auto dry =
+        handler.Run({"--room=0x26", "--room-state=low", json_arg, root_arg,
+                     "--object-plan=" + (fx.root / "plan26.json").string()},
+                    nullptr, &out);
+    EXPECT_EQ(dry.code(), absl::StatusCode::kFailedPrecondition) << dry;
+    EXPECT_NE(dry.message().find("D4Water26Low"), std::string::npos) << dry;
+    EXPECT_NE(dry.message().find("incbin slices"), std::string::npos) << dry;
+  }
+  {
+    std::string out;
+    const auto write = handler.Run(
+        {"--room=0x26", "--room-state=low", json_arg, root_arg,
+         "--object-plan=" + (fx.root / "plan26.json").string(), "--write"},
+        nullptr, &out);
+    EXPECT_EQ(write.code(), absl::StatusCode::kFailedPrecondition) << write;
+    EXPECT_NE(write.message().find("D4Water26Low"), std::string::npos) << write;
+    EXPECT_NE(write.message().find("incbin slices"), std::string::npos)
+        << write;
+    EXPECT_EQ(fx.ReadBytes("Data/Rooms/d4_water/26-low.bin"), kD4TestStream);
+  }
+
+  // Same JSON manifest + project ASM allows clean whole-bin state (0x37 closed).
+  {
+    nlohmann::json plan37 = plan26;
+    plan37["room"] = 0x37;
+    fx.WriteText("plan37.json", plan37.dump());
+    std::string out;
+    const auto ok =
+        handler.Run({"--room=0x37", "--room-state=closed", json_arg, root_arg,
+                     "--object-plan=" + (fx.root / "plan37.json").string(),
+                     "--write", "--format=json"},
+                    nullptr, &out);
+    ASSERT_TRUE(ok.ok()) << ok << "\n" << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_EQ(json.at("room_state_source_kind").get<std::string>(), "json");
+    EXPECT_TRUE(json.at("bin_file_written").get<bool>());
+    EXPECT_NE(fx.ReadBytes("Data/Rooms/d4_water/37-closed.bin"), kD4TestStream);
+  }
+}
+
+TEST(DungeonApplyObjectPlanRoomStateTest,
+     ControlJsonManifestReadPathWithMockRomUnchanged) {
+  ScopedRoomStateBinFixture fx("control_rom");
+  fx.WriteBytes("states/25-high.bin", kD4TestStream);
+  fx.WriteBytes("states/25-high-collision.bin", {0xFF, 0xFF});
+  fx.WriteText("Dungeons/room_states.json", R"json({
+    "version": 1,
+    "rooms": [
+      {
+        "room_id": "0x25",
+        "states": [
+          {
+            "name": "high",
+            "when": [{"address": "0x7EF411", "mask": "0x04", "set": true}],
+            "objects": {"file": "states/25-high.bin"},
+            "collision": {"file": "states/25-high-collision.bin"}
+          }
+        ]
+      }
+    ]
+  })json");
+
+  // Master-compatible control: JSON manifest read path with a loaded mock ROM
+  // and ordinary ROM apply without a ROM remain unchanged.
+  Rom rom;
+  BuildMockRoom25Rom(&rom, kD4TestStream);
+
+  handlers::DungeonRoomStatesCommandHandler list_handler;
+  std::string out;
+  const auto status = list_handler.Run(
+      {"--room=0x25",
+       "--room-states=" + (fx.root / "Dungeons/room_states.json").string(),
+       "--state-root=" + fx.root.string(), "--format=json"},
+      &rom, &out);
+  ASSERT_TRUE(status.ok()) << status << "\n" << out;
+  const auto json = nlohmann::json::parse(out);
+  EXPECT_EQ(json.at("state_count").get<int>(), 1);
+  EXPECT_TRUE(json.at("states").at(0).at("decodes").get<bool>());
+  EXPECT_TRUE(json.at("states").at(0).at("objects_match_saved").get<bool>());
+
+  handlers::DungeonApplyObjectPlanCommandHandler apply_handler;
+  fx.WriteText("plan.json", R"json({"version":1,"room":37,"edits":[]})json");
+  out.clear();
+  const auto no_rom = apply_handler.Run(
+      {"--room=0x25", "--object-plan=" + (fx.root / "plan.json").string()},
+      nullptr, &out);
+  EXPECT_EQ(no_rom.code(), absl::StatusCode::kFailedPrecondition) << no_rom;
+}
+
+TEST(DungeonApplyObjectPlanRoomStateTest,
+     RomlessJsonManifestReadPathAndOutFlagGuard) {
+  ScopedRoomStateBinFixture fx("control_romless");
+  fx.WriteBytes("states/25-high.bin", kD4TestStream);
+  fx.WriteBytes("states/25-high-collision.bin", {0xFF, 0xFF});
+  fx.WriteText("Dungeons/room_states.json", R"json({
+    "version": 1,
+    "rooms": [
+      {
+        "room_id": "0x25",
+        "states": [
+          {
+            "name": "high",
+            "when": [{"address": "0x7EF411", "mask": "0x04", "set": true}],
+            "objects": {"file": "states/25-high.bin"},
+            "collision": {"file": "states/25-high-collision.bin"}
+          }
+        ]
+      }
+    ]
+  })json");
+
+  handlers::DungeonRoomStatesCommandHandler list_handler;
+  std::string out;
+  const auto status = list_handler.Run(
+      {"--room=0x25",
+       "--room-states=" + (fx.root / "Dungeons/room_states.json").string(),
+       "--state-root=" + fx.root.string(), "--format=json"},
+      nullptr, &out);
+  ASSERT_TRUE(status.ok()) << status << "\n" << out;
+  const auto json = nlohmann::json::parse(out);
+  EXPECT_EQ(json.at("source_kind").get<std::string>(), "json");
+  EXPECT_FALSE(json.at("rom_loaded").get<bool>());
+  EXPECT_EQ(json.at("state_count").get<int>(), 1);
+  EXPECT_TRUE(json.at("states").at(0).at("decodes").get<bool>());
+
+  handlers::DungeonApplyObjectPlanCommandHandler apply_handler;
+  fx.WriteText("plan.json", R"json({"version":1,"room":37,"edits":[]})json");
+  out.clear();
+  const auto bad_out = apply_handler.Run(
+      {"--room=0x25", "--object-plan=" + (fx.root / "plan.json").string(),
+       "--out=" + (fx.root / "unused.bin").string()},
+      nullptr, &out);
+  EXPECT_EQ(bad_out.code(), absl::StatusCode::kInvalidArgument) << bad_out;
 }
 
 }  // namespace

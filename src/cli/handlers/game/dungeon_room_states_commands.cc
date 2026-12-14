@@ -63,7 +63,16 @@ fs::path ProjectCodeRoot(const project::YazeProject* project) {
 }
 
 std::string SourceName(const zelda3::RoomStateSource& source) {
-  return source.native ? "native" : source.file;
+  if (source.native) {
+    return "native";
+  }
+  if (source.composite_asm) {
+    return absl::StrFormat("composite:%s", source.asm_label);
+  }
+  if (source.build_generated) {
+    return absl::StrFormat("build_generated:%s", source.file);
+  }
+  return source.file;
 }
 
 }  // namespace
@@ -84,36 +93,74 @@ absl::StatusOr<RoomStateInputs> LoadRoomStateInputs(
     const resources::ArgumentParser& parser,
     const project::YazeProject* project) {
   const fs::path code_root = ProjectCodeRoot(project);
+  const auto state_root_arg = parser.GetString("state-root");
   RoomStateInputs inputs;
+  std::error_code ec;
+  bool use_asm = false;
+
   if (const auto path = parser.GetString("room-states"); path.has_value()) {
     inputs.manifest_path = fs::path(*path);
-  } else if (!code_root.empty()) {
-    inputs.manifest_path = code_root / kDefaultRoomStateManifestPath;
+    use_asm = absl::EqualsIgnoreCase(inputs.manifest_path.extension().string(),
+                                     ".asm");
   } else {
-    return absl::FailedPreconditionError(absl::StrFormat(
-        "No room-state manifest: pass --room-states=<manifest.json>, or "
-        "--project-context=<project.yaze> for a project that has %s in its "
-        "code folder",
-        kDefaultRoomStateManifestPath));
+    const fs::path search_root =
+        state_root_arg.has_value() ? fs::path(*state_root_arg) : code_root;
+    if (search_root.empty()) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "No room-state manifest: pass "
+          "--room-states=<manifest.json|d4_water_control.asm>, "
+          "--state-root=<dir>, or --project-context=<project.yaze> for a "
+          "project that has %s or %s in its code folder",
+          kDefaultRoomStateManifestPath,
+          zelda3::kDefaultD4WaterControlAsmPath));
+    }
+    const fs::path json_path = search_root / kDefaultRoomStateManifestPath;
+    const fs::path asm_path =
+        search_root / zelda3::kDefaultD4WaterControlAsmPath;
+    if (fs::is_regular_file(json_path, ec)) {
+      inputs.manifest_path = json_path;
+      use_asm = false;
+    } else if (fs::is_regular_file(asm_path, ec)) {
+      inputs.manifest_path = asm_path;
+      use_asm = true;
+    } else {
+      return absl::NotFoundError(
+          absl::StrFormat("Room-state manifest not found: checked %s and %s",
+                          json_path.string(), asm_path.string()));
+    }
   }
-  std::error_code ec;
   if (!fs::is_regular_file(inputs.manifest_path, ec)) {
     return absl::NotFoundError(absl::StrFormat(
         "Room-state manifest not found: %s", inputs.manifest_path.string()));
   }
-  if (const auto root = parser.GetString("state-root"); root.has_value()) {
-    inputs.root = fs::path(*root);
+  if (state_root_arg.has_value()) {
+    inputs.root = fs::path(*state_root_arg);
   } else if (!code_root.empty()) {
     inputs.root = code_root;
   } else {
-    inputs.root = fs::absolute(inputs.manifest_path, ec).parent_path();
+    const fs::path parent =
+        fs::absolute(inputs.manifest_path, ec).parent_path();
+    if (use_asm &&
+        absl::EqualsIgnoreCase(parent.filename().string(), "Dungeons") &&
+        parent.has_parent_path()) {
+      inputs.root = parent.parent_path();
+    } else {
+      inputs.root = parent;
+    }
   }
   if (!fs::is_directory(inputs.root, ec)) {
     return absl::NotFoundError(absl::StrFormat(
         "Room-state root is not a folder: %s", inputs.root.string()));
   }
-  ASSIGN_OR_RETURN(inputs.manifest,
-                   zelda3::LoadRoomStateManifestFile(inputs.manifest_path));
+  if (use_asm) {
+    inputs.source_kind = "asm";
+    ASSIGN_OR_RETURN(inputs.manifest, zelda3::DiscoverRoomStatesFromD4WaterAsm(
+                                          inputs.root, inputs.manifest_path));
+  } else {
+    inputs.source_kind = "json";
+    ASSIGN_OR_RETURN(inputs.manifest,
+                     zelda3::LoadRoomStateManifestFile(inputs.manifest_path));
+  }
   return inputs;
 }
 
@@ -140,6 +187,16 @@ void AddRoomStateDefinitionFields(resources::OutputFormatter& formatter,
   formatter.EndArray();
   formatter.AddField("objects", SourceName(state.objects));
   formatter.AddField("collision", SourceName(state.collision));
+  if (state.objects.build_generated || state.collision.build_generated) {
+    formatter.AddField("build_generated", true);
+    formatter.AddField("read_only", true);
+    const std::string& producer = !state.objects.build_producer.empty()
+                                      ? state.objects.build_producer
+                                      : state.collision.build_producer;
+    if (!producer.empty()) {
+      formatter.AddField("build_producer", producer);
+    }
+  }
 }
 
 absl::Status DungeonRoomStatesCommandHandler::ValidateArgs(
@@ -157,15 +214,15 @@ absl::Status DungeonRoomStatesCommandHandler::Execute(
     return absl::OutOfRangeError(
         absl::StrFormat("Room ID 0x%02X is out of range", room_id));
   }
-  if (rom == nullptr || !rom->is_loaded()) {
-    return absl::FailedPreconditionError("ROM not loaded");
-  }
+  const bool has_rom = (rom != nullptr && rom->is_loaded());
   ASSIGN_OR_RETURN(const auto inputs, LoadRoomStateInputs(parser, project_));
 
   formatter.AddField("room_id", absl::StrFormat("0x%02X", room_id));
   formatter.AddField("manifest", inputs.manifest_path.string());
   formatter.AddField("state_root", inputs.root.string());
   formatter.AddField("manifest_version", inputs.manifest.version);
+  formatter.AddField("source_kind", inputs.source_kind);
+  formatter.AddField("rom_loaded", has_rom);
 
   const zelda3::RoomStateSet* room = inputs.manifest.FindRoom(room_id);
   if (room != nullptr && !room->label.empty()) {
@@ -185,7 +242,7 @@ absl::Status DungeonRoomStatesCommandHandler::Execute(
       auto resolved = zelda3::ResolveRoomState(inputs.manifest, room_id,
                                                definition.name, inputs.root);
       absl::Status status = resolved.status();
-      if (status.ok()) {
+      if (has_rom && status.ok()) {
         auto matches = zelda3::RoomStateObjectsMatchSaved(*rom, *resolved);
         if (matches.ok()) {
           formatter.AddField("objects_match_saved", *matches);

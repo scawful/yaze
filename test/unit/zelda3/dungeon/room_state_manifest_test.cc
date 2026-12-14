@@ -408,5 +408,239 @@ TEST(RoomStateLoadTest, LoadingAStateStreamDoesNotDirtyRomOrRoom) {
   EXPECT_EQ(rom.vector(), before);
 }
 
+TEST(RoomStateLoadTest, RomlessLoadObjectsFromEncodedStreamRoundTrips) {
+  Room room(0x25, nullptr);
+  room.LoadObjectsFromEncodedStream(kOneObjectStream);
+  ASSERT_EQ(room.GetTileObjects().size(), 1u);
+  EXPECT_EQ(room.GetTileObjects()[0].id_, 0x61);
+  EXPECT_EQ(room.GetTileObjects()[0].x(), 4);
+  EXPECT_EQ(room.GetTileObjects()[0].y(), 5);
+  EXPECT_EQ(room.floor1(), 1);
+  EXPECT_EQ(room.floor2(), 2);
+  std::vector<uint8_t> reencoded = {kOneObjectStream[0], kOneObjectStream[1]};
+  const auto body = room.EncodeObjects();
+  reencoded.insert(reencoded.end(), body.begin(), body.end());
+  EXPECT_EQ(reencoded, kOneObjectStream);
+}
+
+TEST(RoomStateResolveTest, RefusesZeroByteObjectStreamBin) {
+  TempDir dir;
+  dir.Write("states/25-high.bin", {});
+  dir.Write("states/25-high-collision.bin", {0xFF, 0xFF});
+
+  RoomStateManifest manifest;
+  RoomStateSet room_set;
+  room_set.room_id = 0x25;
+  RoomStateDefinition def;
+  def.name = "high";
+  def.objects.native = false;
+  def.objects.file = "states/25-high.bin";
+  def.collision.native = false;
+  def.collision.file = "states/25-high-collision.bin";
+  room_set.states.push_back(def);
+  manifest.rooms.push_back(room_set);
+
+  const auto full = ResolveRoomState(manifest, 0x25, "high", dir.path());
+  EXPECT_EQ(full.status().code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_TRUE(absl::StrContains(full.status().message(), "0 bytes"))
+      << full.status();
+
+  const auto obj_only =
+      ResolveRoomStateObjects(manifest, 0x25, "high", dir.path());
+  EXPECT_EQ(obj_only.status().code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_TRUE(absl::StrContains(obj_only.status().message(), "0 bytes"))
+      << obj_only.status();
+}
+
+TEST(RoomStateAsmDiscoveryTest,
+     MarksBuildGeneratedWithoutTemplateSubstitutionAndRefusesCompositeLabels) {
+  TempDir dir;
+  fs::create_directories(dir.path() / "Dungeons");
+  fs::create_directories(dir.path() / "Data" / "Rooms" / "d4_water");
+  dir.Write("Data/Rooms/d4_water/25-low.bin", kOneObjectStream);
+  dir.Write("Data/Rooms/d4_water/25-high.bin", kOneObjectStream);
+  dir.Write("Data/Rooms/d4_water/25-low-collision.bin", {0xFF, 0xFF});
+  dir.Write("Data/Rooms/d4_water/25-high-collision.bin", {0xFF, 0xFF});
+  dir.Write("Data/Rooms/d4_water/26-low.bin", kOneObjectStream);
+  dir.Write("Data/Rooms/d4_water/26-high.bin", kOneObjectStream);
+  dir.Write("Data/Rooms/d4_water/26-low-collision.bin", {0xFF, 0xFF});
+  dir.Write("Data/Rooms/d4_water/37-closed.bin", kOneObjectStream);
+  dir.Write("Data/Rooms/d4_water/37-closed-collision.bin", {0xFF, 0xFF});
+
+  constexpr char kAsm[] = R"asm(
+!D4Water_High = $04
+!D4Water_Inlet = $10
+D4Water_SelectObjects:
+{
+  LDA.l $7E00A0 : CMP.w #$0025 : BEQ .dam
+  CMP.w #$0026 : BEQ .reservoir
+  CMP.w #$0037 : BEQ .spillway
+  .original
+  RTL
+  .dam
+  LDA.l WaterGateStates : AND.b #!D4Water_High : BEQ .dam_low
+  LDA.w #D4Water25High : RTL
+  .dam_low
+  LDA.w #D4Water25Low : RTL
+  .reservoir
+  LDA.l WaterGateStates : AND.b #!D4Water_High : BEQ .reservoir_low
+  LDA.w #D4Water26High : RTL
+  .reservoir_low
+  LDA.w #D4Water26Low : RTL
+  .spillway
+  LDA.l WaterGateStates : AND.b #!D4Water_Inlet : BNE .spill_open
+  LDA.w #D4Water37Closed : RTL
+  .spill_open
+  JMP .original
+}
+D4Water_ApplyCollision:
+{
+  LDA.b $A0 : CMP.w #$0025 : BNE .check26
+  LDA.l WaterGateStates : AND.b #!D4Water_High : BEQ .low25
+  LDA.w #D4Water25HighCollision : BRA .done
+  .low25
+  LDA.w #D4Water25LowCollision : BRA .done
+  .check26
+  CMP.w #$0026 : BNE .room37
+  LDA.l WaterGateStates : AND.b #!D4Water_High : BEQ .low26
+  JMP .done
+  .low26
+  LDA.w #D4Water26LowCollision : BRA .done
+  .room37
+  LDA.l WaterGateStates : AND.b #!D4Water_Inlet : BEQ .closed37
+  JMP .done
+  .closed37
+  LDA.w #D4Water37ClosedCollision
+  .done
+  RTS
+}
+macro D4Water26_Assert(bin)
+  assert readfile2("<bin>", $0) == $0421
+endmacro
+D4Water25Low:  incbin "Dungeons/generated/d4_water/25-low.bin"
+D4Water25High: incbin "Dungeons/generated/d4_water/25-high.bin"
+D4Water25LowCollision:  incbin "Dungeons/generated/d4_water/25-low-collision.bin"
+D4Water25HighCollision: incbin "Dungeons/generated/d4_water/25-high-collision.bin"
+D4Water26LowCollision:  incbin "Data/Rooms/d4_water/26-low-collision.bin"
+D4Water26Low:
+  incbin "Data/Rooms/d4_water/26-low.bin":$0..$3
+  db $76
+  incbin "Data/Rooms/d4_water/26-low.bin":$4..$D
+D4Water26High:
+  incbin "Data/Rooms/d4_water/26-high.bin":$0..$D
+D4Water37Closed: incbin "Data/Rooms/d4_water/37-closed.bin"
+D4Water37ClosedCollision:
+  incbin "Data/Rooms/d4_water/37-closed-collision.bin":0..$20
+  dw $1CF7 : db $04, $08
+  dw $FFFF
+)asm";
+  {
+    std::ofstream out(dir.path() / "Dungeons" / "d4_water_control.asm");
+    out << kAsm;
+  }
+
+  const auto manifest = DiscoverRoomStatesFromD4WaterAsm(dir.path());
+  ASSERT_TRUE(manifest.ok()) << manifest.status();
+
+  // Room 0x25: Dungeons/generated/ paths are NEVER substituted with tracked
+  // templates under Data/Rooms/d4_water/. They are marked build_generated
+  // (read-only) with their producer command.
+  const RoomStateSet* r25 = manifest->FindRoom(0x25);
+  ASSERT_NE(r25, nullptr);
+  const RoomStateDefinition* r25_high_def = r25->FindState("high");
+  ASSERT_NE(r25_high_def, nullptr);
+  EXPECT_EQ(r25_high_def->objects.file,
+            "Dungeons/generated/d4_water/25-high.bin");
+  EXPECT_TRUE(r25_high_def->objects.build_generated);
+  EXPECT_FALSE(r25_high_def->objects.composite_asm);
+  EXPECT_TRUE(absl::StrContains(r25_high_def->objects.build_producer,
+                                "d4_water_rooms.py"));
+  EXPECT_EQ(r25_high_def->collision.file,
+            "Dungeons/generated/d4_water/25-high-collision.bin");
+  EXPECT_TRUE(r25_high_def->collision.build_generated);
+
+  // When Dungeons/generated/ is absent on disk, ResolveRoomState fails with
+  // NotFound naming build_generated and its producer (never falls back to the
+  // tracked template even though Data/Rooms/d4_water/25-high.bin exists).
+  const auto r25_absent = ResolveRoomState(*manifest, 0x25, "high", dir.path());
+  EXPECT_EQ(r25_absent.status().code(), absl::StatusCode::kNotFound)
+      << r25_absent.status();
+  EXPECT_TRUE(
+      absl::StrContains(r25_absent.status().message(), "build_generated"))
+      << r25_absent.status();
+  EXPECT_TRUE(
+      absl::StrContains(r25_absent.status().message(), "d4_water_rooms.py"))
+      << r25_absent.status();
+
+  // When Dungeons/generated/ IS present on disk, read-only resolution reads the
+  // generated file cleanly and preserves build_generated metadata.
+  fs::create_directories(dir.path() / "Dungeons" / "generated" / "d4_water");
+  dir.Write("Dungeons/generated/d4_water/25-high.bin", kOneObjectStream);
+  dir.Write("Dungeons/generated/d4_water/25-high-collision.bin", {0xFF, 0xFF});
+  const auto r25_present =
+      ResolveRoomState(*manifest, 0x25, "high", dir.path());
+  ASSERT_TRUE(r25_present.ok()) << r25_present.status();
+  EXPECT_EQ(r25_present->definition.objects.file,
+            "Dungeons/generated/d4_water/25-high.bin");
+  EXPECT_TRUE(r25_present->definition.objects.build_generated);
+  EXPECT_EQ(r25_present->object_stream, kOneObjectStream);
+
+  // Room 0x26 low/high: incbin slices and inline db are flagged composite_asm
+  // and refused, and FindCompositeAsmReferenceForBin locates them by bin path.
+  const RoomStateSet* r26 = manifest->FindRoom(0x26);
+  ASSERT_NE(r26, nullptr);
+  const RoomStateDefinition* r26_low = r26->FindState("low");
+  ASSERT_NE(r26_low, nullptr);
+  EXPECT_TRUE(r26_low->objects.composite_asm);
+  EXPECT_TRUE(r26_low->objects.file.empty());
+  EXPECT_TRUE(
+      absl::StrContains(r26_low->objects.unsupported_reason, "incbin slices"));
+  EXPECT_TRUE(absl::StrContains(r26_low->objects.unsupported_reason,
+                                "inline db/dw data"));
+  EXPECT_EQ(ResolveRoomStateObjects(*manifest, 0x26, "low", dir.path())
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  const auto composite_26_low = FindCompositeAsmReferenceForBin(
+      dir.path(), dir.path() / "Data/Rooms/d4_water/26-low.bin");
+  ASSERT_TRUE(composite_26_low.ok()) << composite_26_low.status();
+  ASSERT_TRUE(composite_26_low->has_value());
+  EXPECT_EQ((*composite_26_low)->asm_label, "D4Water26Low");
+  EXPECT_TRUE(absl::StrContains((*composite_26_low)->reason, "incbin slices"));
+
+  const RoomStateDefinition* r26_high = r26->FindState("high");
+  ASSERT_NE(r26_high, nullptr);
+  EXPECT_TRUE(r26_high->objects.composite_asm);
+  EXPECT_TRUE(
+      absl::StrContains(r26_high->objects.unsupported_reason, "incbin slices"));
+  EXPECT_EQ(ResolveRoomStateObjects(*manifest, 0x26, "high", dir.path())
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  // Room 0x37 closed: clean single-incbin objects succeed via
+  // ResolveRoomStateObjects and are NOT flagged by
+  // FindCompositeAsmReferenceForBin, while sliced+inline-dw collision fails
+  // full ResolveRoomState with an explicit note.
+  const auto clean_37 = FindCompositeAsmReferenceForBin(
+      dir.path(), dir.path() / "Data/Rooms/d4_water/37-closed.bin");
+  ASSERT_TRUE(clean_37.ok()) << clean_37.status();
+  EXPECT_FALSE(clean_37->has_value());
+
+  const auto r37_obj =
+      ResolveRoomStateObjects(*manifest, 0x37, "closed", dir.path());
+  ASSERT_TRUE(r37_obj.ok()) << r37_obj.status();
+  EXPECT_EQ(r37_obj->definition.objects.file,
+            "Data/Rooms/d4_water/37-closed.bin");
+  EXPECT_FALSE(r37_obj->definition.objects.build_generated);
+
+  const auto r37_full = ResolveRoomState(*manifest, 0x37, "closed", dir.path());
+  EXPECT_EQ(r37_full.status().code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_TRUE(absl::StrContains(r37_full.status().message(),
+                                "D4Water37ClosedCollision"))
+      << r37_full.status();
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

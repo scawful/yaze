@@ -1,5 +1,15 @@
 #include "cli/handlers/game/dungeon_edit_commands_internal.h"
 
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <system_error>
+
+#include "absl/strings/match.h"
+#include "cli/handlers/game/dungeon_room_states_commands.h"
+#include "zelda3/dungeon/room_state_manifest.h"
+
 namespace yaze {
 namespace cli {
 namespace handlers {
@@ -686,6 +696,263 @@ absl::Status CommitNativeDungeonCandidate(
   return absl::OkStatus();
 }
 
+namespace {
+
+constexpr size_t kMaxPlanBinBytes = 64 * 1024;
+
+absl::StatusOr<std::vector<uint8_t>> ReadPlanBinFile(
+    const std::filesystem::path& path) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(path, ec)) {
+    return absl::NotFoundError(
+        absl::StrFormat("Object bin file not found: %s", path.string()));
+  }
+  const auto size = std::filesystem::file_size(path, ec);
+  if (ec) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Cannot stat object bin file %s: %s", path.string(), ec.message()));
+  }
+  if (size == 0) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Object bin file is empty (0 bytes): %s", path.string()));
+  }
+  if (size > kMaxPlanBinBytes) {
+    return absl::ResourceExhaustedError(
+        absl::StrFormat("Object bin file exceeds %zu bytes: %s",
+                        kMaxPlanBinBytes, path.string()));
+  }
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Cannot open object bin file: %s", path.string()));
+  }
+  std::vector<uint8_t> bytes(static_cast<size_t>(size));
+  input.read(reinterpret_cast<char*>(bytes.data()),
+             static_cast<std::streamsize>(bytes.size()));
+  if (!input || input.gcount() != static_cast<std::streamsize>(bytes.size())) {
+    return absl::DataLossError(
+        absl::StrFormat("Short read on object bin file: %s", path.string()));
+  }
+  return bytes;
+}
+
+// Atomically replaces `dest_path` via a sibling temp file + rename and verifies
+// reload bytes and stream bounds. Leaves zero `.bak` files beside tracked bins.
+absl::Status WriteBinAtomicVerified(const std::filesystem::path& dest_path,
+                                    const std::vector<uint8_t>& bytes,
+                                    bool expanded_records) {
+  std::error_code ec;
+  const bool existed = std::filesystem::exists(dest_path, ec);
+  if (ec) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Cannot inspect output bin path %s: %s",
+                        dest_path.string(), ec.message()));
+  }
+  if (existed && !std::filesystem::is_regular_file(dest_path, ec)) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Output bin path is not a regular file: %s", dest_path.string()));
+  }
+  std::optional<std::vector<uint8_t>> prior_bytes;
+  if (existed) {
+    std::ifstream prev(dest_path, std::ios::binary);
+    if (prev) {
+      prior_bytes.emplace(std::istreambuf_iterator<char>(prev),
+                          std::istreambuf_iterator<char>());
+    }
+  }
+  if (dest_path.has_parent_path() && !dest_path.parent_path().empty()) {
+    std::filesystem::create_directories(dest_path.parent_path(), ec);
+    if (ec) {
+      return absl::PermissionDeniedError(
+          absl::StrFormat("Cannot create parent directory for %s: %s",
+                          dest_path.string(), ec.message()));
+    }
+  }
+  const auto stamp =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  std::filesystem::path tmp_path = dest_path;
+  tmp_path += absl::StrFormat(".tmp.%lld", static_cast<long long>(stamp));
+  {
+    std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      return absl::PermissionDeniedError(absl::StrFormat(
+          "Cannot create temporary bin file: %s", tmp_path.string()));
+    }
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    out.flush();
+    if (!out.good()) {
+      out.close();
+      std::filesystem::remove(tmp_path, ec);
+      return absl::DataLossError(absl::StrFormat(
+          "Failed writing temporary bin file: %s", tmp_path.string()));
+    }
+  }
+  std::filesystem::rename(tmp_path, dest_path, ec);
+  if (ec) {
+    std::error_code rm_ec;
+    std::filesystem::remove(tmp_path, rm_ec);
+    return absl::PermissionDeniedError(absl::StrFormat(
+        "Failed atomic rename into %s: %s", dest_path.string(), ec.message()));
+  }
+
+  auto restore_previous = [&]() {
+    std::error_code rb_ec;
+    if (prior_bytes.has_value()) {
+      std::ofstream rb(dest_path, std::ios::binary | std::ios::trunc);
+      if (rb) {
+        rb.write(reinterpret_cast<const char*>(prior_bytes->data()),
+                 static_cast<std::streamsize>(prior_bytes->size()));
+        rb.flush();
+      }
+    } else {
+      std::filesystem::remove(dest_path, rb_ec);
+    }
+  };
+
+  auto reloaded = ReadPlanBinFile(dest_path);
+  if (!reloaded.ok() || *reloaded != bytes) {
+    restore_previous();
+    return absl::DataLossError(absl::StrFormat(
+        "Written bin %s failed byte-identical reload verification",
+        dest_path.string()));
+  }
+  auto extent = zelda3::InspectDungeonObjectBytes(*reloaded, expanded_records);
+  if (!extent.ok() || extent->size != reloaded->size()) {
+    restore_previous();
+    return absl::DataLossError(absl::StrFormat(
+        "Written bin %s failed object-stream bounds verification on reload",
+        dest_path.string()));
+  }
+  return absl::OkStatus();
+}
+
+absl::StatusOr<std::optional<zelda3::ExpandedEntityCatalog>>
+LoadBinExpandedCatalog(const resources::ArgumentParser& parser, const Rom* rom,
+                       const project::YazeProject* project) {
+  const auto objects_json = parser.GetString("objects-json");
+  const auto doors_json = parser.GetString("doors-json");
+  if (objects_json.has_value() || doors_json.has_value()) {
+    zelda3::ExpandedEntityCatalog catalog;
+    if (objects_json.has_value()) {
+      ASSIGN_OR_RETURN(const auto path,
+                       resources::ResolveStableArtifactPath(*objects_json));
+      RETURN_IF_ERROR(catalog.LoadObjectsJsonFromFile(path));
+    }
+    if (doors_json.has_value()) {
+      ASSIGN_OR_RETURN(const auto path,
+                       resources::ResolveStableArtifactPath(*doors_json));
+      RETURN_IF_ERROR(catalog.LoadDoorsJsonFromFile(path));
+    }
+    return catalog;
+  }
+  if (project != nullptr && !project->code_folder.empty()) {
+    const std::filesystem::path code_root(
+        project->GetAbsolutePath(project->code_folder));
+    ASSIGN_OR_RETURN(
+        auto loaded,
+        zelda3::ExpandedEntityCatalog::LoadFromCodeFolder(code_root));
+    if (loaded.has_value()) {
+      return loaded;
+    }
+  }
+  if (rom != nullptr && rom->is_loaded()) {
+    const auto* manifest = project ? &project->hack_manifest : nullptr;
+    const std::filesystem::path code_root =
+        (project != nullptr && !project->code_folder.empty())
+            ? std::filesystem::path(
+                  project->GetAbsolutePath(project->code_folder))
+            : std::filesystem::path{};
+    ASSIGN_OR_RETURN(
+        auto loaded,
+        zelda3::ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
+            *rom, manifest, {}, code_root));
+    if (!loaded.objects().empty() || !loaded.doors().empty()) {
+      return loaded;
+    }
+  }
+  return std::nullopt;
+}
+
+struct ProjectD4AsmCandidate {
+  std::filesystem::path root;
+  std::filesystem::path asm_path;
+};
+
+std::vector<ProjectD4AsmCandidate> CollectProjectD4AsmCandidates(
+    const std::filesystem::path& primary_root, std::string_view manifest_source,
+    const project::YazeProject* project) {
+  std::vector<ProjectD4AsmCandidate> out;
+  std::set<std::string> seen;
+  auto add_candidate = [&](const std::filesystem::path& root,
+                           const std::filesystem::path& candidate) {
+    if (candidate.empty()) {
+      return;
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(candidate, ec)) {
+      return;
+    }
+    const auto canonical = std::filesystem::weakly_canonical(candidate, ec);
+    const std::string key =
+        (ec ? candidate.lexically_normal() : canonical).string();
+    if (!seen.insert(key).second) {
+      return;
+    }
+    out.push_back({root, candidate});
+  };
+
+  std::filesystem::path code_root;
+  if (project != nullptr && !project->code_folder.empty()) {
+    code_root =
+        std::filesystem::path(project->GetAbsolutePath(project->code_folder));
+  }
+
+  if (!manifest_source.empty()) {
+    const std::filesystem::path src(manifest_source);
+    if (absl::EqualsIgnoreCase(src.extension().string(), ".asm")) {
+      if (src.is_absolute()) {
+        add_candidate(primary_root.empty() ? code_root : primary_root, src);
+      } else {
+        if (!primary_root.empty()) {
+          add_candidate(primary_root, primary_root / src);
+        }
+        if (!code_root.empty()) {
+          add_candidate(code_root, code_root / src);
+        }
+      }
+    }
+  }
+  if (!primary_root.empty()) {
+    add_candidate(primary_root,
+                  primary_root / zelda3::kDefaultD4WaterControlAsmPath);
+  }
+  if (!code_root.empty()) {
+    add_candidate(code_root, code_root / zelda3::kDefaultD4WaterControlAsmPath);
+  }
+  return out;
+}
+
+absl::Status CheckBinAgainstProjectAsm(
+    const std::filesystem::path& target_bin,
+    const std::vector<ProjectD4AsmCandidate>& asm_candidates) {
+  for (const auto& candidate : asm_candidates) {
+    auto ref = zelda3::FindCompositeAsmReferenceForBin(
+        candidate.root, target_bin, candidate.asm_path);
+    if (!ref.ok()) {
+      return ref.status();
+    }
+    if (ref->has_value()) {
+      return absl::FailedPreconditionError(
+          absl::StrFormat("Target object bin %s is referenced by composite %s",
+                          target_bin.string(), (*ref)->reason));
+    }
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
+
 absl::Status DungeonApplyObjectPlanCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
   RETURN_IF_ERROR(parser.RequireArgs({"room", "object-plan"}));
@@ -695,7 +962,8 @@ absl::Status DungeonApplyObjectPlanCommandHandler::ValidateArgs(
         "Object plans use the same manifest allocation as dungeon-render; "
         "--alloc-range is not supported");
   }
-  for (const char* name : {"object-plan", "manifest"}) {
+  for (const char* name : {"object-plan", "manifest", "bin", "out",
+                           "objects-json", "doors-json"}) {
     const auto value = parser.GetString(name);
     if ((value.has_value() && value->empty()) ||
         (parser.HasFlag(name) && !value.has_value())) {
@@ -703,11 +971,238 @@ absl::Status DungeonApplyObjectPlanCommandHandler::ValidateArgs(
           absl::StrFormat("--%s requires a file path", name));
     }
   }
+  RETURN_IF_ERROR(ValidateRoomStateArgs(parser));
+  const bool has_bin = parser.GetString("bin").has_value();
+  const bool has_room_state = parser.GetString("room-state").has_value();
+  if (has_bin && has_room_state) {
+    return absl::InvalidArgumentError("Cannot combine --bin and --room-state");
+  }
+  if (!has_bin && !has_room_state) {
+    if (parser.GetString("out").has_value() || parser.HasFlag("out")) {
+      return absl::InvalidArgumentError(
+          "--out is only supported with --bin or --room-state");
+    }
+    if (parser.GetString("room-states").has_value() ||
+        parser.GetString("state-root").has_value()) {
+      return absl::InvalidArgumentError(
+          "--room-states and --state-root require --room-state");
+    }
+  } else {
+    if (parser.GetString("manifest").has_value() ||
+        parser.GetString("catalog-build-receipt").has_value()) {
+      return absl::InvalidArgumentError(
+          "--manifest and --catalog-build-receipt are only supported for ROM "
+          "writes, not --bin or --room-state");
+    }
+  }
   ASSIGN_OR_RETURN(const int room_id, parser.GetInt("room"));
   if (room_id < 0 || room_id >= zelda3::kMaxExpandedDungeonRooms) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Room ID out of range: 0x%X (expected 0x00-0x%02X)",
                         room_id, zelda3::kMaxExpandedDungeonRooms - 1));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status DungeonApplyObjectPlanCommandHandler::ExecuteWithContext(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter,
+    const resources::CommandInvocationContext& invocation_context) {
+  const bool has_bin =
+      parser.GetString("bin").has_value() || parser.HasFlag("bin");
+  const bool has_room_state = parser.GetString("room-state").has_value() ||
+                              parser.HasFlag("room-state");
+  if (!has_bin && !has_room_state) {
+    return Execute(rom, parser, formatter);
+  }
+  RETURN_IF_ERROR(ValidateArgs(parser));
+  ASSIGN_OR_RETURN(const int room_id, parser.GetInt("room"));
+  const bool do_write = parser.HasFlag("write");
+  ASSIGN_OR_RETURN(const auto plan_path, resources::ResolveStableArtifactPath(
+                                             *parser.GetString("object-plan")));
+  ASSIGN_OR_RETURN(const auto plan, LoadDungeonObjectPlanFile(plan_path));
+
+  std::filesystem::path source_bin_path;
+  std::vector<uint8_t> initial_bytes;
+  if (has_room_state) {
+    ASSIGN_OR_RETURN(const auto inputs, LoadRoomStateInputs(parser, project_));
+    const std::string state_name = *parser.GetString("room-state");
+    const zelda3::RoomStateSet* room_set = inputs.manifest.FindRoom(room_id);
+    const zelda3::RoomStateDefinition* state_def =
+        room_set != nullptr ? room_set->FindState(state_name) : nullptr;
+    if (state_def != nullptr) {
+      if (state_def->objects.native) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "room 0x%02X state '%s' uses the ROM's native object stream; edit "
+            "the ROM directly without --room-state",
+            room_id, state_name));
+      }
+      if (state_def->objects.composite_asm) {
+        return absl::FailedPreconditionError(
+            absl::StrFormat("room 0x%02X state '%s': %s", room_id, state_name,
+                            state_def->objects.unsupported_reason));
+      }
+      if (do_write && state_def->objects.build_generated) {
+        const std::string producer =
+            state_def->objects.build_producer.empty()
+                ? zelda3::BuildGeneratedRoomStateProducer(
+                      state_def->objects.file)
+                : state_def->objects.build_producer;
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "room 0x%02X state '%s' object bin %s is build_generated "
+            "(read-only) and cannot be edited with --write; regenerate it with "
+            "%s",
+            room_id, state_name, state_def->objects.file, producer));
+      }
+      if (inputs.source_kind == "json" && !state_def->objects.file.empty()) {
+        const auto asm_candidates = CollectProjectD4AsmCandidates(
+            inputs.root, inputs.manifest.source, project_);
+        const std::filesystem::path candidate_bin =
+            inputs.root / std::filesystem::path(state_def->objects.file);
+        RETURN_IF_ERROR(
+            CheckBinAgainstProjectAsm(candidate_bin, asm_candidates));
+        for (const auto& asm_candidate : asm_candidates) {
+          auto asm_manifest = zelda3::DiscoverRoomStatesFromD4WaterAsm(
+              asm_candidate.root, asm_candidate.asm_path);
+          if (!asm_manifest.ok()) {
+            continue;
+          }
+          const zelda3::RoomStateSet* asm_room =
+              asm_manifest->FindRoom(room_id);
+          const zelda3::RoomStateDefinition* asm_state =
+              asm_room != nullptr ? asm_room->FindState(state_name) : nullptr;
+          if (asm_state == nullptr) {
+            continue;
+          }
+          if (asm_state->objects.composite_asm) {
+            return absl::FailedPreconditionError(absl::StrFormat(
+                "room 0x%02X state '%s' (via JSON manifest %s) disagrees with "
+                "project ASM: %s",
+                room_id, state_name, inputs.manifest_path.string(),
+                asm_state->objects.unsupported_reason));
+          }
+          if (do_write && asm_state->objects.build_generated) {
+            const std::string producer =
+                asm_state->objects.build_producer.empty()
+                    ? zelda3::BuildGeneratedRoomStateProducer(
+                          asm_state->objects.file)
+                    : asm_state->objects.build_producer;
+            return absl::FailedPreconditionError(absl::StrFormat(
+                "room 0x%02X state '%s' (via JSON manifest %s) is "
+                "build_generated (read-only) in %s (%s) and cannot be edited "
+                "with --write; regenerate it with %s",
+                room_id, state_name, inputs.manifest_path.string(),
+                asm_candidate.asm_path.string(), asm_state->objects.file,
+                producer));
+          }
+        }
+      }
+    }
+    ASSIGN_OR_RETURN(const auto resolved,
+                     zelda3::ResolveRoomStateObjects(inputs.manifest, room_id,
+                                                     state_name, inputs.root));
+    if (resolved.definition.objects.native) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "room 0x%02X state '%s' uses the ROM's native object stream; edit "
+          "the ROM directly without --room-state",
+          room_id, state_name));
+    }
+    source_bin_path =
+        inputs.root / std::filesystem::path(resolved.definition.objects.file);
+    initial_bytes = resolved.object_stream;
+    formatter.AddField("room_state", state_name);
+    formatter.AddField("manifest", inputs.manifest_path.string());
+    formatter.AddField("state_root", inputs.root.string());
+    formatter.AddField("room_state_source_kind", inputs.source_kind);
+    if (resolved.definition.objects.build_generated) {
+      formatter.AddField("build_generated", true);
+      formatter.AddField("read_only", true);
+      const std::string producer =
+          resolved.definition.objects.build_producer.empty()
+              ? zelda3::BuildGeneratedRoomStateProducer(
+                    resolved.definition.objects.file)
+              : resolved.definition.objects.build_producer;
+      if (!producer.empty()) {
+        formatter.AddField("build_producer", producer);
+      }
+    }
+  } else {
+    ASSIGN_OR_RETURN(source_bin_path, resources::ResolveStableArtifactPath(
+                                          *parser.GetString("bin")));
+    if (project_ != nullptr && !project_->code_folder.empty()) {
+      const std::filesystem::path code_root(
+          project_->GetAbsolutePath(project_->code_folder));
+      RETURN_IF_ERROR(CheckBinAgainstProjectAsm(
+          source_bin_path,
+          CollectProjectD4AsmCandidates(code_root, "", project_)));
+    }
+    ASSIGN_OR_RETURN(initial_bytes, ReadPlanBinFile(source_bin_path));
+  }
+
+  std::filesystem::path dest_path = source_bin_path;
+  const bool has_out = parser.GetString("out").has_value();
+  if (has_out) {
+    ASSIGN_OR_RETURN(dest_path, resources::ResolveStableArtifactPath(
+                                    *parser.GetString("out")));
+  }
+  if (do_write) {
+    if (zelda3::IsBuildGeneratedRoomStatePath(dest_path)) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Output object bin %s is build_generated (read-only) and cannot be "
+          "written with --write; regenerate it with %s",
+          dest_path.string(),
+          zelda3::BuildGeneratedRoomStateProducer(dest_path)));
+    }
+    RETURN_IF_ERROR(resources::RejectArtifactRomAliases(
+        has_out ? "--out" : (has_room_state ? "--room-state" : "--bin"),
+        dest_path, invocation_context));
+  }
+
+  ASSIGN_OR_RETURN(auto bin_catalog,
+                   LoadBinExpandedCatalog(parser, rom, project_));
+  zelda3::ExpandedEntityCatalog::ScopedActiveCatalog active_catalog(
+      bin_catalog ? &*bin_catalog : nullptr);
+
+  DungeonObjectStreamPlanOptions options;
+  options.encoded_stream = initial_bytes;
+  options.source_rom = (rom != nullptr && rom->is_loaded()) ? rom : nullptr;
+  options.manifest = project_ ? &project_->hack_manifest : nullptr;
+  options.require_object_stream_sha256 = true;
+  options.allow_uncompiled_catalog = true;
+  ASSIGN_OR_RETURN(const auto staged,
+                   StageDungeonObjectStreamPlan(room_id, plan, options));
+  const auto& output_bytes = *staged.encoded_object_stream;
+  const std::string output_sha256 = core::ComputeSourceArtifactSha256(
+      std::string_view(reinterpret_cast<const char*>(output_bytes.data()),
+                       output_bytes.size()));
+
+  formatter.AddHexField("room_id", room_id, 3);
+  formatter.AddField("mode", do_write ? "write" : "dry-run");
+  formatter.AddField("target_kind", has_room_state ? "room_state_bin" : "bin");
+  formatter.AddField("source_bin", source_bin_path.string());
+  formatter.AddField("target_bin", dest_path.string());
+  formatter.AddField("source_stream_sha256", staged.source_stream_sha256);
+  formatter.AddField("output_stream_sha256", output_sha256);
+  formatter.AddField("bytes_before", static_cast<int>(initial_bytes.size()));
+  formatter.AddField("bytes_after", static_cast<int>(output_bytes.size()));
+  formatter.AddField("edit_count", staged.edit_count);
+  formatter.AddField("objects_before", staged.objects_before);
+  formatter.AddField("objects_after", staged.objects_after);
+  AddPitMaskWarnings(staged.pit_mask_warnings, formatter);
+  formatter.AddField("bin_file_written", false);
+  formatter.AddField("rom_file_written", false);
+
+  if (do_write) {
+    // Recheck source bin bytes immediately before writing to detect drift.
+    ASSIGN_OR_RETURN(const auto latest_bytes, ReadPlanBinFile(source_bin_path));
+    if (latest_bytes != initial_bytes) {
+      return absl::FailedPreconditionError(
+          "Source object bin changed on disk before commit");
+    }
+    RETURN_IF_ERROR(WriteBinAtomicVerified(dest_path, output_bytes,
+                                           /*expanded_records=*/true));
+    formatter.AddField("verified_reload", true);
+    formatter.AddField("bin_file_written", true);
   }
   return absl::OkStatus();
 }

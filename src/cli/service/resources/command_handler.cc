@@ -307,7 +307,12 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
   // Set symbol provider regardless of ROM loading (it might load its own symbols)
   SetSymbolProvider(context.GetSymbolProvider());
 
-  if (RequiresRomForArgs(parser) ||
+  const bool has_rom_source =
+      (rom_context != nullptr && rom_context->is_loaded()) ||
+      config.use_mock_rom || config.rom_path.has_value() ||
+      !absl::GetFlag(FLAGS_rom).empty() || compiled_receipt.has_value();
+
+  if (RequiresRomForArgs(parser) || (OptionalRom() && has_rom_source) ||
       (rom_context != nullptr && rom_context->is_loaded())) {
     ASSIGN_OR_RETURN(rom, context.GetRom());
     if (!rom->filename().empty()) {
@@ -441,6 +446,10 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
     if (RequiresLabels()) {
       RETURN_IF_ERROR(context.EnsureLabelsLoaded(rom));
     }
+  } else if (OptionalRom()) {
+    RETURN_IF_ERROR(context.InitializeProjectContextOnly());
+    SetRomContext(nullptr);
+    SetProjectContext(context.GetProjectContext());
   } else if (rom_context != nullptr && rom_context->is_loaded()) {
     rom = rom_context;
   }
