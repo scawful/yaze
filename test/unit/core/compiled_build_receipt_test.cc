@@ -177,15 +177,128 @@ TEST_F(CompiledBuildReceiptTest, RefusesReceiptFromAnotherProject) {
   receipt_json_["root"] = Text(dir_ / "other");
   ExpectRefused("another code folder");
 
+  // A base ROM whose bytes are not the project ROM's, wherever it lives.
   receipt_json_ = original;
+  auto other_bytes = base_bytes_;
+  other_bytes[0x200] ^= 1;
   const auto other_rom = dir_ / "other.sfc";
-  WriteFile(other_rom, base_bytes_);
-  receipt_json_["base_rom"] = Row(other_rom, base_bytes_);
+  WriteFile(other_rom, other_bytes);
+  receipt_json_["base_rom"] = Row(other_rom, other_bytes);
   ExpectRefused("not the project ROM");
+}
 
-  receipt_json_ = original;
-  project_.build_target = Text(dir_ / "source" / "Roms" / "other.sfc");
-  ExpectRefused("not the project build target");
+// A normal Build stages a copy of the project ROM, compiles into its own
+// folder and publishes the cartridge to the build target (or an agent copies
+// it out). The receipt keeps the staging paths; the bytes are what matter.
+class MovedCartridgeReceiptTest : public CompiledBuildReceiptTest {
+ protected:
+  void SetUp() override {
+    CompiledBuildReceiptTest::SetUp();
+    staged_base_ = dir_ / "stage" / "rom";
+    staged_output_ = dir_ / "stage" / "out" / "oos168x.sfc";
+    WriteFile(staged_base_, base_bytes_);
+    WriteFile(staged_output_, output_bytes_);
+    receipt_json_["base_rom"] = Row(staged_base_, base_bytes_);
+    receipt_json_["artifacts"]["output_rom"] =
+        Row(staged_output_, output_bytes_);
+    fs::remove(output_);  // Nothing at the project build target yet.
+  }
+
+  void PruneStage() {
+    fs::remove(staged_base_);
+    fs::remove(staged_output_);
+  }
+
+  fs::path staged_base_, staged_output_;
+};
+
+TEST_F(MovedCartridgeReceiptTest, AcceptsCartridgeCopiedOutOfTheBuildFolder) {
+  // Row 593 shape: the receipt's output stays where the build wrote it and the
+  // project's build target names another file.
+  const auto cart = dir_ / "review" / "cart.sfc";
+  WriteFile(cart, output_bytes_);
+  const auto build = Verify();
+  ASSERT_TRUE(build.ok()) << build.status();
+  EXPECT_EQ(fs::u8path(build->base_rom_path), base_);
+  EXPECT_EQ(fs::u8path(build->output_rom_path), staged_output_);
+  EXPECT_EQ(build->output_rom_sha256, Sha256(output_bytes_));
+  EXPECT_TRUE(CheckCompiledBuildBytes(*build, output_bytes_.data(),
+                                      output_bytes_.size())
+                  .ok());
+}
+
+TEST_F(MovedCartridgeReceiptTest, AcceptsCartridgePublishedToTheBuildTarget) {
+  // The build folder was pruned; the build target holds the same bytes.
+  WriteFile(output_, output_bytes_);
+  PruneStage();
+  const auto build = Verify();
+  ASSERT_TRUE(build.ok()) << build.status();
+  EXPECT_EQ(fs::u8path(build->base_rom_path), base_);
+  EXPECT_EQ(fs::u8path(build->output_rom_path), output_);
+}
+
+TEST_F(MovedCartridgeReceiptTest, RefusesMovedCartridgeWithDifferentBytes) {
+  auto later = output_bytes_;
+  later[0x100] ^= 1;
+  WriteFile(output_, later);  // A later Build replaced the target.
+  PruneStage();
+  ExpectRefused("superseded by a later Build");
+}
+
+TEST_F(MovedCartridgeReceiptTest, RefusesSupersededCartEvenWithAMatchingCopy) {
+  // Build A's cart survives in its staging folder and as a saved copy, but
+  // Build B has since replaced the project build target.
+  auto later = output_bytes_;
+  later[0x100] ^= 1;
+  WriteFile(output_, later);
+  ExpectRefused("superseded by a later Build");
+  const auto loaded = VerifyProjectBuildReceipt(
+      project_, receipt_, output_bytes_.data(), output_bytes_.size());
+  ASSERT_EQ(loaded.status().code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_NE(loaded.status().message().find("superseded by a later Build"),
+            std::string_view::npos)
+      << loaded.status();
+}
+
+TEST_F(MovedCartridgeReceiptTest, RefusesAnImplausibleRecordedByteCount) {
+  receipt_json_["artifacts"]["output_rom"]["size"] = 1ULL << 40;
+  ExpectRefused("byte count is too large");
+}
+
+TEST_F(MovedCartridgeReceiptTest, RefusesStagedBaseThatIsNotTheProjectRom) {
+  // The project ROM was saved after the Build: the staged copy no longer
+  // matches it, so the receipt describes another base.
+  auto saved = base_bytes_;
+  saved[0x300] ^= 1;
+  WriteFile(base_, saved);
+  project_.rom_metadata.expected_hash.clear();
+  ExpectRefused("not the project ROM");
+}
+
+TEST_F(MovedCartridgeReceiptTest, LoadedCartridgeIsTheOnlyCopy) {
+  // The cartridge was moved somewhere else and only the loaded bytes remain.
+  PruneStage();
+  ExpectRefused("output ROM changed since the build");
+  WriteFile(receipt_, receipt_json_.dump());
+  const auto build = VerifyProjectBuildReceipt(
+      project_, receipt_, output_bytes_.data(), output_bytes_.size());
+  ASSERT_TRUE(build.ok()) << build.status();
+  EXPECT_TRUE(build->output_rom_path.empty());
+  EXPECT_TRUE(CheckCompiledBuildBytes(*build, output_bytes_.data(),
+                                      output_bytes_.size())
+                  .ok());
+
+  auto other = output_bytes_;
+  other[0x100] ^= 1;
+  const auto refused =
+      VerifyProjectBuildReceipt(project_, receipt_, other.data(), other.size());
+  ASSERT_EQ(refused.status().code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_NE(refused.status().message().find("loaded ROM is not the receipt's"),
+            std::string_view::npos)
+      << refused.status();
+  const auto base = VerifyProjectBuildReceipt(
+      project_, receipt_, base_bytes_.data(), base_bytes_.size());
+  EXPECT_EQ(base.status().code(), absl::StatusCode::kFailedPrecondition);
 }
 
 TEST_F(CompiledBuildReceiptTest, RefusesArtifactsChangedSinceTheBuild) {
@@ -204,7 +317,8 @@ TEST_F(CompiledBuildReceiptTest, RefusesArtifactsChangedSinceTheBuild) {
 
   WriteFile(manifest_, std::string_view("{\"manifest_version\":3}"));
   receipt_json_["artifacts"]["output_rom"]["size"] = 0x4000;
-  ExpectRefused("byte count differs");
+  // No file holds the recorded byte count, wherever it lives.
+  ExpectRefused("output ROM changed since the build");
 }
 
 TEST_F(CompiledBuildReceiptTest, KeepsTheAuthoringIdentityGuard) {

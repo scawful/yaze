@@ -380,8 +380,11 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
             absl::StrFormat("Cannot resolve --compiled-build-receipt %s: %s",
                             *compiled_receipt, receipt_ec.message()));
       }
+      // The loaded cartridge may be a copy or move of the Build output; the
+      // receipt binds it by content.
       ASSIGN_OR_RETURN(compiled_build,
-                       core::VerifyProjectBuildReceipt(*project, receipt_path));
+                       core::VerifyProjectBuildReceipt(
+                           *project, receipt_path, rom->data(), rom->size()));
       RETURN_IF_ERROR(core::CheckCompiledBuildBytes(*compiled_build,
                                                     rom->data(), rom->size()));
       invocation_context.compiled_build = &*compiled_build;

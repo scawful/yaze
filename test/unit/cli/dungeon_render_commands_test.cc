@@ -569,6 +569,31 @@ TEST_F(DungeonRenderCompiledBuildTest, ReceiptRefusesOtherBytesAndStaleOutput) {
   ExpectNothingWritten();
 }
 
+TEST_F(DungeonRenderCompiledBuildTest,
+       ReceiptFollowsACartridgeMovedAfterBuild) {
+  // The Build output was moved out of the target (row 593): the loaded copy
+  // holds the receipt's bytes, so the receipt still binds it.
+  std::filesystem::remove(target_);
+  const auto moved = root_ / "review" / "cart.sfc";
+  std::filesystem::create_directories(moved.parent_path());
+  Write(moved, output_bytes_);
+  rom_.set_filename(moved.string());
+  handlers::DungeonRenderCommandHandler handler;
+  std::string formatted;
+  const auto status = handler.Run(Args(), &rom_, &formatted);
+  EXPECT_EQ(status.message().find("receipt"), absl::string_view::npos)
+      << status;
+  if (status.ok()) {
+    EXPECT_NE(formatted.find("\"graphics_pixels\": \"compiled_rom\""),
+              std::string::npos)
+        << formatted;
+  }
+  EXPECT_EQ(rom_.vector(), output_bytes_);
+  EXPECT_FALSE(rom_.dirty());
+  EXPECT_EQ(ReadBytes(moved), output_bytes_);
+  EXPECT_EQ(ReadBytes(root_ / "authoring.sfc"), base_bytes_);
+}
+
 TEST_F(DungeonRenderCompiledBuildTest, ReceiptIsReadOnlyAndRenderOnly) {
   std::string formatted;
   handlers::DungeonSetDoorTypeCommandHandler door;
