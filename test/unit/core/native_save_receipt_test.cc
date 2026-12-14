@@ -21,6 +21,7 @@
 #include "absl/status/status.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
+#include "test_utils/scoped_env.h"
 
 namespace yaze::core {
 namespace {
@@ -147,42 +148,25 @@ TEST_F(NativeSaveReceiptTest, UnavailableInBrowserBuilds) {
 #else
 
 std::optional<std::string> GetAppDataOverride() {
-  const char* value = std::getenv("YAZE_APP_DATA_DIR");
-  return value == nullptr ? std::nullopt : std::optional<std::string>(value);
+  return test::GetEnv("YAZE_APP_DATA_DIR");
 }
 
 class ScopedAppDataOverride {
  public:
   explicit ScopedAppDataOverride(const fs::path& path)
-      : original_(GetAppDataOverride()), result_(Set(path.string())) {}
+      : env_("YAZE_APP_DATA_DIR", path.string()) {}
 
   ~ScopedAppDataOverride() {
-    if (original_.has_value()) {
-      EXPECT_EQ(Set(*original_), 0);
-    } else {
-#if defined(_WIN32)
-      EXPECT_EQ(_putenv_s("YAZE_APP_DATA_DIR", ""), 0);
-#else
-      EXPECT_EQ(unsetenv("YAZE_APP_DATA_DIR"), 0);
-#endif
-    }
-    EXPECT_EQ(GetAppDataOverride(), original_);
+    EXPECT_EQ(env_.Restore(), 0);
+    EXPECT_EQ(GetAppDataOverride(), env_.original());
   }
 
   ScopedAppDataOverride(const ScopedAppDataOverride&) = delete;
   ScopedAppDataOverride& operator=(const ScopedAppDataOverride&) = delete;
-  bool ok() const { return result_ == 0; }
+  bool ok() const { return env_.ok(); }
 
  private:
-  static int Set(const std::string& value) {
-#if defined(_WIN32)
-    return _putenv_s("YAZE_APP_DATA_DIR", value.c_str());
-#else
-    return setenv("YAZE_APP_DATA_DIR", value.c_str(), 1);
-#endif
-  }
-  const std::optional<std::string> original_;
-  const int result_;
+  test::ScopedEnvVar env_;
 };
 
 void ExpectCommittedContext(const NativeSaveContext& context,

@@ -15,6 +15,7 @@
 #include "core/source_artifact_publisher.h"
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
+#include "test_utils/scoped_env.h"
 
 namespace yaze::core {
 namespace {
@@ -965,22 +966,12 @@ TEST(BoardReviewListTest, ReviewUrlPointsAtTheItemDecisionForm) {
 }
 
 TEST(BoardReviewListTest, BaseUrlHonorsEnvironmentOverride) {
-  const char* previous = std::getenv("YAZE_PLANNING_BOARD_URL");
-  const std::string saved = previous ? previous : "";
-  const auto set = [](const char* value) {
-#ifdef _WIN32
-    _putenv_s("YAZE_PLANNING_BOARD_URL", value);
-#else
-    setenv("YAZE_PLANNING_BOARD_URL", value, 1);
-#endif
-  };
-  set("");
+  test::ScopedEnvVar env("YAZE_PLANNING_BOARD_URL", "");
   EXPECT_EQ(PlanningBoardBaseUrl(), "http://127.0.0.1:55260");
-  set("http://board.local:9000/");
+  env.Set("http://board.local:9000/");
   EXPECT_EQ(PlanningBoardBaseUrl(), "http://board.local:9000");
-  set("off");
+  env.Set("off");
   EXPECT_EQ(PlanningBoardBaseUrl(), "");
-  set(saved.c_str());
 }
 
 }  // namespace

@@ -16,6 +16,7 @@
 #include "app/editor/shell/feedback/ui_friction_reporter.h"
 #include "imgui/imgui.h"
 #include "nlohmann/json.hpp"
+#include "test_utils/scoped_env.h"
 #include "util/ui_thread_queue.h"
 
 namespace yaze::editor {
@@ -23,40 +24,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-class ScopedEnvVar {
- public:
-  ScopedEnvVar(const char* name, const std::string& value) : name_(name) {
-    if (const char* existing = std::getenv(name_.c_str())) {
-      had_original_ = true;
-      original_value_ = existing;
-    }
-    Set(value);
-  }
-  ~ScopedEnvVar() {
-    if (had_original_) {
-      Set(original_value_);
-    } else {
-      Set("");
-    }
-  }
-
- private:
-  void Set(const std::string& value) {
-#if defined(_WIN32)
-    _putenv_s(name_.c_str(), value.c_str());
-#else
-    if (value.empty()) {
-      unsetenv(name_.c_str());
-    } else {
-      setenv(name_.c_str(), value.c_str(), 1);
-    }
-#endif
-  }
-
-  std::string name_;
-  std::string original_value_;
-  bool had_original_ = false;
-};
+using test::ScopedEnvVar;
 
 #if defined(_WIN32)
 constexpr char kHomeVar[] = "USERPROFILE";
@@ -272,7 +240,7 @@ TEST(UiFrictionReportTest, RootPrefersOverrideThenScratchpadThenAppData) {
     EXPECT_EQ(*root, home.path() / "custom");
   }
 
-  ScopedEnvVar no_override("YAZE_UI_FRICTION_DIR", "");
+  ScopedEnvVar no_override("YAZE_UI_FRICTION_DIR", std::nullopt);
   auto fallback = ResolveUiFrictionRoot();
   ASSERT_TRUE(fallback.ok()) << fallback.status();
   EXPECT_EQ(*fallback, home.path() / ".yaze" / "ui_friction");

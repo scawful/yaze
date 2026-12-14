@@ -31,6 +31,7 @@
 #include "editor_test_support.h"
 #include "imgui/imgui.h"
 #include "test_utils.h"
+#include "test_utils/scoped_env.h"
 #include "testing.h"
 #include "unique_temp_path.h"
 
@@ -83,14 +84,6 @@ std::string CopyCommand(const std::filesystem::path& source,
 #endif
 }
 
-int SetAppData(const std::string& value) {
-#ifdef _WIN32
-  return _putenv_s("YAZE_APP_DATA_DIR", value.c_str());
-#else
-  return setenv("YAZE_APP_DATA_DIR", value.c_str(), 1);
-#endif
-}
-
 struct ProjectFiles {
   std::filesystem::path descriptor;
   std::filesystem::path source;
@@ -106,11 +99,8 @@ class ProjectBuildWorkflowStateTest : public ::testing::Test {
         ("yaze_bwf_" +
          std::to_string(std::hash<std::string>{}(unique.filename().string())));
     std::filesystem::create_directories(temp_);
-    const char* previous = std::getenv("YAZE_APP_DATA_DIR");
-    if (previous != nullptr) {
-      previous_app_data_ = previous;
-    }
-    ASSERT_EQ(SetAppData((temp_ / "app-data").string()), 0);
+    app_data_env_.emplace("YAZE_APP_DATA_DIR", (temp_ / "app-data").string());
+    ASSERT_TRUE(app_data_env_->ok());
     imgui_ = ImGui::CreateContext();
     ImGui::SetCurrentContext(imgui_);
     ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
@@ -127,14 +117,9 @@ class ProjectBuildWorkflowStateTest : public ::testing::Test {
     if (imgui_ != nullptr) {
       ImGui::DestroyContext(imgui_);
     }
-    if (previous_app_data_.has_value()) {
-      EXPECT_EQ(SetAppData(*previous_app_data_), 0);
-    } else {
-#ifdef _WIN32
-      EXPECT_EQ(_putenv_s("YAZE_APP_DATA_DIR", ""), 0);
-#else
-      EXPECT_EQ(unsetenv("YAZE_APP_DATA_DIR"), 0);
-#endif
+    if (app_data_env_.has_value()) {
+      EXPECT_EQ(app_data_env_->Restore(), 0);
+      app_data_env_.reset();
     }
     std::error_code ec;
     std::filesystem::remove_all(temp_, ec);
@@ -276,7 +261,7 @@ class ProjectBuildWorkflowStateTest : public ::testing::Test {
 #endif
 
   std::filesystem::path temp_;
-  std::optional<std::string> previous_app_data_;
+  std::optional<test::ScopedEnvVar> app_data_env_;
   ImGuiContext* imgui_ = nullptr;
   std::unique_ptr<gfx::NullRenderer> renderer_;
   std::unique_ptr<EditorManager> manager_;

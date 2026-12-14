@@ -24,6 +24,7 @@
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 #include "nlohmann/json.hpp"
+#include "test_utils/scoped_env.h"
 
 namespace yaze::editor {
 namespace {
@@ -31,41 +32,7 @@ namespace {
 namespace fs = std::filesystem;
 using nlohmann::json;
 
-class ScopedEnvVar {
- public:
-  ScopedEnvVar(const char* name, const std::string& val) : name_(name) {
-    if (const char* cur = std::getenv(name)) {
-      prev_ = std::string(cur);
-    }
-    Set(val);
-  }
-  ~ScopedEnvVar() {
-    if (prev_.has_value()) {
-      Set(*prev_);
-    } else {
-      Unset();
-    }
-  }
-
- private:
-  void Set(const std::string& val) {
-#ifdef _WIN32
-    _putenv_s(name_.c_str(), val.c_str());
-#else
-    setenv(name_.c_str(), val.c_str(), 1);
-#endif
-  }
-  void Unset() {
-#ifdef _WIN32
-    _putenv_s(name_.c_str(), "");
-#else
-    unsetenv(name_.c_str());
-#endif
-  }
-
-  std::string name_;
-  std::optional<std::string> prev_;
-};
+using test::ScopedEnvVar;
 
 class ScopedTempDir {
  public:

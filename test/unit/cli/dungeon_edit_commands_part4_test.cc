@@ -1,5 +1,7 @@
 #include "unit/cli/dungeon_edit_commands_test_support.h"
 
+#include "test_utils/scoped_env.h"
+
 namespace yaze::cli {
 namespace {
 
@@ -1392,31 +1394,8 @@ TEST(DungeonEditCommandsTest,
 
 TEST(DungeonPageTile16AdmissionTest,
      WritersRequireExplicitFlagOrProjectOptInOnRevision5) {
-  struct ScopedClearPageTile16Env {
-    std::optional<std::string> previous;
-    ScopedClearPageTile16Env() {
-      if (const char* value = std::getenv("YAZE_EXPERIMENTAL_PAGE_TILE16")) {
-        previous = value;
-      }
-#if defined(_WIN32)
-      _putenv_s("YAZE_EXPERIMENTAL_PAGE_TILE16", "");
-#else
-      unsetenv("YAZE_EXPERIMENTAL_PAGE_TILE16");
-#endif
-    }
-    ~ScopedClearPageTile16Env() {
-#if defined(_WIN32)
-      _putenv_s("YAZE_EXPERIMENTAL_PAGE_TILE16",
-                previous ? previous->c_str() : "");
-#else
-      if (previous) {
-        setenv("YAZE_EXPERIMENTAL_PAGE_TILE16", previous->c_str(), 1);
-      } else {
-        unsetenv("YAZE_EXPERIMENTAL_PAGE_TILE16");
-      }
-#endif
-    }
-  } clear_page_tile16_env;
+  test::ScopedEnvVar clear_page_tile16_env("YAZE_EXPERIMENTAL_PAGE_TILE16",
+                                           std::nullopt);
 
   test::native_overworld::NativeDirectoryFixture fixture(192);
   fixture.UpgradeToRevision4();

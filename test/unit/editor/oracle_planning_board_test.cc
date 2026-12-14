@@ -25,6 +25,7 @@
 #include "core/project.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
+#include "test_utils/scoped_env.h"
 #include "util/indexed_png.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/overworld/overworld.h"
@@ -53,41 +54,7 @@ TEST(OraclePlanningBoardTest, SameRomEditInvalidatesCachedPlacementScan) {
   EXPECT_TRUE(changes.Changed(nullptr, now));
 }
 
-class ScopedEnvVar {
- public:
-  ScopedEnvVar(const char* name, const std::string& val) : name_(name) {
-    if (const char* cur = std::getenv(name)) {
-      prev_ = std::string(cur);
-    }
-    Set(val);
-  }
-  ~ScopedEnvVar() {
-    if (prev_.has_value()) {
-      Set(*prev_);
-    } else {
-      Unset();
-    }
-  }
-
- private:
-  void Set(const std::string& val) {
-#ifdef _WIN32
-    _putenv_s(name_.c_str(), val.c_str());
-#else
-    setenv(name_.c_str(), val.c_str(), 1);
-#endif
-  }
-  void Unset() {
-#ifdef _WIN32
-    _putenv_s(name_.c_str(), "");
-#else
-    unsetenv(name_.c_str());
-#endif
-  }
-
-  std::string name_;
-  std::optional<std::string> prev_;
-};
+using test::ScopedEnvVar;
 
 class TempDir {
  public:

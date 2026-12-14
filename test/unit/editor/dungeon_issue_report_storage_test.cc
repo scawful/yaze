@@ -8,49 +8,12 @@
 
 #include <gtest/gtest.h>
 
+#include "test_utils/scoped_env.h"
+
 namespace yaze::editor {
 namespace {
 
-class ScopedEnvVar {
- public:
-  ScopedEnvVar(const char* name, const std::string& value) : name_(name) {
-    const char* existing = std::getenv(name_.c_str());
-    if (existing) {
-      had_original_ = true;
-      original_value_ = existing;
-    }
-    SetEnv(value);
-  }
-
-  ~ScopedEnvVar() {
-    if (had_original_) {
-      SetEnv(original_value_);
-    } else {
-      UnsetEnv();
-    }
-  }
-
- private:
-  void SetEnv(const std::string& value) {
-#if defined(_WIN32)
-    _putenv_s(name_.c_str(), value.c_str());
-#else
-    setenv(name_.c_str(), value.c_str(), 1);
-#endif
-  }
-
-  void UnsetEnv() {
-#if defined(_WIN32)
-    _putenv_s(name_.c_str(), "");
-#else
-    unsetenv(name_.c_str());
-#endif
-  }
-
-  std::string name_;
-  std::string original_value_;
-  bool had_original_ = false;
-};
+using test::ScopedEnvVar;
 
 std::filesystem::path MakeTempHomeRoot() {
   const auto unique_suffix = std::to_string(

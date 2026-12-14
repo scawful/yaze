@@ -1,5 +1,7 @@
 #include "unit/editor/editor_manager_project_actions_test_support.h"
 
+#include "test_utils/scoped_env.h"
+
 namespace yaze::editor {
 namespace {
 
@@ -1149,17 +1151,12 @@ TEST(EditorManagerProjectActionsTest,
   ScopedTempDir temp(MakeTempDir("yaze_build_env_z3ed"));
   project::YazeProject model;
   model.filepath = (temp.path / "env.yaze").string();
-  const char* previous = std::getenv("OOS_Z3ED_BIN");
-  const std::optional<std::string> saved =
-      previous == nullptr ? std::nullopt : std::optional<std::string>(previous);
-
-  ASSERT_EQ(setenv("OOS_Z3ED_BIN", "/caller/z3ed", 1), 0);
+  auto oos_z3ed_env = ::yaze::test::ScopedEnvVar::Preserve("OOS_Z3ED_BIN");
+  ASSERT_EQ(oos_z3ed_env.Set("/caller/z3ed"), 0);
   const auto caller_set = BuildProjectCommandEnvironment(model, "");
-  ASSERT_EQ(unsetenv("OOS_Z3ED_BIN"), 0);
+  ASSERT_EQ(oos_z3ed_env.Unset(), 0);
   const auto caller_unset = BuildProjectCommandEnvironment(model, "");
-  if (saved.has_value()) {
-    setenv("OOS_Z3ED_BIN", saved->c_str(), 1);
-  }
+  ASSERT_EQ(oos_z3ed_env.Restore(), 0);
 
   ASSERT_TRUE(caller_set.ok()) << caller_set.status();
   EXPECT_EQ(caller_set->count("OOS_Z3ED_BIN"), 0u)
@@ -1183,29 +1180,20 @@ TEST(EditorManagerProjectActionsTest,
   const auto checkout_project = (checkout / "Oracle-of-Secrets.yaze").string();
   std::ofstream(checkout_project) << "[project]\n";
 
-  const auto saved = [](const char* name) -> std::optional<std::string> {
-    const char* value = std::getenv(name);
-    return value == nullptr ? std::nullopt : std::optional<std::string>(value);
-  };
-  const auto saved_home = saved("HOME");
-  const auto saved_app_data = saved("YAZE_APP_DATA_DIR");
-  ASSERT_TRUE(saved_app_data.has_value())
+  ASSERT_TRUE(::yaze::test::GetEnv("YAZE_APP_DATA_DIR").has_value())
       << "the test runner sets an isolated YAZE_APP_DATA_DIR";
   auto& recent = project::RecentFilesManager::GetInstance();
   const auto saved_recent = recent.GetRecentFiles();
-  absl::Cleanup restore = [&] {
-    if (saved_home.has_value()) {
-      setenv("HOME", saved_home->c_str(), 1);
-    } else {
-      unsetenv("HOME");
-    }
-    setenv("YAZE_APP_DATA_DIR", saved_app_data->c_str(), 1);
+  absl::Cleanup restore_recent = [&] {
     recent.Clear();
     for (auto it = saved_recent.rbegin(); it != saved_recent.rend(); ++it) {
       recent.AddFile(*it);
     }
   };
-  ASSERT_EQ(setenv("HOME", home.path.c_str(), 1), 0);
+  ::yaze::test::ScopedEnvVar scoped_home("HOME", home.path.string());
+  ASSERT_TRUE(scoped_home.ok());
+  auto scoped_app_data =
+      ::yaze::test::ScopedEnvVar::Preserve("YAZE_APP_DATA_DIR");
 
   const auto startup_recents = [&] {
     ScopedImGuiContext imgui;
@@ -1223,7 +1211,7 @@ TEST(EditorManagerProjectActionsTest,
   EXPECT_FALSE(contains_checkout(startup_recents()))
       << "an isolated app-data root keeps the checkout out of recents";
 
-  ASSERT_EQ(unsetenv("YAZE_APP_DATA_DIR"), 0);
+  ASSERT_EQ(scoped_app_data.Unset(), 0);
   EXPECT_TRUE(contains_checkout(startup_recents()))
       << "normal startup still offers the local Oracle checkout";
 }

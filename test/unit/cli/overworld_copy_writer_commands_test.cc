@@ -23,6 +23,7 @@
 #include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
+#include "test_utils/scoped_env.h"
 #include "unique_temp_path.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_item.h"
@@ -501,25 +502,8 @@ TEST_F(CopyWriterCommandTest,
 
 TEST_F(CopyWriterCommandTest,
        RemapOnRevision5LyraRequiresAdmissionAndResealsEntry400) {
-  const char* saved_env = std::getenv(rom::kExperimentalPageTile16EnvVar);
-  const std::optional<std::string> previous_env =
-      saved_env ? std::optional<std::string>(saved_env) : std::nullopt;
-  auto set_env = [](const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value != nullptr ? value : "");
-#else
-    if (value != nullptr) {
-      setenv(name, value, 1);
-    } else {
-      unsetenv(name);
-    }
-#endif
-  };
-  auto restore_env = absl::MakeCleanup([&] {
-    set_env(rom::kExperimentalPageTile16EnvVar,
-            previous_env.has_value() ? previous_env->c_str() : nullptr);
-  });
-  set_env(rom::kExperimentalPageTile16EnvVar, nullptr);
+  test::ScopedEnvVar clear_rev5_env(rom::kExperimentalPageTile16EnvVar,
+                                    std::nullopt);
 
   NativeDirectoryFixture fixture;
   const size_t table = fixture.Entry(400).pc_address;

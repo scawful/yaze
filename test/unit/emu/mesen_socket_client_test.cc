@@ -24,54 +24,16 @@
 
 #include <gtest/gtest.h>
 
+#include "test_utils/scoped_env.h"
+
 namespace yaze::emu::mesen {
 namespace {
 
-int SetEnvironmentVariable(const char* key, const char* value) {
-#ifdef _WIN32
-  return _putenv_s(key, value);
-#else
-  return setenv(key, value, 1);
-#endif
-}
-
-int UnsetEnvironmentVariable(const char* key) {
-#ifdef _WIN32
-  return _putenv_s(key, "");
-#else
-  return unsetenv(key);
-#endif
-}
-
-class ScopedEnvVar {
- public:
-  ScopedEnvVar(const char* key, const char* value) : key_(key) {
-    const char* previous = std::getenv(key);
-    if (previous != nullptr) {
-      previous_ = previous;
-    }
-    valid_ = SetEnvironmentVariable(key, value) == 0;
-  }
-
-  ~ScopedEnvVar() {
-    if (previous_) {
-      (void)SetEnvironmentVariable(key_.c_str(), previous_->c_str());
-    } else {
-      (void)UnsetEnvironmentVariable(key_.c_str());
-    }
-  }
-
-  bool valid() const { return valid_; }
-
- private:
-  std::string key_;
-  std::optional<std::string> previous_;
-  bool valid_ = false;
-};
+using test::ScopedEnvVar;
 
 TEST(MesenSocketClientTest, ListAvailableSocketsAcceptsTcpEnv) {
   ScopedEnvVar env("MESEN2_SOCKET_PATH", "tcp://192.168.1.227:27015");
-  ASSERT_TRUE(env.valid());
+  ASSERT_TRUE(env.ok());
 
   const auto paths = MesenSocketClient::ListAvailableSockets();
 
@@ -82,7 +44,7 @@ TEST(MesenSocketClientTest, ListAvailableSocketsAcceptsTcpEnv) {
 TEST(MesenSocketClientTest, InvalidExplicitTcpRemainsAuthoritative) {
   constexpr const char* kInvalidTcp = "tcp://192.168.1.227:bad";
   ScopedEnvVar env("MESEN2_SOCKET_PATH", kInvalidTcp);
-  ASSERT_TRUE(env.valid());
+  ASSERT_TRUE(env.ok());
 
   const auto paths = MesenSocketClient::ListAvailableSockets();
 
@@ -892,7 +854,7 @@ TEST(MesenSocketClientTest, InvalidExplicitTcpDoesNotUseDiscoveredLocalSocket) {
 
   constexpr const char* kInvalidTcp = "tcp://192.168.1.227:bad";
   ScopedEnvVar env("MESEN2_SOCKET_PATH", kInvalidTcp);
-  ASSERT_TRUE(env.valid());
+  ASSERT_TRUE(env.ok());
 
   const auto paths = MesenSocketClient::ListAvailableSockets();
   ASSERT_EQ(paths.size(), 1u);

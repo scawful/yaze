@@ -781,6 +781,7 @@ if(YAZE_BUILD_TESTS)
     unit/util/crash_handler_test.cc
     unit/util/ui_thread_queue_test.cc
     unit/util/flag_test.cc
+    unit/util/scoped_env_test.cc
     unit/deps/dependency_smoke_test.cc
     unit/cli/resource_catalog_test.cc
     unit/cli/tile16_proposal_generator_test.cc
