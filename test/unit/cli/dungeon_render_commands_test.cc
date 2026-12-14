@@ -4066,7 +4066,8 @@ TEST(DungeonApplyObjectPlanRoomStateTest,
     EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition) << status;
     EXPECT_NE(status.message().find("build_generated"), std::string::npos)
         << status;
-    EXPECT_NE(status.message().find("d4_water_rooms.py"), std::string::npos)
+    EXPECT_NE(status.message().find("z3ed dungeon-room-states-derive"),
+              std::string::npos)
         << status;
     EXPECT_EQ(fx.ReadBytes("Data/Rooms/d4_water/25-high.bin"), kD4TestStream);
   }
@@ -4080,7 +4081,8 @@ TEST(DungeonApplyObjectPlanRoomStateTest,
     EXPECT_EQ(status.code(), absl::StatusCode::kNotFound) << status;
     EXPECT_NE(status.message().find("build_generated"), std::string::npos)
         << status;
-    EXPECT_NE(status.message().find("d4_water_rooms.py"), std::string::npos)
+    EXPECT_NE(status.message().find("z3ed dungeon-room-states-derive"),
+              std::string::npos)
         << status;
   }
 
@@ -4111,7 +4113,7 @@ TEST(DungeonApplyObjectPlanRoomStateTest,
         EXPECT_TRUE(state.at("read_only").get<bool>());
         EXPECT_NE(state.at("build_producer")
                       .get<std::string>()
-                      .find("d4_water_rooms.py"),
+                      .find("z3ed dungeon-room-states-derive"),
                   std::string::npos);
       }
     }
@@ -4127,9 +4129,10 @@ TEST(DungeonApplyObjectPlanRoomStateTest,
     const auto json = nlohmann::json::parse(out);
     EXPECT_TRUE(json.at("build_generated").get<bool>());
     EXPECT_TRUE(json.at("read_only").get<bool>());
-    EXPECT_NE(
-        json.at("build_producer").get<std::string>().find("d4_water_rooms.py"),
-        std::string::npos);
+    EXPECT_NE(json.at("build_producer")
+                  .get<std::string>()
+                  .find("z3ed dungeon-room-states-derive"),
+              std::string::npos);
     EXPECT_FALSE(json.at("bin_file_written").get<bool>());
   }
 
@@ -4142,7 +4145,7 @@ TEST(DungeonApplyObjectPlanRoomStateTest,
         << write_state;
     EXPECT_NE(write_state.message().find("build_generated"), std::string::npos)
         << write_state;
-    EXPECT_NE(write_state.message().find("d4_water_rooms.py"),
+    EXPECT_NE(write_state.message().find("z3ed dungeon-room-states-derive"),
               std::string::npos)
         << write_state;
     EXPECT_EQ(fx.ReadBytes("Dungeons/generated/d4_water/25-high.bin"),
@@ -4161,7 +4164,8 @@ TEST(DungeonApplyObjectPlanRoomStateTest,
         << write_bin;
     EXPECT_NE(write_bin.message().find("build_generated"), std::string::npos)
         << write_bin;
-    EXPECT_NE(write_bin.message().find("d4_water_rooms.py"), std::string::npos)
+    EXPECT_NE(write_bin.message().find("z3ed dungeon-room-states-derive"),
+              std::string::npos)
         << write_bin;
     EXPECT_EQ(fx.ReadBytes("Dungeons/generated/d4_water/25-high.bin"),
               kD4TestStream);
