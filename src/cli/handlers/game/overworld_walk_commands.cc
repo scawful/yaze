@@ -14,6 +14,7 @@
 #include <tuple>
 #include <vector>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
@@ -60,7 +61,127 @@ void CollectSideTile8Runs(const std::vector<int>& labels, int width, int edge,
   }
 }
 
+bool IsCellPassable(uint8_t cell, bool allow_bush, WalkBodyMode body_mode) {
+  if (cell == kWalkOpen)
+    return true;
+  if (allow_bush && cell == kWalkBush)
+    return true;
+  if (cell == kWalkMinish)
+    return body_mode != WalkBodyMode::kLink;
+  return false;
+}
+
 }  // namespace
+
+absl::StatusOr<WalkBodyMode> ParseWalkBodyMode(absl::string_view text) {
+  const std::string lower =
+      absl::AsciiStrToLower(absl::StripAsciiWhitespace(text));
+  if (lower == "tile8")
+    return WalkBodyMode::kTile8;
+  if (lower == "link")
+    return WalkBodyMode::kLink;
+  if (lower == "minish")
+    return WalkBodyMode::kMinish;
+  return absl::InvalidArgumentError(
+      absl::StrFormat("--body must be one of: tile8, link, minish (got '%s')",
+                      std::string(text)));
+}
+
+const char* WalkBodyModeName(WalkBodyMode mode) {
+  switch (mode) {
+    case WalkBodyMode::kTile8:
+      return "tile8";
+    case WalkBodyMode::kLink:
+      return "link";
+    case WalkBodyMode::kMinish:
+      return "minish";
+  }
+  return "tile8";
+}
+
+bool IsMinishTile16Passable(const std::array<uint8_t, 4>& quad_tile_types) {
+  int walk_ok = 0;
+  for (uint8_t type : quad_tile_types) {
+    if (type == 0x65 || type == 0x48 || type == 0x00) {
+      ++walk_ok;
+    } else if (type != 0x01 && type != 0x02) {
+      return false;
+    }
+  }
+  return walk_ok >= 2;
+}
+
+bool CanLinkStep(const WalkGrid& grid, int px, int py, WalkDirection dir,
+                 bool allow_bush, WalkBodyMode body_mode) {
+  auto pixel_ok = [&](int qx, int qy) {
+    if (qx < 0 || qy < 0)
+      return false;
+    const int cx = qx / 8;
+    const int cy = qy / 8;
+    if (cx >= grid.width || cy >= grid.height)
+      return false;
+    return IsCellPassable(grid.cells[static_cast<size_t>(cy) * grid.width + cx],
+                          allow_bush, body_mode);
+  };
+  // ALTTP TileDetect_Movement offsets (usdasm/bank_07.asm $07CD7B-$07CD9A):
+  // Vertical perpendicular X offsets: {0, 8, 15}.
+  // Horizontal perpendicular Y offsets: {8, 16, 23}.
+  constexpr std::array<int, 3> kPerpX = {0, 8, 15};
+  constexpr std::array<int, 3> kPerpY = {8, 16, 23};
+  switch (dir) {
+    case WalkDirection::kUp:
+      for (int ox : kPerpX) {
+        if (!pixel_ok(px + ox, py + 7))
+          return false;
+      }
+      return true;
+    case WalkDirection::kDown:
+      for (int ox : kPerpX) {
+        if (!pixel_ok(px + ox, py + 24))
+          return false;
+      }
+      return true;
+    case WalkDirection::kLeft:
+      for (int oy : kPerpY) {
+        if (!pixel_ok(px - 1, py + oy))
+          return false;
+      }
+      return true;
+    case WalkDirection::kRight:
+      for (int oy : kPerpY) {
+        if (!pixel_ok(px + 16, py + oy))
+          return false;
+      }
+      return true;
+  }
+  return false;
+}
+
+int WalkLinkUntilBlocked(const WalkGrid& grid, int px, int py,
+                         WalkDirection dir, bool allow_bush,
+                         WalkBodyMode body_mode, int max_steps) {
+  int x = px;
+  int y = py;
+  for (int step = 0; step < max_steps; ++step) {
+    if (!CanLinkStep(grid, x, y, dir, allow_bush, body_mode))
+      break;
+    switch (dir) {
+      case WalkDirection::kUp:
+        --y;
+        break;
+      case WalkDirection::kDown:
+        ++y;
+        break;
+      case WalkDirection::kLeft:
+        --x;
+        break;
+      case WalkDirection::kRight:
+        ++x;
+        break;
+    }
+  }
+  return (dir == WalkDirection::kUp || dir == WalkDirection::kDown) ? y : x;
+}
 
 WalkFloodResult FloodWalkComponents(const WalkGrid& grid, bool allow_bush) {
   WalkFloodResult result;
@@ -68,8 +189,8 @@ WalkFloodResult FloodWalkComponents(const WalkGrid& grid, bool allow_bush) {
   const int h = grid.height;
   result.labels.assign(static_cast<size_t>(w) * h, -1);
   auto passable = [&](int x, int y) {
-    const uint8_t c = grid.cells[static_cast<size_t>(y) * w + x];
-    return c == kWalkOpen || (allow_bush && c == kWalkBush);
+    return IsCellPassable(grid.cells[static_cast<size_t>(y) * w + x],
+                          allow_bush, WalkBodyMode::kTile8);
   };
   std::deque<std::pair<int, int>> queue;
   for (int sy = 0; sy < h; ++sy) {
@@ -141,13 +262,141 @@ WalkFloodResult FloodWalkComponents(const WalkGrid& grid, bool allow_bush) {
   return result;
 }
 
+WalkFloodResult FloodWalkComponents(const WalkGrid& grid, bool allow_bush,
+                                    WalkBodyMode body_mode) {
+  if (body_mode == WalkBodyMode::kTile8) {
+    return FloodWalkComponents(grid, allow_bush);
+  }
+  WalkFloodResult result;
+  const int w = grid.width;
+  const int h = grid.height;
+  result.labels.assign(static_cast<size_t>(w) * h, -1);
+  if (w < 2 || h < 2) {
+    return result;
+  }
+  const int aw = w - 1;
+  const int ah = h - 1;
+  result.anchor_labels.assign(static_cast<size_t>(aw) * ah, -1);
+  auto passable = [&](int x, int y) {
+    return IsCellPassable(grid.cells[static_cast<size_t>(y) * w + x],
+                          allow_bush, body_mode);
+  };
+  auto anchor_passable = [&](int ax, int ay) {
+    return passable(ax, ay) && passable(ax + 1, ay) && passable(ax, ay + 1) &&
+           passable(ax + 1, ay + 1);
+  };
+  auto widen = [](std::array<int, 2>& range, int v) {
+    if (range[0] < 0 || v < range[0])
+      range[0] = v;
+    if (v > range[1])
+      range[1] = v;
+  };
+
+  // An anchor (ax, ay) represents Link's 16x16 foot hitbox covering the 2x2
+  // tile8 block [ax..ax+1] x [ay..ay+1]. Because collision is constant per 8x8
+  // cell, 4-connectivity on valid 2x2 anchors matches 1-pixel ALTTP movement.
+  std::vector<int> cell_stamp(static_cast<size_t>(w) * h, 0);
+  int stamp_id = 0;
+  std::deque<std::pair<int, int>> queue;
+  for (int sy = 0; sy < ah; ++sy) {
+    for (int sx = 0; sx < aw; ++sx) {
+      const size_t sidx = static_cast<size_t>(sy) * aw + sx;
+      if (!anchor_passable(sx, sy) || result.anchor_labels[sidx] >= 0)
+        continue;
+      WalkComponent comp;
+      comp.id = static_cast<int>(result.components.size());
+      comp.min_x = sx;
+      comp.max_x = sx + 1;
+      comp.min_y = sy;
+      comp.max_y = sy + 1;
+      const int cur_stamp = ++stamp_id;
+      result.anchor_labels[sidx] = comp.id;
+      queue.push_back({sx, sy});
+      while (!queue.empty()) {
+        const auto [ax, ay] = queue.front();
+        queue.pop_front();
+        for (int dy = 0; dy < 2; ++dy) {
+          for (int dx = 0; dx < 2; ++dx) {
+            const int cx = ax + dx;
+            const int cy = ay + dy;
+            const size_t cidx = static_cast<size_t>(cy) * w + cx;
+            if (cell_stamp[cidx] != cur_stamp) {
+              cell_stamp[cidx] = cur_stamp;
+              ++comp.cells;
+              comp.min_x = std::min(comp.min_x, cx);
+              comp.max_x = std::max(comp.max_x, cx);
+              comp.min_y = std::min(comp.min_y, cy);
+              comp.max_y = std::max(comp.max_y, cy);
+              if (cy == 0)
+                widen(comp.edge_tile16[0], cx / 2);
+              if (cy == h - 1)
+                widen(comp.edge_tile16[1], cx / 2);
+              if (cx == 0)
+                widen(comp.edge_tile16[2], cy / 2);
+              if (cx == w - 1)
+                widen(comp.edge_tile16[3], cy / 2);
+            }
+            if (result.labels[cidx] < 0)
+              result.labels[cidx] = comp.id;
+          }
+        }
+        constexpr std::array<std::array<int, 2>, 4> kSteps{
+            {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+        for (const auto& step : kSteps) {
+          const int nx = ax + step[0];
+          const int ny = ay + step[1];
+          if (nx < 0 || ny < 0 || nx >= aw || ny >= ah)
+            continue;
+          const size_t nidx = static_cast<size_t>(ny) * aw + nx;
+          if (result.anchor_labels[nidx] >= 0 || !anchor_passable(nx, ny))
+            continue;
+          result.anchor_labels[nidx] = comp.id;
+          queue.push_back({nx, ny});
+        }
+      }
+      result.components.push_back(std::move(comp));
+    }
+  }
+  // Any two anchors touching the same border cell are 4-neighbors, so border
+  // labels are unique across disconnected components.
+  CollectSideTile8Runs(
+      result.labels, w, /*edge=*/0, w,
+      [](int x) { return std::pair<int, int>{x, 0}; }, &result.components);
+  CollectSideTile8Runs(
+      result.labels, w, /*edge=*/1, w,
+      [h](int x) { return std::pair<int, int>{x, h - 1}; }, &result.components);
+  CollectSideTile8Runs(
+      result.labels, w, /*edge=*/2, h,
+      [](int y) { return std::pair<int, int>{0, y}; }, &result.components);
+  CollectSideTile8Runs(
+      result.labels, w, /*edge=*/3, h,
+      [w](int y) { return std::pair<int, int>{w - 1, y}; }, &result.components);
+  return result;
+}
+
 std::vector<int> WalkComponentsAtTile16(const WalkFloodResult& flood,
                                         const WalkGrid& grid, int tile_x,
                                         int tile_y) {
   std::set<int> found;
+  const int aw = grid.width - 1;
+  const int ah = grid.height - 1;
+  const bool use_anchors =
+      !flood.anchor_labels.empty() && aw > 0 && ah > 0 &&
+      flood.anchor_labels.size() == static_cast<size_t>(aw) * ah;
   auto take = [&](int x, int y) {
     if (x < 0 || y < 0 || x >= grid.width || y >= grid.height)
       return;
+    if (use_anchors) {
+      for (int ay = std::max(0, y - 1); ay <= std::min(ah - 1, y); ++ay) {
+        for (int ax = std::max(0, x - 1); ax <= std::min(aw - 1, x); ++ax) {
+          const int label =
+              flood.anchor_labels[static_cast<size_t>(ay) * aw + ax];
+          if (label >= 0)
+            found.insert(label);
+        }
+      }
+      return;
+    }
     const int label = flood.labels[static_cast<size_t>(y) * grid.width + x];
     if (label >= 0)
       found.insert(label);
@@ -326,8 +575,15 @@ resources::CommandHandler::Descriptor OverworldWalkCommandHandler::Describe()
   descriptor.todo_reference = "todo#oracle-z3ed-behavior";
   descriptor.entries = {
       {"--map", "Any screen in the area (hex); the whole area is flooded", ""},
+      {"--body",
+       "Body footprint and Minish tile mode: tile8 (default, 8px), link "
+       "(16x16 ALTTP probes, $65 solid), minish (16x16 ALTTP probes, $65 "
+       "passable)",
+       ""},
       {"--walkable",
-       "Hex tile types that count as open ground (default 00,22,48,64,65)", ""},
+       "Hex tile types that count as open ground (default 00,22,48,64,65; "
+       "00,22,48,64 in --body=link)",
+       ""},
       {"--bushes", "Also walk through bush/liftable tile type 50", ""},
       {"--min-cells",
        "List components with at least this many tile8 cells (default 40)", ""},
@@ -350,6 +606,9 @@ absl::Status OverworldWalkCommandHandler::ValidateArgs(
   int map_id = 0;
   if (!map.has_value() || !util::ParseHexString(*map, &map_id)) {
     return absl::InvalidArgumentError("--map must be hex (e.g. 0x58)");
+  }
+  if (const auto body = parser.GetString("body"); body.has_value()) {
+    RETURN_IF_ERROR(ParseWalkBodyMode(*body).status());
   }
   if (const auto walkable = parser.GetString("walkable"); walkable.has_value())
     RETURN_IF_ERROR(ParseTypeList(*walkable, "--walkable").status());
@@ -388,9 +647,21 @@ absl::Status OverworldWalkCommandHandler::ExecuteWithContext(
 
   int map_id = 0;
   util::ParseHexString(*parser.GetString("map"), &map_id);
-  std::set<uint8_t> walkable = {0x00, 0x22, 0x48, 0x64, 0x65};
+  WalkBodyMode body_mode = WalkBodyMode::kTile8;
+  if (const auto body = parser.GetString("body"); body.has_value()) {
+    ASSIGN_OR_RETURN(body_mode, ParseWalkBodyMode(*body));
+  }
+  std::set<uint8_t> walkable =
+      body_mode == WalkBodyMode::kLink
+          ? std::set<uint8_t>{0x00, 0x22, 0x48, 0x64}
+          : std::set<uint8_t>{0x00, 0x22, 0x48, 0x64, 0x65};
   if (const auto list = parser.GetString("walkable"); list.has_value()) {
     ASSIGN_OR_RETURN(walkable, ParseTypeList(*list, "--walkable"));
+  }
+  if (body_mode == WalkBodyMode::kLink) {
+    // Tile $65 is Minish-only in Oracle (Masks/minish_form.asm:75-92) and
+    // stays solid for human Link even if passed in --walkable.
+    walkable.erase(0x65);
   }
   const bool bushes = parser.HasFlag("bushes");
   int min_cells = 40;
@@ -428,13 +699,21 @@ absl::Status OverworldWalkCommandHandler::ExecuteWithContext(
     for (int ty = 0; ty < 32; ++ty) {
       for (int tx = 0; tx < 32; ++tx) {
         const auto& cell = audit.Cell(tx, ty);
+        const bool minish_tile_ok =
+            body_mode == WalkBodyMode::kMinish &&
+            IsMinishTile16Passable(cell.quad_tile_types);
         for (int q = 0; q < 4; ++q) {
           const uint8_t type = cell.quad_tile_types[q];
           uint8_t cls = kWalkBlocked;
-          if (walkable.contains(type))
+          if (body_mode != WalkBodyMode::kTile8 && type == 0x65) {
+            if (minish_tile_ok && walkable.contains(0x65)) {
+              cls = kWalkMinish;
+            }
+          } else if (walkable.contains(type)) {
             cls = kWalkOpen;
-          else if (type == 0x50)
+          } else if (type == 0x50) {
             cls = kWalkBush;
+          }
           const int cx = (ox + tx) * 2 + (q & 1);
           const int cy = (oy + ty) * 2 + (q >> 1);
           grid.cells[static_cast<size_t>(cy) * grid.width + cx] = cls;
@@ -500,7 +779,7 @@ absl::Status OverworldWalkCommandHandler::ExecuteWithContext(
     }
   }
 
-  const WalkFloodResult flood = FloodWalkComponents(grid, bushes);
+  const WalkFloodResult flood = FloodWalkComponents(grid, bushes, body_mode);
   for (auto& item : items) {
     item.components =
         WalkComponentsAtTile16(flood, grid, item.tile_x, item.tile_y);
@@ -600,6 +879,9 @@ absl::Status OverworldWalkCommandHandler::ExecuteWithContext(
     formatter.AddArrayItem(absl::StrFormat("%02X", type));
   formatter.EndArray();
   formatter.AddField("bushes", bushes);
+  if (body_mode != WalkBodyMode::kTile8) {
+    formatter.AddField("body", WalkBodyModeName(body_mode));
+  }
   formatter.AddField("min_cells", min_cells);
   formatter.AddField("component_count",
                      static_cast<int>(flood.components.size()));
