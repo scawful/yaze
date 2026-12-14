@@ -18,6 +18,7 @@
 
 #include "absl/strings/match.h"
 #include "core/project.h"
+#include "test_utils/scoped_env.h"
 #include "unique_temp_path.h"
 #include "util/flag.h"
 #include "util/rom_hash.h"
@@ -41,39 +42,6 @@ class ScopedDir {
 
  private:
   fs::path path_;
-};
-
-// Saves an environment variable and restores it on scope exit.
-class ScopedEnv {
- public:
-  explicit ScopedEnv(const char* name) : name_(name) {
-    if (const char* value = std::getenv(name)) {
-      saved_ = value;
-    }
-  }
-  ~ScopedEnv() {
-#ifndef _WIN32
-    if (saved_) {
-      setenv(name_, saved_->c_str(), 1);
-    } else {
-      unsetenv(name_);
-    }
-#endif
-  }
-  void Unset() {
-#ifndef _WIN32
-    unsetenv(name_);
-#endif
-  }
-  void Set(const std::string& value) {
-#ifndef _WIN32
-    setenv(name_, value.c_str(), 1);
-#endif
-  }
-
- private:
-  const char* name_;
-  std::optional<std::string> saved_;
 };
 
 std::string ReadFile(const fs::path& path) {
@@ -233,9 +201,9 @@ TEST(ProjectWorkspaceTest, ReadFoldersResolvesAgainstProjectDir) {
 
 #ifndef _WIN32
 TEST(ProjectWorkspaceTest, ApplySetsUnsetVariablesAndCreatesFolders) {
-  ScopedEnv app_data(kAppDataDirEnv);
-  ScopedEnv proposals(kProposalRootEnv);
-  ScopedEnv sandboxes(kSandboxRootEnv);
+  auto app_data = yaze::test::ScopedEnvVar::Preserve(kAppDataDirEnv);
+  auto proposals = yaze::test::ScopedEnvVar::Preserve(kProposalRootEnv);
+  auto sandboxes = yaze::test::ScopedEnvVar::Preserve(kSandboxRootEnv);
   ScopedDir dir(yaze::test::UniqueTempPath("project_direct_open_apply"));
   const fs::path bundle = dir.path() / "Oracle.yazeproj";
   fs::create_directories(bundle);
@@ -261,7 +229,7 @@ TEST(ProjectWorkspaceTest, ApplySetsUnsetVariablesAndCreatesFolders) {
 }
 
 TEST(ProjectWorkspaceTest, ApplyIgnoresRomFiles) {
-  ScopedEnv app_data(kAppDataDirEnv);
+  auto app_data = yaze::test::ScopedEnvVar::Preserve(kAppDataDirEnv);
   app_data.Unset();
   ScopedDir dir(yaze::test::UniqueTempPath("project_direct_open_rom"));
   WriteFile(dir.path() / "game.sfc", "not a project");

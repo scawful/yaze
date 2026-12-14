@@ -1420,5 +1420,54 @@ TEST_F(DrawRoutineMappingTest, VerifiesSubtype3Mappings) {
             1);
 }
 
+TEST_F(DrawRoutineMappingTest,
+       UnusedSubtype3WaterfallPlaceholdersUseFixed3x2And6x3Routines) {
+  ObjectDrawer drawer(rom_.get(), 0);
+
+  for (int object_id : {0xFB4, 0xFB5, 0xFB8, 0xFB9}) {
+    EXPECT_EQ(drawer.GetDrawRoutineId(object_id), DrawRoutineIds::kSingle3x2);
+  }
+  for (int object_id : {0xFB6, 0xFB7}) {
+    EXPECT_EQ(drawer.GetDrawRoutineId(object_id),
+              DrawRoutineIds::kRightwards3x6);
+  }
+  // Controls: straight interroom stairs (0xF9E) and glove pot (0xFAB).
+  EXPECT_EQ(drawer.GetDrawRoutineId(0xF9E),
+            DrawRoutineIds::kStraightInterRoomStairs);
+  EXPECT_EQ(drawer.GetDrawRoutineId(0xFAB), DrawRoutineIds::kSingle2x2);
+
+  const DrawRoutineInfo* single_3x2 =
+      DrawRoutineRegistry::Get().GetRoutineInfo(DrawRoutineIds::kSingle3x2);
+  ASSERT_NE(single_3x2, nullptr);
+  EXPECT_EQ(single_3x2->name, "Single3x2");
+  EXPECT_TRUE(static_cast<bool>(single_3x2->function));
+  EXPECT_EQ(single_3x2->base_width, 3);
+  EXPECT_EQ(single_3x2->base_height, 2);
+  EXPECT_EQ(single_3x2->min_tiles, 6);
+  EXPECT_FALSE(single_3x2->draws_to_both_bgs);
+  EXPECT_EQ(single_3x2->category, DrawRoutineInfo::Category::Special);
+
+  const auto& routines = DrawRoutineRegistry::Get().GetAllRoutines();
+  EXPECT_EQ(std::count_if(routines.begin(), routines.end(),
+                          [](const DrawRoutineInfo& info) {
+                            return info.id == DrawRoutineIds::kSingle3x2;
+                          }),
+            1);
+}
+
+TEST_F(DrawRoutineMappingTest,
+       NoLegacyChestPlatformVerticalWallRoutineRegistered) {
+  const auto& routines = DrawRoutineRegistry::Get().GetAllRoutines();
+  EXPECT_TRUE(std::none_of(
+      routines.begin(), routines.end(), [](const DrawRoutineInfo& info) {
+        return info.name == "ChestPlatformVerticalWall" ||
+               info.name == "DrawChestPlatformVerticalWall";
+      }));
+  const DrawRoutineInfo* single_3x2 =
+      DrawRoutineRegistry::Get().GetRoutineInfo(DrawRoutineIds::kSingle3x2);
+  ASSERT_NE(single_3x2, nullptr);
+  EXPECT_EQ(single_3x2->name, "Single3x2");
+}
+
 }  // namespace zelda3
 }  // namespace yaze

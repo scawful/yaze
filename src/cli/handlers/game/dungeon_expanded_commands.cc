@@ -347,8 +347,8 @@ absl::StatusOr<ObjectPlanCatalog> LoadObjectPlanCatalog(
 }
 
 absl::StatusOr<uint16_t> ResolveExpandedObjectId(
-    const zelda3::ExpandedEntityCatalog& catalog,
-    std::string_view slug_or_hex) {
+    const zelda3::ExpandedEntityCatalog& catalog, std::string_view slug_or_hex,
+    bool require_compiled_in_rom) {
   const std::string text(absl::StripAsciiWhitespace(slug_or_hex));
   const zelda3::ExpandedObjectDef* def = catalog.FindObjectBySlug(text);
   if (def == nullptr) {
@@ -370,7 +370,7 @@ absl::StatusOr<uint16_t> ResolveExpandedObjectId(
           id));
     }
   }
-  if (!def->compiled_in_rom) {
+  if (require_compiled_in_rom && !def->compiled_in_rom) {
     return absl::FailedPreconditionError(absl::StrFormat(
         "Expanded object 0x%03X (%s) is declared in the catalog but not "
         "compiled into the ROM OOSO table",

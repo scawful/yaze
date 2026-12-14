@@ -133,6 +133,11 @@ class CommandHandler {
   }
 
   /**
+   * @brief Whether the command accepts a ROM if supplied but can run without one.
+   */
+  virtual bool OptionalRom() const { return false; }
+
+  /**
    * @brief Check if the command requires ROM labels
    *
    * Override to return false if labels are not needed.

@@ -2647,7 +2647,8 @@ void Room::LoadObjectsFromEncodedStream(
 
   if (!custom_collision_dirty_) {
     // Custom collision pointers only cover the contiguous 0x000..0x13F rooms.
-    if (room_id_ >= ContiguousRoomPointerCount(rom_->vector())) {
+    if (rom_ == nullptr || !rom_->is_loaded() ||
+        room_id_ >= ContiguousRoomPointerCount(rom_->vector())) {
       custom_collision_dirty_ = false;
     } else if (auto res = LoadCustomCollisionMap(rom_, room_id_); res.ok()) {
       custom_collision_ = std::move(res.value());
@@ -2682,7 +2683,8 @@ void Room::ParseObjectsFromBytes(const uint8_t* data, int data_size,
   // given a non-empty expanded catalog or an explicit build-recipe / code-folder
   // OOSO declaration; otherwise it keeps vanilla three-byte object $F7.
   const bool expanded_records =
-      rom_ == nullptr || expanded_object_records_enabled_ ||
+      rom_ == nullptr || !rom_->is_loaded() ||
+      expanded_object_records_enabled_ ||
       RomHasExpandedObjectTable(rom_->vector()) ||
       (expanded_catalog_ && !expanded_catalog_->objects().empty());
 

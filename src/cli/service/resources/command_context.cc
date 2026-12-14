@@ -153,6 +153,18 @@ absl::Status CommandContext::Initialize() {
   return absl::OkStatus();
 }
 
+absl::Status CommandContext::InitializeProjectContextOnly() {
+  if (initialized_) {
+    return absl::OkStatus();
+  }
+  auto project_status = ApplyProjectRuntimeContext();
+  if (!project_status.ok()) {
+    return project_status;
+  }
+  initialized_ = true;
+  return absl::OkStatus();
+}
+
 absl::StatusOr<Rom*> CommandContext::GetRom() {
   if (!initialized_) {
     auto status = Initialize();

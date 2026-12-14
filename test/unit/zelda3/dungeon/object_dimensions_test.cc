@@ -1477,5 +1477,53 @@ TEST_F(ObjectDimensionTableTest, DiagonalCeilingSelectionOffsetsCorrect) {
   }
 }
 
+TEST_F(ObjectDimensionTableTest,
+       UnusedSubtype3WaterfallPlaceholdersHaveFixed3x2And6x3Bounds) {
+  auto& table = ObjectDimensionTable::Get();
+  table.LoadFromRom(rom_.get());
+
+  for (int object_id : {0xFB4, 0xFB5, 0xFB8, 0xFB9}) {
+    for (uint8_t size : {uint8_t{0x00}, uint8_t{0x04}, uint8_t{0x0F}}) {
+      SCOPED_TRACE(
+          absl::StrFormat("object 0x%03X size=0x%02X", object_id, size));
+      EXPECT_EQ(table.GetDimensions(object_id, size), std::make_pair(3, 2));
+      const auto bounds = table.GetSelectionBounds(object_id, size);
+      EXPECT_EQ(bounds.offset_x, 0);
+      EXPECT_EQ(bounds.offset_y, 0);
+      EXPECT_EQ(bounds.width, 3);
+      EXPECT_EQ(bounds.height, 2);
+
+      RoomObject obj(static_cast<int16_t>(object_id), 0, 0, size, 0);
+      auto geo = ObjectGeometry::Get().MeasureByObjectId(obj);
+      ASSERT_TRUE(geo.ok()) << geo.status();
+      EXPECT_EQ(geo->width_tiles, 3);
+      EXPECT_EQ(geo->height_tiles, 2);
+    }
+  }
+
+  for (int object_id : {0xFB6, 0xFB7}) {
+    for (uint8_t size : {uint8_t{0x00}, uint8_t{0x04}, uint8_t{0x0F}}) {
+      SCOPED_TRACE(
+          absl::StrFormat("object 0x%03X size=0x%02X", object_id, size));
+      EXPECT_EQ(table.GetDimensions(object_id, size), std::make_pair(6, 3));
+      const auto bounds = table.GetSelectionBounds(object_id, size);
+      EXPECT_EQ(bounds.offset_x, 0);
+      EXPECT_EQ(bounds.offset_y, 0);
+      EXPECT_EQ(bounds.width, 6);
+      EXPECT_EQ(bounds.height, 3);
+
+      RoomObject obj(static_cast<int16_t>(object_id), 0, 0, size, 0);
+      auto geo = ObjectGeometry::Get().MeasureByObjectId(obj);
+      ASSERT_TRUE(geo.ok()) << geo.status();
+      EXPECT_EQ(geo->width_tiles, 6);
+      EXPECT_EQ(geo->height_tiles, 3);
+    }
+  }
+
+  // Controls: straight interroom stairs (0xF9E) and glove pot (0xFAB).
+  EXPECT_EQ(table.GetDimensions(0xF9E, 0), std::make_pair(4, 4));
+  EXPECT_EQ(table.GetDimensions(0xFAB, 0), std::make_pair(2, 2));
+}
+
 }  // namespace zelda3
 }  // namespace yaze

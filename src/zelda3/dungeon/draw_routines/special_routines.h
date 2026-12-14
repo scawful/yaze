@@ -242,6 +242,13 @@ void DrawGanonTriforceFloorDecor(const DrawContext& ctx);
 void DrawSingle2x2(const DrawContext& ctx);
 
 /**
+ * @brief Draw a single 3x2 block (row-major order)
+ *
+ * ASM: RoomDraw_ChestPlatformVerticalWall ($019BD9, bank_01.asm:5256-5275)
+ */
+void DrawSingle3x2(const DrawContext& ctx);
+
+/**
  * @brief Draw a single 4x4 block (column-major order)
  *
  * ASM: RoomDraw_4x4 ($0197ED)
@@ -565,15 +572,6 @@ void DrawOpenChestPlatform(const DrawContext& ctx);
  * @param ctx Draw context
  */
 void DrawChestPlatformHorizontalWall(const DrawContext& ctx);
-
-/**
- * @brief Draw chest platform vertical wall section
- *
- * ASM: RoomDraw_ChestPlatformVerticalWall ($019E70)
- *
- * @param ctx Draw context
- */
-void DrawChestPlatformVerticalWall(const DrawContext& ctx);
 
 /**
  * @brief Register all special/miscellaneous draw routines to the registry

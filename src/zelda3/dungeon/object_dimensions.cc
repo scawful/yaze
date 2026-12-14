@@ -910,10 +910,16 @@ void ObjectDimensionTable::InitializeDefaults() {
   dimensions_[0xFAD] = {14, 14, Dir::None, 0, false};
   // Fortune teller facade is a sparse fixed 14x14 BG1 stamp.
   dimensions_[0xFD4] = {14, 14, Dir::None, 0, false};
+  // Unused waterfall-face placeholders (usdasm $234-$239):
+  // 0xFB4/0xFB5/0xFB8/0xFB9 draw fixed 3x2 (RoomDraw_ChestPlatformVerticalWall),
+  // 0xFB6/0xFB7 draw fixed 6x3 (RoomDraw_DrawRightwards3x6); size is ignored.
+  dimensions_[0xFB4] = {3, 2, Dir::None, 0, false};
+  dimensions_[0xFB5] = {3, 2, Dir::None, 0, false};
+  dimensions_[0xFB6] = {6, 3, Dir::None, 0, false};
+  dimensions_[0xFB7] = {6, 3, Dir::None, 0, false};
+  dimensions_[0xFB8] = {3, 2, Dir::None, 0, false};
+  dimensions_[0xFB9] = {3, 2, Dir::None, 0, false};
   // Repeatable 4x4 patterns
-  for (int id = 0xFB4; id <= 0xFB9; id++) {
-    dimensions_[id] = {4, 4, Dir::Horizontal, 4, false};
-  }
   dimensions_[0xFAA] = {4, 4, Dir::Horizontal, 4, false};
   dimensions_[0xFAE] = {4, 4, Dir::Horizontal, 4, false};
   dimensions_[0xFE2] = {4, 4, Dir::Horizontal, 4, false};

@@ -42,6 +42,7 @@
 #include "imgui/imgui.h"
 #include "oracle_rom_fixture.h"
 #include "rom/rom.h"
+#include "test_utils/scoped_env.h"
 #include "testing.h"
 #include "unique_temp_path.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
@@ -105,40 +106,6 @@ class ScopedImGuiContext {
 
  private:
   ImGuiContext* ctx_ = nullptr;
-};
-
-class ScopedEnvVar {
- public:
-  explicit ScopedEnvVar(const char* name) : name_(name) {
-    if (const char* current = std::getenv(name_)) {
-      saved_ = current;
-    }
-  }
-  ~ScopedEnvVar() { Restore(); }
-
-  void Set(const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name_, value.c_str());
-#else
-    setenv(name_, value.c_str(), 1);
-#endif
-  }
-
-  void Restore() {
-#ifdef _WIN32
-    _putenv_s(name_, saved_.has_value() ? saved_->c_str() : "");
-#else
-    if (saved_.has_value()) {
-      setenv(name_, saved_->c_str(), 1);
-    } else {
-      unsetenv(name_);
-    }
-#endif
-  }
-
- private:
-  const char* name_;
-  std::optional<std::string> saved_;
 };
 
 std::string ReadText(const fs::path& path) {
@@ -299,9 +266,12 @@ class ProjectOpenResilienceTest : public ::testing::Test {
   }
 
   ScopedImGuiContext imgui_;
-  ScopedEnvVar app_data_env_{project::kAppDataDirEnv};
-  ScopedEnvVar proposal_env_{project::kProposalRootEnv};
-  ScopedEnvVar sandbox_env_{project::kSandboxRootEnv};
+  test::ScopedEnvVar app_data_env_ =
+      test::ScopedEnvVar::Preserve(project::kAppDataDirEnv);
+  test::ScopedEnvVar proposal_env_ =
+      test::ScopedEnvVar::Preserve(project::kProposalRootEnv);
+  test::ScopedEnvVar sandbox_env_ =
+      test::ScopedEnvVar::Preserve(project::kSandboxRootEnv);
   core::FeatureFlags::Flags saved_flags_;
   gfx::NullRenderer renderer_;
   std::unique_ptr<EditorManager> manager_;

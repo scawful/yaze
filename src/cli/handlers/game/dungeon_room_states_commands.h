@@ -27,12 +27,15 @@ struct RoomStateInputs {
   std::filesystem::path manifest_path;
   std::filesystem::path root;
   zelda3::RoomStateManifest manifest;
+  std::string source_kind = "json";
 };
 
 // --room-state, --room-states and --state-root each need a non-empty value.
 absl::Status ValidateRoomStateArgs(const resources::ArgumentParser& parser);
 
-// Manifest: --room-states, else <project code folder>/Dungeons/room_states.json.
+// Manifest: --room-states (.json or d4_water_control.asm), else
+// <project code folder>/Dungeons/room_states.json, else
+// <project code folder>/Dungeons/d4_water_control.asm.
 // Root: --state-root, else the project code folder, else the manifest's folder.
 absl::StatusOr<RoomStateInputs> LoadRoomStateInputs(
     const resources::ArgumentParser& parser,
@@ -57,7 +60,8 @@ class DungeonRoomStatesCommandHandler : public resources::CommandHandler {
   std::string GetName() const override { return "dungeon-room-states"; }
   std::string GetUsage() const override {
     return "dungeon-room-states --room=<id> "
-           "[--room-states=<manifest.json>] [--state-root=<dir>] "
+           "[--room-states=<manifest.json|d4_water_control.asm>] "
+           "[--state-root=<dir>] "
            "[--project-context=<project.yaze>] [--format=json]";
   }
 
@@ -69,7 +73,8 @@ class DungeonRoomStatesCommandHandler : public resources::CommandHandler {
     descriptor.entries = {
         {"room", "Room ID, decimal or 0x-hex", ""},
         {"room-states",
-         "Room-state manifest JSON; defaults to Dungeons/room_states.json in "
+         "Room-state manifest JSON or Dungeons/d4_water_control.asm; defaults "
+         "to Dungeons/room_states.json, then Dungeons/d4_water_control.asm in "
          "the project's code folder",
          ""},
         {"state-root",
@@ -83,6 +88,9 @@ class DungeonRoomStatesCommandHandler : public resources::CommandHandler {
     return descriptor;
   }
 
+  bool RequiresRom() const override { return false; }
+  bool OptionalRom() const override { return true; }
+  bool AcceptsCompiledBuildReceipt() const override { return true; }
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
                        resources::OutputFormatter& formatter) override;

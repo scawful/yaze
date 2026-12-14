@@ -2204,5 +2204,62 @@ TEST(ObjectDrawerRegistryReplayTest,
   }
 }
 
+TEST(ObjectDrawerRegistryReplayTest,
+     UnusedSubtype3Fixed3x2SlotsUseRowMajorOrderAndIgnoreSize) {
+  ScopedCustomObjectsFlag disable_custom(false);
+
+  constexpr int kX = 5;
+  constexpr int kY = 6;
+  const auto expected = MakeRowMajorSnapshot(kX, kY, 3, 2, 0);
+
+  for (int16_t object_id :
+       {int16_t{0x0FB4}, int16_t{0x0FB5}, int16_t{0x0FB8}, int16_t{0x0FB9}}) {
+    for (uint8_t size : {uint8_t{0x00}, uint8_t{0x04}}) {
+      SCOPED_TRACE(::testing::Message()
+                   << "id=0x" << std::hex << object_id << " size=0x"
+                   << static_cast<int>(size));
+      auto trace =
+          ReplayObjectTrace(object_id, kX, kY, size, RoomObject::LayerType::BG1,
+                            MakeSequentialTiles(/*count=*/6));
+      const auto bg1 = FilterTraceByLayer(trace, RoomObject::LayerType::BG1);
+      const auto bg2 = FilterTraceByLayer(trace, RoomObject::LayerType::BG2);
+      ExpectTraceMatchesSnapshot(bg1, expected);
+      EXPECT_TRUE(bg2.empty());
+    }
+  }
+}
+
+TEST(ObjectDrawerRegistryReplayTest,
+     UnusedSubtype3Fixed6x3SlotsUseColumnMajorOrderAndIgnoreSize) {
+  ScopedCustomObjectsFlag disable_custom(false);
+
+  constexpr int kX = 7;
+  constexpr int kY = 8;
+  const auto expected = MakeColumnMajorSnapshot(kX, kY, 6, 3, 0);
+
+  for (int16_t object_id : {int16_t{0x0FB6}, int16_t{0x0FB7}}) {
+    for (uint8_t size : {uint8_t{0x00}, uint8_t{0x04}}) {
+      SCOPED_TRACE(::testing::Message()
+                   << "id=0x" << std::hex << object_id << " size=0x"
+                   << static_cast<int>(size));
+      auto trace =
+          ReplayObjectTrace(object_id, kX, kY, size, RoomObject::LayerType::BG1,
+                            MakeSequentialTiles(/*count=*/18));
+      const auto bg1 = FilterTraceByLayer(trace, RoomObject::LayerType::BG1);
+      const auto bg2 = FilterTraceByLayer(trace, RoomObject::LayerType::BG2);
+      ExpectTraceMatchesSnapshot(bg1, expected);
+      EXPECT_TRUE(bg2.empty());
+    }
+  }
+
+  // Control: glove pot (0xFAB) still draws a single 2x2 column-major stamp.
+  auto pot_trace =
+      ReplayObjectTrace(0x0FAB, kX, kY, /*size=*/0, RoomObject::LayerType::BG1,
+                        MakeSequentialTiles(/*count=*/4));
+  ExpectTraceMatchesSnapshot(
+      FilterTraceByLayer(pot_trace, RoomObject::LayerType::BG1),
+      MakeColumnMajorSnapshot(kX, kY, 2, 2, 0));
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

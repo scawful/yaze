@@ -360,5 +360,36 @@ TEST_F(Sha256Test, ReturnsErrorForMissingFile) {
   EXPECT_EQ(hash_or.status().code(), absl::StatusCode::kNotFound);
 }
 
+TEST_F(Sha256Test, ExtractHexDigestLineCrlfMatchesLf) {
+  const std::string expected =
+      "8ba9a29c82f1588b86b3128006ca0e3aed232fbe94a7baa1f89e3f59ba653ebc";
+  const std::string upper =
+      "8BA9A29C82F1588B86B3128006CA0E3AED232FBE94A7BAA1F89E3F59BA653EBC";
+
+  // Windows certutil -hashfile output (LF control vs CRLF fixture).
+  const std::string certutil_lf =
+      "SHA256 hash of rom.sfc:\n\n" + upper +
+      "\nCertUtil: -hashfile command completed successfully.\n";
+  const std::string certutil_crlf =
+      "SHA256 hash of rom.sfc:\r\n\r\n" + upper +
+      "\r\nCertUtil: -hashfile command completed successfully.\r\n";
+  EXPECT_EQ(ExtractHexDigestLine(certutil_lf), expected);
+  EXPECT_EQ(ExtractHexDigestLine(certutil_crlf),
+            ExtractHexDigestLine(certutil_lf));
+
+  // POSIX sha256sum / shasum output (LF control vs CRLF fixture).
+  const std::string shasum_lf = expected + "  rom.sfc\n";
+  const std::string shasum_crlf = expected + "  rom.sfc\r\n";
+  EXPECT_EQ(ExtractHexDigestLine(shasum_lf), expected);
+  EXPECT_EQ(ExtractHexDigestLine(shasum_crlf), ExtractHexDigestLine(shasum_lf));
+
+  // Digest at EOF with trailing CR and no trailing LF.
+  EXPECT_EQ(ExtractHexDigestLine(expected + "\r"), expected);
+
+  // Invalid output returns empty for both LF and CRLF.
+  EXPECT_EQ(ExtractHexDigestLine("not-a-hash\n\n"), "");
+  EXPECT_EQ(ExtractHexDigestLine("not-a-hash\r\n\r\n"), "");
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

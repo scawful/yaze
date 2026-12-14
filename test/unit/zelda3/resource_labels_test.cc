@@ -302,7 +302,7 @@ TEST_F(ResourceLabelsTest, RoomObjectLabelsUseCanonicalDungeonNames) {
   const auto& type3 = Zelda3Labels::GetType3RoomObjectNames();
   ASSERT_GT(type3.size(), 0x55u);
   EXPECT_EQ(type3[0x0D], GetObjectName(0xF8D));
-  EXPECT_EQ(type3[0x37], "Unused (rightwards 6x3 B)");
+  EXPECT_EQ(type3[0x37], "Unused (6x3, waterfall-face tiles B)");
   EXPECT_EQ(type3[0x55], "Utility 3x5 decor");
 }
 
@@ -320,17 +320,18 @@ TEST_F(ResourceLabelsTest, Type3ObjectNamesMatchUsdasmDrawTable) {
   // RoomDraw_ChestPlatformVerticalWall (3x2) or RoomDraw_DrawRightwards3x6
   // (6x3), never stairs, ladders, or repeatable 4x4 decor.
   const std::string fb4_name = GetObjectName(0xFB4);
-  EXPECT_EQ(fb4_name, "Unused (chest platform 3x2 A)");
+  EXPECT_EQ(fb4_name, "Unused (3x2, waterfall-face tiles A)");
   EXPECT_EQ(fb4_name.find("stairs"), std::string::npos);
   EXPECT_EQ(fb4_name.find("Stairs"), std::string::npos);
+  EXPECT_EQ(fb4_name.find("chest"), std::string::npos);
 
-  EXPECT_EQ(GetObjectName(0xFB5), "Unused (chest platform 3x2 B)");
+  EXPECT_EQ(GetObjectName(0xFB5), "Unused (3x2, waterfall-face tiles B)");
   EXPECT_EQ(GetObjectName(0xFB5).find("Ladder"), std::string::npos);
-  EXPECT_EQ(GetObjectName(0xFB6), "Unused (rightwards 6x3 A)");
+  EXPECT_EQ(GetObjectName(0xFB6), "Unused (6x3, waterfall-face tiles A)");
   EXPECT_EQ(GetObjectName(0xFB6).find("Ladder"), std::string::npos);
-  EXPECT_EQ(GetObjectName(0xFB7), "Unused (rightwards 6x3 B)");
-  EXPECT_EQ(GetObjectName(0xFB8), "Unused (chest platform 3x2 C)");
-  EXPECT_EQ(GetObjectName(0xFB9), "Unused (chest platform 3x2 D)");
+  EXPECT_EQ(GetObjectName(0xFB7), "Unused (6x3, waterfall-face tiles B)");
+  EXPECT_EQ(GetObjectName(0xFB8), "Unused (3x2, waterfall-face tiles C)");
+  EXPECT_EQ(GetObjectName(0xFB9), "Unused (3x2, waterfall-face tiles D)");
 
   // $22B (0xFAB) -> RoomDraw_WeirdGloveRequiredPot;
   // $230 (0xFB0) -> RoomDraw_WeirdUglyPot.

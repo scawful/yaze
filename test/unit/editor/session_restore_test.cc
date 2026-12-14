@@ -33,6 +33,7 @@
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 #include "nlohmann/json.hpp"
+#include "test_utils/scoped_env.h"
 #include "testing.h"
 #include "unique_temp_path.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
@@ -43,47 +44,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-class ScopedEnvVar {
- public:
-  ScopedEnvVar(const char* name, const std::string& val) : name_(name) {
-    if (const char* cur = std::getenv(name)) {
-      prev_ = std::string(cur);
-    }
-    Set(val);
-  }
-  explicit ScopedEnvVar(const char* name) : name_(name) {
-    if (const char* cur = std::getenv(name)) {
-      prev_ = std::string(cur);
-    }
-    Unset();
-  }
-  ~ScopedEnvVar() {
-    if (prev_.has_value()) {
-      Set(*prev_);
-    } else {
-      Unset();
-    }
-  }
-
- private:
-  void Set(const std::string& val) {
-#ifdef _WIN32
-    _putenv_s(name_.c_str(), val.c_str());
-#else
-    setenv(name_.c_str(), val.c_str(), 1);
-#endif
-  }
-  void Unset() {
-#ifdef _WIN32
-    _putenv_s(name_.c_str(), "");
-#else
-    unsetenv(name_.c_str());
-#endif
-  }
-
-  std::string name_;
-  std::optional<std::string> prev_;
-};
+using test::ScopedEnvVar;
 
 struct ScopedDir {
   fs::path path;
@@ -251,7 +212,7 @@ TEST(SessionRestoreStateTest, RejectsMalformedAndUnsupportedVersions) {
 
 TEST(SessionRestoreStateTest, ResolvesDefaultPathUnderHomeDotYaze) {
   ScopedDir home(yaze::test::UniqueTempPath("session_restore_home"));
-  ScopedEnvVar clear_override("YAZE_SESSION_RESTORE_PATH");
+  ScopedEnvVar clear_override("YAZE_SESSION_RESTORE_PATH", std::nullopt);
   ScopedEnvVar scoped_home("HOME", home.path.string());
   // PlatformPaths::GetHomeDirectory reads USERPROFILE on Windows.
   ScopedEnvVar scoped_profile("USERPROFILE", home.path.string());
@@ -809,7 +770,7 @@ TEST(ViewPreferencesTest, ClampsOutOfRangeAndRejectsCorruptJson) {
 
 TEST(ViewPreferencesTest, ResolvesDefaultPathUnderHomeDotYaze) {
   ScopedDir home(yaze::test::UniqueTempPath("view_prefs_home"));
-  ScopedEnvVar clear_override("YAZE_VIEW_PREFS_PATH");
+  ScopedEnvVar clear_override("YAZE_VIEW_PREFS_PATH", std::nullopt);
   ScopedEnvVar scoped_home("HOME", home.path.string());
   // PlatformPaths::GetHomeDirectory reads USERPROFILE on Windows.
   ScopedEnvVar scoped_profile("USERPROFILE", home.path.string());

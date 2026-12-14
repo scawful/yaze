@@ -17,6 +17,7 @@
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/strip.h"
+#include "hacks/oracle/oracle_line_reader.h"
 #include "util/macro.h"
 
 namespace yaze::core {
@@ -222,16 +223,12 @@ absl::StatusOr<std::vector<std::string>> ReadLines(
     size_t end = content.find('\n', cursor);
     if (end == std::string::npos) {
       std::string line = content.substr(cursor);
-      if (!line.empty() && line.back() == '\r') {
-        line.pop_back();
-      }
+      yaze::hacks::oracle::StripTrailingCr(&line);
       lines.push_back(std::move(line));
       break;
     }
     std::string line = content.substr(cursor, end - cursor);
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
+    yaze::hacks::oracle::StripTrailingCr(&line);
     lines.push_back(std::move(line));
     cursor = end + 1;
   }
@@ -392,11 +389,8 @@ absl::StatusOr<OracleMenuRegistry> BuildOracleMenuRegistry(
     std::string current_global_label;
     std::string line;
     int line_no = 0;
-    while (std::getline(file, line)) {
+    while (yaze::hacks::oracle::GetLineStrippingCr(file, line)) {
       ++line_no;
-      if (!line.empty() && line.back() == '\r') {
-        line.pop_back();
-      }
 
       std::string global_label;
       if (ParseGlobalLabel(line, &global_label)) {

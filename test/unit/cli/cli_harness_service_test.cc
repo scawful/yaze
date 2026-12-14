@@ -30,6 +30,7 @@
 #include "cli/service/ai/subprocess_runner.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
+#include "test_utils/scoped_env.h"
 
 namespace yaze::cli {
 namespace {
@@ -60,37 +61,7 @@ class TempTestDir {
   fs::path path_;
 };
 
-class ScopedEnvVar {
- public:
-  ScopedEnvVar(const char* name, const std::string& value) : name_(name) {
-    if (const char* prev = std::getenv(name)) {
-      had_prev_ = true;
-      prev_value_ = prev;
-    }
-#ifdef _WIN32
-    _putenv_s(name_.c_str(), value.c_str());
-#else
-    setenv(name_.c_str(), value.c_str(), 1);
-#endif
-  }
-
-  ~ScopedEnvVar() {
-#ifdef _WIN32
-    _putenv_s(name_.c_str(), had_prev_ ? prev_value_.c_str() : "");
-#else
-    if (had_prev_) {
-      setenv(name_.c_str(), prev_value_.c_str(), 1);
-    } else {
-      unsetenv(name_.c_str());
-    }
-#endif
-  }
-
- private:
-  std::string name_;
-  bool had_prev_ = false;
-  std::string prev_value_;
-};
+using test::ScopedEnvVar;
 
 #ifndef _WIN32
 fs::path WriteExecutablePythonScript(const fs::path& dir,

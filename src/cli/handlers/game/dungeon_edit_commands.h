@@ -105,14 +105,18 @@ class DungeonApplyObjectPlanCommandHandler : public resources::CommandHandler {
   std::string GetName() const override { return "dungeon-apply-object-plan"; }
   std::string GetUsage() const override {
     return "dungeon-apply-object-plan --room <int> --object-plan <path> "
-           "[--manifest <path>] [--catalog-build-receipt <path>] "
-           "[--project-root <dir>] [--write] "
+           "[--room-state <name> [--room-states <path>] [--state-root <dir>] "
+           "| --bin <path>] [--out <path>] [--objects-json <path>] "
+           "[--doors-json <path>] [--manifest <path>] "
+           "[--catalog-build-receipt <path>] [--project-root <dir>] [--write] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] "
            "[--format <json|text>]";
   }
   Descriptor Describe() const override {
     auto descriptor = resources::CommandHandler::Describe();
-    descriptor.summary = "Apply a guarded single-room native-object plan";
+    descriptor.summary =
+        "Apply a guarded single-room object plan to a ROM room or a "
+        "room-state/standalone .bin stream";
     descriptor.entries = {
         {"catalog-build-receipt",
          "Use the matched build's OOSO catalog for a base-ROM object plan; "
@@ -120,6 +124,30 @@ class DungeonApplyObjectPlanCommandHandler : public resources::CommandHandler {
          "slugs.",
          ""},
         {"object-plan", "Same version 1 JSON and preimages as dungeon-render",
+         ""},
+        {"room-state",
+         "Edit a named room state's object .bin (requires object_stream_sha256 "
+         "in plan; refuses composite/sliced ASM labels, build_generated "
+         "outputs on --write, and 0-byte bins)",
+         ""},
+        {"room-states",
+         "Room-state manifest JSON or Dungeons/d4_water_control.asm for "
+         "--room-state",
+         ""},
+        {"state-root", "Folder room-state files are relative to", ""},
+        {"bin",
+         "Edit a standalone room object-stream .bin file (requires "
+         "object_stream_sha256 in plan; mutually exclusive with --room-state)",
+         ""},
+        {"out",
+         "Write edited .bin bytes to a separate path instead of updating in "
+         "place (only with --bin or --room-state)",
+         ""},
+        {"objects-json",
+         "Expanded object catalog JSON for $F7 slugs in --bin/--room-state "
+         "mode",
+         ""},
+        {"doors-json", "Expanded door catalog JSON for --bin/--room-state mode",
          ""},
         {"manifest", "Optional copy_on_write object stream manifest", ""},
         {"write",
@@ -135,9 +163,20 @@ class DungeonApplyObjectPlanCommandHandler : public resources::CommandHandler {
          ""}};
     return descriptor;
   }
+  bool RequiresRomForArgs(
+      const resources::ArgumentParser& parser) const override {
+    return !parser.GetString("bin").has_value() &&
+           !parser.GetString("room-state").has_value() &&
+           !parser.HasFlag("bin") && !parser.HasFlag("room-state");
+  }
+  bool OptionalRom() const override { return true; }
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
                        resources::OutputFormatter& formatter) override;
+  absl::Status ExecuteWithContext(
+      Rom* rom, const resources::ArgumentParser& parser,
+      resources::OutputFormatter& formatter,
+      const resources::CommandInvocationContext& invocation_context) override;
 };
 
 /**

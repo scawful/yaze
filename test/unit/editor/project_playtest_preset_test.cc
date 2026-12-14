@@ -9,8 +9,6 @@
 #include <string>
 #include <vector>
 
-#include "absl/cleanup/cleanup.h"
-
 #include "app/editor/editor_manager.h"
 #include "app/editor/layout/layout_coordinator.h"
 #include "app/editor/layout/layout_manager.h"
@@ -20,6 +18,7 @@
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
+#include "test_utils/scoped_env.h"
 #include "testing.h"
 #include "unique_temp_path.h"
 #include "util/platform_paths.h"
@@ -34,19 +33,6 @@ std::string ToLowerAscii(std::string value) {
   return value;
 }
 
-void SetOrUnsetEnvVar(const char* name,
-                      const std::optional<std::string>& value) {
-#ifdef _WIN32
-  _putenv_s(name, value.has_value() ? value->c_str() : "");
-#else
-  if (value.has_value()) {
-    setenv(name, value->c_str(), 1);
-  } else {
-    unsetenv(name);
-  }
-#endif
-}
-
 TEST(ProjectBuildWorkflowTest, EnvironmentExportsGenericProjectVariables) {
   const auto root = test::UniqueTempPath("yaze_project_env_vars_test", "");
   std::filesystem::create_directories(root / "src");
@@ -58,22 +44,9 @@ TEST(ProjectBuildWorkflowTest, EnvironmentExportsGenericProjectVariables) {
     rom_out << "test";
   }
 
-  std::optional<std::string> prev_yaze_z3ed;
-  if (const char* v = std::getenv("YAZE_Z3ED_BIN")) {
-    prev_yaze_z3ed = v;
-  }
-  std::optional<std::string> prev_oos_z3ed;
-  if (const char* v = std::getenv("OOS_Z3ED_BIN")) {
-    prev_oos_z3ed = v;
-  }
-  const absl::Cleanup restore_env = [&] {
-    SetOrUnsetEnvVar("YAZE_Z3ED_BIN", prev_yaze_z3ed);
-    SetOrUnsetEnvVar("OOS_Z3ED_BIN", prev_oos_z3ed);
-  };
-
   const std::string fake_z3ed = (root / "z3ed").string();
-  SetOrUnsetEnvVar("YAZE_Z3ED_BIN", fake_z3ed);
-  SetOrUnsetEnvVar("OOS_Z3ED_BIN", std::nullopt);
+  test::ScopedEnvVar yaze_z3ed("YAZE_Z3ED_BIN", fake_z3ed);
+  test::ScopedEnvVar oos_z3ed("OOS_Z3ED_BIN", std::nullopt);
 
   project::YazeProject project;
   project.name = "Sample Project";
@@ -101,8 +74,8 @@ TEST(ProjectBuildWorkflowTest, EnvironmentExportsGenericProjectVariables) {
   ASSERT_TRUE(env->contains("OOS_Z3ED_BIN"));
   EXPECT_EQ(env->at("OOS_Z3ED_BIN"), fake_z3ed);
 
-  SetOrUnsetEnvVar("YAZE_Z3ED_BIN", std::nullopt);
-  SetOrUnsetEnvVar("OOS_Z3ED_BIN", fake_z3ed);
+  yaze_z3ed.Unset();
+  oos_z3ed.Set(fake_z3ed);
   const auto compat_env = BuildProjectCommandEnvironment(
       project, source_rom.string(), output_rom.string());
   ASSERT_TRUE(compat_env.ok()) << compat_env.status();
@@ -110,8 +83,8 @@ TEST(ProjectBuildWorkflowTest, EnvironmentExportsGenericProjectVariables) {
   EXPECT_EQ(compat_env->at("YAZE_Z3ED_BIN"), fake_z3ed);
   EXPECT_FALSE(compat_env->contains("OOS_Z3ED_BIN"));
 
-  SetOrUnsetEnvVar("YAZE_Z3ED_BIN", std::nullopt);
-  SetOrUnsetEnvVar("OOS_Z3ED_BIN", std::nullopt);
+  yaze_z3ed.Unset();
+  oos_z3ed.Unset();
   const auto fallback_env = BuildProjectCommandEnvironment(
       project, source_rom.string(), output_rom.string());
   ASSERT_TRUE(fallback_env.ok()) << fallback_env.status();

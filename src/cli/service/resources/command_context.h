@@ -52,6 +52,11 @@ class CommandContext {
   absl::Status Initialize();
 
   /**
+   * @brief Initialize only project runtime context without requiring a ROM.
+   */
+  absl::Status InitializeProjectContextOnly();
+
+  /**
    * @brief Get the ROM instance (loads if not already loaded)
    */
   absl::StatusOr<Rom*> GetRom();

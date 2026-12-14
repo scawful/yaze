@@ -19,6 +19,7 @@
 #include "app/gfx/types/snes_color.h"
 #include "app/gfx/types/snes_palette.h"
 #include "core/source_artifact_publisher.h"
+#include "hacks/oracle/oracle_line_reader.h"
 #include "nlohmann/json.hpp"
 #include "rom/expanded_tables_descriptor.h"
 #include "rom/rom.h"
@@ -651,7 +652,7 @@ bool SpriteAsmUses4Bpp(const std::filesystem::path& code_root,
     if (!in.is_open())
       continue;
     std::string line;
-    while (std::getline(in, line)) {
+    while (yaze::hacks::oracle::GetLineStrippingCr(in, line)) {
       const std::string low = Lower(line);
       if (absl::StrContains(low, ".4bpp") ||
           (absl::StrContains(low, "incbin") &&
@@ -761,7 +762,7 @@ void LoadSpriteRegistryCsv(const std::filesystem::path& path,
   std::string line;
   std::map<std::string, size_t> col;
   bool header_done = false;
-  while (std::getline(in, line)) {
+  while (yaze::hacks::oracle::GetLineStrippingCr(in, line)) {
     if (line.empty())
       continue;
     const auto cells = ParseCsvRow(line);
@@ -1441,7 +1442,7 @@ absl::StatusOr<std::vector<ApothecaryCandidate>> ParseIntakeQueueMarkdown(
 
   std::string section_status = "idea";
   std::string line;
-  while (std::getline(in, line)) {
+  while (yaze::hacks::oracle::GetLineStrippingCr(in, line)) {
     const std::string trimmed = Trim(line);
     if (absl::StartsWith(trimmed, "## ")) {
       const std::string low = Lower(trimmed);

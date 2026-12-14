@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "absl/strings/str_cat.h"
+#include "test_utils/scoped_env.h"
 
 // This suite uses POSIX shell syntax. Windows has a native suite below;
 // Emscripten and iOS retain the unsupported-platform contract.
@@ -34,35 +35,10 @@ namespace yaze::editor {
 namespace {
 
 std::optional<std::string> GetEnvironmentValue(const char* name) {
-  const char* value = std::getenv(name);
-  if (value == nullptr) {
-    return std::nullopt;
-  }
-  return std::string(value);
+  return test::GetEnv(name);
 }
 
-class ScopedEnvVar {
- public:
-  ScopedEnvVar(const char* name, const std::string& value)
-      : name_(name), original_value_(GetEnvironmentValue(name)) {
-    EXPECT_EQ(setenv(name_.c_str(), value.c_str(), 1), 0);
-  }
-
-  ~ScopedEnvVar() {
-    if (original_value_.has_value()) {
-      EXPECT_EQ(setenv(name_.c_str(), original_value_->c_str(), 1), 0);
-    } else {
-      EXPECT_EQ(unsetenv(name_.c_str()), 0);
-    }
-  }
-
-  ScopedEnvVar(const ScopedEnvVar&) = delete;
-  ScopedEnvVar& operator=(const ScopedEnvVar&) = delete;
-
- private:
-  std::string name_;
-  std::optional<std::string> original_value_;
-};
+using test::ScopedEnvVar;
 
 constexpr char kInheritedVariable[] = "YAZE_BG_ENV_INHERITED";
 
