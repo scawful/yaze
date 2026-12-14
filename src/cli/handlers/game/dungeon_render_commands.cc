@@ -563,10 +563,9 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
 
   // Eon Abyss view: substitute the room's GBC style sheets and palette in
   // memory. A room with no style renders unchanged, as it does in the game.
-  // When a room binds a Light-World kit in compiled WallSel metadata (e.g.
-  // dual-world rooms 0x000/0x010 under $7EF3CA == $40), disable the compiled
-  // wall kit so Abyss renders cleanly without LW blockset/palette/streams,
-  // while keeping words-only Abyss WallSel profiles (sync_style == 0).
+  // Room::ResolveActiveWallProfile mirrors runtime $7EF3CA == $40: Abyss
+  // rooms keep words and unguarded room/row sheets while dropping Light-World
+  // sync_style, sync streams, expanded palettes, and door frames.
   Rom& active_rom =
       (preview.has_value() && preview->rom != nullptr) ? *preview->rom : *rom;
   const auto abyss_style = parser.GetString("abyss-style");
@@ -581,34 +580,8 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
         abyss_room_view,
         LoadAbyssGbcRoomView(abyss_dir, room_id, abyss_style.value_or("")));
     if (abyss_room_view.has_value()) {
-      req.sheet_overrides = abyss_room_view->view.sheet_overrides;
-      req.dungeon_palette_override = abyss_room_view->view.palette;
-      if (!try_kit.has_value()) {
-        ASSIGN_OR_RETURN(const auto compiled_meta,
-                         zelda3::LoadWallKitMetadata(active_rom));
-        if (compiled_meta.has_value() &&
-            !zelda3::room_preview_rules::CompiledAbyssProfile(
-                active_rom.vector(), *compiled_meta, room_id)) {
-          ASSIGN_OR_RETURN(const auto compiled_profile,
-                           compiled_meta->ResolveRoom(active_rom, room_id));
-          if (compiled_profile.has_value()) {
-            const bool is_light_world_kit =
-                compiled_profile->sync_style != 0 ||
-                compiled_profile->blockset !=
-                    zelda3::DungeonWallKitMetadata::kNoOverride ||
-                compiled_profile->palette !=
-                    zelda3::DungeonWallKitMetadata::kNoOverride ||
-                !compiled_profile->sheet_overrides.empty() ||
-                !compiled_profile->sheet_window_remaps.empty() ||
-                !compiled_profile->expanded_palette_words.empty() ||
-                compiled_profile->door_frames.has_value();
-            if (is_light_world_kit) {
-              req.wall_kit_preview_mode =
-                  zelda3::Room::WallKitPreviewMode::kDisabled;
-            }
-          }
-        }
-      }
+      req.abyss_style_preview =
+          std::make_shared<zelda3::abyss_gbc::StyleView>(abyss_room_view->view);
     }
   }
 

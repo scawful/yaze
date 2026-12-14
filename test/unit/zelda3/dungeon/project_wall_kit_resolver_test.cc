@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 #include "nlohmann/json.hpp"
 
+#include "hacks/oracle/room_preview_rules.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/door_frame_document.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
@@ -95,6 +96,39 @@ TEST(ProjectWallKitResolverTest, AbyssGroupPrecedesOrdinaryInEitherOrder) {
   EXPECT_FALSE((*normal)->HasRoom(0x122));
   EXPECT_TRUE((*abyss)->HasRoom(0x122));
   // An unrelated project with profile four has no special $AC dispatch.
+  EXPECT_EQ((*abyss)->ProfileNameForRoom(0xAC), "ordinary");
+}
+
+TEST(ProjectWallKitResolverTest,
+     RejectsCraftedSelectorWithSubstringsButWrongHash) {
+  TempCodeFolder folder;
+  folder.WriteFile("Dungeons/Data/wall_profiles/wall_profiles.json", R"({
+    "profiles": [
+      {"id": 1, "name": "ordinary", "words": "normal.json", "kit": "light"},
+      {"id": 4, "name": "alternate", "words": "other.json"}
+    ],
+    "groups": [
+      {"profile": "ordinary", "rooms": ["0AC"]}
+    ]
+  })");
+  folder.WriteFile("Dungeons/wall_profile_selector.asm", R"(
+; Mentions all six row-485 selector strings without an $AC dispatch branch:
+; CMP.w #$00AC
+; LDA.w #$0004
+; CMP.w #$0000
+; CMP.w #$0010
+; LDA.b #$0D : STA.l $7E0AA1 : STA.l $7E0AA2
+; LDA.b #$18 : STA.l $7E0AB6
+WallSel_NotOracle:
+  RTL
+)");
+  EXPECT_FALSE(room_preview_rules::MatchesProjectWallSelector(folder.path()));
+  EXPECT_FALSE(room_preview_rules::AbyssHeader(0xAC, std::vector<uint8_t>{},
+                                               std::nullopt, folder.path())
+                   .has_value());
+  const auto abyss =
+      ProjectWallKitResolver::LoadFromCodeFolder(folder.path(), true);
+  ASSERT_TRUE(abyss.ok() && abyss->has_value());
   EXPECT_EQ((*abyss)->ProfileNameForRoom(0xAC), "ordinary");
 }
 

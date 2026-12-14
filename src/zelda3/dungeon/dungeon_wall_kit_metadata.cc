@@ -438,7 +438,9 @@ DungeonWallKitMetadata::LookupObjectWords(const Rom& rom, uint8_t profile_id,
 absl::StatusOr<std::optional<WallKitRoomProfile>>
 DungeonWallKitMetadata::ResolveProfile(const Rom& rom, uint8_t profile_id,
                                        std::optional<uint8_t> header_blockset,
-                                       std::optional<int> room_id) const {
+                                       std::optional<int> room_id,
+                                       bool abyss_world,
+                                       bool skip_header_overrides) const {
   if (room_id && (*room_id < 0 || *room_id >= room_count)) {
     return absl::OutOfRangeError("Compiled wall profile room is out of range");
   }
@@ -448,7 +450,7 @@ DungeonWallKitMetadata::ResolveProfile(const Rom& rom, uint8_t profile_id,
 
   WallKitRoomProfile result;
   result.profile_id = profile_id;
-  if (profile_id != 0) {
+  if (profile_id != 0 && !skip_header_overrides) {
     auto blockset_or = EffectiveBlocksetOverride(rom, profile_id);
     if (!blockset_or.ok()) {
       return blockset_or.status();
@@ -518,7 +520,10 @@ DungeonWallKitMetadata::ResolveProfile(const Rom& rom, uint8_t profile_id,
   };
 
   if (metadata_version >= 2) {
-    if (profile_id != 0) {
+    // In Eon Abyss ($7EF3CA == $40), runtime bypasses sync_style, sync remaps,
+    // sync streams, expanded palettes, and door-frame overrides while keeping
+    // wall words and unguarded row/room sheets.
+    if (profile_id != 0 && !abyss_world) {
       if (!HasValidTableBounds(bytes, profile_sync_style, profile_count)) {
         return MalformedDescriptorError();
       }
@@ -546,6 +551,21 @@ DungeonWallKitMetadata::ResolveProfile(const Rom& rom, uint8_t profile_id,
           return status;
         }
         result.sheet_overrides[remap_from] = std::move(pixels);
+      }
+    }
+
+    // In the Abyss, WallSel_RoomSheetTable runs before the $7EF3CA == $40
+    // sync_style guard and overrides row remaps; keep Light World unchanged.
+    if (abyss_world && room_id.has_value()) {
+      for (const auto& entry :
+           room_preview_rules::CompiledRoomSheetTableEntries(bytes, *room_id)) {
+        std::vector<uint8_t> pixels;
+        const absl::Status status =
+            decode_lz2_sheet_stream(entry.stream_snes, &pixels);
+        if (!status.ok()) {
+          return status;
+        }
+        result.sheet_overrides[entry.remap_from] = std::move(pixels);
       }
     }
 
@@ -817,13 +837,15 @@ DungeonWallKitMetadata::ResolveProfile(const Rom& rom, uint8_t profile_id,
 }
 
 absl::StatusOr<std::optional<WallKitRoomProfile>>
-DungeonWallKitMetadata::ResolveRoom(
-    const Rom& rom, int room_id, std::optional<uint8_t> header_blockset) const {
+DungeonWallKitMetadata::ResolveRoom(const Rom& rom, int room_id,
+                                    std::optional<uint8_t> header_blockset,
+                                    bool abyss_world) const {
   auto profile_or = EffectiveProfileId(rom, room_id);
   if (!profile_or.ok()) {
     return profile_or.status();
   }
-  return ResolveProfile(rom, *profile_or, header_blockset, room_id);
+  return ResolveProfile(rom, *profile_or, header_blockset, room_id,
+                        abyss_world);
 }
 
 }  // namespace yaze::zelda3

@@ -1,6 +1,7 @@
 #ifndef YAZE_HACKS_ORACLE_ROOM_PREVIEW_RULES_H_
 #define YAZE_HACKS_ORACLE_ROOM_PREVIEW_RULES_H_
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -17,6 +18,8 @@ namespace yaze::zelda3::room_preview_rules {
 
 inline constexpr std::string_view kWallSelector =
     "14cc74690001b57d1abdd48d8e7da7bc47d7ff8ed9e5f7bc284b7e246f90f044";
+inline constexpr std::string_view kWallSelectorCurrent =
+    "2f653b373a99e076a3be98319928a1ad3784893a6a2c523584ad9c3ce0d88c85";
 
 // WKPM describes the ordinary room table, but not WallSel_Common's
 // world-specific branches. Only interpret the extra table when both hooks,
@@ -79,7 +82,8 @@ inline bool MatchesAbyssHeader(const std::vector<uint8_t>& bytes) {
 inline bool MatchesProjectWallSelector(const std::filesystem::path& code) {
   const auto selector = core::ComputeSourceArtifactFileSha256(
       code / "Dungeons" / "wall_profile_selector.asm");
-  return selector.ok() && *selector == kWallSelector;
+  return selector.ok() &&
+         (*selector == kWallSelector || *selector == kWallSelectorCurrent);
 }
 
 // The caller selects the alternate world. Require the matching pre-crystal
@@ -97,6 +101,119 @@ inline std::optional<abyss_gbc::StyleView::Header> AbyssHeader(
   if (!verified)
     return std::nullopt;
   return abyss_gbc::StyleView::Header{0x0D, 0x0D, 0x18};
+}
+
+struct CompiledRoomSheetEntry {
+  uint8_t remap_from = 0;
+  uint32_t stream_snes = 0;
+};
+
+namespace detail {
+
+inline uint16_t ReadLe16(const std::vector<uint8_t>& bytes, size_t offset) {
+  return static_cast<uint16_t>(bytes[offset]) |
+         (static_cast<uint16_t>(bytes[offset + 1]) << 8);
+}
+
+inline uint32_t ReadLe24(const std::vector<uint8_t>& bytes, size_t offset) {
+  return static_cast<uint32_t>(bytes[offset]) |
+         (static_cast<uint32_t>(bytes[offset + 1]) << 8) |
+         (static_cast<uint32_t>(bytes[offset + 2]) << 16);
+}
+
+inline bool TryLoRomSpan(const std::vector<uint8_t>& bytes, uint32_t snes,
+                         size_t count, size_t* out_pc) {
+  const uint8_t bank = static_cast<uint8_t>((snes >> 16) & 0xFFu);
+  const uint16_t addr = static_cast<uint16_t>(snes & 0xFFFFu);
+  if (bank == 0x7Eu || bank == 0x7Fu || addr < 0x8000u)
+    return false;
+  if (count > 0x10000u - static_cast<size_t>(addr))
+    return false;
+  const size_t pc = static_cast<size_t>(bank & 0x7Fu) * 0x8000u +
+                    static_cast<size_t>(addr - 0x8000u);
+  if (pc > bytes.size() || count > bytes.size() - pc)
+    return false;
+  if (out_pc != nullptr)
+    *out_pc = pc;
+  return true;
+}
+
+}  // namespace detail
+
+// Decode the unguarded WallSel_RoomSheetTable scan inside WallSel_RemapBg
+// (reached via $00:E78F -> GfxSheet_GetPtr_BgCA -> JSL WallSel_RemapBg).
+// These entries run before the $7EF3CA == $40 Abyss guard in WallSel_RemapBg
+// and are not carried by the WSR3 descriptor.
+inline std::vector<CompiledRoomSheetEntry> CompiledRoomSheetTableEntries(
+    const std::vector<uint8_t>& bytes, int room) {
+  std::vector<CompiledRoomSheetEntry> entries;
+  if (room < 0 || room > 0xFFFF || bytes.size() < 0x6793 ||
+      bytes[0x678F] != 0x22) {
+    return entries;
+  }
+  size_t bg_pc = 0;
+  if (!detail::TryLoRomSpan(bytes, detail::ReadLe24(bytes, 0x6790), 9, &bg_pc))
+    return entries;
+  const size_t bg_limit = std::min(bytes.size(), bg_pc + 64);
+  size_t remap_pc = 0;
+  for (size_t p = bg_pc; p + 9 <= bg_limit; ++p) {
+    if (bytes[p] == 0x22 && bytes[p + 4] == 0xC2 && bytes[p + 5] == 0x10 &&
+        bytes[p + 6] == 0xFA && bytes[p + 7] == 0x28 && bytes[p + 8] == 0x6B) {
+      if (detail::TryLoRomSpan(bytes, detail::ReadLe24(bytes, p + 1), 71,
+                               &remap_pc)) {
+        break;
+      }
+    }
+  }
+  if (remap_pc == 0)
+    return entries;
+  if (bytes[remap_pc] != 0xAF || bytes[remap_pc + 1] != 0x1B ||
+      bytes[remap_pc + 2] != 0x00 || bytes[remap_pc + 3] != 0x7E ||
+      bytes[remap_pc + 4] != 0xD0 || bytes[remap_pc + 5] != 0x01 ||
+      bytes[remap_pc + 6] != 0x6B || bytes[remap_pc + 7] != 0x5A ||
+      bytes[remap_pc + 8] != 0xDA || bytes[remap_pc + 9] != 0xE0 ||
+      bytes[remap_pc + 10] != 0x00 || bytes[remap_pc + 11] != 0x01 ||
+      bytes[remap_pc + 12] != 0xB0 || bytes[remap_pc + 14] != 0xA2 ||
+      bytes[remap_pc + 15] != 0x00 || bytes[remap_pc + 16] != 0x00 ||
+      bytes[remap_pc + 17] != 0xE0 || bytes[remap_pc + 20] != 0xB0 ||
+      bytes[remap_pc + 22] != 0xAF || bytes[remap_pc + 23] != 0xA0 ||
+      bytes[remap_pc + 24] != 0x00 || bytes[remap_pc + 25] != 0x7E ||
+      bytes[remap_pc + 26] != 0xDF || bytes[remap_pc + 30] != 0xD0 ||
+      bytes[remap_pc + 32] != 0xAF || bytes[remap_pc + 33] != 0xA1 ||
+      bytes[remap_pc + 34] != 0x00 || bytes[remap_pc + 35] != 0x7E ||
+      bytes[remap_pc + 36] != 0xDF || bytes[remap_pc + 40] != 0xD0 ||
+      bytes[remap_pc + 42] != 0xA3 || bytes[remap_pc + 43] != 0x01 ||
+      bytes[remap_pc + 44] != 0xDF || bytes[remap_pc + 48] != 0xD0 ||
+      bytes[remap_pc + 50] != 0xBF || bytes[remap_pc + 54] != 0x85 ||
+      bytes[remap_pc + 55] != 0xC8 || bytes[remap_pc + 56] != 0xBF ||
+      bytes[remap_pc + 60] != 0x85 || bytes[remap_pc + 61] != 0xC9 ||
+      bytes[remap_pc + 62] != 0xBF || bytes[remap_pc + 66] != 0x85 ||
+      bytes[remap_pc + 67] != 0xCA || bytes[remap_pc + 68] != 0xFA ||
+      bytes[remap_pc + 69] != 0x7A || bytes[remap_pc + 70] != 0x6B) {
+    return entries;
+  }
+  const uint16_t table_bytes = detail::ReadLe16(bytes, remap_pc + 18);
+  const uint32_t table_snes = detail::ReadLe24(bytes, remap_pc + 27);
+  if (table_bytes == 0 || (table_bytes % 6) != 0 ||
+      detail::ReadLe24(bytes, remap_pc + 37) != table_snes + 1 ||
+      detail::ReadLe24(bytes, remap_pc + 45) != table_snes + 2 ||
+      detail::ReadLe24(bytes, remap_pc + 51) != table_snes + 3 ||
+      detail::ReadLe24(bytes, remap_pc + 57) != table_snes + 4 ||
+      detail::ReadLe24(bytes, remap_pc + 63) != table_snes + 5) {
+    return entries;
+  }
+  size_t table_pc = 0;
+  if (!detail::TryLoRomSpan(bytes, table_snes, table_bytes, &table_pc))
+    return entries;
+  for (size_t off = 0; off < table_bytes; off += 6) {
+    if (detail::ReadLe16(bytes, table_pc + off) ==
+        static_cast<uint16_t>(room)) {
+      entries.push_back(
+          CompiledRoomSheetEntry{bytes[table_pc + off + 2],
+                                 detail::ReadLe24(bytes, table_pc + off + 3)});
+    }
+  }
+  return entries;
 }
 
 // WSR3 does not describe the extra dispatch in WallSel_Sub1, the palette
