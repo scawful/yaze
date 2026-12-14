@@ -742,16 +742,18 @@ TEST(ExpandedTablesLayoutTest, PreOosxOverflowNativeEndpointSaveAndGuards) {
   rom::NativeOverworldEndpointEdits out_of_range;
   out_of_range.entrances.push_back(
       {256, {0xFFFF, 0xFFFF, 0xFF}, {0x006F, 0x029E, 0x85}});
-  EXPECT_EQ(
-      rom::PlanNativeOverworldEndpointSave(fixture.bytes, out_of_range).code(),
-      absl::StatusCode::kOutOfRange);
+  EXPECT_EQ(rom::PlanNativeOverworldEndpointSave(fixture.bytes, out_of_range)
+                .status()
+                .code(),
+            absl::StatusCode::kOutOfRange);
 
   rom::NativeOverworldEndpointEdits wipe_slot0;
   wipe_slot0.entrances.push_back(
       {129, {0x0063, 0x035C, 0x33}, {0xFFFF, 0xFFFF, 0xFF}});
-  EXPECT_EQ(
-      rom::PlanNativeOverworldEndpointSave(fixture.bytes, wipe_slot0).code(),
-      absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(rom::PlanNativeOverworldEndpointSave(fixture.bytes, wipe_slot0)
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
 }
 
 }  // namespace
