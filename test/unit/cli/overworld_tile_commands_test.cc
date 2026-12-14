@@ -3759,10 +3759,11 @@ TEST_P(OverworldEndpointPlanTest, PreOosxOverflowGetSetAndPlanEntrances) {
 
   // 3. overworld-apply-endpoint-plan edits live overflow row 132 cleanly.
   {
-    Rom::LoadOptions options;
-    options.load_resource_labels = false;
-    ASSERT_TRUE(rom_.LoadFromData(f.bytes, options).ok());
-    original_ = f.bytes;
+    // The plan handler re-reads input_ and refuses a stale in-memory copy,
+    // so publish the pre-OOSX overflow bytes to that path first.
+    test::native_overworld::WriteBytes(input_, f.bytes);
+    ASSERT_TRUE(rom_.LoadFromFile(input_.string()).ok());
+    original_ = rom_.vector();
     const std::vector<uint8_t> row132_bytes = {0x18, 0x00, 0xBC, 0x10, 0x87};
     nlohmann::json plan = {
         {"schema", "yaze.overworld-endpoint-plan.v1"},
@@ -3785,7 +3786,8 @@ TEST_P(OverworldEndpointPlanTest, PreOosxOverflowGetSetAndPlanEntrances) {
                                    {"entrance_id", 0x87}}}}})},
         {"returns", nlohmann::json::array()}};
     std::string plan_out;
-    ASSERT_TRUE(Run(plan, true, {}, true, &plan_out).ok()) << plan_out;
+    const absl::Status plan_status = Run(plan, true, {}, true, &plan_out);
+    ASSERT_TRUE(plan_status.ok()) << plan_status << " " << plan_out;
     EXPECT_EQ(nlohmann::json::parse(
                   plan_out)["Overworld Endpoint Plan"]["changed_bytes"],
               3);
