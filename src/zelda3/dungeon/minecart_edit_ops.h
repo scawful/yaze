@@ -107,6 +107,45 @@ SwitchChannelChangePreview PreviewSwitchChannelChange(
 absl::StatusOr<std::vector<Sprite>> PlanSetSpriteSwitchChannel(
     const Room& room, size_t sprite_index, int new_channel);
 
+// One custom-collision rail cell rewritten to a new rail behavior, e.g. a
+// curated corner promoted to a SwitchTrack junction ($D0-$D3).
+struct TrackCellEditPlan {
+  int room_id = 0;
+  int tile_x = 0;
+  int tile_y = 0;
+  uint8_t old_value = 0;
+  bool old_override = false;
+  uint8_t new_value = 0;
+  bool changed = false;
+  // Ports of drawn track objects (0x31, 0x32 T-junctions, 0x57-0x5A) that
+  // cover the cell; 0 when the cell is rail only through custom collision.
+  uint8_t drawn_ports = 0;
+  // Ports the new behavior exposes (both states for a switch).
+  uint8_t required_ports = 0;
+  // Required ports whose neighboring rail accepts the connection.
+  uint8_t connected_ports = 0;
+  // Switch tiles only: a $B0 SwitchTrack sprite sits on this 16px cell.
+  bool switch_track_sprite = false;
+  CustomCollisionMap collision_after;
+  std::vector<std::string> warnings;
+};
+
+// Converts a requested corner to its switch ($B2->$D0, $B3->$D1, $B4->$D2,
+// $B5->$D3); returns 0 for any other value.
+uint8_t MinecartSwitchForCorner(uint8_t corner_tile);
+
+// Plans a single-cell rail behavior edit against `room.custom_collision()`.
+// Only `(tile_x, tile_y)` changes in `collision_after`; every other override
+// (stops, corners, explicit floor) is carried over byte for byte. Refuses
+// cells outside the 64x64 grid, cells that are neither drawn track nor a rail
+// override, stop cells ($B7-$BA, owned by the dock tools) and targets outside
+// $B0-$B6/$BB-$BE/$D0-$D3. Missing legs and a missing $B0 sprite are warnings:
+// the behavior is still written so a later leg or sprite edit can complete it.
+// Room objects, sprites and custom collision must already be loaded.
+absl::StatusOr<TrackCellEditPlan> PlanSetTrackCell(const Room& room, int tile_x,
+                                                   int tile_y,
+                                                   uint8_t new_value);
+
 }  // namespace yaze::zelda3
 
 #endif  // YAZE_ZELDA3_DUNGEON_MINECART_EDIT_OPS_H_

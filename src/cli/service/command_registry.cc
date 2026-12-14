@@ -332,6 +332,17 @@ void CommandRegistry::RegisterHandlers(
             "z3ed dungeon-set-collision-tile --room=0xB8 "
             "--tiles=\"10,5,0xB7;50,45,0xBA\" --write "
             "--rom=/tmp/oos-work.sfc --format=json"};
+      } else if (name == "dungeon-set-track-cell") {
+        metadata.description =
+            "Rewrite exactly one minecart rail collision cell (corner to "
+            "$D0-$D3 switch, T-junction, straight) with a JSON diff and "
+            "cold readback; refuses out-of-room, non-rail and stop cells "
+            "(dry-run by default)";
+        metadata.examples = {
+            "z3ed dungeon-set-track-cell --room=0xD9 --x=18 --y=8 "
+            "--type=switch --dry-run --rom=/tmp/oos-work.sfc --format=json",
+            "z3ed dungeon-set-track-cell --room=0xD9 --x=18 --y=8 "
+            "--type=0xD0 --write --rom=/tmp/oos-work.sfc --format=json"};
       } else if (name == "dungeon-set-entrance") {
         metadata.description =
             "Update regular dungeon entrance fields in vanilla or expanded "

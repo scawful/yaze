@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -834,6 +835,208 @@ absl::StatusOr<std::vector<Sprite>> PlanSetSpriteSwitchChannel(
   }
   target.set_subtype(new_channel);
   return sprites;
+}
+
+namespace {
+
+constexpr int kTrackGrid = 64;
+
+bool IsSettableTrackBehavior(uint8_t value) {
+  return (value >= 0xB0 && value <= 0xB6) || (value >= 0xBB && value <= 0xBE) ||
+         (value >= 0xD0 && value <= 0xD3);
+}
+
+std::string FormatPorts(uint8_t ports) {
+  std::string out;
+  for (uint8_t dir : {kMinecartDirNorth, kMinecartDirSouth, kMinecartDirWest,
+                      kMinecartDirEast}) {
+    if ((ports & dir) == 0) {
+      continue;
+    }
+    if (!out.empty()) {
+      out += ",";
+    }
+    out += MinecartDirName(dir);
+  }
+  return out.empty() ? "none" : out;
+}
+
+// Ports drawn by track objects at each collision cell. Matches the footprints
+// the minecart audit uses: 2x2 for 0x31/0x32, a run of 2x2 for 0x57-0x5A.
+std::array<uint8_t, kTrackGrid * kTrackGrid> DrawnTrackPorts(
+    const std::vector<RoomObject>& objects) {
+  std::array<uint8_t, kTrackGrid * kTrackGrid> ports{};
+  for (const auto& obj : objects) {
+    const int subtype = obj.size_ & 0x1F;
+    if (!IsMinecartTrackVisualObject(obj.id_, subtype)) {
+      continue;
+    }
+    int w = 2;
+    int h = 2;
+    if (IsResizableMinecartTrackObject(obj.id_)) {
+      const int span = ((obj.size_ & 0x0F) + 1) * 2;
+      (IsResizableHorizontalMinecartTrack(obj.id_) ? w : h) = span;
+    }
+    const uint8_t mask = MinecartTrackVisualDirMask(obj.id_, subtype);
+    for (int dy = 0; dy < h; ++dy) {
+      for (int dx = 0; dx < w; ++dx) {
+        const int gx = obj.x_ + dx;
+        const int gy = obj.y_ + dy;
+        if (gx >= 0 && gx < kTrackGrid && gy >= 0 && gy < kTrackGrid) {
+          ports[static_cast<size_t>(gy * kTrackGrid + gx)] |= mask;
+        }
+      }
+    }
+  }
+  return ports;
+}
+
+}  // namespace
+
+uint8_t MinecartSwitchForCorner(uint8_t corner_tile) {
+  switch (corner_tile) {
+    case 0xB2:
+      return 0xD0;
+    case 0xB3:
+      return 0xD1;
+    case 0xB4:
+      return 0xD2;
+    case 0xB5:
+      return 0xD3;
+    default:
+      return 0;
+  }
+}
+
+absl::StatusOr<TrackCellEditPlan> PlanSetTrackCell(const Room& room, int tile_x,
+                                                   int tile_y,
+                                                   uint8_t new_value) {
+  if (tile_x < 0 || tile_x >= kTrackGrid || tile_y < 0 ||
+      tile_y >= kTrackGrid) {
+    return absl::OutOfRangeError(
+        absl::StrFormat("Cell (%d,%d) is outside the 64x64 room collision grid",
+                        tile_x, tile_y));
+  }
+  if (!IsSettableTrackBehavior(new_value)) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "0x%02X is not a settable rail behavior; use $B0-$B6, $BB-$BE or "
+        "$D0-$D3 (stops $B7-$BA belong to dungeon-minecart-attach-dock)",
+        new_value));
+  }
+
+  const CustomCollisionMap& before = room.custom_collision();
+  const size_t offset = static_cast<size_t>(tile_y * kTrackGrid + tile_x);
+  const auto drawn = DrawnTrackPorts(room.GetTileObjects());
+
+  TrackCellEditPlan plan;
+  plan.room_id = room.id();
+  plan.tile_x = tile_x;
+  plan.tile_y = tile_y;
+  plan.old_override = before.HasOverride(offset);
+  plan.old_value = plan.old_override ? before.tiles[offset] : 0;
+  plan.new_value = new_value;
+  plan.drawn_ports = drawn[offset];
+  plan.required_ports = MinecartCollisionTileDirMask(new_value);
+
+  if (plan.old_override) {
+    if (plan.old_value >= 0xB7 && plan.old_value <= 0xBA) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Cell (%d,%d) holds stop 0x%02X; stops are protected (move docks "
+          "with dungeon-minecart-attach-dock)",
+          tile_x, tile_y, plan.old_value));
+    }
+    if (!IsSettableTrackBehavior(plan.old_value)) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Cell (%d,%d) holds non-rail collision 0x%02X; refusing to replace "
+          "it with rail behavior",
+          tile_x, tile_y, plan.old_value));
+    }
+  } else if (plan.drawn_ports == kMinecartDirNone) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Cell (%d,%d) is not a rail cell: no drawn track object and no rail "
+        "collision override",
+        tile_x, tile_y));
+  }
+
+  plan.changed = !plan.old_override || plan.old_value != new_value;
+  plan.collision_after = before;
+  plan.collision_after.SetOverride(offset, new_value);
+
+  // A leg is connected when the adjacent rail (one or two cells out, since
+  // track pieces are 16px) accepts travel back toward this cell.
+  for (uint8_t dir : {kMinecartDirNorth, kMinecartDirSouth, kMinecartDirWest,
+                      kMinecartDirEast}) {
+    if ((plan.required_ports & dir) == 0) {
+      continue;
+    }
+    const int dx = dir == kMinecartDirEast   ? 1
+                   : dir == kMinecartDirWest ? -1
+                                             : 0;
+    const int dy = dir == kMinecartDirSouth   ? 1
+                   : dir == kMinecartDirNorth ? -1
+                                              : 0;
+    const uint8_t back = OppositeMinecartDir(dir);
+    for (int step = 1; step <= 2; ++step) {
+      const int nx = tile_x + dx * step;
+      const int ny = tile_y + dy * step;
+      if (nx < 0 || nx >= kTrackGrid || ny < 0 || ny >= kTrackGrid) {
+        break;
+      }
+      const size_t n = static_cast<size_t>(ny * kTrackGrid + nx);
+      uint8_t ports = drawn[n];
+      if (before.HasOverride(n)) {
+        ports |= MinecartCollisionTileDirMask(before.tiles[n]);
+      }
+      if ((ports & back) != 0) {
+        plan.connected_ports |= dir;
+        break;
+      }
+    }
+  }
+
+  const uint8_t undrawn = plan.required_ports & ~plan.drawn_ports;
+  if (plan.drawn_ports == kMinecartDirNone) {
+    plan.warnings.push_back(absl::StrFormat(
+        "No drawn track object covers (%d,%d); the rail exists only in custom "
+        "collision",
+        tile_x, tile_y));
+  } else if (undrawn != 0) {
+    plan.warnings.push_back(absl::StrFormat(
+        "Drawn track at (%d,%d) shows %s but 0x%02X needs %s; draw the %s leg "
+        "(dungeon-minecart-draw-rail --crossing junction) so graphics match "
+        "behavior",
+        tile_x, tile_y, FormatPorts(plan.drawn_ports), new_value,
+        FormatPorts(plan.required_ports), FormatPorts(undrawn)));
+  }
+  const uint8_t unconnected = plan.required_ports & ~plan.connected_ports;
+  if (unconnected != 0) {
+    plan.warnings.push_back(
+        absl::StrFormat("No neighboring rail accepts the %s leg of (%d,%d)",
+                        FormatPorts(unconnected), tile_x, tile_y));
+  }
+
+  if (new_value >= 0xD0 && new_value <= 0xD3) {
+    for (const auto& sprite : room.GetSprites()) {
+      if (!sprite.deleted() && sprite.id() == kMinecartSwitchTrackSpriteId &&
+          sprite.x() * 2 == tile_x && sprite.y() * 2 == tile_y) {
+        plan.switch_track_sprite = true;
+        break;
+      }
+    }
+    if ((tile_x & 1) != 0 || (tile_y & 1) != 0) {
+      plan.warnings.push_back(absl::StrFormat(
+          "Switch cell (%d,%d) is not 16px aligned; the cart only matches a "
+          "$B0 SwitchTrack sprite on even cells",
+          tile_x, tile_y));
+    } else if (!plan.switch_track_sprite) {
+      plan.warnings.push_back(absl::StrFormat(
+          "No $B0 SwitchTrack sprite at sprite cell (%d,%d); without it the "
+          "cart keeps its heading over the cell (place one, then "
+          "dungeon-minecart-link-switch)",
+          tile_x / 2, tile_y / 2));
+    }
+  }
+  return plan;
 }
 
 }  // namespace yaze::zelda3

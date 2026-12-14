@@ -118,6 +118,8 @@ struct TrackCollisionResult {
   int stop_count = 0;
   int corner_count = 0;
   int switch_count = 0;
+  // --promote-switch cells that were not a generated corner (no switch made).
+  std::vector<std::pair<int, int>> unmatched_switch_promotions;
   std::string ascii_visualization;
 };
 

@@ -566,8 +566,10 @@ absl::StatusOr<TrackCollisionResult> GenerateTrackCollision(
 
   // Step 3: Apply switch promotions.
   for (const auto& [sx, sy] : options.switch_promotions) {
-    if (sx < 0 || sx >= kGridSize || sy < 0 || sy >= kGridSize)
+    if (sx < 0 || sx >= kGridSize || sy < 0 || sy >= kGridSize) {
+      result.unmatched_switch_promotions.emplace_back(sx, sy);
       continue;
+    }
     size_t idx = sy * kGridSize + sx;
     uint8_t tile = result.collision_map.tiles[idx];
     if (IsCornerTile(tile)) {
@@ -575,6 +577,8 @@ absl::StatusOr<TrackCollisionResult> GenerateTrackCollision(
           PromoteCornerToSwitch(static_cast<TrackTileType>(tile)));
       result.corner_count--;
       result.switch_count++;
+    } else {
+      result.unmatched_switch_promotions.emplace_back(sx, sy);
     }
   }
 

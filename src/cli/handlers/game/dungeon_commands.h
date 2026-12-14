@@ -296,6 +296,36 @@ class DungeonGenerateTrackCollisionCommandHandler
                        resources::OutputFormatter& formatter) override;
 };
 
+/**
+ * @brief Rewrite one existing minecart rail collision cell.
+ *
+ * Changes exactly one custom-collision cell (e.g. a corner promoted to a
+ * SwitchTrack junction $D0-$D3) and carries every other override over
+ * unchanged. Refuses out-of-room, non-rail and stop cells. Dry-run by default;
+ * --write commits, reopens the collision and fails unless exactly the
+ * requested cell differs.
+ */
+class DungeonSetTrackCellCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const { return "dungeon-set-track-cell"; }
+  std::string GetDescription() const {
+    return "Set one minecart rail collision cell (e.g. promote a corner to a "
+           "$D0-$D3 switch) without regenerating the room";
+  }
+  std::string GetUsage() const {
+    return "dungeon-set-track-cell --room <hex> --x <0..63> --y <0..63> "
+           "--type <switch|0xB0..0xB6|0xBB..0xBE|0xD0..0xD3> "
+           "[--dry-run|--write] [--format <json|text>]";
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    return parser.RequireArgs({"room", "x", "y", "type"});
+  }
+
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze

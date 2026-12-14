@@ -24,6 +24,7 @@
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_object.h"
+#include "zelda3/dungeon/track_collision_generator.h"
 
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -394,6 +395,188 @@ TEST(DungeonTrackCollisionCommandsTest,
   EXPECT_NE(room1->tiles[(20 * 64) + 20], 0);
   EXPECT_EQ(reopened.vector(), rom.vector());
   ExpectValidJson(output);
+}
+
+// Curated room-0 collision around the 2x2 rail object drawn at (10,10): a
+// corner on the rail, a stop, an explicit floor, and non-rail collision on a
+// rail cell. Room 1 keeps its own one-cell map as an unaffected control.
+constexpr int kCornerCell = (10 * 64) + 10;
+constexpr int kStopCell = (12 * 64) + 4;
+constexpr int kFloorCell = (30 * 64) + 30;
+constexpr int kNonRailOnRailCell = (11 * 64) + 11;
+
+void SeedCuratedTrackCollision(Rom* rom) {
+  zelda3::CustomCollisionMap room0;
+  room0.SetOverride(kCornerCell, 0xB2);
+  room0.SetOverride(kStopCell, 0xB9);
+  room0.SetOverride(kFloorCell, 0x00);
+  room0.SetOverride(kNonRailOnRailCell, 0x02);
+  ASSERT_TRUE(zelda3::WriteTrackCollision(rom, 0, room0).ok());
+  zelda3::CustomCollisionMap room1;
+  room1.SetOverride((20 * 64) + 20, 0xB5);
+  ASSERT_TRUE(zelda3::WriteTrackCollision(rom, 1, room1).ok());
+  rom->set_dirty(false);
+}
+
+std::vector<int> ChangedCells(const zelda3::CustomCollisionMap& a,
+                              const zelda3::CustomCollisionMap& b) {
+  std::vector<int> cells;
+  for (int i = 0; i < 64 * 64; ++i) {
+    if (a.HasOverride(i) != b.HasOverride(i) ||
+        (a.HasOverride(i) && a.tiles[i] != b.tiles[i])) {
+      cells.push_back(i);
+    }
+  }
+  return cells;
+}
+
+// Failing example (z3ed_missing_ops 2026-12-14, room 0xD9): a promotion that
+// misses a generated corner used to write a regenerated map with no switch,
+// replacing the curated cells. It must now fail before writing.
+TEST(DungeonTrackCollisionCommandsTest,
+     UnmatchedPromoteSwitchFailsWithoutRewritingCuratedCollision) {
+  Rom rom;
+  InitializeTrackCollisionRom(&rom);
+  SeedCuratedTrackCollision(&rom);
+  const std::vector<uint8_t> before = rom.vector();
+
+  handlers::DungeonGenerateTrackCollisionCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--mock-rom", "--room=0x00", "--promote-switch=40,40",
+                   "--write", "--format=json"},
+                  &rom, &output);
+
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  EXPECT_THAT(std::string(status.message()),
+              HasSubstr("dungeon-set-track-cell"));
+  EXPECT_THAT(output, HasSubstr("unmatched_switch_promotions"));
+  EXPECT_THAT(output, HasSubstr("existing_cells_changed"));
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+}
+
+TEST(DungeonTrackCollisionCommandsTest, PromoteSwitchParsesDecimalCells) {
+  Rom rom;
+  InitializeTrackCollisionRom(&rom);
+
+  handlers::DungeonGenerateTrackCollisionCommandHandler handler;
+  std::string output;
+  // (10,10) is the generated top-left corner of the 2x2 rail; as hex it
+  // would be (16,16), an empty cell.
+  const absl::Status status =
+      handler.Run({"--room=0x00", "--promote-switch=10,10", "--format=json"},
+                  &rom, &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_THAT(output, HasSubstr("\"switch_count\": 1"));
+  EXPECT_FALSE(handler
+                   .Run({"--room=0x00", "--promote-switch=10", "--format=json"},
+                        &rom, &output)
+                   .ok());
+}
+
+TEST(DungeonTrackCollisionCommandsTest,
+     SetTrackCellPromotesOneCornerAndKeepsEveryOtherCell) {
+  Rom rom;
+  InitializeTrackCollisionRom(&rom);
+  SeedCuratedTrackCollision(&rom);
+  auto room0_before = zelda3::LoadCustomCollisionMap(&rom, 0);
+  auto room1_before = zelda3::LoadCustomCollisionMap(&rom, 1);
+  ASSERT_TRUE(room0_before.ok() && room1_before.ok());
+
+  handlers::DungeonSetTrackCellCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--mock-rom", "--room=0x00", "--x=10", "--y=10",
+                   "--type=switch", "--write", "--format=json"},
+                  &rom, &output);
+
+  ASSERT_TRUE(status.ok()) << status << "\n" << output;
+  const auto report = nlohmann::json::parse(output);
+  EXPECT_EQ(report["new_tile"], "0xD0");
+  EXPECT_EQ(report["cells_changed"], 1);
+  EXPECT_EQ(report["readback_cells_changed"], 1);
+  ASSERT_EQ(report["diff"].size(), 1u);
+  EXPECT_EQ(report["diff"][0]["before"], "0xB2");
+  EXPECT_EQ(report["diff"][0]["after"], "0xD0");
+  // The drawn 0x31 LR piece has no south leg and no $B0 sprite: warn only.
+  EXPECT_FALSE(report["warnings"].empty());
+
+  auto room0_after = zelda3::LoadCustomCollisionMap(&rom, 0);
+  auto room1_after = zelda3::LoadCustomCollisionMap(&rom, 1);
+  ASSERT_TRUE(room0_after.ok() && room1_after.ok());
+  EXPECT_EQ(ChangedCells(*room0_before, *room0_after),
+            std::vector<int>{kCornerCell});
+  EXPECT_EQ(room0_after->tiles[kCornerCell], 0xD0);
+  EXPECT_EQ(room0_after->tiles[kStopCell], 0xB9);
+  EXPECT_TRUE(room0_after->HasOverride(kFloorCell));
+  EXPECT_EQ(room0_after->tiles[kNonRailOnRailCell], 0x02);
+  // Unaffected control: the other room's map is untouched.
+  EXPECT_TRUE(ChangedCells(*room1_before, *room1_after).empty());
+}
+
+TEST(DungeonTrackCollisionCommandsTest, SetTrackCellDryRunLeavesRomUnchanged) {
+  Rom rom;
+  InitializeTrackCollisionRom(&rom);
+  SeedCuratedTrackCollision(&rom);
+  const std::vector<uint8_t> before = rom.vector();
+
+  handlers::DungeonSetTrackCellCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--room=0x00", "--x=10", "--y=10", "--type=0xD0",
+                   "--dry-run", "--format=json"},
+                  &rom, &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  const auto report = nlohmann::json::parse(output);
+  EXPECT_EQ(report["mode"], "dry-run");
+  EXPECT_EQ(report["diff"].size(), 1u);
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+}
+
+TEST(DungeonTrackCollisionCommandsTest,
+     SetTrackCellRefusesOutOfRoomNonRailAndStopCells) {
+  Rom rom;
+  InitializeTrackCollisionRom(&rom);
+  SeedCuratedTrackCollision(&rom);
+  const std::vector<uint8_t> before = rom.vector();
+
+  handlers::DungeonSetTrackCellCommandHandler handler;
+  std::string output;
+  struct Case {
+    std::vector<std::string> args;
+    absl::StatusCode code;
+  };
+  const std::vector<Case> cases = {
+      // Outside the 64x64 grid.
+      {{"--x=64", "--y=10", "--type=0xD0"}, absl::StatusCode::kOutOfRange},
+      // No drawn rail and no rail override.
+      {{"--x=40", "--y=40", "--type=0xD0"},
+       absl::StatusCode::kFailedPrecondition},
+      // Drawn rail cell whose curated collision is not rail behavior.
+      {{"--x=11", "--y=11", "--type=0xD0"},
+       absl::StatusCode::kFailedPrecondition},
+      // Stops belong to the dock tools.
+      {{"--x=4", "--y=12", "--type=0xD0"},
+       absl::StatusCode::kFailedPrecondition},
+      // A stop is not a settable target.
+      {{"--x=10", "--y=10", "--type=0xB7"}, absl::StatusCode::kInvalidArgument},
+      // "switch" needs a corner override.
+      {{"--x=10", "--y=11", "--type=switch"},
+       absl::StatusCode::kFailedPrecondition},
+  };
+  for (const auto& test_case : cases) {
+    std::vector<std::string> args = {"--mock-rom", "--room=0x00", "--write",
+                                     "--format=json"};
+    args.insert(args.end(), test_case.args.begin(), test_case.args.end());
+    const absl::Status status = handler.Run(args, &rom, &output);
+    EXPECT_EQ(status.code(), test_case.code)
+        << test_case.args[0] << " " << test_case.args[1] << ": " << status;
+    EXPECT_EQ(rom.vector(), before);
+  }
 }
 
 }  // namespace

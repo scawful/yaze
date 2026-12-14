@@ -269,6 +269,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonStreamPlanCommandHandler>());
   handlers.push_back(
       std::make_unique<DungeonGenerateTrackCollisionCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonSetTrackCellCommandHandler>());
   handlers.push_back(std::make_unique<EntranceInfoCommandHandler>());
   handlers.push_back(std::make_unique<DungeonDiscoverCommandHandler>());
 

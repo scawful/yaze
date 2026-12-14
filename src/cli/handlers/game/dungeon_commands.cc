@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
@@ -42,6 +43,8 @@
 #include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/geometry/object_geometry.h"
+#include "zelda3/dungeon/minecart_edit_ops.h"
+#include "zelda3/dungeon/minecart_object_semantics.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/oosr2_room_inspection.h"
 #include "zelda3/dungeon/room.h"
@@ -215,6 +218,79 @@ absl::Status SaveTrackCollisionRom(Rom* rom,
 
   formatter.AddField("save_status", "saved");
   return absl::OkStatus();
+}
+
+// Decimal collision-cell coordinate; "0x" selects hex.
+bool ParseTrackCellCoord(absl::string_view token, int* out) {
+  token = absl::StripAsciiWhitespace(token);
+  if (absl::StartsWithIgnoreCase(token, "0x")) {
+    return ParseHexString(token, out);
+  }
+  return absl::SimpleAtoi(token, out);
+}
+
+// Cells whose explicit override differs between two collision maps.
+std::vector<int> DiffCollisionCells(const zelda3::CustomCollisionMap& a,
+                                    const zelda3::CustomCollisionMap& b) {
+  std::vector<int> cells;
+  for (int i = 0; i < 64 * 64; ++i) {
+    const bool ha = a.HasOverride(i);
+    const bool hb = b.HasOverride(i);
+    if (ha != hb || (ha && a.tiles[i] != b.tiles[i])) {
+      cells.push_back(i);
+    }
+  }
+  return cells;
+}
+
+// Fails before any write when a requested switch promotion did not land on a
+// generated corner: the regenerated map would otherwise be written without
+// the switch the caller asked for.
+absl::Status RequireSwitchPromotionsMatched(
+    int room_id, const zelda3::TrackCollisionResult& result,
+    resources::OutputFormatter& formatter) {
+  if (result.unmatched_switch_promotions.empty()) {
+    return absl::OkStatus();
+  }
+  formatter.BeginArray("unmatched_switch_promotions");
+  for (const auto& [x, y] : result.unmatched_switch_promotions) {
+    formatter.BeginObject();
+    formatter.AddField("x", x);
+    formatter.AddField("y", y);
+    if (x >= 0 && x < 64 && y >= 0 && y < 64) {
+      formatter.AddHexField("generated_tile",
+                            result.collision_map.tiles[y * 64 + x], 2);
+    }
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+  const auto& [x, y] = result.unmatched_switch_promotions.front();
+  return absl::FailedPreconditionError(absl::StrFormat(
+      "Room 0x%03X: --promote-switch (%d,%d) is not a generated corner, so no "
+      "switch was produced; nothing written. To change one curated cell use "
+      "dungeon-set-track-cell --room 0x%03X --x %d --y %d --type switch",
+      room_id, x, y, room_id, x, y));
+}
+
+// How many curated overrides the regenerated map would replace or drop.
+void ReportExistingCollisionDelta(Rom* rom, int room_id,
+                                  const zelda3::CustomCollisionMap& generated,
+                                  resources::OutputFormatter& formatter) {
+  auto existing = zelda3::LoadCustomCollisionMap(rom, room_id);
+  if (!existing.ok() || !existing->has_data) {
+    formatter.AddField("existing_cells_changed", 0);
+    return;
+  }
+  const int changed =
+      static_cast<int>(DiffCollisionCells(*existing, generated).size());
+  formatter.AddField("existing_cells_changed", changed);
+  if (changed > 0) {
+    formatter.AddField(
+        "existing_collision_warning",
+        absl::StrFormat("Regenerating replaces %d curated collision cell(s); "
+                        "use dungeon-set-track-cell for a single-cell edit",
+                        changed));
+  }
 }
 
 // Helper to load sprite registry from file if --sprite-registry flag is provided
@@ -1715,19 +1791,23 @@ absl::Status DungeonGenerateTrackCollisionCommandHandler::Execute(
   // Build generator options (shared by single and batch modes)
   zelda3::GeneratorOptions options;
 
-  // Parse --promote-switch X,Y pairs
+  // Parse --promote-switch X,Y pairs (space or ';' separated). Coordinates are
+  // decimal 8px collision cells like every other track command; a 0x prefix
+  // selects hex. Malformed pairs fail instead of being dropped.
   auto switch_str = parser.GetString("promote-switch");
   if (switch_str.has_value()) {
-    for (absl::string_view pair :
-         absl::StrSplit(switch_str.value(), ' ', absl::SkipEmpty())) {
+    for (absl::string_view pair : absl::StrSplit(
+             switch_str.value(), absl::ByAnyChar(" ;"), absl::SkipEmpty())) {
       std::vector<std::string> coords =
           absl::StrSplit(pair, ',', absl::SkipEmpty());
-      if (coords.size() == 2) {
-        int sx, sy;
-        if (ParseHexString(coords[0], &sx) && ParseHexString(coords[1], &sy)) {
-          options.switch_promotions.emplace_back(sx, sy);
-        }
+      int sx = 0;
+      int sy = 0;
+      if (coords.size() != 2 || !ParseTrackCellCoord(coords[0], &sx) ||
+          !ParseTrackCellCoord(coords[1], &sy)) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Invalid --promote-switch pair '%s'; expected X,Y", pair));
       }
+      options.switch_promotions.emplace_back(sx, sy);
     }
   }
 
@@ -1767,6 +1847,10 @@ absl::Status DungeonGenerateTrackCollisionCommandHandler::Execute(
   }
 
   bool is_batch = room_ids.size() > 1;
+  if (is_batch && !options.switch_promotions.empty()) {
+    return absl::InvalidArgumentError(
+        "--promote-switch names cells in one room; use it with --room");
+  }
   std::unique_ptr<ScopedRomTransaction> transaction;
   if (do_write) {
     transaction = std::make_unique<ScopedRomTransaction>(*rom);
@@ -1899,6 +1983,15 @@ absl::Status DungeonGenerateTrackCollisionCommandHandler::Execute(
     if (do_preserve_stops) {
       formatter.AddField("stops_preserved", true);
     }
+    ReportExistingCollisionDelta(rom, room_id, result->collision_map,
+                                 formatter);
+    if (auto status =
+            RequireSwitchPromotionsMatched(room_id, *result, formatter);
+        !status.ok()) {
+      formatter.AddField("error", std::string(status.message()));
+      formatter.EndObject();
+      return status;
+    }
 
     if (do_visualize || !do_write) {
       formatter.AddField("visualization", result->ascii_visualization);
@@ -1925,6 +2018,180 @@ absl::Status DungeonGenerateTrackCollisionCommandHandler::Execute(
     formatter.EndObject();
   }
 
+  return absl::OkStatus();
+}
+
+namespace {
+
+absl::StatusOr<uint8_t> ParseTrackCellType(absl::string_view spec,
+                                           uint8_t current_value,
+                                           bool current_override) {
+  const std::string lower =
+      absl::AsciiStrToLower(absl::StripAsciiWhitespace(spec));
+  if (lower == "switch") {
+    const uint8_t sw =
+        current_override ? zelda3::MinecartSwitchForCorner(current_value) : 0;
+    if (sw == 0) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "--type switch promotes a corner ($B2-$B5) override; the cell holds "
+          "%s. Pass an explicit 0xD0..0xD3",
+          current_override ? absl::StrFormat("0x%02X", current_value)
+                           : std::string("no override")));
+    }
+    return sw;
+  }
+  int value = 0;
+  if (!ParseHexString(lower, &value) || value < 0 || value > 0xFF) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Invalid --type '%s'; use switch or a hex rail value", spec));
+  }
+  return static_cast<uint8_t>(value);
+}
+
+void AddTrackCellJson(resources::OutputFormatter& formatter, int offset,
+                      const zelda3::CustomCollisionMap& before,
+                      const zelda3::CustomCollisionMap& after) {
+  formatter.BeginObject();
+  formatter.AddField("x", offset % 64);
+  formatter.AddField("y", offset / 64);
+  formatter.AddField("offset", offset);
+  formatter.AddField("before_override", before.HasOverride(offset));
+  formatter.AddHexField("before", before.tiles[offset], 2);
+  formatter.AddField("after_override", after.HasOverride(offset));
+  formatter.AddHexField("after", after.tiles[offset], 2);
+  formatter.EndObject();
+}
+
+}  // namespace
+
+absl::Status DungeonSetTrackCellCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+  const bool do_write = parser.HasFlag("write");
+  if (do_write && parser.HasFlag("dry-run")) {
+    return absl::InvalidArgumentError("Pass --dry-run or --write, not both");
+  }
+  int room_id = 0;
+  if (!ParseHexString(parser.GetString("room").value(), &room_id) ||
+      room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+    return absl::InvalidArgumentError("Invalid --room; expected a hex room ID");
+  }
+  int x = 0;
+  int y = 0;
+  if (!ParseTrackCellCoord(parser.GetString("x").value(), &x) ||
+      !ParseTrackCellCoord(parser.GetString("y").value(), &y)) {
+    return absl::InvalidArgumentError(
+        "Invalid --x/--y; expected decimal collision cells (0..63)");
+  }
+  RETURN_IF_ERROR(RefuseInvalidDungeonLayout(*rom));
+
+  zelda3::Room room = zelda3::LoadRoomHeaderFromRom(rom, room_id);
+  room.LoadObjects();
+  room.LoadSprites();
+  ASSIGN_OR_RETURN(const auto before_map,
+                   zelda3::LoadCustomCollisionMap(rom, room_id));
+  room.custom_collision() = before_map;
+
+  uint8_t current_value = 0;
+  bool current_override = false;
+  if (x >= 0 && x < 64 && y >= 0 && y < 64) {
+    const int offset = y * 64 + x;
+    current_override = before_map.HasOverride(offset);
+    current_value = before_map.tiles[offset];
+  }
+  ASSIGN_OR_RETURN(const uint8_t new_value,
+                   ParseTrackCellType(parser.GetString("type").value(),
+                                      current_value, current_override));
+  ASSIGN_OR_RETURN(const auto plan,
+                   zelda3::PlanSetTrackCell(room, x, y, new_value));
+
+  // The plan must change at most the requested cell; anything else is a bug.
+  const std::vector<int> planned =
+      DiffCollisionCells(before_map, plan.collision_after);
+  if (planned.size() > 1 ||
+      (planned.size() == 1 && planned.front() != y * 64 + x)) {
+    return absl::InternalError("Track cell plan touched other cells");
+  }
+
+  formatter.BeginObject("Set Track Cell");
+  formatter.AddHexField("room_id", room_id, 3);
+  formatter.AddField("mode", do_write ? "write" : "dry-run");
+  formatter.AddField("x", x);
+  formatter.AddField("y", y);
+  formatter.AddHexField("old_tile", plan.old_value, 2);
+  formatter.AddField("old_override", plan.old_override);
+  formatter.AddField("old_kind",
+                     plan.old_override
+                         ? zelda3::MinecartTrackTileKind(plan.old_value)
+                         : "drawn_track_only");
+  formatter.AddHexField("new_tile", plan.new_value, 2);
+  formatter.AddField("new_kind", zelda3::MinecartTrackTileKind(plan.new_value));
+  formatter.AddField("changed", plan.changed);
+  const auto add_ports = [&formatter](const char* name, uint8_t ports) {
+    formatter.BeginArray(name);
+    for (uint8_t dir : {zelda3::kMinecartDirNorth, zelda3::kMinecartDirSouth,
+                        zelda3::kMinecartDirWest, zelda3::kMinecartDirEast}) {
+      if ((ports & dir) != 0) {
+        formatter.AddArrayItem(zelda3::MinecartDirName(dir));
+      }
+    }
+    formatter.EndArray();
+  };
+  add_ports("drawn_ports", plan.drawn_ports);
+  add_ports("required_ports", plan.required_ports);
+  add_ports("connected_ports", plan.connected_ports);
+  if (zelda3::IsMinecartSwitchTile(plan.new_value)) {
+    formatter.AddField("switch_track_sprite", plan.switch_track_sprite);
+  }
+  formatter.AddField("cells_changed", static_cast<int>(planned.size()));
+  formatter.BeginArray("diff");
+  for (int offset : planned) {
+    AddTrackCellJson(formatter, offset, before_map, plan.collision_after);
+  }
+  formatter.EndArray();
+  formatter.BeginArray("warnings");
+  for (const auto& warning : plan.warnings) {
+    formatter.AddArrayItem(warning);
+  }
+  formatter.EndArray();
+
+  if (do_write && plan.changed) {
+    ScopedRomTransaction transaction(*rom);
+    auto write_status =
+        zelda3::WriteTrackCollision(rom, room_id, plan.collision_after);
+    if (!write_status.ok()) {
+      formatter.AddField("write_error", std::string(write_status.message()));
+      formatter.EndObject();
+      return write_status;
+    }
+    // Reopen from the mutated image: exactly the requested cell may differ.
+    auto reopened = zelda3::LoadCustomCollisionMap(rom, room_id);
+    if (!reopened.ok()) {
+      formatter.EndObject();
+      return reopened.status();
+    }
+    const std::vector<int> readback = DiffCollisionCells(before_map, *reopened);
+    formatter.AddField("readback_cells_changed",
+                       static_cast<int>(readback.size()));
+    if (readback != planned) {
+      formatter.EndObject();
+      return absl::InternalError(absl::StrFormat(
+          "Readback changed %d cell(s); expected exactly the requested cell",
+          static_cast<int>(readback.size())));
+    }
+    auto save_status = SaveTrackCollisionRom(rom, parser, formatter);
+    if (!save_status.ok()) {
+      formatter.EndObject();
+      return save_status;
+    }
+    transaction.Commit();
+    formatter.AddField("write_status", "success");
+  }
+
+  formatter.EndObject();
   return absl::OkStatus();
 }
 
