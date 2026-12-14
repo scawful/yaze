@@ -1134,5 +1134,145 @@ TEST(ExpandedEntityCatalogTest,
   EXPECT_EQ(bg2.GetTileAt(9, 10), 0x1C16);  // priority bit cleared
 }
 
+TEST(ExpandedEntityCatalogTest,
+     ProjectBuildRecipeAndCodeFolderSymbolsDeclareOosoWithoutRomMagic) {
+  const std::filesystem::path temp_root =
+      test::UniqueTempPath("ooso_build_sources", "");
+  std::filesystem::create_directories(temp_root / "Dungeons" / "Objects");
+  const absl::Cleanup cleanup = [&] {
+    std::error_code ec;
+    std::filesystem::remove_all(temp_root, ec);
+  };
+
+  // Control: empty sources and vanilla files declare no OOSO table.
+  ExpandedObjectBuildSources empty_sources;
+  EXPECT_FALSE(ProjectBuildDeclaresExpandedObjectTable(empty_sources));
+
+  const std::filesystem::path vanilla_sym = temp_root / "vanilla.sym";
+  {
+    std::ofstream out(vanilla_sym);
+    out << "00:8000 Reset\n01:873A Underworld_LoadRoom\n";
+  }
+  ExpandedObjectBuildSources vanilla_sources;
+  vanilla_sources.symbols_path = vanilla_sym;
+  vanilla_sources.code_folder = temp_root;
+  EXPECT_FALSE(ProjectBuildDeclaresExpandedObjectTable(vanilla_sources));
+
+  // .sym build output declaring Oracle_OOSO_Header at $73:9000.
+  const std::filesystem::path oracle_sym = temp_root / "oos168x.sym";
+  {
+    std::ofstream out(oracle_sym);
+    out << "73:9000 Oracle_OOSO_Header\n";
+  }
+  ExpandedObjectBuildSources sym_sources;
+  sym_sources.symbols_path = oracle_sym;
+  EXPECT_TRUE(ProjectBuildDeclaresExpandedObjectTable(sym_sources));
+
+  // Mesen .mlb symbols declaring Oracle_OOSO_Header.
+  const std::filesystem::path oracle_mlb = temp_root / "oos168x.mlb";
+  {
+    std::ofstream out(oracle_mlb);
+    out << "SnesPrgRom:739000:Oracle_OOSO_Header\n";
+  }
+  ExpandedObjectBuildSources mlb_sources;
+  mlb_sources.symbols_path = oracle_mlb;
+  EXPECT_TRUE(ProjectBuildDeclaresExpandedObjectTable(mlb_sources));
+
+  // Compiled build_target ROM carrying OOSO magic at $73:9000.
+  const std::filesystem::path compiled_rom_path = temp_root / "oos168x.sfc";
+  {
+    std::vector<uint8_t> compiled_bytes(0x400000, 0);
+    const uint32_t ooso_pc = SnesToPc(kDefaultExpandedObjectsHeaderSnes);
+    std::memcpy(compiled_bytes.data() + ooso_pc, "OOSO", 4);
+    std::ofstream out(compiled_rom_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(compiled_bytes.data()),
+              static_cast<std::streamsize>(compiled_bytes.size()));
+  }
+  ExpandedObjectBuildSources target_sources;
+  target_sources.output_rom_path = compiled_rom_path;
+  EXPECT_TRUE(ProjectBuildDeclaresExpandedObjectTable(target_sources));
+
+  // Code-folder ASM symbol OOSO_Header + db "OOSO".
+  const std::filesystem::path asm_path =
+      temp_root / "Dungeons" / "Objects" / "expanded_objects.asm";
+  {
+    std::ofstream out(asm_path);
+    out << "OOSO_Header:\n  db \"OOSO\"\n";
+  }
+  ExpandedObjectBuildSources asm_sources;
+  asm_sources.code_folder = temp_root;
+  EXPECT_TRUE(ProjectBuildDeclaresExpandedObjectTable(asm_sources));
+}
+
+TEST(ExpandedEntityCatalogTest,
+     EditableRoom059WithoutOosoMatchesCompiledCartWhenBuildDeclaresOoso) {
+  // Exact room $059 tail bytes from Oracle editable base 4848c348 / compiled
+  // cart f02c1bf1: three 5-byte expanded $F7 objects (IDs 0x002, 0x002, 0x003),
+  // preceded by 99 plain 3-byte objects = 102 expanded vs 104 vanilla objects.
+  std::vector<uint8_t> stream = {0x00, 0x00};
+  for (int i = 0; i < 99; ++i) {
+    const auto enc = RoomObject(0x001, 4, 4, 0).EncodeObjectToBytes();
+    stream.insert(stream.end(), {enc.b1, enc.b2, enc.b3});
+  }
+  const std::vector<uint8_t> tail = {0x68, 0x68, 0xF7, 0x02, 0x80,
+                                     0x68, 0x8D, 0xF7, 0x02, 0x80,
+                                     0x68, 0x0C, 0xF7, 0x03, 0x80};
+  stream.insert(stream.end(), tail.begin(), tail.end());
+  stream.insert(stream.end(), {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
+
+  constexpr int kRoom059 = 0x59;
+  constexpr uint32_t kPtrTablePc = 0x070000;
+  constexpr uint32_t kStreamPc = 0x061000;
+
+  auto make_rom_bytes = [&](bool with_ooso_header) {
+    std::vector<uint8_t> bytes(0x400000, 0);
+    WriteLong24(bytes, kRoomObjectPointer, PcToSnes(kPtrTablePc));
+    WriteLong24(bytes, kPtrTablePc + kRoom059 * 3, PcToSnes(kStreamPc));
+    std::copy(stream.begin(), stream.end(), bytes.begin() + kStreamPc);
+    if (with_ooso_header) {
+      const uint32_t ooso_pc = SnesToPc(kDefaultExpandedObjectsHeaderSnes);
+      std::memcpy(bytes.data() + ooso_pc, "OOSO", 4);
+      WriteWord(bytes, ooso_pc + 4, 1);
+      WriteWord(bytes, ooso_pc + 6, 0);
+      WriteWord(bytes, ooso_pc + 8, 16);
+    }
+    return bytes;
+  };
+
+  Rom editable_rom;
+  ASSERT_TRUE(editable_rom.LoadFromData(make_rom_bytes(false)).ok());
+  Rom compiled_rom;
+  ASSERT_TRUE(compiled_rom.LoadFromData(make_rom_bytes(true)).ok());
+
+  // Editable base with build-declared OOSO decodes 102 objects matching the
+  // compiled cart.
+  Room editable_room = LoadRoomFromRom(&editable_rom, kRoom059, nullptr,
+                                       /*expanded_object_records=*/true);
+  ASSERT_EQ(editable_room.GetTileObjects().size(), 102u);
+  EXPECT_TRUE(editable_room.GetTileObjects()[99].is_expanded_);
+  EXPECT_EQ(editable_room.GetTileObjects()[99].expanded_id_, 0x002);
+  EXPECT_TRUE(editable_room.GetTileObjects()[100].is_expanded_);
+  EXPECT_EQ(editable_room.GetTileObjects()[100].expanded_id_, 0x002);
+  EXPECT_TRUE(editable_room.GetTileObjects()[101].is_expanded_);
+  EXPECT_EQ(editable_room.GetTileObjects()[101].expanded_id_, 0x003);
+
+  // Control 1: Compiled cart with OOSO header unchanged (102 objects).
+  Room compiled_room = LoadRoomFromRom(&compiled_rom, kRoom059);
+  ASSERT_EQ(compiled_room.GetTileObjects().size(), 102u);
+  EXPECT_EQ(compiled_room.GetTileObjects()[99].expanded_id_, 0x002);
+  EXPECT_EQ(compiled_room.GetTileObjects()[100].expanded_id_, 0x002);
+  EXPECT_EQ(compiled_room.GetTileObjects()[101].expanded_id_, 0x003);
+
+  // Control 2: Vanilla ROM (no OOSO header, no build declaration) unchanged
+  // (decodes $F7 as three-byte records -> 104 objects ending $F7/$68/$02/$0C/$80).
+  Room vanilla_room = LoadRoomFromRom(&editable_rom, kRoom059);
+  ASSERT_EQ(vanilla_room.GetTileObjects().size(), 104u);
+  EXPECT_EQ(vanilla_room.GetTileObjects()[99].id_, 0x0F7);
+  EXPECT_EQ(vanilla_room.GetTileObjects()[100].id_, 0x068);
+  EXPECT_EQ(vanilla_room.GetTileObjects()[101].id_, 0x002);
+  EXPECT_EQ(vanilla_room.GetTileObjects()[102].id_, 0x00C);
+  EXPECT_EQ(vanilla_room.GetTileObjects()[103].id_, 0x080);
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

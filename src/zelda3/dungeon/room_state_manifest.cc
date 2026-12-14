@@ -531,12 +531,16 @@ absl::StatusOr<bool> RoomStateObjectsMatchSaved(
   return saved->encoded_stream == state.object_stream;
 }
 
-Room LoadRoomForState(Rom* rom, const ResolvedRoomState& state) {
+Room LoadRoomForState(Rom* rom, const ResolvedRoomState& state,
+                      const ExpandedEntityCatalog* catalog,
+                      bool expanded_object_records) {
   if (!state.has_object_stream()) {
-    return LoadRoomFromRom(rom, state.room_id);
+    return LoadRoomFromRom(rom, state.room_id, catalog,
+                           expanded_object_records);
   }
   return LoadRoomFromRomWithObjectStream(rom, state.room_id,
-                                         state.object_stream);
+                                         state.object_stream, catalog,
+                                         expanded_object_records);
 }
 
 RoomStateCollision ComputeRoomStateCollision(

@@ -48,6 +48,24 @@ bool RomHasExpandedObjectTable(
     std::span<const uint8_t> rom_bytes,
     uint32_t header_snes = kDefaultExpandedObjectsHeaderSnes);
 
+// Project build-recipe and code-folder sources that declare whether the
+// compiled game installs the OOSO expanded-object ($F7) table. Used for
+// read-only decoding of an editable base ROM before the ASM build runs; never
+// inspects room bytes or guesses from stream contents.
+struct ExpandedObjectBuildSources {
+  const core::HackManifest* manifest = nullptr;
+  std::filesystem::path symbols_path;
+  std::filesystem::path output_rom_path;
+  std::filesystem::path code_folder;
+  std::filesystem::path asm_entry_point;
+  uint32_t header_snes = kDefaultExpandedObjectsHeaderSnes;
+};
+
+// Returns true when the project's build recipe or code-folder symbols declare
+// an OOSO expanded-object table ($F7 five-byte records).
+bool ProjectBuildDeclaresExpandedObjectTable(
+    const ExpandedObjectBuildSources& sources);
+
 inline constexpr uint8_t kExpandedFlagHFlip = 0x01;
 inline constexpr uint8_t kExpandedFlagVFlip = 0x02;
 inline constexpr uint8_t kExpandedFlagBothBgs = 0x04;

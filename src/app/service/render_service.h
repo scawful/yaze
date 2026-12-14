@@ -163,6 +163,9 @@ struct RenderRequest {
   // Optional caller-resolved expanded object/door catalog (including
   // project-source JSON fallbacks for uncompiled ROMs).
   const zelda3::ExpandedEntityCatalog* expanded_catalog = nullptr;
+  // Enables five-byte $F7 decoding for editable base ROMs whose project build
+  // recipe or code-folder symbols install OOSO at build time.
+  bool expanded_object_records = false;
   bool abyss_world_preview = false;
   // Runtime graphics selected after the entrance and room header are read.
   // Applied to the temporary room only, before composing its style sheets.

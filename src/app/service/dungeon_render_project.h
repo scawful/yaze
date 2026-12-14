@@ -43,6 +43,27 @@ inline absl::Status BindDungeonRenderProject(
         req.expanded_catalog = &*expanded_catalog;
       }
     }
+    zelda3::ExpandedObjectBuildSources build_sources;
+    build_sources.manifest = active_manifest;
+    build_sources.code_folder = code_folder;
+    if (project != nullptr) {
+      if (!project->symbols_filename.empty()) {
+        build_sources.symbols_path =
+            project->GetAbsolutePath(project->symbols_filename);
+      }
+      if (!project->build_target.empty()) {
+        build_sources.output_rom_path =
+            project->GetAbsolutePath(project->build_target);
+      }
+      if (!project->asm_entry_point.empty()) {
+        build_sources.asm_entry_point =
+            project->GetAbsolutePath(project->asm_entry_point);
+      }
+    }
+    req.expanded_object_records =
+        zelda3::ProjectBuildDeclaresExpandedObjectTable(build_sources) ||
+        (req.expanded_catalog != nullptr &&
+         !req.expanded_catalog->objects().empty());
   }
   if (allow_wall_fallback && project && !project->code_folder.empty()) {
     ASSIGN_OR_RETURN(auto compiled_meta,

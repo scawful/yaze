@@ -20,6 +20,7 @@ class Rom;
 
 namespace yaze::zelda3 {
 
+class ExpandedEntityCatalog;
 class Room;
 
 // A room-state manifest names the alternative states of a dungeon room that
@@ -152,7 +153,9 @@ absl::StatusOr<bool> RoomStateObjectsMatchSaved(const Rom& rom,
                                                 const ResolvedRoomState& state);
 
 // Loads the room as the state shows it. The result has no unsaved changes.
-Room LoadRoomForState(Rom* rom, const ResolvedRoomState& state);
+Room LoadRoomForState(Rom* rom, const ResolvedRoomState& state,
+                      const ExpandedEntityCatalog* catalog = nullptr,
+                      bool expanded_object_records = false);
 
 // The collision the game ends up with for a state, in load order: tile
 // attributes from the drawn room, then the room's custom collision (COLMAPA),

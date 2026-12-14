@@ -1079,5 +1079,167 @@ TEST_F(ExpandedCommandsTest, DoctorWarnsLoudlyWhenOnlyDefaultRoomsAreChecked) {
   EXPECT_FALSE(single_json.contains("scope_warning"));
 }
 
+TEST_F(ExpandedCommandsTest,
+       Room059EditableBaseAgreesWithCompiledCartAndPreservesVanilla) {
+  namespace fs = std::filesystem;
+  constexpr int kRoom059 = 0x59;
+  constexpr uint32_t kRoom059DataPc = 0x061000;
+
+  // Build room $059 with 99 plain 3-byte objects plus the exact 15 tail bytes
+  // from Oracle editable base 4848c348 / compiled cart f02c1bf1:
+  // 68 68 F7 02 80 | 68 8D F7 02 80 | 68 0C F7 03 80
+  std::vector<uint8_t> room59_stream = {0x00, 0x00};
+  for (int i = 0; i < 99; ++i) {
+    const auto enc = zelda3::RoomObject(0x001, 4, 4, 0).EncodeObjectToBytes();
+    room59_stream.insert(room59_stream.end(), {enc.b1, enc.b2, enc.b3});
+  }
+  const std::vector<uint8_t> tail = {0x68, 0x68, 0xF7, 0x02, 0x80,
+                                     0x68, 0x8D, 0xF7, 0x02, 0x80,
+                                     0x68, 0x0C, 0xF7, 0x03, 0x80};
+  room59_stream.insert(room59_stream.end(), tail.begin(), tail.end());
+  room59_stream.insert(room59_stream.end(),
+                       {0xFF, 0xFF, 0xFF, 0xFF, 0xF0, 0xFF, 0xFF, 0xFF});
+
+  auto make_rom_bytes = [&](bool with_tables) {
+    std::vector<uint8_t> bytes = BuildRomBytes({}, {}, with_tables);
+    WriteLong24(bytes, kObjectPointerTablePc + kRoom059 * 3,
+                PcToSnes(kRoom059DataPc));
+    WriteBytes(bytes, kRoom059DataPc, room59_stream);
+    return bytes;
+  };
+
+  const fs::path root = UniqueTempPath("room059_ooso", "");
+  const fs::path sym_bundle = root / "OracleSym.yazeproj";
+  const fs::path asm_bundle = root / "OracleAsm.yazeproj";
+  const fs::path vanilla_dir = root / "Vanilla";
+  fs::create_directories(sym_bundle);
+  fs::create_directories(asm_bundle / "compiler-source" / "Dungeons" /
+                         "Objects");
+  fs::create_directories(vanilla_dir);
+  struct Cleanup {
+    fs::path dir;
+    ~Cleanup() {
+      std::error_code ec;
+      fs::remove_all(dir, ec);
+    }
+  } cleanup{root};
+
+  auto write_binary = [](const fs::path& path,
+                         const std::vector<uint8_t>& bytes) {
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    ASSERT_TRUE(out.good());
+  };
+
+  const std::vector<uint8_t> editable_bytes = make_rom_bytes(false);
+  const std::vector<uint8_t> compiled_bytes = make_rom_bytes(true);
+
+  // 1a. Editable base inside .yazeproj/rom without --project-context, where
+  // project.yaze names a .sym file declaring Oracle_OOSO_Header.
+  const fs::path sym_rom_path = sym_bundle / "rom";
+  write_binary(sym_rom_path, editable_bytes);
+  {
+    std::ofstream sym_out(sym_bundle / "oos168x.sym");
+    sym_out << "73:9000 Oracle_OOSO_Header\n";
+    std::ofstream proj_out(sym_bundle / "project.yaze");
+    proj_out << "[project]\nname=OracleSym\n"
+             << "[files]\nrom_filename=rom\nsymbols_filename=oos168x.sym\n";
+  }
+  {
+    handlers::DungeonDescribeRoomCommandHandler handler;
+    std::string output;
+    ASSERT_TRUE(handler
+                    .Run({"--rom=" + sym_rom_path.string(), "--room=0x59",
+                          "--include-objects", "--format=json"},
+                         nullptr, &output)
+                    .ok())
+        << output;
+    const Json room = Json::parse(output);
+    EXPECT_EQ(room.at("properties").at("object_count"), 102);
+    ASSERT_EQ(room.at("objects").size(), 102u);
+    EXPECT_EQ(room.at("objects").at(99).at("is_expanded"), true);
+    EXPECT_EQ(room.at("objects").at(99).at("expanded_id"), "0x002");
+    EXPECT_EQ(room.at("objects").at(100).at("is_expanded"), true);
+    EXPECT_EQ(room.at("objects").at(100).at("expanded_id"), "0x002");
+    EXPECT_EQ(room.at("objects").at(101).at("is_expanded"), true);
+    EXPECT_EQ(room.at("objects").at(101).at("expanded_id"), "0x003");
+  }
+
+  // 1b. Editable base with explicit --project-context pointing to a code
+  // folder defining OOSO_Header + "OOSO" (no .sym, no expanded_objects.json).
+  const fs::path asm_rom_path = asm_bundle / "rom";
+  write_binary(asm_rom_path, editable_bytes);
+  {
+    std::ofstream asm_out(asm_bundle / "compiler-source" / "Dungeons" /
+                          "Objects" / "expanded_objects.asm");
+    asm_out << "OOSO_Header:\n  db \"OOSO\"\n";
+    std::ofstream proj_out(asm_bundle / "project.yaze");
+    proj_out << "[project]\nname=OracleAsm\n"
+             << "[files]\nrom_filename=rom\ncode_folder=compiler-source\n";
+  }
+  {
+    handlers::DungeonDescribeRoomCommandHandler handler;
+    std::string output;
+    ASSERT_TRUE(
+        handler
+            .Run({"--rom=" + asm_rom_path.string(),
+                  "--project-context=" + (asm_bundle / "project.yaze").string(),
+                  "--room=0x59", "--include-objects", "--format=json"},
+                 nullptr, &output)
+            .ok())
+        << output;
+    const Json room = Json::parse(output);
+    EXPECT_EQ(room.at("properties").at("object_count"), 102);
+    ASSERT_EQ(room.at("objects").size(), 102u);
+    EXPECT_EQ(room.at("objects").at(99).at("expanded_id"), "0x002");
+    EXPECT_EQ(room.at("objects").at(100).at("expanded_id"), "0x002");
+    EXPECT_EQ(room.at("objects").at(101).at("expanded_id"), "0x003");
+  }
+
+  // 2. Control: compiled cart with OOSO header unchanged (102 objects).
+  {
+    Rom compiled_rom;
+    ASSERT_TRUE(compiled_rom.LoadFromData(compiled_bytes).ok());
+    handlers::DungeonDescribeRoomCommandHandler handler;
+    std::string output;
+    ASSERT_TRUE(handler
+                    .Run({"--room=0x59", "--include-objects", "--format=json"},
+                         &compiled_rom, &output)
+                    .ok())
+        << output;
+    const Json room = Json::parse(output);
+    EXPECT_EQ(room.at("properties").at("object_count"), 102);
+    ASSERT_EQ(room.at("objects").size(), 102u);
+    EXPECT_EQ(room.at("objects").at(99).at("expanded_id"), "0x002");
+    EXPECT_EQ(room.at("objects").at(100).at("expanded_id"), "0x002");
+    EXPECT_EQ(room.at("objects").at(101).at("expanded_id"), "0x003");
+  }
+
+  // 3. Control: vanilla ROM without OOSO header or OOSO project stays 3-byte
+  // ($F7/$68/$02/$0C/$80 -> 104 objects).
+  {
+    const fs::path vanilla_rom_path = vanilla_dir / "vanilla.sfc";
+    write_binary(vanilla_rom_path, editable_bytes);
+    handlers::DungeonDescribeRoomCommandHandler handler;
+    std::string output;
+    ASSERT_TRUE(handler
+                    .Run({"--rom=" + vanilla_rom_path.string(), "--room=0x59",
+                          "--include-objects", "--format=json"},
+                         nullptr, &output)
+                    .ok())
+        << output;
+    const Json room = Json::parse(output);
+    EXPECT_EQ(room.at("properties").at("object_count"), 104);
+    ASSERT_EQ(room.at("objects").size(), 104u);
+    EXPECT_EQ(room.at("objects").at(99).at("is_expanded"), false);
+    EXPECT_EQ(room.at("objects").at(99).at("object_id"), "0x0F7");
+    EXPECT_EQ(room.at("objects").at(100).at("object_id"), "0x068");
+    EXPECT_EQ(room.at("objects").at(101).at("object_id"), "0x002");
+    EXPECT_EQ(room.at("objects").at(102).at("object_id"), "0x00C");
+    EXPECT_EQ(room.at("objects").at(103).at("object_id"), "0x080");
+  }
+}
+
 }  // namespace
 }  // namespace yaze::cli

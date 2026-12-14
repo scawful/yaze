@@ -17,6 +17,9 @@ class Rom;
 namespace core {
 class HackManifest;
 }
+namespace project {
+struct YazeProject;
+}
 namespace cli {
 namespace handlers {
 
@@ -47,6 +50,27 @@ absl::StatusOr<ExpandedCliCatalog> LoadExpandedCliCatalog(
 // Best-effort catalog for read-only commands: never fails the command.
 std::optional<ExpandedCliCatalog> TryLoadExpandedCliCatalog(
     const Rom& rom, const resources::ArgumentParser& parser);
+
+// Read-only expanded-object decode context for dungeon room readers. Combines
+// any loaded catalog (ROM OOSO/OOSD, --manifest, --objects-json, or project
+// code_folder overlay) with build-recipe / code-folder symbol detection so
+// editable base ROMs without an OOSO header still decode five-byte $F7 records
+// when the project builds OOSO.
+struct ExpandedRoomReadContext {
+  std::optional<ExpandedCliCatalog> cli_catalog;
+  bool expanded_object_records = false;
+
+  const zelda3::ExpandedEntityCatalog* catalog() const {
+    return cli_catalog.has_value() ? &cli_catalog->catalog : nullptr;
+  }
+};
+
+zelda3::ExpandedObjectBuildSources BuildExpandedObjectBuildSources(
+    const project::YazeProject* project, const core::HackManifest* manifest);
+
+ExpandedRoomReadContext ResolveExpandedRoomReadContext(
+    const Rom& rom, const resources::ArgumentParser& parser,
+    const project::YazeProject* project);
 
 struct ObjectPlanCatalog {
   std::optional<ExpandedCliCatalog> expanded;

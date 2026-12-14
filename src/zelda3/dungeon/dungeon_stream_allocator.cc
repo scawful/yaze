@@ -1208,7 +1208,8 @@ absl::StatusOr<uint32_t> DungeonObjectDoorListOffset(
 
 namespace {
 absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStreamImpl(
-    const Rom& rom, int room_id, bool compiled_inspection) {
+    const Rom& rom, int room_id, bool compiled_inspection,
+    std::optional<bool> expanded_records = std::nullopt) {
   const int max_rooms = ResolveRoomCount(rom.vector());
   if (room_id < 0 || room_id >= max_rooms) {
     return absl::OutOfRangeError(
@@ -1297,9 +1298,11 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStreamImpl(
     }
   }
   const std::span<const uint8_t> bytes(rom.data(), rom.size());
-  ASSIGN_OR_RETURN(const uint32_t end,
-                   ParseObjectStream(bytes, start, limit, nullptr,
-                                     RomHasExpandedObjectTable(bytes)));
+  const bool use_expanded_records =
+      expanded_records.value_or(RomHasExpandedObjectTable(bytes));
+  ASSIGN_OR_RETURN(
+      const uint32_t end,
+      ParseObjectStream(bytes, start, limit, nullptr, use_expanded_records));
   DungeonStreamRecord record;
   record.room_id = room_id;
   record.pointer_slot_pc =
@@ -1320,10 +1323,11 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStream(const Rom& rom,
                                      /*compiled_inspection=*/false);
 }
 
-absl::StatusOr<DungeonStreamRecord> InspectDungeonObjectStream(const Rom& rom,
-                                                               int room_id) {
+absl::StatusOr<DungeonStreamRecord> InspectDungeonObjectStream(
+    const Rom& rom, int room_id, std::optional<bool> expanded_records) {
   return ReadDungeonObjectStreamImpl(rom, room_id,
-                                     /*compiled_inspection=*/true);
+                                     /*compiled_inspection=*/true,
+                                     expanded_records);
 }
 
 absl::StatusOr<DungeonStreamRecord> ReadDungeonSpriteStream(const Rom& rom,

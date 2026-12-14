@@ -384,6 +384,12 @@ class Room {
   const ExpandedEntityCatalog* expanded_catalog() const {
     return expanded_catalog_;
   }
+  void SetExpandedObjectRecordsEnabled(bool enabled) {
+    expanded_object_records_enabled_ = enabled;
+  }
+  bool expanded_object_records_enabled() const {
+    return expanded_object_records_enabled_;
+  }
   void LoadAnimatedGraphics();
   void LoadObjects();
   // Preserve pointer/compiled-loader failures for data readers. An empty room
@@ -1591,6 +1597,7 @@ class Room {
 
   std::vector<RoomObject> tile_objects_;
   const ExpandedEntityCatalog* expanded_catalog_ = nullptr;
+  bool expanded_object_records_enabled_ = false;
   // TODO: add separate door objects list when door section (F0 FF) is parsed
   std::vector<zelda3::Sprite> sprites_;
   std::vector<staircase> z3_staircases_;
@@ -1625,13 +1632,16 @@ class Room {
 // Loads a room from the ROM.
 Room LoadRoomFromRom(Rom* rom, int room_id);
 Room LoadRoomFromRom(Rom* rom, int room_id,
-                     const ExpandedEntityCatalog* catalog);
+                     const ExpandedEntityCatalog* catalog,
+                     bool expanded_object_records = false);
 
 // Loads the saved room, then replaces its object stream with `encoded_stream`
 // (two header bytes first). The returned room has no unsaved changes and must
 // not be saved: it is a view of a state the game selects at runtime.
-Room LoadRoomFromRomWithObjectStream(Rom* rom, int room_id,
-                                     absl::Span<const uint8_t> encoded_stream);
+Room LoadRoomFromRomWithObjectStream(
+    Rom* rom, int room_id, absl::Span<const uint8_t> encoded_stream,
+    const ExpandedEntityCatalog* catalog = nullptr,
+    bool expanded_object_records = false);
 
 // Loads only the room header (metadata) from the ROM.
 Room LoadRoomHeaderFromRom(Rom* rom, int room_id);

@@ -14,6 +14,7 @@
 #include "cli/service/resources/command_context.h"
 #include "cli/util/hex_util.h"
 #include "core/hack_manifest.h"
+#include "core/project.h"
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/door_types.h"
@@ -178,6 +179,129 @@ std::optional<ExpandedCliCatalog> TryLoadExpandedCliCatalog(
     return std::nullopt;
   }
   return std::move(*loaded);
+}
+
+zelda3::ExpandedObjectBuildSources BuildExpandedObjectBuildSources(
+    const project::YazeProject* project, const core::HackManifest* manifest) {
+  zelda3::ExpandedObjectBuildSources sources;
+  sources.manifest = manifest;
+  if (project == nullptr) {
+    return sources;
+  }
+  if (sources.manifest == nullptr && project->hack_manifest.loaded()) {
+    sources.manifest = &project->hack_manifest;
+  }
+  if (!project->code_folder.empty()) {
+    sources.code_folder = project->GetAbsolutePath(project->code_folder);
+  }
+  if (!project->symbols_filename.empty()) {
+    sources.symbols_path = project->GetAbsolutePath(project->symbols_filename);
+  }
+  if (!project->build_target.empty()) {
+    sources.output_rom_path = project->GetAbsolutePath(project->build_target);
+  }
+  if (!project->asm_entry_point.empty()) {
+    sources.asm_entry_point =
+        project->GetAbsolutePath(project->asm_entry_point);
+  }
+  return sources;
+}
+
+ExpandedRoomReadContext ResolveExpandedRoomReadContext(
+    const Rom& rom, const resources::ArgumentParser& parser,
+    const project::YazeProject* project) {
+  ExpandedRoomReadContext result;
+  const fs::path code_folder =
+      (project != nullptr && !project->code_folder.empty())
+          ? fs::path(project->GetAbsolutePath(project->code_folder))
+          : fs::path();
+
+  result.cli_catalog = TryLoadExpandedCliCatalog(rom, parser);
+
+  if (const auto manifest_path = parser.GetString("manifest");
+      manifest_path.has_value()) {
+    core::HackManifest cli_manifest;
+    if (cli_manifest.LoadFromFile(*manifest_path).ok()) {
+      zelda3::ExpandedObjectBuildSources cli_sources =
+          BuildExpandedObjectBuildSources(project, &cli_manifest);
+      if (zelda3::ProjectBuildDeclaresExpandedObjectTable(cli_sources)) {
+        result.expanded_object_records = true;
+      }
+      if (!result.cli_catalog.has_value()) {
+        const std::string inferred_root = InferProjectRoot(
+            *manifest_path, &cli_manifest, parser.GetString("project-root"));
+        auto cat_or =
+            zelda3::ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
+                rom, &cli_manifest, inferred_root, code_folder);
+        if (cat_or.ok() &&
+            (!cat_or->objects().empty() || !cat_or->doors().empty() ||
+             cat_or->has_objects_table() || cat_or->has_doors_table())) {
+          ExpandedCliCatalog cli;
+          cli.catalog = std::move(*cat_or);
+          cli.manifest_path = *manifest_path;
+          cli.project_root = inferred_root;
+          cli.overlay_status = "applied";
+          result.cli_catalog = std::move(cli);
+        }
+      }
+    }
+  }
+
+  zelda3::ExpandedObjectBuildSources sources =
+      BuildExpandedObjectBuildSources(project, nullptr);
+  if (const auto cli_symbols = parser.GetString("symbols");
+      cli_symbols.has_value() && !cli_symbols->empty()) {
+    sources.symbols_path = *cli_symbols;
+  }
+  if (zelda3::ProjectBuildDeclaresExpandedObjectTable(sources)) {
+    result.expanded_object_records = true;
+  }
+
+  const bool need_project_catalog =
+      !result.cli_catalog.has_value() ||
+      (!result.cli_catalog->catalog.has_objects_table() &&
+       result.cli_catalog->catalog.objects().empty());
+  if (project != nullptr && need_project_catalog) {
+    const core::HackManifest* project_manifest =
+        project->hack_manifest.loaded() ? &project->hack_manifest : nullptr;
+    std::string manifest_path;
+    if (!project->hack_manifest_file.empty()) {
+      manifest_path = project->GetAbsolutePath(project->hack_manifest_file);
+    }
+    const std::string manifest_root = InferProjectRoot(
+        manifest_path, project_manifest, parser.GetString("project-root"));
+    auto cat_or = zelda3::ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
+        rom, project_manifest, manifest_root, code_folder);
+    if (cat_or.ok() &&
+        (!cat_or->objects().empty() || !cat_or->doors().empty() ||
+         cat_or->has_objects_table() || cat_or->has_doors_table())) {
+      ExpandedCliCatalog cli;
+      cli.catalog = std::move(*cat_or);
+      cli.manifest_path = manifest_path;
+      cli.project_root = manifest_root;
+      cli.overlay_status =
+          (!cli.catalog.objects().empty() || !cli.catalog.doors().empty())
+              ? "applied"
+              : "none";
+      const fs::path root =
+          cli.project_root.empty() ? code_folder : fs::path(cli.project_root);
+      if (const auto objects_json = parser.GetString("objects-json");
+          objects_json.has_value()) {
+        (void)cli.catalog.LoadObjectsJsonFromFile(*objects_json, root);
+      }
+      if (const auto doors_json = parser.GetString("doors-json");
+          doors_json.has_value()) {
+        (void)cli.catalog.LoadDoorsJsonFromFile(*doors_json, root);
+      }
+      result.cli_catalog = std::move(cli);
+    }
+  }
+
+  if (zelda3::RomHasExpandedObjectTable(rom.vector()) ||
+      (result.catalog() != nullptr && !result.catalog()->objects().empty())) {
+    result.expanded_object_records = true;
+  }
+  return result;
 }
 
 absl::StatusOr<ObjectPlanCatalog> LoadObjectPlanCatalog(
