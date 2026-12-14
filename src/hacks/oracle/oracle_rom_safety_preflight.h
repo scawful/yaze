@@ -80,6 +80,11 @@ absl::StatusOr<std::string> ComputeSha256(const std::string& file_path);
 absl::Status VerifySha256(const std::string& file_path,
                           const std::string& expected_hash);
 
+// Extract a 64-character lowercase SHA-256 hex digest from hash-utility
+// output (certutil, sha256sum, or shasum), handling both LF and CRLF lines.
+// Returns an empty string if no valid 64-hex-digit token is found.
+std::string ExtractHexDigestLine(const std::string& output);
+
 }  // namespace yaze::zelda3
 
 #endif  // YAZE_APP_ZELDA3_DUNGEON_ORACLE_ROM_SAFETY_PREFLIGHT_H

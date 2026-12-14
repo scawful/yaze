@@ -8,11 +8,13 @@
 #include <fstream>
 #include <future>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "core/custom_gfx_manifest.h"
 #include "fixtures/expanded_overworld/native_directory_fixture.h"
+#include "hacks/oracle/oracle_line_reader.h"
 #include "hacks/oracle/oracle_progression.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
@@ -547,6 +549,199 @@ TEST(OracleApothecaryIndexTest, FeedbackSyncsOnlineAndFallsBackOffline) {
   auto res3 =
       SubmitApothecaryFeedback(board_dir, "sprite-$2d", invalid_rec, nullptr);
   EXPECT_FALSE(res3.ok);
+}
+
+TEST(OracleApothecaryIndexTest, LineReaderHelperStripsOneTrailingCr) {
+  yaze::hacks::oracle::StripTrailingCr(nullptr);
+
+  std::string s = "abc\r";
+  yaze::hacks::oracle::StripTrailingCr(&s);
+  EXPECT_EQ(s, "abc");
+
+  // LF control unchanged.
+  yaze::hacks::oracle::StripTrailingCr(&s);
+  EXPECT_EQ(s, "abc");
+
+  // Strips at most one trailing CR.
+  s = "abc\r\r";
+  yaze::hacks::oracle::StripTrailingCr(&s);
+  EXPECT_EQ(s, "abc\r");
+
+  s = "\r";
+  yaze::hacks::oracle::StripTrailingCr(&s);
+  EXPECT_EQ(s, "");
+
+  auto read_all = [](const std::string& input) {
+    std::istringstream in(input);
+    std::vector<std::string> lines;
+    std::string line;
+    while (yaze::hacks::oracle::GetLineStrippingCr(in, line)) {
+      lines.push_back(line);
+    }
+    return lines;
+  };
+
+  const std::vector<std::string> lf_lines = read_all("alpha\n\nbeta\ngamma");
+  const std::vector<std::string> crlf_lines =
+      read_all("alpha\r\n\r\nbeta\r\ngamma\r");
+  EXPECT_EQ(lf_lines, (std::vector<std::string>{"alpha", "", "beta", "gamma"}));
+  EXPECT_EQ(crlf_lines, lf_lines);
+
+  const std::vector<std::string> double_cr = read_all("two\r\r\n");
+  EXPECT_EQ(double_cr, (std::vector<std::string>{"two\r"}));
+}
+
+TEST(OracleApothecaryIndexTest, CrlfRegistryCsvAndSpriteAsmMatchLf) {
+  const std::string csv_lf =
+      "\n"
+      "id,name,display_label,group,paths,world_scope,room_scope,subtype,notes\n"
+      "$2D,Sprite_Darknut,Darknut,darknut,Sprites/Enemies/darknut.asm,UW,D3,,"
+      "Armored guard\n"
+      "$2E,Sprite_Slime,Slime,slime,Sprites/Enemies/slime.asm,OW,Overworld,,"
+      "Vanilla 3BPP\n";
+  const std::string csv_crlf =
+      "\r\n"
+      "id,name,display_label,group,paths,world_scope,room_scope,subtype,"
+      "notes\r\n"
+      "$2D,Sprite_Darknut,Darknut,darknut,Sprites/Enemies/darknut.asm,UW,D3,,"
+      "Armored guard\r\n"
+      "$2E,Sprite_Slime,Slime,slime,Sprites/Enemies/slime.asm,OW,Overworld,,"
+      "Vanilla 3BPP\r\n";
+
+  const std::string darknut_asm_lf =
+      "; Darknut 4BPP sheet\n"
+      "incbin \"darknut.4bpp\"\n";
+  const std::string darknut_asm_crlf =
+      "; Darknut 4BPP sheet\r\n"
+      "incbin \"darknut.4bpp\"\r\n";
+
+  const std::string slime_asm_lf =
+      "Sprite_Slime:\n"
+      "  RTS\n";
+  const std::string slime_asm_crlf =
+      "Sprite_Slime:\r\n"
+      "  RTS\r\n";
+
+  auto load_from = [](const fs::path& root, std::string_view csv,
+                      std::string_view darknut_asm,
+                      std::string_view slime_asm) {
+    WriteTextFile(root / "Sprites/registry.csv", csv);
+    WriteTextFile(root / "Sprites/Enemies/darknut.asm", darknut_asm);
+    WriteTextFile(root / "Sprites/Enemies/slime.asm", slime_asm);
+    ApothecaryIndexLoadOptions opts;
+    opts.code_root = root;
+    return ApothecaryIndex::Load(opts);
+  };
+
+  ScopedTempDir tmp_lf("crlf_reg_lf");
+  ScopedTempDir tmp_crlf("crlf_reg_crlf");
+  auto lf_or = load_from(tmp_lf.path(), csv_lf, darknut_asm_lf, slime_asm_lf);
+  ASSERT_TRUE(lf_or.ok()) << lf_or.status();
+  auto crlf_or =
+      load_from(tmp_crlf.path(), csv_crlf, darknut_asm_crlf, slime_asm_crlf);
+  ASSERT_TRUE(crlf_or.ok()) << crlf_or.status();
+
+  const auto* lf_darknut = lf_or->FindEntry("sprite-$2d");
+  const auto* lf_slime = lf_or->FindEntry("sprite-$2e");
+  ASSERT_NE(lf_darknut, nullptr);
+  ASSERT_NE(lf_slime, nullptr);
+  EXPECT_EQ(lf_darknut->title, "Darknut");
+  EXPECT_EQ(lf_darknut->format, ApothecaryFormat::k4Bpp);
+  EXPECT_EQ(lf_darknut->notes, "Armored guard");
+  EXPECT_EQ(lf_slime->title, "Slime");
+  EXPECT_EQ(lf_slime->format, ApothecaryFormat::k3Bpp);
+  EXPECT_EQ(lf_slime->notes, "Vanilla 3BPP");
+
+  ASSERT_EQ(crlf_or->entries.size(), lf_or->entries.size());
+  for (const std::string& id :
+       std::vector<std::string>{"sprite-$2d", "sprite-$2e"}) {
+    const auto* lf_ent = lf_or->FindEntry(id);
+    const auto* crlf_ent = crlf_or->FindEntry(id);
+    ASSERT_NE(lf_ent, nullptr);
+    ASSERT_NE(crlf_ent, nullptr);
+    EXPECT_EQ(crlf_ent->title, lf_ent->title);
+    EXPECT_EQ(crlf_ent->subtitle, lf_ent->subtitle);
+    EXPECT_EQ(crlf_ent->format, lf_ent->format);
+    EXPECT_EQ(crlf_ent->format_label, lf_ent->format_label);
+    EXPECT_EQ(crlf_ent->paths, lf_ent->paths);
+    EXPECT_EQ(crlf_ent->notes, lf_ent->notes);
+    ASSERT_EQ(crlf_ent->variants.size(), lf_ent->variants.size());
+    if (!lf_ent->variants.empty()) {
+      EXPECT_EQ(crlf_ent->variants[0].notes, lf_ent->variants[0].notes);
+    }
+  }
+}
+
+TEST(OracleApothecaryIndexTest, CrlfIntakeQueueMarkdownMatchesLf) {
+  const std::string queue_lf =
+      "## Approved & Active Roadmap\n"
+      "| Item | Status | Notes |\n"
+      "|---|---|---|\n"
+      "| **Golden Deku Relic** | Approved | New 4BPP pickup icon |\n"
+      "\n"
+      "## Clarification Needed\n"
+      "| Item | Status | Notes |\n"
+      "|---|---|---|\n"
+      "| **Tidewater Lantern** | Pending | Needs harbor palette |\n"
+      "\n"
+      "## Already Imported\n"
+      "| Item | Status | Notes |\n"
+      "|---|---|---|\n"
+      "| **Skipped Relic** | Done | Should be ignored |\n";
+  const std::string queue_crlf =
+      "## Approved & Active Roadmap\r\n"
+      "| Item | Status | Notes |\r\n"
+      "|---|---|---|\r\n"
+      "| **Golden Deku Relic** | Approved | New 4BPP pickup icon |\r\n"
+      "\r\n"
+      "## Clarification Needed\r\n"
+      "| Item | Status | Notes |\r\n"
+      "|---|---|---|\r\n"
+      "| **Tidewater Lantern** | Pending | Needs harbor palette |\r\n"
+      "\r\n"
+      "## Already Imported\r\n"
+      "| Item | Status | Notes |\r\n"
+      "|---|---|---|\r\n"
+      "| **Skipped Relic** | Done | Should be ignored |\r\n";
+
+  ScopedTempDir tmp("crlf_queue");
+  const fs::path lf_path = tmp.path() / "QUEUE_lf.md";
+  const fs::path crlf_path = tmp.path() / "QUEUE_crlf.md";
+  WriteTextFile(lf_path, queue_lf);
+  WriteTextFile(crlf_path, queue_crlf);
+
+  auto lf_or = ParseIntakeQueueMarkdown(lf_path);
+  ASSERT_TRUE(lf_or.ok()) << lf_or.status();
+  auto crlf_or = ParseIntakeQueueMarkdown(crlf_path);
+  ASSERT_TRUE(crlf_or.ok()) << crlf_or.status();
+
+  auto find_cand = [](const std::vector<ApothecaryCandidate>& list,
+                      std::string_view id) -> const ApothecaryCandidate* {
+    for (const auto& c : list) {
+      if (c.id == id)
+        return &c;
+    }
+    return nullptr;
+  };
+
+  const auto* lf_golden = find_cand(*lf_or, "cand-golden-deku-relic");
+  const auto* lf_lantern = find_cand(*lf_or, "cand-tidewater-lantern");
+  ASSERT_NE(lf_golden, nullptr);
+  ASSERT_NE(lf_lantern, nullptr);
+  EXPECT_EQ(lf_golden->queue_status, "previewed");
+  EXPECT_EQ(lf_golden->note, "New 4BPP pickup icon");
+  EXPECT_EQ(lf_lantern->queue_status, "needs_clarification");
+  EXPECT_EQ(lf_lantern->note, "Needs harbor palette");
+  EXPECT_EQ(find_cand(*lf_or, "cand-skipped-relic"), nullptr);
+
+  ASSERT_EQ(crlf_or->size(), lf_or->size());
+  for (size_t i = 0; i < lf_or->size(); ++i) {
+    EXPECT_EQ((*crlf_or)[i].id, (*lf_or)[i].id);
+    EXPECT_EQ((*crlf_or)[i].title, (*lf_or)[i].title);
+    EXPECT_EQ((*crlf_or)[i].queue_status, (*lf_or)[i].queue_status);
+    EXPECT_EQ((*crlf_or)[i].category, (*lf_or)[i].category);
+    EXPECT_EQ((*crlf_or)[i].note, (*lf_or)[i].note);
+  }
 }
 
 }  // namespace

@@ -15,6 +15,7 @@
 #endif
 
 #include "absl/strings/str_format.h"
+#include "hacks/oracle/oracle_line_reader.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
@@ -238,10 +239,12 @@ std::string DigestToHex(const unsigned char* digest, std::size_t len) {
   return hex;
 }
 
+}  // namespace
+
 std::string ExtractHexDigestLine(const std::string& output) {
   std::istringstream lines(output);
   std::string line;
-  while (std::getline(lines, line)) {
+  while (yaze::hacks::oracle::GetLineStrippingCr(lines, line)) {
     // sha256sum/shasum output: "<hash>  <filename>"
     // certutil output: hash on its own line
     // Extract the first whitespace-delimited token from each line.
@@ -273,8 +276,6 @@ std::string ExtractHexDigestLine(const std::string& output) {
   }
   return {};
 }
-
-}  // namespace
 
 absl::StatusOr<std::string> ComputeSha256(const std::string& file_path) {
   std::ifstream file(file_path, std::ios::binary);
