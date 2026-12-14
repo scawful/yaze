@@ -21,6 +21,10 @@ inline constexpr std::string_view kWallSelector =
 inline constexpr std::string_view kWallSelectorCurrent =
     "2f653b373a99e076a3be98319928a1ad3784893a6a2c523584ad9c3ce0d88c85";
 
+inline bool MatchesWallSelectorHash(std::string_view sha256) {
+  return sha256 == kWallSelector || sha256 == kWallSelectorCurrent;
+}
+
 // WKPM describes the ordinary room table, but not WallSel_Common's
 // world-specific branches. Only interpret the extra table when both hooks,
 // the dispatcher and its WKPM table addresses match the verified revision.
@@ -82,8 +86,7 @@ inline bool MatchesAbyssHeader(const std::vector<uint8_t>& bytes) {
 inline bool MatchesProjectWallSelector(const std::filesystem::path& code) {
   const auto selector = core::ComputeSourceArtifactFileSha256(
       code / "Dungeons" / "wall_profile_selector.asm");
-  return selector.ok() &&
-         (*selector == kWallSelector || *selector == kWallSelectorCurrent);
+  return selector.ok() && MatchesWallSelectorHash(*selector);
 }
 
 // The caller selects the alternate world. Require the matching pre-crystal
@@ -232,6 +235,25 @@ inline constexpr size_t kSheetEntryPc = 0x317DDB;
 inline constexpr std::string_view kRoomSheet =
     "zora_dark_v10.room037.slot5.txt";
 
+inline constexpr std::string_view kSpillwayKit =
+    "21e0d652a42f51efc83bbe310f9286c7f3beeac2dba33606b84a80d1035f8ec9";
+inline constexpr std::string_view kSpillwayWrapper =
+    "8f4d92ec45ea0c1f5563ebb46d3aa0623bdc85c52434481e7f0a1bd508aa6ecc";
+inline constexpr std::string_view kSpillwayWrapperAlternate =
+    "400a2abebf2920b0a8b488d8e1f30f0d50ff71dd127e495b6e2f519ee496e6fc";
+
+inline bool MatchesProjectSelectorHashes(std::string_view name,
+                                         std::string_view kit,
+                                         std::string_view kit_sha256,
+                                         std::string_view selector_sha256,
+                                         std::string_view wrapper_sha256) {
+  return name == "d4_zora_dark" && kit == "zora_dark_v10" &&
+         kit_sha256 == kSpillwayKit &&
+         MatchesWallSelectorHash(selector_sha256) &&
+         (wrapper_sha256 == kSpillwayWrapper ||
+          wrapper_sha256 == kSpillwayWrapperAlternate);
+}
+
 // The kit declares the room stream but the words and palette are code
 // overrides. Both verified wrappers have identical dispatch. Only Glacia's
 // unrelated room $DC style row and its comment differ.
@@ -246,15 +268,9 @@ inline bool MatchesProjectSelector(std::string_view name, std::string_view kit,
       dungeons / "wall_profile_selector.asm");
   const auto wrapper = core::ComputeSourceArtifactFileSha256(
       dungeons / "abyss_gbc_interiors.asm");
-  constexpr std::string_view kKit =
-      "21e0d652a42f51efc83bbe310f9286c7f3beeac2dba33606b84a80d1035f8ec9";
-  constexpr std::string_view kWrapper =
-      "8f4d92ec45ea0c1f5563ebb46d3aa0623bdc85c52434481e7f0a1bd508aa6ecc";
-  constexpr std::string_view kAlternate =
-      "400a2abebf2920b0a8b488d8e1f30f0d50ff71dd127e495b6e2f519ee496e6fc";
-  return definition.ok() && *definition == kKit && selector.ok() &&
-         *selector == kWallSelector && wrapper.ok() &&
-         (*wrapper == kWrapper || *wrapper == kAlternate);
+  return definition.ok() && selector.ok() && wrapper.ok() &&
+         MatchesProjectSelectorHashes(name, kit, *definition, *selector,
+                                      *wrapper);
 }
 
 inline bool MatchesCompiledSelector(const std::vector<uint8_t>& rom) {
