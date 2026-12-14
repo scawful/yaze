@@ -326,4 +326,92 @@ absl::StatusOr<std::optional<ExpandedTablesDescriptor>> InspectExpandedTables(
   return InspectExpandedTables(rom.vector());
 }
 
+absl::StatusOr<std::optional<SplitOverworldEntrancesLayout>>
+InspectSplitOverworldEntrances(std::span<const uint8_t> rom_data) {
+  ASSIGN_OR_RETURN(const auto expanded, InspectExpandedTables(rom_data));
+  if (expanded.has_value()) {
+    if (!expanded->has_ow_entrances_256()) {
+      return std::optional<SplitOverworldEntrancesLayout>(std::nullopt);
+    }
+    SplitOverworldEntrancesLayout split;
+    split.source = SplitOverworldEntrancesSource::kOosxHeader;
+    split.capacity = expanded->ow_ent_capacity;
+    split.base_count = expanded->ow_ent_base_count;
+    split.ext_plane_bytes = expanded->ow_ent_ext_plane_bytes;
+    split.base_snes = expanded->ow_ent_base_snes;
+    split.ext_snes = expanded->ow_ent_ext_snes;
+    split.base_span = expanded->ow_ent_base_span;
+    split.ext_span = expanded->ow_ent_ext_span;
+    return split;
+  }
+
+  // Pre-OOSX editable Oracle ROM: Bank $5E overflow table ($5E:8000-$5E:82FF)
+  // alongside the 129 legacy base rows ($1B:B96F), with legacy flag byte 0xB8
+  // untouched (not ZScream merged expanded entrances).
+  const uint32_t base_bytes = 5u * kExpandedOwEntranceBaseCount;
+  const uint32_t ext_bytes = 3u * kExpandedOwEntranceMinExtPlaneBytes;
+  if (rom_data.size() <= kPreOosxOwEntranceExpandedFlagPc ||
+      static_cast<uint64_t>(kPreOosxOwEntranceBasePc) + base_bytes >
+          rom_data.size() ||
+      static_cast<uint64_t>(kPreOosxOwEntranceExtPc) + ext_bytes >
+          rom_data.size()) {
+    return std::optional<SplitOverworldEntrancesLayout>(std::nullopt);
+  }
+  if (rom_data[kPreOosxOwEntranceExpandedFlagPc] !=
+      kPreOosxOwEntranceVanillaFlagByte) {
+    return std::optional<SplitOverworldEntrancesLayout>(std::nullopt);
+  }
+
+  // Overworld/entrances.asm checks read2($5E8000) != $0000 && != $FFFF to
+  // detect an already-populated pre-OOSX overflow table.
+  const uint16_t slot0_screen = ReadLe16(rom_data, kPreOosxOwEntranceExtPc);
+  if (slot0_screen == 0x0000u || slot0_screen == 0xFFFFu) {
+    return std::optional<SplitOverworldEntrancesLayout>(std::nullopt);
+  }
+
+  const uint16_t logical_ext_slots =
+      kExpandedOwEntranceCapacity - kExpandedOwEntranceBaseCount;
+  for (uint16_t slot = 0; slot < kPreOosxOwEntranceHardwareExtSlots; ++slot) {
+    const uint16_t screen =
+        ReadLe16(rom_data, kPreOosxOwEntranceExtPc + slot * 2u);
+    const uint16_t tile_pos =
+        ReadLe16(rom_data, kPreOosxOwEntranceExtPc +
+                               kExpandedOwEntranceMinExtPlaneBytes + slot * 2u);
+    const uint8_t ent_id =
+        rom_data[kPreOosxOwEntranceExtPc +
+                 2u * kExpandedOwEntranceMinExtPlaneBytes + slot];
+    if (screen == 0xFFFFu && tile_pos == 0xFFFFu && ent_id == 0xFFu) {
+      continue;
+    }
+    if (slot >= logical_ext_slots) {
+      return std::optional<SplitOverworldEntrancesLayout>(std::nullopt);
+    }
+    if (screen >= kPreOosxOwEntranceMaxAreaId || (tile_pos & 1u) != 0u ||
+        tile_pos >= kPreOosxOwEntranceMaxTilePos) {
+      return std::optional<SplitOverworldEntrancesLayout>(std::nullopt);
+    }
+  }
+
+  SplitOverworldEntrancesLayout split;
+  split.source = SplitOverworldEntrancesSource::kPreOosxOverflowTable;
+  split.capacity = kExpandedOwEntranceCapacity;
+  split.base_count = kExpandedOwEntranceBaseCount;
+  split.ext_plane_bytes = kExpandedOwEntranceMinExtPlaneBytes;
+  split.base_snes = kPreOosxOwEntranceBaseSnes;
+  split.ext_snes = kPreOosxOwEntranceExtSnes;
+  split.base_span = {kPreOosxOwEntranceBasePc,
+                     kPreOosxOwEntranceBasePc + base_bytes};
+  split.ext_span = {kPreOosxOwEntranceExtPc,
+                    kPreOosxOwEntranceExtPc + ext_bytes};
+  return split;
+}
+
+absl::StatusOr<std::optional<SplitOverworldEntrancesLayout>>
+InspectSplitOverworldEntrances(const Rom& rom) {
+  if (!rom.is_loaded()) {
+    return absl::InvalidArgumentError("ROM not loaded");
+  }
+  return InspectSplitOverworldEntrances(rom.vector());
+}
+
 }  // namespace yaze::rom

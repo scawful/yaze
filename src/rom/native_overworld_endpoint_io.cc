@@ -48,6 +48,8 @@ PlanNativeOverworldEndpointSave(const std::vector<uint8_t>& baseline,
         "Native endpoint planning requires a valid native layout");
   }
   ASSIGN_OR_RETURN(const auto expanded_tables, InspectExpandedTables(baseline));
+  ASSIGN_OR_RETURN(const auto split_entrances,
+                   InspectSplitOverworldEntrances(baseline));
   if (final_image.empty())
     final_image = baseline;
   if (final_image.size() != baseline.size())
@@ -103,23 +105,31 @@ PlanNativeOverworldEndpointSave(const std::vector<uint8_t>& baseline,
         static_cast<uint16_t>((shape == 1 || shape == 3) ? 64 : 32)};
   };
   if (!edits.entrances.empty()) {
-    if (expanded_tables.has_value() &&
-        expanded_tables->has_ow_entrances_256()) {
-      RETURN_IF_ERROR(check_span(expanded_tables->ow_ent_base_span.pc_begin,
-                                 expanded_tables->ow_ent_base_span.size()));
-      RETURN_IF_ERROR(check_span(expanded_tables->ow_ent_ext_span.pc_begin,
-                                 expanded_tables->ow_ent_ext_span.size()));
-      const uint16_t count = expanded_tables->ow_ent_capacity;
+    if (split_entrances.has_value()) {
+      RETURN_IF_ERROR(check_span(split_entrances->base_span.pc_begin,
+                                 split_entrances->base_span.size()));
+      RETURN_IF_ERROR(check_span(split_entrances->ext_span.pc_begin,
+                                 split_entrances->ext_span.size()));
+      const uint16_t count = split_entrances->capacity;
       for (const auto& edit : edits.entrances) {
         if (edit.row >= count)
           return absl::OutOfRangeError(
               "Native entrance row exceeds table capacity");
-        const bool is_ext = edit.row >= expanded_tables->ow_ent_base_count;
+        const bool is_ext = edit.row >= split_entrances->base_count;
         const bool deleted = edit.value.position == 0xFFFF;
         if (is_ext && deleted &&
             (edit.value.map_word != 0xFFFF || edit.value.entrance_id != 0xFF)) {
           return absl::InvalidArgumentError(
               "Deleted expanded entrance row requires 0xFFFF/0xFFFF/0xFF");
+        }
+        if (split_entrances->is_pre_oosx() &&
+            edit.row == split_entrances->base_count &&
+            (deleted || edit.value.map_word == 0x0000 ||
+             edit.value.map_word == 0xFFFF)) {
+          return absl::FailedPreconditionError(
+              "Pre-OOSX overflow slot 0 (row 129) must remain populated with a "
+              "non-zero map_id; $0000 or $FFFF triggers "
+              "Overworld/entrances.asm table reinitialization");
         }
         if (!deleted) {
           ASSIGN_OR_RETURN(auto area, geometry(edit.value.map_word));
@@ -132,17 +142,17 @@ PlanNativeOverworldEndpointSave(const std::vector<uint8_t>& baseline,
                 "Native entrance position is outside its area dimensions");
         }
         const uint32_t map_pc =
-            is_ext ? expanded_tables->ow_ent_ext_map_pc() +
-                         (edit.row - expanded_tables->ow_ent_base_count) * 2u
-                   : expanded_tables->ow_ent_base_map_pc() + edit.row * 2u;
+            is_ext ? split_entrances->ext_map_pc() +
+                         (edit.row - split_entrances->base_count) * 2u
+                   : split_entrances->base_map_pc() + edit.row * 2u;
         const uint32_t pos_pc =
-            is_ext ? expanded_tables->ow_ent_ext_pos_pc() +
-                         (edit.row - expanded_tables->ow_ent_base_count) * 2u
-                   : expanded_tables->ow_ent_base_pos_pc() + edit.row * 2u;
+            is_ext ? split_entrances->ext_pos_pc() +
+                         (edit.row - split_entrances->base_count) * 2u
+                   : split_entrances->base_pos_pc() + edit.row * 2u;
         const uint32_t id_pc =
-            is_ext ? expanded_tables->ow_ent_ext_id_pc() +
-                         (edit.row - expanded_tables->ow_ent_base_count)
-                   : expanded_tables->ow_ent_base_id_pc() + edit.row;
+            is_ext ? split_entrances->ext_id_pc() +
+                         (edit.row - split_entrances->base_count)
+                   : split_entrances->base_id_pc() + edit.row;
         RETURN_IF_ERROR(
             stage(map_pc, edit.expected.map_word, edit.value.map_word, 2));
         RETURN_IF_ERROR(
@@ -359,6 +369,8 @@ absl::Status ValidateNativeEndpointPlacementWitness(
     return absl::FailedPreconditionError(
         "Native endpoint witness requires a valid metadata layout");
   ASSIGN_OR_RETURN(const auto expanded_tables, InspectExpandedTables(image));
+  ASSIGN_OR_RETURN(const auto split_entrances,
+                   InspectSplitOverworldEntrances(image));
   const uint16_t max_return_count =
       (expanded_tables.has_value() && expanded_tables->has_exits_256())
           ? expanded_tables->exit_capacity
@@ -401,25 +413,21 @@ absl::Status ValidateNativeEndpointPlacementWitness(
             std::get_if<NativeAuthoringDoorPlacement>(&placement.value)) {
       ASSIGN_OR_RETURN(auto position, page_position(*door));
       NativeOverworldEntranceRow saved{};
-      if (expanded_tables.has_value() &&
-          expanded_tables->has_ow_entrances_256()) {
-        if (*door->trigger_row >= expanded_tables->ow_ent_capacity)
+      if (split_entrances.has_value()) {
+        if (*door->trigger_row >= split_entrances->capacity)
           return absl::FailedPreconditionError(
               "Native door binding exceeds runtime entrance capacity");
         const size_t row = *door->trigger_row;
-        const bool is_ext = row >= expanded_tables->ow_ent_base_count;
-        const size_t idx =
-            is_ext ? (row - expanded_tables->ow_ent_base_count) : row;
-        const uint32_t map_pc =
-            (is_ext ? expanded_tables->ow_ent_ext_map_pc()
-                    : expanded_tables->ow_ent_base_map_pc()) +
-            idx * 2u;
-        const uint32_t pos_pc =
-            (is_ext ? expanded_tables->ow_ent_ext_pos_pc()
-                    : expanded_tables->ow_ent_base_pos_pc()) +
-            idx * 2u;
-        const uint32_t id_pc = (is_ext ? expanded_tables->ow_ent_ext_id_pc()
-                                       : expanded_tables->ow_ent_base_id_pc()) +
+        const bool is_ext = row >= split_entrances->base_count;
+        const size_t idx = is_ext ? (row - split_entrances->base_count) : row;
+        const uint32_t map_pc = (is_ext ? split_entrances->ext_map_pc()
+                                        : split_entrances->base_map_pc()) +
+                                idx * 2u;
+        const uint32_t pos_pc = (is_ext ? split_entrances->ext_pos_pc()
+                                        : split_entrances->base_pos_pc()) +
+                                idx * 2u;
+        const uint32_t id_pc = (is_ext ? split_entrances->ext_id_pc()
+                                       : split_entrances->base_id_pc()) +
                                idx;
         saved = {word(map_pc), word(pos_pc), image[id_pc]};
       } else {

@@ -129,6 +129,7 @@ struct OverworldLayout {
   bool expanded_tables_invalid = false;
   std::string expanded_tables_error;
   std::optional<rom::ExpandedTablesDescriptor> expanded_tables;
+  std::optional<rom::SplitOverworldEntrancesLayout> split_ow_entrances;
   int entrance_capacity = 129;
   int exit_capacity = 0x4F;
   int hole_capacity = 0x13;

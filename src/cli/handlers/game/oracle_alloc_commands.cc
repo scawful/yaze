@@ -356,10 +356,11 @@ absl::StatusOr<OracleAllocStatusReport> InspectOracleAllocStatusImpl(
     ASSIGN_OR_RETURN(const auto ow_entrances, zelda3::LoadEntrances(rom));
     auto& d = report.ow_entrance;
     d.kind = "ow-entrance";
-    if (oosx.has_value() && oosx->has_ow_entrances_256()) {
-      d.source = absl::StrFormat("OOSX split (%s + %s)",
-                                 FormatSnes24(oosx->ow_ent_base_snes),
-                                 FormatSnes24(oosx->ow_ent_ext_snes));
+    if (ow_layout.split_ow_entrances.has_value()) {
+      const auto& split = *ow_layout.split_ow_entrances;
+      d.source = absl::StrFormat(
+          "%s (%s + %s)", split.is_oosx() ? "OOSX split" : "pre-OOSX overflow",
+          FormatSnes24(split.base_snes), FormatSnes24(split.ext_snes));
     } else if (ow_layout.has_expanded_entrances) {
       d.source = "zscream-expanded ($1B:B35F)";
     } else {

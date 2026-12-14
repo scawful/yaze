@@ -38,6 +38,18 @@ inline constexpr uint16_t kExpandedHoleCapacity = 64;
 inline constexpr uint16_t kExpandedChestCapacity = 512;
 inline constexpr uint8_t kExpandedDungeonIdCapacity = 16;
 
+// Pre-OOSX Oracle of Secrets overworld entrance overflow table (Bank $5E,
+// scanned by Overworld/entrances.asm FindEntrance .check_expanded).
+inline constexpr uint32_t kPreOosxOwEntranceBaseSnes = 0x001BB96Fu;
+inline constexpr uint32_t kPreOosxOwEntranceExtSnes = 0x005E8000u;
+inline constexpr uint32_t kPreOosxOwEntranceBasePc = 0x0DB96Fu;
+inline constexpr uint32_t kPreOosxOwEntranceExtPc = 0x2F0000u;
+inline constexpr uint32_t kPreOosxOwEntranceExpandedFlagPc = 0x0DB895u;
+inline constexpr uint8_t kPreOosxOwEntranceVanillaFlagByte = 0xB8u;
+inline constexpr uint16_t kPreOosxOwEntranceHardwareExtSlots = 128u;
+inline constexpr uint16_t kPreOosxOwEntranceMaxAreaId = 0x00C0u;
+inline constexpr uint16_t kPreOosxOwEntranceMaxTilePos = 0x2000u;
+
 inline constexpr uint32_t kExpandedTablesReservedHighPcBegin = 0x344000;
 inline constexpr uint32_t kExpandedTablesReservedHighPcEnd = 0x348000;
 inline constexpr uint32_t kExpandedTablesReservedMetaPcBegin = 0x07FE80;
@@ -188,6 +200,54 @@ absl::StatusOr<std::optional<ExpandedTablesDescriptor>> InspectExpandedTables(
 
 absl::StatusOr<std::optional<ExpandedTablesDescriptor>> InspectExpandedTables(
     const Rom& rom);
+
+enum class SplitOverworldEntrancesSource {
+  kOosxHeader,
+  kPreOosxOverflowTable,
+};
+
+struct SplitOverworldEntrancesLayout {
+  SplitOverworldEntrancesSource source =
+      SplitOverworldEntrancesSource::kOosxHeader;
+  uint16_t capacity = kExpandedOwEntranceCapacity;
+  uint8_t base_count = kExpandedOwEntranceBaseCount;
+  uint16_t ext_plane_bytes = kExpandedOwEntranceMinExtPlaneBytes;
+  uint32_t base_snes = kPreOosxOwEntranceBaseSnes;
+  uint32_t ext_snes = kPreOosxOwEntranceExtSnes;
+  ExpandedTablesPcSpan base_span;
+  ExpandedTablesPcSpan ext_span;
+
+  bool is_oosx() const {
+    return source == SplitOverworldEntrancesSource::kOosxHeader;
+  }
+  bool is_pre_oosx() const {
+    return source == SplitOverworldEntrancesSource::kPreOosxOverflowTable;
+  }
+
+  uint32_t base_map_pc() const { return base_span.pc_begin; }
+  uint32_t base_pos_pc() const { return base_span.pc_begin + 2u * base_count; }
+  uint32_t base_id_pc() const { return base_span.pc_begin + 4u * base_count; }
+  uint32_t ext_map_pc() const { return ext_span.pc_begin; }
+  uint32_t ext_pos_pc() const { return ext_span.pc_begin + ext_plane_bytes; }
+  uint32_t ext_id_pc() const {
+    return ext_span.pc_begin + 2u * ext_plane_bytes;
+  }
+  uint16_t ext_capacity() const {
+    return capacity > base_count ? static_cast<uint16_t>(capacity - base_count)
+                                 : 0;
+  }
+};
+
+// Resolves split 256-row overworld entrance storage (base rows 0..128 plus
+// extended rows 129..255) from either an OOSX header (ow_entrances_256 flag)
+// or a populated pre-OOSX Oracle overflow table at $5E:8000 (PC 0x2F0000..
+// 0x2F02FF) matching Overworld/entrances.asm FindEntrance .check_expanded.
+// Fails closed when an OOSX header is present but corrupt.
+absl::StatusOr<std::optional<SplitOverworldEntrancesLayout>>
+InspectSplitOverworldEntrances(std::span<const uint8_t> rom_data);
+
+absl::StatusOr<std::optional<SplitOverworldEntrancesLayout>>
+InspectSplitOverworldEntrances(const Rom& rom);
 
 }  // namespace yaze::rom
 
