@@ -37,6 +37,9 @@ struct OracleAllocDomainStatus {
   std::string blocked_reason;
   std::vector<int> free_ids;
   std::vector<int> reclaimable_ids;
+  // Empty slots the Oracle build claims at assembly time; never allocated.
+  std::vector<int> reserved_ids;
+  std::string reserved_reason;
   std::optional<int> first_free() const {
     if (free_ids.empty()) {
       return std::nullopt;
