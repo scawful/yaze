@@ -304,6 +304,69 @@ ExpandedRoomReadContext ResolveExpandedRoomReadContext(
   return result;
 }
 
+absl::StatusOr<std::optional<zelda3::RoomObjectLabelTable>>
+LoadRoomObjectLabels(const resources::ArgumentParser& parser,
+                     const project::YazeProject* project) {
+  if (const auto explicit_path = parser.GetString("object-labels");
+      explicit_path.has_value() && !explicit_path->empty()) {
+    ASSIGN_OR_RETURN(
+        auto table, zelda3::RoomObjectLabelTable::LoadFromFile(*explicit_path));
+    return std::optional<zelda3::RoomObjectLabelTable>(std::move(table));
+  }
+
+  const fs::path relative(zelda3::RoomObjectLabelTable::kDefaultRelativePath);
+  std::vector<fs::path> candidates;
+  const auto add_manifest = [&](const std::string& manifest_path,
+                                const core::HackManifest* manifest) {
+    if (manifest_path.empty()) {
+      return;
+    }
+    const std::string root = InferProjectRoot(manifest_path, manifest,
+                                              parser.GetString("project-root"));
+    if (!root.empty() && manifest != nullptr &&
+        manifest->expanded_objects().has_value()) {
+      candidates.push_back(
+          fs::path(root) /
+          fs::path(manifest->expanded_objects()->catalog_path).parent_path() /
+          relative.filename());
+    }
+    fs::path dir = fs::path(manifest_path).parent_path();
+    for (int depth = 0; depth < 3 && !dir.empty(); ++depth) {
+      candidates.push_back(dir / relative);
+      dir = dir.parent_path();
+    }
+  };
+
+  if (const auto manifest_path = parser.GetString("manifest");
+      manifest_path.has_value() && !manifest_path->empty()) {
+    core::HackManifest manifest;
+    const bool loaded = manifest.LoadFromFile(*manifest_path).ok();
+    add_manifest(*manifest_path, loaded ? &manifest : nullptr);
+  }
+  if (project != nullptr) {
+    if (!project->code_folder.empty()) {
+      candidates.push_back(
+          fs::path(project->GetAbsolutePath(project->code_folder)) / relative);
+    }
+    if (!project->hack_manifest_file.empty()) {
+      add_manifest(
+          project->GetAbsolutePath(project->hack_manifest_file),
+          project->hack_manifest.loaded() ? &project->hack_manifest : nullptr);
+    }
+  }
+
+  for (const auto& candidate : candidates) {
+    std::error_code ec;
+    if (!fs::is_regular_file(candidate, ec)) {
+      continue;
+    }
+    ASSIGN_OR_RETURN(auto table,
+                     zelda3::RoomObjectLabelTable::LoadFromFile(candidate));
+    return std::optional<zelda3::RoomObjectLabelTable>(std::move(table));
+  }
+  return std::optional<zelda3::RoomObjectLabelTable>();
+}
+
 absl::StatusOr<ObjectPlanCatalog> LoadObjectPlanCatalog(
     const Rom& rom, const resources::ArgumentParser& parser,
     const core::HackManifest* manifest) {

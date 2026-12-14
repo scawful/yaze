@@ -1,6 +1,7 @@
 #include "room_object.h"
 
 #include <algorithm>
+#include <iterator>
 
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
@@ -646,6 +647,61 @@ absl::Status ValidateRoomObjectStreamEntryForSave(const RoomObject& object) {
   }
 
   return absl::OkStatus();
+}
+
+const char* RoomObjectNameSourceString(RoomObjectNameSource source) {
+  switch (source) {
+    case RoomObjectNameSource::kVanilla:
+      return "vanilla";
+    case RoomObjectNameSource::kCustom:
+      return "custom";
+    case RoomObjectNameSource::kUnknown:
+      break;
+  }
+  return "unknown";
+}
+
+const char* FindVanillaObjectName(int object_id) {
+  if (object_id >= 0 && object_id < 0x100) {
+    if (object_id < static_cast<int>(std::size(Type1RoomObjectNames)))
+      return Type1RoomObjectNames[object_id];
+  } else if (object_id >= 0x100 && object_id < 0x200) {
+    const int index = object_id - 0x100;
+    if (index < static_cast<int>(std::size(Type2RoomObjectNames)))
+      return Type2RoomObjectNames[index];
+  } else if (object_id >= 0xF80 && object_id <= 0xFFF) {
+    const int index = object_id - 0xF80;
+    if (index < static_cast<int>(std::size(Type3RoomObjectNames)))
+      return Type3RoomObjectNames[index];
+  }
+  return nullptr;
+}
+
+RoomObjectName ResolveRoomObjectName(int object_id) {
+  if (const char* name = FindVanillaObjectName(object_id))
+    return {name, RoomObjectNameSource::kVanilla};
+  return {absl::StrFormat("Unknown 0x%03X", object_id & 0xFFFF),
+          RoomObjectNameSource::kUnknown};
+}
+
+RoomObjectName ResolveRoomObjectName(const RoomObject& object,
+                                     const ExpandedEntityCatalog* catalog) {
+  // Torches and push blocks come from their own room tables and carry
+  // synthetic ids (0x150 and 0xE00) that are not catalog entries.
+  if ((object.options() & ObjectOption::Torch) != ObjectOption::Nothing)
+    return {"Lightable torch", RoomObjectNameSource::kVanilla};
+  if ((object.options() & ObjectOption::Block) != ObjectOption::Nothing)
+    return {"Pushable block", RoomObjectNameSource::kVanilla};
+  if (!object.is_expanded_)
+    return ResolveRoomObjectName(object.id_);
+  const ExpandedObjectDef* def =
+      catalog != nullptr ? catalog->FindObject(object.expanded_id_) : nullptr;
+  if (def != nullptr) {
+    return {def->display_name.empty() ? def->slug : def->display_name,
+            RoomObjectNameSource::kCustom};
+  }
+  return {absl::StrFormat("Unknown expanded 0x%03X", object.expanded_id_),
+          RoomObjectNameSource::kUnknown};
 }
 
 }  // namespace zelda3

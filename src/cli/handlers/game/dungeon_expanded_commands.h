@@ -11,6 +11,7 @@
 #include "core/compiled_build_receipt.h"
 #include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/room_object.h"
+#include "zelda3/dungeon/room_object_labels.h"
 
 namespace yaze {
 class Rom;
@@ -71,6 +72,15 @@ zelda3::ExpandedObjectBuildSources BuildExpandedObjectBuildSources(
 ExpandedRoomReadContext ResolveExpandedRoomReadContext(
     const Rom& rom, const resources::ArgumentParser& parser,
     const project::YazeProject* project);
+
+// The project's names for repurposed vanilla object ids. `--object-labels
+// <path>` must load. Otherwise the first existing object_labels.json is used:
+// next to the manifest's expanded object catalog, under the project's code
+// folder, or Data/dungeons/ beside the manifest or its two parents (for
+// --manifest and the project's manifest). nullopt when none is found.
+absl::StatusOr<std::optional<zelda3::RoomObjectLabelTable>>
+LoadRoomObjectLabels(const resources::ArgumentParser& parser,
+                     const project::YazeProject* project);
 
 struct ObjectPlanCatalog {
   std::optional<ExpandedCliCatalog> expanded;

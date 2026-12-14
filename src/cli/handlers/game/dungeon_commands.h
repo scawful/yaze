@@ -57,6 +57,7 @@ class DungeonDescribeRoomCommandHandler : public resources::CommandHandler {
            "[--include-relationships] [--project-context <project.yaze> | "
            "--project <project.yaze>] "
            "[--manifest <hack_manifest.json> [--project-root <dir>]] "
+           "[--object-labels <object_labels.json>] "
            "[--format "
            "<json|text>]";
   }
@@ -148,6 +149,7 @@ class DungeonListObjectsCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const {
     return "dungeon-list-objects --room <room_id> "
            "[--manifest <hack_manifest.json> [--project-root <dir>]] "
+           "[--object-labels <object_labels.json>] "
            "[--format <json|text>]";
   }
 

@@ -511,6 +511,16 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
 
   formatter.EndObject();
 
+  std::optional<zelda3::RoomObjectLabelTable> loaded_labels;
+  if (include_objects) {
+    ASSIGN_OR_RETURN(loaded_labels, LoadRoomObjectLabels(parser, project));
+  }
+  const zelda3::RoomObjectLabelTable* object_labels =
+      loaded_labels.has_value() ? &*loaded_labels : nullptr;
+  if (object_labels != nullptr) {
+    formatter.AddField("object_labels", object_labels->source_path());
+  }
+
   if (include_objects) {
     formatter.BeginArray("objects");
     absl::Status chest_mapping;
@@ -534,8 +544,21 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
       formatter.AddField("entity_kind", "room_object");
       const auto label =
           zelda3::ResolveDungeonObjectLabel(object.id_, room_id, project, rom);
-      formatter.AddField("name", label.name);
-      formatter.AddField("name_source", label.source);
+      const auto display = zelda3::ResolveRoomObjectDisplayName(
+          object, room_id, project, rom, expanded, object_labels);
+      if (object.is_expanded_) {
+        formatter.AddField("name", display.name);
+        formatter.AddField("name_source", "expanded_object_catalog");
+      } else if (std::string_view(label.source) == "vanilla_object_catalog" &&
+                 display.source == zelda3::RoomObjectNameSource::kCustom) {
+        formatter.AddField("name", display.name);
+        formatter.AddField("name_source", "project_object_labels");
+      } else {
+        formatter.AddField("name", label.name);
+        formatter.AddField("name_source", label.source);
+      }
+      if (!display.vanilla_name.empty())
+        formatter.AddField("vanilla_name", display.vanilla_name);
       if (label.interaction)
         formatter.AddField("interaction_note", label.interaction);
       formatter.AddField("coordinate_space", "room_tile8");
@@ -1017,8 +1040,18 @@ absl::Status DungeonListObjectsCommandHandler::Execute(
     return fail(room.object_load_status());
   }
 
+  auto labels_or = LoadRoomObjectLabels(parser, project_);
+  if (!labels_or.ok()) {
+    return fail(labels_or.status());
+  }
+  const zelda3::RoomObjectLabelTable* labels =
+      labels_or->has_value() ? &**labels_or : nullptr;
+
   const auto& objects = room.GetTileObjects();
   formatter.AddField("total_objects", static_cast<int>(objects.size()));
+  if (labels != nullptr) {
+    formatter.AddField("object_labels", labels->source_path());
+  }
   formatter.AddField("status", "success");
 
   formatter.BeginArray("objects");
@@ -1026,6 +1059,14 @@ absl::Status DungeonListObjectsCommandHandler::Execute(
     formatter.BeginObject("");
     formatter.AddField("id", obj.id_);
     formatter.AddField("id_hex", absl::StrFormat("0x%04X", obj.id_));
+    const auto name = zelda3::ResolveRoomObjectDisplayName(
+        obj, room_id, project_, rom, expanded, labels);
+    formatter.AddField("name", name.name);
+    formatter.AddField("name_source",
+                       zelda3::RoomObjectNameSourceString(name.source));
+    if (!name.vanilla_name.empty()) {
+      formatter.AddField("vanilla_name", name.vanilla_name);
+    }
     formatter.AddField("x", obj.x_);
     formatter.AddField("y", obj.y_);
     formatter.AddField("size", obj.size_);

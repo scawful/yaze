@@ -919,11 +919,41 @@ TEST_F(DungeonRoomDiffCommandTest, RoomReportsObjectAddRemoveMoveAndHeader) {
   EXPECT_EQ(objects.at("added")[0].at("x"), 20);
   ASSERT_EQ(objects.at("removed").size(), 1u);
   EXPECT_EQ(objects.at("removed")[0].at("id"), "0x22");
+  // Object entries carry catalog names, like sprite entries.
+  EXPECT_EQ(objects.at("moved")[0].at("name"),
+            zelda3::FindVanillaObjectName(0x135));
+  EXPECT_EQ(objects.at("added")[0].at("name"),
+            zelda3::FindVanillaObjectName(0x33));
+  EXPECT_EQ(objects.at("added")[0].at("name_source"), "vanilla");
+  EXPECT_EQ(objects.at("removed")[0].at("name"),
+            zelda3::FindVanillaObjectName(0x22));
+  EXPECT_FALSE(objects.at("added")[0].contains("vanilla_name"));
 
   ASSERT_EQ(room.at("header").size(), 1u);
   EXPECT_EQ(room.at("header")[0].at("field"), "tag1");
   EXPECT_EQ(room.at("header")[0].at("before"), "0x00");
   EXPECT_EQ(room.at("header")[0].at("after"), "0x08");
+}
+
+TEST_F(DungeonRoomDiffCommandTest, ObjectLabelsNameRepurposedVanillaIds) {
+  const auto labels = dir_ / "object_labels.json";
+  std::ofstream(labels)
+      << R"({"schema_version":1,"objects":[{"id":"0x33","name":"Hack 33"}]})";
+  const auto json =
+      RunJson({"--room=0x25", "--object-labels=" + labels.string()});
+  ASSERT_FALSE(json.is_null());
+  const auto& added = json.at("rooms")[0].at("objects").at("added")[0];
+  EXPECT_EQ(added.at("name"), "Hack 33");
+  EXPECT_EQ(added.at("name_source"), "custom");
+  EXPECT_EQ(added.at("vanilla_name"), zelda3::FindVanillaObjectName(0x33));
+  const auto& moved = json.at("rooms")[0].at("objects").at("moved")[0];
+  EXPECT_EQ(moved.at("name_source"), "vanilla");
+
+  std::string output;
+  EXPECT_FALSE(
+      Run({"--room=0x25", "--object-labels=" + (dir_ / "missing").string()},
+          &output)
+          .ok());
 }
 
 TEST_F(DungeonRoomDiffCommandTest, RoomReportsSpriteAddRemoveMove) {

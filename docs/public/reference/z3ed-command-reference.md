@@ -169,9 +169,42 @@ of Secrets, `Docs/Dev/Planning/oracle_resource_labels.json`. JSON rows carry
 `name`, `name_source` (`project` or `vanilla`) and, for renamed slots,
 `vanilla_name`; `sprite-list` prints `0x52: Collectible (vanilla: ZoraKing)`.
 
-- `dungeon-describe-room --room <hex> [--include-objects]`
+Object names: `dungeon-list-objects` gives every object `name` and
+`name_source` (`vanilla`, `custom` or `unknown`) next to the existing `id`,
+`id_hex` and position fields, in JSON and text. `0x121` is `Barrel`, `0x12D`
+is `Interroom stairs (up)`. An id without a catalog entry prints
+`Unknown 0x###` with `unknown`; never infer an object's identity from its
+rendered colour. Expanded `$F7` records use the expanded catalog's display
+name (`custom`); torches and push blocks print `Lightable torch` and
+`Pushable block`. `dungeon-room-diff --format json` adds the same `name` and
+`name_source` to added, removed, moved and resized objects. Its text sentences
+are unchanged. `dungeon-describe-room --include-objects` keeps its existing
+`name_source` values (`vanilla_object_catalog`, `oracle_*_keyblock`) and adds
+`expanded_object_catalog` and `project_object_labels`.
+
+A hack can rename vanilla ids it repurposes with an object label table, for
+example Oracle draws every underworld `0x11C` (vanilla `Large brazier`) as a
+Minish pot:
+
+```json
+{"schema_version": 1,
+ "objects": [{"id": "0x11C", "name": "Minish pot",
+              "source": "Masks/minish_portal_engine.asm:7"}]}
+```
+
+Pass it with `--object-labels <path>`, or keep it at
+`Data/dungeons/object_labels.json`. Without the flag the three commands use
+the first table found next to the manifest's expanded object catalog, under
+the project's code folder, or in `Data/dungeons/` beside `--manifest` (or the
+project's manifest) or its two parents. A renamed entry prints the project
+name as `name` (`custom`, or `project_object_labels` in describe-room) and
+the catalog name as `vanilla_name`; `dungeon-list-objects` also prints the
+table path as `object_labels`. A malformed table or a missing
+`--object-labels` file is an error.
+
+- `dungeon-describe-room --room <hex> [--include-objects] [--object-labels <path>]`
 - `dungeon-list-sprites --room <hex>`
-- `dungeon-list-objects --room <hex>`
+- `dungeon-list-objects --room <hex> [--manifest <path>] [--object-labels <path>]`
 - `dungeon-list-custom-collision --room <hex> [--tiles <hex,hex,...>] [--nonzero] [--all]`
 - `dungeon-export-custom-collision-json --out <path> [--room <hex> | --rooms <hex,hex,...> | --all] [--report <path>] [--sandbox]`
 - `dungeon-import-custom-collision-json --in <path> [--dry-run [--report <path>]] [--sandbox | --mock-rom] [--replace-all --force]`

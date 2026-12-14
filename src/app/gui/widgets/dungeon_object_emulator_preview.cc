@@ -1081,26 +1081,12 @@ const char* DungeonObjectEmulatorPreview::GetObjectName(int id) const {
   if (id < 0)
     return "Invalid";
 
-  if (id < 0x100) {
-    // Type 1 objects (0x00-0xFF)
-    if (id < static_cast<int>(std::size(zelda3::Type1RoomObjectNames))) {
-      return zelda3::Type1RoomObjectNames[id];
-    }
-  } else if (id < 0x200) {
-    // Type 2 objects (0x100-0x1FF)
-    int index = id - 0x100;
-    if (index < static_cast<int>(std::size(zelda3::Type2RoomObjectNames))) {
-      return zelda3::Type2RoomObjectNames[index];
-    }
-  } else if (id < 0x300) {
-    // Type 3 objects (0x200-0x2FF)
-    int index = id - 0x200;
-    if (index < static_cast<int>(std::size(zelda3::Type3RoomObjectNames))) {
-      return zelda3::Type3RoomObjectNames[index];
-    }
-  }
-
-  return "Unknown Object";
+  // This preview numbers Type 3 objects 0x200-0x2FF (the ASM table index);
+  // the shared catalog uses the decoded 0xF80-0xFFF ids.
+  const int catalog_id =
+      (id >= 0x200 && id < 0x300) ? 0xF80 + (id - 0x200) : id;
+  const char* name = zelda3::FindVanillaObjectName(catalog_id);
+  return name != nullptr ? name : "Unknown Object";
 }
 
 int DungeonObjectEmulatorPreview::GetObjectType(int id) const {
