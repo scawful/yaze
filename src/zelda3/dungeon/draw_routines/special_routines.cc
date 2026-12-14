@@ -1597,19 +1597,6 @@ void DrawChestPlatformHorizontalWall(const DrawContext& ctx) {
   }
 }
 
-void DrawChestPlatformVerticalWall(const DrawContext& ctx) {
-  // ASM: RoomDraw_ChestPlatformVerticalWall ($019E70)
-  int height = (ctx.object.size_ & 0x0F) + 1;
-
-  if (ctx.tiles.empty())
-    return;
-
-  for (int y = 0; y < height; ++y) {
-    DrawRoutineUtils::WriteTile8(ctx.target_bg, ctx.object.x_,
-                                 ctx.object.y_ + y, ctx.tiles[0]);
-  }
-}
-
 void RegisterSpecialRoutines(std::vector<DrawRoutineInfo>& registry) {
   // Note: Routine IDs are assigned based on the assembly routine table
   // These special routines handle chests, doors, and other non-standard objects

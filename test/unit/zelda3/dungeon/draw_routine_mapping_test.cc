@@ -1455,5 +1455,19 @@ TEST_F(DrawRoutineMappingTest,
             1);
 }
 
+TEST_F(DrawRoutineMappingTest,
+       NoLegacyChestPlatformVerticalWallRoutineRegistered) {
+  const auto& routines = DrawRoutineRegistry::Get().GetAllRoutines();
+  EXPECT_TRUE(std::none_of(
+      routines.begin(), routines.end(), [](const DrawRoutineInfo& info) {
+        return info.name == "ChestPlatformVerticalWall" ||
+               info.name == "DrawChestPlatformVerticalWall";
+      }));
+  const DrawRoutineInfo* single_3x2 =
+      DrawRoutineRegistry::Get().GetRoutineInfo(DrawRoutineIds::kSingle3x2);
+  ASSERT_NE(single_3x2, nullptr);
+  EXPECT_EQ(single_3x2->name, "Single3x2");
+}
+
 }  // namespace zelda3
 }  // namespace yaze

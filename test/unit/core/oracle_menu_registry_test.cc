@@ -544,4 +544,65 @@ TEST(OracleMenuRegistryTest, BuildRegistryStripsCrlfAndMatchesLfEntries) {
   std::filesystem::remove_all(base, ec);
 }
 
+TEST(OracleMenuRegistryTest,
+     ReadLinesAndRegistryStripTrailingCrAtEofWithoutNewline) {
+  const std::filesystem::path base = MakeTempRoot();
+  const std::filesystem::path lf_root = base / "lf";
+  const std::filesystem::path cr_eof_root = base / "cr_eof";
+
+  const std::string kMenuEntryLf = "incsrc \"menu_select_item.asm\"";
+  const std::string kMenuEntryCrEof = "incsrc \"menu_select_item.asm\"\r";
+
+  const std::string kMenuSelectLf =
+      "Menu_ItemCursorPositions:\n"
+      "  dw menu_offset(6,1)   ; $01 Bow\n"
+      "  dw menu_offset(9,4)";
+  const std::string kMenuSelectCrEof =
+      "Menu_ItemCursorPositions:\r\n"
+      "  dw menu_offset(6,1)   ; $01 Bow\r\n"
+      "  dw menu_offset(9,4)\r";
+
+  WriteTextFile(lf_root / "Menu" / "menu.asm", kMenuEntryLf);
+  WriteTextFile(lf_root / "Menu" / "menu_select_item.asm", kMenuSelectLf);
+
+  const std::filesystem::path cr_eof_select =
+      cr_eof_root / "Menu" / "menu_select_item.asm";
+  WriteTextFile(cr_eof_root / "Menu" / "menu.asm", kMenuEntryCrEof);
+  WriteTextFile(cr_eof_select, kMenuSelectCrEof);
+
+  // Control: LF file without trailing newline.
+  auto lf_or = BuildOracleMenuRegistry(lf_root);
+  ASSERT_TRUE(lf_or.ok()) << lf_or.status();
+  ASSERT_EQ(lf_or->components.size(), 2u);
+  EXPECT_EQ(lf_or->components[1].row, 9);
+  EXPECT_EQ(lf_or->components[1].col, 4);
+
+  // EOF line with trailing '\r' and no trailing '\n' exercises both
+  // GetLineStrippingCr and ReadLines' end == npos StripTrailingCr path.
+  auto cr_or = BuildOracleMenuRegistry(cr_eof_root);
+  ASSERT_TRUE(cr_or.ok()) << cr_or.status();
+  ASSERT_EQ(cr_or->components.size(), 2u);
+  EXPECT_EQ(cr_or->components[0].row, 6);
+  EXPECT_EQ(cr_or->components[0].col, 1);
+  EXPECT_EQ(cr_or->components[0].note, "$01 Bow");
+  EXPECT_EQ(cr_or->components[1].row, 9);
+  EXPECT_EQ(cr_or->components[1].col, 4);
+
+  auto edit_or =
+      SetOracleMenuComponentOffset(cr_eof_root, "Menu/menu_select_item.asm",
+                                   "Menu_ItemCursorPositions", 1, 10, 5, true);
+  ASSERT_TRUE(edit_or.ok()) << edit_or.status();
+  EXPECT_TRUE(edit_or->changed);
+  EXPECT_TRUE(edit_or->write_applied);
+  EXPECT_EQ(edit_or->new_line, "  dw menu_offset(10,5)");
+  const std::string updated = ReadTextFile(cr_eof_select);
+  EXPECT_EQ(updated,
+            "Menu_ItemCursorPositions:\r\n"
+            "  dw menu_offset(6,1)   ; $01 Bow\r\n"
+            "  dw menu_offset(10,5)");
+
+  std::error_code ec;
+  std::filesystem::remove_all(base, ec);
+}
+
 }  // namespace yaze::core

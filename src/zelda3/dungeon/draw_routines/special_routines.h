@@ -574,15 +574,6 @@ void DrawOpenChestPlatform(const DrawContext& ctx);
 void DrawChestPlatformHorizontalWall(const DrawContext& ctx);
 
 /**
- * @brief Draw chest platform vertical wall section
- *
- * ASM: RoomDraw_ChestPlatformVerticalWall ($019E70)
- *
- * @param ctx Draw context
- */
-void DrawChestPlatformVerticalWall(const DrawContext& ctx);
-
-/**
  * @brief Register all special/miscellaneous draw routines to the registry
  *
  * @param registry Vector of DrawRoutineInfo to register routines into
