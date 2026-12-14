@@ -558,15 +558,43 @@ TEST_F(DungeonRenderCompiledBuildTest, ReceiptRefusesOtherBytesAndStaleOutput) {
       << wrong_rom;
   EXPECT_FALSE(std::filesystem::exists(png_));
 
+  // A later Build replaced the target. Other loaded bytes are still refused.
   auto stale = output_bytes_;
   stale[0x200] ^= 1;
   Write(target_, stale);
-  const auto changed = handler.Run(Args(), &rom_, &formatted);
+  Rom later;
+  ASSERT_TRUE(later.LoadFromData(stale).ok());
+  const auto changed = handler.Run(Args(), &later, &formatted);
   EXPECT_TRUE(absl::IsFailedPrecondition(changed)) << changed;
-  EXPECT_NE(changed.message().find("changed since the build"),
+  EXPECT_NE(changed.message().find("not the receipt's output"),
             absl::string_view::npos)
       << changed;
   ExpectNothingWritten();
+}
+
+TEST_F(DungeonRenderCompiledBuildTest,
+       ReceiptFollowsACartridgeMovedAfterBuild) {
+  // The Build output was moved out of the target (row 593): the loaded copy
+  // holds the receipt's bytes, so the receipt still binds it.
+  std::filesystem::remove(target_);
+  const auto moved = root_ / "review" / "cart.sfc";
+  std::filesystem::create_directories(moved.parent_path());
+  Write(moved, output_bytes_);
+  rom_.set_filename(moved.string());
+  handlers::DungeonRenderCommandHandler handler;
+  std::string formatted;
+  const auto status = handler.Run(Args(), &rom_, &formatted);
+  EXPECT_EQ(status.message().find("receipt"), absl::string_view::npos)
+      << status;
+  if (status.ok()) {
+    EXPECT_NE(formatted.find("\"graphics_pixels\": \"compiled_rom\""),
+              std::string::npos)
+        << formatted;
+  }
+  EXPECT_EQ(rom_.vector(), output_bytes_);
+  EXPECT_FALSE(rom_.dirty());
+  EXPECT_EQ(ReadBytes(moved), output_bytes_);
+  EXPECT_EQ(ReadBytes(root_ / "authoring.sfc"), base_bytes_);
 }
 
 TEST_F(DungeonRenderCompiledBuildTest, ReceiptIsReadOnlyAndRenderOnly) {

@@ -27,6 +27,8 @@ struct CompiledBuildIdentity {
   std::string state;
   std::string base_rom_path;
   std::string base_rom_sha256;
+  // Where verified output bytes are on disk; for a project receipt, empty when
+  // only the loaded ROM holds them.
   std::string output_rom_path;
   std::string output_rom_sha256;
   uint64_t output_rom_size = 0;
@@ -36,14 +38,19 @@ struct CompiledBuildIdentity {
 };
 
 // Authenticates a receipt against an opened authoring project without writing
-// anything. The receipt root must be the project code folder, its base ROM the
-// live project ROM (which must still satisfy expected_hash), and its output the
-// project build target; base, output and any recorded manifest are re-hashed.
-// The source tree is not re-hashed, and the descriptor is bound only through
-// its code folder and base ROM. Returns Unimplemented without JSON support.
+// anything. The receipt root must be the project code folder. ROMs are bound by
+// SHA-256 and byte count, not by where the build wrote them: the project ROM
+// must hold the recorded base bytes (and still satisfy expected_hash), and the
+// recorded output bytes must be held by `loaded_rom` when given, else by the
+// recorded output path or the project build target. A cartridge copied or
+// moved after the Build is therefore accepted; different bytes are refused.
+// Any recorded manifest is re-hashed at its recorded path. The source tree is
+// not re-hashed, and the descriptor is bound only through its code folder and
+// base ROM. Returns Unimplemented without JSON support.
 absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(
     const project::YazeProject& project,
-    const std::filesystem::path& receipt_path);
+    const std::filesystem::path& receipt_path,
+    const uint8_t* loaded_rom = nullptr, size_t loaded_size = 0);
 
 // Binds a detached authoring image and the selected manifest to a completed
 // build for read-only access to its object catalog.

@@ -106,6 +106,53 @@ absl::StatusOr<fs::path> CheckArtifact(const Json& row, absl::string_view what,
   return path;
 }
 
+// The digest and byte count a receipt row records. Its path is only where the
+// build wrote those bytes: a later copy or move holds the same artifact.
+struct RecordedBytes {
+  std::string path;
+  std::string sha256;
+  uint64_t size = 0;
+};
+
+absl::StatusOr<RecordedBytes> Recorded(const Json& row,
+                                       absl::string_view what) {
+  RecordedBytes recorded{row.at("path").get<std::string>(),
+                         row.at("sha256").get<std::string>()};
+  if (recorded.sha256.size() != 64) {
+    return Refused(absl::StrCat(what, " has no SHA-256"));
+  }
+  if (!row.contains("size") || !row.at("size").is_number_unsigned()) {
+    return Refused(absl::StrCat(what, " byte count is absent"));
+  }
+  recorded.size = row.at("size").get<uint64_t>();
+  return recorded;
+}
+
+bool MatchesRecorded(std::string_view bytes, const RecordedBytes& recorded) {
+  return bytes.size() == recorded.size &&
+         ComputeSourceArtifactSha256(bytes) == recorded.sha256;
+}
+
+// The canonical location of `text` when it is a regular file that holds
+// exactly the recorded bytes; empty otherwise.
+fs::path HolderOf(const std::string& text, const RecordedBytes& recorded) {
+  const auto path = fs::u8path(text);
+  std::error_code error;
+  if (text.empty() || !path.is_absolute()) {
+    return {};
+  }
+  auto canonical = fs::weakly_canonical(path, error);
+  if (error || !fs::is_regular_file(canonical, error) || error ||
+      fs::file_size(canonical, error) != recorded.size || error) {
+    return {};
+  }
+  const auto actual = ComputeSourceArtifactFileSha256(canonical);
+  if (!actual.ok() || *actual != recorded.sha256) {
+    return {};
+  }
+  return canonical;
+}
+
 }  // namespace
 
 bool IsSuccessfulBuildReceipt(const Json& build) {
@@ -118,7 +165,8 @@ bool IsSuccessfulBuildReceipt(const Json& build) {
 
 namespace {
 absl::StatusOr<CompiledBuildIdentity> VerifyReceipt(
-    const fs::path& receipt_path, const project::YazeProject* project) {
+    const fs::path& receipt_path, const project::YazeProject* project,
+    const uint8_t* loaded_rom, size_t loaded_size) {
   try {
     CompiledBuildIdentity identity;
     ASSIGN_OR_RETURN(const auto receipt,
@@ -141,12 +189,9 @@ absl::StatusOr<CompiledBuildIdentity> VerifyReceipt(
     ASSIGN_OR_RETURN(const auto root,
                      Canonical(build.at("root").get_ref<const std::string&>(),
                                "the receipt root"));
-    ASSIGN_OR_RETURN(const auto base,
-                     CheckArtifact(build.at("base_rom"), "the base ROM", true));
     const auto& artifacts = build.at("artifacts");
-    ASSIGN_OR_RETURN(
-        const auto output,
-        CheckArtifact(artifacts.at("output_rom"), "the output ROM", true));
+    fs::path base;
+    fs::path output;  // Empty when only the loaded ROM holds the output.
     if (project) {
       ASSIGN_OR_RETURN(const auto code_folder,
                        Canonical(project->GetAbsolutePath(project->code_folder),
@@ -154,16 +199,26 @@ absl::StatusOr<CompiledBuildIdentity> VerifyReceipt(
       if (root != code_folder) {
         return Refused("the receipt was built from another code folder");
       }
+      // Bind ROMs by content. A build may stage a copy of the project ROM and
+      // publish its cartridge somewhere else; paths only say where the bytes
+      // were when the receipt was written.
+      ASSIGN_OR_RETURN(const auto recorded_base,
+                       Recorded(build.at("base_rom"), "the base ROM"));
       ASSIGN_OR_RETURN(
-          const auto project_rom,
-          Canonical(project->GetAbsolutePath(project->rom_filename),
-                    "the project ROM"));
-      if (base != project_rom) {
-        return Refused("the receipt's base ROM is not the project ROM");
+          base, Canonical(project->GetAbsolutePath(project->rom_filename),
+                          "the project ROM"));
+      ASSIGN_OR_RETURN(const auto base_bytes,
+                       ReadBounded(base, kMaxRomBytes, "the project ROM"));
+      if (!MatchesRecorded(base_bytes, recorded_base)) {
+        if (fs::u8path(recorded_base.path).lexically_normal() == base) {
+          return Refused(absl::StrCat("the base ROM changed since the build: ",
+                                      recorded_base.path));
+        }
+        return Refused(
+            "the receipt's base ROM is not the project ROM (SHA-256 or byte "
+            "count differs)");
       }
       if (!project->rom_metadata.expected_hash.empty()) {
-        ASSIGN_OR_RETURN(const auto base_bytes,
-                         ReadBounded(base, kMaxRomBytes, "the base ROM"));
         const auto* data = reinterpret_cast<const uint8_t*>(base_bytes.data());
         if (util::ComputeRomIdentityHashes(data, base_bytes.size())
                 .Match(project->rom_metadata.expected_hash) ==
@@ -173,16 +228,39 @@ absl::StatusOr<CompiledBuildIdentity> VerifyReceipt(
               "identity");
         }
       }
-      ASSIGN_OR_RETURN(
-          const auto target,
-          Canonical(project->GetAbsolutePath(project->build_target),
-                    "the project build target"));
-      if (output != target) {
-        return Refused("the receipt's output is not the project build target");
+
+      ASSIGN_OR_RETURN(const auto recorded_output,
+                       Recorded(artifacts.at("output_rom"), "the output ROM"));
+      if (recorded_output.sha256 == recorded_base.sha256) {
+        return Refused("the output ROM aliases the base ROM");
       }
+      if (loaded_rom != nullptr &&
+          !MatchesRecorded(
+              std::string_view(reinterpret_cast<const char*>(loaded_rom),
+                               loaded_size),
+              recorded_output)) {
+        return Refused("the loaded ROM is not the receipt's output");
+      }
+      output = HolderOf(recorded_output.path, recorded_output);
+      if (output.empty()) {
+        output = HolderOf(project->GetAbsolutePath(project->build_target),
+                          recorded_output);
+      }
+      if (output.empty() && loaded_rom == nullptr) {
+        return Refused(absl::StrCat(
+            "the output ROM changed since the build and the project build "
+            "target does not hold it: ",
+            recorded_output.path));
+      }
+    } else {
+      ASSIGN_OR_RETURN(
+          base, CheckArtifact(build.at("base_rom"), "the base ROM", true));
+      ASSIGN_OR_RETURN(output, CheckArtifact(artifacts.at("output_rom"),
+                                             "the output ROM", true));
     }
     std::error_code alias_error;
-    if (output == base || fs::equivalent(output, base, alias_error)) {
+    if (!output.empty() &&
+        (output == base || fs::equivalent(output, base, alias_error))) {
       return Refused("the output ROM aliases the base ROM");
     }
     if (artifacts.contains("manifest")) {
@@ -214,19 +292,21 @@ absl::StatusOr<CompiledBuildIdentity> VerifyReceipt(
 }  // namespace
 
 absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(
-    const project::YazeProject& project, const fs::path& receipt_path) {
+    const project::YazeProject& project, const fs::path& receipt_path,
+    const uint8_t* loaded_rom, size_t loaded_size) {
   if (project.filepath.empty() || project.rom_filename.empty() ||
       project.code_folder.empty() || project.build_target.empty()) {
     return Refused(
         "the project must declare its ROM, code folder and build target");
   }
-  return VerifyReceipt(receipt_path, &project);
+  return VerifyReceipt(receipt_path, &project, loaded_rom, loaded_size);
 }
 
 absl::StatusOr<CompiledBuildIdentity> VerifyCatalogBuildReceipt(
     const fs::path& receipt_path, const uint8_t* base, size_t size,
     const fs::path& manifest_path) {
-  ASSIGN_OR_RETURN(auto build, VerifyReceipt(receipt_path, nullptr));
+  ASSIGN_OR_RETURN(auto build,
+                   VerifyReceipt(receipt_path, nullptr, nullptr, 0));
   ASSIGN_OR_RETURN(auto manifest,
                    Canonical(PathText(manifest_path), "the selected manifest"));
   if (build.manifest_path.empty() ||
@@ -264,7 +344,8 @@ bool IsSuccessfulBuildReceipt(const nlohmann::json&) {
 }
 
 absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(
-    const project::YazeProject&, const std::filesystem::path&) {
+    const project::YazeProject&, const std::filesystem::path&, const uint8_t*,
+    size_t) {
   return absl::UnimplementedError(
       "Compiled build receipts require desktop JSON support");
 }
