@@ -511,14 +511,16 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
 
   formatter.EndObject();
 
-  std::optional<zelda3::RoomObjectLabelTable> loaded_labels;
+  RoomObjectLabelsLoad loaded_labels;
   if (include_objects) {
     ASSIGN_OR_RETURN(loaded_labels, LoadRoomObjectLabels(parser, project));
   }
-  const zelda3::RoomObjectLabelTable* object_labels =
-      loaded_labels.has_value() ? &*loaded_labels : nullptr;
+  const zelda3::RoomObjectLabelTable* object_labels = loaded_labels.get();
   if (object_labels != nullptr) {
     formatter.AddField("object_labels", object_labels->source_path());
+  }
+  if (!loaded_labels.warning.empty()) {
+    formatter.AddField("object_labels_warning", loaded_labels.warning);
   }
 
   if (include_objects) {
@@ -1044,13 +1046,15 @@ absl::Status DungeonListObjectsCommandHandler::Execute(
   if (!labels_or.ok()) {
     return fail(labels_or.status());
   }
-  const zelda3::RoomObjectLabelTable* labels =
-      labels_or->has_value() ? &**labels_or : nullptr;
+  const zelda3::RoomObjectLabelTable* labels = labels_or->get();
 
   const auto& objects = room.GetTileObjects();
   formatter.AddField("total_objects", static_cast<int>(objects.size()));
   if (labels != nullptr) {
     formatter.AddField("object_labels", labels->source_path());
+  }
+  if (!labels_or->warning.empty()) {
+    formatter.AddField("object_labels_warning", labels_or->warning);
   }
   formatter.AddField("status", "success");
 

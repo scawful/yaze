@@ -954,6 +954,21 @@ TEST_F(DungeonRoomDiffCommandTest, ObjectLabelsNameRepurposedVanillaIds) {
       Run({"--room=0x25", "--object-labels=" + (dir_ / "missing").string()},
           &output)
           .ok());
+
+  // A malformed table found beside --manifest is ignored, not fatal.
+  std::filesystem::create_directories(dir_ / "Data/dungeons");
+  std::filesystem::create_directories(dir_ / "Roms");
+  std::ofstream(dir_ / "Data/dungeons/object_labels.json") << "not json";
+  std::ofstream(dir_ / "Roms/hack_manifest.json")
+      << R"({"manifest_version":3,"hack_name":"Test"})";
+  const auto fallback =
+      RunJson({"--room=0x25",
+               "--manifest=" + (dir_ / "Roms/hack_manifest.json").string()});
+  ASSERT_FALSE(fallback.is_null());
+  const auto& plain = fallback.at("rooms")[0].at("objects").at("added")[0];
+  EXPECT_EQ(plain.at("name"), zelda3::FindVanillaObjectName(0x33));
+  EXPECT_EQ(plain.at("name_source"), "vanilla");
+  EXPECT_FALSE(plain.contains("vanilla_name"));
 }
 
 TEST_F(DungeonRoomDiffCommandTest, RoomReportsSpriteAddRemoveMove) {

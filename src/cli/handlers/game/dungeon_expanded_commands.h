@@ -73,14 +73,27 @@ ExpandedRoomReadContext ResolveExpandedRoomReadContext(
     const Rom& rom, const resources::ArgumentParser& parser,
     const project::YazeProject* project);
 
+struct RoomObjectLabelsLoad {
+  std::optional<zelda3::RoomObjectLabelTable> table;
+  // Set when a discovered table could not be read. Names then fall back to
+  // the vanilla catalog; the command still succeeds.
+  std::string warning;
+
+  const zelda3::RoomObjectLabelTable* get() const {
+    return table.has_value() ? &*table : nullptr;
+  }
+};
+
 // The project's names for repurposed vanilla object ids. `--object-labels
-// <path>` must load. Otherwise the first existing object_labels.json is used:
-// next to the manifest's expanded object catalog, under the project's code
-// folder, or Data/dungeons/ beside the manifest or its two parents (for
-// --manifest and the project's manifest). nullopt when none is found.
-absl::StatusOr<std::optional<zelda3::RoomObjectLabelTable>>
-LoadRoomObjectLabels(const resources::ArgumentParser& parser,
-                     const project::YazeProject* project);
+// <path>` must load (an error otherwise). Without it the first existing
+// object_labels.json is used: next to the manifest's expanded object catalog,
+// under the project's code folder, or Data/dungeons/ beside the manifest or
+// its two parents (for --manifest and the project's manifest). A discovered
+// file that does not parse is reported in `warning` (and on stderr) and
+// ignored.
+absl::StatusOr<RoomObjectLabelsLoad> LoadRoomObjectLabels(
+    const resources::ArgumentParser& parser,
+    const project::YazeProject* project);
 
 struct ObjectPlanCatalog {
   std::optional<ExpandedCliCatalog> expanded;

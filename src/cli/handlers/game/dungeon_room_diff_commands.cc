@@ -434,6 +434,9 @@ json ObjectJson(const RoomDiffObjectRef& ref) {
   entry["id"] = HexId(ref.object.id);
   entry["name"] = ref.object.name;
   entry["name_source"] = ref.object.name_source;
+  if (!ref.object.vanilla_name.empty()) {
+    entry["vanilla_name"] = ref.object.vanilla_name;
+  }
   entry["x"] = ref.object.x;
   entry["y"] = ref.object.y;
   entry["size"] = HexId(ref.object.size);
@@ -513,6 +516,9 @@ json BuildRoomDiffJson(const RoomDiffResult& diff) {
     entry["id"] = HexId(change.after.object.id);
     entry["name"] = change.after.object.name;
     entry["name_source"] = change.after.object.name_source;
+    if (!change.after.object.vanilla_name.empty()) {
+      entry["vanilla_name"] = change.after.object.vanilla_name;
+    }
     entry["size"] = HexId(change.after.object.size);
     entry["from"] = ObjectPlaceJson(change.before);
     entry["to"] = ObjectPlaceJson(change.after);
@@ -525,6 +531,9 @@ json BuildRoomDiffJson(const RoomDiffResult& diff) {
     entry["id"] = HexId(change.after.object.id);
     entry["name"] = change.after.object.name;
     entry["name_source"] = change.after.object.name_source;
+    if (!change.after.object.vanilla_name.empty()) {
+      entry["vanilla_name"] = change.after.object.vanilla_name;
+    }
     entry["x"] = change.after.object.x;
     entry["y"] = change.after.object.y;
     entry["layer"] = change.after.object.layer;
@@ -1388,6 +1397,7 @@ RoomDiffSnapshot MakeRoomDiffSnapshot(
         object_labels);
     entry.name = name.name;
     entry.name_source = zelda3::RoomObjectNameSourceString(name.source);
+    entry.vanilla_name = name.vanilla_name;
     if (with_bounds) {
       if (entry.kind == "object") {
         const auto [bounds_x, bounds_y, bounds_w, bounds_h] =
@@ -1579,8 +1589,8 @@ absl::Status DungeonRoomDiffCommandHandler::Execute(
       ResolveExpandedRoomReadContext(*rom, parser, project_);
   ASSIGN_OR_RETURN(const auto loaded_labels,
                    LoadRoomObjectLabels(parser, project_));
-  const zelda3::RoomObjectLabelTable* object_labels =
-      loaded_labels.has_value() ? &*loaded_labels : nullptr;
+  // A discovered table that does not parse was reported on stderr.
+  const zelda3::RoomObjectLabelTable* object_labels = loaded_labels.get();
 
   std::vector<RoomDiffResult> diffs;
   diffs.reserve(room_ids.size());

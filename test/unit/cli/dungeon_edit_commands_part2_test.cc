@@ -838,6 +838,55 @@ TEST(DungeonEditCommandsTest, ListObjectsNamesEveryObject) {
   EXPECT_EQ(rom.vector(), before);
 }
 
+// A broken table found by discovery must not stop a read-only listing; the
+// same file passed explicitly is an error.
+TEST(DungeonEditCommandsTest, DiscoveredMalformedObjectLabelsWarnAndFallBack) {
+  const auto root = test::UniqueTempPath("list_objects_bad_labels");
+  ASSERT_TRUE(std::filesystem::create_directories(root / "Data/dungeons"));
+  ASSERT_TRUE(std::filesystem::create_directories(root / "Roms"));
+  const absl::Cleanup cleanup = [&] {
+    std::filesystem::remove_all(root);
+  };
+  const auto labels = root / "Data/dungeons/object_labels.json";
+  std::ofstream(labels) << R"({"objects": [{"id": "0x112"}]})";
+  const auto manifest = root / "Roms/hack_manifest.json";
+  std::ofstream(manifest) << R"({"manifest_version":3,"hack_name":"Test"})";
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+
+  handlers::DungeonListObjectsCommandHandler list;
+  std::string output;
+  const auto status = list.Run(
+      {"--room=0x00", "--format=json", "--manifest=" + manifest.string()}, &rom,
+      &output);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto result = nlohmann::json::parse(output).at("Dungeon Room Objects");
+  EXPECT_FALSE(result.contains("object_labels"));
+  EXPECT_THAT(result.at("object_labels_warning").get<std::string>(),
+              testing::HasSubstr(labels.string()));
+  for (const auto& object : result.at("objects")) {
+    if (object.at("id") == 0x112) {
+      EXPECT_EQ(object.at("name"), zelda3::FindVanillaObjectName(0x112));
+      EXPECT_EQ(object.at("name_source"), "vanilla");
+    }
+  }
+
+  handlers::DungeonDescribeRoomCommandHandler describe;
+  ASSERT_TRUE(describe
+                  .Run({"--room=0x00", "--include-objects", "--format=json",
+                        "--manifest=" + manifest.string()},
+                       &rom, &output)
+                  .ok());
+  EXPECT_TRUE(nlohmann::json::parse(output).contains("object_labels_warning"));
+
+  handlers::DungeonListObjectsCommandHandler explicit_list;
+  EXPECT_FALSE(explicit_list
+                   .Run({"--room=0x00", "--format=json",
+                         "--object-labels=" + labels.string()},
+                        &rom, &output)
+                   .ok());
+}
+
 TEST(DungeonEditCommandsTest, SetCollisionTileRejectsRoomIdOutOfRange) {
   handlers::DungeonSetCollisionTileCommandHandler handler;
   std::string output;

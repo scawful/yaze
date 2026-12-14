@@ -34,6 +34,8 @@ struct RoomDiffObject {
   // of object identity; JSON output only.
   std::string name;
   std::string name_source;
+  // Catalog name when a project label replaced it; empty otherwise.
+  std::string vanilla_name;
   // Hit-test bounds in 8px tiles. Width 0 means "not computed"; only the
   // overlay output needs them.
   int bounds_x = 0;

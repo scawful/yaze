@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -304,14 +305,15 @@ ExpandedRoomReadContext ResolveExpandedRoomReadContext(
   return result;
 }
 
-absl::StatusOr<std::optional<zelda3::RoomObjectLabelTable>>
-LoadRoomObjectLabels(const resources::ArgumentParser& parser,
-                     const project::YazeProject* project) {
+absl::StatusOr<RoomObjectLabelsLoad> LoadRoomObjectLabels(
+    const resources::ArgumentParser& parser,
+    const project::YazeProject* project) {
+  RoomObjectLabelsLoad result;
   if (const auto explicit_path = parser.GetString("object-labels");
       explicit_path.has_value() && !explicit_path->empty()) {
-    ASSIGN_OR_RETURN(
-        auto table, zelda3::RoomObjectLabelTable::LoadFromFile(*explicit_path));
-    return std::optional<zelda3::RoomObjectLabelTable>(std::move(table));
+    ASSIGN_OR_RETURN(result.table, zelda3::RoomObjectLabelTable::LoadFromFile(
+                                       *explicit_path));
+    return result;
   }
 
   const fs::path relative(zelda3::RoomObjectLabelTable::kDefaultRelativePath);
@@ -360,11 +362,20 @@ LoadRoomObjectLabels(const resources::ArgumentParser& parser,
     if (!fs::is_regular_file(candidate, ec)) {
       continue;
     }
-    ASSIGN_OR_RETURN(auto table,
-                     zelda3::RoomObjectLabelTable::LoadFromFile(candidate));
-    return std::optional<zelda3::RoomObjectLabelTable>(std::move(table));
+    // A discovered table is optional context: a broken one must not stop a
+    // read-only listing. Report it and use vanilla names.
+    auto table = zelda3::RoomObjectLabelTable::LoadFromFile(candidate);
+    if (table.ok()) {
+      result.table = std::move(*table);
+    } else {
+      result.warning =
+          absl::StrCat("object labels ignored (vanilla names used): ",
+                       table.status().message());
+      std::cerr << "warning: " << result.warning << "\n";
+    }
+    return result;
   }
-  return std::optional<zelda3::RoomObjectLabelTable>();
+  return result;
 }
 
 absl::StatusOr<ObjectPlanCatalog> LoadObjectPlanCatalog(
