@@ -1,5 +1,30 @@
 # Release Notes
 
+## v0.9.1
+
+**Type:** Desktop stabilization release
+
+**Status:** In preparation. Pending unpublished v0.9.1 release dry run and
+platform package verification. Does not retag `v0.9.0`.
+
+Yaze 0.9.1 stabilizes the 0.9 desktop line with cross-platform build and test
+fixes, safer authoring and receipt guards, and additional `z3ed` dungeon and
+overworld commands.
+
+### Highlights
+
+- **Build and UI stability:** repaired upstream desktop builds and stable test
+  suites across Linux, macOS, and Windows; prevented signed integer overflow in
+  Tile16 toolbar and adaptive sheet grid row calculations.
+- **Receipts and authoring safety:** compiled build receipts bind to ROM
+  content and reject superseded builds; room-state writers refuse build-generated
+  and unsupported sliced JSON routes with explicit guidance.
+- **z3ed authoring:** added `dungeon-move-torch`, named dungeon objects in
+  `list-objects`, `describe-room`, and `room-diff`, staircase room-property
+  aliases, and expanded multi-world graphics import support.
+- **Release and CI hygiene:** Oracle ROM smoke checks report explicitly as
+  skipped when no ROM secret is configured rather than reporting a false pass.
+
 ## v0.9.0
 
 **Type:** Desktop editor release
