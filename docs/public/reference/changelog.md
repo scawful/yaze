@@ -12,6 +12,12 @@ they do not establish current end-to-end or release qualification.
 Development line after v0.8.0. See `docs/public/release-notes.md` (v0.9.0)
 for highlights and the experimental and package-excluded features.
 
+- [Scene review](z3ed-command-reference.md#read-only-scene-review) pairs
+  the overworld player overlap, dungeon action, sprite frame ownership and
+  catalog placement inspectors with four read-only z3ed commands. Art Catalog
+  can compare aligned destinations and apply an indexed crop as one undo step.
+  Portable MCGFX inventories resolve their reference library on the local machine.
+
 - Editor shell: shared editor frame, responsive chrome, pop-out/dock-back
   windows, layout presets, focused project views, annotations, project
   capability profiles, build identity in the status bar, and Inter /

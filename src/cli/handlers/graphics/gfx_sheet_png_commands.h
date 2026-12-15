@@ -6,6 +6,45 @@
 namespace yaze {
 namespace cli {
 
+class GfxCatalogPlaceCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "gfx-catalog-place"; }
+  std::string GetUsage() const override {
+    return "gfx-catalog-place --catalog <file.json> --asset <id> --sheet <id> "
+           "--first <0-63|best> [--crop x,y,width,height] [--world <world>] "
+           "[--palette <gfx-export palette>] [--png <new.png> --scale 1..8] "
+           "[--format json|text]";
+  }
+  std::string GetDefaultFormat() const override { return "json"; }
+  std::string GetOutputTitle() const override {
+    return "Catalog placement preview";
+  }
+  Descriptor Describe() const override {
+    Descriptor desc;
+    desc.display_name = GetName();
+    desc.summary =
+        "Preview a catalog crop on a loaded 3bpp sheet, report "
+        "shared users and flip reuse, and optionally export a diff. Read only.";
+    desc.entries = {
+        {"--catalog", "Local indexed or MCGFX catalog JSON.", ""},
+        {"--asset", "Exact asset ID returned by gfx-catalog-search.", ""},
+        {"--sheet", "Destination 3bpp sheet.", ""},
+        {"--first",
+         "First Tile8 index 0..63, or best for fewest occupied tiles changed.",
+         ""},
+        {"--crop", "Aligned x,y,width,height in assembled pixels.", ""},
+        {"--world", "Graphics window, if present.", ""},
+        {"--palette", "Same palette specification as gfx-export.", "gray"},
+        {"--png", "New before/after/difference sheet.", ""},
+        {"--scale", "Integer magnification of the comparison PNG (1..8).", "6"},
+        {"--format", "json or text.", "json"}};
+    return desc;
+  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 // Palette specs shared by gfx-export and gfx-import:
 //   gray                      8-step grayscale (default)
 //   rgb:#RRGGBB,...           exactly 8 colors for indices 0-7

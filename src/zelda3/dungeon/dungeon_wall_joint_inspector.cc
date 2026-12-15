@@ -19,6 +19,7 @@
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_wall_profile.h"
@@ -192,6 +193,20 @@ PatternMatchInfo ResolveObjectPatternMatch(
       info.provenance = WallJointProvenance::kWallProfileClassOverride;
       info.inherited = false;
       info.unmodeled = false;
+      // ObjectDrawer emits just the first Tile8 for short profile payloads.
+      // A real write at the anchor does not establish a complete assembly.
+      if (per_layer_trace_count == 1) {
+        const auto& registry = DrawRoutineRegistry::Get();
+        const auto* routine =
+            registry.GetRoutineInfo(registry.GetRoutineIdForObject(object_id));
+        if (routine &&
+            routine->min_tiles > static_cast<int>(it->second.size())) {
+          info.unmodeled = true;
+          info.unmodeled_reason = absl::StrFormat(
+              "Single-tile fallback. Profile supplies %d of %d required words.",
+              static_cast<int>(it->second.size()), routine->min_tiles);
+        }
+      }
       return info;
     }
   }

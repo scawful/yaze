@@ -132,6 +132,8 @@ struct CatalogAssetPreview {
   std::vector<uint16_t> palette;
   bool is_rgba = false;
   std::vector<uint8_t> rgba_pixels;
+  // Metadata-only MCGFX previews also have a transparent canvas.
+  bool rgba_source_loaded = false;
 };
 
 // Reconstructs the complete logical asset from page-local 8x8 cells, including
@@ -176,6 +178,8 @@ absl::StatusOr<CatalogTileTransferPlan> PreviewCatalogTileTransfer(
     const std::vector<uint8_t>& source_pixels,
     const std::vector<int>& source_tiles, int first_destination_tile,
     bool preserve_layout = false);
+
+absl::Status ValidateCatalogTilePlan(const CatalogTileTransferPlan& plan);
 
 // UI binds destination_owner and destination_revision when retaining a preview.
 // Apply requires that owner/revision, selected sheet, no floating selection,

@@ -15,6 +15,7 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/drag_drop.h"
+#include "core/catalog_placement.h"
 #include "util/indexed_png.h"
 
 namespace yaze::editor {
@@ -41,6 +42,8 @@ struct CatalogTileBrowserState {
   int source = -1;
   int palette = -1;  // -1 grayscale, -2 destination, -3 source asset colors.
   int first_destination_tile = 0;
+  int placement_first = 0;
+  std::optional<core::CatalogPlacement> placement;
   int last_source_tile = -1;
   int drag_start = -1;
   bool preserve_layout = true;

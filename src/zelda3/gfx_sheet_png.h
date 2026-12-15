@@ -56,7 +56,8 @@ absl::StatusOr<SheetPalette> RoomSpriteSheetPalette(Rom& rom, GameData& data,
 /// highlight color index 8 (rows 64-95).
 absl::StatusOr<std::vector<uint8_t>> ExportSheetDiffPng(
     const std::vector<uint8_t>& before_3bpp,
-    const std::vector<uint8_t>& after_3bpp, const SheetPalette& palette);
+    const std::vector<uint8_t>& after_3bpp, const SheetPalette& palette,
+    int scale = 1);
 
 /// Indexed PNG of `block_count` blocks from `first_block` of a 0x600-byte
 /// SNES 3bpp sheet.

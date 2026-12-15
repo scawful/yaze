@@ -801,6 +801,8 @@ if(YAZE_BUILD_TESTS)
     unit/cli/overworld_preview_pack_commands_test.cc
     unit/cli/kit_page_import_commands_test.cc
     unit/cli/gfx_catalog_search_test.cc
+    unit/cli/gfx_catalog_place_test.cc
+    unit/cli/sprite_frame_ownership_test.cc
     unit/cli/gfx_source_import_commands_test.cc
     unit/cli/overworld_tile_commands_test.cc
     unit/cli/overworld_tile16_catalog_commands_test.cc
@@ -812,6 +814,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/sprite_render_commands_test.cc
     unit/cli/overworld_copy_writer_commands_test.cc
     unit/cli/overworld_walk_commands_test.cc
+    unit/cli/overworld_overlap_commands_test.cc
     unit/cli/overworld_board_commands_test.cc
     unit/cli/terrain_catalog_command_test.cc
     unit/cli/rom_write_commands_test.cc
@@ -998,6 +1001,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/project_wall_kit_resolver_test.cc
     unit/zelda3/graphics_kit_index_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
+    unit/zelda3/dungeon_action_review_test.cc
     unit/zelda3/dungeon/dungeon_tile_patterns_test.cc
     unit/zelda3/dungeon/room_manipulation_test.cc
     unit/zelda3/dungeon/pot_item_position_test.cc

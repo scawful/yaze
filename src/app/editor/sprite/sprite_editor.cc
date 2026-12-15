@@ -11,6 +11,7 @@
 #include <limits>
 
 #include "absl/cleanup/cleanup.h"
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "app/editor/editor_manager.h"
@@ -47,6 +48,7 @@
 #include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
 #include "zelda3/sprite/sprite.h"
+#include "zelda3/sprite/sprite_frame_ownership.h"
 
 namespace yaze {
 namespace editor {
@@ -966,7 +968,78 @@ void SpriteEditor::DrawSpritesetPicker(bool use_asset_binding) {
 
   if (use_asset_binding)
     DrawFrameTileWarnings();
+  DrawFrameOwnership(use_asset_binding);
   ImGui::Separator();
+}
+
+void SpriteEditor::DrawFrameOwnership(bool custom) {
+  if (!ImGui::TreeNode(tr("Frame ownership")))
+    return;
+  ImGui::TextWrapped(
+      "Inspect the room's ROM spriteset, independently of preview sheets. "
+      "Slots 0-3 are numbered within each OBJ page.");
+  if (ImGui::Button(tr("Use preview context"))) {
+    ownership_room_ = preview_room_;
+    ownership_snapshot_.clear();
+    if (custom) {
+      const auto* sprite = current_custom_sprite();
+      int id = -1;
+      if (sprite && absl::SimpleAtoi(sprite->property_sprid.Text, &id) &&
+          id >= 0 && id <= 255)
+        ownership_actor_ = static_cast<uint8_t>(id);
+      else
+        ownership_snapshot_ = "Actor ID unavailable. Enter it in hex.";
+    } else {
+      ownership_actor_ = static_cast<uint8_t>(current_sprite_id_);
+    }
+  }
+  if (ImGui::InputScalar("Room (hex)", ImGuiDataType_U16, &ownership_room_,
+                         nullptr, nullptr, "%03X",
+                         ImGuiInputTextFlags_CharsHexadecimal))
+    ownership_snapshot_.clear();
+  if (gui::InputHexByte("Actor ID", &ownership_actor_))
+    ownership_snapshot_.clear();
+  if (ImGui::InputTextWithHint("OAM JSON", "Optional frame evidence path",
+                               ownership_frame_path_.data(),
+                               ownership_frame_path_.size()))
+    ownership_snapshot_.clear();
+  const bool supplied = ownership_frame_path_[0] != '\0';
+  if (custom && !supplied)
+    ImGui::TextWrapped(
+        "Uses the current pose's OBJ indices against the room. "
+        "Confirm the actor ID. External BIN art is not a ROM sheet.");
+  if (ownership_generation_ != rom_reload_generation_)
+    ownership_snapshot_.clear();
+  if (ImGui::Button(tr("Inspect frame"))) {
+    zelda3::FrameOwnershipRequest request;
+    request.room = ownership_room_;
+    request.id = ownership_actor_;
+    request.evidence_path = ownership_frame_path_.data();
+    if (project())
+      request.requirements_path = project()->SpriteRequirementsPath();
+    const auto* sprite = current_custom_sprite();
+    if (custom && !supplied && sprite && current_frame_ >= 0 &&
+        current_frame_ < static_cast<int>(sprite->editor.Frames.size())) {
+      request.pose_source = absl::StrFormat("editor frame %d", current_frame_);
+      for (const auto& tile : sprite->editor.Frames[current_frame_].Tiles) {
+        request.pose.push_back(
+            {tile.id, tile.size, sprite_authoring::OffsetX(tile),
+             sprite_authoring::OffsetY(tile), tile.palette, tile.priority});
+      }
+    }
+    const auto report = zelda3::InspectSpriteFrame(*rom_, request);
+    ownership_generation_ = rom_reload_generation_;
+    ownership_snapshot_ =
+        report.ok() ? report->text : std::string(report.status().message());
+  }
+  if (!ownership_snapshot_.empty()) {
+    ImGui::TextDisabled(
+        tr("Snapshot. Inspect again after edits or frame changes."));
+    if (ImGui::SmallButton(tr("Copy report")))
+      ImGui::SetClipboardText(ownership_snapshot_.c_str());
+    ImGui::TextWrapped("%s", ownership_snapshot_.c_str());
+  }
+  ImGui::TreePop();
 }
 
 void SpriteEditor::DrawFrameTileWarnings() {

@@ -19,6 +19,8 @@ set(YAZE_CORE_LIB_SOURCES
   asar_wrapper.cc
   $<$<BOOL:${YAZE_ENABLE_Z3DK}>:${CMAKE_CURRENT_SOURCE_DIR}/z3dk_wrapper.cc>
   compiled_build_receipt.cc
+  catalog_placement.cc
+  ../app/editor/graphics/catalog_tile_transfer.cc
   custom_gfx_manifest.cc
   custom_gfx_wall_kit.cc
   dungeon_stream_layout_adapter.cc

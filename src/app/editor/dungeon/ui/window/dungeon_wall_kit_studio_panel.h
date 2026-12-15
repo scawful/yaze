@@ -29,6 +29,7 @@
 #include "core/project.h"
 #include "zelda3/dungeon/door_frame_document.h"
 #include "zelda3/dungeon/door_types.h"
+#include "zelda3/dungeon/dungeon_action_review.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_tile_patterns.h"
 #include "zelda3/dungeon/dungeon_wall_joint_inspector.h"
@@ -88,6 +89,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void SetRom(Rom* rom) {
     if (rom_ != rom) {
       rom_ = rom;
+      action_review_ = {};
       header_fallback_cache_.clear();
       stair_slot_uses_cache_.clear();
       audit_dirty_ = true;
@@ -104,6 +106,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void SetProject(project::YazeProject* project) {
     if (project_ != project) {
       project_ = project;
+      action_review_ = {};
       manifest_scanned_ = false;
       stair_slot_uses_cache_.clear();
       audit_dirty_ = true;
@@ -123,6 +126,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
     if (current_room_id_ != room_id) {
       EndPlacedPreview();
       current_room_id_ = room_id;
+      action_review_ = {};
       audit_dirty_ = true;
       edit_status_.clear();
     }
@@ -392,6 +396,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void DrawStageKitTab(zelda3::Room& room);
   void DrawIntegrityTab(zelda3::Room& room);
   void DrawJointInspectorTab(zelda3::Room& room);
+  void DrawActionReview(zelda3::Room& room);
   void DrawRoomTilePickerPopup(
       zelda3::Room& room, uint16_t current_word,
       const std::function<void(uint16_t next_word)>& on_pick);
@@ -618,6 +623,16 @@ class DungeonWallKitStudioPanel : public WindowContent {
   JointInspectCacheKey joint_cache_key_{};
   std::optional<zelda3::WallJointInspectResult> joint_result_;
   std::string joint_error_;
+  // Session-only review notes never enter the project's dirty/save lifecycle.
+  struct ActionReviewState {
+    int room = -1;
+    zelda3::DungeonActionPlan plan;
+    std::array<char, 192> action{};
+    std::array<char, 128> cost{};
+    std::optional<zelda3::DungeonActionReview> before;
+    std::optional<zelda3::DungeonActionReview> latest;
+    std::string error;
+  } action_review_;
 };
 
 }  // namespace editor

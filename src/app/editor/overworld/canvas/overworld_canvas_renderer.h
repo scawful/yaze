@@ -157,6 +157,18 @@ class OverworldCanvasRenderer {
   // in the project's annotations.json and never touch map data.
   void SyncAnnotationTarget();
   void DrawAnnotationControls();
+  void DrawPlayerOverlap(const gui::CanvasRuntime& canvas,
+                         const OverworldCanvasLayout& layout);
+  bool player_overlap_ = false;
+  bool overlap_minish_ = false;
+  bool overlap_tint_ = true;
+  bool overlap_pinned_ = false;
+  int overlap_map_ = -1;
+  int overlap_x_ = 0;
+  int overlap_y_ = 0;
+  int anchor_parent_ = -1;
+  int anchor_tile_x_ = 0;
+  int anchor_tile_y_ = 0;
   // Draws every displayed map's marks and, while annotating, handles the
   // pointer. Returns true while the tool owns canvas input.
   bool DrawAnnotationLayer(const gui::CanvasRuntime& canvas_rt,

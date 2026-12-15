@@ -62,6 +62,7 @@
 #include "zelda3/common.h"
 #include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_overlap.h"
 #include "zelda3/resource_labels.h"
 
 namespace yaze::editor {
@@ -271,9 +272,39 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   }
 
   if (!lyra_preview && layout.IsSplitView()) {
+    player_overlap_ = false;
     DrawSplitOverworldCanvas();
     editor_->DrawItemInsertPopup();
     return;
+  }
+
+  if (lyra_preview || !editor_->overworld_.is_loaded()) {
+    player_overlap_ = false;
+  } else {
+    ImGui::PushID("OverworldOverlap");
+    const bool busy = annotation_tool_.active() ||
+                      editor_->is_dragging_entity_ ||
+                      editor_->lyra_canvas_.entity_placement_active() ||
+                      editor_->event_overlay_edit_mode_;
+    if (busy)
+      player_overlap_ = false;
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Checkbox("Player overlap", &player_overlap_)) {
+      overlap_map_ = -1;
+      overlap_pinned_ = false;
+      anchor_parent_ = -1;
+    }
+    ImGui::EndDisabled();
+    if (player_overlap_) {
+      ImGui::SameLine();
+      ImGui::Checkbox("Minish", &overlap_minish_);
+      ImGui::SameLine();
+      ImGui::Checkbox("Tint covered pixels", &overlap_tint_);
+      ImGui::TextDisabled(
+          "Hover to move. Click to pin. Shift-click to set or clear a "
+          "reference tile. Terrain only.");
+    }
+    ImGui::PopID();
   }
 
   // ==========================================================================
@@ -290,9 +321,9 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   frame_opts.canvas_size = layout.CanvasSize();
   // In Unified mode we draw aligned per-block grids so the 32px gutter and
   // empty south-east quadrant remain ungridded.
-  frame_opts.draw_grid = !unified_layout;
-  frame_opts.draw_context_menu = show_context_menu;
-  frame_opts.draw_overlay = true;
+  frame_opts.draw_grid = !unified_layout && !player_overlap_;
+  frame_opts.draw_context_menu = show_context_menu && !player_overlap_;
+  frame_opts.draw_overlay = !player_overlap_;
   frame_opts.render_popups = !lyra_preview;
   frame_opts.use_child_window = false;  // CRITICAL: Canvas has own pan logic
 
@@ -325,6 +356,12 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   if (editor_->overworld_.is_loaded()) {
     // Draw the active world (Single) or the visible unified worlds.
     DrawOverworldMaps();
+    if (player_overlap_ && !lyra_preview) {
+      DrawPlayerOverlap(canvas_rt, layout);
+      gui::EndCanvas(editor_->ow_map_canvas_, canvas_rt, frame_opts);
+      ImGui::EndChild();
+      return;
+    }
     if (lyra_preview) {
       editor_->status_ = editor_->CheckForCurrentMap();
       if (lyra_writable && canvas_rt.hovered &&
@@ -495,6 +532,159 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   gui::EndCanvas(editor_->ow_map_canvas_, canvas_rt, frame_opts);
   ImGui::EndChild();
   editor_->DrawItemInsertPopup();
+}
+
+void OverworldCanvasRenderer::DrawPlayerOverlap(
+    const gui::CanvasRuntime& canvas, const OverworldCanvasLayout& layout) {
+  namespace probe = zelda3::overlap;
+  auto& ow = editor_->overworld_;
+  if (canvas.hovered) {
+    const auto target = ResolveOverworldContextTarget(
+        layout, editor_->current_world_, editor_->game_state_,
+        ImGui::GetMousePos(), canvas.canvas_p0, canvas.scrolling, canvas.scale,
+        ow.materialized_map_count());
+    const bool clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    const bool mark = clicked && ImGui::GetIO().KeyShift;
+    if (clicked && target) {
+      if (mark) {
+        const auto* map = ow.overworld_map(target->map_id);
+        if (!map)
+          return;
+        const auto origin =
+            OverworldCanvasLayout::SingleMapOrigin(map->parent());
+        const int tx =
+            static_cast<int>(target->world_position.x - origin.x) / 16;
+        const int ty =
+            static_cast<int>(target->world_position.y - origin.y) / 16;
+        const bool same = anchor_parent_ == map->parent() &&
+                          anchor_tile_x_ == tx && anchor_tile_y_ == ty;
+        anchor_parent_ = same ? -1 : map->parent();
+        anchor_tile_x_ = tx;
+        anchor_tile_y_ = ty;
+      } else {
+        overlap_pinned_ = !overlap_pinned_;
+      }
+    }
+    if (!overlap_pinned_ || (clicked && !mark)) {
+      overlap_map_ = target ? target->map_id : -1;
+      if (target) {
+        const auto* map = ow.overworld_map(overlap_map_);
+        if (!map)
+          return;
+        const auto parent_origin =
+            OverworldCanvasLayout::SingleMapOrigin(map->parent());
+        overlap_x_ =
+            static_cast<int>(target->world_position.x - parent_origin.x);
+        overlap_y_ =
+            static_cast<int>(target->world_position.y - parent_origin.y);
+      }
+    }
+  }
+  if (overlap_map_ < 0 ||
+      (!layout.IsUnified() && overlap_map_ / 64 != editor_->current_world_))
+    return;
+  auto* draw = canvas.draw_list;
+  if (!draw)
+    return;
+  const ImVec2 corner = ImGui::GetWindowPos();
+  auto label = [&](const std::string& text, float feet_y) {
+    const auto size = ImGui::CalcTextSize(text.c_str());
+    const float y = feet_y < corner.y + size.y + 60
+                        ? corner.y + ImGui::GetWindowHeight() - size.y - 34
+                        : corner.y + 12;
+    draw->AddRectFilled({corner.x + 9, y - 5},
+                        {corner.x + 25 + size.x, y + size.y + 5},
+                        ImGui::GetColorU32(ImGuiCol_PopupBg), 4);
+    draw->AddText({corner.x + 17, y}, ImGui::GetColorU32(ImGuiCol_Text),
+                  text.c_str());
+  };
+  if (editor_->IsProjectTerrainMap(overlap_map_)) {
+    label("Project terrain requires a materialized map.", corner.y);
+    return;
+  }
+  auto report = probe::Inspect(
+      ow, overlap_map_, overlap_x_, overlap_y_,
+      overlap_minish_ ? probe::Form::kMinish : probe::Form::kLink);
+  if (!report.ok()) {
+    label(report.status().ToString(), corner.y);
+    return;
+  }
+  const auto origin = layout.MapOrigin(report->parent);
+  const float z = canvas.scale;
+  const ImVec2 base(canvas.canvas_p0.x + canvas.scrolling.x + origin.x * z,
+                    canvas.canvas_p0.y + canvas.scrolling.y + origin.y * z);
+  std::string anchor_label;
+  // Diagnostic pixels must match the CLI comparison for every editor theme.
+  auto probe_color = [](const std::array<uint8_t, 3>& rgb) -> ImU32 {
+    return ImColor(rgb[0], rgb[1], rgb[2]);
+  };
+  if (anchor_parent_ == report->parent) {
+    const auto marker = probe::MeasureAnchor(*report, overlap_x_, overlap_y_,
+                                             anchor_tile_x_, anchor_tile_y_);
+    if (marker.ok()) {
+      const ImVec2 start(base.x + marker->tile_x * 16 * z,
+                         base.y + marker->tile_y * 16 * z);
+      draw->AddRect(start, {start.x + 16 * z, start.y + 16 * z},
+                    probe_color(probe::kAnchorColor));
+      anchor_label = absl::StrFormat(
+          "\nReference (%d,%d)   From feet (%+d,%+d) tiles   %d px to center",
+          marker->tile_x, marker->tile_y, marker->dx, marker->dy,
+          marker->pixels);
+    }
+  }
+  for (const auto& px : report->pixels) {
+    if (!overlap_tint_ && px.ink == probe::Ink::kCovered)
+      continue;
+    const auto color = probe::Color(px.ink);
+    const ImVec2 at(base.x + px.x * z, base.y + px.y * z);
+    const bool foot =
+        px.ink != probe::Ink::kBody && px.ink != probe::Ink::kCovered;
+    const float pad = foot ? 1.5f : 0.f;
+    if (foot)
+      draw->AddRectFilled({at.x - pad - 1, at.y - pad - 1},
+                          {at.x + z + pad + 1, at.y + z + pad + 1},
+                          IM_COL32_BLACK);
+    draw->AddRectFilled({at.x - pad, at.y - pad},
+                        {at.x + z + pad, at.y + z + pad}, probe_color(color));
+  }
+  std::string text = absl::StrFormat(
+      "%s  $%02X (%d, %d)   BG %s   %s\n"
+      "Covered %d px   Off edge %d px   Feet %d blocked, %d unknown",
+      overlap_minish_ ? "Minish" : "Link", report->screen, overlap_x_,
+      overlap_y_,
+      report->backdrop < 0 ? "?" : absl::StrFormat("$%04X", report->backdrop),
+      overlap_pinned_ ? "Pinned" : "Following", report->covered,
+      report->clipped, report->blocked, report->unknown);
+  const auto& coverage = report->coverage;
+  text += absl::StrFormat(
+      "\nTerrain (open / blocked / unknown)   Body %d / %d / %d   Covered %d / "
+      "%d / %d"
+      "\nCovered BG matches %d   On open ground %d   Unknown color %d",
+      coverage.body_open, coverage.body_blocked, coverage.body_unknown,
+      coverage.covered_open, coverage.covered_blocked, coverage.covered_unknown,
+      coverage.backdrop_matches, coverage.open_backdrop_matches,
+      coverage.unresolved_colors);
+  const auto source = std::max_element(
+      report->sources.begin(), report->sources.end(),
+      [](const auto& a, const auto& b) { return a.covered < b.covered; });
+  if (source != report->sources.end()) {
+    text += absl::StrFormat("\n%s  Tile16 $%03X   Tile8 $%03X   Palette %d",
+                            source->covered ? "Most cover" : "Head",
+                            source->tile16, source->tile8, source->palette);
+    if (source->sheet >= 0)
+      text += absl::StrFormat("   Sheet $%02X", source->sheet);
+    else
+      text += absl::StrFormat("   %s", source->graphics_source);
+    text += absl::StrFormat("\nTile16 on $%02X   %d placements%s",
+                            source->screen, source->page_uses,
+                            source->page_override ? "   Page override" : "");
+  }
+  text += "\nFoot types";
+  for (const auto& s : report->sources)
+    if (s.probes)
+      text += s.terrain < 0 ? "  ?" : absl::StrFormat("  $%02X", s.terrain);
+  text += "    Green open   Red blocked   White unknown";
+  label(text + anchor_label, base.y + overlap_y_ * z);
 }
 
 void OverworldCanvasRenderer::AbortStuckEntityDrag() {
@@ -1500,6 +1690,9 @@ void OverworldCanvasRenderer::DrawMapWithAreaLayersOnCanvas(
 
   // 2. Base terrain + Background Subscreen Layer (masked to backdrop pixels).
   canvas.DrawBitmap(bitmap, offset, scale);
+  // Match the probe's uncomposited bitmap without changing saved layer toggles.
+  if (player_overlap_ && &canvas == &editor_->ow_map_canvas_)
+    return;
 
   OverlayLayer* layer = nullptr;
   if (editor_->show_bg_subscreen_layer_ || editor_->show_fg_subscreen_layer_) {

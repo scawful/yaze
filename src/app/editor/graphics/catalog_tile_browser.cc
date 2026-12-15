@@ -326,6 +326,115 @@ int DrawSheet(const char* id, const std::vector<uint8_t>& pixels,
   }
   return -1;
 }
+// Compare an assembled selection, including multi-page and mirrored assets,
+// against the current sheet. Never stage a write just by hovering a tile.
+void DrawPlacementReview(CatalogTileBrowserState& browser,
+                         GraphicsEditorState& destination, const Colors& colors,
+                         const std::string& usage, UndoManager* history) {
+  if (!browser.asset_preview || browser.asset_preview->bpp != 3)
+    return;
+  if (!ImGui::CollapsingHeader("Placement and tile reuse"))
+    return;
+  const auto* store = ActiveSheetStore(destination);
+  const uint16_t sheet = destination.current_sheet_id;
+  if (!store || !store->HasSheet(sheet)) {
+    browser.placement.reset();
+    ImGui::TextDisabled("Select a loaded destination sheet.");
+    return;
+  }
+  const auto current = store->Sheet(sheet);
+  const std::vector<uint8_t> before(current.begin(), current.end());
+  const auto& crop = browser.art_selection;
+  if (browser.asset_preview->is_rgba) {
+    ImGui::TextWrapped(
+        "This preview uses 3bpp indices quantized from RGBA. "
+        "Check each color against the destination palette.");
+  }
+  ImGui::Text("Crop %d,%d   %d x %d px   Sheet $%02X", crop.x, crop.y,
+              crop.width, crop.height, sheet);
+  if (!usage.empty())
+    ImGui::TextWrapped("Used by %s", usage.c_str());
+  ImGui::TextWrapped(
+      "Pick the first tile below. Check shared users and reserved tiles before "
+      "copying.");
+  const int clicked =
+      DrawSheet("##PlacementSource", before, colors, {browser.placement_first},
+                nullptr, browser.show_hover_details_);
+  if (clicked >= 0) {
+    browser.placement_first = clicked;
+    browser.placement.reset();
+  }
+  if (gui::AutoInputInt("First tile##Placement", &browser.placement_first)) {
+    browser.placement_first = std::clamp(browser.placement_first, 0, 63);
+    browser.placement.reset();
+  }
+  const bool preview = gui::AutoButton("Preview placement");
+  ImGui::SameLine();
+  const bool compare = gui::AutoButton("Compare positions");
+  if (compare || preview) {
+    auto plan = compare ? core::CompareCatalogPositions(
+                              sheet, before, *browser.asset_preview, crop)
+                        : core::PreviewCatalogPlacement(
+                              sheet, before, *browser.asset_preview, crop,
+                              browser.placement_first);
+    browser.placement.reset();
+    if (!plan.ok()) {
+      browser.status = std::string(plan.status().message());
+    } else {
+      plan->copy.destination_owner = destination.game_data;
+      plan->copy.destination_revision = store->Revision(sheet);
+      browser.placement_first = plan->first;
+      browser.placement = std::move(*plan);
+      browser.status =
+          compare ? "Fewest occupied tiles changed. Blank tiles can still be "
+                    "in use."
+                  : "Preview only. The destination palette stays unchanged.";
+    }
+  }
+  if (!browser.placement)
+    return;
+  const auto& result = *browser.placement;
+  const auto& copy = result.copy;
+  if (copy.destination_owner != destination.game_data ||
+      copy.sheet_id != sheet ||
+      copy.destination_revision != store->Revision(sheet) ||
+      copy.before_pixels != before) {
+    browser.placement.reset();
+    browser.status = "Sheet changed. Preview the placement again.";
+    return;
+  }
+  const std::set<int> changed(copy.changed_tiles.begin(),
+                              copy.changed_tiles.end());
+  ImGui::Text("Proposed first tile $%02X", result.first);
+  DrawSheet("##PlacementProposed", copy.after_pixels, colors, changed, nullptr,
+            browser.show_hover_details_);
+  ImGui::TextWrapped(
+      "Literal copy changes %zu tiles (%d occupied), %d pixels. "
+      "%zu bytes of planar tiles touched.",
+      changed.size(), result.occupied_changes, result.changed_pixels,
+      changed.size() * 24);
+  ImGui::TextWrapped(
+      "With tilemap reuse, %d new patterns cost %d bytes before "
+      "compression. A copy does not remap shared references.",
+      result.new_patterns, result.new_patterns * 24);
+  if (!result.reuse.empty() && ImGui::TreeNode("Reusable characters")) {
+    for (const auto& ref : result.reuse)
+      ImGui::Text("$%02X  <-  $%02X%s%s  (%s)", ref.destination, ref.source,
+                  ref.hflip ? " H" : "", ref.vflip ? " V" : "",
+                  ref.within_crop ? "in crop" : "on sheet");
+    ImGui::TreePop();
+  }
+  if (changed.empty())
+    return;
+  gui::DisabledScope blocked(!history || destination.selection.is_floating);
+  if (gui::AutoButton("Apply literal crop")) {
+    const auto status = ApplyCatalogTileTransfer(copy, destination, history);
+    browser.status = status.ok() ? "Copied the crop. Undo restores the sheet."
+                                 : std::string(status.message());
+    browser.placement.reset();
+  }
+}
+
 void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
   if (!browser.asset_preview)
     return;
@@ -1051,6 +1160,7 @@ CatalogTileBrowserState::~CatalogTileBrowserState() {
 }
 
 void CancelCatalogArtPreview(CatalogTileBrowserState& browser) {
+  browser.placement.reset();
   browser.object_pending.reset();
   browser.candidate_source_revision.reset();
   browser.candidate_source_id.clear();
@@ -1683,6 +1793,10 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   else
     ImGui::TextWrapped("%s", std::string(rom_sheet_depth.message()).c_str());
   DrawLogicalAsset(browser, colors);
+  if (destination_colors_available) {
+    DrawPlacementReview(browser, destination, destination_colors,
+                        destination_usage, undo_manager);
+  }
   if (destination.source_context) {
     const auto& context = *destination.source_context;
     ImGui::TextWrapped("Selected object: %s", context.label.c_str());

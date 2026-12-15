@@ -153,7 +153,10 @@ absl::StatusOr<std::vector<uint8_t>> ExportSheetBlocksPng(
 
 absl::StatusOr<std::vector<uint8_t>> ExportSheetDiffPng(
     const std::vector<uint8_t>& before_3bpp,
-    const std::vector<uint8_t>& after_3bpp, const SheetPalette& palette) {
+    const std::vector<uint8_t>& after_3bpp, const SheetPalette& palette,
+    int scale) {
+  if (scale < 1 || scale > 8)
+    return absl::InvalidArgumentError("Choose a sheet diff scale from 1 to 8");
   if (before_3bpp.size() != kGfxSheet3bppBytes ||
       after_3bpp.size() != kGfxSheet3bppBytes) {
     return absl::InvalidArgumentError("A 3bpp sheet is 0x600 bytes");
@@ -175,6 +178,15 @@ absl::StatusOr<std::vector<uint8_t>> ExportSheetDiffPng(
                            static_cast<uint8_t>(i == 0 ? 0 : 255)});
   }
   png_palette.push_back({255, 0, 255, 255});
+  if (scale != 1) {
+    const int width = kSheetWidth * scale, height = kSheetHeight * 3 * scale;
+    std::vector<uint8_t> expanded(width * height);
+    for (int y = 0; y < height; ++y)
+      for (int x = 0; x < width; ++x)
+        expanded[y * width + x] =
+            indices[(y / scale) * kSheetWidth + x / scale];
+    return util::EncodeIndexedPng(width, height, expanded, png_palette);
+  }
   return util::EncodeIndexedPng(kSheetWidth, kSheetHeight * 3, indices,
                                 png_palette);
 }

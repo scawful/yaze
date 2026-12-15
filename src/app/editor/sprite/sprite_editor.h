@@ -469,6 +469,12 @@ class SpriteEditor : public Editor {
   void DrawSpritesetPicker(bool use_asset_binding);
   void ApplySpritesetToSheets(int spriteset, bool use_asset_binding);
   void DrawFrameTileWarnings();
+  void DrawFrameOwnership(bool custom);
+  uint16_t ownership_room_ = 0;
+  uint8_t ownership_actor_ = 0;
+  std::array<char, 1024> ownership_frame_path_{};
+  std::string ownership_snapshot_;
+  uint64_t ownership_generation_ = 0;
   absl::Status OpenSelectedOamGraphics();
   absl::Status graphics_context_status_;
   int preview_spriteset_ = 0;

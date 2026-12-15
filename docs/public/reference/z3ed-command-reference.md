@@ -159,6 +159,115 @@ z3ed rom-generate-golden --rom_file zelda3.sfc --golden_file golden.sfc
 
 These commands operate directly on ROM data (no GUI required).
 
+### Read-only scene review
+
+The four commands below share their analysis with the native editors. Use
+matching ROM and project files. Give each PNG a new filename. The commands
+never save project edits. The coordinates below are examples from Oracle.
+
+#### Player overlap
+
+In Overworld, enable **Player overlap**, hover and click to pin a silhouette.
+Shift-click to set or clear a manual interaction reference. In the CLI, give
+the foot center in parent-area **pixels** and the anchor in **Tile16 units**.
+
+```sh
+z3ed overworld-overlap --rom="$ROM" --project-context="$PROJECT" \
+  --map=0x33 --x=632 --y=606 --form=link --anchor-x=40 --anchor-y=39 \
+  --out=palm.png --scale=3 --format=json
+```
+
+The left panel shows the visible silhouette in cyan. On the right, orange
+marks covered pixels, green and red mark open and blocked feet, white marks
+unknown ground, and yellow locates the manual anchor. Repeat with
+`--form=minish`. A covered body over an open tile can occur with blocked
+feet. Inspect the per-character counts, page, palette, priority, tile type and
+graphics source together. An opaque backdrop-color match cannot identify sand.
+The anchor is a distance probe. Check movement, harvest and return in play.
+Page counts exclude other users. Use `overworld-tile16-refs` and
+`gfx-sheet-inventory` before changing shared art.
+
+#### Dungeon action review
+
+In Dungeon → Wall-Kit & Room Studio → Joint inspector → **Review player
+action**, use the selected tile or enter coordinates. **Capture before**
+retains a session-only baseline. **Inspect now** compares the current room.
+Keep the room, layer, entrance and sample coordinates fixed for a comparison.
+Each point is the upper left of a 2×2 sample in decimal Tile8 coordinates.
+
+```sh
+z3ed dungeon-action-review --rom="$ROM" --project-context="$PROJECT" \
+  --room=0xCE --graphics-entrance=0x34 --layer=upper \
+  --approach=34,40 --cue=34,38 --contact=32,35 --wrong-try=30,35 \
+  --recovery=35,40 --return=32,39 --protect=48,24 \
+  --action="Read the rail and reach the chest" --cost="Return along the platform" \
+  --baseline="$OLD_ROM" --baseline-project="$OLD_PROJECT" --format=json
+```
+
+Inspect object and door ownership, BG1/BG2 words, both collision planes and
+any drawing fallback at each point. A `tile_palette_only` result means the
+only sampled differences are palette bits 10–12 of the BG words. Inspect
+`bg1_palette` and `bg2_palette` separately from the room palette ID.
+The two baseline flags are optional as
+a pair. A baseline ROM can also be used on its own. A compiled candidate needs
+its matching authoring project and `--compiled-build-receipt`. A recording path
+and declared ROM hash identify a reference only. Confirm continuous access,
+the consequence of a wrong turn and the return trip with controller input.
+
+#### Sprite frame ownership
+
+Open Sprite Editor → Spriteset preview → **Frame ownership**. The report
+distinguishes the room header, effective graphics set, loaded sheets,
+requirements and other actors sharing those slots.
+
+```sh
+z3ed sprite-frame-ownership --rom="$COMPILED_ROM" --room=0x00C --id=0x5C \
+  --requirements="$REQUIREMENTS" --png=spark.png --format=json
+```
+
+Use `--tile=0x128 --large` for an explicit 16×16 pose. The optional grayscale
+PNG compares static ROM graphics with expected sheets. It excludes project
+overlays and subsequent DMA. For supplied screen positions and writers, omit
+`--png` and pass `--frame=frame.json`. The input uses integer fields. Example
+structure with synthetic values follows.
+
+```json
+{"room":12,"id":92,"frame":120,"oam":[{"index":4,"x_low":254,"y":72,"tile":40,"attr":37,"ext":3}],"writers":[{"tile":296,"source":"test capture","actor":205,"sheet":176}]}
+```
+
+Include `rom_sha1` to check the supplied hash against the ROM. Omit writers
+without trace evidence. A room-load conflict alone cannot identify the writer.
+
+#### Catalog placement
+
+Use Graphics → Art Catalog → **Placement and tile reuse** to preview a crop
+against the selected sheet. **Compare positions** evaluates all aligned
+locations. **Apply literal crop** is an explicit undoable editor action.
+Inspect shared sheet users and authoring restrictions first. The CLI previews
+the same indexed destination without changing it.
+
+```sh
+z3ed gfx-catalog-place --rom="$ROM" --project-context="$PROJECT" \
+  --catalog="$CATALOG" --asset=minish.bright-pillar --crop=0,0,16,32 \
+  --sheet=0x0B --first=best --palette=room-bg:0xBC:3 --png=pillar.png --format=json
+```
+
+Take the exact ID from `gfx-catalog-search`. Use a crop aligned to 8 pixels
+within the assembled source. The sheet is 128×32. Choose a Tile8 start from
+0 to 63 or `best` to minimize occupied changes, then total changed tiles, new
+patterns, changed pixels and index. This ranking cannot approve allocation.
+The PNG shows before, after and changed pixels from top to bottom. The default
+scale is 6. Use `--palette=room-slot:<room>:<slot>:<row>` to require a matching
+slot. A palette preview alone cannot establish that the room loads that sheet.
+
+Indexed 3bpp art retains its indices. MCGFX RGBA art uses quantized indices.
+For portable inventory paths, set `OOS_REFERENCE_LIBRARY` to an absolute
+library root or use the default `~/Zelda/ReferenceLibrary`. Missing images
+remain searchable but cannot be placed. No implicit 4bpp reduction occurs.
+Each distinct 3bpp character costs 24 bytes before compression. Flip reuse
+requires separate tilemap references. Compare ROM storage, VRAM and transfer
+costs independently. The example is a diagnostic on an occupied sheet.
+
 ### Dungeon Commands
 
 Sprite names: with `--project-context <project.yaze>`, `dungeon-list-sprites`,

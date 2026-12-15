@@ -131,7 +131,6 @@ set(
   app/editor/graphics/sheet_browser_panel.cc
   app/editor/graphics/trade_chain_panel.cc
   app/editor/graphics/sheet_png_transfer.cc
-  app/editor/graphics/catalog_tile_transfer.cc
   app/editor/graphics/catalog_palette_preview.cc
   app/editor/graphics/catalog_tile_browser.cc
   app/editor/graphics/catalog_object_transfer.cc

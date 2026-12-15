@@ -6,6 +6,7 @@
 #include "cli/handlers/game/atlas_commands.h"
 #include "cli/handlers/game/dialogue_commands.h"
 #include "cli/handlers/game/dungeon_abyss_gbc_commands.h"
+#include "cli/handlers/game/dungeon_action_review.h"
 #include "cli/handlers/game/dungeon_census_commands.h"
 #include "cli/handlers/game/dungeon_collision_commands.h"
 #include "cli/handlers/game/dungeon_commands.h"
@@ -41,6 +42,7 @@
 #include "cli/handlers/game/overworld_expanded_table_audit_commands.h"
 #include "cli/handlers/game/overworld_graph_commands.h"
 #include "cli/handlers/game/overworld_map_diff_commands.h"
+#include "cli/handlers/game/overworld_overlap_commands.h"
 #include "cli/handlers/game/overworld_preview_pack_commands.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/game/overworld_scratch_commands.h"
@@ -55,6 +57,7 @@
 #include "cli/handlers/game/overworld_walk_commands.h"
 #include "cli/handlers/game/playtest_report_commands.h"
 #include "cli/handlers/game/progression_commands.h"
+#include "cli/handlers/game/sprite_frame_ownership.h"
 #include "cli/handlers/game/sprite_render_commands.h"
 #include "cli/handlers/game/terrain_catalog_commands.h"
 #include "cli/handlers/graphics/gfx_catalog_search.h"
@@ -249,6 +252,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(
       std::make_unique<DungeonListExpandedDoorsCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRenderCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonActionReviewCommandHandler>());
   handlers.push_back(std::make_unique<DungeonTile8CatalogCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRoomStatesCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRoomStatesDeriveCommandHandler>());
@@ -350,6 +354,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldExportGraphCommandHandler>());
   handlers.push_back(std::make_unique<OverworldRenderCommandHandler>());
   handlers.push_back(std::make_unique<SpriteRenderCommandHandler>());
+  handlers.push_back(std::make_unique<SpriteFrameOwnershipCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldExportNativeSourceCommandHandler>());
   handlers.push_back(std::make_unique<OverworldInitPageTile16CommandHandler>());
@@ -360,6 +365,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldTile16RemapCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16DefineCommandHandler>());
   handlers.push_back(std::make_unique<OverworldWalkCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldOverlapCommandHandler>());
   handlers.push_back(std::make_unique<OverworldBoardCommandHandler>());
   handlers.push_back(std::make_unique<LyraCrcCheckCommandHandler>());
   handlers.push_back(std::make_unique<LyraCrcRefreshCommandHandler>());
@@ -439,6 +445,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<SpriteDoctorCommandHandler>());
   handlers.push_back(std::make_unique<GraphicsDoctorCommandHandler>());
   handlers.push_back(std::make_unique<GfxCatalogSearchCommandHandler>());
+  handlers.push_back(std::make_unique<GfxCatalogPlaceCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetInventoryCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetWorkspaceCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetWindowUpgradeCommandHandler>());

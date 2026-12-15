@@ -13,6 +13,9 @@
 #include "app/editor/graphics/graphics_edit_context.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
+#include "app/editor/graphics/graphics_undo_actions.h"
+#include "app/editor/registry/undo_manager.h"
+#include "util/macro.h"
 #include "zelda3/game_data.h"
 #include "zelda3/graphics_sheet_store.h"
 
@@ -163,6 +166,44 @@ absl::StatusOr<PixelIndexPlan> PlanCatalogObjectTransfer(
   }
   return PlanPixelIndexReplacement(state, targets, after_sheets,
                                    "Apply catalog art to object source");
+}
+
+absl::Status ApplyCatalogTileTransfer(const CatalogTileTransferPlan& plan,
+                                      GraphicsEditorState& state,
+                                      UndoManager* undo_manager) {
+  if (undo_manager == nullptr) {
+    return absl::FailedPreconditionError(
+        "Catalog transfer requires undo history");
+  }
+  if (!plan.destination_owner || plan.destination_owner != state.game_data ||
+      state.current_sheet_id != plan.sheet_id || state.selection.is_floating) {
+    return absl::FailedPreconditionError(
+        "Catalog destination owner/sheet changed or selection is floating");
+  }
+  RETURN_IF_ERROR(ValidateCatalogTilePlan(plan));
+  const auto* store = ActiveSheetStore(state);
+  if (!store || !store->HasSheet(plan.sheet_id)) {
+    return absl::FailedPreconditionError(
+        "Catalog destination session is inactive");
+  }
+  if (plan.destination_revision == 0 ||
+      plan.destination_revision != store->Revision(plan.sheet_id)) {
+    return absl::FailedPreconditionError(
+        "Catalog destination revision changed; preview again");
+  }
+  const auto current = store->Sheet(plan.sheet_id);
+  if (!std::equal(current.begin(), current.end(), plan.before_pixels.begin())) {
+    return absl::FailedPreconditionError(
+        "Catalog destination changed after preview; preview again");
+  }
+  auto diff = MakeSheetPixelDiff(plan.sheet_id, current, plan.after_pixels);
+  if (diff.empty())
+    return absl::OkStatus();
+  auto action = std::make_unique<GraphicsPixelEditAction>(
+      &state, std::move(diff), "Copy catalog tiles");
+  RETURN_IF_ERROR(CommitSheetPixels(state, plan.sheet_id, plan.after_pixels));
+  undo_manager->Push(std::move(action));
+  return absl::OkStatus();
 }
 
 }  // namespace yaze::editor

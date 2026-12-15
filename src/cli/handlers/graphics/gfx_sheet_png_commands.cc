@@ -23,6 +23,8 @@
 #include "app/gfx/types/snes_color.h"
 #include "app/gfx/types/snes_tile.h"
 #include "app/service/project_render_data.h"
+#include "cli/service/resources/review_png.h"
+#include "core/catalog_placement.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/gfx_sheet_source.h"
 #include "core/gfx_sheet_source_import.h"
@@ -37,6 +39,7 @@
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/game_data.h"
+#include "zelda3/gfx_sheet_consumers.h"
 #include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/gfx_sheet_png.h"
 #include "zelda3/gfx_sheet_storage.h"
@@ -762,6 +765,192 @@ absl::StatusOr<std::optional<ProjectSourceSheet>> ReadProjectSourceSheet(
 }
 
 }  // namespace
+
+absl::Status GfxCatalogPlaceCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  if (parser.HasFlag("write") || parser.GetString("output"))
+    return absl::InvalidArgumentError("Catalog placement is preview only");
+  return parser.RequireArgs({"catalog", "asset", "sheet", "first"});
+}
+
+absl::Status GfxCatalogPlaceCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  if (!rom || !rom->is_loaded())
+    return absl::FailedPreconditionError("Load a destination ROM first");
+  RETURN_IF_ERROR(RequireUsGfxTables(*rom));
+  ASSIGN_OR_RETURN(const uint16_t sheet, ParseSheet(parser));
+  ASSIGN_OR_RETURN(const auto world, ParseOptionalWorld(parser));
+  const bool compare = parser.GetString("first") == "best";
+  int first = 0;
+  if (!compare) {
+    ASSIGN_OR_RETURN(first, ParseIntArg(parser, "first", -1));
+  }
+  ASSIGN_OR_RETURN(const int scale, ParseIntArg(parser, "scale", 6));
+  if (scale < 1 || scale > 8)
+    return absl::InvalidArgumentError("Choose --scale=1..8");
+  const auto catalog = *parser.GetString("catalog");
+  const auto asset_id = *parser.GetString("asset");
+  ASSIGN_OR_RETURN(const auto sources,
+                   editor::LoadCatalogSheetSources(catalog));
+  const auto source =
+      std::find_if(sources.begin(), sources.end(), [&](const auto& row) {
+        return (row.asset_id.empty() ? row.id : row.asset_id) == asset_id;
+      });
+  if (source == sources.end())
+    return absl::NotFoundError("Catalog asset ID was not found");
+  RETURN_IF_ERROR(editor::ValidateCatalogSourceForRomSheet(*source));
+  ASSIGN_OR_RETURN(const auto asset,
+                   editor::AssembleCatalogAsset(sources, asset_id));
+  editor::CatalogArtRect crop{0, 0, asset.width, asset.height};
+  if (auto spec = parser.GetString("crop")) {
+    const std::vector<std::string> parts = absl::StrSplit(*spec, ',');
+    if (parts.size() != 4 || !absl::SimpleAtoi(parts[0], &crop.x) ||
+        !absl::SimpleAtoi(parts[1], &crop.y) ||
+        !absl::SimpleAtoi(parts[2], &crop.width) ||
+        !absl::SimpleAtoi(parts[3], &crop.height))
+      return absl::InvalidArgumentError(
+          "--crop expects decimal x,y,width,height in pixels");
+  }
+
+  ASSIGN_OR_RETURN(const auto bound,
+                   ReadProjectSourceSheet(project_, sheet, world));
+  std::vector<uint8_t> planar;
+  if (bound) {
+    planar = bound->snes_3bpp;
+  } else {
+    ASSIGN_OR_RETURN(const auto window,
+                     ValidateWindowSheetSelection(
+                         *rom, sheet, world, /*require_world_in_window=*/true));
+    ASSIGN_OR_RETURN(
+        planar,
+        window.has_value()
+            ? zelda3::ReadGfxSheetDataForWorld(*rom, sheet, *window, world)
+            : zelda3::ReadGfxSheetData(
+                  *rom, sheet,
+                  zelda3::ResolveActiveGfxSheetTables(*rom, sheet)));
+  }
+  if (planar.size() != zelda3::kGfxSheet3bppBytes)
+    return absl::FailedPreconditionError(
+        "Destination needs a complete 3bpp sheet");
+  const auto pixels = gfx::SnesTo8bppSheet(planar, 3);
+  ASSIGN_OR_RETURN(
+      const auto placement,
+      compare
+          ? core::CompareCatalogPositions(sheet, pixels, asset, crop)
+          : core::PreviewCatalogPlacement(sheet, pixels, asset, crop, first));
+
+  std::optional<zelda3::RoomSheetPaletteContext> context;
+  nlohmann::json ow_context;
+  ASSIGN_OR_RETURN(
+      const auto palette,
+      ResolvePalette(*rom, parser, sheet, &context, project_, &ow_context));
+  auto options = core::BuildGfxSheetInventoryOptions(project_, world);
+  options.window_world = world;
+  ASSIGN_OR_RETURN(const auto areas,
+                   zelda3::CollectOverworldAreaGfxChecked(*rom));
+  ASSIGN_OR_RETURN(const auto inventory,
+                   zelda3::BuildGfxSheetInventory(
+                       *rom, areas, zelda3::CollectRoomGfx(*rom), options));
+  if (sheet >= inventory.sheets.size())
+    return absl::InvalidArgumentError(
+        "Destination is outside the sheet inventory");
+  const auto& entry = inventory.sheets[sheet];
+  ASSIGN_OR_RETURN(const auto users,
+                   zelda3::BuildGfxSheetConsumerReport(inventory, sheet));
+  nlohmann::json reuse = nlohmann::json::array();
+  for (const auto& ref : placement.reuse) {
+    reuse.push_back({{"destination", ref.destination},
+                     {"source", ref.source},
+                     {"hflip", ref.hflip},
+                     {"vflip", ref.vflip},
+                     {"within_crop", ref.within_crop}});
+  }
+  const auto& copy = placement.copy;
+  nlohmann::json report = {
+      {"preview_only", true},
+      {"catalog", catalog},
+      {"asset", asset_id},
+      {"credit", source->credit},
+      {"game", source->game},
+      {"source", source->source_origin},
+      {"source_sha256", source->source_sha256},
+      {"source_size", {asset.width, asset.height}},
+      {"index_source", asset.is_rgba ? "quantized_from_rgba" : "indexed"},
+      {"crop", {crop.x, crop.y, crop.width, crop.height}},
+      {"sheet", sheet},
+      {"first", placement.first},
+      {"bpp", asset.bpp},
+      {"selection", compare ? "minimize_occupied_changes" : "explicit"},
+      {"indices_used_mask", placement.indices_used},
+      {"destination_palette", palette},
+      {"palette_changed", false},
+      {"changed_tiles", copy.changed_tiles},
+      {"changed_pixels", placement.changed_pixels},
+      {"unchanged_tiles", placement.unchanged},
+      {"occupied_tiles_changed", placement.occupied_changes},
+      {"literal_planar_bytes_touched", copy.changed_tiles.size() * 24},
+      {"additional_patterns_with_flips", placement.new_patterns},
+      {"planar_bytes_with_reuse", placement.new_patterns * 24},
+      {"reuse_candidates", reuse},
+      {"areas_scanned", areas.size()},
+      {"shared_domains", users.shared_sheet_domains},
+      {"reserved", entry.reserved},
+      {"engine_loaded", entry.engine_loaded},
+      {"flagged", entry.flagged},
+      {"reserved_blocks", entry.reserved_blocks},
+      {"shared_pointers", entry.shares_pointer_with},
+      {"usage",
+       {{"static_maps", entry.usage.ow_areas_static},
+        {"sprite_maps", entry.usage.ow_areas_sprite},
+        {"sprite_rooms", entry.usage.rooms_sprite},
+        {"room_blocksets", entry.usage.room_blocksets},
+        {"main_blocksets", entry.usage.main_blocksets},
+        {"spritesets", entry.usage.spritesets}}},
+      {"note",
+       "Literal indexed copy. Reuse needs a separate tilemap remap. Raw costs "
+       "exclude compression, pointers and DMA. Usage is sheet-level and cannot "
+       "approve allocation."}};
+  if (bound)
+    report["project_source"] = bound->path;
+  if (!entry.error.empty())
+    report["inventory_warning"] = entry.error;
+  if (entry.stored_bytes)
+    report["rom_stored_bytes_before"] = *entry.stored_bytes;
+  if (world)
+    report["world"] = std::string(zelda3::GfxSheetWindowWorldName(*world));
+  if (context)
+    report["room_context"] = PaletteContextJson(*context);
+  if (!ow_context.is_null())
+    report["palette_context"] = ow_context;
+  if (source->is_mcgfx_entry) {
+    const auto& box = source->source_bbox;
+    report["source_bbox"] = {box.x, box.y, box.width, box.height};
+    report["symmetry"] = source->symmetry_mode;
+  }
+  if (auto path = parser.GetString("png")) {
+    RETURN_IF_ERROR(ValidateExportPaths(*rom, {*path}));
+    std::error_code error;
+    const auto type = std::filesystem::symlink_status(*path, error).type();
+    if (type != std::filesystem::file_type::not_found ||
+        std::filesystem::path(*path).extension() != ".png")
+      return absl::InvalidArgumentError("Provide a new .png path");
+    ASSIGN_OR_RETURN(const auto png,
+                     zelda3::ExportSheetDiffPng(
+                         planar, gfx::IndexedToSnesSheet(copy.after_pixels, 3),
+                         palette, scale));
+    RETURN_IF_ERROR(resources::WriteNewReviewPng(*path, png));
+    report["png"] = *path;
+    report["scale"] = scale;
+  }
+  for (const auto& [key, value] : report.items()) {
+    if (formatter.IsJson())
+      formatter.AddRawJsonField(key, value.dump());
+    else
+      formatter.AddField(key, value.dump());
+  }
+  return absl::OkStatus();
+}
 
 absl::Status GfxExportCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {

@@ -4,6 +4,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -14,20 +15,17 @@
 #include <mutex>
 #include <numeric>
 #include <set>
+#include <string_view>
 #include <utility>
 
-#include "app/editor/graphics/graphics_editor_state.h"
-#include "app/editor/graphics/graphics_sheet_sync.h"
-#include "app/editor/graphics/graphics_undo_actions.h"
-#include "app/editor/registry/undo_manager.h"
+#include "app/gfx/types/graphics_sheet_constants.h"
 #include "app/gfx/types/snes_tile.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
 #include "util/indexed_png.h"
 #include "util/macro.h"
-#include "zelda3/game_data.h"
+#include "util/platform_paths.h"
 #include "zelda3/gfx_sheet_storage.h"
-#include "zelda3/graphics_sheet_store.h"
 
 namespace yaze::editor {
 namespace {
@@ -52,7 +50,7 @@ absl::Status ValidatePixels(const std::vector<uint8_t>& pixels) {
 }
 
 absl::Status ValidateDestination(uint16_t sheet) {
-  if (sheet >= zelda3::kNumGfxSheets) {
+  if (sheet >= gfx::kGraphicsSheetCapacity) {
     return absl::InvalidArgumentError("Destination sheet is out of range");
   }
   if (zelda3::GetGfxSheetStorageKind(sheet) ==
@@ -703,10 +701,36 @@ struct McgfxSheetResolver {
   std::map<std::string, std::filesystem::path> inventory_paths;
   std::vector<std::pair<std::string, std::filesystem::path>> source_roots;
 
+  // Only this named catalog token is supported. Do not expand arbitrary
+  // variables or let a library reference fall through to a same-named file.
+  static constexpr std::string_view kLibrary = "$OOS_REFERENCE_LIBRARY/";
+  static std::filesystem::path LibraryPath(const std::string& value) {
+    if (!value.starts_with(kLibrary))
+      return value;
+    const char* override_root = std::getenv("OOS_REFERENCE_LIBRARY");
+    auto root = override_root && *override_root
+                    ? std::filesystem::path(override_root)
+                    : util::PlatformPaths::GetHomeDirectory() / "Zelda" /
+                          "ReferenceLibrary";
+    if (!root.is_absolute())
+      return {};
+    std::error_code ec;
+    root = std::filesystem::canonical(root, ec);
+    if (ec)
+      return {};
+    auto result = ContainedPath(root, value.substr(kLibrary.size()));
+    return result.ok() ? *result : std::filesystem::path{};
+  }
+
   void IndexInventoryPath(const std::string& key, const std::string& raw_path) {
     if (raw_path.empty())
       return;
-    std::filesystem::path p(raw_path);
+    std::filesystem::path p = LibraryPath(raw_path);
+    if (p.empty()) {
+      if (!key.empty())
+        inventory_paths[key].clear();
+      return;
+    }
     if (p.is_relative() && !std::filesystem::exists(p)) {
       const auto rel = (catalog_dir / p).lexically_normal();
       if (std::filesystem::exists(rel))
@@ -729,9 +753,12 @@ struct McgfxSheetResolver {
     if (doc.contains("source_roots") && doc.at("source_roots").is_object()) {
       for (const auto& [prefix, val] : doc.at("source_roots").items()) {
         if (val.is_string() && !val.get<std::string>().empty()) {
-          source_roots.emplace_back(
-              prefix, std::filesystem::path(val.get<std::string>()));
-          search_dirs.emplace_back(val.get<std::string>());
+          auto root = LibraryPath(val.get<std::string>());
+          if (!root.empty() && root.is_relative())
+            root = catalog_dir / root;
+          source_roots.emplace_back(prefix, root);
+          if (!root.empty())
+            search_dirs.push_back(root);
         }
       }
     }
@@ -801,9 +828,17 @@ struct McgfxSheetResolver {
     const std::filesystem::path ref_path(sheet_ref);
     const std::string base = ref_path.filename().string();
 
+    if (sheet_ref.starts_with(kLibrary)) {
+      const auto resolved = LibraryPath(sheet_ref);
+      return is_file(resolved) ? resolved.string() : std::string();
+    }
+
     if (const auto it = inventory_paths.find(sheet_ref);
-        it != inventory_paths.end() && is_file(it->second)) {
-      return it->second.lexically_normal().string();
+        it != inventory_paths.end()) {
+      if (it->second.empty())
+        return {};
+      if (is_file(it->second))
+        return it->second.lexically_normal().string();
     }
     if (!base.empty()) {
       if (const auto it = inventory_paths.find(base);
@@ -813,9 +848,16 @@ struct McgfxSheetResolver {
     }
     for (const auto& [prefix, root] : source_roots) {
       if (sheet_ref.rfind(prefix + "/", 0) == 0) {
-        const auto cand = root / sheet_ref.substr(prefix.size() + 1);
-        if (is_file(cand))
-          return cand.lexically_normal().string();
+        if (root.empty())
+          return {};
+        std::error_code ec;
+        const auto dir = std::filesystem::canonical(root, ec);
+        if (ec)
+          return {};
+        auto cand = ContainedPath(dir, sheet_ref.substr(prefix.size() + 1));
+        if (cand.ok() && is_file(*cand))
+          return cand->string();
+        return {};
       }
     }
     if (ref_path.is_absolute() && is_file(ref_path))
@@ -1479,7 +1521,7 @@ absl::Status LoadMcgfxCatalogFile(const Json& doc,
   resolver.InitFromDoc(doc, catalog_dir);
 
   std::set<std::string> local_ids;
-  std::set<std::string> checked_headers;
+  std::map<std::string, std::string> sheet_hashes;
 
   for (const auto& entry : entries) {
     if (!entry.is_object())
@@ -1520,6 +1562,14 @@ absl::Status LoadMcgfxCatalogFile(const Json& doc,
     if (source.group.empty())
       source.group = source.system.empty() ? catalog_hint : source.system;
     source.game = core::kMcgfxGameLabel;
+    const auto game = OptionalText(entry, "game");
+    if (!game.empty())
+      source.game = game;
+    source.material = OptionalText(entry, "material");
+    source.credit = OptionalText(entry, "credit");
+    const auto title = OptionalText(entry, "title");
+    if (!title.empty())
+      source.title = title;
     source.source_kind = "mcgfx-rgba";
     source.bpp = 3;
     source.page = 0;
@@ -1532,19 +1582,32 @@ absl::Status LoadMcgfxCatalogFile(const Json& doc,
                              ? source.source_origin
                              : source.resolved_source_sheet_path;
 
-    if (!source.resolved_source_sheet_path.empty() &&
-        checked_headers.insert(source.resolved_source_sheet_path).second) {
-      std::ifstream probe(source.resolved_source_sheet_path, std::ios::binary);
-      std::vector<uint8_t> head(32, 0);
-      if (!probe ||
-          !probe.read(reinterpret_cast<char*>(head.data()), head.size())) {
-        return absl::PermissionDeniedError("Cannot inspect MCGFX sheet PNG: " +
-                                           source.resolved_source_sheet_path);
+    if (!source.resolved_source_sheet_path.empty()) {
+      const auto& filename = source.resolved_source_sheet_path;
+      auto [digest, inserted] = sheet_hashes.try_emplace(filename);
+      if (inserted) {
+        ASSIGN_OR_RETURN(auto bytes,
+                         ReadFile(filename, false, kMaxSheetPngBytes));
+        const auto end = bytes.begin() + std::min<size_t>(bytes.size(), 32);
+        const std::vector<uint8_t> head(bytes.begin(), end);
+        int sw = 0, sh = 0;
+        if (!util::ReadPngHeaderSize(head, sw, sh) || sw <= 0 || sh <= 0)
+          return absl::InvalidArgumentError("Invalid MCGFX sheet PNG header: " +
+                                            filename);
+        digest->second = core::ComputeSourceArtifactSha256(bytes);
       }
-      int sw = 0, sh = 0;
-      if (!util::ReadPngHeaderSize(head, sw, sh) || sw <= 0 || sh <= 0) {
-        return absl::InvalidArgumentError("Invalid MCGFX sheet PNG header: " +
-                                          source.resolved_source_sheet_path);
+      source.source_sha256 = digest->second;
+      const auto inventory = doc.find("sheet_inventory");
+      if (inventory != doc.end() && inventory->is_object()) {
+        const auto entry_sheet = inventory->find(source.source_origin);
+        if (entry_sheet != inventory->end() && entry_sheet->is_object()) {
+          auto expected = OptionalText(*entry_sheet, "sha256");
+          std::transform(expected.begin(), expected.end(), expected.begin(),
+                         [](unsigned char c) { return std::tolower(c); });
+          if (!expected.empty() && expected != source.source_sha256)
+            return absl::DataLossError("MCGFX inventory SHA256 mismatch: " +
+                                       filename);
+        }
       }
     }
 
@@ -2091,8 +2154,8 @@ absl::StatusOr<CatalogAssetPreview> BuildMcgfxAssetPreview(
         BlitRgbaOver(preview.rgba_pixels, preview.width, preview.height, part,
                      sw, sh, sl.at("dest")[0].get<int>(),
                      sl.at("dest")[1].get<int>(), true);
+        assembled = true;
       }
-      assembled = true;
     }
   }
 
@@ -2115,6 +2178,7 @@ absl::StatusOr<CatalogAssetPreview> BuildMcgfxAssetPreview(
         }
         CleanMcgfxCropRgba(preview.rgba_pixels, preview.width, preview.height,
                            bg_mode, extra_keys);
+        assembled = true;
       }
     }
   }
@@ -2125,6 +2189,7 @@ absl::StatusOr<CatalogAssetPreview> BuildMcgfxAssetPreview(
     ApplyCatalogPreviewMirror(preview, /*mirror_h=*/false, /*mirror_v=*/true);
   }
 
+  preview.rgba_source_loaded = assembled;
   QuantizePreviewRgbaTo3bpp(preview);
   return preview;
 }
@@ -2241,43 +2306,10 @@ absl::StatusOr<CatalogTileTransferPlan> PreviewCatalogTileTransfer(
   return plan;
 }
 
-absl::Status ApplyCatalogTileTransfer(const CatalogTileTransferPlan& plan,
-                                      GraphicsEditorState& state,
-                                      UndoManager* undo_manager) {
-  if (undo_manager == nullptr) {
-    return absl::FailedPreconditionError(
-        "Catalog transfer requires undo history");
-  }
-  if (!plan.destination_owner || plan.destination_owner != state.game_data ||
-      state.current_sheet_id != plan.sheet_id || state.selection.is_floating) {
-    return absl::FailedPreconditionError(
-        "Catalog destination owner/sheet changed or selection is floating");
-  }
+absl::Status ValidateCatalogTilePlan(const CatalogTileTransferPlan& plan) {
   RETURN_IF_ERROR(ValidateDestination(plan.sheet_id));
   RETURN_IF_ERROR(ValidatePixels(plan.before_pixels));
   RETURN_IF_ERROR(ValidatePixels(plan.after_pixels));
-  const auto* store = ActiveSheetStore(state);
-  if (!store || !store->HasSheet(plan.sheet_id)) {
-    return absl::FailedPreconditionError(
-        "Catalog destination session is inactive");
-  }
-  if (plan.destination_revision == 0 ||
-      plan.destination_revision != store->Revision(plan.sheet_id)) {
-    return absl::FailedPreconditionError(
-        "Catalog destination revision changed; preview again");
-  }
-  const auto current = store->Sheet(plan.sheet_id);
-  if (!std::equal(current.begin(), current.end(), plan.before_pixels.begin())) {
-    return absl::FailedPreconditionError(
-        "Catalog destination changed after preview; preview again");
-  }
-  auto diff = MakeSheetPixelDiff(plan.sheet_id, current, plan.after_pixels);
-  if (diff.empty())
-    return absl::OkStatus();
-  auto action = std::make_unique<GraphicsPixelEditAction>(
-      &state, std::move(diff), "Copy catalog tiles");
-  RETURN_IF_ERROR(CommitSheetPixels(state, plan.sheet_id, plan.after_pixels));
-  undo_manager->Push(std::move(action));
   return absl::OkStatus();
 }
 

@@ -18,9 +18,11 @@
 #include "app/editor/registry/undo_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_tile.h"
+#include "core/catalog_placement.h"
 #include "core/source_artifact_publisher.h"
 #include "miniz/miniz.h"
 #include "nlohmann/json.hpp"
+#include "test_utils/scoped_env.h"
 #include "util/indexed_png.h"
 #include "zelda3/game_data.h"
 
@@ -198,6 +200,32 @@ TEST(CatalogTileTransferTest, ApplyUsesOneRealUndoActionAndRestoresNeighbors) {
   EXPECT_FALSE(undo.CanUndo());
   ASSERT_TRUE(undo.Redo().ok());
   EXPECT_EQ(scoped.sheet->vector(), plan->after_pixels);
+}
+
+TEST(CatalogTileTransferTest, CatalogCropAppliesAndUndoesOneAlignedSelection) {
+  ScopedSheet scoped;
+  UndoManager undo;
+  const std::vector<uint8_t> before(4096, 0);
+  CatalogAssetPreview art{24, 16, 3, std::vector<uint8_t>(24 * 16, 2)};
+  art.indexed_pixels[0] = 7;  // outside the selected crop
+  art.indexed_pixels[8] = 5;
+  art.indexed_pixels.back() = 6;
+  auto plan =
+      core::PreviewCatalogPlacement(kSheet, before, art, {8, 0, 16, 16}, 46);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  auto& copy = plan->copy;
+  copy.destination_owner = scoped.data.get();
+  copy.destination_revision = scoped.data->sheet_store.Revision(kSheet);
+  ASSERT_TRUE(ApplyCatalogTileTransfer(copy, scoped.state, &undo).ok());
+  EXPECT_EQ(scoped.sheet->vector()[At(46, 0, 0)], 5);
+  EXPECT_EQ(scoped.sheet->vector()[At(63, 7, 7)], 6);
+  EXPECT_EQ(scoped.sheet->vector()[At(48, 0, 0)], 0);
+  EXPECT_EQ(undo.UndoStackSize(), 1u);
+  ASSERT_TRUE(undo.Undo().ok());
+  EXPECT_EQ(scoped.sheet->vector(), before);
+  EXPECT_FALSE(ApplyCatalogTileTransfer(copy, scoped.state, &undo).ok());
+  ASSERT_TRUE(undo.Redo().ok());
+  EXPECT_EQ(scoped.sheet->vector(), copy.after_pixels);
 }
 
 TEST(CatalogTileTransferTest, RejectsStalePixelsAndRequiresUndo) {
@@ -911,6 +939,44 @@ class McgfxCatalogTest : public testing::Test {
 
   std::filesystem::path directory_;
 };
+
+TEST_F(McgfxCatalogTest,
+       ResolvesPortableSheetAndRootWithoutGuessingAMissingFile) {
+  test::ScopedEnvVar library("OOS_REFERENCE_LIBRARY", directory_.string());
+  WriteText("library.json", R"json({
+    "schema_version": 1, "catalog_type": "dungeons",
+    "sheet_inventory": {
+      "ice": {"path": "$OOS_REFERENCE_LIBRARY/sheet.png"},
+      "sheet.png": {"path": "$OOS_REFERENCE_LIBRARY/missing.png"}},
+    "source_roots":{"MCGFX":"$OOS_REFERENCE_LIBRARY/."},
+    "objects": [
+      {"id":"indexed","source_sheet":"ice","bbox":[0,0,8,8]},
+      {"id":"rooted","source_sheet":"MCGFX/sheet.png","bbox":[0,0,8,8]},
+      {"id":"absent","source_sheet":"sheet.png","bbox":[0,0,8,8]}
+    ]})json");
+  const auto data =
+      LoadCatalogSheetSources((directory_ / "library.json").string());
+  ASSERT_TRUE(data.ok()) << data.status();
+  ASSERT_EQ(data->size(), 3);
+  for (int i : {0, 1}) {
+    ASSERT_FALSE((*data)[i].resolved_source_sheet_path.empty());
+    EXPECT_TRUE(std::filesystem::equivalent(
+        (*data)[i].resolved_source_sheet_path, directory_ / "sheet.png"));
+  }
+  EXPECT_TRUE((*data)[2].resolved_source_sheet_path.empty());
+  EXPECT_EQ((*data)[0].source_sha256.size(), 64);
+  EXPECT_EQ((*data)[0].source_sha256, (*data)[1].source_sha256);
+  WriteText("stale.json", R"json({
+    "schema_version": 1, "catalog_type": "dungeons",
+    "sheet_inventory": {"ice": {"path": "$OOS_REFERENCE_LIBRARY/sheet.png",
+    "sha256":"0000000000000000000000000000000000000000000000000000000000000000"}},
+    "objects": [{"id":"stale","source_sheet":"ice","bbox":[0,0,8,8]}]
+  })json");
+  EXPECT_EQ(LoadCatalogSheetSources((directory_ / "stale.json").string())
+                .status()
+                .code(),
+            absl::StatusCode::kDataLoss);
+}
 
 TEST_F(McgfxCatalogTest, LoadsDirectoryAndReconstructsAllSymmetryModes) {
   nlohmann::ordered_json dungeons_doc = {

@@ -4717,6 +4717,120 @@ bool DungeonWallKitStudioPanel::NavigateJointToPatternEditor(
   return false;
 }
 
+void DungeonWallKitStudioPanel::DrawActionReview(zelda3::Room& room) {
+  auto& state = action_review_;
+  if (state.room != room.id()) {
+    state = {};
+    state.room = room.id();
+  }
+  if (!ImGui::CollapsingHeader("Review player action##DungeonActionReview"))
+    return;
+  ImGui::PushID("DungeonActionReview");
+  ImGui::TextWrapped(
+      "Plan one action in this room. Select a tile in the inspector and assign "
+      "it below, or enter Tile8 X and Y. Each sample extends two tiles across "
+      "and down. Notes and snapshots last until you switch rooms.");
+  ImGui::InputText("Player action", state.action.data(), state.action.size());
+  ImGui::InputText("Cost of a wrong try", state.cost.data(), state.cost.size());
+  bool changed =
+      ImGui::Checkbox("Check lower collision plane", &state.plan.lower);
+  for (size_t i = 0; i < state.plan.points.size(); ++i) {
+    ImGui::PushID(static_cast<int>(i));
+    auto& point = state.plan.points[i];
+    int xy[] = {point.x, point.y};
+    ImGui::SetNextItemWidth(8 * ImGui::GetFontSize());
+    if (ImGui::InputInt2("##cell", xy)) {
+      point = {xy[0], xy[1]};
+      changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Use tile")) {
+      point = {joint_tile_x_, joint_tile_y_};
+      changed = true;
+    }
+    ImGui::SameLine();
+    ImGui::TextUnformatted(zelda3::kActionLabels[i]);
+    ImGui::PopID();
+  }
+  if (changed) {
+    state.latest.reset();
+    state.before.reset();
+    state.error.clear();
+  }
+  ImGui::TextWrapped(
+      "Leave recovery or protected area at -1,-1 to omit. "
+      "Changing coordinates clears snapshots.");
+  const bool capture = ImGui::Button("Capture before");
+  ImGui::SameLine();
+  const bool inspect = ImGui::Button("Inspect now");
+  if (capture || inspect) {
+    zelda3::WallJointInspectRequest req;
+    req.rom = rom_;
+    req.loaded_room = &room;
+    req.room_id = room.id();
+    req.code_folder = bound_code_folder_;
+    req.ignore_legacy_tile_patterns = room.ignore_tile_patterns_preview();
+    if (!live_pattern_word_overrides_.empty())
+      req.tile_pattern_word_overrides = &live_pattern_word_overrides_;
+    auto result = zelda3::InspectDungeonAction(req, state.plan);
+    state.latest.reset();
+    if (capture)
+      state.before.reset();
+    if (result.ok()) {
+      state.error.clear();
+      if (capture)
+        state.before = std::move(*result);
+      else
+        state.latest = std::move(*result);
+    } else {
+      state.error = std::string(result.status().message());
+    }
+  }
+  if (state.before)
+    ImGui::TextDisabled(
+        "Before captured. Inspect again after changing the room.");
+  if (!state.error.empty())
+    ImGui::TextWrapped("%s", state.error.c_str());
+  if (state.latest) {
+    ImGui::TextWrapped(
+        "Static snapshot. Inspect again after edits. Comparison "
+        "covers sampled words, owners and collision only. "
+        "Check movement and the return in play.");
+    for (const auto& sample : state.latest->samples) {
+      const size_t index = static_cast<size_t>(sample.stage);
+      ImGui::PushID(static_cast<int>(index));
+      if (ImGui::SmallButton("Locate"))
+        SelectJointCell(sample.point.x, sample.point.y);
+      ImGui::SameLine();
+      const auto* comparison = "no baseline";
+      if (state.before) {
+        const auto delta = zelda3::CompareActionSample(
+            *state.before, *state.latest, sample.stage);
+        comparison = delta == zelda3::ActionComparison::TilePaletteOnly
+                         ? "only tile palette bits changed"
+                         : zelda3::ActionComparisonName(delta);
+      }
+      ImGui::TextWrapped("%s (%d,%d) · %s", zelda3::kActionLabels[index],
+                         sample.point.x, sample.point.y, comparison);
+      ImGui::TextWrapped("%s · %s. %s", sample.owner.c_str(),
+                         sample.attribute.c_str(), sample.assessment.c_str());
+      if (ImGui::TreeNode("Footprint and collision")) {
+        for (const auto& cell : sample.cells) {
+          ImGui::Text("(%d,%d) BG1 $%04X P%d%s   BG2 $%04X P%d%s", cell.x,
+                      cell.y, cell.bg1, (cell.bg1 >> 10) & 7,
+                      cell.bg1 & 0x2000 ? " high" : "", cell.bg2,
+                      (cell.bg2 >> 10) & 7, cell.bg2 & 0x2000 ? " high" : "");
+          ImGui::Text("Upper $%02X   Lower $%02X%s", cell.upper, cell.lower,
+                      cell.custom ? "   custom" : "");
+        }
+        ImGui::TreePop();
+      }
+      ImGui::PopID();
+    }
+  }
+  ImGui::PopID();
+}
+
 void DungeonWallKitStudioPanel::DrawJointInspectorTab(zelda3::Room& room) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const float scale = std::max(0.8f, ImGui::GetFontSize() / 13.0f);
@@ -4779,6 +4893,7 @@ void DungeonWallKitStudioPanel::DrawJointInspectorTab(zelda3::Room& room) {
     trigger_scan = true;
   }
 
+  DrawActionReview(room);
   InspectCurrentJoint(room, trigger_scan);
 
   if (!joint_error_.empty()) {

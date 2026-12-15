@@ -132,8 +132,11 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/overworld_render_commands.cc
   cli/handlers/game/overworld_scratch_commands.cc
   cli/handlers/game/sprite_render_commands.cc
+  cli/handlers/game/sprite_frame_ownership.cc
+  cli/handlers/game/dungeon_action_review.cc
   cli/handlers/game/overworld_copy_writer_commands.cc
   cli/handlers/game/overworld_walk_commands.cc
+  cli/handlers/game/overworld_overlap_commands.cc
   cli/handlers/game/overworld_board_commands.cc
   cli/handlers/game/overworld_expanded_table_audit_commands.cc
   cli/handlers/game/overworld_sprite_edit_commands.cc

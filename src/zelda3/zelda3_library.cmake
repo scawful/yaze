@@ -22,6 +22,7 @@ set(
   zelda3/dungeon/dungeon_wall_kit_gallery.cc
   zelda3/dungeon/dungeon_wall_kit_metadata.cc
   zelda3/dungeon/dungeon_wall_joint_inspector.cc
+  zelda3/dungeon/dungeon_action_review.cc
   zelda3/dungeon/dungeon_wall_profile.cc
   zelda3/dungeon/wall_composer.cc
   zelda3/dungeon/room_pattern.cc
@@ -141,6 +142,7 @@ set(
   zelda3/screen/title_screen.cc
   zelda3/sprite/sprite.cc
   zelda3/sprite/sprite_sheet_slots.cc
+  zelda3/sprite/sprite_frame_ownership.cc
   zelda3/sprite/sprite_preview_export.cc
   zelda3/sprite/sprite_builder.cc
   zelda3/sprite/sprite_catalog.cc
