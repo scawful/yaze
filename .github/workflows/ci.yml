@@ -263,6 +263,8 @@ jobs:
         if: github.event_name != 'pull_request'
         shell: bash
         env:
+          MATRIX_PLATFORM: ${{ matrix.platform }}
+          ENABLE_HTTP_API_TESTS: ${{ github.event.inputs.enable_http_api_tests }}
           STABLE_TESTS_OUTCOME: ${{ steps.stable-tests.outcome }}
           GUI_SMOKE_OUTCOME: ${{ steps.gui-smoke.outcome }}
           HTTP_API_OUTCOME: ${{ steps.http-api.outcome }}
@@ -278,16 +280,30 @@ jobs:
             echo "- full-build-unix: ${FULL_BUILD_UNIX_OUTCOME}"
             echo "- full-build-win: ${FULL_BUILD_WIN_OUTCOME}"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          for outcome in \
-            "$STABLE_TESTS_OUTCOME" \
-            "$GUI_SMOKE_OUTCOME" \
-            "$HTTP_API_OUTCOME" \
-            "$FULL_BUILD_UNIX_OUTCOME" \
-            "$FULL_BUILD_WIN_OUTCOME"; do
-            if [[ "$outcome" == "failure" || "$outcome" == "cancelled" ]]; then
-              exit 1
+
+          failed=0
+          require_success() {
+            local label="$1"
+            local value="$2"
+            if [[ "$value" != "success" ]]; then
+              echo "::error::Required push step '${label}' did not succeed (outcome=${value:-missing})"
+              failed=1
             fi
-          done
+          }
+
+          require_success "stable-tests" "$STABLE_TESTS_OUTCOME"
+          if [[ "$MATRIX_PLATFORM" == "windows" ]]; then
+            require_success "full-build-win" "$FULL_BUILD_WIN_OUTCOME"
+          else
+            require_success "full-build-unix" "$FULL_BUILD_UNIX_OUTCOME"
+          fi
+          if [[ "$MATRIX_PLATFORM" == "linux" ]]; then
+            require_success "gui-smoke" "$GUI_SMOKE_OUTCOME"
+          fi
+          if [[ "$ENABLE_HTTP_API_TESTS" == "true" ]]; then
+            require_success "http-api" "$HTTP_API_OUTCOME"
+          fi
+          exit "$failed"
 
   windows-agent:
     name: "Windows Agent (Full Stack)"
