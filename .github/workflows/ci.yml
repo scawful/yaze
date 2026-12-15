@@ -457,18 +457,36 @@ jobs:
       # Quick binaries repeat cases already registered under stable.
       run: ctest --output-on-failure --parallel 2 --label-exclude "benchmark|gui|experimental|rom_dependent|quick"
 
-  oracle-smoke-check:
-    name: "Oracle ROM Smoke Check"
-    runs-on: macos-15
-    # Runs on both push and pull_request so it can be registered as a required
-    # status check for merge gating. When ORACLE_ROM_URL is not configured
-    # (e.g. fork PRs without access to repo secrets), all ROM-dependent steps
-    # are individually skipped and the job completes successfully — no false
-    # failures on external contributions.
+  oracle-smoke-gate:
+    name: "Oracle ROM Smoke Gate"
+    runs-on: ubuntu-22.04
     if: |
       (github.event_name == 'push' &&
        (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop')) ||
       github.event_name == 'pull_request'
+    outputs:
+      available: ${{ steps.rom-check.outputs.available }}
+    steps:
+      - name: Check Oracle ROM availability
+        id: rom-check
+        env:
+          ORACLE_ROM_URL: ${{ secrets.ORACLE_ROM_URL }}
+        run: |
+          if [ -n "$ORACLE_ROM_URL" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Oracle ROM URL configured; smoke check will run."
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::ORACLE_ROM_URL secret not set — Oracle ROM Smoke Check will be marked skipped."
+          fi
+
+  oracle-smoke-check:
+    name: "Oracle ROM Smoke Check"
+    needs: [oracle-smoke-gate]
+    runs-on: macos-15
+    # Report as explicitly SKIPPED when ORACLE_ROM_URL is unset instead of
+    # printing a misleading green SUCCESS with every step skipped.
+    if: needs.oracle-smoke-gate.outputs.available == 'true'
     env:
       ORACLE_ROM_URL: ${{ secrets.ORACLE_ROM_URL }}
       ORACLE_ROM_PATH: /tmp/oracle_smoke_rom.sfc
@@ -483,18 +501,7 @@ jobs:
 
       - name: Check Oracle ROM availability
         id: rom-check
-        # Fix: evaluate secret presence via env var, not secrets context directly.
-        # When ORACLE_ROM_URL is unset (fork PRs, unconfigured repos) the job
-        # still passes — ROM-dependent steps are individually skipped below.
-        run: |
-          if [ -n "$ORACLE_ROM_URL" ]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::Oracle ROM URL configured; smoke check will run."
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::ORACLE_ROM_URL secret not set — ROM-dependent steps will be skipped."
-            echo "::notice::To enable: add ORACLE_ROM_URL secret pointing to patched oos168x.sfc download URL."
-          fi
+        run: echo "available=true" >> "$GITHUB_OUTPUT"
 
       - name: Download Oracle ROM
         if: steps.rom-check.outputs.available == 'true'
