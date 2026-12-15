@@ -312,6 +312,23 @@ TEST_F(RoomCollisionTest, NorthDoorwayWritesItsColumnAndLockedDoorsItsSlot) {
   EXPECT_EQ(maps.sources[5 * 64 + 31], CollisionSource::kLockedDoor);
 }
 
+TEST_F(RoomCollisionTest, KitCharactersAreAppliedBeforeDoorAndLayerWriters) {
+  auto input = EmptyRoom();
+  input.doors.push_back(Room::Door::FromRomBytes(0x00, 0x00));
+  input.tilemaps.bg1[15] = 0x08D4;
+  input.tilemaps.bg2[15] = 0x08D5;
+  input.tilemaps.bg1[35 * 64 + 30] = 0x08D4;
+  auto table = LoadRoomTileAttributeTable(rom_, input.room_id, input.blockset);
+  table[0xD4] = 1;
+  table[0xD5] = 1;
+  const auto maps = ComputeRoomCollisionMapsWithTable(rom_, input, table);
+  EXPECT_EQ(maps.upper(15, 0), 0x80);
+  EXPECT_EQ(maps.sources[15], CollisionSource::kDoor);
+  EXPECT_EQ(maps.lower(15, 0), 1);
+  EXPECT_EQ(maps.upper(30, 35), 1);
+  EXPECT_EQ(ComputeRoomCollisionMaps(rom_, input).upper(30, 35), 0);
+}
+
 TEST_F(RoomCollisionTest, CrystalPegSwapFlips66And67) {
   auto input = EmptyRoom();
   const auto table = LoadUnderworldTileAttributeTable(rom_, 0);

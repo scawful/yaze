@@ -675,6 +675,36 @@ TEST(ProjectWallKitResolverTest, EditsAnAssemblerOwnedStairThroughItsKit) {
   EXPECT_FALSE(PublishFrameChanges(*updates).ok());
 }
 
+TEST(ProjectWallKitResolverTest, ReadsSparseTileTypesAndRejectsInvalidBytes) {
+  TempCodeFolder folder;
+  folder.WriteFile("Dungeons/Data/wall_profiles/wall_profiles.json", R"({
+    "profiles":[{"id":1,"name":"ice","words":"ice.json","kit":"ice"}],
+    "groups":[{"profile":"ice","rooms":["021"]}]
+  })");
+  const auto kit = "Dungeons/Data/kits/ice.kit.json";
+  folder.WriteFile(kit, R"({
+    "private_row":"18","base_blockset":"0x0B",
+    "tile_types":{"0D4":"0x01","0D5":1,"1FF":0}
+  })");
+  auto resolver = ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+  ASSERT_TRUE(resolver.ok() && resolver->has_value());
+  const auto& r = **resolver;
+  auto types = r.TileTypesForRoom(0x21);
+  ASSERT_TRUE(types.ok()) << types.status();
+  EXPECT_EQ(types->base_blockset, 0x0B);
+  EXPECT_EQ(types->overrides.at(0xD4), 1);
+  EXPECT_EQ(types->overrides.at(0xD5), 1);
+  EXPECT_EQ(types->overrides.at(0x1FF), 0);
+  EXPECT_EQ(types->overrides.count(0x15), 0u);
+  auto other = r.TileTypesForRoom(0x22);
+  ASSERT_TRUE(other.ok());
+  EXPECT_TRUE(other->overrides.empty());
+  folder.WriteFile(kit, R"({"tile_types":{"200":"01"}})");
+  EXPECT_FALSE(r.TileTypesForRoom(0x21).ok());
+  folder.WriteFile(kit, R"({"tile_types":{"0D4":"100"}})");
+  EXPECT_FALSE(r.TileTypesForRoom(0x21).ok());
+}
+
 TEST(ProjectWallKitResolverTest, BorrowsOnlyTheRequestedRowOrPalette) {
   TempCodeFolder folder;
   const std::filesystem::path dir = "Dungeons/Data/kits";
@@ -686,6 +716,7 @@ TEST(ProjectWallKitResolverTest, BorrowsOnlyTheRequestedRowOrPalette) {
                    R"({"profile":"local","classes":{"001":["$1242"]}})");
   folder.WriteFile(dir / "owner.kit.json", R"({
     "kit":"owner","sync_style":"81","private_row":"18",
+    "base_blockset":"0B","tile_types":{"180":"0x10"},
     "char_map":{"242":"180"},
     "sheets":[{"slot":6,"sheet":"F4","copy_of":"1D","source":"high.txt",
                "high_palette_chars":["180"]}],
@@ -711,6 +742,10 @@ TEST(ProjectWallKitResolverTest, BorrowsOnlyTheRequestedRowOrPalette) {
     EXPECT_EQ(p.profile_id, 1);
     EXPECT_EQ(p.sync_style, 0x89);
     EXPECT_EQ(p.class_words.at(1).front(), row ? 0x1180 : 0x1242);
+    auto types = (**resolver).TileTypesForRoom(0x54);
+    ASSERT_TRUE(types.ok()) << types.status();
+    EXPECT_EQ(types->base_blockset.has_value(), row);
+    EXPECT_EQ(types->overrides.count(0x180), row ? 1u : 0u);
     ASSERT_EQ(p.expanded_palette_words.size(), 90);
     EXPECT_EQ(p.expanded_palette_words.front(), row ? 0x4567 : 0x1234);
     EXPECT_EQ(p.slot6_high_palette, row ? 1 : 0);

@@ -19,6 +19,7 @@
 #include "util/macro.h"
 #include "zelda3/dungeon/door_frame_document.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
+#include "zelda3/dungeon/room_collision.h"
 #include "zelda3/game_data.h"
 #include "zelda3/palette_constants.h"
 
@@ -369,10 +370,12 @@ absl::StatusOr<KitSource> ResolvePreviewKit(
         return absl::FailedPreconditionError(
             absl::StrFormat("share_row_kit conflicts with local %s", key));
     }
-    for (const char* key : {"sheets", "char_map"}) {
+    for (const char* key : {"sheets", "char_map", "tile_types"}) {
       if (HasNonNullField(src, key))
         def[key] = src.at(key);
     }
+    if (HasNonNullField(src, "base_blockset"))
+      def["base_blockset"] = src.at("base_blockset");
   }
   return kit;
 }
@@ -587,6 +590,38 @@ std::string ProjectWallKitResolver::KitNameForRoom(int room_id) const {
     return std::string();
   }
   return KitNameForProfile(room_it->second);
+}
+
+absl::StatusOr<ProjectWallKitResolver::RoomTileTypes>
+ProjectWallKitResolver::TileTypesForRoom(int room_id) const {
+  RoomTileTypes result;
+  const auto kit = KitNameForRoom(room_id);
+  if (kit.empty())
+    return result;
+  ASSIGN_OR_RETURN(auto owner, ResolvePreviewKit(kits_dir_, kit));
+  const auto& def = owner.definition;
+  if ((HasNonNullField(def, "private_row") ||
+       HasNonNullField(def, "share_row_kit")) &&
+      HasNonNullField(def, "base_blockset")) {
+    ASSIGN_OR_RETURN(
+        result.base_blockset,
+        ParseHexByteJson(def.at("base_blockset"), "base_blockset"));
+  }
+  if (!HasNonNullField(def, "tile_types"))
+    return result;
+  const auto& types = def.at("tile_types");
+  if (!types.is_object())
+    return absl::InvalidArgumentError(kit + ": expected tile_types object");
+  for (const auto& [key, value] : types.items()) {
+    ASSIGN_OR_RETURN(const auto tile, ParseHexUint(key));
+    if (tile >= kTileAttributeTableSize)
+      return absl::OutOfRangeError(kit + ": tile_types index " + key);
+    ASSIGN_OR_RETURN(const auto attr, ParseHexByteJson(value, "tile_types"));
+    if (!result.overrides.emplace(static_cast<uint16_t>(tile), attr).second)
+      return absl::InvalidArgumentError(kit + ": duplicate tile_types index " +
+                                        key);
+  }
+  return result;
 }
 
 std::string ProjectWallKitResolver::KitNameForProfile(

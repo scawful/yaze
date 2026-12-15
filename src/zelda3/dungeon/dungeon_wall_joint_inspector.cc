@@ -1007,8 +1007,23 @@ absl::StatusOr<WallJointInspectResult> InspectWallJoint(
   // Retrieve composed room tilemaps and collision tables.
   RoomTilemaps tilemaps = ComposeYazeRoomTilemaps(*room);
   const auto collision_input = MakeRoomCollisionInput(*room, tilemaps);
-  const RoomCollisionMaps collision_maps =
-      ComputeRoomCollisionMaps(*rom, collision_input);
+  RoomCollisionMaps collision_maps;
+  if (kit_source_kind == "project_wall_profiles" && resolver &&
+      resolver->HasRoom(request.room_id)) {
+    // The editable ROM has no compiled wall selector. Apply the project's
+    // tile types before the basic flip, object and door attribute passes.
+    ASSIGN_OR_RETURN(const auto types,
+                     resolver->TileTypesForRoom(request.room_id));
+    auto table = LoadRoomTileAttributeTable(
+        *rom, request.room_id,
+        types.base_blockset.value_or(collision_input.blockset));
+    for (const auto& [tile, attr] : types.overrides)
+      table[tile] = attr;
+    collision_maps =
+        ComputeRoomCollisionMapsWithTable(*rom, collision_input, table);
+  } else {
+    collision_maps = ComputeRoomCollisionMaps(*rom, collision_input);
+  }
   const auto tile_type_names =
       Zelda3Labels::GetTileTypeNames(DetectTileTypeNameSet(*rom));
 

@@ -185,6 +185,13 @@ RoomCollisionMaps ComputeRoomCollisionMaps(
     const Rom& rom, const RoomCollisionInput& input,
     const UnderworldRoomLoadState& state = {});
 
+// Project previews can supply the same merged character table the room-load
+// hook would install. Apply it before objects, doors and crystal switches.
+RoomCollisionMaps ComputeRoomCollisionMapsWithTable(
+    const Rom& rom, const RoomCollisionInput& input,
+    const std::array<uint8_t, kTileAttributeTableSize>& table,
+    const UnderworldRoomLoadState& state = {});
+
 enum class StaircaseSlotStatus {
   kResolved,
   kTriggerUnavailable,

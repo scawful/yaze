@@ -45,6 +45,13 @@ class ProjectWallKitResolver {
   bool HasKit(std::string_view kit_id) const;
   std::string ProfileNameForRoom(int room_id) const;
   std::string KitNameForRoom(int room_id) const;
+  struct RoomTileTypes {
+    std::optional<uint8_t> base_blockset;
+    std::map<uint16_t, uint8_t> overrides;
+  };
+  // The private row's original blockset and any per-character TILEATTR
+  // replacements, applied before the room's object and door passes.
+  absl::StatusOr<RoomTileTypes> TileTypesForRoom(int room_id) const;
   struct GraphicsRoute {
     int slot = -1;
     int source_sheet = -1;

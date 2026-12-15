@@ -1508,10 +1508,17 @@ RoomCollisionMaps ComputeBasicCollisionMaps(
 RoomCollisionMaps ComputeRoomCollisionMaps(
     const Rom& rom, const RoomCollisionInput& input,
     const UnderworldRoomLoadState& state) {
+  return ComputeRoomCollisionMapsWithTable(
+      rom, input,
+      LoadRoomTileAttributeTable(rom, input.room_id, input.blockset), state);
+}
+
+RoomCollisionMaps ComputeRoomCollisionMapsWithTable(
+    const Rom& rom, const RoomCollisionInput& input,
+    const std::array<uint8_t, kTileAttributeTableSize>& table,
+    const UnderworldRoomLoadState& state) {
   // Underworld_LoadAttributeTable (#_01B8BF).
-  RoomCollisionMaps maps = ComputeBasicCollisionMaps(
-      LoadRoomTileAttributeTable(rom, input.room_id, input.blockset),
-      input.tilemaps);
+  RoomCollisionMaps maps = ComputeBasicCollisionMaps(table, input.tilemaps);
 
   RoomLoadReplay replay(rom, input, state);
   replay.Run();
