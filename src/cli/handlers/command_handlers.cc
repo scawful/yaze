@@ -286,6 +286,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonAppendPotItemCommandHandler>());
   handlers.push_back(std::make_unique<DungeonSetCollisionTileCommandHandler>());
   handlers.push_back(std::make_unique<DungeonSetEntranceCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonMoveTorchCommandHandler>());
 
   handlers.push_back(std::make_unique<OverworldTerrainCatalogCommandHandler>());
 
