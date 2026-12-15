@@ -501,7 +501,8 @@ absl::Status ProjectManager::CancelProjectBuildForOwner(
     return absl::OkStatus();
   }
   active_project_build_->Cancel();
-  RETURN_IF_ERROR(FinalizeActiveProjectBuild(false));
+  // The normal poll publishes the terminal result. A child that exits before
+  // this call returns must receive the same cancellation acknowledgement.
   return absl::OkStatus();
 }
 

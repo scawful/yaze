@@ -1082,9 +1082,10 @@ OverworldMapDiagnosticReport AnalyzeMapWithLookup(
             : ResolveOverworldSpriteRequirements(rom);
 
     for (int phase = 0; phase < 3; ++phase) {
+      const auto phase_sprites = overworld.sprites(phase);
       std::vector<const zelda3::Sprite*> map_sprites;
       std::vector<uint8_t> present_ids;
-      for (const auto& sprite : overworld.sprites(phase)) {
+      for (const auto& sprite : phase_sprites) {
         if (sprite.deleted() || sprite.map_id() != map_id) {
           continue;
         }

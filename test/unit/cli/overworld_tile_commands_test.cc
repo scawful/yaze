@@ -4549,12 +4549,13 @@ TEST(OverworldSetAreaPaletteCommandTest, WriteZSCustomV3AndVanillaPaths) {
   EXPECT_EQ(v3_body["storage_mode"], "zscustom_v3");
   EXPECT_EQ(v3_body["changed_byte_count"], 2);
   const auto v3_written = ReadAll(v3_out);
+  ASSERT_EQ(v3_written.size(), v3_bytes.size());
   EXPECT_EQ(v3_written[zelda3::kOverworldPalettesScreenToSetNew + 0x52], 0x1E);
   EXPECT_EQ(v3_written[zelda3::OverworldCustomMainPaletteArray + 0x52], 0x02);
 
   // Vanilla (non-Lyra): writes 0x7D1C + map; refuses maps >= 0x80.
+  // A 1 MiB cartridge has no expanded overworld version marker.
   std::vector<uint8_t> vanilla_bytes(0x100000, 0x00);
-  vanilla_bytes[zelda3::OverworldCustomASMHasBeenApplied] = 0xFF;
   vanilla_bytes[zelda3::kOverworldMapPaletteIds + 0x12] = 0x04;
   Rom vanilla_rom;
   ASSERT_TRUE(vanilla_rom.LoadFromData(vanilla_bytes).ok());
@@ -4571,6 +4572,7 @@ TEST(OverworldSetAreaPaletteCommandTest, WriteZSCustomV3AndVanillaPaths) {
   EXPECT_EQ(van_json["Overworld Area Palette Write"]["storage_mode"],
             "vanilla");
   const auto van_written = ReadAll(van_out);
+  ASSERT_EQ(van_written.size(), vanilla_bytes.size());
   EXPECT_EQ(van_written[zelda3::kOverworldMapPaletteIds + 0x12], 0x07);
 
   RunAreaPaletteJson({"--map=0x80", "--palette=0x07", "--dry-run"},

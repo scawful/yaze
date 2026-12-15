@@ -279,6 +279,8 @@ TEST(DungeonTilePatternsTest,
       .position = 0,
   };
   const auto [tx, ty] = door.GetTileCoords();
+  const int px = tx * 8;
+  const int py = ty * 8;
 
   auto render_top_left_pixel =
       [&](const std::map<uint32_t, uint16_t>* word_overrides,
@@ -295,8 +297,6 @@ TEST(DungeonTilePatternsTest,
     bg1.ClearCoverageBuffer();
     bg2.ClearCoverageBuffer();
     drawer.DrawDoor(door, /*door_index=*/0, bg1, bg2, nullptr);
-    const int px = tx * 8;
-    const int py = ty * 8;
     return bg1.bitmap().data()[py * bg1.bitmap().width() + px] & 0x07;
   };
 

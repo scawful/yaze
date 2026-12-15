@@ -26,6 +26,7 @@
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/gfx/backend/null_renderer.h"
+#include "app/gfx/resource/arena.h"
 #include "app/gui/core/theme_manager.h"
 #include "core/features.h"
 #include "core/project.h"
@@ -93,6 +94,16 @@ struct ScopedDir {
   ~ScopedDir() {
     std::error_code ec;
     fs::remove_all(path, ec);
+  }
+};
+
+// NullRenderer cannot fulfill texture uploads. Give each simulated application
+// lifetime its own retry queue, including when a test exits on an assertion.
+class SessionRestoreTestRenderer final : public gfx::NullRenderer {
+ public:
+  SessionRestoreTestRenderer() { gfx::Arena::Get().ClearTextureQueue(); }
+  ~SessionRestoreTestRenderer() override {
+    gfx::Arena::Get().ClearTextureQueue();
   }
 };
 
@@ -412,7 +423,7 @@ TEST(SessionRestoreIntegrationTest,
   const fs::path restore_path = dir.path / "session_restore.json";
 
   {
-    auto renderer = std::make_unique<gfx::NullRenderer>();
+    auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
@@ -440,7 +451,7 @@ TEST(SessionRestoreIntegrationTest,
   }
 
   {
-    auto renderer = std::make_unique<gfx::NullRenderer>();
+    auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     manager->SetSessionRestorePathForTesting(restore_path);
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
@@ -476,7 +487,7 @@ TEST(SessionRestoreIntegrationTest,
   state.has_auto_reload_clean_on_external_change = true;
   ASSERT_OK(state.Save(restore_path));
 
-  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto renderer = std::make_unique<SessionRestoreTestRenderer>();
   auto manager = std::make_unique<EditorManager>();
   manager->SetSessionRestorePathForTesting(restore_path);
   manager->SetAssetLoadMode(AssetLoadMode::kLazy);
@@ -504,7 +515,7 @@ TEST(SessionRestoreIntegrationTest, LiveSyncStatusBarStatesAndToggle) {
   ScopedDir dir(yaze::test::UniqueTempPath("session_restore_livesync"));
   const fs::path rom_a = WriteMinimalRom(dir.path, "rom_a.sfc", "ROM ALPHA");
 
-  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto renderer = std::make_unique<SessionRestoreTestRenderer>();
   auto manager = std::make_unique<EditorManager>();
   yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
   manager->SetAssetLoadMode(AssetLoadMode::kLazy);
@@ -571,7 +582,7 @@ TEST(SessionRestoreIntegrationTest,
   state.dungeon_viewport.zoom_scales = {{24, 1.75f}};
   ASSERT_OK(state.Save(restore_path));
 
-  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto renderer = std::make_unique<SessionRestoreTestRenderer>();
   auto manager = std::make_unique<EditorManager>();
   manager->SetSessionRestorePathForTesting(restore_path);
   manager->SetAssetLoadMode(AssetLoadMode::kLazy);
@@ -620,7 +631,7 @@ TEST(SessionRestoreIntegrationTest,
   state.has_auto_reload_clean_on_external_change = true;
   ASSERT_OK(state.Save(restore_path));
 
-  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto renderer = std::make_unique<SessionRestoreTestRenderer>();
   auto manager = std::make_unique<EditorManager>();
   manager->SetSessionRestorePathForTesting(restore_path);
   manager->SetAssetLoadMode(AssetLoadMode::kLazy);
@@ -833,7 +844,7 @@ TEST(ViewPreferencesIntegrationTest,
   ScopedEnvVar scoped_prefs("YAZE_VIEW_PREFS_PATH", prefs_path.string());
 
   {
-    auto renderer = std::make_unique<gfx::NullRenderer>();
+    auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
@@ -877,7 +888,7 @@ TEST(ViewPreferencesIntegrationTest,
 
   // Normal restart (no session_restore.json) restores all 4 view preferences.
   {
-    auto renderer = std::make_unique<gfx::NullRenderer>();
+    auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
@@ -934,7 +945,7 @@ TEST(ViewPreferencesIntegrationTest,
   // Verify corrupt persistent view_prefs.json clamps on startup without
   // breaking editor zoom/splitter ranges.
   {
-    auto renderer = std::make_unique<gfx::NullRenderer>();
+    auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
@@ -979,7 +990,7 @@ TEST(ViewPreferencesIntegrationTest,
   ASSERT_OK(state.Save(restore_path));
 
   {
-    auto renderer = std::make_unique<gfx::NullRenderer>();
+    auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     manager->SetSessionRestorePathForTesting(restore_path);
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
@@ -1006,7 +1017,7 @@ TEST(ViewPreferencesIntegrationTest,
   ScopedEnvVar scoped_prefs("YAZE_VIEW_PREFS_PATH", prefs_path.string());
 
   {
-    auto renderer = std::make_unique<gfx::NullRenderer>();
+    auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
@@ -1043,20 +1054,22 @@ TEST(ViewPreferencesIntegrationTest,
     PumpFrames(*manager, 1);
     std::this_thread::sleep_for(std::chrono::milliseconds(550));
     PumpFrames(*manager, 1);
-  }
 
-  ASSERT_TRUE(ViewPreferences::Exists(prefs_path));
-  ViewPreferences saved_prefs;
-  ASSERT_OK_AND_ASSIGN(saved_prefs, ViewPreferences::Load(prefs_path));
-  EXPECT_EQ(saved_prefs.overworld_zoom, 2.75f);
-  EXPECT_EQ(saved_prefs.dungeon_zoom, 1.5f);
-  EXPECT_EQ(saved_prefs.pixel_editor_zoom, 12.0f);
-  EXPECT_EQ(saved_prefs.scratch_list_width, 360.0f);
+    // Check the frame-driven save while the first manager is still running.
+    ASSERT_TRUE(ViewPreferences::Exists(prefs_path));
+    ViewPreferences saved_prefs;
+    ASSERT_OK_AND_ASSIGN(saved_prefs, ViewPreferences::Load(prefs_path));
+    EXPECT_EQ(saved_prefs.overworld_zoom, 2.75f);
+    EXPECT_EQ(saved_prefs.dungeon_zoom, 1.5f);
+    EXPECT_EQ(saved_prefs.pixel_editor_zoom, 12.0f);
+    EXPECT_EQ(saved_prefs.scratch_list_width, 360.0f);
+  }
+  ASSERT_FALSE(gfx::Arena::Get().HasPendingTextures());
 
   // Restart and pump several Dungeon frames to confirm auto-fit does not
   // overwrite the restored non-default Dungeon room zoom.
   {
-    auto renderer = std::make_unique<gfx::NullRenderer>();
+    auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
@@ -1089,7 +1102,7 @@ TEST(SessionRestoreIntegrationTest,
   const fs::path restore_path = dir.path / "session_restore.json";
 
   {
-    auto renderer = std::make_unique<gfx::NullRenderer>();
+    auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
@@ -1123,7 +1136,7 @@ TEST(SessionRestoreIntegrationTest,
   }
 
   {
-    auto renderer = std::make_unique<gfx::NullRenderer>();
+    auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     manager->SetSessionRestorePathForTesting(restore_path);
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
