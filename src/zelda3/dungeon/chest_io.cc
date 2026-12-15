@@ -311,6 +311,11 @@ absl::StatusOr<ChestSavePlan> BuildChestSavePlanImpl(
   // Fill only holes in the final declared prefix. Surviving records beyond
   // that prefix are the donors; deleted tail slots require no physical write.
   // Rightmost holes first also permits safe mixed deletion/growth in one Save.
+  // If a relocated tail donor belongs to a multi-chest room that already owns
+  // earlier slots in the prefix, re-order only that room's own slots in place
+  // so every room preserves its exact ordinal reward sequence without moving
+  // any unrelated room's physical records.
+  std::vector<bool> relocated_rooms(max_room_count, false);
   size_t donor = slots.size();
   for (size_t cursor = final_record_count; cursor > 0; --cursor) {
     const size_t hole = cursor - 1;
@@ -324,6 +329,7 @@ absl::StatusOr<ChestSavePlan> BuildChestSavePlanImpl(
     if (slots[donor]->room_id() >= max_room_count)
       return absl::FailedPreconditionError(
           "Cannot relocate an opaque chest record");
+    relocated_rooms[slots[donor]->room_id()] = true;
     slots[hole] = slots[donor];
     slots[donor].reset();
   }
@@ -331,6 +337,23 @@ absl::StatusOr<ChestSavePlan> BuildChestSavePlanImpl(
     if (slots[i])
       return absl::InternalError(
           "Chest tail-fill left an active record beyond the prefix");
+
+  for (int room_id = 0; room_id < max_room_count; ++room_id) {
+    if (!relocated_rooms[room_id])
+      continue;
+    size_t occurrence = 0;
+    for (size_t i = 0; i < final_record_count; ++i) {
+      if (slots[i]->room_id() != room_id)
+        continue;
+      if (occurrence >= desired[room_id].size())
+        return absl::InternalError(
+            "Chest tail-fill produced extra records for a relocated room");
+      slots[i] = desired[room_id][occurrence++];
+    }
+    if (occurrence != desired[room_id].size())
+      return absl::InternalError(
+          "Chest tail-fill lost a record for a relocated room");
+  }
 
   std::vector<Sequence> actual(max_room_count);
   std::vector<uint8_t> replacement_bytes;
@@ -348,11 +371,18 @@ absl::StatusOr<ChestSavePlan> BuildChestSavePlanImpl(
     return absl::FailedPreconditionError(
         "Chest tail-fill would change per-room reward order");
   // Identity protection is broader than the actual byte delta. It covers
-  // word/type changes, newly activated slots and logical removal past the new
-  // length, even when a protected item byte or obsolete tail stays unchanged.
+  // word/type changes, newly activated slots, shifted records of relocated
+  // multi-chest rooms, and logical removal past the new length, even when a
+  // protected item byte or obsolete tail stays unchanged.
   for (size_t i = 0; i < std::max(old_record_count, final_record_count); ++i) {
+    const bool shifted_relocated_record =
+        i < final_record_count && i < old_record_count &&
+        slots[i]->room_id() < max_room_count &&
+        relocated_rooms[slots[i]->room_id()] &&
+        *slots[i] != physical_records[i];
     if (i >= final_record_count || i >= old_record_count ||
-        slots[i]->word != physical_records[i].word) {
+        slots[i]->word != physical_records[i].word ||
+        shifted_relocated_record) {
       const uint32_t pc = plan.data_pc + i * kChestTableRecordSize;
       plan.identity_guard_ranges.emplace_back(pc, pc + kChestTableRecordSize);
     }

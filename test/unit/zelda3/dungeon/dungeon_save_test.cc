@@ -2866,19 +2866,56 @@ TEST_F(DungeonSaveTest,
   EXPECT_EQ(ra.GetChests()[0].id, 0xDD);
 }
 
-TEST_F(DungeonSaveTest, BuildChestSavePlan_RefusesUnsafeSameRoomDonor) {
+TEST_F(DungeonSaveTest,
+       ApplyChestSavePlan_TailFillPreservesMultiChestRoomOrder) {
+  // Tail donor belongs to a 2-chest room (room 5). Pruning room 6 fills the
+  // hole while re-ordering only room 5's own slots so (0x10, 0x20) stay in
+  // exact ordinal order and unrelated middle rooms remain byte-identical.
   SetupChestTable();
-  SeedChestRecords({{6, 0x30, false}, {5, 0x10, false}, {5, 0x20, false}});
+  SeedChestRecords({
+      {6, 0x30, false},
+      {9, 0xBB, false},
+      {5, 0x10, false},
+      {8, 0xCC, false},
+      {5, 0x20, true},
+  });
   std::vector<Room> rooms(kNumberOfRooms);
   rooms[6] = Room(6, rom_.get());
   rooms[6].LoadChests();
   rooms[6].GetChests().clear();
   rooms[6].MarkChestsDirty();
-  const auto before = rom_->vector();
-  const auto status = SaveAllChests(rom_.get(), rooms);
-  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition) << status;
-  EXPECT_EQ(rom_->vector(), before);
-  EXPECT_TRUE(rooms[6].chests_dirty());
+
+  auto plan =
+      BuildChestSavePlan(rom_.get(), static_cast<int>(rooms.size()),
+                         [&rooms](int room_id) { return &rooms[room_id]; });
+  ASSERT_TRUE(plan.ok()) << plan.status().message();
+  ASSERT_TRUE(ApplyChestSavePlan(rom_.get(), *plan, [&rooms](int id) {
+                return &rooms[id];
+              }).ok());
+
+  EXPECT_EQ(rom_->data()[kChestsLengthPointer], 12);
+  EXPECT_EQ(rom_->data()[kChestsLengthPointer + 1], 0);
+  const std::array<uint8_t, 15> expected = {
+      5, 0x00, 0x10,  // room 5 first chest moved into hole 0
+      9, 0x00, 0xBB,  // untouched room 9 byte-identical
+      5, 0x80, 0x20,  // room 5 second (big) chest shifted to slot 2
+      8, 0x00, 0xCC,  // untouched room 8 byte-identical
+      5, 0x80, 0x20,  // obsolete physical tail left untouched
+  };
+  EXPECT_TRUE(std::equal(expected.begin(), expected.end(),
+                         rom_->data() + kChestDataPc));
+
+  Room r5(5, rom_.get());
+  r5.LoadChests();
+  ASSERT_EQ(r5.GetChests().size(), 2u);
+  EXPECT_EQ(r5.GetChests()[0].id, 0x10);
+  EXPECT_FALSE(r5.GetChests()[0].size);
+  EXPECT_EQ(r5.GetChests()[1].id, 0x20);
+  EXPECT_TRUE(r5.GetChests()[1].size);
+
+  Room r6(6, rom_.get());
+  r6.LoadChests();
+  EXPECT_TRUE(r6.GetChests().empty());
 }
 
 TEST_F(DungeonSaveTest, BuildChestSavePlan_RefusesOpaqueTailRelocation) {
