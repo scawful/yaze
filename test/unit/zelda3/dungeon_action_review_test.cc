@@ -147,6 +147,28 @@ TEST(DungeonActionReviewTest, ColumnPaletteDoesNotHidePriorityOrCollision) {
             ActionComparison::Changed);
 }
 
+TEST(DungeonActionReviewTest, CompiledKitDoesNotMaskCeilingCollisionChange) {
+  DungeonActionReview before{
+      0xCE,
+      false,
+      {AssessActionSample(ActionStage::Protect, Fixture(), false)}};
+  before.samples[0].kit_source = "project_wall_profiles";
+  auto after = before;
+  after.samples[0].kit_source = "compiled_wkpm";
+  std::vector<std::string> fields;
+  CompareActionSample(before, after, ActionStage::Protect, &fields);
+  EXPECT_EQ(fields, std::vector<std::string>{"kit source"});
+  for (auto& cell : after.samples[0].cells)
+    cell.upper ^= 1;
+  CompareActionSample(before, after, ActionStage::Protect, &fields);
+  EXPECT_EQ(fields,
+            (std::vector<std::string>{"upper collision", "kit source"}));
+  after.lower = true;
+  EXPECT_EQ(CompareActionSample(before, after, ActionStage::Protect, &fields),
+            ActionComparison::Unpaired);
+  EXPECT_TRUE(fields.empty());
+}
+
 TEST(DungeonActionReviewTest, IncompleteAndMovedSamplesCannotClaimProtection) {
   const auto edge =
       AssessActionSample(ActionStage::Protect, Fixture(63, 63), false);

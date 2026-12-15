@@ -249,9 +249,12 @@ absl::Status DungeonActionReviewCommandHandler::ExecuteWithContext(
   for (const auto& sample : current.samples) {
     Json entry = SampleJson(sample);
     if (previous) {
-      const auto comparison =
-          zelda3::CompareActionSample(*previous, current, sample.stage);
+      std::vector<std::string> differences;
+      const auto comparison = zelda3::CompareActionSample(
+          *previous, current, sample.stage, &differences);
       entry["comparison"] = zelda3::ActionComparisonName(comparison);
+      if (comparison != zelda3::ActionComparison::Unpaired)
+        entry["differences"] = differences;
       for (const auto& old : previous->samples)
         if (old.stage == sample.stage)
           entry["before"] = SampleJson(old);

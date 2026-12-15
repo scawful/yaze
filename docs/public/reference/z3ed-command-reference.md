@@ -208,6 +208,9 @@ Inspect object and door ownership, BG1/BG2 words, both collision planes and
 any drawing fallback at each point. A `tile_palette_only` result means the
 only sampled differences are palette bits 10–12 of the BG words. Inspect
 `bg1_palette` and `bg2_palette` separately from the room palette ID.
+For each paired stage, `differences` distinguishes collision on each plane,
+BG words, graphics bindings and ownership. An editable profile and its
+compiled kit can use different source sheets while drawing the same words.
 The two baseline flags are optional as
 a pair. A baseline ROM can also be used on its own. A compiled candidate needs
 its matching authoring project and `--compiled-build-receipt`. A recording path

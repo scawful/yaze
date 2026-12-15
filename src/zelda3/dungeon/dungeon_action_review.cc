@@ -121,7 +121,10 @@ absl::StatusOr<DungeonActionReview> InspectDungeonAction(
 
 ActionComparison CompareActionSample(const DungeonActionReview& before,
                                      const DungeonActionReview& after,
-                                     ActionStage stage) {
+                                     ActionStage stage,
+                                     std::vector<std::string>* differences) {
+  if (differences)
+    differences->clear();
   if (before.room != after.room || before.lower != after.lower)
     return ActionComparison::Unpaired;
   auto match = [stage](const ActionSample& s) {
@@ -136,6 +139,41 @@ ActionComparison CompareActionSample(const DungeonActionReview& before,
     return ActionComparison::Unpaired;
   if (*a == *b)
     return ActionComparison::Unchanged;
+  // A compiled wall kit can move the graphics without changing any tile
+  // word. Keep those differences separate from the actual collision maps.
+  if (differences) {
+    auto check = [&](bool differs, const char* label) {
+      if (differs)
+        differences->emplace_back(label);
+    };
+    auto changed = [&](auto member) {
+      for (size_t i = 0; i < a->cells.size(); ++i)
+        if (a->cells[i].*member != b->cells[i].*member)
+          return true;
+      return false;
+    };
+    check(changed(&ActionCell::upper), "upper collision");
+    check(changed(&ActionCell::lower), "lower collision");
+    check(a->collision_source != b->collision_source ||
+              changed(&ActionCell::custom),
+          "collision source");
+    check(changed(&ActionCell::bg1), "BG1 words");
+    check(changed(&ActionCell::bg2), "BG2 words");
+    check(changed(&ActionCell::source_sheet), "source sheet");
+    check(a->kit_source != b->kit_source, "kit source");
+    check(a->palette != b->palette, "room palette");
+    check(a->profile != b->profile, "profile");
+    check(
+        a->door_type != b->door_type || a->door_direction != b->door_direction,
+        "door");
+    check(a->writer_id != b->writer_id || a->writer_index != b->writer_index ||
+              a->overwritten != b->overwritten ||
+              changed(&ActionCell::object_id) || changed(&ActionCell::source),
+          "writer");
+    check(changed(&ActionCell::unmodeled), "model coverage");
+    if (differences->empty())
+      differences->emplace_back("description");
+  }
   // Compare the entire sample after ignoring only SNES BG word bits 10..12.
   // A new character, flip, priority, writer or collision is a separate change.
   auto stripped = [](ActionSample sample) {

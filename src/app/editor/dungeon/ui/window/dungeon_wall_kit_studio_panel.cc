@@ -4803,15 +4803,25 @@ void DungeonWallKitStudioPanel::DrawActionReview(zelda3::Room& room) {
         SelectJointCell(sample.point.x, sample.point.y);
       ImGui::SameLine();
       const auto* comparison = "no baseline";
+      std::vector<std::string> differences;
       if (state.before) {
         const auto delta = zelda3::CompareActionSample(
-            *state.before, *state.latest, sample.stage);
+            *state.before, *state.latest, sample.stage, &differences);
         comparison = delta == zelda3::ActionComparison::TilePaletteOnly
                          ? "only tile palette bits changed"
                          : zelda3::ActionComparisonName(delta);
       }
       ImGui::TextWrapped("%s (%d,%d) · %s", zelda3::kActionLabels[index],
                          sample.point.x, sample.point.y, comparison);
+      if (!differences.empty()) {
+        std::string fields;
+        for (const auto& field : differences) {
+          if (!fields.empty())
+            fields += ", ";
+          fields += field;
+        }
+        ImGui::TextWrapped("Changed %s", fields.c_str());
+      }
       ImGui::TextWrapped("%s · %s. %s", sample.owner.c_str(),
                          sample.attribute.c_str(), sample.assessment.c_str());
       if (ImGui::TreeNode("Footprint and collision")) {

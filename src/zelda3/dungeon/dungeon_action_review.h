@@ -80,9 +80,9 @@ struct DungeonActionReview {
 // Compare only measured cells. A match does not establish pixel equality,
 // dynamic door state, or that the player can travel between samples.
 enum class ActionComparison { Unpaired, Unchanged, Changed, TilePaletteOnly };
-ActionComparison CompareActionSample(const DungeonActionReview& before,
-                                     const DungeonActionReview& after,
-                                     ActionStage stage);
+ActionComparison CompareActionSample(
+    const DungeonActionReview& before, const DungeonActionReview& after,
+    ActionStage stage, std::vector<std::string>* differences = nullptr);
 const char* ActionComparisonName(ActionComparison value);
 absl::Status ValidateActionPlan(const DungeonActionPlan& plan);
 ActionSample AssessActionSample(ActionStage stage,
