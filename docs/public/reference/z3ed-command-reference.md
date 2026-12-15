@@ -222,6 +222,7 @@ table path as `object_labels`. A malformed table or a missing
 - `dungeon-place-object --room <hex> --id <hex> --x <int> --y <int> [--size <int>] [--layer <0|1|2>] [--manifest <path>] [--write]`
 - `dungeon-remove-object --room <hex> --index <int> --expect-id <hex> --expect-x <int> --expect-y <int> --expect-size <int> --expect-layer <0|1|2> [--manifest <path>] [--write]`
 - `dungeon-set-door-type --room <hex> --x <int> --y <int> --type <hex> --expect-type <hex> --manifest <path> [--write]`
+- `dungeon-write-compiled-room-doors --room <hex> --room-doors-json <path> --manifest <path> [--doors-json <path>] [--write]` — replace a room's door list from JSON (`[{dir,pos,type},…]` or `{"doors":[…]}`); OOSD-aware; dry-run by default with readback on `--write`
 - `dungeon-list-pot-items --room <hex> [--pair-liftables]`
 - `dungeon-set-pot-item --room <hex> --index <int> --expect-position <hex> --expect-item <hex> --item <hex> --manifest <path> [--write]`
 - `dungeon-get-room-tiles --room <hex>` *(stubbed)*

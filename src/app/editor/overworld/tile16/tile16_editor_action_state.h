@@ -48,7 +48,7 @@ inline int ComputeTile16ActionRowCount(int action_count, int column_count) {
   if (column_count <= 0) {
     column_count = 1;
   }
-  return (action_count + column_count - 1) / column_count;
+  return (action_count - 1) / column_count + 1;
 }
 
 inline float ComputeTile16PaletteButtonSize(float available_width_px) {

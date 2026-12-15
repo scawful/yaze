@@ -68,6 +68,7 @@ class DungeonFunScoreCommandHandler;
 class DungeonListExpandedObjectsCommandHandler;
 class DungeonListExpandedDoorsCommandHandler;
 class DungeonPlaceDoorCommandHandler;
+class DungeonWriteCompiledRoomDoorsCommandHandler;
 class DungeonPlaceSpriteCommandHandler;
 class DungeonRemoveSpriteCommandHandler;
 class DungeonMoveSpriteCommandHandler;

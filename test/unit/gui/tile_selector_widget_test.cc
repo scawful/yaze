@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <limits>
+
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/canvas/canvas.h"
@@ -152,6 +154,14 @@ TEST_F(TileSelectorWidgetTest, AdaptiveSheetFitAndOverridesAreDeterministic) {
                       344.0f, 128, 512, gui::AdaptiveSheetScaleMode::k4x)
                       .display_scale,
                   4.0f);
+}
+
+TEST(AdaptiveSheetGridLayoutTest, LargeItemCountsRoundUpWithoutOverflow) {
+  constexpr int kMax = std::numeric_limits<int>::max();
+  const auto layout = gui::ResolveAdaptiveSheetGridLayout(
+      344.0f, 128, 32, kMax, 2, gui::AdaptiveSheetScaleMode::k1x);
+  ASSERT_EQ(layout.columns, 2);
+  EXPECT_EQ(layout.rows, kMax / 2 + 1);
 }
 
 TEST_F(TileSelectorWidgetTest, AdaptiveSheetGridPacksFixedScaleToWidth) {
