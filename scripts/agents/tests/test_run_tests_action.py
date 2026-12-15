@@ -160,6 +160,22 @@ class RunTestsActionTest(unittest.TestCase):
         upload = action.split("    - name: Upload test results", 1)[1]
         self.assertIn("if: always()", upload)
         self.assertIn("if-no-files-found: error", upload)
+        name_match = re.search(r"^\s+name:\s+(.+?)\s*$", upload, re.MULTILINE)
+        self.assertIsNotNone(name_match, "Upload test results must declare an artifact name")
+        name_template = name_match.group(1)
+        rendered_core = (
+            name_template.replace("${{ inputs.test-type }}", "stable")
+            .replace("${{ inputs.platform }}", "windows")
+            .replace("${{ inputs.preset }}", "ci-windows")
+        )
+        rendered_ai = (
+            name_template.replace("${{ inputs.test-type }}", "stable")
+            .replace("${{ inputs.platform }}", "windows")
+            .replace("${{ inputs.preset }}", "ci-windows-ai")
+        )
+        self.assertEqual(rendered_core, "test-results-stable-windows-ci-windows")
+        self.assertEqual(rendered_ai, "test-results-stable-windows-ci-windows-ai")
+        self.assertNotEqual(rendered_core, rendered_ai)
         self.assertNotIn("continue-on-error", action)
 
 
