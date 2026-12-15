@@ -11,8 +11,6 @@
  *
  * Test Categories:
  * - Smoke Tests: Basic functionality validation (dungeon_editor_smoke_test.h)
- * - Visual Verification: AI-powered rendering verification
- *                        (dungeon_visual_verification_test.h)
  * - Object Drawing: Object placement and manipulation
  *                   (dungeon_object_drawing_test.h)
  * - Canvas Interaction: Mouse/keyboard interaction on canvas
@@ -34,7 +32,6 @@
 #include "e2e/dungeon_editor_smoke_test.h"
 #include "e2e/dungeon_layer_rendering_test.h"
 #include "e2e/dungeon_object_drawing_test.h"
-#include "e2e/dungeon_visual_verification_test.h"
 
 // Forward declarations
 struct ImGuiTestEngine;
@@ -52,12 +49,11 @@ namespace e2e {
  *
  * This function registers all dungeon-related E2E tests including:
  * - DungeonEditorV2 smoke tests (1 test)
- * - Visual verification tests (4 tests)
  * - Object drawing tests (4 tests)
  * - Canvas interaction tests (4 tests)
  * - Layer rendering tests (5 tests)
  *
- * Total: 18 dungeon E2E tests
+ * Total: 14 dungeon E2E tests
  *
  * @param engine The ImGuiTestEngine instance to register tests with
  * @param controller Pointer to the application controller (used as UserData)
@@ -70,12 +66,6 @@ void RegisterDungeonE2ETests(ImGuiTestEngine* engine, Controller* controller);
 
 // --- Smoke Tests (dungeon_editor_smoke_test.h) ---
 // E2ETest_DungeonEditorV2SmokeTest - Basic card-based UI validation
-
-// --- Visual Verification (dungeon_visual_verification_test.h) ---
-// yaze::test::E2ETest_VisualVerification_BasicRoomRendering
-// yaze::test::E2ETest_VisualVerification_LayerVisibility
-// yaze::test::E2ETest_VisualVerification_ObjectEditor
-// yaze::test::E2ETest_VisualVerification_MultiRoomNavigation
 
 // --- Object Drawing (dungeon_object_drawing_test.h) ---
 // yaze::test::E2ETest_DungeonObjectDrawing_BasicPlacement

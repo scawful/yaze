@@ -811,7 +811,10 @@ TEST_F(SpriteEditorSafetyTest,
   auto press = [&](SpriteEditor::SpriteMode focus_mode, ImGuiKey key,
                    bool ctrl = false, bool alt = false, bool shift = false) {
     auto& io = ImGui::GetIO();
-    io.AddKeyEvent(ImGuiMod_Ctrl, ctrl);
+    // ImGui maps the platform's primary shortcut key to logical Ctrl.
+    const auto primary =
+        io.ConfigMacOSXBehaviors ? ImGuiMod_Super : ImGuiMod_Ctrl;
+    io.AddKeyEvent(primary, ctrl);
     io.AddKeyEvent(ImGuiMod_Alt, alt);
     io.AddKeyEvent(ImGuiMod_Shift, shift);
     io.AddKeyEvent(key, true);
@@ -821,7 +824,7 @@ TEST_F(SpriteEditorSafetyTest,
     SpriteEditorUnitTestPeer::HandleShortcuts(editor);
     ImGui::EndFrame();
     io.AddKeyEvent(key, false);
-    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    io.AddKeyEvent(primary, false);
     io.AddKeyEvent(ImGuiMod_Alt, false);
     io.AddKeyEvent(ImGuiMod_Shift, false);
     ImGui::NewFrame();

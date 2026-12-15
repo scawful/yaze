@@ -996,6 +996,8 @@
         "YAZE_ENABLE_JSON": "ON",
         "YAZE_ENABLE_AI_RUNTIME": "OFF",
         "YAZE_BUILD_QUICK_TESTS": "OFF",
+        "CMAKE_JOB_POOLS": "ci_linux_link=1",
+        "CMAKE_JOB_POOL_LINK": "ci_linux_link",
         "YAZE_PREFER_SYSTEM_GRPC": "OFF"
       },
       "displayName": "CI Build - Linux",

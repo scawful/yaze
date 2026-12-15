@@ -4708,6 +4708,7 @@ TEST(OverworldSetAreaPaletteCommandTest, WriteZSCustomV3AndVanillaPaths) {
   EXPECT_EQ(v3_body["storage_mode"], "zscustom_v3");
   EXPECT_EQ(v3_body["changed_byte_count"], 2);
   const auto v3_written = ReadAll(v3_out);
+  ASSERT_EQ(v3_written.size(), v3_bytes.size());
   EXPECT_EQ(v3_written[zelda3::kOverworldPalettesScreenToSetNew + 0x52], 0x1E);
   EXPECT_EQ(v3_written[zelda3::OverworldCustomMainPaletteArray + 0x52], 0x02);
 
@@ -4736,9 +4737,12 @@ TEST(OverworldSetAreaPaletteCommandTest, WriteZSCustomV3AndVanillaPaths) {
     EXPECT_EQ(van_json["Overworld Area Palette Write"]["storage_mode"],
               "vanilla");
     // Exactly one byte of the written ROM differs.
+    const auto van_written = ReadAll(van_out);
+    ASSERT_EQ(van_written.size(), vanilla_bytes.size());
+    EXPECT_EQ(van_written[zelda3::kOverworldMapPaletteIds + 0x12], 0x07);
     auto expected = vanilla_bytes;
     expected[zelda3::kOverworldMapPaletteIds + 0x12] = 0x07;
-    EXPECT_TRUE(ReadAll(van_out) == expected);
+    EXPECT_TRUE(van_written == expected);
 
     RunAreaPaletteJson({"--map=0x80", "--palette=0x07", "--dry-run"},
                        &vanilla_rom, &status);

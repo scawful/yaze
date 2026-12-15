@@ -60,12 +60,10 @@ if(YAZE_WITH_GRPC)
   target_link_libraries(z3ed PRIVATE yaze_proto_lib)
 endif()
 
-# Link standalone file dialog / macOS bundle path helpers (zero ImGui/editor
-# deps) needed by yaze_util::GetResourcePath and yaze_zelda3.
+# yaze_util::GetResourcePath needs the Apple bundle path helper.
+# Native NFD consumers declare their link dependency on yaze_zelda3 instead.
 if(APPLE AND TARGET yaze_apple_file_dialog)
   target_link_libraries(z3ed PRIVATE yaze_apple_file_dialog)
-elseif(TARGET yaze_nfd_file_dialog)
-  target_link_libraries(z3ed PRIVATE yaze_nfd_file_dialog)
 endif()
 
 # Add Emscripten-specific flags for WASM builds
