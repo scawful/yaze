@@ -160,6 +160,7 @@ class RunTestsActionTest(unittest.TestCase):
         upload = action.split("    - name: Upload test results", 1)[1]
         self.assertIn("if: always()", upload)
         self.assertIn("if-no-files-found: error", upload)
+        self.assertIn("${{ inputs.preset }}", upload)
         self.assertNotIn("continue-on-error", action)
 
 
