@@ -106,6 +106,49 @@ TEST(SpriteFrameOwnershipTest, RoomIdAloneCannotEnableCompiledSheets) {
   EXPECT_EQ(spike->effective_sheets[3], 0xAB);
 }
 
+TEST(SpriteFrameOwnershipTest, CannonSheetNeedsMatchingLoadersRoomAndGroup) {
+  auto fixture = test::BuildGfxSheetTestRom();
+  fixture.bytes[0x7FD9] = 1;
+  for (int group : {0x75, 0x7A})
+    fixture.bytes[kSpriteBlocksetTablePc + group * 4 + 2] = 0x25;
+  const auto write = [&](uint32_t addr, std::initializer_list<uint8_t> code) {
+    for (uint8_t value : code)
+      fixture.bytes.at(SnesToPc(addr++)) = value;
+  };
+  write(0x00E1DE, {0x22, 0x00, 0x80, 0x05});
+  write(0x00D757, {0x22, 0x00, 0x80, 0x05});
+  write(0x058048, {0x68, 0x5c, 0x00, 0x81, 0x05});
+  write(0x058100,
+        {0xc9, 0x25, 0xd0, 0x2e, 0x48, 0xa5, 0x1b, 0xc9, 0x01, 0xd0, 0x26,
+         0xa5, 0xa1, 0xd0, 0x22, 0xa5, 0xa0, 0xc9, 0x0b, 0xd0, 0x0c, 0xad,
+         0xa3, 0x0a, 0xc9, 0x75, 0xd0, 0x15, 0x68, 0xa9, 0x2e, 0x80, 0x11,
+         0xc9, 0x0c, 0xd0, 0x0c, 0xad, 0xa3, 0x0a, 0xc9, 0x7a, 0xd0, 0x05,
+         0x68, 0xa9, 0x1f, 0x80, 0x01, 0x68, 0x8f, 0xfe, 0xc2, 0x7e, 0x6b});
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  const auto source = [&](int room, uint8_t set) {
+    return BuildDungeonSpriteLocationContext(rom, room, set, {});
+  };
+  const auto cannon = source(0x00B, 0x35);
+  ASSERT_TRUE(cannon.ok());
+  EXPECT_EQ(cannon->raw_sheets[2], 0x98);
+  EXPECT_EQ(cannon->effective_sheets[2], 0xA1);
+  EXPECT_FALSE(cannon->spark_slot2_draw);
+  EXPECT_EQ(source(0x10B, 0x35)->effective_sheets[2], 0x98);
+  EXPECT_EQ(source(0x04B, 0x35)->effective_sheets[2], 0x98);
+  EXPECT_EQ(source(0x00B, 0x3A)->effective_sheets[2], 0x98);
+  EXPECT_EQ(source(0x00C, 0x3A)->effective_sheets[2], 0x98);
+  for (uint32_t addr : {0x00E1DE, 0x00D758, 0x058048, 0x05811E, 0x058132}) {
+    SCOPED_TRACE(addr);
+    auto& byte = rom.mutable_vector().at(SnesToPc(addr));
+    byte ^= 1;
+    EXPECT_EQ(source(0x00B, 0x35)->effective_sheets[2], 0x98);
+    byte ^= 1;
+  }
+  rom.mutable_vector().at(kSpriteBlocksetTablePc + 0x75 * 4 + 2) = 0x1F;
+  EXPECT_EQ(source(0x00B, 0x35)->effective_sheets[2], 0x92);
+}
+
 TEST(SpriteFrameOwnershipTest, BothLoadPathsAndDrawMustMatchOnOracle) {
   const char* path = std::getenv("YAZE_ORACLE_HAZARD_ROM");
   if (!path || !*path)
