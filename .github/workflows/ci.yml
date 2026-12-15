@@ -103,82 +103,13 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
-  build:
-    name: "Build - ${{ matrix.name }}"
-    runs-on: ${{ matrix.os }}
-    # Skipped on pull requests. The test job compiles the stable binaries for
-    # this OS and preset, then runs them. This job still builds the default
-    # target on push so the Windows artifact includes the app and the suites
-    # the PR job does not compile.
-    if: github.event_name != 'pull_request'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: "Ubuntu 22.04 (GCC-12)"
-            os: ubuntu-22.04
-            platform: linux
-            preset: ci-linux
-          - name: "macOS 15 (Clang)"
-            os: macos-15
-            platform: macos
-            preset: ci-macos
-          - name: "Windows 2022 (Core)"
-            os: windows-2022
-            platform: windows
-            preset: ci-windows
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Free up disk space (Linux)
-        if: matrix.platform == 'linux'
-        run: |
-          echo "=== Disk space before cleanup ==="
-          df -h
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force
-          echo "=== Disk space after cleanup ==="
-          df -h
-
-      - name: Setup build environment
-        uses: ./.github/actions/setup-build
-        with:
-          platform: ${{ matrix.platform }}
-          preset: ${{ matrix.preset }}
-          cache-key: ${{ hashFiles('cmake/dependencies.lock') }}
-
-      - name: Build project
-        uses: ./.github/actions/build-project
-        with:
-          platform: ${{ matrix.platform }}
-          preset: ${{ matrix.preset }}
-          build-type: ${{ env.BUILD_TYPE }}
-
-      - name: Upload build artifacts (Windows)
-        if: matrix.platform == 'windows' && (github.event.inputs.upload_artifacts == 'true' || github.event_name == 'push')
-        uses: actions/upload-artifact@v4
-        with:
-          name: yaze-windows-ci-${{ github.run_number }}
-          path: |
-            build/bin/*.exe
-            build/bin/*.dll
-            build/bin/${{ env.BUILD_TYPE }}/*.exe
-            build/bin/${{ env.BUILD_TYPE }}/*.dll
-            build/presets/${{ matrix.preset }}/bin/${{ env.BUILD_TYPE }}/*.exe
-            build/presets/${{ matrix.preset }}/bin/${{ env.BUILD_TYPE }}/*.dll
-          if-no-files-found: error
-          retention-days: 3
-
   test:
     name: "Test - ${{ matrix.name }}"
     runs-on: ${{ matrix.os }}
+    # Pull requests build only the lean test targets and run stable tests.
+    # Pushes and manual runs reuse the same build tree on each platform to run
+    # tests and then build the remaining default targets (yaze, yaze_emu,
+    # yaze_emu_test, Windows artifacts) without compiling shared objects twice.
     strategy:
       fail-fast: false
       matrix:
@@ -188,17 +119,19 @@ jobs:
             platform: linux
             preset: ci-linux
             # Linux smoke runs yaze_test_gui directly. z3ed_self_test is stable.
-            test_targets: yaze_test_unit yaze_test_integration yaze_test_gui z3ed
+            # Include yaze_emu_test (1 TU on yaze_emulator_core) so PRs catch
+            # headless emulator link regressions before merge.
+            test_targets: yaze_test_unit yaze_test_integration yaze_test_gui z3ed yaze_emu_test
           - name: "macOS 15"
             os: macos-15
             platform: macos
             preset: ci-macos
-            test_targets: yaze_test_unit yaze_test_integration z3ed
+            test_targets: yaze_test_unit yaze_test_integration z3ed yaze_emu_test
           - name: "Windows 2022 (Core)"
             os: windows-2022
             platform: windows
             preset: ci-windows
-            test_targets: yaze_test_unit yaze_test_integration z3ed
+            test_targets: yaze_test_unit yaze_test_integration z3ed yaze_emu_test
 
     steps:
       - name: Checkout code
@@ -226,17 +159,19 @@ jobs:
           preset: ${{ matrix.preset }}
           cache-key: ${{ hashFiles('cmake/dependencies.lock') }}
 
-      - name: Build project
+      - name: Build project (test targets)
         uses: ./.github/actions/build-project
         with:
           platform: ${{ matrix.platform }}
           preset: ${{ matrix.preset }}
           build-type: ${{ env.BUILD_TYPE }}
           targets: ${{ matrix.test_targets }}
-          # Separate from the push build job's full-tree Windows cache.
-          cache-suffix: -tests
+          # PRs keep a separate partial-tree cache; pushes populate the full-tree cache.
+          cache-suffix: ${{ github.event_name == 'pull_request' && '-tests' || '' }}
 
       - name: Run stable tests only
+        id: stable-tests
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
         uses: ./.github/actions/run-tests
         with:
           test-type: stable
@@ -245,7 +180,9 @@ jobs:
           build-type: ${{ env.BUILD_TYPE }}
 
       - name: Run smoke tests (GUI framework validation)
+        id: gui-smoke
         if: matrix.platform == 'linux'
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
         run: |
           # Run just the smoke tests to validate GUI framework is working.
           # Different generators/layouts may place binaries either directly under
@@ -280,13 +217,82 @@ jobs:
           xvfb-run -a "$test_bin" --ui --fast DeadClickSmoke
 
       - name: Run HTTP API tests
+        id: http-api
         if: github.event.inputs.enable_http_api_tests == 'true'
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
         run: scripts/agents/test-http-api.sh
+
+      - name: Build remaining full targets (Linux/macOS push)
+        id: full-build-unix
+        if: github.event_name != 'pull_request' && matrix.platform != 'windows'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux && "${{ matrix.preset }}" == ci-linux ]]; then
+            bash .github/actions/build-project/report-linux-links.sh &
+            reporter_pid=$!
+            trap 'kill "$reporter_pid" 2>/dev/null || true; wait "$reporter_pid" 2>/dev/null || true' EXIT
+          fi
+          cmake --build --preset "${{ matrix.preset }}" --config "${{ env.BUILD_TYPE }}" --parallel 4
+
+      - name: Build remaining full targets (Windows push)
+        id: full-build-win
+        if: github.event_name != 'pull_request' && matrix.platform == 'windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          cmake --build --preset "${{ matrix.preset }}" --config "${{ env.BUILD_TYPE }}" --parallel 4
+
+      - name: Upload build artifacts (Windows)
+        if: matrix.platform == 'windows' && (github.event.inputs.upload_artifacts == 'true' || github.event_name == 'push') && steps.full-build-win.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: yaze-windows-ci-${{ github.run_number }}
+          path: |
+            build/bin/*.exe
+            build/bin/*.dll
+            build/bin/${{ env.BUILD_TYPE }}/*.exe
+            build/bin/${{ env.BUILD_TYPE }}/*.dll
+            build/presets/${{ matrix.preset }}/bin/${{ env.BUILD_TYPE }}/*.exe
+            build/presets/${{ matrix.preset }}/bin/${{ env.BUILD_TYPE }}/*.dll
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Verify push build and test outcomes
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          STABLE_TESTS_OUTCOME: ${{ steps.stable-tests.outcome }}
+          GUI_SMOKE_OUTCOME: ${{ steps.gui-smoke.outcome }}
+          HTTP_API_OUTCOME: ${{ steps.http-api.outcome }}
+          FULL_BUILD_UNIX_OUTCOME: ${{ steps.full-build-unix.outcome }}
+          FULL_BUILD_WIN_OUTCOME: ${{ steps.full-build-win.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Shared Build/Test Outcomes (${{ matrix.name }})"
+            echo "- stable-tests: ${STABLE_TESTS_OUTCOME}"
+            echo "- gui-smoke: ${GUI_SMOKE_OUTCOME}"
+            echo "- http-api: ${HTTP_API_OUTCOME}"
+            echo "- full-build-unix: ${FULL_BUILD_UNIX_OUTCOME}"
+            echo "- full-build-win: ${FULL_BUILD_WIN_OUTCOME}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          for outcome in \
+            "$STABLE_TESTS_OUTCOME" \
+            "$GUI_SMOKE_OUTCOME" \
+            "$HTTP_API_OUTCOME" \
+            "$FULL_BUILD_UNIX_OUTCOME" \
+            "$FULL_BUILD_WIN_OUTCOME"; do
+            if [[ "$outcome" == "failure" || "$outcome" == "cancelled" ]]; then
+              exit 1
+            fi
+          done
 
   windows-agent:
     name: "Windows Agent (Full Stack)"
     runs-on: windows-2022
-    needs: [build, test]
+    needs: [test]
     if: github.event_name != 'pull_request'
 
     steps:

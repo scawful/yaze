@@ -55,13 +55,31 @@ if(YAZE_BUILD_EMU AND NOT YAZE_MINIMAL_BUILD AND NOT YAZE_PLATFORM_IOS)
     ${CMAKE_SOURCE_DIR}/inc
     ${PROJECT_BINARY_DIR}
   )
-  target_link_libraries(yaze_emu_test PRIVATE
-    yaze_emulator
-    absl::flags
-    absl::flags_parse
-    absl::status
-    absl::strings
-  )
+  # Link the headless emulator core instead of the interactive frontend so this
+  # harness never pulls in ImGui, yaze_emulator_ui, or yaze_app_core_lib.
+  # On Linux static links, rescan the core/zelda3/rom archive cycle.
+  if(UNIX AND NOT APPLE)
+    target_link_libraries(yaze_emu_test PRIVATE
+      -Wl,--start-group
+      yaze_emulator_core
+      yaze_core_lib
+      yaze_zelda3
+      yaze_rom
+      -Wl,--end-group
+      absl::flags
+      absl::flags_parse
+      absl::status
+      absl::strings
+    )
+  else()
+    target_link_libraries(yaze_emu_test PRIVATE
+      yaze_emulator_core
+      absl::flags
+      absl::flags_parse
+      absl::status
+      absl::strings
+    )
+  endif()
   
   # gRPC/protobuf linking is now handled by yaze_grpc_support library
   
