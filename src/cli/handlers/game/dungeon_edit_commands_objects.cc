@@ -687,8 +687,15 @@ absl::Status SaveChestTableEdits(Rom* rom,
   auto scratch = LoadScratchRom(rom->vector(), rom);
   if (!scratch.ok())
     return fail(scratch.status());
+  // ApplyChestSavePlan clears chests_dirty on the rooms returned by lookup.
+  // Preflight against a copy so legacy in-place writes still see dirty rooms.
+  std::map<int, zelda3::Room> scratch_rooms = rooms;
+  const auto scratch_lookup = [&scratch_rooms](int id) -> const zelda3::Room* {
+    const auto it = scratch_rooms.find(id);
+    return it == scratch_rooms.end() ? nullptr : &it->second;
+  };
   if (const absl::Status applied =
-          zelda3::ApplyChestSavePlan(scratch->get(), *plan, lookup);
+          zelda3::ApplyChestSavePlan(scratch->get(), *plan, scratch_lookup);
       !applied.ok())
     return fail(applied);
 

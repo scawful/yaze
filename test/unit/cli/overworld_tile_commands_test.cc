@@ -4527,6 +4527,109 @@ TEST(OverworldSetMosaicCommandTest,
   EXPECT_EQ(cold.data()[zelda3::OverworldCustomMosaicEnabled], 0x01);
 }
 
+TEST(OverworldSetMosaicCommandTest,
+     InvalidOutputOptionRefusesWithoutTouchingInput) {
+  std::vector<uint8_t> bytes(0x200000, 0x00);
+  bytes[zelda3::OverworldCustomASMHasBeenApplied] = 0x03;
+  bytes[zelda3::OverworldCustomMosaicEnabled] = 0x00;
+  bytes[zelda3::OverworldCustomMosaicArray + 0x10] = 0x05;
+  const auto rom_path = test::UniqueTempPath("mosaic_bad_out", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    const auto dir = rom_path.parent_path();
+    const auto stem = rom_path.filename().string();
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+      if (entry.path().filename().string().rfind(stem, 0) == 0) {
+        std::filesystem::remove(entry.path(), ec);
+      }
+    }
+  });
+  test::native_overworld::WriteBytes(rom_path, bytes);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(rom_path.string()).ok());
+
+  const std::vector<std::vector<std::string>> bad_invocations = {
+      {"--map=10", "--value=0C", "--output=", "--write"},
+      {"--map=10", "--value=0C", "--output=   ", "--write"},
+      {"--map=10", "--value=0C", "--write", "--output"},
+      {"--map=10", "--value=0C", "--output", "--write"},
+  };
+  for (const auto& args : bad_invocations) {
+    absl::Status status;
+    RunMosaicJson(args, &rom, &status);
+    EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument) << status;
+    EXPECT_THAT(std::string(status.message()), HasSubstr("--output"));
+  }
+
+  std::ifstream disk_in(rom_path, std::ios::binary);
+  const std::vector<uint8_t> disk_bytes(
+      (std::istreambuf_iterator<char>(disk_in)),
+      std::istreambuf_iterator<char>());
+  EXPECT_EQ(disk_bytes, bytes);
+}
+
+TEST(OverworldSetMosaicCommandTest,
+     WriteOutputPreservesCopierHeaderAndNeighborMaps) {
+  std::vector<uint8_t> header(512, 0x00);
+  header[0] = 0x5A;
+  header[1] = 0x33;
+  header[511] = 0xA5;
+
+  std::vector<uint8_t> body(0x200000, 0x00);
+  body[zelda3::OverworldCustomASMHasBeenApplied] = 0x03;
+  body[zelda3::OverworldCustomMosaicEnabled] = 0x00;
+  body[zelda3::OverworldCustomMosaicArray + 0x10] = 0x05;
+  body[zelda3::OverworldCustomMosaicArray + 0x11] = 0x07;
+
+  std::vector<uint8_t> headered_input;
+  headered_input.reserve(header.size() + body.size());
+  headered_input.insert(headered_input.end(), header.begin(), header.end());
+  headered_input.insert(headered_input.end(), body.begin(), body.end());
+
+  const auto in_path = test::UniqueTempPath("mosaic_hdr_in", ".smc");
+  const auto out_path = test::UniqueTempPath("mosaic_hdr_out", ".smc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(in_path, ec);
+    std::filesystem::remove(out_path, ec);
+  });
+  test::native_overworld::WriteBytes(in_path, headered_input);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(in_path.string()).ok());
+  ASSERT_TRUE(rom.has_copier_header());
+  ASSERT_EQ(rom.copier_header(), header);
+
+  absl::Status write_status;
+  const auto write_json = RunMosaicJson(
+      {"--map=10", "--value=0C", "--output=" + out_path.string(), "--write"},
+      &rom, &write_status);
+  ASSERT_TRUE(write_status.ok()) << write_status << "\n" << write_json.dump();
+  EXPECT_EQ(write_json["Overworld Mosaic Write"]["verified_reload"], true);
+
+  std::ifstream out_in(out_path, std::ios::binary);
+  const std::vector<uint8_t> out_bytes((std::istreambuf_iterator<char>(out_in)),
+                                       std::istreambuf_iterator<char>());
+  ASSERT_EQ(out_bytes.size(), header.size() + body.size());
+  EXPECT_TRUE(std::equal(header.begin(), header.end(), out_bytes.begin()));
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(out_path.string()).ok());
+  EXPECT_TRUE(reopened.has_copier_header());
+  EXPECT_EQ(reopened.copier_header(), header);
+  EXPECT_EQ(reopened.data()[zelda3::OverworldCustomMosaicArray + 0x10], 0x0C);
+  EXPECT_EQ(reopened.data()[zelda3::OverworldCustomMosaicArray + 0x11], 0x07);
+  EXPECT_EQ(reopened.data()[zelda3::OverworldCustomMosaicEnabled], 0x01);
+
+  // Original input file must remain untouched.
+  std::ifstream orig_in(in_path, std::ios::binary);
+  const std::vector<uint8_t> orig_bytes(
+      (std::istreambuf_iterator<char>(orig_in)),
+      std::istreambuf_iterator<char>());
+  EXPECT_EQ(orig_bytes, headered_input);
+}
+
 nlohmann::json RunGfxSlotJson(const std::vector<std::string>& args, Rom* rom,
                               absl::Status* status) {
   handlers::OverworldSetGfxSlotCommandHandler handler;
