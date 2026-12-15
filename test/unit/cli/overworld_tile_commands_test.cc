@@ -4552,12 +4552,22 @@ TEST(OverworldSetMosaicCommandTest,
   const std::vector<std::vector<std::string>> bad_invocations = {
       {"--map=10", "--value=0C", "--output=", "--write"},
       {"--map=10", "--value=0C", "--output=   ", "--write"},
-      {"--map=10", "--value=0C", "--write", "--output"},
       {"--map=10", "--value=0C", "--output", "--write"},
   };
   for (const auto& args : bad_invocations) {
     absl::Status status;
     RunMosaicJson(args, &rom, &status);
+    EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument) << status;
+    EXPECT_THAT(std::string(status.message()), HasSubstr("--output"));
+  }
+  // Invoke the handler directly so --output is genuinely the final argument
+  // (RunMosaicJson appends --format=json after the caller's args).
+  {
+    handlers::OverworldSetMosaicCommandHandler handler;
+    std::string raw_out;
+    const absl::Status status = handler.Run(
+        {"--format=json", "--map=10", "--value=0C", "--write", "--output"},
+        &rom, &raw_out);
     EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument) << status;
     EXPECT_THAT(std::string(status.message()), HasSubstr("--output"));
   }
