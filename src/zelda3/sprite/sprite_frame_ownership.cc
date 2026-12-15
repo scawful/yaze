@@ -142,10 +142,15 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
       for (int tile : group.tiles) {
         if (tile / 64 != group.slot)
           return absl::InvalidArgumentError("Catalog tile and slot disagree");
-        pose.push_back({.tile = 0x100 + tile});
+        const bool relocated = context.spark_slot2_draw && request.id == 0x5C &&
+                               group.slot == 0 && eval.expected_primary &&
+                               eval.expected_primary->slot == 2;
+        pose.push_back({.tile = 0x100 + tile + (relocated ? 0x80 : 0)});
+        if (relocated)
+          source = "compiled_spark_tiles";
       }
     }
-    if (!pose.empty())
+    if (!pose.empty() && source != "compiled_spark_tiles")
       source = "catalog_tiles";
   } else if (pose.empty() && request.pose_source.empty() && !catalog) {
     if (auto* layout = SpriteOamRegistry::GetLayout(request.id)) {
@@ -175,6 +180,7 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
       {"effective_spr_gfx", context.effective_spr_gfx},
       {"page0", Json::array({fixed[0], fixed[1], fixed[2], fixed[3]})},
       {"raw_page1", context.raw_sheets},
+      {"compiled_spark_slot2_draw", context.spark_slot2_draw},
       {"page1", sheets},
       {"requirements", catalog ? catalog->source_path() : "vanilla preview"},
       {"load_status", LoadStatus(eval.status)},
@@ -190,6 +196,11 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
       header_spriteset ? StrFormat("$%02X", *header_spriteset) : "unknown",
       context.effective_spr_gfx, sheets[0], sheets[1], sheets[2], sheets[3],
       LoadStatus(eval.status), source);
+  if (context.raw_sheets != sheets)
+    text +=
+        StrFormat("Raw page 1 before load overrides: $%02X $%02X $%02X $%02X\n",
+                  context.raw_sheets[0], context.raw_sheets[1],
+                  context.raw_sheets[2], context.raw_sheets[3]);
   if (evidence) {
     out["frame"] = evidence->at("frame");
     text += StrFormat("Supplied frame %d. X signed, Y raw.\n",

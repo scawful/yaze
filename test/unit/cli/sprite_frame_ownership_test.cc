@@ -1,9 +1,11 @@
 #include "cli/handlers/game/sprite_frame_ownership.h"
 
+#include <cstdlib>
 #include <filesystem>
 
 #include "app/gfx/types/snes_tile.h"
 #include "gtest/gtest.h"
+#include "rom/snes.h"
 #include "unique_temp_path.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "util/indexed_png.h"
@@ -48,6 +50,99 @@ TEST(SpriteFrameOwnershipTest, DistinguishesSharedBindingFromObservedWriter) {
   EXPECT_EQ(d["peers"][0]["placements"], 3);
   EXPECT_EQ(d["peers"][0]["shared_slots"][0]["slot"], 0);
   EXPECT_EQ(d["peers"][0]["shared_slots"][0]["matched"], true);
+}
+
+TEST(SpriteFrameOwnershipTest, CompiledSlotOnlyMovesAutomaticSparkTiles) {
+  auto rules = LoadSpriteRequirementsFromJson(kRules);
+  ASSERT_TRUE(rules.ok()) << rules.status();
+  SpriteLocationContext context;
+  context.context_id = 0x00C;
+  context.effective_spr_gfx = 0x7A;
+  context.raw_sheets = {0xB0, 0xAB, 0x98, 0xC5};
+  context.effective_sheets = {0xB0, 0xAB, 0x92, 0x8E};
+  FrameOwnershipRequest request{.room = 0x00C, .id = 0x5C};
+  const auto inspect = [&] {
+    return AnalyzeSpriteFrame(request, context, {0x5C, 0xCD}, &*rules);
+  };
+  auto raw = inspect();
+  ASSERT_TRUE(raw.ok());
+  EXPECT_EQ(raw->data["conflicting_cells"], 4);
+  context.spark_slot2_draw = true;
+  auto remapped = inspect();
+  ASSERT_TRUE(remapped.ok());
+  EXPECT_EQ(remapped->data["expected_slot"], 2);
+  EXPECT_EQ(remapped->data["conflicting_cells"], 0);
+  EXPECT_EQ(remapped->data["pieces"][0]["tile"], 0x1A8);
+  EXPECT_EQ(remapped->data["pieces"][3]["tile"], 0x1B9);
+  EXPECT_EQ(remapped->data["pose_source"], "compiled_spark_tiles");
+  EXPECT_EQ(remapped->data["raw_page1"][2], 0x98);
+  EXPECT_EQ(remapped->data["page1"][2], 0x92);
+  request.pose = {{.tile = 0x128, .large = true}};
+  const auto manual = inspect();
+  ASSERT_TRUE(manual.ok());
+  EXPECT_EQ(manual->data["pieces"][0]["tile"], 0x128);
+  request = {.room = 12, .id = 0xCD};
+  auto ghost = inspect();
+  ASSERT_TRUE(ghost.ok());
+  EXPECT_EQ(ghost->data["expected_slot"], 0);
+  EXPECT_EQ(ghost->data["page1"][0], 0xB0);
+}
+
+TEST(SpriteFrameOwnershipTest, RoomIdAloneCannotEnableCompiledSheets) {
+  auto fixture = test::BuildGfxSheetTestRom();
+  fixture.bytes[0x7FD9] = 1;
+  fixture.bytes[kSpriteBlocksetTablePc + 0x7A * 4 + 2] = 0x25;
+  fixture.bytes[kSpriteBlocksetTablePc + 0x7A * 4 + 3] = 0x52;
+  fixture.bytes[kSpriteBlocksetTablePc + 0x77 * 4 + 3] = 0x38;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  const auto spark = BuildDungeonSpriteLocationContext(rom, 12, 0x3A, {});
+  ASSERT_TRUE(spark.ok());
+  EXPECT_FALSE(spark->spark_slot2_draw);
+  EXPECT_EQ(spark->effective_sheets[2], 0x98);
+  EXPECT_EQ(spark->effective_sheets[3], 0xC5);
+  const auto spike = BuildDungeonSpriteLocationContext(rom, 0x13D, 0x37, {});
+  ASSERT_TRUE(spike.ok());
+  EXPECT_EQ(spike->effective_sheets[3], 0xAB);
+}
+
+TEST(SpriteFrameOwnershipTest, BothLoadPathsAndDrawMustMatchOnOracle) {
+  const char* path = std::getenv("YAZE_ORACLE_HAZARD_ROM");
+  if (!path || !*path)
+    GTEST_SKIP() << "Set YAZE_ORACLE_HAZARD_ROM for the compiled fixture";
+  Rom rom;
+  auto bytes = util::ReadBinaryFile(path);
+  ASSERT_TRUE(bytes.ok()) << bytes.status();
+  const auto loaded = rom.LoadFromData({bytes->begin(), bytes->end()});
+  ASSERT_TRUE(loaded.ok()) << loaded;
+  const auto source = [&](int room, uint8_t set) {
+    return BuildDungeonSpriteLocationContext(rom, room, set, {});
+  };
+  const auto spark = source(0x00C, 0x3A);
+  ASSERT_TRUE(spark.ok());
+  EXPECT_TRUE(spark->spark_slot2_draw);
+  EXPECT_EQ(spark->effective_sheets,
+            (std::array<uint8_t, 4>{0xB0, 0xAB, 0x92, 0x8E}));
+  EXPECT_EQ(source(0x13D, 0x37)->effective_sheets[3], 0xC5);
+  EXPECT_EQ(source(0x0F6, 0x37)->effective_sheets[3], 0xAB);
+  EXPECT_EQ(source(0x00D, 0x3A)->effective_sheets[2], 0x98);
+  EXPECT_EQ(BuildDungeonSpriteLocationContext(rom, 12, 0x3A, {}, false)
+                ->effective_sheets,
+            spark->raw_sheets);
+  for (uint32_t addr :
+       {0x00E1DE, 0x00D757, 0x05933F, 0x06DB60, 0x06DA7D, 0x00E1ED, 0x00D775}) {
+    SCOPED_TRACE(addr);
+    auto& byte = rom.mutable_vector().at(SnesToPc(addr));
+    byte ^= 1;
+    const auto probe = source(12, 0x3A);
+    const auto other = source(0x13D, 0x37);
+    byte ^= 1;
+    ASSERT_TRUE(probe.ok() && other.ok());
+    const bool slot3 = addr == 0x00E1ED || addr == 0x00D775;
+    EXPECT_EQ(probe->spark_slot2_draw, slot3);
+    EXPECT_EQ(probe->effective_sheets[2], slot3 ? 0x92 : 0x98);
+    EXPECT_EQ(other->effective_sheets[3], slot3 ? 0xAB : 0xC5);
+  }
 }
 
 TEST(SpriteFrameOwnershipTest, SpikeSheetDonorAndMismatches) {

@@ -228,6 +228,12 @@ z3ed sprite-frame-ownership --rom="$COMPILED_ROM" --room=0x00C --id=0x5C \
   --requirements="$REQUIREMENTS" --png=spark.png --format=json
 ```
 
+Compare `raw_page1` to `page1` before changing a shared sheet. With Oracle
+requirements loaded, the Fortress and Coastal Grotto bindings follow both
+compiled cache loaders. A matching Spark draw also moves the automatic pose
+from $128 to $1A8. Unknown routines and editable inputs retain raw bindings.
+Explicit poses and supplied OAM always keep their original tile numbers.
+
 Use `--tile=0x128 --large` for an explicit 16×16 pose. The optional grayscale
 PNG compares static ROM graphics with expected sheets. It excludes project
 overlays and subsequent DMA. For supplied screen positions and writers, omit

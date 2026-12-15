@@ -149,6 +149,8 @@ struct SpriteLocationContext {
   uint8_t effective_spr_gfx = 0;
   std::array<uint8_t, 4> raw_sheets = {0, 0, 0, 0};
   std::array<uint8_t, 4> effective_sheets = {0, 0, 0, 0};
+  // True only when both load paths and the matching draw routine are present.
+  bool spark_slot2_draw = false;
 };
 
 enum class SpriteLoadStatus : uint8_t {

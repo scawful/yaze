@@ -10,12 +10,100 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
 #include "nlohmann/json.hpp"
+#include "rom/snes.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
 
 namespace yaze::zelda3 {
 namespace {
 
 using nlohmann::json;
+
+// Oracle's room-local loaders are linked independently on each build. Validate
+// both cache paths, the exact dispatch and the draw before changing a binding.
+// Unknown revisions retain the raw table, including editable cartridges.
+// Keep in sync with check_sprite_sheet_compat._compiled_hazard_slots.
+class RoomSheetReader {
+ public:
+  explicit RoomSheetReader(const Rom& rom) : rom_(rom) {}
+
+  bool HasSparkDraw() const {
+    const auto sheet = Loader(0x00E1DE, 0x00D757, 0x49);
+    const auto draw = Target(0x05933F, 0x22);
+    return Matches(sheet,
+                   {0xc9, 0x25, 0xd0, 0x1e, 0x48, 0xa5, 0x1b, 0xc9, 0x01, 0xd0,
+                    0x16, 0xa5, 0xa1, 0xd0, 0x12, 0xa5, 0xa0, 0xc9, 0x0c, 0xd0,
+                    0x0c, 0xad, 0xa3, 0x0a, 0xc9, 0x7a, 0xd0, 0x05, 0x68, 0xa9,
+                    0x1f, 0x80, 0x01, 0x68, 0x8f, 0xfe, 0xc2, 0x7e, 0x6b}) &&
+           Matches(draw, {0xbd, 0x20, 0x0e, 0xc9, 0x5c, 0xd0, 0x31, 0xa5, 0x1b,
+                          0xc9, 0x01, 0xd0, 0x2b, 0xa5, 0xa1, 0xd0, 0x27, 0xa5,
+                          0xa0, 0xc9, 0x0c, 0xd0, 0x21, 0xad, 0xa3, 0x0a, 0xc9,
+                          0x7a, 0xd0, 0x1a, 0xaf, 0xfe, 0xc2, 0x7e, 0xc9, 0x1f,
+                          0xd0, 0x12, 0xbd, 0xc0, 0x0d, 0x48, 0xa9, 0x0f, 0x9d,
+                          0xc0, 0x0d, 0x22, 0xf0, 0xdb, 0x06, 0x68, 0x9d, 0xc0,
+                          0x0d, 0x6b, 0x5c, 0xf0, 0xdb, 0x06}) &&
+           Matches(0x06DB60, {0x65}) && Matches(0x06DA7D, {0xa8});
+  }
+
+  bool HasSlot3Loader() const {
+    const auto sheet = Loader(0x00E1ED, 0x00D775, 0x37);
+    constexpr uint8_t dispatch[] = {
+        0x48, 0xa5, 0x1b, 0xc9, 0x01, 0xd0, 0x34, 0xa5, 0xa1, 0xf0, 0x1a, 0xc9,
+        0x01, 0xd0, 0x2c, 0xa5, 0xa0, 0xc9, 0x3d, 0xd0, 0x26, 0xad, 0xa3, 0x0a,
+        0xc9, 0x77, 0xd0, 0x1f, 0x68, 0xc9, 0x38, 0xd0, 0x1b, 0xa9, 0x52, 0x80,
+        0x17, 0xa5, 0xa0, 0xc9, 0x0c, 0xd0, 0x10, 0xad, 0xa3, 0x0a, 0xc9, 0x7a,
+        0xd0, 0x09, 0x68, 0xc9, 0x52, 0xd0, 0x05, 0xa9, 0x1b, 0x80, 0x01, 0x68};
+    if (!Matches(sheet, dispatch))
+      return false;
+    const auto tail = Target(sheet + sizeof(dispatch), 0x5c);
+    return Matches(tail, {0xc9, 0x52, 0xd0, 0x1e}) &&
+           Matches(tail + 0x22, {0x8f, 0xff, 0xc2, 0x7e, 0x28, 0x6b});
+  }
+
+ private:
+  template <size_t N>
+  bool Matches(uint32_t address, const uint8_t (&bytes)[N]) const {
+    if (address > 0xffffff || (address & 0x8000) == 0 ||
+        (address >> 16) == 0x7e || (address >> 16) == 0x7f ||
+        (address & 0xffff) + N > 0x10000)
+      return false;
+    const auto pc = SnesToPc(address & 0x7fffff);
+    return pc + N <= rom_.size() &&
+           std::equal(std::begin(bytes), std::end(bytes),
+                      rom_.vector().begin() + pc);
+  }
+
+  uint32_t Target(uint32_t address, uint8_t opcode) const {
+    if (!Matches(address, {opcode}) || (address & 0xffff) > 0xfffc)
+      return 0;
+    const auto dest = rom_.ReadLong(SnesToPc(address & 0x7fffff) + 1);
+    return dest.ok() ? *dest : 0;
+  }
+
+  uint32_t Loader(uint32_t initial, uint32_t scroll, uint32_t tail) const {
+    const auto entry = Target(initial, 0x22);
+    if (!entry || entry != Target(scroll, 0x22) ||
+        !Matches(entry + tail - 1, {0x68, 0x5c}))
+      return 0;
+    return Target(entry + tail, 0x5c);
+  }
+  const Rom& rom_;
+};
+
+bool ApplyCompiledRoomSheets(const Rom& rom, int room, uint8_t group,
+                             std::array<uint8_t, 4>& sheets) {
+  const RoomSheetReader reader(rom);
+  if (room == 0x13D && group == 0x77 && sheets[3] == 0xAB &&
+      reader.HasSlot3Loader())
+    sheets[3] = 0xC5;
+  if (room != 0x00C || group != 0x7A)
+    return false;
+  if (sheets[3] == 0xC5 && reader.HasSlot3Loader())
+    sheets[3] = 0x8E;
+  if (sheets[2] != 0x98 || !reader.HasSparkDraw())
+    return false;
+  sheets[2] = 0x92;
+  return true;
+}
 
 absl::StatusOr<int> ParseHexOrInt(const json& value, std::string_view field) {
   if (value.is_number_integer()) {
@@ -730,9 +818,12 @@ absl::StatusOr<std::array<uint8_t, 4>> ResolveEffectiveSpriteSheets(
   if (!apply_oracle_load_overrides) {
     return global;
   }
-  return ApplyLoadTimeSheetOverrides(global, scope, context_id,
-                                     effective_spr_gfx, present_sprite_ids,
-                                     contracts);
+  auto effective =
+      ApplyLoadTimeSheetOverrides(global, scope, context_id, effective_spr_gfx,
+                                  present_sprite_ids, contracts);
+  if (scope == SpriteRequirementScope::kDungeon)
+    ApplyCompiledRoomSheets(rom, context_id, effective_spr_gfx, effective);
+  return effective;
 }
 
 absl::StatusOr<SpriteLocationContext> BuildDungeonSpriteLocationContext(
@@ -755,6 +846,9 @@ absl::StatusOr<SpriteLocationContext> BuildDungeonSpriteLocationContext(
                                         ctx.context_id, ctx.effective_spr_gfx,
                                         present_sprite_ids, contracts)
           : ctx.raw_sheets;
+  if (apply_oracle_load_overrides)
+    ctx.spark_slot2_draw = ApplyCompiledRoomSheets(
+        rom, room_id, ctx.effective_spr_gfx, ctx.effective_sheets);
   return ctx;
 }
 
@@ -876,6 +970,13 @@ SpriteLoadEvaluation EvaluateSpriteLocationLoad(
     }
   }
 
+  if (sprite_id == 0x5C && ctx.spark_slot2_draw && !eval.matched_override &&
+      primary && primary->slot == 0 &&
+      ContainsByte(primary->allowed_sheets, 0x92)) {
+    primary = SpriteSlotRequirement{2, {0x92}};
+    alt_slot.reset();
+    eval.note = "Compiled Spark draw selects slot 2";
+  }
   if (!primary.has_value() || primary->slot >= 4) {
     eval.status = SpriteLoadStatus::kUnmapped;
     eval.diagnostic_code = "SPR-GFX-002";
