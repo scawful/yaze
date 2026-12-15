@@ -8,7 +8,7 @@
 #include "app/editor/overworld/maps/overworld_map_metadata.h"
 #include "core/project.h"
 #include "rom/rom.h"
-#include "zelda3/graphics_context.h"
+#include "zelda3/graphics/resolved_graphics_context.h"
 
 namespace yaze::editor {
 
