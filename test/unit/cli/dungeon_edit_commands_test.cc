@@ -2597,5 +2597,84 @@ TEST_F(DungeonPlaceSpriteStorageTest,
   EXPECT_EQ(ReadFile(backups.front()), baseline.disk_bytes);
 }
 
+TEST(DungeonEditCommandsTest, MoveTorchDryRunWriteAndNotFound) {
+  std::vector<uint8_t> bytes(0x200000, 0x00);
+  // Write a valid 6-byte torch table for room 0x00CC:
+  //   [room_id=0x00CC] [torch=(51,46,layer=0,lit=false) -> xy = 46*64+51 = 0x0BB3, raw = 0x1766] [0xFFFF]
+  constexpr int kRoomId = 0xCC;
+  constexpr uint16_t kTorchWordBefore = (46 * 64 + 51) << 1;  // 0x1766
+  constexpr uint16_t kTorchWordAfter = (50 * 64 + 52) << 1;   // 0x1968
+  bytes[zelda3::kTorchesLengthPointer] = 6;
+  bytes[zelda3::kTorchesLengthPointer + 1] = 0;
+  bytes[zelda3::kTorchData + 0] = kRoomId & 0xFF;
+  bytes[zelda3::kTorchData + 1] = (kRoomId >> 8) & 0xFF;
+  bytes[zelda3::kTorchData + 2] = kTorchWordBefore & 0xFF;
+  bytes[zelda3::kTorchData + 3] = (kTorchWordBefore >> 8) & 0xFF;
+  bytes[zelda3::kTorchData + 4] = 0xFF;
+  bytes[zelda3::kTorchData + 5] = 0xFF;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+  WriteRomFile(rom, cleanup.rom_path);
+  const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+
+  handlers::DungeonMoveTorchCommandHandler handler;
+  const std::vector<std::string> base_args = {"--room=0xCC", "--from-x=51",
+                                              "--from-y=46", "--to-x=52",
+                                              "--to-y=50",   "--format=json"};
+
+  // 1. Dry-run leaves ROM untouched on disk and in memory.
+  {
+    std::string output;
+    ASSERT_TRUE(handler.Run(base_args, &rom, &output).ok()) << output;
+    const auto json = nlohmann::json::parse(output).at("Move Torch");
+    EXPECT_EQ(json.at("mode"), "dry-run");
+    EXPECT_EQ(json.at("from_x"), 51);
+    EXPECT_EQ(json.at("from_y"), 46);
+    EXPECT_EQ(json.at("to_x"), 52);
+    EXPECT_EQ(json.at("to_y"), 50);
+    EXPECT_EQ(rom.vector(), baseline.bytes);
+    EXPECT_EQ(ReadFile(cleanup.rom_path), baseline.disk_bytes);
+  }
+
+  // 2. Write updates only the 2 torch bytes, creates backup, and verifies reload.
+  {
+    auto write_args = base_args;
+    write_args.push_back("--write");
+    std::string output;
+    ASSERT_TRUE(handler.Run(write_args, &rom, &output).ok()) << output;
+    const auto json = nlohmann::json::parse(output).at("Move Torch");
+    EXPECT_EQ(json.at("mode"), "write");
+    EXPECT_EQ(json.at("write_status"), "success");
+    EXPECT_EQ(json.at("verified_reload"), true);
+    EXPECT_EQ(rom.data()[zelda3::kTorchData + 2], kTorchWordAfter & 0xFF);
+    EXPECT_EQ(rom.data()[zelda3::kTorchData + 3],
+              (kTorchWordAfter >> 8) & 0xFF);
+    EXPECT_EQ(ReadFile(cleanup.rom_path), rom.vector());
+    EXPECT_EQ(FindBackupArtifacts(cleanup.rom_path).size(), 1u);
+  }
+
+  // 3. Repeating to the occupied destination refuses (AlreadyExists), and
+  //    moving from the vacated source to an empty tile refuses (NotFound).
+  {
+    auto dup_args = base_args;
+    dup_args.push_back("--write");
+    std::string output;
+    const auto status = handler.Run(dup_args, &rom, &output);
+    EXPECT_EQ(status.code(), absl::StatusCode::kAlreadyExists) << status;
+  }
+  {
+    std::string output;
+    const auto status =
+        handler.Run({"--room=0xCC", "--from-x=51", "--from-y=46", "--to-x=53",
+                     "--to-y=51", "--write", "--format=json"},
+                    &rom, &output);
+    EXPECT_EQ(status.code(), absl::StatusCode::kNotFound) << status;
+  }
+}
+
 }  // namespace
 }  // namespace yaze::cli
