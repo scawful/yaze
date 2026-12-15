@@ -4388,6 +4388,145 @@ TEST(OverworldSetMosaicCommandTest, WriteRefusesExistingOutput) {
   EXPECT_EQ(text, "keep");
 }
 
+TEST(OverworldSetMosaicCommandTest,
+     InspectReadsMosaicFlagsWithoutValueOrOutput) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  Rom rom = LoadRevision5MosaicRom(&fixture);
+  const auto before = rom.vector();
+  absl::Status status;
+  const auto json =
+      RunMosaicJson({"--map=B0", "--allow-lyra-layout-writes"}, &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& body = json["Overworld Mosaic Write"];
+  EXPECT_EQ(body["status"], "inspect");
+  EXPECT_EQ(body["storage_mode"], "lyra_native");
+  EXPECT_EQ(body["map"], "0xB0");
+  EXPECT_EQ(body["before"], "0x01");
+  EXPECT_FALSE(body.contains("value"));
+  EXPECT_FALSE(body.contains("after"));
+  EXPECT_EQ(body["write"], false);
+  EXPECT_EQ(body["directions"]["up"], false);
+  EXPECT_EQ(body["directions"]["down"], false);
+  EXPECT_EQ(body["directions"]["left"], false);
+  EXPECT_EQ(body["directions"]["right"], true);
+  EXPECT_EQ(rom.vector(), before);
+
+  // --write without --value must fail cleanly without touching the ROM.
+  absl::Status write_no_val;
+  RunMosaicJson({"--map=B0", "--write", "--allow-lyra-layout-writes"}, &rom,
+                &write_no_val);
+  EXPECT_TRUE(absl::IsInvalidArgument(write_no_val)) << write_no_val;
+  EXPECT_EQ(rom.vector(), before);
+}
+
+TEST(OverworldSetMosaicCommandTest,
+     WriteInPlaceCreatesBackupAndVerifiesColdReadback) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  Rom rom = LoadRevision5MosaicRom(&fixture);
+  const auto rom_path = test::UniqueTempPath("mosaic_inplace", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    const auto dir = rom_path.parent_path();
+    const auto stem = rom_path.filename().string();
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+      if (entry.path().filename().string().rfind(stem, 0) == 0) {
+        std::filesystem::remove(entry.path(), ec);
+      }
+    }
+  });
+  test::native_overworld::WriteBytes(rom_path, rom.vector());
+  ASSERT_TRUE(rom.LoadFromFile(rom_path.string()).ok());
+  rom.EnableExperimentalPageTile16();
+
+  absl::Status status;
+  const auto json = RunMosaicJson(
+      {"--map=10", "--value=0A", "--allow-lyra-layout-writes", "--write"}, &rom,
+      &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& body = json["Overworld Mosaic Write"];
+  EXPECT_EQ(body["status"], "written");
+  EXPECT_EQ(body["verified_reload"], true);
+  EXPECT_EQ(body["backup_required"], true);
+  EXPECT_EQ(body["after"], "0x0A");
+  EXPECT_EQ(body["pool_after"], "0x0A");
+  EXPECT_EQ(body["directions"]["up"], true);
+  EXPECT_EQ(body["directions"]["down"], false);
+  EXPECT_EQ(body["directions"]["left"], true);
+  EXPECT_EQ(body["directions"]["right"], false);
+
+  // Verify at least one timestamped backup file was created alongside the ROM.
+  int backup_count = 0;
+  std::error_code ec;
+  const auto stem = rom_path.filename().string();
+  for (const auto& entry :
+       std::filesystem::directory_iterator(rom_path.parent_path(), ec)) {
+    const auto name = entry.path().filename().string();
+    if (name.rfind(stem + "_backup_", 0) == 0) {
+      ++backup_count;
+    }
+  }
+  EXPECT_GE(backup_count, 1);
+
+  Rom cold;
+  ASSERT_TRUE(cold.LoadFromFile(rom_path.string()).ok());
+  cold.EnableExperimentalPageTile16();
+  EXPECT_EQ(cold.InspectLyraLayout().presence, rom::LyraLayoutPresence::kValid);
+  EXPECT_EQ(cold.data()[fixture.Entry(3).pc_address + 0x10], 0x0A);
+  EXPECT_EQ(cold.data()[0x140200 + 0x10], 0x0A);
+}
+
+TEST(OverworldSetMosaicCommandTest,
+     InspectAndWriteZSCustomV3WithoutLyraDescriptor) {
+  std::vector<uint8_t> bytes(0x200000, 0x00);
+  bytes[zelda3::OverworldCustomASMHasBeenApplied] = 0x03;
+  bytes[zelda3::OverworldCustomMosaicEnabled] = 0x00;
+  bytes[zelda3::OverworldCustomMosaicArray + 0x10] = 0x05;
+  const auto rom_path = test::UniqueTempPath("mosaic_zsv3", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    const auto dir = rom_path.parent_path();
+    const auto stem = rom_path.filename().string();
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+      if (entry.path().filename().string().rfind(stem, 0) == 0) {
+        std::filesystem::remove(entry.path(), ec);
+      }
+    }
+  });
+  test::native_overworld::WriteBytes(rom_path, bytes);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(rom_path.string()).ok());
+
+  absl::Status inspect_status;
+  const auto inspect_json = RunMosaicJson({"--map=10"}, &rom, &inspect_status);
+  ASSERT_TRUE(inspect_status.ok()) << inspect_status << "\n"
+                                   << inspect_json.dump();
+  const auto& ibody = inspect_json["Overworld Mosaic Write"];
+  EXPECT_EQ(ibody["status"], "inspect");
+  EXPECT_EQ(ibody["storage_mode"], "zscustom_v3");
+  EXPECT_EQ(ibody["before"], "0x05");
+  EXPECT_EQ(ibody["mosaic_enabled_before"], "0x00");
+  EXPECT_EQ(ibody["directions"]["down"], true);
+  EXPECT_EQ(ibody["directions"]["right"], true);
+
+  absl::Status write_status;
+  const auto write_json =
+      RunMosaicJson({"--map=10", "--value=0C", "--write"}, &rom, &write_status);
+  ASSERT_TRUE(write_status.ok()) << write_status << "\n" << write_json.dump();
+  const auto& wbody = write_json["Overworld Mosaic Write"];
+  EXPECT_EQ(wbody["status"], "written");
+  EXPECT_EQ(wbody["storage_mode"], "zscustom_v3");
+  EXPECT_EQ(wbody["after"], "0x0C");
+  EXPECT_EQ(wbody["mosaic_enabled_after"], "0x01");
+  EXPECT_EQ(wbody["verified_reload"], true);
+  EXPECT_EQ(wbody["backup_required"], true);
+
+  Rom cold;
+  ASSERT_TRUE(cold.LoadFromFile(rom_path.string()).ok());
+  EXPECT_EQ(cold.data()[zelda3::OverworldCustomMosaicArray + 0x10], 0x0C);
+  EXPECT_EQ(cold.data()[zelda3::OverworldCustomMosaicEnabled], 0x01);
+}
+
 nlohmann::json RunGfxSlotJson(const std::vector<std::string>& args, Rom* rom,
                               absl::Status* status) {
   handlers::OverworldSetGfxSlotCommandHandler handler;

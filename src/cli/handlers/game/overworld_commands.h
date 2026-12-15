@@ -336,29 +336,39 @@ class OverworldTileStatsCommandHandler : public resources::CommandHandler {
 };
 
 /**
- * @brief Set per-map mosaic (....udlr) including Lyra tail maps $A0-$BF.
- * Dry-run by default. --write requires --output as a new ROM path and seals
- * via SealNativeOverworldTerrain (table id 3 + CRC refresh; ZS pool mirror
- * for $00-$9F only).
+ * @brief Inspect or set per-map mosaic (....udlr) including Lyra tail maps
+ * $A0-$BF and ZSCustomOverworld v3 maps $00-$9F.
+ * Without --value, inspects the map's current mosaic flags. With --value,
+ * previews in dry-run by default; --write persists either to a new --output
+ * path or in-place with backup (guarded by --allow-project-rom inside an
+ * Oracle checkout), then verifies cold disk readback.
  */
 class OverworldSetMosaicCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const { return "overworld-set-mosaic"; }
   std::string GetDescription() const {
-    return "Set one overworld map mosaic byte (....udlr). Supports Lyra tail "
-           "maps $A0-$BF via directory table id 3 with CRC-safe seal. Dry-run "
-           "unless --write; --output must be a new file";
+    return "Inspect or set one overworld map mosaic byte (....udlr). Supports "
+           "Lyra native maps $00-$BF (directory table id 3 with CRC-safe seal "
+           "+ ZS pool mirror for $00-$9F) and ZSCustomOverworld v3 maps "
+           "$00-$9F. Inspects when --value is omitted; dry-run by default "
+           "unless --write, with backup (in-place) and cold readback "
+           "verification";
   }
   std::string GetUsage() const {
-    return "overworld-set-mosaic --map <hex> --value <hex> --output <new-rom> "
-           "[--write] [--allow-lyra-layout-writes|--experimental-page-tile16] "
+    return "overworld-set-mosaic --map <hex> [--value <hex>] "
+           "[--output <new-rom>] [--write|--dry-run] [--allow-project-rom] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16] "
            "[--format <json|text>]";
   }
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
-    return parser.RequireArgs({"map", "value", "output"});
+    return parser.RequireArgs({"map"});
   }
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
                        resources::OutputFormatter& formatter) override;
+  absl::Status ExecuteWithContext(
+      Rom* rom, const resources::ArgumentParser& parser,
+      resources::OutputFormatter& formatter,
+      const resources::CommandInvocationContext& invocation_context) override;
 };
 
 /**
