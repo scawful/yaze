@@ -1870,6 +1870,52 @@ TEST(DungeonNativeChestTest, PruneDropsRecordsNoChestCanOpen) {
   EXPECT_THAT(report, Not(HasSubstr("chest_orphan_rows")));
 }
 
+TEST(DungeonNativeChestTest, PruneSucceedsWhenTailRowBelongsToTwoChestRoom) {
+  // Room 0 has no chest objects (orphan row at index 0). Room 2 has two chest
+  // records, with its second (big) chest occupying the final active row of the
+  // chest table. Pruning room 0 must succeed while preserving room 2's ordinal
+  // reward order and leaving room 1 untouched.
+  auto rom_bytes = NativeRoomWithChestsImage(
+      {}, {{0x0000, 0x11}, {0x0001, 0x22}, {0x0002, 0x41}, {0x8002, 0x42}});
+  NativeChestRom fixture(std::move(rom_bytes));
+  const auto image = fixture.rom.vector();
+
+  handlers::DungeonPruneChestRowsCommandHandler handler;
+  std::string output;
+  const absl::Status dry =
+      handler.Run({"--room=0x00", "--format=json"}, &fixture.rom, &output);
+  ASSERT_TRUE(dry.ok()) << dry << output;
+  auto dry_json = nlohmann::json::parse(output).at("Prune Chest Rows");
+  EXPECT_EQ(dry_json.at("rooms_changed"), 1);
+  EXPECT_EQ(dry_json.at("records_pruned"), 1);
+  EXPECT_EQ(fixture.rom.vector(), image);
+
+  output.clear();
+  const absl::Status written = handler.Run(
+      {"--room=0x00", "--write", "--format=json"}, &fixture.rom, &output);
+  ASSERT_TRUE(written.ok()) << written << output;
+
+  const auto& after = fixture.rom.vector();
+  EXPECT_EQ(after[zelda3::kChestsLengthPointer], 9);
+  EXPECT_EQ(after[zelda3::kChestsLengthPointer + 1], 0);
+  // Room 1 stayed in slot 1 (bytes +3..+5) untouched.
+  EXPECT_EQ(after[kChestTableDataPc + 3], 0x01);
+  EXPECT_EQ(after[kChestTableDataPc + 4], 0x00);
+  EXPECT_EQ(after[kChestTableDataPc + 5], 0x22);
+  EXPECT_EQ(ReadFile(fixture.cleanup.rom_path), after);
+
+  EXPECT_EQ(zelda3::LoadRoomFromRom(&fixture.rom, 0).GetChests().size(), 0u);
+  const auto room1 = zelda3::LoadRoomFromRom(&fixture.rom, 1);
+  ASSERT_EQ(room1.GetChests().size(), 1u);
+  EXPECT_EQ(room1.GetChests()[0].id, 0x22);
+  const auto room2 = zelda3::LoadRoomFromRom(&fixture.rom, 2);
+  ASSERT_EQ(room2.GetChests().size(), 2u);
+  EXPECT_EQ(room2.GetChests()[0].id, 0x41);
+  EXPECT_FALSE(room2.GetChests()[0].size);
+  EXPECT_EQ(room2.GetChests()[1].id, 0x42);
+  EXPECT_TRUE(room2.GetChests()[1].size);
+}
+
 TEST(DungeonNativeChestTest, RemoveChestObjectDropsOnlyItsRecord) {
   const zelda3::RoomObject chest_a(0xF99, 4, 4, 0, 0);
   const zelda3::RoomObject chest_b(0xF99, 10, 4, 0, 0);

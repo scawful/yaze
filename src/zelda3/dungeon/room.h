@@ -1839,10 +1839,13 @@ GetDirtyChestWriteRanges(const Rom* rom, int room_count,
 // Aggregate chests from all rooms and write to ROM. Dirty rooms replace their
 // existing occurrences one-for-one in physical-table order. Untouched and
 // unknown-room records retain their exact slots. Interior deletion holes are
-// filled from surviving tail records; growth retains append-by-room ordering.
-// Every final per-room reward sequence is validated before publication. Unsafe
-// donor order or opaque relocation refuses atomically. Obsolete physical tail
-// bytes are retained, independently of the declared runtime length.
+// filled from surviving tail records; when a relocated tail donor belongs to a
+// multi-chest room, only that room's own slots are re-ordered in place to
+// preserve per-room reward order without moving unrelated rooms. Growth retains
+// append-by-room ordering. Every final per-room reward sequence is validated
+// before publication. Opaque tail relocation refuses atomically. Obsolete
+// physical tail bytes are retained, independently of the declared runtime
+// length.
 absl::Status SaveAllChests(Rom* rom, absl::Span<const Room> rooms);
 absl::Status SaveAllChests(Rom* rom, int room_count,
                            const std::function<const Room*(int)>& room_lookup);

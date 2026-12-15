@@ -3386,121 +3386,339 @@ absl::Status OverworldTileStatsCommandHandler::Execute(
 absl::Status OverworldSetMosaicCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
+  return ExecuteWithContext(rom, parser, formatter, {});
+}
+
+absl::Status OverworldSetMosaicCommandHandler::ExecuteWithContext(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter,
+    const resources::CommandInvocationContext& invocation_context) {
   if (rom == nullptr) {
     return absl::InvalidArgumentError("ROM is required");
   }
   uint32_t map_id = 0;
-  uint32_t value = 0;
   if (!ParseHexString(parser.GetString("map").value(), &map_id)) {
     return absl::InvalidArgumentError("Invalid --map hex value");
-  }
-  if (!ParseHexString(parser.GetString("value").value(), &value)) {
-    return absl::InvalidArgumentError("Invalid --value hex value");
   }
   if (map_id > 0xBF) {
     return absl::InvalidArgumentError("map must be $00-$BF");
   }
-  if (value > 0x0F) {
-    return absl::InvalidArgumentError(
-        "value must be ....udlr in the low nibble ($00-$0F)");
+  const auto value_arg = parser.GetString("value");
+  std::optional<uint32_t> value_opt;
+  if (value_arg.has_value()) {
+    uint32_t parsed_value = 0;
+    if (!ParseHexString(*value_arg, &parsed_value)) {
+      return absl::InvalidArgumentError("Invalid --value hex value");
+    }
+    if (parsed_value > 0x0F) {
+      return absl::InvalidArgumentError(
+          "value must be ....udlr in the low nibble ($00-$0F)");
+    }
+    value_opt = parsed_value;
   }
-  const std::string output_path = parser.GetString("output").value();
+  const std::string output_path = parser.GetString("output").value_or("");
   const bool write = parser.HasFlag("write");
+  const bool dry_run_flag = parser.HasFlag("dry-run");
+  if (write && dry_run_flag) {
+    return absl::InvalidArgumentError(
+        "Pass either --write or --dry-run, not both");
+  }
+  if (write && !value_opt.has_value()) {
+    return absl::InvalidArgumentError("--write requires --value");
+  }
+
   const auto layout = rom->InspectLyraLayout();
-  if (layout.presence != rom::LyraLayoutPresence::kValid ||
-      !rom::IsNativeSpecialOverworldLayout(layout)) {
-    // Revision 5 without admission makes InspectLyraLayout report invalid.
-    // Name the flag; a missing descriptor is a different failure.
-    if (layout.error.find("explicit source-only prototype admission") !=
-        std::string::npos) {
-      return absl::FailedPreconditionError(
-          "Revision5 mosaic requires --allow-lyra-layout-writes (or "
-          "--experimental-page-tile16)");
-    }
+  if (layout.presence == rom::LyraLayoutPresence::kInvalid &&
+      layout.error.find("explicit source-only prototype admission") !=
+          std::string::npos) {
     return absl::FailedPreconditionError(
-        "Native Lyra special-overworld descriptor required for mosaic "
-        "writes");
+        "Revision5 mosaic requires --allow-lyra-layout-writes (or "
+        "--experimental-page-tile16)");
   }
-  const rom::LyraLayoutEntry* mosaic = nullptr;
-  for (const auto& e : layout.entries) {
-    if (e.id == 3) {
-      mosaic = &e;
-      break;
-    }
-  }
-  if (mosaic == nullptr || mosaic->count < map_id + 1 || mosaic->stride != 1) {
+
+  const bool is_lyra_native =
+      layout.presence == rom::LyraLayoutPresence::kValid &&
+      rom::IsNativeSpecialOverworldLayout(layout);
+  const auto ow_version = zelda3::OverworldVersionHelper::GetVersion(*rom);
+  const bool is_zscustom_v3 =
+      !is_lyra_native && ow_version == zelda3::OverworldVersion::kZSCustomV3;
+
+  if (!is_lyra_native && !is_zscustom_v3) {
     return absl::FailedPreconditionError(
-        "Lyra directory entry id=3 (mosaic) missing or too small");
+        "Native Lyra special-overworld descriptor or ZSCustomOverworld v3 "
+        "required for mosaic access");
   }
+
   // Native builds route $02:AAD4 through Lyra_ReadMosaic ($46:C70C):
   //   - Maps $00-$9F branch to legacy Pool_MosaicTable ($28:8200, PC 0x140200),
   //     which SealNativeOverworldTerrain mirrors from directory entry id=3.
   //   - Tail maps $A0-$BF read directory entry id=3 directly ($46:8240 + map).
   //     PC 0x1402A0-0x1402BF belongs to Pool_AnimatedTable and is never read or
   //     written as mosaic on native builds.
-  constexpr size_t kZsMosaicPoolPc = 0x140200;
+  // Non-Lyra ZSCustomOverworld v3 ROMs read OverworldCustomMosaicArray
+  // (0x140200, maps $00-$9F) gated by OverworldCustomMosaicEnabled (0x140142).
+  constexpr size_t kZsMosaicPoolPc = zelda3::OverworldCustomMosaicArray;
+  constexpr size_t kZsMosaicEnabledPc = zelda3::OverworldCustomMosaicEnabled;
   constexpr uint32_t kZsMosaicPoolCount = 0xA0;
-  const bool pool_has_slot = map_id < kZsMosaicPoolCount;
-  const size_t at = mosaic->pc_address + map_id;
-  const size_t pool_at = kZsMosaicPoolPc + map_id;
-  if (at >= rom->size() || (pool_has_slot && pool_at >= rom->size())) {
-    return absl::OutOfRangeError("mosaic byte is outside the ROM");
+
+  const rom::LyraLayoutEntry* mosaic = nullptr;
+  size_t table_pc = kZsMosaicPoolPc;
+  size_t at = 0;
+  size_t pool_at = kZsMosaicPoolPc + map_id;
+  bool pool_has_slot = map_id < kZsMosaicPoolCount;
+  const char* storage_mode = is_lyra_native ? "lyra_native" : "zscustom_v3";
+
+  if (is_lyra_native) {
+    for (const auto& e : layout.entries) {
+      if (e.id == 3) {
+        mosaic = &e;
+        break;
+      }
+    }
+    if (mosaic == nullptr || mosaic->count < map_id + 1 ||
+        mosaic->stride != 1) {
+      return absl::FailedPreconditionError(
+          "Lyra directory entry id=3 (mosaic) missing or too small");
+    }
+    table_pc = mosaic->pc_address;
+    at = mosaic->pc_address + map_id;
+    if (at >= rom->size() || (pool_has_slot && pool_at >= rom->size())) {
+      return absl::OutOfRangeError("mosaic byte is outside the ROM");
+    }
+  } else {
+    if (map_id >= kZsMosaicPoolCount) {
+      return absl::InvalidArgumentError(
+          "ZSCustomOverworld v3 mosaic maps must be $00-$9F");
+    }
+    at = pool_at;
+    if (at >= rom->size() || kZsMosaicEnabledPc >= rom->size()) {
+      return absl::OutOfRangeError("mosaic byte is outside the ROM");
+    }
   }
+
   const uint8_t before = rom->data()[at];
   const std::optional<uint8_t> pool_before =
       pool_has_slot ? std::optional<uint8_t>(rom->data()[pool_at])
                     : std::nullopt;
+  const std::optional<uint8_t> enabled_before =
+      is_zscustom_v3 ? std::optional<uint8_t>(rom->data()[kZsMosaicEnabledPc])
+                     : std::nullopt;
+
+  // Guard project ROM writes inside an Oracle checkout unless explicitly
+  // allowed, matching overworld-set-area-properties / overworld-set-tiles.
+  if (write) {
+    const auto active_path = !output_path.empty()
+                                 ? std::filesystem::path(output_path)
+                                 : invocation_context.active_rom_path.value_or(
+                                       std::filesystem::path(rom->filename()));
+    if (!parser.HasFlag("allow-project-rom") &&
+        IsOracleProjectRomPath(active_path)) {
+      return absl::PermissionDeniedError(absl::StrFormat(
+          "Refusing --write to %s: it is inside an Oracle of Secrets checkout "
+          "(Oracle_main.asm next to its Roms/ folder). Copy the ROM and write "
+          "the copy, or pass --allow-project-rom deliberately.",
+          active_path.string()));
+    }
+  }
+
   // Fail before BeginObject so an error leaves the caller's JSON balanced.
   std::optional<uint8_t> after;
   std::optional<uint8_t> pool_after;
-  const char* status_text = "dry-run";
+  std::optional<uint8_t> enabled_after;
+  bool verified_reload = false;
+  bool backup_required = false;
+  const char* status_text = value_opt.has_value() ? "dry-run" : "inspect";
+
   if (write) {
-    if (!rom->experimental_page_tile16()) {
+    if (is_lyra_native && layout.revision == 5 &&
+        !rom->experimental_page_tile16()) {
       return absl::FailedPreconditionError(
           "Revision5 mosaic writes require --allow-lyra-layout-writes (or "
           "--experimental-page-tile16)");
     }
-    if (std::filesystem::exists(output_path)) {
+    if (!output_path.empty()) {
+      if (std::filesystem::exists(output_path)) {
+        return absl::InvalidArgumentError(
+            "--output must be a new file path (refusing overwrite)");
+      }
+    } else if (rom->filename().empty()) {
       return absl::InvalidArgumentError(
-          "--output must be a new file path (refusing overwrite)");
+          "--write without --output requires a file-backed ROM");
     }
+
+    const uint8_t target_value = static_cast<uint8_t>(*value_opt);
     const auto baseline = rom->vector();
-    std::vector<rom::NativeOverworldPropertyEdit> edits = {
-        {3, static_cast<uint16_t>(map_id), {static_cast<uint8_t>(value)}}};
-    // Pass admission through: free SealNativeOverworldTerrain does not read
-    // Rom::experimental_page_tile16_ on its own.
-    ASSIGN_OR_RETURN(auto sealed,
-                     rom::SealNativeOverworldTerrain(
-                         baseline, baseline, edits, /*sprites=*/{},
-                         /*baseline_metadata=*/nullptr,
-                         /*publish_metadata=*/nullptr, /*palettes=*/nullptr,
-                         /*endpoints=*/nullptr, /*page_tile16=*/nullptr,
-                         /*allow_experimental_page_tile16=*/true));
-    if (pool_has_slot && pool_at >= sealed.size()) {
-      return absl::OutOfRangeError("ZS mosaic pool byte is outside the ROM");
-    }
-    {
-      std::ofstream out(output_path, std::ios::binary);
-      if (!out) {
-        return absl::InternalError("failed to open --output for write");
+    const std::vector<rom::NativeOverworldPropertyEdit> lyra_edits = {
+        {3, static_cast<uint16_t>(map_id), {target_value}}};
+    std::vector<uint8_t> sealed;
+    if (is_lyra_native) {
+      // Pass admission through: free SealNativeOverworldTerrain does not read
+      // Rom::experimental_page_tile16_ on its own.
+      ASSIGN_OR_RETURN(sealed,
+                       rom::SealNativeOverworldTerrain(
+                           baseline, baseline, lyra_edits, /*sprites=*/{},
+                           /*baseline_metadata=*/nullptr,
+                           /*publish_metadata=*/nullptr, /*palettes=*/nullptr,
+                           /*endpoints=*/nullptr, /*page_tile16=*/nullptr,
+                           /*allow_experimental_page_tile16=*/true));
+      if (sealed.size() != baseline.size()) {
+        return absl::InternalError("sealed image changed size");
       }
-      out.write(reinterpret_cast<const char*>(sealed.data()),
-                static_cast<std::streamsize>(sealed.size()));
-      if (!out) {
-        return absl::InternalError("failed to write --output");
+      if (pool_has_slot && pool_at >= sealed.size()) {
+        return absl::OutOfRangeError("ZS mosaic pool byte is outside the ROM");
+      }
+      // Ownership proof: only the mosaic byte(s) and descriptor CRC block may
+      // differ from the input.
+      constexpr size_t kDescriptorPc = 0x147000;
+      constexpr size_t kDescriptorSize = 1024;
+      for (size_t pc = 0; pc < baseline.size(); ++pc) {
+        if (baseline[pc] == sealed[pc]) {
+          continue;
+        }
+        const bool owned =
+            pc == at || (pool_has_slot && pc == pool_at) ||
+            (pc >= kDescriptorPc && pc < kDescriptorPc + kDescriptorSize);
+        if (!owned) {
+          return absl::InternalError(absl::StrFormat(
+              "mosaic seal changed an unowned byte at PC 0x%06X", pc));
+        }
+      }
+      Rom sealed_check;
+      RETURN_IF_ERROR(sealed_check.LoadFromData(sealed));
+      if (layout.revision == 5 && rom->experimental_page_tile16()) {
+        sealed_check.EnableExperimentalPageTile16();
+      }
+      const auto sealed_layout = sealed_check.InspectLyraLayout();
+      if (sealed_layout.presence != rom::LyraLayoutPresence::kValid) {
+        return absl::InternalError(
+            "sealed image fails descriptor inspection: " + sealed_layout.error);
+      }
+      for (uint16_t id : sealed_layout.stale_crc_entry_ids) {
+        if (std::find(layout.stale_crc_entry_ids.begin(),
+                      layout.stale_crc_entry_ids.end(),
+                      id) == layout.stale_crc_entry_ids.end()) {
+          return absl::InternalError(
+              absl::StrFormat("sealed image left entry %d CRC stale", id));
+        }
+      }
+      if (sealed_layout.descriptor_crc_stale) {
+        return absl::InternalError(
+            "sealed image left the descriptor CRC stale");
+      }
+    } else {
+      sealed = baseline;
+      sealed[at] = target_value;
+      if (sealed[kZsMosaicEnabledPc] == 0x00) {
+        sealed[kZsMosaicEnabledPc] = 0x01;
+      }
+      for (size_t pc = 0; pc < baseline.size(); ++pc) {
+        if (baseline[pc] == sealed[pc]) {
+          continue;
+        }
+        if (pc != at && pc != kZsMosaicEnabledPc) {
+          return absl::InternalError(absl::StrFormat(
+              "mosaic write changed an unowned byte at PC 0x%06X", pc));
+        }
       }
     }
+
+    auto verify_disk_readback = [&](const std::string& path) -> absl::Status {
+      Rom reopened;
+      RETURN_IF_ERROR(reopened.LoadFromFile(path));
+      if (is_lyra_native && layout.revision == 5 &&
+          rom->experimental_page_tile16()) {
+        reopened.EnableExperimentalPageTile16();
+      }
+      if (reopened.vector() != sealed) {
+        return absl::DataLossError(
+            "Saved ROM file differs from the verified mosaic image");
+      }
+      if (reopened.data()[at] != target_value) {
+        return absl::DataLossError(absl::StrFormat(
+            "Mosaic cold readback mismatch at 0x%06X: got 0x%02X, expected "
+            "0x%02X",
+            at, reopened.data()[at], target_value));
+      }
+      if (pool_has_slot && reopened.data()[pool_at] != target_value) {
+        return absl::DataLossError(absl::StrFormat(
+            "ZS pool mosaic cold readback mismatch at 0x%06X: got 0x%02X, "
+            "expected 0x%02X",
+            pool_at, reopened.data()[pool_at], target_value));
+      }
+      if (is_zscustom_v3 && reopened.data()[kZsMosaicEnabledPc] == 0x00) {
+        return absl::DataLossError(
+            "ZSCustomOverworld v3 mosaic enable flag read back as disabled");
+      }
+      if (is_lyra_native) {
+        const auto check_layout = reopened.InspectLyraLayout();
+        if (check_layout.presence != rom::LyraLayoutPresence::kValid ||
+            check_layout.descriptor_crc_stale) {
+          return absl::DataLossError(
+              "Cold readback failed Lyra descriptor verification");
+        }
+      }
+      return absl::OkStatus();
+    };
+
+    if (!output_path.empty()) {
+      auto discard = absl::MakeCleanup([&] {
+        std::error_code ec;
+        std::filesystem::remove(output_path, ec);
+      });
+      {
+        std::ofstream out(output_path, std::ios::binary);
+        if (!out) {
+          return absl::InternalError("failed to open --output for write");
+        }
+        out.write(reinterpret_cast<const char*>(sealed.data()),
+                  static_cast<std::streamsize>(sealed.size()));
+        if (!out) {
+          return absl::InternalError("failed to write --output");
+        }
+      }
+      RETURN_IF_ERROR(verify_disk_readback(output_path));
+      std::move(discard).Cancel();
+    } else {
+      backup_required = true;
+      ScopedRomTransaction transaction(*rom);
+      if (is_lyra_native) {
+        RETURN_IF_ERROR(
+            rom->CommitNativeTerrainImage(baseline, baseline, lyra_edits));
+      } else {
+        for (size_t pc = 0; pc < sealed.size(); ++pc) {
+          if (rom->data()[pc] != sealed[pc]) {
+            RETURN_IF_ERROR(rom->WriteByte(static_cast<int>(pc), sealed[pc]));
+          }
+        }
+      }
+      Rom::SaveSettings save_settings;
+      save_settings.filename = rom->filename();
+      save_settings.require_backup = true;
+      RETURN_IF_ERROR(rom->SaveToFile(save_settings));
+      transaction.Commit();
+      RETURN_IF_ERROR(verify_disk_readback(rom->filename()));
+    }
+
+    verified_reload = true;
     after = sealed[at];
     if (pool_has_slot) {
       pool_after = sealed[pool_at];
     }
+    if (is_zscustom_v3) {
+      enabled_after = sealed[kZsMosaicEnabledPc];
+    }
     status_text = "written";
   }
+
+  const uint8_t display_byte = after.value_or(before);
   formatter.BeginObject("Overworld Mosaic Write");
   formatter.AddHexField("map", map_id, 2);
-  formatter.AddHexField("value", value, 2);
+  if (value_opt.has_value()) {
+    formatter.AddHexField("value", *value_opt, 2);
+  }
   formatter.AddHexField("before", before, 2);
-  formatter.AddHexField("table_pc", mosaic->pc_address, 6);
+  formatter.AddField("storage_mode", storage_mode);
+  formatter.AddHexField("table_pc", table_pc, 6);
   formatter.AddHexField("entry_pc", at, 6);
   formatter.AddHexField("game_reads_pc", pool_has_slot ? pool_at : at, 6);
   formatter.AddField("pool_slot", pool_has_slot);
@@ -3508,13 +3726,35 @@ absl::Status OverworldSetMosaicCommandHandler::Execute(
     formatter.AddHexField("pool_pc", kZsMosaicPoolPc, 6);
     formatter.AddHexField("pool_before", *pool_before, 2);
   }
+  if (enabled_before.has_value()) {
+    formatter.AddHexField("mosaic_enabled_before", *enabled_before, 2);
+  }
+  formatter.BeginObject("directions");
+  formatter.AddField("up", (display_byte & 0x08) != 0);
+  formatter.AddField("down", (display_byte & 0x04) != 0);
+  formatter.AddField("left", (display_byte & 0x02) != 0);
+  formatter.AddField("right", (display_byte & 0x01) != 0);
+  formatter.EndObject();
   formatter.AddField("write", write);
-  formatter.AddField("output", output_path);
+  if (!output_path.empty()) {
+    formatter.AddField("output", output_path);
+  } else if (write) {
+    formatter.AddField("output", rom->filename());
+  }
   if (after.has_value()) {
     formatter.AddHexField("after", *after, 2);
   }
   if (pool_after.has_value()) {
     formatter.AddHexField("pool_after", *pool_after, 2);
+  }
+  if (enabled_after.has_value()) {
+    formatter.AddHexField("mosaic_enabled_after", *enabled_after, 2);
+  }
+  if (verified_reload) {
+    formatter.AddField("verified_reload", true);
+  }
+  if (backup_required) {
+    formatter.AddField("backup_required", true);
   }
   formatter.AddField("status", status_text);
   formatter.EndObject();
