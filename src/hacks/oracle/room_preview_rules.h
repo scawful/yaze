@@ -18,11 +18,16 @@ namespace yaze::zelda3::room_preview_rules {
 
 inline constexpr std::string_view kWallSelector =
     "14cc74690001b57d1abdd48d8e7da7bc47d7ff8ed9e5f7bc284b7e246f90f044";
-inline constexpr std::string_view kWallSelectorCurrent =
+inline constexpr std::string_view kWallSelectorPowerStair =
     "2f653b373a99e076a3be98319928a1ad3784893a6a2c523584ad9c3ce0d88c85";
+// Oracle 997398fc7 changed animated BG uploads after the selector tables.
+// Its wrapper calls the new force-blank routine in this revision only.
+inline constexpr std::string_view kWallSelectorCurrent =
+    "465eaee75ec6daf8261ac9418c8a7c22ffbe3980d655e4b39e7ed4b87fad828c";
 
 inline bool MatchesWallSelectorHash(std::string_view sha256) {
-  return sha256 == kWallSelector || sha256 == kWallSelectorCurrent;
+  return sha256 == kWallSelector || sha256 == kWallSelectorPowerStair ||
+         sha256 == kWallSelectorCurrent;
 }
 
 // WKPM describes the ordinary room table, but not WallSel_Common's
@@ -241,17 +246,23 @@ inline constexpr std::string_view kSpillwayWrapper =
     "8f4d92ec45ea0c1f5563ebb46d3aa0623bdc85c52434481e7f0a1bd508aa6ecc";
 inline constexpr std::string_view kSpillwayWrapperAlternate =
     "400a2abebf2920b0a8b488d8e1f30f0d50ff71dd127e495b6e2f519ee496e6fc";
+inline constexpr std::string_view kSpillwayWrapperForceBlank =
+    "f2cd53cc8f5cc5f88163d63708c8e48e1e104d973fe3f71e031bdca36fd793a5";
 
 inline bool MatchesProjectSelectorHashes(std::string_view name,
                                          std::string_view kit,
                                          std::string_view kit_sha256,
                                          std::string_view selector_sha256,
                                          std::string_view wrapper_sha256) {
-  return name == "d4_zora_dark" && kit == "zora_dark_v10" &&
-         kit_sha256 == kSpillwayKit &&
-         MatchesWallSelectorHash(selector_sha256) &&
-         (wrapper_sha256 == kSpillwayWrapper ||
-          wrapper_sha256 == kSpillwayWrapperAlternate);
+  if (name != "d4_zora_dark" || kit != "zora_dark_v10" ||
+      kit_sha256 != kSpillwayKit || !MatchesWallSelectorHash(selector_sha256)) {
+    return false;
+  }
+  if (selector_sha256 == kWallSelectorCurrent) {
+    return wrapper_sha256 == kSpillwayWrapperForceBlank;
+  }
+  return wrapper_sha256 == kSpillwayWrapper ||
+         wrapper_sha256 == kSpillwayWrapperAlternate;
 }
 
 // The kit declares the room stream but the words and palette are code
