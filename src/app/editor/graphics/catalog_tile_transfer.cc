@@ -538,8 +538,6 @@ bool ContainsFolded(std::string value, std::string needle) {
 
 constexpr std::array<const char*, 4> kValidSymmetryModes = {
     "full", "mirror_h_half", "mirror_v_half", "subtile_8px"};
-constexpr std::array<const char*, 4> kEntryContainerKeys = {
-    "entries", "objects", "items", "catalog"};
 
 bool IsValidSymmetryMode(const std::string& mode) {
   return std::find(kValidSymmetryModes.begin(), kValidSymmetryModes.end(),
@@ -549,7 +547,7 @@ bool IsValidSymmetryMode(const std::string& mode) {
 const char* FindEntryContainerKey(const Json& doc) {
   if (!doc.is_object())
     return nullptr;
-  for (const char* key : kEntryContainerKeys) {
+  for (const char* key : core::kMcgfxEntryKeys) {
     if (doc.contains(key) && doc.at(key).is_array())
       return key;
   }
@@ -560,7 +558,7 @@ template <typename JsonT>
 const char* FindOrderedEntryContainerKey(const JsonT& doc) {
   if (!doc.is_object())
     return nullptr;
-  for (const char* key : kEntryContainerKeys) {
+  for (const char* key : core::kMcgfxEntryKeys) {
     if (doc.contains(key) && doc.at(key).is_array())
       return key;
   }
@@ -1468,11 +1466,12 @@ absl::Status LoadMcgfxCatalogFile(const Json& doc,
   const auto catalog_dir =
       (ec ? abs_file.lexically_normal() : canonical_file).parent_path();
 
-  std::string catalog_hint = OptionalText(doc, "catalog_type");
-  if (catalog_hint.empty())
-    catalog_hint = OptionalText(doc, "catalog_name");
-  if (catalog_hint.empty())
-    catalog_hint = OptionalText(doc, "domain");
+  std::string catalog_hint;
+  for (const auto* key : core::kMcgfxHintKeys) {
+    catalog_hint = OptionalText(doc, key);
+    if (!catalog_hint.empty())
+      break;
+  }
   if (catalog_hint.empty())
     catalog_hint = file_path.stem().string();
 
@@ -1520,7 +1519,7 @@ absl::Status LoadMcgfxCatalogFile(const Json& doc,
     source.group = OptionalText(entry, "group");
     if (source.group.empty())
       source.group = source.system.empty() ? catalog_hint : source.system;
-    source.game = "The Legend of Zelda: The Minish Cap / Oracle";
+    source.game = core::kMcgfxGameLabel;
     source.source_kind = "mcgfx-rgba";
     source.bpp = 3;
     source.page = 0;
@@ -1652,6 +1651,13 @@ const char* CatalogResourceKindName(CatalogResourceKind kind) {
 
 bool CatalogSourceMatches(const CatalogSheetSource& source,
                           const CatalogSourceFilter& filter) {
+  return CatalogSourceMatches(source, filter,
+                              core::CatalogSearch(filter.search));
+}
+
+bool CatalogSourceMatches(const CatalogSheetSource& source,
+                          const CatalogSourceFilter& filter,
+                          const core::CatalogSearch& search) {
   if (filter.kind && source.resource_kind != *filter.kind)
     return false;
   if (filter.palettes_only && source.palette.empty())
@@ -1660,6 +1666,8 @@ bool CatalogSourceMatches(const CatalogSheetSource& source,
     return false;
   if (!filter.category.empty() && source.category != filter.category)
     return false;
+  if (search.empty())
+    return true;
   std::string haystack = source.title + " " + source.name + " " + source.id +
                          " " + source.material + " " + source.game + " " +
                          source.group + " " + source.category + " " +
@@ -1670,7 +1678,7 @@ bool CatalogSourceMatches(const CatalogSheetSource& source,
     haystack.push_back(' ');
     haystack += target;
   }
-  return ContainsFolded(std::move(haystack), filter.search);
+  return search.Matches(std::move(haystack));
 }
 
 absl::Status ValidateCatalogSourceForRomSheet(

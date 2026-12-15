@@ -112,6 +112,11 @@ TEST(CatalogGbcCollectionTest, FiltersByResourceKindPaletteAndProvenance) {
   EXPECT_EQ(count({CatalogResourceKind::kOtherSheet}), 0u);
   EXPECT_EQ(count({std::nullopt, true}), 6u);
   EXPECT_EQ(count({std::nullopt, false, "", "", "KEESE"}), 1u);
+  EXPECT_EQ(count({std::nullopt, false, "", "", " ages   KEESE "}), 1u);
+  EXPECT_EQ(count({std::nullopt, false, "", "", "Keese seasons"}), 0u);
+  EXPECT_EQ(count({std::nullopt, false, "", "", "pot Awakening"}), 1u);
+  EXPECT_EQ(count({std::nullopt, false, "", "", "gbc.la-barrel"}), 1u);
+  EXPECT_EQ(count({std::nullopt, false, "", "", "  "}), 6u);
   EXPECT_EQ(count({CatalogResourceKind::kSpritePose, false, "", "", "keese"}),
             1u);
   EXPECT_EQ(count({CatalogResourceKind::kDungeonTile, false, "", "", "keese"}),

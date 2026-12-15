@@ -9,6 +9,7 @@
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "core/catalog_search.h"
 #include "core/sheet_associations.h"
 
 namespace yaze::zelda3 {
@@ -115,7 +116,10 @@ struct CatalogSourceFilter {
   std::string group, category, search;
 };
 
-// Case-insensitive search covers names, IDs and provenance text.
+// Parse once per browser frame, not once per catalog page.
+bool CatalogSourceMatches(const CatalogSheetSource& source,
+                          const CatalogSourceFilter& filter,
+                          const core::CatalogSearch& search);
 bool CatalogSourceMatches(const CatalogSheetSource& source,
                           const CatalogSourceFilter& filter);
 

@@ -57,6 +57,7 @@
 #include "cli/handlers/game/progression_commands.h"
 #include "cli/handlers/game/sprite_render_commands.h"
 #include "cli/handlers/game/terrain_catalog_commands.h"
+#include "cli/handlers/graphics/gfx_catalog_search.h"
 #include "cli/handlers/graphics/gfx_sheet_inventory_commands.h"
 #include "cli/handlers/graphics/gfx_sheet_png_commands.h"
 #include "cli/handlers/graphics/gfx_sheet_window_commands.h"
@@ -437,6 +438,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OracleDoctorCommandHandler>());
   handlers.push_back(std::make_unique<SpriteDoctorCommandHandler>());
   handlers.push_back(std::make_unique<GraphicsDoctorCommandHandler>());
+  handlers.push_back(std::make_unique<GfxCatalogSearchCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetInventoryCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetWorkspaceCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetWindowUpgradeCommandHandler>());

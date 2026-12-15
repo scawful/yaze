@@ -1434,7 +1434,7 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
       std::max(ImGui::GetFontSize() * 8.0f,
                ImGui::GetContentRegionAvail().x - clear_search_reserve));
   ImGui::InputTextWithHint("##FilterSources",
-                           "Filter sources (project or sheet name)",
+                           "Search game, object or source (e.g. Minish pillar)",
                            &browser.search);
   gui::AutoRegisterLastItem("input", "Filter sources");
   if ((ImGui::IsItemActive() || ImGui::IsItemDeactivated()) &&
@@ -1464,11 +1464,12 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   DrawMetadataFilter("Group", browser.group_filter, groups);
   DrawMetadataFilter("Category", browser.category_filter, categories);
   const auto filter = BrowserFilter(browser);
+  const core::CatalogSearch search(filter.search);
   std::vector<size_t> matching_indices;
   matching_indices.reserve(total_assets);
   for (size_t i = 0; i < browser.sources.size(); ++i) {
     const auto& source = browser.sources[i];
-    if (source.page == 0 && CatalogSourceMatches(source, filter))
+    if (source.page == 0 && CatalogSourceMatches(source, filter, search))
       matching_indices.push_back(i);
   }
   const bool has_active_filter = HasActiveCatalogFilters(browser);

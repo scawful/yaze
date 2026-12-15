@@ -708,6 +708,14 @@ inside an Oracle of Secrets checkout (`Roms/` next to `Oracle_main.asm`) unless
 `--allow-project-rom` is given.
 
 ### Graphics Sheet Commands
+- `gfx-catalog-search --catalog <catalog.json> --query "minish pillar" [--limit 1..100] [--format json|text]`
+  searches the metadata of one v1 Yaze references or MCGFX objects catalog
+  without a ROM. As in Graphics → Art Catalog, all whitespace-separated terms
+  must occur, in any order, ignoring ASCII case. Try an exact ID or combine
+  game, material, source sheet and object. The default limit is 20.
+  JSON includes the total matches and whether the results were truncated.
+  Verify the original source, page hashes, bpp and actual consumers in the
+  editor before transfer. A metadata match grants no resource allocation.
 - `gfx-sheet-inventory [--reserved <ids>] [--flagged <ids>] [--labels-csv <file>] [--out <file.json>]`
   lists all 223 sheets with storage, empty 16x16 blocks, reserved/flagged
   state, and the blocksets, spritesets, overworld areas and rooms that use

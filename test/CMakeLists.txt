@@ -800,6 +800,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/overworld_agent_commands_test.cc
     unit/cli/overworld_preview_pack_commands_test.cc
     unit/cli/kit_page_import_commands_test.cc
+    unit/cli/gfx_catalog_search_test.cc
     unit/cli/gfx_source_import_commands_test.cc
     unit/cli/overworld_tile_commands_test.cc
     unit/cli/overworld_tile16_catalog_commands_test.cc
