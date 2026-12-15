@@ -99,7 +99,8 @@ absl::Status GfxSheetInventoryCommandHandler::Execute(
     options.sprite_value_labels = zelda3::ParseSpritesetLabelCsv(text.str());
   }
 
-  const auto areas = zelda3::CollectOverworldAreaGfx(*rom);
+  ASSIGN_OR_RETURN(const auto areas,
+                   zelda3::CollectOverworldAreaGfxChecked(*rom));
   const auto rooms = zelda3::CollectRoomGfx(*rom);
   ASSIGN_OR_RETURN(const zelda3::GfxSheetInventory inventory,
                    zelda3::BuildGfxSheetInventory(*rom, areas, rooms, options));
@@ -205,7 +206,8 @@ absl::Status GfxSheetWorkspaceCommandHandler::Execute(
   zelda3::GfxSheetInventoryOptions options =
       core::BuildGfxSheetInventoryOptions(project_, world);
   options.window_world = world;
-  const auto areas = zelda3::CollectOverworldAreaGfx(*rom);
+  ASSIGN_OR_RETURN(const auto areas,
+                   zelda3::CollectOverworldAreaGfxChecked(*rom));
   const auto rooms = zelda3::CollectRoomGfx(*rom);
   ASSIGN_OR_RETURN(const auto inventory,
                    zelda3::BuildGfxSheetInventory(*rom, areas, rooms, options));

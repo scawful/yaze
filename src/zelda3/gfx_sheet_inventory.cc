@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <memory>
 #include <regex>
 #include <sstream>
 #include <utility>
@@ -10,6 +11,7 @@
 #include "app/gfx/types/graphics_sheet_constants.h"
 #include "app/gfx/util/compression.h"
 #include "nlohmann/json.hpp"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/snes.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"
@@ -99,6 +101,18 @@ absl::StatusOr<GfxSheetInventory> BuildGfxSheetInventory(
     const GfxSheetInventoryOptions& options) {
   if (!rom.is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
+  }
+  // Display and import callers of the compatibility collector can receive an
+  // empty set on failure. Never let that turn native consumers into free space.
+  if (areas.empty()) {
+    const auto layout = rom.InspectLyraLayout();
+    if (layout.presence == rom::LyraLayoutPresence::kInvalid) {
+      return absl::FailedPreconditionError(layout.error);
+    }
+    if (rom::IsNativeSpecialOverworldLayout(layout)) {
+      return absl::FailedPreconditionError(
+          "Native graphics inventory requires the overworld area bindings");
+    }
   }
   ASSIGN_OR_RETURN(const auto window, ResolveGfxSheetWindowLayout(rom));
   if (options.window_world.has_value() && !window.has_value()) {
@@ -308,12 +322,31 @@ absl::StatusOr<GfxSheetInventory> BuildGfxSheetInventory(
 
 std::map<int, OverworldAreaGfxInfo> CollectOverworldAreaGfx(
     Rom& rom, GameData* game_data) {
+  auto areas = CollectOverworldAreaGfxChecked(rom, game_data);
+  if (!areas.ok()) {
+    return {};
+  }
+  return *std::move(areas);
+}
+
+absl::StatusOr<std::map<int, OverworldAreaGfxInfo>>
+CollectOverworldAreaGfxChecked(Rom& rom, GameData* game_data) {
   std::map<int, OverworldAreaGfxInfo> areas;
   if (!rom.is_loaded()) {
-    return areas;
+    return absl::FailedPreconditionError("ROM not loaded");
   }
-  for (int index = 0; index < kNumOverworldAreas; ++index) {
-    OverworldMap map(index, &rom, game_data);
+  auto layout = rom.InspectLyraLayout();
+  if (layout.presence == rom::LyraLayoutPresence::kInvalid) {
+    return absl::FailedPreconditionError(layout.error);
+  }
+  // Match Overworld::InitializeEntityMaps. Even the first 160 native maps
+  // can have different parent bindings and sheets from the legacy tables.
+  const auto native =
+      rom::IsNativeSpecialOverworldLayout(layout)
+          ? std::make_shared<const rom::LyraLayoutInspection>(std::move(layout))
+          : nullptr;
+  const int count = native ? native->capacity : kNumOverworldAreas;
+  auto collect = [&](int index, OverworldMap& map) {
     map.set_game_state(0);
     map.LoadAreaGraphics();
     OverworldAreaGfxInfo info;
@@ -328,6 +361,16 @@ std::map<int, OverworldAreaGfxInfo> CollectOverworldAreaGfx(
     }
     info.subscreen_overlay = map.subscreen_overlay();
     areas[index] = info;
+  };
+  for (int index = 0; index < count; ++index) {
+    if (native) {
+      ASSIGN_OR_RETURN(auto map, OverworldMap::CreateFromLayout(
+                                     index, &rom, game_data, native));
+      collect(index, map);
+    } else {
+      OverworldMap map(index, &rom, game_data);
+      collect(index, map);
+    }
   }
   return areas;
 }

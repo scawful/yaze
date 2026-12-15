@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "cli/handlers/graphics/gfx_sheet_inventory_commands.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "unique_temp_path.h"
@@ -251,13 +252,54 @@ TEST(GfxSheetInventoryRomTest, RoomCollectorMatchesRoomHeaderLoader) {
     SCOPED_TRACE(path);
     Rom rom = LoadRomFile(path);
     const auto rooms = zelda3::CollectRoomGfx(rom);
-    ASSERT_EQ(rooms.size(), static_cast<size_t>(zelda3::kNumDungeonRooms));
+    const auto layout = zelda3::ResolveDungeonRoomLayout(rom.vector());
+    ASSERT_TRUE(layout.ok()) << layout.status();
+    // Expanded games can leave header slots unpopulated. Check every slot,
+    // including absent headers, before comparing the loaded room properties.
+    ASSERT_FALSE(rooms.empty());
+    for (int id = 0; id < layout->room_count; ++id) {
+      EXPECT_EQ(rooms.contains(id),
+                zelda3::ResolveRoomHeaderPc(rom.vector(), id).ok())
+          << "room " << id;
+    }
     for (const auto& [id, info] : rooms) {
+      ASSERT_TRUE(layout->contains_room(id));
       const auto room = zelda3::LoadRoomHeaderFromRom(&rom, id);
       ASSERT_EQ(info.blockset, room.blockset()) << "room " << id;
       ASSERT_EQ(info.spriteset, room.spriteset()) << "room " << id;
     }
   }
+}
+
+TEST(GfxSheetInventoryTest, NativeSheetUsageIncludesTailAndInheritedPages) {
+  native_overworld::NativeDirectoryFixture fixture;
+  fixture.bytes[fixture.Entry(6).pc_address + 0xA5 * 8 + 5] = 0x48;
+  fixture.bytes[fixture.Entry(6).pc_address + 0x99 * 8 + 5] = 0x47;
+  fixture.bytes[fixture.Entry(7).pc_address + 0xA6] = 0xA5;
+  fixture.bytes[fixture.Entry(30).pc_address + 0xA5] = 2;  // Wide area.
+  fixture.bytes[fixture.Entry(30).pc_address + 0xA6] = 2;
+  fixture.Seal();
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  const auto areas = zelda3::CollectOverworldAreaGfxChecked(rom);
+  ASSERT_TRUE(areas.ok()) << areas.status();
+  ASSERT_EQ(areas->size(), 192u);
+  EXPECT_FALSE(zelda3::BuildGfxSheetInventory(rom, {}, {}, {}).ok());
+  EXPECT_EQ(areas->at(0x99).static_graphics[5], 0x47);
+  EXPECT_EQ(areas->at(0xA5).static_graphics[5], 0x48);
+  EXPECT_EQ(areas->at(0xA6).parent, 0xA5);
+  EXPECT_EQ(areas->at(0xA6).static_graphics[5], 0x48);
+  EXPECT_EQ(areas->at(0xBF).world, 2);
+}
+
+TEST(GfxSheetInventoryTest, CorruptNativeDirectoryCannotReportLegacyUsage) {
+  native_overworld::NativeDirectoryFixture fixture;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  rom.mutable_data()[0x147008] = 0xFF;  // Unknown directory revision.
+  EXPECT_FALSE(zelda3::CollectOverworldAreaGfxChecked(rom).ok());
+  EXPECT_TRUE(zelda3::CollectOverworldAreaGfx(rom).empty());
+  EXPECT_FALSE(zelda3::BuildGfxSheetInventory(rom, {}, {}, {}).ok());
 }
 
 // The cheap area collector must report what `overworld-describe-map` reports
@@ -275,12 +317,13 @@ TEST(GfxSheetInventoryRomTest, AreaCollectorMatchesTheBuiltOverworld) {
     if (rom.size() < 0x200000) {
       rom.Expand(0x200000);
     }
+    rom.EnableExperimentalPageTile16();  // Explicitly admit revision-5 fixtures.
     const auto areas = zelda3::CollectOverworldAreaGfx(rom);
-    ASSERT_EQ(areas.size(), static_cast<size_t>(zelda3::kNumOverworldAreas));
-
     zelda3::Overworld overworld(&rom);
     const absl::Status load = overworld.Load(&rom);
     ASSERT_TRUE(load.ok()) << load;
+    ASSERT_EQ(areas.size(),
+              static_cast<size_t>(overworld.materialized_map_count()));
     for (const auto& [id, info] : areas) {
       ASSERT_TRUE(overworld.EnsureMapBuilt(id).ok());
       const auto* map = overworld.overworld_map(id);

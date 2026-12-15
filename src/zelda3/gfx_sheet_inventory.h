@@ -128,9 +128,12 @@ absl::StatusOr<GfxSheetInventory> BuildGfxSheetInventory(
     const std::map<int, RoomGfxInfo>& rooms,
     const GfxSheetInventoryOptions& options = {});
 
-/// Area graphics for all 160 overworld areas at game state 0 (the values
-/// `z3ed overworld-describe-map` reports). Constructs each OverworldMap and
-/// runs LoadAreaGraphics(); no map tiles are decompressed.
+/// State-0 sheets and all sprite groups for each materialized area. Native
+/// layouts supply their own properties and capacity. No terrain is decoded.
+absl::StatusOr<std::map<int, OverworldAreaGfxInfo>>
+CollectOverworldAreaGfxChecked(Rom& rom, GameData* game_data = nullptr);
+
+/// Compatibility accessor. Returns an empty map on inspection failure.
 std::map<int, OverworldAreaGfxInfo> CollectOverworldAreaGfx(
     Rom& rom, GameData* game_data = nullptr);
 
