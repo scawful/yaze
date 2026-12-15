@@ -228,8 +228,15 @@ void GfxGroupEditor::DrawSpritesetUsage(int id) {
     usage_rooms_ = zelda3::CollectRoomGfx(*rom_);
     usage_rom_ = rom_;
   }
-  if (!usage_areas_.has_value() || !usage_rooms_.has_value()) {
+  if (!rom_ || !rom_->is_loaded() || !usage_areas_.has_value() ||
+      !usage_rooms_.has_value()) {
     ImGui::TextDisabled(tr("Load a ROM to see usage."));
+    ImGui::TreePop();
+    return;
+  }
+  if (usage_areas_->empty()) {
+    ImGui::TextDisabled("%s", tr("Overworld graphics data unavailable. Check "
+                                 "the ROM layout and refresh."));
     ImGui::TreePop();
     return;
   }

@@ -329,9 +329,13 @@ std::map<int, OverworldAreaGfxInfo> CollectOverworldAreaGfx(
   return *std::move(areas);
 }
 
-absl::StatusOr<std::map<int, OverworldAreaGfxInfo>>
-CollectOverworldAreaGfxChecked(Rom& rom, GameData* game_data) {
-  std::map<int, OverworldAreaGfxInfo> areas;
+namespace {
+
+// All graphics reports must see the same pages and inherited properties.
+// Return the number of pages for which no metadata could be inspected.
+template <typename Visitor>
+absl::StatusOr<int> VisitStoredAreas(Rom& rom, GameData* game_data,
+                                     Visitor visit) {
   if (!rom.is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
@@ -346,6 +350,48 @@ CollectOverworldAreaGfxChecked(Rom& rom, GameData* game_data) {
           ? std::make_shared<const rom::LyraLayoutInspection>(std::move(layout))
           : nullptr;
   const int count = native ? native->capacity : kNumOverworldAreas;
+  // A partial ROM may still have usable dungeon room headers.
+  if (!native && rom.size() < (OverworldVersionHelper::GetVersion(rom) ==
+                                       OverworldVersion::kVanilla
+                                   ? 0x100000u
+                                   : 0x200000u)) {
+    return count;
+  }
+  for (int index = 0; index < count; ++index) {
+    if (native) {
+      ASSIGN_OR_RETURN(auto map, OverworldMap::CreateFromLayout(
+                                     index, &rom, game_data, native));
+      visit(index, map);
+    } else {
+      OverworldMap map(index, &rom, game_data);
+      visit(index, map);
+    }
+  }
+  return 0;
+}
+
+template <typename Visitor>
+absl::StatusOr<int> VisitGroupAreas(Rom& rom, GameData& game_data,
+                                    const Overworld* live, Visitor visit) {
+  if (!live || !live->is_loaded()) {
+    return VisitStoredAreas(rom, &game_data, visit);
+  }
+  int unavailable = 0;
+  for (int id = 0; id < live->materialized_map_count(); ++id) {
+    if (const auto* map = live->overworld_map(id)) {
+      visit(id, *map);
+    } else {
+      ++unavailable;
+    }
+  }
+  return unavailable;
+}
+
+}  // namespace
+
+absl::StatusOr<std::map<int, OverworldAreaGfxInfo>>
+CollectOverworldAreaGfxChecked(Rom& rom, GameData* game_data) {
+  std::map<int, OverworldAreaGfxInfo> areas;
   auto collect = [&](int index, OverworldMap& map) {
     map.set_game_state(0);
     map.LoadAreaGraphics();
@@ -362,15 +408,11 @@ CollectOverworldAreaGfxChecked(Rom& rom, GameData* game_data) {
     info.subscreen_overlay = map.subscreen_overlay();
     areas[index] = info;
   };
-  for (int index = 0; index < count; ++index) {
-    if (native) {
-      ASSIGN_OR_RETURN(auto map, OverworldMap::CreateFromLayout(
-                                     index, &rom, game_data, native));
-      collect(index, map);
-    } else {
-      OverworldMap map(index, &rom, game_data);
-      collect(index, map);
-    }
+  ASSIGN_OR_RETURN(const int unavailable,
+                   VisitStoredAreas(rom, game_data, collect));
+  if (unavailable != 0) {
+    return absl::FailedPreconditionError(
+        "Incomplete overworld graphics metadata");
   }
   return areas;
 }
@@ -462,34 +504,13 @@ absl::StatusOr<RoomsetUsageReport> DescribeRoomsetUsage(
 
   std::map<int, OverworldAreaGfxInfo> scanned_areas;
   std::map<int, OverworldRoomsetSource> sources;
-  // A metadata-only map constructor needs a complete vanilla image or the
-  // expanded metadata tables. Short ROMs can still report room references.
-  const bool can_scan_rom =
-      rom.size() >=
-      (OverworldVersionHelper::GetVersion(rom) == OverworldVersion::kVanilla
-           ? 0x100000u
-           : 0x200000u);
-  if (report.uses_live_overworld) {
-    for (int id = 0; id < kNumOverworldAreas; ++id) {
-      const auto* map = live_overworld->overworld_map(id);
-      if (!map) {
-        continue;
-      }
-      OverworldAreaGfxInfo info;
-      info.area_graphics = map->area_graphics();
-      scanned_areas.emplace(id, info);
-      sources.emplace(id, map->roomset_source());
-    }
-  } else if (can_scan_rom) {
-    for (int id = 0; id < kNumOverworldAreas; ++id) {
-      OverworldMap map(id, &rom, &game_data);
-      OverworldAreaGfxInfo info;
-      info.area_graphics = map.area_graphics();
-      scanned_areas.emplace(id, info);
-      sources.emplace(id, map.roomset_source());
-    }
-  }
-  report.unscanned_ow_areas = kNumOverworldAreas - scanned_areas.size();
+  auto record_area = [&](int id, const OverworldMap& map) {
+    scanned_areas[id].area_graphics = map.area_graphics();
+    sources.emplace(id, map.roomset_source());
+  };
+  ASSIGN_OR_RETURN(
+      report.unscanned_ow_areas,
+      VisitGroupAreas(rom, game_data, live_overworld, record_area));
 
   const GfxGroupUsage raw =
       FindRoomsetUsage(roomset, scanned_areas, scanned_rooms);
@@ -574,14 +595,7 @@ absl::StatusOr<MainGroupUsageReport> DescribeMainGroupUsage(
   }
   report.unscanned_rooms = room_count - scanned_rooms;
 
-  const bool can_scan_rom =
-      rom.size() >=
-      (OverworldVersionHelper::GetVersion(rom) == OverworldVersion::kVanilla
-           ? 0x100000u
-           : 0x200000u);
-  int scanned_ow_areas = 0;
   auto record_area = [&](int id, const OverworldMap& map) {
-    ++scanned_ow_areas;
     const auto provenance = map.MainSlotProvenance(slot);
     if (provenance.main_group_id != group) {
       return;
@@ -599,19 +613,9 @@ absl::StatusOr<MainGroupUsageReport> DescribeMainGroupUsage(
         break;
     }
   };
-  if (report.uses_live_overworld) {
-    for (int id = 0; id < kNumOverworldAreas; ++id) {
-      if (const auto* map = live_overworld->overworld_map(id)) {
-        record_area(id, *map);
-      }
-    }
-  } else if (can_scan_rom) {
-    for (int id = 0; id < kNumOverworldAreas; ++id) {
-      OverworldMap map(id, &rom, &game_data);
-      record_area(id, map);
-    }
-  }
-  report.unscanned_ow_areas = kNumOverworldAreas - scanned_ow_areas;
+  ASSIGN_OR_RETURN(
+      report.unscanned_ow_areas,
+      VisitGroupAreas(rom, game_data, live_overworld, record_area));
   return report;
 }
 

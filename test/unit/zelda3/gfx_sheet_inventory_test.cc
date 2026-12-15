@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +20,7 @@
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/game_data.h"
 #include "zelda3/overworld/overworld.h"
 
 namespace yaze::test {
@@ -290,6 +292,18 @@ TEST(GfxSheetInventoryTest, NativeSheetUsageIncludesTailAndInheritedPages) {
   EXPECT_EQ(areas->at(0xA6).parent, 0xA5);
   EXPECT_EQ(areas->at(0xA6).static_graphics[5], 0x48);
   EXPECT_EQ(areas->at(0xBF).world, 2);
+
+  zelda3::GameData data;
+  data.gfx_groups_loaded = true;
+  const int roomset = areas->at(0xA5).area_graphics;
+  auto room_usage = zelda3::DescribeRoomsetUsage(rom, data, roomset, {});
+  ASSERT_TRUE(room_usage.ok()) << room_usage.status();
+  EXPECT_EQ(room_usage->unscanned_ow_areas, 0);
+  EXPECT_TRUE(std::ranges::contains(room_usage->overridden_ow_areas, 0xA5));
+  auto main_usage = zelda3::DescribeMainGroupUsage(rom, data, 0x20, 5, {});
+  ASSERT_TRUE(main_usage.ok()) << main_usage.status();
+  EXPECT_EQ(main_usage->unscanned_ow_areas, 0);
+  EXPECT_TRUE(std::ranges::contains(main_usage->overridden_ow_areas, 0xA6));
 }
 
 TEST(GfxSheetInventoryTest, CorruptNativeDirectoryCannotReportLegacyUsage) {
@@ -324,6 +338,18 @@ TEST(GfxSheetInventoryRomTest, AreaCollectorMatchesTheBuiltOverworld) {
     ASSERT_TRUE(load.ok()) << load;
     ASSERT_EQ(areas.size(),
               static_cast<size_t>(overworld.materialized_map_count()));
+    if (areas.contains(0xA5) && !overworld.is_lyra_preview()) {
+      zelda3::GameData data;
+      data.gfx_groups_loaded = true;
+      const auto* map = overworld.overworld_map(0xA5);
+      ASSERT_NE(map, nullptr);
+      auto main = zelda3::DescribeMainGroupUsage(
+          rom, data, map->MainSlotProvenance(5).main_group_id, 5, {}, {},
+          &overworld);
+      ASSERT_TRUE(main.ok()) << main.status();
+      EXPECT_TRUE(main->uses_live_overworld);
+      EXPECT_TRUE(std::ranges::contains(main->overridden_ow_areas, 0xA5));
+    }
     for (const auto& [id, info] : areas) {
       ASSERT_TRUE(overworld.EnsureMapBuilt(id).ok());
       const auto* map = overworld.overworld_map(id);
