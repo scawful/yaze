@@ -166,23 +166,22 @@ absl::Status ValidateObjectStreamHeaderManifestConflicts(
   return ValidateManifestWriteRanges(context.manifest, ranges);
 }
 
-absl::StatusOr<std::vector<std::pair<uint32_t, uint32_t>>>
-CollectRoomHeaderWriteRanges(const Rom& rom, int room_id) {
+constexpr uint32_t kSpritesetOffset = 3;
+
+absl::StatusOr<zelda3::Room::StagedRanges> CollectRoomHeaderWriteRanges(
+    const Rom& rom, int room_id, bool native_spriteset) {
   ASSIGN_OR_RETURN(const uint32_t header_pc,
                    ResolveRoomHeaderPcStrict(rom, room_id));
 
   ASSIGN_OR_RETURN(const uint32_t message_pc,
                    zelda3::ResolveRoomMessageIdPc(rom.vector(), room_id));
 
-  return std::vector<std::pair<uint32_t, uint32_t>>{
-      {header_pc, header_pc + 14u}, {message_pc, message_pc + 2u}};
-}
-
-absl::Status ValidateRoomHeaderManifestConflicts(
-    const Rom& rom, int room_id, const core::HackManifest& manifest) {
-  std::vector<std::pair<uint32_t, uint32_t>> ranges;
-  ASSIGN_OR_RETURN(ranges, CollectRoomHeaderWriteRanges(rom, room_id));
-  return ValidateManifestWriteRanges(manifest, ranges);
+  if (native_spriteset && header_pc < message_pc + 2u &&
+      message_pc < header_pc + 14u) {
+    return absl::FailedPreconditionError("Room header overlaps message word");
+  }
+  return zelda3::Room::StagedRanges{{header_pc, header_pc + 14u},
+                                    {message_pc, message_pc + 2u}};
 }
 
 // Merge stop tiles from |existing| into |generated| without overwriting
@@ -1302,7 +1301,9 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
       prop == "effect" || prop == "tag1" || prop == "tag2" ||
       prop == "holewarp" || prop == "dark" || stair_index >= 0;
   const int property_max = is_layout ? 0x07 : (is_floor ? 0x0F : 0xFF);
-  if ((is_object_stream_header || stair_index >= 0) &&
+  const bool native_spriteset =
+      prop == "spriteset" && IsNativeDungeonLayout(*rom);
+  if ((is_object_stream_header || stair_index >= 0 || native_spriteset) &&
       (parsed_value < 0 || parsed_value > property_max)) {
     const absl::Status property_status =
         absl::InvalidArgumentError(absl::StrFormat(
@@ -1323,6 +1324,8 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
   }
 
   std::optional<RoomPropertyManifestContext> manifest_context;
+  zelda3::Room::StagedRanges header_ranges;
+  zelda3::Room::StagedRanges selector_ranges;
   if (is_object_stream_header || is_room_header) {
     auto context_or =
         LoadRoomPropertyManifestContext(parser, is_object_stream_header);
@@ -1333,13 +1336,30 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
       return context_or.status();
     }
     manifest_context = std::move(context_or).value();
+    if (is_room_header && (manifest_context.has_value() || native_spriteset)) {
+      auto resolved =
+          CollectRoomHeaderWriteRanges(*rom, room_id, native_spriteset);
+      if (!resolved.ok()) {
+        formatter.AddField("status", "error");
+        formatter.AddField("error", std::string(resolved.status().message()));
+        formatter.EndObject();
+        return resolved.status();
+      }
+      header_ranges = std::move(resolved).value();
+      if (native_spriteset) {
+        const uint32_t selector =
+            header_ranges.front().first + kSpritesetOffset;
+        selector_ranges.emplace_back(selector, selector + 1u);
+      }
+    }
     if (manifest_context.has_value()) {
       const absl::Status manifest_status =
           is_object_stream_header
               ? ValidateObjectStreamHeaderManifestConflicts(*rom, room_id,
                                                             *manifest_context)
-              : ValidateRoomHeaderManifestConflicts(*rom, room_id,
-                                                    manifest_context->manifest);
+              : ValidateManifestWriteRanges(
+                    manifest_context->manifest,
+                    native_spriteset ? selector_ranges : header_ranges);
       if (!manifest_status.ok()) {
         formatter.AddField("status", "error");
         formatter.AddField("error", std::string(manifest_status.message()));
@@ -1438,13 +1458,22 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
     auto ranges = is_object_stream_header ? room.StageObjectStreamHeaderSave(
                                                 allocator_layout, candidate)
                                           : room.StageRoomHeaderSave(candidate);
+    // Use the full encoder as a validation pass only. Require its addresses
+    // to agree with strict resolution, even for an unchanged selector.
+    if (ranges.ok() && native_spriteset &&
+        (*ranges != header_ranges ||
+         candidate[selector_ranges.front().first] != parsed_value)) {
+      ranges = absl::FailedPreconditionError(
+          "Staged spriteset does not match the resolved room header");
+    }
     if (ranges.ok() && is_room_header) {
       // The header is re-encoded from decoded fields; refuse if that would
       // change any byte besides the edited field.
       const std::map<std::string, uint32_t> kHeaderOffset = {
-          {"palette", 1}, {"blockset", 2}, {"spriteset", 3}, {"effect", 4},
-          {"tag1", 5},    {"tag2", 6},     {"holewarp", 9},  {"dark", 0},
-          {"stair1", 10}, {"stair2", 11},  {"stair3", 12},   {"stair4", 13}};
+          {"palette", 1},  {"blockset", 2}, {"spriteset", kSpritesetOffset},
+          {"effect", 4},   {"tag1", 5},     {"tag2", 6},
+          {"holewarp", 9}, {"dark", 0},     {"stair1", 10},
+          {"stair2", 11},  {"stair3", 12},  {"stair4", 13}};
       const uint32_t field_pc = ranges->front().first + kHeaderOffset.at(prop);
       for (size_t pc = 0; pc < candidate.size(); ++pc) {
         if (candidate[pc] != baseline[pc] && pc != field_pc) {
@@ -1462,7 +1491,8 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
       return ranges.status();
     }
     const absl::Status native_status = CommitNativeDungeonCandidate(
-        rom, baseline, std::move(candidate), *ranges,
+        rom, baseline, std::move(candidate),
+        native_spriteset ? selector_ranges : *ranges,
         manifest_context.has_value() ? &manifest_context->manifest : nullptr,
         !dry_run && !parser.HasFlag("mock-rom"), formatter,
         [&](const std::vector<uint8_t>& image) -> absl::Status {

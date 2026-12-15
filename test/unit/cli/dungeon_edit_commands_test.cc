@@ -2164,6 +2164,114 @@ TEST(DungeonEditCommandsTest, SetRoomPropertyExplicitDryRunPreservesRom) {
   }
 }
 
+TEST(DungeonNativeObjectRouteTest, SpritesetPlansOnlySelectorWithOwnedMessage) {
+  auto image = NativeObjectRouteImage();
+  image[zelda3::kMessagesIdDungeon] = kRoomMessageSentinel & 0xFF;
+  image[zelda3::kMessagesIdDungeon + 1] = kRoomMessageSentinel >> 8;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(image).ok());
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+  WriteRomFile(rom, cleanup.rom_path);
+  const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+  ScopedFileCleanup manifest(cleanup.rom_path.string() + ".manifest.json");
+  WriteOwnershipOnlyManifest(manifest.file_path, zelda3::kMessagesIdDungeon, 2);
+
+  // Other room properties still use the complete header save footprint.
+  {
+    handlers::DungeonSetRoomPropertyCommandHandler handler;
+    std::string output;
+    const auto status = handler.Run(
+        {"--room=0x00", "--property=tag1", "--value=0x32",
+         "--manifest=" + manifest.file_path.string(), "--format=json"},
+        &rom, &output);
+    EXPECT_TRUE(absl::IsPermissionDenied(status)) << status << output;
+    ExpectRomFailedClosed(output, rom, baseline);
+  }
+
+  for (const bool preview : {true, false}) {
+    handlers::DungeonSetRoomPropertyCommandHandler handler;
+    std::string output;
+    std::vector<std::string> args = {
+        "--room=0x00", "--property=spriteset", "--value=0x39",
+        "--manifest=" + manifest.file_path.string(), "--format=json"};
+    if (preview)
+      args.push_back("--dry-run");
+    const auto status = handler.Run(args, &rom, &output);
+    ASSERT_TRUE(status.ok()) << status << output;
+    const auto report =
+        nlohmann::json::parse(output).at("Dungeon Room Property Set");
+    EXPECT_EQ(report.at("changed_bytes"), 1);
+    const auto& ranges = report.at("write_ranges");
+    ASSERT_EQ(ranges.size(), 1u);
+    EXPECT_EQ(ranges.at(0).at("begin"), "0x021003");
+    EXPECT_EQ(ranges.at(0).at("end"), "0x021004");
+    if (preview) {
+      ExpectRomFailedClosed(output, rom, baseline);
+    } else {
+      EXPECT_EQ(report.at("verified_reload"), true);
+      auto expected = baseline.bytes;
+      expected[kRoomHeaderDataPc + 3] = 0x39;
+      EXPECT_EQ(rom.vector(), expected);
+      EXPECT_EQ(ReadFile(cleanup.rom_path), expected);
+    }
+  }
+}
+
+TEST(DungeonNativeObjectRouteTest, SpritesetRefusesOwnedSelectorEvenOnNoOp) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(NativeObjectRouteImage()).ok());
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+  WriteRomFile(rom, cleanup.rom_path);
+  const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+  ScopedFileCleanup manifest(cleanup.rom_path.string() + ".manifest.json");
+  WriteOwnershipOnlyManifest(manifest.file_path, kRoomHeaderDataPc + 3);
+  for (const bool preview : {true, false}) {
+    for (const std::string value : {"0x39", "0x33"}) {
+      handlers::DungeonSetRoomPropertyCommandHandler handler;
+      std::string output;
+      std::vector<std::string> args = {
+          "--room=0x00", "--property=spriteset", "--value=" + value,
+          "--manifest=" + manifest.file_path.string(), "--format=json"};
+      if (preview)
+        args.push_back("--dry-run");
+      const auto status = handler.Run(args, &rom, &output);
+      EXPECT_TRUE(absl::IsPermissionDenied(status)) << status << output;
+      ExpectRomFailedClosed(output, rom, baseline);
+    }
+  }
+}
+
+TEST(DungeonNativeObjectRouteTest, SpritesetRejectsMalformedHeaderAndOverflow) {
+  for (const bool malformed : {true, false}) {
+    auto image = NativeObjectRouteImage();
+    if (malformed) {
+      image[kRoomHeaderPointerTablePc] = 0;
+      image[kRoomHeaderPointerTablePc + 1] = 0;
+    }
+    Rom rom;
+    ASSERT_TRUE(rom.LoadFromData(image).ok());
+    ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+    rom.set_filename(cleanup.rom_path.string());
+    rom.set_dirty(false);
+    WriteRomFile(rom, cleanup.rom_path);
+    const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+    handlers::DungeonSetRoomPropertyCommandHandler handler;
+    std::string output;
+    const auto status = handler.Run(
+        {"--room=0x00", "--property=spriteset",
+         malformed ? "--value=0x39" : "--value=0x139", "--format=json"},
+        &rom, &output);
+    EXPECT_EQ(status.code(), malformed ? absl::StatusCode::kFailedPrecondition
+                                       : absl::StatusCode::kInvalidArgument)
+        << status << output;
+    ExpectRomFailedClosed(output, rom, baseline);
+  }
+}
+
 TEST(DungeonNativeObjectRouteTest, RoomPropertyChangesOneHeaderByte) {
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(NativeObjectRouteImage()).ok());
