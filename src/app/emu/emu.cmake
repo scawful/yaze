@@ -57,27 +57,26 @@ if(YAZE_BUILD_EMU AND NOT YAZE_MINIMAL_BUILD AND NOT YAZE_PLATFORM_IOS)
   )
   # Link the headless emulator core instead of the interactive frontend so this
   # harness never pulls in ImGui, yaze_emulator_ui, or yaze_app_core_lib.
-  # On Linux static links, rescan the core/zelda3/rom archive cycle.
+  target_link_libraries(yaze_emu_test PRIVATE
+    yaze_emulator_core
+    absl::flags
+    absl::flags_parse
+    absl::status
+    absl::strings
+  )
+  # On Linux static links, rescan the core/zelda3/rom/util archive cycle after
+  # CMake's transitive expansion using exact archive files so CMake does not
+  # re-emit cyclic targets after --end-group.
   if(UNIX AND NOT APPLE)
     target_link_libraries(yaze_emu_test PRIVATE
       -Wl,--start-group
-      yaze_emulator_core
-      yaze_core_lib
-      yaze_zelda3
-      yaze_rom
+      $<TARGET_FILE:yaze_emulator_core>
+      $<TARGET_FILE:yaze_core_lib>
+      $<TARGET_FILE:yaze_zelda3>
+      $<TARGET_FILE:yaze_rom>
+      $<TARGET_FILE:yaze_util>
       -Wl,--end-group
-      absl::flags
-      absl::flags_parse
-      absl::status
-      absl::strings
-    )
-  else()
-    target_link_libraries(yaze_emu_test PRIVATE
-      yaze_emulator_core
-      absl::flags
-      absl::flags_parse
-      absl::status
-      absl::strings
+      ${ABSL_TARGETS}
     )
   endif()
   
