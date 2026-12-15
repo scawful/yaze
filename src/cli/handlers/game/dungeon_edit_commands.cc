@@ -8,6 +8,7 @@
 
 #include "absl/strings/match.h"
 #include "cli/handlers/game/dungeon_room_states_commands.h"
+#include "zelda3/dungeon/dungeon_torch_codec.h"
 #include "zelda3/dungeon/room_state_manifest.h"
 
 namespace yaze {
@@ -1858,6 +1859,156 @@ absl::Status DungeonSetCollisionTileCommandHandler::Execute(
     if (!save_status.ok()) {
       formatter.EndObject();
       return save_status;
+    }
+  }
+
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
+// ============================================================================
+// dungeon-move-torch
+// ============================================================================
+
+absl::Status DungeonMoveTorchCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  RETURN_IF_ERROR(
+      parser.RequireArgs({"room", "from-x", "from-y", "to-x", "to-y"}));
+  for (const char* name : {"from-x", "from-y", "to-x", "to-y"}) {
+    ASSIGN_OR_RETURN(const int coord, GetRequiredInt(parser, name));
+    if (coord < 0 || coord > 62) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("--%s must be in range 0..62 (got %d)", name, coord));
+    }
+  }
+  if (parser.GetString("layer").has_value()) {
+    ASSIGN_OR_RETURN(const int layer, GetRequiredInt(parser, "layer"));
+    if (layer != 0 && layer != 1) {
+      return absl::InvalidArgumentError("--layer must be 0 or 1");
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status DungeonMoveTorchCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  ASSIGN_OR_RETURN(const std::string room_str,
+                   GetRequiredString(parser, "room"));
+  int room_id = 0;
+  if (!ParseHexString(room_str, &room_id)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid room ID: %s", room_str));
+  }
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
+  ASSIGN_OR_RETURN(const int from_x, GetRequiredInt(parser, "from-x"));
+  ASSIGN_OR_RETURN(const int from_y, GetRequiredInt(parser, "from-y"));
+  ASSIGN_OR_RETURN(const int to_x, GetRequiredInt(parser, "to-x"));
+  ASSIGN_OR_RETURN(const int to_y, GetRequiredInt(parser, "to-y"));
+  const bool filter_layer = parser.GetString("layer").has_value();
+  const int expected_layer =
+      filter_layer ? GetRequiredInt(parser, "layer").value_or(0) : -1;
+  const bool do_write = parser.HasFlag("write");
+
+  RETURN_IF_ERROR(zelda3::ValidateDungeonTorchTable(*rom, room_id));
+
+  zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
+  room.LoadTorches();
+
+  auto& objects = room.GetTileObjects();
+  int match_index = -1;
+  for (int i = 0; i < static_cast<int>(objects.size()); ++i) {
+    const auto& obj = objects[i];
+    if ((obj.options() & zelda3::ObjectOption::Torch) ==
+        zelda3::ObjectOption::Nothing) {
+      continue;
+    }
+    const int obj_layer = static_cast<int>(obj.GetLayerValue()) & 0x01;
+    if (obj.x() == to_x && obj.y() == to_y &&
+        (!filter_layer || obj_layer == expected_layer) &&
+        !(from_x == to_x && from_y == to_y)) {
+      return absl::AlreadyExistsError(absl::StrFormat(
+          "Room 0x%02X already has a lightable torch at (%d,%d)", room_id, to_x,
+          to_y));
+    }
+    if (obj.x() == from_x && obj.y() == from_y &&
+        (!filter_layer || obj_layer == expected_layer)) {
+      if (match_index != -1) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Multiple torches matched (%d,%d) in room 0x%02X; pass --layer",
+            from_x, from_y, room_id));
+      }
+      match_index = i;
+    }
+  }
+  if (match_index < 0) {
+    return absl::NotFoundError(
+        absl::StrFormat("No lightable torch found at (%d,%d) in room 0x%02X",
+                        from_x, from_y, room_id));
+  }
+
+  auto& torch_obj = objects[match_index];
+  const int torch_layer = static_cast<int>(torch_obj.GetLayerValue()) & 0x01;
+  const bool torch_lit = torch_obj.id_ == 0x0151;
+  const uint8_t torch_reserved = torch_obj.torch_reserved_bit();
+
+  torch_obj.set_x(static_cast<uint8_t>(to_x));
+  torch_obj.set_y(static_cast<uint8_t>(to_y));
+  room.MarkTorchesDirty();
+
+  const int room_count = zelda3::ResolveRoomCount(rom);
+  auto lookup = [&](int id) -> const zelda3::Room* {
+    return id == room_id ? &room : nullptr;
+  };
+  ASSIGN_OR_RETURN(const auto write_ranges,
+                   zelda3::GetTorchSaveWriteRanges(rom, room_count, lookup));
+
+  formatter.BeginObject("Move Torch");
+  formatter.AddHexField("room_id", room_id, 2);
+  formatter.AddField("from_x", from_x);
+  formatter.AddField("from_y", from_y);
+  formatter.AddField("to_x", to_x);
+  formatter.AddField("to_y", to_y);
+  formatter.AddField("draw_layer", torch_layer);
+  formatter.AddField("lit", torch_lit);
+  formatter.AddField("reserved_bit", static_cast<int>(torch_reserved));
+  formatter.AddField("mode", do_write ? "write" : "dry-run");
+  formatter.BeginArray("write_ranges");
+  for (const auto& [begin, end] : write_ranges) {
+    formatter.BeginObject();
+    formatter.AddHexField("begin", begin, 6);
+    formatter.AddHexField("end", end, 6);
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+
+  if (do_write) {
+    auto save_status = MutateAndSaveRomWithBackup(rom, formatter, [&]() {
+      return zelda3::SaveAllTorches(rom, room_count, lookup);
+    });
+    if (!save_status.ok()) {
+      formatter.EndObject();
+      return save_status;
+    }
+    Rom verify_rom;
+    RETURN_IF_ERROR(verify_rom.LoadFromFile(rom->filename()));
+    zelda3::Room verify_room = zelda3::LoadRoomFromRom(&verify_rom, room_id);
+    verify_room.LoadTorches();
+    bool verified = false;
+    for (const auto& obj : verify_room.GetTileObjects()) {
+      if ((obj.options() & zelda3::ObjectOption::Torch) !=
+              zelda3::ObjectOption::Nothing &&
+          obj.x() == to_x && obj.y() == to_y &&
+          (static_cast<int>(obj.GetLayerValue()) & 0x01) == torch_layer) {
+        verified = true;
+        break;
+      }
+    }
+    formatter.AddField("verified_reload", verified);
+    if (!verified) {
+      formatter.EndObject();
+      return absl::InternalError(
+          "Disk readback failed to verify moved torch coordinates");
     }
   }
 
