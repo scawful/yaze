@@ -159,23 +159,27 @@ SpcSerializer::SerializeSongFromSegment(const MusicSong& song,
 std::vector<uint8_t> SpcSerializer::SerializeTrack(const MusicTrack& track) {
   std::vector<uint8_t> data;
   uint8_t current_duration = 0;
+  bool ended = false;
 
   for (const auto& event : track.events) {
     switch (event.type) {
       case TrackEvent::Type::Note: {
         auto note_bytes = SerializeNote(event.note, &current_duration);
         data.insert(data.end(), note_bytes.begin(), note_bytes.end());
+        ended = false;
         break;
       }
 
       case TrackEvent::Type::Command: {
         auto cmd_bytes = SerializeCommand(event.command);
         data.insert(data.end(), cmd_bytes.begin(), cmd_bytes.end());
+        ended = false;
         break;
       }
 
       case TrackEvent::Type::End:
         data.push_back(kTrackEnd);
+        ended = true;
         break;
 
       default:
@@ -183,8 +187,8 @@ std::vector<uint8_t> SpcSerializer::SerializeTrack(const MusicTrack& track) {
     }
   }
 
-  // Ensure track ends with end marker
-  if (data.empty() || data.back() != kTrackEnd) {
+  // A note or command can end in a zero byte without ending the track.
+  if (!ended) {
     data.push_back(kTrackEnd);
   }
 
