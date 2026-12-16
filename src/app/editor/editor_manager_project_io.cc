@@ -2177,7 +2177,14 @@ absl::Status EditorManager::LoadProjectWithRom(bool allow_dialogs) {
   }
 
   if (auto* rom = GetCurrentRom(); rom && rom->is_loaded()) {
+    const auto previous_hash = current_project_.rom_metadata.expected_hash;
     MaybeAdoptRomHashOnOpen();
+    // A stale hash prevented admission before the session was created. Retry
+    // against the newly recorded identity before the first overworld load.
+    if (!rom->experimental_page_tile16() &&
+        previous_hash != current_project_.rom_metadata.expected_hash) {
+      AdmitProjectSessionPageTile16(*session, rom);
+    }
     MaybeAdoptGraphicsSpecSha1OnOpen(previous_session_count);
     if (IsRomHashMismatch()) {
       toast_manager_.Show(

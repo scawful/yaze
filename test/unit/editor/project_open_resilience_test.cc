@@ -39,6 +39,7 @@
 #include "core/project_workspace.h"
 #include "core/source_artifact_publisher.h"
 #include "editor_test_support.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "imgui/imgui.h"
 #include "oracle_rom_fixture.h"
 #include "rom/rom.h"
@@ -357,6 +358,40 @@ TEST_F(ProjectOpenResilienceTest,
   ASSERT_FALSE(manager_->toast_manager()->GetHistory().empty());
   EXPECT_THAT(manager_->toast_manager()->GetHistory().front().message,
               HasSubstr("expected_hash=00000000"));
+}
+
+TEST_F(ProjectOpenResilienceTest, AdoptedHashAdmitsPageTile16OnFirstOpen) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  fixture.UpgradeToRevision4();
+  fixture.AddAuthoringMetadata();
+  fixture.AddPageTile16();
+  fixture.Seal();
+  const auto sha1 =
+      util::ComputeRomIdentityHashes(fixture.bytes.data(), fixture.bytes.size())
+          .sha1;
+
+  for (bool opted_in : {false, true}) {
+    SCOPED_TRACE(opted_in);
+    const auto folder = root_ / (opted_in ? "enabled" : "disabled");
+    ASSERT_TRUE(fs::create_directories(folder));
+    const auto descriptor = folder / "project.yaze";
+    WriteBytes(folder / "native.sfc", fixture.bytes);
+    WriteText(
+        descriptor,
+        absl::StrFormat(
+            "[project]\nname=Native\nproject_id=page16_%d\n\n"
+            "[files]\nrom_filename=native.sfc\n\n"
+            "[rom]\nrole=dev\nexpected_hash=%s\nadopt_hash_on_open=true\n\n"
+            "[feature_flags]\nexperimental_page_tile16=%s\n",
+            static_cast<int>(opted_in), std::string(40, '2'),
+            opted_in ? "true" : "false"));
+
+    ASSERT_OK(manager_->OpenRomOrProject(descriptor.string()));
+    ASSERT_NE(manager_->GetCurrentRom(), nullptr);
+    EXPECT_EQ(manager_->GetCurrentProject()->rom_metadata.expected_hash, sha1);
+    EXPECT_EQ(manager_->GetCurrentRom()->experimental_page_tile16(), opted_in);
+    ResetManager();
+  }
 }
 
 TEST_F(ProjectOpenResilienceTest,
