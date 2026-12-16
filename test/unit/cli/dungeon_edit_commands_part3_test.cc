@@ -1587,6 +1587,55 @@ void InitializeOosrV2ObjectDoorRom(Rom* rom) {
 
 }  // namespace
 
+TEST(DungeonEditCommandsTest, SplitRoomsHaveNoWritablePotSlot) {
+  Rom rom;
+  InitializeOosrV2ObjectDoorRom(&rom);
+  SetPotItemBankOperand(&rom, 1);
+  SetRoomPotItemPointer(&rom, 0x13F, 0xE000);
+  auto* bytes = rom.mutable_data();
+  bytes[0xE000] = bytes[0xE001] = 0xFF;
+  SetRoomPotItemPointer(&rom, 0x140, 0xE000);
+  const int past = zelda3::kRoomItemsPointers + 2 * 0x14C;
+  bytes[past] = 8;
+  bytes[past + 1] = 9;
+  rom.set_dirty(false);
+  const auto before = rom.vector();
+  handlers::DungeonListPotItemsCommandHandler list;
+  handlers::DungeonSetPotItemCommandHandler set;
+  handlers::DungeonAppendPotItemCommandHandler append;
+  std::string output;
+  ASSERT_TRUE(list.Run({"--room=0x13F", "--format=json"}, &rom, &output).ok());
+  EXPECT_EQ(
+      nlohmann::json::parse(output).at("Dungeon Pot Items").at("stream_pc"),
+      "0x00E000");
+  for (const std::string arg : {"--room=0x140", "--room=0x14C"}) {
+    output.clear();
+    const auto status = list.Run({arg, "--format=json"}, &rom, &output);
+    ASSERT_TRUE(status.ok()) << status;
+    const auto row = nlohmann::json::parse(output).at("Dungeon Pot Items");
+    EXPECT_TRUE(row.at("implicit_empty").get<bool>());
+    EXPECT_FALSE(row.contains("pointer_slot_pc"));
+    EXPECT_TRUE(row.at("items").empty());
+    const auto overwrite =
+        set.Run({arg, "--index=0", "--expect-position=0", "--expect-item=0",
+                 "--item=1", "--manifest=unused.json"},
+                &rom, &output);
+    const auto add =
+        append.Run({arg, "--x=1", "--y=1", "--item=1", "--expect-count=0",
+                    "--expect-stream-sha256=" + std::string(64, '0'),
+                    "--manifest=unused.json"},
+                   &rom, &output);
+    for (const auto& denied : {overwrite, add}) {
+      EXPECT_EQ(denied.code(), absl::StatusCode::kFailedPrecondition);
+      EXPECT_EQ(denied.message(), "Room has no pot-item pointer slot");
+    }
+  }
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+  bytes[zelda3::kRoomItemsPointers + 2 * 0x13F + 1] = 9;
+  EXPECT_FALSE(list.Run({"--room=0x13F"}, &rom, &output).ok());
+}
+
 TEST(DungeonEditCommandsTest,
      OosrV2ObjectBootstrapHouseExitStackingAndDoorRemoval) {
   Rom rom;
