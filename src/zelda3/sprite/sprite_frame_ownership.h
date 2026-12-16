@@ -26,6 +26,8 @@ struct FrameOwnershipRequest {
   std::string requirements_path;
   std::string evidence_path;
   std::string pose_source;
+  // The room header alone does not identify the world of entry.
+  std::optional<uint8_t> saved_world;
 };
 
 struct FrameOwnershipReport {
@@ -34,13 +36,15 @@ struct FrameOwnershipReport {
 };
 
 // The optional evidence document contains one actor's OAM and a final writer
-// per observed 8x8 tile. It is never used to rewrite room bindings.
+// per observed 8x8 tile. A verified pair slot comes from the compiled
+// cartridge. Only a selected or recorded world can enable it.
 absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
     const FrameOwnershipRequest& request, const SpriteLocationContext& context,
     const std::vector<uint8_t>& placements,
     const SpriteRequirementsCatalog* catalog,
     const nlohmann::json* evidence = nullptr,
-    std::optional<uint8_t> header_spriteset = std::nullopt);
+    std::optional<uint8_t> header_spriteset = std::nullopt,
+    std::optional<uint8_t> verified_pair_slot = std::nullopt);
 
 absl::StatusOr<FrameOwnershipReport> InspectSpriteFrame(
     Rom& rom, const FrameOwnershipRequest& request);

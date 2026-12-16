@@ -475,6 +475,7 @@ class SpriteEditor : public Editor {
   std::shared_ptr<GameplayReview> gameplay_review_;
   uint16_t ownership_room_ = 0;
   uint8_t ownership_actor_ = 0;
+  int ownership_world_ = 0;
   std::array<char, 1024> ownership_frame_path_{};
   std::string ownership_snapshot_;
   uint64_t ownership_generation_ = 0;

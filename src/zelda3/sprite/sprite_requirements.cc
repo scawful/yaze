@@ -9,6 +9,7 @@
 
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
+#include "hacks/oracle/fortress_sprite_graphics.h"
 #include "nlohmann/json.hpp"
 #include "rom/snes.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
@@ -73,7 +74,137 @@ class RoomSheetReader {
            Matches(tail + 0x22, {0x8f, 0xff, 0xc2, 0x7e, 0x28, 0x6b});
   }
 
+  // These checks pair the full room load with its scrolling counterpart.
+  // Follow actor pointers instead of recognizing a particular cartridge.
+  bool HasFortressGraphics() const {
+    for (const auto site : {0x028A97, 0x028D10, 0x0294E6})
+      if (Target(site, 0x22) != 0x3A988A)
+        return false;
+    for (const auto site : {0x028286, 0x029BA7, 0x0AEF48})
+      if (Target(site, 0x22) != 0x3A9924)
+        return false;
+    return Target(0x3A988A, 0x22) == 0x00E031 &&
+           Target(0x3A9924, 0x22) == 0x00E19B &&
+           Target(0x00DA6F, 0x22) == 0x23FC00 &&
+           Target(0x00E772, 0x22) == 0xA3FC16 &&
+           Block(0x23FC00, 0x3D,
+                 "915993a6fba37556f6c6bbd25c9b0d2e4033388c4557b6d9c4376a5ad90ff"
+                 "7e1") &&
+           Block(0x6F9700, 0x49,
+                 "1bdba3f7b2617788489f04e3d2b283f8be826d0880e5ee651fd81f6c3ed2f"
+                 "f5c") &&
+           Block(0x6F9800, 0x8F,
+                 "bab1141b643a3fa1a2f1c6c5e78b76b27ee9e847de37735794d0c40479628"
+                 "3eb") &&
+           fortress::MatchesBlock(rom_, fortress::kPair) &&
+           Matches(0x708030, {0x09}) && Matches(0x708098, {0x66, 0xA9, 0x70}) &&
+           fortress::MatchesBlock(rom_, fortress::kGhost) &&
+           Target(0x6F988F, 0x5C) == 0x6BF000 &&
+           Block(0x6BF000, 0x68,
+                 "ba7393550578e109ae2d0576e1110ce8799bfa77ae9e610e58ed1866357dc"
+                 "32e") &&
+           Block(0x6BF0B0, 0xA4,
+                 "8ba3537efec5f151f53cfa556a21b0ea7cf163add5f4926f87f2ca9548984"
+                 "1a6") &&
+           Block(0x708000, 0x9E,
+                 "1bae2aed2f23d571c51b6d86e96822143db9b3e08a0e4d171ec6ffde17400"
+                 "c61") &&
+           KnightReader() && GoriyaReader() && GhostReader();
+  }
+
  private:
+  bool Block(uint32_t address, size_t size, std::string_view sha,
+             std::initializer_list<size_t> relative = {}) const {
+    return fortress::MatchesBlock(rom_, {address, size, sha}, relative);
+  }
+
+  bool KnightReader() const {
+    if (!Matches(0x069283 + 2 * 0x1D, {0xf8, 0xff}) ||
+        !Matches(0x06FFF8, {0x22, 0x00, 0x80, 0x30, 0x60}) ||
+        !Block(
+            0x308000, 0x6E,
+            "1124348f9df9aa2f3697cbcbc21bb726b26bc9d3608cf2cb0bbeccf19f3816bb"))
+      return false;
+    const auto actor = rom_.ReadLong(SnesToPc(0x30806E + 3 * 0x1D));
+    // The live-project port has a shorter dispatch without the Castle
+    // override. These two entry variants share the same Abyss renderer.
+    if (actor.ok() && *actor == 0x30DDF0 &&
+        Block(*actor, 30,
+              "78edf0ab4216c791fa78cb86f877e163b71b83b16dacc4d536d0a9c03c71682"
+              "3") &&
+        Block(
+            0x30E361, 91,
+            "141e248cb31d4140f4f4dfdb08df97b4b75ecf87dd3dde72feea9c155c983ebb"))
+      return KnightEmitter();
+    if (!actor.ok() || (*actor >> 16) != 0x30 ||
+        Target(*actor, 0x5c) != ((*actor + 4) | 0x800000) ||
+        !Matches(*actor + 4,
+                 {0x8b, 0x4b, 0xab, 0xbd, 0xd0, 0x0d, 0xc9, 0x06, 0xd0, 0x07,
+                  0xbd, 0xf0, 0x0d, 0xc9, 0x0a, 0x90, 0x0d}) ||
+        !Matches(*actor + 0x18, {0xb0, 0x08, 0xc0, 0xff, 0xf0, 0x0d}))
+      return false;
+    const auto draw = LocalTarget(*actor + 0x15, 0x20);
+    return Block(draw, 0x55,
+                 "bf68830263421996831b8422c7ddd0a9f8d346772638341818f6491e8ecf8"
+                 "40f",
+                 {0x22}) &&
+           Matches(draw + 0x55, {0x22, 0xe7, 0x9a, 0x6f, 0x18, 0x60}) &&
+           KnightEmitter();
+  }
+
+  bool KnightEmitter() const {
+    return Block(0x6F9AE7, 0x3F,
+                 "a78006f7b5f399e21952dd34c60750ed6fee04b2b05d12931deca4ea0fea7"
+                 "98e") &&
+           Block(0x6F995C, 0x59,
+                 "88f75bfc0fee55b6ccb2197190af0b58d8f3de7d303ba046f755a571c07e3"
+                 "9fe");
+  }
+
+  bool GoriyaReader() const {
+    const auto actor = rom_.ReadLong(SnesToPc(0x30806E + 3 * 0x2C));
+    if (!Matches(0x069283 + 2 * 0x2C, {0xf8, 0xff}) || !actor.ok() ||
+        (*actor >> 16) != 0xB0 ||
+        !Matches(*actor, {0x8b, 0x4b, 0xab, 0xbd, 0xd0, 0x0d, 0xc9, 0x06,
+                          0xd0, 0x07, 0xbd, 0xf0, 0x0d, 0xc9, 0x0a, 0x90,
+                          0x15, 0xbd, 0x30, 0x0e, 0xc9, 0x01, 0xf0, 0x0b}))
+      return false;
+    const auto body = LocalTarget(*actor + 0x18, 0x20);
+    if (body == 0xB0DCBA &&
+        Block(body, 0xDF,
+              "e19afc4f0d1f301871c88ddbeb6cca0bca7ce20c19cbad1d4334abfc02d3ec3"
+              "8") &&
+        Block(
+            0xB0DC6B, 0x4F,
+            "2bc2e918d67277af2fa408d67a84a59116d85feeea21090ab9127ce74b3f47ab"))
+      return true;
+    return Block(body, 0xDF,
+                 "2246fc0096e57e2bd4b3f0c7a779f9ac06dfe741262412a49848448da7a28"
+                 "b5c",
+                 {0x46, 0x71, 0x87, 0x90}) &&
+           Matches(
+               LocalTarget(body + 0x45, 0x20),
+               {0x22, 0x00, 0x97, 0xef, 0xf0, 0x04, 0x38, 0xe9, 0xc0, 0x60});
+  }
+
+  bool GhostReader() const {
+    // Prep caches slot 0. Both emitters must use it.
+    return Matches(0x06865B + 2 * 0xCD, {0xb9, 0x8e}) &&
+           Matches(0x068EB9, {0x22, 0x37, 0x80, 0x30, 0x60}) &&
+           Matches(0x30836B + 3 * 0xCD, {0x21, 0x97, 0x31}) &&
+           Matches(0x069283 + 2 * 0xCD, {0xf8, 0xff}) &&
+           Matches(0x30806E + 3 * 0xCD, {0xce, 0x96, 0x31}) &&
+           Target(0x3196CE, 0x5c) == 0xB3FB60 &&
+           Block(0x319721, 0x48,
+                 "a5b78f4c17b1400483fb6fe3953ada98aa52a178a7218ac19200deb680b55"
+                 "551") &&
+           Block(0x35F800, 0x51,
+                 "a9652a96285da79f1792b159c3749e0bbc41f02b08a58d64102e2807ec557"
+                 "c79") &&
+           Block(0x33FB60, 0x4A0,
+                 "243d881acde9c980fd952c2c296f9179e62f22f41b23646b2a09604c115fa"
+                 "dbf");
+  }
   template <size_t N>
   bool Matches(uint32_t address, const uint8_t (&bytes)[N]) const {
     if (address > 0xffffff || (address & 0x8000) == 0 ||
@@ -91,6 +222,13 @@ class RoomSheetReader {
       return 0;
     const auto dest = rom_.ReadLong(SnesToPc(address & 0x7fffff) + 1);
     return dest.ok() ? *dest : 0;
+  }
+
+  uint32_t LocalTarget(uint32_t address, uint8_t opcode) const {
+    if (!Matches(address, {opcode}) || (address & 0xffff) > 0xfffd)
+      return 0;
+    const auto dest = rom_.ReadWord(SnesToPc(address & 0x7fffff) + 1);
+    return dest.ok() ? (address & 0xff0000) | *dest : 0;
   }
 
   uint32_t Loader(uint32_t initial, uint32_t scroll, uint32_t tail) const {
@@ -1022,6 +1160,19 @@ SpriteLoadEvaluation EvaluateSpriteLocationLoad(
   eval.status = SpriteLoadStatus::kMissingSheet;
   eval.diagnostic_code = "SPR-GFX-001";
   return eval;
+}
+
+std::optional<uint8_t> fortress::VerifiedPairSlot(
+    const Rom& rom, int room, uint8_t group,
+    const std::array<uint8_t, 4>& sheets, std::span<const uint8_t> placements) {
+  const auto slot = PairSlot(rom, room, group, sheets, placements);
+  if (!slot || !RoomSheetReader(rom).HasFortressGraphics())
+    return std::nullopt;
+  for (const auto& item : kResidents)
+    if (std::ranges::contains(sheets, item.sheet) &&
+        !MatchesBlock(rom, item.payload))
+      return std::nullopt;
+  return slot;
 }
 
 }  // namespace yaze::zelda3

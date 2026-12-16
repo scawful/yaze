@@ -1001,6 +1001,10 @@ void SpriteEditor::DrawFrameOwnership(bool custom) {
     ownership_snapshot_.clear();
   if (gui::InputHexByte("Actor ID", &ownership_actor_))
     ownership_snapshot_.clear();
+  if (ImGui::Combo("World of entry", &ownership_world_,
+                   "Unknown (use frame if present)\0Light World ($00)\0"
+                   "Dark World ($40)\0"))
+    ownership_snapshot_.clear();
   if (ImGui::InputTextWithHint("OAM JSON", "Optional frame evidence path",
                                ownership_frame_path_.data(),
                                ownership_frame_path_.size()))
@@ -1016,6 +1020,8 @@ void SpriteEditor::DrawFrameOwnership(bool custom) {
     zelda3::FrameOwnershipRequest request;
     request.room = ownership_room_;
     request.id = ownership_actor_;
+    if (ownership_world_ != 0)
+      request.saved_world = ownership_world_ == 2 ? 0x40 : 0x00;
     request.evidence_path = ownership_frame_path_.data();
     if (project())
       request.requirements_path = project()->SpriteRequirementsPath();

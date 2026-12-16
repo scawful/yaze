@@ -7,6 +7,7 @@
 #include <set>
 
 #include "absl/strings/str_format.h"
+#include "hacks/oracle/fortress_sprite_graphics.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
@@ -25,6 +26,20 @@ absl::StatusOr<int> Field(const Json& row, const char* key, int max) {
     return absl::InvalidArgumentError(
         StrFormat("Expected %s in 0..%d", key, max));
   return it->get<int>();
+}
+
+absl::StatusOr<std::optional<uint8_t>> FrameWorld(
+    const FrameOwnershipRequest& request, const Json* evidence) {
+  auto world = request.saved_world;
+  if (evidence && evidence->contains("saved_world")) {
+    ASSIGN_OR_RETURN(const int supplied, Field(*evidence, "saved_world", 255));
+    if (world && *world != supplied)
+      return absl::InvalidArgumentError("Frame and selected world disagree");
+    world = static_cast<uint8_t>(supplied);
+  }
+  if (world && *world != 0 && *world != 0x40)
+    return absl::InvalidArgumentError("Expected saved_world 0 or 64");
+  return world;
 }
 
 absl::Status ParseFrame(const Json& doc, const FrameOwnershipRequest& request,
@@ -107,6 +122,99 @@ std::vector<uint8_t> Expected(const SpriteLoadEvaluation& eval, int slot) {
   return sheets;
 }
 
+// Relative origins in the verified pair. Repeated or horizontally flipped
+// frames read the same cells, so the automatic sheet view shows them once.
+constexpr std::array<int, 8> kKnightOrigins{6, 8, 12, 12, 10, 14, 10, 14};
+
+std::vector<FramePiece> FortressPieces(int id, int slot) {
+  std::vector<FramePiece> result;
+  const int base = 0x100 + slot * 64;
+  const auto add = [&](int tile, bool large) {
+    result.push_back({.tile = base + tile, .large = large});
+  };
+  if (id == 0x1D) {
+    std::set<int> seen;
+    for (int tile : kKnightOrigins)
+      if (seen.insert(tile).second)
+        add(tile, true);
+  } else if (id == 0x2C) {
+    for (int tile : {0, 2, 4, 32, 34, 36, 38})
+      add(tile, true);
+  } else if (id == 0xCD) {
+    for (int tile : {2, 32, 34, 40})
+      add(tile, true);
+    for (int tile : {59, 58, 1, 0, 17, 16, 43, 42})
+      add(tile, false);
+  }
+  return result;
+}
+
+// Resolve the actual cell, irrespective of which actor requested it. A
+// knight reading the old $E4 can see a switch or a Goriya body.
+struct LoadedCell {
+  int sheet;
+  const char* packed_source = nullptr;
+  int donor_tile = -1;
+};
+
+LoadedCell ResolveCell(const SpriteLocationContext& context,
+                       std::optional<uint8_t> pair_slot, int slot, int offset) {
+  if (pair_slot) {
+    if (slot == 0)
+      return {0xB0, "AbyssGbcEnm_Sheet_B0"};
+    if (slot == *pair_slot) {
+      constexpr auto source = "FortressEnemy_Pair";
+      if (offset < 32 && offset % 16 >= 6)
+        return {0x8E, source, offset + 26};
+      if (offset < 32 || offset % 16 < 8)
+        return {0xAB, source, offset};
+      return {0, source};  // The rest of the pack is intentionally blank.
+    }
+    for (const auto& item : fortress::kResidents)
+      if (context.effective_sheets[slot] == item.sheet)
+        return {item.sheet, item.name};
+  }
+  return {context.effective_sheets[slot]};
+}
+
+// This is a binding for one world and one drawing. Keep the general catalog
+// and its room-only callers independent of the selected playthrough.
+bool ApplyFortressReader(std::optional<uint8_t> slot,
+                         SpriteLoadEvaluation& eval) {
+  if (!slot || eval.matched_override || !eval.expected_primary)
+    return false;
+  auto& primary = *eval.expected_primary;
+  const auto& alternate = eval.expected_alt;
+  const auto exactly = [](const SpriteSlotRequirement& rule, int index,
+                          std::initializer_list<uint8_t> ids) {
+    return rule.slot == index &&
+           std::ranges::is_permutation(rule.allowed_sheets, ids);
+  };
+  const bool knight = eval.sprite_id == 0x1D &&
+                      eval.resolved_name == "Darknut" &&
+                      exactly(primary, 3, {0x8E}) && !alternate;
+  const bool goriya = eval.sprite_id == 0x2C &&
+                      eval.resolved_name == "Goriya" &&
+                      exactly(primary, 3, {0xAB}) && alternate &&
+                      exactly(*alternate, 1, {0xAB});
+  const bool ghost = eval.sprite_id == 0xCD &&
+                     eval.resolved_name == "ThunderGhost" &&
+                     exactly(primary, 0, {0xAF, 0xB0}) && alternate &&
+                     exactly(*alternate, 2, {0xB0});
+  if (!knight && !goriya && !ghost)
+    return false;
+  primary.slot = ghost ? 0 : *slot;
+  if (ghost)
+    primary.allowed_sheets = {0xB0};
+  eval.expected_alt.reset();
+  eval.actual_primary_sheet = primary.allowed_sheets.front();
+  eval.matched_slot = primary.slot;
+  eval.status = SpriteLoadStatus::kSatisfied;
+  eval.diagnostic_code.clear();
+  eval.note = ghost ? "AbyssGbcEnm_Sheet_B0" : "FortressEnemy_Pair";
+  return true;
+}
+
 bool Claims(const SpriteDynamicVramInfo& info, int slot) {
   return std::ranges::contains(info.vram_slots, slot) ||
          std::ranges::contains(info.reads_slots, slot) ||
@@ -115,18 +223,31 @@ bool Claims(const SpriteDynamicVramInfo& info, int slot) {
 }  // namespace
 
 absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
-    const FrameOwnershipRequest& request, const SpriteLocationContext& context,
+    const FrameOwnershipRequest& request, const SpriteLocationContext& original,
     const std::vector<uint8_t>& placements,
     const SpriteRequirementsCatalog* catalog, const Json* evidence,
-    std::optional<uint8_t> header_spriteset) {
+    std::optional<uint8_t> header_spriteset,
+    std::optional<uint8_t> verified_pair_slot) {
+  auto context = original;
   if (request.room != context.context_id || request.id < 0 ||
       request.id > 255 ||
       (request.expected_sheet &&
        (*request.expected_sheet < 0 || *request.expected_sheet > 255)))
     return absl::InvalidArgumentError(
         "Invalid room, sprite ID or expected sheet");
+  ASSIGN_OR_RETURN(const auto world, FrameWorld(request, evidence));
+  if (verified_pair_slot && *verified_pair_slot != 2 &&
+      *verified_pair_slot != 3)
+    return absl::InvalidArgumentError("Unexpected packed graphics slot");
+  const auto pair_slot = world == 0x40 ? verified_pair_slot : std::nullopt;
+  if (pair_slot) {
+    context.effective_sheets[0] = 0xB0;
+    context.effective_sheets[*pair_slot] = 0;  // No single table ID.
+  }
   auto eval = EvaluateSpriteLocationLoad(request.id, context, catalog);
   const auto* entry = catalog ? catalog->Find(request.id) : nullptr;
+  const bool uses_pack = ApplyFortressReader(pair_slot, eval);
+  const bool compiled_knight = uses_pack && request.id == 0x1D;
   std::vector<FramePiece> pose = request.pose;
   std::string source =
       request.pose_source.empty() ? "unknown" : request.pose_source;
@@ -136,6 +257,9 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
       return absl::InvalidArgumentError("Conflicting pose and frame");
     RETURN_IF_ERROR(ParseFrame(*evidence, request, pose, writers));
     source = "supplied_oam";
+  } else if (pose.empty() && request.pose_source.empty() && uses_pack) {
+    pose = FortressPieces(request.id, eval.matched_slot);
+    source = "compiled_fortress_tiles";
   } else if (pose.empty() && request.pose_source.empty() && entry &&
              !eval.matched_override) {
     for (const auto& group : entry->specific_tiles) {
@@ -180,6 +304,8 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
       {"effective_spr_gfx", context.effective_spr_gfx},
       {"page0", Json::array({fixed[0], fixed[1], fixed[2], fixed[3]})},
       {"raw_page1", context.raw_sheets},
+      {"saved_world", world ? Json(*world) : Json(nullptr)},
+      {"world_dependent_load", verified_pair_slot.has_value()},
       {"compiled_spark_slot2_draw", context.spark_slot2_draw},
       {"page1", sheets},
       {"requirements", catalog ? catalog->source_path() : "vanilla preview"},
@@ -191,11 +317,30 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
   text = StrFormat(
       "Room $%03X | $%02X %s (%d placed) | header spriteset %s | "
       "effective_spr_gfx $%02X\nPage 1 slots 0-3: $%02X "
-      "$%02X $%02X $%02X (00 unassigned)\n%s | %s\n",
+      "$%02X $%02X $%02X (%s)\n%s | %s\n",
       request.room, request.id, eval.resolved_name, placed,
       header_spriteset ? StrFormat("$%02X", *header_spriteset) : "unknown",
       context.effective_spr_gfx, sheets[0], sheets[1], sheets[2], sheets[3],
-      LoadStatus(eval.status), source);
+      pair_slot ? "00 direct pack" : "00 unassigned", LoadStatus(eval.status),
+      source);
+  if (world)
+    text += StrFormat("World of entry $%02X\n", *world);
+  else if (verified_pair_slot.has_value())
+    text +=
+        "World unknown. Showing base sheets. Select a world to verify "
+        "the alternate load.\n";
+  if (pair_slot) {
+    out["fortress_pair_slot"] = *pair_slot;
+    text += StrFormat(
+        "Slot %d loads the Goriya and knight pack directly. "
+        "Slot 0 loads the Abyss ghost.\n",
+        *pair_slot);
+  }
+  if (uses_pack)
+    out["compiled_source"] = eval.note;
+  if (compiled_knight)
+    for (int tile : kKnightOrigins)
+      out["compiled_knight_tiles"].push_back(64 * eval.matched_slot + tile);
   if (context.raw_sheets != sheets)
     text +=
         StrFormat("Raw page 1 before load overrides: $%02X $%02X $%02X $%02X\n",
@@ -238,6 +383,9 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
     }
   }
   int conflicts = 0;
+  int compared = 0;
+  int total = 0;
+  int writer_conflicts = 0;
   for (const auto& piece : pose) {
     if (piece.tile < 0 || piece.tile > 511)
       return absl::InvalidArgumentError("OBJ tile must be 0x000..0x1FF");
@@ -270,13 +418,22 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
       const int page = tile >> 8, slot = SpriteSlotForTile(tile) % 4;
       if (page)
         slots.insert(slot);
-      const int sheet = page ? sheets[slot] : fixed[slot];
+      const auto load = page ? ResolveCell(context, pair_slot, slot, tile % 64)
+                             : LoadedCell{fixed[slot]};
+      const int sheet = load.sheet;
       auto expected =
           (page && catalog) ? Expected(eval, slot) : std::vector<uint8_t>{};
+      // A user-supplied pose on the former slot must remain visible as
+      // conflicting evidence instead of being silently shifted or ignored.
+      if (uses_pack)
+        expected = eval.expected_primary->allowed_sheets;
       if (request.expected_sheet)
         expected = {static_cast<uint8_t>(*request.expected_sheet)};
       const bool mismatch =
           !expected.empty() && !std::ranges::contains(expected, sheet);
+      ++total;
+      if (!expected.empty())
+        ++compared;
       conflicts += mismatch;
       Json cell = {{"tile", tile},
                    {"page", page},
@@ -288,8 +445,21 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
                    {"sheet_check", expected.empty() ? "unknown"
                                    : mismatch       ? "conflict"
                                                     : "match"}};
+      if (load.packed_source) {
+        cell["packed_source"] = load.packed_source;
+        if (load.donor_tile >= 0) {
+          cell["donor_tile"] = load.donor_tile;
+          if (sheet == 0x8E)
+            cell["donor_address"] = fortress::kKnightDonor.address;
+        }
+      }
       text += StrFormat("  $%03X P%d.%d -> $%02X +$%02X", tile, page, slot,
                         sheet, tile % 64);
+      if (load.packed_source) {
+        text += StrFormat(" %s", load.packed_source);
+        if (load.donor_tile >= 0)
+          text += StrFormat(" donor +$%02X", load.donor_tile);
+      }
       if (mismatch)
         text += " CONFLICT expected " + SheetList(expected);
       if (auto it = writers.find(tile); it != writers.end()) {
@@ -301,6 +471,7 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
           const int written = it->second.at("sheet").get<int>();
           const bool conflict =
               !expected.empty() && !std::ranges::contains(expected, written);
+          writer_conflicts += conflict;
           cell["writer_sheet_check"] = expected.empty() ? "unknown"
                                        : conflict       ? "conflict"
                                                         : "match";
@@ -319,13 +490,29 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
     out["pieces"].push_back(std::move(part));
   }
   out["conflicting_cells"] = conflicts;
+  out["conflicting_writer_cells"] = writer_conflicts;
+  // Slot availability alone can pass even while the pose reads a switch.
+  // Keep predicted load and observed writer counts separate in the report.
+  out["cell_status"] = (conflicts || writer_conflicts) ? "conflict"
+                       : compared == 0                 ? "unknown"
+                       : compared != total             ? "partial"
+                                                       : "match";
+  if (conflicts || writer_conflicts)
+    text = StrFormat(
+               "Cell conflict. %d from room load, %d from recorded writers.\n",
+               conflicts, writer_conflicts) +
+           text;
+  else if (compared != total || total == 0)
+    text += StrFormat("Sheet evidence covers %d of %d pose cells.\n", compared,
+                      total);
   // Actor requirements indicate potential sharing, never a DMA observation.
   std::map<int, int> counts;
   for (int id : placements)
     if (id != request.id)
       ++counts[id];
   for (auto [id, count] : counts) {
-    const auto peer = EvaluateSpriteLocationLoad(id, context, catalog);
+    auto peer = EvaluateSpriteLocationLoad(id, context, catalog);
+    ApplyFortressReader(pair_slot, peer);
     const auto* rule = catalog ? catalog->Find(id) : nullptr;
     Json other = {{"id", id},
                   {"name", peer.resolved_name},
@@ -376,11 +563,6 @@ absl::StatusOr<FrameOwnershipReport> InspectSpriteFrame(
     const std::filesystem::path path(request.requirements_path);
     ASSIGN_OR_RETURN(catalog, LoadSpriteRequirementsFromFile(path));
   }
-  ASSIGN_OR_RETURN(
-      auto context,
-      BuildDungeonSpriteLocationContext(
-          rom, request.room, room.spriteset(), placements, catalog.has_value(),
-          catalog ? &catalog->contracts() : nullptr));
   Json evidence;
   const bool supplied = !request.evidence_path.empty();
   const auto sha = util::ComputeSha1Hex(rom.data(), rom.size());
@@ -397,10 +579,20 @@ absl::StatusOr<FrameOwnershipReport> InspectSpriteFrame(
       return absl::FailedPreconditionError("Frame ROM SHA-1 mismatch");
   }
   ASSIGN_OR_RETURN(
-      auto report,
-      AnalyzeSpriteFrame(request, context, placements,
-                         catalog ? &*catalog : nullptr,
-                         supplied ? &evidence : nullptr, room.spriteset()));
+      auto context,
+      BuildDungeonSpriteLocationContext(
+          rom, request.room, room.spriteset(), placements, catalog.has_value(),
+          catalog ? &catalog->contracts() : nullptr));
+  std::optional<uint8_t> pair_slot;
+  if (catalog && context.raw_sheets == context.effective_sheets)
+    pair_slot =
+        fortress::VerifiedPairSlot(rom, request.room, context.effective_spr_gfx,
+                                   context.raw_sheets, placements);
+  ASSIGN_OR_RETURN(auto report,
+                   AnalyzeSpriteFrame(request, context, placements,
+                                      catalog ? &*catalog : nullptr,
+                                      supplied ? &evidence : nullptr,
+                                      room.spriteset(), pair_slot));
   report.data["rom_sha1"] = sha;
   if (supplied) {
     const bool matched = evidence.contains("rom_sha1");

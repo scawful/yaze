@@ -1,10 +1,12 @@
 #include "cli/handlers/game/sprite_frame_ownership.h"
 
+#include <array>
 #include <cstdlib>
 #include <filesystem>
 
 #include "app/gfx/types/snes_tile.h"
 #include "gtest/gtest.h"
+#include "hacks/oracle/fortress_sprite_graphics.h"
 #include "rom/snes.h"
 #include "unique_temp_path.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
@@ -19,9 +21,13 @@ using Json = nlohmann::json;
 constexpr auto kRules = R"({
   "schema":"oracle.sprite_requirements.v1",
   "sprites":[
+    {"id":"0x1D","name":"Darknut","kind":"static_sheet","slot":3,
+     "allowed_sheets":["0x8E"],"specific_tiles":[{"slot":3,"tiles":[228,229,244,245]}]},
+    {"id":"0x2C","name":"Goriya","kind":"static_sheet","slot":3,
+     "allowed_sheets":["0xAB"],"alt_slot":{"slot":1,"allowed_sheets":["0xAB"]}},
     {"id":"0x5C","name":"Spark","kind":"static_sheet","slot":0,
      "allowed_sheets":["0x92"],"specific_tiles":[{"slot":0,"tiles":[40,41,56,57]}]},
-    {"id":"0xCD","name":"Ghost","kind":"static_sheet","slot":0,
+    {"id":"0xCD","name":"ThunderGhost","kind":"static_sheet","slot":0,
      "allowed_sheets":["0xAF","0xB0"],"alt_slot":{"slot":2,"allowed_sheets":["0xB0"]}},
     {"id":"0x8A","name":"Spike","kind":"static_sheet","slot":3,
      "allowed_sheets":["0xC5","0xC6"],"specific_tiles":[{"slot":3,"tiles":[230,231,246,247]}]}
@@ -310,6 +316,211 @@ TEST(SpriteFrameOwnershipTest, RejectsAmbiguousOrMismatchedEvidence) {
   EXPECT_FALSE(inspect().ok());
 }
 
+TEST(SpriteFrameOwnershipTest, FrameAndSelectedWorldMustAgree) {
+  SpriteLocationContext context;
+  context.context_id = 12;
+  FrameOwnershipRequest request{.room = 12, .id = 92};
+  auto evidence = Sample();
+  const auto inspect = [&] {
+    return AnalyzeSpriteFrame(request, context, {}, nullptr, &evidence,
+                              std::nullopt, 2);
+  };
+  const auto unknown = inspect();
+  ASSERT_TRUE(unknown.ok()) << unknown.status();
+  EXPECT_TRUE(unknown->data["saved_world"].is_null());
+  EXPECT_NE(unknown->text.find("Showing base sheets"), std::string::npos);
+  evidence["saved_world"] = 64;
+  const auto known = inspect();
+  ASSERT_TRUE(known.ok()) << known.status();
+  EXPECT_EQ(known->data["saved_world"], 64);
+  EXPECT_EQ(known->data["fortress_pair_slot"], 2);
+  request.saved_world = 0;
+  EXPECT_FALSE(inspect().ok());
+  evidence["saved_world"] = 0;
+  ASSERT_TRUE(inspect().ok());
+  EXPECT_EQ(inspect()->data["saved_world"], 0);
+  EXPECT_FALSE(inspect()->data.contains("fortress_pair_slot"));
+  request.saved_world.reset();
+  for (const auto& world :
+       Json::array({1, 65, 256, -1, false, "64", nullptr})) {
+    SCOPED_TRACE(world.dump());
+    evidence["saved_world"] = world;
+    EXPECT_FALSE(inspect().ok());
+  }
+}
+
+TEST(SpriteFrameOwnershipTest, KnightRemapNeverRewritesAnObservedTile) {
+  const auto rules = LoadSpriteRequirementsFromJson(kRules);
+  ASSERT_TRUE(rules.ok()) << rules.status();
+  SpriteLocationContext context;
+  context.context_id = 0x07C;
+  context.effective_spr_gfx = 0x53;
+  std::optional<uint8_t> pair_slot;
+  context.raw_sheets = {0x92, 0x91, 0xA1, 0xC5};
+  context.effective_sheets = context.raw_sheets;
+  FrameOwnershipRequest request{.room = 0x07C, .id = 0x1D, .saved_world = 0x40};
+  const auto inspect = [&](const Json* trace = nullptr) {
+    return AnalyzeSpriteFrame(request, context, {0x1D, 0x8A}, &*rules, trace,
+                              std::nullopt, pair_slot);
+  };
+  const auto unproved = inspect();
+  ASSERT_TRUE(unproved.ok()) << unproved.status();
+  EXPECT_EQ(unproved->data["load_status"], "missing_sheet");
+  EXPECT_EQ(unproved->data["expected_slot"], 3);
+  pair_slot = 2;
+  const auto automatic = inspect();
+  ASSERT_TRUE(automatic.ok()) << automatic.status();
+  EXPECT_EQ(automatic->data["expected_slot"], 2);
+  EXPECT_EQ(automatic->data["pose_source"], "compiled_fortress_tiles");
+  EXPECT_EQ(automatic->data["pieces"].size(), 5u);
+  EXPECT_EQ(automatic->data["pieces"][0]["tile"], 0x186);
+  const auto& first = automatic->data["pieces"][0]["cells"][0];
+  EXPECT_EQ(first["sheet"], 0x8E);
+  EXPECT_EQ(first["donor_address"], 0x709A0E);
+  EXPECT_EQ(first["donor_tile"], 32);
+  EXPECT_EQ(first["packed_source"], "FortressEnemy_Pair");
+  EXPECT_EQ(automatic->data["conflicting_cells"], 0);
+  request.pose = {{.tile = 0x1E4, .large = true}};
+  const auto manual = inspect();
+  ASSERT_TRUE(manual.ok()) << manual.status();
+  EXPECT_EQ(manual->data["pieces"][0]["tile"], 0x1E4);
+  EXPECT_EQ(manual->data["conflicting_cells"], 4);
+  request.pose.clear();
+  auto trace = Sample();
+  trace["room"] = 0x07C;
+  trace["id"] = 0x1D;
+  trace["saved_world"] = 64;
+  trace["writers"] = Json::array();
+  trace["oam"].erase(1);
+  trace["oam"][0]["tile"] = 0xE4;
+  const auto old_slot = inspect(&trace);
+  ASSERT_TRUE(old_slot.ok()) << old_slot.status();
+  EXPECT_EQ(old_slot->data["pieces"][0]["tile"], 0x1E4);
+  EXPECT_EQ(old_slot->data["conflicting_cells"], 4);
+  EXPECT_EQ(old_slot->data["load_status"], "satisfied");
+  EXPECT_EQ(old_slot->data["cell_status"], "conflict");
+  EXPECT_EQ(old_slot->text.find("Cell conflict."), 0u);
+  EXPECT_EQ(old_slot->data["pieces"][0]["cells"][0]["packed_source"],
+            "AbyssGbcSpr_Sheet_C5");
+  trace["oam"][0]["tile"] = 0x8A;
+  const auto correct_slot = inspect(&trace);
+  ASSERT_TRUE(correct_slot.ok()) << correct_slot.status();
+  EXPECT_EQ(correct_slot->data["pieces"][0]["tile"], 0x18A);
+  EXPECT_EQ(correct_slot->data["conflicting_cells"], 0);
+  EXPECT_EQ(correct_slot->data["cell_status"], "match");
+  trace["writers"] = Json::array(
+      {{{"source", "Recorded upload"}, {"tile", 0x18A}, {"sheet", 0xAB}}});
+  const auto overwritten = inspect(&trace);
+  ASSERT_TRUE(overwritten.ok()) << overwritten.status();
+  EXPECT_EQ(overwritten->data["conflicting_cells"], 0);
+  EXPECT_EQ(overwritten->data["conflicting_writer_cells"], 1);
+  EXPECT_EQ(overwritten->data["cell_status"], "conflict");
+  trace["writers"] = Json::array();
+  // Moving to the right slot but keeping the old tile within it hits
+  // the Goriya body. Slot-only checks miss all four mismatches.
+  trace["oam"][0]["tile"] = 0xA4;
+  const auto wrong_half = inspect(&trace);
+  ASSERT_TRUE(wrong_half.ok());
+  EXPECT_EQ(wrong_half->data["conflicting_cells"], 4);
+  EXPECT_EQ(wrong_half->data["pieces"][0]["cells"][0]["sheet"], 0xAB);
+  request.id = 0x2C;
+  const auto goriya = inspect();
+  ASSERT_TRUE(goriya.ok());
+  EXPECT_EQ(goriya->data["pieces"].size(), 7u);
+  EXPECT_EQ(goriya->data["conflicting_cells"], 0);
+  request.id = 0xCD;
+  const auto ghost = inspect();
+  ASSERT_TRUE(ghost.ok());
+  EXPECT_EQ(ghost->data["compiled_source"], "AbyssGbcEnm_Sheet_B0");
+  EXPECT_EQ(ghost->data["pieces"].size(), 12u);
+  EXPECT_EQ(ghost->data["conflicting_cells"], 0);
+  request.id = 0x8A;
+  const auto neighbor = inspect();
+  ASSERT_TRUE(neighbor.ok()) << neighbor.status();
+  EXPECT_EQ(neighbor->data["expected_slot"], 3);
+  EXPECT_EQ(neighbor->data["pose_source"], "catalog_tiles");
+  EXPECT_EQ(neighbor->data["conflicting_cells"], 0);
+}
+
+TEST(SpriteFrameOwnershipTest, FortressRequiresBothLoadsRosterAndActualPack) {
+  const char* path = std::getenv("YAZE_WORLD_SHEETS_ROM");
+  if (!path || !*path)
+    GTEST_SKIP() << "Set YAZE_WORLD_SHEETS_ROM for the verified Fortress";
+  Rom rom;
+  auto bytes = util::ReadBinaryFile(path);
+  ASSERT_TRUE(bytes.ok()) << bytes.status();
+  ASSERT_TRUE(rom.LoadFromData({bytes->begin(), bytes->end()}).ok());
+  const std::vector<uint8_t> roster{0x1E, 0x1D, 0x1D, 0xCD, 0xCD, 0x2C, 0x2C};
+  const auto row = BuildDungeonSpriteLocationContext(rom, 0x7C, 0x13, roster);
+  ASSERT_TRUE(row.ok());
+  const auto probe = [&]() {
+    return fortress::VerifiedPairSlot(rom, 0x7C, 0x53, row->raw_sheets, roster);
+  };
+  ASSERT_EQ(probe(), 2);
+  EXPECT_FALSE(
+      fortress::VerifiedPairSlot(rom, 0x17C, 0x53, row->raw_sheets, roster));
+  EXPECT_FALSE(
+      fortress::VerifiedPairSlot(rom, 0x7C, 0x52, row->raw_sheets, roster));
+  auto swapped = roster;
+  std::swap(swapped[0], swapped[1]);
+  EXPECT_FALSE(
+      fortress::VerifiedPairSlot(rom, 0x7C, 0x53, row->raw_sheets, swapped));
+  auto changed = row->raw_sheets;
+  changed[3] = 0x8E;
+  EXPECT_FALSE(fortress::VerifiedPairSlot(rom, 0x7C, 0x53, changed, roster));
+  for (uint32_t addr :
+       {0x028A97, 0x028D10, 0x0294E6, 0x028286, 0x029BA7, 0x0AEF48,
+        0x3A988A, 0x3A9924, 0x00DA6F, 0x00E772, 0x23FC00, 0x6F9700,
+        0x6F9800, 0x698400, 0x6987EF, 0x708098, 0x70A966, 0x3080C5,
+        0x6F9AE7, 0x6F995C, 0x3080F2, 0x319721, 0x35F800, 0x33FB60}) {
+    SCOPED_TRACE(addr);
+    auto& byte = rom.mutable_vector().at(SnesToPc(addr));
+    byte ^= 1;
+    const auto bad = probe();
+    byte ^= 1;
+    EXPECT_FALSE(bad);
+  }
+  ASSERT_EQ(probe(), 2);
+}
+
+TEST(SpriteFrameOwnershipTest, PackedSheetsPreserveStricterProjectRules) {
+  SpriteLocationContext context;
+  context.context_id = 0x06D;
+  context.effective_spr_gfx = 0x63;
+  context.raw_sheets = {0x92, 0x9F, 0x9B, 0xA4};
+  context.effective_sheets = context.raw_sheets;
+  FrameOwnershipRequest request{.room = 0x6D, .id = 0x1D, .saved_world = 0x40};
+  auto doc = Json::parse(kRules);
+  doc["sprites"][0]["allowed_sheets"] = Json::array({"0x95"});
+  auto rules = LoadSpriteRequirementsFromJson(doc.dump());
+  ASSERT_TRUE(rules.ok());
+  const auto result =
+      AnalyzeSpriteFrame(request, context, {0x1D}, &*rules, nullptr, 0x23, 3);
+  ASSERT_TRUE(result.ok());
+  EXPECT_EQ(result->data["load_status"], "missing_sheet");
+  EXPECT_FALSE(result->data.contains("compiled_source"));
+  EXPECT_EQ(result->data["conflicting_cells"], 4);
+  EXPECT_EQ(result->data["page1"][1], 0x9F);
+  EXPECT_EQ(result->data["page1"][2], 0x9B);
+  EXPECT_EQ(result->data["raw_page1"][3], 0xA4);
+  EXPECT_EQ(result->data["pieces"][0]["cells"][0]["sheet"], 0xAB);
+}
+
+TEST(SpriteFrameOwnershipTest, SavedWorldMustBeAnExplicitGameValue) {
+  SpriteFrameOwnershipCommandHandler command;
+  const auto check = [&](std::string world) {
+    return command.ValidateArgs(resources::ArgumentParser(
+        {"--room=0x07C", "--id=0x1D", std::move(world)}));
+  };
+  EXPECT_TRUE(check("--saved-world=0x00").ok());
+  EXPECT_TRUE(check("--saved-world=0x40").ok());
+  EXPECT_FALSE(check("--saved-world").ok());
+  EXPECT_FALSE(check("--saved-world=").ok());
+  EXPECT_FALSE(check("--saved-world=0x140").ok());
+  EXPECT_FALSE(check("--saved-world=0x01").ok());
+  EXPECT_FALSE(check("--saved-world=0x40oops").ok());
+}
+
 TEST(SpriteFrameOwnershipTest, RequiresOnePoseSource) {
   SpriteFrameOwnershipCommandHandler command;
   EXPECT_FALSE(command
@@ -330,6 +541,137 @@ TEST(SpriteFrameOwnershipTest, RequiresOnePoseSource) {
                   .ValidateArgs(resources::ArgumentParser(
                       {"--room=0x0C", "--id=0x5C", "--tile=0x128", "--large"}))
                   .ok());
+}
+
+FrameOwnershipReport PackedPose(int tile, int sheet, int donor_tile) {
+  FrameOwnershipReport report;
+  report.data = {{"room", 0x07C},
+                 {"id", sheet == 0xB0   ? 0xCD
+                        : sheet == 0xAB ? 0x2C
+                                        : 0x1D},
+                 {"load_status", "ok"}};
+  auto& cells = report.data["pieces"][0]["cells"];
+  for (int offset : {0, 1, 16, 17}) {
+    Json cell = {{"tile", tile + offset},
+                 {"sheet", sheet},
+                 {"expected", Json::array({sheet ? sheet : 0x8E})},
+                 {"packed_source", sheet == 0xB0 ? "AbyssGbcEnm_Sheet_B0"
+                                                 : "FortressEnemy_Pair"}};
+    if (donor_tile >= 0) {
+      cell["donor_tile"] = donor_tile + offset;
+      if (sheet == 0x8E)
+        cell["donor_address"] = 0x709A0E;
+    }
+    cells.push_back(std::move(cell));
+  }
+  return report;
+}
+
+TEST(SpriteFrameOwnershipTest, RejectsUnverifiedPackedSourcesBeforeWriting) {
+  auto fixture = test::BuildGfxSheetTestRom();
+  fixture.bytes[0x7FD9] = 1;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  const auto path = test::UniqueTempPath("unverified_pack", ".png");
+  auto report = PackedPose(0x186, 0x8E, 32);
+  const auto reject = [&](const char* message) {
+    const auto status = ExportSpriteFrameComparison(rom, path.string(), report);
+    EXPECT_FALSE(status.ok());
+    EXPECT_NE(status.message().find(message), std::string::npos) << status;
+    EXPECT_FALSE(std::filesystem::exists(path));
+    EXPECT_FALSE(report.data.contains("comparison_png"));
+  };
+  reject("Unverified sprite graphics");
+  auto& cell = report.data["pieces"][0]["cells"][0];
+  cell["donor_address"] = 0x70A966;
+  reject("Invalid packed OBJ donor");
+  cell["donor_address"] = 0x709A0E;
+  cell["donor_tile"] = 64;
+  reject("Invalid packed OBJ donor");
+  cell["donor_tile"] = 32;
+  cell["packed_source"] = "unknown";
+  reject("Unknown packed OBJ source");
+}
+
+TEST(SpriteFrameOwnershipTest, StalePackedKnightShowsOnlyTheSwitchItReads) {
+  auto fixture = test::BuildGfxSheetTestRom();
+  fixture.bytes[0x7FD9] = 1;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  auto report = PackedPose(0x1E4, 0x8E, -1);
+  report.data["compiled_source"] = "FortressEnemy_Pair";
+  for (auto& cell : report.data["pieces"][0]["cells"]) {
+    cell.erase("packed_source");
+    cell["sheet"] = 0xC5;
+  }
+  const auto png = test::UniqueTempPath("stale_knight", ".png");
+  const auto status = ExportSpriteFrameComparison(rom, png.string(), report);
+  ASSERT_TRUE(status.ok()) << status;
+  std::filesystem::remove(png);
+  const auto& group = report.data.at("comparison_png").at("groups").at(0);
+  EXPECT_EQ(group["loaded"], 0xC5);
+  EXPECT_TRUE(group["expected"].empty());
+  EXPECT_FALSE(group.contains("packed_source"));
+}
+
+TEST(SpriteFrameOwnershipTest, ExportsActualFortressPackAndOffsetDonor) {
+  const char* path = std::getenv("YAZE_WORLD_SHEETS_ROM");
+  if (!path || !*path)
+    GTEST_SKIP() << "Set YAZE_WORLD_SHEETS_ROM for the verified Fortress";
+  Rom rom;
+  auto bytes = util::ReadBinaryFile(path);
+  ASSERT_TRUE(bytes.ok()) << bytes.status();
+  ASSERT_TRUE(rom.LoadFromData({bytes->begin(), bytes->end()}).ok());
+  const auto png = test::UniqueTempPath("fortress_pack", ".png");
+  // Knight poses are shifted into the pair. Goriya stays at its original
+  // cells. Ghost graphics are a direct upload with no separate donor column.
+  const auto check = [&](int tile, int sheet, int source, int original,
+                         int expected_index) {
+    SCOPED_TRACE(tile);
+    auto report = PackedPose(tile, sheet, original);
+    const auto status = ExportSpriteFrameComparison(rom, png.string(), report);
+    ASSERT_TRUE(status.ok()) << status;
+    auto encoded = util::ReadBinaryFile(png.string());
+    std::filesystem::remove(png);
+    ASSERT_TRUE(encoded.ok()) << encoded.status();
+    auto image = util::DecodePng(*encoded);
+    ASSERT_TRUE(image.ok()) << image.status();
+    const auto& groups = report.data.at("comparison_png").at("groups");
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_EQ(groups[0]["loaded"], sheet);
+    EXPECT_EQ(groups[0]["packed_address"], source);
+    ASSERT_EQ(image->height, 276);
+    ASSERT_EQ(image->width, original < 0 ? 216 : 432);
+    // Index at (2,1) of the 16x16 block, sampled from the editable donors.
+    const int sample = ((70 + 12) * image->width + 12 + 24) * 4;
+    EXPECT_EQ(image->rgba[sample], expected_index * 255 / 7);
+    if (original < 0) {
+      EXPECT_TRUE(groups[0]["expected"].empty());
+      EXPECT_FALSE(groups[0].contains("donor_tile"));
+      return;
+    }
+    EXPECT_EQ(groups[0]["donor_tile"], original);
+    EXPECT_EQ(groups[0]["expected"], Json::array({sheet}));
+    for (int y = 0; y < 16; ++y) {
+      for (int x = 0; x < 16; ++x) {
+        const int p = ((70 + y * 12) * image->width + 12 + x * 12) * 4;
+        EXPECT_EQ(image->rgba[p], image->rgba[p + 216 * 4]);
+      }
+    }
+  };
+  check(0x186, 0x8E, 0x698400, 32, 7);
+  check(0x180, 0xAB, 0x698400, 0, 5);
+  check(0x120, 0xB0, 0x70A966, -1, 4);
+  check(0x1A8, 0, 0x698400, -1, 0);
+  for (uint32_t address : {0x698400, 0x709A0E, 0x70A966}) {
+    auto report = address == 0x70A966 ? PackedPose(0x120, 0xB0, -1)
+                                      : PackedPose(0x186, 0x8E, 32);
+    auto& byte = rom.mutable_vector().at(SnesToPc(address));
+    byte ^= 1;
+    EXPECT_FALSE(ExportSpriteFrameComparison(rom, png.string(), report).ok());
+    EXPECT_FALSE(std::filesystem::exists(png));
+    byte ^= 1;
+  }
 }
 }  // namespace
 }  // namespace yaze::cli::handlers

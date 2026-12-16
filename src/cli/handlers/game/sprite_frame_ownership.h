@@ -19,7 +19,8 @@ class SpriteFrameOwnershipCommandHandler : public resources::CommandHandler {
   std::string GetName() const override { return "sprite-frame-ownership"; }
   std::string GetUsage() const override {
     return "sprite-frame-ownership --room=<hex> --id=<hex> "
-           "[--requirements=<catalog.json>] [--tile=<9-bit hex> [--large] | "
+           "[--saved-world=0x00|0x40] [--requirements=<catalog.json>] "
+           "[--tile=<9-bit hex> [--large] | "
            "--frame=<evidence.json>] [--expected=<sheet hex>] "
            "[--png=NEW.png] [--format=json|text]";
   }
@@ -36,6 +37,10 @@ class SpriteFrameOwnershipCommandHandler : public resources::CommandHandler {
     result.entries = {
         {"--room", "Dungeon room ID in hex.", ""},
         {"--id", "Sprite ID in hex. Unplaced actors are labeled.", ""},
+        {"--saved-world",
+         "World of entry in hex, 00 or 40. Unknown keeps base bindings for "
+         "world-dependent sheets. A supplied frame can specify saved_world.",
+         ""},
         {"--requirements",
          "Sprite requirements JSON overriding the project catalog.", ""},
         {"--tile", "9-bit OBJ tile in hex including the page bit.", ""},
@@ -43,7 +48,9 @@ class SpriteFrameOwnershipCommandHandler : public resources::CommandHandler {
         {"--expected", "Expected global sheet ID in hex for supplied cells.",
          ""},
         {"--frame",
-         "JSON with room, id, frame, oam, optional writers and rom_sha1.", ""},
+         "JSON with room, id, frame, oam, optional saved_world (0 or 64), "
+         "writers and rom_sha1.",
+         ""},
         {"--png",
          "New PNG comparing static ROM sheets at 12x in grayscale. "
          "Requires expected sheets and excludes --frame.",

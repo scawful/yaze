@@ -234,6 +234,43 @@ compiled cache loaders. A matching Spark draw also moves the automatic pose
 from $128 to $1A8. Unknown routines and editable inputs retain raw bindings.
 Explicit poses and supplied OAM always keep their original tile numbers.
 
+For a room reached from either world, set **World of entry** in the Sprite
+Editor or pass the saved world byte to the same check in `z3ed`.
+
+```sh
+z3ed sprite-frame-ownership --rom="$COMPILED_ROM" --room=0x07C --id=0x1D \
+  --requirements="$REQUIREMENTS" --saved-world=0x40 --format=json
+```
+
+The command takes hexadecimal `0x00` or `0x40`. A frame can instead supply
+the integer field `"saved_world": 0` or `"saved_world": 64`. If both sources
+are present they must agree. An unknown world leaves the base sheets visible.
+When `world_dependent_load` is true, repeat the check with the actual entry
+world before deciding whether to change the room. A room ID alone never
+selects the alternate sheets.
+
+On a verified Fortress cartridge, `fortress_pair_slot` identifies a direct
+upload containing Goriya and knight tiles. That slot has no global sheet ID,
+so `page1` lists zero there. The hub uses slot 3, leaving its statue and
+lizard intact. Both wings use slot 2, leaving their switches in slot 3.
+The ghost uses a separate direct upload to slot 0. Each cell lists its
+actual source and donor tile when known. A misplaced knight can read Goriya
+art even with the correct slot selected.
+
+`compiled_knight_tiles` lists the eight facing and animation entries. The
+automatic comparison shows each distinct 16×16 tile once. The PNG's first
+column decodes the actual compressed graphics. A reference column appears
+only for a known matching donor. A supplied frame reports the original OAM
+cells. Runtime uploads still require observed writer evidence.
+
+Read `cell_status` alongside `load_status`. A loaded sheet can satisfy the
+room while an observed pose reads the wrong cells. The cell result is
+`conflict` when any expected cell disagrees with the load or its recorded
+writer, `unknown` when none are comparable, `partial` for incomplete coverage
+and `match` for a complete comparison. The separate `conflicting_cells` and
+`conflicting_writer_cells` counts can refer to the same cells. A static
+match does not certify a later upload or a palette.
+
 Use `--tile=0x128 --large` for an explicit 16×16 pose. The optional grayscale
 PNG compares static ROM graphics with expected sheets. It excludes project
 overlays and subsequent DMA. For supplied screen positions and writers, omit
