@@ -7,6 +7,23 @@ They take precedence over broad parity or completion claims in historical
 entries below. Historical entries record changes at their original scope;
 they do not establish current end-to-end or release qualification.
 
+## 0.9.1 (in preparation)
+
+Stabilization release line after v0.9.0. See `docs/public/release-notes.md`
+(v0.9.1) for scope and verification notes.
+
+- Desktop build and test stabilization across Linux, macOS, and Windows,
+  including signed-overflow guards for Tile16 toolbar and sheet grid row
+  calculations.
+- Content-bound compiled build receipts that reject superseded cartridges and
+  cap recorded ROM sizes, plus safer room-state and proposal draft checks.
+- Expanded `z3ed` dungeon and overworld authoring support (`dungeon-move-torch`,
+  named dungeon objects in `list-objects`/`describe-room`/`room-diff`,
+  staircase property aliases, and multi-world graphics source imports).
+- CI and release hygiene: explicit skipped reporting when `ORACLE_ROM_URL` is
+  unset, and preparation for unpublished v0.9.1 release package dry runs
+  without reusing the v0.9.0 tag.
+
 ## 0.9.0 (in preparation)
 
 Development line after v0.8.0. See `docs/public/release-notes.md` (v0.9.0)
