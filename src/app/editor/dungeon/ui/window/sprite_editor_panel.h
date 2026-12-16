@@ -71,6 +71,7 @@ class SpriteEditorPanel : public WindowContent {
   struct CachedSpritePreview {
     std::vector<uint8_t> pixels;
     SDL_Rect bounds{0, 0, 0, 0};
+    uint64_t sheet_revision = 0;
   };
 
   const CachedSpritePreview& GetOrCreateSpritePreview(int sprite_id,

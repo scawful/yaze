@@ -1428,6 +1428,7 @@ class DungeonCanvasViewer {
   struct CachedSpritePreview {
     std::vector<uint8_t> pixels;
     SDL_Rect bounds{};
+    uint64_t sheet_revision = 0;
   };
   util::LruCache<SpritePreviewKey, CachedSpritePreview> sprite_preview_cache_{
       128};

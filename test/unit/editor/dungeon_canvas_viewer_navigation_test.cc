@@ -2220,6 +2220,27 @@ TEST_F(DungeonCanvasSpritePreviewCacheTest,
 }
 
 TEST_F(DungeonCanvasSpritePreviewCacheTest,
+       ZoraBabyRefreshesWhenOnlyTheFollowerSheetChanges) {
+  const auto room = MakeRoom(0x028, 0x39);
+  const auto color = IM_COL32(11, 197, 83, 255);
+  EXPECT_FALSE(ArtBounds(Frame(room), color).has_value());
+  game_data_.graphics_buffer.resize(0xCD * 4096);
+  std::array<uint8_t, 4096> sheet{};
+  sheet[0] = 1;
+  ASSERT_TRUE(game_data_.sheet_store.WriteSheet(0xCC, sheet).ok());
+  const auto head = ArtBounds(Frame(room), color);
+  ASSERT_TRUE(head.has_value());
+  EXPECT_FLOAT_EQ(head->Min.y, 50 + 8 * 16 - 8);
+  sheet[0] = 0;
+  sheet[80] = 1;
+  ASSERT_TRUE(game_data_.sheet_store.WriteSheet(0xCC, sheet).ok());
+  const auto body = ArtBounds(Frame(room), color);
+  ASSERT_TRUE(body.has_value());
+  EXPECT_FLOAT_EQ(body->Min.y, 50 + 8 * 16);
+  EXPECT_EQ(DungeonCanvasViewerTestPeer::SpritePreviewCacheSize(viewer_), 1u);
+}
+
+TEST_F(DungeonCanvasSpritePreviewCacheTest,
        ExplicitRefreshAndSamePointerContextChangesReplaceExternalArt) {
   auto room = MakeRoom(0, 0x88);
   WriteSprite(0x11);

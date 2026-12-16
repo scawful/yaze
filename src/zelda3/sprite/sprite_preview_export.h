@@ -36,7 +36,7 @@ enum class SpritePreviewStatus {
   kOk,               // drawn by a known routine or OAM layout
   kPlaceholder,      // no draw routine: Draw() used its generic tile
   kEmpty,            // known routine, but every pixel came out transparent
-  kMissingResource,  // OAM layout needs an external OBJ page that is absent
+  kMissingResource,  // OAM layout needs an absent OBJ page or project sheet
   kOverlord,         // overlords are invisible spawners; nothing to draw
 };
 
@@ -63,7 +63,7 @@ struct SpritePreviewImage {
  * @brief Renders `sprite` the way the dungeon canvas does, then crops it.
  *
  * `layout` and `layout_resource` are the values the GUI passes:
- * SpriteOamRegistry::GetPreviewOverride() and
+ * SpriteOamRegistry::GetDungeonPreviewOverride() for rooms and
  * SpritePreviewResourceCache::GetGraphics(). The sprite is copied; the
  * caller's preview buffer is untouched.
  */

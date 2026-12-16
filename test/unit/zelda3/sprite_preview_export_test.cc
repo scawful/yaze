@@ -3,11 +3,13 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <vector>
 
 #include "gtest/gtest.h"
 #include "util/indexed_png.h"
 #include "yaze_test_paths.h"
+#include "zelda3/game_data.h"
 #include "zelda3/sprite/sprite.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
 
@@ -113,6 +115,95 @@ TEST(SpritePreviewExportTest, OracleLayoutWithoutItsObjPageIsMissingResource) {
       RenderSpritePreview(Sprite(0x88, 0, 0, 0, 0), graphics, layout, {});
   EXPECT_EQ(image.status, SpritePreviewStatus::kMissingResource);
   EXPECT_NE(image.reason.find(layout->graphics_resource), std::string::npos);
+}
+
+TEST(SpritePreviewExportTest, ZoraBabyUsesLoadedFollowerBlocksInBothRooms) {
+  constexpr auto kOracle = "Oracle of Secrets";
+  const auto* layout =
+      SpriteOamRegistry::GetDungeonPreviewOverride(0x39, kOracle);
+  ASSERT_NE(layout, nullptr);
+  ASSERT_EQ(layout->graphics_sheet, 0xCC);
+  auto data = std::make_unique<GameData>();
+  data->graphics_buffer.resize(0xCD * GraphicsSheetStore::kSheetBytes);
+  std::array<uint8_t, GraphicsSheetStore::kSheetBytes> sheet{};
+  sheet[0] = 1;                   // top left of the head
+  sheet[8 * 128] = 2;             // head in front of the body
+  sheet[80] = sheet[81] = 3;      // body visible beside the overlap
+  sheet[15 * 128 + 80 + 15] = 4;  // bottom right of the body
+  ASSERT_TRUE(data->sheet_store.WriteSheet(0xCC, sheet).ok());
+  SpritePreviewResourceCache resources;
+  resources.SetContext("project.yaze", "", kOracle);
+  const auto pixels = resources.GetGraphics(layout, data.get());
+  ASSERT_EQ(pixels.size(), sheet.size());
+
+  const std::vector<uint8_t> room(kGraphicsBufferSize, 7);
+  for (const auto& sprite :
+       {Sprite(0x39, 14, 24, 0, 0), Sprite(0x39, 19, 5, 0, 0)}) {
+    const auto image = RenderSpritePreview(sprite, room, layout, pixels);
+    ASSERT_EQ(image.status, SpritePreviewStatus::kOk) << image.reason;
+    EXPECT_EQ(image.source, "oam_layout:Zora Baby");
+    EXPECT_EQ(image.offset_x, 0);
+    EXPECT_EQ(image.offset_y, -8);
+    ASSERT_EQ(image.width, 16);
+    ASSERT_EQ(image.height, 24);
+    EXPECT_EQ(image.indices.front(), 0xA1);
+    EXPECT_EQ(image.indices[8 * 16], 0xA2);
+    EXPECT_EQ(image.indices[8 * 16 + 1], 0xA3);
+    EXPECT_EQ(image.indices[8 * 16 + 2], 0);
+    EXPECT_EQ(image.indices.back(), 0xA4);
+  }
+  EXPECT_EQ(data->graphics_buffer[0xCC * GraphicsSheetStore::kSheetBytes], 1);
+  EXPECT_EQ(room, std::vector<uint8_t>(kGraphicsBufferSize, 7));
+}
+
+TEST(SpritePreviewExportTest, ZoraBabyMissingSheetNeverUsesTheRoomNpc) {
+  constexpr auto kOracle = "Oracle of Secrets";
+  const auto* layout =
+      SpriteOamRegistry::GetDungeonPreviewOverride(0x39, kOracle);
+  ASSERT_NE(layout, nullptr);
+  SpritePreviewResourceCache resources;
+  resources.SetContext("project.yaze", "", kOracle);
+  auto data = std::make_unique<GameData>();
+  data->graphics_buffer.resize(0xCD * GraphicsSheetStore::kSheetBytes - 1, 3);
+  EXPECT_TRUE(resources.GetGraphics(layout, data.get()).empty());
+  data->graphics_buffer.push_back(3);
+  data->unclaimed_gfx_sheets.insert(0xCC);
+  EXPECT_TRUE(resources.GetGraphics(layout, data.get()).empty());
+  data->unclaimed_gfx_sheets.clear();
+  resources.SetContext("other.yaze", "", "Other Hack");
+  EXPECT_TRUE(resources.GetGraphics(layout, data.get()).empty());
+
+  const std::vector<uint8_t> room(kGraphicsBufferSize, 1);
+  Sprite sprite(0x39, 14, 24, 0, 0);
+  sprite.RenderPreviewGraphics(room);
+  ASSERT_FALSE(sprite.preview_graphics()->empty());
+  sprite.RenderPreviewGraphics(room, layout, {});
+  EXPECT_TRUE(sprite.preview_graphics()->empty());
+  for (const auto bytes : {0, 4095, 4097}) {
+    const auto image = RenderSpritePreview(sprite, room, layout,
+                                           std::vector<uint8_t>(bytes, 1));
+    EXPECT_EQ(image.status, SpritePreviewStatus::kMissingResource);
+    EXPECT_NE(image.reason.find("$CC"), std::string::npos);
+    EXPECT_TRUE(image.indices.empty());
+  }
+}
+
+TEST(SpritePreviewExportTest, ZoraBabyOverrideIsOracleDungeonOnly) {
+  constexpr auto kOracle = "Oracle of Secrets";
+  EXPECT_EQ(SpriteOamRegistry::GetPreviewOverride(0x39, kOracle), nullptr);
+  EXPECT_EQ(SpriteOamRegistry::GetLayout(0x39), nullptr);
+  EXPECT_EQ(SpriteOamRegistry::GetDungeonPreviewOverride(0x39, ""), nullptr);
+  EXPECT_EQ(SpriteOamRegistry::GetDungeonPreviewOverride(0x39, "Other Oracle"),
+            nullptr);
+  EXPECT_NE(
+      SpriteOamRegistry::GetDungeonPreviewOverride(0x39, "oracle of secrets"),
+      nullptr);
+  for (int id = 0; id < 256; ++id) {
+    if (id != 0x39) {
+      EXPECT_EQ(SpriteOamRegistry::GetDungeonPreviewOverride(id, kOracle),
+                SpriteOamRegistry::GetPreviewOverride(id, kOracle));
+    }
+  }
 }
 
 TEST(SpritePreviewExportTest, EncodeRefusesUnrenderedPreviews) {

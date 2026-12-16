@@ -462,34 +462,40 @@ SpriteEditorPanel::GetOrCreateSpritePreview(int sprite_id,
     sprite_preview_cache_.clear();
     cached_graphics_revision_ = room.graphics_revision();
   }
+  const auto* preview_layout =
+      zelda3::SpriteOamRegistry::GetDungeonPreviewOverride(sprite_id,
+                                                           hack_name);
+  if (!preview_layout) {
+    preview_layout = zelda3::SpriteOamRegistry::GetLayout(sprite_id);
+  }
+  const auto* game_data =
+      canvas_viewer_ ? canvas_viewer_->game_data() : room.game_data();
+  const auto sheet_revision =
+      preview_layout ? preview_layout->SheetRevision(game_data) : 0;
   auto it = sprite_preview_cache_.find(sprite_id);
-  if (it != sprite_preview_cache_.end()) {
+  if (it != sprite_preview_cache_.end() &&
+      it->second.sheet_revision == sheet_revision) {
     return it->second;
   }
 
   CachedSpritePreview cached;
+  cached.sheet_revision = sheet_revision;
   zelda3::Sprite sprite;
   sprite.set_id(static_cast<uint8_t>(sprite_id));
-
-  const auto* preview_layout =
-      zelda3::SpriteOamRegistry::GetPreviewOverride(sprite_id, hack_name);
-  if (!preview_layout) {
-    preview_layout = zelda3::SpriteOamRegistry::GetLayout(sprite_id);
-  }
 
   const auto& room_gfx = room.get_gfx_buffer();
   const std::span<const uint8_t> room_gfx_span(room_gfx.data(),
                                                room_gfx.size());
   sprite.RenderPreviewGraphics(
       room_gfx_span, preview_layout,
-      sprite_preview_resources_.GetGraphics(preview_layout));
+      sprite_preview_resources_.GetGraphics(preview_layout, game_data));
   if (sprite.preview_graphics() != nullptr &&
       !sprite.preview_graphics()->empty()) {
     cached.pixels = *sprite.preview_graphics();
     cached.bounds = sprite.preview_bounds();
   }
   auto [inserted_it, _] =
-      sprite_preview_cache_.emplace(sprite_id, std::move(cached));
+      sprite_preview_cache_.insert_or_assign(sprite_id, std::move(cached));
   return inserted_it->second;
 }
 
