@@ -3416,7 +3416,19 @@ absl::Status OverworldSetMosaicCommandHandler::ExecuteWithContext(
     }
     value_opt = parsed_value;
   }
-  const std::string output_path = parser.GetString("output").value_or("");
+  const bool output_requested =
+      parser.HasFlag("output") || parser.HasExplicitValue("output");
+  std::string output_path;
+  if (output_requested) {
+    const auto output_arg = parser.GetString("output");
+    if (!output_arg.has_value() ||
+        absl::StripAsciiWhitespace(*output_arg).empty() ||
+        absl::StartsWith(*output_arg, "--")) {
+      return absl::InvalidArgumentError(
+          "--output requires a non-empty file path");
+    }
+    output_path = *output_arg;
+  }
   const bool write = parser.HasFlag("write");
   const bool dry_run_flag = parser.HasFlag("dry-run");
   if (write && dry_run_flag) {
@@ -3623,11 +3635,25 @@ absl::Status OverworldSetMosaicCommandHandler::ExecuteWithContext(
     }
 
     auto verify_disk_readback = [&](const std::string& path) -> absl::Status {
+      std::error_code size_ec;
+      const auto expected_file_size = static_cast<std::uintmax_t>(
+          rom->copier_header().size() + sealed.size());
+      const auto actual_file_size = std::filesystem::file_size(path, size_ec);
+      if (size_ec || actual_file_size != expected_file_size) {
+        return absl::DataLossError(absl::StrFormat(
+            "Saved ROM file size mismatch: got %llu bytes, expected %llu",
+            static_cast<unsigned long long>(actual_file_size),
+            static_cast<unsigned long long>(expected_file_size)));
+      }
       Rom reopened;
       RETURN_IF_ERROR(reopened.LoadFromFile(path));
       if (is_lyra_native && layout.revision == 5 &&
           rom->experimental_page_tile16()) {
         reopened.EnableExperimentalPageTile16();
+      }
+      if (reopened.copier_header() != rom->copier_header()) {
+        return absl::DataLossError(
+            "Saved ROM file copier header differs from source ROM");
       }
       if (reopened.vector() != sealed) {
         return absl::DataLossError(
@@ -3669,6 +3695,11 @@ absl::Status OverworldSetMosaicCommandHandler::ExecuteWithContext(
         std::ofstream out(output_path, std::ios::binary);
         if (!out) {
           return absl::InternalError("failed to open --output for write");
+        }
+        if (rom->has_copier_header()) {
+          const auto& header = rom->copier_header();
+          out.write(reinterpret_cast<const char*>(header.data()),
+                    static_cast<std::streamsize>(header.size()));
         }
         out.write(reinterpret_cast<const char*>(sealed.data()),
                   static_cast<std::streamsize>(sealed.size()));
