@@ -48,7 +48,9 @@ constexpr uint32_t kSpriteLabels = 1 << 8;  // sprite boxes + "ID Name" text
 // covers floor art, so kAll leaves it out; request it by name.
 constexpr uint32_t kWater = 1 << 9;
 constexpr uint32_t kAnnotations = 1 << 10;  // notes drawn on the room in yaze
-constexpr uint32_t kAll = ~0u & ~kWater;
+// Static poses can obscure collision diagnostics. Request art explicitly.
+constexpr uint32_t kSpriteArt = 1 << 11;
+constexpr uint32_t kAll = ~0u & ~(kWater | kSpriteArt);
 }  // namespace RenderOverlay
 
 // Overworld overlay bitmask for OverworldRenderRequest::overlay_flags.
@@ -178,11 +180,29 @@ struct RenderRequest {
     uint8_t palette;
   };
   std::optional<PreviewHeader> preview_header;
+
+  // A caller may supply a project-specific sprite layout and its asset root.
+  // Keep them local to this request so a second open project cannot inherit it.
+  struct SpriteArtContext {
+    std::string project_path;
+    std::string assets_path;
+    std::string hack_name;
+  } sprite_art;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,
 // and out-of-range values instead of silently clamping or using a default.
 absl::StatusOr<float> ParseRenderScale(absl::string_view value);
+
+struct RoomSpriteArt {
+  int id;
+  int origin_x;  // Room pixels before crop, scaling or clipping.
+  int origin_y;
+  std::string source;
+  std::string status;
+  std::string reason;
+  int painted_pixels = 0;
+};
 
 struct RenderResult {
   std::vector<uint8_t> png_data;
@@ -193,6 +213,8 @@ struct RenderResult {
   int effective_blockset = -1;
   int resolved_palette_id = -1;
   int resolved_animated_sheet = -1;
+  // In sprite list order, including skipped or unavailable poses.
+  std::vector<RoomSpriteArt> sprite_art;
   int animated_frame = 0;
   std::array<uint16_t, 8> graphics_sheets{};
   std::optional<zelda3::WallKitRoomProfile> wall_kit_profile;

@@ -29,6 +29,8 @@
 #include "zelda3/overworld/overworld_map.h"
 #include "zelda3/overworld/overworld_version_helper.h"
 #include "zelda3/resource_labels.h"
+#include "zelda3/sprite/sprite_oam_tables.h"
+#include "zelda3/sprite/sprite_preview_export.h"
 
 #ifdef YAZE_CLI_HAS_PNG
 #include <png.h>
@@ -219,6 +221,41 @@ PhaseColor SpritePhaseColor(int phase) {
     default:
       return {90, 170, 255};  // second part: blue
   }
+}
+
+// Match BitmapToRgba's sampling even for fractional scales and offscreen
+// origins. Paint only the opaque pixels of the same pose used by the editor.
+int PaintSpriteArt(const zelda3::SpritePreviewImage& image,
+                   const zelda3::SpriteCgram& palette, int origin_x,
+                   int origin_y, int room_w, int room_h, int out_w, int out_h,
+                   std::vector<uint8_t>& rgba) {
+  const int left = origin_x + image.offset_x;
+  const int top = origin_y + image.offset_y;
+  auto edge = [](int pixel, int source, int dest) {
+    return (std::clamp(pixel, 0, source) * dest + source - 1) / source;
+  };
+  const int x0 = edge(left, room_w, out_w);
+  const int y0 = edge(top, room_h, out_h);
+  const int x1 = edge(left + image.width, room_w, out_w);
+  const int y1 = edge(top + image.height, room_h, out_h);
+  int painted = 0;
+  for (int y = y0; y < y1; ++y) {
+    const int sy = y * room_h / out_h - top;
+    for (int x = x0; x < x1; ++x) {
+      const int sx = x * room_w / out_w - left;
+      const auto index = image.indices[sy * image.width + sx];
+      if (index == 0)
+        continue;
+      const auto& color = palette[index];
+      const size_t pixel = static_cast<size_t>(y * out_w + x) * 4;
+      rgba[pixel] = color.r;
+      rgba[pixel + 1] = color.g;
+      rgba[pixel + 2] = color.b;
+      rgba[pixel + 3] = 255;
+      ++painted;
+    }
+  }
+  return painted;
 }
 
 }  // namespace
@@ -471,7 +508,36 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
         req.room_state.has_value() ? req.room_state->collision_runs : kNoRuns);
   }
 
-  // Paint overlays directly into the RGBA buffer.
+  RenderResult result;
+  if ((req.overlay_flags & RenderOverlay::kSpriteArt) != 0) {
+    const auto& context = req.sprite_art;
+    zelda3::SpritePreviewResourceCache resources;
+    resources.SetContext(context.project_path, context.assets_path,
+                         context.hack_name);
+    const auto colors =
+        zelda3::BuildDungeonSpriteRenderPalette(room, game_data_);
+    for (const auto& sprite : room.GetSprites()) {
+      const auto* layout = zelda3::SpriteOamRegistry::GetDungeonPreviewOverride(
+          sprite.id(), context.hack_name);
+      const auto image = zelda3::RenderSpritePreview(
+          sprite, room.get_gfx_buffer(), layout,
+          resources.GetGraphics(layout, game_data_));
+      RoomSpriteArt pose{sprite.id(),
+                         sprite.nx() * 16,
+                         sprite.ny() * 16,
+                         image.source,
+                         zelda3::SpritePreviewStatusName(image.status),
+                         image.reason};
+      if (image.status == zelda3::SpritePreviewStatus::kOk) {
+        pose.painted_pixels = PaintSpriteArt(
+            image, colors, pose.origin_x, pose.origin_y, composite.width(),
+            composite.height(), out_w, out_h, rgba);
+      }
+      result.sprite_art.push_back(std::move(pose));
+    }
+  }
+
+  // Paint diagnostic overlays last so an actor cannot hide a sampled tile.
   if (req.overlay_flags != RenderOverlay::kNone) {
     ApplyOverlays(rgba, out_w, out_h, room, req.overlay_flags, req.scale,
                   effective.has_value() ? &*effective : nullptr,
@@ -483,7 +549,6 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   if (!png_or.ok())
     return png_or.status();
 
-  RenderResult result;
   result.png_data = std::move(png_or).value();
   result.project_objects_without_data =
       zelda3::CountProjectObjectsWithoutData(room.GetTileObjects());

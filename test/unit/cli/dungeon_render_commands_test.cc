@@ -1276,6 +1276,61 @@ class DungeonRenderObjectPlanTest : public ::testing::Test {
   }
 };
 
+TEST_F(DungeonRenderObjectPlanTest,
+       SpriteArtUsesRoomAnchorsAndSkipsMissingSheets) {
+  // A saved meeting at (14,24) and a second pose clipped by the north edge.
+  constexpr int room = 0x28;
+  ASSERT_TRUE(rom_.WriteVector(zelda3::kRoomsSpritePointer, {0x00, 0x80}).ok());
+  ASSERT_TRUE(rom_.WriteVector(0x048000 + 2 * room, {0x00, 0x90}).ok());
+  ASSERT_TRUE(
+      rom_.WriteVector(0x049000, {0, 24, 14, 0x39, 0, 0, 0x39, 0xFF}).ok());
+  rom_.set_dirty(false);
+  baseline_ = rom_.vector();
+  auto data = std::make_unique<zelda3::GameData>();
+  data->graphics_buffer.assign(256 * 4096, 0);
+  data->gfx_sheet_table.count = 255;
+  std::array<uint8_t, 4096> sheet{};
+  sheet[0] = 1;
+  sheet[15 * 128 + 80 + 15] = 4;
+  ASSERT_TRUE(data->sheet_store.WriteSheet(0xCC, sheet).ok());
+  app::service::RenderService service(&rom_, data.get());
+  app::service::RenderRequest request;
+  request.room_id = room;
+  request.scale = 1.5f;
+  request.sprite_art.hack_name = "Oracle of Secrets";
+  const auto plain = service.RenderDungeonRoom(request);
+  ASSERT_TRUE(plain.ok()) << plain.status();
+  EXPECT_TRUE(plain->sprite_art.empty());
+  using namespace app::service::RenderOverlay;
+  EXPECT_EQ(kAll & kSpriteArt, 0u);
+
+  request.overlay_flags = kSpriteArt;
+  const auto posed = service.RenderDungeonRoom(request);
+  ASSERT_TRUE(posed.ok()) << posed.status();
+  ASSERT_EQ(posed->sprite_art.size(), 2u);
+  const auto& first = posed->sprite_art[0];
+  EXPECT_EQ(first.id, 0x39);
+  EXPECT_EQ(first.origin_x, 224);
+  EXPECT_EQ(first.origin_y, 384);
+  EXPECT_EQ(first.status, "ok") << first.reason;
+  EXPECT_EQ(first.source, "oam_layout:Zora Baby");
+  // At 1.5x an even source coordinate covers two samples and an odd one
+  // covers one. The second head starts eight pixels above the room.
+  EXPECT_EQ(first.painted_pixels, 5);
+  EXPECT_EQ(posed->sprite_art[1].painted_pixels, 1);
+
+  data->unclaimed_gfx_sheets.insert(0xCC);
+  const auto missing = service.RenderDungeonRoom(request);
+  ASSERT_TRUE(missing.ok()) << missing.status();
+  ASSERT_EQ(missing->sprite_art.size(), 2u);
+  for (const auto& entry : missing->sprite_art) {
+    EXPECT_EQ(entry.status, "missing_resource");
+    EXPECT_EQ(entry.painted_pixels, 0);
+  }
+  EXPECT_EQ(missing->png_data, plain->png_data);
+  ExpectSourceUnchanged();
+}
+
 TEST_F(DungeonRenderObjectPlanTest, CollisionDistinguishesFloorFromAbsence) {
   constexpr int room = 0x38;
   constexpr int blob = zelda3::kCustomCollisionDataPosition;

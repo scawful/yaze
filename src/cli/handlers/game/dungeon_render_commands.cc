@@ -128,6 +128,8 @@ uint32_t ParseOverlays(const std::string& s) {
       flags |= app::service::RenderOverlay::kCollision;
     else if (tok == "sprites")
       flags |= app::service::RenderOverlay::kSprites;
+    else if (tok == "sprite-art")
+      flags |= app::service::RenderOverlay::kSpriteArt;
     else if (tok == "sprite-labels")
       flags |= app::service::RenderOverlay::kSpriteLabels;
     else if (tok == "objects")
@@ -147,7 +149,7 @@ uint32_t ParseOverlays(const std::string& s) {
     else if (tok == "annotations")
       flags |= app::service::RenderOverlay::kAnnotations;
     else if (tok == "all")
-      flags = app::service::RenderOverlay::kAll;
+      flags |= app::service::RenderOverlay::kAll;
   }
   return flags;
 }
@@ -664,6 +666,25 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   formatter.AddField("width", result.width);
   formatter.AddField("height", result.height);
   formatter.AddField("size_bytes", static_cast<int>(result.png_data.size()));
+  if ((overlay_flags & app::service::RenderOverlay::kSpriteArt) != 0) {
+    formatter.BeginObject("sprite_art");
+    formatter.AddField("evidence", "static_preview");
+    formatter.BeginArray("placements");
+    for (const auto& pose : result.sprite_art) {
+      formatter.BeginObject();
+      formatter.AddHexField("sprite_id", pose.id, 2);
+      formatter.AddField("origin_x_px", pose.origin_x);
+      formatter.AddField("origin_y_px", pose.origin_y);
+      formatter.AddField("source", pose.source);
+      formatter.AddField("status", pose.status);
+      formatter.AddField("painted_pixels", pose.painted_pixels);
+      if (!pose.reason.empty())
+        formatter.AddField("reason", pose.reason);
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+    formatter.EndObject();
+  }
   if (annotation_file.has_value()) {
     formatter.AddField("annotations_file", annotation_file->string());
     formatter.AddField("annotations_drawn", annotations_drawn);

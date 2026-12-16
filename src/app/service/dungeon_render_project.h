@@ -17,6 +17,17 @@ inline absl::Status BindDungeonRenderProject(
     std::string& project_wall_profile_name,
     std::string& project_wall_kit_name) {
   const int room_id = req.room_id;
+  if ((req.overlay_flags & RenderOverlay::kSpriteArt) != 0) {
+    req.sprite_art = {};
+    if (project != nullptr) {
+      req.sprite_art.project_path = project->filepath;
+      req.sprite_art.assets_path =
+          project->GetAbsolutePath(project->assets_folder);
+    }
+    if (active_manifest != nullptr && active_manifest->loaded()) {
+      req.sprite_art.hack_name = active_manifest->hack_name();
+    }
+  }
   {
     std::filesystem::path code_folder;
     if (project != nullptr && !project->code_folder.empty()) {

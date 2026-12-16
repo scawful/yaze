@@ -11,7 +11,7 @@ namespace handlers {
 //
 // Usage:
 //   dungeon-render --room=<id> --output=<path.png>
-//           [--overlays=collision,track,sprites,sprite-labels,objects,grid,
+//           [--overlays=collision,track,sprites,sprite-art,sprite-labels,objects,grid,
 //                       camera,tiletype,items,water,annotations,all]
 //           [--annotations=<annotations.json>]
 //           [--scale=<float>] [--entrance=<hex_id>|--graphics-entrance=<hex_id>]
@@ -58,7 +58,8 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
   std::string GetName() const override { return "dungeon-render"; }
   std::string GetUsage() const override {
     return "dungeon-render --room=<id> --output=<path.png> "
-           "[--overlays=collision,track,sprites,sprite-labels,objects,grid,"
+           "[--overlays=collision,track,sprites,sprite-art,sprite-labels,"
+           "objects,grid,"
            "camera,tiletype,items,water,annotations,all] "
            "[--annotations=<annotations.json>] "
            "[--scale=<float>] "
@@ -85,6 +86,11 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
         "Render a room using inferred, direct-entry or inherited-entry "
         "graphics";
     descriptor.entries = {
+        {"overlays",
+         "Use sprite-art for static poses at saved positions and a report "
+         "of skipped entries. Use sprites for markers. The all option "
+         "excludes sprite-art and water.",
+         ""},
         {"catalog-build-receipt",
          "Use the matched build's OOSO catalog for a base-ROM object plan; "
          "requires its --manifest. Use --project-root to resolve catalog "
