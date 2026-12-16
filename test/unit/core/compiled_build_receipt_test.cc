@@ -348,6 +348,31 @@ TEST_F(CompiledOverworldGraphicsTest, ResolvesEachPhysicalPageAndOverlay) {
   EXPECT_EQ(data_, before);
 }
 
+TEST_F(CompiledOverworldGraphicsTest,
+       AcceptsSplitSharedTransfersWithUniqueSlots) {
+  // Identical source data may be shared across multiple destinations. Oracle's
+  // deduplicator emits both nine- and eleven-run profiles in a single Build.
+  for (const int count : {9, 11}) {
+    const auto n = static_cast<uint8_t>(count);
+    Put(0x1000, {n, 0});
+    Put(0x100D, {n, 0, static_cast<uint8_t>(0x16 + count * 7), 0x90});
+    for (int i = 0; i < count; ++i) {
+      Put(0x1016 + i * 7,
+          {0, 0x92, 0, static_cast<uint8_t>(i * 16), 0x20, 32, 0});
+    }
+    const auto before = data_;
+    const auto loaded = DecodeCompiledOverworldGraphics(data_, tables_, 0x88);
+    ASSERT_TRUE(loaded.ok()) << loaded.status();
+    EXPECT_EQ(loaded->static_characters, count);
+    EXPECT_EQ(loaded->characters.at(0x80).at(count - 1)[0], 1);
+    EXPECT_EQ(loaded->characters.at(0x88).at(448)[0], 2);
+    EXPECT_EQ(before, data_);
+    // A late overlap must still reject the entire transfer profile.
+    Put(0x1016 + (count - 1) * 7 + 3, {0, 0x20});
+    EXPECT_FALSE(DecodeCompiledOverworldGraphics(data_, tables_, 0x88).ok());
+  }
+}
+
 TEST_F(CompiledOverworldGraphicsTest, NoTransferOnOrdinaryPages) {
   for (int page : {0x4D, 0x8E, 0x8F}) {
     const auto loaded = DecodeCompiledOverworldGraphics(data_, tables_, page);
@@ -369,6 +394,8 @@ TEST_F(CompiledOverworldGraphicsTest, RejectsUnboundOrConflictingResources) {
   expect_invalid(0x100, {0xFE, 0xFF, 0});   // Index crosses a bank.
   expect_invalid(0x1016, {0, 0x90, 0x7E});  // RAM is not cartridge data.
   expect_invalid(0x1019, {0, 0x3C});        // Static transfer into animation.
+  expect_invalid(0x101B, {0, 0});           // Empty transfer.
+  expect_invalid(0x100D, {2, 0});           // Different staging count.
   expect_invalid(0x1681, {2});              // Unknown Tile16 row.
   expect_invalid(0x1708, {0x1F});           // Missing character.
   expect_invalid(0x1303, {0x80});           // Palette word outside BGR555.

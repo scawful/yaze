@@ -16,6 +16,10 @@ constexpr int kFirst = 0x80;
 constexpr int kPageCount = 64;
 constexpr int kBgBaseWord = 0x2000;
 constexpr int kAnimationWord = 0x3C00;
+constexpr int kCharacterCount = 512;
+constexpr int kAnimationStart = (kAnimationWord - kBgBaseWord) / 16;
+constexpr int kAnimationCount = 32;
+constexpr int kStaticCount = kCharacterCount - kAnimationCount;
 
 // Oracle special_overworld_resident_abi.py v1. Each directory, profile,
 // character run and lookup leaf is bank-local. Reject wrapping pointers.
@@ -49,7 +53,10 @@ absl::Status ReadCharacters(Bytes rom, Bytes transfers, uint32_t directory,
   const auto bank = directory & 0xFF0000;
   ASSIGN_OR_RETURN(const auto header, Slice(rom, bank | Word(transfers), 22));
   const int runs = Word(header);
-  if (header[5] != 3 || runs > 8 || Word(header.subspan(13)) != runs) {
+  // Oracle splits transfers to share identical character data across areas.
+  // Each run must fill at least one distinct, non-animated character slot.
+  if (header[5] != 3 || runs > kStaticCount ||
+      Word(header.subspan(13)) != runs) {
     return absl::FailedPreconditionError(
         "Unsupported resident transfer profile");
   }
@@ -63,8 +70,12 @@ absl::Status ReadCharacters(Bytes rom, Bytes transfers, uint32_t directory,
       ASSIGN_OR_RETURN(auto decoded,
                        zelda3::DecodeGraphicsPreviewTransfer(
                            data, Word(row.subspan(3)), kBgBaseWord));
+      if (decoded.empty()) {
+        return absl::FailedPreconditionError("Empty resident character run");
+      }
       for (const auto& [id, pixels] : decoded) {
-        if (id >= 512 || (id >= 448 && id < 480) ||
+        if (id >= kCharacterCount ||
+            (id >= kAnimationStart && id < kAnimationStart + kAnimationCount) ||
             !tiles.emplace(id, pixels).second) {
           return absl::FailedPreconditionError(
               "Invalid static resident character slot");
@@ -77,7 +88,7 @@ absl::Status ReadCharacters(Bytes rom, Bytes transfers, uint32_t directory,
   // timing or which frame is visible on a particular in-game tick.
   const int bytes = Word(animation.subspan(9));
   if (bytes) {
-    if (bytes > 0x400) {
+    if (bytes > kAnimationCount * 32) {
       return absl::FailedPreconditionError("Invalid resident animation extent");
     }
     ASSIGN_OR_RETURN(const auto frame, Slice(rom, Long(animation), bytes));
