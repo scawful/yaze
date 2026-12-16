@@ -963,7 +963,9 @@ absl::Status ValidateNativeSources(const fs::path& root,
        {"D4Water25High", "25-high.bin"},
        {"D4Water25LowCollision", "25-low-collision.bin"},
        {"D4Water25HighCollision", "25-high-collision.bin"}}};
-  for (const auto& [label, filename] : kIncbinChecks) {
+  for (const auto& check : kIncbinChecks) {
+    const char* label = check.first;
+    const char* filename = check.second;
     const bool matched =
         std::any_of(lines.begin(), lines.end(), [&](std::string_view line) {
           return LineMatchesIncbin(line, label, filename);
