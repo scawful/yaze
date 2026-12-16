@@ -13,6 +13,7 @@ namespace yaze {
 namespace zelda3 {
 
 class SpriteRequirementsCatalog;
+struct GameData;
 struct SpriteLocationContext;
 
 /**
@@ -45,6 +46,12 @@ struct SpriteOamLayout {
   // Optional raw SNES 4bpp OBJ page 1, relative to the project's assets folder.
   // A required resource must be present before rendering this static layout.
   const char* graphics_resource = nullptr;
+  // A decoded project sheet instead of the room's OBJ slots. For these
+  // layouts tile_id is relative to the sheet, before the game's transfer.
+  std::optional<uint16_t> graphics_sheet = std::nullopt;
+
+  // A dynamic sheet can change independently of the room's graphics.
+  uint64_t SheetRevision(const GameData* game_data) const;
 };
 
 // Viewer-owned, read-only cache. Context changes discard successes and failures;
@@ -54,7 +61,8 @@ class SpritePreviewResourceCache {
   // Returns true when context changes discard cached resources.
   bool SetContext(std::string_view project_path, std::string_view assets_path,
                   std::string_view hack_name);
-  std::span<const uint8_t> GetGraphics(const SpriteOamLayout* layout);
+  std::span<const uint8_t> GetGraphics(const SpriteOamLayout* layout,
+                                       const GameData* game_data = nullptr);
 
  private:
   std::string project_path_;
@@ -267,6 +275,10 @@ class SpriteOamRegistry {
   // separate graphics resource and cannot use the room-loaded sheets alone.
   static const SpriteOamLayout* GetPreviewOverride(uint8_t sprite_id,
                                                    std::string_view hack_name);
+
+  // Also accepts dynamic poses that depend on the dungeon's loaded GameData.
+  static const SpriteOamLayout* GetDungeonPreviewOverride(
+      uint8_t sprite_id, std::string_view hack_name);
 
   /**
    * @brief Get required graphics sheets for a sprite

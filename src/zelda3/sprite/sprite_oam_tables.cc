@@ -8,10 +8,25 @@
 #include <string>
 #include <unordered_map>
 
+#include "absl/strings/match.h"
+#include "zelda3/game_data.h"
+
 namespace yaze {
 namespace zelda3 {
 
 namespace {
+
+// Oracle Sprites/NPCs/followers.asm, UploadZoraBabyGraphicsPrep and $06BD9C.
+// Follower 9 loads sheet $59 + $73. Its idle transfer maps 16x16 blocks 0
+// and 5 (source CHR $00/$0A) to OBJ $20/$22. The head wins the overlap.
+// $03 XOR ($47 AND $0F) selects OBJ palette 2, page 0.
+const SpriteOamLayout kOracleZoraBabyPreview = {
+    .sprite_id = 0x39,
+    .name = "Zora Baby",
+    .tiles = {{0, -8, 0x00, 2, true, false, false},
+              {0, 0, 0x0A, 2, true, false, false}},
+    .required_sheets = {},
+    .graphics_sheet = 0xCC};
 
 // Oracle Sprites/Enemies/puffstool.asm, Sprite_Puffstool_Draw frame 0:
 // CHR C0/D0, properties 33 (page 1, OBJ palette 1), 16x16 at (0,-8)/(0,0).
@@ -96,6 +111,21 @@ const SpriteOamLayout* SpriteOamRegistry::GetPreviewOverride(
                            : &kOraclePuffstoolPreview;
 }
 
+const SpriteOamLayout* SpriteOamRegistry::GetDungeonPreviewOverride(
+    uint8_t sprite_id, std::string_view hack_name) {
+  if (sprite_id == kOracleZoraBabyPreview.sprite_id &&
+      absl::EqualsIgnoreCase(hack_name, "Oracle of Secrets")) {
+    return &kOracleZoraBabyPreview;
+  }
+  return GetPreviewOverride(sprite_id, hack_name);
+}
+
+uint64_t SpriteOamLayout::SheetRevision(const GameData* game_data) const {
+  return graphics_sheet && game_data
+             ? game_data->GraphicsSheetRevision(*graphics_sheet)
+             : 0;
+}
+
 bool SpritePreviewResourceCache::SetContext(std::string_view project_path,
                                             std::string_view assets_path,
                                             std::string_view hack_name) {
@@ -112,7 +142,18 @@ bool SpritePreviewResourceCache::SetContext(std::string_view project_path,
 }
 
 std::span<const uint8_t> SpritePreviewResourceCache::GetGraphics(
-    const SpriteOamLayout* layout) {
+    const SpriteOamLayout* layout, const GameData* game_data) {
+  if (layout && layout->graphics_sheet) {
+    const auto sheet = *layout->graphics_sheet;
+    if (!game_data || !game_data->HasGraphicsSheet(sheet) ||
+        game_data->IsUnclaimedGraphicsSheet(sheet) ||
+        SpriteOamRegistry::GetDungeonPreviewOverride(layout->sprite_id,
+                                                     hack_name_) != layout) {
+      return {};
+    }
+    const auto pixels = game_data->GraphicsSheetPixels(sheet);
+    return {pixels.data(), pixels.size()};
+  }
   if (layout == nullptr || layout->graphics_resource == nullptr ||
       project_path_.empty() || assets_path_.empty() ||
       SpriteOamRegistry::GetPreviewOverride(layout->sprite_id, hack_name_) ==

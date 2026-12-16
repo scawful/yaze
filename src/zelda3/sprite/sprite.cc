@@ -6,6 +6,7 @@
 #include <iostream>
 
 #include "app/gfx/types/snes_tile.h"
+#include "zelda3/graphics_sheet_store.h"
 #include "zelda3/resource_labels.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
 
@@ -1211,8 +1212,20 @@ void Sprite::RenderPreviewGraphics(std::span<const uint8_t> graphics,
   }
 
   std::vector<uint8_t> resource_graphics;
-  if (layout_override != nullptr && layout_override->sprite_id == id_ &&
-      layout_override->graphics_resource != nullptr) {
+  const bool uses_layout =
+      layout_override != nullptr && layout_override->sprite_id == id_;
+  if (uses_layout && layout_override->graphics_sheet) {
+    // Give this preview its own OBJ slot 0. No other room sprite sees the
+    // follower transfer, and no stale room tiles can bleed through.
+    constexpr size_t kObjOffset = 512 * 64;
+    if (graphics_resource.size() != GraphicsSheetStore::kSheetBytes) {
+      return;
+    }
+    resource_graphics.resize(kObjOffset + graphics_resource.size());
+    std::copy(graphics_resource.begin(), graphics_resource.end(),
+              resource_graphics.begin() + kObjOffset);
+    graphics = resource_graphics;
+  } else if (uses_layout && layout_override->graphics_resource != nullptr) {
     // Dynamic graphics are preview-local: never replace the room's sheets or
     // use unrelated room art when the external OBJ page is unavailable.
     constexpr size_t kObjPageBytes = 0x2000;

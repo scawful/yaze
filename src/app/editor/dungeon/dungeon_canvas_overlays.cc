@@ -180,7 +180,10 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
                                                 : theme.dungeon.sprite_layer1;
 
       const auto* preview_layout =
-          zelda3::SpriteOamRegistry::GetPreviewOverride(sprite.id(), hack_name);
+          zelda3::SpriteOamRegistry::GetDungeonPreviewOverride(sprite.id(),
+                                                               hack_name);
+      const auto sheet_revision =
+          preview_layout ? preview_layout->SheetRevision(game_data_) : 0;
       const SpritePreviewKey preview_key{
           room.graphics_revision(), sprite.id(), sprite.subtype(),
           sprite.IsOverlord(),
@@ -192,13 +195,14 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
                           ? sprite_preview_cache_.Get(preview_key)
                           : nullptr;
       CachedSpritePreview uncached_preview;
-      if (preview == nullptr) {
+      if (preview == nullptr || preview->sheet_revision != sheet_revision) {
         zelda3::Sprite preview_sprite = sprite;
         preview_sprite.RenderPreviewGraphics(
             room_gfx_span, preview_layout,
-            sprite_preview_resources_.GetGraphics(preview_layout));
+            sprite_preview_resources_.GetGraphics(preview_layout, game_data_));
         CachedSpritePreview rendered{*preview_sprite.preview_graphics(),
-                                     preview_sprite.preview_bounds()};
+                                     preview_sprite.preview_bounds(),
+                                     sheet_revision};
         if (room.graphics_revision() != 0) {
           preview =
               sprite_preview_cache_.Insert(preview_key, std::move(rendered));

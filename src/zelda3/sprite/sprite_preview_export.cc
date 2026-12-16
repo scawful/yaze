@@ -9,6 +9,7 @@
 #include "absl/strings/str_format.h"
 #include "app/gfx/types/snes_palette.h"
 #include "util/indexed_png.h"
+#include "zelda3/graphics_sheet_store.h"
 #include "zelda3/sprite/sprite.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
 
@@ -42,6 +43,14 @@ SpritePreviewImage RenderSpritePreview(
   if (sprite.IsOverlord()) {
     image.status = SpritePreviewStatus::kOverlord;
     image.reason = "Overlord: an invisible spawner with no sprite art";
+    return image;
+  }
+  if (uses_layout && layout->graphics_sheet &&
+      layout_resource.size() != GraphicsSheetStore::kSheetBytes) {
+    image.status = SpritePreviewStatus::kMissingResource;
+    image.reason =
+        absl::StrFormat("OAM layout '%s' needs project graphics sheet $%02X",
+                        layout->name, *layout->graphics_sheet);
     return image;
   }
   if (uses_layout && layout->graphics_resource != nullptr &&

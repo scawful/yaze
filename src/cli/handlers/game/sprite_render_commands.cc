@@ -63,6 +63,7 @@ struct SpriteContext {
   int phase = -1;
   int spriteset = 0;  // room header spriteset or area sprite graphics id
   int palette = 0;    // room header palette or area sprite palette id
+  const zelda3::GameData* room_data = nullptr;
   std::vector<uint8_t> graphics;
   zelda3::SpriteCgram cgram{};
   std::string warning;
@@ -105,6 +106,7 @@ SpriteContext LoadRoomContext(zelda3::Room& room,
   context.id = room.id();
   context.spriteset = room.spriteset();
   context.palette = room.palette();
+  context.room_data = &game_data;
   // The canvas reads Room::get_gfx_buffer() after these two steps.
   room.LoadRoomGraphics();
   room.CopyRoomGraphicsToBuffer();
@@ -180,12 +182,17 @@ class SpritePreviewWriter {
       return &it->second;
     }
     const auto* layout =
-        zelda3::SpriteOamRegistry::GetPreviewOverride(sprite.id(), hack_name_);
+        context.room_data
+            ? zelda3::SpriteOamRegistry::GetDungeonPreviewOverride(sprite.id(),
+                                                                   hack_name_)
+            : zelda3::SpriteOamRegistry::GetPreviewOverride(sprite.id(),
+                                                            hack_name_);
     RenderedSprite rendered;
     rendered.name = layout != nullptr ? std::string(layout->name)
                                       : zelda3::GetSpriteLabel(sprite.id());
     rendered.image = zelda3::RenderSpritePreview(
-        sprite, context.graphics, layout, resources_.GetGraphics(layout));
+        sprite, context.graphics, layout,
+        resources_.GetGraphics(layout, context.room_data));
     if (rendered.image.status == zelda3::SpritePreviewStatus::kOk) {
       const std::string digest =
           zelda3::SpritePreviewDigest(rendered.image, context.cgram);
