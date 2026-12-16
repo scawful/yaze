@@ -359,6 +359,62 @@ TEST_F(GameplayRegressionTest, MessageNeedsEvidenceOfTheUnderlyingRoom) {
   EXPECT_EQ(report->checks.front().first_scene, 2);
 }
 
+TEST_F(GameplayRegressionTest, SaveMenuIsDistinctFromTheLastMap) {
+  auto menu = [&](const std::string& track, int step) {
+    std::ofstream(root / track / "output.log")
+        << "blank SRAM 8192\n2 m 18 " << step
+        << " 0x20 0x76 200 120 cam 60 46 hp 0 tick 2 face 4 indoors 0\n"
+        << "detail 2 actors []\n";
+  };
+  menu("old", 9);
+  menu("trial", 9);
+  auto spec = control;
+  spec["to"] = 2;
+  spec.erase("room");
+  spec["area"] = 0x76;
+  Write(spec);
+  auto report = CheckGameplaySuite(suite.string());
+  ASSERT_TRUE(report.ok());
+  EXPECT_EQ(report->checks.front().status, "incomplete");
+  spec.erase("area");
+  spec["module"] = 18;
+  spec["submodule"] = 9;
+  Write(spec);
+  report = CheckGameplaySuite(suite.string());
+  ASSERT_TRUE(report.ok());
+  EXPECT_TRUE(report->passed()) << report->checks.front().summary;
+  menu("trial", 8);
+  report = CheckGameplaySuite(suite.string());
+  ASSERT_TRUE(report.ok());
+  EXPECT_EQ(report->checks.front().first_scene, 2);
+  menu("old", 8);
+  report = CheckGameplaySuite(suite.string());
+  ASSERT_TRUE(report.ok());
+  EXPECT_EQ(report->checks.front().status, "incomplete");
+}
+
+TEST_F(GameplayRegressionTest, ModuleChecksCannotBypassGameplayScenes) {
+  auto spec = control;
+  spec["module"] = 18;
+  spec["submodule"] = 9;
+  Write(spec);
+  EXPECT_FALSE(CheckGameplaySuite(suite.string()).ok());
+  spec.erase("room");
+  for (int module : {7, 9, 14, -1, 256}) {
+    spec["module"] = module;
+    Write(spec);
+    EXPECT_FALSE(CheckGameplaySuite(suite.string()).ok());
+  }
+  spec["module"] = 18;
+  spec["kind"] = "timeline";
+  Write(spec);
+  EXPECT_FALSE(CheckGameplaySuite(suite.string()).ok());
+  spec["kind"] = "control";
+  spec.erase("submodule");
+  Write(spec);
+  EXPECT_FALSE(CheckGameplaySuite(suite.string()).ok());
+}
+
 TEST_F(GameplayRegressionTest, TracksActorBeforeOamAndHit) {
   Compare(true);
   auto report = CheckGameplaySuite(suite.string());

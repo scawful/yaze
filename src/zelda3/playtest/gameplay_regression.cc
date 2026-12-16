@@ -46,10 +46,20 @@ absl::Status Validate(const Json& c) {
   std::set<std::string> fields = {"name", "kind", "run", "room", "area"};
   if (timeline && (c.contains("room") || c.contains("area")))
     return bad("A timeline crosses scenes, omit room and area");
-  if (!timeline &&
-      (c.contains("room") == c.contains("area") ||
-       !(Number(c, "room", 0, 65535) || Number(c, "area", 0, 255))))
+  if (c.contains("module") || c.contains("submodule")) {
+    if (c["kind"] != "control" || c.contains("room") || c.contains("area") ||
+        !Number(c, "module", 0, 255) || !Number(c, "submodule", 0, 255))
+      return bad(
+          "A module control needs both module and submodule and no "
+          "room or area");
+    if (c["module"] == 7 || c["module"] == 9 || c["module"] == 14)
+      return bad("Use a room or area for gameplay and message controls");
+    fields.insert({"module", "submodule"});
+  } else if (!timeline &&
+             (c.contains("room") == c.contains("area") ||
+              !(Number(c, "room", 0, 65535) || Number(c, "area", 0, 255)))) {
     return bad("Specify one numeric room or area");
+  }
   if (arrival || control) {
     const int limit = timeline ? 65536 : 18000;
     fields.insert({"from", "to"});
@@ -134,6 +144,11 @@ void Fail(GameplayCheck& result, int frame, const std::string& detail) {
 }
 
 bool AtPlace(const Observation& frame, const Json& spec) {
+  // The death menu retains the last map number. Qualify it by its own
+  // module and exact step, without counting it as a visit to that map.
+  if (spec.contains("module"))
+    return frame.module == spec["module"] &&
+           frame.submodule == spec["submodule"];
   // A message can retain either scene's old room/area number. Only the
   // explicit indoor flag identifies the scene behind it.
   if (frame.module == 14)

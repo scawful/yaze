@@ -105,6 +105,23 @@ sprite slot and its hardware OAM entries have different indices.
   Choose an unchanged scene for this check. Deliberate artwork changes count
   as differences too.
 
+### Compare a menu
+
+A menu can retain the last map or room number. Name its exact module and
+submodule in a `control`. For example, the recorded Save and Quit choice
+stayed at module 18, step 9 for thirteen frames.
+
+```json
+{"name":"Save and Quit", "kind":"control", "baseline":"first", "run":"second",
+ "module":18, "submodule":9, "from":33267, "to":33279}
+```
+
+Choose a window entirely within the named step. A different baseline step
+returns incomplete. A change in the other recording fails the comparison.
+The input, actor, camera, health, OAM and pixel comparisons still apply.
+Use `room` or `area` for gameplay modules 7 and 9 and message module 14.
+Only a control accepts a module pair. Use a timeline across menu transitions.
+
 ### Locate timing drift on a long route
 
 For repeated runs that reach different rooms, begin with a timeline. Record
