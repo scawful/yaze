@@ -23,6 +23,7 @@
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/door_frame_word.h"
 #include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
@@ -37,7 +38,7 @@ namespace {
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
 
-constexpr uint16_t kFloorSampleWord = 0xFFFF;
+constexpr uint16_t kFloorSampleWord = kDoorFrameSampleFloor;
 constexpr uint16_t kTileHFlipBit = 0x4000;
 constexpr uint16_t kTileVFlipBit = 0x8000;
 constexpr uint16_t kTilePriorityBit = 0x2000;
@@ -692,7 +693,7 @@ void CheckFlipPairNS(const StampGrid& north, const StampGrid& south,
       for (int c = 0; c < cols; ++c) {
         const uint16_t wn = north.At(r, c);
         const uint16_t ws = south.At(mr, c);
-        if (wn != kFloorSampleWord && ws != kFloorSampleWord) {
+        if (!IsDoorFrameTerrainWord(wn) && !IsDoorFrameTerrainWord(ws)) {
           ++non_floor;
           if ((wn & kTileIdMask) != (ws & kTileIdMask))
             ++distinct;
@@ -704,18 +705,19 @@ void CheckFlipPairNS(const StampGrid& north, const StampGrid& south,
     for (int c = 0; c < cols; ++c) {
       const uint16_t wn = north.At(r, c);
       const uint16_t ws = south.At(mr, c);
-      const uint16_t expected = (wn == kFloorSampleWord)
-                                    ? kFloorSampleWord
+      const uint16_t expected = IsDoorFrameTerrainWord(wn)
+                                    ? wn
                                     : static_cast<uint16_t>(wn ^ kTileVFlipBit);
-      if (ws == expected)
+      if (ws == expected &&
+          IsDoorFrameTerrainWord(wn) == IsDoorFrameTerrainWord(ws))
         continue;
 
-      if ((wn == kFloorSampleWord) != (ws == kFloorSampleWord)) {
+      if (IsDoorFrameTerrainWord(wn) || IsDoorFrameTerrainWord(ws)) {
         RecordFinding(
             report, DoorStampAuditSeverity::kError, "flip_symmetry", south.name,
-            absl::StrFormat(
-                "%s(%d,%d)=0x%04X mismatches floor mask of %s(%d,%d)=0x%04X",
-                south.name, mr, c, ws, north.name, r, c, wn),
+            absl::StrFormat("%s(%d,%d)=0x%04X mismatches terrain operation of "
+                            "%s(%d,%d)=0x%04X",
+                            south.name, mr, c, ws, north.name, r, c, wn),
             std::nullopt, std::nullopt, mr, c, expected, ws);
         continue;
       }
@@ -811,18 +813,19 @@ void CheckFlipPairWE(const StampGrid& west, const StampGrid& east,
       const int mc = cols - 1 - c;
       const uint16_t ww = west.At(r, c);
       const uint16_t we = east.At(r, mc);
-      const uint16_t expected = (ww == kFloorSampleWord)
-                                    ? kFloorSampleWord
+      const uint16_t expected = IsDoorFrameTerrainWord(ww)
+                                    ? ww
                                     : static_cast<uint16_t>(ww ^ kTileHFlipBit);
-      if (we == expected)
+      if (we == expected &&
+          IsDoorFrameTerrainWord(ww) == IsDoorFrameTerrainWord(we))
         continue;
 
-      if ((ww == kFloorSampleWord) != (we == kFloorSampleWord)) {
+      if (IsDoorFrameTerrainWord(ww) || IsDoorFrameTerrainWord(we)) {
         RecordFinding(
             report, DoorStampAuditSeverity::kError, "flip_symmetry", east.name,
-            absl::StrFormat(
-                "%s(%d,%d)=0x%04X mismatches floor mask of %s(%d,%d)=0x%04X",
-                east.name, r, mc, we, west.name, r, c, ww),
+            absl::StrFormat("%s(%d,%d)=0x%04X mismatches terrain operation of "
+                            "%s(%d,%d)=0x%04X",
+                            east.name, r, mc, we, west.name, r, c, ww),
             std::nullopt, std::nullopt, r, mc, expected, we);
         continue;
       }
@@ -930,7 +933,7 @@ void CheckColumnRepeatsAndShifts(const DoorFramesDocumentData& doc,
         for (int r = 0; r < grid.rows; ++r) {
           const uint16_t a = grid.At(r, c);
           const uint16_t b = grid.At(r, c + 1);
-          if (a == kFloorSampleWord || b == kFloorSampleWord) {
+          if (IsDoorFrameTerrainWord(a) || IsDoorFrameTerrainWord(b)) {
             has_floor = true;
             identical_words = identical_tiles = false;
             break;
@@ -1121,7 +1124,7 @@ void CheckPriorityParity(const DoorFramesDocumentData& doc, const Rom& rom,
         const int sr = oy + vr;
         const int sc = ox + vc;
         const uint16_t stamp_word = grid.At(sr, sc);
-        if (stamp_word == kFloorSampleWord)
+        if (IsDoorFrameTerrainWord(stamp_word))
           continue;
 
         const bool v_prio = (vanilla_word & kTilePriorityBit) != 0;

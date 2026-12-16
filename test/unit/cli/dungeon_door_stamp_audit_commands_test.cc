@@ -374,6 +374,46 @@ TEST_F(DungeonDoorStampAuditCommandsTest,
   EXPECT_TRUE(saw_flip);
 }
 
+TEST_F(DungeonDoorStampAuditCommandsTest, KeepTerrainMirrorsWithoutFlipping) {
+  auto n = CleanPassageN();
+  auto s = MirrorNS(n);
+  auto w = CleanPassageW();
+  auto e = MirrorWE(w);
+  n[0] = s[18] = w[0] = e[3] = 0xFFFE;
+  // The outer wing must also agree across passage and locked states.
+  auto key_n = CleanKeyN();
+  auto key_s = CleanKeySWithUprightKeyhole();
+  key_n[0] = key_s[18] = 0xFFFE;
+  stamps_["TestArt_Key_N"] = {key_n, 6};
+  stamps_["TestArt_Key_S"] = {key_s, 6};
+  stamps_["TestArt_Passage_N"] = {n, 6};
+  stamps_["TestArt_Passage_S"] = {s, 6};
+  stamps_["TestArt_Passage_W"] = {w, 4};
+  stamps_["TestArt_Passage_E"] = {e, 4};
+  WriteFramesAndAsm(stamps_, native_patterns_);
+
+  handlers::DungeonDoorStampAuditCommandHandler handler;
+  std::string out;
+  ASSERT_TRUE(handler
+                  .Run({"--kit=test_kit", "--code-folder=" + root_.string(),
+                        "--format=json"},
+                       nullptr, &out)
+                  .ok());
+  EXPECT_TRUE(ParseAuditJson(out).at("passed").get<bool>()) << out;
+
+  // Keeping the existing wall and sampling the floor are different operations.
+  s[18] = 0xFFFF;
+  stamps_["TestArt_Passage_S"] = {s, 6};
+  WriteFramesAndAsm(stamps_, native_patterns_);
+  out.clear();
+  ASSERT_TRUE(handler
+                  .Run({"--kit=test_kit", "--code-folder=" + root_.string(),
+                        "--format=json"},
+                       nullptr, &out)
+                  .ok());
+  EXPECT_FALSE(ParseAuditJson(out).at("passed").get<bool>());
+}
+
 TEST_F(DungeonDoorStampAuditCommandsTest, CatchesInvertedSouthFrameTile) {
   auto broken_s = MirrorNS(CleanPassageN());
   // Break outer frame symmetry: strip vflip bit on bottom-left corner (row 3, col 0).
