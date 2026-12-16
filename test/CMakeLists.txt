@@ -43,7 +43,9 @@ if(YAZE_BUILD_TESTS)
   # targets plus the editor/GUI unit target; all three share the `unit` label.
   set(YAZE_TEST_SHARDS_yaze_test_core 4)
   set(YAZE_TEST_SHARDS_yaze_test_cli 2)
-  set(YAZE_TEST_SHARDS_yaze_test_unit 6)
+  # Seven buckets separate the build workflow, graphics save, special overworld
+  # and write conflict fixtures that collide with six (Linux run 49653596185).
+  set(YAZE_TEST_SHARDS_yaze_test_unit 7)
   set(YAZE_TEST_SHARDS_yaze_test_integration 1)
   # A shard runs hundreds of cases. Under `taskpolicy -b` (efficiency cores,
   # about 5x slower) the heaviest unit shard takes about 180 s, so allow 600 s.
