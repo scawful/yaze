@@ -53,7 +53,10 @@ absl::StatusOr<PotItemStreamView> ResolveRuntimePotItemStream(Rom* rom,
     return absl::InvalidArgumentError("ROM not loaded");
   }
 
-  const int room_count = zelda3::ResolveRoomCount(rom->vector());
+  const int room_count = zelda3::ResolveContiguousRoomCount(rom->vector());
+  if (room_id < 0 || room_id >= room_count) {
+    return absl::FailedPreconditionError("Room has no pot-item pointer slot");
+  }
   const uint64_t pointer_table_end =
       static_cast<uint64_t>(zelda3::kRoomItemsPointers) +
       static_cast<uint64_t>(room_count) * 2u;
@@ -632,8 +635,15 @@ absl::Status DungeonListPotItemsCommandHandler::Execute(
 absl::Status WriteDungeonPotItems(Rom& rom, int room_id, bool pair_liftables,
                                   const std::string& section,
                                   resources::OutputFormatter& formatter) {
-  ASSIGN_OR_RETURN(const auto stream,
-                   ResolveRuntimePotItemStream(&rom, room_id));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, &rom));
+  // OOSR2_LoadPotPtr returns an empty list for split rooms. Bytes after
+  // the primary table belong to other data, even if they look like pointers.
+  const bool implicit_empty =
+      room_id >= zelda3::ResolveContiguousRoomCount(rom.vector());
+  PotItemStreamView stream;
+  if (!implicit_empty) {
+    ASSIGN_OR_RETURN(stream, ResolveRuntimePotItemStream(&rom, room_id));
+  }
   std::optional<LiftablePairing> pairing;
   if (pair_liftables) {
     pairing = PairLiftables(&rom, room_id, stream.entries);
@@ -641,9 +651,13 @@ absl::Status WriteDungeonPotItems(Rom& rom, int room_id, bool pair_liftables,
 
   formatter.BeginObject(section);
   formatter.AddHexField("room_id", room_id, 3);
-  formatter.AddHexField("pointer_slot_pc", stream.pointer_slot_pc, 6);
-  formatter.AddHexField("stream_pc", stream.stream_pc, 6);
-  formatter.AddHexField("stream_end_pc", stream.stream_end_pc, 6);
+  if (implicit_empty) {
+    formatter.AddField("implicit_empty", true);
+  } else {
+    formatter.AddHexField("pointer_slot_pc", stream.pointer_slot_pc, 6);
+    formatter.AddHexField("stream_pc", stream.stream_pc, 6);
+    formatter.AddHexField("stream_end_pc", stream.stream_end_pc, 6);
+  }
   formatter.AddField("item_count", static_cast<int>(stream.entries.size()));
   formatter.BeginArray("items");
   for (const PotItemEntryView& entry : stream.entries) {
@@ -782,6 +796,9 @@ absl::Status DungeonSetPotItemCommandHandler::Execute(
   int new_item = 0;
   ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
   RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
+  if (room_id >= zelda3::ResolveContiguousRoomCount(rom->vector())) {
+    return absl::FailedPreconditionError("Room has no pot-item pointer slot");
+  }
   ASSIGN_OR_RETURN(index, GetRequiredInt(parser, "index"));
   ASSIGN_OR_RETURN(expected_position,
                    GetRequiredHex(parser, "expect-position"));
@@ -1039,6 +1056,9 @@ absl::Status DungeonAppendPotItemCommandHandler::Execute(
   int expect_count = 0;
   ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
   RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
+  if (room_id >= zelda3::ResolveContiguousRoomCount(rom->vector())) {
+    return absl::FailedPreconditionError("Room has no pot-item pointer slot");
+  }
   ASSIGN_OR_RETURN(tile_x, GetRequiredInt(parser, "x"));
   ASSIGN_OR_RETURN(tile_y, GetRequiredInt(parser, "y"));
   ASSIGN_OR_RETURN(item, GetRequiredHex(parser, "item"));
