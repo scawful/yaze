@@ -11,8 +11,8 @@ namespace handlers {
 // ($7F2000, from BG1) and COLMAPB ($7F3000, from BG2), 64x64 each, as
 // Underworld_LoadAttributeTable builds them when the room loads on a new
 // file. Pits are type 0x20. The ZScream custom collision map ($128090) is a
-// separate table and is reported only as a count; see
-// dungeon-list-custom-collision.
+// separate table. Pass --oracle-custom-collision to replay static upper-layer
+// overrides before object and door attributes.
 //
 // Usage:
 //   dungeon-tile-types --room <hex> [--layer upper|lower|both]
@@ -27,7 +27,7 @@ class DungeonTileTypesCommandHandler : public resources::CommandHandler {
     return "dungeon-tile-types --room <hex> [--layer upper|lower|both] "
            "[--type <hex>] [--animated-frame <0|1|2>] "
            "[--project-context <project.yaze>] [--no-project-wall-kits] "
-           "[--no-rows] [--format <json|text>]";
+           "[--oracle-custom-collision] [--no-rows] [--format <json|text>]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;

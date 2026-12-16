@@ -190,8 +190,15 @@ absl::Status DungeonTileTypesCommandHandler::Execute(
   room.RenderRoomGraphics();
 
   const zelda3::RoomTilemaps tilemaps = zelda3::ComposeYazeRoomTilemaps(room);
-  const zelda3::RoomCollisionMaps maps = zelda3::ComputeRoomCollisionMaps(
-      *rom, zelda3::MakeRoomCollisionInput(room, tilemaps));
+  const auto input = zelda3::MakeRoomCollisionInput(room, tilemaps);
+  const bool oracle = parser.HasFlag("oracle-custom-collision");
+  bool tile_types_replayed = false;
+  const auto table = zelda3::LoadRoomTileAttributeTable(
+      *rom, room_id, room.blockset(), &tile_types_replayed);
+  const auto maps =
+      oracle ? zelda3::ComputeOracleRoomCollisionMaps(*rom, input, table,
+                                                      room.custom_collision())
+             : zelda3::ComputeRoomCollisionMapsWithTable(*rom, input, table);
 
   int custom_cells = 0;
   if (room.has_custom_collision()) {
@@ -204,7 +211,9 @@ absl::Status DungeonTileTypesCommandHandler::Execute(
   formatter.AddHexField("room_id", room_id, 3);
   formatter.AddField("blockset", static_cast<int>(room.blockset()));
   formatter.AddField("layout_id", static_cast<int>(room.layout_id()));
-  formatter.AddField("model", "Underworld_LoadAttributeTable replay");
+  formatter.AddField("model", oracle ? "Underworld_LoadAttributeTable with "
+                                       "static Oracle collision overrides"
+                                     : "Underworld_LoadAttributeTable replay");
   // Slot 5-6 types (chars 0x140-0x1BF) follow the blockset's group, read from
   // the table the $0E:942A routine (or its JSL hook) uses.
   const zelda3::CustomTileTypeTable custom_types =
@@ -212,9 +221,6 @@ absl::Status DungeonTileTypesCommandHandler::Execute(
   formatter.AddField("custom_tile_types",
                      zelda3::CustomTileTypeSourceName(custom_types.source));
   // A hook yaze cannot decode (Oracle wall kits) is run on the 65816 core.
-  bool tile_types_replayed = false;
-  (void)zelda3::LoadRoomTileAttributeTable(*rom, room_id, room.blockset(),
-                                           &tile_types_replayed);
   formatter.AddField("tile_types_replayed", tile_types_replayed);
   const zelda3::TileTypeNameSet names = zelda3::DetectTileTypeNameSet(*rom);
   formatter.AddField("tile_type_names",

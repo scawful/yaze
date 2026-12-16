@@ -1320,6 +1320,8 @@ const char* CollisionSourceName(CollisionSource source) {
       return "door switch";
     case CollisionSource::kCrystalPeg:
       return "crystal peg";
+    case CollisionSource::kCustomCollision:
+      return "custom collision";
   }
   return "?";
 }
@@ -1517,8 +1519,27 @@ RoomCollisionMaps ComputeRoomCollisionMapsWithTable(
     const Rom& rom, const RoomCollisionInput& input,
     const std::array<uint8_t, kTileAttributeTableSize>& table,
     const UnderworldRoomLoadState& state) {
+  static const CustomCollisionMap empty;
+  return ComputeOracleRoomCollisionMaps(rom, input, table, empty, state);
+}
+
+RoomCollisionMaps ComputeOracleRoomCollisionMaps(
+    const Rom& rom, const RoomCollisionInput& input,
+    const std::array<uint8_t, kTileAttributeTableSize>& table,
+    const CustomCollisionMap& custom, const UnderworldRoomLoadState& state) {
   // Underworld_LoadAttributeTable (#_01B8BF).
   RoomCollisionMaps maps = ComputeBasicCollisionMaps(table, input.tilemaps);
+
+  // Oracle's CustomRoomCollision runs at the end of the basic pass. $F5
+  // marks water-fill candidates and is never stored as a tile attribute.
+  if (custom.has_data) {
+    for (size_t i = 0; i < custom.tiles.size(); ++i) {
+      if (custom.HasOverride(i) && custom.tiles[i] != 0xF5) {
+        maps.attributes[i] = custom.tiles[i];
+        maps.sources[i] = CollisionSource::kCustomCollision;
+      }
+    }
+  }
 
   RoomLoadReplay replay(rom, input, state);
   replay.Run();

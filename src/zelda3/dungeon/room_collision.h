@@ -60,6 +60,7 @@ enum class CollisionSource : uint8_t {
   kDoorLayerToggle,  // layer / dungeon toggle doors (OR 0x10 / 0x20)
   kDoorSwitch,       // the door switcher object
   kCrystalPeg,       // crystal peg swap
+  kCustomCollision,  // Oracle's upper-layer overrides at $01:B95B
 };
 
 const char* CollisionSourceName(CollisionSource source);
@@ -190,6 +191,14 @@ RoomCollisionMaps ComputeRoomCollisionMaps(
 RoomCollisionMaps ComputeRoomCollisionMapsWithTable(
     const Rom& rom, const RoomCollisionInput& input,
     const std::array<uint8_t, kTileAttributeTableSize>& table,
+    const UnderworldRoomLoadState& state = {});
+
+// Model the static Oracle collision stream before object and door writes.
+// Excludes event handlers (water gates, hot floors, etc.).
+RoomCollisionMaps ComputeOracleRoomCollisionMaps(
+    const Rom& rom, const RoomCollisionInput& input,
+    const std::array<uint8_t, kTileAttributeTableSize>& table,
+    const CustomCollisionMap& custom,
     const UnderworldRoomLoadState& state = {});
 
 enum class StaircaseSlotStatus {

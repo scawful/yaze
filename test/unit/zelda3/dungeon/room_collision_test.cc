@@ -312,6 +312,30 @@ TEST_F(RoomCollisionTest, NorthDoorwayWritesItsColumnAndLockedDoorsItsSlot) {
   EXPECT_EQ(maps.sources[5 * 64 + 31], CollisionSource::kLockedDoor);
 }
 
+TEST_F(RoomCollisionTest, OraclePassageOverridesPrecedeShuttersAndSkipWater) {
+  auto input = EmptyRoom();
+  input.doors.push_back(Room::Door::FromRomBytes(0x00, 0x00));
+  input.doors.push_back(Room::Door::FromRomBytes(0x10, 0x1C));
+  auto table = LoadRoomTileAttributeTable(rom_, input.room_id, input.blockset);
+  table[0] = 1;
+  CustomCollisionMap custom;
+  custom.SetOverride(26 * 64 + 15, 0x80);
+  custom.SetOverride(26 * 64 + 16, 0x80);
+  custom.SetOverride(5 * 64 + 31, 0);
+  custom.SetOverride(17, 0);
+  custom.SetOverride(18, 0xF5);
+  const auto maps = ComputeOracleRoomCollisionMaps(rom_, input, table, custom);
+  EXPECT_EQ(maps.upper(15, 26), 0x80);
+  EXPECT_EQ(maps.upper(16, 26), 0x80);
+  EXPECT_EQ(maps.sources[26 * 64 + 15], CollisionSource::kCustomCollision);
+  EXPECT_EQ(maps.lower(15, 26), 1);
+  EXPECT_EQ(maps.upper(31, 5), 0xF1);
+  EXPECT_EQ(maps.upper(17, 0), 0);
+  EXPECT_EQ(maps.upper(18, 0), 1);
+  EXPECT_EQ(ComputeRoomCollisionMapsWithTable(rom_, input, table).upper(15, 26),
+            1);
+}
+
 TEST_F(RoomCollisionTest, KitCharactersAreAppliedBeforeDoorAndLayerWriters) {
   auto input = EmptyRoom();
   input.doors.push_back(Room::Door::FromRomBytes(0x00, 0x00));
