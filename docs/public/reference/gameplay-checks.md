@@ -78,8 +78,11 @@ sprite slot and its hardware OAM entries have different indices.
   both `return_frame` and `killed_mask` to compare against the same player
   and camera position with the slot clear. The mask is the numeric bit
   `1 << placement`. For example, memory bytes `04 00` mean mask 4.
-  The return is a sampled observation. Inspect the intervening footage to
-  establish the action that cleared the room.
+  Keep `--trace-slots` running through re-entry. Return requires a settled
+  sample in a different indoor room with its own loaded sprite list, in the
+  same world. Without that evidence the result is incomplete. Walking back
+  to the same coordinates after combat cannot prove re-entry. Inspect the
+  intervening footage to establish how the player cleared the room.
 * **Pose** checks a visible actor in one room or overworld area. Use `state`
   and `subtype` for actors that share a slot or change between scenes. A
   piece needs a unique OAM index, a tile including its page
@@ -93,7 +96,9 @@ sprite slot and its hardware OAM entries have different indices.
   match from frame 1 through the end of the window, even if the input tapes
   group held buttons differently. Every frame in the window needs player,
   camera, room, health, actor, OAM and image data. **Tick** shows a change
-  in the game counter, which can reveal a lost update before anything on
+  in the game counter. For a message covering gameplay, the recorder must
+  include the indoor flag to identify the room or area behind it. A change
+  in the game counter can reveal a lost update before anything on
   screen changes. Current recordings also compare facing. Earlier recordings
   without either value can be compared to each other. Mixing the two formats
   yields an incomplete result. JSON reports first changes separately. Click the frame choices in the editor to compare each change.

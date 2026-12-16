@@ -134,6 +134,12 @@ void Fail(GameplayCheck& result, int frame, const std::string& detail) {
 }
 
 bool AtPlace(const Observation& frame, const Json& spec) {
+  // A message can retain either scene's old room/area number. Only the
+  // explicit indoor flag identifies the scene behind it.
+  if (frame.module == 14)
+    return spec.contains("room")
+               ? frame.indoors == 1 && frame.room == spec["room"]
+               : frame.indoors == 0 && frame.area == spec["area"];
   if (spec.contains("room"))
     return frame.module == 7 && frame.room == spec["room"];
   return frame.module == 9 && frame.area == spec["area"];
@@ -306,15 +312,45 @@ absl::Status CheckArrival(const Recording& run, const Json& spec,
       return Missing(on_return, "Missing return sample");
     const auto& last = samples.at(on_return);
     const auto& back = run.frames.at(on_return);
-    if (last.indoors != 1 || last.module != 7 || last.room != end.room ||
-        last.x != back.x || last.y != back.y ||
-        last.camera_x != back.camera_x || last.camera_y != back.camera_y ||
-        last.sprite_room != end.room || last.world != end.world ||
-        !AtPlace(back, spec) || !back.has_actors || back.x != view.x ||
-        back.y != view.y || back.camera_x != view.camera_x ||
-        back.camera_y != view.camera_y)
+    if (last.indoors != 1 || last.module != 7 || last.submodule != 0 ||
+        back.submodule != 0 || last.room != end.room || last.x != back.x ||
+        last.y != back.y || last.camera_x != back.camera_x ||
+        last.camera_y != back.camera_y || last.sprite_room != end.room ||
+        last.world != end.world || !AtPlace(back, spec) || !back.has_actors ||
+        back.x != view.x || back.y != view.y ||
+        back.camera_x != view.camera_x || back.camera_y != view.camera_y)
       return Missing(on_return,
                      "Return needs the same room, player and camera");
+    // Coming back to the same coordinates after combat does not exercise a
+    // reload. During a scroll the player room can change before its actor list.
+    // Require at least one settled visit in a different loaded room.
+    auto away = samples.upper_bound(to);
+    for (; away != samples.end() && away->first < on_return; ++away) {
+      const auto& visit = away->second;
+      if (visit.module != 7 || visit.submodule != 0 || visit.room == end.room ||
+          visit.room < 0 || visit.room >= 0x140 ||
+          visit.sprite_room != visit.room || visit.world != end.world)
+        continue;
+      auto observed = run.frames.find(away->first);
+      if (observed != run.frames.end()) {
+        const auto& frame = observed->second;
+        if (frame.room != visit.room || frame.module != visit.module ||
+            frame.submodule != visit.submodule || frame.x != visit.x ||
+            frame.y != visit.y || frame.camera_x != visit.camera_x ||
+            frame.camera_y != visit.camera_y)
+          return Missing(away->first,
+                         "Intervening room and slot trace disagree");
+      }
+      break;
+    }
+    if (away == samples.end() || away->first >= on_return)
+      return Missing(on_return,
+                     "Return needs a settled slot sample in another room "
+                     "between visits. Record --trace-slots through re-entry.");
+    check.details.push_back(
+        StrFormat("f%d  Entered room $%03X before returning", away->first,
+                  away->second.room));
+    ++check.frames_checked;
     RETURN_IF_ERROR(run.ReadPixels(on_return).status());
     check.baseline_image = run.Image(to);
     check.baseline_sha256 = run.sha256;
@@ -387,6 +423,8 @@ absl::Status CheckControl(const Recording& run, const Recording& baseline,
                      "states on both runs");
     if (!timeline && !AtPlace(a, spec))
       return Missing(f, "Baseline outside the requested scene");
+    if (!timeline && b.module == 14 && b.indoors < 0)
+      return Missing(f, "Need the indoor flag while a message is open");
     if (a.has_states != b.has_states)
       return Missing(f, "Only one trace has animation states");
     if (has_timing == -1)
@@ -410,6 +448,9 @@ absl::Status CheckControl(const Recording& run, const Recording& baseline,
                                 pair ? baseline.Image(f) : "", f,
                                 check.details.back()});
     };
+    if (a.indoors >= 0 && b.indoors >= 0 && a.indoors != b.indoors)
+      note(check.first_scene, "Scene",
+           StrFormat("Indoor flag %d -> %d", a.indoors, b.indoors));
     if (a.module != b.module || a.submodule != b.submodule ||
         a.room != b.room || a.area != b.area)
       note(check.first_scene, "Scene",

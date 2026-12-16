@@ -107,7 +107,8 @@ class GameplayRegressionTest : public ::testing::Test {
   }
 
   void Slots(bool cull = false, int skip = -1, const std::string& bits = "",
-             int cx = 60, int load_subtype = 0, int prepared_subtype = 0) {
+             int cx = 60, int load_subtype = 0, int prepared_subtype = 0,
+             const std::string& away = "0x3a 7 0 58") {
     std::ofstream trace(root / "trial" / "pad.csv");
     trace << "frame room module submodule spriteRoom px py camX camY killedHex "
              "slots(slot,id,state,x,y,ai,off,defl,placement,subtype) indoors "
@@ -122,7 +123,11 @@ class GameplayRegressionTest : public ::testing::Test {
     trace << "3 0x2a 7 0 42 200 120 60 46 0000 [(2, '0x5', 9, 140, 74, 0, 0, "
              "0, 2, 0)] 1 00\n";
     if (!bits.empty()) {
-      trace << "4 0x2a 7 0 42 200 120 " << cx << " 46 " << bits
+      if (!away.empty())
+        trace << "4 " << away
+              << " 200 120 60 46 0000 [(2, '0x66', 0, 20, 33, 0, 0, 0, 255, "
+                 "0)] 1 00\n";
+      trace << "5 0x2a 7 0 42 200 120 " << cx << " 46 " << bits
             << " [(2, '0x66', 0, 20, 33, 0, 0, 0, 255, 0)] 1 00\n";
       return;
     }
@@ -203,29 +208,41 @@ TEST_F(GameplayRegressionTest, RequiresDeclaredPlacementMarkerOnLoad) {
 TEST_F(GameplayRegressionTest, ReturnRequiresDefeatedPlacementAndSameView) {
   Slots();
   auto check = arrival;
-  check["return_frame"] = 4;
+  check["return_frame"] = 5;
   check["killed_mask"] = 4;
   Write(check);
+  SaveImage("trial", 5, 20);
+  std::ofstream(root / "trial" / "played.json")
+      << R"({"schema":"oos.controller-tape.v1","entries":[["START",1],["RIGHT+B",4]]})";
   std::ofstream(root / "trial" / "output.log", std::ios::app)
-      << "4 m 7 0 0x2a 0x76 200 120 cam 60 46 hp 20\n"
-         "detail 4 actors []\n";
-  auto sample = [&](std::string bits, int cx) {
-    Slots(false, -1, bits, cx);
+      << "5 m 7 0 0x2a 0x76 200 120 cam 60 46 hp 20\n"
+         "detail 5 actors []\n";
+  auto sample = [&](std::string bits, int cx,
+                    const std::string& away = "0x3a 7 0 58") {
+    Slots(false, -1, bits, cx, 0, 0, away);
     return CheckGameplaySuite(suite.string());
   };
   auto report = sample("0400", 60);
   ASSERT_TRUE(report.ok()) << report.status();
   EXPECT_TRUE(report->passed()) << report->checks[0].summary;
-  EXPECT_EQ(report->checks[0].frames_checked, 4);
-  EXPECT_EQ(report->checks[0].image, (root / "trial" / "4.png").string());
+  EXPECT_EQ(report->checks[0].frames_checked, 5);
+  EXPECT_EQ(report->checks[0].image, (root / "trial" / "5.png").string());
   EXPECT_EQ(report->checks[0].baseline_image,
             (root / "trial" / "3.png").string());
   report = sample("0004", 60);
   ASSERT_TRUE(report.ok());
-  EXPECT_EQ(report->checks[0].first_actor, 4);
+  EXPECT_EQ(report->checks[0].first_actor, 5);
   report = sample("0400", 61);
   ASSERT_TRUE(report.ok());
   EXPECT_EQ(report->checks[0].status, "incomplete");
+  // An absent sample, a walk back to the same spot, an unfinished scroll
+  // and a stale actor list are all insufficient evidence of a return.
+  for (const char* away : {"", "0x2a 7 0 42", "0x3a 7 2 58", "0x3a 7 0 42"}) {
+    report = sample("0400", 60, away);
+    ASSERT_TRUE(report.ok());
+    EXPECT_EQ(report->checks[0].status, "incomplete") << away;
+    EXPECT_THAT(report->checks[0].summary, HasSubstr("another room"));
+  }
   check["killed_mask"] = 1;
   Write(check);
   EXPECT_FALSE(CheckGameplaySuite(suite.string()).ok());
@@ -316,6 +333,30 @@ TEST_F(GameplayRegressionTest, CorrectPoseWrongBirdAndDetachedOam) {
   report = CheckGameplaySuite(suite.string());
   ASSERT_TRUE(report.ok());
   EXPECT_EQ(report->checks[0].status, "fail");
+}
+
+TEST_F(GameplayRegressionTest, MessageNeedsEvidenceOfTheUnderlyingRoom) {
+  auto message = [&](const std::string& track, const std::string& flag) {
+    std::ofstream(root / track / "output.log")
+        << "blank SRAM 8192\n2 m 14 1 0xfd 0x76 200 120 cam 60 46 hp 24 "
+        << "tick 2 face 4" << flag << "\ndetail 2 actors []\n";
+  };
+  auto spec = control;
+  spec["to"] = 2;
+  Write(spec);
+  message("old", " indoors 1");
+  message("trial", " indoors 1");
+  auto report = CheckGameplaySuite(suite.string());
+  ASSERT_TRUE(report.ok());
+  EXPECT_TRUE(report->passed()) << report->checks.front().summary;
+  message("trial", "");
+  report = CheckGameplaySuite(suite.string());
+  ASSERT_TRUE(report.ok());
+  EXPECT_EQ(report->checks.front().status, "incomplete");
+  message("trial", " indoors 0");
+  report = CheckGameplaySuite(suite.string());
+  ASSERT_TRUE(report.ok());
+  EXPECT_EQ(report->checks.front().first_scene, 2);
 }
 
 TEST_F(GameplayRegressionTest, TracksActorBeforeOamAndHit) {

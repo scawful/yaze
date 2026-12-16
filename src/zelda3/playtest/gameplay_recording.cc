@@ -250,6 +250,10 @@ absl::Status ReadObservations(Recording& run) {
         if (!(row >> o.tick >> face >> o.facing) || face != "face" ||
             o.tick < 0 || o.tick > 255 || o.facing < 0 || o.facing > 255)
           return absl::InvalidArgumentError("Invalid game counter or facing");
+        std::string location;
+        if ((row >> location) && location == "indoors" &&
+            (!(row >> o.indoors) || o.indoors < 0 || o.indoors > 1))
+          return absl::InvalidArgumentError("Invalid indoor flag");
       }
       run.frames.emplace(frame, o);
     }
@@ -329,18 +333,18 @@ absl::StatusOr<std::map<int, SlotSample>> Recording::ReadSlot(
   std::map<int, SlotSample> samples;
   while (std::getline(in, line)) {
     std::istringstream row(line);
-    int frame, sub;
+    int frame;
     if (!(row >> frame))
       return absl::InvalidArgumentError("Invalid slot trace frame");
-    if ((frame < from || frame > to) && frame != on_return)
+    if (frame < from || frame > std::max(to, on_return))
       continue;
     SlotSample s{};
     std::string room, killed, world;
     size_t start = line.find('['), stop = line.rfind(']');
     if (start == std::string::npos || stop == std::string::npos ||
         stop < start ||
-        !(row >> room >> s.module >> sub >> s.sprite_room >> s.x >> s.y >>
-          s.camera_x >> s.camera_y >> killed) ||
+        !(row >> room >> s.module >> s.submodule >> s.sprite_room >> s.x >>
+          s.y >> s.camera_x >> s.camera_y >> killed) ||
         !(std::istringstream(line.substr(stop + 1)) >> s.indoors >> world) ||
         !absl::SimpleHexAtoi(room, &s.room) || killed.size() != 4 ||
         !absl::SimpleHexAtoi(killed, &s.killed) || s.killed < 0 ||
@@ -361,6 +365,9 @@ absl::StatusOr<std::map<int, SlotSample>> Recording::ReadSlot(
           !InRange(actor[8], 0, 255) || !InRange(actor[9], 0, 255))
         return absl::InvalidArgumentError(
             StrFormat("Invalid slot %d at f%d", slot, frame));
+      if (samples.count(frame))
+        return absl::InvalidArgumentError(
+            StrFormat("Repeated sprite slot %d at f%d", slot, frame));
       s.id = actor[1];
       s.state = actor[2];
       s.actor_x = actor[3];

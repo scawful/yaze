@@ -25,13 +25,14 @@ struct Observation {
   int module, submodule, room, area;
   int x, y, camera_x, camera_y, hp;
   int tick = -1, facing = -1;  // Optional in earlier native recordings.
+  int indoors = -1;  // Module 14 can cover either indoor or overworld play.
   std::map<int, Actor> actors;
   bool has_actors = false;
   bool has_states = false;
 };
 
 struct SlotSample {
-  int room, sprite_room, module, indoors, world, killed;
+  int room, sprite_room, module, submodule, indoors, world, killed;
   int x, y, camera_x, camera_y;
   int id, state, actor_x, actor_y, paused, placement, subtype;
 };
