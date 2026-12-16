@@ -407,7 +407,7 @@ table path as `object_labels`. A malformed table or a missing
 - `dungeon-prune-chest-rows (--room <hex> | --all) [--write]`
 - `dungeon-get-entrance --entrance <hex> [--spawn]`
 - `entrance-info --entrance <hex> [--spawn]`
-- `dungeon-export-room --room <hex> --output <file>`
+- `dungeon-export-room --room <hex> [--objects-out <new.bin>] --format=json`
 - `dungeon-place-sprite --room <hex> --id <hex> --x <int> --y <int> [--subtype <int>] [--layer <0|1>] [--manifest <path>] [--write]`
 - `dungeon-place-object --room <hex> --id <hex> --x <int> --y <int> [--size <int>] [--layer <0|1|2>] [--manifest <path>] [--write]`
 - `dungeon-remove-object --room <hex> --index <int> --expect-id <hex> --expect-x <int> --expect-y <int> --expect-size <int> --expect-layer <0|1|2> [--manifest <path>] [--write]`
@@ -913,6 +913,51 @@ if verification fails. The JSON `compiled_build` object identifies the selected
 inputs, whether the native Save was verified, and the source of graphics.
 The export describes the editor’s interpretation of those bytes. Check the
 loaded graphics in play when the game selects sheets or palettes at runtime.
+
+#### Review the same compiled area in the editor
+
+Use a new PNG path and a new preview directory for each export. A single
+request for a child page includes the whole area. The following example
+uses the eastern page of a wide area.
+
+```bash
+z3ed overworld-render --rom="$run" --project-context="$project" \
+  --compiled-build-receipt="$receipt" --screen=0xA1 \
+  --out=built.png --preview-out=village-view --format=json
+z3ed overworld-render --rom="$base" --project-context="$project" \
+  --graphics-preview=village-view/preview-v1.json --screen=0xA0 \
+  --out=editable.png --format=json
+```
+
+Use the same saved base for the second command. Compare the PNGs before
+using the preview for layout work. The preview carries per-page palette and
+Tile16 display words, exact 4bpp character runs and animation frame zero.
+Byte-identical character runs share a file. Unused character slots stay
+untouched. The manifest records the Build identity and marks the transfers
+`compile_resident: false`. It is a static review resource. Existing graphics
+sources remain authoritative. A page without resident graphics rejects this
+export. Use ordinary `overworld-render` on such pages.
+
+#### Compare an entrance to a room-state review
+
+`dungeon-render` and `dungeon-action-review` accept the same published Dev Build
+as the map readers. The native Save, retained compiler copy and published
+output must agree. Use the entrance actually taken. Action review samples
+both collision planes and always marks gameplay unverified.
+
+```bash
+z3ed dungeon-render --rom="$run" --project-context="$project" \
+  --compiled-build-receipt="$receipt" --room=0x028 \
+  --graphics-entrance=0x25 --output=entry.png --format=json
+z3ed dungeon-export-room --rom="$base" --project-context="$project" \
+  --room=0x036 --objects-out=flooded.bin --format=json
+```
+
+`--objects-out` writes the complete inspected object stream to a new
+`.bin` file and reports its length and SHA-256. This includes list
+delimiters and door data. It does not select a runtime variant. Compare
+the bytes with the selected Build and the state handler before attaching a
+copy to an isolated review. Keep the project ROM and source streams intact.
 
 #### Overworld sprite edits
 `overworld-add-sprite`, `overworld-move-sprite`, and `overworld-remove-sprite`

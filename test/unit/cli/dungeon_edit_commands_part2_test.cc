@@ -2,6 +2,7 @@
 
 #include "absl/cleanup/cleanup.h"
 #include "hacks/oracle/dungeon_object_label.h"
+#include "oracle_rom_fixture.h"
 #include "unique_temp_path.h"
 
 namespace yaze::cli {
@@ -642,6 +643,47 @@ TEST(DungeonEditCommandsTest,
   EXPECT_FALSE(rom.dirty());
   EXPECT_EQ(ReadFile(cleanup.rom_path), disk_before);
   EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+}
+
+TEST(DungeonEditCommandsTest, ExportRoomPreservesCompleteObjectStream) {
+  const auto fixture = test::FindOracleRomFixture();
+  if (fixture.empty())
+    GTEST_SKIP() << "Oracle room fixture required";
+  const auto root = test::UniqueTempPath("room_export");
+  ASSERT_TRUE(std::filesystem::create_directories(root));
+  const absl::Cleanup cleanup = [&] {
+    std::filesystem::remove_all(root);
+  };
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(fixture).ok());
+  const auto before = rom.vector();
+  const auto target = root / "room.bin";
+  handlers::DungeonExportRoomCommandHandler handler;
+  std::string text;
+  auto run = [&](const std::filesystem::path& out) {
+    return handler.Run({"--room=0x28", "--objects-out=" + out.string(),
+                        "--include-relationships", "--format=json"},
+                       &rom, &text);
+  };
+  const auto status = run(target);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto doc = nlohmann::json::parse(text);
+  const auto& inspection = doc.at("inspection");
+  EXPECT_EQ(doc.at("objects_sha256"), inspection.at("object_stream_sha256"));
+  const auto start = std::stoul(
+      inspection.at("object_stream_pc").get<std::string>(), nullptr, 16);
+  const auto exported = ReadFile(target);
+  ASSERT_EQ(exported.size(), doc.at("objects_bytes").get<size_t>());
+  ASSERT_GT(exported.size(), 8u);
+  ASSERT_LE(start + exported.size(), before.size());
+  EXPECT_TRUE(
+      std::equal(exported.begin(), exported.end(), before.begin() + start));
+  EXPECT_FALSE(run(root / "invalid.sfc").ok());
+  EXPECT_FALSE(std::filesystem::exists(root / "invalid.sfc"));
+  EXPECT_FALSE(run(target).ok());
+  EXPECT_EQ(ReadFile(target), exported);
+  EXPECT_FALSE(rom.dirty());
+  EXPECT_EQ(rom.vector(), before);
 }
 
 TEST(DungeonEditCommandsTest, KeyBlockLabelRequiresBoundOracleProject) {

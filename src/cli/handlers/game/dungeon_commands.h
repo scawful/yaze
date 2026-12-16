@@ -125,7 +125,8 @@ class DungeonExportRoomCommandHandler : public resources::CommandHandler {
            "and room properties";
   }
   std::string GetUsage() const {
-    return "dungeon-export-room --room <room_id> [--project-context "
+    return "dungeon-export-room --room <room_id> [--objects-out <new.bin>] "
+           "[--include-relationships] [--project-context "
            "<project.yaze> | --project <project.yaze>] [--format <json|text>]";
   }
 

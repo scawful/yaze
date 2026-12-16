@@ -384,7 +384,9 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
       // The loaded cartridge may be a copy or move of the Build output; the
       // receipt binds it by content.
       const auto root_policy =
-          GetName() == "overworld-render" ||
+          GetName() == "dungeon-render" ||
+                  GetName() == "dungeon-action-review" ||
+                  GetName() == "overworld-render" ||
                   GetName() == "overworld-tile16-catalog"
               ? core::BuildReceiptRoot::kProjectOrPublishedSnapshot
               : core::BuildReceiptRoot::kProjectCode;

@@ -1,5 +1,7 @@
 #include "cli/handlers/game/dungeon_action_review.h"
 
+#include "cli/service/resources/render_artifact.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <string_view>
@@ -213,6 +215,11 @@ absl::Status DungeonActionReviewCommandHandler::ExecuteWithContext(
 
   f.AddField("schema", "dungeon-action-review.v1");
   f.AddField("rom_sha256", hash);
+  if (context.compiled_build) {
+    f.BeginObject("compiled_build");
+    resources::AddVerifiedBuildFields(f, *context.compiled_build);
+    f.EndObject();
+  }
   if (project_)
     f.AddField("project", project_->filepath);
   if (baseline_project)

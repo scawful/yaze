@@ -1,4 +1,5 @@
 #include "cli/handlers/game/overworld_tile16_catalog_commands.h"
+#include "cli/service/resources/render_artifact.h"
 
 #include <algorithm>
 #include <array>
@@ -612,15 +613,15 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
   if (const auto p = parser.GetString("out-png");
       p.has_value() && !p->empty()) {
     ASSIGN_OR_RETURN(out_png_path, resources::ResolveStableArtifactPath(*p));
-    RETURN_IF_ERROR(CheckOverworldArtifact("--out-png", *out_png_path,
-                                           invocation_context, project_));
+    RETURN_IF_ERROR(resources::CheckRenderArtifact(
+        "--out-png", *out_png_path, invocation_context, project_));
   }
   std::optional<std::filesystem::path> out_json_path;
   if (const auto p = parser.GetString("out-json");
       p.has_value() && !p->empty()) {
     ASSIGN_OR_RETURN(out_json_path, resources::ResolveStableArtifactPath(*p));
-    RETURN_IF_ERROR(CheckOverworldArtifact("--out-json", *out_json_path,
-                                           invocation_context, project_));
+    RETURN_IF_ERROR(resources::CheckRenderArtifact(
+        "--out-json", *out_json_path, invocation_context, project_));
   }
   if (out_png_path && out_json_path) {
     ASSIGN_OR_RETURN(const bool same,
@@ -968,8 +969,8 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
                               count == 1 ? "TILE" : "TILES");
     ASSIGN_OR_RETURN(const auto rendered,
                      RenderTile16ContactSheet(&entries, sheet_opts));
-    RETURN_IF_ERROR(CheckOverworldArtifact("--out-png", *out_png_path,
-                                           invocation_context, project_));
+    RETURN_IF_ERROR(resources::CheckRenderArtifact(
+        "--out-png", *out_png_path, invocation_context, project_));
     RETURN_IF_ERROR(::yaze::util::WriteBinaryFile(out_png_path->string(),
                                                   rendered.png_bytes));
     png_width = rendered.width;
@@ -1056,8 +1057,8 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
   }
 
   if (out_json_path.has_value()) {
-    RETURN_IF_ERROR(CheckOverworldArtifact("--out-json", *out_json_path,
-                                           invocation_context, project_));
+    RETURN_IF_ERROR(resources::CheckRenderArtifact(
+        "--out-json", *out_json_path, invocation_context, project_));
     std::ofstream jf(*out_json_path, std::ios::binary);
     if (!jf) {
       return absl::PermissionDeniedError(absl::StrFormat(

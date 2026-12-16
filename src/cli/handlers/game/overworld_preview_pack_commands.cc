@@ -8,12 +8,14 @@
 #include <string_view>
 #include <system_error>
 
+#include "absl/cleanup/cleanup.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/strip.h"
+#include "core/compiled_build_receipt.h"
 #include "core/overworld_graphics_preview.h"
 #include "core/source_artifact_publisher.h"
 #include "util/indexed_png.h"
@@ -676,6 +678,113 @@ absl::StatusOr<std::vector<int>> ParsePackIndexList(const std::string& text) {
   }
   std::sort(values.begin(), values.end());
   return values;
+}
+
+absl::Status ExportCompiledAreaPreview(
+    const std::filesystem::path& directory, const std::vector<int>& screens,
+    const zelda3::OverworldGraphicsPreview& characters,
+    const zelda3::OverworldGraphicsDisplayOverrides& display,
+    const core::CompiledBuildIdentity& build) {
+  if (screens.empty() || characters.size() != screens.size() ||
+      display.size() != screens.size() ||
+      std::set<int>(screens.begin(), screens.end()).size() != screens.size()) {
+    return absl::FailedPreconditionError(
+        "Preview requires resident graphics for every physical page");
+  }
+  constexpr int kBaseWord = 0x2000;
+  ojson areas = ojson::array();
+  // Two halves can share characters but assign different words to one Tile16.
+  // Share only byte-identical transfers. Keep each page's palette and rows.
+  std::map<std::string, std::string> transfers;
+  std::map<std::string, std::string> metadata;
+  for (int page : screens) {
+    if (page < 0x80 || page >= 0xC0 || !characters.contains(page) ||
+        characters.at(page).empty() || !display.contains(page) ||
+        !display.at(page).bg_palette_words ||
+        !display.at(page).physical_pages.empty()) {
+      return absl::FailedPreconditionError(
+          "Missing or unresolved resident graphics for requested page");
+    }
+    const auto& resolved = display.at(page);
+    const auto& tiles = characters.at(page);
+    const std::string prefix = absl::StrFormat("page-%02X/", page);
+    ojson words = ojson::object();
+    for (const auto& [tile, row] : resolved.display_words) {
+      words[std::to_string(tile)] = row;
+    }
+    const auto path = prefix + "metadata.json";
+    const ojson meta = {{"palette", *resolved.bg_palette_words},
+                        {"display_words", std::move(words)}};
+    metadata.emplace(path, meta.dump(2) + "\n");
+
+    // Preserve holes in VRAM (especially around the animation bank). Padding
+    // them with zeroes would erase unrelated characters in the editor.
+    ojson runs = ojson::array();
+    for (auto it = tiles.begin(); it != tiles.end();) {
+      int first = it->first;
+      int next = first;
+      std::string bytes;
+      do {
+        if (it->first >= 512 ||
+            *std::max_element(it->second.begin(), it->second.end()) > 15) {
+          return absl::DataLossError("Invalid resident 4bpp character");
+        }
+        uint8_t encoded[32];
+        EncodePackTile8(it->second, encoded);
+        bytes.append(reinterpret_cast<const char*>(encoded), sizeof(encoded));
+        ++it;
+        ++next;
+      } while (it != tiles.end() && it->first == next);
+      const auto file =
+          transfers
+              .emplace(bytes, prefix + absl::StrFormat("chr-%03X.4bpp", first))
+              .first;
+      runs.push_back({{"path", file->second},
+                      {"format", "snes4bpp"},
+                      {"source_offset", 0},
+                      {"byte_count", bytes.size()},
+                      {"vram_word_address", kBaseWord + first * 16}});
+    }
+    areas.push_back({{"parent_map", page},
+                     {"bg_character_base_word", kBaseWord},
+                     {"metadata_path", path},
+                     {"compile_resident", false},
+                     {"transfers", std::move(runs)}});
+  }
+
+  // Reserve the whole directory. Never replace an existing pack or a project
+  // manifest, even if the output name points to one through a symlink.
+  std::error_code ec;
+  if (!fs::create_directory(directory, ec)) {
+    return absl::FailedPreconditionError(
+        "Preview output must be a new directory: " + directory.string());
+  }
+  absl::Cleanup rollback = [&] {
+    fs::remove_all(directory, ec);
+  };
+  for (const auto& [bytes, path] : transfers) {
+    RETURN_IF_ERROR(WriteAndReadBack(directory / path, bytes));
+  }
+  for (const auto& [path, text] : metadata) {
+    RETURN_IF_ERROR(WriteAndReadBack(directory / path, text));
+  }
+  const ojson manifest = {{"schema_version", 1},
+                          {"build_snapshot",
+                           {{"animation_frame", 0},
+                            {"base_rom_sha256", build.base_rom_sha256},
+                            {"output_rom_sha256", build.output_rom_sha256},
+                            {"receipt_sha256", build.receipt_sha256}}},
+                          {"areas", std::move(areas)}};
+  const auto path = directory / "preview-v1.json";
+  RETURN_IF_ERROR(WriteAndReadBack(path, manifest.dump(2) + "\n"));
+  zelda3::OverworldGraphicsDisplayOverrides actual;
+  ASSIGN_OR_RETURN(auto decoded, core::LoadOverworldGraphicsPreview(
+                                     path.string(), nullptr, &actual));
+  if (decoded != characters || actual != display) {
+    return absl::DataLossError("Compiled area did not round trip in Yaze");
+  }
+  std::move(rollback).Cancel();
+  return absl::OkStatus();
 }
 
 absl::StatusOr<PreviewPack> LoadPreviewPackDirectory(

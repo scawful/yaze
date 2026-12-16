@@ -1,4 +1,6 @@
 #include "cli/handlers/game/overworld_render_commands.h"
+#include "cli/service/resources/render_artifact.h"
+#include "cli/service/resources/review_file.h"
 
 #include <algorithm>
 #include <array>
@@ -23,6 +25,7 @@
 #include "app/gfx/types/snes_palette_layout.h"
 #include "app/service/project_render_data.h"
 #include "app/service/render_service.h"
+#include "cli/handlers/game/overworld_preview_pack_commands.h"
 #include "cli/util/hex_util.h"
 #include "core/compiled_overworld_graphics.h"
 #include "core/expanded_overworld_terrain_document.h"
@@ -1171,39 +1174,6 @@ absl::Status ValidateOverworldBuildOptions(
   return absl::OkStatus();
 }
 
-absl::Status CheckOverworldArtifact(
-    absl::string_view flag, const std::filesystem::path& output,
-    const resources::CommandInvocationContext& context,
-    const project::YazeProject* project) {
-  RETURN_IF_ERROR(resources::RejectArtifactRomAliases(flag, output, context));
-  const auto* build = context.compiled_build;
-  if (!build) {
-    return absl::OkStatus();
-  }
-  if (!project) {
-    return absl::FailedPreconditionError(
-        "A compiled overworld export requires its authoring project");
-  }
-  // The user can inspect a copy of the cartridge. Protect both the copy
-  // and the original build and authoring inputs from an output alias.
-  auto inputs = build->publication_inputs;
-  inputs.insert(inputs.end(),
-                {project->filepath, build->receipt_path, build->base_rom_path,
-                 build->output_rom_path, build->manifest_path});
-  for (const auto& input : inputs) {
-    if (input.empty())
-      continue;
-    ASSIGN_OR_RETURN(
-        const bool aliases,
-        resources::PathsAlias(output, std::filesystem::u8path(input)));
-    if (aliases) {
-      return absl::InvalidArgumentError(absl::StrFormat(
-          "%s aliases a compiled build input: %s", flag, input));
-    }
-  }
-  return absl::OkStatus();
-}
-
 absl::StatusOr<OverworldRenderGraphicsPreview> ResolveOverworldExportGraphics(
     const Rom& rom, int page, const project::YazeProject* descriptor,
     const resources::ArgumentParser& parser,
@@ -1274,6 +1244,10 @@ resources::CommandHandler::Descriptor OverworldRenderCommandHandler::Describe()
   descriptor.entries = {
       {"--screen", "Hex screen id", ""},
       {"--out", "Output PNG path", ""},
+      {"--preview-out",
+       "Export verified resident graphics to a new Yaze "
+       "preview directory (all area pages, frame zero)",
+       ""},
       {"--project-context", "Authoring project descriptor", ""},
       {"--compiled-build-receipt",
        "Verify the selected Build output and use its graphics and the "
@@ -1292,6 +1266,13 @@ resources::CommandHandler::Descriptor OverworldRenderCommandHandler::Describe()
 absl::Status OverworldRenderCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
   RETURN_IF_ERROR(ValidateOverworldBuildOptions(parser));
+  const auto preview = parser.GetString("preview-out");
+  if ((preview || parser.HasFlag("preview-out")) &&
+      (!preview || preview->empty() ||
+       !parser.GetString("compiled-build-receipt"))) {
+    return absl::InvalidArgumentError(
+        "--preview-out requires a new directory and --compiled-build-receipt");
+  }
   RETURN_IF_ERROR(parser.RequireArgs({"screen"}));
   const auto out = OutputArg(parser);
   if (!out.has_value() || out->empty()) {
@@ -1348,8 +1329,8 @@ absl::Status OverworldRenderCommandHandler::ExecuteWithContext(
   const std::string output_path = *OutputArg(parser);
   ASSIGN_OR_RETURN(const auto resolved_output,
                    resources::ResolveStableArtifactPath(output_path));
-  RETURN_IF_ERROR(CheckOverworldArtifact("--out", resolved_output,
-                                         invocation_context, project_));
+  RETURN_IF_ERROR(resources::CheckRenderArtifact("--out", resolved_output,
+                                                 invocation_context, project_));
 
   app::service::OverworldRenderRequest req;
   req.screen_id = screen;
@@ -1388,19 +1369,46 @@ absl::Status OverworldRenderCommandHandler::ExecuteWithContext(
   app::service::RenderService render_service(rom, &game_data);
   ASSIGN_OR_RETURN(auto result, render_service.RenderOverworldArea(req));
 
-  RETURN_IF_ERROR(CheckOverworldArtifact("--out", resolved_output,
-                                         invocation_context, project_));
-  std::ofstream out(resolved_output, std::ios::binary);
-  if (!out) {
-    return absl::InternalError(
-        absl::StrFormat("Cannot open output file: %s", output_path));
-  }
-  out.write(reinterpret_cast<const char*>(result.png_data.data()),
-            static_cast<std::streamsize>(result.png_data.size()));
-  out.close();
-  if (!out) {
-    return absl::InternalError(
-        absl::StrFormat("Write failed for: %s", output_path));
+  RETURN_IF_ERROR(resources::CheckRenderArtifact("--out", resolved_output,
+                                                 invocation_context, project_));
+  if (const auto path = parser.GetString("preview-out")) {
+    if (!compiled) {
+      return absl::FailedPreconditionError(
+          "Preview export requires a verified Build");
+    }
+    ASSIGN_OR_RETURN(const auto dir,
+                     resources::ResolveStableArtifactPath(*path));
+    RETURN_IF_ERROR(resources::CheckRenderArtifact(
+        "--preview-out", dir, invocation_context, project_));
+    if (dir == resolved_output) {
+      return absl::InvalidArgumentError("--out and --preview-out must differ");
+    }
+    // Require two new outputs. Reserving the PNG first also prevents a
+    // destination inside a new pack from clobbering one of its files.
+    RETURN_IF_ERROR(
+        resources::WriteNewReviewFile(resolved_output, result.png_data));
+    absl::Cleanup rollback_png = [&] {
+      std::error_code ignored;
+      std::filesystem::remove(resolved_output, ignored);
+    };
+    RETURN_IF_ERROR(
+        ExportCompiledAreaPreview(dir, result.screens, req.graphics_preview,
+                                  req.graphics_display_overrides, *compiled));
+    formatter.AddField("preview_export", (dir / "preview-v1.json").string());
+    std::move(rollback_png).Cancel();
+  } else {
+    std::ofstream out(resolved_output, std::ios::binary);
+    if (!out) {
+      return absl::InternalError(
+          absl::StrFormat("Cannot open output file: %s", output_path));
+    }
+    out.write(reinterpret_cast<const char*>(result.png_data.data()),
+              static_cast<std::streamsize>(result.png_data.size()));
+    out.close();
+    if (!out) {
+      return absl::InternalError(
+          absl::StrFormat("Write failed for: %s", output_path));
+    }
   }
 
   formatter.AddField("requested_screen",

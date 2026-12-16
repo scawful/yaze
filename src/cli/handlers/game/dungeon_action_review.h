@@ -13,7 +13,9 @@ class DungeonActionReviewCommandHandler : public resources::CommandHandler {
            "--wrong-try=x,y --return=x,y [--recovery=x,y] [--protect=x,y] "
            "[--layer=upper|lower] [--action=<intent>] [--cost=<wrong try "
            "cost>] "
-           "[--project-context=<project.yaze>] [--baseline=<rom> "
+           "[--project-context=<project.yaze>] "
+           "[--compiled-build-receipt=<path>] "
+           "[--baseline=<rom> "
            "[--baseline-project=<project.yaze>]] [--recording=<path> "
            "--recording-sha256=<declared ROM SHA256>] [--format=json]";
   }

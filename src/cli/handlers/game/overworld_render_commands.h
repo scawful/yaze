@@ -112,10 +112,7 @@ ResolveOverworldRenderGraphicsPreview(const project::YazeProject* project,
 // Render and catalog must agree about what a compiled cartridge contains.
 absl::Status ValidateOverworldBuildOptions(
     const resources::ArgumentParser& parser);
-absl::Status CheckOverworldArtifact(
-    absl::string_view flag, const std::filesystem::path& output,
-    const resources::CommandInvocationContext& context,
-    const project::YazeProject* project);
+
 absl::StatusOr<OverworldRenderGraphicsPreview> ResolveOverworldExportGraphics(
     const Rom& rom, int page, const project::YazeProject* project,
     const resources::ArgumentParser& parser,
@@ -157,7 +154,7 @@ class OverworldRenderCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "overworld-render --screen=<hex> --out=<path.png> "
            "[--project-context=<project.yaze> "
-           "[--compiled-build-receipt=<build.json>]] "
+           "[--compiled-build-receipt=<build.json> [--preview-out=<new-dir>]]] "
            "[--source-root=<dir>] "
            "[--overlays=sprites,entrances,exits,holes,items,grid,priority,"
            "collision,all] "

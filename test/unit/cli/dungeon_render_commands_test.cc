@@ -548,6 +548,24 @@ TEST_F(DungeonRenderCompiledBuildTest,
   EXPECT_EQ(ReadBytes(root_ / "authoring.sfc"), base_bytes_);
 }
 
+TEST_F(DungeonRenderCompiledBuildTest, KeepsAllBuildInputsReadOnly) {
+  handlers::DungeonRenderCommandHandler handler;
+  for (const auto& input : {std::filesystem::path(project_.filepath),
+                            root_ / "authoring.sfc", receipt_}) {
+    SCOPED_TRACE(input.string());
+    const auto original = ReadBytes(input);
+    auto args = Args();
+    args[2] = input.string();
+    std::string formatted;
+    const auto status = handler.Run(args, &rom_, &formatted);
+    EXPECT_FALSE(status.ok());
+    EXPECT_NE(status.message().find("aliases"), absl::string_view::npos)
+        << status;
+    EXPECT_EQ(ReadBytes(input), original);
+    ExpectNothingWritten();
+  }
+}
+
 TEST_F(DungeonRenderCompiledBuildTest, ReceiptRefusesOtherBytesAndStaleOutput) {
   handlers::DungeonRenderCommandHandler handler;
   std::string formatted;

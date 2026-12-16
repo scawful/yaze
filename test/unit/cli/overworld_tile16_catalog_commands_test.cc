@@ -10,6 +10,8 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "cli/handlers/game/dungeon_action_review.h"
+#include "cli/handlers/game/dungeon_render_commands.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/service/command_registry.h"
 #include "oracle_rom_fixture.h"
@@ -213,6 +215,40 @@ TEST(OverworldTile16CatalogTest, PublishedReadersAgreeOnTheVerifiedCartridge) {
   const auto doc = nlohmann::json::parse(std::ifstream(json));
   EXPECT_EQ(nlohmann::json::parse(text).at("compiled_build"), build);
   EXPECT_EQ(doc.at("compiled_build"), build);
+
+  // The same ordinary Save and Build must let a reviewer follow the coast
+  // through the entrance into Zora Temple on the very same cartridge.
+  DungeonRenderCommandHandler temple;
+  const auto room = test::UniqueTempPath("compiled_temple", ".png");
+  status =
+      temple.Run({"--room=0x028", "--graphics-entrance=0x25",
+                  "--output=" + room.string(), context, proof, "--format=json"},
+                 &rom, &text);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_GT(fs::file_size(room), 0u);
+  const auto evidence = nlohmann::json::parse(text).at("compiled_build");
+  for (const auto key :
+       {"base_rom_sha256", "output_rom_sha256", "receipt_sha256",
+        "project_metadata", "graphics_pixels"}) {
+    EXPECT_EQ(evidence.at(key), build.at(key)) << key;
+  }
+  if (build.contains("native_save_sha256")) {
+    EXPECT_EQ(evidence.at("native_save_sha256"),
+              build.at("native_save_sha256"));
+  }
+  fs::remove(room);
+
+  DungeonActionReviewCommandHandler contact;
+  status =
+      contact.Run({"--room=0x028", "--graphics-entrance=0x25", context, proof,
+                   "--approach=31,54", "--cue=31,43", "--contact=31,36",
+                   "--wrong-try=29,37", "--return=31,38", "--format=json"},
+                  &rom, &text);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto review = nlohmann::json::parse(text);
+  EXPECT_EQ(review.at("gameplay_verified"), false);
+  EXPECT_EQ(review.at("compiled_build").at("receipt_sha256"),
+            build.at("receipt_sha256"));
   EXPECT_EQ(doc.at("graphics_preview"), "off");
   EXPECT_EQ(doc.at("graphics_preview_applied"), false);
   int cells = 0;
@@ -248,6 +284,66 @@ TEST(OverworldTile16CatalogTest, PublishedReadersAgreeOnTheVerifiedCartridge) {
     }
     EXPECT_EQ(mapped_cells, 32 * 32);
   }
+  // A resident preview is strictly an output. A second, independently
+  // loaded editable ROM must reproduce the Build's entire two-page image.
+  const auto output = test::UniqueTempPath("village_preview");
+  const auto target = "--preview-out=" + output.string();
+  const auto other = test::UniqueTempPath("village_edit", ".png");
+  const auto preview = output / "preview-v1.json";
+  const auto refusal = renderer.Run({"--screen=0xA1", "--out=" + other.string(),
+                                     context, target, "--format=json"},
+                                    &rom, &text);
+  EXPECT_FALSE(refusal.ok());
+  EXPECT_FALSE(fs::exists(output));
+  EXPECT_FALSE(fs::exists(other));
+  const auto missing = renderer.Run({"--screen=0x1E", "--out=" + other.string(),
+                                     context, proof, target, "--format=json"},
+                                    &rom, &text);
+  EXPECT_FALSE(missing.ok());
+  EXPECT_FALSE(fs::exists(output));
+  EXPECT_FALSE(fs::exists(other));
+
+  const auto occupied = renderer.Run({"--screen=0xA1", "--out=" + png.string(),
+                                      context, proof, target, "--format=json"},
+                                     &rom, &text);
+  EXPECT_FALSE(occupied.ok());
+  EXPECT_FALSE(fs::exists(output));
+  ASSERT_TRUE(fs::remove(png));
+  status = renderer.Run({"--screen=0xA1", "--out=" + png.string(), context,
+                         proof, target, "--format=json"},
+                        &rom, &text);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto snapshot = nlohmann::json::parse(text);
+  ASSERT_TRUE(fs::is_regular_file(preview));
+  EXPECT_TRUE(fs::equivalent(snapshot.at("preview_export").get<std::string>(),
+                             preview));
+  EXPECT_EQ(snapshot.at("graphics_preview_applied"), false);
+  EXPECT_EQ(snapshot.at("screens"), nlohmann::json::array({"0xA0", "0xA1"}));
+  const auto duplicate =
+      renderer.Run({"--screen=0xA1", "--out=" + other.string(), context, proof,
+                    target, "--format=json"},
+                   &rom, &text);
+  EXPECT_FALSE(duplicate.ok());
+  EXPECT_FALSE(fs::exists(other));
+  EXPECT_TRUE(fs::is_regular_file(preview));
+  Rom editable;
+  const auto input =
+      fs::exists(bundle / "work.sfc") ? bundle / "work.sfc" : bundle / "rom";
+  ASSERT_TRUE(editable.LoadFromFile(input.string()).ok());
+  status =
+      renderer.Run({"--screen=0xA0", "--out=" + other.string(), context,
+                    "--graphics-preview=" + preview.string(), "--format=json"},
+                   &editable, &text);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(nlohmann::json::parse(text).at("graphics_preview_applied"), true);
+  auto bytes = [](const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  EXPECT_TRUE(bytes(png) == bytes(other));
+  EXPECT_FALSE(editable.dirty());
+  fs::remove_all(output);
+  fs::remove(other);
   EXPECT_FALSE(rom.dirty());
   EXPECT_EQ(rom.vector(), before);
   std::error_code ec;

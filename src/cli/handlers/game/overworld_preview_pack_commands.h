@@ -13,10 +13,23 @@
 #include "absl/status/statusor.h"
 #include "cli/service/resources/command_handler.h"
 #include "nlohmann/json.hpp"
+#include "zelda3/overworld/graphics_preview.h"
+
+namespace yaze::core {
+struct CompiledBuildIdentity;
+}
 
 namespace yaze {
 namespace cli {
 namespace handlers {
+
+// Write a separate preview-v1 directory for an authenticated area. These
+// sparse transfers capture frame zero and are never selected for compilation.
+absl::Status ExportCompiledAreaPreview(
+    const std::filesystem::path& directory, const std::vector<int>& screens,
+    const zelda3::OverworldGraphicsPreview& characters,
+    const zelda3::OverworldGraphicsDisplayOverrides& display,
+    const core::CompiledBuildIdentity& build);
 
 // An overworld graphics-preview pack: one area's resident 4bpp characters
 // (`resident.4bpp`) and its `metadata.json` (palette, display_words,

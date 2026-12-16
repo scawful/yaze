@@ -9,6 +9,8 @@
 #include <nlohmann/json.hpp>
 
 #include "absl/strings/str_format.h"
+#include "core/compiled_build_receipt.h"
+#include "core/overworld_graphics_preview.h"
 #include "unique_temp_path.h"
 #include "util/indexed_png.h"
 
@@ -173,6 +175,79 @@ class PreviewPackCommandTest : public ::testing::Test {
 
   fs::path root_, pack_, manifest_;
 };
+
+TEST_F(PreviewPackCommandTest, CompiledPreviewPreservesSparsePairedPages) {
+  zelda3::OverworldGraphicsPreview graphics;
+  zelda3::OverworldGraphicsDisplayOverrides display;
+  for (int page : {0xA0, 0xA1}) {
+    graphics[page][2].fill(3);
+    graphics[page][3][63] = 15;
+    graphics[page][448][0] = 9;
+    display[page].bg_palette_words.emplace().fill(0x7fff);
+    display[page].display_words[0x80] = {2, 3, 0x21C0, 0x8003};
+  }
+  display[0xA1].display_words[0x80][0] = 0x4002;
+  (*display[0xA1].bg_palette_words)[3] = 0x1F;
+  core::CompiledBuildIdentity build;
+  build.output_rom_sha256 = std::string(64, 'a');
+  const auto dir = root_ / "compiled";
+  const auto path = dir / "preview-v1.json";
+  const auto export_status =
+      ExportCompiledAreaPreview(dir, {0xA0, 0xA1}, graphics, display, build);
+  ASSERT_TRUE(export_status.ok()) << export_status;
+
+  const auto text = ReadText(path);
+  const auto doc = ojson::parse(text);
+  EXPECT_EQ(doc.at("build_snapshot").at("output_rom_sha256"),
+            build.output_rom_sha256);
+  EXPECT_EQ(doc.at("build_snapshot").at("animation_frame"), 0);
+  const auto& areas = doc.at("areas");
+  ASSERT_EQ(areas.size(), 2u);
+  EXPECT_EQ(areas[0].at("compile_resident"), false);
+  EXPECT_EQ(areas[1].at("compile_resident"), false);
+  EXPECT_EQ(areas[0].at("transfers"), areas[1].at("transfers"));
+  EXPECT_EQ(areas[0].at("transfers").size(), 2u);
+  EXPECT_NE(areas[0].at("metadata_path"), areas[1].at("metadata_path"));
+  zelda3::OverworldGraphicsDisplayOverrides restored;
+  const auto reloaded =
+      core::LoadOverworldGraphicsPreview(path.string(), nullptr, &restored);
+  ASSERT_TRUE(reloaded.ok()) << reloaded.status();
+  EXPECT_EQ(*reloaded, graphics);
+  EXPECT_EQ(restored, display);
+  EXPECT_FALSE(reloaded->at(0xA0).contains(4));
+
+  // An existing output is protected even if it contains an older pack.
+  graphics[0xA1][2][4] = 11;
+  EXPECT_FALSE(
+      ExportCompiledAreaPreview(dir, {0xA0, 0xA1}, graphics, display, build)
+          .ok());
+  EXPECT_EQ(ReadText(path), text);
+  EXPECT_NE(*core::LoadOverworldGraphicsPreview(path.string()), graphics);
+}
+
+TEST_F(PreviewPackCommandTest, CompiledPreviewRefusesMissingOrInvalidPages) {
+  const auto dir = root_ / "invalid";
+  const core::CompiledBuildIdentity build;
+  zelda3::OverworldGraphicsPreview graphics;
+  zelda3::OverworldGraphicsDisplayOverrides display;
+  auto write = [&](const std::vector<int>& screens) {
+    return ExportCompiledAreaPreview(dir, screens, graphics, display, build);
+  };
+  EXPECT_FALSE(write({}).ok());
+  graphics[0x90][0].fill(1);
+  display[0x90].bg_palette_words.emplace().fill(0);
+  EXPECT_FALSE(write({0x90, 0x98}).ok());
+  EXPECT_FALSE(write({0x98}).ok());
+  graphics[0x90][0][0] = 16;
+  EXPECT_FALSE(write({0x90}).ok());
+  EXPECT_FALSE(fs::exists(dir));
+
+  // The editor rejects a palette outside the SNES range on reload.
+  graphics[0x90][0][0] = 0;
+  (*display[0x90].bg_palette_words)[0] = 0x8000;
+  EXPECT_FALSE(write({0x90}).ok());
+  EXPECT_FALSE(fs::exists(dir));
+}
 
 TEST(PreviewPackTile8Test, EncodeDecodeRoundTrips) {
   std::array<uint8_t, 64> pixels{};

@@ -18,6 +18,7 @@
 #include "cli/handlers/game/dungeon_edit_commands.h"
 #include "cli/handlers/game/dungeon_expanded_commands.h"
 #include "cli/handlers/game/dungeon_find_commands.h"
+#include "cli/service/resources/review_file.h"
 #include "cli/util/hex_util.h"
 #include "cli/util/sprite_label_fields.h"
 #include "core/dungeon_stream_layout_adapter.h"
@@ -378,15 +379,25 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
     return absl::OutOfRangeError(absl::StrFormat(
         "Dungeon room ID must be in 0x000..0x%03X", room_count - 1));
   }
+  const auto objects_out = parser.GetString("objects-out");
+  if ((objects_out || parser.HasFlag("objects-out")) &&
+      (!export_room || !objects_out || parser.HasFlag("write") ||
+       std::filesystem::path(*objects_out).extension() != ".bin")) {
+    return absl::InvalidArgumentError(
+        "Use dungeon-export-room --objects-out=<new.bin>");
+  }
   const bool relationships = parser.HasFlag("include-relationships");
   const auto expanded_ctx =
       ResolveExpandedRoomReadContext(*rom, parser, project);
   const zelda3::ExpandedEntityCatalog* expanded = expanded_ctx.catalog();
+  std::optional<zelda3::DungeonStreamRecord> inspected;
+  if (export_room || relationships) {
+    ASSIGN_OR_RETURN(inspected,
+                     zelda3::InspectDungeonObjectStream(
+                         *rom, room_id, expanded_ctx.expanded_object_records));
+  }
   if (export_room) {
     RETURN_IF_ERROR(ResolveRoomHeaderPcStrict(*rom, room_id).status());
-    RETURN_IF_ERROR(zelda3::InspectDungeonObjectStream(
-                        *rom, room_id, expanded_ctx.expanded_object_records)
-                        .status());
     RETURN_IF_ERROR(zelda3::ReadDungeonSpriteStream(*rom, room_id).status());
     RETURN_IF_ERROR(zelda3::ReadDungeonPotItemStream(*rom, room_id).status());
     RETURN_IF_ERROR(zelda3::ValidateDungeonTorchTable(*rom, room_id));
@@ -399,9 +410,7 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
   if (relationships) {
     ASSIGN_OR_RETURN(const auto header_pc,
                      ResolveRoomHeaderPcStrict(*rom, room_id));
-    ASSIGN_OR_RETURN(const auto stream,
-                     zelda3::InspectDungeonObjectStream(
-                         *rom, room_id, expanded_ctx.expanded_object_records));
+    const auto& stream = *inspected;
     ASSIGN_OR_RETURN(const auto sprites,
                      zelda3::ReadDungeonSpriteStream(*rom, room_id));
     auto hash_bytes = [](const std::vector<uint8_t>& bytes) {
@@ -810,6 +819,18 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
     RETURN_IF_ERROR(WriteDungeonRegularEntrances(
         *rom, room_id, std::nullopt, "direct_entrances", formatter));
     WriteDungeonSharedPaletteScope(*rom, room_id, formatter);
+  }
+  // Write only after the room and its related streams passed validation. The
+  // exact stream includes layer and door delimiters lost in an object list.
+  if (objects_out) {
+    const auto& bytes = inspected->encoded_stream;
+    RETURN_IF_ERROR(resources::WriteNewReviewFile(*objects_out, bytes));
+    formatter.AddField("objects_out", *objects_out);
+    formatter.AddField("objects_bytes", static_cast<int>(bytes.size()));
+    formatter.AddField(
+        "objects_sha256",
+        core::ComputeSourceArtifactSha256(std::string_view(
+            reinterpret_cast<const char*>(bytes.data()), bytes.size())));
   }
   return absl::OkStatus();
 }

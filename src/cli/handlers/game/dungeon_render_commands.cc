@@ -1,4 +1,5 @@
 #include "cli/handlers/game/dungeon_render_commands.h"
+#include "cli/service/resources/render_artifact.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -320,8 +321,8 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   const std::string output_path = parser.GetString("output").value();
   ASSIGN_OR_RETURN(const auto resolved_output,
                    resources::ResolveStableArtifactPath(output_path));
-  RETURN_IF_ERROR(resources::RejectArtifactRomAliases(
-      "--output", resolved_output, invocation_context));
+  RETURN_IF_ERROR(resources::CheckRenderArtifact("--output", resolved_output,
+                                                 invocation_context, project_));
 
   std::optional<nlohmann::json> object_plan;
   std::optional<core::HackManifest> manifest_override;
@@ -638,8 +639,8 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   // Write PNG to disk.
   // Recheck identity after rendering, before opening a truncating stream. Use
   // the resolved path, not a caller-supplied parent symlink a second time.
-  RETURN_IF_ERROR(resources::RejectArtifactRomAliases(
-      "--output", resolved_output, invocation_context));
+  RETURN_IF_ERROR(resources::CheckRenderArtifact("--output", resolved_output,
+                                                 invocation_context, project_));
   RETURN_IF_ERROR(RejectPreviewInputAliases(resolved_output, preview_inputs));
   std::ofstream out(resolved_output, std::ios::binary);
   if (!out) {
@@ -761,18 +762,11 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   }
   if (compiled != nullptr) {
     formatter.BeginObject("compiled_build");
-    formatter.AddField("receipt", compiled->receipt_path);
-    formatter.AddField("receipt_sha256", compiled->receipt_sha256);
-    formatter.AddField("state", compiled->state);
-    formatter.AddField("base_rom_sha256", compiled->base_rom_sha256);
-    formatter.AddField("output_rom_sha256", compiled->output_rom_sha256);
-    formatter.AddField("output_manifest_sha256", compiled->manifest_sha256);
+    resources::AddVerifiedBuildFields(formatter, *compiled);
     formatter.AddField("graphics_pixels", "compiled_rom");
     formatter.AddField(
         "project_graphics_source",
         core::GfxSheetSource::Selected(*project_) ? "not_used" : "none");
-    formatter.AddField("project_metadata", "current_descriptor");
-    formatter.AddField("source_tree_rehashed", false);
     formatter.EndObject();
   }
   formatter.AddHexField("main_blockset", result.main_blockset, 2);
