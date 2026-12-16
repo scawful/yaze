@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <future>
 #include <set>
@@ -26,11 +27,31 @@
 #include "zelda3/dungeon/room.h"
 #include "zelda3/sprite/sprite.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
+#include "zelda3/sprite/sprite_preview_export.h"
 
 namespace yaze {
 namespace editor {
 
 namespace {
+// Keep the close-up off the selected entry. On a narrow viewport let ImGui
+// choose its normal clamped position near the pointer.
+void PositionSheetTooltip() {
+  const auto min = ImGui::GetItemRectMin();
+  const auto max = ImGui::GetItemRectMax();
+  const auto* viewport = ImGui::GetWindowViewport();
+  const float left = min.x - viewport->WorkPos.x;
+  const float right = viewport->WorkPos.x + viewport->WorkSize.x - max.x;
+  if (std::max(left, right) < 22 * ImGui::GetFontSize())
+    return;
+  const float gap = ImGui::GetStyle().ItemSpacing.x;
+  const bool up = min.y > viewport->GetWorkCenter().y;
+  const float y = std::clamp(up ? max.y : min.y, viewport->WorkPos.y,
+                             viewport->WorkPos.y + viewport->WorkSize.y);
+  ImGui::SetNextWindowPos({right >= left ? max.x + gap : min.x - gap, y},
+                          ImGuiCond_Always,
+                          {right >= left ? 0.0f : 1.0f, up ? 1.0f : 0.0f});
+}
+
 struct ArtworkConflict {
   int writer;
   int reader;
@@ -311,15 +332,14 @@ void SpriteEditorPanel::DrawInWorkbench() {
         gui::IdScope sprite_scope(id);
         auto draw_preview = [&, id = id](ImVec2 pos, ImVec2 size) {
           const auto& preview = GetOrCreateSpritePreview(id, room);
-          return DungeonRenderingHelpers::DrawSpritePreview(
-              ImGui::GetWindowDrawList(), preview.pixels, preview.bounds, pos,
-              ImVec2(pos.x + size.x, pos.y + size.y), colors);
+          return preview.Draw(ImGui::GetWindowDrawList(), pos,
+                              ImVec2(pos.x + size.x, pos.y + size.y), colors);
         };
         bool picked = false;
         if (browser_state_.view == workbench::DungeonBrowserView::kIcons) {
           picked = workbench::DrawDungeonBrowserIcon(
               id, name, selected_sprite_id_ == id, icon_w, draw_preview,
-              absl::StrFormat("%02X", id));
+              absl::StrFormat("%02X", id), false);
           ++col;
           if (col < cols) {
             ImGui::SameLine(0.0f, spacing);
@@ -329,7 +349,14 @@ void SpriteEditorPanel::DrawInWorkbench() {
         } else {
           picked = workbench::DrawDungeonBrowserRow(
               id, name, selected_sprite_id_ == id, draw_preview,
-              absl::StrFormat("%02X", id));
+              absl::StrFormat("%02X", id), false);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          const auto& preview = GetOrCreateSpritePreview(id, room);
+          if (preview.sheet)
+            preview.DrawSheetTooltip(name, id, colors);
+          else
+            ImGui::SetTooltip("%s ($%03X) - %02X", name.c_str(), id, id);
         }
         gui::AutoRegisterLastItem("selectable",
                                   absl::StrFormat("place_sprite_%02X", id));
@@ -443,6 +470,61 @@ void SpriteEditorPanel::DrawPlacementControls() {
   }
 }
 
+bool SpriteEditorPanel::CachedSpritePreview::Draw(
+    ImDrawList* draw_list, ImVec2 min, ImVec2 max,
+    const std::array<SDL_Color, 256>& colors) const {
+  if (sheet && !warning.empty()) {
+    const auto size = ImGui::CalcTextSize(ICON_MD_WARNING);
+    draw_list->AddText(
+        ImVec2((min.x + max.x - size.x) / 2, (min.y + max.y - size.y) / 2),
+        ImGui::GetColorU32(gui::GetWarningVec4()), ICON_MD_WARNING);
+    return true;
+  }
+  if (sheet && bounds.w > 0 && bounds.h > 0) {
+    // Use whole pixels whenever the slot can hold the native pose.
+    const auto scale = std::floor(
+        std::min((max.x - min.x) / bounds.w, (max.y - min.y) / bounds.h));
+    if (scale >= 1) {
+      const ImVec2 size(bounds.w * scale, bounds.h * scale);
+      min.x = std::round((min.x + max.x - size.x) / 2);
+      min.y = std::round((min.y + max.y - size.y) / 2);
+      max = ImVec2(min.x + size.x, min.y + size.y);
+    }
+  }
+  return DungeonRenderingHelpers::DrawSpritePreview(draw_list, pixels, bounds,
+                                                    min, max, colors);
+}
+
+void SpriteEditorPanel::CachedSpritePreview::DrawSheetTooltip(
+    const std::string& name, int id, const std::array<SDL_Color, 256>& colors,
+    const char* instruction) const {
+  // Respect the usual tooltip delay while browsing. Alt peeks immediately.
+  const auto delay = ImGui::GetIO().KeyAlt ? ImGuiHoveredFlags_None
+                                           : ImGuiHoveredFlags_ForTooltip;
+  if (!sheet ||
+      !ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | delay))
+    return;
+  PositionSheetTooltip();
+  if (!ImGui::BeginTooltip())
+    return;
+  ImGui::Text("%s ($%02X)", name.c_str(), id);
+  if (warning.empty()) {
+    const ImVec2 size(bounds.w * 4.0f, bounds.h * 4.0f);
+    ImGui::Dummy(size);
+    Draw(ImGui::GetWindowDrawList(), ImGui::GetItemRectMin(),
+         ImGui::GetItemRectMax(), colors);
+    ImGui::SameLine();
+    ImGui::TextDisabled("Static pose\nSheet $%02X", *sheet);
+  } else {
+    ImGui::TextColored(gui::GetWarningVec4(), "%s", warning.c_str());
+  }
+  if (instruction) {
+    gui::TextWrapScope wrap(ImGui::GetCursorPosX() + 18 * ImGui::GetFontSize());
+    ImGui::TextUnformatted(instruction);
+  }
+  ImGui::EndTooltip();
+}
+
 const SpriteEditorPanel::CachedSpritePreview&
 SpriteEditorPanel::GetOrCreateSpritePreview(int sprite_id,
                                             const zelda3::Room& room) {
@@ -486,13 +568,30 @@ SpriteEditorPanel::GetOrCreateSpritePreview(int sprite_id,
   const auto& room_gfx = room.get_gfx_buffer();
   const std::span<const uint8_t> room_gfx_span(room_gfx.data(),
                                                room_gfx.size());
-  sprite.RenderPreviewGraphics(
-      room_gfx_span, preview_layout,
-      sprite_preview_resources_.GetGraphics(preview_layout, game_data));
-  if (sprite.preview_graphics() != nullptr &&
-      !sprite.preview_graphics()->empty()) {
-    cached.pixels = *sprite.preview_graphics();
-    cached.bounds = sprite.preview_bounds();
+  const auto resource =
+      sprite_preview_resources_.GetGraphics(preview_layout, game_data);
+  if (preview_layout && preview_layout->graphics_sheet) {
+    // The room canvas needs its anchor. Thumbnails need only the opaque crop
+    // that sprite-render already computes, without the 64x64 preview padding.
+    auto image = zelda3::RenderSpritePreview(sprite, room_gfx_span,
+                                             preview_layout, resource);
+    cached.sheet = preview_layout->graphics_sheet;
+    cached.bounds = {0, 0, image.width, image.height};
+    cached.pixels = std::move(image.indices);
+    if (image.status != zelda3::SpritePreviewStatus::kOk) {
+      cached.warning =
+          image.status == zelda3::SpritePreviewStatus::kMissingResource
+              ? absl::StrFormat("Sheet $%02X is unavailable.", *cached.sheet)
+              : absl::StrFormat("No visible pose on sheet $%02X.",
+                                *cached.sheet);
+    }
+  } else {
+    sprite.RenderPreviewGraphics(room_gfx_span, preview_layout, resource);
+    if (sprite.preview_graphics() != nullptr &&
+        !sprite.preview_graphics()->empty()) {
+      cached.pixels = *sprite.preview_graphics();
+      cached.bounds = sprite.preview_bounds();
+    }
   }
   auto [inserted_it, _] =
       sprite_preview_cache_.insert_or_assign(sprite_id, std::move(cached));
@@ -555,11 +654,10 @@ void SpriteEditorPanel::DrawSpriteSelector(bool show_room_sprites) {
         gui::IdScope sprite_scope(id);
         auto draw_preview = [&, id = id](ImVec2 pos, ImVec2 size) {
           const auto& preview = GetOrCreateSpritePreview(id, room);
-          if (preview.bounds.w > 0 && preview.bounds.h > 0 &&
-              !preview.pixels.empty()) {
-            return DungeonRenderingHelpers::DrawSpritePreview(
-                draw_list, preview.pixels, preview.bounds, pos,
-                ImVec2(pos.x + size.x, pos.y + size.y), sprite_colors);
+          if (preview.sheet || !preview.pixels.empty()) {
+            return preview.Draw(draw_list, pos,
+                                ImVec2(pos.x + size.x, pos.y + size.y),
+                                sprite_colors);
           }
           draw_list->AddRect(pos, ImVec2(pos.x + size.x, pos.y + size.y),
                              ImGui::GetColorU32(theme.agent.status_inactive),
@@ -602,11 +700,16 @@ void SpriteEditorPanel::DrawSpriteSelector(bool show_room_sprites) {
           canvas_viewer_->object_interaction().SetSpritePlacementMode(true, id);
         }
 
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-          ImGui::SetTooltip("%s (%02X)\n%s", name.c_str(), id,
-                            can_place
-                                ? "Click, then click the room to place."
-                                : "Select an editable room to place sprites.");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          const char* instruction =
+              can_place ? "Click, then click the room to place."
+                        : "Select an editable room to place sprites.";
+          const auto& preview = GetOrCreateSpritePreview(id, room);
+          if (preview.sheet)
+            preview.DrawSheetTooltip(name, id, sprite_colors, instruction);
+          else
+            ImGui::SetTooltip("%s (%02X)\n%s", name.c_str(), id, instruction);
+        }
       }
     }
     if (matched_count == 0) {
@@ -739,12 +842,10 @@ void SpriteEditorPanel::DrawRoomSprites() {
     const ImVec2 preview_min(p0.x + pad, p0.y + pad);
     const ImVec2 preview_max(preview_min.x + preview_dim,
                              preview_min.y + preview_dim);
-    if (preview.bounds.w > 0 && preview.bounds.h > 0 &&
-        !preview.pixels.empty()) {
-      DungeonRenderingHelpers::DrawSpritePreview(draw_list, preview.pixels,
-                                                 preview.bounds, preview_min,
-                                                 preview_max, sprite_colors);
-    }
+    preview.Draw(draw_list, preview_min, preview_max, sprite_colors);
+    if (preview.sheet && ImGui::IsItemHovered())
+      preview.DrawSheetTooltip(SpriteName(sprite.id()), sprite.id(),
+                               sprite_colors);
 
     std::string label =
         absl::StrFormat("[%02X] %s", sprite.id(), SpriteName(sprite.id()));

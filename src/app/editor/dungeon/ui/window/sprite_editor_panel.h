@@ -1,9 +1,11 @@
 #ifndef YAZE_APP_EDITOR_DUNGEON_PANELS_SPRITE_EDITOR_PANEL_H_
 #define YAZE_APP_EDITOR_DUNGEON_PANELS_SPRITE_EDITOR_PANEL_H_
 
+#include <array>
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -72,6 +74,14 @@ class SpriteEditorPanel : public WindowContent {
     std::vector<uint8_t> pixels;
     SDL_Rect bounds{0, 0, 0, 0};
     uint64_t sheet_revision = 0;
+    std::optional<uint16_t> sheet;
+    std::string warning;
+
+    bool Draw(ImDrawList* draw_list, ImVec2 min, ImVec2 max,
+              const std::array<SDL_Color, 256>& colors) const;
+    void DrawSheetTooltip(const std::string& name, int id,
+                          const std::array<SDL_Color, 256>& colors,
+                          const char* instruction = nullptr) const;
   };
 
   const CachedSpritePreview& GetOrCreateSpritePreview(int sprite_id,

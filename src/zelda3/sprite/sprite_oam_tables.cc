@@ -121,9 +121,14 @@ const SpriteOamLayout* SpriteOamRegistry::GetDungeonPreviewOverride(
 }
 
 uint64_t SpriteOamLayout::SheetRevision(const GameData* game_data) const {
-  return graphics_sheet && game_data
-             ? game_data->GraphicsSheetRevision(*graphics_sheet)
-             : 0;
+  // Claiming or unclaiming a row need not rewrite any pixels. Reserve zero
+  // for missing art so cached thumbnails follow availability in both directions.
+  if (!graphics_sheet || !game_data ||
+      !game_data->HasGraphicsSheet(*graphics_sheet) ||
+      game_data->IsUnclaimedGraphicsSheet(*graphics_sheet)) {
+    return 0;
+  }
+  return 1 + game_data->GraphicsSheetRevision(*graphics_sheet);
 }
 
 bool SpritePreviewResourceCache::SetContext(std::string_view project_path,
@@ -145,8 +150,7 @@ std::span<const uint8_t> SpritePreviewResourceCache::GetGraphics(
     const SpriteOamLayout* layout, const GameData* game_data) {
   if (layout && layout->graphics_sheet) {
     const auto sheet = *layout->graphics_sheet;
-    if (!game_data || !game_data->HasGraphicsSheet(sheet) ||
-        game_data->IsUnclaimedGraphicsSheet(sheet) ||
+    if (!layout->SheetRevision(game_data) ||
         SpriteOamRegistry::GetDungeonPreviewOverride(layout->sprite_id,
                                                      hack_name_) != layout) {
       return {};

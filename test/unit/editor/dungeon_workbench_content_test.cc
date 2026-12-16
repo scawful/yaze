@@ -1462,6 +1462,73 @@ TEST_F(DungeonWorkbenchResetUiTest,
 }
 
 TEST_F(DungeonWorkbenchResetUiTest,
+       FollowerPickerFitsVisiblePixelsAndRefreshesTheHoverPreview) {
+  ASSERT_TRUE(
+      project_.hack_manifest
+          .LoadFromString(
+              R"({"manifest_version":1,"hack_name":"Oracle of Secrets"})")
+          .ok());
+  project_.resource_labels["sprite"]["57"] = "Zora Baby";
+  zelda3::GameData data;
+  data.graphics_buffer.resize(0xCD * 4096);
+  data.palette_groups.global_sprites.AddPalette(gfx::SnesPalette(
+      std::vector<gfx::SnesColor>(60, gfx::SnesColor(11, 197, 83))));
+  viewer_.SetGameData(&data);
+  std::array<uint8_t, 4096> sheet{};
+  // Match the real 16x19 silhouette, two pixels below the 16x24 envelope.
+  sheet[2 * 128] = 1;
+  sheet[12 * 128 + 80 + 15] = 1;
+  ASSERT_TRUE(data.sheet_store.WriteSheet(0xCC, sheet).ok());
+  sprites_.SetSearchFilterForTesting("Zora Baby");
+  show_library_ = true;
+  Frame();
+  Click("sprites");
+  auto extent = [] {
+    ImRect bounds(FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX);
+    for (const auto* list : ImGui::GetDrawData()->CmdLists) {
+      for (const auto& vertex : list->VtxBuffer) {
+        if (vertex.col == IM_COL32(11, 197, 83, 255))
+          bounds.Add(vertex.pos);
+      }
+    }
+    return bounds;
+  };
+  auto& io = ImGui::GetIO();
+  io.AddMousePosEvent(0, 0);
+  Frame();
+  ASSERT_TRUE(Find("place_sprite_39").has_value());
+  const auto row = extent();
+  ASSERT_FALSE(row.IsInverted());
+  EXPECT_GE(row.GetHeight(), 15);
+  EXPECT_NEAR(row.GetWidth() / row.GetHeight(), 16.0f / 19.0f, 0.01f);
+  Click("view_icons");
+  io.AddMousePosEvent(0, 0);
+  Frame();
+  const auto icon = extent();
+  ASSERT_FALSE(icon.IsInverted());
+  EXPECT_GE(icon.GetHeight(), 38);
+  EXPECT_NEAR(icon.GetWidth() / icon.GetHeight(), 16.0f / 19.0f, 0.01f);
+  const auto widget = Find("place_sprite_39");
+  ASSERT_TRUE(widget.has_value());
+  io.AddMousePosEvent((widget->bounds.min_x + widget->bounds.max_x) / 2,
+                      (widget->bounds.min_y + widget->bounds.max_y) / 2);
+  io.AddKeyEvent(ImGuiMod_Alt, true);
+  Frame();
+  Frame();
+  EXPECT_GT(extent().Max.x, widget->bounds.max_x + 63);
+  data.unclaimed_gfx_sheets.insert(0xCC);
+  Frame();
+  EXPECT_TRUE(extent().IsInverted());
+  EXPECT_NE(text_.find("$CC"), std::string::npos);
+  data.unclaimed_gfx_sheets.clear();
+  Frame();
+  EXPECT_FALSE(extent().IsInverted());
+  io.AddKeyEvent(ImGuiMod_Alt, false);
+  EXPECT_FALSE(rooms_[0].sprites_dirty());
+  viewer_.SetGameData(nullptr);
+}
+
+TEST_F(DungeonWorkbenchResetUiTest,
        SpriteLibraryUsesNamesAndRealPlacementWithoutStaleMode) {
   show_library_ = true;
   for (float width : {260.0f, 320.0f}) {
