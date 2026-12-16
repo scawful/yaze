@@ -1581,6 +1581,25 @@ absl::Status DungeonRoomHeaderCommandHandler::Execute(
         "Dungeon room ID must be in 0x000..0x%03X", room_count - 1));
   }
 
+  // The inspector must agree with the sprite catalog and the editor about
+  // which bank, slot and full 14-byte span belong to this room.
+  ASSIGN_OR_RETURN(const auto slot,
+                   zelda3::ResolveRoomHeaderSlot(rom->vector(), room_id));
+  ASSIGN_OR_RETURN(const auto word, rom->ReadWord(slot.slot_pc));
+  const auto header = zelda3::ResolveRoomHeaderPc(rom->vector(), room_id);
+  const uint32_t room_header_addr =
+      (static_cast<uint32_t>(slot.bank) << 16) | word;
+  const bool v2 = zelda3::Oosr2RoomInspection::HasDescriptor(rom->vector());
+  const int table_index = v2 && room_id >= zelda3::kOosrV2RoomBase
+                              ? room_id - zelda3::kOosrV2RoomBase
+                              : room_id;
+  const uint32_t header_pointer_pc = slot.slot_pc - table_index * 2;
+  uint32_t header_pointer = PcToSnes(header_pointer_pc);
+  if (!v2) {
+    // Preserve the original bank alias for debugging legacy operands.
+    ASSIGN_OR_RETURN(header_pointer, rom->ReadLong(zelda3::kRoomHeaderPointer));
+  }
+
   formatter.BeginObject("Room Header Debug");
   formatter.AddField("room_id", room_id);
   formatter.AddHexField("room_id_hex", room_id, 2);
@@ -1592,74 +1611,32 @@ absl::Status DungeonRoomHeaderCommandHandler::Execute(
                         zelda3::kRoomHeaderPointerBank, 4);
   formatter.EndObject();
 
-  int header_pointer = 0;
-  int header_pointer_pc = 0;
-  int table_offset = 0;
-  int room_header_addr = 0;
-  int room_header_pc = 0;
-
-  if (zelda3::Oosr2RoomInspection::HasDescriptor(rom->vector())) {
-    ASSIGN_OR_RETURN(const auto layout,
-                     zelda3::ResolveDungeonRoomLayout(rom->vector()));
-    const auto v2_slot = zelda3::ResolveV2RoomHeaderSlotPc(layout, room_id);
-    if (v2_slot.has_value()) {
-      header_pointer = static_cast<int>(zelda3::kOosrV2HeaderPointersSnes);
-      header_pointer_pc = static_cast<int>(layout.v2_header_pointer_pc);
-      table_offset = static_cast<int>(*v2_slot);
-    } else {
-      header_pointer = 0x228000;
-      header_pointer_pc = 0x110000;
-      table_offset = header_pointer_pc + (room_id * 2);
-    }
-    if (table_offset < 0 || table_offset + 2 > static_cast<int>(rom->size())) {
-      return absl::FailedPreconditionError(absl::StrFormat(
-          "Dungeon room 0x%03X header pointer slot is outside the ROM",
-          room_id));
-    }
-    const uint16_t word =
-        static_cast<uint16_t>(rom->data()[table_offset]) |
-        (static_cast<uint16_t>(rom->data()[table_offset + 1]) << 8);
-    room_header_addr = 0x220000 | word;
-    room_header_pc = word >= 0x8000 ? SnesToPc(room_header_addr) : -1;
-  } else {
-    // Read the pointer table address
-    header_pointer = (rom->data()[zelda3::kRoomHeaderPointer + 2] << 16) +
-                     (rom->data()[zelda3::kRoomHeaderPointer + 1] << 8) +
-                     (rom->data()[zelda3::kRoomHeaderPointer]);
-    header_pointer_pc = SnesToPc(header_pointer);
-
-    // Read the room's specific header address from the table
-    table_offset = header_pointer_pc + (room_id * 2);
-    room_header_addr = (rom->data()[zelda3::kRoomHeaderPointerBank] << 16) +
-                       (rom->data()[table_offset + 1] << 8) +
-                       rom->data()[table_offset];
-    room_header_pc = SnesToPc(room_header_addr);
-  }
-
   formatter.BeginObject("pointer_table");
   formatter.AddHexField("snes_address", header_pointer, 6);
   formatter.AddHexField("pc_address", header_pointer_pc, 6);
   formatter.EndObject();
 
   formatter.BeginObject("room_header_address");
-  formatter.AddHexField("table_offset_pc", table_offset, 6);
+  formatter.AddHexField("table_offset_pc", slot.slot_pc, 6);
   formatter.AddHexField("snes_address", room_header_addr, 6);
-  formatter.AddHexField("pc_address", room_header_pc, 6);
+  if (header.ok()) {
+    formatter.AddHexField("pc_address", *header, 6);
+  }
   formatter.EndObject();
 
   // Read and display raw header bytes (14 bytes)
   formatter.BeginArray("raw_bytes");
-  for (int i = 0; i < 14; ++i) {
-    if (room_header_pc + i < static_cast<int>(rom->size())) {
+  if (header.ok()) {
+    for (int i = 0; i < 14; ++i) {
       formatter.AddArrayItem(
-          absl::StrFormat("0x%02X", rom->data()[room_header_pc + i]));
+          absl::StrFormat("0x%02X", rom->data()[*header + i]));
     }
   }
   formatter.EndArray();
 
   // Decode the header bytes
-  if (room_header_pc >= 0 &&
-      room_header_pc + 13 < static_cast<int>(rom->size())) {
+  if (header.ok()) {
+    const uint32_t room_header_pc = *header;
     uint8_t byte0 = rom->data()[room_header_pc];
     uint8_t byte1 = rom->data()[room_header_pc + 1];
     uint8_t byte2 = rom->data()[room_header_pc + 2];
@@ -1703,7 +1680,8 @@ absl::Status DungeonRoomHeaderCommandHandler::Execute(
     }
     formatter.EndObject();
   } else {
-    formatter.AddField("error", "Room header address out of range");
+    formatter.AddField("error", word == 0 ? "Room header pointer is absent"
+                                          : "Room header address out of range");
   }
 
   formatter.EndObject();

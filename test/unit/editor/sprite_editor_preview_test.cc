@@ -25,12 +25,17 @@
 #include "framework/mock_renderer.h"
 #include "gtest/gtest.h"
 #include "imgui/imgui_internal.h"
+#include "unit/zelda3/dungeon/room_census_test_rom.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/game_data.h"
 
 namespace yaze::editor {
 
 struct SpriteEditorPreviewTestPeer {
+  static void SetOwnershipWorld(SpriteEditor& editor, int selected) {
+    editor.ownership_world_ = selected;
+  }
+
   static void Select(SpriteEditor& editor, int id) {
     editor.SelectVanillaSprite(id);
   }
@@ -282,6 +287,33 @@ class RegisteredSpritePreviewTest : public ::testing::Test {
   std::unique_ptr<SpriteEditor> editor_;
   std::string log_;
 };
+
+TEST_F(RegisteredSpritePreviewTest, FrameOwnershipUsesSelectedEntryWorld) {
+  ASSERT_TRUE(rom_.LoadFromData(zelda3::test::BuildRoomCensusTestRom()).ok());
+  ASSERT_TRUE(editor_->Load().ok());
+  Draw();
+  Draw();
+  if (!Widget("sprite_entry_world")) {
+    ASSERT_NO_FATAL_FAILURE(ClickWidget("sprite_frame_ownership"));
+  }
+  ASSERT_TRUE(Widget("sprite_entry_world"));
+  EXPECT_FALSE(Widget("sprite_frame_report"));
+  SpriteEditorPreviewTestPeer::SetOwnershipWorld(*editor_, 2);
+  ASSERT_NO_FATAL_FAILURE(ClickWidget("sprite_inspect_frame"));
+  auto report = Widget("sprite_frame_report");
+  ASSERT_TRUE(report);
+  EXPECT_NE(report->description.find("World of entry $40"), std::string::npos)
+      << report->description;
+  SpriteEditorPreviewTestPeer::SetOwnershipWorld(*editor_, 1);
+  ASSERT_NO_FATAL_FAILURE(ClickWidget("sprite_inspect_frame"));
+  report = Widget("sprite_frame_report");
+  ASSERT_TRUE(report);
+  EXPECT_NE(report->description.find("World of entry $00"), std::string::npos)
+      << report->description;
+  ASSERT_TRUE(editor_->Load().ok());
+  Draw();
+  EXPECT_FALSE(Widget("sprite_frame_report"));
+}
 
 TEST_F(RegisteredSpritePreviewTest, DefaultPanelExplainsMissingLayout) {
   Draw();

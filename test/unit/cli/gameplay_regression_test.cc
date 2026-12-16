@@ -317,6 +317,38 @@ TEST_F(GameplayRegressionTest, PoseCanPinPriorityAndFlips) {
   EXPECT_FALSE(CheckGameplaySuite(suite.string()).ok());
 }
 
+TEST_F(GameplayRegressionTest, SnapshotPromptPrecedesOneNumberedFrame) {
+  // The palette observer returns to the debugger before printing the
+  // next controller observation. Keep the source log verbatim.
+  const auto path = root / "trial" / "output.log";
+  std::ofstream(path, std::ios::app)
+      << "(Pdb) ('snapshot', 2, 'palette')\n(Pdb) ";
+  Observe("trial", 3, -1);
+  State(2);
+  Write(pose);
+  auto report = CheckGameplaySuite(suite.string());
+  ASSERT_TRUE(report.ok());
+  EXPECT_TRUE(report->passed()) << report->checks.front().summary;
+
+  // A second, prefixed observation of the same frame must still be rejected.
+  std::ofstream(path, std::ios::app)
+      << "(Pdb) 3 m 9 0 0x20 0x76 200 120 cam 60 46 hp 24\n";
+  report = CheckGameplaySuite(suite.string());
+  ASSERT_TRUE(report.ok());
+  EXPECT_EQ(report->checks[0].status, "incomplete");
+  EXPECT_THAT(report->checks[0].summary, HasSubstr("repeated frame"));
+}
+
+TEST_F(GameplayRegressionTest, SnapshotPromptCannotSubstituteForBlankSram) {
+  std::ofstream(root / "trial" / "output.log") << "(Pdb) blank SRAM 8192\n";
+  Observe("trial", 3, -1);
+  State(2);
+  Write(pose);
+  auto report = CheckGameplaySuite(suite.string());
+  ASSERT_TRUE(report.ok());
+  EXPECT_EQ(report->checks[0].status, "incomplete");
+}
+
 TEST_F(GameplayRegressionTest, CorrectPoseWrongBirdAndDetachedOam) {
   Observe("trial", 3, -1);
   State(2);

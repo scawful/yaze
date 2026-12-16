@@ -2,6 +2,8 @@
 // dungeon-room-header is_dark field (byte0 bit0 set means the room is DARK;
 // the older is_light field carries the same bit under the wrong name).
 
+#include <algorithm>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -14,6 +16,7 @@
 #include "rom/snes.h"
 #include "unit/zelda3/dungeon/room_census_test_rom.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 
 namespace yaze::cli {
 namespace {
@@ -242,6 +245,75 @@ TEST_F(DungeonFindCommandTest, NoFilterIsAnError) {
   handlers::DungeonFindCommandHandler handler;
   std::string output;
   EXPECT_FALSE(handler.Run({"--format=json"}, &rom_, &output).ok());
+}
+
+TEST_F(DungeonFindCommandTest, RoomHeaderSkipsAbsentContiguousAndSplitSlots) {
+  // Same v2 split as the 336-room project. Do not turn an unassigned
+  // room into 14 unrelated bytes at the start of the cartridge.
+  auto data = BuildFindTestRom();
+  constexpr uint8_t descriptor[] = {'O',  'O',  'S',  'R', 2,    0,    0x50, 1,
+                                    0xBC, 0xEA, 9,    0,   0xA0, 0xFE, 0x0F, 0,
+                                    0xFF, 0,    0x40, 1,   0,    0xFE, 0x22, 0,
+                                    0,    0xEC, 9,    0,   0xF0, 0xFE, 0x0F, 0};
+  std::copy(std::begin(descriptor), std::end(descriptor),
+            data.begin() + zelda3::kExpandedRoomMetadataPc);
+  // Occupied split slot $145 uses $22:B77C. The empty slots below have
+  // zero words, including the last few entries in the same split table.
+  const auto table_pc = SnesToPc(zelda3::kOosrV2HeaderPointersSnes);
+  data[table_pc + 10] = 0x7C;
+  data[table_pc + 11] = 0xB7;
+  data[SnesToPc(0x22B77C) + 3] = 0x11;
+  data[0] = 0x5A;
+  Rom compiled;
+  ASSERT_TRUE(compiled.LoadFromData(data).ok());
+  handlers::DungeonRoomHeaderCommandHandler handler;
+  for (const char* room : {"0x12D", "0x140", "0x14E"}) {
+    SCOPED_TRACE(room);
+    std::string output;
+    ASSERT_TRUE(handler
+                    .Run({std::string("--room=") + room, "--format=json"},
+                         &compiled, &output)
+                    .ok());
+    const auto report = nlohmann::json::parse(output).at("Room Header Debug");
+    EXPECT_EQ(report.at("error"), "Room header pointer is absent");
+    EXPECT_TRUE(report.at("raw_bytes").empty());
+    EXPECT_FALSE(report.at("room_header_address").contains("pc_address"));
+    EXPECT_FALSE(report.contains("decoded"));
+  }
+  std::string output;
+  ASSERT_TRUE(
+      handler.Run({"--room=0x145", "--format=json"}, &compiled, &output).ok());
+  const auto report = nlohmann::json::parse(output).at("Room Header Debug");
+  EXPECT_EQ(report.at("raw_bytes").size(), 14u);
+  EXPECT_EQ(report.at("decoded").at("spriteset"), 0x11);
+  EXPECT_FALSE(report.contains("error"));
+}
+
+TEST_F(DungeonFindCommandTest, RoomHeaderRejectsInvalidAndPartialSpans) {
+  const auto slot =
+      SnesToPc(zelda3::test::kTestHeaderTableSnes) + kDarkRoom * 2;
+  handlers::DungeonRoomHeaderCommandHandler handler;
+  for (const uint16_t word : {0x1337, 0xFFF3}) {
+    SCOPED_TRACE(word);
+    // The second header would cross the end of the LoROM bank by one byte.
+    rom_.mutable_data()[slot] = word & 0xFF;
+    rom_.mutable_data()[slot + 1] = word >> 8;
+    std::string output;
+    ASSERT_TRUE(
+        handler.Run({"--room=0x055", "--format=json"}, &rom_, &output).ok());
+    const auto report = nlohmann::json::parse(output).at("Room Header Debug");
+    EXPECT_EQ(report.at("error"), "Room header address out of range");
+    EXPECT_TRUE(report.at("raw_bytes").empty());
+    EXPECT_FALSE(report.at("room_header_address").contains("pc_address"));
+    EXPECT_FALSE(report.contains("decoded"));
+  }
+  rom_.mutable_data()[slot] = 0xF2;
+  std::string output;
+  ASSERT_TRUE(
+      handler.Run({"--room=0x055", "--format=json"}, &rom_, &output).ok());
+  const auto last = nlohmann::json::parse(output).at("Room Header Debug");
+  EXPECT_EQ(last.at("raw_bytes").size(), 14u);
+  EXPECT_TRUE(last.contains("decoded"));
 }
 
 TEST_F(DungeonFindCommandTest, RoomHeaderIsDarkMatchesByte0Bit0) {

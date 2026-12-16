@@ -221,6 +221,14 @@ absl::Status ReadObservations(Recording& run) {
   while (std::getline(lines, line)) {
     if (!line.empty() && line.back() == '\r')
       line.pop_back();
+    // A palette snapshot can leave one debugger prompt on the following
+    // numbered observation. Never strip a prompt from a start or audit line.
+    constexpr std::string_view kPrompt = "(Pdb) ";
+    if (line.starts_with(kPrompt) && line.size() > kPrompt.size() &&
+        absl::ascii_isdigit(line[kPrompt.size()]) &&
+        line.find(" m ", kPrompt.size()) != std::string::npos) {
+      line.erase(0, kPrompt.size());
+    }
     if (line.starts_with("blank SRAM ")) {
       if (blank || line != "blank SRAM 8192" || !run.frames.empty())
         return absl::InvalidArgumentError("Expected a single blank-SRAM run");

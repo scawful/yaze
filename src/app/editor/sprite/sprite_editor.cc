@@ -975,7 +975,9 @@ void SpriteEditor::DrawSpritesetPicker(bool use_asset_binding) {
 }
 
 void SpriteEditor::DrawFrameOwnership(bool custom) {
-  if (!ImGui::TreeNode(tr("Frame ownership")))
+  const bool open = ImGui::TreeNode(tr("Frame ownership"));
+  gui::AutoRegisterLastItem("tree", "sprite_frame_ownership");
+  if (!open)
     return;
   ImGui::TextWrapped(
       "Inspect the room's ROM spriteset, independently of preview sheets. "
@@ -1005,6 +1007,7 @@ void SpriteEditor::DrawFrameOwnership(bool custom) {
                    "Unknown (use frame if present)\0Light World ($00)\0"
                    "Dark World ($40)\0"))
     ownership_snapshot_.clear();
+  gui::AutoRegisterLastItem("combo", "sprite_entry_world");
   if (ImGui::InputTextWithHint("OAM JSON", "Optional frame evidence path",
                                ownership_frame_path_.data(),
                                ownership_frame_path_.size()))
@@ -1016,7 +1019,9 @@ void SpriteEditor::DrawFrameOwnership(bool custom) {
         "Confirm the actor ID. External BIN art is not a ROM sheet.");
   if (ownership_generation_ != rom_reload_generation_)
     ownership_snapshot_.clear();
-  if (ImGui::Button(tr("Inspect frame"))) {
+  const bool inspect = ImGui::Button(tr("Inspect frame"));
+  gui::AutoRegisterLastItem("button", "sprite_inspect_frame");
+  if (inspect) {
     zelda3::FrameOwnershipRequest request;
     request.room = ownership_room_;
     request.id = ownership_actor_;
@@ -1045,6 +1050,8 @@ void SpriteEditor::DrawFrameOwnership(bool custom) {
         tr("Snapshot. Inspect again after edits or frame changes."));
     if (ImGui::SmallButton(tr("Copy report")))
       ImGui::SetClipboardText(ownership_snapshot_.c_str());
+    gui::AutoRegisterLastItem("button", "sprite_frame_report",
+                              ownership_snapshot_);
     ImGui::TextWrapped("%s", ownership_snapshot_.c_str());
   }
   ImGui::TreePop();
