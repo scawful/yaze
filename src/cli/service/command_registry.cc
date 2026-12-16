@@ -141,8 +141,11 @@ void CommandRegistry::RegisterHandlers(
             "--rom=/tmp/oos-work.sfc --format=json"};
       } else if (name == "dungeon-move-sprite") {
         metadata.description =
-            "Move a dungeon sprite to a new tile, keeping its list position";
+            "Update a dungeon sprite's position or subtype in place, keeping "
+            "its list order, layer and key drop";
         metadata.examples = {
+            "z3ed dungeon-move-sprite --room=0x25 --index=0 --x=12 --y=9 "
+            "--subtype=4 --rom=/tmp/oos-work.sfc --format=json",
             "z3ed dungeon-move-sprite --room=0x25 --index=0 --x=12 --y=9 "
             "--rom=/tmp/oos-work.sfc --format=json",
             "z3ed dungeon-move-sprite --room=0x25 --index=0 --x=12 --y=9 "

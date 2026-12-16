@@ -145,6 +145,7 @@ void SpriteEditor::Initialize() {
 
 void SpriteEditor::InvalidateRomBackedState() {
   ++rom_reload_generation_;
+  gameplay_review_.reset();
   sheets_loaded_ = rom_ && rom_->is_loaded() && game_data() != nullptr;
   gfx_buffer_loaded_ = false;
   vanilla_gfx_buffer_loaded_ = false;
@@ -968,6 +969,7 @@ void SpriteEditor::DrawSpritesetPicker(bool use_asset_binding) {
 
   if (use_asset_binding)
     DrawFrameTileWarnings();
+  DrawGameplayChecks();
   DrawFrameOwnership(use_asset_binding);
   ImGui::Separator();
 }

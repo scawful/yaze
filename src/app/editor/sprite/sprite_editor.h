@@ -470,6 +470,9 @@ class SpriteEditor : public Editor {
   void ApplySpritesetToSheets(int spriteset, bool use_asset_binding);
   void DrawFrameTileWarnings();
   void DrawFrameOwnership(bool custom);
+  void DrawGameplayChecks();
+  struct GameplayReview;
+  std::shared_ptr<GameplayReview> gameplay_review_;
   uint16_t ownership_room_ = 0;
   uint8_t ownership_actor_ = 0;
   std::array<char, 1024> ownership_frame_path_{};

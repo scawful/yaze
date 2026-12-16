@@ -231,7 +231,7 @@ class DungeonRemoveSpriteCommandHandler : public resources::CommandHandler {
 };
 
 /**
- * @brief Move one dungeon sprite to a new tile, keeping its list position.
+ * @brief Update one dungeon sprite's position or subtype in place.
  *
  * Dry-run by default. Use --write to commit + save ROM.
  */
@@ -239,11 +239,11 @@ class DungeonMoveSpriteCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "dungeon-move-sprite"; }
   std::string GetDescription() const {
-    return "Move a sprite in a dungeon room";
+    return "Update a sprite position and optional subtype without reordering";
   }
   std::string GetUsage() const override {
     return "dungeon-move-sprite --room <hex> --index <int> --x <int> "
-           "--y <int> [--manifest <path>] [--write] "
+           "--y <int> [--subtype <0-31>] [--manifest <path>] [--write] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] "
            "[--format <json|text>]";
   }

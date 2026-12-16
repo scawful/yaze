@@ -247,6 +247,41 @@ structure with synthetic values follows.
 Include `rom_sha1` to check the supplied hash against the ROM. Omit writers
 without trace evidence. A room-load conflict alone cannot identify the writer.
 
+#### Change a dungeon sprite subtype
+
+`dungeon-move-sprite` accepts an optional `--subtype` from 0 to 31.
+Supply the existing coordinates to change just the subtype. Omitting
+`--subtype` keeps the previous value. The placement retains its list
+index, layer and key drop. The command checks the packed stream before
+saving. Use the project's manifest and review the dry run first.
+
+```sh
+z3ed dungeon-move-sprite --rom=copy.sfc --room=0x2A --index=2 \
+  --x=24 --y=15 --subtype=4 --manifest=hack_manifest.json --format=json
+```
+
+The subtype's meaning depends on the game's sprite code. On a disposable
+copy, repeat with `--write` and check the complete sprite list using
+`dungeon-describe-room`. Compare with the baseline using `dungeon-room-diff`.
+
+#### Recorded gameplay checks
+
+Open **Sprite Editor → Vanilla Sprites → Tile Selector → Spriteset preview →
+Gameplay checks**. Choose a local suite and click **Run checks**. The CLI
+uses the same reader. Supply either the project directory, `project.yaze`,
+or an explicit JSON suite.
+
+```sh
+z3ed playtest-regression --suite="$PROJECT" --format=text
+z3ed playtest-regression --suite=checks.json --format=json > result.json
+```
+
+Check the actor from offscreen load through arrival and return, check a
+particular pose, or compare two runs with identical inputs. The first changed
+actor, visible frame and loss of health can occur at different times. In the
+editor select **Actor**, **Pixels** or **HP** to compare the same frame in both
+runs. See [recording formats and a sample suite](gameplay-checks.md).
+
 #### Catalog placement
 
 Use Graphics → Art Catalog → **Placement and tile reuse** to preview a crop

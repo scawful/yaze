@@ -300,6 +300,7 @@ set(
   app/editor/shell/windows/settings_panel.cc
   app/editor/sprite/sprite_drawer.cc
   app/editor/sprite/sprite_editor.cc
+  app/editor/sprite/sprite_editor_gameplay.cc
   app/editor/sprite/sprite_editor_behavior.cc
   app/editor/sprite/sprite_editor_assets.cc
   app/editor/sprite/sprite_editor_catalog.cc

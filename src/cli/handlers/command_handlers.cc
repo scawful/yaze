@@ -29,6 +29,7 @@
 #include "cli/handlers/game/dungeon_tile8_catalog.h"
 #include "cli/handlers/game/dungeon_tile_type_commands.h"
 #include "cli/handlers/game/dungeon_wall_profile_commands.h"
+#include "cli/handlers/game/gameplay_regression.h"
 #include "cli/handlers/game/message_commands.h"
 #include "cli/handlers/game/minecart_commands.h"
 #include "cli/handlers/game/music_commands.h"
@@ -231,6 +232,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonRoomCensusCommandHandler>());
   handlers.push_back(std::make_unique<AtlasRenderCommandHandler>());
   handlers.push_back(std::make_unique<PlaytestReportCommandHandler>());
+  handlers.push_back(std::make_unique<GameplayRegressionCommandHandler>());
   handlers.push_back(std::make_unique<DungeonGroupCommandHandler>());
   handlers.push_back(std::make_unique<DungeonMapCommandHandler>());
   handlers.push_back(std::make_unique<DungeonPauseMapExportCommandHandler>());

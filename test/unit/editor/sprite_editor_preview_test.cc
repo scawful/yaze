@@ -1,12 +1,17 @@
 #include "app/editor/sprite/sprite_editor_internal.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "absl/cleanup/cleanup.h"
 #include "app/editor/sprite/sprite_authoring.h"
 #include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
@@ -242,16 +247,22 @@ class RegisteredSpritePreviewTest : public ::testing::Test {
         [color](uint8_t pixel) { return (pixel & 15) == color; });
   }
 
-  void ClickTab(const char* label) {
+  static std::optional<gui::WidgetIdRegistry::WidgetInfo> Widget(
+      const char* label) {
     const auto normalized = gui::WidgetIdRegistry::NormalizeLabel(label);
-    std::optional<gui::WidgetIdRegistry::WidgetInfo> item;
     for (const auto& [path, widget] :
          gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
       if (widget.label == normalized)
-        item = widget;
+        return widget;
     }
+    return std::nullopt;
+  }
+
+  void ClickWidget(const char* label) {
+    const auto item = Widget(label);
     ASSERT_TRUE(item.has_value());
     ASSERT_TRUE(item->visible);
+    ASSERT_TRUE(item->enabled);
     auto& io = ImGui::GetIO();
     io.AddMousePosEvent((item->bounds.min_x + item->bounds.max_x) / 2,
                         (item->bounds.min_y + item->bounds.max_y) / 2);
@@ -279,6 +290,68 @@ TEST_F(RegisteredSpritePreviewTest, DefaultPanelExplainsMissingLayout) {
   EXPECT_NE(log_.find("No static OAM layout for sprite $00"),
             std::string::npos);
   EXPECT_EQ(log_.find("Graphics sheet"), std::string::npos);
+}
+
+TEST_F(RegisteredSpritePreviewTest,
+       GameplayChecksRunExplicitlyAndResetOnReload) {
+  namespace fs = std::filesystem;
+  using Clock = std::chrono::steady_clock;
+  const auto root = fs::temp_directory_path() /
+                    ("yaze_gameplay_" +
+                     std::to_string(Clock::now().time_since_epoch().count()));
+  ASSERT_TRUE(fs::create_directory(root));
+  absl::Cleanup cleanup = [&] {
+    std::error_code ec;
+    fs::remove_all(root, ec);
+  };
+  const auto suite = root / ".workspace/yaze/gameplay-checks.json";
+  ASSERT_TRUE(fs::create_directories(suite.parent_path()));
+  std::ofstream(suite) << "{bad json";
+  project_.filepath = (root / "project.yaze").string();
+  deps_.project = &project_;
+  editor_->SetDependencies(deps_);
+  Draw();
+  Draw();
+  ASSERT_NO_FATAL_FAILURE(ClickWidget("sprite_gameplay_checks"));
+  ASSERT_TRUE(Widget("gameplay_suite_path"));
+  ASSERT_TRUE(Widget("run_gameplay_checks"));
+  EXPECT_TRUE(Widget("run_gameplay_checks")->enabled);
+  EXPECT_FALSE(Widget("gameplay_check_error"));
+
+  auto wait_for = [this](const char* label) {
+    const auto deadline = Clock::now() + std::chrono::seconds(3);
+    while (!Widget(label) && Clock::now() < deadline) {
+      std::this_thread::yield();
+      Draw();
+    }
+    return Widget(label).has_value();
+  };
+  ASSERT_NO_FATAL_FAILURE(ClickWidget("run_gameplay_checks"));
+  ASSERT_TRUE(wait_for("gameplay_check_error"));
+  std::ofstream(suite) << R"({
+    "schema":"yaze.gameplay-checks.v1",
+    "recordings":{"run1":{
+      "path":"no-such-subfolder",
+      "sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }},
+    "checks":[{"name":"Missing visit","kind":"pose","run":"run1",
+      "area":118,"frame":79526,"slot":12,"actor":26,"state":2,
+      "pieces":[{"index":14,"tile":268,"palette":6,"large":true}]}]
+  })";
+  ASSERT_NO_FATAL_FAILURE(ClickWidget("run_gameplay_checks"));
+  ASSERT_TRUE(wait_for("gameplay_check_0"));
+  EXPECT_EQ(Widget("gameplay_check_0")->description,
+            "Missing visit · incomplete");
+  EXPECT_FALSE(Widget("gameplay_check_error"));
+
+  project_.filepath = (root / "other/project.yaze").string();
+  ASSERT_TRUE(editor_->Load().ok());
+  Draw();
+  Draw();
+  EXPECT_FALSE(Widget("gameplay_check_0"));
+  ASSERT_TRUE(Widget("run_gameplay_checks"));
+  EXPECT_FALSE(Widget("run_gameplay_checks")->enabled);
+  EXPECT_FALSE(editor_->HasPendingSpriteChanges());
 }
 
 TEST_F(RegisteredSpritePreviewTest,
@@ -316,7 +389,7 @@ TEST_F(RegisteredSpritePreviewTest,
   Select(0xA7);
   Select(0x0B);
   EXPECT_EQ(SpriteEditorPreviewTestPeer::CurrentId(*editor_), 0x0B);
-  ClickTab("SpriteTabA7");
+  ClickWidget("SpriteTabA7");
   EXPECT_EQ(SpriteEditorPreviewTestPeer::CurrentId(*editor_), 0xA7);
   EXPECT_NE(log_.find("Sprite: Stalfos (0xA7)"), std::string::npos);
   Select(0x0B);

@@ -570,8 +570,13 @@ absl::Status DungeonMoveSpriteCommandHandler::Execute(
                         index, static_cast<int>(sprites.size())));
   }
   auto& sprite = sprites[index];
-  RETURN_IF_ERROR(ValidateSpriteEncoding(sprite.id(), x, y, sprite.subtype(),
-                                         sprite.layer()));
+  ASSIGN_OR_RETURN(const int subtype,
+                   GetOptionalInt(parser, "subtype", sprite.subtype()));
+  if (subtype < 0 || subtype > 0x1F) {
+    return absl::InvalidArgumentError("Subtype must be 0-31");
+  }
+  RETURN_IF_ERROR(
+      ValidateSpriteEncoding(sprite.id(), x, y, subtype, sprite.layer()));
 
   formatter.BeginObject("Move Sprite");
   formatter.AddHexField("room_id", room_id, 2);
@@ -582,9 +587,12 @@ absl::Status DungeonMoveSpriteCommandHandler::Execute(
   formatter.AddField("from_y", sprite.y());
   formatter.AddField("to_x", x);
   formatter.AddField("to_y", y);
+  formatter.AddField("from_subtype", sprite.subtype());
+  formatter.AddField("to_subtype", subtype);
   formatter.AddField("mode", do_write ? "write" : "dry-run");
   sprite.set_x(x);
   sprite.set_y(y);
+  sprite.set_subtype(subtype);
   room.MarkSpritesDirty();
   if (const auto manifest_path = parser.GetString("manifest");
       manifest_path.has_value()) {

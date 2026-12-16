@@ -530,6 +530,51 @@ TEST(DungeonNativeSpriteRouteTest, MoveWritesOnlyRoomStreamAndReverses) {
   EXPECT_EQ(ReadFile(cleanup.rom_path), before);
 }
 
+TEST(DungeonNativeSpriteRouteTest, ChangesSubtypeWithoutReorderingPlacements) {
+  Rom rom;
+  ASSERT_TRUE(
+      rom.LoadFromData(NativeSpriteRouteImage(kPlacementSpriteDataPc)).ok());
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+  WriteRomFile(rom, cleanup.rom_path);
+  const auto before = rom.vector();
+  handlers::DungeonMoveSpriteCommandHandler handler;
+  std::string output;
+  auto apply = [&](int subtype, bool write) {
+    std::vector<std::string> args = {"--room=0xB8",
+                                     "--index=0",
+                                     "--x=11",
+                                     "--y=10",
+                                     absl::StrFormat("--subtype=%d", subtype),
+                                     "--format=json"};
+    if (write)
+      args.push_back("--write");
+    output.clear();
+    return handler.Run(args, &rom, &output);
+  };
+  EXPECT_FALSE(apply(32, true).ok());
+  EXPECT_FALSE(apply(-1, true).ok());
+  ASSERT_TRUE(apply(4, false).ok()) << output;
+  auto preview = nlohmann::json::parse(output).at("Move Sprite");
+  EXPECT_EQ(preview.at("from_subtype"), 0);
+  EXPECT_EQ(preview.at("to_subtype"), 4);
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_EQ(ReadFile(cleanup.rom_path), before);
+  ASSERT_TRUE(apply(4, true).ok()) << output;
+  auto expected = before;
+  expected[kPlacementSpriteDataPc + 2] |= 0x80;
+  EXPECT_EQ(rom.vector(), expected);
+  EXPECT_EQ(ReadFile(cleanup.rom_path), expected);
+  absl::Status status;
+  auto moved = RunNativeMove(&rom, 12, 9, false, &status);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(moved.at("to_subtype"), 4);
+  ASSERT_TRUE(apply(0, true).ok()) << output;
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_EQ(ReadFile(cleanup.rom_path), before);
+}
+
 TEST(DungeonNativeSpriteRouteTest, RefusesNativeOverworldStorage) {
   constexpr int kInsideOriginalSprites = 0x4C890;
   Rom rom;

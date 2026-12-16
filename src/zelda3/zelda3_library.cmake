@@ -156,6 +156,8 @@ set(
   zelda3/zelda3_labels.cc
   zelda3/zelda3_version.cc
   zelda3/overworld/overworld_door_catalog.cc
+  zelda3/playtest/gameplay_recording.cc
+  zelda3/playtest/gameplay_regression.cc
   zelda3/playtest/playtest_report.cc
   # Draw routine modules (Phase 2 modularization)
 )

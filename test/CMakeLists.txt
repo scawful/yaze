@@ -826,6 +826,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/dungeon_room_census_commands_test.cc
     unit/cli/dungeon_graph_links_test.cc
     unit/cli/atlas_render_commands_test.cc
+    unit/cli/gameplay_regression_test.cc
     unit/cli/playtest_report_commands_test.cc
     unit/cli/dungeon_expanded_commands_test.cc
     unit/cli/dungeon_minecart_audit_test.cc
