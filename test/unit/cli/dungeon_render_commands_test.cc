@@ -4,6 +4,8 @@
 #include "cli/handlers/game/dungeon_render_object_plan.h"
 #include "cli/handlers/game/dungeon_room_states_commands.h"
 #include "cli/handlers/game/dungeon_tile_type_commands.h"
+#include "cli/handlers/game/overworld_render_commands.h"
+#include "cli/handlers/game/overworld_tile16_catalog_commands.h"
 
 #include <algorithm>
 #include <array>
@@ -592,6 +594,81 @@ TEST_F(DungeonRenderCompiledBuildTest,
   EXPECT_FALSE(rom_.dirty());
   EXPECT_EQ(ReadBytes(moved), output_bytes_);
   EXPECT_EQ(ReadBytes(root_ / "authoring.sfc"), base_bytes_);
+}
+
+// Use the same authored base and distinct compiled output for every reader.
+// The synthetic image need not contain a decodable overworld to exercise the
+// receipt checks and output protections before rendering begins.
+TEST_F(DungeonRenderCompiledBuildTest, OverworldReceiptChecksBeforeExport) {
+  handlers::OverworldRenderCommandHandler render;
+  handlers::OverworldTile16CatalogCommandHandler catalog;
+  const auto receipt_bytes = ReadBytes(receipt_);
+  const auto descriptor_bytes = ReadBytes(project_.filepath);
+  Rom other;
+  ASSERT_TRUE(other.LoadFromData(base_bytes_).ok());
+  const auto check_reader = [&](auto& handler, bool image) {
+    SCOPED_TRACE(handler.GetName());
+    EXPECT_NE(handler.GetUsage().find("--compiled-build-receipt"),
+              std::string::npos);
+    std::string formatted;
+    const std::string output = image ? "--out=" : "--out-json=";
+    const std::vector<std::string> args{
+        image ? "--screen=0" : "--map=0",
+        "--project-context=" + project_.filepath,
+        "--compiled-build-receipt=" + receipt_.string(),
+        output + png_.string()};
+    // Calling Execute directly must not turn a compiled request into an
+    // ordinary editable render by skipping the receipt verifier.
+    resources::ArgumentParser parser(args);
+    resources::OutputFormatter formatter(
+        resources::OutputFormatter::Format::kJson);
+    EXPECT_TRUE(
+        absl::IsFailedPrecondition(handler.Execute(&rom_, parser, formatter)));
+    const auto mismatch = handler.Run(args, &other, &formatted);
+    EXPECT_TRUE(absl::IsFailedPrecondition(mismatch)) << mismatch;
+    EXPECT_NE(mismatch.message().find("not the receipt's output"),
+              absl::string_view::npos)
+        << mismatch;
+    for (const auto* flag :
+         {"--write", "--write=true", "--sandbox", "--sandbox=true",
+          "--graphics-preview=on", "--graphics-preview=unbound.json",
+          "--source-root=."}) {
+      SCOPED_TRACE(flag);
+      auto unsafe = args;
+      unsafe.emplace_back(flag);
+      const auto status = handler.Run(unsafe, &rom_, &formatted);
+      EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+      EXPECT_NE(status.message().find("compiled-build-receipt"),
+                absl::string_view::npos)
+          << status;
+    }
+    for (const auto& path : {receipt_, root_ / "authoring.sfc",
+                             std::filesystem::path(project_.filepath)}) {
+      SCOPED_TRACE(path.string());
+      auto alias = args;
+      alias.back() = output + path.string();
+      const auto status = handler.Run(alias, &rom_, &formatted);
+      EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+      EXPECT_NE(status.message().find("aliases"), absl::string_view::npos)
+          << status;
+    }
+    ExpectNothingWritten();
+    EXPECT_EQ(ReadBytes(target_), output_bytes_);
+    EXPECT_EQ(ReadBytes(receipt_), receipt_bytes);
+    EXPECT_EQ(ReadBytes(project_.filepath), descriptor_bytes);
+  };
+  check_reader(render, true);
+  check_reader(catalog, false);
+  std::string formatted;
+  const auto collision =
+      catalog.Run({"--map=0", "--project-context=" + project_.filepath,
+                   "--compiled-build-receipt=" + receipt_.string(),
+                   "--out-png=" + png_.string(), "--out-json=" + png_.string()},
+                  &rom_, &formatted);
+  EXPECT_TRUE(absl::IsInvalidArgument(collision)) << collision;
+  EXPECT_NE(collision.message().find("different files"),
+            absl::string_view::npos);
+  ExpectNothingWritten();
 }
 
 TEST_F(DungeonRenderCompiledBuildTest, ReceiptIsReadOnlyAndRenderOnly) {

@@ -1169,6 +1169,29 @@ TEST(OverworldRenderPriorityOverlayTest, ParsesPriorityAndPreservesAllCompat) {
   EXPECT_TRUE(render_cmd.ValidateArgs(combo_args).ok());
 }
 
+// A published Oracle cartridge can use palette rows beyond the built-in
+// range. Bind just the descriptor's addresses for both overlay paths. Keep
+// standalone fixtures independent of external sheets and global settings.
+absl::Status LoadOverlayFixture(const std::string& path, Rom& rom,
+                                project::YazeProject& layout,
+                                zelda3::GameData& data) {
+  const auto bundle = project::YazeProject::ResolveBundleRoot(path);
+  if (!bundle.empty()) {
+    const auto file = std::filesystem::path(bundle) / "project.yaze";
+    std::ifstream stream(file);
+    if (!stream)
+      return absl::NotFoundError(file.string());
+    const std::string text{std::istreambuf_iterator<char>(stream), {}};
+    project::YazeProject descriptor;
+    const auto status =
+        descriptor.LoadDescriptorFromString(text, file.string());
+    if (!status.ok())
+      return status;
+    layout.rom_address_overrides = descriptor.rom_address_overrides;
+  }
+  return handlers::LoadNativeSourceGameData(rom, &layout, data);
+}
+
 TEST(OverworldRenderPriorityOverlayTest,
      HighlightsPriorityQuadrantsAndLeavesNonPriorityUnchanged) {
   const auto rom_path = test::FindOracleRomFixture();
@@ -1190,10 +1213,10 @@ TEST(OverworldRenderPriorityOverlayTest,
   if (rom::InspectLyraLayout(rom.data(), rom.size()).revision == 5) {
     rom.EnableExperimentalPageTile16();
   }
+  project::YazeProject layout;
   zelda3::GameData game_data;
-  zelda3::LoadOptions options;
-  options.expand_rom = false;
-  ASSERT_TRUE(zelda3::LoadGameData(rom, game_data, options).ok());
+  auto loaded = LoadOverlayFixture(rom_path, rom, layout, game_data);
+  ASSERT_TRUE(loaded.ok()) << loaded;
 
   zelda3::Overworld overworld(&rom, &game_data);
   ASSERT_TRUE(overworld.Load(&rom).ok());
@@ -1298,6 +1321,47 @@ TEST(OverworldRenderPriorityOverlayTest,
     EXPECT_GT(p0_quadrants, 0) << "scale=" << scale;
     EXPECT_EQ(p1_changed_quadrants, p1_quadrants) << "scale=" << scale;
     EXPECT_EQ(p0_changed_quadrants, 0) << "scale=" << scale;
+
+    // Toggle the priority of one displayed quadrant in the eastern child
+    // only. The map's collision words and every other page must stay intact.
+    if (scale == 1 && cols > 1) {
+      const int child = parent + 1;
+      const int world = zelda3::WorldForOverworldMap(child);
+      const int local = child - world * zelda3::kNumMapsPerWorld;
+      const auto& cells = overworld.GetMapTiles(world);
+      const int x0 = (local % 8) * 32;
+      const int y0 = (local / 8) * 32;
+      const uint16_t id = cells[x0][y0];
+      const auto defs = overworld.Tiles16ForMap(child);
+      ASSERT_LT(id, defs.size());
+      auto& words =
+          prio_req.graphics_display_overrides[child].display_words[id];
+      for (int q = 0; q < 4; ++q) {
+        words[q] = gfx::TileInfoToWord(defs[id].tiles_info[q]);
+      }
+      words[0] ^= 0x2000;
+      const auto altered = service.RenderOverworldArea(prio_req);
+      ASSERT_TRUE(altered.ok()) << altered.status();
+      const auto image = util::DecodePng(altered->png_data);
+      ASSERT_TRUE(image.ok()) << image.status();
+      ASSERT_EQ(image->rgba.size(), prio_img.rgba.size());
+      int changed = 0;
+      for (int y = 0; y < prio_img.height; ++y) {
+        for (int x = 0; x < prio_img.width; ++x) {
+          const size_t offset =
+              (static_cast<size_t>(y) * prio_img.width + x) * 4;
+          if (std::equal(prio_img.rgba.begin() + offset,
+                         prio_img.rgba.begin() + offset + 4,
+                         image->rgba.begin() + offset))
+            continue;
+          ++changed;
+          ASSERT_TRUE(x >= 512 && x < 1024 && y < 512 && (x % 16) < 8 &&
+                      (y % 16) < 8);
+          ASSERT_EQ(cells[x0 + (x - 512) / 16][y0 + y / 16], id);
+        }
+      }
+      EXPECT_GT(changed, 0);
+    }
   }
 
   // End-to-end CLI handler smoke check with --overlays=priority.
@@ -1309,6 +1373,7 @@ TEST(OverworldRenderPriorityOverlayTest,
   };
   const auto out_path = root / "wayward_priority.png";
   handlers::OverworldRenderCommandHandler render_cmd;
+  render_cmd.SetProjectContext(&layout);
   resources::ArgumentParser args({"--screen=0x23", "--scale=2",
                                   "--overlays=priority", "--area-overlay=off",
                                   "--graphics-preview=off",
@@ -1396,10 +1461,10 @@ TEST(OverworldRenderCollisionOverlayTest,
   if (rom::InspectLyraLayout(rom.data(), rom.size()).revision == 5) {
     rom.EnableExperimentalPageTile16();
   }
+  project::YazeProject layout;
   zelda3::GameData game_data;
-  zelda3::LoadOptions options;
-  options.expand_rom = false;
-  ASSERT_TRUE(zelda3::LoadGameData(rom, game_data, options).ok());
+  auto loaded = LoadOverlayFixture(rom_path, rom, layout, game_data);
+  ASSERT_TRUE(loaded.ok()) << loaded;
 
   zelda3::Overworld overworld(&rom, &game_data);
   ASSERT_TRUE(overworld.Load(&rom).ok());
@@ -1639,6 +1704,7 @@ TEST(OverworldRenderCollisionOverlayTest,
     std::filesystem::remove_all(root, ec);
   };
   handlers::OverworldRenderCommandHandler render_cmd;
+  render_cmd.SetProjectContext(&layout);
   for (const std::string& overlay_arg : {"collision", "priority,collision"}) {
     const auto out_path = root / ("wayward_" + overlay_arg + ".png");
     resources::ArgumentParser args(

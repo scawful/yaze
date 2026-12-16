@@ -24,6 +24,7 @@
 #include "app/service/project_render_data.h"
 #include "app/service/render_service.h"
 #include "cli/util/hex_util.h"
+#include "core/compiled_overworld_graphics.h"
 #include "core/expanded_overworld_terrain_document.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/gfx_sheet_source.h"
@@ -1149,8 +1150,148 @@ absl::Status OverworldPlanNativeImportCommandHandler::ValidateArgs(
        "high-table-pc", "low-table-pc", "stream-first-pc", "stream-end-pc"});
 }
 
+absl::Status ValidateOverworldBuildOptions(
+    const resources::ArgumentParser& parser) {
+  if (!parser.GetString("compiled-build-receipt").has_value()) {
+    return absl::OkStatus();
+  }
+  // Source-root can rebind the editable sheet spec. Neither that spec nor
+  // a preview transfer is authenticated by a Build receipt.
+  if (parser.HasFlag("source-root") || parser.GetString("source-root")) {
+    return absl::InvalidArgumentError(
+        "--compiled-build-receipt cannot be combined with --source-root");
+  }
+  const auto preview = parser.GetString("graphics-preview");
+  if ((preview || parser.HasFlag("graphics-preview")) && preview != "off" &&
+      preview != "false" && preview != "0") {
+    return absl::InvalidArgumentError(
+        "--compiled-build-receipt requires --graphics-preview=off or no "
+        "preview option");
+  }
+  return absl::OkStatus();
+}
+
+absl::Status CheckOverworldArtifact(
+    absl::string_view flag, const std::filesystem::path& output,
+    const resources::CommandInvocationContext& context,
+    const project::YazeProject* project) {
+  RETURN_IF_ERROR(resources::RejectArtifactRomAliases(flag, output, context));
+  const auto* build = context.compiled_build;
+  if (!build) {
+    return absl::OkStatus();
+  }
+  if (!project) {
+    return absl::FailedPreconditionError(
+        "A compiled overworld export requires its authoring project");
+  }
+  // The user can inspect a copy of the cartridge. Protect both the copy
+  // and the original build and authoring inputs from an output alias.
+  auto inputs = build->publication_inputs;
+  inputs.insert(inputs.end(),
+                {project->filepath, build->receipt_path, build->base_rom_path,
+                 build->output_rom_path, build->manifest_path});
+  for (const auto& input : inputs) {
+    if (input.empty())
+      continue;
+    ASSIGN_OR_RETURN(
+        const bool aliases,
+        resources::PathsAlias(output, std::filesystem::u8path(input)));
+    if (aliases) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "%s aliases a compiled build input: %s", flag, input));
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::StatusOr<OverworldRenderGraphicsPreview> ResolveOverworldExportGraphics(
+    const Rom& rom, int page, const project::YazeProject* descriptor,
+    const resources::ArgumentParser& parser,
+    const core::CompiledBuildIdentity* verified) {
+  if (!verified) {
+    if (parser.GetString("compiled-build-receipt") ||
+        parser.HasFlag("compiled-build-receipt")) {
+      return absl::FailedPreconditionError(
+          "--compiled-build-receipt requires verified command execution");
+    }
+    return ResolveOverworldRenderGraphicsPreview(
+        descriptor, parser.GetString("graphics-preview"));
+  }
+  if (!descriptor) {
+    return absl::FailedPreconditionError(
+        "A compiled overworld export requires its authoring project");
+  }
+  const auto& build = *verified;
+  const auto& project = *descriptor;
+  OverworldRenderGraphicsPreview result;
+  result.mode = "off";
+  nlohmann::json info = {
+      {"receipt", build.receipt_path},
+      {"receipt_sha256", build.receipt_sha256},
+      {"state", build.state},
+      {"base_rom_sha256", build.base_rom_sha256},
+      {"output_rom_sha256", build.output_rom_sha256},
+      {"output_manifest_sha256", build.manifest_sha256},
+      {"graphics_pixels", "compiled_rom"},
+      {"source_tree_rehashed", false},
+      {"project_graphics_source",
+       core::GfxSheetSource::Selected(project) ? "not_used" : "none"},
+      {"project_metadata", "current_descriptor"}};
+  if (!build.native_save_sha256.empty()) {
+    info["project_metadata"] = "published_native_save";
+    info["native_save_sha256"] = build.native_save_sha256;
+  }
+  if (page >= 0x80 && page < 0xC0) {
+    ASSIGN_OR_RETURN(const auto tables,
+                     core::ReadResidentGraphicsTables(build));
+    if (!tables.symbols_sha256.empty()) {
+      info["symbols_sha256"] = tables.symbols_sha256;
+    }
+    ASSIGN_OR_RETURN(auto resident,
+                     core::DecodeCompiledOverworldGraphics(
+                         {rom.data(), rom.size()}, tables, page));
+    if (!resident.pages.empty()) {
+      info["resident_graphics"] = {
+          {"pages", resident.pages},
+          {"static_characters", resident.static_characters},
+          {"animation_characters", resident.animation_characters},
+          {"animation_frame", 0},
+          {"overlay_pages", resident.overlay_pages}};
+      result.preview = std::move(resident.characters);
+      result.display_overrides = std::move(resident.display);
+      result.resident_terrain_rows = std::move(resident.terrain_rows);
+    }
+  }
+  result.compiled_build = std::move(info);
+  return result;
+}
+
+resources::CommandHandler::Descriptor OverworldRenderCommandHandler::Describe()
+    const {
+  Descriptor descriptor;
+  descriptor.display_name = GetOutputTitle();
+  descriptor.summary = GetDescription();
+  descriptor.entries = {
+      {"--screen", "Hex screen id", ""},
+      {"--out", "Output PNG path", ""},
+      {"--project-context", "Authoring project descriptor", ""},
+      {"--compiled-build-receipt",
+       "Verify the selected Build output and use its graphics and the "
+       "project's palette layout, read-only, without source or preview "
+       "overlays",
+       ""},
+      {"--source-root", "Optional editable source root", ""},
+      {"--graphics-preview", "Editable preview manifest, on or off", ""},
+      {"--overlays", "Comma-separated overlays", ""},
+      {"--phase", "Overworld phase (0, 1 or 2)", ""},
+      {"--scale", "Image scale", "1"},
+      {"--area-overlay", "Enable or disable the area overlay", ""}};
+  return descriptor;
+}
+
 absl::Status OverworldRenderCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
+  RETURN_IF_ERROR(ValidateOverworldBuildOptions(parser));
   RETURN_IF_ERROR(parser.RequireArgs({"screen"}));
   const auto out = OutputArg(parser);
   if (!out.has_value() || out->empty()) {
@@ -1195,6 +1336,9 @@ absl::Status OverworldRenderCommandHandler::ExecuteWithContext(
     resources::OutputFormatter& formatter,
     const resources::CommandInvocationContext& invocation_context) {
   RETURN_IF_ERROR(ValidateArgs(parser));
+  if (!rom || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
 
   int screen = 0;
   if (!util::ParseHexString(*parser.GetString("screen"), &screen)) {
@@ -1204,8 +1348,8 @@ absl::Status OverworldRenderCommandHandler::ExecuteWithContext(
   const std::string output_path = *OutputArg(parser);
   ASSIGN_OR_RETURN(const auto resolved_output,
                    resources::ResolveStableArtifactPath(output_path));
-  RETURN_IF_ERROR(resources::RejectArtifactRomAliases("--out", resolved_output,
-                                                      invocation_context));
+  RETURN_IF_ERROR(CheckOverworldArtifact("--out", resolved_output,
+                                         invocation_context, project_));
 
   app::service::OverworldRenderRequest req;
   req.screen_id = screen;
@@ -1226,31 +1370,26 @@ absl::Status OverworldRenderCommandHandler::ExecuteWithContext(
       const project::YazeProject* effective_project,
       ResolveEffectiveProjectForSourceRoot(
           project_, parser.GetString("source-root"), &owned_project));
-  ASSIGN_OR_RETURN(
-      auto graphics_preview,
-      ResolveOverworldRenderGraphicsPreview(
-          effective_project, parser.GetString("graphics-preview")));
+  const auto* compiled = invocation_context.compiled_build;
+  ASSIGN_OR_RETURN(auto graphics_preview,
+                   ResolveOverworldExportGraphics(
+                       *rom, screen, effective_project, parser, compiled));
   req.graphics_preview = std::move(graphics_preview.preview);
   req.graphics_display_overrides =
       std::move(graphics_preview.display_overrides);
 
-  if (!rom || !rom->is_loaded()) {
-    return absl::FailedPreconditionError("ROM not loaded");
-  }
-
-  // Same project layout/source path as native export: --project-context binds
-  // authenticated source sheets (F6..FE) and layout before the renderer loads
-  // maps, so page413/per-map words resolve against real sheet pixels.
+  // A receipt supplies the sheet bytes. Ordinary editable views still use
+  // the project's authenticated sheet source.
   auto game_data_owner = std::make_unique<zelda3::GameData>();
   auto& game_data = *game_data_owner;
   RETURN_IF_ERROR(app::service::LoadProjectRenderGameData(
-      *rom, effective_project, game_data));
+      *rom, effective_project, game_data, compiled));
 
   app::service::RenderService render_service(rom, &game_data);
   ASSIGN_OR_RETURN(auto result, render_service.RenderOverworldArea(req));
 
-  RETURN_IF_ERROR(resources::RejectArtifactRomAliases("--out", resolved_output,
-                                                      invocation_context));
+  RETURN_IF_ERROR(CheckOverworldArtifact("--out", resolved_output,
+                                         invocation_context, project_));
   std::ofstream out(resolved_output, std::ios::binary);
   if (!out) {
     return absl::InternalError(
@@ -1277,7 +1416,12 @@ absl::Status OverworldRenderCommandHandler::ExecuteWithContext(
   if (!graphics_preview.manifest.empty()) {
     formatter.AddField("graphics_preview_manifest", graphics_preview.manifest);
   }
-  formatter.AddField("graphics_preview_applied", result.graphics_preview);
+  formatter.AddField("graphics_preview_applied",
+                     !compiled && result.graphics_preview);
+  if (compiled) {
+    formatter.AddRawJsonField("compiled_build",
+                              graphics_preview.compiled_build.dump());
+  }
   if (game_data.gfx_sheet_window.has_value()) {
     const auto window_world =
         game_data.OverworldMapWindowWorld(result.parent_screen);

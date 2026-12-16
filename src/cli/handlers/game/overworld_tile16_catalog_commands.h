@@ -88,6 +88,7 @@ std::string ComputePrimaryTerrain(
 class OverworldTile16CatalogCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "overworld-tile16-catalog"; }
+  bool AcceptsCompiledBuildReceipt() const override { return true; }
   std::string GetOutputTitle() const override {
     return "Overworld Tile16 Visual Catalog";
   }
@@ -98,6 +99,8 @@ class OverworldTile16CatalogCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "overworld-tile16-catalog --map=<hex> "
+           "[--project-context=<project.yaze> "
+           "[--compiled-build-receipt=<build.json>]] "
            "[--scope=area|map|world|all|unused] [--tiles=<hex,...>] "
            "[--terrain=walkable|solid|deep_water|shallow_water|ledge|pit|"
            "interactive|mixed] [--palette-safe=any|on|off] "

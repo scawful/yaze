@@ -189,7 +189,8 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
           "--compiled-build-receipt requires --project-context");
     }
     if (parser.HasFlag("write") || parser.GetString("write").has_value() ||
-        parser.HasFlag("sandbox") || absl::GetFlag(FLAGS_sandbox)) {
+        parser.HasFlag("sandbox") || parser.GetString("sandbox").has_value() ||
+        absl::GetFlag(FLAGS_sandbox)) {
       return absl::InvalidArgumentError(
           "--compiled-build-receipt is read-only; --write and --sandbox are "
           "refused");
@@ -361,7 +362,7 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
               ::yaze::util::RomHashMatch::kMismatch) {
         return absl::FailedPreconditionError(
             "Render ROM differs from --project-context expected_hash. "
-            "For a compiled dungeon render supply its verified "
+            "For supported compiled exports supply a verified "
             "--compiled-build-receipt.");
       }
     }
@@ -382,9 +383,14 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
       }
       // The loaded cartridge may be a copy or move of the Build output; the
       // receipt binds it by content.
-      ASSIGN_OR_RETURN(compiled_build,
-                       core::VerifyProjectBuildReceipt(
-                           *project, receipt_path, rom->data(), rom->size()));
+      const auto root_policy =
+          GetName() == "overworld-render" ||
+                  GetName() == "overworld-tile16-catalog"
+              ? core::BuildReceiptRoot::kProjectOrPublishedSnapshot
+              : core::BuildReceiptRoot::kProjectCode;
+      ASSIGN_OR_RETURN(compiled_build, core::VerifyProjectBuildReceipt(
+                                           *project, receipt_path, rom->data(),
+                                           rom->size(), root_policy));
       RETURN_IF_ERROR(core::CheckCompiledBuildBytes(*compiled_build,
                                                     rom->data(), rom->size()));
       invocation_context.compiled_build = &*compiled_build;

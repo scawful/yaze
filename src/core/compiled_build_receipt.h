@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -21,6 +22,8 @@ namespace yaze::core {
 // nlohmann::json::exception like every other receipt field read.
 bool IsSuccessfulBuildReceipt(const nlohmann::json& build);
 
+enum class BuildReceiptRoot { kProjectCode, kProjectOrPublishedSnapshot };
+
 struct CompiledBuildIdentity {
   std::string receipt_path;
   std::string receipt_sha256;
@@ -35,10 +38,18 @@ struct CompiledBuildIdentity {
   // Empty when the receipt records no output manifest.
   std::string manifest_path;
   std::string manifest_sha256;
+  // A published Dev Build links the saved project to a retained compiler
+  // snapshot. Export destinations must not alias those verification inputs.
+  std::string native_save_sha256;
+  std::vector<std::string> publication_inputs;
 };
 
 // Authenticates a receipt against an opened authoring project without writing
-// anything. The receipt root must be the project code folder. ROMs are bound by
+// anything. The receipt root must be the project code folder by default.
+// kProjectOrPublishedSnapshot also accepts an isolated Dev Build in this
+// bundle when the retained and published Build and native Save receipts match,
+// the Save binds this descriptor and ROM, and the published output still
+// matches its compiler snapshot. ROMs are bound by
 // SHA-256 and byte count, not by where the build wrote them: the project ROM
 // must hold the recorded base bytes (and still satisfy expected_hash), and the
 // recorded output bytes must be held by `loaded_rom` when given, else by the
@@ -52,7 +63,8 @@ struct CompiledBuildIdentity {
 absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(
     const project::YazeProject& project,
     const std::filesystem::path& receipt_path,
-    const uint8_t* loaded_rom = nullptr, size_t loaded_size = 0);
+    const uint8_t* loaded_rom = nullptr, size_t loaded_size = 0,
+    BuildReceiptRoot root_policy = BuildReceiptRoot::kProjectCode);
 
 // Binds a detached authoring image and the selected manifest to a completed
 // build for read-only access to its object catalog.

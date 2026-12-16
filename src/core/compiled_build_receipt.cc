@@ -11,6 +11,8 @@
 
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "core/asar_wrapper.h"
+#include "core/compiled_overworld_graphics.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
@@ -167,21 +169,146 @@ bool IsSuccessfulBuildReceipt(const Json& build) {
 }
 
 namespace {
+Json ParseReceipt(const std::string& bytes) {
+  return Json::parse(bytes, [](int depth, Json::parse_event_t, Json&) {
+    if (depth > 64)
+      throw std::runtime_error("receipt nesting is too deep");
+    return true;
+  });
+}
+
+// Dev Build runs in a private snapshot and publishes its receipt verbatim.
+// A matching path pattern or ROM hash alone cannot bind it to this project.
+// Require the bundle's published receipt, its retained compiler counterpart,
+// and the exact native Save that both identifies and hashes the authoring pair.
+absl::Status VerifyPublishedSnapshot(const project::YazeProject& project,
+                                     const fs::path& root,
+                                     const fs::path& receipt,
+                                     const std::string& raw, const Json& build,
+                                     CompiledBuildIdentity& identity) {
+  ASSIGN_OR_RETURN(const auto descriptor,
+                   Canonical(project.filepath, "the project"));
+  const auto bundle = descriptor.parent_path();
+  const auto stage = root.parent_path();
+  ASSIGN_OR_RETURN(const auto target,
+                   Canonical(project.GetAbsolutePath(project.build_target),
+                             "the project build target"));
+  auto published = target;
+  published.replace_extension(".build.json");
+  if (bundle.extension() != ".yazeproj" ||
+      stage.parent_path() != bundle / ".workspace" / "dev-builds" ||
+      stage.filename().string().find("compiler-") != 0 ||
+      root.filename() != "source-native" ||
+      target.parent_path() != bundle / "source-native" / "Roms" ||
+      receipt != published) {
+    return Refused("the receipt was built from another code folder");
+  }
+  const auto saved = fs::u8path(PathText(descriptor) + ".native-save.json");
+  const auto saved_copy = stage / saved.filename();
+  const auto compiler_receipt = root / "Roms" / receipt.filename();
+  const auto marker = stage / ".published";
+  const auto compiler_output = root / "Roms" / target.filename();
+  const auto staged_rom = stage / "rom";
+  for (const auto& path : {marker, saved, saved_copy, compiler_receipt,
+                           compiler_output, staged_rom, target}) {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec) || fs::canonical(path, ec) != path ||
+        ec) {
+      return Refused(absl::StrCat("missing or redirected Dev Build input: ",
+                                  PathText(path)));
+    }
+    identity.publication_inputs.push_back(PathText(path));
+  }
+  ASSIGN_OR_RETURN(
+      const auto issued,
+      ReadBounded(compiler_receipt, kMaxReceiptBytes, "the compiler receipt"));
+  if (issued != raw) {
+    return Refused("the published and retained Build receipts differ");
+  }
+  ASSIGN_OR_RETURN(
+      const auto original,
+      ReadBounded(saved, kMaxReceiptBytes, "the project Save receipt"));
+  ASSIGN_OR_RETURN(const auto copy, ReadBounded(saved_copy, kMaxReceiptBytes,
+                                                "the compiler Save receipt"));
+  if (original != copy) {
+    return Refused("the project Save differs from the compiler Save");
+  }
+  const auto save = ParseReceipt(original);
+  if (save.at("kind") != "yaze.native_save.v1" ||
+      save.at("bindings_complete") != true ||
+      save.at("receipt_path") != PathText(saved) ||
+      !save.at("artifacts").is_array()) {
+    return Refused("the compiler Save does not identify this project");
+  }
+  ASSIGN_OR_RETURN(const auto base,
+                   Canonical(project.GetAbsolutePath(project.rom_filename),
+                             "the project ROM"));
+  bool has_project = false, has_rom = false;
+  for (const auto& row : save.at("artifacts")) {
+    const auto& role = row.at("role");
+    if (role != "project" && role != "rom")
+      continue;
+    const bool is_project = role == "project";
+    bool& seen = is_project ? has_project : has_rom;
+    const auto& path = is_project ? descriptor : base;
+    if (seen || row.at("path") != PathText(path) ||
+        !row.at("bytes").is_number_unsigned() ||
+        HolderOf(PathText(path),
+                 {PathText(path), row.at("sha256").get<std::string>(),
+                  row.at("bytes").get<uint64_t>()})
+            .empty()) {
+      return Refused("the project or ROM differs from the compiler Save");
+    }
+    seen = true;
+  }
+  if (!has_project || !has_rom) {
+    return Refused("the compiler Save lacks a project or ROM binding");
+  }
+  const auto& artifacts = build.at("artifacts");
+  ASSIGN_OR_RETURN(const auto recorded_base,
+                   CheckArtifact(build.at("base_rom"), "the staged ROM", true));
+  ASSIGN_OR_RETURN(
+      const auto recorded_output,
+      CheckArtifact(artifacts.at("output_rom"), "the compiler output", true));
+  if (recorded_base != staged_rom || recorded_output != compiler_output) {
+    return Refused(
+        "the Build artifacts do not belong to the compiler snapshot");
+  }
+  // The graphics layout is loaded from the published manifest. Verifying
+  // only the retained copy would miss edits to that layout after Build.
+  if (!project.hack_manifest_file.empty()) {
+    auto manifest = compiler_output;
+    manifest.replace_extension(".manifest.json");
+    const auto& recorded = artifacts.at("manifest");
+    ASSIGN_OR_RETURN(
+        const auto active,
+        Canonical(project.GetAbsolutePath(project.hack_manifest_file),
+                  "the project manifest"));
+    if (recorded.at("path") != PathText(manifest) ||
+        active != target.parent_path() / "hack_manifest.json") {
+      return Refused("the manifest is outside the published Build");
+    }
+    auto published_row = recorded;
+    published_row["path"] = PathText(active);
+    RETURN_IF_ERROR(
+        CheckArtifact(published_row, "the published manifest", true).status());
+    identity.publication_inputs.push_back(PathText(active));
+  }
+  identity.native_save_sha256 = ComputeSourceArtifactSha256(original);
+  return absl::OkStatus();
+}
+
 absl::StatusOr<CompiledBuildIdentity> VerifyReceipt(
     const fs::path& receipt_path, const project::YazeProject* project,
-    const uint8_t* loaded_rom, size_t loaded_size) {
+    const uint8_t* loaded_rom, size_t loaded_size,
+    BuildReceiptRoot policy = BuildReceiptRoot::kProjectCode) {
   try {
     CompiledBuildIdentity identity;
     ASSIGN_OR_RETURN(const auto receipt,
                      Canonical(PathText(receipt_path), "the receipt"));
     ASSIGN_OR_RETURN(const auto raw,
                      ReadBounded(receipt, kMaxReceiptBytes, "the receipt"));
-    const auto build =
-        Json::parse(raw, [](int depth, Json::parse_event_t, Json&) {
-          if (depth > 64)
-            throw std::runtime_error("receipt nesting is too deep");
-          return true;
-        });
+    const auto build = ParseReceipt(raw);
     if (!build.is_object()) {
       return Refused("the receipt must be a JSON object");
     }
@@ -200,7 +327,11 @@ absl::StatusOr<CompiledBuildIdentity> VerifyReceipt(
                        Canonical(project->GetAbsolutePath(project->code_folder),
                                  "the project code folder"));
       if (root != code_folder) {
-        return Refused("the receipt was built from another code folder");
+        if (policy != BuildReceiptRoot::kProjectOrPublishedSnapshot) {
+          return Refused("the receipt was built from another code folder");
+        }
+        RETURN_IF_ERROR(VerifyPublishedSnapshot(*project, root, receipt, raw,
+                                                build, identity));
       }
       // Bind ROMs by content. A build may stage a copy of the project ROM and
       // publish its cartridge somewhere else; paths only say where the bytes
@@ -288,6 +419,16 @@ absl::StatusOr<CompiledBuildIdentity> VerifyReceipt(
           artifacts.at("manifest").at("sha256").get<std::string>();
     }
 
+    if (policy == BuildReceiptRoot::kProjectOrPublishedSnapshot &&
+        artifacts.contains("symbols")) {
+      identity.publication_inputs.push_back(
+          artifacts.at("symbols").at("path").get<std::string>());
+      if (!output.empty()) {
+        auto companion = output;
+        identity.publication_inputs.push_back(
+            PathText(companion.replace_extension(".sym")));
+      }
+    }
     identity.receipt_path = PathText(receipt);
     identity.receipt_sha256 = ComputeSourceArtifactSha256(raw);
     identity.state = build.at("state").get<std::string>();
@@ -307,15 +448,67 @@ absl::StatusOr<CompiledBuildIdentity> VerifyReceipt(
 
 }  // namespace
 
+absl::StatusOr<ResidentGraphicsTables> ReadResidentGraphicsTables(
+    const CompiledBuildIdentity& build) {
+  ASSIGN_OR_RETURN(const auto raw,
+                   ReadBounded(fs::u8path(build.receipt_path), kMaxReceiptBytes,
+                               "the receipt"));
+  if (ComputeSourceArtifactSha256(raw) != build.receipt_sha256) {
+    return Refused("the receipt changed before reading resident graphics");
+  }
+  ResidentGraphicsTables tables;
+  try {
+    const auto document = ParseReceipt(raw);
+    const auto& artifacts = document.at("artifacts");
+    if (!artifacts.contains("symbols"))
+      return tables;
+    const auto& record = artifacts.at("symbols");
+    ASSIGN_OR_RETURN(const auto path,
+                     CheckArtifact(record, "the Build symbols", true));
+    AsarWrapper symbols;
+    RETURN_IF_ERROR(symbols.LoadSymbolsFromFile(PathText(path)));
+    tables.symbols_sha256 = record.at("sha256").get<std::string>();
+    ASSIGN_OR_RETURN(const auto actual, ComputeSourceArtifactFileSha256(path));
+    if (actual != tables.symbols_sha256) {
+      return Refused("the Build symbols changed while reading");
+    }
+    auto address = [&](const char* name) -> uint32_t {
+      const auto symbol = symbols.FindSymbol(name);
+      return symbol ? symbol->address : 0;
+    };
+    tables.pages = address("LyraResidentPageDirectory");
+    if (!tables.pages)
+      return tables;
+    tables.animations = address("LyraResidentAnimationDirectory");
+    tables.overlays = address("LyraResidentOverlayDirectory");
+    tables.palettes = address("SpecialOverworldPaletteDirectory");
+    tables.transfers = address("SharedGraphicsParentProfiles");
+    if (!tables.animations || !tables.palettes || !tables.transfers ||
+        address("LyraResidentPageDirectory_End") != tables.pages + 64 * 8 ||
+        address("LyraResidentAnimationDirectory_End") !=
+            tables.animations + 64 * 11 ||
+        address("SpecialOverworldPaletteDirectory_End") !=
+            tables.palettes + 64 * 3 ||
+        (tables.overlays && address("LyraResidentOverlayDirectory_End") !=
+                                tables.overlays + 64 * 16)) {
+      return Refused("unsupported resident graphics directories");
+    }
+    return tables;
+  } catch (const std::exception& error) {
+    return Refused(
+        absl::StrCat("malformed resident graphics metadata: ", error.what()));
+  }
+}
+
 absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(
     const project::YazeProject& project, const fs::path& receipt_path,
-    const uint8_t* loaded_rom, size_t loaded_size) {
+    const uint8_t* loaded_rom, size_t loaded_size, BuildReceiptRoot policy) {
   if (project.filepath.empty() || project.rom_filename.empty() ||
       project.code_folder.empty() || project.build_target.empty()) {
     return Refused(
         "the project must declare its ROM, code folder and build target");
   }
-  return VerifyReceipt(receipt_path, &project, loaded_rom, loaded_size);
+  return VerifyReceipt(receipt_path, &project, loaded_rom, loaded_size, policy);
 }
 
 absl::StatusOr<CompiledBuildIdentity> VerifyCatalogBuildReceipt(
@@ -353,7 +546,14 @@ absl::Status CheckCompiledBuildBytes(const CompiledBuildIdentity& build,
 
 #else
 
+#include "core/compiled_overworld_graphics.h"
 namespace yaze::core {
+
+absl::StatusOr<ResidentGraphicsTables> ReadResidentGraphicsTables(
+    const CompiledBuildIdentity&) {
+  return absl::UnimplementedError(
+      "Compiled build receipts require desktop JSON support");
+}
 
 bool IsSuccessfulBuildReceipt(const nlohmann::json&) {
   return false;
@@ -361,7 +561,7 @@ bool IsSuccessfulBuildReceipt(const nlohmann::json&) {
 
 absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(
     const project::YazeProject&, const std::filesystem::path&, const uint8_t*,
-    size_t) {
+    size_t, BuildReceiptRoot) {
   return absl::UnimplementedError(
       "Compiled build receipts require desktop JSON support");
 }

@@ -794,16 +794,17 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
     constexpr uint8_t kBorderB = 255;
     constexpr uint8_t kBorderA = 210;
 
-    const std::map<uint16_t, std::array<uint16_t, 4>>* display_words = nullptr;
-    if (auto it = req.graphics_display_overrides.find(parent);
-        it != req.graphics_display_overrides.end() &&
-        !it->second.display_words.empty()) {
-      display_words = &it->second.display_words;
-    }
-
     for (int dy = 0; dy < rows; ++dy) {
       for (int dx = 0; dx < cols; ++dx) {
         const int screen = parent + dx + dy * 8;
+        // Use the resolved drawing for this physical page, including its
+        // inherited and per-page words, just as the bitmap builder did.
+        const auto* page = overworld.overworld_map(screen);
+        if (!page) {
+          return absl::InternalError("Overworld child map missing");
+        }
+        const auto& display_words =
+            page->graphics_display_override().display_words;
         const int world = zelda3::WorldForOverworldMap(screen);
         const int local_index = screen - (world * zelda3::kNumMapsPerWorld);
         if (local_index < 0)
@@ -824,11 +825,9 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
             }
             const uint16_t tile16_id = world_blockset[xt][yt];
             const std::array<uint16_t, 4>* override_words = nullptr;
-            if (display_words != nullptr) {
-              if (auto ov = display_words->find(tile16_id);
-                  ov != display_words->end()) {
-                override_words = &ov->second;
-              }
+            if (auto ov = display_words.find(tile16_id);
+                ov != display_words.end()) {
+              override_words = &ov->second;
             }
             if (override_words == nullptr && tile16_id >= tiles16.size()) {
               continue;

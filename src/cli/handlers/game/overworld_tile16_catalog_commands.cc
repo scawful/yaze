@@ -315,8 +315,12 @@ absl::StatusOr<Tile16ContactSheetResult> RenderTile16ContactSheet(
   const int cell_w = std::max(tile_px + kCellPadX * 2, 36);
   const int cell_h = header_h + tile_px + kCellPadBot;
 
-  const int sheet_w =
+  // HeadlessOverlayRenderer draws 8px per glyph and 2px of padding.
+  // Keep single-card exports readable at the smallest scale, too.
+  const int grid_w =
       kOuterPad * 2 + cols * cell_w + std::max(0, cols - 1) * kCellGap;
+  const int title_w = static_cast<int>(options.title.size()) * 8 + 2;
+  const int sheet_w = std::max(grid_w, title_w + kOuterPad * 2);
   const int sheet_h = kTitleBarH + kOuterPad + rows * cell_h +
                       std::max(0, rows - 1) * kCellGap + kOuterPad;
 
@@ -333,7 +337,8 @@ absl::StatusOr<Tile16ContactSheetResult> RenderTile16ContactSheet(
     auto& entry = (*entries)[static_cast<size_t>(i)];
     const int col = i % cols;
     const int row = i / cols;
-    const int cx = kOuterPad + col * (cell_w + kCellGap);
+    const int cx =
+        (sheet_w - grid_w) / 2 + kOuterPad + col * (cell_w + kCellGap);
     const int cy = kTitleBarH + kOuterPad + row * (cell_h + kCellGap);
 
     // Card frame and dark header strip strictly above tile pixels.
@@ -379,7 +384,15 @@ absl::StatusOr<Tile16ContactSheetResult> RenderTile16ContactSheet(
 
     const int tx = cx + (cell_w - tile_px) / 2;
     const int ty = cy + header_h;
-    BlitScaledTile16(entry.rgba_16x16, scale, rgba, sheet_w, sheet_h, tx, ty);
+    if (entry.rgba_16x16.empty() && !entry.graphics_safe) {
+      const std::string marker = tile_px >= 50 ? "NO ROW" : "X";
+      const int label_width = static_cast<int>(marker.size()) * 8 + 2;
+      draw.DrawLabel(static_cast<float>(tx + (tile_px - label_width) / 2),
+                     static_cast<float>(ty + (tile_px - 14) / 2), marker, lr,
+                     lg, lb);
+    } else {
+      BlitScaledTile16(entry.rgba_16x16, scale, rgba, sheet_w, sheet_h, tx, ty);
+    }
 
     entry.cell_col = col;
     entry.cell_row = row;
@@ -403,6 +416,12 @@ OverworldTile16CatalogCommandHandler::Describe() const {
   descriptor.summary = GetDescription();
   descriptor.entries = {
       {"--map", "Target hex screen id (0x00..0xBF) providing tileset/palette",
+       ""},
+      {"--project-context", "Authoring project descriptor", ""},
+      {"--compiled-build-receipt",
+       "Verify the selected Build output and use its graphics and the "
+       "project's palette layout, read-only, without source or preview "
+       "overlays",
        ""},
       {"--scope", "area (default), map, world, all, or unused", "area"},
       {"--tiles", "Optional comma-separated hex Tile16 list (overrides scope)",
@@ -433,6 +452,7 @@ OverworldTile16CatalogCommandHandler::Describe() const {
 
 absl::Status OverworldTile16CatalogCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
+  RETURN_IF_ERROR(ValidateOverworldBuildOptions(parser));
   RETURN_IF_ERROR(parser.RequireArgs({"map"}));
   int map_id = -1;
   if (!util::ParseHexString(*parser.GetString("map"), &map_id) || map_id < 0 ||
@@ -592,15 +612,23 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
   if (const auto p = parser.GetString("out-png");
       p.has_value() && !p->empty()) {
     ASSIGN_OR_RETURN(out_png_path, resources::ResolveStableArtifactPath(*p));
-    RETURN_IF_ERROR(resources::RejectArtifactRomAliases(
-        "--out-png", *out_png_path, invocation_context));
+    RETURN_IF_ERROR(CheckOverworldArtifact("--out-png", *out_png_path,
+                                           invocation_context, project_));
   }
   std::optional<std::filesystem::path> out_json_path;
   if (const auto p = parser.GetString("out-json");
       p.has_value() && !p->empty()) {
     ASSIGN_OR_RETURN(out_json_path, resources::ResolveStableArtifactPath(*p));
-    RETURN_IF_ERROR(resources::RejectArtifactRomAliases(
-        "--out-json", *out_json_path, invocation_context));
+    RETURN_IF_ERROR(CheckOverworldArtifact("--out-json", *out_json_path,
+                                           invocation_context, project_));
+  }
+  if (out_png_path && out_json_path) {
+    ASSIGN_OR_RETURN(const bool same,
+                     resources::PathsAlias(*out_png_path, *out_json_path));
+    if (same) {
+      return absl::InvalidArgumentError(
+          "--out-png and --out-json must be different files");
+    }
   }
 
   std::optional<project::YazeProject> owned_project;
@@ -610,14 +638,15 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
                                   &owned_project));
   ScopedAddressOverrides scoped_overrides(effective_project);
 
+  const auto* compiled = invocation_context.compiled_build;
   ASSIGN_OR_RETURN(
       auto graphics_preview,
-      ResolveOverworldRenderGraphicsPreview(
-          effective_project, parser.GetString("graphics-preview")));
+      ResolveOverworldExportGraphics(*rom, requested_map, effective_project,
+                                     parser, compiled));
 
   auto game_data = std::make_unique<zelda3::GameData>();
   RETURN_IF_ERROR(app::service::LoadProjectRenderGameData(
-      *rom, effective_project, *game_data));
+      *rom, effective_project, *game_data, compiled));
 
   zelda3::Overworld ow(rom, game_data.get());
   RETURN_IF_ERROR(ow.Load(rom));
@@ -759,7 +788,13 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
     const auto page_override = ow.FindPageTile16Definition(requested_map, tid);
     const gfx::Tile16 def =
         page_override.has_value() ? *page_override : base_tiles16[tid];
-    const bool has_display_ov = display_words.contains(tid);
+    // A missing resident row falls back to a native operand. The pixels in
+    // that slot can belong to an unrelated transfer, including a background.
+    // Retain usage and collision, but never offer those pixels as a donor.
+    const bool unmapped =
+        graphics_preview.resident_terrain_rows &&
+        !graphics_preview.resident_terrain_rows->contains(tid);
+    const bool has_display_ov = !unmapped && display_words.contains(tid);
 
     Tile16CatalogEntry entry;
     entry.tile_id = tid;
@@ -787,9 +822,10 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
       const TileTerrainClass cls = ClassifyOverworldTileType(tt);
       const auto src = map->GraphicsSourceForCharacter(t8_id);
       const bool gfx_ok =
-          has_display_ov ||
-          src.kind !=
-              zelda3::OverworldMap::GraphicsCharacterSource::Kind::kNone;
+          !unmapped &&
+          (has_display_ov ||
+           src.kind !=
+               zelda3::OverworldMap::GraphicsCharacterSource::Kind::kNone);
 
       q_classes[static_cast<size_t>(q)] = cls;
       q_types[static_cast<size_t>(q)] = tt;
@@ -815,8 +851,9 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
       qrec.corner = kCornerNames[static_cast<size_t>(q)];
       qrec.tile8_id = t8_id;
       qrec.slot = src.slot;
-      qrec.sheet_id = src.sheet;
-      qrec.source_kind = overworld::GraphicsSourceKindName(src.kind);
+      qrec.sheet_id = unmapped ? -1 : src.sheet;
+      qrec.source_kind = unmapped ? "unmapped_resident"
+                                  : overworld::GraphicsSourceKindName(src.kind);
       qrec.palette = static_cast<int>(info.palette_);
       qrec.flip_x = info.horizontal_mirror_;
       qrec.flip_y = info.vertical_mirror_;
@@ -863,7 +900,7 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
     }
 
     // Decode 16x16 RGBA pixels from the map's resolved blockset + palette.
-    if (out_png_path.has_value()) {
+    if (out_png_path.has_value() && !unmapped) {
       entry.rgba_16x16.assign(16u * 16u * 4u, 255);
       for (int py = 0; py < 16; ++py) {
         for (int px = 0; px < 16; ++px) {
@@ -921,11 +958,18 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
     sheet_opts.scale = scale;
     sheet_opts.columns = columns;
     sheet_opts.collision_bar = collision_bar;
-    sheet_opts.title = absl::StrFormat(
-        "MAP %02X TILE16 CATALOG %s %d TILES", requested_map,
-        absl::AsciiStrToUpper(scope), static_cast<int>(entries.size()));
+    const auto count = static_cast<int>(entries.size());
+    sheet_opts.title =
+        explicit_tiles
+            ? absl::StrFormat("MAP %02X  %d %s", requested_map, count,
+                              count == 1 ? "TILE" : "TILES")
+            : absl::StrFormat("MAP %02X TILE16 CATALOG %s %d %s", requested_map,
+                              absl::AsciiStrToUpper(scope), count,
+                              count == 1 ? "TILE" : "TILES");
     ASSIGN_OR_RETURN(const auto rendered,
                      RenderTile16ContactSheet(&entries, sheet_opts));
+    RETURN_IF_ERROR(CheckOverworldArtifact("--out-png", *out_png_path,
+                                           invocation_context, project_));
     RETURN_IF_ERROR(::yaze::util::WriteBinaryFile(out_png_path->string(),
                                                   rendered.png_bytes));
     png_width = rendered.width;
@@ -941,8 +985,27 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
     if (!e.palette_safe)
       ++unsafe_count;
     auto item = EntryToJson(e, out_png_path.has_value());
-    if (auto it = display_words.find(e.tile_id); it != display_words.end()) {
+    if (graphics_preview.resident_terrain_rows)
+      item["physical_page"] = requested_map;
+    if (auto it = display_words.find(e.tile_id);
+        e.display_override && it != display_words.end()) {
       item["display_words"] = it->second;
+      if (compiled) {
+        // Collision still follows the original Tile8. Describe the
+        // cartridge's compacted display character independently.
+        for (size_t q = 0; q < it->second.size(); ++q) {
+          const auto word = it->second[q];
+          auto& part = item["quadrants"][q];
+          part["source"] = "compiled_resident";
+          part["sheet"] = nullptr;
+          part["display_tile8"] = absl::StrFormat("0x%03X", word & 0x3FF);
+          part["display_slot"] = (word & 0x3FF) / 64;
+          part["display_palette"] = (word >> 10) & 7;
+          part["display_priority"] = (word & 0x2000) != 0;
+          part["display_flip_x"] = (word & 0x4000) != 0;
+          part["display_flip_y"] = (word & 0x8000) != 0;
+        }
+      }
       const auto& pages = map->graphics_display_override().physical_pages;
       if (auto page = pages.find(requested_map);
           page != pages.end() && page->second.contains(e.tile_id)) {
@@ -971,13 +1034,19 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
       {"static_sheets", sheets_json},
       {"graphics_preview", graphics_preview.mode},
       {"graphics_preview_applied",
-       (map->HasGraphicsPreview() || map->HasGraphicsDisplayOverride())},
+       !compiled &&
+           (map->HasGraphicsPreview() || map->HasGraphicsDisplayOverride())},
       {"matched_count", matched_count},
       {"returned_count", static_cast<int>(entries.size())},
       {"anomaly_count", anomaly_count},
       {"palette_unsafe_count", unsafe_count},
       {"tiles", tiles_json},
   };
+  if (compiled) {
+    full_doc["compiled_build"] = graphics_preview.compiled_build;
+    formatter.AddRawJsonField("compiled_build",
+                              full_doc["compiled_build"].dump());
+  }
   if (out_png_path.has_value()) {
     full_doc["png_path"] = out_png_path->string();
     full_doc["png_width"] = png_width;
@@ -987,6 +1056,8 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
   }
 
   if (out_json_path.has_value()) {
+    RETURN_IF_ERROR(CheckOverworldArtifact("--out-json", *out_json_path,
+                                           invocation_context, project_));
     std::ofstream jf(*out_json_path, std::ios::binary);
     if (!jf) {
       return absl::PermissionDeniedError(absl::StrFormat(
@@ -1015,9 +1086,9 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
   if (!graphics_preview.manifest.empty()) {
     formatter.AddField("graphics_preview_manifest", graphics_preview.manifest);
   }
-  formatter.AddField(
-      "graphics_preview_applied",
-      (map->HasGraphicsPreview() || map->HasGraphicsDisplayOverride()));
+  formatter.AddField("graphics_preview_applied",
+                     !compiled && (map->HasGraphicsPreview() ||
+                                   map->HasGraphicsDisplayOverride()));
   formatter.AddField("matched_count", matched_count);
   formatter.AddField("returned_count", static_cast<int>(entries.size()));
   formatter.AddField("anomaly_count", anomaly_count);

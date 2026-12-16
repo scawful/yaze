@@ -2,7 +2,9 @@
 #define YAZE_SRC_CLI_HANDLERS_GAME_OVERWORLD_RENDER_COMMANDS_H_
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
+#include <set>
 #include <string>
 
 #include "absl/status/statusor.h"
@@ -96,6 +98,8 @@ struct OverworldRenderGraphicsPreview {
   std::string manifest;  // manifest path; empty for off and none
   zelda3::OverworldGraphicsPreview preview;
   zelda3::OverworldGraphicsDisplayOverrides display_overrides;
+  nlohmann::json compiled_build;  // Present only for authenticated exports.
+  std::optional<std::set<uint16_t>> resident_terrain_rows;
 };
 
 // Resolves --graphics-preview. Unset or "on" loads the project's
@@ -104,6 +108,18 @@ struct OverworldRenderGraphicsPreview {
 absl::StatusOr<OverworldRenderGraphicsPreview>
 ResolveOverworldRenderGraphicsPreview(const project::YazeProject* project,
                                       const std::optional<std::string>& flag);
+
+// Render and catalog must agree about what a compiled cartridge contains.
+absl::Status ValidateOverworldBuildOptions(
+    const resources::ArgumentParser& parser);
+absl::Status CheckOverworldArtifact(
+    absl::string_view flag, const std::filesystem::path& output,
+    const resources::CommandInvocationContext& context,
+    const project::YazeProject* project);
+absl::StatusOr<OverworldRenderGraphicsPreview> ResolveOverworldExportGraphics(
+    const Rom& rom, int page, const project::YazeProject* project,
+    const resources::ArgumentParser& parser,
+    const core::CompiledBuildIdentity* build);
 
 // Parses comma-separated --overlays names for overworld-render. `grid`,
 // `priority`, and `collision` are opt-in and excluded from `all`.
@@ -127,25 +143,29 @@ absl::StatusOr<uint32_t> ParseOverworldOverlays(const std::string& s);
 // composited by default the way the game layers it; --area-overlay=off
 // renders the bare area.
 //
-// With --project-context, LoadNativeSourceGameData binds the project's
-// authenticated graphics source/layout (source-only F6..FE sheets) before
-// rendering. The project's [files] overworld_graphics_preview manifest can
-// also DMA runtime tiles the way the editor canvas shows them;
-// --graphics-preview=off draws ROM+source sheets only.
+// Editable exports bind the project's graphics source and layout, including
+// source-only F6..FE sheets. --graphics-preview=off skips preview transfers.
+// --compiled-build-receipt instead requires the verified Run cartridge,
+// using its graphics with the project's layout and no external transfers.
 class OverworldRenderCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "overworld-render"; }
+  bool AcceptsCompiledBuildReceipt() const override { return true; }
   std::string GetDescription() const {
     return "Render an overworld area (with overlays) to PNG";
   }
   std::string GetUsage() const override {
     return "overworld-render --screen=<hex> --out=<path.png> "
+           "[--project-context=<project.yaze> "
+           "[--compiled-build-receipt=<build.json>]] "
            "[--source-root=<dir>] "
            "[--overlays=sprites,entrances,exits,holes,items,grid,priority,"
            "collision,all] "
            "[--phase=0|1|2] [--scale=<float>] [--area-overlay=on|off] "
            "[--graphics-preview=on|off|<manifest.json>]";
   }
+
+  Descriptor Describe() const override;
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,

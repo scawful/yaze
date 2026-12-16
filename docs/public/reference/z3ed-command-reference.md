@@ -683,6 +683,7 @@ commands that name the flag explicitly, such as `--native-source` imports and
   `docs/public/reference/tile16-workspace-agents.md`.
 - `overworld-tile16-refs [--overlay-asm <file.asm>] [--free [--asm-root <dir>]] [--pins <pins.json>]`
 - `overworld-render --screen <hex> --out <file.png> [--overlays <list>] [--phase <0|1|2>] [--scale <float>]`
+- `overworld-tile16-catalog --map <hex> [--scope map|area|world|all|unused] [--out-json <catalog.json>] [--out-png <sheet.png>]`
 - `overworld-add-sprite --screen <hex> --phase <0|1|2> --id <hex> --x <tile> --y <tile> [--replace-index <n>] [--write]`
 - `overworld-move-sprite --screen <hex> --phase <0|1|2> --index <n> --x <tile> --y <tile> [--id <hex>] [--expect-id <hex>] [--write]` (`--id` changes the sprite in place and keeps its placement identity)
 - `overworld-remove-sprite --screen <hex> --phase <0|1|2> --index <n> [--expect-id <hex>] [--write]`
@@ -875,6 +876,43 @@ every marker with area-local pixel coordinates.
 z3ed overworld-render --rom=copy.sfc --screen=0x41 --out=/tmp/ow40.png \
   --overlays=all --phase=1
 ```
+
+#### Inspect a compiled overworld
+
+Pass the authoring project, the built cartridge and its Build receipt together.
+The same flags work with `oracle-render` when its channel supports both commands.
+
+```bash
+z3ed overworld-render --rom="$run" --project-context="$project" \
+  --compiled-build-receipt="$receipt" --screen=0x8E --scale=2 \
+  --out=sky.png --format=json
+z3ed overworld-tile16-catalog --rom="$run" --project-context="$project" \
+  --compiled-build-receipt="$receipt" --map=0x4D --scope=map --limit=0 \
+  --out-json=tiles.json --out-png=tiles.png --format=json
+```
+
+Both readers use the project’s palette addresses and the verified cartridge’s
+sheet pixels. For special maps with resident graphics the readers use the
+Build's verified symbols to find the cartridge's transfer table, per-page
+display words, palette and first animation frame. The catalog retains the
+original Tile16 identity and collision types. Check `compiled_build.resident_graphics`
+for the physical pages and transfer counts. A red `NO ROW` (or `X` on smaller cards) and a quadrant source
+of `unmapped_resident` mean the selected page has no terrain drawing for that
+ID. The catalog preserves its usage and collision and excludes it from
+`--palette-safe=on`. Check the neighboring page separately.
+External graphics previews stay
+off even when this native drawing data is present. Omit `--source-root`,
+`--write` and `--sandbox`. Keep the exported files distinct from each other and
+from the input files. With an ordinary editable ROM, omit the Build receipt to
+retain the normal project identity and preview checks.
+
+For a Dev Build published from an isolated compiler folder, keep the matching
+native Save, the published receipt and the retained compiler snapshot together.
+A later Save or Build can invalidate the pair. Rebuild from the current Save
+if verification fails. The JSON `compiled_build` object identifies the selected
+inputs, whether the native Save was verified, and the source of graphics.
+The export describes the editor’s interpretation of those bytes. Check the
+loaded graphics in play when the game selects sheets or palettes at runtime.
 
 #### Overworld sprite edits
 `overworld-add-sprite`, `overworld-move-sprite`, and `overworld-remove-sprite`

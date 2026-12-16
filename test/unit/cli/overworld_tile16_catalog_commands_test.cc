@@ -3,12 +3,14 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/service/command_registry.h"
 #include "oracle_rom_fixture.h"
 #include "rom/rom.h"
@@ -99,6 +101,34 @@ TEST(OverworldTile16CatalogTest, ComputesPrimaryTerrainAndRendersSheet) {
   EXPECT_GT(entries[2].cell_y, entries[0].cell_y);
 }
 
+TEST(OverworldTile16CatalogTest, DisplaysUnmappedTilesWithoutClipping) {
+  for (int scale : {1, 4}) {
+    std::vector<Tile16CatalogEntry> entries(1);
+    entries.front().tile_id = 0x850;
+    Tile16ContactSheetOptions opts;
+    opts.scale = scale;
+    opts.title = "MAP BA  1 TILE";
+    auto rendered = RenderTile16ContactSheet(&entries, opts);
+    ASSERT_TRUE(rendered.ok()) << rendered.status();
+    EXPECT_GE(rendered->width, static_cast<int>(opts.title.size()) * 8 + 22);
+    const auto decoded = ::yaze::util::DecodePng(rendered->png_bytes);
+    ASSERT_TRUE(decoded.ok()) << decoded.status();
+    const auto& entry = entries.front();
+    int red_pixels = 0;
+    const int side = 16 * scale;
+    for (int y = entry.cell_y; y < entry.cell_y + side; ++y) {
+      for (int x = entry.cell_x; x < entry.cell_x + side; ++x) {
+        const auto i = 4 * (y * decoded->width + x);
+        ASSERT_LT(i + 2, decoded->rgba.size());
+        if (decoded->rgba[i] == 248 && decoded->rgba[i + 1] == 112 &&
+            decoded->rgba[i + 2] == 112)
+          ++red_pixels;
+      }
+    }
+    EXPECT_GT(red_pixels, 0) << "Missing marker at scale " << scale;
+  }
+}
+
 TEST(OverworldTile16CatalogTest, ExportsJsonAndPngOnFixtureRom) {
   const std::string rom_path = test::FindOracleRomFixture();
   if (rom_path.empty()) {
@@ -135,6 +165,94 @@ TEST(OverworldTile16CatalogTest, ExportsJsonAndPngOnFixtureRom) {
   std::error_code ec;
   std::filesystem::remove(png_out, ec);
   std::filesystem::remove(json_out, ec);
+}
+
+// Optional private fixture. The two special maps require the extended palette
+// addresses from the saved project. A bare cartridge cannot supply them.
+TEST(OverworldTile16CatalogTest, PublishedReadersAgreeOnTheVerifiedCartridge) {
+  namespace fs = std::filesystem;
+  const auto fixture = test::FindOracleRomFixture();
+  if (fixture.empty())
+    GTEST_SKIP() << "No Oracle fixture";
+  const auto cartridge = fs::absolute(fixture);
+  const auto bundle = cartridge.parent_path().parent_path().parent_path();
+  const auto descriptor = bundle / "project.yaze";
+  auto receipt = cartridge;
+  receipt.replace_extension(".build.json");
+  if (bundle.extension() != ".yazeproj" || !fs::is_regular_file(descriptor) ||
+      !fs::is_regular_file(receipt)) {
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to a published Oracle Build";
+  }
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(fixture).ok());
+  const auto before = rom.vector();
+  const auto png = test::UniqueTempPath("compiled_sky", ".png");
+  const auto json = test::UniqueTempPath("compiled_tiles", ".json");
+  const std::string context = "--project-context=" + descriptor.string();
+  const std::string proof = "--compiled-build-receipt=" + receipt.string();
+  OverworldRenderCommandHandler renderer;
+  OverworldTile16CatalogCommandHandler catalog;
+  std::string text;
+  auto status = renderer.Run({"--screen=0x8E", "--out=" + png.string(), context,
+                              proof, "--format=json"},
+                             &rom, &text);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto render = nlohmann::json::parse(text);
+  EXPECT_GT(fs::file_size(png), 0u);
+  EXPECT_EQ(render.at("graphics_preview"), "off");
+  EXPECT_EQ(render.at("graphics_preview_applied"), false);
+  const auto& build = render.at("compiled_build");
+  EXPECT_EQ(build.at("graphics_pixels"), "compiled_rom");
+  EXPECT_EQ(build.at("source_tree_rehashed"), false);
+  status = catalog.Run(
+      {"--map=0x8F", "--scope=map", "--limit=0", "--out-json=" + json.string(),
+       context, proof, "--format=json"},
+      &rom, &text);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto doc = nlohmann::json::parse(std::ifstream(json));
+  EXPECT_EQ(nlohmann::json::parse(text).at("compiled_build"), build);
+  EXPECT_EQ(doc.at("compiled_build"), build);
+  EXPECT_EQ(doc.at("graphics_preview"), "off");
+  EXPECT_EQ(doc.at("graphics_preview_applied"), false);
+  int cells = 0;
+  for (const auto& tile : doc.at("tiles"))
+    cells += tile.at("usage_map").get<int>();
+  EXPECT_EQ(cells, 32 * 32);
+
+  // The summit shares its atlas across two physical pages. An area query
+  // includes IDs used only on the neighboring page. A raw slot fallback
+  // must not turn into a reusable drawing or an external preview source.
+  status = catalog.Run({"--map=0xBA", "--scope=area", "--limit=0", context,
+                        proof, "--format=json"},
+                       &rom, &text);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto area = nlohmann::json::parse(text);
+  if (area.at("compiled_build").contains("resident_graphics")) {
+    int mapped_cells = 0;
+    for (const auto& tile : area.at("tiles")) {
+      EXPECT_EQ(tile.at("physical_page"), 0xBA);
+      const bool mapped = tile.at("display_override");
+      if (mapped)
+        mapped_cells += tile.at("usage_map").get<int>();
+      EXPECT_EQ(tile.contains("display_words"), mapped);
+      EXPECT_EQ(tile.at("graphics_safe"), mapped);
+      EXPECT_EQ(tile.at("palette_safe"), mapped);
+      for (const auto& part : tile.at("quadrants")) {
+        EXPECT_EQ(part.at("source"),
+                  mapped ? "compiled_resident" : "unmapped_resident");
+        EXPECT_EQ(part.at("graphics_valid"), mapped);
+        EXPECT_EQ(part.contains("display_priority"), mapped);
+        EXPECT_TRUE(part.at("sheet").is_null());
+      }
+    }
+    EXPECT_EQ(mapped_cells, 32 * 32);
+  }
+  EXPECT_FALSE(rom.dirty());
+  EXPECT_EQ(rom.vector(), before);
+  std::error_code ec;
+  fs::remove(png, ec);
+  fs::remove(json, ec);
 }
 
 }  // namespace
