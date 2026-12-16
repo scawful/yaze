@@ -1783,6 +1783,16 @@ progress::-webkit-progress-value {
   border-color: var(--border-focus);
 }
 
+.rename-error {
+  margin: 0 0 16px;
+  color: var(--status-error);
+  font-size: 13px;
+}
+
+.rename-error:empty {
+  margin: 0;
+}
+
 /* File Manager Responsive */
 @media (max-width: 600px) {
   .file-manager-content {
