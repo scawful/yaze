@@ -291,6 +291,8 @@ bool operator==(const ItemEntry& a, const ItemEntry& b) {
   return a.x == b.x && a.y == b.y && a.id == b.id;
 }
 
+}  // namespace
+
 std::string ResolveSecretItemName(uint8_t id) {
   size_t index = zelda3::kSecretItemNames.size();
   if (id <= 0x16) {
@@ -304,6 +306,8 @@ std::string ResolveSecretItemName(uint8_t id) {
   }
   return absl::StrFormat("Item 0x%02X", id);
 }
+
+namespace {
 
 void AddItemEntries(resources::OutputFormatter& formatter,
                     const std::string& key,

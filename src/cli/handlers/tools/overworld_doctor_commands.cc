@@ -15,6 +15,7 @@
 #include "core/asar_wrapper.h"
 #include "rom/rom.h"
 #include "util/platform_paths.h"
+#include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_allocation.h"
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_exit.h"
@@ -662,16 +663,25 @@ absl::Status OverworldDoctorCommandHandler::Execute(
   if (!is_json) {
     ASSIGN_OR_RETURN(auto exits, zelda3::LoadExits(rom));
     ASSIGN_OR_RETURN(auto entrances, zelda3::LoadEntrances(rom));
-    ASSIGN_OR_RETURN(auto maps, BuildOverworldMaps(rom));
-    ASSIGN_OR_RETURN(auto items, zelda3::LoadItems(rom, maps));
 
     auto exit_stats =
         BuildDistribution(exits, [](const auto& exit) { return exit.map_id_; });
     auto entrance_stats = BuildDistribution(entrances, [](const auto& ent) {
       return static_cast<uint16_t>(ent.map_id_);
     });
-    auto item_stats =
-        BuildDistribution(items, [](const auto& item) { return item.map_id_; });
+    const auto item_map = [](const auto& item) { return item.map_id_; };
+    MapDistributionStats item_stats;
+    if (report.features.native_map_capacity > 0) {
+      // A compiled loader call can occupy the old table operand. Resolve
+      // the native directory and parent pages before counting secrets.
+      ASSIGN_OR_RETURN(auto world, zelda3::Overworld::InspectEntities(
+                                       rom, /*sprites_only=*/false));
+      item_stats = BuildDistribution(world->all_items(), item_map);
+    } else {
+      ASSIGN_OR_RETURN(auto maps, BuildOverworldMaps(rom));
+      ASSIGN_OR_RETURN(auto items, zelda3::LoadItems(rom, maps));
+      item_stats = BuildDistribution(items, item_map);
+    }
 
     std::cout << "\n=== Overworld Entity Coverage ===\n";
     std::cout << absl::StrFormat(

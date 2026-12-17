@@ -126,7 +126,7 @@ const std::vector<std::string> kSecretItemNames = {
     "Green Rupee",    // 1
     "Rock hoarder",   // 2
     "Bee",            // 3
-    "Health pack",    // 4
+    "Random drop",    // 4
     "Bomb",           // 5
     "Heart ",         // 6
     "Blue Rupee",     // 7

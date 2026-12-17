@@ -50,7 +50,6 @@
 #include "zelda3/overworld/overworld_layout.h"
 #include "zelda3/overworld/overworld_version_helper.h"
 #include "zelda3/overworld/special_entrance_inspector.h"
-#include "zelda3/zelda3_labels.h"
 
 namespace yaze {
 namespace cli {
@@ -3082,10 +3081,9 @@ absl::Status OverworldListItemsCommandHandler::Execute(
     map_filter = map_id;
   }
 
-  auto maps = overworld.overworld_maps();
-  ASSIGN_OR_RETURN(auto items, zelda3::LoadItems(rom, maps));
-
-  const auto& item_names = zelda3::Zelda3Labels::GetItemNames();
+  // Load() already resolved the native item directory. On compiled ROMs
+  // the legacy pointer operand can be a JSL target instead of table data.
+  const auto& items = overworld.all_items();
 
   formatter.BeginObject("Overworld Items");
   formatter.AddField("screen_filter", screen_id_str);
@@ -3107,9 +3105,7 @@ absl::Status OverworldListItemsCommandHandler::Execute(
     formatter.BeginObject();
     formatter.AddField("item_id", absl::StrFormat("0x%02X", item.id_));
 
-    if (item.id_ < item_names.size()) {
-      formatter.AddField("item_name", item_names[item.id_]);
-    }
+    formatter.AddField("item_name", ResolveSecretItemName(item.id_));
 
     formatter.AddField("map_id", absl::StrFormat("0x%02X", item.room_map_id_));
     formatter.AddField("world", world_name);

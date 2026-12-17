@@ -7,7 +7,9 @@
 #include "cli/handlers/tools/diagnostic_types.h"
 #include "cli/handlers/tools/overworld_doctor_commands.h"
 #include "cli/handlers/tools/rom_doctor_commands.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "rom/rom.h"
+#include "zelda3/overworld/overworld_item.h"
 
 namespace yaze::cli {
 namespace {
@@ -36,6 +38,33 @@ Rom MakeExpandedTile16Rom() {
 
 std::vector<uint8_t> Bytes(const Rom& rom, uint32_t addr, size_t count) {
   return {rom.data() + addr, rom.data() + addr + count};
+}
+
+TEST(OverworldDoctorTile16Test, NativeCoverageCountsExpandedSecrets) {
+  test::native_overworld::NativeDirectoryFixture fixture(192);
+  fixture.SeedNativeSpritePrefix();
+  fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  fixture.Word(0xD8000, 0xFFFF);
+  for (int map = 0; map < 192; ++map) {
+    fixture.Word(fixture.Entry(23).pc_address + map * 2, 0x8000);
+  }
+  fixture.Word(fixture.Entry(23).pc_address + 2 * 0xAB, 0x8010);
+  fixture.Word(0xD8010, 2 * (7 * 64 + 5));
+  fixture.bytes[0xD8012] = 0x0C;
+  fixture.Word(0xD8013, 0xFFFF);
+  fixture.UpgradeToRevision4();
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  OverworldDoctorCommandHandler handler;
+  std::string out;
+  testing::internal::CaptureStdout();
+  const auto status = handler.Run({"--format=text", "--dry-run"}, &rom, &out);
+  const auto text = testing::internal::GetCapturedStdout();
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_NE(text.find("items     : total=1 unique=1 most_common=0xAB (1)"),
+            std::string::npos) << text;
+  EXPECT_EQ(rom.vector(), fixture.bytes);
 }
 
 TEST(OverworldDoctorTile16Test, FixLeavesValidTile16EntriesAlone) {

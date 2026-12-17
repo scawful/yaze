@@ -2039,6 +2039,52 @@ TEST(OverworldSpriteAdmissionTest, MoveSpriteIdChangesCodeInPlace) {
   EXPECT_EQ(live[1].id(), 0xE3);
 }
 
+TEST(OverworldItemEditTest, ListUsesNativeDirectoryAndSecretNames) {
+  test::native_overworld::NativeDirectoryFixture fixture(192);
+  fixture.SeedNativeSpritePrefix();
+  fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  fixture.Word(0xD8000, 0xFFFF);
+  for (int map = 0; map < 192; ++map) {
+    fixture.Word(fixture.Entry(23).pc_address + map * 2, 0x8000);
+  }
+  fixture.Word(fixture.Entry(23).pc_address + 2 * 0xAB, 0x8010);
+  fixture.Word(0xD8010, 2 * (7 * 64 + 5));
+  fixture.bytes[0xD8012] = 0x0C;
+  fixture.Word(0xD8013, 2 * (7 * 64 + 6));
+  fixture.bytes[0xD8015] = 0x86;
+  fixture.Word(0xD8016, 2 * (7 * 64 + 7));
+  fixture.bytes[0xD8018] = 0x04;
+  fixture.Word(0xD8019, 0xFFFF);
+  fixture.UpgradeToRevision4();
+
+  // Compiled games replace the old table read with a call. The operand
+  // is code, not an item directory. Leave a harmless empty decoy there.
+  const size_t operand = zelda3::overworldItemsAddress;
+  fixture.bytes[operand - 1] = 0x22;
+  fixture.Word(operand, 0xC4DD);
+  fixture.bytes[operand + 2] = 0x46;
+  for (int map = 0; map < 192; ++map) {
+    fixture.Word(0x2344DD + 2 * map, 0x8000);
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  handlers::OverworldListItemsCommandHandler list;
+  std::string output;
+  const auto status = list.Run({"--screen=0xAB", "--format=json"}, &rom, &output);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto report = nlohmann::json::parse(output).at("Overworld Items");
+  ASSERT_EQ(report.at("total_items"), 3);
+  EXPECT_EQ(report.at("items").at(1).at("item_name"), "Bombable");
+  EXPECT_EQ(report.at("items").at(2).at("item_id"), "0x04");
+  EXPECT_EQ(report.at("items").at(2).at("item_name"), "Random drop");
+  EXPECT_EQ(report.at("items").at(2).at("tile_pos"), "(7,7)");
+  const auto& item = report.at("items").at(0);
+  EXPECT_EQ(item.at("item_id"), "0x0C");
+  EXPECT_EQ(item.at("item_name"), "Magic");
+  EXPECT_EQ(item.at("tile_pos"), "(5,7)");
+  EXPECT_EQ(rom.vector(), fixture.bytes);
+}
+
 TEST(OverworldItemEditTest, AddItemDryRunWriteAndReadback) {
   test::native_overworld::NativeDirectoryFixture fixture(192);
   fixture.SeedNativeSpritePrefix();

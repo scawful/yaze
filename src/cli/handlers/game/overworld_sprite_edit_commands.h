@@ -1,7 +1,9 @@
 #ifndef YAZE_SRC_CLI_HANDLERS_GAME_OVERWORLD_SPRITE_EDIT_COMMANDS_H_
 #define YAZE_SRC_CLI_HANDLERS_GAME_OVERWORLD_SPRITE_EDIT_COMMANDS_H_
 
+#include <cstdint>
 #include <filesystem>
+#include <string>
 
 #include "cli/service/resources/command_handler.h"
 
@@ -10,6 +12,9 @@ namespace cli {
 namespace handlers {
 
 enum class OverworldSpriteEditAction { kAdd, kMove, kRemove };
+
+// Decode raw overworld secret IDs for both listing and editing.
+std::string ResolveSecretItemName(uint8_t id);
 
 // True when `rom_path` is a ROM inside an Oracle of Secrets source checkout
 // (<checkout>/Roms/<rom> next to <checkout>/Oracle_main.asm). Overworld sprite
