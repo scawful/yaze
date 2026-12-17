@@ -167,6 +167,17 @@ class ProjectManager {
   void ResetProjectBuildPresentationForDescriptor(
       const std::string& descriptor_path);
 
+  // A preview request is unverified and must never authorize Run.
+  struct ComparisonRequest {
+    std::string descriptor, sha, fingerprint;
+    uint64_t attempt;
+    int map;
+    std::string source, target, binding;
+    uint64_t size;
+    bool operator==(const ComparisonRequest&) const = default;
+  };
+  absl::StatusOr<ComparisonRequest> CaptureComparisonRequest(
+      const ProjectRunPrepareInputs& inputs, int map);
   absl::StatusOr<ProjectValidatedRunSelection> ValidateProjectRunSelection(
       const ProjectRunPrepareInputs& inputs);
 

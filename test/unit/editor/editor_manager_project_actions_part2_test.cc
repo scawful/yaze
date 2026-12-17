@@ -1,5 +1,11 @@
 #include "unit/editor/editor_manager_project_actions_test_support.h"
 
+#include <algorithm>
+
+#if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
+#include "app/editor/overworld/saved_build_preview.h"
+#endif
+
 namespace yaze::editor {
 namespace {
 
@@ -343,6 +349,151 @@ struct ExpandedRunFixture {
     WriteJson(staged / "oos168x.build.json", build_json);
   }
 };
+
+#if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
+TEST(EditorManagerProjectActionsTest,
+     ExpandedPreviewRejectsReplacedEvidenceDuringAndAfterTransfer) {
+  namespace fs = std::filesystem;
+  ScopedTempDir temp(MakeTempDir("yaze_preview_transfer"));
+  const auto receipt = temp.path / "build.json";
+  const auto proof = temp.path / "verification.json";
+  const auto next = temp.path / "replacement.json";
+  ExpandedRunFixture::Write(receipt, "{}");
+  ExpandedRunFixture::Write(proof, "123");
+  SavedBuildPreview worker;
+  ASSERT_TRUE(worker.Watch(receipt));
+  ASSERT_TRUE(worker.Watch(proof));
+  const auto wire = worker.EncodeDependencies();
+  SavedBuildPreview displayed;
+  ASSERT_TRUE(displayed.AcceptDependencies(wire));
+  ASSERT_TRUE(displayed.Unchanged());
+  EXPECT_EQ(displayed.EncodeDependencies(), wire);
+
+  auto malformed = nlohmann::json::parse(wire);
+  malformed[1] = {proof.string(), "old time", 3};
+  SavedBuildPreview arriving;
+  EXPECT_FALSE(arriving.AcceptDependencies(malformed.dump()));
+  EXPECT_FALSE(arriving.AcceptDependencies("[]"));
+  EXPECT_FALSE(arriving.AcceptDependencies("{"));
+  EXPECT_TRUE(arriving.dependencies.empty());
+
+  const auto modified = fs::last_write_time(proof);
+  ExpandedRunFixture::Write(next, "456");
+  fs::last_write_time(next, modified);
+  fs::rename(next, proof);
+  ASSERT_EQ(fs::last_write_time(proof), modified);
+  ASSERT_EQ(fs::file_size(proof), 3u);
+  EXPECT_FALSE(displayed.Unchanged());
+  EXPECT_FALSE(arriving.AcceptDependencies(wire));
+  EXPECT_TRUE(arriving.dependencies.empty());
+
+  SavedBuildPreview refreshed;
+  ASSERT_TRUE(refreshed.Watch(proof));
+  ASSERT_TRUE(arriving.AcceptDependencies(refreshed.EncodeDependencies()));
+  EXPECT_TRUE(arriving.Unchanged());
+  fs::rename(proof, next);
+  EXPECT_FALSE(arriving.Unchanged());
+  EXPECT_FALSE(displayed.AcceptDependencies(refreshed.EncodeDependencies()));
+}
+#endif
+
+TEST(EditorManagerProjectActionsTest,
+     ExpandedPreviewTracksVerifiedFilesAndClearsRejectedEvidence) {
+  ScopedImGuiContext imgui;
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  test::InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  ScopedTempDir temp(MakeTempDir("yaze_preview_evidence"));
+  ExpandedRunFixture fixture(*manager, temp.path);
+  fixture.Initialize();
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  ASSERT_OK(manager->BuildCurrentProject());
+  auto* project = manager->GetCurrentProject();
+  ASSERT_NE(project, nullptr);
+  std::vector<std::string> paths;
+  auto resolve = [&] {
+    return project->ResolveExpandedBuildWithEvidence(fixture.source.string(),
+                                                     &paths);
+  };
+  const auto selected = resolve();
+  ASSERT_TRUE(selected.ok()) << selected.status();
+  ASSERT_TRUE(selected->has_value());
+  EXPECT_EQ(**selected, fixture.target.string());
+  for (const auto& path : {fixture.request, fixture.prepare,
+                           fixture.verification, fixture.context,
+                           fixture.build_receipt, fixture.target}) {
+    EXPECT_NE(std::find(paths.begin(), paths.end(), path.string()), paths.end())
+        << path;
+  }
+#if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
+  SavedBuildPreview worker;
+  for (const auto& path : paths) {
+    ASSERT_TRUE(worker.Watch(path)) << path;
+  }
+  SavedBuildPreview panel;
+  const auto evidence = worker.EncodeDependencies();
+  ASSERT_TRUE(panel.AcceptDependencies(evidence));
+  EXPECT_TRUE(panel.Unchanged());
+#endif
+  ExpandedRunFixture::Write(fixture.verification, "{}");
+#if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
+  EXPECT_FALSE(panel.Unchanged());
+  EXPECT_FALSE(panel.AcceptDependencies(evidence));
+#endif
+  EXPECT_FALSE(resolve().ok());
+  EXPECT_TRUE(paths.empty());
+}
+
+TEST(EditorManagerProjectActionsTest,
+     ExpandedExternalGenerationCannotOverrideFailedLocalBuild) {
+  ScopedImGuiContext imgui;
+  for (const bool fail_local : {false, true}) {
+    SCOPED_TRACE(fail_local);
+    auto renderer = std::make_unique<gfx::NullRenderer>();
+    auto manager = std::make_unique<EditorManager>();
+    test::InitializeWithIsolatedSettings(*manager, renderer.get());
+    manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+    ScopedTempDir temp(MakeTempDir("yaze_external_generation"));
+    ExpandedRunFixture fixture(*manager, temp.path);
+    fixture.Initialize();
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    // Publish the same complete generation outside the editor in both cases.
+    for (const auto& path : {fixture.target, fixture.symbols,
+                             fixture.verification, fixture.build_receipt}) {
+      ASSERT_TRUE(std::filesystem::copy_file(fixture.staged / path.filename(),
+                                             path));
+    }
+    if (fail_local) {
+#ifdef _WIN32
+      ExpandedRunFixture::Write(fixture.root / "build-fixture.cmd",
+                                "@exit /b 17\r\n");
+#else
+      ExpandedRunFixture::Write(fixture.root / "build-fixture.sh", "exit 17\n");
+#endif
+      ASSERT_FALSE(manager->BuildCurrentProject().ok());
+    }
+    // Prove that any refusal comes from the local attempt, not stale files.
+    const auto selected =
+        manager->GetCurrentProject()->ResolveExpandedBuildWithEvidence(
+            fixture.source.string(), nullptr);
+    ASSERT_TRUE(selected.ok()) << selected.status();
+    ASSERT_TRUE(selected->has_value());
+    ASSERT_EQ(**selected, fixture.target.string());
+    const auto run = manager->RunCurrentProject();
+    if (fail_local) {
+      EXPECT_EQ(run.code(), absl::StatusCode::kFailedPrecondition);
+      EXPECT_EQ(run.message(), "Build the project before running its output");
+    } else {
+      ASSERT_OK(run);
+      EXPECT_EQ(LoadedLoRomSha256(*manager, 0x400000),
+                fixture.verification_json["compiled_rom_sha256"]
+                    .get<std::string>());
+    }
+    EXPECT_EQ(std::filesystem::path(manager->GetCurrentRom()->filename()),
+              fixture.source);
+  }
+}
 
 TEST(EditorManagerProjectActionsTest,
      ExpandedBuildThenRunLoadsSameGenerationPathAndHash) {

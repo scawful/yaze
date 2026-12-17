@@ -984,6 +984,14 @@ absl::StatusOr<std::string> ExpandedRunCanonical(const std::string& text) {
 absl::StatusOr<std::optional<std::string>>
 YazeProject::ResolveExpandedBuildRunTarget(
     const std::string& editing_source_path) const {
+  return ResolveExpandedBuildWithEvidence(editing_source_path, nullptr);
+}
+
+absl::StatusOr<std::optional<std::string>>
+YazeProject::ResolveExpandedBuildWithEvidence(
+    const std::string& editing_source_path,
+    std::vector<std::string>* evidence_paths) const {
+  if (evidence_paths) evidence_paths->clear();
   if (lyra_build_request_file.empty()) {
     return std::optional<std::string>{};
   }
@@ -1277,6 +1285,13 @@ YazeProject::ResolveExpandedBuildRunTarget(
     RETURN_IF_ERROR(ValidateSavedSourceBindings(saved_descriptor));
     for (const auto& binding : observed)
       RETURN_IF_ERROR(check_file(binding));
+    if (evidence_paths) {
+      std::vector<std::string> paths;
+      paths.reserve(observed.size());
+      for (const auto& binding : observed)
+        paths.push_back(binding.at("path").get<std::string>());
+      *evidence_paths = std::move(paths);
+    }
     return std::optional<std::string>(candidate);
   } catch (const std::exception& error) {
     return ExpandedRunError(

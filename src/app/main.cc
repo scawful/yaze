@@ -534,7 +534,15 @@ bool RunSymbolExportFastPath() {
 
 // Main Entry Point
 
+#if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
+int RenderInternalSavedPage(int argc, char** argv);
+#endif
 int main(int argc, char** argv) {
+#if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
+  if (argc > 1 && std::string_view(argv[1]) == "--internal-saved-page") {
+    return RenderInternalSavedPage(argc - 1, argv + 1);
+  }
+#endif
   absl::InitializeSymbolizer(argv[0]);
 
   if (HandleHelpOrVersion(argc, argv)) {

@@ -663,6 +663,10 @@ struct YazeProject {
   // This does not compile, grant allocation, or create completion evidence.
   absl::StatusOr<std::optional<std::string>> ResolveExpandedBuildRunTarget(
       const std::string& editing_source_path) const;
+  // For long-lived previews, expose the files authenticated by the resolver.
+  absl::StatusOr<std::optional<std::string>> ResolveExpandedBuildWithEvidence(
+      const std::string& editing_source_path,
+      std::vector<std::string>* evidence_paths) const;
   // Serializes without writing, for coordinated descriptor/sidecar publication.
   absl::StatusOr<std::string> SerializeToString() const;
   absl::Status Save();

@@ -1,4 +1,8 @@
 #include "app/editor/editor_manager.h"
+#if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
+#include "app/editor/overworld/page_job.h"
+#include "app/gfx/backend/irenderer.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -29,6 +33,48 @@
 
 namespace yaze::editor {
 namespace {
+
+#if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
+struct FocusedBuildView {
+  std::unique_ptr<PageJob> job;
+  SavedBuildPreview page;
+  std::shared_ptr<void> texture;
+  uint64_t attempt = 0;
+  int last_frame = -1;
+  float zoom = 1;
+  std::string message;
+
+  absl::Status Upload(gfx::IRenderer* renderer, SavedBuildPreview preview,
+                      uint64_t build_id) {
+    if (!renderer)
+      return absl::FailedPreconditionError("No renderer for comparison");
+    auto handle = renderer->CreateTextureWithFormat(
+        512, 512, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING);
+    if (!handle)
+      return absl::UnavailableError("Cannot create comparison texture");
+    std::shared_ptr<void> next(handle, [renderer](void* p) {
+      renderer->DestroyTexture(p);
+    });
+    void* pixels = nullptr;
+    int pitch = 0;
+    if (!renderer->LockTexture(handle, nullptr, &pixels, &pitch))
+      return absl::UnavailableError("Cannot write comparison texture");
+    if (!pixels || pitch < 2048) {
+      renderer->UnlockTexture(handle);
+      return absl::InternalError("Invalid comparison texture size");
+    }
+    for (int row = 0; row < 512; ++row)
+      std::copy_n(preview.rgba.data() + row * 2048, 2048,
+                  static_cast<uint8_t*>(pixels) + row * pitch);
+    renderer->UnlockTexture(handle);
+    std::vector<uint8_t>().swap(preview.rgba);
+    page = std::move(preview);
+    attempt = build_id;
+    texture = std::move(next);
+    return absl::OkStatus();
+  }
+};
+#endif
 
 struct ViewKind {
   std::string_view name;
@@ -196,16 +242,112 @@ std::string EditorManager::EnsureFocusedProjectViewPanel(size_t session_id,
     display_name = absl::StrFormat("Map %02X", id);
     icon = ICON_MD_MAP;
     category = EditorRegistry::GetEditorCategory(EditorType::kOverworld);
+#if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
+    draw_fn = [this, id, session_id, comparison = std::make_shared<FocusedBuildView>()]() {
+#else
     draw_fn = [this, id]() {
+#endif
       auto* editors = GetCurrentEditorSet();
       auto* overworld =
           editors
               ? editors->GetEditorAs<OverworldEditor>(EditorType::kOverworld)
               : nullptr;
+#if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
+      if (!overworld || current_project_.build_target.empty()) {
+        comparison->job.reset();
+        comparison->texture.reset();
+      }
+#endif
       if (!overworld) {
         ImGui::TextDisabled("Overworld editor unavailable.");
         return;
       }
+#if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
+      if (id >= 0x80 && id < 0xC0 && !current_project_.build_target.empty()) {
+        auto& view = *comparison;
+        const bool pending = session_id == GetCurrentSessionId() &&
+            SessionHasPendingUnsavedWork(GetCurrentSessionIndex());
+        if (view.texture || view.job) {
+          const auto latest = project_manager_.GetBuildStatusForOwner(
+              session_id, current_project_.filepath);
+          if (view.last_frame + 1 != ImGui::GetFrameCount() ||
+              session_id != GetCurrentSessionId() ||
+              current_project_.filepath != view.page.descriptor ||
+              HasPendingUnsavedSessionAction() ||
+              pending ||
+              !editors->ValidateBuildRunEditorReadiness().ok() ||
+              (latest ? latest->attempt_id : 0) != view.attempt ||
+              (latest && !latest->run_eligible) || !view.page.Unchanged()) {
+            view.texture.reset();
+            view.job.reset();
+            view.message = "Comparison closed. Check the saved Build again.";
+          }
+        }
+        if (view.job) {
+          view.last_frame = ImGui::GetFrameCount();
+          if (ImGui::SmallButton("Cancel comparison")) {
+            view.job.reset();
+            view.message.clear();
+          } else if (view.job->Ready()) {
+            auto finish = [&]() -> absl::Status {
+              ASSIGN_OR_RETURN(auto live,
+                  project_manager_.CaptureComparisonRequest(
+                      MakeProjectRunPrepareInputs(), id));
+              ASSIGN_OR_RETURN(auto page, view.job->Take(live));
+              return view.Upload(renderer_, std::move(page), live.attempt);
+            };
+            view.message = std::string(finish().message());
+            view.job.reset();
+          } else {
+            ImGui::SameLine();
+            ImGui::TextDisabled("Rendering saved Build...");
+          }
+        } else if (!view.texture) {
+          if (pending) {
+            view.message.clear();
+            ImGui::BeginDisabled();
+            ImGui::SmallButton("Compare last Build");
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::TextWrapped("The editor has unsaved changes. Save, then Build to compare this map.");
+          } else if (ImGui::SmallButton("Compare last Build")) {
+            auto open = [&]() -> absl::Status {
+              if (session_id != GetCurrentSessionId() ||
+                  HasPendingUnsavedSessionAction())
+                return absl::FailedPreconditionError("Finish the session action first");
+              ASSIGN_OR_RETURN(auto selected,
+                  project_manager_.CaptureComparisonRequest(
+                      MakeProjectRunPrepareInputs(), id));
+              view.page = {};
+              view.page.descriptor = current_project_.filepath;
+              view.attempt = selected.attempt;
+              view.last_frame = ImGui::GetFrameCount();
+              view.job = std::make_unique<PageJob>(std::move(selected));
+              return absl::OkStatus();
+            };
+            view.message = std::string(open().message());
+          }
+          if (!view.message.empty()) ImGui::TextWrapped("%s", view.message.c_str());
+        } else if (ImGui::SmallButton("Back to editable map")) {
+          view.texture.reset();
+        }
+        if (view.texture) {
+          view.last_frame = ImGui::GetFrameCount();
+          ImGui::SameLine();
+          ImGui::Text("Map %02X   Build %.8s   Frame 0", id, view.page.output_sha.c_str());
+          ImGui::SameLine();
+          if (ImGui::SmallButton(view.zoom == 1 ? "2x" : "1x"))
+            view.zoom = view.zoom == 1 ? 2 : 1;
+          ImGui::Separator();
+          if (ImGui::BeginChild("##BuildPage", ImVec2(0, 0), 0,
+                                ImGuiWindowFlags_HorizontalScrollbar))
+            ImGui::Image(reinterpret_cast<ImTextureID>(view.texture.get()),
+                         ImVec2(512 * view.zoom, 512 * view.zoom));
+          ImGui::EndChild();
+          return;
+        }
+      }
+#endif
       overworld->DrawFocusedMapCanvas(id, [this, id]() {
         SwitchToEditor(EditorType::kOverworld, /*force_visible=*/true);
         if (auto* ed = GetCurrentEditorSet();

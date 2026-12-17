@@ -25,6 +25,7 @@ endif()
 set(YAZE_APP_EXECUTABLE_SRC
   app/application.cc
   app/main.cc
+  app/saved_page_worker.cc
   app/controller.cc
 )
 
