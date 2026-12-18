@@ -5164,6 +5164,7 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
 
   // DW/Special maps only store a single sprite_graphics/sprite_palette slot
   // (phase 0) on ROM; reject explicit phase 1/2 requests on non-LW maps.
+  // Mirror phases 0..2 in memory so Lyra-native SaveNativeTerrain stays happy.
   if (target_map_id >= 0x40 &&
       (sprite_graphics_opt.has_value() || sprite_palette_opt.has_value())) {
     if (const auto phase_raw = parser.GetString("phase");
@@ -5175,6 +5176,15 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
           target_map_id));
     }
     sprite_phases = {0};
+  }
+  if (is_lyra_native && target_map_id < 0x80 &&
+      (sprite_graphics_opt.has_value() || sprite_palette_opt.has_value())) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Map 0x%02X: Lyra-native SaveNativeTerrain currently supports "
+        "--sprite-graphics / --sprite-palette on Special maps ($80-$BF) only "
+        "(LW/DW $00-$7F sprite selector tables are not published by "
+        "SaveNativeTerrain yet)",
+        target_map_id));
   }
 
   auto apply_properties = [&](zelda3::OverworldMap* map, bool is_child) {
@@ -5205,9 +5215,11 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
       map->set_area_specific_bg_color(
           static_cast<uint16_t>(*area_specific_bg_color_opt));
     }
+    const std::vector<int> write_phases =
+        (target_map_id >= 0x40) ? std::vector<int>{0, 1, 2} : sprite_phases;
     if (sprite_graphics_opt.has_value()) {
       const auto val = static_cast<uint8_t>(*sprite_graphics_opt);
-      for (int p : sprite_phases) {
+      for (int p : write_phases) {
         map->set_sprite_graphics(p, val);
         if (is_child) {
           map->SyncAreaInfoBaselineForSave(2 + p, val);
@@ -5216,7 +5228,7 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
     }
     if (sprite_palette_opt.has_value()) {
       const auto val = static_cast<uint8_t>(*sprite_palette_opt);
-      for (int p : sprite_phases) {
+      for (int p : write_phases) {
         map->set_sprite_palette(p, val);
         if (is_child) {
           map->SyncAreaInfoBaselineForSave(5 + p, val);
