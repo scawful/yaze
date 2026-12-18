@@ -5,6 +5,10 @@ instead of stitching inventory, reuse audit, terrain labels, biome recipes, and
 scratch brushes by hand. This document is the **only** agent content-planning
 contract for Tile16 / sheet work — do not invent a parallel catalog.
 
+For a single Tile16 / sheet / object / CHR / overlay identity card (hard stops,
+consumers, grounded examples), see
+[`game-primitives-agents.md`](game-primitives-agents.md) (`z3ed game-primitive`).
+
 Campaign scratch artifacts (Abyss reclaim example) live under yaze
 `.context/scratchpad/tile16-content-campaign/` (workspace JSON, remaps on a
 disposable ROM, sheet gates, scratch brushes, terrain catalog).
@@ -29,11 +33,12 @@ disposable ROM, sheet gates, scratch brushes, terrain catalog).
    collision impact is understood. Treat `$64` / `$65` and ASM-pinned IDs as
    protected.
 
-4. Before editing a graphics sheet, run
-   `gfx-sheet-workspace --sheet 0xNN` (add `--include-tile16` for Tile16 +
-   overlay users, and `--include-room-objects` for dungeon object/liftable
-   ids). If `shared_sheet_domains` is greater than 1, that CHR feeds more than
-   one of overworld, dungeon, sprites, and engine UI.
+4. Before editing a graphics sheet or Tile16, run
+   `game-primitive --kind sheet|tile16 --id 0xNN --json` (or
+   `gfx-sheet-workspace --sheet 0xNN` with `--include-tile16` /
+   `--include-room-objects`). Abort on `hard_stops`. If
+   `shared_sheet_domains` is greater than 1, that CHR feeds more than one of
+   overworld, dungeon, sprites, and engine UI — fork CHR.
 
 5. Only call `overworld-tile16-define` after the workspace reports no suitable
    reuse and free slots remain. Watch `allocation_pressure` / low

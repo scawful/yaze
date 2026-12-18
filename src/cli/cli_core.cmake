@@ -158,6 +158,7 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/tools/graphics_doctor_commands.cc
   cli/handlers/graphics/gfx_catalog_search.cc
   cli/handlers/graphics/gfx_sheet_inventory_commands.cc
+  cli/handlers/graphics/game_primitive_commands.cc
   cli/handlers/graphics/gfx_sheet_window_commands.cc
   cli/handlers/graphics/graphics_context_commands.cc
   cli/handlers/graphics/gfx_sheet_png_commands.cc

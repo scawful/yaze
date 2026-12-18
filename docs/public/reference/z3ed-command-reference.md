@@ -994,6 +994,10 @@ inside an Oracle of Secrets checkout (`Roms/` next to `Oracle_main.asm`) unless
   state, and the blocksets, spritesets, overworld areas and rooms that use
   each sheet. Reserved and flagged sheets also come from the project's
   `[graphics_sheets]` section (`--project-context`) and the hack manifest.
+- `game-primitive --kind tile16|sheet|chr|object|sprite|palette|overlay --id <hex> [--chr 0-63] [--map <hex>] [--room <hex>] [--world lw|dw|special] [--include-tile16] [--include-room-objects] [--full-consumers] [--examples <file>]`
+  joins existing indexes into one agent card (`safe_to_edit`, `hard_stops`,
+  consumers, collision/interaction, examples). Contract:
+  `docs/public/reference/game-primitives-agents.md`.
 - `gfx-sheet-workspace --sheet <hex> [--world lw|dw|special|dungeon] [--include-tile16] [--include-room-objects]`
   lists one sheet's consumers: overworld areas, subscreens, spritesets, dungeon
   room blocksets, and engine/reserved rows. `shared_sheet_domains` greater than

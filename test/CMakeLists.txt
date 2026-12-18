@@ -944,6 +944,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/cutscene_shot_test.cc
     unit/zelda3/gfx_group_persistence_test.cc
     unit/zelda3/gfx_sheet_inventory_test.cc
+    unit/zelda3/game_primitive_card_test.cc
     unit/zelda3/menu_tilemap_test.cc
     unit/zelda3/gfx_sheet_png_test.cc
     unit/zelda3/gfx_sheet_storage_test.cc
@@ -1223,6 +1224,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/oracle_rom_safety_preflight_test.cc
     unit/zelda3/dungeon/room_header_allocator_test.cc
     unit/zelda3/gfx_sheet_inventory_test.cc
+    unit/zelda3/game_primitive_card_test.cc
     unit/zelda3/gfx_sheet_png_test.cc
     unit/zelda3/menu_tilemap_test.cc
   )

@@ -61,6 +61,7 @@
 #include "cli/handlers/game/sprite_frame_ownership.h"
 #include "cli/handlers/game/sprite_render_commands.h"
 #include "cli/handlers/game/terrain_catalog_commands.h"
+#include "cli/handlers/graphics/game_primitive_commands.h"
 #include "cli/handlers/graphics/gfx_catalog_search.h"
 #include "cli/handlers/graphics/gfx_sheet_inventory_commands.h"
 #include "cli/handlers/graphics/gfx_sheet_png_commands.h"
@@ -451,6 +452,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<GfxCatalogPlaceCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetInventoryCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetWorkspaceCommandHandler>());
+  handlers.push_back(std::make_unique<GamePrimitiveCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetWindowUpgradeCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetWindowSetWorldCommandHandler>());
   handlers.push_back(std::make_unique<GraphicsContextCommandHandler>());

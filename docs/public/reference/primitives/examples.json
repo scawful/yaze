@@ -1,0 +1,69 @@
+{
+  "schema": "yaze.game_primitive_examples.v1",
+  "examples": [
+    {
+      "kind": "tile16",
+      "id": "0x10D",
+      "map_or_room": "0x91",
+      "rect_or_pos": "cliff_face / rim_nw brush",
+      "artifact_path": ".context/scratchpad/tile16-content-campaign/scratch/abyss_brushes.json",
+      "note": "Reviewed Abyss cliff_face Tile16; prefer brush over new IDs"
+    },
+    {
+      "kind": "tile16",
+      "id": "0x2BC",
+      "map_or_room": "0x91",
+      "rect_or_pos": "cliff rim companion",
+      "artifact_path": ".context/scratchpad/tile16-content-campaign/terrain/abyss_campaign_terrain_catalog.json",
+      "note": "Terrain catalog entry abyss.cliff_face.2bc"
+    },
+    {
+      "kind": "tile16",
+      "id": "0x11E",
+      "map_or_room": "0xB0",
+      "rect_or_pos": "sand/shore_outer brush",
+      "artifact_path": ".context/scratchpad/tile16-content-campaign/scratch/abyss_brushes.json",
+      "note": "Reviewed Abyss sand shore Tile16"
+    },
+    {
+      "kind": "sheet",
+      "id": "0x3B",
+      "map_or_room": "",
+      "rect_or_pos": "",
+      "artifact_path": ".context/scratchpad/tile16-content-campaign/sheets/FORK_REQUIRED.md",
+      "note": "shared_sheet_domains > 1 — fork CHR before Abyss pixel edits"
+    },
+    {
+      "kind": "sheet",
+      "id": "0x17",
+      "map_or_room": "",
+      "rect_or_pos": "",
+      "artifact_path": ".context/scratchpad/tile16-content-campaign/sheets/sheet_0x17_rooms.json",
+      "note": "OW + dungeon object consumers; gate with game-primitive --kind sheet"
+    },
+    {
+      "kind": "object",
+      "id": "0xFAF",
+      "map_or_room": "dungeon",
+      "rect_or_pos": "liftable pot",
+      "artifact_path": "src/zelda3/gfx_sheet_consumers.cc",
+      "note": "Canonical liftable; run game-primitive --kind object before CHR/object tile edits"
+    },
+    {
+      "kind": "object",
+      "id": "0x095",
+      "map_or_room": "dungeon",
+      "rect_or_pos": "pot trim",
+      "artifact_path": "src/zelda3/gfx_sheet_consumers.cc",
+      "note": "Pot-trim companion object"
+    },
+    {
+      "kind": "overlay",
+      "id": "ov40",
+      "map_or_room": "0x40",
+      "rect_or_pos": "event overlay stream",
+      "artifact_path": ".context/scratchpad/tile16-content-campaign/workspace/map0x91.json",
+      "note": "Pinned overlay Tile16s refuse remaps without explicit override"
+    }
+  ]
+}
