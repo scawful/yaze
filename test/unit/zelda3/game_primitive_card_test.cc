@@ -251,7 +251,7 @@ TEST(GamePrimitiveCardTest, ExamplesMergeFromIndexFile) {
       ]
     })";
   }
-  auto loaded = zelda3::LoadPrimitiveExamplesFromFile(path);
+  auto loaded = zelda3::LoadPrimitiveExamplesFromFile(path.string());
   ASSERT_TRUE(loaded.ok()) << loaded.status();
   ASSERT_EQ(loaded->size(), 2u);
 
