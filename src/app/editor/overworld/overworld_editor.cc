@@ -1147,8 +1147,16 @@ absl::Status OverworldEditor::Load() {
     services.notify_cloned = [this](int source, int dest) {
       RequestTile16Selection(dest);
       if (dependencies_.toast_manager) {
+        const int world = current_world_id();
+        const char* bank_label =
+            (overworld_.is_loaded() &&
+             overworld_.HasDedicatedWorldTile16(world))
+                ? (world == 1 ? "OOST W1 DW"
+                              : (world == 2 ? "OOST W2 Sp" : "OOST W0 LW"))
+                : "Shared W0";
         dependencies_.toast_manager->Show(
-            absl::StrFormat("Cloned Tile16 0x%03X to 0x%03X", source, dest),
+            absl::StrFormat("Cloned Tile16 0x%03X -> free safe 0x%03X (%s)",
+                            source, dest, bank_label),
             ToastType::kSuccess);
       }
     };
@@ -1165,6 +1173,15 @@ absl::Status OverworldEditor::Load() {
       }
       RequestTile16Selection(tile_id);
       return absl::OkStatus();
+    };
+    services.active_bank_label = [this]() -> std::string {
+      const int world = current_world_id();
+      if (overworld_.is_loaded() && overworld_.HasDedicatedWorldTile16(world)) {
+        static constexpr const char* kWorldShort[] = {"W0 LW", "W1 DW",
+                                                      "W2 Sp"};
+        return absl::StrFormat("OOST %s", kWorldShort[std::clamp(world, 0, 2)]);
+      }
+      return "Shared W0";
     };
     tile16_editor_.SetServices(std::move(services));
   }
@@ -4305,12 +4322,16 @@ void OverworldEditor::RebuildTile16UsageSnapshot() {
   }
   bool changed = false;
   bool counts_changed = false;
-  if (tile16_usage_maps_dirty_ || tile16_usage_scope_dirty_) {
+  if (tile16_usage_maps_dirty_ || tile16_usage_scope_dirty_ ||
+      snapshot.current_world != current_world_) {
     std::vector<int> counts(tile_count, 0);
     std::vector<int> map_counts(tile_count, 0);
     std::vector<int> area_counts(tile_count, 0);
     std::vector<int> world_counts(tile_count, 0);
     if (overworld_.is_loaded()) {
+      const int active_bank = overworld_.HasDedicatedWorldTile16(current_world_)
+                                  ? current_world_
+                                  : 0;
       const int rom_map_count = overworld_.materialized_map_count();
       const int total_maps =
           (lyra_canvas_.loaded() && lyra_canvas_.document() != nullptr)
@@ -4323,6 +4344,11 @@ void OverworldEditor::RebuildTile16UsageSnapshot() {
             map_id < rom_map_count ? overworld_.overworld_map(map_id) : nullptr;
         const int map_parent = map_obj != nullptr ? map_obj->parent() : map_id;
         const int map_world = zelda3::WorldForOverworldMap(map_id);
+        const int map_bank =
+            overworld_.HasDedicatedWorldTile16(map_world) ? map_world : 0;
+        if (map_bank != active_bank) {
+          continue;
+        }
         const bool in_map = (map_id == current_map_);
         const bool in_area =
             (current_parent_ >= 0 && map_parent == current_parent_);
@@ -4596,7 +4622,15 @@ std::vector<std::pair<int, int>> OverworldEditor::Tile16MapsUsing(int tile_id) {
           ? std::max(rom_map_count, core::LyraTerrainDocument::kFirstMap +
                                         core::LyraTerrainDocument::kMapCount)
           : rom_map_count;
+  const int active_bank =
+      overworld_.HasDedicatedWorldTile16(current_world_) ? current_world_ : 0;
   for (int map_id = 0; map_id < total_maps; ++map_id) {
+    const int map_world = zelda3::WorldForOverworldMap(map_id);
+    const int map_bank =
+        overworld_.HasDedicatedWorldTile16(map_world) ? map_world : 0;
+    if (map_bank != active_bank) {
+      continue;
+    }
     if (IsProjectTerrainMap(map_id) && lyra_canvas_.document() != nullptr) {
       const int index = map_id - core::LyraTerrainDocument::kFirstMap;
       if (index >= 0 && index < core::LyraTerrainDocument::kMapCount) {
@@ -4608,8 +4642,7 @@ std::vector<std::pair<int, int>> OverworldEditor::Tile16MapsUsing(int tile_id) {
     if (map_id < rom_map_count) {
       add_runs(map_id,
                zelda3::FindTile16MapPlacements(
-                   overworld_.GetMapTiles(zelda3::WorldForOverworldMap(map_id)),
-                   map_id % 0x40, tile_id));
+                   overworld_.GetMapTiles(map_world), map_id % 0x40, tile_id));
     }
   }
   return tile16_listed_maps_;
@@ -4936,6 +4969,11 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
                   dependencies_.session_id, "graphics.pixel_editor");
           RETURN_IF_ERROR(
               manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
+          if (const auto world =
+                  zelda3::WindowWorldForOverworldMap(source_map_id);
+              world.has_value()) {
+            graphics->SetOosgEditWorld(*world);
+          }
           RETURN_IF_ERROR(graphics->OpenInContext(std::move(*context)));
           PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
                                          dependencies_.session_id, was_open,
@@ -4964,13 +5002,17 @@ uint64_t OverworldEditor::Tile16GraphicsRevision() const {
   if (game_data_ == nullptr) {
     return 0;
   }
+  const auto window_world = zelda3::WindowWorldForOverworldMap(current_map_);
   uint64_t hash = 1469598103934665603ULL;
   constexpr uint64_t kPrime = 1099511628211ULL;
   const auto add = [&](unsigned sheet) {
     hash ^= static_cast<uint64_t>(sheet) + 0x9e3779b97f4a7c15ULL;
     hash *= kPrime;
     if (sheet < zelda3::kNumGfxSheets) {
-      hash ^= game_data_->sheet_store.Revision(static_cast<uint16_t>(sheet));
+      const auto sid = static_cast<uint16_t>(sheet);
+      hash ^= game_data_->sheet_store.Revision(sid);
+      hash *= kPrime;
+      hash ^= game_data_->GraphicsSheetRevision(sid, window_world);
       hash *= kPrime;
     }
   };

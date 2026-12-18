@@ -157,6 +157,7 @@ void OpenRoomSlotInGraphics(DungeonEditorV2* editor, const zelda3::Room& room,
   if (ctx_or.ok()) {
     req.source_context = std::move(*ctx_or);
   }
+  req.oosg_world = zelda3::GfxSheetWindowWorld::kDungeon;
   req.switch_to_graphics = true;
   req.open_pixel_editor = true;
   bus->Publish(req);

@@ -152,6 +152,32 @@ absl::Status Tile16Editor::UpdateAsPanel() {
     gui::ScopedTabularFont tabular_font;
     TextDisabled("Q%d", session_.active_quadrant() + 1);
   }
+  const Tile16UsageSnapshot* usage_snapshot =
+      services_.usage_snapshot ? &services_.usage_snapshot() : nullptr;
+  const int cur_tile_id = session_.current_tile16();
+  const std::optional<int> next_free_safe =
+      (usage_snapshot != nullptr && usage_snapshot->ready())
+          ? FindFirstUnusedTile16(*usage_snapshot, cur_tile_id)
+          : std::nullopt;
+  SameLine();
+  {
+    gui::DisabledScope clone_disabled(!next_free_safe.has_value());
+    if (Button(ICON_MD_CONTENT_COPY " Clone Free##Tile16TopClone")) {
+      status_ = CloneCurrentToDestination(-1);
+    }
+    if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (next_free_safe.has_value()) {
+        SetTooltip(
+            tr("Clone Tile16 0x%03X to next free unpinned slot 0x%03X "
+               "(Ctrl+Shift+D; skips ASM pins, overlays, and used slots)"),
+            cur_tile_id, *next_free_safe);
+      } else {
+        SetTooltip("%s", usage_snapshot == nullptr || !usage_snapshot->ready()
+                             ? tr("Usage index is not ready.")
+                             : tr("No free unpinned Tile16 slot available."));
+      }
+    }
+  }
   SameLine();
   if (gui::ToggleButton(ICON_MD_INFO_OUTLINE " Tips##Tile16EditorTips",
                         show_hover_tooltips_)) {
@@ -171,6 +197,61 @@ absl::Status Tile16Editor::UpdateAsPanel() {
     SetTooltip("%s", show_stamp_hover_preview_
                          ? tr("Brush stamp hover preview: ON")
                          : tr("Brush stamp hover preview: OFF"));
+  }
+
+  // Compact OOST bank + live blast-radius strip.
+  {
+    gui::ScopedTabularFont tabular_font;
+    const std::string bank_badge = services_.active_bank_label
+                                       ? services_.active_bank_label()
+                                       : std::string("Shared W0");
+    TextDisabled("%s · 0x%03X ·", bank_badge.c_str(), cur_tile_id);
+    SameLine();
+    if (usage_snapshot != nullptr && usage_snapshot->ready()) {
+      const auto cls = ClassifyTile16Slot(*usage_snapshot, cur_tile_id);
+      const bool is_protected =
+          usage_snapshot->protected_ids.contains(cur_tile_id);
+      if (is_protected) {
+        gui::ThemedTextF(gui::SemanticColor::Warning, "%s",
+                         tr("Pinned/Protected"));
+      } else if (cls.slot_class == Tile16SlotClass::kAsmReferenced) {
+        gui::ThemedTextF(gui::SemanticColor::Warning, "%s",
+                         tr("Overlay/ASM ref"));
+      } else if (cls.map_uses == 0) {
+        gui::ThemedTextF(gui::SemanticColor::Success, "%s", tr("Free safe"));
+      } else {
+        const auto maps = services_.maps_using_current
+                              ? services_.maps_using_current()
+                              : std::vector<std::pair<int, int>>{};
+        const int map_count = static_cast<int>(maps.size());
+        gui::ThemedTextF(map_count > 1 ? gui::SemanticColor::Warning
+                                       : gui::SemanticColor::Info,
+                         tr("%d map%s (%d uses)"), map_count,
+                         map_count == 1 ? "" : "s", cls.map_uses);
+        if (IsItemHovered() && !maps.empty()) {
+          std::string tip =
+              absl::StrFormat("Editing 0x%03X in %s affects %d map(s):\n",
+                              cur_tile_id, bank_badge, map_count);
+          const size_t limit = std::min<size_t>(maps.size(), 10);
+          for (size_t i = 0; i < limit; ++i) {
+            if (i > 0) {
+              tip += ", ";
+            }
+            tip += absl::StrFormat("$%02X (%d)", maps[i].first, maps[i].second);
+          }
+          if (maps.size() > limit) {
+            tip += absl::StrFormat(" +%zu more", maps.size() - limit);
+          }
+          SetTooltip("%s", tip.c_str());
+        }
+      }
+      if (next_free_safe.has_value()) {
+        SameLine();
+        TextDisabled("· %d free", usage_snapshot->unused_count);
+      }
+    } else {
+      TextDisabled("%s", tr("Usage pending"));
+    }
   }
   if (!graphics_open_status_.ok()) {
     const std::string err(graphics_open_status_.message());

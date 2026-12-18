@@ -20,6 +20,7 @@
 #include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/graphics_undo_actions.h"
+#include "app/editor/graphics/graphics_usage_palette.h"
 #include "app/editor/graphics/palette_controls_panel.h"
 #include "app/editor/graphics/palette_controls_panel_internal.h"
 #include "app/editor/graphics/pixel_index_command.h"
@@ -2104,11 +2105,17 @@ void PixelEditorPanel::DrawPixelDiagnosticsSection() {
     }
   } else {
     const uint16_t sheet_id = state_->current_sheet_id;
-    const bool is_shared_global = sheet_id < 0xDF;
+    const auto cls =
+        ClassifyGraphicsSheet(sheet_id, state_->game_data, std::nullopt);
     ImGui::Text("Sheet $%02X · Role: %s (%dx%d)", sheet_id, role_info.full_name,
                 w, h);
-    ImGui::TextDisabled(is_shared_global ? "Scope: Shared Global ($00–$DE)"
-                                         : "Scope: Isolated OOSG ($DF–$FE)");
+    ImGui::TextDisabled("Provenance: %s", cls.provenance.c_str());
+    if (CanEditOosgWorldSheet(*state_, sheet_id)) {
+      ImGui::TextColored(gui::GetPrimaryVec4(), "OOSG World Plane: %s",
+                         OosgWorldDisplayName(state_->oosg_edit_world));
+    } else if (sheet_id < 0xDF) {
+      ImGui::TextDisabled("Scope: Shared Global ($00–$DE)");
+    }
     if (inventory.has_value() && sheet_id < inventory->sheets.size()) {
       const auto& entry = inventory->sheets[sheet_id];
       ImGui::TextDisabled("ROM PC: 0x%06X · Free 16x16: %zu/16", entry.pc,
@@ -2217,11 +2224,8 @@ void PixelEditorPanel::DrawAdvancedToolsPopup() {
     DrawPngBinTransferSection();
   }
 
-  if (ImGui::CollapsingHeader(tr("Pixel Diagnostics"))) {
-    DrawPixelDiagnosticsSection();
-  }
-
-  if (ImGui::CollapsingHeader(tr("Polyhedral, Annotations & Panels"))) {
+  if (ImGui::CollapsingHeader(tr("Annotations & Panels"),
+                              ImGuiTreeNodeFlags_DefaultOpen)) {
     if (!IsEditingScratch()) {
       SyncAnnotationTarget();
       const bool was_active = annotation_tool_.active();
@@ -2233,13 +2237,6 @@ void PixelEditorPanel::DrawAdvancedToolsPopup() {
       ImGui::Separator();
     }
     if (panel_visible_ && toggle_panel_) {
-      bool poly_open = panel_visible_("graphics.polyhedral");
-      if (ImGui::Checkbox(ICON_MD_VIEW_IN_AR " Polyhedral 3D Editor",
-                          &poly_open)) {
-        toggle_panel_("graphics.polyhedral");
-      }
-      HOVER_HINT("Open/close 3D crystal & Triforce polyhedral geometry editor");
-      ImGui::Separator();
       ImGui::TextDisabled("%s", tr("Workbench Panels"));
       struct PanelEntry {
         const char* id;
@@ -2247,13 +2244,16 @@ void PixelEditorPanel::DrawAdvancedToolsPopup() {
       };
       const PanelEntry panels[] = {
           {"graphics.sheet_browser_v2", "Sheet Browser"},
-          {"graphics.usage_preview", "Live / Assembled Preview"},
-          {"graphics.scratch", "Scratch Library"},
-          {"graphics.palette_controls", "Palette Rail"},
-          {"graphics.link_sprite_editor", "Link & Mask Sprites"},
+          {"graphics.project_assets", "Project Graphics Assets"},
+          {"graphics.palette_controls", "Palette Controls"},
+          {"graphics.paletteset_editor", "Palettesets (Dungeon & OW)"},
           {"graphics.gfx_group_editor", "Graphics Groups"},
+          {"graphics.usage_preview", "Usage Preview"},
+          {"graphics.scratch", "Scratch Library"},
           {"graphics.image_import", "Image Import"},
+          {"graphics.link_sprite_editor", "Link & Mask Sprites"},
           {"graphics.trade_chains", "Trade Chains"},
+          {"graphics.polyhedral", "Polyhedral 3D Editor"},
       };
       for (const auto& entry : panels) {
         bool open = panel_visible_(entry.id);
@@ -2326,35 +2326,13 @@ void PixelEditorPanel::DrawInspectorPopupContent() {
     ImGui::Separator();
   }
 
-  if (ImGui::CollapsingHeader(tr("Pixel Diagnostics"))) {
+  if (ImGui::CollapsingHeader(tr("Pixel Diagnostics"),
+                              ImGuiTreeNodeFlags_DefaultOpen)) {
     DrawPixelDiagnosticsSection();
   }
-  DrawIndexSwapControls();
-  if (panel_visible_ && toggle_panel_) {
-    ImGui::Separator();
-    ImGui::TextDisabled(tr("Workbench Panels"));
-    struct PanelEntry {
-      const char* id;
-      const char* label;
-    };
-    const PanelEntry panels[] = {
-        {"graphics.sheet_browser_v2", "Sheet Browser"},
-        {"graphics.usage_preview", "Live / Assembled Preview"},
-        {"graphics.scratch", "Scratch Library"},
-        {"graphics.palette_controls", "Palette Rail"},
-        {"graphics.link_sprite_editor", "Link & Mask Sprites"},
-        {"graphics.gfx_group_editor", "Graphics Groups"},
-        {"graphics.image_import", "Image Import"},
-        {"graphics.trade_chains", "Trade Chains"},
-        {"graphics.polyhedral", "Polyhedral 3D Editor"},
-    };
-    for (const auto& entry : panels) {
-      bool open = panel_visible_(entry.id);
-      if (ImGui::Checkbox(entry.label, &open)) {
-        toggle_panel_(entry.id);
-      }
-    }
-  }
+  ImGui::Separator();
+  ImGui::TextDisabled(
+      "%s", tr("Use Tools (top bar) for Color-ID swap, PNG/BIN, and panels."));
 }
 
 void PixelEditorPanel::DrawSwapColorsPopup() {

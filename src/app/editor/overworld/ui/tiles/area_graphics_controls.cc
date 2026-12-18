@@ -391,7 +391,30 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           }
         }
         ImGui::SameLine();
-        ImGui::TextDisabled(tr("-> $%02X"), map->animated_sheet());
+        const uint8_t anim_sheet = map->animated_sheet();
+        if (ImGui::SmallButton(absl::StrFormat(ICON_MD_EDIT
+                                               " Anim $%02X##EditAnimSheet",
+                                               anim_sheet)
+                                   .c_str())) {
+          OpenGraphicsSheetRequestEvent req;
+          req.sheet_id = static_cast<int>(anim_sheet);
+          req.palette = MakeOverworldSlotPaletteSelection(*map, 7);
+          req.oosg_world =
+              zelda3::WindowWorldForOverworldMap(editor->current_map_);
+          req.switch_to_graphics = true;
+          req.open_pixel_editor = true;
+          if (auto* bus = ContentRegistry::Context::event_bus()) {
+            bus->Publish(req);
+          } else {
+            editor->status_.Update(
+                editor->OpenSheetInGraphicsEditor(anim_sheet));
+          }
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              "Edit animated sheet $%02X in Pixel Editor (Anim GFX $%02X)",
+              anim_sheet, anim);
+        }
       } else if (!native_descriptor) {
         const bool can_area_gfx =
             can_edit(OverworldPropertyField::kAreaGraphics);
@@ -408,6 +431,23 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
       }
 
       ImGui::Spacing();
+
+      // Count materialized overworld maps referencing each BG sheet (blast radius).
+      std::array<int, zelda3::kNumGfxSheets> bg_sheet_map_counts{};
+      const int total_ow_maps = editor->overworld_.materialized_map_count();
+      for (int mid = 0; mid < total_ow_maps; ++mid) {
+        const auto* om = editor->overworld_.overworld_map(mid);
+        if (!om)
+          continue;
+        std::array<bool, zelda3::kNumGfxSheets> seen_in_map{};
+        for (int s = 0; s < 8; ++s) {
+          const uint8_t sh = om->static_graphics(s);
+          if (sh < zelda3::kNumGfxSheets && !seen_in_map[sh]) {
+            seen_in_map[sh] = true;
+            ++bg_sheet_map_counts[sh];
+          }
+        }
+      }
 
       const float grid_width = ImGui::GetContentRegionAvail().x;
       const int columns = std::clamp(
@@ -572,6 +612,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             if (ctx_or.ok()) {
               req.source_context = std::move(*ctx_or);
             }
+            req.oosg_world = zelda3::WindowWorldForOverworldMap(source_map_id);
             req.switch_to_graphics = true;
             req.open_pixel_editor = true;
 
@@ -589,6 +630,10 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
               }
               if (auto* ed_set = mgr->GetCurrentEditorSet();
                   ed_set && ed_set->GetGraphicsEditor()) {
+                if (req.oosg_world.has_value()) {
+                  ed_set->GetGraphicsEditor()->SetOosgEditWorld(
+                      *req.oosg_world);
+                }
                 const auto opened = ed_set->GetGraphicsEditor()->OpenSheet(
                     req.sheet_id, std::move(req.palette),
                     std::move(req.source_context), req.open_pixel_editor);
@@ -604,6 +649,14 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
 
           const bool is_unused = (resolved == 0xFF);
           const bool is_shared_global = !is_unused && resolved < 0xDF;
+          const int consumer_maps =
+              (!is_unused && resolved < zelda3::kNumGfxSheets)
+                  ? bg_sheet_map_counts[resolved]
+                  : 0;
+          const bool is_source_backed =
+              !is_unused && editor->game_data_ != nullptr &&
+              editor->game_data_->gfx_sheet_source &&
+              editor->game_data_->gfx_sheet_source->sheets().contains(resolved);
           const std::string sheet_label =
               (!is_unused && editor->dependencies_.project != nullptr)
                   ? core::GetGraphicsSheetLabel(*editor->dependencies_.project,
@@ -615,23 +668,40 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           ImGui::SameLine();
           if (is_unused) {
             ImGui::TextDisabled("%s", tr("Empty"));
-          } else if (is_shared_global) {
-            ImGui::TextColored(gui::GetWarningColor(), "%s", tr("Shared"));
+          } else if (is_source_backed) {
+            ImGui::TextColored(gui::GetSuccessColor(), "Src · %dm",
+                               consumer_maps);
             if (ImGui::IsItemHovered()) {
               ImGui::SetTooltip(
-                  "Shared Global Sheet $%02X ($00–$DE)\n%s%s", resolved,
+                  "Source-backed Sheet $%02X (used by %d OW maps)\n%s%s",
+                  resolved, consumer_maps,
+                  sheet_label.empty() ? "" : (sheet_label + "\n").c_str(),
+                  tr("Managed by project source graphics spec; edits publish "
+                     "to source files on save."));
+            }
+          } else if (is_shared_global) {
+            ImGui::TextColored(gui::GetWarningColor(), "Shared · %dm",
+                               consumer_maps);
+            if (ImGui::IsItemHovered()) {
+              ImGui::SetTooltip(
+                  "Shared Global Sheet $%02X ($00–$DE · used by %d OW "
+                  "maps)\n%s%s",
+                  resolved, consumer_maps,
                   sheet_label.empty() ? "" : (sheet_label + "\n").c_str(),
                   tr("Edits change EVERY overworld area/blockset using this "
                      "sheet. Use an isolated OOSG slot ($DF–$FE) for area-only "
                      "art."));
             }
           } else {
-            ImGui::TextColored(gui::GetInfoColor(), "%s", tr("OOSG"));
+            ImGui::TextColored(gui::GetInfoColor(), "OOSG · %dm",
+                               consumer_maps);
             if (ImGui::IsItemHovered()) {
               ImGui::SetTooltip(
-                  "Isolated OOSG Sheet $%02X ($DF–$FE)\n%s%s", resolved,
+                  "Isolated OOSG Sheet $%02X ($DF–$FE · used by %d OW "
+                  "maps)\n%s%s",
+                  resolved, consumer_maps,
                   sheet_label.empty() ? "" : (sheet_label + "\n").c_str(),
-                  tr("Scoped to its per-world/area OOSG table."));
+                  tr("Scoped to this world's OOSG plane."));
             }
           }
           if (!sheet_label.empty()) {
@@ -796,6 +866,96 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
         gfx::Arena::Get().ProcessTextureQueue(editor->renderer_);
       }
 
+      // Active Scene Sprite Sheets (Spr0–Spr3) for the current game phase.
+      if (editor->game_data_ != nullptr) {
+        const int spr_phase = std::clamp(editor->game_state_, 0, 2);
+        uint8_t spr_gfx = map->sprite_graphics(spr_phase);
+        const std::string spr_hdr = absl::StrFormat(
+            "Sprite Sheets (P%d · Set $%02X)###OwAreaSpriteSheets", spr_phase,
+            spr_gfx);
+        ImGui::Separator();
+        if (ImGui::CollapsingHeader(spr_hdr.c_str(),
+                                    ImGuiTreeNodeFlags_DefaultOpen)) {
+          const bool can_spr_gfx =
+              can_edit(OverworldPropertyField::kSpriteGraphics, spr_phase);
+          {
+            gui::DisabledScope disabled(!can_spr_gfx);
+            if (gui::InputHexByte(
+                    absl::StrFormat("Spriteset P%d", spr_phase).c_str(),
+                    &spr_gfx, 0xFF, gfx_byte_w)) {
+              apply_prop(OverworldPropertyField::kSpriteGraphics, spr_phase,
+                         spr_gfx);
+            }
+          }
+          const int spr_cols =
+              std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x /
+                                          gui::ScaledPx(170.0f)),
+                         1, 4);
+          gfx::SnesPalette spr_pal_preview;
+          if (!editor->game_data_->palette_groups.global_sprites.empty()) {
+            spr_pal_preview =
+                editor->game_data_->palette_groups.global_sprites[0];
+          }
+          if (spr_gfx < editor->game_data_->spriteset_ids.size() &&
+              ImGui::BeginTable("##OwSpriteSlotGrid", spr_cols,
+                                ImGuiTableFlags_SizingStretchSame |
+                                    ImGuiTableFlags_BordersInnerV |
+                                    ImGuiTableFlags_PadOuterX)) {
+            const auto& set_slots = editor->game_data_->spriteset_ids[spr_gfx];
+            for (int ss = 0; ss < 4; ++ss) {
+              if (ss % spr_cols == 0) {
+                ImGui::TableNextRow();
+              }
+              ImGui::TableNextColumn();
+              gui::IdScope ss_id(ss);
+              const uint8_t raw_id = set_slots[ss];
+              const uint16_t resolved_spr =
+                  raw_id == 0xFF ? 0xFF
+                                 : static_cast<uint16_t>(
+                                       raw_id >= 0xDF ? raw_id : 115 + raw_id);
+              ImGui::TextDisabled("Spr%d", ss);
+              ImGui::SameLine();
+              if (resolved_spr == 0xFF ||
+                  resolved_spr >= zelda3::kNumGfxSheets) {
+                ImGui::TextDisabled("Empty");
+              } else {
+                ImGui::Text("$%02X", resolved_spr);
+                const float pw =
+                    std::max(gui::ScaledPx(64.0f),
+                             std::floor(ImGui::GetContentRegionAvail().x));
+                const float ph = pw * (32.0f / 128.0f);
+                auto* preview = SyncSlotSheetPreview(
+                    editor->game_data_, resolved_spr, spr_pal_preview);
+                if (preview && preview->texture()) {
+                  ImGui::Image((ImTextureID)(intptr_t)preview->texture(),
+                               ImVec2(pw, ph));
+                }
+                if (ImGui::SmallButton(
+                        absl::StrFormat(ICON_MD_EDIT " Edit##OwSprEdit_%d", ss)
+                            .c_str())) {
+                  OpenGraphicsSheetRequestEvent req;
+                  req.sheet_id = static_cast<int>(resolved_spr);
+                  req.oosg_world =
+                      zelda3::WindowWorldForOverworldMap(editor->current_map_);
+                  req.switch_to_graphics = true;
+                  req.open_pixel_editor = true;
+                  if (auto* bus = ContentRegistry::Context::event_bus()) {
+                    bus->Publish(req);
+                  } else {
+                    editor->status_.Update(
+                        editor->OpenSheetInGraphicsEditor(resolved_spr));
+                  }
+                }
+              }
+            }
+            ImGui::EndTable();
+          }
+          if (editor->renderer_) {
+            gfx::Arena::Get().ProcessTextureQueue(editor->renderer_);
+          }
+        }
+      }
+
       ImGui::Separator();
       if (ImGui::CollapsingHeader(tr("Palettes"),
                                   ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -823,6 +983,25 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                                   pal_byte_w)) {
               apply_prop(OverworldPropertyField::kAreaPalette, 0, area_pal);
             }
+          }
+          ImGui::SameLine();
+          if (ImGui::SmallButton(
+                  absl::StrFormat(
+                      ICON_MD_PALETTE " Edit Set $%02X##EditOwPalSet", area_pal)
+                      .c_str())) {
+            if (auto* bus = ContentRegistry::Context::event_bus()) {
+              OpenPalettesetRequestEvent req;
+              req.overworld = true;
+              req.palette_set_id = area_pal;
+              req.switch_to_graphics = false;
+              bus->Publish(req);
+            }
+          }
+          if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(
+                tr("Open Overworld PaletteSet $%02X (Aux1/Aux2/Anim colors & "
+                   "1-click extended clone)"),
+                area_pal);
           }
 
           uint8_t main_pal = map->render_main_palette();

@@ -253,6 +253,99 @@ TEST(PaletteControlsPanelLayoutTest,
   ImGui::SetCurrentContext(prev);
 }
 
+TEST(PalettesetEditorPanelTest, ResolvesDungeonTwoLevelPointerTable) {
+  Rom rom;
+  std::vector<uint8_t> bytes(0x200000, 0x00);
+  // Write 16-bit word = 5 * 180 = 900 (0x0384) at kDungeonPalettePointerTable + 0x0A.
+  const uint32_t ptr_pc = zelda3::kDungeonPalettePointerTable + 0x0A;
+  const uint16_t offset_word = 5 * zelda3::kDungeonPaletteBytes;
+  bytes[ptr_pc] = static_cast<uint8_t>(offset_word & 0xFF);
+  bytes[ptr_pc + 1] = static_cast<uint8_t>((offset_word >> 8) & 0xFF);
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  auto data = std::make_unique<zelda3::GameData>(&rom);
+  data->paletteset_ids[3][0] = 0x0A;
+  for (int i = 0; i < 8; ++i) {
+    gfx::SnesPalette pal;
+    for (int c = 0; c < 90; ++c) {
+      pal.AddColor(gfx::SnesColor(static_cast<uint16_t>(i * 10 + c)));
+    }
+    data->palette_groups.dungeon_main.AddPalette(pal);
+  }
+
+  const auto resolved =
+      PalettesetEditorPanel::ResolveDungeonMainPaletteIndex(rom, *data, 3);
+  ASSERT_TRUE(resolved.ok()) << resolved.status();
+  EXPECT_EQ(*resolved, 5);
+}
+
+TEST(PalettesetEditorPanelTest, OverworldPaletteSetEditColorAndCloneAuxUndo) {
+  Rom rom;
+  std::vector<uint8_t> bytes(0x200000, 0x00);
+  const uint32_t ow_table_pc = ::zelda3_us_pointers.kOverworldMapPaletteGroup;
+  // Seed legacy OW PaletteSets 0..30 so aux 0 is used by sets 0 and 1,
+  // and aux 1..18 are used by remaining sets, leaving aux 19 free.
+  for (int i = 0; i < 31; ++i) {
+    const uint8_t a1 = (i < 2) ? 0 : static_cast<uint8_t>(std::min(i - 1, 18));
+    const uint8_t a2 = 1;
+    bytes[ow_table_pc + i * 4 + 0] = a1;
+    bytes[ow_table_pc + i * 4 + 1] = a2;
+    bytes[ow_table_pc + i * 4 + 2] = 0;
+    bytes[ow_table_pc + i * 4 + 3] = 0;
+  }
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  auto data = std::make_unique<zelda3::GameData>(&rom);
+  data->version = ::zelda3_version::US;
+  data->overworld_palette_layout =
+      gfx::palette_group_internal::OverworldPaletteLayout::Legacy();
+  for (int i = 0; i < 20; ++i) {
+    gfx::SnesPalette pal;
+    for (int c = 0; c < 21; ++c) {
+      pal.AddColor(gfx::SnesColor(
+          static_cast<uint16_t>((i == 0 ? 0x03E0 : 0x0000) + c)));
+    }
+    data->palette_groups.overworld_aux.AddPalette(pal);
+  }
+
+  UndoManager undo;
+  PalettesetEditorPanel panel;
+  panel.SetRom(&rom);
+  panel.SetGameData(data.get());
+  panel.SetUndoManager(&undo);
+
+  // Blast-radius check: aux 0 is shared by OW sets 0 and 1.
+  const auto users = panel.FindOverworldPaletteSetsUsingAux(0);
+  EXPECT_EQ(users, (std::vector<int>{0, 1}));
+
+  // 1-click clone Aux1 of set 0 -> free slot 19.
+  const auto cloned = panel.CloneOverworldAuxToFreeSlot(0, 0);
+  ASSERT_TRUE(cloned.ok()) << cloned.status();
+  EXPECT_EQ(*cloned, 19);
+  const auto after_clone =
+      PalettesetEditorPanel::ReadOverworldPaletteSet(rom, *data, 0);
+  ASSERT_TRUE(after_clone.ok());
+  EXPECT_EQ((*after_clone)[0], 19);
+  EXPECT_EQ(data->palette_groups.overworld_aux[19][0].snes(), 0x03E0);
+  EXPECT_EQ(undo.UndoStackSize(), 1u);
+
+  // Atomic Undo restores both OW PaletteSet 0 and destination aux slot 19.
+  ASSERT_TRUE(undo.Undo().ok());
+  const auto after_undo =
+      PalettesetEditorPanel::ReadOverworldPaletteSet(rom, *data, 0);
+  ASSERT_TRUE(after_undo.ok());
+  EXPECT_EQ((*after_undo)[0], 0);
+  EXPECT_EQ(data->palette_groups.overworld_aux[19][0].snes(), 0x0000);
+
+  // Live BGR555 edit + Undo/Redo.
+  ASSERT_TRUE(
+      panel.SetOverworldPaletteColor("ow_aux", 0, 2, gfx::SnesColor(0x7C00))
+          .ok());
+  EXPECT_EQ(data->palette_groups.overworld_aux[0][2].snes(), 0x7C00);
+  ASSERT_TRUE(undo.Undo().ok());
+  EXPECT_EQ(data->palette_groups.overworld_aux[0][2].snes(), 0x03E2);
+}
+
 }  // namespace
 }  // namespace editor
 }  // namespace yaze

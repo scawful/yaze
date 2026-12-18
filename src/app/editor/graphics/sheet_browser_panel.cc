@@ -15,6 +15,7 @@
 #include "absl/strings/str_join.h"
 #include "app/editor/graphics/graphics_association_links.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
+#include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/graphics_usage_palette.h"
 #include "app/editor/graphics/palette_controls_panel.h"
 #include "app/editor/graphics/usage_preview.h"
@@ -1768,6 +1769,23 @@ void SheetBrowserPanel::DrawInspectorSummaryCard(
   ImGui::SameLine();
   ImGui::TextWrapped("%s", info.provenance.c_str());
 
+  if (CanEditOosgWorldSheet(*state_, sheet_id)) {
+    ImGui::TextDisabled("OOSG Plane:");
+    ImGui::SameLine();
+    ImGui::TextColored(gui::GetPrimaryVec4(), "%s",
+                       OosgWorldDisplayName(state_->oosg_edit_world));
+    const auto mod_it = state_->oosg_modified_worlds.find(sheet_id);
+    if (mod_it != state_->oosg_modified_worlds.end() &&
+        mod_it->second.contains(state_->oosg_edit_world)) {
+      ImGui::SameLine();
+      ImGui::TextColored(gui::GetModifiedColor(), "(modified)");
+    }
+  } else if (shared_sheet_query_ && shared_sheet_query_(sheet_id)) {
+    ImGui::TextColored(
+        gui::GetWarningColor(), ICON_MD_PUBLIC
+        " Shared ROM sheet ($00-$DE) — edits affect all consumers");
+  }
+
   const std::string src_path = SheetSourcePath(sheet_id);
   if (!src_path.empty()) {
     const std::string rel = std::filesystem::path(src_path).filename().string();
@@ -3254,6 +3272,47 @@ void SheetBrowserPanel::DrawSearchBar() {
     draw_filter_pill(absl::StrFormat("Expanded (%d)", expanded_active_count),
                      SheetRangeFilter::kExpandedSource);
     HOVER_HINT("Expanded global sheets ($DF-$FE)");
+  }
+
+  // OOSG v2 world plane selector when expanded world-scoped sheets exist.
+  const int oosg_worlds = OosgEditableWorldCount(*state_);
+  if (oosg_worlds > 0) {
+    gui::StyleVarGuard w_pad(ImGuiStyleVar_FramePadding, ImVec2(5.0f, 1.0f));
+    gui::StyleVarGuard w_sp(ImGuiStyleVar_ItemSpacing, ImVec2(3.0f, 2.0f));
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("OOSG:");
+    static constexpr const char* kShortWorldLabels[] = {
+        "W0 LW", "W1 DW", "W2 Sp", "W3 Dng", "W4 Min"};
+    const int count = std::min(oosg_worlds, 5);
+    for (int wi = 0; wi < count; ++wi) {
+      const auto world = static_cast<zelda3::GfxSheetWindowWorld>(wi);
+      const bool active = (state_->oosg_edit_world == world);
+      ImGui::SameLine();
+      std::optional<gui::StyleColorGuard> guard;
+      if (active) {
+        guard.emplace(ImGuiCol_Button, gui::GetSelectedColor());
+      }
+      if (ImGui::SmallButton(
+              absl::StrFormat("%s##OosgBrowserW%d", kShortWorldLabels[wi], wi)
+                  .c_str()) &&
+          !active) {
+        if (CanEditOosgWorldSheet(*state_, state_->current_sheet_id) &&
+            state_->modified_sheets.contains(state_->current_sheet_id)) {
+          SyncEditorSheetToOosgWindow(*state_, state_->current_sheet_id,
+                                      state_->oosg_edit_world);
+        }
+        state_->oosg_edit_world = world;
+        for (uint16_t sid = 0xDF; sid <= 0xFE; ++sid) {
+          if (CanEditOosgWorldSheet(*state_, sid)) {
+            LoadOosgWorldIntoEditor(*state_, sid, world).IgnoreError();
+          }
+        }
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Switch $DF-$FE thumbnails & editor plane to %s",
+                          OosgWorldDisplayName(world));
+      }
+    }
   }
 
   // Compact drag mode selector: keep inline with filter pills when space allows

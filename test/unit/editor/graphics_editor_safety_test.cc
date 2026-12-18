@@ -513,6 +513,65 @@ TEST_F(GraphicsEditorSafetyTest, WorldPaintSwitchAndSavePreservesBothPlanes) {
   }
 }
 
+TEST_F(GraphicsEditorSafetyTest, OpenInContextLoadsSelectedOosgWorldPlane) {
+  using World = zelda3::GfxSheetWindowWorld;
+  constexpr uint16_t sheet = 0xDF;
+  BackupArenaSheet(sheet);
+  auto fixture = test::BuildWindowGfxSheetTestRom();
+  std::vector<uint8_t> lw(4096, 2);
+  std::vector<uint8_t> sp(4096, 4);
+  auto cursor = test::StoreWindowCompressedSheet(
+      fixture.bytes, World::kLightWorld, sheet, 0x2F0000,
+      gfx::IndexedToSnesSheet(lw, 3));
+  test::StoreWindowCompressedSheet(fixture.bytes, World::kSpecialWorld, sheet,
+                                   cursor, gfx::IndexedToSnesSheet(sp, 3));
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  auto data = MakeGameDataWithSheets(&rom, 0);
+  data->graphics_buffer.resize(zelda3::kNumGfxSheets * 4096u);
+  data->sheet_store.MarkAllSheetsChanged();
+  const auto window = zelda3::ResolveGfxSheetWindowLayout(rom);
+  ASSERT_TRUE(window.ok());
+  data->gfx_sheet_window = *window;
+  data->SetWindowSheetPixels(World::kLightWorld, sheet, lw);
+  data->SetWindowSheetPixels(World::kSpecialWorld, sheet, sp);
+  const auto tables = test::OracleGfxSheetTables();
+  data->gfx_sheet_table = {tables.bank,           tables.high, tables.low,
+                           zelda3::kNumGfxSheets, false,       true};
+  gfx::Arena::Get().set_gfx_sheets_owner(data.get());
+
+  WorkspaceWindowManager windows;
+  EditorDependencies deps;
+  deps.rom = &rom;
+  deps.game_data = data.get();
+  deps.window_manager = &windows;
+  GraphicsEditor editor(&rom);
+  editor.SetDependencies(deps);
+  editor.SetGameData(data.get());
+  editor.Initialize();
+
+  // Start on Light World pixels (value 2).
+  editor.SetOosgEditWorld(World::kLightWorld);
+  editor.SelectSheet(sheet);
+  ASSERT_EQ(data->sheet_store.Sheet(sheet)[0], 2);
+
+  // Switch to Special World and open via OpenInContext (the overworld jump path).
+  editor.SetOosgEditWorld(World::kSpecialWorld);
+  GraphicsEditContext ctx;
+  ctx.owner = data.get();
+  ctx.label = "OW $90";
+  GraphicsEditTarget target;
+  target.sheet_id = sheet;
+  target.label = "Sheet $DF";
+  for (int c = 0; c < 8; ++c) {
+    target.palette.AddColor(gfx::SnesColor(static_cast<uint16_t>(c * 0x0421)));
+  }
+  ctx.targets.push_back(std::move(target));
+  const auto opened = editor.OpenInContext(ctx);
+  ASSERT_TRUE(opened.ok()) << opened;
+  EXPECT_EQ(data->sheet_store.Sheet(sheet)[0], 4);
+}
+
 TEST_F(GraphicsEditorSafetyTest,
        SourceWorldPaintSwitchPrepareAndCommitPreservesBothFiles) {
   using World = zelda3::GfxSheetWindowWorld;

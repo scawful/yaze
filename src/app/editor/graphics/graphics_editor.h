@@ -59,9 +59,16 @@ struct OpenGraphicsSheetRequestEvent : public Event {
   int sheet_id = 0;
   std::optional<GraphicsPaletteSelection> palette;
   std::optional<GraphicsEditContext> source_context;
+  std::optional<zelda3::GfxSheetWindowWorld> oosg_world;
   bool switch_to_graphics = true;
   bool open_pixel_editor = true;
   bool open_sheet_browser = false;
+};
+
+struct OpenPalettesetRequestEvent : public Event {
+  bool overworld = true;
+  uint8_t palette_set_id = 0;
+  bool switch_to_graphics = false;
 };
 
 std::optional<GraphicsPaletteSelection> MakeOverworldSlotPaletteSelection(
@@ -356,6 +363,13 @@ class GraphicsEditor : public Editor {
 
   // Editor shortcuts
   void NextSheet();
+  void OpenPalettesetEditor(bool overworld, uint8_t palette_set_id);
+  void SetOnPalettesetChanged(std::function<void()> callback) {
+    on_paletteset_changed_ = std::move(callback);
+    if (paletteset_panel_) {
+      paletteset_panel_->SetOnPaletteChanged(on_paletteset_changed_);
+    }
+  }
   // Keyboard shortcut targets (shortcut_configurator.cc).
   void SetPixelTool(PixelTool tool);
   void ZoomIn();
@@ -492,6 +506,7 @@ class GraphicsEditor : public Editor {
   std::unique_ptr<UsagePreviewView> usage_preview_view_;
   std::unique_ptr<GraphicsScratchView> scratch_view_;
   std::unique_ptr<TradeChainPanel> trade_chain_panel_;
+  std::function<void()> on_paletteset_changed_;
 
   // --- Prototype Viewer (Super Donkey / Dev Format Imports) ---
   void DrawPrototypeViewer();

@@ -421,7 +421,6 @@ absl::Status SaveGameData(Rom& rom, GameData& data) {
     for (const auto& [pc, color] : writes) {
       color->set_modified(false);
     }
-    return absl::OkStatus();
   }
 
   if (core::FeatureFlags::get().kSaveGfxGroups) {

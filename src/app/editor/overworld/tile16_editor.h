@@ -63,6 +63,7 @@ class Tile16Editor : public gfx::GfxContext {
     std::function<Tile16UsageFilter()> usage_filter;
     std::function<void(Tile16UsageFilter)> set_usage_filter;
     std::function<absl::Status(int tile_id)> select_tile;
+    std::function<std::string()> active_bank_label;
   };
   void SetServices(Services services) { services_ = std::move(services); }
   void SetHoverDetailProvider(std::function<std::string(int)> provider) {

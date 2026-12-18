@@ -302,6 +302,14 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   /// @brief Access the underlying Overworld data
   zelda3::Overworld& overworld() { return overworld_; }
   const zelda3::Overworld& overworld() const { return overworld_; }
+  void RefreshPaletteVisuals() {
+    if (!overworld_.is_loaded()) {
+      return;
+    }
+    ForceRefreshGraphics(-1);
+    RefreshOverworldMap();
+    (void)RefreshTile16Blockset();
+  }
   // One 512x512 overworld screen for tools that draw areas outside this
   // editor (the Cutscene Camera). Builds its texture on first use; nullptr
   // for an invalid ID or a screen that is not built yet.

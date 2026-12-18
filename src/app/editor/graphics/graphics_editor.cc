@@ -741,6 +741,10 @@ void GraphicsEditor::Initialize() {
   paletteset_panel_ = std::make_unique<PalettesetEditorPanel>();
   paletteset_panel_->SetRom(rom_);
   paletteset_panel_->SetGameData(game_data_);
+  paletteset_panel_->SetUndoManager(&undo_manager_);
+  if (on_paletteset_changed_) {
+    paletteset_panel_->SetOnPaletteChanged(on_paletteset_changed_);
+  }
 
   polyhedral_panel_ = std::make_unique<PolyhedralEditorPanel>(rom_);
   polyhedral_panel_->SetRom(rom_);
@@ -2839,6 +2843,33 @@ void GraphicsEditor::NextSheet() {
   }
 }
 
+void GraphicsEditor::OpenPalettesetEditor(bool overworld,
+                                          uint8_t palette_set_id) {
+  if (paletteset_panel_) {
+    if (overworld) {
+      paletteset_panel_->SelectOverworldPaletteSet(palette_set_id);
+    } else {
+      paletteset_panel_->SelectDungeonPaletteSet(palette_set_id);
+    }
+  }
+  if (dependencies_.window_manager) {
+    const size_t session_id =
+        dependencies_.window_manager->GetActiveSessionId();
+    dependencies_.window_manager->OpenWindow(session_id,
+                                             "graphics.paletteset_editor");
+    dependencies_.window_manager->MarkWindowRecentlyUsed(
+        "graphics.paletteset_editor");
+    if (ImGui::GetCurrentContext() != nullptr) {
+      const std::string window_name =
+          dependencies_.window_manager->GetWorkspaceWindowName(
+              session_id, "graphics.paletteset_editor");
+      if (!window_name.empty()) {
+        ImGui::SetWindowFocus(window_name.c_str());
+      }
+    }
+  }
+}
+
 void GraphicsEditor::PrevSheet() {
   if (state_.current_sheet_id > 0) {
     SelectSheet(state_.current_sheet_id - 1);
@@ -2953,6 +2984,12 @@ absl::Status GraphicsEditor::OpenSheet(
     if (matched_target < state_.source_context->targets.size() &&
         matched_target != state_.source_context->selected_target) {
       state_.SelectSourceTarget(matched_target);
+      const auto& active = state_.source_context->targets[matched_target];
+      if (!active.is_4bpp_preview &&
+          CanEditOosgWorldSheet(state_, active.sheet_id)) {
+        LoadOosgWorldIntoEditor(state_, active.sheet_id, state_.oosg_edit_world)
+            .IgnoreError();
+      }
     }
     if (pal.has_value()) {
       if (!SetGraphicsPreviewPalette(state_, sid, pal).ok() &&
@@ -3481,6 +3518,15 @@ absl::Status GraphicsEditor::OpenInContext(GraphicsEditContext context) {
     };
   }
   state_.SelectSourceTarget(0);
+  if (state_.source_context.has_value() &&
+      !state_.source_context->targets.empty()) {
+    const auto& first = state_.source_context->targets[0];
+    if (!first.is_4bpp_preview &&
+        CanEditOosgWorldSheet(state_, first.sheet_id)) {
+      LoadOosgWorldIntoEditor(state_, first.sheet_id, state_.oosg_edit_world)
+          .IgnoreError();
+    }
+  }
   if (pixel_editor_panel_)
     pixel_editor_panel_->ShowSourcePreview();
   if (dependencies_.window_manager) {
@@ -3525,10 +3571,25 @@ void GraphicsEditor::DrawEditorMenu() {
   toggle_panel(ICON_MD_WORKSPACES " Graphics Workbench", "graphics.workbench");
   toggle_panel(ICON_MD_BRUSH " Pixel Editor", "graphics.pixel_editor");
   toggle_panel(ICON_MD_GRID_VIEW " Sheet Browser", "graphics.sheet_browser_v2");
+  toggle_panel(ICON_MD_COLLECTIONS " Project Graphics Assets",
+               "graphics.project_assets");
   toggle_panel(ICON_MD_PALETTE " Palette Controls",
                "graphics.palette_controls");
-  toggle_panel(ICON_MD_COLLECTIONS " GFX Groups", "graphics.gfx_group_editor");
-  toggle_panel(ICON_MD_PERSON " Link Sprite", "graphics.link_sprite_editor");
+  toggle_panel(ICON_MD_COLOR_LENS " Palettesets (Dungeon & OW)",
+               "graphics.paletteset_editor");
+  toggle_panel(ICON_MD_VIEW_MODULE " GFX Groups", "graphics.gfx_group_editor");
+  if (ImGui::BeginMenu(ICON_MD_BUILD " Specialized Tools")) {
+    toggle_panel(ICON_MD_PERSON " Link & Mask Sprites",
+                 "graphics.link_sprite_editor");
+    toggle_panel(ICON_MD_IMAGE " Image Import", "graphics.image_import");
+    toggle_panel(ICON_MD_PREVIEW " Usage Preview", "graphics.usage_preview");
+    toggle_panel(ICON_MD_SWAP_HORIZ " Trade Chains", "graphics.trade_chains");
+    toggle_panel(ICON_MD_VIEW_IN_AR " Polyhedral 3D Editor",
+                 "graphics.polyhedral");
+    toggle_panel(ICON_MD_SCIENCE " Prototype Viewer",
+                 "graphics.prototype_viewer");
+    ImGui::EndMenu();
+  }
   // Key hints come from the live bindings so they cannot drift.
   const std::string prev_key = ShortcutLabelForAction(
       dependencies_.shortcut_manager, "graphics.prev_sheet");

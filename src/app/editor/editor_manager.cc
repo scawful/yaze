@@ -964,6 +964,9 @@ void EditorManager::SubscribeToEvents() {
         if (e.switch_to_graphics) {
           SwitchToEditor(EditorType::kGraphics, /*force_visible=*/true);
         }
+        if (e.oosg_world.has_value()) {
+          graphics->SetOosgEditWorld(*e.oosg_world);
+        }
         const auto opened = graphics->OpenSheet(
             e.sheet_id, e.palette, e.source_context, e.open_pixel_editor);
         if (!opened.ok()) {
@@ -975,6 +978,31 @@ void EditorManager::SubscribeToEvents() {
           window_manager_.OpenWindow(GetCurrentSessionId(),
                                      "graphics.sheet_browser_v2");
         }
+      });
+
+  event_bus_.Subscribe<OpenPalettesetRequestEvent>(
+      [this](const OpenPalettesetRequestEvent& e) {
+        const auto loaded = EnsureEditorAssetsLoaded(EditorType::kGraphics);
+        if (!loaded.ok()) {
+          toast_manager_.Show(std::string(loaded.message()),
+                              ToastType::kWarning);
+          return;
+        }
+        auto* editors = GetCurrentEditorSet();
+        auto* graphics = editors ? editors->GetGraphicsEditor() : nullptr;
+        if (!graphics) {
+          return;
+        }
+        graphics->SetOnPalettesetChanged([this]() {
+          auto* cur = GetCurrentEditorSet();
+          if (auto* ow = cur ? cur->GetOverworldEditor() : nullptr) {
+            ow->RefreshPaletteVisuals();
+          }
+        });
+        if (e.switch_to_graphics) {
+          SwitchToEditor(EditorType::kGraphics, /*force_visible=*/true);
+        }
+        graphics->OpenPalettesetEditor(e.overworld, e.palette_set_id);
       });
 
   event_bus_.Subscribe<RomLoadedEvent>([this](const RomLoadedEvent& e) {
