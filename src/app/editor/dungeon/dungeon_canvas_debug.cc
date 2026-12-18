@@ -287,6 +287,38 @@ void DungeonCanvasViewer::DrawLayerInfoWindow(int room_id) {
   ImGui::End();
 }
 
+const std::vector<zelda3::DungeonLayoutLintFinding>&
+DungeonCanvasViewer::GetRoomLayoutLints(const zelda3::Room& room, int room_id) {
+  uint64_t fp = 14695981039346656037ull;
+  auto mix = [&fp](uint64_t v) {
+    fp ^= v;
+    fp *= 1099511628211ull;
+  };
+  mix(static_cast<uint64_t>(room_id));
+  mix(static_cast<uint64_t>(room.layout_id()));
+  const auto& objs = room.GetTileObjects();
+  mix(static_cast<uint64_t>(objs.size()));
+  for (const auto& obj : objs) {
+    mix(static_cast<uint64_t>(static_cast<uint16_t>(obj.id_)));
+    mix((static_cast<uint64_t>(obj.x_) << 24) |
+        (static_cast<uint64_t>(obj.y_) << 16) |
+        (static_cast<uint64_t>(obj.size_) << 8) |
+        static_cast<uint64_t>(obj.GetLayerValue() & 0xFF));
+  }
+  if (layout_lint_cache_.room_id != room_id ||
+      layout_lint_cache_.fingerprint != fp) {
+    layout_lint_cache_.room_id = room_id;
+    layout_lint_cache_.fingerprint = fp;
+    layout_lint_cache_.findings =
+        zelda3::RunDungeonRoomLayoutLints(rom_, room, room_id);
+    if (focused_layout_lint_index_.has_value() &&
+        *focused_layout_lint_index_ >= layout_lint_cache_.findings.size()) {
+      focused_layout_lint_index_.reset();
+    }
+  }
+  return layout_lint_cache_.findings;
+}
+
 void DungeonCanvasViewer::DrawRoomCanvasOverlays(const gui::CanvasRuntime& rt,
                                                  zelda3::Room& room,
                                                  int room_id) {
@@ -296,6 +328,38 @@ void DungeonCanvasViewer::DrawRoomCanvasOverlays(const gui::CanvasRuntime& rt,
 
   if (show_object_bounds_) {
     DrawObjectPositionOutlines(rt, room);
+  }
+
+  if (show_layout_lint_overlay_) {
+    const auto& findings = GetRoomLayoutLints(room, room_id);
+    if (!findings.empty()) {
+      ImDrawList* draw_list = ImGui::GetWindowDrawList();
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+      for (size_t i = 0; i < findings.size(); ++i) {
+        const auto& f = findings[i];
+        if (!f.has_tile_target) {
+          continue;
+        }
+        const bool is_focused = focused_layout_lint_index_.has_value() &&
+                                *focused_layout_lint_index_ == i;
+        const auto base_col =
+            f.is_error ? theme.agent.status_error : theme.agent.status_warning;
+        const ImU32 fill_col = ImGui::GetColorU32(gui::ConvertColorToImVec4(
+            base_col.WithAlpha(is_focused ? 0.34f : 0.18f)));
+        const ImU32 border_col = ImGui::GetColorU32(gui::ConvertColorToImVec4(
+            base_col.WithAlpha(is_focused ? 1.0f : 0.85f)));
+        const float px = static_cast<float>(f.tile_x) * 8.0f * scale;
+        const float py = static_cast<float>(f.tile_y) * 8.0f * scale;
+        const float box_sz = 16.0f * scale;
+        const ImVec2 p0(room_origin.x + px, room_origin.y + py);
+        const ImVec2 p1(p0.x + box_sz, p0.y + box_sz);
+        draw_list->AddRectFilled(p0, p1, fill_col);
+        draw_list->AddRect(p0, p1, border_col, 0.0f, is_focused ? 2.5f : 1.5f);
+        const std::string tag = absl::StrFormat("!%zu", i + 1);
+        draw_list->AddText(ImVec2(p0.x + 2.0f, p0.y + 1.0f), border_col,
+                           tag.c_str());
+      }
+    }
   }
 
   if (show_track_collision_overlay_) {

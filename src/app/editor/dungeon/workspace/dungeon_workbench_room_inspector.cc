@@ -30,7 +30,9 @@
 #include "rom/rom.h"
 #include "util/i18n/tr.h"
 #include "zelda3/dungeon/chest_edit.h"
+#include "zelda3/dungeon/dungeon_layout_lints.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/game_primitive_card.h"
 #include "zelda3/resource_labels.h"
 #include "zelda3/zelda3_labels.h"
 
@@ -523,6 +525,7 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
             viewer.IsObjectInteractionEnabled() && !viewer.header_read_only();
 
         ImGui::TextWrapped("%s  ($%03X)", object_label.name.c_str(), obj.id_);
+        DrawSelectedObjectPrimitiveBadge(viewer, room, room_id, idx, obj.id_);
         if (ImGui::IsItemHovered()) {
           ImGui::BeginTooltip();
           if (object_label.interaction) {
@@ -845,8 +848,154 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
       ImGui::SameLine();
       ImGui::TextColored(theme.agent.status_warning, "Unsaved");
     }
+    DrawNeighborRoomJumpBar(viewer, room_id);
   } else {
     ImGui::TextUnformatted(tr("Room: None"));
+  }
+}
+
+void DungeonWorkbenchContent::DrawNeighborRoomJumpBar(
+    DungeonCanvasViewer& viewer, int room_id) {
+  if (!on_room_selected_ || room_id < 0) {
+    return;
+  }
+  const auto* rooms = viewer.rooms();
+  const int max_rooms = rooms ? static_cast<int>(rooms->size()) : 296;
+  const int north = (room_id >= 0x10) ? (room_id - 0x10) : -1;
+  const int south = (room_id + 0x10 < max_rooms) ? (room_id + 0x10) : -1;
+  const int west = ((room_id & 0x0F) > 0) ? (room_id - 1) : -1;
+  const int east = (((room_id & 0x0F) < 0x0F) && (room_id + 1 < max_rooms))
+                       ? (room_id + 1)
+                       : -1;
+  struct DirBtn {
+    const char* label;
+    const char* dir_name;
+    int target;
+  };
+  const DirBtn dirs[4] = {
+      {"N##NavN", "North", north},
+      {"S##NavS", "South", south},
+      {"W##NavW", "West", west},
+      {"E##NavE", "East", east},
+  };
+  ImGui::TextDisabled("Jump:");
+  for (const auto& d : dirs) {
+    ImGui::SameLine(0.0f, gui::ScaledPx(3.0f));
+    const bool valid = d.target >= 0 && d.target < max_rooms;
+    gui::DisabledScope disabled(!valid);
+    if (ImGui::SmallButton(d.label) && valid) {
+      on_room_selected_(d.target);
+    }
+    if (valid && ImGui::IsItemHovered()) {
+      const std::string target_name =
+          dungeon_project_labels::GetRoomLabel(viewer.project(), d.target);
+      ImGui::SetTooltip("%s -> 0x%03X %s", d.dir_name, d.target,
+                        target_name.c_str());
+    }
+  }
+}
+
+void DungeonWorkbenchContent::DrawRoomLayoutLintSection(
+    DungeonCanvasViewer& viewer, const zelda3::Room& room, int room_id) {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const auto& findings = viewer.GetRoomLayoutLints(room, room_id);
+  const std::string header =
+      findings.empty()
+          ? std::string(ICON_MD_CHECK_CIRCLE
+                        " Layout Lints (0 · 11 rules clean)###RoomLayoutLints")
+          : absl::StrFormat(ICON_MD_WARNING
+                            " Layout Lints (%zu)###RoomLayoutLints",
+                            findings.size());
+  if (!workbench::BeginInspectorSection(header.c_str(), !findings.empty())) {
+    return;
+  }
+  ImGui::Checkbox(tr("Show Canvas Boxes##LintOverlayToggle"),
+                  viewer.mutable_show_layout_lint_overlay());
+  if (findings.empty()) {
+    ImGui::TextColored(theme.agent.status_success, "%s",
+                       tr("All 11 structural dungeon-doctor checks pass."));
+    return;
+  }
+  for (size_t i = 0; i < findings.size(); ++i) {
+    const auto& f = findings[i];
+    gui::IdScope lint_id(static_cast<int>(i));
+    const bool focused = viewer.focused_layout_lint_index().has_value() &&
+                         *viewer.focused_layout_lint_index() == i;
+    const std::string row_label =
+        absl::StrFormat("!%zu [%s] (%d,%d)", i + 1, f.id, f.tile_x, f.tile_y);
+    if (ImGui::Selectable(row_label.c_str(), focused)) {
+      viewer.set_focused_layout_lint_index(i);
+      if (f.object_index.has_value() &&
+          *f.object_index < room.GetTileObjects().size()) {
+        viewer.object_interaction().SetSelectedObjects({*f.object_index});
+      }
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+      ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.0f);
+      ImGui::TextUnformatted(f.message.c_str());
+      if (!f.suggested_action.empty()) {
+        ImGui::Separator();
+        ImGui::TextDisabled("Fix: %s", f.suggested_action.c_str());
+      }
+      ImGui::PopTextWrapPos();
+      ImGui::EndTooltip();
+    }
+  }
+}
+
+void DungeonWorkbenchContent::DrawSelectedObjectPrimitiveBadge(
+    DungeonCanvasViewer& viewer, const zelda3::Room& room, int room_id,
+    size_t obj_index, int16_t obj_id) {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  if (cached_prim_room_id_ != room_id || cached_prim_obj_id_ != obj_id) {
+    cached_prim_room_id_ = room_id;
+    cached_prim_obj_id_ = obj_id;
+    cached_prim_card_.reset();
+    if (viewer.rom() && viewer.rom()->is_loaded()) {
+      zelda3::GamePrimitiveCardOptions opts;
+      opts.kind = "object";
+      opts.id = static_cast<uint32_t>(obj_id & 0xFFF);
+      opts.room_id = room_id;
+      opts.rom = viewer.rom();
+      if (auto card = zelda3::BuildGamePrimitiveCard(opts); card.ok()) {
+        cached_prim_card_ = std::move(*card);
+      }
+    }
+  }
+
+  // Surface any active layout lint directly targeting this object.
+  const auto& lints = viewer.GetRoomLayoutLints(room, room_id);
+  for (size_t i = 0; i < lints.size(); ++i) {
+    if (lints[i].object_index.has_value() &&
+        *lints[i].object_index == obj_index) {
+      ImGui::TextColored(theme.agent.status_warning,
+                         ICON_MD_WARNING " Lint !%zu: %s", i + 1,
+                         lints[i].id.c_str());
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", lints[i].message.c_str());
+      }
+      break;
+    }
+  }
+
+  if (cached_prim_card_.has_value()) {
+    const auto& card = *cached_prim_card_;
+    if (!card.hard_stops.empty()) {
+      ImGui::TextColored(theme.agent.status_warning,
+                         ICON_MD_SHIELD " Guard: %zu hard stop(s)",
+                         card.hard_stops.size());
+      if (ImGui::IsItemHovered()) {
+        std::string tip = "GamePrimitive hard_stops:\n";
+        for (const auto& s : card.hard_stops) {
+          tip += " - " + s + "\n";
+        }
+        ImGui::SetTooltip("%s", tip.c_str());
+      }
+    } else if (card.interaction.liftable && !card.interaction.role.empty()) {
+      ImGui::TextDisabled(ICON_MD_PAN_TOOL " Liftable: %s",
+                          card.interaction.role.c_str());
+    }
   }
 }
 
@@ -903,6 +1052,9 @@ void DungeonWorkbenchContent::DrawInspectorShelfRoom(
           viewer, room, room_id, RoomPropertyLayout::kCoreGraphicsRow,
           [&]() { DrawPitDamageControls(room_id, true); });
     }
+
+    ImGui::Spacing();
+    DrawRoomLayoutLintSection(viewer, room, room_id);
 
     ImGui::Spacing();
     workbench::DrawInspectorSectionHeader("Room behavior");

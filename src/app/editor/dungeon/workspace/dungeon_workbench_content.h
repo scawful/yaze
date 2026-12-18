@@ -17,6 +17,7 @@
 #include "app/editor/dungeon/dungeon_workbench_state.h"
 #include "app/editor/shell/editor_frame.h"
 #include "app/editor/system/editor_panel.h"
+#include "zelda3/game_primitive_card.h"
 
 namespace yaze {
 class Rom;
@@ -24,6 +25,7 @@ class Rom;
 
 namespace yaze::zelda3 {
 class PitDamageTable;
+class Room;
 }  // namespace yaze::zelda3
 
 namespace yaze::editor {
@@ -371,6 +373,12 @@ class DungeonWorkbenchContent : public WindowContent {
   void DrawEntrancesViewBody();
   void DrawEntranceRail();
   void DrawRoomPropertiesViewBody(DungeonCanvasViewer* viewer);
+  void DrawNeighborRoomJumpBar(DungeonCanvasViewer& viewer, int room_id);
+  void DrawRoomLayoutLintSection(DungeonCanvasViewer& viewer,
+                                 const zelda3::Room& room, int room_id);
+  void DrawSelectedObjectPrimitiveBadge(DungeonCanvasViewer& viewer,
+                                        const zelda3::Room& room, int room_id,
+                                        size_t obj_index, int16_t obj_id);
   void DrawPlaceViewBody(DungeonCanvasViewer* viewer);
   void DrawSelectedViewBody(DungeonCanvasViewer* viewer);
 
@@ -406,6 +414,9 @@ class DungeonWorkbenchContent : public WindowContent {
   RoomLabelEditCallback room_label_edit_callback_;
   char room_rename_buffer_[128] = {};
   std::string room_rename_error_;
+  int cached_prim_room_id_ = -1;
+  int16_t cached_prim_obj_id_ = -1;
+  std::optional<zelda3::GamePrimitiveCard> cached_prim_card_;
   std::function<zelda3::PitDamageTable*()> get_pit_damage_table_;
   std::function<void()> on_pit_damage_changed_;
   Rom* rom_ = nullptr;

@@ -38,6 +38,7 @@
 #include "rom/rom.h"
 #include "util/lru_cache.h"
 #include "zelda3/dungeon/dungeon_editor_system.h"
+#include "zelda3/dungeon/dungeon_layout_lints.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_layer_manager.h"
@@ -660,6 +661,21 @@ class DungeonCanvasViewer {
     show_water_class_overlay_ = show;
   }
   bool show_water_class_overlay() const { return show_water_class_overlay_; }
+  void set_show_layout_lint_overlay(bool show) {
+    show_layout_lint_overlay_ = show;
+  }
+  bool show_layout_lint_overlay() const { return show_layout_lint_overlay_; }
+  bool* mutable_show_layout_lint_overlay() {
+    return &show_layout_lint_overlay_;
+  }
+  void set_focused_layout_lint_index(std::optional<size_t> index) {
+    focused_layout_lint_index_ = index;
+  }
+  std::optional<size_t> focused_layout_lint_index() const {
+    return focused_layout_lint_index_;
+  }
+  const std::vector<zelda3::DungeonLayoutLintFinding>& GetRoomLayoutLints(
+      const zelda3::Room& room, int room_id);
   // True while the canvas shows a read-only room state from the project's
   // room-state manifest instead of the saved room.
   bool IsPreviewingRoomState(int room_id) const {
@@ -1444,6 +1460,14 @@ class DungeonCanvasViewer {
   bool show_custom_collision_overlay_ = false;
   bool show_water_fill_overlay_ = false;
   bool show_water_class_overlay_ = false;
+  bool show_layout_lint_overlay_ = true;
+  std::optional<size_t> focused_layout_lint_index_;
+  struct CachedRoomLintState {
+    int room_id = -1;
+    uint64_t fingerprint = 0;
+    std::vector<zelda3::DungeonLayoutLintFinding> findings;
+  };
+  CachedRoomLintState layout_lint_cache_;
   bool show_room_details_ = false;
   MetadataEditCallback metadata_edit_callback_;
   MetadataBatchEditCallback metadata_batch_edit_callback_;
