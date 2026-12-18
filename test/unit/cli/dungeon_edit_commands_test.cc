@@ -1818,17 +1818,24 @@ TEST(DungeonDoctorTest, WallCornerJoinUsesSharedStairPredicate) {
 }
 
 TEST(DungeonDoctorTest, FlagsPropOverlappingWallAndAcceptsClearProp) {
-  // Orange pegs clipping into a horizontal wall face.
+  // Orange pegs clipping into a horizontal wall face OR its bottom brick trim
+  // row (y=7 on a y=4..7 north wall).
   const auto clipped = RunDoctorFindings({
       zelda3::RoomObject(0x001, 8, 4, 8, 0),
       zelda3::RoomObject(0x093, 12, 6, 1, 0),
   });
   EXPECT_TRUE(HasFindingId(clipped, "prop_overlaps_wall"));
 
-  // Orange pegs placed cleanly inside the playable floor below the wall.
+  const auto trim_bleed = RunDoctorFindings({
+      zelda3::RoomObject(0x001, 8, 4, 8, 0),
+      zelda3::RoomObject(0x093, 12, 7, 2, 0),
+  });
+  EXPECT_TRUE(HasFindingId(trim_bleed, "prop_overlaps_wall"));
+
+  // Orange pegs placed cleanly inside the playable floor below the wall (y=8).
   const auto clear = RunDoctorFindings({
       zelda3::RoomObject(0x001, 8, 4, 8, 0),
-      zelda3::RoomObject(0x093, 12, 10, 1, 0),
+      zelda3::RoomObject(0x093, 12, 8, 2, 0),
   });
   EXPECT_FALSE(HasFindingId(clear, "prop_overlaps_wall"));
 }
@@ -1898,10 +1905,19 @@ TEST(DungeonDoctorTest, FlagsFloodWaterBleedingOverLowerWallCoping) {
   });
   EXPECT_TRUE(HasFindingId(bleeding, "water_bleeds_outside_basin"));
 
-  // Flood water starting cleanly inside y=41 below the y=40 stone coping.
+  // Flood water overhanging 0x004 south wall top face (y=50).
+  const auto south_bleed = RunDoctorFindings({
+      zelda3::RoomObject(0x004, 20, 50, 7, 0),
+      zelda3::RoomObject(0x0C9, 20, 43, 13, 1),  // y=43..50
+  });
+  EXPECT_TRUE(HasFindingId(south_bleed, "water_bleeds_outside_basin"));
+
+  // Flood water stopping cleanly at y=49 above 0x004 at y=50, and starting at
+  // y=41 below 0x003 at y=40.
   const auto trimmed = RunDoctorFindings({
       zelda3::RoomObject(0x003, 24, 40, 7, 0),
-      zelda3::RoomObject(0x0C9, 20, 41, 10, 1),
+      zelda3::RoomObject(0x004, 24, 50, 7, 0),
+      zelda3::RoomObject(0x0C9, 20, 41, 13, 1),  // y=41..48
   });
   EXPECT_FALSE(HasFindingId(trimmed, "water_bleeds_outside_basin"));
 }

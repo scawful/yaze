@@ -756,15 +756,26 @@ void FillDiagonalWallStrip(std::array<int, kRoomGridCells>& grid,
   }
 }
 
+// Crystal pegs (0x092/0x093) are opaque 16x16 blocks that visibly clip into
+// north wall brickwork if placed on the wall's bottom trim row (y2 - 1).
+bool IsOpaqueWallSensitivePropId(int16_t id) {
+  return id == 0x092 || id == 0x093;
+}
+
 // Returns the solid interior core of a wall face/corner, excluding its 1-tile
 // floor-facing baseboard/transition lip where ALTTP rooms legitimately place
-// flush props, pegs, and floor fills.
-Tile8Box WallSolidCore(int16_t id, const Tile8Box& box) {
+// flush props and floor fills. When `strict_north_trim` is true, horizontal
+// north walls (0x001/0x003) keep their full 4-tile height so opaque pegs
+// cannot bleed into wall brickwork.
+Tile8Box WallSolidCore(int16_t id, const Tile8Box& box,
+                       bool strict_north_trim = false) {
   Tile8Box core = box;
   switch (id) {
     case 0x001:
     case 0x003:
-      core.y2 = std::max(core.y1, core.y2 - 1);
+      if (!strict_north_trim) {
+        core.y2 = std::max(core.y1, core.y2 - 1);
+      }
       break;
     case 0x002:
     case 0x004:
@@ -936,9 +947,11 @@ void CheckRoomLayoutGeometryLint(Rom* rom, const zelda3::Room& room,
       findings->push_back(std::move(finding));
     };
 
+    const bool strict_north = IsOpaqueWallSensitivePropId(prop.id);
     if (prop.bg == 0) {
       for (const auto& lw : layout_walls) {
-        if (BoxesOverlap(prop.box, WallSolidCore(lw.id, lw.box))) {
+        if (BoxesOverlap(prop.box,
+                         WallSolidCore(lw.id, lw.box, strict_north))) {
           report_prop_overlap(lw);
           break;
         }
@@ -950,7 +963,8 @@ void CheckRoomLayoutGeometryLint(Rom* rom, const zelda3::Room& room,
             other.list != prop.list || !IsWallRimObjectId(other.id)) {
           continue;
         }
-        if (BoxesOverlap(prop.box, WallSolidCore(other.id, other.box))) {
+        if (BoxesOverlap(prop.box,
+                         WallSolidCore(other.id, other.box, strict_north))) {
           report_prop_overlap(other);
           break;
         }
@@ -1144,13 +1158,28 @@ void CheckRoomLayoutGeometryLint(Rom* rom, const zelda3::Room& room,
           }
         }
       } else if (w.id == 0x004) {
-        edge_label = "south coping";
-        const int y = w.box.y2 - 1;
+        // South basin wall (4 rows tall: y1..y1+2 submerged wall face, y2-1
+        // dry stone coping). Flood water must never cover the dry coping row
+        // (y2-1), and must not cut a partial horizontal stripe across the wall
+        // face (covering y1 while leaving y1+2 un-tinted).
+        edge_label = "south wall/coping";
+        const int y_top = w.box.y1;
+        const int y_mid_end = std::min(w.box.y2 - 2, w.box.y1 + 2);
+        const int y_bot = w.box.y2 - 1;
         for (int x = w.box.x1; x < w.box.x2; ++x) {
-          if (cell_at(flood_water_grid, x, y) != 0) {
+          const bool top_wet = cell_at(flood_water_grid, x, y_top) != 0;
+          const bool face_end_wet =
+              cell_at(flood_water_grid, x, y_mid_end) != 0;
+          const bool coping_wet = cell_at(flood_water_grid, x, y_bot) != 0;
+          if (coping_wet) {
             if (bleed_cells++ == 0) {
               first_x = x;
-              first_y = y;
+              first_y = y_bot;
+            }
+          } else if (top_wet && !face_end_wet) {
+            if (bleed_cells++ == 0) {
+              first_x = x;
+              first_y = y_top;
             }
           }
         }
