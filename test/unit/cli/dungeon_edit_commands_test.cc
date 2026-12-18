@@ -1721,6 +1721,12 @@ TEST(DungeonDoctorTest, ListsWallLintRulesInJson) {
   }
   EXPECT_THAT(rules, ::testing::Contains("stacked_wall_face"));
   EXPECT_THAT(rules, ::testing::Contains("wall_corner_missing_arm"));
+  EXPECT_THAT(rules, ::testing::Contains("prop_overlaps_wall"));
+  EXPECT_THAT(rules, ::testing::Contains("floor_overlaps_wall_or_stair"));
+  EXPECT_THAT(rules, ::testing::Contains("wall_overwrites_stair"));
+  EXPECT_THAT(rules, ::testing::Contains("swim_stair_water_polarity"));
+  EXPECT_THAT(rules, ::testing::Contains("water_bleeds_outside_basin"));
+  EXPECT_THAT(rules, ::testing::Contains("diagonal_wall_unmasked_back"));
 }
 
 TEST(DungeonDoctorTest, AcceptsCeilingFilledWallReturn) {
@@ -1809,6 +1815,118 @@ TEST(DungeonDoctorTest, WallCornerJoinUsesSharedStairPredicate) {
       zelda3::RoomObject(0x05D, 34, 30, 0, 0),
   });
   EXPECT_TRUE(HasFindingId(rail_not_stair, "wall_corner_missing_arm"));
+}
+
+TEST(DungeonDoctorTest, FlagsPropOverlappingWallAndAcceptsClearProp) {
+  // Orange pegs clipping into a horizontal wall face.
+  const auto clipped = RunDoctorFindings({
+      zelda3::RoomObject(0x001, 8, 4, 8, 0),
+      zelda3::RoomObject(0x093, 12, 6, 1, 0),
+  });
+  EXPECT_TRUE(HasFindingId(clipped, "prop_overlaps_wall"));
+
+  // Orange pegs placed cleanly inside the playable floor below the wall.
+  const auto clear = RunDoctorFindings({
+      zelda3::RoomObject(0x001, 8, 4, 8, 0),
+      zelda3::RoomObject(0x093, 12, 10, 1, 0),
+  });
+  EXPECT_FALSE(HasFindingId(clear, "prop_overlaps_wall"));
+}
+
+TEST(DungeonDoctorTest, FlagsFloorOverwritingWallOrStair) {
+  // Floor 4 stamp drawn after a lower wall overwrites the wall's tiles.
+  const auto clobber = RunDoctorFindings({
+      zelda3::RoomObject(0x003, 24, 40, 7, 0),
+      zelda3::RoomObject(0x0C7, 24, 38, 4, 0),
+  });
+  EXPECT_TRUE(HasFindingId(clobber, "floor_overlaps_wall_or_stair"));
+
+  // Same floor stamp drawn BEFORE the wall, or kept clear above y=40, is clean.
+  const auto before_wall = RunDoctorFindings({
+      zelda3::RoomObject(0x0C7, 24, 38, 4, 0),
+      zelda3::RoomObject(0x003, 24, 40, 7, 0),
+  });
+  EXPECT_FALSE(HasFindingId(before_wall, "floor_overlaps_wall_or_stair"));
+
+  const auto clear_of_wall = RunDoctorFindings({
+      zelda3::RoomObject(0x003, 24, 40, 7, 0),
+      zelda3::RoomObject(0x0C7, 24, 34, 0, 0),
+  });
+  EXPECT_FALSE(HasFindingId(clear_of_wall, "floor_overlaps_wall_or_stair"));
+}
+
+TEST(DungeonDoctorTest, FlagsWallDrawnAfterStairOverwritingIt) {
+  const auto overwritten = RunDoctorFindings({
+      zelda3::RoomObject(0xFB3, 16, 47, 12, 0),
+      zelda3::RoomObject(0x004, 16, 47, 8, 0),
+  });
+  EXPECT_TRUE(HasFindingId(overwritten, "wall_overwrites_stair"));
+
+  const auto stair_on_top = RunDoctorFindings({
+      zelda3::RoomObject(0x004, 16, 47, 8, 0),
+      zelda3::RoomObject(0xFB3, 16, 47, 12, 0),
+  });
+  EXPECT_FALSE(HasFindingId(stair_on_top, "wall_overwrites_stair"));
+}
+
+TEST(DungeonDoctorTest, FlagsInvertedSwimStairWaterPolarity) {
+  // Backwards south swim stair (0xFB3) placed on an island's south edge where
+  // dry land is NORTH (y=39) and Layer 1 water is SOUTH (y=44).
+  const auto inverted_fb3 = RunDoctorFindings({
+      zelda3::RoomObject(0xFB3, 30, 40, 12, 0),
+      zelda3::RoomObject(0x0C9, 24, 44, 5, 1),
+      zelda3::RoomObject(0x0D9, 24, 44, 5, 1),
+  });
+  EXPECT_TRUE(HasFindingId(inverted_fb3, "swim_stair_water_polarity"));
+
+  // Valid north-bank stair (0x133: dry N, water S) and south-bank stair
+  // (0xFB3: water N, dry S).
+  const auto valid_basin = RunDoctorFindings({
+      zelda3::RoomObject(0x133, 30, 12, 0, 0),
+      zelda3::RoomObject(0xFB3, 30, 28, 12, 0),
+      zelda3::RoomObject(0x0C9, 24, 16, 15, 1),
+      zelda3::RoomObject(0x0D9, 24, 16, 15, 1),
+  });
+  EXPECT_FALSE(HasFindingId(valid_basin, "swim_stair_water_polarity"));
+}
+
+TEST(DungeonDoctorTest, FlagsFloodWaterBleedingOverLowerWallCoping) {
+  // Flood water covering 0x003 north coping at y=40.
+  const auto bleeding = RunDoctorFindings({
+      zelda3::RoomObject(0x003, 24, 40, 7, 0),
+      zelda3::RoomObject(0x0C9, 20, 40, 10, 1),
+  });
+  EXPECT_TRUE(HasFindingId(bleeding, "water_bleeds_outside_basin"));
+
+  // Flood water starting cleanly inside y=41 below the y=40 stone coping.
+  const auto trimmed = RunDoctorFindings({
+      zelda3::RoomObject(0x003, 24, 40, 7, 0),
+      zelda3::RoomObject(0x0C9, 20, 41, 10, 1),
+  });
+  EXPECT_FALSE(HasFindingId(trimmed, "water_bleeds_outside_basin"));
+}
+
+TEST(DungeonDoctorTest, FlagsDiagonalWallWithoutAlignedCeilingMask) {
+  // Unmasked NW diagonal wall (0x00D) and misaligned SE diagonal (0x010).
+  const auto unmasked_nw = RunDoctorFindings({
+      zelda3::RoomObject(0x00D, 10, 18, 2, 0),
+  });
+  EXPECT_TRUE(HasFindingId(unmasked_nw, "diagonal_wall_unmasked_back"));
+
+  const auto misaligned_se = RunDoctorFindings({
+      zelda3::RoomObject(0x010, 23, 25, 1, 0),
+      zelda3::RoomObject(0x0A3, 26, 30, 0, 0),
+  });
+  EXPECT_TRUE(HasFindingId(misaligned_se, "diagonal_wall_unmasked_back"));
+
+  // Canonical vanilla ALTTP pairings (room 0x046 NW & SE corners) pass cleanly.
+  const auto canonical = RunDoctorFindings({
+      zelda3::RoomObject(0x00D, 2, 10, 1, 0),
+      zelda3::RoomObject(0x0A0, 2, 4, 2, 0),
+      zelda3::RoomObject(0x010, 23, 25, 1, 0),
+      zelda3::RoomObject(0x0A3, 24, 29, 2, 0),
+  });
+  EXPECT_FALSE(HasFindingId(canonical, "diagonal_wall_unmasked_back"));
 }
 
 TEST(DungeonNativeChestTest, SetChestItemWritesOnlyTheReceiptByte) {

@@ -70,12 +70,18 @@ struct RoomDiagnostic {
   }
 };
 
-// Finding ids emitted by the wall lints below, listed in JSON output.
+// Finding ids emitted by the wall and layout lints below, listed in JSON output.
 constexpr const char* kWallLintRuleIds[] = {
     "stacked_wall_face",
     "closed_wall_rim_no_ceiling_fill",
     "closed_wall_rim_incomplete_ceiling_fill",
     "wall_corner_missing_arm",
+    "prop_overlaps_wall",
+    "floor_overlaps_wall_or_stair",
+    "wall_overwrites_stair",
+    "swim_stair_water_polarity",
+    "water_bleeds_outside_basin",
+    "diagonal_wall_unmasked_back",
 };
 
 constexpr int kRoomTile8Extent = 64;
@@ -151,6 +157,97 @@ void FillGridRect(std::array<int, kRoomGridCells>& grid, int x1, int y1, int x2,
       grid[row + x] = value;
     }
   }
+}
+
+void FillDiagonalCeilingTriangle(std::array<int, kRoomGridCells>& grid,
+                                 const zelda3::RoomObject& obj, int value) {
+  const int side = (obj.size_ & 0x0F) + 4;
+  for (int row = 0; row < side; ++row) {
+    int first_col = 0;
+    int last_col = side - row - 1;
+    int y = obj.y_ + row;
+    switch (obj.id_) {
+      case 0x0A0:  // TopLeft ◤
+        break;
+      case 0x0A1:  // BottomLeft ◣
+        last_col = row;
+        break;
+      case 0x0A2:  // TopRight ◥
+        first_col = row;
+        last_col = side - 1;
+        break;
+      case 0x0A3:  // BottomRight ◢
+        first_col = row;
+        last_col = side - 1;
+        y = obj.y_ - row;
+        break;
+      default:
+        return;
+    }
+    if (y < 0 || y >= kRoomTile8Extent) {
+      continue;
+    }
+    const int x1 = std::max(0, obj.x_ + first_col);
+    const int x2 = std::min(kRoomTile8Extent - 1, obj.x_ + last_col);
+    const int row_offset = y * kRoomTile8Extent;
+    for (int x = x1; x <= x2; ++x) {
+      grid[row_offset + x] = value;
+    }
+  }
+}
+
+bool IsFreeStandingFloorPropId(int16_t id) {
+  switch (id) {
+    case 0x03D:  // Tall torches
+    case 0x05E:  // Push block
+    case 0x089:  // Block
+    case 0x092:  // Blue pegs (vertical)
+    case 0x093:  // Orange pegs (vertical)
+    case 0x0BC:  // Fake pots
+    case 0x11D:  // Statue
+    case 0x11F:  // Star tile
+    case 0x134:  // Block
+    case 0xF99:  // Chest
+    case 0xFAF:  // Pot
+    case 0xFB1:  // Big chest
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool IsSolidFloorStampId(int16_t id) {
+  // 0x0C4 (Floor 1) and 0x0C7 (Floor 4 / checkered dais) are opaque floor
+  // stamps. 0x0C6 is Layer 2 mask (intentionally placed on list 2 over walls
+  // to reveal BG2), and 0x0C5 is sunken basin floor.
+  return id == 0x0C4 || id == 0x0C7;
+}
+
+bool IsDiagonalWallId(int16_t id) {
+  return id >= 0x009 && id <= 0x010;
+}
+
+bool IsDiagonalCeilingId(int16_t id) {
+  return id >= 0x0A0 && id <= 0x0A3;
+}
+
+bool IsLayer1WaterId(int16_t id) {
+  return id == 0x0C9 || id == 0x0D9;
+}
+
+bool IsWaterCoverageId(int16_t id) {
+  return id == 0x0C8 || id == 0x0C9 || id == 0x0D9;
+}
+
+// Compute physical draw order rank (list 0 -> 1 -> 2, stream index within list)
+// and physical BG plane (0 = BG1 for list 0 & 2, 1 = BG2 for list 1).
+int PhysicalBgOf(const zelda3::RoomObject& obj) {
+  return obj.GetLayerValue() == 1 ? 1 : 0;
+}
+
+uint64_t DrawOrderKey(const zelda3::RoomObject& obj, size_t stream_index) {
+  return (static_cast<uint64_t>(obj.GetLayerValue()) << 32) |
+         static_cast<uint64_t>(stream_index);
 }
 
 void CheckWallFaceAndCeilingLint(const zelda3::Room& room, int room_id,
@@ -639,6 +736,543 @@ void CheckWallCornerArms(Rom* rom, const zelda3::Room& room, int room_id,
   }
 }
 
+void FillDiagonalWallStrip(std::array<int, kRoomGridCells>& grid,
+                           const zelda3::RoomObject& obj, int value) {
+  const int count = (obj.size_ & 0x0F) + 6;
+  const int dir = (obj.id_ - 0x009) & 3;
+  const int y_step = (dir == 0 || dir == 3) ? -1 : 1;
+  for (int step = 0; step < count; ++step) {
+    const int tx = obj.x_ + step;
+    const int ty = obj.y_ + step * y_step;
+    if (tx < 0 || tx >= kRoomTile8Extent) {
+      continue;
+    }
+    for (int row = 0; row < 5; ++row) {
+      const int y = ty + row;
+      if (y >= 0 && y < kRoomTile8Extent) {
+        grid[y * kRoomTile8Extent + tx] = value;
+      }
+    }
+  }
+}
+
+// Returns the solid interior core of a wall face/corner, excluding its 1-tile
+// floor-facing baseboard/transition lip where ALTTP rooms legitimately place
+// flush props, pegs, and floor fills.
+Tile8Box WallSolidCore(int16_t id, const Tile8Box& box) {
+  Tile8Box core = box;
+  switch (id) {
+    case 0x001:
+    case 0x003:
+      core.y2 = std::max(core.y1, core.y2 - 1);
+      break;
+    case 0x002:
+    case 0x004:
+      core.y1 = std::min(core.y2, core.y1 + 1);
+      break;
+    case 0x061:
+    case 0x063:
+      core.x2 = std::max(core.x1, core.x2 - 1);
+      break;
+    case 0x062:
+    case 0x064:
+      core.x1 = std::min(core.x2, core.x1 + 1);
+      break;
+    default:
+      if (IsWallCornerId(id)) {
+        // Inset 4x4 corners by 1 tile on all sides to exclude transition edges.
+        if (core.x2 - core.x1 > 2) {
+          core.x1 += 1;
+          core.x2 -= 1;
+        }
+        if (core.y2 - core.y1 > 2) {
+          core.y1 += 1;
+          core.y2 -= 1;
+        }
+      }
+      break;
+  }
+  return core;
+}
+
+void CheckRoomLayoutGeometryLint(Rom* rom, const zelda3::Room& room,
+                                 int room_id,
+                                 std::vector<DiagnosticFinding>* findings) {
+  const auto& objects = room.GetTileObjects();
+  const auto& dims = zelda3::DimensionService::Get();
+
+  struct PlacedBox {
+    size_t stream_index = 0;
+    int16_t id = 0;
+    uint8_t size = 0;
+    int list = 0;
+    int bg = 0;
+    uint64_t order = 0;
+    bool from_layout = false;
+    Tile8Box box;
+  };
+
+  auto measure = [&](const zelda3::RoomObject& obj, size_t idx,
+                     bool from_layout) -> std::optional<PlacedBox> {
+    const auto [x, y, w, h] = dims.GetHitTestBounds(obj);
+    if (w <= 0 || h <= 0) {
+      return std::nullopt;
+    }
+    return PlacedBox{
+        idx,
+        obj.id_,
+        obj.size_,
+        obj.GetLayerValue(),
+        from_layout ? 0 : PhysicalBgOf(obj),
+        from_layout ? 0 : DrawOrderKey(obj, idx),
+        from_layout,
+        Tile8Box{x, y, x + w, y + h},
+    };
+  };
+
+  std::vector<PlacedBox> placed;
+  placed.reserve(objects.size());
+  for (size_t i = 0; i < objects.size(); ++i) {
+    const auto& obj = objects[i];
+    if (!zelda3::UsesRoomObjectStream(obj) || obj.is_expanded_) {
+      continue;
+    }
+    if (auto p = measure(obj, i, /*from_layout=*/false)) {
+      placed.push_back(*p);
+    }
+  }
+
+  std::vector<PlacedBox> layout_walls;
+  zelda3::RoomLayout layout(rom);
+  if (layout.LoadLayout(room.layout_id()).ok()) {
+    const auto& layout_objs = layout.GetObjects();
+    for (size_t i = 0; i < layout_objs.size(); ++i) {
+      const auto& obj = layout_objs[i];
+      if (!IsWallRimObjectId(obj.id_)) {
+        continue;
+      }
+      if (auto p = measure(obj, i, /*from_layout=*/true)) {
+        layout_walls.push_back(*p);
+      }
+    }
+  }
+
+  // Build water and flood-water grids, plus ceiling and non-layout wall masks.
+  std::array<int, kRoomGridCells> water_grid{};
+  std::array<int, kRoomGridCells> flood_water_grid{};
+  std::array<int, kRoomGridCells> ceiling_grid{};
+  std::array<int, kRoomGridCells> obj_wall_grid{};
+  water_grid.fill(0);
+  flood_water_grid.fill(0);
+  ceiling_grid.fill(0);
+  obj_wall_grid.fill(0);
+  bool has_layer1_water = false;
+  bool has_flood_water = false;
+
+  for (const auto& p : placed) {
+    if (IsWaterCoverageId(p.id)) {
+      FillGridRect(water_grid, p.box.x1, p.box.y1, p.box.x2, p.box.y2, 1);
+      if (IsLayer1WaterId(p.id)) {
+        has_layer1_water = true;
+      }
+      if (p.id == 0x0C9) {
+        has_flood_water = true;
+        FillGridRect(flood_water_grid, p.box.x1, p.box.y1, p.box.x2, p.box.y2,
+                     1);
+      }
+    }
+    if (IsDiagonalCeilingId(p.id)) {
+      FillDiagonalCeilingTriangle(ceiling_grid, objects[p.stream_index], 1);
+    } else if (IsCeilingFillObjectId(p.id)) {
+      FillGridRect(ceiling_grid, p.box.x1, p.box.y1, p.box.x2, p.box.y2, 1);
+    }
+    if (IsWallRimObjectId(p.id)) {
+      FillGridRect(obj_wall_grid, p.box.x1, p.box.y1, p.box.x2, p.box.y2, 1);
+    } else if (IsDiagonalWallId(p.id)) {
+      FillDiagonalWallStrip(obj_wall_grid, objects[p.stream_index], 1);
+    }
+  }
+
+  auto cell_at = [](const std::array<int, kRoomGridCells>& grid, int x,
+                    int y) -> int {
+    if (x < 0 || x >= kRoomTile8Extent || y < 0 || y >= kRoomTile8Extent) {
+      return 0;
+    }
+    return grid[y * kRoomTile8Extent + x];
+  };
+
+  // (1) Free-standing floor props / crystal pegs overlapping a wall's solid
+  //     brick core (excluding the 1-tile floor-facing baseboard row/column).
+  for (const auto& prop : placed) {
+    if (!IsFreeStandingFloorPropId(prop.id)) {
+      continue;
+    }
+    bool reported = false;
+    auto report_prop_overlap = [&](const PlacedBox& wall) {
+      if (reported) {
+        return;
+      }
+      reported = true;
+      DiagnosticFinding finding;
+      finding.id = "prop_overlaps_wall";
+      finding.severity = DiagnosticSeverity::kWarning;
+      finding.message = absl::StrFormat(
+          "Room 0x%02X floor prop 0x%03X at (%d,%d) [%dx%d] overlaps %s wall "
+          "0x%03X at (%d,%d)",
+          room_id, prop.id & 0xFFF, prop.box.x1, prop.box.y1,
+          prop.box.x2 - prop.box.x1, prop.box.y2 - prop.box.y1,
+          wall.from_layout ? "layout" : "object", wall.id & 0xFFF, wall.box.x1,
+          wall.box.y1);
+      finding.location = absl::StrFormat("Room 0x%02X", room_id);
+      finding.suggested_action =
+          "Move the prop/peg inside the playable floor interior clear of wall "
+          "faces and corners.";
+      finding.fixable = false;
+      finding.finding_key =
+          absl::StrFormat("dungeon_doctor.prop_overlaps_wall.%03X.%zu.%03X",
+                          room_id, prop.stream_index, wall.id & 0xFFF);
+      finding.jump_target =
+          JumpTarget{"dungeon", room_id, prop.box.x1, prop.box.y1};
+      findings->push_back(std::move(finding));
+    };
+
+    if (prop.bg == 0) {
+      for (const auto& lw : layout_walls) {
+        if (BoxesOverlap(prop.box, WallSolidCore(lw.id, lw.box))) {
+          report_prop_overlap(lw);
+          break;
+        }
+      }
+    }
+    if (!reported) {
+      for (const auto& other : placed) {
+        if (other.stream_index == prop.stream_index ||
+            other.list != prop.list || !IsWallRimObjectId(other.id)) {
+          continue;
+        }
+        if (BoxesOverlap(prop.box, WallSolidCore(other.id, other.box))) {
+          report_prop_overlap(other);
+          break;
+        }
+      }
+    }
+  }
+
+  // (2) Solid floor stamp drawn AFTER a wall/corner/stair on the same BG,
+  //     clobbering the wall's solid core or a stair's tiles (e.g. checkered
+  //     dais 0x0C7 overwriting lower wall 0x003 or stair 0xFB3).
+  for (const auto& fl : placed) {
+    if (!IsSolidFloorStampId(fl.id)) {
+      continue;
+    }
+    for (const auto& target : placed) {
+      if (target.stream_index == fl.stream_index || target.bg != fl.bg ||
+          target.order >= fl.order) {
+        continue;
+      }
+      const bool target_is_wall = IsWallRimObjectId(target.id);
+      const bool target_is_stair = zelda3::IsStairObjectId(target.id);
+      if (!target_is_wall && !target_is_stair) {
+        continue;
+      }
+      const Tile8Box target_core =
+          target_is_wall ? WallSolidCore(target.id, target.box) : target.box;
+      if (!BoxesOverlap(fl.box, target_core)) {
+        continue;
+      }
+      DiagnosticFinding finding;
+      finding.id = "floor_overlaps_wall_or_stair";
+      finding.severity = DiagnosticSeverity::kWarning;
+      finding.message = absl::StrFormat(
+          "Room 0x%02X floor stamp 0x%03X at (%d,%d) is drawn after %s 0x%03X "
+          "at (%d,%d) on BG%d and overwrites it",
+          room_id, fl.id & 0xFFF, fl.box.x1, fl.box.y1,
+          target_is_stair ? "stair" : "wall", target.id & 0xFFF, target.box.x1,
+          target.box.y1, fl.bg + 1);
+      finding.location = absl::StrFormat("Room 0x%02X", room_id);
+      finding.suggested_action =
+          "Shrink/move the floor stamp clear of the wall/stair or draw it "
+          "before the structure.";
+      finding.fixable = false;
+      finding.finding_key = absl::StrFormat(
+          "dungeon_doctor.floor_overlaps_wall_or_stair.%03X.%zu.%zu", room_id,
+          fl.stream_index, target.stream_index);
+      finding.jump_target =
+          JumpTarget{"dungeon", room_id, fl.box.x1, fl.box.y1};
+      findings->push_back(std::move(finding));
+      break;
+    }
+  }
+
+  // (3) Wall face or corner drawn AFTER a stair on the same BG, overwriting it.
+  for (const auto& wall : placed) {
+    if (!IsWallRimObjectId(wall.id)) {
+      continue;
+    }
+    for (const auto& stair : placed) {
+      if (stair.stream_index == wall.stream_index || stair.bg != wall.bg ||
+          stair.order >= wall.order || !zelda3::IsStairObjectId(stair.id)) {
+        continue;
+      }
+      if (!BoxesOverlap(wall.box, stair.box)) {
+        continue;
+      }
+      DiagnosticFinding finding;
+      finding.id = "wall_overwrites_stair";
+      finding.severity = DiagnosticSeverity::kWarning;
+      finding.message = absl::StrFormat(
+          "Room 0x%02X wall 0x%03X at (%d,%d) is drawn after stair 0x%03X at "
+          "(%d,%d) on BG%d and overwrites it",
+          room_id, wall.id & 0xFFF, wall.box.x1, wall.box.y1, stair.id & 0xFFF,
+          stair.box.x1, stair.box.y1, wall.bg + 1);
+      finding.location = absl::StrFormat("Room 0x%02X", room_id);
+      finding.suggested_action =
+          "Split the wall run around the stair opening or place the stair "
+          "after the wall.";
+      finding.fixable = false;
+      finding.finding_key =
+          absl::StrFormat("dungeon_doctor.wall_overwrites_stair.%03X.%zu.%zu",
+                          room_id, wall.stream_index, stair.stream_index);
+      finding.jump_target =
+          JumpTarget{"dungeon", room_id, stair.box.x1, stair.box.y1};
+      findings->push_back(std::move(finding));
+      break;
+    }
+  }
+
+  // (4) Swim stair water polarity (0x133 = dry N / water S, 0xFB3 = water N /
+  //     dry S) in rooms with Layer 1 water. Checks any water coverage
+  //     (0x0C9/0x0D9/0x0C8) on the expected wet side (handles shallow-drain
+  //     basins with 0x0D9 only), and visible flood water (0x0C9) on the
+  //     expected dry side (because 0x0D9 routinely extends 1-2 tiles under
+  //     south dry walls in vanilla ALTTP).
+  if (has_layer1_water) {
+    const auto& dry_check_grid =
+        has_flood_water ? flood_water_grid : water_grid;
+    for (const auto& st : placed) {
+      if (st.id != 0x133 && st.id != 0xFB3) {
+        continue;
+      }
+      const int mid_x1 = st.box.x1 + 1;
+      const int mid_x2 = std::max(mid_x1 + 1, st.box.x2 - 1);
+      const int north_y = st.box.y1 - 1;
+      const int south_y = st.box.y2;
+
+      bool north_any_wet = false;
+      bool south_any_wet = false;
+      bool north_flood_wet = false;
+      bool south_flood_wet = false;
+      for (int x = mid_x1; x < mid_x2; ++x) {
+        if (cell_at(water_grid, x, north_y) != 0) {
+          north_any_wet = true;
+        }
+        if (cell_at(water_grid, x, south_y) != 0) {
+          south_any_wet = true;
+        }
+        if (cell_at(dry_check_grid, x, north_y) != 0) {
+          north_flood_wet = true;
+        }
+        if (cell_at(dry_check_grid, x, south_y) != 0) {
+          south_flood_wet = true;
+        }
+      }
+
+      std::string reason;
+      if (st.id == 0x133) {
+        if (north_flood_wet && !south_any_wet) {
+          reason = "water is NORTH and dry floor is SOUTH (use 0xFB3 instead)";
+        } else if (north_flood_wet) {
+          reason = "north dry approach is submerged under Layer 1 water";
+        } else if (!south_any_wet) {
+          reason = "south swim landing has no water coverage";
+        }
+      } else {  // 0xFB3
+        if (!north_any_wet && south_flood_wet) {
+          reason = "dry floor is NORTH and water is SOUTH (use 0x133 instead)";
+        } else if (!north_any_wet) {
+          reason = "north swim entry has no water coverage";
+        } else if (south_flood_wet) {
+          reason = "south dry exit is submerged under Layer 1 water";
+        }
+      }
+
+      if (!reason.empty()) {
+        DiagnosticFinding finding;
+        finding.id = "swim_stair_water_polarity";
+        finding.severity = DiagnosticSeverity::kError;
+        finding.message = absl::StrFormat(
+            "Room 0x%02X swim stair 0x%03X at (%d,%d) has invalid water "
+            "polarity: %s",
+            room_id, st.id & 0xFFF, st.box.x1, st.box.y1, reason);
+        finding.location = absl::StrFormat("Room 0x%02X", room_id);
+        finding.suggested_action =
+            "Use 0x133 on north banks (dry N / water S), 0xFB3 on south banks "
+            "(water N / dry S), and trim 0x0C9/0x0D9 to the basin edge.";
+        finding.fixable = false;
+        finding.finding_key =
+            absl::StrFormat("dungeon_doctor.swim_stair_water_polarity.%03X.%zu",
+                            room_id, st.stream_index);
+        finding.jump_target =
+            JumpTarget{"dungeon", room_id, st.box.x1, st.box.y1};
+        findings->push_back(std::move(finding));
+      }
+    }
+  }
+
+  // (5) Layer 1 flood water (0x0C9) bleeding over lower basin wall coping lips.
+  //     0x003 coping is y1 (north edge); 0x004 coping is y2-1 (south edge);
+  //     0x063 coping is x1 (west edge); 0x064 coping is x2-1 (east edge).
+  if (has_flood_water) {
+    for (const auto& w : placed) {
+      if (w.bg != 0) {
+        continue;
+      }
+      int bleed_cells = 0;
+      int first_x = w.box.x1;
+      int first_y = w.box.y1;
+      const char* edge_label = nullptr;
+
+      if (w.id == 0x003) {
+        edge_label = "north coping";
+        const int y = w.box.y1;
+        for (int x = w.box.x1; x < w.box.x2; ++x) {
+          if (cell_at(flood_water_grid, x, y) != 0) {
+            if (bleed_cells++ == 0) {
+              first_x = x;
+              first_y = y;
+            }
+          }
+        }
+      } else if (w.id == 0x004) {
+        edge_label = "south coping";
+        const int y = w.box.y2 - 1;
+        for (int x = w.box.x1; x < w.box.x2; ++x) {
+          if (cell_at(flood_water_grid, x, y) != 0) {
+            if (bleed_cells++ == 0) {
+              first_x = x;
+              first_y = y;
+            }
+          }
+        }
+      } else if (w.id == 0x063) {
+        edge_label = "west coping";
+        const int x = w.box.x1;
+        for (int y = w.box.y1; y < w.box.y2; ++y) {
+          if (cell_at(flood_water_grid, x, y) != 0) {
+            if (bleed_cells++ == 0) {
+              first_x = x;
+              first_y = y;
+            }
+          }
+        }
+      } else if (w.id == 0x064) {
+        edge_label = "east coping";
+        const int x = w.box.x2 - 1;
+        for (int y = w.box.y1; y < w.box.y2; ++y) {
+          if (cell_at(flood_water_grid, x, y) != 0) {
+            if (bleed_cells++ == 0) {
+              first_x = x;
+              first_y = y;
+            }
+          }
+        }
+      }
+
+      if (edge_label != nullptr && bleed_cells > 0) {
+        DiagnosticFinding finding;
+        finding.id = "water_bleeds_outside_basin";
+        finding.severity = DiagnosticSeverity::kWarning;
+        finding.message = absl::StrFormat(
+            "Room 0x%02X Layer 1 flood water (0x0C9) bleeds across %d tile(s) "
+            "of lower wall 0x%03X %s near (%d,%d)",
+            room_id, bleed_cells, w.id & 0xFFF, edge_label, first_x, first_y);
+        finding.location = absl::StrFormat("Room 0x%02X", room_id);
+        finding.suggested_action =
+            "Trim Layer 1 0x0C9 flood water rectangles to stay inside the "
+            "lower basin walls without covering dry stone coping.";
+        finding.fixable = false;
+        finding.finding_key = absl::StrFormat(
+            "dungeon_doctor.water_bleeds_outside_basin.%03X.%zu", room_id,
+            w.stream_index);
+        finding.jump_target = JumpTarget{"dungeon", room_id, first_x, first_y};
+        findings->push_back(std::move(finding));
+      }
+    }
+  }
+
+  // (6) Diagonal walls (0x009..0x010) whose outer back edge is left uncovered
+  //     by diagonal/rect ceiling fill (0x0A0..0x0A3, 0x0C0, 0x000, 0x060) or
+  //     adjacent non-layout room walls/diagonals. Layout straight outer walls
+  //     do NOT count as masking a diagonal's back edge because unmasked layout
+  //     walls behind a diagonal leave visible dark seams.
+  for (const auto& diag : placed) {
+    if (!IsDiagonalWallId(diag.id)) {
+      continue;
+    }
+    const auto& obj = objects[diag.stream_index];
+    const int count = (obj.size_ & 0x0F) + 6;
+    const int dir = (diag.id - 0x009) & 3;  // 0=NW ◤, 1=SW ◣, 2=NE ◥, 3=SE ◢
+    const int start_step = (dir == 2 || dir == 3) ? 1 : 0;
+    const int end_step = (dir == 0 || dir == 1) ? (count - 1) : count;
+
+    int uncovered = 0;
+    int first_x = obj.x_;
+    int first_y = obj.y_;
+    for (int step = start_step; step < end_step; ++step) {
+      int bx = obj.x_ + step;
+      int by = obj.y_;
+      switch (dir) {
+        case 0:  // NW ◤: back edge is north of (x+step, y-step)
+          by = obj.y_ - step - 1;
+          break;
+        case 1:  // SW ◣: back edge is south of (x+step, y+step+4)
+          by = obj.y_ + step + 5;
+          break;
+        case 2:  // NE ◥: back edge is north of (x+step, y+step)
+          by = obj.y_ + step - 1;
+          break;
+        case 3:  // SE ◢: back edge is south of (x+step, y-step+4)
+          by = obj.y_ - step + 5;
+          break;
+      }
+      if (bx < 2 || bx >= kRoomTile8Extent - 2 || by < 2 ||
+          by >= kRoomTile8Extent - 2) {
+        continue;
+      }
+      if (cell_at(ceiling_grid, bx, by) == 0 &&
+          cell_at(obj_wall_grid, bx, by) == 0) {
+        if (uncovered++ == 0) {
+          first_x = bx;
+          first_y = by;
+        }
+      }
+    }
+
+    if (uncovered >= 2) {
+      const int expected_ceil = 0x0A0 + dir;
+      DiagnosticFinding finding;
+      finding.id = "diagonal_wall_unmasked_back";
+      finding.severity = DiagnosticSeverity::kWarning;
+      finding.message = absl::StrFormat(
+          "Room 0x%02X diagonal wall 0x%03X at (%d,%d) sz=%d leaves %d back-"
+          "edge tile(s) uncovered by ceiling fill near (%d,%d)",
+          room_id, diag.id & 0xFFF, obj.x_, obj.y_, obj.size_, uncovered,
+          first_x, first_y);
+      finding.location = absl::StrFormat("Room 0x%02X", room_id);
+      finding.suggested_action = absl::StrFormat(
+          "Pair with aligned diagonal ceiling 0x%03X (size=%d) drawn after "
+          "outer walls to mask the corner void cleanly.",
+          expected_ceil, std::min(15, static_cast<int>(obj.size_) + 1));
+      finding.fixable = false;
+      finding.finding_key =
+          absl::StrFormat("dungeon_doctor.diagonal_wall_unmasked_back.%03X.%zu",
+                          room_id, diag.stream_index);
+      finding.jump_target = JumpTarget{"dungeon", room_id, first_x, first_y};
+      findings->push_back(std::move(finding));
+    }
+  }
+}
+
 // The project's source wall kits, for a ROM that carries no compiled kits.
 absl::StatusOr<std::optional<zelda3::ProjectWallKitResolver>> SourceKitsFor(
     const Rom& rom, const project::YazeProject* project) {
@@ -837,6 +1471,7 @@ RoomDiagnostic DiagnoseRoom(
 
   CheckWallFaceAndCeilingLint(room, room_id, &diag.findings);
   CheckWallCornerArms(rom, room, room_id, &diag.findings);
+  CheckRoomLayoutGeometryLint(rom, room, room_id, &diag.findings);
 
   return diag;
 }
