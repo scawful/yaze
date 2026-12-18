@@ -1727,6 +1727,7 @@ TEST(DungeonDoctorTest, ListsWallLintRulesInJson) {
   EXPECT_THAT(rules, ::testing::Contains("swim_stair_water_polarity"));
   EXPECT_THAT(rules, ::testing::Contains("water_bleeds_outside_basin"));
   EXPECT_THAT(rules, ::testing::Contains("diagonal_wall_unmasked_back"));
+  EXPECT_THAT(rules, ::testing::Contains("diagonal_wall_missing_join_wall"));
 }
 
 TEST(DungeonDoctorTest, AcceptsCeilingFilledWallReturn) {
@@ -1935,14 +1936,24 @@ TEST(DungeonDoctorTest, FlagsDiagonalWallWithoutAlignedCeilingMask) {
   });
   EXPECT_TRUE(HasFindingId(misaligned_se, "diagonal_wall_unmasked_back"));
 
-  // Canonical vanilla ALTTP pairings (room 0x046 NW & SE corners) pass cleanly.
+  // Canonical vanilla ALTTP pairings (room 0x046 NW & SE corners) pass cleanly
+  // when paired with their post-diagonal vertical join wall (0x061 / 0x062).
+  const auto missing_join = RunDoctorFindings({
+      zelda3::RoomObject(0x00D, 2, 10, 1, 0),
+      zelda3::RoomObject(0x0A0, 2, 4, 2, 0),
+  });
+  EXPECT_FALSE(HasFindingId(missing_join, "diagonal_wall_unmasked_back"));
+  EXPECT_TRUE(HasFindingId(missing_join, "diagonal_wall_missing_join_wall"));
+
   const auto canonical = RunDoctorFindings({
       zelda3::RoomObject(0x00D, 2, 10, 1, 0),
       zelda3::RoomObject(0x0A0, 2, 4, 2, 0),
+      zelda3::RoomObject(0x061, 2, 11, 6, 0),
       zelda3::RoomObject(0x010, 23, 25, 1, 0),
       zelda3::RoomObject(0x0A3, 24, 29, 2, 0),
   });
   EXPECT_FALSE(HasFindingId(canonical, "diagonal_wall_unmasked_back"));
+  EXPECT_FALSE(HasFindingId(canonical, "diagonal_wall_missing_join_wall"));
 }
 
 TEST(DungeonNativeChestTest, SetChestItemWritesOnlyTheReceiptByte) {

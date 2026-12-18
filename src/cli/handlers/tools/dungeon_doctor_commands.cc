@@ -82,6 +82,7 @@ constexpr const char* kWallLintRuleIds[] = {
     "swim_stair_water_polarity",
     "water_bleeds_outside_basin",
     "diagonal_wall_unmasked_back",
+    "diagonal_wall_missing_join_wall",
 };
 
 constexpr int kRoomTile8Extent = 64;
@@ -1298,6 +1299,69 @@ void CheckRoomLayoutGeometryLint(Rom* rom, const zelda3::Room& room,
                           room_id, diag.stream_index);
       finding.jump_target = JumpTarget{"dungeon", room_id, first_x, first_y};
       findings->push_back(std::move(finding));
+    }
+
+    // (7) Outer-edge diagonal walls (0x00D..0x010 at x=2 or x+count==62)
+    //     overwrite the fixed RoomLayout vertical coping at their vertical
+    //     junction; ALTTP rooms must redraw a vertical wall face (0x061 on W,
+    //     0x062 on E) AFTER the diagonal to join cleanly without a jagged gap.
+    const bool touches_west_outer = (dir == 0 || dir == 1) && obj.x_ == 2;
+    const bool touches_east_outer =
+        (dir == 2 || dir == 3) && (obj.x_ + count == kRoomTile8Extent - 2);
+    if (touches_west_outer || touches_east_outer) {
+      const int16_t want_wall = touches_west_outer ? 0x061 : 0x062;
+      const int join_x = touches_west_outer ? 2 : 58;
+      int join_y = obj.y_;
+      switch (dir) {
+        case 0:  // NW 0x00D: vertical west join starts at y + 1
+          join_y = obj.y_ + 1;
+          break;
+        case 1:  // SW 0x00E: vertical west join ends at y + 3
+          join_y = obj.y_ + 3;
+          break;
+        case 2:  // NE 0x00F: vertical east join starts at y + count
+          join_y = obj.y_ + count;
+          break;
+        case 3:  // SE 0x010: vertical east join ends at y - count + 4
+          join_y = obj.y_ - count + 4;
+          break;
+      }
+      if (join_y >= 4 && join_y < kRoomTile8Extent - 4) {
+        bool has_post_join = false;
+        for (const auto& other : placed) {
+          if (other.id != want_wall || other.bg != diag.bg ||
+              other.order <= diag.order) {
+            continue;
+          }
+          if (join_x >= other.box.x1 && join_x < other.box.x2 &&
+              join_y >= other.box.y1 && join_y < other.box.y2) {
+            has_post_join = true;
+            break;
+          }
+        }
+        if (!has_post_join) {
+          DiagnosticFinding finding;
+          finding.id = "diagonal_wall_missing_join_wall";
+          finding.severity = DiagnosticSeverity::kWarning;
+          finding.message = absl::StrFormat(
+              "Room 0x%02X outer diagonal wall 0x%03X at (%d,%d) sz=%d lacks "
+              "a post-diagonal %s wall 0x%03X joining (%d,%d)",
+              room_id, diag.id & 0xFFF, obj.x_, obj.y_, obj.size_,
+              touches_west_outer ? "west" : "east", want_wall, join_x, join_y);
+          finding.location = absl::StrFormat("Room 0x%02X", room_id);
+          finding.suggested_action = absl::StrFormat(
+              "Draw wall 0x%03X after diagonal 0x%03X covering (%d,%d) so the "
+              "vertical coping meets the 45-degree coping without a jagged "
+              "step.",
+              want_wall, diag.id & 0xFFF, join_x, join_y);
+          finding.fixable = false;
+          finding.finding_key = absl::StrFormat(
+              "dungeon_doctor.diagonal_wall_missing_join_wall.%03X.%zu",
+              room_id, diag.stream_index);
+          finding.jump_target = JumpTarget{"dungeon", room_id, join_x, join_y};
+          findings->push_back(std::move(finding));
+        }
+      }
     }
   }
 }
