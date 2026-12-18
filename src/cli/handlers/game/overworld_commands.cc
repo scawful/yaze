@@ -4962,6 +4962,8 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
   std::optional<uint32_t> animated_gfx_opt;
   std::optional<uint32_t> subscreen_overlay_opt;
   std::optional<uint32_t> area_specific_bg_color_opt;
+  std::optional<uint32_t> sprite_graphics_opt;
+  std::optional<uint32_t> sprite_palette_opt;
 
   RETURN_IF_ERROR(parse_opt_hex("area-palette", 0xFF, &area_palette_opt));
   RETURN_IF_ERROR(parse_opt_hex("main-palette", 0xFF, &main_palette_opt));
@@ -4971,6 +4973,29 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
       parse_opt_hex("subscreen-overlay", 0xFFFF, &subscreen_overlay_opt));
   RETURN_IF_ERROR(parse_opt_hex("area-specific-bg-color", 0x7FFF,
                                 &area_specific_bg_color_opt));
+  RETURN_IF_ERROR(parse_opt_hex("sprite-graphics", 0xFF, &sprite_graphics_opt));
+  RETURN_IF_ERROR(parse_opt_hex("sprite-palette", 0xFF, &sprite_palette_opt));
+
+  // Optional --phase <0|1|2|all> scopes --sprite-graphics / --sprite-palette.
+  std::vector<int> sprite_phases;
+  if (const auto phase_raw = parser.GetString("phase"); phase_raw.has_value()) {
+    if (!sprite_graphics_opt.has_value() && !sprite_palette_opt.has_value()) {
+      return absl::InvalidArgumentError(
+          "--phase requires --sprite-graphics or --sprite-palette");
+    }
+    const std::string lower = absl::AsciiStrToLower(*phase_raw);
+    if (lower == "all") {
+      sprite_phases = {0, 1, 2};
+    } else if (lower == "0" || lower == "1" || lower == "2") {
+      sprite_phases = {lower[0] - '0'};
+    } else {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "--phase must be 0, 1, 2, or all (got '%s')", *phase_raw));
+    }
+  } else if (sprite_graphics_opt.has_value() ||
+             sprite_palette_opt.has_value()) {
+    sprite_phases = {0, 1, 2};
+  }
 
   const bool do_write = parser.HasFlag("write");
   const bool dry_run_flag = parser.HasFlag("dry-run");
@@ -5130,6 +5155,27 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
   const uint16_t before_subscreen_overlay = target_map->subscreen_overlay();
   const uint16_t before_area_specific_bg_color =
       target_map->area_specific_bg_color();
+  const std::array<uint8_t, 3> before_sprite_graphics = {
+      target_map->sprite_graphics(0), target_map->sprite_graphics(1),
+      target_map->sprite_graphics(2)};
+  const std::array<uint8_t, 3> before_sprite_palette = {
+      target_map->sprite_palette(0), target_map->sprite_palette(1),
+      target_map->sprite_palette(2)};
+
+  // DW/Special maps only store a single sprite_graphics/sprite_palette slot
+  // (phase 0) on ROM; reject explicit phase 1/2 requests on non-LW maps.
+  if (target_map_id >= 0x40 &&
+      (sprite_graphics_opt.has_value() || sprite_palette_opt.has_value())) {
+    if (const auto phase_raw = parser.GetString("phase");
+        phase_raw.has_value() && absl::AsciiStrToLower(*phase_raw) != "all" &&
+        *phase_raw != "0") {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Map 0x%02X (DW/Special) only stores sprite phase 0; pass --phase 0 "
+          "or --phase all",
+          target_map_id));
+    }
+    sprite_phases = {0};
+  }
 
   auto apply_properties = [&](zelda3::OverworldMap* map, bool is_child) {
     if (area_palette_opt.has_value()) {
@@ -5158,6 +5204,24 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
     if (area_specific_bg_color_opt.has_value()) {
       map->set_area_specific_bg_color(
           static_cast<uint16_t>(*area_specific_bg_color_opt));
+    }
+    if (sprite_graphics_opt.has_value()) {
+      const auto val = static_cast<uint8_t>(*sprite_graphics_opt);
+      for (int p : sprite_phases) {
+        map->set_sprite_graphics(p, val);
+        if (is_child) {
+          map->SyncAreaInfoBaselineForSave(2 + p, val);
+        }
+      }
+    }
+    if (sprite_palette_opt.has_value()) {
+      const auto val = static_cast<uint8_t>(*sprite_palette_opt);
+      for (int p : sprite_phases) {
+        map->set_sprite_palette(p, val);
+        if (is_child) {
+          map->SyncAreaInfoBaselineForSave(5 + p, val);
+        }
+      }
     }
   };
 
@@ -5210,7 +5274,8 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
     flags.kSaveGfxGroups = false;
     RETURN_IF_ERROR(overworld.SaveNativeTerrain());
   } else {
-    if (area_palette_opt.has_value() || area_graphics_opt.has_value()) {
+    if (area_palette_opt.has_value() || area_graphics_opt.has_value() ||
+        sprite_graphics_opt.has_value() || sprite_palette_opt.has_value()) {
       RETURN_IF_ERROR(overworld.SaveMapProperties());
     }
     if (main_palette_opt.has_value() || animated_gfx_opt.has_value() ||
@@ -5324,6 +5389,30 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
           phase_label, check_map_id, check_map->area_specific_bg_color(),
           *area_specific_bg_color_opt));
     }
+    if (sprite_graphics_opt.has_value()) {
+      const auto expected = static_cast<uint8_t>(*sprite_graphics_opt);
+      for (int p : sprite_phases) {
+        if (check_map->sprite_graphics(p) != expected) {
+          return absl::DataLossError(absl::StrFormat(
+              "%s: map 0x%02X sprite_graphics[%d] readback 0x%02X != expected "
+              "0x%02X",
+              phase_label, check_map_id, p, check_map->sprite_graphics(p),
+              expected));
+        }
+      }
+    }
+    if (sprite_palette_opt.has_value()) {
+      const auto expected = static_cast<uint8_t>(*sprite_palette_opt);
+      for (int p : sprite_phases) {
+        if (check_map->sprite_palette(p) != expected) {
+          return absl::DataLossError(absl::StrFormat(
+              "%s: map 0x%02X sprite_palette[%d] readback 0x%02X != expected "
+              "0x%02X",
+              phase_label, check_map_id, p, check_map->sprite_palette(p),
+              expected));
+        }
+      }
+    }
     return absl::OkStatus();
   };
 
@@ -5411,6 +5500,18 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
   if (area_specific_bg_color_opt.has_value()) {
     emit_change("area_specific_bg_color", before_area_specific_bg_color,
                 *area_specific_bg_color_opt, 4);
+  }
+  if (sprite_graphics_opt.has_value()) {
+    for (int p : sprite_phases) {
+      emit_change(absl::StrFormat("sprite_graphics_p%d", p),
+                  before_sprite_graphics[p], *sprite_graphics_opt, 2);
+    }
+  }
+  if (sprite_palette_opt.has_value()) {
+    for (int p : sprite_phases) {
+      emit_change(absl::StrFormat("sprite_palette_p%d", p),
+                  before_sprite_palette[p], *sprite_palette_opt, 2);
+    }
   }
   formatter.EndObject();
 

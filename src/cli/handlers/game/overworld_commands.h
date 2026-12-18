@@ -558,15 +558,17 @@ class OverworldSetAreaPropertiesCommandHandler
   std::string GetDescription() const {
     return "Set ZSCustomOverworld or native overworld area properties "
            "(area_palette, main_palette, area_graphics, animated_gfx, "
-           "subscreen_overlay, area_specific_bg_color) on one map (dry-run by "
-           "default). Persists via native Overworld save methods and verifies "
-           "reload";
+           "subscreen_overlay, area_specific_bg_color, sprite_graphics, "
+           "sprite_palette) on one map (dry-run by default). Persists via "
+           "native Overworld save methods and verifies reload";
   }
   std::string GetUsage() const override {
     return "overworld-set-area-properties (--map <hex> | --screen <hex>) "
            "[--area-palette <hex>] [--main-palette <hex>] "
            "[--area-graphics <hex>] [--animated-gfx <hex>] "
            "[--subscreen-overlay <hex>] [--area-specific-bg-color <hex>] "
+           "[--sprite-graphics <hex>] [--sprite-palette <hex>] "
+           "[--phase <0|1|2|all>] "
            "[--sync-children] [--output <new-rom>] [--write] "
            "[--allow-project-rom] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] "
@@ -582,11 +584,14 @@ class OverworldSetAreaPropertiesCommandHandler
         !parser.GetString("area-graphics").has_value() &&
         !parser.GetString("animated-gfx").has_value() &&
         !parser.GetString("subscreen-overlay").has_value() &&
-        !parser.GetString("area-specific-bg-color").has_value()) {
+        !parser.GetString("area-specific-bg-color").has_value() &&
+        !parser.GetString("sprite-graphics").has_value() &&
+        !parser.GetString("sprite-palette").has_value()) {
       return absl::InvalidArgumentError(
           "At least one property flag is required (--area-palette, "
           "--main-palette, --area-graphics, --animated-gfx, "
-          "--subscreen-overlay, or --area-specific-bg-color)");
+          "--subscreen-overlay, --area-specific-bg-color, --sprite-graphics, "
+          "or --sprite-palette)");
     }
     return absl::OkStatus();
   }

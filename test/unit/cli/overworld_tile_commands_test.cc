@@ -2070,7 +2070,8 @@ TEST(OverworldItemEditTest, ListUsesNativeDirectoryAndSecretNames) {
   ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
   handlers::OverworldListItemsCommandHandler list;
   std::string output;
-  const auto status = list.Run({"--screen=0xAB", "--format=json"}, &rom, &output);
+  const auto status =
+      list.Run({"--screen=0xAB", "--format=json"}, &rom, &output);
   ASSERT_TRUE(status.ok()) << status;
   const auto report = nlohmann::json::parse(output).at("Overworld Items");
   ASSERT_EQ(report.at("total_items"), 3);
@@ -5288,6 +5289,16 @@ TEST(OverworldSetAreaPropertiesCommandTest, ValidationErrors) {
   RunAreaPropertiesJson(
       {"--map=0x04", "--area-palette=0x1B", "--write", "--dry-run"}, &rom,
       &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+
+  // --phase without --sprite-graphics / --sprite-palette
+  RunAreaPropertiesJson({"--map=0x04", "--area-palette=0x1B", "--phase=1"},
+                        &rom, &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+
+  // Invalid --phase value
+  RunAreaPropertiesJson({"--map=0x04", "--sprite-graphics=0x2F", "--phase=9"},
+                        &rom, &status);
   EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
 }
 
