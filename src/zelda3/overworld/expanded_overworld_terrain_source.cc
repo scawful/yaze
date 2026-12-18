@@ -185,7 +185,12 @@ PlanSpecialOverworldTerrainImport(const Rom& source,
       for (int x = 0; x < 32; ++x)
         tiles.special_world[map % 8 * 32 + x][map % 64 / 8 * 32 + y] =
             document.maps()[map - 160][y * 32 + x];
-  ASSIGN_OR_RETURN(plan.tile32, PlanOverworldTile32Packing(tiles, 192, 17728));
+  OverworldTile32StableBaseline baseline{original.loaded_tile32_definitions(),
+                                         original.loaded_tile32_pages()};
+  const OverworldTile32StableBaseline* baseline_ptr =
+      original.loaded_tile32_definitions().empty() ? nullptr : &baseline;
+  ASSIGN_OR_RETURN(plan.tile32, PlanOverworldTile32Packing(
+                                    tiles, 192, 17728, nullptr, baseline_ptr));
   ASSIGN_OR_RETURN(plan.terrain, PlanInitialOverworldTerrainImport(
                                      image, destination, plan.tile32.pages));
   return plan;

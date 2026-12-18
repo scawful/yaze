@@ -8,6 +8,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -813,6 +814,9 @@ class Overworld {
     native_authoring_metadata_baseline_.reset();
     staged_native_authoring_metadata_.reset();
     RollbackSavedMapTiles();
+    loaded_tile32_definitions_.clear();
+    loaded_tile32_pages_.clear();
+    loaded_tile32_high_water_ = 0;
     tiles32_.clear();
     tiles32_unique_.clear();
     is_loaded_ = false;
@@ -863,6 +867,12 @@ class Overworld {
   auto mutable_exits() { return &all_exits_; }
   const std::vector<gfx::Tile16>& tiles16() const { return tiles16_; }
   auto tiles32_unique() const { return tiles32_unique_; }
+  std::span<const gfx::Tile32> loaded_tile32_definitions() const {
+    return loaded_tile32_definitions_;
+  }
+  std::span<const std::array<uint16_t, 256>> loaded_tile32_pages() const {
+    return loaded_tile32_pages_;
+  }
   auto mutable_tiles16() { return &tiles16_; }
 
   // OOST v1 per-world Tile16 bank metadata & accessors.
@@ -1175,6 +1185,11 @@ class Overworld {
   std::array<bool, 3> staged_native_authoring_domains_{};
   std::vector<gfx::Tile32> staged_tiles32_unique_;
   std::vector<uint16_t> staged_tiles32_list_;
+  std::vector<gfx::Tile32> loaded_tile32_definitions_;
+  std::vector<std::array<uint16_t, 256>> loaded_tile32_pages_;
+  size_t loaded_tile32_high_water_ = 0;
+  std::vector<gfx::Tile32> staged_tile32_definitions_;
+  std::vector<std::array<uint16_t, 256>> staged_tile32_pages_;
   std::vector<uint8_t> private_loaded_overlays_;
   OverworldMapTiles loaded_map_tiles_;
   bool loaded_map_tiles_valid_ = false;

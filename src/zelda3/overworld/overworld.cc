@@ -1119,6 +1119,12 @@ void Overworld::OrganizeMapTiles(std::vector<uint8_t>& bytes,
     for (int x = 0; x < 16; x++) {
       auto tidD = (uint16_t)((bytes2[ttpos] << 8) + bytes[ttpos]);
       if (int tpos = tidD; tpos < tiles32_unique_.size()) {
+        if (i >= 0 && static_cast<size_t>(i) < loaded_tile32_pages_.size() &&
+            ttpos >= 0 && ttpos < 256) {
+          loaded_tile32_pages_[i][ttpos] = tidD;
+          loaded_tile32_high_water_ = std::max(loaded_tile32_high_water_,
+                                               static_cast<size_t>(tpos) + 1);
+        }
         if (i < kDarkWorldMapIdStart) {
           AssignWorldTiles(x, y, sx, sy, tpos, map_tiles_.light_world);
         } else if (i < kSpecialWorldMapIdStart && i >= kDarkWorldMapIdStart) {
@@ -1133,21 +1139,62 @@ void Overworld::OrganizeMapTiles(std::vector<uint8_t>& bytes,
 }
 
 absl::Status Overworld::DecompressAllMapTilesParallel() {
+  loaded_tile32_definitions_.clear();
+  loaded_tile32_pages_.clear();
+  loaded_tile32_high_water_ = 0;
+  const auto finalize_loaded_tile32_baseline = [this]() {
+    if (oosv_header_.has_value() && oosv_header_->relocated_active() &&
+        rom_ != nullptr) {
+      for (const auto& entry : oosv_header_->entries) {
+        if (!entry.populated || entry.profile.is_backdrop_only()) {
+          continue;
+        }
+        auto decoded = DecodeOosvOverlayTile32(*rom_, entry);
+        if (!decoded.ok()) {
+          continue;
+        }
+        for (uint16_t id : *decoded) {
+          if (id < tiles32_unique_.size()) {
+            loaded_tile32_high_water_ = std::max(loaded_tile32_high_water_,
+                                                 static_cast<size_t>(id) + 1);
+          }
+        }
+      }
+    }
+    if (loaded_tile32_high_water_ > 0 &&
+        loaded_tile32_high_water_ <= tiles32_unique_.size()) {
+      loaded_tile32_definitions_.assign(
+          tiles32_unique_.begin(),
+          tiles32_unique_.begin() + loaded_tile32_high_water_);
+    } else {
+      loaded_tile32_definitions_.clear();
+      loaded_tile32_pages_.clear();
+      loaded_tile32_high_water_ = 0;
+    }
+  };
   if (descriptor_layout_.presence == rom::LyraLayoutPresence::kValid &&
       rom::IsNativeSpecialOverworldLayout(descriptor_layout_)) {
+    loaded_tile32_pages_.assign(descriptor_layout_.capacity, {});
     for (int map = 0; map < descriptor_layout_.capacity; ++map) {
       const auto page = rom::LyraMapTile32(descriptor_layout_, rom_->data(),
                                            rom_->size(), map);
       if (!page)
         return absl::FailedPreconditionError(
             "Native special-overworld terrain stream is invalid");
+      loaded_tile32_pages_[map] = *page;
       const int local = map % 64;
       auto& world = SelectWorldBlockset(WorldForOverworldMap(map));
       for (int y = 0; y < 16; ++y)
-        for (int x = 0; x < 16; ++x)
-          AssignWorldTiles(x, y, local % 8, local / 8, (*page)[y * 16 + x],
-                           world);
+        for (int x = 0; x < 16; ++x) {
+          const uint16_t tid = (*page)[y * 16 + x];
+          if (tid < tiles32_unique_.size()) {
+            loaded_tile32_high_water_ = std::max(loaded_tile32_high_water_,
+                                                 static_cast<size_t>(tid) + 1);
+          }
+          AssignWorldTiles(x, y, local % 8, local / 8, tid, world);
+        }
     }
+    finalize_loaded_tile32_baseline();
     return absl::OkStatus();
   }
   const auto get_ow_map_gfx_ptr = [this](int index, uint32_t map_ptr) {
@@ -1179,6 +1226,7 @@ absl::Status Overworld::DecompressAllMapTilesParallel() {
     ptr_low_base = resolved_layout_.terrain_low_table_pc.value;
   }
 
+  loaded_tile32_pages_.assign(resolved_layout_.materialized_model_slots, {});
   for (int i = 0; i < resolved_layout_.materialized_model_slots; i++) {
     // Guard: skip building tail special maps unless expansion is available
     if (!allow_special_tail &&
@@ -1261,6 +1309,7 @@ absl::Status Overworld::DecompressAllMapTilesParallel() {
     }
   }
 
+  finalize_loaded_tile32_baseline();
   return absl::OkStatus();
 }
 
@@ -2291,6 +2340,11 @@ void Overworld::CommitSavedMapTiles() {
     tiles32_unique_ = std::move(staged_tiles32_unique_);
     tiles32_list_ = std::move(staged_tiles32_list_);
   }
+  if (!staged_tile32_definitions_.empty()) {
+    loaded_tile32_definitions_ = std::move(staged_tile32_definitions_);
+    loaded_tile32_pages_ = std::move(staged_tile32_pages_);
+    loaded_tile32_high_water_ = loaded_tile32_definitions_.size();
+  }
   staged_map_tiles_ = OverworldMapTiles{};
   staged_map_tiles_valid_ = false;
 }
@@ -2311,6 +2365,8 @@ void Overworld::RollbackSavedMapTiles() {
   staged_map_tiles_valid_ = false;
   staged_tiles32_unique_.clear();
   staged_tiles32_list_.clear();
+  staged_tile32_definitions_.clear();
+  staged_tile32_pages_.clear();
 }
 
 absl::Status Overworld::SaveOverworldMaps() {
@@ -3247,9 +3303,21 @@ absl::Status Overworld::SaveNativeTerrain() {
   }
   std::vector<gfx::Tile32> definitions;
   std::vector<uint16_t> indices;
+  std::vector<gfx::Tile32> next_baseline_defs;
+  std::vector<OverworldTerrainPage> next_baseline_pages;
   if (changed_maps) {
-    ASSIGN_OR_RETURN(auto packing, PlanOverworldTile32Packing(
-                                       map_tiles_, layout.capacity, 17728));
+    OverworldTile32StableBaseline baseline{loaded_tile32_definitions_,
+                                           loaded_tile32_pages_};
+    const OverworldTile32StableBaseline* baseline_ptr =
+        loaded_tile32_definitions_.empty() ? nullptr : &baseline;
+    ASSIGN_OR_RETURN(auto packing,
+                     PlanOverworldTile32Packing(map_tiles_, layout.capacity,
+                                                17728, nullptr, baseline_ptr));
+    const size_t active_defs =
+        std::min(packing.active_definition_count, packing.definitions.size());
+    next_baseline_defs.assign(packing.definitions.begin(),
+                              packing.definitions.begin() + active_defs);
+    next_baseline_pages = packing.pages;
     definitions = std::move(packing.definitions);
     for (const auto& page : packing.pages)
       indices.insert(indices.end(), page.begin(), page.end());
@@ -3295,6 +3363,8 @@ absl::Status Overworld::SaveNativeTerrain() {
   }
   staged_tiles32_unique_ = std::move(definitions);
   staged_tiles32_list_ = std::move(indices);
+  staged_tile32_definitions_ = std::move(next_baseline_defs);
+  staged_tile32_pages_ = std::move(next_baseline_pages);
   return absl::OkStatus();
 }
 
@@ -3311,16 +3381,25 @@ absl::Status Overworld::CreateTile32Tilemap() {
                    ResolveMap32StorageLayout(*rom(), version_constants(),
                                              layout_inspect_options_));
 
+  OverworldTile32StableBaseline baseline{loaded_tile32_definitions_,
+                                         loaded_tile32_pages_};
+  const OverworldTile32StableBaseline* baseline_ptr =
+      loaded_tile32_definitions_.empty() ? nullptr : &baseline;
   std::vector<gfx::Tile32> overflow_definitions;
   auto packing = PlanOverworldTile32Packing(
       map_tiles_, materialized_map_count(), storage_layout.definition_capacity,
-      &overflow_definitions);
+      &overflow_definitions, baseline_ptr);
   if (!packing.ok()) {
     if (packing.status().code() == absl::StatusCode::kResourceExhausted) {
       tiles32_unique_ = std::move(overflow_definitions);
     }
     return packing.status();
   }
+  const size_t active_defs =
+      std::min(packing->active_definition_count, packing->definitions.size());
+  staged_tile32_definitions_.assign(packing->definitions.begin(),
+                                    packing->definitions.begin() + active_defs);
+  staged_tile32_pages_ = packing->pages;
   tiles32_unique_ = std::move(packing->definitions);
   for (const auto& page : packing->pages)
     tiles32_list_.insert(tiles32_list_.end(), page.begin(), page.end());

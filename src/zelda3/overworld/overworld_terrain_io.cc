@@ -117,15 +117,47 @@ void AddWrite(OverworldTerrainSavePlan* plan, std::vector<uint8_t>* staged,
 
 }  // namespace
 
+namespace {
+
+void EncodeTile32Quadrants(OverworldTile32Packing* plan) {
+  for (int q = 0; q < 4; ++q) {
+    auto& bytes = plan->quadrant_bytes[q];
+    bytes.clear();
+    bytes.reserve(plan->definitions.size() / 4 * 6);
+    for (size_t i = 0; i < plan->definitions.size(); i += 4) {
+      std::array<uint16_t, 4> values;
+      for (size_t n = 0; n < 4; ++n) {
+        const auto& t = plan->definitions[i + n];
+        const std::array<uint16_t, 4> quadrants = {t.tile0_, t.tile1_, t.tile2_,
+                                                   t.tile3_};
+        values[n] = quadrants[q];
+        bytes.push_back(static_cast<uint8_t>(values[n]));
+      }
+      bytes.push_back(((values[0] >> 4) & 0xF0) | ((values[1] >> 8) & 0xF));
+      bytes.push_back(((values[2] >> 4) & 0xF0) | ((values[3] >> 8) & 0xF));
+    }
+  }
+}
+
+}  // namespace
+
 absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
     const OverworldMapTiles& tiles, int map_count, size_t definition_capacity) {
   return PlanOverworldTile32Packing(tiles, map_count, definition_capacity,
-                                    nullptr);
+                                    nullptr, nullptr);
 }
 
 absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
     const OverworldMapTiles& tiles, int map_count, size_t definition_capacity,
     std::vector<gfx::Tile32>* overflow_definitions) {
+  return PlanOverworldTile32Packing(tiles, map_count, definition_capacity,
+                                    overflow_definitions, nullptr);
+}
+
+absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
+    const OverworldMapTiles& tiles, int map_count, size_t definition_capacity,
+    std::vector<gfx::Tile32>* overflow_definitions,
+    const OverworldTile32StableBaseline* baseline) {
   if ((map_count != 160 && map_count != 192) || definition_capacity < 4 ||
       definition_capacity > 65536)
     return absl::InvalidArgumentError("Invalid Tile32 packing capacity");
@@ -158,6 +190,67 @@ absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
         packed.push_back(tile.GetPackedValue());
       }
   }
+
+  // Append-only stable packing: when a ROM baseline is supplied and appending
+  // newly introduced Tile32s fits within definition_capacity, preserve every
+  // baseline slot [0, prefix_len) in place so external Tile32 ID references
+  // (e.g. OOSV subscreen overlays) never shift and untouched maps stay
+  // byte-identical. Fall back to compact packing only if append-only exceeds
+  // capacity.
+  if (baseline != nullptr && !baseline->definitions.empty() &&
+      baseline->definitions.size() <= definition_capacity) {
+    const size_t prefix_len = baseline->definitions.size();
+    std::map<uint64_t, uint16_t> stable_ids;
+    for (size_t i = 0; i < prefix_len; ++i) {
+      const auto& def = baseline->definitions[i];
+      if (def.tile0_ < 4096 && def.tile1_ < 4096 && def.tile2_ < 4096 &&
+          def.tile3_ < 4096) {
+        stable_ids.emplace(def.GetPackedValue(), static_cast<uint16_t>(i));
+      }
+    }
+    std::set<uint64_t> new_unique;
+    for (uint64_t pv : packed) {
+      if (stable_ids.find(pv) == stable_ids.end()) {
+        new_unique.insert(pv);
+      }
+    }
+    const size_t appended_active = prefix_len + new_unique.size();
+    const size_t appended_aligned = (appended_active + 3) / 4 * 4;
+    if (appended_aligned <= definition_capacity) {
+      OverworldTile32Packing plan;
+      plan.definitions.reserve(appended_aligned);
+      plan.definitions.insert(plan.definitions.end(),
+                              baseline->definitions.begin(),
+                              baseline->definitions.end());
+      for (uint64_t pv : new_unique) {
+        stable_ids.emplace(pv, static_cast<uint16_t>(plan.definitions.size()));
+        plan.definitions.emplace_back(pv);
+      }
+      plan.active_definition_count = plan.definitions.size();
+      while (plan.definitions.size() % 4)
+        plan.definitions.emplace_back(0, 0, 0, 0);
+      plan.pages.resize(map_count);
+      for (int map = 0; map < map_count; ++map) {
+        const bool has_prev_page =
+            static_cast<size_t>(map) < baseline->pages.size();
+        for (int cell = 0; cell < 256; ++cell) {
+          const uint64_t pv = packed[static_cast<size_t>(map) * 256 + cell];
+          if (has_prev_page) {
+            const uint16_t prev_id = baseline->pages[map][cell];
+            if (prev_id < prefix_len &&
+                baseline->definitions[prev_id].GetPackedValue() == pv) {
+              plan.pages[map][cell] = prev_id;
+              continue;
+            }
+          }
+          plan.pages[map][cell] = stable_ids.at(pv);
+        }
+      }
+      EncodeTile32Quadrants(&plan);
+      return plan;
+    }
+  }
+
   const std::set<uint64_t> unique(packed.begin(), packed.end());
   const size_t aligned_count = (unique.size() + 3) / 4 * 4;
   if (aligned_count > definition_capacity) {
@@ -179,27 +272,13 @@ absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
     ids.emplace(value, static_cast<uint16_t>(plan.definitions.size()));
     plan.definitions.emplace_back(value);
   }
+  plan.active_definition_count = plan.definitions.size();
   while (plan.definitions.size() % 4)
     plan.definitions.emplace_back(0, 0, 0, 0);
   plan.pages.resize(map_count);
   for (size_t i = 0; i < packed.size(); ++i)
     plan.pages[i / 256][i % 256] = ids.at(packed[i]);
-  for (int q = 0; q < 4; ++q) {
-    auto& bytes = plan.quadrant_bytes[q];
-    bytes.reserve(plan.definitions.size() / 4 * 6);
-    for (size_t i = 0; i < plan.definitions.size(); i += 4) {
-      std::array<uint16_t, 4> values;
-      for (size_t n = 0; n < 4; ++n) {
-        const auto& t = plan.definitions[i + n];
-        const std::array<uint16_t, 4> quadrants = {t.tile0_, t.tile1_, t.tile2_,
-                                                   t.tile3_};
-        values[n] = quadrants[q];
-        bytes.push_back(static_cast<uint8_t>(values[n]));
-      }
-      bytes.push_back(((values[0] >> 4) & 0xF0) | ((values[1] >> 8) & 0xF));
-      bytes.push_back(((values[2] >> 4) & 0xF0) | ((values[3] >> 8) & 0xF));
-    }
-  }
+  EncodeTile32Quadrants(&plan);
   return plan;
 }
 

@@ -22,9 +22,22 @@ struct OverworldMapTiles;
 // first expanded-map import. Four definitions share each packed 6-byte row.
 struct OverworldTile32Packing {
   std::vector<gfx::Tile32> definitions;
+  // Unpadded number of meaningful definitions before 4-slot alignment padding.
+  size_t active_definition_count = 0;
   std::vector<OverworldTerrainPage> pages;
   std::array<std::vector<uint8_t>, 4> quadrant_bytes;
 };
+
+// Optional ROM-loaded Tile32 baseline used to keep existing Tile32 IDs stable
+// across saves (append-only packing). Preserving indices [0, definitions.size())
+// prevents external Tile32 consumers such as Oracle's OOSV subscreen overlays
+// (ov_*_{high,low}.bin) from shifting when a new Tile32 is added, and keeps
+// untouched map streams byte-identical.
+struct OverworldTile32StableBaseline {
+  std::span<const gfx::Tile32> definitions;
+  std::span<const OverworldTerrainPage> pages;
+};
+
 absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
     const OverworldMapTiles& tiles, int map_count, size_t definition_capacity);
 // When the dictionary exceeds definition_capacity, the status is
@@ -34,6 +47,10 @@ absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
 absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
     const OverworldMapTiles& tiles, int map_count, size_t definition_capacity,
     std::vector<gfx::Tile32>* overflow_definitions);
+absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
+    const OverworldMapTiles& tiles, int map_count, size_t definition_capacity,
+    std::vector<gfx::Tile32>* overflow_definitions,
+    const OverworldTile32StableBaseline* baseline);
 
 struct OverworldTerrainPointerTables {
   uint32_t high_table_pc = 0;

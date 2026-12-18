@@ -177,6 +177,98 @@ TEST(OverworldTile32PackingTest,
   EXPECT_EQ(tiles.light_world[31][31], 4096);
 }
 
+TEST(OverworldTile32PackingTest,
+     StableBaselinePreservesExistingIdsAndAppendsNewDefinitions) {
+  OverworldMapTiles tiles;
+  tiles.light_world.assign(256, std::vector<uint16_t>(256, 100));
+  tiles.dark_world.assign(256, std::vector<uint16_t>(256, 200));
+  tiles.special_world.assign(256, std::vector<uint16_t>(128, 300));
+
+  // Baseline definitions:
+  //   0: LW fill (100,100,100,100)
+  //   1: DW fill (200,200,200,200)
+  //   2: Unreferenced OOSV overlay tile (500,501,502,503) — NOT in any map!
+  //   3: SW fill (300,300,300,300)
+  //   4: Duplicate of DW fill (200,200,200,200) referenced by map 65
+  const std::vector<gfx::Tile32> base_defs = {
+      gfx::Tile32(100, 100, 100, 100), gfx::Tile32(200, 200, 200, 200),
+      gfx::Tile32(500, 501, 502, 503), gfx::Tile32(300, 300, 300, 300),
+      gfx::Tile32(200, 200, 200, 200),
+  };
+  std::vector<OverworldTerrainPage> base_pages(160);
+  for (int m = 0; m < 64; ++m)
+    base_pages[m].fill(0);
+  for (int m = 64; m < 128; ++m)
+    base_pages[m].fill(m == 65 ? 4 : 1);
+  for (int m = 128; m < 160; ++m)
+    base_pages[m].fill(3);
+
+  // Edit map 0 cell (0,0) to a new Tile32 whose packed value sorts EARLIER
+  // than every baseline definition (tile3 == 1 < 100).
+  tiles.light_world[0][0] = 1;
+  tiles.light_world[1][0] = 2;
+  tiles.light_world[0][1] = 3;
+  tiles.light_world[1][1] = 1;
+
+  const OverworldTile32StableBaseline baseline{base_defs, base_pages};
+  const auto plan =
+      PlanOverworldTile32Packing(tiles, 160, 17728, nullptr, &baseline);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+
+  // All 5 baseline definitions (including unreferenced OOSV slot 2) stay fixed
+  // at their original indices; the new Tile32 appends at index 5.
+  ASSERT_EQ(plan->active_definition_count, 6u);
+  ASSERT_EQ(plan->definitions.size(), 8u);
+  for (size_t i = 0; i < base_defs.size(); ++i) {
+    EXPECT_EQ(plan->definitions[i].GetPackedValue(),
+              base_defs[i].GetPackedValue())
+        << "Baseline slot " << i << " shifted!";
+  }
+  EXPECT_EQ(plan->definitions[5].GetPackedValue(),
+            gfx::Tile32(1, 2, 3, 1).GetPackedValue());
+
+  // Edited cell gets the appended ID; all untouched maps stay byte-identical
+  // (including map 65 retaining duplicate slot 4).
+  EXPECT_EQ(plan->pages[0][0], 5u);
+  EXPECT_EQ(plan->pages[0][1], 0u);
+  for (int m = 1; m < 160; ++m) {
+    EXPECT_EQ(plan->pages[m], base_pages[m]) << "Untouched map " << m;
+  }
+
+  // Second consecutive save using active_definition_count wastes 0 pad slots.
+  std::vector<gfx::Tile32> defs2(
+      plan->definitions.begin(),
+      plan->definitions.begin() + plan->active_definition_count);
+  tiles.light_world[2][0] = 4;
+  tiles.light_world[3][0] = 5;
+  tiles.light_world[2][1] = 6;
+  tiles.light_world[3][1] = 2;
+  const OverworldTile32StableBaseline baseline2{defs2, plan->pages};
+  const auto plan2 =
+      PlanOverworldTile32Packing(tiles, 160, 17728, nullptr, &baseline2);
+  ASSERT_TRUE(plan2.ok()) << plan2.status();
+  EXPECT_EQ(plan2->active_definition_count, 7u);
+  EXPECT_EQ(plan2->definitions[6].GetPackedValue(),
+            gfx::Tile32(4, 5, 6, 2).GetPackedValue());
+  EXPECT_EQ(plan2->pages[0][0], 5u);
+  EXPECT_EQ(plan2->pages[0][1], 6u);
+
+  // Tight capacity where append-only (7 -> 8) exceeds capacity (4) falls back
+  // to compact packing cleanly when unique count fits.
+  OverworldMapTiles compact_tiles;
+  compact_tiles.light_world.assign(256, std::vector<uint16_t>(256, 100));
+  compact_tiles.dark_world.assign(256, std::vector<uint16_t>(256, 200));
+  compact_tiles.special_world.assign(256, std::vector<uint16_t>(128, 300));
+  compact_tiles.light_world[0][0] = 1;
+  compact_tiles.light_world[1][0] = 2;
+  compact_tiles.light_world[0][1] = 3;
+  compact_tiles.light_world[1][1] = 1;
+  const auto compact_plan =
+      PlanOverworldTile32Packing(compact_tiles, 160, 4, nullptr, &baseline);
+  ASSERT_TRUE(compact_plan.ok()) << compact_plan.status();
+  EXPECT_EQ(compact_plan->definitions.size(), 4u);
+}
+
 TEST(SpecialOverworldTerrainImportTest,
      RealLegacyTerrainAndAssignedDocumentSharePackingAndGeometry) {
   const char* path = std::getenv("YAZE_TEST_ROM_OOS");
