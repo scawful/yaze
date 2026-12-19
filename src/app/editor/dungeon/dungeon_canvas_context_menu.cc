@@ -373,9 +373,10 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
         [&interaction]() { (void)interaction.HandleCopySelected(); },
         gui::FormatCtrlShortcut(ImGuiKey_C));
     items.push_back(paste_item());
-    items.emplace_back("Duplicate", ICON_MD_FILE_COPY, [&interaction]() {
-      (void)interaction.HandleDuplicateSelected();
-    });
+    items.emplace_back(
+        "Duplicate", ICON_MD_FILE_COPY,
+        [&interaction]() { (void)interaction.HandleDuplicateSelected(); },
+        gui::FormatCtrlShortcut(ImGuiKey_D));
     items.push_back(gui::CanvasMenuItem::Destructive(
         "Delete", ICON_MD_DELETE,
         [&interaction]() { (void)interaction.HandleDeleteSelected(); },

@@ -358,7 +358,8 @@ void Tile16Editor::HandleKeyboardShortcuts() {
 
   // Editing shortcuts (only fire without Ctrl/Cmd/Alt to avoid mode errors)
   if (bare_key) {
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete) ||
+        ImGui::IsKeyPressed(ImGuiKey_Backspace)) {
       status_ = ClearTile16();
     }
     if (ImGui::IsKeyPressed(ImGuiKey_H)) {

@@ -3825,8 +3825,8 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap,
       thumbnail.Contains(io.MouseClickedPos[0]) &&
       io.MouseDragMaxDistanceSqr[0] <
           io.MouseDragThreshold * io.MouseDragThreshold) {
-    if (ImGui::GetIO().KeyCtrl) {
-      // Ctrl+click for multi-select
+    if (ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeySuper) {
+      // Cmd/Ctrl+click for multi-select
       if (is_multi_selected) {
         state_->selected_sheets.erase(static_cast<uint16_t>(sheet_id));
       } else {

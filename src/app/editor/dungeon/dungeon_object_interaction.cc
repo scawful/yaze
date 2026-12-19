@@ -1006,17 +1006,28 @@ void DungeonObjectInteraction::SendSelectedBackward() {
 }
 
 void DungeonObjectInteraction::HandleLayerKeyboardShortcuts() {
-  // Only process if we have selected objects
-  if (!selection_.HasSelection())
-    return;
-
   // Only when not typing in a text field
   if (ImGui::IsAnyItemActive())
     return;
 
+  const auto& io = ImGui::GetIO();
+  const bool primary = io.KeyCtrl || io.KeySuper;
+
+  // Cmd/Ctrl+D duplicates selected objects, sprites, items, or doors without
+  // disturbing the clipboard.
+  if (primary && !io.KeyShift && !io.KeyAlt &&
+      ImGui::IsKeyPressed(ImGuiKey_D, false) &&
+      (selection_.HasSelection() || entity_coordinator_.HasEntitySelection())) {
+    (void)HandleDuplicateSelected();
+    return;
+  }
+
+  // Remaining layer & z-order shortcuts apply to selected tile objects.
+  if (!selection_.HasSelection())
+    return;
+
   // Modified digits belong to editor/window shortcuts, not object placement.
   // The third room stream is unavailable to torches/pushable blocks.
-  const auto& io = ImGui::GetIO();
   if (io.KeyMods == ImGuiMod_None) {
     if (ImGui::IsKeyPressed(ImGuiKey_1)) {
       SendSelectedToLayer(0);  // Primary stream / upper layer (BG1)
@@ -1028,15 +1039,15 @@ void DungeonObjectInteraction::HandleLayerKeyboardShortcuts() {
   }
 
   // Object ordering shortcuts
-  // Ctrl+Shift+] = Bring to Front, Ctrl+Shift+[ = Send to Back
-  // Ctrl+] = Bring Forward, Ctrl+[ = Send Backward
-  if (io.KeyCtrl && io.KeyShift) {
+  // Cmd/Ctrl+Shift+] = Bring to Front, Cmd/Ctrl+Shift+[ = Send to Back
+  // Cmd/Ctrl+] = Bring Forward, Cmd/Ctrl+[ = Send Backward
+  if (primary && io.KeyShift && !io.KeyAlt) {
     if (ImGui::IsKeyPressed(ImGuiKey_RightBracket)) {
       SendSelectedToFront();
     } else if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket)) {
       SendSelectedToBack();
     }
-  } else if (io.KeyCtrl) {
+  } else if (primary && !io.KeyAlt) {
     if (ImGui::IsKeyPressed(ImGuiKey_RightBracket)) {
       BringSelectedForward();
     } else if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket)) {

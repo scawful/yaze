@@ -490,8 +490,8 @@ void SpriteEditor::HandleEditorShortcuts() {
     HandleSelectedTileKeyboardNudge();
   }
 
-  // Vanilla sprite navigation (Ctrl+Up/Down exclusively in Vanilla mode).
-  if (vanilla_focused && io.KeyCtrl && !io.KeyAlt && !io.KeySuper &&
+  // Vanilla sprite navigation (Cmd/Ctrl+Up/Down exclusively in Vanilla mode).
+  if (vanilla_focused && (io.KeyCtrl || io.KeySuper) && !io.KeyAlt &&
       !io.KeyShift) {
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false) &&
         current_sprite_id_ > 0) {

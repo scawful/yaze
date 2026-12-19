@@ -402,7 +402,7 @@ void PianoRollView::DrawRollCanvas(MusicSong* song, const RollPalette& palette,
   if (hovered) {
     float wheel = ImGui::GetIO().MouseWheel;
     if (wheel != 0.0f) {
-      bool ctrl = ImGui::GetIO().KeyCtrl;
+      bool ctrl = ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeySuper;
       bool shift = ImGui::GetIO().KeyShift;
       if (ctrl) {
         float old_ppt = pixels_per_tick_;
