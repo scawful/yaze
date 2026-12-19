@@ -10,6 +10,7 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "cli/handlers/agent/agent_backend_commands.h"
+#include "cli/service/ai/cli_harness_service.h"
 #include "cli/service/ai/provider_ids.h"
 #include "cli/service/command_registry.h"
 #include "nlohmann/json.hpp"
@@ -233,6 +234,101 @@ TEST(AgentBackendCommandTest, RegistersBackendCommands) {
   EXPECT_NE(CommandRegistry::Instance().Get("agent-ask"), nullptr);
   RegisterAgentBackendCommands();
   EXPECT_NE(CommandRegistry::Instance().Get("agent-backends"), nullptr);
+}
+
+TEST(OpenAiStreamingTest, ParsesSseDeltasAndStreamsChunksWithCancellation) {
+  EXPECT_FALSE(ParseOpenAiSseDataLine("").has_value());
+  EXPECT_FALSE(ParseOpenAiSseDataLine(": keep-alive").has_value());
+  const auto done = ParseOpenAiSseDataLine("data: [DONE]");
+  ASSERT_TRUE(done.has_value());
+  EXPECT_TRUE(done->done);
+
+  const auto content_delta = ParseOpenAiSseDataLine(
+      R"(data: {"model":"qwen2.5","choices":[{"delta":{"content":"Room 0x65","reasoning_content":"checking"},"finish_reason":null}]})");
+  ASSERT_TRUE(content_delta.has_value());
+  EXPECT_EQ(content_delta->model, "qwen2.5");
+  EXPECT_EQ(content_delta->content, "Room 0x65");
+  EXPECT_EQ(content_delta->reasoning, "checking");
+  EXPECT_FALSE(content_delta->done);
+
+  OpenAiCompatibleConfig cfg;
+  cfg.provider = kProviderOllama;
+  cfg.model = "qwen2.5";
+  cfg.base_url = "http://127.0.0.1:11434";
+  cfg.transport =
+      [](const OpenAiHttpRequest& req) -> absl::StatusOr<OpenAiHttpResponse> {
+    const std::string sse =
+        "data: "
+        "{\"model\":\"qwen2.5\",\"choices\":[{\"delta\":{\"reasoning_content\":"
+        "\"trace \"}}]}\n\n"
+        "data: "
+        "{\"model\":\"qwen2.5\",\"choices\":[{\"delta\":{\"content\":\"Inspect "
+        "room 0x65.\\n\"}}]}\n\n"
+        "data: "
+        "{\"model\":\"qwen2.5\",\"choices\":[{\"delta\":{\"content\":\"```"
+        "\\nz3ed dungeon-describe-room --room=0x65\\n```\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    if (req.on_body_chunk) {
+      // Deliver in split chunks across line boundaries to exercise buffering.
+      const size_t mid = sse.size() / 2;
+      EXPECT_TRUE(req.on_body_chunk(absl::string_view(sse).substr(0, mid)));
+      EXPECT_TRUE(req.on_body_chunk(absl::string_view(sse).substr(mid)));
+    }
+    return OpenAiHttpResponse{.status_code = 200, .body = sse};
+  };
+
+  OpenAiCompatibleService service(cfg);
+  std::vector<std::string> streamed_chunks;
+  std::vector<agent::ChatMessage> history = {
+      {.sender = agent::ChatMessage::Sender::kUser,
+       .message = "Inspect room 0x65"},
+  };
+  auto resp_or = service.GenerateResponseStreaming(
+      history,
+      [&](absl::string_view chunk) { streamed_chunks.emplace_back(chunk); });
+  ASSERT_TRUE(resp_or.ok()) << resp_or.status();
+  ASSERT_EQ(streamed_chunks.size(), 2u);
+  EXPECT_EQ(streamed_chunks[0], "Inspect room 0x65.\n");
+  EXPECT_THAT(resp_or->text_response, testing::HasSubstr("room 0x65"));
+  EXPECT_EQ(resp_or->reasoning, "trace ");
+  ASSERT_FALSE(resp_or->commands.empty());
+  EXPECT_EQ(resp_or->commands[0], "dungeon-describe-room --room=0x65");
+
+  // Mid-stream cancellation aborts immediately with CancelledError.
+  std::atomic<bool> cancel{false};
+  cfg.cancel_requested = &cancel;
+  cfg.transport =
+      [&](const OpenAiHttpRequest& req) -> absl::StatusOr<OpenAiHttpResponse> {
+    if (req.on_body_chunk) {
+      const std::string c1 =
+          "data: {\"choices\":[{\"delta\":{\"content\":\"part1\"}}]}\n";
+      EXPECT_TRUE(req.on_body_chunk(c1));
+      cancel.store(true);
+      const std::string c2 =
+          "data: {\"choices\":[{\"delta\":{\"content\":\"part2\"}}]}\n";
+      EXPECT_FALSE(req.on_body_chunk(c2));
+    }
+    return OpenAiHttpResponse{.status_code = 200, .body = ""};
+  };
+  OpenAiCompatibleService cancel_service(cfg);
+  auto cancelled_or = cancel_service.GenerateResponseStreaming(history, {});
+  EXPECT_TRUE(absl::IsCancelled(cancelled_or.status()));
+}
+
+TEST(CliHarnessStreamingTest, ExtractsJsonlAndPlainTextStreamLines) {
+  EXPECT_EQ(
+      ExtractCliHarnessStreamLineText(
+          R"({"type":"content_block_delta","delta":{"type":"text_delta","text":"Checking room 0x65"}})"),
+      "Checking room 0x65");
+  EXPECT_EQ(
+      ExtractCliHarnessStreamLineText(
+          R"({"type":"item.completed","item":{"type":"agent_message","text":"Map 0x28 exits verified"}})"),
+      "Map 0x28 exits verified\n");
+  EXPECT_EQ(ExtractCliHarnessStreamLineText(
+                R"({"type":"session.started","session_id":"abc"})"),
+            "");
+  EXPECT_EQ(ExtractCliHarnessStreamLineText("plain output line"),
+            "plain output line\n");
 }
 
 }  // namespace

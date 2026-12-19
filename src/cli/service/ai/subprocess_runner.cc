@@ -204,7 +204,8 @@ bool SetNonBlocking(int fd) {
 }
 
 void DrainFd(int fd, std::string* out, size_t max_bytes, bool* eof,
-             bool* truncated = nullptr) {
+             bool* truncated = nullptr,
+             const std::function<void(absl::string_view)>* on_chunk = nullptr) {
   std::array<char, 4096> buffer{};
   while (true) {
     const ssize_t n = ::read(fd, buffer.data(), buffer.size());
@@ -214,6 +215,9 @@ void DrainFd(int fd, std::string* out, size_t max_bytes, bool* eof,
       const size_t copy_len = std::min(avail, static_cast<size_t>(n));
       if (copy_len > 0) {
         out->append(buffer.data(), copy_len);
+        if (on_chunk != nullptr && *on_chunk) {
+          (*on_chunk)(absl::string_view(buffer.data(), copy_len));
+        }
       }
       if (copy_len < static_cast<size_t>(n) && truncated != nullptr) {
         *truncated = true;
@@ -624,6 +628,9 @@ absl::StatusOr<SubprocessResult> RunSubprocess(
       const size_t copy_len = std::min(avail, static_cast<size_t>(read_bytes));
       if (copy_len > 0) {
         dst->append(buf.data(), copy_len);
+        if (dst == &result.stdout_output && options.on_stdout_chunk) {
+          options.on_stdout_chunk(absl::string_view(buf.data(), copy_len));
+        }
       }
       if (copy_len < static_cast<size_t>(read_bytes)) {
         result.output_truncated = true;
@@ -1137,7 +1144,7 @@ absl::StatusOr<SubprocessResult> RunSubprocess(
         if (stdout_idx >= 0 && fds[stdout_idx].revents != 0) {
           DrainFd(stdout_pipe[0], &result.stdout_output,
                   options.max_output_bytes, &stdout_eof,
-                  &result.output_truncated);
+                  &result.output_truncated, &options.on_stdout_chunk);
         }
         if (stderr_idx >= 0 && fds[stderr_idx].revents != 0) {
           DrainFd(stderr_pipe[0], &result.stderr_output,

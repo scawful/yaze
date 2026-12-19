@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,9 @@ struct SubprocessOptions {
   // Optional out-pointer populated with captured stdout/stderr/timing even when
   // RunSubprocess returns DeadlineExceededError or CancelledError.
   SubprocessResult* partial_result = nullptr;
+  // Optional incremental stdout observer called on the RunSubprocess thread as
+  // stdout bytes arrive (never invoked concurrently).
+  std::function<void(absl::string_view)> on_stdout_chunk;
 };
 
 // Expands a leading "~/" or exact "~" using HOME (or USERPROFILE on Windows).

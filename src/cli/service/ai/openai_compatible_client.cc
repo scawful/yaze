@@ -453,9 +453,21 @@ absl::StatusOr<OpenAiHttpResponse> DefaultOpenAiHttp(
       headers.emplace(key, value);
     }
     httplib::Result result;
+    std::string streamed_body;
     if (absl::EqualsIgnoreCase(request.method, "POST")) {
-      result =
-          client.Post(parsed.path, headers, request.body, "application/json");
+      if (request.on_body_chunk) {
+        result = client.Post(
+            parsed.path, headers, request.body, "application/json",
+            [&](const char* data, size_t len) -> bool {
+              if (streamed_body.size() < 4 * 1024 * 1024) {
+                streamed_body.append(data, len);
+              }
+              return request.on_body_chunk(absl::string_view(data, len));
+            });
+      } else {
+        result =
+            client.Post(parsed.path, headers, request.body, "application/json");
+      }
     } else {
       result = client.Get(parsed.path, headers);
     }
@@ -465,7 +477,8 @@ absl::StatusOr<OpenAiHttpResponse> DefaultOpenAiHttp(
     }
     OpenAiHttpResponse response;
     response.status_code = result->status;
-    response.body = result->body;
+    response.body =
+        request.on_body_chunk ? std::move(streamed_body) : result->body;
     return response;
   } catch (const std::exception& ex) {
     return absl::UnavailableError(ex.what());
@@ -567,6 +580,9 @@ std::string BuildOpenAiChatRequestJson(const OpenAiChatRequest& request) {
   payload["top_p"] = request.top_p;
   if (request.max_tokens > 0) {
     payload["max_tokens"] = request.max_tokens;
+  }
+  if (request.stream) {
+    payload["stream"] = true;
   }
   return payload.dump();
 #endif
@@ -733,6 +749,62 @@ absl::StatusOr<AgentResponse> ParseOpenAiChatResponse(
     ReadUsage(parsed["usage"], &response);
   }
   return response;
+#endif
+}
+
+std::optional<OpenAiSseDelta> ParseOpenAiSseDataLine(absl::string_view line) {
+#if !defined(YAZE_WITH_JSON)
+  (void)line;
+  return std::nullopt;
+#else
+  const absl::string_view trimmed = absl::StripAsciiWhitespace(line);
+  if (trimmed.empty() || trimmed.front() == ':') {
+    return std::nullopt;
+  }
+  if (!absl::StartsWith(trimmed, "data:")) {
+    return std::nullopt;
+  }
+  const absl::string_view payload =
+      absl::StripAsciiWhitespace(trimmed.substr(5));
+  if (payload.empty()) {
+    return std::nullopt;
+  }
+  if (payload == "[DONE]") {
+    OpenAiSseDelta done_delta;
+    done_delta.done = true;
+    return done_delta;
+  }
+  json parsed = json::parse(payload, nullptr, false);
+  if (parsed.is_discarded() || !parsed.is_object()) {
+    return std::nullopt;
+  }
+  OpenAiSseDelta out;
+  if (parsed.contains("model") && parsed["model"].is_string()) {
+    out.model = parsed["model"].get<std::string>();
+  }
+  if (parsed.contains("choices") && parsed["choices"].is_array() &&
+      !parsed["choices"].empty() && parsed["choices"][0].is_object()) {
+    const json& choice = parsed["choices"][0];
+    if (choice.contains("delta") && choice["delta"].is_object()) {
+      const json& delta = choice["delta"];
+      if (delta.contains("content") && delta["content"].is_string()) {
+        out.content = delta["content"].get<std::string>();
+      }
+      if (delta.contains("reasoning_content") &&
+          delta["reasoning_content"].is_string()) {
+        out.reasoning = delta["reasoning_content"].get<std::string>();
+      } else if (delta.contains("reasoning") &&
+                 delta["reasoning"].is_string()) {
+        out.reasoning = delta["reasoning"].get<std::string>();
+      }
+    }
+    if (choice.contains("finish_reason") &&
+        choice["finish_reason"].is_string() &&
+        !choice["finish_reason"].get<std::string>().empty()) {
+      out.done = true;
+    }
+  }
+  return out;
 #endif
 }
 
@@ -936,6 +1008,150 @@ absl::StatusOr<AgentResponse> OpenAiCompatibleService::GenerateResponse(
     parsed_or->model = config_.model;
   }
   return parsed_or;
+}
+
+absl::StatusOr<AgentResponse>
+OpenAiCompatibleService::GenerateResponseStreaming(
+    const std::vector<agent::ChatMessage>& history,
+    const StreamChunkCallback& on_chunk) {
+  const std::string base = EffectiveBaseUrl();
+  if (base.empty()) {
+    return absl::InvalidArgumentError(
+        "OpenAI-compatible provider requires a base URL");
+  }
+  OpenAiChatRequest chat;
+  chat.model = config_.model;
+  chat.temperature = config_.temperature;
+  chat.top_p = config_.top_p;
+  chat.max_tokens = config_.max_tokens;
+  chat.messages = history;
+  chat.stream = true;
+  chat.system_instruction = config_.system_instruction;
+  if (!rom_context_summary_.empty()) {
+    chat.system_instruction = chat.system_instruction.empty()
+                                  ? rom_context_summary_
+                                  : absl::StrCat(chat.system_instruction,
+                                                 "\n\n", rom_context_summary_);
+  }
+
+  std::string line_buffer;
+  std::string accumulated_text;
+  std::string accumulated_reasoning;
+  std::string resolved_model = config_.model;
+  bool saw_sse_event = false;
+  bool cancelled_mid_stream = false;
+
+  auto consume_sse_bytes = [&](absl::string_view chunk) -> bool {
+    if (config_.cancel_requested != nullptr &&
+        config_.cancel_requested->load(std::memory_order_relaxed)) {
+      cancelled_mid_stream = true;
+      return false;
+    }
+    line_buffer.append(chunk.data(), chunk.size());
+    size_t nl = 0;
+    while ((nl = line_buffer.find('\n')) != std::string::npos) {
+      std::string line = line_buffer.substr(0, nl);
+      line_buffer.erase(0, nl + 1);
+      auto delta_opt = ParseOpenAiSseDataLine(line);
+      if (!delta_opt.has_value()) {
+        continue;
+      }
+      saw_sse_event = true;
+      if (!delta_opt->model.empty()) {
+        resolved_model = delta_opt->model;
+      }
+      if (!delta_opt->reasoning.empty()) {
+        accumulated_reasoning.append(delta_opt->reasoning);
+      }
+      if (!delta_opt->content.empty()) {
+        accumulated_text.append(delta_opt->content);
+        if (on_chunk) {
+          on_chunk(delta_opt->content);
+        }
+      }
+    }
+    return true;
+  };
+
+  OpenAiHttpRequest request;
+  request.method = "POST";
+  request.url = JoinUrl(base, preset_.chat_path);
+  request.body = BuildOpenAiChatRequestJson(chat);
+  request.timeout_ms = std::clamp(config_.timeout_seconds, 1, 3600) * 1000;
+  request.headers.emplace_back("Accept", "text/event-stream, application/json");
+  request.headers.emplace_back("Content-Type", "application/json");
+  request.on_body_chunk = consume_sse_bytes;
+  const std::string api_key = ResolveApiKey();
+  if (!api_key.empty()) {
+    request.headers.emplace_back("Authorization",
+                                 absl::StrCat("Bearer ", api_key));
+  }
+
+  const auto started = std::chrono::steady_clock::now();
+  auto http_or = Send(request);
+  if (cancelled_mid_stream ||
+      (config_.cancel_requested != nullptr &&
+       config_.cancel_requested->load(std::memory_order_relaxed))) {
+    return absl::CancelledError("agent request cancelled");
+  }
+  if (!http_or.ok()) {
+    return http_or.status();
+  }
+  if (http_or->status_code < 200 || http_or->status_code >= 300) {
+    return HttpStatusError(*http_or);
+  }
+
+  // Handle transports/tests that returned the complete body without calling
+  // on_body_chunk incrementally.
+  if (!saw_sse_event && !http_or->body.empty()) {
+    consume_sse_bytes(http_or->body);
+    if (!line_buffer.empty()) {
+      consume_sse_bytes("\n");
+    }
+  } else if (!line_buffer.empty()) {
+    consume_sse_bytes("\n");
+  }
+
+  const double seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - started)
+          .count();
+
+  if (!saw_sse_event) {
+    // Server ignored stream=true and returned a normal JSON completion object.
+    auto parsed_or =
+        ParseOpenAiChatResponse(http_or->body, config_.provider, config_.model);
+    if (!parsed_or.ok()) {
+      return parsed_or.status();
+    }
+    parsed_or->latency_seconds = seconds;
+    if (parsed_or->provider.empty()) {
+      parsed_or->provider = config_.provider;
+    }
+    if (parsed_or->model.empty()) {
+      parsed_or->model = config_.model;
+    }
+    if (on_chunk && !parsed_or->text_response.empty()) {
+      on_chunk(parsed_or->text_response);
+    }
+    return parsed_or;
+  }
+
+  AgentResponse response;
+  response.provider = config_.provider;
+  response.model = resolved_model;
+  response.latency_seconds = seconds;
+  response.text_response = std::move(accumulated_text);
+  const std::string inline_thoughts = StripThinkBlocks(&response.text_response);
+  if (!accumulated_reasoning.empty() && !inline_thoughts.empty()) {
+    response.reasoning =
+        absl::StrCat(accumulated_reasoning, "\n\n", inline_thoughts);
+  } else if (!accumulated_reasoning.empty()) {
+    response.reasoning = std::move(accumulated_reasoning);
+  } else {
+    response.reasoning = inline_thoughts;
+  }
+  ExtractCommandsFromText(response.text_response, &response.commands);
+  return response;
 }
 
 absl::StatusOr<AgentResponse> OpenAiCompatibleService::GenerateResponse(

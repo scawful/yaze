@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,6 +21,8 @@ struct OpenAiHttpRequest {
   std::string body;
   std::vector<std::pair<std::string, std::string>> headers;
   int timeout_ms = 10000;
+  // Optional streaming body receiver. Return false to abort the transfer early.
+  std::function<bool(absl::string_view)> on_body_chunk;
 };
 
 struct OpenAiHttpResponse {
@@ -66,6 +69,14 @@ struct OpenAiChatRequest {
   double temperature = 0.2;
   double top_p = 1.0;
   int max_tokens = 0;
+  bool stream = false;
+};
+
+struct OpenAiSseDelta {
+  std::string content;
+  std::string reasoning;
+  std::string model;
+  bool done = false;
 };
 
 // Maps aliases onto lmstudio, ollama, llamacpp, or openai-compatible.
@@ -88,6 +99,10 @@ absl::StatusOr<AgentResponse> ParseOpenAiChatResponse(
     absl::string_view body, absl::string_view provider,
     absl::string_view model);
 
+// Parses one `data: ...` SSE line from an OpenAI-compatible streaming chat
+// completion response. Returns std::nullopt for empty lines or SSE comments.
+std::optional<OpenAiSseDelta> ParseOpenAiSseDataLine(absl::string_view line);
+
 class OpenAiCompatibleService : public AIService {
  public:
   explicit OpenAiCompatibleService(OpenAiCompatibleConfig config);
@@ -97,6 +112,9 @@ class OpenAiCompatibleService : public AIService {
       const std::string& prompt) override;
   absl::StatusOr<AgentResponse> GenerateResponse(
       const std::vector<agent::ChatMessage>& history) override;
+  absl::StatusOr<AgentResponse> GenerateResponseStreaming(
+      const std::vector<agent::ChatMessage>& history,
+      const StreamChunkCallback& on_chunk) override;
   absl::StatusOr<std::vector<ModelInfo>> ListAvailableModels() override;
   std::string GetProviderName() const override;
 

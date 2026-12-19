@@ -713,8 +713,49 @@ CliHarnessService::ListAvailableModels() {
   return GetFallbackCliModels(profile.provider_id);
 }
 
+std::string ExtractCliHarnessStreamLineText(absl::string_view line) {
+  const std::string clean = StripAnsiAndInvisible(line);
+  const absl::string_view trimmed = absl::StripAsciiWhitespace(clean);
+  if (trimmed.empty()) {
+    return "";
+  }
+#ifdef YAZE_WITH_JSON
+  if (trimmed.front() == '{') {
+    auto parsed = nlohmann::json::parse(trimmed, nullptr, false);
+    if (!parsed.is_discarded() && parsed.is_object()) {
+      // Claude / Anthropic stream-json delta event.
+      if (parsed.contains("delta") && parsed["delta"].is_object()) {
+        const auto& delta = parsed["delta"];
+        if (delta.contains("text") && delta["text"].is_string()) {
+          return delta["text"].get<std::string>();
+        }
+      }
+      // Codex JSONL item.completed / agent_message.
+      if (parsed.contains("item") && parsed["item"].is_object()) {
+        const auto& item = parsed["item"];
+        if (item.contains("text") && item["text"].is_string()) {
+          return item["text"].get<std::string>() + "\n";
+        }
+      }
+      // Generic top-level text/result/response fields.
+      for (const char* key : {"text", "result", "response", "content"}) {
+        if (parsed.contains(key) && parsed[key].is_string()) {
+          const std::string val = parsed[key].get<std::string>();
+          if (!val.empty()) {
+            return val + "\n";
+          }
+        }
+      }
+      // Suppress non-text JSON control events during live streaming.
+      return "";
+    }
+  }
+#endif
+  return std::string(trimmed) + "\n";
+}
+
 absl::StatusOr<AgentResponse> CliHarnessService::ExecuteHarness(
-    const std::string& prompt) {
+    const std::string& prompt, const StreamChunkCallback& on_chunk) {
   auto profile_or = GetCliHarnessProfile(config_.provider);
   if (!profile_or.ok()) {
     return profile_or.status();
@@ -743,9 +784,31 @@ absl::StatusOr<AgentResponse> CliHarnessService::ExecuteHarness(
       std::chrono::seconds(std::clamp(config_.timeout_seconds, 5, 3600));
   opts.cancel_requested = config_.cancel_requested;
 
+  std::string stream_line_buf;
+  if (on_chunk) {
+    opts.on_stdout_chunk = [&](absl::string_view chunk) {
+      stream_line_buf.append(chunk.data(), chunk.size());
+      size_t nl = 0;
+      while ((nl = stream_line_buf.find('\n')) != std::string::npos) {
+        const std::string line = stream_line_buf.substr(0, nl);
+        stream_line_buf.erase(0, nl + 1);
+        const std::string text = ExtractCliHarnessStreamLineText(line);
+        if (!text.empty()) {
+          on_chunk(text);
+        }
+      }
+    };
+  }
+
   auto run_or = RunSubprocess(opts);
   if (!run_or.ok()) {
     return run_or.status();
+  }
+  if (on_chunk && !stream_line_buf.empty()) {
+    const std::string tail = ExtractCliHarnessStreamLineText(stream_line_buf);
+    if (!tail.empty()) {
+      on_chunk(tail);
+    }
   }
   const SubprocessResult& run_result = *run_or;
   if (run_result.exit_code != 0) {
@@ -775,6 +838,12 @@ absl::StatusOr<AgentResponse> CliHarnessService::GenerateResponse(
 
 absl::StatusOr<AgentResponse> CliHarnessService::GenerateResponse(
     const std::vector<agent::ChatMessage>& history) {
+  return GenerateResponseStreaming(history, {});
+}
+
+absl::StatusOr<AgentResponse> CliHarnessService::GenerateResponseStreaming(
+    const std::vector<agent::ChatMessage>& history,
+    const StreamChunkCallback& on_chunk) {
   std::string body;
   for (const agent::ChatMessage& message : history) {
     const char* role =
@@ -782,7 +851,8 @@ absl::StatusOr<AgentResponse> CliHarnessService::GenerateResponse(
     absl::StrAppend(&body, role, ": ", message.message, "\n");
   }
   return ExecuteHarness(BuildCliHarnessPrompt(config_.system_instruction,
-                                              rom_context_summary_, body));
+                                              rom_context_summary_, body),
+                        on_chunk);
 }
 
 }  // namespace yaze::cli

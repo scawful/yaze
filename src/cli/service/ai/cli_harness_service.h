@@ -71,6 +71,10 @@ std::string BuildCliHarnessPrompt(absl::string_view system_instruction,
                                   absl::string_view rom_summary,
                                   absl::string_view body);
 
+// Extracts a human-readable streaming text fragment from one stdout line
+// emitted by a CLI harness (handles JSONL events and plain text fallback).
+std::string ExtractCliHarnessStreamLineText(absl::string_view line);
+
 class CliHarnessService : public AIService {
  public:
   explicit CliHarnessService(CliHarnessConfig config);
@@ -80,6 +84,9 @@ class CliHarnessService : public AIService {
       const std::string& prompt) override;
   absl::StatusOr<AgentResponse> GenerateResponse(
       const std::vector<agent::ChatMessage>& history) override;
+  absl::StatusOr<AgentResponse> GenerateResponseStreaming(
+      const std::vector<agent::ChatMessage>& history,
+      const StreamChunkCallback& on_chunk) override;
   absl::StatusOr<std::vector<ModelInfo>> ListAvailableModels() override;
   std::string GetProviderName() const override;
 
@@ -90,7 +97,8 @@ class CliHarnessService : public AIService {
   }
 
  private:
-  absl::StatusOr<AgentResponse> ExecuteHarness(const std::string& prompt);
+  absl::StatusOr<AgentResponse> ExecuteHarness(
+      const std::string& prompt, const StreamChunkCallback& on_chunk = {});
 
   CliHarnessConfig config_;
   std::string rom_context_summary_;
