@@ -256,6 +256,15 @@ TEST(ProgressionSpecTest, ParsesAndRejects) {
   EXPECT_EQ(spec->chest_item_names.at(0x0C), "Boomerang");
   EXPECT_EQ(spec->rules.size(), 4u);
 
+  // Expanded OOSR v2 room IDs (>= 0x128) must be accepted in specs.
+  auto oosr_spec =
+      ParseProgressionSpec(R"({"regions":{"OOSR":{"rooms":["0x13A", 335]}}})");
+  ASSERT_TRUE(oosr_spec.ok()) << oosr_spec.status();
+  EXPECT_EQ(oosr_spec->regions.at("OOSR").rooms.count(0x13A), 1u);
+  EXPECT_EQ(oosr_spec->regions.at("OOSR").rooms.count(335), 1u);
+  EXPECT_FALSE(
+      ParseProgressionSpec(R"({"regions":{"Bad":{"rooms":["0x200"]}}})").ok());
+
   EXPECT_FALSE(ParseProgressionSpec("{").ok());
   EXPECT_FALSE(ParseProgressionSpec(R"({"gates":[{"feature":"dark"}]})").ok());
   EXPECT_FALSE(

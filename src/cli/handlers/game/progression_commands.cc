@@ -104,14 +104,15 @@ absl::StatusOr<int> ParseIdText(std::string text, int max_id) {
 absl::StatusOr<int> ParseSpecRoom(const nlohmann::json& value) {
   if (value.is_number_integer()) {
     const int room = value.get<int>();
-    if (room < 0 || room >= zelda3::kDungeonRoomCount) {
+    if (room < 0 || room >= zelda3::kMaxDungeonRoomCount) {
       return absl::InvalidArgumentError(
           absl::StrFormat("room %d is out of range", room));
     }
     return room;
   }
   if (value.is_string()) {
-    return ParseIdText(value.get<std::string>(), zelda3::kDungeonRoomCount - 1);
+    return ParseIdText(value.get<std::string>(),
+                       zelda3::kMaxDungeonRoomCount - 1);
   }
   return absl::InvalidArgumentError("room IDs must be hex strings or numbers");
 }
@@ -251,7 +252,7 @@ absl::StatusOr<int> ParseRoomArg(const resources::ArgumentParser& parser) {
   auto value = parser.GetString("room");
   if (!value.has_value())
     return -1;
-  return ParseIdText(*value, zelda3::kDungeonRoomCount - 1);
+  return ParseIdText(*value, zelda3::kMaxDungeonRoomCount - 1);
 }
 
 }  // namespace
