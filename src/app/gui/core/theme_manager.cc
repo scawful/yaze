@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/gui/animation/animator.h"
 #include "app/gui/core/style.h"  // For ColorsYaze function
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -507,7 +508,8 @@ void ThemeManager::ReapplyTheme(const Theme& theme) {
 void ThemeManager::ApplyTheme(const Theme& theme) {
   // Capture current ImGui colors as transition start
   const bool should_transition =
-      current_theme_.enable_animations && !preview_active_;
+      current_theme_.enable_animations && theme.enable_animations &&
+      !GetAnimator().reduced_motion() && !preview_active_;
 
   if (should_transition) {
     ImVec4* colors = ImGui::GetStyle().Colors;

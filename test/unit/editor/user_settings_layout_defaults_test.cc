@@ -91,14 +91,15 @@ TEST(UserSettingsLayoutDefaultsTest,
   auto& prefs = settings.prefs();
 
   prefs.panel_layout_defaults_revision = 0;
-  prefs.reduced_motion = true;
+  EXPECT_TRUE(prefs.reduced_motion);
+  prefs.reduced_motion = false;
   prefs.switch_motion_profile = 2;
 
   constexpr int kTargetRevision =
       UserSettings::kLatestPanelLayoutDefaultsRevision;
   EXPECT_TRUE(settings.ApplyPanelLayoutDefaultsRevision(kTargetRevision));
 
-  EXPECT_TRUE(prefs.reduced_motion);
+  EXPECT_FALSE(prefs.reduced_motion);
   EXPECT_EQ(prefs.switch_motion_profile, 2);
 }
 

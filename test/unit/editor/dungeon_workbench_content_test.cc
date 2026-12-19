@@ -4135,8 +4135,6 @@ TEST_F(DungeonWorkbenchResetUiTest,
 TEST_F(DungeonWorkbenchResetUiTest,
        RoomDocumentTabsSupportPrevNextButtonsAndMouseWheel) {
   content_.EnsureRoomTabOpen(0x000);
-  content_.EnsureRoomTabOpen(0x001);
-  content_.EnsureRoomTabOpen(0x002);
   room_id_ = 0x000;
 
   auto draw_tabs = [&] {
@@ -4165,6 +4163,11 @@ TEST_F(DungeonWorkbenchResetUiTest,
     draw_tabs();
   };
 
+  draw_tabs();
+  EXPECT_FALSE(Find("room_tab_prev").has_value());
+  EXPECT_FALSE(Find("room_tab_next").has_value());
+  content_.EnsureRoomTabOpen(0x001);
+  content_.EnsureRoomTabOpen(0x002);
   draw_tabs();
   const auto next_btn = Find("room_tab_next");
   const auto prev_btn = Find("room_tab_prev");

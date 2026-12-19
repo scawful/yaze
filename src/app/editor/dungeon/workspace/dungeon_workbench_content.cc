@@ -331,7 +331,7 @@ std::vector<EditorViewSpec> DungeonWorkbenchContent::BuildFrameViews(
       .id = "room_props",
       .title = "Room properties",
       .default_side = EditorFrameSide::kRight,
-      .open = true,
+      .open = false,
       .fill = false,
       .preferred_em = 15.0f,
       .min_em = 6.0f,
@@ -1587,32 +1587,38 @@ void DungeonWorkbenchContent::DrawRoomDocumentTabs(
   ImVec2 tab_strip_max(0.0f, 0.0f);
 
   if (ImGui::BeginTable(
-          "##WorkbenchRoomTabsStrip", 2,
+          "##WorkbenchRoomTabsStrip", can_close ? 2 : 1,
           ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_NoBordersInBody)) {
     ImGui::TableSetupColumn("Tabs", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableSetupColumn("Nav", ImGuiTableColumnFlags_WidthFixed,
-                            nav_strip_w);
+    if (can_close)
+      ImGui::TableSetupColumn("Nav", ImGuiTableColumnFlags_WidthFixed,
+                              nav_strip_w);
     ImGui::TableNextColumn();
     tab_strip_min = ImGui::GetCursorScreenPos();
     tab_strip_max = ImVec2(tab_strip_min.x + ImGui::GetContentRegionAvail().x,
                            tab_strip_min.y + nav_btn_size);
 
-    constexpr ImGuiTabBarFlags kTabBarFlags =
+    // The workbench already provides previous/next actions and wheel cycling.
+    const ImGuiTabBarFlags kTabBarFlags =
         ImGuiTabBarFlags_Reorderable | ImGuiTabBarFlags_FittingPolicyScroll |
-        ImGuiTabBarFlags_TabListPopupButton;
+        ImGuiTabBarFlags_NoTabListScrollingButtons |
+        (can_close ? ImGuiTabBarFlags_TabListPopupButton : 0);
     if (ImGui::BeginTabBar("##WorkbenchRoomDocumentTabs", kTabBarFlags)) {
       drew_tab_bar = true;
       for (const int tab_room_id : open_room_tabs_) {
         const std::string room_label =
             dungeon_project_labels::GetRoomLabel(project, tab_room_id);
         std::string short_label = room_label;
+        if (short_label == absl::StrFormat("Room %03X", tab_room_id)) {
+          short_label.clear();
+        }
         if (short_label.size() > 22) {
           short_label.resize(19);
           short_label += "...";
         }
-        const std::string tab_text =
-            absl::StrFormat("[%03X] %s###WorkbenchRoomTab_%d", tab_room_id,
-                            short_label, tab_room_id);
+        const std::string tab_text = absl::StrFormat(
+            "[%03X]%s%s###WorkbenchRoomTab_%d", tab_room_id,
+            short_label.empty() ? "" : " ", short_label, tab_room_id);
 
         ImGuiTabItemFlags item_flags = ImGuiTabItemFlags_None;
         if (pending_select_tab_room_id_ == tab_room_id) {
@@ -1709,30 +1715,33 @@ void DungeonWorkbenchContent::DrawRoomDocumentTabs(
       ImGui::EndTabBar();
     }
 
-    ImGui::TableNextColumn();
-    {
-      gui::DisabledScope disable_prev(!can_prev);
-      if (gui::SmallIconButton(ICON_MD_CHEVRON_LEFT "##RoomTabPrev",
-                               nav_btn_size)) {
-        cycle_delta = -1;
+    if (can_close) {
+      ImGui::TableNextColumn();
+      {
+        gui::DisabledScope disable_prev(!can_prev);
+        if (gui::SmallIconButton(ICON_MD_CHEVRON_LEFT "##RoomTabPrev",
+                                 nav_btn_size)) {
+          cycle_delta = -1;
+        }
+        gui::AutoWidgetScope scope("Dungeon/Workbench/Tabs");
+        gui::AutoRegisterLastItem("button", "room_tab_prev",
+                                  "Previous room tab");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip(tr("Previous open room tab"));
+        }
       }
-      gui::AutoWidgetScope scope("Dungeon/Workbench/Tabs");
-      gui::AutoRegisterLastItem("button", "room_tab_prev", "Previous room tab");
-      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip(tr("Previous open room tab"));
-      }
-    }
-    ImGui::SameLine(0.0f, nav_gap);
-    {
-      gui::DisabledScope disable_next(!can_next);
-      if (gui::SmallIconButton(ICON_MD_CHEVRON_RIGHT "##RoomTabNext",
-                               nav_btn_size)) {
-        cycle_delta = 1;
-      }
-      gui::AutoWidgetScope scope("Dungeon/Workbench/Tabs");
-      gui::AutoRegisterLastItem("button", "room_tab_next", "Next room tab");
-      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip(tr("Next open room tab"));
+      ImGui::SameLine(0.0f, nav_gap);
+      {
+        gui::DisabledScope disable_next(!can_next);
+        if (gui::SmallIconButton(ICON_MD_CHEVRON_RIGHT "##RoomTabNext",
+                                 nav_btn_size)) {
+          cycle_delta = 1;
+        }
+        gui::AutoWidgetScope scope("Dungeon/Workbench/Tabs");
+        gui::AutoRegisterLastItem("button", "room_tab_next", "Next room tab");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip(tr("Next open room tab"));
+        }
       }
     }
     ImGui::EndTable();

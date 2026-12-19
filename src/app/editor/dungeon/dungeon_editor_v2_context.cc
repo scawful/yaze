@@ -238,7 +238,9 @@ void DungeonEditorV2::ContributeStatus(StatusBar* status_bar) {
 
   if (room_id >= 0) {
     StatusBarSegmentOptions room_opts;
-    room_opts.tooltip = "Click to refocus viewer on this room";
+    room_opts.tooltip =
+        absl::StrFormat("Click to refocus this room\n%d of %d rooms loaded",
+                        LoadedRoomCount(), TotalRoomCount());
     room_opts.on_click = [this, room_id]() {
       if (dependencies_.global_context) {
         dependencies_.global_context->GetEventBus().Publish(
@@ -247,17 +249,6 @@ void DungeonEditorV2::ContributeStatus(StatusBar* status_bar) {
     };
     status_bar->SetCustomSegment("Room", absl::StrFormat("0x%03X", room_id),
                                  std::move(room_opts));
-  }
-
-  const int loaded = LoadedRoomCount();
-  const int total = TotalRoomCount();
-  if (total > 0) {
-    StatusBarSegmentOptions rooms_opts;
-    rooms_opts.tooltip =
-        absl::StrFormat("%d rooms loaded of %d total", loaded, total);
-    status_bar->SetCustomSegment("Rooms",
-                                 absl::StrFormat("%d/%d", loaded, total),
-                                 std::move(rooms_opts));
   }
 
   if (room_id >= 0 && CurrentRoomHasPendingChanges()) {

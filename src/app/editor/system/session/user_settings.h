@@ -76,7 +76,7 @@ class UserSettings {
     bool welcome_mouse_repel_enabled = true;
 
     // Accessibility / interaction
-    bool reduced_motion = false;
+    bool reduced_motion = true;
     int switch_motion_profile = 1;  // 0=Snappy, 1=Standard, 2=Relaxed
 
     // Theme (last applied theme persists across restart; empty = default)
