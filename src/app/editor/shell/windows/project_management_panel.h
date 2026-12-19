@@ -4,6 +4,8 @@
 #include <array>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -12,6 +14,7 @@
 #include "absl/status/statusor.h"
 #include "app/editor/hack/workflow/build_log_view.h"
 #include "app/editor/system/session/project_workflow_status.h"
+#include "app/net/update_checker.h"
 #include "core/local_update_channel.h"
 #include "core/project.h"
 #include "core/version_manager.h"
@@ -153,6 +156,9 @@ class ProjectManagementPanel {
   void ConfirmPendingUpdateAction(bool save_first);
   void ExecuteInstallAndRelaunch();
   void ExecuteRollbackToPrevious();
+  void StartRemoteReleaseCheck(const std::string& current_version);
+  void DrawRemoteReleaseUpdateSection(const std::string& current_version,
+                                      const std::string& current_channel);
   const project::ProjectCapabilityReport& EnsureCapabilityReport();
   void InvalidateCapabilityReport() { capability_report_dirty_ = true; }
   void NotifyFeatureFlagsChanged();
@@ -184,6 +190,11 @@ class ProjectManagementPanel {
   };
 
   // Software update & channel state
+  struct RemoteUpdateCheckState {
+    std::mutex mutex;
+    bool in_flight = false;
+    std::optional<absl::StatusOr<net::RemoteReleaseInfo>> result;
+  };
   std::filesystem::path update_channel_dir_override_;
   std::string running_sha256_override_;
   std::optional<util::BuildIdentity> running_build_identity_override_;
@@ -193,6 +204,9 @@ class ProjectManagementPanel {
   PendingUpdateAction pending_update_action_ = PendingUpdateAction::kNone;
   std::string update_action_message_;
   bool update_action_is_error_ = false;
+  std::shared_ptr<RemoteUpdateCheckState> remote_update_state_;
+  bool remote_include_prereleases_ = false;
+  bool remote_prerelease_default_initialized_ = false;
 
   // Snapshot creation UI state
   char snapshot_message_[256] = {};

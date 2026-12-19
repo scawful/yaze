@@ -39,6 +39,25 @@ nightly_http_api="${YAZE_NIGHTLY_HTTP_API:-ON}"
 nightly_prefer_system_grpc="${YAZE_NIGHTLY_PREFER_SYSTEM_GRPC:-ON}"
 nightly_skip_install_rpath="${YAZE_NIGHTLY_SKIP_INSTALL_RPATH:-AUTO}"
 nightly_build_jobs="${YAZE_BUILD_JOBS:-${CMAKE_BUILD_PARALLEL_LEVEL:-4}}"
+keep_releases="${YAZE_KEEP_RELEASES:-3}"
+fast_dev="${YAZE_FAST_DEV:-0}"
+fast_with_cli=0
+fast_run_qualify=0
+
+case "$channel" in
+  dev)
+    channel_bundle_id="org.halext.yaze.dev"
+    channel_display_name="Yaze Dev"
+    ;;
+  daily)
+    channel_bundle_id="org.halext.yaze.daily"
+    channel_display_name="Yaze Daily"
+    ;;
+  release)
+    channel_bundle_id="org.halext.yaze"
+    channel_display_name="Yaze"
+    ;;
+esac
 
 if [[ "$nightly_prefer_system_grpc" == "AUTO" ]]; then
   if command -v grpc_cpp_plugin >/dev/null 2>&1 && command -v protoc >/dev/null 2>&1; then
@@ -288,6 +307,103 @@ if [[ "${1:-}" == "--qualify-release" ]]; then
   exit 0
 fi
 
+prune_old_releases() {
+  local prefix="${1:-$nightly_prefix}"
+  local keep="${2:-$keep_releases}"
+  [[ "$keep" =~ ^[0-9]+$ ]] || return 0
+  (( keep > 0 )) || return 0
+  local releases_dir="$prefix/releases"
+  [[ -d "$releases_dir" ]] || return 0
+
+  local current_real=""
+  local previous_real=""
+  if [[ -L "$prefix/current" || -d "$prefix/current" ]]; then
+    current_real="$(cd -P "$prefix/current" 2>/dev/null && pwd || true)"
+  fi
+  if [[ -L "$prefix/previous" || -d "$prefix/previous" ]]; then
+    previous_real="$(cd -P "$prefix/previous" 2>/dev/null && pwd || true)"
+  fi
+
+  local -a all_dirs=()
+  local entry=""
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] && all_dirs+=("$entry")
+  done < <(find "$releases_dir" -mindepth 1 -maxdepth 1 -type d ! -name '*.failed' | sort -r)
+
+  local kept=0
+  local pruned=0
+  local dir_real=""
+  for entry in "${all_dirs[@]}"; do
+    dir_real="$(cd -P "$entry" 2>/dev/null && pwd || true)"
+    if [[ -n "$current_real" && "$dir_real" == "$current_real" ]] ||
+       [[ -n "$previous_real" && "$dir_real" == "$previous_real" ]]; then
+      ((kept += 1))
+      continue
+    fi
+    if (( kept < keep )); then
+      ((kept += 1))
+      continue
+    fi
+    rm -rf "$entry"
+    ((pruned += 1))
+  done
+
+  if (( pruned > 0 )); then
+    echo "[nightly-local] Pruned $pruned old release(s) from $releases_dir (kept $kept)."
+  fi
+}
+
+if [[ "${1:-}" == "--prune" ]]; then
+  prune_old_releases "$nightly_prefix" "${2:-$keep_releases}"
+  exit 0
+fi
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --fast)
+      fast_dev=1
+      shift
+      ;;
+    --with-cli)
+      fast_with_cli=1
+      shift
+      ;;
+    --qualify)
+      fast_run_qualify=1
+      shift
+      ;;
+    --keep)
+      keep_releases="${2:-3}"
+      shift 2
+      ;;
+    -h|--help)
+      cat <<'USAGE'
+Usage: install-nightly-local.sh [--fast [--with-cli] [--qualify]] [--keep N]
+       install-nightly-local.sh --prune [N]
+       install-nightly-local.sh --print-config
+
+Modes:
+  --fast      Dev-channel fast UI iteration: skip CMake reconfigure when cache
+              matches source_repo, build only yaze (unless --with-cli or z3ed
+              missing), use ad-hoc codesign, and skip slow render fixtures.
+  --keep N    Retain at most N timestamped releases (plus current/previous).
+              Defaults to YAZE_KEEP_RELEASES=3 (0 disables pruning).
+  --prune [N] Prune old releases in the target channel without building.
+USAGE
+      exit 0
+      ;;
+    *)
+      echo "[nightly-local] Unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "$fast_dev" == "1" && "$channel" != "dev" ]]; then
+  echo "[nightly-local] --fast is only allowed on channel=dev (got '$channel')." >&2
+  exit 2
+fi
+
 ensure_bin_dir() {
   if [[ -L "$nightly_bin_dir" ]]; then
     local target
@@ -354,18 +470,27 @@ validate_release() {
     if [[ -f "$plist_path" ]]; then
       local plist_build_number="${build_number:-${pre_build_number:-0}}"
       if [[ -x /usr/libexec/PlistBuddy ]]; then
-        if /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$plist_path" >/dev/null 2>&1; then
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $plist_build_number" "$plist_path"
-        else
-          /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $plist_build_number" "$plist_path"
-        fi
+        set_plist_string() {
+          local key="$1"
+          local val="$2"
+          if /usr/libexec/PlistBuddy -c "Print :$key" "$plist_path" >/dev/null 2>&1; then
+            /usr/libexec/PlistBuddy -c "Set :$key $val" "$plist_path"
+          else
+            /usr/libexec/PlistBuddy -c "Add :$key string $val" "$plist_path"
+          fi
+        }
+        set_plist_string "CFBundleVersion" "$plist_build_number"
+        set_plist_string "CFBundleIdentifier" "$channel_bundle_id"
+        set_plist_string "CFBundleDisplayName" "$channel_display_name"
       elif command -v python3 >/dev/null 2>&1; then
-        python3 - "$plist_path" "$plist_build_number" <<'PLIST_PY'
+        python3 - "$plist_path" "$plist_build_number" "$channel_bundle_id" "$channel_display_name" <<'PLIST_PY'
 import plistlib, sys
-path, build_num = sys.argv[1:3]
+path, build_num, bundle_id, display_name = sys.argv[1:5]
 with open(path, "rb") as handle:
     plist = plistlib.load(handle)
 plist["CFBundleVersion"] = str(build_num)
+plist["CFBundleIdentifier"] = bundle_id
+plist["CFBundleDisplayName"] = display_name
 with open(path, "wb") as handle:
     plistlib.dump(plist, handle)
 PLIST_PY
@@ -379,8 +504,10 @@ PLIST_PY
     }
     # All installation/resource copying is complete before sealing the bundle.
     local effective_identity="${CODESIGN_IDENTITY:-}"
-    if [[ -z "$effective_identity" && "${YAZE_CODESIGN_AUTO:-1}" != "0" ]] &&
-       command -v security >/dev/null 2>&1; then
+    if [[ "$fast_dev" == "1" ]]; then
+      effective_identity="-"
+    elif [[ -z "$effective_identity" && "${YAZE_CODESIGN_AUTO:-1}" != "0" ]] &&
+         command -v security >/dev/null 2>&1; then
       effective_identity="$(find_developer_id_identity || true)"
     fi
     if [[ -n "$effective_identity" && "$effective_identity" != "-" ]]; then
@@ -569,23 +696,42 @@ fi
 build_number="$pre_build_number"
 
 export YAZE_BUILD_CHANNEL="$channel"
-echo "[nightly-local] Configuring build ($cmake_generator, $nightly_build_type, channel=$channel)"
-cmake -S "$source_repo" -B "$nightly_build_dir" -G "$cmake_generator" \
-  -DCMAKE_BUILD_TYPE="$nightly_build_type" \
-  -DYAZE_ENABLE_GRPC=ON \
-  -DYAZE_ENABLE_REMOTE_AUTOMATION=ON \
-  -DYAZE_PREFER_SYSTEM_GRPC="$nightly_prefer_system_grpc" \
-  -DYAZE_ENABLE_AI_RUNTIME="$nightly_ai_runtime" \
-  -DYAZE_ENABLE_AI="$nightly_ai_features" \
-  -DYAZE_ENABLE_AGENT_CLI="$nightly_agent_cli" \
-  -DYAZE_ENABLE_HTTP_API="$nightly_http_api" \
-  -DCMAKE_SKIP_INSTALL_RPATH="$nightly_skip_install_rpath" \
-  -DYAZE_BUILD_CHANNEL="$channel" \
-  -DYAZE_BUILD_TESTS=OFF
+need_configure=1
+if [[ "$fast_dev" == "1" && -f "$nightly_build_dir/CMakeCache.txt" ]]; then
+  cached_home="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$nightly_build_dir/CMakeCache.txt" | head -n 1)"
+  if [[ -n "$cached_home" && "$cached_home" -ef "$source_repo" ]]; then
+    need_configure=0
+    echo "[nightly-local] --fast: reusing configured CMake cache at $nightly_build_dir"
+  fi
+fi
 
-echo "[nightly-local] Building yaze + z3ed"
+if (( need_configure == 1 )); then
+  echo "[nightly-local] Configuring build ($cmake_generator, $nightly_build_type, channel=$channel)"
+  cmake -S "$source_repo" -B "$nightly_build_dir" -G "$cmake_generator" \
+    -DCMAKE_BUILD_TYPE="$nightly_build_type" \
+    -DYAZE_ENABLE_GRPC=ON \
+    -DYAZE_ENABLE_REMOTE_AUTOMATION=ON \
+    -DYAZE_PREFER_SYSTEM_GRPC="$nightly_prefer_system_grpc" \
+    -DYAZE_ENABLE_AI_RUNTIME="$nightly_ai_runtime" \
+    -DYAZE_ENABLE_AI="$nightly_ai_features" \
+    -DYAZE_ENABLE_AGENT_CLI="$nightly_agent_cli" \
+    -DYAZE_ENABLE_HTTP_API="$nightly_http_api" \
+    -DCMAKE_SKIP_INSTALL_RPATH="$nightly_skip_install_rpath" \
+    -DYAZE_BUILD_CHANNEL="$channel" \
+    -DYAZE_BUILD_TESTS=OFF
+fi
+
+build_targets=(yaze z3ed)
+if [[ "$fast_dev" == "1" && "$fast_with_cli" == "0" ]]; then
+  if [[ -x "$nightly_build_dir/bin/z3ed" || -x "$nightly_build_dir/bin/$nightly_build_type/z3ed" ]]; then
+    build_targets=(yaze)
+    echo "[nightly-local] --fast: building yaze only (reusing existing z3ed; pass --with-cli to rebuild z3ed)"
+  fi
+fi
+
+echo "[nightly-local] Building ${build_targets[*]}"
 cmake --build "$nightly_build_dir" --config "$nightly_build_type" \
-  --target yaze z3ed --parallel "$nightly_build_jobs"
+  --target "${build_targets[@]}" --parallel "$nightly_build_jobs"
 
 stamp="$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$nightly_prefix/releases"
@@ -635,7 +781,11 @@ fi
 
 verify_release_commit_consistency "$release_dir" "$pre_commit" "$source_repo" "$pre_status"
 
-"$0" --qualify-release "$release_dir" "$nightly_prefix"
+if [[ "$fast_dev" != "1" || "$fast_run_qualify" == "1" ]]; then
+  "$0" --qualify-release "$release_dir" "$nightly_prefix"
+else
+  echo "[nightly-local] --fast: skipped site-local render qualification (pass --qualify to run)"
+fi
 ensure_bin_dir
 
 write_wrapper() {
@@ -699,6 +849,11 @@ write_wrapper "yaze-mcp-$channel" yaze_mcp
 
 ensure_app_link
 activate_release
+prune_old_releases "$nightly_prefix" "$keep_releases"
+if [[ "${YAZE_SYNC_LOCAL_BIN:-0}" == "1" && -x "$nightly_prefix/current/z3ed" ]]; then
+  mkdir -p "$HOME/.local/bin"
+  ln -sfn "$nightly_prefix/current/z3ed" "$HOME/.local/bin/z3ed"
+fi
 if [[ "$channel" == daily && "$nightly_prefix" == "$HOME/.local/yaze/daily" ]]; then
   "$repo_root/scripts/dev/yaze-gateway.sh" sync-daily
 fi

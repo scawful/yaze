@@ -1,0 +1,215 @@
+name: Rolling Prerelease
+
+on:
+  workflow_dispatch:
+    inputs:
+      suffix:
+        description: 'Prerelease suffix (default: dev.YYYYMMDD)'
+        required: false
+        default: ''
+        type: string
+      publish:
+        description: 'Publish GitHub prerelease with built artifacts'
+        required: false
+        default: true
+        type: boolean
+  schedule:
+    # Weekly Sunday 04:00 UTC rolling dev preview off master.
+    - cron: '0 4 * * 0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rolling-prerelease-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: "Prepare Prerelease Version"
+    runs-on: ubuntu-22.04
+    outputs:
+      version_tag: ${{ steps.ver.outputs.version_tag }}
+      version_plain: ${{ steps.ver.outputs.version_plain }}
+      version_suffix: ${{ steps.ver.outputs.version_suffix }}
+      short_sha: ${{ steps.ver.outputs.short_sha }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve prerelease tag
+        id: ver
+        shell: bash
+        env:
+          INPUT_SUFFIX: ${{ github.event.inputs.suffix }}
+        run: |
+          set -euo pipefail
+          base_version="$(tr -d ' \r\n' < VERSION)"
+          if [[ -n "$INPUT_SUFFIX" ]]; then
+            suffix="${INPUT_SUFFIX#-}"
+          else
+            suffix="dev.$(date -u +%Y%m%d)"
+          fi
+          tag="v${base_version}-${suffix}"
+          bash scripts/release/resolve-version.sh "$tag" VERSION >> "$GITHUB_OUTPUT"
+          echo "short_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: "Build Prerelease - ${{ matrix.name }}"
+    needs: [prepare]
+    runs-on: ${{ matrix.os }}
+    env:
+      YAZE_VERSION_SUFFIX: ${{ needs.prepare.outputs.version_suffix }}
+      YAZE_BUILD_CHANNEL: dev
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "Ubuntu 22.04"
+            os: ubuntu-22.04
+            platform: linux
+            preset: release
+          - name: "macOS 15"
+            os: macos-15
+            platform: macos
+            preset: release
+          - name: "Windows 2022"
+            os: windows-2022
+            platform: windows
+            preset: release
+
+    steps:
+      - name: Free up disk space (Linux)
+        if: matrix.platform == 'linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Compute dependency lock hash
+        id: deps-hash
+        shell: bash
+        run: |
+          python_cmd="$(command -v python3 || command -v python || true)"
+          if [ -z "$python_cmd" ]; then
+            echo "hash=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          hash=$("$python_cmd" -c 'import hashlib, pathlib; p=pathlib.Path("cmake/dependencies.lock"); print(hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "none")')
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          platform: ${{ matrix.platform }}
+          preset: ${{ matrix.preset }}
+          cache-key: ${{ steps.deps-hash.outputs.hash }}
+
+      - name: Build project
+        uses: ./.github/actions/build-project
+        with:
+          platform: ${{ matrix.platform }}
+          preset: ${{ matrix.preset }}
+          build-type: Release
+
+      - name: Package artifacts (Linux)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          cd "build/presets/${{ matrix.preset }}"
+          mkdir -p packages
+          cpack -C Release -G DEB
+          cpack -C Release -G TGZ
+
+      - name: Package artifacts (macOS)
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          cd "build/presets/${{ matrix.preset }}"
+          mkdir -p packages
+          cpack -C Release -G DragNDrop
+
+      - name: Package artifacts (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          Set-Location "build/presets/${{ matrix.preset }}"
+          New-Item -ItemType Directory -Force -Path packages | Out-Null
+          cpack -C Release -G ZIP
+          if (Get-Command makensis -ErrorAction SilentlyContinue) {
+            cpack -C Release -G NSIS
+          }
+
+      - name: Upload prerelease artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: prerelease-${{ matrix.platform }}
+          path: |
+            build/presets/${{ matrix.preset }}/packages/*.dmg
+            build/presets/${{ matrix.preset }}/packages/*.deb
+            build/presets/${{ matrix.preset }}/packages/*.tar.gz
+            build/presets/${{ matrix.preset }}/packages/*.zip
+            build/presets/${{ matrix.preset }}/packages/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: "Publish Rolling Prerelease"
+    needs: [prepare, build]
+    if: github.event_name == 'schedule' || github.event.inputs.publish == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Collect release files & SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          find dist -type f \( -name '*.dmg' -o -name '*.deb' -o -name '*.tar.gz' -o -name '*.zip' -o -name '*.exe' \) \
+            -exec cp {} release-files/ \;
+          (cd release-files && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-files
+
+      - name: Generate rolling changelog
+        shell: bash
+        run: |
+          set -euo pipefail
+          last_tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+          {
+            echo "## Yaze ${{ needs.prepare.outputs.version_tag }} (Rolling Preview)"
+            echo ""
+            echo "Built from commit \`${{ needs.prepare.outputs.short_sha }}\` on \`${{ github.ref_name }}\`."
+            echo ""
+            echo "### Recent Changes"
+            if [[ -n "$last_tag" ]]; then
+              git log --oneline -n 40 "${last_tag}..HEAD" | sed 's/^/- /'
+            else
+              git log --oneline -n 30 HEAD | sed 's/^/- /'
+            fi
+          } > release-notes.md
+
+      - name: Publish GitHub Prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.version_tag }}
+          target_commitish: ${{ github.sha }}
+          name: "Yaze ${{ needs.prepare.outputs.version_tag }} (Preview)"
+          body_path: release-notes.md
+          prerelease: true
+          make_latest: false
+          files: release-files/*

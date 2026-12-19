@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.halext.yaze</id>
+  <name>Yaze</name>
+  <summary>Yet Another Zelda3 Editor</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Yaze is a cross-platform ROM editor for The Legend of Zelda: A Link to the Past
+      featuring overworld, dungeon, graphics, palette, sprite, message, and music
+      editors alongside an integrated SNES emulator and z3ed automation CLI.
+    </p>
+  </description>
+  <launchable type="desktop-id">yaze.desktop</launchable>
+  <url type="homepage">https://github.com/scawful/yaze</url>
+  <url type="bugtracker">https://github.com/scawful/yaze/issues</url>
+  <provides>
+    <binary>yaze</binary>
+    <binary>z3ed</binary>
+    <mediatype>application/x-yaze-project</mediatype>
+    <mediatype>application/x-yaze-proposal</mediatype>
+    <mediatype>application/x-snes-rom</mediatype>
+  </provides>
+  <releases>
+    <release version="@YAZE_VERSION@"/>
+  </releases>
+</component>

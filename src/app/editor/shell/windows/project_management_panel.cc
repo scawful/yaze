@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <sstream>
+#include <thread>
 
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
@@ -15,6 +16,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "rom/rom.h"
@@ -1584,6 +1586,139 @@ void ProjectManagementPanel::DrawSoftwareUpdateSection() {
                            ? gui::ConvertColorToImVec4(theme.warning)
                            : gui::GetTextSecondaryVec4(),
                        "%s", update_action_message_.c_str());
+  }
+
+  ImGui::Spacing();
+  ImGui::Separator();
+  ImGui::Spacing();
+  const std::string base_version = running.version.empty()
+                                       ? std::string(YAZE_VERSION_STRING)
+                                       : running.version;
+  DrawRemoteReleaseUpdateSection(base_version, current_channel);
+}
+
+void ProjectManagementPanel::StartRemoteReleaseCheck(
+    const std::string& current_version) {
+  if (!remote_update_state_) {
+    remote_update_state_ = std::make_shared<RemoteUpdateCheckState>();
+  }
+  {
+    std::lock_guard<std::mutex> lock(remote_update_state_->mutex);
+    if (remote_update_state_->in_flight) {
+      return;
+    }
+    remote_update_state_->in_flight = true;
+  }
+  auto state = remote_update_state_;
+  const bool include_prereleases = remote_include_prereleases_;
+  std::thread([state, current_version, include_prereleases]() {
+    auto res = net::CheckRemoteRelease(current_version, include_prereleases);
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->result = std::move(res);
+    state->in_flight = false;
+  }).detach();
+}
+
+void ProjectManagementPanel::DrawRemoteReleaseUpdateSection(
+    const std::string& current_version, const std::string& current_channel) {
+  if (!remote_prerelease_default_initialized_) {
+    remote_include_prereleases_ = (current_channel != "release");
+    remote_prerelease_default_initialized_ = true;
+  }
+
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const float avail_x = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+
+  gui::ColoredTextF(gui::GetPrimaryVec4(), "%s %s", ICON_MD_CLOUD_DOWNLOAD,
+                    tr("Public Releases (GitHub)"));
+  ImGui::Spacing();
+
+  ImGui::Checkbox(tr("Include beta / prerelease builds"),
+                  &remote_include_prereleases_);
+
+  bool in_flight = false;
+  std::optional<absl::StatusOr<net::RemoteReleaseInfo>> snapshot;
+  if (remote_update_state_) {
+    std::lock_guard<std::mutex> lock(remote_update_state_->mutex);
+    in_flight = remote_update_state_->in_flight;
+    snapshot = remote_update_state_->result;
+  }
+
+  {
+    gui::DisabledScope disabled(in_flight);
+    const char* btn_label =
+        in_flight ? ICON_MD_HOURGLASS_TOP " Checking GitHub...##remote_check"
+                  : ICON_MD_CLOUD_SYNC " Check GitHub Releases##remote_check";
+    if (ImGui::Button(btn_label, ImVec2(avail_x, 0))) {
+      StartRemoteReleaseCheck(current_version);
+    }
+    gui::AutoRegisterLastItem("button", "Check GitHub Releases");
+  }
+
+  if (!snapshot.has_value()) {
+    return;
+  }
+
+  ImGui::Spacing();
+  if (!snapshot->ok()) {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextColored(gui::ConvertColorToImVec4(theme.warning), "%s %s",
+                       ICON_MD_WARNING,
+                       std::string(snapshot->status().message()).c_str());
+    return;
+  }
+
+  const net::RemoteReleaseInfo& rel = **snapshot;
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    const char* kind = rel.is_prerelease ? " (prerelease)" : "";
+    if (rel.update_available) {
+      ImGui::TextColored(gui::ConvertColorToImVec4(theme.info), "%s %s: %s%s",
+                         ICON_MD_NEW_RELEASES, tr("Update available"),
+                         rel.tag_name.c_str(), kind);
+    } else {
+      ImGui::TextColored(gui::ConvertColorToImVec4(theme.success),
+                         "%s %s (%s%s)", ICON_MD_CHECK_CIRCLE, tr("Up to date"),
+                         rel.tag_name.c_str(), kind);
+    }
+  }
+
+  const std::string download_url =
+      !rel.platform_asset_url.empty() ? rel.platform_asset_url : rel.html_url;
+  if (!download_url.empty()) {
+    const std::string dl_label =
+        !rel.platform_asset_name.empty()
+            ? absl::StrFormat("%s Download %s##remote_dl", ICON_MD_DOWNLOAD,
+                              rel.platform_asset_name)
+            : std::string(ICON_MD_OPEN_IN_NEW " Open Release Page##remote_dl");
+    if (ImGui::Button(dl_label.c_str(), ImVec2(avail_x, 0))) {
+      (void)SDL_OpenURL(download_url.c_str());
+    }
+    gui::AutoRegisterLastItem("button", "Download Release");
+    if (!rel.html_url.empty() && rel.html_url != download_url) {
+      if (ImGui::Button(ICON_MD_OPEN_IN_NEW
+                        " View Release Notes on GitHub##remote_page",
+                        ImVec2(avail_x, 0))) {
+        (void)SDL_OpenURL(rel.html_url.c_str());
+      }
+      gui::AutoRegisterLastItem("button", "View Release Notes");
+    }
+  }
+
+  if (!rel.release_notes.empty()) {
+    const ImGuiTreeNodeFlags flags =
+        rel.update_available ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+    if (ImGui::CollapsingHeader(
+            ICON_MD_NOTES " GitHub Release Notes##remote_notes", flags)) {
+      const float notes_h = std::clamp(
+          ImGui::GetTextLineHeightWithSpacing() * 7.0f, 96.0f, 180.0f);
+      if (ImGui::BeginChild("##remote_release_notes", ImVec2(avail_x, notes_h),
+                            ImGuiChildFlags_Borders)) {
+        gui::TextWrapScope wrap_scope(0.0f);
+        ImGui::TextWrapped("%s", rel.release_notes.c_str());
+      }
+      ImGui::EndChild();
+    }
   }
 }
 

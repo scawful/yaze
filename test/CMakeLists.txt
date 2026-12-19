@@ -764,6 +764,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/project_workspace_test.cc
     unit/service/project_asset_watcher_test.cc
     unit/core/local_update_channel_test.cc
+    unit/app/update_checker_test.cc
     unit/core/project_atlas_settings_test.cc
     unit/core/planning_ops_index_test.cc
     unit/core/project_plan_test.cc

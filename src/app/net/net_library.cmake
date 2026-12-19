@@ -18,6 +18,7 @@ set(
   app/net/websocket_client.cc
   app/net/collaboration_service.cc
   app/net/network_factory.cc
+  app/net/update_checker.cc
 )
 
 # Platform-specific network implementation

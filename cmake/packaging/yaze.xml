@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-yaze-project">
+    <comment>Yaze Project</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.yaze"/>
+    <glob pattern="*.yazeproj"/>
+  </mime-type>
+  <mime-type type="application/x-yaze-proposal">
+    <comment>Yaze Review Proposal</comment>
+    <sub-class-of type="application/json"/>
+    <glob pattern="*.yazeproposal"/>
+  </mime-type>
+</mime-info>

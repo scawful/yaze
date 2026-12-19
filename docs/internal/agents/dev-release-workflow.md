@@ -3,10 +3,33 @@
 Status: Active
 Owner: backend-infra-engineer
 Created: 2026-02-14
-Last Reviewed: 2026-02-14
-Next Review: 2026-02-28
-Validation Criteria: `scripts/dev/local-workflow.sh all` succeeds on a configured local machine.
+Last Reviewed: 2026-12-19
+Next Review: 2027-03-19
+Validation Criteria: `scripts/dev/dev-refresh.sh`, `scripts/dev/yaze-clean-local.sh`, and `python3 scripts/release/test-release-contracts.py` succeed.
 Exit Criteria: Replaced by a newer protocol doc linked from `AGENTS.md` and archived.
+
+## 0. Two-Lane Feature & Release Process
+
+Match ceremony and build cost to change size instead of putting 1-file UI fixes
+through the same pipeline as core ROM/architecture work:
+
+| Lane | Scope | Local Loop | Promotion / Shipping |
+|---|---|---|---|
+| **Lane 1: Small UI / QoL** | Single-panel ImGui layout, tooltips, shortcuts, zoom/pan ergonomics, visual polish | `scripts/dev/dev-refresh.sh [--relaunch]` (skips CMake reconfigure & `z3ed` rebuild, ad-hoc signs `Yaze Dev.app`, auto-prunes to keep `N=3`) | Commit after `clang-format` + `ui-ux-lint` + targeted unit test -> rolls into next `promote-channel-local.sh` & weekly rolling prerelease |
+| **Lane 2: Features & Core** | Multi-file features, ROM/zelda3 formats, `z3ed` CLI/gRPC, emulator, platform/packaging | Dedicated git worktree + `scripts/agent_build.sh yaze z3ed` + full `ctest` unit/GUI suite -> full `scripts/install-nightly-local.sh` | Clean commit -> `scripts/promote-channel-local.sh --from dev --to daily` -> rolling prerelease (`.github/workflows/prerelease.yml`) -> tagged stable release (`.github/workflows/release.yml`) |
+
+### Local Binary Model (Keep At Most 2 Active Apps)
+- **`Yaze Dev.app`** (`~/.local/yaze/dev/current`, bundle ID `org.halext.yaze.dev`): fast iteration sandbox for Lane 1/2 testing.
+- **`Yaze Daily.app`** (`~/.local/yaze/daily/current`, bundle ID `org.halext.yaze.daily`): verified daily driver promoted from clean `RelWithDebInfo` Dev builds via `scripts/promote-channel-local.sh --from dev --to daily` (syncs `~/.local/bin/z3ed` and local gateway).
+- **Retention**: Both `install-nightly-local.sh` and `promote-channel-local.sh` auto-prune older releases to `YAZE_KEEP_RELEASES=3` (always preserving `current` and `previous` for in-app rollback).
+- **Cleanup**: Run `scripts/dev/yaze-clean-local.sh` (dry-run by default; `--apply` to prune channels, `--include-legacy --apply` to trash superseded `~/.yaze/qualified`, `~/.yaze/rollback*`, `/Applications/.yaze-before-*`, etc.).
+
+### Cross-Platform Updates & Rolling Prereleases
+- **In-app Updates** (`ProjectManagementPanel -> Software Update & Channel`):
+  - Local dev/daily builds check `BUILD_INFO.txt` + atomic `current`/`previous` rollback.
+  - Public installs on macOS, Windows, and Linux check GitHub Releases via `yaze::net::CheckRemoteRelease()` (with opt-in beta/prerelease toggle and platform asset matching for `.dmg`, `.exe`/`.zip`, `.AppImage`/`.deb`/`.tar.gz`).
+- **Rolling Prereleases** (`.github/workflows/prerelease.yml`): builds macOS, Windows, and Linux artifacts on weekly schedule or manual `workflow_dispatch` and publishes a `v<VERSION>-dev.<YYYYMMDD>` prerelease without cutting a formal semver release tag.
+- **Stable Releases** (`.github/workflows/release.yml`): triggered by `v<X.Y.Z>` tag (or `workflow_dispatch`), validates `VERSION` + `docs/public/release-notes.md`, packages all 3 OSes with native OS integrations (macOS per-channel `Info.plist` + `.sfc`/`.smc` alternate handler; Linux `.desktop %F` + shared MIME XML + AppStream metainfo + hicolor icon; Windows Per-Monitor V2 DPI manifest + `VERSIONINFO` + NSIS file/URL associations + optional `PATH`).
 
 ## 1. Standard Local Workflow
 Use one entrypoint for local build/test/sync:

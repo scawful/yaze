@@ -57,28 +57,47 @@ if (YAZE_PLATFORM_MACOS)
   # Keep the numeric bundle version independent from a development suffix.
   set(YAZE_BUNDLE_BUILD_VERSION "${PROJECT_VERSION}" CACHE STRING
       "Numeric macOS bundle build version")
+  option(YAZE_MACOS_PROPOSAL_DOCUMENTS
+    "Register the qualified macOS editor as the Finder proposal document handler" OFF)
+  if(YAZE_MACOS_PROPOSAL_DOCUMENTS)
+    set(YAZE_BUNDLE_GUI_IDENTIFIER "com.scawful.yaze.qualified")
+    set(YAZE_BUNDLE_DISPLAY_NAME "Yaze")
+  elseif("${YAZE_BUILD_CHANNEL}" STREQUAL "release")
+    set(YAZE_BUNDLE_GUI_IDENTIFIER "org.halext.yaze")
+    set(YAZE_BUNDLE_DISPLAY_NAME "Yaze")
+  elseif("${YAZE_BUILD_CHANNEL}" STREQUAL "daily")
+    set(YAZE_BUNDLE_GUI_IDENTIFIER "org.halext.yaze.daily")
+    set(YAZE_BUNDLE_DISPLAY_NAME "Yaze Daily")
+  else()
+    set(YAZE_BUNDLE_GUI_IDENTIFIER "org.halext.yaze.dev")
+    set(YAZE_BUNDLE_DISPLAY_NAME "Yaze Dev")
+  endif()
   set_target_properties(yaze PROPERTIES
     MACOSX_BUNDLE_ICON_FILE "yaze.icns"
     MACOSX_BUNDLE_BUNDLE_NAME "Yaze"
-    MACOSX_BUNDLE_GUI_IDENTIFIER "com.scawful.yaze"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "${YAZE_BUNDLE_GUI_IDENTIFIER}"
     MACOSX_BUNDLE_INFO_STRING "Yet Another Zelda3 Editor"
     MACOSX_BUNDLE_LONG_VERSION_STRING "${PROJECT_VERSION}${YAZE_VERSION_SUFFIX}"
     MACOSX_BUNDLE_BUNDLE_VERSION "${YAZE_BUNDLE_BUILD_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/cmake/yaze.plist.in"
   )
-  option(YAZE_MACOS_PROPOSAL_DOCUMENTS
-    "Register the qualified macOS editor as the Finder proposal document handler" OFF)
-  if(YAZE_MACOS_PROPOSAL_DOCUMENTS)
-    set_target_properties(yaze PROPERTIES
-      MACOSX_BUNDLE_GUI_IDENTIFIER "com.scawful.yaze.qualified"
-      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/cmake/yaze.plist.in")
-  endif()
 elseif(EMSCRIPTEN)
   add_executable(yaze ${YAZE_APP_EXECUTABLE_SRC})
   # Set suffix to .html so Emscripten generates HTML output with shell template
   set_target_properties(yaze PROPERTIES SUFFIX ".html")
 else()
   add_executable(yaze ${YAZE_APP_EXECUTABLE_SRC})
+  if(WIN32)
+    set(YAZE_WIN32_ICON_PATH "${CMAKE_SOURCE_DIR}/assets/yaze.ico")
+    set(YAZE_WIN32_MANIFEST_PATH "${CMAKE_SOURCE_DIR}/src/app/platform/win32/yaze.manifest")
+    configure_file(
+      "${CMAKE_SOURCE_DIR}/src/app/platform/win32/yaze.rc.in"
+      "${CMAKE_CURRENT_BINARY_DIR}/yaze.rc"
+      @ONLY
+    )
+    target_sources(yaze PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/yaze.rc")
+  endif()
   if(WIN32 OR UNIX)
     target_sources(yaze PRIVATE ${YAZE_RESOURCE_FILES})
   endif()

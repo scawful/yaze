@@ -192,6 +192,35 @@ else()
         ${CMAKE_SOURCE_DIR}/LICENSE
         DESTINATION ${CMAKE_INSTALL_DOCDIR}
         COMPONENT yaze)
+
+    # FreeDesktop integration: desktop entry, shared MIME types, AppStream
+    # metadata, and hicolor application icon.
+    configure_file(
+        "${CMAKE_SOURCE_DIR}/cmake/yaze.desktop.in"
+        "${CMAKE_BINARY_DIR}/yaze.desktop"
+        @ONLY)
+    install(FILES "${CMAKE_BINARY_DIR}/yaze.desktop"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/applications"
+        COMPONENT yaze)
+
+    install(FILES "${CMAKE_SOURCE_DIR}/cmake/packaging/yaze.xml"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/mime/packages"
+        COMPONENT yaze)
+
+    configure_file(
+        "${CMAKE_SOURCE_DIR}/cmake/packaging/org.halext.yaze.metainfo.xml.in"
+        "${CMAKE_BINARY_DIR}/org.halext.yaze.metainfo.xml"
+        @ONLY)
+    install(FILES "${CMAKE_BINARY_DIR}/org.halext.yaze.metainfo.xml"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/metainfo"
+        COMPONENT yaze)
+
+    if(EXISTS "${CMAKE_SOURCE_DIR}/assets/yaze.png")
+        install(FILES "${CMAKE_SOURCE_DIR}/assets/yaze.png"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps"
+            RENAME yaze.png
+            COMPONENT yaze)
+    endif()
 endif()
 
 include(CPack)

@@ -186,8 +186,30 @@ trap failed ERR
 if [[ -d "$release_dir/yaze.app/Contents/MacOS" ]]; then
   ln -sfn "$release_dir/yaze.app/Contents/MacOS/yaze" "$release_dir/yaze"
 fi
-if [[ -d "$release_dir/yaze.app" ]] && ! "$codesign_bin" --verify --deep --strict "$release_dir/yaze.app" 2>/dev/null; then
-  "$codesign_bin" --force --deep --sign - "$release_dir/yaze.app"
+if [[ -d "$release_dir/yaze.app" ]]; then
+  target_bundle_id="org.halext.yaze.$to"
+  target_display_name="Yaze $(title_of "$to")"
+  if [[ "$to" == "release" ]]; then
+    target_bundle_id="org.halext.yaze"
+    target_display_name="Yaze"
+  fi
+  plist_path="$release_dir/yaze.app/Contents/Info.plist"
+  if [[ -f "$plist_path" ]]; then
+    python3 - "$plist_path" "$target_bundle_id" "$target_display_name" <<'PROMOTE_PLIST_PY'
+import plistlib, sys
+path, bundle_id, display_name = sys.argv[1:4]
+with open(path, "rb") as handle:
+    plist = plistlib.load(handle)
+plist["CFBundleIdentifier"] = bundle_id
+plist["CFBundleDisplayName"] = display_name
+with open(path, "wb") as handle:
+    plistlib.dump(plist, handle)
+PROMOTE_PLIST_PY
+    # Info.plist changed; re-seal the bundle signature.
+    "$codesign_bin" --force --deep --sign - "$release_dir/yaze.app"
+  elif ! "$codesign_bin" --verify --deep --strict "$release_dir/yaze.app" 2>/dev/null; then
+    "$codesign_bin" --force --deep --sign - "$release_dir/yaze.app"
+  fi
 fi
 
 app_bin="$release_dir/yaze.app/Contents/MacOS/yaze"
@@ -219,6 +241,10 @@ YAZE_CHANNEL="$to" "$installer" --write-changes "$release_dir" "${source_repo:-/
 verify_promoted "$release_dir"
 "$installer" --qualify-release "$release_dir" "$to_prefix"
 
+prev_target=""
+if [[ -L "$to_current" ]]; then
+  prev_target="$(readlink "$to_current" 2>/dev/null || true)"
+fi
 current_tmp="$(mktemp -d "$to_prefix/.activate.XXXXXX")"
 ln -s "$release_dir" "$current_tmp/current"
 if [[ -e "$to_current" && ! -L "$to_current" ]]; then
@@ -226,10 +252,22 @@ if [[ -e "$to_current" && ! -L "$to_current" ]]; then
   false
 fi
 mv -fh "$current_tmp/current" "$to_current"
+if [[ -n "$prev_target" && "$prev_target" != "$release_dir" && -d "$prev_target" ]]; then
+  to_previous="$to_prefix/previous"
+  if [[ ! -e "$to_previous" || -L "$to_previous" ]]; then
+    ln -s "$prev_target" "$current_tmp/previous"
+    mv -fh "$current_tmp/previous" "$to_previous" || rm -f "$current_tmp/previous"
+  fi
+fi
 rmdir "$current_tmp"
 trap - ERR
 link_app
 verify_promoted "$to_current"
+YAZE_CHANNEL="$to" YAZE_NIGHTLY_PREFIX="$to_prefix" "$installer" --prune
+if [[ "$to" == "daily" && "$channel_root" == "$HOME/.local/yaze" && -x "$to_current/z3ed" ]]; then
+  mkdir -p "$HOME/.local/bin"
+  ln -sfn "$to_current/z3ed" "$HOME/.local/bin/z3ed"
+fi
 sync_consumers
 echo "[promote] Promoted $from -> $to at $commit"
 echo "[promote] $to_current -> $release_dir"

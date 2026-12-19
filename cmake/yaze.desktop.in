@@ -2,12 +2,14 @@
 Version=1.0
 Type=Application
 Name=Yaze
+GenericName=Zelda3 ROM Editor
 Comment=Yet Another Zelda3 Editor
 Comment[en]=ROM editor for The Legend of Zelda: A Link to the Past
-Exec=@CMAKE_INSTALL_PREFIX@/@CMAKE_INSTALL_BINDIR@/yaze
+Exec=yaze %F
 Icon=yaze
 Terminal=false
 Categories=Game;Development;
-Keywords=zelda;snes;rom;editor;hacking;
+Keywords=zelda;alttp;snes;rom;editor;hacking;
 StartupNotify=true
-MimeType=application/x-snes-rom;application/x-sfc;application/x-smc;
+StartupWMClass=yaze
+MimeType=application/x-snes-rom;application/x-sfc;application/x-smc;application/x-yaze-project;application/x-yaze-proposal;x-scheme-handler/yaze-proposal;
