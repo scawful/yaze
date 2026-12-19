@@ -106,13 +106,13 @@ bool IsTabularStatusValue(const std::string& value) {
   return false;
 }
 
-float MeasureZoomSegmentWidth() {
+float MeasureZoomSegmentWidth(const std::string& label) {
   const float icon_w = ImGui::CalcTextSize(ICON_MD_ZOOM_IN).x;
   const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
   float pct_w = 0.0f;
   {
     gui::ScopedTabularFont tabular;
-    pct_w = ImGui::CalcTextSize("1000%").x;
+    pct_w = ImGui::CalcTextSize(label.c_str()).x;
   }
   return icon_w + gap + pct_w;
 }
@@ -934,8 +934,14 @@ void StatusBar::Draw() {
       add_right_width(ImGui::CalcTextSize(label.c_str()).x +
                       button_pad_x * 2.0f);
     }
+    float zoom_width = 0.0f;
     if (has_zoom_) {
-      add_right_width(MeasureZoomSegmentWidth());
+      zoom_width = MeasureZoomSegmentWidth(
+          zoom_options_.label_override.empty()
+              ? absl::StrFormat(
+                    "%d%%", static_cast<int>(std::lround(zoom_level_ * 100.0f)))
+              : zoom_options_.label_override);
+      add_right_width(zoom_width);
     }
     if (has_mode_) {
       add_right_width(ImGui::CalcTextSize(editor_mode_.c_str()).x);
@@ -1019,23 +1025,32 @@ void StatusBar::Draw() {
           draw_right_sep();
           DrawBuildIdentityChip(button_pad_x, button_pad_y);
         }
-      } else if (show_ui_annotate) {
-        const float annotate_start =
-            std::max(left_end_x + panel_spacing.x,
-                     window_w - panel_padding.x - annotate_btn_width);
-        if (annotate_start + annotate_btn_width <=
-            window_w - panel_padding.x + gui::ScaledPx(1.0f)) {
-          ImGui::SameLine(annotate_start);
-          DrawUiAnnotateSegment(button_pad_x, button_pad_y);
-        }
-      } else if (show_build_chip_) {
-        const float chip_start =
-            std::max(left_end_x + panel_spacing.x,
-                     window_w - panel_padding.x - build_chip_width);
-        if (chip_start + build_chip_width <=
-            window_w - panel_padding.x + gui::ScaledPx(1.0f)) {
-          ImGui::SameLine(chip_start);
-          DrawBuildIdentityChip(button_pad_x, button_pad_y);
+      } else {
+        // Keep the editing control reachable when the whole group won't fit.
+        const float available =
+            window_w - panel_padding.x - left_end_x - panel_spacing.x;
+        const bool zoom = has_zoom_ && zoom_width <= available;
+        const float remaining = available - (zoom ? zoom_width + sep_w : 0.0f);
+        const bool annotate =
+            show_ui_annotate && annotate_btn_width <= remaining;
+        const bool build =
+            !annotate && show_build_chip_ && build_chip_width <= remaining;
+        const float secondary = annotate ? annotate_btn_width
+                                : build  ? build_chip_width
+                                         : 0.0f;
+        if (zoom || annotate || build) {
+          const float width = (zoom ? zoom_width : 0.0f) + secondary +
+                              (zoom && secondary > 0.0f ? sep_w : 0.0f);
+          ImGui::SameLine(window_w - panel_padding.x - width);
+          if (zoom) {
+            DrawZoomSegment();
+            if (annotate || build)
+              DrawSeparator();
+          }
+          if (annotate)
+            DrawUiAnnotateSegment(button_pad_x, button_pad_y);
+          else if (build)
+            DrawBuildIdentityChip(button_pad_x, button_pad_y);
         }
       }
     }

@@ -232,6 +232,21 @@ TEST_F(StatusBarContextClickTest, ReplacingSessionContextUsesNewCallbacks) {
   EXPECT_EQ(first_editor_clicks, 0);
 }
 
+TEST_F(StatusBarContextClickTest, CompactBarKeepsFitZoomClickable) {
+  int clicks = 0;
+  StatusBarSegmentOptions options;
+  options.label_override = "Fit (120%)";
+  options.on_click = [&] {
+    ++clicks;
+  };
+  bar_.SetZoom(1.2f, options);
+  bar_.SetEditorMode(std::string(300, 'W'));
+  DrawFrame();
+  DrawFrame();
+  Click(LastSegmentClickPoint());
+  EXPECT_EQ(clicks, 1);
+}
+
 TEST_F(StatusBarContextClickTest,
        ScalesHeightAndSegmentsWithoutOverlapAcrossScaleMatrix) {
   auto& mgr = gui::ThemeManager::Get();
