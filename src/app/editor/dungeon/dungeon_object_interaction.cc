@@ -80,6 +80,11 @@ void DungeonObjectInteraction::HandleCanvasMouseInput() {
       SetPaintMode(InteractionMode::Select);
       return;
     }
+    if (selection_.HasSelection() || entity_coordinator_.HasEntitySelection()) {
+      ClearSelection();
+      entity_coordinator_.ClearEntitySelection();
+      return;
+    }
   }
 
   if (hovered) {
@@ -1012,6 +1017,16 @@ void DungeonObjectInteraction::HandleLayerKeyboardShortcuts() {
 
   const auto& io = ImGui::GetIO();
   const bool primary = io.KeyCtrl || io.KeySuper;
+
+  // Cmd/Ctrl+A selects all room tile objects matching the active layer filter.
+  if (primary && !io.KeyShift && !io.KeyAlt &&
+      ImGui::IsKeyPressed(ImGuiKey_A, false) && rooms_ &&
+      current_room_id_ >= 0 &&
+      current_room_id_ < static_cast<int>(rooms_->size())) {
+    entity_coordinator_.ClearEntitySelection();
+    selection_.SelectAll((*rooms_)[current_room_id_].GetTileObjects());
+    return;
+  }
 
   // Cmd/Ctrl+D duplicates selected objects, sprites, items, or doors without
   // disturbing the clipboard.

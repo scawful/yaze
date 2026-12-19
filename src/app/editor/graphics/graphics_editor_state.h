@@ -142,10 +142,11 @@ class GraphicsEditorState {
 
   // --- Editing State ---
   PixelTool current_tool = PixelTool::kPencil;
-  uint8_t current_color_index = 1;  // Palette index (0 = transparent)
-  uint8_t brush_size = 1;           // 1-8 pixel brush
-  bool fill_contiguous = true;      // Fill tool: contiguous only
-  bool rect_filled = false;         // Rectangle tool: filled vs outline
+  uint8_t current_color_index = 1;    // Palette index (0 = transparent)
+  uint8_t secondary_color_index = 0;  // Secondary palette index (swap via 'X')
+  uint8_t brush_size = 1;             // 1-8 pixel brush
+  bool fill_contiguous = true;        // Fill tool: contiguous only
+  bool rect_filled = false;           // Rectangle tool: filled vs outline
   PixelSymmetryMode symmetry_mode = PixelSymmetryMode::kNone;
   PixelSymmetryScope symmetry_scope = PixelSymmetryScope::kBlock16x16;
 

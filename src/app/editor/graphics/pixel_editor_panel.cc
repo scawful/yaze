@@ -5389,8 +5389,42 @@ void PixelEditorPanel::HandleCanvasShortcuts(bool skip_zoom_step_hotkeys) {
     RequestActiveFit();
     return;
   }
+
+  // Cmd/Ctrl+A selects the entire active canvas; Cmd/Ctrl+D deselects.
+  const bool primary = io.KeyCtrl || io.KeySuper;
+  if (primary && !io.KeyAlt && !io.KeyShift) {
+    if (ImGui::IsKeyPressed(ImGuiKey_A, false) &&
+        !state_->selection.is_floating) {
+      SelectAllCanvas();
+      return;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_D, false) && state_->selection.is_active &&
+        !state_->selection.is_floating) {
+      state_->selection.Clear();
+      return;
+    }
+  }
+
   if (io.KeyCtrl || io.KeySuper || io.KeyAlt)
     return;
+
+  // Delete/Backspace clears an active marquee selection to transparent index 0.
+  if (state_->selection.is_active && !state_->selection.is_floating &&
+      (ImGui::IsKeyPressed(ImGuiKey_Delete, false) ||
+       ImGui::IsKeyPressed(ImGuiKey_Backspace, false))) {
+    ClearSelectedPixels();
+    return;
+  }
+  if (state_->selection.is_active && !state_->selection.is_floating &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    state_->selection.Clear();
+    return;
+  }
+
+  // 'X' swaps primary and secondary palette color indices (Aseprite/Photoshop).
+  if (!io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_X, false)) {
+    SwapForegroundSecondaryColor();
+  }
 
   // '+'/'-' zoom hotkeys (skip +/- when GraphicsEditor shortcuts already
   // stepped zoom this frame so we don't double-zoom).
@@ -5674,7 +5708,9 @@ void PixelEditorPanel::HandleFloatingPasteKeys() {
     CommitFloatingPaste();
     return;
   }
-  if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+      ImGui::IsKeyPressed(ImGuiKey_Delete) ||
+      ImGui::IsKeyPressed(ImGuiKey_Backspace)) {
     CancelFloatingPaste();
     return;
   }
@@ -5806,6 +5842,58 @@ void PixelEditorPanel::CutToSystemClipboard() {
   EndStroke();
   clipboard_status_ =
       absl::StrFormat("Cut %dx%d", selection.width, selection.height);
+}
+
+void PixelEditorPanel::ClearSelectedPixels() {
+  const auto& selection = state_->selection;
+  if (!selection.is_active || selection.is_floating || selection.width <= 0 ||
+      selection.height <= 0) {
+    return;
+  }
+  BeginStroke();
+  if (!IsEditingScratch() && StrokeEdit() == nullptr) {
+    clipboard_status_ = "This sheet cannot be edited here";
+    clipboard_status_is_error_ = true;
+    return;
+  }
+  bool changed = false;
+  for (int y = selection.y; y < selection.y + selection.height; ++y) {
+    for (int x = selection.x; x < selection.x + selection.width; ++x) {
+      changed |= WriteActivePixel(x, y, 0);
+    }
+  }
+  pending_stroke_description_ = absl::StrFormat(
+      "Clear %dx%d selection", selection.width, selection.height);
+  ShowStrokeChanges(changed);
+  EndStroke();
+  clipboard_status_ =
+      absl::StrFormat("Cleared %dx%d", selection.width, selection.height);
+  clipboard_status_is_error_ = false;
+}
+
+void PixelEditorPanel::SelectAllCanvas() {
+  const int w = ActiveCanvasWidth();
+  const int h = ActiveCanvasHeight();
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+  state_->selection.Clear();
+  state_->selection.is_active = true;
+  state_->selection.x = 0;
+  state_->selection.y = 0;
+  state_->selection.width = w;
+  state_->selection.height = h;
+}
+
+void PixelEditorPanel::SwapForegroundSecondaryColor() {
+  const int max_colors = ActiveMaxColors();
+  const uint8_t next_primary = (state_->secondary_color_index < max_colors &&
+                                IsColorAllowed(state_->secondary_color_index))
+                                   ? state_->secondary_color_index
+                                   : 0;
+  const uint8_t next_secondary = state_->current_color_index;
+  state_->current_color_index = next_primary;
+  state_->secondary_color_index = next_secondary;
 }
 
 void PixelEditorPanel::PasteFromSystemClipboard() {
@@ -6210,14 +6298,30 @@ void PixelEditorPanel::DrawFloatingPaste() {
 
 void PixelEditorPanel::DrawCanvasContextMenu() {
   if (ImGui::BeginPopup("##PixelCanvasContextMenu")) {
-    if (ImGui::MenuItem(ICON_MD_CONTENT_CUT " Cut", "Ctrl+X")) {
+    const bool has_selection =
+        state_->selection.is_active && !state_->selection.is_floating;
+    if (ImGui::MenuItem(ICON_MD_CONTENT_CUT " Cut", "Cmd/Ctrl+X", false,
+                        has_selection)) {
       CutToSystemClipboard();
     }
-    if (ImGui::MenuItem(ICON_MD_CONTENT_COPY " Copy", "Ctrl+C")) {
+    if (ImGui::MenuItem(ICON_MD_CONTENT_COPY " Copy", "Cmd/Ctrl+C")) {
       CopyToSystemClipboard();
     }
-    if (ImGui::MenuItem(ICON_MD_CONTENT_PASTE " Paste", "Ctrl+V")) {
+    if (ImGui::MenuItem(ICON_MD_CONTENT_PASTE " Paste", "Cmd/Ctrl+V")) {
       PasteFromSystemClipboard();
+    }
+    if (ImGui::MenuItem(ICON_MD_DELETE " Clear Selection", "Del", false,
+                        has_selection)) {
+      ClearSelectedPixels();
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem(ICON_MD_SELECT_ALL " Select All", "Cmd/Ctrl+A", false,
+                        !state_->selection.is_floating)) {
+      SelectAllCanvas();
+    }
+    if (ImGui::MenuItem(ICON_MD_DESELECT " Deselect", "Cmd/Ctrl+D", false,
+                        has_selection)) {
+      state_->selection.Clear();
     }
     ImGui::Separator();
     if (ImGui::MenuItem(ICON_MD_FLIP " Flip Horizontal", "Shift+H")) {

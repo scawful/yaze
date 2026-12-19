@@ -247,6 +247,9 @@ class PixelEditorPanel : public WindowContent {
   void CopyToSystemClipboard();
   void CutToSystemClipboard();
   void PasteFromSystemClipboard();
+  void ClearSelectedPixels();
+  void SelectAllCanvas();
+  void SwapForegroundSecondaryColor();
   void SetReviewPastedImage(
       std::function<void(const std::vector<uint8_t>&, int)> callback) {
     review_pasted_image_ = std::move(callback);
