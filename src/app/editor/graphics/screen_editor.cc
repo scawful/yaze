@@ -462,6 +462,28 @@ void ScreenEditor::DrawInventoryMenuEditor() {
       gui::DrawBitmap(runtime, inventory_->bitmap(), 2,
                       inventory_loaded_ ? 1.0f : 0.0f);
       gui::EndCanvas(screen_canvas_, runtime, frame_opts);
+      const ImGuiIO& io = ImGui::GetIO();
+      if (ImGui::IsItemHovered() && (io.KeyCtrl || io.KeySuper) &&
+          std::fabs(io.MouseWheel) > 0.01f) {
+        if (io.MouseWheel > 0.0f) {
+          screen_canvas_.ZoomIn();
+        } else {
+          screen_canvas_.ZoomOut();
+        }
+      }
+      if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
+          !io.WantTextInput && !io.KeyCtrl && !io.KeySuper && !io.KeyAlt) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Equal, false) ||
+            ImGui::IsKeyPressed(ImGuiKey_KeypadAdd, false)) {
+          screen_canvas_.ZoomIn();
+        } else if (ImGui::IsKeyPressed(ImGuiKey_Minus, false) ||
+                   ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract, false)) {
+          screen_canvas_.ZoomOut();
+        } else if (ImGui::IsKeyPressed(ImGuiKey_0, false) ||
+                   ImGui::IsKeyPressed(ImGuiKey_Keypad0, false)) {
+          screen_canvas_.set_global_scale(1.0f);
+        }
+      }
     }
 
     ImGui::TableNextColumn();
@@ -496,12 +518,13 @@ void ScreenEditor::DrawInventoryMenuEditor() {
 }
 
 void ScreenEditor::DrawInventoryToolset() {
-  if (ImGui::BeginTable("InventoryToolset", 8, ImGuiTableFlags_SizingFixedFit,
+  if (ImGui::BeginTable("InventoryToolset", 9, ImGuiTableFlags_SizingFixedFit,
                         ImVec2(0, 0))) {
     ImGui::TableSetupColumn("#drawTool");
     ImGui::TableSetupColumn("#sep1");
     ImGui::TableSetupColumn("#zoomOut");
     ImGui::TableSetupColumn("#zoomIN");
+    ImGui::TableSetupColumn("#zoomReset");
     ImGui::TableSetupColumn("#sep2");
     ImGui::TableSetupColumn("#bg2Tool");
     ImGui::TableSetupColumn("#bg3Tool");
@@ -538,8 +561,12 @@ void ScreenEditor::DrawInventoryToolset() {
       screen_canvas_.ZoomOut();
     }
     ImGui::TableNextColumn();
-    if (gui::ToolbarIconButton(ICON_MD_ZOOM_IN, "Zoom In")) {
+    if (gui::ToolbarIconButton(ICON_MD_ZOOM_IN, "Zoom In (=)")) {
       screen_canvas_.ZoomIn();
+    }
+    ImGui::TableNextColumn();
+    if (gui::ToolbarIconButton(ICON_MD_REFRESH, "Reset Zoom 100% (0)")) {
+      screen_canvas_.set_global_scale(1.0f);
     }
     ImGui::TableNextColumn();
     ImGui::Text(ICON_MD_MORE_VERT);

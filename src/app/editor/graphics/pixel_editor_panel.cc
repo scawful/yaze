@@ -4399,6 +4399,9 @@ void PixelEditorPanel::DrawColorPicker() {
       } else if (state_->current_color_index == i) {
         dl->AddRect(ImVec2(pos.x - 1, pos.y - 1), ImVec2(end.x + 1, end.y + 1),
                     ImGui::GetColorU32(gui::GetSelectedColor()), 2.0f, 2.0f);
+      } else if (state_->secondary_color_index == i) {
+        dl->AddRect(ImVec2(pos.x - 1, pos.y - 1), ImVec2(end.x + 1, end.y + 1),
+                    ImGui::GetColorU32(gui::GetInfoColor()), 2.0f, 1.5f);
       } else {
         dl->AddRect(pos, end, ImGui::GetColorU32(ImGuiCol_Border), 2.0f, 1.0f);
       }
@@ -4411,6 +4414,10 @@ void PixelEditorPanel::DrawColorPicker() {
       if (clicked && allowed) {
         state_->current_color_index = static_cast<uint8_t>(i);
       }
+      if (allowed && ImGui::IsItemHovered() &&
+          ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        state_->secondary_color_index = static_cast<uint8_t>(i);
+      }
       if (ShouldShowHoverDetails() && ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
         {
@@ -4420,6 +4427,11 @@ void PixelEditorPanel::DrawColorPicker() {
         }
         if (i == 0)
           ImGui::TextDisabled(tr("(Transparent)"));
+        if (allowed) {
+          ImGui::TextDisabled(
+              "%s",
+              tr("Left-click: primary · Right-click: secondary (X swap)"));
+        }
         if (locked_upper) {
           ImGui::TextColored(gui::GetWarningColor(),
                              "Locked in 3BPP (hardware 3bpp stores 0–7)");
@@ -4506,6 +4518,10 @@ void PixelEditorPanel::DrawColorPicker() {
       if (!locked && clicked) {
         state_->current_color_index = static_cast<uint8_t>(i);
       }
+      if (!locked && ImGui::IsItemHovered() &&
+          ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        state_->secondary_color_index = static_cast<uint8_t>(i);
+      }
       gui::AutoRegisterLastItem("color",
                                 absl::StrFormat("Palette index %d", i));
 
@@ -4515,6 +4531,10 @@ void PixelEditorPanel::DrawColorPicker() {
       } else if (state_->current_color_index == i) {
         dl->AddRect(ImVec2(pos.x - 1, pos.y - 1), ImVec2(end.x + 1, end.y + 1),
                     ImGui::GetColorU32(gui::GetSelectedColor()),
+                    ImGui::GetStyle().FrameRounding, 1.5f);
+      } else if (state_->secondary_color_index == i) {
+        dl->AddRect(ImVec2(pos.x - 1, pos.y - 1), ImVec2(end.x + 1, end.y + 1),
+                    ImGui::GetColorU32(gui::GetInfoColor()),
                     ImGui::GetStyle().FrameRounding, 1.5f);
       }
 
@@ -4552,12 +4572,32 @@ void PixelEditorPanel::DrawColorPicker() {
       ImGui::EndGroup();
       return;
     }
-    ImGui::ColorButton("##CurrentColor", display_color(index), kSwatchFlags,
-                       ImVec2(swatch_size, swatch_size));
+    if (ImGui::ColorButton("##CurrentColor", display_color(index), kSwatchFlags,
+                           ImVec2(swatch_size, swatch_size))) {
+      SwapForegroundSecondaryColor();
+    }
     gui::AutoRegisterLastItem("color", "Current color");
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(tr("Current color: %d%s"), index,
-                        index == 0 ? tr(" (transparent)") : "");
+      ImGui::SetTooltip(tr("Primary color: %d%s (Click or press X to swap)"),
+                        index, index == 0 ? tr(" (transparent)") : "");
+    }
+    const int sec_index = state_->secondary_color_index < palette.size()
+                              ? state_->secondary_color_index
+                              : 0;
+    ImGui::SameLine(0, 3.0f);
+    const float sec_size = std::max(10.0f, swatch_size * 0.78f);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() +
+                         (swatch_size - sec_size) * 0.5f);
+    if (ImGui::ColorButton("##SecondaryColor", display_color(sec_index),
+                           kSwatchFlags, ImVec2(sec_size, sec_size))) {
+      SwapForegroundSecondaryColor();
+    }
+    gui::AutoRegisterLastItem("color", "Secondary color");
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          tr("Secondary color: %d%s (Right-click swatch to set, click or X to "
+             "swap)"),
+          sec_index, sec_index == 0 ? tr(" (transparent)") : "");
     }
     ImGui::EndGroup();
   }

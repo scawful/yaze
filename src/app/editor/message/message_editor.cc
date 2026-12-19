@@ -386,15 +386,18 @@ void MessageEditor::HandleMessageShortcuts() {
     return;
   }
   const ImGuiIO& io = ImGui::GetIO();
-  if (io.KeyAlt && !io.KeyCtrl && !io.KeyShift &&
+  if (io.KeyAlt && !io.KeyCtrl && !io.KeySuper && !io.KeyShift &&
       ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) {
     SelectAdjacentMessage(-1);
   }
-  if (io.KeyAlt && !io.KeyCtrl && !io.KeyShift &&
+  if (io.KeyAlt && !io.KeyCtrl && !io.KeySuper && !io.KeyShift &&
       ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) {
     SelectAdjacentMessage(1);
   }
-  if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F3, false)) {
+  const bool primary = io.KeyCtrl || io.KeySuper;
+  if ((primary && !io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_G, false)) ||
+      (!io.WantTextInput && !primary && !io.KeyAlt &&
+       ImGui::IsKeyPressed(ImGuiKey_F3, false))) {
     if (!find_panel_open_) {
       find_panel_open_ = true;
       find_focus_search_ = true;
