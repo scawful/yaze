@@ -19,13 +19,14 @@ namespace editor {
  *   map|ow <id>           overworld map     active model range (default 0x00-0x9F)
  *   msg|message <id>      message           0x000-0xFFFF (editor validates)
  *   sprite|spr <id>       sprite            0x00-0xFF
+ *   sheet|gfx <id>        graphics sheet    0x00-0xDF
  * The keyword and id are separated by whitespace and/or ':'.
  *
  * Id formats. yaze shows ids in hex everywhere, so hex is the default:
  *   4A  0x4A  $4A  4Ah     -> hex 0x4A
  *   #74                    -> decimal 74 (the only decimal form)
  */
-enum class GotoKind { kRoom, kOverworldMap, kMessage, kSprite };
+enum class GotoKind { kRoom, kOverworldMap, kMessage, kSprite, kGraphicsSheet };
 
 struct GotoQuery {
   enum class Status {

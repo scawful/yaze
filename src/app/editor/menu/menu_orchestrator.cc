@@ -785,18 +785,6 @@ void MenuOrchestrator::AddToolsMenuItems() {
   menu_builder_.Separator();
 
   AddDevelopmentMenuItems();
-
-#if defined(YAZE_ENABLE_TESTING) || \
-    (defined(IMGUI_ENABLE_TEST_ENGINE) && IMGUI_ENABLE_TEST_ENGINE)
-  AddTestingMenuItems();
-#endif
-
-  // ImGui Debug (moved from Debug menu)
-  menu_builder_.BeginSubMenu("ImGui Debug", ICON_MD_BUG_REPORT)
-      .Item("ImGui Demo", ICON_MD_HELP, [this]() { OnShowImGuiDemo(); })
-      .Item("ImGui Metrics", ICON_MD_ANALYTICS,
-            [this]() { OnShowImGuiMetrics(); })
-      .EndMenu();
 }
 
 void MenuOrchestrator::AddSearchMenuItems() {
@@ -968,6 +956,17 @@ void MenuOrchestrator::AddDevelopmentMenuItems() {
           [this]() { return CanSaveProject(); })
       .Item("Performance Dashboard", ICON_MD_SPEED,
             [this]() { OnShowPerformanceDashboard(); })
+      .Separator()
+#if defined(YAZE_ENABLE_TESTING) || \
+    (defined(IMGUI_ENABLE_TEST_ENGINE) && IMGUI_ENABLE_TEST_ENGINE)
+      .Item(
+          "Test Dashboard", ICON_MD_DASHBOARD,
+          [this]() { OnShowTestDashboard(); },
+          ShortcutOrNull(GetShortcutForAction("Test Dashboard")))
+#endif
+      .Item("ImGui Demo", ICON_MD_BUG_REPORT, [this]() { OnShowImGuiDemo(); })
+      .Item("ImGui Metrics", ICON_MD_ANALYTICS,
+            [this]() { OnShowImGuiMetrics(); })
       .EndMenu();
 }
 
@@ -1376,12 +1375,7 @@ void MenuOrchestrator::BuildHelpMenu() {
 }
 
 void MenuOrchestrator::AddHelpMenuItems() {
-  // Note: Asar Integration moved to Tools menu to reduce redundancy
   menu_builder_
-      .Item("Getting Started", ICON_MD_PLAY_ARROW,
-            [this]() { OnShowGettingStarted(); })
-      .Item("Coming from ZScream", ICON_MD_COMPARE_ARROWS,
-            [this]() { OnShowComingFromZScream(); })
       .Item(
           "Keyboard Shortcuts", ICON_MD_KEYBOARD,
           [this]() {
@@ -1391,18 +1385,23 @@ void MenuOrchestrator::AddHelpMenuItems() {
           },
           ShortcutOrNull(GetShortcutForAction("Keyboard Shortcuts")),
           [this]() { return window_manager_ != nullptr; })
-      .Item("Build Instructions", ICON_MD_BUILD,
-            [this]() { OnShowBuildInstructions(); })
-      .Item("CLI Usage", ICON_MD_TERMINAL, [this]() { OnShowCLIUsage(); })
-      .Separator()
-      .Item("Supported Features", ICON_MD_CHECK_CIRCLE,
-            [this]() { OnShowSupportedFeatures(); })
+      .Item("Getting Started", ICON_MD_PLAY_ARROW,
+            [this]() { OnShowGettingStarted(); })
       .Item("What's New", ICON_MD_NEW_RELEASES, [this]() { OnShowWhatsNew(); })
       .Separator()
+      .BeginSubMenu("Documentation", ICON_MD_MENU_BOOK)
+      .Item("Coming from ZScream", ICON_MD_COMPARE_ARROWS,
+            [this]() { OnShowComingFromZScream(); })
+      .Item("Supported Features", ICON_MD_CHECK_CIRCLE,
+            [this]() { OnShowSupportedFeatures(); })
+      .Item("CLI Usage", ICON_MD_TERMINAL, [this]() { OnShowCLIUsage(); })
+      .Item("Build Instructions", ICON_MD_BUILD,
+            [this]() { OnShowBuildInstructions(); })
       .Item("Troubleshooting", ICON_MD_BUILD_CIRCLE,
             [this]() { OnShowTroubleshooting(); })
       .Item("Contributing", ICON_MD_VOLUNTEER_ACTIVISM,
             [this]() { OnShowContributing(); })
+      .EndMenu()
       .Separator()
       .Item(
           "About", ICON_MD_INFO, [this]() { OnShowAbout(); },

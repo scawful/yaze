@@ -2072,22 +2072,62 @@ void UICoordinator::DrawShortcutsBrowser() {
       }
     }
 
+    static bool current_editor_only = true;
+    Editor* active_editor =
+        editor_manager_ ? editor_manager_->GetCurrentEditor() : nullptr;
+    if (active_editor != nullptr) {
+      Checkbox("Current editor + global only", &current_editor_only);
+    }
+
     Separator();
 
     std::string query = shortcuts_browser_query_;
     std::transform(query.begin(), query.end(), query.begin(), ::tolower);
+    const bool show_keypad = query.find("keypad") != std::string::npos;
 
     std::map<std::string, std::vector<const Shortcut*>> grouped;
-    static const char* kGroupOrder[] = {"File",    "Edit",  "View",   "Drawers",
-                                        "Windows", "Tools", "Layout", "Editor",
+    static const char* kGroupOrder[] = {"Editor",  "File",    "Edit",  "View",
+                                        "Drawers", "Windows", "Tools", "Layout",
                                         "Help",    "Other"};
 
+    auto format_shortcut_label = [](std::string_view raw) -> std::string {
+      // Turn dotted internal IDs like "dungeon.zoom_in" or "graphics.tool.pencil"
+      // into readable labels while leaving human-readable names untouched.
+      const size_t first_dot = raw.find('.');
+      if (first_dot == std::string_view::npos) {
+        return std::string(raw);
+      }
+      std::string out(raw.substr(first_dot + 1));
+      for (char& ch : out) {
+        if (ch == '_' || ch == '.') {
+          ch = ' ';
+        }
+      }
+      if (!out.empty()) {
+        out[0] =
+            static_cast<char>(std::toupper(static_cast<unsigned char>(out[0])));
+      }
+      return out;
+    };
+
     for (const auto& [name, shortcut] : shortcut_manager_.GetShortcuts()) {
+      if (!show_keypad && absl::EndsWith(name, "_keypad")) {
+        continue;
+      }
+      if (name == "Keyboard Shortcuts (Alt)") {
+        continue;
+      }
+      if (active_editor != nullptr && current_editor_only &&
+          shortcut.editor_type.has_value() &&
+          *shortcut.editor_type != active_editor->type()) {
+        continue;
+      }
       const std::string group = InferShortcutGroup(name);
       const std::string keys = PrintShortcut(shortcut.keys);
+      const std::string label = format_shortcut_label(shortcut.name);
       if (!query.empty()) {
-        std::string hay =
-            absl::AsciiStrToLower(absl::StrCat(name, " ", keys, " ", group));
+        std::string hay = absl::AsciiStrToLower(
+            absl::StrCat(label, " ", name, " ", keys, " ", group));
         if (hay.find(query) == std::string::npos) {
           continue;
         }
@@ -2095,7 +2135,8 @@ void UICoordinator::DrawShortcutsBrowser() {
       grouped[group].push_back(&shortcut);
     }
 
-    BeginChild("##ShortcutsBrowserList");
+    BeginChild("##ShortcutsBrowserList",
+               ImVec2(0, -GetFrameHeightWithSpacing()));
     for (const char* group_name : kGroupOrder) {
       auto it = grouped.find(group_name);
       if (it == grouped.end() || it->second.empty()) {
@@ -2112,7 +2153,10 @@ void UICoordinator::DrawShortcutsBrowser() {
         for (const Shortcut* sc : it->second) {
           TableNextRow();
           TableNextColumn();
-          if (Selectable(sc->name.c_str(), false,
+          const std::string display = format_shortcut_label(sc->name);
+          const std::string row_id =
+              absl::StrFormat("%s##sc_%s", display, sc->name);
+          if (Selectable(row_id.c_str(), false,
                          ImGuiSelectableFlags_SpanAllColumns)) {
             if (sc->callback) {
               sc->callback();
@@ -2130,10 +2174,17 @@ void UICoordinator::DrawShortcutsBrowser() {
     EndChild();
 
     Separator();
+#if defined(__APPLE__)
     TextDisabled(
-        "%s Tip: Command Palette (Ctrl+Shift+P) also lists these actions. "
-        "Try drawer: / window: / layout:",
+        "%s Tip: Command Palette (Cmd+Shift+P) jumps via room / map / sheet / "
+        "sprite / msg",
         ICON_MD_INFO);
+#else
+    TextDisabled(
+        "%s Tip: Command Palette (Ctrl+Shift+P) jumps via room / map / sheet / "
+        "sprite / msg",
+        ICON_MD_INFO);
+#endif
   }
   End();
 

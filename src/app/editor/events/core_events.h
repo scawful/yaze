@@ -455,6 +455,22 @@ struct JumpToCustomSheetRequestEvent : public Event {
 };
 
 /**
+ * @brief Request to jump directly to a graphics sheet (0x00-0xDF) in GraphicsEditor.
+ */
+struct JumpToGraphicsSheetRequestEvent : public Event {
+  uint16_t sheet_id = 0;
+  size_t session_id = 0;
+
+  static JumpToGraphicsSheetRequestEvent Create(uint16_t sheet,
+                                                size_t session = 0) {
+    JumpToGraphicsSheetRequestEvent e;
+    e.sheet_id = sheet;
+    e.session_id = session;
+    return e;
+  }
+};
+
+/**
  * @brief Request to seed the Agent Runner with context and a prompt.
  *
  * Published by Planning Ops or Review Desk actions so panels can hand work

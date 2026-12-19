@@ -76,6 +76,23 @@ void EditorActivator::Initialize(const Dependencies& deps) {
                             event.open_pixel_editor);
         });
 
+    deps_.event_bus->Subscribe<JumpToGraphicsSheetRequestEvent>(
+        [this](const JumpToGraphicsSheetRequestEvent& event) {
+          auto* editor_set = deps_.get_current_editor_set
+                                 ? deps_.get_current_editor_set()
+                                 : nullptr;
+          if (!editor_set) {
+            return;
+          }
+          if (deps_.ensure_editor_assets_loaded) {
+            (void)deps_.ensure_editor_assets_loaded(EditorType::kGraphics);
+          }
+          SwitchToEditor(EditorType::kGraphics, /*force_visible=*/true);
+          if (auto* graphics = editor_set->GetGraphicsEditor()) {
+            graphics->SelectSheet(event.sheet_id);
+          }
+        });
+
     deps_.event_bus->Subscribe<JumpToSpriteDirectoryRequestEvent>(
         [this](const JumpToSpriteDirectoryRequestEvent& event) {
           JumpToSpriteDirectory(event.sprite_id);

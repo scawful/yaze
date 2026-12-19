@@ -558,7 +558,16 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
       Shortcut::Scope::kGlobal);
 
   RegisterIfValid(
-      shortcut_manager, "Keyboard Shortcuts",
+      shortcut_manager, "Keyboard Shortcuts", {ImGuiMod_Ctrl, ImGuiKey_Slash},
+      [ui_coordinator]() {
+        if (ui_coordinator) {
+          ui_coordinator->ShowShortcutsBrowser();
+        }
+      },
+      Shortcut::Scope::kGlobal);
+
+  RegisterIfValid(
+      shortcut_manager, "Keyboard Shortcuts (Alt)",
       {ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_Slash},
       [ui_coordinator]() {
         if (ui_coordinator) {

@@ -59,11 +59,17 @@ struct KeywordInfo {
 };
 
 constexpr KeywordInfo kKeywords[] = {
-    {"room", GotoKind::kRoom},       {"rm", GotoKind::kRoom},
-    {"r", GotoKind::kRoom},          {"map", GotoKind::kOverworldMap},
-    {"ow", GotoKind::kOverworldMap}, {"message", GotoKind::kMessage},
-    {"msg", GotoKind::kMessage},     {"sprite", GotoKind::kSprite},
+    {"room", GotoKind::kRoom},
+    {"rm", GotoKind::kRoom},
+    {"r", GotoKind::kRoom},
+    {"map", GotoKind::kOverworldMap},
+    {"ow", GotoKind::kOverworldMap},
+    {"message", GotoKind::kMessage},
+    {"msg", GotoKind::kMessage},
+    {"sprite", GotoKind::kSprite},
     {"spr", GotoKind::kSprite},
+    {"sheet", GotoKind::kGraphicsSheet},
+    {"gfx", GotoKind::kGraphicsSheet},
 };
 
 }  // namespace
@@ -97,6 +103,8 @@ int GotoMaxId(GotoKind kind, int overworld_map_count) {
       return 0xFFFF;
     case GotoKind::kSprite:
       return 0xFF;
+    case GotoKind::kGraphicsSheet:
+      return 0xDF;
   }
   return 0;
 }
@@ -111,12 +119,15 @@ const char* GotoKindName(GotoKind kind) {
       return "message";
     case GotoKind::kSprite:
       return "sprite";
+    case GotoKind::kGraphicsSheet:
+      return "sheet";
   }
   return "";
 }
 
 bool GotoKindHasJumpPath(GotoKind kind) {
-  return kind != GotoKind::kSprite;
+  (void)kind;
+  return true;
 }
 
 std::optional<GotoQuery> ParseGotoQuery(std::string_view query,
@@ -220,7 +231,8 @@ CommandEntry BuildGotoEntry(const GotoQuery& query, size_t session_id,
       label = zelda3::GetSpriteLabel(query.id);
       break;
     case GotoKind::kMessage:
-      break;  // Messages have no resource label; the editor shows the text.
+    case GotoKind::kGraphicsSheet:
+      break;
   }
   entry.name =
       label.empty()
@@ -257,6 +269,18 @@ CommandEntry BuildGotoEntry(const GotoQuery& query, size_t session_id,
       };
       break;
     case GotoKind::kSprite:
+      entry.callback = [id, session_id]() {
+        if (auto* bus = ContentRegistry::Context::event_bus())
+          bus->Publish(
+              JumpToSpriteDirectoryRequestEvent::Create(id, session_id));
+      };
+      break;
+    case GotoKind::kGraphicsSheet:
+      entry.callback = [id, session_id]() {
+        if (auto* bus = ContentRegistry::Context::event_bus())
+          bus->Publish(JumpToGraphicsSheetRequestEvent::Create(
+              static_cast<uint16_t>(id), session_id));
+      };
       break;
   }
   return entry;
