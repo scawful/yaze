@@ -756,6 +756,17 @@ void DungeonWorkbenchContent::FocusSelectionInspector() {
   RevealFrameView("selected");
 }
 
+void DungeonWorkbenchContent::FocusRoomBrowser() {
+  if (narrow_dock_dead_end_) {
+    narrow_overlay_pane_ = NarrowOverlayPane::kLeftBrowser;
+  } else {
+    layout_state_.show_left_sidebar = true;
+  }
+  explorer_tab_ = ExplorerTab::Rooms;
+  pending_explorer_tab_ = ExplorerTab::Rooms;
+  RevealFrameView("rooms");
+}
+
 void DungeonWorkbenchContent::FocusRoomMatrix() {
   if (narrow_dock_dead_end_) {
     narrow_overlay_pane_ = NarrowOverlayPane::kLeftBrowser;

@@ -253,7 +253,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   // world is selected only when no map is pinned (`switched` is then set).
   LiveProposalHooks MakeLiveProposalHooks(bool* switched = nullptr);
   LiveProposalInbox& live_proposals() { return live_proposals_; }
-  absl::Status Find() override { return absl::UnimplementedError("Find"); }
+  absl::Status Find() override;
+  bool CanFind() const override { return true; }
+  bool ConsumeTile16InventorySearchFocus();
   absl::Status Save() override;
   // ROM serializer only; the caller owns scratch-asset publication separately.
   absl::Status SaveRomData();
@@ -1523,6 +1525,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   std::optional<core::TerrainCatalog> terrain_catalog_;
   std::string terrain_catalog_path_;
   std::optional<int> tile16_inventory_prefill_a_;
+  bool tile16_inventory_focus_search_ = false;
   int tile16_bound_world_bank_ = -1;
   bool tile16_usage_maps_dirty_ = true;
   bool tile16_usage_asm_dirty_ = true;

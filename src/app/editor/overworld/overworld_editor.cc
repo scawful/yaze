@@ -5297,6 +5297,28 @@ std::optional<int> OverworldEditor::ConsumeTile16InventoryPrefillA() {
   return value;
 }
 
+bool OverworldEditor::ConsumeTile16InventorySearchFocus() {
+  const bool value = tile16_inventory_focus_search_;
+  tile16_inventory_focus_search_ = false;
+  return value;
+}
+
+absl::Status OverworldEditor::Find() {
+  tile16_inventory_focus_search_ = true;
+  OpenTile16InventoryManager();
+  if (dependencies_.window_manager && ImGui::GetCurrentContext() != nullptr) {
+    const size_t session_id =
+        dependencies_.window_manager->GetActiveSessionId();
+    const std::string window_name =
+        dependencies_.window_manager->GetWorkspaceWindowName(
+            session_id, OverworldPanelIds::kTile16Inventory);
+    if (!window_name.empty()) {
+      ImGui::SetWindowFocus(window_name.c_str());
+    }
+  }
+  return absl::OkStatus();
+}
+
 absl::Status OverworldEditor::ApplyUndoableTile16Swap(
     const zelda3::Tile16SwapRequest& request) {
   if (!overworld_.is_loaded() || is_lyra_preview()) {

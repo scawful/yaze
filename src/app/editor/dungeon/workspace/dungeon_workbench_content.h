@@ -183,6 +183,7 @@ class DungeonWorkbenchContent : public WindowContent {
   }
   void FocusRoomInspector();
   void FocusSelectionInspector();
+  void FocusRoomBrowser();
   void FocusRoomMatrix();
   void FocusEntranceBrowser();
   void ShowConnectedGraph();

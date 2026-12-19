@@ -3120,6 +3120,10 @@ void SheetBrowserPanel::DrawSearchBar() {
       132.0f);
 
   ImGui::SetNextItemWidth(search_w);
+  if (focus_search_) {
+    ImGui::SetKeyboardFocusHere();
+    focus_search_ = false;
+  }
   if (ImGui::InputTextWithHint("##SheetSearch", tr("Hex / text"),
                                search_buffer_, sizeof(search_buffer_))) {
     if (const auto parsed = TryParsePureHexSheetId(search_buffer_);
@@ -3134,6 +3138,10 @@ void SheetBrowserPanel::DrawSearchBar() {
             .IgnoreError();
       }
     }
+  }
+  if (has_query && ImGui::IsItemActive() &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+    search_buffer_[0] = '\0';
   }
   HOVER_HINT(
       "Type a hex ID (00-FE) to jump directly, or text to filter by label, "

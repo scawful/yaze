@@ -103,6 +103,7 @@ class SpriteDirectoryView {
     status_filter_ = 0;
     only_with_notes_ = false;
   }
+  void RequestSearchFocus() { focus_search_ = true; }
   size_t MatchingEntryCount() const;
 
   // Notes and ideas shared with Draft dialogue callbacks, which may run
@@ -165,6 +166,7 @@ class SpriteDirectoryView {
   int selected_ = -1;
   bool scroll_to_selection_ = false;
   std::string filter_;
+  bool focus_search_ = false;
   std::string subtype_filter_;
   int status_filter_ = 0;  // 0 all, then SpriteIdStatus + 1.
   bool only_with_notes_ = false;

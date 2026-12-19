@@ -399,9 +399,17 @@ void Tile16InventoryPanel::DrawFilterControls(OverworldEditor* editor) {
   }
   ImGui::SetNextItemWidth(
       std::max(search_min, ImGui::GetContentRegionAvail().x - tail_w));
+  if (editor->ConsumeTile16InventorySearchFocus()) {
+    ImGui::SetKeyboardFocusHere();
+  }
   if (ImGui::InputTextWithHint("##InvSearch",
                                tr("Search ID (0x330), label, category, pin..."),
                                search_buf_, sizeof(search_buf_))) {
+    filter_dirty_ = true;
+  }
+  if (search_buf_[0] != '\0' && ImGui::IsItemActive() &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+    search_buf_[0] = '\0';
     filter_dirty_ = true;
   }
   ImGui::SameLine();

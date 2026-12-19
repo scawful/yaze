@@ -184,7 +184,8 @@ class DungeonEditorV2 : public Editor {
   absl::Status Cut() override;
   absl::Status Copy() override;
   absl::Status Paste() override;
-  absl::Status Find() override { return absl::UnimplementedError("Find"); }
+  absl::Status Find() override;
+  bool CanFind() const override { return true; }
   // Undo() first finalizes pending gestures into history, so any pending
   // snapshot makes Undo available even while undo_manager_ is still empty.
   bool CanUndo() const override {

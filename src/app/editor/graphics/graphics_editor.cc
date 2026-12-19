@@ -1498,6 +1498,25 @@ absl::Status GraphicsEditor::OpenCustomAssetById(
   return absl::OkStatus();
 }
 
+absl::Status GraphicsEditor::Find() {
+  if (sheet_browser_panel_) {
+    sheet_browser_panel_->RequestSearchFocus();
+  }
+  if (dependencies_.window_manager != nullptr) {
+    dependencies_.window_manager->OpenWindow(dependencies_.session_id,
+                                             "graphics.sheet_browser_v2");
+    if (ImGui::GetCurrentContext() != nullptr) {
+      const std::string window_name =
+          dependencies_.window_manager->GetWorkspaceWindowName(
+              dependencies_.session_id, "graphics.sheet_browser_v2");
+      if (!window_name.empty()) {
+        ImGui::SetWindowFocus(window_name.c_str());
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
 absl::Status GraphicsEditor::PreviewTradeSprite(int sprite_id, int /*subtype*/,
                                                 const std::string& asset_id) {
   if (!asset_id.empty()) {

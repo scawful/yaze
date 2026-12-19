@@ -579,6 +579,23 @@ void SpriteEditor::SelectDirectorySprite(int sprite_id) {
   }
 }
 
+absl::Status SpriteEditor::Find() {
+  sprite_directory_.RequestSearchFocus();
+  if (dependencies_.window_manager) {
+    dependencies_.window_manager->OpenWindow(dependencies_.session_id,
+                                             "sprite.directory");
+    if (ImGui::GetCurrentContext() != nullptr) {
+      const std::string window_name =
+          dependencies_.window_manager->GetWorkspaceWindowName(
+              dependencies_.session_id, "sprite.directory");
+      if (!window_name.empty()) {
+        ImGui::SetWindowFocus(window_name.c_str());
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
 const zelda3::SpriteOamLayout* SpriteEditor::CurrentPreviewLayout() const {
   const auto id = static_cast<uint8_t>(current_sprite_id_);
   const auto* override = zelda3::SpriteOamRegistry::GetPreviewOverride(

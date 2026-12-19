@@ -242,7 +242,16 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
   ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x -
                                              hover_btn_size - filter_spacing -
                                              clear_room_w));
+  if (focus_room_filter_) {
+    ImGui::SetKeyboardFocusHere();
+    focus_room_filter_ = false;
+  }
   room_filter_.DrawWithHint("##RoomFilter", tr("Filter room name..."));
+  if (has_room_filter && ImGui::IsItemActive() &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+    room_filter_.Clear();
+    room_filter_cache_dirty_ = true;
+  }
   if (has_room_filter) {
     ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
     if (gui::SmallIconButton(ICON_MD_CLEAR "##ClearRoomFilter")) {

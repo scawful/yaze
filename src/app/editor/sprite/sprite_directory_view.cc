@@ -798,6 +798,10 @@ size_t SpriteDirectoryView::MatchingEntryCount() const {
 void SpriteDirectoryView::DrawToolbar(const SpriteDirectoryContext& context) {
   ImGui::SetNextItemWidth(
       std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 14.0f));
+  if (focus_search_) {
+    ImGui::SetKeyboardFocusHere();
+    focus_search_ = false;
+  }
   ImGui::InputTextWithHint("##sprite_directory_filter",
                            tr("Filter: ID, name, label, note"), &filter_);
   if (!filter_.empty() && ImGui::IsItemActive() &&

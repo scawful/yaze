@@ -3509,6 +3509,17 @@ void DungeonEditorV2::RevealLoadedProposal() {
   }
 }
 
+absl::Status DungeonEditorV2::Find() {
+  room_selector_.RequestSearchFocus();
+  if (IsWorkbenchWorkflowEnabled() && workbench_panel_) {
+    workbench_panel_->FocusRoomBrowser();
+    OpenWindow("dungeon.workbench");
+  } else {
+    OpenWindow(kRoomSelectorId);
+  }
+  return absl::OkStatus();
+}
+
 absl::Status DungeonEditorV2::LoadProposalForReview(const std::string& path) {
   if (!workbench_panel_) {
     return absl::FailedPreconditionError("Dungeon Workbench is not loaded");

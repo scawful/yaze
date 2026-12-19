@@ -71,7 +71,8 @@ class SpriteEditor : public Editor {
   absl::Status Cut() override;
   absl::Status Copy() override;
   absl::Status Paste() override;
-  absl::Status Find() override { return absl::UnimplementedError("Find"); }
+  absl::Status Find() override;
+  bool CanFind() const override { return true; }
   absl::Status Save() override;
   // Background saves retain untitled documents instead of opening Save As.
   absl::Status SaveForAutosave();

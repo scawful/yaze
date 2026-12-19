@@ -169,6 +169,7 @@ class DungeonRoomSelector {
   }
   bool show_hover_details() const { return show_hover_details_; }
   void set_show_hover_details(bool show) { show_hover_details_ = show; }
+  void RequestSearchFocus() { focus_room_filter_ = true; }
   size_t room_label_cache_rebuilds_for_testing() const {
     return room_label_cache_rebuilds_;
   }
@@ -268,6 +269,7 @@ class DungeonRoomSelector {
   std::string last_entrance_filter_;
   RoomCompositeOutput room_tooltip_composite_;
   bool show_hover_details_ = false;
+  bool focus_room_filter_ = false;
 
   RoomLabelCacheKey ComputeRoomLabelCacheKey() const;
   bool EnsureRoomLabelCache();

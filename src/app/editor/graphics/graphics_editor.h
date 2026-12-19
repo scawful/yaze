@@ -306,7 +306,8 @@ class GraphicsEditor : public Editor {
   absl::Status Paste() override;
   absl::Status Undo() override;
   absl::Status Redo() override;
-  absl::Status Find() override { return absl::UnimplementedError("Find"); }
+  absl::Status Find() override;
+  bool CanFind() const override { return true; }
   void ContributeStatus(StatusBar* status_bar) override;
   bool HasEditorMenu() const override { return true; }
   void DrawEditorMenu() override;

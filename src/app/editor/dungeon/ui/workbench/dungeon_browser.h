@@ -37,6 +37,10 @@ inline void DrawDungeonBrowserControls(
       std::max(1.0f, ImGui::GetContentRegionAvail().x - clear_btn_w));
   ImGui::InputTextWithHint("##Search", "Search name or ID", state.search,
                            sizeof(state.search));
+  if (has_search && ImGui::IsItemActive() &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+    state.search[0] = '\0';
+  }
   gui::AutoRegisterLastItem("input_text", "search");
   if (has_search) {
     ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);

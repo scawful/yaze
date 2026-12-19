@@ -182,6 +182,7 @@ class SheetBrowserPanel : public WindowContent {
   void SetEditInPixelEditorCallback(std::function<void(uint16_t)> callback) {
     edit_in_pixel_editor_callback_ = std::move(callback);
   }
+  void RequestSearchFocus() { focus_search_ = true; }
   void SetSendToScratchCallback(
       std::function<absl::Status(uint16_t)> callback) {
     send_to_scratch_callback_ = std::move(callback);
@@ -295,6 +296,7 @@ class SheetBrowserPanel : public WindowContent {
     kSourceTargets,
   };
   char search_buffer_[48] = {0};
+  bool focus_search_ = false;
   int filter_min_ = 0;
   int filter_max_ = gfx::kGraphicsSheetCapacity - 1;
   bool show_only_modified_ = false;  // Kept for popup parity; BrowserMode wins.
