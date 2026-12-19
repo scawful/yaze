@@ -55,6 +55,7 @@ class FakeHost : public NativeMenuHost {
   bool IsRightSidebarExpanded() const override {
     return right_sidebar_expanded;
   }
+  bool IsAgentChatOpen() const override { return agent_chat_open; }
   bool WantsTextInput() const override { return text_input; }
   void Defer(std::function<void()> action) override {
     deferred.push_back(std::move(action));
@@ -88,6 +89,7 @@ class FakeHost : public NativeMenuHost {
   bool activity_bar_visible = false;
   bool side_panel_expanded = false;
   bool right_sidebar_expanded = false;
+  bool agent_chat_open = false;
   std::vector<std::function<void()>> deferred;
   std::vector<ImGuiKey> injected;
   std::vector<MenuAction> host_actions;
@@ -383,9 +385,14 @@ TEST_F(NativeMenuBridgeTest, SidebarItemsReflectIndependentVisibility) {
 
   host.side_panel_expanded = false;
   host.right_sidebar_expanded = true;
+  host.agent_chat_open = true;
   EXPECT_TRUE(IsActionChecked(host, MenuAction::kToggleSidebar));
   EXPECT_FALSE(IsActionChecked(host, MenuAction::kToggleSidePanel));
   EXPECT_TRUE(IsActionChecked(host, MenuAction::kToggleRightSidebar));
+  EXPECT_TRUE(IsActionChecked(host, MenuAction::kToggleAgentChat));
+  EXPECT_TRUE(PerformAction(host, MenuAction::kToggleAgentChat));
+  EXPECT_EQ(host.host_actions,
+            (std::vector<MenuAction>{MenuAction::kToggleAgentChat}));
 }
 
 TEST_F(NativeMenuBridgeTest, WindowAndProjectActionsUseSharedHost) {

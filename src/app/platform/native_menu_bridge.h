@@ -73,6 +73,7 @@ enum class MenuAction : int {
   kToggleSidebar,
   kToggleSidePanel,
   kToggleRightSidebar,
+  kToggleAgentChat,
   kSwitchEditor,
   kOpenProposalWorkbench,
   kOpenProposalInbox,
@@ -187,6 +188,7 @@ class NativeMenuHost {
   virtual bool IsActivityBarVisible() const = 0;
   virtual bool IsSidePanelExpanded() const = 0;
   virtual bool IsRightSidebarExpanded() const = 0;
+  virtual bool IsAgentChatOpen() const { return false; }
   virtual bool WantsTextInput() const = 0;
   // Run `action` at the start of the next ImGui frame (EditorManager's
   // deferred-action queue), where ShortcutManager callbacks normally run.

@@ -176,6 +176,9 @@ const std::vector<ActionSpec>& ActionSpecs() {
      kNoChord, Dispatch::kShortcut, Dispatch::kHost, false},
     {MenuAction::kToggleRightSidebar, "Show Right Sidebar", nullptr, kNoChord,
      Dispatch::kHost, Dispatch::kHost, false},
+    {MenuAction::kToggleAgentChat, "AI Agent Chat",
+     "View: Toggle AI Agent Panel", kNoChord, Dispatch::kShortcut,
+     Dispatch::kHost, false},
     {MenuAction::kSwitchEditor, "Switch Editor\xE2\x80\xA6", "Editor Selection",
      kNoChord, Dispatch::kShortcut, Dispatch::kHost, false},
     {MenuAction::kOpenProposalInbox, "Proposals", nullptr,
@@ -388,6 +391,8 @@ bool IsActionChecked(const NativeMenuHost& host, MenuAction action) {
       return host.IsActivityBarVisible() && host.IsSidePanelExpanded();
     case MenuAction::kToggleRightSidebar:
       return host.IsRightSidebarExpanded();
+    case MenuAction::kToggleAgentChat:
+      return host.IsAgentChatOpen();
     default:
       return false;
   }

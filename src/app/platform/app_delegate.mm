@@ -453,6 +453,14 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
     return drawers && drawers->IsDrawerExpanded();
   }
 
+  bool IsAgentChatOpen() const override {
+    auto* manager = CurrentEditorManager();
+    auto* drawers = manager ? manager->right_drawer_manager() : nullptr;
+    return drawers &&
+           drawers->IsDrawerActive(
+               yaze::editor::RightDrawerManager::DrawerType::kAgentChat);
+  }
+
   bool WantsTextInput() const override {
     return ImGui::GetCurrentContext() != nullptr &&
            ImGui::GetIO().WantTextInput;
@@ -617,6 +625,12 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
         case nm::MenuAction::kToggleRightSidebar:
           if (auto* drawers = m->right_drawer_manager()) {
             drawers->ToggleLastDrawer();
+          }
+          break;
+        case nm::MenuAction::kToggleAgentChat:
+          if (auto* drawers = m->right_drawer_manager()) {
+            drawers->ToggleDrawer(
+                yaze::editor::RightDrawerManager::DrawerType::kAgentChat);
           }
           break;
         case nm::MenuAction::kSwitchEditor:
@@ -1110,6 +1124,7 @@ void InstallNativeMainMenu() {
   AddActionItem(viewMenu, nm::MenuAction::kToggleSidebar);
   AddActionItem(viewMenu, nm::MenuAction::kToggleSidePanel);
   AddActionItem(viewMenu, nm::MenuAction::kToggleRightSidebar);
+  AddActionItem(viewMenu, nm::MenuAction::kToggleAgentChat);
   [viewMenu addItem:[NSMenuItem separatorItem]];
   AddActionItem(viewMenu, nm::MenuAction::kSwitchEditor);
   AddActionItem(viewMenu, nm::MenuAction::kOpenProposalInbox);
