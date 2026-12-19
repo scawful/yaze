@@ -176,13 +176,16 @@ write_changes_file() {
 stamp_manifest_channel() {
   local manifest_path="$1/manifest.json"
   local build_num="${2:-0}"
+  local git_sha="${3:-}"
   [[ -f "$manifest_path" ]] || return 0
-  python3 - "$manifest_path" "$channel" "$build_num" <<'STAMP_PY'
+  python3 - "$manifest_path" "$channel" "$build_num" "$git_sha" <<'STAMP_PY'
 import json, sys
-path, channel, build_num = sys.argv[1:4]
+path, channel, build_num, git_sha = sys.argv[1:5]
 with open(path) as handle:
     data = json.load(handle)
 data["channel"] = channel
+if git_sha:
+    data["git_sha"] = git_sha
 try:
     data["build_number"] = int(build_num)
 except ValueError:
@@ -772,7 +775,7 @@ fi
   echo "installed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$release_dir/BUILD_INFO.txt"
 
-stamp_manifest_channel "$release_dir" "$build_number"
+stamp_manifest_channel "$release_dir" "$build_number" "$short_commit"
 write_changes_file "$release_dir" "$source_repo" "$prev_commit"
 if ! "$release_dir/z3ed" --version | grep -Fq "· $channel"; then
   echo "[nightly-local] z3ed --version does not report channel '$channel'." >&2
