@@ -274,16 +274,11 @@ void DashboardPanel::Draw() {
 void DashboardPanel::DrawWelcomeHeader() {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec4 accent = gui::ConvertColorToImVec4(theme.accent);
-  const ImVec4 text_secondary = gui::ConvertColorToImVec4(theme.text_secondary);
 
   {
     gui::TextRoleScope heading_font(gui::TextRole::kHeading);
-    ImGui::TextColored(accent, ICON_MD_EDIT " Select an Editor");
+    ImGui::TextColored(accent, ICON_MD_EDIT " Editors");
   }
-
-  ImGui::TextColored(text_secondary,
-                     tr("Choose an editor to begin working on your ROM. "
-                        "You can open multiple editors simultaneously."));
 }
 
 void DashboardPanel::DrawRecentEditors() {

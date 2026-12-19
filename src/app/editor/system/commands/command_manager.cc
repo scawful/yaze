@@ -29,10 +29,12 @@ void CommandManager::ShowWhichKey() {
     ImGui::OpenPopup("WhichKey");
   }
 
-  ImGui::SetNextWindowPos(ImVec2(0, ImGui::GetIO().DisplaySize.y - 100),
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  const ImVec2 work_pos = vp ? vp->WorkPos : ImVec2(0.0f, 0.0f);
+  const ImVec2 work_size = vp ? vp->WorkSize : ImGui::GetIO().DisplaySize;
+  ImGui::SetNextWindowPos(ImVec2(work_pos.x, work_pos.y + work_size.y - 100.0f),
                           ImGuiCond_Always);
-  ImGui::SetNextWindowSize(ImVec2(ImGui::GetIO().DisplaySize.x, 100),
-                           ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(work_size.x, 100.0f), ImGuiCond_Always);
   if (ImGui::BeginPopup("WhichKey")) {
     // ESC to close the popup
     if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
@@ -101,11 +103,13 @@ void CommandManager::ShowWhichKeyHierarchical() {
     }
   }
 
-  // Position at bottom of screen
-  ImGui::SetNextWindowPos(ImVec2(0, ImGui::GetIO().DisplaySize.y - 150),
+  // Position at bottom of active monitor work area
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  const ImVec2 work_pos = vp ? vp->WorkPos : ImVec2(0.0f, 0.0f);
+  const ImVec2 work_size = vp ? vp->WorkSize : ImGui::GetIO().DisplaySize;
+  ImGui::SetNextWindowPos(ImVec2(work_pos.x, work_pos.y + work_size.y - 150.0f),
                           ImGuiCond_Always);
-  ImGui::SetNextWindowSize(ImVec2(ImGui::GetIO().DisplaySize.x, 150),
-                           ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(work_size.x, 150.0f), ImGuiCond_Always);
 
   if (ImGui::BeginPopup("WhichKeyHierarchical")) {
     whichkey_active_ = true;

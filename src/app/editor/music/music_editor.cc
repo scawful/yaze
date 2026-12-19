@@ -12,8 +12,6 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/code/assembly_editor.h"
 #include "app/editor/music/panels/music_assembly_panel.h"
-#include "app/editor/music/panels/music_audio_debug_panel.h"
-#include "app/editor/music/panels/music_help_panel.h"
 #include "app/editor/music/panels/music_instrument_editor_panel.h"
 #include "app/editor/music/panels/music_piano_roll_panel.h"
 #include "app/editor/music/panels/music_playback_control_panel.h"

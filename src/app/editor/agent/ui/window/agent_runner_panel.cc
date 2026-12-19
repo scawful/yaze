@@ -2311,9 +2311,8 @@ void AgentRunnerView::DrawResponseArea(bool /*compact*/,
   const size_t total_items = history_.size() + (is_running ? 1u : 0u);
 
   if (total_items == 0 && last_error_.empty() && !last_response_.has_value()) {
-    ImGui::TextWrapped(
-        "Select a CLI harness or local server, choose an autonomy mode and "
-        "context chips, and run a prompt (%s+Enter to send).",
+    ImGui::TextDisabled(
+        "Ask about the active ROM or type / for commands (%s+Enter).",
         gui::GetCtrlDisplayName());
     DrawStarterPrompts(live_ctx);
     scroll_anchor_.Update(ImGui::GetScrollY(), ImGui::GetScrollMaxY(), 0);

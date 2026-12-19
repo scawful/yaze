@@ -1258,9 +1258,13 @@ void StatusBar::DrawThisBuildPopover(float anchor_min_x, float anchor_min_y,
   const auto& identity = state.identity;
   const auto& changelog = state.changelog;
 
-  const ImVec2 display = ImGui::GetIO().DisplaySize;
-  const float pop_w = gui::ScaledPx(420.0f);
-  const float pop_h = gui::ScaledPx(280.0f);
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  const ImVec2 work_pos = vp ? vp->WorkPos : ImVec2(0.0f, 0.0f);
+  const ImVec2 work_size = vp ? vp->WorkSize : ImGui::GetIO().DisplaySize;
+  const float pop_w =
+      std::min(gui::ScaledPx(420.0f), std::max(260.0f, work_size.x - 16.0f));
+  const float pop_h =
+      std::min(gui::ScaledPx(280.0f), std::max(180.0f, work_size.y - 16.0f));
   const float pad = gui::ScaledPx(8.0f);
 
   float ref_max_x = anchor_max_x;
@@ -1274,11 +1278,13 @@ void StatusBar::DrawThisBuildPopover(float anchor_min_x, float anchor_min_y,
     ref_max_y = win_pos.y + win_size.y;
   }
 
-  const float max_x = std::max(pad, display.x - pop_w - pad);
-  const float pos_x = std::clamp(ref_max_x - pop_w, pad, max_x);
+  const float min_x = work_pos.x + pad;
+  const float max_x = std::max(min_x, work_pos.x + work_size.x - pop_w - pad);
+  const float pos_x = std::clamp(ref_max_x - pop_w, min_x, max_x);
+  const float min_y = work_pos.y + pad;
   float pos_y = ref_min_y - gui::ScaledPx(6.0f) - pop_h;
-  if (pos_y < pad) {
-    const float max_y = std::max(pad, display.y - pop_h - pad);
+  if (pos_y < min_y) {
+    const float max_y = std::max(min_y, work_pos.y + work_size.y - pop_h - pad);
     pos_y = std::min(ref_max_y + gui::ScaledPx(6.0f), max_y);
   }
 

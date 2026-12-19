@@ -619,15 +619,35 @@ float ExactRegionRatio(float preferred_width, float available_width,
   return std::clamp(preferred_width / available_width, 0.05f, max_ratio);
 }
 
+float PixelBoundedSplitRatio(float desired_px, float available_px, float min_px,
+                             float max_px, float min_ratio, float max_ratio) {
+  if (available_px <= 1.0f) {
+    return std::clamp(min_ratio, 0.05f, max_ratio);
+  }
+  const float ratio_min_px = available_px * min_ratio;
+  const float ratio_max_px = available_px * max_ratio;
+  const float effective_max_px = std::min(max_px, ratio_max_px);
+  const float effective_min_px =
+      std::min(std::max(min_px, ratio_min_px), effective_max_px);
+  const float clamped_px =
+      std::clamp(desired_px, effective_min_px, effective_max_px);
+  return std::clamp(clamped_px / available_px, 0.05f, max_ratio);
+}
+
 void ApplyPreferredSplitWidths(
     DockSplitConfig* cfg, const DockSplitNeeds& needs, float viewport_width,
-    float dockspace_width, WorkspaceWindowManager* window_manager,
+    float dockspace_width, float dockspace_height,
+    WorkspaceWindowManager* window_manager,
     const std::vector<std::pair<std::string, DockPosition>>& docked_panels) {
   if (!cfg || !window_manager || viewport_width <= 0.0f) {
     return;
   }
   const float split_width =
       dockspace_width > 0.0f ? dockspace_width : viewport_width;
+  const float em = (ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f)
+                       ? ImGui::GetFontSize()
+                       : 13.0f;
+  const float scale = std::clamp(em / 13.0f, 0.85f, 1.85f);
 
   if (needs.left) {
     const auto preferred_left = ResolvePreferredRegionWidth(
@@ -635,7 +655,13 @@ void ApplyPreferredSplitWidths(
     if (preferred_left.exact) {
       cfg->left = ExactRegionRatio(preferred_left.width, split_width, 0.36f);
     } else if (preferred_left.width > 0.0f) {
-      cfg->left = std::clamp(preferred_left.width / split_width, 0.14f, 0.36f);
+      cfg->left =
+          PixelBoundedSplitRatio(preferred_left.width, split_width,
+                                 220.0f * scale, 420.0f * scale, 0.08f, 0.36f);
+    } else {
+      cfg->left =
+          PixelBoundedSplitRatio(cfg->left * split_width, split_width,
+                                 230.0f * scale, 380.0f * scale, 0.08f, 0.34f);
     }
   }
 
@@ -650,7 +676,25 @@ void ApplyPreferredSplitWidths(
           ExactRegionRatio(preferred_right.width, available_right, 0.42f);
     } else if (preferred_right.width > 0.0f) {
       cfg->right =
-          std::clamp(preferred_right.width / available_right, 0.18f, 0.42f);
+          PixelBoundedSplitRatio(preferred_right.width, available_right,
+                                 260.0f * scale, 520.0f * scale, 0.09f, 0.42f);
+    } else {
+      cfg->right =
+          PixelBoundedSplitRatio(cfg->right * available_right, available_right,
+                                 280.0f * scale, 460.0f * scale, 0.09f, 0.40f);
+    }
+  }
+
+  if (dockspace_height > 1.0f) {
+    if (needs.bottom) {
+      cfg->bottom = PixelBoundedSplitRatio(cfg->bottom * dockspace_height,
+                                           dockspace_height, 160.0f * scale,
+                                           340.0f * scale, 0.10f, 0.34f);
+    }
+    if (needs.top) {
+      cfg->top =
+          PixelBoundedSplitRatio(cfg->top * dockspace_height, dockspace_height,
+                                 96.0f * scale, 180.0f * scale, 0.06f, 0.22f);
     }
   }
 }
@@ -1718,6 +1762,12 @@ void LayoutManager::BuildLayoutFromPreset(EditorType type,
         ImGui::DockBuilderGetNode(dockspace_id);
     const float dockspace_width =
         dockspace_node ? dockspace_node->Size.x : 0.0f;
+    const float dockspace_height =
+        dockspace_node && dockspace_node->Size.y > 0.0f
+            ? dockspace_node->Size.y
+            : (effective_state.work_size.y > 0.0f
+                   ? effective_state.work_size.y
+                   : (viewport ? viewport->WorkSize.y : 0.0f));
     if (is_medium_two_pane) {
       needs.top = false;
       needs.left_top = false;
@@ -1735,7 +1785,7 @@ void LayoutManager::BuildLayoutFromPreset(EditorType type,
       cfg.bottom = std::clamp(cfg.bottom, 0.20f, 0.30f);
     }
     ApplyPreferredSplitWidths(&cfg, needs, viewport_width, dockspace_width,
-                              window_manager_, docked_panels);
+                              dockspace_height, window_manager_, docked_panels);
   }
   morphed_size_class_ = effective_state.size_class;
   // When compact, needs is all-false → BuildDockTree produces center-only.

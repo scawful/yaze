@@ -1835,9 +1835,7 @@ void RightDrawerManager::DrawProposalsPanel() {
     gui::EmptyStateOptions opts;
     opts.icon = ICON_MD_DESCRIPTION;
     opts.title = "Proposals Not Available";
-    opts.detail =
-        "The proposal system is not initialized. "
-        "Proposals will appear here when review boards or proposals exist.";
+    opts.detail = "";
     opts.compact = true;
     gui::DrawEmptyState(opts);
   }
@@ -1853,10 +1851,8 @@ void RightDrawerManager::DrawSettingsPanel() {
   } else {
     gui::EmptyStateOptions opts;
     opts.icon = ICON_MD_SETTINGS;
-    opts.title = "Settings Not Available";
-    opts.detail =
-        "Settings will be available once initialized. "
-        "This panel provides quick access to application settings.";
+    opts.title = "Settings Unavailable";
+    opts.detail = "";
     opts.compact = true;
     gui::DrawEmptyState(opts);
   }
@@ -1973,6 +1969,8 @@ void RightDrawerManager::DrawEditorSpecificShortcuts() {
                       absl::StrFormat("%s+C", ctrl));
       DrawShortcutRow("dungeon.object.paste", "Paste selection",
                       absl::StrFormat("%s+V", ctrl));
+      DrawPanelValue(absl::StrFormat("%s+D", ctrl).c_str(), "Duplicate");
+      DrawPanelValue(absl::StrFormat("%s+A", ctrl).c_str(), "Select All");
       DrawShortcutRow("dungeon.object.delete", "Delete selection", "Delete");
       DrawPanelValue("Arrow Keys", "Move Object");
       ImGui::Unindent(indent);
@@ -1985,8 +1983,9 @@ void RightDrawerManager::DrawEditorSpecificShortcuts() {
       DrawShortcutRow("graphics.next_sheet", "Next sheet", "PageDown");
       DrawShortcutRow("graphics.tool.pencil", "Pencil tool", "B");
       DrawShortcutRow("graphics.tool.fill", "Fill tool", "G");
-      DrawShortcutRow("graphics.zoom_in", "Zoom in", "+");
-      DrawShortcutRow("graphics.zoom_out", "Zoom out", "-");
+      DrawPanelValue("X", "Swap Primary / Secondary Color");
+      DrawPanelValue("Right Click Swatch", "Set Secondary Color");
+      DrawPanelValue("0 / + / -", "Reset / Zoom In / Out");
       DrawShortcutRow("graphics.toggle_grid", "Toggle grid",
                       absl::StrFormat("%s+G", ctrl));
       ImGui::Unindent(indent);
@@ -1997,7 +1996,9 @@ void RightDrawerManager::DrawEditorSpecificShortcuts() {
       ImGui::Indent(indent);
       DrawPanelValue("Click", "Select Color");
       DrawPanelValue("Double Click", "Edit Color");
-      DrawPanelValue("Drag", "Copy Color");
+      DrawPanelValue(absl::StrFormat("%s+C / %s+V", ctrl, ctrl).c_str(),
+                     "Copy / Paste #RRGGBB");
+      DrawPanelValue(absl::StrFormat("%s+F", ctrl).c_str(), "Filter Palettes");
       ImGui::Unindent(indent);
       break;
 
@@ -2008,16 +2009,44 @@ void RightDrawerManager::DrawEditorSpecificShortcuts() {
       DrawShortcutRow("music.stop", "Stop", "Esc");
       DrawShortcutRow("music.speed_up", "Speed up", "+");
       DrawShortcutRow("music.speed_down", "Slow down", "-");
-      DrawPanelValue("Left/Right", "Seek");
+      DrawPanelValue(absl::StrFormat("%s+F", ctrl).c_str(), "Filter Songs");
+      DrawPanelValue(absl::StrFormat("%s+Scroll", ctrl).c_str(),
+                     "Zoom Piano Roll");
       ImGui::Unindent(indent);
       break;
 
     case EditorType::kMessage:
       DrawPanelLabel("Message");
       ImGui::Indent(indent);
+      DrawPanelValue(absl::StrFormat("%s+F", ctrl).c_str(), "Find Messages");
+      DrawPanelValue(absl::StrFormat("%s+G / %s+Shift+G", ctrl, ctrl).c_str(),
+                     "Find Next / Previous");
       DrawPanelValue(absl::StrFormat("%s+Enter", ctrl).c_str(),
                      "Insert Line Break");
       DrawPanelValue("Up/Down", "Navigate Messages");
+      ImGui::Unindent(indent);
+      break;
+
+    case EditorType::kScreen:
+      DrawPanelLabel("Screen");
+      ImGui::Indent(indent);
+      DrawPanelValue(absl::StrFormat("%s+Scroll", ctrl).c_str(), "Zoom Canvas");
+      DrawPanelValue("0 / + / -", "Reset 100% / Zoom In / Out");
+      ImGui::Unindent(indent);
+      break;
+
+    case EditorType::kAssembly:
+    case EditorType::kHex:
+      DrawPanelLabel(active_editor_type_ == EditorType::kHex ? "Hex Editor"
+                                                             : "Assembly");
+      ImGui::Indent(indent);
+      DrawPanelValue(absl::StrFormat("%s+F", ctrl).c_str(), "Find");
+      DrawPanelValue(absl::StrFormat("%s+G / F3", ctrl).c_str(),
+                     "Find Next / Prev (Shift)");
+      if (active_editor_type_ == EditorType::kHex) {
+        DrawPanelValue(absl::StrFormat("%s+L", ctrl).c_str(),
+                       "Jump to Address");
+      }
       ImGui::Unindent(indent);
       break;
 
@@ -2027,7 +2056,7 @@ void RightDrawerManager::DrawEditorSpecificShortcuts() {
       {
         gui::StyleColorGuard text_color(ImGuiCol_Text,
                                         gui::GetTextSecondaryVec4());
-        ImGui::TextWrapped(tr("Select an editor to see specific shortcuts."));
+        ImGui::TextWrapped(tr("Open an editor to inspect its shortcuts."));
       }
       ImGui::Unindent(indent);
       break;
@@ -2040,16 +2069,14 @@ void RightDrawerManager::DrawEditorSpecificHelp() {
       gui::StyleColorGuard text_color(ImGuiCol_Text,
                                       ImGui::GetStyleColorVec4(ImGuiCol_Text));
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Paint tiles by selecting from Tile16 Selector"));
+      ImGui::TextWrapped(
+          tr("Right-click on the map to sample any Tile16 for painting"));
       ImGui::Bullet();
       ImGui::TextWrapped(
-          tr("Switch between Light World, Dark World, and Special Areas"));
+          tr("Alt+1/2/3 switches Light World, Dark World, and Special Areas"));
       ImGui::Bullet();
       ImGui::TextWrapped(
-          tr("Use Entity Mode to place entrances, exits, items, and sprites"));
-      ImGui::Bullet();
-      ImGui::TextWrapped(
-          tr("Right-click on the map to pick a tile for painting"));
+          tr("Entity Mode edits entrances, exits, items, sprites, and warps"));
     } break;
 
     case EditorType::kDungeon: {
@@ -2057,72 +2084,78 @@ void RightDrawerManager::DrawEditorSpecificHelp() {
                                       ImGui::GetStyleColorVec4(ImGuiCol_Text));
       ImGui::Bullet();
       ImGui::TextWrapped(
-          tr("Select rooms from the Room Selector or Room Matrix"));
+          tr("Drag tabs or pop out rooms to compare multiple rooms across "
+             "monitors"));
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Place objects using the Object Editor panel"));
+      ImGui::TextWrapped(tr(
+          "Room Header controls palette, blockset, spriteset, and collision"));
       ImGui::Bullet();
       ImGui::TextWrapped(
-          tr("Edit room headers for palette, GFX, and floor settings"));
-      ImGui::Bullet();
-      ImGui::TextWrapped(tr("Multiple rooms can be opened in separate tabs"));
+          tr("Use Custom Collision and Layer toggles in the canvas toolbar"));
     } break;
 
     case EditorType::kGraphics: {
       gui::StyleColorGuard text_color(ImGuiCol_Text,
                                       ImGui::GetStyleColorVec4(ImGuiCol_Text));
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Browse graphics sheets using the Sheet Browser"));
+      ImGui::TextWrapped(tr(
+          "Right-click palette swatches to set the secondary color; X swaps"));
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Edit pixels directly with the Pixel Editor"));
+      ImGui::TextWrapped(tr(
+          "Marquee tool supports Cmd/Ctrl+A select-all and Delete to clear"));
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Choose palettes from Palette Controls"));
-      ImGui::Bullet();
-      ImGui::TextWrapped(tr("View 3D objects like rupees and crystals"));
+      ImGui::TextWrapped(tr(
+          "Sheet Browser supports 3bpp/4bpp SNES sheets and Tile16 linkage"));
     } break;
 
     case EditorType::kPalette: {
       gui::StyleColorGuard text_color(ImGuiCol_Text,
                                       ImGui::GetStyleColorVec4(ImGuiCol_Text));
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Edit overworld, dungeon, and sprite palettes"));
+      ImGui::TextWrapped(tr(
+          "Colors use 15-bit SNES BGR555; edits update live across editors"));
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Use Quick Access for color harmony tools"));
-      ImGui::Bullet();
-      ImGui::TextWrapped(tr("Changes update in real-time across all editors"));
+      ImGui::TextWrapped(
+          tr("Copy/paste #RRGGBB hex codes directly on any selected swatch"));
     } break;
 
     case EditorType::kMusic: {
       gui::StyleColorGuard text_color(ImGuiCol_Text,
                                       ImGui::GetStyleColorVec4(ImGuiCol_Text));
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Browse songs in the Song Browser"));
+      ImGui::TextWrapped(
+          tr("BRR samples loop on 16-sample boundaries; pitch $1000 = 1.0x"));
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Use the tracker for playback control"));
+      ImGui::TextWrapped(tr(
+          "Right-click songs in Song Browser to import or export N-SPC ASM"));
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Edit instruments and BRR samples"));
+      ImGui::TextWrapped(tr(
+          "Instruments use SNES ADSR/GAIN envelopes with live SPC700 preview"));
     } break;
 
     case EditorType::kMessage: {
       gui::StyleColorGuard text_color(ImGuiCol_Text,
                                       ImGui::GetStyleColorVec4(ImGuiCol_Text));
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Edit all in-game dialog messages"));
+      ImGui::TextWrapped(
+          tr("Dictionary tokens compress automatically; preview reflects font "
+             "width"));
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Preview text rendering with the font atlas"));
-      ImGui::Bullet();
-      ImGui::TextWrapped(tr("Manage the compression dictionary"));
+      ImGui::TextWrapped(tr(
+          "Use Find (Cmd/Ctrl+F) and Next/Prev (Cmd/Ctrl+G) to jump dialogs"));
     } break;
 
-    default:
+    default: {
+      const char* ctrl = gui::GetCtrlDisplayName();
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Open a ROM file via File > Open ROM"));
+      ImGui::TextWrapped(tr("%s+O opens a ROM or .yaze project"), ctrl);
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Select an editor from the sidebar"));
+      ImGui::TextWrapped(tr("%s+Shift+P opens the Command Palette"), ctrl);
       ImGui::Bullet();
-      ImGui::TextWrapped(tr("Use panels to access tools and settings"));
-      ImGui::Bullet();
-      ImGui::TextWrapped(tr("Save your work via File > Save ROM"));
-      break;
+      ImGui::TextWrapped(
+          tr("Tear off any tab or panel to place editors across multiple "
+             "monitors"));
+    } break;
   }
 }
 
@@ -2163,9 +2196,7 @@ void RightDrawerManager::DrawAboutSection() {
   gui::ColoredText("YAZE - Yet Another Zelda3 Editor", gui::GetPrimaryVec4());
 
   ImGui::Spacing();
-  DrawPanelDescription(
-      "A comprehensive editor for The Legend of Zelda: "
-      "A Link to the Past ROM files.");
+  DrawPanelDescription("ALTTP ROM & Project Editor");
 
   DrawPanelDivider();
 
@@ -2187,8 +2218,7 @@ void RightDrawerManager::DrawNotificationsPanel() {
     gui::EmptyStateOptions opts;
     opts.icon = ICON_MD_NOTIFICATIONS_OFF;
     opts.title = "Notifications Unavailable";
-    opts.detail =
-        "The notification manager is not initialized in this context.";
+    opts.detail = "";
     opts.compact = true;
     gui::DrawEmptyState(opts);
     return;

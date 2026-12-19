@@ -73,10 +73,15 @@ void ProposalDrawer::Draw() {
   if (!visible_)
     return;
 
-  ImGuiIO& io = ImGui::GetIO();
-  ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - drawer_width_, 0),
-                          ImGuiCond_Always);
-  ImGui::SetNextWindowSize(ImVec2(drawer_width_, io.DisplaySize.y),
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  const ImVec2 work_pos = vp ? vp->WorkPos : ImVec2(0.0f, 0.0f);
+  const ImVec2 work_size = vp ? vp->WorkSize : ImGui::GetIO().DisplaySize;
+  const float clamped_width =
+      std::min(drawer_width_, std::max(260.0f, work_size.x * 0.90f));
+  ImGui::SetNextWindowPos(
+      ImVec2(work_pos.x + work_size.x - clamped_width, work_pos.y),
+      ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(clamped_width, work_size.y),
                            ImGuiCond_Always);
   const ImGuiWindowFlags flags = ImGuiWindowFlags_NoMove |
                                  ImGuiWindowFlags_NoResize |

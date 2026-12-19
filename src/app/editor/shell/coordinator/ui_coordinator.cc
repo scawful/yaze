@@ -797,11 +797,15 @@ void UICoordinator::DrawSessionButton(bool compact_icon_only) {
 
   ImVec2 button_max = ImGui::GetItemRectMax();
 
-  // Anchor popup to right edge - position so right edge aligns with button
+  // Anchor popup to right edge within the active viewport's monitor bounds.
   const float popup_width = gui::ScaledPx(300.0f);
-  const float screen_width = ImGui::GetIO().DisplaySize.x;
-  const float popup_x = std::min(
-      button_min.x, std::max(0.0f, screen_width - popup_width - 10.0f));
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  const float work_left = vp ? vp->WorkPos.x : 0.0f;
+  const float work_right =
+      vp ? (vp->WorkPos.x + vp->WorkSize.x) : ImGui::GetIO().DisplaySize.x;
+  const float max_popup_x =
+      std::max(work_left, work_right - popup_width - 10.0f);
+  const float popup_x = std::clamp(button_min.x, work_left, max_popup_x);
 
   ImGui::SetNextWindowPos(ImVec2(popup_x, button_max.y + 2.0f),
                           ImGuiCond_Appearing);
@@ -1450,11 +1454,32 @@ void UICoordinator::DrawCommandPalette() {
   auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
   const ImGuiViewport* cp_viewport = GetMainViewport();
-  const ImVec2 cp_work_size =
+  ImVec2 cp_work_pos = cp_viewport ? cp_viewport->WorkPos : ImVec2(0.0f, 0.0f);
+  ImVec2 cp_work_size =
       cp_viewport ? cp_viewport->WorkSize : ImVec2(1280.0f, 720.0f);
+  if ((GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0) {
+    if (ImGuiContext* ctx = GetCurrentContext();
+        ctx != nullptr && ctx->NavWindow != nullptr &&
+        ctx->NavWindow->Viewport != nullptr &&
+        ctx->NavWindow->Viewport != cp_viewport) {
+      const ImVec2 nav_center = ctx->NavWindow->Viewport->GetCenter();
+      for (const auto& mon : GetPlatformIO().Monitors) {
+        if (mon.WorkSize.x > 1.0f && mon.WorkSize.y > 1.0f &&
+            nav_center.x >= mon.WorkPos.x &&
+            nav_center.x <= mon.WorkPos.x + mon.WorkSize.x &&
+            nav_center.y >= mon.WorkPos.y &&
+            nav_center.y <= mon.WorkPos.y + mon.WorkSize.y) {
+          cp_work_pos = mon.WorkPos;
+          cp_work_size = mon.WorkSize;
+          break;
+        }
+      }
+    }
+  }
   const auto cp_bounds = ChromeLayoutSolver::ConstrainModalSize(
       ImVec2(800.0f, 600.0f), ImVec2(280.0f, 240.0f), cp_work_size, 0.95f);
-  SetNextWindowPos(cp_viewport ? cp_viewport->GetCenter() : ImVec2(640, 360),
+  SetNextWindowPos(ImVec2(cp_work_pos.x + cp_work_size.x * 0.5f,
+                          cp_work_pos.y + cp_work_size.y * 0.5f),
                    ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
   SetNextWindowSize(cp_bounds.initial_size, ImGuiCond_Appearing);
   SetNextWindowSizeConstraints(cp_bounds.min_size, cp_bounds.max_size);
@@ -2756,13 +2781,34 @@ void UICoordinator::DrawGlobalSearch() {
     return;
 
   const ImGuiViewport* search_viewport = ImGui::GetMainViewport();
-  const ImVec2 search_work_size =
+  ImVec2 search_work_pos =
+      search_viewport ? search_viewport->WorkPos : ImVec2(0.0f, 0.0f);
+  ImVec2 search_work_size =
       search_viewport ? search_viewport->WorkSize : ImVec2(1280.0f, 720.0f);
+  if ((ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0) {
+    if (ImGuiContext* ctx = ImGui::GetCurrentContext();
+        ctx != nullptr && ctx->NavWindow != nullptr &&
+        ctx->NavWindow->Viewport != nullptr &&
+        ctx->NavWindow->Viewport != search_viewport) {
+      const ImVec2 nav_center = ctx->NavWindow->Viewport->GetCenter();
+      for (const auto& mon : ImGui::GetPlatformIO().Monitors) {
+        if (mon.WorkSize.x > 1.0f && mon.WorkSize.y > 1.0f &&
+            nav_center.x >= mon.WorkPos.x &&
+            nav_center.x <= mon.WorkPos.x + mon.WorkSize.x &&
+            nav_center.y >= mon.WorkPos.y &&
+            nav_center.y <= mon.WorkPos.y + mon.WorkSize.y) {
+          search_work_pos = mon.WorkPos;
+          search_work_size = mon.WorkSize;
+          break;
+        }
+      }
+    }
+  }
   const auto search_bounds = ChromeLayoutSolver::ConstrainModalSize(
       ImVec2(800.0f, 600.0f), ImVec2(280.0f, 240.0f), search_work_size, 0.95f);
-  ImGui::SetNextWindowPos(
-      search_viewport ? search_viewport->GetCenter() : ImVec2(640, 360),
-      ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  ImGui::SetNextWindowPos(ImVec2(search_work_pos.x + search_work_size.x * 0.5f,
+                                 search_work_pos.y + search_work_size.y * 0.5f),
+                          ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
   ImGui::SetNextWindowSize(search_bounds.initial_size, ImGuiCond_Appearing);
   ImGui::SetNextWindowSizeConstraints(search_bounds.min_size,
                                       search_bounds.max_size);
@@ -2771,6 +2817,10 @@ void UICoordinator::DrawGlobalSearch() {
   if (ImGui::Begin(
           absl::StrFormat("%s Global Search", ICON_MD_MANAGE_SEARCH).c_str(),
           &show_search, ImGuiWindowFlags_NoCollapse)) {
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+      show_search = false;
+    }
     // Enhanced search input with focus management
     ImGui::SetNextItemWidth(-100);
     if (ImGui::IsWindowAppearing()) {

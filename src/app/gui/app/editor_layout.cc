@@ -1,6 +1,7 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 
 #include <algorithm>
+#include <cfloat>
 #include <functional>
 #include "util/i18n/tr.h"
 
@@ -23,6 +24,83 @@ namespace yaze {
 namespace gui {
 
 namespace {
+
+struct MonitorWorkRect {
+  ImVec2 pos{0.0f, 0.0f};
+  ImVec2 size{0.0f, 0.0f};
+  bool valid = false;
+};
+
+MonitorWorkRect ResolveAnchorWorkArea(const ImGuiViewport* main_vp) {
+  if (main_vp != nullptr && main_vp->WorkSize.x > 1.0f &&
+      main_vp->WorkSize.y > 1.0f) {
+    return {main_vp->WorkPos, main_vp->WorkSize, true};
+  }
+  const ImVec2 display = ImGui::GetIO().DisplaySize;
+  if (display.x > 1.0f && display.y > 1.0f) {
+    return {ImVec2(0.0f, 0.0f), display, true};
+  }
+  return {};
+}
+
+// Resolve the monitor work area with the greatest overlap with [pos, pos+size],
+// or the nearest monitor if the window is completely off-screen. Enables free
+// multi-monitor dragging for detached OS windows while recovering windows that
+// became stranded after unplugging an external display.
+MonitorWorkRect ResolveBestMonitorWorkArea(const ImVec2& pos,
+                                           const ImVec2& size,
+                                           const ImGuiViewport* fallback_vp) {
+  const bool viewports_enabled =
+      (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0;
+  if (viewports_enabled) {
+    const ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+    const ImGuiPlatformMonitor* best_overlap_mon = nullptr;
+    float best_overlap = 0.0f;
+    const ImGuiPlatformMonitor* nearest_mon = nullptr;
+    float best_dist_sq = FLT_MAX;
+
+    for (int i = 0; i < platform_io.Monitors.Size; ++i) {
+      const ImGuiPlatformMonitor& mon = platform_io.Monitors[i];
+      if (mon.WorkSize.x <= 1.0f || mon.WorkSize.y <= 1.0f) {
+        continue;
+      }
+      const float x0 = std::max(pos.x, mon.WorkPos.x);
+      const float y0 = std::max(pos.y, mon.WorkPos.y);
+      const float x1 = std::min(pos.x + size.x, mon.WorkPos.x + mon.WorkSize.x);
+      const float y1 = std::min(pos.y + size.y, mon.WorkPos.y + mon.WorkSize.y);
+      if (x1 > x0 && y1 > y0) {
+        const float area = (x1 - x0) * (y1 - y0);
+        if (area > best_overlap) {
+          best_overlap = area;
+          best_overlap_mon = &mon;
+        }
+      } else {
+        float dx = 0.0f;
+        if (pos.x + size.x < mon.WorkPos.x) {
+          dx = mon.WorkPos.x - (pos.x + size.x);
+        } else if (pos.x > mon.WorkPos.x + mon.WorkSize.x) {
+          dx = pos.x - (mon.WorkPos.x + mon.WorkSize.x);
+        }
+        float dy = 0.0f;
+        if (pos.y + size.y < mon.WorkPos.y) {
+          dy = mon.WorkPos.y - (pos.y + size.y);
+        } else if (pos.y > mon.WorkPos.y + mon.WorkSize.y) {
+          dy = pos.y - (mon.WorkPos.y + mon.WorkSize.y);
+        }
+        const float dist_sq = dx * dx + dy * dy;
+        if (dist_sq < best_dist_sq) {
+          best_dist_sq = dist_sq;
+          nearest_mon = &mon;
+        }
+      }
+    }
+    if (const ImGuiPlatformMonitor* chosen =
+            best_overlap_mon ? best_overlap_mon : nearest_mon) {
+      return {chosen->WorkPos, chosen->WorkSize, true};
+    }
+  }
+  return ResolveAnchorWorkArea(fallback_vp);
+}
 
 bool IsDockNodeUsableForDocking(const ImGuiDockNode* node, int current_frame) {
   if (node == nullptr) {
@@ -497,19 +575,20 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
     }
   }
 
-  // Set initial position based on position enum
+  // Set initial position and usable clamped size relative to the active
+  // viewport's WorkPos/WorkSize so floating panels open on the same monitor
+  // as the main workspace and never require immediate resizing.
+  const MonitorWorkRect anchor_work = ResolveAnchorWorkArea(main_vp);
   if (first_draw_) {
-    float display_width = ImGui::GetIO().DisplaySize.x;
-    float display_height = ImGui::GetIO().DisplaySize.y;
+    const ImVec2 work_pos = anchor_work.valid ? anchor_work.pos : ImVec2(0, 0);
+    const ImVec2 work_size =
+        anchor_work.valid ? anchor_work.size : ImGui::GetIO().DisplaySize;
     ImVec2 initial_size = default_size_;
     ImVec2 start_offset = start_offset_;
     const bool touch_device = LayoutHelpers::IsTouchDevice() ||
                               viewport_state.ShouldPreferTouchMetrics();
 
     if (touch_device) {
-      ImVec2 work_size = ImGui::GetMainViewport()
-                             ? ImGui::GetMainViewport()->WorkSize
-                             : ImVec2(display_width, display_height);
       ImVec2 min_size(work_size.x * 0.65f, work_size.y * 0.55f);
       ImVec2 max_size(work_size.x * 0.96f, work_size.y * 0.92f);
       ImVec2 desired =
@@ -525,29 +604,45 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
         start_offset.x += step * static_cast<float>(hash % 5);
         start_offset.y += step * static_cast<float>((hash / 5) % 5);
       }
+    } else if (work_size.x > 1.0f && work_size.y > 1.0f) {
+      const float max_w = std::max(240.0f, work_size.x * 0.92f);
+      const float max_h = std::max(180.0f, work_size.y * 0.90f);
+      initial_size.x = std::min(initial_size.x, max_w);
+      initial_size.y = std::min(initial_size.y, max_h);
     }
 
     ImVec2 initial_position;
     switch (position_) {
       case Position::Right:
-        initial_position = {display_width - initial_size.x - 10.0f, 30.0f};
+        initial_position = {work_pos.x + work_size.x - initial_size.x - 10.0f,
+                            work_pos.y + 30.0f};
         break;
       case Position::Left:
       case Position::Top:
-        initial_position = {10.0f, 30.0f};
+        initial_position = {work_pos.x + 10.0f, work_pos.y + 30.0f};
         break;
       case Position::Bottom:
-        initial_position = {10.0f, display_height - initial_size.y - 10.0f};
+        initial_position = {work_pos.x + 10.0f,
+                            work_pos.y + work_size.y - initial_size.y - 10.0f};
         break;
       case Position::Center:
-        initial_position = {display_width * 0.5f - initial_size.x * 0.5f,
-                            display_height * 0.5f - initial_size.y * 0.5f};
+        initial_position = {work_pos.x + (work_size.x - initial_size.x) * 0.5f,
+                            work_pos.y + (work_size.y - initial_size.y) * 0.5f};
         break;
       case Position::Floating:
       case Position::Free:
-        initial_position = {display_width * 0.5f - initial_size.x * 0.5f,
-                            display_height * 0.3f};
+        initial_position = {work_pos.x + (work_size.x - initial_size.x) * 0.5f,
+                            work_pos.y + work_size.y * 0.25f};
         break;
+    }
+    ImVec2 target_pos = initial_position + start_offset;
+    if (work_size.x > 1.0f && work_size.y > 1.0f) {
+      const float max_x =
+          std::max(work_pos.x, work_pos.x + work_size.x - initial_size.x);
+      const float max_y =
+          std::max(work_pos.y, work_pos.y + work_size.y - initial_size.y);
+      target_pos.x = std::clamp(target_pos.x, work_pos.x, max_x);
+      target_pos.y = std::clamp(target_pos.y, work_pos.y, max_y);
     }
     // An accepted SetNextWindowPos tells ImGui to undock, even when the
     // same Begin requests a dock node. The manager recreates us each frame.
@@ -557,8 +652,7 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
         (native_placement && native_placement->dock_id.value_or(0) != 0);
     const bool already_docked = previous_window && previous_window->DockId != 0;
     if (!requested_dock && (!already_docked || force_undock)) {
-      ImGui::SetNextWindowPos(initial_position + start_offset,
-                              ImGuiCond_FirstUseEver);
+      ImGui::SetNextWindowPos(target_pos, ImGuiCond_FirstUseEver);
     }
     ImGui::SetNextWindowSize(
         initial_size, force_undock ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
@@ -568,12 +662,16 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
   if (force_undock && !was_first_draw) {
     // Explicit undock requests restore a usable floating workbench size.
     if (default_size_set_) {
-      ImGui::SetNextWindowSize(default_size_, ImGuiCond_Always);
+      const ImVec2 clamped(
+          std::min(default_size_.x, std::max(280.0f, main_work_size.x * 0.90f)),
+          std::min(default_size_.y,
+                   std::max(200.0f, main_work_size.y * 0.88f)));
+      ImGui::SetNextWindowSize(clamped, ImGuiCond_Always);
     } else if (existing_before_begin != nullptr &&
                existing_before_begin->DockId != 0) {
       const ImVec2 restored(
-          std::clamp(main_work_size.x * 0.60f, 480.0f, 900.0f),
-          std::clamp(main_work_size.y * 0.68f, 360.0f, 680.0f));
+          std::clamp(main_work_size.x * 0.60f, 480.0f, 960.0f),
+          std::clamp(main_work_size.y * 0.68f, 360.0f, 720.0f));
       ImGui::SetNextWindowSize(restored, ImGuiCond_Always);
     }
   }
@@ -592,16 +690,28 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
     if (native_placement->dock_id.has_value()) {
       ImGui::SetNextWindowDockID(*native_placement->dock_id, ImGuiCond_Always);
       if (*native_placement->dock_id == 0 && !native_placement->frame) {
-        const auto* main = ImGui::GetMainViewport();
-        const float offset = 36.0f + 70.0f * native_placement->cascade_slot;
+        const MonitorWorkRect target_mon = ResolveBestMonitorWorkArea(
+            anchor_work.pos, anchor_work.size, main_vp);
+        const ImVec2 mon_pos = target_mon.valid ? target_mon.pos : ImVec2(0, 0);
+        const ImVec2 mon_size =
+            target_mon.valid ? target_mon.size : ImGui::GetIO().DisplaySize;
+        // Wrap cascade slot so detaching multiple views stays on-screen.
+        const int wrapped_slot =
+            std::max(0, native_placement->cascade_slot) % 6;
+        const float offset = 36.0f + 56.0f * static_cast<float>(wrapped_slot);
         // An editor canvas without a size preference needs a useful viewport
         // on first detach, rather than the generic compact panel size.
         const ImVec2 preferred =
-            default_size_set_ ? default_size_ : ImVec2(880.0f, 640.0f);
-        const ImVec2 size(std::min(preferred.x, main->WorkSize.x * 0.85f),
-                          std::min(preferred.y, main->WorkSize.y * 0.85f));
-        ImGui::SetNextWindowPos(main->WorkPos + ImVec2(offset, offset),
-                                ImGuiCond_Always);
+            default_size_set_ ? default_size_ : ImVec2(900.0f, 660.0f);
+        const ImVec2 size(std::min(preferred.x, mon_size.x * 0.85f),
+                          std::min(preferred.y, mon_size.y * 0.85f));
+        const float max_x =
+            std::max(mon_pos.x, mon_pos.x + mon_size.x - size.x);
+        const float max_y =
+            std::max(mon_pos.y, mon_pos.y + mon_size.y - size.y);
+        const ImVec2 pos(std::clamp(mon_pos.x + offset, mon_pos.x, max_x),
+                         std::clamp(mon_pos.y + offset, mon_pos.y, max_y));
+        ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
         ImGui::SetNextWindowSize(size, ImGuiCond_Always);
       }
     }
@@ -645,15 +755,16 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
   if (visible) {
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     if (window && !window->DockNode && !window->Collapsed) {
-      const ImGuiViewport* viewport =
-          window->Viewport ? window->Viewport : ImGui::GetMainViewport();
+      const MonitorWorkRect clamp_rect = ResolveBestMonitorWorkArea(
+          window->Pos, window->Size,
+          window->Viewport ? window->Viewport : ImGui::GetMainViewport());
       const bool dragging = ImGui::IsMouseDragging(ImGuiMouseButton_Left) &&
                             ImGui::IsWindowHovered(
                                 ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
-      if (!dragging && viewport) {
-        constexpr float kMinVisible = 32.0f;
+      if (!dragging && clamp_rect.valid) {
+        constexpr float kMinVisible = 48.0f;
         const auto clamp = LayoutHelpers::ClampWindowToRect(
-            window->Pos, window->Size, viewport->WorkPos, viewport->WorkSize,
+            window->Pos, window->Size, clamp_rect.pos, clamp_rect.size,
             kMinVisible);
         if (clamp.clamped) {
           ImGui::SetWindowPos(clamp.pos, ImGuiCond_Always);

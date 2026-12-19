@@ -17,6 +17,7 @@
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
+#include "app/gui/core/platform_keys.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -184,14 +185,18 @@ void PopupManager::DrawPopups() {
   }
   OpenPopup(top->name.c_str());
 
-  // Set scaled window sizing BEFORE BeginPopupModal so the modal opens with
-  // enough room for its contents and bottom actions across 0.9x-1.5x scales.
+  // Center modals on the active viewport's monitor and set usable scaled
+  // sizing BEFORE BeginPopupModal so dialogs open immediately readable across
+  // multi-monitor setups and 0.9x-1.5x UI scales without manual resizing.
+  const ImGuiViewport* vp = GetMainViewport();
+  if (vp != nullptr) {
+    SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  }
   if (top->allow_resize) {
-    const ImGuiViewport* vp = GetMainViewport();
     const ImVec2 max_size =
         vp ? ImVec2(vp->WorkSize.x * 0.92f, vp->WorkSize.y * 0.92f)
            : ImVec2(FLT_MAX, FLT_MAX);
-    float base_w = 580.0f;
+    float base_w = 600.0f;
     float base_h = 460.0f;
     float min_w = 420.0f;
     float min_h = 300.0f;
@@ -200,6 +205,19 @@ void PopupManager::DrawPopups() {
       base_h = 700.0f;
       min_w = 600.0f;
       min_h = 400.0f;
+    } else if (top->name == PopupID::kComingFromZScream ||
+               top->name == PopupID::kSessionManager ||
+               top->name == PopupID::kDataIntegrity) {
+      base_w = 680.0f;
+      base_h = 520.0f;
+      min_w = 460.0f;
+      min_h = 340.0f;
+    } else if (top->name == PopupID::kFeatureFlags ||
+               top->name == PopupID::kWriteConflictWarning) {
+      base_w = 640.0f;
+      base_h = 480.0f;
+      min_w = 440.0f;
+      min_h = 320.0f;
     }
     const ImVec2 target_size(std::min(gui::ScaledPx(base_w), max_size.x),
                              std::min(gui::ScaledPx(base_h), max_size.y));
@@ -296,8 +314,10 @@ void PopupManager::SetStatus(const absl::Status& status) {
 }
 
 bool PopupManager::BeginCentered(const char* name) {
-  ImGuiIO const& io = GetIO();
-  ImVec2 pos(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
+  const ImGuiViewport* vp = GetMainViewport();
+  const ImVec2 pos =
+      vp ? vp->GetCenter()
+         : ImVec2(GetIO().DisplaySize.x * 0.5f, GetIO().DisplaySize.y * 0.5f);
   SetNextWindowPos(pos, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
   ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDecoration |
@@ -1292,29 +1312,18 @@ void PopupManager::DrawComingFromZScreamPopup() {
 }
 
 void PopupManager::DrawWorkspaceHelpPopup() {
-  TextWrapped(tr("Workspace Management"));
-  TextWrapped(tr(
-      "YAZE supports multiple ROM sessions and flexible workspace layouts."));
-  Spacing();
-
-  TextWrapped(tr("Session Management:"));
-  BulletText(tr("Ctrl+Shift+N: Create new session"));
-  BulletText(tr("Ctrl+Shift+W: Close current session"));
-  BulletText(tr("Ctrl+Tab: Quick session switcher"));
-  BulletText(tr("Each session maintains its own ROM and editor state"));
+  const char* ctrl = gui::GetCtrlDisplayName();
+  TextWrapped(tr("Sessions:"));
+  BulletText("%s+Shift+N: %s", ctrl, tr("New session"));
+  BulletText("%s+Shift+W: %s", ctrl, tr("Close session"));
+  BulletText("%s+Tab: %s", ctrl, tr("Switch session"));
 
   Spacing();
-  TextWrapped(tr("Layout Management:"));
-  BulletText(tr("Drag window tabs to dock/undock"));
-  BulletText(tr("Ctrl+Shift+S: Save current layout"));
-  BulletText(tr("Ctrl+Shift+O: Load saved layout"));
-  BulletText(tr("F11: Maximize current window"));
-
-  Spacing();
-  TextWrapped(tr("Preset Layouts:"));
-  BulletText(tr("Developer: Code, memory, testing tools"));
-  BulletText(tr("Designer: Graphics, palettes, sprites"));
-  BulletText(tr("Modder: All gameplay editing tools"));
+  TextWrapped(tr("Layouts & Multi-Monitor:"));
+  BulletText(tr("Drag any tab to dock or tear off onto another monitor"));
+  BulletText("%s+Shift+S / %s+Shift+O: %s", ctrl, ctrl,
+             tr("Save / load layout"));
+  BulletText("F11: %s", tr("Toggle fullscreen"));
 
   if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide("Workspace Help");

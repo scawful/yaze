@@ -160,6 +160,23 @@ TEST_F(LayoutManagerDockTreeTest, NonExactRegionKeepsWidestPanelWidth) {
   EXPECT_NEAR(width, 360.0f, 3.0f);
 }
 
+TEST_F(LayoutManagerDockTreeTest, UltrawideCapsNonExactSidebarWidths) {
+  // Rebuild frame at 3440x1440 ultrawide monitor size and verify that a
+  // non-exact 360px right panel does NOT bloat to 0.18 * 3440 (~619px).
+  ImGui::EndFrame();
+  ImGui::GetIO().DisplaySize = ImVec2(3440.0f, 1440.0f);
+  ImGui::NewFrame();
+  ImGui::DockBuilderRemoveNode(kDockspaceId);
+  ImGui::DockBuilderAddNode(kDockspaceId, ImGuiDockNodeFlags_DockSpace);
+  ImGui::DockBuilderSetNodeSize(kDockspaceId, ImVec2(3440.0f, 1440.0f));
+  ImGui::DockBuilderFinish(kDockspaceId);
+
+  const float width = OverworldRightRegionWidth(window_manager_,
+                                                layout_manager_, 294.0f, false);
+  EXPECT_NEAR(width, 360.0f, 6.0f);
+  EXPECT_LT(width, 460.0f);
+}
+
 TEST_F(LayoutManagerDockTreeTest, ApplyWithoutWindowManagerFails) {
   LayoutManager bare;
   DockTree tree;

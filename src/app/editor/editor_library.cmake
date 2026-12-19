@@ -289,7 +289,6 @@ set(
   app/editor/shell/feedback/popup_manager.cc
   app/editor/shell/feedback/ui_friction_report.cc
   app/editor/shell/feedback/ui_friction_reporter.cc
-  app/editor/shell/windows/about_panel.cc
   app/editor/shell/windows/dashboard_panel.cc
   app/editor/shell/windows/project_management_panel.cc
   app/editor/shell/windows/proposal_inbox_panel.cc
