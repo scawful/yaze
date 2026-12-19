@@ -1437,6 +1437,19 @@ std::string TakeCocoaStartupPath() {
 }  // namespace yaze::platform
 
 extern "C" void yaze_initialize_cocoa() { InitializeCocoa(false); }
+extern "C" void yaze_set_macos_document_edited(bool edited) {
+  @autoreleasepool {
+    if (ImGui::GetCurrentContext() == nullptr ||
+        yaze::Application::Instance().GetConfig().service_mode) {
+      return;
+    }
+    NSWindow* window =
+        (__bridge NSWindow*)ImGui::GetMainViewport()->PlatformHandleRaw;
+    if (window != nil) {
+      [window setDocumentEdited:(edited ? YES : NO)];
+    }
+  }
+}
 
 extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
   InitializeCocoa(config.service_mode);

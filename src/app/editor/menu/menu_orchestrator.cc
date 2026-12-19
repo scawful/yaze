@@ -364,14 +364,37 @@ void MenuOrchestrator::BuildEditMenu() {
 }
 
 void MenuOrchestrator::AddEditMenuItems() {
-  // Undo/Redo operations - delegate to current editor
+  // Undo/Redo operations - delegate to current editor with dynamic action name.
+  auto format_history_label = [this](bool is_undo) -> std::string {
+    std::string label = is_undo ? "Undo" : "Redo";
+    Editor* editor =
+        editor_manager_ ? editor_manager_->GetCurrentEditor() : nullptr;
+    if (editor != nullptr) {
+      const bool available = is_undo ? editor->CanUndo() : editor->CanRedo();
+      if (available) {
+        std::string desc = is_undo ? editor->GetUndoDescription()
+                                   : editor->GetRedoDescription();
+        if (!desc.empty()) {
+          if (desc.size() > 36) {
+            desc.resize(35);
+            desc += "…";
+          }
+          label += " ";
+          label += desc;
+        }
+      }
+    }
+    return label;
+  };
+  const std::string undo_label = format_history_label(/*is_undo=*/true);
+  const std::string redo_label = format_history_label(/*is_undo=*/false);
   menu_builder_
       .Item(
-          "Undo", ICON_MD_UNDO, [this]() { OnUndo(); },
+          undo_label.c_str(), ICON_MD_UNDO, [this]() { OnUndo(); },
           ShortcutOrNull(GetShortcutForAction("Undo")),
           [this]() { return CurrentEditorCanUndo(); })
       .Item(
-          "Redo", ICON_MD_REDO, [this]() { OnRedo(); },
+          redo_label.c_str(), ICON_MD_REDO, [this]() { OnRedo(); },
           ShortcutOrNull(GetShortcutForAction("Redo")),
           [this]() { return CurrentEditorCanRedo(); })
       .Separator();

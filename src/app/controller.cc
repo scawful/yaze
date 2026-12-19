@@ -20,6 +20,8 @@
 #include "app/editor/editor_manager.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/layout/layout_manager.h"
+#include "app/editor/system/session/pending_rom_model_changes.h"
+#include "app/editor/system/session/session_coordinator.h"
 #include "app/emu/emulator.h"
 #include "app/gfx/backend/renderer_factory.h"
 #include "app/gfx/resource/arena.h"
@@ -475,6 +477,12 @@ void Controller::OnInput() {
         CaptureNormalWindowBounds();
         break;
 
+      case platform::WindowEventType::DropFile:
+        if (!event.dropped_file.empty()) {
+          editor_manager_.RequestOpenRomOrProject(event.dropped_file);
+        }
+        break;
+
       default:
         // Other events are handled by ImGui via ProcessNativeEvent
         // which is called inside PollEvent
@@ -673,6 +681,7 @@ absl::Status Controller::OnLoad() {
   absl::Status update_status = editor_manager_.Update();
   gui::WidgetIdRegistry::Instance().EndFrame();
   RETURN_IF_ERROR(update_status);
+  SyncWindowTitleAndDirtyState();
 
 #if defined(__APPLE__) && \
     (TARGET_OS_IPHONE == 1 || TARGET_IPHONE_SIMULATOR == 1)
@@ -697,6 +706,74 @@ absl::Status Controller::OnLoad() {
 
   keep_in_frame_for_render = true;
   return absl::OkStatus();
+}
+
+#if defined(__APPLE__) &&                                    \
+    (!defined(TARGET_OS_IPHONE) || TARGET_OS_IPHONE == 0) && \
+    (!defined(TARGET_IPHONE_SIMULATOR) || TARGET_IPHONE_SIMULATOR == 0)
+extern "C" void yaze_set_macos_document_edited(bool edited);
+#endif
+
+void Controller::SyncWindowTitleAndDirtyState() {
+  if (!window_backend_) {
+    return;
+  }
+
+  std::string doc_name;
+  if (auto* project = editor_manager_.GetCurrentProject();
+      project != nullptr && !project->name.empty()) {
+    doc_name = project->name;
+  } else if (auto* rom = editor_manager_.GetCurrentRom();
+             rom != nullptr && rom->is_loaded()) {
+    if (!rom->filename().empty()) {
+      doc_name = std::filesystem::path(rom->filename()).filename().string();
+    } else if (!rom->title().empty()) {
+      doc_name = rom->title();
+    }
+  }
+
+  bool is_dirty = editor_manager_.IsCurrentProjectDirty();
+  if (!is_dirty) {
+    if (auto* rom = editor_manager_.GetCurrentRom();
+        rom != nullptr && rom->is_loaded() && rom->dirty()) {
+      is_dirty = true;
+    }
+  }
+  if (!is_dirty) {
+    if (auto* sc = editor_manager_.session_coordinator()) {
+      if (auto* session =
+              static_cast<editor::RomSession*>(sc->GetActiveSession());
+          session != nullptr && (session->project_dirty ||
+                                 session->project_file_editor_state.modified ||
+                                 editor::HasPendingRomModelChanges(*session))) {
+        is_dirty = true;
+      }
+    }
+  }
+
+  std::string title;
+#if defined(__APPLE__)
+  // macOS uses the native red close-button dirty dot via setDocumentEdited:.
+  title = doc_name.empty() ? std::string("Yaze")
+                           : absl::StrCat(doc_name, " — Yaze");
+#else
+  const char* dirty_prefix = is_dirty ? "* " : "";
+  title = doc_name.empty() ? absl::StrCat(dirty_prefix, "Yaze")
+                           : absl::StrCat(dirty_prefix, doc_name, " — Yaze");
+#endif
+
+  if (title != last_window_title_) {
+    window_backend_->SetTitle(title);
+    last_window_title_ = std::move(title);
+  }
+  if (is_dirty != last_window_dirty_) {
+    last_window_dirty_ = is_dirty;
+#if defined(__APPLE__) &&                                    \
+    (!defined(TARGET_OS_IPHONE) || TARGET_OS_IPHONE == 0) && \
+    (!defined(TARGET_IPHONE_SIMULATOR) || TARGET_IPHONE_SIMULATOR == 0)
+    yaze_set_macos_document_edited(is_dirty);
+#endif
+  }
 }
 
 void Controller::DoRender() const {
