@@ -40,6 +40,8 @@ class MusicSongBrowserPanel : public WindowContent {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 5; }
+  float GetPreferredWidth() const override { return 280.0f; }
+  float GetPreferredHeight() const override { return 520.0f; }
 
   // ==========================================================================
   // WindowContent Drawing

@@ -32,6 +32,8 @@ class MusicAssemblyPanel : public WindowContent {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 30; }
+  float GetPreferredWidth() const override { return 680.0f; }
+  float GetPreferredHeight() const override { return 420.0f; }
 
   // ==========================================================================
   // WindowContent Drawing

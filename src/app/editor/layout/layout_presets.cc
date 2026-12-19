@@ -175,6 +175,7 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
     case EditorType::kScreen:
       preset.name = "Screen Default";
       preset.description = "Screen browser with tileset editor";
+      preset.dock_only_default_visible_panels = true;
       preset.default_visible_panels = {
           Panels::kScreenDungeonMaps,
       };
@@ -195,6 +196,7 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
     case EditorType::kMusic:
       preset.name = "Music Default";
       preset.description = "Song browser with playback control and piano roll";
+      preset.dock_only_default_visible_panels = true;
       preset.default_visible_panels = {
           Panels::kMusicSongBrowser,
           Panels::kMusicPlaybackControl,
@@ -218,6 +220,7 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
     case EditorType::kMessage:
       preset.name = "Message Default";
       preset.description = "Message list with editor and preview";
+      preset.dock_only_default_visible_panels = true;
       preset.default_visible_panels = {
           Panels::kMessageList,
           Panels::kMessageEditor,
@@ -239,6 +242,7 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
       preset.name = "Assembly Default";
       preset.description =
           "Assembly editor with browser, symbols, and disassembly";
+      preset.dock_only_default_visible_panels = true;
       preset.default_visible_panels = {
           Panels::kAssemblyEditor,
           Panels::kAssemblyFileBrowser,
@@ -263,6 +267,7 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
     case EditorType::kEmulator:
       preset.name = "Emulator Default";
       preset.description = "Emulator with debugger tools";
+      preset.dock_only_default_visible_panels = true;
       preset.default_visible_panels = {
           Panels::kEmulatorPpuViewer,
       };
@@ -288,6 +293,7 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
     case EditorType::kHex:
       preset.name = "Memory Default";
       preset.description = "Hex editor and memory inspection";
+      preset.dock_only_default_visible_panels = true;
       preset.default_visible_panels = {
           Panels::kMemoryHexEditor,
       };
@@ -299,6 +305,7 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
     case EditorType::kAgent:
       preset.name = "Agent";
       preset.description = "Agent Review Desk and Runner";
+      preset.dock_only_default_visible_panels = true;
       preset.default_visible_panels = {
           Panels::kAgentDesk,
           Panels::kAgentRunner,
@@ -317,6 +324,7 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
       preset.name = "Planning";
       preset.description =
           "Goal, milestones, decisions, play route, and operational queue";
+      preset.dock_only_default_visible_panels = true;
       preset.default_visible_panels = {Panels::kPlanningOverview};
       preset.optional_panels = {Panels::kPlanningRoute, Panels::kPlanningOps};
       preset.panel_positions = {

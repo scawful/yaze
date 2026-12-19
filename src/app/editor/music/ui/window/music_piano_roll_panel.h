@@ -46,6 +46,8 @@ class MusicPianoRollPanel : public WindowContent {
     return WindowPresentationPolicy::CoreWorkspace();
   }
   int GetPriority() const override { return 15; }
+  float GetPreferredWidth() const override { return 880.0f; }
+  float GetPreferredHeight() const override { return 540.0f; }
 
   // ==========================================================================
   // Callback Setters

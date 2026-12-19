@@ -37,6 +37,8 @@ class MusicInstrumentEditorPanel : public WindowContent {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 20; }
+  float GetPreferredWidth() const override { return 420.0f; }
+  float GetPreferredHeight() const override { return 480.0f; }
 
   // ==========================================================================
   // WindowContent Drawing

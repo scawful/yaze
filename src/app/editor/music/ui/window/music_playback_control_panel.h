@@ -50,6 +50,8 @@ class MusicPlaybackControlPanel : public WindowContent {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 10; }
+  float GetPreferredWidth() const override { return 560.0f; }
+  float GetPreferredHeight() const override { return 140.0f; }
 
   // ==========================================================================
   // Callback Setters

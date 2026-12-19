@@ -132,7 +132,7 @@ void PopupManager::Initialize() {
       [this]() { DrawLayoutResetConfirmPopup(); }};
 
   popups_[PopupID::kLayoutPresets] = {PopupID::kLayoutPresets,
-                                      PopupType::kSettings, false, false,
+                                      PopupType::kSettings, false, true,
                                       [this]() { DrawLayoutPresetsPopup(); }};
 
   popups_[PopupID::kSessionManager] = {PopupID::kSessionManager,
@@ -207,11 +207,12 @@ void PopupManager::DrawPopups() {
       min_h = 400.0f;
     } else if (top->name == PopupID::kComingFromZScream ||
                top->name == PopupID::kSessionManager ||
-               top->name == PopupID::kDataIntegrity) {
+               top->name == PopupID::kDataIntegrity ||
+               top->name == PopupID::kLayoutPresets) {
       base_w = 680.0f;
-      base_h = 520.0f;
+      base_h = 560.0f;
       min_w = 460.0f;
-      min_h = 340.0f;
+      min_h = 360.0f;
     } else if (top->name == PopupID::kFeatureFlags ||
                top->name == PopupID::kWriteConflictWarning) {
       base_w = 640.0f;
@@ -1331,32 +1332,35 @@ void PopupManager::DrawWorkspaceHelpPopup() {
 }
 
 void PopupManager::DrawSessionLimitWarningPopup() {
-  TextColored(gui::GetWarningColor(), tr("%s Warning"), ICON_MD_WARNING);
-  TextWrapped(tr("You have reached the recommended session limit."));
-  TextWrapped(tr("Having too many sessions open may impact performance."));
+  TextColored(gui::GetWarningColor(), tr("%s Session Limit Reached"),
+              ICON_MD_WARNING);
+  TextWrapped(
+      tr("Close an unused session to keep memory and rendering responsive."));
   Spacing();
-  TextWrapped(tr("Consider closing unused sessions or saving your work."));
 
-  if (Button(tr("Understood"), ::yaze::gui::DefaultModalSize())) {
-    Hide("Session Limit Warning");
-  }
-  SameLine();
   if (Button(tr("Open Session Manager"), ::yaze::gui::DefaultModalSize())) {
     Hide("Session Limit Warning");
-    // This would trigger the session manager to open
+    Show(PopupID::kSessionManager);
+  }
+  SameLine();
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
+    Hide("Session Limit Warning");
   }
 }
 
 void PopupManager::DrawLayoutResetConfirmPopup() {
-  TextColored(gui::GetWarningColor(), tr("%s Confirm Reset"), ICON_MD_WARNING);
-  TextWrapped(tr("This will reset your current workspace layout to default."));
-  TextWrapped(tr("Any custom window arrangements will be lost."));
+  TextColored(gui::GetWarningColor(), tr("%s Reset Workspace Layout"),
+              ICON_MD_WARNING);
+  TextWrapped(
+      tr("Reset all docked windows to defaults? Custom arrangements will be "
+         "discarded."));
   Spacing();
-  TextWrapped(tr("Do you want to continue?"));
 
   if (Button(tr("Reset Layout"), ::yaze::gui::DefaultModalSize())) {
     Hide("Layout Reset Confirm");
-    // This would trigger the actual reset
+    if (editor_manager_) {
+      editor_manager_->ResetWorkspaceLayout();
+    }
   }
   SameLine();
   if (Button(tr("Cancel"), ::yaze::gui::DefaultModalSize())) {
@@ -1369,120 +1373,122 @@ void PopupManager::DrawLayoutPresetsPopup() {
   Separator();
   Spacing();
 
-  TextWrapped(
-      tr("Choose a workspace preset to quickly configure your layout:"));
-  Spacing();
+  // Reserve space for Reset Current Editor + Close buttons below the scroll box
+  const float footer_reserve = GetFrameHeightWithSpacing() * 2.0f +
+                               GetStyle().ItemSpacing.y * 3.0f +
+                               GetStyle().SeparatorSize;
+  const float body_height = std::max(
+      gui::ScaledPx(180.0f), GetContentRegionAvail().y - footer_reserve);
+  if (BeginChild("##LayoutPresetsBody", ImVec2(0.0f, body_height),
+                 ImGuiChildFlags_None)) {
+    // Get named presets from LayoutPresets
+    struct PresetInfo {
+      const char* name;
+      const char* icon;
+      const char* description;
+    };
 
-  // Get named presets from LayoutPresets
-  struct PresetInfo {
-    const char* name;
-    const char* icon;
-    const char* description;
-  };
+    PresetInfo presets[] = {
+        {"Desktop Studio", ICON_MD_DESKTOP_WINDOWS,
+         "Multi-pane studio for wide / external displays"},
+        {"Laptop Compact", ICON_MD_LAPTOP_MAC,
+         "Single-column tabbed workspace maximizing canvas area"},
+        {"Art & Pixel Focus", ICON_MD_BRUSH,
+         "Graphics workbench with sheet browser, pixel editor, and palette"},
+        {"Minimal", ICON_MD_CROP_FREE, "Core canvas windows only"},
+        {"Developer", ICON_MD_BUG_REPORT,
+         "Emulator, CPU/Memory debuggers, breakpoints, and assembly"},
+        {"Designer", ICON_MD_PALETTE,
+         "Graphics, palettes, sprites, and screen editors"},
+        {"Writer", ICON_MD_CHAT,
+         "Message list, editor, live preview, review notes, and dictionary"},
+        {"Modder", ICON_MD_BUILD, "Overworld, dungeon, graphics, and dialogue"},
+        {"Overworld Expert", ICON_MD_MAP, "Full overworld mapping toolkit"},
+        {"Dungeon Expert", ICON_MD_DOOR_SLIDING, "Full dungeon room toolkit"},
+        {"Testing", ICON_MD_SCIENCE, "QA and ROM verification tools"},
+        {"Audio", ICON_MD_MUSIC_NOTE, "Song browser, piano roll, instruments"},
+    };
 
-  PresetInfo presets[] = {
-      {"Desktop Studio", ICON_MD_DESKTOP_WINDOWS,
-       "Spacious external-monitor studio with selectors, canvas, and "
-       "inspector"},
-      {"Laptop Compact", ICON_MD_LAPTOP_MAC,
-       "Single-column tabbed workspace maximizing canvas area"},
-      {"Art & Pixel Focus", ICON_MD_BRUSH,
-       "Graphics workbench with sheet browser, catalog, pixel editor, palette"},
-      {"Minimal", ICON_MD_CROP_FREE,
-       "Essential cards only - maximum editing space"},
-      {"Developer", ICON_MD_BUG_REPORT,
-       "Debug and development focused - CPU/Memory/Breakpoints"},
-      {"Designer", ICON_MD_PALETTE,
-       "Visual and artistic focused - Graphics/Palettes/Sprites"},
-      {"Writer", ICON_MD_CHAT,
-       "Write and review dialogue: list, editor, preview, review notes"},
-      {"Modder", ICON_MD_BUILD,
-       "Full-featured - All tools available for comprehensive editing"},
-      {"Overworld Expert", ICON_MD_MAP,
-       "Complete overworld editing toolkit with all map tools"},
-      {"Dungeon Expert", ICON_MD_DOOR_SLIDING,
-       "Complete dungeon editing toolkit with room tools"},
-      {"Testing", ICON_MD_SCIENCE, "Quality assurance and ROM testing layout"},
-      {"Audio", ICON_MD_MUSIC_NOTE, "Music and sound editing layout"},
-  };
+    constexpr int kPresetCount = IM_ARRAYSIZE(presets);
 
-  constexpr int kPresetCount = IM_ARRAYSIZE(presets);
+    // Draw preset buttons in a responsive em-scaled grid
+    const float em = std::max(GetFontSize(), 1.0f);
+    const float avail_width = std::max(GetContentRegionAvail().x, em * 14.0f);
+    const int columns = avail_width >= em * 26.0f ? 2 : 1;
+    const float spacing_x = GetStyle().ItemSpacing.x;
+    const float button_width =
+        columns == 2 ? (avail_width - spacing_x) * 0.5f : avail_width;
+    const float button_height = em * 2.8f;
 
-  // Draw preset buttons in a responsive em-scaled grid
-  const float em = std::max(GetFontSize(), 1.0f);
-  const float avail_width = std::max(GetContentRegionAvail().x, em * 14.0f);
-  const int columns = avail_width >= em * 26.0f ? 2 : 1;
-  const float spacing_x = GetStyle().ItemSpacing.x;
-  const float button_width =
-      columns == 2 ? (avail_width - spacing_x) * 0.5f : avail_width;
-  const float button_height = em * 3.1f;
+    for (int i = 0; i < kPresetCount; i++) {
+      if (columns == 2 && i % 2 != 0)
+        SameLine();
 
-  for (int i = 0; i < kPresetCount; i++) {
-    if (columns == 2 && i % 2 != 0)
-      SameLine();
+      {
+        gui::StyleVarGuard align_guard(ImGuiStyleVar_ButtonTextAlign,
+                                       ImVec2(0.0f, 0.5f));
+        if (Button(absl::StrFormat("%s %s", presets[i].icon, presets[i].name)
+                       .c_str(),
+                   ImVec2(button_width, button_height))) {
+          editor_manager_->ApplyLayoutPreset(presets[i].name);
+          Hide(PopupID::kLayoutPresets);
+        }
+      }
 
-    {
-      gui::StyleVarGuard align_guard(ImGuiStyleVar_ButtonTextAlign,
-                                     ImVec2(0.0f, 0.5f));
-      if (Button(absl::StrFormat("%s %s", presets[i].icon, presets[i].name)
-                     .c_str(),
-                 ImVec2(button_width, button_height))) {
-        editor_manager_->ApplyLayoutPreset(presets[i].name);
-        Hide(PopupID::kLayoutPresets);
+      if (IsItemHovered()) {
+        BeginTooltip();
+        TextUnformatted(presets[i].description);
+        EndTooltip();
       }
     }
 
-    if (IsItemHovered()) {
-      BeginTooltip();
-      TextUnformatted(presets[i].description);
-      EndTooltip();
-    }
-  }
+    Spacing();
+    Separator();
+    Spacing();
 
-  Spacing();
-  Separator();
-  Spacing();
-
-  // Custom saved layouts (project/global persisted)
-  editor_manager_->RefreshWorkspacePresets();
-  TextColored(gui::GetTextSecondaryVec4(), tr("Saved Custom Layouts"));
-  static std::string custom_layout_name;
-  const float save_btn_w = em * 5.5f;
-  SetNextItemWidth(std::max(em * 8.0f, GetContentRegionAvail().x - save_btn_w -
-                                           GetStyle().ItemSpacing.x));
-  InputTextWithHint("##save_custom_layout_name", tr("New layout preset name"),
-                    &custom_layout_name);
-  SameLine();
-  if (Button(absl::StrFormat("%s Save", ICON_MD_SAVE).c_str(),
-             ImVec2(save_btn_w, 0))) {
-    if (!custom_layout_name.empty()) {
-      editor_manager_->SaveWorkspacePreset(custom_layout_name);
-      custom_layout_name.clear();
-    }
-  }
-
-  const auto custom_presets = editor_manager_->GetWorkspacePresets();
-  if (custom_presets.empty()) {
-    TextDisabled(tr("No saved custom layouts yet."));
-  } else {
-    for (const auto& saved_name : custom_presets) {
-      gui::IdScope saved_scope(saved_name.c_str());
-      const float actions_w = em * 9.5f;
-      if (Button(
-              absl::StrFormat("%s %s", ICON_MD_VIEW_QUILT, saved_name).c_str(),
-              ImVec2(std::max(em * 8.0f, GetContentRegionAvail().x - actions_w),
-                     0))) {
-        editor_manager_->LoadWorkspacePreset(saved_name);
-        Hide(PopupID::kLayoutPresets);
+    // Custom saved layouts (project/global persisted)
+    editor_manager_->RefreshWorkspacePresets();
+    TextColored(gui::GetTextSecondaryVec4(), tr("Saved Custom Layouts"));
+    static std::string custom_layout_name;
+    const float save_btn_w = em * 5.5f;
+    SetNextItemWidth(std::max(
+        em * 8.0f,
+        GetContentRegionAvail().x - save_btn_w - GetStyle().ItemSpacing.x));
+    InputTextWithHint("##save_custom_layout_name", tr("New preset name"),
+                      &custom_layout_name);
+    SameLine();
+    if (Button(absl::StrFormat("%s Save", ICON_MD_SAVE).c_str(),
+               ImVec2(save_btn_w, 0))) {
+      if (!custom_layout_name.empty()) {
+        editor_manager_->SaveWorkspacePreset(custom_layout_name);
+        custom_layout_name.clear();
       }
-      SameLine();
-      if (SmallButton(tr("Delete"))) {
-        editor_manager_->DeleteWorkspacePreset(saved_name);
+    }
+
+    const auto custom_presets = editor_manager_->GetWorkspacePresets();
+    if (custom_presets.empty()) {
+      TextDisabled(tr("No saved presets."));
+    } else {
+      for (const auto& saved_name : custom_presets) {
+        gui::IdScope saved_scope(saved_name.c_str());
+        const float actions_w = em * 9.5f;
+        if (Button(absl::StrFormat("%s %s", ICON_MD_VIEW_QUILT, saved_name)
+                       .c_str(),
+                   ImVec2(std::max(em * 8.0f,
+                                   GetContentRegionAvail().x - actions_w),
+                          0))) {
+          editor_manager_->LoadWorkspacePreset(saved_name);
+          Hide(PopupID::kLayoutPresets);
+        }
+        SameLine();
+        if (SmallButton(tr("Delete"))) {
+          editor_manager_->DeleteWorkspacePreset(saved_name);
+        }
       }
     }
   }
+  EndChild();
 
-  Spacing();
   Separator();
   Spacing();
 
@@ -1490,11 +1496,8 @@ void PopupManager::DrawLayoutPresetsPopup() {
   if (Button(
           absl::StrFormat("%s Reset Current Editor", ICON_MD_REFRESH).c_str(),
           ImVec2(-1, 0))) {
-    auto& window_manager = editor_manager_->window_manager();
-    auto* current_editor = editor_manager_->GetCurrentEditor();
-    if (current_editor) {
-      auto current_type = current_editor->type();
-      window_manager.ResetToDefaults(0, current_type);
+    if (editor_manager_) {
+      editor_manager_->ResetCurrentEditorLayout();
     }
     Hide(PopupID::kLayoutPresets);
   }
@@ -1597,7 +1600,6 @@ void PopupManager::DrawSessionManagerPopup() {
 
 void PopupManager::DrawDisplaySettingsPopup() {
   Text(tr("%s Display & Theme Settings"), ICON_MD_DISPLAY_SETTINGS);
-  TextWrapped(tr("Customize your YAZE experience - accessible anytime!"));
   Separator();
 
   // Create a child window for scrollable content to avoid table conflicts

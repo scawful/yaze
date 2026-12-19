@@ -273,6 +273,16 @@ TEST(LayoutPresetsTest, AssemblyDefaultIncludesSupportingToolWindows) {
   EXPECT_EQ(disassembly_pos->second, DockPosition::RightBottom);
 }
 
+TEST(LayoutPresetsTest, AllDefaultEditorPresetsDockOnlyDefaultVisiblePanels) {
+  const auto presets = LayoutPresets::GetAllPresets();
+  ASSERT_FALSE(presets.empty());
+  for (const auto& [type, preset] : presets) {
+    EXPECT_TRUE(preset.dock_only_default_visible_panels)
+        << "EditorType " << static_cast<int>(type) << " (" << preset.name
+        << ") should not allocate empty dock splits for hidden optional panels";
+  }
+}
+
 TEST(LayoutPresetsTest, WriterContainsPositionedMessageWindows) {
   const auto preset = LayoutPresets::GetWriterPreset();
   EXPECT_EQ(preset.name, "Writer");

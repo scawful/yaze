@@ -1041,13 +1041,21 @@ void WorkspaceWindowManager::DrawAllVisiblePanels() {
       pending_float_window_ids_.erase(prefixed_panel_id);
     }
 
-    // Use preferred size from WindowContent if specified.
-    float preferred_width = panel->GetPreferredWidth();
-    float preferred_height = panel->GetPreferredHeight();
+    // Use preferred size from WindowContent if specified; derive a usable
+    // proportional fallback when only one dimension is declared so wide panels
+    // never pop out as cramped 300px-tall strips on external monitors.
+    const float preferred_width = panel->GetPreferredWidth();
+    const float preferred_height = panel->GetPreferredHeight();
     if (preferred_width > 0.0f || preferred_height > 0.0f) {
-      window.SetDefaultSize(
-          preferred_width > 0.0f ? preferred_width : 400.0f,
-          preferred_height > 0.0f ? preferred_height : 300.0f);
+      const float resolved_width =
+          preferred_width > 0.0f
+              ? preferred_width
+              : std::clamp(preferred_height * 1.25f, 440.0f, 880.0f);
+      const float resolved_height =
+          preferred_height > 0.0f
+              ? preferred_height
+              : std::clamp(resolved_width * 0.72f, 420.0f, 720.0f);
+      window.SetDefaultSize(resolved_width, resolved_height);
     }
 
     // Enable pin & pop-out / dock-back controls for every workspace panel

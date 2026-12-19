@@ -32,6 +32,8 @@ class DungeonMapsPanel : public EditorPanel {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 10; }
+  float GetPreferredWidth() const override { return 860.0f; }
+  float GetPreferredHeight() const override { return 600.0f; }
 
   void Draw(bool* p_open) override {
     if (draw_callback_) {
@@ -61,6 +63,8 @@ class InventoryMenuPanel : public EditorPanel {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 20; }
+  float GetPreferredWidth() const override { return 760.0f; }
+  float GetPreferredHeight() const override { return 560.0f; }
 
   void Draw(bool* p_open) override {
     if (draw_callback_) {
@@ -157,6 +161,8 @@ class OverworldMapScreenPanel : public EditorPanel {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 30; }
+  float GetPreferredWidth() const override { return 760.0f; }
+  float GetPreferredHeight() const override { return 560.0f; }
 
   void Draw(bool* p_open) override {
     if (draw_callback_) {
@@ -186,6 +192,8 @@ class TitleScreenPanel : public EditorPanel {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 40; }
+  float GetPreferredWidth() const override { return 760.0f; }
+  float GetPreferredHeight() const override { return 560.0f; }
 
   void Draw(bool* p_open) override {
     if (draw_callback_) {

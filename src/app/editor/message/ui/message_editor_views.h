@@ -32,6 +32,8 @@ class MessageListPanel : public WindowContent {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 10; }
+  float GetPreferredWidth() const override { return 300.0f; }
+  float GetPreferredHeight() const override { return 560.0f; }
 
   void Draw(bool* p_open) override {
     if (draw_callback_) {
@@ -61,6 +63,8 @@ class MessageEditorPanel : public WindowContent {
     return WindowPresentationPolicy::CoreWorkspace();
   }
   int GetPriority() const override { return 20; }
+  float GetPreferredWidth() const override { return 680.0f; }
+  float GetPreferredHeight() const override { return 540.0f; }
 
   void Draw(bool* p_open) override {
     if (draw_callback_) {
@@ -90,6 +94,8 @@ class MessagePreviewPanel : public WindowContent {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 25; }
+  float GetPreferredWidth() const override { return 380.0f; }
+  float GetPreferredHeight() const override { return 320.0f; }
 
   void Draw(bool* p_open) override {
     if (draw_callback_) {
@@ -119,6 +125,8 @@ class FontAtlasPanel : public WindowContent {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 30; }
+  float GetPreferredWidth() const override { return 360.0f; }
+  float GetPreferredHeight() const override { return 360.0f; }
 
   void Draw(bool* p_open) override {
     if (draw_callback_) {
@@ -148,6 +156,8 @@ class ExpandedSourcePanel : public WindowContent {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 50; }
+  float GetPreferredWidth() const override { return 520.0f; }
+  float GetPreferredHeight() const override { return 460.0f; }
 
   void Draw(bool* p_open) override {
     if (draw_callback_) {
@@ -177,6 +187,8 @@ class DictionaryPanel : public WindowContent {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 40; }
+  float GetPreferredWidth() const override { return 360.0f; }
+  float GetPreferredHeight() const override { return 420.0f; }
 
   void Draw(bool* p_open) override {
     if (draw_callback_) {
@@ -207,6 +219,8 @@ class MessageToolsPanel : public WindowContent {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 35; }
+  float GetPreferredWidth() const override { return 480.0f; }
+  float GetPreferredHeight() const override { return 240.0f; }
 
   void Draw(bool* p_open) override {
     if (draw_callback_) {
@@ -237,6 +251,8 @@ class MessageComparisonPanel : public WindowContent {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 24; }
+  float GetPreferredWidth() const override { return 820.0f; }
+  float GetPreferredHeight() const override { return 540.0f; }
 
   void Draw(bool* p_open) override {
     if (draw_callback_) {
@@ -266,6 +282,8 @@ class MessageReviewPanel : public WindowContent {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 22; }
+  float GetPreferredWidth() const override { return 380.0f; }
+  float GetPreferredHeight() const override { return 380.0f; }
 
   void Draw(bool* p_open) override {
     if (draw_callback_) {
