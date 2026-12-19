@@ -15,8 +15,10 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <shellapi.h>
+// clang-format off
 #include <windows.h>
+#include <shellapi.h>
+// clang-format on
 #elif (defined(__APPLE__) &&                                                   \
        (!defined(TARGET_OS_IPHONE) || TARGET_OS_IPHONE == 0) &&                \
        (!defined(TARGET_IPHONE_SIMULATOR) || TARGET_IPHONE_SIMULATOR == 0)) || \
