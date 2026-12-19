@@ -153,6 +153,13 @@ class MessageEditor : public Editor {
   bool CanUndo() const override {
     return pending_undo_before_.has_value() || undo_manager_.CanUndo();
   }
+  std::string GetUndoDescription() const override {
+    if (pending_undo_before_.has_value()) {
+      return absl::StrFormat("Edit message #%X",
+                             pending_undo_before_->message_index);
+    }
+    return undo_manager_.GetUndoDescription();
+  }
   bool CanFind() const override { return true; }
   void Delete();
   void SelectAll();

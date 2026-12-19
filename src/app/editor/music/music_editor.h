@@ -110,6 +110,14 @@ class MusicEditor : public Editor {
   bool CanUndo() const override {
     return pending_undo_before_.has_value() || undo_manager_.CanUndo();
   }
+  std::string GetUndoDescription() const override {
+    if (pending_undo_before_.has_value()) {
+      return pending_undo_before_->name.empty()
+                 ? std::string("Edit song")
+                 : ("Edit " + pending_undo_before_->name);
+    }
+    return undo_manager_.GetUndoDescription();
+  }
   // Copy/Paste are unimplemented (see MusicEditor::Copy/Paste).
   bool CanCut() const override { return false; }
   bool CanCopy() const override { return false; }

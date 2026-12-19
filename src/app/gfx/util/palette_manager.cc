@@ -979,6 +979,38 @@ size_t PaletteManager::GetRedoStackSize() const {
   return CurrentState()->redo_stack.size();
 }
 
+namespace {
+
+std::string FormatPaletteHistoryEntry(
+    const std::vector<PaletteColorChange>& changes) {
+  if (changes.empty()) {
+    return "";
+  }
+  const auto& first = changes.front();
+  if (changes.size() == 1) {
+    return absl::StrFormat("Edit %s #%d color %d", first.group_name,
+                           first.palette_index, first.color_index);
+  }
+  return absl::StrFormat("Edit %s #%d (%zu colors)", first.group_name,
+                         first.palette_index, changes.size());
+}
+
+}  // namespace
+
+std::string PaletteManager::GetUndoDescription() const {
+  if (!CanUndo()) {
+    return "";
+  }
+  return FormatPaletteHistoryEntry(CurrentState()->undo_stack.back());
+}
+
+std::string PaletteManager::GetRedoDescription() const {
+  if (!CanRedo()) {
+    return "";
+  }
+  return FormatPaletteHistoryEntry(CurrentState()->redo_stack.back());
+}
+
 // ========== Change Notifications ==========
 
 int PaletteManager::RegisterChangeListener(ChangeCallback callback) {

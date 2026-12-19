@@ -806,6 +806,22 @@ bool PaletteEditor::CanRedo() const {
   return game_data() && manager.IsManaging(game_data()) && manager.CanRedo();
 }
 
+std::string PaletteEditor::GetUndoDescription() const {
+  const auto& manager = gfx::PaletteManager::Get();
+  if (!game_data() || !manager.IsManaging(game_data())) {
+    return "";
+  }
+  return manager.GetUndoDescription();
+}
+
+std::string PaletteEditor::GetRedoDescription() const {
+  const auto& manager = gfx::PaletteManager::Get();
+  if (!game_data() || !manager.IsManaging(game_data())) {
+    return "";
+  }
+  return manager.GetRedoDescription();
+}
+
 absl::Status PaletteEditor::Undo() {
   if (!game_data() || !gfx::PaletteManager::Get().IsManaging(game_data())) {
     return absl::FailedPreconditionError(

@@ -337,6 +337,12 @@ class PaletteManager {
   size_t GetRedoStackSize() const;
 
   /**
+   * @brief Human-readable description of the next Undo / Redo entry.
+   */
+  std::string GetUndoDescription() const;
+  std::string GetRedoDescription() const;
+
+  /**
    * @brief Clear undo/redo history
    */
   void ClearHistory();

@@ -101,6 +101,8 @@ class PaletteEditor : public Editor {
   // Palette history lives in gfx::PaletteManager, not Editor::undo_manager_.
   bool CanUndo() const override;
   bool CanRedo() const override;
+  std::string GetUndoDescription() const override;
+  std::string GetRedoDescription() const override;
   bool CanCut() const override { return false; }
   bool CanCopy() const override {
     return game_data() != nullptr && !selected_group_.empty();

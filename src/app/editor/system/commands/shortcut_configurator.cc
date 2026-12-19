@@ -192,6 +192,9 @@ const std::vector<EditorShortcutDef> kDungeonEditorShortcuts = {
     // Ctrl+C / Ctrl+V go through the generic Copy/Paste editor shortcuts,
     // which route to DungeonEditorV2::Copy()/Paste().
     {"dungeon.object.delete", {ImGuiKey_Delete}, "Delete selection"},
+    {"dungeon.object.delete_backspace",
+     {ImGuiKey_Backspace},
+     "Delete selection (Backspace)"},
     {"dungeon.zoom_in", {ImGuiKey_Equal}, "Zoom in"},
     {"dungeon.zoom_in_keypad", {ImGuiKey_KeypadAdd}, "Zoom in (keypad)"},
     {"dungeon.zoom_out", {ImGuiKey_Minus}, "Zoom out"},
@@ -760,7 +763,8 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
             } else if (id == "dungeon.object.prev_object") {
               (void)dungeon_editor->CycleObjectSelection(-1);
             } else if (id == "dungeon.object.delete_tool" ||
-                       id == "dungeon.object.delete") {
+                       id == "dungeon.object.delete" ||
+                       id == "dungeon.object.delete_backspace") {
               dungeon_editor->QueueRoomCanvasDeleteShortcut();
             } else if (id == "dungeon.zoom_in" ||
                        id == "dungeon.zoom_in_keypad") {

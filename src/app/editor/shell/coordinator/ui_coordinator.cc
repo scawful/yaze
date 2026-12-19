@@ -2112,7 +2112,8 @@ void UICoordinator::DrawShortcutsBrowser() {
     };
 
     for (const auto& [name, shortcut] : shortcut_manager_.GetShortcuts()) {
-      if (!show_keypad && absl::EndsWith(name, "_keypad")) {
+      if (!show_keypad && (absl::EndsWith(name, "_keypad") ||
+                           absl::EndsWith(name, "_backspace"))) {
         continue;
       }
       if (name == "Keyboard Shortcuts (Alt)") {
