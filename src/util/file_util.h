@@ -145,6 +145,12 @@ absl::Status ReplaceFileWithBackup(const std::filesystem::path& path,
                                    std::string_view contents,
                                    std::string_view backup_suffix = ".bak");
 
+/**
+ * @brief Reveals a file or directory in the OS file manager (Finder on macOS,
+ * Explorer on Windows, default file manager on Linux).
+ */
+absl::Status RevealInFileManager(const std::filesystem::path& path);
+
 }  // namespace util
 }  // namespace yaze
 

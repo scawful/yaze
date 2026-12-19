@@ -145,6 +145,8 @@ const std::vector<ActionSpec>& ActionSpecs() {
      Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kReloadProjectRom, "Reload Project ROM", nullptr, kNoChord,
      Dispatch::kHost, Dispatch::kHost, false},
+    {MenuAction::kRevealInFinder, "Reveal in Finder", nullptr, kNoChord,
+     Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kCloseRom, "Close ROM", "Close ROM", Cmd('w'),
      Dispatch::kShortcut, Dispatch::kHost, false},
     // Edit
@@ -197,7 +199,7 @@ const std::vector<ActionSpec>& ActionSpecs() {
      Dispatch::kCocoa, Dispatch::kCocoa, false},
     // Help
     {MenuAction::kKeyboardShortcuts, "Keyboard Shortcuts", "Keyboard Shortcuts",
-     kNoChord, Dispatch::kShortcut, Dispatch::kHost, false},
+     Cmd('/'), Dispatch::kShortcut, Dispatch::kHost, false},
   };
   // clang-format on
   return kSpecs;
@@ -349,6 +351,8 @@ bool IsActionEnabled(NativeMenuHost& host, MenuAction action) {
       return host.HasActiveProject();
     case MenuAction::kReloadProjectRom:
       return host.HasActiveProject() && host.HasLoadedRom();
+    case MenuAction::kRevealInFinder:
+      return host.HasActiveProject() || host.HasLoadedRom();
     case MenuAction::kCheckForUpdates:
       return host.CanCheckForUpdates();
     case MenuAction::kUpdateAndRelaunch:

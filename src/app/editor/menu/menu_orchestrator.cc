@@ -230,6 +230,50 @@ void MenuOrchestrator::AddFileMenuItems() {
             return editor_manager_ && editor_manager_->CanRevertRom();
           })
       .Item(
+#if defined(__APPLE__)
+          "Reveal in Finder",
+#elif defined(_WIN32)
+          "Show in Explorer",
+#else
+          "Show in File Manager",
+#endif
+          ICON_MD_FOLDER_OPEN,
+          [this]() {
+            std::string path;
+            if (auto* proj = editor_manager_
+                                 ? editor_manager_->GetCurrentProject()
+                                 : nullptr;
+                proj != nullptr && proj->project_opened() &&
+                !proj->filepath.empty()) {
+              path = proj->filepath;
+            } else if (auto* rom = editor_manager_
+                                       ? editor_manager_->GetCurrentRom()
+                                       : nullptr;
+                       rom != nullptr && rom->is_loaded() &&
+                       !rom->filename().empty()) {
+              path = rom->filename();
+            }
+            if (const auto status = util::RevealInFileManager(path);
+                !status.ok()) {
+              toast_manager_.Show(std::string(status.message()),
+                                  ToastType::kWarning);
+            }
+          },
+          nullptr,
+          [this]() -> bool {
+            if (!editor_manager_) {
+              return false;
+            }
+            if (auto* proj = editor_manager_->GetCurrentProject();
+                proj != nullptr && proj->project_opened() &&
+                !proj->filepath.empty()) {
+              return true;
+            }
+            auto* rom = editor_manager_->GetCurrentRom();
+            return rom != nullptr && rom->is_loaded() &&
+                   !rom->filename().empty();
+          })
+      .Item(
           "Close ROM", ICON_MD_CLOSE, [this]() { OnCloseRom(); },
           ShortcutOrNull(GetShortcutForAction("Close ROM")),
           [this]() {

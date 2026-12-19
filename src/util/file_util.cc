@@ -7,6 +7,24 @@
 #include <stdexcept>
 #include <utility>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <shellapi.h>
+#include <windows.h>
+#elif (defined(__APPLE__) &&                                                   \
+       (!defined(TARGET_OS_IPHONE) || TARGET_OS_IPHONE == 0) &&                \
+       (!defined(TARGET_IPHONE_SIMULATOR) || TARGET_IPHONE_SIMULATOR == 0)) || \
+    defined(__linux__)
+#include <spawn.h>
+extern char** environ;
+#endif
+
 #include "absl/strings/str_cat.h"
 
 #include "core/features.h"
@@ -192,6 +210,58 @@ absl::Status ReplaceFileWithBackup(const fs::path& path,
         absl::StrCat("Cannot replace ", path.string(), ": ", ec.message()));
   }
   return absl::OkStatus();
+}
+
+absl::Status RevealInFileManager(const std::filesystem::path& path) {
+  if (path.empty()) {
+    return absl::InvalidArgumentError("No file path to reveal");
+  }
+  std::error_code ec;
+  const fs::path abs_path = fs::absolute(path, ec);
+  const fs::path target = ec ? path : abs_path;
+  if (!fs::exists(target, ec) || ec) {
+    return absl::NotFoundError(
+        absl::StrCat("File does not exist on disk: ", target.string()));
+  }
+
+#if defined(__APPLE__) &&                                    \
+    (!defined(TARGET_OS_IPHONE) || TARGET_OS_IPHONE == 0) && \
+    (!defined(TARGET_IPHONE_SIMULATOR) || TARGET_IPHONE_SIMULATOR == 0)
+  std::string path_str = target.string();
+  char prog[] = "/usr/bin/open";
+  char flag[] = "-R";
+  char* argv[] = {prog, flag, path_str.data(), nullptr};
+  pid_t pid = 0;
+  if (posix_spawn(&pid, prog, nullptr, nullptr, argv, environ) != 0) {
+    return absl::InternalError(
+        absl::StrCat("Failed to reveal in Finder: ", path_str));
+  }
+  return absl::OkStatus();
+#elif defined(_WIN32)
+  std::wstring arg = L"/select,\"" + target.wstring() + L"\"";
+  HINSTANCE result = ShellExecuteW(nullptr, L"open", L"explorer.exe",
+                                   arg.c_str(), nullptr, SW_SHOWNORMAL);
+  if (reinterpret_cast<intptr_t>(result) <= 32) {
+    return absl::InternalError(
+        absl::StrCat("Failed to show in Explorer: ", target.string()));
+  }
+  return absl::OkStatus();
+#elif defined(__linux__)
+  const fs::path dir =
+      fs::is_directory(target, ec) ? target : target.parent_path();
+  std::string dir_str = dir.empty() ? std::string(".") : dir.string();
+  char prog[] = "xdg-open";
+  char* argv[] = {prog, dir_str.data(), nullptr};
+  pid_t pid = 0;
+  if (posix_spawnp(&pid, prog, nullptr, nullptr, argv, environ) != 0) {
+    return absl::InternalError(
+        absl::StrCat("Failed to open file manager: ", dir_str));
+  }
+  return absl::OkStatus();
+#else
+  return absl::UnimplementedError(
+      "Reveal in file manager is not supported on this platform");
+#endif
 }
 
 }  // namespace util

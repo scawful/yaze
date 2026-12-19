@@ -336,9 +336,13 @@ void HandleCheckForUpdates(yaze::editor::EditorManager* manager) {
 
   if (auto* toast = manager->toast_manager()) {
     if (!status_or.ok()) {
-      toast->Show(
-          absl::StrFormat("Update check: %s", status_or.status().message()),
-          yaze::editor::ToastType::kWarning);
+      // Non-local builds (e.g. GitHub Releases) have no local update channel;
+      // the Software Update section we just focused hosts GitHub release checks.
+      if (!channel_dir.empty()) {
+        toast->Show(
+            absl::StrFormat("Update check: %s", status_or.status().message()),
+            yaze::editor::ToastType::kWarning);
+      }
     } else if (status_or->update_available) {
       const yaze::core::LocalUpdateStatus staged = *status_or;
       toast->Show(
@@ -567,6 +571,24 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
                                      yaze::editor::ToastType::kError);
           }
           break;
+        case nm::MenuAction::kRevealInFinder: {
+          std::string path;
+          if (auto* proj = m->GetCurrentProject();
+              proj != nullptr && proj->project_opened() &&
+              !proj->filepath.empty()) {
+            path = proj->filepath;
+          } else if (auto* rom = m->GetCurrentRom();
+                     rom != nullptr && rom->is_loaded() &&
+                     !rom->filename().empty()) {
+            path = rom->filename();
+          }
+          if (const auto status = yaze::util::RevealInFileManager(path);
+              !status.ok()) {
+            m->toast_manager()->Show(std::string(status.message()),
+                                     yaze::editor::ToastType::kWarning);
+          }
+          break;
+        }
         case nm::MenuAction::kCloseRom:
           m->CloseCurrentSession();
           break;
@@ -1068,6 +1090,7 @@ void InstallNativeMainMenu() {
   AddActionItem(fileMenu, nm::MenuAction::kBuildProject);
   AddActionItem(fileMenu, nm::MenuAction::kRunProject);
   AddActionItem(fileMenu, nm::MenuAction::kReloadProjectRom);
+  AddActionItem(fileMenu, nm::MenuAction::kRevealInFinder);
   [fileMenu addItem:[NSMenuItem separatorItem]];
   AddActionItem(fileMenu, nm::MenuAction::kCloseRom);
 

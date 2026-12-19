@@ -58,6 +58,7 @@ enum class MenuAction : int {
   kBuildProject,
   kRunProject,
   kReloadProjectRom,
+  kRevealInFinder,
   kCloseRom,
   // Edit
   kUndo,
