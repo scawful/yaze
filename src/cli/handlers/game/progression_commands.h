@@ -63,7 +63,7 @@ struct KeySource {
 
 struct KeySink {
   int room_id = 0;
-  // small_key_door, small_key_stairs, big_key_door, big_chest
+  // small_key_door, small_key_stairs, small_key_block, big_key_door, big_chest
   std::string kind;
   int index = 0;  // door index or chest index
   int raw = 0;    // door type or chest receipt ID
@@ -83,7 +83,8 @@ struct DungeonKeyBalance {
   int small_keys = 0;
   int small_key_doors = 0;       // locks: a two-sided door counts once
   int small_key_door_sides = 0;  // raw door entries
-  int balance = 0;               // small_keys - small_key_doors
+  int small_key_blocks = 0;      // 0xF98 small-key lock block placements
+  int balance = 0;  // small_keys - (small_key_doors + small_key_blocks)
   int big_key_sources = 0;
   int big_key_sinks = 0;
   std::map<int, int> big_key_lock_objects_by_room;

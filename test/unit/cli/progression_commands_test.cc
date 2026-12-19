@@ -126,16 +126,67 @@ TEST(DungeonKeyBalanceTest, BigKeyStatusAndKeyDropSprites) {
   EXPECT_EQ(Find(with_big, "D2").status, "surplus");
 }
 
-TEST(DungeonKeyBalanceTest, RepeatedLockObjectsAreEvidenceWithoutAKeyCost) {
+TEST(DungeonKeyBalanceTest, LockObjects0xF98CountAsSmallKeySinks) {
   ProgressionRoom room = MakeRoom(0x030, "D2");
   room.big_key_lock_objects = 2;
   room.content.chests.push_back({0x0C, true, "Boomerang"});
-  const auto balances = ComputeDungeonKeyBalances({room}, TestIds());
-  const auto& result = Find(balances, "D2");
-  EXPECT_EQ(result.big_key_lock_objects_by_room.at(0x030), 2);
-  EXPECT_EQ(result.balance, 0);
-  EXPECT_EQ(result.big_key_sinks, 1);
-  EXPECT_EQ(result.status, "no_big_key");
+  const auto short_balances = ComputeDungeonKeyBalances({room}, TestIds());
+  const auto& short_res = Find(short_balances, "D2");
+  EXPECT_EQ(short_res.big_key_lock_objects_by_room.at(0x030), 2);
+  EXPECT_EQ(short_res.small_key_blocks, 2);
+  EXPECT_EQ(short_res.small_key_doors, 0);
+  EXPECT_EQ(short_res.balance, -2);
+  EXPECT_EQ(short_res.big_key_sinks, 1);
+  EXPECT_EQ(short_res.status, "short");
+
+  // Once 2 small keys cover the 2 0xF98 blocks, balance is 0 and no_big_key surfaces.
+  room.content.chests.push_back({kSmallKeyReceipt, false, "Small Key"});
+  room.content.pots.push_back({kSmallKeyPot, 0, 0, 0, "Key"});
+  const auto covered_balances = ComputeDungeonKeyBalances({room}, TestIds());
+  const auto& covered = Find(covered_balances, "D2");
+  EXPECT_EQ(covered.small_keys, 2);
+  EXPECT_EQ(covered.small_key_blocks, 2);
+  EXPECT_EQ(covered.balance, 0);
+  EXPECT_EQ(covered.status, "no_big_key");
+  int block_sinks = 0;
+  for (const auto& sink : covered.sinks) {
+    if (sink.kind == "small_key_block") {
+      EXPECT_EQ(sink.raw, 0xF98);
+      EXPECT_FALSE(sink.big);
+      ++block_sinks;
+    }
+  }
+  EXPECT_EQ(block_sinks, 2);
+}
+
+// OOSR v2 rooms (>= 0x128) must pair opposing two-sided small-key doors just
+// like vanilla rooms (< 0x128) instead of double-counting each side.
+TEST(DungeonKeyBalanceTest, ExpandedOosrV2KeyDoorsPairAbove0x128) {
+  ProgressionRoom r136 = MakeRoom(0x136, "ID22");
+  ProgressionRoom r137 = MakeRoom(0x137, "ID22");
+  ProgressionRoom r139 = MakeRoom(0x139, "ID22");
+  ProgressionRoom r13a = MakeRoom(0x13A, "ID22");
+  r136.doors.push_back(Door(1, 0x1C, 3, 24));
+  r137.doors.push_back(Door(0, 0x1C, 2, 24));
+  r139.doors.push_back(Door(1, 0x1C, 3, 24));
+  r13a.doors.push_back(Door(0, 0x1C, 2, 24));
+  r136.content.chests.push_back({kSmallKeyReceipt, false, "Small Key"});
+  r139.content.chests.push_back({kSmallKeyReceipt, false, "Small Key"});
+
+  const auto all =
+      ComputeDungeonKeyBalances({r136, r137, r139, r13a}, TestIds());
+  const auto& id22 = Find(all, "ID22");
+  EXPECT_EQ(id22.small_keys, 2);
+  EXPECT_EQ(id22.small_key_doors, 2);
+  EXPECT_EQ(id22.small_key_door_sides, 4);
+  EXPECT_EQ(id22.small_key_blocks, 0);
+  EXPECT_EQ(id22.balance, 0);
+  EXPECT_EQ(id22.status, "ok");
+  ASSERT_EQ(id22.sinks.size(), 4u);
+  EXPECT_EQ(id22.sinks[0].paired_room, 0x137);
+  EXPECT_EQ(id22.sinks[1].paired_room, 0x136);
+  EXPECT_EQ(id22.sinks[2].paired_room, 0x13A);
+  EXPECT_EQ(id22.sinks[3].paired_room, 0x139);
 }
 
 TEST(DungeonKeyBalanceTest, RoomsWithoutOwnerAreSkipped) {
@@ -333,6 +384,8 @@ TEST_F(ProgressionHandlerTest, KeyBalanceRunsWithoutLocks) {
   EXPECT_EQ(json.at("failing").get<int>(), 0);
   for (const auto& dungeon : json.at("dungeons")) {
     EXPECT_EQ(dungeon.at("small_key_doors").get<int>(), 0);
+    EXPECT_EQ(dungeon.at("small_key_blocks").get<int>(), 0);
+    EXPECT_EQ(dungeon.at("small_key_locks").get<int>(), 0);
   }
 }
 

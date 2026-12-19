@@ -286,7 +286,9 @@ std::vector<DungeonKeyBalance> ComputeDungeonKeyBalances(
     const std::vector<ProgressionRoom>& rooms, const KeyItemIds& ids) {
   std::vector<std::string> order;
   std::map<std::string, std::vector<const ProgressionRoom*>> groups;
+  int room_count = zelda3::kDungeonRoomCount;
   for (const auto& room : rooms) {
+    room_count = std::max(room_count, room.room_id + 1);
     if (room.owner_id.empty())
       continue;
     auto [it, inserted] = groups.try_emplace(room.owner_id);
@@ -392,8 +394,8 @@ std::vector<DungeonKeyBalance> ComputeDungeonKeyBalances(
           balance.sinks.push_back(sink);
           continue;
         }
-        const int neighbor =
-            zelda3::DungeonNeighborRoom(room->room_id, door.direction);
+        const int neighbor = zelda3::DungeonNeighborRoom(
+            room->room_id, door.direction, room_count);
         auto neighbor_it = by_id.find(neighbor);
         if (neighbor_it != by_id.end()) {
           for (const auto& other : neighbor_it->second->doors) {
@@ -416,6 +418,12 @@ std::vector<DungeonKeyBalance> ComputeDungeonKeyBalances(
           ++balance.big_key_sinks;
         balance.sinks.push_back(sink);
       }
+      for (int block_idx = 0; block_idx < room->big_key_lock_objects;
+           ++block_idx) {
+        balance.sinks.push_back(
+            {room->room_id, "small_key_block", block_idx, 0xF98, false});
+        ++balance.small_key_blocks;
+      }
       for (size_t i = 0; i < room->content.chests.size(); ++i) {
         const auto& chest = room->content.chests[i];
         if (!chest.is_big)
@@ -432,7 +440,8 @@ std::vector<DungeonKeyBalance> ComputeDungeonKeyBalances(
       else
         ++balance.small_keys;
     }
-    balance.balance = balance.small_keys - balance.small_key_doors;
+    balance.balance = balance.small_keys -
+                      (balance.small_key_doors + balance.small_key_blocks);
     if (balance.balance < 0)
       balance.status = "short";
     else if (balance.big_key_sinks > 0 && balance.big_key_sources == 0)
@@ -443,8 +452,8 @@ std::vector<DungeonKeyBalance> ComputeDungeonKeyBalances(
       balance.status = "ok";
 
     balance.notes.push_back(
-        "0xF98 placements are listed separately. Key balance models doors and "
-        "chests.");
+        "0xF98 lock blocks count as small-key sinks in balance and are listed "
+        "under object_0xf98_placements.");
     if (!balance.unopenable_big_key_door_rooms.empty()) {
       balance.notes.push_back(
           "unopenable big key doors (0x2C) are listed, not counted");
@@ -500,12 +509,13 @@ std::string FormatKeyBalanceTable(
       absl::StrFormat("%-6s %-24s %5s %5s %5s %4s %4s  %s\n", "owner", "name",
                       "keys", "locks", "bal", "bk+", "bk-", "status");
   for (const DungeonKeyBalance* balance : balances) {
-    out += absl::StrFormat("%-6s %-24s %5d %5d %+5d %4d %4d  %s%s\n",
-                           balance->owner_id, balance->owner_name.substr(0, 24),
-                           balance->small_keys, balance->small_key_doors,
-                           balance->balance, balance->big_key_sources,
-                           balance->big_key_sinks, balance->status,
-                           balance->interior ? " (interior)" : "");
+    const int total_locks =
+        balance->small_key_doors + balance->small_key_blocks;
+    out += absl::StrFormat(
+        "%-6s %-24s %5d %5d %+5d %4d %4d  %s%s\n", balance->owner_id,
+        balance->owner_name.substr(0, 24), balance->small_keys, total_locks,
+        balance->balance, balance->big_key_sources, balance->big_key_sinks,
+        balance->status, balance->interior ? " (interior)" : "");
   }
   return out;
 }
@@ -694,6 +704,9 @@ absl::Status DungeonKeyBalanceCommandHandler::Execute(
     formatter.AddField("small_keys", balance->small_keys);
     formatter.AddField("small_key_doors", balance->small_key_doors);
     formatter.AddField("small_key_door_sides", balance->small_key_door_sides);
+    formatter.AddField("small_key_blocks", balance->small_key_blocks);
+    formatter.AddField("small_key_locks",
+                       balance->small_key_doors + balance->small_key_blocks);
     formatter.AddField("balance", balance->balance);
     formatter.AddField("big_key_sources", balance->big_key_sources);
     formatter.AddField("big_key_sinks", balance->big_key_sinks);
