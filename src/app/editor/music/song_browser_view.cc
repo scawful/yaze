@@ -68,9 +68,33 @@ const char* SongBrowserView::ImportAsmDisabledReason(
 
 void SongBrowserView::Draw(MusicBank& bank) {
   // Search filter
-  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+  const bool has_filter = search_buffer_[0] != '\0';
+  const float clear_w =
+      has_filter
+          ? (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x)
+          : 0.0f;
+  ImGui::SetNextItemWidth(
+      std::max(1.0f, ImGui::GetContentRegionAvail().x - clear_w));
+  if (focus_search_) {
+    ImGui::SetKeyboardFocusHere();
+    focus_search_ = false;
+  }
   ImGui::InputTextWithHint("##SongFilter", ICON_MD_SEARCH " Search songs...",
                            search_buffer_, sizeof(search_buffer_));
+  if (has_filter && ImGui::IsItemActive() &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+    search_buffer_[0] = '\0';
+  }
+  if (has_filter) {
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    if (ImGui::Button(ICON_MD_CLOSE "##ClearSongFilter",
+                      ImVec2(ImGui::GetFrameHeight(), 0.0f))) {
+      search_buffer_[0] = '\0';
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Clear search");
+    }
+  }
 
   // Update filter cache if needed
   if (std::string(search_buffer_) != last_search_buffer_ ||

@@ -863,6 +863,11 @@ bool SearchBox(const char* id, char* buffer, size_t buffer_size,
 
   bool changed = ImGui::InputTextWithHint("##input", hint ? hint : "", buffer,
                                           buffer_size);
+  if (has_text && ImGui::IsItemActive() &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+    buffer[0] = '\0';
+    changed = true;
+  }
 
   if (has_text) {
     ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);

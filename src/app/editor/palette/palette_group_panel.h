@@ -221,6 +221,8 @@ class PaletteGroupPanel : public WindowContent {
 
   std::string ExportToClipboard() const;
   absl::Status ImportFromClipboard();
+  absl::StatusOr<std::string> CopySelectionToClipboard() const;
+  absl::StatusOr<std::string> PasteSelectionFromClipboard();
 
  protected:
   // ========== Pure Virtual Methods (Implemented by Derived Classes) ==========

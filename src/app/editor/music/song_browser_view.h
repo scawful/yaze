@@ -77,6 +77,7 @@ class SongBrowserView {
 
   int GetSelectedSongIndex() const { return selected_song_index_; }
   void SetSelectedSongIndex(int index) { selected_song_index_ = index; }
+  void RequestSearchFocus() { focus_search_ = true; }
 
  private:
   void DrawCustomSection(MusicBank& bank, int current_index);
@@ -86,6 +87,7 @@ class SongBrowserView {
 
   // Search
   char search_buffer_[64] = "";
+  bool focus_search_ = false;
   std::string last_search_buffer_;
   std::vector<int> filtered_vanilla_indices_;
   std::vector<int> filtered_custom_indices_;

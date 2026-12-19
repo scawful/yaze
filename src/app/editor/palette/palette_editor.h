@@ -93,17 +93,22 @@ class PaletteEditor : public Editor {
   absl::Status Load() override;
   absl::Status Update() override;
   absl::Status Cut() override { return absl::OkStatus(); }
-  absl::Status Copy() override { return absl::OkStatus(); }
-  absl::Status Paste() override { return absl::OkStatus(); }
+  absl::Status Copy() override;
+  absl::Status Paste() override;
   absl::Status Undo() override;
   absl::Status Redo() override;
-  absl::Status Find() override { return absl::OkStatus(); }
+  absl::Status Find() override;
   // Palette history lives in gfx::PaletteManager, not Editor::undo_manager_.
   bool CanUndo() const override;
   bool CanRedo() const override;
   bool CanCut() const override { return false; }
-  bool CanCopy() const override { return false; }
-  bool CanPaste() const override { return false; }
+  bool CanCopy() const override {
+    return game_data() != nullptr && !selected_group_.empty();
+  }
+  bool CanPaste() const override {
+    return game_data() != nullptr && !selected_group_.empty();
+  }
+  bool CanFind() const override { return true; }
   absl::Status Save() override;
   absl::Status BeginSaveTransaction() override;
   void RollbackSaveTransaction() override;
@@ -267,6 +272,7 @@ class PaletteEditor : public Editor {
 
   // Search filter for palette groups
   char search_buffer_[256] = "";
+  bool focus_search_ = false;
 
   // Panel visibility flags (legacy; superseded by WorkspaceWindowManager visibility)
   bool show_control_panel_ = true;

@@ -104,7 +104,8 @@ class MusicEditor : public Editor {
   absl::Status Paste() override;
   absl::Status Undo() override;
   absl::Status Redo() override;
-  absl::Status Find() override { return absl::UnimplementedError("Find"); }
+  absl::Status Find() override;
+  bool CanFind() const override { return true; }
   // A pending tracker edit is committed to history by Undo(), so it counts.
   bool CanUndo() const override {
     return pending_undo_before_.has_value() || undo_manager_.CanUndo();

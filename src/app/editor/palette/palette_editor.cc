@@ -826,6 +826,61 @@ absl::Status PaletteEditor::Redo() {
   return absl::OkStatus();
 }
 
+absl::Status PaletteEditor::Copy() {
+  auto* panel = GetPanelForGroup(selected_group_);
+  if (!panel) {
+    return absl::FailedPreconditionError("No active palette group");
+  }
+  auto msg_or = panel->CopySelectionToClipboard();
+  if (!msg_or.ok()) {
+    if (dependencies_.toast_manager) {
+      dependencies_.toast_manager->Show(std::string(msg_or.status().message()),
+                                        ToastType::kWarning);
+    }
+    return msg_or.status();
+  }
+  if (dependencies_.toast_manager) {
+    dependencies_.toast_manager->Show(*msg_or, ToastType::kInfo);
+  }
+  return absl::OkStatus();
+}
+
+absl::Status PaletteEditor::Paste() {
+  auto* panel = GetPanelForGroup(selected_group_);
+  if (!panel) {
+    return absl::FailedPreconditionError("No active palette group");
+  }
+  auto msg_or = panel->PasteSelectionFromClipboard();
+  if (!msg_or.ok()) {
+    if (dependencies_.toast_manager) {
+      dependencies_.toast_manager->Show(std::string(msg_or.status().message()),
+                                        ToastType::kWarning);
+    }
+    return msg_or.status();
+  }
+  if (dependencies_.toast_manager) {
+    dependencies_.toast_manager->Show(*msg_or, ToastType::kInfo);
+  }
+  return absl::OkStatus();
+}
+
+absl::Status PaletteEditor::Find() {
+  focus_search_ = true;
+  if (dependencies_.window_manager) {
+    dependencies_.window_manager->OpenWindow(dependencies_.session_id,
+                                             "palette.control_panel");
+    if (ImGui::GetCurrentContext() != nullptr) {
+      const std::string window_name =
+          dependencies_.window_manager->GetWorkspaceWindowName(
+              dependencies_.session_id, "palette.control_panel");
+      if (!window_name.empty()) {
+        ImGui::SetWindowFocus(window_name.c_str());
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
 absl::Status PaletteEditor::Update() {
   // Panel drawing is handled centrally by WorkspaceWindowManager::DrawAllVisiblePanels()
   // via the WindowContent implementations registered in Load().
@@ -1606,6 +1661,10 @@ absl::Status PaletteEditor::OpenGroupPanelFloating(
 // ============================================================================
 
 void PaletteEditor::DrawSearchBar() {
+  if (focus_search_) {
+    ImGui::SetKeyboardFocusHere();
+    focus_search_ = false;
+  }
   gui::SearchBox("##PaletteSearch", search_buffer_, sizeof(search_buffer_),
                  tr("Search name, row, $hex..."), -1.0f);
 }

@@ -696,6 +696,23 @@ absl::Status MusicEditor::Redo() {
   return st;
 }
 
+absl::Status MusicEditor::Find() {
+  song_browser_view_.RequestSearchFocus();
+  if (dependencies_.window_manager) {
+    dependencies_.window_manager->OpenWindow(dependencies_.session_id,
+                                             "music.song_browser");
+    if (ImGui::GetCurrentContext() != nullptr) {
+      const std::string window_name =
+          dependencies_.window_manager->GetWorkspaceWindowName(
+              dependencies_.session_id, "music.song_browser");
+      if (!window_name.empty()) {
+        ImGui::SetWindowFocus(window_name.c_str());
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
 void MusicEditor::PushUndoState() {
   PushUndoState(current_song_index_);
 }

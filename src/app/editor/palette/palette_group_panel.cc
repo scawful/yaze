@@ -52,6 +52,31 @@ absl::StatusOr<uint16_t> ParseSnesHexToken(std::string token) {
     return absl::InvalidArgumentError("Empty color token");
   }
 
+  if (token[0] == '#') {
+    token.erase(0, 1);
+    if (token.size() != 6) {
+      return absl::InvalidArgumentError(
+          absl::StrCat("Expected 6-digit #RRGGBB hex color, got: #", token));
+    }
+    for (char ch : token) {
+      if (!std::isxdigit(static_cast<unsigned char>(ch))) {
+        return absl::InvalidArgumentError(
+            absl::StrCat("Invalid hex digit in #RRGGBB color: #", token));
+      }
+    }
+    uint32_t rgb = 0;
+    try {
+      rgb = static_cast<uint32_t>(std::stoul(token, nullptr, 16));
+    } catch (const std::exception&) {
+      return absl::InvalidArgumentError(
+          absl::StrCat("Failed to parse #RRGGBB color: #", token));
+    }
+    const uint16_t r5 = static_cast<uint16_t>(((rgb >> 16) & 0xFF) >> 3);
+    const uint16_t g5 = static_cast<uint16_t>(((rgb >> 8) & 0xFF) >> 3);
+    const uint16_t b5 = static_cast<uint16_t>((rgb & 0xFF) >> 3);
+    return static_cast<uint16_t>((b5 << 10) | (g5 << 5) | r5);
+  }
+
   if (token[0] == '$') {
     token.erase(0, 1);
   } else if (token.size() > 2 &&
@@ -1693,6 +1718,78 @@ absl::Status PaletteGroupPanel::ImportFromClipboard() {
   manager.EndBatch();
 
   return absl::OkStatus();
+}
+
+absl::StatusOr<std::string> PaletteGroupPanel::CopySelectionToClipboard()
+    const {
+  auto* palette_group = GetPaletteGroup();
+  if (!palette_group || selected_palette_ < 0 ||
+      selected_palette_ >= static_cast<int>(palette_group->size())) {
+    return absl::FailedPreconditionError("No palette selected");
+  }
+  const auto palette = palette_group->palette(selected_palette_);
+  if (palette.empty()) {
+    return absl::FailedPreconditionError("Selected palette is empty");
+  }
+  if (selected_color_ >= 0 &&
+      selected_color_ < static_cast<int>(palette.size())) {
+    const uint16_t snes = palette[selected_color_].snes();
+    const std::string hex = absl::StrFormat("$%04X", snes);
+    ImGui::SetClipboardText(hex.c_str());
+    return absl::StrFormat("Copied color %s", hex);
+  }
+  const std::string exported = ExportToClipboard();
+  if (exported.empty()) {
+    return absl::FailedPreconditionError("Failed to export palette");
+  }
+  return absl::StrFormat("Copied %zu palette colors", palette.size());
+}
+
+absl::StatusOr<std::string> PaletteGroupPanel::PasteSelectionFromClipboard() {
+  if (!IsManagedSession()) {
+    return absl::FailedPreconditionError(
+        "Cannot paste palettes into an inactive ROM session");
+  }
+  auto* palette = GetMutablePalette(selected_palette_);
+  if (!palette || palette->empty()) {
+    return absl::FailedPreconditionError("No palette selected");
+  }
+  const char* clipboard = ImGui::GetClipboardText();
+  if (!clipboard || clipboard[0] == '\0') {
+    return absl::InvalidArgumentError("Clipboard is empty");
+  }
+  auto colors_or = ParseClipboardColors(clipboard);
+  if (!colors_or.ok()) {
+    return colors_or.status();
+  }
+  const auto& colors = *colors_or;
+  if (colors.size() == 1 && selected_color_ >= 0 &&
+      selected_color_ < static_cast<int>(palette->size())) {
+    SetColor(selected_palette_, selected_color_, gfx::SnesColor(colors[0]));
+    return absl::StrFormat("Pasted color $%04X", colors[0]);
+  }
+  const int row_width = std::max(1, GetColorsPerRow());
+  if (static_cast<int>(colors.size()) == row_width &&
+      colors.size() != palette->size() && selected_color_ >= 0 &&
+      selected_color_ < static_cast<int>(palette->size())) {
+    const int row = selected_color_ / row_width;
+    auto st = PasteRowFromClipboard(selected_palette_, row);
+    if (!st.ok()) {
+      return st;
+    }
+    return absl::StrFormat("Pasted %d colors into Row %d", row_width, row + 1);
+  }
+  if (colors.size() == palette->size()) {
+    auto st = ImportFromClipboard();
+    if (!st.ok()) {
+      return st;
+    }
+    return absl::StrFormat("Pasted %zu palette colors", colors.size());
+  }
+  return absl::InvalidArgumentError(absl::StrFormat(
+      "Clipboard has %zu color(s); select a color for single/row paste or copy "
+      "%zu colors for full palette",
+      colors.size(), palette->size()));
 }
 
 // ============================================================================
