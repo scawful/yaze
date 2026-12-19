@@ -66,11 +66,6 @@ struct EditorManagerIdentity {
   bool operator==(const EditorManagerIdentity&) const = default;
 };
 
-struct PendingDungeonAutoFitCheck {
-  float initial_scale = 1.0f;
-  int frames_remaining = 2;
-};
-
 struct SessionViewPrefsState {
   const OverworldEditor* applied_overworld = nullptr;
   const DungeonEditorV2* applied_dungeon = nullptr;
@@ -78,10 +73,9 @@ struct SessionViewPrefsState {
   bool suppress_overworld_apply = false;
   bool suppress_dungeon_apply = false;
   std::set<const DungeonCanvasViewer*> seeded_dungeon_viewers;
-  std::map<const DungeonCanvasViewer*, PendingDungeonAutoFitCheck>
-      pending_autofit_check;
   std::optional<float> observed_overworld_zoom;
   std::optional<float> observed_dungeon_zoom;
+  bool observed_dungeon_manual_zoom = false;
   std::optional<float> observed_pixel_editor_zoom;
   std::optional<float> observed_scratch_list_width;
 };
@@ -463,9 +457,7 @@ void ApplyViewPrefsToDungeon(EditorManager& manager, ViewPrefsRuntime& rt,
       viewer->canvas().set_global_scale(zoom);
       sstate.observed_dungeon_zoom =
           ViewPreferences::ClampDungeonZoom(viewer->canvas().global_scale());
-    } else if (!sstate.suppress_dungeon_apply) {
-      sstate.pending_autofit_check[viewer] = {viewer->canvas().global_scale(),
-                                              2};
+      sstate.observed_dungeon_manual_zoom = true;
     }
   };
 
@@ -591,27 +583,28 @@ void ObserveSessionViewPrefs(const EditorManager& manager, ViewPrefsRuntime& rt,
       if (auto* viewer =
               ResolveActiveObservableDungeonViewer(sstate, dungeon)) {
         const float current = viewer->canvas().global_scale();
-        if (auto af_it = sstate.pending_autofit_check.find(viewer);
-            af_it != sstate.pending_autofit_check.end()) {
-          if (std::isfinite(current) && current > 0.0f) {
-            if (std::abs(current - af_it->second.initial_scale) > 1e-4f) {
-              sstate.observed_dungeon_zoom =
-                  ViewPreferences::ClampDungeonZoom(current);
-              sstate.pending_autofit_check.erase(af_it);
-            } else if (--af_it->second.frames_remaining <= 0) {
-              sstate.observed_dungeon_zoom =
-                  ViewPreferences::ClampDungeonZoom(current);
-              sstate.pending_autofit_check.erase(af_it);
-            }
-          }
-        } else if (std::isfinite(current) && current > 0.0f) {
+        if (std::isfinite(current) && current > 0.0f) {
           const float clamped = ViewPreferences::ClampDungeonZoom(current);
-          if (!remember_canvas_zoom || viewer->is_room_viewport_auto_fit() ||
-              sync_baseline_only || !sstate.observed_dungeon_zoom.has_value()) {
+          const bool in_auto_fit = viewer->is_room_viewport_auto_fit();
+          if (!remember_canvas_zoom || sync_baseline_only) {
             sstate.observed_dungeon_zoom = clamped;
+            sstate.observed_dungeon_manual_zoom = !in_auto_fit;
+          } else if (in_auto_fit) {
+            sstate.observed_dungeon_zoom = clamped;
+            if (sstate.observed_dungeon_manual_zoom &&
+                rt.prefs.dungeon_zoom.has_value()) {
+              rt.prefs.dungeon_zoom.reset();
+              MarkViewPrefsDirty(rt);
+            }
+            sstate.observed_dungeon_manual_zoom = false;
+          } else if (!sstate.observed_dungeon_zoom.has_value()) {
+            sstate.observed_dungeon_zoom = clamped;
+            sstate.observed_dungeon_manual_zoom = true;
           } else if (std::abs(clamped - *sstate.observed_dungeon_zoom) >
-                     1e-4f) {
+                         1e-4f ||
+                     !sstate.observed_dungeon_manual_zoom) {
             sstate.observed_dungeon_zoom = clamped;
+            sstate.observed_dungeon_manual_zoom = true;
             rt.prefs.dungeon_zoom = clamped;
             MarkViewPrefsDirty(rt);
           }

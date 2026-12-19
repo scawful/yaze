@@ -779,9 +779,10 @@ TEST(ViewPreferencesTest, ClampsOutOfRangeAndRejectsCorruptJson) {
                   ViewPreferences::kMinOverworldZoom);
 }
 
-TEST(ViewPreferencesTest, ResolvesDefaultPathUnderHomeDotYaze) {
+TEST(ViewPreferencesTest, ResolvesDefaultPathUnderAppDataOrHomeDotYaze) {
   ScopedDir home(yaze::test::UniqueTempPath("view_prefs_home"));
   ScopedEnvVar clear_override("YAZE_VIEW_PREFS_PATH", std::nullopt);
+  ScopedEnvVar clear_app_data("YAZE_APP_DATA_DIR", std::nullopt);
   ScopedEnvVar scoped_home("HOME", home.path.string());
   // PlatformPaths::GetHomeDirectory reads USERPROFILE on Windows.
   ScopedEnvVar scoped_profile("USERPROFILE", home.path.string());
@@ -789,9 +790,18 @@ TEST(ViewPreferencesTest, ResolvesDefaultPathUnderHomeDotYaze) {
   EXPECT_EQ(ViewPreferences::DefaultPath(),
             home.path / ".yaze" / "view_prefs.json");
 
-  const fs::path explicit_override = home.path / "custom_prefs.json";
-  ScopedEnvVar set_override("YAZE_VIEW_PREFS_PATH", explicit_override.string());
-  EXPECT_EQ(ViewPreferences::DefaultPath(), explicit_override);
+  const fs::path isolated_app_data = home.path / "workspace_yaze";
+  {
+    ScopedEnvVar scoped_app_data("YAZE_APP_DATA_DIR",
+                                 isolated_app_data.string());
+    EXPECT_EQ(ViewPreferences::DefaultPath(),
+              isolated_app_data / "view_prefs.json");
+
+    const fs::path explicit_override = home.path / "custom_prefs.json";
+    ScopedEnvVar set_override("YAZE_VIEW_PREFS_PATH",
+                              explicit_override.string());
+    EXPECT_EQ(ViewPreferences::DefaultPath(), explicit_override);
+  }
 }
 
 TEST(ViewPreferencesIntegrationTest,

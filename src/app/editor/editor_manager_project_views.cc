@@ -52,9 +52,8 @@ struct FocusedBuildView {
         512, 512, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING);
     if (!handle)
       return absl::UnavailableError("Cannot create comparison texture");
-    std::shared_ptr<void> next(handle, [renderer](void* p) {
-      renderer->DestroyTexture(p);
-    });
+    std::shared_ptr<void> next(
+        handle, [renderer](void* p) { renderer->DestroyTexture(p); });
     void* pixels = nullptr;
     int pitch = 0;
     if (!renderer->LockTexture(handle, nullptr, &pixels, &pitch))
@@ -243,7 +242,8 @@ std::string EditorManager::EnsureFocusedProjectViewPanel(size_t session_id,
     icon = ICON_MD_MAP;
     category = EditorRegistry::GetEditorCategory(EditorType::kOverworld);
 #if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
-    draw_fn = [this, id, session_id, comparison = std::make_shared<FocusedBuildView>()]() {
+    draw_fn = [this, id, session_id,
+               comparison = std::make_shared<FocusedBuildView>()]() {
 #else
     draw_fn = [this, id]() {
 #endif
@@ -265,7 +265,8 @@ std::string EditorManager::EnsureFocusedProjectViewPanel(size_t session_id,
 #if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
       if (id >= 0x80 && id < 0xC0 && !current_project_.build_target.empty()) {
         auto& view = *comparison;
-        const bool pending = session_id == GetCurrentSessionId() &&
+        const bool pending =
+            session_id == GetCurrentSessionId() &&
             SessionHasPendingUnsavedWork(GetCurrentSessionIndex());
         if (view.texture || view.job) {
           const auto latest = project_manager_.GetBuildStatusForOwner(
@@ -273,8 +274,7 @@ std::string EditorManager::EnsureFocusedProjectViewPanel(size_t session_id,
           if (view.last_frame + 1 != ImGui::GetFrameCount() ||
               session_id != GetCurrentSessionId() ||
               current_project_.filepath != view.page.descriptor ||
-              HasPendingUnsavedSessionAction() ||
-              pending ||
+              HasPendingUnsavedSessionAction() || pending ||
               !editors->ValidateBuildRunEditorReadiness().ok() ||
               (latest ? latest->attempt_id : 0) != view.attempt ||
               (latest && !latest->run_eligible) || !view.page.Unchanged()) {
@@ -291,8 +291,8 @@ std::string EditorManager::EnsureFocusedProjectViewPanel(size_t session_id,
           } else if (view.job->Ready()) {
             auto finish = [&]() -> absl::Status {
               ASSIGN_OR_RETURN(auto live,
-                  project_manager_.CaptureComparisonRequest(
-                      MakeProjectRunPrepareInputs(), id));
+                               project_manager_.CaptureComparisonRequest(
+                                   MakeProjectRunPrepareInputs(), id));
               ASSIGN_OR_RETURN(auto page, view.job->Take(live));
               return view.Upload(renderer_, std::move(page), live.attempt);
             };
@@ -309,15 +309,18 @@ std::string EditorManager::EnsureFocusedProjectViewPanel(size_t session_id,
             ImGui::SmallButton("Compare last Build");
             ImGui::EndDisabled();
             ImGui::SameLine();
-            ImGui::TextWrapped("The editor has unsaved changes. Save, then Build to compare this map.");
+            ImGui::TextWrapped(
+                "The editor has unsaved changes. Save, then Build to compare "
+                "this map.");
           } else if (ImGui::SmallButton("Compare last Build")) {
             auto open = [&]() -> absl::Status {
               if (session_id != GetCurrentSessionId() ||
                   HasPendingUnsavedSessionAction())
-                return absl::FailedPreconditionError("Finish the session action first");
+                return absl::FailedPreconditionError(
+                    "Finish the session action first");
               ASSIGN_OR_RETURN(auto selected,
-                  project_manager_.CaptureComparisonRequest(
-                      MakeProjectRunPrepareInputs(), id));
+                               project_manager_.CaptureComparisonRequest(
+                                   MakeProjectRunPrepareInputs(), id));
               view.page = {};
               view.page.descriptor = current_project_.filepath;
               view.attempt = selected.attempt;
@@ -327,14 +330,16 @@ std::string EditorManager::EnsureFocusedProjectViewPanel(size_t session_id,
             };
             view.message = std::string(open().message());
           }
-          if (!view.message.empty()) ImGui::TextWrapped("%s", view.message.c_str());
+          if (!view.message.empty())
+            ImGui::TextWrapped("%s", view.message.c_str());
         } else if (ImGui::SmallButton("Back to editable map")) {
           view.texture.reset();
         }
         if (view.texture) {
           view.last_frame = ImGui::GetFrameCount();
           ImGui::SameLine();
-          ImGui::Text("Map %02X   Build %.8s   Frame 0", id, view.page.output_sha.c_str());
+          ImGui::Text("Map %02X   Build %.8s   Frame 0", id,
+                      view.page.output_sha.c_str());
           ImGui::SameLine();
           if (ImGui::SmallButton(view.zoom == 1 ? "2x" : "1x"))
             view.zoom = view.zoom == 1 ? 2 : 1;
@@ -652,6 +657,42 @@ void EditorManager::SaveProjectViewsOnExit() {
 #endif
 }
 
+std::optional<EditorType> EditorManager::ReadSavedProjectEditor() const {
+#ifdef YAZE_WITH_JSON
+  if (!current_project_.project_opened() ||
+      !user_settings_.prefs().restore_last_session ||
+      core::IsProposalDraftProject(current_project_.filepath)) {
+    return std::nullopt;
+  }
+  auto path = WorkspaceViewPath(current_project_);
+  if (!path.ok()) {
+    return std::nullopt;
+  }
+  std::ifstream file(*path);
+  if (!file.is_open()) {
+    return std::nullopt;
+  }
+  try {
+    const auto state = nlohmann::json::parse(file);
+    if (state.value("version", 0) != 2) {
+      return std::nullopt;
+    }
+    const auto category = state.value("editor", std::string{});
+    if (category.empty()) {
+      return std::nullopt;
+    }
+    const auto editor = EditorRegistry::GetEditorTypeFromCategory(category);
+    if (editor != EditorType::kUnknown &&
+        EditorRegistry::GetEditorCategory(editor) == category) {
+      return editor;
+    }
+  } catch (const nlohmann::json::exception&) {
+    return std::nullopt;
+  }
+#endif
+  return std::nullopt;
+}
+
 void EditorManager::RestoreProjectViews() {
 #ifdef YAZE_WITH_JSON
   const auto* rom = GetCurrentRom();
@@ -690,7 +731,11 @@ void EditorManager::RestoreProjectViews() {
     if (version == 2) {
       const auto category = state.value("editor", std::string{});
       const auto editor = EditorRegistry::GetEditorTypeFromCategory(category);
-      if (startup_editor_hint_.empty() &&
+      // Only switch editor category from .views.json when the user configured
+      // Default Editor = Last Active (5). Never hijack an explicit Default
+      // Editor or an editor the user just chose in the picker.
+      if (user_settings_.prefs().default_editor == 5 &&
+          startup_editor_hint_.empty() &&
           dashboard_mode_override_ != StartupVisibility::kShow &&
           EditorRegistry::GetEditorCategory(editor) == category &&
           window_manager_.GetActiveCategory() != category) {
@@ -719,6 +764,7 @@ void EditorManager::RestoreProjectViews() {
       startup_room_target_.reset();
     }
     project_views_.try_emplace(owner);
+    const std::string active_category = window_manager_.GetActiveCategory();
     for (const auto& view : state.at("views")) {
       const std::string kind = view.at("kind").get<std::string>();
       const auto& id = view.at("id");
@@ -747,12 +793,19 @@ void EditorManager::RestoreProjectViews() {
       }
       const bool detached =
           HasNativeViewports() && view.at("detached").get<bool>();
+      const auto* target = FindViewKind(kind);
+      // Do not eagerly load and focus another editor's docked workbench tab
+      // when the user explicitly opened a different editor.
+      if (target && !detached && mode == ProjectViewMode::kWorkbench &&
+          EditorRegistry::GetEditorCategory(target->editor) !=
+              active_category) {
+        continue;
+      }
       const int target_id =
           (kind == "room" && mode == ProjectViewMode::kWorkbench &&
            startup_room)
               ? *startup_room
               : id.get<int>();
-      const auto* target = FindViewKind(kind);
       if (target && version == 2 && !detached && layout_manager_ &&
           ImGui::GetCurrentContext() != nullptr) {
         const std::string panel_id = ProjectViewKey(kind, target_id, mode);

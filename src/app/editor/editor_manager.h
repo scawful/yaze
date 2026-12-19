@@ -758,6 +758,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   std::optional<ProjectView> FindDetachedProjectView(
       uintptr_t platform_window_id);
   void RestoreProjectViews();
+  std::optional<EditorType> ReadSavedProjectEditor() const;
   // The descriptor is part of the key so a replacement project in an
   // existing ROM session cannot inherit a different project's targets.
   std::map<std::pair<size_t, std::string>,

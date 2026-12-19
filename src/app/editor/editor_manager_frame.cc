@@ -579,8 +579,10 @@ void EditorManager::DrawInterface() {
   const bool prefer_dashboard_only =
       dashboard_mode_override_ == StartupVisibility::kShow &&
       startup_editor_hint_.empty() && startup_panel_hints_.empty();
+  const Rom* loaded_rom = GetCurrentRom();
+  const bool has_loaded_rom = loaded_rom != nullptr && loaded_rom->is_loaded();
   std::string sidebar_category = window_manager_.GetActiveCategory();
-  if (!prefer_dashboard_only && sidebar_category.empty()) {
+  if (!prefer_dashboard_only && has_loaded_rom && sidebar_category.empty()) {
     sidebar_category = GetPreferredStartupCategory(
         "", EditorRegistry::GetAllEditorCategories());
     if (!sidebar_category.empty()) {

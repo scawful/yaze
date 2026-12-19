@@ -558,7 +558,8 @@ struct SessionRestoreState {
 
 /**
  * @brief Persistent view zoom and splitter width preferences saved at
- *        `~/.yaze/view_prefs.json` across normal application restarts.
+ *        `$YAZE_APP_DATA_DIR/view_prefs.json` (or `~/.yaze/view_prefs.json`
+ *        when `YAZE_APP_DATA_DIR` is unset) across normal application restarts.
  */
 struct ViewPreferences {
   static constexpr int kCurrentVersion = 1;
@@ -642,6 +643,10 @@ struct ViewPreferences {
     if (const char* override_path = std::getenv("YAZE_VIEW_PREFS_PATH");
         override_path != nullptr && *override_path != '\0') {
       return std::filesystem::path(override_path);
+    }
+    if (const char* app_data = std::getenv("YAZE_APP_DATA_DIR");
+        app_data != nullptr && *app_data != '\0') {
+      return std::filesystem::path(app_data) / "view_prefs.json";
     }
     const std::filesystem::path home = util::PlatformPaths::GetHomeDirectory();
     if (home.empty() || home == ".") {

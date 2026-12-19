@@ -471,6 +471,10 @@ void Controller::OnInput() {
         CaptureNormalWindowBounds();
         break;
 
+      case platform::WindowEventType::Moved:
+        CaptureNormalWindowBounds();
+        break;
+
       default:
         // Other events are handled by ImGui via ProcessNativeEvent
         // which is called inside PollEvent

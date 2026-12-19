@@ -1641,14 +1641,15 @@ void SettingsPanel::DrawEditorBehavior() {
   ImGui::Separator();
 
   // Index order is persisted as default_editor; append new editors only.
-  const char* editors[] = {"None", "Overworld", "Dungeon", "Graphics",
-                           "Messages"};
+  const char* editors[] = {"Ask (Picker)", "Overworld", "Dungeon",
+                           "Graphics",     "Messages",  "Last Active"};
   if (ImGui::Combo("##DefaultEditor", &user_settings_->prefs().default_editor,
                    editors, IM_ARRAYSIZE(editors))) {
     user_settings_->Save();
   }
   ImGui::TextDisabled(
-      "%s", tr("Opens after a ROM or project loads. None shows the picker."));
+      "%s", tr("Opens after a ROM or project loads. Ask shows the picker; Last "
+               "Active restores the previous editor."));
 
   if (ImGui::Checkbox(tr("Remember Overworld & Dungeon zoom across restarts"),
                       &user_settings_->prefs().remember_canvas_zoom)) {

@@ -1651,7 +1651,18 @@ void EditorManager::Initialize(gfx::IRenderer* renderer,
     const bool has_explicit_startup_editor =
         !startup_editor_hint_.empty() &&
         ParseEditorTypeFromString(startup_editor_hint_).has_value();
-    if (!prefer_dashboard_only && !has_explicit_startup_editor) {
+    const bool opening_startup_file = !filename.empty();
+    const bool will_show_welcome =
+        welcome_mode_override_ == StartupVisibility::kShow ||
+        (welcome_mode_override_ == StartupVisibility::kAuto &&
+         user_settings_.prefs().show_welcome_on_startup &&
+         !user_settings_.prefs().test_mode);
+    // Do not pre-bind current_editor_ from sidebar_active_category when a
+    // startup ROM/project is about to open or the Welcome screen is shown;
+    // otherwise HasOpenEditor() short-circuits Settings > Default Editor and
+    // the Editor Picker in ShowPostLoadSurface().
+    if (!prefer_dashboard_only && !has_explicit_startup_editor &&
+        !opening_startup_file && !will_show_welcome) {
       const std::string category = GetPreferredStartupCategory(
           user_settings_.prefs().sidebar_active_category, {});
       if (!category.empty()) {
@@ -2035,6 +2046,24 @@ void EditorManager::ShowPostLoadSurface() {
       case 4:
         target = EditorType::kMessage;
         break;
+      case 5: {  // Last Active
+        target = ReadSavedProjectEditor();
+        if (!target.has_value()) {
+          const std::string& saved_category =
+              user_settings_.prefs().sidebar_active_category;
+          const EditorType from_sidebar =
+              EditorRegistry::GetEditorTypeFromCategory(saved_category);
+          if (from_sidebar != EditorType::kUnknown &&
+              EditorRegistry::GetEditorCategory(from_sidebar) ==
+                  saved_category) {
+            target = from_sidebar;
+          }
+        }
+        if (!target.has_value() && dashboard_panel_) {
+          target = dashboard_panel_->MostRecentEditor();
+        }
+        break;
+      }
       default:
         break;
     }

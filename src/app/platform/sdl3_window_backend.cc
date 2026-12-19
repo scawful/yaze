@@ -440,6 +440,10 @@ WindowEvent SDL3WindowBackend::ConvertSDL3Event(const SDL_Event& sdl_event) {
       g_window_is_resizing = true;
       break;
 
+    case SDL_EVENT_WINDOW_MOVED:
+      event.type = WindowEventType::Moved;
+      break;
+
     case SDL_EVENT_WINDOW_MINIMIZED:
       event.type = WindowEventType::Minimized;
       is_resizing_ = false;

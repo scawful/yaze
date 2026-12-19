@@ -46,6 +46,7 @@ enum class WindowEventType {
   None,
   Close,
   Resize,
+  Moved,
   Minimized,
   Maximized,
   Restored,
