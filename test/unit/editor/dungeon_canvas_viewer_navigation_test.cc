@@ -17,6 +17,7 @@
 
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
+#include "app/editor/dungeon/dungeon_overlay_controls.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_room_selector.h"
 #include "app/editor/dungeon/ui/window/dungeon_map_panel.h"
@@ -25,7 +26,6 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_tile.h"
-#include "app/gui/animation/animator.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/canvas/canvas_pipelines.h"
 #include "app/gui/core/icons.h"
@@ -4851,116 +4851,25 @@ TEST_F(DungeonCanvasRoomInformationTest,
   }
 }
 
-TEST(DungeonCanvasViewerSpatialContinuityTest,
-     ComputeRoomTransitionDirectionMapsCardinalNeighborsAndRejectsWrap) {
-  const auto north =
-      DungeonCanvasViewer::ComputeRoomTransitionDirection(0x25, 0x15);
-  EXPECT_TRUE(north.is_cardinal);
-  EXPECT_EQ(north.dx, 0);
-  EXPECT_EQ(north.dy, -1);
-
-  const auto south =
-      DungeonCanvasViewer::ComputeRoomTransitionDirection(0x25, 0x35);
-  EXPECT_TRUE(south.is_cardinal);
-  EXPECT_EQ(south.dx, 0);
-  EXPECT_EQ(south.dy, 1);
-
-  const auto west =
-      DungeonCanvasViewer::ComputeRoomTransitionDirection(0x25, 0x24);
-  EXPECT_TRUE(west.is_cardinal);
-  EXPECT_EQ(west.dx, -1);
-  EXPECT_EQ(west.dy, 0);
-
-  const auto east =
-      DungeonCanvasViewer::ComputeRoomTransitionDirection(0x25, 0x26);
-  EXPECT_TRUE(east.is_cardinal);
-  EXPECT_EQ(east.dx, 1);
-  EXPECT_EQ(east.dy, 0);
-
-  // Row wraparound (column 15 -> next row column 0) is NOT an East neighbor.
-  const auto wrap =
-      DungeonCanvasViewer::ComputeRoomTransitionDirection(0x1F, 0x20);
-  EXPECT_FALSE(wrap.is_cardinal);
-  EXPECT_EQ(wrap.dx, 0);
-  EXPECT_EQ(wrap.dy, 0);
-
-  // Initial load or same-room transition produces no direction.
-  const auto initial =
-      DungeonCanvasViewer::ComputeRoomTransitionDirection(-1, 0x10);
-  EXPECT_FALSE(initial.is_cardinal);
-  const auto same =
-      DungeonCanvasViewer::ComputeRoomTransitionDirection(0x10, 0x10);
-  EXPECT_FALSE(same.is_cardinal);
+TEST_F(DungeonCanvasWheelRoutingTest, RoomChangesStayCenteredOnFirstFrame) {
+  SetHost(Host::Standalone);
+  Frame();
+  for (int room : {1, 0, 1}) {
+    room_id_ = room;
+    ExpectCentered(Frame());
+    ExpectCentered(Frame());
+  }
 }
 
-TEST(DungeonCanvasViewerSpatialContinuityTest,
-     RoomArrivalSpringDecaysToZeroAndHonorsReducedMotion) {
-  IMGUI_CHECKVERSION();
-  ImGuiContext* context = ImGui::CreateContext();
-  ImGuiIO& io = ImGui::GetIO();
-  io.DisplaySize = ImVec2(1280.0f, 720.0f);
-  io.DeltaTime = 1.0f / 60.0f;
-  io.Fonts->AddFontDefault();
-
-  auto& animator = gui::GetAnimator();
-  const bool prev_reduced = animator.reduced_motion();
-  const auto prev_profile = animator.motion_profile();
-  const gui::Theme prev_theme = gui::ThemeManager::Get().GetCurrentTheme();
-  gui::Theme animated_theme = prev_theme;
-  animated_theme.enable_animations = true;
-  gui::ThemeManager::Get().ApplyTheme(animated_theme);
-  animator.SetMotionPreferences(false, gui::MotionProfile::kStandard);
-
-  {
-    DungeonCanvasViewer viewer;
-
-    // Initial load (-1 -> room) does not trigger arrival displacement.
-    viewer.TriggerRoomArrivalTransition(-1, 0x10);
-    EXPECT_FALSE(viewer.is_room_arrival_active());
-    EXPECT_FLOAT_EQ(viewer.StepRoomArrivalOffset().x, 0.0f);
-    EXPECT_FLOAT_EQ(viewer.StepRoomArrivalOffset().y, 0.0f);
-
-    // Moving East starts with positive X offset and settles smoothly to 0.
-    viewer.TriggerRoomArrivalTransition(0x10, 0x11);
-    ASSERT_TRUE(viewer.is_room_arrival_active());
-    EXPECT_GT(viewer.room_arrival_offset().x, 0.0f);
-    EXPECT_FLOAT_EQ(viewer.room_arrival_offset().y, 0.0f);
-
-    const float first_x = viewer.StepRoomArrivalOffset().x;
-    EXPECT_GT(first_x, 0.0f);
-    EXPECT_LT(first_x, 22.0f);
-
-    float prev_x = first_x;
-    for (int frame = 0; frame < 90 && viewer.is_room_arrival_active();
-         ++frame) {
-      const ImVec2 step = viewer.StepRoomArrivalOffset();
-      EXPECT_LE(step.x, prev_x + 1e-3f);
-      EXPECT_FLOAT_EQ(step.y, 0.0f);
-      prev_x = step.x;
-    }
-    EXPECT_FALSE(viewer.is_room_arrival_active());
-    EXPECT_FLOAT_EQ(viewer.room_arrival_offset().x, 0.0f);
-
-    // Reduced motion immediately cancels mid-flight arrival and suppresses new
-    // ones.
-    viewer.TriggerRoomArrivalTransition(0x11, 0x21);
-    ASSERT_TRUE(viewer.is_room_arrival_active());
-    EXPECT_GT(viewer.room_arrival_offset().y, 0.0f);
-
-    animator.SetMotionPreferences(true, gui::MotionProfile::kStandard);
-    const ImVec2 snapped = viewer.StepRoomArrivalOffset();
-    EXPECT_FLOAT_EQ(snapped.x, 0.0f);
-    EXPECT_FLOAT_EQ(snapped.y, 0.0f);
-    EXPECT_FALSE(viewer.is_room_arrival_active());
-
-    viewer.TriggerRoomArrivalTransition(0x21, 0x11);
-    EXPECT_FALSE(viewer.is_room_arrival_active());
-    EXPECT_FLOAT_EQ(viewer.room_arrival_offset().y, 0.0f);
-  }
-
-  gui::ThemeManager::Get().ApplyTheme(prev_theme);
-  animator.SetMotionPreferences(prev_reduced, prev_profile);
-  ImGui::DestroyContext(context);
+TEST_F(DungeonCanvasWheelRoutingTest, EntranceCameraIsOptInPerViewer) {
+  constexpr auto camera = DungeonOverlayControlId::kEntranceCamera;
+  EXPECT_FALSE(GetDungeonOverlayControlEnabled(*primary_, camera));
+  SetDungeonOverlayControlEnabled(*primary_, camera, true);
+  EXPECT_TRUE(GetDungeonOverlayControlEnabled(*primary_, camera));
+  EXPECT_FALSE(primary_->show_camera_quadrant_overlay());
+  EXPECT_FALSE(GetDungeonOverlayControlEnabled(*compare_, camera));
+  SetDungeonOverlayControlEnabled(*primary_, camera, false);
+  EXPECT_FALSE(GetDungeonOverlayControlEnabled(*primary_, camera));
 }
 
 TEST(DungeonCanvasViewerPingTest,

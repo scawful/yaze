@@ -526,140 +526,22 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
     gui::AutoRegisterLastItem("button", choice.id, choice.label);
   }
 
-  struct QuickToolChoice {
-    const char* id;
-    const char* label;
-    const char* description;
-    WorkbenchTool tool;
-  };
-  constexpr QuickToolChoice kQuickTools[] = {
-      {"quick_tool_wall_kit", "Walls", "Wall-Kit & Room Studio",
-       WorkbenchTool::WallKitStudio},
-      {"quick_tool_palette", "Palette", "Palette Editor",
-       WorkbenchTool::Palette},
-      {"quick_tool_room_graphics", "Graphics", "Room Graphics",
-       WorkbenchTool::RoomGraphics},
-      {"quick_tool_room_tags", "Tags", "Room Tags", WorkbenchTool::RoomTags},
-      {"quick_tool_custom_collision", "Collision", "Custom Collision",
-       WorkbenchTool::CustomCollision},
-      {"quick_tool_water_fill", "Water Fill", "Water Fill",
-       WorkbenchTool::WaterFill},
-      {"quick_tool_minecart_tracks", "Tracks", "Minecart Tracks",
-       WorkbenchTool::MinecartTracks},
-      {"quick_tool_object_coverage", "Coverage", "Object Coverage",
-       WorkbenchTool::ObjectCoverage},
-      {"quick_tool_fun_metrics", "Difficulty", "Fun & Difficulty",
-       WorkbenchTool::FunMetrics},
-  };
-  const float line_start_x = ImGui::GetCursorScreenPos().x;
-  const float quick_max_right = line_start_x + ImGui::GetContentRegionAvail().x;
-  float quick_line_x = line_start_x;
-  for (size_t idx = 0; idx < std::size(kQuickTools); ++idx) {
-    const auto& quick = kQuickTools[idx];
-    const bool available = IsWorkbenchToolAvailable(quick.tool);
-    const bool selected = in_tools_mode && active_tool_ == quick.tool;
-    const std::string label = absl::StrFormat("%s##%s", quick.label, quick.id);
-    const float width = ImGui::CalcTextSize(label.c_str(), nullptr, true).x +
-                        ImGui::GetStyle().FramePadding.x * 2;
-    if (idx > 0 && quick_line_x + spacing_x + width <= quick_max_right) {
+  if (!in_tools_mode && CanPopOutActiveTool()) {
+    const float width = ImGui::GetFrameHeight();
+    if (ImGui::GetItemRectMax().x + spacing_x + width <= max_right) {
       ImGui::SameLine();
-    } else if (idx > 0) {
-      quick_line_x = line_start_x;
     }
-    gui::DisabledScope disabled(!available);
-    gui::StyleColorGuard guard(ImGuiCol_Button,
-                               selected ? active_col : idle_col);
-    if (ImGui::SmallButton(label.c_str())) {
-      if (selected) {
-        CloseToolInspector();
-      } else {
-        OpenTool(quick.tool);
-      }
+    if (gui::SmallIconButton(ICON_MD_OPEN_IN_NEW "##PopOutPlacement", width)) {
+      (void)PopOutActiveTool();
     }
-    quick_line_x = ImGui::GetItemRectMax().x;
     gui::AutoWidgetScope scope("Dungeon/Workbench/Place");
-    gui::AutoRegisterLastItem("button", quick.id, quick.description);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("%s%s", quick.description,
-                        available ? "" : " (unavailable for current project)");
+    gui::AutoRegisterLastItem("button", "pop_out_authoring_tool",
+                              "Pop Out Active Tool");
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Pop out the active placement tool"));
     }
   }
-
   ImGui::Separator();
-
-  // Quick modular workspace controls (`Pop Out` active authoring tool +
-  // `Modular Windows` switch) kept compact and wrap-aware across 0.9x-1.5x.
-  if (inspector_mode_ != InspectorMode::Tools) {
-    const float font_size = ImGui::GetFontSize();
-    const ImVec2 action_pad(std::max(gui::ScaledPx(6.0f), font_size * 0.42f),
-                            std::max(gui::ScaledPx(2.0f), font_size * 0.16f));
-    const float action_spacing_x =
-        std::max(gui::ScaledPx(4.0f), font_size * 0.25f);
-    gui::StyleVarGuard pad_guard(ImGuiStyleVar_FramePadding, action_pad);
-    gui::StyleVarGuard spacing_guard(
-        ImGuiStyleVar_ItemSpacing,
-        ImVec2(action_spacing_x,
-               std::max(gui::ScaledPx(3.0f), font_size * 0.2f)));
-
-    const float row_start_x = ImGui::GetCursorScreenPos().x;
-    const float row_max_right =
-        row_start_x + std::max(ImGui::GetContentRegionAvail().x, font_size);
-    const char* pop_label = ICON_MD_OPEN_IN_NEW " Pop Out";
-    const char* mod_label = ICON_MD_VIEW_QUILT " Modular Windows";
-    const char* compact_mod_label = ICON_MD_VIEW_QUILT " Modular";
-    const float pop_w =
-        ImGui::CalcTextSize(pop_label, nullptr, true).x + action_pad.x * 2.0f;
-    const float full_mod_w =
-        ImGui::CalcTextSize(mod_label, nullptr, true).x + action_pad.x * 2.0f;
-    const bool use_compact_mod =
-        (pop_w + action_spacing_x + full_mod_w) >
-        std::max(ImGui::GetContentRegionAvail().x, 1.0f);
-    const char* chosen_mod_label =
-        use_compact_mod ? compact_mod_label : mod_label;
-    const float mod_w = ImGui::CalcTextSize(chosen_mod_label, nullptr, true).x +
-                        action_pad.x * 2.0f;
-
-    const bool can_pop_out_authoring =
-        IsWorkbenchToolAvailable(ResolveActivePopOutTool()) &&
-        open_and_focus_standalone_tool_;
-    {
-      gui::DisabledScope disabled(!can_pop_out_authoring);
-      if (ImGui::Button(pop_label) && can_pop_out_authoring) {
-        (void)PopOutActiveTool();
-      }
-    }
-    {
-      gui::AutoWidgetScope scope("Dungeon/Workbench/Place");
-      gui::AutoRegisterLastItem("button", "pop_out_authoring_tool",
-                                "Pop Out Active Tool");
-    }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip(
-          "%s", tr("Pop out the active inspector tool to a standalone window"));
-    }
-
-    const float after_pop_x = ImGui::GetItemRectMax().x;
-    if (after_pop_x + action_spacing_x + mod_w <= row_max_right) {
-      ImGui::SameLine();
-    }
-    const bool can_modular = static_cast<bool>(open_modular_workspace_) ||
-                             static_cast<bool>(set_workflow_mode_);
-    {
-      gui::DisabledScope disabled(!can_modular);
-      if (ImGui::Button(chosen_mod_label) && can_modular) {
-        RequestModularWorkspace();
-      }
-    }
-    {
-      gui::AutoWidgetScope scope("Dungeon/Workbench/Place");
-      gui::AutoRegisterLastItem("button", "modular_windows", "Modular Windows");
-    }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip(
-          "%s",
-          tr("Switch to Modular Windows (room canvas + object selector)"));
-    }
-  }
 
   if (ImGui::BeginChild("##PlaceViewContent", ImVec2(0.0f, 0.0f),
                         ImGuiChildFlags_None)) {

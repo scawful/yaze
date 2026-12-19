@@ -12,6 +12,7 @@
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "app/editor/system/session/user_settings.h"
+#include "app/gui/animation/animator.h"
 #include "app/gui/canvas/item_context_menu.h"
 #include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
@@ -248,20 +249,6 @@ bool WelcomeScreen::ShouldUseStackedLayout(float content_width,
   return content_width < kWelcomeSplitMinWidth * safe_scale;
 }
 
-// Helper function to calculate staggered animation progress
-float GetStaggeredEntryProgress(float entry_time, int section_index,
-                                float duration, float stagger_delay) {
-  float section_start = section_index * stagger_delay;
-  float section_time = entry_time - section_start;
-  if (section_time < 0.0f) {
-    return 0.0f;
-  }
-  float progress = std::min(section_time / duration, 1.0f);
-  // Use EaseOutCubic for smooth deceleration
-  float inv = 1.0f - progress;
-  return 1.0f - (inv * inv * inv);
-}
-
 float WelcomeScreen::ComputeOpticalCardCenterY(float work_pos_y,
                                                float work_height,
                                                float card_height) {
@@ -345,14 +332,10 @@ bool WelcomeScreen::Show(bool* p_open) {
   // Update theme colors each frame
   UpdateWelcomeAccentPalette();
 
-  // Update entry animation time
-  if (!entry_animations_started_) {
-    entry_time_ = 0.0f;
-    entry_animations_started_ = true;
+  const bool animate = gui::GetAnimator().IsEnabled();
+  if (animate) {
+    animation_time_ += ImGui::GetIO().DeltaTime;
   }
-  entry_time_ += ImGui::GetIO().DeltaTime;
-
-  UpdateAnimations();
 
   // Get mouse position for interactive triforce movement
   ImVec2 mouse_pos = ImGui::GetMousePos();
@@ -461,7 +444,8 @@ bool WelcomeScreen::Show(bool* p_open) {
     // Skip the triforce background entirely when the user has faded it out.
     // The alpha_multiplier slider at 0 should mean "no work at all", not
     // "compute positions and draw transparent triangles".
-    const bool triforces_visible = triforce_alpha_multiplier_ > 0.001f;
+    const bool triforces_visible =
+        animate && triforce_alpha_multiplier_ > 0.001f;
 
     // Update triforce positions based on mouse interaction + floating animation
     for (int i = 0; triforces_visible && i < kNumTriforces; ++i) {
@@ -665,33 +649,12 @@ bool WelcomeScreen::Show(bool* p_open) {
   return action_taken;
 }
 
-void WelcomeScreen::UpdateAnimations() {
-  animation_time_ += ImGui::GetIO().DeltaTime;
-
-  // Note: Triforce positions and particles are updated in Show() based on mouse
-  // position
-}
-
 void WelcomeScreen::RefreshRecentProjects(bool force) {
   recent_projects_model_.Refresh(force);
 }
 
 void WelcomeScreen::DrawHeader() {
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
-
-  // Entry animation for header (section 0)
-  float header_progress = GetStaggeredEntryProgress(
-      entry_time_, 0, kEntryAnimDuration, kEntryStaggerDelay);
-  float header_alpha = header_progress;
-  float header_offset_y = (1.0f - header_progress) * 20.0f;
-
-  if (header_progress < 0.001f) {
-    // Reserve what the real header will occupy: scaled title line, subtitle
-    // line, and the gap between them. A flat 48 popped at large font sizes.
-    const float title_line = ImGui::GetTextLineHeight() * 2.0f;
-    ImGui::Dummy(ImVec2(0, title_line + ImGui::GetTextLineHeightWithSpacing()));
-    return;
-  }
 
   const float window_width = ImGui::GetWindowSize().x;
   {
@@ -702,9 +665,7 @@ void WelcomeScreen::DrawHeader() {
     const float title_width = ImGui::CalcTextSize(title).x;
     const float xPos = (window_width - title_width) * 0.5f;
 
-    // Apply entry offset
-    ImVec2 cursor_pos = ImGui::GetCursorPos();
-    ImGui::SetCursorPos(ImVec2(xPos, cursor_pos.y - header_offset_y));
+    ImGui::SetCursorPosX(xPos);
     ImVec2 text_pos = ImGui::GetCursorScreenPos();
 
     // Halo behind the wordmark. Two things it has to get right:
@@ -733,31 +694,22 @@ void WelcomeScreen::DrawHeader() {
       glow.z *= 0.30f;
       glow_alpha = 0.22f;
     }
-    glow.w = glow_alpha * header_alpha;
+    glow.w = glow_alpha;
     const float glow_radius = title_height * 0.9f;
     draw_list->AddCircleFilled(ImVec2(text_pos.x + title_width * 0.5f,
                                       text_pos.y + title_height * 0.5f),
                                glow_radius, ImGui::GetColorU32(glow), 32);
 
-    // Simple gold color for title with entry alpha
-    ImVec4 title_color = kTriforceGold;
-    title_color.w *= header_alpha;
-    ImGui::TextColored(title_color, "%s", title);
+    ImGui::TextColored(kTriforceGold, "%s", title);
   }
 
-  // Static subtitle (entry animation section 1)
-  float subtitle_progress = GetStaggeredEntryProgress(
-      entry_time_, 1, kEntryAnimDuration, kEntryStaggerDelay);
-  float subtitle_alpha = subtitle_progress;
   const ImVec4 text_secondary = gui::GetTextSecondaryVec4();
 
   const char* subtitle = "Yet Another Zelda3 Editor";
   const float subtitle_width = ImGui::CalcTextSize(subtitle).x;
   ImGui::SetCursorPosX((window_width - subtitle_width) * 0.5f);
 
-  ImGui::TextColored(
-      ColorWithAlpha(text_secondary, text_secondary.w * subtitle_alpha), "%s",
-      subtitle);
+  ImGui::TextColored(text_secondary, "%s", subtitle);
 }
 
 void WelcomeScreen::DrawFirstRunGuide() {
@@ -769,13 +721,6 @@ void WelcomeScreen::DrawFirstRunGuide() {
   if (ImGui::GetContentRegionAvail().y < 300.0f * layout_scale) {
     return;
   }
-
-  // Entry animation piggybacks on the quick actions section.
-  float progress = GetStaggeredEntryProgress(entry_time_, 1, kEntryAnimDuration,
-                                             kEntryStaggerDelay);
-  if (progress < 0.001f)
-    return;
-  gui::StyleVarGuard alpha_guard(ImGuiStyleVar_Alpha, progress);
 
   const ImVec4 text_secondary = gui::GetTextSecondaryVec4();
   ImGui::TextColored(SectionHeadingColor(), ICON_MD_AUTO_AWESOME " New here?");
@@ -789,25 +734,6 @@ void WelcomeScreen::DrawFirstRunGuide() {
 }
 
 void WelcomeScreen::DrawQuickActions() {
-  // Entry animation for quick actions (section 2)
-  float actions_progress = GetStaggeredEntryProgress(
-      entry_time_, 2, kEntryAnimDuration, kEntryStaggerDelay);
-  float actions_alpha = actions_progress;
-  float actions_offset_x =
-      (1.0f - actions_progress) * -30.0f;  // Slide from left
-
-  if (actions_progress < 0.001f) {
-    return;  // Don't draw yet
-  }
-
-  gui::StyleVarGuard alpha_guard(ImGuiStyleVar_Alpha, actions_alpha);
-
-  // Apply horizontal offset for slide effect
-  float indent = std::max(0.0f, -actions_offset_x);
-  if (indent > 0.0f) {
-    ImGui::Indent(indent);
-  }
-
   ImGui::TextColored(SectionHeadingColor(), ICON_MD_BOLT " Start");
   ImGui::Spacing();
 
@@ -958,11 +884,6 @@ void WelcomeScreen::DrawQuickActions() {
           " Open files or a folder for assembly work without loading a ROM");
     }
   }
-
-  // Clean up entry animation styles
-  if (indent > 0.0f) {
-    ImGui::Unindent(indent);
-  }
 }
 
 const RecentProject* WelcomeScreen::FindResumeProject(
@@ -981,16 +902,6 @@ const RecentProject* WelcomeScreen::FindResumeProject(
 }
 
 void WelcomeScreen::DrawRecentProjects() {
-  // Entry animation for recent projects (section 4)
-  float recent_progress = GetStaggeredEntryProgress(
-      entry_time_, 4, kEntryAnimDuration, kEntryStaggerDelay);
-
-  if (recent_progress < 0.001f) {
-    return;  // Don't draw yet
-  }
-
-  gui::StyleVarGuard alpha_guard(ImGuiStyleVar_Alpha, recent_progress);
-
   ImGui::TextColored(SectionHeadingColor(), ICON_MD_HISTORY " Recent");
 
   const float header_spacing = ImGui::GetStyle().ItemSpacing.x;
@@ -1496,13 +1407,6 @@ void WelcomeScreen::DrawFooterBar() {
   // One footer row carries the build, the release-notes link, and a single
   // tip. These used to be two separate blocks: a "What's new" card with
   // hand-written highlights that went stale, and a tip strip.
-  float progress = GetStaggeredEntryProgress(entry_time_, 5, kEntryAnimDuration,
-                                             kEntryStaggerDelay);
-  if (progress < 0.001f) {
-    return;
-  }
-  gui::StyleVarGuard alpha_guard(ImGuiStyleVar_Alpha, progress);
-
   const ImGuiStyle& style = ImGui::GetStyle();
   const ImVec4 text_secondary = gui::GetTextSecondaryVec4();
 

@@ -87,11 +87,6 @@ class WelcomeScreen {
   void RefreshRecentProjects(bool force = false);
 
   /**
-   * @brief Update animation time for dynamic effects
-   */
-  void UpdateAnimations();
-
-  /**
    * @brief Check if screen should be shown
    */
   bool ShouldShow() const { return !manually_closed_; }
@@ -170,12 +165,6 @@ class WelcomeScreen {
 
   // Animation state
   float animation_time_ = 0.0f;
-  // Staggered entry animations
-  bool entry_animations_started_ = false;
-  float entry_time_ = 0.0f;  // Time since welcome screen opened
-  static constexpr float kEntryAnimDuration = 0.4f;   // Duration per section
-  static constexpr float kEntryStaggerDelay = 0.08f;  // Delay between sections
-
   // Interactive triforce positions (smooth interpolation)
   static constexpr int kNumTriforces = 6;
   ImVec2 triforce_positions_[kNumTriforces] = {};

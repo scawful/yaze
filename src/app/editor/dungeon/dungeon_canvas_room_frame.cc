@@ -138,10 +138,8 @@ void DungeonCanvasViewer::UpdateRoomCanvasViewport(ImVec2 viewport_size) {
   }
   room_viewport_last_scale_ = canvas_.global_scale();
   const float room_size = kDungeonRoomPixelSize * room_viewport_last_scale_;
-  const ImVec2 arrival_offset = StepRoomArrivalOffset();
-  canvas_.set_scrolling(
-      ImVec2((viewport_size.x - room_size) * 0.5f + arrival_offset.x,
-             (viewport_size.y - room_size) * 0.5f + arrival_offset.y));
+  canvas_.set_scrolling(ImVec2((viewport_size.x - room_size) * 0.5f,
+                               (viewport_size.y - room_size) * 0.5f));
 }
 
 void DungeonCanvasViewer::HandleRoomCanvasNavigation(

@@ -129,19 +129,14 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
       ImGui::TextDisabled("(%d)", state.undo_depth);
     }
   }
-  ImGui::SameLine(0, spacing * 2);
 
-  // Separator
-  ImGui::TextDisabled("|");
-  ImGui::SameLine(0, spacing * 2);
-
-  // Selection summary
   if (state.selection_count > 0) {
+    ImGui::SameLine(0, spacing * 2);
+    ImGui::TextDisabled("|");
+    ImGui::SameLine(0, spacing * 2);
     ImGui::TextDisabled(ICON_MD_SELECT_ALL);
     ImGui::SameLine(0, tight_gap);
     ImGui::Text("%s", state.selection_summary.c_str());
-  } else {
-    ImGui::TextDisabled("%s", state.selection_summary.c_str());
   }
   if (state.selection_count > 0 && state.on_selection) {
     if (ImGui::IsItemHovered()) {
@@ -152,21 +147,19 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
       state.on_selection();
     }
   }
-  ImGui::SameLine(0, spacing * 2);
 
-  // Separator
-  ImGui::TextDisabled("|");
-  ImGui::SameLine(0, spacing * 2);
-
-  // Zoom level
-  ImGui::TextDisabled(ICON_MD_ZOOM_IN);
-  ImGui::SameLine(0, tight_gap);
-  {
+  // The workbench already has an interactive zoom readout in the status bar.
+  if (!state.workflow_primary) {
+    ImGui::SameLine(0, spacing * 2);
+    ImGui::TextDisabled("|");
+    ImGui::SameLine(0, spacing * 2);
+    ImGui::TextDisabled(ICON_MD_ZOOM_IN);
+    ImGui::SameLine(0, tight_gap);
     gui::ScopedTabularFont tabular_font;
     ImGui::Text("%d%%", state.zoom_percent);
   }
-  // Right-aligned section: dirty indicator + compact room ID
-  {
+
+  if (!state.workflow_primary || state.room_dirty) {
     gui::ScopedTabularFont tabular_font;
     char right_text[64];
     if (state.room_id >= 0) {

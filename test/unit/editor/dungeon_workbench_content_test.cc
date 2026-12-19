@@ -4069,7 +4069,7 @@ TEST_F(DungeonWorkbenchEditorFrameTest,
 }
 
 TEST_F(DungeonWorkbenchResetUiTest,
-       PlaceViewRestoresQuickRoomToolIconsAndPreservesBackToPlace) {
+       PlaceViewKeepsPlacementModesAndPreservesBackToPlace) {
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
   rooms_.SetRom(&rom);
@@ -4108,13 +4108,16 @@ TEST_F(DungeonWorkbenchResetUiTest,
   };
 
   draw_place();
-  for (const char* id :
-       {"objects", "sprites", "doors", "items", "quick_tool_wall_kit",
-        "quick_tool_palette", "quick_tool_room_graphics"}) {
+  for (const char* id : {"objects", "sprites", "doors", "items"}) {
     ASSERT_TRUE(Find(id).has_value()) << id;
   }
+  for (const char* id : {"quick_tool_wall_kit", "quick_tool_palette",
+                         "quick_tool_room_graphics", "modular_windows"}) {
+    EXPECT_FALSE(Find(id).has_value()) << id;
+  }
 
-  click_place("quick_tool_wall_kit");
+  content_.OpenWallKitStudioTool();
+  draw_place();
   EXPECT_TRUE(content_.IsToolInspectorActiveForTesting());
   EXPECT_STREQ(content_.GetActiveToolIdForTesting(), "dungeon.wall_kit_studio");
   ASSERT_TRUE(Find("back_to_inspect").has_value());
@@ -4679,22 +4682,18 @@ TEST_F(DungeonWorkbenchResetUiTest,
     draw_place();
     draw_place();
     const auto pop_btn = Find("pop_out_authoring_tool");
-    const auto mod_btn = Find("modular_windows");
     ASSERT_TRUE(pop_btn.has_value()) << "scale=" << scale;
-    ASSERT_TRUE(mod_btn.has_value()) << "scale=" << scale;
     EXPECT_TRUE(pop_btn->visible);
-    EXPECT_TRUE(mod_btn->visible);
-
-    // Click Modular Windows and verify callback receives active room.
-    modular_room_requested = -1;
-    io.AddMousePosEvent((mod_btn->bounds.min_x + mod_btn->bounds.max_x) / 2,
-                        (mod_btn->bounds.min_y + mod_btn->bounds.max_y) / 2);
+    EXPECT_FALSE(Find("modular_windows").has_value());
+    popped_window.clear();
+    io.AddMousePosEvent((pop_btn->bounds.min_x + pop_btn->bounds.max_x) / 2,
+                        (pop_btn->bounds.min_y + pop_btn->bounds.max_y) / 2);
     draw_place();
     io.AddMouseButtonEvent(0, true);
     draw_place();
     io.AddMouseButtonEvent(0, false);
     draw_place();
-    EXPECT_EQ(modular_room_requested, room_id_) << "scale=" << scale;
+    EXPECT_EQ(popped_window, "dungeon.object_selector") << "scale=" << scale;
   }
 
   // Specialty Tool panel also exposes Pop out, Back to Place, Modular Windows.

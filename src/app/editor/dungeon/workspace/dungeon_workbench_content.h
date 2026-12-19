@@ -374,7 +374,6 @@ class DungeonWorkbenchContent : public WindowContent {
   void DrawEntrancesViewBody();
   void DrawEntranceRail();
   void DrawRoomPropertiesViewBody(DungeonCanvasViewer* viewer);
-  void DrawNeighborRoomJumpBar(DungeonCanvasViewer& viewer, int room_id);
   void DrawRoomLayoutLintSection(DungeonCanvasViewer& viewer,
                                  const zelda3::Room& room, int room_id);
   void DrawSelectedObjectPrimitiveBadge(DungeonCanvasViewer& viewer,

@@ -494,7 +494,7 @@ void DungeonCanvasViewer::DrawRoomCanvasOverlays(const gui::CanvasRuntime& rt,
     }
   }
 
-  if (entrance_camera_overlay_.has_value() &&
+  if (show_entrance_camera_ && entrance_camera_overlay_.has_value() &&
       entrance_camera_overlay_->room_id == room_id) {
     const auto& camera = *entrance_camera_overlay_;
     const int room_base_x = (room_id & 0x0F) * 0x200;

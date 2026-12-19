@@ -848,50 +848,8 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
       ImGui::SameLine();
       ImGui::TextColored(theme.agent.status_warning, "Unsaved");
     }
-    DrawNeighborRoomJumpBar(viewer, room_id);
   } else {
     ImGui::TextUnformatted(tr("Room: None"));
-  }
-}
-
-void DungeonWorkbenchContent::DrawNeighborRoomJumpBar(
-    DungeonCanvasViewer& viewer, int room_id) {
-  if (!on_room_selected_ || room_id < 0) {
-    return;
-  }
-  const auto* rooms = viewer.rooms();
-  const int max_rooms = rooms ? static_cast<int>(rooms->size()) : 296;
-  const int north = (room_id >= 0x10) ? (room_id - 0x10) : -1;
-  const int south = (room_id + 0x10 < max_rooms) ? (room_id + 0x10) : -1;
-  const int west = ((room_id & 0x0F) > 0) ? (room_id - 1) : -1;
-  const int east = (((room_id & 0x0F) < 0x0F) && (room_id + 1 < max_rooms))
-                       ? (room_id + 1)
-                       : -1;
-  struct DirBtn {
-    const char* label;
-    const char* dir_name;
-    int target;
-  };
-  const DirBtn dirs[4] = {
-      {"N##NavN", "North", north},
-      {"S##NavS", "South", south},
-      {"W##NavW", "West", west},
-      {"E##NavE", "East", east},
-  };
-  ImGui::TextDisabled("Jump:");
-  for (const auto& d : dirs) {
-    ImGui::SameLine(0.0f, gui::ScaledPx(3.0f));
-    const bool valid = d.target >= 0 && d.target < max_rooms;
-    gui::DisabledScope disabled(!valid);
-    if (ImGui::SmallButton(d.label) && valid) {
-      on_room_selected_(d.target);
-    }
-    if (valid && ImGui::IsItemHovered()) {
-      const std::string target_name =
-          dungeon_project_labels::GetRoomLabel(viewer.project(), d.target);
-      ImGui::SetTooltip("%s -> 0x%03X %s", d.dir_name, d.target,
-                        target_name.c_str());
-    }
   }
 }
 

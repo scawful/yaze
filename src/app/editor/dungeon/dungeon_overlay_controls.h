@@ -21,6 +21,7 @@ enum class DungeonOverlayControlId {
   kCustomObjects,
   kCrumbleFloor,
   kChestContents,
+  kEntranceCamera,
 };
 
 struct DungeonOverlayControlSpec {
@@ -28,7 +29,7 @@ struct DungeonOverlayControlSpec {
   const char* label;
 };
 
-const std::array<DungeonOverlayControlSpec, 13>&
+const std::array<DungeonOverlayControlSpec, 14>&
 GetDungeonOverlayControlSpecs();
 
 // Shared by standalone rooms and the Workbench; visibility is viewer state.

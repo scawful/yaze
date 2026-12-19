@@ -25,11 +25,6 @@ namespace yaze::editor {
 
 class WelcomeScreenTestPeer {
  public:
-  static void SetEntryTime(WelcomeScreen* screen, float entry_time) {
-    screen->entry_time_ = entry_time;
-    screen->entry_animations_started_ = true;
-  }
-
   static void DrawProjectPanel(WelcomeScreen* screen,
                                const RecentProject& project, int index,
                                const ImVec2& card_size) {
@@ -201,7 +196,6 @@ class WelcomeScreenDensityTest : public WelcomeScreenTest {
 
     WelcomeScreen screen;
     screen.RefreshRecentProjects();
-    WelcomeScreenTestPeer::SetEntryTime(&screen, 1.0f);
     screen.SetOpenRomCallback([]() {});
     screen.SetNewProjectCallback([]() {});
     for (int frame = 0; frame < 3; ++frame) {
@@ -291,7 +285,6 @@ TEST_P(WelcomeScreenFullLayoutTest, StartActionsStayReachableWithoutScrolling) {
   screen.RefreshRecentProjects();
   ASSERT_EQ(screen.recent_projects().entries().size(),
             layout.populated ? 6u : 0u);
-  WelcomeScreenTestPeer::SetEntryTime(&screen, 1.0f);
   int open_count = 0;
   int new_count = 0;
   screen.SetOpenRomCallback([&]() { ++open_count; });
@@ -493,7 +486,6 @@ TEST_F(WelcomeScreenTest, MissingRecentDoesNotOfferResumeAction) {
   screen.RefreshRecentProjects();
   ASSERT_EQ(screen.recent_projects().entries().size(), 1u);
   ASSERT_TRUE(screen.recent_projects().entries().front().is_missing);
-  WelcomeScreenTestPeer::SetEntryTime(&screen, 1.0f);
   screen.SetOpenProjectCallback([](const std::string&) {});
 
   ImGui::NewFrame();
@@ -536,7 +528,6 @@ TEST_F(WelcomeScreenTest, CompactCardStaysInsideSmallBrowserViewport) {
   io.DisplaySize = ImVec2(300.0f, 260.0f);
 
   WelcomeScreen screen;
-  WelcomeScreenTestPeer::SetEntryTime(&screen, 1.0f);
   screen.SetOpenRomCallback([]() {});
   screen.SetNewProjectCallback([]() {});
   screen.SetOpenPrototypeResearchCallback([]() {});
@@ -633,7 +624,6 @@ TEST_F(WelcomeScreenTest, UnavailableRecentCardDoesNotActivateOpenCallback) {
 
 TEST_F(WelcomeScreenTest, SecondaryStartActionsKeepImGuiStacksBalanced) {
   WelcomeScreen screen;
-  WelcomeScreenTestPeer::SetEntryTime(&screen, 1.0f);
   screen.SetOpenPrototypeResearchCallback([]() {});
   screen.SetOpenAssemblyEditorNoRomCallback([]() {});
 

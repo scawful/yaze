@@ -168,6 +168,19 @@ ToolbarGeometry DrawWorstCaseToolbarGeometry(const char* child_id, float width,
   return geometry;
 }
 
+TEST(DungeonWorkbenchToolbarLogicTest,
+     ArrowsReachExpandedRoomsWithoutWrapping) {
+  constexpr int room_count = 0x150;
+  const auto neighbors = DungeonRoomNavWidget::GetNeighbors(0x129, room_count);
+  EXPECT_EQ(neighbors.west, 0x128);
+  EXPECT_EQ(neighbors.north, 0x119);
+  EXPECT_EQ(neighbors.south, 0x139);
+  EXPECT_EQ(neighbors.east, 0x12A);
+  const auto last = DungeonRoomNavWidget::GetNeighbors(0x14F, room_count);
+  EXPECT_FALSE(last.east);
+  EXPECT_FALSE(last.south);
+}
+
 TEST(DungeonWorkbenchToolbarLogicTest, InlineRoomNavNeverHides) {
   EXPECT_TRUE(DungeonWorkbenchToolbar::ShouldShowInlineRoomNav(960.0f));
   EXPECT_TRUE(DungeonWorkbenchToolbar::ShouldShowInlineRoomNav(760.0f));

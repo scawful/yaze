@@ -5,9 +5,7 @@
 #include <cmath>
 #include <vector>
 
-#include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_connection_edit.h"
-#include "app/gui/animation/animator.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -17,14 +15,9 @@ namespace yaze::editor {
 
 namespace {
 
-constexpr double kChangePingDurationSeconds = 0.42;
+constexpr double kChangePingDurationSeconds = 0.20;
 constexpr int kDungeonCanvasPixelSize = 512;
 constexpr size_t kRecentRoomLimit = 5;
-constexpr float kRoomArrivalCardinalOffsetPx = 22.0f;
-constexpr float kRoomArrivalJumpOffsetPx = 10.0f;
-constexpr float kRoomArrivalRestPx = 0.1f;
-constexpr float kRoomArrivalRestVelocity = 0.5f;
-constexpr gui::SpringConfig kRoomArrivalSpring{320.0f, 1.0f, 1.0f, 0.05f};
 
 bool HasSameObjectIdentity(const zelda3::RoomObject& lhs,
                            const zelda3::RoomObject& rhs) {
@@ -66,113 +59,7 @@ DungeonCanvasViewer::ChangePingRect ClampChangePingRect(int pixel_x,
 
 }  // namespace
 
-DungeonCanvasViewer::~DungeonCanvasViewer() {
-  ClearRoomArrivalTransition();
-}
-
-DungeonCanvasViewer::RoomTransitionDirection
-DungeonCanvasViewer::ComputeRoomTransitionDirection(int from_room_id,
-                                                    int to_room_id) {
-  if (from_room_id < 0 || to_room_id < 0 || from_room_id == to_room_id) {
-    return {};
-  }
-  if (NeighborRoomId(from_room_id, zelda3::DoorDirection::North) ==
-      to_room_id) {
-    return {0, -1, true};
-  }
-  if (NeighborRoomId(from_room_id, zelda3::DoorDirection::South) ==
-      to_room_id) {
-    return {0, 1, true};
-  }
-  if (NeighborRoomId(from_room_id, zelda3::DoorDirection::West) == to_room_id) {
-    return {-1, 0, true};
-  }
-  if (NeighborRoomId(from_room_id, zelda3::DoorDirection::East) == to_room_id) {
-    return {1, 0, true};
-  }
-  return {};
-}
-
-void DungeonCanvasViewer::ClearRoomArrivalTransition() {
-  if (!arrival_anim_panel_key_.empty()) {
-    gui::GetAnimator().ClearAnimationsForPanel(arrival_anim_panel_key_);
-  }
-  room_arrival_active_ = false;
-  room_arrival_from_room_id_ = -1;
-  room_arrival_to_room_id_ = -1;
-  room_arrival_direction_ = {};
-  room_arrival_offset_ = ImVec2(0.0f, 0.0f);
-  room_arrival_initial_magnitude_ = 0.0f;
-}
-
-void DungeonCanvasViewer::TriggerRoomArrivalTransition(int from_room_id,
-                                                       int to_room_id) {
-  if (from_room_id < 0 || to_room_id < 0 || from_room_id == to_room_id) {
-    ClearRoomArrivalTransition();
-    return;
-  }
-
-  auto& animator = gui::GetAnimator();
-  if (animator.reduced_motion() || !animator.IsEnabled()) {
-    ClearRoomArrivalTransition();
-    return;
-  }
-
-  if (arrival_anim_panel_key_.empty()) {
-    arrival_anim_panel_key_ = absl::StrFormat("dungeon_room_arrival_%p",
-                                              static_cast<const void*>(this));
-  }
-
-  const RoomTransitionDirection dir =
-      ComputeRoomTransitionDirection(from_room_id, to_room_id);
-  const float initial_x = dir.is_cardinal ? static_cast<float>(dir.dx) *
-                                                kRoomArrivalCardinalOffsetPx
-                                          : 0.0f;
-  const float initial_y = dir.is_cardinal ? static_cast<float>(dir.dy) *
-                                                kRoomArrivalCardinalOffsetPx
-                                          : kRoomArrivalJumpOffsetPx;
-
-  animator.ClearAnimationsForPanel(arrival_anim_panel_key_);
-  (void)animator.AnimateSpring(arrival_anim_panel_key_, "arrival_x", initial_x,
-                               kRoomArrivalSpring);
-  (void)animator.AnimateSpring(arrival_anim_panel_key_, "arrival_y", initial_y,
-                               kRoomArrivalSpring);
-
-  room_arrival_active_ = true;
-  room_arrival_from_room_id_ = from_room_id;
-  room_arrival_to_room_id_ = to_room_id;
-  room_arrival_direction_ = dir;
-  room_arrival_offset_ = ImVec2(initial_x, initial_y);
-  room_arrival_initial_magnitude_ = std::hypot(initial_x, initial_y);
-}
-
-ImVec2 DungeonCanvasViewer::StepRoomArrivalOffset() {
-  if (!room_arrival_active_) {
-    return ImVec2(0.0f, 0.0f);
-  }
-  auto& animator = gui::GetAnimator();
-  if (animator.reduced_motion() || !animator.IsEnabled()) {
-    ClearRoomArrivalTransition();
-    return ImVec2(0.0f, 0.0f);
-  }
-
-  const float ox = animator.AnimateSpring(arrival_anim_panel_key_, "arrival_x",
-                                          0.0f, kRoomArrivalSpring);
-  const float oy = animator.AnimateSpring(arrival_anim_panel_key_, "arrival_y",
-                                          0.0f, kRoomArrivalSpring);
-  const float vx = animator.GetVelocity(arrival_anim_panel_key_, "arrival_x");
-  const float vy = animator.GetVelocity(arrival_anim_panel_key_, "arrival_y");
-  room_arrival_offset_ = ImVec2(ox, oy);
-
-  if (std::abs(ox) <= kRoomArrivalRestPx &&
-      std::abs(oy) <= kRoomArrivalRestPx &&
-      std::abs(vx) <= kRoomArrivalRestVelocity &&
-      std::abs(vy) <= kRoomArrivalRestVelocity) {
-    ClearRoomArrivalTransition();
-    return ImVec2(0.0f, 0.0f);
-  }
-  return room_arrival_offset_;
-}
+DungeonCanvasViewer::~DungeonCanvasViewer() = default;
 
 void DungeonCanvasViewer::ReturnToSelectMode() {
   annotation_tool_.Stop();
@@ -711,7 +598,6 @@ void DungeonCanvasViewer::RefreshRomBackedState(Rom* rom,
   last_connected_matrix_room_id_ = -1;
   change_ping_rects_.clear();
   change_ping_start_time_ = -1.0;
-  ClearRoomArrivalTransition();
 }
 
 void DungeonCanvasViewer::ResetRoomCompositeOutputs() {
@@ -742,16 +628,9 @@ void DungeonCanvasViewer::PruneConnectedRoomCompositeOutputs() {
 }
 
 void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
-  const int previous_room_id = current_room_id_;
   current_room_id_ = room_id;
   if (!ValidateRoomCanvasRequest(room_id)) {
     return;
-  }
-  if (previous_room_id >= 0 && previous_room_id != room_id &&
-      !(room_arrival_active_ &&
-        room_arrival_from_room_id_ == previous_room_id &&
-        room_arrival_to_room_id_ == room_id)) {
-    TriggerRoomArrivalTransition(previous_room_id, room_id);
   }
   RecordVisitedRoom(room_id);
   PruneConnectedRoomCompositeOutputs();
@@ -861,7 +740,6 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
     DrawRoomCanvasOverlays(canvas_rt, *active_room, room_id);
     DrawChangePingOverlay(canvas_rt, *active_room);
   }
-  DrawRoomArrivalCueOverlay(canvas_rt);
 
   DrawCoordinateOverlayHud(room_id);
 
@@ -990,23 +868,13 @@ void DungeonCanvasViewer::DrawChangePingOverlay(
   }
 
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  const bool animated = gui::GetAnimator().IsEnabled();
-  const float progress = std::clamp(
-      static_cast<float>(elapsed / kChangePingDurationSeconds), 0.0f, 1.0f);
-  const float fade = animated ? (1.0f - progress) * (1.0f - progress) : 1.0f;
-
   ImVec4 border = theme.dungeon.selection_primary;
-  border.w = (animated ? 0.85f : 0.70f) * fade;
+  border.w = 0.70f;
   const ImU32 border_color = ImGui::GetColorU32(border);
 
   ImVec4 fill = theme.dungeon.selection_primary;
-  fill.w = (animated ? 0.22f : 0.14f) * fade;
+  fill.w = 0.14f;
   const ImU32 fill_color = ImGui::GetColorU32(fill);
-
-  ImVec4 halo = theme.dungeon.selection_primary;
-  halo.w = 0.35f * fade;
-  const ImU32 halo_color = ImGui::GetColorU32(halo);
-  const float halo_expand = animated ? 3.0f * progress : 0.0f;
 
   const ImVec2 viewport_min = canvas_rt.canvas_p0;
   const ImVec2 viewport_max(canvas_rt.canvas_p0.x + canvas_rt.canvas_sz.x,
@@ -1028,12 +896,6 @@ void DungeonCanvasViewer::DrawChangePingOverlay(
     if (visible) {
       canvas_rt.draw_list->AddRectFilled(min, max, fill_color, 2.0f);
       canvas_rt.draw_list->AddRect(min, max, border_color, 2.0f, 2.0f);
-      if (animated && halo_expand > 0.25f) {
-        const ImVec2 halo_min(min.x - halo_expand, min.y - halo_expand);
-        const ImVec2 halo_max(max.x + halo_expand, max.y + halo_expand);
-        canvas_rt.draw_list->AddRect(halo_min, halo_max, halo_color, 3.0f,
-                                     1.0f);
-      }
       continue;
     }
 
@@ -1052,46 +914,6 @@ void DungeonCanvasViewer::DrawChangePingOverlay(
                          std::clamp(center.y, marker_min_y, marker_max_y));
     canvas_rt.draw_list->AddCircleFilled(clamped, 4.0f, fill_color, 12);
     canvas_rt.draw_list->AddCircle(clamped, 4.0f, border_color, 12, 1.5f);
-  }
-}
-
-void DungeonCanvasViewer::DrawRoomArrivalCueOverlay(
-    const gui::CanvasRuntime& canvas_rt) const {
-  if (!room_arrival_active_ || !room_arrival_direction_.is_cardinal ||
-      room_arrival_initial_magnitude_ <= 0.0f || !canvas_rt.draw_list ||
-      !gui::GetAnimator().IsEnabled()) {
-    return;
-  }
-  const float magnitude =
-      std::hypot(room_arrival_offset_.x, room_arrival_offset_.y);
-  const float ratio =
-      std::clamp(magnitude / room_arrival_initial_magnitude_, 0.0f, 1.0f);
-  if (ratio <= 0.02f) {
-    return;
-  }
-
-  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  ImVec4 cue = theme.dungeon.selection_primary;
-  cue.w = 0.45f * ratio;
-  const ImU32 cue_color = ImGui::GetColorU32(cue);
-
-  const ImVec2 vp_min = canvas_rt.canvas_p0;
-  const ImVec2 vp_max(canvas_rt.canvas_p0.x + canvas_rt.canvas_sz.x,
-                      canvas_rt.canvas_p0.y + canvas_rt.canvas_sz.y);
-  constexpr float kEdgeThickness = 3.0f;
-
-  if (room_arrival_direction_.dx > 0) {
-    canvas_rt.draw_list->AddRectFilled(
-        ImVec2(vp_max.x - kEdgeThickness, vp_min.y), vp_max, cue_color);
-  } else if (room_arrival_direction_.dx < 0) {
-    canvas_rt.draw_list->AddRectFilled(
-        vp_min, ImVec2(vp_min.x + kEdgeThickness, vp_max.y), cue_color);
-  } else if (room_arrival_direction_.dy > 0) {
-    canvas_rt.draw_list->AddRectFilled(
-        ImVec2(vp_min.x, vp_max.y - kEdgeThickness), vp_max, cue_color);
-  } else if (room_arrival_direction_.dy < 0) {
-    canvas_rt.draw_list->AddRectFilled(
-        vp_min, ImVec2(vp_max.x, vp_min.y + kEdgeThickness), cue_color);
   }
 }
 

@@ -419,22 +419,6 @@ class DungeonCanvasViewer {
     int h = 0;
   };
 
-  struct RoomTransitionDirection {
-    int dx = 0;
-    int dy = 0;
-    bool is_cardinal = false;
-  };
-
-  static RoomTransitionDirection ComputeRoomTransitionDirection(
-      int from_room_id, int to_room_id);
-  void TriggerRoomArrivalTransition(int from_room_id, int to_room_id);
-  void ClearRoomArrivalTransition();
-  ImVec2 StepRoomArrivalOffset();
-  ImVec2 room_arrival_offset() const { return room_arrival_offset_; }
-  bool is_room_arrival_active() const { return room_arrival_active_; }
-  RoomTransitionDirection room_arrival_direction() const {
-    return room_arrival_direction_;
-  }
   void ReturnToSelectMode();
   void TriggerCanvasPingRect(int pixel_x, int pixel_y, int pixel_w,
                              int pixel_h);
@@ -690,6 +674,8 @@ class DungeonCanvasViewer {
   void set_show_track_collision_overlay(bool show) {
     show_track_collision_overlay_ = show;
   }
+  bool show_entrance_camera() const { return show_entrance_camera_; }
+  void set_show_entrance_camera(bool show) { show_entrance_camera_ = show; }
   bool show_camera_quadrant_overlay() const {
     return show_camera_quadrant_overlay_;
   }
@@ -1299,7 +1285,6 @@ class DungeonCanvasViewer {
   void HandleRoomCanvasDropTargets(zelda3::Room& room, int room_id);
   void DrawChangePingOverlay(const gui::CanvasRuntime& canvas_rt,
                              const zelda3::Room& room);
-  void DrawRoomArrivalCueOverlay(const gui::CanvasRuntime& canvas_rt) const;
   void RecordVisitedRoom(int room_id);
   gfx::Bitmap* PrepareRoomCompositeWithOutput(int room_id,
                                               RoomCompositeOutput& output);
@@ -1466,6 +1451,7 @@ class DungeonCanvasViewer {
 
   bool show_track_collision_overlay_ = false;
   bool show_track_collision_legend_ = true;
+  bool show_entrance_camera_ = false;
   bool show_camera_quadrant_overlay_ = false;
   bool show_minecart_sprite_overlay_ = false;
   bool show_track_gap_overlay_ = false;
@@ -1587,13 +1573,6 @@ class DungeonCanvasViewer {
   int canvas_capture_height_ = 0;
   std::vector<ChangePingRect> change_ping_rects_;
   double change_ping_start_time_ = -1.0;
-  std::string arrival_anim_panel_key_;
-  bool room_arrival_active_ = false;
-  int room_arrival_from_room_id_ = -1;
-  int room_arrival_to_room_id_ = -1;
-  RoomTransitionDirection room_arrival_direction_{};
-  ImVec2 room_arrival_offset_ = ImVec2(0.0f, 0.0f);
-  float room_arrival_initial_magnitude_ = 0.0f;
   std::function<void(int, const zelda3::RoomObject&)>
       edit_object_tiles_callback_;
   std::function<void(int, const zelda3::RoomObject&)>

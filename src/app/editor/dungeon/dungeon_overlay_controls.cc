@@ -15,11 +15,12 @@ namespace yaze::editor {
 
 namespace {
 
-constexpr std::array<DungeonOverlayControlSpec, 13> kOverlaySpecs = {{
+constexpr std::array<DungeonOverlayControlSpec, 14> kOverlaySpecs = {{
     {DungeonOverlayControlId::kChestContents, "Chest contents"},
     {DungeonOverlayControlId::kGrid, "Grid (8x8)"},
     {DungeonOverlayControlId::kObjectBounds, "Object Bounds"},
     {DungeonOverlayControlId::kHoverCoordinates, "Hover Coordinates"},
+    {DungeonOverlayControlId::kEntranceCamera, "Entrance Camera"},
     {DungeonOverlayControlId::kCameraQuadrants, "Camera Quadrants"},
     {DungeonOverlayControlId::kTrackCollision, "Track Collision"},
     {DungeonOverlayControlId::kCustomCollision, "Custom Collision"},
@@ -33,7 +34,7 @@ constexpr std::array<DungeonOverlayControlSpec, 13> kOverlaySpecs = {{
 
 }  // namespace
 
-const std::array<DungeonOverlayControlSpec, 13>&
+const std::array<DungeonOverlayControlSpec, 14>&
 GetDungeonOverlayControlSpecs() {
   return kOverlaySpecs;
 }
@@ -146,6 +147,8 @@ bool GetDungeonOverlayControlEnabled(const DungeonCanvasViewer& viewer,
       return viewer.show_object_bounds();
     case DungeonOverlayControlId::kHoverCoordinates:
       return viewer.show_coordinate_overlay();
+    case DungeonOverlayControlId::kEntranceCamera:
+      return viewer.show_entrance_camera();
     case DungeonOverlayControlId::kCameraQuadrants:
       return viewer.show_camera_quadrant_overlay();
     case DungeonOverlayControlId::kTrackCollision:
@@ -183,6 +186,9 @@ void SetDungeonOverlayControlEnabled(DungeonCanvasViewer& viewer,
       return;
     case DungeonOverlayControlId::kHoverCoordinates:
       viewer.set_show_coordinate_overlay(enabled);
+      return;
+    case DungeonOverlayControlId::kEntranceCamera:
+      viewer.set_show_entrance_camera(enabled);
       return;
     case DungeonOverlayControlId::kCameraQuadrants:
       viewer.set_show_camera_quadrant_overlay(enabled);
