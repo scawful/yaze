@@ -1048,8 +1048,9 @@ absl::StatusOr<CustomCollisionBankStats> AnalyzeCustomCollisionBank(
     return absl::FailedPreconditionError(
         "Custom collision data region not present in this ROM");
   }
-  ASSIGN_OR_RETURN(const auto blobs,
-                   CollectBankBlobs(rom_data, ResolveRoomCount(rom_data)));
+  ASSIGN_OR_RETURN(
+      const auto blobs,
+      CollectBankBlobs(rom_data, ResolveContiguousRoomCount(rom_data)));
   ASSIGN_OR_RETURN(const auto reserved, CollectReservedBankSpans(rom_data));
   return StatsFromBlobs(blobs, reserved);
 }
@@ -1060,7 +1061,7 @@ absl::StatusOr<CustomCollisionBankStats> CompactCustomCollisionBank(
     return absl::InvalidArgumentError("ROM not loaded");
   }
   const std::vector<uint8_t> data = rom->vector();
-  const int room_count = ResolveRoomCount(data);
+  const int room_count = ResolveContiguousRoomCount(data);
   if (!HasCustomCollisionPointerTable(data.size(), room_count) ||
       !HasCustomCollisionDataRegion(data.size())) {
     return absl::FailedPreconditionError(

@@ -472,5 +472,70 @@ TEST(CustomCollisionCompactionTest,
   }
 }
 
+TEST(CustomCollisionCompactionTest,
+     AnalyzeAndCompactClampToContiguousRoomCountOnOosrV2Rom) {
+  Rom rom;
+  InitBankRom(rom);
+  rom.Expand(0x200000);
+
+  // Stamp an OOSR v2 expanded-room header (0x150 total rooms). The custom
+  // collision pointer table at 0x128090 holds only contiguous rooms 0x000..0x13F
+  // (ending at 0x128450 == kCustomCollisionDataPosition). Scanning room 0x140
+  // would misread the first collision payload bytes at 0x128450 as a pointer.
+  const uint32_t d = kExpandedRoomMetadataPc;
+  auto* bytes = rom.mutable_data();
+  auto write_le32 = [bytes](uint32_t off, uint32_t val) {
+    bytes[off] = static_cast<uint8_t>(val & 0xFF);
+    bytes[off + 1] = static_cast<uint8_t>((val >> 8) & 0xFF);
+    bytes[off + 2] = static_cast<uint8_t>((val >> 16) & 0xFF);
+    bytes[off + 3] = static_cast<uint8_t>((val >> 24) & 0xFF);
+  };
+  std::fill(bytes + d, bytes + d + kExpandedRoomMetadataSize, 0);
+  std::copy(kExpandedRoomMetadataMagic.begin(),
+            kExpandedRoomMetadataMagic.end(), bytes + d);
+  bytes[d + 4] = 0x02;
+  bytes[d + 6] = kMaxOosrV2DungeonRooms & 0xFF;
+  bytes[d + 7] = kMaxOosrV2DungeonRooms >> 8;
+  write_le32(d + 0x08, kOosrV1SpritePointersSnes);
+  write_le32(d + 0x0C, kOosrV1MessageIdsSnes);
+  bytes[d + 0x10] = 0xFF;
+  bytes[d + 0x12] = kOosrV2RoomBase & 0xFF;
+  bytes[d + 0x13] = kOosrV2RoomBase >> 8;
+  write_le32(d + 0x14, kOosrV2HeaderPointersSnes);
+  write_le32(d + 0x18, kOosrV2SpritePointersSnes);
+  write_le32(d + 0x1C, kOosrV2MessageIdsSnes);
+
+  ASSERT_EQ(ResolveRoomCount(rom.vector()), kMaxOosrV2DungeonRooms);
+  ASSERT_EQ(ResolveContiguousRoomCount(rom.vector()), kMaxOosrV1DungeonRooms);
+
+  const CustomCollisionMap r25_big = MakeRunMap(100, 120, 0xB0);
+  const CustomCollisionMap r26 = MakeRunMap(300, 80, 0xB1);
+  ASSERT_TRUE(WriteTrackCollision(&rom, 0x25, r25_big).ok());
+  ASSERT_TRUE(WriteTrackCollision(&rom, 0x26, r26).ok());
+  // Confirm non-zero payload bytes live at 0x128450 (slot 0x140 if misread).
+  ASSERT_EQ(rom.vector()[kCustomCollisionDataPosition], 0xF0);
+  ASSERT_EQ(rom.vector()[kCustomCollisionDataPosition + 1], 0xF0);
+
+  const CustomCollisionMap r25_small = MakeRunMap(100, 12, 0xB0);
+  ASSERT_TRUE(WriteTrackCollision(&rom, 0x25, r25_small).ok());
+
+  const auto before = AnalyzeCustomCollisionBank(rom.vector());
+  ASSERT_TRUE(before.ok()) << before.status();
+  EXPECT_GT(before->hole_bytes, 0u);
+
+  const auto stats = CompactCustomCollisionBank(&rom);
+  ASSERT_TRUE(stats.ok()) << stats.status();
+  EXPECT_TRUE(stats->compacted);
+  EXPECT_EQ(stats->hole_bytes, 0u);
+  EXPECT_GT(stats->bytes_reclaimed, 0u);
+
+  const auto loaded25 = LoadCustomCollisionMap(&rom, 0x25);
+  ASSERT_TRUE(loaded25.ok()) << loaded25.status();
+  EXPECT_EQ(*loaded25, r25_small);
+  const auto loaded26 = LoadCustomCollisionMap(&rom, 0x26);
+  ASSERT_TRUE(loaded26.ok()) << loaded26.status();
+  EXPECT_EQ(*loaded26, r26);
+}
+
 }  // namespace
 }  // namespace yaze::zelda3
