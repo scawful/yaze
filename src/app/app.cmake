@@ -91,6 +91,14 @@ else()
   if(WIN32)
     set(YAZE_WIN32_ICON_PATH "${CMAKE_SOURCE_DIR}/assets/yaze.ico")
     set(YAZE_WIN32_MANIFEST_PATH "${CMAKE_SOURCE_DIR}/src/app/platform/win32/yaze.manifest")
+    # MSVC and clang-cl merge the app manifest with the linker's default
+    # manifest. Embedding it in the RC too would define RT_MANIFEST #1 twice.
+    if(MSVC)
+      target_sources(yaze PRIVATE "${YAZE_WIN32_MANIFEST_PATH}")
+      set(YAZE_WIN32_MANIFEST_RESOURCE "")
+    else()
+      set(YAZE_WIN32_MANIFEST_RESOURCE "1 24 \"${YAZE_WIN32_MANIFEST_PATH}\"")
+    endif()
     configure_file(
       "${CMAKE_SOURCE_DIR}/src/app/platform/win32/yaze.rc.in"
       "${CMAKE_CURRENT_BINARY_DIR}/yaze.rc"
