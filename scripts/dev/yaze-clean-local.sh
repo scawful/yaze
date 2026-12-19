@@ -89,13 +89,28 @@ done < <(which -a z3ed yaze 2>/dev/null | awk '!seen[$0]++' || true)
 echo ""
 echo "=== 3. Legacy / superseded local stores ==="
 legacy_targets=(
-  "$HOME/.yaze/qualified"
   "$HOME/.yaze/rollback"
   "$HOME/.yaze/rollbacks"
   "$HOME/.yaze/nightly"
   "$HOME/Applications/Yaze Releases"
   "/Applications/yaze-Backups"
 )
+# Preserve ~/.yaze/qualified/latest (and its target pin) while cleaning unreferenced copies.
+if [[ -d "$HOME/.yaze/qualified" ]]; then
+  qualified_pin=""
+  if [[ -L "$HOME/.yaze/qualified/latest" || -d "$HOME/.yaze/qualified/latest" ]]; then
+    qualified_pin="$(cd -P "$HOME/.yaze/qualified/latest" 2>/dev/null && pwd || true)"
+  fi
+  for qdir in "$HOME/.yaze/qualified"/*; do
+    [[ -d "$qdir" && ! -L "$qdir" ]] || continue
+    qreal="$(cd -P "$qdir" 2>/dev/null && pwd || true)"
+    if [[ -n "$qualified_pin" && "$qreal" == "$qualified_pin" ]]; then
+      printf '  [keep-pin] %s (%s)\n' "$qdir" "$(size_of "$qdir")"
+      continue
+    fi
+    legacy_targets+=("$qdir")
+  done
+fi
 shopt -s nullglob
 for before_app in /Applications/.yaze-before-*.app "$HOME"/Applications/.yaze-before-*.app; do
   legacy_targets+=("$before_app")
