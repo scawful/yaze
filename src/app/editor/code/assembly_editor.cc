@@ -31,6 +31,7 @@
 #include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/platform_keys.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
@@ -965,14 +966,33 @@ void AssemblyEditor::DrawCodeEditor() {
     ImGui::EndMenuBar();
   }
 
-  // Handle Ctrl+F inside focused assembly editor without stealing from popups.
+  // Handle Find / Find Next / Escape inside focused assembly editor without
+  // stealing from popups.
   const ImGuiIO& io = ImGui::GetIO();
   if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
       !ImGui::IsPopupOpen(
-          "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) &&
-      (io.KeyCtrl || io.KeySuper) && !io.KeyAlt &&
-      ImGui::IsKeyPressed(ImGuiKey_F, false)) {
-    (void)Find();
+          "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+    const bool primary_mod = (io.KeyCtrl || io.KeySuper) && !io.KeyAlt;
+    if (primary_mod && ImGui::IsKeyPressed(ImGuiKey_F, false)) {
+      (void)Find();
+    } else if ((primary_mod && ImGui::IsKeyPressed(ImGuiKey_G, false)) ||
+               (!io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_F3, false))) {
+      if (find_query_.empty()) {
+        (void)Find();
+      } else {
+        find_bar_open_ = true;
+        if (find_matches_.empty()) {
+          RefreshFindMatches();
+        }
+        if (io.KeyShift) {
+          JumpToPrevFindMatch();
+        } else {
+          JumpToNextFindMatch();
+        }
+      }
+    } else if (find_bar_open_ && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+      find_bar_open_ = false;
+    }
   }
 
   // Status line (tabular digits prevent line/col readout jitter while typing).
@@ -2192,25 +2212,50 @@ void AssemblyEditor::DrawFileMenu() {
 
 void AssemblyEditor::DrawEditMenu() {
   if (ImGui::BeginMenu(tr("Edit"))) {
-    if (ImGui::MenuItem(ICON_MD_UNDO " Undo", "Ctrl+Z")) {
+    const char* mod = gui::GetCtrlDisplayName();
+    if (ImGui::MenuItem(ICON_MD_UNDO " Undo",
+                        absl::StrFormat("%s+Z", mod).c_str())) {
       GetActiveEditor()->Undo();
     }
-    if (ImGui::MenuItem(ICON_MD_REDO " Redo", "Ctrl+Y")) {
+    if (ImGui::MenuItem(ICON_MD_REDO " Redo",
+                        absl::StrFormat("%s+Shift+Z", mod).c_str())) {
       GetActiveEditor()->Redo();
     }
     ImGui::Separator();
-    if (ImGui::MenuItem(ICON_MD_CONTENT_CUT " Cut", "Ctrl+X")) {
+    if (ImGui::MenuItem(ICON_MD_CONTENT_CUT " Cut",
+                        absl::StrFormat("%s+X", mod).c_str())) {
       GetActiveEditor()->Cut();
     }
-    if (ImGui::MenuItem(ICON_MD_CONTENT_COPY " Copy", "Ctrl+C")) {
+    if (ImGui::MenuItem(ICON_MD_CONTENT_COPY " Copy",
+                        absl::StrFormat("%s+C", mod).c_str())) {
       GetActiveEditor()->Copy();
     }
-    if (ImGui::MenuItem(ICON_MD_CONTENT_PASTE " Paste", "Ctrl+V")) {
+    if (ImGui::MenuItem(ICON_MD_CONTENT_PASTE " Paste",
+                        absl::StrFormat("%s+V", mod).c_str())) {
       GetActiveEditor()->Paste();
     }
     ImGui::Separator();
-    if (ImGui::MenuItem(ICON_MD_SEARCH " Find", "Ctrl+F")) {
+    if (ImGui::MenuItem(ICON_MD_SEARCH " Find",
+                        absl::StrFormat("%s+F", mod).c_str())) {
       (void)Find();
+    }
+    if (ImGui::MenuItem(ICON_MD_KEYBOARD_ARROW_DOWN " Find Next",
+                        absl::StrFormat("%s+G", mod).c_str(), false,
+                        !find_query_.empty())) {
+      find_bar_open_ = true;
+      if (find_matches_.empty()) {
+        RefreshFindMatches();
+      }
+      JumpToNextFindMatch();
+    }
+    if (ImGui::MenuItem(ICON_MD_KEYBOARD_ARROW_UP " Find Previous",
+                        absl::StrFormat("%s+Shift+G", mod).c_str(), false,
+                        !find_query_.empty())) {
+      find_bar_open_ = true;
+      if (find_matches_.empty()) {
+        RefreshFindMatches();
+      }
+      JumpToPrevFindMatch();
     }
     ImGui::EndMenu();
   }

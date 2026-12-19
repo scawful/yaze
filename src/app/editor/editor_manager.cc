@@ -1844,6 +1844,53 @@ void EditorManager::InitializeServices() {
     AgentLiveEditorContext ctx;
     if (const auto* current = GetCurrentEditor()) {
       ctx.active_editor = EditorRegistry::GetEditorName(current->type());
+      const auto snap = current->BuildContextSnapshot();
+      std::string summary;
+      auto append_part = [&summary](const std::string& part) {
+        if (part.empty()) {
+          return;
+        }
+        if (!summary.empty()) {
+          summary += " | ";
+        }
+        summary += part;
+      };
+      if (!snap.title.empty() && snap.title != ctx.active_editor) {
+        append_part(snap.title);
+      }
+      if (!snap.subtitle.empty()) {
+        append_part(snap.subtitle);
+      }
+      size_t meta_added = 0;
+      for (const auto& kv : snap.metadata) {
+        if (meta_added >= 4 || kv.value.empty()) {
+          continue;
+        }
+        append_part(kv.label.empty() ? kv.value : (kv.label + ": " + kv.value));
+        ++meta_added;
+      }
+      size_t count_added = 0;
+      for (const auto& kv : snap.counts) {
+        if (count_added >= 3 || kv.value.empty()) {
+          continue;
+        }
+        append_part(kv.label.empty() ? kv.value : (kv.label + ": " + kv.value));
+        ++count_added;
+      }
+      size_t diag_added = 0;
+      for (const auto& diag : snap.diagnostics) {
+        if (diag_added >= 3 || diag.message.empty() ||
+            diag.severity == EditorContextDiagnosticSeverity::kInfo) {
+          continue;
+        }
+        const char* sev =
+            diag.severity == EditorContextDiagnosticSeverity::kError
+                ? "[ERR] "
+                : "[WARN] ";
+        append_part(std::string(sev) + diag.message);
+        ++diag_added;
+      }
+      ctx.selection_summary = std::move(summary);
     }
     if (const auto* editors = GetCurrentEditorSet()) {
       if (const auto* dungeon = editors->GetDungeonEditor()) {

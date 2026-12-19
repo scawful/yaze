@@ -18,6 +18,7 @@
 #include <emscripten.h>
 #endif
 #include "app/application.h"
+#include "app/editor/agent/agent_ui_controller.h"
 #ifdef YAZE_BUILD_AGENT_UI
 #include "app/editor/agent/ui/review_boards/review_boards_view.h"
 #endif
@@ -2345,6 +2346,97 @@ void UICoordinator::InitializeCommandPalette(size_t session_id) {
             if (editor_manager_ && editor_manager_->toast_manager()) {
               editor_manager_->toast_manager()->Show(
                   absl::StrFormat("Copied path: %s", path), ToastType::kInfo);
+            }
+          });
+      command_palette_.AddCommand(
+          "AI Agent: Ask About Current Editor", CommandCategory::kTools,
+          "Open AI Agent Chat pre-seeded with the active editor snapshot and "
+          "diagnostics",
+          "", [this]() {
+            if (!editor_manager_) {
+              return;
+            }
+            auto* agent_ui = editor_manager_->GetAgentUiController();
+            if (!agent_ui || !agent_ui->IsAvailable()) {
+              if (auto* toasts = editor_manager_->toast_manager()) {
+                toasts->Show("AI Agent UI is not enabled in this build",
+                             ToastType::kWarning);
+              }
+              return;
+            }
+            std::string title = "Active Editor";
+            std::string context;
+            if (const auto* current = editor_manager_->GetCurrentEditor()) {
+              const auto snap = current->BuildContextSnapshot();
+              if (!snap.title.empty()) {
+                title = snap.title;
+              } else {
+                title = EditorRegistry::GetEditorName(current->type());
+              }
+              context =
+                  "Editor: " + EditorRegistry::GetEditorName(current->type()) +
+                  "\n";
+              if (!snap.title.empty()) {
+                context += "Target: " + snap.title + "\n";
+              }
+              if (!snap.subtitle.empty()) {
+                context += "Detail: " + snap.subtitle + "\n";
+              }
+              for (const auto& kv : snap.metadata) {
+                if (!kv.value.empty()) {
+                  context += "- " + kv.label + ": " + kv.value + "\n";
+                }
+              }
+              for (const auto& kv : snap.counts) {
+                if (!kv.value.empty()) {
+                  context += "- " + kv.label + ": " + kv.value + "\n";
+                }
+              }
+              for (const auto& diag : snap.diagnostics) {
+                if (!diag.message.empty()) {
+                  const char* sev =
+                      diag.severity == EditorContextDiagnosticSeverity::kError
+                          ? "ERROR"
+                      : diag.severity ==
+                              EditorContextDiagnosticSeverity::kWarning
+                          ? "WARNING"
+                          : "INFO";
+                  context += absl::StrFormat("- [%s] %s\n", sev, diag.message);
+                }
+              }
+            }
+            const std::string prompt = absl::StrFormat(
+                "Inspect %s based on the attached live editor context: "
+                "summarize what is shown, highlight any anomalies or warnings, "
+                "and suggest read-only z3ed checks.",
+                title);
+            agent_ui->SeedRunnerPrompt(title, context, prompt,
+                                       /*open_drawer=*/true);
+          });
+      command_palette_.AddCommand(
+          "AI Agent: Open Full Agent Desk", CommandCategory::kTools,
+          "Open the full multi-panel AI Agent Desk workspace", "", [this]() {
+            if (!editor_manager_) {
+              return;
+            }
+            if (auto* agent_ui = editor_manager_->GetAgentUiController();
+                agent_ui && agent_ui->IsAvailable()) {
+              agent_ui->OpenFullDesk();
+            } else if (auto* toasts = editor_manager_->toast_manager()) {
+              toasts->Show("AI Agent UI is not enabled in this build",
+                           ToastType::kWarning);
+            }
+          });
+      command_palette_.AddCommand(
+          "AI Agent: Send Tool Output to Chat", CommandCategory::kTools,
+          "Attach the current Tool Output drawer contents to AI Agent Chat", "",
+          [this, drawers]() {
+            if (!drawers || !drawers->SendToolOutputToAgent()) {
+              if (editor_manager_ && editor_manager_->toast_manager()) {
+                editor_manager_->toast_manager()->Show(
+                    "No Tool Output available to send to AI Agent",
+                    ToastType::kWarning);
+              }
             }
           });
       command_palette_.RegisterProvider(

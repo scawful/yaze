@@ -12,6 +12,7 @@
 #include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/platform_keys.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_config.h"
@@ -222,6 +223,27 @@ absl::Status MemoryEditor::Update() {
     return absl::OkStatus();
   }
 
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+      !ImGui::IsPopupOpen(
+          "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool primary_mod = (io.KeyCtrl || io.KeySuper) && !io.KeyAlt;
+    if (primary_mod && ImGui::IsKeyPressed(ImGuiKey_F, false)) {
+      (void)Find();
+    } else if ((primary_mod && ImGui::IsKeyPressed(ImGuiKey_G, false)) ||
+               (!io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_F3, false))) {
+      if (search_query_[0] == '\0') {
+        (void)Find();
+      } else {
+        (void)Search(search_query_, search_ascii_mode_, !io.KeyShift,
+                     search_case_sensitive_);
+      }
+    } else if (primary_mod && ImGui::IsKeyPressed(ImGuiKey_L, false)) {
+      jump_error_.clear();
+      ImGui::OpenPopup("JumpToAddress");
+    }
+  }
+
   DrawToolbar();
   if (ImGui::Button(tr("Compare Rom"))) {
     LoadComparisonRom(util::FileDialogWrapper::ShowOpenFileDialog());
@@ -384,7 +406,8 @@ void MemoryEditor::DrawToolbar() {
       ImGui::OpenPopup("JumpToAddress");
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(tr("Jump to specific address"));
+      ImGui::SetTooltip("Jump to specific address (%s+L)",
+                        gui::GetCtrlDisplayName());
     }
 
     ImGui::SameLine();
@@ -392,7 +415,9 @@ void MemoryEditor::DrawToolbar() {
       open_search_popup_ = true;
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(tr("Search ROM for hex byte patterns or ASCII text"));
+      ImGui::SetTooltip(
+          "Search ROM for hex byte patterns or ASCII text (%s+F, %s+G next)",
+          gui::GetCtrlDisplayName(), gui::GetCtrlDisplayName());
     }
 
     ImGui::SameLine();
@@ -455,6 +480,9 @@ void MemoryEditor::DrawJumpToAddressPopup() {
 
     {
       gui::ScopedTabularFont tabular;
+      if (ImGui::IsWindowAppearing()) {
+        ImGui::SetKeyboardFocusHere();
+      }
       ImGui::SetNextItemWidth(gui::ScaledPx(200));
       if (ImGui::InputText("##jump_addr", jump_address_,
                            IM_ARRAYSIZE(jump_address_),
@@ -480,7 +508,8 @@ void MemoryEditor::DrawJumpToAddressPopup() {
       }
     }
     ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_CANCEL " Cancel", ImVec2(120, 0))) {
+    if (ImGui::Button(ICON_MD_CANCEL " Cancel", ImVec2(120, 0)) ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
       jump_error_.clear();
       ImGui::CloseCurrentPopup();
     }
@@ -513,6 +542,9 @@ void MemoryEditor::DrawSearchPopup() {
 
     {
       gui::ScopedTabularFont tabular;
+      if (ImGui::IsWindowAppearing()) {
+        ImGui::SetKeyboardFocusHere();
+      }
       ImGui::SetNextItemWidth(gui::ScaledPx(280));
       const bool enter = ImGui::InputTextWithHint(
           "##search_pattern",
@@ -553,7 +585,8 @@ void MemoryEditor::DrawSearchPopup() {
                    search_case_sensitive_);
     }
     ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_CLOSE " Close", ImVec2(90, 0))) {
+    if (ImGui::Button(ICON_MD_CLOSE " Close", ImVec2(90, 0)) ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
       ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
