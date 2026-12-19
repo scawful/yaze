@@ -902,6 +902,10 @@ class DungeonCanvasViewer {
            std::abs(canvas_.global_scale() - room_viewport_last_scale_) <=
                0.0001f;
   }
+  void ZoomInRoom();
+  void ZoomOutRoom();
+  void ResetRoomZoomTo100();
+  void FitRoomToViewport();
   gfx::Bitmap* PrepareRoomCompositeBitmap(int room_id);
 
   // Object interaction access
@@ -1320,6 +1324,8 @@ class DungeonCanvasViewer {
   gui::Canvas canvas_{"##DungeonCanvas", ImVec2(0x200, 0x200)};
   bool room_viewport_auto_fit_ = true;
   float room_viewport_last_scale_ = -1.0f;
+  float room_wheel_zoom_residual_ = 0.0f;
+  float room_wheel_zoom_idle_seconds_ = 0.0f;
   gui::Canvas connected_canvas_{"##DungeonConnectedCanvas",
                                 ImVec2(0x200, 0x200)};
   // ObjectRenderer removed - use ObjectDrawer for rendering (production system)

@@ -1039,7 +1039,14 @@ void GraphicsEditor::ContributeStatus(StatusBar* status_bar) {
   status_bar->SetCustomSegment(
       "Sheet", absl::StrFormat("0x%02X", state_.current_sheet_id),
       std::move(sheet_opts));
-  status_bar->SetZoom(state_.zoom_level);
+  StatusBarSegmentOptions zoom_opts;
+  zoom_opts.tooltip =
+      "Pixel editor zoom. Click or press 0 to fit/reset; = / - / Cmd+Scroll "
+      "to zoom.";
+  zoom_opts.on_click = [this]() {
+    ResetZoom();
+  };
+  status_bar->SetZoom(state_.zoom_level, std::move(zoom_opts));
 
   if (!state_.selected_sheets.empty()) {
     status_bar->SetSelection(static_cast<int>(state_.selected_sheets.size()));
@@ -2888,6 +2895,21 @@ void GraphicsEditor::ZoomOut() {
   state_.ZoomOut();
 }
 
+void GraphicsEditor::ResetZoom() {
+  if (pixel_editor_panel_) {
+    pixel_editor_panel_->RequestActiveFit();
+  } else {
+    state_.SetZoom(4.0f);
+  }
+}
+
+bool GraphicsEditor::IsPixelEditorAtFitZoom() const {
+  if (pixel_editor_panel_) {
+    return pixel_editor_panel_->IsAtFitZoom();
+  }
+  return std::fabs(state_.zoom_level - 4.0f) <= 1e-3f;
+}
+
 void GraphicsEditor::ToggleGrid() {
   state_.show_grid = !state_.show_grid;
 }
@@ -3638,16 +3660,54 @@ void GraphicsEditor::DrawFocusedSheetCanvas(
         gui::CanvasGridSize::k8x8);
     canvas->SetGlobalScale(2.0f);
   }
+  static constexpr std::array<float, 8> kFocusedSheetZoomStops = {
+      1.0f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f, 12.0f, 16.0f};
+  auto step_sheet_zoom = [&](int dir) {
+    const float cur = canvas->global_scale();
+    if (dir > 0) {
+      for (float stop : kFocusedSheetZoomStops) {
+        if (stop > cur + 1e-3f) {
+          canvas->SetGlobalScale(stop);
+          return;
+        }
+      }
+      canvas->SetGlobalScale(kFocusedSheetZoomStops.back());
+    } else {
+      for (auto it = kFocusedSheetZoomStops.rbegin();
+           it != kFocusedSheetZoomStops.rend(); ++it) {
+        if (*it < cur - 1e-3f) {
+          canvas->SetGlobalScale(*it);
+          return;
+        }
+      }
+      canvas->SetGlobalScale(kFocusedSheetZoomStops.front());
+    }
+  };
+  bool fit_requested = false;
   ImGui::SameLine();
   if (gui::SmallIconButton(ICON_MD_ZOOM_OUT "##FocusedSheetZoomOut")) {
-    canvas->ZoomOut();
+    step_sheet_zoom(-1);
   }
-  ImGui::SetItemTooltip("%s", tr("Zoom out"));
+  ImGui::SetItemTooltip("%s", tr("Zoom out (-)"));
+  ImGui::SameLine();
+  const int zoom_x =
+      std::max(1, static_cast<int>(std::lround(canvas->global_scale())));
+  const std::string zoom_label =
+      absl::StrFormat("%dx##FocusedSheetZoomReset", zoom_x);
+  if (ImGui::SmallButton(zoom_label.c_str())) {
+    canvas->SetGlobalScale(2.0f);
+  }
+  ImGui::SetItemTooltip("%s", tr("Reset zoom to 2x (0)"));
   ImGui::SameLine();
   if (gui::SmallIconButton(ICON_MD_ZOOM_IN "##FocusedSheetZoomIn")) {
-    canvas->ZoomIn();
+    step_sheet_zoom(+1);
   }
-  ImGui::SetItemTooltip("%s", tr("Zoom in"));
+  ImGui::SetItemTooltip("%s", tr("Zoom in (=)"));
+  ImGui::SameLine();
+  if (gui::SmallIconButton(ICON_MD_FIT_SCREEN "##FocusedSheetZoomFit")) {
+    fit_requested = true;
+  }
+  ImGui::SetItemTooltip("%s", tr("Fit sheet to view (Shift+0)"));
   ImGui::SameLine();
   if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Full Graphics")) {
     SelectSheet(sheet_id);
@@ -3659,9 +3719,62 @@ void GraphicsEditor::DrawFocusedSheetCanvas(
 
   if (ImGui::BeginChild("##FocusedSheetCanvas", ImVec2(0.0f, 0.0f),
                         ImGuiChildFlags_None)) {
-    canvas->SetGridEnabled(focused_sheet_grid_);
-    canvas->Begin(ImGui::GetContentRegionAvail());
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
     auto& bmp = const_cast<gfx::Bitmap&>(sheets[sheet_id]);
+    auto apply_fit = [&]() {
+      const float bw = std::max(1.0f, static_cast<float>(bmp.width()));
+      const float bh = std::max(1.0f, static_cast<float>(bmp.height()));
+      const float raw_fit = std::min(avail.x / bw, avail.y / bh);
+      const float snapped = std::clamp(std::floor(raw_fit), 1.0f, 16.0f);
+      canvas->SetGlobalScale(snapped);
+    };
+    if (fit_requested) {
+      apply_fit();
+    }
+    auto& io = ImGui::GetIO();
+    const bool child_hovered =
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+    const bool child_focused =
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+    const bool any_popup =
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+    static std::unordered_map<uint16_t, float> sheet_wheel_residual;
+    if (child_hovered && (io.KeyCtrl || io.KeySuper) && !io.WantTextInput &&
+        !any_popup && std::fabs(io.MouseWheel) > 0.01f) {
+      float& res = sheet_wheel_residual[sheet_id];
+      if ((io.MouseWheel > 0.0f) != (res > 0.0f) && res != 0.0f) {
+        res = 0.0f;
+      }
+      res += io.MouseWheel;
+      const int steps = static_cast<int>(std::trunc(res));
+      if (steps != 0) {
+        res -= static_cast<float>(steps);
+        for (int i = 0; i < std::abs(steps); ++i) {
+          step_sheet_zoom(steps > 0 ? +1 : -1);
+        }
+      }
+      io.MouseWheel = 0.0f;
+      io.MouseWheelH = 0.0f;
+    }
+    if (child_focused && !io.WantTextInput && !any_popup && !io.KeyAlt &&
+        !io.KeyCtrl && !io.KeySuper) {
+      if (ImGui::IsKeyPressed(ImGuiKey_Equal, false) ||
+          ImGui::IsKeyPressed(ImGuiKey_KeypadAdd, false)) {
+        step_sheet_zoom(+1);
+      } else if (ImGui::IsKeyPressed(ImGuiKey_Minus, false) ||
+                 ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract, false)) {
+        step_sheet_zoom(-1);
+      } else if (ImGui::IsKeyPressed(ImGuiKey_0, false) ||
+                 ImGui::IsKeyPressed(ImGuiKey_Keypad0, false)) {
+        if (io.KeyShift) {
+          apply_fit();
+        } else {
+          canvas->SetGlobalScale(2.0f);
+        }
+      }
+    }
+    canvas->SetGridEnabled(focused_sheet_grid_);
+    canvas->Begin(avail);
     canvas->DrawBitmap(bmp, 0, 0, canvas->global_scale());
     canvas->End();
   }

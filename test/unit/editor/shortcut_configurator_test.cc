@@ -215,14 +215,24 @@ TEST_F(ShortcutConfiguratorTest, DefaultBindingsHaveNoUnintendedConflicts) {
             (std::vector<ImGuiKey>{ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_Z}));
 
   // Graphics tool, zoom and grid keys are dispatched to the graphics editor
-  // and owned by it, so B, =, - and G never collide with the overworld.
+  // and owned by it, so B, =, -, 0 and G never collide with the overworld.
   for (const char* id :
        {"graphics.tool.pencil", "graphics.tool.select", "graphics.zoom_in",
-        "graphics.zoom_out", "graphics.toggle_grid"}) {
+        "graphics.zoom_out", "graphics.zoom_reset", "graphics.toggle_grid"}) {
     const Shortcut* graphics = shortcuts.FindShortcut(id);
     ASSERT_NE(graphics, nullptr) << id;
     ASSERT_TRUE(graphics->editor_type.has_value()) << id;
     EXPECT_EQ(*graphics->editor_type, EditorType::kGraphics) << id;
+  }
+
+  // Dungeon zoom keys are scoped to Dungeon so they mirror Overworld without
+  // conflicting across editors.
+  for (const char* id : {"dungeon.zoom_in", "dungeon.zoom_out",
+                         "dungeon.zoom_reset", "dungeon.zoom_fit"}) {
+    const Shortcut* dungeon = shortcuts.FindShortcut(id);
+    ASSERT_NE(dungeon, nullptr) << id;
+    ASSERT_TRUE(dungeon->editor_type.has_value()) << id;
+    EXPECT_EQ(*dungeon->editor_type, EditorType::kDungeon) << id;
   }
 
   // Editor tool keys are owned by their editor.

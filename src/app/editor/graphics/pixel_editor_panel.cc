@@ -2619,6 +2619,21 @@ void PixelEditorPanel::RequestActiveFit() {
   }
 }
 
+bool PixelEditorPanel::IsAtFitZoom() const {
+  const float current = ActiveZoom();
+  if (!last_canvas_geometry_valid_ || last_canvas_inner_size_.x <= 1.0f ||
+      last_canvas_inner_size_.y <= 1.0f) {
+    return std::fabs(current - 4.0f) <= 1e-3f;
+  }
+  const float w = static_cast<float>(std::max(1, ActiveCanvasWidth()));
+  const float h = static_cast<float>(std::max(1, ActiveCanvasHeight()));
+  const float fit_zoom =
+      std::clamp(std::floor(std::min(last_canvas_inner_size_.x / w,
+                                     last_canvas_inner_size_.y / h)),
+                 1.0f, 16.0f);
+  return std::fabs(current - fit_zoom) <= 1e-3f;
+}
+
 void PixelEditorPanel::DrawPoppedOutCanvases() {
   if (state_->requested_popout_sheet.has_value()) {
     const uint16_t req_sheet = *state_->requested_popout_sheet;

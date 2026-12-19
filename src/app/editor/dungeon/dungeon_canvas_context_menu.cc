@@ -76,26 +76,14 @@ void DungeonCanvasViewer::AddLoadedRoomContextMenuItems(int room_id) {
   gui::CanvasMenuItem view;
   view.label = "View";
   view.icon = ICON_MD_VISIBILITY;
-  view.subitems.emplace_back("Fit room", ICON_MD_FIT_SCREEN, [this, room_id] {
-    if (auto* bitmap = PrepareRoomCompositeBitmap(room_id)) {
-      canvas_.SetZoomToFit(*bitmap);
-      room_viewport_auto_fit_ = true;
-      room_viewport_last_scale_ = canvas_.global_scale();
-    }
-  });
+  view.subitems.emplace_back("Fit room", ICON_MD_FIT_SCREEN,
+                             [this] { FitRoomToViewport(); });
   view.subitems.emplace_back("Reset zoom (100%)", ICON_MD_CENTER_FOCUS_STRONG,
-                             [this] {
-                               room_viewport_auto_fit_ = false;
-                               canvas_.set_global_scale(1.0f);
-                             });
-  view.subitems.emplace_back("Zoom in", ICON_MD_ZOOM_IN, [this] {
-    room_viewport_auto_fit_ = false;
-    canvas_.ZoomIn();
-  });
-  view.subitems.emplace_back("Zoom out", ICON_MD_ZOOM_OUT, [this] {
-    room_viewport_auto_fit_ = false;
-    canvas_.ZoomOut();
-  });
+                             [this] { ResetRoomZoomTo100(); });
+  view.subitems.emplace_back("Zoom in", ICON_MD_ZOOM_IN,
+                             [this] { ZoomInRoom(); });
+  view.subitems.emplace_back("Zoom out", ICON_MD_ZOOM_OUT,
+                             [this] { ZoomOutRoom(); });
   view.subitems.back().separator_after = true;
 
   {

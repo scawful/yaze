@@ -1561,7 +1561,12 @@ void StatusBar::DrawZoomSegment() {
   ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
   {
     gui::ScopedTabularFont tabular;
-    gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%d%%", zoom_percent);
+    if (!zoom_options_.label_override.empty()) {
+      gui::ColoredText(zoom_options_.label_override.c_str(),
+                       gui::GetTextSecondaryVec4());
+    } else {
+      gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%d%%", zoom_percent);
+    }
   }
   ImGui::EndGroup();
 

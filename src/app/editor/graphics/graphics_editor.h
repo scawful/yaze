@@ -233,6 +233,7 @@ class GraphicsEditor : public Editor {
   }
   float PixelEditorZoom() const;
   void SetPixelEditorZoom(float zoom);
+  bool IsPixelEditorAtFitZoom() const;
   float ScratchListWidth() const;
   void SetScratchListWidth(float width);
   uint64_t sheet_edit_revision() const { return sheet_edit_revision_; }
@@ -374,6 +375,7 @@ class GraphicsEditor : public Editor {
   void SetPixelTool(PixelTool tool);
   void ZoomIn();
   void ZoomOut();
+  void ResetZoom();
   void ToggleGrid();
   void PrevSheet();
   void SelectSheet(uint16_t sheet_id);

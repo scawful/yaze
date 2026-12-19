@@ -1,6 +1,7 @@
 #include "app/editor/system/commands/shortcut_configurator.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <optional>
 #include <unordered_map>
@@ -191,6 +192,15 @@ const std::vector<EditorShortcutDef> kDungeonEditorShortcuts = {
     // Ctrl+C / Ctrl+V go through the generic Copy/Paste editor shortcuts,
     // which route to DungeonEditorV2::Copy()/Paste().
     {"dungeon.object.delete", {ImGuiKey_Delete}, "Delete selection"},
+    {"dungeon.zoom_in", {ImGuiKey_Equal}, "Zoom in"},
+    {"dungeon.zoom_in_keypad", {ImGuiKey_KeypadAdd}, "Zoom in (keypad)"},
+    {"dungeon.zoom_out", {ImGuiKey_Minus}, "Zoom out"},
+    {"dungeon.zoom_out_keypad", {ImGuiKey_KeypadSubtract}, "Zoom out (keypad)"},
+    {"dungeon.zoom_reset", {ImGuiKey_0}, "Reset room zoom to 100%"},
+    {"dungeon.zoom_reset_keypad",
+     {ImGuiKey_Keypad0},
+     "Reset room zoom to 100% (keypad)"},
+    {"dungeon.zoom_fit", {ImGuiMod_Shift, ImGuiKey_0}, "Fit room to viewport"},
 };
 
 const std::vector<EditorShortcutDef> kOverworldShortcuts = {
@@ -262,6 +272,10 @@ const std::vector<EditorShortcutDef> kGraphicsShortcuts = {
     {"graphics.zoom_out_keypad",
      {ImGuiKey_KeypadSubtract},
      "Zoom out (keypad)"},
+    {"graphics.zoom_reset", {ImGuiKey_0}, "Fit / reset pixel editor zoom"},
+    {"graphics.zoom_reset_keypad",
+     {ImGuiKey_Keypad0},
+     "Fit / reset pixel editor zoom (keypad)"},
 
     // View toggles
     {"graphics.toggle_grid", {ImGuiMod_Ctrl, ImGuiKey_G}, "Toggle grid"},
@@ -349,28 +363,59 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
       [editor_manager]() { StepUiFontScale(editor_manager, -1); },
       Shortcut::Scope::kGlobal);
 
-  RegisterIfValid(
-      shortcut_manager, "ui.font_scale_reset", {ImGuiMod_Ctrl, ImGuiKey_0},
-      [editor_manager]() {
-        if (!editor_manager || (ImGui::GetCurrentContext() != nullptr &&
-                                ImGui::GetIO().WantTextInput)) {
-          return;
+  auto reset_font_or_active_canvas_zoom = [editor_manager]() {
+    if (!editor_manager || (ImGui::GetCurrentContext() != nullptr &&
+                            ImGui::GetIO().WantTextInput)) {
+      return;
+    }
+    // When triggered from a live Cmd/Ctrl+0 keypress while a canvas editor is
+    // zoomed away from its default scale, reset the canvas zoom without
+    // clobbering the user's UI font scale. A second press (or menu/palette
+    // invocation) resets UI font scale to 1.0x as usual.
+    const bool from_live_key = ImGui::GetCurrentContext() != nullptr &&
+                               (ImGui::IsKeyPressed(ImGuiKey_0, false) ||
+                                ImGui::IsKeyPressed(ImGuiKey_Keypad0, false));
+    if (from_live_key) {
+      if (auto* active = editor_manager->GetCurrentEditor()) {
+        if (active->type() == EditorType::kOverworld) {
+          auto* ow = static_cast<OverworldEditor*>(active);
+          if (std::fabs(ow->ActiveOverworldCanvas().global_scale() - 1.0f) >
+              1e-3f) {
+            ow->SetZoomScale(1.0f);
+            return;
+          }
+        } else if (active->type() == EditorType::kDungeon) {
+          auto* dungeon = static_cast<DungeonEditorV2*>(active);
+          const bool font_is_default =
+              std::fabs(
+                  editor_manager->user_settings().prefs().font_global_scale -
+                  1.0f) <= 1e-3f;
+          if (auto* viewer = dungeon->ActiveRoomViewer();
+              viewer != nullptr &&
+              std::fabs(viewer->canvas().global_scale() - 1.0f) > 1e-3f &&
+              (!viewer->is_room_viewport_auto_fit() || font_is_default)) {
+            dungeon->ResetZoom();
+            return;
+          }
+        } else if (active->type() == EditorType::kGraphics) {
+          auto* gfx = static_cast<GraphicsEditor*>(active);
+          if (!gfx->IsPixelEditorAtFitZoom()) {
+            gfx->ResetZoom();
+            return;
+          }
         }
-        editor_manager->SetFontGlobalScale(1.0f);
-      },
-      Shortcut::Scope::kGlobal);
+      }
+    }
+    editor_manager->SetFontGlobalScale(1.0f);
+  };
 
-  RegisterIfValid(
-      shortcut_manager, "ui.font_scale_reset_keypad",
-      {ImGuiMod_Ctrl, ImGuiKey_Keypad0},
-      [editor_manager]() {
-        if (!editor_manager || (ImGui::GetCurrentContext() != nullptr &&
-                                ImGui::GetIO().WantTextInput)) {
-          return;
-        }
-        editor_manager->SetFontGlobalScale(1.0f);
-      },
-      Shortcut::Scope::kGlobal);
+  RegisterIfValid(shortcut_manager, "ui.font_scale_reset",
+                  {ImGuiMod_Ctrl, ImGuiKey_0}, reset_font_or_active_canvas_zoom,
+                  Shortcut::Scope::kGlobal);
+
+  RegisterIfValid(shortcut_manager, "ui.font_scale_reset_keypad",
+                  {ImGuiMod_Ctrl, ImGuiKey_Keypad0},
+                  reset_font_or_active_canvas_zoom, Shortcut::Scope::kGlobal);
 
   RegisterIfValid(
       shortcut_manager, "Open", {ImGuiMod_Ctrl, ImGuiKey_O},
@@ -708,6 +753,17 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
             } else if (id == "dungeon.object.delete_tool" ||
                        id == "dungeon.object.delete") {
               dungeon_editor->QueueRoomCanvasDeleteShortcut();
+            } else if (id == "dungeon.zoom_in" ||
+                       id == "dungeon.zoom_in_keypad") {
+              dungeon_editor->ZoomIn();
+            } else if (id == "dungeon.zoom_out" ||
+                       id == "dungeon.zoom_out_keypad") {
+              dungeon_editor->ZoomOut();
+            } else if (id == "dungeon.zoom_reset" ||
+                       id == "dungeon.zoom_reset_keypad") {
+              dungeon_editor->ResetZoom();
+            } else if (id == "dungeon.zoom_fit") {
+              dungeon_editor->ZoomToFit();
             }
           },
           EditorType::kDungeon);
@@ -832,6 +888,9 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
             } else if (id == "graphics.zoom_out" ||
                        id == "graphics.zoom_out_keypad") {
               graphics_editor->ZoomOut();
+            } else if (id == "graphics.zoom_reset" ||
+                       id == "graphics.zoom_reset_keypad") {
+              graphics_editor->ResetZoom();
             } else if (id == "graphics.toggle_grid") {
               graphics_editor->ToggleGrid();
             } else if (id == "graphics.capture_scratch") {

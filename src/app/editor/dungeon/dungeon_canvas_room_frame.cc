@@ -2,6 +2,7 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
@@ -14,7 +15,62 @@ namespace {
 
 using namespace dungeon_ui;  // NOLINT(google-build-using-namespace)
 
+constexpr std::array<float, 15> kDungeonRoomZoomStops = {
+    0.25f, 0.33f, 0.5f, 0.67f, 0.75f, 0.85f, 1.0f, 1.25f,
+    1.5f,  1.75f, 2.0f, 2.5f,  3.0f,  4.0f,  5.0f};
+constexpr float kDungeonRoomWheelZoomUnitsPerStep = 1.0f;
+constexpr float kDungeonRoomWheelZoomIdleResetSec = 0.35f;
+
+float StepDungeonRoomZoom(float current, int direction) {
+  constexpr float kEps = 1e-3f;
+  if (direction > 0) {
+    for (float stop : kDungeonRoomZoomStops) {
+      if (stop > current + kEps) {
+        return stop;
+      }
+    }
+    return kDungeonRoomZoomStops.back();
+  }
+  for (auto it = kDungeonRoomZoomStops.rbegin();
+       it != kDungeonRoomZoomStops.rend(); ++it) {
+    if (*it < current - kEps) {
+      return *it;
+    }
+  }
+  return kDungeonRoomZoomStops.front();
+}
+
 }  // namespace
+
+void DungeonCanvasViewer::ZoomInRoom() {
+  room_viewport_auto_fit_ = false;
+  const float next = StepDungeonRoomZoom(canvas_.global_scale(), +1);
+  canvas_.set_global_scale(next);
+  room_viewport_last_scale_ = canvas_.global_scale();
+}
+
+void DungeonCanvasViewer::ZoomOutRoom() {
+  room_viewport_auto_fit_ = false;
+  const float next = StepDungeonRoomZoom(canvas_.global_scale(), -1);
+  canvas_.set_global_scale(next);
+  room_viewport_last_scale_ = canvas_.global_scale();
+}
+
+void DungeonCanvasViewer::ResetRoomZoomTo100() {
+  room_viewport_auto_fit_ = false;
+  canvas_.set_global_scale(1.0f);
+  room_viewport_last_scale_ = canvas_.global_scale();
+}
+
+void DungeonCanvasViewer::FitRoomToViewport() {
+  room_viewport_auto_fit_ = true;
+  if (current_room_id_ >= 0) {
+    if (auto* bitmap = PrepareRoomCompositeBitmap(current_room_id_)) {
+      canvas_.SetZoomToFit(*bitmap);
+      room_viewport_last_scale_ = canvas_.global_scale();
+    }
+  }
+}
 
 bool DungeonCanvasViewer::ValidateRoomCanvasRequest(int room_id) {
   const int room_count =
@@ -91,26 +147,62 @@ void DungeonCanvasViewer::UpdateRoomCanvasViewport(ImVec2 viewport_size) {
 void DungeonCanvasViewer::HandleRoomCanvasNavigation(
     gui::CanvasRuntime& canvas_rt) {
   auto& io = ImGui::GetIO();
+  bool had_zoom_wheel = false;
   if (canvas_rt.hovered && (io.MouseWheel != 0 || io.MouseWheelH != 0)) {
-    const auto interaction_mode = object_interaction_.mode_manager().GetMode();
-    const bool tool_active =
-        crumble_floor_view_.rehearsing() ||
-        IsPreviewingRoomState(current_room_id_) || annotation_tool_.active() ||
-        interaction_mode == InteractionMode::PaintCollision ||
-        interaction_mode == InteractionMode::PaintWaterFill ||
-        (minecart_track_panel_ &&
-         (minecart_track_panel_->canvas_editing() ||
-          minecart_track_panel_->collision_stamping() ||
-          minecart_track_panel_->placement_brush()));
-    const bool resize_object =
-        object_interaction_enabled_ && !tool_active &&
-        (!object_interaction_.GetSelectedObjectIndices().empty() ||
-         object_interaction_.entity_coordinator().IsPlacementActive());
-    if (resize_object) {
-      object_interaction_.HandleScrollWheelResize();
+    const bool any_popup =
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+    const bool zoom_modifier = io.KeyCtrl || io.KeySuper;
+    if (zoom_modifier && !io.WantTextInput && !any_popup &&
+        std::fabs(io.MouseWheel) > 0.01f) {
+      had_zoom_wheel = true;
+      room_wheel_zoom_idle_seconds_ = 0.0f;
+      if ((io.MouseWheel > 0.0f) != (room_wheel_zoom_residual_ > 0.0f) &&
+          room_wheel_zoom_residual_ != 0.0f) {
+        room_wheel_zoom_residual_ = 0.0f;
+      }
+      room_wheel_zoom_residual_ += io.MouseWheel;
+      const int steps = static_cast<int>(std::trunc(
+          room_wheel_zoom_residual_ / kDungeonRoomWheelZoomUnitsPerStep));
+      if (steps != 0) {
+        room_wheel_zoom_residual_ -= steps * kDungeonRoomWheelZoomUnitsPerStep;
+        const int count = std::abs(steps);
+        for (int i = 0; i < count; ++i) {
+          if (steps > 0) {
+            ZoomInRoom();
+          } else {
+            ZoomOutRoom();
+          }
+        }
+      }
+    } else {
+      const auto interaction_mode =
+          object_interaction_.mode_manager().GetMode();
+      const bool tool_active =
+          crumble_floor_view_.rehearsing() ||
+          IsPreviewingRoomState(current_room_id_) ||
+          annotation_tool_.active() ||
+          interaction_mode == InteractionMode::PaintCollision ||
+          interaction_mode == InteractionMode::PaintWaterFill ||
+          (minecart_track_panel_ &&
+           (minecart_track_panel_->canvas_editing() ||
+            minecart_track_panel_->collision_stamping() ||
+            minecart_track_panel_->placement_brush()));
+      const bool resize_object =
+          object_interaction_enabled_ && !tool_active &&
+          (!object_interaction_.GetSelectedObjectIndices().empty() ||
+           object_interaction_.entity_coordinator().IsPlacementActive());
+      if (resize_object) {
+        object_interaction_.HandleScrollWheelResize();
+      }
     }
     io.MouseWheel = 0;
     io.MouseWheelH = 0;
+  }
+  if (!had_zoom_wheel) {
+    room_wheel_zoom_idle_seconds_ += io.DeltaTime;
+    if (room_wheel_zoom_idle_seconds_ >= kDungeonRoomWheelZoomIdleResetSec) {
+      room_wheel_zoom_residual_ = 0.0f;
+    }
   }
 
   // Normal room view stays centered, including explicit zoom and restored

@@ -3932,18 +3932,35 @@ void OverworldEditor::DrawFocusedMapCanvas(
         absl::StrFormat("FocusedOwMap_%d", map_id), ImVec2(512.0f, 512.0f),
         gui::CanvasGridSize::k32x32);
   }
+  auto step_map_zoom = [&](int steps) {
+    canvas->set_global_scale(NextOverworldZoomStop(
+        canvas->global_scale(), steps, 0.25f, kOverworldMaxZoom));
+  };
+  bool fit_requested = false;
   ImGui::SameLine();
   if (gui::SmallIconButton(ICON_MD_ZOOM_OUT "##FocusedOwZoomOut")) {
-    canvas->ZoomOut();
+    step_map_zoom(-1);
   }
+  ImGui::SetItemTooltip("%s", tr("Zoom out (-)"));
   ImGui::SameLine();
-  if (ImGui::SmallButton("1:1##FocusedOwZoomReset")) {
+  const int zoom_pct =
+      static_cast<int>(std::lround(canvas->global_scale() * 100.0f));
+  const std::string zoom_label =
+      absl::StrFormat("%d%%##FocusedOwZoomReset", zoom_pct);
+  if (ImGui::SmallButton(zoom_label.c_str())) {
     canvas->set_global_scale(kOverworldDefaultZoom);
   }
+  ImGui::SetItemTooltip("%s", tr("Reset zoom to 100%% (0)"));
   ImGui::SameLine();
   if (gui::SmallIconButton(ICON_MD_ZOOM_IN "##FocusedOwZoomIn")) {
-    canvas->ZoomIn();
+    step_map_zoom(+1);
   }
+  ImGui::SetItemTooltip("%s", tr("Zoom in (=)"));
+  ImGui::SameLine();
+  if (gui::SmallIconButton(ICON_MD_FIT_SCREEN "##FocusedOwZoomFit")) {
+    fit_requested = true;
+  }
+  ImGui::SetItemTooltip("%s", tr("Fit map to view (Shift+0)"));
   ImGui::SameLine();
   if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Full Overworld")) {
     JumpToMap(map_id);
@@ -3964,8 +3981,59 @@ void OverworldEditor::DrawFocusedMapCanvas(
   }
   if (ImGui::BeginChild("##FocusedMapCanvas", ImVec2(0.0f, 0.0f),
                         ImGuiChildFlags_None)) {
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    auto apply_fit = [&]() {
+      const float side = std::max(1.0f, std::min(avail.x, avail.y));
+      canvas->set_global_scale(
+          std::clamp(side / static_cast<float>(kOverworldMapSize), 0.25f,
+                     kOverworldMaxZoom));
+    };
+    if (fit_requested) {
+      apply_fit();
+    }
+    auto& io = ImGui::GetIO();
+    const bool child_hovered =
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+    const bool child_focused =
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+    const bool any_popup =
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+    static std::unordered_map<int, float> map_wheel_residual;
+    if (child_hovered && (io.KeyCtrl || io.KeySuper) && !io.WantTextInput &&
+        !any_popup && std::fabs(io.MouseWheel) > 0.01f) {
+      float& res = map_wheel_residual[map_id];
+      if ((io.MouseWheel > 0.0f) != (res > 0.0f) && res != 0.0f) {
+        res = 0.0f;
+      }
+      res += io.MouseWheel;
+      const int steps =
+          static_cast<int>(std::trunc(res / kOverworldWheelZoomUnitsPerStep));
+      if (steps != 0) {
+        res -= static_cast<float>(steps) * kOverworldWheelZoomUnitsPerStep;
+        step_map_zoom(steps);
+      }
+      io.MouseWheel = 0.0f;
+      io.MouseWheelH = 0.0f;
+    }
+    if (child_focused && !io.WantTextInput && !any_popup && !io.KeyAlt &&
+        !io.KeyCtrl && !io.KeySuper) {
+      if (ImGui::IsKeyPressed(ImGuiKey_Equal, false) ||
+          ImGui::IsKeyPressed(ImGuiKey_KeypadAdd, false)) {
+        step_map_zoom(+1);
+      } else if (ImGui::IsKeyPressed(ImGuiKey_Minus, false) ||
+                 ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract, false)) {
+        step_map_zoom(-1);
+      } else if (ImGui::IsKeyPressed(ImGuiKey_0, false) ||
+                 ImGui::IsKeyPressed(ImGuiKey_Keypad0, false)) {
+        if (io.KeyShift) {
+          apply_fit();
+        } else {
+          canvas->set_global_scale(kOverworldDefaultZoom);
+        }
+      }
+    }
     canvas->SetGridEnabled(focused_map_grid_);
-    canvas->Begin(ImGui::GetContentRegionAvail());
+    canvas->Begin(avail);
     canvas->DrawBitmap(*const_cast<gfx::Bitmap*>(bmp), 0, 0,
                        canvas->global_scale());
     canvas->End();

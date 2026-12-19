@@ -2827,9 +2827,7 @@ void DungeonEditorV2::DrawStandaloneRoomActionStrip(
     place_item(visible_label);
     gui::DisabledScope disabled(viewer == nullptr);
     if (ImGui::Button(btn_label.c_str()) && viewer != nullptr) {
-      if (auto* bitmap = viewer->PrepareRoomCompositeBitmap(room_id)) {
-        viewer->canvas().SetZoomToFit(*bitmap);
-      }
+      viewer->FitRoomToViewport();
     }
     track_item_edge();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {

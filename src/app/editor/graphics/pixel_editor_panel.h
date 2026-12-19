@@ -204,6 +204,8 @@ class PixelEditorPanel : public WindowContent {
   }
   float zoom_level() const { return state_ ? state_->zoom_level : 4.0f; }
   void set_zoom_level(float zoom);
+  void RequestActiveFit();
+  bool IsAtFitZoom() const;
   bool live_preview_enabled() const { return live_preview_enabled_; }
   void set_live_preview_enabled(bool enabled);
   void SetLivePreviewChangedCallback(std::function<void(bool)> callback) {
@@ -345,7 +347,6 @@ class PixelEditorPanel : public WindowContent {
   void DrawPoppedOutCanvases();
   float ActiveZoom() const;
   void SetActiveZoom(float zoom);
-  void RequestActiveFit();
   gui::Canvas& ActiveCanvas() {
     return active_canvas_ ? *active_canvas_ : canvas_;
   }

@@ -29,6 +29,9 @@ namespace editor {
 struct StatusBarSegmentOptions {
   std::function<void()> on_click;
   std::string tooltip;
+  // Optional display override for segments with a formatted default (e.g.
+  // "Fit (156%)" for the zoom segment).
+  std::string label_override;
 };
 
 /**

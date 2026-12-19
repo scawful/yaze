@@ -191,6 +191,46 @@ void DungeonEditorV2::OpenSheetInGraphicsEditor(int sheet_id,
   }
 }
 
+DungeonCanvasViewer* DungeonEditorV2::ActiveRoomViewer() {
+  if (IsWorkbenchWorkflowEnabled()) {
+    return workbench_viewer_.get();
+  }
+  const int room_id =
+      (focused_standalone_room_.has_value() && *focused_standalone_room_ >= 0)
+          ? *focused_standalone_room_
+          : current_room_id();
+  if (room_id >= 0) {
+    if (auto* viewer = room_viewers_.Get(room_id)) {
+      return viewer->get();
+    }
+  }
+  return nullptr;
+}
+
+void DungeonEditorV2::ZoomIn() {
+  if (auto* viewer = ActiveRoomViewer()) {
+    viewer->ZoomInRoom();
+  }
+}
+
+void DungeonEditorV2::ZoomOut() {
+  if (auto* viewer = ActiveRoomViewer()) {
+    viewer->ZoomOutRoom();
+  }
+}
+
+void DungeonEditorV2::ResetZoom() {
+  if (auto* viewer = ActiveRoomViewer()) {
+    viewer->ResetRoomZoomTo100();
+  }
+}
+
+void DungeonEditorV2::ZoomToFit() {
+  if (auto* viewer = ActiveRoomViewer()) {
+    viewer->FitRoomToViewport();
+  }
+}
+
 void DungeonEditorV2::ContributeStatus(StatusBar* status_bar) {
   if (!status_bar)
     return;
@@ -229,16 +269,31 @@ void DungeonEditorV2::ContributeStatus(StatusBar* status_bar) {
                                  std::move(current_room_opts));
   }
 
-  DungeonCanvasViewer* current_viewer = nullptr;
-  if (IsWorkbenchWorkflowEnabled()) {
-    current_viewer = workbench_viewer_.get();
-  } else if (room_id >= 0) {
-    if (auto* viewer = room_viewers_.Get(room_id)) {
-      current_viewer = viewer->get();
-    }
-  }
+  DungeonCanvasViewer* current_viewer = ActiveRoomViewer();
   if (current_viewer != nullptr) {
-    status_bar->SetZoom(current_viewer->canvas().global_scale());
+    const float scale = current_viewer->canvas().global_scale();
+    const int zoom_pct = static_cast<int>(std::lround(scale * 100.0f));
+    const bool auto_fit = current_viewer->is_room_viewport_auto_fit();
+    StatusBarSegmentOptions zoom_opts;
+    if (auto_fit) {
+      zoom_opts.label_override = absl::StrFormat("Fit (%d%%)", zoom_pct);
+      zoom_opts.tooltip = absl::StrFormat(
+          "Room zoom: Auto-Fit (%d%%). Click or press 0 for 100%% (1:1); "
+          "= / - / Cmd+Scroll to zoom.",
+          zoom_pct);
+      zoom_opts.on_click = [this]() {
+        ResetZoom();
+      };
+    } else {
+      zoom_opts.tooltip = absl::StrFormat(
+          "Room zoom: %d%% (manual). Click or press Shift+0 to Fit room; "
+          "0 for 100%%; = / - / Cmd+Scroll to zoom.",
+          zoom_pct);
+      zoom_opts.on_click = [this]() {
+        ZoomToFit();
+      };
+    }
+    status_bar->SetZoom(scale, std::move(zoom_opts));
   }
 
   StatusBarSegmentOptions mode_opts;
