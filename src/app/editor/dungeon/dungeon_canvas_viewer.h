@@ -894,6 +894,14 @@ class DungeonCanvasViewer {
   // Canvas access
   gui::Canvas& canvas() { return canvas_; }
   const gui::Canvas& canvas() const { return canvas_; }
+  bool is_room_viewport_auto_fit() const {
+    if (room_viewport_last_scale_ < 0.0f) {
+      return std::abs(canvas_.global_scale() - 1.0f) < 0.0001f;
+    }
+    return room_viewport_auto_fit_ &&
+           std::abs(canvas_.global_scale() - room_viewport_last_scale_) <=
+               0.0001f;
+  }
   gfx::Bitmap* PrepareRoomCompositeBitmap(int room_id);
 
   // Object interaction access

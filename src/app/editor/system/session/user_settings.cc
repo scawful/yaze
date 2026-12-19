@@ -370,6 +370,20 @@ absl::Status LoadPreferencesFromIni(const std::filesystem::path& path,
       prefs->backup_before_save = (val == "1");
     } else if (key == "default_editor") {
       prefs->default_editor = to_int(val, prefs->default_editor);
+    } else if (key == "remember_canvas_zoom") {
+      prefs->remember_canvas_zoom = (val == "1");
+    }
+    // Main Window Geometry
+    else if (key == "window_width") {
+      prefs->window_width = std::max(0, to_int(val, prefs->window_width));
+    } else if (key == "window_height") {
+      prefs->window_height = std::max(0, to_int(val, prefs->window_height));
+    } else if (key == "window_x") {
+      prefs->window_x = to_int(val, prefs->window_x);
+    } else if (key == "window_y") {
+      prefs->window_y = to_int(val, prefs->window_y);
+    } else if (key == "window_maximized") {
+      prefs->window_maximized = (val == "1");
     }
     // Performance
     else if (key == "vsync") {
@@ -584,6 +598,19 @@ absl::Status SavePreferencesToIni(const std::filesystem::path& path,
   // Editor Behavior
   ss << "backup_before_save=" << (prefs.backup_before_save ? 1 : 0) << "\n";
   ss << "default_editor=" << prefs.default_editor << "\n";
+  ss << "remember_canvas_zoom=" << (prefs.remember_canvas_zoom ? 1 : 0) << "\n";
+
+  // Main Window Geometry
+  if (prefs.window_width > 0 && prefs.window_height > 0) {
+    ss << "window_width=" << prefs.window_width << "\n";
+    ss << "window_height=" << prefs.window_height << "\n";
+  }
+  if (prefs.window_x != UserSettings::Preferences::kWindowPosUndefined &&
+      prefs.window_y != UserSettings::Preferences::kWindowPosUndefined) {
+    ss << "window_x=" << prefs.window_x << "\n";
+    ss << "window_y=" << prefs.window_y << "\n";
+  }
+  ss << "window_maximized=" << (prefs.window_maximized ? 1 : 0) << "\n";
 
   // Performance
   ss << "vsync=" << (prefs.vsync ? 1 : 0) << "\n";
@@ -1027,6 +1054,8 @@ absl::Status LoadPreferencesFromJson(const std::filesystem::path& path,
     prefs->backup_before_save =
         e.value("backup_before_save", prefs->backup_before_save);
     prefs->default_editor = e.value("default_editor", prefs->default_editor);
+    prefs->remember_canvas_zoom =
+        e.value("remember_canvas_zoom", prefs->remember_canvas_zoom);
     {
       std::string side =
           e.value("dungeon_inspector_side", prefs->dungeon_inspector_side);
@@ -1034,6 +1063,19 @@ absl::Status LoadPreferencesFromJson(const std::filesystem::path& path,
     }
     prefs->overworld_unified_world_mask = SanitizeOverworldWorldMask(e.value(
         "overworld_unified_world_mask", prefs->overworld_unified_world_mask));
+  }
+
+  if (root.contains("window") && root["window"].is_object()) {
+    const auto& w = root["window"];
+    prefs->window_width = std::max(0, w.value("width", prefs->window_width));
+    prefs->window_height = std::max(0, w.value("height", prefs->window_height));
+    if (w.contains("x") && w["x"].is_number_integer()) {
+      prefs->window_x = w["x"].get<int>();
+    }
+    if (w.contains("y") && w["y"].is_number_integer()) {
+      prefs->window_y = w["y"].get<int>();
+    }
+    prefs->window_maximized = w.value("maximized", prefs->window_maximized);
   }
 
   if (root.contains("performance")) {
@@ -1398,9 +1440,24 @@ absl::Status SavePreferencesToJson(const std::filesystem::path& path,
   root["editor"] = {
       {"backup_before_save", prefs.backup_before_save},
       {"default_editor", prefs.default_editor},
+      {"remember_canvas_zoom", prefs.remember_canvas_zoom},
       {"dungeon_inspector_side", prefs.dungeon_inspector_side},
       {"overworld_unified_world_mask", prefs.overworld_unified_world_mask},
   };
+
+  json window_json = {
+      {"maximized", prefs.window_maximized},
+  };
+  if (prefs.window_width > 0 && prefs.window_height > 0) {
+    window_json["width"] = prefs.window_width;
+    window_json["height"] = prefs.window_height;
+  }
+  if (prefs.window_x != UserSettings::Preferences::kWindowPosUndefined &&
+      prefs.window_y != UserSettings::Preferences::kWindowPosUndefined) {
+    window_json["x"] = prefs.window_x;
+    window_json["y"] = prefs.window_y;
+  }
+  root["window"] = std::move(window_json);
 
   root["performance"] = {
       {"vsync", prefs.vsync},

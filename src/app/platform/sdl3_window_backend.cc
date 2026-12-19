@@ -7,6 +7,8 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
+
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
 #include "app/gfx/resource/arena.h"
@@ -150,19 +152,55 @@ absl::Status SDL3WindowBackend::Initialize(const WindowConfig& config) {
         absl::StrFormat("SDL_Init failed: %s", SDL_GetError()));
   }
 
-  // Determine window size
+  // Determine window size and placement.
+  constexpr int kMinWindowWidth = 640;
+  constexpr int kMinWindowHeight = 480;
   int screen_width = config.width;
   int screen_height = config.height;
+  bool restore_pos = false;
+  int window_x = 0;
+  int window_y = 0;
 
-  if (screen_width == 0 || screen_height == 0) {
-    // Auto-detect from display
-    // SDL3 uses SDL_GetPrimaryDisplay() and SDL_GetCurrentDisplayMode()
-    SDL_DisplayID display_id = SDL_GetPrimaryDisplay();
-    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(display_id);
+  SDL_Rect target_bounds{};
+  bool has_target_bounds = false;
+  const bool has_saved_pos = config.x != WindowConfig::kPositionUndefined &&
+                             config.y != WindowConfig::kPositionUndefined;
+  if (has_saved_pos) {
+    int count = 0;
+    SDL_DisplayID* displays = SDL_GetDisplays(&count);
+    const int probe_w =
+        screen_width > 0 ? std::max(kMinWindowWidth, screen_width) : 1280;
+    for (int i = 0; displays != nullptr && i < count; ++i) {
+      SDL_Rect b{};
+      if (!SDL_GetDisplayUsableBounds(displays[i], &b) &&
+          !SDL_GetDisplayBounds(displays[i], &b)) {
+        continue;
+      }
+      const bool horiz_ok =
+          (config.x + probe_w > b.x + 64) && (config.x < b.x + b.w - 64);
+      const bool vert_ok = (config.y >= b.y) && (config.y < b.y + b.h - 48);
+      if (horiz_ok && vert_ok) {
+        target_bounds = b;
+        has_target_bounds = true;
+        window_x = config.x;
+        window_y = config.y;
+        restore_pos = true;
+        break;
+      }
+    }
+    SDL_free(displays);
+  }
 
-    if (mode) {
-      screen_width = static_cast<int>(mode->w * config.display_scale);
-      screen_height = static_cast<int>(mode->h * config.display_scale);
+  if (!has_target_bounds) {
+    const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+    has_target_bounds = SDL_GetDisplayUsableBounds(primary, &target_bounds) ||
+                        SDL_GetDisplayBounds(primary, &target_bounds);
+  }
+
+  if (screen_width <= 0 || screen_height <= 0) {
+    if (has_target_bounds) {
+      screen_width = static_cast<int>(target_bounds.w * config.display_scale);
+      screen_height = static_cast<int>(target_bounds.h * config.display_scale);
     } else {
       // Fallback to reasonable defaults
       screen_width = 1280;
@@ -171,6 +209,13 @@ absl::Status SDL3WindowBackend::Initialize(const WindowConfig& config) {
                "Failed to get display mode, using defaults: %dx%d",
                screen_width, screen_height);
     }
+  }
+
+  screen_width = std::max(kMinWindowWidth, screen_width);
+  screen_height = std::max(kMinWindowHeight, screen_height);
+  if (has_target_bounds) {
+    screen_width = std::min(screen_width, target_bounds.w);
+    screen_height = std::min(screen_height, target_bounds.h);
   }
 
   // Build window flags
@@ -201,6 +246,10 @@ absl::Status SDL3WindowBackend::Initialize(const WindowConfig& config) {
     SDL_Quit();
     return absl::InternalError(
         absl::StrFormat("SDL_CreateWindow failed: %s", SDL_GetError()));
+  }
+
+  if (restore_pos && !config.maximized && !config.fullscreen) {
+    SDL_SetWindowPosition(raw_window, window_x, window_y);
   }
 
   window_ = std::unique_ptr<SDL_Window, SDL3WindowDeleter>(raw_window);
@@ -479,6 +528,13 @@ void SDL3WindowBackend::SetSize(int width, int height) {
   if (window_) {
     SDL_SetWindowSize(window_.get(), width, height);
   }
+}
+
+bool SDL3WindowBackend::GetPosition(int* x, int* y) const {
+  if (!window_) {
+    return false;
+  }
+  return SDL_GetWindowPosition(window_.get(), x, y);
 }
 
 std::string SDL3WindowBackend::GetTitle() const {

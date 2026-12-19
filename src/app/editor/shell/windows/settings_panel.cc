@@ -1650,6 +1650,18 @@ void SettingsPanel::DrawEditorBehavior() {
   ImGui::TextDisabled(
       "%s", tr("Opens after a ROM or project loads. None shows the picker."));
 
+  if (ImGui::Checkbox(tr("Remember Overworld & Dungeon zoom across restarts"),
+                      &user_settings_->prefs().remember_canvas_zoom)) {
+    user_settings_->Save();
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "%s",
+        tr("When disabled (default), Overworld opens at 100%% (1:1 true size) "
+           "and Dungeon rooms auto-fit the viewport instead of inheriting the "
+           "previous session's zoom."));
+  }
+
   ImGui::Spacing();
   ImGui::Text(tr("%s Sprite Names"), ICON_MD_LABEL);
   ImGui::Separator();

@@ -385,7 +385,12 @@ void SaveViewPrefsIfDirty(ViewPrefsRuntime& rt, bool force_flush) {
   rt.dirty = false;
 }
 
-void ApplyViewPrefsToOverworld(ViewPrefsRuntime& rt,
+bool ShouldRememberCanvasZoom(const EditorManager& manager) {
+  return manager.user_settings().prefs().remember_canvas_zoom;
+}
+
+void ApplyViewPrefsToOverworld(const EditorManager& manager,
+                               ViewPrefsRuntime& rt,
                                SessionViewPrefsState& sstate,
                                RomSession* session) {
   if (!session) {
@@ -402,7 +407,8 @@ void ApplyViewPrefsToOverworld(ViewPrefsRuntime& rt,
     return;
   }
   sstate.applied_overworld = ow;
-  if (!sstate.suppress_overworld_apply && rt.prefs.overworld_zoom.has_value()) {
+  if (ShouldRememberCanvasZoom(manager) && !sstate.suppress_overworld_apply &&
+      rt.prefs.overworld_zoom.has_value()) {
     const float zoom =
         ViewPreferences::ClampOverworldZoom(*rt.prefs.overworld_zoom);
     ow->ow_map_canvas().set_global_scale(zoom);
@@ -444,12 +450,14 @@ void ApplyViewPrefsToDungeon(EditorManager& manager, ViewPrefsRuntime& rt,
     return;
   }
 
+  const bool remember_zoom = ShouldRememberCanvasZoom(manager);
   auto seed_viewer = [&](DungeonCanvasViewer* viewer) {
     if (!viewer || sstate.seeded_dungeon_viewers.contains(viewer)) {
       return;
     }
     sstate.seeded_dungeon_viewers.insert(viewer);
-    if (!sstate.suppress_dungeon_apply && rt.prefs.dungeon_zoom.has_value()) {
+    if (remember_zoom && !sstate.suppress_dungeon_apply &&
+        rt.prefs.dungeon_zoom.has_value()) {
       const float zoom =
           ViewPreferences::ClampDungeonZoom(*rt.prefs.dungeon_zoom);
       viewer->canvas().set_global_scale(zoom);
@@ -516,7 +524,7 @@ void ApplyViewPrefsToSession(EditorManager& manager, ViewPrefsRuntime& rt,
     return;
   }
   auto& sstate = rt.sessions[session->session_id()];
-  ApplyViewPrefsToOverworld(rt, sstate, session);
+  ApplyViewPrefsToOverworld(manager, rt, sstate, session);
   ApplyViewPrefsToDungeon(manager, rt, sstate, session,
                           /*explicit_editor_load=*/false);
   ApplyViewPrefsToGraphics(rt, sstate, session);
@@ -546,12 +554,13 @@ DungeonCanvasViewer* ResolveActiveObservableDungeonViewer(
   return dungeon->GetViewerForRoom(target_rid);
 }
 
-void ObserveSessionViewPrefs(ViewPrefsRuntime& rt, RomSession* session,
-                             bool sync_baseline_only) {
+void ObserveSessionViewPrefs(const EditorManager& manager, ViewPrefsRuntime& rt,
+                             RomSession* session, bool sync_baseline_only) {
   if (!rt.enabled || !session) {
     return;
   }
   auto& sstate = rt.sessions[session->session_id()];
+  const bool remember_canvas_zoom = ShouldRememberCanvasZoom(manager);
 
   const size_t ow_idx = EditorTypeIndex(EditorType::kOverworld);
   if (ow_idx < session->editor_assets_loaded.size() &&
@@ -561,7 +570,8 @@ void ObserveSessionViewPrefs(ViewPrefsRuntime& rt, RomSession* session,
       const float current = ow->ActiveOverworldCanvas().global_scale();
       if (std::isfinite(current) && current > 0.0f) {
         const float clamped = ViewPreferences::ClampOverworldZoom(current);
-        if (sync_baseline_only || !sstate.observed_overworld_zoom.has_value()) {
+        if (!remember_canvas_zoom || sync_baseline_only ||
+            !sstate.observed_overworld_zoom.has_value()) {
           sstate.observed_overworld_zoom = clamped;
         } else if (std::abs(clamped - *sstate.observed_overworld_zoom) >
                    1e-4f) {
@@ -596,7 +606,8 @@ void ObserveSessionViewPrefs(ViewPrefsRuntime& rt, RomSession* session,
           }
         } else if (std::isfinite(current) && current > 0.0f) {
           const float clamped = ViewPreferences::ClampDungeonZoom(current);
-          if (sync_baseline_only || !sstate.observed_dungeon_zoom.has_value()) {
+          if (!remember_canvas_zoom || viewer->is_room_viewport_auto_fit() ||
+              sync_baseline_only || !sstate.observed_dungeon_zoom.has_value()) {
             sstate.observed_dungeon_zoom = clamped;
           } else if (std::abs(clamped - *sstate.observed_dungeon_zoom) >
                      1e-4f) {
@@ -652,7 +663,8 @@ void FlushActiveViewPrefs(EditorManager& manager) {
   }
   if (auto* coords = manager.session_coordinator()) {
     if (auto* session = coords->GetActiveRomSession()) {
-      ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/false);
+      ObserveSessionViewPrefs(manager, rt, session,
+                              /*sync_baseline_only=*/false);
     }
   }
   SaveViewPrefsIfDirty(rt, /*force_flush=*/true);
@@ -1121,7 +1133,7 @@ void EditorManager::HandleSessionSwitched(size_t new_index, RomSession* session,
   if (!transient && session != nullptr) {
     auto& rt = EnsureViewPrefsLoaded(this);
     ApplyViewPrefsToSession(*this, rt, session);
-    ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/true);
+    ObserveSessionViewPrefs(*this, rt, session, /*sync_baseline_only=*/true);
   }
 
   LOG_DEBUG("EditorManager", "Session switched to %zu via EventBus", new_index);
@@ -2648,7 +2660,7 @@ void EditorManager::ApplyPendingSessionRestoreViewport(RomSession* session,
     if (rt.enabled) {
       ApplyViewPrefsToDungeon(*this, rt, rt.sessions[sid], session,
                               /*explicit_editor_load=*/true);
-      ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/true);
+      ObserveSessionViewPrefs(*this, rt, session, /*sync_baseline_only=*/true);
     }
   } else if (type == EditorType::kOverworld) {
     auto it = pending_overworld_viewport_restores_.find(sid);
@@ -2663,14 +2675,14 @@ void EditorManager::ApplyPendingSessionRestoreViewport(RomSession* session,
       }
     }
     if (rt.enabled) {
-      ApplyViewPrefsToOverworld(rt, rt.sessions[sid], session);
-      ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/true);
+      ApplyViewPrefsToOverworld(*this, rt, rt.sessions[sid], session);
+      ObserveSessionViewPrefs(*this, rt, session, /*sync_baseline_only=*/true);
     }
     ApplyPendingPanelFilters(rt, session);
   } else if (type == EditorType::kGraphics) {
     if (rt.enabled) {
       ApplyViewPrefsToGraphics(rt, rt.sessions[sid], session);
-      ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/true);
+      ObserveSessionViewPrefs(*this, rt, session, /*sync_baseline_only=*/true);
     }
   }
 }
@@ -2685,7 +2697,8 @@ void EditorManager::RestoreSessionStateOnStartup(
     if (session_coordinator_) {
       if (auto* session = session_coordinator_->GetActiveRomSession()) {
         ApplyViewPrefsToSession(*this, rt, session);
-        ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/true);
+        ObserveSessionViewPrefs(*this, rt, session,
+                                /*sync_baseline_only=*/true);
       }
     }
   };
@@ -2976,7 +2989,8 @@ void SyncViewPreferencesForFrame(EditorManager* manager) {
   if (auto* coords = manager->session_coordinator()) {
     if (auto* session = coords->GetActiveRomSession()) {
       ApplyViewPrefsToSession(*manager, rt, session);
-      ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/false);
+      ObserveSessionViewPrefs(*manager, rt, session,
+                              /*sync_baseline_only=*/false);
     }
   }
   SaveViewPrefsIfDirty(rt, /*force_flush=*/false);

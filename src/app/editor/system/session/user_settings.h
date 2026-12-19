@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_SYSTEM_USER_SETTINGS_H_
 #define YAZE_APP_EDITOR_SYSTEM_USER_SETTINGS_H_
 
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -101,6 +102,17 @@ class UserSettings {
     bool backup_before_save = true;
     // 0=None, 1=Overworld, 2=Dungeon, 3=Graphics, 4=Messages (append only)
     int default_editor = 0;
+    // When false (default), Overworld starts at 100% (1:1) and Dungeon rooms
+    // start in Auto-Fit instead of inheriting zoom from ~/.yaze/view_prefs.json.
+    bool remember_canvas_zoom = false;
+
+    // Main Window Geometry (0 / kWindowPosUndefined = auto-fit centered)
+    static constexpr int kWindowPosUndefined = std::numeric_limits<int>::min();
+    int window_width = 0;
+    int window_height = 0;
+    int window_x = kWindowPosUndefined;
+    int window_y = kWindowPosUndefined;
+    bool window_maximized = false;
 
     // Performance
     bool vsync = true;

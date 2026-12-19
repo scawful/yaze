@@ -57,6 +57,7 @@ class SDL3WindowBackend : public IWindowBackend {
 
   void GetSize(int* width, int* height) const override;
   void SetSize(int width, int height) override;
+  bool GetPosition(int* x, int* y) const override;
   std::string GetTitle() const override;
   void SetTitle(const std::string& title) override;
 

@@ -133,6 +133,10 @@ class Controller {
       std::chrono::steady_clock::now();
   std::chrono::steady_clock::time_point last_live_resize_render_{};
   bool window_hidden_ = false;
+  int normal_window_width_ = 0;
+  int normal_window_height_ = 0;
+  int normal_window_x_ = platform::WindowConfig::kPositionUndefined;
+  int normal_window_y_ = platform::WindowConfig::kPositionUndefined;
   // Written by DoRender() const.
   mutable std::chrono::steady_clock::time_point last_frame_end_ =
       std::chrono::steady_clock::now();
@@ -146,6 +150,8 @@ class Controller {
 
   app::EditorControlQueue editor_control_queue_;
 
+  void CaptureNormalWindowBounds();
+  void PersistWindowGeometry();
   void ProcessScreenshotRequests() const;
 #if defined(__APPLE__) && !defined(YAZE_USE_SDL3)
   static int SDLCALL HandleLiveResizeEventWatch(void* userdata,

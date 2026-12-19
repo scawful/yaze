@@ -795,6 +795,60 @@ TEST(ViewPreferencesTest, ResolvesDefaultPathUnderHomeDotYaze) {
 }
 
 TEST(ViewPreferencesIntegrationTest,
+     DefaultDisabledKeepsOverworldAt100AndDungeonAutoFit) {
+  FeatureFlagsGuard flags_guard;
+  ScopedImGuiContext imgui;
+  ScopedDir dir(yaze::test::UniqueTempPath("view_prefs_default_off"));
+  const fs::path rom_path =
+      WriteFullTestRom(dir.path, "test_full.sfc", "DEFAULT ZOOM ROM");
+  const fs::path prefs_path = dir.path / "view_prefs.json";
+  ScopedEnvVar scoped_prefs("YAZE_VIEW_PREFS_PATH", prefs_path.string());
+
+  {
+    ViewPreferences pre;
+    pre.overworld_zoom = 1.75f;
+    pre.dungeon_zoom = 1.625f;
+    ASSERT_OK(pre.Save(prefs_path));
+  }
+
+  auto renderer = std::make_unique<SessionRestoreTestRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+  ASSERT_FALSE(manager->user_settings().prefs().remember_canvas_zoom);
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  ASSERT_OK(manager->OpenRomOrProject(
+      rom_path.string(), EditorManager::LoadOptionsPrompt::kNoPrompt));
+  ASSERT_OK(manager->EnsureEditorAssetsLoaded(EditorType::kOverworld));
+  ASSERT_OK(manager->EnsureEditorAssetsLoaded(EditorType::kDungeon));
+
+  auto* editors = manager->GetCurrentEditorSet();
+  ASSERT_NE(editors, nullptr);
+  auto* overworld =
+      editors->GetEditorAs<OverworldEditor>(EditorType::kOverworld);
+  auto* dungeon = editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon);
+  ASSERT_NE(overworld, nullptr);
+  ASSERT_NE(dungeon, nullptr);
+
+  // Overworld must start at 100% (1:1) and Dungeon must stay in Auto-Fit
+  // instead of inheriting 175% / 162.5% from ~/.yaze/view_prefs.json.
+  EXPECT_FLOAT_EQ(overworld->ow_map_canvas().global_scale(), 1.0f);
+  auto* dungeon_viewer = dungeon->GetViewerForRoom(dungeon->current_room_id());
+  ASSERT_NE(dungeon_viewer, nullptr);
+  EXPECT_FLOAT_EQ(dungeon_viewer->canvas().global_scale(), 1.0f);
+  EXPECT_TRUE(dungeon_viewer->is_room_viewport_auto_fit());
+
+  // Zooming Overworld while remember_canvas_zoom is off must not overwrite the
+  // persisted file with a new zoom.
+  overworld->ow_map_canvas().set_global_scale(2.5f);
+  manager->Quit();
+
+  ViewPreferences after;
+  ASSERT_OK_AND_ASSIGN(after, ViewPreferences::Load(prefs_path));
+  EXPECT_EQ(after.overworld_zoom, 1.75f);
+  EXPECT_EQ(after.dungeon_zoom, 1.625f);
+}
+
+TEST(ViewPreferencesIntegrationTest,
      PersistsAndRestoresZoomAcrossNormalRestart) {
   FeatureFlagsGuard flags_guard;
   ScopedImGuiContext imgui;
@@ -808,6 +862,7 @@ TEST(ViewPreferencesIntegrationTest,
     auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+    manager->user_settings().prefs().remember_canvas_zoom = true;
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
     ASSERT_OK(manager->OpenRomOrProject(
         rom_path.string(), EditorManager::LoadOptionsPrompt::kNoPrompt));
@@ -847,11 +902,13 @@ TEST(ViewPreferencesIntegrationTest,
   EXPECT_EQ(saved_prefs.pixel_editor_zoom, 8.0f);
   EXPECT_EQ(saved_prefs.scratch_list_width, 310.0f);
 
-  // Normal restart (no session_restore.json) restores all 4 view preferences.
+  // Normal restart (no session_restore.json) restores all 4 view preferences
+  // when remember_canvas_zoom is enabled.
   {
     auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+    manager->user_settings().prefs().remember_canvas_zoom = true;
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
     ASSERT_OK(manager->OpenRomOrProject(
         rom_path.string(), EditorManager::LoadOptionsPrompt::kNoPrompt));
@@ -909,6 +966,7 @@ TEST(ViewPreferencesIntegrationTest,
     auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+    manager->user_settings().prefs().remember_canvas_zoom = true;
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
     ASSERT_OK(manager->OpenRomOrProject(
         rom_path.string(), EditorManager::LoadOptionsPrompt::kNoPrompt));
@@ -981,6 +1039,7 @@ TEST(ViewPreferencesIntegrationTest,
     auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+    manager->user_settings().prefs().remember_canvas_zoom = true;
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
     ASSERT_OK(manager->OpenRomOrProject(
         rom_path.string(), EditorManager::LoadOptionsPrompt::kNoPrompt));
@@ -1033,6 +1092,7 @@ TEST(ViewPreferencesIntegrationTest,
     auto renderer = std::make_unique<SessionRestoreTestRenderer>();
     auto manager = std::make_unique<EditorManager>();
     yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+    manager->user_settings().prefs().remember_canvas_zoom = true;
     manager->SetAssetLoadMode(AssetLoadMode::kLazy);
     ASSERT_OK(manager->OpenRomOrProject(
         rom_path.string(), EditorManager::LoadOptionsPrompt::kNoPrompt));

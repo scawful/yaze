@@ -4,6 +4,7 @@
 
 #include "app/platform/sdl_compat.h"
 
+#include <algorithm>
 #include <filesystem>
 
 #include "absl/status/status.h"
@@ -78,25 +79,70 @@ absl::Status SDL2WindowBackend::Initialize(const WindowConfig& config) {
         absl::StrFormat("SDL_Init failed: %s", SDL_GetError()));
   }
 
-  // Determine window size
+  // Determine window size and initial screen placement.
+  constexpr int kMinWindowWidth = 640;
+  constexpr int kMinWindowHeight = 480;
   int screen_width = config.width;
   int screen_height = config.height;
+  int window_x = SDL_WINDOWPOS_CENTERED;
+  int window_y = SDL_WINDOWPOS_CENTERED;
 
-  if (screen_width == 0 || screen_height == 0) {
-    // Display bounds use window coordinates; with Windows DPI scaling the
-    // display mode is in pixels and would oversize the window.
-    SDL_Rect display_bounds;
-    if (SDL_GetDisplayBounds(0, &display_bounds) == 0) {
-      screen_width = static_cast<int>(display_bounds.w * config.display_scale);
-      screen_height = static_cast<int>(display_bounds.h * config.display_scale);
+  auto get_usable_bounds = [](int display_idx, SDL_Rect* out) -> bool {
+    return SDL_GetDisplayUsableBounds(display_idx, out) == 0 ||
+           SDL_GetDisplayBounds(display_idx, out) == 0;
+  };
+
+  SDL_Rect target_bounds{};
+  bool has_target_bounds = false;
+  const bool has_saved_pos = config.x != WindowConfig::kPositionUndefined &&
+                             config.y != WindowConfig::kPositionUndefined;
+
+  if (has_saved_pos) {
+    const int num_displays = SDL_GetNumVideoDisplays();
+    const int probe_w =
+        screen_width > 0 ? std::max(kMinWindowWidth, screen_width) : 1280;
+    for (int d = 0; d < num_displays; ++d) {
+      SDL_Rect b{};
+      if (!get_usable_bounds(d, &b)) {
+        continue;
+      }
+      // Require the window's top strip to overlap a connected display's usable
+      // area so unplugging an external monitor never strands the window.
+      const bool horiz_ok =
+          (config.x + probe_w > b.x + 64) && (config.x < b.x + b.w - 64);
+      const bool vert_ok = (config.y >= b.y) && (config.y < b.y + b.h - 48);
+      if (horiz_ok && vert_ok) {
+        target_bounds = b;
+        has_target_bounds = true;
+        window_x = config.x;
+        window_y = config.y;
+        break;
+      }
+    }
+  }
+
+  if (!has_target_bounds) {
+    has_target_bounds = get_usable_bounds(0, &target_bounds);
+  }
+
+  if (screen_width <= 0 || screen_height <= 0) {
+    if (has_target_bounds) {
+      screen_width = static_cast<int>(target_bounds.w * config.display_scale);
+      screen_height = static_cast<int>(target_bounds.h * config.display_scale);
     } else {
-      // Fallback to reasonable defaults
       screen_width = 1280;
       screen_height = 720;
       LOG_WARN("SDL2WindowBackend",
                "Failed to get display bounds, using defaults: %dx%d",
                screen_width, screen_height);
     }
+  }
+
+  screen_width = std::max(kMinWindowWidth, screen_width);
+  screen_height = std::max(kMinWindowHeight, screen_height);
+  if (has_target_bounds) {
+    screen_width = std::min(screen_width, target_bounds.w);
+    screen_height = std::min(screen_height, target_bounds.h);
   }
 
   // Build window flags
@@ -119,9 +165,8 @@ absl::Status SDL2WindowBackend::Initialize(const WindowConfig& config) {
 
   // Create window
   window_ = std::unique_ptr<SDL_Window, util::SDL_Deleter>(
-      SDL_CreateWindow(config.title.c_str(), SDL_WINDOWPOS_UNDEFINED,
-                       SDL_WINDOWPOS_UNDEFINED, screen_width, screen_height,
-                       flags),
+      SDL_CreateWindow(config.title.c_str(), window_x, window_y, screen_width,
+                       screen_height, flags),
       util::SDL_Deleter());
 
   if (!window_) {
@@ -378,6 +423,14 @@ void SDL2WindowBackend::SetSize(int width, int height) {
   if (window_) {
     SDL_SetWindowSize(window_.get(), width, height);
   }
+}
+
+bool SDL2WindowBackend::GetPosition(int* x, int* y) const {
+  if (!window_) {
+    return false;
+  }
+  SDL_GetWindowPosition(window_.get(), x, y);
+  return true;
 }
 
 std::string SDL2WindowBackend::GetTitle() const {

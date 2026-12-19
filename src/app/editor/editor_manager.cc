@@ -1648,7 +1648,10 @@ void EditorManager::Initialize(gfx::IRenderer* renderer,
     const bool prefer_dashboard_only =
         dashboard_mode_override_ == StartupVisibility::kShow &&
         startup_editor_hint_.empty() && startup_panel_hints_.empty();
-    if (!prefer_dashboard_only) {
+    const bool has_explicit_startup_editor =
+        !startup_editor_hint_.empty() &&
+        ParseEditorTypeFromString(startup_editor_hint_).has_value();
+    if (!prefer_dashboard_only && !has_explicit_startup_editor) {
       const std::string category = GetPreferredStartupCategory(
           user_settings_.prefs().sidebar_active_category, {});
       if (!category.empty()) {
@@ -2009,6 +2012,12 @@ void EditorManager::ShowPostLoadSurface() {
   std::optional<EditorType> target;
   if (HasOpenEditor()) {
     target = current_editor_->type();
+  }
+
+  // 1b. Honor an explicit CLI --editor flag directly so startup does not load
+  //     a different editor first only to switch away immediately afterward.
+  if (!target.has_value() && !startup_editor_hint_.empty()) {
+    target = ParseEditorTypeFromString(startup_editor_hint_);
   }
 
   // 2. Settings > Editor Behavior > Default Editor.

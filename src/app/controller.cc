@@ -250,6 +250,29 @@ absl::Status Controller::OnEntry(std::string filename) {
   config.high_dpi =
       false;  // Disabled to match legacy behavior (SDL_WINDOW_RESIZABLE only)
 
+  if (!app_config.headless && !app_config.service_mode) {
+    editor::UserSettings startup_settings;
+    if (startup_settings.Load().ok()) {
+      const auto& prefs = startup_settings.prefs();
+      if (prefs.window_width > 0 && prefs.window_height > 0) {
+        config.width = prefs.window_width;
+        config.height = prefs.window_height;
+        normal_window_width_ = prefs.window_width;
+        normal_window_height_ = prefs.window_height;
+      }
+      if (prefs.window_x !=
+              editor::UserSettings::Preferences::kWindowPosUndefined &&
+          prefs.window_y !=
+              editor::UserSettings::Preferences::kWindowPosUndefined) {
+        config.x = prefs.window_x;
+        config.y = prefs.window_y;
+        normal_window_x_ = prefs.window_x;
+        normal_window_y_ = prefs.window_y;
+      }
+      config.maximized = prefs.window_maximized;
+    }
+  }
+
   if (app_config.service_mode) {
     LOG_INFO("Controller", "Starting in Service Mode (Hidden Window)");
     config.hidden = true;
@@ -257,6 +280,7 @@ absl::Status Controller::OnEntry(std::string filename) {
 
   window_hidden_ = config.hidden || app_config.headless;
   RETURN_IF_ERROR(window_backend_->Initialize(config));
+  CaptureNormalWindowBounds();
 
   // From here on, service threads hand editor work to this thread through
   // the queue instead of running it on their own threads. Binding before the
@@ -423,10 +447,16 @@ void Controller::OnInput() {
         break;
 
       case platform::WindowEventType::FocusLost:
+        CaptureNormalWindowBounds();
         editor_manager_.HandleHostVisibilityChanged(false);
         break;
 
       case platform::WindowEventType::Restored:
+        window_hidden_ = false;
+        CaptureNormalWindowBounds();
+        editor_manager_.HandleHostVisibilityChanged(true);
+        break;
+
       case platform::WindowEventType::Shown:
       case platform::WindowEventType::Exposed:
       case platform::WindowEventType::FocusGained:
@@ -438,6 +468,7 @@ void Controller::OnInput() {
         window_hidden_ = false;
         pending_resize_event_ = true;
         core::g_window_is_resizing = true;
+        CaptureNormalWindowBounds();
         break;
 
       default:
@@ -755,6 +786,7 @@ void Controller::OnExit() {
   if (auto* mgr = editor::ContentRegistry::Context::layout_manager()) {
     mgr->PrepareForExit();
   }
+  PersistWindowGeometry();
   editor_manager_.SaveProjectViewsOnExit();
 
 #if defined(YAZE_ENABLE_IMGUI_TEST_ENGINE) && YAZE_ENABLE_IMGUI_TEST_ENGINE && \
@@ -807,6 +839,48 @@ absl::Status Controller::LoadRomForTesting(const std::string& rom_path) {
       rom_path, editor::EditorManager::LoadOptionsPrompt::kNoPrompt);
   editor_manager_.SetAssetLoadMode(previous_mode);
   return status;
+}
+
+void Controller::CaptureNormalWindowBounds() {
+  if (!window_backend_ || !window_backend_->IsInitialized()) {
+    return;
+  }
+  const auto status = window_backend_->GetStatus();
+  if (status.is_minimized || status.is_maximized || status.is_fullscreen) {
+    return;
+  }
+  if (status.width >= 640 && status.height >= 480) {
+    normal_window_width_ = status.width;
+    normal_window_height_ = status.height;
+  }
+  int x = 0;
+  int y = 0;
+  if (window_backend_->GetPosition(&x, &y)) {
+    normal_window_x_ = x;
+    normal_window_y_ = y;
+  }
+}
+
+void Controller::PersistWindowGeometry() {
+  const auto& app_config = Application::Instance().GetConfig();
+  if (app_config.headless || app_config.service_mode || !window_backend_ ||
+      !window_backend_->IsInitialized()) {
+    return;
+  }
+  CaptureNormalWindowBounds();
+  const auto status = window_backend_->GetStatus();
+  auto& prefs = editor_manager_.user_settings().prefs();
+  if (normal_window_width_ >= 640 && normal_window_height_ >= 480) {
+    prefs.window_width = normal_window_width_;
+    prefs.window_height = normal_window_height_;
+  }
+  if (normal_window_x_ != platform::WindowConfig::kPositionUndefined &&
+      normal_window_y_ != platform::WindowConfig::kPositionUndefined) {
+    prefs.window_x = normal_window_x_;
+    prefs.window_y = normal_window_y_;
+  }
+  prefs.window_maximized = status.is_maximized;
+  editor_manager_.user_settings().Save().IgnoreError();
 }
 
 void Controller::ProcessScreenshotRequests() const {

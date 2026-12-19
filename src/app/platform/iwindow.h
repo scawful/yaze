@@ -5,6 +5,7 @@
 #define YAZE_APP_PLATFORM_IWINDOW_H_
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -22,10 +23,14 @@ namespace platform {
  * @brief Window configuration parameters
  */
 struct WindowConfig {
+  static constexpr int kPositionUndefined = std::numeric_limits<int>::min();
+
   std::string title = "Yet Another Zelda3 Editor";
   int width = 0;               // 0 means auto-detect from display
   int height = 0;              // 0 means auto-detect from display
-  float display_scale = 0.8f;  // Percentage of display to use when auto-detect
+  int x = kPositionUndefined;  // kPositionUndefined means centered on display
+  int y = kPositionUndefined;
+  float display_scale = 0.88f;  // Percentage of usable display when auto-detect
   bool resizable = true;
   bool maximized = false;
   bool fullscreen = false;
@@ -231,6 +236,15 @@ class IWindowBackend {
    * @brief Set window dimensions
    */
   virtual void SetSize(int width, int height) = 0;
+
+  /**
+   * @brief Get window screen position if supported by backend
+   */
+  virtual bool GetPosition(int* x, int* y) const {
+    (void)x;
+    (void)y;
+    return false;
+  }
 
   /**
    * @brief Get window title
