@@ -219,8 +219,15 @@ class RoomMatrixContent : public WindowContent {
 
     float preview_height = 0.0f;
     if (fixed_preview_mode_) {
-      if (preview_room_id_ < first || preview_room_id_ >= end)
-        preview_room_id_ = std::clamp(*current_room_id_, first, end - 1);
+      // Navigation resets the retained hover, even when the grid shows a
+      // different bank. Clamping an expanded room to the grid showed $127.
+      if (preview_room_id_ < 0 || preview_owner_id_ != *current_room_id_) {
+        preview_owner_id_ = *current_room_id_;
+        const int count = rooms_ ? static_cast<int>(rooms_->size()) : end;
+        preview_room_id_ = preview_owner_id_ >= 0 && preview_owner_id_ < count
+                               ? preview_owner_id_
+                               : first;
+      }
       const float height = std::max(1.0f, ImGui::GetContentRegionAvail().y);
       preview_height = std::min(
           requested_preview_height_,
@@ -745,6 +752,7 @@ class RoomMatrixContent : public WindowContent {
   std::unique_ptr<zelda3::Room> hover_preview_room_;
   std::optional<DungeonRoomDocument> hover_preview_document_;
   int preview_room_id_ = -1;
+  int preview_owner_id_ = -1;
   bool fixed_preview_mode_ = false;
   float requested_preview_height_ = 144.0f;
   void DrawMatrixHeader(Rom* rom) {

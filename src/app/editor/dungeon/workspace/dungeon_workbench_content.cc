@@ -77,6 +77,8 @@ float ClampWorkbenchPaneWidth(float desired_width, float min_width,
   return std::clamp(desired_width, min_width, std::max(min_width, max_width));
 }
 
+constexpr float kBrowserWidthEm = 18.0f;
+constexpr float kInspectorWidthEm = 19.0f;
 constexpr float kCompactLeftSidebarMinWidth = 224.0f;
 constexpr float kCompactRightSidebarMinWidth = 272.0f;
 constexpr float kCompactLeftSidebarScale = 0.72f;
@@ -308,7 +310,7 @@ std::vector<EditorViewSpec> DungeonWorkbenchContent::BuildFrameViews(
       .id = "dungeons",
       .title = "Dungeons",
       .default_side = EditorFrameSide::kLeft,
-      .open = true,
+      .open = false,
       .fill = false,
       .preferred_em = 14.0f,
       .min_em = 6.0f,
@@ -354,7 +356,7 @@ std::vector<EditorViewSpec> DungeonWorkbenchContent::BuildFrameViews(
       .id = "selected",
       .title = "Selected",
       .default_side = EditorFrameSide::kRight,
-      .open = true,
+      .open = false,
       .fill = false,
       .preferred_em = 11.0f,
       .min_em = 5.0f,
@@ -370,8 +372,8 @@ void DungeonWorkbenchContent::EnsureFrameStateLoaded(
     frame_state_.EnsureViewsInitialized(views);
     return;
   }
-  frame_state_.left_width_em = 19.0f;
-  frame_state_.right_width_em = 23.0f;
+  frame_state_.left_width_em = kBrowserWidthEm;
+  frame_state_.right_width_em = kInspectorWidthEm;
   frame_state_.show_left = layout_state_.show_left_sidebar;
   frame_state_.show_right = layout_state_.show_right_inspector;
   if (user_settings_) {
@@ -646,7 +648,7 @@ void DungeonWorkbenchContent::FocusRoomBrowser() {
   }
   explorer_tab_ = ExplorerTab::Rooms;
   pending_explorer_tab_ = ExplorerTab::Rooms;
-  RevealFrameView("rooms");
+  RevealFrameView("dungeons");
 }
 
 void DungeonWorkbenchContent::FocusRoomMatrix() {
@@ -1329,7 +1331,7 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
   auto views = BuildFrameViews(primary_viewer);
   EnsureFrameStateLoaded(views);
   if (pending_reset_frame_layout_) {
-    frame_state_.ResetLayout(views, 19.0f, 23.0f);
+    frame_state_.ResetLayout(views, kBrowserWidthEm, kInspectorWidthEm);
     pending_reset_frame_layout_ = false;
     PersistFrameState();
   }
@@ -1402,8 +1404,8 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
   frame_config.editor_id = "dungeon";
   frame_config.automation_prefix = "Dungeon/Workbench";
   frame_config.show_top_bar = false;
-  frame_config.default_left_width_em = 19.0f;
-  frame_config.default_right_width_em = 23.0f;
+  frame_config.default_left_width_em = kBrowserWidthEm;
+  frame_config.default_right_width_em = kInspectorWidthEm;
   frame_config.min_sidebar_width_em = 14.0f;
   frame_config.max_sidebar_width_em = 36.0f;
   frame_config.center_flags =
@@ -1535,7 +1537,8 @@ void DungeonWorkbenchContent::DrawLayoutOptions() {
     custom_left_in_compact_ = false;
     custom_right_in_compact_ = false;
     pending_reset_frame_layout_ = false;
-    frame_state_.ResetLayout(BuildFrameViews(nullptr), 19.0f, 23.0f);
+    frame_state_.ResetLayout(BuildFrameViews(nullptr), kBrowserWidthEm,
+                             kInspectorWidthEm);
     PersistFrameState();
   }
   ImGui::TextDisabled(

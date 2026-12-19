@@ -720,7 +720,8 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
   // Room header: concise dungeon/blockset context + copy/rename actions without
   // duplicating the active room tab's [ID] Name label directly above.
   if (room_id >= 0) {
-    if (!room_dungeon_cache_built_ && rom_ && rom_->is_loaded()) {
+    if (!viewer.project() && !room_dungeon_cache_built_ && rom_ &&
+        rom_->is_loaded()) {
       BuildRoomDungeonCache();
     }
     std::string project_group_name =
@@ -728,13 +729,13 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
                                                       room_id);
     const char* group_name =
         project_group_name.empty() ? nullptr : project_group_name.c_str();
-    if (!group_name) {
+    if (!group_name && !viewer.project()) {
       auto cache_it = room_dungeon_cache_.find(room_id);
       if (cache_it != room_dungeon_cache_.end() && !cache_it->second.empty()) {
         group_name = cache_it->second.c_str();
       }
     }
-    if (!group_name) {
+    if (!group_name && !viewer.project()) {
       auto* rooms = viewer.rooms();
       if (rooms && room_id < static_cast<int>(rooms->size())) {
         group_name = DungeonRoomSelector::GetBlocksetGroupName(
@@ -1052,33 +1053,8 @@ void DungeonWorkbenchContent::DrawRoomPropertiesViewBody(
     return;
   }
 
-  const ImVec4 active_col = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
-  const ImVec4 idle_col = ImGui::GetStyleColorVec4(ImGuiCol_Button);
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextDisabled(tr("Order:"));
-  ImGui::SameLine();
-  {
-    gui::StyleColorGuard guard(
-        ImGuiCol_Button, use_zscream_room_props_order_ ? active_col : idle_col);
-    if (ImGui::SmallButton(tr("ZScream##RoomPropsOrder"))) {
-      use_zscream_room_props_order_ = true;
-    }
-  }
-  ImGui::SameLine();
-  {
-    gui::StyleColorGuard guard(ImGuiCol_Button, !use_zscream_room_props_order_
-                                                    ? active_col
-                                                    : idle_col);
-    if (ImGui::SmallButton(tr("Current##RoomPropsOrder"))) {
-      use_zscream_room_props_order_ = false;
-    }
-  }
   if (open_and_focus_standalone_tool_) {
     const float popout_w = ImGui::GetFrameHeight();
-    const float right_x =
-        ImGui::GetCursorPosX() +
-        std::max(0.0f, ImGui::GetContentRegionAvail().x - popout_w);
-    ImGui::SameLine(right_x);
     if (gui::SmallIconButton(ICON_MD_OPEN_IN_NEW "##PopOutRoomProps",
                              popout_w)) {
       open_and_focus_standalone_tool_("dungeon.room_properties");
@@ -1089,8 +1065,9 @@ void DungeonWorkbenchContent::DrawRoomPropertiesViewBody(
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(tr("Pop out Room Properties into standalone window"));
     }
+    if (!layout_state_.show_room_context_row)
+      ImGui::SameLine();
   }
-  ImGui::Separator();
 
   if (!use_zscream_room_props_order_) {
     DrawInspectorShelfRoom(*viewer);

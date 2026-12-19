@@ -173,6 +173,9 @@ TEST_F(RoomMatrixFixedPreviewTest,
   io.AddMousePosEvent(-1000, -1000);
   Frame();
   EXPECT_EQ(matrix_->preview_room_id(), 0x50);
+  current_ = 0x21;
+  Frame();
+  EXPECT_EQ(matrix_->preview_room_id(), current_);
   matrix_->InvalidatePreviewCache();
   EXPECT_EQ(matrix_->preview_room_id(), -1);
   Frame();

@@ -3970,11 +3970,11 @@ TEST_F(DungeonWorkbenchEditorFrameTest,
     EXPECT_EQ(initial.OrderedViewIds(EditorFrameSide::kRight),
               (std::vector<std::string>{"room_props", "place", "selected"}));
     EXPECT_TRUE(initial.views.at("matrix").open);
-    EXPECT_TRUE(initial.views.at("dungeons").open);
+    EXPECT_FALSE(initial.views.at("dungeons").open);
     EXPECT_FALSE(initial.views.at("entrances").open);
-    EXPECT_TRUE(initial.views.at("room_props").open);
+    EXPECT_FALSE(initial.views.at("room_props").open);
     EXPECT_TRUE(initial.views.at("place").open);
-    EXPECT_TRUE(initial.views.at("selected").open);
+    EXPECT_FALSE(initial.views.at("selected").open);
 
     DrawWorkbenchFrame(content);
 
@@ -3983,7 +3983,7 @@ TEST_F(DungeonWorkbenchEditorFrameTest,
     EXPECT_TRUE(
         state.MoveViewBefore("room_props", EditorFrameSide::kLeft, "matrix"));
     EXPECT_TRUE(state.MoveViewUp("selected"));
-    state.views["dungeons"].open = false;
+    state.views["dungeons"].open = true;
     state.views["entrances"].visible = false;
     state.left_width_em = 21.0f;
     SaveEditorFrameStateToSettings(&settings, "dungeon", state);
@@ -4010,7 +4010,7 @@ TEST_F(DungeonWorkbenchEditorFrameTest,
                                         "entrances"}));
     EXPECT_EQ(restored.OrderedViewIds(EditorFrameSide::kRight),
               (std::vector<std::string>{"selected", "place"}));
-    EXPECT_FALSE(restored.views.at("dungeons").open);
+    EXPECT_TRUE(restored.views.at("dungeons").open);
     EXPECT_FALSE(restored.views.at("entrances").visible);
 
     DrawWorkbenchFrame(content);
@@ -4027,6 +4027,13 @@ TEST_F(DungeonWorkbenchEditorFrameTest, FocusHelpersRevealMovedHiddenViews) {
       state.MoveViewBefore("room_props", EditorFrameSide::kLeft, "matrix"));
   ASSERT_TRUE(state.SetViewVisible("room_props", false));
   state.views["room_props"].open = false;
+  state.show_left = false;
+
+  ASSERT_TRUE(state.SetViewVisible("dungeons", false));
+  content.FocusRoomBrowser();
+  EXPECT_TRUE(state.show_left);
+  EXPECT_TRUE(state.views.at("dungeons").visible);
+  EXPECT_TRUE(state.views.at("dungeons").open);
   state.show_left = false;
 
   content.FocusRoomInspector();

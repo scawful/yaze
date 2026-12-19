@@ -15,9 +15,8 @@ void FeatureHintManager::RegisterBuiltinHints() {
                 "Screen Editor → Overworld Map (not this canvas).",
                 ToastType::kInfo, 9.0f, true});
   RegisterHint({FeatureHintId::kZScreamDungeon,
-                "Browse room tools on the left. Inspect selections and "
-                "preview rooms on the right.",
-                ToastType::kInfo, 9.0f, true});
+                "Use Room tools for walls, palettes and collision.",
+                ToastType::kInfo, 3.0f, true});
   RegisterHint({FeatureHintId::kZScreamProjects,
                 "ZScream tip: .yaze / .yazeproj projects track ROM + settings. "
                 "You can also open .zsproj files when available.",
