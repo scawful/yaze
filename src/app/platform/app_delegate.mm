@@ -1474,6 +1474,28 @@ extern "C" void yaze_set_macos_document_edited(bool edited) {
   }
 }
 
+extern "C" void yaze_set_macos_represented_path(const char* path) {
+  @autoreleasepool {
+    if (ImGui::GetCurrentContext() == nullptr ||
+        yaze::Application::Instance().GetConfig().service_mode) {
+      return;
+    }
+    NSWindow* window =
+        (__bridge NSWindow*)ImGui::GetMainViewport()->PlatformHandleRaw;
+    if (window == nil) {
+      return;
+    }
+    if (path == nullptr || path[0] == '\0') {
+      [window setRepresentedURL:nil];
+      return;
+    }
+    NSString* ns_path = [NSString stringWithUTF8String:path];
+    if (ns_path != nil) {
+      [window setRepresentedURL:[NSURL fileURLWithPath:ns_path]];
+    }
+  }
+}
+
 extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
   InitializeCocoa(config.service_mode);
 

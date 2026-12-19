@@ -712,6 +712,7 @@ absl::Status Controller::OnLoad() {
     (!defined(TARGET_OS_IPHONE) || TARGET_OS_IPHONE == 0) && \
     (!defined(TARGET_IPHONE_SIMULATOR) || TARGET_IPHONE_SIMULATOR == 0)
 extern "C" void yaze_set_macos_document_edited(bool edited);
+extern "C" void yaze_set_macos_represented_path(const char* path);
 #endif
 
 void Controller::SyncWindowTitleAndDirtyState() {
@@ -720,15 +721,27 @@ void Controller::SyncWindowTitleAndDirtyState() {
   }
 
   std::string doc_name;
+  std::string represented_path;
   if (auto* project = editor_manager_.GetCurrentProject();
-      project != nullptr && !project->name.empty()) {
-    doc_name = project->name;
-  } else if (auto* rom = editor_manager_.GetCurrentRom();
-             rom != nullptr && rom->is_loaded()) {
-    if (!rom->filename().empty()) {
-      doc_name = std::filesystem::path(rom->filename()).filename().string();
-    } else if (!rom->title().empty()) {
-      doc_name = rom->title();
+      project != nullptr && project->project_opened()) {
+    if (!project->name.empty()) {
+      doc_name = project->name;
+    }
+    if (!project->filepath.empty()) {
+      represented_path = project->filepath;
+    }
+  }
+  if (auto* rom = editor_manager_.GetCurrentRom();
+      rom != nullptr && rom->is_loaded()) {
+    if (doc_name.empty()) {
+      if (!rom->filename().empty()) {
+        doc_name = std::filesystem::path(rom->filename()).filename().string();
+      } else if (!rom->title().empty()) {
+        doc_name = rom->title();
+      }
+    }
+    if (represented_path.empty() && !rom->filename().empty()) {
+      represented_path = rom->filename();
     }
   }
 
@@ -772,6 +785,14 @@ void Controller::SyncWindowTitleAndDirtyState() {
     (!defined(TARGET_OS_IPHONE) || TARGET_OS_IPHONE == 0) && \
     (!defined(TARGET_IPHONE_SIMULATOR) || TARGET_IPHONE_SIMULATOR == 0)
     yaze_set_macos_document_edited(is_dirty);
+#endif
+  }
+  if (represented_path != last_represented_path_) {
+    last_represented_path_ = represented_path;
+#if defined(__APPLE__) &&                                    \
+    (!defined(TARGET_OS_IPHONE) || TARGET_OS_IPHONE == 0) && \
+    (!defined(TARGET_IPHONE_SIMULATOR) || TARGET_IPHONE_SIMULATOR == 0)
+    yaze_set_macos_represented_path(last_represented_path_.c_str());
 #endif
   }
 }

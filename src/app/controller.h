@@ -155,6 +155,7 @@ class Controller {
   void SyncWindowTitleAndDirtyState();
   void ProcessScreenshotRequests() const;
   std::string last_window_title_;
+  std::string last_represented_path_;
   bool last_window_dirty_ = false;
 #if defined(__APPLE__) && !defined(YAZE_USE_SDL3)
   static int SDLCALL HandleLiveResizeEventWatch(void* userdata,

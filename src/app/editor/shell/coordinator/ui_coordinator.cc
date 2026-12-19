@@ -36,6 +36,7 @@
 #include "app/editor/shell/coordinator/welcome_screen.h"
 #include "app/editor/shell/feedback/popup_manager.h"
 #include "app/editor/shell/feedback/toast_manager.h"
+#include "app/editor/shell/windows/project_management_panel.h"
 #include "app/editor/system/command_palette_providers.h"
 #include "app/editor/system/commands/command_palette_goto.h"
 #include "app/editor/system/editor_registry.h"
@@ -2281,6 +2282,70 @@ void UICoordinator::InitializeCommandPalette(size_t session_id) {
           "Toggle Right Sidebar", CommandCategory::kView,
           "Open or close the last used right sidebar", "",
           [drawers]() { drawers->ToggleLastDrawer(); });
+      command_palette_.AddCommand(
+          "Check for Software Updates", CommandCategory::kView,
+          "Open Software Update in the Project drawer", "", [this, drawers]() {
+            if (auto* panel = editor_manager_->project_management_panel()) {
+              panel->RefreshUpdateStatus(/*show_toast=*/false);
+              panel->FocusSoftwareUpdateSection();
+            }
+            if (!drawers->IsDrawerActive(
+                    RightDrawerManager::DrawerType::kProject)) {
+              drawers->OpenDrawer(RightDrawerManager::DrawerType::kProject);
+            }
+          });
+      const auto active_document_path = [this]() -> std::string {
+        if (!editor_manager_) {
+          return {};
+        }
+        if (auto* proj = editor_manager_->GetCurrentProject();
+            proj != nullptr && proj->project_opened() &&
+            !proj->filepath.empty()) {
+          return proj->filepath;
+        }
+        if (auto* rom = editor_manager_->GetCurrentRom();
+            rom != nullptr && rom->is_loaded() && !rom->filename().empty()) {
+          return rom->filename();
+        }
+        return {};
+      };
+      command_palette_.AddCommand(
+#if defined(__APPLE__)
+          "Reveal in Finder",
+#elif defined(_WIN32)
+          "Show in Explorer",
+#else
+          "Show in File Manager",
+#endif
+          CommandCategory::kFile,
+          "Reveal the active project or ROM file in the OS file manager", "",
+          [this, active_document_path]() {
+            const std::string path = active_document_path();
+            if (const auto status = util::RevealInFileManager(path);
+                !status.ok() && editor_manager_ &&
+                editor_manager_->toast_manager()) {
+              editor_manager_->toast_manager()->Show(
+                  std::string(status.message()), ToastType::kWarning);
+            }
+          });
+      command_palette_.AddCommand(
+          "Copy Active File Path", CommandCategory::kFile,
+          "Copy the active project or ROM file path to the clipboard", "",
+          [this, active_document_path]() {
+            const std::string path = active_document_path();
+            if (path.empty()) {
+              if (editor_manager_ && editor_manager_->toast_manager()) {
+                editor_manager_->toast_manager()->Show(
+                    "No open project or ROM path to copy", ToastType::kWarning);
+              }
+              return;
+            }
+            ImGui::SetClipboardText(path.c_str());
+            if (editor_manager_ && editor_manager_->toast_manager()) {
+              editor_manager_->toast_manager()->Show(
+                  absl::StrFormat("Copied path: %s", path), ToastType::kInfo);
+            }
+          });
       command_palette_.RegisterProvider(
           std::make_unique<DrawerCommandsProvider>(
               [drawers](int drawer_type) {
