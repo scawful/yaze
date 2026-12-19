@@ -476,6 +476,17 @@ void OverworldEditor::Initialize() {
           OverworldPanelIds::kDiagnostics);
     }
   };
+  toolbar_->on_toggle_player_overlap = [this]() {
+    if (canvas_renderer_) {
+      canvas_renderer_->TogglePlayerOverlap();
+    }
+  };
+  toolbar_->is_player_overlap_enabled = [this]() {
+    return canvas_renderer_ && canvas_renderer_->player_overlap_enabled();
+  };
+  toolbar_->can_toggle_player_overlap = [this]() {
+    return canvas_renderer_ && canvas_renderer_->CanTogglePlayerOverlap();
+  };
   toolbar_->on_zoom_in = [this]() {
     ZoomIn();
   };

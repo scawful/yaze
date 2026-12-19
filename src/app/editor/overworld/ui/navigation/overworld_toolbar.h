@@ -91,6 +91,9 @@ class OverworldToolbar {
   std::function<void()> on_toggle_diagnostics_overlay;
   std::function<bool()> is_diagnostics_overlay_visible;
   std::function<void()> on_open_diagnostics_panel;
+  std::function<void()> on_toggle_player_overlap;
+  std::function<bool()> is_player_overlap_enabled;
+  std::function<bool()> can_toggle_player_overlap;
   std::function<void()> on_zoom_in;
   std::function<void()> on_zoom_out;
   std::function<void()> on_zoom_fit;

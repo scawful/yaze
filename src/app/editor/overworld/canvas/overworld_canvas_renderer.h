@@ -152,23 +152,46 @@ class OverworldCanvasRenderer {
   void SetShowTileHoverTooltips(bool show);
   bool show_tile_hover_tooltips() const { return show_tile_hover_tooltips_; }
 
+  bool player_overlap_enabled() const { return player_overlap_.active; }
+  bool CanTogglePlayerOverlap() const;
+  void SetPlayerOverlapEnabled(bool enabled);
+  void TogglePlayerOverlap() {
+    SetPlayerOverlapEnabled(!player_overlap_.active);
+  }
+
  private:
+  struct PlayerOverlapState {
+    bool active = false;
+    bool minish = false;
+    bool tint_covered = true;
+    bool pinned = false;
+    int map_id = -1;
+    int x = 0;
+    int y = 0;
+    int anchor_parent = -1;
+    int anchor_tile_x = 0;
+    int anchor_tile_y = 0;
+
+    void ResetProbe() {
+      map_id = -1;
+      pinned = false;
+      anchor_parent = -1;
+    }
+
+    void Deactivate() {
+      active = false;
+      ResetProbe();
+    }
+  };
+
   // Annotation layer (overworld_canvas_annotations.cc). Annotations are kept
   // in the project's annotations.json and never touch map data.
   void SyncAnnotationTarget();
   void DrawAnnotationControls();
+  void DrawPlayerOverlapModeStrip();
   void DrawPlayerOverlap(const gui::CanvasRuntime& canvas,
                          const OverworldCanvasLayout& layout);
-  bool player_overlap_ = false;
-  bool overlap_minish_ = false;
-  bool overlap_tint_ = true;
-  bool overlap_pinned_ = false;
-  int overlap_map_ = -1;
-  int overlap_x_ = 0;
-  int overlap_y_ = 0;
-  int anchor_parent_ = -1;
-  int anchor_tile_x_ = 0;
-  int anchor_tile_y_ = 0;
+  PlayerOverlapState player_overlap_;
   // Draws every displayed map's marks and, while annotating, handles the
   // pointer. Returns true while the tool owns canvas input.
   bool DrawAnnotationLayer(const gui::CanvasRuntime& canvas_rt,

@@ -272,39 +272,14 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   }
 
   if (!lyra_preview && layout.IsSplitView()) {
-    player_overlap_ = false;
+    player_overlap_.Deactivate();
     DrawSplitOverworldCanvas();
     editor_->DrawItemInsertPopup();
     return;
   }
 
-  if (lyra_preview || !editor_->overworld_.is_loaded()) {
-    player_overlap_ = false;
-  } else {
-    ImGui::PushID("OverworldOverlap");
-    const bool busy = annotation_tool_.active() ||
-                      editor_->is_dragging_entity_ ||
-                      editor_->lyra_canvas_.entity_placement_active() ||
-                      editor_->event_overlay_edit_mode_;
-    if (busy)
-      player_overlap_ = false;
-    ImGui::BeginDisabled(busy);
-    if (ImGui::Checkbox("Player overlap", &player_overlap_)) {
-      overlap_map_ = -1;
-      overlap_pinned_ = false;
-      anchor_parent_ = -1;
-    }
-    ImGui::EndDisabled();
-    if (player_overlap_) {
-      ImGui::SameLine();
-      ImGui::Checkbox("Minish", &overlap_minish_);
-      ImGui::SameLine();
-      ImGui::Checkbox("Tint covered pixels", &overlap_tint_);
-      ImGui::TextDisabled(
-          "Hover to move. Click to pin. Shift-click to set or clear a "
-          "reference tile. Terrain only.");
-    }
-    ImGui::PopID();
+  if (!CanTogglePlayerOverlap()) {
+    player_overlap_.Deactivate();
   }
 
   // ==========================================================================
@@ -321,9 +296,9 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   frame_opts.canvas_size = layout.CanvasSize();
   // In Unified mode we draw aligned per-block grids so the 32px gutter and
   // empty south-east quadrant remain ungridded.
-  frame_opts.draw_grid = !unified_layout && !player_overlap_;
-  frame_opts.draw_context_menu = show_context_menu && !player_overlap_;
-  frame_opts.draw_overlay = !player_overlap_;
+  frame_opts.draw_grid = !unified_layout && !player_overlap_.active;
+  frame_opts.draw_context_menu = show_context_menu && !player_overlap_.active;
+  frame_opts.draw_overlay = !player_overlap_.active;
   frame_opts.render_popups = !lyra_preview;
   frame_opts.use_child_window = false;  // CRITICAL: Canvas has own pan logic
 
@@ -331,6 +306,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   // scrolling (wheel, drag pan, zoom anchoring), so ImGui's own wheel scroll
   // is disabled on this child.
   DrawEventOverlayModeStrip();
+  DrawPlayerOverlapModeStrip();
   gui::BeginNoPadding();
   if (editor_->canvas_nav_) {
     editor_->canvas_nav_->BeginCanvasViewport();
@@ -356,7 +332,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   if (editor_->overworld_.is_loaded()) {
     // Draw the active world (Single) or the visible unified worlds.
     DrawOverworldMaps();
-    if (player_overlap_ && !lyra_preview) {
+    if (player_overlap_.active && !lyra_preview) {
       DrawPlayerOverlap(canvas_rt, layout);
       gui::EndCanvas(editor_->ow_map_canvas_, canvas_rt, frame_opts);
       ImGui::EndChild();
@@ -534,6 +510,51 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   editor_->DrawItemInsertPopup();
 }
 
+bool OverworldCanvasRenderer::CanTogglePlayerOverlap() const {
+  if (!editor_ || !editor_->overworld_.is_loaded() ||
+      editor_->overworld_.is_lyra_preview()) {
+    return false;
+  }
+  if (editor_->GetCanvasLayout().IsSplitView()) {
+    return false;
+  }
+  return !annotation_tool_.active() && !editor_->is_dragging_entity_ &&
+         !editor_->lyra_canvas_.entity_placement_active() &&
+         !editor_->event_overlay_edit_mode_;
+}
+
+void OverworldCanvasRenderer::SetPlayerOverlapEnabled(bool enabled) {
+  if (!enabled || !CanTogglePlayerOverlap()) {
+    player_overlap_.Deactivate();
+    return;
+  }
+  if (!player_overlap_.active) {
+    player_overlap_.active = true;
+    player_overlap_.ResetProbe();
+  }
+}
+
+void OverworldCanvasRenderer::DrawPlayerOverlapModeStrip() {
+  if (!player_overlap_.active) {
+    return;
+  }
+  gui::IdScope strip_scope("OverworldOverlap");
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(gui::GetInfoColor(), "%s", tr("Player Overlap"));
+  ImGui::SameLine();
+  ImGui::Checkbox(tr("Minish"), &player_overlap_.minish);
+  ImGui::SameLine();
+  ImGui::Checkbox(tr("Tint covered pixels"), &player_overlap_.tint_covered);
+  ImGui::SameLine();
+  if (ImGui::SmallButton(tr("Done##PlayerOverlapDone"))) {
+    SetPlayerOverlapEnabled(false);
+    return;
+  }
+  ImGui::TextDisabled(
+      "Hover to move. Click to pin. Shift-click to set or clear a "
+      "reference tile. Terrain only.");
+}
+
 void OverworldCanvasRenderer::DrawPlayerOverlap(
     const gui::CanvasRuntime& canvas, const OverworldCanvasLayout& layout) {
   namespace probe = zelda3::overlap;
@@ -556,32 +577,34 @@ void OverworldCanvasRenderer::DrawPlayerOverlap(
             static_cast<int>(target->world_position.x - origin.x) / 16;
         const int ty =
             static_cast<int>(target->world_position.y - origin.y) / 16;
-        const bool same = anchor_parent_ == map->parent() &&
-                          anchor_tile_x_ == tx && anchor_tile_y_ == ty;
-        anchor_parent_ = same ? -1 : map->parent();
-        anchor_tile_x_ = tx;
-        anchor_tile_y_ = ty;
+        const bool same = player_overlap_.anchor_parent == map->parent() &&
+                          player_overlap_.anchor_tile_x == tx &&
+                          player_overlap_.anchor_tile_y == ty;
+        player_overlap_.anchor_parent = same ? -1 : map->parent();
+        player_overlap_.anchor_tile_x = tx;
+        player_overlap_.anchor_tile_y = ty;
       } else {
-        overlap_pinned_ = !overlap_pinned_;
+        player_overlap_.pinned = !player_overlap_.pinned;
       }
     }
-    if (!overlap_pinned_ || (clicked && !mark)) {
-      overlap_map_ = target ? target->map_id : -1;
+    if (!player_overlap_.pinned || (clicked && !mark)) {
+      player_overlap_.map_id = target ? target->map_id : -1;
       if (target) {
-        const auto* map = ow.overworld_map(overlap_map_);
+        const auto* map = ow.overworld_map(player_overlap_.map_id);
         if (!map)
           return;
         const auto parent_origin =
             OverworldCanvasLayout::SingleMapOrigin(map->parent());
-        overlap_x_ =
+        player_overlap_.x =
             static_cast<int>(target->world_position.x - parent_origin.x);
-        overlap_y_ =
+        player_overlap_.y =
             static_cast<int>(target->world_position.y - parent_origin.y);
       }
     }
   }
-  if (overlap_map_ < 0 ||
-      (!layout.IsUnified() && overlap_map_ / 64 != editor_->current_world_))
+  if (player_overlap_.map_id < 0 ||
+      (!layout.IsUnified() &&
+       player_overlap_.map_id / 64 != editor_->current_world_))
     return;
   auto* draw = canvas.draw_list;
   if (!draw)
@@ -598,13 +621,13 @@ void OverworldCanvasRenderer::DrawPlayerOverlap(
     draw->AddText({corner.x + 17, y}, ImGui::GetColorU32(ImGuiCol_Text),
                   text.c_str());
   };
-  if (editor_->IsProjectTerrainMap(overlap_map_)) {
+  if (editor_->IsProjectTerrainMap(player_overlap_.map_id)) {
     label("Project terrain requires a materialized map.", corner.y);
     return;
   }
   auto report = probe::Inspect(
-      ow, overlap_map_, overlap_x_, overlap_y_,
-      overlap_minish_ ? probe::Form::kMinish : probe::Form::kLink);
+      ow, player_overlap_.map_id, player_overlap_.x, player_overlap_.y,
+      player_overlap_.minish ? probe::Form::kMinish : probe::Form::kLink);
   if (!report.ok()) {
     label(report.status().ToString(), corner.y);
     return;
@@ -618,9 +641,10 @@ void OverworldCanvasRenderer::DrawPlayerOverlap(
   auto probe_color = [](const std::array<uint8_t, 3>& rgb) -> ImU32 {
     return ImColor(rgb[0], rgb[1], rgb[2]);
   };
-  if (anchor_parent_ == report->parent) {
-    const auto marker = probe::MeasureAnchor(*report, overlap_x_, overlap_y_,
-                                             anchor_tile_x_, anchor_tile_y_);
+  if (player_overlap_.anchor_parent == report->parent) {
+    const auto marker = probe::MeasureAnchor(
+        *report, player_overlap_.x, player_overlap_.y,
+        player_overlap_.anchor_tile_x, player_overlap_.anchor_tile_y);
     if (marker.ok()) {
       const ImVec2 start(base.x + marker->tile_x * 16 * z,
                          base.y + marker->tile_y * 16 * z);
@@ -633,7 +657,7 @@ void OverworldCanvasRenderer::DrawPlayerOverlap(
     }
   }
   for (const auto& px : report->pixels) {
-    if (!overlap_tint_ && px.ink == probe::Ink::kCovered)
+    if (!player_overlap_.tint_covered && px.ink == probe::Ink::kCovered)
       continue;
     const auto color = probe::Color(px.ink);
     const ImVec2 at(base.x + px.x * z, base.y + px.y * z);
@@ -650,10 +674,10 @@ void OverworldCanvasRenderer::DrawPlayerOverlap(
   std::string text = absl::StrFormat(
       "%s  $%02X (%d, %d)   BG %s   %s\n"
       "Covered %d px   Off edge %d px   Feet %d blocked, %d unknown",
-      overlap_minish_ ? "Minish" : "Link", report->screen, overlap_x_,
-      overlap_y_,
+      player_overlap_.minish ? "Minish" : "Link", report->screen,
+      player_overlap_.x, player_overlap_.y,
       report->backdrop < 0 ? "?" : absl::StrFormat("$%04X", report->backdrop),
-      overlap_pinned_ ? "Pinned" : "Following", report->covered,
+      player_overlap_.pinned ? "Pinned" : "Following", report->covered,
       report->clipped, report->blocked, report->unknown);
   const auto& coverage = report->coverage;
   text += absl::StrFormat(
@@ -684,7 +708,7 @@ void OverworldCanvasRenderer::DrawPlayerOverlap(
     if (s.probes)
       text += s.terrain < 0 ? "  ?" : absl::StrFormat("  $%02X", s.terrain);
   text += "    Green open   Red blocked   White unknown";
-  label(text + anchor_label, base.y + overlap_y_ * z);
+  label(text + anchor_label, base.y + player_overlap_.y * z);
 }
 
 void OverworldCanvasRenderer::AbortStuckEntityDrag() {
@@ -1691,7 +1715,7 @@ void OverworldCanvasRenderer::DrawMapWithAreaLayersOnCanvas(
   // 2. Base terrain + Background Subscreen Layer (masked to backdrop pixels).
   canvas.DrawBitmap(bitmap, offset, scale);
   // Match the probe's uncomposited bitmap without changing saved layer toggles.
-  if (player_overlap_ && &canvas == &editor_->ow_map_canvas_)
+  if (player_overlap_.active && &canvas == &editor_->ow_map_canvas_)
     return;
 
   OverlayLayer* layer = nullptr;

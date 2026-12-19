@@ -418,6 +418,28 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
            nullptr, is_diagnostics_overlay_visible,
            on_toggle_diagnostics_overlay);
   }
+  if (in_menu && on_toggle_player_overlap) {
+    const bool enabled =
+        !can_toggle_player_overlap || can_toggle_player_overlap();
+    const bool active =
+        is_player_overlap_enabled && is_player_overlap_enabled();
+    {
+      gui::DisabledScope disabled(!enabled);
+      if (ImGui::MenuItem(ICON_MD_PERSON_SEARCH " Player Overlap", nullptr,
+                          active)) {
+        on_toggle_player_overlap();
+      }
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s",
+          enabled
+              ? "Inspect Link/Minish terrain coverage and foot collision on "
+                "the canvas"
+              : "Player Overlap is unavailable in Split View, preview mode, "
+                "or while another canvas tool is active.");
+    }
+  }
   if (in_menu && on_toggle_stride_repeat && is_stride_repeat_mode) {
     if (ImGui::MenuItem(ICON_MD_REPEAT " Stride-Repeat Brush Drag",
                         "Shift+drag", is_stride_repeat_mode())) {
