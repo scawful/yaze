@@ -585,6 +585,34 @@ void RightDrawerManager::SetToolOutput(std::string title, std::string query,
   tool_output_actions_ = std::move(actions);
 }
 
+bool RightDrawerManager::SendToolOutputToAgent() {
+  if (!agent_ui_ || tool_output_content_.empty()) {
+    return false;
+  }
+  constexpr size_t kMaxSeedBytes = 4096;
+  std::string body = tool_output_content_;
+  if (body.size() > kMaxSeedBytes) {
+    body.resize(kMaxSeedBytes);
+    body += "\n... (truncated)";
+  }
+  std::string context;
+  if (!tool_output_query_.empty()) {
+    context = "Command/Query: " + tool_output_query_ + "\n\n";
+  }
+  context += body;
+  const std::string title =
+      tool_output_title_.empty() ? "Tool Output" : tool_output_title_;
+  const std::string prompt =
+      tool_output_query_.empty()
+          ? "Analyze the attached tool output and explain key findings or next "
+            "steps."
+          : ("Analyze the output from `" + tool_output_query_ +
+             "` and explain key findings or next steps.");
+  agent_ui_->SeedRunnerPrompt(title, context, prompt,
+                              /*open_drawer=*/true);
+  return true;
+}
+
 namespace {
 
 std::atomic<uint64_t> g_next_drawer_animator_id{1};
@@ -1230,7 +1258,35 @@ void RightDrawerManager::DrawHeaderContextBadge(PanelType type,
                                                 float available_width) {
   switch (type) {
     case PanelType::kAgentChat: {
-      (void)available_width;
+      if (agent_ui_ && agent_ui_->IsAvailable()) {
+        const bool busy = agent_ui_->IsRunnerBusy();
+        const std::string badge = busy ? std::string("Running...")
+                                       : std::string(AgentAutonomyModeLabel(
+                                             agent_ui_->autonomy_mode()));
+        const ImVec2 text_sz = ImGui::CalcTextSize(badge.c_str());
+        const float pad_x = gui::ScaledPx(5.0f);
+        const float pad_y = gui::ScaledPx(1.0f);
+        const float badge_w = text_sz.x + pad_x * 2.0f;
+        if (badge_w <= available_width) {
+          const float badge_h = text_sz.y + pad_y * 2.0f;
+          const ImVec2 p = ImGui::GetCursorScreenPos();
+          ImDrawList* dl = ImGui::GetWindowDrawList();
+          const ImVec4 bg = busy ? gui::GetPrimaryVec4()
+                                 : gui::GetSurfaceContainerHighestVec4();
+          const ImVec4 fg =
+              busy ? gui::GetOnPrimaryVec4() : gui::GetPrimaryVec4();
+          dl->AddRectFilled(p, ImVec2(p.x + badge_w, p.y + badge_h),
+                            ImGui::GetColorU32(bg), gui::ScaledPx(4.0f));
+          dl->AddText(ImVec2(p.x + pad_x, p.y + pad_y), ImGui::GetColorU32(fg),
+                      badge.c_str());
+          ImGui::Dummy(ImVec2(badge_w, badge_h));
+          if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", busy ? "Agent turn is currently running"
+                                         : AgentAutonomyModeDescription(
+                                               agent_ui_->autonomy_mode()));
+          }
+        }
+      }
       break;
     }
     case PanelType::kNotifications: {
@@ -1337,7 +1393,7 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
     }
   } else if (type == PanelType::kToolOutput) {
     if (!tool_output_content_.empty()) {
-      chrome_button_count += 1;
+      chrome_button_count += (agent_ui_ != nullptr ? 2 : 1);
     }
   } else if (type == PanelType::kHelp) {
     chrome_button_count += 1;
@@ -1433,6 +1489,15 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
                                      "Copy Output", false, ImVec4{},
                                      "right_sidebar", "tool_copy_out")) {
         ImGui::SetClipboardText(tool_output_content_.c_str());
+      }
+      if (agent_ui_ != nullptr) {
+        current_x -= (chrome_btn_size.x + chrome_gap);
+        ImGui::SetCursorScreenPos(ImVec2(header_min.x + current_x, btn_y));
+        if (gui::TransparentIconButton(
+                ICON_MD_SMART_TOY, chrome_btn_size, "Send Output to AI Agent",
+                false, ImVec4{}, "right_sidebar", "tool_send_agent")) {
+          SendToolOutputToAgent();
+        }
       }
     }
   } else if (type == PanelType::kHelp) {

@@ -1840,6 +1840,35 @@ void EditorManager::InitializeServices() {
   agent_ui_->SetReviewActionCallback([this](const AgentReviewActionChip& chip) {
     return ExecuteAgentShowcaseAction(chip);
   });
+  agent_ui_->SetLiveEditorContextProvider([this]() -> AgentLiveEditorContext {
+    AgentLiveEditorContext ctx;
+    if (const auto* current = GetCurrentEditor()) {
+      ctx.active_editor = EditorRegistry::GetEditorName(current->type());
+    }
+    if (const auto* editors = GetCurrentEditorSet()) {
+      if (const auto* dungeon = editors->GetDungeonEditor()) {
+        const int room_id = dungeon->current_room_id();
+        if (room_id >= 0) {
+          ctx.active_room_id = room_id;
+        }
+      }
+      if (const auto* ow = editors->GetOverworldEditor()) {
+        const int map_id = ow->current_map_id();
+        if (map_id >= 0) {
+          ctx.active_map_id = map_id;
+        }
+      }
+      if (const auto* graphics = editors->GetGraphicsEditor()) {
+        ctx.active_sheet_id =
+            static_cast<int>(graphics->state().current_sheet_id);
+      }
+    }
+    return ctx;
+  });
+  agent_ui_->SetSettingsDirtyCallback([this]() {
+    settings_dirty_ = true;
+    settings_dirty_timestamp_ = TimingManager::Get().GetElapsedTime();
+  });
 
   // Note: Unified gRPC Server is started from Application::Initialize()
   // after gRPC infrastructure is properly set up

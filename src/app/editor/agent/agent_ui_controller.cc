@@ -10,6 +10,7 @@
 #include "app/editor/menu/right_drawer_manager.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/feedback/toast_manager.h"
+#include "app/editor/system/session/user_settings.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/icons.h"
 
@@ -190,6 +191,45 @@ void AgentUiController::Initialize(ToastManager* toast_manager,
     return {};
   });
   runner_view_->SetOpenDeskCallback([this]() { OpenFullDesk(); });
+  if (live_editor_context_provider_) {
+    runner_view_->SetLiveEditorContextProvider(live_editor_context_provider_);
+  }
+  if (review_action_callback_) {
+    runner_view_->SetNativeActionCallback(review_action_callback_);
+  }
+  runner_view_->SetBackendSelectionChangedCallback(
+      [this](const std::string& provider, const std::string& model) {
+        if (!user_settings_) {
+          return;
+        }
+        auto& prefs = user_settings_->prefs();
+        bool changed = false;
+        if (!provider.empty() && prefs.ai_provider_name != provider) {
+          prefs.ai_provider_name = provider;
+          changed = true;
+        }
+        if (prefs.ai_model != model) {
+          prefs.ai_model = model;
+          changed = true;
+        }
+        if (changed && !applying_user_settings_ && on_settings_dirty_) {
+          on_settings_dirty_();
+        }
+      });
+  runner_view_->SetCommandOutputCallback(
+      [this](const std::string& command, const std::string& output, bool ok) {
+        if (right_drawer_manager_) {
+          right_drawer_manager_->SetToolOutput(
+              ok ? "z3ed Inspection Output" : "z3ed Command Error", command,
+              output);
+          right_drawer_manager_->OpenDrawer(
+              RightDrawerManager::DrawerType::kToolOutput);
+        } else if (toast_manager_) {
+          toast_manager_->Show(
+              ok ? ("Ran: " + command) : ("Command failed: " + command),
+              ok ? ToastType::kSuccess : ToastType::kError);
+        }
+      });
   runner_view_->SetAutonomyMode(autonomy_mode_);
   desk_view_->SetAutonomyMode(autonomy_mode_);
   runner_view_->SetAutonomyModeChangedCallback(
@@ -206,7 +246,29 @@ void AgentUiController::Initialize(ToastManager* toast_manager,
 #endif
 }
 
-void AgentUiController::ApplyUserSettingsDefaults(bool /*force*/) {}
+void AgentUiController::ApplyUserSettingsDefaults(bool force) {
+#ifdef YAZE_HAS_AGENT_DESK_UI
+  if (!user_settings_ || !runner_view_) {
+    return;
+  }
+  if (settings_applied_ && !force) {
+    return;
+  }
+  settings_applied_ = true;
+  const std::string saved_provider = user_settings_->prefs().ai_provider_name;
+  const std::string saved_model = user_settings_->prefs().ai_model;
+  applying_user_settings_ = true;
+  if (!saved_provider.empty()) {
+    runner_view_->SelectProvider(saved_provider);
+  }
+  if (!saved_model.empty()) {
+    runner_view_->SetSelectedModel(saved_model);
+  }
+  applying_user_settings_ = false;
+#else
+  (void)force;
+#endif
+}
 
 void AgentUiController::SetRomContext(Rom* rom) {
   rom_ = rom;
@@ -373,7 +435,30 @@ void AgentUiController::RefreshInbox() {
 void AgentUiController::SetReviewActionCallback(ReviewActionCallback callback) {
   review_action_callback_ = std::move(callback);
   review_view_synced_ = false;
+#ifdef YAZE_HAS_AGENT_DESK_UI
+  if (runner_view_) {
+    runner_view_->SetNativeActionCallback(review_action_callback_);
+  }
+#endif
   SyncReviewBoardsViewContext(/*force_rescan_showcase=*/false);
+}
+
+void AgentUiController::SetLiveEditorContextProvider(
+    LiveEditorContextProvider provider) {
+  live_editor_context_provider_ = std::move(provider);
+#ifdef YAZE_HAS_AGENT_DESK_UI
+  if (runner_view_) {
+    runner_view_->SetLiveEditorContextProvider(live_editor_context_provider_);
+  }
+#endif
+}
+
+bool AgentUiController::IsRunnerBusy() const {
+#ifdef YAZE_HAS_AGENT_DESK_UI
+  return runner_view_ != nullptr && runner_view_->is_running();
+#else
+  return false;
+#endif
 }
 
 void AgentUiController::SyncReviewBoardsViewContext(

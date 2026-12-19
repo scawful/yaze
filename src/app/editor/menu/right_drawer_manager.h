@@ -121,6 +121,7 @@ class RightDrawerManager {
   void SetRom(Rom* rom) { rom_ = rom; }
   void SetToolOutput(std::string title, std::string query, std::string content,
                      ToolOutputActions actions = {});
+  bool SendToolOutputToAgent();
   const std::string& tool_output_title() const { return tool_output_title_; }
   const std::string& tool_output_query() const { return tool_output_query_; }
   const std::string& tool_output_content() const {

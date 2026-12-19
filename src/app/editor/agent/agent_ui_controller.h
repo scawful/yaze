@@ -29,6 +29,16 @@ class AgentDeskView;
 class AgentRunnerView;
 struct AgentReviewActionChip;
 
+// Lightweight snapshot of the user's active native editor target, captured on
+// demand when building agent prompts or rendering live context chips.
+struct AgentLiveEditorContext {
+  std::string active_editor;
+  int active_map_id = -1;
+  int active_room_id = -1;
+  int active_sheet_id = -1;
+  std::string selection_summary;
+};
+
 // Adjustable autonomy level governing how agent actions are framed and gated.
 enum class AgentAutonomyMode {
   kSuggestOnly = 0,    // Read-only analysis & suggestions; never stages writes
@@ -93,8 +103,14 @@ class AgentUiController {
   using ReviewActionCallback =
       std::function<absl::Status(const AgentReviewActionChip&)>;
   void SetReviewActionCallback(ReviewActionCallback callback);
+  using LiveEditorContextProvider = std::function<AgentLiveEditorContext()>;
+  void SetLiveEditorContextProvider(LiveEditorContextProvider provider);
+  void SetSettingsDirtyCallback(std::function<void()> callback) {
+    on_settings_dirty_ = std::move(callback);
+  }
   void OpenLiveProposals(int map_id = -1, const std::string& packet_path = "");
   void OpenFullDesk();
+  bool IsRunnerBusy() const;
 
   // Adjustable autonomy mode persisted across runner/desk UI sessions.
   void SetAutonomyMode(AgentAutonomyMode mode);
@@ -108,6 +124,10 @@ class AgentUiController {
 
   std::function<absl::Status(const std::string&)> open_character_;
   ReviewActionCallback review_action_callback_;
+  LiveEditorContextProvider live_editor_context_provider_;
+  std::function<void()> on_settings_dirty_;
+  bool settings_applied_ = false;
+  bool applying_user_settings_ = false;
   bool has_cached_project_ = false;
   std::string cached_filepath_;
   std::string cached_app_data_dir_;
