@@ -866,7 +866,11 @@ inline std::string ResolveVanillaEditRom() {
 }
 
 inline OverworldEditor* LoadedOverworld(EditorManager* manager) {
-  EXPECT_OK(manager->EnsureEditorAssetsLoaded(EditorType::kOverworld));
+  const auto status = manager->EnsureEditorAssetsLoaded(EditorType::kOverworld);
+  if (!status.ok()) {
+    ADD_FAILURE() << status;
+    return nullptr;  // The editor can exist with no map data after a load error.
+  }
   if (manager->GetCurrentEditorSet() == nullptr) {
     return nullptr;
   }

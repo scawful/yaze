@@ -21,7 +21,6 @@
 #include "cli/global_flags.h"
 #include "cli/service/command_registry.h"
 #include "cli/util/ansi_style.h"
-#include "cli/z3ed_ascii_logo.h"
 #include "util/build_identity.h"
 #include "util/platform_paths.h"
 #include "yaze_config.h"
@@ -100,15 +99,12 @@ int ExitCode(const absl::Status& status, const AnsiStyle& style) {
   return status.ok() ? EXIT_SUCCESS : ReportFailure(status, style);
 }
 
-void PrintVersion(const AnsiStyle& style) {
+void PrintVersion() {
   const auto build = yaze::util::ResolveBuildIdentity();
-  std::cout << yaze::cli::RenderLogo(style) << "\n";
   std::cout << "  Version " << build.FormatSummary() << "\n";
   std::cout << "  Commit:  " << build.git_sha << "\n";
   std::cout << "  Channel: " << build.channel << "\n";
   std::cout << "  Built:   " << build.built_at << "\n";
-  std::cout << "  Yet Another Zelda3 Editor - Command Line Interface\n";
-  std::cout << "  https://github.com/scawful/yaze\n\n";
 }
 
 Cli::Options MakeCliOptions(const AnsiStyle& style) {
@@ -489,7 +485,7 @@ int main(int argc, char* argv[]) {
   yaze::emu::RegisterUnderworldTileTypeReplayer();
 
   if (options.show_version) {
-    PrintVersion(out_style);
+    PrintVersion();
     return EXIT_SUCCESS;
   }
   if (options.self_test) {

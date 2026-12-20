@@ -97,7 +97,17 @@ TEST_F(CliTest, EmptyCommandLinePrintsOverview) {
   ASSERT_TRUE(MakeCli().Run({}).ok());
 
   EXPECT_THAT(out_.str(), HasSubstr("USAGE:"));
-  EXPECT_THAT(out_.str(), HasSubstr(kTestCategory));
+  EXPECT_THAT(out_.str(), HasSubstr("MyProject.yazeproj"));
+  EXPECT_THAT(out_.str(), Not(HasSubstr("--ai_provider")));
+  EXPECT_THAT(out_.str(), Not(HasSubstr("--http-port")));
+}
+
+TEST_F(CliTest, ScopedFlagsKeepAutomationDiscoverable) {
+  Cli::Options options;
+  options.http_api_available = true;
+  ASSERT_TRUE(MakeCli(std::move(options)).Run({"help", "flags"}).ok());
+  EXPECT_THAT(out_.str(), HasSubstr("--export-schemas"));
+  EXPECT_THAT(out_.str(), HasSubstr("--http-port"));
 }
 
 TEST_F(CliTest, OverviewOmitsAnsiCodesWhenColorDisabled) {

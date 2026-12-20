@@ -39,6 +39,21 @@ class GlobalFlagsTest : public ::testing::Test {
   absl::FlagSaver flag_saver_;
 };
 
+TEST_F(GlobalFlagsTest, SinglePathOnlyInspectsTheNamedFile) {
+  auto project = Parse({"My Game.yazeproj/"});
+  ASSERT_TRUE(project.ok()) << project.status();
+  EXPECT_THAT(project->positional,
+              ElementsAre("project-bundle-verify",
+                          "--project=My Game.yazeproj/", "--check-rom-hash"));
+  auto rom = Parse({"My Game.SFC"});
+  ASSERT_TRUE(rom.ok()) << rom.status();
+  EXPECT_THAT(rom->positional, ElementsAre("rom-info"));
+  EXPECT_EQ(absl::GetFlag(FLAGS_rom), "My Game.SFC");
+  auto command = Parse({"game.sfc", "--write"});
+  ASSERT_TRUE(command.ok());
+  EXPECT_THAT(command->positional, ElementsAre("game.sfc", "--write"));
+}
+
 TEST_F(GlobalFlagsTest, ForwardsCommandAndCommandSpecificFlags) {
   const std::string rom_before = absl::GetFlag(FLAGS_rom);
 

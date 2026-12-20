@@ -217,7 +217,7 @@ class DungeonSetRoomPropertyCommandHandler : public resources::CommandHandler {
   std::string GetName() const { return "dungeon-set-room-property"; }
   std::string GetDescription() const {
     return "Save a dungeon room property by default, or preview it with "
-           "--dry-run";
+           "--dry-run. Room and value are hexadecimal (0x0C = decimal 12).";
   }
   std::string GetUsage() const {
     return "dungeon-set-room-property --room <room_id> --property <property> "

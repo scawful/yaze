@@ -129,6 +129,21 @@ absl::StatusOr<size_t> ApplyGlobalFlag(absl::Span<const std::string> args,
 
 absl::StatusOr<GlobalOptions> ParseGlobalFlags(
     absl::Span<const std::string> args) {
+  // A single dropped file is always inspected. Never infer a write target
+  // for a command or reinterpret a flag whose value happens to be a path.
+  if (args.size() == 1 && !args[0].empty() && args[0][0] != '-') {
+    const auto& path = args[0];
+    if (absl::EndsWithIgnoreCase(path, ".sfc") ||
+        absl::EndsWithIgnoreCase(path, ".smc")) {
+      return ParseGlobalFlags({"rom-info", "--rom=" + path});
+    }
+    if (absl::EndsWithIgnoreCase(path, ".yaze") ||
+        absl::EndsWithIgnoreCase(path, ".yazeproj") ||
+        absl::EndsWithIgnoreCase(path, ".yazeproj/")) {
+      return ParseGlobalFlags(
+          {"project-bundle-verify", "--project=" + path, "--check-rom-hash"});
+    }
+  }
   GlobalOptions options;
   options.positional.reserve(args.size());
 

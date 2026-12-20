@@ -51,7 +51,7 @@ case "$channel" in
     ;;
   daily)
     channel_bundle_id="org.halext.yaze.daily"
-    channel_display_name="Yaze Daily"
+    channel_display_name="Yaze"
     ;;
   release)
     channel_bundle_id="org.halext.yaze"
@@ -445,7 +445,10 @@ ensure_app_link() {
     echo "[nightly-local] Refusing to replace non-symlink app path: $nightly_app_link" >&2
     return 1
   fi
-  ln -sfn "$app_source" "$nightly_app_link"
+  # Preserve Finder visibility flags on an existing channel alias.
+  if [[ "$(readlink "$nightly_app_link" 2>/dev/null || true)" != "$app_source" ]]; then
+    ln -sfn "$app_source" "$nightly_app_link"
+  fi
   mkdir -p "$nightly_prefix/Applications"
   ln -sfn "$nightly_app_link" "$nightly_prefix/Applications/$nightly_app_name"
 }

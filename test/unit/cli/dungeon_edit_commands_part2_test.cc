@@ -1162,6 +1162,22 @@ TEST(DungeonEditCommandsTest,
   EXPECT_FALSE(rom.dirty());
 }
 
+TEST(DungeonEditCommandsTest, SetRoomPropertyPreviewsBareHexAsNumber) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  const auto before = rom.vector();
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--mock-rom", "--room=0x00", "--property=palette",
+                   "--value=12", "--dry-run", "--format=json"},
+                  &rom, &output);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto report = nlohmann::json::parse(output);
+  EXPECT_EQ(report.at("Dungeon Room Property Set").at("parsed_value"), 18);
+  EXPECT_EQ(rom.vector(), before);
+}
+
 TEST(DungeonEditCommandsTest, SetRoomPropertyMockRomCommitsSerializedHeader) {
   Rom rom;
   InitializeRoomHeaderRom(&rom);

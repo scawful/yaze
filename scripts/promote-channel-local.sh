@@ -133,7 +133,10 @@ link_app() {
     echo "[promote] Refusing to replace non-symlink app path: $link" >&2
     return 1
   fi
-  ln -sfn "$to_prefix/current/yaze.app" "$link"
+  # Preserve Finder visibility flags on an existing channel alias.
+  if [[ "$(readlink "$link" 2>/dev/null || true)" != "$to_prefix/current/yaze.app" ]]; then
+    ln -sfn "$to_prefix/current/yaze.app" "$link"
+  fi
   ln -sfn "$link" "$to_prefix/Applications/$name"
 }
 
@@ -188,7 +191,7 @@ if [[ -d "$release_dir/yaze.app/Contents/MacOS" ]]; then
 fi
 if [[ -d "$release_dir/yaze.app" ]]; then
   target_bundle_id="org.halext.yaze.$to"
-  target_display_name="Yaze $(title_of "$to")"
+  target_display_name="Yaze"
   if [[ "$to" == "release" ]]; then
     target_bundle_id="org.halext.yaze"
     target_display_name="Yaze"

@@ -316,8 +316,11 @@ class PromoteChannelTest(unittest.TestCase):
         (self.channels / "dev" / "current").unlink()
         os.symlink(dev, self.channels / "dev" / "current")
 
+        alias = self.apps / "Yaze Daily.app"
+        before = alias.lstat()
         second = self.promote()
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(alias.lstat().st_ctime_ns, before.st_ctime_ns)
         changes = (self.channels / "daily" / "current" / "CHANGES.txt").read_text()
         self.assertIn(f"# previous={self.commits[-1]}", changes)
         self.assertIn("change 3", changes)

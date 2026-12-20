@@ -1375,6 +1375,7 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
     return value_status;
   }
 
+  formatter.AddField("parsed_value", parsed_value);
   std::string prop = absl::AsciiStrToLower(property);
   // Header bytes 10-13: staircase 1..4 destination rooms. Accept the
   // dungeon-room-header names (stairN_room) and dungeon-room-diff names

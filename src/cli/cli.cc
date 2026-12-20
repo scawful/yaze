@@ -7,7 +7,6 @@
 #include "absl/strings/str_cat.h"
 #include "cli/service/command_registry.h"
 #include "cli/subcommand_routes.h"
-#include "cli/z3ed_ascii_logo.h"
 
 namespace yaze::cli {
 namespace {
@@ -41,11 +40,14 @@ bool IsHelpFlag(absl::string_view token) {
 }
 
 constexpr absl::string_view kUsageText =
-    "  z3ed [command] [flags]\n"
-    "  z3ed help <command|category>  # Scoped help\n"
-    "  z3ed --export-schemas         # JSON schemas for agents\n"
-    "  z3ed --export-editor-control-schema  # Live editor-control commands\n"
-    "  z3ed --version                # Show version\n";
+    "  z3ed MyProject.yazeproj    Verify a project and its ROM hash\n"
+    "  z3ed game.sfc              Inspect a ROM\n"
+    "  z3ed <command> [options]   Run an editor tool\n\n"
+    "  z3ed help dungeon          Browse a category\n"
+    "  z3ed help dungeon-render   See options for a command\n"
+    "  z3ed help flags            Global and automation options\n"
+    "  z3ed --list-commands       All commands\n"
+    "  z3ed --version             Installed build\n";
 
 constexpr absl::string_view kCommonFlagsText =
     "  --rom=<path>           Path to ROM file\n"
@@ -67,13 +69,6 @@ constexpr absl::string_view kHttpFlagsText =
     "  --http-host=<host>     HTTP API bind address (default localhost)\n"
     "  --http-allow-commands  Serve /api/v1/command/execute (runs any "
     "command)\n";
-
-constexpr absl::string_view kExamplesText =
-    "  z3ed rom-info --rom=zelda3.sfc\n"
-    "  z3ed rom read --address=0x1000 --length=16 --rom=zelda3.sfc\n"
-    "  z3ed debug state\n"
-    "  z3ed message-search --rom=zelda3.sfc --query=\"Master Sword\"\n"
-    "  z3ed dungeon-export --rom=zelda3.sfc --id=1\n";
 
 }  // namespace
 
@@ -151,36 +146,10 @@ absl::Status Cli::RunAlias(absl::string_view group_name,
 void Cli::PrintOverview() const {
   const util::AnsiStyle& style = options_.style;
 
-  out_ << RenderLogo(style) << "\n";
-  out_ << "  " << style.Emphasis()
-       << "Yet Another Zelda3 Editor - AI-Powered CLI" << style.Reset()
-       << "\n\n";
-
-  out_ << style.Heading() << "USAGE:" << style.Reset() << "\n"
-       << kUsageText << "\n";
-
-  out_ << style.Heading() << "CATEGORIES:" << style.Reset() << "\n";
-  for (const std::string& category : registry_.GetCategories()) {
-    out_ << "  " << style.Highlight() << category << style.Reset() << " ("
-         << registry_.GetCommandsInCategory(category).size() << " commands)\n";
-  }
-  out_ << "\n";
-
-  out_ << style.Heading() << "COMMON FLAGS:" << style.Reset() << "\n"
-       << kCommonFlagsText;
-  if (options_.http_api_available) {
-    out_ << kHttpFlagsText;
-  }
-  out_ << "  --mesen-socket=<path>  Override Mesen2 socket path\n\n";
-
-  out_ << style.Heading() << "EXAMPLES:" << style.Reset() << "\n";
-  if (options_.agent_handler) {
-    out_ << "  z3ed agent simple-chat --rom=zelda3.sfc\n";
-  }
-  out_ << kExamplesText << "\n";
-
-  out_ << "For detailed help: z3ed help <command>\n";
-  out_ << "For all commands:  z3ed --list-commands\n\n";
+  out_ << style.Emphasis() << "z3ed  ·  Yaze command line" << style.Reset()
+       << "\n\n"
+       << style.Heading() << "USAGE:" << style.Reset() << "\n"
+       << kUsageText;
 }
 
 absl::Status Cli::PrintScopedHelp(absl::Span<const std::string> words) const {
@@ -191,6 +160,14 @@ absl::Status Cli::PrintScopedHelp(absl::Span<const std::string> words) const {
 
   const util::AnsiStyle& style = options_.style;
   const std::string& target = words[0];
+  if (target == "flags") {
+    out_ << kCommonFlagsText;
+    if (options_.http_api_available) {
+      out_ << kHttpFlagsText;
+    }
+    out_ << "  --mesen-socket=<path>  Override Mesen2 socket path\n";
+    return absl::OkStatus();
+  }
   if (target == "all") {
     out_ << registry_.GenerateCompleteHelp(style) << "\n";
     return absl::OkStatus();
