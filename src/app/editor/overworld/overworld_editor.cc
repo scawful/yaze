@@ -3418,36 +3418,6 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
   PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
                                  dependencies_.session_id, was_open,
                                  stay_in_overworld);
-  return absl::OkStatus();
-}
-
-absl::Status OverworldEditor::OpenSheetInGraphicsEditor(
-    int sheet_id, bool stay_in_overworld) {
-  if (sheet_id < 0 || sheet_id >= static_cast<int>(zelda3::kNumGfxSheets)) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("Invalid graphics sheet 0x%02X", sheet_id));
-  }
-  auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
-  if (manager == nullptr) {
-    return absl::FailedPreconditionError("Editor manager is unavailable");
-  }
-  auto* editor_set = manager->GetCurrentEditorSet();
-  if (editor_set == nullptr || editor_set->GetGraphicsEditor() == nullptr) {
-    return absl::FailedPreconditionError("Graphics editor is unavailable");
-  }
-  auto* gfx_editor = editor_set->GetGraphicsEditor();
-  if (auto world = zelda3::WindowWorldForOverworldMap(current_map_);
-      world.has_value()) {
-    gfx_editor->SetOosgEditWorld(*world);
-  }
-  const bool was_open = dependencies_.window_manager != nullptr &&
-                        dependencies_.window_manager->IsWindowOpen(
-                            dependencies_.session_id, "graphics.pixel_editor");
-  RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
-  gfx_editor->SelectSheet(static_cast<uint16_t>(sheet_id));
-  PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
-                                 dependencies_.session_id, was_open,
-                                 stay_in_overworld);
   // Suppress the inspector without publishing a close or discarding its
   // floating placement. Return to source reopens it in the same session.
   if (!stay_in_overworld && dependencies_.window_manager) {
@@ -3487,6 +3457,36 @@ absl::Status OverworldEditor::OpenSheetInGraphicsEditor(
       }
     });
   }
+  return absl::OkStatus();
+}
+
+absl::Status OverworldEditor::OpenSheetInGraphicsEditor(
+    int sheet_id, bool stay_in_overworld) {
+  if (sheet_id < 0 || sheet_id >= static_cast<int>(zelda3::kNumGfxSheets)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid graphics sheet 0x%02X", sheet_id));
+  }
+  auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
+  if (manager == nullptr) {
+    return absl::FailedPreconditionError("Editor manager is unavailable");
+  }
+  auto* editor_set = manager->GetCurrentEditorSet();
+  if (editor_set == nullptr || editor_set->GetGraphicsEditor() == nullptr) {
+    return absl::FailedPreconditionError("Graphics editor is unavailable");
+  }
+  auto* gfx_editor = editor_set->GetGraphicsEditor();
+  if (auto world = zelda3::WindowWorldForOverworldMap(current_map_);
+      world.has_value()) {
+    gfx_editor->SetOosgEditWorld(*world);
+  }
+  const bool was_open = dependencies_.window_manager != nullptr &&
+                        dependencies_.window_manager->IsWindowOpen(
+                            dependencies_.session_id, "graphics.pixel_editor");
+  RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
+  gfx_editor->SelectSheet(static_cast<uint16_t>(sheet_id));
+  PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
+                                 dependencies_.session_id, was_open,
+                                 stay_in_overworld);
   return absl::OkStatus();
 }
 
