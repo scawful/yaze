@@ -833,8 +833,11 @@ void PixelEditorPanel::DrawFocusedAssembled(float max_w, float max_h) {
       for (int px = 0; px < focused_tile::kTileSize; ++px) {
         const int sx = cell.hflip ? focused_tile::kTileSize - 1 - px : px;
         const int sy = cell.vflip ? focused_tile::kTileSize - 1 - py : py;
+        // A project preview can border an editable sheet quadrant.
         const uint8_t index =
-            FocusedReadPixel(target.sheet_id, rect->x + sx, rect->y + sy);
+            target.is_4bpp_preview
+                ? target.preview_pixels[sy * focused_tile::kTileSize + sx]
+                : FocusedReadPixel(target.sheet_id, rect->x + sx, rect->y + sy);
         const int dx = cell.x * focused_tile::kTileSize + px;
         const int dy = cell.y * focused_tile::kTileSize + py;
         const ImVec2 p0(origin.x + dx * scale, origin.y + dy * scale);

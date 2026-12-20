@@ -229,11 +229,11 @@ TEST(OverworldGraphicsContextRomTest,
   const char* path = std::getenv("YAZE_TEST_ROM_OOS");
   if (path == nullptr || !std::filesystem::exists(path))
     GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM copy";
-  Rom rom;
+  Rom source;
   zelda3::GameData data;
-  ASSERT_TRUE(rom.LoadFromFile(path).ok());
-  ASSERT_TRUE(zelda3::LoadGameData(rom, data).ok());
-  const auto version = zelda3::OverworldVersionHelper::GetVersion(rom);
+  ASSERT_TRUE(source.LoadFromFile(path).ok());
+  ASSERT_TRUE(zelda3::LoadGameData(source, data).ok());
+  const auto version = zelda3::OverworldVersionHelper::GetVersion(source);
   ASSERT_NE(version, zelda3::OverworldVersion::kVanilla);
   const auto group_table =
       zelda3::kVersionConstantsMap.at(data.version).kOverworldMapPaletteGroup;
@@ -241,6 +241,14 @@ TEST(OverworldGraphicsContextRomTest,
       zelda3::OverworldVersionHelper::SupportsAreaEnum(version)
           ? zelda3::kOverworldPalettesScreenToSetNew
           : zelda3::kOverworldMapPaletteIds;
+  // Read palettes from the project. The selector table is a separate test
+  // fixture because native-page projects reject generic writes.
+  std::vector<uint8_t> selectors(0x240000, 0);
+  selectors[0x7FD9] = source.data()[0x7FD9];
+  selectors[zelda3::OverworldCustomASMHasBeenApplied] =
+      zelda3::OverworldVersionHelper::GetAsmVersion(source);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(selectors).ok());
   // Controlled selectors in this private in-memory ROM only. The real loader
   // must resolve FF through the previous area's group, not guess from RGB.
   ASSERT_TRUE(rom.WriteByte(area_table + 0x81, 4).ok());
