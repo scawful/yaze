@@ -274,17 +274,16 @@ class RoomMatrixContent : public WindowContent {
 
     // Preserve the diagnostic color scales when either overlay is enabled.
     const bool soft = !full_palette_ && !census_on && !playtest_.enabled();
-    // Use one baked size and baseline for the whole grid. Measuring each
-    // label individually makes narrow digits grow and shift between rows.
-    ImFont* font = gui::GetMonoFont();
+    // The medium sans face keeps small labels legible. The grid supplies
+    // fixed digit positions, independent of the font's character advances.
+    ImFont* font = gui::FindLoadedFont("Roboto-Medium.ttf");
     if (!font)
       font = ImGui::GetFont();
     constexpr char digits[] = "0123456789ABCDEF";
     const float pitch = std::floor((cell_size - 1) / 3);
     const float size = std::min(ImGui::GetFontSize(),
-                                std::max(6.0f, std::floor(pitch * 1.85f)));
-    // Center each glyph by its visible bounds. A digit's advance may include
-    // an extra pixel of spacing even with a fixed-width font.
+                                std::max(6.0f, std::floor(pitch * 1.75f)));
+    // Center each glyph by its visible bounds on a common baseline.
     float offsets[16];
     auto* baked = font->GetFontBaked(size);
     for (int i = 0; i < 16; ++i) {
