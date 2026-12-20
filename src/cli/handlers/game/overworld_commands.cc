@@ -11,6 +11,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "absl/cleanup/cleanup.h"
@@ -229,11 +230,23 @@ struct TileBatchApplyOptions {
   std::string output_path;
   bool check_placements = false;
   bool fail_on_placement_error = false;
+  std::string allow_placement_at;
 };
+
+// A terrain edit cannot reorder sprites. Compare the collision problem at the
+// same actor, never the Tile16 number, graphics, or frequency of a pattern.
+using PlacementKey = std::tuple<int, int, int, int, int, int, std::string>;
+PlacementKey PlacementIdentity(const PlacementFinding& f) {
+  return {f.parent_map, f.phase, f.list_index, f.sprite_id, f.x, f.y, f.kind};
+}
 
 absl::Status RunAndFormatPlacementAuditForMaps(
     zelda3::Overworld& overworld, const std::set<int>& parent_maps,
-    bool fail_on_error, resources::OutputFormatter& formatter) {
+    const TileBatchApplyOptions& opts, const std::set<PlacementKey>& baseline,
+    resources::OutputFormatter& formatter) {
+  int new_errors = 0;
+  int blocked = 0;
+  std::string first_blocked;
   int total_placements = 0;
   int total_ok = 0;
   int total_errors = 0;
@@ -252,7 +265,25 @@ absl::Status RunAndFormatPlacementAuditForMaps(
     total_errors += report.error_count;
     total_warnings += report.warning_count;
     for (const auto& f : report.findings) {
+      const bool introduced =
+          f.severity == "error" && !baseline.count(PlacementIdentity(f));
+      const auto anchor =
+          absl::StrFormat("0x%02X,%d,%d", f.parent_map, f.x, f.y);
+      const bool allowed = introduced && !opts.fail_on_placement_error &&
+                           opts.allow_placement_at == anchor;
+      if (introduced)
+        ++new_errors;
+      if (f.severity == "error" &&
+          (opts.fail_on_placement_error || (introduced && !allowed))) {
+        ++blocked;
+        if (first_blocked.empty()) {
+          first_blocked =
+              absl::StrFormat("%s phase %d: %s", anchor, f.phase, f.detail);
+        }
+      }
       nlohmann::json fj = {
+          {"introduced", introduced},
+          {"allowed", allowed},
           {"severity", f.severity},
           {"kind", f.kind},
           {"parent_map", absl::StrFormat("0x%02X", f.parent_map)},
@@ -272,6 +303,8 @@ absl::Status RunAndFormatPlacementAuditForMaps(
   }
 
   nlohmann::json audit_obj = {
+      {"new_error_count", new_errors},
+      {"blocked_count", blocked},
       {"maps_checked", std::move(checked_maps)},
       {"placements_scanned", total_placements},
       {"ok_count", total_ok},
@@ -279,12 +312,14 @@ absl::Status RunAndFormatPlacementAuditForMaps(
       {"warning_count", total_warnings},
       {"findings", std::move(findings_json)},
   };
-  formatter.AddRawJsonField("placement_audit", audit_obj.dump());
-  if (fail_on_error && total_errors > 0) {
+  if (opts.check_placements || total_errors || total_warnings)
+    formatter.AddRawJsonField("placement_audit", audit_obj.dump());
+  if (blocked) {
+    formatter.AddField("write_status", "refused");
     return absl::FailedPreconditionError(absl::StrFormat(
-        "Placement audit found %d sprite error(s) after applying tile edits; "
-        "nothing was written",
-        total_errors));
+        "Placement audit blocked %d sprite error(s). First at %s. "
+        "Nothing was written.",
+        blocked, first_blocked));
   }
   return absl::OkStatus();
 }
@@ -307,11 +342,23 @@ absl::Status ApplyTileEdits(Rom& rom, zelda3::Overworld& overworld,
     if (before != edit.tile_id)
       pending.push_back(&edit);
   }
+  std::set<PlacementKey> baseline;
+  if (!pending.empty() || apply_opts.check_placements) {
+    for (int parent : touched_parents) {
+      PlacementAuditOptions options;
+      options.only_map = parent;
+      ASSIGN_OR_RETURN(const auto before,
+                       RunOverworldPlacementAudit(overworld, options));
+      for (const auto& f : before.findings) {
+        if (f.severity == "error")
+          baseline.insert(PlacementIdentity(f));
+      }
+    }
+  }
   if (pending.empty()) {
     if (apply_opts.check_placements) {
       RETURN_IF_ERROR(RunAndFormatPlacementAuditForMaps(
-          overworld, touched_parents, apply_opts.fail_on_placement_error,
-          formatter));
+          overworld, touched_parents, apply_opts, baseline, formatter));
     }
     formatter.AddField("write_status", "not-needed");
     if (readback != nullptr) {
@@ -338,11 +385,8 @@ absl::Status ApplyTileEdits(Rom& rom, zelda3::Overworld& overworld,
     RETURN_IF_ERROR(
         overworld::WriteAreaTile(overworld, edit->location, edit->tile_id));
   }
-  if (apply_opts.check_placements) {
-    RETURN_IF_ERROR(RunAndFormatPlacementAuditForMaps(
-        overworld, touched_parents, apply_opts.fail_on_placement_error,
-        formatter));
-  }
+  RETURN_IF_ERROR(RunAndFormatPlacementAuditForMaps(
+      overworld, touched_parents, apply_opts, baseline, formatter));
   RETURN_IF_ERROR(SaveOverworldTileGrid(rom, overworld));
   RETURN_IF_ERROR(VerifyTileGridRoundTrip(rom, overworld));
   if (readback != nullptr) {
@@ -423,10 +467,15 @@ absl::Status ApplyTileEdits(Rom& rom, zelda3::Overworld& overworld,
 absl::Status ApplyTileEdit(Rom& rom, zelda3::Overworld& overworld,
                            const overworld::AreaTileLocation& location,
                            uint16_t tile_id, bool do_write, bool mock_rom,
+                           const resources::ArgumentParser& parser,
                            resources::OutputFormatter& formatter) {
   TileBatchApplyOptions opts;
   opts.do_write = do_write;
   opts.mock_rom = mock_rom;
+  opts.allow_placement_at = parser.GetString("allow-placement-at").value_or("");
+  opts.fail_on_placement_error = parser.HasFlag("fail-on-placement-error");
+  opts.check_placements =
+      opts.fail_on_placement_error || parser.HasFlag("check-placements");
   return ApplyTileEdits(rom, overworld, {TileEdit{location, tile_id}}, opts,
                         formatter);
 }
@@ -2042,9 +2091,9 @@ absl::Status OverworldSetTileCommandHandler::ExecuteWithContext(
   AddTileLocationFields(formatter, location);
   formatter.AddHexField("tile_before", before, 4);
   formatter.AddHexField("tile_after", tile_value, 4);
-  const absl::Status status = ApplyTileEdit(*rom, overworld, location,
-                                            static_cast<uint16_t>(tile_value),
-                                            do_write, mock_rom, formatter);
+  const absl::Status status = ApplyTileEdit(
+      *rom, overworld, location, static_cast<uint16_t>(tile_value), do_write,
+      mock_rom, parser, formatter);
   if (!status.ok()) {
     formatter.AddField("error", std::string(status.message()));
   }
@@ -2634,8 +2683,8 @@ absl::Status OverworldSetTilesCommandHandler::ExecuteWithContext(
   for (const auto& change : changes)
     to_change += change.current != change.edit.tile_id ? 1 : 0;
   formatter.AddField("tiles_to_change", to_change);
-  formatter.AddField("problem_count", static_cast<int>(problems.size()));
   if (!problems.empty()) {
+    formatter.AddField("problem_count", static_cast<int>(problems.size()));
     formatter.BeginArray("problems");
     for (const auto& problem : problems)
       formatter.AddArrayItem(problem);
@@ -2658,9 +2707,14 @@ absl::Status OverworldSetTilesCommandHandler::ExecuteWithContext(
   apply_opts.output_path = output_path;
   apply_opts.check_placements = check_placements;
   apply_opts.fail_on_placement_error = fail_on_placement_error;
+  apply_opts.allow_placement_at =
+      parser.GetString("allow-placement-at").value_or("");
   std::vector<uint16_t> readback;
   absl::Status status =
       ApplyTileEdits(*rom, overworld, edits, apply_opts, formatter, &readback);
+  // The edit transaction can refuse a syntactically valid batch as a unit.
+  // The per-actor breakdown is in placement_audit.
+  formatter.AddField("problem_count", status.ok() ? 0 : 1);
   int readback_mismatches = 0;
   if (readback.size() == changes.size()) {
     if (!summary_only) {

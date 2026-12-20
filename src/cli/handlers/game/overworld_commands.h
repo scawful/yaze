@@ -59,13 +59,16 @@ class OverworldSetTilesCommandHandler : public resources::CommandHandler {
            "one verified atomic save (dry-run by default). --changes is a JSON "
            "array of {map, x, y, before?, after} or an object with optional "
            "default_map, fills[], changes[], stamps[], and "
-           "reject_stamp_overlap. Supports --check-placements / "
+           "reject_stamp_overlap. Blocks new sprite collision errors. "
+           "--allow-placement-at=0x22,3,17 exempts one parent-map position "
+           "across phases. Supports --check-placements / "
            "--fail-on-placement-error and --output <new-rom>";
   }
   std::string GetUsage() const {
     return "overworld-set-tiles --changes <file.json|inline-json> "
            "[--map <hex>] [--output <new-rom>] [--allow-override] "
            "[--reject-stamp-overlap] [--check-placements] "
+           "[--allow-placement-at=0xHH,x,y] "
            "[--fail-on-placement-error] [--summary-only] [--write] "
            "[--allow-project-rom] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] [--format "
@@ -89,7 +92,9 @@ class OverworldSetTileCommandHandler : public resources::CommandHandler {
   std::string GetName() const { return "overworld-set-tile"; }
   std::string GetDescription() const {
     return "Write one tile16 id at an overworld area position (dry-run by "
-           "default). Coordinates match overworld-get-tile. --write rebuilds "
+           "default). Blocks new sprite collision errors. An intentional "
+           "exception applies to one parent-map position across phases. "
+           "Coordinates match overworld-get-tile. --write rebuilds "
            "tile32/map data, verifies a fresh reload, saves with a required "
            "backup, and refuses ROMs inside an Oracle checkout unless "
            "--allow-project-rom";
@@ -97,6 +102,8 @@ class OverworldSetTileCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const {
     return "overworld-set-tile --map <hex> --x <area_tile_x> --y <area_tile_y> "
            "--tile <hex> [--write] [--allow-project-rom] "
+           "[--check-placements] [--fail-on-placement-error] "
+           "[--allow-placement-at=0xHH,x,y] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] [--format "
            "<json|text>]";
   }

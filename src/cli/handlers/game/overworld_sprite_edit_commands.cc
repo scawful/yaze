@@ -14,6 +14,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "cli/handlers/game/overworld_inspect.h"
+#include "cli/handlers/game/overworld_structure_audits.h"
 #include "cli/util/hex_util.h"
 #include "core/features.h"
 #include "rom/expanded_overworld_layout_descriptor.h"
@@ -451,11 +452,13 @@ std::string OverworldSpriteEditCommandHandler::GetUsage() const {
   switch (action_) {
     case OverworldSpriteEditAction::kAdd:
       return "overworld-add-sprite --screen <hex> --phase <0|1|2> --id <hex> "
-             "--x <tile> --y <tile> [--replace-index <n>]" +
+             "--x <tile> --y <tile> [--replace-index <n>] "
+             "[--allow-placement-at=0xHH,x,y (native only)]" +
              common;
     case OverworldSpriteEditAction::kMove:
       return "overworld-move-sprite --screen <hex> --phase <0|1|2> --index <n> "
-             "--x <tile> --y <tile> [--id <hex>] [--expect-id <hex>]" +
+             "--x <tile> --y <tile> [--id <hex>] [--expect-id <hex>] "
+             "[--allow-placement-at=0xHH,x,y (native only)]" +
              common;
     case OverworldSpriteEditAction::kRemove:
       return "overworld-remove-sprite --screen <hex> --phase <0|1|2> --index "
@@ -715,6 +718,43 @@ absl::Status OverworldSpriteEditCommandHandler::ExecuteWithContext(
     const auto before_rom = rom->vector();
     ScopedRomTransaction transaction(*target);
     RETURN_IF_ERROR(ApplyNativeSpriteOp(*model, action_, phase, parent, op));
+    // Only the added/moved actor needs checking. Deletion and repairs must
+    // remain possible even on maps with pre-existing placement errors.
+    if (action_ != OverworldSpriteEditAction::kRemove &&
+        !(op.index >= 0 && before[op.index].id == op.id &&
+          (before[op.index].x & 0x3F) == op.x &&
+          (before[op.index].y & 0x3F) == op.y)) {
+      PlacementAuditOptions options;
+      options.only_map = parent;
+      options.phase = phase;
+      options.sprite_id = op.id;
+      options.include_ok = true;
+      ASSIGN_OR_RETURN(const auto report,
+                       RunOverworldPlacementAudit(*model, options));
+      const auto match = std::find_if(
+          report.findings.begin(), report.findings.end(),
+          [&](const PlacementFinding& f) {
+            return f.parent_map == parent && f.phase == phase &&
+                   f.sprite_id == op.id && f.x == op.x && f.y == op.y;
+          });
+      if (match == report.findings.end()) {
+        return absl::FailedPreconditionError(
+            "Could not verify the edited native sprite placement");
+      }
+      const auto anchor = absl::StrFormat("0x%02X,%d,%d", parent, op.x, op.y);
+      formatter.AddField("placement_severity", match->severity);
+      formatter.AddField("placement_detail", match->detail);
+      if (match->severity == "error") {
+        const bool allowed = parser.GetString("allow-placement-at") == anchor;
+        formatter.AddField("placement_allowed", allowed);
+        if (!allowed) {
+          formatter.AddField("write_status", "refused");
+          return absl::FailedPreconditionError(absl::StrFormat(
+              "Placement at %s phase %d: %s. Nothing was written.", anchor,
+              phase, match->detail));
+        }
+      }
+    }
     if (auto status = SaveNativeSprites(*model); !status.ok()) {
       formatter.AddField("save_error", std::string(status.message()));
       return status;
