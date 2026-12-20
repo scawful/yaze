@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 
@@ -23,6 +24,7 @@
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/canvas/item_context_menu.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
@@ -75,8 +77,6 @@ void SyncTilesInfoArray(gfx::Tile16* tile) {
 }  // namespace
 
 using namespace ImGui;
-
-constexpr float kTile8DisplayScale = 4.0f;
 
 void Tile16Editor::DrawEditMenuItems() {
   // These keys work only while the Tile16 panel has focus, so they are tooltips
@@ -168,41 +168,13 @@ void Tile16Editor::DrawTile16Metadata() {
     return;
   }
 
-  if (ImGui::Button(tr("Clone to slot..."))) {
-    ImGui::OpenPopup("CloneTile16Slot");
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", tr("Copy this Tile16 onto a specific slot ID."));
-  }
-  if (ImGui::BeginPopup("CloneTile16Slot")) {
-    if (ImGui::IsWindowAppearing()) {
-      const auto suggested = snapshot != nullptr
-                                 ? FindFirstUnusedTile16(*snapshot, tile_id)
-                                 : std::nullopt;
-      clone_dest_id_ = suggested.value_or(0);
-    }
-    ImGui::SetNextItemWidth(gui::ScaledSize(90.0f, 0.0f).x);
-    ImGui::InputInt(tr("Destination##CloneTile16"), &clone_dest_id_);
-    ImGui::TextDisabled("0x%03X", clone_dest_id_);
-    if (ImGui::Button(tr("Clone##CloneTile16Confirm"))) {
-      status_ = CloneCurrentToDestination(clone_dest_id_);
-      if (status_.ok()) {
-        ImGui::CloseCurrentPopup();
-      }
-    }
-    if (!status_.ok()) {
-      ImGui::TextWrapped("%s", status_.message().data());
-    }
-    ImGui::EndPopup();
-  }
-
+  // Clone actions live in More (top action row).
   if (snapshot != nullptr && snapshot->ready()) {
     const char* kind =
         classification.slot_class == Tile16SlotClass::kUnused ? tr("unused")
         : classification.slot_class == Tile16SlotClass::kAsmReferenced
             ? tr("overlay/ASM only")
             : tr("used");
-    ImGui::SameLine();
     ImGui::Text(tr("Placed %d times · %s"), classification.map_uses, kind);
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", Tile16UnusedSourceText(*snapshot).c_str());
@@ -360,13 +332,13 @@ void Tile16Editor::DrawTile16Metadata() {
 void Tile16Editor::DrawOverworldMenuItems() {
   if (MenuItem(tr("Show Grid"), nullptr, session_.show_tile_grid())) {
     *session_.mutable_show_tile_grid() = !session_.show_tile_grid();
+    SyncOverlayFlagsWithCanvases();
   }
   if (MenuItem(tr("Show Collision IDs"), nullptr,
                session_.show_tile_collision_ids())) {
     *session_.mutable_show_tile_collision_ids() =
         !session_.show_tile_collision_ids();
-    *tile8_source_canvas_.custom_labels_enabled() =
-        session_.show_tile_collision_ids();
+    SyncOverlayFlagsWithCanvases();
   }
   Separator();
   if (BeginMenu(tr("Scratch Slots"))) {
@@ -401,14 +373,20 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
       {{ImGuiStyleVar_FramePadding, gui::ScaledSize(8.0f, 4.0f)},
        {ImGuiStyleVar_ItemSpacing, gui::ScaledSize(8.0f, 4.0f)}});
 
+  // Grid / Collision IDs opt-ins: adopt any canvas-menu change, then push the
+  // session value to the canvases before either draws this frame.
+  SyncOverlayFlagsWithCanvases();
+
+  const int total_tiles =
+      std::min(zelda3::ComputeTile16Count(session_.tile16_blockset()),
+               session_.editable_tile16_count());
+  HandleTile16NavigationShortcuts(total_tiles);
+
   draw_status.Update(
       DrawCompactActionStatusRow(&show_debug_info_, &show_advanced_controls_));
 
   ImGui::Separator();
 
-  const int total_tiles =
-      std::min(zelda3::ComputeTile16Count(session_.tile16_blockset()),
-               session_.editable_tile16_count());
   const float layout_width = ImGui::GetContentRegionAvail().x;
   const bool compact_layout = layout_width < gui::ScaledPx(900.0f);
   const int layout_columns = compact_layout ? 1 : 2;
@@ -430,16 +408,11 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
       ImGui::BeginGroup();
-      draw_status.Update(DrawTile16NavigationHeader(total_tiles));
       draw_status.Update(DrawTile16EditorWorkbenchColumn(
-          show_debug_info_, show_advanced_controls_));
-      ImGui::EndGroup();
-
-      ImGui::TableNextRow();
-      ImGui::TableNextColumn();
-      ImGui::BeginGroup();
-      gui::LayoutHelpers::SectionHeader(tr("Tile8 Source"));
-      draw_status.Update(DrawTile8SourcePanel(gui::ScaledPx(320.0f)));
+          show_debug_info_, show_advanced_controls_, [this]() {
+            gui::LayoutHelpers::SectionHeader(tr("Tile8 Source"));
+            return DrawTile8SourcePanel(gui::ScaledPx(320.0f));
+          }));
       ImGui::EndGroup();
     } else {
       ImGui::TableNextRow();
@@ -451,7 +424,6 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
 
       ImGui::TableNextColumn();
       ImGui::BeginGroup();
-      draw_status.Update(DrawTile16NavigationHeader(total_tiles));
       draw_status.Update(DrawTile16EditorWorkbenchColumn(
           show_debug_info_, show_advanced_controls_));
       ImGui::EndGroup();
@@ -617,6 +589,20 @@ absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
   if (ImGui::IsItemHovered())
     ImGui::SetTooltip(tr("Last tile (0x%03X)"), std::max(0, total_tiles - 1));
 
+  return absl::OkStatus();
+}
+
+// Paging keys run every frame, whether or not the More popup is open.
+void Tile16Editor::HandleTile16NavigationShortcuts(int total_tiles) {
+  const auto switch_tile = [&](int target) {
+    if (services_.select_tile) {
+      (void)services_.select_tile(target);
+    } else {
+      RequestTileSwitch(target);
+    }
+    session_.set_scroll_to_current(true);
+  };
+
   if (gui::EditorKeyGuard::CanProcessShortcuts()) {
     if (ImGui::IsKeyPressed(ImGuiKey_PageUp)) {
       int new_tile = std::max(
@@ -658,16 +644,26 @@ absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
       }
     }
   }
-
-  return absl::OkStatus();
 }
 
 absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
-    bool show_debug_info, bool show_advanced_controls) {
+    bool show_debug_info, bool show_advanced_controls,
+    const std::function<absl::Status()>& draw_after_tile) {
   absl::Status draw_status;
-  // The four-tile stamp needs room for its full 2x2 Tile16 footprint.
-  const float preview_size = session_.tile8_stamp_size() == 4 ? 128.0f : 64.0f;
+  // Large editable tile: whole-pixel scale chosen from the width available so
+  // the flip controls still fit beside it. The four-tile stamp covers a 2x2
+  // Tile16 footprint, so it gets a smaller scale for the same screen space.
+  const bool stamp4 = session_.tile8_stamp_size() == 4;
+  const float tile_px = stamp4 ? 32.0f : 16.0f;
+  const float side_controls_width = stamp4 ? 0.0f : gui::ScaledPx(150.0f);
   const float frame_pad = gui::ScaledPx(26.0f);
+  const float max_scale = stamp4 ? 6.0f : 12.0f;
+  const float display_scale =
+      std::clamp(std::floor((ImGui::GetContentRegionAvail().x -
+                             side_controls_width - frame_pad) /
+                            tile_px),
+                 4.0f, max_scale);
+  const float preview_size = tile_px * display_scale;
   if (ImGui::BeginChild(
           "##Tile16FixedCanvas",
           ImVec2(preview_size + frame_pad, preview_size + frame_pad),
@@ -677,9 +673,10 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
     gui::CanvasFrameOptions tile16_edit_frame_opts;
     tile16_edit_frame_opts.canvas_size = ImVec2(preview_size, preview_size);
     tile16_edit_frame_opts.draw_grid = session_.show_tile_grid();
+    // Off until the user opts in; the canvas's own enable_grid follows the
+    // same session flag (SyncOverlayFlagsWithCanvases).
     tile16_edit_frame_opts.grid_step =
-        kTile8Size *
-        kTile8DisplayScale;  // 8x8 source pixels at 4x preview scale.
+        kTile8Size * display_scale;  // One 8x8 source tile per cell.
     tile16_edit_frame_opts.draw_context_menu = true;
     tile16_edit_frame_opts.draw_overlay = true;
     tile16_edit_frame_opts.render_popups = true;
@@ -725,7 +722,7 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
     // Draw current tile16 bitmap with dynamic zoom
     if (session_.current_tile16_bmp().is_active()) {
       tile16_edit_canvas_.DrawBitmap(session_.current_tile16_bmp(), 0, 0,
-                                     kTile8DisplayScale);
+                                     display_scale);
     }
 
     // Handle tile8 painting with improved hover preview
@@ -807,10 +804,10 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
           session_.edit_mode() == Tile16EditMode::kPaint) {
         const ImVec2 origin = tile16_edit_canvas_.zero_point();
         const auto mouse = ImGui::GetIO().MousePos;
-        const auto preview_status = session_.BuildStampPreview(
-            {(mouse.x - origin.x) / kTile8DisplayScale,
-             (mouse.y - origin.y) / kTile8DisplayScale},
-            &stamp_preview_bitmap_);
+        const auto preview_status =
+            session_.BuildStampPreview({(mouse.x - origin.x) / display_scale,
+                                        (mouse.y - origin.y) / display_scale},
+                                       &stamp_preview_bitmap_);
         draw_status.Update(preview_status);
         if (preview_status.ok()) {
           gfx::Arena::Get().QueueTextureCommand(
@@ -819,7 +816,7 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
                   : gfx::Arena::TextureCommandType::CREATE,
               &stamp_preview_bitmap_);
           tile16_edit_canvas_.DrawBitmap(stamp_preview_bitmap_, 0, 0,
-                                         kTile8DisplayScale);
+                                         display_scale);
         }
       }
 
@@ -835,7 +832,7 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
         // The hover tile painter and bitmap share a 0,0 origin, matching
         // ZScream/HMagic's direct preview hit-test behavior.
         const ImVec2 tile_position =
-            Tile16PreviewDisplayPixelToTilePosition(mouse_pos);
+            ImVec2(mouse_pos.x / display_scale, mouse_pos.y / display_scale);
         int tile_x = static_cast<int>(tile_position.x);
         int tile_y = static_cast<int>(tile_position.y);
 
@@ -859,7 +856,7 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
       const ImVec2 mouse_pos(io.MousePos.x - canvas_pos.x,
                              io.MousePos.y - canvas_pos.y);
       const ImVec2 tile_position =
-          Tile16PreviewDisplayPixelToTilePosition(mouse_pos);
+          ImVec2(mouse_pos.x / display_scale, mouse_pos.y / display_scale);
       const int tile_x = std::clamp(static_cast<int>(tile_position.x), 0, 15);
       const int tile_y = std::clamp(static_cast<int>(tile_position.y), 0, 15);
       const int hovered_quad = (tile_x >= 8 ? 1 : 0) + (tile_y >= 8 ? 2 : 0);
@@ -870,7 +867,7 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
           tile16_edit_rt.draw_list != nullptr) {
         const auto* preview =
             static_cast<const gui::GfxSubsetDragPayload*>(peek->Data);
-        const float q_px = kTile8Size * kTile8DisplayScale;
+        const float q_px = kTile8Size * display_scale;
         if (preview->width == 16 && preview->height == 16) {
           tile16_edit_rt.draw_list->AddRect(
               canvas_pos,
@@ -950,6 +947,13 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
   }
 
   draw_status.Update(DrawPrimaryActionControls());
+
+  // Compact layout: the Tile8 source sits right under the editable tile,
+  // before the stamp, mode and palette controls.
+  if (draw_after_tile) {
+    Separator();
+    draw_status.Update(draw_after_tile());
+  }
 
   Separator();
 
@@ -1078,7 +1082,9 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
           blockset_selector_.SetSelectedTile(session_.current_tile16());
         }
         gui::CanvasFrameOptions opts;
-        opts.draw_grid = session_.show_tile_grid();
+        // The selector draws its own cell grid; a second canvas grid here
+        // would double it and ignore the Grid opt-in.
+        opts.draw_grid = false;
         opts.grid_step = 32.0f;
         opts.draw_overlay = true;
         opts.use_child_window = false;
@@ -1207,159 +1213,251 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
 
 absl::Status Tile16Editor::DrawCompactActionStatusRow(
     bool* show_debug_info, bool* show_advanced_controls) {
-  const float available_width = ImGui::GetContentRegionAvail().x;
-  const int action_count = 5;
-  const int columns = ComputeTile16CompactActionColumnCount(available_width);
-  const int rows = ComputeTile16ActionRowCount(action_count, columns);
-  const float row_height = ImGui::GetTextLineHeightWithSpacing() +
-                           rows * ImGui::GetFrameHeightWithSpacing() +
-                           ImGui::GetStyle().FramePadding.y * 2.0f;
   absl::Status action_status = absl::OkStatus();
   const Tile16UsageSnapshot* snapshot =
       services_.usage_snapshot ? &services_.usage_snapshot() : nullptr;
+  const bool usage_ready = snapshot != nullptr && snapshot->ready();
   const int tile_id = session_.current_tile16();
+  const std::optional<int> next_free_safe =
+      usage_ready ? FindFirstUnusedTile16(*snapshot, tile_id) : std::nullopt;
 
-  if (ImGui::BeginChild(
-          "##Tile16CompactStatus", ImVec2(0, row_height), ImGuiChildFlags_None,
-          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+  // Line 1: the one place the Tile16 ID is shown, plus its scope.
+  {
+    gui::ScopedTabularFont tabular_font;
     ImGui::Text(tr("Tile16 0x%03X"), tile_id);
-    ImGui::SameLine();
-    if (const auto page_map = session_.ActivePageOverrideMapId();
-        page_map.has_value()) {
-      gui::ThemedTextF(gui::SemanticColor::Primary, "[Map $%02X Override]",
-                       *page_map);
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(
-            "Edits update this Tile16 override on map $%02X only.\n"
-            "Global Tile16 definitions on other maps remain unchanged.",
-            *page_map);
-      }
-    } else {
-      ImGui::TextDisabled("[Global]");
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(
-            "Edits update every map placement of this global Tile16.");
-      }
+  }
+  ImGui::SameLine();
+  if (const auto page_map = session_.ActivePageOverrideMapId();
+      page_map.has_value()) {
+    gui::ThemedTextF(gui::SemanticColor::Primary, "[Map $%02X Override]",
+                     *page_map);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Edits update this Tile16 override on map $%02X only.\n"
+          "Global Tile16 definitions on other maps remain unchanged.",
+          *page_map);
     }
+  } else {
+    ImGui::TextDisabled("[Global]");
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Edits update every map placement of this global Tile16.");
+    }
+  }
+  if (session_.has_pending_changes()) {
+    ImGui::SameLine();
+    gui::ThemedText("· Modified", gui::SemanticColor::Warning);
+  }
+  if (!last_history_message_.empty()) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("· %s", last_history_message_.c_str());
+  }
 
-    if (snapshot != nullptr && snapshot->ready()) {
+  // Line 2: shared-use safety stays visible (bank, pins, overlay/ASM refs and
+  // how many maps an edit reaches); it is never folded into More.
+  {
+    gui::ScopedTabularFont tabular_font;
+    const std::string bank_badge = services_.active_bank_label
+                                       ? services_.active_bank_label()
+                                       : std::string("Shared W0");
+    ImGui::TextDisabled("%s ·", bank_badge.c_str());
+    ImGui::SameLine();
+    if (usage_ready) {
       const auto cls = ClassifyTile16Slot(*snapshot, tile_id);
+      const bool is_protected = snapshot->protected_ids.contains(tile_id);
       const int dup_size =
           (tile_id >= 0 &&
            tile_id < static_cast<int>(snapshot->duplicate_group_sizes.size()))
               ? snapshot->duplicate_group_sizes[tile_id]
               : 0;
-      ImGui::SameLine();
-      if (cls.slot_class == Tile16SlotClass::kUnused) {
-        gui::ThemedTextF(gui::SemanticColor::Success, "· Unused (%d free)",
-                         snapshot->unused_count);
-      } else if (dup_size >= 2) {
-        gui::ThemedTextF(gui::SemanticColor::Warning, "· %d uses · Dup ×%d",
-                         cls.map_uses, dup_size);
-      } else if (cls.asm_referenced) {
-        ImGui::TextDisabled("· %d uses · ASM", cls.map_uses);
+      if (is_protected) {
+        gui::ThemedTextF(gui::SemanticColor::Warning, "%s",
+                         tr("Pinned/Protected"));
+      } else if (cls.slot_class == Tile16SlotClass::kAsmReferenced) {
+        gui::ThemedTextF(gui::SemanticColor::Warning, "%s",
+                         tr("Overlay/ASM ref"));
+      } else if (cls.map_uses == 0) {
+        gui::ThemedTextF(gui::SemanticColor::Success, "%s", tr("Free safe"));
       } else {
-        ImGui::TextDisabled("· %d uses", cls.map_uses);
-      }
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", Tile16UnusedSourceText(*snapshot).c_str());
-      }
-    }
-
-    if (session_.has_pending_changes()) {
-      ImGui::SameLine();
-      gui::ThemedText("· Modified", gui::SemanticColor::Warning);
-    }
-
-    if (!last_history_message_.empty()) {
-      ImGui::SameLine();
-      ImGui::TextDisabled("· %s", last_history_message_.c_str());
-    }
-
-    if (ImGui::BeginTable("##Tile16CompactActions", columns,
-                          ImGuiTableFlags_SizingStretchProp)) {
-      int action_index = 0;
-      auto next_action_cell = [&]() {
-        if (action_index % columns == 0) {
-          ImGui::TableNextRow();
-        }
-        ImGui::TableNextColumn();
-        ++action_index;
-      };
-
-      next_action_cell();
-      const bool can_undo = session_.CanUndo();
-      const std::string undo_step = session_.UndoDescription();
-      {
-        gui::DisabledScope undo_disabled(!can_undo);
-        if (ImGui::Button(tr("Undo"),
-                          ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-          action_status = Undo();
-        }
-        if (can_undo && ImGui::IsItemHovered()) {
-          ImGui::SetTooltip("Undo: %s", undo_step.c_str());
+        const auto maps = services_.maps_using_current
+                              ? services_.maps_using_current()
+                              : std::vector<std::pair<int, int>>{};
+        const int map_count = static_cast<int>(maps.size());
+        gui::ThemedTextF(map_count > 1 ? gui::SemanticColor::Warning
+                                       : gui::SemanticColor::Info,
+                         tr("%d map%s (%d uses)"), map_count,
+                         map_count == 1 ? "" : "s", cls.map_uses);
+        if (ImGui::IsItemHovered() && !maps.empty()) {
+          std::string tip =
+              absl::StrFormat("Editing 0x%03X in %s affects %d map(s):\n",
+                              tile_id, bank_badge, map_count);
+          const size_t limit = std::min<size_t>(maps.size(), 10);
+          for (size_t i = 0; i < limit; ++i) {
+            if (i > 0) {
+              tip += ", ";
+            }
+            tip += absl::StrFormat("$%02X (%d)", maps[i].first, maps[i].second);
+          }
+          if (maps.size() > limit) {
+            tip += absl::StrFormat(" +%zu more", maps.size() - limit);
+          }
+          ImGui::SetTooltip("%s", tip.c_str());
         }
       }
-
-      next_action_cell();
-      const bool can_redo = session_.CanRedo();
-      const std::string redo_step = session_.RedoDescription();
-      {
-        gui::DisabledScope redo_disabled(!can_redo);
-        if (ImGui::Button(tr("Redo"),
-                          ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-          action_status = Redo();
-        }
-        if (can_redo && ImGui::IsItemHovered()) {
-          ImGui::SetTooltip("Redo: %s", redo_step.c_str());
-        }
+      if (dup_size >= 2) {
+        ImGui::SameLine();
+        gui::ThemedTextF(gui::SemanticColor::Warning, "· Dup ×%d", dup_size);
       }
-
-      next_action_cell();
-      const std::optional<int> clone_dest =
-          snapshot != nullptr && snapshot->ready()
-              ? FindFirstUnusedTile16(*snapshot, tile_id)
-              : std::nullopt;
-      {
-        gui::DisabledScope clone_disabled(!clone_dest.has_value());
-        if (ImGui::Button(tr("Clone Unused##Tile16Action"),
-                          ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-          action_status = CloneCurrentToDestination(-1);
-        }
-        if (!clone_dest.has_value() &&
-            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-          ImGui::SetTooltip("%s", snapshot == nullptr || !snapshot->ready()
-                                      ? tr("Usage index is not ready.")
-                                      : tr("No unused slot to clone into."));
-        } else if (clone_dest.has_value() && ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(
-              tr("Clone Tile16 0x%03X into unused slot 0x%03X (Ctrl+Shift+D)"),
-              tile_id, *clone_dest);
-        }
-      }
-      gui::AutoRegisterLastItem("button", "tile16_workbench_clone_unused");
-
-      next_action_cell();
-      const char* advanced_label = *show_advanced_controls
-                                       ? "Advanced*##Tile16AdvancedToggle"
-                                       : "Advanced##Tile16AdvancedToggle";
-      if (ImGui::Button(advanced_label,
-                        ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-        *show_advanced_controls = !*show_advanced_controls;
-      }
-
-      next_action_cell();
-      const char* debug_label = *show_debug_info ? "Debug*##Tile16DebugToggle"
-                                                 : "Debug##Tile16DebugToggle";
-      if (ImGui::Button(debug_label,
-                        ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-        *show_debug_info = !*show_debug_info;
-      }
-
-      ImGui::EndTable();
+    } else {
+      ImGui::TextDisabled("%s", tr("Usage pending"));
     }
   }
-  ImGui::EndChild();
+
+  // Single action row: Edit Graphics first, then Undo / Redo, then More.
+  bool open_more = false;
+  if (ImGui::BeginTable("##Tile16Actions", 4,
+                        ImGuiTableFlags_SizingStretchSame)) {
+    ImGui::TableNextRow();
+
+    ImGui::TableNextColumn();
+    const std::string edit_graphics_label =
+        absl::StrFormat("%s %s Q%d##Tile16EditGraphics", ICON_MD_IMAGE,
+                        tr("Edit Graphics"), session_.active_quadrant() + 1);
+    if (ImGui::Button(edit_graphics_label.c_str(),
+                      ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
+      graphics_open_status_ = OpenGraphicsForActiveQuadrant();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          tr("Edit quadrant %d in Graphics Editor with live map palette & "
+             "preview"),
+          session_.active_quadrant() + 1);
+    }
+
+    ImGui::TableNextColumn();
+    {
+      const bool can_undo = session_.CanUndo();
+      const std::string undo_step = session_.UndoDescription();
+      gui::DisabledScope undo_disabled(!can_undo);
+      if (ImGui::Button(tr("Undo"),
+                        ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
+        action_status = Undo();
+      }
+      if (can_undo && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Undo: %s", undo_step.c_str());
+      }
+    }
+
+    ImGui::TableNextColumn();
+    {
+      const bool can_redo = session_.CanRedo();
+      const std::string redo_step = session_.RedoDescription();
+      gui::DisabledScope redo_disabled(!can_redo);
+      if (ImGui::Button(tr("Redo"),
+                        ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
+        action_status = Redo();
+      }
+      if (can_redo && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Redo: %s", redo_step.c_str());
+      }
+    }
+
+    ImGui::TableNextColumn();
+    const bool more_active =
+        *show_advanced_controls || *show_debug_info || show_hover_tooltips_;
+    const std::string more_label =
+        absl::StrFormat("%s %s%s##Tile16More", ICON_MD_MORE_HORIZ, tr("More"),
+                        more_active ? "*" : "");
+    open_more = ImGui::Button(more_label.c_str(),
+                              ImVec2(ImGui::GetContentRegionAvail().x, 0));
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Clone, paging, hover tips, advanced and "
+                                 "debug controls"));
+    }
+    ImGui::EndTable();
+  }
+  // Opened outside the table so the popup shares BeginPopup's ID scope.
+  if (open_more) {
+    ImGui::OpenPopup("Tile16MorePopup");
+  }
+
+  // SetNextWindowSize would leak onto the next window if the popup is closed.
+  if (ImGui::IsPopupOpen("Tile16MorePopup")) {
+    ImGui::SetNextWindowSize(ImVec2(gui::ScaledPx(360.0f), 0.0f));
+  }
+  if (ImGui::BeginPopup("Tile16MorePopup")) {
+    // Clone: next free slot, or an explicit destination.
+    gui::LayoutHelpers::SectionHeader(tr("Clone"));
+    {
+      gui::DisabledScope clone_disabled(!next_free_safe.has_value());
+      if (ImGui::Button(ICON_MD_CONTENT_COPY
+                        " Clone to next free##Tile16More")) {
+        action_status = CloneCurrentToDestination(-1);
+      }
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (next_free_safe.has_value()) {
+          ImGui::SetTooltip(
+              tr("Clone Tile16 0x%03X to next free unpinned slot 0x%03X "
+                 "(Ctrl+Shift+D; skips ASM pins, overlays, and used slots)"),
+              tile_id, *next_free_safe);
+        } else {
+          ImGui::SetTooltip("%s", usage_ready
+                                      ? tr("No free unpinned Tile16 slot "
+                                           "available.")
+                                      : tr("Usage index is not ready."));
+        }
+      }
+    }
+    gui::AutoRegisterLastItem("button", "tile16_workbench_clone_unused");
+    if (ImGui::IsWindowAppearing()) {
+      clone_dest_id_ = next_free_safe.value_or(0);
+    }
+    ImGui::SetNextItemWidth(gui::ScaledPx(90.0f));
+    ImGui::InputInt(tr("Slot##CloneTile16"), &clone_dest_id_, 0, 0);
+    ImGui::SameLine();
+    ImGui::TextDisabled("0x%03X", clone_dest_id_);
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Clone to slot##CloneTile16Confirm"))) {
+      action_status = CloneCurrentToDestination(clone_dest_id_);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Copy this Tile16 onto a specific slot ID."));
+    }
+
+    // Navigation: filter, next unused, jump to ID and paging.
+    gui::LayoutHelpers::SectionHeader(tr("Navigate"));
+    const int total_tiles =
+        std::min(zelda3::ComputeTile16Count(session_.tile16_blockset()),
+                 session_.editable_tile16_count());
+    action_status.Update(DrawTile16NavigationHeader(total_tiles));
+
+    // View: hover tips and the brush hover preview.
+    gui::LayoutHelpers::SectionHeader(tr("View"));
+    bool tips = show_hover_tooltips_;
+    if (ImGui::Checkbox(tr("Hover tips##Tile16EditorTips"), &tips)) {
+      SetShowHoverTooltips(tips);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Off by default; hold Alt to peek."));
+    }
+    ImGui::Checkbox(tr("Brush hover preview##Tile16StampPreview"),
+                    &show_stamp_hover_preview_);
+
+    // Tools and diagnostics.
+    gui::LayoutHelpers::SectionHeader(tr("Tools"));
+    ImGui::Checkbox(tr("Advanced controls##Tile16AdvancedToggle"),
+                    show_advanced_controls);
+    ImGui::Checkbox(tr("Debug info##Tile16DebugToggle"), show_debug_info);
+    if (usage_ready) {
+      const auto cls = ClassifyTile16Slot(*snapshot, tile_id);
+      ImGui::TextDisabled(tr("Placed %d times"), cls.map_uses);
+      ImGui::TextDisabled("%s", Tile16UnusedSourceText(*snapshot).c_str());
+    }
+    if (!graphics_refresh_status_.ok()) {
+      ImGui::TextWrapped("%s", graphics_refresh_status_.message().data());
+    }
+    ImGui::EndPopup();
+  }
   return action_status;
 }
 
@@ -1621,23 +1719,22 @@ absl::Status Tile16Editor::DrawBrushAndTilePaletteControls(
 
 absl::Status Tile16Editor::DrawTile8SourcePanel(float preferred_height) {
   absl::Status draw_status;
-  *session_.mutable_show_tile_collision_ids() =
-      *tile8_source_canvas_.custom_labels_enabled();
+  // The session owns the Grid / IDs opt-ins. Adopt a change made through the
+  // canvas's own context menu, but never let the canvas default overwrite the
+  // session (that made collision IDs start on for every session).
+  SyncOverlayFlagsWithCanvases();
   ImGui::Text(tr("Tile8 Source"));
   ImGui::SameLine();
   ImGui::Checkbox(tr("Grid##Tile16GridToggle"),
                   session_.mutable_show_tile_grid());
   ImGui::SameLine();
-  if (ImGui::Checkbox(tr("IDs##Tile16CollisionIds"),
-                      session_.mutable_show_tile_collision_ids())) {
-    *tile8_source_canvas_.custom_labels_enabled() =
-        session_.show_tile_collision_ids();
-  }
+  ImGui::Checkbox(tr("IDs##Tile16CollisionIds"),
+                  session_.mutable_show_tile_collision_ids());
+  // Push the checkbox result before the canvas draws below.
+  SyncOverlayFlagsWithCanvases();
 
   int source_bitmap_height = 0;
   tile8_source_canvas_.set_draggable(false);
-  *tile8_source_canvas_.custom_labels_enabled() =
-      session_.show_tile_collision_ids();
   if (session_.current_gfx_bmp() != nullptr &&
       session_.current_gfx_bmp()->is_active()) {
     *session_.mutable_tile8_source_display_scale() =
@@ -1684,7 +1781,11 @@ absl::Status Tile16Editor::DrawTile8SourcePanel(float preferred_height) {
     }
 
     gui::CanvasFrameOptions tile8_frame_opts;
-    tile8_frame_opts.draw_grid = session_.show_tile_grid();
+    // Collision IDs are custom labels drawn by Canvas::DrawGrid, so the frame
+    // must reach it when IDs are on even with the grid lines off (the canvas's
+    // own enable_grid, synced above, keeps the lines hidden).
+    tile8_frame_opts.draw_grid =
+        session_.show_tile_grid() || session_.show_tile_collision_ids();
     tile8_frame_opts.grid_step =
         8.0f * session_.tile8_source_display_scale();  // Tile8 grid
     tile8_frame_opts.draw_context_menu = true;

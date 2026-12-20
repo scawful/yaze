@@ -23,6 +23,28 @@
 #include "zelda3/overworld/tile16_metadata.h"
 
 namespace yaze::editor {
+class Tile16OverlayTestPeer {
+ public:
+  static void Set(Tile16Editor& editor, bool enabled) {
+    *editor.session_.mutable_show_tile_grid() = enabled;
+    *editor.session_.mutable_show_tile_collision_ids() = enabled;
+  }
+
+  static void Check(Tile16Editor& editor, bool enabled) {
+    EXPECT_EQ(editor.session_.show_tile_grid(), enabled);
+    EXPECT_EQ(editor.session_.show_tile_collision_ids(), enabled);
+    const auto& source = editor.tile8_source_canvas_.GetConfig();
+    const auto& tile = editor.tile16_edit_canvas_.GetConfig();
+    EXPECT_EQ(source.enable_custom_labels, enabled);
+    EXPECT_EQ(source.enable_grid, enabled);
+    EXPECT_EQ(tile.enable_grid, enabled);
+    EXPECT_FALSE(tile.enable_custom_labels);
+    EXPECT_FALSE(tile.enable_hex_labels);
+    EXPECT_FALSE(source.enable_hex_labels);
+    EXPECT_FALSE(editor.blockset_canvas_.GetConfig().enable_hex_labels);
+    EXPECT_FALSE(editor.blockset_canvas_.GetConfig().enable_custom_labels);
+  }
+};
 namespace {
 
 TEST(Tile16EditorActionStateTest, NoPendingNoUndoDisablesStagedActions) {
@@ -310,6 +332,50 @@ TEST(Tile16EditorActionStateTest,
   EXPECT_FALSE(Tile16Editor::ResolveTile8DropForOverworldSheet(
                    0x01, 0, 0, blockset_sheets, nullptr)
                    .ok());
+}
+
+TEST(Tile16EditorActionStateTest, CleanFirstDrawAndExplicitOverlayOptIn) {
+  auto* old = ImGui::GetCurrentContext();
+  auto* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  absl::Cleanup cleanup([&] {
+    gfx::Arena::Get().ClearTextureQueue();
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(old);
+  });
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1512, 982);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+  Rom rom;
+  rom.Expand(0x300000);
+  gfx::SnesPalette palette(std::vector<gfx::SnesColor>(256));
+  std::vector<uint8_t> pixels(128 * 256, 1);
+  auto blockset = gfx::CreateTilemap(nullptr, pixels, 128, 256, 16,
+                                     zelda3::kNumTile16Individual, palette);
+  gfx::Bitmap source, blocks;
+  for (auto* bmp : {&source, &blocks}) {
+    bmp->Create(128, 256, 8, pixels);
+    bmp->SetPalette(palette);
+  }
+  std::array<uint8_t, 512> types{};
+  Tile16Editor editor(&rom, &blockset);
+  ASSERT_TRUE(editor.Initialize(blocks, source, types).ok());
+  Tile16OverlayTestPeer::Check(editor, false);
+  editor.set_palette(palette);
+  for (float width : {410.f, 1180.f}) {
+    for (bool enabled : {false, true, true, false}) {
+      Tile16OverlayTestPeer::Set(editor, enabled);
+      ImGui::NewFrame();
+      ImGui::SetNextWindowSize(ImVec2(width, 760));
+      ImGui::Begin("Tile16");
+      const auto status = editor.UpdateAsPanel();
+      ImGui::End();
+      ImGui::Render();
+      EXPECT_TRUE(status.ok()) << status;
+      Tile16OverlayTestPeer::Check(editor, enabled);
+    }
+  }
 }
 
 TEST(Tile16EditorActionStateTest,

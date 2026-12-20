@@ -755,6 +755,12 @@ void GraphicsEditor::Initialize() {
   usage_preview_view_->SetLiveOverworldProvider(overworld_usage_provider_);
   pixel_editor_panel_->SetSourcePreviewCallback(
       [this]() { usage_preview_view_->DrawSourcePreview(); });
+  // The focused source-tile surface renders the same preview forced live, so
+  // an unsaved pixel edit shows without any Live/Preview setup.
+  pixel_editor_panel_->SetFocusedSourcePreviewCallback([this]() {
+    usage_preview_view_->DrawSourcePreview(/*show_controls=*/false,
+                                           /*force_live=*/true);
+  });
   pixel_editor_panel_->SetPreviewAssembledCallback([this]() {
     if (usage_preview_view_) {
       usage_preview_view_->RequestAssembledTab();
@@ -3568,12 +3574,16 @@ absl::Status GraphicsEditor::OpenInContext(GraphicsEditContext context) {
           .IgnoreError();
     }
   }
-  if (pixel_editor_panel_)
+  if (pixel_editor_panel_) {
     pixel_editor_panel_->ShowSourcePreview();
+    // Zero-setup focused edit: pencil, a visible nonzero color and the large
+    // source tile, whatever tool, zoom or layout the editor was left in.
+    pixel_editor_panel_->EnterFocusedTileEdit();
+  }
   if (dependencies_.window_manager) {
     dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
-    // Source preview is embedded. Deliberately opened comparison windows keep
-    // their visibility, pins and layout; entering Graphics adds no pop-out.
+    // Source preview is embedded. Outside a focused source edit, deliberately
+    // opened comparison windows keep their visibility, pins and layout.
   }
   return absl::OkStatus();
 }

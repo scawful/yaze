@@ -3448,6 +3448,45 @@ absl::Status OverworldEditor::OpenSheetInGraphicsEditor(
   PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
                                  dependencies_.session_id, was_open,
                                  stay_in_overworld);
+  // Suppress the inspector without publishing a close or discarding its
+  // floating placement. Return to source reopens it in the same session.
+  if (!stay_in_overworld && dependencies_.window_manager) {
+    auto* windows = dependencies_.window_manager;
+    const auto session = dependencies_.session_id;
+    windows->RestoreVisibilityState(
+        session, {{OverworldPanelIds::kTile16Editor, false}});
+    // The first Graphics activation queues its default docks after
+    // OpenInContext. Apply the focused visibility after those defaults too.
+    const auto revision = gfx_editor->state().source_context_revision;
+    manager->QueueDeferredAction([manager, session, revision] {
+      if (manager->GetCurrentSessionId() != session)
+        return;
+      auto* set = manager->GetCurrentEditorSet();
+      auto* graphics = set ? set->GetGraphicsEditor() : nullptr;
+      if (!graphics || manager->GetCurrentEditor() != graphics)
+        return;
+      const auto& state = graphics->state();
+      if (state.source_context_revision != revision || !state.SourceTarget() ||
+          state.SourceTarget()->is_4bpp_preview)
+        return;
+      auto& windows = manager->window_manager();
+      windows.RestoreVisibilityState(
+          session, {
+                       {OverworldPanelIds::kTile16Editor, false},
+                       {"graphics.pixel_editor", true},
+                       {"graphics.sheet_browser_v2", false},
+                       {"graphics.usage_preview", false},
+                       {"graphics.palette_controls", false},
+                       {"graphics.scratch", false},
+                   });
+      if (ImGui::GetCurrentContext()) {
+        const auto name =
+            windows.GetWorkspaceWindowName(session, "graphics.pixel_editor");
+        if (!name.empty())
+          ImGui::SetWindowFocus(name.c_str());
+      }
+    });
+  }
   return absl::OkStatus();
 }
 

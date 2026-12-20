@@ -102,6 +102,41 @@ TEST_F(OverworldGraphicsContextTest,
             context->targets.front().palette[1].snes());
 }
 
+TEST_F(OverworldGraphicsContextTest,
+       RepeatedQuadrantsKeepTheirPhysicalCorners) {
+  *map_.mutable_static_graphics(2) = 0x44;
+  const gfx::Tile16 tile(
+      {0x87, 2, false, false, false}, {0x87, 3, false, true, false},
+      {0x87, 4, true, false, false}, {0x87, 5, true, true, false});
+  for (int selected = 0; selected < 4; ++selected) {
+    auto context =
+        MakeOverworldGraphicsEditContext(map_, tile, 0x697, selected, &data_);
+    ASSERT_TRUE(context.ok()) << context.status();
+    EXPECT_EQ(context->pattern_width, 16);
+    EXPECT_EQ(context->pattern_height, 16);
+    ASSERT_EQ(context->pattern_cells.size(), 4u);
+    EXPECT_EQ(context->pattern_cells.front().target, 0u);
+    EXPECT_EQ(context->pattern_cells.front().x, selected % 2);
+    EXPECT_EQ(context->pattern_cells.front().y, selected / 2);
+    int visited = 0;
+    for (const auto& cell : context->pattern_cells) {
+      const int q = cell.x + 2 * cell.y;
+      ASSERT_GE(q, 0);
+      ASSERT_LT(q, 4);
+      visited |= 1 << q;
+      ASSERT_LT(cell.target, context->targets.size());
+      const auto& target = context->targets[cell.target];
+      EXPECT_EQ(target.sheet_id, 0x44);
+      EXPECT_EQ(target.tile_index, 7);
+      EXPECT_EQ(target.palette[6].snes(),
+                map_.current_palette()[(q + 2) * 16 + 6].snes());
+      EXPECT_EQ(8 * cell.x + (cell.hflip ? 6 : 1), q % 2 ? 14 : 1);
+      EXPECT_EQ(8 * cell.y + (cell.vflip ? 5 : 2), q >= 2 ? 13 : 2);
+    }
+    EXPECT_EQ(visited, 15);
+  }
+}
+
 TEST_F(OverworldGraphicsContextTest, RefusesAnimatedUnmappedAndMissingSources) {
   EXPECT_EQ(
       ResolveOverworldQuadrantTarget(map_, Tile(7 * 64 + 31, 1), 1, 0, &data_)

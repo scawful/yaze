@@ -489,7 +489,8 @@ class Tile16EditSession {
   bool grid_snap_enabled_ = true;
   bool show_tile_info_ = true;
   bool show_palette_preview_ = true;
-  bool show_tile_grid_ = true;
+  // Overlays are opt-in: grid and collision IDs start hidden.
+  bool show_tile_grid_ = false;
   bool show_tile_collision_ids_ = false;
   bool highlight_tile8_usage_ = false;
   bool tile8_usage_cache_dirty_ = true;

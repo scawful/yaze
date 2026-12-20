@@ -12,6 +12,7 @@
 #include "absl/status/status.h"
 #include "app/editor/annotation/annotation_canvas_tool.h"
 #include "app/editor/core/undo_manager.h"
+#include "app/editor/graphics/focused_tile_edit.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_scratch_asset.h"
 #include "app/editor/graphics/palette_reorder_control.h"
@@ -140,6 +141,12 @@ class PixelEditorPanel : public WindowContent {
     draw_source_preview_ = std::move(draw);
   }
   void ShowSourcePreview() { show_source_preview_ = true; }
+  // Focused mode draws the map/source context with this callback; the Graphics
+  // owner binds it to the same Usage Preview, forced live. Falls back to the
+  // regular source preview callback when unset.
+  void SetFocusedSourcePreviewCallback(std::function<void()> draw) {
+    focused_source_preview_ = std::move(draw);
+  }
   // Visibility belongs to the workspace manager, including saved layouts.
   void SetSheetBrowserCallbacks(std::function<bool()> visible,
                                 std::function<void(bool)> set_visible) {
@@ -260,6 +267,22 @@ class PixelEditorPanel : public WindowContent {
   void FinishGesture();
   // A hidden panel may miss the release frame; button-up still finishes it.
   void FinishReleasedGesture();
+
+  // Focused source-tile edit mode. When the Graphics editor was opened from a
+  // source (Tile16 quadrant, dungeon object, ...) the panel shows the one
+  // source 8x8 tile large plus the live assembled preview instead of the full
+  // sheet. Pixels still go through the normal stroke into the live sheet store
+  // and the shared undo history; this is a view and input mapping only.
+  bool FocusedTileEditActive() const;
+  std::optional<focused_tile::TileRect> FocusedTileRect() const;
+  // Writes `current_color_index` at a tile-local pixel through the real stroke.
+  // The stroke stays open until FinishGesture(). False outside the tile.
+  bool FocusedPaintLocalPixel(int local_x, int local_y);
+  // Zero-setup entry used by GraphicsEditor::OpenInContext. Idempotent.
+  void EnterFocusedTileEdit();
+  void RequestFullSheet();
+  void RequestFocusedTile();
+  bool full_sheet_requested() const { return full_sheet_requested_; }
   void SetHistoryCallbacks(std::function<absl::Status()> undo,
                            std::function<absl::Status()> redo) {
     undo_ = std::move(undo);
@@ -287,6 +310,24 @@ class PixelEditorPanel : public WindowContent {
   PaletteReorderControl palette_reorder_;
   PaletteReorderControl::Apply apply_palette_reorder_;
   void DrawSourceContext();
+  // Focused source-tile layout (see FocusedTileEditActive()).
+  void DrawFocusedTileEdit();
+  void DrawFocusedToolStrip();
+  void DrawFocusedHeader();
+  void DrawFocusedAssembled(float max_w, float max_h);
+  void HandleFocusedShortcuts();
+  uint8_t FocusedReadPixel(uint16_t sheet, int x, int y) const;
+  void DrawFocusedTileCanvas(float cell);
+  void HandleFocusedTileInput(const focused_tile::TileRect& rect,
+                              const ImVec2& origin, float cell);
+  void ApplyFocusedTool(const focused_tile::TileRect& rect, int local_x,
+                        int local_y, bool first_point);
+  bool FocusedFill(const focused_tile::TileRect& rect, int local_x,
+                   int local_y);
+  bool FocusedEntryNeeded() const;
+  bool EffectiveLivePreview() const {
+    return live_preview_enabled_ || FocusedTileEditActive();
+  }
   void DrawActiveContextBar();
   void DrawPrimaryToolStrip();
   void DrawQuickPaletteSelector();
@@ -648,6 +689,13 @@ class PixelEditorPanel : public WindowContent {
 
   // Mouse tracking for tools
   bool is_drawing_ = false;
+  bool full_sheet_requested_ = false;
+  size_t focused_entry_target_ = 0;
+  std::function<void()> focused_source_preview_;
+  uint64_t focused_entry_revision_ = 0;
+  bool focused_entry_seen_ = false;
+  int focused_last_x_ = -1;
+  int focused_last_y_ = -1;
   ImVec2 last_mouse_pixel_ = {-1, -1};
   ImVec2 tool_start_pixel_ = {-1, -1};
 

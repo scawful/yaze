@@ -37,6 +37,8 @@ namespace editor {
  * @brief ImGui façade for Tile16 editing; domain state lives in Tile16EditSession.
  */
 class Tile16Editor : public gfx::GfxContext {
+  friend class Tile16OverlayTestPeer;
+
  public:
   Tile16Editor(Rom* rom, gfx::Tilemap* tile16_blockset)
       : session_(rom, tile16_blockset) {}
@@ -372,9 +374,15 @@ class Tile16Editor : public gfx::GfxContext {
   std::array<std::string, 0x200> collision_label_storage_{};
   void DrawTile8UsageOverlay();
   void HandleKeyboardShortcuts();
+  // Drawn inside the More popup; paging keys are handled separately so they
+  // keep working while the popup is closed.
   absl::Status DrawTile16NavigationHeader(int total_tiles);
-  absl::Status DrawTile16EditorWorkbenchColumn(bool show_debug_info,
-                                               bool show_advanced_controls);
+  void HandleTile16NavigationShortcuts(int total_tiles);
+  // draw_after_tile, when set, is drawn right under the editable tile (the
+  // compact layout uses it to place the Tile8 source ahead of the controls).
+  absl::Status DrawTile16EditorWorkbenchColumn(
+      bool show_debug_info, bool show_advanced_controls,
+      const std::function<absl::Status()>& draw_after_tile = {});
 
   absl::Status DrawCompactActionStatusRow(bool* show_debug_info,
                                           bool* show_advanced_controls);
@@ -384,6 +392,12 @@ class Tile16Editor : public gfx::GfxContext {
                                           float display_scale);
   absl::Status DrawPrimaryActionControls();
   void DrawTile16Metadata();
+  // Reconciles the session's Grid / Collision IDs opt-ins with the two
+  // canvases that draw them. The session is the source of truth; a change made
+  // through a canvas's own context menu is adopted into the session, and a
+  // session change (checkbox, menu, init) is pushed to the canvases. Safe to
+  // call any number of times per frame.
+  void SyncOverlayFlagsWithCanvases();
   absl::Status CloneCurrentToDestination(int dest_id);
   bool HandleGfxSubsetDropTarget(int target_quadrant);
 
@@ -432,6 +446,10 @@ class Tile16Editor : public gfx::GfxContext {
   bool show_debug_info_ = false;
   bool show_hover_tooltips_ = false;
   bool show_stamp_hover_preview_ = true;
+  // Overlay flag values last pushed to the canvases (see
+  // SyncOverlayFlagsWithCanvases). Both overlays default off.
+  bool overlay_grid_synced_ = false;
+  bool overlay_ids_synced_ = false;
   bool fix_sheet_0_ = true;
   bool fix_sprite_sheets_ = true;
   bool use_transparent_for_terrain_ = false;

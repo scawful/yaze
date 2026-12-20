@@ -93,7 +93,10 @@ class UsagePreviewView {
   // Compact single-pane preview for EmbeddedTool hosts (no tab chrome).
   void DrawCompact();
   // Both the inline view and Source tab use the same cache and renderer.
-  void DrawSourcePreview(bool show_controls = true);
+  // `force_live` is the focused source-edit surface: it ignores the Live
+  // checkbox and the mouse-down render throttle so the context re-renders in
+  // the same frame as a pixel write, and omits the room-scan diagnostics.
+  void DrawSourcePreview(bool show_controls = true, bool force_live = false);
 
   static constexpr double kMinRenderInterval = 0.1;  // 10 renders/s
 

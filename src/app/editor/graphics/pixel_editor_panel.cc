@@ -17,6 +17,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "app/editor/graphics/catalog_tile_browser.h"
+#include "app/editor/graphics/focused_tile_edit.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/graphics_undo_actions.h"
@@ -473,6 +474,661 @@ bool PixelEditorPanel::WriteSymmetryPixel(int x, int y, uint8_t color) {
   return changed;
 }
 
+// ============================================================================
+// Focused source-tile edit mode
+//
+// A view and input mapping over the same live sheet store, stroke and undo
+// history as the full-sheet editor. Nothing here keeps a second pixel copy.
+// ============================================================================
+
+bool PixelEditorPanel::FocusedTileEditActive() const {
+  if (!state_ || full_sheet_requested_ || state_->selection.is_floating) {
+    return false;
+  }
+  const auto* target = state_->SourceTarget();
+  focused_tile::EligibilityInputs in;
+  in.has_context = state_->source_context.has_value();
+  in.owner_matches =
+      in.has_context && state_->source_context->owner == state_->game_data;
+  in.has_target = target != nullptr;
+  in.is_4bpp_preview = target != nullptr && target->is_4bpp_preview;
+  in.has_render_preview =
+      in.has_context &&
+      static_cast<bool>(state_->source_context->render_preview);
+  in.editing_scratch = IsEditingScratch();
+  in.overworld_tile16 =
+      in.has_context &&
+      state_->source_context->resolved.surface == "overworld_map" &&
+      state_->source_context->pattern_width == 16 &&
+      state_->source_context->pattern_height == 16 &&
+      !state_->source_context->pattern_cells.empty();
+  if (!focused_tile::Eligible(in)) {
+    return false;
+  }
+  return focused_tile::RectForTile(target->tile_index).has_value();
+}
+
+std::optional<focused_tile::TileRect> PixelEditorPanel::FocusedTileRect()
+    const {
+  if (!FocusedTileEditActive()) {
+    return std::nullopt;
+  }
+  return focused_tile::RectForTile(state_->SourceTarget()->tile_index);
+}
+
+uint8_t PixelEditorPanel::FocusedReadPixel(uint16_t sheet, int x, int y) const {
+  if (x < 0 || y < 0 ||
+      x >= static_cast<int>(zelda3::GraphicsSheetStore::kSheetWidth) ||
+      y >= static_cast<int>(zelda3::GraphicsSheetStore::kSheetHeight)) {
+    return 0;
+  }
+  // The store is the live truth: strokes write it immediately, before any
+  // Arena bitmap or texture catches up.
+  if (const auto* store = ActiveSheetStore(*state_);
+      store != nullptr && store->HasSheet(sheet)) {
+    return store->Sheet(sheet)[static_cast<size_t>(y) *
+                                   zelda3::GraphicsSheetStore::kSheetWidth +
+                               static_cast<size_t>(x)];
+  }
+  return 0;
+}
+
+bool PixelEditorPanel::FocusedPaintLocalPixel(int local_x, int local_y) {
+  const auto rect = FocusedTileRect();
+  if (!rect || local_x < 0 || local_y < 0 || local_x >= rect->size ||
+      local_y >= rect->size) {
+    return false;
+  }
+  const bool changed = WriteActivePixel(rect->x + local_x, rect->y + local_y,
+                                        state_->current_color_index);
+  ShowStrokeChanges(changed);
+  return changed;
+}
+
+bool PixelEditorPanel::FocusedEntryNeeded() const {
+  if (!FocusedTileEditActive()) {
+    return false;
+  }
+  return !focused_entry_seen_ ||
+         focused_entry_revision_ != state_->source_context_revision ||
+         focused_entry_target_ != state_->source_context->selected_target;
+}
+
+void PixelEditorPanel::EnterFocusedTileEdit() {
+  full_sheet_requested_ = false;
+  if (!FocusedTileEditActive()) {
+    focused_entry_seen_ = false;
+    return;
+  }
+  // Any earlier stroke belongs to the earlier target; commit it first.
+  FinishGesture();
+  if (annotation_tool_.active()) {
+    annotation_tool_.Stop();
+  }
+  state_->current_tool = PixelTool::kPencil;
+  gesture_tool_ = PixelTool::kPencil;
+  state_->selection.Clear();
+  state_->is_selecting = false;
+  show_tool_preview_ = false;
+  cursor_in_canvas_ = false;
+  const int colors =
+      std::max<int>(2, static_cast<int>(DisplayPalette().size()));
+  // Index 0 is transparent: a pencil must be ready to leave a visible mark.
+  state_->current_color_index =
+      focused_tile::PaintableColor(state_->current_color_index, colors);
+  show_source_preview_ = true;
+  focused_last_x_ = focused_last_y_ = -1;
+  focused_entry_seen_ = true;
+  focused_entry_revision_ = state_->source_context_revision;
+  focused_entry_target_ = state_->source_context->selected_target;
+}
+
+void PixelEditorPanel::RequestFullSheet() {
+  FinishGesture();
+  full_sheet_requested_ = true;
+  fit_canvas_requested_ = false;
+}
+
+void PixelEditorPanel::RequestFocusedTile() {
+  full_sheet_requested_ = false;
+  EnterFocusedTileEdit();
+}
+
+void PixelEditorPanel::HandleFocusedShortcuts() {
+  const auto& io = ImGui::GetIO();
+  const PixelEditorShortcutGateInput gate{
+      gui::EditorKeyGuard::CanProcessShortcuts(),
+      ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows),
+      io.WantTextInput,
+      ImGui::IsAnyItemActive(),
+      ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId),
+  };
+  if (!ShouldHandlePixelEditorShortcuts(gate) || io.KeyCtrl || io.KeySuper ||
+      io.KeyAlt) {
+    return;
+  }
+  if (!io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_X, false)) {
+    SwapForegroundSecondaryColor();
+  }
+  const int colors = static_cast<int>(DisplayPalette().size());
+  for (int digit = 1; digit <= 7 && digit < colors; ++digit) {
+    if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_0 + digit))) {
+      state_->current_color_index = static_cast<uint8_t>(digit);
+    }
+  }
+}
+
+void PixelEditorPanel::DrawFocusedHeader() {
+  auto& context = *state_->source_context;
+  const float font = ImGui::GetFontSize();
+  if (ImGui::SmallButton(ICON_MD_GRID_ON " Full sheet##FocusedFullSheet")) {
+    RequestFullSheet();
+    return;
+  }
+  gui::AutoRegisterLastItem("button", "Focused full sheet");
+  HOVER_HINT("Edit the whole sheet instead. Your edits and undo are kept.");
+  {
+    gui::DisabledScope disabled(!context.return_to_source);
+    ImGui::SameLine();
+    const bool back = ImGui::SmallButton("Return to source##FocusedReturn");
+    gui::AutoRegisterLastItem("button", "Return to source");
+    if (back) {
+      auto navigate = context.return_to_source;
+      FinishGesture();
+      navigate();
+      return;
+    }
+  }
+  if (context.targets.size() > 1) {
+    ImGui::SameLine();
+    gui::DisabledScope disabled(HasActiveStroke());
+    ImGui::SetNextItemWidth(16 * font);
+    const auto& current = context.targets[context.selected_target];
+    if (ImGui::BeginCombo("##FocusedSourceTile", current.label.c_str())) {
+      for (size_t i = 0; i < context.targets.size(); ++i) {
+        gui::IdScope target_id(static_cast<int>(i));
+        if (ImGui::Selectable(context.targets[i].label.c_str(),
+                              i == context.selected_target)) {
+          state_->SelectSourceTarget(i);
+        }
+        gui::AutoRegisterLastItem("selectable",
+                                  absl::StrFormat("Source tile %zu", i));
+      }
+      ImGui::EndCombo();
+    }
+    gui::AutoRegisterLastItem("combo", "Source tile");
+  }
+  ImGui::SameLine();
+  ImGui::TextDisabled("%s", context.label.c_str());
+  if (!context.palette_error.empty()) {
+    ImGui::TextColored(gui::GetWarningColor(),
+                       tr("Source colors could not refresh: %s"),
+                       context.palette_error.c_str());
+  }
+  // The shared-sheet warning must not depend on the browser being open.
+  if (state_->current_sheet_id < 0xDF) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(
+        gui::GetWarningColor(),
+        tr("Shared sheet $%02X: every use of this art changes, and saving "
+           "writes it to the ROM."),
+        state_->current_sheet_id);
+    ImGui::PopTextWrapPos();
+  }
+}
+
+void PixelEditorPanel::DrawFocusedToolStrip() {
+  const float frame_h = ImGui::GetFrameHeight();
+  const auto& style = ImGui::GetStyle();
+  const float row_left = ImGui::GetCursorScreenPos().x;
+  const float row_right = row_left + ImGui::GetContentRegionAvail().x;
+  bool first = true;
+  const auto place = [&](float width) {
+    if (!first &&
+        ImGui::GetItemRectMax().x + style.ItemSpacing.x + width <= row_right) {
+      ImGui::SameLine();
+    }
+    first = false;
+  };
+  const auto tool_button = [&](const char* label, const char* id,
+                               PixelTool tool, const char* hint) {
+    const float width = ImGui::CalcTextSize(label).x + style.FramePadding.x * 2;
+    place(width);
+    const bool selected = state_->current_tool == tool;
+    {
+      std::optional<gui::StyleColorGuard> bg;
+      std::optional<gui::StyleColorGuard> fg;
+      if (selected) {
+        const ImVec4 primary = gui::GetPrimaryVec4();
+        bg.emplace(ImGuiCol_Button, primary);
+        fg.emplace(ImGuiCol_Text, ContrastTextForFill(primary));
+      }
+      if (ImGui::Button(absl::StrCat(label, "##", id).c_str())) {
+        FinishGesture();
+        state_->current_tool = tool;
+      }
+    }
+    gui::AutoRegisterLastItem("button", absl::StrCat("Focused ", id));
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", hint);
+    }
+  };
+  tool_button("Pencil", "Pencil", PixelTool::kPencil,
+              "Paint the chosen color (1-7 pick a color)");
+  tool_button("Eraser", "Eraser", PixelTool::kEraser,
+              "Paint transparent (index 0)");
+  tool_button("Fill", "Fill", PixelTool::kFill,
+              "Fill the connected area of this tile");
+  tool_button("Pick", "Pick", PixelTool::kEyedropper,
+              "Pick the color under the cursor (right-click also picks)");
+  {
+    const float width =
+        ImGui::CalcTextSize("Undo").x + style.FramePadding.x * 2;
+    place(width);
+    gui::DisabledScope dis(HasActiveStroke() || !undo_manager_ ||
+                           !undo_manager_->CanUndo());
+    if (ImGui::Button("Undo##FocusedUndo") && undo_manager_) {
+      ExecuteHistoryStep(false);
+    }
+    gui::AutoRegisterLastItem("button", "Focused Undo");
+  }
+  {
+    const float width =
+        ImGui::CalcTextSize("Redo").x + style.FramePadding.x * 2;
+    place(width);
+    gui::DisabledScope dis(HasActiveStroke() || !undo_manager_ ||
+                           !undo_manager_->CanRedo());
+    if (ImGui::Button("Redo##FocusedRedo") && undo_manager_) {
+      ExecuteHistoryStep(true);
+    }
+    gui::AutoRegisterLastItem("button", "Focused Redo");
+  }
+
+  // The displayed palette, always visible next to the tools.
+  const auto palette = DisplayPalette();
+  const float swatch = frame_h * 1.25f;
+  const int count = std::min<int>(8, static_cast<int>(palette.size()));
+  auto* dl = ImGui::GetWindowDrawList();
+  for (int i = 0; i < count; ++i) {
+    place(swatch);
+    ImVec4 color = gui::ConvertSnesColorToImVec4(palette[i]);
+    color.w = i == 0 ? 0.0f : 1.0f;
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::ColorButton(
+        absl::StrFormat("##FocusedColor%d", i).c_str(), color,
+        ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder,
+        ImVec2(swatch, swatch));
+    gui::AutoRegisterLastItem("color",
+                              absl::StrFormat("Focused palette index %d", i));
+    if (clicked) {
+      state_->current_color_index = static_cast<uint8_t>(i);
+    }
+    if (ImGui::IsItemHovered() &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+      state_->secondary_color_index = static_cast<uint8_t>(i);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", i == 0 ? "Index 0 (transparent)"
+                                     : absl::StrFormat("Index %d", i).c_str());
+    }
+    const ImVec2 end(pos.x + swatch, pos.y + swatch);
+    if (state_->current_color_index == i) {
+      dl->AddRect(ImVec2(pos.x - 1, pos.y - 1), ImVec2(end.x + 1, end.y + 1),
+                  ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 2.0f);
+    } else if (state_->secondary_color_index == i) {
+      dl->AddRect(ImVec2(pos.x - 1, pos.y - 1), ImVec2(end.x + 1, end.y + 1),
+                  ImGui::GetColorU32(gui::GetInfoColor()), 0.0f, 1.5f);
+    }
+  }
+}
+
+namespace {
+
+void DrawFocusedCell(ImDrawList* dl, const ImVec2& p0, const ImVec2& p1,
+                     bool transparent, const ImVec4& color, bool odd) {
+  if (!transparent) {
+    dl->AddRectFilled(p0, p1, ImGui::ColorConvertFloat4ToU32(color));
+    return;
+  }
+  // Index 0 is backdrop: show a checker so it reads as empty, not black.
+  const ImU32 a = ImGui::GetColorU32(ImGuiCol_FrameBg);
+  const ImU32 b = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+  const ImVec2 mid((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f);
+  dl->AddRectFilled(p0, p1, odd ? b : a);
+  dl->AddRectFilled(p0, mid, odd ? a : b);
+  dl->AddRectFilled(mid, p1, odd ? a : b);
+}
+
+}  // namespace
+
+void PixelEditorPanel::DrawFocusedAssembled(float max_w, float max_h) {
+  const auto& context = *state_->source_context;
+  if (context.pattern_cells.empty() || context.pattern_width <= 0 ||
+      context.pattern_height <= 0 || context.pattern_width > 256 ||
+      context.pattern_height > 256) {
+    return;
+  }
+  const float scale =
+      std::clamp(std::floor(std::min(max_w / context.pattern_width,
+                                     max_h / context.pattern_height)),
+                 4.0f, 24.0f);
+  const ImVec2 size(context.pattern_width * scale,
+                    context.pattern_height * scale);
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  ImGui::Dummy(size);
+  gui::AutoRegisterLastItem("canvas", "Focused assembled tile");
+  auto* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y),
+                    ImGui::GetColorU32(ImGuiCol_WindowBg));
+  for (const auto& cell : context.pattern_cells) {
+    if (cell.target >= context.targets.size()) {
+      continue;
+    }
+    const auto& target = context.targets[cell.target];
+    const auto rect = focused_tile::RectForTile(target.tile_index);
+    if (!rect) {
+      continue;
+    }
+    for (int py = 0; py < focused_tile::kTileSize; ++py) {
+      for (int px = 0; px < focused_tile::kTileSize; ++px) {
+        const int sx = cell.hflip ? focused_tile::kTileSize - 1 - px : px;
+        const int sy = cell.vflip ? focused_tile::kTileSize - 1 - py : py;
+        const uint8_t index =
+            FocusedReadPixel(target.sheet_id, rect->x + sx, rect->y + sy);
+        const int dx = cell.x * focused_tile::kTileSize + px;
+        const int dy = cell.y * focused_tile::kTileSize + py;
+        const ImVec2 p0(origin.x + dx * scale, origin.y + dy * scale);
+        const ImVec2 p1(p0.x + scale, p0.y + scale);
+        ImVec4 color = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+        if (index < target.palette.size()) {
+          color = gui::ConvertSnesColorToImVec4(target.palette[index]);
+          color.w = 1.0f;
+        }
+        DrawFocusedCell(dl, p0, p1, index == 0, color, ((dx + dy) & 1) != 0);
+      }
+    }
+  }
+  dl->AddRect(origin, ImVec2(origin.x + size.x, origin.y + size.y),
+              ImGui::GetColorU32(ImGuiCol_Border));
+}
+
+void PixelEditorPanel::DrawFocusedTileCanvas(float cell) {
+  const auto rect = *FocusedTileRect();
+  const auto palette = DisplayPalette();
+  const float side = cell * focused_tile::kTileSize;
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  ImGui::InvisibleButton(
+      "##FocusedSourceTile", ImVec2(side, side),
+      ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+  gui::AutoRegisterLastItem("canvas", "Focused source tile");
+  HandleFocusedTileInput(rect, origin, cell);
+  auto* dl = ImGui::GetWindowDrawList();
+  const uint16_t sheet = state_->current_sheet_id;
+  for (int y = 0; y < focused_tile::kTileSize; ++y) {
+    for (int x = 0; x < focused_tile::kTileSize; ++x) {
+      const uint8_t index = FocusedReadPixel(sheet, rect.x + x, rect.y + y);
+      const ImVec2 p0(origin.x + x * cell, origin.y + y * cell);
+      const ImVec2 p1(p0.x + cell, p0.y + cell);
+      ImVec4 color = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+      if (index < palette.size()) {
+        color = gui::ConvertSnesColorToImVec4(palette[index]);
+        color.w = 1.0f;
+      }
+      DrawFocusedCell(dl, p0, p1, index == 0, color, ((x + y) & 1) != 0);
+    }
+  }
+  const ImU32 grid = ImGui::GetColorU32(ImGuiCol_Border, 0.6f);
+  for (int i = 0; i <= focused_tile::kTileSize; ++i) {
+    const float o = i * cell;
+    dl->AddLine(ImVec2(origin.x + o, origin.y),
+                ImVec2(origin.x + o, origin.y + side), grid);
+    dl->AddLine(ImVec2(origin.x, origin.y + o),
+                ImVec2(origin.x + side, origin.y + o), grid);
+  }
+  if (ImGui::IsItemHovered()) {
+    if (const auto local = focused_tile::LocalPixelFromScreen(
+            ImGui::GetMousePos().x, ImGui::GetMousePos().y, origin.x, origin.y,
+            cell)) {
+      const ImVec2 p0(origin.x + local->first * cell,
+                      origin.y + local->second * cell);
+      dl->AddRect(p0, ImVec2(p0.x + cell, p0.y + cell),
+                  ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 2.0f);
+    }
+  }
+  dl->AddRect(origin, ImVec2(origin.x + side, origin.y + side),
+              ImGui::GetColorU32(ImGuiCol_Border), 0.0f, 2.0f);
+}
+
+void PixelEditorPanel::ApplyFocusedTool(const focused_tile::TileRect& rect,
+                                        int local_x, int local_y,
+                                        bool first_point) {
+  const PixelTool tool = gesture_tool_;
+  const int from_x =
+      first_point || focused_last_x_ < 0 ? local_x : focused_last_x_;
+  const int from_y =
+      first_point || focused_last_y_ < 0 ? local_y : focused_last_y_;
+  const auto write_line = [&](uint8_t color) {
+    bool changed = false;
+    // Bresenham so a fast drag leaves no gaps; every point stays in the tile.
+    int x = from_x;
+    int y = from_y;
+    const int dx = std::abs(local_x - x);
+    const int dy = std::abs(local_y - y);
+    const int sx = x < local_x ? 1 : -1;
+    const int sy = y < local_y ? 1 : -1;
+    int err = dx - dy;
+    while (true) {
+      changed |= WriteActivePixel(rect.x + x, rect.y + y, color);
+      if (x == local_x && y == local_y) {
+        break;
+      }
+      const int e2 = 2 * err;
+      if (e2 > -dy) {
+        err -= dy;
+        x += sx;
+      }
+      if (e2 < dx) {
+        err += dx;
+        y += sy;
+      }
+    }
+    ShowStrokeChanges(changed);
+  };
+  switch (tool) {
+    case PixelTool::kEraser:
+      write_line(0);
+      break;
+    case PixelTool::kFill:
+      if (first_point) {
+        ShowStrokeChanges(FocusedFill(rect, local_x, local_y));
+      }
+      break;
+    case PixelTool::kEyedropper:
+      state_->current_color_index = FocusedReadPixel(
+          state_->current_sheet_id, rect.x + local_x, rect.y + local_y);
+      break;
+    case PixelTool::kPencil:
+    default:
+      write_line(state_->current_color_index);
+      break;
+  }
+  focused_last_x_ = local_x;
+  focused_last_y_ = local_y;
+}
+
+bool PixelEditorPanel::FocusedFill(const focused_tile::TileRect& rect,
+                                   int local_x, int local_y) {
+  if (StrokeEdit() == nullptr) {
+    return false;
+  }
+  const uint16_t sheet = state_->current_sheet_id;
+  const uint8_t target_color =
+      FocusedReadPixel(sheet, rect.x + local_x, rect.y + local_y);
+  const uint8_t fill_color = state_->current_color_index;
+  if (target_color == fill_color) {
+    return false;
+  }
+  std::array<bool, focused_tile::kTileSize * focused_tile::kTileSize> seen{};
+  std::queue<std::pair<int, int>> queue;
+  queue.push({local_x, local_y});
+  seen[local_y * focused_tile::kTileSize + local_x] = true;
+  bool changed = false;
+  while (!queue.empty()) {
+    const auto [cx, cy] = queue.front();
+    queue.pop();
+    changed |= WriteActivePixel(rect.x + cx, rect.y + cy, fill_color);
+    constexpr int kDx[] = {0, 0, -1, 1};
+    constexpr int kDy[] = {-1, 1, 0, 0};
+    for (int i = 0; i < 4; ++i) {
+      const int nx = cx + kDx[i];
+      const int ny = cy + kDy[i];
+      if (nx < 0 || ny < 0 || nx >= focused_tile::kTileSize ||
+          ny >= focused_tile::kTileSize) {
+        continue;
+      }
+      const int idx = ny * focused_tile::kTileSize + nx;
+      if (!seen[idx] &&
+          FocusedReadPixel(sheet, rect.x + nx, rect.y + ny) == target_color) {
+        seen[idx] = true;
+        queue.push({nx, ny});
+      }
+    }
+  }
+  return changed;
+}
+
+void PixelEditorPanel::HandleFocusedTileInput(
+    const focused_tile::TileRect& rect, const ImVec2& origin, float cell) {
+  const bool hovered = ImGui::IsItemHovered();
+  const ImVec2 mouse = ImGui::GetMousePos();
+  if (hovered && !is_drawing_ &&
+      ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+    if (const auto local = focused_tile::LocalPixelFromScreen(
+            mouse.x, mouse.y, origin.x, origin.y, cell)) {
+      state_->current_color_index =
+          FocusedReadPixel(state_->current_sheet_id, rect.x + local->first,
+                           rect.y + local->second);
+    }
+    return;
+  }
+  if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (const auto local = focused_tile::LocalPixelFromScreen(
+            mouse.x, mouse.y, origin.x, origin.y, cell)) {
+      active_stroke_popout_key_ = rendering_popout_key_;
+      is_drawing_ = true;
+      gesture_tool_ = state_->current_tool;
+      focused_last_x_ = focused_last_y_ = -1;
+      cursor_x_ = rect.x + local->first;
+      cursor_y_ = rect.y + local->second;
+      tool_start_pixel_ = last_mouse_pixel_ =
+          ImVec2(static_cast<float>(cursor_x_), static_cast<float>(cursor_y_));
+      // One stroke from press to release is one undo step.
+      BeginStroke();
+      ApplyFocusedTool(rect, local->first, local->second, true);
+    }
+  }
+  if (is_drawing_ && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    // A drag may leave the tile; clamp so the stroke keeps its endpoint.
+    const auto [lx, ly] = focused_tile::ClampedLocalPixelFromScreen(
+        mouse.x, mouse.y, origin.x, origin.y, cell);
+    if (lx != focused_last_x_ || ly != focused_last_y_) {
+      cursor_x_ = rect.x + lx;
+      cursor_y_ = rect.y + ly;
+      last_mouse_pixel_ =
+          ImVec2(static_cast<float>(cursor_x_), static_cast<float>(cursor_y_));
+      ApplyFocusedTool(rect, lx, ly, false);
+    }
+  }
+  if (is_drawing_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+    FinishGesture();
+  }
+}
+
+void PixelEditorPanel::DrawFocusedTileEdit() {
+  switch (state_->current_tool) {
+    case PixelTool::kPencil:
+    case PixelTool::kEraser:
+    case PixelTool::kFill:
+    case PixelTool::kEyedropper:
+      break;
+    default:
+      // Select, line, brush and other full-sheet tools do not exist here.
+      state_->current_tool = PixelTool::kPencil;
+      break;
+  }
+  HandleFocusedShortcuts();
+  DrawFocusedHeader();
+  if (!FocusedTileEditActive()) {
+    return;  // header navigation changed the mode this frame
+  }
+  DrawFocusedToolStrip();
+  if (!history_error_.empty()) {
+    ImGui::TextColored(gui::GetErrorColor(), "%s", history_error_.c_str());
+  }
+  const auto rect = *FocusedTileRect();
+  const auto& style = ImGui::GetStyle();
+  const float font = ImGui::GetFontSize();
+  const ImVec2 avail = ImGui::GetContentRegionAvail();
+  const float caption_h = ImGui::GetFrameHeightWithSpacing() * 2.0f;
+  const float pad = style.WindowPadding.x * 2.0f + 2.0f;
+  const float tile_budget_w = std::max(1.0f, avail.x * 0.46f - pad);
+  const float cell = focused_tile::CellSizeFor(
+      tile_budget_w, std::max(1.0f, avail.y - caption_h - pad), 16.0f, 72.0f);
+  const float left_w = cell * focused_tile::kTileSize + pad;
+
+  ImGui::BeginChild("##FocusedSource", ImVec2(left_w, 0),
+                    ImGuiChildFlags_Borders);
+  ImGui::TextUnformatted(tr("Source tile (edit here)"));
+  DrawFocusedTileCanvas(cell);
+  {
+    const auto* target = state_->SourceTarget();
+    const auto local = focused_tile::LocalPixelFromScreen(
+        ImGui::GetMousePos().x, ImGui::GetMousePos().y,
+        ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, cell);
+    if (local && ImGui::IsItemHovered()) {
+      ImGui::TextDisabled("(%d, %d) = %d", local->first, local->second,
+                          static_cast<int>(FocusedReadPixel(
+                              state_->current_sheet_id, rect.x + local->first,
+                              rect.y + local->second)));
+    } else if (target != nullptr) {
+      ImGui::TextDisabled("Tile $%03X, sheet $%02X, color %d",
+                          target->tile_index, state_->current_sheet_id,
+                          static_cast<int>(state_->current_color_index));
+    }
+    if (target != nullptr && target->source_orientation_mask != 0) {
+      ImGui::PushTextWrapPos(0.0f);
+      ImGui::TextDisabled("%s",
+                          tr("Paint the unflipped source; flipped uses update "
+                             "on the right."));
+      ImGui::PopTextWrapPos();
+    }
+  }
+  ImGui::EndChild();
+  ImGui::SameLine();
+
+  ImGui::BeginChild("##FocusedAssembled", ImVec2(0, 0),
+                    ImGuiChildFlags_Borders);
+  const ImVec2 right_avail = ImGui::GetContentRegionAvail();
+  const auto& context = *state_->source_context;
+  const bool has_assembled =
+      !context.pattern_cells.empty() && context.pattern_width > 0;
+  if (has_assembled) {
+    ImGui::TextUnformatted(tr("Live assembled tile"));
+    DrawFocusedAssembled(right_avail.x - style.WindowPadding.x * 2.0f,
+                         std::max(8 * font, right_avail.y * 0.40f));
+    ImGui::Separator();
+  }
+  ImGui::TextUnformatted(tr("Live in context"));
+  const auto& draw =
+      focused_source_preview_ ? focused_source_preview_ : draw_source_preview_;
+  if (draw) {
+    draw();
+  } else {
+    ImGui::TextDisabled("%s", tr("No source preview available."));
+  }
+  ImGui::EndChild();
+}
+
 void PixelEditorPanel::set_zoom_level(float zoom) {
   if (!state_) {
     return;
@@ -671,6 +1327,16 @@ absl::Status PixelEditorPanel::Update() {
     CancelActiveStroke();
   }
   HandleFloatingPasteKeys();
+  if (FocusedTileEditActive()) {
+    // Source-opened edits land on the one source tile, not the whole sheet.
+    if (FocusedEntryNeeded()) {
+      EnterFocusedTileEdit();
+    }
+    DrawFocusedTileEdit();
+    FinishReleasedGesture();
+    last_seen_state_zoom_ = state_->zoom_level;
+    return absl::OkStatus();
+  }
   HandleCanvasShortcuts(external_zoom_changed);
 
   // Two-tier progressive-disclosure bar above the sheet/toolbox:
@@ -5557,8 +6223,15 @@ void PixelEditorPanel::ShowStrokeChanges(bool changed) {
   if (!stroke_ || !changed) {
     return;
   }
+  // A source-opened edit is previewed live: advance the store revision per
+  // write (the single undo step is still built from before/pixels at
+  // EndStroke) so revision-keyed source renderers do not wait for mouse-up.
+  if (FocusedTileEditActive() && state_->source_context.has_value() &&
+      state_->source_context->owner == state_->game_data) {
+    stroke_->Commit();
+  }
   RefreshArenaSheet(*state_, stroke_->sheet());
-  if (live_preview_enabled_) {
+  if (EffectiveLivePreview()) {
     state_->MarkSheetModified(stroke_->sheet());
   } else {
     state_->modified_sheets.insert(stroke_->sheet());
@@ -5587,7 +6260,7 @@ void PixelEditorPanel::EndStroke() {
     SyncEditorSheetToOosgWindow(*state_, sheet, state_->oosg_edit_world);
     state_->oosg_modified_worlds[sheet].insert(state_->oosg_edit_world);
   }
-  if (live_preview_enabled_) {
+  if (EffectiveLivePreview()) {
     state_->MarkSheetModified(sheet);
   } else {
     state_->modified_sheets.insert(sheet);

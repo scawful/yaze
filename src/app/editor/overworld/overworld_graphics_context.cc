@@ -195,7 +195,16 @@ absl::StatusOr<GraphicsEditContext> MakeOverworldGraphicsEditContext(
       "after changing assignments." +
       Tile8FormatNote(map, *target);
   context.resolved = zelda3::DescribeOverworldGraphicsContext(map);
-  context.targets.push_back(std::move(*target));
+  // Target zero is the selected quadrant, which need not be top left.
+  // Keep the spatial mapping even when an animated neighbor is omitted.
+  context.pattern_width = context.pattern_height = 16;
+  auto add_quadrant = [&](int q, GraphicsEditTarget resolved) {
+    const auto mask = resolved.source_orientation_mask;
+    context.pattern_cells.push_back({q % 2, q / 2, context.targets.size(),
+                                     (mask & 0x0A) != 0, (mask & 0x0C) != 0});
+    context.targets.push_back(std::move(resolved));
+  };
+  add_quadrant(quadrant, std::move(*target));
   // Focus the requested quadrant, but keep the rest of this Tile16 available
   // without another trip through the source editor. Each quadrant retains its
   // own palette and orientation, even when two use the same physical tile.
@@ -214,7 +223,7 @@ absl::StatusOr<GraphicsEditContext> MakeOverworldGraphicsEditContext(
                           neighbor.status().message());
       continue;
     }
-    context.targets.push_back(std::move(*neighbor));
+    add_quadrant(other, std::move(*neighbor));
   }
   return context;
 }

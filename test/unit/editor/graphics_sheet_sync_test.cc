@@ -17,10 +17,14 @@
 #include "app/editor/graphics/pixel_editor_panel.h"
 #include "app/editor/graphics/sheet_image_import.h"
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
+#include "app/editor/graphics/usage_preview.h"
+#include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/registry/undo_manager.h"
 #include "app/gfx/resource/arena.h"
+#include "util/macro.h"
 #include "zelda3/game_data.h"
 #include "zelda3/graphics_sheet_store.h"
+#include "zelda3/overworld/overworld_map.h"
 
 namespace yaze::editor {
 
@@ -315,6 +319,94 @@ TEST_F(SheetSyncTest, StampPreflightsEveryIndexAndEveryCornerBeforePainting) {
   DonorStampTestPeer::Paint(panel, 120, 24);
   PixelEditorPanelTestPeer::EndStroke(panel);
   EXPECT_EQ(StoreSheet().back(), 6);
+}
+
+// A repeated bridge pattern on a synthetic map. The sheet is already dirty
+// when the editor opens. No save, panel toggle or selection change is needed.
+TEST_F(SheetSyncTest, FocusedStrokeRefreshesFourFlippedCellsAndMapBeforeSave) {
+  Rom rom;
+  std::vector<uint8_t> bytes(0x200000, 0);
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  zelda3::OverworldMap map(0x61, &rom, data_.get());
+  map.LoadAreaGraphics();
+  map.SetParent(0x58);
+  for (int i = 0; i < 8; ++i)
+    *map.mutable_static_graphics(i) = i == 2 ? kSheet : 0x10 + i;
+  *map.mutable_current_palette() =
+      gfx::SnesPalette(std::vector<gfx::SnesColor>(256));
+  const gfx::TileInfo top(0x87, 5, false, true, false);
+  const gfx::TileInfo bottom(0x87, 5, true, true, false);
+  std::vector<gfx::Tile16> tiles(0x698);
+  tiles.back() = gfx::Tile16(top, top, bottom, bottom);
+  zelda3::OverworldBlockset world(256, std::vector<uint16_t>(256));
+  for (int x = 5; x <= 10; ++x)
+    world[32 + x][129] = 0x697;
+  for (int x = 0; x < 10; ++x)
+    world[32 + x][140] = 0x697;
+  auto context = MakeOverworldGraphicsEditContext(map, tiles.back(), 0x697, 0,
+                                                  data_.get());
+  ASSERT_TRUE(context.ok()) << context.status();
+  ASSERT_EQ(context->pattern_cells.size(), 4u);
+  context->render_preview =
+      [&]() -> absl::StatusOr<usage_preview::PreviewImage> {
+    map.SetGraphicsSheetOverrides(
+        usage_preview::SnapshotSessionSheets({kSheet}, data_.get()));
+    RETURN_IF_ERROR(map.BuildTileset());
+    RETURN_IF_ERROR(map.BuildTiles16Gfx(tiles, tiles.size()));
+    RETURN_IF_ERROR(map.BuildBitmap(world));
+    usage_preview::PreviewImage image;
+    image.width = image.height = 512;
+    image.pixels = map.bitmap_data();
+    return image;
+  };
+  state_.source_context = std::move(*context);
+  state_.current_sheet_id = kSheet;
+  state_.current_color_index = 0;
+  state_.modified_sheets.insert(kSheet);
+  UndoManager history;
+  PixelEditorPanel panel(&state_, nullptr, &history);
+  panel.EnterFocusedTileEdit();
+  ASSERT_TRUE(panel.FocusedTileEditActive());
+  EXPECT_NE(state_.current_color_index, 0);
+  auto render = [&] {
+    return state_.source_context->render_preview();
+  };
+  auto before = render();
+  ASSERT_TRUE(before.ok()) << before.status();
+  auto expected = before->pixels;
+  // Raw index 3 in Pattern() at x=57. Change it to 6 in row 5.
+  state_.current_color_index = 6;
+  for (int y : {1, 12}) {
+    for (int x = y == 1 ? 5 : 0; x <= (y == 1 ? 10 : 9); ++x) {
+      for (int dy : {2, 13}) {
+        for (int dx : {6, 14}) {
+          auto& pixel = expected[(16 * y + dy) * 512 + x * 16 + dx];
+          ASSERT_EQ(pixel, 0x53);
+          pixel = 0x56;
+        }
+      }
+    }
+  }
+  const auto revision = data_->sheet_store.Revision(kSheet);
+  EXPECT_FALSE(panel.FocusedPaintLocalPixel(8, 2));
+  ASSERT_TRUE(panel.FocusedPaintLocalPixel(1, 2));
+  EXPECT_NE(data_->sheet_store.Revision(kSheet), revision);
+  const auto check = [&](const auto& pixels) {
+    auto frame = render();
+    ASSERT_TRUE(frame.ok()) << frame.status();
+    EXPECT_EQ(frame->pixels, pixels);
+  };
+  check(expected);
+  panel.FinishGesture();
+  ASSERT_EQ(history.UndoStackSize(), 1u);
+  ASSERT_TRUE(history.Undo().ok());
+  check(before->pixels);
+  EXPECT_TRUE(state_.modified_sheets.contains(kSheet));
+  ASSERT_TRUE(history.Redo().ok());
+  check(expected);
+  panel.RequestFullSheet();
+  EXPECT_FALSE(panel.FocusedTileEditActive());
+  EXPECT_EQ(history.UndoStackSize(), 1u);
 }
 
 TEST_F(SheetSyncTest, PencilStrokeIsOneRevisionAndOneUndoStep) {

@@ -355,7 +355,7 @@ void UsagePreviewView::DrawBitmapFit(gfx::Bitmap& bitmap,
   }
 }
 
-void UsagePreviewView::DrawSourcePreview(bool show_controls) {
+void UsagePreviewView::DrawSourcePreview(bool show_controls, bool force_live) {
   if (!state_ || !game_data_ || !state_->source_context ||
       state_->source_context->owner != game_data_ ||
       !state_->source_context->render_preview) {
@@ -393,7 +393,8 @@ void UsagePreviewView::DrawSourcePreview(bool show_controls) {
     source_dirty_ = true;
     source_render_time_ = -1.0;
   }
-  if (live_ && source.preview_revision) {
+  const bool live = live_ || force_live;
+  if (live && source.preview_revision) {
     const auto current = source.preview_revision();
     if (!current.ok()) {
       source_status_ = std::string(current.status().message());
@@ -409,13 +410,13 @@ void UsagePreviewView::DrawSourcePreview(bool show_controls) {
   }
   // The independent Room chooser must not invalidate the captured Source.
   const uint64_t hash =
-      live_ ? HashWatchedSheets(/*include_room_context=*/false) : source_hash_;
+      live ? HashWatchedSheets(/*include_room_context=*/false) : source_hash_;
   if (hash != source_hash_) {
     source_hash_ = hash;
     source_dirty_ = true;
   }
   const double now = ImGui::GetTime();
-  if (source_dirty_ && (source_render_time_ < 0.0 ||
+  if (source_dirty_ && (force_live || source_render_time_ < 0.0 ||
                         !ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
                         now - source_render_time_ >= kMinRenderInterval)) {
     const auto rendered = source.render_preview();
@@ -441,8 +442,10 @@ void UsagePreviewView::DrawSourcePreview(bool show_controls) {
     ImGui::TextWrapped("%s", source_status_.c_str());
     return;
   }
-  DrawSharedUses();
-  DrawBitmapFit(source_bitmap_, {}, 2.0f, true);
+  if (!force_live) {
+    DrawSharedUses();
+  }
+  DrawBitmapFit(source_bitmap_, {}, force_live ? 16.0f : 2.0f, true);
 }
 
 uint64_t UsagePreviewView::SharedUsesHash(

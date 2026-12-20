@@ -145,6 +145,46 @@ float OverworldRightRegionWidth(WorkspaceWindowManager& window_manager,
   return root->ChildNodes[1]->Size.x;
 }
 
+TEST_F(LayoutManagerDockTreeTest,
+       EmptyOverworldRecoversWithoutResettingCustomVisibility) {
+  bool canvas = false;
+  bool selector = false;
+  const auto add = [&](const char* id, bool* open) {
+    WindowDescriptor desc{};
+    desc.card_id = id;
+    desc.display_name = id;
+    desc.category = "Overworld";
+    desc.visibility_flag = open;
+    window_manager_.RegisterWindow(0, desc);
+  };
+  add(LayoutPresets::Panels::kOverworldCanvas, &canvas);
+  add(LayoutPresets::Panels::kOverworldTile16Selector, &selector);
+  const auto activate = [&] {
+    layout_manager_.InitializeEditorLayout(EditorType::kOverworld,
+                                           kDockspaceId);
+  };
+  activate();
+  ASSERT_TRUE(canvas);
+  ASSERT_TRUE(selector);
+  const auto canvas_dock =
+      GetPanelDockId(LayoutPresets::Panels::kOverworldCanvas);
+  const auto tools_dock =
+      GetPanelDockId(LayoutPresets::Panels::kOverworldTile16Selector);
+  EXPECT_NE(canvas_dock, tools_dock);
+  selector = false;
+  activate();
+  EXPECT_TRUE(canvas);
+  EXPECT_FALSE(selector);
+  canvas = false;
+  activate();
+  EXPECT_TRUE(canvas);
+  EXPECT_TRUE(selector);
+  EXPECT_EQ(GetPanelDockId(LayoutPresets::Panels::kOverworldCanvas),
+            canvas_dock);
+  EXPECT_EQ(GetPanelDockId(LayoutPresets::Panels::kOverworldTile16Selector),
+            tools_dock);
+}
+
 TEST_F(LayoutManagerDockTreeTest, ExactWidthPanelFirstInRegionSetsRegionWidth) {
   // The Tile16 selector leads the right region; Map Properties (360) stacks
   // below it and must not widen the column past the grid.

@@ -239,6 +239,21 @@ void LayoutManager::ProtectRestoredLayoutFromDefaultInitialization() {
 
 void LayoutManager::InitializeEditorLayout(EditorType type,
                                            ImGuiID dockspace_id) {
+  // A visibility restore can arrive after lazy registration, even for an
+  // initialized dockspace. An empty Overworld must still be usable. Never
+  // replace a populated custom layout or count a pinned foreign tool.
+  bool empty_overworld = false;
+  if (type == EditorType::kOverworld && window_manager_) {
+    const size_t sid = window_manager_->GetActiveSessionId();
+    const auto windows = window_manager_->GetWindowsInCategory(
+        sid, EditorRegistry::GetEditorCategory(type));
+    empty_overworld =
+        window_manager_->GetWindowDescriptor(
+            sid, LayoutPresets::Panels::kOverworldCanvas) &&
+        std::none_of(windows.begin(), windows.end(), [](const auto& window) {
+          return window.visibility_flag && *window.visibility_flag;
+        });
+  }
   // Phase 8.2 review (2026-04-25): one-shot protection set by
   // MaybeReapplyStartupLayout. The very first lazy preset init after a
   // successful startup-reapply must NOT rebuild the dockspace —
@@ -246,6 +261,10 @@ void LayoutManager::InitializeEditorLayout(EditorType type,
   // their first editor activation. Consume the flag, mark the type
   // initialized so subsequent activations behave normally, and bail.
   if (startup_reapply_pending_protection_) {
+    if (empty_overworld) {
+      ShowPresetWindowsForEditor(window_manager_,
+                                 LayoutPresets::GetDefaultPreset(type), type);
+    }
     DisableLazyDefaultDocking();
     startup_reapply_pending_protection_ = false;
     last_dockspace_id_ = dockspace_id;
@@ -267,6 +286,15 @@ void LayoutManager::InitializeEditorLayout(EditorType type,
 
   // Don't reinitialize if already set up
   if (IsLayoutInitialized(type)) {
+    if (empty_overworld) {
+      ShowPresetWindowsForEditor(window_manager_,
+                                 LayoutPresets::GetDefaultPreset(type), type);
+      // Keep custom splits. A missing dock tree has no placement to retain.
+      if (!ImGui::DockBuilderGetNode(dockspace_id)) {
+        RebuildLayout(type, dockspace_id);
+        return;
+      }
+    }
     RefreshLazyDefaultDockingContext(type, dockspace_id);
     // Session visibility restoration intentionally does not publish panel-open
     // events. Sweep the restored state after refreshing the session context so
