@@ -213,6 +213,7 @@ ImU32 ColorForPatternRole(const std::string& role, bool selected) {
 // Per-editor transient widget state and persisted UI prefs so OverworldEditor's
 // header stays untouched.
 struct OverworldScratchUiState {
+  bool edit_layout = false;
   OverworldScratchPrefs prefs;
   bool prefs_loaded = false;
   std::filesystem::path bound_scratch_path;
@@ -1205,6 +1206,15 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     if (pages[clamped].id == scratch_workspace_.state().selected_id) {
       return;
     }
+    if (ui.stamp_owner.armed()) {
+      if (selection_brush() &&
+          selection_brush()->tile_ids == ui.stamp_brush.tile_ids) {
+        ClearSelectionBrush();
+        SetEditingMode(EditingMode::MOUSE);
+      }
+      ui.stamp_owner.Clear();
+      ui.stamp_brush = {};
+    }
     FinishScratchEdit("Switch scratch layout");
     scratch_workspace_.Select(pages[clamped].id);
     scratch_select_active_ = false;
@@ -1322,6 +1332,130 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   const float avail_x = GetContentRegionAvail().x;
   const float avail_y = GetContentRegionAvail().y;
   const bool compact_stacked = avail_x < gui::ScaledPx(440.0f);
+
+  // Narrow dock: picking a brush is the primary action. Keep layout tools
+  // available without putting the editable canvas in front of the picker.
+  if (compact_stacked) {
+    const bool toggle = SmallButton(ui.edit_layout ? "Brushes" : "Edit layout");
+    gui::AutoRegisterLastItem("button", "ScratchLayoutToggle");
+    if (toggle)
+      ui.edit_layout = !ui.edit_layout;
+    if (!ui.edit_layout) {
+      SameLine();
+      SetNextItemWidth(-1);
+      if (BeginCombo("##BrushPage", current_page().name.c_str())) {
+        for (int i = 0; i < static_cast<int>(pages.size()); ++i) {
+          gui::IdScope id(i);
+          const bool selected = i == current_page_index();
+          if (Selectable(pages[i].name.c_str(), selected))
+            select_page_by_index(i);
+          if (selected)
+            SetItemDefaultFocus();
+        }
+        EndCombo();
+      }
+      if (const auto* active = selection_brush()) {
+        Text("Brush  %d x %d", active->width, active->height);
+      } else {
+        Text("Tile16  $%03X", current_tile16_);
+      }
+      SameLine();
+      BeginDisabled(!selection_brush());
+      if (SmallButton("Capture"))
+        report(SaveCurrentSelectionToScratch());
+      gui::AutoRegisterLastItem("button", "CaptureMapToScratch");
+      EndDisabled();
+      if (ui.status_notice_is_error)
+        TextWrapped("%s", ui.status_notice.c_str());
+      const auto& page = current_page();
+      if (page.lock_preview_map && page.source_map >= 0)
+        TextDisabled("Source $%02X   /   Map $%02X", page.source_map,
+                     current_map_);
+      if (BeginChild("##BrushPicker", ImVec2(0, 0))) {
+        const auto card = [&](const std::string& name, int x, int y,
+                              TileBrush brush, uint64_t pattern) {
+          const float side = gui::ScaledPx(52.0f);
+          const float pad = GetStyle().FramePadding.x;
+          const auto origin = GetCursorScreenPos();
+          const float width = GetContentRegionAvail().x;
+          const bool chosen = selection_brush() &&
+                              ui.stamp_owner.page_id == page.id &&
+                              ui.stamp_owner.pattern_id == pattern &&
+                              selection_brush()->tile_ids == brush.tile_ids;
+          const bool clicked =
+              Selectable("##brush", chosen, 0, ImVec2(width, side + pad * 2));
+          gui::AutoRegisterLastItem("button", "ScratchBrush " + name);
+          auto* draw = GetWindowDrawList();
+          const ImVec2 p(origin.x + pad, origin.y + pad);
+          if (scratch_bitmap_.texture() && brush.width > 0 &&
+              brush.height > 0 && scratch_bitmap_.width() > 0 &&
+              scratch_bitmap_.height() > 0) {
+            const float sx = 16.f / scratch_bitmap_.width();
+            const float sy = 16.f / scratch_bitmap_.height();
+            const float scale = side / std::max(brush.width, brush.height);
+            const ImVec2 size(brush.width * scale, brush.height * scale);
+            const ImVec2 start(p.x + (side - size.x) / 2,
+                               p.y + (side - size.y) / 2);
+            gui::ScopedNearestSampling nearest(draw);
+            draw->AddImage(
+                (ImTextureID)(intptr_t)scratch_bitmap_.texture(), start,
+                ImVec2(start.x + size.x, start.y + size.y),
+                ImVec2(x * sx, y * sy),
+                ImVec2((x + brush.width) * sx, (y + brush.height) * sy));
+          }
+          const float left = p.x + side + GetStyle().ItemSpacing.x;
+          const auto dims =
+              absl::StrFormat("%d x %d", brush.width, brush.height);
+          draw->PushClipRect(origin, ImVec2(origin.x + width, p.y + side),
+                             true);
+          draw->AddText(ImVec2(left, p.y + pad), GetColorU32(ImGuiCol_Text),
+                        name.c_str());
+          draw->AddText(
+              ImVec2(left, p.y + pad + GetTextLineHeightWithSpacing()),
+              GetColorU32(ImGuiCol_TextDisabled), dims.c_str());
+          draw->PopClipRect();
+          if (IsItemHovered())
+            SetTooltip("%s  %s", name.c_str(), dims.c_str());
+          if (!clicked || !tile_painting_)
+            return;
+          auto valid = TilePaintingManager::CreateBrushFromTiles(
+              brush.width, brush.height, std::move(brush.tile_ids));
+          if (!valid.ok()) {
+            report(valid.status());
+            return;
+          }
+          ClearSelectionBrush();
+          scratch_select_active_ = scratch_selecting_ = false;
+          ui.selected_pattern_id = pattern;
+          ui.formation_dest_mode = false;
+          ui.formation_check.reset();
+          tile_painting_->SetSelectionBrush(*valid);
+          ui.stamp_owner.Arm(page.id, pattern);
+          ui.stamp_brush = *valid;
+          SetEditingMode(EditingMode::DRAW_TILE);
+          report(absl::OkStatus());
+          ui.status_notice.clear();
+          ui.status_notice_is_error = false;
+        };
+        if (page.patterns.empty()) {
+          if (page.in_use && page.AsBrush().valid())
+            card(page.name, 0, 0, page.AsBrush(), 0);
+          else
+            TextWrapped("Right-drag a rectangle on the map, then Capture.");
+        }
+        for (const auto& pat : page.patterns) {
+          gui::IdScope id(static_cast<int>(pat.id));
+          const auto plan = PlanStampArm(page, pat, current_map_);
+          if (plan.ok)
+            card(pat.name, plan.x, plan.y, plan.brush, pat.id);
+          else
+            TextWrapped("%s: %s", pat.name.c_str(), plan.error.c_str());
+        }
+      }
+      EndChild();
+      return absl::OkStatus();
+    }
+  }
 
   const auto handle_page_step_key = [&](int delta) {
     select_page_by_index(StepScratchPageIndex(

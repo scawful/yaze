@@ -349,7 +349,7 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     range_only =
         HandleTile16RangeClick(result.selected_tile, result.tile_right_clicked);
   }
-  if (result.selection_changed && !range_only) {
+  if ((result.selection_changed || result.tile_clicked) && !range_only) {
     editor_->RequestTile16Selection(result.selected_tile);
     // Note: We do NOT auto-scroll here because it breaks user interaction.
     // The canvas should only scroll when explicitly requested (e.g., when

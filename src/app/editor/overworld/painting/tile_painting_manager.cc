@@ -217,6 +217,8 @@ const TileBrush* TilePaintingManager::selection_brush() const {
 }
 
 void TilePaintingManager::SetSelectionBrush(TileBrush brush) {
+  if (deps_.ow_map_canvas)
+    deps_.ow_map_canvas->ClearSelection();
   verified_eval_ = nullptr;  // raw/manual brush: never "verified"
   verified_preview_ = {};
   brush_ = std::move(brush);

@@ -3804,6 +3804,14 @@ void OverworldEditor::RequestTile16Selection(int tile_id) {
     return;
   }
 
+  // An explicit pick (even the same tile) replaces the transient brush.
+  // The copied payload and saved scratch pages remain available.
+  if (selection_brush() || scratch_select_active_) {
+    ClearSelectionBrush();
+    scratch_select_active_ = scratch_selecting_ = false;
+    SetEditingMode(EditingMode::DRAW_TILE);
+  }
+
   if (!rom_ || !rom_->is_loaded() || !all_gfx_loaded_ ||
       !map_blockset_loaded_) {
     current_tile16_ = tile_id;
