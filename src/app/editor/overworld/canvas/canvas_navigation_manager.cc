@@ -10,6 +10,7 @@
 #include "absl/status/status.h"
 #include "app/editor/overworld/canvas/overworld_context_target.h"
 #include "app/editor/overworld/overworld_map_status.h"
+#include "app/editor/overworld/pencil_link.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/platform_keys.h"
 #include "imgui/imgui.h"
@@ -642,6 +643,14 @@ void CanvasNavigationManager::BeginCanvasViewport() {
       ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
   const bool other_item_active =
       ImGui::IsAnyItemActive() && !canvas_item_hovered_;
+  auto& link = GetPencilLink();
+  if (link.nav == this && link.active() && link.pending) {
+    pending_center_map_.reset();
+    pending_center_world_tile_.reset();
+    pending_scroll_world_.reset();
+    pending_scroll_ = link.pending;
+    link.pending.reset();
+  }
   std::optional<ImVec2> target = pending_scroll_;
   pending_scroll_.reset();
 
@@ -777,6 +786,11 @@ void CanvasNavigationManager::EndCanvasViewport(bool canvas_item_hovered) {
   viewport_min_ = window->InnerRect.Min;
   viewport_size_ = window->InnerRect.GetSize();
   last_scroll_ = window->Scroll;
+  auto& link = GetPencilLink();
+  if (link.nav == this && link.active()) {
+    link.scroll = last_scroll_;
+    link.frame = ImGui::GetFrameCount();
+  }
   canvas_item_hovered_ = canvas_item_hovered;
   canvas_window_hovered_ = ImGui::IsWindowHovered();
   viewport_known_ = viewport_size_.x > 0.0f && viewport_size_.y > 0.0f;

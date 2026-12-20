@@ -13,6 +13,7 @@
 #include "app/editor/overworld/formation_binding.h"
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/overworld_map_status.h"
+#include "app/editor/overworld/pencil_link.h"
 #include "app/editor/overworld/scratch_workspace.h"
 #include "app/editor/overworld/shape_presets.h"
 #include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
@@ -1068,6 +1069,7 @@ absl::Status OverworldEditor::CheckRomReplacement(
 }
 
 absl::Status OverworldEditor::Load() {
+  GetPencilLink().revoke(this);
   gfx::ScopedTimer timer("OverworldEditor::Load");
   if (graphics_source_ && graphics_source_->any_dirty())
     return absl::FailedPreconditionError(
@@ -1444,6 +1446,16 @@ void OverworldEditor::RefreshMapsForSheetEdits() {
 }
 
 absl::Status OverworldEditor::Update() {
+  auto& link = GetPencilLink();
+  if (link.editor == this) {
+    if (!link.active() || link.nav != ActiveCanvasNav() ||
+        !GetCanvasLayout().IsUnified() ||
+        unified_world_visibility().Mask() != 5)
+      link.revoke(this);
+    else
+      link.blocked = map_tile_save_transaction_open_ || is_lyra_preview() ||
+                     selection_brush() || scratch_select_active_;
+  }
   status_ = absl::OkStatus();
   // Focused palette markers learn here when a native Undo vacated their step.
   if (palette_history_link_) {
@@ -3836,6 +3848,7 @@ void OverworldEditor::RequestTile16Selection(int tile_id) {
 }
 
 absl::Status OverworldEditor::Clear() {
+  GetPencilLink().revoke(this);
   CancelScreenColorEdit();
   pending_entity_insertion_.reset();
   current_entity_ = nullptr;
@@ -4098,6 +4111,27 @@ void OverworldEditor::DrawEditorMenu() {
     return label.empty() ? nullptr : label.c_str();
   };
 
+  {
+    auto& link = GetPencilLink();
+    const bool active = link.editor == this && link.active();
+    const bool available = GetCanvasLayout().IsUnified() &&
+                           unified_world_visibility().Mask() == 5 &&
+                           ActiveCanvasNav() &&
+                           ReadLiveMapCell(current_map_, 0, 0).ok();
+    if (ImGui::MenuItem(
+            active ? "Stop Live Pencil" : "Enable Live Pencil (1 hour)",
+            nullptr, active, active || available)) {
+      link = {};
+      if (!active) {
+        link.editor = this;
+        link.nav = ActiveCanvasNav();
+        link.expires = PencilLink::Clock::now() + std::chrono::hours(1);
+      }
+    }
+    ImGui::SetItemTooltip(
+        "Share this Light + Special canvas with paired Yaze Remote. Pencil "
+        "strokes change the unsaved map.");
+  }
   const bool properties_open =
       window_manager && window_manager->IsWindowOpen(
                             session_id, OverworldPanelIds::kMapProperties);

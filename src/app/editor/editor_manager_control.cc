@@ -23,6 +23,7 @@
 #endif
 
 #include "absl/strings/ascii.h"
+#include "absl/strings/escaping.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "app/application.h"
@@ -41,11 +42,14 @@
 #include "app/editor/overworld/live_proposal.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/panels/live_proposals_panel.h"
+#include "app/editor/overworld/pencil_link.h"
+#include "app/editor/overworld/tablet_stroke.h"
 #include "app/editor/sprite/actor_review.h"
 #include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/editor_registry.h"
 #include "app/editor/system/project_workflow_status.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/platform/sdl_compat.h"
 #include "core/custom_gfx_manifest.h"
 #include "core/custom_gfx_wall_kit.h"
 #include "core/project.h"
@@ -58,6 +62,7 @@
 #include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "util/file_util.h"
+#include "util/indexed_png.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/custom_object_authoring.h"
@@ -134,12 +139,191 @@ std::optional<int> OptionalControlRoomIdArg(const nlohmann::json& body,
   return ParseControlRoomIdValue(body.at(field), room_count, field);
 }
 
+// The ordinary control endpoint stays loopback only. The paired bridge can
+// request a snapshot, move the canvas, choose a tile, or paint one stroke.
+// No arbitrary commands or file paths are accepted from the device.
+inline nlohmann::json PencilControl(OverworldEditor& ow, size_t session,
+                                    const nlohmann::json& msg) {
+  using J = nlohmann::json;
+  auto& link = GetPencilLink();
+  auto* nav = ow.ActiveCanvasNav();
+  auto fail = [](int status, const char* reason) -> J {
+    return {{"http_status", status}, {"status", "error"}, {"error", reason}};
+  };
+  if (!link.active() || link.editor != &ow || !nav || link.nav != nav ||
+      link.frame < ImGui::GetFrameCount() - 1 || !nav->viewport_known() ||
+      !ow.GetCanvasLayout().IsUnified() ||
+      ow.unified_world_visibility().Mask() != 5)
+    return fail(403, "Enable Live Pencil in the Light + Special overworld");
+  const std::string op = msg.at("op").get<std::string>();
+  const bool editing = op != "read";
+  if (editing &&
+      (link.blocked || nav->is_panning() || link.pending.has_value() ||
+       ImGui::IsAnyItemActive() ||
+       ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) ||
+       ImGui::GetIO().WantTextInput || !ow.tile_painting() ||
+       ow.tile_painting()->HasActiveGesture() || ow.event_overlay_edit_mode()))
+    return fail(409, "Mac canvas busy");
+  const int map = ow.current_map_id();
+  if (map < 0 || map >= 192 || map / 64 == 1 ||
+      !ow.ReadLiveMapCell(map, 0, 0).ok())
+    return fail(409, "Map unavailable");
+  const auto& bmp = ow.map_bitmap(map);
+  const auto* pal = platform::GetSurfacePalette(bmp.surface());
+  if (!bmp.is_active() || bmp.width() != 512 || bmp.height() != 512 ||
+      bmp.size() != 512 * 512 || !pal || !pal->colors || pal->ncolors < 1 ||
+      pal->ncolors > 256)
+    return fail(409, "Map still rendering");
+  std::vector<std::array<uint8_t, 4>> colors;
+  for (int i = 0; i < pal->ncolors; i++) {
+    auto c = pal->colors[i];
+    colors.push_back({c.r, c.g, c.b, 255});
+  }
+  std::vector<uint16_t> tiles;
+  tiles.reserve(1024);
+  for (int i = 0; i < 1024; ++i) {
+    auto t = ow.ReadLiveMapCell(map, i % 32, i / 32);
+    if (!t.ok())
+      return fail(409, "Unavailable cell");
+    tiles.push_back(*t);
+  }
+  const auto size = nav->viewport_size();
+  const float scale = ow.ow_map_canvas().global_scale();
+  if (!(scale > 0 && size.x > 0 && size.y > 0))
+    return fail(409, "No canvas");
+  const ImVec2 scroll = link.pending.value_or(link.scroll);
+  const J viewport = {{"x", (scroll.x + size.x / 2) / scale},
+                      {"y", (scroll.y + size.y / 2) / scale},
+                      {"width", size.x / scale},
+                      {"height", size.y / scale}};
+  const auto target = core::ComputeSourceArtifactSha256(
+      std::to_string(session) + "/" +
+      std::to_string(link.expires.time_since_epoch().count()) + "/" +
+      std::to_string(map));
+  const int brush = ow.current_tile16_id();
+  if (brush < 0 || brush >= ow.EditableTile16Count())
+    return fail(409, "Choose a Tile16");
+  std::string material = target + "/" + std::to_string(link.sequence) + "/" +
+                         std::to_string(brush) + "/" + viewport.dump();
+  material.append(reinterpret_cast<const char*>(tiles.data()),
+                  tiles.size() * sizeof(uint16_t));
+  material.append(reinterpret_cast<const char*>(bmp.data()), bmp.size());
+  material.append(reinterpret_cast<const char*>(colors.data()),
+                  colors.size() * 4);
+  const auto rev = core::ComputeSourceArtifactSha256(material);
+  if (!editing) {
+    if (msg.value("revision", "") == rev && msg.value("target", "") == target)
+      return J{{"same", true}};
+    std::vector<uint8_t> pixels(bmp.data(), bmp.data() + bmp.size());
+    auto png = util::EncodeIndexedPng(512, 512, pixels, colors);
+    if (!png.ok())
+      return fail(503, "Cannot render map");
+    J out = {
+        {"target", target},
+        {"revision", rev},
+        {"map", map},
+        {"brush", brush},
+        {"tiles", tiles},
+        {"viewport", viewport},
+        {"png", absl::Base64Escape(absl::string_view(
+                    reinterpret_cast<const char*>(png->data()), png->size()))}};
+    const auto& atlas = ow.tile16_blockset().atlas;
+    if (atlas.is_active() && atlas.width() == 128 && atlas.height() > 0 &&
+        atlas.height() <= 8192 && atlas.size() == 128 * atlas.height()) {
+      const auto count =
+          std::min(ow.EditableTile16Count(), (atlas.height() / 16) * 8);
+      const auto key = core::ComputeSourceArtifactSha256(
+          target +
+          std::string(reinterpret_cast<const char*>(atlas.data()),
+                      atlas.size()) +
+          std::string(reinterpret_cast<const char*>(colors.data()),
+                      colors.size() * 4));
+      out["atlasKey"] = key;
+      out["tileCount"] = count;
+      if (key != msg.value("atlasKey", "")) {
+        auto encoded =
+            util::EncodeIndexedPng(128, atlas.height(), atlas.vector(), colors);
+        if (encoded.ok())
+          out["atlas"] = absl::Base64Escape(absl::string_view(
+              reinterpret_cast<const char*>(encoded->data()), encoded->size()));
+      }
+    }
+    return out;
+  }
+  if (msg.at("target") != target || msg.at("revision") != rev)
+    return fail(409, "View changed");
+  if (op == "navigate") {
+    const double x = msg.at("x").get<double>(), y = msg.at("y").get<double>(),
+                 width = msg.at("width").get<double>();
+    if (!(x >= 0 && x <= 8224 && y >= 0 && y <= 4096 && width >= 1 &&
+          width <= 65536))
+      return fail(400, "Bad viewport");
+    nav->SetZoomScale(size.x / width);
+    const float z = ow.ow_map_canvas().global_scale();
+    link.pending = ImVec2(std::round(std::max(0., x * z - size.x / 2)),
+                          std::round(std::max(0., y * z - size.y / 2)));
+  } else if (op == "select") {
+    auto value = [](const J& n, int cap) -> int {
+      return n.is_number_unsigned() &&
+                     n.get<uint64_t>() < static_cast<uint64_t>(cap)
+                 ? n.get<int>()
+                 : -1;
+    };
+    const int next = value(msg.at("map"), 192);
+    const int tile = msg.contains("brush")
+                         ? value(msg.at("brush"), ow.EditableTile16Count())
+                         : brush;
+    if (next < 0 || next / 64 == 1 || tile < 0 ||
+        !ow.ReadLiveMapCell(next, 0, 0).ok())
+      return fail(400, "Invalid selection");
+    if (next != map) {
+      if (ow.map_pinned() || msg.contains("brush"))
+        return fail(409, "Unpin the map first");
+      ow.SelectMapForEditing(next);
+      nav->SuspendHoverFollowUntilMouseMoves();
+    } else if (msg.contains("brush")) {
+      ow.RequestTile16Selection(tile);
+    }
+    if (ow.current_map_id() != next ||
+        (msg.contains("brush") && ow.current_tile16_id() != tile))
+      return fail(409, "Selection pending");
+  } else if (op == "paint") {
+    const auto packed = msg.at("packed").get<std::string>();
+    if (packed.empty() || packed.size() % 12 || packed.size() > 12288 ||
+        packed.find_first_not_of("0123456789abcdef") != std::string::npos)
+      return fail(400, "Bad stroke encoding");
+    J list = J::array();
+    for (size_t pos = 0; pos < packed.size(); pos += 12) {
+      auto num = [&](int start, int length) {
+        unsigned n = 0;
+        std::from_chars(packed.data() + pos + start,
+                        packed.data() + pos + start + length, n, 16);
+        return n;
+      };
+      list.push_back({{"x", num(0, 2)},
+                      {"y", num(2, 2)},
+                      {"before", num(4, 4)},
+                      {"after", num(8, 4)}});
+    }
+    J stroke = {
+        {"target", target}, {"revision", rev}, {"cells", std::move(list)}};
+    auto cells = TabletStroke(stroke.dump(), target, rev, tiles,
+                              ow.EditableTile16Count());
+    if (!cells.ok())
+      return fail(409, "Invalid or stale stroke");
+    auto changed = ow.ApplyTile16Stencil(map, *cells);
+    if (!changed.ok() || *changed != static_cast<int>(cells->size()))
+      return fail(409, "Refresh the canvas");
+  } else
+    return fail(400, "Unknown Pencil operation");
+  ++link.sequence;
+  return J{{"accepted", true}};
+}
 }  // namespace
 
 std::string EditorManager::ExecuteEditorControl(const std::string& request) {
 #ifdef YAZE_WITH_JSON
   using nlohmann::json;
-  CaptureActiveProjectEditingState();
   json response = {{"protocol", "yaze-editor-control/v1"},
                    {"status", "ok"},
                    {"http_status", 200}};
@@ -199,6 +383,26 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
     const auto body = json::parse(request);
     const std::string command = body.at("command").get<std::string>();
     response["command"] = command;
+    if (command == "overworld.pencil") {
+      auto* current = GetCurrentEditor();
+      if (!ImGui::GetCurrentContext() || !current ||
+          current->type() != EditorType::kOverworld ||
+          !current_project_.project_opened() ||
+          HasPendingUnsavedSessionAction() ||
+          !window_manager_.IsWindowOpen("overworld.canvas") ||
+          request.size() > 98304) {
+        fail(409, "Overworld canvas unavailable");
+      } else {
+        auto reply = PencilControl(*static_cast<OverworldEditor*>(current),
+                                   GetCurrentSessionId(), body.at("pencil"));
+        if (reply.contains("error"))
+          response.update(reply);
+        else
+          response["pencil"] = std::move(reply);
+      }
+      return response.dump();
+    }
+    CaptureActiveProjectEditingState();
     auto path_argument = [&]() -> std::string {
       const auto path = body.at("path").get<std::string>();
       if (path.empty() || path.find('\0') != std::string::npos ||
