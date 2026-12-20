@@ -72,6 +72,65 @@ class UiAreaAnnotatorTest : public ::testing::Test {
   ImGuiContext* context_ = nullptr;
 };
 
+TEST_F(UiAreaAnnotatorTest, PinsFollowOnlyTheMatchingVisiblePanel) {
+  UiAreaAnnotator a;
+  EXPECT_FALSE(a.show_pins());
+  UiAnnotatorContext ctx;
+  ctx.active_editor = "Dungeon";
+  ctx.active_category = "Dungeon";
+  ctx.detail_context = "Room $058";
+  ctx.project_path = "one";
+  ctx.rom_path = "game";
+  ctx.session_id = 1;
+  UiAnnotationRecord r;
+  r.active_editor = ctx.active_editor;
+  r.active_category = ctx.active_category;
+  r.detail_context = ctx.detail_context;
+  r.project_path = ctx.project_path;
+  r.rom_path = ctx.rom_path;
+  r.session_id = ctx.session_id;
+  r.target.window_name = "Rooms###panel.rooms";
+  r.target.window_relative_rect = {120, 80, 40, 40};
+  a.AddAnnotation(r);
+  auto draw = [&](const UiAnnotatorContext& current, float x, float width) {
+    ImGui::NewFrame();
+    if (width > 0) {
+      ImGui::SetNextWindowPos(ImVec2(x, 80));
+      ImGui::SetNextWindowSize(ImVec2(width, 300));
+      ImGui::Begin(r.target.window_name.c_str());
+      ImGui::End();
+    }
+    auto* list = ImGui::GetForegroundDrawList();
+    int before = list->VtxBuffer.Size;
+    a.DrawOverlay(current);
+    float left = -1;
+    if (list->VtxBuffer.Size > before) {
+      left = list->VtxBuffer[before].pos.x;
+    }
+    ImGui::Render();
+    return left;
+  };
+  EXPECT_EQ(draw(ctx, 100, 400), -1);
+  a.set_show_pins(true);
+  float first = draw(ctx, 100, 400);
+  EXPECT_GT(first, 100);
+  EXPECT_NEAR(draw(ctx, 300, 400) - first, 200, 1);
+  EXPECT_EQ(draw(ctx, 100, 0), -1);
+  EXPECT_EQ(draw(ctx, 100, 100), -1);
+  for (auto field :
+       {&UiAnnotatorContext::active_editor,
+        &UiAnnotatorContext::active_category,
+        &UiAnnotatorContext::detail_context, &UiAnnotatorContext::project_path,
+        &UiAnnotatorContext::rom_path}) {
+    auto other = ctx;
+    other.*field = "different";
+    EXPECT_EQ(draw(other, 100, 400), -1);
+  }
+  ++ctx.session_id;
+  EXPECT_EQ(draw(ctx, 100, 400), -1);
+  EXPECT_EQ(a.annotations().size(), 1u);
+}
+
 TEST_F(UiAreaAnnotatorTest,
        ResolveTargetForRectParsesPanelIdAndWindowRelativeCoords) {
   ImGui::NewFrame();

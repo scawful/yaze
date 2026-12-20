@@ -35,6 +35,7 @@ struct UiAnnotatorContext {
   std::filesystem::path output_dir;
   std::function<std::string(std::string_view)> resolve_panel_display_name;
   std::function<void(const std::string&)> notify_toast;
+  size_t session_id = 0;
 };
 
 struct UiAnnotationTarget {
@@ -59,6 +60,7 @@ struct UiAnnotationRecord {
   UiAnnotationTarget target;
   std::filesystem::path saved_json_path;
   std::filesystem::path saved_markdown_path;
+  size_t session_id = 0;  // In-memory pin scope only.
 };
 
 /**
@@ -108,7 +110,7 @@ class UiAreaAnnotator {
  private:
   void DrawCaptureOverlay(const UiAnnotatorContext& ctx);
   void DrawFeedbackPopover(const UiAnnotatorContext& ctx);
-  void DrawSavedPins() const;
+  void DrawSavedPins(const UiAnnotatorContext& ctx) const;
   void DrawSavedViewerWindow(const UiAnnotatorContext& ctx);
   void FinalizeSelection(const UiRectPx& viewport_rect,
                          const UiAnnotatorContext& ctx);
@@ -118,7 +120,7 @@ class UiAreaAnnotator {
   bool capturing_ = false;
   bool bring_overlay_to_front_ = false;
   bool dragging_ = false;
-  bool show_pins_ = true;
+  bool show_pins_ = false;
   bool viewer_open_ = false;
   bool popover_open_ = false;
   bool open_popover_next_frame_ = false;

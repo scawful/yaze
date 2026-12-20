@@ -821,6 +821,7 @@ UiAnnotationRecord UiAreaAnnotator::BuildDraftRecord(
   record.created_utc =
       absl::FormatTime("%Y-%m-%dT%H:%M:%SZ", absl::Now(), absl::UTCTimeZone());
   record.note = note_buffer_;
+  record.session_id = ctx.session_id;
   record.active_editor = ctx.active_editor;
   record.active_category = ctx.active_category;
   record.detail_context = ctx.detail_context;
@@ -849,7 +850,7 @@ void UiAreaAnnotator::DrawOverlay(const UiAnnotatorContext& ctx) {
   }
 
   if (show_pins_ && !annotations_.empty()) {
-    DrawSavedPins();
+    DrawSavedPins(ctx);
   }
 
   if (viewer_open_) {
@@ -1249,7 +1250,7 @@ void UiAreaAnnotator::DrawFeedbackPopover(const UiAnnotatorContext& ctx) {
   ImGui::EndPopup();
 }
 
-void UiAreaAnnotator::DrawSavedPins() const {
+void UiAreaAnnotator::DrawSavedPins(const UiAnnotatorContext& ctx) const {
   const ImGuiViewport* main_vp = ImGui::GetMainViewport();
   ImDrawList* draw_list =
       main_vp != nullptr
@@ -1276,7 +1277,31 @@ void UiAreaAnnotator::DrawSavedPins() const {
   const bool mouse_valid = ImGui::IsMousePosValid(&mouse_pos);
 
   for (size_t i = 0; i < annotations_.size(); ++i) {
-    const UiRectPx& r = annotations_[i].target.viewport_rect;
+    const auto& record = annotations_[i];
+    if (record.session_id != ctx.session_id ||
+        record.project_path != ctx.project_path ||
+        record.rom_path != ctx.rom_path ||
+        record.active_editor != ctx.active_editor ||
+        record.active_category != ctx.active_category ||
+        record.detail_context != ctx.detail_context ||
+        record.target.window_name.empty()) {
+      continue;
+    }
+    const auto* window =
+        ImGui::FindWindowByName(record.target.window_name.c_str());
+    if (!IsEligibleTargetWindow(window, false) || window->Collapsed ||
+        window->Viewport != main_vp) {
+      continue;
+    }
+    // Panel coordinates follow a moved window. Never fall back to stale pixels.
+    UiRectPx r = record.target.window_relative_rect;
+    r.x += window->Pos.x;
+    r.y += window->Pos.y;
+    const auto& bounds = window->OuterRectClipped;
+    if (r.w <= 0 || r.h <= 0 ||
+        !bounds.Contains(ImRect(r.x, r.y, r.x + r.w, r.y + r.h))) {
+      continue;
+    }
     const ImVec2 center(r.x + r.w * 0.5f, r.y + r.h * 0.5f);
     const std::string badge = absl::StrFormat("[%zu]", i + 1);
     const ImVec2 text_sz = ImGui::CalcTextSize(badge.c_str());
@@ -1287,6 +1312,9 @@ void UiAreaAnnotator::DrawSavedPins() const {
     const ImVec2 p0(center.x - w * 0.5f, center.y - h * 0.5f);
     const ImVec2 p1(center.x + w * 0.5f, center.y + h * 0.5f);
 
+    if (!bounds.Contains(ImRect(p0, p1))) {
+      continue;
+    }
     if (mouse_valid && mouse_pos.x >= p0.x && mouse_pos.x <= p1.x &&
         mouse_pos.y >= p0.y && mouse_pos.y <= p1.y) {
       draw_list->AddRect(ImVec2(r.x, r.y), ImVec2(r.x + r.w, r.y + r.h),

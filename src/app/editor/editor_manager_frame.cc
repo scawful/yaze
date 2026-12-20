@@ -1091,6 +1091,7 @@ void EditorManager::DrawUiAreaAnnotatorOverlay() {
 
   UiAnnotatorContext ctx;
   const size_t session_id = GetCurrentSessionId();
+  ctx.session_id = session_id;
   ctx.active_category = window_manager_.GetActiveCategory();
   if (current_editor_) {
     ctx.active_editor =
