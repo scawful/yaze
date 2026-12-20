@@ -220,6 +220,42 @@ TEST_F(CustomObjectAuthoringTest, LoadsHandler3FromThePrisonObjectFile) {
   EXPECT_EQ(names[1], "minish_wall_hole.bin");
 }
 
+TEST_F(CustomObjectAuthoringTest, AllowsInlineDwEntriesInCompanionHandler3) {
+  const fs::path dungeons = code_folder() / "Dungeons";
+  ASSERT_TRUE(fs::create_directories(dungeons / "Objects"));
+  WriteString(dungeons / "Objects" / "object_handler.asm",
+              absl::StrCat(OracleHandlerSource(),
+                           "\nExpandedObject3:\n"
+                           "  JSL CustomObjectHandler3\n"
+                           "  RTS\n"));
+  WriteString(dungeons / "d3_prison_objects.asm",
+              "CustomObjectHandler3:\n"
+              "{\n"
+              "  RTL\n"
+              ".ObjOffset\n"
+              "  dw .PrisonTable-.ObjData\n"
+              "  dw .MinishWallHole-.ObjData\n"
+              ".ObjData\n"
+              "  .PrisonTable\n"
+              "    incbin Objects/Data/prison_table.bin\n"
+              "  .MinishWallHole\n"
+              "    dw $8003, $FFFF, $FFFF, $FFFF\n"
+              "    dw $0000\n"
+              "}\n");
+
+  auto tables = LoadCustomObjectHandlerSource(code_folder());
+  ASSERT_TRUE(tables.ok()) << tables.status();
+  ASSERT_NE(tables->Find(0x31), nullptr);
+  ASSERT_NE(tables->Find(0x32), nullptr);
+  ASSERT_NE(tables->Find(0x54), nullptr);
+  const auto* handler3 = tables->Find(0x6E);
+  ASSERT_NE(handler3, nullptr);
+  const auto names = CustomObjectSourceFilenames(*handler3);
+  ASSERT_EQ(names.size(), 2u);
+  EXPECT_EQ(names[0], "prison_table.bin");
+  EXPECT_EQ(names[1], "");
+}
+
 TEST(CustomObjectAuthoringParseTest, ReadsCustomObjectHandler3AsObject6E) {
   const char* source =
       "CustomObjectHandler3:\n"

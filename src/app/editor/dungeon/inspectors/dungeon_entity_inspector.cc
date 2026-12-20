@@ -548,6 +548,20 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
             "clipboard.");
       }
       ImGui::Spacing();
+    } else if (load_eval.has_value() &&
+               (load_eval->status == zelda3::SpriteLoadStatus::kExemptDynamic ||
+                load_eval->status ==
+                    zelda3::SpriteLoadStatus::kExemptOverride)) {
+      ImGui::Spacing();
+      gui::TextMutedWrapped(
+          load_eval->note.empty()
+              ? ICON_MD_INFO
+              " Runtime dynamic GFX: tiles stream via ASM at runtime (static "
+              "spriteset preview may appear blank)."
+              : absl::StrFormat("%s Runtime dynamic GFX: %s", ICON_MD_INFO,
+                                load_eval->note.c_str())
+                    .c_str());
+      ImGui::Spacing();
     }
   }
   int id = sprite.id(), x = sprite.x(), y = sprite.y();

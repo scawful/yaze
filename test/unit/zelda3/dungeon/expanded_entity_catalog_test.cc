@@ -1274,5 +1274,77 @@ TEST(ExpandedEntityCatalogTest,
   EXPECT_EQ(vanilla_room.GetTileObjects()[103].id_, 0x080);
 }
 
+TEST(ExpandedEntityCatalogTest,
+     EditableFallbackAllowsPatternGridEntriesWithoutInlineGrid) {
+  // Mirrors Oracle Data/dungeons/expanded_objects.json where entries 0x021..0x027
+  // declare collision kind="pattern_grid" without an inline grid array (compiled
+  // ROM owns the grid bytes). Editable ROM fallback must still load all earlier
+  // entries such as kalyxo.paired_arch (0x002) and kalyxo.royal_crest (0x003).
+  const std::filesystem::path temp_root =
+      ::yaze::test::UniqueTempPath("yaze_ooso_pattern_grid_fallback");
+  absl::Cleanup cleanup([&]() {
+    std::error_code ec;
+    std::filesystem::remove_all(temp_root, ec);
+  });
+  ASSERT_TRUE(
+      std::filesystem::create_directories(temp_root / "Data" / "dungeons"));
+  ASSERT_TRUE(std::filesystem::create_directories(
+      temp_root / "Dungeons" / "Objects" / "Data" / "kalyxo"));
+  {
+    std::ofstream bin(temp_root / "Dungeons" / "Objects" / "Data" / "kalyxo" /
+                          "royal_crest.bin",
+                      std::ios::binary);
+    const auto bc = CartStopBytecode();
+    bin.write(reinterpret_cast<const char*>(bc.data()),
+              static_cast<std::streamsize>(bc.size()));
+  }
+  {
+    std::ofstream out(temp_root / "Data" / "dungeons" /
+                      "expanded_objects.json");
+    out << R"json({
+      "format_version": 1,
+      "objects": [
+        {
+          "id": "0x003",
+          "slug": "kalyxo.royal_crest",
+          "draw_kind": "bytecode_tilemap",
+          "width_tiles": 2,
+          "height_tiles": 2,
+          "assets": {
+            "default": "Dungeons/Objects/Data/kalyxo/royal_crest.bin"
+          },
+          "collision": {"kind": "none"}
+        },
+        {
+          "id": "0x021",
+          "slug": "minish.giant_table",
+          "draw_kind": "bytecode_tilemap",
+          "width_tiles": 5,
+          "height_tiles": 4,
+          "collision": {"kind": "pattern_grid", "grid_symbol": "MinishTableGrid"}
+        }
+      ]
+    })json";
+  }
+
+  Rom editable_rom;
+  ASSERT_TRUE(
+      editable_rom.LoadFromData(std::vector<uint8_t>(0x400000, 0)).ok());
+
+  auto catalog_or = ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
+      editable_rom, /*manifest=*/nullptr, /*manifest_root=*/temp_root,
+      /*code_folder=*/temp_root);
+  ASSERT_TRUE(catalog_or.ok()) << catalog_or.status();
+  const auto* crest = catalog_or->FindObject(0x003);
+  ASSERT_NE(crest, nullptr);
+  EXPECT_EQ(crest->slug, "kalyxo.royal_crest");
+  EXPECT_EQ(crest->draw_kind, ExpandedObjectDrawKind::kBytecodeTilemap);
+  EXPECT_TRUE(crest->default_tilemap.has_value());
+  const auto* table = catalog_or->FindObject(0x021);
+  ASSERT_NE(table, nullptr);
+  EXPECT_EQ(table->collision_kind, ExpandedObjectCollisionKind::kPatternGrid);
+  EXPECT_FALSE(table->pattern_grid.has_value());
+}
+
 }  // namespace
 }  // namespace yaze::zelda3
