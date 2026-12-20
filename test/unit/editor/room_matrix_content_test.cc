@@ -34,6 +34,12 @@ class RoomMatrixContentTestPeer {
     return room;
   }
 
+  static ImVec4 Swatch(const ImVec4& color) {
+    return ImGui::ColorConvertU32ToFloat4(
+        RoomMatrixContent::SoftenPaletteSwatch(
+            ImGui::ColorConvertFloat4ToU32(color)));
+  }
+
   static bool HasCachedRoom(const RoomMatrixContent& matrix) {
     return matrix.hover_preview_room_ != nullptr;
   }
@@ -48,6 +54,23 @@ class RoomMatrixContentTestPeer {
 };
 
 namespace {
+
+TEST(RoomMatrixSwatchTest, PreservesPaletteDifferencesAndDarkInkContrast) {
+  const auto purple =
+      RoomMatrixContentTestPeer::Swatch({0.3f, 0.2f, 0.5f, 1.0f});
+  const auto amber =
+      RoomMatrixContentTestPeer::Swatch({0.7f, 0.5f, 0.2f, 1.0f});
+  const auto gray = RoomMatrixContentTestPeer::Swatch({0.5f, 0.5f, 0.5f, 1.0f});
+  EXPECT_GT(purple.z - purple.y, 0.15f);
+  EXPECT_GT(amber.x - amber.z, 0.25f);
+  EXPECT_EQ(gray.x, gray.y);
+  EXPECT_EQ(gray.y, gray.z);
+  for (const auto& c : {purple, amber, gray}) {
+    const float brightness = 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z;
+    EXPECT_GT(brightness, 0.55f);
+    EXPECT_LT(brightness, 0.80f);
+  }
+}
 
 class RoomMatrixFixedPreviewTest : public ::testing::Test {
  protected:

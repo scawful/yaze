@@ -279,8 +279,7 @@ class RoomMatrixContent : public WindowContent {
     canvas_pos.y += y_offset;
 
     // Preserve the diagnostic color scales when either overlay is enabled.
-    const bool muted = !full_palette_ && !census_on && !playtest_.enabled();
-    const ImU32 surface = ImGui::GetColorU32(ImGuiCol_WindowBg);
+    const bool soft = !full_palette_ && !census_on && !playtest_.enabled();
     int room_index = first;
     for (int row = 0; row < kRoomsPerCol; row++) {
       for (int col = 0; col < kRoomsPerRow; col++) {
@@ -303,8 +302,8 @@ class RoomMatrixContent : public WindowContent {
           if (playtest_.enabled()) {
             bg_color = playtest_.Tint(room_id, bg_color);
           }
-          if (muted) {
-            bg_color = BlendRoomColor(bg_color, surface, 0.78f);
+          if (soft) {
+            bg_color = SoftenPaletteSwatch(bg_color);
           }
           if (!matches_filter) {
             bg_color = BlendRoomColor(
@@ -322,9 +321,9 @@ class RoomMatrixContent : public WindowContent {
             }
           }
 
-          if (muted && is_current) {
+          if (soft && is_current) {
             bg_color = ImGui::GetColorU32(ImGuiCol_HeaderActive);
-          } else if (!muted && (is_open || is_current) && matches_filter) {
+          } else if (!soft && (is_open || is_current) && matches_filter) {
             ImVec4 color = ImGui::ColorConvertU32ToFloat4(bg_color);
             float h, s, v;
             ImGui::ColorConvertRGBtoHSV(color.x, color.y, color.z, h, s, v);
@@ -334,7 +333,7 @@ class RoomMatrixContent : public WindowContent {
           }
           draw_list->AddRectFilled(cell_min, cell_max, bg_color);
           // An inset outline stays inside the cell, including the last row.
-          if (is_current || (is_open && !muted)) {
+          if (is_current || (is_open && !soft)) {
             ImVec4 open_outline = gui::ConvertColorToImVec4(theme.text_primary);
             open_outline.w =
                 matches_filter ? (130.0f / 255.0f) : (45.0f / 255.0f);
@@ -351,10 +350,10 @@ class RoomMatrixContent : public WindowContent {
                                is_current ? 2.0f : 1.0f);
           }
 
-          if (muted && is_open && !is_current && matches_filter) {
+          if (soft && is_open && !is_current && matches_filter) {
             draw_list->AddLine(ImVec2(cell_min.x, cell_max.y - 1),
                                ImVec2(cell_max.x, cell_max.y - 1),
-                               ImGui::GetColorU32(ImGuiCol_Text, 0.45f));
+                               ImGui::GetColorU32(IM_COL32_BLACK, 0.5f));
           }
           if (census_on) {
             DrawCensusCellMarks(draw_list, room_id, cell_min, cell_max,
@@ -379,9 +378,9 @@ class RoomMatrixContent : public WindowContent {
                                   : ImGui::GetColorU32(IM_COL32_WHITE);
             draw_list->AddText(
                 ImGui::GetFont(), ImGui::GetFontSize() * scale, text_pos,
-                muted && !is_current
+                soft && !is_current
                     ? BlendRoomColor(ink, bg_color,
-                                     matches_filter ? 0.26f : 0.75f)
+                                     matches_filter ? 0.06f : 0.75f)
                     : ink,
                 label.c_str());
           }
@@ -590,8 +589,7 @@ class RoomMatrixContent : public WindowContent {
           staged ? GetSplitRoomColor(id, rom, *row, theme)
                  : ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg_darker);
       if (staged && !full_palette_) {
-        bg_color = BlendRoomColor(bg_color,
-                                  ImGui::GetColorU32(ImGuiCol_WindowBg), 0.78f);
+        bg_color = SoftenPaletteSwatch(bg_color);
       }
       if (staged && row->empty_objects) {
         bg_color = BlendRoomColor(
@@ -841,7 +839,7 @@ class RoomMatrixContent : public WindowContent {
             "%s", tr("Hold Alt over a room for a temporary preview."));
       }
       ImGui::Checkbox(tr("Full palette colors"), &full_palette_);
-      ImGui::TextDisabled("Open rooms are underlined in muted mode.");
+      ImGui::TextDisabled("Open rooms are underlined in soft mode.");
       ImGui::TextUnformatted("Accent outline: current room");
       ImGui::Separator();
       census_.DrawControls(rom);
@@ -922,6 +920,23 @@ class RoomMatrixContent : public WindowContent {
       lowered.push_back(static_cast<char>(std::tolower(ch)));
     }
     return lowered;
+  }
+
+  // Keep palette hues distinct against a dark workspace. Compress the
+  // brightness range separately from chroma so the small hex IDs can use
+  // consistent dark ink even on the brown and purple dungeon palettes.
+  static ImU32 SoftenPaletteSwatch(ImU32 swatch) {
+    auto c = ImGui::ColorConvertU32ToFloat4(swatch);
+    const float luma = 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z;
+    const float target = 0.58f + 0.21f * luma;
+    const float peak = std::max({c.x, c.y, c.z}) - luma;
+    const float chroma =
+        peak > 0.0f ? std::min(0.72f, (1.0f - target) / peak) : 0.0f;
+    const auto soften = [=](float channel) {
+      return target + chroma * (channel - luma);
+    };
+    return ImGui::ColorConvertFloat4ToU32(
+        ImVec4(soften(c.x), soften(c.y), soften(c.z), c.w));
   }
 
   static ImU32 BlendRoomColor(ImU32 source, ImU32 target, float blend) {
