@@ -86,8 +86,24 @@ absl::StatusOr<TileJoin> PlanTileJoin(RomSession& session, Rom& incoming,
   if (ComputeRomFileBytesSha256(*baseline) != disk)
     return absl::AbortedError(
         "Incoming changes extend beyond reproducible map tiles.");
-  RETURN_IF_ERROR(updated->SaveNativeTerrain());
-  join.result = ComputeRomFileBytesSha256(incoming);
+  // Native Tile32 packing preserves the slots of its starting image. A
+  // second save on top of disk can allocate different slots than one Save
+  // from the editor baseline. Reproduce the latter, then reload and verify
+  // every decoded cell against the independent incoming-plus-local model.
+  replay.reset();
+  baseline = std::make_unique<Rom>(session.rom);
+  replay = std::make_unique<zelda3::Overworld>(baseline.get());
+  RETURN_IF_ERROR(replay->Load(baseline.get(), options));
+  for (int world = 0; world < 3; ++world)
+    replay->GetMapTiles(world) = updated->GetMapTiles(world);
+  RETURN_IF_ERROR(replay->SaveNativeTerrain());
+  join.result = ComputeRomFileBytesSha256(*baseline);
+  replay = std::make_unique<zelda3::Overworld>(baseline.get());
+  RETURN_IF_ERROR(replay->Load(baseline.get(), options));
+  for (int world = 0; world < 3; ++world) {
+    if (replay->GetMapTiles(world) != updated->GetMapTiles(world))
+      return absl::AbortedError("Merged terrain failed native readback.");
+  }
   return join;
 }
 
@@ -1511,7 +1527,9 @@ absl::Status EditorManager::RunCurrentProject() {
     return absl::OkStatus();
   };
   auto prepare = [&]() -> absl::Status {
-    if (HasPendingUnsavedSessionAction() || HasPendingRomSaveConfirmation())
+    if (HasPendingUnsavedSessionAction() || HasPendingRomSaveConfirmation() ||
+        pending_external_rom_overwrite_confirm_ ||
+        rom_lifecycle_.HasPendingRomSave())
       return absl::FailedPreconditionError(
           "Finish the pending editor action before Run");
     auto* session = session_coordinator_
@@ -1653,7 +1671,12 @@ absl::Status EditorManager::RunCurrentProject() {
              .CaptureSavedBuildInputIdentity(
                  current_project_, NativeSaveEditingSourcePath(), false)
              .ok()) {
-      RETURN_IF_ERROR(SaveProject(/*allow_dialogs=*/false));
+      const auto saved = SaveProject(/*allow_dialogs=*/false);
+      if (!saved.ok()) {
+        toast_manager_.Show(std::string(saved.message()), ToastType::kWarning,
+                            8.0f);
+        return saved;
+      }
       RETURN_IF_ERROR(ValidateProjectBuildEditorReadiness());
     }
     // Use the standard asynchronous build, including its saved-generation
@@ -1723,6 +1746,9 @@ absl::Status EditorManager::RunCurrentProject() {
   RETURN_IF_ERROR(
       rom_lifecycle_.ValidateActiveProjectOrigin(selection.origin.session_id));
 
+  // The source scan and cartridge read can overlap a new agent save.
+  if (oracle_run::Enabled(current_project_))
+    RETURN_IF_ERROR(ValidateProjectBuildEditorReadiness());
   const std::string loaded_hash = ComputeRomFileBytesSha256(temp_rom);
   if (loaded_hash != selection.sha256) {
     const auto status = absl::FailedPreconditionError(
