@@ -203,7 +203,7 @@ void LayoutCoordinator::ResetWorkspaceLayout() {
     LOG_INFO("LayoutCoordinator", "Layout reset queued for next frame");
   }
 
-  if (toast_manager_) {
+  if (toast_manager_ && imgui_ctx && imgui_ctx->WithinFrameScope) {
     toast_manager_->Show("Workspace layout reset to defaults",
                          ToastType::kSuccess);
   }

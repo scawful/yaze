@@ -405,7 +405,7 @@ ProjectManager::GetProjectTemplates() {
     t.icon = ICON_MD_MAP;
     t.template_project.feature_flags.overworld.kLoadCustomOverworld = true;
     t.template_project.feature_flags.overworld.kApplyZSCustomOverworldASM =
-        true;
+        false;
     t.template_project.feature_flags.overworld.kSaveOverworldMaps = true;
     t.template_project.feature_flags.overworld.kSaveOverworldEntrances = true;
     t.template_project.feature_flags.overworld.kSaveOverworldExits = true;
@@ -419,14 +419,14 @@ ProjectManager::GetProjectTemplates() {
   // ZSCustomOverworld v3 - Full features (Recommended)
   {
     ProjectTemplate t;
-    t.name = "ZSCustomOverworld v3 (Recommended)";
+    t.name = "ZSCustomOverworld v3";
     t.description =
         "Full overworld expansion: wide/tall areas, animated GFX, overlays, "
         "all features.";
     t.icon = ICON_MD_TERRAIN;
     t.template_project.feature_flags.overworld.kLoadCustomOverworld = true;
     t.template_project.feature_flags.overworld.kApplyZSCustomOverworldASM =
-        true;
+        false;
     t.template_project.feature_flags.overworld.kSaveOverworldMaps = true;
     t.template_project.feature_flags.overworld.kSaveOverworldEntrances = true;
     t.template_project.feature_flags.overworld.kSaveOverworldExits = true;
@@ -436,8 +436,7 @@ ProjectManager::GetProjectTemplates() {
     t.template_project.feature_flags.kSaveGfxGroups = true;
     t.template_project.feature_flags.kSaveDungeonMaps = true;
     t.template_project.feature_flags.kSaveGraphicsSheet = true;
-    t.template_project.metadata.tags = {"zso_v3", "overworld", "full",
-                                        "recommended"};
+    t.template_project.metadata.tags = {"zso_v3", "overworld", "full"};
     templates.push_back(t);
   }
 

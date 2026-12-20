@@ -35,7 +35,9 @@ TEST(ProjectCapabilityProfileTest, InfersAndAppliesAllThreeTiersAndCustom) {
   EXPECT_FALSE(flags.kEnableExpandedTransports);
   EXPECT_FALSE(flags.kEnableCompiledWallKits);
 
+  flags.overworld.kApplyZSCustomOverworldASM = true;
   ApplyCapabilityTier(ProjectCapabilityTier::kZScreamCompatible, &flags);
+  EXPECT_FALSE(flags.overworld.kApplyZSCustomOverworldASM);
   EXPECT_EQ(InferCapabilityTier(flags),
             ProjectCapabilityTier::kZScreamCompatible);
   EXPECT_TRUE(flags.overworld.kLoadCustomOverworld);
@@ -63,7 +65,14 @@ TEST(ProjectCapabilityProfileTest, TemplatesExposeYazeExpandedAlongsideLegacy) {
                        [&](const auto& t) { return t.name == name; });
   };
   EXPECT_TRUE(has_core("Vanilla ROM Hack"));
-  EXPECT_TRUE(has_core("ZSCustomOverworld v3 (Recommended)"));
+  EXPECT_TRUE(has_core("ZSCustomOverworld v3"));
+  for (const auto& t : core_templates) {
+    if (t.name == "Vanilla ROM Hack" || t.name == "ZSCustomOverworld v2" ||
+        t.name == "ZSCustomOverworld v3") {
+      EXPECT_FALSE(t.template_project.feature_flags.overworld
+                       .kApplyZSCustomOverworldASM);
+    }
+  }
   EXPECT_TRUE(has_core("Yaze Expanded"));
 
   const auto zso_templates = editor::ProjectManager::GetZsoTemplates();

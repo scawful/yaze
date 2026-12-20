@@ -728,8 +728,8 @@ void WelcomeScreen::DrawFirstRunGuide() {
   {
     gui::StyleColorGuard text_guard(ImGuiCol_Text, text_secondary);
     ImGui::TextWrapped(
-        tr("Open a clean .sfc or .smc ROM. Changes are not written until you "
-           "choose Save."));
+        tr("Open a vanilla or ZScream ROM (.sfc or .smc), or a Yaze project. "
+           "Save writes your edits."));
   }
 }
 

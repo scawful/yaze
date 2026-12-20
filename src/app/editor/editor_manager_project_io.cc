@@ -2705,7 +2705,7 @@ void EditorManager::MaybeEmitZScreamRomLoadHints() {
   if (!rom || !rom->is_loaded() ||
       zelda3::OverworldVersionHelper::GetVersion(*rom) ==
           zelda3::OverworldVersion::kVanilla ||
-      rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
+      rom->InspectLyraLayout().presence != rom::LyraLayoutPresence::kAbsent) {
     return;
   }
   if (feature_hint_manager_.MaybeShow(FeatureHintId::kZScreamWelcome) ||

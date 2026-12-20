@@ -565,6 +565,16 @@ void ProjectManagementPanel::DrawCapabilityProfile() {
       "Enable the expanded special-world area range ($A0-$BF) alongside "
       "standard areas.",
       report.special_world_expansion);
+  if (ImGui::Checkbox("Page Tile16 (Experimental)",
+                      &project_->experimental_page_tile16)) {
+    project_dirty_ = true;
+  }
+  gui::AutoRegisterLastItem("checkbox", "Page Tile16 (Experimental)");
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "%s", tr("For revision 5 ROMs only. Save the project and reopen it. "
+                 "The ROM must match the project path and expected hash."));
+  }
   flag_checkbox("Expanded Graphics Sheets (4bpp / >$DE)",
                 &flags.kEnableExpandedGraphicsSheets,
                 "Opt into expanded graphics sheet tables beyond legacy 223 "

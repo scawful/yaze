@@ -172,6 +172,18 @@ TEST_F(UserSettingsLoadValidationTest, WorkspaceOverlayZeroFontScaleIsRaised) {
   EXPECT_FLOAT_EQ(settings_.prefs().font_global_scale, 0.5f);
 }
 
+TEST_F(UserSettingsLoadValidationTest, AgentPreferencesRequireOptIn) {
+  EXPECT_FALSE(settings_.prefs().ai_proactive);
+  EXPECT_FALSE(settings_.prefs().ai_auto_learn);
+  EXPECT_FALSE(settings_.prefs().ai_multimodal);
+  EXPECT_FALSE(settings_.prefs().log_ai_requests);
+  WriteLegacyIni("ai_proactive=1\nai_multimodal=1\n");
+  ASSERT_TRUE(settings_.Load().ok());
+  EXPECT_TRUE(settings_.prefs().ai_proactive);
+  EXPECT_TRUE(settings_.prefs().ai_multimodal);
+  EXPECT_FALSE(settings_.prefs().ai_auto_learn);
+}
+
 // Remembered ROM load options are stored as opaque strings in settings.json
 // and the legacy INI, so the encoding is a file format.
 RomLoadOptionsDialog::LoadOptions CustomOverworldOptions() {
@@ -298,17 +310,16 @@ TEST(RomLoadOptionsDialogTest, OverworldLoadOptionsChangedComparesOpenFlags) {
   auto& overworld = core::FeatureFlags::get().overworld;
   RomLoadOptionsDialog dialog;
 
-  // With no ROM, Open() treats the file as vanilla and picks the v3 preset,
-  // which turns the custom overworld fields on.
+  // A fresh vanilla file keeps vanilla flags even after a custom session.
   overworld.kLoadCustomOverworld = false;
   overworld.kEnableSpecialWorldExpansion = false;
   dialog.Open(nullptr, "vanilla.sfc", false);
-  EXPECT_TRUE(dialog.GetOptions().enable_custom_overworld);
-  EXPECT_TRUE(dialog.OverworldLoadOptionsChanged());
+  EXPECT_FALSE(dialog.GetOptions().enable_custom_overworld);
+  EXPECT_FALSE(dialog.OverworldLoadOptionsChanged());
 
   overworld.kLoadCustomOverworld = true;
   dialog.Open(nullptr, "vanilla.sfc", false);
-  EXPECT_FALSE(dialog.OverworldLoadOptionsChanged());
+  EXPECT_TRUE(dialog.OverworldLoadOptionsChanged());
 
   // No preset sets the tail, so a tail that loaded on differs from it.
   overworld.kEnableSpecialWorldExpansion = true;
