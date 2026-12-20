@@ -23,6 +23,16 @@ class OverworldModelTestPeer {
     world.is_loaded_ = loaded;
   }
 
+  static void SetWorld1Definitions(Overworld& world,
+                                   std::vector<gfx::Tile16> definitions) {
+    OostTile16BankHeader header;
+    header.present = true;
+    header.flags |= kOostFlagWorld1Active;
+    world.oost_header_ = header;
+    world.world1_tiles16_ = std::move(definitions);
+    world.loaded_world1_tiles16_ = world.world1_tiles16_;
+  }
+
   // Inject page-local Tile16 rows without a full revision-5 ImportPageTile16
   // load. Keeps page state private on Overworld; no public setter.
   static void SetPageTile16(Overworld& world,

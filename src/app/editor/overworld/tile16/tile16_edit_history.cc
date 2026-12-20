@@ -14,6 +14,28 @@
 
 namespace yaze::editor {
 namespace {
+std::optional<int> BoundDefinitionBank(
+    zelda3::Overworld* world, const std::vector<gfx::Tile16>* definitions) {
+  if (!world || !definitions)
+    return std::nullopt;
+  // Capture the vector actually edited, including the shared base bank.
+  for (int bank : {0, 1, 2}) {
+    if (world->mutable_tiles16_for_world(bank) == definitions)
+      return bank;
+  }
+  return std::nullopt;
+}
+
+absl::Status ValidateDefinitionBank(
+    std::optional<int> bank, const zelda3::Overworld* world,
+    const std::vector<gfx::Tile16>* definitions) {
+  if (bank && (!world || !definitions ||
+               (*bank != 0 && !world->HasDedicatedWorldTile16(*bank)))) {
+    return absl::FailedPreconditionError("Original Tile16 bank unavailable");
+  }
+  return absl::OkStatus();
+}
+
 bool SameDefinition(const gfx::Tile16& a, const gfx::Tile16& b) {
   for (int q = 0; q < 4; ++q) {
     if (gfx::TileInfoToShort(zelda3::Tile16QuadrantInfo(a, q)) !=
@@ -161,6 +183,8 @@ absl::Status Tile16EditSession::ApplyDefinitions(
   std::vector<gfx::Bitmap> bitmaps(definitions.size());
   for (size_t i = 0; i < definitions.size(); ++i) {
     const auto& edit = definitions[i];
+    RETURN_IF_ERROR(ValidateDefinitionBank(edit.world_id, page_overworld_,
+                                           document_definitions_));
     std::vector<gfx::Tile16>* target_defs = document_definitions_;
     if (edit.world_id.has_value() && page_overworld_ != nullptr) {
       target_defs = page_overworld_->mutable_tiles16_for_world(*edit.world_id);
@@ -236,6 +260,8 @@ absl::Status Tile16EditSession::ValidateDefinitionImport(
   std::set<std::tuple<std::optional<int>, std::optional<int>, int>>
       destinations;
   for (const auto& edit : definitions) {
+    RETURN_IF_ERROR(ValidateDefinitionBank(edit.world_id, page_overworld_,
+                                           document_definitions_));
     std::vector<gfx::Tile16>* target_defs = document_definitions_;
     if (edit.world_id.has_value() && page_overworld_ != nullptr) {
       target_defs = page_overworld_->mutable_tiles16_for_world(*edit.world_id);
@@ -290,6 +316,9 @@ Tile16EditSession::PrepareDefinitionImport(
   resolved.reserve(definitions.size());
   for (const auto& edit : definitions) {
     Tile16Commit targeted = edit;
+    if (!targeted.world_id)
+      targeted.world_id =
+          BoundDefinitionBank(page_overworld_, document_definitions_);
     targeted.map_id =
         ResolveCommitTargetMapId(edit, route_active_page_overrides);
     resolved.push_back(std::move(targeted));
@@ -297,18 +326,17 @@ Tile16EditSession::PrepareDefinitionImport(
   RETURN_IF_ERROR(ValidateDefinitionImport(resolved));
   std::vector<Tile16Commit> before, after;
   for (const auto& edit : resolved) {
-    ASSIGN_OR_RETURN(auto original, ReadTargetTile(edit.tile_id, edit.map_id));
+    // Explicit imports may address a different bank from the visible page.
+    gfx::Tile16 original;
+    if (edit.world_id && !edit.map_id) {
+      original =
+          page_overworld_->tiles16_for_world(*edit.world_id)[edit.tile_id];
+    } else {
+      ASSIGN_OR_RETURN(original, ReadTargetTile(edit.tile_id, edit.map_id));
+    }
     auto normalized = edit.tile_data;
     zelda3::SyncTile16TilesInfo(&normalized);
-    std::optional<int> target_world = edit.world_id;
-    if (!target_world.has_value() && page_overworld_ != nullptr &&
-        active_map_provider_) {
-      const int map_id = active_map_provider_();
-      const int world = zelda3::WorldForOverworldMap(map_id);
-      if (page_overworld_->HasDedicatedWorldTile16(world)) {
-        target_world = world;
-      }
-    }
+    const auto target_world = edit.world_id;
     if (!SameDefinition(original, normalized)) {
       before.push_back(
           {edit.tile_id, std::move(original), edit.map_id, target_world});
@@ -358,13 +386,8 @@ absl::Status Tile16EditSession::RunEdit(
   document_edits_ = previous;
   current_tile16_data_ = old_current;
 
-  std::optional<int> active_dedicated_world;
-  if (page_overworld_ != nullptr && active_map_provider_) {
-    const int world = zelda3::WorldForOverworldMap(active_map_provider_());
-    if (page_overworld_->HasDedicatedWorldTile16(world)) {
-      active_dedicated_world = world;
-    }
-  }
+  const auto bound_bank =
+      BoundDefinitionBank(page_overworld_, document_definitions_);
   std::vector<Tile16Commit> before, after;
   for (const auto& [id, data] : proposed) {
     const auto target_map_id = ActivePageOverrideMapIdFor(id);
@@ -374,8 +397,8 @@ absl::Status Tile16EditSession::RunEdit(
       return original.status();
     }
     if (!SameDefinition(*original, data)) {
-      before.push_back({id, *original, target_map_id, active_dedicated_world});
-      after.push_back({id, data, target_map_id, active_dedicated_world});
+      before.push_back({id, *original, target_map_id, bound_bank});
+      after.push_back({id, data, target_map_id, bound_bank});
     }
   }
   if (!result.ok()) {

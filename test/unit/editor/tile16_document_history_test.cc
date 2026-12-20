@@ -15,6 +15,7 @@
 #include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "gtest/gtest.h"
 #include "rom/expanded_overworld_layout_descriptor.h"
+#include "test_utils/overworld_model_test_peer.h"
 #include "unique_temp_path.h"
 #include "zelda3/common.h"
 #include "zelda3/overworld/tile16_metadata.h"
@@ -211,6 +212,34 @@ TEST_F(Tile16DocumentHistoryTest, FourDefinitionStampIsOneCompleteUndoStep) {
   ASSERT_TRUE(history_.Redo().ok());
   for (int id : {0, 1, 8, 9})
     ExpectDefinition(overworld_.tiles16()[id], after[id]);
+}
+
+TEST_F(Tile16DocumentHistoryTest, PaletteUndoFromAbyssRestoresOnlyLightWorld) {
+  auto abyss = overworld_.tiles16();
+  abyss[0] = gfx::Tile16{};
+  zelda3::OverworldModelTestPeer::SetWorld1Definitions(overworld_,
+                                                       std::move(abyss));
+  ASSERT_TRUE(overworld_.HasDedicatedWorldTile16(1));
+  const auto other = overworld_.tiles16_for_world(1)[0];
+  int map = 0x21;
+  session_.BindPageOverrides(&overworld_, [&] { return map; });
+  session_.RequestTileSwitch(0);
+  ASSERT_TRUE(session_.ApplyPaletteToQuadrant(0, 6).ok());
+  const auto edited = overworld_.tiles16()[0];
+  ASSERT_EQ(edited.tile0_.palette_, 6);
+  map = 0x61;
+  session_.BindDocument(overworld_.mutable_tiles16_for_world(1), &history_, {});
+  ASSERT_TRUE(history_.Undo().ok());
+  ExpectDefinition(overworld_.tiles16()[0], initial_);
+  ExpectDefinition(overworld_.tiles16_for_world(1)[0], other);
+  ASSERT_TRUE(history_.Redo().ok());
+  ExpectDefinition(overworld_.tiles16()[0], edited);
+  ExpectDefinition(overworld_.tiles16_for_world(1)[0], other);
+  map = 0x21;
+  session_.BindDocument(overworld_.mutable_tiles16(), &history_, {});
+  ASSERT_TRUE(history_.Undo().ok());
+  ExpectDefinition(overworld_.tiles16()[0], initial_);
+  ExpectDefinition(overworld_.tiles16_for_world(1)[0], other);
 }
 
 TEST_F(Tile16DocumentHistoryTest, CloneCopiesDefinitionAndUndoRestores) {
