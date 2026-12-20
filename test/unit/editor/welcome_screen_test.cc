@@ -751,6 +751,27 @@ TEST(WelcomeScreenScentTest, RecentMetadataAndBadgesProvideNonColorScent) {
       std::string::npos);
 }
 
+TEST_F(WelcomeScreenTest, PaletteTemplateNamesSelectStableWizardIds) {
+  NewProjectDialog dialog;
+  std::vector<std::string> ids;
+  for (const auto& name : NewProjectDialog::TemplateNames()) {
+    dialog.Open(name);
+    ids.emplace_back(dialog.SelectedTemplateId());
+    if (ids.back() == NewProjectDialog::kPageTile16Template ||
+        ids.back() == "Yaze Expanded") {
+      EXPECT_NE(name.find("Experimental"), std::string::npos);
+    }
+  }
+  const std::vector<std::string> expected = {
+      "Vanilla ROM Hack",     "ZSCustomOverworld v3",
+      "Yaze Expanded",        NewProjectDialog::kPageTile16Template,
+      "ZSCustomOverworld v2", "Randomizer Compatible"};
+  EXPECT_EQ(ids, expected);
+  dialog.Open(NewProjectDialog::kPageTile16Template);
+  EXPECT_STREQ(dialog.SelectedTemplateId(),
+               NewProjectDialog::kPageTile16Template);
+}
+
 TEST_F(WelcomeScreenTest, NewProjectDialogValidatesAndCancelsOnEscape) {
   const auto empty_res = NewProjectDialog::ValidateInputs("", "My Hack");
   EXPECT_FALSE(empty_res.can_create);

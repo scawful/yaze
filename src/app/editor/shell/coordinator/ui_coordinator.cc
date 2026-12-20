@@ -2539,9 +2539,7 @@ void UICoordinator::InitializeCommandPalette(size_t session_id) {
   if (welcome_screen_) {
     WelcomeCommandsProvider::Callbacks welcome_callbacks;
     welcome_callbacks.model = &welcome_screen_->recent_projects();
-    welcome_callbacks.template_names = {
-        "Vanilla ROM Hack", "ZSCustomOverworld v3", "ZSCustomOverworld v2",
-        "Randomizer Compatible"};
+    welcome_callbacks.template_names = NewProjectDialog::TemplateNames();
     welcome_callbacks.remove = [this](const std::string& path) {
       if (!welcome_screen_)
         return;

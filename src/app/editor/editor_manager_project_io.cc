@@ -1421,10 +1421,23 @@ absl::Status EditorManager::SaveRomInternal(
       current_project_.project_opened() &&
       current_project_.filepath == save_project->filepath &&
       !current_project_.rom_metadata.expected_hash.empty() &&
-      !IsRomIdentityMismatch() &&
       SessionCoordinator::PathsReferToSameBackingFile(
           current_rom->filename(),
           current_project_.GetAbsolutePath(current_project_.rom_filename));
+  if (update_page_identity) {
+    // Do not commit ROM bytes if the matching descriptor cannot be updated.
+    // Keep a partial save from silently succeeding on a later retry.
+    if (IsRomIdentityMismatch()) {
+      return absl::FailedPreconditionError(
+          "The revision 5 project hash no longer matches the loaded ROM. "
+          "Review the ROM identity before saving.");
+    }
+    auto status = current_project_.CheckDescriptorUnchangedOnDisk();
+    if (!status.ok()) {
+      StageDescriptorSaveConflict();
+      return status;
+    }
+  }
   RETURN_IF_ERROR(core::CheckNativeSaveReceiptOwner(
       save_project->project_opened()
           ? save_project->filepath

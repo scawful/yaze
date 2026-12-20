@@ -1055,6 +1055,18 @@ absl::Status EditorManager::SaveRomAs(const std::string& filename) {
       rom_lifecycle_.HasPendingRomSaveConfirmation()) {
     return absl::CancelledError("Save pending confirmation");
   }
+  // A revision-5 Save As to the backing ROM must use the same lease,
+  // descriptor and identity checks as an in-place save.
+  if (const auto* rom = GetCurrentRom();
+      rom && rom->experimental_page_tile16() &&
+      SessionCoordinator::PathsReferToSameBackingFile(filename,
+                                                      rom->filename())) {
+    auto status = SaveRom();
+    if (status.ok() && popup_manager_) {
+      popup_manager_->Hide(PopupID::kSaveAs);
+    }
+    return status;
+  }
   RETURN_IF_ERROR(StartPendingRomSave(filename));
   auto status = SaveRomInternal(filename);
   FinishPendingRomSaveAttempt(status);

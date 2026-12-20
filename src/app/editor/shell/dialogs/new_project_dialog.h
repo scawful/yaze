@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "absl/status/status.h"
 
@@ -39,9 +40,11 @@ class NewProjectDialog {
     create_callback_ = std::move(cb);
   }
 
-  // Open the modal with a preselected template. `initial_template` should
-  // match one of the display names in templates_table_[] (e.g. "Vanilla ROM
-  // Hack"); empty defaults to the first entry.
+  static std::vector<std::string> TemplateNames();
+  const char* SelectedTemplateId() const;
+
+  // Accept a stable ID or the display name shown by the command palette.
+  // An empty selection opens the first template.
   void Open(const std::string& initial_template = "");
 
   // Render one frame. Returns true if the modal is currently visible.

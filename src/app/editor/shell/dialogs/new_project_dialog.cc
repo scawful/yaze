@@ -73,7 +73,7 @@ int FindTemplateIndex(const std::string& name) {
   if (name.empty())
     return 0;
   for (int i = 0; i < kTemplateCount; ++i) {
-    if (name == kTemplates[i].id)
+    if (name == kTemplates[i].id || name == kTemplates[i].name)
       return i;
   }
   return 0;
@@ -118,6 +118,19 @@ NewProjectDialog::ValidationResult NewProjectDialog::ValidateInputs(
     result.reason = "Enter a project name to continue";
   }
   return result;
+}
+
+std::vector<std::string> NewProjectDialog::TemplateNames() {
+  std::vector<std::string> names;
+  names.reserve(kTemplateCount);
+  for (const auto& entry : kTemplates) {
+    names.emplace_back(entry.name);
+  }
+  return names;
+}
+
+const char* NewProjectDialog::SelectedTemplateId() const {
+  return kTemplates[selected_template_].id;
 }
 
 void NewProjectDialog::Open(const std::string& initial_template) {
@@ -307,10 +320,10 @@ bool NewProjectDialog::Draw() {
   }
   if (create_clicked || (submit_requested && can_create)) {
     const auto status =
-        create_callback_ ? create_callback_(kTemplates[selected_template_].id,
-                                            rom_path, project_name)
-                         : absl::FailedPreconditionError(
-                               "Project creation callback is not configured");
+        create_callback_
+            ? create_callback_(SelectedTemplateId(), rom_path, project_name)
+            : absl::FailedPreconditionError(
+                  "Project creation callback is not configured");
     if (!status.ok()) {
       status_message_ = absl::StrFormat("Create failed: %s", status.message());
     } else {

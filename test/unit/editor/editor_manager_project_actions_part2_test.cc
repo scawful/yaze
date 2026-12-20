@@ -1987,12 +1987,35 @@ TEST(EditorManagerProjectActionsTest, Revision5CreationRequiresMatchingRom) {
   const std::pair<uint32_t, uint32_t> allowed[] = {{0x1234, 0x1235}};
   ASSERT_OK(manager->GetCurrentRom()->CommitNativeNonOverworldImage(
       fixture.bytes, std::move(changed), allowed));
+  const auto original = ReadFile(descriptor);
+  {
+    std::ofstream external(descriptor, std::ios::app | std::ios::binary);
+    external << "\n# external edit\n";
+  }
+  EXPECT_TRUE(absl::IsFailedPrecondition(manager->SaveRom()));
+  EXPECT_EQ(util::ComputeFileSha1Hex(rom.string()),
+            saved.rom_metadata.expected_hash);
+  EXPECT_EQ(ReadFile(descriptor), original + "\n# external edit\n");
+  manager->CancelDescriptorConflict();
+  std::ofstream(descriptor, std::ios::binary) << original;
   ASSERT_OK(manager->SaveCurrentSession(/*allow_dialogs=*/false));
   project::YazeProject edited;
   ASSERT_OK(edited.Open(descriptor.string()));
   EXPECT_NE(saved.rom_metadata.expected_hash,
             edited.rom_metadata.expected_hash);
   EXPECT_EQ(edited.rom_metadata.expected_hash,
+            util::ComputeFileSha1Hex(rom.string()));
+
+  auto next = manager->GetCurrentRom()->vector();
+  next[0x1234] ^= 1;
+  ASSERT_OK(manager->GetCurrentRom()->CommitNativeNonOverworldImage(
+      manager->GetCurrentRom()->vector(), std::move(next), allowed));
+  ASSERT_OK(manager->SaveRomAs(rom.string()));
+  project::YazeProject updated;
+  ASSERT_OK(updated.Open(descriptor.string()));
+  EXPECT_NE(edited.rom_metadata.expected_hash,
+            updated.rom_metadata.expected_hash);
+  EXPECT_EQ(updated.rom_metadata.expected_hash,
             util::ComputeFileSha1Hex(rom.string()));
   manager->CloseRom();
   ASSERT_OK(manager->OpenRomOrProject(descriptor.string()));
