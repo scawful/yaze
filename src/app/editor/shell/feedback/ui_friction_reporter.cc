@@ -25,6 +25,9 @@
 #include "imgui/imgui_internal.h"
 #ifdef YAZE_HAS_AGENT_DESK_UI
 #include "app/editor/agent/ui/window/agent_runner_panel.h"
+#include "app/editor/dungeon/dungeon_editor_v2.h"
+#include "app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.h"
+#include "app/editor/session_types.h"
 #include "app/editor/shell/feedback/scene_proposal.h"
 #endif
 #include "util/build_identity.h"
@@ -420,8 +423,8 @@ void UiFrictionReporter::DrawScenePopup() {
     ImGui::TextWrapped(
         "%s",
         scene.target.starts_with("dungeon.")
-            ? tr("The agent can mark the room for review. Palette changes need "
-                 "a separate edit.")
+            ? tr("Compare door colors before accepting. A shared pattern can "
+                 "affect other rooms.")
             : tr("Review proposed tile changes before accepting and saving."));
   } else if (runner) {
     ImGui::TextWrapped(
@@ -464,6 +467,36 @@ void UiFrictionReporter::DrawScenePopup() {
 
 void UiFrictionReporter::Send(bool ask_agent) {
   report_.note = note_buffer_.data();
+#ifdef YAZE_HAS_AGENT_DESK_UI
+  auto doors = nlohmann::json::array();
+  if (ask_agent && report_.scene &&
+      report_.scene->target.starts_with("dungeon.")) {
+    auto* editors = editor_manager_->GetCurrentEditorSet();
+    auto* active =
+        editors ? editors->GetExistingEditor(EditorType::kDungeon) : nullptr;
+    if (active && active == editor_manager_->GetCurrentEditor()) {
+      auto* dungeon = static_cast<DungeonEditorV2*>(active);
+      const int room_id = dungeon->current_room_id();
+      if (auto* studio = dungeon->placed_pattern_studio())
+        doors = studio->DoorColorOptions(room_id);
+      if (!doors.empty()) {
+        auto& details = report_.scene->details;
+        absl::StrAppend(&details, "Editable doors (decimal): ", doors.dump(),
+                        "\n");
+        const auto& colors = dungeon->rooms()[room_id].rendered_palette();
+        for (int row = 0; row < 8 && colors.size() >= 128; ++row) {
+          absl::StrAppend(&details, "Color row ", row, " RGB:");
+          for (int pixel = 1; pixel < 16; ++pixel) {
+            auto c = colors[row * 16 + pixel];
+            absl::StrAppend(&details,
+                            absl::StrFormat(" %02X%02X%02X", c.r, c.g, c.b));
+          }
+          details += "\n";
+        }
+      }
+    }
+  }
+#endif
   auto saved = CommitUiFrictionReport(staging_dir_, root_, report_);
   if (!saved.ok()) {
     send_error_ = absl::StrCat(tr("Not saved: "), saved.status().message());
@@ -504,15 +537,24 @@ void UiFrictionReporter::Send(bool ask_agent) {
           "change files. ",
           "Only if you know the exact location, include one fenced yaze block "
           "with JSON, using decimal integers. ",
-          dungeon ? "For a review marker give target (room number), title "
-                    "(short fix), x and y (0-63 in 8px tiles)."
-                  : "For verified Tile16 replacements give target (map "
-                    "number), title, and cells (array of x,y at 0-31, expected "
-                    "and proposed Tile16 IDs). Never guess IDs.",
+          dungeon
+              ? "For a door color complaint, propose one editable shared door "
+                "pattern. "
+                "Use the supplied door list and RGB rows. Return target "
+                "(decimal room number), "
+                "title, door (listed index), from (one of its current rows), "
+                "and to (different row 0-7). "
+                "Explain the choice and shared impact. If ambiguous, ask which "
+                "door or color. "
+                "For a review marker instead give target (room number), title "
+                "(short fix), x and y (0-63 in 8px tiles)."
+              : "For verified Tile16 replacements give target (map "
+                "number), title, and cells (array of x,y at 0-31, expected "
+                "and proposed Tile16 IDs). Never guess IDs.",
           "\nUser observation: ", report_.note);
       runner->SetPromptText(std::move(prompt));
       std::weak_ptr<int> alive = alive_;
-      runner->StartRunAsync([this, alive, scene, folder,
+      runner->StartRunAsync([this, alive, scene, folder, doors,
                              session = scene_session_](AgentRunnerTurn& turn) {
         const std::filesystem::path dir(folder);
         const auto save = [&dir](const char* name, const std::string& text) {
@@ -541,8 +583,9 @@ void UiFrictionReporter::Send(bool ask_agent) {
           if (block.kind != AgentResponseBlockKind::kCodeBlock ||
               block.language != "yaze")
             continue;
-          auto packet = BuildSceneProposal(
-              scene.target, "report-" + dir.filename().string(), block.text);
+          auto packet = BuildSceneProposal(scene.target,
+                                           "report-" + dir.filename().string(),
+                                           block.text, doors);
           if (packet.empty() || !save("review.json", packet)) {
             toasts_.Show(tr("Could not stage the suggested change. See the "
                             "agent reply."),
@@ -552,7 +595,10 @@ void UiFrictionReporter::Send(bool ask_agent) {
           AgentReviewActionChip chip;
           chip.command = "proposal.load";
           chip.proposal_path = (dir / "review.json").string();
-          chip.label = scene.target.starts_with("dungeon.")
+          chip.label = nlohmann::json::parse(packet).value("schema", "") ==
+                               kDoorColorSchema
+                           ? tr("Compare door colors")
+                       : scene.target.starts_with("dungeon.")
                            ? tr("Show room marker")
                            : tr("Review tiles");
           turn.native_actions.push_back(std::move(chip));

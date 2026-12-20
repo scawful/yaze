@@ -7,6 +7,7 @@
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "app/editor/dungeon/door_color_proposal.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/registry/content_registry.h"
@@ -126,6 +127,8 @@ class PatternWordAction final : public UndoAction {
 }  // namespace
 
 void DungeonWallKitStudioPanel::EndPlacedPreview() {
+  if (placed_)
+    placed_->review.reset();
   if (!placed_preview_active_)
     return;
   placed_preview_active_ = false;
@@ -152,11 +155,16 @@ void DungeonWallKitStudioPanel::EndPlacedPreview() {
 
 void DungeonWallKitStudioPanel::OpenPlacedPattern(int room_id, bool door,
                                                   size_t index) {
+  BindPlacedPattern(room_id, door, index, true);
+}
+
+void DungeonWallKitStudioPanel::BindPlacedPattern(int room_id, bool door,
+                                                  size_t index, bool preview) {
   studio_page_ = StudioPage::Placement;
   affected_room_id_ = -1;
   affected_preview_.reset();
-  if (HasFrameChanges() || words_file_.dirty() ||
-      !live_pattern_word_overrides_.empty()) {
+  if ((placed_ && placed_->review) || HasFrameChanges() ||
+      words_file_.dirty() || !live_pattern_word_overrides_.empty()) {
     pattern_status_ =
         "Save or revert the open pattern before selecting a different "
         "placement.";
@@ -405,7 +413,191 @@ void DungeonWallKitStudioPanel::OpenPlacedPattern(int room_id, bool door,
           "This draw routine uses tile words outside the editable object "
           "table.";
   }
-  RefreshPlacedPreview(*room);
+  if (preview)
+    RefreshPlacedPreview(*room);
+}
+
+nlohmann::json DungeonWallKitStudioPanel::DoorColorSource() {
+  if (!placed_ || !placed_->door || !placed_->binding_error.empty() ||
+      placed_->baseline().empty() ||
+      placed_->grid().cells.size() != placed_->baseline().size())
+    return nullptr;
+  auto& p = *placed_;
+  std::set<int> rows;
+  for (auto word : p.baseline())
+    if (!zelda3::IsDoorFrameTerrainWord(word))
+      rows.insert((word >> 10) & 7);
+  if (rows.empty())
+    return nullptr;
+  nlohmann::json identity = {p.project_file, p.project_code_folder,
+                             p.profile_name, p.kit_name,
+                             p.grid().label, p.baseline()};
+  for (const auto& cell : p.grid().cells)
+    identity.push_back(cell.pc_address);
+  return {{"room", p.room_id},
+          {"door", p.index},
+          {"name", p.title},
+          {"x", p.x},
+          {"y", p.y},
+          {"rows", rows},
+          {"source_id", core::ComputeSourceArtifactSha256(identity.dump())}};
+}
+
+nlohmann::json DungeonWallKitStudioPanel::DoorColorOptions(int room_id) {
+  auto result = nlohmann::json::array();
+  auto* room = rooms_ ? rooms_->GetIfMaterialized(room_id) : nullptr;
+  if (!room || !project_ || !project_->project_opened() || !rom_)
+    return result;
+  // Bind in a separate inspector without changing the selection, undo stack,
+  // canvas or draft in the active studio.
+  auto probe = std::make_unique<DungeonWallKitStudioPanel>();
+  probe->SetRom(rom_);
+  probe->SetProject(project_);
+  probe->SetRooms(rooms_);
+  for (size_t i = 0; i < room->GetDoors().size(); ++i) {
+    probe->BindPlacedPattern(room_id, true, i, false);
+    auto source = probe->DoorColorSource();
+    if (!source.is_null())
+      result.push_back(std::move(source));
+  }
+  return result;
+}
+
+absl::Status DungeonWallKitStudioPanel::StageDoorColor(
+    const nlohmann::json& packet) {
+  auto source = DoorColorSource();
+  if (source.is_null() || HasFrameChanges() || placed_->review ||
+      current_room_id_ != placed_->room_id || !packet.is_object() ||
+      !packet.contains("source") || packet.at("source") != source)
+    return absl::FailedPreconditionError(
+        "Door or source changed. Report the current door again.");
+  const auto canonical = MakeDoorColorPacket(
+      {{"target", current_room_id_},
+       {"door", placed_->index},
+       {"from",
+        packet.contains("from") ? packet.at("from") : nlohmann::json(nullptr)},
+       {"to",
+        packet.contains("to") ? packet.at("to") : nlohmann::json(nullptr)}},
+      nlohmann::json::array({source}), current_room_id_);
+  if (canonical != packet)
+    return absl::InvalidArgumentError("Invalid door color proposal");
+  const int from = packet.at("from"), to = packet.at("to");
+  if (RecolorDoorWords(placed_->baseline(), from, to).empty())
+    return absl::InvalidArgumentError("No safe palette change for this door");
+  placed_->review = PlacedPattern::ColorReview{from, to, true, source};
+  RefreshPlacedPreview((*rooms_)[current_room_id_]);
+  return absl::OkStatus();
+}
+
+void DungeonWallKitStudioPanel::CancelDoorColor() {
+  if (!placed_ || !placed_->review)
+    return;
+  placed_->review.reset();
+  EndPlacedPreview();
+}
+
+absl::Status DungeonWallKitStudioPanel::AcceptDoorColor() {
+  if (!placed_ || !placed_->review || HasFrameChanges() ||
+      current_room_id_ != placed_->room_id)
+    return absl::FailedPreconditionError("Door selection changed");
+  auto doc = placed_;
+  const auto review = *doc->review;
+  const auto options = DoorColorOptions(current_room_id_);
+  if (std::find(options.begin(), options.end(), review.source) == options.end())
+    return absl::AbortedError(
+        "The door changed since the report. Reject and report it again.");
+  auto before = doc->baseline();
+  auto after = RecolorDoorWords(before, review.from, review.to);
+  if (after.empty())
+    return absl::InvalidArgumentError("Choose a different color row");
+  // A row replacement is one undo step even when several tiles alias it.
+  auto write = [this, doc, before, after](uint16_t use_after) -> absl::Status {
+    if (!project_ || project_->filepath != doc->project_file ||
+        project_->GetAbsolutePath(project_->code_folder) !=
+            doc->project_code_folder ||
+        (placed_ != doc && (HasFrameChanges() || (placed_ && placed_->review))))
+      return absl::FailedPreconditionError("Finish the current pattern first");
+    if (placed_ != doc)
+      EndPlacedPreview();
+    placed_ = doc;
+    const auto& values = use_after ? after : before;
+    for (size_t i = 0; i < values.size(); ++i)
+      doc->grid().cells[i].word = values[i];
+    if (current_room_id_ == doc->room_id && rooms_)
+      if (auto* room = rooms_->GetIfMaterialized(doc->room_id))
+        RefreshPlacedPreview(*room);
+    return absl::OkStatus();
+  };
+  doc->review.reset();
+  RETURN_IF_ERROR(write(1));
+  const auto changes = FrameChanges();
+  if (!changes.ok() || changes->empty()) {
+    (void)write(0);
+    doc->review = review;
+    return changes.ok()
+               ? absl::FailedPreconditionError("No writable pattern changes")
+               : changes.status();
+  }
+  if (undo_manager_)
+    undo_manager_->Push(
+        std::make_unique<PatternWordAction>(std::move(write), 0, 1));
+  return absl::OkStatus();
+}
+
+void DungeonWallKitStudioPanel::DrawDoorReview(zelda3::Room& room) {
+  auto& review = *placed_->review;
+  ImGui::TextWrapped(
+      "Shared door pattern. Saving changes every room using this pattern.");
+  ImGui::Text("Color row %d", review.from);
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
+  bool changed = ImGui::SliderInt("##DoorRow", &review.to, 0, 7, "to %d",
+                                  ImGuiSliderFlags_AlwaysClamp);
+  if (changed)
+    review.after = true;
+  if (ImGui::RadioButton("Before", !review.after)) {
+    review.after = false;
+    changed = true;
+  }
+  ImGui::SameLine();
+  if (ImGui::RadioButton("After", review.after)) {
+    review.after = true;
+    changed = true;
+  }
+  if (changed)
+    RefreshPlacedPreview(room);
+  const auto& colors = room.rendered_palette();
+  if (colors.size() >= 128) {
+    const auto pos = ImGui::GetCursorScreenPos();
+    const float width =
+        std::min(15 * ImGui::GetFontSize(), ImGui::GetContentRegionAvail().x);
+    const int row = review.after ? review.to : review.from;
+    for (int i = 0; i < 15; ++i) {
+      auto c = colors[row * 16 + i + 1];
+      ImGui::GetWindowDrawList()->AddRectFilled(
+          ImVec2(pos.x + width * i / 15, pos.y),
+          ImVec2(pos.x + width * (i + 1) / 15, pos.y + ImGui::GetFontSize()),
+          IM_COL32(c.r, c.g, c.b, 255));  // yaze-lint: allow-color
+    }
+    ImGui::Dummy(ImVec2(width, ImGui::GetFontSize()));
+  }
+  DrawPlacedRoomPreview(room);
+  ImGui::BeginDisabled(
+      !review.after ||
+      RecolorDoorWords(placed_->baseline(), review.from, review.to).empty());
+  const bool accept = ImGui::Button("Accept");
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (ImGui::Button("Reject")) {
+    CancelDoorColor();
+    pattern_status_ = "Door proposal rejected.";
+  } else if (accept) {
+    const auto status = AcceptDoorColor();
+    pattern_status_ = status.ok()
+                          ? "Accepted. Save pattern to publish the change."
+                          : std::string(status.message());
+    pattern_status_is_error_ = !status.ok();
+  }
 }
 
 void DungeonWallKitStudioPanel::RefreshPlacedPreview(zelda3::Room& room) {
@@ -441,10 +633,17 @@ void DungeonWallKitStudioPanel::ApplyPlacedWords(
     return;
   auto profile = resolved->value_or(zelda3::CompiledWallProfile{});
   auto& p = *placed_;
+  // Keep the proposed colors out of the document and every Save path.
+  std::vector<uint16_t> preview;
+  if (show_changes && p.review && p.review->after && !HasFrameChanges())
+    preview = RecolorDoorWords(p.baseline(), p.review->from, p.review->to);
+  const auto word_at = [&](size_t i) {
+    return preview.empty() ? p.grid().cells[i].word : preview[i];
+  };
   if (show_changes && p.frame && profile.door_frames) {
     std::vector<uint16_t> words;
-    for (const auto& cell : p.frame->grid.cells)
-      words.push_back(cell.word);
+    for (size_t i = 0; i < p.frame->grid.cells.size(); ++i)
+      words.push_back(word_at(i));
     auto& frames = *profile.door_frames;
     if (p.native_offset) {
       // All native lookup aliases of this stamp share one assembly label.
@@ -484,8 +683,8 @@ void DungeonWallKitStudioPanel::ApplyPlacedWords(
       for (auto [pc, word] : *words)
         overrides[pc] = word;
     } else
-      for (const auto& cell : p.tiles.cells)
-        overrides[cell.pc_address] = cell.word;
+      for (size_t i = 0; i < p.tiles.cells.size(); ++i)
+        overrides[p.tiles.cells[i].pc_address] = word_at(i);
   }
   room.SetTilePatternWordOverrides(std::move(overrides));
   if (*resolved)
@@ -554,6 +753,8 @@ absl::Status DungeonWallKitStudioPanel::ChangePlacedCell(
 
 absl::Status DungeonWallKitStudioPanel::SetFrameWord(size_t index,
                                                      uint16_t word) {
+  if (placed_ && placed_->review)
+    return absl::FailedPreconditionError("Finish the door review first");
   if (!placed_ || !placed_->binding_error.empty())
     return absl::FailedPreconditionError("No writable placement selected");
   auto& grid = placed_->grid();
@@ -1077,6 +1278,10 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
   if (!pattern_status_.empty())
     ImGui::TextWrapped("%s", pattern_status_.c_str());
 
+  if (p.review) {
+    DrawDoorReview(room);
+    return;
+  }
   const bool wide =
       ImGui::GetContentRegionAvail().x >= 43.0f * ImGui::GetFontSize();
   if (wide && ImGui::BeginTable("##PlacedWorkspace", 2,

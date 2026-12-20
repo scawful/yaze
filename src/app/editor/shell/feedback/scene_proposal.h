@@ -6,6 +6,7 @@
 
 #include "absl/strings/numbers.h"
 #include "absl/strings/strip.h"
+#include "app/editor/dungeon/door_color_proposal.h"
 #include "app/editor/overworld/live_proposal.h"
 #include "nlohmann/json.hpp"
 
@@ -15,7 +16,8 @@ namespace yaze::editor {
 // locally, so a reply cannot choose a path, attachments, or another target.
 inline std::string BuildSceneProposal(std::string_view target,
                                       std::string_view id,
-                                      std::string_view reply) {
+                                      std::string_view reply,
+                                      const nlohmann::json& doors = nullptr) {
   using Json = nlohmann::json;
   const bool dungeon = absl::ConsumePrefix(&target, "dungeon.room.");
   if (!dungeon && !absl::ConsumePrefix(&target, "overworld.map."))
@@ -31,6 +33,10 @@ inline std::string BuildSceneProposal(std::string_view target,
   const auto title = input["title"].get<std::string>();
   if (title.empty() || title.size() > 120)
     return {};
+  if (dungeon && input.contains("door")) {
+    auto packet = MakeDoorColorPacket(input, doors, index);
+    return packet.is_null() ? "" : packet.dump();
+  }
   if (dungeon) {
     if (!input["x"].is_number_integer() || !input["y"].is_number_integer())
       return {};

@@ -24,6 +24,7 @@
 #include "app/gfx/resource/bitmap_texture_queue.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/item_context_menu.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
@@ -47,7 +48,7 @@ namespace editor {
  * @class RoomMatrixContent
  * @brief Room selection and expanded-room inspection for the loaded ROM.
  *
- * Original and expanded rooms have separate views. V2 split-table rooms
+ * Original and expanded rooms share a 16-column grid. Split-table rooms
  * can be inspected independently of the legacy editor's save paths.
  *
  * Features:
@@ -177,8 +178,17 @@ class RoomMatrixContent : public WindowContent {
                              : static_cast<int>(DungeonRoomStore::kRoomCount);
     const bool v2 =
         rom && zelda3::Oosr2RoomInspection::HasDescriptor(rom->vector());
-    constexpr int base_count = zelda3::kLegacyDungeonRoomCount;
-    if (!v2 && rom) {
+    if (v2) {
+      auto view = zelda3::Oosr2RoomInspection::Open(rom->vector());
+      if (view.ok()) {
+        DrawGrid(rom, view->kCount, &*view);
+        return;
+      }
+      ImGui::TextWrapped("%s", std::string(view.status().message()).c_str());
+      DrawGrid(rom, std::min(count, int(zelda3::kLegacyDungeonRoomCount)));
+      return;
+    }
+    if (rom) {
       const auto layout = zelda3::ResolveDungeonRoomLayout(rom->vector());
       if (!layout.ok()) {
         ImGui::TextWrapped("%s",
@@ -186,31 +196,15 @@ class RoomMatrixContent : public WindowContent {
         return;
       }
     }
-    if (count <= base_count && !v2) {
-      DrawGrid(rom, 0, count);
-      return;
-    }
-    if (ImGui::BeginTabBar("##RoomMatrixScope")) {
-      if (ImGui::BeginTabItem(tr("Original"))) {
-        DrawGrid(rom, 0, std::min(count, base_count));
-        ImGui::EndTabItem();
-      }
-      if (ImGui::BeginTabItem(tr("Expanded"))) {
-        if (v2)
-          DrawSplitRoomMatrix(*rom);
-        else
-          DrawGrid(rom, base_count, count);
-        ImGui::EndTabItem();
-      }
-      ImGui::EndTabBar();
-    }
+    DrawGrid(rom, count);
   }
 
  private:
-  void DrawGrid(Rom* census_rom, int first, int end) {
+  void DrawGrid(Rom* census_rom, int end,
+                const zelda3::Oosr2RoomInspection* split = nullptr) {
     const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     constexpr int kRoomsPerRow = 16;
-    const int kRoomsPerCol = (end - first + kRoomsPerRow - 1) / kRoomsPerRow;
+    const int kRoomsPerCol = (end + kRoomsPerRow - 1) / kRoomsPerRow;
     constexpr float kCellSpacing = 1.0f;
     census_.Update(census_rom);
     playtest_.Update();
@@ -226,7 +220,7 @@ class RoomMatrixContent : public WindowContent {
         const int count = rooms_ ? static_cast<int>(rooms_->size()) : end;
         preview_room_id_ = preview_owner_id_ >= 0 && preview_owner_id_ < count
                                ? preview_owner_id_
-                               : first;
+                               : 0;
       }
       const float height = std::max(1.0f, ImGui::GetContentRegionAvail().y);
       preview_height = std::min(
@@ -275,12 +269,36 @@ class RoomMatrixContent : public WindowContent {
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     const ImVec2 grid_origin = ImGui::GetCursorScreenPos();
     ImVec2 canvas_pos = grid_origin;
-    canvas_pos.x += x_offset;
-    canvas_pos.y += y_offset;
+    canvas_pos.x = std::round(canvas_pos.x + x_offset);
+    canvas_pos.y = std::round(canvas_pos.y + y_offset);
 
     // Preserve the diagnostic color scales when either overlay is enabled.
     const bool soft = !full_palette_ && !census_on && !playtest_.enabled();
-    int room_index = first;
+    // Use one baked size and baseline for the whole grid. Measuring each
+    // label individually makes narrow digits grow and shift between rows.
+    ImFont* font = gui::GetMonoFont();
+    if (!font)
+      font = ImGui::GetFont();
+    float size = std::min(ImGui::GetFontSize(), std::floor(cell_size * 0.55f));
+    while (size > 6 &&
+           font->CalcTextSizeA(size, FLT_MAX, 0, "000").x > cell_size - 1)
+      --size;
+    const float pitch = std::floor((cell_size - 1) / 3);
+    auto draw_id = [&](int id, ImVec2 pos, ImU32 ink) {
+      if (cell_size < 14)
+        return;
+      char label[8];
+      snprintf(label, sizeof(label), "%03X", id);
+      const float y = std::round(pos.y + (cell_size - size) * 0.5f);
+      for (int i = 0; i < 3; ++i) {
+        const float w =
+            font->CalcTextSizeA(size, FLT_MAX, 0, label + i, label + i + 1).x;
+        float x = std::round(pos.x + (cell_size - w) * 0.5f) + (i - 1) * pitch;
+        draw_list->AddText(font, size, ImVec2(x, y), ink, label + i,
+                           label + i + 1);
+      }
+    };
+    int room_index = 0;
     for (int row = 0; row < kRoomsPerCol; row++) {
       for (int col = 0; col < kRoomsPerRow; col++) {
         int room_id = room_index;
@@ -295,6 +313,39 @@ class RoomMatrixContent : public WindowContent {
         ImVec2 cell_max =
             ImVec2(cell_min.x + cell_size, cell_min.y + cell_size);
 
+        if (is_valid_room && split &&
+            room_id >= zelda3::kLegacyDungeonRoomCount) {
+          const auto row_info = split->Read(room_id);
+          const bool staged = row_info.ok() && row_info->staged;
+          const bool openable = staged && rooms_ && room_id < rooms_->size() &&
+                                zelda3::HasStagedSplitRoomLoaders(*census_rom);
+          if (!openable) {
+            ImU32 color = staged ? GetSplitRoomColor(room_id, *census_rom,
+                                                     *row_info, theme)
+                                 : ImGui::ColorConvertFloat4ToU32(
+                                       theme.agent.panel_bg_darker);
+            if (staged && soft)
+              color = SoftenPaletteSwatch(color);
+            draw_list->AddRectFilled(cell_min, cell_max, color);
+            draw_id(room_id, cell_min,
+                    staged && soft ? IM_COL32_BLACK
+                                   : ImGui::GetColorU32(ImGuiCol_Text));
+            ImGui::SetCursorScreenPos(cell_min);
+            if (ImGui::InvisibleButton(
+                    absl::StrFormat("##split_room_%03X", room_id).c_str(),
+                    ImVec2(cell_size, cell_size))) {
+              inspected_room_ = room_id;
+              edit_error_.clear();
+              ImGui::OpenPopup("##SplitInspector");
+            }
+            gui::AutoRegisterLastItem(
+                "button", absl::StrFormat("Inspect room 0x%03X", room_id));
+            ImGui::SetItemTooltip("$%03X  %s", room_id,
+                                  staged ? "Inspect room" : "Unstaged");
+            ++room_index;
+            continue;
+          }
+        }
         if (is_valid_room) {
           // Keep the palette hue stable whether a room is loaded or unopened.
           ImU32 bg_color = census_on ? census_.FillColor(room_id)
@@ -360,29 +411,18 @@ class RoomMatrixContent : public WindowContent {
                                 matches_filter, theme);
           }
 
-          // Scale the three-digit IDs to the actual cell; never spill into
-          // adjacent rooms. Tiny docks retain full IDs in the hover tooltip.
-          if (cell_size >= 14.0f) {
-            const std::string label = absl::StrFormat("%03X", room_id);
-            const ImVec2 normal_size = ImGui::CalcTextSize(label.c_str());
-            const float scale =
-                std::min(1.0f, (cell_size - 2.0f) / normal_size.x);
-            const ImVec2 text_pos(
-                cell_min.x + (cell_size - normal_size.x * scale) * 0.5f,
-                cell_min.y + (cell_size - normal_size.y * scale) * 0.5f);
+          {
             const ImVec4 color = ImGui::ColorConvertU32ToFloat4(bg_color);
             const float luminance =
                 color.x * 0.2126f + color.y * 0.7152f + color.z * 0.0722f;
             const ImU32 ink = luminance > 0.55f
                                   ? ImGui::GetColorU32(IM_COL32_BLACK)
                                   : ImGui::GetColorU32(IM_COL32_WHITE);
-            draw_list->AddText(
-                ImGui::GetFont(), ImGui::GetFontSize() * scale, text_pos,
-                soft && !is_current
-                    ? BlendRoomColor(ink, bg_color,
-                                     matches_filter ? 0.06f : 0.75f)
-                    : ink,
-                label.c_str());
+            draw_id(room_id, cell_min,
+                    soft && !is_current
+                        ? BlendRoomColor(ink, bg_color,
+                                         matches_filter ? 0.06f : 0.75f)
+                        : ink);
           }
 
           // Handle clicks
@@ -414,52 +454,59 @@ class RoomMatrixContent : public WindowContent {
             }
           }
 
-          gui::ItemContextMenu(nullptr, [&, room_id]() {
-            const bool can_swap =
-                on_room_swap_ && current_room_id_ && *current_room_id_ >= 0 &&
-                *current_room_id_ <
-                    static_cast<int>(rooms_ ? rooms_->size()
-                                            : DungeonRoomStore::kRoomCount) &&
-                *current_room_id_ != room_id;
+          if (split && room_id >= zelda3::kLegacyDungeonRoomCount) {
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+              inspected_room_ = room_id;
+              edit_error_.clear();
+              ImGui::OpenPopup("##SplitInspector");
+            }
+          } else
+            gui::ItemContextMenu(nullptr, [&, room_id]() {
+              const bool can_swap =
+                  on_room_swap_ && current_room_id_ && *current_room_id_ >= 0 &&
+                  *current_room_id_ <
+                      static_cast<int>(rooms_ ? rooms_->size()
+                                              : DungeonRoomStore::kRoomCount) &&
+                  *current_room_id_ != room_id;
 
-            std::vector<gui::MenuItemSpec> items;
-            items.emplace_back(is_open ? "Focus Room" : "Open in Workbench",
-                               ICON_MD_ARROW_FORWARD, [this, room_id]() {
-                                 if (on_room_intent_) {
-                                   on_room_intent_(
-                                       room_id,
-                                       RoomSelectionIntent::kFocusInWorkbench);
-                                 } else if (on_room_selected_) {
-                                   on_room_selected_(room_id);
-                                 }
-                               });
-            items.emplace_back(
-                tr("Open as Panel"), ICON_MD_OPEN_IN_NEW, [this, room_id]() {
-                  if (on_room_intent_) {
-                    on_room_intent_(room_id,
-                                    RoomSelectionIntent::kOpenStandalone);
-                  } else if (on_room_selected_) {
-                    on_room_selected_(room_id);
-                  }
-                });
-            items.back().separator_after = true;
+              std::vector<gui::MenuItemSpec> items;
+              items.emplace_back(
+                  is_open ? "Focus Room" : "Open in Workbench",
+                  ICON_MD_ARROW_FORWARD, [this, room_id]() {
+                    if (on_room_intent_) {
+                      on_room_intent_(room_id,
+                                      RoomSelectionIntent::kFocusInWorkbench);
+                    } else if (on_room_selected_) {
+                      on_room_selected_(room_id);
+                    }
+                  });
+              items.emplace_back(
+                  tr("Open as Panel"), ICON_MD_OPEN_IN_NEW, [this, room_id]() {
+                    if (on_room_intent_) {
+                      on_room_intent_(room_id,
+                                      RoomSelectionIntent::kOpenStandalone);
+                    } else if (on_room_selected_) {
+                      on_room_selected_(room_id);
+                    }
+                  });
+              items.back().separator_after = true;
 
-            items.push_back(gui::CopyToClipboardItem(
-                tr("Copy Room ID"), absl::StrFormat("0x%03X", room_id)));
-            items.push_back(gui::CopyToClipboardItem(
-                tr("Copy Room Name"),
-                dungeon_project_labels::GetRoomLabel(project_, room_id)));
-            items.back().separator_after = true;
+              items.push_back(gui::CopyToClipboardItem(
+                  tr("Copy Room ID"), absl::StrFormat("0x%03X", room_id)));
+              items.push_back(gui::CopyToClipboardItem(
+                  tr("Copy Room Name"),
+                  dungeon_project_labels::GetRoomLabel(project_, room_id)));
+              items.back().separator_after = true;
 
-            items.push_back(gui::MenuItemSpec::Conditional(
-                tr("Swap With Current Room"),
-                [this, room_id]() {
-                  on_room_swap_(*current_room_id_, room_id);
-                },
-                [can_swap]() { return can_swap; }));
-            items.back().icon = ICON_MD_SWAP_HORIZ;
-            return items;
-          });
+              items.push_back(gui::MenuItemSpec::Conditional(
+                  tr("Swap With Current Room"),
+                  [this, room_id]() {
+                    on_room_swap_(*current_room_id_, room_id);
+                  },
+                  [can_swap]() { return can_swap; }));
+              items.back().icon = ICON_MD_SWAP_HORIZ;
+              return items;
+            });
 
           // Tooltip with room info and thumbnail preview
           if (cell_hovered &&
@@ -528,6 +575,10 @@ class RoomMatrixContent : public WindowContent {
       }
     }
 
+    if (split && ImGui::BeginPopup("##SplitInspector")) {
+      DrawSplitRoomInspector(*census_rom, *split);
+      ImGui::EndPopup();
+    }
     // Cell buttons move the cursor. Reserve the grid once from its origin,
     // rather than adding another full grid below the last cell.
     ImGui::SetCursorScreenPos(grid_origin);
@@ -545,91 +596,13 @@ class RoomMatrixContent : public WindowContent {
     }
   }
 
-  void DrawSplitRoomMatrix(Rom& rom) {
-    auto view = zelda3::Oosr2RoomInspection::Open(rom.vector());
-    if (!view.ok()) {
-      ImGui::TextWrapped("%s", std::string(view.status().message()).c_str());
-      return;
-    }
+  void DrawSplitRoomInspector(Rom& rom,
+                              const zelda3::Oosr2RoomInspection& view) {
     const bool editable = (on_expanded_object_ || on_expanded_creation_) &&
                           zelda3::HasStagedSplitRoomLoaders(rom);
     ImGui::TextDisabled("%s", editable ? "OOSR v2   $128–$14F"
                                        : "OOSR v2   $128–$14F   Read-only");
-    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-    const float cell =
-        ImGui::CalcTextSize("14F").x + 2 * ImGui::GetStyle().FramePadding.x;
-    const float cell_h = ImGui::GetFrameHeight();
-    const ImVec2 cell_size(cell, cell_h);
-    const int columns =
-        std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x /
-                                    (cell + ImGui::GetStyle().ItemSpacing.x)),
-                   1, 8);
-    ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    for (int id = zelda3::kLegacyDungeonRoomCount; id < view->kCount; ++id) {
-      if ((id - zelda3::kLegacyDungeonRoomCount) % columns)
-        ImGui::SameLine();
-      const auto label = absl::StrFormat("%03X", id);
-      const auto row = view->Read(id);
-      const bool staged = row.ok() && row->staged;
-      const ImVec2 cell_min = ImGui::GetCursorScreenPos();
-      const ImVec2 cell_max(cell_min.x + cell_size.x, cell_min.y + cell_size.y);
-      const bool clicked = ImGui::InvisibleButton(
-          absl::StrFormat("##split_room_%03X", id).c_str(), cell_size);
-      if (clicked) {
-        inspected_room_ = id;
-        edit_error_.clear();
-      }
-      const bool hovered = ImGui::IsItemHovered();
-      gui::AutoRegisterLastItem("button",
-                                absl::StrFormat("Inspect room 0x%03X", id));
-      if (ImGui::GetIO().KeyAlt && hovered)
-        ImGui::SetTooltip("$%03X  %s", id, zelda3::GetRoomLabel(id).c_str());
-
-      ImU32 bg_color =
-          staged ? GetSplitRoomColor(id, rom, *row, theme)
-                 : ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg_darker);
-      if (staged && !full_palette_) {
-        bg_color = SoftenPaletteSwatch(bg_color);
-      }
-      if (staged && row->empty_objects) {
-        bg_color = BlendRoomColor(
-            bg_color,
-            ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg_darker), 0.35f);
-      }
-      if (staged && hovered) {
-        ImVec4 color = ImGui::ColorConvertU32ToFloat4(bg_color);
-        float h, s, v;
-        ImGui::ColorConvertRGBtoHSV(color.x, color.y, color.z, h, s, v);
-        ImGui::ColorConvertHSVtoRGB(h, s, v + (1.0f - v) * 0.22f, color.x,
-                                    color.y, color.z);
-        bg_color = ImGui::ColorConvertFloat4ToU32(color);
-      }
-      draw_list->AddRectFilled(cell_min, cell_max, bg_color);
-      if (id == inspected_room_) {
-        draw_list->AddRect(
-            ImVec2(cell_min.x + 1.0f, cell_min.y + 1.0f),
-            ImVec2(cell_max.x - 1.0f, cell_max.y - 1.0f),
-            ImGui::ColorConvertFloat4ToU32(theme.dungeon.selection_primary),
-            0.0f, 2.0f);
-      }
-
-      const ImVec2 text_size = ImGui::CalcTextSize(label.c_str());
-      const ImVec2 text_pos(cell_min.x + (cell_size.x - text_size.x) * 0.5f,
-                            cell_min.y + (cell_size.y - text_size.y) * 0.5f);
-      ImU32 ink;
-      if (!staged) {
-        ink = ImGui::GetColorU32(ImGuiCol_TextDisabled);
-      } else {
-        const ImVec4 color = ImGui::ColorConvertU32ToFloat4(bg_color);
-        const float luminance =
-            color.x * 0.2126f + color.y * 0.7152f + color.z * 0.0722f;
-        ink = luminance > 0.55f ? ImGui::GetColorU32(IM_COL32_BLACK)
-                                : ImGui::GetColorU32(IM_COL32_WHITE);
-      }
-      draw_list->AddText(text_pos, ink, label.c_str());
-    }
-    ImGui::Separator();
-    const auto info = view->Read(inspected_room_);
+    const auto info = view.Read(inspected_room_);
     ImGui::Text("$%03X  %s", inspected_room_,
                 zelda3::GetRoomLabel(inspected_room_).c_str());
     if (!info.ok()) {
@@ -928,10 +901,14 @@ class RoomMatrixContent : public WindowContent {
   static ImU32 SoftenPaletteSwatch(ImU32 swatch) {
     auto c = ImGui::ColorConvertU32ToFloat4(swatch);
     const float luma = 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z;
-    const float target = 0.58f + 0.21f * luma;
+    const float target = 0.57f + 0.22f * luma;
     const float peak = std::max({c.x, c.y, c.z}) - luma;
     const float chroma =
-        peak > 0.0f ? std::min(0.72f, (1.0f - target) / peak) : 0.0f;
+        peak > 0.0f
+            ? std::min(
+                  {1.65f, (1.0f - target) / peak,
+                   target / std::max(0.001f, luma - std::min({c.x, c.y, c.z}))})
+            : 0.0f;
     const auto soften = [=](float channel) {
       return target + chroma * (channel - luma);
     };

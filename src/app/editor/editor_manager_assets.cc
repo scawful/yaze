@@ -1,4 +1,8 @@
+#include "app/editor/dungeon/door_color_proposal.h"
+#include "app/editor/dungeon/dungeon_editor_v2.h"
+#include "app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.h"
 #include "app/editor/editor_manager_internal.h"
+#include "app/editor/session_types.h"
 
 namespace yaze::editor {
 
@@ -1129,6 +1133,30 @@ absl::Status EditorManager::ExecuteAgentShowcaseAction(
                  : std::string_view{};
     };
     const auto schema = tag("schema");
+    if (schema == kDoorColorSchema) {
+      auto* editors = GetCurrentEditorSet();
+      auto* active =
+          editors ? editors->GetExistingEditor(EditorType::kDungeon) : nullptr;
+      if (!active || active != GetCurrentEditor() || !packet.contains("source"))
+        return absl::FailedPreconditionError(
+            "Open the reported dungeon room first");
+      auto* dungeon = static_cast<DungeonEditorV2*>(active);
+      auto* studio = dungeon->placed_pattern_studio();
+      if (!studio || studio->HasFrameChanges())
+        return absl::FailedPreconditionError(
+            "Finish the active pattern draft first");
+      const int room = dungeon->current_room_id();
+      const auto options = studio->DoorColorOptions(room);
+      for (const auto& source : options) {
+        if (source != packet.at("source"))
+          continue;
+        dungeon->OpenPlacedPattern(room, true, source.at("door").get<size_t>());
+        return studio->StageDoorColor(packet);
+      }
+      return absl::FailedPreconditionError(
+          "Open the original room and project. Report again if the door "
+          "changed.");
+    }
     if (schema == core::kActorProposalSchema) {
       return ReviewCharacterPacket(bytes);
     }

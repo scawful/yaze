@@ -170,6 +170,10 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void SetUndoManager(UndoManager* manager) { undo_manager_ = manager; }
   void OpenPlacedPattern(int room_id, bool door, size_t index);
   nlohmann::json DescribePlacedPattern() const;
+  nlohmann::json DoorColorOptions(int room_id);
+  absl::Status StageDoorColor(const nlohmann::json& packet);
+  absl::Status AcceptDoorColor();
+  void CancelDoorColor();
   absl::Status LoadPlacedNativeReview(const std::string& path);
   absl::Status ChangePlacedCell(int room, bool door, size_t placement,
                                 size_t cell, uint16_t expected, uint16_t word,
@@ -250,6 +254,13 @@ class DungeonWallKitStudioPanel : public WindowContent {
     std::string project_file, project_code_folder;
     int object_id = -1;
     bool door = false;
+    struct ColorReview {
+      int from;
+      int to;
+      bool after;
+      nlohmann::json source;
+    };
+    std::optional<ColorReview> review;
     size_t index = 0;
     bool room_copy = false;
     bool can_copy = false;
@@ -279,6 +290,9 @@ class DungeonWallKitStudioPanel : public WindowContent {
   };
   nlohmann::json PlacedGraphics(const zelda3::Room& room) const;
   void DrawPlacedGraphics(zelda3::Room& room);
+  void BindPlacedPattern(int room_id, bool door, size_t index, bool preview);
+  nlohmann::json DoorColorSource();
+  void DrawDoorReview(zelda3::Room& room);
   void DrawPlacedPattern(zelda3::Room& room);
   void DrawPlacedRoomPreview(zelda3::Room& room);
   void DrawPlacedTiles(zelda3::Room& room);

@@ -61,8 +61,8 @@ TEST(RoomMatrixSwatchTest, PreservesPaletteDifferencesAndDarkInkContrast) {
   const auto amber =
       RoomMatrixContentTestPeer::Swatch({0.7f, 0.5f, 0.2f, 1.0f});
   const auto gray = RoomMatrixContentTestPeer::Swatch({0.5f, 0.5f, 0.5f, 1.0f});
-  EXPECT_GT(purple.z - purple.y, 0.15f);
-  EXPECT_GT(amber.x - amber.z, 0.25f);
+  EXPECT_GT(purple.z - purple.y, 0.35f);
+  EXPECT_GT(amber.x - amber.z, 0.45f);
   EXPECT_EQ(gray.x, gray.y);
   EXPECT_EQ(gray.y, gray.z);
   for (const auto& c : {purple, amber, gray}) {
@@ -120,7 +120,7 @@ class RoomMatrixFixedPreviewTest : public ::testing::Test {
     return Widget(label.c_str());
   }
 
-  void Click(const char* label) {
+  void Click(const char* label, int button = ImGuiMouseButton_Left) {
     const auto item = Widget(label);
     ASSERT_TRUE(item.has_value()) << label;
     ASSERT_TRUE(item->visible) << label;
@@ -128,18 +128,9 @@ class RoomMatrixFixedPreviewTest : public ::testing::Test {
     io.AddMousePosEvent((item->bounds.min_x + item->bounds.max_x) * 0.5f,
                         (item->bounds.min_y + item->bounds.max_y) * 0.5f);
     Frame();
-    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    io.AddMouseButtonEvent(button, true);
     Frame();
-    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-    Frame();
-  }
-
-  void SelectExpandedTab() {
-    ASSERT_EQ(context_->TabBars.GetAliveCount(), 1);
-    auto* tabs = context_->TabBars.GetByIndex(0);
-    ASSERT_EQ(tabs->Tabs.Size, 2);
-    ImGui::TabBarQueueFocus(tabs, &tabs->Tabs[1]);
-    Frame();
+    io.AddMouseButtonEvent(button, false);
     Frame();
   }
 
@@ -474,7 +465,7 @@ TEST(RoomMatrixPreviewIsolationTest,
 }
 
 TEST_F(RoomMatrixFixedPreviewTest,
-       ExpandedTabOpensV1RoomsAndLegacyRomRestoresOriginalRange) {
+       ContinuousGridOpensV1RoomsAndLegacyRomRestoresOriginalRange) {
   std::vector<uint8_t> legacy_bytes(0x200000, 0);
   Rom legacy_rom;
   ASSERT_TRUE(legacy_rom.LoadFromData(legacy_bytes).ok());
@@ -501,9 +492,8 @@ TEST_F(RoomMatrixFixedPreviewTest,
   Frame();
   Frame();
   ASSERT_TRUE(Cell(0x127));
-  EXPECT_FALSE(Cell(0x128));
-  ASSERT_NO_FATAL_FAILURE(SelectExpandedTab());
-  EXPECT_FALSE(Cell(0x127));
+  EXPECT_EQ(context_->TabBars.GetAliveCount(), 0);
+  EXPECT_EQ(Cell(0x127)->bounds.min_y, Cell(0x128)->bounds.min_y);
   ASSERT_TRUE(Cell(0x128));
   auto last = Cell(0x13F);
   ASSERT_TRUE(last);
@@ -544,7 +534,7 @@ TEST_F(RoomMatrixFixedPreviewTest,
   ASSERT_TRUE(Cell(0x127));
   ASSERT_NO_FATAL_FAILURE(Click("Room 0x056"));
   EXPECT_EQ(clicked_, 0x056);
-  ASSERT_NO_FATAL_FAILURE(SelectExpandedTab());
+  EXPECT_EQ(context_->TabBars.GetAliveCount(), 0);
   std::vector<int> ids;
   for (const auto& [_, widget] :
        gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
@@ -686,10 +676,12 @@ TEST_F(RoomMatrixFixedPreviewTest,
 
   Frame();
   Frame();
-  ASSERT_NO_FATAL_FAILURE(SelectExpandedTab());
-  ASSERT_NO_FATAL_FAILURE(Click("Inspect room 0x140"));
+  EXPECT_EQ(context_->TabBars.GetAliveCount(), 0);
+  ASSERT_NO_FATAL_FAILURE(Click("Room 0x140", ImGuiMouseButton_Right));
   EXPECT_EQ(clicked_, -1);
   EXPECT_EQ(rom.vector(), original);
+  Frame();
+  Frame();
   ASSERT_NO_FATAL_FAILURE(Click("Add expanded room object"));
   ASSERT_TRUE(edit.ok()) << edit;
 
@@ -885,10 +877,12 @@ TEST_F(RoomMatrixFixedPreviewTest,
 
   Frame();
   Frame();
-  ASSERT_NO_FATAL_FAILURE(SelectExpandedTab());
+  EXPECT_EQ(context_->TabBars.GetAliveCount(), 0);
   ASSERT_NO_FATAL_FAILURE(Click("Inspect room 0x13F"));
   EXPECT_EQ(clicked_, -1);
   EXPECT_EQ(rom.vector(), original);
+  Frame();
+  Frame();
   ASSERT_NO_FATAL_FAILURE(Click("Create expanded room"));
   ASSERT_TRUE(creation.ok()) << creation;
 

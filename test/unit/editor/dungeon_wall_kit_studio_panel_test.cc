@@ -16,6 +16,8 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_project_wall_kit_controls.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
+#include "app/editor/registry/undo_manager.h"
+#include "app/editor/shell/feedback/scene_proposal.h"
 #include "app/editor/system/session/background_command_task.h"
 #include "core/project.h"
 #include "gtest/gtest.h"
@@ -232,6 +234,88 @@ class DungeonWallKitStudioPanelTest : public ::testing::Test {
   fs::path wall_profiles_path_;
   project::YazeProject project_;
 };
+
+TEST_F(DungeonWallKitStudioPanelTest,
+       DoorReportAuditionsAcceptsAndReopensSharedPattern) {
+  Rom rom;
+  std::vector<uint8_t> bytes(0x100000, 0);
+  bytes[zelda3::kDoorGfxUp + 1] = 3;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  const auto path = code_dir_ / "Dungeons" / "doors.asm";
+  const auto source = "lorom\norg $009E52\ndw $C891,$8892,$1453\n";
+  WriteTextFile(path, source);
+  project_.dungeon_tile_patterns = path.string();
+  DungeonRoomStore store(&rom);
+  auto& room = store[1];
+  room.GetDoors().push_back({.position = 1,
+                             .type = zelda3::DoorType::NormalDoor,
+                             .direction = zelda3::DoorDirection::North});
+  UndoManager undo;
+  DungeonWallKitStudioPanel panel;
+  panel.SetProject(&project_);
+  panel.SetRom(&rom);
+  panel.SetRooms(&store);
+  panel.SetUndoManager(&undo);
+  const auto options = panel.DoorColorOptions(1);
+  ASSERT_EQ(options.size(), 1);
+  ASSERT_TRUE(room.tile_pattern_word_overrides().empty());
+  auto response =
+      R"({"target":1,"title":"Match stone","door":0,"from":2,"to":4})";
+  auto packet =
+      BuildSceneProposal("dungeon.room.001", "test", response, options);
+  ASSERT_FALSE(packet.empty()) << options;
+  EXPECT_TRUE(BuildSceneProposal("dungeon.room.002", "test", response, options)
+                  .empty());
+  EXPECT_TRUE(BuildSceneProposal(
+                  "dungeon.room.001", "test",
+                  R"({"target":1,"title":"Invalid","door":0,"from":2,"to":8})",
+                  options)
+                  .empty());
+  panel.OpenPlacedPattern(1, true, 0);
+  const auto offer = nlohmann::json::parse(packet);
+  auto stale = offer;
+  stale["source"]["source_id"] = "wrong";
+  EXPECT_FALSE(panel.StageDoorColor(stale).ok());
+  ASSERT_TRUE(panel.StageDoorColor(offer).ok());
+  EXPECT_EQ(room.tile_pattern_word_overrides().at(0x1e52), 0xd091);
+  EXPECT_EQ(room.tile_pattern_word_overrides().at(0x1e54), 0x9092);
+  EXPECT_EQ(room.tile_pattern_word_overrides().at(0x1e56), 0x1453);
+  EXPECT_FALSE(panel.HasFrameChanges());
+  EXPECT_TRUE(panel.FrameChanges()->empty());
+  EXPECT_FALSE(undo.CanUndo());
+  panel.CancelDoorColor();
+  EXPECT_TRUE(room.tile_pattern_word_overrides().empty());
+  ASSERT_TRUE(panel.StageDoorColor(offer).ok());
+  auto status = panel.AcceptDoorColor();
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(undo.UndoStackSize(), 1);
+  EXPECT_TRUE(panel.HasFrameChanges());
+  ASSERT_TRUE(undo.Undo().ok());
+  EXPECT_FALSE(panel.HasFrameChanges());
+  ASSERT_TRUE(undo.Redo().ok());
+  auto changes = panel.FrameChanges();
+  ASSERT_TRUE(changes.ok()) << changes.status();
+  ASSERT_EQ(changes->size(), 1);
+  EXPECT_EQ(changes->front().before, source);
+  ASSERT_TRUE(panel.PublishConfirmedFrameSave(*changes).ok());
+  EXPECT_FALSE(panel.HasFrameChanges());
+  panel.OnClose();
+  auto saved = zelda3::LoadDungeonTilePatterns(path.string());
+  ASSERT_TRUE(saved.ok()) << saved.status();
+  EXPECT_EQ(saved->words.at(0x1e52), 0xd091);
+  EXPECT_EQ(saved->words.at(0x1e54), 0x9092);
+  EXPECT_EQ(saved->words.at(0x1e56), 0x1453);
+  EXPECT_EQ(rom.vector(), bytes);
+  EXPECT_NE(panel.DoorColorOptions(1), options);
+}
+
+TEST(DoorColorProposalTest, PreservesTerrainAndRejectsReservedOutput) {
+  const std::vector<uint16_t> before = {0xffff, 0xfffe, 0xc123};
+  EXPECT_EQ(RecolorDoorWords(before, 0, 4),
+            (std::vector<uint16_t>{0xffff, 0xfffe, 0xd123}));
+  EXPECT_TRUE(RecolorDoorWords({0xe3fe}, 0, 7).empty());
+  EXPECT_TRUE(RecolorDoorWords(before, 0, 0).empty());
+}
 
 TEST_F(DungeonWallKitStudioPanelTest, PaletteRowReopensAndRefusesAStaleEditor) {
   if (!CanExecutePython3InChildShell())
