@@ -359,7 +359,6 @@ void DoorEditorContent::DrawInWorkbench() {
   constexpr const char* categories[] = {"All doors", "Room links", "Exits",
                                         "Key doors", "Expanded ($80-$FE)"};
   workbench::DrawDungeonBrowserControls(browser_state_, categories);
-  workbench::DrawDungeonBrowserViewControls(browser_state_);
   std::vector<std::pair<int, std::string>> entries;
   for (auto type : zelda3::GetPlaceableDoorTypes()) {
     if (browser_state_.category == 4)

@@ -33,7 +33,6 @@ void ItemEditorPanel::DrawInWorkbench() {
   DrawDungeonPotItemSaveNotice();
   constexpr const char* categories[] = {"All items", "Used here"};
   workbench::DrawDungeonBrowserControls(browser_state_, categories);
-  workbench::DrawDungeonBrowserViewControls(browser_state_);
   auto& room = (*rooms_)[*current_room_id_];
   std::vector<std::pair<int, std::string>> entries;
   for (int id = 0; id < static_cast<int>(kDungeonPotItemCount); ++id) {
@@ -238,7 +237,6 @@ void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
   ImGui::Text(ICON_MD_INVENTORY " Select Item:");
   constexpr const char* categories[] = {"All items", "Used here"};
   workbench::DrawDungeonBrowserControls(browser_state_, categories);
-  workbench::DrawDungeonBrowserViewControls(browser_state_);
 
   std::vector<std::pair<int, std::string>> entries;
   for (int id = 0; id < static_cast<int>(kDungeonPotItemCount); ++id) {

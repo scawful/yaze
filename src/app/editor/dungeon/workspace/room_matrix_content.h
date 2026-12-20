@@ -273,6 +273,9 @@ class RoomMatrixContent : public WindowContent {
     canvas_pos.x += x_offset;
     canvas_pos.y += y_offset;
 
+    // Preserve the diagnostic color scales when either overlay is enabled.
+    const bool muted = !full_palette_ && !census_on && !playtest_.enabled();
+    const ImU32 surface = ImGui::GetColorU32(ImGuiCol_WindowBg);
     int room_index = first;
     for (int row = 0; row < kRoomsPerCol; row++) {
       for (int col = 0; col < kRoomsPerRow; col++) {
@@ -295,6 +298,9 @@ class RoomMatrixContent : public WindowContent {
           if (playtest_.enabled()) {
             bg_color = playtest_.Tint(room_id, bg_color);
           }
+          if (muted) {
+            bg_color = BlendRoomColor(bg_color, surface, 0.78f);
+          }
           if (!matches_filter) {
             bg_color = BlendRoomColor(
                 bg_color,
@@ -311,7 +317,9 @@ class RoomMatrixContent : public WindowContent {
             }
           }
 
-          if ((is_open || is_current) && matches_filter) {
+          if (muted && is_current) {
+            bg_color = ImGui::GetColorU32(ImGuiCol_HeaderActive);
+          } else if (!muted && (is_open || is_current) && matches_filter) {
             ImVec4 color = ImGui::ColorConvertU32ToFloat4(bg_color);
             float h, s, v;
             ImGui::ColorConvertRGBtoHSV(color.x, color.y, color.z, h, s, v);
@@ -321,7 +329,7 @@ class RoomMatrixContent : public WindowContent {
           }
           draw_list->AddRectFilled(cell_min, cell_max, bg_color);
           // An inset outline stays inside the cell, including the last row.
-          if (is_current || is_open) {
+          if (is_current || (is_open && !muted)) {
             ImVec4 open_outline = gui::ConvertColorToImVec4(theme.text_primary);
             open_outline.w =
                 matches_filter ? (130.0f / 255.0f) : (45.0f / 255.0f);
@@ -338,6 +346,11 @@ class RoomMatrixContent : public WindowContent {
                                is_current ? 2.0f : 1.0f);
           }
 
+          if (muted && is_open && !is_current && matches_filter) {
+            draw_list->AddLine(ImVec2(cell_min.x, cell_max.y - 1),
+                               ImVec2(cell_max.x, cell_max.y - 1),
+                               ImGui::GetColorU32(ImGuiCol_Text, 0.45f));
+          }
           if (census_on) {
             DrawCensusCellMarks(draw_list, room_id, cell_min, cell_max,
                                 matches_filter, theme);
@@ -359,8 +372,13 @@ class RoomMatrixContent : public WindowContent {
             const ImU32 ink = luminance > 0.55f
                                   ? ImGui::GetColorU32(IM_COL32_BLACK)
                                   : ImGui::GetColorU32(IM_COL32_WHITE);
-            draw_list->AddText(ImGui::GetFont(), ImGui::GetFontSize() * scale,
-                               text_pos, ink, label.c_str());
+            draw_list->AddText(
+                ImGui::GetFont(), ImGui::GetFontSize() * scale, text_pos,
+                muted && !is_current
+                    ? BlendRoomColor(ink, bg_color,
+                                     matches_filter ? 0.26f : 0.75f)
+                    : ink,
+                label.c_str());
           }
 
           // Handle clicks
@@ -372,6 +390,10 @@ class RoomMatrixContent : public WindowContent {
                                     absl::StrFormat("Room 0x%03X", room_id));
 
           const bool cell_hovered = ImGui::IsItemHovered();
+          if (cell_hovered && !is_current) {
+            draw_list->AddRect(cell_min, cell_max,
+                               ImGui::GetColorU32(ImGuiCol_Text));
+          }
           if (fixed_preview_mode_ && cell_hovered)
             preview_room_id_ = room_id;
 
@@ -553,6 +575,10 @@ class RoomMatrixContent : public WindowContent {
       ImU32 bg_color =
           staged ? GetSplitRoomColor(id, rom, *row, theme)
                  : ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg_darker);
+      if (staged && !full_palette_) {
+        bg_color = BlendRoomColor(bg_color,
+                                  ImGui::GetColorU32(ImGuiCol_WindowBg), 0.78f);
+      }
       if (staged && row->empty_objects) {
         bg_color = BlendRoomColor(
             bg_color,
@@ -753,6 +779,7 @@ class RoomMatrixContent : public WindowContent {
   std::optional<DungeonRoomDocument> hover_preview_document_;
   int preview_room_id_ = -1;
   int preview_owner_id_ = -1;
+  bool full_palette_ = false;
   bool fixed_preview_mode_ = false;
   float requested_preview_height_ = 144.0f;
   void DrawMatrixHeader(Rom* rom) {
@@ -790,8 +817,8 @@ class RoomMatrixContent : public WindowContent {
       ImGui::EndTooltip();
     }
     if (ImGui::BeginPopup("##MatrixOptionsPopup")) {
-      ImGui::TextDisabled("Room palette colors (same swatch as ZScream)");
-      ImGui::TextUnformatted("Brighter + thin outline: open room");
+      ImGui::Checkbox(tr("Full palette colors"), &full_palette_);
+      ImGui::TextDisabled("Open rooms are underlined in muted mode.");
       ImGui::TextUnformatted("Accent outline: current room");
       ImGui::Separator();
       census_.DrawControls(rom);

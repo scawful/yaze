@@ -785,9 +785,8 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
       "All objects", "Walls",         "Floors",        "Decorations",
       "Interactive", "Stairs",        "Doors",         "Chests",
       "Special",     "Custom assets", "Expanded ($F7)"};
-  workbench::DrawDungeonBrowserControls(browser_state_, categories);
-  workbench::DrawDungeonBrowserViewControls(browser_state_,
-                                            &show_hover_details_);
+  workbench::DrawDungeonBrowserControls(browser_state_, categories,
+                                        &show_hover_details_);
   const bool icons =
       browser_state_.view == workbench::DungeonBrowserView::kIcons;
   const bool show_hover_tooltip =
@@ -859,12 +858,13 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
             return DrawObjectPreview(object, pos, size);
           };
           const auto badge = absl::StrFormat("%02X:%02X", asset.id, asset.slot);
-          picked = icons ? workbench::DrawDungeonBrowserIcon(
-                               asset.id, asset.name, selected, layout.item_size,
-                               preview, badge, show_hover_tooltip)
-                         : workbench::DrawDungeonBrowserRow(
-                               asset.id, asset.name, selected, preview, badge,
-                               show_hover_tooltip);
+          picked =
+              icons ? workbench::DrawDungeonBrowserIcon(
+                          asset.id, asset.name, selected, layout.item_size,
+                          preview, badge, show_hover_tooltip, /*compact=*/true)
+                    : workbench::DrawDungeonBrowserRow(asset.id, asset.name,
+                                                       selected, preview, badge,
+                                                       show_hover_tooltip);
         }
         if (!status.ok() && show_hover_tooltip &&
             ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -929,7 +929,7 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
       const bool picked =
           icons ? workbench::DrawDungeonBrowserIcon(
                       id, name, selected_object_id_ == id, layout.item_size,
-                      preview, {}, show_hover_tooltip)
+                      preview, {}, show_hover_tooltip, /*compact=*/true)
                 : workbench::DrawDungeonBrowserRow(
                       id, name, selected_object_id_ == id, preview, {},
                       show_hover_tooltip);

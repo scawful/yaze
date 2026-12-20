@@ -290,7 +290,6 @@ void SpriteEditorPanel::DrawInWorkbench() {
   DrawArtworkCheck((*rooms_)[*current_room_id_]);
   constexpr const char* categories[] = {"All sprites", "Used here"};
   workbench::DrawDungeonBrowserControls(browser_state_, categories);
-  workbench::DrawDungeonBrowserViewControls(browser_state_);
   auto& room = (*rooms_)[*current_room_id_];
   std::vector<std::pair<int, std::string>> entries;
   for (int id = 0; id < 256; ++id) {

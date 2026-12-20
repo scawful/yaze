@@ -10,6 +10,7 @@
 
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 
@@ -26,15 +27,57 @@ struct DungeonBrowserState {
   DungeonBrowserView view = DungeonBrowserView::kList;
 };
 
-inline void DrawDungeonBrowserControls(
-    DungeonBrowserState& state, std::span<const char* const> categories) {
+inline void DrawDungeonBrowserViewControls(DungeonBrowserState& state,
+                                           bool* show_hover_details = nullptr) {
+  const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+  auto view = [&](DungeonBrowserView mode, const char* icon, const char* id,
+                  const char* hint) {
+    gui::StyleColorGuard color(
+        ImGuiCol_Button,
+        ImGui::GetStyleColorVec4(state.view == mode ? ImGuiCol_ButtonActive
+                                                    : ImGuiCol_Button));
+    if (gui::SmallIconButton(icon))
+      state.view = mode;
+    gui::AutoRegisterLastItem("button", id);
+    ImGui::SetItemTooltip("%s", hint);
+  };
+  view(DungeonBrowserView::kList, ICON_MD_VIEW_LIST "##List", "view_list",
+       "List with names");
+  ImGui::SameLine(0.0f, gap);
+  view(DungeonBrowserView::kIcons, ICON_MD_GRID_VIEW "##Icons", "view_icons",
+       "Thumbnails");
+  if (show_hover_details) {
+    ImGui::SameLine(0.0f, gap);
+    if (gui::SmallIconButton(*show_hover_details ? ICON_MD_VISIBILITY
+                                 "###BrowserHoverDetails"
+                                                 : ICON_MD_VISIBILITY_OFF
+                                 "###BrowserHoverDetails"))
+      *show_hover_details = !*show_hover_details;
+    gui::AutoRegisterLastItem("button", "hover_details_toggle",
+                              "Toggle hover details (hold Alt to peek)");
+    ImGui::SetItemTooltip("%s", *show_hover_details
+                                    ? "Hide hover details"
+                                    : "Show hover details (hold Alt to peek)");
+  }
+}
+
+inline void DrawDungeonBrowserControls(DungeonBrowserState& state,
+                                       std::span<const char* const> categories,
+                                       bool* show_hover_details = nullptr) {
   const bool has_search = state.search[0] != '\0';
   const float clear_btn_w =
       has_search
           ? ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x
           : 0.0f;
-  ImGui::SetNextItemWidth(
-      std::max(1.0f, ImGui::GetContentRegionAvail().x - clear_btn_w));
+  const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+  const float available = ImGui::GetContentRegionAvail().x;
+  const float buttons =
+      (show_hover_details ? 3 : 2) * (ImGui::GetFrameHeight() + gap);
+  const bool inline_views = available - buttons >= ImGui::GetFontSize() * 7 +
+                                                       ImGui::GetFrameHeight() +
+                                                       gap;
+  ImGui::SetNextItemWidth(std::max(
+      1.0f, available - clear_btn_w - (inline_views ? buttons : 0.0f)));
   ImGui::InputTextWithHint("##Search", "Search name or ID", state.search,
                            sizeof(state.search));
   if (has_search && ImGui::IsItemActive() &&
@@ -52,6 +95,9 @@ inline void DrawDungeonBrowserControls(
       ImGui::SetTooltip("Clear search");
     }
   }
+  if (inline_views)
+    ImGui::SameLine(0.0f, gap);
+  DrawDungeonBrowserViewControls(state, show_hover_details);
   const float sort_width = ImGui::GetFontSize() * 5.0f;
   const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
   ImGui::SetNextItemWidth(
@@ -67,53 +113,6 @@ inline void DrawDungeonBrowserControls(
   gui::AutoRegisterLastItem("combo", "sort");
   if (ImGui::IsItemHovered())
     ImGui::SetTooltip("Sort by ID or name.");
-}
-
-inline void DrawDungeonBrowserViewControls(DungeonBrowserState& state,
-                                           bool* show_hover_details = nullptr) {
-  const ImGuiTableFlags table_flags =
-      (show_hover_details != nullptr ? ImGuiTableFlags_SizingStretchProp
-                                     : ImGuiTableFlags_SizingStretchSame) |
-      ImGuiTableFlags_NoPadOuterX;
-  if (ImGui::BeginTable("##BrowserView", show_hover_details != nullptr ? 3 : 2,
-                        table_flags)) {
-    if (show_hover_details != nullptr) {
-      ImGui::TableSetupColumn("List", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-      ImGui::TableSetupColumn("Icons", ImGuiTableColumnFlags_WidthStretch,
-                              1.0f);
-      ImGui::TableSetupColumn("Hover", ImGuiTableColumnFlags_WidthFixed,
-                              ImGui::GetFrameHeight());
-    }
-    ImGui::TableNextColumn();
-    if (ImGui::Selectable("List", state.view == DungeonBrowserView::kList, 0,
-                          ImVec2(ImGui::GetContentRegionAvail().x, 0)))
-      state.view = DungeonBrowserView::kList;
-    gui::AutoRegisterLastItem("selectable", "view_list");
-    ImGui::TableNextColumn();
-    if (ImGui::Selectable("Icons", state.view == DungeonBrowserView::kIcons, 0,
-                          ImVec2(ImGui::GetContentRegionAvail().x, 0)))
-      state.view = DungeonBrowserView::kIcons;
-    gui::AutoRegisterLastItem("selectable", "view_icons");
-    if (show_hover_details != nullptr) {
-      ImGui::TableNextColumn();
-      if (gui::SmallIconButton(*show_hover_details ? ICON_MD_VISIBILITY
-                                   "##BrowserHoverDetails"
-                                                   : ICON_MD_VISIBILITY_OFF
-                                   "##BrowserHoverDetails")) {
-        *show_hover_details = !*show_hover_details;
-      }
-      gui::AutoRegisterLastItem("button", "hover_details_toggle",
-                                "Toggle hover details (hold Alt to peek)");
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(
-            "%s",
-            *show_hover_details
-                ? "Hover details: ON (click to hide; hold Alt to peek)"
-                : "Hover details: OFF (click to enable, or hold Alt to peek)");
-      }
-    }
-    ImGui::EndTable();
-  }
 }
 
 inline std::string DungeonBrowserFold(std::string_view value) {
@@ -219,14 +218,15 @@ template <typename DrawPreview>
 bool DrawDungeonBrowserIcon(int id, const std::string& name, bool selected,
                             float width, DrawPreview preview,
                             std::string_view badge = {},
-                            bool show_tooltip = true) {
+                            bool show_tooltip = true, bool compact = false) {
   width = std::max(width, 1.0f);
   const ImGuiStyle& style = ImGui::GetStyle();
   const float line_height = ImGui::GetTextLineHeight();
   const float padding = std::clamp(style.FramePadding.x * 0.6f, 2.0f,
                                    std::max(2.0f, width * 0.08f));
   const ImVec2 pos = ImGui::GetCursorScreenPos();
-  const ImVec2 size(width, width + line_height * 2.0f + padding * 1.5f);
+  const ImVec2 size(
+      width, width + line_height * (compact ? 1.0f : 2.0f) + padding * 1.5f);
   // Keep the entry ID stable when the browser changes presentation.
   const bool pressed = ImGui::Selectable("##row", selected, 0, size);
   if (ImGui::IsItemVisible()) {
@@ -237,20 +237,23 @@ bool DrawDungeonBrowserIcon(int id, const std::string& name, bool selected,
     const ImVec2 preview_size(std::max(1.0f, width - padding * 2.0f),
                               std::max(1.0f, width - padding * 2.0f));
     const float text_max_w = std::max(4.0f, width - padding * 2.0f);
-    const std::string el_name = DungeonBrowserEllipsize(name, text_max_w);
     const std::string el_id = DungeonBrowserEllipsize(id_text, text_max_w);
     auto* draw = ImGui::GetWindowDrawList();
     draw->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
-    if (!preview(ImVec2(pos.x + padding, pos.y + padding), preview_size)) {
-      const ImVec2 label_size = ImGui::CalcTextSize(el_id.c_str());
-      draw->AddText(ImVec2(pos.x + (width - label_size.x) * 0.5f,
-                           pos.y + (width - line_height) * 0.5f),
-                    ImGui::GetColorU32(ImGuiCol_TextDisabled), el_id.c_str());
+    const bool rendered =
+        preview(ImVec2(pos.x + padding, pos.y + padding), preview_size);
+    if (!compact || !rendered) {
+      const auto label = DungeonBrowserEllipsize(name, text_max_w);
+      draw->AddText(
+          ImVec2(pos.x + padding, pos.y + (compact ? width * 0.5f : width)),
+          ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
     }
-    draw->AddText(ImVec2(pos.x + padding, pos.y + width),
-                  ImGui::GetColorU32(ImGuiCol_Text), el_name.c_str());
-    draw->AddText(ImVec2(pos.x + padding, pos.y + width + line_height),
-                  ImGui::GetColorU32(ImGuiCol_TextDisabled), el_id.c_str());
+    const float id_x =
+        compact ? (width - ImGui::CalcTextSize(el_id.c_str()).x) * 0.5f
+                : padding;
+    draw->AddText(
+        ImVec2(pos.x + id_x, pos.y + width + (compact ? 0.0f : line_height)),
+        ImGui::GetColorU32(ImGuiCol_TextDisabled), el_id.c_str());
     draw->PopClipRect();
   }
   if (show_tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))

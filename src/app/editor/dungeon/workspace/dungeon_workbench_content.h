@@ -115,6 +115,7 @@ class DungeonWorkbenchContent : public WindowContent {
   std::string GetIcon() const override;
   std::string GetEditorCategory() const override;
   int GetPriority() const override;
+  bool PreferAutoHideTabBar() const override { return true; }
   std::string GetWorkflowGroup() const override { return "Core"; }
 
   void SetRom(Rom* rom);
