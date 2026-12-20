@@ -4043,6 +4043,48 @@ TEST_F(DungeonWorkbenchEditorFrameTest, FocusHelpersRevealMovedHiddenViews) {
 }
 
 TEST_F(DungeonWorkbenchEditorFrameTest,
+       SelectionShelfFollowsCanvasWithoutChangingSavedVisibility) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  DungeonRoomSelector selector(&rom);
+  DungeonRoomStore rooms(&rom);
+  rooms[0].SetLoaded(true);
+  DungeonCanvasViewer viewer(&rom);
+  viewer.SetRooms(&rooms);
+
+  int room_id = 0;
+  const std::deque<int> recent;
+  DungeonWorkbenchContent content(
+      &selector, &room_id, [](int) {}, [](int, RoomSelectionIntent) {},
+      [](int) {}, []() {}, [&viewer]() { return &viewer; },
+      [](int) -> DungeonCanvasViewer* { return nullptr; },
+      [&recent]() -> const std::deque<int>& { return recent; }, [](int) {},
+      [](bool) {}, &rom);
+
+  rooms[0].SetTileObjects({zelda3::RoomObject(0x001, 5, 5, 0, 0)});
+  const auto has_shelf = [&]() {
+    gui::WidgetIdRegistry::Instance().Clear();
+    DrawWorkbenchFrame(content);
+    for (const auto& [path, widget] :
+         gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
+      if (widget.type == "section" && widget.label == "selected")
+        return true;
+    }
+    return false;
+  };
+  EXPECT_FALSE(has_shelf());
+  viewer.object_interaction().SetSelectedObjects({0});
+  EXPECT_TRUE(has_shelf());
+  viewer.object_interaction().ClearSelection();
+  EXPECT_FALSE(has_shelf());
+  EXPECT_TRUE(content.frame_state().views.at("selected").visible);
+  viewer.object_interaction().SetSelectedObjects({0});
+  EXPECT_TRUE(has_shelf());
+  content.mutable_frame_state_for_testing().SetViewVisible("selected", false);
+  EXPECT_FALSE(has_shelf());
+}
+
+TEST_F(DungeonWorkbenchEditorFrameTest,
        RoomPropertiesOrderToggleRendersBothZscreamAndCurrent) {
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());

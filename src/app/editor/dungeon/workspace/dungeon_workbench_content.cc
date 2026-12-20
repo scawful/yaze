@@ -352,9 +352,22 @@ std::vector<EditorViewSpec> DungeonWorkbenchContent::BuildFrameViews(
       .body_flags = ImGuiWindowFlags_None,
       .draw_body = [this, viewer](float) { DrawPlaceViewBody(viewer); },
   });
+  // This shelf also owns the active brush and minecart editing controls.
+  // Keep those accessible even before the first object has been placed.
+  const bool placing =
+      viewer &&
+      (viewer->object_interaction().GetPlacementPreview() ||
+       viewer->object_interaction().mode_manager().IsPlacementActive());
+  const bool inspectable =
+      viewer &&
+      (placing || viewer->object_interaction().GetSelectionCount() > 0 ||
+       viewer->object_interaction().HasEntitySelection() ||
+       viewer->minecart_ride_state().move_return_dock_mode ||
+       viewer->minecart_ride_state().link_lever_mode ||
+       viewer->minecart_ride_state().draw_rail_mode);
   views.push_back({
       .id = "selected",
-      .title = "Selected",
+      .title = placing ? "Placement" : "Selected",
       .default_side = EditorFrameSide::kRight,
       .open = false,
       .fill = false,
@@ -362,6 +375,7 @@ std::vector<EditorViewSpec> DungeonWorkbenchContent::BuildFrameViews(
       .min_em = 5.0f,
       .body_flags = ImGuiWindowFlags_None,
       .draw_body = [this, viewer](float) { DrawSelectedViewBody(viewer); },
+      .available = inspectable,
   });
   return views;
 }
@@ -543,7 +557,6 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
       ImGui::SetTooltip("%s", tr("Pop out the active placement tool"));
     }
   }
-  ImGui::Separator();
 
   if (ImGui::BeginChild("##PlaceViewContent", ImVec2(0.0f, 0.0f),
                         ImGuiChildFlags_None)) {
@@ -1402,6 +1415,7 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
   frame_config.editor_id = "dungeon";
   frame_config.automation_prefix = "Dungeon/Workbench";
   frame_config.show_top_bar = false;
+  frame_config.compact_sidebars = true;
   frame_config.default_left_width_em = kBrowserWidthEm;
   frame_config.default_right_width_em = kInspectorWidthEm;
   frame_config.min_sidebar_width_em = 14.0f;

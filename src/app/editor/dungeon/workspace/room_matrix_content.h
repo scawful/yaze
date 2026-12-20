@@ -191,11 +191,11 @@ class RoomMatrixContent : public WindowContent {
       return;
     }
     if (ImGui::BeginTabBar("##RoomMatrixScope")) {
-      if (ImGui::BeginTabItem(tr("Original Rooms"))) {
+      if (ImGui::BeginTabItem(tr("Original"))) {
         DrawGrid(rom, 0, std::min(count, base_count));
         ImGui::EndTabItem();
       }
-      if (ImGui::BeginTabItem(tr("Expanded Rooms"))) {
+      if (ImGui::BeginTabItem(tr("Expanded"))) {
         if (v2)
           DrawSplitRoomMatrix(*rom);
         else
@@ -230,10 +230,12 @@ class RoomMatrixContent : public WindowContent {
       }
       const float height = std::max(1.0f, ImGui::GetContentRegionAvail().y);
       preview_height = std::min(
-          requested_preview_height_,
+          show_room_preview_ ? requested_preview_height_ : 0.0f,
           std::max(0.0f, height - 64.0f - ImGui::GetStyle().ItemSpacing.y));
       const float grid_height = std::max(
-          1.0f, height - preview_height - ImGui::GetStyle().ItemSpacing.y);
+          1.0f,
+          height - preview_height -
+              (preview_height > 0.0f ? ImGui::GetStyle().ItemSpacing.y : 0.0f));
       if (!ImGui::BeginChild("##RoomMatrixGrid", ImVec2(0, grid_height),
                              ImGuiChildFlags_None)) {
         ImGui::EndChild();
@@ -265,7 +267,10 @@ class RoomMatrixContent : public WindowContent {
     const float grid_height =
         kRoomsPerCol * cell_size + kCellSpacing * (kRoomsPerCol - 1);
     const float x_offset = std::max(0.0f, (panel_width - grid_width) * 0.5f);
-    const float y_offset = std::max(0.0f, (panel_height - grid_height) * 0.5f);
+    const float y_offset =
+        fixed_preview_mode_
+            ? 0.0f
+            : std::max(0.0f, (panel_height - grid_height) * 0.5f);
 
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     const ImVec2 grid_origin = ImGui::GetCursorScreenPos();
@@ -458,7 +463,9 @@ class RoomMatrixContent : public WindowContent {
           });
 
           // Tooltip with room info and thumbnail preview
-          if (cell_hovered && !fixed_preview_mode_) {
+          if (cell_hovered &&
+              (!fixed_preview_mode_ ||
+               (preview_height <= 0 && ImGui::GetIO().KeyAlt))) {
             ImGui::BeginTooltip();
             // Use project-aware room label when available.
             ImGui::Text("%s",
@@ -527,6 +534,13 @@ class RoomMatrixContent : public WindowContent {
     ImGui::SetCursorScreenPos(grid_origin);
     ImGui::Dummy(ImVec2(panel_width, grid_height + y_offset));
     if (fixed_preview_mode_) {
+      if (preview_height <= 0.0f &&
+          ImGui::GetContentRegionAvail().y >= ImGui::GetTextLineHeight()) {
+        ImGui::TextDisabled(
+            "%03X  %s", preview_room_id_,
+            dungeon_project_labels::GetRoomLabel(project_, preview_room_id_)
+                .c_str());
+      }
       ImGui::EndChild();
       DrawFixedPreview(preview_height);
     }
@@ -779,6 +793,7 @@ class RoomMatrixContent : public WindowContent {
   std::optional<DungeonRoomDocument> hover_preview_document_;
   int preview_room_id_ = -1;
   int preview_owner_id_ = -1;
+  bool show_room_preview_ = false;
   bool full_palette_ = false;
   bool fixed_preview_mode_ = false;
   float requested_preview_height_ = 144.0f;
@@ -805,7 +820,9 @@ class RoomMatrixContent : public WindowContent {
     gui::AutoRegisterLastItem("button", "Room matrix options");
     if (ImGui::IsItemHovered()) {
       ImGui::BeginTooltip();
-      ImGui::TextUnformatted(tr("Room colors and census"));
+      ImGui::TextUnformatted(tr("Room matrix options"));
+      if (fixed_preview_mode_ && !show_room_preview_)
+        ImGui::TextDisabled("%s", tr("Hold Alt over a room to preview it."));
       ImGui::TextDisabled("%d loaded rooms",
                           rooms_ ? static_cast<int>(rooms_->LoadedCount())
                                  : active_rooms_->Size);
@@ -817,6 +834,12 @@ class RoomMatrixContent : public WindowContent {
       ImGui::EndTooltip();
     }
     if (ImGui::BeginPopup("##MatrixOptionsPopup")) {
+      if (fixed_preview_mode_) {
+        ImGui::Checkbox(tr("Room preview"), &show_room_preview_);
+        gui::AutoRegisterLastItem("checkbox", "Room preview");
+        ImGui::SetItemTooltip(
+            "%s", tr("Hold Alt over a room for a temporary preview."));
+      }
       ImGui::Checkbox(tr("Full palette colors"), &full_palette_);
       ImGui::TextDisabled("Open rooms are underlined in muted mode.");
       ImGui::TextUnformatted("Accent outline: current room");

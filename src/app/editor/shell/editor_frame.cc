@@ -480,7 +480,8 @@ bool EditorFrameState::SetViewVisible(const std::string& id, bool visible) {
 EditorFrameDrawResult DrawEditorViewStack(
     const char* stack_id, std::string_view automation_prefix,
     std::vector<EditorViewSpec*>& side_specs, EditorFrameState& state,
-    const std::function<void()>& on_reset_layout, float max_preferred_em) {
+    const std::function<void()>& on_reset_layout, float max_preferred_em,
+    bool compact_headers) {
   EditorFrameDrawResult result;
   if (side_specs.empty()) {
     return result;
@@ -514,8 +515,11 @@ EditorFrameDrawResult DrawEditorViewStack(
 
   const float avail_y = ImGui::GetContentRegionAvail().y -
                         spacing * static_cast<float>(std::max(0, open_count));
+  const float header_padding =
+      compact_headers ? std::min(style.FramePadding.y, gui::ScaledPx(2.0f))
+                      : style.FramePadding.y;
   const EditorViewStackLayout stack_layout = ResolveEditorViewStackHeights(
-      inputs, avail_y, em, ImGui::GetFrameHeight() + spacing,
+      inputs, avail_y, em, em + 2 * header_padding + spacing,
       splitter_h + spacing);
 
   bool deferred_reset_invoke = false;
@@ -535,8 +539,24 @@ EditorFrameDrawResult DrawEditorViewStack(
 
       const std::string header_label = spec->title + "###header";
       ImGui::SetNextItemOpen(inputs[i].open, ImGuiCond_Always);
-      const bool open_next = ImGui::CollapsingHeader(
-          header_label.c_str(), ImGuiTreeNodeFlags_AllowOverlap);
+      bool open_next;
+      {
+        // Keep the full collapse, drag and context-menu target. Scope the
+        // flat styling to the header so embedded controls retain their theme.
+        std::optional<gui::StyleVarGuard> padding;
+        std::optional<gui::StyleVarGuard> border;
+        std::optional<gui::StyleColorGuard> background;
+        if (compact_headers) {
+          padding.emplace(ImGuiStyleVar_FramePadding,
+                          ImVec2(style.FramePadding.x, header_padding));
+          border.emplace(ImGuiStyleVar_FrameBorderSize, 0.0f);
+          ImVec4 clear = style.Colors[ImGuiCol_Header];
+          clear.w = 0.0f;
+          background.emplace(ImGuiCol_Header, clear);
+        }
+        open_next = ImGui::CollapsingHeader(header_label.c_str(),
+                                            ImGuiTreeNodeFlags_AllowOverlap);
+      }
       const ImVec2 header_min = ImGui::GetItemRectMin();
       const ImVec2 header_max = ImGui::GetItemRectMax();
       {
@@ -641,7 +661,7 @@ EditorFrameDrawResult DrawEditorViewStack(
         const float x = max.x - style.FramePadding.x - text_w;
         if (x > title_end + style.ItemInnerSpacing.x) {
           ImGui::GetWindowDrawList()->AddText(
-              ImVec2(x, min.y + style.FramePadding.y),
+              ImVec2(x, min.y + header_padding),
               ImGui::GetColorU32(ImGuiCol_TextDisabled), spec->summary.c_str());
         }
       }
@@ -826,7 +846,7 @@ EditorFrameDrawResult DrawEditorFrame(const EditorFrameConfig& config,
   std::vector<EditorViewSpec*> right_views;
   for (auto& spec : views) {
     const auto& runtime = state.views[spec.id];
-    if (!runtime.visible) {
+    if (!spec.available || !runtime.visible) {
       continue;
     }
     if (runtime.side == EditorFrameSide::kLeft) {
@@ -886,15 +906,18 @@ EditorFrameDrawResult DrawEditorFrame(const EditorFrameConfig& config,
     }
   };
 
+  const ImGuiChildFlags sidebar_flags =
+      config.compact_sidebars ? ImGuiChildFlags_AlwaysUseWindowPadding
+                              : ImGuiChildFlags_Borders;
   // 2. Left View Stack
   if (render_left) {
     if (ImGui::BeginChild("##EditorFrameLeft", ImVec2(left_w, body_h),
-                          ImGuiChildFlags_Borders,
+                          sidebar_flags,
                           ImGuiWindowFlags_NoScrollbar |
                               ImGuiWindowFlags_NoScrollWithMouse)) {
-      const auto left_res =
-          DrawEditorViewStack("Left", config.automation_prefix, left_views,
-                              state, reset_cb, config.max_preferred_em);
+      const auto left_res = DrawEditorViewStack(
+          "Left", config.automation_prefix, left_views, state, reset_cb,
+          config.max_preferred_em, config.compact_sidebars);
       result.layout_changed |= left_res.layout_changed;
       result.layout_dirty_on_release |= left_res.layout_dirty_on_release;
       result.reset_requested |= left_res.reset_requested;
@@ -966,12 +989,12 @@ EditorFrameDrawResult DrawEditorFrame(const EditorFrameConfig& config,
     ImGui::SameLine();
 
     if (ImGui::BeginChild("##EditorFrameRight", ImVec2(right_w, body_h),
-                          ImGuiChildFlags_Borders,
+                          sidebar_flags,
                           ImGuiWindowFlags_NoScrollbar |
                               ImGuiWindowFlags_NoScrollWithMouse)) {
-      const auto right_res =
-          DrawEditorViewStack("Right", config.automation_prefix, right_views,
-                              state, reset_cb, config.max_preferred_em);
+      const auto right_res = DrawEditorViewStack(
+          "Right", config.automation_prefix, right_views, state, reset_cb,
+          config.max_preferred_em, config.compact_sidebars);
       result.layout_changed |= right_res.layout_changed;
       result.layout_dirty_on_release |= right_res.layout_dirty_on_release;
       result.reset_requested |= right_res.reset_requested;

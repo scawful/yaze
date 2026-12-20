@@ -95,6 +95,8 @@ struct EditorViewSpec {
   float min_em = 3.0f;
   ImGuiWindowFlags body_flags = ImGuiWindowFlags_None;
   std::function<void(float body_height)> draw_body;
+  // Transient absence must not overwrite the user's visibility or order.
+  bool available = true;
 };
 
 struct EditorFrameConfig {
@@ -117,6 +119,7 @@ struct EditorFrameConfig {
   float max_sidebar_width_em = 36.0f;
   float max_preferred_em = 60.0f;
   bool show_top_bar = true;
+  bool compact_sidebars = false;
   ImGuiWindowFlags center_flags = ImGuiWindowFlags_None;
 };
 
@@ -149,7 +152,7 @@ EditorFrameDrawResult DrawEditorViewStack(
     const char* stack_id, std::string_view automation_prefix,
     std::vector<EditorViewSpec*>& side_specs, EditorFrameState& state,
     const std::function<void()>& on_reset_layout = {},
-    float max_preferred_em = 60.0f);
+    float max_preferred_em = 60.0f, bool compact_headers = false);
 
 // Draws the unified non-docked editor frame (top bar, left stack, center
 // document area, right stack, optional bottom bar) inside the current window.
