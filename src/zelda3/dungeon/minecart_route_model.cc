@@ -1092,33 +1092,35 @@ MinecartNetworkModel BuildMinecartNetworkModel(
       continue;
     }
     std::set<int> visited_rooms;
+    std::map<int, MinecartRoadblockInfo> contacted;
     std::set<int> competing;
     visited_rooms.insert(summary.home_dock->room_id);
 
-    // Collect switches reachable on any branch (try base mask 0 + single-bit
-    // toggles for room/network channels, up to 4 masks if switches exist).
+    // Cover all combinations for small networks, then single-channel
+    // alternatives for larger ones to keep interactive analysis bounded.
     std::vector<uint32_t> masks = {0};
     for (const auto& [ch_id, ch] : model.channels) {
-      if (ch_id >= 0 && ch_id < 32 && masks.size() < 8) {
-        masks.push_back(1u << ch_id);
+      if (ch_id < 0 || ch_id >= 32) continue;
+      const size_t count = model.channels.size() <= 4 ? masks.size() : 1;
+      for (size_t i = 0; i < count; ++i) {
+        masks.push_back(masks[i] | (1u << ch_id));
       }
     }
-    for (uint32_t mask : masks) {
-      MinecartRideTraceOptions opts;
-      opts.start_room_id = summary.home_dock->room_id;
-      opts.start_tile_x = summary.home_dock->tile_x;
-      opts.start_tile_y = summary.home_dock->tile_y;
-      opts.start_dir = summary.home_dock->depart_dir;
-      opts.start_floor = (summary.home_dock->layer == 1) ? 1 : 0;
-      opts.route_id = route_id;
-      opts.switch_channel_mask = mask;
-      for (const auto& [r_id, r_view] : model.rooms) {
-        for (const auto& rb : r_view.roadblocks) {
-          opts.rubble_states[{r_id, rb.object_index}] =
-              RubbleSimState::kCleared;
-        }
-      }
+    auto audit_leg = [&](MinecartRideTraceOptions& opts) {
+      // Only a wheel contact can park the cart. Clear each actual hit in
+      // simulation, then trace again to discover stops behind the first.
       MinecartRideTraceResult trace = TraceMinecartRide(model, opts);
+      while (trace.blocking_rubble) {
+        const auto& rb = *trace.blocking_rubble;
+        contacted.try_emplace(rb.room_id, rb);
+        if (!opts.rubble_states
+                 .emplace(std::make_pair(rb.room_id, rb.object_index),
+                          RubbleSimState::kCleared)
+                 .second) {
+          break;
+        }
+        trace = TraceMinecartRide(model, opts);
+      }
       for (const auto& step : trace.steps) {
         visited_rooms.insert(step.room_id);
       }
@@ -1133,6 +1135,28 @@ MinecartNetworkModel BuildMinecartNetworkModel(
             }
           }
         }
+      }
+      return trace;
+    };
+    for (uint32_t mask : masks) {
+      MinecartRideTraceOptions opts;
+      opts.start_room_id = summary.home_dock->room_id;
+      opts.start_tile_x = summary.home_dock->tile_x;
+      opts.start_tile_y = summary.home_dock->tile_y;
+      opts.start_dir = summary.home_dock->depart_dir;
+      opts.start_floor = (summary.home_dock->layer == 1) ? 1 : 0;
+      opts.route_id = route_id;
+      opts.switch_channel_mask = mask;
+      const auto out = audit_leg(opts);
+      if (out.outcome == MinecartRideOutcome::kReachedDock) {
+        // Depart using the arrival stop's own direction. Preserve cleared
+        // rubble and the switch state for this return trip.
+        opts.start_room_id = out.end_room_id;
+        opts.start_tile_x = out.end_tile_x;
+        opts.start_tile_y = out.end_tile_y;
+        opts.start_floor = out.end_floor;
+        opts.start_dir = kMinecartDirNone;
+        audit_leg(opts);
       }
     }
 
@@ -1154,14 +1178,15 @@ MinecartNetworkModel BuildMinecartNetworkModel(
       }
       // A room containing rubble where Link can abandon a cart mid-route
       // needs a placement with this route's ID so custody restores on re-entry.
-      if (!r_view->roadblocks.empty() && !has_restoration_dock) {
+      const auto hit = contacted.find(r_id);
+      if (hit != contacted.end() && !has_restoration_dock) {
         summary.missing_restoration_rooms.push_back(r_id);
         model.network_findings.push_back(MinecartAuditFinding{
             .code = "missing_restoration_dock",
             .severity = MinecartAuditSeverity::kError,
             .room_id = r_id,
-            .x = r_view->roadblocks.front().tile_x,
-            .y = r_view->roadblocks.front().tile_y,
+            .x = hit->second.tile_x,
+            .y = hit->second.tile_y,
             .message = absl::StrFormat(
                 "Route %d traverses loose rubble in 0x%03X without a $A3 "
                 "placement for route %d",
@@ -1219,6 +1244,14 @@ MinecartRideTraceResult TraceMinecartRide(
     return result;
   }
 
+  // Arrival bumpers can sit between the normal 16px rail samples.
+  // Keep their exact character coordinate for the first departure.
+  if (InGrid(opts.start_tile_x, opts.start_tile_y) &&
+      IsStopTile(start_room->RailTileAt(opts.start_tile_x, opts.start_tile_y,
+                                        floor))) {
+    tx = opts.start_tile_x;
+    ty = opts.start_tile_y;
+  }
   if (dir == kMinecartDirNone) {
     dir = LookupStopDeparture(start_room->RailTileAt(tx, ty, floor));
   }
@@ -1381,7 +1414,13 @@ MinecartRideTraceResult TraceMinecartRide(
         }
         dir = next_dir;
       } else {
-        const uint8_t resolved_dir = InferNeighborStepDir(
+        const bool manual = cur_tile == 0xB6 ||
+                            (cur_tile >= 0xBB && cur_tile <= 0xBE);
+        const bool turn = manual && room_id == opts.turn_room &&
+                          tx == opts.turn_x && ty == opts.turn_y &&
+                          opts.turn_dir != OppositeMinecartDir(dir) &&
+                          (MinecartCollisionTileDirMask(cur_tile) & opts.turn_dir);
+        const uint8_t resolved_dir = turn ? opts.turn_dir : InferNeighborStepDir(
             *room_view, tx, ty, floor, cur_tile, dir, false);
         if (resolved_dir == kMinecartDirNone) {
           result.outcome = MinecartRideOutcome::kDerailOrDeadEnd;
@@ -1431,7 +1470,9 @@ MinecartRideTraceResult TraceMinecartRide(
     }
 
     // Check competing parked dock ahead on the lane (excluding our start tile).
-    const auto [dx, dy] = DirStepDelta(dir, 2);
+    const bool half_step = step_idx == 0 &&
+        ((dir == kMinecartDirEast || dir == kMinecartDirWest) ? tx & 1 : ty & 1);
+    const auto [dx, dy] = DirStepDelta(dir, half_step ? 1 : 2);
     const int ntx = tx + dx;
     const int nty = ty + dy;
 

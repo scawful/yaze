@@ -209,6 +209,11 @@ struct MinecartRideTraceOptions {
   // Map of (room_id, object_index) -> simulated rubble state.
   std::map<std::pair<int, size_t>, RubbleSimState> rubble_states;
   int max_steps = 512;
+  // Optional D-pad choice on a manual junction, never serialized.
+  int turn_room = -1;
+  int turn_x = -1;
+  int turn_y = -1;
+  uint8_t turn_dir = kMinecartDirNone;
 };
 
 struct MinecartRideStep {

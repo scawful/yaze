@@ -1,6 +1,7 @@
 #include "zelda3/dungeon/minecart_route_model.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
@@ -222,6 +223,99 @@ TEST(MinecartRouteModelTest,
   auto blocked = TraceMinecartRide(network, opts);
   EXPECT_EQ(blocked.outcome, MinecartRideOutcome::kBlockedByRubble);
   EXPECT_EQ(blocked.end_room_id, 0x99);
+
+  // Same route and room, but the rubble is beside the track.
+  room_b.objects.pop_back();
+  room_b.objects.emplace_back(kMinecartLooseRubbleObjectId, 54, 4,
+                              kMinecartLooseRubbleSubtype, 0);
+  auto clear = BuildMinecartNetworkModel({room_a, room_b}, starts);
+  ASSERT_NE(clear.FindRoute(10), nullptr);
+  EXPECT_TRUE(clear.FindRoute(10)->missing_restoration_rooms.empty());
+  EXPECT_EQ(TraceMinecartRide(clear, opts).outcome,
+            MinecartRideOutcome::kReachedDock);
+
+  // Report the contacted object even when another one is listed first.
+  room_b.objects.emplace_back(kMinecartLooseRubbleObjectId, 46, 4,
+                              kMinecartLooseRubbleSubtype, 0);
+  auto mixed = BuildMinecartNetworkModel({room_a, room_b}, starts);
+  ASSERT_NE(mixed.FindRoute(10), nullptr);
+  EXPECT_THAT(mixed.FindRoute(10)->missing_restoration_rooms, ElementsAre(0x99));
+  bool found = false;
+  for (const auto& issue : mixed.network_findings) {
+    if (issue.code == "missing_restoration_dock") {
+      EXPECT_EQ(issue.x, 46);
+      found = true;
+    }
+  }
+  EXPECT_TRUE(found);
+}
+
+TEST(MinecartRouteModelTest, HalfCellStopKeepsExactDeparture) {
+  MinecartRoomInput room;
+  room.room_id = 0x77;
+  room.objects.emplace_back(0x5A, 14, 10, 6, 0);
+  room.custom_collision.SetOverride(11 * 64 + 14, 0xB7);
+  room.custom_collision.SetOverride(22 * 64 + 14, 0xB8);
+  auto network = BuildMinecartNetworkModel({room});
+  MinecartRideTraceOptions opts;
+  opts.start_room_id = room.room_id;
+  opts.start_tile_x = 14;
+  opts.start_tile_y = 11;
+  const auto ride = TraceMinecartRide(network, opts);
+  ASSERT_EQ(ride.outcome, MinecartRideOutcome::kReachedDock);
+  ASSERT_GE(ride.steps.size(), 2u);
+  EXPECT_EQ(ride.steps.front().tile_y, 11);
+  EXPECT_EQ(ride.steps[1].tile_y, 12);
+  EXPECT_EQ(ride.end_tile_y, 22);
+}
+
+TEST(MinecartRouteModelTest, OracleRouteThreeSwitchAndReturn) {
+  const char* path = std::getenv("YAZE_TEST_ROM_OOS_ROUTE3");
+  if (!path || !*path) GTEST_SKIP() << "Requires Oracle route 3 layout";
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(path).ok());
+  const auto network = BuildMinecartNetworkModel(
+      BuildMinecartRoomInputsFromRom(&rom, {0x77, 0x87, 0x88, 0x97}));
+  const auto* route = network.FindRoute(3);
+  ASSERT_NE(route, nullptr);
+  ASSERT_TRUE(route->home_dock);
+  const auto& dock = *route->home_dock;
+  EXPECT_THAT(route->missing_restoration_rooms, IsEmpty());
+  for (unsigned mask : {0u, 4u}) {
+    SCOPED_TRACE(mask);
+    MinecartRideTraceOptions opts;
+    opts.start_room_id = dock.room_id;
+    opts.start_tile_x = dock.tile_x;
+    opts.start_tile_y = dock.tile_y;
+    opts.start_floor = dock.layer;
+    opts.route_id = 3;
+    opts.switch_channel_mask = mask;
+    const auto out = TraceMinecartRide(network, opts);
+    ASSERT_EQ(out.outcome, MinecartRideOutcome::kReachedDock);
+    EXPECT_EQ(out.end_room_id, mask ? 0x97 : 0x77);
+    opts.start_room_id = out.end_room_id;
+    opts.start_tile_x = out.end_tile_x;
+    opts.start_tile_y = out.end_tile_y;
+    opts.start_floor = out.end_floor;
+    if (mask) {
+      const auto straight = TraceMinecartRide(network, opts);
+      EXPECT_EQ(straight.outcome, MinecartRideOutcome::kReachedDock);
+      EXPECT_EQ(straight.end_room_id, 0x87);
+      EXPECT_EQ(straight.end_tile_x, 48);
+      EXPECT_EQ(straight.end_tile_y, 48);
+      opts.turn_room = 0x87;
+      opts.turn_x = 44;
+      opts.turn_y = 48;
+      opts.turn_dir = kMinecartDirNorth;
+    }
+    const auto back = TraceMinecartRide(network, opts);
+    ASSERT_FALSE(back.steps.empty());
+    EXPECT_EQ(back.steps.front().tile_y, out.end_tile_y);
+    EXPECT_EQ(back.outcome, MinecartRideOutcome::kReachedDock);
+    EXPECT_EQ(back.end_room_id, dock.room_id);
+    EXPECT_EQ(back.end_tile_x, dock.tile_x);
+    EXPECT_EQ(back.end_tile_y, dock.tile_y);
+  }
 }
 
 TEST(MinecartEditOpsTest, AttachAndMoveReturnDockPreserveOrderAndStarts) {

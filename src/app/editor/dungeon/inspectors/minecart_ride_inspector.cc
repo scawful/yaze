@@ -66,6 +66,7 @@ uint64_t ComputeRoomSetSignature(DungeonRoomStore* rooms, int focus_room_id,
       mix(static_cast<uint64_t>(s.id()) | (static_cast<uint64_t>(s.x()) << 8) |
           (static_cast<uint64_t>(s.y()) << 16) |
           (static_cast<uint64_t>(s.subtype()) << 24) |
+          (static_cast<uint64_t>(s.layer()) << 33) |
           (static_cast<uint64_t>(s.deleted() ? 1 : 0) << 32));
     }
     for (const auto& o : r->GetTileObjects()) {
@@ -210,7 +211,7 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
                       uint8_t start_dir, int start_floor, int route_id,
                       const char* label) {
   auto& state = viewer.minecart_ride_state();
-  const auto* room_view = network.FindRoom(start_room_id);
+  bool refresh = false;
 
   // Switch previews affecting this network.
   if (!network.channels.empty()) {
@@ -219,62 +220,57 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
       if (ch_id < 0 || ch_id >= 32) {
         continue;
       }
-      ImGui::SameLine();
       bool on = (state.preview_switch_mask >> ch_id) & 1u;
       std::string tag = absl::StrFormat("Ch %d##sw_prev_%d", ch_id, ch_id);
+      const float width = ImGui::CalcTextSize(tag.c_str(), nullptr, true).x +
+                          ImGui::GetFrameHeight() +
+                          ImGui::GetStyle().ItemInnerSpacing.x;
+      if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <=
+          ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x) {
+        ImGui::SameLine();
+      }
       if (ImGui::Checkbox(tag.c_str(), &on)) {
         if (on) {
           state.preview_switch_mask |= (1u << ch_id);
         } else {
           state.preview_switch_mask &= ~(1u << ch_id);
         }
-        state.active_trace.reset();
+        refresh = true;
       }
     }
   }
 
-  // Rubble simulation toggles for roadblocks in current or connected rooms.
-  std::vector<zelda3::MinecartRoadblockInfo> visible_rubble;
-  if (room_view) {
-    visible_rubble.insert(visible_rubble.end(), room_view->roadblocks.begin(),
-                          room_view->roadblocks.end());
-  }
-  if (!visible_rubble.empty()) {
+  // Switches and simulated rubble apply to the leg currently on the canvas.
+  // The original test button always restarts at the selected dock.
+  if (state.active_trace && state.active_trace->blocking_rubble) {
+    const auto& rb = *state.active_trace->blocking_rubble;
     if (ImGui::Button("Step: Clear next rubble")) {
-      // Run trace right now and advance the blocking rubble if stopped by it.
-      zelda3::MinecartRideTraceOptions opts;
+      state.preview_rubble_states[{rb.room_id, rb.object_index}] =
+          zelda3::RubbleSimState::kCleared;
+      refresh = true;
+    }
+  }
+  if (!state.preview_rubble_states.empty() && ImGui::Button("Reset rubble")) {
+    state.preview_rubble_states.clear();
+    refresh = true;
+  }
+  const bool restart = workbench::DrawActionButton(label, ImVec2(-1, 0));
+  if (restart || refresh) {
+    zelda3::MinecartRideTraceOptions opts;
+    if (!restart && state.active_trace && !state.active_trace->steps.empty()) {
+      const auto& first = state.active_trace->steps.front();
+      opts.start_room_id = first.room_id;
+      opts.start_tile_x = first.tile_x;
+      opts.start_tile_y = first.tile_y;
+      opts.start_dir = first.dir;
+      opts.start_floor = first.floor;
+    } else {
       opts.start_room_id = start_room_id;
       opts.start_tile_x = start_x;
       opts.start_tile_y = start_y;
       opts.start_dir = start_dir;
       opts.start_floor = start_floor;
-      opts.route_id = route_id;
-      opts.switch_channel_mask = state.preview_switch_mask;
-      opts.rubble_states = state.preview_rubble_states;
-      auto res = zelda3::TraceMinecartRide(network, opts);
-      if (res.blocking_rubble) {
-        state.preview_rubble_states[{res.blocking_rubble->room_id,
-                                     res.blocking_rubble->object_index}] =
-            zelda3::RubbleSimState::kCleared;
-      }
-      opts.rubble_states = state.preview_rubble_states;
-      state.active_trace = zelda3::TraceMinecartRide(network, opts);
-      state.has_switch_branches = false;
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Reset rubble")) {
-      state.preview_rubble_states.clear();
-      state.active_trace.reset();
-    }
-  }
-
-  if (workbench::DrawActionButton(label, ImVec2(-1, 0))) {
-    zelda3::MinecartRideTraceOptions opts;
-    opts.start_room_id = start_room_id;
-    opts.start_tile_x = start_x;
-    opts.start_tile_y = start_y;
-    opts.start_dir = start_dir;
-    opts.start_floor = start_floor;
     opts.route_id = route_id;
     opts.switch_channel_mask = state.preview_switch_mask;
     opts.rubble_states = state.preview_rubble_states;
@@ -287,6 +283,60 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
     ImGui::TextWrapped("%s in room 0x%03X (%d,%d) after %zu step(s).",
                        OutcomeFriendlyText(tr.outcome), tr.end_room_id,
                        tr.end_tile_x, tr.end_tile_y, tr.steps.size());
+    // A three-way junction can send the cart to a different bumper even
+    // with the same switch state. Offer one D-pad change on this leg.
+    for (const auto& step : tr.steps) {
+      if (step.rail_tile != 0xB6 &&
+          (step.rail_tile < 0xBB || step.rail_tile > 0xBE)) continue;
+      const auto ports = zelda3::MinecartCollisionTileDirMask(step.rail_tile);
+      for (uint8_t dir : {zelda3::kMinecartDirNorth, zelda3::kMinecartDirSouth,
+                          zelda3::kMinecartDirWest, zelda3::kMinecartDirEast}) {
+        if (!(ports & dir) || dir == step.dir ||
+            dir == zelda3::OppositeMinecartDir(step.dir)) continue;
+        gui::IdScope id(static_cast<int>(&step - tr.steps.data()));
+        const auto turn = absl::StrFormat("Try %s at %03X (%d,%d)",
+            zelda3::MinecartDirName(dir), step.room_id, step.tile_x, step.tile_y);
+        if (ImGui::SmallButton(turn.c_str())) {
+          const auto& first = tr.steps.front();
+          zelda3::MinecartRideTraceOptions choice;
+          choice.start_room_id = first.room_id;
+          choice.start_tile_x = first.tile_x;
+          choice.start_tile_y = first.tile_y;
+          choice.start_floor = first.floor;
+          choice.start_dir = first.dir;
+          choice.route_id = route_id;
+          choice.switch_channel_mask = state.preview_switch_mask;
+          choice.rubble_states = state.preview_rubble_states;
+          choice.turn_room = step.room_id;
+          choice.turn_x = step.tile_x;
+          choice.turn_y = step.tile_y;
+          choice.turn_dir = dir;
+          state.active_trace = zelda3::TraceMinecartRide(network, choice);
+          return;
+        }
+      }
+    }
+    if (tr.outcome == zelda3::MinecartRideOutcome::kReachedDock) {
+      const auto* destination = network.FindRoom(tr.end_room_id);
+      const bool placed = destination && std::any_of(
+          destination->docks.begin(), destination->docks.end(),
+          [route_id](const auto& dock) { return dock.route_id == route_id; });
+      ImGui::TextWrapped("%s Re-entry is unverified.",
+                         placed ? "Same route placed in this room."
+                                : "No matching cart placed in this room.");
+      if (ImGui::Button("Preview return from this stop")) {
+        zelda3::MinecartRideTraceOptions back;
+        back.start_room_id = tr.end_room_id;
+        back.start_tile_x = tr.end_tile_x;
+        back.start_tile_y = tr.end_tile_y;
+        back.start_floor = tr.end_floor;
+        back.route_id = route_id;
+        back.switch_channel_mask = state.preview_switch_mask;
+        back.rubble_states = state.preview_rubble_states;
+        state.active_trace = zelda3::TraceMinecartRide(network, back);
+        return;
+      }
+    }
     if (tr.blocking_rubble) {
       const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
       ImGui::TextColored(
