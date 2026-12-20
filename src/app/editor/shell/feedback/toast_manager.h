@@ -102,6 +102,19 @@ class ToastManager {
     return &toasts_[index];
   }
 
+  // Collapse intermediate steps of a synchronous action into its final
+  // confirmation. Keep history, actionable notices, and earlier messages.
+  void DismissProgressSuccessesSince(size_t first) {
+    if (first >= toasts_.size())
+      return;
+    toasts_.erase(std::remove_if(toasts_.begin() + first, toasts_.end(),
+                                 [](const Toast& toast) {
+                                   return toast.type == ToastType::kSuccess &&
+                                          !toast.on_action;
+                                 }),
+                  toasts_.end());
+  }
+
   void Draw() {
     if (toasts_.empty())
       return;

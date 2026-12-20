@@ -449,10 +449,6 @@ void ProjectManager::CancelPendingProject() {
     pending_rom_selection_ = false;
     pending_template_name_.clear();
     current_project_ = project::YazeProject();
-
-    if (toast_manager_) {
-      toast_manager_->Show("Project creation cancelled", ToastType::kInfo);
-    }
   }
 }
 

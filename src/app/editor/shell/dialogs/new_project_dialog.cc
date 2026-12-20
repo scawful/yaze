@@ -1,6 +1,7 @@
 #include "app/editor/shell/dialogs/new_project_dialog.h"
 #include "util/i18n/tr.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -105,7 +106,7 @@ NewProjectDialog::ValidationResult NewProjectDialog::ValidateInputs(
     result.rom_valid = false;
   } else {
     std::error_code ec;
-    result.rom_valid = std::filesystem::exists(trimmed_rom, ec) && !ec;
+    result.rom_valid = std::filesystem::is_regular_file(trimmed_rom, ec) && !ec;
   }
   result.name_valid = !trimmed_name.empty();
   result.can_create = result.rom_valid && result.name_valid;
@@ -113,7 +114,7 @@ NewProjectDialog::ValidationResult NewProjectDialog::ValidateInputs(
   if (!result.rom_valid && trimmed_rom.empty()) {
     result.reason = "Select an existing source ROM to continue";
   } else if (!result.rom_valid) {
-    result.reason = "Source ROM path does not exist";
+    result.reason = "Choose an existing ROM file";
   } else if (!result.name_valid) {
     result.reason = "Enter a project name to continue";
   }
@@ -154,8 +155,15 @@ void NewProjectDialog::Reset() {
 }
 
 void NewProjectDialog::ApplyTemplateSelection(const std::string& name) {
-  const int new_index = FindTemplateIndex(name);
-  selected_template_ = new_index;
+  const bool using_suggestion =
+      std::strcmp(project_name_buffer_, kTemplates[selected_template_].name) ==
+      0;
+  selected_template_ = FindTemplateIndex(name);
+  if (using_suggestion) {
+    std::snprintf(project_name_buffer_, sizeof(project_name_buffer_), "%s",
+                  kTemplates[selected_template_].name);
+  }
+  status_message_.clear();
 }
 
 bool NewProjectDialog::Draw() {
@@ -168,7 +176,9 @@ bool NewProjectDialog::Draw() {
     just_opened_ = false;
   }
 
-  ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_Appearing);
+  ImGui::SetNextWindowSize(
+      ImVec2(std::min(620.0f, ImGui::GetMainViewport()->WorkSize.x * 0.95f), 0),
+      ImGuiCond_Always);
   if (!ImGui::BeginPopupModal(kPopupId, nullptr,
                               ImGuiWindowFlags_AlwaysAutoResize |
                                   ImGuiWindowFlags_NoSavedSettings)) {
@@ -213,7 +223,7 @@ bool NewProjectDialog::Draw() {
       const std::string label =
           absl::StrFormat("%s  %s", kTemplates[i].icon, kTemplates[i].name);
       if (ImGui::Selectable(label.c_str(), selected)) {
-        selected_template_ = i;
+        ApplyTemplateSelection(kTemplates[i].id);
       }
       if (selected)
         ImGui::SetItemDefaultFocus();
@@ -256,6 +266,8 @@ bool NewProjectDialog::Draw() {
                        ImGuiInputTextFlags_EnterReturnsTrue)) {
     submit_requested = true;
   }
+  if (ImGui::IsItemEdited())
+    status_message_.clear();
   ImGui::SameLine();
   if (ImGui::Button(
           absl::StrFormat("%s Browse…", ICON_MD_FOLDER_OPEN).c_str())) {
@@ -280,6 +292,8 @@ bool NewProjectDialog::Draw() {
                        ImGuiInputTextFlags_EnterReturnsTrue)) {
     submit_requested = true;
   }
+  if (ImGui::IsItemEdited())
+    status_message_.clear();
   {
     gui::StyleColorGuard text_guard(ImGuiCol_Text, text_secondary);
     ImGui::TextWrapped(tr(
@@ -345,20 +359,16 @@ bool NewProjectDialog::Draw() {
     return false;
   }
 
-  // Inline validation hint — more discoverable than a disabled button alone.
-  if (!can_create) {
-    ImGui::SameLine();
-    const ImVec4 warn = gui::ConvertColorToImVec4(
-        gui::ThemeManager::Get().GetCurrentTheme().warning);
-    gui::StyleColorGuard warn_guard(ImGuiCol_Text, warn);
-    ImGui::TextUnformatted(
-        absl::StrFormat("%s %s", ICON_MD_WARNING, validation.reason).c_str());
-  } else if (!status_message_.empty()) {
-    ImGui::SameLine();
-    gui::StyleColorGuard err_guard(ImGuiCol_Text, gui::GetErrorColor());
-    ImGui::TextUnformatted(
-        absl::StrFormat("%s %s", ICON_MD_ERROR_OUTLINE, status_message_)
-            .c_str());
+  // Keep longer errors inside the form, including after a template retry.
+  if (!can_create || !status_message_.empty()) {
+    const auto color =
+        !can_create ? gui::ConvertColorToImVec4(
+                          gui::ThemeManager::Get().GetCurrentTheme().warning)
+                    : gui::GetErrorColor();
+    gui::StyleColorGuard guard(ImGuiCol_Text, color);
+    ImGui::TextWrapped(
+        "%s %s", !can_create ? ICON_MD_WARNING : ICON_MD_ERROR_OUTLINE,
+        !can_create ? validation.reason.c_str() : status_message_.c_str());
   }
 
   ImGui::EndPopup();

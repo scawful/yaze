@@ -12,6 +12,7 @@
 #include "app/editor/shell/dialogs/editor_selection_dialog.h"
 #include "app/editor/shell/dialogs/new_project_dialog.h"
 #include "app/editor/shell/dialogs/rom_load_options_dialog.h"
+#include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/theme_manager.h"
@@ -751,6 +752,20 @@ TEST(WelcomeScreenScentTest, RecentMetadataAndBadgesProvideNonColorScent) {
       std::string::npos);
 }
 
+TEST_F(WelcomeScreenTest, ProjectProgressKeepsWarningsAndActions) {
+  ToastManager notices;
+  notices.Show("Earlier", ToastType::kSuccess);
+  const auto first = notices.pending_count();
+  notices.Show("Preset applied", ToastType::kSuccess);
+  notices.Show("Warning", ToastType::kWarning);
+  notices.Show("Guide", ToastType::kSuccess, 3.f, "Open", [] {});
+  notices.DismissProgressSuccessesSince(first);
+  ASSERT_EQ(notices.pending_count(), 3u);
+  EXPECT_EQ(notices.GetPendingToast(0)->message, "Earlier");
+  EXPECT_EQ(notices.GetPendingToast(1)->message, "Warning");
+  EXPECT_EQ(notices.GetPendingToast(2)->message, "Guide");
+}
+
 TEST_F(WelcomeScreenTest, PaletteTemplateNamesSelectStableWizardIds) {
   NewProjectDialog dialog;
   std::vector<std::string> ids;
@@ -782,6 +797,9 @@ TEST_F(WelcomeScreenTest, NewProjectDialogValidatesAndCancelsOnEscape) {
       NewProjectDialog::ValidateInputs("/nonexistent/missing.sfc", "My Hack");
   EXPECT_FALSE(missing_res.can_create);
   EXPECT_FALSE(missing_res.rom_valid);
+  EXPECT_FALSE(NewProjectDialog::ValidateInputs(
+                   std::filesystem::temp_directory_path().string(), "My Hack")
+                   .can_create);
 
   const auto temp_rom =
       std::filesystem::temp_directory_path() / "yaze_wave5_new_proj_test.sfc";

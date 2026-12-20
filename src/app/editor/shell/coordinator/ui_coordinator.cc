@@ -163,17 +163,20 @@ UICoordinator::UICoordinator(
           return absl::FailedPreconditionError(
               "Editor manager is not available");
         }
+        const bool dashboard_was_visible = show_editor_selection_;
+        const auto first_notice = toast_manager_.pending_count();
         auto status = editor_manager_->CreateNewProjectFromRom(
             template_name, rom_path, project_name);
+        toast_manager_.DismissProgressSuccessesSince(first_notice);
         if (!status.ok()) {
-          toast_manager_.Show(
-              absl::StrFormat("Failed to create project: %s", status.message()),
-              ToastType::kError);
+          // A provisional ROM can open the dashboard before validation fails.
+          // Leave the original surface behind the wizard for retry or cancel.
+          show_editor_selection_ = dashboard_was_visible;
           return status;
         }
-        toast_manager_.Show(absl::StrFormat("Created project \"%s\" from %s",
-                                            project_name, template_name),
-                            ToastType::kSuccess);
+        toast_manager_.Show(
+            absl::StrFormat("Created project “%s”", project_name),
+            ToastType::kSuccess);
         SetStartupSurface(StartupSurface::kDashboard);
         return absl::OkStatus();
       });
