@@ -468,6 +468,7 @@ void UiFrictionReporter::DrawScenePopup() {
 void UiFrictionReporter::Send(bool ask_agent) {
   report_.note = note_buffer_.data();
 #ifdef YAZE_HAS_AGENT_DESK_UI
+  const auto original_scene = report_.scene;
   auto doors = nlohmann::json::array();
   if (ask_agent && report_.scene &&
       report_.scene->target.starts_with("dungeon.")) {
@@ -499,6 +500,9 @@ void UiFrictionReporter::Send(bool ask_agent) {
 #endif
   auto saved = CommitUiFrictionReport(staging_dir_, root_, report_);
   if (!saved.ok()) {
+#ifdef YAZE_HAS_AGENT_DESK_UI
+    report_.scene = original_scene;
+#endif
     send_error_ = absl::StrCat(tr("Not saved: "), saved.status().message());
     toasts_.Show(send_error_, ToastType::kError, 6.0f);
     if (save_without_note_) {
@@ -539,7 +543,8 @@ void UiFrictionReporter::Send(bool ask_agent) {
           "with JSON, using decimal integers. ",
           dungeon
               ? "For a door color complaint, propose one editable shared door "
-                "pattern. "
+                "pattern. Set target to the decimal room field in Editable "
+                "doors. "
                 "Use the supplied door list and RGB rows. Return target "
                 "(decimal room number), "
                 "title, door (listed index), from (one of its current rows), "

@@ -279,25 +279,32 @@ class RoomMatrixContent : public WindowContent {
     ImFont* font = gui::GetMonoFont();
     if (!font)
       font = ImGui::GetFont();
-    float size = std::min(ImGui::GetFontSize(), std::floor(cell_size * 0.55f));
-    while (size > 6 &&
-           font->CalcTextSizeA(size, FLT_MAX, 0, "000").x > cell_size - 1)
-      --size;
+    constexpr char digits[] = "0123456789ABCDEF";
     const float pitch = std::floor((cell_size - 1) / 3);
+    const float size = std::min(ImGui::GetFontSize(),
+                                std::max(6.0f, std::floor(pitch * 1.85f)));
+    // Center each glyph by its visible bounds. A digit's advance may include
+    // an extra pixel of spacing even with a fixed-width font.
+    float offsets[16];
+    auto* baked = font->GetFontBaked(size);
+    for (int i = 0; i < 16; ++i) {
+      const auto* glyph = baked->FindGlyph(digits[i]);
+      offsets[i] = std::round((cell_size - glyph->X0 - glyph->X1) * 0.5f);
+    }
+    const auto* zero = baked->FindGlyph('0');
+    const float baseline = std::round((cell_size - zero->Y0 - zero->Y1) * 0.5f);
     auto draw_id = [&](int id, ImVec2 pos, ImU32 ink) {
       if (cell_size < 14)
         return;
-      char label[8];
-      snprintf(label, sizeof(label), "%03X", id);
-      const float y = std::round(pos.y + (cell_size - size) * 0.5f);
       for (int i = 0; i < 3; ++i) {
-        const float w =
-            font->CalcTextSizeA(size, FLT_MAX, 0, label + i, label + i + 1).x;
-        float x = std::round(pos.x + (cell_size - w) * 0.5f) + (i - 1) * pitch;
-        draw_list->AddText(font, size, ImVec2(x, y), ink, label + i,
-                           label + i + 1);
+        const int digit = (id >> (8 - 4 * i)) & 15;
+        const float x = pos.x + offsets[digit] + (i - 1) * pitch;
+        draw_list->AddText(font, size, ImVec2(x, pos.y + baseline), ink,
+                           digits + digit, digits + digit + 1);
       }
     };
+    const bool staged_loaders =
+        split && zelda3::HasStagedSplitRoomLoaders(*census_rom);
     int room_index = 0;
     for (int row = 0; row < kRoomsPerCol; row++) {
       for (int col = 0; col < kRoomsPerRow; col++) {
@@ -317,8 +324,8 @@ class RoomMatrixContent : public WindowContent {
             room_id >= zelda3::kLegacyDungeonRoomCount) {
           const auto row_info = split->Read(room_id);
           const bool staged = row_info.ok() && row_info->staged;
-          const bool openable = staged && rooms_ && room_id < rooms_->size() &&
-                                zelda3::HasStagedSplitRoomLoaders(*census_rom);
+          const bool openable =
+              staged && rooms_ && room_id < rooms_->size() && staged_loaders;
           if (!openable) {
             ImU32 color = staged ? GetSplitRoomColor(room_id, *census_rom,
                                                      *row_info, theme)
@@ -326,10 +333,16 @@ class RoomMatrixContent : public WindowContent {
                                        theme.agent.panel_bg_darker);
             if (staged && soft)
               color = SoftenPaletteSwatch(color);
+            if (!matches_filter)
+              color = BlendRoomColor(
+                  color,
+                  ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg_darker),
+                  0.72f);
             draw_list->AddRectFilled(cell_min, cell_max, color);
             draw_id(room_id, cell_min,
-                    staged && soft ? IM_COL32_BLACK
-                                   : ImGui::GetColorU32(ImGuiCol_Text));
+                    staged && soft && matches_filter
+                        ? IM_COL32_BLACK
+                        : ImGui::GetColorU32(ImGuiCol_Text));
             ImGui::SetCursorScreenPos(cell_min);
             if (ImGui::InvisibleButton(
                     absl::StrFormat("##split_room_%03X", room_id).c_str(),
@@ -383,7 +396,6 @@ class RoomMatrixContent : public WindowContent {
             bg_color = ImGui::ColorConvertFloat4ToU32(color);
           }
           draw_list->AddRectFilled(cell_min, cell_max, bg_color);
-          // An inset outline stays inside the cell, including the last row.
           if (is_current || (is_open && !soft)) {
             ImVec4 open_outline = gui::ConvertColorToImVec4(theme.text_primary);
             open_outline.w =
@@ -392,13 +404,9 @@ class RoomMatrixContent : public WindowContent {
                 is_current ? ImGui::ColorConvertFloat4ToU32(
                                  theme.dungeon.selection_primary)
                            : ImGui::ColorConvertFloat4ToU32(open_outline);
-            const bool can_inset = cell_size > 2.0f;
-            const ImVec2 outline_min =
-                can_inset ? ImVec2(cell_min.x + 1, cell_min.y + 1) : cell_min;
-            const ImVec2 outline_max =
-                can_inset ? ImVec2(cell_max.x - 1, cell_max.y - 1) : cell_max;
-            draw_list->AddRect(outline_min, outline_max, outline, 0.0f,
-                               is_current ? 2.0f : 1.0f);
+            // Reserve the outer pixel for focus so the outline never
+            // obscures the first or last digit in narrow sidebars.
+            draw_list->AddRect(cell_min, cell_max, outline);
           }
 
           if (soft && is_open && !is_current && matches_filter) {
