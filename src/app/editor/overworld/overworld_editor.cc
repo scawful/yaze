@@ -4,7 +4,7 @@
 #include "app/editor/graphics/catalog_tile_browser.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/graphics/resolved_graphics_context_view.h"
-#include "app/editor/overworld/focused_quadrant_palette.h"
+#include "app/editor/overworld/focused_palette_target.h"
 #include "app/editor/overworld/formation_binding.h"
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/overworld_map_status.h"
@@ -113,6 +113,7 @@
 #include "zelda3/overworld/overworld_layout.h"
 #include "zelda3/overworld/overworld_map.h"
 #include "zelda3/overworld/overworld_version_helper.h"
+#include "zelda3/overworld/tile16_metadata.h"
 #include "zelda3/overworld/tile16_reuse_analyzer.h"
 #include "zelda3/overworld/tile16_usage_index.h"
 #include "zelda3/sprite/sprite.h"
@@ -3510,12 +3511,19 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
   };
   context->nav_summary = FormatOverworldNavSummary(
       OverworldNavState{source_map_id, tile16_id, quadrant});
-  context->palette_nav = BuildOverworldPaletteView(
-      *map, saved_tile, tile16_id, quadrant, preview_row,
-      CountTile16UsesOnMap(
-          overworld_.GetMapTiles(zelda3::WorldForOverworldMap(source_map_id)),
-          source_map_id, tile16_id),
-      game_data_);
+  const auto target = PaletteTargetForMap(overworld_, source_map_id, tile16_id);
+  const auto uses =
+      CountPalettePlacements(overworld_, source_map_id, tile16_id, target);
+  context->palette_nav =
+      BuildOverworldPaletteView(*map, saved_tile, tile16_id, quadrant,
+                                preview_row, uses.local, game_data_);
+  if (context->palette_nav.available) {
+    context->palette_nav.scope = absl::StrFormat(
+        "Tile16 $%03X · %d placement%s on %d map%s (%d on this map)", tile16_id,
+        uses.total, uses.total == 1 ? "" : "s", uses.maps,
+        uses.maps == 1 ? "" : "s", uses.local);
+  }
+
   if (!palette_history_link_) {
     palette_history_link_ = std::make_shared<PaletteHistoryLink>();
   }
@@ -3546,7 +3554,7 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
   }
   context->navigate =
       [this, owner, source_map_id, tile16_id, quadrant, stay_in_overworld,
-       preview_row](const GraphicsNavRequest& request) -> absl::Status {
+       preview_row, target](const GraphicsNavRequest& request) -> absl::Status {
     if (game_data_ != owner || !overworld_.is_loaded()) {
       return absl::FailedPreconditionError("Overworld source session changed");
     }
@@ -3580,6 +3588,11 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
           /*navigating=*/true, std::nullopt);
     }
     if (request.kind == Kind::kApplyPalette) {
+      if (source_map_id >= overworld_.materialized_map_count() ||
+          target != PaletteTargetForMap(overworld_, source_map_id, tile16_id)) {
+        return absl::FailedPreconditionError(
+            "The Tile16 destination changed. Reopen the tile before applying.");
+      }
       return ApplyFocusedQuadrantPalette(source_map_id, tile16_id, quadrant,
                                          preview_row, stay_in_overworld);
     }
@@ -3674,26 +3687,29 @@ absl::Status OverworldEditor::ApplyFocusedQuadrantPalette(
   if (tile16_id < 0 || tile16_id >= EditableTile16Count()) {
     return absl::OutOfRangeError("Tile16 is outside the editable definitions");
   }
-  // The shared Tile16 document owns this write and its undo step, so the edit
-  // lands in the Overworld history whichever Tile16 the editor shows. The
-  // editor's own selection and brush palette are put back afterwards.
-  const int previous = tile16_editor_.current_tile16();
-  if (previous != tile16_id) {
-    RETURN_IF_ERROR(tile16_editor_.SetCurrentTile(tile16_id));
-  }
-  FocusedQuadrantPalette palette;
-  absl::Status status = absl::OkStatus();
   // Pending map/scratch edits may push history; settle them first so the
   // Apply is measured against a stable stack.
   FinishScratchEdit("Edit scratch layout");
   lyra_canvas_.FinishStroke(undo_manager_);
   FinalizePaintOperation();
   const size_t depth_before = undo_manager_.UndoStackSize();
-  if (!palette.Focus(tile16_editor_, quadrant) ||
-      !palette.SetPreview(*preview_row)) {
-    status = absl::InvalidArgumentError("Palette row or quadrant is invalid");
-  } else {
-    status = palette.Apply(tile16_editor_);
+  const auto definitions = overworld_.Tiles16ForMap(source_map_id);
+  if (tile16_id >= static_cast<int>(definitions.size()) || quadrant < 0 ||
+      quadrant > 3 || *preview_row < 0 || *preview_row > 7) {
+    return absl::InvalidArgumentError("Palette destination is invalid");
+  }
+  // Bind history to the previewed page or base bank. Graphics navigation
+  // leaves the Overworld selection (and its page provider) untouched.
+  const auto edit = FocusedPaletteCommit(
+      PaletteTargetForMap(overworld_, source_map_id, tile16_id), tile16_id,
+      definitions[tile16_id], quadrant, *preview_row);
+  ASSIGN_OR_RETURN(auto action,
+                   tile16_editor_.PrepareDefinitionImport(
+                       {edit}, absl::StrFormat("Edit Tile16 0x%03X", tile16_id),
+                       /*route_active_page_overrides=*/false));
+  if (action) {
+    RETURN_IF_ERROR(action->Redo());
+    undo_manager_.Push(std::move(action));
   }
   if (!palette_history_link_) {
     palette_history_link_ = std::make_shared<PaletteHistoryLink>();
@@ -3703,7 +3719,7 @@ absl::Status OverworldEditor::ApplyFocusedQuadrantPalette(
   // Offer a chronological Graphics marker only when exactly one new source
   // step landed on top. A merged or evicted step cannot be tracked safely, so
   // the panel keeps the explicit "undo in the Overworld" notice instead.
-  if (status.ok() && undo_manager_.UndoStackSize() == depth_before + 1) {
+  if (undo_manager_.UndoStackSize() == depth_before + 1) {
     palette_history_link_->Observe();
     palette_history_link_->pending = palette_history_link_->RecordApply(
         undo_manager_.UndoStackSize(), undo_manager_.GetUndoDescription());
@@ -3725,13 +3741,6 @@ absl::Status OverworldEditor::ApplyFocusedQuadrantPalette(
     SyncLiveProposalsAfterHistory();
     MarkTile16UsageDirty();
   };
-  if (previous != tile16_id && previous >= 0) {
-    const absl::Status restore = tile16_editor_.SetCurrentTile(previous);
-    if (status.ok() && !restore.ok()) {
-      status = restore;
-    }
-  }
-  RETURN_IF_ERROR(status);
   current_tile16_ = tile16_editor_.current_tile16();
   // Re-resolve from the now-saved row and drop the preview.
   return OpenGraphicsForTile16QuadrantOnMap(source_map_id, tile16_id, quadrant,

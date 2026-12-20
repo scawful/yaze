@@ -9,6 +9,7 @@
 #include "absl/cleanup/cleanup.h"
 #include "app/editor/graphics/usage_preview.h"
 #include "app/editor/overworld/canvas/overworld_canvas_renderer.h"
+#include "app/editor/overworld/focused_palette_target.h"
 #include "app/editor/overworld/overworld_undo_actions.h"
 #include "app/gfx/resource/arena.h"
 #include "core/features.h"
@@ -1037,6 +1038,76 @@ class Tile16PageOverrideTest : public testing::Test {
   gfx::Tile16 global_tile34_;
   gfx::Tile16 override_initial_;
 };
+
+TEST_F(Tile16PageOverrideTest, GraphicsApplyTargetsNavigatedPageAcrossHistory) {
+  zelda3::OverworldModelTestPeer::SetPageTile16(
+      *overworld_, {{0x87, 3, {0x11, 0x12, 0x13, 0x14}},
+                    {0x88, 3, {0x15, 0x16, 0x17, 0x18}}});
+  ASSERT_TRUE(session_->SetCurrentTile(3).ok());
+  const auto target = PaletteTargetForMap(*overworld_, 0x88, 3);
+  EXPECT_EQ(target.page, 0x88);
+  const auto original = overworld_->Tiles16ForMap(0x88)[3];
+  const auto edited = MakeWordTile(0x0415, 0x16, 0x17, 0x18);
+  const auto commit = FocusedPaletteCommit(target, 3, original, 0, 1);
+  auto prepared = session_->PrepareDefinitionImport(
+      {commit}, "Edit Tile16", /*route_active_page_overrides=*/false);
+  ASSERT_TRUE(prepared.ok()) << prepared.status();
+  ASSERT_TRUE(*prepared);
+  ASSERT_TRUE((*prepared)->Redo().ok());
+  history_.Push(std::move(*prepared));
+  ExpectDefinition(session_->current_tile16_data(), override_initial_);
+  ExpectDefinition(overworld_->Tiles16ForMap(0x88)[3], edited);
+  active_map_ = 0x80;
+  ASSERT_TRUE(history_.Undo().ok());
+  ExpectDefinition(overworld_->Tiles16ForMap(0x88)[3], original);
+  ASSERT_TRUE(history_.Redo().ok());
+  ExpectDefinition(overworld_->Tiles16ForMap(0x88)[3], edited);
+  ExpectDefinition(overworld_->Tiles16ForMap(0x87)[3], override_initial_);
+  ExpectDefinition(overworld_->tiles16()[3], global_tile3_);
+}
+
+TEST_F(Tile16PageOverrideTest, GraphicsBaseEditBypassesSelectedPageOverride) {
+  ASSERT_TRUE(session_->SetCurrentTile(3).ok());
+  const auto target = PaletteTargetForMap(*overworld_, 0x80, 3);
+  ASSERT_FALSE(target.page);
+  const auto edit = FocusedPaletteCommit(target, 3, global_tile3_, 2, 6);
+  ASSERT_TRUE(session_
+                  ->ImportDefinitions({edit}, "Edit Tile16",
+                                      /*route_active_page_overrides=*/false)
+                  .ok());
+  const auto expected = MakeWordTile(1, 2, 0x1803, 4);
+  ExpectDefinition(overworld_->tiles16()[3], expected);
+  ExpectDefinition(session_->current_tile16_data(), override_initial_);
+  active_map_ = 0x80;
+  ASSERT_TRUE(history_.Undo().ok());
+  ExpectDefinition(overworld_->tiles16()[3], global_tile3_);
+  active_map_ = 0x87;
+  ASSERT_TRUE(history_.Redo().ok());
+  ExpectDefinition(overworld_->tiles16()[3], expected);
+  ExpectDefinition(overworld_->Tiles16ForMap(0x87)[3], override_initial_);
+}
+
+TEST_F(Tile16PageOverrideTest, StaticCountsRespectSharedBanksAndLocalRows) {
+  for (int world = 0; world < 3; ++world) {
+    auto& cells = overworld_->GetMapTiles(world);
+    cells.assign(256, std::vector<uint16_t>(256));
+    cells[0][0] = 3;
+  }
+  overworld_->GetMapTiles(2)[224][0] = 3;  // $87 override
+  overworld_->GetMapTiles(2)[0][160] = 3;  // $A8 shared
+  zelda3::OverworldModelTestPeer::SetWorld1Definitions(*overworld_,
+                                                       overworld_->tiles16());
+  const auto count = [&](int map) {
+    return CountPalettePlacements(*overworld_, map, 3,
+                                  PaletteTargetForMap(*overworld_, map, 3));
+  };
+  EXPECT_EQ(count(0).total, 3);
+  EXPECT_EQ(count(0).maps, 3);
+  EXPECT_EQ(count(0xA8).local, 1);
+  EXPECT_EQ(count(0x40).total, 1);
+  EXPECT_EQ(count(0x87).total, 1);
+  EXPECT_EQ(count(0x87).local, 1);
+}
 
 TEST_F(Tile16PageOverrideTest,
        OverriddenTile16RoutesEditsToPageTableAndPersistsAcrossSaveReopen) {
