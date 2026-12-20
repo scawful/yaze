@@ -1,5 +1,6 @@
 #include "app/editor/editor_manager.h"
 #include "app/editor/menu/published_beta_panel.h"
+#include "app/editor/system/session/oracle_run.h"
 
 #include <array>
 #include <chrono>
@@ -202,6 +203,9 @@ void EditorManager::UpdateEditorState() {
 }
 
 void EditorManager::PollProjectWorkflowTasks() {
+  auto& intent = oracle_run::pending;
+  intent.Observe(this, active_project_context_session_id_.value_or(SIZE_MAX),
+                 current_project_.filepath);
   if (!active_project_context_session_id_.has_value() ||
       current_project_.filepath.empty()) {
     return;
@@ -287,6 +291,11 @@ void EditorManager::PollProjectWorkflowTasks() {
   }
 
   const auto& finished = poll.finished;
+  const bool launch = intent.Take(
+      finished.attempt_id,
+      finished.terminal_state == ProjectBuildTerminalState::kSucceeded &&
+          finished.run_eligible &&
+          finished.origin.session_id == GetCurrentSessionId());
   if (finished.terminal_state != ProjectBuildTerminalState::kSucceeded) {
     AppendWorkflowHistoryEntry(
         "Build",
@@ -310,6 +319,13 @@ void EditorManager::PollProjectWorkflowTasks() {
                                        : finished.output_tail,
           ProjectWorkflowState::kSuccess, finished.output_tail, false),
       finished.output_log);
+  if (launch) {
+    // The user may have edited, switched documents, or received a new
+    // external save while the build was running. Never save or retry here.
+    oracle_run::StrictRun strict;
+    (void)RunCurrentProject();
+    return;
+  }
   toast_manager_.Show(finished.output_tail.empty()
                           ? "Project build completed"
                           : absl::StrFormat("Project build completed: %s",

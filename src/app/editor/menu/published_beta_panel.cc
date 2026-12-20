@@ -126,6 +126,7 @@ struct PublishedBetaPanel::State {
   std::string version, game_version, descriptor;
   bool show_run = false;
   fs::file_time_type receipt_time{};
+  fs::file_time_type selection_time{};
   std::string output_error, missing_input, source, assembly, sheet_spec,
       sheet_pin;
   std::string game;
@@ -235,9 +236,16 @@ struct PublishedBetaPanel::State {
       receipt.replace_extension(".build.json");
       std::error_code ec;
       const auto stamp = fs::last_write_time(receipt, ec);
+      const auto selected = fs::last_write_time(
+          fs::path(Env("HOME")) /
+              ".context/projects/oracle-of-secrets/scratchpad/operations/"
+              "gameplay_cartridge.json",
+          ec);
       if (force || old_path != output.path || descriptor != project->filepath ||
           old_output != output.hash || old_edit != editable.hash ||
-          stamp != receipt_time || run.label.empty()) {
+          stamp != receipt_time || selected != selection_time ||
+          run.label.empty()) {
+        selection_time = selected;
         descriptor = project->filepath;
         receipt_time = stamp;
         version.clear();
@@ -463,8 +471,8 @@ void PublishedBetaPanel::Draw(EditorManager& editor) {
                            : "differs from the published cartridge");
   if (s.draft)
     ImGui::TextWrapped(
-        "Unsaved project changes are in the editor. Save and Build Project to "
-        "include them in Run.");
+        "In Open Oracle (Development), Run saves edits and builds if needed. "
+        "If changes conflict, keep this session open for review.");
   if (!s.missing_input.empty())
     ImGui::TextWrapped(
         "Missing build input: %s. Restore it or update the project binding.",

@@ -1,6 +1,11 @@
 #include "project_manager.h"
 
 #include <filesystem>
+#include <fstream>
+#include "app/editor/system/session/oracle_run_binding.h"
+#ifdef YAZE_WITH_JSON
+#include "nlohmann/json.hpp"
+#endif
 
 #include "absl/strings/str_format.h"
 #include "app/editor/system/session/rom_lifecycle_manager.h"
@@ -10,6 +15,96 @@
 
 namespace yaze {
 namespace editor {
+
+absl::Status oracle_run::CheckReceipt(const project::YazeProject& project,
+                                      const std::string& target,
+                                      std::string* output_hash,
+                                      bool* reconciled) {
+#ifdef YAZE_WITH_JSON
+  namespace fs = std::filesystem;
+  using Json = nlohmann::json;
+  *reconciled = false;
+  const fs::path root = fs::path(project.filepath).parent_path();
+  const auto input = root / "rom";
+  if (target != project.GetAbsolutePath(project.build_target))
+    return absl::FailedPreconditionError(
+        "Run target differs from the Dev project");
+  RETURN_IF_ERROR(project.CheckDescriptorUnchangedOnDisk());
+  ASSIGN_OR_RETURN(const auto saved,
+                   core::ComputeSourceArtifactFileSha256(input));
+  ASSIGN_OR_RETURN(*output_hash, core::ComputeSourceArtifactFileSha256(target));
+  auto read = [](const fs::path& file) {
+    std::ifstream stream(file);
+    return stream ? Json::parse(stream, nullptr, false) : Json(nullptr);
+  };
+  auto path = fs::path(target).replace_extension(".build.json");
+  const auto receipt = read(path);
+  auto matches = [&](const char* pointer, const Json& expected) {
+    Json::json_pointer key(pointer);
+    return receipt.contains(key) && receipt.at(key) == expected;
+  };
+  const Json::json_pointer files("/snapshots/pre_assembly/files");
+  if (!matches("/base_rom/sha256", saved) ||
+      !matches("/artifacts/output_rom/sha256", *output_hash) ||
+      !matches("/finish/exit_code", 0) ||
+      !matches("/finish/required_gaps", Json::array()) ||
+      !matches("/finish/stage", "complete") || !receipt.contains(files) ||
+      !receipt.at(files).is_object())
+    return absl::FailedPreconditionError(
+        "Build the current saved ROM before Run");
+  const auto& sources = receipt.at(files);
+  if (!matches("/snapshots/pre_assembly/file_count", sources.size()) ||
+      !sources.contains("Oracle_main.asm") ||
+      !sources.contains("Config/version.json") ||
+      !sources.contains("Data/dungeons/custom_collision.json") ||
+      !sources.contains("Data/graphics/source_sprite_sheets.json"))
+    return absl::FailedPreconditionError(
+        "Dev build input receipt is incomplete");
+  // The sandbox substitutes the saved collision document and generates the
+  // water table from the editable ROM. Do not compare to their template copies.
+  for (const auto& [name, record] : sources.items()) {
+    const fs::path rel(name);
+    if (rel.is_absolute() || name.find("..") != std::string::npos ||
+        !record.is_object() || !record.contains("sha256") ||
+        !record.at("sha256").is_string())
+      return absl::FailedPreconditionError("Invalid Dev build input record");
+    if (name.rfind("Tests/", 0) == 0)
+      continue;
+    if (name == "Dungeons/generated/water_gate_runtime_tables.asm" &&
+        matches("/artifacts/assembled_water_gate_runtime_tables/sha256",
+                record.at("sha256")))
+      continue;
+    const fs::path live =
+        name == "Data/dungeons/custom_collision.json"
+            ? fs::path(project.GetAbsolutePath(project.custom_collision_json))
+            : root / "compiler-source" / rel;
+    auto digest = core::ComputeSourceArtifactFileSha256(live);
+    if (!digest.ok() || record.at("sha256") != *digest)
+      return absl::FailedPreconditionError("Build input changed: " + name);
+  }
+  // The steward publishes this selection separately, after reconciliation.
+  // A loose .build.json alone never authorizes an externally built ROM.
+  if (const char* home = std::getenv("HOME"); home && *home) {
+    const auto ledger = read(fs::path(home) /
+                             ".context/projects/oracle-of-secrets/scratchpad/"
+                             "operations/gameplay_cartridge.json");
+    if (ledger.contains("current") && ledger.at("current").is_object()) {
+      const auto& row = ledger.at("current");
+      auto equal = [&](const char* key, const std::string& value) {
+        return row.contains(key) && row.at(key) == value;
+      };
+      *reconciled = equal("project", project.filepath) &&
+                    equal("editable", input.string()) &&
+                    equal("playable", target) &&
+                    equal("editable_sha256", saved) &&
+                    equal("playable_sha256", *output_hash);
+    }
+  }
+  return absl::OkStatus();
+#else
+  return absl::UnimplementedError("Dev Run requires JSON support");
+#endif
+}
 
 namespace {
 
@@ -595,6 +690,31 @@ ProjectManager::ValidateProjectRunSelection(
       rom_lifecycle_->ValidateActiveProjectOrigin(inputs.origin_session_id));
 
   const project::YazeProject& project = *inputs.project;
+  std::string checked_hash;
+  if (oracle_run::Enabled(project) && !inputs.native_save_completion_pending) {
+    ASSIGN_OR_RETURN(const auto target,
+                     ResolveConfiguredProjectRunTargetPath(
+                         project, inputs.editing_source_path));
+    bool reconciled = false;
+    RETURN_IF_ERROR(
+        oracle_run::CheckReceipt(project, target, &checked_hash, &reconciled));
+    const auto last =
+        GetBuildStatusForOwner(inputs.origin_session_id, project.filepath);
+    if (reconciled && (!last || last->terminal_state ==
+                                    ProjectBuildTerminalState::kSucceeded)) {
+      ProjectValidatedRunSelection selection;
+      selection.absolute_path = target;
+      selection.sha256 = checked_hash;
+      selection.origin.session_id = inputs.origin_session_id;
+      selection.origin.project_descriptor_path = project.filepath;
+      selection.origin.editing_source_path = inputs.editing_source_path;
+      std::error_code ec;
+      selection.size_bytes = std::filesystem::file_size(target, ec);
+      if (ec)
+        return absl::NotFoundError("Agent Run cartridge disappeared");
+      return selection;
+    }
+  }
   ASSIGN_OR_RETURN(auto saved_input,
                    rom_lifecycle_->CaptureSavedBuildInputIdentity(
                        project, inputs.editing_source_path,

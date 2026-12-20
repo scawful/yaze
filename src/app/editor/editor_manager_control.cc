@@ -1,6 +1,7 @@
 #include "app/editor/editor_control_json_args.h"
 #include "app/editor/editor_control_schema.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/system/session/oracle_run.h"
 
 #ifdef YAZE_WITH_JSON
 #include <algorithm>
@@ -377,6 +378,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         }
       } else {
         const bool save = command == "project.save";
+        oracle_run::StrictRun strict;
         const auto status = save ? SaveCurrentSession(/*allow_dialogs=*/false)
                                  : RunCurrentProject();
         if (!status.ok()) {

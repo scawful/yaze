@@ -83,9 +83,9 @@ inline Status Describe(const std::string& version, bool draft, bool building,
     prefix += version.empty() ? "?" : version.substr(version.find('-') + 1);
   prefix += missing ? "" : "  |  ";
   if (draft)
-    return {
-        prefix + "Save + build",
-        "Unsaved edits are outside Run. Save them, then build the project."};
+    return {prefix + "Save + build",
+            "Unsaved edits are outside the current cartridge. In Open Oracle "
+            "(Development), Run saves and builds as needed."};
   if (building)
     return {prefix + "Building…", "Wait for the new output before running."};
   if (missing)

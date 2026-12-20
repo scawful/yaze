@@ -1,10 +1,136 @@
+#include <fstream>
 #include "app/editor/editor_manager_internal.h"
+#include "app/editor/system/session/oracle_run.h"
+#include "app/editor/system/session/oracle_run_binding.h"
 
 namespace yaze::editor {
 
 using namespace editor_manager_internal;
 
 namespace {
+
+struct TileJoin {
+  struct Edit {
+    int world;
+    size_t x, y;
+    uint16_t before, after;
+  };
+  std::vector<Edit> additions;
+  std::string incoming, result;
+  OverworldEditor* editor = nullptr;
+  void Apply(bool forward) const {
+    for (const auto& edit : additions)
+      editor->overworld().GetMapTiles(edit.world)[edit.x][edit.y] =
+          forward ? edit.after : edit.before;
+  }
+};
+
+// Scoped to the noninteractive Save below. A join is valid only for this
+// exact disk preimage AND the independently reconstructed complete result.
+thread_local const TileJoin* joining = nullptr;
+
+absl::StatusOr<TileJoin> PlanTileJoin(RomSession& session, Rom& incoming,
+                                      const std::string& disk) {
+  auto* editor = static_cast<OverworldEditor*>(
+      session.editors.GetExistingEditor(EditorType::kOverworld));
+  if (!editor || !editor->overworld().is_loaded() || !session.rom_baseline ||
+      ComputeRomFileBytesSha256(session.rom) !=
+          session.rom_baseline->backing_sha256 ||
+      ComputeRomFileBytesSha256(incoming) != disk ||
+      !core::FeatureFlags::get().overworld.kSaveOverworldMaps)
+    return absl::FailedPreconditionError(
+        "Cannot isolate the two sets of map edits.");
+  TileJoin join;
+  join.incoming = disk;
+  join.editor = editor;
+  auto baseline = std::make_unique<Rom>(session.rom);
+  auto replay = std::make_unique<zelda3::Overworld>(baseline.get());
+  auto updated = std::make_unique<zelda3::Overworld>(&incoming);
+  const auto& options = editor->overworld().layout_inspect_options();
+  RETURN_IF_ERROR(replay->Load(baseline.get(), options));
+  RETURN_IF_ERROR(updated->Load(&incoming, options));
+  bool local_tiles = false;
+  for (int world = 0; world < 3; ++world) {
+    auto& old = replay->GetMapTiles(world);
+    auto& next = updated->GetMapTiles(world);
+    const auto& local = editor->overworld().GetMapTiles(world);
+    if (old.size() != next.size() || old.size() != local.size())
+      return absl::AbortedError("Map dimensions changed.");
+    for (size_t x = 0; x < old.size(); ++x) {
+      if (old[x].size() != next[x].size() || old[x].size() != local[x].size())
+        return absl::AbortedError("Map dimensions changed.");
+      for (size_t y = 0; y < old[x].size(); ++y) {
+        const auto base = old[x][y], mine = local[x][y], theirs = next[x][y];
+        const auto choice = oracle_run::ResolveCell(base, mine, theirs);
+        if (choice == oracle_run::Cell::kConflict)
+          return absl::AbortedError(
+              absl::StrFormat("Map $%02X tile (%d,%d) changed on both sides. "
+                              "Original $%04X, yours $%04X, disk $%04X.",
+                              world * 64 + (y / 32) * 8 + x / 32, x % 32,
+                              y % 32, base, mine, theirs));
+        if (choice == oracle_run::Cell::kIncoming)
+          join.additions.push_back({world, x, y, mine, theirs});
+        old[x][y] = theirs;
+        if (mine != base) {
+          local_tiles = true;
+          next[x][y] = mine;
+        }
+      }
+    }
+  }
+  if (!local_tiles)
+    return absl::AbortedError("This draft needs a non-tile merge.");
+  // Replay only the incoming cells against the original. Any change to
+  // other tables, definitions, layouts or packing must stop the join.
+  RETURN_IF_ERROR(replay->SaveNativeTerrain());
+  if (ComputeRomFileBytesSha256(*baseline) != disk)
+    return absl::AbortedError(
+        "Incoming changes extend beyond reproducible map tiles.");
+  RETURN_IF_ERROR(updated->SaveNativeTerrain());
+  join.result = ComputeRomFileBytesSha256(incoming);
+  return join;
+}
+
+// Keep the handoff local. The native document remains in the user's session.
+// Repeated clicks on the same conflict should not create duplicate tickets.
+absl::Status QueueRunConflict(const std::string& project,
+                              const std::string& baseline,
+                              const std::string& disk, std::string reason) {
+#ifdef YAZE_WITH_JSON
+  namespace fs = std::filesystem;
+  const auto queue =
+      fs::path(project).parent_path() / ".workspace/yaze/run-conflicts";
+  const auto id =
+      core::ComputeSourceArtifactSha256(project + baseline + disk + reason);
+  const auto dest = queue / (id + ".json");
+  std::error_code ec;
+  fs::create_directories(queue, ec);
+  if (!ec && !fs::exists(dest, ec) && !ec) {
+    const auto temp = queue / (id + ".tmp");
+    std::ofstream out(temp);
+    out << nlohmann::json{{"kind", "yaze.run_conflict.v1"},
+                          {"project", project},
+                          {"baseline_sha256", baseline},
+                          {"disk_sha256", disk},
+                          {"reason", reason},
+                          {"action",
+                           "Preserve open drafts. Compare saved and incoming "
+                           "work before native reconciliation."}}
+               .dump(2);
+    out.close();
+    if (out)
+      fs::rename(temp, dest, ec);
+    else
+      ec = std::make_error_code(std::errc::io_error);
+  }
+  if (!ec)
+    return absl::AbortedError(
+        "Run paused. Queued for agent review. Keep this session open. " +
+        reason);
+#endif
+  return absl::AbortedError(
+      "Run paused. Could not queue review. Keep this session open. " + reason);
+}
 
 void UpdateBuildWorkflowStatus(StatusBar* status_bar,
                                ProjectManagementPanel* project_panel,
@@ -599,17 +725,24 @@ absl::Status EditorManager::SaveProjectImpl(
         identity_error)
       return absl::FailedPreconditionError(
           "Coordinated Save ROM no longer belongs to this project session");
-    if (prepared_rom != nullptr) {
+    ASSIGN_OR_RETURN(auto disk_rom, read_input(rom_path));
+    const auto disk_hash = core::ComputeSourceArtifactSha256(disk_rom);
+    const bool joined =
+        joining && prepared_rom && !allow_dialogs &&
+        joining->incoming == disk_hash &&
+        joining->result == ComputeRomFileBytesSha256(*prepared_rom->rom);
+    if (joining && !joined)
+      return absl::AbortedError(
+          "Native save does not reproduce the verified tile merge.");
+    if (prepared_rom != nullptr && !joined) {
       RETURN_IF_ERROR(CheckExternalRomOverwriteAtDestination(
           rom_path, allow_dialogs,
           rom_lifecycle_.HasPendingRomSave()
               ? ExternalRomOverwriteSaveTarget::kRom
               : ExternalRomOverwriteSaveTarget::kProject));
     }
-    ASSIGN_OR_RETURN(auto disk_rom, read_input(rom_path));
     if (!save_session->rom_baseline ||
-        (core::ComputeSourceArtifactSha256(disk_rom) !=
-             save_session->rom_baseline->backing_sha256 &&
+        (!joined && disk_hash != save_session->rom_baseline->backing_sha256 &&
          !(prepared_rom != nullptr &&
            IsExternalRomOverwriteApprovedForDisk(rom_path))))
       return absl::FailedPreconditionError(
@@ -1130,6 +1263,20 @@ absl::Status EditorManager::ValidateProjectBuildEditorReadiness() const {
   }
 
   const Rom* active_rom = GetCurrentRom();
+  if (oracle_run::Enabled(current_project_)) {
+    auto* session = session_coordinator_
+                        ? session_coordinator_->GetActiveRomSession()
+                        : nullptr;
+    if (!session || !session->rom_baseline || !active_rom ||
+        !active_rom->is_loaded())
+      return absl::FailedPreconditionError("Open the saved project ROM first");
+    ASSIGN_OR_RETURN(const auto disk, core::ComputeSourceArtifactFileSha256(
+                                          active_rom->filename()));
+    if (session->rom_baseline->backing_sha256 != disk)
+      return absl::FailedPreconditionError(
+          "The saved ROM changed outside this session");
+    RETURN_IF_ERROR(current_project_.CheckDescriptorUnchangedOnDisk());
+  }
   if (active_rom != nullptr && active_rom->is_loaded() &&
       !current_project_.rom_filename.empty() &&
       !SessionCoordinator::PathsReferToSameBackingFile(
@@ -1322,6 +1469,8 @@ void EditorManager::QueueBuildCurrentProject() {
 }
 
 void EditorManager::CancelQueuedProjectBuild() {
+  if (oracle_run::pending.owner == this)
+    oracle_run::pending = {};
   if (!active_project_context_session_id_.has_value()) {
     return;
   }
@@ -1340,6 +1489,150 @@ void EditorManager::CancelQueuedProjectBuild() {
 }
 
 absl::Status EditorManager::RunCurrentProject() {
+  const bool automatic =
+      !oracle_run::strict && oracle_run::Enabled(current_project_);
+  const auto session_id = GetCurrentSessionId();
+  const std::string project_path = current_project_.filepath;
+  auto wait_for_build = [&]() -> absl::Status {
+    const auto active =
+        project_manager_.GetBuildStatusForOwner(session_id, project_path);
+    if (!active ||
+        active->terminal_state != ProjectBuildTerminalState::kRunning ||
+        !active->attempt_id)
+      return absl::FailedPreconditionError(
+          "Build did not start. Check Build output.");
+    oracle_run::pending = {this, session_id, project_path, active->attempt_id};
+    UpdateRunWorkflowStatus(
+        &status_bar_, project_management_panel_.get(),
+        MakeRunStatus(
+            "Run after build",
+            "Run will recheck your saved edits when the build finishes.",
+            ProjectWorkflowState::kRunning));
+    return absl::OkStatus();
+  };
+  auto prepare = [&]() -> absl::Status {
+    if (HasPendingUnsavedSessionAction() || HasPendingRomSaveConfirmation())
+      return absl::FailedPreconditionError(
+          "Finish the pending editor action before Run");
+    auto* session = session_coordinator_
+                        ? session_coordinator_->GetActiveRomSession()
+                        : nullptr;
+    if (!session || !session->rom_baseline || !session->rom.is_loaded() ||
+        !IsCurrentProjectContextOwnedBySession(session_id) ||
+        !SessionCoordinator::PathsReferToSameBackingFile(
+            session->rom.filename(),
+            current_project_.GetAbsolutePath(current_project_.rom_filename)))
+      return absl::FailedPreconditionError(
+          "Run needs the original project ROM session");
+    const std::string base = session->rom_baseline->backing_sha256;
+    ASSIGN_OR_RETURN(const auto disk, core::ComputeSourceArtifactFileSha256(
+                                          session->rom.filename()));
+    CaptureActiveProjectEditingState();
+    const bool dirty = SessionHasPendingUnsavedWork(GetCurrentSessionIndex()) ||
+                       HasUnsavedWorkForExternalReload();
+    if (base.empty() || session->backup_restore_pending ||
+        allow_external_rom_overwrite_once_ ||
+        allow_external_descriptor_overwrite_once_)
+      return absl::FailedPreconditionError(
+          "Resolve the pending restore or overwrite before Run");
+    std::optional<TileJoin> join;
+    if (base != disk && dirty) {
+      if (!core::GfxSheetSource::Selected(current_project_) ||
+          session->project_dirty || session->native_save_completion_pending ||
+          session->editors.HasPendingProjectDraftChanges())
+        return QueueRunConflict(project_path, base, disk,
+                                "The project and your draft both changed.");
+      Rom incoming;
+      RETURN_IF_ERROR(
+          rom_file_manager_.LoadRom(&incoming, session->rom.filename()));
+      AdmitProjectSessionPageTile16(*session, &incoming);
+      auto planned = PlanTileJoin(*session, incoming, disk);
+      if (!planned.ok())
+        return QueueRunConflict(project_path, base, disk,
+                                std::string(planned.status().message()));
+      join.emplace(std::move(*planned));
+    }
+    if (!current_project_.CheckDescriptorUnchangedOnDisk().ok()) {
+      // A reconciled agent save also changes the ROM pin. Admit only that
+      // exact line, never silently take new commands, paths or editor settings.
+      auto pin_only = [&]() -> bool {
+        if (base == disk || !current_project_.loaded_descriptor_bytes())
+          return false;
+        Rom latest;
+        if (!rom_file_manager_.LoadRom(&latest, session->rom.filename()).ok() ||
+            ComputeRomFileBytesSha256(latest) != disk)
+          return false;
+        const auto identity =
+            util::ComputeRomIdentityHashes(latest.data(), latest.size());
+        std::string expected = *current_project_.loaded_descriptor_bytes();
+        const std::string old =
+            "\nexpected_hash=" + current_project_.rom_metadata.expected_hash +
+            "\n";
+        const auto pos = expected.find(old);
+        if (pos == std::string::npos || identity.sha1.empty())
+          return false;
+        expected.replace(pos, old.size(),
+                         "\nexpected_hash=" + identity.sha1 + "\n");
+        std::ifstream input(project_path, std::ios::binary);
+        if (!input ||
+            std::string(std::istreambuf_iterator<char>(input), {}) != expected)
+          return false;
+        if (!current_project_.RefreshDescriptorBaselineFromDisk().ok() ||
+            current_project_.loaded_descriptor_bytes() != expected)
+          return false;
+        if (session->game_data.gfx_sheet_source)
+          session->game_data.gfx_sheet_source->RebaseDescriptorBaseline(
+              expected);
+        return true;
+      };
+      if (!pin_only())
+        return QueueRunConflict(project_path, base, disk,
+                                "Project settings changed on disk.");
+    }
+    if (join) {
+      join->Apply(true);
+      joining = &*join;
+      const absl::Cleanup reset_join = [] {
+        joining = nullptr;
+      };
+      const auto saved = SaveCurrentSession(/*allow_dialogs=*/false);
+      if (!saved.ok()) {
+        if (session->rom_baseline &&
+            session->rom_baseline->backing_sha256 == base)
+          join->Apply(false);
+        return QueueRunConflict(project_path, base, disk,
+                                std::string(saved.message()));
+      }
+      join->editor->RefreshPaletteVisuals();
+    } else if (base != disk) {
+      RETURN_IF_ERROR(ReloadExternalRomNow());
+    } else if (dirty || session->native_save_completion_pending) {
+      const auto saved = SaveCurrentSession(/*allow_dialogs=*/false);
+      if (!saved.ok())
+        return QueueRunConflict(project_path, base, disk,
+                                std::string(saved.message()));
+    }
+    if (GetCurrentSessionId() != session_id ||
+        current_project_.filepath != project_path)
+      return absl::AbortedError("Project changed during Run");
+    return ValidateProjectBuildEditorReadiness();
+  };
+  if (automatic) {
+    if (project_manager_.HasActiveProjectBuild()) {
+      RETURN_IF_ERROR(ValidateProjectBuildEditorReadiness());
+      return wait_for_build();
+    }
+    const auto status = prepare();
+    if (!status.ok()) {
+      UpdateRunWorkflowStatus(
+          &status_bar_, project_management_panel_.get(),
+          MakeRunStatus("Run paused", std::string(status.message()),
+                        ProjectWorkflowState::kFailure));
+      toast_manager_.Show(std::string(status.message()), ToastType::kWarning,
+                          8.0f);
+      return status;
+    }
+  }
   if (auto* beta = PublishedBetaPanel::ForLauncher())
     beta->Refresh();
   UpdateRunWorkflowStatus(
@@ -1350,6 +1643,24 @@ absl::Status EditorManager::RunCurrentProject() {
 
   auto selection_or = project_manager_.ValidateProjectRunSelection(
       MakeProjectRunPrepareInputs());
+  if (automatic && !selection_or.ok()) {
+    // Re-establish the native generation after an external save only through
+    // the normal coordinated Save, which checks the lease and disk preimages.
+    const auto inputs = MakeProjectRunPrepareInputs();
+    if (!inputs.native_save_completion_pending &&
+        core::GfxSheetSource::Selected(current_project_) &&
+        !rom_lifecycle_
+             .CaptureSavedBuildInputIdentity(
+                 current_project_, NativeSaveEditingSourcePath(), false)
+             .ok()) {
+      RETURN_IF_ERROR(SaveProject(/*allow_dialogs=*/false));
+      RETURN_IF_ERROR(ValidateProjectBuildEditorReadiness());
+    }
+    // Use the standard asynchronous build, including its saved-generation
+    // binding, wall-profile check, cancellation and terminal validation.
+    QueueBuildCurrentProject();
+    return wait_for_build();
+  }
   if (!selection_or.ok()) {
     UpdateRunWorkflowStatus(
         &status_bar_, project_management_panel_.get(),

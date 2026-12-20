@@ -1,4 +1,5 @@
 #include "app/editor/menu/run_freshness.h"
+#include "app/editor/system/session/oracle_run.h"
 
 #include <gtest/gtest.h>
 
@@ -32,3 +33,56 @@ TEST(RunFreshnessTest, ReadsMovedMessageAndRejectsBadCommandLength) {
   EXPECT_TRUE(ReadVersion("").empty());
 }
 }  // namespace yaze::editor::run_freshness
+
+namespace yaze::editor::oracle_run {
+TEST(OracleRunTest, ThreeWayTiles) {
+  for (uint16_t base : {0, 1, 2}) {
+    for (uint16_t mine : {0, 1, 2}) {
+      for (uint16_t disk : {0, 1, 2}) {
+        const auto choice = ResolveCell(base, mine, disk);
+        if (mine != base && disk != base && mine != disk)
+          EXPECT_EQ(choice, Cell::kConflict);
+        else if (disk != base && mine == base)
+          EXPECT_EQ(choice, Cell::kIncoming);
+        else
+          EXPECT_EQ(choice, Cell::kLocal);
+      }
+    }
+  }
+}
+
+TEST(OracleRunTest, OnlyLaunchOnceAfterOwnSuccessfulAttempt) {
+  int owner, other;
+  const Intent click{&owner, 7, "project", 42};
+  auto request = click;
+  request.Observe(&owner, 7, "project");
+  EXPECT_FALSE(request.Take(41, true));
+  EXPECT_TRUE(request.Take(42, true));
+  EXPECT_FALSE(request.Take(42, true));
+  request = click;
+  EXPECT_FALSE(request.Take(42, false));
+  EXPECT_FALSE(request.Take(42, true));
+  request = click;
+  request.Observe(&other, 7, "project");
+  EXPECT_FALSE(request.Take(42, true));
+  request = click;
+  request.Observe(&owner, 8, "project");
+  EXPECT_FALSE(request.Take(42, true));
+  request = click;
+  request.Observe(&owner, 7, "other");
+  EXPECT_FALSE(request.Take(42, true));
+}
+
+TEST(OracleRunTest, RemoteAndCompletionCannotAutosaveOrBuildAgain) {
+  EXPECT_FALSE(strict);
+  {
+    StrictRun completion;
+    {
+      StrictRun remote;
+      EXPECT_TRUE(strict);
+    }
+    EXPECT_TRUE(strict);
+  }
+  EXPECT_FALSE(strict);
+}
+}  // namespace yaze::editor::oracle_run
