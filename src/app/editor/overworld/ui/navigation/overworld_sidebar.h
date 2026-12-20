@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -20,6 +21,11 @@ struct YazeProject;
 
 namespace yaze {
 namespace editor {
+
+class ProjectGraphicsSource;
+namespace sea_zora {
+struct Inspection;
+}  // namespace sea_zora
 
 /// Map properties and canvas appearance controls share the same edit path.
 class OverworldSidebar {
@@ -41,6 +47,22 @@ class OverworldSidebar {
   std::function<void(int)> on_story_changed;
   std::function<void(int, int&)> draw_project_tools;
 
+  /// Optional jumps for the read-only Sea Zora source inspector. Unset hooks
+  /// make the matching button show an "unsupported" reason instead.
+  struct SeaZoraHooks {
+    std::function<const ProjectGraphicsSource*()> graphics_source;
+    std::function<std::string()> graphics_preview_config_path;
+    std::function<void(int)> open_sheet;  // sheet id
+    std::function<void(const std::string&)> open_project_resource;
+    std::function<void(int)> select_tile16;                     // tile16 id
+    std::function<void(int)> open_tile16_inventory;             // tile16 id
+    std::function<void(int)> jump_to_map;                       // screen id
+    std::function<void(const std::string&)> focus_art_catalog;  // search text
+  };
+  void SetSeaZoraHooks(SeaZoraHooks hooks) {
+    sea_zora_hooks_ = std::move(hooks);
+  }
+
   /// Renames a project resource label (map names, gfx/palette/music labels)
   /// through the editor so the change is undoable.
   void SetRenameLabelCallback(RenameLabelCallback callback) {
@@ -58,6 +80,11 @@ class OverworldSidebar {
   void ClearTile16ReferenceHover();
   void InvalidateTile16ReferenceContext();
   void SetTile16ReferencePinned(bool pinned);
+  /// Explicit pick mode: canvas left-click pins the clicked occurrence for the
+  /// inspector and suppresses tile painting. Off by default.
+  bool tile16_source_pick_mode() const { return tile16_source_pick_mode_; }
+  void SetTile16SourcePickMode(bool on) { tile16_source_pick_mode_ = on; }
+  void PickTile16ReferenceAt(int map_id, int area_x, int area_y);
   bool tile16_reference_pinned() const { return tile16_reference_pinned_; }
   bool tile16_reference_has_selection() const {
     return tile16_reference_has_selection_;
@@ -97,6 +124,7 @@ class OverworldSidebar {
   void DrawMusicSection(int property_map);
   void DrawEffectsSection(int property_map, bool& show_overlay_editor);
   void DrawTile16ReferenceSection();
+  void DrawSeaZoraSourceSection(int screen, int tile16);
   void NotifyTile16ReferenceMapContext(int current_world);
   void CommitTile16ReferencePolicyPath(bool force_reload);
 
@@ -139,6 +167,7 @@ class OverworldSidebar {
   bool tile16_reference_has_selection_ = false;
   bool tile16_reference_live_hover_ = false;
   bool tile16_reference_pinned_ = false;
+  bool tile16_source_pick_mode_ = false;
   int tile16_reference_map_ = 0;
   int tile16_reference_x_ = 0;
   int tile16_reference_y_ = 0;
@@ -147,6 +176,15 @@ class OverworldSidebar {
   std::optional<cli::overworld::TileReferencePolicy> tile16_reference_policy_;
   std::string tile16_reference_policy_error_;
   int tile16_reference_policy_load_count_ = 0;
+
+  SeaZoraHooks sea_zora_hooks_;
+  std::shared_ptr<sea_zora::Inspection> sea_zora_cache_;
+  int sea_zora_cache_screen_ = -1;
+  int sea_zora_cache_tile16_ = -1;
+  int sea_zora_cache_generation_ = 0;
+  int sea_zora_generation_ = 0;
+  const ProjectGraphicsSource* sea_zora_cache_source_ = nullptr;
+  std::string sea_zora_cache_config_;
 };
 
 }  // namespace editor

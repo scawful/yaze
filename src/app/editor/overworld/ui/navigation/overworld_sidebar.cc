@@ -12,6 +12,7 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/editor/overworld/maps/overworld_map_metadata.h"
+#include "app/editor/overworld/sea_zora_source_inspector.h"
 #include "app/editor/overworld/ui/ui_constants.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/core/color.h"
@@ -637,6 +638,16 @@ void OverworldSidebar::SetTile16ReferenceHover(int map_id, int area_x,
   tile16_reference_y_ = area_y;
 }
 
+void OverworldSidebar::PickTile16ReferenceAt(int map_id, int area_x,
+                                             int area_y) {
+  tile16_reference_live_hover_ = true;
+  tile16_reference_has_selection_ = true;
+  tile16_reference_pinned_ = true;
+  tile16_reference_map_ = map_id;
+  tile16_reference_x_ = area_x;
+  tile16_reference_y_ = area_y;
+}
+
 void OverworldSidebar::ClearTile16ReferenceHover() {
   // Leaving the canvas must not erase the last valid selection: the user needs
   // to move into the sidebar and click Pin without losing the tile.
@@ -696,6 +707,13 @@ void OverworldSidebar::CommitTile16ReferencePolicyPath(bool force_reload) {
 }
 
 void OverworldSidebar::DrawTile16ReferenceSection() {
+  ImGui::Checkbox(tr("Pick source (click, no paint)"),
+                  &tile16_source_pick_mode_);
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("While on, a left-click on the map pins that "
+                               "occurrence for inspection and never paints "
+                               "tiles. Turn off to paint normally."));
+  }
   ImGui::Checkbox(tr("Pin occurrence"), &tile16_reference_pinned_);
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip("%s", tr("Keep the last map/cell while the cursor moves. "
@@ -792,6 +810,9 @@ void OverworldSidebar::DrawTile16ReferenceSection() {
         }
         ImGui::TreePop();
       }
+      if (sea_zora::IsSeaZoraScreen(inspection->map_id)) {
+        DrawSeaZoraSourceSection(inspection->map_id, inspection->tile16);
+      }
     }
   }
 
@@ -821,6 +842,285 @@ void OverworldSidebar::DrawTile16ReferenceSection() {
       CommitTile16ReferencePolicyPath(true);
     ImGui::TreePop();
   }
+}
+
+void OverworldSidebar::DrawSeaZoraSourceSection(int screen, int tile16) {
+  ImGui::Separator();
+  if (!ImGui::TreeNodeEx(tr("Sea Zora source"), ImGuiTreeNodeFlags_DefaultOpen))
+    return;
+  ImGui::TextWrapped("%s", tr("Sources for the four visible quadrants"));
+  const ProjectGraphicsSource* source = sea_zora_hooks_.graphics_source
+                                            ? sea_zora_hooks_.graphics_source()
+                                            : nullptr;
+  const std::string preview_config =
+      sea_zora_hooks_.graphics_preview_config_path
+          ? sea_zora_hooks_.graphics_preview_config_path()
+          : std::string();
+  if (ImGui::SmallButton(tr("Refresh")))
+    ++sea_zora_generation_;
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Re-resolve after editing sheets, palettes or "
+                               "the project graphics source."));
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(tr("Build Sea Zora screens"))) {
+    // Explicit user action; the inspector itself never builds maps. Building
+    // can evict least-recently-used maps from the editor's build cache.
+    for (int s : sea_zora::kScreens)
+      (void)overworld_->EnsureMapBuilt(s);
+    ++sea_zora_generation_;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Builds $90 $91 $98 $99 $A0 $A1 so the control "
+                               "comparison can resolve. May evict other "
+                               "cached maps."));
+  }
+
+  if (!sea_zora_cache_ || sea_zora_cache_screen_ != screen ||
+      sea_zora_cache_tile16_ != tile16 ||
+      sea_zora_cache_generation_ != sea_zora_generation_ ||
+      sea_zora_cache_source_ != source ||
+      sea_zora_cache_config_ != preview_config) {
+    sea_zora_cache_ = std::make_shared<sea_zora::Inspection>(
+        sea_zora::Inspect(*overworld_, screen, tile16, source, preview_config));
+    sea_zora_cache_screen_ = screen;
+    sea_zora_cache_tile16_ = tile16;
+    sea_zora_cache_generation_ = sea_zora_generation_;
+    sea_zora_cache_source_ = source;
+    sea_zora_cache_config_ = preview_config;
+  }
+  const sea_zora::Inspection& in = *sea_zora_cache_;
+  if (!in.ok) {
+    ImGui::TextColored(gui::GetWarningColor(), "%s", in.error.c_str());
+    ImGui::TreePop();
+    return;
+  }
+
+  ImGui::Text("%s", absl::StrFormat(
+                        "Screen $%02X (resolves on $%02X)  GFX $%02X"
+                        "  Pal $%02X  Tile16 $%03X%s",
+                        in.screen, in.clicked.resolving_map,
+                        in.clicked.area_graphics, in.clicked.area_palette,
+                        in.tile16, in.page_override ? "  [page override]" : "")
+                        .c_str());
+
+  if (in.preview_valid) {
+    constexpr float kCell = 10.0f;
+    const float scale = gui::ScaledPx(kCell);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    for (int y = 0; y < 16; ++y) {
+      for (int x = 0; x < 16; ++x) {
+        const auto& px = in.preview[y * 16 + x];
+        // Index 0 of every sub-palette is transparent in game.
+        const bool transparent = (px.index & 0x0F) == 0;
+        const ImU32 col =
+            transparent ? ImGui::GetColorU32(ImGuiCol_FrameBg)
+                        : static_cast<ImU32>(ImColor(px.r, px.g, px.b, 255));
+        dl->AddRectFilled(
+            ImVec2(origin.x + x * scale, origin.y + y * scale),
+            ImVec2(origin.x + (x + 1) * scale, origin.y + (y + 1) * scale),
+            col);
+      }
+    }
+    dl->AddRect(origin, ImVec2(origin.x + 16 * scale, origin.y + 16 * scale),
+                ImGui::GetColorU32(ImGuiCol_Border));
+    ImGui::Dummy(ImVec2(16 * scale, 16 * scale));
+    ImGui::TextDisabled("%s", tr("True preview: this screen's own Tile16 "
+                                 "blockset and palette."));
+  }
+
+  static constexpr const char* kCorners[] = {"TL", "TR", "BL", "BR"};
+  static constexpr const char* kBankSource[] = {
+      "shared session group", "independent ROM group", "area override",
+      "custom tile groups"};
+  // One block per quadrant (no wide table) so it stays readable at the normal
+  // sidebar width.
+  for (int q = 0; q < 4; ++q) {
+    const auto& qs = in.clicked.quadrants[q];
+    const auto& bank = in.banks[q];
+    ImGui::PushID(q);
+    ImGui::Separator();
+    ImGui::Text("%s  drawn $%03X  pal %d  %c%c", kCorners[q], qs.drawn_tile8,
+                qs.drawn_palette, qs.flip_x ? 'H' : '-', qs.flip_y ? 'V' : '-');
+    ImGui::Indent();
+    ImGui::TextWrapped("%s: %s", sea_zora::DrawBasisName(qs.basis),
+                       sea_zora::SourceClassName(qs.cls));
+    if (qs.basis == sea_zora::DrawBasis::kDisplayOverride &&
+        qs.operand_tile8 != qs.drawn_tile8) {
+      ImGui::TextDisabled("stored operand $%03X is not drawn",
+                          qs.operand_tile8);
+    }
+    switch (qs.cls) {
+      case sea_zora::SourceClass::kNative3bpp:
+      case sea_zora::SourceClass::kAnimated:
+        ImGui::TextWrapped("sheet $%02X%s", qs.sheet,
+                           qs.sheet_override ? " (unsaved edit)" : "");
+        break;
+      case sea_zora::SourceClass::kResident4bpp:
+        if (qs.resident.resolved) {
+          ImGui::TextWrapped(
+              "%s tile %zu (+$%zX)%s", qs.resident.resource_id.c_str(),
+              qs.resident.resource_tile, qs.resident.resource_tile * 32,
+              qs.resident.dirty ? " (unsaved)" : "");
+        } else {
+          ImGui::TextDisabled("resource unresolved");
+        }
+        break;
+      case sea_zora::SourceClass::kNone:
+        break;
+    }
+    // Effective animation, explicit for every quadrant.
+    switch (qs.animation.kind) {
+      case sea_zora::AnimationKind::kStatic:
+        ImGui::TextDisabled("%s", tr("animation: static"));
+        break;
+      case sea_zora::AnimationKind::kNativeSheet:
+        ImGui::TextColored(gui::GetInfoColor(), "%s",
+                           tr("animation: engine-driven animated sheet"));
+        break;
+      case sea_zora::AnimationKind::kProjectFrames:
+        ImGui::TextColored(
+            qs.animation.frames_differ ? gui::GetInfoColor()
+                                       : gui::GetWarningColor(),
+            "%s",
+            absl::StrFormat(
+                "animation: %d project frames%s", qs.animation.frame_count,
+                qs.animation.frames_differ ? "" : " (all identical)")
+                .c_str());
+        break;
+      case sea_zora::AnimationKind::kUnknown:
+        ImGui::TextColored(gui::GetWarningColor(), "%s",
+                           tr("animation: unknown (preview config "
+                              "unavailable)"));
+        break;
+    }
+    if (bank.available) {
+      const int src = static_cast<int>(bank.source);
+      ImGui::TextWrapped(
+          "bank: slot %d, group %d, main $%02X, effective $%02X%s; %s%s",
+          bank.slot, bank.main_group_id, bank.main_sheet, bank.effective_sheet,
+          bank.bottom_half_only ? " (bottom half)" : "",
+          src >= 0 && src < 4 ? kBankSource[src] : "?",
+          qs.high_palette_half ? ", high palette half" : "");
+    }
+    // Real sub-palette colors this quadrant is drawn with.
+    {
+      ImDrawList* dl = ImGui::GetWindowDrawList();
+      const ImVec2 o = ImGui::GetCursorScreenPos();
+      const float sw = gui::ScaledPx(9.0f);
+      for (int c = 0; c < 16; ++c) {
+        const auto& col = in.subpalette[q][c];
+        dl->AddRectFilled(
+            ImVec2(o.x + c * sw, o.y), ImVec2(o.x + (c + 1) * sw, o.y + sw),
+            static_cast<ImU32>(ImColor(col.r, col.g, col.b, 255)));
+      }
+      ImGui::Dummy(ImVec2(16 * sw, sw));
+      ImGui::TextDisabled("palette row %d, indices $%02X-$%02X",
+                          qs.drawn_palette, qs.drawn_palette * 16,
+                          qs.drawn_palette * 16 + 15);
+    }
+    if (qs.jump == sea_zora::JumpKind::kGraphicsSheet) {
+      if (sea_zora_hooks_.open_sheet) {
+        if (ImGui::SmallButton(tr("Open sheet")))
+          sea_zora_hooks_.open_sheet(qs.sheet);
+      } else {
+        ImGui::TextDisabled("%s", tr("no sheet editor hook"));
+      }
+    } else if (qs.jump == sea_zora::JumpKind::kProjectResource) {
+      if (sea_zora_hooks_.open_project_resource) {
+        if (ImGui::SmallButton(tr("Open resource")))
+          sea_zora_hooks_.open_project_resource(qs.resident.resource_id);
+      } else {
+        ImGui::TextDisabled("%s", tr("no resource editor hook"));
+      }
+    } else {
+      ImGui::TextWrapped("%s", qs.jump_reason.c_str());
+    }
+    ImGui::Unindent();
+    ImGui::PopID();
+  }
+  ImGui::Separator();
+
+  for (int q = 0; q < 4; ++q) {
+    const auto& qs = in.clicked.quadrants[q];
+    if (qs.sharing_tile16_count > 0) {
+      ImGui::TextDisabled(
+          "%s",
+          absl::StrFormat("%s tile8 $%03X also drawn by %d "
+                          "other Tile16s",
+                          kCorners[q], qs.drawn_tile8, qs.sharing_tile16_count)
+              .c_str());
+    }
+    if (qs.resident.resolved && qs.resident.consumer_parent_maps.size() > 1) {
+      std::string maps;
+      for (int m : qs.resident.consumer_parent_maps)
+        maps += absl::StrFormat("$%02X ", m);
+      ImGui::TextDisabled(
+          "%s", absl::StrFormat("%s resource %s shared by maps %s", kCorners[q],
+                                qs.resident.resource_id, maps)
+                    .c_str());
+    }
+  }
+
+  if (ImGui::TreeNode(tr("Control screens"))) {
+    if (ImGui::BeginTable("##SeaZoraControls", 4,
+                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+      ImGui::TableSetupColumn("Screen");
+      ImGui::TableSetupColumn("GFX/Pal");
+      ImGui::TableSetupColumn("Result");
+      ImGui::TableSetupColumn("Jump");
+      ImGui::TableHeadersRow();
+      for (size_t i = 0; i < in.siblings.size(); ++i) {
+        const auto& sib = in.siblings[i];
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::Text("$%02X%s", sib.screen, sib.screen == in.screen ? " *" : "");
+        ImGui::TableNextColumn();
+        if (sib.built)
+          ImGui::Text("$%02X/$%02X", sib.area_graphics, sib.area_palette);
+        else
+          ImGui::TextDisabled("--");
+        ImGui::TableNextColumn();
+        if (!sib.built) {
+          ImGui::TextDisabled("%s", tr("not built"));
+        } else if (in.sibling_same[i]) {
+          ImGui::TextColored(gui::GetSuccessColor(), "%s", tr("same source"));
+        } else {
+          std::string diff;
+          for (int q = 0; q < 4; ++q)
+            if (sib.signature[q] != in.clicked.signature[q])
+              diff += absl::StrFormat("%s ", kCorners[q]);
+          ImGui::TextColored(gui::GetWarningColor(), "differs: %s",
+                             diff.c_str());
+        }
+        ImGui::TableNextColumn();
+        if (sea_zora_hooks_.jump_to_map && sib.screen != in.screen &&
+            ImGui::SmallButton(tr("Go"))) {
+          sea_zora_hooks_.jump_to_map(sib.screen);
+        }
+        ImGui::PopID();
+      }
+      ImGui::EndTable();
+    }
+    ImGui::TreePop();
+  }
+
+  if (sea_zora_hooks_.select_tile16 &&
+      ImGui::SmallButton(tr("Select in Tile16 editor")))
+    sea_zora_hooks_.select_tile16(tile16);
+  if (sea_zora_hooks_.open_tile16_inventory) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Tile16 inventory")))
+      sea_zora_hooks_.open_tile16_inventory(tile16);
+  }
+  if (sea_zora_hooks_.focus_art_catalog) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Art Catalog")))
+      sea_zora_hooks_.focus_art_catalog(absl::StrFormat("%03X", tile16));
+  }
+  ImGui::TreePop();
 }
 
 void OverworldSidebar::CancelScreenColorEdit() {

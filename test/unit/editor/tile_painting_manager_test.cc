@@ -2657,5 +2657,169 @@ TEST_F(TilePaintingManagerGestureTest,
   EXPECT_EQ(finalize_count_, 1);
 }
 
+// ===========================================================================
+// Verified brush: fail-closed paste guard (formation placement binding)
+// ===========================================================================
+
+namespace {
+TilePaintingManager::VerifiedVerdict MakeVerdict(bool allowed,
+                                                 uint64_t fingerprint) {
+  TilePaintingManager::VerifiedVerdict v;
+  v.allowed = allowed;
+  v.fingerprint = fingerprint;
+  v.headline = allowed ? "Verified" : "Blocked: test";
+  return v;
+}
+}  // namespace
+
+TEST_F(TilePaintingManagerGestureTest,
+       VerifiedPlacementRejectsStaleSecondClickThenRetries) {
+  current_mode_ = EditingMode::DRAW_TILE;
+  uint64_t revision = 1;
+  manager_->SetVerifiedBrush(
+      TileBrush{2, 1, {3, 4}},
+      [&](int, TilePaintingManager::TilePosition, const TileBrush&, int, int,
+          bool) { return MakeVerdict(true, revision); });
+  const auto first = At(2 * 16 + 4, 2 * 16 + 4);
+  const auto second = At(6 * 16 + 4, 5 * 16 + 4);
+  const auto& tiles = overworld_->GetMapTiles(0);
+  Frame(first);
+  Frame(first, true);
+  Frame(first, false);
+  ASSERT_EQ(tiles[2][2], 3);
+  ASSERT_EQ(tiles[3][2], 4);
+  ASSERT_EQ(undo_points_.size(), 2u);
+  ASSERT_EQ(finalize_count_, 1);
+  Frame(second);
+  ++revision;
+  Frame(second, true);
+  Frame(second, false);
+  EXPECT_NE(manager_->verified_last_denial().find("changed"),
+            std::string::npos);
+  EXPECT_EQ(tiles[6][5], 0);
+  EXPECT_EQ(tiles[7][5], 0);
+  EXPECT_EQ(undo_points_.size(), 2u);
+  EXPECT_EQ(finalize_count_, 1);
+  Frame(second);
+  Frame(second, true);
+  Frame(second, false);
+  EXPECT_TRUE(manager_->verified_last_denial().empty());
+  EXPECT_EQ(tiles[6][5], 3);
+  EXPECT_EQ(tiles[7][5], 4);
+  EXPECT_EQ(tiles[2][2], 3);
+  EXPECT_EQ(tiles[3][2], 4);
+  EXPECT_EQ(undo_points_.size(), 4u);
+  EXPECT_EQ(finalize_count_, 2);
+}
+
+TEST_F(TilePaintingManagerGestureTest, SampleRectDisarmsVerifiedFormation) {
+  canvas_.SetCanvasSize(ImVec2(1024, 1024));
+  host_size_ = ImVec2(640, 640);
+  SetView(1.5f, ImVec2(32.0f, 32.0f));
+  const TileBrush verified{2, 1, {3, 4}};
+  manager_->SetVerifiedBrush(
+      verified, [](int, TilePaintingManager::TilePosition, const TileBrush&,
+                   int, int, bool) { return MakeVerdict(false, 5); });
+  ASSERT_TRUE(manager_->verified_brush_active());
+  const ImVec2 start = AtWorld(4 * 16 + 4, 4 * 16 + 4);
+  const ImVec2 end = AtWorld(5 * 16 + 10, 8 * 16 + 12);
+  Frame(start);
+  Frame(start, false, true);
+  Frame(end, false, true);
+  Frame(end, false, false);
+  ASSERT_TRUE(canvas_.select_rect_active());
+  ASSERT_NE(manager_->selection_brush(), nullptr);
+  EXPECT_EQ(manager_->selection_brush()->tile_ids.size(), 10u);
+  EXPECT_FALSE(manager_->verified_brush_active());
+}
+
+TEST_F(TilePaintingManagerTest,
+       VerifiedBrushDeniesPasteWithoutPreviewAtCursor) {
+  const TileBrush brush{2, 2, {1, 2, 3, 4}};
+  manager_->SetVerifiedBrush(
+      brush, [](int, TilePaintingManager::TilePosition, const TileBrush&, int,
+                int, bool) { return MakeVerdict(true, 11); });
+  ASSERT_TRUE(manager_->verified_brush_active());
+  const auto denied =
+      manager_->VerifiedPasteDenialForTest(2, brush, {10, 10}, 2, 2);
+  ASSERT_TRUE(denied.has_value());
+  EXPECT_NE(denied->find("no verified preview"), std::string::npos) << *denied;
+}
+
+TEST_F(TilePaintingManagerTest, VerifiedBrushAllowsOnlyThePreviewedVerdict) {
+  const TileBrush brush{2, 2, {1, 2, 3, 4}};
+  uint64_t fingerprint = 11;
+  bool allowed = true;
+  manager_->SetVerifiedBrush(
+      brush, [&](int, TilePaintingManager::TilePosition, const TileBrush&, int,
+                 int, bool) { return MakeVerdict(allowed, fingerprint); });
+  manager_->RecordVerifiedPreviewForTest(2, {10, 10});
+  // Same cursor, same verdict: allowed.
+  EXPECT_FALSE(manager_->VerifiedPasteDenialForTest(2, brush, {10, 10}, 2, 2)
+                   .has_value());
+  // A different anchor than the one previewed: refused.
+  EXPECT_TRUE(manager_->VerifiedPasteDenialForTest(2, brush, {11, 10}, 2, 2)
+                  .has_value());
+  // Border / graphics changed after the preview (fingerprint moved): stale.
+  fingerprint = 12;
+  const auto stale =
+      manager_->VerifiedPasteDenialForTest(2, brush, {10, 10}, 2, 2);
+  ASSERT_TRUE(stale.has_value());
+  EXPECT_NE(stale->find("changed since the preview"), std::string::npos)
+      << *stale;
+  // Verdict turned blocked at paste time: refused with its headline.
+  fingerprint = 11;
+  allowed = false;
+  const auto blocked =
+      manager_->VerifiedPasteDenialForTest(2, brush, {10, 10}, 2, 2);
+  ASSERT_TRUE(blocked.has_value());
+  EXPECT_NE(blocked->find("Blocked"), std::string::npos) << *blocked;
+  EXPECT_FALSE(manager_->verified_last_denial().empty());
+}
+
+TEST_F(TilePaintingManagerTest,
+       VerifiedBrushRefusesTiledPasteAndRawBrushIsSeparate) {
+  const TileBrush brush{2, 2, {1, 2, 3, 4}};
+  manager_->SetVerifiedBrush(
+      brush, [](int, TilePaintingManager::TilePosition, const TileBrush&,
+                int width, int height, bool) {
+        // The real evaluator refuses anything but the 1:1 footprint.
+        return MakeVerdict(width == 2 && height == 2, 5);
+      });
+  manager_->RecordVerifiedPreviewForTest(0, {4, 4});
+  EXPECT_TRUE(manager_->VerifiedPasteDenialForTest(0, brush, {4, 4}, 32, 32)
+                  .has_value());
+
+  // A different (raw/manual) brush is not the verified one: never guarded.
+  const TileBrush raw{1, 1, {9}};
+  EXPECT_FALSE(
+      manager_->VerifiedPasteDenialForTest(0, raw, {4, 4}, 1, 1).has_value());
+
+  // Loading any plain selection brush disarms verified mode entirely.
+  manager_->SetSelectionBrush(brush);
+  EXPECT_FALSE(manager_->verified_brush_active());
+  EXPECT_FALSE(manager_->VerifiedPasteDenialForTest(0, brush, {99, 99}, 2, 2)
+                   .has_value());
+  manager_->SetVerifiedBrush(
+      brush, [](int, TilePaintingManager::TilePosition, const TileBrush&, int,
+                int, bool) { return MakeVerdict(true, 1); });
+  ASSERT_TRUE(manager_->verified_brush_active());
+  manager_->ClearSelectionBrush();
+  EXPECT_FALSE(manager_->verified_brush_active());
+}
+
+TEST_F(TilePaintingManagerTest,
+       VerifiedBrushFailsClosedOnInvalidBrushOrMissingEvaluator) {
+  const TileBrush invalid{};
+  manager_->SetVerifiedBrush(
+      invalid, [](int, TilePaintingManager::TilePosition, const TileBrush&, int,
+                  int, bool) { return MakeVerdict(true, 1); });
+  EXPECT_FALSE(manager_->verified_brush_active());  // invalid brush never arms
+  const TileBrush brush{1, 1, {3}};
+  manager_->SetVerifiedBrush(brush, nullptr);
+  EXPECT_FALSE(manager_->verified_brush_active());  // no evaluator never arms
+  EXPECT_EQ(manager_->selection_brush(), nullptr);
+}
+
 }  // namespace
 }  // namespace yaze::editor

@@ -1,4 +1,5 @@
 #include "app/editor/overworld/project_graphics_source.h"
+#include "app/editor/overworld/formation_binding.h"
 
 #include <algorithm>
 #include <chrono>
@@ -197,6 +198,44 @@ TEST_F(ProjectGraphicsSourceTest,
   EXPECT_EQ(resource->slices[1].first_character(), 0x100);
   EXPECT_FALSE(document_.SelectResource("unrelated").ok());
   EXPECT_FALSE(document_.any_dirty());
+}
+
+TEST_F(ProjectGraphicsSourceTest, RetainedDocumentDoesNotMaskAnotherParent) {
+  ASSERT_TRUE(Load().ok());
+  sea_zora::PreviewConfigInfo cfg;
+  cfg.loaded = true;
+  cfg.parent_map = 0x90;
+  cfg.transfers.push_back({"lagoon/resident.4bpp", 0, 32, 0xC0});
+  const auto resolve = [&](int parent) {
+    return sea_zora::internal::ResolveResident(&document_, parent, 0xC0, &cfg);
+  };
+  EXPECT_EQ(resolve(0x30).resource_id, "alpha");
+  EXPECT_EQ(resolve(0x90).resource_id, "lagoon/resident.4bpp");
+  EXPECT_FALSE(resolve(0x91).resolved);
+  ASSERT_TRUE(document_.SetPixel(1, 0, 0, 3).ok());
+  EXPECT_FALSE(resolve(0x90).resolved);
+  EXPECT_TRUE(resolve(0x30).dirty);
+  zelda3::TileBrush brush;
+  brush.width = brush.height = 1;
+  brush.tile_ids = {1};
+  formation::PlacementRequest req;
+  req.graphics_source = &document_;
+  req.brush = &brush;
+  req.width = req.height = 1;
+  req.source_screen = req.dest_screen = 0x90;
+  req.screen_of = [](int, int) {
+    return std::optional<int>(0x90);
+  };
+  req.tile_at = [](int, int) {
+    return std::optional<int>(1);
+  };
+  req.check_override = [](bool) {
+    return formation::Check{};
+  };
+  const auto verdict = formation::EvaluatePlacement(req);
+  EXPECT_FALSE(verdict.allowed);
+  EXPECT_NE(verdict.headline.find("unsaved"), std::string::npos)
+      << verdict.headline;
 }
 
 TEST_F(ProjectGraphicsSourceTest,

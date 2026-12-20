@@ -614,6 +614,14 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void SetSelectionBrush(TileBrush brush);
   void ClearSelectionBrush();
   const TileBrush* selection_brush() const;
+  /// Arm a formation brush that can only be pasted where the live, cursor-
+  /// bound check (formation_binding.h) verifies the whole footprint and its
+  /// one-tile border on `dest_screen`. Raw painting stays a separate state:
+  /// any SetSelectionBrush/ClearSelectionBrush disarms it.
+  bool SetVerifiedFormationBrush(const TileBrush& brush, int source_screen,
+                                 int dest_screen, std::string* error);
+  bool verified_formation_active() const;
+  std::string verified_formation_status() const;
   int GetTile16UsageCount(int tile_id) const;
   std::string GetTile16ScopeLabel() const;
 

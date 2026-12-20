@@ -1,9 +1,11 @@
 // Related header
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/graphics/catalog_tile_browser.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/graphics/resolved_graphics_context_view.h"
 #include "app/editor/overworld/focused_quadrant_palette.h"
+#include "app/editor/overworld/formation_binding.h"
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/overworld_map_status.h"
 #include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
@@ -364,6 +366,67 @@ void OverworldEditor::Initialize() {
     if (lyra_canvas_.entity_placement_active())
       show_entities_ = true;
   };
+
+  // Read-only Sea Zora source inspector: jumps reuse existing editors.
+  {
+    OverworldSidebar::SeaZoraHooks sea_hooks;
+    sea_hooks.graphics_source = [this]() -> const ProjectGraphicsSource* {
+      return graphics_source_.get();
+    };
+    sea_hooks.graphics_preview_config_path = [this]() {
+      return graphics_preview_config_path_;
+    };
+    sea_hooks.open_sheet = [this](int sheet_id) {
+      const auto status = OpenSheetInGraphicsEditor(sheet_id, false);
+      if (!status.ok() && dependencies_.toast_manager) {
+        dependencies_.toast_manager->Show(std::string(status.message()),
+                                          ToastType::kError);
+      }
+    };
+    sea_hooks.open_project_resource = [this](const std::string& resource_id) {
+      auto status = OpenProjectGraphicsSource();
+      if (status.ok() && graphics_source_) {
+        // The id may be a preview-config path rather than a resource id.
+        std::string target = resource_id;
+        for (const auto& resource : graphics_source_->resources()) {
+          if (resource.id == resource_id ||
+              (!resource_id.empty() &&
+               resource.source_path.size() >= resource_id.size() &&
+               resource.source_path.compare(
+                   resource.source_path.size() - resource_id.size(),
+                   resource_id.size(), resource_id) == 0)) {
+            target = resource.id;
+            break;
+          }
+        }
+        status = graphics_source_->SelectResource(target);
+      }
+      if (!status.ok() && dependencies_.toast_manager) {
+        dependencies_.toast_manager->Show(std::string(status.message()),
+                                          ToastType::kError);
+      }
+    };
+    sea_hooks.select_tile16 = [this](int tile) {
+      RequestTile16Selection(tile);
+    };
+    sea_hooks.open_tile16_inventory = [this](int tile) {
+      OpenTile16InventoryManager(tile);
+    };
+    sea_hooks.jump_to_map = [this](int map_id) {
+      JumpToMap(map_id);
+    };
+    sea_hooks.focus_art_catalog = [this](const std::string& search) {
+      CatalogTileBrowserFocusRequest request;
+      request.search = search;
+      RequestCatalogTileBrowserFocus(request);
+      if (dependencies_.window_manager) {
+        dependencies_.window_manager->OpenWindow(
+            dependencies_.window_manager->GetActiveSessionId(),
+            "graphics.sheet_browser_v2");
+      }
+    };
+    sidebar_->SetSeaZoraHooks(std::move(sea_hooks));
+  }
   toolbar_->on_world_changed = [this](int world) {
     SwitchToWorld(world);
   };
@@ -4501,6 +4564,88 @@ void OverworldEditor::SetSelectionBrush(TileBrush brush) {
     dependencies_.shared_clipboard->overworld_height = brush.height;
     dependencies_.shared_clipboard->has_overworld_tile16 = brush.valid();
   }
+}
+
+bool OverworldEditor::SetVerifiedFormationBrush(const TileBrush& brush,
+                                                int source_screen,
+                                                int dest_screen,
+                                                std::string* error) {
+  const auto fail = [&](const char* why) {
+    if (error)
+      *error = why;
+    return false;
+  };
+  if (!tile_painting_)
+    return fail("Tile painting is unavailable.");
+  if (!brush.valid())
+    return fail("Formation has no opaque Tile16 cells.");
+  if (source_screen < 0 || dest_screen < 0) {
+    return fail("Bind a donor screen and a destination screen first.");
+  }
+  auto cache = std::make_shared<formation::ConfigCache>();
+  auto evaluator = [this, source_screen, dest_screen, cache](
+                       int world, TilePaintingManager::TilePosition anchor,
+                       const TileBrush& b, int width, int height,
+                       bool fresh) -> TilePaintingManager::VerifiedVerdict {
+    formation::PlacementRequest req;
+    req.overworld = &overworld_;
+    req.graphics_source = graphics_source_.get();
+    req.preview_config_path = graphics_preview_config_path_;
+    req.source_screen = source_screen;
+    req.dest_screen = dest_screen;
+    req.brush = &b;
+    req.anchor_x = anchor.x;
+    req.anchor_y = anchor.y;
+    req.width = width;
+    req.height = height;
+    req.graphics_dirty = graphics_source_ && graphics_source_->any_dirty();
+    req.config_cache = cache.get();
+    req.fresh = fresh;
+    req.screen_of = [this, world](int gx, int gy) {
+      return tile_painting_->MapIdAtGrid(world, gx, gy);
+    };
+    req.tile_at = [this, world](int gx, int gy) {
+      return tile_painting_->TileAtGrid(world, gx, gy);
+    };
+    const auto pv = formation::EvaluatePlacement(req);
+    TilePaintingManager::VerifiedVerdict out;
+    out.allowed = pv.allowed;
+    out.headline = pv.headline;
+    out.first_failure = pv.first_failure;
+    out.first_dx = pv.first_dx;
+    out.first_dy = pv.first_dy;
+    out.has_first = pv.has_first;
+    out.fingerprint = pv.fingerprint;
+    for (const auto& c : pv.cells) {
+      out.cells.push_back(
+          {c.dx, c.dy,
+           static_cast<TilePaintingManager::VerifiedCellState>(c.state)});
+    }
+    return out;
+  };
+  active_shape_preset_.reset();
+  tile_painting_->SetVerifiedBrush(brush, std::move(evaluator));
+  if (!tile_painting_->verified_brush_active()) {
+    return fail("Could not arm the verified brush.");
+  }
+  if (current_mode == EditingMode::MOUSE) {
+    current_mode = EditingMode::DRAW_TILE;
+    ow_map_canvas_.SetUsageMode(gui::CanvasUsage::kTilePainting);
+  }
+  return true;
+}
+
+bool OverworldEditor::verified_formation_active() const {
+  return tile_painting_ && tile_painting_->verified_brush_active();
+}
+
+std::string OverworldEditor::verified_formation_status() const {
+  if (!tile_painting_ || !tile_painting_->verified_brush_active())
+    return {};
+  if (!tile_painting_->verified_last_denial().empty()) {
+    return "Last paste refused: " + tile_painting_->verified_last_denial();
+  }
+  return tile_painting_->verified_last_headline();
 }
 
 void OverworldEditor::ClearSelectionBrush() {

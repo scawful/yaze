@@ -172,6 +172,28 @@ absl::StatusOr<uint16_t> TilePaintingManager::ReadWorldTile(
   return tiles[position.x][position.y];
 }
 
+std::optional<int> TilePaintingManager::MapIdAtGrid(int world, int gx,
+                                                    int gy) const {
+  if (gx < 0 || gy < 0 ||
+      !IsValidMapGridPosition(world, gx / kTilesPerMap, gy / kTilesPerMap) ||
+      IsProjectTileForWorld(world, {gx, gy})) {
+    return std::nullopt;
+  }
+  const int id =
+      MapIndexForGridPosition(world, gx / kTilesPerMap, gy / kTilesPerMap);
+  if (id >= deps_.overworld->materialized_map_count())
+    return std::nullopt;
+  return id;
+}
+
+std::optional<int> TilePaintingManager::TileAtGrid(int world, int gx,
+                                                   int gy) const {
+  const auto tile = ReadWorldTile(world, {gx, gy});
+  if (!tile.ok())
+    return std::nullopt;
+  return static_cast<int>(*tile);
+}
+
 absl::StatusOr<uint16_t> TilePaintingManager::ReadTile(
     TilePosition position) const {
   return ReadWorldTile(*deps_.current_world, position);
@@ -195,6 +217,8 @@ const TileBrush* TilePaintingManager::selection_brush() const {
 }
 
 void TilePaintingManager::SetSelectionBrush(TileBrush brush) {
+  verified_eval_ = nullptr;  // raw/manual brush: never "verified"
+  verified_preview_ = {};
   brush_ = std::move(brush);
   if (deps_.selected_tile16_ids) {
     *deps_.selected_tile16_ids = brush_.tile_ids;
@@ -203,7 +227,139 @@ void TilePaintingManager::SetSelectionBrush(TileBrush brush) {
   ResetDragRepeat();
 }
 
+void TilePaintingManager::SetVerifiedBrush(TileBrush brush,
+                                           VerifiedEvaluator evaluator) {
+  if (!brush.valid() || !evaluator) {
+    ClearSelectionBrush();
+    return;
+  }
+  SetSelectionBrush(std::move(brush));
+  verified_brush_ = brush_;
+  verified_eval_ = std::move(evaluator);
+  verified_last_denial_.clear();
+  verified_last_headline_.clear();
+}
+
+bool TilePaintingManager::BrushIsVerified(const TileBrush& brush) const {
+  return verified_eval_ && brush.width == verified_brush_.width &&
+         brush.height == verified_brush_.height &&
+         brush.tile_ids == verified_brush_.tile_ids;
+}
+
+void TilePaintingManager::RecordVerifiedPreview(int world, TilePosition anchor,
+                                                bool draw,
+                                                ImVec2 block_origin_px) {
+  if (!verified_eval_)
+    return;
+  const VerifiedVerdict v =
+      verified_eval_(world, anchor, verified_brush_, verified_brush_.width,
+                     verified_brush_.height, /*fresh=*/false);
+  verified_preview_ = {true,
+                       world,
+                       anchor.x,
+                       anchor.y,
+                       v.fingerprint,
+                       v.allowed,
+                       ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : 0};
+  verified_last_headline_ = v.headline;
+  if (!draw || deps_.ow_map_canvas == nullptr)
+    return;
+  auto& canvas = *deps_.ow_map_canvas;
+  auto* dl = canvas.draw_list();
+  if (dl == nullptr)
+    return;
+  const float scale = canvas.global_scale() > 0 ? canvas.global_scale() : 1.0f;
+  const ImVec2 origin(canvas.zero_point().x + canvas.scrolling().x,
+                      canvas.zero_point().y + canvas.scrolling().y);
+  const auto cell_rect = [&](int dx, int dy) {
+    const float x0 =
+        block_origin_px.x + static_cast<float>((anchor.x + dx) * kTile16Size);
+    const float y0 =
+        block_origin_px.y + static_cast<float>((anchor.y + dy) * kTile16Size);
+    return std::make_pair(ImVec2(origin.x + x0 * scale, origin.y + y0 * scale),
+                          ImVec2(origin.x + (x0 + kTile16Size) * scale,
+                                 origin.y + (y0 + kTile16Size) * scale));
+  };
+  const ImU32 ok = ImGui::GetColorU32(gui::GetSuccessVec4());
+  const ImU32 bad = ImGui::GetColorU32(gui::GetErrorVec4());
+  dl->PushClipRect(
+      canvas.zero_point(),
+      ImVec2(canvas.zero_point().x + canvas.canvas_size().x * scale,
+             canvas.zero_point().y + canvas.canvas_size().y * scale),
+      true);
+  for (const auto& c : v.cells) {
+    if (c.state == VerifiedCellState::kSkip)
+      continue;
+    const auto [a, b] = cell_rect(c.dx, c.dy);
+    switch (c.state) {
+      case VerifiedCellState::kOk:
+        dl->AddRect(a, b, ok, 0.0f, 1.0f);
+        break;
+      case VerifiedCellState::kBlocked:
+        dl->AddRectFilled(a, b, (bad & 0x00FFFFFF) | 0x50000000);
+        dl->AddRect(a, b, bad, 0.0f, 2.0f);
+        break;
+      case VerifiedCellState::kBorderBlocked:
+        dl->AddRectFilled(a, b, (bad & 0x00FFFFFF) | 0x38000000);
+        dl->AddRect(a, b, bad, 0.0f, 1.0f);
+        break;
+      case VerifiedCellState::kBorderOk:
+      case VerifiedCellState::kSkip:
+        break;
+    }
+  }
+  if (v.has_first) {
+    const auto [a, b] = cell_rect(v.first_dx, v.first_dy);
+    dl->AddRect(ImVec2(a.x - 2, a.y - 2), ImVec2(b.x + 2, b.y + 2),
+                ImGui::GetColorU32(ImGuiCol_Text), 0.0f, 3.0f);
+  }
+  const auto [lt, rb] = cell_rect(0, 0);
+  const ImVec2 text_pos(lt.x, lt.y - ImGui::GetTextLineHeight() - 6.0f);
+  const std::string text = v.headline;
+  const ImVec2 sz = ImGui::CalcTextSize(text.c_str());
+  dl->AddRectFilled(ImVec2(text_pos.x - 3, text_pos.y - 2),
+                    ImVec2(text_pos.x + sz.x + 3, text_pos.y + sz.y + 2),
+                    ImGui::GetColorU32(ImGuiCol_PopupBg));
+  dl->AddText(text_pos, v.allowed ? ok : bad, text.c_str());
+  dl->PopClipRect();
+}
+
+std::optional<std::string> TilePaintingManager::VerifiedPasteDenial(
+    int world, const TileBrush& brush, TilePosition anchor, int width,
+    int height) {
+  if (!BrushIsVerified(brush))
+    return std::nullopt;  // raw manual painting
+  const auto deny = [&](std::string why) -> std::optional<std::string> {
+    verified_last_denial_ = why;
+    return why;
+  };
+  const VerifiedVerdict fresh =
+      verified_eval_(world, anchor, brush, width, height, /*fresh=*/true);
+  if (!fresh.allowed) {
+    return deny(fresh.headline.empty() ? "verified placement blocked"
+                                       : fresh.headline);
+  }
+  const int frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : 0;
+  if (!verified_preview_.valid || verified_preview_.world != world ||
+      verified_preview_.x != anchor.x || verified_preview_.y != anchor.y ||
+      frame - verified_preview_.frame > 30) {
+    return deny(
+        "no verified preview at this cursor yet; hover the placement, check "
+        "the highlighted footprint, then click");
+  }
+  if (!verified_preview_.allowed ||
+      verified_preview_.fingerprint != fresh.fingerprint) {
+    return deny(
+        "the destination changed since the preview (border, graphics or "
+        "formation); re-check at the cursor");
+  }
+  verified_last_denial_.clear();
+  return std::nullopt;
+}
+
 void TilePaintingManager::ClearSelectionBrush() {
+  verified_eval_ = nullptr;
+  verified_preview_ = {};
   brush_ = {};
   if (deps_.selected_tile16_ids) {
     deps_.selected_tile16_ids->clear();
@@ -870,6 +1026,13 @@ void TilePaintingManager::CheckForOverworldEdits() {
                                    selected->width, selected->height, false);
       }
     }
+    if (verified_eval_ && BrushIsVerified(*selected) &&
+        canvas.IsMouseHovering() && valid_hover) {
+      // Recorded AFTER this frame's paste attempt: a paste must match the
+      // verdict the user saw on an earlier frame at this same anchor.
+      RecordVerifiedPreview(target_world, anchor, /*draw=*/true,
+                            layout.BlockOrigin(target_world));
+    }
     if (suppress_rect_preview && paint_gesture_owned_ && drag_repeat_.active &&
         canvas.IsMouseHovering()) {
       const ImVec2 block_origin = layout.BlockOrigin(target_world);
@@ -918,6 +1081,11 @@ absl::Status TilePaintingManager::PaintEventOverlayPatternForWorld(
     int height, bool finalize) {
   if (!brush.valid() || !callbacks_.paint_event_overlay_tile) {
     return absl::InvalidArgumentError("Event overlay brush unavailable");
+  }
+  if (BrushIsVerified(brush)) {
+    verified_last_denial_ =
+        "a verified formation cannot be painted onto the event overlay";
+    return absl::FailedPreconditionError(verified_last_denial_);
   }
   bool painted_any = false;
   for (int y = 0; y < height; ++y) {
@@ -1063,6 +1231,17 @@ absl::Status TilePaintingManager::PaintPatternForWorld(int world,
                                                        bool finalize) {
   if (!brush.valid()) {
     return absl::InvalidArgumentError("Tile pattern is invalid");
+  }
+  if (const auto denied =
+          VerifiedPasteDenial(world, brush, anchor, width, height)) {
+    if (callbacks_.show_toast && ImGui::GetCurrentContext() &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+      callbacks_.show_toast("Verified placement refused: " + *denied,
+                            ToastType::kError);
+    }
+    FinalizePendingPaint();
+    paint_gesture_owned_ = false;
+    return absl::FailedPreconditionError(*denied);
   }
   if (IsProjectTileForWorld(world, anchor)) {
     if (!callbacks_.paint_project_pattern)
@@ -1584,6 +1763,10 @@ void TilePaintingManager::CheckForSelectRectangleInternal(
     canvas.set_selected_tile_pos(ImVec2(-1, -1));
   }
   if (!was_active && canvas.select_rect_active()) {
+    // A new manual sample supersedes the Pattern Book selection, including
+    // when the sampled rectangle happens to contain the same tile IDs.
+    verified_eval_ = nullptr;
+    verified_preview_ = {};
     external_brush_active_ = false;
     if (selection_gesture_owned_ && canvas.IsMouseHovering()) {
       CaptureSelection();

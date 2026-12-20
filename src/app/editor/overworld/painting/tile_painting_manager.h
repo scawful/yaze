@@ -167,6 +167,68 @@ class TilePaintingManager {
   void SetSelectionBrush(TileBrush brush);
   void ClearSelectionBrush();
 
+  // ---- Verified brush (formation placement bound to the real cursor) ----
+  // A verified brush may only be pasted 1:1 at an anchor whose evaluator
+  // verdict is `allowed`, re-evaluated at paste time (`fresh`) and equal to
+  // the verdict previewed at that same anchor. Anything else is denied (fail
+  // closed). Plain SetSelectionBrush/ClearSelectionBrush drop verified mode, so
+  // raw manual painting is always a separate, explicit state.
+  enum class VerifiedCellState {
+    kSkip = 0,
+    kOk,
+    kBlocked,
+    kBorderOk,
+    kBorderBlocked
+  };
+  struct VerifiedCell {
+    int dx = 0;
+    int dy = 0;
+    VerifiedCellState state = VerifiedCellState::kSkip;
+  };
+  struct VerifiedVerdict {
+    bool allowed = false;
+    std::string headline;
+    std::string first_failure;
+    int first_dx = 0;
+    int first_dy = 0;
+    bool has_first = false;
+    std::vector<VerifiedCell> cells;
+    uint64_t fingerprint = 0;
+  };
+  struct TilePosition {
+    int x;
+    int y;
+  };
+  using VerifiedEvaluator = std::function<VerifiedVerdict(
+      int world, TilePosition anchor, const TileBrush& brush, int width,
+      int height, bool fresh)>;
+  void SetVerifiedBrush(TileBrush brush, VerifiedEvaluator evaluator);
+  /// Map id owning world-grid tile (gx, gy); nullopt when outside the
+  /// displayed world or when the cell is a project (non-ROM) tile.
+  std::optional<int> MapIdAtGrid(int world, int gx, int gy) const;
+  /// Current Tile16 id at world-grid (gx, gy); nullopt when unreadable.
+  std::optional<int> TileAtGrid(int world, int gx, int gy) const;
+  bool verified_brush_active() const {
+    return static_cast<bool>(verified_eval_);
+  }
+  const std::string& verified_last_denial() const {
+    return verified_last_denial_;
+  }
+  const std::string& verified_last_headline() const {
+    return verified_last_headline_;
+  }
+  /// Test seam: the guard every paste goes through. nullopt = allowed.
+  std::optional<std::string> VerifiedPasteDenialForTest(int world,
+                                                        const TileBrush& brush,
+                                                        TilePosition anchor,
+                                                        int width, int height) {
+    return VerifiedPasteDenial(world, brush, anchor, width, height);
+  }
+  /// Test seam: record the verdict the user would have seen at this anchor.
+  void RecordVerifiedPreviewForTest(int world, TilePosition anchor) {
+    RecordVerifiedPreview(world, anchor, /*draw=*/false, {0, 0});
+  }
+
   /// Build a validated TileBrush from explicit dimensions and row-major
   /// Tile16 IDs.
   static absl::StatusOr<TileBrush> CreateBrushFromTiles(
@@ -244,11 +306,6 @@ class TilePaintingManager {
   const gfx::Bitmap& map_brush_preview(int map_id) const {
     return map_brush_previews_.at(map_id);
   }
-
-  struct TilePosition {
-    int x;
-    int y;
-  };
 
   // World-grid Tile16 under the canvas cursor (may be outside a valid map).
   TilePosition HoveredTile() const;
@@ -364,6 +421,27 @@ class TilePaintingManager {
   bool paint_drag_engaged_ = false;
   std::vector<StrokeCellSnapshot> active_stroke_snapshots_;
   bool external_brush_active_ = false;
+  VerifiedEvaluator verified_eval_;
+  TileBrush verified_brush_;
+  std::string verified_last_denial_;
+  std::string verified_last_headline_;
+  struct VerifiedPreviewRecord {
+    bool valid = false;
+    int world = -1;
+    int x = 0;
+    int y = 0;
+    uint64_t fingerprint = 0;
+    bool allowed = false;
+    int frame = -1000;
+  };
+  VerifiedPreviewRecord verified_preview_;
+  bool BrushIsVerified(const TileBrush& brush) const;
+  std::optional<std::string> VerifiedPasteDenial(int world,
+                                                 const TileBrush& brush,
+                                                 TilePosition anchor, int width,
+                                                 int height);
+  void RecordVerifiedPreview(int world, TilePosition anchor, bool draw,
+                             ImVec2 block_origin_px);
   BrushDragMode brush_drag_mode_ = BrushDragMode::kFree;
   TileBrush brush_;
   DragRepeatState drag_repeat_;

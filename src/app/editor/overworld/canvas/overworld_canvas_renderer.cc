@@ -403,7 +403,12 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
       editor_->lyra_canvas_.FinishStroke(editor_->undo_manager_);
     }
     DrawTile16PlacementHighlights();
+    // Source pick mode (sidebar) owns left-click: it pins the inspector and
+    // must never paint, so the tile tools are treated as inactive.
+    const bool source_pick_mode =
+        editor_->sidebar_ && editor_->sidebar_->tile16_source_pick_mode();
     const bool tile_tool = !placing_project_entity && !annotating &&
+                           !source_pick_mode &&
                            (editor_->current_mode == EditingMode::DRAW_TILE ||
                             editor_->current_mode == EditingMode::FILL_TILE);
     if (!tile_tool && editor_->tile_painting_)
@@ -1430,6 +1435,8 @@ void OverworldCanvasRenderer::DrawSplitPane(
                                              pane_state.world);
 
       const bool tile_tool = !placing_project_entity && !annotating &&
+                             !(editor_->sidebar_ &&
+                               editor_->sidebar_->tile16_source_pick_mode()) &&
                              (editor_->current_mode == EditingMode::DRAW_TILE ||
                               editor_->current_mode == EditingMode::FILL_TILE);
       const bool owns_tile_pane =
@@ -2881,8 +2888,14 @@ void OverworldCanvasRenderer::DrawMapProperties() {
                                                     tx % 32, ty % 32);
       }
       if (location.ok()) {
-        editor_->sidebar_->SetTile16ReferenceHover(
-            location->map_id, location->area_x, location->area_y);
+        if (editor_->sidebar_->tile16_source_pick_mode() &&
+            ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+          editor_->sidebar_->PickTile16ReferenceAt(
+              location->map_id, location->area_x, location->area_y);
+        } else {
+          editor_->sidebar_->SetTile16ReferenceHover(
+              location->map_id, location->area_x, location->area_y);
+        }
       } else {
         editor_->sidebar_->ClearTile16ReferenceHover();
       }
