@@ -44,6 +44,7 @@ class UiFrictionReporter {
 
   // Shortcut / command palette entry point.
   void Begin();
+  void BeginSceneReport(bool unsaved);
   // Draw every frame from the UI coordinator (top level, outside any window).
   void Draw();
 
@@ -63,7 +64,10 @@ class UiFrictionReporter {
   void RequestScreenshot();
   void OnScreenshot(int generation, absl::StatusOr<std::string> saved_path);
   void DrawPopup();
-  void Send();
+  void Start(std::optional<UiFrictionReport::Scene> scene);
+  void DrawScenePopup();
+  void Send(bool ask_agent = false);
+  size_t scene_session_ = 0;
   void Cancel();
   void Reset();
 

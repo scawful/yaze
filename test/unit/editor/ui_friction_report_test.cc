@@ -12,6 +12,7 @@
 
 #include "absl/time/civil_time.h"
 #include "absl/time/time.h"
+#include "app/editor/shell/feedback/scene_proposal.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/shell/feedback/ui_friction_reporter.h"
 #include "imgui/imgui.h"
@@ -97,6 +98,56 @@ UiFrictionReport FullReport() {
   report.framebuffer_scale = 2.0f;
   report.screenshot_file = kUiFrictionScreenshotFile;
   return report;
+}
+
+TEST(UiFrictionReportTest, OnlySceneReportsCarrySceneIdentity) {
+  UiFrictionReport report;
+  EXPECT_FALSE(nlohmann::json::parse(BuildUiFrictionReportJson(report))
+                   .contains("scene"));
+  report.scene = UiFrictionReport::Scene{.target = "dungeon.room.129",
+                                         .details = "Palette 08",
+                                         .project = "test",
+                                         .loaded_rom_hash = "abc",
+                                         .unsaved = true};
+  auto scene =
+      nlohmann::json::parse(BuildUiFrictionReportJson(report)).at("scene");
+  EXPECT_EQ(scene.at("target"), "dungeon.room.129");
+  EXPECT_EQ(scene.at("loaded_rom_hash"), "abc");
+  EXPECT_EQ(scene.at("details"), "Palette 08");
+  EXPECT_EQ(scene.at("unsaved"), true);
+}
+
+TEST(SceneProposalTest, MarkerIsBoundToReportedExpandedRoom) {
+  constexpr auto marker =
+      R"({"target":297,"title":"Check door","x":16,"y":20,"path":"ignored"})";
+  auto result = BuildSceneProposal("dungeon.room.129", "report", marker);
+  auto overlay = ParseDungeonProposalOverlay(result, 335);
+  ASSERT_TRUE(overlay.ok()) << overlay.status();
+  ASSERT_EQ(overlay->layers.front().shapes.front().room_id, 297);
+  EXPECT_EQ(result.find("ignored"), std::string::npos);
+  EXPECT_TRUE(BuildSceneProposal("dungeon.room.128", "report", marker).empty());
+  EXPECT_TRUE(
+      BuildSceneProposal("dungeon.room.129", "report",
+                         R"({"target":297,"title":"Check door","x":64,"y":0})")
+          .empty());
+}
+
+TEST(SceneProposalTest, OverworldOffersOnlyGuardedChanges) {
+  constexpr auto cells =
+      R"({"target":40,"title":"Path","cells":[{"x":1,"y":3,"expected":23,"proposed":57}]})";
+  auto packet = BuildSceneProposal("overworld.map.028", "report", cells);
+  auto proposal = ParseLiveProposal(packet, 160, 4096);
+  ASSERT_TRUE(proposal.ok()) << proposal.status();
+  EXPECT_EQ(proposal->map_id, 40);
+  EXPECT_EQ(proposal->cells.size(), 1);
+  EXPECT_TRUE(BuildSceneProposal("overworld.map.029", "report", cells).empty());
+  EXPECT_TRUE(
+      BuildSceneProposal(
+          "overworld.map.028", "report",
+          R"({"target":40,"title":"Path","cells":[{"x":1,"y":3,"proposed":57}]})")
+          .empty());
+  EXPECT_TRUE(BuildSceneProposal("overworld.map.028", "report", "no suggestion")
+                  .empty());
 }
 
 TEST(UiFrictionReportTest, FolderNameIsCompactUtcTimestamp) {

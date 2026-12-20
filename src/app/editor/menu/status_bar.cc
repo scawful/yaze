@@ -1610,6 +1610,14 @@ void StatusBar::DrawModeSegment() {
 void StatusBar::DrawCustomSegments() {
   for (const auto& segment : custom_segments_) {
     DrawSeparator();
+    if (segment.options.on_click && !segment.options.label_override.empty()) {
+      if (ImGui::SmallButton(segment.options.label_override.c_str())) {
+        segment.options.on_click();
+      }
+      gui::AutoRegisterLastItem("button", segment.key.c_str());
+      ImGui::SetItemTooltip("%s", segment.options.tooltip.c_str());
+      continue;
+    }
     if (IsTabularStatusValue(segment.value)) {
       const std::string key_label = segment.key + ":";
       ImGui::BeginGroup();

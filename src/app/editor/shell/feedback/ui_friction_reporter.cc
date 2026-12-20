@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <fstream>
 #include <limits>
 #include <utility>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/time/clock.h"
@@ -20,14 +22,20 @@
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
+#ifdef YAZE_HAS_AGENT_DESK_UI
+#include "app/editor/agent/ui/window/agent_runner_panel.h"
+#include "app/editor/shell/feedback/scene_proposal.h"
+#endif
 #include "util/build_identity.h"
 #include "util/i18n/tr.h"
+#include "util/platform_paths.h"
 #include "util/ui_thread_queue.h"
 #include "yaze_config.h"
 
 namespace yaze::editor {
 namespace {
 
+constexpr char kScenePopup[] = "Report to agent##scene_report";
 constexpr char kPopupId[] = "Report UI Friction##ui_friction_report";
 // A screenshot that has not arrived by then is reported as missing.
 constexpr absl::Duration kScreenshotTimeout = absl::Seconds(3);
@@ -140,24 +148,57 @@ UiFrictionReporter::UiFrictionReporter(EditorManager* editor_manager,
     : editor_manager_(editor_manager), toasts_(toasts) {}
 
 void UiFrictionReporter::Begin() {
+  Start(std::nullopt);
+}
+
+void UiFrictionReporter::BeginSceneReport(bool unsaved) {
+  if (IsBusy() || !editor_manager_ || !editor_manager_->GetCurrentEditor() ||
+      ImGui::GetTopMostPopupModal())
+    return;
+  const auto snapshot =
+      editor_manager_->GetCurrentEditor()->BuildContextSnapshot();
+  UiFrictionReport::Scene scene;
+  scene.target = snapshot.semantic_owner;
+  scene.project = editor_manager_->GetCurrentProject()->filepath;
+  scene.loaded_rom_hash = editor_manager_->GetCurrentRomHash();
+  scene.unsaved = unsaved || snapshot.has_pending_changes;
+  for (const auto& entry : snapshot.metadata) {
+    absl::StrAppend(&scene.details, entry.label, " = ", entry.value, "\n");
+  }
+  for (const auto& diagnostic : snapshot.diagnostics) {
+    absl::StrAppend(&scene.details, diagnostic.message, "\n");
+  }
+  scene_session_ = editor_manager_->GetCurrentSessionId();
+  Start(std::move(scene));
+}
+
+void UiFrictionReporter::Start(std::optional<UiFrictionReport::Scene> scene) {
   if (state_ != State::kIdle) {
     return;  // One report at a time; the popup is already on its way.
   }
 
-  auto root = ResolveUiFrictionRoot();
+  auto root = scene ? util::PlatformPaths::GetAppDataDirectory()
+                    : ResolveUiFrictionRoot();
+  if (scene && !scene->project.empty()) {
+    root = std::filesystem::path(scene->project).parent_path() / ".workspace" /
+           "reports";
+  } else if (scene && root.ok()) {
+    *root /= "reports";
+  }
   if (!root.ok()) {
-    toasts_.Show(absl::StrCat(tr("UI friction report not started: "),
-                              root.status().message()),
-                 ToastType::kError, 6.0f);
+    toasts_.Show(
+        absl::StrCat(tr("Report not started: "), root.status().message()),
+        ToastType::kError, 6.0f);
     return;
   }
 
   report_ = CollectUiFrictionContext(editor_manager_);
+  report_.scene = std::move(scene);
   auto staging = CreateUiFrictionStagingFolder(*root, report_.captured_at);
   if (!staging.ok()) {
-    toasts_.Show(absl::StrCat(tr("UI friction report not started: "),
-                              staging.status().message()),
-                 ToastType::kError, 6.0f);
+    toasts_.Show(
+        absl::StrCat(tr("Report not started: "), staging.status().message()),
+        ToastType::kError, 6.0f);
     return;
   }
 
@@ -250,7 +291,7 @@ void UiFrictionReporter::Draw() {
       Send();
       return;
     }
-    ImGui::OpenPopup(kPopupId);
+    ImGui::OpenPopup(report_.scene ? kScenePopup : kPopupId);
     focus_note_ = true;
     state_ = State::kOpen;
   }
@@ -264,7 +305,7 @@ void UiFrictionReporter::DrawPopup() {
   const float width = ImGui::GetFontSize() * 30.0f;
   ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f),
                                       ImVec2(width * 1.5f, FLT_MAX));
-  if (!ImGui::BeginPopupModal(kPopupId, nullptr,
+  if (!ImGui::BeginPopupModal(report_.scene ? kScenePopup : kPopupId, nullptr,
                               ImGuiWindowFlags_AlwaysAutoResize |
                                   ImGuiWindowFlags_NoSavedSettings)) {
     // Closed from outside (another popup replaced it): keep nothing behind.
@@ -274,6 +315,11 @@ void UiFrictionReporter::DrawPopup() {
     return;
   }
 
+  if (report_.scene) {
+    DrawScenePopup();
+    ImGui::EndPopup();
+    return;
+  }
   {
     gui::StyleColorGuard secondary(ImGuiCol_Text, gui::GetTextSecondaryVec4());
     ImGui::TextWrapped(
@@ -337,7 +383,81 @@ void UiFrictionReporter::DrawPopup() {
   ImGui::EndPopup();
 }
 
-void UiFrictionReporter::Send() {
+void UiFrictionReporter::DrawScenePopup() {
+  const auto& scene = *report_.scene;
+  ImGui::TextWrapped("%s", report_.editor_context_title.c_str());
+  if (scene.unsaved)
+    ImGui::TextWrapped("%s", tr("Unsaved edits may differ from disk."));
+  if (focus_note_) {
+    ImGui::SetKeyboardFocusHere();
+    focus_note_ = false;
+  }
+  ImGui::InputTextMultiline(
+      "##scene_note", note_buffer_.data(), note_buffer_.size(),
+      ImVec2(-FLT_MIN, ImGui::GetTextLineHeightWithSpacing() * 4));
+  gui::AutoRegisterLastItem("textbox", "Report note");
+  ImGui::TextWrapped(
+      "%s", report_.screenshot_error.empty()
+                ? tr("Saves the note and full Yaze screenshot locally.")
+                : report_.screenshot_error.c_str());
+  ImGui::TextWrapped("%s", root_.string().c_str());
+  bool ready = false;
+#ifdef YAZE_HAS_AGENT_DESK_UI
+  auto* ui = editor_manager_->GetAgentUiController();
+  auto* runner = ui ? ui->runner_view() : nullptr;
+  if (runner && !runner->is_running() && !runner->is_probing() &&
+      !runner->is_running_command() && runner->prompt_text().empty()) {
+    ready = true;
+    ImGui::TextWrapped(tr("Ask agent sends the note and scene details to %s. A "
+                          "local agent can read the screenshot."),
+                       runner->selected_provider().empty()
+                           ? "Auto"
+                           : runner->selected_provider().c_str());
+    ImGui::TextWrapped(
+        "%s",
+        scene.target.starts_with("dungeon.")
+            ? tr("The agent can mark the room for review. Palette changes need "
+                 "a separate edit.")
+            : tr("Review proposed tile changes before accepting and saving."));
+  } else if (runner) {
+    ImGui::TextWrapped(
+        "%s", tr("Finish the current agent task or draft to ask here."));
+  }
+#endif
+  if (!send_error_.empty())
+    ImGui::TextWrapped("%s", send_error_.c_str());
+  ImGui::BeginDisabled(absl::StripAsciiWhitespace(note_buffer_.data()).empty());
+  bool ask = false;
+  if (ready) {
+    ask = gui::PrimaryButton(tr("Ask agent"));
+    ImGui::SameLine();
+  }
+  bool save = ImGui::Button(tr("Save locally"));
+  gui::AutoRegisterLastItem("button", "Save locally");
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (ImGui::Button(tr("Cancel")) ||
+      ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    Cancel();
+  } else if (ask || save) {
+    if (ask &&
+        (scene_session_ != editor_manager_->GetCurrentSessionId() ||
+         scene.project != editor_manager_->GetCurrentProject()->filepath ||
+         scene.loaded_rom_hash != editor_manager_->GetCurrentRomHash() ||
+         !editor_manager_->GetCurrentEditor() ||
+         scene.target != editor_manager_->GetCurrentEditor()
+                             ->BuildContextSnapshot()
+                             .semantic_owner)) {
+      send_error_ = tr("Scene changed. Save locally or start a new report.");
+      return;
+    }
+    Send(ask);
+  }
+  if (!IsBusy())
+    ImGui::CloseCurrentPopup();
+}
+
+void UiFrictionReporter::Send(bool ask_agent) {
   report_.note = note_buffer_.data();
   auto saved = CommitUiFrictionReport(staging_dir_, root_, report_);
   if (!saved.ok()) {
@@ -352,6 +472,96 @@ void UiFrictionReporter::Send() {
   }
 
   const std::string folder = saved->string();
+  if (report_.scene) {
+    const auto& scene = *report_.scene;
+    const std::string handoff =
+        absl::StrCat("Investigate ", scene.target, " in ", folder,
+                     "/report.json. Inspect the screenshot and check the "
+                     "loaded ROM revision and any unsaved edits first. ",
+                     "Stage a scoped, reviewable fix in Yaze Proposals if "
+                     "supported. Otherwise explain the exact edit needed. "
+                     "Never overwrite active work.\n",
+                     report_.note);
+    std::string message = tr("Report saved locally");
+#ifdef YAZE_HAS_AGENT_DESK_UI
+    if (ask_agent) {
+      auto* ui = editor_manager_->GetAgentUiController();
+      auto* runner = ui->runner_view();
+      const bool dungeon = scene.target.starts_with("dungeon.");
+      auto prompt = absl::StrCat(
+          "Investigate ", scene.target, " (hex ID), ",
+          report_.editor_context_title, "\n", scene.details,
+          scene.unsaved ? "Unsaved edits may differ from disk.\n" : "",
+          "Local report folder (inspect report.json and screenshot.png if "
+          "available): ",
+          folder,
+          "\nExplain what you verified and the smallest safe fix. Do not "
+          "change files. ",
+          "Only if you know the exact location, include one fenced yaze block "
+          "with JSON, using decimal integers. ",
+          dungeon ? "For a review marker give target (room number), title "
+                    "(short fix), x and y (0-63 in 8px tiles)."
+                  : "For verified Tile16 replacements give target (map "
+                    "number), title, and cells (array of x,y at 0-31, expected "
+                    "and proposed Tile16 IDs). Never guess IDs.",
+          "\nUser observation: ", report_.note);
+      runner->SetPromptText(std::move(prompt));
+      std::weak_ptr<int> alive = alive_;
+      runner->StartRunAsync([this, alive, scene, folder,
+                             session = scene_session_](AgentRunnerTurn& turn) {
+        const std::filesystem::path dir(folder);
+        const auto save = [&dir](const char* name, const std::string& text) {
+          std::ofstream out(dir / name, std::ios::binary);
+          out << text;
+          out.close();
+          return out.good();
+        };
+        const bool written =
+            save("response.md",
+                 turn.response ? turn.response->text_response : turn.error);
+        if (alive.expired())
+          return;
+        if (!written)
+          toasts_.Show(tr("Could not save agent reply"), ToastType::kWarning);
+        // Scene reports can only offer the locally generated review packet.
+        turn.native_actions.clear();
+        if (!turn.response ||
+            session != editor_manager_->GetCurrentSessionId() ||
+            scene.project != editor_manager_->GetCurrentProject()->filepath ||
+            scene.loaded_rom_hash != editor_manager_->GetCurrentRomHash())
+          return;
+        for (const auto& block :
+             ParseAgentResponseBlocks(turn.response->text_response)) {
+          if (block.kind != AgentResponseBlockKind::kCodeBlock ||
+              block.language != "yaze")
+            continue;
+          auto packet = BuildSceneProposal(
+              scene.target, "report-" + dir.filename().string(), block.text);
+          if (packet.empty() || !save("review.json", packet)) {
+            toasts_.Show(tr("Could not stage the suggested change. See the "
+                            "agent reply."),
+                         ToastType::kWarning);
+            return;
+          }
+          AgentReviewActionChip chip;
+          chip.command = "proposal.load";
+          chip.proposal_path = (dir / "review.json").string();
+          chip.label = scene.target.starts_with("dungeon.")
+                           ? tr("Show room marker")
+                           : tr("Review tiles");
+          turn.native_actions.push_back(std::move(chip));
+          return;
+        }
+      });
+      ui->ShowChatHistory();
+      message = tr("Report saved. Check Agent Chat for the result.");
+    }
+#endif
+    toasts_.Show(message, ToastType::kSuccess, 9.0f, tr("Copy fix request"),
+                 [handoff]() { ImGui::SetClipboardText(handoff.c_str()); });
+    Reset();
+    return;
+  }
   std::string message =
       save_without_note_
           ? absl::StrCat(tr("UI friction report saved without a note (a "

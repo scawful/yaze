@@ -1246,6 +1246,9 @@ void AgentRunnerView::PollAsyncResults() {
       turn.error = error;
       last_error_ = std::move(error);
     }
+    if (auto completed = std::exchange(active_completion_, {})) {
+      completed(turn);
+    }
     history_.push_back(std::move(turn));
     active_run_prompt_.clear();
     if (!transcript_path_.empty()) {
@@ -1641,7 +1644,7 @@ bool AgentRunnerView::TryHandleSlashCommand(std::string_view prompt) {
   return false;
 }
 
-void AgentRunnerView::StartRunAsync() {
+void AgentRunnerView::StartRunAsync(RunCompletion completion) {
   PollAsyncResults();
   if (running_.load()) {
     return;
@@ -1673,11 +1676,13 @@ void AgentRunnerView::StartRunAsync() {
     config.working_directory =
         std::filesystem::path(project_->filepath).parent_path().string();
   }
-  config.system_instruction = BuildSystemInstruction();
+  config.system_instruction =
+      completion ? "Investigate only. Never modify files or the active session."
+                 : BuildSystemInstruction();
   config.cancel_requested = &cancel_requested_;
 
   std::vector<cli::agent::ChatMessage> conversation_history;
-  if (include_chat_history_) {
+  if (!completion && include_chat_history_) {
     conversation_history = BuildAgentConversationHistory(history_, prompt);
   } else {
     conversation_history.push_back(
@@ -1694,6 +1699,7 @@ void AgentRunnerView::StartRunAsync() {
   running_.store(true);
   run_done_.store(false);
   run_started_at_ = std::chrono::steady_clock::now();
+  active_completion_ = std::move(completion);
   active_run_prompt_ = prompt;
   active_run_autonomy_mode_ = autonomy_mode_;
   prompt_text_.clear();

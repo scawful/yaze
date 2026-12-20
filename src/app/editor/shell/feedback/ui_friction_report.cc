@@ -104,6 +104,14 @@ std::string BuildUiFrictionReportJson(const UiFrictionReport& report) {
   json["captured_at_utc"] = absl::FormatTime(
       "%Y-%m-%dT%H:%M:%SZ", report.captured_at, absl::UTCTimeZone());
   json["note"] = report.note;
+  if (report.scene) {
+    const auto& scene = *report.scene;
+    json["scene"] = {{"target", scene.target},
+                     {"details", scene.details},
+                     {"project", scene.project},
+                     {"loaded_rom_hash", scene.loaded_rom_hash},
+                     {"unsaved", scene.unsaved}};
+  }
   json["active_editor"] = report.active_editor;
   json["editor_context"] = {
       {"title", StringOrNull(report.editor_context_title)},

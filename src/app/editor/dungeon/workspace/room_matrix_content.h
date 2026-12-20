@@ -833,8 +833,8 @@ class RoomMatrixContent : public WindowContent {
     }
     if (ImGui::BeginPopup("##MatrixOptionsPopup")) {
       if (fixed_preview_mode_) {
-        ImGui::Checkbox(tr("Room preview"), &show_room_preview_);
-        gui::AutoRegisterLastItem("checkbox", "Room preview");
+        ImGui::MenuItem(tr("Room preview"), nullptr, &show_room_preview_);
+        gui::AutoRegisterLastItem("menuitem", "Room preview");
         ImGui::SetItemTooltip(
             "%s", tr("Hold Alt over a room for a temporary preview."));
       }

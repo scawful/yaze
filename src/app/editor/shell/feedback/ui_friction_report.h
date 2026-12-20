@@ -30,6 +30,15 @@ struct UiFrictionReport {
   std::string active_editor;  // "Overworld", "Dungeon", ... or "None"
   std::string editor_context_title;
   std::string editor_context_subtitle;
+
+  struct Scene {
+    std::string target;
+    std::string details;
+    std::string project;
+    std::string loaded_rom_hash;
+    bool unsaved = false;
+  };
+  std::optional<Scene> scene;
   std::vector<std::string> open_panels;
   std::string theme;
   float interface_scale = 1.0f;

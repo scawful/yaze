@@ -221,7 +221,8 @@ class AgentRunnerView {
   void ClearSeededContext();
 
   // Launches a non-blocking prompt execution on the selected backend.
-  void StartRunAsync();
+  using RunCompletion = std::function<void(AgentRunnerTurn&)>;
+  void StartRunAsync(RunCompletion completion = {});
   void CancelRun();
   bool TryHandleSlashCommand(std::string_view prompt);
 
@@ -318,6 +319,7 @@ class AgentRunnerView {
   std::atomic<bool> run_done_{false};
   std::atomic<bool> cancel_requested_{false};
   std::chrono::steady_clock::time_point run_started_at_{};
+  RunCompletion active_completion_;
   std::string active_run_prompt_;
   AgentAutonomyMode active_run_autonomy_mode_ = AgentAutonomyMode::kSuggestOnly;
   std::thread run_thread_;

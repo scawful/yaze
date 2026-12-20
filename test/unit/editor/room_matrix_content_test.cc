@@ -172,10 +172,6 @@ TEST_F(RoomMatrixFixedPreviewTest,
   Click("Room matrix options");
   Frame();
   Click("Room preview");
-  auto& input = ImGui::GetIO();
-  input.AddKeyEvent(ImGuiKey_Escape, true);
-  Frame();
-  input.AddKeyEvent(ImGuiKey_Escape, false);
   Frame();
   Frame();
   ASSERT_NE(Child("##RoomMatrixGrid"), nullptr);

@@ -699,6 +699,18 @@ void EditorManager::DrawInterface() {
   // state that older editors still publish through the event bus.
   status_bar_.ClearEditorContributions();
   if (current_editor_) {
+    if (ui_coordinator_ && GetCurrentRom() && GetCurrentRom()->is_loaded() &&
+        (current_editor_->type() == EditorType::kDungeon ||
+         current_editor_->type() == EditorType::kOverworld)) {
+      StatusBarSegmentOptions report;
+      report.label_override = ICON_MD_FLAG " Report";
+      report.tooltip = "Report this room or map with a screenshot";
+      report.on_click = [this]() {
+        ui_coordinator_->ui_friction_reporter().BeginSceneReport(
+            SessionHasPendingUnsavedWork(GetCurrentSessionIndex()));
+      };
+      status_bar_.SetCustomSegment("Report", "", std::move(report));
+    }
     current_editor_->ContributeStatus(&status_bar_);
 
     StatusBarSegmentOptions editor_opts;
