@@ -761,6 +761,11 @@ void GraphicsEditor::Initialize() {
     usage_preview_view_->DrawSourcePreview(/*show_controls=*/false,
                                            /*force_live=*/true);
   });
+  pixel_editor_panel_->SetFocusedSourceSurfaceCallback(
+      [this]() -> focused_tile::ImageRect {
+        return usage_preview_view_ ? usage_preview_view_->source_surface()
+                                   : focused_tile::ImageRect{};
+      });
   pixel_editor_panel_->SetPreviewAssembledCallback([this]() {
     if (usage_preview_view_) {
       usage_preview_view_->RequestAssembledTab();

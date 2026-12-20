@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "absl/cleanup/cleanup.h"
+#include "app/editor/overworld/focused_quadrant_palette.h"
 #include "app/editor/overworld/tile16_editor.h"
 #include "app/editor/overworld/ui/tiles/tile16_selector_toolbar.h"
 #include "app/gfx/core/bitmap.h"
@@ -494,6 +495,135 @@ TEST(Tile16EditorActionStateTest,
   EXPECT_EQ(editor.current_tile16_data().tile1_.id_, 163);
   EXPECT_EQ(editor.current_tile16_data().tile2_.id_, 178);
   EXPECT_EQ(editor.current_tile16_data().tile3_.id_, 179);
+}
+
+// Owns a real Tile16Editor on tile 0 whose quadrant palettes are 2,3,4,5.
+class FocusedPaletteFixture : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    rom_ = std::make_unique<Rom>();
+    rom_->Expand(0x300000);
+    const gfx::Tile16 initial_tile(gfx::TileInfo(1, 2, false, false, false),
+                                   gfx::TileInfo(2, 3, false, true, false),
+                                   gfx::TileInfo(3, 4, true, false, false),
+                                   gfx::TileInfo(4, 5, false, false, true));
+    ASSERT_TRUE(rom_->WriteTile16(0, zelda3::kTile16Ptr, initial_tile).ok());
+    std::vector<gfx::SnesColor> colors;
+    for (int i = 0; i < 256; ++i) {
+      colors.emplace_back(static_cast<uint8_t>(i), static_cast<uint8_t>(i),
+                          static_cast<uint8_t>(i));
+    }
+    colors[0].set_transparent(true);
+    palette_ = gfx::SnesPalette(colors);
+    std::vector<uint8_t> tile16_data(128 * 32, 0);
+    blockset_ = std::make_unique<gfx::Tilemap>(
+        gfx::CreateTilemap(nullptr, tile16_data, 128, 32, 16,
+                           zelda3::kNumTile16Individual, palette_));
+    current_gfx_.Create(128, 256, 8, std::vector<uint8_t>(128 * 256, 1));
+    current_gfx_.SetPalette(palette_);
+    blockset_bmp_.Create(128, 32, 8, tile16_data);
+    blockset_bmp_.SetPalette(palette_);
+    editor_ = std::make_unique<Tile16Editor>(rom_.get(), blockset_.get());
+    ASSERT_TRUE(editor_->Initialize(blockset_bmp_, current_gfx_, types_).ok());
+    editor_->set_palette(palette_);
+  }
+  void TearDown() override { gfx::Arena::Get().ClearTextureQueue(); }
+
+  std::array<int, 4> Palettes() const {
+    const auto& t = editor_->current_tile16_data();
+    return {t.tile0_.palette_, t.tile1_.palette_, t.tile2_.palette_,
+            t.tile3_.palette_};
+  }
+
+  std::unique_ptr<Rom> rom_;
+  gfx::SnesPalette palette_;
+  std::unique_ptr<gfx::Tilemap> blockset_;
+  gfx::Bitmap current_gfx_;
+  gfx::Bitmap blockset_bmp_;
+  std::array<uint8_t, 0x200> types_{};
+  std::unique_ptr<Tile16Editor> editor_;
+};
+
+TEST_F(FocusedPaletteFixture, PreviewNeverTouchesModelOrHistory) {
+  FocusedQuadrantPalette focus;
+  ASSERT_TRUE(focus.Focus(*editor_, 1));
+  EXPECT_EQ(focus.saved_palette(), 3);
+  ASSERT_TRUE(focus.SetPreview(6));
+  EXPECT_TRUE(focus.dirty());
+  EXPECT_EQ(focus.shown_palette(), 6);
+  // Shared scope: every use of this Tile16 sees the override; nothing else.
+  EXPECT_EQ(focus.OverrideFor(0, 1), std::optional<uint8_t>(6));
+  EXPECT_FALSE(focus.OverrideFor(0, 0).has_value());
+  EXPECT_FALSE(focus.OverrideFor(1, 1).has_value());
+  EXPECT_EQ(Palettes(), (std::array<int, 4>{2, 3, 4, 5}));
+  EXPECT_FALSE(editor_->has_pending_changes());
+  focus.Revert();
+  EXPECT_FALSE(focus.dirty());
+  EXPECT_FALSE(focus.OverrideFor(0, 1).has_value());
+  EXPECT_EQ(focus.shown_palette(), 3);
+}
+
+TEST_F(FocusedPaletteFixture, ApplyIsOneUndoStepAndKeepsBrushPalette) {
+  editor_->set_current_palette(5);
+  FocusedQuadrantPalette focus;
+  ASSERT_TRUE(focus.Focus(*editor_, 2));
+  ASSERT_TRUE(focus.SetPreview(7));
+  ASSERT_TRUE(focus.Apply(*editor_).ok());
+  EXPECT_EQ(Palettes(), (std::array<int, 4>{2, 3, 7, 5}));
+  EXPECT_EQ(editor_->current_palette(), 5);  // selected color survives
+  EXPECT_FALSE(focus.preview().has_value());
+  EXPECT_EQ(focus.saved_palette(), 7);
+  ASSERT_TRUE(editor_->Undo().ok());  // exactly one step restores it
+  EXPECT_EQ(Palettes(), (std::array<int, 4>{2, 3, 4, 5}));
+  focus.Sync(*editor_);  // follows the model after undo
+  EXPECT_EQ(focus.saved_palette(), 4);
+  EXPECT_FALSE(focus.dirty());
+}
+
+TEST_F(FocusedPaletteFixture, ApplyWithoutPreviewWritesNothing) {
+  FocusedQuadrantPalette focus;
+  EXPECT_FALSE(focus.Apply(*editor_).ok());  // not focused
+  ASSERT_TRUE(focus.Focus(*editor_, 0));
+  ASSERT_TRUE(focus.SetPreview(2));  // same as saved: no change
+  EXPECT_FALSE(focus.dirty());
+  EXPECT_TRUE(focus.Apply(*editor_).ok());
+  EXPECT_FALSE(editor_->has_pending_changes());
+}
+
+TEST_F(FocusedPaletteFixture, NavigationDropsPreviewAndApplyRefuses) {
+  FocusedQuadrantPalette focus;
+  ASSERT_TRUE(focus.Focus(*editor_, 3));
+  ASSERT_TRUE(focus.SetPreview(1));
+  ASSERT_TRUE(editor_->SetCurrentTile(1).ok());
+  // Apply must not write to the tile that happens to be current now.
+  EXPECT_FALSE(focus.Apply(*editor_).ok());
+  EXPECT_TRUE(focus.preview().has_value());
+  focus.Sync(*editor_);  // the next frame clears it: no leaked preview
+  EXPECT_FALSE(focus.active());
+  EXPECT_FALSE(focus.OverrideFor(0, 3).has_value());
+  EXPECT_FALSE(editor_->has_pending_changes());
+}
+
+TEST_F(FocusedPaletteFixture, StepWrapsAndRejectsOutOfRange) {
+  FocusedQuadrantPalette focus;
+  ASSERT_TRUE(focus.Focus(*editor_, 0));  // saved 2
+  ASSERT_TRUE(focus.Step(-3));
+  EXPECT_EQ(focus.shown_palette(), 7);  // 2-3 wraps to 7
+  ASSERT_TRUE(focus.Step(1));
+  EXPECT_EQ(focus.shown_palette(), 0);
+  EXPECT_FALSE(focus.SetPreview(8));
+  EXPECT_FALSE(focus.SetPreview(-1));
+  EXPECT_FALSE(focus.Focus(*editor_, 4));  // bad quadrant clears
+  EXPECT_FALSE(focus.active());
+}
+
+TEST(FocusedQuadrantPaletteTest, InactiveStateRejectsInput) {
+  FocusedQuadrantPalette focus;
+  EXPECT_FALSE(focus.Step(1));  // inactive
+  EXPECT_FALSE(focus.SetPreview(1));
+  EXPECT_EQ(FocusedQuadrantPalette::CountMapUses(
+                std::vector<uint16_t>{5, 7, 5, 9, 5}, 5),
+            3);
 }
 
 }  // namespace

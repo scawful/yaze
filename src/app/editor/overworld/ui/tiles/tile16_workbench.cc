@@ -932,6 +932,7 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
       ImGui::SetTooltip(tr("Fill all 4 quadrants with current Tile8 (F)"));
     }
 
+    ImGui::TextDisabled("%s", tr("Brush"));
     Checkbox(tr("X Flip"), session_.mutable_x_flip());
     SameLine();
     Checkbox(tr("Y Flip"), session_.mutable_y_flip());
@@ -948,8 +949,8 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
 
   draw_status.Update(DrawPrimaryActionControls());
 
-  // Compact layout: the Tile8 source sits right under the editable tile,
-  // before the stamp, mode and palette controls.
+  // Keep quadrant selection and palette visible above the scrolling source.
+  draw_status.Update(DrawBrushAndTilePaletteControls(show_debug_info));
   if (draw_after_tile) {
     Separator();
     draw_status.Update(draw_after_tile());
@@ -1105,8 +1106,6 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
   }
 
   Separator();
-
-  draw_status.Update(DrawBrushAndTilePaletteControls(show_debug_info));
 
   // Advanced controls (collapsible)
   if (show_advanced_controls) {
@@ -1315,14 +1314,27 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
 
   // Single action row: Edit Graphics first, then Undo / Redo, then More.
   bool open_more = false;
+  const bool more_active =
+      *show_advanced_controls || *show_debug_info || show_hover_tooltips_;
+  const std::string more_label =
+      absl::StrFormat("%s%s##Tile16More", tr("More"), more_active ? "*" : "");
+  ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,
+                      ImVec2(2.f, ImGui::GetStyle().CellPadding.y));
   if (ImGui::BeginTable("##Tile16Actions", 4,
-                        ImGuiTableFlags_SizingStretchSame)) {
+                        ImGuiTableFlags_SizingStretchProp)) {
+    ImGui::TableSetupColumn("Graphics", ImGuiTableColumnFlags_WidthStretch,
+                            1.f);
+    for (const char* text : {tr("Undo"), tr("Redo"), more_label.c_str()}) {
+      const float width = ImGui::CalcTextSize(text, nullptr, true).x +
+                          2 * ImGui::GetStyle().FramePadding.x + 2;
+      ImGui::TableSetupColumn(text, ImGuiTableColumnFlags_WidthFixed, width);
+    }
     ImGui::TableNextRow();
 
     ImGui::TableNextColumn();
     const std::string edit_graphics_label =
-        absl::StrFormat("%s %s Q%d##Tile16EditGraphics", ICON_MD_IMAGE,
-                        tr("Edit Graphics"), session_.active_quadrant() + 1);
+        absl::StrFormat("%s Q%d##Tile16EditGraphics", tr("Edit Graphics"),
+                        session_.active_quadrant() + 1);
     if (ImGui::Button(edit_graphics_label.c_str(),
                       ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
       graphics_open_status_ = OpenGraphicsForActiveQuadrant();
@@ -1363,11 +1375,6 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
     }
 
     ImGui::TableNextColumn();
-    const bool more_active =
-        *show_advanced_controls || *show_debug_info || show_hover_tooltips_;
-    const std::string more_label =
-        absl::StrFormat("%s %s%s##Tile16More", ICON_MD_MORE_HORIZ, tr("More"),
-                        more_active ? "*" : "");
     open_more = ImGui::Button(more_label.c_str(),
                               ImVec2(ImGui::GetContentRegionAvail().x, 0));
     if (ImGui::IsItemHovered()) {
@@ -1376,6 +1383,7 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
     }
     ImGui::EndTable();
   }
+  ImGui::PopStyleVar();
   // Opened outside the table so the popup shares BeginPopup's ID scope.
   if (open_more) {
     ImGui::OpenPopup("Tile16MorePopup");
@@ -1484,12 +1492,16 @@ absl::Status Tile16Editor::DrawBrushAndTilePaletteControls(
   const gui::ButtonColorSet selected_button_colors =
       gui::GetSuccessButtonColors();
 
-  for (int row = 0; row < 2; ++row) {
-    for (int col = 0; col < 4; ++col) {
+  const int columns =
+      available_width >= 8 * button_size + 7 * ImGui::GetStyle().ItemSpacing.x
+          ? 8
+          : 4;
+  for (int row = 0; row < 8 / columns; ++row) {
+    for (int col = 0; col < columns; ++col) {
       if (col > 0)
         ImGui::SameLine();
 
-      int i = row * 4 + col;
+      int i = row * columns + col;
       bool is_current = (session_.current_palette() == i);
 
       // Modern button styling with better visual hierarchy
@@ -1674,12 +1686,12 @@ absl::Status Tile16Editor::DrawBrushAndTilePaletteControls(
 
     const gfx::TileInfo& active_info =
         zelda3::Tile16QuadrantInfo(*tile_data, session_.active_quadrant());
-    ImGui::TextDisabled(tr("Active %s: Tile8 %02X | P%d | H:%s V:%s | Pri:%s"),
+    ImGui::TextDisabled(tr("%s · $%03X · P%d%s%s%s"),
                         kQuadrantLabels[session_.active_quadrant()],
                         active_info.id_, active_info.palette_,
-                        active_info.horizontal_mirror_ ? "Y" : "N",
-                        active_info.vertical_mirror_ ? "Y" : "N",
-                        active_info.over_ ? "Y" : "N");
+                        active_info.horizontal_mirror_ ? tr(" · X flip") : "",
+                        active_info.vertical_mirror_ ? tr(" · Y flip") : "",
+                        active_info.over_ ? tr(" · Priority") : "");
 
     if (ImGui::BeginTable("##Tile16ApplyPaletteRow", 2,
                           ImGuiTableFlags_SizingStretchSame)) {
@@ -1723,8 +1735,6 @@ absl::Status Tile16Editor::DrawTile8SourcePanel(float preferred_height) {
   // canvas's own context menu, but never let the canvas default overwrite the
   // session (that made collision IDs start on for every session).
   SyncOverlayFlagsWithCanvases();
-  ImGui::Text(tr("Tile8 Source"));
-  ImGui::SameLine();
   ImGui::Checkbox(tr("Grid##Tile16GridToggle"),
                   session_.mutable_show_tile_grid());
   ImGui::SameLine();

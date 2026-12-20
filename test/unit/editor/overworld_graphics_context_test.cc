@@ -1,9 +1,14 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -675,6 +680,424 @@ TEST_F(OverworldGraphicsContextTest, LyraStylePreviewCharUsesFull16ColorRow) {
   EXPECT_EQ(target->palette.size(), 16u);
   EXPECT_EQ(target->preview_pixels[1], 15);
   EXPECT_TRUE(target->palette[0].is_transparent());
+}
+
+// ---- Focused navigation: pure rules ---------------------------------------
+
+zelda3::OverworldBlockset NavWorld() {
+  zelda3::OverworldBlockset world(256, std::vector<uint16_t>(256, 0));
+  // Map $09 sits at local (1,1): columns 32..63, rows 32..63.
+  world[32][32] = 0x20;
+  world[33][32] = 0x10;
+  world[34][33] = 0x20;
+  world[40][50] = 0x30;
+  // A tile that belongs to a different map must not be listed for $09.
+  world[0][0] = 0x99;
+  return world;
+}
+
+TEST(FocusedNavigationTest, UsedTile16sAreSortedUniqueAndMapLocal) {
+  const auto world = NavWorld();
+  const std::vector<int> expected = {0x00, 0x10, 0x20, 0x30};
+  EXPECT_EQ(UsedTile16IdsOnMap(world, 0x09), expected);
+  const auto other = UsedTile16IdsOnMap(world, 0x00);
+  EXPECT_NE(std::find(other.begin(), other.end(), 0x99), other.end());
+  EXPECT_EQ(std::find(other.begin(), other.end(), 0x30), other.end());
+}
+
+TEST(FocusedNavigationTest, MapStepsWrapInsideTheirOwnWorld) {
+  EXPECT_EQ(StepOverworldMapId(0x00, -1, 0xA0), 0x3F);
+  EXPECT_EQ(StepOverworldMapId(0x3F, +1, 0xA0), 0x00);
+  EXPECT_EQ(StepOverworldMapId(0x40, -1, 0xA0), 0x7F);
+  EXPECT_EQ(StepOverworldMapId(0x7F, +1, 0xA0), 0x40);
+  EXPECT_EQ(StepOverworldMapId(0x80, -1, 0xA0), 0x9F);
+  EXPECT_EQ(StepOverworldMapId(0x9F, +1, 0xA0), 0x80);
+  EXPECT_EQ(StepOverworldMapId(0x2A, +1, 0xA0), 0x2B);
+  EXPECT_EQ(StepOverworldMapId(0x2A, 0, 0xA0), 0x2A);
+}
+
+TEST(FocusedNavigationTest, PickReadsTileAndQuadrantFromDisplayedMap) {
+  const auto world = NavWorld();
+  // Cell (0,0) of $09 is $20; the four 8x8 corners are the four quadrants.
+  const struct {
+    int x, y, quadrant;
+  } cases[] = {{0, 0, 0},   {15, 0, 1}, {0, 15, 2},
+               {15, 15, 3}, {7, 7, 0},  {8, 8, 3}};
+  for (const auto& c : cases) {
+    const auto picked = PickOverworldPreviewPixel(world, 0x09, c.x, c.y, 0x700);
+    ASSERT_TRUE(picked.has_value());
+    EXPECT_EQ(picked->map_id, 0x09);
+    EXPECT_EQ(picked->tile16_id, 0x20);
+    EXPECT_EQ(picked->quadrant, c.quadrant);
+  }
+  const auto second = PickOverworldPreviewPixel(world, 0x09, 16, 0, 0x700);
+  ASSERT_TRUE(second.has_value());
+  EXPECT_EQ(second->tile16_id, 0x10);
+  EXPECT_FALSE(PickOverworldPreviewPixel(world, 0x09, 512, 0, 0x700));
+  EXPECT_FALSE(PickOverworldPreviewPixel(world, 0x09, -1, 0, 0x700));
+  // A tile beyond the definitions is refused, not clamped.
+  EXPECT_FALSE(PickOverworldPreviewPixel(world, 0x09, 0, 0, 0x20));
+}
+
+TEST(FocusedNavigationTest, ResolveStepsEachAxisAndKeepsTheOthers) {
+  const auto world = NavWorld();
+  const OverworldNavState at{0x09, 0x20, 1};
+  GraphicsNavRequest request;
+
+  request.kind = GraphicsNavRequest::Kind::kStepMap;
+  request.delta = +1;
+  auto next = ResolveOverworldNavigation(at, request, world, 0xA0, 0x700);
+  ASSERT_TRUE(next.ok());
+  EXPECT_EQ(next->map_id, 0x0A);
+  EXPECT_EQ(next->tile16_id, 0x20);
+  EXPECT_EQ(next->quadrant, 1);
+
+  request.kind = GraphicsNavRequest::Kind::kStepTile16;
+  request.delta = +1;
+  next = ResolveOverworldNavigation(at, request, world, 0xA0, 0x700);
+  ASSERT_TRUE(next.ok());
+  EXPECT_EQ(next->tile16_id, 0x30);
+  EXPECT_EQ(next->map_id, 0x09);
+  request.delta = -1;
+  next = ResolveOverworldNavigation(at, request, world, 0xA0, 0x700);
+  ASSERT_TRUE(next.ok());
+  EXPECT_EQ(next->tile16_id, 0x10);
+  // The last used Tile16 wraps to the first.
+  next =
+      ResolveOverworldNavigation({0x09, 0x30, 0}, request, world, 0xA0, 0x700);
+  ASSERT_TRUE(next.ok());
+  EXPECT_EQ(next->tile16_id, 0x20);
+  request.delta = +1;
+  next =
+      ResolveOverworldNavigation({0x09, 0x30, 0}, request, world, 0xA0, 0x700);
+  ASSERT_TRUE(next.ok());
+  EXPECT_EQ(next->tile16_id, 0x00);
+  // Tile16s the definitions do not have are never offered.
+  next =
+      ResolveOverworldNavigation({0x09, 0x20, 0}, request, world, 0xA0, 0x25);
+  ASSERT_TRUE(next.ok());
+  EXPECT_EQ(next->tile16_id, 0x00);
+
+  request.kind = GraphicsNavRequest::Kind::kStepQuadrant;
+  request.delta = +1;
+  next =
+      ResolveOverworldNavigation({0x09, 0x20, 3}, request, world, 0xA0, 0x700);
+  ASSERT_TRUE(next.ok());
+  EXPECT_EQ(next->quadrant, 0);
+  request.delta = -1;
+  next =
+      ResolveOverworldNavigation({0x09, 0x20, 0}, request, world, 0xA0, 0x700);
+  ASSERT_TRUE(next.ok());
+  EXPECT_EQ(next->quadrant, 3);
+
+  request.kind = GraphicsNavRequest::Kind::kPickPreviewPixel;
+  request.x = 16;
+  request.y = 9;
+  next = ResolveOverworldNavigation(at, request, world, 0xA0, 0x700);
+  ASSERT_TRUE(next.ok());
+  EXPECT_EQ(next->tile16_id, 0x10);
+  EXPECT_EQ(next->quadrant, 2);
+  request.x = 9999;
+  EXPECT_FALSE(
+      ResolveOverworldNavigation(at, request, world, 0xA0, 0x700).ok());
+  EXPECT_EQ(FormatOverworldNavSummary({0x2A, 0x641, 2}),
+            "Map $2A / Tile16 $641 / BL");
+}
+
+TEST(FocusedNavigationTest, WheelStepperAccumulatesAndDropsStaleDirection) {
+  focused_tile::WheelStepper wheel;
+  EXPECT_EQ(wheel.Feed(0.0f), 0);
+  EXPECT_EQ(wheel.Feed(0.4f), 0);
+  EXPECT_EQ(wheel.Feed(0.4f), 0);
+  EXPECT_EQ(wheel.Feed(0.4f), -1);  // wheel up steps backward
+  // The stale +0.2 residual is dropped on reversal: -0.9 + -0.2 reaches a full
+  // notch only when it is not offset by the old direction.
+  EXPECT_EQ(wheel.Feed(-0.9f), 0);
+  EXPECT_EQ(wheel.Feed(-0.2f), +1);
+  wheel.Reset();
+  EXPECT_EQ(wheel.Feed(-1.0f), +1);
+  EXPECT_EQ(wheel.Feed(std::nanf("")), 0);
+}
+
+TEST(FocusedNavigationTest, StepInSortedIdsHandlesMissingCurrent) {
+  const std::vector<int> ids = {10, 20, 30};
+  EXPECT_EQ(focused_tile::StepInSortedIds(ids, 20, +1), 30);
+  EXPECT_EQ(focused_tile::StepInSortedIds(ids, 30, +1), 10);
+  EXPECT_EQ(focused_tile::StepInSortedIds(ids, 10, -1), 30);
+  EXPECT_EQ(focused_tile::StepInSortedIds(ids, 25, +1), 30);
+  EXPECT_EQ(focused_tile::StepInSortedIds(ids, 25, -1), 20);
+  EXPECT_EQ(focused_tile::StepInSortedIds(ids, 5, -1), 30);
+  EXPECT_EQ(focused_tile::StepInSortedIds(ids, 99, +1), 10);
+  EXPECT_FALSE(focused_tile::StepInSortedIds({}, 1, +1).has_value());
+  EXPECT_FALSE(focused_tile::StepInSortedIds(ids, 10, 0).has_value());
+}
+
+TEST(FocusedNavigationTest, ImagePixelMapsScreenToSourceImage) {
+  const focused_tile::ImageRect rect{100.0f, 50.0f, 256.0f, 256.0f, 512, 512};
+  const auto mid = focused_tile::ImagePixelFromScreen(rect, 100.0f, 50.0f);
+  ASSERT_TRUE(mid.has_value());
+  EXPECT_EQ(*mid, std::make_pair(0, 0));
+  const auto far = focused_tile::ImagePixelFromScreen(rect, 355.9f, 305.9f);
+  ASSERT_TRUE(far.has_value());
+  EXPECT_EQ(*far, std::make_pair(511, 511));
+  EXPECT_FALSE(focused_tile::ImagePixelFromScreen(rect, 99.0f, 60.0f));
+  EXPECT_FALSE(focused_tile::ImagePixelFromScreen(rect, 356.0f, 60.0f));
+  EXPECT_FALSE(
+      focused_tile::ImagePixelFromScreen(focused_tile::ImageRect{}, 1, 1));
+  EXPECT_EQ(focused_tile::QuadrantFromTilePixel(16, 32), 0);
+  EXPECT_EQ(focused_tile::QuadrantFromTilePixel(24, 40), 3);
+  EXPECT_EQ(focused_tile::QuadrantFromTilePixel(31, 32), 1);
+  EXPECT_EQ(focused_tile::QuadrantFromTilePixel(16, 47), 2);
+}
+
+TEST(FocusedPalettePreviewTest,
+     RequestsStepWrapCancelAndNeverPreviewTheSavedRow) {
+  using Kind = GraphicsNavRequest::Kind;
+  const auto request = [](Kind kind, int delta, int x) {
+    GraphicsNavRequest r;
+    r.kind = kind;
+    r.delta = delta;
+    r.x = x;
+    return r;
+  };
+  // Saved row 5. Stepping starts from the shown row and wraps 0..7.
+  EXPECT_EQ(ResolveOverworldPalettePreview(5, std::nullopt,
+                                           request(Kind::kStepPalette, +1, 0)),
+            std::optional<int>(6));
+  EXPECT_EQ(
+      ResolveOverworldPalettePreview(5, 6, request(Kind::kStepPalette, +1, 0)),
+      std::optional<int>(7));
+  EXPECT_EQ(
+      ResolveOverworldPalettePreview(5, 7, request(Kind::kStepPalette, +1, 0)),
+      std::optional<int>(0));
+  EXPECT_EQ(
+      ResolveOverworldPalettePreview(5, 0, request(Kind::kStepPalette, -1, 0)),
+      std::optional<int>(7));
+  // Landing on the saved row is "no preview", not a dirty preview.
+  EXPECT_EQ(
+      ResolveOverworldPalettePreview(5, 6, request(Kind::kStepPalette, -1, 0)),
+      std::nullopt);
+  EXPECT_EQ(
+      ResolveOverworldPalettePreview(5, 2, request(Kind::kSetPalette, 0, 5)),
+      std::nullopt);
+  // A swatch click sets the row; an out-of-range click keeps what was shown.
+  EXPECT_EQ(ResolveOverworldPalettePreview(5, std::nullopt,
+                                           request(Kind::kSetPalette, 0, 2)),
+            std::optional<int>(2));
+  EXPECT_EQ(
+      ResolveOverworldPalettePreview(5, 2, request(Kind::kSetPalette, 0, 9)),
+      std::optional<int>(2));
+  // Cancel and Apply both end with no preview; a zero step changes nothing.
+  EXPECT_EQ(
+      ResolveOverworldPalettePreview(5, 2, request(Kind::kCancelPalette, 0, 0)),
+      std::nullopt);
+  EXPECT_EQ(
+      ResolveOverworldPalettePreview(5, 2, request(Kind::kApplyPalette, 0, 0)),
+      std::nullopt);
+  EXPECT_EQ(
+      ResolveOverworldPalettePreview(5, 2, request(Kind::kStepPalette, 0, 0)),
+      std::optional<int>(2));
+  // Palette requests never move the focused map, Tile16 or quadrant.
+  const OverworldNavState at{0x09, 0x44, 1};
+  for (Kind kind : {Kind::kStepPalette, Kind::kSetPalette, Kind::kCancelPalette,
+                    Kind::kApplyPalette}) {
+    EXPECT_FALSE(ResolveOverworldNavigation(at, request(kind, 1, 3), NavWorld(),
+                                            0x140, 0x700)
+                     .ok());
+  }
+}
+
+TEST(FocusedPalettePreviewTest, CountsOnlyThisMapsUses) {
+  std::vector<std::vector<uint16_t>> world(256, std::vector<uint16_t>(256, 0));
+  world[33][33] = 0x44;  // map $09 spans x 32..63, y 32..63
+  world[40][50] = 0x44;
+  world[63][63] = 0x44;
+  world[0][0] = 0x44;    // another map
+  world[64][33] = 0x44;  // map $0A
+  EXPECT_EQ(CountTile16UsesOnMap(world, 0x09, 0x44), 3);
+  EXPECT_EQ(CountTile16UsesOnMap(world, 0x09, 0x45), 0);
+  EXPECT_EQ(CountTile16UsesOnMap(world, 0x00, 0x44), 1);
+}
+
+TEST_F(OverworldGraphicsContextTest,
+       PaletteViewShowsRealRowsAndPreviewIsDisplayOnly) {
+  const auto saved = Tile(5, 3);  // slot 0 uses the right palette half
+  const auto view =
+      BuildOverworldPaletteView(map_, saved, 0x641, 0, 6, 3, &data_);
+  ASSERT_TRUE(view.available) << view.unavailable_reason;
+  EXPECT_EQ(view.saved, 3);
+  EXPECT_EQ(view.shown, 6);
+  EXPECT_TRUE(view.dirty);
+  EXPECT_EQ(view.swatch_count, 8);
+  EXPECT_NE(view.scope.find("$641"), std::string::npos);
+  EXPECT_NE(view.scope.find("3 on this map"), std::string::npos);
+  for (int row = 0; row < 8; ++row) {
+    for (int i = 0; i < 8; ++i) {
+      const auto rgb = map_.current_palette()[row * 16 + 8 + i].rgb();
+      const uint32_t expected =
+          0xFF000000u | (static_cast<uint32_t>(rgb.z) << 16) |
+          (static_cast<uint32_t>(rgb.y) << 8) | static_cast<uint32_t>(rgb.x);
+      EXPECT_EQ(view.rows[row][i], expected) << row << "," << i;
+    }
+  }
+  // No preview: clean, and the saved tile is unchanged by building the view.
+  const auto clean =
+      BuildOverworldPaletteView(map_, saved, 0x641, 0, std::nullopt, 3, &data_);
+  EXPECT_FALSE(clean.dirty);
+  EXPECT_EQ(clean.shown, clean.saved);
+  EXPECT_EQ(saved.tiles_info[0].palette_, 3);
+  // The preview tile changes only the focused quadrant.
+  const auto previewed = WithOverworldQuadrantPalette(saved, 2, 6);
+  EXPECT_EQ(previewed.tiles_info[2].palette_, 6);
+  EXPECT_EQ(previewed.tiles_info[0].palette_, 3);
+  EXPECT_EQ(previewed.tiles_info[1].palette_, 3);
+  EXPECT_EQ(previewed.tiles_info[3].palette_, 3);
+  EXPECT_EQ(WithOverworldQuadrantPalette(saved, 4, 6).tiles_info[3].palette_,
+            3);
+}
+
+namespace {
+struct NamedStep final : UndoAction {
+  explicit NamedStep(std::string name) : name_(std::move(name)) {}
+  absl::Status Undo() override { return absl::OkStatus(); }
+  absl::Status Redo() override { return absl::OkStatus(); }
+  std::string Description() const override { return name_; }
+  std::string name_;
+};
+}  // namespace
+
+TEST(FocusedPaletteHistoryTest, ClassifiesTopBlockedAndStaleSteps) {
+  UndoManager source;
+  source.Push(std::make_unique<NamedStep>("map stroke"));
+  source.Push(std::make_unique<NamedStep>("Tile16 palette"));
+  const PaletteHistoryRecord record{2, "Tile16 palette"};
+  EXPECT_EQ(ClassifyPaletteHistory(source, record, false),
+            PaletteHistoryState::kReady);
+  // An unrelated step with the same depth never matches by position alone.
+  UndoManager other;
+  other.Push(std::make_unique<NamedStep>("map stroke"));
+  other.Push(std::make_unique<NamedStep>("map stroke"));
+  EXPECT_EQ(ClassifyPaletteHistory(other, record, false),
+            PaletteHistoryState::kStale);
+  // A newer source edit blocks it; the step is not on top.
+  source.Push(std::make_unique<NamedStep>("map stroke"));
+  EXPECT_EQ(ClassifyPaletteHistory(source, record, false),
+            PaletteHistoryState::kBlocked);
+  ASSERT_TRUE(source.Undo().ok());
+  ASSERT_TRUE(source.Undo().ok());  // the palette step itself
+  EXPECT_EQ(ClassifyPaletteHistory(source, record, true),
+            PaletteHistoryState::kReady);
+  // Any new source edit clears the redo stack, so redo can never match.
+  source.Push(std::make_unique<NamedStep>("map stroke"));
+  EXPECT_EQ(ClassifyPaletteHistory(source, record, true),
+            PaletteHistoryState::kStale);
+  source.Clear();
+  EXPECT_EQ(ClassifyPaletteHistory(source, record, false),
+            PaletteHistoryState::kStale);
+}
+
+// Apply A, Undo A in the source, Apply B with the same description and stack
+// depth: A's marker must never undo B, with or without a frame in between.
+TEST(FocusedPaletteHistoryTest,
+     ReplacedStepAtSameDepthIsNeverUndoneByOldMarker) {
+  for (const bool observed_between : {true, false}) {
+    UndoManager source;
+    auto link = std::make_shared<PaletteHistoryLink>();
+    link->history = &source;
+    source.Push(std::make_unique<NamedStep>("Tile16 palette"));  // A
+    const auto record_a = link->RecordApply(1, "Tile16 palette");
+    auto marker_a = MakeAppliedPaletteStep(link, record_a, "A");
+    ASSERT_TRUE(source.Undo().ok());  // native Undo of A, outside Graphics
+    if (observed_between) {
+      link->Observe();
+      EXPECT_EQ(link->Find(record_a.id), nullptr);
+    }
+    source.Push(std::make_unique<NamedStep>("Tile16 palette"));  // B
+    const auto record_b = link->RecordApply(1, "Tile16 palette");
+    auto marker_b = MakeAppliedPaletteStep(link, record_b, "B");
+    EXPECT_NE(record_a.id, record_b.id);
+    ASSERT_EQ(source.UndoStackSize(), 1u);
+
+    EXPECT_TRUE(marker_a->Undo().ok());  // inert: leaves B alone
+    EXPECT_EQ(source.UndoStackSize(), 1u);
+    EXPECT_EQ(source.RedoStackSize(), 0u);
+    EXPECT_EQ(link->epoch, 0u);
+    EXPECT_TRUE(marker_a->Redo().ok());
+    EXPECT_EQ(source.UndoStackSize(), 1u);
+
+    ASSERT_TRUE(marker_b->Undo().ok());  // B's own marker still works
+    EXPECT_EQ(source.UndoStackSize(), 0u);
+    EXPECT_EQ(source.RedoStackSize(), 1u);
+    ASSERT_TRUE(marker_b->Redo().ok());
+    EXPECT_EQ(source.UndoStackSize(), 1u);
+  }
+}
+
+// A marker sampled as vacated stays inert even when a later native edit with
+// the same description lands at its depth (no Apply recorded it).
+TEST(FocusedPaletteHistoryTest, NativeEditAtVacatedDepthIsNotTakenOver) {
+  UndoManager source;
+  auto link = std::make_shared<PaletteHistoryLink>();
+  link->history = &source;
+  source.Push(std::make_unique<NamedStep>("Tile16 palette"));
+  auto marker =
+      MakeAppliedPaletteStep(link, link->RecordApply(1, "Tile16 palette"), "A");
+  ASSERT_TRUE(source.Undo().ok());
+  link->Observe();  // the source's per-frame sample
+  source.Push(std::make_unique<NamedStep>("Tile16 palette"));
+  EXPECT_TRUE(marker->Undo().ok());
+  EXPECT_EQ(source.UndoStackSize(), 1u);
+}
+
+// Two applies stacked: undoing the newer marker first keeps the older valid.
+TEST(FocusedPaletteHistoryTest, StackedAppliesStayIndependent) {
+  UndoManager source;
+  auto link = std::make_shared<PaletteHistoryLink>();
+  link->history = &source;
+  source.Push(std::make_unique<NamedStep>("Tile16 palette"));
+  auto a =
+      MakeAppliedPaletteStep(link, link->RecordApply(1, "Tile16 palette"), "A");
+  source.Push(std::make_unique<NamedStep>("Tile16 palette"));
+  auto b =
+      MakeAppliedPaletteStep(link, link->RecordApply(2, "Tile16 palette"), "B");
+  ASSERT_TRUE(b->Undo().ok());
+  EXPECT_EQ(source.UndoStackSize(), 1u);
+  ASSERT_TRUE(a->Undo().ok());
+  EXPECT_EQ(source.UndoStackSize(), 0u);
+  ASSERT_TRUE(a->Redo().ok());
+  ASSERT_TRUE(b->Redo().ok());
+  EXPECT_EQ(source.UndoStackSize(), 2u);
+}
+
+TEST(FocusedPaletteHistoryTest, MarkerDelegatesOnlyWhileLinked) {
+  UndoManager source;
+  source.Push(std::make_unique<NamedStep>("Tile16 palette"));
+  auto link = std::make_shared<PaletteHistoryLink>();
+  link->history = &source;
+  int finished = 0;
+  link->finished = [&] {
+    ++finished;
+  };
+  auto marker = MakeAppliedPaletteStep(
+      link, link->RecordApply(1, "Tile16 palette"), "label");
+  EXPECT_EQ(marker->Description(), "label");
+  ASSERT_TRUE(marker->Undo().ok());
+  EXPECT_EQ(source.UndoStackSize(), 0u);
+  EXPECT_EQ(link->epoch, 1u);
+  EXPECT_EQ(finished, 1);
+  ASSERT_TRUE(marker->Redo().ok());
+  EXPECT_EQ(source.UndoStackSize(), 1u);
+  EXPECT_EQ(link->epoch, 2u);
+  // A failing prepare step aborts before anything moves.
+  link->prepare = [] {
+    return absl::FailedPreconditionError("busy");
+  };
+  EXPECT_FALSE(marker->Undo().ok());
+  EXPECT_EQ(source.UndoStackSize(), 1u);
+  // A destroyed source session is inert.
+  link.reset();
+  EXPECT_TRUE(marker->Undo().ok());
+  EXPECT_EQ(source.UndoStackSize(), 1u);
 }
 
 }  // namespace

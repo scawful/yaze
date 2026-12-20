@@ -2,12 +2,15 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
+#include "app/editor/graphics/focused_tile_edit.h"
 #include "app/editor/graphics/graphics_edit_context.h"
 #include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/overworld/overworld.h"
@@ -348,6 +351,371 @@ absl::StatusOr<OverworldPaletteTarget> ResolveOverworldPaletteTarget(
       .color_index = -1,
       .window_id = "palette.ow_main",
   };
+}
+
+std::vector<int> UsedTile16IdsOnMap(
+    const std::vector<std::vector<uint16_t>>& world_tiles, int map_id) {
+  std::vector<int> ids;
+  const int world = zelda3::WorldForOverworldMap(map_id);
+  const int local = map_id - world * 0x40;
+  if (local < 0) {
+    return ids;
+  }
+  const int x0 = (local % 8) * 32;
+  const int y0 = (local / 8) * 32;
+  for (int x = x0; x < x0 + 32; ++x) {
+    if (x >= static_cast<int>(world_tiles.size())) {
+      break;
+    }
+    const auto& column = world_tiles[x];
+    for (int y = y0; y < y0 + 32 && y < static_cast<int>(column.size()); ++y) {
+      ids.push_back(column[y]);
+    }
+  }
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  return ids;
+}
+
+int StepOverworldMapId(int map_id, int delta, int map_count) {
+  const int world = zelda3::WorldForOverworldMap(map_id);
+  const int first = world * 0x40;
+  const int last = std::min(first + 0x40, map_count);
+  if (delta == 0 || map_id < first || map_id >= last) {
+    return map_id;
+  }
+  const int span = last - first;
+  const int step = delta > 0 ? 1 : -1;
+  return first + ((map_id - first + step) % span + span) % span;
+}
+
+std::optional<OverworldNavState> PickOverworldPreviewPixel(
+    const std::vector<std::vector<uint16_t>>& world_tiles, int map_id, int px,
+    int py, int tile16_count) {
+  if (px < 0 || py < 0 || px >= 512 || py >= 512) {
+    return std::nullopt;
+  }
+  const int world = zelda3::WorldForOverworldMap(map_id);
+  const int local = map_id - world * 0x40;
+  if (local < 0) {
+    return std::nullopt;
+  }
+  const int x = (local % 8) * 32 + px / 16;
+  const int y = (local / 8) * 32 + py / 16;
+  if (x >= static_cast<int>(world_tiles.size()) ||
+      y >= static_cast<int>(world_tiles[x].size())) {
+    return std::nullopt;
+  }
+  const int tile = world_tiles[x][y];
+  if (tile < 0 || tile >= tile16_count) {
+    return std::nullopt;
+  }
+  OverworldNavState state;
+  state.map_id = map_id;
+  state.tile16_id = tile;
+  state.quadrant = (py % 16 >= 8 ? 2 : 0) + (px % 16 >= 8 ? 1 : 0);
+  return state;
+}
+
+absl::StatusOr<OverworldNavState> ResolveOverworldNavigation(
+    const OverworldNavState& current, const GraphicsNavRequest& request,
+    const std::vector<std::vector<uint16_t>>& world_tiles, int map_count,
+    int tile16_count) {
+  OverworldNavState next = current;
+  switch (request.kind) {
+    case GraphicsNavRequest::Kind::kStepMap:
+      next.map_id =
+          StepOverworldMapId(current.map_id, request.delta, map_count);
+      return next;
+    case GraphicsNavRequest::Kind::kStepQuadrant:
+      if (request.delta == 0) {
+        return next;
+      }
+      next.quadrant =
+          ((current.quadrant + (request.delta > 0 ? 1 : -1)) % 4 + 4) % 4;
+      return next;
+    case GraphicsNavRequest::Kind::kStepTile16: {
+      std::vector<int> valid;
+      for (int id : UsedTile16IdsOnMap(world_tiles, current.map_id)) {
+        if (id >= 0 && id < tile16_count) {
+          valid.push_back(id);
+        }
+      }
+      const auto stepped = focused_tile::StepInSortedIds(
+          valid, current.tile16_id, request.delta);
+      if (!stepped) {
+        return absl::NotFoundError("No Tile16s are used on this map");
+      }
+      next.tile16_id = *stepped;
+      return next;
+    }
+    case GraphicsNavRequest::Kind::kPickPreviewPixel: {
+      const auto picked = PickOverworldPreviewPixel(
+          world_tiles, current.map_id, request.x, request.y, tile16_count);
+      if (!picked) {
+        return absl::OutOfRangeError("No Tile16 under that map position");
+      }
+      return *picked;
+    }
+    case GraphicsNavRequest::Kind::kStepPalette:
+    case GraphicsNavRequest::Kind::kSetPalette:
+    case GraphicsNavRequest::Kind::kCancelPalette:
+    case GraphicsNavRequest::Kind::kApplyPalette:
+    case GraphicsNavRequest::Kind::kRefresh:
+      return absl::InvalidArgumentError(
+          "Palette requests do not change the focused position");
+  }
+  return absl::InvalidArgumentError("Unknown navigation request");
+}
+
+gfx::Tile16 WithOverworldQuadrantPalette(gfx::Tile16 tile, int quadrant,
+                                         int row) {
+  if (quadrant >= 0 && quadrant < 4 && row >= 0 && row < 8) {
+    zelda3::SetTile16QuadrantPalette(&tile, quadrant,
+                                     static_cast<uint8_t>(row));
+  }
+  return tile;
+}
+
+std::optional<int> ResolveOverworldPalettePreview(
+    int saved_row, std::optional<int> preview_row,
+    const GraphicsNavRequest& request) {
+  const int shown = preview_row.value_or(saved_row);
+  std::optional<int> next;
+  switch (request.kind) {
+    case GraphicsNavRequest::Kind::kStepPalette:
+      if (request.delta == 0) {
+        next = preview_row;
+      } else {
+        next = ((shown + (request.delta > 0 ? 1 : -1)) % 8 + 8) % 8;
+      }
+      break;
+    case GraphicsNavRequest::Kind::kSetPalette:
+      next = (request.x >= 0 && request.x < 8) ? std::optional<int>(request.x)
+                                               : preview_row;
+      break;
+    default:  // Cancel, Apply (after it wrote) and everything else.
+      return std::nullopt;
+  }
+  if (next && *next == saved_row) {
+    return std::nullopt;  // the saved row is not a preview
+  }
+  return next;
+}
+
+int CountTile16UsesOnMap(const std::vector<std::vector<uint16_t>>& world_tiles,
+                         int map_id, int tile16_id) {
+  const int world = zelda3::WorldForOverworldMap(map_id);
+  const int local = map_id - world * 0x40;
+  if (local < 0) {
+    return 0;
+  }
+  const int x0 = (local % 8) * 32;
+  const int y0 = (local / 8) * 32;
+  int count = 0;
+  for (int x = x0; x < x0 + 32 && x < static_cast<int>(world_tiles.size());
+       ++x) {
+    for (int y = y0; y < y0 + 32 && y < static_cast<int>(world_tiles[x].size());
+         ++y) {
+      count += world_tiles[x][y] == tile16_id ? 1 : 0;
+    }
+  }
+  return count;
+}
+
+GraphicsPaletteView BuildOverworldPaletteView(const zelda3::OverworldMap& map,
+                                              const gfx::Tile16& saved_tile,
+                                              int tile16_id, int quadrant,
+                                              std::optional<int> preview_row,
+                                              int uses_on_map,
+                                              const zelda3::GameData* owner) {
+  GraphicsPaletteView view;
+  const int saved =
+      zelda3::Tile16QuadrantInfo(saved_tile, quadrant).palette_ & 7;
+  view.saved = saved;
+  view.shown = preview_row.value_or(saved);
+  view.dirty = view.shown != saved;
+  if (map.graphics_display_override().display_words.contains(
+          static_cast<uint16_t>(tile16_id))) {
+    view.unavailable_reason =
+        "Palette preview is unavailable: this Tile16 shows a display override.";
+    return view;
+  }
+  for (int row = 0; row < 8; ++row) {
+    const auto target = ResolveOverworldQuadrantTarget(
+        map, WithOverworldQuadrantPalette(saved_tile, quadrant, row), tile16_id,
+        quadrant, owner);
+    if (!target.ok()) {
+      view.unavailable_reason =
+          std::string("Palette preview is unavailable: ") +
+          std::string(target.status().message());
+      return view;
+    }
+    const size_t count = std::min<size_t>(target->palette.size(), 16);
+    if (row == 0) {
+      view.swatch_count = count > 8 ? 16 : 8;
+    }
+    for (size_t i = 0; i < count && i < static_cast<size_t>(view.swatch_count);
+         ++i) {
+      const auto rgb = target->palette[i].rgb();
+      const auto channel = [](float v) {
+        return static_cast<uint32_t>(std::clamp(v, 0.0f, 255.0f));
+      };
+      view.rows[row][i] = 0xFF000000u | (channel(rgb.z) << 16) |
+                          (channel(rgb.y) << 8) | channel(rgb.x);
+    }
+  }
+  view.available = true;
+  view.scope =
+      absl::StrFormat("Applies to every use of Tile16 $%03X (%d on this map)",
+                      tile16_id, uses_on_map);
+  return view;
+}
+
+PaletteHistoryRecord PaletteHistoryLink::RecordApply(size_t undo_depth,
+                                                     std::string description) {
+  live.erase(std::remove_if(live.begin(), live.end(),
+                            [&](const PaletteHistoryRecord& r) {
+                              return r.undo_depth >= undo_depth;
+                            }),
+             live.end());
+  PaletteHistoryRecord record;
+  record.undo_depth = undo_depth;
+  record.description = std::move(description);
+  record.id = next_id++;
+  live.push_back(record);
+  return record;
+}
+
+void PaletteHistoryLink::Observe() {
+  if (history == nullptr) {
+    live.clear();
+    return;
+  }
+  live.erase(std::remove_if(live.begin(), live.end(),
+                            [&](const PaletteHistoryRecord& r) {
+                              if (!r.undone) {
+                                // Resident on the undo stack: it can only have been vacated.
+                                return history->UndoStackSize() < r.undo_depth;
+                              }
+                              // Undone by its marker: it must still sit in the redo stack, at
+                              // (depth - undo size) from the top. Deeper applies undone with it
+                              // stay listed. A native redo or a new edit makes it inert.
+                              const size_t undo_size = history->UndoStackSize();
+                              return undo_size >= r.undo_depth ||
+                                     history->RedoStackSize() <
+                                         r.undo_depth - undo_size;
+                            }),
+             live.end());
+}
+
+PaletteHistoryRecord* PaletteHistoryLink::Find(uint64_t id) {
+  for (auto& record : live) {
+    if (record.id == id)
+      return &record;
+  }
+  return nullptr;
+}
+
+PaletteHistoryState ClassifyPaletteHistory(const UndoManager& history,
+                                           const PaletteHistoryRecord& record,
+                                           bool redo) {
+  const size_t undo_size = history.UndoStackSize();
+  if (!redo) {
+    if (undo_size < record.undo_depth) {
+      return PaletteHistoryState::kStale;  // cleared, reloaded or evicted
+    }
+    if (undo_size > record.undo_depth) {
+      return PaletteHistoryState::kBlocked;  // newer source edits on top
+    }
+    return history.GetUndoDescription() == record.description
+               ? PaletteHistoryState::kReady
+               : PaletteHistoryState::kStale;  // a different step took its slot
+  }
+  // Redo: the step was undone, so it is the top redo entry and the undo stack
+  // is exactly one shorter. Any new source edit clears the redo stack.
+  if (!history.CanRedo() || undo_size + 1 != record.undo_depth ||
+      history.GetRedoDescription() != record.description) {
+    return PaletteHistoryState::kStale;
+  }
+  return PaletteHistoryState::kReady;
+}
+
+namespace {
+
+class AppliedPaletteStep final : public UndoAction {
+ public:
+  AppliedPaletteStep(std::weak_ptr<PaletteHistoryLink> link,
+                     PaletteHistoryRecord record, std::string label)
+      : link_(std::move(link)),
+        record_(std::move(record)),
+        label_(std::move(label)) {}
+
+  absl::Status Undo() override { return Step(false); }
+  absl::Status Redo() override { return Step(true); }
+  std::string Description() const override { return label_; }
+
+ private:
+  absl::Status Step(bool redo) {
+    const auto link = link_.lock();
+    if (!link || link->history == nullptr) {
+      return absl::OkStatus();  // source session is gone: nothing to move
+    }
+    if (link->prepare) {
+      const absl::Status prepared = link->prepare();
+      if (!prepared.ok()) {
+        return prepared;
+      }
+    }
+    link->Observe();
+    PaletteHistoryRecord* resident = link->Find(record_.id);
+    if (resident == nullptr) {
+      // Vacated or replaced (for example Apply A, undo A in the source, Apply
+      // B at the same depth with the same description). Never touch it.
+      return absl::OkStatus();
+    }
+    switch (ClassifyPaletteHistory(*link->history, *resident, redo)) {
+      case PaletteHistoryState::kStale:
+        return absl::OkStatus();  // can never match again; never pop others
+      case PaletteHistoryState::kBlocked:
+        return absl::FailedPreconditionError(
+            "Newer Overworld edits sit above this palette step. Undo them in "
+            "the Overworld first.");
+      case PaletteHistoryState::kReady:
+        break;
+    }
+    const absl::Status moved =
+        redo ? link->history->Redo() : link->history->Undo();
+    if (!moved.ok()) {
+      return moved;
+    }
+    resident->undone = !redo;
+    ++link->epoch;
+    if (link->finished) {
+      link->finished();
+    }
+    return absl::OkStatus();
+  }
+
+  std::weak_ptr<PaletteHistoryLink> link_;
+  PaletteHistoryRecord record_;
+  std::string label_;
+};
+
+}  // namespace
+
+std::unique_ptr<UndoAction> MakeAppliedPaletteStep(
+    std::weak_ptr<PaletteHistoryLink> link, PaletteHistoryRecord record,
+    std::string label) {
+  return std::make_unique<AppliedPaletteStep>(
+      std::move(link), std::move(record), std::move(label));
+}
+
+std::string FormatOverworldNavSummary(const OverworldNavState& state) {
+  static constexpr const char* kQuadrants[] = {"TL", "TR", "BL", "BR"};
+  return absl::StrFormat("Map $%02X / Tile16 $%03X / %s", state.map_id,
+                         state.tile16_id,
+                         kQuadrants[((state.quadrant % 4) + 4) % 4]);
 }
 
 }  // namespace yaze::editor

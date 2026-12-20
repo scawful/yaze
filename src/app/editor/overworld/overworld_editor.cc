@@ -3,6 +3,7 @@
 #include "app/editor/editor_manager.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/graphics/resolved_graphics_context_view.h"
+#include "app/editor/overworld/focused_quadrant_palette.h"
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/overworld_map_status.h"
 #include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
@@ -1359,6 +1360,10 @@ void OverworldEditor::RefreshMapsForSheetEdits() {
 
 absl::Status OverworldEditor::Update() {
   status_ = absl::OkStatus();
+  // Focused palette markers learn here when a native Undo vacated their step.
+  if (palette_history_link_) {
+    palette_history_link_->Observe();
+  }
 
   // Safety check: Ensure ROM is loaded and graphics are ready
   if (!rom_ || !rom_->is_loaded()) {
@@ -2881,6 +2886,9 @@ absl::Status OverworldEditor::Undo() {
   // Finalize any pending paint operation first
   FinalizePaintOperation();
   RETURN_IF_ERROR(undo_manager_.Undo());
+  // Invalidate the focused marker before a same-frame edit reuses its depth.
+  if (palette_history_link_)
+    palette_history_link_->Observe();
   SyncLiveProposalsAfterHistory();
   MarkTile16UsageDirty();
   return absl::OkStatus();
@@ -2896,6 +2904,8 @@ absl::Status OverworldEditor::Redo() {
   }
   FinalizePaintOperation();
   RETURN_IF_ERROR(undo_manager_.Redo());
+  if (palette_history_link_)
+    palette_history_link_->Observe();
   SyncLiveProposalsAfterHistory();
   MarkTile16UsageDirty();
   return absl::OkStatus();
@@ -3229,6 +3239,14 @@ absl::Status OverworldEditor::CommitGraphicsPreviewTile(
 
 absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     int tile16_id, int quadrant, bool stay_in_overworld) {
+  return OpenGraphicsForTile16QuadrantOnMap(current_map_, tile16_id, quadrant,
+                                            stay_in_overworld,
+                                            /*navigating=*/false);
+}
+
+absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
+    int source_map_id, int tile16_id, int quadrant, bool stay_in_overworld,
+    bool navigating, std::optional<int> palette_preview) {
   if (rom_ == nullptr || !rom_->is_loaded() || game_data_ == nullptr ||
       !overworld_.is_loaded()) {
     return absl::FailedPreconditionError("Overworld ROM session is not loaded");
@@ -3241,8 +3259,11 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
   if (manager == nullptr) {
     return absl::FailedPreconditionError("Graphics editor is unavailable");
   }
+  if (source_map_id < 0 || source_map_id >= zelda3::kNumOverworldMaps ||
+      quadrant < 0 || quadrant > 3) {
+    return absl::InvalidArgumentError("Selected map or quadrant is invalid");
+  }
   FinalizePaintOperation();
-  const int source_map_id = current_map_;
   RefreshMapsForSheetEdits();
   RETURN_IF_ERROR(overworld_.EnsureMapBuilt(source_map_id));
   const auto* map = overworld_.overworld_map(source_map_id);
@@ -3253,8 +3274,23 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
   if (tile16_id >= static_cast<int>(source_definitions.size())) {
     return absl::OutOfRangeError("Tile16 id is outside the map definitions");
   }
+  // A palette-row preview is display state for this context only. The saved
+  // tile stays untouched; every renderer below draws `with_preview` instead.
+  const gfx::Tile16 saved_tile = source_definitions[tile16_id];
+  std::optional<int> preview_row = palette_preview;
+  if (preview_row &&
+      (*preview_row < 0 || *preview_row > 7 ||
+       *preview_row ==
+           (zelda3::Tile16QuadrantInfo(saved_tile, quadrant).palette_ & 7))) {
+    preview_row.reset();
+  }
+  const auto with_preview = [preview_row, quadrant](gfx::Tile16 tile) {
+    return preview_row ? WithOverworldQuadrantPalette(std::move(tile), quadrant,
+                                                      *preview_row)
+                       : tile;
+  };
   auto context = MakeOverworldGraphicsEditContext(
-      *map, source_definitions[tile16_id], tile16_id, quadrant, game_data_);
+      *map, with_preview(saved_tile), tile16_id, quadrant, game_data_);
   if (!context.ok()) {
     return context.status();
   }
@@ -3283,8 +3319,8 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
   // watched sheet from this ROM session on each preview refresh.
   auto preview_map = std::make_shared<zelda3::OverworldMap>(*map);
   context->resolve_live_source = [this, owner, source_map_id, tile16_id,
-                                  quadrant, attach_preview_commits](
-                                     GraphicsEditContext& fresh) {
+                                  quadrant, attach_preview_commits,
+                                  with_preview](GraphicsEditContext& fresh) {
     if (game_data_ != owner || !overworld_.is_loaded()) {
       return absl::FailedPreconditionError("Overworld source session changed");
     }
@@ -3301,7 +3337,8 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     live->LoadAreaGraphics();
     RETURN_IF_ERROR(live->LoadPalette());
     auto resolved = MakeOverworldGraphicsEditContext(
-        *live, live_definitions[tile16_id], tile16_id, quadrant, owner);
+        *live, with_preview(live_definitions[tile16_id]), tile16_id, quadrant,
+        owner);
     if (!resolved.ok())
       return resolved.status();
     attach_preview_commits(*resolved, live->parent());
@@ -3310,8 +3347,8 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
   };
   context->limitation += " Palette colors follow live edits.";
   context->refresh_palettes =
-      [this, preview_map, owner, source_map_id, tile16_id,
-       quadrant](GraphicsEditContext& source) -> absl::Status {
+      [this, preview_map, owner, source_map_id, tile16_id, quadrant,
+       with_preview](GraphicsEditContext& source) -> absl::Status {
     if (game_data_ != owner || !overworld_.is_loaded()) {
       return absl::FailedPreconditionError("Overworld source session changed");
     }
@@ -3321,13 +3358,14 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     }
     RETURN_IF_ERROR(preview_map->LoadPalette());
     auto refreshed = MakeOverworldGraphicsEditContext(
-        *preview_map, live_definitions[tile16_id], tile16_id, quadrant, owner);
+        *preview_map, with_preview(live_definitions[tile16_id]), tile16_id,
+        quadrant, owner);
     if (!refreshed.ok())
       return refreshed.status();
     return UpdateGraphicsContextPalettes(source, std::move(*refreshed));
   };
-  context->preview_revision = [this, owner,
-                               source_map_id]() -> absl::StatusOr<uint64_t> {
+  context->preview_revision = [this, owner, source_map_id,
+                               preview_row]() -> absl::StatusOr<uint64_t> {
     if (game_data_ != owner || !overworld_.is_loaded())
       return absl::FailedPreconditionError("Overworld source session changed");
     constexpr uint64_t kPrime = 1099511628211ULL;
@@ -3335,6 +3373,8 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     auto add = [&](uint64_t value) {
       hash = (hash ^ value) * kPrime;
     };
+    add(preview_row ? static_cast<uint64_t>(*preview_row) + 1 : 0);
+    add(palette_history_link_ ? palette_history_link_->epoch : 0);
     for (const auto& tile : overworld_.Tiles16ForMap(source_map_id))
       for (const auto& quadrant : tile.tiles_info)
         add(gfx::TileInfoToWord(quadrant));
@@ -3354,8 +3394,8 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     return hash;
   };
   context->render_preview =
-      [this, preview_map, owner,
-       source_map_id]() -> absl::StatusOr<usage_preview::PreviewImage> {
+      [this, preview_map, owner, source_map_id, tile16_id,
+       with_preview]() -> absl::StatusOr<usage_preview::PreviewImage> {
     if (game_data_ != owner || !overworld_.is_loaded()) {
       return absl::FailedPreconditionError(
           "Overworld graphics source session has changed");
@@ -3374,6 +3414,10 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     }
     RETURN_IF_ERROR(preview_map->BuildTileset());
     auto definitions = overworld_.Tiles16ForMap(source_map_id);
+    // The preview row reaches every placement on the map: the Tile16 is shared.
+    if (tile16_id >= 0 && tile16_id < static_cast<int>(definitions.size())) {
+      definitions[tile16_id] = with_preview(definitions[tile16_id]);
+    }
     RETURN_IF_ERROR(preview_map->BuildTiles16Gfx(
         definitions, static_cast<int>(definitions.size())));
     const int world = zelda3::WorldForOverworldMap(source_map_id);
@@ -3401,6 +3445,96 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
           OverworldPanelIds::kTile16Editor);
     }
   };
+  context->nav_summary = FormatOverworldNavSummary(
+      OverworldNavState{source_map_id, tile16_id, quadrant});
+  context->palette_nav = BuildOverworldPaletteView(
+      *map, saved_tile, tile16_id, quadrant, preview_row,
+      CountTile16UsesOnMap(
+          overworld_.GetMapTiles(zelda3::WorldForOverworldMap(source_map_id)),
+          source_map_id, tile16_id),
+      game_data_);
+  if (!palette_history_link_) {
+    palette_history_link_ = std::make_shared<PaletteHistoryLink>();
+  }
+  palette_history_link_->history = &undo_manager_;
+  {
+    const std::weak_ptr<PaletteHistoryLink> weak = palette_history_link_;
+    context->history_epoch = [weak]() -> uint64_t {
+      const auto link = weak.lock();
+      return link ? link->epoch : 0;
+    };
+    context->history_epoch_at_open = context->history_epoch();
+    // Handed out once, right after the Apply that recorded it.
+    context->take_applied_history_step =
+        [weak, source_map_id, tile16_id,
+         quadrant]() -> std::unique_ptr<UndoAction> {
+      const auto link = weak.lock();
+      if (!link || !link->pending) {
+        return nullptr;
+      }
+      static constexpr const char* kQuadrants[] = {"TL", "TR", "BL", "BR"};
+      PaletteHistoryRecord record = std::move(*link->pending);
+      link->pending.reset();
+      return MakeAppliedPaletteStep(
+          weak, std::move(record),
+          absl::StrFormat("Tile16 $%03X %s palette (Overworld history)",
+                          tile16_id, kQuadrants[quadrant & 3]));
+    };
+  }
+  context->navigate =
+      [this, owner, source_map_id, tile16_id, quadrant, stay_in_overworld,
+       preview_row](const GraphicsNavRequest& request) -> absl::Status {
+    if (game_data_ != owner || !overworld_.is_loaded()) {
+      return absl::FailedPreconditionError("Overworld source session changed");
+    }
+    using Kind = GraphicsNavRequest::Kind;
+    if (request.kind == Kind::kStepPalette ||
+        request.kind == Kind::kSetPalette ||
+        request.kind == Kind::kCancelPalette) {
+      // Display-only: re-resolve the same target with another row. No write.
+      // Read the live row: an Overworld undo may have changed it meanwhile.
+      const auto live = overworld_.Tiles16ForMap(source_map_id);
+      if (tile16_id >= static_cast<int>(live.size())) {
+        return absl::FailedPreconditionError(
+            "Overworld source session changed");
+      }
+      const int saved_row =
+          zelda3::Tile16QuadrantInfo(live[tile16_id], quadrant).palette_ & 7;
+      const auto next_row =
+          ResolveOverworldPalettePreview(saved_row, preview_row, request);
+      if (next_row == preview_row) {
+        return absl::OkStatus();
+      }
+      return OpenGraphicsForTile16QuadrantOnMap(source_map_id, tile16_id,
+                                                quadrant, stay_in_overworld,
+                                                /*navigating=*/true, next_row);
+    }
+    if (request.kind == Kind::kRefresh) {
+      // A history step ran elsewhere (marker Undo/Redo). Re-resolve this same
+      // target from the live model and drop any stale preview. No write.
+      return OpenGraphicsForTile16QuadrantOnMap(
+          source_map_id, tile16_id, quadrant, stay_in_overworld,
+          /*navigating=*/true, std::nullopt);
+    }
+    if (request.kind == Kind::kApplyPalette) {
+      return ApplyFocusedQuadrantPalette(source_map_id, tile16_id, quadrant,
+                                         preview_row, stay_in_overworld);
+    }
+    const OverworldNavState current{source_map_id, tile16_id, quadrant};
+    const int world = zelda3::WorldForOverworldMap(source_map_id);
+    const auto next = ResolveOverworldNavigation(
+        current, request, overworld_.GetMapTiles(world),
+        zelda3::kNumOverworldMaps,
+        static_cast<int>(overworld_.Tiles16ForMap(source_map_id).size()));
+    if (!next.ok()) {
+      return next.status();
+    }
+    // Re-resolve map, area, sheet, flip, palette and render_preview from the
+    // live session exactly like the first open. Nothing is written.
+    return OpenGraphicsForTile16QuadrantOnMap(next->map_id, next->tile16_id,
+                                              next->quadrant, stay_in_overworld,
+                                              /*navigating=*/true);
+  };
   auto* editor_set = manager->GetCurrentEditorSet();
   if (editor_set == nullptr || editor_set->GetGraphicsEditor() == nullptr) {
     return absl::FailedPreconditionError("Graphics editor is unavailable");
@@ -3415,6 +3549,10 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
                             dependencies_.session_id, "graphics.pixel_editor");
   RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
   RETURN_IF_ERROR(gfx_editor->OpenInContext(std::move(*context)));
+  if (navigating) {
+    // Already presenting this focused session: keep docks, visibility, focus.
+    return absl::OkStatus();
+  }
   PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
                                  dependencies_.session_id, was_open,
                                  stay_in_overworld);
@@ -3458,6 +3596,84 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     });
   }
   return absl::OkStatus();
+}
+
+absl::Status OverworldEditor::ApplyFocusedQuadrantPalette(
+    int source_map_id, int tile16_id, int quadrant,
+    std::optional<int> preview_row, bool stay_in_overworld) {
+  if (!preview_row) {
+    return absl::OkStatus();  // Nothing is previewed, so nothing to write.
+  }
+  if (rom_ == nullptr || !rom_->is_loaded() || !all_gfx_loaded_ ||
+      !map_blockset_loaded_) {
+    return absl::FailedPreconditionError("The Tile16 editor is not ready");
+  }
+  if (tile16_id < 0 || tile16_id >= EditableTile16Count()) {
+    return absl::OutOfRangeError("Tile16 is outside the editable definitions");
+  }
+  // The shared Tile16 document owns this write and its undo step, so the edit
+  // lands in the Overworld history whichever Tile16 the editor shows. The
+  // editor's own selection and brush palette are put back afterwards.
+  const int previous = tile16_editor_.current_tile16();
+  if (previous != tile16_id) {
+    RETURN_IF_ERROR(tile16_editor_.SetCurrentTile(tile16_id));
+  }
+  FocusedQuadrantPalette palette;
+  absl::Status status = absl::OkStatus();
+  // Pending map/scratch edits may push history; settle them first so the
+  // Apply is measured against a stable stack.
+  FinishScratchEdit("Edit scratch layout");
+  lyra_canvas_.FinishStroke(undo_manager_);
+  FinalizePaintOperation();
+  const size_t depth_before = undo_manager_.UndoStackSize();
+  if (!palette.Focus(tile16_editor_, quadrant) ||
+      !palette.SetPreview(*preview_row)) {
+    status = absl::InvalidArgumentError("Palette row or quadrant is invalid");
+  } else {
+    status = palette.Apply(tile16_editor_);
+  }
+  if (!palette_history_link_) {
+    palette_history_link_ = std::make_shared<PaletteHistoryLink>();
+  }
+  palette_history_link_->history = &undo_manager_;
+  palette_history_link_->pending.reset();
+  // Offer a chronological Graphics marker only when exactly one new source
+  // step landed on top. A merged or evicted step cannot be tracked safely, so
+  // the panel keeps the explicit "undo in the Overworld" notice instead.
+  if (status.ok() && undo_manager_.UndoStackSize() == depth_before + 1) {
+    palette_history_link_->Observe();
+    palette_history_link_->pending = palette_history_link_->RecordApply(
+        undo_manager_.UndoStackSize(), undo_manager_.GetUndoDescription());
+  }
+  palette_history_link_->prepare = [this]() -> absl::Status {
+    if (canvas_renderer_ && canvas_renderer_->annotation_tool().active()) {
+      return absl::FailedPreconditionError(
+          "Finish the Overworld annotation first");
+    }
+    FinishScratchEdit("Edit scratch layout");
+    lyra_canvas_.FinishStroke(undo_manager_);
+    if (is_lyra_preview() && !lyra_a0_terrain_writable()) {
+      return absl::FailedPreconditionError("Lyra preview is read-only");
+    }
+    FinalizePaintOperation();
+    return absl::OkStatus();
+  };
+  palette_history_link_->finished = [this]() {
+    SyncLiveProposalsAfterHistory();
+    MarkTile16UsageDirty();
+  };
+  if (previous != tile16_id && previous >= 0) {
+    const absl::Status restore = tile16_editor_.SetCurrentTile(previous);
+    if (status.ok() && !restore.ok()) {
+      status = restore;
+    }
+  }
+  RETURN_IF_ERROR(status);
+  current_tile16_ = tile16_editor_.current_tile16();
+  // Re-resolve from the now-saved row and drop the preview.
+  return OpenGraphicsForTile16QuadrantOnMap(source_map_id, tile16_id, quadrant,
+                                            stay_in_overworld,
+                                            /*navigating=*/true, std::nullopt);
 }
 
 absl::Status OverworldEditor::OpenSheetInGraphicsEditor(

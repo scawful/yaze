@@ -147,6 +147,16 @@ class PixelEditorPanel : public WindowContent {
   void SetFocusedSourcePreviewCallback(std::function<void()> draw) {
     focused_source_preview_ = std::move(draw);
   }
+  // Where that preview drew its image this frame, for hover/click navigation.
+  void SetFocusedSourceSurfaceCallback(
+      std::function<focused_tile::ImageRect()> surface) {
+    focused_source_surface_ = std::move(surface);
+  }
+  // Focused navigation (map / Tile16 / quadrant). The request is queued and
+  // applied at the top of the next focused draw, never mid-stroke. Returns
+  // false when the source offers no navigation or a stroke is active.
+  bool QueueFocusedNavigation(const GraphicsNavRequest& request);
+  const std::string& focused_navigation_status() const { return nav_status_; }
   // Visibility belongs to the workspace manager, including saved layouts.
   void SetSheetBrowserCallbacks(std::function<bool()> visible,
                                 std::function<void(bool)> set_visible) {
@@ -316,6 +326,16 @@ class PixelEditorPanel : public WindowContent {
   void DrawFocusedHeader();
   void DrawFocusedAssembled(float max_w, float max_h);
   void HandleFocusedShortcuts();
+  // Focused navigation internals.
+  void ApplyPendingNavigation();
+  void DrawFocusedNavigation();
+  void DrawFocusedPalette();
+  bool CanNavigateNow() const;
+  // While `hovered`, the wheel steps `kind` and is consumed (no bleed into
+  // scrolling or other panels). Modifier wheel (zoom) is left alone.
+  void HandleNavigationWheel(GraphicsNavRequest::Kind kind,
+                             focused_tile::WheelStepper& stepper, bool hovered);
+  void HandleMapNavigation();
   uint8_t FocusedReadPixel(uint16_t sheet, int x, int y) const;
   void DrawFocusedTileCanvas(float cell);
   void HandleFocusedTileInput(const focused_tile::TileRect& rect,
@@ -692,6 +712,13 @@ class PixelEditorPanel : public WindowContent {
   bool full_sheet_requested_ = false;
   size_t focused_entry_target_ = 0;
   std::function<void()> focused_source_preview_;
+  std::function<focused_tile::ImageRect()> focused_source_surface_;
+  std::optional<GraphicsNavRequest> pending_nav_;
+  std::string nav_status_;
+  focused_tile::WheelStepper map_wheel_;
+  focused_tile::WheelStepper tile16_wheel_;
+  focused_tile::WheelStepper quadrant_wheel_;
+  focused_tile::WheelStepper palette_wheel_;
   uint64_t focused_entry_revision_ = 0;
   bool focused_entry_seen_ = false;
   int focused_last_x_ = -1;

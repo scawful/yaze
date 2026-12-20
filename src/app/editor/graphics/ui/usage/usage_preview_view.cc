@@ -329,7 +329,8 @@ void UsagePreviewView::ShowImage(gfx::Bitmap& bitmap,
 
 void UsagePreviewView::DrawBitmapFit(gfx::Bitmap& bitmap,
                                      const std::vector<SDL_Rect>& rects,
-                                     float max_scale, bool fit_height) {
+                                     float max_scale, bool fit_height,
+                                     focused_tile::ImageRect* out_rect) {
   if (!bitmap.is_active() || bitmap.width() <= 0 || !bitmap.texture()) {
     ImGui::TextDisabled("%s", tr("Rendering..."));
     return;
@@ -345,6 +346,10 @@ void UsagePreviewView::DrawBitmapFit(gfx::Bitmap& bitmap,
   const ImVec2 size(bitmap.width() * scale, bitmap.height() * scale);
   const ImVec2 origin = ImGui::GetCursorScreenPos();
   ImGui::Image((ImTextureID)(intptr_t)bitmap.texture(), size);
+  if (out_rect != nullptr) {
+    *out_rect = focused_tile::ImageRect{
+        origin.x, origin.y, size.x, size.y, bitmap.width(), bitmap.height()};
+  }
   auto* draw_list = ImGui::GetWindowDrawList();
   const ImU32 color = ImGui::GetColorU32(gui::GetWarningColor());
   for (const auto& r : rects) {
@@ -356,6 +361,7 @@ void UsagePreviewView::DrawBitmapFit(gfx::Bitmap& bitmap,
 }
 
 void UsagePreviewView::DrawSourcePreview(bool show_controls, bool force_live) {
+  source_surface_ = {};  // valid only when this call draws the image
   if (!state_ || !game_data_ || !state_->source_context ||
       state_->source_context->owner != game_data_ ||
       !state_->source_context->render_preview) {
@@ -445,7 +451,8 @@ void UsagePreviewView::DrawSourcePreview(bool show_controls, bool force_live) {
   if (!force_live) {
     DrawSharedUses();
   }
-  DrawBitmapFit(source_bitmap_, {}, force_live ? 16.0f : 2.0f, true);
+  DrawBitmapFit(source_bitmap_, {}, force_live ? 16.0f : 2.0f, true,
+                &source_surface_);
 }
 
 uint64_t UsagePreviewView::SharedUsesHash(

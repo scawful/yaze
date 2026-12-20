@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace yaze::editor::focused_tile {
 
@@ -105,6 +106,86 @@ inline float CellSizeFor(float avail_w, float avail_h, float min_cell,
   const float fit = std::floor(std::min(avail_w, avail_h) / kTileSize);
   return std::clamp(std::isfinite(fit) ? fit : min_cell, min_cell,
                     std::max(min_cell, max_cell));
+}
+
+// ---- Focused navigation (map / Tile16 / quadrant) -------------------------
+// Pure helpers; the panel owns no navigation state beyond a pending request.
+
+// Where a source-owned preview image was drawn on screen and its pixel size.
+struct ImageRect {
+  float x = 0.0f;
+  float y = 0.0f;
+  float w = 0.0f;
+  float h = 0.0f;
+  int px_w = 0;
+  int px_h = 0;
+  bool valid() const { return w > 0.0f && h > 0.0f && px_w > 0 && px_h > 0; }
+};
+
+// Screen position to source-image pixel. nullopt outside the drawn image.
+inline std::optional<std::pair<int, int>> ImagePixelFromScreen(
+    const ImageRect& rect, float mx, float my) {
+  if (!rect.valid() || !std::isfinite(mx) || !std::isfinite(my)) {
+    return std::nullopt;
+  }
+  const float fx = std::floor((mx - rect.x) / rect.w * rect.px_w);
+  const float fy = std::floor((my - rect.y) / rect.h * rect.px_h);
+  if (mx < rect.x || my < rect.y || fx < 0.0f || fy < 0.0f || fx >= rect.px_w ||
+      fy >= rect.px_h) {
+    return std::nullopt;
+  }
+  return std::make_pair(static_cast<int>(fx), static_cast<int>(fy));
+}
+
+// Quadrant (0=TL, 1=TR, 2=BL, 3=BR) of a pixel inside a 16x16 Tile16 cell.
+inline int QuadrantFromTilePixel(int px, int py) {
+  const int x = ((px % 16) + 16) % 16;
+  const int y = ((py % 16) + 16) % 16;
+  return (y >= 8 ? 2 : 0) + (x >= 8 ? 1 : 0);
+}
+
+// Wheel notches to navigation steps. Wheel up steps backward (-1). Residual
+// keeps smooth trackpad deltas from being lost or from skipping targets, and a
+// direction change drops stale residual.
+struct WheelStepper {
+  float residual = 0.0f;
+  int Feed(float wheel) {
+    if (!std::isfinite(wheel) || wheel == 0.0f) {
+      return 0;
+    }
+    if (residual != 0.0f && (wheel > 0.0f) != (residual > 0.0f)) {
+      residual = 0.0f;
+    }
+    residual += wheel;
+    const int notches = static_cast<int>(std::trunc(residual));
+    residual -= static_cast<float>(notches);
+    return -notches;
+  }
+  void Reset() { residual = 0.0f; }
+};
+
+// Cyclic step within a sorted unique id list. When `current` is not listed it
+// moves to the nearest listed id in the step direction (wrapping). Empty list
+// yields nullopt. `delta` of zero yields nullopt.
+inline std::optional<int> StepInSortedIds(const std::vector<int>& ids,
+                                          int current, int delta) {
+  if (ids.empty() || delta == 0) {
+    return std::nullopt;
+  }
+  const int n = static_cast<int>(ids.size());
+  const auto it = std::lower_bound(ids.begin(), ids.end(), current);
+  int index;
+  if (it != ids.end() && *it == current) {
+    index = static_cast<int>(it - ids.begin());
+  } else if (delta > 0) {
+    // Land on the next greater id: treat as sitting just before it.
+    index = static_cast<int>(it - ids.begin()) - 1;
+  } else {
+    index = static_cast<int>(it - ids.begin());
+  }
+  const int steps = delta > 0 ? 1 : -1;
+  index = ((index + steps) % n + n) % n;
+  return ids[index];
 }
 
 }  // namespace yaze::editor::focused_tile

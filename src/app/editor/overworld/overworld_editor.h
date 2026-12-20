@@ -111,6 +111,7 @@ namespace yaze {
 namespace editor {
 
 struct OverworldItemsSnapshot;
+struct PaletteHistoryLink;
 
 // =============================================================================
 // Constants
@@ -438,6 +439,21 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   // The selected map at invocation supplies the sheet and palette context.
   absl::Status OpenGraphicsForTile16Quadrant(int tile16_id, int quadrant,
                                              bool stay_in_overworld = false);
+  // Same as above for an explicit source map. `navigating` re-resolves the
+  // focused Graphics context in place (focused map/Tile16/quadrant steps): it
+  // never changes the Overworld selection, docks or window visibility.
+  // `palette_preview` (0..7) draws that palette row for the focused quadrant of
+  // every use of the Tile16 in the focused renderer only. It is display state:
+  // nothing is written until the explicit Apply request.
+  absl::Status OpenGraphicsForTile16QuadrantOnMap(
+      int source_map_id, int tile16_id, int quadrant, bool stay_in_overworld,
+      bool navigating, std::optional<int> palette_preview = std::nullopt);
+  // Explicit palette Apply from the focused Graphics selector: one native
+  // Tile16 document history step through Tile16Editor, then re-resolves.
+  absl::Status ApplyFocusedQuadrantPalette(int source_map_id, int tile16_id,
+                                           int quadrant,
+                                           std::optional<int> preview_row,
+                                           bool stay_in_overworld);
   // Uses the map/tile captured by the context menu, not the hovered or pinned
   // map. The clicked quadrant is focused first.
   absl::Status OpenGraphicsForContextTile16(
@@ -1308,6 +1324,11 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   std::unique_ptr<OverworldMapTextureCoordinator> map_texture_;
   std::unique_ptr<MapPropertiesSystem> map_properties_system_;
   std::unique_ptr<OverworldSidebar> sidebar_;
+
+  // Sole owner of the focused-palette history link. Graphics markers hold only
+  // a weak_ptr, so they go inert when this editor is destroyed.
+  std::shared_ptr<PaletteHistoryLink> palette_history_link_;
+
   std::unique_ptr<OverworldEntityRenderer> entity_renderer_;
   std::unique_ptr<FlightPathOverlay> flight_path_overlay_;
   std::unique_ptr<OverworldCollisionOverlay> collision_overlay_;

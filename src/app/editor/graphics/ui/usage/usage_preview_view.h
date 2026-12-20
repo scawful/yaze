@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "app/editor/graphics/custom_gfx_preview_cache.h"
+#include "app/editor/graphics/focused_tile_edit.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_scratch_asset.h"
 #include "app/editor/graphics/usage_preview.h"
@@ -97,6 +98,12 @@ class UsagePreviewView {
   // checkbox and the mouse-down render throttle so the context re-renders in
   // the same frame as a pixel write, and omits the room-scan diagnostics.
   void DrawSourcePreview(bool show_controls = true, bool force_live = false);
+  // Where the last DrawSourcePreview() drew its image (screen space, plus the
+  // image's pixel size). Invalid when nothing was drawn this frame. Lets the
+  // focused editor map hover/click on the displayed map back to image pixels.
+  const focused_tile::ImageRect& source_surface() const {
+    return source_surface_;
+  }
 
   static constexpr double kMinRenderInterval = 0.1;  // 10 renders/s
 
@@ -138,7 +145,8 @@ class UsagePreviewView {
   usage_preview::SheetPixels Snapshot() const;
   void ShowImage(gfx::Bitmap& bitmap, const usage_preview::PreviewImage& image);
   void DrawBitmapFit(gfx::Bitmap& bitmap, const std::vector<SDL_Rect>& rects,
-                     float max_scale, bool fit_height = false);
+                     float max_scale, bool fit_height = false,
+                     focused_tile::ImageRect* out_rect = nullptr);
   int SelectedTileIndex() const;
   void InvalidateTables();
 
@@ -215,6 +223,7 @@ class UsagePreviewView {
   std::optional<uint64_t> source_model_revision_;
   double source_render_time_ = -1.0;
   bool source_dirty_ = true;
+  focused_tile::ImageRect source_surface_;
   std::string source_status_;
 
   // Explicit loaded-room census. No background/full-ROM scan while drawing.

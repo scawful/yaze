@@ -595,6 +595,360 @@ void PixelEditorPanel::RequestFocusedTile() {
   EnterFocusedTileEdit();
 }
 
+bool PixelEditorPanel::CanNavigateNow() const {
+  return FocusedTileEditActive() && state_->source_context &&
+         static_cast<bool>(state_->source_context->navigate) && !is_drawing_ &&
+         !HasActiveStroke() && !annotation_tool_.active() &&
+         !state_->selection.is_floating;
+}
+
+bool PixelEditorPanel::QueueFocusedNavigation(
+    const GraphicsNavRequest& request) {
+  // Never switch targets mid-stroke; the gesture belongs to the old target.
+  if (!CanNavigateNow()) {
+    return false;
+  }
+  // Only +/-1 steps coalesce. Picks, swatch clicks, Cancel and Apply each
+  // replace whatever was pending so an explicit Apply is never swallowed.
+  const bool is_step =
+      request.kind == GraphicsNavRequest::Kind::kStepMap ||
+      request.kind == GraphicsNavRequest::Kind::kStepTile16 ||
+      request.kind == GraphicsNavRequest::Kind::kStepQuadrant ||
+      request.kind == GraphicsNavRequest::Kind::kStepPalette;
+  if (is_step && request.delta == 0) {
+    return false;
+  }
+  if (is_step && pending_nav_ && pending_nav_->kind == request.kind) {
+    const int sum = pending_nav_->delta + request.delta;
+    if (sum == 0) {
+      pending_nav_.reset();
+    } else {
+      pending_nav_->delta = sum > 0 ? 1 : -1;
+    }
+    return true;
+  }
+  pending_nav_ = request;
+  if (is_step) {
+    pending_nav_->delta = request.delta > 0 ? 1 : -1;
+  }
+  return true;
+}
+
+void PixelEditorPanel::ApplyPendingNavigation() {
+  if (!pending_nav_ && CanNavigateNow()) {
+    // The source history moved outside this panel (a palette marker ran Undo
+    // or Redo). Re-resolve the same target so the tile, swatches and every
+    // map use repaint from the model. Never replaces a queued request.
+    const auto& source = *state_->source_context;
+    if (source.history_epoch &&
+        source.history_epoch() != source.history_epoch_at_open) {
+      pending_nav_ = GraphicsNavRequest{};
+      pending_nav_->kind = GraphicsNavRequest::Kind::kRefresh;
+    }
+  }
+  if (!pending_nav_) {
+    return;
+  }
+  const GraphicsNavRequest request = *pending_nav_;
+  pending_nav_.reset();
+  if (!CanNavigateNow()) {
+    return;  // a stroke began or the mode changed since it was queued
+  }
+  // The callback may replace state_->source_context (and itself), so keep a
+  // copy and hold no reference into the old context across the call.
+  const auto navigate = state_->source_context->navigate;
+  const bool had_palette_preview = state_->source_context->palette_nav.dirty;
+  const PixelTool tool = state_->current_tool;
+  const uint8_t color = state_->current_color_index;
+  const uint8_t secondary = state_->secondary_color_index;
+  nav_status_.clear();
+  const absl::Status status = navigate(request);
+  if (!status.ok()) {
+    nav_status_ = std::string(status.message());
+    return;
+  }
+  if (!FocusedTileEditActive()) {
+    return;
+  }
+  // Re-opening the context resets the brush (SelectSourceTarget zeroes the
+  // color, Enter forces pencil). Navigation must not change what the artist
+  // is holding, only the color range the new palette can address.
+  state_->current_tool = tool;
+  gesture_tool_ = tool;
+  const int colors =
+      std::max<int>(2, static_cast<int>(DisplayPalette().size()));
+  state_->current_color_index =
+      color < colors ? color : focused_tile::PaintableColor(color, colors);
+  if (secondary < colors) {
+    state_->secondary_color_index = secondary;
+  }
+  if (request.kind == GraphicsNavRequest::Kind::kApplyPalette &&
+      had_palette_preview) {
+    // The Tile16 write is one step in the source's own history (the single
+    // source of truth). Push a marker so Undo/Redo here stays in order with
+    // pixel strokes; the marker only delegates and refuses unless that source
+    // step is on top. Pixel history already recorded stays untouched.
+    std::unique_ptr<UndoAction> step;
+    if (state_->source_context &&
+        state_->source_context->take_applied_history_step) {
+      step = state_->source_context->take_applied_history_step();
+    }
+    if (step != nullptr && undo_manager_ != nullptr) {
+      undo_manager_->Push(std::move(step));
+      nav_status_ =
+          "Applied to every use. Undo/Redo here steps it in order with pixel "
+          "edits.";
+    } else {
+      nav_status_ =
+          "Applied as one Tile16 undo step in the Overworld history (Return, "
+          "then Undo). It cannot be ordered with pixel undo here.";
+    }
+  }
+}
+
+void PixelEditorPanel::HandleNavigationWheel(
+    GraphicsNavRequest::Kind kind, focused_tile::WheelStepper& stepper,
+    bool hovered) {
+  auto& io = ImGui::GetIO();
+  const bool usable =
+      hovered && state_->source_context && state_->source_context->navigate &&
+      !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt && !io.KeySuper &&
+      !io.KeyShift && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+  if (!usable) {
+    stepper.Reset();
+    return;
+  }
+  // Own the wheel while hovering so windows never scroll underneath.
+  ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, ImGui::GetID("##FocusedNavWheel"));
+  if (io.MouseWheel == 0.0f) {
+    return;
+  }
+  const float wheel = io.MouseWheel;
+  io.MouseWheel = 0.0f;
+  if (ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
+      ImGui::IsMouseDown(ImGuiMouseButton_Right) || !CanNavigateNow()) {
+    stepper.Reset();
+    return;
+  }
+  const int steps = stepper.Feed(wheel);
+  if (steps != 0) {
+    GraphicsNavRequest request;
+    request.kind = kind;
+    request.delta = steps > 0 ? 1 : -1;
+    QueueFocusedNavigation(request);
+  }
+}
+
+void PixelEditorPanel::HandleMapNavigation() {
+  const bool hovered_child =
+      ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+  if (!focused_source_surface_) {
+    return;
+  }
+  const focused_tile::ImageRect surface = focused_source_surface_();
+  const ImVec2 mouse = ImGui::GetMousePos();
+  const auto hit = hovered_child ? focused_tile::ImagePixelFromScreen(
+                                       surface, mouse.x, mouse.y)
+                                 : std::nullopt;
+  HandleNavigationWheel(GraphicsNavRequest::Kind::kStepMap, map_wheel_,
+                        hit.has_value());
+  if (!hit || !CanNavigateNow()) {
+    return;
+  }
+  // Show exactly what a click selects: the Tile16 cell and its quadrant.
+  const float sx = surface.w / static_cast<float>(surface.px_w);
+  const float sy = surface.h / static_cast<float>(surface.px_h);
+  const int cell_x = hit->first / 16 * 16;
+  const int cell_y = hit->second / 16 * 16;
+  const int quadrant =
+      focused_tile::QuadrantFromTilePixel(hit->first, hit->second);
+  const ImVec2 c0(surface.x + cell_x * sx, surface.y + cell_y * sy);
+  const ImVec2 c1(c0.x + 16 * sx, c0.y + 16 * sy);
+  const ImVec2 q0(c0.x + (quadrant & 1 ? 8 : 0) * sx,
+                  c0.y + (quadrant & 2 ? 8 : 0) * sy);
+  auto* dl = ImGui::GetWindowDrawList();
+  dl->AddRect(c0, c1, ImGui::GetColorU32(gui::GetInfoColor()), 0.0f, 1.0f);
+  dl->AddRect(q0, ImVec2(q0.x + 8 * sx, q0.y + 8 * sy),
+              ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 2.0f);
+  ImGui::SetTooltip("%s", tr("Click: edit this tile's quadrant. Wheel: change "
+                             "map."));
+  if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+      !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+    GraphicsNavRequest request;
+    request.kind = GraphicsNavRequest::Kind::kPickPreviewPixel;
+    request.x = hit->first;
+    request.y = hit->second;
+    QueueFocusedNavigation(request);
+  }
+}
+
+void PixelEditorPanel::DrawFocusedNavigation() {
+  const auto& context = *state_->source_context;
+  if (!context.navigate) {
+    return;
+  }
+  const auto& style = ImGui::GetStyle();
+  const float row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  bool first = true;
+  gui::DisabledScope disabled(!CanNavigateNow());
+  const auto group = [&](const char* label, const char* id,
+                         GraphicsNavRequest::Kind kind, const char* hint) {
+    const float arrow = ImGui::CalcTextSize("<").x + style.FramePadding.x * 2;
+    const float width =
+        arrow * 2 + ImGui::CalcTextSize(label).x + style.ItemSpacing.x * 2;
+    if (!first && ImGui::GetItemRectMax().x + style.ItemSpacing.x * 2 + width <=
+                      row_right) {
+      ImGui::SameLine(0.0f, style.ItemSpacing.x * 2);
+    }
+    first = false;
+    for (int dir = -1; dir <= 1; dir += 2) {
+      if (dir > 0) {
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(label);
+        ImGui::SameLine();
+      }
+      const std::string button_id = absl::StrCat(dir < 0 ? "<" : ">", "##Nav",
+                                                 id, dir < 0 ? "Prev" : "Next");
+      const bool clicked = ImGui::SmallButton(button_id.c_str());
+      gui::AutoRegisterLastItem(
+          "button", absl::StrCat(dir < 0 ? "Previous " : "Next ", id));
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", hint);
+      }
+      if (clicked) {
+        GraphicsNavRequest request;
+        request.kind = kind;
+        request.delta = dir;
+        QueueFocusedNavigation(request);
+      }
+    }
+  };
+  group("Map", "Map", GraphicsNavRequest::Kind::kStepMap,
+        "Step through maps. Mouse wheel over the map does the same.");
+  group("Tile16", "Tile16", GraphicsNavRequest::Kind::kStepTile16,
+        "Step through the Tile16s used on this map. Mouse wheel over the "
+        "assembled tile does the same.");
+  group("Quad", "Quadrant", GraphicsNavRequest::Kind::kStepQuadrant,
+        "Step through this Tile16's quadrants. Mouse wheel over the source "
+        "tile does the same.");
+  ImGui::SameLine();
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextDisabled("%s", context.nav_summary.c_str());
+  // The navigation status shares the single status line DrawFocusedPalette
+  // always draws, so a result message never adds a row and shifts the map.
+  DrawFocusedPalette();
+}
+
+void PixelEditorPanel::DrawFocusedPalette() {
+  const auto& view = state_->source_context->palette_nav;
+  if (!view.available) {
+    ImGui::AlignTextToFramePadding();
+    if (!nav_status_.empty()) {
+      ImGui::TextColored(gui::GetWarningColor(), "%s", nav_status_.c_str());
+    } else if (!view.unavailable_reason.empty()) {
+      ImGui::TextDisabled("%s", view.unavailable_reason.c_str());
+    } else {
+      ImGui::TextDisabled(" ");  // keep the line so the layout is stable
+    }
+    return;
+  }
+  const auto& style = ImGui::GetStyle();
+  const auto request = [&](GraphicsNavRequest::Kind kind, int delta, int x) {
+    GraphicsNavRequest next;
+    next.kind = kind;
+    next.delta = delta;
+    next.x = x;
+    QueueFocusedNavigation(next);
+  };
+  gui::DisabledScope disabled(!CanNavigateNow());
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextUnformatted(tr("Palette"));
+  ImGui::SameLine();
+  if (ImGui::SmallButton("<##NavPalettePrev")) {
+    request(GraphicsNavRequest::Kind::kStepPalette, -1, 0);
+  }
+  gui::AutoRegisterLastItem("button", "Previous palette row");
+  ImGui::SameLine(0.0f, style.ItemSpacing.x * 0.5f);
+  // One chip per palette row, drawn with that row's real colors for this
+  // quadrant's sheet half (or 4bpp override). Saved row: info outline.
+  // Previewed row: selected outline.
+  const bool wide = view.swatch_count > 8;
+  const int columns = wide ? 8 : 4;
+  const float cell = 6.0f;
+  const ImVec2 chip(columns * cell + 4.0f, 2 * cell + 4.0f);
+  bool strip_hovered = false;
+  for (int row = 0; row < 8; ++row) {
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const std::string id = absl::StrCat("##NavPaletteRow", row);
+    const bool clicked = ImGui::InvisibleButton(id.c_str(), chip);
+    gui::AutoRegisterLastItem("button", absl::StrCat("Palette row ", row));
+    strip_hovered = strip_hovered || ImGui::IsItemHovered();
+    auto* dl = ImGui::GetWindowDrawList();
+    for (int i = 0; i < view.swatch_count; ++i) {
+      const ImVec2 p0(origin.x + 2.0f + (i % columns) * cell,
+                      origin.y + 2.0f + (i / columns) * cell);
+      dl->AddRectFilled(p0, ImVec2(p0.x + cell, p0.y + cell),
+                        view.rows[row][i]);
+    }
+    const ImVec2 end(origin.x + chip.x, origin.y + chip.y);
+    if (row == view.saved) {
+      dl->AddRect(origin, end, ImGui::GetColorU32(gui::GetInfoColor()), 0.0f,
+                  1.0f);
+    }
+    if (row == view.shown) {
+      dl->AddRect(ImVec2(origin.x - 1, origin.y - 1),
+                  ImVec2(end.x + 1, end.y + 1),
+                  ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 2.0f);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (row == view.saved) {
+        ImGui::SetTooltip("Row %d (saved)", row);
+      } else {
+        ImGui::SetTooltip("Row %d: preview only, nothing is written", row);
+      }
+    }
+    if (clicked) {
+      request(GraphicsNavRequest::Kind::kSetPalette, 0, row);
+    }
+    ImGui::SameLine(0.0f, style.ItemSpacing.x * 0.5f);
+  }
+  if (ImGui::SmallButton(">##NavPaletteNext")) {
+    request(GraphicsNavRequest::Kind::kStepPalette, +1, 0);
+  }
+  gui::AutoRegisterLastItem("button", "Next palette row");
+  HandleNavigationWheel(GraphicsNavRequest::Kind::kStepPalette, palette_wheel_,
+                        strip_hovered);
+  {
+    gui::DisabledScope needs_preview(!view.dirty);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Cancel##NavPaletteCancel")) {
+      request(GraphicsNavRequest::Kind::kCancelPalette, 0, 0);
+    }
+    gui::AutoRegisterLastItem("button", "Cancel palette preview");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Apply##NavPaletteApply")) {
+      request(GraphicsNavRequest::Kind::kApplyPalette, 0, 0);
+    }
+    gui::AutoRegisterLastItem("button", "Apply palette row to quadrant");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s", tr("Write this row to the quadrant as one Tile16 undo step. "
+                   "Nothing is written until you press Apply."));
+    }
+  }
+  ImGui::AlignTextToFramePadding();
+  if (!nav_status_.empty()) {
+    ImGui::TextColored(gui::GetWarningColor(), "%s", nav_status_.c_str());
+  } else if (view.dirty) {
+    ImGui::TextColored(gui::GetWarningColor(), "Row %d -> %d (preview). %s",
+                       view.saved, view.shown, view.scope.c_str());
+  } else {
+    ImGui::TextDisabled("Row %d. %s", view.saved, view.scope.c_str());
+  }
+}
+
 void PixelEditorPanel::HandleFocusedShortcuts() {
   const auto& io = ImGui::GetIO();
   const PixelEditorShortcutGateInput gate{
@@ -610,6 +964,14 @@ void PixelEditorPanel::HandleFocusedShortcuts() {
   }
   if (!io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_X, false)) {
     SwapForegroundSecondaryColor();
+  }
+  // Escape drops an unapplied palette-row preview. Nothing was written.
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && state_->source_context &&
+      state_->source_context->palette_nav.available &&
+      state_->source_context->palette_nav.dirty) {
+    GraphicsNavRequest cancel;
+    cancel.kind = GraphicsNavRequest::Kind::kCancelPalette;
+    QueueFocusedNavigation(cancel);
   }
   const int colors = static_cast<int>(DisplayPalette().size());
   for (int digit = 1; digit <= 7 && digit < colors; ++digit) {
@@ -1049,6 +1411,12 @@ void PixelEditorPanel::HandleFocusedTileInput(
 }
 
 void PixelEditorPanel::DrawFocusedTileEdit() {
+  // Queued navigation lands before this frame takes any reference into the
+  // source context, and only while no stroke is open.
+  ApplyPendingNavigation();
+  if (!FocusedTileEditActive()) {
+    return;
+  }
   switch (state_->current_tool) {
     case PixelTool::kPencil:
     case PixelTool::kEraser:
@@ -1065,6 +1433,7 @@ void PixelEditorPanel::DrawFocusedTileEdit() {
   if (!FocusedTileEditActive()) {
     return;  // header navigation changed the mode this frame
   }
+  DrawFocusedNavigation();
   DrawFocusedToolStrip();
   if (!history_error_.empty()) {
     ImGui::TextColored(gui::GetErrorColor(), "%s", history_error_.c_str());
@@ -1152,6 +1521,10 @@ void PixelEditorPanel::DrawFocusedTileEdit() {
       ImGui::PopTextWrapPos();
     }
   }
+  // Wheel over the source tile steps its Tile16 quadrant.
+  HandleNavigationWheel(GraphicsNavRequest::Kind::kStepQuadrant,
+                        quadrant_wheel_,
+                        ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows));
   ImGui::EndChild();
   divider("##ResizeSource", source_id, left_w, min_source,
           width - tile_w - min_map, source_default);
@@ -1161,6 +1534,10 @@ void PixelEditorPanel::DrawFocusedTileEdit() {
     ImGui::TextUnformatted(tr("Live assembled tile"));
     const ImVec2 area = ImGui::GetContentRegionAvail();
     DrawFocusedAssembled(area.x, area.y);
+    // Wheel over the assembled tile steps the Tile16s used on this map.
+    HandleNavigationWheel(
+        GraphicsNavRequest::Kind::kStepTile16, tile16_wheel_,
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows));
     ImGui::EndChild();
     divider("##ResizeAssembled", tile_id, tile_w, min_tile,
             width - left_w - min_map, tile_default);
@@ -1175,6 +1552,8 @@ void PixelEditorPanel::DrawFocusedTileEdit() {
   } else {
     ImGui::TextDisabled("%s", tr("No source preview available."));
   }
+  // Hover the displayed map: wheel steps maps, click picks a Tile16 quadrant.
+  HandleMapNavigation();
   ImGui::EndChild();
 }
 

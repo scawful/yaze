@@ -5,12 +5,14 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "absl/status/statusor.h"
 #include "app/editor/graphics/graphics_preview_image.h"
+#include "app/editor/registry/undo_action.h"
 #include "app/gfx/types/snes_palette.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/graphics/resolved_graphics_context.h"
@@ -79,6 +81,46 @@ void ResolveGraphicsPaletteAddressing(
     GraphicsEditTarget& target, const zelda3::GameData* owner,
     const zelda3::PaletteAddressMap& addresses, int row, int half_offset);
 
+// One navigation step requested by the focused editor. The source editor
+// decides what the step means and re-resolves its whole context; nothing here
+// writes pixels, palettes or the ROM.
+struct GraphicsNavRequest {
+  enum class Kind {
+    kStepMap,           // delta = +/-1 on the displayed map
+    kStepTile16,        // delta = +/-1 through the Tile16s used on that map
+    kStepQuadrant,      // delta = +/-1 through the Tile16's quadrants
+    kPickPreviewPixel,  // x,y = pixel of the source-owned preview image
+    // Reversible palette-row preview of the focused quadrant. Never writes.
+    kStepPalette,    // delta = +/-1 through the rows (wraps)
+    kSetPalette,     // x = row 0..7 (a swatch click)
+    kCancelPalette,  // drop the preview
+    // The only palette request that writes: one native Tile16 history step.
+    kApplyPalette,
+    // Re-resolve the same target after a history step elsewhere. No write.
+    kRefresh
+  };
+  Kind kind = Kind::kStepMap;
+  int delta = 0;
+  int x = 0;
+  int y = 0;
+};
+
+// Read-only view of the focused quadrant's palette-row selector. Plain data
+// that the source rebuilds with each re-resolved context; the panel only draws
+// it and sends GraphicsNavRequest palette kinds back.
+struct GraphicsPaletteView {
+  bool available = false;
+  std::string unavailable_reason;  // shown instead of the selector
+  int saved = 0;                   // row stored in the Tile16 now
+  int shown = 0;                   // row being drawn (preview or saved)
+  bool dirty = false;              // shown != saved, Apply would write
+  int swatch_count = 8;            // colors per row, 8 (3bpp) or 16 (4bpp)
+  // Real colors of every row for this quadrant's sheet half or 4bpp override,
+  // packed 0xAABBGGRR (ImGui IM_COL32 layout).
+  std::array<std::array<uint32_t, 16>, 8> rows{};
+  std::string scope;  // "Applies to every use of Tile16 $641 (3 on this map)"
+};
+
 // Session-local navigation and preview state, not ROM/project data. Callbacks
 // belong to editors in the same EditorSet and are cleared on ROM replacement.
 // Each surface can supply its own live renderer without another graphics cache.
@@ -91,6 +133,21 @@ struct GraphicsEditContext {
   size_t selected_target = 0;
   std::function<absl::StatusOr<usage_preview::PreviewImage>()> render_preview;
   std::function<void()> return_to_source;
+  // Optional focused navigation. Called only between strokes. It may replace
+  // the Graphics editor's source context, so callers must copy it first.
+  std::function<absl::Status(const GraphicsNavRequest&)> navigate;
+  // Short, human readable position, e.g. "Map $2A / Tile16 $641 / TL".
+  std::string nav_summary;
+  GraphicsPaletteView palette_nav;
+  // Source history ordering. After a successful kApplyPalette the new context
+  // hands out one marker to push on the Graphics history so Undo/Redo here
+  // stays chronological with pixel strokes. The marker only delegates to the
+  // source's own history and refuses when its step is not on top.
+  std::function<std::unique_ptr<UndoAction>()> take_applied_history_step;
+  // Bumped by the source whenever its history moved outside this panel. A
+  // context whose value differs from `history_epoch_at_open` is stale.
+  std::function<uint64_t()> history_epoch;
+  uint64_t history_epoch_at_open = 0;
   // Cheap source-model identity for unsaved Tile16, placement, and object
   // edits. Sampled before rendering and again afterward because rendering can
   // itself advance a source cache revision. Never performs a ROM write.

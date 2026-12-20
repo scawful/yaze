@@ -38,6 +38,9 @@ class PixelEditorPanelTestPeer {
   static void Fill(PixelEditorPanel& panel, int x, int y) {
     panel.ApplyFill(x, y);
   }
+  static void ApplyNavigation(PixelEditorPanel& panel) {
+    panel.ApplyPendingNavigation();
+  }
 };
 
 class DonorStampTestPeer {
@@ -749,6 +752,288 @@ TEST_F(PalettePixelCommandTest,
   context_.targets[0].tile_index = 0;
   ASSERT_TRUE(history.Undo().ok());
   EXPECT_EQ(palettes.GetRedoStackSize(), 1u);
+}
+
+TEST_F(SheetSyncTest, FocusedNavigationKeepsBrushEditsHistoryAndStrokes) {
+  Rom rom;
+  std::vector<uint8_t> bytes(0x200000, 0);
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  zelda3::OverworldMap map(0x61, &rom, data_.get());
+  map.LoadAreaGraphics();
+  map.SetParent(0x58);
+  for (int i = 0; i < 8; ++i)
+    *map.mutable_static_graphics(i) = i == 2 ? kSheet : 0x10 + i;
+  *map.mutable_current_palette() =
+      gfx::SnesPalette(std::vector<gfx::SnesColor>(256));
+  const gfx::TileInfo top(0x87, 5, false, true, false);
+  const gfx::TileInfo bottom(0x87, 5, true, true, false);
+  std::vector<gfx::Tile16> tiles(0x698);
+  tiles.back() = gfx::Tile16(top, top, bottom, bottom);
+  // The source tile is the same for every navigated context; only the label
+  // differs, so the sheet bytes must be identical before and after a step.
+  const auto make_context = [&](uint16_t /*tile_index*/,
+                                const std::string& summary) {
+    auto built = MakeOverworldGraphicsEditContext(map, tiles.back(), 0x697, 0,
+                                                  data_.get());
+    EXPECT_TRUE(built.ok()) << built.status();
+    GraphicsEditContext context = std::move(*built);
+    context.render_preview =
+        []() -> absl::StatusOr<usage_preview::PreviewImage> {
+      return usage_preview::PreviewImage{};
+    };
+    context.nav_summary = summary;
+    return context;
+  };
+  UndoManager history;
+  PixelEditorPanel panel(&state_, nullptr, &history);
+  std::vector<GraphicsNavRequest> seen;
+  bool fail = false;
+  uint16_t next_tile = 1;
+  // Like the real source, every re-opened context carries the history hooks
+  // again; a fresh context that lost them would never hand out a marker.
+  std::function<std::unique_ptr<UndoAction>()> take_hook;
+  std::function<uint64_t()> epoch_hook;
+  std::function<void(GraphicsEditContext&)> attach;
+  attach = [&](GraphicsEditContext& context) {
+    context.navigate = [&](const GraphicsNavRequest& request) -> absl::Status {
+      seen.push_back(request);
+      if (fail) {
+        return absl::NotFoundError("No Tile16s are used on this map");
+      }
+      // Like OpenInContext: the running callback is destroyed with the old
+      // context, the color is zeroed and the tool is reset to pencil.
+      auto next = make_context(next_tile, "next");
+      attach(next);
+      next.take_applied_history_step = take_hook;
+      next.history_epoch = epoch_hook;
+      next.history_epoch_at_open = epoch_hook ? epoch_hook() : 0;
+      state_.source_context = std::move(next);
+      ++state_.source_context_revision;
+      state_.current_color_index = 0;
+      state_.current_tool = PixelTool::kPencil;
+      panel.EnterFocusedTileEdit();
+      return absl::OkStatus();
+    };
+  };
+  auto first = make_context(0, "first");
+  attach(first);
+  state_.source_context = std::move(first);
+  state_.current_sheet_id = kSheet;
+  panel.EnterFocusedTileEdit();
+  ASSERT_TRUE(panel.FocusedTileEditActive());
+
+  GraphicsNavRequest forward;
+  forward.kind = GraphicsNavRequest::Kind::kStepMap;
+  forward.delta = +1;
+  GraphicsNavRequest backward = forward;
+  backward.delta = -1;
+
+  // An open stroke owns the current target: no request is accepted.
+  state_.current_color_index = 5;
+  ASSERT_TRUE(panel.FocusedPaintLocalPixel(1, 2));
+  EXPECT_FALSE(panel.QueueFocusedNavigation(forward));
+  panel.FinishGesture();
+  ASSERT_EQ(history.UndoStackSize(), 1u);
+  const auto edited_sheet = StoreSheet();
+
+  // Opposite steps in one frame cancel; nothing reaches the source.
+  ASSERT_TRUE(panel.QueueFocusedNavigation(forward));
+  ASSERT_TRUE(panel.QueueFocusedNavigation(backward));
+  PixelEditorPanelTestPeer::ApplyNavigation(panel);
+  EXPECT_TRUE(seen.empty());
+  EXPECT_FALSE(panel.QueueFocusedNavigation(
+      GraphicsNavRequest{GraphicsNavRequest::Kind::kStepMap, 0, 0, 0}));
+
+  // A queued request is dropped when a stroke begins before it is applied.
+  ASSERT_TRUE(panel.QueueFocusedNavigation(forward));
+  ASSERT_TRUE(panel.FocusedPaintLocalPixel(2, 2));
+  PixelEditorPanelTestPeer::ApplyNavigation(panel);
+  EXPECT_TRUE(seen.empty());
+  panel.FinishGesture();
+  ASSERT_EQ(history.UndoStackSize(), 2u);
+  const auto both_edits = StoreSheet();
+  EXPECT_NE(both_edits, edited_sheet);
+
+  // A real step keeps the brush, the unsaved pixels and the undo stack.
+  state_.current_tool = PixelTool::kEraser;
+  state_.current_color_index = 5;
+  state_.secondary_color_index = 3;
+  ASSERT_TRUE(panel.QueueFocusedNavigation(forward));
+  PixelEditorPanelTestPeer::ApplyNavigation(panel);
+  ASSERT_EQ(seen.size(), 1u);
+  EXPECT_EQ(seen[0].kind, GraphicsNavRequest::Kind::kStepMap);
+  EXPECT_EQ(seen[0].delta, +1);
+  EXPECT_EQ(state_.source_context->nav_summary, "next");
+  EXPECT_TRUE(panel.FocusedTileEditActive());
+  EXPECT_EQ(state_.current_tool, PixelTool::kEraser);
+  EXPECT_EQ(state_.current_color_index, 5);
+  EXPECT_EQ(state_.secondary_color_index, 3);
+  EXPECT_EQ(StoreSheet(), both_edits);
+  EXPECT_EQ(history.UndoStackSize(), 2u);
+  EXPECT_TRUE(panel.focused_navigation_status().empty());
+
+  // A pick is never coalesced; the latest click wins and carries its pixel.
+  GraphicsNavRequest pick;
+  pick.kind = GraphicsNavRequest::Kind::kPickPreviewPixel;
+  pick.x = 10;
+  pick.y = 20;
+  ASSERT_TRUE(panel.QueueFocusedNavigation(pick));
+  pick.x = 300;
+  pick.y = 400;
+  ASSERT_TRUE(panel.QueueFocusedNavigation(pick));
+  PixelEditorPanelTestPeer::ApplyNavigation(panel);
+  ASSERT_EQ(seen.size(), 2u);
+  EXPECT_EQ(seen[1].kind, GraphicsNavRequest::Kind::kPickPreviewPixel);
+  EXPECT_EQ(seen[1].x, 300);
+  EXPECT_EQ(seen[1].y, 400);
+
+  // A refused step leaves the target, brush and edits alone and says why.
+  fail = true;
+  state_.current_color_index = 4;
+  GraphicsNavRequest tile;
+  tile.kind = GraphicsNavRequest::Kind::kStepTile16;
+  tile.delta = +1;
+  ASSERT_TRUE(panel.QueueFocusedNavigation(tile));
+  PixelEditorPanelTestPeer::ApplyNavigation(panel);
+  EXPECT_EQ(seen.size(), 3u);
+  EXPECT_EQ(panel.focused_navigation_status(),
+            "No Tile16s are used on this map");
+  EXPECT_EQ(state_.source_context->nav_summary, "next");
+  EXPECT_EQ(state_.current_tool, PixelTool::kEraser);
+  EXPECT_EQ(state_.current_color_index, 4);
+  EXPECT_EQ(StoreSheet(), both_edits);
+
+  // Palette-row requests: steps coalesce and cancel, a swatch click is never
+  // merged (the latest wins), and Apply is never swallowed by a pending step.
+  fail = false;
+  GraphicsNavRequest palette_step;
+  palette_step.kind = GraphicsNavRequest::Kind::kStepPalette;
+  palette_step.delta = +1;
+  GraphicsNavRequest palette_back = palette_step;
+  palette_back.delta = -1;
+  ASSERT_TRUE(panel.QueueFocusedNavigation(palette_step));
+  ASSERT_TRUE(panel.QueueFocusedNavigation(palette_back));
+  PixelEditorPanelTestPeer::ApplyNavigation(panel);
+  EXPECT_EQ(seen.size(), 3u);
+  GraphicsNavRequest swatch;
+  swatch.kind = GraphicsNavRequest::Kind::kSetPalette;
+  swatch.x = 2;
+  ASSERT_TRUE(panel.QueueFocusedNavigation(swatch));
+  swatch.x = 6;
+  ASSERT_TRUE(panel.QueueFocusedNavigation(swatch));
+  PixelEditorPanelTestPeer::ApplyNavigation(panel);
+  ASSERT_EQ(seen.size(), 4u);
+  EXPECT_EQ(seen[3].kind, GraphicsNavRequest::Kind::kSetPalette);
+  EXPECT_EQ(seen[3].x, 6);
+  state_.source_context->palette_nav.available = true;
+  state_.source_context->palette_nav.dirty = true;
+  ASSERT_TRUE(panel.QueueFocusedNavigation(palette_step));
+  GraphicsNavRequest apply;
+  apply.kind = GraphicsNavRequest::Kind::kApplyPalette;
+  ASSERT_TRUE(panel.QueueFocusedNavigation(apply));
+  PixelEditorPanelTestPeer::ApplyNavigation(panel);
+  ASSERT_EQ(seen.size(), 5u);
+  EXPECT_EQ(seen[4].kind, GraphicsNavRequest::Kind::kApplyPalette);
+  // Apply says where its undo step lives; pixel history is untouched.
+  EXPECT_NE(panel.focused_navigation_status().find("Overworld history"),
+            std::string::npos);
+  EXPECT_EQ(history.UndoStackSize(), 2u);
+  EXPECT_EQ(StoreSheet(), both_edits);
+  // An Apply with no preview shows no "Applied" notice.
+  ASSERT_TRUE(panel.QueueFocusedNavigation(apply));
+  PixelEditorPanelTestPeer::ApplyNavigation(panel);
+  ASSERT_EQ(seen.size(), 6u);
+  EXPECT_TRUE(panel.focused_navigation_status().empty());
+
+  // Apply while focused: one source step plus one chronological marker.
+  {
+    struct FakeTile16Step final : UndoAction {
+      explicit FakeTile16Step(int* applied) : applied_(applied) {}
+      absl::Status Undo() override {
+        --*applied_;
+        return absl::OkStatus();
+      }
+      absl::Status Redo() override {
+        ++*applied_;
+        return absl::OkStatus();
+      }
+      std::string Description() const override { return "Tile16 palette"; }
+      int* applied_;
+    };
+    UndoManager source;  // stands in for the Overworld history
+    int applied = 0;
+    source.Push(std::make_unique<FakeTile16Step>(&applied));
+    applied = 1;
+    auto link = std::make_shared<PaletteHistoryLink>();
+    link->history = &source;
+    link->pending = link->RecordApply(1, "Tile16 palette");
+    const std::weak_ptr<PaletteHistoryLink> weak = link;
+    epoch_hook = [weak]() -> uint64_t {
+      const auto locked = weak.lock();
+      return locked ? locked->epoch : 0;
+    };
+    take_hook = [weak]() -> std::unique_ptr<UndoAction> {
+      const auto locked = weak.lock();
+      if (!locked || !locked->pending)
+        return nullptr;
+      auto record = *locked->pending;
+      locked->pending.reset();
+      return MakeAppliedPaletteStep(weak, record, "Tile16 palette");
+    };
+    state_.source_context->palette_nav.available = true;
+    state_.source_context->palette_nav.dirty = true;
+    ASSERT_TRUE(panel.QueueFocusedNavigation(apply));
+    PixelEditorPanelTestPeer::ApplyNavigation(panel);
+    ASSERT_EQ(seen.size(), 7u);
+    EXPECT_EQ(seen[6].kind, GraphicsNavRequest::Kind::kApplyPalette);
+    EXPECT_EQ(history.UndoStackSize(), 3u);  // 2 pixel strokes + the marker
+    EXPECT_NE(panel.focused_navigation_status().find("in order"),
+              std::string::npos);
+    // The marker sits above the old strokes: a newer stroke goes on top.
+    ASSERT_TRUE(panel.FocusedPaintLocalPixel(3, 3));
+    panel.FinishGesture();
+    ASSERT_EQ(history.UndoStackSize(), 4u);
+    ASSERT_TRUE(history.Undo().ok());  // the newer stroke, not the palette
+    EXPECT_EQ(applied, 1);
+    EXPECT_EQ(source.UndoStackSize(), 1u);
+    ASSERT_TRUE(history.Undo().ok());  // the palette step, via the source
+    EXPECT_EQ(applied, 0);
+    EXPECT_EQ(source.UndoStackSize(), 0u);
+    EXPECT_EQ(source.RedoStackSize(), 1u);
+    EXPECT_EQ(history.UndoStackSize(), 2u);  // older strokes untouched
+    // The panel notices the source moved and asks for a same-target refresh.
+    PixelEditorPanelTestPeer::ApplyNavigation(panel);
+    ASSERT_EQ(seen.size(), 8u);
+    EXPECT_EQ(seen[7].kind, GraphicsNavRequest::Kind::kRefresh);
+    ASSERT_TRUE(history.Redo().ok());  // palette first, then the stroke
+    EXPECT_EQ(applied, 1);
+    ASSERT_TRUE(history.Redo().ok());
+    EXPECT_EQ(history.UndoStackSize(), 4u);
+    // Newer source edits above the step block it without popping anything.
+    ASSERT_TRUE(history.Undo().ok());
+    source.Push(std::make_unique<FakeTile16Step>(&applied));
+    const size_t graphics_depth = history.UndoStackSize();
+    EXPECT_FALSE(history.Undo().ok());
+    EXPECT_EQ(history.UndoStackSize(), graphics_depth);
+    EXPECT_EQ(source.UndoStackSize(), 2u);
+    // A cleared source can never match: the marker passes without popping.
+    source.Clear();
+    EXPECT_TRUE(history.Undo().ok());
+    EXPECT_EQ(source.UndoStackSize(), 0u);
+    EXPECT_EQ(source.RedoStackSize(), 0u);
+    // A destroyed source session is inert too.
+    link.reset();
+    ASSERT_TRUE(history.Redo().ok());
+  }
+  // A stroke blocks palette requests exactly like map navigation.
+  ASSERT_TRUE(panel.FocusedPaintLocalPixel(3, 3));
+  EXPECT_FALSE(panel.QueueFocusedNavigation(swatch));
+  EXPECT_FALSE(panel.QueueFocusedNavigation(apply));
+  panel.FinishGesture();
+
+  // Without a source navigator the panel offers nothing to queue.
+  state_.source_context->navigate = nullptr;
+  EXPECT_FALSE(panel.QueueFocusedNavigation(forward));
 }
 
 }  // namespace
