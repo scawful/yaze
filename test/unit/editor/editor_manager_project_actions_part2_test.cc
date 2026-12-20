@@ -1762,6 +1762,57 @@ TEST(EditorManagerProjectActionsTest,
   EXPECT_FALSE(manager->project_file_editor()->IsModified());
 }
 
+TEST(EditorManagerProjectActionsTest, RefusesUnpolledReplacementAndRecovers) {
+  ScopedImGuiContext imgui;
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  ::yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  namespace fs = std::filesystem;
+  ScopedTempDir temp_dir(MakeTempDir("external_project_replace"));
+  auto dir = temp_dir.path;
+  auto path = dir / "vanilla.sfc";
+  auto file = dir / "recovery.yaze";
+  WriteRomFile(path);
+  fs::resize_file(path, 1024 * 1024);
+  ASSERT_OK(manager->CreateNewProjectFromRom("Vanilla ROM Hack", path.string(),
+                                             "Recovery", file.string()));
+  manager->PollExternalRomChangeForTest();
+  auto* rom = manager->GetCurrentRom();
+  ASSERT_NE(rom, nullptr);
+  std::string disk = ReadFile(path);
+  const auto descriptor = ReadFile(file);
+  ASSERT_GT(disk.size(), 0x1235u);
+  auto local = static_cast<uint8_t>(disk[0x1235] ^ 0x33);
+  ASSERT_OK(rom->WriteByte(0x1235, local));
+  ASSERT_TRUE(rom->dirty());
+  disk[0x1234] ^= 0x5a;
+  auto tmp = dir / "replacement.sfc";
+  std::ofstream(tmp, std::ios::binary) << disk;
+  fs::rename(tmp, path);
+  // Save before the next watcher tick. The destination check must still fire.
+  const auto blocked = manager->SaveRom();
+  ASSERT_TRUE(absl::IsCancelled(blocked)) << blocked;
+  EXPECT_TRUE(ReadFile(path) == disk);
+  EXPECT_TRUE(ReadFile(file) == descriptor);
+  EXPECT_TRUE(rom->dirty());
+  EXPECT_EQ(rom->vector()[0x1235], local);
+  ASSERT_OK(manager->DiscardAndReloadExternalRomNow());
+  rom = manager->GetCurrentRom();
+  ASSERT_NE(rom, nullptr);
+  EXPECT_TRUE(std::string(rom->vector().begin(), rom->vector().end()) == disk);
+  EXPECT_FALSE(rom->dirty());
+  EXPECT_FALSE(manager->external_rom_dirty_conflict_pending());
+  ASSERT_OK(manager->SaveProject(false));
+  manager->CloseRom();
+  ASSERT_OK(manager->OpenRomOrProject(
+      file.string(), EditorManager::LoadOptionsPrompt::kNoPrompt));
+  rom = manager->GetCurrentRom();
+  ASSERT_NE(rom, nullptr);
+  EXPECT_TRUE(std::string(rom->vector().begin(), rom->vector().end()) == disk);
+  EXPECT_TRUE(ReadFile(path) == disk);
+}
+
 TEST(EditorManagerProjectActionsTest,
      CreateNewProjectFromRomPersistsAndAdoptsSessionContext) {
   ScopedImGuiContext imgui;
