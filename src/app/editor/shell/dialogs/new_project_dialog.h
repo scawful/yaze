@@ -17,6 +17,8 @@ namespace editor {
 // transitions.
 class NewProjectDialog {
  public:
+  static constexpr char kPageTile16Template[] = "Yaze Expanded (Revision 5)";
+
   struct ValidationResult {
     bool rom_valid = false;
     bool name_valid = false;

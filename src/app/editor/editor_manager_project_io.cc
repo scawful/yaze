@@ -1413,6 +1413,18 @@ absl::Status EditorManager::SaveRomInternal(
   ASSIGN_OR_RETURN(auto prepared, PrepareRomSave(save_as_filename));
   auto* current_rom = prepared->rom;
   const auto* save_project = &prepared->project;
+  // A revision-5 project admits exactly its bound ROM. Advance that identity
+  // only for an admitted in-place save, never for exports or unrelated ROMs.
+  const bool update_page_identity =
+      !save_as_filename && current_rom->experimental_page_tile16() &&
+      current_project_.experimental_page_tile16 &&
+      current_project_.project_opened() &&
+      current_project_.filepath == save_project->filepath &&
+      !current_project_.rom_metadata.expected_hash.empty() &&
+      !IsRomIdentityMismatch() &&
+      SessionCoordinator::PathsReferToSameBackingFile(
+          current_rom->filename(),
+          current_project_.GetAbsolutePath(current_project_.rom_filename));
   RETURN_IF_ERROR(core::CheckNativeSaveReceiptOwner(
       save_project->project_opened()
           ? save_project->filepath
@@ -1497,6 +1509,11 @@ absl::Status EditorManager::SaveRomInternal(
       }
     }
     if (!save_as_filename.has_value()) {
+      if (update_page_identity && IsRomIdentityMismatch()) {
+        RETURN_IF_ERROR(AdoptCurrentRomHashForProject());
+        prepared->project.rom_metadata.expected_hash =
+            current_project_.rom_metadata.expected_hash;
+      }
       project_asset_watcher_.RefreshBaseline();
     }
     return RecordCompletedNativeSave(

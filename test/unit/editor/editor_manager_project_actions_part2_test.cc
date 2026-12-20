@@ -2,6 +2,10 @@
 
 #include <algorithm>
 
+#include "app/editor/shell/dialogs/new_project_dialog.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
+#include "util/rom_hash.h"
+
 #if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
 #include "app/editor/overworld/saved_build_preview.h"
 #endif
@@ -420,9 +424,9 @@ TEST(EditorManagerProjectActionsTest,
   ASSERT_TRUE(selected.ok()) << selected.status();
   ASSERT_TRUE(selected->has_value());
   EXPECT_EQ(**selected, fixture.target.string());
-  for (const auto& path : {fixture.request, fixture.prepare,
-                           fixture.verification, fixture.context,
-                           fixture.build_receipt, fixture.target}) {
+  for (const auto& path :
+       {fixture.request, fixture.prepare, fixture.verification, fixture.context,
+        fixture.build_receipt, fixture.target}) {
     EXPECT_NE(std::find(paths.begin(), paths.end(), path.string()), paths.end())
         << path;
   }
@@ -461,8 +465,8 @@ TEST(EditorManagerProjectActionsTest,
     // Publish the same complete generation outside the editor in both cases.
     for (const auto& path : {fixture.target, fixture.symbols,
                              fixture.verification, fixture.build_receipt}) {
-      ASSERT_TRUE(std::filesystem::copy_file(fixture.staged / path.filename(),
-                                             path));
+      ASSERT_TRUE(
+          std::filesystem::copy_file(fixture.staged / path.filename(), path));
     }
     if (fail_local) {
 #ifdef _WIN32
@@ -486,9 +490,9 @@ TEST(EditorManagerProjectActionsTest,
       EXPECT_EQ(run.message(), "Build the project before running its output");
     } else {
       ASSERT_OK(run);
-      EXPECT_EQ(LoadedLoRomSha256(*manager, 0x400000),
-                fixture.verification_json["compiled_rom_sha256"]
-                    .get<std::string>());
+      EXPECT_EQ(
+          LoadedLoRomSha256(*manager, 0x400000),
+          fixture.verification_json["compiled_rom_sha256"].get<std::string>());
     }
     EXPECT_EQ(std::filesystem::path(manager->GetCurrentRom()->filename()),
               fixture.source);
@@ -1935,6 +1939,65 @@ TEST(EditorManagerProjectActionsTest,
                   ->feature_flags.overworld.kLoadCustomOverworld);
   EXPECT_TRUE(manager->GetCurrentProject()->feature_flags.kSaveAllPalettes);
   EXPECT_TRUE(manager->GetCurrentProject()->feature_flags.kSaveGfxGroups);
+}
+
+TEST(EditorManagerProjectActionsTest, Revision5CreationRequiresMatchingRom) {
+  ScopedImGuiContext imgui;
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  ::yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+
+  ScopedTempDir dir(MakeTempDir("yaze_page_tile16_creation"));
+  const auto rom = dir.path / "game.sfc";
+  const auto descriptor = dir.path / "test.yaze";
+  auto create = [&] {
+    return manager->CreateNewProjectFromRom(
+        NewProjectDialog::kPageTile16Template, rom.string(), "Test",
+        descriptor.string());
+  };
+  WriteRomFile(rom, "ORDINARY ROM");
+  EXPECT_TRUE(absl::IsFailedPrecondition(create()));
+  EXPECT_FALSE(std::filesystem::exists(descriptor));
+  EXPECT_EQ(manager->session_coordinator()->GetTotalSessionCount(), 0u);
+
+  test::native_overworld::NativeDirectoryFixture fixture;
+  fixture.UpgradeToRevision4();
+  fixture.AddAuthoringMetadata();
+  fixture.AddPageTile16();
+  fixture.Seal();
+  {
+    std::ofstream out(rom, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(fixture.bytes.data()),
+              fixture.bytes.size());
+    ASSERT_TRUE(out.good());
+  }
+  ASSERT_OK(create());
+  ASSERT_NE(manager->GetCurrentRom(), nullptr);
+  EXPECT_TRUE(manager->GetCurrentRom()->experimental_page_tile16());
+  project::YazeProject saved;
+  ASSERT_OK(saved.Open(descriptor.string()));
+  EXPECT_TRUE(saved.experimental_page_tile16);
+  EXPECT_EQ(saved.rom_metadata.expected_hash,
+            util::ComputeSha1Hex(fixture.bytes.data(), fixture.bytes.size()));
+  EXPECT_TRUE(saved.feature_flags.overworld.kEnableSpecialWorldExpansion);
+
+  auto changed = fixture.bytes;
+  changed[0x1234] ^= 1;
+  const std::pair<uint32_t, uint32_t> allowed[] = {{0x1234, 0x1235}};
+  ASSERT_OK(manager->GetCurrentRom()->CommitNativeNonOverworldImage(
+      fixture.bytes, std::move(changed), allowed));
+  ASSERT_OK(manager->SaveCurrentSession(/*allow_dialogs=*/false));
+  project::YazeProject edited;
+  ASSERT_OK(edited.Open(descriptor.string()));
+  EXPECT_NE(saved.rom_metadata.expected_hash,
+            edited.rom_metadata.expected_hash);
+  EXPECT_EQ(edited.rom_metadata.expected_hash,
+            util::ComputeFileSha1Hex(rom.string()));
+  manager->CloseRom();
+  ASSERT_OK(manager->OpenRomOrProject(descriptor.string()));
+  ASSERT_NE(manager->GetCurrentRom(), nullptr);
+  EXPECT_TRUE(manager->GetCurrentRom()->experimental_page_tile16());
 }
 
 TEST(EditorManagerProjectActionsTest,

@@ -1,5 +1,9 @@
 #include "app/editor/editor_manager_internal.h"
 
+#include "app/editor/shell/dialogs/new_project_dialog.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
+#include "util/rom_hash.h"
+
 namespace yaze::editor {
 
 using namespace editor_manager_internal;
@@ -338,7 +342,11 @@ absl::Status EditorManager::CreateNewProjectFromRom(
       active_project_context_session_id_;
   const size_t previous_session_count =
       session_coordinator_ ? session_coordinator_->GetTotalSessionCount() : 0;
-  RETURN_IF_ERROR(project_manager_.CreateNewProject(template_name));
+  const bool page_tile16 =
+      template_name == NewProjectDialog::kPageTile16Template;
+  RETURN_IF_ERROR(project_manager_.CreateNewProject(
+      page_tile16 ? "Yaze Expanded" : template_name));
+  project_manager_.GetCurrentProject().experimental_page_tile16 = page_tile16;
   auto rom_status = project_manager_.SetProjectRom(rom_path);
   if (!rom_status.ok()) {
     project_manager_.CancelPendingProject();
@@ -408,6 +416,19 @@ absl::Status EditorManager::FinalizeNewProject(
     return project_rom_status;
   }
   auto& pending_project = project_manager_.GetCurrentProject();
+  if (pending_project.experimental_page_tile16) {
+    const auto layout =
+        rom::InspectLyraLayout(session->rom.data(), session->rom.size());
+    if (layout.presence != rom::LyraLayoutPresence::kValid ||
+        layout.revision != 5) {
+      project_manager_.CancelPendingProject();
+      return absl::FailedPreconditionError(
+          "Revision 5 terrain requires a valid revision 5 ROM. Choose a "
+          "matching template or select a different ROM.");
+    }
+    pending_project.rom_metadata.expected_hash =
+        util::ComputeSha1Hex(session->rom.data(), session->rom.size());
+  }
   if (created_project_shell) {
     // ROM-load options apply their selected flags directly to the raw session.
     // Guided creation already configured the pending template, including when
@@ -431,6 +452,7 @@ absl::Status EditorManager::FinalizeNewProject(
   }
 
   current_project_ = project_manager_.GetCurrentProject();
+  RomLifecycleManager::AdmitProjectPageTile16(current_project_, &session->rom);
   BindProjectContextToSession(session, current_project_);
   session->project_dirty = false;
   active_project_context_session_id_ = session->session_id();

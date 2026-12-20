@@ -50,6 +50,12 @@ constexpr TemplateDescriptor kTemplates[] = {
      "toggle individual capabilities anytime in Project Management). Does not "
      "auto-patch the ROM.",
      3},
+    {NewProjectDialog::kPageTile16Template, ICON_MD_AUTO_AWESOME,
+     "Yaze Expanded • Revision 5 (Experimental)",
+     "Your ROM already uses revision 5 page-based Tile16 terrain.",
+     "Enables experimental terrain editing for this project and records the "
+     "selected ROM hash. Keeps the existing ROM layout.",
+     3},
     {"ZSCustomOverworld v2", ICON_MD_MAP, "ZSCustomOverworld v2",
      "Port an older hack that already uses ZSO v2.",
      "Configures editor save flags for a ROM that already uses legacy ZSO2. "
