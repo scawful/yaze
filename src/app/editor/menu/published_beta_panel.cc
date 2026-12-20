@@ -9,9 +9,12 @@
 #include <vector>
 
 #include "app/editor/editor_manager.h"
+#include "app/editor/menu/run_freshness.h"
 #include "app/editor/shell/coordinator/ui_coordinator.h"
 #include "app/editor/system/session/project_build_workflow.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "cli/service/ai/subprocess_runner.h"
 #include "core/source_artifact_publisher.h"
 #include "imgui/imgui.h"
@@ -119,6 +122,10 @@ struct PublishedBetaPanel::State {
   std::string context, manifest, error, refresh_error, message, summary;
   std::optional<Release> published, candidate;
   FileDigest publication, output, editable, candidate_file;
+  run_freshness::Status run;
+  std::string version, game_version, descriptor;
+  bool show_run = false;
+  fs::file_time_type receipt_time{};
   std::string output_error, missing_input, source, assembly, sheet_spec,
       sheet_pin;
   std::string game;
@@ -167,7 +174,8 @@ struct PublishedBetaPanel::State {
       candidate_file.Read(candidate->path, force);
   }
 
-  void Poll(EditorManager& editor, bool force) {
+  void Poll(EditorManager& editor, bool force,
+            const std::function<std::string()>& check_run) {
     ReadPublication(force);
     if (!refresh_error.empty()) {
       std::error_code ec;
@@ -183,6 +191,9 @@ struct PublishedBetaPanel::State {
     const auto* project = editor.GetCurrentProject();
     auto* rom = editor.GetCurrentRom();
     const std::string edit_path = rom ? std::string(rom->filename()) : "";
+    const auto old_path = output.path;
+    const auto old_edit = editable.hash;
+    const auto old_output = output.hash;
     editable.Read(edit_path, force);
     output_error.clear();
     source.clear();
@@ -216,13 +227,65 @@ struct PublishedBetaPanel::State {
       }
     }
     output.Read(output_path, force);
+    show_run =
+        project && project->project_opened() &&
+        project->build_script.find("dev_project_build.py") != std::string::npos;
+    if (show_run) {
+      auto receipt = output.path;
+      receipt.replace_extension(".build.json");
+      std::error_code ec;
+      const auto stamp = fs::last_write_time(receipt, ec);
+      if (force || old_path != output.path || descriptor != project->filepath ||
+          old_output != output.hash || old_edit != editable.hash ||
+          stamp != receipt_time || run.label.empty()) {
+        descriptor = project->filepath;
+        receipt_time = stamp;
+        version.clear();
+        if (!output.hash.empty() && output.size <= 0x1000000) {
+          std::ifstream file(output.path, std::ios::binary);
+          std::string bytes(output.size, '\0');
+          if (file.read(bytes.data(), bytes.size()) &&
+              core::ComputeSourceArtifactSha256(bytes) == output.hash)
+            version = run_freshness::ReadVersion(bytes);
+        }
+        const auto doc = ReadJson(receipt);
+        auto matches = [&](const char* path, const Json& expected) {
+          const Json::json_pointer key(path);
+          return doc.contains(key) && doc.at(key) == expected;
+        };
+        const bool saved = !editable.hash.empty() &&
+                           matches("/base_rom/sha256", editable.hash);
+        const bool verified =
+            !output.hash.empty() &&
+            matches("/artifacts/output_rom/sha256", output.hash) &&
+            matches("/finish/exit_code", 0) &&
+            matches("/finish/required_gaps", Json::array());
+        const std::string validation_error =
+            saved && verified && !draft && !building ? check_run() : "";
+        run = run_freshness::Describe(version, draft, building,
+                                      output.hash.empty(), saved, verified,
+                                      validation_error);
+      }
+    } else {
+      run = {};
+    }
     const auto& bytes = editor.emulator().snes().memory().rom_;
     if (!editor.emulator().is_snes_initialized()) {
       game.clear();
+      game_version.clear();
       previous_game.clear();
     } else if (bytes != previous_game) {
       game = HashBytes(bytes);
+      game_version =
+          bytes.empty()
+              ? ""
+              : run_freshness::ReadVersion(std::string_view(
+                    reinterpret_cast<const char*>(bytes.data()), bytes.size()));
       previous_game = bytes;
+    }
+    if (show_run) {
+      summary = run.label;
+      return;
     }
     if (!error.empty())
       summary = published ? published->label + " | Publication unavailable"
@@ -304,7 +367,8 @@ void PublishedBetaPanel::Refresh() {
 
 void PublishedBetaPanel::Update(EditorManager& editor,
                                 const std::function<bool()>& has_draft,
-                                bool building) {
+                                bool building,
+                                const std::function<std::string()>& check_run) {
   auto& s = *state_;
   const auto context = Env("YAZE_ORACLE_BETA_CONTEXT");
   bool force =
@@ -331,9 +395,11 @@ void PublishedBetaPanel::Update(EditorManager& editor,
     return;
   }
   if (force || Clock::now() >= s.next_check) {
-    s.draft = has_draft();
-    s.Poll(editor, force);
-    if (building)
+    const bool draft = has_draft();
+    force |= draft != s.draft;
+    s.draft = draft;
+    s.Poll(editor, force, check_run);
+    if (building && !s.show_run)
       s.summary = "Building | " + s.summary;
     s.next_check = Clock::now() + std::chrono::seconds(1);
   }
@@ -341,9 +407,19 @@ void PublishedBetaPanel::Update(EditorManager& editor,
 
 void PublishedBetaPanel::Draw(EditorManager& editor) {
   auto& s = *state_;
-  if (ImGui::SmallButton((s.summary + "###PublishedBetaSummary").c_str()))
-    Open();
+  const bool colored = s.show_run && !s.refresh.valid();
+  {
+    gui::StyleColorGuard color(
+        ImGuiCol_Text, !colored     ? ImGui::GetStyleColorVec4(ImGuiCol_Text)
+                       : s.building ? gui::GetInfoColor()
+                       : s.run.included ? gui::GetSuccessColor()
+                                        : gui::GetWarningColor());
+    if (ImGui::SmallButton((s.summary + "###PublishedBetaSummary").c_str()))
+      Open();
+  }
   gui::AutoRegisterLastItem("button", "PublishedBetaStatus");
+  if (s.show_run && !s.refresh.valid() && ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", s.run.detail.c_str());
   if (s.open) {
     ImGui::OpenPopup("Private beta status");
     s.open = false;
@@ -357,6 +433,19 @@ void PublishedBetaPanel::Draw(EditorManager& editor) {
         "Reading the current selection from the publisher...");
     ImGui::EndPopup();
     return;
+  }
+  if (s.show_run) {
+    ImGui::TextWrapped("%s", s.run.detail.c_str());
+    ImGui::Text("Run cartridge: %s",
+                s.version.empty() ? "Version unknown" : s.version.c_str());
+    if (!s.game.empty())
+      ImGui::Text(
+          "In emulator: %s (%s)",
+          s.game_version.empty() ? "Version unknown" : s.game_version.c_str(),
+          s.game == s.output.hash ? "same as Run" : "different from Run");
+    if (s.published)
+      ImGui::Text("Publisher selection: %s", s.published->label.c_str());
+    ImGui::Separator();
   }
   if (!s.error.empty())
     ImGui::TextWrapped("%s", s.error.c_str());

@@ -17,7 +17,7 @@ class PublishedBetaPanel {
   static PublishedBetaPanel* ForLauncher();
   void Refresh();
   void Update(EditorManager& editor, const std::function<bool()>& has_draft,
-              bool building);
+              bool building, const std::function<std::string()>& check_run);
   const std::string& summary() const;
   void Open();
   void Draw(EditorManager& editor);

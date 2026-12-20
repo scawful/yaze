@@ -795,7 +795,13 @@ void EditorManager::DrawMainMenuBar() {
         beta->Update(
             *this, [this]() { return HasUnsavedWorkForExternalReload(); },
             project_manager_.HasActiveProjectBuildForOrigin(
-                GetCurrentSessionId(), current_project_.filepath));
+                GetCurrentSessionId(), current_project_.filepath),
+            [this]() -> std::string {
+              const auto result = project_manager_.ValidateProjectRunSelection(
+                  MakeProjectRunPrepareInputs());
+              return result.ok() ? std::string{}
+                                 : std::string(result.status().message());
+            });
       }
       menu_orchestrator_->BuildMainMenu();
       if (beta)
