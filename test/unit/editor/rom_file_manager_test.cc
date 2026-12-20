@@ -7,6 +7,12 @@
 #include <string>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <sys/resource.h>
+#include <unistd.h>
+#include <csignal>
+#endif
+
 #include "gtest/gtest.h"
 #include "rom/rom.h"
 
@@ -94,6 +100,43 @@ TEST(RomFileManagerTest, BackupCopiesOnDiskRomNotInMemoryBuffer) {
   ASSERT_EQ(source_data.size(), original.size());
   EXPECT_EQ(source_data[0], 0xAA);
 }
+
+#if GTEST_HAS_DEATH_TEST && !defined(_WIN32)
+TEST(RomFileManagerTest, InterruptedBackupNeverAppearsInRestoreList) {
+  ScopedTempDir temp(MakeUniqueTempDir("yaze_backup_interrupted"));
+  const auto path = temp.path() / "game.sfc";
+  const std::vector<uint8_t> original(512 * 1024, 0xAA);
+  WriteBinaryFile(path, original);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(path.string()).ok());
+  RomFileManager manager(nullptr);
+  manager.SetBackupFolder((temp.path() / "backups").string());
+
+  // Limit only the child. An interrupted copy can leave bytes on disk.
+  ASSERT_EXIT(
+      {
+        struct rlimit limit;
+        if (getrlimit(RLIMIT_FSIZE, &limit) != 0)
+          _exit(2);
+        limit.rlim_cur = 64 * 1024;
+        if (setrlimit(RLIMIT_FSIZE, &limit) != 0)
+          _exit(3);
+        std::signal(SIGXFSZ, SIG_DFL);
+        _exit(manager.CreateBackup(&rom).ok() ? 4 : 1);
+      },
+      [](int status) {
+        return ::testing::KilledBySignal(SIGXFSZ)(status) ||
+               ::testing::ExitedWithCode(1)(status);
+      },
+      "");
+  EXPECT_TRUE(manager.ListBackups(rom.filename()).empty());
+  EXPECT_EQ(ReadBinaryFile(path), original);
+  ASSERT_TRUE(manager.CreateBackup(&rom).ok());
+  const auto backups = manager.ListBackups(rom.filename());
+  ASSERT_EQ(backups.size(), 1u);
+  EXPECT_EQ(ReadBinaryFile(backups.front().path), original);
+}
+#endif
 
 TEST(RomFileManagerTest, SaveRomAsWritesExactPathWithoutTouchingSource) {
   ScopedTempDir temp(MakeUniqueTempDir("yaze_rom_save_as"));

@@ -210,9 +210,23 @@ absl::Status RomFileManager::CreateBackup(Rom* rom) {
   std::string backup_filename = GenerateBackupFilename(source_filename);
 
   std::error_code ec;
-  std::filesystem::copy_file(source_filename, backup_filename,
-                             std::filesystem::copy_options::overwrite_existing,
-                             ec);
+  // ListBackups treats every matching regular file as restorable. Publish
+  // only a complete copy. A crash can leave a private staging directory,
+  // which neither the restore list nor retention will consider a backup.
+  const std::filesystem::path staging = backup_filename + ".partial";
+  if (std::filesystem::create_directory(staging, ec)) {
+    const auto staged = staging / "image";
+    if (std::filesystem::exists(backup_filename, ec)) {
+      ec = std::make_error_code(std::errc::file_exists);
+    } else if (!ec && std::filesystem::copy_file(source_filename, staged, ec)) {
+      std::filesystem::rename(staged, backup_filename, ec);
+    }
+    std::error_code ignored;
+    std::filesystem::remove(staged, ignored);
+    std::filesystem::remove(staging, ignored);
+  } else if (!ec) {
+    ec = std::make_error_code(std::errc::file_exists);
+  }
   if (ec) {
     auto status = absl::InternalError(
         absl::StrFormat("Failed to create backup: %s", ec.message()));
