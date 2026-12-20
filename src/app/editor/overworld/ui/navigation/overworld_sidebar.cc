@@ -1,4 +1,5 @@
 #include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
+#include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "util/i18n/tr.h"
 
@@ -151,33 +152,109 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
     DrawHeader(current_world, current_map, property_map, current_map_lock,
                game_state);
 
-    if (ImGui::CollapsingHeader(tr("Area"), ImGuiTreeNodeFlags_DefaultOpen)) {
-      DrawAreaSection(property_map, game_state);
-    }
-    if (ImGui::CollapsingHeader(tr("Graphics"),
-                                ImGuiTreeNodeFlags_DefaultOpen)) {
-      DrawGraphicsSection(appearance_map, game_state);
-    }
-    if (ImGui::CollapsingHeader(tr("Palettes"),
-                                ImGuiTreeNodeFlags_DefaultOpen)) {
-      DrawPaletteSection(appearance_map, current_map, game_state,
-                         show_custom_bg_color_editor);
-    }
-    if (ImGui::CollapsingHeader(tr("Music"))) {
-      DrawMusicSection(property_map);
-    }
-    if (ImGui::CollapsingHeader(tr("Subscreen Layers"))) {
-      DrawEffectsSection(appearance_map, show_overlay_editor);
-    }
-    NotifyTile16ReferenceMapContext(current_world);
-    if (ImGui::CollapsingHeader(tr("Tile16 reference"))) {
-      DrawTile16ReferenceSection();
-    }
-
+    ImGui::SeparatorText(tr("Transitions"));
     if (!edit_error_.empty()) {
-      ImGui::Spacing();
-      ImGui::TextColored(gui::GetErrorColor(), "%s", edit_error_.c_str());
+      gui::StyleColorGuard error_color(ImGuiCol_Text, gui::GetErrorColor());
+      ImGui::TextWrapped("%s", edit_error_.c_str());
     }
+    const auto draw_transitions = [this](int screen, int owner) {
+      auto* map = overworld_->mutable_overworld_map(owner);
+      if (!map || !rom_)
+        return;
+      gui::IdScope scope(owner);
+      const auto version = zelda3::OverworldVersionHelper::GetVersion(*rom_);
+      if (zelda3::OverworldVersionHelper::SupportsCustomBGColors(version)) {
+        const bool native = rom::IsNativeSpecialOverworldLayout(
+            overworld_->resolved_layout().lyra_layout);
+        ImGui::TextWrapped(
+            screen == owner ? tr("Outgoing mosaic · area $%02X")
+                            : tr("Inherited mosaic · edits affect area $%02X"),
+            owner);
+        // Native table bits are U/D/L/R ($08/$04/$02/$01). The physical
+        // neighbor and the source of the effect are independent.
+        const char* directions[] = {"North", "South", "West", "East"};
+        const int delta[] = {-8, 8, -1, 1};
+        const int cell = screen % 64;
+        const bool border[] = {cell < 8, cell >= 56, cell % 8 == 0,
+                               cell % 8 == 7};
+        auto mosaic = map->mosaic_expanded();
+        if (ImGui::BeginTable("MosaicTable", 3, ImGuiTableFlags_RowBg)) {
+          // Admission is common to all rows. Apply validates the actual edit.
+          const auto status =
+              map_properties_system_->CheckPropertyEditSupported(
+                  {owner, OverworldPropertyField::kMosaicExpanded, 0, 0});
+          ImGui::TableSetupColumn(tr("Exit"), ImGuiTableColumnFlags_WidthFixed);
+          ImGui::TableSetupColumn(tr("Grid"),
+                                  ImGuiTableColumnFlags_WidthStretch);
+          ImGui::TableSetupColumn(tr("Effect"),
+                                  ImGuiTableColumnFlags_WidthFixed);
+          ImGui::TableHeadersRow();
+          for (int i = 0; i < 4; ++i) {
+            gui::IdScope row(i);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(tr(directions[i]));
+            ImGui::TableNextColumn();
+            const int id = screen + delta[i];
+            const auto* neighbor =
+                !border[i] && id >= 0 &&
+                        id < overworld_->materialized_map_count()
+                    ? overworld_->overworld_map(id)
+                    : nullptr;
+            if (neighbor && native && neighbor->parent() == owner)
+              ImGui::TextDisabled("$%02X =", id);
+            else if (neighbor)
+              ImGui::Text("$%02X", id);
+            else
+              ImGui::TextDisabled("%s", border[i] ? tr("Edge") : tr("Unknown"));
+            ImGui::TableNextColumn();
+            ImGui::BeginDisabled(!status.ok());
+            if (ImGui::Checkbox(
+                    mosaic[i] ? "Mosaic###effect" : "Smooth###effect",
+                    &mosaic[i])) {
+              Apply(OverworldPropertyField::kMosaicExpanded, i, owner,
+                    mosaic[i] ? 1 : 0);
+            }
+            gui::AutoRegisterLastItem("checkbox",
+                                      absl::StrFormat("mosaic_%d", i));
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+              if (!status.ok())
+                ImGui::SetTooltip("%s", status.ToString().c_str());
+              else
+                ImGui::SetTooltip("Area $%02X · %s · bit $%02X", owner,
+                                  tr(directions[i]), 8 >> i);
+            }
+          }
+          ImGui::EndTable();
+        }
+        if (native)
+          ImGui::TextWrapped("%s", tr("= Same area always scrolls smoothly. "
+                                      "Special routes can override the grid."));
+        ImGui::TextWrapped("%s", tr("Effects do not open blocked exits. Grid "
+                                    "neighbors show position only."));
+      } else {
+        bool mosaic = *map->mutable_mosaic();
+        if (ImGui::Checkbox(tr("Mosaic effect"), &mosaic)) {
+          Apply(OverworldPropertyField::kMosaic, 0, owner, mosaic ? 1 : 0);
+        }
+      }
+    };
+    draw_transitions(current_map, property_map);
+    ImGui::SeparatorText(tr("Area"));
+    DrawAreaSection(property_map, game_state);
+    ImGui::SeparatorText(tr("Graphics"));
+    DrawGraphicsSection(appearance_map, game_state);
+    ImGui::SeparatorText(tr("Palettes"));
+    DrawPaletteSection(appearance_map, current_map, game_state,
+                       show_custom_bg_color_editor);
+    ImGui::SeparatorText(tr("Music"));
+    DrawMusicSection(property_map);
+    ImGui::SeparatorText(tr("Subscreen Layers"));
+    DrawEffectsSection(appearance_map, show_overlay_editor);
+    NotifyTile16ReferenceMapContext(current_world);
+    ImGui::SeparatorText(tr("Tile16 reference"));
+    DrawTile16ReferenceSection();
+
     if (draw_project_tools)
       draw_project_tools(current_map, game_state);
     DrawLabelPopup();
@@ -609,8 +686,8 @@ void OverworldSidebar::DrawGraphicsSection(int property_map, int game_state) {
   }
   ImGui::EndTable();
 
-  if (zelda3::OverworldVersionHelper::SupportsExpandedSpace(rom_version) &&
-      ImGui::TreeNode(tr("Custom tile sheets"))) {
+  if (zelda3::OverworldVersionHelper::SupportsExpandedSpace(rom_version)) {
+    ImGui::TextDisabled("%s", tr("Custom tile sheets"));
     if (BeginFieldTable("CustomTileSheets")) {
       for (int i = 0; i < 8; ++i) {
         const std::string id = absl::StrFormat("Sheet%d", i);
@@ -623,7 +700,6 @@ void OverworldSidebar::DrawGraphicsSection(int property_map, int game_state) {
       }
       ImGui::EndTable();
     }
-    ImGui::TreePop();
   }
 }
 
@@ -1464,27 +1540,6 @@ void OverworldSidebar::DrawEffectsSection(int property_map,
     if (ImGui::Button(ICON_MD_LAYERS " Subscreen Layers...",
                       ImVec2(-FLT_MIN, 0))) {
       show_overlay_editor = true;
-    }
-  }
-
-  ImGui::TextUnformatted(tr("Mosaic transition"));
-  if (zelda3::OverworldVersionHelper::SupportsCustomBGColors(rom_version)) {
-    std::array<bool, 4> mosaic = map->mosaic_expanded();
-    const char* directions[] = {"North", "South", "East", "West"};
-    if (ImGui::BeginTable("MosaicTable", 2)) {
-      for (int i = 0; i < 4; ++i) {
-        ImGui::TableNextColumn();
-        if (ImGui::Checkbox(tr(directions[i]), &mosaic[i])) {
-          Apply(OverworldPropertyField::kMosaicExpanded, i, property_map,
-                mosaic[i] ? 1 : 0);
-        }
-      }
-      ImGui::EndTable();
-    }
-  } else {
-    bool mosaic = *map->mutable_mosaic();
-    if (ImGui::Checkbox(tr("Mosaic effect"), &mosaic)) {
-      Apply(OverworldPropertyField::kMosaic, 0, property_map, mosaic ? 1 : 0);
     }
   }
 }
