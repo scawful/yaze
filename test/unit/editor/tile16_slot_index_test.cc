@@ -217,6 +217,12 @@ TEST(Tile16SlotIndexTest, ClassifiesUsedUnusedAndAsmReferences) {
             std::string::npos);
 }
 
+TEST(Tile16SlotIndexTest, BrowseUnverifiedButNeverAllocate) {
+  const auto snapshot = Sample(false);
+  EXPECT_EQ(FindNextUnusedTile16(snapshot, -1), 1);
+  EXPECT_FALSE(FindFirstUnusedTile16(snapshot, -1).has_value());
+}
+
 TEST(Tile16SlotIndexTest, NextUnusedWalksForwardThenWraps) {
   const auto snapshot = Sample(true);
   EXPECT_EQ(FindNextUnusedTile16(snapshot, -1), 1);

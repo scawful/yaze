@@ -1,3 +1,6 @@
+#include "absl/strings/ascii.h"
+#include "absl/strings/str_join.h"
+#include "absl/strings/str_split.h"
 #include "core/project_internal.h"
 
 namespace yaze {
@@ -34,6 +37,7 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
   graphics_sheets = GraphicsSheetSettings{};
   overworld_shape_presets.clear();
   overworld_scratch.clear();
+  file_passthrough = ProjectFilePassthrough{};
   overworld_flight_paths.clear();
   sprite_requirements_file.clear();
   dungeon_tile_patterns.clear();
@@ -96,6 +100,24 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
       if (proj.contains("overworld_shape_presets"))
         overworld_shape_presets =
             proj["overworld_shape_presets"].get<std::string>();
+      if (proj.contains("overworld_reference_books")) {
+        const auto books = proj.at("overworld_reference_books")
+                               .get<std::vector<std::string>>();
+        ProjectFilePassthrough::Section files{"files", true, {}};
+        for (const auto& path : books) {
+          if (path.empty() ||
+              path.find_first_of(",\r\n") != std::string::npos ||
+              path.find('\0') != std::string::npos)
+            return absl::InvalidArgumentError("Invalid reference book path");
+        }
+        if (!books.empty()) {
+          files.lines.push_back(
+              {ProjectFilePassthrough::Line::Kind::kUnknownLine,
+               "overworld_reference_books",
+               "overworld_reference_books=" + absl::StrJoin(books, ",")});
+          file_passthrough.sections.push_back(std::move(files));
+        }
+      }
       if (proj.contains("overworld_scratch"))
         overworld_scratch = proj["overworld_scratch"].get<std::string>();
       if (proj.contains("overworld_flight_paths"))
@@ -505,6 +527,21 @@ absl::Status YazeProject::SaveToJsonFormat() {
   if (!overworld_shape_presets.empty()) {
     proj["overworld_shape_presets"] =
         GetRelativePath(GetAbsolutePath(overworld_shape_presets));
+  }
+  for (const auto& section : file_passthrough.sections) {
+    if (section.name != "files")
+      continue;
+    for (const auto& line : section.lines) {
+      if (line.key != "overworld_reference_books")
+        continue;
+      const auto eq = line.text.find('=');
+      if (eq == std::string::npos)
+        return absl::InvalidArgumentError("Malformed reference book list");
+      const auto value = line.text.substr(eq + 1);
+      for (auto path : absl::StrSplit(value, ','))
+        proj["overworld_reference_books"].push_back(
+            std::string(absl::StripAsciiWhitespace(path)));
+    }
   }
   if (!overworld_scratch.empty()) {
     proj["overworld_scratch"] =

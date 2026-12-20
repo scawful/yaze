@@ -1730,6 +1730,95 @@ absl::Status ScratchWorkspace::ImportPatternBookJson(
   return absl::OkStatus();
 }
 
+absl::StatusOr<std::vector<int>> ReadAllocationPatternBookReferences(
+    const std::filesystem::path& path) {
+  const auto contents = ReadContents(path);
+  if (!contents.ok())
+    return contents.status();
+  if (!*contents)
+    return absl::NotFoundError("Missing Tile16 reference book");
+  const Json root = Json::parse(**contents, nullptr, false);
+  const auto invalid = absl::DataLossError(
+      absl::StrCat("Cannot verify Tile16 references in ", path.string()));
+  std::set<int> ids;
+  if (!root.is_object())
+    return invalid;
+  if (!root.contains("schema")) {
+    ScratchWorkspace legacy;
+    if (!legacy.Parse(**contents).ok())
+      return invalid;
+    for (const auto& page : legacy.state().pages)
+      for (const auto& column : page.tile_data)
+        for (int id : column)
+          if (!TileBrush::IsTransparent(id))
+            ids.insert(id);
+    for (const auto& entry : legacy.state().tile_labels)
+      ids.insert(entry.first);
+    return std::vector<int>(ids.begin(), ids.end());
+  }
+  if (root["schema"] != ScratchWorkspace::kPatternBookSchemaV1 &&
+      root["schema"] != ScratchWorkspace::kPatternBookSchemaV2)
+    return invalid;
+  // Import intentionally merges pages and skips unsupported cells. Preserve
+  // all grids for allocation, including pattern-local and legacy layouts.
+  const auto read_grids = [&](const auto& self, const Json& item,
+                              int depth) -> bool {
+    if (depth > 2 || !item.is_object())
+      return false;
+    for (const char* key : {"tiles_hex", "tiles"}) {
+      if (!item.contains(key))
+        continue;
+      const auto& grid = item[key];
+      if (!grid.is_array())
+        return false;
+      for (const auto& row : grid) {
+        if (!row.is_array())
+          return false;
+        for (const auto& cell : row) {
+          auto id = ParseFlexibleTileCell(cell);
+          if (!id)
+            return false;
+          if (!TileBrush::IsTransparent(*id))
+            ids.insert(*id);
+        }
+      }
+    }
+    for (const char* key : {"sets", "layouts", "patterns"}) {
+      if (!item.contains(key))
+        continue;
+      if (!item[key].is_array())
+        return false;
+      for (const auto& entry : item[key])
+        if (!self(self, entry, depth + 1))
+          return false;
+    }
+    return true;
+  };
+  if (!read_grids(read_grids, root, 0))
+    return invalid;
+  if (root.contains("tile16_labels")) {
+    if (!root["tile16_labels"].is_object())
+      return invalid;
+    for (const auto& [key, label] : root["tile16_labels"].items()) {
+      if (!label.is_object())
+        return invalid;
+      auto id = ParseTileIdKey(key);
+      if (label.contains("id")) {
+        if (!IsInteger(label["id"], 0, 0xFFFF))
+          return invalid;
+        id = label["id"].get<int>();
+      }
+      if (!id)
+        return invalid;
+      ids.insert(*id);
+    }
+  }
+  if (!root.contains("sets") && !root.contains("layouts") &&
+      !root.contains("patterns") && !root.contains("tile16_labels"))
+    return invalid;
+  return std::vector<int>(ids.begin(), ids.end());
+}
+
 absl::Status ScratchWorkspace::ImportPatternBook(
     const std::filesystem::path& path) {
   const auto contents = ReadContents(path);

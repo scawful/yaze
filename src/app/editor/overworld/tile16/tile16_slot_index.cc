@@ -125,7 +125,7 @@ std::optional<int> FindNextUnusedTile16(const Tile16UsageSnapshot& snapshot,
 
 std::optional<int> FindFirstUnusedTile16(const Tile16UsageSnapshot& snapshot,
                                          int exclude) {
-  if (!snapshot.ready()) {
+  if (!snapshot.ready() || !snapshot.asm_data_available) {
     return std::nullopt;
   }
   for (int id = 0; id < snapshot.tile_count; ++id) {

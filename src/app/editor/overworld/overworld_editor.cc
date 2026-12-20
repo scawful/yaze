@@ -1,5 +1,10 @@
 // Related header
 #include "app/editor/overworld/overworld_editor.h"
+#include <fstream>
+#include <iterator>
+#include <unordered_set>
+#include "absl/strings/ascii.h"
+#include "absl/strings/str_split.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/graphics/catalog_tile_browser.h"
 #include "app/editor/graphics/graphics_editor.h"
@@ -8,6 +13,8 @@
 #include "app/editor/overworld/formation_binding.h"
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/overworld_map_status.h"
+#include "app/editor/overworld/scratch_workspace.h"
+#include "app/editor/overworld/shape_presets.h"
 #include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
 #include "app/editor/overworld/ui/tiles/scratch_space.h"
 #include "app/editor/overworld/ui/tiles/shape_presets_view.h"
@@ -15,8 +22,10 @@
 #include "nlohmann/json.hpp"
 #include "rom/transaction.h"
 #include "util/i18n/tr.h"
+#include "util/platform_paths.h"
 #include "util/rom_hash.h"
 #include "zelda3/gfx_sheet_storage.h"
+#include "zelda3/overworld/overworld_tile16_bank.h"
 
 #ifndef IM_PI
 #define IM_PI 3.14159265358979323846f
@@ -118,6 +127,10 @@
 #include "zelda3/overworld/tile16_usage_index.h"
 #include "zelda3/sprite/sprite.h"
 
+namespace yaze::zelda3 {
+absl::StatusOr<std::vector<int>> ReadAllocationPatternBookReferences(
+    const std::filesystem::path& path);
+}
 namespace yaze::editor {
 
 namespace {
@@ -1243,6 +1256,14 @@ absl::Status OverworldEditor::Load() {
       SetTile16UsageFilter(filter);
     };
     services.select_tile = [this](int tile_id) -> absl::Status {
+      // A New request encodes its expected source outside the tile ID range.
+      if (tile_id <= -0x10000 && tile_id > -0x11000) {
+        const int source = -0x10000 - tile_id;
+        if (source != current_tile16_ ||
+            source != tile16_editor_.current_tile16())
+          return absl::FailedPreconditionError("Select the source tile again.");
+        return CloneTile16ToFirstUnused();
+      }
       if (tile_id < 0 || tile_id >= EditableTile16Count()) {
         return absl::OutOfRangeError(
             absl::StrFormat("Tile16 0x%03X out of range", tile_id));
@@ -4749,6 +4770,193 @@ void OverworldEditor::ApplyTile16UsageFilter() {
   }
 }
 
+namespace {
+// Allocation must see both sides of an unsaved edit. Never reload a library
+// into the editor just to inspect a newer version on disk.
+struct FormationReferences {
+  std::unordered_set<int> ids;
+
+  absl::Status ReadConfiguredBooks(const project::YazeProject& project) {
+    const auto bad = absl::FailedPreconditionError(
+        "Cannot verify the project's Tile16 reference books");
+    auto book = [&](const std::string& path) -> absl::Status {
+      if (path.empty() || path.find_first_of("\r\n") != std::string::npos ||
+          path.find('\0') != std::string::npos)
+        return bad;
+      return ReadScratch(project.GetAbsolutePath(path), true);
+    };
+    auto list = [&](const std::string& value) -> absl::Status {
+      if (value.empty())
+        return bad;
+      for (auto part : absl::StrSplit(value, ',')) {
+        RETURN_IF_ERROR(book(std::string(absl::StripAsciiWhitespace(part))));
+      }
+      return absl::OkStatus();
+    };
+    // Read both the active descriptor (including unsaved passthrough keys)
+    // and the current file. A newer disk edit must not unprotect old IDs.
+    for (const auto& section : project.file_passthrough.sections) {
+      if (section.name != "files")
+        continue;
+      for (const auto& line : section.lines) {
+        if (line.key != "overworld_reference_books")
+          continue;
+        const auto eq = line.text.find('=');
+        if (eq == std::string::npos)
+          return bad;
+        RETURN_IF_ERROR(list(line.text.substr(eq + 1)));
+      }
+    }
+    std::filesystem::path path(project.filepath);
+    if (path.extension() == ".yazeproj")
+      path /= "project.yaze";
+    std::error_code ec;
+    if (std::filesystem::symlink_status(path, ec).type() !=
+            std::filesystem::file_type::regular ||
+        ec || std::filesystem::file_size(path, ec) > 16 * 1024 * 1024 || ec)
+      return bad;
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+      return bad;
+    input >> std::ws;
+    if (input.peek() == '{') {
+      const auto j = nlohmann::json::parse(input, nullptr, false);
+      if (!j.is_object() || !j.contains("yaze_project") ||
+          !j.at("yaze_project").is_object())
+        return bad;
+      const auto& p = j.at("yaze_project");
+      if (p.contains("overworld_reference_books")) {
+        const auto& books = p.at("overworld_reference_books");
+        if (!books.is_array())
+          return bad;
+        for (const auto& entry : books) {
+          if (!entry.is_string())
+            return bad;
+          RETURN_IF_ERROR(book(entry.get<std::string>()));
+        }
+      }
+    } else {
+      std::string line;
+      bool files = false;
+      bool found = false;
+      while (std::getline(input, line)) {
+        const auto s = absl::StripAsciiWhitespace(line);
+        if (s.empty() || s.front() == '#')
+          continue;
+        if (s.front() == '[') {
+          files = s == "[files]";
+          found |= files;
+        } else if (files) {
+          const auto eq = s.find('=');
+          if (absl::StripAsciiWhitespace(s.substr(0, eq)) ==
+              "overworld_reference_books") {
+            if (eq == absl::string_view::npos)
+              return bad;
+            RETURN_IF_ERROR(list(std::string(s.substr(eq + 1))));
+          }
+        }
+      }
+      if (!found)
+        return bad;
+    }
+    if (input.bad())
+      return bad;
+    return absl::OkStatus();
+  }
+
+  void Add(const std::vector<int>& cells) {
+    for (int id : cells) {
+      if (id >= 0)
+        ids.insert(id);
+    }
+  }
+
+  void Add(const ScratchWorkspace& book) {
+    for (const auto& page : book.state().pages) {
+      for (const auto& column : page.tile_data)
+        for (int id : column)
+          if (id >= 0)
+            ids.insert(id);
+    }
+    for (const auto& [id, label] : book.state().tile_labels)
+      ids.insert(id);
+  }
+
+  void Add(const ShapePresetLibrary& library) {
+    for (auto scope : {ShapePresetScope::kProject, ShapePresetScope::kGlobal}) {
+      for (const auto& preset : library.presets(scope))
+        Add(preset.tiles);
+    }
+  }
+
+  absl::Status ReadPresets(const std::filesystem::path& path, bool required) {
+    std::error_code ec;
+    const auto kind = std::filesystem::symlink_status(path, ec).type();
+    if (!required && kind == std::filesystem::file_type::not_found)
+      return absl::OkStatus();
+    if (kind != std::filesystem::file_type::regular || ec) {
+      return absl::FailedPreconditionError(
+          absl::StrCat("Cannot verify presets at ", path.string()));
+    }
+    std::ifstream input(path, std::ios::binary);
+    if (!input || std::filesystem::file_size(path, ec) > 1024 * 1024 || ec)
+      return absl::DataLossError("Cannot read Tile16 preset library");
+    const std::string bytes((std::istreambuf_iterator<char>(input)), {});
+    if (input.bad())
+      return absl::DataLossError("Incomplete preset library");
+    const auto parsed = ShapePresetLibrary::ParseList(bytes);
+    if (!parsed.ok())
+      return parsed.status();
+    for (const auto& preset : *parsed)
+      Add(preset.tiles);
+    return absl::OkStatus();
+  }
+
+  absl::Status ReadScratch(const std::filesystem::path& path,
+                           bool required = false) {
+    std::error_code ec;
+    const auto kind = std::filesystem::symlink_status(path, ec).type();
+    if (!required && kind == std::filesystem::file_type::not_found)
+      return absl::OkStatus();
+    if (kind != std::filesystem::file_type::regular || ec)
+      return absl::FailedPreconditionError(
+          absl::StrCat("Cannot verify scratch book at ", path.string()));
+    auto refs = zelda3::ReadAllocationPatternBookReferences(path);
+    if (!refs.ok())
+      return refs.status();
+    Add(*refs);
+    return absl::OkStatus();
+  }
+};
+
+using Tile16Words = std::array<uint32_t, 4>;
+uint32_t PackTileInfo(const gfx::TileInfo& info) {
+  return static_cast<uint32_t>(info.id_) |
+         (static_cast<uint32_t>(info.palette_) << 16) |
+         (static_cast<uint32_t>(info.vertical_mirror_) << 24) |
+         (static_cast<uint32_t>(info.horizontal_mirror_) << 25) |
+         (static_cast<uint32_t>(info.over_) << 26);
+}
+
+// The four quadrants as the native serializers write them (tile0_..tile3_).
+Tile16Words Tile16WordsOf(const gfx::Tile16& tile) {
+  return {PackTileInfo(tile.tile0_), PackTileInfo(tile.tile1_),
+          PackTileInfo(tile.tile2_), PackTileInfo(tile.tile3_)};
+}
+
+// The editor mutates `tiles_info`, the serializer writes `tile0_..tile3_`; a
+// definition where they differ is mid-edit and never a clean inherited copy.
+bool Tile16QuadrantsAgree(const gfx::Tile16& tile) {
+  const Tile16Words words = Tile16WordsOf(tile);
+  for (int i = 0; i < 4; ++i) {
+    if (PackTileInfo(tile.tiles_info[i]) != words[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+}  // namespace
+
 void OverworldEditor::LoadTile16Protection() {
   protected_tile16_.clear();
   tile16_protection_status_ = absl::OkStatus();
@@ -4926,16 +5134,26 @@ void OverworldEditor::RebuildTile16UsageSnapshot() {
         if (!project)
           project = dependencies_.project;
         if (project && !project->code_folder.empty()) {
-          auto allocation = cli::overworld::LoadTile16AllocationRefs(
+          const auto root = std::filesystem::path(
               project->GetAbsolutePath(project->code_folder));
-          available = allocation.ok();
+          int scanned = 0;
+          auto allocation =
+              cli::overworld::LoadTile16AllocationRefs(root, &scanned);
+          std::error_code ec;
+          available = allocation.ok() &&
+                      (!project->IsOracleCompatible() ||
+                       (scanned > 0 &&
+                        std::filesystem::is_regular_file(
+                            root / "Data" / "tile16_pins.json", ec) &&
+                        !ec));
           if (available) {
             note = "project ASM, pin ledgers and overlay streams";
             for (const auto& [id, reasons] : *allocation) {
               (*refs)[id].insert(reasons.begin(), reasons.end());
             }
           } else {
-            note = std::string(allocation.status().message());
+            note = allocation.ok() ? "Missing ASM sources or Tile16 pin ledger"
+                                   : std::string(allocation.status().message());
           }
         }
         for (const auto& [id, names] : *refs) {
@@ -5219,7 +5437,119 @@ absl::Status OverworldEditor::CloneTile16ToFirstUnused() {
         ToastType::kInfo);
   }
 
-  const auto dest = FindFirstUnusedTile16(usage, current_tile16_);
+  const auto* project = TerrainProject();
+  if (!project)
+    project = dependencies_.project;
+  const bool oracle = project && project->IsOracleCompatible();
+  const int bank = overworld_.HasDedicatedWorldTile16(world) ? world : 0;
+  if (oracle && bank == 1)
+    return absl::FailedPreconditionError(
+        "Automatic W1 allocation needs verified Abyss reservations.");
+  tile16_usage_maps_dirty_ = true;
+  tile16_usage_asm_dirty_ = true;
+  tile16_usage_scope_dirty_ = true;
+  RebuildTile16UsageSnapshot();
+  const auto& fresh_usage = tile16_usage_snapshot_;
+  std::optional<int> dest;
+  {
+    if (!rom_ || !rom_->is_loaded() || !fresh_usage.ready() ||
+        !fresh_usage.asm_data_available || bank != tile16_bound_world_bank_ ||
+        fresh_usage.current_world != world ||
+        current_tile16_ != tile16_editor_.current_tile16())
+      return absl::FailedPreconditionError(
+          "Select the source again after Tile16 references finish loading.");
+    RETURN_IF_ERROR(tile16_protection_status_);
+    FormationReferences keep;
+    if (oracle) {
+      if (project->code_folder.empty())
+        return absl::FailedPreconditionError("Missing project code folder");
+      RETURN_IF_ERROR(scratch_load_status_);
+      const auto root = std::filesystem::path(
+                            project->GetAbsolutePath(project->code_folder)) /
+                        "Overworld";
+      RETURN_IF_ERROR(keep.ReadPresets(root / "shape_presets.json", true));
+      RETURN_IF_ERROR(
+          keep.ReadPresets(project->OverworldShapePresetsPath(), false));
+      RETURN_IF_ERROR(keep.ReadScratch(project->OverworldScratchPath()));
+      RETURN_IF_ERROR(keep.ReadScratch(root / "scratch_sets.json"));
+      RETURN_IF_ERROR(keep.ReadConfiguredBooks(*project));
+      ASSIGN_OR_RETURN(auto config, util::PlatformPaths::GetConfigDirectory());
+      RETURN_IF_ERROR(
+          keep.ReadPresets(config / "overworld_shape_presets.json", false));
+    }
+    keep.Add(shape_presets_);
+    keep.Add(scratch_workspace_);
+    if (shape_preset_draft_.open || shape_preset_draft_.open_requested) {
+      keep.Add(shape_preset_draft_.tiles);
+      keep.Add(shape_preset_draft_.original_tiles);
+    }
+    if (const auto* brush = selection_brush())
+      keep.Add(brush->tile_ids);
+    for (const auto& row : overworld_.page_tile16())
+      keep.ids.insert(row.tile_id);
+    if (tile16_catalog_)
+      for (const auto& entry : tile16_catalog_->tiles)
+        keep.ids.insert(entry.first);
+    if (terrain_catalog_)
+      for (const auto& entry : terrain_catalog_->IndexByTileId())
+        keep.ids.insert(entry.first);
+    const auto read_bank =
+        [&](int index) -> absl::StatusOr<std::vector<gfx::Tile16>> {
+      if (index == 0) {
+        bool expanded = false;
+        return zelda3::ReadMap16Tiles(
+            *rom_, overworld_.layout_inspect_options(), &expanded);
+      }
+      const auto& header = overworld_.oost_header();
+      if (!header)
+        return absl::FailedPreconditionError("Missing Tile16 bank");
+      return index == 1 ? zelda3::ReadOostWorld1Table(*rom_, *header)
+                        : zelda3::ReadOostWorld2Table(*rom_, *header);
+    };
+    const auto original = read_bank(bank);
+    if (!original.ok())
+      return original.status();
+    const auto& live = overworld_.tiles16_for_world(world);
+    // On reopening, saved but unplaced artwork matches its own ROM bytes.
+    // Preserve divergent definitions in either independent Oracle bank.
+    // Never use a shared W0 alias as the second copy.
+    const bool compare_banks = project && project->IsOracleCompatible() &&
+                               (bank == 0 || bank == 2) &&
+                               overworld_.HasDedicatedWorldTile16(2);
+    const int other_bank = bank == 0 ? 2 : 0;
+    std::vector<gfx::Tile16> saved_other;
+    if (compare_banks) {
+      ASSIGN_OR_RETURN(saved_other, read_bank(other_bank));
+    }
+    // An identical import has no Undo action or saved allocation marker.
+    const auto source_words =
+        Tile16WordsOf(tile16_editor_.current_tile16_data());
+    const int limit = std::min(
+        {fresh_usage.tile_count, tile16_editor_.editable_tile16_count(),
+         static_cast<int>(original->size()), static_cast<int>(live.size())});
+    for (int id = 0; id < limit; ++id) {
+      if (id == current_tile16_ || fresh_usage.protected_ids.contains(id) ||
+          fresh_usage.map_counts[id] || fresh_usage.asm_hit[id] ||
+          keep.ids.contains(id) || tile16_editor_.is_tile_modified(id) ||
+          !Tile16QuadrantsAgree(live[id]) ||
+          Tile16WordsOf(live[id]) == source_words ||
+          Tile16WordsOf(live[id]) != Tile16WordsOf((*original)[id]) ||
+          !tile16_editor_.CheckWritable(id).ok())
+        continue;
+      if (compare_banks) {
+        const auto& other = overworld_.tiles16_for_world(other_bank);
+        const auto slot = static_cast<size_t>(id);
+        if (slot >= other.size() || slot >= saved_other.size() ||
+            !Tile16QuadrantsAgree(other[id]) ||
+            Tile16WordsOf(live[id]) == Tile16Words{} ||
+            Tile16WordsOf(live[id]) != Tile16WordsOf(other[id]) ||
+            Tile16WordsOf(other[id]) != Tile16WordsOf(saved_other[id]))
+          continue;
+      }
+      dest = id;
+      break;
+    }
+  }
   if (!dest.has_value()) {
     const auto status = absl::FailedPreconditionError("No unused Tile16 slot");
     if (dependencies_.toast_manager) {

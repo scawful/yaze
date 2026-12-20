@@ -116,15 +116,10 @@ absl::Status Tile16Editor::CloneCurrentToDestination(int dest_id) {
   const int source = session_.current_tile16();
   int dest = dest_id;
   if (dest < 0) {
-    if (!services_.usage_snapshot) {
-      return absl::FailedPreconditionError("Tile16 usage index is not ready");
-    }
-    const auto found =
-        FindFirstUnusedTile16(services_.usage_snapshot(), source);
-    if (!found.has_value()) {
-      return absl::FailedPreconditionError("No unused Tile16 slot");
-    }
-    dest = *found;
+    if (!services_.select_tile || source < 0 || source >= 0x1000)
+      return absl::FailedPreconditionError("Select a Tile16 source first.");
+    // OverworldEditor rechecks this source and all reservations before New.
+    return services_.select_tile(-0x10000 - source);
   }
   RETURN_IF_ERROR(session_.CloneTile16To(source, dest));
   if (services_.notify_cloned) {
@@ -176,7 +171,8 @@ void Tile16Editor::DrawTile16Metadata() {
             ? tr("overlay/ASM only")
             : tr("used");
     ImGui::Text(tr("Placed %d times · %s"), classification.map_uses, kind);
-    if (ImGui::IsItemHovered()) {
+    if (classification.slot_class == Tile16SlotClass::kUnused &&
+        ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", Tile16UnusedSourceText(*snapshot).c_str());
     }
     if (dup_group_size >= 2) {
@@ -1269,14 +1265,10 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
            tile_id < static_cast<int>(snapshot->duplicate_group_sizes.size()))
               ? snapshot->duplicate_group_sizes[tile_id]
               : 0;
-      if (is_protected) {
-        gui::ThemedTextF(gui::SemanticColor::Warning, "%s",
-                         tr("Pinned/Protected"));
-      } else if (cls.slot_class == Tile16SlotClass::kAsmReferenced) {
-        gui::ThemedTextF(gui::SemanticColor::Warning, "%s",
-                         tr("Overlay/ASM ref"));
-      } else if (cls.map_uses == 0) {
-        gui::ThemedTextF(gui::SemanticColor::Success, "%s", tr("Free safe"));
+      // Map counts say nothing about pending copies or formation ownership.
+      // New checks allocation separately, against the live document.
+      if (cls.map_uses == 0) {
+        ImGui::TextDisabled("%s", tr("Unplaced"));
       } else {
         const auto maps = services_.maps_using_current
                               ? services_.maps_using_current()
@@ -1303,6 +1295,17 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
           ImGui::SetTooltip("%s", tip.c_str());
         }
       }
+      if (is_protected) {
+        ImGui::SameLine();
+        gui::ThemedTextF(gui::SemanticColor::Warning, "%s",
+                         tr("· Pinned/Protected"));
+      }
+      if (cls.asm_referenced || !snapshot->asm_data_available) {
+        ImGui::SameLine();
+        gui::ThemedTextF(gui::SemanticColor::Warning, "%s",
+                         cls.asm_referenced ? tr("· Overlay/ASM ref")
+                                            : tr("· Refs unverified"));
+      }
       if (dup_size >= 2) {
         ImGui::SameLine();
         gui::ThemedTextF(gui::SemanticColor::Warning, "· Dup ×%d", dup_size);
@@ -1312,7 +1315,14 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
     }
   }
 
-  // Single action row: Edit Graphics first, then Undo / Redo, then More.
+  // Keep the current tile as the template. A negative destination uses
+  // automatic allocation; a positive ID would mean manual overwrite.
+  const bool new_ready = next_free_safe.has_value() && snapshot &&
+                         snapshot->asm_data_available &&
+                         static_cast<bool>(services_.select_tile);
+  const bool wide_actions =
+      ImGui::GetContentRegionAvail().x >= gui::ScaledPx(360.0f);
+  const char* new_label = wide_actions ? tr("New Tile16") : tr("New");
   bool open_more = false;
   const bool more_active =
       *show_advanced_controls || *show_debug_info || show_hover_tooltips_;
@@ -1320,11 +1330,12 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
       absl::StrFormat("%s%s##Tile16More", tr("More"), more_active ? "*" : "");
   ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,
                       ImVec2(2.f, ImGui::GetStyle().CellPadding.y));
-  if (ImGui::BeginTable("##Tile16Actions", 4,
+  if (ImGui::BeginTable("##Tile16Actions", 5,
                         ImGuiTableFlags_SizingStretchProp)) {
     ImGui::TableSetupColumn("Graphics", ImGuiTableColumnFlags_WidthStretch,
                             1.f);
-    for (const char* text : {tr("Undo"), tr("Redo"), more_label.c_str()}) {
+    for (const char* text :
+         {new_label, tr("Undo"), tr("Redo"), more_label.c_str()}) {
       const float width = ImGui::CalcTextSize(text, nullptr, true).x +
                           2 * ImGui::GetStyle().FramePadding.x + 2;
       ImGui::TableSetupColumn(text, ImGuiTableColumnFlags_WidthFixed, width);
@@ -1333,7 +1344,8 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
 
     ImGui::TableNextColumn();
     const std::string edit_graphics_label =
-        absl::StrFormat("%s Q%d##Tile16EditGraphics", tr("Edit Graphics"),
+        absl::StrFormat("%s Q%d##Tile16EditGraphics",
+                        wide_actions ? tr("Edit Graphics") : tr("Edit"),
                         session_.active_quadrant() + 1);
     if (ImGui::Button(edit_graphics_label.c_str(),
                       ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
@@ -1344,6 +1356,29 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
           tr("Edit quadrant %d in Graphics Editor with live map palette & "
              "preview"),
           session_.active_quadrant() + 1);
+    }
+
+    ImGui::TableNextColumn();
+    {
+      gui::DisabledScope disabled(!new_ready);
+      if (ImGui::Button(new_label,
+                        ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
+        action_status = CloneCurrentToDestination(-1);
+        if (action_status.ok())
+          session_.set_scroll_to_current(true);
+      }
+      gui::AutoRegisterLastItem("button", "tile16_new_from_current");
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (new_ready) {
+          ImGui::SetTooltip(tr("Copy $%03X to a free tile and edit the copy."),
+                            tile_id);
+        } else if (!usage_ready || !snapshot->asm_data_available) {
+          ImGui::SetTooltip(
+              "%s", tr("Waiting for tile usage and overlay references."));
+        } else {
+          ImGui::SetTooltip("%s", tr("No verified free tile available."));
+        }
+      }
     }
 
     ImGui::TableNextColumn();
@@ -1405,9 +1440,8 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         if (next_free_safe.has_value()) {
           ImGui::SetTooltip(
-              tr("Clone Tile16 0x%03X to next free unpinned slot 0x%03X "
-                 "(Ctrl+Shift+D; skips ASM pins, overlays, and used slots)"),
-              tile_id, *next_free_safe);
+              tr("Check references and copy Tile16 $%03X (Ctrl+Shift+D)"),
+              tile_id);
         } else {
           ImGui::SetTooltip("%s", usage_ready
                                       ? tr("No free unpinned Tile16 slot "
@@ -1459,7 +1493,13 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
     if (usage_ready) {
       const auto cls = ClassifyTile16Slot(*snapshot, tile_id);
       ImGui::TextDisabled(tr("Placed %d times"), cls.map_uses);
-      ImGui::TextDisabled("%s", Tile16UnusedSourceText(*snapshot).c_str());
+      if (cls.slot_class == Tile16SlotClass::kUnused) {
+        ImGui::TextDisabled("%s", Tile16UnusedSourceText(*snapshot).c_str());
+      } else if (cls.asm_referenced) {
+        ImGui::TextDisabled("%s", tr("Referenced by overlay/ASM"));
+      } else if (!snapshot->asm_data_available) {
+        ImGui::TextDisabled("%s", tr("Overlay/ASM references unverified"));
+      }
     }
     if (!graphics_refresh_status_.ok()) {
       ImGui::TextWrapped("%s", graphics_refresh_status_.message().data());
