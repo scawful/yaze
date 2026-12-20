@@ -133,9 +133,10 @@ class SpriteInteractionHandler : public BaseEntityHandler {
   // for placed sprites in the current room whose required sheet is missing.
   void DrawPlacedSpriteWarnings();
 
- private:
   const zelda3::SpriteRequirementsCatalog* ResolveSpriteRequirementsCatalog()
       const;
+
+ private:
   // Placement state
   bool sprite_placement_mode_ = false;
   uint8_t preview_sprite_id_ = 0;

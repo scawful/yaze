@@ -1400,7 +1400,7 @@ absl::Status ExpandedEntityCatalog::LoadObjectsJsonFromString(
           def.collision_kind = ckind;
         }
         if (ckind == ExpandedObjectCollisionKind::kPatternGrid &&
-            !def.pattern_grid.has_value()) {
+            !def.pattern_grid.has_value() && col.contains("grid")) {
           ASSIGN_OR_RETURN(def.pattern_grid, ParsePatternGridJson(col));
         }
       }

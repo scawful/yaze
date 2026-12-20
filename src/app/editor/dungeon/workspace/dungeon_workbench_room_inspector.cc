@@ -34,6 +34,7 @@
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/game_primitive_card.h"
 #include "zelda3/resource_labels.h"
+#include "zelda3/sprite/sprite_requirements.h"
 #include "zelda3/zelda3_labels.h"
 
 namespace yaze::editor {
@@ -858,22 +859,85 @@ void DungeonWorkbenchContent::DrawRoomLayoutLintSection(
     DungeonCanvasViewer& viewer, const zelda3::Room& room, int room_id) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const auto& findings = viewer.GetRoomLayoutLints(room, room_id);
+
+  // Also surface missing sprite graphics ([SPR-GFX-001]) in this room so a
+  // room with unloaded custom sprite sheets (e.g. Darknut 0x1D) never shows
+  // as clean and jumps straight to the sprite's remediation controls.
+  struct MissingSpriteFinding {
+    size_t sprite_index = 0;
+    uint8_t sprite_id = 0;
+    std::string label;
+    std::string detail;
+  };
+  std::vector<MissingSpriteFinding> sprite_findings;
+  auto& sprite_handler =
+      viewer.object_interaction().entity_coordinator().sprite_handler();
+  const auto& sprites = room.GetSprites();
+  for (size_t i = 0; i < sprites.size(); ++i) {
+    const auto& s = sprites[i];
+    if (s.deleted() || s.IsOverlord()) {
+      continue;
+    }
+    const auto eval = sprite_handler.EvaluateRoomSpriteLoad(s.id(), false);
+    if (eval.has_value() &&
+        eval->status == zelda3::SpriteLoadStatus::kMissingSheet) {
+      std::string sname = eval->resolved_name.empty()
+                              ? absl::StrFormat("Sprite $%02X", s.id())
+                              : eval->resolved_name;
+      std::string detail;
+      if (eval->expected_primary.has_value() &&
+          !eval->expected_primary->allowed_sheets.empty()) {
+        detail =
+            absl::StrFormat("slot %u needs $%02X (spriteset $%02X has $%02X)",
+                            eval->expected_primary->slot,
+                            eval->expected_primary->allowed_sheets.front(),
+                            room.spriteset(), eval->actual_primary_sheet);
+      } else {
+        detail = absl::StrFormat("sheet missing in spriteset $%02X",
+                                 room.spriteset());
+      }
+      sprite_findings.push_back(
+          {i, s.id(),
+           absl::StrFormat("[SPR-GFX-001] %s ($%02X) — %s", sname.c_str(),
+                           s.id(), detail.c_str()),
+           detail});
+    }
+  }
+
+  const size_t total_issues = findings.size() + sprite_findings.size();
   const std::string header =
-      findings.empty()
+      total_issues == 0
           ? std::string(ICON_MD_CHECK_CIRCLE
-                        " Layout Lints (0 · 11 rules clean)###RoomLayoutLints")
+                        " Room Lints (0 · clean)###RoomLayoutLints")
           : absl::StrFormat(ICON_MD_WARNING
-                            " Layout Lints (%zu)###RoomLayoutLints",
-                            findings.size());
-  if (!workbench::BeginInspectorSection(header.c_str(), !findings.empty())) {
+                            " Room Lints (%zu)###RoomLayoutLints",
+                            total_issues);
+  if (!workbench::BeginInspectorSection(header.c_str(), total_issues > 0)) {
     return;
   }
   ImGui::Checkbox(tr("Show Canvas Boxes##LintOverlayToggle"),
                   viewer.mutable_show_layout_lint_overlay());
-  if (findings.empty()) {
+  if (total_issues == 0) {
     ImGui::TextColored(theme.agent.status_success, "%s",
-                       tr("All 11 structural dungeon-doctor checks pass."));
+                       tr("All 11 structural checks and sprite sheets pass."));
     return;
+  }
+  for (size_t i = 0; i < sprite_findings.size(); ++i) {
+    const auto& sf = sprite_findings[i];
+    gui::IdScope spr_lint_id(static_cast<int>(1000 + i));
+    gui::StyleColorGuard warn_col(ImGuiCol_Text, theme.agent.status_warning);
+    if (ImGui::Selectable(sf.label.c_str(), false)) {
+      viewer.object_interaction().SelectEntity(EntityType::Sprite,
+                                               sf.sprite_index);
+      if (sf.sprite_index < sprites.size()) {
+        viewer.ScrollToTile(sprites[sf.sprite_index].x() * 2,
+                            sprites[sf.sprite_index].y() * 2);
+      }
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Click to select sprite and view compatible spritesets / fix path.");
+    }
   }
   for (size_t i = 0; i < findings.size(); ++i) {
     const auto& f = findings[i];
@@ -1053,8 +1117,33 @@ void DungeonWorkbenchContent::DrawRoomPropertiesViewBody(
     return;
   }
 
+  const ImVec4 active_col = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
+  const ImVec4 idle_col = ImGui::GetStyleColorVec4(ImGuiCol_Button);
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextDisabled(tr("Order:"));
+  ImGui::SameLine();
+  {
+    gui::StyleColorGuard guard(
+        ImGuiCol_Button, use_zscream_room_props_order_ ? active_col : idle_col);
+    if (ImGui::SmallButton(tr("ZScream##RoomPropsOrder"))) {
+      use_zscream_room_props_order_ = true;
+    }
+  }
+  ImGui::SameLine();
+  {
+    gui::StyleColorGuard guard(ImGuiCol_Button, !use_zscream_room_props_order_
+                                                    ? active_col
+                                                    : idle_col);
+    if (ImGui::SmallButton(tr("Current##RoomPropsOrder"))) {
+      use_zscream_room_props_order_ = false;
+    }
+  }
   if (open_and_focus_standalone_tool_) {
     const float popout_w = ImGui::GetFrameHeight();
+    const float right_x =
+        ImGui::GetCursorPosX() +
+        std::max(0.0f, ImGui::GetContentRegionAvail().x - popout_w);
+    ImGui::SameLine(right_x);
     if (gui::SmallIconButton(ICON_MD_OPEN_IN_NEW "##PopOutRoomProps",
                              popout_w)) {
       open_and_focus_standalone_tool_("dungeon.room_properties");
