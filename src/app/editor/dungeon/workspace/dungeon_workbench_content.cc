@@ -1338,10 +1338,9 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
   layout_state_.show_left_sidebar = frame_state_.show_left;
   layout_state_.show_right_inspector = frame_state_.show_right;
 
-  DungeonWorkbenchLayoutState toolbar_layout = layout_state_;
   if (current_room_id_) {
     DungeonWorkbenchToolbarParams params;
-    params.layout = &toolbar_layout;
+    params.layout = &layout_state_;
     params.current_room_id = current_room_id_;
     params.previous_room_id = &previous_room_id_;
     params.split_view_enabled = &split_view_enabled_;
@@ -1359,8 +1358,8 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
     params.forget_recent_room = forget_recent_room_;
     params.set_workflow_mode = set_workflow_mode_;
     params.on_save_room = on_save_room_;
-    params.draw_tools = [this](bool in_overflow) {
-      DrawInspectorToolPicker(in_overflow);
+    params.draw_tools = [this]() {
+      DrawInspectorToolPicker();
     };
     params.draw_save_content = [this]() {
       DrawApplyScopeControls(current_room_id_ ? *current_room_id_ : -1);
@@ -1380,9 +1379,8 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
     };
     const bool request_panel_workflow = DungeonWorkbenchToolbar::Draw(params);
     const bool toolbar_changed_sidebars =
-        (toolbar_layout.show_left_sidebar != frame_state_.show_left) ||
-        (toolbar_layout.show_right_inspector != frame_state_.show_right);
-    layout_state_ = toolbar_layout;
+        (layout_state_.show_left_sidebar != frame_state_.show_left) ||
+        (layout_state_.show_right_inspector != frame_state_.show_right);
     frame_state_.show_left = layout_state_.show_left_sidebar;
     frame_state_.show_right = layout_state_.show_right_inspector;
     if (toolbar_changed_sidebars) {
@@ -1467,16 +1465,6 @@ void DungeonWorkbenchContent::DrawLayoutOptions() {
   }
   ImGui::Separator();
   ImGui::TextUnformatted(tr("Sidebars & Views"));
-  if (ImGui::Checkbox(tr("Left sidebar"), &frame_state_.show_left)) {
-    layout_state_.show_left_sidebar = frame_state_.show_left;
-    PersistFrameState();
-  }
-  ImGui::SameLine();
-  if (ImGui::Checkbox(tr("Right sidebar"), &frame_state_.show_right)) {
-    layout_state_.show_right_inspector = frame_state_.show_right;
-    PersistFrameState();
-  }
-
   struct ViewToggle {
     const char* id;
     const char* label;
@@ -3078,30 +3066,13 @@ void DungeonWorkbenchContent::DrawWorkbenchTool(DungeonCanvasViewer& viewer,
   }
 }
 
-void DungeonWorkbenchContent::DrawInspectorToolPicker(bool in_overflow) {
+void DungeonWorkbenchContent::DrawInspectorToolPicker() {
   constexpr WorkbenchTool tools[] = {
       WorkbenchTool::RoomGraphics,   WorkbenchTool::Palette,
       WorkbenchTool::RoomTags,       WorkbenchTool::CustomCollision,
       WorkbenchTool::WaterFill,      WorkbenchTool::MinecartTracks,
       WorkbenchTool::ObjectCoverage, WorkbenchTool::FunMetrics,
       WorkbenchTool::WallKitStudio};
-  if (!in_overflow) {
-    if (ImGui::Button("Room tools")) {
-      ImGui::OpenPopup("##WorkbenchToolPickerPopup");
-    }
-    {
-      // The scope pushes an ImGui ID; BeginPopup must see the same ID stack
-      // as OpenPopup above, so keep the scope closed around registration.
-      gui::AutoWidgetScope scope("Dungeon/Workbench");
-      gui::AutoRegisterLastItem("button", "tool_picker",
-                                "Specialized room tools");
-    }
-    if (!ImGui::BeginPopup("##WorkbenchToolPickerPopup")) {
-      return;
-    }
-  } else {
-    ImGui::SeparatorText("Room tools");
-  }
   for (const auto tool : tools) {
     const bool pressed = ImGui::MenuItem(
         GetWorkbenchToolShortLabel(tool), nullptr,
@@ -3113,9 +3084,6 @@ void DungeonWorkbenchContent::DrawInspectorToolPicker(bool in_overflow) {
     if (pressed) {
       OpenTool(tool);
     }
-  }
-  if (!in_overflow) {
-    ImGui::EndPopup();
   }
 }
 

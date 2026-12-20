@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -130,38 +131,43 @@ class DungeonEntrancesPanel : public WindowContent {
     const uint8_t main_gfx = selected < zelda3::kNumDungeonSpawnPoints
                                  ? (*spawn_points_)[selected].main_gfx
                                  : (*entrances_)[selected].blockset_;
-    std::string preview = absl::StrFormat(
-        "%s / GFX %02X", DungeonEntrancePreviewLabel(selected), main_gfx);
     const bool automatic = preview_automatic_ && preview_automatic_();
+    std::string preview = DungeonEntrancePreviewLabel(selected);
+    std::string details = absl::StrFormat("%s / GFX %02X", preview, main_gfx);
     if (preview_context_) {
       const auto context = preview_context_();
-      const std::string name =
-          automatic && !context.owner_name.empty() ? context.owner_name
-          : context.entrance_slot >= zelda3::kNumDungeonSpawnPoints
-              ? EntranceLabel(context.entrance_slot)
-              : DungeonEntrancePreviewLabel(context.entrance_slot);
-      preview =
-          context.uses_entrance()
-              ? absl::StrFormat(
-                    "%s: %s / %s", automatic ? "Auto" : "Manual", name,
-                    DungeonEntrancePreviewLabel(context.entrance_slot))
-              : absl::StrFormat(
-                    "Auto: %s / GFX %02X",
-                    context.source == DungeonRenderContextSource::kAmbiguous
-                        ? "Choose entrance"
-                        : "Room fallback",
-                    context.effective_blockset());
+      if (context.uses_entrance()) {
+        const auto entry = DungeonEntrancePreviewLabel(context.entrance_slot);
+        preview = (automatic ? "Auto " : "Pinned ") + entry;
+        const auto name = automatic && !context.owner_name.empty()
+                              ? context.owner_name
+                              : EntranceLabel(context.entrance_slot);
+        details = absl::StrFormat("%s / GFX %02X", entry,
+                                  context.effective_blockset());
+        if (!name.empty() && name != entry)
+          details += " — " + name;
+      } else {
+        preview = context.source == DungeonRenderContextSource::kAmbiguous
+                      ? "Choose entrance"
+                      : "Room graphics";
+        details = absl::StrFormat("Auto / Room GFX %02X",
+                                  context.effective_blockset());
+      }
     }
+    // Let the list show project names without widening the closed toolbar.
+    ImGui::SetNextWindowSizeConstraints(
+        ImVec2(ImGui::GetFontSize() * 21.0f, 0),
+        ImVec2(FLT_MAX, ImGui::GetTextLineHeightWithSpacing() * 13));
     ImGui::SetNextItemWidth(width);
     const bool open = ImGui::BeginCombo(
         "##GraphicsEntrance", preview.c_str(),
         select_preview_ ? ImGuiComboFlags_HeightLarge : ImGuiComboFlags_None);
     gui::AutoRegisterLastItem("combo", "Graphics entrance");
-    if (ImGui::IsItemHovered())
+    if (!open && ImGui::IsItemHovered())
       ImGui::SetTooltip(
-          "Auto follows the room's dungeon. Choosing an entrance pins its "
-          "graphics until you choose Auto again. This changes only the "
-          "preview.");
+          "%s\nAuto follows the room. Select an entrance to pin its preview "
+          "graphics.",
+          details.c_str());
     if (open) {
       if (select_preview_) {
         if (ImGui::Selectable("Auto (follow room)", automatic))
@@ -174,9 +180,9 @@ class DungeonEntrancesPanel : public WindowContent {
       }
       for (int slot = 0; slot < static_cast<int>(entrances_->size()); ++slot) {
         const std::string entry = DungeonEntrancePreviewLabel(slot);
-        const std::string label = slot >= zelda3::kNumDungeonSpawnPoints
-                                      ? entry + " - " + EntranceLabel(slot)
-                                      : entry;
+        const auto name = EntranceLabel(slot);
+        const std::string label =
+            name.empty() || name == entry ? entry : entry + " - " + name;
         if (ImGui::Selectable(label.c_str(), !automatic && slot == selected)) {
           if (select_preview_) {
             select_preview_(slot);

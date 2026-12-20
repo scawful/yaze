@@ -137,7 +137,7 @@ ToolbarGeometry DrawWorstCaseToolbarGeometry(const char* child_id, float width,
   };
   params.on_request_dungeon_map = []() {
   };
-  params.draw_tools = [](bool) {
+  params.draw_tools = []() {
     ImGui::Button("Tools");
   };
   params.draw_save_content = []() {
@@ -609,7 +609,7 @@ TEST_F(DungeonWorkbenchToolbarTest, CompareAndLayersUseDirectActions) {
          gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
       if (widget.label == label) {
         found = true;
-        EXPECT_EQ(widget.type, "checkbox") << label;
+        EXPECT_EQ(widget.type, "button") << label;
       }
     }
     EXPECT_TRUE(found) << label;
@@ -746,20 +746,22 @@ TEST_F(DungeonWorkbenchToolbarTest,
   EXPECT_GT(width, height);
 }
 
-TEST_F(DungeonWorkbenchToolbarTest, SaveContentOpensOnlyFromToolbarMenu) {
+TEST_F(DungeonWorkbenchToolbarTest, RoomToolsOwnSecondaryActions) {
   DungeonWorkbenchLayoutState layout;
   DungeonCanvasViewer viewer;
   int room = 0x89, compare = -1;
   bool split = false;
   int save_choices_drawn = 0;
+  int tool_draws = 0;
   DungeonWorkbenchToolbarParams params;
   params.layout = &layout;
   params.current_room_id = &room;
   params.compare_room_id = &compare;
   params.split_view_enabled = &split;
   params.primary_viewer = &viewer;
-  params.draw_tools = [](bool) {
-    ImGui::Button("Tools");
+  params.draw_tools = [&]() {
+    ++tool_draws;
+    ImGui::MenuItem("Tools");
   };
   params.draw_save_content = [&]() {
     ++save_choices_drawn;
@@ -782,7 +784,9 @@ TEST_F(DungeonWorkbenchToolbarTest, SaveContentOpensOnlyFromToolbarMenu) {
   bool found = false;
   for (const auto& [path, widget] :
        gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
-    if (widget.label == "SaveContentButton" && widget.bounds.valid) {
+    EXPECT_NE(widget.label, "SaveContentButton");
+    EXPECT_NE(widget.label, "ToolbarOverflow");
+    if (widget.label == "tool_picker" && widget.bounds.valid) {
       found = true;
       center = ImVec2((widget.bounds.min_x + widget.bounds.max_x) * 0.5f,
                       (widget.bounds.min_y + widget.bounds.max_y) * 0.5f);
@@ -795,7 +799,8 @@ TEST_F(DungeonWorkbenchToolbarTest, SaveContentOpensOnlyFromToolbarMenu) {
   frame();
   ImGui::GetIO().AddMouseButtonEvent(0, false);
   frame();
-  EXPECT_GT(save_choices_drawn, 0);
+  EXPECT_GT(tool_draws, 0);
+  EXPECT_EQ(save_choices_drawn, 0);
   gui::WidgetIdRegistry::Instance().Clear();
 }
 

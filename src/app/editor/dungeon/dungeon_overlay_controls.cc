@@ -41,14 +41,13 @@ GetDungeonOverlayControlSpecs() {
 
 float DungeonLayerControlsWidth() {
   return ImGui::CalcTextSize("BG1").x + ImGui::CalcTextSize("BG2").x +
-         ImGui::CalcTextSize(tr("Sprites")).x + ImGui::GetFrameHeight() * 3.0f +
-         ImGui::GetStyle().ItemInnerSpacing.x * 3.0f +
-         ImGui::GetStyle().ItemSpacing.x * 2.0f;
+         ImGui::CalcTextSize(tr("Sprites")).x +
+         ImGui::GetStyle().FramePadding.x * 6.0f +
+         ImGui::GetStyle().ItemInnerSpacing.x * 2.0f;
 }
 
 void DrawDungeonLayerControls(DungeonCanvasViewer& viewer, int room_id,
                               float height) {
-  (void)height;
   const int room_count = viewer.rooms()
                              ? static_cast<int>(viewer.rooms()->size())
                              : zelda3::kNumberOfRooms;
@@ -56,25 +55,30 @@ void DrawDungeonLayerControls(DungeonCanvasViewer& viewer, int room_id,
     return;
   gui::IdScope layers_scope("DungeonLayers");
   gui::AutoWidgetScope scope("Dungeon/Layers");
-  const auto toggle = [&](const char* label, bool* enabled,
-                          const char* tooltip) {
-    const bool changed = ImGui::Checkbox(label, enabled);
-    gui::AutoRegisterLastItem("checkbox", label);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("%s", tooltip);
-    return changed;
+  const auto toggle = [&](const char* label, bool visible) {
+    const auto& style = ImGui::GetStyle();
+    gui::StyleColorGuard colors({
+        {ImGuiCol_Button,
+         style.Colors[visible ? ImGuiCol_Header : ImGuiCol_FrameBg]},
+        {ImGuiCol_Text,
+         style.Colors[visible ? ImGuiCol_Text : ImGuiCol_TextDisabled]},
+    });
+    const bool pressed = ImGui::Button(label, ImVec2(0, height));
+    gui::AutoRegisterLastItem("button", label);
+    ImGui::SetItemTooltip("%s %s", visible ? tr("Hide") : tr("Show"), label);
+    return pressed;
   };
-  bool bg1 = viewer.IsBG1Visible(room_id);
-  if (toggle("BG1", &bg1, "Show BG1"))
-    viewer.SetBG1Visible(room_id, bg1);
-  ImGui::SameLine();
-  bool bg2 = viewer.IsBG2Visible(room_id);
-  if (toggle("BG2", &bg2, "Show BG2"))
-    viewer.SetBG2Visible(room_id, bg2);
-  ImGui::SameLine();
-  bool sprites = viewer.AreSpritesVisible();
-  if (toggle(tr("Sprites"), &sprites, "Show room sprites"))
-    viewer.SetSpritesVisible(sprites);
+  const bool bg1 = viewer.IsBG1Visible(room_id);
+  if (toggle("BG1", bg1))
+    viewer.SetBG1Visible(room_id, !bg1);
+  ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+  const bool bg2 = viewer.IsBG2Visible(room_id);
+  if (toggle("BG2", bg2))
+    viewer.SetBG2Visible(room_id, !bg2);
+  ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+  const bool sprites = viewer.AreSpritesVisible();
+  if (toggle(tr("Sprites"), sprites))
+    viewer.SetSpritesVisible(!sprites);
 }
 
 void DrawDungeonAnimationControls(DungeonCanvasViewer& viewer) {

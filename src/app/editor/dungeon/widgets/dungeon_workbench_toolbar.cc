@@ -37,7 +37,8 @@ namespace yaze::editor {
 namespace {
 
 float EntranceWidth() {
-  return gui::ScaledPx(220.0f);
+  return ImGui::CalcTextSize("Pinned Entrance FF").x + ImGui::GetFrameHeight() +
+         2 * ImGui::GetStyle().FramePadding.x;
 }
 float MaxComparePickerWidth() {
   return gui::ScaledPx(420.0f);
@@ -53,7 +54,6 @@ float ToolbarClusterGap() {
 }
 
 constexpr char kToolbarPopupIdViewOptions[] = "##WorkbenchViewOptions";
-constexpr char kToolbarPopupIdSaveContent[] = "##WorkbenchSaveContent";
 constexpr char kToolbarPopupIdCompareSearchList[] = "##CompareSearchList";
 constexpr char kToolbarPopupIdCompareMenu[] = "##WorkbenchCompareMenu";
 constexpr char kToolbarPopupIdRecentRooms[] = "##WorkbenchRecentRooms";
@@ -64,7 +64,7 @@ constexpr char kToolbarViewOptionsLabel[] = "View";
 constexpr char kToolbarSaveContentLabel[] = "Save content";
 constexpr char kToolbarModeRoomLabel[] = "Room";
 constexpr char kToolbarModeConnectedLabel[] = "Overview";
-constexpr char kToolbarOverflowLabel[] = ICON_MD_MORE_HORIZ;
+constexpr char kToolbarToolsLabel[] = "Room tools";
 constexpr char kToolbarRoomSearchHint[] = "Type to filter rooms...";
 constexpr char kToolbarPanelWorkflowTooltip[] =
     "Switch to standalone panel workflow";
@@ -90,12 +90,8 @@ struct ToolbarVisibility {
   bool stitched_rooms = true;
   bool compare = false;
   bool apply_room = false;
-  bool dungeon_map = false;
   bool view_options = false;
-  bool tools = false;
-  bool save_content = false;
-  bool panel_mode = false;
-  bool overflow = false;
+  bool compact_tools = false;
 };
 
 ToolbarLayout ResolveToolbarLayout(float toolbar_width) {
@@ -168,9 +164,9 @@ void DrawViewOptionsContents(const DungeonWorkbenchToolbarParams& p) {
   }
 
   DrawDungeonOverlayControls(*p.primary_viewer);
-  if (p.draw_layout_options) {
-    ImGui::Separator();
+  if (p.draw_layout_options && ImGui::BeginMenu(tr("Layout"))) {
     p.draw_layout_options();
+    ImGui::EndMenu();
   }
 }
 
@@ -190,21 +186,6 @@ void DrawViewOptionsButton(const DungeonWorkbenchToolbarParams& p,
 
   if (ImGui::BeginPopup(kToolbarPopupIdViewOptions)) {
     DrawViewOptionsContents(p);
-    ImGui::EndPopup();
-  }
-}
-
-void DrawSaveContentButton(const DungeonWorkbenchToolbarParams& p,
-                           const ToolbarLayout& layout) {
-  const float button_width = workbench::CalcIconButtonWidth(
-      kToolbarSaveContentLabel, layout.button_size);
-  if (DrawToolbarActionButton("SaveContentButton", kToolbarSaveContentLabel,
-                              ImVec2(button_width, layout.button_size),
-                              "Choose which edited room content is saved")) {
-    ImGui::OpenPopup(kToolbarPopupIdSaveContent);
-  }
-  if (ImGui::BeginPopup(kToolbarPopupIdSaveContent)) {
-    p.draw_save_content();
     ImGui::EndPopup();
   }
 }
@@ -544,21 +525,9 @@ float ToolbarRightActionsWidth(const DungeonWorkbenchToolbarParams& p,
     append(workbench::CalcIconButtonWidth(kToolbarViewOptionsLabel,
                                           layout.button_size));
   }
-  if (visibility.tools) {
-    append(workbench::CalcIconButtonWidth("Room tools", layout.button_size));
-  }
-  if (visibility.save_content) {
-    append(workbench::CalcIconButtonWidth(kToolbarSaveContentLabel,
-                                          layout.button_size));
-  }
-  if (visibility.panel_mode && p.set_workflow_mode) {
-    append(
-        workbench::CalcIconButtonWidth(ICON_MD_VIEW_QUILT, layout.button_size));
-  }
-  if (visibility.overflow) {
-    append(workbench::CalcIconButtonWidth(kToolbarOverflowLabel,
-                                          layout.button_size));
-  }
+  append(workbench::CalcIconButtonWidth(
+      visibility.compact_tools ? ICON_MD_MORE_HORIZ : kToolbarToolsLabel,
+      layout.button_size));
   return width;
 }
 
@@ -618,10 +587,6 @@ float ToolbarEstimatedWidth(const DungeonWorkbenchToolbarParams& p,
         workbench::CalcIconButtonWidth(ICON_MD_SAVE, layout.button_size),
         action_gap);
   }
-  if (visibility.dungeon_map) {
-    append_left(workbench::CalcIconButtonWidth(ICON_MD_MAP, layout.button_size),
-                action_gap);
-  }
   if (visibility.compare) {
     append_left(workbench::CalcIconButtonWidth(kToolbarStartCompareLabel,
                                                layout.button_size),
@@ -637,17 +602,13 @@ ToolbarVisibility ResolveToolbarVisibility(
   ToolbarVisibility visibility;
   const auto mode_info =
       DungeonWorkbenchToolbar::DescribeInteractionMode(p.primary_viewer);
-  visibility.interaction_mode = p.primary_viewer != nullptr;
+  visibility.interaction_mode = mode_info.is_non_select;
   visibility.layers = p.primary_viewer != nullptr;
   visibility.entrance = p.draw_entrance_context != nullptr;
   visibility.compare = true;
   visibility.apply_room =
       p.on_save_room && p.current_room_id && *p.current_room_id >= 0;
-  visibility.dungeon_map = p.on_request_dungeon_map != nullptr;
   visibility.view_options = p.primary_viewer != nullptr;
-  visibility.tools = p.draw_tools != nullptr;
-  visibility.save_content = p.draw_save_content != nullptr;
-  visibility.panel_mode = p.set_workflow_mode != nullptr;
 
   constexpr float kSafetyMargin = 4.0f;
   auto fits = [&]() {
@@ -663,26 +624,11 @@ ToolbarVisibility ResolveToolbarVisibility(
       return false;
     }
     item = false;
-    visibility.overflow = true;
     return fits();
   };
 
-  // In default Select mode, yield the mode pill first so primary room/view
-  // actions remain directly visible at laptop widths. When a modal placement
-  // or painting tool is active, keep the Esc -> Select mode pill pinned until
-  // narrow widths require collapsing secondary controls.
-  if (!mode_info.is_non_select && collapse(visibility.interaction_mode))
-    return visibility;
-
-  // Keep the explicit view choice beside room navigation at laptop widths.
-  // Entrance/layer controls remain available in the overflow on narrow panes.
-  if (collapse(visibility.dungeon_map))
-    return visibility;
-  if (collapse(visibility.save_content))
-    return visibility;
+  // Keep layers and navigation directly accessible as the workspace narrows.
   if (collapse(visibility.apply_room))
-    return visibility;
-  if (collapse(visibility.panel_mode))
     return visibility;
   if (collapse(visibility.recent_rooms))
     return visibility;
@@ -694,7 +640,8 @@ ToolbarVisibility ResolveToolbarVisibility(
     return visibility;
   if (collapse(visibility.layers))
     return visibility;
-  if (collapse(visibility.tools))
+  visibility.compact_tools = true;
+  if (fits())
     return visibility;
   if (mode_info.is_non_select && collapse(visibility.interaction_mode))
     return visibility;
@@ -704,15 +651,22 @@ ToolbarVisibility ResolveToolbarVisibility(
   return visibility;
 }
 
-bool DrawToolbarOverflowMenu(const DungeonWorkbenchToolbarParams& p,
-                             const ToolbarLayout& layout,
-                             const ToolbarVisibility& visibility) {
+bool DrawRoomToolsMenu(const DungeonWorkbenchToolbarParams& p,
+                       const ToolbarLayout& layout,
+                       const ToolbarVisibility& visibility) {
+  const char* label =
+      visibility.compact_tools ? ICON_MD_MORE_HORIZ : kToolbarToolsLabel;
   const float button_width =
-      workbench::CalcIconButtonWidth(kToolbarOverflowLabel, layout.button_size);
-  if (DrawToolbarActionButton("ToolbarOverflow", kToolbarOverflowLabel,
+      workbench::CalcIconButtonWidth(label, layout.button_size);
+  if (DrawToolbarActionButton("RoomToolsButton", label,
                               ImVec2(button_width, layout.button_size),
-                              "More dungeon actions")) {
+                              "Room tools and actions")) {
     ImGui::OpenPopup(kToolbarPopupIdOverflow);
+  }
+  {
+    gui::AutoWidgetScope scope("Dungeon/Workbench");
+    gui::AutoRegisterLastItem("button", "tool_picker",
+                              "Specialized room tools");
   }
 
   bool request_panel_mode = false;
@@ -780,42 +734,34 @@ bool DrawToolbarOverflowMenu(const DungeonWorkbenchToolbarParams& p,
       *p.split_view_enabled = false;
     }
   }
-  if (!visibility.compare) {
+  if (!visibility.compare && ImGui::BeginMenu(tr("Compare"))) {
     DrawCompareContents(p);
+    ImGui::EndMenu();
   }
-
-  const bool has_hidden_room_action =
-      (!visibility.apply_room && p.on_save_room && p.current_room_id &&
-       *p.current_room_id >= 0) ||
-      (!visibility.dungeon_map && p.on_request_dungeon_map);
-  if (has_hidden_room_action) {
-    ImGui::Separator();
-  }
-  if (!visibility.apply_room && p.on_save_room && p.current_room_id &&
-      *p.current_room_id >= 0 && ImGui::MenuItem(ICON_MD_SAVE " Apply Room")) {
-    p.on_save_room(*p.current_room_id);
-  }
-  if (!visibility.dungeon_map && p.on_request_dungeon_map &&
-      ImGui::MenuItem(ICON_MD_MAP " Dungeon Map")) {
-    p.on_request_dungeon_map();
-  }
-
   if (!visibility.view_options && p.primary_viewer) {
     ImGui::Separator();
-    if (ImGui::BeginMenu("Display")) {
+    if (ImGui::BeginMenu(kToolbarViewOptionsLabel)) {
       DrawViewOptionsContents(p);
       ImGui::EndMenu();
     }
   }
-  if (!visibility.tools && p.draw_tools) {
-    p.draw_tools(/*in_overflow=*/true);
+  if (p.draw_tools) {
+    p.draw_tools();
+    ImGui::Separator();
   }
-  if (!visibility.save_content && p.draw_save_content &&
-      ImGui::BeginMenu(kToolbarSaveContentLabel)) {
-    p.draw_save_content();
-    ImGui::EndMenu();
+  if (p.on_request_dungeon_map && ImGui::MenuItem(ICON_MD_MAP " Dungeon Map"))
+    p.on_request_dungeon_map();
+  if (!visibility.apply_room && p.on_save_room && *p.current_room_id >= 0 &&
+      ImGui::MenuItem(ICON_MD_SAVE " Apply Room"))
+    p.on_save_room(*p.current_room_id);
+  if (p.draw_save_content) {
+    const bool open = ImGui::BeginMenu(kToolbarSaveContentLabel);
+    if (open) {
+      p.draw_save_content();
+      ImGui::EndMenu();
+    }
   }
-  if (!visibility.panel_mode && p.set_workflow_mode) {
+  if (!p.draw_layout_options && p.set_workflow_mode) {
     if (ImGui::MenuItem(ICON_MD_VIEW_QUILT " Window Workflow")) {
       request_panel_mode = true;
     }
@@ -963,15 +909,6 @@ bool DungeonWorkbenchToolbar::Draw(const DungeonWorkbenchToolbarParams& p) {
       p.on_save_room(*p.current_room_id);
     }
   }
-  if (visibility.dungeon_map) {
-    ImGui::SameLine(0.0f, action_gap);
-    if (workbench::DrawHeaderIconAction("DungeonMapToolbar", ICON_MD_MAP,
-                                        layout.button_size,
-                                        "Open the Dungeon Map popup")) {
-      p.on_request_dungeon_map();
-    }
-  }
-
   if (visibility.compare) {
     ImGui::SameLine(0.0f, cluster_gap);
     DrawCompareMenu(p, layout);
@@ -987,42 +924,11 @@ bool DungeonWorkbenchToolbar::Draw(const DungeonWorkbenchToolbarParams& p) {
                                        content_right - right_actions_width);
     ImGui::SameLine(right_start, 0.0f);
 
-    bool drew_right_action = false;
     if (visibility.view_options) {
       DrawViewOptionsButton(p, layout);
-      drew_right_action = true;
+      ImGui::SameLine(0.0f, action_gap);
     }
-    if (visibility.tools) {
-      if (drew_right_action) {
-        ImGui::SameLine(0.0f, action_gap);
-      }
-      p.draw_tools(/*in_overflow=*/false);
-      drew_right_action = true;
-    }
-    if (visibility.save_content) {
-      if (drew_right_action) {
-        ImGui::SameLine(0.0f, action_gap);
-      }
-      DrawSaveContentButton(p, layout);
-      drew_right_action = true;
-    }
-    if (visibility.panel_mode) {
-      if (drew_right_action) {
-        ImGui::SameLine(0.0f, action_gap);
-      }
-      if (workbench::DrawHeaderIconAction("PanelMode", ICON_MD_VIEW_QUILT,
-                                          layout.button_size,
-                                          kToolbarPanelWorkflowTooltip)) {
-        request_panel_mode = true;
-      }
-      drew_right_action = true;
-    }
-    if (visibility.overflow) {
-      if (drew_right_action) {
-        ImGui::SameLine(0.0f, action_gap);
-      }
-      request_panel_mode |= DrawToolbarOverflowMenu(p, layout, visibility);
-    }
+    request_panel_mode = DrawRoomToolsMenu(p, layout, visibility);
   }
   return request_panel_mode;
 }
