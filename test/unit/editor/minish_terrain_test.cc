@@ -1,6 +1,10 @@
 #include "app/editor/overworld/minish_terrain.h"
 
 #include <gtest/gtest.h>
+#include "absl/cleanup/cleanup.h"
+#include "app/editor/overworld/minish_canvas_controls.h"
+#include "imgui/imgui_internal.h"
+#include "rom/snes.h"
 #include "unique_temp_path.h"
 
 namespace yaze::editor {
@@ -192,6 +196,178 @@ TEST(MinishTerrainTest, ProjectSaveReopenPreservesPagesAndDisabledDrafts) {
     EXPECT_EQ(reopened.page()->look.dark, i == 3);
   }
   std::filesystem::remove(path);
+}
+
+TEST(MinishTerrainTest, ImGuiPaintSwitchUndoAndReopenKeepsAreaZeroIntact) {
+  // Match the Oracle native test fixture's area zero pointers. C1 borrows
+  // these same two streams. C0 is a new page with no source row.
+  std::vector<uint8_t> bytes(0x100000);
+  const int table = SnesToPc(0x108000);
+  bytes[table + 1] = bytes[table + 4] = 0x80;
+  bytes[table + 2] = 0x11;
+  bytes[table + 5] = 0x12;
+  for (int pc : {SnesToPc(0x118000), SnesToPc(0x128000)}) {
+    bytes[pc] = 0xe4;
+    bytes[pc + 1] = bytes[pc + 3] = 0xff;
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  zelda3::MinishArea shared{};
+  shared.map32_high_snes = rom.ReadLong(table).value();
+  shared.map32_low_snes = rom.ReadLong(table + 3).value();
+  const std::array<gfx::Tile32, 1> defs{gfx::Tile32(4, 5, 6, 7)};
+  const auto original = MinishTerrain::ReadNative(rom, shared, defs);
+  ASSERT_TRUE(original.ok());
+  ASSERT_EQ(original->tiles[0], 4);
+
+  auto* previous = ImGui::GetCurrentContext();
+  auto* context = ImGui::CreateContext();
+  ImGui::SetCurrentContext(context);
+  absl::Cleanup restore = [=] {
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(previous);
+  };
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(900, 800);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+  io.Fonts->AddFontDefault();
+  MinishTerrain draft;
+  int brush = 13, imports = 0;
+  bool painting = false;
+  std::string error;
+  ImVec2 picker, undo, create, origin, first_uv;
+  float row_height = 0;
+
+  // Real ImGui controls and draw commands, no GPU, window or ROM file.
+  auto frame = [&] {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(10, 10));
+    ImGui::SetNextWindowSize(ImVec2(800, 750));
+    ImGui::Begin("Minish", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PushID("MinishTerrain");
+    picker = ImGui::GetCursorScreenPos();
+    row_height = ImGui::GetTextLineHeightWithSpacing();
+    minish::DrawPagePicker(draft, painting, error);
+    undo = ImGui::GetCursorScreenPos();
+    minish::DrawHistory(draft);
+    if (!draft.page()) {
+      minish::DrawEmptyPage(
+          draft, rom, draft.index() == 1 ? &shared : nullptr,
+          [&]() -> const auto& {
+            ++imports;
+            return defs;
+          },
+          error);
+      create = ImGui::GetItemRectMin();
+    } else {
+      origin = ImGui::GetCursorScreenPos();
+      ImGui::InvisibleButton(
+          "##surface", ImVec2(512, 512),
+          ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+      auto* list = ImGui::GetWindowDrawList();
+      const int start = list->VtxBuffer.Size;
+      const minish::TileView view{
+          list, 17, 8192, 4096, origin, 1.f, ImGui::IsItemHovered(), false};
+      if (auto id = minish::DrawTiles(draft, view, painting, brush, nullptr))
+        brush = *id;
+      EXPECT_GE(list->VtxBuffer.Size - start, 32 * 32 * 4);
+      if (list->VtxBuffer.Size > start)
+        first_uv = list->VtxBuffer[start].uv;
+    }
+    ImGui::PopID();
+    ImGui::End();
+    ImGui::Render();
+  };
+  auto click = [&](ImVec2 pos, int button = 0) {
+    io.AddMousePosEvent(pos.x + 6, pos.y + 6);
+    frame();
+    io.AddMouseButtonEvent(button, true);
+    frame();
+    io.AddMouseButtonEvent(button, false);
+    frame();
+  };
+  auto switch_to_second = [&] {
+    click(picker);
+    frame();  // Allow the combo to finish sizing and positioning.
+    auto* popup = ImGui::FindWindowByName("##Combo_00");
+    ASSERT_TRUE(popup && popup->Active);
+    auto second = popup->DC.CursorStartPos;
+    second.y += row_height;
+    click(second);
+    EXPECT_EQ(draft.index(), 1);
+  };
+  frame();
+  click(create);
+  ASSERT_NE(draft.page(), nullptr);
+  frame();
+  click(origin);
+  ASSERT_EQ(draft.page()->tiles[0], 13);
+  EXPECT_FLOAT_EQ(first_uv.x, 5.f / 8);
+  EXPECT_FLOAT_EQ(first_uv.y, 16.f / 8192);
+  brush = 21;
+  // One fast stroke across four cells, a single undo after switching.
+  io.AddMousePosEvent(origin.x + 22, origin.y + 6);
+  frame();
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  frame();
+  io.AddMousePosEvent(origin.x + 70, origin.y + 6);
+  frame();
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  frame();
+  for (int i = 1; i <= 4; ++i)
+    ASSERT_EQ(draft.page()->tiles[i], 21);
+  switch_to_second();
+  ASSERT_EQ(draft.page(), nullptr);
+  click(undo);
+  ASSERT_EQ(draft.index(), 0);
+  ASSERT_NE(draft.page(), nullptr);
+  EXPECT_EQ(draft.page()->tiles[0], 13);
+  for (int i = 1; i <= 4; ++i)
+    EXPECT_EQ(draft.page()->tiles[i], 0);
+  click(origin, ImGuiMouseButton_Right);
+  EXPECT_EQ(brush, 13);
+
+  switch_to_second();
+  ASSERT_EQ(imports, 0);
+  click(create);  // Last button is Copy native page on C1.
+  ASSERT_NE(draft.page(), nullptr) << error;
+  EXPECT_EQ(imports, 1);
+  EXPECT_EQ(*draft.page(), *original);
+  frame();
+  EXPECT_FLOAT_EQ(first_uv.x, 4.f / 8);
+  click(origin);
+  ASSERT_EQ(draft.page()->tiles[0], 13);
+
+  const auto path = test::UniqueTempPath("minish-imgui", ".yaze");
+  absl::Cleanup remove_project = [&] {
+    std::filesystem::remove(path);
+  };
+  project::YazeProject project;
+  project.name = "Minish controls";
+  project.filepath = path.string();
+  project::ApplyCapabilityTier(Tier::kYazeExpanded, &project.feature_flags);
+  ASSERT_TRUE(draft.Prepare(&project).ok());
+  ASSERT_TRUE(project.Save().ok());
+  draft.Committed(&project);
+  ASSERT_FALSE(draft.dirty());
+  project::YazeProject reopened;
+  ASSERT_TRUE(reopened.Open(path.string()).ok());
+  ASSERT_TRUE(MinishTerrain::Available(&reopened, true));
+  ASSERT_TRUE(draft.Load(reopened.minish_terrain).ok());
+  frame();
+  ASSERT_NE(draft.page(), nullptr);
+  EXPECT_EQ(draft.page()->tiles[0], 13);
+  EXPECT_EQ(draft.page()->tiles[1], 0);
+  EXPECT_FALSE(draft.CanUndo());
+  switch_to_second();
+  ASSERT_NE(draft.page(), nullptr);
+  EXPECT_EQ(draft.page()->tiles[0], 13);
+  EXPECT_EQ(draft.page()->tiles[1], 5);
+  EXPECT_EQ(rom.vector(), bytes);
+  const auto reread = MinishTerrain::ReadNative(rom, shared, defs);
+  ASSERT_TRUE(reread.ok());
+  EXPECT_EQ(*reread, *original);
 }
 
 TEST(MinishTerrainTest, MalformedOrConflictingProjectCannotReplaceDraft) {
