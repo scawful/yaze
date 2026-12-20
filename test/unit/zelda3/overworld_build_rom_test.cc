@@ -183,6 +183,7 @@ TEST(OverworldRomBuildTest, RetailSingleTileSaveKeepsOneMiBAndAllOtherMaps) {
   ASSERT_TRUE(world.Load(&rom).ok());
   world.set_current_world(0);
   ASSERT_NE(world.GetTile(2, 2), 1);
+  const auto original = rom.vector();
   world.SetTile(2, 2, 1);
   const auto packed = world.CreateTile32Tilemap();
   ASSERT_TRUE(packed.ok()) << packed;
@@ -190,6 +191,13 @@ TEST(OverworldRomBuildTest, RetailSingleTileSaveKeepsOneMiBAndAllOtherMaps) {
   auto saved = world.SaveOverworldMaps();
   ASSERT_TRUE(saved.ok()) << saved;
   EXPECT_EQ(rom.size(), 0x100000u);
+  // The stock game's hand-authored transition and loading tables are
+  // independent of the compressed terrain.
+  EXPECT_TRUE(std::equal(original.begin() + 0x125EC, original.begin() + 0x128C4,
+                         rom.data() + 0x125EC));
+  EXPECT_TRUE(std::equal(original.begin() + 0x4C635,
+                         original.begin() + 0x4C635 + 160,
+                         rom.data() + 0x4C635));
   Rom cold;
   ASSERT_TRUE(cold.LoadFromData(rom.vector()).ok());
   GameData fresh;

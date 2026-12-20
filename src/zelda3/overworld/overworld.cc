@@ -2379,9 +2379,28 @@ absl::Status Overworld::SaveOverworldMaps() {
       OverworldLayoutOperation::kSerialize, -1, 0));
   util::logf("Saving Overworld Maps");
 
+  // Retail has hand-tuned transitions and special-world loading sizes.
+  // Do not regenerate those tables for a paint-only save. Size changes
+  // also update the parent/screen table eagerly, so compare the secondary
+  // size table written only by SaveLargeMaps as well.
+  const auto save_geometry = [this]() -> absl::Status {
+    if (cached_version_ != OverworldVersion::kVanilla ||
+        overworld_maps_.size() < kNumMapsPerWorld ||
+        rom_->size() < kOverworldMapSizeHighByte + kNumMapsPerWorld)
+      return SaveLargeMaps();
+    for (int i = 0; i < kNumMapsPerWorld; ++i) {
+      const bool large = overworld_maps_[i].is_large_map();
+      if ((*rom_)[kOverworldMapParentId + i] != overworld_maps_[i].parent() ||
+          (*rom_)[kOverworldMapSize + i] != (large ? 0x20 : 0x00) ||
+          (*rom_)[kOverworldMapSizeHighByte + i] != (large ? 0x03 : 0x01))
+        return SaveLargeMaps();
+    }
+    return absl::OkStatus();
+  };
+
   if (MapTilesUnchanged()) {
     util::logf("Overworld tiles unchanged; preserving compressed map pointers");
-    RETURN_IF_ERROR(SaveLargeMaps());
+    RETURN_IF_ERROR(save_geometry());
     StageSavedMapTiles();
     return absl::OkStatus();
   }
@@ -2414,7 +2433,7 @@ absl::Status Overworld::SaveOverworldMaps() {
   ASSIGN_OR_RETURN(auto plan, PlanOverworldTerrainSave(*rom_, storage, pages));
   ScopedRomTransaction transaction(*rom_);
   RETURN_IF_ERROR(ApplyOverworldTerrainSave(*rom_, plan));
-  RETURN_IF_ERROR(SaveLargeMaps());
+  RETURN_IF_ERROR(save_geometry());
   StageSavedMapTiles();
   transaction.Commit();
   return absl::OkStatus();
