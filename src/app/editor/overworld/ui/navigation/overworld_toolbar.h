@@ -59,6 +59,9 @@ class OverworldToolbar {
   ShortcutManager* shortcuts = nullptr;
 
   std::function<void(int)> on_world_changed;
+  std::function<bool()> can_open_minish;
+  std::function<bool()> minish_active;
+  std::function<void()> on_open_minish;
   std::function<void(int)> on_story_changed;
   std::function<void(EditingMode)> on_set_mode;
   std::function<void(EntityEditMode)> on_set_entity_mode;

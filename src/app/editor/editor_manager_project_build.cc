@@ -477,6 +477,7 @@ absl::Status EditorManager::SaveProjectImpl(
   core::GfxSheetSource* graphics_source = nullptr;
   GraphicsEditor* source_editor = nullptr;
   std::optional<core::GfxSheetSource::Plan> source_plan;
+  OverworldEditor* terrain_editor = nullptr;
   DungeonEditorV2* frame_editor = nullptr;
   std::vector<core::SourceArtifactUpdate> frame_updates;
   std::unique_ptr<PreparedRomSave> prepared_rom;
@@ -491,7 +492,7 @@ absl::Status EditorManager::SaveProjectImpl(
     if (dungeon) {
       ASSIGN_OR_RETURN(frame_updates, dungeon->PrepareFrameChanges());
     }
-    const auto* overworld = static_cast<OverworldEditor*>(
+    terrain_editor = static_cast<OverworldEditor*>(
         editors.GetExistingEditor(EditorType::kOverworld));
     const auto* message = static_cast<MessageEditor*>(
         editors.GetExistingEditor(EditorType::kMessage));
@@ -504,7 +505,8 @@ absl::Status EditorManager::SaveProjectImpl(
         (save_session->project_file_editor_state.initialized &&
          save_session->project_file_editor_state.modified) ||
         (dungeon && dungeon->HasIndependentProjectDraftChanges()) ||
-        (overworld && overworld->HasPendingProjectDraftChanges()) ||
+        (terrain_editor &&
+         terrain_editor->HasIndependentProjectDraftChanges()) ||
         (source_editor &&
          source_editor->HasIndependentPendingScratchChanges()) ||
         (message && message->HasUnpublishedMessageSourceChanges()))
@@ -574,6 +576,8 @@ absl::Status EditorManager::SaveProjectImpl(
   std::vector<std::string> save_warnings;
   if (source_plan) {
     auto candidate = current_project_;
+    if (terrain_editor)
+      RETURN_IF_ERROR(terrain_editor->PrepareMinishProjectSave(&candidate));
     ApplyProjectSaveSettings(&candidate, /*include_recent_files=*/true);
     candidate.graphics_sheets.source_spec_sha1 = source_plan->sha1;
     auto updates = source_plan->updates;

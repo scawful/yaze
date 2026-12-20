@@ -48,6 +48,8 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     editor_->blockset_canvas_.SetShowBuiltinContextMenu(false);
     editor_->blockset_selector_->SetHoverDetailProvider(
         [this](int tile_id) -> std::string {
+          if (editor_->MinishActive())
+            return "Minish terrain brush";
           if (tile_id < 0 ||
               tile_id >= static_cast<int>(tile16_usage_counts_.size())) {
             return {};
@@ -92,6 +94,44 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
         });
   }
 
+  if (editor_->MinishActive()) {
+    // Use the same picker, without any shared-definition write actions.
+    auto& picker = *editor_->blockset_selector_;
+    editor_->blockset_canvas_.ClearContextMenuItems();
+    picker.ClearDisplayOrder();
+    tile16_order_dirty_ = true;
+    ImGui::Text("Minish  $%02X", editor_->minish_->map_id());
+    if (!editor_->minish_->page()) {
+      ImGui::TextDisabled("Choose or create a page.");
+      return absl::OkStatus();
+    }
+    const auto ready = editor_->RefreshMinishAtlas();
+    if (!ready.ok()) {
+      ImGui::TextWrapped("%s", ready.message().data());
+      return absl::OkStatus();
+    }
+    const auto layout = gui::ResolveAdaptiveSheetLayout(
+        ImGui::GetContentRegionAvail().x, 16 * kTile16SelectorColumns,
+        16 * (zelda3::kNumTile16Individual / kTile16SelectorColumns),
+        tile16_scale_mode_, 0.25f, 4.0f,
+        gui::TileSelectorWidget::CurrentScrollbarSize());
+    picker.SetDisplayScale(layout.display_scale);
+    picker.SetSelectedTile(editor_->current_tile16_);
+    const bool filter_pick = picker.DrawFilterBar();
+    if (ImGui::BeginChild("##MinishTile16Grid")) {
+      const auto size = picker.GetGridContentSize();
+      const float scale = editor_->blockset_canvas_.global_scale();
+      editor_->blockset_canvas_.SetCanvasSize(
+          ImVec2(size.x / scale, size.y / scale));
+      auto result = picker.Render(editor_->minish_atlas_, true);
+      if (filter_pick || result.tile_clicked || result.selection_changed) {
+        editor_->ClearSelectionBrush();
+        editor_->current_tile16_ = picker.GetSelectedTileID();
+      }
+    }
+    ImGui::EndChild();
+    return absl::OkStatus();
+  }
   editor_->PrepareTile16UsageForSelector();
   editor_->UpdateBlocksetSelectorState();
   editor_->blockset_canvas_.ClearContextMenuItems();

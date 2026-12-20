@@ -258,6 +258,10 @@ void OverworldCanvasRenderer::DrawOverworldCanvas(bool show_tools) {
           }
         });
     editor_->NormalizeCurrentSelectionState();
+    if (editor_->MinishActive()) {
+      editor_->DrawMinishCanvas();
+      return;
+    }
     DrawAnnotationControls();
   }
   const OverworldCanvasLayout layout = editor_->GetCanvasLayout();
@@ -2620,6 +2624,10 @@ void OverworldCanvasRenderer::DrawEntityHoverTooltipForCanvas(
 }
 
 void OverworldCanvasRenderer::DrawMapProperties() {
+  if (editor_->MinishActive()) {
+    editor_->DrawMinishProperties();
+    return;
+  }
   if (editor_->IsProjectTerrainMap(editor_->current_map_)) {
     if (ImGui::BeginChild("OverworldSidebar", ImVec2(0, 0),
                           ImGuiChildFlags_None))

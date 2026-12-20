@@ -515,10 +515,12 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   static constexpr const char* kWorldShortcuts[] = {"overworld.world_light",
                                                     "overworld.world_dark",
                                                     "overworld.world_special"};
-  if (!tiny) {
-    if (unified_layout && on_set_unified_worlds) {
+  const bool show_minish = can_open_minish && can_open_minish();
+  const bool editing_minish = show_minish && minish_active && minish_active();
+  if (!tiny || editing_minish) {
+    if (!editing_minish && unified_layout && on_set_unified_worlds) {
       DrawUnifiedWorldVisibility(/*in_menu=*/false);
-    } else if (split_layout) {
+    } else if (!editing_minish && split_layout) {
       const bool lw_sw = is_split_lw_sw && is_split_lw_sw();
       if (ToolButton("LW|SW", "Set Left = Light World, Right = Special World",
                      lw_sw) &&
@@ -554,7 +556,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
           ImGui::SameLine(0, gui::ScaledPx(2.0f));
         }
         if (gui::ToggleButton(kWorldButtons[world_index],
-                              current_world == world_index,
+                              !editing_minish && current_world == world_index,
                               ImVec2(world_btn_w, 0.0f)) &&
             on_world_changed) {
           on_world_changed(world_index);
@@ -580,6 +582,18 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
         }
       }
     }
+  }
+  if (show_minish && (!tiny || editing_minish)) {
+    ImGui::SameLine(0, gui::ScaledPx(2.0f));
+    if (gui::ToggleButton("Minish", editing_minish) && !editing_minish &&
+        on_open_minish)
+      on_open_minish();
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "OverworldToolbar/world:minish", "button", ImGui::GetItemID());
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Minish World project terrain");
+    if (editing_minish || (minish_active && minish_active()))
+      return;
   }
   const bool inline_layout_toggle = avail >= gui::ScaledPx(820.0f);
   if (inline_layout_toggle && on_set_layout_mode) {
@@ -773,6 +787,8 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
           on_world_changed(world);
         }
       }
+      if (show_minish && ImGui::MenuItem("Minish World") && on_open_minish)
+        on_open_minish();
       ImGui::Separator();
     }
     if (tiny || !inline_layout_toggle) {

@@ -167,6 +167,7 @@ bool ItemSnapshotsEqual(const OverworldItemsSnapshot& lhs,
 }  // namespace
 
 OverworldEditor::~OverworldEditor() {
+  ResetMinish();
   ClearOverworldScratchUiState(this);
   ClearBrushBrowserUiState(this);
   RetireShapePresetThumbnails();
@@ -362,6 +363,15 @@ void OverworldEditor::Initialize() {
     }
     if (lyra_canvas_.entity_placement_active())
       show_entities_ = true;
+  };
+  toolbar_->can_open_minish = [this] {
+    return MinishAvailable();
+  };
+  toolbar_->on_open_minish = [this] {
+    EnterMinish();
+  };
+  toolbar_->minish_active = [this] {
+    return MinishActive();
   };
   toolbar_->on_world_changed = [this](int world) {
     SwitchToWorld(world);
@@ -979,6 +989,9 @@ absl::Status OverworldEditor::CheckRomReplacement(
 }
 
 absl::Status OverworldEditor::Load() {
+  if (minish_ && minish_->dirty())
+    return absl::FailedPreconditionError(
+        "Save the Minish terrain draft before reloading");
   gfx::ScopedTimer timer("OverworldEditor::Load");
   if (graphics_source_ && graphics_source_->any_dirty())
     return absl::FailedPreconditionError(
@@ -1054,6 +1067,7 @@ absl::Status OverworldEditor::Load() {
   graphics_source_open_ = false;
 
   // Clear undo/redo state when loading new ROM data
+  ResetMinish();
   current_paint_operation_.reset();
   undo_manager_.Clear();
   // Proposals were offered against the previous ROM data; accepting one
@@ -1331,6 +1345,8 @@ void OverworldEditor::RefreshMapsForSheetEdits() {
 
 absl::Status OverworldEditor::Update() {
   status_ = absl::OkStatus();
+  if (minish_active_ && !MinishAvailable())
+    LeaveMinish();
 
   // Safety check: Ensure ROM is loaded and graphics are ready
   if (!rom_ || !rom_->is_loaded()) {
@@ -1479,7 +1495,7 @@ absl::Status OverworldEditor::Update() {
   // ===========================================================================
   zelda3::GameEntity* hovered_entity =
       entity_renderer_ ? entity_renderer_->hovered_entity() : nullptr;
-  if (interaction_coordinator_) {
+  if (interaction_coordinator_ && !MinishActive()) {
     interaction_coordinator_->Update(hovered_entity);
   }
 
@@ -1502,6 +1518,7 @@ absl::Status OverworldEditor::PrepareProjectSave() {
   RETURN_IF_ERROR(FlushScratchPadIfDirty());
   RETURN_IF_ERROR(SaveShapePresetAssets());
   lyra_canvas_.FinishStroke(undo_manager_);
+  RETURN_IF_ERROR(PrepareMinishProjectSave(TerrainProject()));
   return lyra_canvas_.Save(TerrainProject(), overworld_);
 }
 
@@ -1540,6 +1557,7 @@ absl::Status OverworldEditor::SaveProjectTerrainAs(
     return absl::FailedPreconditionError(
         "Publish project graphics before Save Project As");
   lyra_canvas_.FinishStroke(undo_manager_);
+  RETURN_IF_ERROR(PrepareMinishProjectSave(project));
   return lyra_canvas_.SaveAs(project, project_path, overworld_);
 }
 
@@ -1602,6 +1620,7 @@ void OverworldEditor::SelectMapForEditing(int map_id, bool respect_pin) {
   if (map_id < 0 || map_id >= DisplayedMapCount()) {
     return;
   }
+  LeaveMinish();
   EnsureUnifiedWorldVisible(OverworldCanvasLayout::WorldForMap(map_id));
   if (IsSplitView()) {
     const int target_world = OverworldCanvasLayout::ClampedWorldForMap(map_id);
@@ -1702,6 +1721,7 @@ void OverworldEditor::PrimeWorldMaps(int world, bool process_texture_queue) {
 }
 
 void OverworldEditor::SwitchToWorld(int world) {
+  LeaveMinish();
   FinalizePaintOperation();
   lyra_canvas_.FinishStroke(undo_manager_);
   if (IsUnifiedCanvas()) {
@@ -2841,6 +2861,8 @@ absl::Status OverworldEditor::EditVanillaAreaGfxGroupSlot(int area_gfx_id,
 }
 
 absl::Status OverworldEditor::Undo() {
+  if (MinishActive() && minish_)
+    return minish_->Undo();
   // While the Annotate tool is on, Undo steps through annotation changes.
   // They have their own history and never touch map data.
   if (canvas_renderer_ && canvas_renderer_->annotation_tool().active())
@@ -2859,6 +2881,8 @@ absl::Status OverworldEditor::Undo() {
 }
 
 absl::Status OverworldEditor::Redo() {
+  if (MinishActive() && minish_)
+    return minish_->Redo();
   if (canvas_renderer_ && canvas_renderer_->annotation_tool().active())
     return canvas_renderer_->annotation_tool().Redo();
   FinishScratchEdit("Edit scratch layout");
@@ -3452,6 +3476,7 @@ void OverworldEditor::RequestTile16Selection(int tile_id) {
 }
 
 absl::Status OverworldEditor::Clear() {
+  ResetMinish();
   CancelScreenColorEdit();
   pending_entity_insertion_.reset();
   current_entity_ = nullptr;
@@ -3963,6 +3988,19 @@ bool OverworldEditor::Tile16MenuEnabled() const {
 void OverworldEditor::ContributeStatus(StatusBar* status_bar) {
   if (!status_bar)
     return;
+  if (MinishActive()) {
+    status_bar->SetCustomSegment(
+        "Map", absl::StrFormat("Minish $%02X", minish_->map_id()));
+    status_bar->SetCustomSegment("Tile16",
+                                 absl::StrFormat("0x%03X", current_tile16_));
+    status_bar->SetEditorMode("Minish terrain");
+    StatusBarSegmentOptions options;
+    options.on_click = [this] {
+      minish_canvas_.SetGlobalScale(1.f);
+    };
+    status_bar->SetZoom(minish_canvas_.global_scale(), std::move(options));
+    return;
+  }
   const auto& active_canvas = HoverOrActiveCanvas();
   int status_map = current_map_;
   int status_hover = hovered_map_;
