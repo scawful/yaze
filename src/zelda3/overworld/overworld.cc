@@ -2405,9 +2405,12 @@ absl::Status Overworld::SaveOverworldMaps() {
   storage.map_count = map_count;
   storage.stream_regions = {
       {kOverworldCompressedMapPos, 0x5FE70, "overworld bank0B streams"},
-      {0x60000, 0x6411F, "overworld bank0C streams"},
-      {kOverworldMapDataOverflow, kOverworldCompressedOverflowPos,
-       "overworld overflow streams"}};
+      {0x60000, 0x6411F, "overworld bank0C streams"}};
+  if (rom_->size() >= kOverworldCompressedOverflowPos) {
+    storage.stream_regions.push_back({kOverworldMapDataOverflow,
+                                      kOverworldCompressedOverflowPos,
+                                      "overworld overflow streams"});
+  }
   ASSIGN_OR_RETURN(auto plan, PlanOverworldTerrainSave(*rom_, storage, pages));
   ScopedRomTransaction transaction(*rom_);
   RETURN_IF_ERROR(ApplyOverworldTerrainSave(*rom_, plan));
@@ -2558,8 +2561,10 @@ std::vector<std::pair<uint32_t, uint32_t>> Overworld::GetProjectedWriteRanges()
   ranges.emplace_back(kOverworldCompressedMapPos,
                       kCompressedBank0bEnd);                          // Bank 0B
   ranges.emplace_back(kCompressedBank0cStart, kCompressedBank0cEnd);  // Bank 0C
-  ranges.emplace_back(kOverworldMapDataOverflow,
-                      kOverworldCompressedOverflowPos);  // Overflow Area
+  if (rom_ && rom_->size() >= kOverworldCompressedOverflowPos) {
+    ranges.emplace_back(kOverworldMapDataOverflow,
+                        kOverworldCompressedOverflowPos);
+  }
 
   return ranges;
 }
@@ -4424,7 +4429,7 @@ absl::Status Overworld::SaveAreaSizes() {
   util::logf("Saving V3 Area Sizes");
 
   // Check if this is a v3 ROM
-  uint8_t asm_version = (*rom_)[zelda3::OverworldCustomASMHasBeenApplied];
+  uint8_t asm_version = OverworldVersionHelper::GetAsmVersion(*rom_);
   if (asm_version < 3 || asm_version == 0xFF) {
     return absl::OkStatus();  // Not a v3 ROM, nothing to do
   }

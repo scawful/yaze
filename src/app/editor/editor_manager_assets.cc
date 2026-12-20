@@ -326,6 +326,8 @@ absl::Status EditorManager::EnsureGameDataLoaded() {
   }
 
   zelda3::LoadOptions graphics_options;
+  graphics_options.expand_rom =
+      false;  // Opening an editor must preserve ROM size.
   ASSIGN_OR_RETURN(graphics_options.overworld_palette_layout,
                    session->ResolveOverworldPaletteLayout());
   if (session->project_context &&
@@ -355,7 +357,6 @@ absl::Status EditorManager::EnsureGameDataLoaded() {
     if (!graphics_options.gfx_sheet_layout->explicit_layout)
       graphics_options.gfx_sheet_layout
           .reset();  // Keep legacy ROM decoding semantics.
-    graphics_options.expand_rom = false;
   }
   RETURN_IF_ERROR(
       zelda3::LoadGameData(session->rom, session->game_data, graphics_options));
@@ -501,6 +502,8 @@ absl::Status EditorManager::LoadAssets(uint64_t passed_handle) {
     return absl::FailedPreconditionError("No active ROM session");
   }
   zelda3::LoadOptions graphics_options;
+  graphics_options.expand_rom =
+      false;  // Opening an editor must preserve ROM size.
   ASSIGN_OR_RETURN(graphics_options.overworld_palette_layout,
                    current_session->ResolveOverworldPaletteLayout());
   RETURN_IF_ERROR(current_session->CheckPaletteBoundAssetReload(
@@ -529,7 +532,6 @@ absl::Status EditorManager::LoadAssets(uint64_t passed_handle) {
     if (!graphics_options.gfx_sheet_layout->explicit_layout)
       graphics_options.gfx_sheet_layout
           .reset();  // Keep legacy ROM decoding semantics.
-    graphics_options.expand_rom = false;
   } else if ((current_session->game_data.gfx_sheet_source ||
               (current_session->game_data.gfx_sheet_layout &&
                current_session->game_data.gfx_sheet_layout->explicit_layout))) {
@@ -715,6 +717,8 @@ absl::Status EditorManager::LoadAssetsLazy(uint64_t passed_handle) {
     return absl::FailedPreconditionError("No active ROM session");
   }
   zelda3::LoadOptions graphics_options;
+  graphics_options.expand_rom =
+      false;  // Opening an editor must preserve ROM size.
   ASSIGN_OR_RETURN(graphics_options.overworld_palette_layout,
                    current_session->ResolveOverworldPaletteLayout());
   RETURN_IF_ERROR(current_session->CheckPaletteBoundAssetReload(
@@ -745,7 +749,6 @@ absl::Status EditorManager::LoadAssetsLazy(uint64_t passed_handle) {
     if (!graphics_options.gfx_sheet_layout->explicit_layout)
       graphics_options.gfx_sheet_layout
           .reset();  // Keep legacy ROM decoding semantics.
-    graphics_options.expand_rom = false;
     RETURN_IF_ERROR(zelda3::LoadGameData(
         *current_rom, current_session->game_data, graphics_options));
     explicit_graphics_loaded = true;

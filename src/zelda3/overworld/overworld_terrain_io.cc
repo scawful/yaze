@@ -10,6 +10,7 @@
 #include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/transaction.h"
 #include "util/macro.h"
+#include "util/rom_hash.h"
 #include "zelda3/overworld/overworld_allocation.h"
 #include "zelda3/overworld/overworld_map.h"
 
@@ -87,8 +88,19 @@ absl::StatusOr<MapStreamScan> ReadPlane(const std::vector<uint8_t>& image,
   if (containing) {
     const size_t limit =
         std::min<uint32_t>(containing->end, (pc / 0x8000 + 1) * 0x8000);
-    auto scan = ScanMapStream(image.data(), limit, pc, 256);
-    if (!scan.error.empty() || !scan.terminated || scan.decoded_bytes != 256) {
+    // US retail map $47's high plane has two trailing bytes beyond
+    // the 16x16 page. Keep its entire span occupied, but compare only
+    // the cells the game uses. Never admit arbitrary overlong streams.
+    constexpr size_t kRetailLength = 199;
+    const bool retail_tail =
+        pc == 0x5D244 && pc + kRetailLength <= limit &&
+        util::CalculateCrc32(image.data() + pc, kRetailLength) == 0xE5E6FE20;
+    auto scan = ScanMapStream(image.data(), limit, pc, retail_tail ? 258 : 256);
+    if (retail_tail && scan.decoded_bytes == 258 &&
+        scan.compressed_bytes == kRetailLength) {
+      scan.decoded.resize(256);
+    }
+    if (!scan.error.empty() || !scan.terminated || scan.decoded.size() != 256) {
       return absl::FailedPreconditionError(absl::StrFormat(
           "Invalid terrain stream at 0x%06X: %s", pc, scan.error));
     }
@@ -408,7 +420,8 @@ absl::StatusOr<OverworldTerrainSavePlan> PlanTerrainSave(
                          }))
           return absl::FailedPreconditionError(
               "Initial terrain source stream must be read-only");
-        existing.try_emplace(scan.decoded, scan.pc);
+        if (scan.decoded_bytes == 256)
+          existing.try_emplace(scan.decoded, scan.pc);
         stream_sizes.emplace(scan.pc, scan.compressed_bytes);
         old = std::move(scan);
       }
@@ -427,6 +440,13 @@ absl::StatusOr<OverworldTerrainSavePlan> PlanTerrainSave(
   }
   std::map<Plane, uint32_t> placements;
   for (const auto& request : requests) {
+    // Preserve the retail tail in place without sharing it with other pages.
+    if (request.old && request.old->decoded_bytes > 256 &&
+        request.old->decoded == request.wanted) {
+      std::fill_n(occupied.begin() + request.old->pc,
+                  request.old->compressed_bytes, true);
+      continue;
+    }
     auto match = existing.find(request.wanted);
     if (match == existing.end())
       continue;

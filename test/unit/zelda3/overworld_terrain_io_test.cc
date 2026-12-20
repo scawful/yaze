@@ -464,6 +464,23 @@ TEST_F(OverworldTerrainIoTest,
   EXPECT_EQ(rom.vector(), before);
 }
 
+TEST_F(OverworldTerrainIoTest, RejectsOtherOverlongStreamsAtRetailAddress) {
+  MakeRom(160);
+  storage.stream_regions.push_back({0x5D244, 0x5D400, "retail slot"});
+  auto data = rom.vector();
+  PutPointer(&data, storage.high_table_pc + 0x47 * 3, 0x5D244);
+  // Byte fill of 258 zeroes and a terminator.
+  data[0x5D244] = 0xE5;
+  data[0x5D245] = 1;
+  data[0x5D246] = 0;
+  data[0x5D247] = 0xFF;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  const auto plan = PlanOverworldTerrainSave(rom, storage, pages);
+  ASSERT_FALSE(plan.ok());
+  EXPECT_NE(plan.status().message().find("Invalid terrain stream"),
+            std::string::npos);
+}
+
 TEST_F(OverworldTerrainIoTest, NoOpPreservesExactPointersAndDirtyState) {
   MakeRom(160);
   const auto before = rom.vector();
