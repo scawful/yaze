@@ -42,6 +42,7 @@
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/panel_splitter.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "app/platform/sdl_compat.h"
@@ -1072,15 +1073,60 @@ void PixelEditorPanel::DrawFocusedTileEdit() {
   const auto& style = ImGui::GetStyle();
   const float font = ImGui::GetFontSize();
   const ImVec2 avail = ImGui::GetContentRegionAvail();
-  const float caption_h = ImGui::GetFrameHeightWithSpacing() * 2.0f;
+  const auto& context = *state_->source_context;
+  const bool has_assembled =
+      !context.pattern_cells.empty() && context.pattern_width > 0;
+  // Give the map the full height. Store ratios per editor window so changing
+  // tile or resizing the dock keeps the artist's preferred balance.
+  const float grip = std::max(8.0f, std::ceil(font * 0.65f));
+  const float width = std::max(3.0f, avail.x - grip * (has_assembled ? 2 : 1));
   const float pad = style.WindowPadding.x * 2.0f + 2.0f;
-  const float tile_budget_w = std::max(1.0f, avail.x * 0.46f - pad);
-  const float cell = focused_tile::CellSizeFor(
-      tile_budget_w, std::max(1.0f, avail.y - caption_h - pad), 16.0f, 72.0f);
-  const float left_w = cell * focused_tile::kTileSize + pad;
+  const float min_source = std::min(width * 0.32f, 128.0f + pad);
+  const float min_tile =
+      has_assembled ? std::min(width * 0.2f, 112.0f + pad) : 0.0f;
+  const float min_map = std::min(width * 0.36f, 208.0f + pad);
+  auto* storage = ImGui::GetStateStorage();
+  const auto source_id = ImGui::GetID("##SourceFraction");
+  const auto tile_id = ImGui::GetID("##AssembledFraction");
+  const float source_default = has_assembled ? 0.29f : 0.35f;
+  const float tile_default = 0.20f;
+  const float left_w = std::clamp(
+      std::floor(width * storage->GetFloat(source_id, source_default)),
+      min_source, width - min_map - min_tile);
+  const float tile_w =
+      has_assembled
+          ? std::clamp(
+                std::floor(width * storage->GetFloat(tile_id, tile_default)),
+                min_tile, std::max(min_tile, width - left_w - min_map))
+          : 0.0f;
+  const float height = std::max(1.0f, avail.y);
+  auto divider = [&](const char* id, ImGuiID key, float pane, float minimum,
+                     float maximum, float initial) {
+    ImGui::SameLine(0.0f, 0.0f);
+    gui::VerticalPanelSplitterOptions options;
+    options.width = grip;
+    options.hit_slop = 0.0f;
+    options.reset_value = width * initial;
+    options.show_width_tooltip = false;
+    const auto result = gui::DrawVerticalPanelSplitter(
+        id, height, &pane, minimum, std::max(minimum, maximum), options);
+    if (result.reset_requested) {
+      storage->SetFloat(key, initial);
+    } else if (result.dragging || result.cancelled) {
+      storage->SetFloat(key, pane / width);
+    }
+    if (result.hovered && !result.active) {
+      ImGui::SetTooltip("%s", tr("Drag to resize. Double-click to reset."));
+    }
+    ImGui::SameLine(0.0f, 0.0f);
+  };
 
-  ImGui::BeginChild("##FocusedSource", ImVec2(left_w, 0),
+  ImGui::BeginChild("##FocusedSource", ImVec2(left_w, height),
                     ImGuiChildFlags_Borders);
+  const ImVec2 source = ImGui::GetContentRegionAvail();
+  const float cell = focused_tile::CellSizeFor(
+      source.x, source.y - 5.0f * ImGui::GetTextLineHeightWithSpacing(), 1.0f,
+      96.0f);
   ImGui::TextUnformatted(tr("Source tile (edit here)"));
   DrawFocusedTileCanvas(cell);
   {
@@ -1107,20 +1153,20 @@ void PixelEditorPanel::DrawFocusedTileEdit() {
     }
   }
   ImGui::EndChild();
-  ImGui::SameLine();
-
-  ImGui::BeginChild("##FocusedAssembled", ImVec2(0, 0),
-                    ImGuiChildFlags_Borders);
-  const ImVec2 right_avail = ImGui::GetContentRegionAvail();
-  const auto& context = *state_->source_context;
-  const bool has_assembled =
-      !context.pattern_cells.empty() && context.pattern_width > 0;
+  divider("##ResizeSource", source_id, left_w, min_source,
+          width - tile_w - min_map, source_default);
   if (has_assembled) {
+    ImGui::BeginChild("##FocusedAssembled", ImVec2(tile_w, height),
+                      ImGuiChildFlags_Borders);
     ImGui::TextUnformatted(tr("Live assembled tile"));
-    DrawFocusedAssembled(right_avail.x - style.WindowPadding.x * 2.0f,
-                         std::max(8 * font, right_avail.y * 0.40f));
-    ImGui::Separator();
+    const ImVec2 area = ImGui::GetContentRegionAvail();
+    DrawFocusedAssembled(area.x, area.y);
+    ImGui::EndChild();
+    divider("##ResizeAssembled", tile_id, tile_w, min_tile,
+            width - left_w - min_map, tile_default);
   }
+  ImGui::BeginChild("##FocusedContext", ImVec2(0, height),
+                    ImGuiChildFlags_Borders);
   ImGui::TextUnformatted(tr("Live in context"));
   const auto& draw =
       focused_source_preview_ ? focused_source_preview_ : draw_source_preview_;
