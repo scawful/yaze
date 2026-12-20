@@ -14,6 +14,7 @@
 #include "app/editor/editor_manager.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
@@ -400,7 +401,10 @@ void UiFrictionReporter::DrawScenePopup() {
       "%s", report_.screenshot_error.empty()
                 ? tr("Saves the note and full Yaze screenshot locally.")
                 : report_.screenshot_error.c_str());
-  ImGui::TextWrapped("%s", root_.string().c_str());
+  if (ImGui::SmallButton(tr("Copy reports folder"))) {
+    ImGui::SetClipboardText(root_.string().c_str());
+  }
+  ImGui::SetItemTooltip("%s", root_.string().c_str());
   bool ready = false;
 #ifdef YAZE_HAS_AGENT_DESK_UI
   auto* ui = editor_manager_->GetAgentUiController();
@@ -430,6 +434,7 @@ void UiFrictionReporter::DrawScenePopup() {
   bool ask = false;
   if (ready) {
     ask = gui::PrimaryButton(tr("Ask agent"));
+    gui::AutoRegisterLastItem("button", "Ask agent");
     ImGui::SameLine();
   }
   bool save = ImGui::Button(tr("Save locally"));
@@ -520,16 +525,17 @@ void UiFrictionReporter::Send(bool ask_agent) {
             save("response.md",
                  turn.response ? turn.response->text_response : turn.error);
         if (alive.expired())
-          return;
+          return false;
         if (!written)
           toasts_.Show(tr("Could not save agent reply"), ToastType::kWarning);
         // Scene reports can only offer the locally generated review packet.
         turn.native_actions.clear();
-        if (!turn.response ||
-            session != editor_manager_->GetCurrentSessionId() ||
+        if (session != editor_manager_->GetCurrentSessionId() ||
             scene.project != editor_manager_->GetCurrentProject()->filepath ||
             scene.loaded_rom_hash != editor_manager_->GetCurrentRomHash())
-          return;
+          return false;
+        if (!turn.response)
+          return true;
         for (const auto& block :
              ParseAgentResponseBlocks(turn.response->text_response)) {
           if (block.kind != AgentResponseBlockKind::kCodeBlock ||
@@ -541,7 +547,7 @@ void UiFrictionReporter::Send(bool ask_agent) {
             toasts_.Show(tr("Could not stage the suggested change. See the "
                             "agent reply."),
                          ToastType::kWarning);
-            return;
+            return true;
           }
           AgentReviewActionChip chip;
           chip.command = "proposal.load";
@@ -550,8 +556,9 @@ void UiFrictionReporter::Send(bool ask_agent) {
                            ? tr("Show room marker")
                            : tr("Review tiles");
           turn.native_actions.push_back(std::move(chip));
-          return;
+          return true;
         }
+        return true;
       });
       ui->ShowChatHistory();
       message = tr("Report saved. Check Agent Chat for the result.");

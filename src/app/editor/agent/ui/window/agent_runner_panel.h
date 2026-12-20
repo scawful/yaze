@@ -221,7 +221,9 @@ class AgentRunnerView {
   void ClearSeededContext();
 
   // Launches a non-blocking prompt execution on the selected backend.
-  using RunCompletion = std::function<void(AgentRunnerTurn&)>;
+  // Reports run without chat history. Return false if the active session
+  // changed and the finished turn should stay out of its transcript.
+  using RunCompletion = std::function<bool(AgentRunnerTurn&)>;
   void StartRunAsync(RunCompletion completion = {});
   void CancelRun();
   bool TryHandleSlashCommand(std::string_view prompt);

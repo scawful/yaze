@@ -1240,14 +1240,20 @@ void AgentRunnerView::PollAsyncResults() {
     if (response.has_value()) {
       turn.native_actions = ExtractNativeActionsFromAgentResponse(*response);
       turn.response = *response;
+    } else {
+      turn.error = error;
+    }
+    if (auto completed = std::exchange(active_completion_, {})) {
+      if (!completed(turn)) {
+        active_run_prompt_.clear();
+        return;
+      }
+    }
+    if (response) {
       last_response_ = std::move(response);
       last_error_.clear();
     } else {
-      turn.error = error;
       last_error_ = std::move(error);
-    }
-    if (auto completed = std::exchange(active_completion_, {})) {
-      completed(turn);
     }
     history_.push_back(std::move(turn));
     active_run_prompt_.clear();

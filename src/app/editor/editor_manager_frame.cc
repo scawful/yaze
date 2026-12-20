@@ -20,6 +20,7 @@
 #include "app/editor/system/shortcut_manager.h"
 #include "app/gfx/debug/performance/performance_dashboard.h"
 #include "app/gui/animation/animator.h"
+#include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
 #include "app/platform/timing.h"
 #include "app/testing/test_manager.h"
@@ -832,6 +833,18 @@ void EditorManager::DrawMainMenuBar() {
             });
       }
       menu_orchestrator_->BuildMainMenu();
+      // Keep one report action available in layouts without the status bar.
+      if (!status_bar_.IsEnabled() && ui_coordinator_ && current_editor_ &&
+          GetCurrentRom() && GetCurrentRom()->is_loaded() &&
+          (current_editor_->type() == EditorType::kDungeon ||
+           current_editor_->type() == EditorType::kOverworld)) {
+        if (ImGui::SmallButton(ICON_MD_FLAG " Report")) {
+          ui_coordinator_->ui_friction_reporter().BeginSceneReport(
+              SessionHasPendingUnsavedWork(GetCurrentSessionIndex()));
+        }
+        gui::AutoRegisterLastItem("button", "Report");
+        ImGui::SetItemTooltip("Report this room or map with a screenshot");
+      }
       if (beta)
         beta->Draw(*this);
     }

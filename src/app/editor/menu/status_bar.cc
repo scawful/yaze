@@ -9,6 +9,7 @@
 #include "app/editor/events/core_events.h"
 #include "app/editor/system/editor_registry.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/font_roles.h"
