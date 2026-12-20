@@ -1,8 +1,10 @@
 #include "app/editor/overworld/painting/tile_painting_manager.h"
 #include "app/editor/overworld/live_proposal.h"
+#include "app/editor/overworld/overworld_undo_actions.h"
 #include "app/editor/overworld/painting/tile_brush_preview.h"
 #include "app/editor/overworld/shape_presets.h"
 #include "app/editor/overworld/ui/tiles/shape_presets_view.h"
+#include "app/editor/registry/undo_manager.h"
 
 #include <algorithm>
 #include <chrono>
@@ -1561,6 +1563,70 @@ TEST_P(TilePaintingManagerZoomGestureTest,
 INSTANTIATE_TEST_SUITE_P(ZoomLevels, TilePaintingManagerZoomGestureTest,
                          ::testing::Values(0.5f, 0.75f, 1.0f, 1.5f, 2.0f,
                                            3.0f));
+
+TEST_F(TilePaintingManagerGestureTest,
+       FullPageSkyAndWaterStayInsideOneSyntheticPageThroughHistory) {
+  // This fixture has no project or cartridge. Exercise the normal stamp path,
+  // not the formation checker (which requires a one-cell border).
+  canvas_.SetCanvasSize(ImVec2(2048, 2048));
+  SetView(1.0f, ImVec2(448, 448));
+  InitializeMapBitmap(9);
+  blockset_.map_size = {8, 128};
+  std::vector<uint8_t> atlas(128 * 2048);
+  for (int id : {0x128, 0x2C3}) {
+    for (int y = 0; y < 16; ++y) {
+      const int off = (id / 8 * 16 + y) * 128 + id % 8 * 16;
+      std::fill_n(atlas.begin() + off, 16, id == 0x128 ? 3 : 7);
+    }
+  }
+  blockset_.atlas.Create(128, 2048, 8, atlas);
+  auto& grid = overworld_->mutable_map_tiles()->light_world;
+  const auto before = grid;
+  auto sky = grid;
+  auto water = grid;
+  for (int x = 32; x < 64; ++x)
+    for (int y = 32; y < 64; ++y) {
+      sky[x][y] = 0x128;
+      water[x][y] = 0x2C3;
+    }
+  UndoManager history;
+  const auto stamp = [&](int id, int color) {
+    undo_points_.clear();
+    const int prior = finalize_count_;
+    manager_->SetSelectionBrush({32, 32, std::vector<int>(1024, id)});
+    Frame(AtWorld(520, 520));
+    ExpectPreview(512, 512, 1008, 1008);
+    EXPECT_TRUE(undo_points_.empty());
+    ClickWorld(520, 520);
+    ASSERT_EQ(undo_points_.size(), 1024u);
+    ASSERT_EQ(finalize_count_, prior + 1);
+    std::vector<OverworldTileChange> changes;
+    for (const auto& [map, world, x, y, old] : undo_points_) {
+      ASSERT_EQ(map, 9);
+      ASSERT_EQ(world, 0);
+      changes.push_back({x, y, old, grid[x][y]});
+    }
+    const auto& pixels = (*maps_)[9].vector();
+    ASSERT_EQ(pixels.size(), 512u * 512u);
+    EXPECT_TRUE(std::all_of(pixels.begin(), pixels.end(),
+                            [color](auto pixel) { return pixel == color; }));
+    history.Push(std::make_unique<OverworldTilePaintAction>(
+        9, 0, std::move(changes), overworld_.get(), std::function<void()>{},
+        std::function<void(int)>{}, false));
+  };
+  stamp(0x128, 3);
+  ASSERT_EQ(grid, sky);
+  stamp(0x2C3, 7);
+  ASSERT_EQ(grid, water);
+  ASSERT_TRUE(history.Undo().ok());
+  EXPECT_EQ(grid, sky);
+  ASSERT_TRUE(history.Undo().ok());
+  EXPECT_EQ(grid, before);
+  ASSERT_TRUE(history.Redo().ok());
+  EXPECT_EQ(grid, sky);
+  ASSERT_TRUE(history.Redo().ok());
+  EXPECT_EQ(grid, water);
+}
 
 TEST_F(TilePaintingManagerGestureTest,
        StampAcrossFourScreensWritesEachDestinationBitmapAndUndoMap) {

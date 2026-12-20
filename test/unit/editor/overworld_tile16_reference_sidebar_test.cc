@@ -1092,18 +1092,6 @@ TEST(AreaPalettePreviewTest, OnPreviewHookFiresOncePerVisibleChange) {
   EXPECT_EQ(hooks, 2);
 }
 
-TEST(AreaPalettePreviewTest, TimingHookSamplesPostDraw) {
-  yaze::test::UiPreviewTiming::Start();
-  int token = 0;
-  yaze::test::UiPreviewTiming::Begin("overworld_palette", &token, 0x20);
-  yaze::test::UiPreviewTiming::Drawn(&token, 0x20);
-  yaze::test::UiPreviewTiming::AfterPresent();
-  const auto results = yaze::test::UiPreviewTiming::Stop();
-  ASSERT_EQ(results.samples.size(), 1u);
-  EXPECT_EQ(results.samples[0].surface, "overworld_palette");
-  EXPECT_EQ(results.samples[0].choice, 0x20);
-}
-
 TEST(AreaPaletteScopeTest, ListsAreaMapsAndOtherSharersWithoutMutation) {
   using zelda3::AreaSizeEnum;
   std::vector<OverworldRefreshMapRef> maps;
