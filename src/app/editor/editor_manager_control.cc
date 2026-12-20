@@ -1163,11 +1163,19 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
       const int map_id = RequireStrictIntArg(body, "map_id");
       const auto tile_x = OptionalStrictIntArg(body, "tile_x");
       const auto tile_y = OptionalStrictIntArg(body, "tile_y");
+      const auto tile16 = OptionalStrictIntArg(body, "tile16_id");
+      const auto quadrant = OptionalStrictIntArg(body, "quadrant");
       const std::string mode_str = body.value("mode", std::string("workbench"));
       const std::string placement_str =
           body.value("placement", std::string("docked"));
       if (map_id < 0 || map_id > 0xBF) {
         fail(400, "map_id must be in 0..191 (0x00..0xBF)");
+      } else if (tile16.has_value() != quadrant.has_value() ||
+                 (tile16 && (*tile16 < 0 || *tile16 > 0xffff || *quadrant < 0 ||
+                             *quadrant > 3 || mode_str != "workbench"))) {
+        fail(400,
+             "Edit Graphics requires a Tile16 ID and quadrant 0..3 in "
+             "workbench mode");
       } else if (tile_x.has_value() != tile_y.has_value()) {
         fail(400, "tile_x and tile_y must be provided together");
       } else if ((mode_str != "workbench" && mode_str != "focused") ||
@@ -1254,6 +1262,19 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             window_manager_.OpenWindow(sid, "overworld.canvas");
             if (!window_manager_.IsWindowOpen("overworld.canvas")) {
               fail(422, "Overworld canvas did not open");
+            }
+          }
+          if (response["status"] == "ok" && tile16) {
+            // Resolve the source sheet, flips and palette from this map just
+            // as the Tile16 editor does. Never restore a stale sheet index.
+            const auto opened =
+                overworld->OpenGraphicsForTile16Quadrant(*tile16, *quadrant);
+            if (!opened.ok()) {
+              fail(absl::IsInvalidArgument(opened) ? 400 : 422,
+                   std::string(opened.message()));
+            } else {
+              response["tile16_id"] = *tile16;
+              response["quadrant"] = *quadrant;
             }
           }
           if (response["status"] == "ok") {
