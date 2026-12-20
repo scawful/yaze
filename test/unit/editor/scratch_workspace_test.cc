@@ -30,6 +30,22 @@ namespace yaze::editor {
 
 class OverworldScratchTestPeer {
  public:
+  static void Seed(OverworldEditor& e) {
+    if (!e.tile_painting_)
+      e.InitTilePaintingManager();
+    auto& book = e.scratch_workspace_;
+    ASSERT_TRUE(book.Stamp({4, 1, {1, 2, 3, 4}}, 0, 0).ok());
+    for (int i = 0; i < 2; ++i) {
+      ScratchPatternAnnotation a;
+      a.name = i ? "Salmon" : "Willow";
+      a.x = i * 2;
+      a.y = 0;
+      a.width = 2;
+      a.height = 1;
+      ASSERT_TRUE(book.AddPattern(a).ok());
+    }
+    ASSERT_TRUE(e.RebuildScratchBitmapFromTileData().ok());
+  }
   static absl::Status Load(OverworldEditor& editor,
                            const std::filesystem::path& path) {
     const auto status = editor.scratch_workspace_.Load(path);
@@ -377,6 +393,22 @@ TEST_F(ScratchWorkspaceFileTest,
 
 class ScratchWorkspaceUiTest : public ScratchWorkspaceFileTest {
  protected:
+  float width_ = 1100;
+  void click(const char* label) {
+    auto& reg = gui::WidgetIdRegistry::Instance();
+    auto paths = reg.FindWidgets(std::string("*") + label + "*");
+    ASSERT_EQ(paths.size(), 1u) << label;
+    const auto w = reg.GetWidgetInfo(paths[0]);
+    ASSERT_TRUE(w && w->visible && w->enabled && w->bounds.valid);
+    auto b = w->bounds;
+    ImVec2 mid((b.min_x + b.max_x) / 2, (b.min_y + b.max_y) / 2);
+    ASSERT_LT(mid.x, 10 + width_);
+
+    Frame(mid);
+    Frame(mid, true);
+    Frame(mid);
+    Frame({-100, -100});
+  }
   void SetUp() override {
     ScratchWorkspaceFileTest::SetUp();
     gfx::Arena::Get().ClearTextureQueue();
@@ -417,7 +449,7 @@ class ScratchWorkspaceUiTest : public ScratchWorkspaceFileTest {
     }
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(1100, 950), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(width_, 950), ImGuiCond_Always);
     ImGui::Begin("ScratchMouseHost", nullptr,
                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse);
@@ -437,6 +469,63 @@ class ScratchWorkspaceUiTest : public ScratchWorkspaceFileTest {
   }
   std::unique_ptr<OverworldEditor> editor_;
 };
+
+TEST_F(ScratchWorkspaceUiTest, TwoBrushesAndExplicitPickPreserveLayout) {
+  using Peer = OverworldScratchTestPeer;
+  Peer::Seed(*editor_);
+  const auto original = Peer::State(*editor_);
+  width_ = 375;
+  Frame({-100, -100});
+  Frame({-100, -100});
+  click("Willow");
+  ASSERT_NE(Peer::SelectionBrush(*editor_), nullptr);
+  EXPECT_EQ(Peer::SelectionBrush(*editor_)->tile_ids, (std::vector<int>{1, 2}));
+  click("Salmon");
+  ASSERT_NE(Peer::SelectionBrush(*editor_), nullptr);
+  EXPECT_EQ(Peer::SelectionBrush(*editor_)->tile_ids, (std::vector<int>{3, 4}));
+  editor_->RequestTile16Selection(Peer::CurrentTile(*editor_));
+  Frame({-100, -100});
+  EXPECT_EQ(Peer::SelectionBrush(*editor_), nullptr);
+  click("ScratchLayoutToggle");
+  click("ScratchLayoutToggle");
+  click("Willow");
+  ASSERT_NE(Peer::SelectionBrush(*editor_), nullptr);
+  EXPECT_EQ(Peer::SelectionBrush(*editor_)->tile_ids, (std::vector<int>{1, 2}));
+  EXPECT_EQ(Peer::State(*editor_), original);
+}
+
+TEST_F(ScratchWorkspaceUiTest, ResizeSidebarPaintPickAndUndo) {
+  width_ = 350;
+  Frame({-100, -100});
+  Frame({-100, -100});
+  click("ScratchLayoutToggle");
+  for (float width : {350.f, 425.f, 510.f, 1100.f, 385.f}) {
+    SCOPED_TRACE(width);
+    width_ = width;
+    Frame({-100, -100});
+    Frame({-100, -100});
+    auto cell = OverworldScratchTestPeer::CellCenter(*editor_, 1, 0);
+    ASSERT_GT(cell.x, 10);
+    ASSERT_LT(cell.x, 10 + width);
+    ASSERT_GT(cell.y, 10);
+    ASSERT_LT(cell.y, 960);
+    OverworldScratchTestPeer::SetCurrentTile(*editor_, 7);
+    Frame(cell);
+    Frame(cell, true);
+    Frame(cell);
+    ASSERT_EQ(
+        OverworldScratchTestPeer::State(*editor_).pages.front().tile_data[1][0],
+        7);
+    OverworldScratchTestPeer::SetCurrentTile(*editor_, 3);
+    Frame(cell, false, true);
+    Frame(cell);
+    EXPECT_EQ(OverworldScratchTestPeer::CurrentTile(*editor_), 7);
+    ASSERT_TRUE(editor_->Undo().ok());
+    ASSERT_EQ(
+        OverworldScratchTestPeer::State(*editor_).pages.front().tile_data[1][0],
+        0);
+  }
+}
 
 TEST_F(ScratchWorkspaceUiTest,
        RealMousePaintDragAndPickUseScrolledScaledCanvas) {

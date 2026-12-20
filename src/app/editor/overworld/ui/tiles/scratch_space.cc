@@ -2251,7 +2251,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     }
     return line;
   };
-  float footer_h = 0.0f;
+  // EndChild adds item spacing before the always-visible Details header.
+  float footer_h = GetFrameHeight() + GetStyle().ItemSpacing.y;
   if (!canvas_page.patterns.empty()) {
     const float gap = gui::ScaledPx(4.0f);
     int rows = 1;
