@@ -100,10 +100,10 @@ inline Status Describe(const std::string& version, bool draft, bool building,
             "The build receipt does not verify this Run cartridge. Rebuild the "
             "project."};
   if (!run_error.empty())
-    return {prefix + (run_error == "Build the project before running its output"
-                          ? "Build in Yaze"
-                          : "Check Run"),
-            run_error};
+    return {prefix + "Save matched, Run blocked",
+            "This cartridge was built from your saved ROM. Yaze cannot launch "
+            "it yet. " +
+                run_error};
   return {prefix + "Edits included",
           "Run matches your saved ROM and passed Yaze’s Run checks.", true};
 }
