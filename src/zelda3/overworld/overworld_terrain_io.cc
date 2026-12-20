@@ -276,7 +276,10 @@ absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
       while (overflow_definitions->size() % 4)
         overflow_definitions->emplace_back(0, 0, 0, 0);
     }
-    return absl::ResourceExhaustedError("Tile32 dictionary is full");
+    return absl::ResourceExhaustedError(
+        absl::StrFormat("Tile32 dictionary full (%zu unique patterns, %zu "
+                        "slots). Reuse a 2x2 tile pattern or expand a copy.",
+                        unique.size(), definition_capacity));
   }
   OverworldTile32Packing plan;
   std::map<uint64_t, uint16_t> ids;
@@ -355,9 +358,69 @@ absl::Status CheckNativeStorage(const Rom& rom,
 }  // namespace
 
 namespace {
+// Retail has almost no slack, and changing a shared page needs a whole
+// additional stream. Find a minimum-length LC_LZ2 encoding for one 256-byte
+// plane. The suffix cost includes the terminator. Copy offsets are big endian.
+Plane PackRetailPlane(const Plane& data) {
+  constexpr int n = 256;
+  struct Choice {
+    int cost, command, length, offset;
+  };
+  std::array<Choice, n + 1> best{};
+  best[n].cost = 1;
+  for (int i = n - 1; i >= 0; --i) {
+    best[i].cost = n + 4;
+    auto consider = [&](int command, int len, int payload, int offset = 0) {
+      const int cost = (len > 32 ? 2 : 1) + payload + best[i + len].cost;
+      if (cost < best[i].cost)
+        best[i] = {cost, command, len, offset};
+    };
+    for (int len = 1; i + len <= n; ++len)
+      consider(0, len, len);
+    for (int j = i; j < n && data[j] == data[i]; ++j)
+      consider(1, j - i + 1, 1);
+    for (int j = i + 1; j < n && data[j] == data[i + ((j - i) & 1)]; ++j)
+      consider(2, j - i + 1, 2);
+    for (int j = i; j < n && data[j] == static_cast<uint8_t>(data[i] + j - i);
+         ++j)
+      consider(3, j - i + 1, 1);
+    // Forward copies permit overlap. Shorter matches already examined at
+    // another offset have the same cost and need not be retried.
+    int longest = 2;
+    for (int start = 0; start < i; ++start) {
+      int len = 0;
+      while (i + len < n && data[start + len] == data[i + len])
+        ++len;
+      while (longest < len)
+        consider(4, ++longest, 2, start);
+    }
+  }
+  Plane result;
+  for (int i = 0; i < n;) {
+    const auto& c = best[i];
+    if (c.length > 32) {
+      result.push_back(0xE0 | (c.command << 2));
+      result.push_back(c.length - 1);
+    } else {
+      result.push_back((c.command << 5) | (c.length - 1));
+    }
+    if (c.command == 4) {
+      result.push_back(0);
+      result.push_back(c.offset);
+    } else {
+      const int count = c.command == 0 ? c.length : (c.command == 2 ? 2 : 1);
+      result.insert(result.end(), data.begin() + i, data.begin() + i + count);
+    }
+    i += c.length;
+  }
+  result.push_back(0xFF);
+  return result;
+}
+
 absl::StatusOr<OverworldTerrainSavePlan> PlanTerrainSave(
     const Rom& rom, const OverworldTerrainStorage& storage,
-    std::span<const OverworldTerrainPage> pages, bool initial_import) {
+    std::span<const OverworldTerrainPage> pages, bool initial_import,
+    bool compact = false) {
   RETURN_IF_ERROR(rom.CheckLayoutSaveable());
   if (initial_import) {
     if (rom.InspectLyraLayout().presence != rom::LyraLayoutPresence::kAbsent ||
@@ -458,18 +521,36 @@ absl::StatusOr<OverworldTerrainSavePlan> PlanTerrainSave(
     std::fill_n(occupied.begin() + pc, stream_sizes.at(pc), true);
   }
 
+  // Only retry a full stock image. Old spans are reusable but foreign
+  // bytes, pointer tables and bank boundaries stay protected as above.
+  std::map<Plane, Plane> encoded;
+  if (compact) {
+    std::fill(occupied.begin(), occupied.end(), false);
+    placements.clear();
+    for (const auto& r : requests) {
+      if (!encoded.contains(r.wanted))
+        encoded.emplace(r.wanted, PackRetailPlane(r.wanted));
+    }
+    std::stable_sort(requests.begin(), requests.end(),
+                     [&](const Request& a, const Request& b) {
+                       return encoded.at(a.wanted).size() >
+                              encoded.at(b.wanted).size();
+                     });
+  }
   for (const auto& request : requests) {
     uint32_t pc = request.old ? request.old->pc : 0;
     const bool unchanged =
-        request.old && request.old->decoded == request.wanted;
+        !compact && request.old && request.old->decoded == request.wanted;
     if (!unchanged) {
       auto match = placements.find(request.wanted);
       if (match != placements.end()) {
         pc = match->second;
       } else {
-        int compressed_size = 0;
-        auto bytes = gfx::HyruleMagicCompress(request.wanted.data(), 256,
-                                              &compressed_size, 1);
+        int compressed_size = compact ? encoded.at(request.wanted).size() : 0;
+        auto bytes = compact
+                         ? encoded.at(request.wanted)
+                         : gfx::HyruleMagicCompress(request.wanted.data(), 256,
+                                                    &compressed_size, 1);
         if (bytes.empty() ||
             compressed_size != static_cast<int>(bytes.size())) {
           return absl::InternalError("Error compressing overworld terrain");
@@ -501,9 +582,18 @@ absl::StatusOr<OverworldTerrainSavePlan> PlanTerrainSave(
           if (found)
             break;
         }
+        if (!found && !compact && !initial_import && rom.size() == 0x100000 &&
+            storage.map_count == 160 && !storage.native_prefix &&
+            storage.high_table_pc == 0x1794D &&
+            storage.low_table_pc == 0x17B2D &&
+            storage.read_only_stream_regions.empty()) {
+          return PlanTerrainSave(rom, storage, pages, false, true);
+        }
         if (!found)
-          return absl::ResourceExhaustedError(
-              "Assigned overworld terrain stream storage is full");
+          return absl::ResourceExhaustedError(absl::StrFormat(
+              "Terrain storage full. Need %zu contiguous bytes for pointer "
+              "$%06X. Reuse an existing tile pattern or expand a copy.",
+              bytes.size(), request.slot));
       }
     }
     if (initial_import || !unchanged) {

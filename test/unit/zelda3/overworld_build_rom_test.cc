@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "rom/rom.h"
+#include "util/rom_hash.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_map.h"
@@ -87,7 +88,8 @@ TEST(OverworldRomBuildTest,
 
     // Normal Save prepares sorted unique Tile32 definitions even when the
     // unchanged-grid path retains the ROM's original definitions and indices.
-    ASSERT_TRUE(overworld.CreateTile32Tilemap().ok());
+    const auto packed = overworld.CreateTile32Tilemap();
+    ASSERT_TRUE(packed.ok()) << packed;
     if (DetectOverworldRomProfile(rom).has_expanded_tile32) {
       ASSERT_TRUE(overworld.SaveMap32Expanded().ok());
     } else {
@@ -166,6 +168,39 @@ TEST(OverworldRomBuildTest,
   }
 }
 
+TEST(OverworldRomBuildTest, RetailSingleTileSaveKeepsOneMiBAndAllOtherMaps) {
+  const char* path = std::getenv("YAZE_TEST_ROM_VANILLA");
+  if (!path || !std::filesystem::exists(path) ||
+      std::filesystem::file_size(path) != 0x100000)
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_VANILLA to the US retail 1 MiB ROM";
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(path).ok());
+  LoadOptions options;
+  options.expand_rom = false;
+  GameData data;
+  ASSERT_TRUE(LoadGameData(rom, data, options).ok());
+  Overworld world(&rom, &data);
+  ASSERT_TRUE(world.Load(&rom).ok());
+  world.set_current_world(0);
+  ASSERT_NE(world.GetTile(2, 2), 1);
+  world.SetTile(2, 2, 1);
+  const auto packed = world.CreateTile32Tilemap();
+  ASSERT_TRUE(packed.ok()) << packed;
+  ASSERT_TRUE(world.SaveMap32Tiles().ok());
+  auto saved = world.SaveOverworldMaps();
+  ASSERT_TRUE(saved.ok()) << saved;
+  EXPECT_EQ(rom.size(), 0x100000u);
+  Rom cold;
+  ASSERT_TRUE(cold.LoadFromData(rom.vector()).ok());
+  GameData fresh;
+  ASSERT_TRUE(LoadGameData(cold, fresh, options).ok());
+  Overworld reopened(&cold, &fresh);
+  ASSERT_TRUE(reopened.Load(&cold).ok());
+  EXPECT_EQ(reopened.GetTile(2, 2), 1);
+  for (int i = 0; i < 3; ++i)
+    EXPECT_EQ(reopened.GetMapTiles(i), world.GetMapTiles(i));
+}
+
 TEST(OverworldRomBuildTest,
      ChangedNativeTerrainNormalSaveFreshReopenPreservesAllMaps) {
   const auto paths = OverworldRomPaths();
@@ -174,23 +209,55 @@ TEST(OverworldRomBuildTest,
   for (const auto& path : paths) {
     SCOPED_TRACE(path);
     Rom rom;
-    ASSERT_TRUE(LoadOverworldTestRom(path, rom));
+    ASSERT_TRUE(rom.LoadFromFile(path).ok());
+    LoadOptions options;
+    options.expand_rom = false;
     GameData game_data;
-    ASSERT_TRUE(LoadGameData(rom, game_data).ok());
+    ASSERT_TRUE(LoadGameData(rom, game_data, options).ok());
     Overworld overworld(&rom, &game_data);
     ASSERT_TRUE(overworld.Load(&rom).ok());
+    const auto original = rom.vector();
+    std::vector<uint16_t> original_tiles;
     for (int map : {0x00, 0x40, 0x80, 0x9F}) {
       overworld.set_current_world(WorldOf(map));
       const int x = (map % 8) * 32 + 8;
       const int y = ((map % 64) / 8) * 32 + 8;
+      original_tiles.push_back(overworld.GetTile(x, y));
       const auto replacement = static_cast<uint16_t>(
           (overworld.GetTile(x, y) + 1) % overworld.tiles16().size());
       overworld.SetTile(x, y, replacement);
     }
+    // Retail starts with 8862 of 8864 slots used. These edits require 8865.
+    // Verify the refusal before exercising four legal edits on the same image.
+    if (rom.size() == 0x100000 &&
+        util::CalculateCrc32(original.data(), original.size()) == 0x777aac2f) {
+      const auto overflow = overworld.CreateTile32Tilemap();
+      ASSERT_TRUE(absl::IsResourceExhausted(overflow)) << overflow;
+      EXPECT_EQ(rom.vector(), original);
+      size_t index = 0;
+      for (int map : {0x00, 0x40, 0x80, 0x9F}) {
+        overworld.set_current_world(WorldOf(map));
+        const int x = (map % 8) * 32 + 8;
+        const int y = ((map % 64) / 8) * 32 + 8;
+        // Reuse a different complete 2x2 pattern from this map.
+        const uint16_t original_tile = original_tiles.at(index++);
+        int donor = 0;
+        while (donor < 32 &&
+               overworld.GetTile(x - 8 + donor, y - 8) == original_tile)
+          donor += 2;
+        ASSERT_LT(donor, 32);
+        for (int dx = 0; dx < 2; ++dx)
+          for (int dy = 0; dy < 2; ++dy)
+            overworld.SetTile(
+                x + dx, y + dy,
+                overworld.GetTile(x - 8 + donor + dx, y - 8 + dy));
+      }
+    }
     const auto expected_light = overworld.GetMapTiles(0);
     const auto expected_dark = overworld.GetMapTiles(1);
     const auto expected_special = overworld.GetMapTiles(2);
-    ASSERT_TRUE(overworld.CreateTile32Tilemap().ok());
+    const auto packed = overworld.CreateTile32Tilemap();
+    ASSERT_TRUE(packed.ok()) << packed;
     if (DetectOverworldRomProfile(rom).has_expanded_tile32)
       ASSERT_TRUE(overworld.SaveMap32Expanded().ok());
     else
@@ -200,7 +267,7 @@ TEST(OverworldRomBuildTest,
     Rom cold;
     ASSERT_TRUE(cold.LoadFromData(rom.vector()).ok());
     GameData cold_game_data;
-    ASSERT_TRUE(LoadGameData(cold, cold_game_data).ok());
+    ASSERT_TRUE(LoadGameData(cold, cold_game_data, options).ok());
     Overworld reopened(&cold, &cold_game_data);
     ASSERT_TRUE(reopened.Load(&cold).ok());
     EXPECT_EQ(reopened.overworld_maps().size(), 160u);

@@ -27,6 +27,7 @@
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 #include "util/file_util.h"
+#include "yaze_config.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
