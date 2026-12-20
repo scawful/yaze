@@ -287,15 +287,18 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
     // with the same switch state. Offer one D-pad change on this leg.
     for (const auto& step : tr.steps) {
       if (step.rail_tile != 0xB6 &&
-          (step.rail_tile < 0xBB || step.rail_tile > 0xBE)) continue;
+          (step.rail_tile < 0xBB || step.rail_tile > 0xBE))
+        continue;
       const auto ports = zelda3::MinecartCollisionTileDirMask(step.rail_tile);
       for (uint8_t dir : {zelda3::kMinecartDirNorth, zelda3::kMinecartDirSouth,
                           zelda3::kMinecartDirWest, zelda3::kMinecartDirEast}) {
         if (!(ports & dir) || dir == step.dir ||
-            dir == zelda3::OppositeMinecartDir(step.dir)) continue;
+            dir == zelda3::OppositeMinecartDir(step.dir))
+          continue;
         gui::IdScope id(static_cast<int>(&step - tr.steps.data()));
-        const auto turn = absl::StrFormat("Try %s at %03X (%d,%d)",
-            zelda3::MinecartDirName(dir), step.room_id, step.tile_x, step.tile_y);
+        const auto turn = absl::StrFormat(
+            "Try %s at %03X (%d,%d)", zelda3::MinecartDirName(dir),
+            step.room_id, step.tile_x, step.tile_y);
         if (ImGui::SmallButton(turn.c_str())) {
           const auto& first = tr.steps.front();
           zelda3::MinecartRideTraceOptions choice;
@@ -318,9 +321,12 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
     }
     if (tr.outcome == zelda3::MinecartRideOutcome::kReachedDock) {
       const auto* destination = network.FindRoom(tr.end_room_id);
-      const bool placed = destination && std::any_of(
-          destination->docks.begin(), destination->docks.end(),
-          [route_id](const auto& dock) { return dock.route_id == route_id; });
+      const bool placed =
+          destination &&
+          std::any_of(destination->docks.begin(), destination->docks.end(),
+                      [route_id](const auto& dock) {
+                        return dock.route_id == route_id;
+                      });
       ImGui::TextWrapped("%s Re-entry is unverified.",
                          placed ? "Same route placed in this room."
                                 : "No matching cart placed in this room.");

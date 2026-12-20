@@ -1100,7 +1100,8 @@ MinecartNetworkModel BuildMinecartNetworkModel(
     // alternatives for larger ones to keep interactive analysis bounded.
     std::vector<uint32_t> masks = {0};
     for (const auto& [ch_id, ch] : model.channels) {
-      if (ch_id < 0 || ch_id >= 32) continue;
+      if (ch_id < 0 || ch_id >= 32)
+        continue;
       const size_t count = model.channels.size() <= 4 ? masks.size() : 1;
       for (size_t i = 0; i < count; ++i) {
         masks.push_back(masks[i] | (1u << ch_id));
@@ -1414,14 +1415,16 @@ MinecartRideTraceResult TraceMinecartRide(
         }
         dir = next_dir;
       } else {
-        const bool manual = cur_tile == 0xB6 ||
-                            (cur_tile >= 0xBB && cur_tile <= 0xBE);
-        const bool turn = manual && room_id == opts.turn_room &&
-                          tx == opts.turn_x && ty == opts.turn_y &&
-                          opts.turn_dir != OppositeMinecartDir(dir) &&
-                          (MinecartCollisionTileDirMask(cur_tile) & opts.turn_dir);
-        const uint8_t resolved_dir = turn ? opts.turn_dir : InferNeighborStepDir(
-            *room_view, tx, ty, floor, cur_tile, dir, false);
+        const bool manual =
+            cur_tile == 0xB6 || (cur_tile >= 0xBB && cur_tile <= 0xBE);
+        const bool turn =
+            manual && room_id == opts.turn_room && tx == opts.turn_x &&
+            ty == opts.turn_y && opts.turn_dir != OppositeMinecartDir(dir) &&
+            (MinecartCollisionTileDirMask(cur_tile) & opts.turn_dir);
+        const uint8_t resolved_dir =
+            turn ? opts.turn_dir
+                 : InferNeighborStepDir(*room_view, tx, ty, floor, cur_tile,
+                                        dir, false);
         if (resolved_dir == kMinecartDirNone) {
           result.outcome = MinecartRideOutcome::kDerailOrDeadEnd;
           result.issues.push_back(MinecartRideIssue{
@@ -1470,8 +1473,10 @@ MinecartRideTraceResult TraceMinecartRide(
     }
 
     // Check competing parked dock ahead on the lane (excluding our start tile).
-    const bool half_step = step_idx == 0 &&
-        ((dir == kMinecartDirEast || dir == kMinecartDirWest) ? tx & 1 : ty & 1);
+    const bool half_step =
+        step_idx == 0 &&
+        ((dir == kMinecartDirEast || dir == kMinecartDirWest) ? tx & 1
+                                                              : ty & 1);
     const auto [dx, dy] = DirStepDelta(dir, half_step ? 1 : 2);
     const int ntx = tx + dx;
     const int nty = ty + dy;

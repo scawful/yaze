@@ -239,7 +239,8 @@ TEST(MinecartRouteModelTest,
                               kMinecartLooseRubbleSubtype, 0);
   auto mixed = BuildMinecartNetworkModel({room_a, room_b}, starts);
   ASSERT_NE(mixed.FindRoute(10), nullptr);
-  EXPECT_THAT(mixed.FindRoute(10)->missing_restoration_rooms, ElementsAre(0x99));
+  EXPECT_THAT(mixed.FindRoute(10)->missing_restoration_rooms,
+              ElementsAre(0x99));
   bool found = false;
   for (const auto& issue : mixed.network_findings) {
     if (issue.code == "missing_restoration_dock") {
@@ -271,7 +272,8 @@ TEST(MinecartRouteModelTest, HalfCellStopKeepsExactDeparture) {
 
 TEST(MinecartRouteModelTest, OracleRouteThreeSwitchAndReturn) {
   const char* path = std::getenv("YAZE_TEST_ROM_OOS_ROUTE3");
-  if (!path || !*path) GTEST_SKIP() << "Requires Oracle route 3 layout";
+  if (!path || !*path)
+    GTEST_SKIP() << "Requires Oracle route 3 layout";
   Rom rom;
   ASSERT_TRUE(rom.LoadFromFile(path).ok());
   const auto network = BuildMinecartNetworkModel(
