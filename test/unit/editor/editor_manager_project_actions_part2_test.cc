@@ -2023,6 +2023,12 @@ TEST(EditorManagerProjectActionsTest, Revision5CreationRequiresMatchingRom) {
               fixture.bytes.size());
     ASSERT_TRUE(out.good());
   }
+  const auto mismatched = manager->CreateNewProjectFromRom(
+      "Yaze Expanded", rom.string(), "wrong profile", descriptor.string());
+  EXPECT_TRUE(absl::IsFailedPrecondition(mismatched));
+  EXPECT_NE(mismatched.message().find("Revision 5"), std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(descriptor));
+  EXPECT_EQ(manager->session_coordinator()->GetTotalSessionCount(), 0u);
   ASSERT_OK(create());
   ASSERT_NE(manager->GetCurrentRom(), nullptr);
   EXPECT_TRUE(manager->GetCurrentRom()->experimental_page_tile16());

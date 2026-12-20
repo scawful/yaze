@@ -416,9 +416,17 @@ absl::Status EditorManager::FinalizeNewProject(
     return project_rom_status;
   }
   auto& pending_project = project_manager_.GetCurrentProject();
+  const auto layout =
+      rom::InspectLyraLayout(session->rom.data(), session->rom.size());
+  if (!pending_project.experimental_page_tile16 &&
+      layout.presence == rom::LyraLayoutPresence::kValid &&
+      layout.revision == 5) {
+    project_manager_.CancelPendingProject();
+    return absl::FailedPreconditionError(
+        "This ROM uses revision 5 terrain. Choose Yaze Expanded • Revision 5 "
+        "(Experimental) to create a project for it.");
+  }
   if (pending_project.experimental_page_tile16) {
-    const auto layout =
-        rom::InspectLyraLayout(session->rom.data(), session->rom.size());
     if (layout.presence != rom::LyraLayoutPresence::kValid ||
         layout.revision != 5) {
       project_manager_.CancelPendingProject();
