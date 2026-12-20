@@ -976,6 +976,106 @@ TEST(GfxSheetStorageTest,
 
 // --- Version 2 window: fifth (minish) world + world-select block ---------
 
+// Deliberately use non-contiguous tables and distinct values per page.
+// These are synthetic memory fixtures, never allocations in a project.
+constexpr uint32_t kTestRows[] = {
+    0x28EF00, 0x28EF30, 0x28ED00, 0x28ED10, 0x28ED20, 0x28EE00, 0x28ED30,
+    0x28ED40, 0x28ED50, 0x28ED60, 0x28ED70, 0x28ED80, 0x28ED90};
+
+void InstallMinishRows(Rom& rom) {
+  auto* bytes = rom.mutable_data();
+  auto* header = bytes + zelda3::kMinishDirectoryPc;
+  const uint8_t prefix[] = {'O', 'O', 'S', 'M', 1, 0xC0, 16, 4};
+  std::copy_n(prefix, sizeof(prefix), header);
+  auto write24 = [](uint8_t* dest, uint32_t value) {
+    for (int b = 0; b < 3; ++b) {
+      dest[b] = static_cast<uint8_t>(value >> (8 * b));
+    }
+  };
+  for (size_t col = 0; col < std::size(kTestRows); ++col) {
+    write24(header + 8 + 3 * col, kTestRows[col]);
+    auto* table = bytes + SnesToPc(kTestRows[col]);
+    for (int i = 0; i < 16; ++i) {
+      if (col < 2) {
+        write24(table + i * 3, 0x108000 + col * 0x1000 + i * 0x100);
+      } else if (col == 5) {
+        for (int s = 0; s < 8; ++s)
+          table[8 * i + s] = 0xDF + i + s;
+      } else if (col == 2) {
+        table[i] = 0;
+      } else if (col == 3) {
+        table[i] = 0xC0 + i;
+      } else if (col == 4) {
+        table[i] = i == 3 ? 0x40 : 0;
+      } else {
+        table[i] = col + i;
+      }
+    }
+  }
+}
+
+TEST(GfxSheetWindowV2Test, NativeMinishPagesKeepIndependentLookAndWorld) {
+  Rom rom = LoadTestRom(BuildWindowGfxSheetTestRom().bytes);
+  ASSERT_TRUE(zelda3::UpgradeGfxSheetWindowToV2(rom).ok());
+  const auto before = zelda3::ResolveGfxSheetWindowLayout(rom);
+  ASSERT_TRUE(before.ok() && before->has_value());
+  EXPECT_FALSE(zelda3::WindowWorldForOverworldMap(*before, 0xC0));
+  InstallMinishRows(rom);
+  const auto win = zelda3::ResolveGfxSheetWindowLayout(rom);
+  ASSERT_TRUE(win.ok()) << win.status();
+  ASSERT_TRUE(win->has_value());
+  EXPECT_EQ((*win)->overworld_worlds, (*before)->overworld_worlds);
+  EXPECT_EQ(zelda3::WindowWorldForOverworldMap(*win, 0xBF),
+            zelda3::GfxSheetWindowWorld::kSpecialWorld);
+  EXPECT_FALSE(zelda3::WindowWorldForOverworldMap(*win, 0xD0));
+  EXPECT_EQ((*win)->FindMinishArea(0xBF), nullptr);
+  EXPECT_EQ((*win)->FindMinishArea(0xD0), nullptr);
+  for (int i = 0; i < 16; ++i) {
+    const auto* area = (*win)->FindMinishArea(0xC0 + i);
+    ASSERT_NE(area, nullptr);
+    EXPECT_EQ(area->parent, 0xC0 + i);
+    EXPECT_EQ(area->dark, i == 3);
+    EXPECT_EQ(area->map32_high_snes, 0x108000u + 0x100 * i);
+    EXPECT_EQ(area->map32_low_snes, 0x109000u + 0x100 * i);
+    EXPECT_EQ(area->main_palette, 6 + i);
+    EXPECT_EQ(area->palette_set, 7 + i);
+    EXPECT_EQ(area->animated, 8 + i);
+    EXPECT_EQ(area->area_gfx, 9 + i);
+    EXPECT_EQ(area->entry_gfx, 10 + i);
+    EXPECT_EQ(area->sprite_gfx, 11 + i);
+    EXPECT_EQ(area->sprite_palette, 12 + i);
+    for (int s = 0; s < 8; ++s)
+      EXPECT_EQ(area->sheets[s], 0xDF + i + s);
+    EXPECT_EQ(zelda3::WindowWorldForOverworldMap(*win, 0xC0 + i),
+              zelda3::GfxSheetWindowWorld::kMinish);
+  }
+  EXPECT_FALSE(zelda3::PlanGfxSheetWindowOverworldMapWorld(
+                   rom, 0xC0, zelda3::GfxSheetWindowWorld::kLightWorld)
+                   .ok());
+}
+
+TEST(GfxSheetWindowV2Test, RejectsMalformedNativeMinishRows) {
+  Rom rom = LoadTestRom(BuildWindowGfxSheetTestRom().bytes);
+  ASSERT_TRUE(zelda3::UpgradeGfxSheetWindowToV2(rom).ok());
+  InstallMinishRows(rom);
+  auto reject = [&](uint32_t pc, uint8_t value) {
+    auto& byte = rom.mutable_data()[pc];
+    const auto saved = byte;
+    byte = value;
+    EXPECT_FALSE(zelda3::ResolveGfxSheetWindowLayout(rom).ok()) << pc;
+    byte = saved;
+  };
+  reject(zelda3::kMinishDirectoryPc + 4, 2);      // version
+  reject(zelda3::kMinishDirectoryPc + 6, 17);     // count
+  reject(zelda3::kMinishDirectoryPc + 10, 0x7E);  // WRAM
+  reject(zelda3::kMinishDirectoryPc + 11, 0);     // low overlaps high
+  reject(SnesToPc(kTestRows[0]) + 47, 0x7F);      // final stream in WRAM
+  reject(SnesToPc(kTestRows[3]), 0xBF);           // foreign parent
+  reject(SnesToPc(kTestRows[4]), 1);              // invalid dark flag
+  std::fill_n(rom.mutable_data() + SnesToPc(kTestRows[1]), 3, 0xFF);
+  EXPECT_FALSE(zelda3::ResolveGfxSheetWindowLayout(rom).ok());
+}
+
 TEST(GfxSheetWindowV2Test, UpgradeKeepsEveryWorldReadAndDefaults) {
   auto fixture = BuildWindowGfxSheetTestRom();
   const auto lw = MakeTestSheetContents(0x501, zelda3::kGfxSheet3bppBytes);

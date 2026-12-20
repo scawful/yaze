@@ -292,6 +292,27 @@ struct GfxSheetWindowRoomWorld {
   GfxSheetWindowWorld world = GfxSheetWindowWorld::kDungeon;
 };
 
+// Native Module $1C pages. The two compressed map streams can alias ordinary
+// pages. These addresses describe reads only, never a writable allocation.
+inline constexpr int kMinishFirstArea = 0xC0;
+inline constexpr int kMinishAreaCount = 16;
+inline constexpr uint32_t kMinishDirectoryPc = 0x2EFF80;  // $5D:FF80
+struct MinishArea {
+  uint32_t map32_high_snes;
+  uint32_t map32_low_snes;
+  uint8_t size;
+  uint8_t parent;
+  bool dark;
+  std::array<uint8_t, 8> sheets;
+  uint8_t main_palette;
+  uint8_t palette_set;
+  uint8_t animated;
+  uint8_t area_gfx;
+  uint8_t entry_gfx;
+  uint8_t sprite_gfx;
+  uint8_t sprite_palette;
+};
+
 struct GfxSheetWindowLayout {
   uint16_t version = 0;
   uint8_t window_base = kGfxSheetWindowDefaultBase;
@@ -315,6 +336,16 @@ struct GfxSheetWindowLayout {
   uint32_t world_select_pc = 0;
   std::array<uint8_t, kGfxSheetWindowOverworldMapCount> overworld_worlds{};
   std::vector<GfxSheetWindowRoomWorld> room_worlds;
+  // OOSM v1 is separate from OOSG's fixed 192 writable map selectors.
+  std::vector<MinishArea> minish_areas;
+
+  const MinishArea* FindMinishArea(int map_id) const {
+    if (map_id < kMinishFirstArea ||
+        static_cast<size_t>(map_id - kMinishFirstArea) >= minish_areas.size()) {
+      return nullptr;
+    }
+    return &minish_areas[map_id - kMinishFirstArea];
+  }
 
   bool HasWorldSelect() const { return version >= kGfxSheetWindowVersion2; }
 
