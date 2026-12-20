@@ -4,9 +4,12 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
@@ -18,6 +21,7 @@
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
 #include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
+#include "app/editor/overworld/ui/tiles/regional_presets.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/resource/arena.h"
@@ -34,7 +38,9 @@
 #include "core/features.h"
 #include "core/graphics_sheet_labels.h"
 #include "imgui/imgui.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "util/i18n/tr.h"
+#include "util/macro.h"
 #include "zelda3/game_data.h"
 #include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/overworld/overworld_map.h"
@@ -241,6 +247,275 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
   ImGui::EndPopup();
 }
 
+int PresetWorld(const zelda3::GameData& data, int id) {
+  const auto world = data.OverworldMapWindowWorld(id);
+  return world ? static_cast<int>(*world) : -1;
+}
+
+bool SharedEnemyPhase(int id) {
+  return id >= 0x80 && id < 0xA0;
+}
+
+struct PresetEnv {
+  zelda3::GameData* data;
+  const zelda3::OverworldMap* background;
+  const zelda3::OverworldMap* enemy_owner;
+  int selected_screen;
+  std::string path;
+  std::function<absl::Status(const OverworldPropertyEdit&)> check;
+  std::function<absl::Status(const std::vector<OverworldPropertyEdit>&)> apply;
+  std::function<void(const absl::Status&)> report;
+
+  const zelda3::OverworldMap* Target(bool enemies) const {
+    return enemies ? enemy_owner : background;
+  }
+};
+
+// Preview changed fields. Apply validates each one before any mutation.
+absl::Status BuildPresetEdits(const PresetEnv& e, const RegionalPreset& p,
+                              bool colors,
+                              std::vector<OverworldPropertyEdit>& edits,
+                              std::vector<std::string>& lines) {
+  using Field = OverworldPropertyField;
+  const auto* d = e.Target(p.enemies);
+  if (!d)
+    return absl::FailedPreconditionError(tr("Area unavailable."));
+  const int t = d->index();
+  if (p.world != PresetWorld(*e.data, t))
+    return absl::FailedPreconditionError(tr("Different sheet banks."));
+  if ((p.source_map >> 6) != (t >> 6))
+    return absl::FailedPreconditionError(
+        tr("Preset is for another map group."));
+  bool bad = false;
+  auto add = [&](Field f, int idx, int now, int want, const char* label) {
+    if (want < 0 || want > (f == Field::kAreaSpecificBgColor ? 0xFFFF : 0xFF))
+      bad = true;
+    if (bad || now == want)
+      return;
+    lines.push_back(
+        absl::StrFormat("%s %d   $%02X → $%02X", label, idx, now, want));
+    edits.push_back({t, f, idx, want});
+  };
+  if (!p.enemies) {
+    const auto to = d->area_render_properties();
+    for (int s = 0; s < 8; ++s)
+      add(Field::kCustomTileset, s, to.custom_gfx_ids[s], p.sheets[s], "Slot");
+    if (p.animated_gfx >= 0)
+      add(Field::kAnimatedGraphics, 0, d->animated_gfx(), p.animated_gfx,
+          "Anim GFX");
+    if (colors) {
+      add(Field::kMainPalette, 0, to.main_palette, p.main_palette, "Main");
+      add(Field::kAreaPalette, 0, d->area_palette(), p.area_palette, "Area");
+      add(Field::kAreaSpecificBgColor, 0, to.area_specific_bg_color, p.backdrop,
+          "Backdrop");
+    }
+  } else {
+    if (SharedEnemyPhase(t) && (p.sprite_graphics[0] != p.sprite_graphics[1] ||
+                                p.sprite_graphics[0] != p.sprite_graphics[2] ||
+                                p.sprite_palettes[0] != p.sprite_palettes[1] ||
+                                p.sprite_palettes[0] != p.sprite_palettes[2]))
+      return absl::FailedPreconditionError(
+          tr("This map shares one enemy set across phases."));
+    // Special maps ($80-$9F) have one shared phase; others have three.
+    for (int ph = 0; ph < (SharedEnemyPhase(t) ? 1 : 3); ++ph) {
+      add(Field::kSpriteGraphics, ph, d->sprite_graphics(ph),
+          p.sprite_graphics[ph], "Spriteset P");
+      add(Field::kSpritePalette, ph, d->sprite_palette(ph),
+          p.sprite_palettes[ph], "Spr Pal P");
+    }
+  }
+  if (bad)
+    return absl::InvalidArgumentError(
+        tr("Preset holds an out-of-range value."));
+
+  return absl::OkStatus();
+}
+
+void DrawRegionalPresets(const PresetEnv& e) {
+  static RegionalPresets presets;
+  static std::map<std::string, std::array<char, 64>> name_bufs;  // per project
+  static std::map<std::string, std::string> selected;            // per project
+  ImGui::PushID(e.path.c_str());
+  auto* state = ImGui::GetStateStorage();
+  if (const auto st = presets.Load(e.path); !st.ok()) {
+    ImGui::TextWrapped("%s", st.ToString().c_str());
+    ImGui::PopID();
+    return;
+  }
+  const auto& list = presets.entries();
+  const auto kind_key = ImGui::GetID("Kind");
+  int kind = state->GetInt(kind_key, 0);
+  if (ImGui::RadioButton(tr("Backgrounds"), kind == 0))
+    kind = 0;
+  ImGui::SameLine();
+  if (ImGui::RadioButton(tr("Enemy sets"), kind == 1))
+    kind = 1;
+  state->SetInt(kind_key, kind);
+  const bool enemies = kind == 1;
+  const auto* d = e.Target(enemies);
+  if (!d || (enemies && d->parent() != d->index())) {
+    ImGui::TextDisabled("%s", tr("Area unavailable."));
+    ImGui::PopID();
+    return;
+  }
+  // Screen appearance can be local. Enemy selectors always belong to the
+  // parent, including when this child has its own background.
+  bool phases_match = true;
+  absl::Status target_status;
+  if (enemies) {
+    target_status =
+        e.check({d->index(), OverworldPropertyField::kSpriteGraphics, 0,
+                 d->sprite_graphics(0)});
+    if (!target_status.ok())
+      ImGui::TextWrapped("%s", target_status.ToString().c_str());
+  }
+  if (enemies) {
+    ImGui::TextWrapped(tr("Screen $%02X uses enemy settings for area $%02X. "
+                          "Placements stay put."),
+                       e.selected_screen, d->index());
+    if (SharedEnemyPhase(d->index())) {
+      for (int ph = 1; ph < 3; ++ph) {
+        if (d->sprite_graphics(ph) != d->sprite_graphics(0) ||
+            d->sprite_palette(ph) != d->sprite_palette(0)) {
+          ImGui::TextWrapped("%s",
+                             tr("Stored enemy phases differ. Resolve them "
+                                "before using a shared preset."));
+          phases_match = false;
+          break;
+        }
+      }
+      if (phases_match)
+        ImGui::TextDisabled("%s", tr("All phases share this set."));
+    }
+  } else {
+    ImGui::Text(tr("Background target $%02X"), d->index());
+  }
+  const auto key = e.path + (enemies ? "/enemies" : "/backgrounds");
+  auto& buf = name_bufs[key];
+  auto& sel = selected[key];
+  std::optional<RegionalPreset> chosen;
+  bool available = false;
+  for (const auto& p : list) {
+    if (p.enemies != enemies)
+      continue;
+    available = true;
+    gui::IdScope id(static_cast<int>(&p - list.data()));
+    if (ImGui::Selectable(
+            absl::StrFormat("%s  (src $%02X)", p.name, p.source_map).c_str(),
+            sel == p.name))
+      sel = p.name;
+  }
+  for (const auto& p : list)
+    if (p.enemies == enemies && p.name == sel)
+      chosen = p;
+  if (!available)
+    ImGui::TextDisabled("%s", tr("No presets yet"));
+  const auto colors_key = ImGui::GetID("Colors");
+  bool colors = !enemies && state->GetBool(colors_key, false);
+  if (!enemies && ImGui::Checkbox(tr("Include map colors"), &colors))
+    state->SetBool(colors_key, colors);
+  const auto confirm_key =
+      ImGui::GetID((std::string(enemies ? "Enemies/" : "Background/") + sel +
+                    "/" + buf.data())
+                       .c_str());
+  bool confirm = state->GetBool(confirm_key, false);
+  if (chosen && phases_match) {
+    std::vector<OverworldPropertyEdit> edits;
+    std::vector<std::string> lines;
+    auto st = BuildPresetEdits(e, *chosen, colors, edits, lines);
+    if (st.ok() && target_status.ok()) {
+      for (const auto& edit : edits) {
+        st = e.check(edit);
+        if (!st.ok())
+          break;
+      }
+    }
+    for (const auto& l : lines)
+      ImGui::TextUnformatted(l.c_str());
+    if (!st.ok())
+      ImGui::TextWrapped("%s", st.ToString().c_str());
+    else if (target_status.ok() && edits.empty())
+      ImGui::TextDisabled("%s", tr("Already matches"));
+    {
+      gui::DisabledScope off(!target_status.ok() || !st.ok() || edits.empty());
+      if (ImGui::Button(tr("Apply preset"))) {
+        auto apply = [&]() -> absl::Status {
+          for (const auto& edit : edits)
+            RETURN_IF_ERROR(e.check(edit));
+          return e.apply(edits);
+        };
+        e.report(apply());
+      }
+    }
+  }
+  ImGui::Separator();
+  ImGui::SetNextItemWidth(gui::ScaledPx(160.0f));
+  if (ImGui::InputTextWithHint("##PresetName", tr("Preset name"), buf.data(),
+                               buf.size())) {
+    confirm = false;
+    state->SetBool(confirm_key, false);
+  }
+  const std::string name = std::string(absl::StripAsciiWhitespace(buf.data()));
+  const bool exists = std::any_of(list.begin(), list.end(), [&](const auto& p) {
+    return p.enemies == enemies && p.name == name;
+  });
+  if (exists || chosen) {
+    if (ImGui::Checkbox(tr("Allow changes to saved presets"), &confirm))
+      state->SetBool(confirm_key, confirm);
+  }
+  {
+    gui::DisabledScope off(!phases_match || name.empty() ||
+                           (exists && !confirm));
+    if (ImGui::Button(exists ? tr("Replace") : tr("Save current"))) {
+      RegionalPreset np;
+      np.name = name;
+      np.enemies = enemies;
+      np.source_map = d->index();
+      np.world = PresetWorld(*e.data, np.source_map);
+      const auto from = d->area_render_properties();
+      for (int s = 0; s < 8; ++s)
+        np.sheets[s] = from.custom_gfx_ids[s];
+      np.animated_gfx = d->animated_gfx();
+      np.main_palette = from.main_palette;
+      np.area_palette = d->area_palette();
+      np.backdrop = from.area_specific_bg_color;
+      for (int ph = 0; ph < 3; ++ph) {
+        const int phase = SharedEnemyPhase(np.source_map) ? 0 : ph;
+        np.sprite_graphics[ph] = d->sprite_graphics(phase);
+        np.sprite_palettes[ph] = d->sprite_palette(phase);
+      }
+      auto status = presets.Save(np, exists);
+      if (status.ok()) {
+        sel = name;
+        buf.fill(0);
+        state->SetBool(confirm_key, false);
+      }
+      e.report(status);
+      ImGui::PopID();
+      return;
+    }
+  }
+  if (chosen) {
+    {
+      gui::DisabledScope off(!confirm || name.empty() || exists);
+      if (ImGui::Button(tr("Rename"))) {
+        auto st = presets.Rename(chosen->name, enemies, name);
+        if (st.ok())
+          sel = name;
+        e.report(st);
+      }
+    }
+    ImGui::SameLine();
+    gui::DisabledScope off(!confirm);
+    if (ImGui::Button(tr("Delete"))) {
+      e.report(presets.Remove(chosen->name, enemies));
+      sel.clear();
+      state->SetBool(confirm_key, false);
+    }
+  }
+  ImGui::PopID();
+}
+
 }  // namespace
 
 void DrawAreaGraphicsControls(OverworldEditor* editor,
@@ -367,6 +642,33 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
 
   if (ImGui::BeginTabBar("##OverworldAreaGraphicsTabs")) {
     if (ImGui::BeginTabItem(tr("Sheets & Palettes"))) {
+      const auto* display_map = selected ? selected : map;
+      const bool native_layout = rom::IsNativeSpecialOverworldLayout(
+          editor->overworld_.resolved_layout().lyra_layout);
+      if (custom_tile_gfx && native_layout && editor->game_data_ &&
+          has_project && !editor->dependencies_.project->filepath.empty() &&
+          ImGui::TreeNode(tr("Regional presets"))) {
+        const auto* dst =
+            display_map->uses_native_screen_appearance() ? display_map : map;
+        DrawRegionalPresets(PresetEnv{
+            editor->game_data_, dst,
+            editor->overworld_.overworld_map(display_map->parent()),
+            selected_map, editor->dependencies_.project->filepath,
+            [editor](const OverworldPropertyEdit& edit) -> absl::Status {
+              if (!editor->map_properties_system_)
+                return absl::FailedPreconditionError(
+                    "Map properties unavailable");
+              return editor->map_properties_system_->CheckPropertyEditSupported(
+                  edit);
+            },
+            [editor](const std::vector<OverworldPropertyEdit>& edits) {
+              return editor->ApplyOverworldPropertyEdits(edits,
+                                                         "Regional preset");
+            },
+            [editor](const absl::Status& st) { editor->status_.Update(st); }});
+        ImGui::TreePop();
+      }
+
       // Config bar
       if (supports_v3 && !native_descriptor) {
         bool custom_gfx_enabled = custom_tile_gfx;
