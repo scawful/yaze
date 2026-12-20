@@ -572,6 +572,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/ui_coordinator_workflow_test.cc
     unit/editor/welcome_screen_test.cc
     unit/editor/proposal_preview_test.cc
+    unit/editor/native_actor_save_guard_test.cc
     unit/editor/editor_manager_project_actions_test.cc
     unit/editor/editor_manager_project_actions_part2_test.cc
     unit/editor/editor_manager_project_actions_part3_test.cc

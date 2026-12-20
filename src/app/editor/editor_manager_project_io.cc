@@ -1,6 +1,7 @@
 // ROM/project I/O and its callback wiring. Method bodies are kept with the
 // qualified editor implementation; editor_manager.cc owns the remaining shell.
 #include "app/editor/editor_manager.h"
+#include "app/editor/native_actor_save_guard.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -1339,6 +1340,11 @@ EditorManager::PrepareRomSave(
         }
       }
 
+      if (diff_computed && current_rom->experimental_page_tile16() &&
+          save_project->experimental_page_tile16) {
+        FilterReplayedActorMove(save_project->hack_manifest, disk_data,
+                                current_rom->vector(), write_ranges);
+      }
       std::vector<core::WriteConflict> conflicts;
       if (!write_ranges.empty()) {
         conflicts =
