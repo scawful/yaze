@@ -30,8 +30,8 @@ namespace editor {
 
 // Preset definitions
 const char* RomLoadOptionsDialog::kPresetNames[kNumPresets] = {
-    "Vanilla ROM Hack", "ZSCustomOverworld v2",
-    "ZSCustomOverworld v3 (Recommended)", "Randomizer Compatible"};
+    "Vanilla ROM Hack", "ZSCustomOverworld v2", "ZSCustomOverworld v3",
+    "Randomizer Compatible"};
 
 const char* RomLoadOptionsDialog::kPresetDescriptions[kNumPresets] = {
     "Standard ROM editing without custom ASM. Limited to vanilla features.",
@@ -149,12 +149,10 @@ void RomLoadOptionsDialog::Open(Rom* rom, const std::string& rom_filename,
   snprintf(project_name_buffer_, sizeof(project_name_buffer_), "%s_project",
            base_name.c_str());
 
-  // Auto-select preset based on detected version. A vanilla ROM gets the v3
-  // preset's flags; the ROM itself changes only through the Overworld
-  // toolbar's Upgrade button.
+  // Match the existing ROM. Upgrades are an explicit toolbar action.
   switch (detected_version_) {
     case zelda3::OverworldVersion::kVanilla:
-      selected_preset_index_ = 2;
+      selected_preset_index_ = 0;
       break;
     case zelda3::OverworldVersion::kZSCustomV1:
     case zelda3::OverworldVersion::kZSCustomV2:
@@ -181,7 +179,8 @@ void RomLoadOptionsDialog::OpenForReview(
   Open(rom, rom->filename(), false);
   reviewing_ = true;
   for (int i = 0; i < kNumPresets; ++i) {
-    if (preset_name == kPresetNames[i]) {
+    if (preset_name == kPresetNames[i] ||
+        (i == 2 && preset_name == "ZSCustomOverworld v3 (Recommended)")) {
       selected_preset_index_ = i;
       break;
     }
@@ -329,7 +328,7 @@ void RomLoadOptionsDialog::DrawVersionInfo() {
   ImVec4 version_color;
   switch (detected_version_) {
     case zelda3::OverworldVersion::kVanilla:
-      version_color = gui::GetWarningColor();  // Vanilla ROM needs an upgrade.
+      version_color = gui::GetSuccessColor();
       break;
     case zelda3::OverworldVersion::kZSCustomV1:
     case zelda3::OverworldVersion::kZSCustomV2:
@@ -354,10 +353,11 @@ void RomLoadOptionsDialog::DrawVersionInfo() {
   // The upgrade lives in the Overworld toolbar; this dialog only sets flags.
   if (detected_version_ == zelda3::OverworldVersion::kVanilla) {
     gui::StyleColorGuard hint_color(ImGuiCol_Text, gui::GetTextSecondaryVec4());
-    ImGui::TextWrapped(tr("%s To apply ZSCustomOverworld, use Upgrade in the "
-                          "Overworld toolbar. This dialog never changes the "
-                          "ROM."),
-                       ICON_MD_UPGRADE);
+    ImGui::TextWrapped(
+        tr("%s Vanilla editing needs no patch. Upgrade in the "
+           "Overworld toolbar is optional. This dialog never changes the "
+           "ROM."),
+        ICON_MD_UPGRADE);
   }
 }
 
@@ -655,7 +655,8 @@ void RomLoadOptionsDialog::ApplyPreset(const std::string& preset_name) {
     options_.save_dungeon_maps = true;
     options_.save_all_palettes = true;
     options_.save_gfx_groups = true;
-  } else if (preset_name == "ZSCustomOverworld v3 (Recommended)") {
+  } else if (preset_name == kPresetNames[2] ||
+             preset_name == "ZSCustomOverworld v3 (Recommended)") {
     options_.enable_custom_overworld = true;
     options_.save_overworld_maps = true;
     options_.save_overworld_entrances = true;
@@ -690,6 +691,9 @@ void RomLoadOptionsDialog::ApplyToFeatureFlags(
   flags.overworld.kSaveOverworldItems = options.save_overworld_items;
   flags.overworld.kSaveOverworldSprites = options.save_overworld_sprites;
   flags.overworld.kLoadCustomOverworld = options.enable_custom_overworld;
+  if (!options.enable_custom_overworld) {
+    flags.overworld.kApplyZSCustomOverworldASM = false;
+  }
   flags.overworld.kEnableSpecialWorldExpansion = options.enable_tail_expansion;
   flags.kSaveDungeonMaps = options.save_dungeon_maps;
   flags.kSaveAllPalettes = options.save_all_palettes;

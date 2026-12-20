@@ -2701,18 +2701,16 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
 }
 
 void EditorManager::MaybeEmitZScreamRomLoadHints() {
-  // Avoid a wall of onboarding toasts after load. Each subsequent load
-  // advances to the next unseen, context-relevant tip.
-  if (feature_hint_manager_.MaybeShow(FeatureHintId::kZScreamWelcome)) {
+  Rom* rom = GetCurrentRom();
+  if (!rom || !rom->is_loaded() ||
+      zelda3::OverworldVersionHelper::GetVersion(*rom) ==
+          zelda3::OverworldVersion::kVanilla ||
+      rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
     return;
   }
-  Rom* rom = GetCurrentRom();
-  if (rom && rom->is_loaded()) {
-    const auto version = zelda3::OverworldVersionHelper::GetVersion(*rom);
-    if (version != zelda3::OverworldVersion::kVanilla &&
-        feature_hint_manager_.MaybeShow(FeatureHintId::kZScreamZso)) {
-      return;
-    }
+  if (feature_hint_manager_.MaybeShow(FeatureHintId::kZScreamWelcome) ||
+      feature_hint_manager_.MaybeShow(FeatureHintId::kZScreamZso)) {
+    return;
   }
   feature_hint_manager_.MaybeShow(FeatureHintId::kZScreamProjects);
 }

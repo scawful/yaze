@@ -379,7 +379,7 @@ bool WelcomeScreen::Show(bool* p_open) {
   // Window flags: allow menu bar to be clickable by not bringing to front
   ImGuiWindowFlags window_flags =
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
-      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus |
+      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking |
       ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings;
 
   // Roomier than the ambient padding, because this is a centred card rather

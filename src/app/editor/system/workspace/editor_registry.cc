@@ -83,10 +83,6 @@ bool EditorRegistry::IsExperimentalEditor(EditorType type) {
 EditorExperimentPolicy EditorRegistry::GetExperimentPolicy(EditorType type) {
   switch (type) {
     case EditorType::kScreen:
-      return {
-          .experimental = true,
-          .disabled_save_posture = ExperimentalSavePosture::kReadOnly,
-      };
     case EditorType::kMusic:
       return {
           .experimental = true,

@@ -398,8 +398,7 @@ void EditorManager::ShowAIAgent() {
           EditorType::kAgent,
           user_settings_.prefs().show_experimental_editors)) {
     toast_manager_.Show(
-        "AI Agent is experimental. It remains available; enable experimental "
-        "features in Settings to acknowledge this warning.",
+        "AI Agent is experimental. Save a copy before testing changes.",
         ToastType::kWarning);
   }
   // Apply saved agent settings from the current project when opening the Agent

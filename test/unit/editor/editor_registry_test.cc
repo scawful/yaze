@@ -113,7 +113,8 @@ TEST_F(UnitTest_EditorRegistry,
 
   const auto screen = EditorRegistry::GetExperimentPolicy(EditorType::kScreen);
   EXPECT_TRUE(screen.experimental);
-  EXPECT_EQ(screen.disabled_save_posture, ExperimentalSavePosture::kReadOnly);
+  EXPECT_EQ(screen.disabled_save_posture,
+            ExperimentalSavePosture::kDefensiveBackup);
 
   const auto music = EditorRegistry::GetExperimentPolicy(EditorType::kMusic);
   EXPECT_TRUE(music.experimental);

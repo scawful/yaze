@@ -1636,6 +1636,11 @@ absl::Status SavePreferencesToJson(const std::filesystem::path& path,
 }  // namespace
 
 UserSettings::UserSettings() {
+  // Existing explicit choices are restored by Load().
+  prefs_.ai_proactive = false;
+  prefs_.ai_auto_learn = false;
+  prefs_.ai_multimodal = false;
+  prefs_.log_ai_requests = false;
   auto docs_dir_status = util::PlatformPaths::GetUserDocumentsDirectory();
   auto config_dir_status = util::PlatformPaths::GetConfigDirectory();
   if (docs_dir_status.ok()) {

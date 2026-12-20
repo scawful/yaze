@@ -2028,8 +2028,7 @@ void EditorManager::SwitchToEditor(EditorType editor_type, bool force_visible,
           editor_type, user_settings_.prefs().show_experimental_editors)) {
     toast_manager_.Show(
         absl::StrFormat(
-            "%s is experimental. It remains available; enable experimental "
-            "features in Settings to acknowledge this warning.",
+            "%s is experimental. Save a copy before testing changes.",
             kEditorNames[static_cast<int>(editor_type)]),
         ToastType::kWarning);
   }

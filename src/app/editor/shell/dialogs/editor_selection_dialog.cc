@@ -350,6 +350,8 @@ bool EditorSelectionDialog::Show(bool* p_open) {
     std::vector<size_t> matched_indices;
     matched_indices.reserve(editors_.size());
     for (size_t i = 0; i < editors_.size(); ++i) {
+      if (!has_query && editors_[i].type == EditorType::kAgent)
+        continue;
       if (MatchesFilter(editors_[i], search_buffer_)) {
         matched_indices.push_back(i);
       }

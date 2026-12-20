@@ -218,9 +218,6 @@ DashboardPanel::DashboardPanel(IEditorSwitcher* editor_switcher)
       {"Emulator", ICON_MD_VIDEOGAME_ASSET,
        "Test and debug your ROM in real-time",
        absl::StrFormat("%s+Shift+E", ctrl), EditorType::kEmulator},
-      {"AI Agent", ICON_MD_SMART_TOY,
-       "Configure AI agent, collaboration, and automation",
-       absl::StrFormat("%s+Shift+A", ctrl), EditorType::kAgent, false, false},
       {"Planning", ICON_MD_ROUTE,
        "Plan goals, milestones, the play route and open decisions", "",
        EditorType::kPlanning, false, false},
@@ -560,9 +557,13 @@ void DashboardPanel::DrawEditorPanel(const EditorInfo& info, int index,
     const ImVec4 shortcut_clip(cursor_pos.x + padding_x, footer_y,
                                cursor_pos.x + card_size.x - padding_x,
                                cursor_pos.y + card_size.y - padding_y);
-    draw_list->AddText(text_font, text_font_size, shortcut_pos,
-                       ImGui::GetColorU32(text_secondary),
-                       info.shortcut.c_str(), nullptr, 0.0f, &shortcut_clip);
+    draw_list->AddText(
+        text_font, text_font_size, shortcut_pos,
+        ImGui::GetColorU32(text_secondary),
+        (info.type == EditorType::kMusic || info.type == EditorType::kScreen)
+            ? "Experimental"
+            : info.shortcut.c_str(),
+        nullptr, 0.0f, &shortcut_clip);
   }
 
   // Hover glow effect

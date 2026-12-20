@@ -412,7 +412,7 @@ void ProjectManagementPanel::DrawCapabilityProfile() {
   const float min_tier_btn_w =
       std::max({ImGui::CalcTextSize("Vanilla").x,
                 ImGui::CalcTextSize("ZScream").x,
-                ImGui::CalcTextSize("Yaze Expanded").x}) +
+                ImGui::CalcTextSize("Yaze Expanded (Experimental)").x}) +
       pad_x + em * 0.5f;
   const bool three_col_tiers =
       avail_x >= (3.0f * min_tier_btn_w + 2.0f * style.ItemSpacing.x);
@@ -451,7 +451,8 @@ void ProjectManagementPanel::DrawCapabilityProfile() {
   if (three_col_tiers) {
     ImGui::SameLine();
   }
-  if (ImGui::Button("Yaze Expanded##tier_expanded", ImVec2(btn_w, 0))) {
+  if (ImGui::Button("Yaze Expanded (Experimental)##tier_expanded",
+                    ImVec2(btn_w, 0))) {
     project::ApplyCapabilityTier(project::ProjectCapabilityTier::kYazeExpanded,
                                  &project_->feature_flags);
     project_dirty_ = true;

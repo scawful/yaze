@@ -991,7 +991,8 @@ absl::StatusOr<std::optional<std::string>>
 YazeProject::ResolveExpandedBuildWithEvidence(
     const std::string& editing_source_path,
     std::vector<std::string>* evidence_paths) const {
-  if (evidence_paths) evidence_paths->clear();
+  if (evidence_paths)
+    evidence_paths->clear();
   if (lyra_build_request_file.empty()) {
     return std::optional<std::string>{};
   }
@@ -2518,6 +2519,7 @@ void ApplyCapabilityTier(ProjectCapabilityTier tier,
       flags->kEnableCustomObjects = false;
       break;
     case ProjectCapabilityTier::kZScreamCompatible:
+      flags->overworld.kApplyZSCustomOverworldASM = false;
       flags->overworld.kLoadCustomOverworld = true;
       flags->overworld.kEnableSpecialWorldExpansion = false;
       flags->overworld.kSaveOverworldMaps = true;
