@@ -78,6 +78,20 @@ the standalone sheet on iPad, then choose **Send to Mac for review** with
 Sync enabled. For a protected sheet, **Edit Variation A** opens a separate
 drawing. A study stays separate from the source even after sending.
 
+On the paired Mac, open the same saved project and choose **View → Proposals → iPad**.
+Use the arrows to review each submission, newest first. **Apply** adds
+terrain or room objects to the desktop draft. Undo and Redo work in the
+corresponding editor. Save normally, then Build. Existing edits to the
+same objects or cells may require a new sync. Refresh reads the latest
+packet without changing the draft.
+
+For a variation, **Copy to Scratch** stores a separate Graphics drawing
+immediately. Sending the same snapshot again leaves that drawing intact.
+The original sheet stays unchanged. Shared pixels can only be applied
+with helper clearance, a matching window, matching pixels and a project
+policy that permits shared-sheet reviews. A project with `write_policy=block`
+supports detached studies.
+
 Both sides need the updated app and helper. The receipt identifies a folder
 inside the pairing directory at `sync/editor-review/<receipt>/`. Open
 `preview.png` for the saved sheet above the drawing in grayscale, or the

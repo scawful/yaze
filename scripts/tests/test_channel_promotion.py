@@ -254,6 +254,14 @@ class PromoteChannelTest(unittest.TestCase):
     def promote(self, *args):
         return run([str(PROMOTER), *args], self.env)
 
+    def test_desktop_only_promotion_reports_gateway_deferral(self):
+        self.make_dev_release()
+        for _ in range(2):
+            result = self.promote("--defer-gateway")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Gateway unchanged", result.stdout)
+            self.assertTrue((self.channels / "daily/current/z3ed").is_file())
+
     def test_promotes_dev_to_daily_with_receipts(self):
         dev_release = self.make_dev_release()
         result = self.promote("--from", "dev", "--to", "daily")

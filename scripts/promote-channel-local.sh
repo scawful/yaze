@@ -21,12 +21,15 @@ from="dev"
 to="daily"
 source_repo_override=""
 rebuild=0
+defer_gateway=0
 
 usage() {
   cat <<'USAGE'
-Usage: promote-channel-local.sh [--from dev|daily] [--to daily|release] [--source-repo PATH] [--rebuild]
+Usage: promote-channel-local.sh [--from dev|daily] [--to daily|release] [--source-repo PATH] [--rebuild] [--defer-gateway]
 
 Defaults: --from dev --to daily. Only RelWithDebInfo, clean (dirty=false) releases promote.
+--defer-gateway leaves a running gateway alone during desktop promotion.
+Run scripts/dev/yaze-gateway.sh sync-daily when its clients can reconnect.
 Environment: YAZE_CHANNEL_ROOT (default ~/.local/yaze), YAZE_NIGHTLY_APP_DIR (default ~/Applications).
 USAGE
 }
@@ -37,6 +40,7 @@ while [[ $# -gt 0 ]]; do
     --to) to="${2:-}"; shift 2 ;;
     --source-repo) source_repo_override="${2:-}"; shift 2 ;;
     --rebuild) rebuild=1; shift ;;
+    --defer-gateway) defer_gateway=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[promote] Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -141,6 +145,10 @@ link_app() {
 }
 
 sync_consumers() {
+  if [[ "$defer_gateway" == 1 && "$to" == daily ]]; then
+    echo "[promote] Gateway unchanged. Run scripts/dev/yaze-gateway.sh sync-daily after clients finish."
+    return 0
+  fi
   # Only the local Daily deployment owns this host's gateway. Private
   # promotions and deliberately pinned gateways have independent lifecycles.
   if [[ "$to" == daily && "$channel_root" == "$HOME/.local/yaze" ]]; then

@@ -175,8 +175,9 @@ absl::Status LoadPixels(Review& review, const Json& packet, const Json& library,
   }
   if (review.edits.empty())
     return Refuse("No changed pixels");
-  review.summary = absl::StrFormat("%s · %d changed pixels", review.window,
-                                   review.edits.size());
+  review.summary =
+      absl::StrFormat("%s · %d %s", review.window, review.edits.size(),
+                      review.edits.size() == 1 ? "pixel" : "pixels");
   return absl::OkStatus();
 }
 
@@ -216,7 +217,8 @@ absl::Status LoadTerrain(Review& review, const Source& source,
   p.packet_sha256 = ComputeSourceArtifactSha256(bytes);
   p.feedback_path = LiveProposalFeedbackPath(p.packet_path, p.id);
   review.id = p.map_id;
-  review.summary = absl::StrFormat("%d changed cells", p.cells.size());
+  review.summary = absl::StrFormat("%d %s", p.cells.size(),
+                                   p.cells.size() == 1 ? "cell" : "cells");
   review.terrain = std::move(p);
   return absl::OkStatus();
 }

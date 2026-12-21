@@ -244,10 +244,11 @@ class Inbox {
     if (!status_.ok())
       ImGui::TextWrapped("%s", std::string(status_.message()).c_str());
     if (applied_)
-      ImGui::TextWrapped("%s",
-                         selected_->kind == Kind::kStudy
-                             ? "Copied to Graphics Scratch. Save to keep it."
-                             : "Applied to draft. Save to keep it.");
+      ImGui::TextWrapped(
+          "%s",
+          selected_->kind == Kind::kStudy
+              ? "Saved in Graphics Scratch. The shared sheet is unchanged."
+              : "Applied to draft. Save to keep it.");
     return true;
   }
 
