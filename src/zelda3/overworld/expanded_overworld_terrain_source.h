@@ -90,7 +90,8 @@ struct LyraNativeMapAssets {
   std::string binding;
 };
 absl::StatusOr<LyraNativeMapAssets> ResolveLyraMapAssets(
-    Overworld& overworld, const core::LyraMapProperties& properties, int state);
+    Overworld& overworld, const core::LyraMapProperties& properties, int state,
+    int template_map = 0x3A);
 
 // Describe a result from the fresh native resolver without loading or changing
 // assets. Native-only describes inspection, never an authored runtime/catalog

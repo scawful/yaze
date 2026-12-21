@@ -264,7 +264,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void CommitSaveTransaction() override;
   absl::Status Clear() override;
   bool HasPendingProjectDraftChanges() const {
-    return (minish_ && minish_->dirty()) || HasIndependentProjectDraftChanges();
+    return (overlays_ && overlays_->dirty()) || (minish_ && minish_->dirty()) ||
+           HasIndependentProjectDraftChanges();
   }
   // Minish pages are inline in the descriptor and join coordinated Save.
   // Other producers still require their own publication.
@@ -273,12 +274,17 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
            (graphics_source_ && graphics_source_->any_dirty());
   }
   absl::Status PrepareMinishProjectSave(project::YazeProject* candidate) {
-    if (!minish_ || !minish_->dirty())
+    if ((!minish_ || !minish_->dirty()) && (!overlays_ || !overlays_->dirty()))
       return absl::OkStatus();
     auto* owner = TerrainProject();
     if (!owner || !candidate || owner->filepath != candidate->filepath)
       return absl::FailedPreconditionError("Minish project is not active");
-    return minish_->Prepare(candidate);
+    if (overlays_) {
+      auto status = overlays_->Prepare(candidate);
+      if (!status.ok())
+        return status;
+    }
+    return minish_ ? minish_->Prepare(candidate) : absl::OkStatus();
   }
   bool HasPendingNativeSpriteChanges() const {
     return overworld_.HasPendingNativeSpriteChanges();
@@ -308,6 +314,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
     lyra_canvas_.ProjectSaveCommitted();
     if (minish_)
       minish_->Committed(TerrainProject());
+    if (overlays_)
+      overlays_->Committed(TerrainProject());
   }
   void ContributeStatus(StatusBar* status_bar) override;
   bool HasEditorMenu() const override { return true; }
@@ -963,7 +971,16 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void FocusLyraTerrain();
   bool MinishAvailable() const;
   bool MinishActive() const { return minish_active_ && MinishAvailable(); }
-  void EnterMinish();
+  void EnterMinish(bool bg = false);
+  bool bg_active_ = false;
+  int host_preview_ = 0;
+  std::unique_ptr<MinishTerrain> overlays_;
+  MinishTerrain* Surface() {
+    return bg_active_ ? overlays_.get() : minish_.get();
+  }
+  gfx::Bitmap& SurfaceAtlas() {
+    return bg_active_ ? tile16_blockset_bmp_ : minish_atlas_;
+  }
   void LeaveMinish();
   void ResetMinish();
   void DrawMinishCanvas();

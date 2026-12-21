@@ -28,6 +28,7 @@
 #include "util/log.h"
 #include "util/macro.h"
 #include "zelda3/common.h"
+#include "zelda3/overworld/oosv_pins.h"
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_exit.h"
 #include "zelda3/overworld/overworld_geometry.h"
@@ -3248,8 +3249,10 @@ absl::Status Overworld::SaveNativeTerrain() {
   std::vector<gfx::Tile32> definitions;
   std::vector<uint16_t> indices;
   if (changed_maps) {
+    ASSIGN_OR_RETURN(auto pins, OosvPins(*rom_));
     ASSIGN_OR_RETURN(auto packing, PlanOverworldTile32Packing(
-                                       map_tiles_, layout.capacity, 17728));
+                                       map_tiles_, layout.capacity, 17728,
+                                       nullptr, tiles32_unique_, pins));
     definitions = std::move(packing.definitions);
     for (const auto& page : packing.pages)
       indices.insert(indices.end(), page.begin(), page.end());
@@ -3304,24 +3307,25 @@ absl::Status Overworld::CreateTile32Tilemap() {
   RETURN_IF_ERROR(ValidatePrivateNativeTerrainSave());
   if (rom_ && rom_->has_lyra_private_reservation())
     return absl::OkStatus();
-  tiles32_unique_.clear();
-  tiles32_list_.clear();
 
   ASSIGN_OR_RETURN(const auto storage_layout,
                    ResolveMap32StorageLayout(*rom(), version_constants(),
                                              layout_inspect_options_));
 
+  ASSIGN_OR_RETURN(auto pins, OosvPins(*rom_));
   std::vector<gfx::Tile32> overflow_definitions;
   auto packing = PlanOverworldTile32Packing(
       map_tiles_, materialized_map_count(), storage_layout.definition_capacity,
-      &overflow_definitions);
+      &overflow_definitions, tiles32_unique_, pins);
   if (!packing.ok()) {
-    if (packing.status().code() == absl::StatusCode::kResourceExhausted) {
+    if (pins.empty() &&
+        packing.status().code() == absl::StatusCode::kResourceExhausted) {
       tiles32_unique_ = std::move(overflow_definitions);
     }
     return packing.status();
   }
   tiles32_unique_ = std::move(packing->definitions);
+  tiles32_list_.clear();
   for (const auto& page : packing->pages)
     tiles32_list_.insert(tiles32_list_.end(), page.begin(), page.end());
 

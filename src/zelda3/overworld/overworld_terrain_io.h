@@ -33,7 +33,9 @@ absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
 // before any definitions are produced.
 absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
     const OverworldMapTiles& tiles, int map_count, size_t definition_capacity,
-    std::vector<gfx::Tile32>* overflow_definitions);
+    std::vector<gfx::Tile32>* overflow_definitions,
+    std::span<const gfx::Tile32> baseline = {},
+    std::span<const uint16_t> overlay_ids = {});
 
 struct OverworldTerrainPointerTables {
   uint32_t high_table_pc = 0;

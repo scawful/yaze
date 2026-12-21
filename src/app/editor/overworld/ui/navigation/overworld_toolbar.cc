@@ -585,8 +585,14 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   }
   if (show_minish && (!tiny || editing_minish)) {
     ImGui::SameLine(0, gui::ScaledPx(2.0f));
-    if (gui::ToggleButton("Minish", editing_minish) && !editing_minish &&
-        on_open_minish)
+    const bool bg = bg_active && bg_active();
+    if (can_open_bg && can_open_bg()) {
+      if (gui::ToggleButton("BG", bg) && !bg && on_open_bg)
+        on_open_bg();
+      ImGui::SameLine();
+    }
+    if (gui::ToggleButton("Minish", editing_minish && !bg) &&
+        (!editing_minish || bg) && on_open_minish)
       on_open_minish();
     gui::WidgetIdRegistry::Instance().RegisterWidget(
         "OverworldToolbar/world:minish", "button", ImGui::GetItemID());
@@ -787,6 +793,9 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
           on_world_changed(world);
         }
       }
+      if (can_open_bg && can_open_bg() && ImGui::MenuItem("BG layouts") &&
+          on_open_bg)
+        on_open_bg();
       if (show_minish && ImGui::MenuItem("Minish World") && on_open_minish)
         on_open_minish();
       ImGui::Separator();

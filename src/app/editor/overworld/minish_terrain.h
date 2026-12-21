@@ -48,7 +48,24 @@ class MinishTerrain {
   absl::Status Prepare(project::YazeProject* owner);
   void Committed(const project::YazeProject* owner);
   int index() const { return index_; }
-  int map_id() const { return zelda3::kMinishFirstArea + index_; }
+  int map_id() const {
+    return (overlay_ ? 0x90 : zelda3::kMinishFirstArea) + index_;
+  }
+  absl::Status LoadOverlays(const Rom& rom, std::span<const gfx::Tile32> defs,
+                            const std::string& draft);
+  int Canonical(int slot) const {
+    if (slot >= 0 && slot < kCount)
+      for (int i = 0; i < kCount; ++i)
+        if (aliases_[i] & (1u << slot))
+          return i;
+    return -1;
+  }
+  void CreateBlank() {
+    Page p;
+    if (!overlay_ && index_ == 0)
+      p.tiles.fill(0xc82);
+    Create(p);
+  }
   const Page* page() const {
     return pages_[index_] ? &*pages_[index_] : nullptr;
   }
@@ -71,6 +88,9 @@ class MinishTerrain {
   using Slot = std::optional<Page>;
   void Record(Slot before, std::string label);
   std::array<Slot, kCount> pages_{}, saved_{};
+  bool overlay_ = false;
+  std::array<uint16_t, kCount> aliases_{};
+  std::array<Slot, kCount> originals_{};
   std::string baseline_;
   std::optional<std::string> prepared_;
   int index_ = 0;

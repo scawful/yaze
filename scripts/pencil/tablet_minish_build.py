@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -174,8 +175,13 @@ def prepare(root, oracle, dec):
         == "a6e6df94b9a7a23dccfdae70be392825732aef930d37ffbc946ba219fd862dea",
         "Unexpected Oracle module patch",
     )
-    subprocess.run(["git", "apply", "--check", "-"], input=patch, cwd=code, check=True)
-    subprocess.run(["git", "apply", "-"], input=patch, cwd=code, check=True)
+    # Do not discover a parent repository when a test copy lives under
+    # build/. Git otherwise skips patches outside the worktree prefix.
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(code.resolve().parent))
+    for args in (["--check"], []):
+        subprocess.run(
+            ["git", "apply", *args, "-"], input=patch, cwd=code, check=True, env=env
+        )
     assemble(code, pages, data, ptrs)
     route_music(code)
     (root / "rom").write_bytes(new)

@@ -385,10 +385,11 @@ PlanLegacyOverworldBackgroundPalette(
 }
 
 absl::StatusOr<LyraNativeMapAssets> ResolveLyraMapAssets(
-    Overworld& overworld, const core::LyraMapProperties& p, int state) {
+    Overworld& overworld, const core::LyraMapProperties& p, int state,
+    int template_map) {
   if (!overworld.is_loaded() || overworld.is_lyra_preview())
     return absl::FailedPreconditionError("Lyra native source is unavailable");
-  const auto* donor = overworld.overworld_map(0x3A);
+  const auto* donor = overworld.overworld_map(template_map);
   if (!donor || state < 0 || state > 2 || !donor->game_data())
     return absl::FailedPreconditionError("Lyra native source is unavailable");
   const auto& data = *donor->game_data();

@@ -391,6 +391,11 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
   file << "yaze_version=" << metadata.yaze_version << "\n";
   file << "created_by=" << metadata.created_by << "\n";
   file << "project_id=" << metadata.project_id << "\n";
+  if (!overlay_terrain.empty()) {
+    if (overlay_terrain.find_first_of("\r\n") != std::string::npos)
+      return absl::InvalidArgumentError("Invalid multiline overlay terrain");
+    file << "overlay_terrain=" << overlay_terrain << "\n";
+  }
   if (!minish_terrain.empty()) {
     if (minish_terrain.find_first_of("\r\n") != std::string::npos)
       return absl::InvalidArgumentError("Invalid multiline Minish terrain");
@@ -889,6 +894,7 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
   sprite_assets.clear();
   terrain_catalog_file.clear();
   lyra_terrain_file.clear();
+  overlay_terrain.clear();
   minish_terrain.clear();
   lyra_build_request_file.clear();
   native_save_producer_file.clear();
@@ -950,7 +956,9 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
     if (key.empty()) {
       // No "key=value": nothing to parse.
     } else if (current_section == "project") {
-      if (key == "minish_terrain")
+      if (key == "overlay_terrain")
+        overlay_terrain = value;
+      else if (key == "minish_terrain")
         minish_terrain = value;
       else if (key == "name")
         name = value;

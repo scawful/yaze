@@ -118,6 +118,25 @@ class OverworldTerrainIoTest : public testing::Test {
 };
 
 TEST(OverworldTile32PackingTest,
+     PreservesSharedOverlayDefinitionsDuringPacking) {
+  OverworldMapTiles tiles;
+  for (auto* grid :
+       {&tiles.light_world, &tiles.dark_world, &tiles.special_world})
+    grid->assign(256, std::vector<uint16_t>(256));
+  const std::vector<gfx::Tile32> baseline(4, gfx::Tile32(7, 8, 9, 10));
+  const std::array<uint16_t, 3> pins{0, 3, 0};
+  auto plan =
+      PlanOverworldTile32Packing(tiles, 192, 4, nullptr, baseline, pins);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  EXPECT_EQ(plan->pages[0][0], 1);
+  for (auto id : pins)
+    EXPECT_EQ(plan->definitions[id].GetPackedValue(),
+              baseline[id].GetPackedValue());
+  EXPECT_FALSE(
+      PlanOverworldTile32Packing(tiles, 192, 4, nullptr, {}, pins).ok());
+}
+
+TEST(OverworldTile32PackingTest,
      PackedDictionariesReconstructEveryOriginalCell) {
   OverworldMapTiles tiles;
   std::array<OverworldBlockset*, 3> grids = {

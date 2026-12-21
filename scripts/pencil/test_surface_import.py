@@ -1,12 +1,46 @@
 """Offline controls for the tablet transfer formats. No project files needed."""
 
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import hashlib
 from unittest.mock import patch
 
 import tablet_surface_import as importer
 
 
 class SurfaceImport(unittest.TestCase):
+    def test_desktop_shared_layout_needs_exact_aliases_and_source(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "rom").write_bytes(b"original")
+            base = (
+                b"role=dev\nrom_filename=rom\nexpected_hash="
+                + hashlib.sha1(b"original").hexdigest().encode()
+                + b"\nminish_terrain=M1keep\noverlay_terrain=B14002"
+                + b"123" * 1024
+                + b"456" * 1024
+                + b"\n"
+            )
+            (root / "project.yaze").write_bytes(base)
+            with patch.object(importer, "decode") as read, patch.object(
+                importer, "overlays", return_value=b"result"
+            ) as write:
+                for group, tile in [([145], 0x123), ([145, 158], 0x124)]:
+                    read.return_value = [(group, [tile] * 1024)]
+                    with self.assertRaises(ValueError):
+                        importer.desktop(root, None)
+                write.assert_not_called()
+                read.return_value = [([145, 158], [0x123] * 1024)]
+                project, image = importer.desktop(root, None)
+                write.assert_called_once_with(
+                    b"original", None, {(145, 158): [0x456] * 1024}
+                )
+                self.assertIn(b"minish_terrain=M1keep", project)
+                self.assertNotIn(b"overlay_terrain", project)
+                self.assertEqual(image, b"result")
+                self.assertEqual((root / "project.yaze").read_bytes(), base)
+
     def test_minish_slot_and_existing_records(self):
         source = b"[project]\nname=example\n"
         one = importer.minish(source, {207: [42] * 1024})

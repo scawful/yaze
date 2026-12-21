@@ -12,6 +12,51 @@ namespace {
 
 using Tier = project::ProjectCapabilityTier;
 
+TEST(MinishTerrainTest, OverlayDraftSharesOnlyCompletePointerPairs) {
+  std::vector<uint8_t> bytes(0x300000);
+  constexpr int base = 0x2ee000;
+  const uint8_t header[] = {
+      'O', 'O', 'S', 'V',  1,    0, 16, 0,    0x90, 0, 8,   0,    3,    0,
+      'Y', 'A', 32,  0xe0, 0x5d, 0, 80, 0xe0, 0x5d, 0, 128, 0xe0, 0x5d, 0};
+  std::copy(std::begin(header), std::end(header), bytes.begin() + base);
+  for (int i : {1, 7, 13, 14}) {
+    for (int offset : {32, 80}) {
+      auto pc = base + offset + 3 * i;
+      bytes[pc] = offset == 80 && (i == 7 || i == 13) ? 4 : 0;
+      bytes[pc + 1] = 0xe1;
+      bytes[pc + 2] = 0x5d;
+    }
+    bytes[base + 128 + 8 * i + 7] = 1;
+  }
+  for (int offset : {256, 260}) {
+    bytes[base + offset] = 0xe4;
+    bytes[base + offset + 1] = bytes[base + offset + 3] = 0xff;
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  std::array<gfx::Tile32, 1> defs = {gfx::Tile32(1, 2, 3, 4)};
+  MinishTerrain bg;
+  ASSERT_TRUE(bg.LoadOverlays(rom, defs, "").ok());
+  EXPECT_EQ(bg.Canonical(14), 1);
+  EXPECT_EQ(bg.Canonical(13), 7);
+  bg.Select(bg.Canonical(13));
+  bg.Paint(1, 1, {1, 1, {45}});
+  bg.Finish();
+  auto saved = bg.Serialize();
+  ASSERT_TRUE(bg.Undo().ok());
+  EXPECT_TRUE(bg.Serialize().empty());
+  ASSERT_TRUE(bg.Redo().ok());
+  MinishTerrain reopened;
+  ASSERT_TRUE(reopened.LoadOverlays(rom, defs, saved).ok());
+  EXPECT_EQ(reopened.page()->tiles[33], 4);
+  reopened.Select(7);
+  EXPECT_EQ(reopened.page()->tiles[33], 45);
+  defs[0] = gfx::Tile32(3, 4, 5, 6);
+  EXPECT_FALSE(reopened.LoadOverlays(rom, defs, saved).ok());
+  EXPECT_EQ(reopened.Serialize(), saved);
+  EXPECT_EQ(rom.vector(), bytes);
+}
+
 TEST(MinishTerrainTest, RequiresActiveExpandedProjectAndCompatibleSource) {
   project::YazeProject p;
   p.name = "Example";
@@ -41,6 +86,9 @@ TEST(MinishTerrainTest, OracleCanDraftWithoutEnablingProductionRows) {
   project::ApplyCapabilityTier(Tier::kYazeExpanded, &p.feature_flags);
   EXPECT_TRUE(MinishTerrain::Available(&p, false));
   p.feature_flags.overworld.kEnableSpecialWorldExpansion = false;
+  p.feature_flags.kEnableExpandedGraphicsSheets = false;
+  EXPECT_TRUE(MinishTerrain::Available(&p, false));
+  p.rom_metadata.role = project::RomRole::kPatched;
   EXPECT_FALSE(MinishTerrain::Available(&p, false));
   project::ApplyCapabilityTier(Tier::kYazeExpanded, &p.feature_flags);
   MinishTerrain d;
@@ -324,7 +372,7 @@ TEST(MinishTerrainTest, ImGuiPaintSwitchUndoAndReopenKeepsAreaZeroIntact) {
   ASSERT_NE(draft.page(), nullptr);
   EXPECT_EQ(draft.page()->tiles[0], 13);
   for (int i = 1; i <= 4; ++i)
-    EXPECT_EQ(draft.page()->tiles[i], 0);
+    EXPECT_EQ(draft.page()->tiles[i], 0xc82);
   click(origin, ImGuiMouseButton_Right);
   EXPECT_EQ(brush, 13);
 
@@ -358,7 +406,7 @@ TEST(MinishTerrainTest, ImGuiPaintSwitchUndoAndReopenKeepsAreaZeroIntact) {
   frame();
   ASSERT_NE(draft.page(), nullptr);
   EXPECT_EQ(draft.page()->tiles[0], 13);
-  EXPECT_EQ(draft.page()->tiles[1], 0);
+  EXPECT_EQ(draft.page()->tiles[1], 0xc82);
   EXPECT_FALSE(draft.CanUndo());
   switch_to_second();
   ASSERT_NE(draft.page(), nullptr);

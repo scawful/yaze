@@ -370,6 +370,15 @@ void OverworldEditor::Initialize() {
   toolbar_->on_open_minish = [this] {
     EnterMinish();
   };
+  toolbar_->can_open_bg = [this] {
+    return MinishAvailable() && overworld_.oosv_header_ptr();
+  };
+  toolbar_->on_open_bg = [this] {
+    EnterMinish(true);
+  };
+  toolbar_->bg_active = [this] {
+    return bg_active_;
+  };
   toolbar_->minish_active = [this] {
     return MinishActive();
   };
@@ -989,9 +998,9 @@ absl::Status OverworldEditor::CheckRomReplacement(
 }
 
 absl::Status OverworldEditor::Load() {
-  if (minish_ && minish_->dirty())
+  if ((minish_ && minish_->dirty()) || (overlays_ && overlays_->dirty()))
     return absl::FailedPreconditionError(
-        "Save the Minish terrain draft before reloading");
+        "Save the terrain draft before reloading");
   gfx::ScopedTimer timer("OverworldEditor::Load");
   if (graphics_source_ && graphics_source_->any_dirty())
     return absl::FailedPreconditionError(
@@ -2861,8 +2870,8 @@ absl::Status OverworldEditor::EditVanillaAreaGfxGroupSlot(int area_gfx_id,
 }
 
 absl::Status OverworldEditor::Undo() {
-  if (MinishActive() && minish_)
-    return minish_->Undo();
+  if (MinishActive() && Surface())
+    return Surface()->Undo();
   // While the Annotate tool is on, Undo steps through annotation changes.
   // They have their own history and never touch map data.
   if (canvas_renderer_ && canvas_renderer_->annotation_tool().active())
@@ -2881,8 +2890,8 @@ absl::Status OverworldEditor::Undo() {
 }
 
 absl::Status OverworldEditor::Redo() {
-  if (MinishActive() && minish_)
-    return minish_->Redo();
+  if (MinishActive() && Surface())
+    return Surface()->Redo();
   if (canvas_renderer_ && canvas_renderer_->annotation_tool().active())
     return canvas_renderer_->annotation_tool().Redo();
   FinishScratchEdit("Edit scratch layout");
@@ -3990,10 +3999,11 @@ void OverworldEditor::ContributeStatus(StatusBar* status_bar) {
     return;
   if (MinishActive()) {
     status_bar->SetCustomSegment(
-        "Map", absl::StrFormat("Minish $%02X", minish_->map_id()));
+        "Map", absl::StrFormat("%s $%02X", bg_active_ ? "BG" : "Minish",
+                               Surface()->map_id()));
     status_bar->SetCustomSegment("Tile16",
                                  absl::StrFormat("0x%03X", current_tile16_));
-    status_bar->SetEditorMode("Minish terrain");
+    status_bar->SetEditorMode(bg_active_ ? "BG layout" : "Minish terrain");
     StatusBarSegmentOptions options;
     options.on_click = [this] {
       minish_canvas_.SetGlobalScale(1.f);

@@ -25,6 +25,7 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
   custom_object_asset_sha256.clear();
   terrain_catalog_file.clear();
   lyra_terrain_file.clear();
+  overlay_terrain.clear();
   minish_terrain.clear();
   lyra_build_request_file.clear();
   native_save_producer_file.clear();
@@ -113,6 +114,8 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
         terrain_catalog_file = proj["terrain_catalog_file"].get<std::string>();
       if (proj.contains("lyra_terrain_file"))
         lyra_terrain_file = proj["lyra_terrain_file"].get<std::string>();
+      if (proj.contains("overlay_terrain"))
+        overlay_terrain = proj["overlay_terrain"].get<std::string>();
       if (proj.contains("minish_terrain"))
         minish_terrain = proj["minish_terrain"].get<std::string>();
       if (proj.contains("lyra_build_request_file"))
@@ -531,6 +534,8 @@ absl::Status YazeProject::SaveToJsonFormat() {
       GetRelativePath(GetAbsolutePath(terrain_catalog_file));
   proj["lyra_terrain_file"] =
       GetRelativePath(GetAbsolutePath(lyra_terrain_file));
+  if (!overlay_terrain.empty())
+    proj["overlay_terrain"] = overlay_terrain;
   if (!minish_terrain.empty())
     proj["minish_terrain"] = minish_terrain;
   proj["lyra_build_request_file"] =

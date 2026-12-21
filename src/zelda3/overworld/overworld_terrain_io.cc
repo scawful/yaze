@@ -126,7 +126,9 @@ absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
 
 absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
     const OverworldMapTiles& tiles, int map_count, size_t definition_capacity,
-    std::vector<gfx::Tile32>* overflow_definitions) {
+    std::vector<gfx::Tile32>* overflow_definitions,
+    std::span<const gfx::Tile32> baseline,
+    std::span<const uint16_t> overlay_ids) {
   if ((map_count != 160 && map_count != 192) || definition_capacity < 4 ||
       definition_capacity > 65536)
     return absl::InvalidArgumentError("Invalid Tile32 packing capacity");
@@ -176,9 +178,32 @@ absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
   }
   OverworldTile32Packing plan;
   std::map<uint64_t, uint16_t> ids;
+  // Independent BG streams hold exact indices, including duplicate quads.
+  const size_t usable = definition_capacity & ~size_t{3};
+  std::vector<bool> reserved(usable);
+  for (uint16_t id : overlay_ids) {
+    if (id >= baseline.size() || id >= usable)
+      return absl::DataLossError("Invalid BG Tile32 reference");
+    reserved[id] = true;
+    if (plan.definitions.size() <= id)
+      plan.definitions.resize(id + 1, gfx::Tile32(0, 0, 0, 0));
+    plan.definitions[id] = baseline[id];
+    ids.try_emplace(plan.definitions[id].GetPackedValue(), id);
+  }
+  size_t next = 0;
   for (uint64_t value : unique) {
-    ids.emplace(value, static_cast<uint16_t>(plan.definitions.size()));
-    plan.definitions.emplace_back(value);
+    if (ids.contains(value))
+      continue;
+    while (next < usable && reserved[next])
+      ++next;
+    if (next == usable)
+      return absl::ResourceExhaustedError(
+          "Tile32 dictionary including BG layouts is full");
+    if (next == plan.definitions.size())
+      plan.definitions.emplace_back(value);
+    else
+      plan.definitions[next] = gfx::Tile32(value);
+    ids.emplace(value, static_cast<uint16_t>(next++));
   }
   while (plan.definitions.size() % 4)
     plan.definitions.emplace_back(0, 0, 0, 0);

@@ -58,8 +58,9 @@ inline void DrawEmptyPage(MinishTerrain& d, const Rom& rom,
   ImGui::TextWrapped(
       "Create a 32 × 32 Tile16 page. Its terrain and appearance are "
       "independent of every other page.");
-  if (ImGui::Button("New blank page"))
-    d.Create({});
+  if (ImGui::Button(d.index() == 0 ? "New Shrine of Wisdom floor ($C82)"
+                                   : "New blank page"))
+    d.CreateBlank();
   if (native) {
     ImGui::SameLine();
     if (ImGui::Button("Copy native page")) {
@@ -83,6 +84,7 @@ struct TileView {
   float scale;
   bool hovered;
   bool grid;
+  float opacity = 1.f;
 };
 
 // Return a picked Tile16 so the owner can clear its multi-tile selection.
@@ -127,7 +129,8 @@ inline std::optional<int> DrawTiles(MinishTerrain& d, const TileView& view,
     d.Drag(hover ? x : -1, hover ? y : -1, brush);
   for (int j = 0; j < 32; ++j)
     for (int i = 0; i < 32; ++i)
-      tile(i, j, d.page()->tiles[j * 32 + i], IM_COL32_WHITE);
+      tile(i, j, d.page()->tiles[j * 32 + i],
+           ImGui::GetColorU32(IM_COL32_WHITE, view.opacity));
   if (view.grid) {
     const auto line = ImGui::GetColorU32(ImGuiCol_Border);
     for (int i = 0; i <= 32; ++i) {

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -16,9 +17,10 @@ bool MinishTerrain::Available(const project::YazeProject* owner,
                               bool native_rows) {
   return owner && owner->project_opened() &&
          owner->format == project::ProjectFormat::kYazeNative &&
-         project::InferCapabilityTier(owner->feature_flags) ==
-             project::ProjectCapabilityTier::kYazeExpanded &&
-         (native_rows || owner->IsOracleCompatible());
+         ((owner->IsOracleCompatible() &&
+           owner->rom_metadata.role == project::RomRole::kDev) ||
+          (native_rows && project::InferCapabilityTier(owner->feature_flags) ==
+                              project::ProjectCapabilityTier::kYazeExpanded));
 }
 
 absl::StatusOr<MinishTerrain::Page> MinishTerrain::ReadNative(
@@ -61,6 +63,18 @@ std::string MinishTerrain::Serialize() const {
   for (int i = 0; i < kCount; ++i) {
     if (!has(i))
       continue;
+    if (overlay_) {
+      if (pages_[i] == originals_[i])
+        continue;
+      if (out.empty())
+        out = "B1";
+      emit(aliases_[i], 4);
+      for (auto tile : originals_[i]->tiles)
+        emit(tile, 3);
+      for (auto tile : pages_[i]->tiles)
+        emit(tile, 3);
+      continue;
+    }
     if (out.empty())
       out = "M1";
     const auto& p = *pages_[i];
@@ -75,6 +89,81 @@ std::string MinishTerrain::Serialize() const {
       emit(tile, 3);
   }
   return out;
+}
+
+// A layout is shared only when BOTH pointers match. Keep its original pixels
+// and membership with each edit so another revision cannot silently rebase it.
+absl::Status MinishTerrain::LoadOverlays(const Rom& rom,
+                                         std::span<const gfx::Tile32> defs,
+                                         const std::string& draft) {
+  auto header = zelda3::InspectOosvHeader(rom);
+  if (!header.ok())
+    return header.status();
+  if (!*header || (**header).base_overlay_id != 0x90 ||
+      (**header).entries.size() != kCount)
+    return absl::FailedPreconditionError("Expected OOSV $90–$9F");
+  std::array<Slot, kCount> original{};
+  std::array<uint16_t, kCount> masks{};
+  std::map<std::pair<uint32_t, uint32_t>, int> seen;
+  for (int i = 0; i < kCount; ++i) {
+    auto& e = (**header).entries[i];
+    if (!e.populated || !e.profile.is_populated())
+      continue;
+    auto [it, fresh] = seen.emplace(std::make_pair(e.high_pc, e.low_pc), i);
+    masks[it->second] |= 1u << i;
+    if (!fresh)
+      continue;
+    zelda3::MinishArea area{};
+    area.map32_high_snes = e.high_snes;
+    area.map32_low_snes = e.low_snes;
+    auto page = ReadNative(rom, area, defs);
+    if (!page.ok())
+      return page.status();
+    original[i] = *page;
+  }
+  if (seen.empty())
+    return absl::NotFoundError("No populated overlays");
+  auto parsed = original;
+  constexpr size_t record = 4 + 2 * 3 * kSide * kSide;
+  std::string_view in(draft);
+  if (!in.empty()) {
+    if (!in.starts_with("B1") || in.size() <= 2 || (in.size() - 2) % record ||
+        in.size() > 2 + kCount * record ||
+        in.find_first_not_of("0123456789ABCDEF") != in.npos)
+      return absl::DataLossError("Invalid BG draft");
+    in.remove_prefix(2);
+  }
+  auto read = [&](int n) {
+    unsigned value = 0;
+    std::from_chars(in.data(), in.data() + n, value, 16);
+    in.remove_prefix(n);
+    return value;
+  };
+  unsigned used = 0;
+  while (!in.empty()) {
+    auto mask = read(4);
+    auto pos = std::find(masks.begin(), masks.end(), mask);
+    if (!mask || (used & mask) || pos == masks.end())
+      return absl::DataLossError("BG aliases changed");
+    used |= mask;
+    auto& page = *parsed[pos - masks.begin()];
+    for (auto tile : page.tiles)
+      if (read(3) != tile)
+        return absl::DataLossError("BG source changed");
+    for (auto& tile : page.tiles)
+      tile = read(3);
+  }
+  auto status = Load("");
+  if (!status.ok())
+    return status;
+  overlay_ = true;
+  aliases_ = masks;
+  originals_ = original;
+  pages_ = saved_ = parsed;
+  baseline_ = draft;
+  while (!has(index_))
+    ++index_;
+  return absl::OkStatus();
 }
 
 absl::Status MinishTerrain::Load(const std::string& bytes) {
@@ -114,6 +203,7 @@ absl::Status MinishTerrain::Load(const std::string& bytes) {
   last_x_ = last_y_ = -1;
   stroke_.reset();
   prepared_.reset();
+  overlay_ = false;
   pages_ = saved_ = parsed;
   baseline_ = bytes;
   index_ = 0;
@@ -130,17 +220,21 @@ absl::Status MinishTerrain::Prepare(project::YazeProject* owner) {
   if (!dirty() && !prepared_)
     return absl::OkStatus();
   if (!owner || !owner->project_opened() ||
-      (owner->minish_terrain != baseline_ &&
-       (!prepared_ || owner->minish_terrain != *prepared_)))
+      ((overlay_ ? owner->overlay_terrain : owner->minish_terrain) !=
+           baseline_ &&
+       (!prepared_ || (overlay_ ? owner->overlay_terrain
+                                : owner->minish_terrain) != *prepared_)))
     return absl::FailedPreconditionError(
-        "Minish source changed. Draft preserved.");
+        "Terrain source changed. Draft preserved.");
   prepared_ = Serialize();
-  owner->minish_terrain = *prepared_;
+  (overlay_ ? owner->overlay_terrain : owner->minish_terrain) = *prepared_;
   return absl::OkStatus();
 }
 
 void MinishTerrain::Committed(const project::YazeProject* owner) {
-  if (owner && prepared_ && *prepared_ == owner->minish_terrain &&
+  if (owner && prepared_ &&
+      *prepared_ ==
+          (overlay_ ? owner->overlay_terrain : owner->minish_terrain) &&
       *prepared_ == Serialize()) {
     saved_ = pages_;
     baseline_ = *prepared_;
@@ -234,7 +328,8 @@ void MinishTerrain::Drag(int x, int y, const zelda3::TileBrush& brush) {
 void MinishTerrain::Finish() {
   last_x_ = last_y_ = -1;
   if (stroke_)
-    Record(std::exchange(stroke_, {}), "Paint Minish terrain");
+    Record(std::exchange(stroke_, {}),
+           overlay_ ? "Paint BG layout" : "Paint Minish terrain");
 }
 absl::Status MinishTerrain::Undo() {
   Finish();

@@ -46,52 +46,51 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     // Only the selector's own items (Edit Tile16, Copy Tile ID) belong here;
     // the canvas debug/scale items do not apply to a fixed tile grid.
     editor_->blockset_canvas_.SetShowBuiltinContextMenu(false);
-    editor_->blockset_selector_->SetHoverDetailProvider(
-        [this](int tile_id) -> std::string {
-          if (editor_->MinishActive())
-            return "Minish terrain brush";
-          if (tile_id < 0 ||
-              tile_id >= static_cast<int>(tile16_usage_counts_.size())) {
-            return {};
+    editor_->blockset_selector_->SetHoverDetailProvider([this](int tile_id)
+                                                            -> std::string {
+      if (editor_->MinishActive())
+        return editor_->bg_active_ ? "BG layout brush" : "Minish terrain brush";
+      if (tile_id < 0 ||
+          tile_id >= static_cast<int>(tile16_usage_counts_.size())) {
+        return {};
+      }
+      std::string detail =
+          absl::StrFormat("Placed %d times (%s)", tile16_usage_counts_[tile_id],
+                          Tile16ScopeLabel());
+      if (const auto* catalog = editor_->tile16_catalog()) {
+        if (const auto* entry = catalog->Find(static_cast<uint16_t>(tile_id))) {
+          if (!entry->yaze_label.empty()) {
+            detail += " | " + entry->yaze_label;
           }
-          std::string detail = absl::StrFormat("Placed %d times (%s)",
-                                               tile16_usage_counts_[tile_id],
-                                               Tile16ScopeLabel());
-          if (const auto* catalog = editor_->tile16_catalog()) {
-            if (const auto* entry =
-                    catalog->Find(static_cast<uint16_t>(tile_id))) {
-              if (!entry->yaze_label.empty()) {
-                detail += " | " + entry->yaze_label;
-              }
-              if (!entry->category.empty()) {
-                detail += " [" + entry->category + "]";
-              }
-            }
+          if (!entry->category.empty()) {
+            detail += " [" + entry->category + "]";
           }
-          const auto& defs =
-              editor_->overworld_.tiles16_for_world(editor_->current_world_);
-          if (tile_id < static_cast<int>(defs.size())) {
-            const auto types = editor_->overworld_.all_tiles_types();
-            bool has_64 = false;
-            bool has_65 = false;
-            const std::array<gfx::TileInfo, 4> quads = {
-                defs[tile_id].tile0_, defs[tile_id].tile1_,
-                defs[tile_id].tile2_, defs[tile_id].tile3_};
-            for (const auto& info : quads) {
-              if (info.id_ < types.size()) {
-                if (types[info.id_] == 0x64)
-                  has_64 = true;
-                if (types[info.id_] == 0x65)
-                  has_65 = true;
-              }
-            }
-            if (has_64)
-              detail += " | HAZARD:$64 Portal";
-            if (has_65)
-              detail += " | HAZARD:$65 Minish";
+        }
+      }
+      const auto& defs =
+          editor_->overworld_.tiles16_for_world(editor_->current_world_);
+      if (tile_id < static_cast<int>(defs.size())) {
+        const auto types = editor_->overworld_.all_tiles_types();
+        bool has_64 = false;
+        bool has_65 = false;
+        const std::array<gfx::TileInfo, 4> quads = {
+            defs[tile_id].tile0_, defs[tile_id].tile1_, defs[tile_id].tile2_,
+            defs[tile_id].tile3_};
+        for (const auto& info : quads) {
+          if (info.id_ < types.size()) {
+            if (types[info.id_] == 0x64)
+              has_64 = true;
+            if (types[info.id_] == 0x65)
+              has_65 = true;
           }
-          return detail;
-        });
+        }
+        if (has_64)
+          detail += " | HAZARD:$64 Portal";
+        if (has_65)
+          detail += " | HAZARD:$65 Minish";
+      }
+      return detail;
+    });
   }
 
   if (editor_->MinishActive()) {
@@ -100,8 +99,9 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     editor_->blockset_canvas_.ClearContextMenuItems();
     picker.ClearDisplayOrder();
     tile16_order_dirty_ = true;
-    ImGui::Text("Minish  $%02X", editor_->minish_->map_id());
-    if (!editor_->minish_->page()) {
+    ImGui::Text("%s  $%02X", editor_->bg_active_ ? "BG" : "Minish",
+                editor_->Surface()->map_id());
+    if (!editor_->Surface()->page()) {
       ImGui::TextDisabled("Choose or create a page.");
       return absl::OkStatus();
     }
@@ -123,7 +123,7 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
       const float scale = editor_->blockset_canvas_.global_scale();
       editor_->blockset_canvas_.SetCanvasSize(
           ImVec2(size.x / scale, size.y / scale));
-      auto result = picker.Render(editor_->minish_atlas_, true);
+      auto result = picker.Render(editor_->SurfaceAtlas(), true);
       if (filter_pick || result.tile_clicked || result.selection_changed) {
         editor_->ClearSelectionBrush();
         editor_->current_tile16_ = picker.GetSelectedTileID();
