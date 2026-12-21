@@ -273,6 +273,7 @@ set(
   app/editor/overworld/ui/debug/debug_window_card.cc
   app/editor/overworld/ui/debug/usage_statistics_card.cc
   app/editor/overworld/ui/navigation/overworld_sidebar.cc
+  app/editor/overworld/ui/shared/overworld_live_layout.cc
   app/editor/overworld/ui/navigation/overworld_toolbar.cc
   app/editor/overworld/ui/tiles/scratch_space.cc
   app/editor/overworld/ui/tiles/shape_presets_view.cc

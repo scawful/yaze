@@ -1,0 +1,44 @@
+{
+  "toolbar": {
+    "tools": ["select", "paint", "fill", "insert", "annotate"],
+    "gap": 2,
+    "padding": 4,
+    "text": false,
+    "overflow": false,
+    "zoom": true
+  },
+  "graphics": {
+    "tabs": ["sheets", "tile8"],
+    "sections": ["tiles", "sprites", "palettes"],
+    "columns": 0,
+    "preview": 144,
+    "gap": 3,
+    "palettes_inline": false,
+    "palette_labels": false,
+    "drag_hex": false
+  },
+  "tile16": {
+    "controls": ["lookup", "view", "actions"],
+    "text": false,
+    "stack": false,
+    "gap": -1,
+    "next_first": false
+  },
+  "map": {
+    "tabs": ["map", "art", "source", "layers"],
+    "map": ["area", "transitions", "music"],
+    "art": ["graphics", "palettes"],
+    "label_width": 124,
+    "gap": -1,
+    "steppers": false
+  },
+  "scratch": {
+    "actions": ["capture", "save"],
+    "compact_below": 440,
+    "thumbnail": 40,
+    "columns": 1,
+    "icons": false,
+    "whole_page_first": false,
+    "gap": -1
+  }
+}

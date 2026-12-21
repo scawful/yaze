@@ -1,4 +1,5 @@
 #include "app/editor/overworld/ui/tiles/tile16_selector_toolbar.h"
+#include "app/editor/overworld/ui/shared/overworld_live_layout.h"
 
 #include "absl/strings/str_format.h"
 #include "app/gui/automation/widget_auto_register.h"
@@ -65,17 +66,24 @@ Tile16ToolbarAction DrawTile16SelectorToolbar(const Tile16UsageSnapshot& usage,
                                               Tile16UsageFilter filter,
                                               int selected_tile) {
   Tile16ToolbarAction action;
-  const char* more = ICON_MD_SKIP_NEXT "##Tile16Next";
-  const float button_width =
-      ImGui::CalcTextSize(more, nullptr, true).x + 2 * ImGui::GetStyle().FramePadding.x;
+  const auto& layout = CurrentOverworldLayout().tile16;
+  const char* more =
+      layout.text ? "Next###Tile16Next" : ICON_MD_SKIP_NEXT "###Tile16Next";
+  const float button_width = ImGui::CalcTextSize(more, nullptr, true).x +
+                             2 * ImGui::GetStyle().FramePadding.x;
   const float combo_width = ImGui::GetContentRegionAvail().x - button_width -
                             ImGui::GetStyle().ItemSpacing.x;
   const bool same_line = combo_width >= 3 * ImGui::GetFrameHeight();
-  ImGui::SetNextItemWidth(same_line ? combo_width : -1.0f);
-  action.filter = DrawTile16UsagePicker("##Tile16UsageFilter",
-                                        "tile16_usage_filter", &usage, filter);
-  if (same_line)
-    ImGui::SameLine();
+  auto picker = [&] {
+    ImGui::SetNextItemWidth(same_line ? combo_width : -1.0f);
+    action.filter = DrawTile16UsagePicker(
+        "##Tile16UsageFilter", "tile16_usage_filter", &usage, filter);
+  };
+  if (!layout.next_first) {
+    picker();
+    if (same_line)
+      ImGui::SameLine();
+  }
   {
     const bool candidates = filter == Tile16UsageFilter::kAbyssCandidates;
     const auto next =
@@ -100,6 +108,11 @@ Tile16ToolbarAction DrawTile16SelectorToolbar(const Tile16UsageSnapshot& usage,
     }
   }
 
+  if (layout.next_first) {
+    if (same_line)
+      ImGui::SameLine();
+    picker();
+  }
   if (filter == Tile16UsageFilter::kAbyssCandidates &&
       !usage.allocation_gate.AllProven()) {
     ImGui::TextWrapped("%s", tr("Review only. Clone is unavailable."));

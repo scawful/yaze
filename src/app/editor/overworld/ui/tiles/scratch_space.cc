@@ -1,6 +1,7 @@
 #include "app/editor/overworld/ui/tiles/scratch_space.h"
 #include "app/editor/overworld/scratch_variant.h"
 #include "app/editor/overworld/stamp_arming.h"
+#include "app/editor/overworld/ui/shared/overworld_live_layout.h"
 
 #include <algorithm>
 #include <array>
@@ -1212,7 +1213,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     return absl::OkStatus();
   const bool blocked = ScratchTerrainBlocked();
   if (blocked)
-    TextWrapped("Finish the Plan Art gesture or review to use terrain brushes.");
+    TextWrapped(
+        "Finish the Plan Art gesture or review to use terrain brushes.");
   gui::DisabledScope terrain_controls(blocked);
   if (!scratch_load_status_.ok()) {
     TextWrapped("Scratch workspace retained on disk: %s",
@@ -1475,7 +1477,13 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
   const float avail_x = GetContentRegionAvail().x;
   const float avail_y = GetContentRegionAvail().y;
-  const bool compact_stacked = avail_x < gui::ScaledPx(440.0f);
+  const auto& layout = CurrentOverworldLayout().scratch;
+  const auto spacing = GetStyle().ItemSpacing;
+  gui::StyleVarGuard scratch_spacing(
+      ImGuiStyleVar_ItemSpacing,
+      ImVec2(spacing.x,
+             layout.gap < 0 ? spacing.y : gui::ScaledPx(layout.gap)));
+  const bool compact_stacked = avail_x < gui::ScaledPx(layout.compact_below);
 
   // Narrow dock: picking a brush is the primary action. Keep layout tools
   // available without putting the editable canvas in front of the picker.
@@ -1507,21 +1515,31 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       } else {
         Text("Tile16  $%03X", current_tile16_);
       }
-      SameLineIfFits(SmallButtonWidth("Capture"));
-      BeginDisabled(matching || !selection_brush() ||
-                    pages.size() >= ScratchWorkspace::kMaxPages);
-      if (SmallButton("Capture"))
-        report(SaveCurrentSelectionToScratch());
-      gui::AutoRegisterLastItem("button", "CaptureMapToScratch");
-      EndDisabled();
-      if (matching && IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        SetTooltip(
-            "Right-drag a map selection first. The brush varies by page.");
-      if (scratch_space_dirty_) {
-        SameLineIfFits(SmallButtonWidth("Save"));
-        if (SmallButton("Save"))
-          save_current_page();
-        gui::AutoRegisterLastItem("button", "SaveScratchPage");
+      const char* capture_label =
+          layout.icons ? ICON_MD_CAMERA_ALT "##Capture" : "Capture";
+      const char* save_label = layout.icons ? ICON_MD_SAVE "##Save" : "Save";
+      for (const auto& action : layout.actions) {
+        if (action == "capture") {
+          SameLineIfFits(SmallButtonWidth(capture_label));
+          BeginDisabled(matching || !selection_brush() ||
+                        pages.size() >= ScratchWorkspace::kMaxPages);
+          if (SmallButton(capture_label))
+            report(SaveCurrentSelectionToScratch());
+          gui::AutoRegisterLastItem("button", "CaptureMapToScratch");
+          EndDisabled();
+          if (layout.icons && IsItemHovered())
+            SetTooltip("Capture");
+          if (matching && IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            SetTooltip(
+                "Right-drag a map selection first. The brush varies by page.");
+        } else if (scratch_space_dirty_) {
+          SameLineIfFits(SmallButtonWidth(save_label));
+          if (SmallButton(save_label))
+            save_current_page();
+          gui::AutoRegisterLastItem("button", "SaveScratchPage");
+          if (layout.icons && IsItemHovered())
+            SetTooltip("Save");
+        }
       }
       if (!scratch_save_status_.ok())
         TextWrapped("%s", std::string(scratch_save_status_.message()).c_str());
@@ -1533,12 +1551,21 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                      current_map_);
       draw_destination_mode(/*picker=*/true);
       if (BeginChild("##BrushPicker", ImVec2(0, 0))) {
+        const float thumb = gui::ScaledPx(layout.thumbnail);
+        const int columns =
+            std::clamp(static_cast<int>(GetContentRegionAvail().x /
+                                        (thumb + CalcTextSize("00 x 00").x +
+                                         2 * GetStyle().FramePadding.x +
+                                         GetStyle().ItemSpacing.x +
+                                         2 * GetStyle().CellPadding.x)),
+                       1, layout.columns);
+        bool grid = false;
         const auto card = [&](const std::string& name, int x, int y,
                               TileBrush brush, uint64_t pattern) {
           // Use the same row bounds for the thumbnail, labels and click target.
           const float text_h =
               GetTextLineHeight() * 2 + GetStyle().ItemSpacing.y;
-          const float side = std::max(gui::ScaledPx(40.0f), text_h);
+          const float side = std::max(thumb, text_h);
           const float pad = GetStyle().FramePadding.y;
           const auto origin = GetCursorScreenPos();
           const float width = GetContentRegionAvail().x;
@@ -1619,21 +1646,36 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         } else if (page.patterns.empty()) {
           TextWrapped("Right-drag a rectangle on the map, then Capture.");
         }
+        const auto whole_page = [&] {
+          if (page.in_use && page.AsBrush().valid()) {
+            if (grid)
+              TableNextColumn();
+            gui::IdScope whole("WholeScratchPage");
+            const bool manual = ui.use_destination && ScratchFamily(page);
+            card(manual ? "Whole page (manual)"
+                        : (page.patterns.empty() ? page.name : "Whole page"),
+                 0, 0, page.AsBrush(), 0);
+          }
+        };
+        grid = columns > 1 && BeginTable("##BrushTiles", columns,
+                                         ImGuiTableFlags_SizingStretchSame);
+        if (layout.whole_page_first)
+          whole_page();
         for (const auto& pat : page.patterns) {
+          if (grid)
+            TableNextColumn();
           gui::IdScope id(static_cast<int>(pat.id));
           const auto plan = PlanStampArm(page, pat, current_map_);
           if (plan.ok)
             card(pat.name, plan.x, plan.y, plan.brush, pat.id);
-          else
+          else {
             TextWrapped("%s: %s", pat.name.c_str(), plan.error.c_str());
+          }
         }
-        if (page.in_use && page.AsBrush().valid()) {
-          gui::IdScope whole("WholeScratchPage");
-          const bool manual = ui.use_destination && ScratchFamily(page);
-          card(manual ? "Whole page (manual)"
-                      : (page.patterns.empty() ? page.name : "Whole page"),
-               0, 0, page.AsBrush(), 0);
-        }
+        if (!layout.whole_page_first)
+          whole_page();
+        if (grid)
+          EndTable();
       }
       EndChild();
       return absl::OkStatus();
@@ -2578,7 +2620,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   const float scroll_child_h =
       std::max(scroll_child_min_h, GetContentRegionAvail().y - footer_h);
 
-  const bool short_stamp_page = compact_stacked && !canvas_page.patterns.empty() &&
+  const bool short_stamp_page = compact_stacked &&
+                                !canvas_page.patterns.empty() &&
                                 scroll_child_h <= scroll_child_min_h;
   BeginChild("##ScratchSpaceScrollRegion", ImVec2(0.0f, scroll_child_h),
              ImGuiChildFlags_None,

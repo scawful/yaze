@@ -1,4 +1,5 @@
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
+#include "app/editor/overworld/ui/shared/overworld_live_layout.h"
 
 #include "app/gui/core/ui_config.h"
 #include "util/i18n/tr.h"
@@ -851,8 +852,9 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   const float right_edge = ImGui::GetCursorScreenPos().x + avail;
   const bool tiny = avail < ImGui::GetFontSize() * 38.0f;
 
+  const auto& layout = CurrentOverworldLayout().toolbar;
   gui::StyleVarGuard toolbar_style_guard(
-      {{ImGuiStyleVar_FramePadding, gui::ScaledSize(4.0f, 3.0f)},
+      {{ImGuiStyleVar_FramePadding, gui::ScaledSize(layout.padding, 3.0f)},
        {ImGuiStyleVar_ItemSpacing, gui::ScaledSize(4.0f, 4.0f)}});
   gui::IdScope toolbar_id("OverworldToolbar");
 
@@ -1050,17 +1052,22 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     return ImGui::CalcTextSize(label, nullptr, true).x +
            ImGui::GetStyle().FramePadding.x * 2.0f;
   };
-  const float small_gap = gui::ScaledPx(2.0f);
+  const char* select_label = layout.text ? "Select" : ICON_MD_MOUSE;
+  const char* paint_label = layout.text ? "Paint" : ICON_MD_DRAW;
+  const char* fill_label = layout.text ? "Fill" : ICON_MD_FORMAT_COLOR_FILL;
+  const char* insert_label = layout.text ? "Insert" : ICON_MD_GRASS;
+  const char* annotate_label = layout.text ? "Annotate" : ICON_MD_EDIT_NOTE;
+  const float small_gap = gui::ScaledPx(layout.gap);
   const int tool_count = on_toggle_annotate ? 5 : 4;
   const float drawing_w =
-      button_width(ICON_MD_MOUSE) + button_width(ICON_MD_DRAW) +
-      button_width(ICON_MD_FORMAT_COLOR_FILL) + button_width(ICON_MD_GRASS) +
-      (on_toggle_annotate ? button_width(ICON_MD_EDIT_NOTE) : 0.0f) +
+      button_width(select_label) + button_width(paint_label) +
+      button_width(fill_label) + button_width(insert_label) +
+      (on_toggle_annotate ? button_width(annotate_label) : 0.0f) +
       static_cast<float>(tool_count - 1) * small_gap;
   const float overflow_btn_w = button_width(ICON_MD_MORE_HORIZ);
   const float remaining = right_edge - ImGui::GetItemRectMax().x;
   const bool tools_inline =
-      !tiny &&
+      !layout.overflow && !tiny &&
       (2.0f * GroupSeparatorWidth() + drawing_w + overflow_btn_w <= remaining);
 
   const auto set_mode = [&](EditingMode mode) {
@@ -1105,55 +1112,62 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
 
   if (tools_inline) {
     GroupSeparator();
-    if (ToolButton(ICON_MD_MOUSE,
-                   "Select (1)\nLeft-drag empty map: pan   Middle-drag: pan\n"
-                   "Drag entities to move them   Right-click: map menu\n"
-                   "Double-click a map: Map Properties",
-                   current_mode == EditingMode::MOUSE, "Select")) {
-      set_mode(EditingMode::MOUSE);
-    }
-    ImGui::SameLine(0, small_gap);
-    if (ToolButton(ICON_MD_DRAW, brush_tip.c_str(),
-                   current_mode == EditingMode::DRAW_TILE, "Paint")) {
-      set_mode(EditingMode::DRAW_TILE);
-    }
-    if (on_toggle_stride_repeat && is_stride_repeat_mode &&
-        ImGui::BeginPopupContextItem("##BrushDragModeMenu")) {
-      const bool stride_on = is_stride_repeat_mode();
-      if (ImGui::MenuItem("Free Drag (Default)", nullptr, !stride_on) &&
-          stride_on) {
-        on_toggle_stride_repeat();
-      }
-      if (ImGui::MenuItem("Stride-Repeat Drag", "Shift+drag", stride_on) &&
-          !stride_on) {
-        on_toggle_stride_repeat();
-      }
-      ImGui::EndPopup();
-    }
-    ImGui::SameLine(0, small_gap);
-    if (ToolButton(ICON_MD_FORMAT_COLOR_FILL, fill_tip.c_str(),
-                   current_mode == EditingMode::FILL_TILE, "Fill")) {
-      set_mode(EditingMode::FILL_TILE);
-    }
-    {
-      gui::DisabledScope insert_disabled(project_terrain);
-      ImGui::SameLine(0, small_gap);
-      if (ToolButton(ICON_MD_GRASS, insert_tip.c_str(), false, "Insert Item")) {
-        if (on_insert_item) {
-          on_insert_item();
+    bool first = true;
+    for (const auto& tool : layout.tools) {
+      if (tool == "annotate" && !on_toggle_annotate)
+        continue;
+      if (!first)
+        ImGui::SameLine(0, small_gap);
+      first = false;
+      if (tool == "select") {
+        if (ToolButton(
+                select_label,
+                "Select (1)\nLeft-drag empty map: pan   Middle-drag: pan\n"
+                "Drag entities to move them   Right-click: map menu\n"
+                "Double-click a map: Map Properties",
+                current_mode == EditingMode::MOUSE, "Select")) {
+          set_mode(EditingMode::MOUSE);
+        }
+      } else if (tool == "paint") {
+        if (ToolButton(paint_label, brush_tip.c_str(),
+                       current_mode == EditingMode::DRAW_TILE, "Paint")) {
+          set_mode(EditingMode::DRAW_TILE);
+        }
+        if (on_toggle_stride_repeat && is_stride_repeat_mode &&
+            ImGui::BeginPopupContextItem("##BrushDragModeMenu")) {
+          const bool stride_on = is_stride_repeat_mode();
+          if (ImGui::MenuItem("Free Drag (Default)", nullptr, !stride_on) &&
+              stride_on) {
+            on_toggle_stride_repeat();
+          }
+          if (ImGui::MenuItem("Stride-Repeat Drag", "Shift+drag", stride_on) &&
+              !stride_on) {
+            on_toggle_stride_repeat();
+          }
+          ImGui::EndPopup();
+        }
+      } else if (tool == "fill") {
+        if (ToolButton(fill_label, fill_tip.c_str(),
+                       current_mode == EditingMode::FILL_TILE, "Fill")) {
+          set_mode(EditingMode::FILL_TILE);
+        }
+      } else if (tool == "insert") {
+        gui::DisabledScope insert_disabled(project_terrain);
+        if (ToolButton(insert_label, insert_tip.c_str(), false,
+                       "Insert Item")) {
+          if (on_insert_item) {
+            on_insert_item();
+          }
+        }
+      } else if (on_toggle_annotate) {
+        gui::DisabledScope annotate_disabled(!annotate_allowed);
+        if (ToolButton(annotate_label, annotate_tip.c_str(),
+                       is_annotating && is_annotating(), "Annotate")) {
+          on_toggle_annotate();
         }
       }
     }
-    if (on_toggle_annotate) {
-      gui::DisabledScope annotate_disabled(!annotate_allowed);
-      ImGui::SameLine(0, small_gap);
-      if (ToolButton(ICON_MD_EDIT_NOTE, annotate_tip.c_str(),
-                     is_annotating && is_annotating(), "Annotate")) {
-        on_toggle_annotate();
-      }
-    }
-
-    if (get_zoom && on_set_zoom) {
+    if (layout.zoom && get_zoom && on_set_zoom) {
       float zoom_w = 0.0f;
       {
         gui::ScopedTabularFont tabular_font;
@@ -1311,6 +1325,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
                 "Stride-Repeat, or hold Shift+drag temporarily.");
     }
   }
+  DrawOverworldLayoutStatus();
   ImGui::EndPopup();
 }
 

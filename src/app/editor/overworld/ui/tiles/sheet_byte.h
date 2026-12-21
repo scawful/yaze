@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 
+#include "app/editor/overworld/ui/shared/overworld_live_layout.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 
@@ -13,9 +14,13 @@ namespace yaze::editor {
 inline bool SheetByte(const char* label, uint8_t* value, uint8_t limit,
                       float width) {
   ImGui::SetNextItemWidth(width);
+  const uint8_t zero = 0;
   bool changed =
-      ImGui::InputScalar(label, ImGuiDataType_U8, value, nullptr, nullptr,
-                         "%02X", ImGuiInputTextFlags_CharsHexadecimal);
+      CurrentOverworldLayout().graphics.drag_hex
+          ? ImGui::DragScalar(label, ImGuiDataType_U8, value, 0.25f, &zero,
+                              &limit, "%02X", ImGuiSliderFlags_AlwaysClamp)
+          : ImGui::InputScalar(label, ImGuiDataType_U8, value, nullptr, nullptr,
+                               "%02X", ImGuiInputTextFlags_CharsHexadecimal);
   if (changed)
     *value = std::min(*value, limit);
   if (ImGui::IsItemHovered() &&

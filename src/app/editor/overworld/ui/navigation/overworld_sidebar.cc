@@ -1,5 +1,6 @@
 #include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
 #include "app/editor/overworld/ui/navigation/oosv_panel.h"
+#include "app/editor/overworld/ui/shared/overworld_live_layout.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "util/i18n/tr.h"
@@ -40,7 +41,6 @@ namespace editor {
 
 namespace {
 
-constexpr float kFieldLabelWidth = 118.0f;
 constexpr const char* kLabelPopupId = "OverworldPropertyLabelPopup";
 
 // Music bytes are indexed by story progress, not by the preview game state.
@@ -166,49 +166,73 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
     if (tile16_source_pick_mode_)
       gui::AutoRegisterLastItem("button", "StopTile16Pick");
 
+    const auto& layout = CurrentOverworldLayout().map;
+    const auto spacing = ImGui::GetStyle().ItemSpacing;
+    gui::StyleVarGuard layout_spacing(
+        ImGuiStyleVar_ItemSpacing,
+        ImVec2(spacing.x,
+               layout.gap < 0 ? spacing.y : gui::ScaledPx(layout.gap)));
     if (ImGui::BeginTabBar("##PropertyPages")) {
-      const bool map_open = ImGui::BeginTabItem(tr("Map"));
-      gui::AutoRegisterLastItem("tab", "MapArea");
-      if (map_open) {
-        DrawAreaSection(property_map, game_state);
-        ImGui::Separator();
-        DrawTransitions(current_map, property_map);
-        ImGui::SeparatorText(tr("Music"));
-        DrawMusicSection(property_map);
-        ImGui::EndTabItem();
-      }
-      const bool art_open = ImGui::BeginTabItem(tr("Art"));
-      gui::AutoRegisterLastItem("tab", "MapGraphics");
-      if (art_open) {
-        DrawGraphicsSection(current_map, appearance_map, game_state);
-        ImGui::SeparatorText(tr("Palettes"));
-        DrawPaletteSection(appearance_map, current_map, game_state,
-                           show_custom_bg_color_editor);
-        ImGui::EndTabItem();
-      }
-      if (ImGui::BeginTabItem(tr("Tile source"))) {
-        DrawTile16ReferenceSection();
-        ImGui::EndTabItem();
-      }
-      layers_open = ImGui::BeginTabItem(tr("Layers"));
-      if (layers_open) {
-        if (rom_ && (open_subscreen || overworld_->oosv_header_ptr())) {
-          if (!overlay_panel_)
-            overlay_panel_ = std::make_shared<OosvPanel>();
-          if (subscreen_in_workspace) {
-            ImGui::TextWrapped("Subscreen open on the main canvas.");
-          } else {
-            if (open_subscreen && ImGui::Button("Open subscreen map"))
-              open_subscreen(overlay_panel_);
-            gui::AutoRegisterLastItem("button", "Open subscreen map");
-            if (!subscreen_in_workspace && overworld_->oosv_header_ptr())
-              overlay_panel_->Draw(*overworld_, *rom_, current_map);
+      for (const auto& tab : layout.tabs) {
+        if (tab == "map") {
+          const bool open = ImGui::BeginTabItem(tr("Map"));
+          gui::AutoRegisterLastItem("tab", "MapArea");
+          if (!open)
+            continue;
+          for (const auto& group : layout.map) {
+            if (group == "area")
+              DrawAreaSection(property_map, game_state);
+            else if (group == "transitions") {
+              ImGui::Separator();
+              DrawTransitions(current_map, property_map);
+            } else {
+              ImGui::SeparatorText(tr("Music"));
+              DrawMusicSection(property_map);
+            }
           }
-        } else if (overlay_panel_) {
-          overlay_panel_->Suspend();
+          ImGui::EndTabItem();
+        } else if (tab == "art") {
+          const bool open = ImGui::BeginTabItem(tr("Art"));
+          gui::AutoRegisterLastItem("tab", "MapGraphics");
+          if (!open)
+            continue;
+          for (const auto& group : layout.art) {
+            if (group == "graphics")
+              DrawGraphicsSection(current_map, appearance_map, game_state);
+            else {
+              ImGui::SeparatorText(tr("Palettes"));
+              DrawPaletteSection(appearance_map, current_map, game_state,
+                                 show_custom_bg_color_editor);
+            }
+          }
+          ImGui::EndTabItem();
+        } else if (tab == "source") {
+          if (ImGui::BeginTabItem(tr("Tile source"))) {
+            DrawTile16ReferenceSection();
+            ImGui::EndTabItem();
+          }
+        } else {
+          layers_open = ImGui::BeginTabItem(tr("Layers"));
+          if (layers_open) {
+            if (rom_ && (open_subscreen || overworld_->oosv_header_ptr())) {
+              if (!overlay_panel_)
+                overlay_panel_ = std::make_shared<OosvPanel>();
+              if (subscreen_in_workspace) {
+                ImGui::TextWrapped("Subscreen open on the main canvas.");
+              } else {
+                if (open_subscreen && ImGui::Button("Open subscreen map"))
+                  open_subscreen(overlay_panel_);
+                gui::AutoRegisterLastItem("button", "Open subscreen map");
+                if (!subscreen_in_workspace && overworld_->oosv_header_ptr())
+                  overlay_panel_->Draw(*overworld_, *rom_, current_map);
+              }
+            } else if (overlay_panel_) {
+              overlay_panel_->Suspend();
+            }
+            DrawEffectsSection(appearance_map, show_overlay_editor);
+            ImGui::EndTabItem();
+          }
         }
-        DrawEffectsSection(appearance_map, show_overlay_editor);
-        ImGui::EndTabItem();
       }
       ImGui::EndTabBar();
     }
@@ -422,7 +446,7 @@ bool OverworldSidebar::BeginFieldTable(const char* id) {
   }
   const float avail = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
   const float label_width =
-      std::min(gui::ScaledPx(kFieldLabelWidth + 6.0f),
+      std::min(gui::ScaledPx(CurrentOverworldLayout().map.label_width),
                std::max(gui::ScaledPx(84.0f), avail * 0.44f));
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Label"), "label").c_str(),
                           ImGuiTableColumnFlags_WidthFixed, label_width);
@@ -461,10 +485,14 @@ bool OverworldSidebar::HexByteField(const char* id, const char* label,
   bool changed = false;
   {
     gui::DisabledScope disabled(is_disabled);
-    changed =
-        gui::InputHexByte("##Value", &value, ImGui::GetContentRegionAvail().x,
-                          /*no_step=*/true) &&
-        !is_disabled;
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float buttons =
+        2 * (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
+    const bool step = CurrentOverworldLayout().map.steppers &&
+                      available >= buttons + ImGui::CalcTextSize("FFFF").x;
+    changed = gui::InputHexByte("##Value", &value,
+                                available - (step ? buttons : 0), !step) &&
+              !is_disabled;
     gui::WidgetIdRegistry::Instance().RegisterWidget(
         std::string("OverworldSidebar/field:") + id, "input",
         ImGui::GetItemID());

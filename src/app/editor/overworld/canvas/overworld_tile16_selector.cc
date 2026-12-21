@@ -1,4 +1,5 @@
 #include "app/editor/overworld/canvas/overworld_canvas_renderer.h"
+#include "app/editor/overworld/ui/shared/overworld_live_layout.h"
 
 #include <algorithm>
 #include <memory>
@@ -169,27 +170,49 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
           tile16_scale_mode_, 0.25f, 4.0f,
           gui::TileSelectorWidget::CurrentScrollbarSize());
   editor_->blockset_selector_->SetDisplayScale(selector_layout.display_scale);
-  if (editor_->blockset_selector_->DrawFilterBar()) {
-    const int id = editor_->blockset_selector_->GetSelectedTileID();
-    const auto writable = editor_->tile16_editor_.CheckWritable(id);
-    if (writable.ok()) {
-      editor_->RequestTile16Selection(id);
+  const auto& layout = CurrentOverworldLayout().tile16;
+  const float gap = layout.gap < 0 ? ImGui::GetStyle().ItemSpacing.x
+                                   : gui::ScaledPx(layout.gap);
+  const float edge = ImGui::GetCursorScreenPos().x + selector_available_width;
+  const char* actions = layout.text ? "Actions###Tile16Actions"
+                                    : ICON_MD_MORE_HORIZ "###Tile16Actions";
+  for (const auto& control : layout.controls) {
+    const char* label = control == "lookup" ? "Find / Filter*"
+                        : control == "actions"
+                            ? actions
+                            : (layout.text ? "View" : ICON_MD_TUNE);
+    const float width = ImGui::CalcTextSize(label, nullptr, true).x +
+                        2 * ImGui::GetStyle().FramePadding.x;
+    if (&control != &layout.controls.front() && !layout.stack &&
+        ImGui::GetItemRectMax().x + gap + width <= edge)
+      ImGui::SameLine(0, gap);
+    if (control == "lookup") {
+      if (editor_->blockset_selector_->DrawFilterBar()) {
+        const int id = editor_->blockset_selector_->GetSelectedTileID();
+        const auto writable = editor_->tile16_editor_.CheckWritable(id);
+        if (writable.ok()) {
+          editor_->RequestTile16Selection(id);
+        } else {
+          editor_->blockset_selector_->SetSelectedTile(
+              editor_->current_tile16_);
+          if (editor_->dependencies_.toast_manager) {
+            editor_->dependencies_.toast_manager->Show(
+                std::string(writable.message()), ToastType::kWarning);
+          }
+        }
+      }
+    } else if (control == "view") {
+      DrawTile16ViewControls();
     } else {
-      editor_->blockset_selector_->SetSelectedTile(editor_->current_tile16_);
-      if (editor_->dependencies_.toast_manager) {
-        editor_->dependencies_.toast_manager->Show(
-            std::string(writable.message()), ToastType::kWarning);
+      if (ImGui::Button(actions)) {
+        ImGui::OpenPopup("Tile16Actions");
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "%s",
+            tr("Tile actions and Inventory. Right-click a tile to copy."));
       }
     }
-  }
-  DrawTile16ViewControls();
-  ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_MORE_HORIZ "##Tile16Actions")) {
-    ImGui::OpenPopup("Tile16Actions");
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        "%s", tr("Tile actions and Inventory. Right-click a tile to copy."));
   }
   if (ImGui::BeginPopup("Tile16Actions")) {
     gui::CanvasMenuItem edit_tile_item;
@@ -923,8 +946,9 @@ gfx::Bitmap* OverworldCanvasRenderer::ResolveTile16SelectorAtlas(
 }
 
 void OverworldCanvasRenderer::DrawTile16ViewControls() {
-  ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_TUNE "##Tile16View"))
+  if (ImGui::Button(CurrentOverworldLayout().tile16.text ? "View###Tile16View"
+                                                         : ICON_MD_TUNE
+                        "###Tile16View"))
     ImGui::OpenPopup("Tile16UsageScope");
   ImGui::SetItemTooltip("%s", tr("Scale, sort and usage scope"));
   gui::AutoRegisterLastItem("button", "tile16_usage_scope");
