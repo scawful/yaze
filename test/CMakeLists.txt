@@ -624,6 +624,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_proposal_markup_test.cc
     unit/editor/room_state_preview_test.cc
     unit/editor/minecart_track_source_test.cc
+    unit/editor/minecart_rubble_preview_test.cc
     unit/editor/minecart_track_editor_panel_test.cc
     unit/editor/minecart_collision_tool_test.cc
     unit/editor/minecart_node_placement_test.cc
