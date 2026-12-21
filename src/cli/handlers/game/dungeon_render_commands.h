@@ -71,7 +71,7 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
            "[--scale=<float>] "
            "[--entrance=<hex_id>|--graphics-entrance=<hex_id>] "
            "[--kit-source-root=<dir>] "
-           "[--animated-sheet=<hex>] [--animated-frame=<0|1|2>] "
+           "[--object-art] [--animated-sheet=<hex>] [--animated-frame=<0|1|2>] "
            "[--project-context=<project.yaze>] "
            "[--ignore-legacy-tile-patterns] "
            "[--no-project-wall-kits] "
@@ -125,6 +125,10 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
          "Folder the manifest's state files are relative to; defaults to the "
          "project's code folder, else the manifest's folder",
          ""},
+        {"object-art",
+         "Include per-placement BG characters, indexed room slots and resolved "
+         "palette rows",
+         ""},
         {"entrance", "Actual entrance directly into the requested room", ""},
         {"annotations",
          "annotations.json read by --overlays=annotations; default is the "
@@ -152,6 +156,11 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
          "Disable automatic project wall-kit profile fallback when rendering "
          "an uncompiled ROM with --project-context",
          ""},
+        {"kit-inspect", "Include project profile, gallery and door bindings",
+         ""},
+        {"kit-candidate", "Preview kit:<name> or profile:<name> in memory", ""},
+        {"kit-door",
+         "In-memory door preview [index,position,face,original,candidate]", ""},
         {"try-wall-kit",
          "Preview a project wall kit (custom graphics asset id) on the room: "
          "its pages, palettes and words file replace the room's wall art in "

@@ -1368,6 +1368,45 @@ absl::Status DungeonMinecartRouteCommandHandler::Execute(
   for (const auto& [r_id, view] : network.rooms) {
     formatter.BeginObject();
     formatter.AddField("room_id", FormatRoomHex(r_id));
+    // Optional additive projection of the resolved native view for iPad drafts.
+    if (parser.HasFlag("tablet-rails")) {
+      formatter.BeginObject("tablet");
+      formatter.BeginArray("rails");
+      for (int floor = 0; floor < 2; ++floor) {
+        for (int i = 0; i < 4096; ++i) {
+          const auto tile = view.RailTileAt(i % 64, i / 64, floor);
+          if (!tile)
+            continue;
+          formatter.BeginObject();
+          formatter.AddField("layer", floor);
+          formatter.AddField("cell", i);
+          formatter.AddField("tile", static_cast<int>(tile));
+          formatter.EndObject();
+        }
+      }
+      formatter.EndArray();
+      formatter.BeginArray("blocked");
+      for (int i = 0; i < 4096; ++i) {
+        if (view.solid_decor_floor0[i])
+          formatter.AddArrayItem(absl::StrFormat("%d", i));
+      }
+      formatter.EndArray();
+      formatter.BeginArray("joins");
+      for (const auto& join : view.edge_joins) {
+        if (join.to_room < 0 || join.to_room >= opts.room_count)
+          continue;
+        formatter.BeginObject();
+        formatter.AddField("cell", join.tile_y * 64 + join.tile_x);
+        formatter.AddField("neighbor",
+                           join.neighbor_tile_y * 64 + join.neighbor_tile_x);
+        formatter.AddField("room", join.to_room);
+        formatter.AddField("direction", static_cast<int>(join.dir));
+        formatter.AddField("compatible", join.compatible);
+        formatter.EndObject();
+      }
+      formatter.EndArray();
+      formatter.EndObject();
+    }
     formatter.AddField("interactive_slot_count", view.interactive_slot_count);
     formatter.AddField("max_interactive_slots",
                        zelda3::kMaxRoomInteractiveSlots);

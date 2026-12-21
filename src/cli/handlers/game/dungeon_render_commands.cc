@@ -11,6 +11,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include "absl/strings/escaping.h"
+#include "zelda3/dungeon/room_art_trace.h"
 
 #include "absl/strings/str_format.h"
 #include "app/service/authored_room_preview.h"
@@ -35,7 +37,10 @@
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
+#include "zelda3/dungeon/dungeon_tile_patterns.h"
+#include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/expanded_entity_catalog.h"
@@ -59,7 +64,8 @@ absl::Status RejectPreviewInputAliases(
     ASSIGN_OR_RETURN(const bool alias, resources::PathsAlias(output, input));
     if (alias) {
       return absl::InvalidArgumentError(
-          "PNG output aliases a read-only custom object, object-plan, manifest or "
+          "PNG output aliases a read-only custom object, object-plan, manifest "
+          "or "
           "room-state input");
     }
   }
@@ -484,19 +490,21 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
         object_status != "project_files") {
       return absl::FailedPreconditionError(absl::StrFormat(
           "Compiled custom_objects_folder %s (%s). Check the retained Build "
-          "descriptor before exporting authored placements.", folder,
-          object_status));
+          "descriptor before exporting authored placements.",
+          folder, object_status));
     }
     if (available) {
       for (const auto& mapping : project_->custom_object_files) {
         for (const auto& name : mapping.second) {
-          if (name.empty()) continue;
+          if (name.empty())
+            continue;
           ASSIGN_OR_RETURN(auto path,
                            zelda3::ResolveCustomObjectAssetPath(folder, name));
           preview_inputs.push_back(std::move(path));
         }
       }
-      RETURN_IF_ERROR(RejectPreviewInputAliases(resolved_output, preview_inputs));
+      RETURN_IF_ERROR(
+          RejectPreviewInputAliases(resolved_output, preview_inputs));
     }
   }
   zelda3::LoadOptions load_options;
@@ -679,8 +687,8 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     if (!compiled)
       return absl::FailedPreconditionError("Missing verified Build receipt");
     const auto& bytes = active_rom.vector();
-    RETURN_IF_ERROR(core::CheckCompiledBuildBytes(*compiled, bytes.data(),
-                                                  bytes.size()));
+    RETURN_IF_ERROR(
+        core::CheckCompiledBuildBytes(*compiled, bytes.data(), bytes.size()));
     ASSIGN_OR_RETURN(placement_symbols,
                      core::ReadCompiledPlacementSymbols(*compiled));
     const auto& symbols = *placement_symbols;
@@ -692,17 +700,19 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
             static_cast<int>(symbols.draw))
       return absl::FailedPreconditionError("Missing third-list placement hook");
     auto plan = oracle::placements::ReadPlacements(bytes, symbols.directory,
-                                                    symbols.find);
-    if (!plan.error.empty()) return absl::DataLossError(plan.error);
+                                                   symbols.find);
+    if (!plan.error.empty())
+      return absl::DataLossError(plan.error);
     // Never use a fallback JSON definition for a cartridge-owned placement.
     expanded_catalog.emplace();
     RETURN_IF_ERROR(expanded_catalog->LoadFromRom(active_rom, manifest));
     req.expanded_catalog = &*expanded_catalog;
     req.expanded_object_records = true;
     for (auto& p : plan.records) {
-      if (p.room != room_id) continue;
-      RETURN_IF_ERROR(expanded_catalog->ResolveObjectForDraw(p.id, p.param)
-                          .status());
+      if (p.room != room_id)
+        continue;
+      RETURN_IF_ERROR(
+          expanded_catalog->ResolveObjectForDraw(p.id, p.param).status());
       authored.push_back(std::move(p));
     }
     RETURN_IF_ERROR(app::service::SetAuthoredRoomPreview(authored, req));
@@ -726,10 +736,178 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     }
   }
 
-  auto result_or = render_service.RenderDungeonRoom(req);
+  // One read-only report for the gallery, source resolver and expanded doors.
+  nlohmann::json kit_report;
+  const auto candidate = parser.GetString("kit-candidate");
+  const auto proposed_door = parser.GetString("kit-door");
+  if (candidate || proposed_door || parser.HasFlag("kit-inspect")) {
+    if (!project_ || project_->code_folder.empty() ||
+        !req.graphics_entrance_id || req.room_state ||
+        req.object_stream_override || compiled || abyss_view)
+      return absl::InvalidArgumentError(
+          "Select a project and graphics entrance");
+    const auto code = project_->GetAbsolutePath(project_->code_folder);
+    ASSIGN_OR_RETURN(auto primary,
+                     zelda3::ProjectWallKitResolver::LoadFromCodeFolder(code));
+    ASSIGN_OR_RETURN(
+        auto alternate,
+        zelda3::ProjectWallKitResolver::LoadFromCodeFolder(code, true));
+    ASSIGN_OR_RETURN(auto wkpm, zelda3::LoadWallKitMetadata(active_rom));
+    kit_report = {{"compiled", wkpm.has_value()},
+                  {"kits", nlohmann::json::array()},
+                  {"profiles", nlohmann::json::array()},
+                  {"doors", nlohmann::json::array()}};
+    kit_report["gallery"] = nlohmann::json::object();
+    const auto styles = zelda3::DungeonStyleManifest::LoadFromFile(
+        std::filesystem::path(code) /
+        "Dungeons/Data/wall_profiles/wall_profiles.json");
+    const auto assets = core::CustomGfxManifest::Load(*project_);
+    if (assets.ok()) {
+      for (const auto& asset : assets->assets) {
+        if (asset.category != "dungeon_kits" && asset.wall_kit_name.empty())
+          continue;
+        auto& match = kit_report["gallery"][asset.id];
+        match = "";
+        if (styles.ok()) {
+          auto usage = zelda3::FindWallKitUsage(asset.id, *styles);
+          if (usage.profile)
+            match = usage.profile->name;
+        }
+      }
+    }
+    if (primary && alternate) {
+      for (const auto& name : primary->ListKits()) {
+        auto owner = primary->GraphicsSourceKitName(name);
+        kit_report["kits"].push_back(
+            {{"name", name}, {"owner", owner.ok() ? *owner : ""}});
+      }
+      for (const auto& name : primary->ListProfiles()) {
+        kit_report["profiles"].push_back(
+            {{"name", name},
+             {"kit", primary->KitNameForProfile(name)},
+             {"rooms", primary->RoomsForProfile(name)},
+             {"abyss", alternate->RoomsForProfile(name)}});
+      }
+    }
+    for (auto kind : zelda3::GetPlaceableDoorTypes()) {
+      nlohmann::json faces = nlohmann::json::object();
+      for (int d = 0; d < 4; ++d) {
+        const auto face = static_cast<zelda3::DoorDirection>(d);
+        if (zelda3::IsNonvisualDoorMarker(kind, face))
+          continue;
+        if ((kind == zelda3::DoorType::FancyDungeonExit ||
+             kind == zelda3::DoorType::FancyDungeonExitLower) &&
+            d != 1)
+          continue;
+        std::optional<uint16_t> offset;
+        auto grid = zelda3::ResolvePlacedDoorTilePattern(
+            &active_rom, face, kind, nullptr, false, false, &offset);
+        if (grid.ok())
+          faces[std::string(zelda3::GetDoorDirectionName(face))] =
+              offset ? static_cast<int>(*offset) : -1;
+      }
+      kit_report["doors"].push_back(
+          {{"type", static_cast<int>(kind)},
+           {"name", std::string(zelda3::GetDoorTypeName(kind))},
+           {"faces", faces},
+           {"compiled", true},
+           {"custom", false},
+           {"portal", false}});
+    }
+    if (req.expanded_catalog) {
+      for (const auto& [id, def] : req.expanded_catalog->doors()) {
+        nlohmann::json faces = nlohmann::json::object();
+        for (int d = 0; d < 4; ++d) {
+          const auto face = static_cast<zelda3::DoorDirection>(d);
+          if (def.composition && def.composition->SupportsFace(face))
+            faces[std::string(zelda3::GetDoorDirectionName(face))] = -1;
+        }
+        kit_report["doors"].push_back(
+            {{"type", id},
+             {"name", def.display_name},
+             {"slug", def.slug},
+             {"base", static_cast<int>(def.base_behavior)},
+             {"faces", faces},
+             {"compiled", def.compiled_in_rom},
+             {"custom", (def.flags & zelda3::kExpandedDoorFlagCustomGfx) != 0},
+             {"portal",
+              (def.flags & zelda3::kExpandedDoorFlagMinecartPortal) != 0}});
+      }
+    }
+    if (candidate) {
+      if (try_kit || wkpm || !primary)
+        return absl::FailedPreconditionError(
+            "Cannot replace compiled or missing profile");
+      const bool profile = candidate->starts_with("profile:");
+      if (!profile && !candidate->starts_with("kit:"))
+        return absl::InvalidArgumentError("Unknown candidate kind");
+      const auto name = candidate->substr(profile ? 8 : 4);
+      if (profile && primary->ProfileNameForRoom(room_id) == name) {
+        ASSIGN_OR_RETURN(req.project_wall_profile_fallback,
+                         primary->ResolveForRoom(room_id, active_rom));
+      } else if (profile) {
+        ASSIGN_OR_RETURN(req.project_wall_profile_fallback,
+                         primary->ResolveForProfile(name, active_rom));
+      } else {
+        ASSIGN_OR_RETURN(req.project_wall_profile_fallback,
+                         primary->ResolveForKit(name, active_rom));
+      }
+      if (!req.project_wall_profile_fallback)
+        return absl::NotFoundError("Kit assets unavailable");
+      project_wall_profile_name =
+          profile ? name : primary->ProfileNameForKit(name);
+      project_wall_kit_name = profile ? primary->KitNameForProfile(name) : name;
+      kit_report["candidate"] = *candidate;
+    }
+    if (proposed_door) {
+      auto values = nlohmann::json::parse(*proposed_door, nullptr, false);
+      if (!values.is_array() || values.size() != 5)
+        return absl::InvalidArgumentError("Missing door selection");
+      std::array<int, 5> fields{};
+      for (int i = 0; i < 5; ++i) {
+        if (!values[i].is_number_unsigned() || values[i] > 254)
+          return absl::InvalidArgumentError("Invalid door selection");
+        fields[i] = values[i].get<int>();
+      }
+      if (fields[2] > 3)
+        return absl::InvalidArgumentError("Invalid door face");
+      const auto face = static_cast<zelda3::DoorDirection>(fields[2]);
+      bool compatible = false;
+      for (const auto& item : kit_report["doors"]) {
+        if (item["type"] == fields[4] && item["compiled"] == true &&
+            item["faces"].contains(
+                std::string(zelda3::GetDoorDirectionName(face))))
+          compatible = true;
+      }
+      if (!compatible)
+        return absl::FailedPreconditionError("Unsupported door face");
+      req.preview_door = fields;
+      kit_report["door"] = values;
+    }
+    req.require_drawn_objects = true;
+  }
+  std::unique_ptr<zelda3::RoomArtTrace> art;
+  if (parser.HasFlag("object-art"))
+    art = std::make_unique<zelda3::RoomArtTrace>();
+  auto result_or = render_service.RenderDungeonRoom(req, art.get());
   if (!result_or.ok())
     return result_or.status();
   const auto& result = *result_or;
+  if (!kit_report.is_null()) {
+    if (candidate && !result.wall_kit_from_project)
+      return absl::FailedPreconditionError("Kit fallback did not resolve");
+    kit_report["offsets"] = nlohmann::json::array();
+    kit_report["grand"] = false;
+    if (result.wall_kit_profile && result.wall_kit_profile->door_frames) {
+      const auto& frames = *result.wall_kit_profile->door_frames;
+      for (const auto& [offset, words] : frames.door_patterns)
+        if (words.size() == zelda3::DungeonWallKitMetadata::kDoorPatternWords)
+          kit_report["offsets"].push_back(offset);
+      const auto count = frames.grand_exit_s.size();
+      kit_report["grand"] = count == 60 || count == 80;
+    }
+    formatter.AddRawJsonField("tablet_kit", kit_report.dump());
+  }
 
   std::vector<zelda3::ProjectWallKitResolver::GraphicsRoute> routes;
   auto source_root = parser.GetString("kit-source-root");
@@ -777,6 +955,58 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
 
   formatter.AddField("room_id", absl::StrFormat("0x%02X", room_id));
   formatter.AddField("output", output_path);
+  if (art) {
+    formatter.BeginObject("object_art");
+    if (!art->final_words.empty()) {
+      formatter.AddField("merge", art->merge);
+      formatter.AddField(
+          "finalWords",
+          absl::Base64Escape(absl::string_view(
+              reinterpret_cast<const char*>(art->final_words.data()),
+              art->final_words.size())));
+    }
+    formatter.AddField("palette", result.resolved_palette_id);
+    formatter.BeginArray("colors");
+    for (const auto& row : art->colors)
+      for (auto color : row)
+        formatter.AddRawJsonArrayItem(std::to_string(color));
+    formatter.EndArray();
+    formatter.BeginArray("slots");
+    for (const auto& slot : art->slots) {
+      formatter.BeginObject();
+      formatter.AddField("sheet", slot.sheet);
+      formatter.AddField("world", slot.world);
+      formatter.AddHexField("high", slot.high, 16);
+      formatter.AddField("source",
+                         absl::Base64Escape(absl::string_view(
+                             reinterpret_cast<const char*>(slot.source.data()),
+                             slot.source.size())));
+      formatter.AddField("pixels",
+                         absl::Base64Escape(absl::string_view(
+                             reinterpret_cast<const char*>(slot.pixels.data()),
+                             slot.pixels.size())));
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+    formatter.BeginArray("placements");
+    for (const auto& entry : art->placements) {
+      formatter.BeginObject();
+      formatter.AddField("id", entry.id);
+      formatter.AddField("x", entry.x);
+      formatter.AddField("y", entry.y);
+      formatter.BeginArray("cells");
+      for (auto cell : entry.cells)
+        formatter.AddRawJsonArrayItem(std::to_string(cell));
+      formatter.EndArray();
+      formatter.BeginArray("words");
+      for (auto [character, row] : entry.characters)
+        formatter.AddRawJsonArrayItem(std::to_string(character | (row << 10)));
+      formatter.EndArray();
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+    formatter.EndObject();
+  }
   formatter.AddField("width", result.width);
   formatter.AddField("height", result.height);
   formatter.AddField("size_bytes", static_cast<int>(result.png_data.size()));

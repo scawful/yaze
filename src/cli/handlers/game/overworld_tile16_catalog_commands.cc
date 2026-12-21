@@ -33,6 +33,7 @@
 #include "util/indexed_png.h"
 #include "util/macro.h"
 #include "zelda3/game_data.h"
+#include "zelda3/graphics/resolved_graphics_context.h"
 #include "zelda3/overworld/overworld.h"
 
 namespace yaze::cli::handlers {
@@ -1082,6 +1083,36 @@ absl::Status OverworldTile16CatalogCommandHandler::ExecuteWithContext(
                      absl::StrFormat("0x%02X", map->area_palette()));
   formatter.AddField("main_palette",
                      absl::StrFormat("0x%02X", map->main_palette()));
+  // Display words and model coordinates are distinct. A project preview
+  // can replace CGRAM without giving it a writable model address.
+  nlohmann::json rows = nlohmann::json::array();
+  const auto& addresses = map->palette_addresses();
+  const bool display_override =
+      (map->area_render_properties().appearance_flags & 3) == 3 ||
+      map->graphics_display_override().bg_palette_words.has_value();
+  if (palette.size() >= addresses.size()) {
+    for (int row = 0; row < 8; ++row) {
+      nlohmann::json words = nlohmann::json::array();
+      nlohmann::json refs = nlohmann::json::array();
+      for (int ink = 0; ink < 16; ++ink) {
+        const int slot = row * 16 + ink;
+        words.push_back(palette[slot].snes());
+        const auto& ref = addresses[slot];
+        if (ink && ref && !display_override) {
+          auto original = zelda3::ReadPaletteColor(*game_data, *ref);
+          if (original.ok() && original->snes() == palette[slot].snes()) {
+            refs.push_back(absl::StrFormat(
+                "%s/%d/%d", zelda3::PaletteAddressGroupName(ref->group),
+                ref->palette_index, ref->color_index));
+            continue;
+          }
+        }
+        refs.push_back("");
+      }
+      rows.push_back({{"id", row}, {"colors", words}, {"addresses", refs}});
+    }
+  }
+  formatter.AddRawJsonField("palette_rows", rows.dump());
   formatter.AddRawJsonField("static_sheets", sheets_json.dump());
   formatter.AddField("graphics_preview", graphics_preview.mode);
   if (!graphics_preview.manifest.empty()) {

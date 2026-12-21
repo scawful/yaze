@@ -23,6 +23,7 @@
 
 namespace yaze {
 namespace zelda3 {
+struct RoomArtTrace;
 
 /**
  * @brief Draws dungeon objects to background buffers using game patterns
@@ -203,6 +204,13 @@ class ObjectDrawer {
    *        existing positional callers.
    * @return Status of the drawing operation
    */
+  absl::Status DrawObjectListWithArt(
+      const std::vector<RoomObject>& objects, gfx::BackgroundBuffer& bg1,
+      gfx::BackgroundBuffer& bg2, const gfx::PaletteGroup& palette_group,
+      const DungeonState* state, gfx::BackgroundBuffer* layout_bg1,
+      bool reset_room_event_indices, gfx::BackgroundBuffer* layout_bg2,
+      RoomArtTrace* art);
+
   absl::Status DrawObjectList(const std::vector<RoomObject>& objects,
                               gfx::BackgroundBuffer& bg1,
                               gfx::BackgroundBuffer& bg2,

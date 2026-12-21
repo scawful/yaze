@@ -1,4 +1,5 @@
 #include "room.h"
+#include "zelda3/dungeon/room_art_trace.h"
 
 #include "hacks/oracle/abyss_gbc_style.h"
 #include "hacks/oracle/room_preview_rules.h"
@@ -1830,6 +1831,14 @@ void Room::RenderRoomGraphics() {
 }
 
 absl::Status Room::RenderRoomGraphicsChecked() {
+  return RenderRoomGraphicsChecked(nullptr);
+}
+
+absl::Status Room::RenderRoomGraphicsChecked(RoomArtTrace* art) {
+  if (art) {
+    *art = {};
+    dirty_state_.objects = true;
+  }
   // PERFORMANCE OPTIMIZATION: Check if room properties have changed
   bool properties_changed = false;
 
@@ -2099,7 +2108,55 @@ absl::Status Room::RenderRoomGraphicsChecked() {
   // Render objects ON TOP of background tiles (AFTER palette is set)
   // ObjectDrawer will write indexed pixel data that uses the palette we just
   // set
-  const auto object_status = RenderObjectsToBackgroundChecked();
+  const auto object_status = RenderObjectsToBackgroundChecked(art);
+  if (art && object_status.ok() && !bg1_palette.empty()) {
+    const auto rows =
+        BuildDungeonRenderPaletteGroupFromGameData(bg1_palette, game_data_);
+    for (int row = 0; row < 8; ++row)
+      for (int i = 0; i < 16; ++i)
+        art->colors[row][i] = rows.palette_ref(row)[i].snes();
+    for (int slot = 0; slot < 10; ++slot) {
+      auto& dest = art->slots[slot];
+      if (slot == 8 && !resolved_animated_sheet_)
+        continue;
+      const int loaded = slot < 8    ? blocks_[slot]
+                         : slot == 8 ? *resolved_animated_sheet_
+                                     : 0x5C;
+      const auto* src = GraphicsSheetSource(loaded);
+      if (!src)
+        continue;
+      dest.sheet = loaded;
+      std::copy_n(src, 4096, dest.source.begin());
+      if (slot < 8 && BackgroundPaletteOffset(slot) == 8)
+        dest.high = ~uint64_t{0};
+      else if (slot == 6 && compiled_wall_profile_)
+        dest.high = compiled_wall_profile_->slot6_high_palette;
+      auto world = game_data_->RoomWindowWorld(room_id_);
+      if (compiled_wall_profile_) {
+        const auto& remaps = compiled_wall_profile_->sheet_window_remaps;
+        if (auto it = remaps.find(loaded); it != remaps.end()) {
+          auto target = static_cast<GfxSheetWindowWorld>(it->second.world);
+          if (game_data_->GraphicsSheetPixels(it->second.target_sheet, target)
+                  .data() == src) {
+            dest.sheet = it->second.target_sheet;
+            world = target;
+          }
+        }
+      }
+      if (game_data_->GraphicsSheetPixels(dest.sheet, world).data() != src)
+        dest.world = -2;  // Room-specific data, not the raw table sheet.
+      else if (game_data_->HasSourceWorldSheetForWorld(dest.sheet, world) ||
+               (game_data_->gfx_sheet_window &&
+                game_data_->gfx_sheet_window->ContainsSheet(dest.sheet)))
+        dest.world = static_cast<int>(world);
+      if (slot < 8) {
+        std::copy_n(current_gfx16_.data() + slot * 4096, 4096,
+                    dest.pixels.begin());
+      } else {
+        std::copy_n(src, 4096, dest.pixels.begin());
+      }
+    }
+  }
 
   auto release_texture = [](gfx::Bitmap* bitmap) {
     if (bitmap->texture()) {
@@ -2213,6 +2270,10 @@ void Room::RenderObjectsToBackground() {
 }
 
 absl::Status Room::RenderObjectsToBackgroundChecked() {
+  return RenderObjectsToBackgroundChecked(nullptr);
+}
+
+absl::Status Room::RenderObjectsToBackgroundChecked(RoomArtTrace* art) {
   LOG_DEBUG("[RenderObjectsToBackground]",
             "Starting object rendering for room %d", room_id_);
 
@@ -2374,10 +2435,10 @@ absl::Status Room::RenderObjectsToBackgroundChecked() {
     if (by_list[pass].empty()) {
       continue;
     }
-    auto chunk_status = drawer.DrawObjectList(
+    auto chunk_status = drawer.DrawObjectListWithArt(
         by_list[pass], object_bg1_buffer_, object_bg2_buffer_, palette_group,
         dungeon_state_.get(), &bg1_buffer_, reset_room_events_for_next_chunk,
-        &bg2_buffer_);
+        &bg2_buffer_, art);
     reset_room_events_for_next_chunk = false;
     if (!chunk_status.ok() && status.ok()) {
       status = chunk_status;

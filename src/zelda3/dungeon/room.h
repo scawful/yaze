@@ -39,6 +39,7 @@
 
 namespace yaze {
 namespace zelda3 {
+struct RoomArtTrace;
 namespace abyss_gbc {
 struct StyleView;
 }
@@ -377,6 +378,7 @@ class Room {
   // LoadGraphicsSheetsIntoArena() removed - per-room graphics instead
   void RenderRoomGraphics();
   absl::Status RenderRoomGraphicsChecked();
+  absl::Status RenderRoomGraphicsChecked(RoomArtTrace* art);
   void RenderObjectsToBackground();
   void SetExpandedEntityCatalog(const ExpandedEntityCatalog* catalog) {
     expanded_catalog_ = catalog;
@@ -1449,6 +1451,7 @@ class Room {
 
  private:
   absl::Status RenderObjectsToBackgroundChecked();
+  absl::Status RenderObjectsToBackgroundChecked(RoomArtTrace* art);
   struct StreamSavePlan {
     std::vector<std::pair<uint32_t, std::vector<uint8_t>>> direct_writes;
     std::optional<std::pair<uint32_t, uint32_t>> direct_long_write;

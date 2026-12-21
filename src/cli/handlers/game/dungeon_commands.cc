@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string_view>
 #include <vector>
@@ -24,6 +25,7 @@
 #include "cli/util/sprite_label_fields.h"
 #include "core/dungeon_stream_layout_adapter.h"
 #include "core/hack_manifest.h"
+#include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "hacks/oracle/dungeon_object_label.h"
 #include "rom/rom.h"
@@ -32,6 +34,7 @@
 #include "util/macro.h"
 #include "zelda3/dungeon/chest_edit.h"
 #include "zelda3/dungeon/custom_collision.h"
+#include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/dimension_service.h"
 #include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_editor_system.h"
@@ -48,11 +51,13 @@
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/oosr2_room_inspection.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_census.h"
 #include "zelda3/dungeon/room_collision.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_layout.h"
 #include "zelda3/dungeon/room_links.h"
 #include "zelda3/dungeon/track_collision_generator.h"
+#include "zelda3/dungeon/water_fill_zone.h"
 #include "zelda3/resource_labels.h"
 #include "zelda3/sprite/sprite.h"
 
@@ -535,6 +540,11 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
       formatter.AddArrayItem(domain);
     }
     formatter.EndArray();
+  }
+  if (export_room ||
+      (relationships && parser.HasFlag("include-staircase-resolution") &&
+       room.AreTorchesLoaded() && room.AreBlocksLoaded() &&
+       zelda3::ValidateDungeonTorchTable(*rom, room_id).ok())) {
     formatter.BeginArray("special_objects");
     for (const auto& object : tile_objects) {
       if (zelda3::UsesRoomObjectStream(object)) {
@@ -608,6 +618,59 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
   }
 
   if (include_objects) {
+    // Resolve against the same bound project and catalog as the object stream.
+    formatter.BeginArray("construction_catalog");
+    if (expanded) {
+      for (const auto& [id, def] : expanded->objects()) {
+        formatter.BeginObject();
+        formatter.AddField("id", static_cast<int>(id));
+        formatter.AddField("family", "expanded");
+        formatter.AddField("name", def.display_name);
+        formatter.AddField("slug", def.slug);
+        formatter.AddField("width", static_cast<int>(def.width_tiles));
+        formatter.AddField("height", static_cast<int>(def.height_tiles));
+        formatter.AddField("compiled", def.compiled_in_rom);
+        formatter.AddField(
+            "oriented",
+            def.draw_kind == zelda3::ExpandedObjectDrawKind::kOrientedVariants);
+        formatter.AddField(
+            "passive",
+            def.collision_kind == zelda3::ExpandedObjectCollisionKind::kNone &&
+                def.aux_snes == 0);
+        formatter.EndObject();
+      }
+    }
+    if (rom && zelda3::oracle::IsEditableOracleRom(project, *rom)) {
+      using Custom = zelda3::CustomObjectManager;
+      for (int id : Custom::RuntimeObjectIds(true)) {
+        const auto files = Custom::Get().GetEffectiveFileList(id);
+        const int count = Custom::RuntimeSubtypeCountForObject(id);
+        for (int n = 0; n < count && n < static_cast<int>(files.size()); ++n) {
+          if (files[n].empty())
+            continue;
+          formatter.BeginObject();
+          formatter.AddField("id", id);
+          formatter.AddField("family", "custom");
+          formatter.AddField("param", n);
+          formatter.AddField("name",
+                             std::filesystem::path(files[n]).stem().string());
+          // Bind this fixed wall only when the active Oracle slot resolves.
+          if (id == 0x31 && n == 13 && files[n] == "wall_sword_house.bin" &&
+              !Custom::Get().GetBasePath().empty()) {
+            auto asset = Custom::Get().GetObjectInternal(id, n);
+            if (asset.ok() && *asset && !(*asset)->IsEmpty()) {
+              const auto box = (*asset)->GetBoundingBox();
+              if (box.min_x == 0 && box.min_y == 0) {
+                formatter.AddField("width", box.width());
+                formatter.AddField("height", box.height());
+              }
+            }
+          }
+          formatter.EndObject();
+        }
+      }
+    }
+    formatter.EndArray();
     formatter.BeginArray("objects");
     absl::Status chest_mapping;
     if (relationships) {
@@ -655,6 +718,13 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
       formatter.AddField("size", static_cast<int>(object.size()));
       AddExpandedObjectFields(formatter, object, expanded);
       formatter.AddField("stream_index", stream_index++);
+      formatter.AddField("stream_layer",
+                         static_cast<int>(object.GetLayerValue()));
+      formatter.AddField("stream_options", static_cast<int>(object.options()));
+      formatter.AddField("stream_both", object.all_bgs_);
+      formatter.AddField(
+          "stream_valid",
+          zelda3::ValidateRoomObjectStreamEntryForSave(object).ok());
       if (export_room) {
         formatter.AddField("layer", object.GetLayerValue());
         formatter.AddField("options", static_cast<int>(object.options()));
@@ -894,6 +964,68 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
   if (relationships) {
     RETURN_IF_ERROR(WriteDungeonRegularEntrances(
         *rom, room_id, std::nullopt, "direct_entrances", formatter));
+    if (parser.HasFlag("include-staircase-resolution")) {
+      const bool oracle = zelda3::oracle::IsEditableOracleRom(project, *rom);
+      formatter.AddField("oracle_systems", oracle);
+      if (oracle && room_id < 0x100 &&
+          zelda3::HasWaterFillReservedRegion(rom->vector().size())) {
+        const auto zones = zelda3::LoadWaterFillTable(rom);
+        if (zones.ok()) {
+          if (const auto* zone =
+                  zelda3::FindWaterFillZoneForRoom(*zones, room_id)) {
+            formatter.BeginObject("water_zone");
+            formatter.AddField("mask", static_cast<int>(zone->sram_bit_mask));
+            formatter.AddField("wide",
+                               (rom->vector()[zelda3::kWaterFillTableStart] &
+                                zelda3::kWaterFillVersion2Bit) != 0);
+            formatter.BeginArray("offsets");
+            for (auto offset : zone->fill_offsets)
+              formatter.AddRawJsonArrayItem(std::to_string(offset));
+            formatter.EndArray();
+            formatter.EndObject();
+          }
+        }
+      }
+      // Preserve explicit zero overrides. Missing data is distinct from an
+      // inspected room with no overrides.
+      const auto collision = zelda3::LoadCustomCollisionMap(rom, room_id);
+      if (collision.ok() &&
+          room_id < zelda3::ResolveContiguousRoomCount(rom->vector())) {
+        formatter.BeginArray("collision_overrides");
+        for (size_t i = 0; i < collision->tiles.size(); ++i) {
+          if (collision->HasOverride(i))
+            formatter.AddRawJsonArrayItem(
+                std::to_string(i * 256 + collision->tiles[i]));
+        }
+        formatter.EndArray();
+      }
+      zelda3::RoomLinkFactsCache cache(rom);
+      const auto links = zelda3::CollectRoomLinks(
+          room_id, cache.AsLookup(),
+          project
+              ? zelda3::RoomCensusWarpTagsFromManifest(project->hack_manifest)
+              : std::set<uint8_t>{},
+          cache.room_count());
+      if (cache.status().ok()) {
+        formatter.BeginArray("room_links");
+        for (const auto& link : links) {
+          if (!link.strong || link.to < 0 ||
+              link.kind == zelda3::RoomReferenceKind::kHeaderOnly)
+            continue;
+          formatter.BeginObject();
+          formatter.AddField("from", link.from);
+          formatter.AddField("target", link.to);
+          formatter.AddField("kind", zelda3::RoomReferenceKindName(link.kind));
+          formatter.AddField("door", link.door);
+          formatter.AddField("slot", link.slot);
+          if (link.transition)
+            formatter.AddField("source", zelda3::DungeonTransitionMethodName(
+                                             link.transition->method));
+          formatter.EndObject();
+        }
+        formatter.EndArray();
+      }
+    }
     WriteDungeonSharedPaletteScope(*rom, room_id, formatter);
   }
   // Write only after the room and its related streams passed validation. The

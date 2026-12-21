@@ -1,4 +1,5 @@
 #include "object_drawer.h"
+#include "zelda3/dungeon/room_art_trace.h"
 
 #include <algorithm>
 #include <array>
@@ -501,12 +502,13 @@ absl::Status ObjectDrawer::DrawObject(
         (custom_objects_ ? custom_objects_->inline_wall_hole()
                          : CustomObjectManager::Get().inline_wall_hole())) {
       SetTraceContext(object, use_bg2 ? RoomObject::LayerType::BG2
-                                     : RoomObject::LayerType::BG1);
+                                      : RoomObject::LayerType::BG1);
       for (int dy = 0; dy < 4; ++dy) {
         for (int dx = 0; dx < 3; ++dx) {
           const int x = object.x_ + dx;
           const int y = object.y_ + dy;
-          if (!IsValidTilePosition(x, y)) continue;
+          if (!IsValidTilePosition(x, y))
+            continue;
           uint16_t word;
           if (dy < 2) {
             word = bg1.GetTileAt(x, y);
@@ -516,7 +518,8 @@ absl::Status ObjectDrawer::DrawObject(
             }
             word |= 0x2000;
           } else {
-            if (dx == 0) continue;
+            if (dx == 0)
+              continue;
             word = 0x0983 + (dy - 2) * 2 + dx - 1;
           }
           WriteTile8(target_bg, x, y, gfx::WordToTileInfo(word));
@@ -894,6 +897,17 @@ absl::Status ObjectDrawer::DrawObjectList(
     [[maybe_unused]] const DungeonState* state,
     gfx::BackgroundBuffer* layout_bg1, bool reset_room_event_indices,
     gfx::BackgroundBuffer* layout_bg2) {
+  return DrawObjectListWithArt(objects, bg1, bg2, palette_group, state,
+                               layout_bg1, reset_room_event_indices, layout_bg2,
+                               nullptr);
+}
+
+absl::Status ObjectDrawer::DrawObjectListWithArt(
+    const std::vector<RoomObject>& objects, gfx::BackgroundBuffer& bg1,
+    gfx::BackgroundBuffer& bg2, const gfx::PaletteGroup& palette_group,
+    const DungeonState* state, gfx::BackgroundBuffer* layout_bg1,
+    bool reset_room_event_indices, gfx::BackgroundBuffer* layout_bg2,
+    RoomArtTrace* art) {
   if (reset_room_event_indices) {
     ResetChestIndex();
   }
@@ -901,6 +915,7 @@ absl::Status ObjectDrawer::DrawObjectList(
 
   // DEBUG: Count objects routed to each buffer
   int to_bg1 = 0, to_bg2 = 0, both_bgs = 0;
+  std::vector<TileTrace> writes;
 
   for (const auto& object : objects) {
     const auto semantics = GetEffectiveObjectLayerSemantics(object);
@@ -916,8 +931,34 @@ absl::Status ObjectDrawer::DrawObjectList(
         break;
     }
 
+    // Observe the actual draw, including event counters and layout dependencies.
+    if (art) {
+      writes.clear();
+      SetTraceCollector(&writes, false);
+    }
     auto s = DrawObject(object, bg1, bg2, palette_group, state, layout_bg1,
                         layout_bg2);
+    if (art) {
+      ClearTraceCollector();
+      auto& entry = art->placements.emplace_back();
+      entry.id = static_cast<uint16_t>(object.id_);
+      entry.x = object.x();
+      entry.y = object.y();
+      if (s.ok()) {
+        for (const auto& tile : writes) {
+          if (tile.x_tile >= 0 && tile.x_tile < 64 && tile.y_tile >= 0 &&
+              tile.y_tile < 64 && tile.tile_id < 512) {
+            // 6 bits each for destination x/y, 9 for character, 6 for
+            // H/V/priority/row, then the layer. Coordinates are room Tile8.
+            entry.cells.push_back(
+                uint32_t(tile.x_tile) | (uint32_t(tile.y_tile) << 6) |
+                (uint32_t(tile.tile_id) << 12) | (uint32_t(tile.flags) << 21) |
+                (uint32_t(tile.layer) << 27));
+            entry.characters.emplace(tile.tile_id, (tile.flags >> 3) & 7);
+          }
+        }
+      }
+    }
     if (!s.ok() && status.ok()) {
       status = s;
     }

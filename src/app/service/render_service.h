@@ -118,6 +118,8 @@ using RenderPolyline = std::vector<std::pair<float, float>>;
 
 struct RenderRequest {
   int room_id = 0;
+  // Preview only. Index, position, direction, stored type and replacement.
+  std::optional<std::array<int, 5>> preview_door;
   uint32_t overlay_flags = RenderOverlay::kNone;
   float scale = 1.0f;  // Finite [0.25, 8.0]; 1.0 = 512×512 native.
   // Unsaved sheet pixels (8bpp, 4096 bytes per sheet) to render instead of
@@ -268,6 +270,8 @@ class RenderService {
 
   // Render room_id to PNG with the requested overlays at the given scale.
   absl::StatusOr<RenderResult> RenderDungeonRoom(const RenderRequest& req);
+  absl::StatusOr<RenderResult> RenderDungeonRoom(const RenderRequest& req,
+                                                 zelda3::RoomArtTrace* art);
 
   // Render the whole overworld area containing screen_id (ZSCustomOverworld
   // large/wide/tall aware) from current ROM data, with optional overlays.

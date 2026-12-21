@@ -21,6 +21,7 @@
 #include "zelda3/dungeon/game_tilemap_comparison.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_art_trace.h"
 #include "zelda3/dungeon/room_collision.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_layer_manager.h"
@@ -277,6 +278,11 @@ RenderService::RenderService(Rom* rom, zelda3::GameData* game_data)
 
 absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
     const RenderRequest& req) {
+  return RenderDungeonRoom(req, nullptr);
+}
+
+absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
+    const RenderRequest& req, zelda3::RoomArtTrace* art) {
   if (const auto status = ValidateRenderScale(req.scale); !status.ok()) {
     return status;
   }
@@ -423,6 +429,20 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
       room.custom_collision().SetOverride(offset, tile);
     }
   }
+  if (req.preview_door) {
+    const auto [index, pos, face, original, replacement] = *req.preview_door;
+    auto& doors = room.GetDoors();
+    if (index < 0 || static_cast<size_t>(index) >= doors.size() ||
+        replacement < 0 || replacement > 254)
+      return absl::InvalidArgumentError("Door preview outside room");
+    auto& door = doors[index];
+    if (door.position != pos || static_cast<int>(door.direction) != face ||
+        static_cast<int>(door.type) != original ||
+        zelda3::IsNonvisualDoorMarker(door.type, door.direction))
+      return absl::FailedPreconditionError("Door preview identity changed");
+    door.type = zelda3::DoorTypeFromRaw(static_cast<uint8_t>(replacement));
+    door.byte2 = static_cast<uint8_t>(replacement);
+  }
   room.SetAbyssWorldPreview(req.abyss_world_preview);
   if (req.abyss_style_preview != nullptr) {
     room.SetAbyssStylePreview(req.abyss_style_preview);
@@ -483,7 +503,7 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
     wall_kit_notes = std::move(preview_res.notes);
     RETURN_IF_ERROR(preview_res.graphics_status);
   }
-  const auto draw_status = room.RenderRoomGraphicsChecked();
+  const auto draw_status = room.RenderRoomGraphicsChecked(art);
   if (req.require_drawn_objects || !req.authored_placements.empty()) {
     RETURN_IF_ERROR(draw_status);
   }
@@ -494,6 +514,70 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   layer_mgr.ApplyRoomEffect(room.effect());
   layer_mgr.ApplyGameLayerRegisters(room.GameLayerRegisters());
   auto& composite = room.GetCompositeBitmap(layer_mgr);
+
+  if (art && draw_status.ok() && req.scale == 1) {
+    using L = zelda3::LayerType;
+    const auto registers = room.GameLayerRegisters();
+    const bool covers = layer_mgr.UpperTilemapCoversLower(room.layer2_mode());
+    art->merge = (covers ? 1 : 0) | (layer_mgr.LowerTilemapWinsTies() ? 2 : 0) |
+                 (registers.UpperTilemapBlended() ? 4 : 0) |
+                 (registers.cgadsub & 0xe0);
+    auto active = [&](L l) {
+      return layer_mgr.IsLayerVisible(l) && !layer_mgr.IsHiddenByGame(l) &&
+             layer_mgr.GetLayerBlendMode(l) != zelda3::LayerBlendMode::Off &&
+             layer_mgr.GetLayerBuffer(room, l).bitmap().is_active();
+    };
+    // A transparent object write still replaces layout. Reject mixed cells
+    // rather than invent a tile source for masks or special pixel effects.
+    auto word = [&](int x, int y, L layout, L objects) -> int {
+      auto& obj = layer_mgr.GetLayerBuffer(room, objects);
+      const bool enabled = active(objects);
+      if (enabled &&
+          (obj.bitmap().width() != 512 || obj.bitmap().height() != 512))
+        return 0xfffe;
+      int result = -1;
+      for (int j = 0; j < 8; ++j) {
+        for (int i = 0; i < 8; ++i) {
+          const int k = (y * 8 + j) * 512 + x * 8 + i;
+          const bool wrote =
+              enabled &&
+              (obj.bitmap().data()[k] != 255 ||
+               (k < obj.coverage_data().size() && obj.coverage_data()[k]));
+          const auto layer = wrote ? objects : layout;
+          if (!wrote && !active(layout))
+            return 0xffff;
+          auto& buffer = layer_mgr.GetLayerBuffer(room, layer);
+          const auto& mask = buffer.bg1_reveal_mask_data();
+          if (!covers && !registers.UpperTilemapBlended() &&
+              layout == L::BG1_Layout && k < mask.size() && mask[k])
+            return 0xfffe;
+          if (!covers && layer_mgr.GetLayerBlendMode(layer) ==
+                             zelda3::LayerBlendMode::Translucent)
+            art->merge |= 8;
+          int value = buffer.GetTileAt(x, y);
+          if (value & 512)
+            return 0xfffe;
+          const auto& pri = buffer.priority_data();
+          if (k < pri.size() && pri[k] != 255)
+            value = (value & ~0x2000) | (pri[k] ? 0x2000 : 0);
+          if (result != -1 && value != result)
+            return 0xfffe;
+          result = value;
+        }
+      }
+      return result;
+    };
+    art->final_words.clear();
+    for (int y = 0; y < 64; ++y) {
+      for (int x = 0; x < 64; ++x) {
+        for (int w : {word(x, y, L::BG1_Layout, L::BG1_Objects),
+                      word(x, y, L::BG2_Layout, L::BG2_Objects)}) {
+          art->final_words.push_back(w & 255);
+          art->final_words.push_back(w >> 8);
+        }
+      }
+    }
+  }
 
   if (!composite.is_active() || composite.width() <= 0 ||
       composite.height() <= 0) {
@@ -559,7 +643,8 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
       for (int cell : req.authored_stamp_outlines) {
         if (cell < 0 || cell >= 4096)
           return absl::OutOfRangeError("Authored outline outside room");
-        draw.DrawRect((cell % 64) * 8, (cell / 64) * 8, 8, 8, 255, 72, 210, 255);
+        draw.DrawRect((cell % 64) * 8, (cell / 64) * 8, 8, 8, 255, 72, 210,
+                      255);
       }
     }
   }
