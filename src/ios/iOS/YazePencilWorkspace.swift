@@ -143,6 +143,7 @@ struct YazePencilWorkspace: View {
   }
 
   @State private var showConnection = false
+  @State private var surface: TabletExtraKind?
 
   var body: some View {
     NavigationStack {
@@ -159,7 +160,7 @@ struct YazePencilWorkspace: View {
             Label(project?.project ?? "Mac", systemImage: "desktopcomputer")
           }
         }.controlSize(.large)
-        WorldNavigator(area: area) { page in
+        WorldNavigator(area: area, extra: { surface = $0 }) { page in
           area = page
           start(false, offline: TabletWorldPage.installed)
         }
@@ -186,6 +187,9 @@ struct YazePencilWorkspace: View {
       .padding().disabled(reviewing)
       .navigationTitle(TabletWorldPage.installed ? "Oracle of Secrets" : "Overworld")
       .navigationBarTitleDisplayMode(.inline)
+      .sheet(item: $surface) { kind in
+        TabletExtraMaps(kind: kind, host: area, version: nil)
+      }
       .sheet(isPresented: $showConnection) {
         ScrollView {
           projectCard
@@ -222,11 +226,12 @@ struct YazePencilWorkspace: View {
 // Pages meet at their actual edges. The visible terrain is the hit target.
 struct TabletWorldButtons: View {
   let selected: Int
+  let backgrounds: () -> Void
   let choose: (Int) -> Void
   private let worlds: [(short:String, name:String, icon:String, tint:Color)] = [
     ("LW","Light World","sun.max.fill",.orange),
     ("DW","Dark World","moon.fill",.purple),
-    ("SW","Special World","sparkles",.teal)
+    ("BG","Backgrounds and overlays","square.3.layers.3d",.teal)
   ]
 
   var body: some View {
@@ -235,7 +240,7 @@ struct TabletWorldButtons: View {
         let world = worlds[index]
         let active = selected == index
         Button {
-          if !active { choose(index) }
+          if index == 2 { backgrounds() } else if !active { choose(index) }
         } label: {
           HStack(spacing:4) {
             Image(systemName:active ? "checkmark" : world.icon)
@@ -268,13 +273,12 @@ struct WorldNavigator: View {
     self.region = region
     self.extra = extra
     self.choose = choose
-    _world = State(initialValue: area / 64)
+    _world = State(initialValue: area / 64 == 1 ? 1 : 0)
   }
 
   @ViewBuilder private var extraLinks:some View {
     if let extra {
       HStack {
-        Button("Overlays",systemImage:"square.3.layers.3d") { extra(.overlays) }
         Button("Minish",systemImage:"leaf") { extra(.minish) }
       }.buttonStyle(.bordered).controlSize(.large)
     }
@@ -284,42 +288,56 @@ struct WorldNavigator: View {
     VStack(spacing: 10) {
       ViewThatFits {
         HStack {
-          TabletWorldButtons(selected:world) { world = $0 }
+          TabletWorldButtons(selected:world, backgrounds: { extra?(.overlays) }) { world = $0 }
           extraLinks
         }
         VStack {
-          TabletWorldButtons(selected:world) { world = $0 }
+          TabletWorldButtons(selected:world, backgrounds: { extra?(.overlays) }) { world = $0 }
           extraLinks
         }
       }
       GeometryReader { proxy in
         let side = floor(min(proxy.size.width, proxy.size.height) / 8)
-        LazyVGrid(columns: Array(repeating: GridItem(.fixed(side),spacing:0),count:8),spacing:0) {
-          ForEach((world * 64)..<(world * 64 + 64), id: \.self) { page in
-            Button { choose(page) } label: {
-              WorldThumbnail(page: page)
-                .frame(width: side,height: side)
-                .overlay {
-                  if region == nil && area == page { Rectangle().strokeBorder(.mint,lineWidth:3) }
-                }
-            }.buttonStyle(.plain).accessibilityLabel("Region \(page % 8 + 1), \(page % 64 / 8 + 1)")
-          }
-        }
-        .frame(width:side*8,height:side*8)
-        .overlay {
-          if let region {
-            Canvas { context, _ in
-              for p in world*64..<(world*64+64) where region.parents[p] == p {
-                guard let last = region.members(p).last else { continue }
-                let box = CGRect(x:CGFloat(p%8)*side,y:CGFloat(p%64/8)*side,
-                                 width:CGFloat(last%8-p%8+1)*side,height:CGFloat(last/8-p/8+1)*side)
-                let active = region.parents[area] == p
-                context.stroke(Path(box.insetBy(dx:1,dy:1)),
-                               with:.color(active ? .mint : .white.opacity(0.6)),lineWidth:active ? 3 : 1)
+        ScrollViewReader { reader in
+          ScrollView {
+            VStack(spacing:0) {
+              ForEach(world == 1 ? [1] : [0, 2], id: \.self) { bank in
+                grid(bank, side:side).id(bank)
               }
-            }.allowsHitTesting(false)
+            }.frame(maxWidth:.infinity)
           }
-        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+          .onAppear { reader.scrollTo(area / 64, anchor:.top) }
+          .onChange(of:world) { _, bank in reader.scrollTo(bank, anchor:.top) }
+        }
+      }
+    }
+  }
+
+  private func grid(_ bank:Int, side:CGFloat) -> some View {
+    LazyVGrid(columns: Array(repeating: GridItem(.fixed(side),spacing:0),count:8),spacing:0) {
+      ForEach((bank * 64)..<(bank * 64 + 64), id: \.self) { page in
+        Button { choose(page) } label: {
+          WorldThumbnail(page: page)
+            .frame(width: side,height: side)
+            .overlay {
+              if region == nil && area == page { Rectangle().strokeBorder(.mint,lineWidth:3) }
+            }
+        }.buttonStyle(.plain).accessibilityLabel("Region \(page % 8 + 1), \(page % 64 / 8 + 1)")
+      }
+    }
+    .frame(width:side*8,height:side*8)
+    .overlay {
+      if let region {
+        Canvas { context, _ in
+          for p in bank*64..<(bank*64+64) where region.parents[p] == p {
+            guard let last = region.members(p).last else { continue }
+            let box = CGRect(x:CGFloat(p%8)*side,y:CGFloat(p%64/8)*side,
+                             width:CGFloat(last%8-p%8+1)*side,height:CGFloat(last/8-p/8+1)*side)
+            let active = region.parents[area] == p
+            context.stroke(Path(box.insetBy(dx:1,dy:1)),
+                           with:.color(active ? .mint : .white.opacity(0.6)),lineWidth:active ? 3 : 1)
+          }
+        }.allowsHitTesting(false)
       }
     }
   }
@@ -390,10 +408,14 @@ struct TabletProjectHome: View {
       Text("On this iPad").foregroundStyle(.secondary)
       Text("Oracle of Secrets").font(.largeTitle.bold())
       Text(recent?.title ?? String(format:"Overworld · $%02X",TabletResume.lastArea))
-      ViewThatFits {
-        HStack { continueButton; editors }
-        VStack(alignment:.leading) { continueButton; editors }
-      }.padding(.top,12)
+      HStack { continueButton; editors }
+      LazyVGrid(columns:[GridItem(.adaptive(minimum:134))],spacing:8) {
+        ForEach(["Overworld","Dungeon","Graphics"],id:\.self) { item in
+          Button { open(item) } label: {
+            Text(item).frame(maxWidth:.infinity,minHeight:34)
+          }
+        }
+      }.buttonStyle(.bordered)
     }.padding(26).frame(maxWidth:.infinity,alignment:.leading)
   }
 
@@ -402,8 +424,8 @@ struct TabletProjectHome: View {
   }
 
   private var editors: some View {
-    Menu("Editors") {
-      ForEach(["Overworld","Dungeon","Graphics","Room palette","Sprites","Dialogue","Plan Art","Map squares"],id:\.self) { item in
+    Menu("More") {
+      ForEach(["Room palette","Sprites","Dialogue","Plan Art","Map squares"],id:\.self) { item in
         Button(item) { open(item) }
       }
     }.controlSize(.large).buttonStyle(.bordered)

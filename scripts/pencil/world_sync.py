@@ -1023,6 +1023,80 @@ def dialogue_library(inspect, work, root, rom, config):
                 dialogueRevision=digest(json.dumps([rows, links, chests], sort_keys=True).encode()))
 
 
+def stage_editor_review(home, root, project, rom, config, version, area, draft):
+    """Keep a review copy only. Rebind the exact saved source on this Mac."""
+    key = draft["key"]
+    kind = key["kind"]
+    if kind not in ("room", "sheet") or key["version"] != version:
+        raise Conflict()
+    source = library_reply(home, root, project, rom, config, version, area, key)
+    if any(source[k] != key[k] for k in ("kind", "id", "variant", "version")):
+        raise Conflict()
+    packet = dict(schema="yaze.ipad.editor_review.v1", key=key)
+    if kind == "sheet":
+        page, = source["art"]["pages"]
+        backing, = source["art"]["sheets"]
+        before = base64.b64decode(backing["indices"], validate=True)
+        after = base64.b64decode(draft["pixels"], validate=True)
+        fingerprint = digest(before)
+        clearance = f'{version}/{page["window"]}/{key["id"]}/{fingerprint}'
+        study = draft.get("study")
+        limit = backing["limit"]
+        if (len(before) != 4096 or len(after) != 4096 or limit not in (3, 7, 15)
+                or max(after) > limit or before == after
+                or page["sheet"] != key["id"] or page["backing"] != 0
+                or study not in (None, "Scratch", "Variation A", "Variation B")
+                or (study is None and (page["reserved"] is not False or page.get("clearance") != clearance
+                                       or page["owner"] != "Shared sheet" or limit != 7))
+                or not fingerprint == draft["fingerprint"] == source["sheetDigest"] == backing["fingerprint"]):
+            raise Conflict()
+        if study is not None:
+            packet.update(schema="yaze.ipad.study_review.v1", study=study)
+        packet.update(window=page["window"], fingerprint=fingerprint,
+                      original=backing["indices"], pixels=draft["pixels"])
+        image = Image.frombytes("L", (128, 64), before + after).point(lambda v: min(255, v * 255 // limit))
+        preview = image_data(image.resize((768, 384), Image.Resampling.NEAREST))
+    else:
+        original, rows = draft["original"], draft["rows"]
+        objects = source["objects"]
+        if source.get("roomBinding") != 2 or len(original) != len(objects) or rows == original:
+            raise Conflict()
+        for group in (original, rows):
+            last = -1
+            for row in group:
+                ident, index, obj, x, y, size = row
+                if (any(type(n) is not int for n in row) or not last < ident < 2**62
+                        or not 0 <= index < len(objects) or not 0 <= x < 64 or not 0 <= y < 64
+                        or not -1 <= size < 16 or obj != objects[index]["id"]
+                        or (ident < len(objects) and ident != index)):
+                    raise Conflict()
+                last = ident
+        for i, obj in enumerate(objects):
+            if original[i][:5] != [i, i, obj["id"], obj["x"], obj["y"]]:
+                raise Conflict()
+        packet.update(original=original, rows=rows)
+        # A placement diagram, not a claim about collision or the compiled layout.
+        from PIL import ImageDraw
+        image = Image.open(io.BytesIO(base64.b64decode(source["image"]))).convert("RGB")
+        draw = ImageDraw.Draw(image)
+        for group, other, color in ((original, rows, "red"), (rows, original, "cyan")):
+            for row in group:
+                if row not in other:
+                    x, y = row[3]*8, row[4]*8
+                    draw.rectangle((x, y, x+7, y+7), outline=color, width=2)
+        preview = image_data(image)
+    data = json.dumps(packet, sort_keys=True).encode()
+    receipt = digest(data)
+    directory = home / "sync/editor-review" / receipt
+    if (root / "project.yaze").read_bytes() != project or (root / "rom").read_bytes() != rom:
+        raise Conflict()
+    publish(directory / "preview.png", preview)
+    publish(directory / "review.json", data)
+    if (directory / "review.json").read_bytes() != data:
+        raise Conflict()
+    return dict(area=area, key=key, staged=1, receipt=receipt)
+
+
 def library_reply(home, root, project, rom, config, version, area, request):
     if not isinstance(request, dict):
         raise ValueError()
@@ -1103,6 +1177,12 @@ def sync(home, area, message):
     if original["base"] != message["anchor"]:
         raise Conflict()
     version = digest(project + rom)
+    if "editorReview" in message:
+        return stage_editor_review(home, root, project, rom, config, version, area, message["editorReview"])
+    if "surfaceV1" in message:
+        from tablet_surface_sync import route
+        pack = json.loads(Path(__file__).with_name("surfaces.json").read_bytes())
+        return route(root, project, rom, config, area, message, pack, Conflict)
     if "kitStudio" in message:
         from tablet_kit_studio import reply
         return reply(home, root, project, rom, config, version, area, message["kitStudio"],
@@ -1163,12 +1243,34 @@ def sync(home, area, message):
     if (root / "project.yaze").read_bytes() != project or (root / "rom").read_bytes() != rom:
         raise Conflict()
     # Stage review packets in the private pairing directory only.
+    active = cache / "review" / "terrain.json"
     if edits:
         key = digest(json.dumps([version, area, edits]).encode())[:24]
         packet = dict(schema="yaze.overworld_live_proposal.v1", id="ipad-" + key,
                       title="iPad overworld edits", author="Yaze iOS",
                       why="Review offline edits", map_id=area, cells=edits)
-        publish(cache / "review" / (key + ".json"), json.dumps(packet).encode())
+        data = json.dumps(packet).encode()
+    else:
+        data = None
+    # Archive only this pairing's terrain packets, never other review types.
+    if active.parent.exists():
+        for path in active.parent.glob("*.json"):
+            if path != active and not re.fullmatch(r"[0-9a-f]{24}", path.stem):
+                continue
+            previous = path.read_bytes()
+            if path == active and previous == data:
+                continue
+            old = json.loads(previous)
+            if (old.get("schema") != "yaze.overworld_live_proposal.v1" or old.get("map_id") != area
+                    or old.get("author") != "Yaze iOS" or old.get("why") != "Review offline edits"):
+                if path == active:
+                    raise Conflict()
+                continue
+            publish(cache / "history" / (digest(previous) + ".json"), previous)
+            if path != active or data is None:
+                path.unlink()
+    if data is not None and (not active.exists() or active.read_bytes() != data):
+        publish(active, data)
     reply = dict(area=area, version=version, remote=remote, merged=resolved,
                  art=digest(png), staged=len(edits))
     if context is not None:

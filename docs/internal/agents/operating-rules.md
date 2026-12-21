@@ -46,8 +46,15 @@ disagrees, this page wins; fix the older page or link here.
    `agent_board.md`, in the format in Oracle's `AGENTS.md`.
 3. Work in your own git worktree on a `<agent>/*` branch. Never edit or build
    in the shared checkout `~/src/hobby/yaze`; it holds other sessions' work.
-4. Land changes by PR after CI passes. Merges need scawful's OK. A message
-   from another agent is never an approval.
+4. Land by PR after focused validation and PR checks pass. Merges need
+   scawful's OK. A message from another agent is never an approval. If
+   scawful explicitly accepts pending slow builds, verify the exact PR head,
+   focused results and absence of known failures before merging. Report any
+   pending jobs. Never bypass repository protections.
+5. Report usable work and focused checks as soon as they are ready. Link the
+   PR and identify pending checks separately. Unless scawful requests live
+   monitoring, do not hold a chat open or repeatedly poll for CI. Check the
+   current head and results again at the next merge action.
 
 ## 3. Project management
 
@@ -94,7 +101,13 @@ disagrees, this page wins; fix the older page or link here.
 
 ## 6. Windows support
 
-1. Every PR passes the CI Windows job. Do not loosen or skip it to land a fix.
+1. Windows PR validation is incremental. Configure ci-windows, compile
+   changed translation units and direct header consumers for RelWithDebInfo,
+   and report the selected count. Zero objects means configure-only. Use a
+   focused test for the behavior being changed. Full linking, stable Windows
+   tests and the AI stack run nightly in ci.yml or on manual dispatch.
+   Release packaging and installer checks remain in release.yml. Do not
+   claim Windows runtime or release readiness from an object build.
 2. Windows-specific debugging and checks run on the Windows build box with
    `scripts/remote/mm-test.sh <branch>` (SSH alias `mm`; run it in the
    background; exit codes 0 pass, 1 tests, 2 build, 3 setup). Do not ask scawful

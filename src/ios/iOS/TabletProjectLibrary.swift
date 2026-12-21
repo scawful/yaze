@@ -1331,3 +1331,59 @@ struct TabletMessage:View {
     }
   }
 }
+
+// A saved library draft travels over the same paired connection as terrain.
+// The Mac reopens its own source before acknowledging a review copy.
+struct TabletMacReview: View {
+  let key: TabletLibraryKey
+  var original: [[Int]]? = nil
+  var rows: [[Int]]? = nil
+  var study: String? = nil
+  var fingerprint: String? = nil
+  var pixels: Data? = nil
+  @Binding var message: String
+  @State private var sending = false
+  @AppStorage("Yaze.World.sync") private var sync = true
+
+  private struct Draft: Encodable {
+    let key: TabletLibraryKey
+    let original, rows: [[Int]]?
+    let study, fingerprint: String?
+    let pixels: Data?
+  }
+  private struct Request: Encodable {
+    let anchor: String
+    let editorReview: Draft
+  }
+  private struct Reply: Decodable {
+    let key: TabletLibraryKey
+    let receipt: String
+    let staged: Int
+  }
+
+  var body: some View {
+    Button(sending ? "Sending…" : "Send to Mac for review", systemImage: "desktopcomputer") {
+      sending = true
+      Task { @MainActor in
+        defer { sending = false }
+        do {
+          let area = TabletResume.lastArea
+          let draft = Draft(key:key,original:original,rows:rows,study:study,fingerprint:fingerprint,pixels:pixels)
+          let body = try JSONEncoder().encode(Request(anchor:TabletWorldPage.source(area).base,editorReview:draft))
+          guard body.count <= 32768 else {
+            message = "Too large for one review. Saved on iPad."
+            return
+          }
+          let result = try await YazePencilClient().call("world",body:body,pageID:area)
+          let reply = try JSONDecoder().decode(Reply.self,from:result)
+          guard reply.key == key, reply.staged == 1 else { throw YazePencilError.invalid }
+          message = "Mac review \(reply.receipt.prefix(10)) saved. Project unchanged."
+        } catch YazePencilError.stale {
+          message = "Mac source changed. Refresh the library. Saved iPad draft kept."
+        } catch {
+          message = "Review unconfirmed. Check Wi-Fi and the updated Mac helper. Saved iPad draft kept."
+        }
+      }
+    }.disabled(sending || !sync)
+  }
+}

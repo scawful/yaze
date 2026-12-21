@@ -12,6 +12,65 @@ import world_sync as ws
 
 
 class WorldSyncTests(unittest.TestCase):
+    def test_saved_editor_reviews(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "world-link.json").write_text(json.dumps(dict(path=tmp, project="test")))
+            (home / "Oracle").mkdir()
+            (home / "Oracle/0.json").write_text('{"base":"paired"}')
+            rom = b"fixture"
+            (home / "rom").write_bytes(rom)
+            descriptor = ("project_id=test\nrom_filename=rom\nrole=dev\nexpected_hash="
+                          + ws.hashlib.sha1(rom).hexdigest()).encode()
+            (home / "project.yaze").write_bytes(descriptor)
+            version = ws.digest(descriptor + rom)
+
+            def submit(item):
+                return ws.sync(home, 0, dict(anchor="paired", editorReview=item))
+
+            key = dict(kind="room", id=75, variant=2, version=version)
+            room = dict(key, objects=[dict(id=97, x=1, y=2)], roomBinding=2,
+                        image=base64.b64encode(ws.image_data(Image.new("RGB", (512, 512)))).decode())
+            draft = dict(key=key, original=[[0, 0, 97, 1, 2, 2]], rows=[[0, 0, 97, 4, 5, 2]])
+            with patch.object(ws, "library_reply", return_value=room):
+                receipt = submit(draft)
+                self.assertEqual(receipt, submit(draft))
+                path = home / "sync/editor-review" / receipt["receipt"]
+                self.assertEqual(json.loads((path / "review.json").read_bytes())["rows"], draft["rows"])
+                self.assertTrue((path / "preview.png").exists())
+                for edit in (dict(key=dict(key, version="old")), dict(key=dict(key, variant=3)),
+                             dict(original=[[0, 0, 97, 9, 9, 2]]), dict(rows=[[0, 1, 97, 4, 5, 2]])):
+                    with self.assertRaises(ws.Conflict):
+                        submit(dict(draft, **edit))
+
+            from tablet_sheet_policy import indexed_art
+            original = bytes(4096)
+            fp = ws.digest(original)
+            key = dict(kind="sheet", id=3, variant=0, version=version)
+            art = indexed_art({}, original, "global", 3)
+            page = art["pages"][0]
+            page.update(owner="Shared sheet", reserved=False, clearance=f"{version}/Global/3/{fp}")
+            sheet = dict(key, art=art, sheetDigest=fp)
+            draft = dict(key=key, fingerprint=fp, pixels=base64.b64encode(bytes([4])*4096).decode())
+            with patch.object(ws, "library_reply", return_value=sheet):
+                reply = submit(draft)
+                self.assertEqual(reply, submit(draft))
+                path = home / "sync/editor-review" / reply["receipt"]
+                self.assertEqual(json.loads((path / "review.json").read_bytes())["pixels"], draft["pixels"])
+                with Image.open(path / "preview.png") as preview:
+                    self.assertGreater(preview.getpixel((0, 383)), preview.getpixel((0, 0)))
+                for edit in (dict(fingerprint="old"), dict(pixels=""), dict(key=dict(key, variant=1))):
+                    with self.assertRaises(ws.Conflict):
+                        submit(dict(draft, **edit))
+                page["reserved"] = True
+                with self.assertRaises(ws.Conflict):
+                    submit(draft)
+                study = submit(dict(draft, study="Variation A"))
+                private = home / "sync/editor-review" / study["receipt"] / "review.json"
+                self.assertEqual(json.loads(private.read_bytes())["schema"], "yaze.ipad.study_review.v1")
+            self.assertEqual((home / "project.yaze").read_bytes(), descriptor)
+            self.assertEqual((home / "rom").read_bytes(), rom)
+
     def test_room_protocol_compatibility(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -518,6 +577,13 @@ class WorldSyncTests(unittest.TestCase):
                 second = ws.sync(home,2,{**msg, "tiles":[3]+base[1:]})
                 self.assertEqual(second["merged"][:2],[3,2])
                 self.assertEqual(len(list((home / "sync").glob("*/review/*.json"))),2)
+                # Revisions replace only this page. Undo withdraws its active review.
+                ws.sync(home, 1, dict(msg, tiles=[4]+base[1:]))
+                self.assertEqual(len(list((home/"sync/1/review").glob("*.json"))), 1)
+                self.assertEqual(ws.sync(home, 1, dict(msg, tiles=base))["staged"], 0)
+                self.assertEqual(len(list((home/"sync/1/review").glob("*.json"))), 0)
+                self.assertEqual(len(list((home/"sync/1/history").glob("*.json"))), 2)
+                self.assertEqual(len(list((home/"sync/2/review").glob("*.json"))), 1)
                 for bad in [dict(anchor="other"),dict(art="old"),dict(tiles=[1,3]+base[2:])]:
                     with self.assertRaises(ws.Conflict):
                         ws.sync(home,1,{**msg,**bad})

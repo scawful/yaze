@@ -410,7 +410,15 @@ struct TabletSheetStudio: View {
       Text((binding.page.owner ?? "Unverified") + " · " + model.room.version.prefix(8))
         .font(.caption.monospaced())
       if !context.isEmpty { Text(context).font(.caption.monospaced()).lineLimit(2) }
-      if let restriction { Label(restriction, systemImage: "lock") }
+      if let restriction {
+        Label(restriction, systemImage: "lock")
+        Button("Edit Variation A", systemImage:"pencil") { switchTo(.a) }
+      }
+      if model.room.kind == "sheet", !dirty, bytes != model.original[binding.key],
+         study != nil || restriction == nil {
+        TabletMacReview(key:model.room, study:mode?.rawValue, fingerprint:binding.digest,
+                        pixels:bytes, message:$message)
+      }
       if study != nil && model.dirty { Text("Shared edits remain unsaved. Return to Shared sheet to save them.") }
       Picker("Tool", selection: $tool) {
         Text("Select").tag("Select")
@@ -455,7 +463,8 @@ struct TabletSheetStudio: View {
         Toggle("Skip index zero on paste · \(clipboard.width) × \(clipboard.height)", isOn: $transparent)
       }
       if !message.isEmpty { Text(message) }
-      Text(study != nil ? "Local drawing. Switching drawings saves it. Copy and paste to transfer pixels." :
+      Text(model.room.kind == "sheet" ? "Save on iPad first. Send a review copy to Mac without changing the project." :
+        study != nil ? "Local drawing. Switching drawings saves it. Copy and paste to transfer pixels." :
         "Shared iPad draft. Undo and Save include object edits. Mac review only includes tiles used by the object.")
         .font(.footnote).foregroundStyle(.secondary)
     }

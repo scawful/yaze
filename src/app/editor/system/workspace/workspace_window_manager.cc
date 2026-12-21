@@ -1274,8 +1274,9 @@ bool WorkspaceWindowManager::DockWindowToMain(size_t session_id,
   return true;
 }
 
-void WorkspaceWindowManager::ReleaseVisitPopOut(
-    size_t session, const std::string& id, uint64_t revision) {
+void WorkspaceWindowManager::ReleaseVisitPopOut(size_t session,
+                                                const std::string& id,
+                                                uint64_t revision) {
   if (session != active_session_ || IsWindowPinned(session, id) ||
       IsProjectViewWindow(session, id))
     return;

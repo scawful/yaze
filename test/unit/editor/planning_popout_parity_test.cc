@@ -13,9 +13,9 @@
 #include "app/editor/oracle/panels/item_progression_panel.h"
 #include "app/editor/oracle/panels/world_atlas_panel.h"
 #include "app/editor/oracle/planning_board_data.h"
+#include "app/editor/overworld/scratch_graphics_return.h"
 #include "app/editor/planning/planning_editor.h"
 #include "app/editor/system/workspace/editor_panel.h"
-#include "app/editor/overworld/scratch_graphics_return.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/animation/animator.h"
 #include "app/gui/app/editor_layout.h"
@@ -172,7 +172,8 @@ class WorkspaceWindowPopOutTest : public testing::Test {
 TEST_F(WorkspaceWindowPopOutTest, CatalogReturnReleasesOnlyNewGraphicsFloats) {
   const auto policy = WindowPresentationPolicy::OptionalPopOut();
   auto* pixel = AddPanel("graphics.pixel_editor", "Pixel", "Graphics", policy);
-  auto* sheets = AddPanel("graphics.sheet_browser_v2", "Sheets", "Graphics", policy);
+  auto* sheets =
+      AddPanel("graphics.sheet_browser_v2", "Sheets", "Graphics", policy);
   ScratchGraphicsReturn visit(*manager_, 0, false);
   manager_->OnEditorSwitch("Overworld", "Graphics");
   visit.AfterLayout(*manager_);
@@ -222,7 +223,8 @@ TEST_F(WorkspaceWindowPopOutTest, CatalogReturnRestoresScratchTab) {
   RunFrame(dock);
   auto* scratch = ImGui::FindWindowByName("Scratch##overworld.scratch");
   ASSERT_NE(scratch, nullptr);
-  auto* area = ImGui::FindWindowByName("Area Graphics##overworld.area_graphics");
+  auto* area =
+      ImGui::FindWindowByName("Area Graphics##overworld.area_graphics");
   ASSERT_NE(area, nullptr);
   ASSERT_NE(scratch->DockNode, nullptr);
   ASSERT_EQ(scratch->DockNode, area->DockNode);

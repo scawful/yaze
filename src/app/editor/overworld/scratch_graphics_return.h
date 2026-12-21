@@ -35,7 +35,8 @@ class ScratchGraphicsReturn {
 
   // Called after Graphics has applied its preset and opened its default tabs.
   void AfterLayout(WorkspaceWindowManager& wm) {
-    if (wm.GetActiveSessionId() != session_ || wm.GetActiveCategory() != "Graphics")
+    if (wm.GetActiveSessionId() != session_ ||
+        wm.GetActiveCategory() != "Graphics")
       return;
     for (auto& panel : panels_) {
       if (!panel.candidate || !wm.IsWindowOpen(session_, panel.id) ||
@@ -63,11 +64,13 @@ class ScratchGraphicsReturn {
         !ImGui::GetCurrentContext())
       return;
     const auto name = wm.GetWorkspaceWindowName(session_, "overworld.scratch");
-    auto* window = name.empty() ? nullptr : ImGui::FindWindowByName(name.c_str());
+    auto* window =
+        name.empty() ? nullptr : ImGui::FindWindowByName(name.c_str());
     if (!window || ImGui::GetTopMostPopupModal())
       return;
     ImGui::FocusWindow(window);
-    if (auto* node = window->DockNode; node && node->TabBar &&
+    if (auto* node = window->DockNode;
+        node && node->TabBar &&
         ImGui::TabBarFindTabByID(node->TabBar, window->TabId))
       node->TabBar->NextSelectedTabId = window->TabId;
   }

@@ -62,11 +62,30 @@ The job serves only POST /v1/<page>/world. It needs a paired project binding,
 the local decoder, the original page metadata, a private project context
 template and installed z3ed. It checks the saved ROM and reads a private copy.
 The tablet receives page cells, derived art, native area membership, entity markers and selected map properties. Offline terrain changes stage
-as review proposals under sync/<page>/review. They never write the project.
+as the current proposal under sync/<page>/review/terrain.json. A successful
+sync after Undo replaces or withdraws that proposal and archives previous
+terrain packets in sync/<page>/history. Other review types stay separate.
+These proposals never write the project.
 Both sides retain conflicting edits. Tile graphics changes with outstanding
 local edits require review. Switching off sync in the canvas keeps edits local.
 
 Run python3 scripts/pencil/test_world_sync.py for offline merge and replay tests.
+
+### Dungeon and Graphics review
+
+Open Dungeon or Graphics directly from Home. Save the construction draft or
+the standalone sheet on iPad, then choose **Send to Mac for review** with
+Sync enabled. For a protected sheet, **Edit Variation A** opens a separate
+drawing. A study stays separate from the source even after sending.
+
+Both sides need the updated app and helper. The receipt identifies a folder
+inside the pairing directory at `sync/editor-review/<receipt>/`. Open
+`preview.png` for the saved sheet above the drawing in grayscale, or the
+saved room with old origins in red and proposed origins in cyan. The
+placement diagram does not render changed object extents. The accompanying
+`review.json` retains the revision, source and proposed data. Each deliberate
+send creates a snapshot. Retrying identical content returns the same receipt.
+The Mac helper does not apply these snapshots to the game or desktop editor.
 
 ### Area editing
 
@@ -167,7 +186,7 @@ in native Yaze before any separately authorized import or project save.
 
 ### iPad map surfaces
 
-The local canvas opens the map grid through Map. Overlays and Minish are in the grid and the editor menu. The picker groups relocated streams by both pointers. It shows the alias IDs together and labels the preview host. Minish slots C0 through CF are independent local planning pages with the Special 93 preview atlas. Neither editor writes the paired ROM. Switching snapshots preserves previous drafts in Application Support under Yaze/SurfaceDrafts.
+BG and Map → Minish use the same pan, pinch and Pencil grid as the overworld. Fit shows the full 4×2 or 4×4 canvas. Tap a page with a finger to activate it. Shared overlay IDs edit one document. Above and Below blend the selected background with a host map at 65% upper-layer opacity for placement. This preview does not simulate SNES priority or change a host assignment. New C0 drafts start on a 32×32 C82 floor with the Shrine of Wisdom nest appearance. Existing drafts keep their tiles and history. C1 through CF and older packs use Special 93. Neither editor writes the paired ROM. Switching snapshots preserves previous drafts in Application Support under Yaze/SurfaceDrafts.
 
 For a paired build, supply the isolated Mac helper runtime (the directory containing runtime.py) and its WorldSync directory. Run from the checkout root before compiling the iOS asset catalog.
 
@@ -181,3 +200,50 @@ bash scripts/pencil/test_surface_drafts.sh
 Only the export code belongs in source control. The generated dataset contains project-specific art. Without it the extra canvas reports a missing snapshot. The helper release supplies check_tile16_pins and the native renderer. Use a saved project with authored OOSV v1 tables. Re-export after changing the dictionary or the host graphics.
 
 For the native shape contract test, set YAZE_PENCIL_RENDERER_SOURCE to the matching renderer checkout when it differs from the app checkout. It must include the layout lint and diagonal donor tests.
+
+### Save directly over the paired connection
+
+Use **Save to Mac** on a painted page. The paired helper needs tablet_surface_sync.py, tablet_surface_import.py, tablet_surface_pack.py and the same surfaces.json alongside world_sync.py. Include all four in the runtime manifest. The request only uses the existing paired world endpoint. It binds the project, version, host, source, aliases, atlas and previous save revision. No path or build command comes from the tablet.
+
+The helper saves into project/iPad-Surfaces under the exact saved snapshot. For Minish, it also commits the M1 page into project.yaze when it can acquire the editor lock. A descriptor change requires a normal Mac Save to refresh the native receipt. An open editor keeps ownership. If the tablet reports a Mac project draft, tap Save to Mac again after closing the editor to commit that Minish page. Backgrounds remain project drafts pending layout approval. Existing game hooks and the live ROM are untouched.
+
+Double-click import_surfaces.command to review and build from all paired drafts without selecting files. The launcher uses --paired and creates an isolated review project. Minish is project data only until the runtime provides native map slots. Run python3 -B scripts/pencil/test_surface_sync.py for lock and replay controls.
+
+### Optional file export
+
+Choose **BG**, or **Map → Minish**, paint, then use the share icon to share the JSON via AirDrop or Files. Select all pages to combine in a single import. The Mac uses the matching exported surfaces.json, a trusted paired decoder directory and the saved Dev project. The transfer contains no project paths or commands.
+
+```sh
+python3 -E -s -B scripts/pencil/tablet_surface_import.py \
+  --project "$YAZE_PROJECT_BUNDLE" --pack "$YAZE_SURFACE_PACK" \
+  --decoder "$YAZE_PAIRED_RUNTIME/bin" --review \
+  --output "$HOME/Zelda/Projects/iPad Review.yazeproj" "$HOME/Downloads/Yaze-96.json"
+```
+
+For Finder, copy import_surfaces.command, tablet_surface_import.py, tablet_surface_pack.py and surfaces.json together into a private directory outside Git. Configure surface_paths.zsh there with absolute paths for project, decoder, python, ASAR_BIN and MESEN2_OOS_ROOT. The launcher uses the installed quiet-build and the project's Dev build script. It reveals the review copy in Finder and prompts before building.
+
+The importer rejects stale descriptors, ROMs, atlas identities, repeated pages and alias mismatches. The Map32 writer reserves ordinary and overlay references before taking blank definitions, refreshes native checksums and compares all 192 playable maps. Review the affected IDs before approving the new copy's terrain fingerprints. The compiler still checks the approved layouts. The original project, running Yaze session, helper and drafts remain unchanged. This copy omits backups, symlinks, run artifacts and session history. It has no native Save receipt. Open it in a compatible Yaze and Save before promotion.
+
+Minish stores authored M1 records in project.yaze with default appearance settings. The C0 renderer uses the matching light-world 00 graphics and palettes. The 911 atlas remains part of the draft key for compatibility. This does not allocate game maps or activate Minish gameplay. Existing authored slots are protected. The release has to be refreshed after project changes.
+
+Run `python3 -B scripts/pencil/test_surface_import.py` for offline format checks. Device sharing and the compiled ROM need separate verification.
+
+### Experimental Shrine nest build on Mac
+
+Install build_minish_nest.command and tablet_minish_build.py beside the paired
+importer. In surface_paths.zsh set oracle to a local Oracle checkout containing
+the exact BASE and MODULE revisions in tablet_minish_build.py. The module is a
+separate Oracle development dependency. No ROM or module is distributed here.
+
+Choose 2 for a fresh blank C0 with walkable Tile16 C82. For an authored
+version, paint Minish C0 on iPad, use Save to Mac, then choose 1. Keep
+columns 15–16 clear on rows 16–17 and 29–30 (zero-based). The prototype
+shares 192 compressed bytes across C0–CF. Exceeding this limit stops the
+build and leaves saved pages intact. Only C0 has an entrance.
+
+Each run creates a new test project next to the original, builds with
+--enable minish_module_1c and verifies the compiled rows and warp records.
+Rebuild from the launcher after edits. The route enters from the west-bank
+root on Shrine beach (91) while small and exits south onto the sand.
+Build 911 still uses substitute graphics. Regenerate WorldSurfaces with tablet_surface_pack.py for the updated editor. ROM readback cannot verify
+appearance, traversal or camera movement in game.

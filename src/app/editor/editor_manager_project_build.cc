@@ -3,6 +3,8 @@
 #include "app/editor/system/session/oracle_run.h"
 #include "app/editor/system/session/oracle_run_binding.h"
 
+#include "app/editor/overworld/scratch_graphics_return.h"
+
 namespace yaze::editor {
 
 using namespace editor_manager_internal;
@@ -2048,6 +2050,27 @@ void EditorManager::SwitchToEditor(EditorType editor_type, bool force_visible,
     session_coordinator_->CreateNewSession();
   }
 
+  // Capture Scratch before asset loading can open the Graphics defaults.
+  const auto session = GetCurrentSessionId();
+  auto* editors = GetCurrentEditorSet();
+  const auto source = window_manager_.GetActiveCategory();
+  auto visit = scratch_visit_;
+  if (editor_type == EditorType::kGraphics && source == "Overworld" &&
+      editors && ImGui::GetCurrentContext() &&
+      window_manager_.IsWindowOpen(session, "overworld.scratch")) {
+    const auto name =
+        window_manager_.GetWorkspaceWindowName(session, "overworld.scratch");
+    auto* window =
+        name.empty() ? nullptr : ImGui::FindWindowByName(name.c_str());
+    if (window && window->WasActive && !window->Hidden &&
+        (!window->DockNode || window->DockNode->VisibleWindow == window)) {
+      visit = std::make_shared<ScratchGraphicsReturn>(
+          window_manager_, session, editors->HasPendingGraphicsChanges());
+    } else {
+      visit.reset();
+    }
+  }
+
   auto status = EnsureEditorAssetsLoaded(editor_type);
   if (!status.ok()) {
     toast_manager_.Show(
@@ -2064,6 +2087,29 @@ void EditorManager::SwitchToEditor(EditorType editor_type, bool force_visible,
 
   // Delegate all other editor switching to EditorActivator
   editor_activator_.SwitchToEditor(editor_type, force_visible, from_dialog);
+
+  if (visit && editors && session == GetCurrentSessionId() &&
+      editors == GetCurrentEditorSet() && status.ok()) {
+    if (editor_type == EditorType::kGraphics && source == "Overworld") {
+      scratch_visit_ = visit;
+      QueueDeferredAction([this, visit] {
+        if (scratch_visit_ == visit)
+          visit->AfterLayout(window_manager_);
+      });
+    } else if (source == "Graphics" && editor_type == EditorType::kOverworld) {
+      visit->Release(window_manager_, editors->HasPendingGraphicsChanges());
+      QueueDeferredAction([this, visit] {
+        if (scratch_visit_ == visit) {
+          visit->FocusScratch(window_manager_);
+          scratch_visit_.reset();
+        }
+      });
+    } else if (editor_type != EditorType::kGraphics) {
+      scratch_visit_.reset();
+    }
+  } else {
+    scratch_visit_.reset();
+  }
 
   switch (editor_type) {
     case EditorType::kOverworld:
