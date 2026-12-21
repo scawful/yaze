@@ -10,6 +10,8 @@
 #include "app/editor/dungeon/workspace/room_ownership_menu.h"
 #include "core/project.h"
 #include "gtest/gtest.h"
+#include "zelda3/dungeon/door_types.h"
+#include "zelda3/dungeon/room.h"
 
 namespace yaze::editor::room_ownership {
 namespace {
