@@ -318,6 +318,22 @@ prune_old_releases() {
   local releases_dir="$prefix/releases"
   [[ -d "$releases_dir" ]] || return 0
 
+  # An editor can outlive several promotions. Its bundle may still be loading
+  # icons, tools and other resources long after "previous" has moved on.
+  local running_paths=""
+  if [[ "$(uname -s)" == Darwin ]]; then
+    # On macOS comm is an absolute path only when printed at full width.
+    if ! running_paths="$(ps -axww -o comm=)" || [[ -z "$running_paths" ]]; then
+      echo "[nightly-local] Cannot check running releases. Skipping prune." >&2
+      return 0
+    fi
+  elif [[ -d /proc/self ]]; then
+    running_paths="$(readlink /proc/[0-9]*/exe 2>/dev/null || true)"
+    [[ -n "$running_paths" ]] || return 0
+  else
+    return 0
+  fi
+
   local current_real=""
   local previous_real=""
   if [[ -L "$prefix/current" || -d "$prefix/current" ]]; then
@@ -338,6 +354,7 @@ prune_old_releases() {
   local dir_real=""
   for entry in "${all_dirs[@]}"; do
     dir_real="$(cd -P "$entry" 2>/dev/null && pwd || true)"
+    [[ -n "$dir_real" ]] || continue
     if [[ -n "$current_real" && "$dir_real" == "$current_real" ]] ||
        [[ -n "$previous_real" && "$dir_real" == "$previous_real" ]]; then
       ((kept += 1))
@@ -345,6 +362,10 @@ prune_old_releases() {
     fi
     if (( kept < keep )); then
       ((kept += 1))
+      continue
+    fi
+    if [[ "$running_paths" == *"$dir_real/"* || "$running_paths" == *"$entry/"* ]]; then
+      echo "[nightly-local] Keeping open release $entry"
       continue
     fi
     rm -rf "$entry"
