@@ -49,6 +49,9 @@ struct Review {
   absl::Status Check(const Store& store,
                      const std::vector<CatalogDropCell>& cells) const {
     const auto& p = placement;
+    if (p.surface)
+      return absl::FailedPreconditionError(
+          "Surface drawings cannot be placed on playable terrain.");
     if (!detail::Valid(p) ||
         std::find(store.placements().begin(), store.placements().end(), p) ==
             store.placements().end())

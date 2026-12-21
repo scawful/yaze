@@ -300,7 +300,9 @@ WorkspaceWindowManager::FindSessionReverseWindowMapping(
 void WorkspaceWindowManager::PublishWindowVisibilityChanged(
     size_t session_id, const std::string& prefixed_window_id,
     const std::string& base_window_id, const std::string& category,
-    bool visible) const {
+    bool visible) {
+  if (auto* descriptor = FindDescriptorByPrefixedId(prefixed_window_id))
+    ++descriptor->visibility_revision;
   if (auto* bus = ContentRegistry::Context::event_bus()) {
     bus->Publish(PanelVisibilityChangedEvent::Create(
         prefixed_window_id, base_window_id, category, visible, session_id));
@@ -1029,6 +1031,18 @@ void WorkspaceWindowManager::DrawAllVisiblePanels() {
     window.SetStableId(prefixed_panel_id);
     const bool force_float =
         pending_float_window_ids_.count(prefixed_panel_id) > 0;
+    // Only defer unplaced map windows. A restored floating window, a pin
+    // or an explicit placement must retain its normal first draw.
+    if (pending_overworld_layout_ == active_session_ &&
+        (base_panel_id == LayoutPresets::Panels::kOverworldCanvas ||
+         base_panel_id == LayoutPresets::Panels::kOverworldTile16Selector) &&
+        !force_float && !IsWindowPinnedImpl(active_session_, base_panel_id) &&
+        !session_state_.pending_dock_window_ids.contains(prefixed_panel_id) &&
+        !session_state_.popped_out_window_ids.contains(prefixed_panel_id) &&
+        !ImGui::FindWindowByName(window.GetWindowName()) &&
+        !ImGui::FindWindowSettingsByID(ImHashStr(window.GetWindowName()))) {
+      continue;
+    }
     if (panel->PrefersFloating() || force_float) {
       window.SetPosition(gui::PanelWindow::Position::Floating);
     } else if (touch_device) {
@@ -1258,6 +1272,20 @@ bool WorkspaceWindowManager::DockWindowToMain(size_t session_id,
   }
   session_state_.pending_dock_window_ids[prefixed_id] = target_dock;
   return true;
+}
+
+void WorkspaceWindowManager::ReleaseVisitPopOut(
+    size_t session, const std::string& id, uint64_t revision) {
+  if (session != active_session_ || IsWindowPinned(session, id) ||
+      IsProjectViewWindow(session, id))
+    return;
+  const auto key = GetPrefixedWindowId(session, ResolveBaseWindowId(id));
+  const auto* descriptor = FindDescriptorByPrefixedId(key);
+  if (!descriptor || descriptor->visibility_revision != revision ||
+      pending_float_window_ids_.contains(key) ||
+      session_state_.pending_dock_window_ids.contains(key))
+    return;
+  session_state_.popped_out_window_ids.erase(key);
 }
 
 bool WorkspaceWindowManager::IsWindowPoppedOut(

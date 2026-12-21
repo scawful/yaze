@@ -159,51 +159,91 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
       ImGui::TextWrapped("%s", edit_error_.c_str());
       ImGui::PopStyleColor();
     }
-    const bool jump_to_source = ImGui::SmallButton(tr("Inspect tile source"));
-    gui::AutoRegisterLastItem("button", "inspect_tile_source");
-    if (jump_to_source)
-      SetTile16SourcePickMode(true);
-    // Keep map identity, errors and pick mode visible independently of folds.
     NotifyTile16ReferenceMapContext(current_world);
-    const auto section = [](const char* title, const char* key,
-                            bool expanded = false) {
-      const bool open = ImGui::CollapsingHeader(
-          title, expanded ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+    // One visible group at a time. Switching groups leaves the map and
+    // explicit pick state alone, including a way out of non-painting mode.
+    enum Group { Area, Graphics, Palettes, Source, Transitions, Music, Layers };
+    auto* storage = ImGui::GetStateStorage();
+    const auto group_id = ImGui::GetID("##MapPropertyGroup");
+    int group = storage->GetInt(group_id, Area);
+    const auto& style = ImGui::GetStyle();
+    const float right =
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const auto choose = [&](Group value, const char* title, const char* key) {
+      const float width =
+          ImGui::CalcTextSize(title).x + 2 * style.FramePadding.x;
+      if (value != Area &&
+          ImGui::GetItemRectMax().x + style.ItemInnerSpacing.x + width <= right)
+        ImGui::SameLine(0, style.ItemInnerSpacing.x);
+      ImGui::PushID(key);
+      std::optional<gui::StyleColorGuard> highlight;
+      if (value == group)
+        highlight.emplace(ImGuiCol_Button, style.Colors[ImGuiCol_ButtonActive]);
+      const bool clicked = ImGui::SmallButton(title);
+      ImGui::PopID();
       gui::AutoRegisterLastItem("collapsing", key);
-      return open;
+      if (clicked) {
+        group = group == value ? Area : value;
+        storage->SetInt(group_id, group);
+      }
     };
-    if (section(tr("Area"), "MapArea", true))
-      DrawAreaSection(property_map, game_state);
-    if (section(tr("Graphics"), "MapGraphics"))
-      DrawGraphicsSection(current_map, appearance_map, game_state);
-    if (section(tr("Palettes"), "MapPalettes"))
-      DrawPaletteSection(appearance_map, current_map, game_state,
-                         show_custom_bg_color_editor);
-    if (jump_to_source)
-      ImGui::SetNextItemOpen(true);
-    if (section(tr("Tile16 reference"), "MapTile16Reference")) {
-      if (jump_to_source)
-        ImGui::SetScrollHereY(0.0f);
-      DrawTile16ReferenceSection();
-    } else if (tile16_source_pick_mode_) {
+    choose(Area, tr("Area"), "MapArea");
+    choose(Graphics, tr("Graphics"), "MapGraphics");
+    choose(Palettes, tr("Palettes"), "MapPalettes");
+    choose(Source, tr("Tile source"), "MapTile16Reference");
+    choose(Transitions, tr("Transitions"), "MapTransitions");
+    choose(Music, tr("Music"), "MapMusic");
+    choose(Layers, tr("Layers"), "MapLayers");
+
+    if (group != Source && !tile16_source_pick_mode_) {
+      const auto* pick = tr("Pick source");
+      if (ImGui::GetItemRectMax().x + style.ItemInnerSpacing.x +
+              ImGui::CalcTextSize(pick).x + 2 * style.FramePadding.x <=
+          right)
+        ImGui::SameLine(0, style.ItemInnerSpacing.x);
+      if (ImGui::SmallButton(pick)) {
+        SetTile16SourcePickMode(true);
+        group = Source;
+        storage->SetInt(group_id, group);
+      }
+      gui::AutoRegisterLastItem("button", "inspect_tile_source");
+    }
+    if (group != Source && tile16_source_pick_mode_) {
       if (ImGui::Button(tr("Stop picking source")))
         tile16_source_pick_mode_ = false;
       gui::AutoRegisterLastItem("button", "StopTile16Pick");
     }
-    if (section(tr("Transitions"), "MapTransitions"))
+    if (group == Area)
+      DrawAreaSection(property_map, game_state);
+    else if (group == Graphics)
+      DrawGraphicsSection(current_map, appearance_map, game_state);
+    else if (group == Palettes)
+      DrawPaletteSection(appearance_map, current_map, game_state,
+                         show_custom_bg_color_editor);
+    else if (group == Source)
+      DrawTile16ReferenceSection();
+    else if (group == Transitions)
       DrawTransitions(current_map, property_map);
-    if (section(tr("Music"), "MapMusic"))
+    else if (group == Music)
       DrawMusicSection(property_map);
-    if (section(tr("Subscreen Layers"), "MapLayers")) {
-      if (rom_ && overworld_->oosv_header_ptr()) {
+    if (group == Layers) {
+      if (rom_ && (open_subscreen || overworld_->oosv_header_ptr())) {
         if (!overlay_panel_)
           overlay_panel_ = std::make_shared<OosvPanel>();
-        overlay_panel_->Draw(*overworld_, *rom_, current_map);
+        if (subscreen_in_workspace) {
+          ImGui::TextWrapped("Subscreen open on the main canvas.");
+        } else {
+          if (open_subscreen && ImGui::Button("Open subscreen map"))
+            open_subscreen(overlay_panel_);
+          gui::AutoRegisterLastItem("button", "Open subscreen map");
+          if (!subscreen_in_workspace && overworld_->oosv_header_ptr())
+            overlay_panel_->Draw(*overworld_, *rom_, current_map);
+        }
       } else if (overlay_panel_) {
         overlay_panel_->Suspend();
       }
       DrawEffectsSection(appearance_map, show_overlay_editor);
-    } else if (overlay_panel_) {
+    } else if (overlay_panel_ && !subscreen_in_workspace) {
       overlay_panel_->Suspend();
     }
 
@@ -375,10 +415,6 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
           current_map_lock)) {
     current_map_lock = !current_map_lock;
   }
-  const char* lock_text = current_map_lock ? tr("Pinned") : tr("Unlocked");
-  same_line_if_fits(ImGui::CalcTextSize(lock_text).x, gui::ScaledPx(4.0f));
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextDisabled("%s", lock_text);
   same_line_if_fits(btn_w, gui::ScaledPx(6.0f));
   {
     gui::DisabledScope disabled(project_ == nullptr);
@@ -398,16 +434,9 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
   if (property_map != current_map) {
     // Multi-screen areas: values below belong to the parent screen.
     ImGui::TextDisabled("%s", metadata.parent_label.c_str());
-    ImGui::SameLine();
   }
-  ImGui::TextDisabled(ICON_MD_INFO " %s", metadata.version_label.c_str());
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        "%s", tr("ROM version determines available overworld features.\n"
-                 "v2+: custom BG colors, main palettes\n"
-                 "v3+: wide/tall areas, custom tile GFX, animated GFX"));
-  }
-  ImGui::Spacing();
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", metadata.version_label.c_str());
 }
 
 bool OverworldSidebar::BeginFieldTable(const char* id) {
@@ -669,9 +698,10 @@ void OverworldSidebar::DrawGraphicsSection(int selected, int property_map,
   if (native && custom && display) {
     ImGui::TextWrapped("Screen $%02X · sheets from $%02X · enemies from $%02X",
                        selected, property_map, area);
-    ImGui::TextWrapped(
-        "Left shows the displayed sheet. Edit the assignment on the right. FF "
-        "inherits the world default. 00 selects sheet zero.");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(
+          "%s", tr("Displayed sheet on left, assignment on right. FF inherits "
+                   "the world default. 00 selects sheet zero."));
   }
   if (zelda3::OverworldVersionHelper::SupportsExpandedSpace(rom_version)) {
     ImGui::TextDisabled("%s", tr("Custom tile sheets"));

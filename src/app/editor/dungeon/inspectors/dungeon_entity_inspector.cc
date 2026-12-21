@@ -10,6 +10,7 @@
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_selection_snapshot.h"
 #include "app/editor/dungeon/inspectors/dungeon_connection_editor.h"
+#include "app/editor/dungeon/inspectors/dungeon_sprite_variant_picker.h"
 #include "app/editor/dungeon/inspectors/minecart_ride_inspector.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/font_roles.h"
@@ -433,7 +434,14 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
   const auto& sprite = sprites[index];
   const auto labels =
       dungeon_project_labels::LabelsForProject(viewer.project());
-  const auto name = labels.GetLabel(zelda3::ResourceType::kSprite, sprite.id());
+  const auto* entry = viewer.ProjectSpriteEntry(sprite.id());
+  const DungeonSpriteVariants variants(entry);
+  const auto* variant = variants.Find(sprite.subtype());
+  const auto name =
+      variant ? variant->label
+      : entry && !entry->project_name.empty()
+          ? entry->project_name
+          : labels.GetLabel(zelda3::ResourceType::kSprite, sprite.id());
   DrawEntityHeader(ICON_MD_SMART_TOY, absl::StrFormat("Sprite #%zu", index),
                    absl::StrFormat("0x%02X", sprite.id()), name,
                    sprite.IsOverlord() ? "Overlord" : nullptr);
@@ -442,7 +450,6 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
       absl::StrFormat("%d,%d tile (%d,%d px)", sprite.x(), sprite.y(),
                       sprite.x() * 16, sprite.y() * 16));
   int id = sprite.id(), x = sprite.x(), y = sprite.y();
-  const auto placed_id = sprite.id();
   int subtype = sprite.subtype(), layer = sprite.layer(),
       key = sprite.key_drop();
   {
@@ -465,7 +472,8 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
   }
   viewer.guard_view().Inspector(viewer, index);
   const ImGuiID error_id = ImGui::GetID("SpriteEditRejected");
-  bool changed = false;
+  bool changed =
+      DungeonSpriteVariants(viewer.ProjectSpriteEntry(id)).DrawPicker(subtype);
   if (BeginProperties()) {
     changed |=
         IntegerProperty("ID (hex)", "SpriteId", id, 255, 1, identity, true);
@@ -560,7 +568,15 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
   ImGui::BeginDisabled(held);
   (void)DrawEntityActionRow(
       [&]() {
-        viewer.object_interaction().SetSpritePlacementMode(true, placed_id);
+        // Re-read the committed actor after any inspector mutation. A key
+        // drop belongs to the original placement and isn't duplicated.
+        const auto& live =
+            (*viewer.rooms())[viewer.current_room_id()].GetSprites();
+        if (index < live.size()) {
+          const auto& placed = live[index];
+          viewer.object_interaction().SetSpritePlacementMode(
+              true, placed.id(), placed.subtype(), placed.layer());
+        }
       },
       [&]() {
         (void)viewer.object_interaction()

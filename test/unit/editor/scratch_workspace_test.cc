@@ -10,6 +10,7 @@
 #include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
 #include "app/editor/overworld/ui/tiles/scratch_space.h"
 #include "app/editor/registry/content_registry.h"
+#include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "test_utils/overworld_model_test_peer.h"
 
@@ -27,6 +28,7 @@
 
 #include "absl/cleanup/cleanup.h"
 #include "app/gfx/resource/arena.h"
+#include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "gtest/gtest.h"
 #include "imgui/imgui.h"
@@ -546,6 +548,128 @@ class ScratchWorkspaceUiTest : public ScratchWorkspaceFileTest {
   }
   std::unique_ptr<OverworldEditor> editor_;
 };
+
+TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
+  using Peer = OverworldScratchTestPeer;
+  Peer::Seed(*editor_);
+  const auto original = Peer::State(*editor_);
+  project::YazeProject project;
+  project.filepath = (directory_ / "fixture.yaze").string();
+  editor_->SetProjectContextProvider([&] { return &project; });
+  absl::Cleanup detach = [&] { editor_->SetProjectContextProvider({}); };
+  ImGui::GetStyle().FontScaleMain = 1.15f;
+  const auto draw = [&](ImVec2 mouse, bool down = false) {
+    gui::WidgetIdRegistry::Instance().Clear();
+    Frame(mouse, down);
+  };
+  const auto press = [&](const char* label) {
+    draw({-100, -100});
+    draw({-100, -100});
+    std::vector<ImVec2> hits;
+    const bool entry = std::string(label) == "Art Catalog";
+    const bool wide = width_ == 900.f;
+    const auto widgets = gui::WidgetIdRegistry::Instance().GetAllWidgets();
+    for (const auto& [_, widget] : widgets) {
+      // The registry strips the hidden ImGui suffix on child windows.
+      const bool in_pane = widget.window_name ==
+          gui::WidgetIdRegistry::NormalizeLabel(
+              entry && wide ? "ScratchMouseHost/##OverworldScratchWorkspace"
+                            : "ScratchMouseHost");
+      if (!in_pane || widget.label != label ||
+          !widget.visible || !widget.enabled || !widget.bounds.valid)
+        continue;
+      const auto& b = widget.bounds;
+      EXPECT_GE(b.min_x, host_x_);
+      EXPECT_LE(b.max_x, host_x_ + width_);
+      if (entry) {
+        const char* neighbor = wide ? "ScratchViewOptions" : "ScratchLayoutToggle";
+        int found = 0;
+        for (const auto& [path, other] : widgets) {
+          if (other.window_name != widget.window_name ||
+              other.label != neighbor || !other.visible || !other.bounds.valid)
+            continue;
+          ++found;
+          EXPECT_LE(other.bounds.max_x, b.min_x);
+          EXPECT_NEAR(other.bounds.min_y, b.min_y, 1.f);
+        }
+        EXPECT_EQ(found, 1);
+      }
+      hits.emplace_back((b.min_x + b.max_x) / 2, (b.min_y + b.max_y) / 2);
+    }
+    ASSERT_EQ(hits.size(), 1u) << label;
+    draw(hits.front());
+    draw(hits.front(), true);
+    draw(hits.front());
+    draw({-100, -100});
+  };
+  ToastManager notices;
+  EditorDependencies deps;
+  deps.toast_manager = &notices;
+  editor_->SetDependencies(deps);
+  absl::Cleanup reset = [&] { editor_->SetDependencies({}); };
+  const auto saved_path = project.filepath;
+  project.filepath.clear();
+  width_ = 320.f;
+  ASSERT_NO_FATAL_FAILURE(press("Art Catalog"));
+  EXPECT_FALSE(editor_->PlanningArt());
+  EXPECT_EQ(Peer::State(*editor_), original);
+  ASSERT_EQ(notices.pending_count(), 1u);
+  EXPECT_EQ(notices.GetPendingToast(0)->message,
+            "Open or save a project before starting Plan Art.");
+  project.filepath = saved_path;
+  for (float width : {320.f, 900.f}) {
+    SCOPED_TRACE(width);
+    // Arm a different brush before each trip. A preserved book alone
+    // cannot tell us which pattern the next terrain stroke will stamp.
+    width_ = 375.f;
+    draw({-100, -100});
+    draw({-100, -100});
+    const bool first = width == 320.f;
+    ASSERT_NO_FATAL_FAILURE(click(first ? "ScratchBrush Willow"
+                                       : "ScratchBrush Salmon"));
+    const std::vector<int> expected = first ? std::vector<int>{1, 2}
+                                            : std::vector<int>{3, 4};
+    const auto check_brush = [&]() {
+      const auto* brush = Peer::SelectionBrush(*editor_);
+      ASSERT_NE(brush, nullptr);
+      EXPECT_EQ(brush->width, 2);
+      EXPECT_EQ(brush->height, 1);
+      EXPECT_EQ(brush->tile_ids, expected);
+      EXPECT_EQ(Peer::State(*editor_), original);
+    };
+    ASSERT_NO_FATAL_FAILURE(check_brush());
+    width_ = width;
+    ASSERT_FALSE(editor_->PlanningArt());
+    ASSERT_NO_FATAL_FAILURE(press("Art Catalog"));
+    ASSERT_TRUE(editor_->PlanningArt());
+    ASSERT_NO_FATAL_FAILURE(press("Back to Scratch"));
+    EXPECT_TRUE(editor_->PlanningArt());
+    ASSERT_NO_FATAL_FAILURE(check_brush());
+    // Back only changes the pane. Even reselecting the same brush is an
+    // explicit terrain action. Neither direction should replace the book.
+    width_ = 375.f;
+    draw({-100, -100});
+    draw({-100, -100});
+    ASSERT_TRUE(editor_->PlanningArt());
+    editor_->SetEditingMode(EditingMode::MOUSE);
+    ASSERT_NO_FATAL_FAILURE(click(first ? "ScratchBrush Willow"
+                                       : "ScratchBrush Salmon"));
+    ASSERT_FALSE(editor_->PlanningArt());
+    EXPECT_EQ(Peer::CurrentMode(*editor_), EditingMode::DRAW_TILE);
+    ASSERT_NO_FATAL_FAILURE(check_brush());
+    width_ = width;
+    ASSERT_NO_FATAL_FAILURE(press("Plan Art"));
+    ASSERT_TRUE(editor_->PlanningArt());
+    ASSERT_NO_FATAL_FAILURE(check_brush());
+    ASSERT_NO_FATAL_FAILURE(press("Plan Art"));
+    EXPECT_FALSE(editor_->PlanningArt());
+    ASSERT_NO_FATAL_FAILURE(check_brush());
+    editor_->RequestTile16Selection(Peer::CurrentTile(*editor_));
+    draw({-100, -100});
+    EXPECT_EQ(Peer::SelectionBrush(*editor_), nullptr);
+    EXPECT_EQ(Peer::State(*editor_), original);
+  }
+}
 
 TEST_F(ScratchWorkspaceUiTest, UnlockedVariantNeedsExplicitManualChoice) {
   using Peer = OverworldScratchTestPeer;

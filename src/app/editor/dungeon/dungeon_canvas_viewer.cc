@@ -216,7 +216,27 @@ void DungeonCanvasViewer::SetProject(const project::YazeProject* project) {
   ApplyTrackCollisionConfig();
 }
 
+// The browser, placement brush and selection inspector must agree on the
+// project's variant names, including after a catalog refresh.
+const zelda3::SpriteDirectoryEntry* DungeonCanvasViewer::ProjectSpriteEntry(
+    int id) const {
+  if (!project_ || project_->code_folder.empty() || id < 0 || id > 255)
+    return nullptr;
+  if (directory_project_file_ != project_->filepath ||
+      directory_code_root_ != project_->code_folder) {
+    directory_project_file_ = project_->filepath;
+    directory_code_root_ = project_->code_folder;
+    sprite_directory_ = zelda3::LoadSpriteDirectoryForCodeRoot(
+        project_->GetAbsolutePath(directory_code_root_), nullptr);
+  }
+  return static_cast<size_t>(id) < sprite_directory_.size()
+             ? &sprite_directory_[id]
+             : nullptr;
+}
+
 void DungeonCanvasViewer::InvalidateExternalSpriteResources() {
+  directory_code_root_.clear();
+  sprite_directory_.clear();
   guard_view_.Bind(project_);
   auto& handler = object_interaction_.entity_coordinator().sprite_handler();
   handler.SetGuardEditing(guard_view_.tagged());

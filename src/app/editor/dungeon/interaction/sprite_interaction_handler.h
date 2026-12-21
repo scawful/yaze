@@ -58,7 +58,13 @@ class SpriteInteractionHandler : public BaseEntityHandler {
   /**
    * @brief Set sprite ID for placement
    */
-  void SetSpriteId(uint8_t id) { preview_sprite_id_ = id; }
+  void SetSpriteId(uint8_t id, int subtype = 0, int layer = 0) {
+    preview_sprite_id_ = id;
+    preview_subtype_ = subtype;
+    preview_layer_ = layer;
+  }
+  int GetPlacementSubtype() const { return preview_subtype_; }
+  int GetPlacementLayer() const { return preview_layer_; }
 
   /**
    * @brief Get current sprite ID for placement
@@ -193,6 +199,8 @@ class SpriteInteractionHandler : public BaseEntityHandler {
   // Placement state
   bool sprite_placement_mode_ = false;
   uint8_t preview_sprite_id_ = 0;
+  int preview_subtype_ = 0;
+  int preview_layer_ = 0;
   PlacementBlockReason placement_block_reason_ = PlacementBlockReason::kNone;
 
   // Selection state

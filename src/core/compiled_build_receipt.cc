@@ -602,6 +602,36 @@ absl::StatusOr<CompiledBuildIdentity> VerifyReceipt(
 
 }  // namespace
 
+absl::StatusOr<CompiledPlacementSymbols> ReadCompiledPlacementSymbols(
+    const CompiledBuildIdentity& build) {
+  ASSIGN_OR_RETURN(const auto raw,
+                   ReadBounded(fs::u8path(build.receipt_path), kMaxReceiptBytes,
+                               "the receipt"));
+  if (ComputeSourceArtifactSha256(raw) != build.receipt_sha256)
+    return Refused("receipt changed before resolving authored placements");
+  try {
+    const auto document = ParseReceipt(raw);
+    const auto& record = document.at("artifacts").at("symbols");
+    ASSIGN_OR_RETURN(const auto path,
+                     CheckArtifact(record, "the Build symbols", true));
+    AsarWrapper symbols;
+    RETURN_IF_ERROR(symbols.LoadSymbolsFromFile(PathText(path)));
+    ASSIGN_OR_RETURN(const auto actual, ComputeSourceArtifactFileSha256(path));
+    if (actual != record.at("sha256").get<std::string>())
+      return Refused("Build symbols changed while reading placement addresses");
+    const auto rooms = symbols.FindSymbol("Oracle_ExpandedObjPlacement_Rooms");
+    const auto find = symbols.FindSymbol("Oracle_ExpandedObjPlacement_Find");
+    const auto draw =
+        symbols.FindSymbol("Oracle_ExpandedObjPlacement_DrawThirdList");
+    if (!rooms || !find || !draw)
+      return Refused("missing Oracle authored placement symbols");
+    return CompiledPlacementSymbols{rooms->address, find->address, draw->address,
+                                    PathText(path), actual};
+  } catch (const std::exception& error) {
+    return Refused(absl::StrCat("placement symbols unavailable: ", error.what()));
+  }
+}
+
 absl::StatusOr<ResidentGraphicsTables> ReadResidentGraphicsTables(
     const CompiledBuildIdentity& build) {
   ASSIGN_OR_RETURN(const auto raw,
@@ -771,6 +801,11 @@ absl::Status CheckCompiledBuildBytes(const CompiledBuildIdentity& build,
 #include "core/compiled_overworld_graphics.h"
 #include "core/hack_manifest.h"
 namespace yaze::core {
+
+absl::StatusOr<CompiledPlacementSymbols> ReadCompiledPlacementSymbols(
+    const CompiledBuildIdentity&) {
+  return absl::UnimplementedError("Placement symbols require JSON support");
+}
 
 absl::StatusOr<ResidentGraphicsTables> ReadResidentGraphicsTables(
     const CompiledBuildIdentity&) {

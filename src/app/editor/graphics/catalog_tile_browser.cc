@@ -22,6 +22,7 @@
 #include "app/editor/graphics/graphics_association_links.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
+#include "app/editor/graphics/surface_tile_users.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/palette_controls_panel.h"
 #include "app/gfx/resource/arena.h"
@@ -2998,6 +2999,11 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   }
   if (destination.source_context) {
     const auto& context = *destination.source_context;
+    if (context.query_tile_users && destination.SourceTarget()) {
+      ImGui::TextWrapped("%s", destination.SourceTarget()->label.c_str());
+      ImGui::TextWrapped("Preview shows the selected layer alone. Shared pixels also change in other views.");
+      DrawSurfaceUsers(destination);
+    }
     ImGui::TextWrapped("Selected object: %s", context.label.c_str());
     {
       gui::ScopedTabularFont tabular;

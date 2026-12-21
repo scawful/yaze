@@ -3610,6 +3610,46 @@ void GraphicsEditor::OpenNewGraphicModal() {
     pixel_editor_panel_->OpenNewGraphicModal();
 }
 
+// Resolve a single physical target before switching planes. A failed lookup
+// must leave the current sheet, pixel selection and source context intact.
+absl::Status GraphicsEditor::OpenWorldContext(
+    GraphicsEditContext context, zelda3::GfxSheetWindowWorld world) {
+  if (!state_.game_data || context.owner != state_.game_data ||
+      context.targets.size() != 1 || context.targets.front().is_4bpp_preview)
+    return absl::InvalidArgumentError("Expected one physical source in this session");
+  const auto& target = context.targets.front();
+  const auto sheet = target.sheet_id;
+  const auto& data = *state_.game_data;
+  if (sheet >= zelda3::kNumGfxSheets || target.tile_index >= 64 ||
+      target.palette.size() != 8 || !data.sheet_store.HasSheet(sheet) ||
+      zelda3::GetGfxSheetStorageKind(sheet) ==
+          zelda3::GfxSheetStorageKind::kCompressed2bpp)
+    return absl::InvalidArgumentError("Expected a loaded 3bpp source");
+  if (state_.selection.is_floating ||
+      (pixel_editor_panel_ && pixel_editor_panel_->HasActiveStroke()))
+    return absl::FailedPreconditionError("Finish the current stroke or paste first");
+  context.plane_pinned = true;
+  context.bound_world.reset();
+  if (CanEditOosgWorldSheet(state_, sheet)) {
+    const auto w = static_cast<size_t>(world);
+    const auto& rows = data.source_world_sheet_pixels;
+    const bool available = data.gfx_sheet_window
+        ? data.gfx_sheet_window->ContainsSheet(sheet) &&
+              w < data.gfx_sheet_window->world_count &&
+              data.HasGraphicsSheetForWorld(sheet, world) &&
+              !data.IsUnclaimedGraphicsSheetForWorld(sheet, world)
+        : w < rows.size() && rows[w].contains(sheet) &&
+              rows[w].at(sheet).size() == 0x1000u;
+    if (!available)
+      return absl::FailedPreconditionError("The selected world has no backing sheet");
+    FinishPixelGesture();
+    RETURN_IF_ERROR(LoadOosgWorldIntoEditor(state_, sheet, world));
+    context.bound_world = world;
+    state_.oosg_edit_world = world;
+  }
+  return OpenInContext(std::move(context));
+}
+
 absl::Status GraphicsEditor::OpenInContext(GraphicsEditContext context) {
   if (context.owner == nullptr || context.owner != state_.game_data) {
     return absl::FailedPreconditionError(

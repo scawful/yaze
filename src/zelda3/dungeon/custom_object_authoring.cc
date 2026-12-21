@@ -305,8 +305,8 @@ const CustomObjectSourceTable* CustomObjectSourceTables::Find(
   return nullptr;
 }
 
-absl::StatusOr<CustomObjectSourceTables> ParseCustomObjectHandlerSource(
-    std::string_view asm_text) {
+static absl::StatusOr<CustomObjectSourceTables> ParseHandlerTables(
+    std::string_view asm_text, bool prison_companion) {
   const auto lines = SplitLines(asm_text);
   const std::string newline =
       asm_text.find("\r\n") != std::string_view::npos ? "\r\n" : "\n";
@@ -396,8 +396,51 @@ absl::StatusOr<CustomObjectSourceTables> ParseCustomObjectHandlerSource(
               "%s .ObjData label .%s has no incbin before line %d", *handler,
               *pending_label, static_cast<int>(j + 1)));
         }
+        if (prison_companion &&
+            std::any_of(data.begin(), data.end(), [&](const auto& item) {
+              return item.first == code.substr(1);
+            })) {
+          return absl::InvalidArgumentError("Duplicate prison object label");
+        }
         pending_label = std::string(code.substr(1));
         table.label_indent = LeadingWhitespace(text);
+        continue;
+      }
+      // The prison companion samples the tilemap at $7E2000.
+      // Recognize its exact four rows and terminator only in the read path.
+      // Never pass a made-up incbin path to the authoring or append logic.
+      if (prison_companion && object_id == 0x6E &&
+          pending_label == "MinishWallHole" && code.starts_with("dw ")) {
+        if (dws.size() < 2 || dws[1].label != *pending_label ||
+            std::count_if(dws.begin(), dws.end(), [&](const auto& dw) {
+              return dw.label == *pending_label;
+            }) != 1) {
+          return absl::InvalidArgumentError("Unexpected inline crawl-hole slot");
+        }
+        constexpr std::string_view rows[] = {
+            "dw $8003, $FFFF, $FFFF, $FFFF",
+            "dw $8003, $FFFF, $FFFF, $FFFF",
+            "dw $8003, $0000, $0983, $0984",
+            "dw $8003, $0000, $0985, $0986",
+            "dw $0000",
+        };
+        size_t cursor = j;
+        for (const auto row : rows) {
+          while (cursor < block_end &&
+                 Trim(StripComment(lines[cursor].text)).empty()) {
+            ++cursor;
+          }
+          if (cursor == block_end ||
+              Trim(StripComment(lines[cursor].text)) != row) {
+            return absl::InvalidArgumentError(
+                "Unrecognized inline MinishWallHole data");
+          }
+          ++cursor;
+        }
+        data.emplace_back(*pending_label, std::string{});
+        pending_label.reset();
+        j = cursor - 1;
+        last_incbin_line = j;
         continue;
       }
       if (code.size() > 7 && code.substr(0, 6) == "incbin" &&
@@ -467,6 +510,11 @@ absl::StatusOr<CustomObjectSourceTables> ParseCustomObjectHandlerSource(
     i = block_end;
   }
   return result;
+}
+
+absl::StatusOr<CustomObjectSourceTables> ParseCustomObjectHandlerSource(
+    std::string_view asm_text) {
+  return ParseHandlerTables(asm_text, /*prison_companion=*/false);
 }
 
 absl::StatusOr<CustomObjectNames> MakeCustomObjectNames(
@@ -827,8 +875,13 @@ absl::StatusOr<CustomObjectSourceTables> LoadCustomObjectHandlerSource(
     return tables;
   }
   ASSIGN_OR_RETURN(auto companion_text, ReadText(companion));
-  ASSIGN_OR_RETURN(auto extra, ParseCustomObjectHandlerSource(companion_text));
-  if (const auto* handler3 = extra.Find(0x6E)) {
+  auto extra = ParseHandlerTables(companion_text, /*prison_companion=*/true);
+  if (!extra.ok()) {
+    LOG_WARN("CustomObjectManager", "d3_prison_objects.asm not admitted: %s",
+             std::string(extra.status().message()).c_str());
+    return tables;
+  }
+  if (const auto* handler3 = extra->Find(0x6E)) {
     tables.tables.push_back(*handler3);
   }
   return tables;
@@ -856,8 +909,18 @@ void SyncCustomObjectSourceSlots(CustomObjectManager& manager,
     if (table == nullptr) {
       continue;
     }
-    const auto admitted = manager.AdmitSourceDeclaredSlots(
-        id, CustomObjectSourceFilenames(*table));
+    auto filenames = CustomObjectSourceFilenames(*table);
+    const bool inline_hole =
+        id == 0x6E && filenames.size() >= 2 && filenames[1].empty() &&
+        table->entries[1].label == "MinishWallHole" &&
+        table->entries[1].incbin_path.empty();
+    if (inline_hole) {
+      // The project supplies a static preview for this dynamic slot. Keep
+      // the actual source entry inline and validate the entire file list.
+      filenames[1] = "minish_wall_hole.bin";
+    }
+    const auto admitted = manager.AdmitSourceDeclaredSlots(id, filenames);
+    if (admitted.ok() && inline_hole) manager.SetInlineWallHole(true);
     if (!admitted.ok()) {
       LOG_WARN("CustomObjectManager",
                "Source-declared 0x%02X subtypes not admitted: %s", id,

@@ -548,6 +548,143 @@ TEST_F(DungeonRenderCompiledBuildTest,
   EXPECT_EQ(ReadBytes(root_ / "authoring.sfc"), base_bytes_);
 }
 
+TEST_F(DungeonRenderCompiledBuildTest, MissingObjectDirectoryStopsAuthoredExport) {
+  project_.custom_objects_folder = Text(root_ / "missing-objects");
+  project_.custom_object_files[0x31] = {"track.bin"};
+  ASSERT_TRUE(project_.Save().ok());
+  handlers::DungeonRenderCommandHandler handler;
+  std::string formatted;
+  auto args = Args();
+  args.push_back("--authored-placements");
+  const auto status = handler.Run(args, &rom_, &formatted);
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  EXPECT_NE(status.message().find("custom_objects_folder"),
+            absl::string_view::npos) << status;
+  ExpectNothingWritten();
+}
+
+TEST_F(DungeonRenderCompiledBuildTest, ProtectsMappedObjectHardlink) {
+  const auto folder = root_ / "objects";
+  std::filesystem::create_directories(folder);
+  const auto input = folder / "track.bin";
+  const std::vector<uint8_t> original{1, 128, 1, 0, 0, 0};
+  Write(input, original);
+  project_.custom_objects_folder = Text(folder);
+  project_.custom_object_files[0x31] = {"track.bin"};
+  ASSERT_TRUE(project_.Save().ok());
+  const auto alias = root_ / "object-alias.png";
+  std::error_code ec;
+  std::filesystem::create_hard_link(input, alias, ec);
+  if (ec) GTEST_SKIP() << ec.message();
+  auto args = Args();
+  args[2] = Text(alias);
+  handlers::DungeonRenderCommandHandler handler;
+  std::string formatted;
+  const auto status = handler.Run(args, &rom_, &formatted);
+  EXPECT_FALSE(status.ok());
+  EXPECT_NE(status.message().find("aliases"), absl::string_view::npos)
+      << status;
+  EXPECT_EQ(ReadBytes(input), original);
+  ExpectNothingWritten();
+}
+
+TEST_F(DungeonRenderCompiledBuildTest, AuthoredPlacementsRequireBoundSymbols) {
+  handlers::DungeonRenderCommandHandler handler;
+  auto args = Args(false);
+  args.push_back("--authored-placements");
+  EXPECT_FALSE(handler.ValidateArgs(resources::ArgumentParser(args)).ok());
+  args = Args();
+  args.push_back("--authored-placements");
+  ASSERT_TRUE(handler.ValidateArgs(resources::ArgumentParser(args)).ok());
+  std::string formatted;
+  EXPECT_FALSE(handler.Run(args, &rom_, &formatted).ok());
+  ExpectNothingWritten();
+}
+
+TEST_F(DungeonRenderCommandsTest, AuthoredPlacementControlRooms) {
+  const char* cart = std::getenv("YAZE_PLACEMENT_ROM");
+  const char* context = std::getenv("YAZE_PLACEMENT_PROJECT");
+  const char* receipt = std::getenv("YAZE_PLACEMENT_RECEIPT");
+  if (!cart && !context && !receipt)
+    GTEST_SKIP() << "Provide a matched placement ROM, project and receipt";
+  ASSERT_TRUE(cart && context && receipt);
+  ASSERT_TRUE(rom_.LoadFromFile(cart).ok());
+  const auto original = rom_.vector();
+  struct Expected {
+    int room, count, stamps;
+  };
+  for (const auto& c : {Expected{0x03b, 2, 28}, {0x04a, 2, 24},
+                        {0x04b, 5, 64}, {0x05b, 5, 126}, {0x14d, 12, 467},
+                        {0x04c, 0, 0}}) {
+    SCOPED_TRACE(c.room);
+    std::vector<uint8_t> control;
+    for (bool enabled : {false, true}) {
+      const auto output = directory_ / absl::StrFormat(
+          "%03X-%d.png", c.room, static_cast<int>(enabled));
+      std::vector<std::string> args{
+          absl::StrFormat("--room=0x%03X", c.room),
+          "--output=" + output.string(), "--overlays=collision",
+          std::string("--project-context=") + context,
+          std::string("--compiled-build-receipt=") + receipt};
+      if (c.room == 0x04b) args.push_back("--graphics-entrance=0x26");
+      if (enabled) args.push_back("--authored-placements");
+      handlers::DungeonRenderCommandHandler handler;
+      std::string formatted;
+      const auto status = handler.Run(args, &rom_, &formatted);
+      ASSERT_TRUE(status.ok()) << status;
+      EXPECT_EQ(rom_.vector(), original);
+      ASSERT_TRUE(std::filesystem::exists(output));
+      const auto pixels = ReadBytes(output);
+      ASSERT_FALSE(pixels.empty());
+      if (!enabled) {
+        control = pixels;
+        EXPECT_EQ(formatted.find("authored_placements"), std::string::npos);
+        continue;
+      }
+      EXPECT_EQ(control == pixels, c.count == 0);
+      const auto result = nlohmann::json::parse(formatted);
+      if (c.room == 0x04b || c.room == 0x14d) {
+        const bool grotto = c.room == 0x04b;
+        EXPECT_EQ(result.at("main_blockset"), grotto ? "0x07" : "0x03");
+        const auto& slots = result.at("slots");
+        ASSERT_GT(slots.size(), 6u);
+        EXPECT_EQ(slots.at(5).at("sheet"), grotto ? "0x24" : "0x23");
+        EXPECT_EQ(slots.at(6).at("sheet"), grotto ? "0x19" : "0x1C");
+      }
+      const auto& rows = result.at("authored_placements").at("records");
+      ASSERT_EQ(rows.size(), static_cast<size_t>(c.count));
+      int stamps = 0;
+      for (int i = 0; i < c.count; ++i) {
+        EXPECT_EQ(rows.at(i).at("ordinal"), i);
+        const auto& cells = rows.at(i).at("upper_stamps");
+        stamps += static_cast<int>(cells.size());
+        if (c.room == 0x14d && (i == 1 || i == 2)) {
+          ASSERT_EQ(cells.size(), 96u);
+          for (const auto& cell : cells)
+            EXPECT_EQ(cell.at("value"), "0x00");
+        }
+      }
+      EXPECT_EQ(stamps, c.stamps);
+      const auto& extra = result.at("authored_placements")
+                              .at("upper_stamps_without_authored_art");
+      if (c.room == 0x04b) {
+        ASSERT_EQ(extra.size(), 2u);
+        EXPECT_EQ(extra[0].at("x"), 19);
+        EXPECT_EQ(extra[1].at("x"), 22);
+        for (const auto& cell : extra) {
+          EXPECT_EQ(cell.at("y"), 15);
+          EXPECT_EQ(cell.at("value"), "0x27");
+        }
+      } else if (c.room == 0x14d) {
+        EXPECT_EQ(extra.size(), 72u);
+        for (const auto& cell : extra) EXPECT_EQ(cell.at("value"), "0x00");
+      } else if (c.room == 0x04c || c.room == 0x04a) {
+        EXPECT_TRUE(extra.empty());
+      }
+    }
+  }
+}
+
 TEST_F(DungeonRenderCompiledBuildTest, KeepsAllBuildInputsReadOnly) {
   handlers::DungeonRenderCommandHandler handler;
   for (const auto& input : {std::filesystem::path(project_.filepath),
@@ -1482,6 +1619,57 @@ endif
   std::ofstream(modules) << "incsrc \"Dungeons/Objects/object_handler.asm\"\n";
   manager.Initialize((directory_ / "foreign").string());
   EXPECT_FALSE(sync());
+}
+
+TEST_F(DungeonRenderCommandsTest, InlineHoleSamplesUpperWallAtMovedAnchor) {
+  auto& manager = zelda3::CustomObjectManager::Get();
+  const auto prior = manager.SnapshotState();
+  const absl::Cleanup restore = [&] { manager.RestoreState(prior); };
+  manager.Initialize(directory_.string());
+  manager.SetObjectFileMap(
+      {{0x6E, {"prison_table.bin", "minish_wall_hole.bin"}}});
+  test::native_overworld::WriteBytes(directory_ / "minish_wall_hole.bin",
+                                     {1, 0, 0x30, 0x28, 0, 0});
+  const auto binary = manager.CaptureRenderSnapshot(true);
+  manager.SetInlineWallHole(true);
+  const auto dynamic = manager.CaptureRenderSnapshot(true);
+  manager.ClearSourceDeclaredSlots(0x6E);
+  EXPECT_FALSE(manager.inline_wall_hole());
+  for (int x : {7, 27, 33}) {
+    gfx::BackgroundBuffer upper(512, 512), lower(512, 512), layout(512, 512);
+    upper.SetTileAt(x, 27, 0xC123);
+    layout.SetTileAt(x, 27, 0x0180);
+    layout.SetTileAt(x + 1, 27, 0x4181);
+    lower.SetTileAt(x, 27, 0x0004);
+    zelda3::RoomObject hole(0x6E, x, 27, 1, 1);
+    auto trace = [&](const auto& source) {
+      zelda3::ObjectDrawer drawer(&rom_, 0x65, nullptr, &source);
+      std::vector<zelda3::ObjectDrawer::TileTrace> cells;
+      drawer.SetTraceCollector(&cells, true);
+      EXPECT_TRUE(drawer.DrawObject(hole, upper, lower, gfx::PaletteGroup{},
+                                    nullptr, &layout).ok());
+      return cells;
+    };
+    const auto cells = trace(dynamic);
+    ASSERT_EQ(cells.size(), 10u);
+    EXPECT_EQ(cells[0].tile_id, 0x123);
+    EXPECT_EQ(cells[0].flags & 7, 7);
+    EXPECT_EQ(cells[1].tile_id, 0x181);
+    EXPECT_EQ(cells[1].flags & 7, 5);
+    for (int i = 0; i < 10; ++i) {
+      EXPECT_EQ(cells[i].layer, 1);
+      if (i < 6) {
+        EXPECT_NE(cells[i].flags & 4, 0);
+      } else {
+        EXPECT_EQ(cells[i].tile_id, 0x183 + i - 6);
+        EXPECT_EQ(cells[i].x_tile, x + 1 + (i - 6) % 2);
+        EXPECT_EQ(cells[i].y_tile, 29 + (i - 6) / 2);
+      }
+    }
+    const auto ordinary = trace(binary);
+    ASSERT_EQ(ordinary.size(), 1u);
+    EXPECT_EQ(ordinary.front().tile_id, 0x30);
+  }
 }
 
 TEST_F(DungeonRenderCommandsTest, GlovePotPreviewOnlyChangesNativeRaster) {

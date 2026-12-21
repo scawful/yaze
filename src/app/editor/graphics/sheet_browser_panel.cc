@@ -3940,6 +3940,9 @@ void SheetBrowserPanel::DrawSheetPreviewControls() {
   // OOSG v2 world plane selector when expanded world-scoped sheets exist.
   const int oosg_worlds = OosgEditableWorldCount(*state_);
   if (oosg_worlds > 0) {
+    const bool bound = state_->SourceTarget() &&
+                       state_->source_context->bound_world.has_value();
+    gui::DisabledScope locked_world(bound);
     gui::StyleVarGuard w_pad(ImGuiStyleVar_FramePadding, ImVec2(5.0f, 1.0f));
     gui::StyleVarGuard w_sp(ImGuiStyleVar_ItemSpacing, ImVec2(3.0f, 2.0f));
     ImGui::AlignTextToFramePadding();

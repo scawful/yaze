@@ -113,7 +113,12 @@
 
 namespace yaze {
 namespace editor {
+namespace plan_art {
+struct SurfacePlane;
+}
 
+struct GraphicsEditContext;
+class OosvPanel;
 struct OverworldItemsSnapshot;
 struct PaletteHistoryLink;
 
@@ -471,6 +476,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
       // Finalize any pending paint operation before switching maps
       FinalizePaintOperation();
       lyra_canvas_.FinishStroke(undo_manager_);
+      if (current_map_ != map_id)
+        ++selection_revision_;
       current_map_ = map_id;
       current_world_ = OverworldCanvasLayout::WorldForMap(map_id);
       if (const auto* map = overworld_.overworld_map(current_map_)) {
@@ -487,7 +494,11 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void SetCurrentMap(int map_id) { set_current_map(map_id); }
   void SelectMapForEditing(int map_id, bool respect_pin = true);
 
-  void set_current_tile16(int tile_id) { current_tile16_ = tile_id; }
+  void set_current_tile16(int tile_id) {
+    if (current_tile16_ != tile_id)
+      ++selection_revision_;
+    current_tile16_ = tile_id;
+  }
   int current_tile16_id() const { return current_tile16_; }
   // Opens a Tile16's editable quadrants, focused on the requested quadrant.
   // The selected map at invocation supplies the sheet and palette context.
@@ -698,9 +709,22 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
       const std::optional<OverworldContextTarget>& target);
   void DrawItemInsertPopup();
   bool PlanningArt() const;
-  bool SketchHistoryAvailable(bool redo) const;
-  absl::Status StepSketchHistory(bool redo);
-  void DrawArtPlanTools();
+  bool SketchHistoryAvailable(bool redo,
+                              const plan_art::Surface* target = nullptr) const;
+  absl::Status StepSketchHistory(bool redo,
+                                 const plan_art::Surface* target = nullptr);
+  void DrawSurfacePlanCanvas(const gui::CanvasRuntime& canvas,
+                             const plan_art::SurfacePlane& plane);
+
+  absl::Status OpenSubscreenGraphics(const plan_art::Surface& expected,
+                                     int cell, int quadrant);
+  enum class PlanUi { kCanvasSync, kScratch, kOpenCatalog };
+  void DrawArtPlanTools(const plan_art::Surface* target = nullptr,
+                        PlanUi ui = PlanUi::kScratch);
+  void SyncArtPlan(const plan_art::Surface* target = nullptr) {
+    DrawArtPlanTools(target, PlanUi::kCanvasSync);
+  }
+  void DrawScratchPlan(bool open_catalog);
   bool DrawScratchCatalog();
   void DrawArtPlanCanvas(const gui::CanvasRuntime& canvas,
                          const OverworldCanvasLayout& layout, int world);
@@ -1060,6 +1084,15 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void DrawOverworldCanvas();
 
  private:
+  std::shared_ptr<OosvPanel> subscreen_workspace_;
+  void ResetSurfaceSketch();
+  bool ScratchTerrainBlocked() const;
+  bool ScratchTerrainPausedPlan() const;
+  void ActivateScratchTerrain();
+  void CloseSubscreenWorkspace();
+  void DrawSubscreenWorkspace();
+  absl::Status ResolveSubscreenPlan(plan_art::SurfacePlane& out,
+                                      std::string* assignment = nullptr);
   void SuspendCanvasInteraction();
   void PersistUnifiedWorldVisibility();
   void FocusLyraTerrain();
@@ -1070,6 +1103,15 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void ResetMinish();
   void DrawMinishCanvas();
   void DrawMinishProperties();
+  void AttachSurfaceUsers(GraphicsEditContext& context);
+  absl::StatusOr<zelda3::OverworldMap> ResolveMinishLook(
+      const MinishTerrain::Look& look);
+  absl::StatusOr<zelda3::OverworldMap> ResolveMinishGraphics();
+  absl::Status ResolveMinishPlan(plan_art::SurfacePlane& out);
+  absl::Status OpenMinishGraphics(int tile, int quadrant);
+  std::shared_ptr<int> minish_session_;
+  int minish_quadrant_ = 0;
+  std::string minish_graphics_error_;
   absl::Status RefreshMinishAtlas();
   std::unique_ptr<MinishTerrain> minish_;
   bool minish_active_ = false;
@@ -1080,6 +1122,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   gui::Canvas minish_canvas_{"OwMinish", ImVec2(512, 512),
                              gui::CanvasGridSize::k16x16};
   gfx::Bitmap minish_atlas_;
+  std::string minish_visual_revision_;
   std::optional<MinishTerrain::Look> minish_atlas_look_;
   absl::Status minish_status_;
   project::YazeProject* TerrainProject() const {
@@ -1364,6 +1407,37 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   // ===========================================================================
 
   int current_world_ = 0;   // 0=Light, 1=Dark, 2=Special
+  // Track committed selections only. Rendering the other split pane
+  // temporarily swaps current_map_ without changing the user's selection.
+  uint64_t selection_revision_ = 0;
+  struct Tile16ReturnCursor {
+    int map;
+    int tile;
+    int editor_tile;
+    uint64_t revision;
+    uint64_t active_brush;
+    uint64_t last_brush;
+    bool scratch_active;
+    bool ordinary;
+
+    bool operator==(const Tile16ReturnCursor&) const = default;
+    bool StillCurrent(const Tile16ReturnCursor& live) const {
+      return ordinary && *this == live;
+    }
+    bool CanReturn(int page, int target, bool draft, bool pending) const {
+      if (map == page && tile == target && editor_tile == target)
+        return true;
+      return !draft && !pending && !scratch_active && !active_brush;
+    }
+  };
+  Tile16ReturnCursor GraphicsReturnCursor() const {
+    return {current_map_, current_tile16_, tile16_editor_.current_tile16(),
+            selection_revision_,
+            tile_painting_ ? tile_painting_->selection_id() : 0,
+            tile_painting_ ? tile_painting_->last_selection_id() : 0,
+            scratch_select_active_, !MinishActive() && !subscreen_workspace_};
+  }
+
   int current_map_ = 0;     // Current map index (0-159)
   int current_parent_ = 0;  // Parent map for multi-area
   int hovered_map_ = -1;    // Physical screen under the cursor, or -1

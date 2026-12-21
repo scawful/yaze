@@ -26,6 +26,15 @@ struct OverworldPaletteTarget {
   std::string window_id;  // "palette." + group_name
 };
 
+absl::StatusOr<GraphicsEditContext> MakeSubscreenGraphicsContext(
+    const zelda3::OverworldMap& source, const gfx::Tile16& tile,
+    int overlay, bool background, int tile_id, int quadrant,
+    const zelda3::GameData* owner);
+
+// This page uses a copied renderer. Its template index is never a destination.
+absl::StatusOr<GraphicsEditContext> MakeMinishGraphicsContext(
+    const zelda3::OverworldMap& source, const gfx::Tile16& tile,
+    int page, int tile_id, int quadrant, const zelda3::GameData* owner);
 // Uses the selected map's loaded sheet slots and exact raw-index palette.
 // Resolves 4bpp project preview overrides directly when present in
 // map.graphics_preview(), and otherwise resolves the underlying 3bpp sheet.

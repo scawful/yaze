@@ -493,8 +493,28 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
     // Placement: Auto / Background / Foreground
     using Placement = zelda3::SubscreenLayerPlacement;
     const Placement cur_placement = map->subscreen_layer_placement();
-    const bool auto_bg =
-        zelda3::IsBackgroundSubscreenOverlay(map->render_subscreen_overlay());
+    const auto rendered = map->render_subscreen_overlay();
+    const auto* header = overworld_->oosv_header_ptr();
+    const bool auto_bg = zelda3::IsBackgroundSubscreenOverlay(rendered, header);
+    const int screen = zelda3::SubscreenOverlayScreen(rendered, header);
+    const bool relocated = header && header->HasRelocatedOverlay(rendered);
+    const auto available_for = [&](uint16_t id) {
+      return zelda3::HasSubscreenSource(header, id, current_map,
+                                         overworld_->materialized_map_count());
+    };
+    const bool available = available_for(rendered);
+    if (relocated && !available) {
+      ImGui::TextWrapped("Overlay $%02X unavailable. Check both streams and "
+                         "its runtime profile before changing placement.", rendered);
+    } else if (relocated) {
+      ImGui::TextWrapped("Relocated overlay $%02X. Separate from playable terrain.",
+                         rendered);
+    } else if (available) {
+      ImGui::TextWrapped("Uses special-world screen $%02X. Changes to this "
+                         "screen can affect other areas.", screen);
+    } else {
+      ImGui::TextDisabled("No usable subscreen source");
+    }
     ImGui::Spacing();
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(tr("Placement"));
@@ -509,6 +529,7 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
         }
       }
     };
+    ImGui::BeginDisabled(!available);
     placement_btn(tr("Auto##SubscreenPlaceAuto"), Placement::kAuto);
     if (ImGui::GetContentRegionAvail().x > 420.0f)
       ImGui::SameLine();
@@ -516,7 +537,8 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
     if (ImGui::GetContentRegionAvail().x > 420.0f)
       ImGui::SameLine();
     placement_btn(tr("Foreground##SubscreenPlaceFg"), Placement::kForeground);
-    if (cur_placement == Placement::kAuto) {
+    ImGui::EndDisabled();
+    if (available && cur_placement == Placement::kAuto) {
       if (ImGui::GetContentRegionAvail().x > 420.0f)
         ImGui::SameLine();
       ImGui::TextDisabled(tr("(%s)"),
@@ -524,40 +546,42 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
     }
 
     // Show description
-    std::string overlay_desc = GetOverlayDescription(current_overlay);
-    ImGui::TextColored(gui::GetSuccessColor(), ICON_MD_INFO " %s",
-                       overlay_desc.c_str());
+    if (!relocated && available && current_overlay == rendered) {
+      ImGui::TextWrapped("%s", GetOverlayDescription(rendered).c_str());
+    }
 
     ImGui::Separator();
     const auto apply_preset = [&](uint16_t preset_id, const char* label) {
       const bool active = (current_overlay == preset_id);
-      if (ImGui::Selectable(label, active)) {
-        map->set_subscreen_layer_placement(Placement::kAuto);
-        ApplyPropertyEdit({current_map,
-                           OverworldPropertyField::kSubscreenOverlay, 0,
-                           preset_id});
-        if (invalidate_overlay_cache_) {
+      const bool off = preset_id == 0xFF;
+      const bool ready = off || available_for(preset_id);
+      const auto caption = off ? std::string(label) : absl::StrFormat(
+          "%s · %s", label, !ready ? "Unavailable" :
+              zelda3::IsBackgroundSubscreenOverlay(preset_id, header)
+                  ? "Background" : "Foreground");
+      if (ImGui::Selectable(caption.c_str(), active, ready ? ImGuiSelectableFlags_None
+                                                          : ImGuiSelectableFlags_Disabled)) {
+        const auto status = ApplyPropertyEdit(
+            {current_map, OverworldPropertyField::kSubscreenOverlay, 0, preset_id});
+        if (!status.ok())
+          return;
+        if (auto* updated = overworld_->mutable_overworld_map(current_map))
+          updated->set_subscreen_layer_placement(Placement::kAuto);
+        if (invalidate_overlay_cache_)
           invalidate_overlay_cache_(current_map);
-        }
       }
     };
-    if (ImGui::CollapsingHeader(ICON_MD_FLIP_TO_BACK " Background Presets",
-                                ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader("Overlay presets", ImGuiTreeNodeFlags_DefaultOpen)) {
       ImGui::Indent();
       apply_preset(0x0094, tr("0x0094 - Under the Bridge"));
-      apply_preset(0x0095, tr("0x0095 - Sky Background (LW Death Mountain)"));
-      apply_preset(0x0096, tr("0x0096 - Pyramid Background"));
-      apply_preset(0x009C, tr("0x009C - Lava Background (DW Death Mountain)"));
-      ImGui::Unindent();
-    }
-    if (ImGui::CollapsingHeader(ICON_MD_FLIP_TO_FRONT " Foreground Presets",
-                                ImGuiTreeNodeFlags_DefaultOpen)) {
-      ImGui::Indent();
-      apply_preset(0x0093, tr("0x0093 - Triforce Room Curtain"));
-      apply_preset(0x0097, tr("0x0097 - Fog Layer (Master Sword Area)"));
-      apply_preset(0x009D, tr("0x009D - Fog Layer (Lost/Skull Woods)"));
-      apply_preset(0x009E, tr("0x009E - Tree Canopy (Forest)"));
-      apply_preset(0x009F, tr("0x009F - Rain Layer (Misery Mire)"));
+      apply_preset(0x0095, tr("0x0095 - Sky"));
+      apply_preset(0x0096, tr("0x0096 - Pyramid"));
+      apply_preset(0x009C, tr("0x009C - Lava"));
+      apply_preset(0x0093, tr("0x0093 - Curtain"));
+      apply_preset(0x0097, tr("0x0097 - Fog"));
+      apply_preset(0x009D, tr("0x009D - Fog"));
+      apply_preset(0x009E, tr("0x009E - Tree Canopy"));
+      apply_preset(0x009F, tr("0x009F - Rain"));
       apply_preset(0x00FF, tr("0x00FF - Disabled (No Layer)"));
       ImGui::Unindent();
     }

@@ -120,7 +120,7 @@ class DungeonRoomMetadataUiTest : public ::testing::Test {
       DrawDungeonRoomPropertyFields(viewer_, rooms_[room_id_], room_id_,
                                     RoomPropertyLayout::kCompact);
     } else if (show_destinations_) {
-      DrawDungeonDestinationEditor(viewer_);
+      DrawDungeonDestinationEditor(viewer_, destination_view_);
       EXPECT_LE(ImGui::GetCurrentWindow()->DC.CursorMaxPos.x,
                 ImGui::GetCurrentWindow()->WorkRect.Max.x + 1);
     } else if (show_tag_panel_) {
@@ -222,6 +222,7 @@ class DungeonRoomMetadataUiTest : public ::testing::Test {
   bool reject_ = false;
   bool simulate_product_refresh_ = false;
   bool show_tag_panel_ = false;
+  DestinationView destination_view_ = DestinationView::kRoom;
   bool show_destinations_ = false;
   bool show_compact_properties_ = false;
   bool show_room_context_row_ = true;
@@ -728,6 +729,63 @@ TEST_F(DungeonRoomMetadataUiTest,
   EXPECT_EQ(rooms_[0].floor1(), 0);
   EXPECT_FALSE(rooms_[0].HasUnsavedChanges());
   EXPECT_NE(logged_text_.find("Edit not applied"), std::string::npos);
+}
+
+TEST_F(DungeonRoomMetadataUiTest, SelectedTriggerSharesOnlyPitArrival) {
+  ASSERT_TRUE(project_.hack_manifest.LoadFromString(R"json({
+    "version":1,"hack_name":"Fixture",
+    "room_tags":{"tags":[
+      {"tag_id":"0x34","name":"WarpTag"},
+      {"tag_id":"0x37","name":"warp_tag"},
+      {"tag_id":"0x38","name":"WarpTag","enabled":false}]}
+  })json").ok());
+  viewer_.SetProject(&project_);
+  show_destinations_ = true;
+  destination_view_ = DestinationView::kSelectedWarpTile;
+  rooms_[0].SetTag2(static_cast<zelda3::TagKey>(0x34));
+  width_ = 320;
+  ScrollTo(0);
+  ASSERT_TRUE(Widget("Plane/0"));
+  for (const char* text : {"NW 1", "NE 2", "SW 3", "SE 4"})
+    EXPECT_NE(logged_text_.find(text), std::string::npos) << text;
+  for (int row = 1; row <= 4; ++row) {
+    SCOPED_TRACE(row);
+    const auto key = std::to_string(row);
+    EXPECT_FALSE(Widget(("Plane/" + key).c_str()));
+    Type(("Room/" + key).c_str(), ("2" + key).c_str());
+    Enter();
+    ASSERT_EQ(edits_.size(), row);
+    EXPECT_EQ(edits_.back().request.field, RoomMetadataField::kStaircaseRoom);
+    EXPECT_EQ(edits_.back().request.index, row - 1);
+  }
+  Click("Plane/0");
+  DrawFrame();
+  Click("Plane/0/1");
+  ASSERT_EQ(edits_.size(), 5u);
+  EXPECT_EQ(edits_.back().request.field, RoomMetadataField::kPitPlane);
+  EXPECT_EQ(rooms_[0].CaptureMetadataSnapshot().pit_target_layer, 1);
+  EXPECT_EQ(rooms_[0].holewarp(), 0);
+  for (int slot = 0; slot < 4; ++slot) {
+    EXPECT_EQ(rooms_[0].staircase_room(slot), 0x21 + slot);
+    EXPECT_EQ(rooms_[0].staircase_plane(slot), 0);
+  }
+  destination_view_ = DestinationView::kSelectedPit;
+  rooms_[0].SetTag2(static_cast<zelda3::TagKey>(0x38));
+  width_ = 640;
+  ScrollTo(0);
+  EXPECT_TRUE(Widget("Room/0"));
+  EXPECT_FALSE(Widget("Room/1"));
+  rooms_[0].SetTag1(static_cast<zelda3::TagKey>(0x37));
+  ScrollTo(0);
+  EXPECT_TRUE(Widget("Room/4"));
+  EXPECT_FALSE(Widget("Plane/4"));
+  viewer_.SetProject(nullptr);
+  ScrollTo(0);
+  EXPECT_FALSE(Widget("Room/4"));
+  destination_view_ = DestinationView::kRoom;
+  ScrollTo(0);
+  EXPECT_TRUE(Widget("Plane/4"));
+  EXPECT_EQ(edits_.size(), 5u);
 }
 
 TEST_F(DungeonRoomMetadataUiTest, DestinationEditPreservesCorrectSlot) {

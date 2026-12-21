@@ -1098,12 +1098,13 @@ void DungeonObjectInteraction::SetDoorPlacementMode(bool enabled,
 // ============================================================================
 
 void DungeonObjectInteraction::SetSpritePlacementMode(bool enabled,
-                                                      uint8_t sprite_id) {
+                                                      uint8_t sprite_id,
+                                                      int subtype, int layer) {
   if (enabled) {
     // Dispatch follows handler state; the previous placement must end too.
     CancelPlacement();
     mode_manager_.SetMode(InteractionMode::PlaceSprite);
-    entity_coordinator_.sprite_handler().SetSpriteId(sprite_id);
+    entity_coordinator_.sprite_handler().SetSpriteId(sprite_id, subtype, layer);
     entity_coordinator_.sprite_handler().BeginPlacement();
   } else {
     entity_coordinator_.sprite_handler().CancelPlacement();

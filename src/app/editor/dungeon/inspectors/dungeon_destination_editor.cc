@@ -12,6 +12,7 @@
 #include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/room_census.h"
 #include "zelda3/dungeon/room_collision.h"
 #include "zelda3/dungeon/room_links.h"
 
@@ -101,7 +102,8 @@ uint64_t StairLookupSourceFingerprint(const zelda3::Room& room) {
 
 }  // namespace
 
-void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
+void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer,
+                                  DestinationView view) {
   const int room_id = viewer.current_room_id();
   const auto* room =
       viewer.rooms() ? viewer.rooms()->GetIfLoaded(room_id) : nullptr;
@@ -112,6 +114,9 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
   gui::AutoWidgetScope scope("Dungeon/Destinations");
   gui::IdScope viewer_scope(&viewer);
   gui::IdScope room_scope(room_id);
+  const bool selected_trigger = view != DestinationView::kRoom;
+  const bool pad = view == DestinationView::kSelectedWarpTile;
+  gui::IdScope view_scope(static_cast<int>(view));
   auto* storage = ImGui::GetStateStorage();
   const auto route_key = ImGui::GetID("DestinationRoute");
   int route = storage->GetInt(route_key, 0);
@@ -137,7 +142,7 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
                                      : kNotInspected);
   }
   bool inspect = false;
-  {
+  if (!selected_trigger) {
     gui::DisabledScope disabled_stair(selection.size() != 1 || !room->rom() ||
                                       room->has_custom_collision());
     inspect = ImGui::Button("Find selected stair slot", ImVec2(-1, 0));
@@ -187,8 +192,10 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
       storage->SetBool(auto_route_key, true);
     }
   }
-  const int lookup_status = storage->GetInt(inspect_key, kNotInspected);
-  if (room->has_custom_collision()) {
+  const int lookup_status = selected_trigger
+                                ? kNotInspected
+                                : storage->GetInt(inspect_key, kNotInspected);
+  if (!selected_trigger && room->has_custom_collision()) {
     ImGui::TextWrapped("Stair lookup is unavailable with custom collision.");
   } else if (lookup_status == kUnreadableLayout) {
     ImGui::TextWrapped(
@@ -217,6 +224,28 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
       !viewer.header_read_only() && viewer.IsObjectInteractionEnabled();
   int navigate_to = -1;
   constexpr const char* planes[] = {"Upper BG1", "Lower BG1", "Lower BG2"};
+  // Match the connected-room view, including a warp tag in the second
+  // field. A vanilla room with the same tag number still has ordinary stairs.
+  bool quadrant_warp = false;
+  if (const auto* project = viewer.project()) {
+    const auto tags =
+        zelda3::RoomCensusWarpTagsFromManifest(project->hack_manifest);
+    quadrant_warp = tags.contains(static_cast<uint8_t>(room->tag1())) ||
+                    tags.contains(static_cast<uint8_t>(room->tag2()));
+  }
+  if (quadrant_warp) {
+    if (selected_trigger) {
+      ImGui::TextWrapped(
+          "Edit the room for each quadrant. Pits and pads share the Pit "
+          "arrival layer. Boundary pads can use a neighboring quadrant.");
+    } else {
+      ImGui::TextWrapped(
+          "Pits and warp pads use the four stair slots by quadrant. "
+          "Pit is the default destination.");
+    }
+  } else if (selected_trigger) {
+    ImGui::TextWrapped("All pits and pads in this room share this header.");
+  }
   if (ImGui::BeginTable(
           "##DestinationRows", 5,
           ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
@@ -227,7 +256,8 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
                             1.0f);
     ImGui::TableSetupColumn("##Open", ImGuiTableColumnFlags_WidthFixed, 22.0f);
     ImGui::TableHeadersRow();
-    for (int row = 0; row < 5; ++row) {
+    const int row_count = selected_trigger && !quadrant_warp ? 1 : 5;
+    for (int row = 0; row < row_count; ++row) {
       gui::IdScope row_scope(row);
       const bool pit = row == 0;
       const int index = pit ? 0 : row - 1;
@@ -251,10 +281,20 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
       }
       ImGui::TableNextColumn();
       ImGui::AlignTextToFramePadding();
-      if (pit)
-        ImGui::TextUnformatted("Pit");
-      else
+      if (pit) {
+        ImGui::TextUnformatted(pad && !quadrant_warp ? "Pad" : "Pit");
+      } else if (quadrant_warp) {
+        constexpr const char* quadrants[] = {"NW", "NE", "SW", "SE"};
+        ImGui::Text("%s %d", quadrants[index], row);
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              "%s quadrant uses Stair %d. A project can redirect a pad "
+              "on a quadrant boundary.",
+              quadrants[index], row);
+        }
+      } else {
         ImGui::Text("Stair %d", row);
+      }
       ImGui::TableNextColumn();
       {
         gui::DisabledScope disabled_edit(!editable);
@@ -277,10 +317,15 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
       }
       zelda3::DungeonTransitionResolution target;
       if (room->rom()) {
+        // WarpTag copies the selected stair byte into the hole slot. The
+        // actual pad/pit transition uses slot zero, including overrides.
+        const auto trigger = pad ? zelda3::DungeonTransitionTrigger::kWarpTile
+                             : selected_trigger || pit
+                                 ? zelda3::DungeonTransitionTrigger::kPit
+                                 : zelda3::DungeonTransitionTrigger::kStair;
         target = zelda3::ResolveDungeonTransition(
-            *room->rom(), room_id, row, static_cast<uint8_t>(destination),
-            pit ? zelda3::DungeonTransitionTrigger::kPit
-                : zelda3::DungeonTransitionTrigger::kStair);
+            *room->rom(), room_id, selected_trigger ? 0 : row,
+            static_cast<uint8_t>(destination), trigger);
       } else {
         // Detached room documents can still navigate their authored header.
         target.destination =
@@ -293,11 +338,14 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
         ImGui::TextDisabled("Unknown");
       if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip(
-            "Engine slot %d, header $%02X, resolution %s", row, destination,
+            "Header slot %d, byte $%02X, resolution %s", row, destination,
             room->rom() ? zelda3::DungeonTransitionMethodName(target.method)
                         : "header only");
       }
-      {
+      if (selected_trigger && !pit) {
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("Shared");
+      } else {
         gui::DisabledScope disabled_edit(!editable);
         ImGui::TableNextColumn();
         const auto plane_label = plane >= 0 && plane < 3

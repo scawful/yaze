@@ -1,3 +1,4 @@
+#include "app/editor/dungeon/inspectors/dungeon_sprite_variant_picker.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/interaction/door_interaction_handler.h"
 #include "app/editor/dungeon/interaction/interaction_context.h"
@@ -291,6 +292,51 @@ TEST_F(SpriteInteractionHandlerTest, InspectorGuardMoveAndRejectedSpanEdit) {
   EXPECT_EQ(sprites[0].subtype(), 0x11);
   EXPECT_EQ(sprites[0].layer(), 1);
   EXPECT_EQ(sprites[0].key_drop(), 1);
+}
+
+TEST(DungeonSpriteVariantsTest, FiltersConflictsAndForeignWorlds) {
+  zelda3::SpriteDirectoryEntry entry;
+  auto add = [&](int subtype, const char* scope, const char* label) {
+    zelda3::SpriteDirectoryVariant option;
+    option.subtype = subtype;
+    option.world_scope = scope;
+    option.label = label;
+    entry.variants.push_back(option);
+  };
+  add(11, "UW", "Turnstile");
+  add(11, "OW", "Outdoor");
+  add(31, "Any", "Alternate");
+  add(7, "UW", "First");
+  add(7, "UW", "Second");
+  add(6, "OW", "Wrong world");
+  add(8, "UW", "");
+  add(32, "UW", "Outside field");
+  DungeonSpriteVariants variants(&entry);
+  ASSERT_NE(variants.Find(11), nullptr);
+  EXPECT_EQ(variants.Find(11)->label, "Turnstile");
+  ASSERT_NE(variants.Find(31), nullptr);
+  EXPECT_EQ(variants.Find(31)->label, "Alternate");
+  for (int type : {-1, 6, 7, 8, 32})
+    EXPECT_EQ(variants.Find(type), nullptr);
+  EXPECT_EQ(DungeonSpriteVariants(nullptr).Find(11), nullptr);
+}
+
+TEST_F(SpriteInteractionHandlerTest, RepeatKeepsVariantAndLayerUntilBrushChange) {
+  handler_.SetSpriteId(0x66, 11, 1);
+  handler_.BeginPlacement();
+  ASSERT_TRUE(handler_.HandleClick(80, 80));
+  ASSERT_TRUE(handler_.HandleClick(128, 144));
+  ASSERT_EQ(rooms_[0].GetSprites().size(), 2u);
+  for (const auto& sprite : rooms_[0].GetSprites()) {
+    EXPECT_EQ(sprite.subtype(), 11);
+    EXPECT_EQ(sprite.layer(), 1);
+  }
+  handler_.SetSpriteId(0x42);
+  handler_.BeginPlacement();
+  ASSERT_TRUE(handler_.HandleClick(176, 192));
+  ASSERT_EQ(rooms_[0].GetSprites().size(), 3u);
+  EXPECT_EQ(rooms_[0].GetSprites().back().subtype(), 0);
+  EXPECT_EQ(rooms_[0].GetSprites().back().layer(), 0);
 }
 
 TEST_F(SpriteInteractionHandlerTest, PlacementSucceedsUnderLimit) {

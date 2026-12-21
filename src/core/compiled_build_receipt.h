@@ -44,6 +44,14 @@ struct CompiledBuildIdentity {
   std::vector<std::string> publication_inputs;
 };
 
+struct CompiledPlacementSymbols {
+  uint32_t directory, find, draw;
+  std::string path, sha256;
+};
+
+absl::StatusOr<CompiledPlacementSymbols> ReadCompiledPlacementSymbols(
+    const CompiledBuildIdentity& build);
+
 // Authenticates a receipt against an opened authoring project without writing
 // anything. The receipt root must be the project code folder by default.
 // kProjectOrPublishedSnapshot also accepts an isolated Dev Build in this

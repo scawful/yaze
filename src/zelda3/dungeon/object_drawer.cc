@@ -494,6 +494,36 @@ absl::Status ObjectDrawer::DrawObject(
                 custom_objects_->GetObject(object.id_, object.size_ & 0x1F).ok()
           : HasActiveCustomObjectOverride(object);
   if (custom_override) {
+    // CustomObjectHandler3 reads the upper tilemap ($7E2000) even when
+    // the destination is the second list. Only the exact inline definition
+    // gets this behavior. Other projects retain their mapped binary.
+    if (object.id_ == 0x6E && (object.size_ & 0x1F) == 1 &&
+        (custom_objects_ ? custom_objects_->inline_wall_hole()
+                         : CustomObjectManager::Get().inline_wall_hole())) {
+      SetTraceContext(object, use_bg2 ? RoomObject::LayerType::BG2
+                                     : RoomObject::LayerType::BG1);
+      for (int dy = 0; dy < 4; ++dy) {
+        for (int dx = 0; dx < 3; ++dx) {
+          const int x = object.x_ + dx;
+          const int y = object.y_ + dy;
+          if (!IsValidTilePosition(x, y)) continue;
+          uint16_t word;
+          if (dy < 2) {
+            word = bg1.GetTileAt(x, y);
+            if (!word && layout_bg1 &&
+                !DrawRoutineUtils::TileHasObjectCoverage(bg1, x, y)) {
+              word = layout_bg1->GetTileAt(x, y);
+            }
+            word |= 0x2000;
+          } else {
+            if (dx == 0) continue;
+            word = 0x0983 + (dy - 2) * 2 + dx - 1;
+          }
+          WriteTile8(target_bg, x, y, gfx::WordToTileInfo(word));
+        }
+      }
+      return absl::OkStatus();
+    }
     // Custom objects default to drawing on the target layer only, unless all_bgs_ is set
     // Mask propagation is difficult without dimensions, so we rely on explicit transparency in the custom object tiles if needed
 

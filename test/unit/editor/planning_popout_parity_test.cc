@@ -15,6 +15,7 @@
 #include "app/editor/oracle/planning_board_data.h"
 #include "app/editor/planning/planning_editor.h"
 #include "app/editor/system/workspace/editor_panel.h"
+#include "app/editor/overworld/scratch_graphics_return.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/animation/animator.h"
 #include "app/gui/app/editor_layout.h"
@@ -167,6 +168,103 @@ class WorkspaceWindowPopOutTest : public testing::Test {
   bool was_reduced_ = false;
   bool dock_initialized_ = false;
 };
+
+TEST_F(WorkspaceWindowPopOutTest, CatalogReturnReleasesOnlyNewGraphicsFloats) {
+  const auto policy = WindowPresentationPolicy::OptionalPopOut();
+  auto* pixel = AddPanel("graphics.pixel_editor", "Pixel", "Graphics", policy);
+  auto* sheets = AddPanel("graphics.sheet_browser_v2", "Sheets", "Graphics", policy);
+  ScratchGraphicsReturn visit(*manager_, 0, false);
+  manager_->OnEditorSwitch("Overworld", "Graphics");
+  visit.AfterLayout(*manager_);
+  RunFrame();
+  RunFrame();
+  ASSERT_TRUE(manager_->IsWindowPoppedOut(0, "graphics.pixel_editor"));
+  ASSERT_TRUE(manager_->IsWindowPoppedOut(0, "graphics.sheet_browser_v2"));
+  const int before = pixel->draws + sheets->draws;
+  manager_->OnEditorSwitch("Graphics", "Overworld");
+  visit.Release(*manager_, false);
+  RunFrame();
+  EXPECT_EQ(pixel->draws + sheets->draws, before);
+  EXPECT_TRUE(manager_->IsWindowOpen(0, "graphics.pixel_editor"));
+  EXPECT_TRUE(manager_->IsWindowOpen(0, "graphics.sheet_browser_v2"));
+  manager_->OnEditorSwitch("Overworld", "Graphics");
+  RunFrame();
+  EXPECT_GT(pixel->draws + sheets->draws, before);
+}
+
+TEST_F(WorkspaceWindowPopOutTest, CatalogReturnKeepsUserWindowsAndReopens) {
+  const auto policy = WindowPresentationPolicy::OptionalPopOut();
+  const char* pixel = "graphics.pixel_editor";
+  const char* sheets = "graphics.sheet_browser_v2";
+  AddPanel(pixel, "Pixel", "Graphics", policy);
+  AddPanel(sheets, "Sheets", "Graphics", policy);
+  ASSERT_TRUE(manager_->PopOutWindow(0, pixel));
+  ScratchGraphicsReturn visit(*manager_, 0, false);
+  manager_->OnEditorSwitch("Overworld", "Graphics");
+  visit.AfterLayout(*manager_);
+  RunFrame();
+  ASSERT_TRUE(manager_->CloseWindow(0, sheets));
+  ASSERT_TRUE(manager_->OpenWindow(0, sheets));
+  RunFrame();
+  manager_->OnEditorSwitch("Graphics", "Overworld");
+  visit.Release(*manager_, false);
+  EXPECT_TRUE(manager_->IsWindowPoppedOut(0, pixel));
+  EXPECT_TRUE(manager_->IsWindowPoppedOut(0, sheets));
+}
+
+TEST_F(WorkspaceWindowPopOutTest, CatalogReturnRestoresScratchTab) {
+  const auto policy = WindowPresentationPolicy::CoreWorkspace();
+  AddPanel("overworld.scratch", "Scratch", "Overworld", policy);
+  AddPanel("overworld.area_graphics", "Area Graphics", "Overworld", policy);
+  constexpr ImGuiID dock = 0x5510;
+  RunFrame(dock, {"Scratch##overworld.scratch",
+                  "Area Graphics##overworld.area_graphics"});
+  RunFrame(dock);
+  auto* scratch = ImGui::FindWindowByName("Scratch##overworld.scratch");
+  ASSERT_NE(scratch, nullptr);
+  auto* area = ImGui::FindWindowByName("Area Graphics##overworld.area_graphics");
+  ASSERT_NE(area, nullptr);
+  ASSERT_NE(scratch->DockNode, nullptr);
+  ASSERT_EQ(scratch->DockNode, area->DockNode);
+  ScratchGraphicsReturn visit(*manager_, 0, false);
+  manager_->OnEditorSwitch("Overworld", "Graphics");
+  visit.AfterLayout(*manager_);
+  manager_->OnEditorSwitch("Graphics", "Overworld");
+  visit.Release(*manager_, false);
+  ImGui::NewFrame();
+  ImGui::FocusWindow(area);
+  visit.FocusScratch(*manager_);
+  EXPECT_EQ(GImGui->NavWindow, scratch);
+  ImGui::EndFrame();
+}
+
+TEST_F(WorkspaceWindowPopOutTest, CatalogReturnHonorsNewPin) {
+  const auto policy = WindowPresentationPolicy::OptionalPopOut();
+  AddPanel("graphics.pixel_editor", "Pixel", "Graphics", policy);
+  ScratchGraphicsReturn visit(*manager_, 0, false);
+  manager_->OnEditorSwitch("Overworld", "Graphics");
+  visit.AfterLayout(*manager_);
+  RunFrame();
+  manager_->SetWindowPinned(0, "graphics.pixel_editor", true);
+  manager_->OnEditorSwitch("Graphics", "Overworld");
+  visit.Release(*manager_, false);
+  EXPECT_TRUE(manager_->IsWindowPoppedOut(0, "graphics.pixel_editor"));
+}
+
+TEST_F(WorkspaceWindowPopOutTest, CatalogReturnHonorsPinAndPendingEdits) {
+  const auto policy = WindowPresentationPolicy::OptionalPopOut();
+  AddPanel("graphics.pixel_editor", "Pixel", "Graphics", policy);
+  AddPanel("graphics.sheet_browser_v2", "Sheets", "Graphics", policy);
+  ScratchGraphicsReturn visit(*manager_, 0, false);
+  manager_->OnEditorSwitch("Overworld", "Graphics");
+  visit.AfterLayout(*manager_);
+  RunFrame();
+  manager_->SetWindowPinned(0, "graphics.pixel_editor", true);
+  manager_->OnEditorSwitch("Graphics", "Overworld");
+  visit.Release(*manager_, true);
+  EXPECT_TRUE(manager_->IsWindowPinned(0, "graphics.pixel_editor"));
+  EXPECT_TRUE(manager_->IsWindowPoppedOut(0, "graphics.sheet_browser_v2"));
+}
 
 TEST_F(WorkspaceWindowPopOutTest,
        PopOutAndDockBackRestoresRememberedDockIdForCoreAndOptionalPanels) {

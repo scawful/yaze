@@ -220,6 +220,109 @@ TEST_F(CustomObjectAuthoringTest, LoadsHandler3FromThePrisonObjectFile) {
   EXPECT_EQ(names[1], "minish_wall_hole.bin");
 }
 
+TEST_F(CustomObjectAuthoringTest, InlinePrisonHolePreservesStrictSlotChecks) {
+  const fs::path dungeons = code_folder() / "Dungeons";
+  ASSERT_TRUE(fs::create_directories(dungeons / "Objects"));
+  WriteString(dungeons / "Objects" / "object_handler.asm",
+              absl::StrCat(OracleHandlerSource(),
+                           "\nExpandedObject3:\n  JSL CustomObjectHandler3\n"));
+  const auto companion = dungeons / "d3_prison_objects.asm";
+  auto& manager = CustomObjectManager::Get();
+  manager.ActivateStandaloneContext();
+  manager.Initialize(objects_folder().string());
+  const std::vector<std::string> names = {
+      "prison_table.bin", "minish_wall_hole.bin", "loose_rubble.bin",
+      "cracked_rubble.bin", "zora_rim_west.bin", "zora_rim_platform.bin",
+      "zora_rim_east.bin"};
+  for (const auto& name : names) {
+    WriteBytes(objects_folder() / name, BlankObjectBytes(2, 2));
+  }
+  manager.SetObjectFileMap({{0x6E, names}});
+  const std::string source = R"(CustomObjectHandler3:
+{
+  .ObjOffset
+    dw .PrisonTable-.ObjData
+    dw .MinishWallHole-.ObjData
+    dw .LooseRubble-.ObjData
+    dw .CrackedRubble-.ObjData
+    dw .ZoraRimWest-.ObjData
+    dw .ZoraRimPlatform-.ObjData
+    dw .ZoraRimEast-.ObjData
+  .ObjData
+    .PrisonTable
+      incbin Objects/Data/prison_table.bin
+    .MinishWallHole
+      ; mirrored wall
+      dw $8003, $FFFF, $FFFF, $FFFF
+      dw $8003, $FFFF, $FFFF, $FFFF
+      dw $8003, $0000, $0983, $0984
+      dw $8003, $0000, $0985, $0986
+      dw $0000
+    .LooseRubble
+      incbin Objects/Data/loose_rubble.bin
+    .CrackedRubble
+      incbin Objects/Data/cracked_rubble.bin
+    .ZoraRimWest
+      incbin Objects/Data/zora_rim_west.bin
+    .ZoraRimPlatform
+      incbin Objects/Data/zora_rim_platform.bin
+    .ZoraRimEast
+      incbin Objects/Data/zora_rim_east.bin
+}
+)";
+  EXPECT_FALSE(ParseCustomObjectHandlerSource(source).ok());
+  WriteString(companion, source);
+  auto tables = LoadCustomObjectHandlerSource(code_folder());
+  ASSERT_TRUE(tables.ok()) << tables.status();
+  const auto* table = tables->Find(0x6E);
+  ASSERT_NE(table, nullptr);
+  auto expected = names;
+  expected[1].clear();
+  EXPECT_EQ(CustomObjectSourceFilenames(*table), expected);
+  EXPECT_FALSE(manager.AdmitSourceDeclaredSlots(0x6E, expected).ok());
+  SyncCustomObjectSourceSlots(manager, code_folder());
+  EXPECT_TRUE(manager.inline_wall_hole());
+  const auto frozen = manager.CaptureRenderSnapshot(true);
+  EXPECT_TRUE(frozen.inline_wall_hole());
+  EXPECT_EQ(manager.GetSubtypeCount(0x6E), 7);
+  EXPECT_TRUE(manager.GetObjectInternal(0x6E, 6).ok());
+
+  const auto reject = [&](std::string from, std::string to) {
+    std::string bad = source;
+    const auto pos = bad.find(from);
+    ASSERT_NE(pos, std::string::npos);
+    bad.replace(pos, from.size(), to);
+    WriteString(companion, bad);
+    auto parsed = LoadCustomObjectHandlerSource(code_folder());
+    ASSERT_TRUE(parsed.ok()) << parsed.status();
+    EXPECT_NE(parsed->Find(0x31), nullptr);
+    EXPECT_NE(parsed->Find(0x32), nullptr);
+    EXPECT_NE(parsed->Find(0x54), nullptr);
+    EXPECT_EQ(parsed->Find(0x6E), nullptr);
+    SyncCustomObjectSourceSlots(manager, code_folder());
+    EXPECT_FALSE(manager.inline_wall_hole());
+    EXPECT_TRUE(frozen.inline_wall_hole());
+    EXPECT_EQ(manager.GetSubtypeCount(0x6E), 2);
+    EXPECT_FALSE(manager.GetObjectInternal(0x6E, 6).ok());
+  };
+  reject("$0983", "$0982");
+  reject("dw $0000", "incbin Objects/Data/minish_wall_hole.bin");
+  reject("dw $0000", "dw $0000\n      incbin Objects/Data/minish_wall_hole.bin");
+  reject("incbin Objects/Data/loose_rubble.bin", "dw $0000");
+  reject("dw .LooseRubble-.ObjData", "dw .MinishWallHole-.ObjData");
+  reject("dw $0000", "");
+  reject("    .LooseRubble", "    .MinishWallHole\n      incbin Objects/Data/minish_wall_hole.bin\n    .LooseRubble");
+  WriteString(companion, source);
+  auto wrong = names;
+  wrong[2] = names[3];
+  manager.SetObjectFileMap({{0x6E, wrong}});
+  SyncCustomObjectSourceSlots(manager, code_folder());
+  EXPECT_EQ(manager.GetSubtypeCount(0x6E), 2);
+  manager.SetObjectFileMap({{0x6E, names}});
+  SyncCustomObjectSourceSlots(manager, code_folder());
+  EXPECT_EQ(manager.GetSubtypeCount(0x6E), 7);
+}
+
 TEST(CustomObjectAuthoringParseTest, ReadsCustomObjectHandler3AsObject6E) {
   const char* source =
       "CustomObjectHandler3:\n"

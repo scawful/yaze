@@ -411,6 +411,18 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
                                            req.expanded_catalog,
                                            req.expanded_object_records));
   RETURN_IF_ERROR(room.object_load_status());
+  for (const auto& placement : req.authored_placements) {
+    if (!placement.object.is_expanded_ || !req.expanded_catalog ||
+        placement.object.GetLayerValue() != 2 || req.room_state ||
+        req.object_stream_override)
+      return absl::InvalidArgumentError("Invalid compiled placement context");
+    room.GetTileObjects().push_back(placement.object);
+    for (const auto& [offset, tile] : placement.upper_stamps) {
+      if (offset < 0 || offset >= 4096)
+        return absl::OutOfRangeError("Authored stamp outside room");
+      room.custom_collision().SetOverride(offset, tile);
+    }
+  }
   room.SetAbyssWorldPreview(req.abyss_world_preview);
   if (req.abyss_style_preview != nullptr) {
     room.SetAbyssStylePreview(req.abyss_style_preview);
@@ -472,7 +484,7 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
     RETURN_IF_ERROR(preview_res.graphics_status);
   }
   const auto draw_status = room.RenderRoomGraphicsChecked();
-  if (req.require_drawn_objects) {
+  if (req.require_drawn_objects || !req.authored_placements.empty()) {
     RETURN_IF_ERROR(draw_status);
   }
 
@@ -542,6 +554,14 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
     ApplyOverlays(rgba, out_w, out_h, room, req.overlay_flags, req.scale,
                   effective.has_value() ? &*effective : nullptr,
                   req.room_state.has_value(), req.annotation_lines);
+    if (req.overlay_flags & RenderOverlay::kCollision) {
+      HeadlessOverlayRenderer draw(rgba, out_w, out_h, req.scale);
+      for (int cell : req.authored_stamp_outlines) {
+        if (cell < 0 || cell >= 4096)
+          return absl::OutOfRangeError("Authored outline outside room");
+        draw.DrawRect((cell % 64) * 8, (cell / 64) * 8, 8, 8, 255, 72, 210, 255);
+      }
+    }
   }
 
   // Encode to PNG.

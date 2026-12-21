@@ -4,7 +4,10 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <list>
+#include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "zelda3/overworld/oosv_overlay_table.h"
@@ -110,5 +113,28 @@ class OosvDraft {
   std::optional<OosvSource::Grid> before_;
   History undo_, redo_;
 };
+// Move the whole document including its Undo and Redo stacks. A draft for
+// a different stream pair or baseline is never replayed over current art.
+inline void SwitchOosvVersion(std::map<uint16_t, OosvDraft>& active,
+                              std::list<OosvDraft>& retained,
+                              const OosvSource& source) {
+  const auto id = source.id;
+  if (auto current = active.find(id); current != active.end()) {
+    if (current->second.source == source)
+      return;
+    current->second.Cancel();
+    retained.push_back(std::move(current->second));
+    active.erase(current);
+  }
+  for (auto it = retained.begin(); it != retained.end(); ++it) {
+    if (it->source != source)
+      continue;
+    active.try_emplace(id, std::move(*it));
+    retained.erase(it);
+    return;
+  }
+  active.try_emplace(id, source);
+}
+
 }  // namespace yaze::editor
 #endif

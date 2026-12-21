@@ -21,6 +21,7 @@
 #include "app/editor/dungeon/dungeon_rendering_helpers.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/dungeon/inspectors/dungeon_entity_inspector.h"
+#include "app/editor/dungeon/inspectors/dungeon_sprite_variant_picker.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
@@ -1227,8 +1228,18 @@ void SpriteEditorPanel::DrawPlacementControls() {
     ImGui::SameLine();
     const bool done = ImGui::SmallButton("Done (Esc)");
     gui::AutoRegisterLastItem("button", "finish_sprite_placement");
-    if (done)
+    if (done) {
       canvas_viewer_->object_interaction().CancelPlacement();
+      return;
+    }
+
+    int subtype = sprite_handler.GetPlacementSubtype();
+    const DungeonSpriteVariants variants(
+        canvas_viewer_->ProjectSpriteEntry(selected_sprite_id_));
+    if (variants.DrawPicker(subtype)) {
+      sprite_handler.SetSpriteId(selected_sprite_id_, subtype,
+                                 sprite_handler.GetPlacementLayer());
+    }
 
     const size_t sprite_count = room.GetSprites().size();
     if (sprite_count >= zelda3::kMaxTotalSprites) {
@@ -1832,7 +1843,12 @@ void SpriteEditorPanel::DrawRoomSprites() {
       ImGui::EndPopup();
     }
 
-    const auto info = ResolveSpriteInfo(sprite.id(), nullptr);
+    auto info = ResolveSpriteInfo(sprite.id(), nullptr);
+    const DungeonSpriteVariants variants(
+        canvas_viewer_ ? canvas_viewer_->ProjectSpriteEntry(sprite.id())
+                       : nullptr);
+    if (const auto* variant = variants.Find(sprite.subtype()))
+      info.display_name = variant->label;
     const auto& preview = GetOrCreateSpritePreview(sprite.id(), room);
     const ImVec2 preview_min(p0.x + pad, p0.y + pad);
     const ImVec2 preview_max(preview_min.x + preview_dim,
@@ -1886,29 +1902,6 @@ void SpriteEditorPanel::DrawRoomSprites() {
   ImGui::EndChild();
 }
 
-void SpriteEditorPanel::EnsureProjectDirectoryLoaded() const {
-  const project::YazeProject* project =
-      canvas_viewer_ ? canvas_viewer_->project() : nullptr;
-  const std::string project_file = project ? project->filepath : std::string{};
-  const std::string code_root =
-      (project && !project->code_folder.empty())
-          ? project->GetAbsolutePath(project->code_folder)
-          : std::string{};
-  if (directory_project_file_ == project_file &&
-      directory_code_root_ == code_root) {
-    return;
-  }
-  directory_project_file_ = project_file;
-  directory_code_root_ = code_root;
-  directory_problem_.clear();
-  if (code_root.empty()) {
-    project_directory_.clear();
-    return;
-  }
-  project_directory_ = zelda3::LoadSpriteDirectoryForCodeRoot(
-      std::filesystem::path(code_root), &directory_problem_);
-}
-
 SpriteEditorPanel::SpriteCatalogEntryInfo SpriteEditorPanel::ResolveSpriteInfo(
     int sprite_id, const zelda3::Room* room) const {
   SpriteCatalogEntryInfo info;
@@ -1917,7 +1910,6 @@ SpriteEditorPanel::SpriteCatalogEntryInfo SpriteEditorPanel::ResolveSpriteInfo(
     return info;
   }
 
-  EnsureProjectDirectoryLoaded();
   const project::YazeProject* project =
       canvas_viewer_ ? canvas_viewer_->project() : nullptr;
   const auto labels = dungeon_project_labels::LabelsForProject(project);
@@ -1925,9 +1917,7 @@ SpriteEditorPanel::SpriteCatalogEntryInfo SpriteEditorPanel::ResolveSpriteInfo(
       labels.ResolveLabel(zelda3::ResourceType::kSprite, sprite_id);
 
   const zelda3::SpriteDirectoryEntry* dir_entry =
-      static_cast<size_t>(sprite_id) < project_directory_.size()
-          ? &project_directory_[static_cast<size_t>(sprite_id)]
-          : nullptr;
+      canvas_viewer_ ? canvas_viewer_->ProjectSpriteEntry(sprite_id) : nullptr;
   const bool catalog_custom =
       dir_entry != nullptr &&
       dir_entry->status != zelda3::SpriteIdStatus::kVanilla;
@@ -1997,8 +1987,10 @@ bool SpriteEditorPanel::MatchesQuery(std::string_view query,
           std::string::npos) {
     return true;
   }
-  if (static_cast<size_t>(info.id) < project_directory_.size()) {
-    const auto& entry = project_directory_[static_cast<size_t>(info.id)];
+  if (const auto* catalog = canvas_viewer_
+                                ? canvas_viewer_->ProjectSpriteEntry(info.id)
+                                : nullptr) {
+    const auto& entry = *catalog;
     for (const auto& asm_name : entry.asm_names) {
       if (workbench::DungeonBrowserFold(asm_name).find(folded) !=
           std::string::npos) {

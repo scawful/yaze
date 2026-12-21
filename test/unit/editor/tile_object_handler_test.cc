@@ -1,3 +1,6 @@
+#include <cstdlib>
+#include <iterator>
+#include "app/service/authored_room_preview.h"
 #include "app/editor/dungeon/interaction/tile_object_handler.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
@@ -2087,9 +2090,110 @@ TEST_F(TileObjectHandlerTest,
 }
 
 // ============================================================================
-// Drag Tests
+// Compiled placement isolation
+TEST_F(TileObjectHandlerTest, CompiledGrottoAndFurnitureStayOutsideSelection) {
+  const char* path = std::getenv("YAZE_B112_SELECTION_ROM");
+  if (!path) GTEST_SKIP() << "Set YAZE_B112_SELECTION_ROM to verified b112";
+  std::ifstream input(path, std::ios::binary);
+  ASSERT_TRUE(input);
+  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), {});
+  // Both retained receipts have identical placement symbols. The runner
+  // checks the ROM, symbols and directory before invoking this fixture.
+  const auto plan =
+      oracle::placements::ReadPlacements(bytes, 0x73A07E, 0x73A120);
+  ASSERT_TRUE(plan.error.empty()) << plan.error;
+  ASSERT_EQ(plan.records.size(), 26u);
+  ASSERT_TRUE(rom_.LoadFromData(bytes).ok());
+  ASSERT_LE(rooms_.size(), 0x14du);
+  rooms_.SetRom(&rom_);
+  ASSERT_GT(rooms_.size(), 0x14du);
+  app::service::RenderRequest req;
+
+  struct Case {
+    int room, x, y;
+    size_t count, outlines, ordinary;
+    uint16_t first_id;
+  };
+  // The first cell is a pot corner. The second is an explicit floor stamp.
+  for (const Case c : {Case{0x4b, 19, 15, 5, 2, 101, 0x11},
+                       Case{0x14d, 11, 54, 12, 72, 43, 0x27}}) {
+    SCOPED_TRACE(c.room);
+    ctx_.current_room_id = req.room_id = c.room;
+    selection_.ClearSelection();
+    auto& room = rooms_[c.room];
+    room = zelda3::LoadRoomFromRom(&rom_, c.room);
+    ASSERT_TRUE(room.object_load_status().ok());
+    const auto& objects = room.GetTileObjects();
+    ASSERT_EQ(objects.size(), c.ordinary);
+    const auto original = room.EncodeObjects();
+    const auto native_count = objects.size();
+    selection_.SetLayerFilter(ObjectSelection::kLayerAll);
+
+    const int px = 8 * c.x + 4, py = 8 * c.y + 4;
+    const int before = mutation_count_;
+    const auto beneath = handler_.GetEntityAtPosition(px, py);
+    ASSERT_TRUE(app::service::SetAuthoredRoomPreview(plan.records, req).ok());
+    ASSERT_EQ(req.authored_placements.size(), c.count);
+    ASSERT_EQ(req.authored_stamp_outlines.size(), c.outlines);
+    EXPECT_NE(std::find(req.authored_stamp_outlines.begin(),
+                        req.authored_stamp_outlines.end(), c.y * 64 + c.x),
+              req.authored_stamp_outlines.end());
+    EXPECT_EQ(handler_.GetEntityAtPosition(px, py), beneath);
+    EXPECT_EQ(room.EncodeObjects(), original);
+    selection_.SetLayerFilter(ObjectSelection::kLayer2);
+    EXPECT_FALSE(handler_.HandleClick(px, py));
+    const auto& first = req.authored_placements.front().object;
+    EXPECT_EQ(first.expanded_id_, c.first_id);
+    EXPECT_FALSE(handler_.HandleClick(first.x_ * 8 + 4, first.y_ * 8 + 12));
+    EXPECT_TRUE(selection_.GetSelectedIndices().empty());
+    EXPECT_EQ(mutation_count_, before);
+
+    // Overlay an ordinary stream object in memory. After each edit refresh
+    // the compiled list and reselect by pointer, never by compiled ordinal.
+    ASSERT_TRUE(handler_.PlaceObjectAt(c.room, CreateTestObject(0, 0, 0, 0x11c),
+                                       c.x, c.y))
+        << handler_.mutation_status();
+    selection_.ClearSelection();
+    EXPECT_FALSE(handler_.HandleClick(px, py));
+    selection_.SetLayerFilter(ObjectSelection::kLayer1);
+    for (int step = 0; step < 2; ++step) {
+      selection_.ClearSelection();
+      ASSERT_TRUE(handler_.HandleClick(px + 8 * step, py));
+      ASSERT_EQ(selection_.GetSelectedIndices(),
+                (std::vector<size_t>{native_count}));
+      ASSERT_TRUE(
+          handler_.MoveObjects(c.room, selection_.GetSelectedIndices(), 1, 0));
+      ASSERT_TRUE(app::service::SetAuthoredRoomPreview(plan.records, req).ok());
+      ASSERT_EQ(objects.size(), native_count + 1);
+      EXPECT_FALSE(objects.back().is_expanded_);
+      EXPECT_EQ(objects.back().x_, c.x + step + 1);
+      EXPECT_EQ(objects.back().y_, c.y);
+      ASSERT_EQ(req.authored_placements.size(), c.count);
+      EXPECT_EQ(req.authored_stamp_outlines.size(), c.outlines);
+      EXPECT_EQ(req.authored_placements.front().object.expanded_id_,
+                c.first_id);
+      EXPECT_EQ(mutation_count_, before + step + 2);
+    }
+    selection_.ClearSelection();
+    ASSERT_TRUE(handler_.HandleClick(px + 16, py));
+    ASSERT_TRUE(
+        handler_.DeleteObjects(c.room, selection_.GetSelectedIndices()));
+    EXPECT_EQ(objects.size(), native_count);
+    EXPECT_EQ(room.EncodeObjects(), original);
+    selection_.SetLayerFilter(ObjectSelection::kLayerAll);
+    EXPECT_EQ(handler_.GetEntityAtPosition(px, py), beneath);
+    EXPECT_EQ(rom_.vector(), bytes);
+    EXPECT_EQ(mutation_count_, before + 4);
+  }
+  req.room_id = 0x4c;
+  ASSERT_TRUE(app::service::SetAuthoredRoomPreview(plan.records, req).ok());
+  EXPECT_TRUE(req.authored_placements.empty());
+  EXPECT_TRUE(req.authored_stamp_outlines.empty());
+}
+
 // ============================================================================
 
+// Drag Tests
 TEST_F(TileObjectHandlerTest, DragMovesSelectedObjectsSnapped) {
   AddTestObjects({CreateTestObject(10, 10, 0x00, 0x01)});
   selection_.SelectObject(0);

@@ -61,7 +61,12 @@ inline int CountProjectObjectsWithoutData(
     const std::vector<RoomObject>& objects) {
   int count = 0;
   for (const auto& object : objects) {
-    if (IsProjectDefinedObjectSlot(object.id_) &&
+    // $6E is normally a vanilla no-op. Only the project's admitted prison
+    // family requires data. Keep the editor's placement routing unchanged.
+    const bool prison_slot =
+        object.id_ == 0x6E &&
+        CustomObjectManager::RuntimeSubtypeCountForObject(object.id_) > 0;
+    if ((IsProjectDefinedObjectSlot(object.id_) || prison_slot) &&
         !HasActiveCustomObjectOverride(object)) {
       ++count;
     }

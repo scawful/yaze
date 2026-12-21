@@ -19,6 +19,7 @@
 #include "app/editor/graphics/catalog_tile_browser.h"
 #include "app/editor/graphics/focused_tile_edit.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
+#include "app/editor/graphics/surface_tile_users.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/graphics_undo_actions.h"
 #include "app/editor/graphics/graphics_usage_palette.h"
@@ -1050,14 +1051,19 @@ void PixelEditorPanel::DrawFocusedHeader() {
                        tr("Source colors could not refresh: %s"),
                        context.palette_error.c_str());
   }
-  // The shared-sheet warning must not depend on the browser being open.
-  if (state_->current_sheet_id < 0xDF) {
+  if (context.query_tile_users && state_->SourceTarget()) {
+    const auto* source = state_->SourceTarget();
+    ImGui::TextWrapped("%s", source->label.c_str());
+    DrawSurfaceUsers(*state_);
+  }
+  if (const auto* target = state_->SourceTarget();
+      target && !target->is_4bpp_preview) {
+    const bool scoped = CanEditOosgWorldSheet(*state_, target->sheet_id);
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(
-        gui::GetWarningColor(),
-        tr("Shared sheet $%02X: every use of this art changes, and saving "
-           "writes it to the ROM."),
-        state_->current_sheet_id);
+    ImGui::TextColored(gui::GetWarningColor(),
+                       "%s sheet $%02X · edits affect every use of these pixels.",
+                       scoped ? OosgWorldDisplayName(state_->oosg_edit_world) : "Shared",
+                       target->sheet_id);
     ImGui::PopTextWrapPos();
   }
 }
@@ -2074,16 +2080,14 @@ void PixelEditorPanel::DrawActiveContextBar() {
 
   {
     const bool use_primary_pill =
-        (scratch != nullptr) || (state_->current_sheet_id >= 0xDF);
+        scratch || CanEditOosgWorldSheet(*state_, state_->current_sheet_id);
     const ImVec4 pill_bg = use_primary_pill
                                ? gui::GetPrimaryVec4()
                                : ImGui::GetStyleColorVec4(ImGuiCol_FrameBg);
     const ImVec4 pill_fg =
         use_primary_pill
             ? ContrastTextForFill(pill_bg)
-            : (state_->current_sheet_id < 0xDF && scratch == nullptr
-                   ? gui::GetWarningColor()
-                   : gui::GetPrimaryVec4());
+            : gui::GetWarningColor();
     gui::StyleColorGuard bg_guard(ImGuiCol_Button, pill_bg);
     gui::StyleColorGuard text_guard(ImGuiCol_Text, pill_fg);
     if (ImGui::SmallButton((title_text + "##PixelCtxPill").c_str())) {
@@ -2112,10 +2116,7 @@ void PixelEditorPanel::DrawActiveContextBar() {
                  src != nullptr && src->IsHighHalf3bpp()) {
         high_half = true;
       }
-      const bool is_shared_global = state_->current_sheet_id < 0xDF;
-      const bool oosg =
-          !is_shared_global &&
-          CanEditOosgWorldSheet(*state_, state_->current_sheet_id);
+      const bool oosg = CanEditOosgWorldSheet(*state_, state_->current_sheet_id);
       const std::string world_line =
           oosg ? absl::StrFormat("\nEditing world: %s",
                                  OosgWorldDisplayName(state_->oosg_edit_world))
@@ -2124,7 +2125,7 @@ void PixelEditorPanel::DrawActiveContextBar() {
           "Sheet $%02X · Role: %s\n%s (3BPP 0–7 -> %s half)%s\nClick for "
           "inspector & diagnostics",
           state_->current_sheet_id, role_info.full_name,
-          is_shared_global ? "Shared Global $00–$DE" : "OOSG window $DF–$FE",
+          oosg ? "World-specific sheet" : "Shared sheet",
           high_half ? "high 8–15" : "low 0–7", world_line.c_str());
     }
   }
@@ -2138,7 +2139,10 @@ void PixelEditorPanel::DrawActiveContextBar() {
       CanEditOosgWorldSheet(*state_, state_->current_sheet_id)) {
     const int world_count = OosgEditableWorldCount(*state_);
     if (world_count > 0) {
-      if (static_cast<int>(state_->oosg_edit_world) >= world_count) {
+      const bool bound = state_->SourceTarget() &&
+                         state_->source_context->bound_world.has_value();
+      gui::DisabledScope locked_world(bound);
+      if (!bound && static_cast<int>(state_->oosg_edit_world) >= world_count) {
         state_->oosg_edit_world = zelda3::GfxSheetWindowWorld::kDungeon;
         if (static_cast<int>(state_->oosg_edit_world) >= world_count) {
           state_->oosg_edit_world = zelda3::GfxSheetWindowWorld::kLightWorld;
@@ -3143,12 +3147,12 @@ void PixelEditorPanel::DrawPixelDiagnosticsSection() {
     if (CanEditOosgWorldSheet(*state_, sheet_id)) {
       ImGui::TextColored(gui::GetPrimaryVec4(), "OOSG World Plane: %s",
                          OosgWorldDisplayName(state_->oosg_edit_world));
-    } else if (sheet_id < 0xDF) {
-      ImGui::TextDisabled("Scope: Shared Global ($00–$DE)");
+    } else {
+      ImGui::TextDisabled("Shared sheet");
     }
     if (inventory.has_value() && sheet_id < inventory->sheets.size()) {
       const auto& entry = inventory->sheets[sheet_id];
-      ImGui::TextDisabled("ROM PC: 0x%06X · Free 16x16: %zu/16", entry.pc,
+      ImGui::TextDisabled("ROM PC: 0x%06X · Empty 16x16 blocks: %zu/16", entry.pc,
                           entry.FreeBlocks().size());
     }
   }

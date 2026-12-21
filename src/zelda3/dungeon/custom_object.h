@@ -140,6 +140,7 @@ struct CustomObjectSlotBinding {
 class CustomObjectRenderSnapshot {
  public:
   bool enabled() const { return enabled_; }
+  bool inline_wall_hole() const { return inline_wall_hole_; }
   const auto& glove_pot_words() const { return glove_pot_words_; }
   absl::StatusOr<std::shared_ptr<const DungeonTilePatterns>> tile_patterns()
       const {
@@ -151,6 +152,7 @@ class CustomObjectRenderSnapshot {
  private:
   friend class CustomObjectManager;
   bool enabled_ = false;
+  bool inline_wall_hole_ = false;
   std::optional<std::array<uint16_t, 4>> glove_pot_words_;
   absl::StatusOr<std::shared_ptr<const DungeonTilePatterns>> tile_patterns_ =
       std::shared_ptr<const DungeonTilePatterns>{};
@@ -176,6 +178,7 @@ class CustomObjectManager {
     std::unordered_map<int, int> source_declared_counts;
     // Read-only object-handler graphics, separate from editable tile patterns.
     std::optional<std::array<uint16_t, 4>> glove_pot_words;
+    bool inline_wall_hole = false;
 
     bool operator==(const State&) const = default;
   };
@@ -195,6 +198,10 @@ class CustomObjectManager {
   // Independent of custom-object dispatch. Empty path restores ROM patterns.
   void SetTilePatternsSource(const std::string& path);
   void SetGlovePotWords(std::optional<std::array<uint16_t, 4>> words);
+  void SetInlineWallHole(bool enabled);
+  bool inline_wall_hole() const {
+    return ActiveContext().state.inline_wall_hole;
+  }
   const auto& glove_pot_words() const {
     return ActiveContext().state.glove_pot_words;
   }

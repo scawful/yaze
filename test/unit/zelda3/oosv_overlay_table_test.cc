@@ -176,6 +176,69 @@ TEST(OosvOverlayTableTest, ParsesValidHeaderPointersProfilesAndDecodesMap32) {
   EXPECT_EQ((*decoded_9d)[255], 0x00FF);
 }
 
+TEST(OosvOverlayTableTest, RelocatedSourceNeverFallsThroughToPlayablePage) {
+  OosvOverlayHeader header;
+  header.present = true;
+  header.flags = kOosvFlagMap32Relocated | kOosvFlagProfilesActive;
+  header.base_overlay_id = 0x94;
+  header.entries.resize(2);
+  header.slot_count = 2;
+  for (const uint16_t id : {0x94, 0x95}) {
+    auto& slot = header.entries[id - header.base_overlay_id];
+    slot.overlay_id = id;
+    EXPECT_FALSE(HasSubscreenSource(&header, id, id, 192));
+    EXPECT_TRUE(HasSubscreenSource(&header, id, 1, 192));
+    slot.populated = true;
+    slot.profile.flags = kOosvProfileFlagPopulated;
+    slot.high_pc = 0x120;
+    slot.low_pc = 0x240;
+    EXPECT_TRUE(HasSubscreenSource(&header, id, id, 192));
+    for (int i = 0; i < 5; ++i) {
+      auto broken = header;
+      auto& entry = broken.entries[id - header.base_overlay_id];
+      if (i == 0) broken.flags = kOosvFlagMap32Relocated;
+      if (i == 1) entry.profile.flags = 0;
+      if (i == 2) entry.high_pc = 0;
+      if (i == 3) entry.low_pc = 0;
+      if (i == 4) entry.overlay_id++;
+      EXPECT_FALSE(IsOosvOverlayReady(&broken, id));
+      EXPECT_FALSE(HasSubscreenSource(&broken, id, 1, 192));
+    }
+  }
+  EXPECT_FALSE(HasSubscreenSource(nullptr, 0xFF, 1, 192));
+  EXPECT_FALSE(HasSubscreenSource(nullptr, 0x94, -1, 192));
+  EXPECT_FALSE(HasSubscreenSource(nullptr, 0x94, 1, 128));
+}
+
+TEST(OosvOverlayTableTest, PlacementUsesLoadedProfileAndExplicitOverride) {
+  using P = SubscreenLayerPlacement;
+  OosvOverlayHeader header;
+  header.present = true;
+  header.flags = kOosvFlagMap32Relocated | kOosvFlagProfilesActive;
+  header.base_overlay_id = 0x94;
+  header.entries.resize(4);
+  header.slot_count = 4;
+  for (const uint16_t id : {0x94, 0x97}) {
+    const bool legacy = IsBackgroundSubscreenOverlay(id);
+    auto& entry = header.entries[id - header.base_overlay_id];
+    entry.overlay_id = id;
+    entry.populated = true;
+    entry.profile.flags = kOosvProfileFlagPopulated |
+                          (legacy ? 0 : kOosvProfileFlagBackdropOnly);
+    EXPECT_EQ(ResolveSubscreenLayerIsBackground(id, P::kAuto, &header), !legacy);
+    EXPECT_TRUE(ResolveSubscreenLayerIsBackground(id, P::kBackground, &header));
+    EXPECT_FALSE(ResolveSubscreenLayerIsBackground(id, P::kForeground, &header));
+    EXPECT_EQ(ResolveSubscreenLayerIsBackground(id, P::kAuto), legacy);
+    entry.profile.flags ^= kOosvProfileFlagBackdropOnly;
+    EXPECT_EQ(ResolveSubscreenLayerIsBackground(id, P::kAuto, &header), legacy);
+    entry.profile.flags = 0;
+    EXPECT_EQ(ResolveSubscreenLayerIsBackground(id, P::kAuto, &header), legacy);
+    entry.populated = false;
+    EXPECT_FALSE(header.HasRelocatedOverlay(id));
+  }
+  EXPECT_EQ(SubscreenOverlayScreen(0xFF, &header), -1);
+}
+
 TEST(OosvOverlayTableTest, FailsClosedOnMalformedHeader) {
   std::vector<uint8_t> rom_bytes;
   StampValidOosvV1(rom_bytes);

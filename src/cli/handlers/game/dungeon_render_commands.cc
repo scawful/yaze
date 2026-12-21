@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/service/authored_room_preview.h"
 #include "app/service/dungeon_render_project.h"
 #include "app/service/render_service.h"
 #include "cli/handlers/game/annotation_commands.h"
@@ -22,15 +23,18 @@
 #include "cli/handlers/game/dungeon_room_states_commands.h"
 #include "cli/service/resources/command_context.h"
 #include "core/canvas_annotation.h"
+#include "core/compiled_build_receipt.h"
 #include "core/custom_gfx_manifest.h"
 #include "core/custom_gfx_wall_kit.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/gfx_sheet_source.h"
 #include "core/source_artifact_publisher.h"
+#include "hacks/oracle/compiled_placements.h"
 #include "hacks/oracle/room_preview_rules.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/entrance_layout.h"
@@ -55,7 +59,7 @@ absl::Status RejectPreviewInputAliases(
     ASSIGN_OR_RETURN(const bool alias, resources::PathsAlias(output, input));
     if (alias) {
       return absl::InvalidArgumentError(
-          "PNG output aliases a read-only object-plan, manifest or "
+          "PNG output aliases a read-only custom object, object-plan, manifest or "
           "room-state input");
     }
   }
@@ -203,6 +207,14 @@ void AddDefaultEntranceReport(resources::OutputFormatter& formatter,
 absl::Status DungeonRenderCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
   RETURN_IF_ERROR(parser.RequireArgs({"room", "output"}));
+  if (parser.HasFlag("authored-placements")) {
+    if (!parser.GetString("compiled-build-receipt") ||
+        parser.GetString("room-state") || parser.GetString("try-wall-kit") ||
+        parser.HasFlag("abyss-gbc") || parser.GetString("abyss-style")) {
+      return absl::InvalidArgumentError(
+          "--authored-placements requires a compiled build without previews");
+    }
+  }
   if (parser.GetString("output")->empty()) {
     return absl::InvalidArgumentError("--output cannot be empty");
   }
@@ -430,6 +442,42 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     return absl::FailedPreconditionError(
         "A compiled build render requires its project context");
   }
+  // Keep ordinary diagnostic exports available even when the compiler
+  // descriptor is incomplete. An authored overlay must use a bound tree.
+  std::string object_status = "unconfigured";
+  if (compiled && !project_->custom_objects_folder.empty()) {
+    namespace fs = std::filesystem;
+    const auto folder =
+        project_->GetAbsolutePath(project_->custom_objects_folder);
+    const auto root = fs::path(project_->filepath).parent_path();
+    std::error_code ec;
+    const bool available = fs::is_directory(folder, ec);
+    if (fs::path(project_->GetAbsolutePath(project_->code_folder)) ==
+            root / "source-native" &&
+        fs::path(folder) == root / "compiler-source/Dungeons/Objects/Data") {
+      object_status = "stale_compiler_path";
+    } else {
+      object_status = available ? "project_files" : "directory_unavailable";
+    }
+    if (parser.HasFlag("authored-placements") &&
+        object_status != "project_files") {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Compiled custom_objects_folder %s (%s). Check the retained Build "
+          "descriptor before exporting authored placements.", folder,
+          object_status));
+    }
+    if (available) {
+      for (const auto& mapping : project_->custom_object_files) {
+        for (const auto& name : mapping.second) {
+          if (name.empty()) continue;
+          ASSIGN_OR_RETURN(auto path,
+                           zelda3::ResolveCustomObjectAssetPath(folder, name));
+          preview_inputs.push_back(std::move(path));
+        }
+      }
+      RETURN_IF_ERROR(RejectPreviewInputAliases(resolved_output, preview_inputs));
+    }
+  }
   zelda3::LoadOptions load_options;
   // Both the compiled receipt and an object plan identify the original ROM
   // body. Padding a vanilla image here would invalidate that identity.
@@ -602,6 +650,43 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
           !parser.HasFlag("no-project-wall-kits"),
       req, expanded_catalog, project_wall_profile_name, project_wall_kit_name));
 
+  std::optional<core::CompiledPlacementSymbols> placement_symbols;
+  std::vector<oracle::placements::Placement> authored;
+  if (parser.HasFlag("authored-placements")) {
+    if (!compiled)
+      return absl::FailedPreconditionError("Missing verified Build receipt");
+    const auto& bytes = active_rom.vector();
+    RETURN_IF_ERROR(core::CheckCompiledBuildBytes(*compiled, bytes.data(),
+                                                  bytes.size()));
+    ASSIGN_OR_RETURN(placement_symbols,
+                     core::ReadCompiledPlacementSymbols(*compiled));
+    const auto& symbols = *placement_symbols;
+    preview_inputs.emplace_back(std::filesystem::u8path(symbols.path));
+    RETURN_IF_ERROR(RejectPreviewInputAliases(resolved_output, preview_inputs));
+    if (bytes.size() != 0x400000 || bytes[0x8874] != 0x22 ||
+        bytes[0x8878] != 0xea ||
+        (bytes[0x8875] | bytes[0x8876] << 8 | bytes[0x8877] << 16) !=
+            static_cast<int>(symbols.draw))
+      return absl::FailedPreconditionError("Missing third-list placement hook");
+    auto plan = oracle::placements::ReadPlacements(bytes, symbols.directory,
+                                                    symbols.find);
+    if (!plan.error.empty()) return absl::DataLossError(plan.error);
+    // Never use a fallback JSON definition for a cartridge-owned placement.
+    expanded_catalog.emplace();
+    RETURN_IF_ERROR(expanded_catalog->LoadFromRom(active_rom, manifest));
+    req.expanded_catalog = &*expanded_catalog;
+    req.expanded_object_records = true;
+    for (auto& p : plan.records) {
+      if (p.room != room_id) continue;
+      RETURN_IF_ERROR(expanded_catalog->ResolveObjectForDraw(p.id, p.param)
+                          .status());
+      authored.push_back(std::move(p));
+    }
+    RETURN_IF_ERROR(app::service::SetAuthoredRoomPreview(authored, req));
+  }
+  const auto uncovered =
+      oracle::placements::UpperStampsWithoutArt(authored, room_id);
+
   // Explicit Abyss models the pre-crystal HeaderGfx branch. A primary
   // preview never infers retry state from the room number.
   if (abyss_view && room_id == 0xAC && !try_kit) {
@@ -637,6 +722,12 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
         ASSIGN_OR_RETURN(routes, resolver->GraphicsRoutes(kit));
       }
     }
+  }
+  if (placement_symbols && result.project_objects_without_data > 0) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Room 0x%03X lacks data for %d project objects. Render without "
+        "--authored-placements to inspect the omissions.",
+        room_id, result.project_objects_without_data));
   }
   // Write PNG to disk.
   // Recheck identity after rendering, before opening a truncating stream. Use
@@ -785,9 +876,53 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     formatter.BeginObject("compiled_build");
     resources::AddVerifiedBuildFields(formatter, *compiled);
     formatter.AddField("graphics_pixels", "compiled_rom");
+    if (!project_->custom_objects_folder.empty()) {
+      formatter.AddField("custom_objects_folder",
+                         project_->custom_objects_folder);
+      formatter.AddField("custom_object_assets", object_status);
+    }
     formatter.AddField(
         "project_graphics_source",
         core::GfxSheetSource::Selected(*project_) ? "not_used" : "none");
+    formatter.EndObject();
+  }
+  if (placement_symbols) {
+    formatter.BeginObject("authored_placements");
+    formatter.BeginArray("upper_stamps_without_authored_art");
+    for (const auto& [cell, value] : uncovered) {
+      formatter.BeginObject();
+      formatter.AddField("x", cell % 64);
+      formatter.AddField("y", cell / 64);
+      formatter.AddHexField("value", value, 2);
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+    formatter.AddField("symbols_sha256", placement_symbols->sha256);
+    formatter.AddField("source", "Oracle_ExpandedObjPlacement_Rooms");
+    formatter.BeginArray("records");
+    for (const auto& p : authored) {
+      formatter.BeginObject();
+      formatter.AddField("ordinal", p.ordinal);
+      formatter.AddHexField("record_snes", p.snes, 6);
+      formatter.AddHexField("expanded_id", p.id, 3);
+      formatter.AddField("x", p.x);
+      formatter.AddField("y", p.y);
+      formatter.AddField("param", p.param);
+      formatter.AddField("flags", p.flags);
+      formatter.AddField("width", p.width);
+      formatter.AddField("height", p.height);
+      formatter.BeginArray("upper_stamps");
+      for (const auto& cell : p.writes) {
+        formatter.BeginObject();
+        formatter.AddField("x", cell.x);
+        formatter.AddField("y", cell.y);
+        formatter.AddHexField("value", cell.value, 2);
+        formatter.EndObject();
+      }
+      formatter.EndArray();
+      formatter.EndObject();
+    }
+    formatter.EndArray();
     formatter.EndObject();
   }
   formatter.AddHexField("main_blockset", result.main_blockset, 2);
@@ -889,9 +1024,10 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   formatter.AddField("project_objects_without_data",
                      result.project_objects_without_data);
   if (result.project_objects_without_data > 0) {
-    formatter.AddField("warning",
-                       "Room uses project-defined objects (0x31/0x32) that "
-                       "have no data; pass --project-context=<project.yaze>");
+    formatter.AddField(
+        "warning",
+        "Room objects are missing project data. Check --project-context, "
+        "the custom objects folder, and the project's object mappings.");
   }
   formatter.BeginArray("slots");
   for (size_t slot = 0; slot < result.graphics_sheets.size(); ++slot) {

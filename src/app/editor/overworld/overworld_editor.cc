@@ -6,6 +6,10 @@
 #include "app/editor/graphics/resolved_graphics_context_view.h"
 #include "app/editor/overworld/focused_palette_target.h"
 #include "app/editor/overworld/formation_binding.h"
+#include "app/editor/overworld/entity/fly_location_layer.h"
+#include "app/editor/overworld/ui/navigation/oosv_panel.h"
+#include "app/editor/overworld/surface_tile_usage.h"
+#include "app/editor/overworld/surface_binding.h"
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/overworld_map_status.h"
 #include "app/editor/overworld/pencil_link.h"
@@ -417,6 +421,19 @@ void OverworldEditor::Initialize() {
   // Initialize OverworldSidebar
   sidebar_ = std::make_unique<OverworldSidebar>(&overworld_, rom_,
                                                 map_properties_system_.get());
+
+  sidebar_->open_subscreen = [this](std::shared_ptr<OosvPanel> panel) {
+    if (!panel || MinishActive() || is_lyra_preview() || catalog_drop_.active)
+      return;
+    SuspendCanvasInteraction();
+    if (canvas_renderer_)
+      canvas_renderer_->annotation_tool().Stop();
+    ResetSurfaceSketch();
+    panel->SetWeatherSymbols(MakeFlySymbolLookup(TerrainProject()));
+    ++selection_revision_;
+    subscreen_workspace_ = std::move(panel);
+    sidebar_->subscreen_in_workspace = true;
+  };
 
   // Initialize OverworldEntityRenderer for entity visualization
   entity_renderer_ =
@@ -1327,7 +1344,7 @@ absl::Status OverworldEditor::Load() {
   tile16_editor_.set_palette(palette_);
   tile16_editor_.SetRom(rom_);
   tile16_editor_.set_on_current_tile_changed(
-      [this](int id) { current_tile16_ = id; });
+      [this](int id) { set_current_tile16(id); });
   tile16_editor_.SetOpenGraphicsForQuadrant(
       [this](int tile16_id, int quadrant) {
         return OpenGraphicsForTile16Quadrant(tile16_id, quadrant);
@@ -1750,6 +1767,49 @@ absl::Status OverworldEditor::Update() {
   return absl::OkStatus();
 }
 
+void OverworldEditor::ResetSurfaceSketch() {
+  // A view switch can precede the first toolbar frame of this drag.
+  if (PlanningArt() && ImGui::GetCurrentContext() && ImGui::GetDragDropPayload())
+    catalog_drop_.drawing_press =
+        ImGui::GetIO().MouseClickedTime[ImGuiMouseButton_Left];
+  catalog_drop_.PauseSketch();
+}
+
+void OverworldEditor::CloseSubscreenWorkspace() {
+  if (!subscreen_workspace_)
+    return;
+  subscreen_workspace_->Suspend();
+  subscreen_workspace_.reset();
+  if (sidebar_)
+    sidebar_->subscreen_in_workspace = false;
+  ResetSurfaceSketch();
+}
+
+absl::Status OverworldEditor::ResolveSubscreenPlan(
+    plan_art::SurfacePlane& out, std::string* assignment) {
+  if (!subscreen_workspace_ || !rom_ || MinishActive() || is_lyra_preview())
+    return absl::FailedPreconditionError("Return to the subscreen first");
+  ASSIGN_OR_RETURN(out, subscreen_workspace_->ResolvePlane(
+                            overworld_, *rom_, current_map_, assignment));
+  return absl::OkStatus();
+}
+
+void OverworldEditor::DrawSubscreenWorkspace() {
+  if (!rom_ || !rom_->is_loaded() || !overworld_.is_loaded() ||
+      is_lyra_preview() || MinishActive() ||
+      !sidebar_ || !sidebar_->subscreen_in_workspace) {
+    CloseSubscreenWorkspace();
+    return;
+  }
+  if (ImGui::Button("Back to terrain")) {
+    CloseSubscreenWorkspace();
+    return;
+  }
+  ImGui::PushID("SubscreenWorkspace");
+  subscreen_workspace_->Draw(overworld_, *rom_, current_map_, this);
+  ImGui::PopID();
+}
+
 void OverworldEditor::DrawOverworldCanvas() {
   NormalizeCurrentSelectionState();
 
@@ -1819,6 +1879,7 @@ void OverworldEditor::FocusLyraTerrain() {
 }
 
 bool OverworldEditor::NormalizeCurrentSelectionState() {
+  const int previous_map = current_map_;
   bool changed = false;
   if (overworld_.is_lyra_preview()) {
     const int normalized =
@@ -1853,6 +1914,8 @@ bool OverworldEditor::NormalizeCurrentSelectionState() {
     current_parent_ = current_map_;
   }
 
+  if (previous_map != current_map_)
+    ++selection_revision_;
   if (changed) {
     LOG_WARN("OverworldEditor",
              "Normalized stale overworld selection to world=%d map=%d",
@@ -1884,6 +1947,8 @@ void OverworldEditor::SelectMapForEditing(int map_id, bool respect_pin) {
   if (!project_terrain && !map) {
     return;
   }
+  if (current_map_ != map_id)
+    ++selection_revision_;
   if (overworld_.is_lyra_preview()) {
     current_map_ = map_id;
     current_world_ = OverworldCanvasLayout::WorldForMap(map_id);
@@ -3184,6 +3249,18 @@ absl::Status OverworldEditor::EditVanillaAreaGfxGroupSlot(int area_gfx_id,
 }
 
 absl::Status OverworldEditor::Undo() {
+  if (subscreen_workspace_) {
+    if (!PlanningArt())
+      return absl::FailedPreconditionError("Use the draft history on the subscreen");
+    plan_art::SurfacePlane plane{};
+    RETURN_IF_ERROR(ResolveSubscreenPlan(plane));
+    return StepSketchHistory(false, &plane.target);
+  }
+  if (PlanningArt() && MinishActive()) {
+    plan_art::SurfacePlane plane{};
+    RETURN_IF_ERROR(ResolveMinishPlan(plane));
+    return StepSketchHistory(false, &plane.target);
+  }
   if (PlanningArt())
     return StepSketchHistory(/*redo=*/false);
   if (tile_painting_ && tile_painting_->HasPendingDestinationStamp())
@@ -3215,6 +3292,18 @@ absl::Status OverworldEditor::Undo() {
 }
 
 absl::Status OverworldEditor::Redo() {
+  if (subscreen_workspace_) {
+    if (!PlanningArt())
+      return absl::FailedPreconditionError("Use the draft history on the subscreen");
+    plan_art::SurfacePlane plane{};
+    RETURN_IF_ERROR(ResolveSubscreenPlan(plane));
+    return StepSketchHistory(true, &plane.target);
+  }
+  if (PlanningArt() && MinishActive()) {
+    plan_art::SurfacePlane plane{};
+    RETURN_IF_ERROR(ResolveMinishPlan(plane));
+    return StepSketchHistory(true, &plane.target);
+  }
   if (PlanningArt())
     return StepSketchHistory(/*redo=*/true);
   if (tile_painting_ && tile_painting_->HasPendingDestinationStamp())
@@ -3317,6 +3406,7 @@ absl::Status OverworldEditor::LoadGraphics() {
     event_overlay_erase_tool_ = false;
     overworld_.set_game_state(game_state_);
     RETURN_IF_ERROR(overworld_.LoadLyraTerrainPreview(rom_));
+    ++selection_revision_;
     current_map_ = 0xA0;
     current_world_ = 2;
     overworld_.set_current_map(current_map_);
@@ -3664,8 +3754,336 @@ absl::Status OverworldEditor::CommitGraphicsPreviewTile(
   return refreshed;
 }
 
+void OverworldEditor::AttachSurfaceUsers(GraphicsEditContext& context) {
+  const auto resolve = context.resolve_live_source;
+  const auto sheet = context.targets.front().sheet_id;
+  const auto tile = context.targets.front().tile_index;
+  context.render_staged_preview =
+      [this, resolve, sheet, tile](const std::map<uint16_t, std::vector<uint8_t>>& staged)
+          -> absl::StatusOr<usage_preview::PreviewImage> {
+    GraphicsEditContext fresh;
+    RETURN_IF_ERROR(resolve(fresh));
+    if (fresh.targets.size() != 1 || fresh.targets.front().sheet_id != sheet ||
+        fresh.targets.front().tile_index != tile)
+      return absl::FailedPreconditionError("Source tile changed. Pick again.");
+    if (subscreen_workspace_) {
+      plan_art::SurfacePlane layer{};
+      RETURN_IF_ERROR(ResolveSubscreenPlan(layer));
+      const auto* map = overworld_.overworld_map(current_map_);
+      if (!map || map->SourceSheetsChanged())
+        return absl::FailedPreconditionError("Refresh the host graphics first.");
+      auto copy = std::make_unique<zelda3::OverworldMap>(*map);
+      auto defs = overworld_.Tiles16ForMap(current_map_);
+      return surface_usage::StageLayer(*copy, std::move(defs), layer,
+                                       fresh.targets.front(), staged);
+    }
+    ASSIGN_OR_RETURN(auto copy, ResolveMinishGraphics());
+    ASSIGN_OR_RETURN(auto layer, plan_art::BindMinishPage(
+        *minish_, copy, overworld_.tiles16()));
+    return surface_usage::StageLayer(copy, overworld_.tiles16(), layer,
+                                     fresh.targets.front(), staged);
+  };
+  context.query_tile_users =
+      [this, resolve, sheet, tile](std::optional<zelda3::GfxSheetWindowWorld> plane)
+      -> absl::StatusOr<std::string> {
+    GraphicsEditContext fresh;
+    RETURN_IF_ERROR(resolve(fresh));
+    if (fresh.targets.size() != 1 || fresh.targets.front().sheet_id != sheet ||
+        fresh.targets.front().tile_index != tile)
+      return absl::FailedPreconditionError("Tile changed. Reopen from its map.");
+    if (!game_data_)
+      return absl::FailedPreconditionError("No active graphics project");
+    const surface_usage::SourceWorlds sources(game_data_->gfx_sheet_source,
+                                              sheet, plane);
+    surface_usage::Report report;
+    if (subscreen_workspace_) {
+      plan_art::SurfacePlane layer{};
+      RETURN_IF_ERROR(ResolveSubscreenPlan(layer));
+      const auto* map = overworld_.overworld_map(current_map_);
+      if (!map || map->SourceSheetsChanged())
+        return absl::FailedPreconditionError("Refresh the host graphics first.");
+      report.Add(absl::StrFormat("Layer $%02X on $%02X", layer.target.source,
+                                 current_map_),
+                 surface_usage::Count(*map, overworld_.Tiles16ForMap(current_map_),
+                                      layer.tiles, sheet, tile, false));
+    }
+    for (int id = 0; id < overworld_.materialized_map_count(); ++id) {
+      if (!sources.Includes(game_data_->OverworldMapWindowWorld(id)))
+        continue;
+      const auto* map = overworld_.overworld_map(id);
+      if (!map || !map->is_built() || map->game_data() != game_data_ ||
+          map->SourceSheetsChanged() || map->game_state() != game_state_) {
+        ++report.skipped;
+        continue;
+      }
+      const auto& grid = overworld_.GetMapTiles(zelda3::WorldForOverworldMap(id));
+      const size_t x = (id & 7) * 32, y = ((id & 63) / 8) * 32;
+      std::array<uint16_t, 1024> cells{};
+      bool complete = grid.size() >= x + 32;
+      for (size_t dx = 0; complete && dx < 32; ++dx) {
+        const auto& column = grid[x + dx];
+        complete = column.size() >= y + 32;
+        if (complete)
+          for (size_t dy = 0; dy < 32; ++dy)
+            cells[dy * 32 + dx] = column[y + dy];
+      }
+      if (!complete) {
+        ++report.skipped;
+        continue;
+      }
+      report.Add(absl::StrFormat("Map $%02X", id),
+                 surface_usage::Count(*map, overworld_.Tiles16ForMap(id),
+                                      cells, sheet, tile, false));
+    }
+    if (minish_ && minish_status_.ok() &&
+        sources.Includes(zelda3::GfxSheetWindowWorld::kMinish)) {
+      for (int i = 0; i < MinishTerrain::kCount; ++i) {
+        const auto* page = minish_->PageAt(i);
+        if (!page)
+          continue;
+        const auto map = ResolveMinishLook(page->look);
+        if (!map.ok()) {
+          ++report.skipped;
+          continue;
+        }
+        report.Add(absl::StrFormat("Minish $%02X", zelda3::kMinishFirstArea + i),
+                   surface_usage::Count(*map, overworld_.tiles16(),
+                                        page->tiles, sheet, tile, true));
+      }
+    }
+    return sources.Warning() + report.Describe(sheet, tile);
+  };
+}
+
+absl::Status OverworldEditor::OpenSubscreenGraphics(
+    const plan_art::Surface& expected, int cell, int quadrant) {
+  auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
+  if (!manager || manager->GetCurrentSessionId() != dependencies_.session_id ||
+      !subscreen_workspace_ || PlanningArt() || cell < 0 || cell >= 1024 ||
+      (expected.kind != plan_art::Surface::Kind::kRelocated &&
+       expected.kind != plan_art::Surface::Kind::kLegacy))
+    return absl::FailedPreconditionError("Choose a subscreen quadrant first");
+  if (!game_data_)
+    return absl::FailedPreconditionError("No active graphics project");
+  const auto world = game_data_->OverworldMapWindowWorld(current_map_);
+  if (!world)
+    return absl::FailedPreconditionError("Unknown host graphics world");
+  RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
+  auto* set = manager->GetCurrentEditorSet();
+  auto* graphics = set ? set->GetGraphicsEditor() : nullptr;
+  if (!graphics)
+    return absl::FailedPreconditionError("Graphics editor is unavailable");
+  if (!palette_history_link_)
+    palette_history_link_ = std::make_shared<PaletteHistoryLink>();
+  const std::weak_ptr<void> lifetime = palette_history_link_;
+  const std::weak_ptr<OosvPanel> panel = subscreen_workspace_;
+  const auto* owner = game_data_;
+  std::string assignment;
+  plan_art::SurfacePlane opened{};
+  RETURN_IF_ERROR(ResolveSubscreenPlan(opened, &assignment));
+  if (opened.target != expected || assignment.empty())
+    return absl::FailedPreconditionError("Layer changed before opening Graphics");
+  const auto resolve_layer = [this, owner, manager, lifetime, panel, expected,
+                              cell, world, quadrant, assignment](
+      GraphicsEditContext& fresh, bool history) -> absl::Status {
+    if (lifetime.expired() || panel.expired() || panel.lock() != subscreen_workspace_ ||
+        game_data_ != owner || current_map_ != expected.page ||
+        manager->GetCurrentSessionId() != dependencies_.session_id)
+      return absl::FailedPreconditionError("Subscreen session changed");
+    const auto* host = overworld_.overworld_map(current_map_);
+    if (!host || owner->OverworldMapWindowWorld(current_map_) != world)
+      return absl::FailedPreconditionError("Host graphics world changed");
+    if (host->SourceSheetsChanged()) {
+      if (!history)
+        return absl::FailedPreconditionError("Refresh the host graphics first");
+      auto check = std::make_unique<zelda3::OverworldMap>(*host);
+      check->LoadAreaGraphics();
+      for (int slot = 0; slot < 8; ++slot)
+        if (check->static_graphics(slot) != host->static_graphics(slot) ||
+            check->GraphicsSlotHasSource(slot) != host->GraphicsSlotHasSource(slot))
+          return absl::FailedPreconditionError("Host sheet assignment changed");
+      if (check->animated_sheet() != host->animated_sheet())
+        return absl::FailedPreconditionError("Host animation changed");
+    }
+    plan_art::SurfacePlane plane{};
+    std::string current;
+    RETURN_IF_ERROR(ResolveSubscreenPlan(plane, history ? &current : nullptr));
+    if (!plane.Ready() || plane.target.kind != expected.kind ||
+        (history ? current != assignment : plane.target != expected))
+      return absl::FailedPreconditionError("Subscreen changed. Pick again.");
+    const auto definitions = overworld_.Tiles16ForMap(current_map_);
+    const int tile = plane.tiles[cell];
+    if (tile < 0 || static_cast<size_t>(tile) >= definitions.size())
+      return absl::OutOfRangeError("Missing subscreen Tile16");
+    ASSIGN_OR_RETURN(fresh, MakeSubscreenGraphicsContext(
+        *overworld_.overworld_map(current_map_), definitions[tile],
+        expected.source, expected.background, tile, quadrant, owner));
+    if (expected.kind == plan_art::Surface::Kind::kLegacy) {
+      fresh.resolved.surface = "legacy";
+      fresh.label = "Shared screen / " + fresh.label;
+      fresh.nav_summary = fresh.label;
+    }
+    return absl::OkStatus();
+  };
+  const auto resolve = [resolve_layer](GraphicsEditContext& fresh) {
+    return resolve_layer(fresh, false);
+  };
+  GraphicsEditContext context;
+  RETURN_IF_ERROR(resolve(context));
+  context.resolve_live_source = resolve;
+  context.resolve_history_source = [resolve_layer](GraphicsEditContext& fresh) {
+    return resolve_layer(fresh, true);
+  };
+  AttachSurfaceUsers(context);
+  context.refresh_palettes = [resolve](GraphicsEditContext& active) -> absl::Status {
+    GraphicsEditContext fresh;
+    RETURN_IF_ERROR(resolve(fresh));
+    return UpdateGraphicsContextPalettes(active, std::move(fresh));
+  };
+  // Navigation alone must still work after a legitimate sheet edit.
+  // Only the live resolver above can authorize using a previous art target.
+  const plan_art::SubscreenPick opened_pick{expected, cell, quadrant, assignment};
+  context.return_to_source = [this, manager, lifetime, panel, opened_pick,
+                              resolve_layer, project = TerrainProject()] {
+    if (lifetime.expired() ||
+        manager->GetCurrentSessionId() != dependencies_.session_id)
+      return;
+    const auto source = panel.lock();
+    if (!source || source != subscreen_workspace_ || TerrainProject() != project ||
+        !source->HasSelection(opened_pick)) {
+      if (dependencies_.toast_manager)
+        dependencies_.toast_manager->Show(
+            "Subscreen selection changed. Reopen Graphics from the new pick.",
+            ToastType::kWarning);
+      return;
+    }
+    // Revalidate the entire page and its physical sheet mapping, including
+    // changed-but-not-yet-rendered host assignments. Do not restore a stale
+    // cursor onto different artwork at the same host and overlay number.
+    GraphicsEditContext fresh;
+    const auto status = resolve_layer(fresh, /*history=*/true);
+    if (!status.ok()) {
+      if (dependencies_.toast_manager)
+        dependencies_.toast_manager->Show(std::string(status.message()),
+                                          ToastType::kWarning);
+      return;
+    }
+    manager->SwitchToEditor(EditorType::kOverworld, true);
+  };
+  RETURN_IF_ERROR(graphics->OpenWorldContext(std::move(context), *world));
+  manager->SwitchToEditor(EditorType::kGraphics, true);
+  return absl::OkStatus();
+}
+
+absl::Status OverworldEditor::OpenMinishGraphics(int tile, int quadrant) {
+  if (!MinishActive() || !minish_ || !minish_->page() || !minish_status_.ok() ||
+      minish_painting_ || tile < 0 || tile >= int(overworld_.tiles16().size()))
+    return absl::FailedPreconditionError("Pick a Minish tile after painting");
+  auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
+  if (!manager || manager->GetCurrentSessionId() != dependencies_.session_id)
+    return absl::FailedPreconditionError("Minish session is not active");
+  RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
+  auto* set = manager->GetCurrentEditorSet();
+  auto* graphics = set ? set->GetGraphicsEditor() : nullptr;
+  if (!graphics)
+    return absl::FailedPreconditionError("Graphics editor is unavailable");
+  const auto* owner = game_data_;
+  const int page = minish_->map_id();
+  const auto* project = TerrainProject();
+  const auto* source_rom = rom_;
+  const auto words = plan_art::PickedTileWords(overworld_.tiles16()[tile]);
+  const auto look = minish_->page()->look;
+  const int phase = game_state_;
+  const auto scroll = minish_canvas_.scrolling();
+  const auto scale = minish_canvas_.GetGlobalScale();
+  const std::weak_ptr<void> lifetime = minish_session_;
+  // One graphics snapshot supplies both the physical pick and its drawing.
+  // Palette-only refreshes may follow a pixel edit without authorizing reuse.
+  const auto resolve = [this, owner, lifetime, manager, page, look, tile,
+                        quadrant, phase, words, project, source_rom](GraphicsEditContext& context,
+                                         plan_art::SurfacePlane* layer,
+                                         std::string* assignment) -> absl::Status {
+    if (lifetime.expired() || game_data_ != owner ||
+        manager->GetCurrentSessionId() != dependencies_.session_id ||
+        TerrainProject() != project || rom_ != source_rom ||
+        !MinishActive() || !minish_ || minish_->map_id() != page ||
+        !minish_->page() || minish_->page()->look != look ||
+        !minish_status_.ok() || minish_painting_ || game_state_ != phase ||
+        tile >= int(overworld_.tiles16().size()) ||
+        plan_art::PickedTileWords(overworld_.tiles16()[tile]) != words)
+      return absl::FailedPreconditionError("Minish page changed. Reopen the source.");
+    ASSIGN_OR_RETURN(auto map, ResolveMinishGraphics());
+    ASSIGN_OR_RETURN(context, MakeMinishGraphicsContext(
+        map, overworld_.tiles16()[tile], page, tile, quadrant, owner));
+    if (layer) {
+      ASSIGN_OR_RETURN(*layer, plan_art::BindMinishPage(
+          *minish_, map, overworld_.tiles16(), assignment));
+    }
+    return absl::OkStatus();
+  };
+  GraphicsEditContext context;
+  plan_art::SurfacePlane baseline{};
+  std::string assignment;
+  RETURN_IF_ERROR(resolve(context, &baseline, &assignment));
+  if (assignment.empty())
+    return absl::FailedPreconditionError("Minish page binding is unavailable");
+  context.resolve_live_source = [resolve, expected = baseline.target](
+      GraphicsEditContext& fresh) -> absl::Status {
+    plan_art::SurfacePlane now{};
+    RETURN_IF_ERROR(resolve(fresh, &now, nullptr));
+    if (now.target != expected)
+      return absl::FailedPreconditionError("Minish layer changed. Reopen the source.");
+    return absl::OkStatus();
+  };
+  context.resolve_history_source = [resolve, assignment](
+      GraphicsEditContext& fresh) -> absl::Status {
+    plan_art::SurfacePlane now{};
+    std::string current;
+    RETURN_IF_ERROR(resolve(fresh, &now, &current));
+    if (current != assignment)
+      return absl::FailedPreconditionError("Minish layer changed. Reopen the source.");
+    return absl::OkStatus();
+  };
+  AttachSurfaceUsers(context);
+  context.refresh_palettes = [resolve](GraphicsEditContext& active) -> absl::Status {
+    GraphicsEditContext fresh;
+    RETURN_IF_ERROR(resolve(fresh, nullptr, nullptr));
+    return UpdateGraphicsContextPalettes(active, std::move(fresh));
+  };
+  context.return_to_source = [this, manager, lifetime, scroll, scale, tile,
+                              quadrant, recheck = context.resolve_history_source] {
+    if (lifetime.expired() ||
+        manager->GetCurrentSessionId() != dependencies_.session_id)
+      return;
+    // A pixel edit may change the rendered digest. Never reselect an old
+    // page over a newer destination, stroke, or changed sheet assignment.
+    GraphicsEditContext fresh;
+    const auto status = recheck(fresh);
+    if (!status.ok()) {
+      if (dependencies_.toast_manager)
+        dependencies_.toast_manager->Show(std::string(status.message()),
+                                          ToastType::kWarning);
+      return;
+    }
+    manager->SwitchToEditor(EditorType::kOverworld, true);
+    minish_fit_ = false;
+    minish_canvas_.SetGlobalScale(scale);
+    minish_canvas_.set_scrolling(scroll);
+    minish_quadrant_ = quadrant;
+    current_tile16_ = tile;
+    minish_atlas_look_.reset();
+  };
+  RETURN_IF_ERROR(graphics->OpenWorldContext(
+      std::move(context), zelda3::GfxSheetWindowWorld::kMinish));
+  minish_atlas_look_.reset();
+  manager->SwitchToEditor(EditorType::kGraphics, true);
+  return absl::OkStatus();
+}
+
 absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     int tile16_id, int quadrant, bool stay_in_overworld) {
+  if (MinishActive())
+    return OpenMinishGraphics(tile16_id, quadrant);
   return OpenGraphicsForTile16QuadrantOnMap(current_map_, tile16_id, quadrant,
                                             stay_in_overworld,
                                             /*navigating=*/false);
@@ -3855,11 +4273,29 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
     }
     return image;
   };
+  // Graphics browsing leaves the source cursor parked. Compare against
+  // that cursor, not the destination of a deliberate navigation step.
+  const auto opened = GraphicsReturnCursor();
+  const auto source_current = [this, owner, opened] {
+    return game_data_ == owner && overworld_.is_loaded() &&
+           opened.StillCurrent(GraphicsReturnCursor());
+  };
   context->return_to_source = [this, lifetime, manager, source_map_id,
-                               tile16_id]() {
+                               tile16_id, opened, source_current]() {
     if (lifetime.expired() ||
         manager->GetCurrentSessionId() != dependencies_.session_id)
       return;
+    if (!source_current() ||
+        !opened.CanReturn(source_map_id, tile16_id,
+                          tile16_editor_.has_pending_changes(),
+                          pending_tile16_selection_after_gfx_.has_value())) {
+      if (dependencies_.toast_manager)
+        dependencies_.toast_manager->Show(
+            "Kept the current Overworld selection. Reopen Graphics from "
+            "the intended tile.",
+            ToastType::kWarning);
+      return;
+    }
     manager->SwitchToEditor(EditorType::kOverworld, true);
     if (current_map_ != source_map_id)
       SelectMapForEditing(source_map_id, false);
@@ -3912,10 +4348,11 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
     };
   }
   context->navigate =
-      [this, owner, source_map_id, tile16_id, quadrant, stay_in_overworld,
+      [this, source_map_id, tile16_id, quadrant, stay_in_overworld,
        preview_row, target, saved_tile, lifetime,
-       uses](const GraphicsNavRequest& request) -> absl::Status {
-    if (lifetime.expired() || game_data_ != owner || !overworld_.is_loaded()) {
+       uses, source_current](const GraphicsNavRequest& request) -> absl::Status {
+    // Never let a palette step or refresh adopt a newer source selection.
+    if (lifetime.expired() || !source_current()) {
       return absl::FailedPreconditionError("Overworld source session changed");
     }
     using Kind = GraphicsNavRequest::Kind;
@@ -3988,7 +4425,7 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
     return absl::FailedPreconditionError("Graphics editor is unavailable");
   }
   auto* gfx_editor = editor_set->GetGraphicsEditor();
-  if (auto world = zelda3::WindowWorldForOverworldMap(source_map_id);
+  if (auto world = game_data_ ? game_data_->OverworldMapWindowWorld(source_map_id) : std::nullopt;
       world.has_value()) {
     gfx_editor->SetOosgEditWorld(*world);
   }
@@ -4095,7 +4532,7 @@ absl::Status OverworldEditor::ApplyFocusedQuadrantPalette(
     SyncLiveProposalsAfterHistory();
     MarkTile16UsageDirty();
   };
-  current_tile16_ = tile16_editor_.current_tile16();
+  set_current_tile16(tile16_editor_.current_tile16());
   // Re-resolve from the now-saved row and drop the preview.
   return OpenGraphicsForTile16QuadrantOnMap(source_map_id, tile16_id, quadrant,
                                             stay_in_overworld,
@@ -4122,7 +4559,7 @@ absl::Status OverworldEditor::OpenSheetInGraphicsEditor(
     return absl::FailedPreconditionError(
         "Return to this session and finish any pending paste first");
   RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
-  if (auto world = zelda3::WindowWorldForOverworldMap(current_map_);
+  if (auto world = game_data_ ? game_data_->OverworldMapWindowWorld(current_map_) : std::nullopt;
       world.has_value()) {
     gfx_editor->SetOosgEditWorld(*world);
   }
@@ -4149,6 +4586,7 @@ void OverworldEditor::RequestTile16Selection(int tile_id) {
     return;
   }
 
+  ++selection_revision_;
   // An explicit pick (even the same tile) replaces the transient brush.
   // The copied payload and saved scratch pages remain available.
   if (selection_brush() || scratch_select_active_) {
@@ -4181,7 +4619,8 @@ void OverworldEditor::RequestTile16Selection(int tile_id) {
 }
 
 absl::Status OverworldEditor::Clear() {
-  catalog_drop_.sketch.reset();
+  ResetSurfaceSketch();
+  catalog_drop_.paused_history.clear();
   catalog_drop_.Clear();  // A reviewed drop never outlives its document.
   ResetMinish();
   GetPencilLink().revoke(this);
@@ -5226,6 +5665,11 @@ bool OverworldEditor::SetVerifiedFormationBrush(
     return fail("Tile painting is unavailable.");
   if (!brush.valid())
     return fail("Formation has no opaque Tile16 cells.");
+  if (ScratchTerrainBlocked())
+    return fail("Finish the Plan Art gesture or review first.");
+  // These canvases do not run the Overworld verified-placement evaluator.
+  if (PlanningArt() && (MinishActive() || subscreen_workspace_))
+    return fail("Select a playable Overworld map for a verified brush.");
   const bool automatic = !family.empty();
   if (automatic && pattern.empty())
     return fail("Choose a named brush.");
@@ -5321,6 +5765,7 @@ bool OverworldEditor::SetVerifiedFormationBrush(
   if (!tile_painting_->verified_brush_active()) {
     return fail("Could not arm the verified brush.");
   }
+  ActivateScratchTerrain();
   if (current_mode == EditingMode::MOUSE) {
     current_mode = EditingMode::DRAW_TILE;
     ow_map_canvas_.SetUsageMode(gui::CanvasUsage::kTilePainting);
@@ -6742,7 +7187,7 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
           RETURN_IF_ERROR(
               manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
           if (const auto world =
-                  zelda3::WindowWorldForOverworldMap(source_map_id);
+                  game_data_ ? game_data_->OverworldMapWindowWorld(source_map_id) : std::nullopt;
               world.has_value()) {
             graphics->SetOosgEditWorld(*world);
           }
@@ -6774,7 +7219,7 @@ uint64_t OverworldEditor::Tile16GraphicsRevision() const {
   if (game_data_ == nullptr) {
     return 0;
   }
-  const auto window_world = zelda3::WindowWorldForOverworldMap(current_map_);
+  const auto window_world = game_data_->OverworldMapWindowWorld(current_map_);
   uint64_t hash = 1469598103934665603ULL;
   constexpr uint64_t kPrime = 1099511628211ULL;
   const auto add = [&](unsigned sheet) {

@@ -44,7 +44,15 @@ namespace yaze::editor {
 
 class OverworldEditorStateTestPeer {
  public:
+  static auto ReturnCursor(const OverworldEditor& e) {
+    return e.GraphicsReturnCursor();
+  }
   static bool Planning(const OverworldEditor& e) { return e.PlanningArt(); }
+  static MinishTerrain* OpenMinish(OverworldEditor& e) {
+    e.EnterMinish();
+    return e.minish_.get();
+  }
+  static void CloseMinish(OverworldEditor& e) { e.LeaveMinish(); }
   static bool ScratchCatalog(OverworldEditor& e) {
     return e.DrawScratchCatalog();
   }
@@ -68,9 +76,23 @@ class OverworldEditorStateTestPeer {
     e.catalog_drop_.active = true;
     e.catalog_drop_.BindPlanReview(std::move(pending));
   }
-  static void PlanTools(OverworldEditor& e) {
+  static void SurfaceCanvas(OverworldEditor& e, const gui::CanvasRuntime& canvas,
+                            const plan_art::SurfacePlane& plane) {
+    e.DrawSurfacePlanCanvas(canvas, plane);
+  }
+  static void PlanTools(OverworldEditor& e,
+                        const plan_art::Surface* target = nullptr) {
     gui::WidgetIdRegistry::Instance().Clear();
-    e.DrawArtPlanTools();
+    // A map frame checks bindings without submitting any controls, even
+    // during a drag, source change, failed save or narrow-pane recovery.
+    const auto cursor = ImGui::GetCursorScreenPos();
+    const auto vertices = ImGui::GetWindowDrawList()->VtxBuffer.Size;
+    e.SyncArtPlan(target);
+    EXPECT_EQ(ImGui::GetCursorScreenPos().x, cursor.x);
+    EXPECT_EQ(ImGui::GetCursorScreenPos().y, cursor.y);
+    EXPECT_EQ(ImGui::GetWindowDrawList()->VtxBuffer.Size, vertices);
+    EXPECT_TRUE(gui::WidgetIdRegistry::Instance().GetAllWidgets().empty());
+    e.DrawArtPlanTools(target);
   }
   static ImVec2 PlanControl(const char* label) {
     for (const auto& [key, widget] :
@@ -238,6 +260,665 @@ struct PlanArtRomControl {
   }
 };
 }  // namespace
+
+TEST(OverworldEditorStateTest, GraphicsReturnRejectsReplacedSelection) {
+  using Peer = OverworldEditorStateTestPeer;
+  Rom rom;
+  OverworldEditor editor(&rom);
+  zelda3::OverworldModelTestPeer::InitializeMapSlots(Peer::World(editor), 128);
+  Peer::InitEditorPaintingForTest(editor);
+  const auto cursor = [&] { return Peer::ReturnCursor(editor); };
+  editor.set_current_map(0);
+  editor.set_current_tile16(editor.tile16_editor().current_tile16());
+  const auto start = cursor();
+  ASSERT_EQ(start.map, 0);
+  EXPECT_TRUE(start.StillCurrent(cursor()));
+  EXPECT_TRUE(start.CanReturn(1, 7, false, false));
+  EXPECT_FALSE(start.CanReturn(1, 7, true, false));
+  EXPECT_FALSE(start.CanReturn(1, 7, false, true));
+  EXPECT_TRUE(start.CanReturn(0, start.tile, true, false));
+
+  editor.set_current_map(1);
+  ASSERT_EQ(cursor().map, 1);
+  editor.set_current_map(0);
+  ASSERT_EQ(cursor().map, start.map);
+  EXPECT_FALSE(start.StillCurrent(cursor()));
+  const auto back = cursor();
+  editor.set_current_tile16(start.tile + 1);
+  editor.set_current_tile16(start.tile);
+  EXPECT_FALSE(back.StillCurrent(cursor()));
+
+  const auto empty = cursor();
+  const TileBrush stamp{2, 1, {3, 4}};
+  editor.SetSelectionBrush(stamp);
+  const auto first = cursor();
+  ASSERT_NE(first.active_brush, 0u);
+  EXPECT_TRUE(first.StillCurrent(cursor()));
+  EXPECT_FALSE(first.CanReturn(1, 7, false, false));
+  editor.SetSelectionBrush(stamp);
+  EXPECT_FALSE(first.StillCurrent(cursor()));
+  ASSERT_NE(editor.selection_brush(), nullptr);
+  EXPECT_EQ(editor.selection_brush()->tile_ids, stamp.tile_ids);
+  const auto reloaded = cursor();
+  editor.SetSelectionBrush(TileBrush{1, 2, {3, 4}});
+  EXPECT_FALSE(reloaded.StillCurrent(cursor()));
+  ASSERT_NE(editor.selection_brush(), nullptr);
+  EXPECT_EQ(editor.selection_brush()->height, 2);
+  editor.ClearSelectionBrush();
+  EXPECT_EQ(cursor().active_brush, 0u);
+  EXPECT_FALSE(empty.StillCurrent(cursor()));
+}
+
+TEST(OverworldEditorStateTest, MinishMenuFollowsTerrainHistory) {
+  using Peer = OverworldEditorStateTestPeer;
+  project::YazeProject project;
+  project.name = "Draft";
+  project.filepath = "draft.yaze";
+  ASSERT_TRUE(project.hack_manifest.LoadFromString(
+      R"({"manifest_version":3,"hack_name":"Oracle of Secrets"})").ok());
+  project::ApplyCapabilityTier(project::ProjectCapabilityTier::kYazeExpanded,
+                               &project.feature_flags);
+  PlanArtRomControl control;
+  ASSERT_NO_FATAL_FAILURE(control.Load());
+  auto data = std::make_unique<zelda3::GameData>();
+  OverworldEditor editor(&control.rom);
+  editor.SetProjectContextProvider([&] { return &project; });
+  auto& model = Peer::World(editor);
+  zelda3::OverworldModelTestPeer::InitializeMapSlots(model, 128);
+  Peer::InitEditorPaintingForTest(editor);
+  Peer::AttachGameData(editor, data.get());
+  auto* draft = Peer::OpenMinish(editor);
+  ASSERT_TRUE(editor.IsMinishWorldActive());
+  ASSERT_NE(draft, nullptr);
+  draft->Create({});
+  ASSERT_TRUE(editor.CanUndo());
+  EXPECT_EQ(editor.GetUndoDescription(), "Create Minish page");
+  ASSERT_TRUE(editor.Undo().ok());
+  EXPECT_EQ(draft->page(), nullptr);
+  ASSERT_TRUE(editor.CanRedo());
+  EXPECT_EQ(editor.GetRedoDescription(), "Create Minish page");
+  ASSERT_TRUE(editor.Redo().ok());
+  ASSERT_NE(draft->page(), nullptr);
+  draft->Paint(0, 0, {1, 1, {33}});
+  EXPECT_EQ(editor.GetUndoDescription(), "Paint Minish terrain");
+  ASSERT_TRUE(editor.Undo().ok());
+  ASSERT_TRUE(editor.CanRedo());
+  draft->Paint(0, 0, {1, 1, {34}});
+  EXPECT_FALSE(editor.CanRedo());
+  EXPECT_TRUE(editor.GetRedoDescription().empty());
+  ASSERT_TRUE(editor.Undo().ok());
+  ASSERT_TRUE(editor.Undo().ok());
+  Peer::CloseMinish(editor);
+  EXPECT_FALSE(editor.CanRedo());
+  Peer::SeedTerrainHistory(editor);
+  ASSERT_TRUE(editor.CanUndo());
+  const auto ordinary = editor.GetUndoDescription();
+  ASSERT_EQ(Peer::OpenMinish(editor), draft);
+  EXPECT_FALSE(editor.CanUndo());
+  EXPECT_TRUE(editor.GetUndoDescription().empty());
+  EXPECT_TRUE(editor.CanRedo());
+  Peer::CloseMinish(editor);
+  EXPECT_TRUE(editor.CanUndo());
+  EXPECT_EQ(editor.GetUndoDescription(), ordinary);
+  EXPECT_EQ(model.GetMapTiles(0)[42][3], 0x123);
+  control.Check(editor, false);
+}
+
+TEST(OverworldEditorStateTest, PlanArtSurfaceDropCompareAndSwitch) {
+  const char* source = std::getenv("YAZE_TEST_PLAN_ART_CATALOG");
+  if (!source || !*source)
+    GTEST_SKIP() << "No private gate catalog";
+  namespace fs = std::filesystem;
+  const auto root = fs::temp_directory_path() /
+      ("yaze-surface-" + std::to_string(
+          std::chrono::steady_clock::now().time_since_epoch().count()));
+  ASSERT_TRUE(fs::create_directory(root));
+  struct Cleanup {
+    fs::path root;
+    ImGuiContext* previous;
+    ImGuiContext* context;
+    ~Cleanup() {
+      ImGui::DestroyContext(context);
+      ImGui::SetCurrentContext(previous);
+      std::error_code ec;
+      fs::remove_all(root, ec);
+    }
+  } cleanup{root, ImGui::GetCurrentContext(), ImGui::CreateContext()};
+  ImGui::SetCurrentContext(cleanup.context);
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = {1600, 900};
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures |
+                     ImGuiBackendFlags_RendererHasVtxOffset;
+  io.ConfigInputTrickleEventQueue = false;
+  ImGui::GetStyle().FontScaleMain = 1.15f;
+  project::YazeProject project;
+  project.filepath = (root / "project.yaze").string();
+  project.art_catalog_file = source;
+  PlanArtRomControl control;
+  ASSERT_NO_FATAL_FAILURE(control.Load());
+  OverworldEditor editor(&control.rom);
+  editor.SetProjectContextProvider([&] { return &project; });
+  using Peer = OverworldEditorStateTestPeer;
+  auto& model = Peer::World(editor);
+  zelda3::OverworldModelTestPeer::InitializeMapSlots(model, 160);
+  Peer::InitEditorPaintingForTest(editor);
+  const auto grid = model.GetMapTiles(0);
+  using Kind = plan_art::Surface::Kind;
+  // One fixture directory for each independent process pair. Only the
+  // writer creates output. The reader works on a throwaway copy.
+  const auto* output = std::getenv("YAZE_TEST_SURFACE_RETAIN");
+  const auto* input = std::getenv("YAZE_TEST_SURFACE_REOPEN");
+  const auto* external = std::getenv("YAZE_TEST_SURFACE_SHELF");
+  ASSERT_FALSE(input && output);
+  const bool paired = input || output;
+  if (paired) {
+    ASSERT_TRUE(external && fs::is_regular_file(external));
+    ASSERT_TRUE(fs::path(external).is_absolute());
+    ASSERT_TRUE(fs::path(input ? input : output).is_absolute());
+    if (output)
+      ASSERT_TRUE(fs::create_directory(output));
+  }
+  const bool collision = std::getenv("YAZE_TEST_SAME_ID") != nullptr;
+  const bool minish_pair = std::getenv("YAZE_TEST_MINISH_PAIR") != nullptr;
+  ASSERT_FALSE(collision && minish_pair);
+  const bool with_playable = collision || minish_pair;
+  if (with_playable)
+    ASSERT_TRUE(paired);
+  for (int page : {0xc0, collision ? 0x94 : 0x04}) {
+    if ((collision && page == 0xc0) || (minish_pair && page != 0xc0))
+      continue;
+    const int gx = page % 8 * 32 + 3;
+    const int gy = page % 64 / 8 * 32 + 2;
+    if (collision)
+      model.GetMapTiles(2).at(gx).at(gy) = 0x123;
+    const auto special = model.GetMapTiles(2);
+    const auto* which = std::getenv("YAZE_TEST_SURFACE_TARGET");
+    if (input) {
+      ASSERT_TRUE(which && (std::string_view(which) == "minish" ||
+                            std::string_view(which) == "overlay"));
+      if (std::string_view(which) != (page == 0xc0 ? "minish" : "overlay"))
+        continue;
+    }
+    const float width = page == 0xc0 ? 320.f : 900.f;
+    plan_art::SurfacePlane plane{
+        {page == 0xc0 ? Kind::kMinish : Kind::kRelocated, page, page,
+         false, false, std::string(64, 'a')},
+        std::vector<int>(1024, 17), 4, {8, 23}};
+    plane.tiles[2 * 32 + 3] = 101;
+    const auto tiles = plane.tiles;
+    const auto dark = model.GetMapTiles(1);
+    const auto check_terrain = [&]() {
+      EXPECT_EQ(plane.tiles, tiles);
+      EXPECT_EQ(model.GetMapTiles(0), grid);
+      EXPECT_EQ(model.GetMapTiles(1), dark);
+      EXPECT_EQ(model.GetMapTiles(2), special);
+      control.Check(editor, false);
+    };
+    const std::string key = page == 0xc0 ? "minish" : "overlay";
+    const auto filename = key + ".json";
+    plan_art::Store saved;
+    const auto reload = [&]() {
+      return saved.LoadSurface(root, core::ProposalQueueDirectory(project),
+                               plane.target).ok();
+    };
+    ASSERT_TRUE(reload());
+    ASSERT_EQ(saved.revision(), 0u);
+    if (input) {
+      ASSERT_TRUE(fs::create_directories(saved.path().parent_path()));
+      ASSERT_TRUE(fs::copy_file(fs::path(input) / filename, saved.path()));
+      ASSERT_TRUE(reload());
+    }
+    const CatalogTileBrowserState* drag_shelf = nullptr;
+    std::string ink;
+    constexpr char garden[] =
+        "mc.extra.sprites-seph-mc-style-minish-garden.p00_1";
+    constexpr char second[] =
+        "mc.gh.github-minish-pack-data-tilesets-out.p00_2";
+    bool ordinary = false;
+    bool light_control = minish_pair;
+    const auto frame = [&](ImVec2 mouse, bool down) {
+      io.AddMousePosEvent(mouse.x, mouse.y);
+      io.AddMouseButtonEvent(0, down);
+      ImGui::NewFrame();
+      ImGui::SetNextWindowPos({0, 0});
+      ImGui::SetNextWindowSize({width, 800});
+      ImGui::Begin("Plan tools", nullptr, ImGuiWindowFlags_NoDecoration);
+      Peer::PlanTools(editor, ordinary ? nullptr : &plane.target);
+      ImGui::End();
+      ImGui::SetNextWindowPos({920, 0});
+      ImGui::SetNextWindowSize({650, 800});
+      ImGui::Begin("Surface", nullptr, ImGuiWindowFlags_NoDecoration);
+      ImGui::Button("Drag Crop", {128, 32});
+      gui::BeginCatalogArtDragSource(
+          drag_shelf ? external : source, drag_shelf ? second : garden,
+          drag_shelf ? 0 : 16, 0, drag_shelf ? 32 : 16, 16,
+          drag_shelf ? 3 : 4, drag_shelf);
+      ImGui::SetCursorScreenPos({940, 100});
+      ImGui::InvisibleButton("Drawing target", {512, 512});
+      gui::CanvasRuntime canvas;
+      canvas.canvas_p0 = {940, 100};
+      canvas.scrolling = {-16, -16};
+      canvas.canvas_sz = {512, 512};
+      canvas.scale = 1.f;
+      canvas.draw_list = ImGui::GetWindowDrawList();
+      const int start = canvas.draw_list->VtxBuffer.Size;
+      if (ordinary && light_control) {
+        canvas.canvas_sz = {4096, 4096};
+        canvas.hovered = ImGui::IsItemHovered();
+        if (Peer::Planning(editor))
+          Peer::DrawPlan(editor, canvas, 0);
+      } else if (ordinary && collision) {
+        canvas.scrolling.x -= (page % 8) * 512.f;
+        canvas.scrolling.y -= (page % 64 / 8) * 512.f;
+        canvas.canvas_sz = {4096, 4096};
+        canvas.hovered = ImGui::IsItemHovered();
+        // SyncArtPlan pauses the previous document on a target switch.
+        // Match the normal and split renderers before accessing its sketch.
+        if (Peer::Planning(editor))
+          Peer::DrawPlan(editor, canvas, 2);
+      } else if (ordinary)
+        editor.AcceptCatalogArtDrop(canvas, OverworldCanvasLayout(
+            OverworldCanvasLayoutMode::kSingleWorld));
+      else
+        Peer::SurfaceCanvas(editor, canvas, plane);
+      const int count = canvas.draw_list->VtxBuffer.Size - start;
+      ink.clear();
+      for (int i = start; i < start + count; ++i) {
+        const auto& vertex = canvas.draw_list->VtxBuffer[i];
+        if (((vertex.col >> IM_COL32_A_SHIFT) & 255) != 192)
+          continue;
+        ink.append(reinterpret_cast<const char*>(&vertex.pos.x), sizeof(float));
+        ink.append(reinterpret_cast<const char*>(&vertex.pos.y), sizeof(float));
+        ink.append(reinterpret_cast<const char*>(&vertex.col), sizeof(ImU32));
+      }
+      ImGui::End();
+      ImGui::Render();
+      return count;
+    };
+    const ImVec2 button{960, 22}, site{980, 124};
+    const auto click = [&](const char* label) {
+      frame(button, false);
+      const auto pos = Peer::PlanControl(label);
+      frame(pos, true);
+      frame(pos, false);
+    };
+    frame(button, false);
+    click("Plan Art");
+    ASSERT_TRUE(Peer::Planning(editor));
+    const auto start_drag = [&]() {
+      frame(button, false);
+      frame(button, true);
+      frame(site, true);
+      return frame(site, true);
+    };
+    // Pair $94 with its relocated layer or $00 with Minish $C0 at shared
+    // coordinates. Save a distinct crop on the playable screen, then check
+    // both files in a fresh process with the other document present.
+    const auto check_playable = [&]() {
+      plan_art::Store playable;
+      const auto reload_playable = [&]() {
+        return playable.Load(root, core::ProposalQueueDirectory(project)).ok();
+      };
+      ASSERT_TRUE(reload_playable());
+      ASSERT_NE(playable.path(), saved.path());
+      ASSERT_TRUE(saved.CheckSaved(4).ok());
+      if (input) {
+        fs::create_directories(playable.path().parent_path());
+        ASSERT_TRUE(fs::copy_file(fs::path(input) / "playable.json",
+                                  playable.path()));
+      }
+      ordinary = true;
+      frame(button, false);
+      if (!Peer::Planning(editor))
+        click("Plan Art");
+      ASSERT_TRUE(Peer::Planning(editor));
+      if (output) {
+        ASSERT_GT(start_drag(), 0);
+        frame(site, false);
+        frame(button, false);
+        ASSERT_TRUE(reload_playable());
+        ASSERT_EQ(playable.placements().size(), 1u);
+        click("Undo sketch");
+        ASSERT_TRUE(reload_playable());
+        ASSERT_TRUE(playable.placements().empty());
+        click("Redo sketch");
+      }
+      frame(button, false);
+      ASSERT_TRUE(reload_playable());
+      ASSERT_EQ(playable.placements().size(), 1u);
+      const auto& mark = playable.placements().front();
+      EXPECT_FALSE(mark.surface.has_value());
+      EXPECT_EQ(mark.map_id, minish_pair ? 0 : page);
+      EXPECT_EQ(mark.x, 3);
+      EXPECT_EQ(mark.y, 2);
+      EXPECT_EQ(mark.asset_id, garden);
+      EXPECT_EQ(mark.before, std::vector<int>{minish_pair ? 0 : 0x123});
+      ASSERT_FALSE(ink.empty());
+      RecordProperty("playable_ink", core::ComputeSourceArtifactSha256(ink));
+      const auto hash = playable.SavedDigest(playable.revision());
+      ASSERT_TRUE(hash.ok());
+      RecordProperty("playable_plan", *hash);
+      EXPECT_TRUE(saved.CheckSaved(4).ok());
+      EXPECT_EQ(model.GetMapTiles(2), special);
+      EXPECT_EQ(plane.tiles, tiles);
+      if (output)
+        ASSERT_TRUE(fs::copy_file(playable.path(),
+                                  fs::path(output) / "playable.json"));
+      ordinary = false;
+      frame(button, false);
+      if (!Peer::Planning(editor))
+        click("Plan Art");
+      frame(button, false);
+      EXPECT_TRUE(Peer::Planning(editor));
+      EXPECT_TRUE(playable.CheckSaved(playable.revision()).ok());
+      EXPECT_TRUE(saved.CheckSaved(4).ok());
+      control.Check(editor, false);
+    };
+    const auto evidence = [&]() {
+      ASSERT_EQ(saved.placements().size(), 2u);
+      ASSERT_EQ(saved.revision(), 4u);
+      const auto& lower = saved.placements()[0];
+      const auto& upper = saved.placements()[1];
+      EXPECT_EQ(lower.asset_id, garden);
+      EXPECT_EQ(upper.asset_id, second);
+      EXPECT_EQ(upper.catalog_path, external);
+      EXPECT_NE(lower.id, upper.id);
+      EXPECT_EQ(lower.before, std::vector<int>{101});
+      EXPECT_EQ(upper.before, (std::vector<int>{101, 17}));
+      for (const auto& row : saved.placements()) {
+        EXPECT_EQ(row.surface, plane.target);
+        EXPECT_EQ(row.x, 3);
+        EXPECT_EQ(row.y, 2);
+        EXPECT_EQ(row.palette, plane.palette);
+        EXPECT_EQ(row.sheets, plane.sheets);
+      }
+      const auto digest = saved.SavedDigest(4);
+      ASSERT_TRUE(digest.ok());
+      ASSERT_FALSE(ink.empty());
+      // Validate the receipt against this specific saved drawing on both
+      // sides of a process boundary. The on-screen label alone is ambiguous.
+      const auto brief = saved.SurfaceBrief(plane);
+      ASSERT_TRUE(brief.ok()) << brief.status();
+      const auto receipt = nlohmann::json::parse(*brief, nullptr, false);
+      const nlohmann::json expected = {
+          {"schema", "yaze.surface_brief.v1"},
+          {"revision", 4},
+          {"count", 2},
+          {"plan_sha256", *digest},
+          {"surface", plane.target.Identity()},
+          {"palette", 4},
+          {"sheets", {8, 23}},
+          // 1024 cells of 17 with 101 at row 2, column 3.
+          {"tiles_sha256",
+           "25303ef3ef80ca1ad02bd1f6ffc9f320d0a2179b4f40b63d73f1f0c9a2a9096f"}};
+      ASSERT_EQ(receipt, expected);
+      auto other = plane;
+      other.tiles[2 * 32 + 3] = 0x123;  // playable $94 control
+      EXPECT_FALSE(saved.SurfaceBrief(other).ok());
+      other = plane;
+      other.target.source_sha256[0] = 'b';
+      EXPECT_FALSE(saved.SurfaceBrief(other).ok());
+      RecordProperty(key + "_plan", *digest);
+      RecordProperty(key + "_ink", core::ComputeSourceArtifactSha256(ink));
+      RecordProperty(key + "_vertices", static_cast<int>(ink.size() / 12));
+      check_terrain();
+    };
+    if (input) {
+      frame(button, false);
+      if (with_playable) {
+        ASSERT_NO_FATAL_FAILURE(check_playable());
+      }
+      const auto disconnected = ink;
+      ASSERT_FALSE(disconnected.empty());
+      CatalogTileBrowserState browser;
+      ASSERT_TRUE(LoadCatalogTileBrowser(browser, source).ok());
+      frame(button, false);
+      EXPECT_EQ(ink, disconnected);
+      ASSERT_TRUE(LoadCatalogTileBrowser(browser, external).ok());
+      frame(button, false);
+      EXPECT_GT(ink.size(), disconnected.size());
+      RecordProperty(key + "_disconnected",
+                     static_cast<int>(disconnected.size() / 12));
+      ASSERT_NO_FATAL_FAILURE(evidence());
+      const auto reconnected = ink;
+      click("Original map");
+      EXPECT_TRUE(ink.empty());
+      check_terrain();
+      click("Original map");
+      EXPECT_EQ(ink, reconnected);
+      EXPECT_TRUE(saved.CheckSaved(4).ok());
+      check_terrain();
+      // The browser is process-wide. Reopen only one target per process.
+      return;
+    }
+    ASSERT_GT(start_drag(), 0);
+    frame(site, false);
+    ASSERT_TRUE(reload());
+    ASSERT_EQ(saved.placements().size(), 1u);
+    const auto row = saved.placements().front();
+    EXPECT_EQ(row.surface, plane.target);
+    EXPECT_EQ(row.x, 3);
+    EXPECT_EQ(row.y, 2);
+    EXPECT_EQ(row.before, std::vector<int>{101});
+    click("Original map");
+    EXPECT_EQ(frame(button, false), 0);
+    click("Original map");
+    EXPECT_GT(frame(button, false), 0);
+    click("Undo sketch");
+    ASSERT_TRUE(reload());
+    EXPECT_TRUE(saved.placements().empty());
+    click("Redo sketch");
+    ASSERT_TRUE(reload());
+    ASSERT_EQ(saved.placements().size(), 1u);
+    EXPECT_EQ(saved.placements().front(), row);
+    if (output) {
+      CatalogTileBrowserState browser;
+      ASSERT_TRUE(LoadCatalogTileBrowser(browser, external).ok());
+      drag_shelf = &browser;
+      ASSERT_GT(start_drag(), 0);
+      frame(site, false);
+      frame(button, false);
+      ASSERT_TRUE(reload());
+      ASSERT_NO_FATAL_FAILURE(evidence());
+      ASSERT_TRUE(fs::copy_file(saved.path(), fs::path(output) / filename));
+      drag_shelf = nullptr;
+      if (with_playable) {
+        ASSERT_NO_FATAL_FAILURE(check_playable());
+        ASSERT_NO_FATAL_FAILURE(evidence());
+        return;
+      }
+    }
+    auto revision = saved.revision();
+    ASSERT_TRUE(editor.SketchHistoryAvailable(false, &plane.target));
+    ASSERT_TRUE(saved.CheckSaved(revision).ok());
+    ASSERT_GT(start_drag(), 0);
+    ASSERT_NE(ImGui::GetDragDropPayload(), nullptr);
+    EXPECT_FALSE(editor.SketchHistoryAvailable(false, &plane.target));
+    // Same destination, changed source while dragging. No terrain fallback,
+    // publication or loss of history. Restoring it must require a fresh drag.
+    plane.target.source_sha256[0] = 'b';
+    EXPECT_EQ(frame(site, true), 0);
+    EXPECT_TRUE(Peer::Planning(editor));
+    plane.target.source_sha256[0] = 'a';
+    frame(site, true);
+    frame(site, true);
+    frame(site, false);
+    EXPECT_FALSE(Peer::PlacementOpen(editor));
+    ASSERT_TRUE(saved.CheckSaved(revision).ok());
+    check_terrain();
+    // A rejected drag can survive mouse release until the next EndFrame.
+    // Check the toolbar in the frame that actually sees the payload.
+    const bool pending_drag = ImGui::GetDragDropPayload() != nullptr;
+    EXPECT_EQ(editor.SketchHistoryAvailable(false, &plane.target),
+              !pending_drag);
+    ASSERT_GT(frame(button, false), 0);
+    ASSERT_FALSE(ink.empty());
+    const auto restored_ink = ink;
+    int undo_controls = 0;
+    for (const auto& [_, widget] :
+         gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
+      if (widget.window_name == "Plan tools" && widget.label == "Undo sketch" &&
+          widget.visible && widget.bounds.valid) {
+        ++undo_controls;
+        EXPECT_EQ(widget.enabled, !pending_drag);
+      }
+    }
+    ASSERT_EQ(undo_controls, 1);
+    ASSERT_TRUE(saved.CheckSaved(revision).ok());
+    ASSERT_EQ(ImGui::GetDragDropPayload(), nullptr);
+    ASSERT_TRUE(editor.SketchHistoryAvailable(false, &plane.target));
+    EXPECT_GT(frame(button, false), 0);
+    EXPECT_GT(Peer::PlanControl("Undo sketch").x, 0);
+    EXPECT_EQ(ink, restored_ink);
+    EXPECT_TRUE(saved.CheckSaved(revision).ok());
+    check_terrain();
+    ASSERT_GT(start_drag(), 0);
+    ordinary = true;
+    frame(site, true);
+    frame(site, false);
+    EXPECT_FALSE(Peer::Planning(editor));
+    EXPECT_FALSE(Peer::PlacementOpen(editor));
+    EXPECT_TRUE(saved.CheckSaved(revision).ok());
+    if (!paired) {
+      // Return to the same saved surface after a cancelled cross-map drag.
+      ordinary = false;
+      click("Plan Art");
+      ASSERT_TRUE(editor.SketchHistoryAvailable(false, &plane.target));
+      click("Undo sketch");
+      ASSERT_TRUE(reload());
+      ASSERT_TRUE(saved.placements().empty());
+      ordinary = true;
+      frame(button, false);
+      EXPECT_FALSE(editor.SketchHistoryAvailable(true));
+      ordinary = false;
+      click("Plan Art");
+      ASSERT_TRUE(editor.SketchHistoryAvailable(true, &plane.target));
+      click("Redo sketch");
+      ASSERT_TRUE(reload());
+      ASSERT_EQ(saved.placements().size(), 1u);
+      EXPECT_EQ(saved.placements().front(), row);
+      EXPECT_EQ(plane.tiles, tiles);
+      EXPECT_EQ(model.GetMapTiles(0), grid);
+      ordinary = true;
+      frame(button, false);
+      if (page == 0xc0) {
+        // M1. Give $00 its own undoable stroke at the same local cell
+        // as $C0. Switching back must restore the Minish history.
+        light_control = true;
+        frame(button, false);
+        if (!Peer::Planning(editor))
+          click("Plan Art");
+        ASSERT_TRUE(Peer::Planning(editor));
+        ASSERT_GT(start_drag(), 0);
+        frame(site, false);
+        frame(button, false);
+        plan_art::Store light;
+        ASSERT_TRUE(light.Load(root, core::ProposalQueueDirectory(project)).ok());
+        ASSERT_NE(light.path(), saved.path());
+        ASSERT_EQ(light.placements().size(), 1u);
+        const auto& stamp = light.placements().front();
+        ASSERT_FALSE(stamp.surface.has_value());
+        EXPECT_EQ(stamp.map_id, 0);
+        EXPECT_EQ(stamp.x, row.x);
+        EXPECT_EQ(stamp.y, row.y);
+        EXPECT_EQ(stamp.asset_id, row.asset_id);
+        EXPECT_EQ(stamp.asset_sha256, row.asset_sha256);
+        EXPECT_EQ(stamp.src_x, row.src_x);
+        EXPECT_EQ(stamp.src_y, row.src_y);
+        EXPECT_EQ(stamp.before, std::vector<int>{0});
+        ASSERT_TRUE(saved.CheckSaved(saved.revision()).ok());
+        ASSERT_TRUE(editor.SketchHistoryAvailable(false));
+        ordinary = false;
+        click("Plan Art");
+        ASSERT_TRUE(editor.SketchHistoryAvailable(false, &plane.target));
+        click("Undo sketch");
+        ASSERT_TRUE(reload());
+        ASSERT_TRUE(saved.placements().empty());
+        ASSERT_TRUE(light.CheckSaved(light.revision()).ok());
+        check_terrain();
+        click("Redo sketch");
+        ASSERT_TRUE(reload());
+        ASSERT_EQ(saved.placements().size(), 1u);
+        EXPECT_EQ(saved.placements().front(), row);
+        ASSERT_TRUE(light.CheckSaved(light.revision()).ok());
+        check_terrain();
+        ordinary = true;
+        frame(button, false);
+        // Returning from Minish must restore the playable history, too.
+        if (!Peer::Planning(editor))
+          click("Plan Art");
+        ASSERT_TRUE(Peer::Planning(editor));
+        ASSERT_TRUE(editor.SketchHistoryAvailable(false));
+        ASSERT_FALSE(editor.SketchHistoryAvailable(true));
+        const auto playable_stamp = stamp;
+        click("Undo sketch");
+        plan_art::Store after_undo;
+        ASSERT_TRUE(after_undo.Load(root, core::ProposalQueueDirectory(project)).ok());
+        ASSERT_TRUE(after_undo.placements().empty());
+        ASSERT_TRUE(saved.CheckSaved(saved.revision()).ok());
+        ASSERT_TRUE(editor.SketchHistoryAvailable(true));
+        check_terrain();
+        click("Redo sketch");
+        plan_art::Store after_redo;
+        ASSERT_TRUE(after_redo.Load(root, core::ProposalQueueDirectory(project)).ok());
+        ASSERT_EQ(after_redo.placements().size(), 1u);
+        EXPECT_EQ(after_redo.placements().front(), playable_stamp);
+        EXPECT_TRUE(editor.SketchHistoryAvailable(false));
+        EXPECT_FALSE(editor.SketchHistoryAvailable(true));
+        ASSERT_TRUE(saved.CheckSaved(saved.revision()).ok());
+        check_terrain();
+        light_control = false;
+
+        // A save by another editor can preserve both revision and
+        // decoded placements. The previous session must not undo it.
+        std::ofstream replacement(saved.path(), std::ios::binary | std::ios::app);
+        replacement << ' ';
+        replacement.close();
+        ASSERT_TRUE(replacement.good());
+        EXPECT_FALSE(saved.CheckSaved(saved.revision()).ok());
+        ordinary = false;
+        click("Plan Art");
+        ASSERT_TRUE(Peer::Planning(editor));
+        EXPECT_FALSE(editor.SketchHistoryAvailable(false, &plane.target));
+        EXPECT_FALSE(editor.StepSketchHistory(false, &plane.target).ok());
+        ASSERT_TRUE(reload());
+        ASSERT_EQ(saved.placements().size(), 1u);
+        EXPECT_EQ(saved.placements().front(), row);
+        ordinary = true;
+        frame(button, false);
+      }
+      // Reopen on a changed binding after the original holder was dropped.
+      revision = saved.revision();
+      const auto archive = saved.OriginalPath();
+      const auto before = saved.SavedDigest(revision);
+      ASSERT_TRUE(before.ok());
+      ordinary = false;
+      plane.target.source_sha256[0] = 'c';
+      plane.palette = 7;
+      click("Plan Art");
+      EXPECT_TRUE(ink.empty());
+      EXPECT_FALSE(editor.SketchHistoryAvailable(false, &plane.target));
+      click("Preview saved drawing");
+      ASSERT_FALSE(ink.empty());
+      EXPECT_TRUE(saved.CheckSaved(revision).ok());
+      EXPECT_FALSE(fs::exists(archive));
+      click("Save on this source");
+      ASSERT_TRUE(reload());
+      EXPECT_EQ(saved.revision(), revision + 1);
+      ASSERT_EQ(saved.placements().size(), 1u);
+      EXPECT_EQ(saved.placements().front().id, row.id);
+      EXPECT_EQ(saved.placements().front().palette, 7);
+      const auto original = core::ComputeSourceArtifactFileSha256(archive);
+      ASSERT_TRUE(original.ok());
+      EXPECT_EQ(*original, *before);
+      frame(button, false);
+      EXPECT_FALSE(ink.empty());
+      click("Plan Art");
+    }
+    check_terrain();
+  }
+}
 
 // Optional private check. The catalog is read only. All proposal data lives
 // under the unique test directory, separate from the source and ROM.
@@ -803,6 +1484,11 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
   const auto seed_revision = readback.revision();
   frame(true, 544, 400, true);
   frame(true, 800, 400, true);
+  // A brush pick cannot steal a live drawing gesture.
+  std::string stroke_error;
+  EXPECT_FALSE(editor.SetVerifiedFormationBrush(TileBrush{1, 1, {3}}, 0, 0,
+                                                 &stroke_error));
+  EXPECT_TRUE(editor.PlanningArt());
   auto reviewed = readback.placements().back();
   reviewed.state = "blocked";
   reviewed.reason = "Check the source palette";
@@ -884,6 +1570,21 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
   frame(true, copy_x, recovery_y);
   frame(false, copy_x, recovery_y);
   EXPECT_EQ(clipboard, saved_copy);
+  // Pausing via a verified brush also preserves the recovery-only copy.
+  const auto pending_copies = Peer::CopyCount(editor);
+  ASSERT_GT(pending_copies, 0u);
+  ASSERT_TRUE(editor.SetVerifiedFormationBrush(TileBrush{1, 1, {3}}, 0, 0,
+                                                &stroke_error));
+  ASSERT_FALSE(editor.PlanningArt());
+  EXPECT_EQ(Peer::CopyCount(editor), pending_copies);
+  history_click("Plan Art");
+  ASSERT_TRUE(editor.PlanningArt());
+  editor.ClearSelectionBrush();
+  clipboard.clear();
+  frame(true, copy_x, recovery_y);
+  frame(false, copy_x, recovery_y);
+  EXPECT_EQ(clipboard, saved_copy);
+  EXPECT_TRUE(readback.CheckSaved(seed_revision + 1).ok());
   // Keep the same object, directory and queue. A sibling document or ROM
   // must not inherit the draft, even if the project pointer never changed.
   const auto original_path = project.filepath;
@@ -2742,6 +3443,35 @@ TEST(OverworldEditorStateTest, PlanArtExteriorStudyTwoMovesAndRebind) {
   EXPECT_EQ(readback.placements().front().before, middle_cells);
   ASSERT_TRUE(editor.CanRedo());
   EXPECT_EQ(editor.GetRedoDescription(), "sketch edit");
+  // A rejected selection cannot leave planning. A verified terrain pick
+  // must hand back the map, without executing either history or the plan.
+  std::string arm_error;
+  EXPECT_FALSE(editor.SetVerifiedFormationBrush(TileBrush{}, 0, 0, &arm_error));
+  ASSERT_TRUE(editor.PlanningArt());
+  const auto paused_revision = readback.revision();
+  const TileBrush stamp_for_map{2, 1, {1, 2}};
+  ASSERT_TRUE(editor.SetVerifiedFormationBrush(stamp_for_map, 0, 0, &arm_error))
+      << arm_error;
+  ASSERT_FALSE(editor.PlanningArt());
+  ASSERT_TRUE(editor.verified_formation_active());
+  const auto armed_id = editor.tile_painting()->selection_id();
+  ASSERT_NE(armed_id, 0u);
+  EXPECT_EQ(editor.GetUndoDescription(), terrain);
+  EXPECT_FALSE(editor.CanRedo());
+  EXPECT_EQ(frame(false), 0);
+  EXPECT_EQ(grid, original);
+  ASSERT_TRUE(readback.CheckSaved(paused_revision).ok());
+  EXPECT_GT(click("Plan Art"), 0);
+  ASSERT_TRUE(editor.PlanningArt());
+  ASSERT_TRUE(editor.verified_formation_active());
+  EXPECT_EQ(editor.tile_painting()->selection_id(), armed_id);
+  ASSERT_NE(editor.selection_brush(), nullptr);
+  EXPECT_EQ(editor.selection_brush()->tile_ids, stamp_for_map.tile_ids);
+  EXPECT_EQ(grid, original);
+  ASSERT_TRUE(readback.CheckSaved(paused_revision).ok());
+  ASSERT_TRUE(editor.CanRedo());
+  EXPECT_EQ(editor.GetRedoDescription(), "sketch edit");
+  editor.ClearSelectionBrush();
   click("Redo sketch");
   ASSERT_TRUE(readback.Load(root, core::ProposalQueueDirectory(project)).ok());
   ASSERT_EQ(readback.placements().size(), 1u);

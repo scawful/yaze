@@ -1824,12 +1824,8 @@ Overworld::BuildSubscreenOverlayLayer(int map_index) {
         }
       }
       layer.overlay_screen = static_cast<int>(layer.overlay_id);
-      if (map.subscreen_layer_placement() == SubscreenLayerPlacement::kAuto &&
-          oosv_entry->profile.is_populated()) {
-        layer.background = oosv_entry->profile.is_backdrop_only();
-      } else {
-        layer.background = map.effective_subscreen_is_background();
-      }
+      layer.background = ResolveSubscreenLayerIsBackground(
+          layer.overlay_id, map.subscreen_layer_placement(), oosv_header_ptr());
       RETURN_IF_ERROR(
           map.BuildSubscreenOverlayLayer(overlay_blockset, /*overlay_screen=*/0,
                                          layer.background, &layer.pixels));

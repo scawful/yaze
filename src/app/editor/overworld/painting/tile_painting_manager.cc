@@ -286,6 +286,8 @@ void TilePaintingManager::SetSelectionBrush(TileBrush brush) {
   }
   external_brush_active_ = brush_.valid();
   selection_id_ = external_brush_active_ ? NextBrushSelectionId() : 0;
+  if (selection_id_)
+    last_selection_id_ = selection_id_;
   ResetDragRepeat();
 }
 
@@ -2043,6 +2045,7 @@ void TilePaintingManager::CaptureSelection() {
                         block_origin.y + bottom * kTile16Size));
   brush_ = std::move(captured);
   selection_id_ = NextBrushSelectionId();
+  last_selection_id_ = selection_id_;
   *deps_.selected_tile16_ids = brush_.tile_ids;
 }
 

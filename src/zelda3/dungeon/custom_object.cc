@@ -769,6 +769,7 @@ void CustomObjectManager::Initialize(const std::string& custom_objects_folder) {
   ActiveContext().state.object32_runtime_count = kObject32DefaultCount;
   ActiveContext().state.source_declared_counts.clear();
   ActiveContext().state.glove_pot_words.reset();
+  ActiveContext().state.inline_wall_hole = false;
   InvalidateCaches();
 #if !defined(NDEBUG)
   LOG_INFO("CustomObjectManager", "Initialize: base_path='%s'",
@@ -783,17 +784,27 @@ void CustomObjectManager::Initialize(const std::string& custom_objects_folder) {
 void CustomObjectManager::SetObjectFileMap(
     const std::unordered_map<int, std::vector<std::string>>& map) {
   ActiveContext().state.custom_file_map = map;
+  ClearSourceDeclaredSlots(0x6E);
   InvalidateCaches();
 }
 
 void CustomObjectManager::ClearObjectFileMap() {
   ActiveContext().state.custom_file_map.clear();
+  ClearSourceDeclaredSlots(0x6E);
   InvalidateCaches();
 }
 
 void CustomObjectManager::SetTilePatternsSource(const std::string& path) {
   ActiveContext().state.dungeon_tile_patterns = path;
   InvalidateCaches();
+}
+
+void CustomObjectManager::SetInlineWallHole(bool enabled) {
+  auto& current = ActiveContext().state.inline_wall_hole;
+  if (current != enabled) {
+    current = enabled;
+    InvalidateCaches();
+  }
 }
 
 void CustomObjectManager::SetGlovePotWords(
@@ -939,6 +950,7 @@ CustomObjectRenderSnapshot CustomObjectManager::CaptureRenderSnapshot(
   snapshot.enabled_ = enabled;
   snapshot.tile_patterns_ = GetTilePatterns();
   snapshot.glove_pot_words_ = glove_pot_words();
+  snapshot.inline_wall_hole_ = enabled && inline_wall_hole();
   if (!enabled) {
     return snapshot;
   }
@@ -1092,6 +1104,7 @@ absl::Status CustomObjectManager::AdmitSourceDeclaredSlots(
 }
 
 void CustomObjectManager::ClearSourceDeclaredSlots(int object_id) {
+  if (object_id == 0x6E) SetInlineWallHole(false);
   auto& admitted = ActiveContext().state.source_declared_counts;
   if (admitted.erase(object_id) > 0) {
     InvalidateCaches();

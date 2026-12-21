@@ -14,6 +14,7 @@
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/panels/overworld_item_list_panel.h"
 #include "app/editor/overworld/panels/tile16_inventory_panel.h"
+#include "app/editor/overworld/ui/navigation/oosv_draft.h"
 #include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
 #include "app/editor/overworld/ui/tiles/area_graphics_controls.h"
@@ -129,6 +130,37 @@ class OverworldUiUxTest : public ::testing::Test {
   Rom rom_;
   std::unique_ptr<OverworldEditor> editor_;
 };
+
+TEST(OosvDraftTest, ChangedSourcePreservesSeparateUndoAndRedo) {
+  OosvSource original;
+  original.id = 0x94;
+  original.cells[1] = 42;
+  auto changed = original;
+  changed.low = 0x300;
+  changed.cells[1] = 9;
+  std::map<uint16_t, OosvDraft> active;
+  std::list<OosvDraft> retained;
+  SwitchOosvVersion(active, retained, original);
+  auto& first = active.at(original.id);
+  ASSERT_TRUE(first.Begin(3, original, 42));
+  first.Paint(3, 0, 0);
+  ASSERT_TRUE(first.Finish(3, original));
+  ASSERT_TRUE(first.Undo());
+  SwitchOosvVersion(active, retained, changed);
+  auto& second = active.at(changed.id);
+  EXPECT_FALSE(second.Redo());
+  EXPECT_FALSE(second.Begin(3, original, 42));
+  ASSERT_TRUE(second.Begin(3, changed, 9));
+  second.Paint(3, 0, 0);
+  SwitchOosvVersion(active, retained, original);
+  ASSERT_TRUE(active.at(original.id).Redo());
+  EXPECT_EQ(active.at(original.id).cells[0], 42);
+  SwitchOosvVersion(active, retained, changed);
+  EXPECT_EQ(active.at(changed.id).cells[0], 0);
+  EXPECT_FALSE(active.at(changed.id).painting());
+  ASSERT_EQ(retained.size(), 1u);
+  EXPECT_TRUE(retained.front().Undo());
+}
 
 TEST_F(OverworldUiUxTest, DeleteOnlyPickedVisibleItemInCurrentPhase) {
   auto& items = *editor_->overworld().mutable_all_items();

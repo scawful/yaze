@@ -249,6 +249,24 @@ inline bool IsBackgroundSubscreenOverlay(uint16_t overlay_id,
   return IsBackgroundSubscreenOverlay(overlay_id);
 }
 
+// Editable relocation requires both streams and an enabled runtime profile.
+// Never reinterpret an incomplete relocation as a playable screen.
+inline bool IsOosvOverlayReady(const OosvOverlayHeader* header, uint16_t id) {
+  const auto* entry = header ? header->FindEntry(id) : nullptr;
+  return entry && entry->overlay_id == id && header->profiles_active() &&
+         entry->profile.is_populated() && entry->high_pc && entry->low_pc;
+}
+
+inline bool HasSubscreenSource(const OosvOverlayHeader* header, uint16_t id,
+                               int host, int count) {
+  if (host < 0 || host >= count)
+    return false;
+  if (header && header->HasRelocatedOverlay(id))
+    return IsOosvOverlayReady(header, id);
+  const int screen = SubscreenOverlayScreen(id);
+  return screen >= 0 && screen != host && screen < count;
+}
+
 enum class SubscreenLayerPlacement {
   kAuto = 0,
   kBackground,
@@ -256,7 +274,8 @@ enum class SubscreenLayerPlacement {
 };
 
 inline bool ResolveSubscreenLayerIsBackground(
-    uint16_t overlay_id, SubscreenLayerPlacement placement) {
+    uint16_t overlay_id, SubscreenLayerPlacement placement,
+    const OosvOverlayHeader* header = nullptr) {
   switch (placement) {
     case SubscreenLayerPlacement::kBackground:
       return true;
@@ -264,7 +283,7 @@ inline bool ResolveSubscreenLayerIsBackground(
       return false;
     case SubscreenLayerPlacement::kAuto:
     default:
-      return IsBackgroundSubscreenOverlay(overlay_id);
+      return IsBackgroundSubscreenOverlay(overlay_id, header);
   }
 }
 

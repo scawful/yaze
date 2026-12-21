@@ -171,6 +171,8 @@ class TilePaintingManager {
   const TileBrush* selection_brush() const;
   // Per selection, not per payload. Retained across a split-canvas transfer.
   uint64_t selection_id() const { return selection_id_; }
+  // Survives a clear so empty -> Scratch stamp -> empty is observable.
+  uint64_t last_selection_id() const { return last_selection_id_; }
   void SetSelectionBrush(TileBrush brush);
   void ClearSelectionBrush();
 
@@ -454,6 +456,7 @@ class TilePaintingManager {
   std::vector<StrokeCellSnapshot> active_stroke_snapshots_;
   bool external_brush_active_ = false;
   uint64_t selection_id_ = 0;
+  uint64_t last_selection_id_ = 0;
   VerifiedEvaluator verified_eval_;
   bool by_destination_ = false;
   TileBrush verified_brush_;

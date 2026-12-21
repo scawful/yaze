@@ -782,8 +782,6 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
     ImGui::EndPopup();
   }
 
-  ImGui::Separator();
-
   if (ImGui::BeginTabBar("##OverworldAreaGraphicsTabs")) {
     if (ImGui::BeginTabItem(tr("Sheets & Palettes"))) {
       const auto rows =
@@ -982,8 +980,6 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
         }
       }
 
-      ImGui::Spacing();
-
       // Count materialized overworld maps referencing each BG sheet (blast radius).
       std::array<int, zelda3::kNumGfxSheets> bg_sheet_map_counts{};
       const auto* graphics = editor->game_data_;
@@ -1024,23 +1020,37 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
       // preview, but should never overwrite the user's preferred size.
       auto* storage = ImGui::GetStateStorage();
       const auto size_key = ImGui::GetID("##OwPreferredSheetWidth");
-      int sheet_width = storage->GetInt(size_key, 112);
-      ImGui::SetNextItemWidth(
-          std::min(gui::ScaledPx(320.0f), ImGui::GetContentRegionAvail().x));
-      if (ImGui::SliderInt("##OwSheetSize", &sheet_width, 96, 384,
-                           tr("Sheet size  %d px"),
-                           ImGuiSliderFlags_AlwaysClamp)) {
-        storage->SetInt(size_key, sheet_width);
+      const auto fit_key = ImGui::GetID("##OwFitSheetWidth");
+      bool fit = storage->GetBool(fit_key, true);
+      if (ImGui::Checkbox(tr("Fit"), &fit))
+        storage->SetBool(fit_key, fit);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "%s", tr("Fill each column. Turn off Fit to set a fixed width."));
+      int sheet_width = storage->GetInt(size_key, 192);
+      if (!fit) {
+        if (ImGui::GetContentRegionAvail().x > gui::ScaledPx(200.0f))
+          ImGui::SameLine();
+        ImGui::SetNextItemWidth(
+            std::min(gui::ScaledPx(320.0f), ImGui::GetContentRegionAvail().x));
+        if (ImGui::SliderInt("##OwSheetSize", &sheet_width, 96, 384,
+                             tr("Sheet size  %d px"),
+                             ImGuiSliderFlags_AlwaysClamp)) {
+          storage->SetInt(size_key, sheet_width);
+        }
       }
-      const float target_w = gui::ScaledPx(static_cast<float>(sheet_width));
+      const float fit_w =
+          std::clamp(ImGui::GetContentRegionAvail().x * 0.5f -
+                         2.0f * style.CellPadding.x - 1.0f,
+                     gui::ScaledPx(132.0f), gui::ScaledPx(192.0f));
+      const float target_w =
+          fit ? fit_w : gui::ScaledPx(static_cast<float>(sheet_width));
       const float step_w = 2.0f * (icon_btn_size + style.ItemInnerSpacing.x);
       const float hex_w =
           std::max(gui::ScaledPx(36.0f),
                    ImGui::CalcTextSize("FF").x + 2.0f * style.FramePadding.x);
-      const float edit_w = ImGui::CalcTextSize(ICON_MD_EDIT " Edit").x +
-                           2.0f * style.FramePadding.x;
-      const float actions_w = icon_btn_size + style.ItemSpacing.x + edit_w;
-      const float badge_w = ImGui::CalcTextSize("Shared · 888m").x;
+      const float actions_w = icon_btn_size * 2 + style.ItemInnerSpacing.x;
+      const float badge_w = ImGui::CalcTextSize("Shared 888m").x;
       const float cell_w =
           std::max({target_w, hex_w + step_w, actions_w, badge_w}) +
           2.0f * style.CellPadding.x + 1.0f;
@@ -1049,10 +1059,10 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             static_cast<int>(ImGui::GetContentRegionAvail().x / cell_w), 1,
             slots);
       };
-      const auto position_preview = [target_w]() {
+      const auto position_preview = [fit, target_w]() {
         const float available = ImGui::GetContentRegionAvail().x;
-        const float width =
-            std::max(1.0f, std::floor(std::min(available, target_w)));
+        const float width = std::max(
+            1.0f, std::floor(fit ? available : std::min(available, target_w)));
         if (available > width) {
           ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
                                std::floor((available - width) * 0.5f));
@@ -1279,72 +1289,55 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                   : std::string{};
           const float slot_w = ImGui::GetContentRegionAvail().x;
           const char* header = tr(kSlotHeaders[slot]);
-          const float title_w = ImGui::CalcTextSize(header).x +
-                                style.ItemSpacing.x +
-                                ImGui::CalcTextSize("$FF").x;
-          ImGui::TextDisabled("%s", header);
-          if (title_w <= slot_w) {
-            ImGui::SameLine();
-          }
-          ImGui::Text("$%02X", resolved);
-          if (title_w + style.ItemSpacing.x + badge_w <= slot_w) {
-            ImGui::SameLine();
-          }
-          if (is_unused) {
-            ImGui::TextDisabled("%s", tr("Empty"));
-          } else if (is_source_backed) {
-            ImGui::TextColored(gui::GetSuccessColor(), "Src · %dm",
-                               consumer_maps);
-            if (ImGui::IsItemHovered()) {
-              ImGui::SetTooltip(
-                  "Source-backed Sheet $%02X (used by %d OW maps)\n%s%s",
-                  resolved, consumer_maps,
-                  sheet_label.empty() ? "" : (sheet_label + "\n").c_str(),
-                  tr("Managed by project source graphics spec; edits publish "
-                     "to source files on save."));
+          // Keep the resolved bank and impact visible even with hover previews off.
+          const std::string bank =
+              is_unused          ? tr("Empty")
+              : is_source_backed ? tr("Source")
+              : is_shared_global ? tr("Shared")
+              : plane ? std::string(zelda3::GfxSheetWindowWorldName(*plane))
+                      : tr("Unknown");
+          const std::string badge =
+              is_unused ? bank : absl::StrFormat("%s %dm", bank, consumer_maps);
+          const std::string title =
+              absl::StrFormat("%s $%02X", header, resolved);
+          const auto show_source = [&]() {
+            if (!ImGui::BeginItemTooltip())
+              return;
+            ImGui::Text("%s · %s", title.c_str(), bank.c_str());
+            if (!sheet_label.empty())
+              ImGui::TextUnformatted(sheet_label.c_str());
+            if (custom_tile_gfx)
+              ImGui::TextUnformatted(render_props.custom_gfx_ids[slot] == 0xFF
+                                         ? tr("World default")
+                                         : tr("Explicit assignment"));
+            if (is_unused) {
+              ImGui::TextUnformatted(tr("No source"));
+            } else {
+              ImGui::Text(tr("Used by %d overworld maps"), consumer_maps);
+              if (is_source_backed)
+                ImGui::TextUnformatted(
+                    tr("Saving publishes edits to project source files."));
+              if (is_shared_global)
+                ImGui::TextUnformatted(tr(
+                    "Edits affect every area and blockset using this sheet."));
+              else
+                ImGui::TextUnformatted(tr("Scoped to this world's OOSG bank."));
             }
-          } else if (is_shared_global) {
-            ImGui::TextColored(gui::GetWarningColor(), "Shared · %dm",
-                               consumer_maps);
-            if (ImGui::IsItemHovered()) {
-              ImGui::SetTooltip(
-                  "Shared Global Sheet $%02X ($00–$DE · used by %d OW "
-                  "maps)\n%s%s",
-                  resolved, consumer_maps,
-                  sheet_label.empty() ? "" : (sheet_label + "\n").c_str(),
-                  tr("Edits change EVERY overworld area/blockset using this "
-                     "sheet. Use an isolated OOSG slot ($DF–$FE) for area-only "
-                     "art."));
-            }
-          } else {
-            ImGui::TextColored(gui::GetInfoColor(), "OOSG · %dm",
-                               consumer_maps);
-            if (ImGui::IsItemHovered()) {
-              ImGui::SetTooltip(
-                  "Isolated OOSG Sheet $%02X ($DF–$FE · used by %d OW "
-                  "maps)\n%s%s",
-                  resolved, consumer_maps,
-                  sheet_label.empty() ? "" : (sheet_label + "\n").c_str(),
-                  tr("Scoped to this world's OOSG plane."));
-            }
-          }
-          if (custom_tile_gfx) {
-            const auto raw = render_props.custom_gfx_ids[slot];
-            const auto bank =
-                world_sheet(resolved, plane)
-                    ? std::string(zelda3::GfxSheetWindowWorldName(*plane))
-                    : std::string("shared");
-            ImGui::TextWrapped("%s · %s",
-                               raw == 0xFF ? "World default" : "Explicit",
-                               is_unused ? "No source" : bank.c_str());
-          }
-          if (!sheet_label.empty()) {
-            ImGui::TextDisabled("%s", sheet_label.c_str());
-            if (ImGui::CalcTextSize(sheet_label.c_str()).x > slot_w &&
-                ImGui::IsItemHovered()) {
-              ImGui::SetTooltip("%s", sheet_label.c_str());
-            }
-          }
+            ImGui::EndTooltip();
+          };
+          ImGui::TextWrapped("%s", title.c_str());
+          show_source();
+          if (ImGui::CalcTextSize(title.c_str()).x + style.ItemInnerSpacing.x +
+                  ImGui::CalcTextSize(badge.c_str()).x <=
+              slot_w)
+            ImGui::SameLine(0, style.ItemInnerSpacing.x);
+          if (is_unused)
+            ImGui::TextDisabled("%s", badge.c_str());
+          else
+            ImGui::TextColored(
+                is_shared_global ? gui::GetWarningColor() : gui::GetInfoColor(),
+                "%s", badge.c_str());
+          show_source();
 
           const float preview_w = position_preview();
           const float preview_h = preview_w * (32.0f / 128.0f);
@@ -1401,7 +1394,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
               ImGui::TextDisabled(tr("Double-click thumbnail to edit"));
               ImGui::EndTooltip();
             }
-            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            if (!is_unused &&
+                ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
               open_slot_in_graphics(resolved);
             }
           }
@@ -1409,11 +1403,11 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           // Keep both hex steppers available at compact sizes. Wrap
           // the picker and Edit button together below the field.
           const bool inline_actions =
-              slot_w >= hex_w + step_w + style.ItemSpacing.x + actions_w;
+              slot_w >= hex_w + step_w + style.ItemInnerSpacing.x + actions_w;
           const float input_w = std::max(
-              1.0f,
-              slot_w - step_w -
-                  (inline_actions ? style.ItemSpacing.x + actions_w : 0.0f));
+              1.0f, slot_w - step_w -
+                        (inline_actions ? style.ItemInnerSpacing.x + actions_w
+                                        : 0.0f));
           auto draw_edit_slot_tooltip = [&]() {
             if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
               return;
@@ -1429,9 +1423,9 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           };
           auto draw_edit_slot_button = [&](const char* btn_id_suffix) {
             gui::DisabledScope disabled(is_unused);
-            const std::string btn_label = absl::StrFormat(
-                ICON_MD_EDIT " Edit##%s_%d", btn_id_suffix, slot);
-            if (ImGui::SmallButton(btn_label.c_str())) {
+            const std::string btn_label =
+                absl::StrFormat(ICON_MD_EDIT "##%s_%d", btn_id_suffix, slot);
+            if (gui::CenteredIconButton(btn_label.c_str(), icon_btn_size)) {
               open_slot_in_graphics(resolved);
             }
             draw_edit_slot_tooltip();
@@ -1451,7 +1445,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
               apply_prop(OverworldPropertyField::kCustomTileset, slot, raw_val);
             }
             if (inline_actions) {
-              ImGui::SameLine();
+              ImGui::SameLine(0, style.ItemInnerSpacing.x);
             }
             if (gui::CenteredIconButton(ICON_MD_SEARCH "##CustomSlotSearch",
                                         icon_btn_size)) {
@@ -1463,7 +1457,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                                 slot, resolved);
             }
             if (slot_w >= actions_w) {
-              ImGui::SameLine();
+              ImGui::SameLine(0, style.ItemInnerSpacing.x);
             }
             draw_edit_slot_button("CustomSlotOpen");
             DrawSheetPickerPopup(
@@ -1482,7 +1476,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                   area_gfx, slot - 3, group_val));
             }
             if (inline_actions) {
-              ImGui::SameLine();
+              ImGui::SameLine(0, style.ItemInnerSpacing.x);
             }
             if (gui::CenteredIconButton(ICON_MD_SEARCH "##GroupSlotSearch",
                                         icon_btn_size)) {
@@ -1495,7 +1489,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                   slot, resolved);
             }
             if (slot_w >= actions_w) {
-              ImGui::SameLine();
+              ImGui::SameLine(0, style.ItemInnerSpacing.x);
             }
             draw_edit_slot_button("GroupSlotOpen");
             DrawSheetPickerPopup(
@@ -1615,11 +1609,12 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                                     ? nullptr
                                     : SheetPreviewCache().Sync(key, pixels,
                                                                spr_pal_preview);
-                if (preview && preview->texture()) {
-                  const float pw = position_preview();
-                  ImGui::Image((ImTextureID)(intptr_t)preview->texture(),
-                               ImVec2(pw, pw * (32.0f / 128.0f)));
-                }
+                if (ImGui::GetContentRegionAvail().x >=
+                    ImGui::CalcTextSize("Spr0").x +
+                        ImGui::CalcTextSize("$FF").x + 2 * style.ItemSpacing.x +
+                        ImGui::CalcTextSize(ICON_MD_EDIT " Edit").x +
+                        2 * style.FramePadding.x)
+                  ImGui::SameLine();
                 if (ImGui::SmallButton(
                         absl::StrFormat(ICON_MD_EDIT " Edit##OwSprEdit_%d", ss)
                             .c_str())) {
@@ -1636,6 +1631,11 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                     editor->status_.Update(
                         editor->OpenSheetInGraphicsEditor(resolved_spr));
                   }
+                }
+                if (preview && preview->texture()) {
+                  const float pw = position_preview();
+                  ImGui::Image((ImTextureID)(intptr_t)preview->texture(),
+                               ImVec2(pw, pw * (32.0f / 128.0f)));
                 }
               }
             }

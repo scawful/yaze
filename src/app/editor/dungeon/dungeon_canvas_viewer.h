@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <vector>
 #include "app/editor/sprite/actor_canvas_preview.h"
+#include "zelda3/sprite/sprite_directory.h"
 
 #include "app/editor/dungeon/castle_guard_view.h"
 #include "app/editor/dungeon/d4_water_preview.h"
@@ -903,6 +904,7 @@ class DungeonCanvasViewer {
   // Refresh external previews without replacing room data or editing state.
   void InvalidateExternalSpriteResources();
   const project::YazeProject* project() const { return project_; }
+  const zelda3::SpriteDirectoryEntry* ProjectSpriteEntry(int id) const;
   CastleGuardView& guard_view() { return guard_view_; }
   DungeonMechanicCollision& mechanic_collision() { return mechanic_collision_; }
   d4_water::Preview& water_preview() { return d4_water_preview_; }
@@ -1482,6 +1484,9 @@ class DungeonCanvasViewer {
   bool is_pinned_ = false;
   std::function<void(bool)> pin_callback_;
   const project::YazeProject* project_ = nullptr;
+  mutable std::string directory_project_file_;
+  mutable std::string directory_code_root_;
+  mutable std::vector<zelda3::SpriteDirectoryEntry> sprite_directory_;
   CastleGuardView guard_view_;
   int sprite_conflict_room_ = -1;
   std::unordered_map<size_t, std::string> sprite_conflicts_;

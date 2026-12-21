@@ -130,7 +130,8 @@ absl::StatusOr<std::vector<SourceCellKey>> SelectedSourceCells(
   return cells;
 }
 
-absl::Status CheckLiveSource(const PixelIndexPlan& plan) {
+absl::Status CheckLiveSource(const PixelIndexPlan& plan,
+                             bool history = false) {
   if (!plan.source) {
     if (!plan.source_targets.empty()) {
       return absl::InvalidArgumentError("Pixel edit source guard is missing");
@@ -143,7 +144,10 @@ absl::Status CheckLiveSource(const PixelIndexPlan& plan) {
         "This graphics source cannot resolve live pixel assignments");
   }
   GraphicsEditContext fresh;
-  RETURN_IF_ERROR(plan.source->resolve_live_source(fresh));
+  const auto& resolve = history && plan.source->resolve_history_source
+                            ? plan.source->resolve_history_source
+                            : plan.source->resolve_live_source;
+  RETURN_IF_ERROR(resolve(fresh));
   if (fresh.owner != plan.owner ||
       fresh.resolved.surface != plan.source->resolved.surface ||
       fresh.resolved.id != plan.source->resolved.id ||
@@ -172,6 +176,17 @@ absl::Status CheckLiveSource(const PixelIndexPlan& plan) {
     }
     const auto& old = plan.source->targets[index];
     const auto& now = fresh.targets[index];
+    // Recheck the source plane at planning and execution. A world switch
+    // before Try can leave even the complete pixel buffers byte-identical.
+    // History follows the recorded plane even when another one is visible.
+    if (plan.source->plane_pinned) {
+      const auto it = plan.worlds.find(old.sheet_id);
+      const auto plane = it == plan.worlds.end() ? std::nullopt
+                                                  : std::optional{it->second};
+      if (plane != plan.source->bound_world)
+        return absl::FailedPreconditionError(
+            "Source world changed. Reopen Graphics from the map.");
+    }
     if (old.sheet_id != now.sheet_id || old.tile_index != now.tile_index ||
         old.source_orientation_mask != now.source_orientation_mask) {
       return absl::FailedPreconditionError(
@@ -210,6 +225,10 @@ absl::Status CaptureSourceGuard(const GraphicsEditorState& state,
     }
   }
   if (!plan.source_targets.empty()) {
+    if (state.source_context->plane_pinned &&
+        (!state.SourceTarget() || state.active_scratch_asset_id))
+      return absl::FailedPreconditionError(
+          "Return to the map's selected graphics sheet first.");
     plan.source = state.source_context;
     RETURN_IF_ERROR(CheckLiveSource(plan));
   }
@@ -444,7 +463,7 @@ absl::Status ExecutePixelIndexPlan(
     return absl::InvalidArgumentError("Invalid pixel edit operation");
   }
   ASSIGN_OR_RETURN(const auto selected_offsets, SelectionOffsets(plan));
-  RETURN_IF_ERROR(CheckLiveSource(plan));
+  RETURN_IF_ERROR(CheckLiveSource(plan, execution != PixelIndexExecution::kApply));
   for (const auto& [sheet, snapshot] : plan.before_sheets) {
     const auto world = plan.worlds.find(sheet);
     RETURN_IF_ERROR(CheckGraphicsPlane(

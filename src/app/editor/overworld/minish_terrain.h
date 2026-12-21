@@ -63,6 +63,9 @@ class MinishTerrain {
   bool has(int i) const {
     return i >= 0 && i < kCount && pages_[i].has_value();
   }
+  const Page* PageAt(int index) const {
+    return has(index) ? &*pages_[index] : nullptr;
+  }
   void Select(int index);
   void Create(Page page);
   void SetLook(const Look& look);
@@ -72,7 +75,13 @@ class MinishTerrain {
   absl::Status Undo();
   absl::Status Redo();
   bool CanUndo() const { return history_.CanUndo() || stroke_.has_value(); }
-  bool CanRedo() const { return history_.CanRedo(); }
+  bool CanRedo() const { return !stroke_ && history_.CanRedo(); }
+  std::string GetUndoDescription() const {
+    return stroke_ ? "Paint Minish terrain" : history_.GetUndoDescription();
+  }
+  std::string GetRedoDescription() const {
+    return CanRedo() ? history_.GetRedoDescription() : "";
+  }
 
  private:
   class Change;

@@ -15,6 +15,7 @@
 #include "app/editor/registry/undo_action.h"
 #include "app/gfx/types/snes_palette.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/graphics/resolved_graphics_context.h"
 
 namespace yaze::zelda3 {
@@ -152,6 +153,10 @@ struct GraphicsEditContext {
   // edits. Sampled before rendering and again afterward because rendering can
   // itself advance a source cache revision. Never performs a ROM write.
   std::function<absl::StatusOr<uint64_t>()> preview_revision;
+  // A physical world-specific jump must not silently retarget the source.
+  // A pinned null world means shared art. Ordinary sources follow the editor.
+  bool plane_pinned = false;
+  std::optional<zelda3::GfxSheetWindowWorld> bound_world;
   std::string drawing_description;
   // Re-resolve display colors through the source loader without replacing
   // the selected raw sheet/tile or pending pixel edits.
@@ -170,6 +175,13 @@ struct GraphicsEditContext {
   std::function<absl::StatusOr<usage_preview::PreviewImage>(
       const std::map<uint16_t, std::vector<uint8_t>>&)>
       render_staged_preview;
+  // Advisory only. Never use a partial scan to allocate or overwrite art.
+  std::function<absl::StatusOr<std::string>(
+      std::optional<zelda3::GfxSheetWindowWorld>)> query_tile_users;
+  // Only Undo/Redo use this resolver. The command separately checks each
+  // edited byte against its expected before/after value before writing.
+  std::function<absl::Status(GraphicsEditContext&)> resolve_history_source;
+  std::string tile_users;
 };
 
 // Applies fresh colors only when the source still addresses the same tiles.

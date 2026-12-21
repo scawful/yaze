@@ -713,6 +713,61 @@ TEST_F(CatalogTileBrowserTest,
   EXPECT_EQ(Pixels(), before);
 }
 
+TEST_F(CatalogTileBrowserTest, LayerHistoryChecksAssignmentAfterOwnPixelEdit) {
+  BindObjectArt();
+  const auto before = Pixels();
+  bool same_layer = true;
+  auto& context = *state_.source_context;
+  context.resolve_live_source = [&](GraphicsEditContext& fresh) -> absl::Status {
+    if (Pixels() != before || !same_layer)
+      return absl::FailedPreconditionError("Stale layer preview");
+    fresh = *live_source_;
+    return absl::OkStatus();
+  };
+  int history_calls = 0;
+  context.resolve_history_source = [&](GraphicsEditContext& fresh) -> absl::Status {
+    ++history_calls;
+    if (!same_layer)
+      return absl::FailedPreconditionError("Layer remapped");
+    fresh = *live_source_;
+    return absl::OkStatus();
+  };
+  ASSERT_TRUE(TryCatalogArtOnObject(browser_, state_).ok());
+  same_layer = false;
+  EXPECT_FALSE(ApplyCatalogArtToObject(browser_, state_, undo_).ok());
+  EXPECT_FALSE(undo_.CanUndo());
+  same_layer = true;
+  ASSERT_TRUE(TryCatalogArtOnObject(browser_, state_).ok());
+  ASSERT_TRUE(ApplyCatalogArtToObject(browser_, state_, undo_).ok());
+  EXPECT_EQ(history_calls, 0);
+  const auto after = Pixels();
+  ASSERT_NE(before, after);
+  EXPECT_EQ(undo_.UndoStackSize(), 1u);
+  same_layer = false;
+  EXPECT_FALSE(undo_.Undo().ok());
+  EXPECT_EQ(Pixels(), after);
+  same_layer = true;
+  auto conflict = after;
+  const auto change = std::mismatch(before.begin(), before.end(), after.begin());
+  ASSERT_NE(change.first, before.end());
+  const auto offset = change.first - before.begin();
+  conflict[offset] = (after[offset] + 1) & 7;
+  ASSERT_TRUE(data_->sheet_store.WriteSheet(0x20, conflict, 7).ok());
+  EXPECT_FALSE(undo_.Undo().ok());
+  EXPECT_EQ(Pixels(), conflict);
+  EXPECT_EQ(undo_.UndoStackSize(), 1u);
+  ASSERT_TRUE(data_->sheet_store.WriteSheet(0x20, after, 7).ok());
+  ASSERT_TRUE(undo_.Undo().ok());
+  EXPECT_EQ(Pixels(), before);
+  same_layer = false;
+  EXPECT_FALSE(undo_.Redo().ok());
+  EXPECT_EQ(Pixels(), before);
+  same_layer = true;
+  ASSERT_TRUE(undo_.Redo().ok());
+  EXPECT_EQ(Pixels(), after);
+  EXPECT_EQ(history_calls, 5);
+}
+
 TEST_F(CatalogTileBrowserTest, ObjectRequiresReviewedDepthAndPalette) {
   BindObjectArt();
   const auto before = Pixels();
@@ -756,6 +811,46 @@ TEST_F(CatalogTileBrowserTest, ObjectRequiresReviewedDepthAndPalette) {
   EXPECT_EQ(undo_.UndoStackSize(), 1u);
   ASSERT_TRUE(undo_.Undo().ok());
   EXPECT_EQ(Pixels(), before);
+}
+
+TEST_F(CatalogTileBrowserTest, MapSourcePinsPlaneBeforeTryAndThroughHistory) {
+  using World = zelda3::GfxSheetWindowWorld;
+  BindObjectArt();
+  const auto before = Pixels();
+  auto& rows = data_->source_world_sheet_pixels;
+  auto& dungeon = rows[static_cast<size_t>(World::kDungeon)][0x20];
+  auto& minish = rows[static_cast<size_t>(World::kMinish)][0x20];
+  dungeon = minish = before;
+  auto& source = *state_.source_context;
+  source.plane_pinned = true;
+  state_.oosg_edit_world = World::kDungeon;
+  // A formerly shared source cannot acquire a world silently.
+  EXPECT_FALSE(TryCatalogArtOnObject(browser_, state_).ok());
+  source.bound_world = World::kMinish;
+  EXPECT_FALSE(TryCatalogArtOnObject(browser_, state_).ok());
+  state_.oosg_edit_world = World::kMinish;
+  state_.current_sheet_id = 0x21;
+  EXPECT_FALSE(TryCatalogArtOnObject(browser_, state_).ok());
+  EXPECT_EQ(render_count_, 0);
+  EXPECT_FALSE(browser_.object_pending);
+  EXPECT_FALSE(undo_.CanUndo());
+  EXPECT_EQ(dungeon, before);
+  EXPECT_EQ(minish, before);
+  state_.current_sheet_id = 0x20;
+  ASSERT_TRUE(TryCatalogArtOnObject(browser_, state_).ok());
+  ASSERT_TRUE(ApplyCatalogArtToObject(browser_, state_, undo_).ok());
+  const auto painted = minish;
+  ASSERT_NE(painted, before);
+  ASSERT_EQ(undo_.UndoStackSize(), 1u);
+  state_.oosg_edit_world = World::kDungeon;
+  ASSERT_TRUE(data_->sheet_store.WriteSheet(0x20, dungeon, 7).ok());
+  ASSERT_TRUE(undo_.Undo().ok());
+  EXPECT_EQ(minish, before);
+  EXPECT_EQ(Pixels(), before);
+  ASSERT_TRUE(undo_.Redo().ok());
+  EXPECT_EQ(minish, painted);
+  EXPECT_EQ(Pixels(), before);
+  EXPECT_EQ(dungeon, before);
 }
 
 TEST_F(CatalogTileBrowserTest, ObjectTryRejectsAnIdenticalDifferentWorld) {

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -21,6 +22,9 @@
 #include "app/editor/graphics/sheet_browser_panel.h"
 #include "app/editor/overworld/canvas/overworld_canvas_renderer.h"
 #include "app/editor/overworld/canvas/overworld_collision_overlay.h"
+#include "app/editor/overworld/surface_tile_usage.h"
+#include "app/editor/overworld/surface_binding.h"
+#include "app/editor/overworld/surface_canvas_controls.h"
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/tile16_editor.h"
 #include "app/gfx/types/snes_color.h"
@@ -62,6 +66,393 @@ class OverworldGraphicsContextTest : public ::testing::Test {
   zelda3::GameData data_;
   zelda3::OverworldMap map_;
 };
+
+TEST_F(OverworldGraphicsContextTest, StagedLayerRepeatsFlippedTileWithoutWriting) {
+  map_.SetGameData(&data_);
+  map_.mutable_current_graphics()->assign(65536, 0);
+  const auto background = Tile(64, 1);
+  auto glyph = Tile(64 + 19, 2).tile0_;
+  glyph.horizontal_mirror_ = true;
+  glyph.vertical_mirror_ = true;
+  std::vector<gfx::Tile16> defs{background, gfx::Tile16(
+      glyph, background.tile0_, background.tile0_, background.tile0_)};
+  MinishTerrain pages;
+  MinishTerrain::Page page;
+  page.tiles[0] = page.tiles[1023] = 1;
+  pages.Create(page);
+  const auto layer = plan_art::BindMinishPage(pages, map_, defs);
+  ASSERT_TRUE(layer.ok()) << layer.status();
+  auto context = MakeMinishGraphicsContext(
+      map_, defs[1], pages.map_id(), 1, 0, &data_);
+  ASSERT_TRUE(context.ok()) << context.status();
+  auto target = context->targets.front();
+  const auto original = map_.current_graphics();
+  const auto saved = pages.Serialize();
+  std::map<uint16_t, std::vector<uint8_t>> staged;
+  auto& pixels = staged[target.sheet_id];
+  pixels.assign(4096, 0);
+  pixels[8 * 128 + 3 * 8] = 5;
+  auto run = [&] {
+    auto copy = std::make_unique<zelda3::OverworldMap>(map_);
+    return surface_usage::StageLayer(*copy, defs, *layer, target, staged);
+  };
+  const auto image = run();
+  ASSERT_TRUE(image.ok()) << image.status();
+  EXPECT_EQ(image->pixels[7 * 512 + 7], 37);
+  EXPECT_EQ(image->pixels[503 * 512 + 503], 37);
+  EXPECT_EQ(image->pixels[0], 32);
+  EXPECT_EQ(image->pixels[16], 16);
+  EXPECT_EQ(std::count(image->pixels.begin(), image->pixels.end(), 37), 2);
+  pixels[8 * 128 + 3 * 8] = 8;
+  EXPECT_FALSE(run().ok());
+  pixels.pop_back();
+  EXPECT_FALSE(run().ok());
+  EXPECT_EQ(map_.current_graphics(), original);
+  EXPECT_EQ(pages.Serialize(), saved);
+}
+
+TEST_F(OverworldGraphicsContextTest, CountRenderedUsesIncludingRepeatedFlips) {
+  map_.SetGameData(&data_);
+  std::vector<gfx::Tile16> defs{Tile(64 + 2, 1), Tile(64 + 3, 2)};
+  auto mirrored = defs[1].tile0_;
+  mirrored.horizontal_mirror_ = true;
+  defs.emplace_back(mirrored, defs[0].tile0_, defs[0].tile0_, mirrored);
+  std::vector<int> cells(1024);
+  cells[33] = 2;
+  cells[991] = 1;
+  const auto count = [&] {
+    return surface_usage::Count(map_, defs, cells, 0x11, 3, false);
+  };
+  EXPECT_EQ(count().count, 6);
+  EXPECT_EQ(count().first, 33);
+  *map_.mutable_static_graphics(1) = 0x12;
+  EXPECT_EQ(count().count, 0);
+  *map_.mutable_static_graphics(1) = 0x11;
+  cells[33] = -1;
+  EXPECT_EQ(count().count, 4);
+  EXPECT_GT(count().unknown, 0);
+  cells.pop_back();
+  EXPECT_EQ(count().count, 0);
+  EXPECT_GT(count().unknown, 0);
+}
+
+TEST_F(OverworldGraphicsContextTest, UsageFollowsSourcePathAcrossWorlds) {
+  using World = zelda3::GfxSheetWindowWorld;
+  using Source = core::GfxSheetSource;
+  using surface_usage::SourceWorlds;
+  Source::Plan plan;
+  auto& rows = plan.world_sheets;
+  rows[{0, 0xe4}].path = rows[{2, 0xe4}].path = "docks.txt";
+  rows[{0, 0xfa}].path = rows[{1, 0xfa}].path = rows[{3, 0xfa}].path =
+      "three.txt";
+  rows[{0, 0xfc}].path = "light.txt";
+  rows[{3, 0xfc}].path = "rooms.txt";
+  rows[{4, 0xfc}].path = "glacier.txt";
+  rows[{1, 0xef}].path = "docks.txt";
+  std::optional<Source> source(std::in_place);
+  source->Commit(plan, {});
+  const SourceWorlds docks(source, 0xe4, World::kLightWorld);
+  EXPECT_TRUE(docks.Includes(World::kSpecialWorld));
+  EXPECT_FALSE(docks.Includes(World::kDarkWorld));
+  EXPECT_FALSE(docks.Includes(std::nullopt));
+  EXPECT_NE(docks.Warning().find("Special World"), std::string::npos);
+  EXPECT_NE(docks.Warning().find("$EF"), std::string::npos);
+  const SourceWorlds three(source, 0xfa, World::kDarkWorld);
+  EXPECT_TRUE(three.Includes(World::kLightWorld));
+  EXPECT_TRUE(three.Includes(World::kDungeon));
+  EXPECT_FALSE(three.Includes(World::kMinish));
+  EXPECT_NE(three.Warning().find("Dungeon"), std::string::npos);
+  const SourceWorlds ice(source, 0xfc, World::kMinish);
+  EXPECT_TRUE(ice.Includes(World::kMinish));
+  EXPECT_FALSE(ice.Includes(World::kDungeon));
+  EXPECT_FALSE(ice.Includes(World::kLightWorld));
+  EXPECT_TRUE(ice.Warning().empty());
+  rows[{2, 0xe4}].path = "separate.txt";
+  source->Commit(std::move(plan), {});
+  EXPECT_FALSE(SourceWorlds(source, 0xe4, World::kLightWorld)
+                   .Includes(World::kSpecialWorld));
+  EXPECT_TRUE(SourceWorlds(source, 0xe4, std::nullopt).Includes(std::nullopt));
+  EXPECT_FALSE(SourceWorlds(std::nullopt, 0xe4, World::kLightWorld)
+                   .Includes(World::kSpecialWorld));
+}
+
+TEST_F(OverworldGraphicsContextTest, SheetUsersRespectWorldSelect) {
+  using World = zelda3::GfxSheetWindowWorld;
+  const int host = 6;
+  ASSERT_NE(data_.OverworldMapWindowWorld(host), World::kDarkWorld);
+  auto& layout = data_.gfx_sheet_window.emplace();
+  layout.version = zelda3::kGfxSheetWindowVersion2;
+  layout.overworld_worlds[host] = static_cast<uint8_t>(World::kDarkWorld);
+  EXPECT_EQ(data_.OverworldMapWindowWorld(host), World::kDarkWorld);
+  EXPECT_NE(data_.OverworldMapWindowWorld(host),
+            zelda3::WindowWorldForOverworldMap(host));
+}
+
+TEST_F(OverworldGraphicsContextTest, SnowSourceFollowsProjectTableAndSelector) {
+  const zelda3::FlySymbolLookup symbols = [](std::string_view name)
+      -> std::optional<uint32_t> {
+    if (name == "Oracle_Weather_AmbientEligible") return 0x808070;
+    if (name == "Oracle_Weather_AmbientEligible_no") return 0x80808a;
+    if (name == "Oracle_Weather_BiomeClass") return 0x808000;
+    if (name == "Oracle_Weather_BiomeClassEnd") return 0x808010;
+    if (name == "Oracle_Weather_IsAmbientSnowHere") return 0x808020;
+    if (name == "Oracle_Weather_IsAmbientSnowHere_no") return 0x808043;
+    if (name == "Oracle_Weather_CarryClearIfRain_check_ambient") return 0x808050;
+    if (name == "Oracle_Weather_CarryClearIfRain_not_rain") return 0x808064;
+    return std::nullopt;
+  };
+  std::vector<uint8_t> bytes(138, 0);
+  const uint8_t gate[] = {0xa5, 0x8a, 0xc9, 16, 0xb0, 16};
+  std::copy_n(gate, sizeof(gate), bytes.begin() + 0x70 + 4);
+  bytes[0x20 + 12] = 0x20;
+  bytes[0x20 + 13] = 0x70;
+  bytes[0x20 + 14] = 0x80;
+  bytes[11] = 7;
+  const uint8_t rule[] = {0xc9, 1, 0x90, 10, 0xa6, 0x8a, 0xbf, 0, 0x80,
+                          0x80, 0xc9, 7, 0xf0, 2};
+  const uint8_t choice[] = {0x20, 0x20, 0x80, 0x90, 10, 0xc2, 0x10, 0x7a,
+                            0xfa, 0xa2, 0x91, 0, 0x28, 0x38, 0x6b};
+  std::copy_n(rule, sizeof(rule), bytes.begin() + 0x20 + 21);
+  std::copy_n(choice, sizeof(choice), bytes.begin() + 0x50 + 5);
+  auto resolve = [&](int host) {
+    return plan_art::ResolveSnowSource(symbols, bytes, host);
+  };
+  ASSERT_TRUE(resolve(11));
+  EXPECT_EQ(resolve(11)->id, 0x91);
+  EXPECT_EQ(resolve(11)->tier, 1);
+  EXPECT_FALSE(resolve(5));
+  EXPECT_FALSE(resolve(16));
+  EXPECT_FALSE(resolve(-1));
+  std::swap(bytes[11], bytes[13]);
+  bytes[0x50 + 15] = 0x92;
+  EXPECT_FALSE(resolve(11));
+  ASSERT_TRUE(resolve(13));
+  EXPECT_EQ(resolve(13)->id, 0x92);
+  bytes[0x20 + 28] ^= 1;
+  EXPECT_FALSE(resolve(13));
+  bytes[0x20 + 28] ^= 1;
+  bytes[0x70 + 7]++;
+  EXPECT_FALSE(resolve(13));
+  bytes[0x70 + 7]--;
+  bytes.pop_back();
+  EXPECT_FALSE(resolve(13));
+}
+
+TEST_F(OverworldGraphicsContextTest, LegacyCellsUseSharedScreenOffsets) {
+  zelda3::OverworldBlockset grid(256, std::vector<uint16_t>(256));
+  for (int x = 0; x < 256; ++x)
+    for (int y = 0; y < 256; ++y)
+      grid[x][y] = y * 256 + x;
+  const auto before = grid;
+  for (int id = 0; id < 192; ++id) {
+    const int screen = zelda3::SubscreenOverlayScreen(id);
+    const auto cells = plan_art::LegacyCells(0, id, 192, grid);
+    ASSERT_EQ(cells.ok(), screen >= 0);
+    if (screen < 0)
+      continue;
+    for (int i = 0; i < 1024; ++i)
+      EXPECT_EQ((*cells)[i], grid[(id % 8) * 32 + i % 32]
+                                 [((id / 8) % 8) * 32 + i / 32]);
+    EXPECT_FALSE(plan_art::LegacyCells(id, id, 192, grid).ok());
+    EXPECT_FALSE(plan_art::LegacyCells(0, id, id, grid).ok());
+  }
+  EXPECT_EQ(grid, before);
+  const int screen = zelda3::kSpecialWorldMapIdStart;
+  grid[31].resize(31);
+  EXPECT_FALSE(plan_art::LegacyCells(0, screen, 192, grid).ok());
+  grid.resize(31);
+  EXPECT_FALSE(plan_art::LegacyCells(0, screen, 192, grid).ok());
+}
+
+TEST_F(OverworldGraphicsContextTest, SubscreenUsesHostSlotEvenForSameNumber) {
+  map_.SetGameData(&data_);
+
+  for (int q = 0; q < 4; ++q) {
+    auto info = Tile(64 + 13, 2).tile0_;
+    info.horizontal_mirror_ = q & 1;
+    info.vertical_mirror_ = (q >> 1) & 1;
+    const gfx::Tile16 tile(info, info, info, info);
+    const auto result = MakeSubscreenGraphicsContext(
+        map_, tile, map_.index(), q >= 2, 7, q, &data_);
+    ASSERT_TRUE(result.ok()) << result.status();
+    EXPECT_EQ(result->resolved.surface, "relocated");
+    ASSERT_EQ(result->targets.size(), 1u);
+    EXPECT_EQ(result->targets.front().sheet_id, 0x11);
+    EXPECT_EQ(result->targets.front().tile_index, 13);
+    EXPECT_EQ(result->targets.front().source_orientation_mask, 1 << q);
+  }
+  auto tile = Tile(64 + 13, 2);
+  tile.tile1_.vertical_mirror_ = true;
+  EXPECT_FALSE(MakeSubscreenGraphicsContext(
+      map_, tile, 1, false, 7, 1, &data_).ok());
+  EXPECT_FALSE(MakeSubscreenGraphicsContext(
+      map_, tile, 0xff, false, 7, 0, &data_).ok());
+  EXPECT_FALSE(MakeSubscreenGraphicsContext(
+      map_, tile, 1, false, 7, 4, &data_).ok());
+}
+
+TEST_F(OverworldGraphicsContextTest, MinishUsesPageSlotAndPaletteNotDonor) {
+  map_.SetGameData(&data_);
+  for (const int slot : {1, 3}) {
+    const int page = zelda3::kMinishFirstArea + slot;
+    const auto tile = Tile(slot * 64 + 17, 3);
+    const auto context =
+        MakeMinishGraphicsContext(map_, tile, page, 4, 2, &data_);
+    ASSERT_TRUE(context.ok()) << context.status();
+    EXPECT_EQ(context->resolved.id, page);
+    ASSERT_EQ(context->targets.size(), 1u);
+    const auto& target = context->targets.front();
+    EXPECT_EQ(target.sheet_id, 0x10 + slot);
+    EXPECT_EQ(target.tile_index, 17);
+    EXPECT_EQ(target.palette[3].snes(),
+              map_.current_palette()[3 * 16 + (slot == 3 ? 8 : 0) + 3].snes());
+    EXPECT_FALSE(MakeMinishGraphicsContext(map_, tile, 0, 4, 2, &data_).ok());
+    EXPECT_FALSE(MakeMinishGraphicsContext(map_, tile, page, 4, 4, &data_).ok());
+    *map_.mutable_static_graphics(slot) = 0;
+    EXPECT_FALSE(MakeMinishGraphicsContext(map_, tile, page, 4, 2, &data_).ok());
+  }
+}
+
+TEST_F(OverworldGraphicsContextTest, SubscreenPickRetainsOnlyPixelEdits) {
+  using Kind = plan_art::Surface::Kind;
+  map_.mutable_current_graphics()->assign(65536, 1);
+  for (auto kind : {Kind::kRelocated, Kind::kLegacy}) {
+    std::vector<gfx::Tile16> tiles{Tile(64, 2), Tile(65, 3)};
+    plan_art::SurfacePlane before{{kind, 3, 0x94, kind == Kind::kLegacy,
+                                   false, {}}, std::vector<int>(1024), -1, {}};
+    before.tiles.back() = 1;
+    std::string assignment;
+    auto bind = [&](plan_art::SurfacePlane& plane) {
+      plane.sheets.clear();
+      return plan_art::BindRenderedSource(plane, map_, tiles,
+                                          {{"parent", map_.parent()}}, &assignment);
+    };
+    ASSERT_TRUE(bind(before).ok());
+    const auto initial = assignment;
+    plan_art::SubscreenPick pick{before.target, 1023, 3, assignment};
+    auto next = before;
+    (*map_.mutable_current_graphics())[4096] ^= 1;
+    ASSERT_TRUE(bind(next).ok());
+    ASSERT_NE(next.target, before.target);
+    ASSERT_EQ(assignment, initial);
+    ASSERT_TRUE(pick.Refresh(next, assignment));
+    EXPECT_EQ(pick.target, next.target);
+    const plan_art::SubscreenPick opened{before.target, 1023, 3, initial};
+    EXPECT_TRUE(pick.SameSelection(opened));
+    auto changed = pick;
+    changed.cell = 1022;
+    EXPECT_FALSE(changed.SameSelection(opened));
+    changed = pick;
+    changed.quadrant = 2;
+    EXPECT_FALSE(changed.SameSelection(opened));
+    changed = pick;
+    changed.target.background = !changed.target.background;
+    EXPECT_FALSE(changed.SameSelection(opened));
+    changed = pick;
+    changed.assignment.clear();
+    EXPECT_FALSE(changed.SameSelection(opened));
+    EXPECT_EQ(pick.cell, 1023);
+    EXPECT_EQ(pick.quadrant, 3);
+    plan_art::Placement old;
+    old.width = old.height = 1;
+    EXPECT_FALSE(next.Capture(before.target, old).ok());
+    const auto accepted = pick.target;
+    EXPECT_FALSE(pick.Refresh(next, ""));
+    next.target.background = !next.target.background;
+    EXPECT_FALSE(pick.Refresh(next, assignment));
+    next.target = accepted;
+    next.target.source++;
+    EXPECT_FALSE(pick.Refresh(next, assignment));
+    next.target = accepted;
+    tiles[0] = Tile(66, 2);
+    ASSERT_TRUE(bind(next).ok());
+    EXPECT_NE(assignment, initial);
+    EXPECT_FALSE(pick.Refresh(next, assignment));
+    EXPECT_EQ(pick.target, accepted);
+  }
+}
+
+TEST_F(OverworldGraphicsContextTest, HistoryBindingSurvivesPixelsOnly) {
+  MinishTerrain pages;
+  MinishTerrain::Page page;
+  page.tiles.back() = 1;
+  pages.Create(page);
+  map_.mutable_current_graphics()->assign(65536, 1);
+  std::vector<gfx::Tile16> tiles{Tile(64, 2), Tile(65, 3)};
+  std::string binding;
+  auto read = [&] {
+    return plan_art::BindMinishPage(pages, map_, tiles, &binding);
+  };
+  // A valid picked tile cannot establish a binding for a broken sibling.
+  const auto all = tiles;
+  tiles.pop_back();
+  EXPECT_FALSE(read().ok());
+  EXPECT_TRUE(binding.empty());
+  tiles = all;
+  const auto initial = read();
+  ASSERT_TRUE(initial.ok()) << initial.status();
+  const auto key = binding;
+  ASSERT_EQ(key.size(), 64u);
+  (*map_.mutable_current_graphics())[4096] ^= 1;
+  const auto changed = read();
+  ASSERT_TRUE(changed.ok()) << changed.status();
+  EXPECT_NE(initial->target, changed->target);
+  EXPECT_EQ(binding, key);
+  tiles[0] = Tile(65, 2);
+  ASSERT_TRUE(read().ok());
+  EXPECT_NE(binding, key);
+  tiles[0] = Tile(64, 2);
+  *map_.mutable_static_graphics(1) = 0x12;
+  ASSERT_TRUE(read().ok());
+  EXPECT_NE(binding, key);
+}
+
+TEST_F(OverworldGraphicsContextTest, MinishPlanTracksPixelsAndDefinitions) {
+  MinishTerrain pages;
+  std::vector<gfx::Tile16> tiles{Tile(64, 2), Tile(65, 3), Tile(66, 4)};
+  map_.mutable_current_graphics()->assign(65536, 1);
+  auto resolve = [&] { return plan_art::BindMinishPage(pages, map_, tiles); };
+  EXPECT_FALSE(resolve().ok());
+  MinishTerrain::Page first;
+  first.tiles[1023] = 1;
+  pages.Create(first);
+  auto baseline = resolve();
+  ASSERT_TRUE(baseline.ok()) << baseline.status();
+  EXPECT_TRUE(baseline->Ready());
+  EXPECT_EQ(baseline->tiles.back(), 1);
+  const auto original = baseline->target;
+  tiles[1].tiles_info[2].horizontal_mirror_ = true;
+  EXPECT_NE(resolve()->target, original);
+  tiles[1].tiles_info[2].horizontal_mirror_ = false;
+  EXPECT_EQ(resolve()->target, original);
+  const auto pick = plan_art::PickedTileWords(tiles[2]);
+  tiles[2] = Tile(68, 4);
+  EXPECT_EQ(resolve()->target, original);
+  EXPECT_NE(plan_art::PickedTileWords(tiles[2]), pick);
+  tiles[2] = Tile(66, 4);
+  ASSERT_EQ(plan_art::PickedTileWords(tiles[2]), pick);
+  tiles[2].tiles_info[3].horizontal_mirror_ = true;
+  EXPECT_NE(plan_art::PickedTileWords(tiles[2]), pick);
+  EXPECT_EQ(resolve()->target, original);
+  tiles[2].tiles_info[3].horizontal_mirror_ = false;
+  tiles[1] = Tile(67, 3);
+  EXPECT_NE(resolve()->target, original);
+  tiles[1] = Tile(65, 3);
+  auto& pixels = *map_.mutable_current_graphics();
+  pixels[4096] ^= 1;
+  EXPECT_NE(resolve()->target, original);
+  pixels[4096] ^= 1;
+  EXPECT_EQ(resolve()->target, original);
+  (*map_.mutable_current_palette())[33] = gfx::SnesColor(248, 0, 0);
+  EXPECT_NE(resolve()->target, original);
+  pages.Select(MinishTerrain::kCount - 1);
+  EXPECT_FALSE(resolve().ok());
+  pages.Create(first);
+  EXPECT_NE(resolve()->target.Key(), original.Key());
+  tiles.pop_back();
+  tiles.pop_back();
+  EXPECT_FALSE(resolve().ok());
+}
 
 TEST_F(OverworldGraphicsContextTest, DefaultMapHasNoRomIdentity) {
   zelda3::OverworldMap map;
@@ -211,6 +602,54 @@ TEST_F(OverworldGraphicsContextTest,
                 .status()
                 .code(),
             absl::StatusCode::kUnimplemented);
+}
+
+TEST(OverworldGraphicsContextUiTest, SubscreenStrokeRejectsCameraMovement) {
+  surface_canvas::StrokeView view{{10, 20}, 512, 4};
+  EXPECT_TRUE(view.Continue({10, 20}, 512, 5));
+  EXPECT_FALSE(view.Continue({10, 44}, 512, 6));
+  EXPECT_FALSE(view.Continue({11, 20}, 512, 6));
+  EXPECT_FALSE(view.Continue({10, 20}, 319, 6));
+  EXPECT_FALSE(view.Continue({10, 20}, 512, 7));
+}
+
+TEST(OverworldGraphicsContextUiTest, SurfaceControlsKeepHeldCellAt115) {
+  auto* previous = ImGui::GetCurrentContext();
+  auto* context = ImGui::CreateContext();
+  ImGui::SetCurrentContext(context);
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1024, 768);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+  ImGui::GetStyle().FontScaleMain = 1.15f;
+  for (float width : {320.f, 900.f}) {
+    const auto frame = [&](bool dirty, int quadrant) {
+      ImGui::NewFrame();
+      ImGui::SetNextWindowPos({0, 0});
+      ImGui::SetNextWindowSize({width, 720});
+      ImGui::Begin("Surface controls", nullptr, ImGuiWindowFlags_NoDecoration);
+      surface_canvas::DraftStatus(true, dirty);
+      const auto minish = ImGui::GetCursorScreenPos().y;
+      surface_canvas::DraftStatus(false, dirty);
+      std::optional<uint16_t> brush;
+      if (dirty)
+        brush = 0x134;
+      surface_canvas::BrushStatus(brush);
+      const auto overlay = ImGui::GetCursorScreenPos().y;
+      EXPECT_FALSE(surface_canvas::GraphicsPick(0x134, 0x395, quadrant));
+      const auto inspection = ImGui::GetCursorScreenPos().y;
+      EXPECT_LE(ImGui::GetItemRectMax().x, width);
+      ImGui::End();
+      ImGui::Render();
+      return std::array<float, 3>{minish, overlay, inspection};
+    };
+    const auto clean = frame(false, -1);
+    for (int quadrant = 0; quadrant < 4; ++quadrant)
+      EXPECT_EQ(clean, frame(true, quadrant));
+    EXPECT_EQ(clean, frame(false, -1));
+  }
+  ImGui::DestroyContext(context);
+  ImGui::SetCurrentContext(previous);
 }
 
 TEST(OverworldGraphicsContextUiTest, InspectorActionUsesActiveQuadrant) {

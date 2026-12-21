@@ -70,7 +70,7 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
            "[--ignore-legacy-tile-patterns] "
            "[--no-project-wall-kits] "
            "[--try-wall-kit=<asset id>] "
-           "[--compiled-build-receipt=<build.json>] "
+           "[--compiled-build-receipt=<build.json>] [--authored-placements] "
            "[--object-plan=<plan.json>] [--manifest=<manifest.json>] "
            "[--catalog-build-receipt=<build.json>] [--project-root=<dir>] "
            "[--room-state=<name>] [--room-states=<manifest.json>] "
@@ -158,6 +158,10 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
         {"abyss-dir",
          "Oracle Dungeons/Data/abyss_gbc directory; defaults to the "
          "--project-context code folder",
+         ""},
+        {"authored-placements",
+         "Include Oracle's compiled extra object lists. Requires a matching "
+         "Build receipt and symbols. Use --overlays=collision for stamps.",
          ""},
         {"compiled-build-receipt",
          "Oracle build receipt (oos168x.build.json) proving --rom is the "

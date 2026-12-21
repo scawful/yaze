@@ -62,6 +62,338 @@ class PlanArtStoreTest : public ::testing::Test {
   bool created = false;
 };
 
+TEST_F(PlanArtStoreTest, SurfaceBriefRequiresCurrentLayerAndSavedBytes) {
+  Surface layer{Surface::Kind::kRelocated, 4, 4, true, false,
+                std::string(64, 'b')};
+  SurfacePlane plane{layer, std::vector<int>(1024, 3), 6, {68, 78}};
+  plane.tiles[6 * 32 + 5] = 299;
+  plane.tiles[6 * 32 + 6] = 700;
+  ASSERT_FALSE(store.SurfaceBrief(plane).ok());
+  Store drawing;
+  ASSERT_TRUE(drawing.LoadSurface(root, {}, layer).ok());
+  auto row = Sample();
+  row.surface = layer;
+  row.map_id = layer.page;
+  ASSERT_TRUE(drawing.Add(row).ok());
+  EXPECT_FALSE(drawing.SurfaceBrief(plane).ok());
+  ASSERT_TRUE(drawing.SaveSurface(0, layer).ok());
+  auto receipt = drawing.SurfaceBrief(plane);
+  ASSERT_TRUE(receipt.ok());
+  const auto doc = Json::parse(*receipt);
+  EXPECT_EQ(doc.at("surface"), layer.Identity());
+  EXPECT_EQ(doc.at("revision"), 1);
+  EXPECT_EQ(doc.at("count"), 1);
+  EXPECT_EQ(doc.at("tiles_sha256"), BeforeSha256(plane.tiles));
+  file = drawing.path();
+  EXPECT_EQ(doc.at("plan_sha256"), core::ComputeSourceArtifactSha256(Read()));
+  auto edited = drawing;
+  ASSERT_TRUE(edited.Add(row).ok());
+  EXPECT_FALSE(edited.SurfaceBrief(plane).ok());
+  auto wrong = plane;
+  wrong.target.background = false;
+  EXPECT_FALSE(drawing.SurfaceBrief(wrong).ok());
+  wrong = plane;
+  wrong.tiles[6 * 32 + 6] = 699;
+  EXPECT_FALSE(drawing.SurfaceBrief(wrong).ok());
+  wrong = plane;
+  wrong.sheets[1] = 22;
+  EXPECT_FALSE(drawing.SurfaceBrief(wrong).ok());
+  Write(Read() + " ");
+  EXPECT_FALSE(drawing.SurfaceBrief(plane).ok());
+}
+
+TEST_F(PlanArtStoreTest, SurfaceRefreshArchivesExactBytesAndKeepsOrder) {
+  for (auto kind : {Surface::Kind::kMinish, Surface::Kind::kRelocated}) {
+    const int page = kind == Surface::Kind::kMinish ? 192 : 4;
+    Surface old{kind, page, page, false, false, std::string(64, 'a')};
+    SurfacePlane plane{old, std::vector<int>(1024, 0), 9, {33, 44}};
+    plane.tiles[6 * 32 + 5] = 299;
+    plane.tiles[6 * 32 + 6] = 700;
+    Store initial;
+    ASSERT_TRUE(initial.LoadSurface(root, {}, old).ok());
+    for (const auto& id : {"lower", "upper"}) {
+      auto p = Sample();
+      p.surface = old;
+      p.map_id = page;
+      p.id = id;
+      ASSERT_TRUE(initial.Add(p).ok());
+    }
+    ASSERT_TRUE(initial.SaveSurface(0, old).ok());
+    file = initial.path();
+    const auto original = Read();
+    const auto archive = initial.OriginalPath();
+    plane.target.source_sha256[0] = 'b';
+    Store preview;
+    ASSERT_FALSE(preview.LoadSurface(root, {}, plane.target).ok());
+    ASSERT_TRUE(preview.InspectPreviousSurface(root, {}, plane.target).ok());
+    EXPECT_FALSE(preview.BoundTo(old));
+    EXPECT_FALSE(preview.SaveSurface(1, old).ok());
+    EXPECT_FALSE(preview.Remove("upper").ok());
+    EXPECT_TRUE(preview.CheckRefresh(plane).ok());
+    auto changed = plane;
+    changed.tiles[6 * 32 + 6] = 701;  // Transparent half of the crop.
+    EXPECT_FALSE(preview.ConfirmRefresh(changed, plane.target).ok());
+    changed = plane;
+    changed.target.source_sha256[2] = 'c';
+    EXPECT_FALSE(preview.ConfirmRefresh(changed, plane.target).ok());
+    changed = plane;
+    changed.target.background = true;
+    EXPECT_FALSE(preview.CheckRefresh(changed).ok());
+    EXPECT_FALSE(fs::exists(archive));
+    EXPECT_EQ(Read(), original);
+    ASSERT_TRUE(preview.ConfirmRefresh(plane, plane.target).ok());
+    EXPECT_TRUE(preview.BoundTo(plane.target));
+    Store reopened;
+    ASSERT_TRUE(reopened.LoadSurface(root, {}, plane.target).ok());
+    ASSERT_EQ(reopened.revision(), 2u);
+    auto expected = initial.placements();
+    for (auto& p : expected) {
+      p.surface = plane.target;
+      p.palette = plane.palette;
+      p.sheets = plane.sheets;
+    }
+    EXPECT_EQ(reopened.placements(), expected);
+    EXPECT_FALSE(initial.SaveSurface(1, old).ok());
+    file = archive;
+    EXPECT_EQ(Read(), original);
+  }
+}
+
+TEST_F(PlanArtStoreTest, SurfaceRefreshRefusesArchiveAndRevisionConflicts) {
+  Surface old{Surface::Kind::kMinish, 192, 192, false, false,
+              std::string(64, 'a')};
+  SurfacePlane plane{old, std::vector<int>(1024, 0), 3, {5}};
+  Store initial;
+  ASSERT_TRUE(initial.LoadSurface(root, {}, old).ok());
+  ASSERT_TRUE(initial.SaveSurface(0, old).ok());
+  plane.target.source_sha256[0] = 'f';
+  Store preview;
+  ASSERT_TRUE(preview.InspectPreviousSurface(root, {}, plane.target).ok());
+  file = preview.OriginalPath();
+  Write("unrelated drawing");
+  EXPECT_FALSE(preview.ConfirmRefresh(plane, plane.target).ok());
+  EXPECT_EQ(Read(), "unrelated drawing");
+  ASSERT_TRUE(initial.CheckSaved(1).ok());
+  ASSERT_TRUE(initial.SaveSurface(1, old).ok());
+  EXPECT_FALSE(preview.CheckRefresh(plane).ok());
+  EXPECT_FALSE(preview.ConfirmRefresh(plane, plane.target).ok());
+  EXPECT_TRUE(initial.CheckSaved(2).ok());
+}
+
+TEST_F(PlanArtStoreTest, SurfaceCaptureUsesOnlyResolvedCells) {
+  for (auto kind : {Surface::Kind::kMinish, Surface::Kind::kRelocated}) {
+    const int page = kind == Surface::Kind::kMinish ? 0xcf : 0x94;
+    Surface target{kind, page, page, false, false, std::string(64, 'a')};
+    SurfacePlane plane{target, std::vector<int>(1024, 11), 7, {22, 31}};
+    plane.tiles.back() = 47;
+    auto p = Sample();
+    p.x = p.y = 31;
+    const auto old = p;
+    EXPECT_FALSE(plane.Capture(target, p).ok());
+    EXPECT_EQ(p, old);
+    p.x = 30;
+    ASSERT_TRUE(plane.Capture(target, p).ok());
+    EXPECT_EQ(p.before, (std::vector<int>{11, 47}));
+    EXPECT_EQ(p.sheets, plane.sheets);
+    EXPECT_EQ(p.palette, 7);
+    EXPECT_EQ(p.map_id, page);
+    EXPECT_EQ(p.surface, target);
+    const auto captured = p;
+    p.x = 31;
+    p.width = 1;
+    ASSERT_TRUE(plane.Capture(target, p).ok());
+    EXPECT_EQ(p.before, (std::vector<int>{47}));
+    p = captured;
+    plane.target.source_sha256[0] = 'b';
+    EXPECT_FALSE(plane.Capture(target, p).ok());
+    plane.target = target;
+    plane.tiles.pop_back();
+    EXPECT_FALSE(plane.Capture(target, p).ok());
+    EXPECT_EQ(p, captured);
+  }
+}
+
+TEST_F(PlanArtStoreTest, SurfaceDrawingsStayOutOfPlayablePlans) {
+  auto p = Sample();
+  p.id = "first";
+  p.map_id = 0x94;
+  ASSERT_TRUE(store.Add(p).ok());
+  ASSERT_TRUE(store.Save().ok());
+  const auto ordinary = Read();
+  const std::string sha(64, 'a');
+  using Kind = Surface::Kind;
+  const Surface overlay{Kind::kRelocated, 0x94, 0x94, true, false, sha};
+  const Surface cases[] = {overlay,
+                           {Kind::kRelocated, 0x94, 0x94, false, false, sha},
+                           {Kind::kRelocated, 5, 0x94, true, false, sha},
+                           {Kind::kRelocated, 5, 0x94, true, true, sha},
+                           {Kind::kRelocated, 5, 0x94, false, true, sha},
+                           {Kind::kLegacy, 5, 0x94, true, false, sha},
+                           {Kind::kLegacy, 5, 0x94, false, false, sha},
+                           {Kind::kMinish, 0xc0, 0xc0, false, false, sha},
+                           {Kind::kMinish, 0xcf, 0xcf, false, false, sha}};
+  std::set<fs::path> paths{file};
+  for (const auto& destination : cases) {
+    SCOPED_TRACE(destination.Key());
+    Store layer;
+    ASSERT_TRUE(layer.LoadSurface(root, {}, destination).ok());
+    EXPECT_TRUE(layer.BoundTo(destination));
+    EXPECT_FALSE(layer.BoundTo(std::nullopt));
+    ASSERT_TRUE(paths.insert(layer.path()).second);
+    ASSERT_TRUE(layer.placements().empty());
+    ASSERT_FALSE(layer.Add(p).ok());
+    auto item = p;
+    item.surface = destination;
+    item.map_id = destination.page;
+    const auto detached = detail::Encode(item);
+    ASSERT_EQ(detached.at("surface"), destination.Identity());
+    Placement ordinary_stamp;
+    EXPECT_FALSE(detail::Decode(detached, ordinary_stamp));
+    Placement recovered;
+    ASSERT_TRUE(detail::DecodeSurfaceRecovery(detached, recovered, destination));
+    EXPECT_EQ(recovered, item);
+    EXPECT_FALSE(detail::DecodeSurfaceRecovery(detail::Encode(p), recovered,
+                                               destination));
+    for (const auto& foreign : cases) {
+      if (foreign != destination)
+        EXPECT_FALSE(detail::DecodeSurfaceRecovery(detached, recovered, foreign));
+    }
+    auto invalid = detached;
+    invalid["surface"]["page"] = static_cast<double>(destination.page);
+    EXPECT_FALSE(detail::DecodeSurfaceRecovery(invalid, recovered, destination));
+    invalid = detached;
+    invalid["surface"]["extra"] = 1;
+    EXPECT_FALSE(detail::DecodeSurfaceRecovery(invalid, recovered, destination));
+    invalid = detached;
+    invalid["before_sha256"] = std::string(64, '0');
+    EXPECT_FALSE(detail::DecodeSurfaceRecovery(invalid, recovered, destination));
+    EXPECT_EQ(recovered, item);
+    EXPECT_TRUE(detail::Decode(detail::Encode(p), ordinary_stamp));
+    EXPECT_EQ(ordinary_stamp, p);
+    EXPECT_FALSE(store.Update(item).ok());
+    ASSERT_TRUE(layer.Add(item).ok());
+    EXPECT_FALSE(layer.RemoveSnapshot(p).ok());
+    EXPECT_FALSE(store.RemoveSnapshot(item).ok());
+    auto moved = item;
+    ++moved.x;
+    EXPECT_FALSE(layer.RemoveSnapshot(moved).ok());
+    EXPECT_FALSE(layer.Update(moved).ok());
+    EXPECT_FALSE(layer.Remove(item.id).ok());
+    EXPECT_FALSE(layer.UpdateSnapshot(p, moved).ok());
+    EXPECT_FALSE(layer.UpdateSnapshot(item, p).ok());
+    ASSERT_TRUE(layer.UpdateSnapshot(item, moved).ok());
+    EXPECT_FALSE(layer.UpdateSnapshot(item, item).ok());
+    ASSERT_TRUE(layer.UpdateSnapshot(moved, item).ok());
+    auto top = item;
+    top.id = "second";
+    ASSERT_TRUE(layer.Add(top).ok());
+    ASSERT_TRUE(layer.RemoveSnapshot(item).ok());
+    ASSERT_TRUE(layer.Add(item, 0).ok());
+    EXPECT_FALSE(layer.Save().ok());
+    EXPECT_FALSE(fs::exists(layer.path()));
+    ASSERT_TRUE(layer.SaveSurface(0, destination).ok());
+    Store reopened;
+    ASSERT_TRUE(reopened.LoadSurface(root, {}, destination).ok());
+    EXPECT_TRUE(layer.SameSavedDocument(reopened));
+    EXPECT_EQ(reopened.placements(), (std::vector<Placement>{item, top}));
+    Review review{item, 1};
+    EXPECT_EQ(review.Check(reopened, {}).code(),
+              absl::StatusCode::kFailedPrecondition);
+    auto changed = destination;
+    changed.source_sha256[0] = 'b';
+    EXPECT_EQ(changed.Key(), destination.Key());
+    EXPECT_FALSE(detail::DecodeSurfaceRecovery(detached, recovered, changed));
+    EXPECT_FALSE(reopened.BoundTo(changed));
+    EXPECT_FALSE(reopened.SaveSurface(1, changed).ok());
+    Store wrong = reopened;
+    EXPECT_FALSE(wrong.LoadSurface(root, {}, changed).ok());
+    EXPECT_TRUE(wrong.path().empty());
+    EXPECT_TRUE(wrong.placements().empty());
+    EXPECT_EQ(wrong.revision(), 0u);
+    EXPECT_FALSE(wrong.BoundTo(destination));
+    EXPECT_FALSE(wrong.CheckSaved(1).ok());
+    EXPECT_FALSE(wrong.SaveSurface(1, destination).ok());
+    EXPECT_FALSE(wrong.SameSavedDocument(reopened));
+    ASSERT_TRUE(wrong.LoadSurface(root, {}, destination).ok());
+    EXPECT_TRUE(wrong.SameSavedDocument(reopened));
+    EXPECT_TRUE(layer.CheckSaved(1).ok());
+    ASSERT_TRUE(layer.RemoveSnapshot(top).ok());
+    ASSERT_TRUE(layer.SaveSurface(1, destination).ok());
+    EXPECT_FALSE(reopened.SaveSurface(1, destination).ok());
+    EXPECT_EQ(reopened.placements().size(), 2u);
+    EXPECT_EQ(Read(), ordinary);
+  }
+  // Revisit each document after its sibling was edited at the same cell.
+  for (const auto& destination : cases) {
+    SCOPED_TRACE(destination.Key());
+    Store reopened;
+    ASSERT_TRUE(reopened.LoadSurface(root, {}, destination).ok());
+    ASSERT_EQ(reopened.placements().size(), 1u);
+    EXPECT_EQ(reopened.placements().front().surface, destination);
+    EXPECT_EQ(reopened.revision(), 2u);
+  }
+}
+
+TEST_F(PlanArtStoreTest, SurfaceLimitsAndHostChangesFailClosed) {
+  Surface screen{Surface::Kind::kLegacy, 5, 0x80, false, false,
+                 std::string(64, 'a')};
+  for (int id : {0, 0x7f, 0x80, 0x9f, 0xa0, 0xbf}) {
+    screen.source = id;
+    EXPECT_EQ(screen.Valid(), id >= 0x80 && id < 0xa0);
+  }
+  screen.source = screen.page = 0x94;
+  EXPECT_FALSE(screen.Valid());
+  screen.kind = Surface::Kind::kRelocated;
+  EXPECT_TRUE(screen.Valid());
+  for (int id : {0xff, 0xffff}) {
+    screen.source = id;
+    EXPECT_FALSE(screen.Valid());
+  }
+  screen.source = 0x94;
+  screen.source_sha256 = std::string(64, 'A');
+  EXPECT_FALSE(screen.Valid());
+  screen.source_sha256 = std::string(63, 'a');
+  EXPECT_FALSE(screen.Valid());
+  const Surface target{Surface::Kind::kMinish, 0xcf, 0xcf, false, false,
+                       std::string(64, 'f')};
+  Store plan;
+  auto bad = target;
+  bad.page = bad.source = 0xd0;
+  EXPECT_FALSE(plan.LoadSurface(root, {}, bad).ok());
+  bad.page = bad.source = 0xbf;
+  EXPECT_FALSE(plan.LoadSurface(root, {}, bad).ok());
+  ASSERT_TRUE(plan.LoadSurface(root, {}, target).ok());
+  auto item = Sample();
+  item.surface = target;
+  item.map_id = 0xc0;
+  EXPECT_FALSE(plan.Add(item).ok());
+  item.map_id = 0xcf;
+  item.x = item.y = 31;
+  EXPECT_FALSE(plan.Add(item).ok());
+  item.x = 30;
+  ASSERT_TRUE(plan.Add(item).ok());
+  ASSERT_TRUE(plan.SaveSurface(0, target).ok());
+  EXPECT_FALSE(store.SaveSurface(0, target).ok());
+  auto failed = plan;
+  EXPECT_FALSE(failed.LoadSurface(root, {}, bad).ok());
+  EXPECT_TRUE(failed.path().empty());
+  EXPECT_TRUE(failed.placements().empty());
+  EXPECT_EQ(failed.revision(), 0u);
+  for (bool weather : {false, true}) {
+    auto invalid = target;
+    invalid.weather = weather;
+    invalid.background = !weather;
+    EXPECT_FALSE(invalid.Valid());
+  }
+  file = plan.path();
+  auto doc = Json::parse(Read());
+  doc["placements"][0]["map_id"] = 0xc0;
+  Write(doc.dump());
+  Store reader;
+  EXPECT_FALSE(reader.LoadSurface(root, {}, target).ok());
+  EXPECT_FALSE(plan.SaveSurface(1, target).ok());
+}
+
 TEST_F(PlanArtStoreTest, RestoreOverlappingStampKeepsPaintOrderAfterReopen) {
   for (const char* id : {"ground", "wall", "vine"}) {
     auto p = Sample();

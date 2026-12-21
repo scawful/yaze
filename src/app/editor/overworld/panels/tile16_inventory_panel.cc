@@ -110,15 +110,60 @@ void Tile16InventoryPanel::Draw(bool* p_open) {
   }
 
   DrawHeaderSummary(editor);
-  ImGui::Separator();
-  DrawDuplicatesSection(editor);
-  ImGui::Separator();
-  DrawMaterialLabelEditor(editor);
-  ImGui::Separator();
-  DrawSwapTool(editor);
-  ImGui::Separator();
   DrawFilterControls(editor);
-  ImGui::Separator();
+
+  // Keep search and the tile list reachable without opening a tool.
+  if (swap_section_open_requested_) {
+    swap_section_open_ = true;
+    duplicates_section_open_ = label_section_open_ = false;
+    swap_section_open_requested_ = false;
+  }
+  const auto& style = ImGui::GetStyle();
+  const float right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  auto tool = [&](const char* label, bool& active, bool first = false) {
+    const float w =
+        ImGui::CalcTextSize(label, nullptr, true).x + 2 * style.FramePadding.x;
+    if (!first &&
+        ImGui::GetItemRectMax().x + style.ItemInnerSpacing.x + w <= right)
+      ImGui::SameLine(0, style.ItemInnerSpacing.x);
+    std::optional<gui::StyleColorGuard> highlight;
+    if (active)
+      highlight.emplace(ImGuiCol_Button,
+                        ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    if (ImGui::SmallButton(label)) {
+      const bool open = !active;
+      swap_section_open_ = duplicates_section_open_ = label_section_open_ =
+          false;
+      active = open;
+    }
+  };
+  const bool compact = ImGui::GetContentRegionAvail().x < gui::ScaledPx(430.0f);
+  tool(compact ? tr("Swap###Tile16SwapTool")
+               : tr("Swap / Replace / Relocate###Tile16SwapTool"),
+       swap_section_open_, true);
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Swap, replace or relocate $%03X / $%03X", swap_tile_a_,
+                      swap_tile_b_);
+  tool(tr("Tags##InvLabels"), label_section_open_);
+  if (report_) {
+    const auto label = absl::StrFormat("Duplicates (%zu)###InvDupes",
+                                       report_->duplicate_groups.size());
+    tool(label.c_str(), duplicates_section_open_);
+  }
+  if (swap_section_open_)
+    DrawSwapTool(editor);
+  else if (label_section_open_)
+    DrawMaterialLabelEditor(editor);
+  else if (duplicates_section_open_ && report_) {
+    // Long reports scroll separately so they cannot displace the inventory.
+    const float height =
+        std::clamp(ImGui::GetContentRegionAvail().y * 0.4f,
+                   gui::ScaledPx(80.0f), gui::ScaledPx(240.0f));
+    if (ImGui::BeginChild("##InventoryDuplicates", ImVec2(0, height)))
+      DrawDuplicatesSection(editor);
+    ImGui::EndChild();
+  }
   DrawInventoryTable(editor);
 }
 
@@ -232,8 +277,15 @@ void Tile16InventoryPanel::DrawHeaderSummary(OverworldEditor* editor) {
   const std::string bank_label =
       editor->overworld().Tile16BankLabelForWorld(world);
 
+  const float header_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const auto inline_if_fits = [&](float width) {
+    if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + width <= header_right)
+      ImGui::SameLine();
+  };
   ImGui::Text("%s %s", ICON_MD_STORAGE, world_name);
-  ImGui::SameLine();
+  inline_if_fits(ImGui::CalcTextSize(bank_label.c_str()).x +
+                 ImGui::CalcTextSize("[]").x);
   const bool dedicated = editor->overworld().HasDedicatedWorldTile16(world);
   const bool shared_special =
       world == 2 && !dedicated && editor->overworld().oost_header().has_value();
@@ -248,16 +300,12 @@ void Tile16InventoryPanel::DrawHeaderSummary(OverworldEditor* editor) {
         "Activate OOST World-2 on the ROM to give Special its own 4096 IDs.");
   }
 
-  const char* details_lbl = show_details_ ? tr("Details##Tile16InvDetails")
-                                          : tr("Details##Tile16InvDetails");
+  const char* details_lbl = tr("Details##Tile16InvDetails");
   const char* refresh_lbl = tr("Refresh##Tile16InvRefresh");
   const float controls_w =
       ImGui::CalcTextSize("Details").x + ImGui::CalcTextSize("Refresh").x +
       style.FramePadding.x * 4.0f + style.ItemSpacing.x * 2.0f;
-  ImGui::SameLine();
-  if (ImGui::GetContentRegionAvail().x < controls_w) {
-    ImGui::NewLine();
-  }
+  inline_if_fits(controls_w);
   {
     std::optional<gui::StyleColorGuard> active_guard;
     if (show_details_) {
@@ -298,12 +346,12 @@ void Tile16InventoryPanel::DrawHeaderSummary(OverworldEditor* editor) {
       ImGui::TextDisabled("Used: %d · Free: %d", r.used_tiles, r.unused_tiles);
     }
     if (r.portal_64_tiles > 0) {
-      ImGui::SameLine();
+      inline_if_fits(ImGui::CalcTextSize("$64:4096").x);
       ImGui::TextColored(gui::ConvertColorToImVec4(theme.accent), "$64:%d",
                          r.portal_64_tiles);
     }
     if (r.minish_65_tiles > 0) {
-      ImGui::SameLine();
+      inline_if_fits(ImGui::CalcTextSize("$65:4096").x);
       ImGui::TextColored(gui::GetWarningVec4(), "$65:%d", r.minish_65_tiles);
     }
     return;
@@ -431,8 +479,7 @@ void Tile16InventoryPanel::DrawFilterControls(OverworldEditor* editor) {
   if (editor->ConsumeTile16InventorySearchFocus()) {
     ImGui::SetKeyboardFocusHere();
   }
-  if (ImGui::InputTextWithHint("##InvSearch",
-                               tr("Search ID (0x330), label, category, pin..."),
+  if (ImGui::InputTextWithHint("##InvSearch", tr("ID, label or tag"),
                                search_buf_, sizeof(search_buf_))) {
     filter_dirty_ = true;
   }
@@ -810,18 +857,6 @@ void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
 }
 
 void Tile16InventoryPanel::DrawSwapTool(OverworldEditor* editor) {
-  if (swap_section_open_requested_) {
-    ImGui::SetNextItemOpen(true, ImGuiCond_Always);
-    swap_section_open_requested_ = false;
-  }
-  const std::string swap_header = absl::StrFormat(
-      "%s %s (0x%03X / 0x%03X)###Tile16SwapTool", ICON_MD_SWAP_HORIZ,
-      tr("Swap / Replace / Relocate"), swap_tile_a_, swap_tile_b_);
-  swap_section_open_ = ImGui::CollapsingHeader(swap_header.c_str());
-  if (!swap_section_open_) {
-    return;
-  }
-
   if (!swap_feedback_.empty()) {
     ImGui::TextColored(
         swap_feedback_is_error_ ? gui::GetErrorVec4() : gui::GetSuccessVec4(),
@@ -1034,24 +1069,19 @@ void Tile16InventoryPanel::DrawDuplicatesSection(OverworldEditor* editor) {
     return;
   }
   const int group_count = static_cast<int>(report_->duplicate_groups.size());
-  const std::string header = absl::StrFormat(
-      "%s Duplicates (%d groups)##InvDupes", ICON_MD_CONTENT_COPY, group_count);
-  ImGui::SetNextItemOpen(duplicates_section_open_, ImGuiCond_Once);
-  duplicates_section_open_ = ImGui::CollapsingHeader(header.c_str());
-  if (!duplicates_section_open_) {
-    return;
-  }
   if (group_count == 0) {
     ImGui::TextDisabled("%s",
                         tr("No pixel-duplicate Tile16 groups on this map."));
     return;
   }
 
-  ImGui::TextWrapped(
-      "%s",
-      tr("Remap retires duplicate references onto the canonical ID "
-         "(definitions stay; map cells A->B). Collision mismatch requires "
-         "Force."));
+  ImGui::TextWrapped("%s", tr("Remap changes world references only."));
+  if (override_safety_guard_) {
+    ImGui::TextColored(gui::GetWarningVec4(), "%s",
+                       tr("Force enabled in Swap"));
+    if (ImGui::SmallButton(tr("Disable Force")))
+      override_safety_guard_ = false;
+  }
 
   for (size_t gi = 0; gi < report_->duplicate_groups.size(); ++gi) {
     const auto& group = report_->duplicate_groups[gi];
@@ -1117,14 +1147,6 @@ void Tile16InventoryPanel::DrawDuplicatesSection(OverworldEditor* editor) {
 }
 
 void Tile16InventoryPanel::DrawMaterialLabelEditor(OverworldEditor* editor) {
-  ImGui::SetNextItemOpen(label_section_open_, ImGuiCond_Once);
-  label_section_open_ = ImGui::CollapsingHeader(
-      absl::StrFormat("%s Material Label / Tags##InvLabels", ICON_MD_LABEL)
-          .c_str());
-  if (!label_section_open_) {
-    return;
-  }
-
   const int selected = editor->current_tile16_id();
   if (selected < 0 || selected > kMaxTile16Id) {
     ImGui::TextDisabled("%s", tr("Select a Tile16 to edit material tags."));

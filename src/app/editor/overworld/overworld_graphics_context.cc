@@ -96,6 +96,97 @@ absl::StatusOr<GraphicsEditTarget> MakeOverworldPreviewTarget(
 
 }  // namespace
 
+// This page uses a copied renderer. Its template index is never a destination.
+static absl::StatusOr<GraphicsEditContext> PhysicalQuadrant(
+    const zelda3::OverworldMap& source, const gfx::Tile16& tile,
+    int quadrant, const zelda3::GameData* owner) {
+  const auto& info = zelda3::Tile16QuadrantInfo(tile, quadrant);
+  if (gfx::TileInfoToWord(info) != gfx::TileInfoToWord(tile.tiles_info[quadrant]))
+    return absl::FailedPreconditionError("Tile definition and rendered quadrant disagree");
+  const auto backing = source.GraphicsSourceForCharacter(info.id_);
+  using Kind = zelda3::OverworldMap::GraphicsCharacterSource::Kind;
+  if (backing.slot >= 8 ||
+      (backing.kind != Kind::kSheet && backing.kind != Kind::kAnimatedSheet) ||
+      backing.sheet < 0 || backing.sheet >= zelda3::kNumGfxSheets ||
+      !owner->sheet_store.HasSheet(backing.sheet) ||
+      zelda3::GetGfxSheetStorageKind(backing.sheet) ==
+          zelda3::GfxSheetStorageKind::kCompressed2bpp)
+    return absl::FailedPreconditionError("No editable 3bpp source");
+  const uint16_t sheet = backing.sheet;
+  const int start = info.palette_ * 16 + (backing.high_palette_half ? 8 : 0);
+  const auto& colors = source.current_palette();
+  if (info.palette_ >= 8 || start + 8 > static_cast<int>(colors.size()))
+    return absl::FailedPreconditionError("palette unavailable");
+  GraphicsEditContext ctx;
+  ctx.owner = owner;
+  ctx.resolved.graphics_loaded = true;
+  ctx.resolved.palette_colors_resolved = true;
+  ctx.limitation = "Edits affect shared sheet pixels. Layout stays separate.";
+  GraphicsEditTarget target;
+  target.sheet_id = sheet;
+  target.tile_index = info.id_ % 64;
+  target.label = absl::StrFormat(
+      "%s slot %d / sheet $%02X / tile $%02X / 3bpp / row %d %s",
+      backing.kind == Kind::kAnimatedSheet ? "Animated" : "Static",
+      backing.slot, sheet, target.tile_index, info.palette_,
+      backing.high_palette_half ? "right" : "left");
+  for (int i = 0; i < 8; ++i)
+    target.palette.AddColor(colors[start + i]);
+  target.source_orientation_mask =
+      1 << ((info.horizontal_mirror_ ? 1 : 0) | (info.vertical_mirror_ ? 2 : 0));
+  ctx.targets.push_back(std::move(target));
+  ctx.pattern_width = ctx.pattern_height = 8;
+  ctx.pattern_cells.push_back({0, 0, 0, bool(info.horizontal_mirror_),
+                               bool(info.vertical_mirror_)});
+  return ctx;
+}
+
+absl::StatusOr<GraphicsEditContext> MakeMinishGraphicsContext(
+    const zelda3::OverworldMap& source, const gfx::Tile16& tile,
+    int page, int tile_id, int quadrant, const zelda3::GameData* owner) {
+  if (!owner || source.game_data() != owner ||
+      page < zelda3::kMinishFirstArea ||
+      page >= zelda3::kMinishFirstArea + zelda3::kMinishAreaCount ||
+      tile_id < 0 || tile_id >= zelda3::kNumTile16Individual ||
+      quadrant < 0 || quadrant >= 4)
+    return absl::InvalidArgumentError("Invalid Minish source or quadrant");
+  auto result = PhysicalQuadrant(source, tile, quadrant, owner);
+  if (!result.ok())
+    return result.status();
+  auto& ctx = *result;
+  ctx.label = absl::StrFormat("Minish $%02X / Tile16 $%03X / quadrant %d",
+                              page, tile_id, quadrant + 1);
+  ctx.nav_summary = ctx.label;
+  ctx.resolved.surface = "minish";
+  ctx.resolved.id = page;
+  return result;
+}
+
+absl::StatusOr<GraphicsEditContext> MakeSubscreenGraphicsContext(
+    const zelda3::OverworldMap& source, const gfx::Tile16& tile,
+    int overlay, bool background, int tile_id, int quadrant,
+    const zelda3::GameData* owner) {
+  if (!owner || source.game_data() != owner || overlay < 0 ||
+      overlay > 65535 || overlay == 0xff || tile_id < 0 ||
+      tile_id >= zelda3::kNumTile16Individual || quadrant < 0 || quadrant > 3)
+    return absl::InvalidArgumentError("Invalid subscreen source or quadrant");
+  if (source.graphics_display_override().display_words.contains(
+          static_cast<uint16_t>(tile_id)))
+    return absl::FailedPreconditionError("Resolve the display override first");
+  auto result = PhysicalQuadrant(source, tile, quadrant, owner);
+  if (!result.ok())
+    return result.status();
+  result->resolved.surface = "relocated";
+  result->resolved.id = overlay;
+  result->resolved.parent_id = source.index();
+  result->label = absl::StrFormat(
+      "Host $%02X / %s $%02X / Tile16 $%03X / quadrant %d",
+      source.index(), background ? "Background" : "Foreground",
+      overlay, tile_id, quadrant + 1);
+  result->nav_summary = result->label;
+  return result;
+}
+
 // Resolve the raw sheet pixel source of one Tile16 quadrant. The map must be
 // the selected, built screen: its static slots and palette already include
 // parent-area, special-world, and alternate-palette resolution. Sheet pixels

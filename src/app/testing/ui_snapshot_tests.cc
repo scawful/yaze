@@ -546,30 +546,84 @@ absl::Status RunStep(ImGuiTestContext* ctx, const UiSnapshotPlan& plan,
           if (descriptor.empty() || status().state == State::kRunning)
             return absl::FailedPreconditionError(
                 "Expected an idle project before Build");
-          ctx->ItemClick(match.ID);
-          // Observe the actual drawer callback. A previous success, a rejected
-          // request and an unrelated session must never satisfy this click.
-          if (ctx->IsError() || status().state != State::kRunning)
-            return absl::FailedPreconditionError("Did not observe Build start");
-          (*record)["build_started"] = true;
-          (*record)["build_descriptor"] = descriptor;
-          const auto deadline =
-              std::chrono::steady_clock::now() + std::chrono::minutes(8);
-          do {
-            if (std::chrono::steady_clock::now() >= deadline)
-              return absl::DeadlineExceededError("Build still running");
-            ctx->Yield(1);
-            if (session != manager->GetCurrentSessionId() ||
-                descriptor != manager->GetCurrentProject()->filepath)
+          // The drawer callback queues synchronously. ItemClick may yield
+          // past a fast terminal result. Observe the owner's attempt, not
+          // just the transient presentation state.
+          using Json = nlohmann::json;
+          auto observe = [&](const char* key) -> absl::Status {
+            auto reply = std::make_shared<std::string>();
+            RETURN_IF_ERROR(OnUiThread(ctx, [manager, reply] {
+              *reply = manager->ExecuteEditorControl(R"({"command":"status"})");
+            }));
+            const auto response = Json::parse(*reply, nullptr, false);
+            if (!response.is_object() || response.value("status", "") != "ok" ||
+                !response.contains("state"))
+              return absl::FailedPreconditionError(
+                  "No editor status for Build");
+            const auto& state = response.at("state");
+            if (!state.contains("build_attempt") ||
+                !state.contains("workflow") ||
+                !state.at("workflow").contains("build"))
+              return absl::FailedPreconditionError("No Build status available");
+            const auto& job = state.at("build_attempt");
+            (*record)[key] = job;
+            (*record)["build_workflow"] = state.at("workflow").at("build");
+            if (state.at("session_id") != session ||
+                state.at("project_path") != descriptor ||
+                (!job.is_null() && (job.at("session_id") != session ||
+                                    job.at("project_path") != descriptor)))
               return absl::FailedPreconditionError(
                   "Project changed during Build");
-          } while (!ctx->IsError() && status().state == State::kRunning);
-          const auto result = status();
-          (*record)["build_finished"] =
-              editor::ProjectWorkflowStateName(result.state);
-          if (ctx->IsError() || result.state != State::kSuccess)
-            return absl::FailedPreconditionError("Build failed: " +
-                                                 result.detail);
+            return absl::OkStatus();
+          };
+          RETURN_IF_ERROR(observe("attempt_before"));
+          const auto before = record->at("attempt_before");
+          if (!before.is_null() && before.at("state") == "running")
+            return absl::FailedPreconditionError("Build already active");
+          const auto previous =
+              before.is_null()
+                  ? 0ULL
+                  : before.at("attempt_id").get<unsigned long long>();
+          (*record)["build_descriptor"] = descriptor;
+          (*record)["build_started"] = false;
+          ctx->ItemClick(match.ID);
+          if (ctx->IsError())
+            return absl::InternalError("Build button click failed");
+          const auto deadline =
+              std::chrono::steady_clock::now() + std::chrono::minutes(8);
+          unsigned long long started = 0;
+          for (;;) {
+            RETURN_IF_ERROR(observe("attempt_after"));
+            const auto& job = record->at("attempt_after");
+            const auto& presentation = record->at("build_workflow");
+            if (job.is_null() ||
+                job.at("attempt_id").get<unsigned long long>() <= previous)
+              return absl::FailedPreconditionError(
+                  "No fresh Build attempt: " +
+                  presentation.value("summary", "") + " " +
+                  presentation.value("detail", ""));
+            const auto id = job.at("attempt_id").get<unsigned long long>();
+            if (started && id != started)
+              return absl::FailedPreconditionError("Build attempt replaced");
+            started = id;
+            (*record)["build_started"] = true;
+            const auto phase = job.at("state").get<std::string>();
+            if (phase != "running") {
+              (*record)["build_finished"] = phase;
+              if (phase != "success" || presentation.at("state") != "success" ||
+                  job.value("output_path", "").empty() ||
+                  job.value("output_sha256", "").size() != 64)
+                return absl::FailedPreconditionError(
+                    "Build not verified: " + job.value("detail", "") + " " +
+                    presentation.value("detail", ""));
+              break;
+            }
+            if (std::chrono::steady_clock::now() >= deadline)
+              return absl::DeadlineExceededError("Build still running");
+            ctx->Yield(5);
+            if (ctx->IsError())
+              return absl::InternalError("Build wait interrupted");
+          }
         } else {
           ctx->ItemClick(match.ID);
         }

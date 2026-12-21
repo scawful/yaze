@@ -79,7 +79,7 @@ class Tile16InventoryPanel : public EditorPanel {
   bool show_more_filters_ = false;
   bool swap_section_open_ = false;
   bool swap_section_open_requested_ = false;
-  bool duplicates_section_open_ = true;
+  bool duplicates_section_open_ = false;
   bool label_section_open_ = false;
 
   // Material label edit buffers (selected Tile16)

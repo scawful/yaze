@@ -401,6 +401,8 @@ class GraphicsEditor : public Editor {
   void FinishPixelGesture();
   // Opens only Pixel Editor and Usage Preview, retaining the source editor's
   // resolved colors and live preview for this ROM session.
+  absl::Status OpenWorldContext(GraphicsEditContext context,
+                                zelda3::GfxSheetWindowWorld world);
   absl::Status OpenInContext(GraphicsEditContext context);
   absl::Status ImportScratchBin(const std::string& path, int bpp, size_t offset,
                                 const gfx::SnesPalette& palette = {});

@@ -149,6 +149,13 @@ struct RenderRequest {
   // Render-only replacement object stream (two header bytes first), drawn from
   // memory without modifying any ROM image. Mutually exclusive with room_state.
   std::optional<std::vector<uint8_t>> object_stream_override;
+  // Applied to the temporary render room only, after its three lists.
+  struct AuthoredPlacement {
+    zelda3::RoomObject object;
+    std::vector<std::pair<int, uint8_t>> upper_stamps;
+  };
+  std::vector<AuthoredPlacement> authored_placements;
+  std::vector<int> authored_stamp_outlines;
   // Outlines drawn on top when overlay_flags has kAnnotations. The caller
   // supplies them (z3ed reads the project's annotations.json), so the render
   // service needs no annotation model.

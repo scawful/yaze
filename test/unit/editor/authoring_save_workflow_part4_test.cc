@@ -1,5 +1,9 @@
 #include "unit/editor/authoring_save_workflow_test_support.h"
 
+#include <algorithm>
+
+#include "rom/expanded_overworld_layout_descriptor.h"
+
 namespace yaze::editor {
 
 using namespace authoring_save_workflow_test_support;
@@ -1648,6 +1652,22 @@ TEST_F(AuthoringSaveWorkflowTest,
 TEST_F(AuthoringSaveWorkflowTest,
        OverworldAnnotationToggleMovesToToolbarAndAreaGraphicsUsesTabs) {
   const auto fixture = CopyProject("yaze-ow-annot-and-gfx-tabs");
+  // Exercise toolbar controls against a validated disposable project. The
+  // shared project may describe an earlier revision of the authoring ROM.
+  const auto image = ReadFile(fixture.rom);
+  const auto layout = rom::InspectLyraLayout(image.data(), image.size());
+  ASSERT_NE(layout.presence, rom::LyraLayoutPresence::kInvalid) << layout.error;
+  if (layout.presence == rom::LyraLayoutPresence::kValid &&
+      layout.revision == 5) {
+    ASSERT_FALSE(fixture.source_hash.empty());
+    ASSERT_EQ(fixture.source_hash, fixture.shared_hash);
+    project::YazeProject copy;
+    ASSERT_OK(copy.Open(fixture.project.string()));
+    copy.experimental_page_tile16 = true;
+    copy.rom_metadata.expected_hash = fixture.source_hash;
+    ASSERT_OK(copy.Save());
+    ASSERT_EQ(image, ReadFile(fixture.rom));
+  }
   Open(fixture);
   auto* overworld = LoadedOverworld(manager_.get());
   ASSERT_NE(overworld, nullptr);
@@ -1703,10 +1723,11 @@ TEST_F(AuthoringSaveWorkflowTest,
   toolbar.on_toggle_annotation_notes();
   EXPECT_EQ(toolbar.are_annotation_notes_visible(), initial_notes_visible);
 
-  auto render_area_gfx = [&](int focus_tab_index) -> std::string {
+  auto render_area_gfx = [&](int focus_tab_index, float width = 640.0f)
+      -> std::string {
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(0, 0));
-    ImGui::SetNextWindowSize(ImVec2(640, 720));
+    ImGui::SetNextWindowSize(ImVec2(width, 720));
     ImGui::Begin("OwAreaGfxHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
     auto* window = ImGui::GetCurrentWindow();
     ImGuiTabBar* tab_bar = ImGui::GetCurrentContext()->TabBars.GetByKey(
@@ -1753,6 +1774,22 @@ TEST_F(AuthoringSaveWorkflowTest,
   EXPECT_STREQ(ImGui::TabBarGetTabName(tab_bar, &tab_bar->Tabs[1]),
                "Tile8 Grid");
 
+  // A 420px dock used to squeeze in three 112px sheets. Check the
+  // actual table after the scrollbar settles, then widen it again.
+  const ImGuiID grid_id =
+      ImHashStr("##OwSheetSlotGrid", 0, tab_bar->Tabs[0].ID);
+  for (float width : {420.0f, 640.0f}) {
+    render_area_gfx(-1, width);
+    const auto text = render_area_gfx(-1, width);
+    EXPECT_NE(text.find("S0 Main"), std::string::npos);
+    auto* grid = ImGui::TableFindByID(grid_id);
+    ASSERT_NE(grid, nullptr);
+    EXPECT_EQ(grid->LastFrameActive, ImGui::GetFrameCount());
+    EXPECT_LE(grid->ColumnsCount, width < 500.0f ? 2 : 3);
+    EXPECT_GT(grid->Columns[0].WidthGiven, 144.0f);
+    EXPECT_LE(grid->OuterWindow->ScrollMax.x, 2.0f);
+  }
+
   // Frame 2: Switch to Tab 2 ("Tile8 Grid") and verify action bar + slot jumps.
   render_area_gfx(1);
   const std::string tile8_text = render_area_gfx(-1);
@@ -1764,8 +1801,42 @@ TEST_F(AuthoringSaveWorkflowTest,
   ASSERT_NE(area_gfx, nullptr);
   const auto* ow_map = overworld->overworld().overworld_map(0);
   ASSERT_NE(ow_map, nullptr);
-  EXPECT_EQ(area_gfx->vector(),
-            BuildRemappedTile8AreaGraphics(ow_map->current_graphics()));
+  // Independently count page zero's quadrant palette votes, including
+  // local Tile16 overrides. Animated tiles do not select a resident row.
+  auto& page_model = overworld->overworld();
+  const auto definitions = page_model.Tiles16ForMap(0);
+  const auto& grid = page_model.GetMapTiles(0);
+  ASSERT_GE(grid.size(), 32u);
+  int votes[8][8] = {};
+  for (size_t x = 0; x < 32; ++x) {
+    ASSERT_GE(grid[x].size(), 32u);
+    for (size_t y = 0; y < 32; ++y) {
+      const size_t id = grid[x][y];
+      ASSERT_LT(id, definitions.size());
+      for (const auto& quadrant : definitions[id].tiles_info) {
+        const int tile = quadrant.id_;
+        const int palette = quadrant.palette_;
+        if (tile < 0 || tile >= 512 || (tile >= 448 && tile < 480) ||
+            palette < 0 || palette >= 8)
+          continue;
+        ++votes[tile / 64][palette];
+      }
+    }
+  }
+  SheetPaletteRows expected_rows{};
+  for (int slot = 0; slot < 8; ++slot) {
+    const int fallback = OverworldSlotPreviewRow(slot);
+    ASSERT_GE(fallback, 0);
+    ASSERT_LT(fallback, 8);
+    const int* counts = votes[slot];
+    const auto* winner = std::max_element(counts, counts + 8);
+    expected_rows[slot] = counts[fallback] == *winner
+                              ? fallback
+                              : static_cast<int>(winner - counts);
+  }
+  EXPECT_EQ(OverworldPagePaletteRows(page_model, 0), expected_rows);
+  EXPECT_EQ(area_gfx->vector(), BuildRemappedTile8AreaGraphics(
+                                   ow_map->current_graphics(), &expected_rows));
   EXPECT_EQ(util::ComputeFileSha1Hex(fixture.rom.string()),
             fixture.source_hash);
 }

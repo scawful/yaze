@@ -202,6 +202,10 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   if (!editor_) {
     return;
   }
+  if (editor_->subscreen_workspace_) {
+    editor_->DrawSubscreenWorkspace();
+    return;
+  }
   const bool lyra_preview = editor_->overworld_.is_lyra_preview();
   const bool lyra_writable = editor_->lyra_a0_terrain_writable();
   if (lyra_preview) {
@@ -302,7 +306,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   // keep right-click for sampling; Shift+right-click opens the menu there
   // (PrepareContextMenu vetoes a plain right-click).
   if (!lyra_preview && !player_overlap_.active)
-    editor_->DrawArtPlanTools();
+    editor_->SyncArtPlan();
   const bool show_context_menu = !lyra_preview && !editor_->PlanningArt();
 
   // Configure canvas frame options
@@ -1097,7 +1101,7 @@ void OverworldCanvasRenderer::DrawSplitOverworldCanvas() {
     return;
   }
   editor_->SyncSplitCanvasSettings();
-  editor_->DrawArtPlanTools();
+  editor_->SyncArtPlan();
   DrawEventOverlayModeStrip();
 
   const auto& split_view = editor_->split_view();
@@ -2024,10 +2028,15 @@ OverworldCanvasRenderer::EnsureOverlayLayer(int map_index) {
     return nullptr;
   }
   const uint16_t overlay_id = map->render_subscreen_overlay();
-  const bool want_background = map->effective_subscreen_is_background();
+  const bool want_background = zelda3::ResolveSubscreenLayerIsBackground(
+      overlay_id, map->subscreen_layer_placement(),
+      editor_->overworld_.oosv_header_ptr());
+  const auto* header = editor_->overworld_.oosv_header_ptr();
+  const int screen = zelda3::SubscreenOverlayScreen(overlay_id, header);
   const bool has_overlay =
-      zelda3::SubscreenOverlayScreen(
-          overlay_id, editor_->overworld_.oosv_header_ptr()) >= 0;
+      (header && header->HasRelocatedOverlay(overlay_id)) ||
+      (screen >= 0 && screen != map_index &&
+       screen < editor_->overworld_.materialized_map_count());
   auto it = overlay_layers_.find(map_index);
   const bool missing =
       it == overlay_layers_.end() || it->second.has_overlay != has_overlay ||

@@ -45,6 +45,8 @@ class OverworldSidebar {
                            project::YazeProject* project = nullptr,
                            bool compact = false);
 
+  std::function<void(std::shared_ptr<OosvPanel>)> open_subscreen;
+  bool subscreen_in_workspace = false;
   std::function<void(int)> on_story_changed;
   std::function<void(int, int&)> draw_project_tools;
 

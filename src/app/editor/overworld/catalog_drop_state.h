@@ -18,6 +18,7 @@ namespace yaze::editor {
 
 namespace plan_art {
 struct Review;
+struct Surface;
 }  // namespace plan_art
 
 // A large area shares a cell grid. Its physical pages can still use
@@ -95,8 +96,19 @@ struct CatalogDropEditorState {
   std::shared_ptr<struct CatalogSketch> sketch;
   // A failed stroke is copy-only. Keep it in this editor across document
   // switches, never as a placement, preview, or instruction to replay.
-  using DraftKey = std::array<std::string, 4>;
+  // Project, proposal queue, project ROM, loaded ROM, logical surface.
+  // The final field stays empty for the original overworld document.
+  using DraftKey = std::array<std::string, 5>;
   std::map<DraftKey, std::string> stroke_copies;
+  // Only saved command history survives a canvas switch. Never retain
+  // drag payloads, brushes, previews, pending reviews or browser state.
+  struct PausedHistory;
+  std::map<DraftKey, std::shared_ptr<PausedHistory>> paused_history;
+  void PauseSketch();
+  void ResumeHistory();
+  // A drawing drag cannot become a terrain review when switching canvases.
+  // Retain only the press time, never a pointer to the retired document.
+  std::optional<double> drawing_press;
   CatalogDropEditorState() = default;
   CatalogDropEditorState(const CatalogDropEditorState&) = delete;
   CatalogDropEditorState& operator=(const CatalogDropEditorState&) = delete;

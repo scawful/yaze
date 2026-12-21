@@ -261,6 +261,32 @@ TEST(ObjectLayerSemanticsTest, CountsProjectSlotsThatHaveNoData) {
   EXPECT_EQ(CountProjectObjectsWithoutData(objects), 3);
 }
 
+TEST(ObjectLayerSemanticsTest, CountsMissingPrisonObjectsOnlyWhenBound) {
+  ScopedCustomObjectRoutingState custom_state;
+  auto& manager = CustomObjectManager::Get();
+  const std::vector<RoomObject> objects = {
+      RoomObject(0x6E, 10, 14, /*size=*/0, 1),
+      RoomObject(0x6E, 45, 51, /*size=*/0, 1),
+      RoomObject(0x6E, 7, 26, /*size=*/1, 1),
+      RoomObject(0x30, 0, 0, /*size=*/0, 1),
+  };
+  manager.ClearObjectFileMap();
+  EXPECT_EQ(CountProjectObjectsWithoutData(objects), 0);
+  manager.SetObjectFileMap(
+      {{0x6E, {"prison_table.bin", "minish_wall_hole.bin"}}});
+  EXPECT_EQ(CountProjectObjectsWithoutData(objects), 3);
+  custom_state.WriteOneTileObject("prison_table.bin");
+  manager.ReloadAll();
+  EXPECT_EQ(CountProjectObjectsWithoutData(objects), 1);
+  custom_state.WriteOneTileObject("minish_wall_hole.bin");
+  manager.ReloadAll();
+  EXPECT_EQ(CountProjectObjectsWithoutData(objects), 0);
+  core::FeatureFlags::get().kEnableCustomObjects = false;
+  EXPECT_EQ(CountProjectObjectsWithoutData(objects), 3);
+  manager.ClearObjectFileMap();
+  EXPECT_EQ(CountProjectObjectsWithoutData(objects), 0);
+}
+
 TEST(ObjectLayerSemanticsTest, RoutingLabelsAndTokensAreStable) {
   struct LabelCase {
     ObjectRenderRouting routing;

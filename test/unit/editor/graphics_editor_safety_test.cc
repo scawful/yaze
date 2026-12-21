@@ -621,6 +621,62 @@ TEST_F(GraphicsEditorSafetyTest, PreviewUndoStaysWithItsSourceAcrossAreas) {
   EXPECT_EQ(scratch.AssetById(first)->pixels[72], 15);
 }
 
+TEST_F(GraphicsEditorSafetyTest, MinishJumpRejectsAbsentOrTruncatedPlane) {
+  using World = zelda3::GfxSheetWindowWorld;
+  constexpr uint16_t sheet = 0xE2;
+  BackupArenaSheet(sheet);
+  Rom rom;
+  auto data = MakeGameDataWithSheets(&rom, 0);
+  data->graphics_buffer.resize(zelda3::kNumGfxSheets * 4096u, 2);
+  data->sheet_store.MarkAllSheetsChanged();
+  auto& rows = data->source_world_sheet_pixels;
+  rows[static_cast<size_t>(World::kLightWorld)][sheet].assign(4096, 2);
+  gfx::Arena::Get().set_gfx_sheets_owner(data.get());
+  WorkspaceWindowManager windows;
+  EditorDependencies deps;
+  deps.rom = &rom;
+  deps.game_data = data.get();
+  deps.window_manager = &windows;
+  GraphicsEditor editor(&rom);
+  editor.SetDependencies(deps);
+  editor.SetGameData(data.get());
+  editor.Initialize();
+  editor.SetOosgEditWorld(World::kLightWorld);
+  editor.SelectSheet(sheet);
+  GraphicsEditContext ctx;
+  ctx.owner = data.get();
+  GraphicsEditTarget target;
+  target.sheet_id = sheet;
+  for (int i = 0; i < 8; ++i)
+    target.palette.AddColor(gfx::SnesColor(static_cast<uint16_t>(i * 0x421)));
+  ctx.targets.push_back(target);
+  const auto revision = editor.state().source_context_revision;
+  auto& minish = rows[static_cast<size_t>(World::kMinish)];
+  for (int size : {0, 4095, 4097}) {
+    if (size)
+      minish[sheet].assign(size, 5);
+    EXPECT_FALSE(editor.OpenWorldContext(ctx, World::kMinish).ok());
+    EXPECT_EQ(editor.oosg_edit_world(), World::kLightWorld);
+    EXPECT_EQ(editor.state().source_context_revision, revision);
+    EXPECT_EQ(data->sheet_store.Sheet(sheet)[0], 2);
+  }
+  minish[sheet].assign(4096, 5);
+  editor.mutable_state().selection.is_floating = true;
+  EXPECT_FALSE(editor.OpenWorldContext(ctx, World::kMinish).ok());
+  EXPECT_TRUE(editor.state().selection.is_floating);
+  EXPECT_EQ(editor.state().source_context_revision, revision);
+  EXPECT_EQ(editor.oosg_edit_world(), World::kLightWorld);
+  EXPECT_EQ(data->sheet_store.Sheet(sheet)[0], 2);
+  editor.mutable_state().selection.is_floating = false;
+  ASSERT_TRUE(editor.OpenWorldContext(ctx, World::kMinish).ok());
+  EXPECT_EQ(editor.oosg_edit_world(), World::kMinish);
+  ASSERT_TRUE(editor.state().source_context);
+  EXPECT_TRUE(editor.state().source_context->plane_pinned);
+  EXPECT_EQ(editor.state().source_context->bound_world, World::kMinish);
+  EXPECT_EQ(data->sheet_store.Sheet(sheet)[0], 5);
+  EXPECT_EQ(rows[static_cast<size_t>(World::kLightWorld)][sheet][0], 2);
+}
+
 TEST_F(GraphicsEditorSafetyTest, OpenInContextLoadsSelectedOosgWorldPlane) {
   using World = zelda3::GfxSheetWindowWorld;
   constexpr uint16_t sheet = 0xDF;
