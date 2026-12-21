@@ -573,13 +573,7 @@ absl::Status DungeonEditorV2::SwapRoomLabelOverrides(int first, int second) {
   return ModifyAuthoritativeProjectLabels(
       dependencies_, "Activate this dungeon project before renaming rooms",
       [&](project::YazeProject* project) {
-        const auto a = dungeon_project_labels::FindRoomOverride(project, first);
-        const auto b =
-            dungeon_project_labels::FindRoomOverride(project, second);
-        dungeon_project_labels::ClearRoomLabel(project, first);
-        dungeon_project_labels::ClearRoomLabel(project, second);
-        dungeon_project_labels::SetRoomLabel(project, first, b);
-        dungeon_project_labels::SetRoomLabel(project, second, a);
+        dungeon_project_labels::SwapRoomOverrides(project, first, second);
       });
 }
 

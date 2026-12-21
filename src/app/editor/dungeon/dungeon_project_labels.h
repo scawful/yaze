@@ -170,6 +170,17 @@ inline void ClearRoomLabel(project::YazeProject* project, int room_id) {
   }
 }
 
+// Names typed for two rooms trade places; a room without one stays unnamed.
+inline void SwapRoomOverrides(project::YazeProject* project, int first,
+                              int second) {
+  const auto a = FindRoomOverride(project, first);
+  const auto b = FindRoomOverride(project, second);
+  ClearRoomLabel(project, first);
+  ClearRoomLabel(project, second);
+  SetRoomLabel(project, first, b);
+  SetRoomLabel(project, second, a);
+}
+
 inline std::string GetRoomLabel(const project::YazeProject* project,
                                 int room_id) {
   if (std::string custom = FindRoomOverride(project, room_id);

@@ -277,6 +277,16 @@ class DungeonEditorV2 : public Editor {
   // Names and dungeons follow swapped contents once the ROM holding the swap
   // is saved. A failure keeps the swaps pending for the next save.
   absl::Status PublishRoomSwapOwnership();
+  // The same change for a Save that writes the ROM, project and sources as
+  // one transaction: swaps the names in `project` and returns the dungeon
+  // list to write with it, if the list changes. Leaves the editor alone until
+  // AcceptRoomSwapOwnership confirms the files were written.
+  absl::StatusOr<std::optional<core::SourceArtifactUpdate>>
+  PlanRoomSwapOwnership(project::YazeProject* project) const;
+  void AcceptRoomSwapOwnership();
+  bool HasPendingRoomSwapOwnership() const {
+    return !pending_room_swaps_.empty();
+  }
   void DropRoomSwapOwnership() { pending_room_swaps_.clear(); }
   // Queues a finished swap (or its undo) for the next publish.
   void TrackRoomSwap(int first, int second);
@@ -991,8 +1001,12 @@ class DungeonEditorV2 : public Editor {
   // Swaps the saved dungeon list doesn't have yet, in order.
   std::vector<std::pair<int, int>> pending_room_swaps_;
   absl::StatusOr<std::filesystem::path> DungeonRegistryPath() const;
+  // The list with every pending swap applied; nullopt without a list.
+  absl::StatusOr<std::optional<core::DungeonRegistryEdit>>
+  PlanSwappedDungeonList() const;
   absl::Status PublishDungeonList(const std::string& expected,
                                   const std::string& replacement);
+  void RefreshDungeonListViews();
   absl::Status SwapRoomLabelOverrides(int first, int second);
   std::string DescribeSwapConnections(int first, int second);
   // `full_scan_room` also gets its stairs resolved; -1 for doors only.

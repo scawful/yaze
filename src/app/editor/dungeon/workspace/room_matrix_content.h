@@ -13,6 +13,7 @@
 
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
+#include "app/editor/dungeon/dungeon_exchange_routes.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_room_composite.h"
 #include "app/editor/dungeon/dungeon_room_selector.h"
@@ -720,7 +721,9 @@ class RoomMatrixContent : public WindowContent {
       if (ImGui::BeginCombo("##FreeRooms", tr("Free rooms"))) {
         for (const auto& entry : census->rooms) {
           if (entry.status == zelda3::RoomCensusStatus::kInUse ||
-              entry.room_id == exchange_from_ || !IsExchangeRoom(entry.room_id))
+              entry.room_id == exchange_from_ ||
+              !IsExchangeRoom(entry.room_id) ||
+              !exchange_routes::CheckRoom(*rooms_->rom(), entry.room_id).ok())
             continue;
           const auto label =
               absl::StrFormat("$%03X  %s", entry.room_id,

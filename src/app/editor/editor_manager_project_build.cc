@@ -717,6 +717,7 @@ absl::Status EditorManager::SaveProjectImpl(
 
   absl::Status status;
   std::vector<std::string> save_warnings;
+  bool room_swaps_saved = false;
   if (source_plan) {
     auto candidate = current_project_;
     if (terrain_editor)
@@ -800,6 +801,20 @@ absl::Status EditorManager::SaveProjectImpl(
       for (auto& update : artifacts.updates)
         updates.push_back(std::move(update));
       save_warnings = std::move(artifacts.warnings);
+      // Names and dungeons follow swapped rooms in the same transaction. The
+      // rooms still save if the list can't change; the swap stays queued.
+      if (frame_editor && frame_editor->HasPendingRoomSwapOwnership()) {
+        auto swapped = frame_editor->PlanRoomSwapOwnership(&candidate);
+        if (!swapped.ok()) {
+          save_warnings.push_back(absl::StrFormat(
+              "Rooms saved, but their names and dungeons didn't move: %s",
+              swapped.status().message()));
+        } else {
+          room_swaps_saved = true;
+          if (*swapped)
+            updates.push_back(std::move(**swapped));
+        }
+      }
     } else {
       updates.push_back({rom_path, disk_rom, disk_rom});
     }
@@ -886,6 +901,8 @@ absl::Status EditorManager::SaveProjectImpl(
   }
   CaptureActiveProjectContext();
   if (status.ok()) {
+    if (room_swaps_saved)
+      frame_editor->AcceptRoomSwapOwnership();
     project_asset_watcher_.RefreshBaseline();
   }
   if (!status.ok() || !build_owned) {

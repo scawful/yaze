@@ -1456,6 +1456,23 @@ TEST_P(DungeonRoomTransferLifecycleTest,
 }
 
 TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixExchangeNamesRoomsThatCannotSwap) {
+  EXPECT_TRUE(exchange_routes::CheckRoom(rom_, 0).ok());
+  EXPECT_NE(std::string(
+                exchange_routes::CheckRoom(rom_, zelda3::kMaxOosrV1DungeonRooms)
+                    .message())
+                .find("can't be swapped yet"),
+            std::string::npos);
+  rom_.mutable_data()[kHeaderTablePc + 2] = 0;
+  rom_.mutable_data()[kHeaderTablePc + 3] = 0;
+  std::string summary;
+  const auto refused = editor_->PrepareRoomExchange(0, 1, &summary).status();
+  EXPECT_NE(std::string(refused.message()).find("$001 has no header yet"),
+            std::string::npos)
+      << refused;
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
        MatrixExchangePreservesPitBehaviorThroughSaveAndUndo) {
   std::string summary;
   core::FeatureFlags::get().dungeon.kSavePits = true;
