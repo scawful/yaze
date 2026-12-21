@@ -7,6 +7,7 @@
 #include <string_view>
 #include <type_traits>
 
+#include "absl/strings/string_view.h"
 #include "rom/native_overworld_authoring_metadata.h"
 #include "util/macro.h"
 
