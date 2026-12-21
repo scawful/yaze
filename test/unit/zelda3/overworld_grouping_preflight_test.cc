@@ -23,6 +23,41 @@ GroupingMapSnapshot Snap(int map_id, int parent, AreaSizeEnum size,
   return snap;
 }
 
+TEST(OverworldGroupingPreflightTest, EdgeChildrenNeverStartAnotherFootprint) {
+  GroupingPreflightRequest request;
+  request.parent = 0x76;
+  request.size = AreaSizeEnum::LargeArea;
+  request.members = {0x76, 0x77, 0x7E, 0x7F};
+  for (int member : request.members)
+    request.current.push_back(Snap(member, 0x76, AreaSizeEnum::LargeArea));
+  auto same = BuildGroupingPreflightReport(request);
+  ASSERT_TRUE(same.ok()) << same.status();
+  EXPECT_TRUE(same->ok) << absl::StrJoin(same->blocking, " | ");
+
+  request.size = AreaSizeEnum::WideArea;
+  request.members = {0x76, 0x77};
+  auto partial = BuildGroupingPreflightReport(request);
+  ASSERT_TRUE(partial.ok()) << partial.status();
+  EXPECT_FALSE(partial->ok);
+  ASSERT_EQ(partial->blocking.size(), 2u);
+  EXPECT_NE(partial->blocking[0].find("$7E"), std::string::npos);
+  EXPECT_NE(partial->blocking[1].find("$7F"), std::string::npos);
+
+  for (int parent : {0x76, 0x7E}) {
+    request.parent = parent;
+    request.members = {parent, parent + 1};
+    request.current = {Snap(parent, parent, AreaSizeEnum::WideArea),
+                       Snap(parent + 1, parent, AreaSizeEnum::WideArea)};
+    auto wide = BuildGroupingPreflightReport(request);
+    ASSERT_TRUE(wide.ok()) << wide.status();
+    EXPECT_TRUE(wide->ok) << absl::StrJoin(wide->blocking, " | ");
+    request.current[1].parent = parent + 1;
+    auto invalid = BuildGroupingPreflightReport(request);
+    ASSERT_TRUE(invalid.ok()) << invalid.status();
+    EXPECT_FALSE(invalid->ok);
+  }
+}
+
 TEST(OverworldGroupingPreflightTest, TallFootprint90Plus98) {
   auto maps = ProposedGroupingFootprint(0x90, AreaSizeEnum::TallArea);
   ASSERT_TRUE(maps.ok()) << maps.status();
