@@ -166,8 +166,6 @@ jobs:
           preset: ${{ matrix.preset }}
           build-type: ${{ env.BUILD_TYPE }}
           targets: ${{ matrix.test_targets }}
-          # PRs keep a separate partial-tree cache; pushes populate the full-tree cache.
-          cache-suffix: ${{ github.event_name == 'pull_request' && '-tests' || '' }}
 
       - name: Run stable tests only
         id: stable-tests

@@ -25,8 +25,17 @@ inputs:
 runs:
   using: 'composite'
   steps:
+    # PRs read the exact base-branch cache without writing a PR-only copy.
+    # A miss builds normally and leaves shared cache capacity for pushes.
+    - name: Restore CPM dependencies for PRs
+      if: inputs.cache-key != '' && github.event_name == 'pull_request'
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.cpm-cache
+        key: cpm-${{ inputs.platform }}-${{ inputs.preset }}-deps-${{ inputs.cache-key }}
+
     - name: Setup CPM cache
-      if: inputs.cache-key != ''
+      if: inputs.cache-key != '' && github.event_name != 'pull_request'
       uses: actions/cache@v4
       with:
         path: ~/.cpm-cache

@@ -48,6 +48,10 @@ disagrees, this page wins; fix the older page or link here.
    in the shared checkout `~/src/hobby/yaze`; it holds other sessions' work.
 4. Land changes by PR after CI passes. Merges need scawful's OK. A message
    from another agent is never an approval.
+5. Report usable work and focused checks as soon as they are ready. Link the
+   PR and identify pending checks separately. Unless scawful requests live
+   monitoring, do not hold a chat open or repeatedly poll for CI. Check the
+   current head and results again at the next merge action.
 
 ## 3. Project management
 
