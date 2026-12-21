@@ -63,8 +63,6 @@ absl::Status Check(EditorManager& manager, const Review& r, bool apply) {
   auto* editors = manager.GetCurrentEditorSet();
   if (!editors)
     return Hold("Open the paired project first.");
-  if (r.kind == Kind::kStudy)
-    return apply ? Hold("Studies stay detached.") : absl::OkStatus();
   if (r.terrain) {
     RETURN_IF_ERROR(manager.EnsureEditorAssetsLoaded(EditorType::kOverworld));
     auto* world = editors->GetEditorAs<OverworldEditor>(EditorType::kOverworld);
@@ -110,6 +108,33 @@ absl::Status Check(EditorManager& manager, const Review& r, bool apply) {
   const auto& state = graphics->state();
   if (state.selection.is_floating)
     return Hold("Finish the floating selection in Graphics first.");
+  if (r.kind == Kind::kStudy) {
+    auto* scratch = graphics->scratch_view();
+    if (!scratch)
+      return Hold("Open Graphics first.");
+    const auto origin =
+        "iPad " + r.path.parent_path().filename().string().substr(0, 16);
+    for (const auto& asset : scratch->library().assets)
+      if (asset.source == origin)
+        return Hold("Already in Graphics Scratch as " + asset.name + ".");
+    if (!apply)
+      return absl::OkStatus();
+    GraphicsScratchAsset asset;
+    asset.name = Title(r) + " · " + r.study;
+    asset.bpp = r.bpp;
+    asset.pixels.assign(r.pixels.begin(), r.pixels.end());
+    for (const auto& pixel : r.edits)
+      asset.pixels[pixel.y * 128 + pixel.x] = pixel.after;
+    const int limit = (1 << r.bpp) - 1;
+    for (int i = 0; i <= limit; ++i)
+      asset.palette[i] = ((i * 31 + limit / 2) / limit) * 0x421;
+    return scratch->CreateDetachedDraft(std::move(asset), origin).status();
+  }
+  auto policy = manager.GetCurrentProject()->rom_metadata.write_policy;
+  if (policy != project::RomWritePolicy::kAllow &&
+      policy != project::RomWritePolicy::kWarn)
+    return Hold(
+        "This project protects shared sheets. Send a variation for Scratch.");
   std::optional<zelda3::GfxSheetWindowWorld> world;
   if (r.id >= 0xdf)
     world = static_cast<zelda3::GfxSheetWindowWorld>(r.variant);
@@ -201,20 +226,28 @@ class Inbox {
                       c.proposed);
         ImGui::TreePop();
       }
-      if (r.kind != Kind::kStudy && !applied_) {
+      if (!applied_) {
         gui::DisabledScope disabled(!status_.ok());
-        if (ImGui::Button("Apply")) {
+        if (ImGui::Button(r.kind == Kind::kStudy ? "Copy to Scratch"
+                                                 : "Apply")) {
           status_ = Apply(manager);
           applied_ = status_.ok();
         }
         ImGui::SetItemTooltip(
-            "Apply to the open draft as one undo step. Save separately.");
+            "%s",
+            r.kind == Kind::kStudy
+                ? "Create an independent Graphics drawing. The shared sheet "
+                  "stays unchanged."
+                : "Apply to the open draft as one undo step. Save separately.");
       }
     }
     if (!status_.ok())
       ImGui::TextWrapped("%s", std::string(status_.message()).c_str());
     if (applied_)
-      ImGui::TextWrapped("Applied to draft. Save to keep it.");
+      ImGui::TextWrapped("%s",
+                         selected_->kind == Kind::kStudy
+                             ? "Copied to Graphics Scratch. Save to keep it."
+                             : "Applied to draft. Save to keep it.");
     return true;
   }
 

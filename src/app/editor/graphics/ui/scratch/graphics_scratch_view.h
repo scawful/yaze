@@ -103,6 +103,8 @@ class GraphicsScratchView : public WindowContent {
   }
   absl::Status Flush();
   absl::StatusOr<uint64_t> CreateCharacterDraft(GraphicsScratchAsset asset);
+  absl::StatusOr<uint64_t> CreateDetachedDraft(GraphicsScratchAsset asset,
+                                               std::string source);
   absl::Status ReplaceCharacterDraft(uint64_t id, std::vector<uint8_t> pixels);
   absl::Status SaveProjectPages(
       const std::function<absl::Status()>& save_project = {});

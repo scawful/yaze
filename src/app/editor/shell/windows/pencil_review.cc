@@ -144,6 +144,7 @@ absl::Status LoadPixels(Review& review, const Json& packet, const Json& library,
   const auto clearance = version + "/" + review.window + "/" +
                          std::to_string(review.id) + "/" + fingerprint;
   int limit = backing.at("limit").get<int>();
+  review.bpp = limit == 3 ? 2 : (limit == 7 ? 3 : 4);
   if (!Digest(fingerprint) || library.at("sheetDigest") != fingerprint ||
       backing.at("fingerprint") != fingerprint ||
       packet.at("window") != review.window ||
@@ -362,7 +363,8 @@ absl::StatusOr<Review> Read(const Source& source, const std::string& version,
           if (name != "Scratch" && name != "Variation A" &&
               name != "Variation B")
             return Refuse("Unknown detached study");
-          review.summary = name + " · preview only · " + review.summary;
+          review.study = name;
+          review.summary = name + " · " + review.summary;
         }
       }
       review.image = parent / "preview.png";

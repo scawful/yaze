@@ -624,11 +624,18 @@ void GraphicsScratchView::DrawReservedTiles(uint64_t id, ImDrawList* draw,
 
 absl::StatusOr<uint64_t> GraphicsScratchView::CreateCharacterDraft(
     GraphicsScratchAsset asset) {
+  return CreateDetachedDraft(std::move(asset), "Character proposal draft");
+}
+
+absl::StatusOr<uint64_t> GraphicsScratchView::CreateDetachedDraft(
+    GraphicsScratchAsset asset, std::string source) {
   RETURN_IF_ERROR(PrepareCommand());
+  if (!load_ok_)
+    return absl::FailedPreconditionError("Scratch library could not be loaded");
   asset.source_path.clear();
   asset.source_offset = 0;
   asset.original_chunk.clear();
-  asset.source = "Character proposal draft";
+  asset.source = std::move(source);
   auto before = library_;
   RETURN_IF_ERROR(library_.Add(std::move(asset)));
   selected_id_ = library_.assets.back().id;

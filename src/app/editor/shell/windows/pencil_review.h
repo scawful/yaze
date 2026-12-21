@@ -39,7 +39,8 @@ struct Review {
   std::optional<LiveProposal> terrain;
   std::vector<Row> original, rows;
   std::vector<Binding> bindings;
-  std::string pixels;
+  std::string pixels, study;
+  int bpp = 0;
   std::vector<core::ActorPixel> edits;
 };
 
