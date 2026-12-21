@@ -36,6 +36,8 @@ struct OverworldTile32Packing {
 struct OverworldTile32StableBaseline {
   std::span<const gfx::Tile32> definitions;
   std::span<const OverworldTerrainPage> pages;
+  // Keep these slots even if the terrain dictionary must be compacted.
+  std::span<const uint16_t> overlay_ids = {};
 };
 
 absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(

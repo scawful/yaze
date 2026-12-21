@@ -204,6 +204,14 @@ absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
       }
   }
 
+  const auto overlay_ids =
+      baseline ? baseline->overlay_ids : std::span<const uint16_t>{};
+  const size_t usable = definition_capacity & ~size_t{3};
+  for (uint16_t id : overlay_ids) {
+    if (id >= baseline->definitions.size() || id >= usable)
+      return absl::DataLossError("Invalid BG Tile32 reference");
+  }
+
   // Append-only stable packing: when a ROM baseline is supplied and appending
   // newly introduced Tile32s fits within definition_capacity, preserve every
   // baseline slot [0, prefix_len) in place so external Tile32 ID references
@@ -284,9 +292,29 @@ absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
   }
   OverworldTile32Packing plan;
   std::map<uint64_t, uint16_t> ids;
+  // Independent BG streams hold exact indices, including duplicate quads.
+  std::vector<bool> reserved(usable);
+  for (uint16_t id : overlay_ids) {
+    reserved[id] = true;
+    if (plan.definitions.size() <= id)
+      plan.definitions.resize(id + 1, gfx::Tile32(0, 0, 0, 0));
+    plan.definitions[id] = baseline->definitions[id];
+    ids.try_emplace(plan.definitions[id].GetPackedValue(), id);
+  }
+  size_t next = 0;
   for (uint64_t value : unique) {
-    ids.emplace(value, static_cast<uint16_t>(plan.definitions.size()));
-    plan.definitions.emplace_back(value);
+    if (ids.contains(value))
+      continue;
+    while (next < usable && reserved[next])
+      ++next;
+    if (next == usable)
+      return absl::ResourceExhaustedError(
+          "Tile32 dictionary including BG layouts is full");
+    if (next == plan.definitions.size())
+      plan.definitions.emplace_back(value);
+    else
+      plan.definitions[next] = gfx::Tile32(value);
+    ids.emplace(value, static_cast<uint16_t>(next++));
   }
   plan.active_definition_count = plan.definitions.size();
   while (plan.definitions.size() % 4)

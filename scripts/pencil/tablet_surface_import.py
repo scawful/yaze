@@ -386,9 +386,52 @@ def reviewed_layouts(root, rom, dec, approvals, review=False):
     return after
 
 
+def desktop(root, dec):
+    """Apply native desktop layout drafts to a test copy, retaining saved M1."""
+    project = (root / "project.yaze").read_bytes()
+    rom = (root / "rom").read_bytes()
+    old = b"expected_hash=" + hashlib.sha1(rom).hexdigest().encode()
+    lines = project.splitlines()
+    require(
+        lines.count(old) == 1 and b"role=dev" in lines and b"rom_filename=rom" in lines,
+        "Expected matching Dev ROM",
+    )
+    fields = [line for line in lines if line.startswith(b"overlay_terrain=")]
+    if not fields:
+        return project, rom
+    value = fields[0].split(b"=", 1)[1]
+    require(
+        len(fields) == 1 and re.fullmatch(rb"B1([0-9A-F]{6148}){1,16}", value),
+        "Invalid desktop BG draft",
+    )
+    pages = {tuple(ids): tiles for ids, tiles in decode(rom, dec)}
+    changes = {}
+    for off in range(2, len(value), 6148):
+        mask = int(value[off : off + 4], 16)
+        ids = tuple(144 + i for i in range(16) if mask & (1 << i))
+        tiles = [int(value[i : i + 3], 16) for i in range(off + 4, off + 6148, 3)]
+        require(
+            ids not in changes and pages.get(ids) == tiles[:1024],
+            "BG aliases or source tiles changed",
+        )
+        changes[ids] = tiles[1024:]
+    result = overlays(rom, dec, changes)
+    project = re.sub(rb"(?m)^overlay_terrain=[^\r\n]*\r?\n?", b"", project)
+    return (
+        project.replace(
+            old, b"expected_hash=" + hashlib.sha1(result).hexdigest().encode(), 1
+        ),
+        result,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("project", "pack", "decoder", "output"):
+    parser.add_argument(
+        "--desktop", action="store_true", help="Use saved desktop BG and M1 pages"
+    )
+    parser.add_argument("--pack", type=Path)
+    for name in ("project", "decoder", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument(
         "--review",
@@ -427,9 +470,10 @@ def main():
         and root not in dest.resolve().parents,
         "Choose a new separate .yazeproj",
     )
-    pack = json.loads(args.pack.read_bytes())
+    require(args.desktop or args.pack, "Choose a surface pack or --desktop")
+    pack = {} if args.desktop else json.loads(args.pack.read_bytes())
     require(
-        sum((bool(args.files), args.paired, args.blank_nest)) == 1,
+        sum((bool(args.files), args.paired, args.blank_nest, args.desktop)) == 1,
         "Choose paired drafts, export files or the blank nest",
     )
     require(
@@ -440,7 +484,10 @@ def main():
     initial = hashlib.sha256(
         (root / "project.yaze").read_bytes() + (root / "rom").read_bytes()
     ).hexdigest()
-    project, rom = prepare(root, pack, files, dec, args.paired)
+    if args.desktop:
+        project, rom = desktop(root, dec)
+    else:
+        project, rom = prepare(root, pack, files, dec, args.paired)
     if args.blank_nest:
         project = minish(project, {192: [0xC82] * 1024})
     layouts = reviewed_layouts(root, rom, dec, args.approve_layout, args.review)
@@ -483,9 +530,11 @@ def main():
     print(
         "Created review copy",
         dest,
-        "Test with --enable minish_module_1c."
-        if args.nest_module
-        else "Minish is project-only. Save in Yaze before promotion.",
+        (
+            "Test with --enable minish_module_1c."
+            if args.nest_module
+            else "Minish is project-only. Save in Yaze before promotion."
+        ),
     )
 
 

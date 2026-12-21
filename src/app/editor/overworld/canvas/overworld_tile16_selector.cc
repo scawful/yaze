@@ -62,7 +62,7 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     editor_->blockset_selector_->SetHoverDetailProvider(
         [this](int tile_id) -> std::string {
           if (editor_->MinishActive())
-            return "Minish terrain brush";
+            return editor_->bg_active_ ? "BG layout brush" : "Minish terrain brush";
           if (tile_id < 0 ||
               tile_id >= static_cast<int>(tile16_usage_counts_.size())) {
             return {};
@@ -113,8 +113,9 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     editor_->blockset_canvas_.ClearContextMenuItems();
     picker.ClearDisplayOrder();
     tile16_order_dirty_ = true;
-    ImGui::Text("Minish  $%02X", editor_->minish_->map_id());
-    if (!editor_->minish_->page()) {
+    ImGui::Text("%s  $%02X", editor_->bg_active_ ? "BG" : "Minish",
+                editor_->Surface()->map_id());
+    if (!editor_->Surface()->page()) {
       ImGui::TextDisabled("Choose or create a page.");
       return absl::OkStatus();
     }
@@ -136,7 +137,7 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
       const float scale = editor_->blockset_canvas_.global_scale();
       editor_->blockset_canvas_.SetCanvasSize(
           ImVec2(size.x / scale, size.y / scale));
-      auto result = picker.Render(editor_->minish_atlas_, true);
+      auto result = picker.Render(editor_->SurfaceAtlas(), true);
       if (filter_pick || result.tile_clicked || result.selection_changed) {
         if (editor_->ScratchTerrainBlocked()) {
           picker.SetSelectedTile(editor_->current_tile16_);

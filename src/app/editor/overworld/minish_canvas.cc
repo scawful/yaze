@@ -25,14 +25,33 @@ bool OverworldEditor::MinishAvailable() const {
                                        zelda3::kMinishFirstArea));
 }
 
-void OverworldEditor::EnterMinish() {
+void OverworldEditor::EnterMinish(bool bg) {
   CloseSubscreenWorkspace();
   if (!MinishAvailable())
     return;
   SuspendCanvasInteraction();
   if (canvas_renderer_)
     canvas_renderer_->annotation_tool().Stop();
-  if (!minish_) {
+  if (bg && PlanningArt())
+    LeavePlanArt(/*paused_for_terrain=*/true);
+  LeaveMinish();
+  bg_active_ = bg;
+  minish_status_ = absl::OkStatus();
+  if (bg) {
+    if (!overlays_) {
+      overlays_ = std::make_unique<MinishTerrain>();
+      minish_status_ =
+          overlays_->LoadOverlays(*rom_, overworld_.tiles32_unique(),
+                                  TerrainProject()->overlay_terrain);
+    }
+    if (auto* host = overworld_.overworld_map(current_map_)) {
+      int slot =
+          overlays_->Canonical(int(host->render_subscreen_overlay()) - 0x90);
+      if (slot >= 0)
+        overlays_->Select(slot);
+      host_preview_ = host->effective_subscreen_is_background() ? 2 : 1;
+    }
+  } else if (!minish_) {
     minish_session_ = std::make_shared<int>(0);
     minish_ = std::make_unique<MinishTerrain>();
     minish_status_ = minish_->Load(TerrainProject()->minish_terrain);
@@ -47,7 +66,14 @@ void OverworldEditor::EnterMinish() {
 void OverworldEditor::LeaveMinish() {
   if (!minish_active_)
     return;
-  minish_->Finish();
+  Surface()->Finish();
+  if (!minish_status_.ok()) {
+    if (bg_active_)
+      overlays_.reset();
+    else
+      minish_.reset();
+  }
+  bg_active_ = false;
   minish_active_ = minish_painting_ = false;
   if (canvas_renderer_)
     canvas_renderer_->MarkTile16SelectorOrderDirty();
@@ -58,6 +84,7 @@ void OverworldEditor::ResetMinish() {
   CloseSubscreenWorkspace();
   minish_session_.reset();
   minish_graphics_error_.clear();
+  overlays_.reset();
   minish_.reset();
   minish_copy_error_.clear();
   minish_atlas_look_.reset();
@@ -67,7 +94,7 @@ void OverworldEditor::ResetMinish() {
 }
 
 absl::StatusOr<zelda3::OverworldMap> OverworldEditor::ResolveMinishGraphics() {
-  if (!MinishActive() || !minish_ || !minish_->page())
+  if (bg_active_ || !MinishActive() || !minish_ || !minish_->page())
     return absl::FailedPreconditionError("Select a Minish page first");
   return ResolveMinishLook(minish_->page()->look);
 }
@@ -81,8 +108,9 @@ absl::StatusOr<zelda3::OverworldMap> OverworldEditor::ResolveMinishLook(
   props.palette_set = look.palette_set;
   props.main_palette = look.main_palette;
   props.animated_sheet = look.animated;
-  ASSIGN_OR_RETURN(auto assets, zelda3::ResolveLyraMapAssets(overworld_, props,
-                                                             game_state_));
+  ASSIGN_OR_RETURN(auto assets,
+                   zelda3::ResolveLyraMapAssets(overworld_, props, game_state_,
+                                                look.dark ? 0x40 : 0));
   auto& source = assets.source;
   source.SetGraphicsPreview({});
   source.SetGraphicsDisplayOverride({});
@@ -126,7 +154,9 @@ absl::StatusOr<zelda3::OverworldMap> OverworldEditor::ResolveMinishLook(
 }
 
 absl::Status OverworldEditor::RefreshMinishAtlas() {
-  if (!MinishActive() || !minish_->page())
+  if (bg_active_)
+    return absl::OkStatus();
+  if (!MinishActive() || !minish_ || !minish_->page())
     return absl::FailedPreconditionError("Select a Minish page first");
   const auto& look = minish_->page()->look;
   if (minish_atlas_look_ == look && minish_atlas_.is_active())
@@ -153,6 +183,13 @@ absl::Status OverworldEditor::RefreshMinishAtlas() {
 void OverworldEditor::DrawMinishProperties() {
   if (!MinishActive())
     return;
+  if (bg_active_) {
+    ImGui::Text("BG layout $%02X", Surface()->map_id());
+    ImGui::TextWrapped(
+        "Shared layout. Painting here leaves host terrain and assignments "
+        "intact.");
+    return;
+  }
   ImGui::Text("Minish World  $%02X", minish_->map_id());
   if (!minish_->page()) {
     ImGui::TextDisabled("Choose or create a page on the canvas.");
@@ -181,7 +218,7 @@ void OverworldEditor::DrawMinishProperties() {
 }
 
 absl::Status OverworldEditor::ResolveMinishPlan(plan_art::SurfacePlane& out) {
-  if (!minish_ || !minish_status_.ok() || !MinishActive() ||
+  if (bg_active_ || !minish_ || !minish_status_.ok() || !MinishActive() ||
       !minish_->page())
     return absl::FailedPreconditionError("Select a page and finish painting.");
   auto resolved = ResolveMinishGraphics();
@@ -217,12 +254,39 @@ absl::Status OverworldEditor::ResolveMinishPlan(plan_art::SurfacePlane& out) {
 void OverworldEditor::DrawMinishCanvas() {
   if (!MinishActive())
     return;
-  auto& d = *minish_;
+  auto& d = *Surface();
   ImGui::PushID("MinishTerrain");
   if (ImGui::GetContentRegionAvail().x > 24 * ImGui::GetFontSize())
     ImGui::SameLine();
   const int old_page = d.index();
-  minish::DrawPagePicker(d, minish_painting_, minish_copy_error_);
+  if (bg_active_) {
+    auto label = [&](int slot) {
+      std::string name;
+      for (int i = 0; i < 16; ++i)
+        if (d.Canonical(i) == slot)
+          name += absl::StrFormat(" $%02X", 0x90 + i);
+      return name;
+    };
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    if (ImGui::BeginCombo("##Layout", label(d.index()).c_str())) {
+      for (int i = 0; i < 16; ++i)
+        if (d.has(i) && ImGui::Selectable(label(i).c_str(), d.index() == i)) {
+          d.Select(i);
+          minish_painting_ = false;
+        }
+      ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::Text("Host $%02X", current_map_);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+    ImGui::Combo("Preview", &host_preview_,
+                 "BG alone\0Above host\0Below host\0");
+  } else {
+    minish::DrawPagePicker(d, minish_painting_, minish_copy_error_);
+    if (d.index() == 0)
+      ImGui::TextUnformatted("Shrine of Wisdom");
+  }
   if (old_page != d.index()) {
     // Never let an in-flight sketch become a terrain stroke on another page.
     minish_graphics_error_.clear();
@@ -245,8 +309,13 @@ void OverworldEditor::DrawMinishCanvas() {
       ImGui::SameLine();
     return ImGui::Button(label);
   };
-  if (!PlanningArt())
+  if (bg_active_ || !PlanningArt())
     minish::DrawHistory(d);
+  if (!d.page() && bg_active_) {
+    ImGui::TextDisabled("No BG layout selected");
+    ImGui::PopID();
+    return;
+  }
   if (!d.page()) {
     const auto& window = game_data_->gfx_sheet_window;
     minish::DrawEmptyPage(
@@ -274,10 +343,10 @@ void OverworldEditor::DrawMinishCanvas() {
   if (button("Fit"))
     minish_fit_ = true;
   plan_art::SurfacePlane plane{};
-  const auto bound = ResolveMinishPlan(plane);
-  if (bound.ok()) {
+  const bool bound = !bg_active_ && ResolveMinishPlan(plane).ok();
+  if (bound) {
     SyncArtPlan(&plane.target);
-  } else {
+  } else if (!bg_active_) {
     if (minish_visual_revision_.empty())
       minish_atlas_look_.reset();
     if (PlanningArt()) {
@@ -286,17 +355,17 @@ void OverworldEditor::DrawMinishCanvas() {
       return;
     }
   }
-  const bool planning = PlanningArt();
+  const bool planning = !bg_active_ && PlanningArt();
   if (planning) {
     minish_painting_ = false;
     d.Finish();
   }
   const auto ready = RefreshMinishAtlas();
-  if (!ready.ok() || !minish_atlas_.texture()) {
+  if (!ready.ok() || !SurfaceAtlas().texture()) {
     if (!ready.ok())
       ImGui::TextWrapped("%s", ready.ToString().c_str());
     else
-      ImGui::TextDisabled("Preparing Minish tiles…");
+      ImGui::TextDisabled("Preparing tiles…");
     ImGui::PopID();
     return;
   }
@@ -308,19 +377,21 @@ void OverworldEditor::DrawMinishCanvas() {
             ImGui::GetFontSize() * 6 <= right)
       ImGui::SameLine();
   }
-  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
-  ImGui::Combo("##MinishQuadrant", &minish_quadrant_,
-               "Top left\0Top right\0Bottom left\0Bottom right\0");
-  if (button("Open in Graphics")) {
-    const auto result = OpenMinishGraphics(current_tile16_, minish_quadrant_);
-    minish_graphics_error_ = result.ok() ? "" : std::string(result.message());
-    if (result.ok()) {
-      ImGui::PopID();
-      return;
+  if (!bg_active_) {
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
+    ImGui::Combo("##MinishQuadrant", &minish_quadrant_,
+                 "Top left\0Top right\0Bottom left\0Bottom right\0");
+    if (button("Open in Graphics")) {
+      const auto result = OpenMinishGraphics(current_tile16_, minish_quadrant_);
+      minish_graphics_error_ = result.ok() ? "" : std::string(result.message());
+      if (result.ok()) {
+        ImGui::PopID();
+        return;
+      }
     }
+    if (!minish_graphics_error_.empty())
+      ImGui::TextWrapped("%s", minish_graphics_error_.c_str());
   }
-  if (!minish_graphics_error_.empty())
-    ImGui::TextWrapped("%s", minish_graphics_error_.c_str());
   if (minish_fit_) {
     const auto space = ImGui::GetContentRegionAvail();
     minish_canvas_.SetGlobalScale(
@@ -337,21 +408,35 @@ void OverworldEditor::DrawMinishCanvas() {
   auto rt = gui::BeginCanvas(minish_canvas_, opts);
   const ImVec2 origin(rt.canvas_p0.x + rt.scrolling.x,
                       rt.canvas_p0.y + rt.scrolling.y);
+  auto draw_host = [&] {
+    auto& bitmap = maps_bmp_[current_map_];
+    if (bitmap.is_active() && bitmap.texture())
+      rt.draw_list->AddImage(
+          (ImTextureID)(intptr_t)bitmap.texture(), origin,
+          ImVec2(origin.x + 512 * rt.scale, origin.y + 512 * rt.scale),
+          ImVec2(0, 0), ImVec2(1, 1),
+          ImGui::GetColorU32(IM_COL32_WHITE, host_preview_ == 1 ? 1.f : 0.59f));
+  };
+  if (bg_active_ && host_preview_ == 1)
+    draw_host();
   const minish::TileView view{rt.draw_list,
-                              (ImTextureID)(intptr_t)minish_atlas_.texture(),
-                              static_cast<int>(minish_atlas_.height()),
+                              (ImTextureID)(intptr_t)SurfaceAtlas().texture(),
+                              static_cast<int>(SurfaceAtlas().height()),
                               static_cast<int>(overworld_.tiles16().size()),
                               origin,
                               rt.scale,
                               rt.hovered && !planning,
-                              minish_grid_};
+                              minish_grid_,
+                              bg_active_ && host_preview_ == 1 ? 0.65f : 1.f};
   if (auto picked = minish::DrawTiles(d, view, minish_painting_,
                                       current_tile16_, planning ? nullptr : selection_brush())) {
     ClearSelectionBrush();
     current_tile16_ = *picked;
   }
-  if (planning && bound.ok())
+  if (planning && bound)
     DrawSurfacePlanCanvas(rt, plane);
+  if (bg_active_ && host_preview_ == 2)
+    draw_host();
   gui::EndCanvas(minish_canvas_, rt, opts);
   ImGui::EndChild();
   ImGui::PopID();

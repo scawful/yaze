@@ -630,6 +630,7 @@ struct YazeProject {
 
   // Project-owned Minish pages. Preserve even when Expanded is switched off.
   // No ROM offsets or pointers are persisted in the draft.
+  std::string overlay_terrain;
   std::string minish_terrain;
 
   // Bundle resolution

@@ -62,6 +62,8 @@ class OverworldToolbar {
   ShortcutManager* shortcuts = nullptr;
 
   std::function<void(int)> on_world_changed;
+  std::function<bool()> can_open_bg, bg_active;
+  std::function<void()> on_open_bg;
   std::function<bool()> can_open_minish;
   std::function<bool()> minish_active;
   std::function<void()> on_open_minish;

@@ -558,6 +558,15 @@ void OverworldEditor::Initialize() {
   toolbar_->on_open_minish = [this] {
     EnterMinish();
   };
+  toolbar_->can_open_bg = [this] {
+    return MinishAvailable() && overworld_.oosv_header_ptr();
+  };
+  toolbar_->on_open_bg = [this] {
+    EnterMinish(true);
+  };
+  toolbar_->bg_active = [this] {
+    return bg_active_;
+  };
   toolbar_->minish_active = [this] {
     return MinishActive();
   };
@@ -1221,9 +1230,9 @@ absl::Status OverworldEditor::CheckRomReplacement(
 }
 
 absl::Status OverworldEditor::Load() {
-  if (minish_ && minish_->dirty())
+  if ((minish_ && minish_->dirty()) || (overlays_ && overlays_->dirty()))
     return absl::FailedPreconditionError(
-        "Save the Minish terrain draft before reloading");
+        "Save the terrain draft before reloading");
   GetPencilLink().revoke(this);
   gfx::ScopedTimer timer("OverworldEditor::Load");
   if (graphics_source_ && graphics_source_->any_dirty())
@@ -2422,7 +2431,7 @@ bool OverworldEditor::PickTile16FromHoveredCanvas() {
 absl::Status OverworldEditor::Copy() {
   if (MinishActive()) {
     return absl::FailedPreconditionError(
-        "Use the Minish brush here. Return to the overworld for map clipboard "
+        "Use the terrain brush here. Return to the overworld for map clipboard "
         "edits.");
   }
   if (!dependencies_.shared_clipboard) {
@@ -2451,7 +2460,7 @@ absl::Status OverworldEditor::Copy() {
 absl::Status OverworldEditor::Paste() {
   if (MinishActive()) {
     return absl::FailedPreconditionError(
-        "Use the Minish brush here. Return to the overworld for map clipboard "
+        "Use the terrain brush here. Return to the overworld for map clipboard "
         "edits.");
   }
   if (is_lyra_preview()) {
@@ -3269,8 +3278,8 @@ absl::Status OverworldEditor::Undo() {
         "Release the stamp or press Esc first.");
   if (is_dragging_entity_ && drag_item_snapshot_)
     return absl::FailedPreconditionError("Finish moving the item before Undo.");
-  if (MinishActive() && minish_)
-    return minish_->Undo();
+  if (MinishActive() && Surface())
+    return Surface()->Undo();
   // While the Annotate tool is on, Undo steps through annotation changes.
   // They have their own history and never touch map data.
   if (canvas_renderer_ && canvas_renderer_->annotation_tool().active())
@@ -3312,8 +3321,8 @@ absl::Status OverworldEditor::Redo() {
         "Release the stamp or press Esc first.");
   if (is_dragging_entity_ && drag_item_snapshot_)
     return absl::FailedPreconditionError("Finish moving the item before Redo.");
-  if (MinishActive() && minish_)
-    return minish_->Redo();
+  if (MinishActive() && Surface())
+    return Surface()->Redo();
   if (canvas_renderer_ && canvas_renderer_->annotation_tool().active())
     return canvas_renderer_->annotation_tool().Redo();
   FinishScratchEdit("Edit scratch layout");
@@ -3977,7 +3986,7 @@ absl::Status OverworldEditor::OpenSubscreenGraphics(
 }
 
 absl::Status OverworldEditor::OpenMinishGraphics(int tile, int quadrant) {
-  if (!MinishActive() || !minish_ || !minish_->page() || !minish_status_.ok() ||
+  if (bg_active_ || !MinishActive() || !minish_ || !minish_->page() || !minish_status_.ok() ||
       minish_painting_ || tile < 0 || tile >= int(overworld_.tiles16().size()))
     return absl::FailedPreconditionError("Pick a Minish tile after painting");
   auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
@@ -4007,7 +4016,7 @@ absl::Status OverworldEditor::OpenMinishGraphics(int tile, int quadrant) {
     if (lifetime.expired() || game_data_ != owner ||
         manager->GetCurrentSessionId() != dependencies_.session_id ||
         TerrainProject() != project || rom_ != source_rom ||
-        !MinishActive() || !minish_ || minish_->map_id() != page ||
+        bg_active_ || !MinishActive() || !minish_ || minish_->map_id() != page ||
         !minish_->page() || minish_->page()->look != look ||
         !minish_status_.ok() || minish_painting_ || game_state_ != phase ||
         tile >= int(overworld_.tiles16().size()) ||
@@ -4083,7 +4092,7 @@ absl::Status OverworldEditor::OpenMinishGraphics(int tile, int quadrant) {
 
 absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     int tile16_id, int quadrant, bool stay_in_overworld) {
-  if (MinishActive())
+  if (MinishActive() && !bg_active_)
     return OpenMinishGraphics(tile16_id, quadrant);
   return OpenGraphicsForTile16QuadrantOnMap(current_map_, tile16_id, quadrant,
                                             stay_in_overworld,
@@ -5821,10 +5830,11 @@ void OverworldEditor::ContributeStatus(StatusBar* status_bar) {
     return;
   if (MinishActive()) {
     status_bar->SetCustomSegment(
-        "Map", absl::StrFormat("Minish $%02X", minish_->map_id()));
+        "Map", absl::StrFormat("%s $%02X", bg_active_ ? "BG" : "Minish",
+                               Surface()->map_id()));
     status_bar->SetCustomSegment("Tile16",
                                  absl::StrFormat("0x%03X", current_tile16_));
-    status_bar->SetEditorMode("Minish terrain");
+    status_bar->SetEditorMode(bg_active_ ? "BG layout" : "Minish terrain");
     StatusBarSegmentOptions options;
     options.on_click = [this] {
       minish_canvas_.SetGlobalScale(1.f);
