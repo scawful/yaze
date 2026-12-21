@@ -612,6 +612,58 @@ TEST_F(OverworldTileRomTest,
   }
 }
 
+TEST_F(OverworldTileRomTest, NativePairKeepsExitPlacementAndHistory) {
+  test::native_overworld::NativeDirectoryFixture fixture(192);
+  ASSERT_NO_FATAL_FAILURE(SeedValidationFixture(&fixture));
+  fixture.UpgradeToRevision4();
+  Rom native;
+  ASSERT_TRUE(native.LoadFromData(fixture.bytes).ok());
+  zelda3::Overworld world(&native);
+  ASSERT_TRUE(world.Load(&native).ok());
+  auto& rows = *world.mutable_exits();
+  auto& exit = rows.emplace_back();
+  exit.room_id_ = 0x59;
+  exit.x_ = 512 + 48;
+  exit.y_ = 4 * 512 + 128;
+  exit.UpdateMapProperties(0xA1, &world);
+  exit.is_automatic_ = false;
+  const auto saved = world.CaptureNativeAreaSnapshot();
+  ASSERT_TRUE(saved.ok()) << saved.status();
+  const auto expected = saved->exits.back();
+  ASSERT_EQ(expected.game_x, 3);
+  // Even a one-pixel manually adjusted camera must block the entire change.
+  ++exit.x_camera_;
+  const auto manual = world.CaptureNativeAreaSnapshot();
+  ASSERT_TRUE(manual.ok());
+  const auto group = [&] {
+    return world.ConfigureMultiAreaMap(0xA0, zelda3::AreaSizeEnum::WideArea);
+  };
+  EXPECT_FALSE(group().ok());
+  EXPECT_EQ(*world.CaptureNativeAreaSnapshot(), *manual);
+  --exit.x_camera_;
+  const auto joined = group();
+  ASSERT_TRUE(joined.ok()) << joined;
+  EXPECT_EQ(exit.map_id_, 0xA0);
+  EXPECT_EQ(exit.game_x_, 35);
+  EXPECT_FALSE(exit.is_automatic_);
+  EXPECT_EQ(exit.x_player_, expected.player_x);
+  EXPECT_EQ(exit.y_player_, expected.player_y);
+  const auto after = world.CaptureNativeAreaSnapshot();
+  ASSERT_TRUE(after.ok());
+  // A different row of the same size must never receive an old camera.
+  ++exit.room_id_;
+  EXPECT_FALSE(world.RestoreNativeAreaSnapshot(*saved).ok());
+  EXPECT_EQ(world.overworld_map(0xA1)->parent(), 0xA0);
+  --exit.room_id_;
+  ASSERT_TRUE(world.RestoreNativeAreaSnapshot(*saved).ok());
+  EXPECT_EQ(world.CaptureNativeAreaSnapshot()->exits.back(), expected);
+  EXPECT_FALSE(exit.is_automatic_);
+  ASSERT_TRUE(world.RestoreNativeAreaSnapshot(*after).ok());
+  EXPECT_EQ(world.CaptureNativeAreaSnapshot()->exits.back(),
+            after->exits.back());
+  EXPECT_FALSE(exit.is_automatic_);
+}
+
 TEST_F(OverworldTileRomTest, LegacyValidationDoesNotInventTailPointerRows) {
   if (overworld_->materialized_map_count() != 160) {
     GTEST_SKIP() << "This control requires a legacy160 fixture";
@@ -5493,19 +5545,26 @@ TEST(OverworldSetAreaPropertiesCommandTest,
   EXPECT_EQ(described["area_specific_bg_color"], "0x0000");
 }
 
-TEST(OverworldSetAreaPropertiesCommandTest,
-     SyncChildrenPropagatesPropertiesAndRawProfile) {
-  const std::string rom_path = test::FindOracleRomFixture();
-  if (rom_path.empty()) {
-    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to a copy of an Oracle ROM";
-  }
+TEST_F(OverworldTileRomTest, SyncChildrenPropagatesPropertiesAndRawProfile) {
+  // A legacy test ROM can have four quadrants at $30 and no $BA at all.
+  // Supply the two different shapes and known divergent records explicitly.
+  test::native_overworld::NativeDirectoryFixture fixture(192);
+  ASSERT_NO_FATAL_FAILURE(SeedValidationFixture(&fixture));
+  fixture.UpgradeToRevision4();
+  const auto pair = [&](int parent, int child, zelda3::AreaSizeEnum size) {
+    for (int page : {parent, child}) {
+      fixture.bytes[fixture.Entry(7).pc_address + page] = parent;
+      fixture.bytes[fixture.Entry(30).pc_address + page] =
+          static_cast<uint8_t>(size);
+      fixture.bytes[fixture.Entry(31).pc_address + page] = 1;
+      fixture.Word(fixture.Entry(5).pc_address + page * 2, 0x0095);
+    }
+  };
+  pair(0xA0, 0xA1, zelda3::AreaSizeEnum::WideArea);
+  pair(0xB2, 0xBA, zelda3::AreaSizeEnum::TallArea);
+  fixture.Seal();
   Rom rom;
-  ASSERT_TRUE(rom.LoadFromFile(rom_path).ok());
-  if (rom.InspectLyraLayout().presence == rom::LyraLayoutPresence::kInvalid &&
-      rom.InspectLyraLayout().error.find(
-          "explicit source-only prototype admission") != std::string::npos) {
-    rom.EnableExperimentalPageTile16();
-  }
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
 
   const auto step1_path = test::UniqueTempPath("ow_sync_step1", ".sfc");
   const auto step2_path = test::UniqueTempPath("ow_sync_step2", ".sfc");
@@ -5517,11 +5576,11 @@ TEST(OverworldSetAreaPropertiesCommandTest,
     std::filesystem::remove(step3_path, ec);
   });
 
-  // Step 1: Set parent 0x30 subscreen_overlay to a distinct test value (0x009E)
-  // WITHOUT --sync-children so child 0x31 is guaranteed to diverge from 0x30.
+  // Step 1: Set parent 0xA0 subscreen_overlay to a distinct test value (0x009E)
+  // WITHOUT --sync-children so child 0xA1 is guaranteed to diverge from 0xA0.
   absl::Status status;
   const auto step1_json =
-      RunAreaPropertiesJson({"--screen=0x30", "--subscreen-overlay=0x009E",
+      RunAreaPropertiesJson({"--screen=0xA0", "--subscreen-overlay=0x009E",
                              "--output=" + step1_path.string(), "--write"},
                             &rom, &status);
   ASSERT_TRUE(status.ok()) << status << "\n" << step1_json.dump();
@@ -5532,29 +5591,29 @@ TEST(OverworldSetAreaPropertiesCommandTest,
     diverged.EnableExperimentalPageTile16();
   }
 
-  // Step 2: Without --sync-children, targeting child 0x31 redirects to parent
-  // 0x30 (already 0x009E) and leaves child 0x31 untouched (0 changed bytes).
+  // Step 2: Without --sync-children, targeting child 0xA1 redirects to parent
+  // 0xA0 (already 0x009E) and leaves child 0xA1 untouched (0 changed bytes).
   const auto no_sync_json = RunAreaPropertiesJson(
-      {"--screen=0x31", "--subscreen-overlay=0x009E"}, &diverged, &status);
+      {"--screen=0xA1", "--subscreen-overlay=0x009E"}, &diverged, &status);
   ASSERT_TRUE(status.ok()) << status << "\n" << no_sync_json.dump();
   const auto& no_sync = no_sync_json["Overworld Area Properties"];
-  EXPECT_EQ(no_sync["parent_map"], "0x30");
+  EXPECT_EQ(no_sync["parent_map"], "0xA0");
   EXPECT_EQ(no_sync["sync_children"], false);
   EXPECT_EQ(no_sync["changed_bytes"], 0);
 
-  // Step 3: With --sync-children, child 0x31 is synced to 0x009E and verified
+  // Step 3: With --sync-children, child 0xA1 is synced to 0x009E and verified
   // on cold reload.
   const auto sync_json = RunAreaPropertiesJson(
-      {"--screen=0x31", "--subscreen-overlay=0x009E", "--sync-children",
+      {"--screen=0xA1", "--subscreen-overlay=0x009E", "--sync-children",
        "--output=" + step2_path.string(), "--write"},
       &diverged, &status);
   ASSERT_TRUE(status.ok()) << status << "\n" << sync_json.dump();
   const auto& sync_body = sync_json["Overworld Area Properties"];
-  EXPECT_EQ(sync_body["parent_map"], "0x30");
+  EXPECT_EQ(sync_body["parent_map"], "0xA0");
   EXPECT_EQ(sync_body["sync_children"], true);
   ASSERT_TRUE(sync_body["synced_children"].is_array());
   ASSERT_EQ(sync_body["synced_children"].size(), 1u);
-  EXPECT_EQ(sync_body["synced_children"][0], "0x31");
+  EXPECT_EQ(sync_body["synced_children"][0], "0xA1");
   EXPECT_GT(sync_body["changed_bytes"].get<int>(), 0);
   EXPECT_EQ(sync_body["verified_reload"], true);
 
@@ -5566,7 +5625,7 @@ TEST(OverworldSetAreaPropertiesCommandTest,
   handlers::OverworldDescribeMapCommandHandler describe;
   std::string describe_out;
   ASSERT_TRUE(
-      describe.Run({"--screen=0x31", "--format=json"}, &reopened, &describe_out)
+      describe.Run({"--screen=0xA1", "--format=json"}, &reopened, &describe_out)
           .ok());
   const auto described = nlohmann::json::parse(describe_out, nullptr, false);
   ASSERT_FALSE(described.is_discarded()) << describe_out;

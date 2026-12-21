@@ -1482,7 +1482,16 @@ absl::Status OverworldMap::LoadPalette() {
       previous_pal_id = (*rom_)[kOverworldMapPaletteIds + parent_ - 1];
     }
 
-    if (descriptor_layout_ == nullptr) {
+    if (descriptor_layout_ == nullptr && parent_ > kSpecialWorldMapIdStart &&
+        parent_ < kNumOverworldMaps) {
+      // The preceding special page has its own table. The dark-world
+      // progression offset would read beyond the normal sprite palette IDs.
+      const int table = version == OverworldVersion::kZSCustomV3
+                            ? kOverworldSpecialSpritePaletteExpandedTemp
+                            : kOverworldSpecialSpritePalette;
+      previous_spr_pal_id =
+          (*rom_)[table + parent_ - kSpecialWorldMapIdStart - 1];
+    } else if (descriptor_layout_ == nullptr) {
       previous_spr_pal_id =
           (*rom_)[kOverworldSpritePaletteIds + previous_sprite_index()];
     }
@@ -1532,12 +1541,20 @@ absl::Status OverworldMap::LoadPalette() {
   const auto sprite_group = [](int id) {
     return id < 0x14 ? id : 1;
   };
-  previous_spr_pal_id = sprite_group(previous_spr_pal_id);
-  const int active_sprite_group = sprite_group(sprite_palette_[game_state_]);
+  const int raw_previous_group = previous_spr_pal_id;
+  previous_spr_pal_id = sprite_group(raw_previous_group);
+  const int raw_sprite_group = sprite_palette_[game_state_];
+  const int active_sprite_group = sprite_group(raw_sprite_group);
   uint8_t pal4 =
       (*rom_)[kOverworldSpritePaletteGroup + (active_sprite_group * 2)];
   uint8_t pal5 =
       (*rom_)[kOverworldSpritePaletteGroup + (active_sprite_group * 2) + 1];
+  if (raw_sprite_group != active_sprite_group ||
+      ((pal4 == 0xFF || pal5 == 0xFF) &&
+       raw_previous_group != previous_spr_pal_id)) {
+    sprite_palette_warning_ =
+        "Sprite palette group unavailable. Using outdoor group $01.";
+  }
 
   auto& grass_pal_group = game_data_->palette_groups.grass;
   auto bgr = grass_pal_group[0][0];

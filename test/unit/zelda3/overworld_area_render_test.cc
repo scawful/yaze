@@ -184,7 +184,8 @@ TEST(OverworldAreaRenderTest, UnavailableInheritedSpriteColorsKeepBackground) {
   // its otherwise valid background disappear in the integrated layout either.
   bytes[kOverworldSpritePaletteGroup] = 0xFF;
   bytes[kOverworldSpritePaletteGroup + 1] = 0xFF;
-  bytes[kOverworldSpritePaletteIds + 0x98] = 0x8F;
+  bytes[kOverworldSpecialSpritePaletteExpandedTemp + 0x98 -
+        kSpecialWorldMapIdStart] = 0x8F;
   bytes[kOverworldSpritePaletteGroup + 0x8F * 2] = 0xB0;
   bytes[kOverworldSpritePaletteGroup + 0x8F * 2 + 1] = 0xC4;
   auto rom = LoadRom(bytes);
@@ -196,6 +197,14 @@ TEST(OverworldAreaRenderTest, UnavailableInheritedSpriteColorsKeepBackground) {
   EXPECT_EQ(map.current_palette().size(), 256);
   EXPECT_FALSE(map.sprite_palette_warning().empty());
   EXPECT_EQ(rom->vector(), before);
+  map.set_sprite_palette(0, 1);
+  ASSERT_TRUE(map.LoadPalette().ok());
+  EXPECT_TRUE(map.sprite_palette_warning().empty());
+  map.set_sprite_palette(0, 0);
+  (*rom)[kOverworldSpecialSpritePaletteExpandedTemp + 0x98 -
+         kSpecialWorldMapIdStart] = 1;
+  ASSERT_TRUE(map.LoadPalette().ok());
+  EXPECT_TRUE(map.sprite_palette_warning().empty());
 }
 
 TEST(OverworldAreaRenderTest, AllQuadrantsResolveTheSameGraphics) {
