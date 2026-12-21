@@ -2274,7 +2274,7 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
       ImGui::Begin("Plan tools", nullptr, ImGuiWindowFlags_NoDecoration);
       const auto& vertices = ImGui::GetWindowDrawList()->VtxBuffer;
       const int start = vertices.Size;
-      Peer::PlanPixels(editor, false, 1.f, {pan ? -16.f : 0.f, 0},
+      Peer::PlanPixels(editor, mouse.x < 960.f, 1.f, {pan ? -16.f : 0.f, 0},
                        active_world);
       first_preview_vertices = 0;
       for (int i = start; i < vertices.Size; ++i) {
@@ -2301,6 +2301,18 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
       cross(pan ? first : last, false);
       ASSERT_FALSE(published);
       ASSERT_TRUE(readback.CheckSaved(saved_revision).ok());
+      if (!final_output && !pan) {
+        // A crop is enough to arm the brush. Hover and mouse-down must
+        // leave the saved plan untouched until the stroke is released.
+        cross(landing, false);
+        EXPECT_EQ(first_preview_vertices, ink);
+        cross(landing, true);
+        EXPECT_FALSE(published);
+        ASSERT_TRUE(readback.CheckSaved(saved_revision).ok());
+        cross(landing, false);
+        EXPECT_FALSE(published);
+        break;
+      }
       ASSERT_GT(handle.x, 960.f);
       const auto start = handle;
       cross(start, false);
@@ -2375,13 +2387,7 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
   ASSERT_TRUE(delivered);
   ASSERT_TRUE(readback.CheckSaved(lower_revision + 9).ok());
   ASSERT_TRUE(LoadCatalogTileBrowser(*local_browser, local_name).ok());
-  if (final_output) {
-    ASSERT_NO_FATAL_FAILURE(scratch_drop(900.f, 704.f, 84));
-  } else {
-    ASSERT_TRUE(hover_local(704));
-    drag_frame(704, 224, false);
-    ASSERT_TRUE(delivered);
-  }
+  ASSERT_NO_FATAL_FAILURE(scratch_drop(900.f, 704.f, 84));
   ASSERT_TRUE(reload());
   ASSERT_EQ(readback.revision(), lower_revision + 10);
   ASSERT_EQ(readback.placements().size(), stable.size() + 1);

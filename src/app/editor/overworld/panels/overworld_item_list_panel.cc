@@ -62,7 +62,7 @@ void OverworldItemListPanel::Draw(bool* p_open) {
     return;
   }
   if (ow_editor->is_lyra_preview()) {
-    ImGui::TextDisabled("Lyra preview: item and sprite lists unavailable");
+    ImGui::TextDisabled("Read-only preview: item and sprite lists unavailable");
     return;
   }
   // Selecting this right-hand window starts item placement. Insert Item uses

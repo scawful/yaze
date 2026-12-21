@@ -378,6 +378,11 @@ void MapPropertiesSystem::DrawCustomBackgroundColorEditor(
         "%s",
         tr("Native special-overworld layouts keep global ASM feature flags "
            "fixed."));
+  } else if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "%s",
+        tr("Overrides the shared world background color for this area parent "
+           "using a custom SNES BGR555 value."));
   }
 
   if (use_area_specific_bg_color) {
@@ -391,6 +396,30 @@ void MapPropertiesSystem::DrawCustomBackgroundColorEditor(
     uint16_t current_color = map->area_specific_bg_color();
     gfx::SnesColor snes_color(current_color);
 
+    if (ImGui::BeginTable("##CustomBgMetaTable", 2,
+                          ImGuiTableFlags_SizingStretchProp)) {
+      ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed,
+                              gui::ScaledPx(116.0f));
+      ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      ImGui::TextDisabled("%s", tr("Target Area"));
+      ImGui::TableSetColumnIndex(1);
+      ImGui::Text("$%02X", property_map);
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s",
+                          tr("Child screens share their parent area's custom "
+                             "background color."));
+      }
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      ImGui::TextDisabled("%s", tr("SNES BGR555"));
+      ImGui::TableSetColumnIndex(1);
+      ImGui::Text(tr("0x%04X"), current_color);
+      ImGui::EndTable();
+    }
+    ImGui::Spacing();
+
     // Convert to ImVec4 for color picker
     ImVec4 color_vec = gui::ConvertSnesColorToImVec4(snes_color);
 
@@ -403,8 +432,6 @@ void MapPropertiesSystem::DrawCustomBackgroundColorEditor(
                          OverworldPropertyField::kAreaSpecificBgColor, 0,
                          new_snes_color.snes()});
     }
-
-    Text(tr("SNES Color: 0x%04X"), current_color);
   }
 }
 
@@ -476,21 +503,6 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
     }
     ImGui::Spacing();
     uint16_t current_overlay = map->subscreen_overlay();
-    if (gui::InputHexWord(ICON_MD_PHOTO " Subscreen Layer Map ID",
-                          &current_overlay, kInputFieldSize + 30)) {
-      ApplyPropertyEdit({current_map, OverworldPropertyField::kSubscreenOverlay,
-                         0, current_overlay});
-      if (invalidate_overlay_cache_) {
-        invalidate_overlay_cache_(current_map);
-      }
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          tr("ID of the special area map (0x80-0x9F) used as this area's\n"
-             "Background or Foreground subscreen layer (0x00FF disables)."));
-    }
-
-    // Placement: Auto / Background / Foreground
     using Placement = zelda3::SubscreenLayerPlacement;
     const Placement cur_placement = map->subscreen_layer_placement();
     const auto rendered = map->render_subscreen_overlay();
@@ -500,54 +512,102 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
     const bool relocated = header && header->HasRelocatedOverlay(rendered);
     const auto available_for = [&](uint16_t id) {
       return zelda3::HasSubscreenSource(header, id, current_map,
-                                         overworld_->materialized_map_count());
+                                        overworld_->materialized_map_count());
     };
     const bool available = available_for(rendered);
-    if (relocated && !available) {
-      ImGui::TextWrapped("Overlay $%02X unavailable. Check both streams and "
-                         "its runtime profile before changing placement.", rendered);
-    } else if (relocated) {
-      ImGui::TextWrapped("Relocated overlay $%02X. Separate from playable terrain.",
-                         rendered);
-    } else if (available) {
-      ImGui::TextWrapped("Uses special-world screen $%02X. Changes to this "
-                         "screen can affect other areas.", screen);
-    } else {
-      ImGui::TextDisabled("No usable subscreen source");
-    }
-    ImGui::Spacing();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(tr("Placement"));
-    if (ImGui::GetContentRegionAvail().x > 420.0f)
-      ImGui::SameLine();
-    const auto placement_btn = [&](const char* label, Placement value) {
-      const bool selected = (cur_placement == value);
-      if (gui::ToggleButton(label, selected)) {
-        map->set_subscreen_layer_placement(value);
+
+    if (ImGui::BeginTable("##SubscreenLayerTable", 2,
+                          ImGuiTableFlags_SizingStretchProp)) {
+      ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed,
+                              gui::ScaledPx(124.0f));
+      ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(tr("Layer Map ID"));
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "%s",
+            tr("Special area map ID (0x80-0x9F) composited behind or over "
+               "terrain. 0x00FF disables the layer."));
+      }
+      ImGui::TableSetColumnIndex(1);
+      ImGui::SetNextItemWidth(-1.0f);
+      if (gui::InputHexWord("##SubscreenLayerMapId", &current_overlay,
+                            kInputFieldSize + 30)) {
+        ApplyPropertyEdit({current_map,
+                           OverworldPropertyField::kSubscreenOverlay, 0,
+                           current_overlay});
         if (invalidate_overlay_cache_) {
           invalidate_overlay_cache_(current_map);
         }
       }
-    };
-    ImGui::BeginDisabled(!available);
-    placement_btn(tr("Auto##SubscreenPlaceAuto"), Placement::kAuto);
-    if (ImGui::GetContentRegionAvail().x > 420.0f)
-      ImGui::SameLine();
-    placement_btn(tr("Background##SubscreenPlaceBg"), Placement::kBackground);
-    if (ImGui::GetContentRegionAvail().x > 420.0f)
-      ImGui::SameLine();
-    placement_btn(tr("Foreground##SubscreenPlaceFg"), Placement::kForeground);
-    ImGui::EndDisabled();
-    if (available && cur_placement == Placement::kAuto) {
-      if (ImGui::GetContentRegionAvail().x > 420.0f)
-        ImGui::SameLine();
-      ImGui::TextDisabled(tr("(%s)"),
-                          auto_bg ? tr("Background") : tr("Foreground"));
-    }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            tr("ID of the special area map (0x80-0x9F) used as this area's\n"
+               "Background or Foreground subscreen layer (0x00FF disables)."));
+      }
 
-    // Show description
-    if (!relocated && available && current_overlay == rendered) {
-      ImGui::TextWrapped("%s", GetOverlayDescription(rendered).c_str());
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(tr("Placement"));
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "%s", tr("Auto follows the ROM layer classification. Background "
+                     "draws behind terrain; Foreground blends on top."));
+      }
+      ImGui::TableSetColumnIndex(1);
+      const auto placement_btn = [&](const char* label, Placement value) {
+        const bool selected = (cur_placement == value);
+        if (gui::ToggleButton(label, selected)) {
+          map->set_subscreen_layer_placement(value);
+          if (invalidate_overlay_cache_) {
+            invalidate_overlay_cache_(current_map);
+          }
+        }
+      };
+      const bool inline_place = ImGui::GetContentRegionAvail().x > 250.0f;
+      ImGui::BeginDisabled(!available);
+      placement_btn(tr("Auto##SubscreenPlaceAuto"), Placement::kAuto);
+      if (inline_place)
+        ImGui::SameLine();
+      placement_btn(tr("Background##SubscreenPlaceBg"), Placement::kBackground);
+      if (inline_place)
+        ImGui::SameLine();
+      placement_btn(tr("Foreground##SubscreenPlaceFg"), Placement::kForeground);
+      ImGui::EndDisabled();
+      if (available && cur_placement == Placement::kAuto) {
+        ImGui::TextDisabled(tr("Active: %s"),
+                            auto_bg ? tr("Background") : tr("Foreground"));
+      }
+
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      ImGui::TextDisabled("%s", tr("Source"));
+      ImGui::TableSetColumnIndex(1);
+      if (relocated && !available) {
+        ImGui::TextWrapped(
+            "Overlay $%02X unavailable. Check both streams and its runtime "
+            "profile before changing placement.",
+            rendered);
+      } else if (relocated) {
+        ImGui::TextWrapped(
+            "Relocated overlay $%02X (separate from playable terrain).",
+            rendered);
+      } else if (available) {
+        ImGui::TextWrapped(
+            "Special-world screen $%02X (edits can affect other areas).",
+            screen);
+      } else {
+        ImGui::TextDisabled("%s", tr("No usable subscreen source"));
+      }
+      if (!relocated && available && current_overlay == rendered) {
+        ImGui::TextDisabled("%s", GetOverlayDescription(rendered).c_str());
+      }
+
+      ImGui::EndTable();
     }
 
     ImGui::Separator();
@@ -555,14 +615,20 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
       const bool active = (current_overlay == preset_id);
       const bool off = preset_id == 0xFF;
       const bool ready = off || available_for(preset_id);
-      const auto caption = off ? std::string(label) : absl::StrFormat(
-          "%s · %s", label, !ready ? "Unavailable" :
-              zelda3::IsBackgroundSubscreenOverlay(preset_id, header)
-                  ? "Background" : "Foreground");
-      if (ImGui::Selectable(caption.c_str(), active, ready ? ImGuiSelectableFlags_None
-                                                          : ImGuiSelectableFlags_Disabled)) {
+      const auto caption =
+          off ? std::string(label)
+              : absl::StrFormat(
+                    "%s · %s", label,
+                    !ready ? "Unavailable"
+                    : zelda3::IsBackgroundSubscreenOverlay(preset_id, header)
+                        ? "Background"
+                        : "Foreground");
+      if (ImGui::Selectable(caption.c_str(), active,
+                            ready ? ImGuiSelectableFlags_None
+                                  : ImGuiSelectableFlags_Disabled)) {
         const auto status = ApplyPropertyEdit(
-            {current_map, OverworldPropertyField::kSubscreenOverlay, 0, preset_id});
+            {current_map, OverworldPropertyField::kSubscreenOverlay, 0,
+             preset_id});
         if (!status.ok())
           return;
         if (auto* updated = overworld_->mutable_overworld_map(current_map))
@@ -571,7 +637,7 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
           invalidate_overlay_cache_(current_map);
       }
     };
-    if (ImGui::CollapsingHeader("Overlay presets", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader(tr("Overlay Presets"))) {
       ImGui::Indent();
       apply_preset(0x0094, tr("0x0094 - Under the Bridge"));
       apply_preset(0x0095, tr("0x0095 - Sky"));

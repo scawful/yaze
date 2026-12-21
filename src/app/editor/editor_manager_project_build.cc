@@ -195,16 +195,17 @@ void EditorManager::AdmitProjectSessionPageTile16(const RomSession& session,
 absl::Status EditorManager::ValidateLyraTerrainProjectContext() const {
   if (!current_project_.project_opened() || current_project_.filepath.empty()) {
     return absl::FailedPreconditionError(
-        "Save a Yaze project before creating or opening Lyra terrain");
+        "Save a Yaze project before creating or opening Special World terrain");
   }
   if (!IsCurrentProjectContextOwnedBySession(GetCurrentSessionId())) {
     return absl::FailedPreconditionError(
-        "Lyra terrain requires its project session to be active");
+        "Special World terrain requires its project session to be active");
   }
   auto* rom = GetCurrentRom();
   if (!rom || !rom->is_loaded() || !GetCurrentEditorSet()) {
     return absl::FailedPreconditionError(
-        "Load the project's ROM before creating or opening Lyra terrain");
+        "Load the project's ROM before creating or opening Special World "
+        "terrain");
   }
   return absl::OkStatus();
 }
@@ -231,7 +232,7 @@ absl::Status EditorManager::CreateLyraTerrain() {
 absl::Status EditorManager::OpenLyraTerrain() {
   RETURN_IF_ERROR(ValidateLyraTerrainProjectContext());
   util::FileDialogOptions options;
-  options.filters.push_back({"Lyra terrain source", "json"});
+  options.filters.push_back({"Special World terrain source", "json"});
   return OpenLyraTerrainFromPath(
       util::FileDialogWrapper::ShowOpenFileDialog(options));
 }
@@ -1183,7 +1184,7 @@ absl::Status EditorManager::SaveProjectAs(const std::string& filepath) {
       return lyra_editor && !lyra_editor->lyra_canvas_status_.ok()
                  ? lyra_editor->lyra_canvas_status_
                  : absl::FailedPreconditionError(
-                       "Project Lyra terrain is unavailable");
+                       "Project Special World terrain is unavailable");
     }
   }
   // Dungeon property drafts still join the saved descriptor. Lyra publishes

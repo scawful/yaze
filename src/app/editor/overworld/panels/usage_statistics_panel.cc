@@ -11,7 +11,7 @@ void UsageStatisticsPanel::Draw(bool* p_open) {
   if (!ow_editor)
     return;
   if (ow_editor->is_lyra_preview()) {
-    ImGui::TextDisabled("Lyra preview: usage statistics unavailable");
+    ImGui::TextDisabled("Read-only preview: usage statistics unavailable");
     return;
   }
 

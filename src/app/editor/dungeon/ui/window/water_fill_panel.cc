@@ -13,6 +13,7 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/core/undo_manager.h"
 #include "app/editor/dungeon/dungeon_undo_actions.h"
+#include "app/editor/dungeon/oracle_water_markers.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -155,9 +156,21 @@ void WaterFillPanel::Draw(bool* p_open) {
   if (!save_enabled) {
     ImGui::TextColored(theme.warning, ICON_MD_LOCK
                        " Read-only: Water Fill saving is disabled");
-    ImGui::TextWrapped(
-        tr("Set save_dungeon_water_fill_zones=true in the .yaze project and "
-           "reopen it before authoring zones."));
+    if (UsesOracleWaterMarkers(viewer_->project())) {
+      if (room_id == 0x27) {
+        ImGui::TextWrapped(tr("Open Custom Collision, enable Paint Mode and "
+                              "choose Gate fill (F5). Save and Build to update "
+                              "the flooded area."));
+      } else {
+        ImGui::TextWrapped(tr("Room $27 uses Gate fill in Custom Collision. "
+                              "The dam in $25 uses separate high and low "
+                              "room layouts."));
+      }
+    } else {
+      ImGui::TextWrapped(
+          tr("Set save_dungeon_water_fill_zones=true in the .yaze project and "
+             "reopen it before authoring zones."));
+    }
     if (interaction_ && interaction_->mode_manager().GetMode() ==
                             InteractionMode::PaintWaterFill) {
       interaction_->SetPaintMode(InteractionMode::Select);

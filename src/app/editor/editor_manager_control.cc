@@ -1551,7 +1551,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               !list_matches(census.exit_list, census.exits, "exit") ||
               !sprites_match ||
               !list_matches(census.item_list, census.items, "item")) {
-            fail(422, "Tail map census rows do not match their counts");
+            fail(422,
+                 "Special World map census rows do not match their counts");
           } else {
             response["map_id"] = map_id;
             response["holes_merged"] = census.holes_merged;
