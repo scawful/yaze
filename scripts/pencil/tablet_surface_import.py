@@ -150,7 +150,11 @@ def overlays(rom, dec, changes):
         {tuple(ids): t for ids, t in decode(bytes(out), dec)} == expected,
         "Repacked overlays changed alias groups or tiles",
     )
-    if available is not None:
+    return finalize_dictionary(rom, out, dec, dictionary, available is not None)
+
+
+def finalize_dictionary(rom, out, dec, dictionary, changed):
+    if changed:
         # The native directory records a checksum for each expanded quadrant.
         # Retain its record order and all unrelated fields.
         start = dec.lnl.DIRECTORY_PC
@@ -401,9 +405,19 @@ def main():
     parser.add_argument(
         "--paired", action="store_true", help="Read the paired drafts from the project"
     )
+    parser.add_argument(
+        "--nest-module",
+        type=Path,
+        help="Oracle checkout holding the pinned test module",
+    )
+    parser.add_argument(
+        "--blank-nest",
+        action="store_true",
+        help="Seed an empty walkable C0 in a new review copy",
+    )
     parser.add_argument("files", type=Path, nargs="*")
     args = parser.parse_args()
-    sys.path.insert(0, str(args.decoder.resolve()))
+    sys.path.insert(1, str(args.decoder.resolve()))
     import check_tile16_pins as dec
 
     root, dest = args.project.resolve(), args.output.absolute()
@@ -414,13 +428,21 @@ def main():
         "Choose a new separate .yazeproj",
     )
     pack = json.loads(args.pack.read_bytes())
-    require(bool(args.files) != args.paired, "Choose paired drafts or export files")
+    require(
+        sum((bool(args.files), args.paired, args.blank_nest)) == 1,
+        "Choose paired drafts, export files or the blank nest",
+    )
+    require(
+        not args.blank_nest or args.nest_module, "Blank nest requires the test module"
+    )
     files = paired_files(root, pack) if args.paired else args.files
     snapshot = {path: path.read_bytes() for path in files}
     initial = hashlib.sha256(
         (root / "project.yaze").read_bytes() + (root / "rom").read_bytes()
     ).hexdigest()
     project, rom = prepare(root, pack, files, dec, args.paired)
+    if args.blank_nest:
+        project = minish(project, {192: [0xC82] * 1024})
     layouts = reviewed_layouts(root, rom, dec, args.approve_layout, args.review)
     with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
         work = Path(scratch) / dest.name
@@ -444,6 +466,10 @@ def main():
             )
         (work / "project.yaze").write_bytes(project)
         (work / "rom").write_bytes(rom)
+        if args.nest_module:
+            from tablet_minish_build import prepare as prepare_nest
+
+            prepare_nest(work, args.nest_module, dec)
         require(
             hashlib.sha256(
                 (root / "project.yaze").read_bytes() + (root / "rom").read_bytes()
@@ -457,7 +483,9 @@ def main():
     print(
         "Created review copy",
         dest,
-        "Minish is project-only. Save in Yaze before promotion.",
+        "Test with --enable minish_module_1c."
+        if args.nest_module
+        else "Minish is project-only. Save in Yaze before promotion.",
     )
 
 

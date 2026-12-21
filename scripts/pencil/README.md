@@ -208,3 +208,23 @@ The importer rejects stale descriptors, ROMs, atlas identities, repeated pages a
 Minish stores authored M1 records in project.yaze with default appearance settings. The preview uses Special 93. This does not allocate game maps or activate Minish gameplay. Existing authored slots are protected. The release has to be refreshed after project changes.
 
 Run `python3 -B scripts/pencil/test_surface_import.py` for offline format checks. Device sharing and the compiled ROM need separate verification.
+
+### Experimental Shrine nest build on Mac
+
+Install build_minish_nest.command and tablet_minish_build.py beside the paired
+importer. In surface_paths.zsh set oracle to a local Oracle checkout containing
+the exact BASE and MODULE revisions in tablet_minish_build.py. The module is a
+separate Oracle development dependency. No ROM or module is distributed here.
+
+Choose 2 for a fresh blank C0 with walkable Tile16 C82. For an authored
+version, paint Minish C0 on iPad, use Save to Mac, then choose 1. Keep
+columns 15–16 clear on rows 16–17 and 29–30 (zero-based). The prototype
+shares 192 compressed bytes across C0–CF. Exceeding this limit stops the
+build and leaves saved pages intact. Only C0 has an entrance.
+
+Each run creates a new test project next to the original, builds with
+--enable minish_module_1c and verifies the compiled rows and warp records.
+Rebuild from the launcher after edits. The route enters from the west-bank
+root on Shrine beach (91) while small and exits south onto the sand.
+The stock iPad preview uses substitute graphics. ROM readback cannot verify
+appearance, traversal or camera movement in game.

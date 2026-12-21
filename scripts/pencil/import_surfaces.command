@@ -2,7 +2,7 @@
 # Configure this launcher locally alongside the importer and the iPad's pack.
 set -euo pipefail
 cd "${0:A:h}"
-export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 source ./surface_paths.zsh
 args=(-- "$@")
 if (( $# == 0 )); then
