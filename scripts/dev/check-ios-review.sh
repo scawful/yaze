@@ -11,6 +11,8 @@ shared_foundation_sources=(
   src/ios/iOS/YazeSettingsStore.swift
   src/ios/iOS/ProposalModels.swift
   src/ios/iOS/CanvasAnnotationModels.swift
+  src/ios/iOS/ReviewBoardModels.swift
+  src/ios/iOS/ReviewItemModels.swift
   src/ios/iOS/BoardModels.swift
   src/ios/iOS/DesktopAPIClient.swift
   src/ios/iOS/DesktopDiscoveryService.swift

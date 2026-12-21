@@ -161,6 +161,188 @@ private final class MockWireProtocol: URLProtocol {
         "locks": {"heavy": "codex: build", "project_rom": "unlocked"}
       }
       """
+    case ("GET", "/api/v1/board/api/reviews"):
+      payload = """
+      {
+        "boards": [
+          {
+            "id": "lens-wave2",
+            "title": "Lens Wave 2",
+            "ask": "Approve crypt peel wall?",
+            "why": "Dungeon progression",
+            "priority": "high",
+            "author": "Antigravity-ItemForge",
+            "group": "Items",
+            "status": "current",
+            "waiting": true,
+            "details": ["Room 0x113", {"label": "Mode", "value": "PEEL_BG1"}],
+            "media": [{"path": "shot.png", "caption": "Crypt peel", "url": "/reviews/media/lens-wave2/shot.png", "width": 256, "height": 224}],
+            "questions": [
+              {"id": "q_single", "prompt": "Accept?", "kind": "single", "required": true, "options": [{"id": "accept", "label": "Accept", "detail": "Safe", "media": 0, "recommended": true}]},
+              {"id": "q_multi", "prompt": "Tags", "kind": "multi", "options": [{"id": "a", "label": "A"}], "allow_other": true},
+              {"id": "q_bool", "prompt": "Playtested?", "kind": "yes_no"},
+              {"id": "q_num", "prompt": "Offset", "kind": "number", "min": 0, "max": 255},
+              {"id": "q_txt", "prompt": "Note", "kind": "text", "placeholder": "Optional"}
+            ],
+            "feedback": {"decision": "", "status": "", "comment": "", "answers": {}, "at": ""}
+          }
+        ],
+        "total": 1,
+        "waiting": 1,
+        "answered": 0
+      }
+      """
+    case ("POST", "/api/v1/board/api/reviews/lens-wave2/feedback"):
+      payload = """
+      {
+        "board": {
+          "id": "lens-wave2",
+          "title": "Lens Wave 2",
+          "priority": "high",
+          "status": "current",
+          "waiting": false,
+          "feedback": {"decision": "looks_good", "status": "looks_good", "comment": "Ship it", "answers": {"q_single": {"value": "accept"}, "q_multi": {"value": ["a"], "other": "extra"}, "q_bool": {"value": true}, "q_num": {"value": 16}}, "at": "2026-11-24T07:00:00Z"}
+        },
+        "summary": "Lens Wave 2 -> looks good"
+      }
+      """
+    case ("GET", "/api/v1/board/api/proposals"):
+      payload = """
+      {
+        "entries": [
+          {
+            "id": "d4-water-1",
+            "kind": "dungeon",
+            "title": "D4 Water",
+            "state": "queued",
+            "revision": 2,
+            "same_base_cand": false,
+            "stale_vs_live": true,
+            "viewer_kind": "lookdev_ab",
+            "review_board_id": "lens-wave2",
+            "variants": [{"id": "v1", "label": "Clean Pool", "caption": "Recommended"}],
+            "verification": {"passed": true, "status": "pass"},
+            "build": {"status": "ok", "commit": "abc123"},
+            "playtest": {"rom": "/tmp/test.sfc", "instance": "oos-review-play"},
+            "story_beat": {"speaker": "Farore", "message_id": "0x138", "room": "0x0B4", "lines": ["The waters", "wait below.", "Step lightly."]},
+            "previews": [{"key": "k1", "thumb": "/api/workspace/image?root=x&p=y", "full": "/api/workspace/image?root=x&p=y", "caption": "After"}],
+            "verdict": {"decision": "approve", "comment": "Nice", "tags": ["clean-seam"], "selected_variant": "v1"}
+          }
+        ],
+        "total": 1,
+        "waiting": 1,
+        "live_rom_sha256": "deadbeef",
+        "live_rom_sha1": "2b14c1a2"
+      }
+      """
+    case ("POST", "/api/v1/board/api/proposals/d4-water-1/verdict"):
+      payload = """
+      {
+        "ok": true,
+        "state": "in_review",
+        "summary": "D4 Water -> approve [clean-seam]",
+        "verdict": {"decision": "approve", "comment": "Great", "tags": ["clean-seam"], "story_lines": ["Line 1", "Line 2", "Line 3"]}
+      }
+      """
+    case ("GET", "/api/v1/board/api/review-items"):
+      payload = """
+      {
+        "schema": "yaze.review_item_list.v2",
+        "items": [
+          {
+            "id": "d7-ship",
+            "kind": "combined",
+            "title": "D7 Ship Polish",
+            "author": "Antigravity-D7",
+            "priority": "high",
+            "state": "waiting",
+            "waiting": true,
+            "tldr": "Polishes ship rooms and combines 6 Kydrog beats.",
+            "ask": "Approve ship rescue flow?",
+            "changes": ["Lit Nexus", "Clean Cargo Hold"],
+            "previews": [{"url": "/reviews/media/d7-ship/hero.png", "kind": "hero", "caption": "Lit Nexus", "pixel": true}],
+            "questions": [
+              {
+                "id": "q1",
+                "prompt": "Gate timing",
+                "kind": "single",
+                "default": "fast",
+                "options": [{"id": "fast", "label": "Fast", "recommended": true}]
+              }
+            ],
+            "story_beats": [
+              {"proposal_id": "d7-story-01", "beat_id": "d7-story-01", "npc": "Kydrog", "room": "$0A4", "lines": ["Hold fast!"], "state": "queued"}
+            ],
+            "rom_diff": {"applicable": true, "baseline_sha256": "aaa", "candidate_sha256": "bbb", "same_hash": false, "stale_vs_live": false},
+            "playtest": {"available": true, "rom": "/tmp/d7.sfc", "mac_supported": true, "retroid_supported": true},
+            "open_in_yaze": {"available": true, "room_id": 164, "label": "Open Room 0xA4 in Yaze"},
+            "board_id": "d7-ship",
+            "proposal_ids": ["d7-ship", "d7-story-01"]
+          }
+        ],
+        "total": 1,
+        "waiting": 1,
+        "deferred": 0,
+        "raw_boards_waiting": 1,
+        "raw_proposals_waiting": 2
+      }
+      """
+    case ("POST", "/api/v1/board/api/review-items/d7-ship/decide"):
+      payload = """
+      {
+        "ok": true,
+        "id": "d7-ship",
+        "decision": "approve",
+        "board_synced": true,
+        "proposals_synced": ["d7-ship", "d7-story-01"],
+        "merge_decisions_synced": ["d7-ship"],
+        "summary": "D7 Ship Polish -> approve"
+      }
+      """
+    case ("POST", "/api/v1/board/api/proposals/d4-water-1/playtest"):
+      payload = """
+      {"ok": true, "launched": true, "pid": 4242, "instance": "oos-review-play", "rom": "/tmp/test.sfc"}
+      """
+    case ("GET", "/api/v1/board/api/updates"):
+      payload = """
+      [
+        {
+          "id": "u-1",
+          "ts": "2026-11-24T07:06:52Z",
+          "agent": "Antigravity-ItemForge",
+          "status": "done",
+          "text": "Lens Reveal v2.5 landed",
+          "ids": [],
+          "ref": "05d82d1c",
+          "board": "lens-wave2",
+          "media": [{"key": "sc:1", "showcase_id": "1", "thumb": "/showcase/thumb/1", "full": "/showcase/image/1", "caption": "Xray"}],
+          "media_total": 3,
+          "review_board": {"id": "lens-wave2", "title": "Lens Wave 2", "status": "current", "waiting": true, "url": "/reviews#board=lens-wave2", "media_count": 2, "question_count": 5}
+        }
+      ]
+      """
+    case ("GET", "/api/v1/board/atlas/index.json"):
+      payload = """
+      {
+        "built": "2026-11-24T05:00:00Z",
+        "rom_sha1": "2b14c1a25c876f21bd242642f84bd03455bd621e",
+        "worlds": [{"id": "kalyxo", "label": "Kalyxo", "first": "00"}],
+        "areas": [{"id": "00", "world": "kalyxo", "size": "large", "col": 0, "row": 0, "w": 2, "h": 2, "img": "ow/00.png", "sprites": 20, "entrances": 4, "holes": 1}],
+        "rooms": [{"id": "00C", "label": "Grotto Entry", "dungeon": "D1", "img": "rooms/00C.png", "img_rom": "rooms/00C.rom.png", "gfx": "sheet 1", "err": ""}]
+      }
+      """
+    case ("GET", "/api/v1/board/api/showcase"):
+      payload = """
+      {
+        "entries": [
+          {"id": "img1", "caption": "Boss test", "context": "d4", "collection": "Zora", "agent": "Antigravity", "credit": "Antigravity", "source": "handoffs", "image_count": 4, "stamp": 123456}
+        ],
+        "total": 1,
+        "image_total": 4,
+        "agents": ["Antigravity"],
+        "page": 0
+      }
+      """
     default:
       status = 404
       payload = "{\"error\":\"not found\"}"
@@ -325,6 +507,121 @@ struct ProposalAnnotationHarness {
       planMessage: "Missing plan link"
     )
     precondition(prog.hasDiscrepancy && prog.discrepancyReasons.count == 3)
+
+    // 7. Forward-compatible Proposal v2 fields & states ("landed", unknown future state)
+    let v2LandedJson = """
+    {
+      "id": "d6-mines-1",
+      "kind": "dungeon",
+      "title": "Goron Stop 1",
+      "state": "landed",
+      "viewer_kind": "lookdev_ab",
+      "review_board_id": "rb-215",
+      "live_base_sha256": "deadbeef",
+      "depends_on": ["dep-1", "dep-2"]
+    }
+    """
+    let decodedV2 = try JSONDecoder().decode(ProposalSummary.self, from: Data(v2LandedJson.utf8))
+    precondition(decodedV2.state == .landed)
+    precondition(decodedV2.viewerKind == "lookdev_ab")
+    precondition(decodedV2.reviewBoardId == "rb-215")
+    precondition(decodedV2.liveBaseSha256 == "deadbeef")
+    precondition(decodedV2.dependsOn == ["dep-1", "dep-2"])
+
+    let futureStateJson = """
+    {"id": "future-1", "kind": "overworld", "title": "Future", "state": "staged_next"}
+    """
+    let decodedFuture = try JSONDecoder().decode(ProposalSummary.self, from: Data(futureStateJson.utf8))
+    precondition(decodedFuture.state == .queued)
+
+    let detailV2 = try JSONDecoder().decode(ProposalDetail.self, from: Data(v2LandedJson.utf8))
+    precondition(detailV2.state == .landed && detailV2.reviewBoardId == "rb-215")
+
+    // 8. Review Boards v2 + Enriched Board Proposals + Visual Updates + Board Proxy Normalization
+    precondition(DesktopAPIClient.boardProxyPath(for: "/reviews/media/b/p.png") == "/api/v1/board/reviews/media/b/p.png")
+    precondition(DesktopAPIClient.boardProxyPath(for: "/api/v1/board/api/updates") == "/api/v1/board/api/updates")
+
+    let reviews = try await api.fetchReviewBoards()
+    precondition(reviews.waiting == 1 && reviews.boards.first?.details.count == 2)
+    precondition(reviews.boards.first?.details[0].value == "Room 0x113")
+    precondition(reviews.boards.first?.details[1].label == "Mode")
+    precondition(reviews.boards.first?.questions.count == 5)
+
+    let fbResp = try await api.submitReviewBoardFeedback(
+      id: "lens-wave2",
+      request: ReviewBoardFeedbackRequest(
+        decision: "looks_good",
+        comment: "Ship it",
+        answers: [
+          "q_single": ReviewBoardAnswer(stringValue: "accept"),
+          "q_multi": ReviewBoardAnswer(multiValue: ["a"], other: "extra"),
+          "q_bool": ReviewBoardAnswer(boolValue: true),
+          "q_num": ReviewBoardAnswer(numberValue: 16)
+        ]
+      )
+    )
+    precondition(fbResp.board.waiting == false && fbResp.board.feedback.decision == "looks_good")
+    let sentFbData = MockWireProtocol.lastBody["POST /api/v1/board/api/reviews/lens-wave2/feedback"]!
+    let sentFbJson = try JSONSerialization.jsonObject(with: sentFbData) as! [String: Any]
+    let sentAnswers = sentFbJson["answers"] as! [String: [String: Any]]
+    precondition((sentAnswers["q_bool"]?["value"] as? Bool) == true)
+    precondition((sentAnswers["q_multi"]?["value"] as? [String]) == ["a"])
+
+    let boardProps = try await api.fetchBoardProposals()
+    precondition(boardProps.entries.count == 1)
+    let bp = boardProps.entries[0]
+    precondition(bp.staleVsLive && !bp.sameBaseCand && bp.verification?.isPassed == true)
+    precondition(bp.storyBeat?.threeLines == ["The waters", "wait below.", "Step lightly."])
+    precondition(bp.variants.first?.id == "v1" && bp.verdict?.tags == ["clean-seam"])
+
+    let verdictResp = try await api.submitBoardProposalVerdict(
+      id: "d4-water-1",
+      request: BoardProposalVerdictRequest(
+        decision: "approve",
+        comment: "Great",
+        tags: ["clean-seam"],
+        storyLines: ["Line 1", "Line 2", "Line 3"]
+      )
+    )
+    precondition(verdictResp.ok && verdictResp.state == "in_review")
+
+    let playtestResp = try await api.launchBoardProposalPlaytest(id: "d4-water-1")
+    precondition(playtestResp.launched && playtestResp.pid == 4242)
+
+    let boardUpdates = try await api.fetchBoardUpdates()
+    precondition(boardUpdates.count == 1 && boardUpdates[0].media.count == 1)
+    precondition(boardUpdates[0].mediaTotal == 3 && boardUpdates[0].reviewBoard?.id == "lens-wave2")
+
+    // 9. World Atlas + Showcase Gallery models & URL building
+    precondition(DesktopAPIClient.showcasePath(query: "zora", agent: "Antigravity", view: "images", page: 2)
+      .contains("view=images"))
+    let atlasIndex = try await api.fetchAtlasIndex()
+    precondition(atlasIndex.worlds.first?.id == "kalyxo")
+    precondition(atlasIndex.areas.first?.mapId == 0 && atlasIndex.areas.first?.imageRelativePath == "/atlas/ow/00.png")
+    precondition(atlasIndex.rooms.first?.roomId == 0x00C && atlasIndex.rooms.first?.romImageRelativePath == "/atlas/rooms/00C.rom.png")
+
+    let showcase = try await api.fetchShowcase(view: "sessions")
+    precondition(showcase.total == 1 && showcase.entries.first?.thumbPath == "/showcase/thumb/img1")
+    precondition(showcase.entries.first?.fullPath == "/showcase/image/img1")
+
+    // 10. Unified Review Items v2 (/api/v1/board/api/review-items)
+    let unified = try await api.fetchReviewItems()
+    precondition(unified.schema == "yaze.review_item_list.v2" && unified.waiting == 1)
+    precondition(unified.items.count == 1)
+    precondition(unified.items[0].storyBeats.count == 1)
+    precondition(unified.items[0].questions.first?.defaultValue == "fast")
+    precondition(unified.items[0].openInYaze.roomId == 164)
+
+    let decideResp = try await api.decideReviewItem(
+      id: "d7-ship",
+      request: ReviewItemDecideRequest(
+        decision: "approve",
+        comment: "Ship",
+        tags: ["good-direction"]
+      )
+    )
+    precondition(decideResp.ok && decideResp.boardSynced)
+    precondition(decideResp.proposalsSynced == ["d7-ship", "d7-story-01"])
 
     print("PASS: Wire Contract v1 JSON round-trips, RDP simplification, game-unit clamping, Board models")
   }

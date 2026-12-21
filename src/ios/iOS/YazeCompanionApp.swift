@@ -146,6 +146,51 @@ enum CompanionPairingBootstrap {
     }
     return apply(payload, settingsStore: settingsStore, apiClient: apiClient, connectNow: connectNow)
   }
+
+  /// Accepts a `yaze://pair?...` link, an `http(s)://host[:port]` URL, or a bare Bearer token.
+  @discardableResult
+  static func applySmartClipboard(
+    _ rawString: String,
+    settingsStore: YazeSettingsStore,
+    apiClient: DesktopAPIClient,
+    connectNow: Bool = true
+  ) -> String? {
+    let trimmed = rawString.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+
+    if let paired = applyURLString(trimmed, settingsStore: settingsStore, apiClient: apiClient, connectNow: connectNow) {
+      return paired
+    }
+
+    if let components = URLComponents(string: trimmed),
+       let scheme = components.scheme?.lowercased(),
+       (scheme == "http" || scheme == "https"),
+       let host = components.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !host.isEmpty {
+      let port = UInt16(clamping: components.port ?? 8080)
+      let saved = settingsStore.saveManualRemoteHost(
+        label: host,
+        host: host,
+        port: port,
+        useTLS: scheme == "https"
+      )
+      if connectNow {
+        apiClient.connect(to: saved.asDiscoveredHost)
+      }
+      return "Saved \(saved.host):\(saved.port)"
+    }
+
+    let hasWhitespace = trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
+    if trimmed.count >= 20 && !hasWhitespace && !trimmed.contains("/") && !trimmed.contains(":") {
+      apiClient.setAuthToken(trimmed, persistToKeychain: true)
+      if connectNow, let active = settingsStore.activeManualRemoteHost {
+        apiClient.connect(to: active.asDiscoveredHost)
+      }
+      return "Saved Bearer token to Keychain"
+    }
+
+    return nil
+  }
 }
 
 #if YAZE_COMPANION_STANDALONE

@@ -70,6 +70,8 @@
 	<array>
 		<string>_yaze._tcp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>YAZE uses the camera to scan pairing QR codes from your Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>YAZE needs local network access to discover desktop instances and connect to your headless z3ed and Oracle Planning Board gateway.</string>
 	<key>UILaunchStoryboardName</key>

@@ -9,8 +9,15 @@ struct ProposalDetailView: View {
     var id: String { rawValue }
   }
 
+  private struct GalleryPresentation: Identifiable {
+    let id = UUID()
+    let initialIndex: Int
+  }
+
   @ObservedObject var apiClient: DesktopAPIClient
   let initialSummary: ProposalSummary
+  var initialBoardEntry: BoardProposalEntry? = nil
+  var onOpenAnnotate: ((CanvasTarget) -> Void)? = nil
   var onUpdated: ((ProposalSummary) -> Void)?
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -21,6 +28,7 @@ struct ProposalDetailView: View {
   @ScaledMetric(relativeTo: .body) private var segmentedMaxWidth: CGFloat = 220
 
   @State private var detail: ProposalDetail?
+  @State private var boardEntry: BoardProposalEntry?
   @State private var previewImages: [Int: UIImage] = [:]
   @State private var previewErrors: [Int: String] = [:]
   @State private var selectedPreviewIndex: Int = 0
@@ -30,15 +38,21 @@ struct ProposalDetailView: View {
 
   @State private var isLoading = false
   @State private var isSubmitting = false
+  @State private var isLaunchingPlaytest = false
   @State private var errorMessage = ""
   @State private var conflictDetected = false
   @State private var statusBanner = ""
   @State private var statusBannerQueuedOffline = false
 
   @State private var commentText = ""
+  @State private var selectedTags: Set<String> = []
+  @State private var selectedVariantId = ""
+  @State private var storyLines: [String] = ["", "", ""]
+  @State private var didSeedBoardFields = false
   @State private var showMarkupSheet = false
   @State private var draftShapes: [CanvasShape] = []
   @State private var markupPreviewIndex: Int = 0
+  @State private var galleryPresentation: GalleryPresentation?
 
   private var summary: ProposalSummary {
     let base = detail?.asSummary ?? initialSummary
@@ -57,8 +71,30 @@ struct ProposalDetailView: View {
     )
   }
 
-  private var previews: [ProposalPreviewRef] {
-    detail?.previews ?? []
+  private var activeBoardEntry: BoardProposalEntry? {
+    boardEntry ?? initialBoardEntry
+  }
+
+  private var resolvedReviewBoardId: String {
+    let fromBoard = activeBoardEntry?.reviewBoardId ?? ""
+    if !fromBoard.isEmpty { return fromBoard }
+    return summary.reviewBoardId ?? ""
+  }
+
+  private var effectivePreviews: [ProposalPreviewRef] {
+    if let loaded = detail?.previews, !loaded.isEmpty {
+      return loaded
+    }
+    if let boardPreviews = activeBoardEntry?.previews, !boardPreviews.isEmpty {
+      return boardPreviews.enumerated().map { idx, bp in
+        ProposalPreviewRef(index: idx, label: bp.caption, url: bp.displayFullPath)
+      }
+    }
+    return []
+  }
+
+  private var usingBoardPreviewFallback: Bool {
+    (detail?.previews.isEmpty ?? true) && !(activeBoardEntry?.previews.isEmpty ?? true)
   }
 
   var body: some View {
@@ -81,6 +117,12 @@ struct ProposalDetailView: View {
 
         headerCard
         previewSection
+        if let entry = activeBoardEntry, !entry.variants.isEmpty {
+          variantsSection(entry.variants)
+        }
+        if let beat = activeBoardEntry?.storyBeat {
+          storyBeatSection(beat)
+        }
         actionButtonsSection
         commentComposerSection
         feedbackHistorySection
@@ -109,6 +151,20 @@ struct ProposalDetailView: View {
     }
     .sheet(isPresented: $showMarkupSheet) {
       markupSheet
+    }
+    .sheet(item: $galleryPresentation) { presentation in
+      let payload = ProposalGalleryBuilder.build(
+        summary: summary,
+        previews: effectivePreviews,
+        images: previewImages
+      )
+      BoardGalleryLightboxSheet(
+        apiClient: apiClient,
+        items: payload.items,
+        initialIndex: presentation.initialIndex,
+        initialPixelMode: true,
+        preloadedImagesByPath: payload.preloaded
+      )
     }
     .task {
       await loadDetail()
@@ -252,7 +308,7 @@ struct ProposalDetailView: View {
         }
       }
 
-      if previews.isEmpty {
+      if effectivePreviews.isEmpty {
         RoundedRectangle(cornerRadius: 12)
           .fill(Color(.secondarySystemGroupedBackground))
           .frame(height: 150)
@@ -270,18 +326,18 @@ struct ProposalDetailView: View {
               }
             }
           }
-      } else if previewMode == .compare && previews.count >= 2 {
+      } else if previewMode == .compare && effectivePreviews.count >= 2 {
         VStack(spacing: 8) {
           HStack {
             Picker("Before", selection: $beforePreviewIndex) {
-              ForEach(previews) { ref in
+              ForEach(effectivePreviews) { ref in
                 Text(ref.label.isEmpty ? "Page \(ref.index + 1)" : ref.label).tag(ref.index)
               }
             }
             .pickerStyle(.menu)
             Spacer()
             Picker("After", selection: $afterPreviewIndex) {
-              ForEach(previews) { ref in
+              ForEach(effectivePreviews) { ref in
                 Text(ref.label.isEmpty ? "Page \(ref.index + 1)" : ref.label).tag(ref.index)
               }
             }
@@ -292,13 +348,13 @@ struct ProposalDetailView: View {
           BeforeAfterImageView(
             beforeImage: previewImages[beforePreviewIndex],
             afterImage: previewImages[afterPreviewIndex],
-            beforeLabel: previews.first(where: { $0.index == beforePreviewIndex })?.label ?? "Before",
-            afterLabel: previews.first(where: { $0.index == afterPreviewIndex })?.label ?? "After"
+            beforeLabel: effectivePreviews.first(where: { $0.index == beforePreviewIndex })?.label ?? "Before",
+            afterLabel: effectivePreviews.first(where: { $0.index == afterPreviewIndex })?.label ?? "After"
           )
         }
       } else {
         TabView(selection: $selectedPreviewIndex) {
-          ForEach(previews) { ref in
+          ForEach(Array(effectivePreviews.enumerated()), id: \.element.id) { offset, ref in
             VStack(spacing: 8) {
               ZStack {
                 RoundedRectangle(cornerRadius: 12)
@@ -307,6 +363,10 @@ struct ProposalDetailView: View {
                 if let image = previewImages[ref.index] {
                   NearestNeighborImageView(image: image)
                     .padding(6)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                      galleryPresentation = GalleryPresentation(initialIndex: offset)
+                    }
                 } else if let err = previewErrors[ref.index] {
                   VStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle")
@@ -449,6 +509,8 @@ struct ProposalDetailView: View {
         }
       }
 
+      ProposalQuickTagsStrip(selectedTags: $selectedTags)
+
       TextEditor(text: $commentText)
         .frame(minHeight: 84)
         .padding(6)
@@ -548,20 +610,39 @@ struct ProposalDetailView: View {
       isLoading = true
       errorMessage = ""
       conflictDetected = false
+      if let initialBoardEntry, boardEntry == nil {
+        boardEntry = initialBoardEntry
+        seedBoardFields(from: initialBoardEntry)
+      }
     }
     do {
       let loaded = try await apiClient.fetchProposalDetail(kind: initialSummary.kind, id: initialSummary.id)
+      var resolvedBoardEntry = boardEntry ?? initialBoardEntry
+      if resolvedBoardEntry == nil && apiClient.health?.boardProxy == true,
+         let boardList = try? await apiClient.fetchBoardProposals() {
+        resolvedBoardEntry = boardList.entries.first(where: { $0.id == initialSummary.id })
+      }
+      let finalBoardEntry = resolvedBoardEntry
       await MainActor.run {
         detail = loaded
+        if let finalBoardEntry {
+          boardEntry = finalBoardEntry
+          seedBoardFields(from: finalBoardEntry)
+        }
         isLoading = false
-        if let pair = ProposalPreviewPairDetector.defaultComparisonIndices(in: loaded.previews) {
+        let allPreviews = loaded.previews.isEmpty
+          ? (finalBoardEntry?.previews ?? []).enumerated().map { idx, bp in
+              ProposalPreviewRef(index: idx, label: bp.caption, url: bp.displayFullPath)
+            }
+          : loaded.previews
+        if let pair = ProposalPreviewPairDetector.defaultComparisonIndices(in: allPreviews) {
           beforePreviewIndex = pair.before
           afterPreviewIndex = pair.after
           previewMode = .compare
         }
         onUpdated?(loaded.asSummary)
       }
-      await loadPreviewImages(for: loaded)
+      await loadPreviewImages(for: loaded, boardEntry: finalBoardEntry)
     } catch {
       await MainActor.run {
         isLoading = false
@@ -570,10 +651,41 @@ struct ProposalDetailView: View {
     }
   }
 
-  private func loadPreviewImages(for loaded: ProposalDetail) async {
-    for ref in loaded.previews {
+  private func seedBoardFields(from entry: BoardProposalEntry) {
+    guard !didSeedBoardFields else { return }
+    didSeedBoardFields = true
+    if let variant = entry.verdict?.selectedVariant, !variant.isEmpty {
+      selectedVariantId = variant
+    }
+    if let tags = entry.verdict?.tags {
+      selectedTags = Set(tags)
+    }
+    if let savedLines = entry.verdict?.storyLines, !savedLines.isEmpty {
+      storyLines = [
+        savedLines.count > 0 ? savedLines[0] : "",
+        savedLines.count > 1 ? savedLines[1] : "",
+        savedLines.count > 2 ? savedLines[2] : "",
+      ]
+    } else if let sb = entry.storyBeat {
+      storyLines = sb.threeLines
+    }
+  }
+
+  private func loadPreviewImages(for loaded: ProposalDetail, boardEntry: BoardProposalEntry?) async {
+    let usesPacketPreviews = !loaded.previews.isEmpty
+    let refs = usesPacketPreviews
+      ? loaded.previews
+      : (boardEntry?.previews ?? []).enumerated().map { idx, bp in
+          ProposalPreviewRef(index: idx, label: bp.caption, url: bp.displayFullPath)
+        }
+    for ref in refs {
       do {
-        let data = try await apiClient.fetchProposalPreviewImage(kind: loaded.kind, id: loaded.id, index: ref.index)
+        let data: Data
+        if usesPacketPreviews {
+          data = try await apiClient.fetchProposalPreviewImage(kind: loaded.kind, id: loaded.id, index: ref.index)
+        } else {
+          data = try await apiClient.fetchBoardMedia(relativePath: ref.url)
+        }
         if let image = UIImage(data: data) {
           await MainActor.run {
             previewImages[ref.index] = image
@@ -639,13 +751,9 @@ struct ProposalDetailView: View {
       conflictDetected = false
     }
     let trimmed = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
-    let req = ProposalFeedbackRequest(
-      decision: decision,
-      author: "scawful",
-      comment: trimmed,
-      revisionSha256: summary.revisionSha256,
-      shapes: draftShapes
-    )
+    let tags = Array(selectedTags).sorted()
+    let variantArg = selectedVariantId.isEmpty ? nil : selectedVariantId
+
     do {
       let result = try await apiClient.enqueueOrSubmitProposalFeedback(
         proposal: summary,
@@ -703,26 +811,73 @@ struct ProposalDetailView: View {
     }
   }
 
+  private func saveStoryBeat() async {
+    await MainActor.run {
+      isSubmitting = true
+      errorMessage = ""
+      statusBanner = ""
+    }
+    let trimmed = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lines = [
+      storyLines.count > 0 ? storyLines[0] : "",
+      storyLines.count > 1 ? storyLines[1] : "",
+      storyLines.count > 2 ? storyLines[2] : "",
+    ]
+    do {
+      let res = try await apiClient.submitBoardProposalVerdict(
+        id: summary.id,
+        request: BoardProposalVerdictRequest(
+          decision: "canon_approval",
+          comment: trimmed,
+          tags: Array(selectedTags).sorted(),
+          selectedVariant: selectedVariantId.isEmpty ? nil : selectedVariantId,
+          storyLines: lines
+        )
+      )
+      await MainActor.run {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        isSubmitting = false
+        statusBanner = res.summary.isEmpty ? "Saved Story Beat (Canon Approval)" : res.summary
+      }
+      await loadDetail()
+    } catch {
+      await MainActor.run {
+        isSubmitting = false
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  private func launchPlaytest(target: String = "mac") async {
+    await MainActor.run {
+      isLaunchingPlaytest = true
+      errorMessage = ""
+      statusBanner = ""
+    }
+    do {
+      let res = try await apiClient.launchBoardProposalPlaytest(id: summary.id, target: target)
+      await MainActor.run {
+        isLaunchingPlaytest = false
+        if !res.error.isEmpty {
+          errorMessage = res.error
+        } else if res.target == "retroid" || target == "retroid" {
+          statusBanner = "Launched on Retroid\(res.instance.isEmpty ? "" : " (\(res.instance))")"
+        } else {
+          statusBanner = "Launched \(res.instance)\(res.pid.map { " (PID \($0))" } ?? "")"
+        }
+      }
+    } catch {
+      await MainActor.run {
+        isLaunchingPlaytest = false
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+
   // MARK: - Badges
 
   private func statePill(_ state: ProposalQueueState) -> some View {
-    let color: Color = {
-      switch state {
-      case .queued: return .blue
-      case .inReview: return .orange
-      case .later: return .purple
-      case .applied: return .green
-      case .landed: return .teal
-      case .dismissed: return .gray
-      }
-    }()
-    return Text(state.displayName)
-      .font(.caption2.weight(.semibold))
-      .padding(.horizontal, 8)
-      .padding(.vertical, 3)
-      .background(color.opacity(0.16))
-      .foregroundStyle(color)
-      .clipShape(Capsule())
+    ProposalStateBadge(state: state, horizontalPadding: 8, verticalPadding: 3)
   }
 
   @ViewBuilder
@@ -754,5 +909,152 @@ struct ProposalDetailView: View {
       .background(color.opacity(0.15))
       .foregroundStyle(color)
       .clipShape(Capsule())
+  }
+
+  private func boardVerdictCard(_ verdict: BoardProposalVerdictRecord) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 6) {
+        Text("Board Verdict:")
+          .font(.caption2.weight(.semibold))
+          .foregroundStyle(.secondary)
+        let color: Color = (verdict.decision == "approve" || verdict.decision == "canon_approval" || verdict.decision == "landed_receipt")
+          ? .green : (verdict.decision == "needs_changes" ? .orange : .purple)
+        Text(verdict.decision.replacingOccurrences(of: "_", with: " ").capitalized)
+          .font(.caption2.weight(.bold))
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
+          .background(color.opacity(0.16))
+          .foregroundStyle(color)
+          .clipShape(Capsule())
+        if let variant = verdict.selectedVariant, !variant.isEmpty {
+          Text(variant)
+            .font(.caption2.monospaced())
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        if !verdict.at.isEmpty {
+          Text(verdict.at.prefix(10))
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+        }
+      }
+
+      if !verdict.tags.isEmpty {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 6) {
+            ForEach(verdict.tags, id: \.self) { tag in
+              Text(tag)
+                .font(.caption2)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.accentColor.opacity(0.12))
+                .foregroundStyle(Color.accentColor)
+                .clipShape(Capsule())
+            }
+          }
+        }
+      }
+
+      if !verdict.comment.isEmpty {
+        Text(verdict.comment)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .padding(8)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(Color(.systemBackground).opacity(0.65))
+    .clipShape(RoundedRectangle(cornerRadius: 8))
+  }
+}
+
+enum ProposalGalleryBuilder {
+  static func build(
+    summary: ProposalSummary,
+    previews: [ProposalPreviewRef],
+    images: [Int: UIImage]
+  ) -> (items: [BoardGalleryItem], preloaded: [String: UIImage]) {
+    var items: [BoardGalleryItem] = []
+    var preloaded: [String: UIImage] = [:]
+    let kindSeg = summary.kind.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? summary.kind
+    let idSeg = summary.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? summary.id
+    for ref in previews {
+      let path = !ref.url.isEmpty ? ref.url : "/api/v1/proposals/\(kindSeg)/\(idSeg)/previews/\(ref.index)"
+      let caption = ref.label.isEmpty ? "Preview #\(ref.index + 1)" : ref.label
+      items.append(BoardGalleryItem(id: "\(summary.compositeID)#\(ref.index)", relativePath: path, caption: caption))
+      if let img = images[ref.index] {
+        preloaded[path] = img
+      }
+    }
+    return (items, preloaded)
+  }
+}
+
+struct ProposalV2BadgesView: View {
+  let entry: BoardProposalEntry
+  var showBoardTag: Bool = true
+
+  var body: some View {
+    let hasBadges = entry.staleVsLive || entry.sameBaseCand || entry.verification != nil
+      || (showBoardTag && !entry.reviewBoardId.isEmpty)
+    if hasBadges {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 6) {
+          if entry.staleVsLive {
+            badgePill("STALE BASE", color: .orange)
+          }
+          if entry.sameBaseCand {
+            badgePill("BASE==CAND", color: .red)
+          }
+          if let verification = entry.verification {
+            badgePill(verification.isPassed ? "VERIFIED" : "VERIFY WARN",
+                      color: verification.isPassed ? .green : .orange)
+          }
+          if showBoardTag && !entry.reviewBoardId.isEmpty {
+            badgePill("Board ↗", color: .blue)
+          }
+        }
+      }
+    }
+  }
+
+  private func badgePill(_ text: String, color: Color) -> some View {
+    Text(text)
+      .font(.caption2.weight(.bold))
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2)
+      .background(color.opacity(0.16))
+      .foregroundStyle(color)
+      .clipShape(Capsule())
+  }
+}
+
+struct ProposalQuickTagsStrip: View {
+  @Binding var selectedTags: Set<String>
+
+  var body: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 6) {
+        ForEach(ProposalQuickTags.defaults, id: \.self) { tag in
+          let isSelected = selectedTags.contains(tag)
+          Button {
+            if isSelected {
+              selectedTags.remove(tag)
+            } else {
+              selectedTags.insert(tag)
+            }
+          } label: {
+            Text(tag)
+              .font(.caption2.weight(isSelected ? .semibold : .regular))
+              .padding(.horizontal, 8)
+              .padding(.vertical, 4)
+              .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.14))
+              .foregroundStyle(isSelected ? Color.white : Color.primary)
+              .clipShape(Capsule())
+          }
+          .buttonStyle(.plain)
+        }
+      }
+    }
   }
 }

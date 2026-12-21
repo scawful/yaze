@@ -47,6 +47,8 @@
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleDisplayName</key>
+	<string>yaze</string>
 	<key>CFBundleName</key>
 	<string>yaze-ios</string>
 	<key>CFBundlePackageType</key>
@@ -107,6 +109,8 @@
 	<array>
 		<string>_yaze._tcp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>YAZE uses the camera to scan pairing QR codes from your Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Yaze uses the local network to discover your Mac, show its project status, and send Pencil edits to its Overworld canvas. It also connects to your configured build, test, and AI servers.</string>
 	<key>UIApplicationSceneManifest</key>

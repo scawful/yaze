@@ -160,6 +160,12 @@ struct ConnectionHarness {
     precondition(reloaded.settings.remote.manualHosts.count == 1)
     precondition(reloaded.settings.remote.manualHosts.first?.isTailscale == true)
 
+    // Bonjour scope-ID sanitization (IPv4/IPv6).
+    precondition(DesktopDiscoveryService.sanitizeResolvedHost("192.168.1.50%en0") == "192.168.1.50")
+    precondition(DesktopDiscoveryService.sanitizeResolvedHost("fe80::1%en0") == "[fe80::1]")
+    precondition(DesktopDiscoveryService.sanitizeResolvedHost("[::1%lo0]") == "[::1]")
+    precondition(DesktopDiscoveryService.sanitizeResolvedHost("oracle-m5.tail23ff5d.ts.net") == "oracle-m5.tail23ff5d.ts.net")
+
     print("PASS: connection lifecycle, resilient health, Bearer auth header, Bonjour TXT, Tailscale settings persistence")
   }
 }

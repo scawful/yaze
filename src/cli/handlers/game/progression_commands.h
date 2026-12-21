@@ -33,7 +33,7 @@ struct ProgressionRoom {
   bool interior = false;
   DungeonFindRoom content;  // header, sprites, chests, pot items
   std::vector<ProgressionDoor> doors;
-  int key_block_count = 0;
+  std::vector<int> object_ids;  // unique, sorted
   std::vector<int> collision_values;  // custom collision overrides, unique
   std::string object_stream_error;    // empty when the room loaded cleanly
   int big_key_lock_objects = 0;       // raw 0xF98 placements, including repeats

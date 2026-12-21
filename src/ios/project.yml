@@ -88,7 +88,11 @@ targets:
       - path: iOS/DesktopAPIClient.swift
       - path: iOS/DesktopConnectionView.swift
       - path: iOS/DesktopDiscoveryService.swift
+      - path: iOS/GatewayAutoConnector.swift
+      - path: iOS/QRPairingScannerView.swift
       - path: iOS/YazeCompanionApp.swift
+      - path: iOS/YazeSharedServices.swift
+      - path: iOS/RomInspectorView.swift
       - path: iOS/CompanionTabView.swift
       - path: iOS/ProposalModels.swift
       - path: iOS/ProposalInboxView.swift
@@ -96,6 +100,14 @@ targets:
       - path: iOS/BeforeAfterImageView.swift
       - path: iOS/CanvasAnnotationModels.swift
       - path: iOS/PixelImageAnnotatorView.swift
+      - path: iOS/ReviewBoardModels.swift
+      - path: iOS/ReviewItemModels.swift
+      - path: iOS/BoardRemoteImageView.swift
+      - path: iOS/ReviewBoardsView.swift
+      - path: iOS/ReviewBoardDetailView.swift
+      - path: iOS/UnifiedReviewDeckView.swift
+      - path: iOS/WorldAtlasBrowserView.swift
+      - path: iOS/ShowcaseBrowserView.swift
       - path: iOS/BoardModels.swift
       - path: iOS/AgentsStatusView.swift
       - path: iOS/RemoteAnnotationReviewView.swift
@@ -154,6 +166,8 @@ targets:
     dependencies:
       - sdk: UIKit.framework
       - sdk: Foundation.framework
+      - sdk: SwiftUI.framework
+      - sdk: Network.framework
       - sdk: Security.framework
       - sdk: CoreBluetooth.framework
       - sdk: CoreHaptics.framework
@@ -178,10 +192,14 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: iOS/YazeCompanionApp.swift
+      - path: iOS/YazeSharedServices.swift
+      - path: iOS/RomInspectorView.swift
       - path: iOS/CompanionTabView.swift
       - path: iOS/DesktopAPIClient.swift
       - path: iOS/DesktopConnectionView.swift
       - path: iOS/DesktopDiscoveryService.swift
+      - path: iOS/GatewayAutoConnector.swift
+      - path: iOS/QRPairingScannerView.swift
       - path: iOS/KeychainStore.swift
       - path: iOS/YazeSettingsStore.swift
       - path: iOS/ProposalModels.swift
@@ -190,6 +208,14 @@ targets:
       - path: iOS/BeforeAfterImageView.swift
       - path: iOS/CanvasAnnotationModels.swift
       - path: iOS/PixelImageAnnotatorView.swift
+      - path: iOS/ReviewBoardModels.swift
+      - path: iOS/ReviewItemModels.swift
+      - path: iOS/BoardRemoteImageView.swift
+      - path: iOS/ReviewBoardsView.swift
+      - path: iOS/ReviewBoardDetailView.swift
+      - path: iOS/UnifiedReviewDeckView.swift
+      - path: iOS/WorldAtlasBrowserView.swift
+      - path: iOS/ShowcaseBrowserView.swift
       - path: iOS/BoardModels.swift
       - path: iOS/AgentsStatusView.swift
       - path: iOS/RemoteAnnotationReviewView.swift
@@ -229,3 +255,4 @@ targets:
       - sdk: PencilKit.framework
       - sdk: CoreGraphics.framework
       - sdk: QuartzCore.framework
+      - sdk: AVFoundation.framework

@@ -4,19 +4,58 @@ import SwiftUI
 /// Open Calls (`needs-you`), Updates feed, Pins, and Agents/Locks status.
 struct ProgressionDashboardView: View {
   private let externalClient: DesktopAPIClient?
+  var routeKind: GatewayAutoConnector.RouteKind = .offline
+  var isProbing: Bool = false
+  var onReconnect: (() -> Void)? = nil
+  var onScanQR: (() -> Void)? = nil
+  var onOpenConnect: (() -> Void)? = nil
+  var onOpenAnnotate: ((CanvasTarget) -> Void)? = nil
+  var onOpenImGui: (() -> Void)? = nil
   @StateObject private var fallbackClient = DesktopAPIClient()
 
-  init(apiClient: DesktopAPIClient? = nil) {
+  init(
+    apiClient: DesktopAPIClient? = nil,
+    routeKind: GatewayAutoConnector.RouteKind = .offline,
+    isProbing: Bool = false,
+    onReconnect: (() -> Void)? = nil,
+    onScanQR: (() -> Void)? = nil,
+    onOpenConnect: (() -> Void)? = nil,
+    onOpenAnnotate: ((CanvasTarget) -> Void)? = nil,
+    onOpenImGui: (() -> Void)? = nil
+  ) {
     self.externalClient = apiClient
+    self.routeKind = routeKind
+    self.isProbing = isProbing
+    self.onReconnect = onReconnect
+    self.onScanQR = onScanQR
+    self.onOpenConnect = onOpenConnect
+    self.onOpenAnnotate = onOpenAnnotate
+    self.onOpenImGui = onOpenImGui
   }
 
   var body: some View {
-    ProgressionDashboardContent(apiClient: externalClient ?? fallbackClient)
+    ProgressionDashboardContent(
+      apiClient: externalClient ?? fallbackClient,
+      routeKind: routeKind,
+      isProbing: isProbing,
+      onReconnect: onReconnect,
+      onScanQR: onScanQR,
+      onOpenConnect: onOpenConnect,
+      onOpenAnnotate: onOpenAnnotate,
+      onOpenImGui: onOpenImGui
+    )
   }
 }
 
 private struct ProgressionDashboardContent: View {
   @ObservedObject var apiClient: DesktopAPIClient
+  let routeKind: GatewayAutoConnector.RouteKind
+  let isProbing: Bool
+  let onReconnect: (() -> Void)?
+  let onScanQR: (() -> Void)?
+  let onOpenConnect: (() -> Void)?
+  let onOpenAnnotate: ((CanvasTarget) -> Void)?
+  let onOpenImGui: (() -> Void)?
 
   @State private var atlas: BoardAtlasResponse?
   @State private var updates: [BoardUpdate] = []
@@ -63,10 +102,14 @@ private struct ProgressionDashboardContent: View {
   var body: some View {
     Group {
       if !apiClient.isConnected {
-        ContentUnavailableView(
-          "Planning Board Offline",
+        CompanionDisconnectedView(
+          title: "Planning Board Offline",
           systemImage: "diamond.fill",
-          description: Text("Connect to Yaze Desktop or z3ed in the Connect tab to load live Focus beats, Open Calls, Updates, and Agents.")
+          subtitle: "Reconnect automatically or scan your Mac pairing QR to load live Focus beats, Open Calls, and Agents.",
+          isProbing: isProbing,
+          onReconnect: onReconnect,
+          onScanQR: onScanQR,
+          onOpenConnect: onOpenConnect
         )
       } else {
         boardList
@@ -75,6 +118,19 @@ private struct ProgressionDashboardContent: View {
     .navigationTitle("Oracle Board")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
+      ToolbarItem(placement: .topBarLeading) {
+        ConnectionRoutePill(route: routeKind, onTap: onOpenConnect)
+      }
+      ToolbarItem(placement: .topBarTrailing) {
+        if let onOpenImGui {
+          Button {
+            onOpenImGui()
+          } label: {
+            Image(systemName: "macwindow")
+          }
+          .accessibilityLabel("Open Full ImGui Editor")
+        }
+      }
       ToolbarItem(placement: .topBarTrailing) {
         Button {
           showNewUpdateSheet = true
@@ -149,6 +205,7 @@ private struct ProgressionDashboardContent: View {
         }
       }
 
+      exploreSection
       agentsAndLocksSection
       openCallsSection
       focusBeatsSection
@@ -157,6 +214,84 @@ private struct ProgressionDashboardContent: View {
     }
     .refreshable {
       await refreshAll()
+    }
+  }
+
+  private var exploreSection: some View {
+    Section("Explore & ROM Surfaces") {
+      if let onOpenImGui {
+        Button {
+          onOpenImGui()
+        } label: {
+          Label {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Open Full ImGui Editor")
+                .font(.subheadline.weight(.semibold))
+              Text("Switch directly to the live SDL2 + ImGui ROM editor canvas")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          } icon: {
+            Image(systemName: "macwindow")
+              .foregroundStyle(.green)
+          }
+        }
+      }
+
+      NavigationLink {
+        RomInspectorView(
+          apiClient: apiClient,
+          onOpenAnnotate: onOpenAnnotate,
+          onOpenConnect: onOpenConnect
+        )
+      } label: {
+        Label {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Live ROM Inspector")
+              .font(.subheadline.weight(.semibold))
+            Text("Dungeon rooms, overworld maps & graphics sheets")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        } icon: {
+          Image(systemName: "square.grid.3x3.fill")
+            .foregroundStyle(.orange)
+        }
+      }
+
+      NavigationLink {
+        WorldAtlasBrowserView(apiClient: apiClient, onOpenAnnotate: onOpenAnnotate)
+      } label: {
+        Label {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("World Atlas")
+              .font(.subheadline.weight(.semibold))
+            Text("Overworld areas, 320 dungeon rooms & pins")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        } icon: {
+          Image(systemName: "map.fill")
+            .foregroundStyle(.blue)
+        }
+      }
+
+      NavigationLink {
+        ShowcaseBrowserView(apiClient: apiClient)
+      } label: {
+        Label {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Showcase Gallery")
+              .font(.subheadline.weight(.semibold))
+            Text("Browse & zoom agent verification screenshots")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        } icon: {
+          Image(systemName: "photo.stack.fill")
+            .foregroundStyle(.purple)
+        }
+      }
     }
   }
 
@@ -207,6 +342,7 @@ private struct ProgressionDashboardContent: View {
             }
             Text(call.text)
               .font(.subheadline)
+            updateExtrasStrip(call)
             HStack {
               if !call.ids.isEmpty {
                 Text(call.ids.joined(separator: ", "))
@@ -362,6 +498,7 @@ private struct ProgressionDashboardContent: View {
             }
             Text(item.text)
               .font(.caption)
+            updateExtrasStrip(item)
             if !item.ids.isEmpty || !item.ref.isEmpty {
               HStack(spacing: 8) {
                 if !item.ids.isEmpty {
@@ -440,6 +577,72 @@ private struct ProgressionDashboardContent: View {
       .background((locked ? Color.orange : Color.green).opacity(0.15))
       .foregroundStyle(locked ? .orange : .green)
       .clipShape(Capsule())
+  }
+
+  @ViewBuilder
+  private func updateExtrasStrip(_ item: BoardUpdate) -> some View {
+    if !item.media.isEmpty {
+      let galleryItems = item.media.prefix(6).map { media in
+        BoardGalleryItem(
+          id: media.id,
+          relativePath: media.displayFullPath,
+          caption: media.caption
+        )
+      }
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(Array(item.media.prefix(6).enumerated()), id: \.element.id) { idx, media in
+            BoardRemoteImageView(
+              apiClient: apiClient,
+              relativePath: media.displayThumbPath,
+              caption: media.caption,
+              pixelArt: true,
+              enableLightbox: true,
+              galleryItems: galleryItems,
+              galleryIndex: idx
+            )
+            .frame(width: 78, height: 60)
+          }
+          if item.mediaTotal > item.media.count {
+            Text("+\(item.mediaTotal - item.media.count)")
+              .font(.caption2.weight(.semibold))
+              .padding(.horizontal, 8)
+              .padding(.vertical, 4)
+              .background(Color.secondary.opacity(0.14))
+              .clipShape(Capsule())
+          }
+        }
+        .padding(.vertical, 2)
+      }
+    }
+
+    if let rb = item.reviewBoard, !rb.id.isEmpty {
+      NavigationLink {
+        ReviewBoardDetailView(apiClient: apiClient, boardId: rb.id)
+      } label: {
+        HStack(spacing: 6) {
+          Circle()
+            .fill(rb.waiting ? Color.orange : Color.green)
+            .frame(width: 7, height: 7)
+          Image(systemName: "checklist.checked")
+            .font(.caption2)
+          Text(rb.title.isEmpty ? rb.id : rb.title)
+            .font(.caption2.weight(.semibold))
+            .lineLimit(1)
+          if rb.questionCount > 0 {
+            Text("· \(rb.questionCount) Q")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background((rb.waiting ? Color.orange : Color.accentColor).opacity(0.12))
+        .foregroundStyle(rb.waiting ? Color.orange : Color.accentColor)
+        .clipShape(Capsule())
+      }
+      .buttonStyle(.plain)
+    }
   }
 
   private func statusPill(_ status: String) -> some View {

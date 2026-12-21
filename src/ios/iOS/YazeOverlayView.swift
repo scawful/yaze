@@ -42,7 +42,7 @@ private struct OverlayDungeonRoom: Identifiable, Equatable {
 @objc(YazeOverlayHostingController)
 final class YazeOverlayHostingController: UIHostingController<YazeOverlayView> {
   @objc init() {
-    let store = YazeSettingsStore()
+    let store = YazeSharedServices.shared.settingsStore
     let buildStore = RemoteBuildStore()
     super.init(rootView: YazeOverlayView(settingsStore: store, buildStore: buildStore))
     view.backgroundColor = .clear
@@ -50,7 +50,7 @@ final class YazeOverlayHostingController: UIHostingController<YazeOverlayView> {
   }
 
   @objc required dynamic init?(coder aDecoder: NSCoder) {
-    let store = YazeSettingsStore()
+    let store = YazeSharedServices.shared.settingsStore
     let buildStore = RemoteBuildStore()
     super.init(coder: aDecoder)
     rootView = YazeOverlayView(settingsStore: store, buildStore: buildStore)
@@ -75,8 +75,12 @@ struct YazeOverlayView: View {
     case pencilRemote
   }
 
+  @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
   @ObservedObject var settingsStore: YazeSettingsStore
   @ObservedObject var buildStore: RemoteBuildStore
+  @ObservedObject private var sharedServices = YazeSharedServices.shared
+  @ObservedObject private var desktopAPIClient = YazeSharedServices.shared.apiClient
 
   @StateObject private var documentManager = YazeDocumentManager()
   @State private var showSettings = false
@@ -210,6 +214,7 @@ struct YazeOverlayView: View {
       publishOverlayTopInsetIfNeeded()
     }
     .onAppear {
+      sharedServices.startIfNeeded()
       YazeIOSBridge.setTouchScale(settingsStore.settings.mobile.touchScale)
       documentManager.startMonitoring()
       refreshDungeonRoomsIfNeeded(force: true)
@@ -337,7 +342,7 @@ struct YazeOverlayView: View {
       .presentationDragIndicator(.visible)
     }
     .sheet(isPresented: $showOracleTools) {
-      OracleToolsTab(settingsStore: settingsStore)
+      OracleToolsTab(settingsStore: settingsStore, apiClient: desktopAPIClient)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
@@ -351,9 +356,65 @@ struct YazeOverlayView: View {
       YazePencilWorkspace(desktopClient: desktopAPIClient, settingsStore: settingsStore)
     }
     .sheet(isPresented: $showRemoteDesktop) {
-      DesktopConnectionView(apiClient: desktopAPIClient)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+      DesktopConnectionView(
+        apiClient: desktopAPIClient,
+        discovery: sharedServices.discovery,
+        settingsStore: settingsStore,
+        autoConnector: sharedServices.autoConnector
+      )
+      .presentationDetents([.medium, .large])
+      .presentationDragIndicator(.visible)
+    }
+    .sheet(isPresented: $showProposals) {
+      UnifiedReviewDeckView(
+        apiClient: desktopAPIClient,
+        waitingCount: $sheetBadgeCount,
+        routeKind: sharedServices.autoConnector.activeRoute,
+        isProbing: sharedServices.autoConnector.isProbing,
+        onReconnect: { sharedServices.reconnectNow() },
+        onOpenConnect: { presentSheet(.remoteDesktop) }
+      )
+      .presentationDetents([.medium, .large])
+      .presentationDragIndicator(.visible)
+    }
+    .sheet(isPresented: $showReviews) {
+      ReviewBoardsView(
+        apiClient: desktopAPIClient,
+        waitingCount: $sheetBadgeCount,
+        routeKind: sharedServices.autoConnector.activeRoute,
+        isProbing: sharedServices.autoConnector.isProbing,
+        onReconnect: { sharedServices.reconnectNow() },
+        onOpenConnect: { presentSheet(.remoteDesktop) }
+      )
+      .presentationDetents([.medium, .large])
+      .presentationDragIndicator(.visible)
+    }
+    .sheet(isPresented: $showWorldAtlas) {
+      NavigationStack {
+        WorldAtlasBrowserView(apiClient: desktopAPIClient)
+          .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+              Button("Done") { showWorldAtlas = false }
+            }
+          }
+      }
+      .presentationDetents([.medium, .large])
+      .presentationDragIndicator(.visible)
+    }
+    .sheet(isPresented: $showRomInspector) {
+      NavigationStack {
+        RomInspectorView(
+          apiClient: desktopAPIClient,
+          onOpenConnect: { presentSheet(.remoteDesktop) }
+        )
+        .toolbar {
+          ToolbarItem(placement: .topBarLeading) {
+            Button("Done") { showRomInspector = false }
+          }
+        }
+      }
+      .presentationDetents([.medium, .large])
+      .presentationDragIndicator(.visible)
     }
   }
 
@@ -464,19 +525,41 @@ struct YazeOverlayView: View {
   private func topBar() -> some View {
     let controlSize: CGFloat = settingsStore.settings.mobile.largeTouchTargets ? 46 : 44
 
-    return HStack(spacing: 8) {
+    return HStack(spacing: isCompact ? 6 : 8) {
       mainMenuButton(controlSize: controlSize)
 
-      OverlayGlyphButton(systemImage: "sidebar.left", iconSize: 18, controlSize: controlSize) {
+      Button {
         triggerSelectionHaptic()
-        withAnimation(.easeInOut(duration: 0.2)) {
-          showDungeonSidebar.toggle()
+        YazeWorkspaceSwitcher.openCompanion()
+      } label: {
+        HStack(spacing: 4) {
+          Image(systemName: "square.grid.2x2")
+            .font(.system(size: 14, weight: .semibold))
+          if !isCompact {
+            Text("Hub")
+              .font(.caption.weight(.semibold))
+          }
         }
+        .padding(.horizontal, isCompact ? 7 : 9)
+        .frame(height: max(30, controlSize - 6))
+        .background(Color.accentColor.opacity(0.18))
+        .clipShape(Capsule())
       }
-      .opacity(isDungeonEditor ? 1.0 : 0.35)
-      .disabled(!isDungeonEditor)
-      .accessibilityLabel(showDungeonSidebar ? "Hide dungeon room sidebar" :
-                          "Show dungeon room sidebar")
+      .buttonStyle(.plain)
+      .accessibilityLabel("Switch to SwiftUI Workspace")
+
+      if isDungeonEditor || !isCompact {
+        OverlayGlyphButton(systemImage: "sidebar.left", iconSize: 18, controlSize: controlSize) {
+          triggerSelectionHaptic()
+          withAnimation(.easeInOut(duration: 0.2)) {
+            showDungeonSidebar.toggle()
+          }
+        }
+        .opacity(isDungeonEditor ? 1.0 : 0.35)
+        .disabled(!isDungeonEditor)
+        .accessibilityLabel(showDungeonSidebar ? "Hide dungeon room sidebar" :
+                            "Show dungeon room sidebar")
+      }
 
       // Center: Editor picker
       editorPicker(controlSize: controlSize)
@@ -505,19 +588,21 @@ struct YazeOverlayView: View {
         .buttonStyle(.plain)
       }
 
-      Spacer()
+      Spacer(minLength: 4)
 
-      OverlayGlyphButton(systemImage: "rectangle.stack", iconSize: 16, controlSize: controlSize) {
-        triggerSelectionHaptic()
-        YazeIOSBridge.showPanelBrowser()
-      }
-      .accessibilityLabel("Open panel browser")
+      if !isCompact {
+        OverlayGlyphButton(systemImage: "rectangle.stack", iconSize: 16, controlSize: controlSize) {
+          triggerSelectionHaptic()
+          YazeIOSBridge.showPanelBrowser()
+        }
+        .accessibilityLabel("Open panel browser")
 
-      OverlayGlyphButton(systemImage: "command", iconSize: 16, controlSize: controlSize) {
-        triggerSelectionHaptic()
-        YazeIOSBridge.showCommandPalette()
+        OverlayGlyphButton(systemImage: "command", iconSize: 16, controlSize: controlSize) {
+          triggerSelectionHaptic()
+          YazeIOSBridge.showCommandPalette()
+        }
+        .accessibilityLabel("Open command palette")
       }
-      .accessibilityLabel("Open command palette")
 
       // Trailing: Undo / Redo / Save
       OverlayGlyphButton(systemImage: "arrow.uturn.backward",
@@ -529,14 +614,16 @@ struct YazeOverlayView: View {
       .disabled(!canUndo)
       .accessibilityLabel("Undo")
 
-      OverlayGlyphButton(systemImage: "arrow.uturn.forward",
-                         iconSize: 18, controlSize: controlSize) {
-        triggerSelectionHaptic()
-        YazeIOSBridge.redo()
+      if !isCompact {
+        OverlayGlyphButton(systemImage: "arrow.uturn.forward",
+                           iconSize: 18, controlSize: controlSize) {
+          triggerSelectionHaptic()
+          YazeIOSBridge.redo()
+        }
+        .opacity(canRedo ? 1.0 : 0.35)
+        .disabled(!canRedo)
+        .accessibilityLabel("Redo")
       }
-      .opacity(canRedo ? 1.0 : 0.35)
-      .disabled(!canRedo)
-      .accessibilityLabel("Redo")
 
       OverlayGlyphButton(
         systemImage: isDirty ? "square.and.arrow.down.fill" : "square.and.arrow.down",
@@ -624,6 +711,35 @@ struct YazeOverlayView: View {
         }
       }
 
+      Section("SwiftUI Workspace") {
+        Button {
+          triggerSelectionHaptic()
+          YazeWorkspaceSwitcher.openCompanion()
+        } label: {
+          Label("Switch to SwiftUI Hub", systemImage: "square.grid.2x2")
+        }
+        Button {
+          presentSheet(.proposals)
+        } label: {
+          Label("Proposals Inbox", systemImage: "tray.full")
+        }
+        Button {
+          presentSheet(.reviews)
+        } label: {
+          Label("Review Boards", systemImage: "checklist.checked")
+        }
+        Button {
+          presentSheet(.romInspector)
+        } label: {
+          Label("ROM Inspector", systemImage: "square.grid.3x3.fill")
+        }
+        Button {
+          presentSheet(.worldAtlas)
+        } label: {
+          Label("World Atlas", systemImage: "map.fill")
+        }
+      }
+
       Section("Tools") {
         if UIDevice.current.userInterfaceIdiom == .pad {
           Button("Mac Remote", systemImage: "applepencil") { openPencilRemote() }
@@ -633,6 +749,13 @@ struct YazeOverlayView: View {
         } label: {
           Label("Oracle Tools", systemImage: "wand.and.stars")
         }
+        Button {
+          triggerSelectionHaptic()
+          YazeIOSBridge.redo()
+        } label: {
+          Label("Redo", systemImage: "arrow.uturn.forward")
+        }
+        .disabled(!canRedo)
         Button {
           openAiPanel()
         } label: {
@@ -1034,6 +1157,14 @@ struct YazeOverlayView: View {
         showPencilRemote = true
       case .remoteDesktop:
         showRemoteDesktop = true
+      case .proposals:
+        showProposals = true
+      case .reviews:
+        showReviews = true
+      case .worldAtlas:
+        showWorldAtlas = true
+      case .romInspector:
+        showRomInspector = true
       }
     }
   }

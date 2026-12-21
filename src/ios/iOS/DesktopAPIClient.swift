@@ -476,6 +476,51 @@ final class DesktopAPIClient: ObservableObject {
     lastError = ""
   }
 
+  /// Fast non-mutating health check used by parallel auto-connect probes.
+  func probeHealth(for host: DiscoveredHost, timeout: TimeInterval = 2.5) async -> HealthResponse? {
+    guard let base = URL(string: host.baseURL),
+          let healthURL = URL(string: "/api/v1/health", relativeTo: base)?.absoluteURL else {
+      return nil
+    }
+    let config = (session.configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
+    config.timeoutIntervalForRequest = timeout
+    config.timeoutIntervalForResource = timeout
+    config.waitsForConnectivity = false
+    let probeSession = URLSession(configuration: config)
+    defer { probeSession.finishTasksAndInvalidate() }
+
+    var request = URLRequest(url: healthURL)
+    request.httpMethod = "GET"
+    request.timeoutInterval = timeout
+    do {
+      let (data, response) = try await probeSession.data(for: request)
+      guard let http = response as? HTTPURLResponse,
+            (200...299).contains(http.statusCode) else {
+        return nil
+      }
+      return try decoder.decode(HealthResponse.self, from: data)
+    } catch {
+      return nil
+    }
+  }
+
+  @MainActor
+  func adoptConnectedHost(_ host: DiscoveredHost, health fetchedHealth: HealthResponse) {
+    guard let url = URL(string: host.baseURL) else {
+      lastError = "Invalid URL: \(host.baseURL)"
+      return
+    }
+    connectionTask?.cancel()
+    connectionTask = nil
+    connectionGeneration = UUID()
+    baseURL = url
+    connectedHost = host
+    health = fetchedHealth
+    isConnected = true
+    isConnecting = false
+    lastError = ""
+  }
+
   // MARK: - Render Endpoints
 
   func fetchRoomImage(roomId: Int, overlays: [String] = [], scale: Float = 1.0) async throws -> Data {
@@ -930,6 +975,154 @@ final class DesktopAPIClient: ObservableObject {
   }
 
   // MARK: - Board Proxy Endpoints (/api/v1/board/api/*)
+
+  static func boardProxyPath(for relativePath: String) -> String {
+    var trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasPrefix("/api/v1/board/") {
+      return trimmed
+    }
+    if trimmed == "/api/v1/board" {
+      return "/api/v1/board/"
+    }
+    while trimmed.hasPrefix("/") {
+      trimmed.removeFirst()
+    }
+    return "/api/v1/board/\(trimmed)"
+  }
+
+  func fetchRaw(path: String) async throws -> Data {
+    try await getRaw(path: path)
+  }
+
+  func fetchBoardMedia(relativePath: String) async throws -> Data {
+    try await getRaw(path: Self.boardProxyPath(for: relativePath))
+  }
+
+  func fetchBoardProposals() async throws -> BoardProposalListResponse {
+    try await get(path: "/api/v1/board/api/proposals")
+  }
+
+  @discardableResult
+  func submitBoardProposalVerdict(
+    id: String,
+    request: BoardProposalVerdictRequest
+  ) async throws -> BoardProposalVerdictResponse {
+    try await sendEncodable(
+      method: "POST",
+      path: "/api/v1/board/api/proposals/\(urlSegment(id))/verdict",
+      encodable: request
+    )
+  }
+
+  @discardableResult
+  func launchBoardProposalPlaytest(id: String, target: String = "mac") async throws -> BoardProposalPlaytestResponse {
+    try await post(
+      path: "/api/v1/board/api/proposals/\(urlSegment(id))/playtest",
+      jsonBody: ["target": target]
+    )
+  }
+
+  func fetchReviewBoards() async throws -> ReviewBoardListResponse {
+    try await get(path: "/api/v1/board/api/reviews")
+  }
+
+  func fetchReviewBoard(id: String) async throws -> ReviewBoardRecord {
+    try await get(path: "/api/v1/board/api/reviews/\(urlSegment(id))")
+  }
+
+  func fetchReviewItems() async throws -> ReviewItemListResponse {
+    try await get(path: "/api/v1/board/api/review-items")
+  }
+
+  func fetchReviewItem(id: String) async throws -> ReviewItem {
+    try await get(path: "/api/v1/board/api/review-items/\(urlSegment(id))")
+  }
+
+  @discardableResult
+  func decideReviewItem(
+    id: String,
+    request: ReviewItemDecideRequest
+  ) async throws -> ReviewItemDecideResponse {
+    try await sendEncodable(
+      method: "POST",
+      path: "/api/v1/board/api/review-items/\(urlSegment(id))/decide",
+      encodable: request
+    )
+  }
+
+  @discardableResult
+  func launchReviewItemPlaytest(id: String, target: String = "mac") async throws -> ReviewItemPlaytestResponse {
+    try await post(
+      path: "/api/v1/board/api/review-items/\(urlSegment(id))/playtest",
+      jsonBody: ["target": target]
+    )
+  }
+
+  @discardableResult
+  func openReviewItemInYaze(id: String) async throws -> ReviewItemOpenYazeResponse {
+    try await post(
+      path: "/api/v1/board/api/review-items/\(urlSegment(id))/open-yaze",
+      jsonBody: [:]
+    )
+  }
+
+  func fetchAtlasIndex() async throws -> AtlasIndexResponse {
+    try await get(path: "/api/v1/board/atlas/index.json")
+  }
+
+  static func showcasePath(
+    query: String? = nil,
+    agent: String? = nil,
+    collection: String? = nil,
+    view: String = "sessions",
+    page: Int = 0
+  ) -> String {
+    var components = URLComponents()
+    components.path = "/api/v1/board/api/showcase"
+    var items: [URLQueryItem] = [
+      URLQueryItem(name: "view", value: view),
+      URLQueryItem(name: "page", value: String(max(0, page))),
+    ]
+    if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      items.append(URLQueryItem(name: "q", value: query.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+    if let agent, !agent.isEmpty {
+      items.append(URLQueryItem(name: "agent", value: agent))
+    }
+    if let collection, !collection.isEmpty {
+      items.append(URLQueryItem(name: "collection", value: collection))
+    }
+    components.queryItems = items
+    return components.string ?? "/api/v1/board/api/showcase"
+  }
+
+  func fetchShowcase(
+    query: String? = nil,
+    agent: String? = nil,
+    collection: String? = nil,
+    view: String = "sessions",
+    page: Int = 0
+  ) async throws -> ShowcaseResponse {
+    try await get(path: Self.showcasePath(
+      query: query,
+      agent: agent,
+      collection: collection,
+      view: view,
+      page: page
+    ))
+  }
+
+  @discardableResult
+  func submitReviewBoardFeedback(
+    id: String,
+    request: ReviewBoardFeedbackRequest
+  ) async throws -> ReviewBoardFeedbackResponse {
+    try await sendEncodable(
+      method: "POST",
+      path: "/api/v1/board/api/reviews/\(urlSegment(id))/feedback",
+      encodable: request
+    )
+  }
 
   func fetchBoardAtlas() async throws -> BoardAtlasResponse {
     try await get(path: "/api/v1/board/api/atlas")

@@ -44,6 +44,10 @@ const TestSuite kTestSuites[] = {
 
 // Execute command and capture output
 std::string ExecuteCommand(const std::string& cmd) {
+#if defined(YAZE_IOS)
+  (void)cmd;
+  return "";
+#else
   std::array<char, 256> buffer;
   std::string result;
 #ifdef _WIN32
@@ -60,6 +64,7 @@ std::string ExecuteCommand(const std::string& cmd) {
     result += buffer.data();
   }
   return result;
+#endif
 }
 
 // Check if a build directory exists

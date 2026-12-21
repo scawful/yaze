@@ -125,26 +125,27 @@ yaze::ios::IOSHost g_ios_host;
   SDL_iOSSetEventPump(SDL_TRUE);
 #endif
   
-  // Parse command line arguments
-  int argc = NSProcessInfo.processInfo.arguments.count;
-  char **argv = new char *[argc];
-  for (int i = 0; i < argc; i++) {
-    NSString *arg = NSProcessInfo.processInfo.arguments[i];
-    const char *cString = [arg UTF8String];
-    argv[i] = new char[strlen(cString) + 1];
-    strcpy(argv[i], cString);
-  }
-
+  // Parse command line arguments safely without treating -Flag <value> pairs as ROM paths.
   std::string rom_filename = "";
-  if (argc > 1) {
-    rom_filename = argv[1];
+  NSArray<NSString *> *launchArgs = NSProcessInfo.processInfo.arguments;
+  for (NSUInteger i = 1; i < launchArgs.count; i++) {
+    NSString *arg = launchArgs[i];
+    if ([arg hasPrefix:@"-"]) {
+      if (i + 1 < launchArgs.count && ![launchArgs[i + 1] hasPrefix:@"-"]) {
+        i++;
+      }
+      continue;
+    }
+    NSString *ext = arg.pathExtension.lowercaseString;
+    BOOL looksLikeRomOrProject =
+        [ext isEqualToString:@"sfc"] || [ext isEqualToString:@"smc"] ||
+        [ext isEqualToString:@"yaze"] || [ext isEqualToString:@"yazeproj"] ||
+        [[NSFileManager defaultManager] fileExistsAtPath:arg];
+    if (looksLikeRomOrProject) {
+      rom_filename = [arg UTF8String];
+      break;
+    }
   }
-  
-  // Clean up argv
-  for (int i = 0; i < argc; i++) {
-    delete[] argv[i];
-  }
-  delete[] argv;
   
 #if TARGET_OS_IPHONE || TARGET_IPHONE_SIMULATOR
   SDL_iOSSetEventPump(SDL_FALSE);
@@ -1138,10 +1139,172 @@ yaze::ios::IOSHost g_ios_host;
 @end
 
 // ----------------------------------------------------------------------------
-// SceneDelegate (UIScene lifecycle)
+// YazeUnifiedRootViewController + SceneDelegate (UIScene lifecycle)
 // ----------------------------------------------------------------------------
 
 #if !TARGET_OS_OSX
+
+@interface YazeUnifiedRootViewController : UIViewController
+@property(nonatomic, strong, nullable) UIViewController *companionController;
+@property(nonatomic, strong, nullable) AppViewController *imguiController;
+@property(nonatomic, assign) BOOL showingImGui;
+- (void)showCompanionWorkspace;
+- (void)showImGuiWorkspaceWithEditor:(nullable NSString *)editorName
+                              roomID:(NSInteger)roomID;
+- (void)handleIncomingURL:(NSURL *)url;
+@end
+
+@implementation YazeUnifiedRootViewController {
+  id modeObserver_;
+}
+
+- (void)dealloc {
+  if (modeObserver_) {
+    [[NSNotificationCenter defaultCenter] removeObserver:modeObserver_];
+    modeObserver_ = nil;
+  }
+}
+
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  self.view.backgroundColor = [UIColor systemBackgroundColor];
+
+  __weak YazeUnifiedRootViewController *weakSelf = self;
+  modeObserver_ = [[NSNotificationCenter defaultCenter]
+      addObserverForName:@"yaze.workspace.switchMode"
+                  object:nil
+                   queue:[NSOperationQueue mainQueue]
+              usingBlock:^(NSNotification *note) {
+                __strong YazeUnifiedRootViewController *strongSelf = weakSelf;
+                if (!strongSelf) {
+                  return;
+                }
+                NSString *mode = note.userInfo[@"mode"];
+                if ([mode isEqualToString:@"imgui"]) {
+                  NSString *editor = note.userInfo[@"editor"];
+                  NSNumber *roomNum = note.userInfo[@"roomID"];
+                  NSInteger roomID = roomNum ? [roomNum integerValue] : -1;
+                  [strongSelf showImGuiWorkspaceWithEditor:editor roomID:roomID];
+                } else if ([mode isEqualToString:@"companion"]) {
+                  [strongSelf showCompanionWorkspace];
+                }
+              }];
+
+  // iPad opens directly into the full ImGui canvas (with a 1-tap Hub switcher),
+  // while iPhone launches into the SwiftUI Workspace (with a 1-tap ImGui switcher).
+  if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
+    [self showImGuiWorkspaceWithEditor:nil roomID:-1];
+  } else {
+    [self showCompanionWorkspace];
+  }
+}
+
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  if (self.companionController) {
+    self.companionController.view.frame = self.view.bounds;
+  }
+  if (self.imguiController) {
+    self.imguiController.view.frame = self.view.bounds;
+  }
+}
+
+- (void)ensureCompanionController {
+  if (self.companionController) {
+    return;
+  }
+  Class companionClass = NSClassFromString(@"YazeCompanionHostingController");
+  if (!companionClass) {
+    return;
+  }
+  UIViewController *vc = [[companionClass alloc] init];
+  if (!vc) {
+    return;
+  }
+  vc.view.frame = self.view.bounds;
+  vc.view.autoresizingMask =
+      UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+  [self addChildViewController:vc];
+  [self.view addSubview:vc.view];
+  [vc didMoveToParentViewController:self];
+  self.companionController = vc;
+}
+
+- (void)ensureImGuiController {
+  if (self.imguiController) {
+    return;
+  }
+  AppViewController *vc = [[AppViewController alloc] init];
+  vc.view.frame = self.view.bounds;
+  vc.view.autoresizingMask =
+      UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+  [self addChildViewController:vc];
+  [self.view addSubview:vc.view];
+  [vc didMoveToParentViewController:self];
+  self.imguiController = vc;
+}
+
+- (void)showCompanionWorkspace {
+  [self ensureCompanionController];
+  if (self.imguiController) {
+    self.imguiController.mtkView.paused = YES;
+    if ([self.imguiController isFirstResponder]) {
+      [self.imguiController resignFirstResponder];
+    }
+    self.imguiController.view.hidden = YES;
+  }
+  if (self.companionController) {
+    self.companionController.view.frame = self.view.bounds;
+    self.companionController.view.hidden = NO;
+    [self.view bringSubviewToFront:self.companionController.view];
+  }
+  self.showingImGui = NO;
+}
+
+- (void)showImGuiWorkspaceWithEditor:(nullable NSString *)editorName
+                              roomID:(NSInteger)roomID {
+  [self ensureImGuiController];
+  if (self.companionController) {
+    self.companionController.view.hidden = YES;
+  }
+  if (self.imguiController) {
+    self.imguiController.view.frame = self.view.bounds;
+    self.imguiController.view.hidden = NO;
+    [self.view bringSubviewToFront:self.imguiController.view];
+    self.imguiController.mtkView.paused = NO;
+  }
+  self.showingImGui = YES;
+
+  NSString *copiedEditor = [editorName copy];
+  if (copiedEditor.length > 0 || roomID >= 0) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (copiedEditor.length > 0) {
+        [YazeIOSBridge switchToEditor:copiedEditor];
+      }
+      if (roomID >= 0) {
+        [YazeIOSBridge focusDungeonRoom:roomID];
+      }
+    });
+  }
+}
+
+- (void)handleIncomingURL:(NSURL *)url {
+  if (!url) {
+    return;
+  }
+  if ([[url.scheme lowercaseString] isEqualToString:@"yaze"]) {
+    [self ensureCompanionController];
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:@"yaze.pairing.openURL"
+                      object:nil
+                    userInfo:@{@"url" : url}];
+    return;
+  }
+  [self showImGuiWorkspaceWithEditor:nil roomID:-1];
+  [self.imguiController queueOpenURL:url];
+}
+
+@end
 
 @interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow *window;
@@ -1156,29 +1319,17 @@ yaze::ios::IOSHost g_ios_host;
     return;
   }
   UIWindowScene *windowScene = (UIWindowScene *)scene;
-  UIViewController *rootViewController = nil;
-  if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
-    Class companionClass = NSClassFromString(@"YazeCompanionHostingController");
-    if (companionClass) {
-      rootViewController = [[companionClass alloc] init];
-    }
-  }
-  if (!rootViewController) {
-    rootViewController = [[AppViewController alloc] init];
-  }
+  YazeUnifiedRootViewController *rootViewController =
+      [[YazeUnifiedRootViewController alloc] init];
   self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
   self.window.rootViewController = rootViewController;
   [self.window makeKeyAndVisible];
 
-  // Handle "tap to open" from Files app at launch (iPad / ImGui host only).
-  if ([rootViewController isKindOfClass:[AppViewController class]]) {
-    AppViewController *appRoot = (AppViewController *)rootViewController;
-    if (@available(iOS 13.0, *)) {
-      for (UIOpenURLContext *context in connectionOptions.URLContexts) {
-        if (context.URL) {
-          [appRoot queueOpenURL:context.URL];
-          break;
-        }
+  if (@available(iOS 13.0, *)) {
+    for (UIOpenURLContext *context in connectionOptions.URLContexts) {
+      if (context.URL) {
+        [rootViewController handleIncomingURL:context.URL];
+        break;
       }
     }
   }
@@ -1186,15 +1337,24 @@ yaze::ios::IOSHost g_ios_host;
 
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
   (void)scene;
-  AppViewController *root =
-      (AppViewController *)self.window.rootViewController;
-  if (![root isKindOfClass:[AppViewController class]]) {
+  UIViewController *rootVC = self.window.rootViewController;
+  if ([rootVC isKindOfClass:[YazeUnifiedRootViewController class]]) {
+    YazeUnifiedRootViewController *unified = (YazeUnifiedRootViewController *)rootVC;
+    for (UIOpenURLContext *context in URLContexts) {
+      if (context.URL) {
+        [unified handleIncomingURL:context.URL];
+        break;
+      }
+    }
     return;
   }
-  for (UIOpenURLContext *context in URLContexts) {
-    if (context.URL) {
-      [root queueOpenURL:context.URL];
-      break;
+  if ([rootVC isKindOfClass:[AppViewController class]]) {
+    AppViewController *appRoot = (AppViewController *)rootVC;
+    for (UIOpenURLContext *context in URLContexts) {
+      if (context.URL) {
+        [appRoot queueOpenURL:context.URL];
+        break;
+      }
     }
   }
 }
@@ -1284,7 +1444,11 @@ yaze::ios::IOSHost g_ios_host;
     return NO;
   }
 
-  UIViewController *rootViewController = [self RootViewControllerForPresenting];
+  UIViewController *rootViewController = self.window.rootViewController;
+  if ([rootViewController isKindOfClass:[YazeUnifiedRootViewController class]]) {
+    [(YazeUnifiedRootViewController *)rootViewController handleIncomingURL:url];
+    return YES;
+  }
   if ([rootViewController isKindOfClass:[AppViewController class]]) {
     [(AppViewController *)rootViewController queueOpenURL:url];
     return YES;
@@ -1297,6 +1461,7 @@ yaze::ios::IOSHost g_ios_host;
 }
 
 - (UIViewController *)RootViewControllerForPresenting {
+  UIViewController *root = nil;
   if (@available(iOS 13.0, *)) {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
       if (scene.activationState != UISceneActivationStateForegroundActive) {
@@ -1308,17 +1473,27 @@ yaze::ios::IOSHost g_ios_host;
       UIWindowScene *windowScene = (UIWindowScene *)scene;
       for (UIWindow *window in windowScene.windows) {
         if (window.isKeyWindow && window.rootViewController) {
-          return window.rootViewController;
+          root = window.rootViewController;
+          break;
         }
       }
-      if (windowScene.windows.count > 0 &&
+      if (!root && windowScene.windows.count > 0 &&
           windowScene.windows.firstObject.rootViewController) {
-        return windowScene.windows.firstObject.rootViewController;
+        root = windowScene.windows.firstObject.rootViewController;
+      }
+      if (root) {
+        break;
       }
     }
   }
 
-  return self.window.rootViewController;
+  if (!root) {
+    root = self.window.rootViewController;
+  }
+  while (root.presentedViewController && !root.presentedViewController.isBeingDismissed) {
+    root = root.presentedViewController;
+  }
+  return root;
 }
 
 - (void)PresentDocumentPickerWithCompletionHandler:
