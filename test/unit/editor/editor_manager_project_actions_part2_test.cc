@@ -1735,7 +1735,10 @@ TEST(EditorManagerProjectActionsTest,
   EXPECT_EQ(ReadFile(list), outside);
 
   // Another session's project is off limits.
+  ASSERT_OK(manager->SaveProject());
+  const size_t project_session = manager->GetCurrentSessionId();
   ASSERT_OK(manager->OpenRomOrProject(other_rom.string()));
+  ASSERT_NE(manager->GetCurrentSessionId(), project_session);
   EXPECT_TRUE(absl::IsFailedPrecondition(
       dungeon->AssignRoomToDungeon(0x25, "D1", std::nullopt)));
   EXPECT_EQ(ReadFile(list), outside);

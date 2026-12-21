@@ -59,6 +59,9 @@ class RoomOwnershipTest : public ::testing::Test {
     std::filesystem::remove_all(base);
     ASSERT_TRUE(status.ok()) << status;
     ASSERT_TRUE(project_.hack_manifest.HasProjectRegistry());
+    project_.name = "Ownership";  // Labels read opened projects only.
+    project_.filepath = "ownership.yaze";
+    ASSERT_TRUE(project_.project_opened());
   }
   std::map<int, zelda3::RoomLinkFacts> rooms_;
   project::YazeProject project_;
