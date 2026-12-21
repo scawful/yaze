@@ -12,6 +12,7 @@
 
 #include "absl/status/statusor.h"
 #include "rom/rom.h"
+#include "zelda3/overworld/oosv_overlay_table.h"
 #include "zelda3/overworld/overworld_layout.h"
 
 namespace yaze::zelda3 {
@@ -124,6 +125,10 @@ struct AreaAllocation {
   int authoring_placements = 0;    // Native tail slots only; excludes deleted.
   std::vector<int> overlay_users;  // Areas whose subscreen overlay is this ID.
   bool overlay_named_in_code = false;
+  // Physical map IDs whose terrain stream is aliased by this OOSV overlay slot.
+  std::vector<int> oosv_alias_maps;
+  // OOSV overlay IDs whose high/low stream aliases this physical map's stream.
+  std::vector<int> oosv_aliased_by_overlays;
 
   // Reference sources the report could not scan for this ID. An ID with no
   // evidence and any unscanned source is unverified: neither used nor free.
@@ -166,6 +171,8 @@ struct OverworldAllocationReport {
   std::vector<AreaTableInfo> tables;
   std::vector<AreaAllocation> areas;  // kAllocationAreaCount entries.
   std::vector<WorldAllocationSummary> summary;
+  // Populated when OOSV v1 entries alias ordinary physical map terrain streams.
+  std::vector<OosvOverlayAlias> oosv_aliases;
 
   // Ids of tables the game reads for $A0 that have no entry for it.
   std::vector<std::string> TablesStoppingBeforeTail() const;

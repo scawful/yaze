@@ -12,6 +12,7 @@
 #include "gtest/gtest.h"
 #include "rom/snes.h"
 #include "zelda3/overworld/expanded_overworld_terrain_source.h"
+#include "zelda3/overworld/oosv_overlay_table.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_map.h"
 
@@ -381,6 +382,72 @@ TEST_F(OverworldTerrainIoTest, NoOpPreservesExactPointersAndDirtyState) {
   EXPECT_TRUE(ApplyOverworldTerrainSave(rom, *plan).ok());
   EXPECT_EQ(rom.vector(), before);
   EXPECT_FALSE(rom.dirty());
+}
+
+TEST_F(OverworldTerrainIoTest,
+       OosvAliasedStreamBytesArePinnedDuringSaveAndFailClosedWhenFullOrBad) {
+  MakeRom(160, 0x10400);
+  storage.stream_regions_exclusive = true;
+  auto data = rom.vector();
+  data.resize(0x300000, 0x00);
+
+  // Stamp OOSV v1 at $5D:E000 with slot $94 aliasing physical streams 0x10000
+  // (high) and 0x10004 (low).
+  const size_t base = kOosvHeaderPc;
+  data[base + 0x00] = 'O';
+  data[base + 0x01] = 'O';
+  data[base + 0x02] = 'S';
+  data[base + 0x03] = 'V';
+  data[base + 0x04] = 1;  // version
+  data[base + 0x06] = 16;
+  data[base + 0x08] = 0x90;
+  data[base + 0x0A] = 8;
+  data[base + 0x0C] = kOosvFlagMap32Relocated;
+  PutPointer(&data, base + 0x10, base + 0x20);  // map32_high_ptrs
+  PutPointer(&data, base + 0x14, base + 0x50);  // map32_low_ptrs
+  PutPointer(&data, base + 0x18, base + 0x80);  // profiles_ptr
+  const size_t slot94 = 0x94 - 0x90;
+  PutPointer(&data, base + 0x20 + slot94 * 3, 0x10000);
+  PutPointer(&data, base + 0x50 + slot94 * 3, 0x10004);
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  rom.set_dirty(false);
+
+  // Move every physical map off 0x10000/0x10004: even with exclusive stream
+  // regions, the OOSV-aliased bytes [0x10000, 0x10008) must never be reclaimed.
+  for (auto& page : pages) {
+    page.fill(0x0123);
+  }
+  const auto plan = PlanOverworldTerrainSave(rom, storage, pages);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  for (const auto& write : plan->writes) {
+    const uint32_t end = write.pc + static_cast<uint32_t>(write.after.size());
+    EXPECT_TRUE(end <= 0x10000U || write.pc >= 0x10008U)
+        << "write overlapped OOSV-aliased stream at PC 0x" << std::hex
+        << write.pc;
+  }
+  ASSERT_TRUE(ApplyOverworldTerrainSave(rom, *plan).ok());
+  auto header = InspectOosvHeader(rom);
+  ASSERT_TRUE(header.ok() && header->has_value());
+  const auto* entry94 = (*header)->FindEntry(0x94);
+  ASSERT_NE(entry94, nullptr);
+  auto decoded = DecodeOosvOverlayTile32(rom, *entry94);
+  ASSERT_TRUE(decoded.ok()) << decoded.status();
+  EXPECT_EQ((*decoded)[0], 0x0000);
+  CheckColdReadback();
+
+  // Tight-space control: if only the OOSV-aliased span exists, fail closed.
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  storage.stream_regions = {{0x10000, 0x10008, "only aliased span"}};
+  EXPECT_EQ(PlanOverworldTerrainSave(rom, storage, pages).status().code(),
+            absl::StatusCode::kResourceExhausted);
+
+  // Malformed OOSV header control: refuse to plan a save blindly.
+  storage.stream_regions = {{0x10000, 0x10400, "test streams"}};
+  auto bad = data;
+  bad[base + 0x04] = 99;
+  ASSERT_TRUE(rom.LoadFromData(bad).ok());
+  EXPECT_EQ(PlanOverworldTerrainSave(rom, storage, pages).status().code(),
+            absl::StatusCode::kInvalidArgument);
 }
 
 TEST_F(OverworldTerrainIoTest, MixedNativeAndTailPagesColdReopenAll192) {
