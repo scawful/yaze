@@ -33,7 +33,10 @@ struct ProgressionRoom {
   bool interior = false;
   DungeonFindRoom content;  // header, sprites, chests, pot items
   std::vector<ProgressionDoor> doors;
-  std::vector<int> object_ids;        // unique, sorted
+  std::vector<int> object_ids;  // unique, sorted
+  // Count of Big Key Lock objects (Yaze 0xF98 / ASM 0x218). Unique object_ids
+  // cannot express multiples in one room, so this is tracked separately.
+  int key_block_count = 0;
   std::vector<int> collision_values;  // custom collision overrides, unique
   std::string object_stream_error;    // empty when the room loaded cleanly
   int big_key_lock_objects = 0;       // raw 0xF98 placements, including repeats
@@ -65,8 +68,8 @@ struct KeySink {
   int room_id = 0;
   // small_key_door, small_key_stairs, small_key_block, big_key_door, big_chest
   std::string kind;
-  int index = 0;  // door index or chest index
-  int raw = 0;    // door type or chest receipt ID
+  int index = 0;  // door index, chest index, or key-block ordinal
+  int raw = 0;    // door type, chest receipt ID, or object id
   bool big = false;
   // The other side of a two-sided key door: one lock, one key.
   int paired_room = -1;
@@ -76,6 +79,9 @@ struct KeySink {
 struct DungeonKeyBalance {
   std::string owner_id;
   std::string owner_name;
+  // Optional Oracle stop label (D3 / Kalyxo Castle) when owner_id is a bare
+  // IDnn census id. Empty when unknown.
+  std::string oracle_name;
   bool interior = false;
   std::vector<int> rooms;
   std::vector<KeySource> sources;
@@ -129,7 +135,11 @@ struct ProgressionRegion {
 enum class ProgressionRuleKind {
   kForbidFeature,
   kForbidRequires,
-  kRequireSource
+  kRequireSource,
+  // Named beat sequence for a progression contract (e.g. d3_prison_break).
+  // Item-backed claims are statically require_source-checked; runtime-only
+  // claims (capture/escape/boss flags) are acknowledged but not ROM-audited.
+  kOrderedClaims
 };
 
 struct ProgressionRule {
@@ -137,6 +147,11 @@ struct ProgressionRule {
   ProgressionRuleKind kind = ProgressionRuleKind::kForbidFeature;
   std::string value;  // feature key or item name
   std::vector<std::string> regions;
+  // For kOrderedClaims: optional contract id and claim sequence.
+  std::string contract;
+  std::vector<std::string> ordered_claims;
+  // Optional claim_id -> chest/pot item name overrides for static checks.
+  std::map<std::string, std::string> claim_sources;
 };
 
 struct ProgressionSpec {
@@ -176,6 +191,10 @@ struct ProgressionRuleResult {
   bool pass = true;
   std::vector<int> offending_rooms;
   std::string detail;
+  std::string contract;
+  std::vector<std::string> ordered_claims;
+  std::vector<std::string> missing_claims;
+  std::vector<std::string> runtime_claims;
 };
 
 struct ProgressionAudit {

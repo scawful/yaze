@@ -657,6 +657,19 @@ absl::Status DungeonFunScoreCommandHandler::Execute(
   formatter.AddField("max_pressure_streak", rollup.max_pressure_streak);
   formatter.AddField("total_doorway_hazards", rollup.total_doorway_hazards);
   formatter.AddField("total_tag_warnings", rollup.total_tag_warnings);
+  // Oracle Act I/II target band for zero-enemy combat rest rhythm (AGENTS /
+  // alttp-dungeon-design). Outside the band is a design smell, not a hard fail.
+  constexpr double kRestRhythmMin = 0.18;
+  constexpr double kRestRhythmMax = 0.45;
+  const char* rest_gate = "ok";
+  if (rollup.combat_rest_rhythm < kRestRhythmMin) {
+    rest_gate = "low";
+  } else if (rollup.combat_rest_rhythm > kRestRhythmMax) {
+    rest_gate = "high";
+  }
+  formatter.AddField("combat_rest_rhythm_gate", rest_gate);
+  AddDoubleField(formatter, "combat_rest_rhythm_min", kRestRhythmMin);
+  AddDoubleField(formatter, "combat_rest_rhythm_max", kRestRhythmMax);
   formatter.EndObject();
 
   if (vanilla_ref.has_value()) {

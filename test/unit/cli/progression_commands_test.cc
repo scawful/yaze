@@ -112,17 +112,25 @@ TEST(DungeonKeyBalanceTest, UnpairedDoorsAndStairsAreShort) {
 
 TEST(DungeonKeyBalanceTest, BigKeyStatusAndKeyDropSprites) {
   ProgressionRoom room = MakeRoom(0x020, "D2");
-  room.content.chests.push_back({0x0C, true, "Boomerang"});  // big chest
+  // Oracle OOSD: 0xFB1 big chests are Compass-gated, not Big Key sinks.
+  room.content.chests.push_back({0x0C, true, "Boomerang"});
   room.content.sprites.push_back({.id = 0x8F, .key_drop = 1, .name = "Popo"});
+  const auto compass_only = ComputeDungeonKeyBalances({room}, TestIds());
+  EXPECT_EQ(Find(compass_only, "D2").compass_big_chests, 1);
+  EXPECT_EQ(Find(compass_only, "D2").big_key_sinks, 0);
+  EXPECT_EQ(Find(compass_only, "D2").small_keys, 1);
+  EXPECT_EQ(Find(compass_only, "D2").status, "surplus");
+
+  // A Big Key door with no Big Key source is still "no_big_key".
+  room.doors.push_back(Door(0, 0x1E, 0, 8));
   const auto no_big = ComputeDungeonKeyBalances({room}, TestIds());
   EXPECT_EQ(Find(no_big, "D2").status, "no_big_key");
   EXPECT_EQ(Find(no_big, "D2").big_key_sinks, 1);
-  EXPECT_EQ(Find(no_big, "D2").small_keys, 1);
 
   room.content.sprites.push_back({.id = 0x41, .key_drop = 2, .name = "Guard"});
   const auto with_big = ComputeDungeonKeyBalances({room}, TestIds());
   EXPECT_EQ(Find(with_big, "D2").big_key_sources, 1);
-  // One spare small key and no locks: surplus.
+  // One spare small key and no small-key locks: surplus.
   EXPECT_EQ(Find(with_big, "D2").status, "surplus");
 }
 
