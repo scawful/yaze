@@ -1183,13 +1183,13 @@ absl::StatusOr<OracleAllocAsmScanResult> ScanOracleAsmEntrances(
       asm_root, fs::directory_options::skip_permission_denied, ec);
   for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
     const std::string name = it->path().filename().string();
+    std::error_code type_ec;
     if (!name.empty() && name[0] == '.') {
-      if (it->is_directory(ec)) {
+      if (it->is_directory(type_ec)) {
         it.disable_recursion_pending();
       }
       continue;
     }
-    std::error_code type_ec;
     if (it->is_directory(type_ec)) {
       continue;
     }
