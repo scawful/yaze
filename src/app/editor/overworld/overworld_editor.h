@@ -974,13 +974,15 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void EnterMinish(bool bg = false);
   bool bg_active_ = false;
   int host_preview_ = 0;
+  int bg_host_ = -1;
+  int bg_atlas_host_ = -1;
+  gfx::Bitmap bg_host_bitmap_;
+  void ChooseOverlayHost(int preferred);
   std::unique_ptr<MinishTerrain> overlays_;
   MinishTerrain* Surface() {
     return bg_active_ ? overlays_.get() : minish_.get();
   }
-  gfx::Bitmap& SurfaceAtlas() {
-    return bg_active_ ? tile16_blockset_bmp_ : minish_atlas_;
-  }
+  gfx::Bitmap& SurfaceAtlas() { return minish_atlas_; }
   void LeaveMinish();
   void ResetMinish();
   void DrawMinishCanvas();
