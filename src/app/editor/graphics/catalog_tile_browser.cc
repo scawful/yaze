@@ -189,6 +189,7 @@ absl::Status RebuildLivePreview(CatalogTileBrowserState& browser) {
     }
   }
   browser.art_drag_x = browser.art_drag_y = -1;
+  browser.art_right_drag_x = browser.art_right_drag_y = -1;
   return absl::OkStatus();
 }
 
@@ -215,6 +216,8 @@ void ResetSourceSelection(CatalogTileBrowserState& browser, int source) {
   browser.source = source;
   browser.selected.clear();
   browser.last_source_tile = browser.drag_start = -1;
+  browser.art_drag_x = browser.art_drag_y = -1;
+  browser.art_right_drag_x = browser.art_right_drag_y = -1;
   browser.pending.reset();
   browser.asset_cache_id.clear();
   browser.asset_preview.reset();
@@ -648,11 +651,11 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
            ImGui::GetStyle().FramePadding.x * 2.0f;
   };
 
-  gui::AutoCheckbox("8x8 Grid", &browser.show_grid_8x8);
-  fit_same_line(checkbox_width("16x16 Grid"));
-  gui::AutoCheckbox("16x16 Grid", &browser.show_grid_16x16);
   bool mirror_changed = false;
   if (!planning) {
+    gui::AutoCheckbox("8x8 Grid", &browser.show_grid_8x8);
+    fit_same_line(checkbox_width("16x16 Grid"));
+    gui::AutoCheckbox("16x16 Grid", &browser.show_grid_16x16);
     fit_same_line(checkbox_width("H-Mirror"));
     mirror_changed |= gui::AutoCheckbox("H-Mirror", &browser.mirror_h_preview);
     fit_same_line(checkbox_width("V-Mirror"));
@@ -668,8 +671,10 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
   const auto& active_image = *browser.asset_preview;
 
   ImGui::TextWrapped(
-      picked ? "Select a crop, then click or drag on the map."
-             : "Drag an 8-pixel rectangle, or select the whole asset.");
+      planning ? (picked ? "Right-click or right-drag a Tile16 crop, then "
+                           "left-click map to stamp."
+                         : "Right-click or drag a crop.")
+               : "Drag an 8-pixel rectangle, or select the whole asset.");
   // Fit inside the bordered child. Draw and pick with the same number
   // of backing pixels per source pixel, independent of GUI font scale.
   const auto& style = ImGui::GetStyle();
@@ -697,9 +702,14 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
                     ImGuiChildFlags_Borders,
                     ImGuiWindowFlags_HorizontalScrollbar);
   const auto origin = ImGui::GetCursorScreenPos();
+  const ImGuiButtonFlags canvas_buttons =
+      planning ? (ImGuiButtonFlags_MouseButtonLeft |
+                  ImGuiButtonFlags_MouseButtonRight)
+               : ImGuiButtonFlags_MouseButtonLeft;
   ImGui::InvisibleButton(
       "Logical asset pixels",
-      ImVec2(active_image.width * scale, active_image.height * scale));
+      ImVec2(active_image.width * scale, active_image.height * scale),
+      canvas_buttons);
   gui::AutoRegisterLastItem("canvas", "Logical asset pixels");
   auto* draw = ImGui::GetWindowDrawList();
   const CheckerPair checker = ThemeCheckerColors();
@@ -823,6 +833,7 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
     if (!ImGui::GetIO().KeyAlt &&
         ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
       const auto mouse = ImGui::GetMousePos();
+      browser.art_right_drag_x = browser.art_right_drag_y = -1;
       browser.art_drag_x =
           std::clamp(int((mouse.x - origin.x) / (8 * scale)), 0,
                      std::max(0, active_image.width / 8 - 1));
@@ -830,6 +841,75 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
           std::clamp(int((mouse.y - origin.y) / (8 * scale)), 0,
                      std::max(0, active_image.height / 8 - 1));
     }
+  }
+  const int tile16_cols = std::max(1, (active_image.width + 15) / 16);
+  const int tile16_rows = std::max(1, (active_image.height + 15) / 16);
+  const auto tile16_cell_at = [&](ImVec2 pos) {
+    return std::pair<int, int>{
+        std::clamp(int(std::floor((pos.x - origin.x) / (16 * scale))), 0,
+                   tile16_cols - 1),
+        std::clamp(int(std::floor((pos.y - origin.y) / (16 * scale))), 0,
+                   tile16_rows - 1)};
+  };
+  const auto tile16_rect = [&](int x0, int y0, int x1, int y1) {
+    const int rx = std::min(x0, x1) * 16;
+    const int ry = std::min(y0, y1) * 16;
+    const int rw =
+        std::min(active_image.width - rx, (std::abs(x1 - x0) + 1) * 16);
+    const int rh =
+        std::min(active_image.height - ry, (std::abs(y1 - y0) + 1) * 16);
+    return CatalogArtRect{rx, ry, std::max(1, rw), std::max(1, rh)};
+  };
+  bool picked_right_crop = false;
+  if (planning && active_image.width > 0 && active_image.height > 0) {
+    if (!ImGui::GetIO().KeyAlt && ImGui::IsItemHovered() &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+      const auto [cx, cy] = tile16_cell_at(ImGui::GetMousePos());
+      browser.art_drag_x = browser.art_drag_y = -1;
+      browser.art_right_drag_x = cx;
+      browser.art_right_drag_y = cy;
+      const auto cell = tile16_rect(cx, cy, cx, cy);
+      if (!SameRect(cell, browser.art_selection)) {
+        browser.art_selection = cell;
+        CancelCatalogArtPreview(browser);
+      }
+    }
+    if (browser.art_right_drag_x >= 0) {
+      const bool right_released = ImGui::IsMouseReleased(ImGuiMouseButton_Right);
+      if (ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+          ImGui::GetIO().AppFocusLost) {
+        browser.art_right_drag_x = browser.art_right_drag_y = -1;
+      } else if (ImGui::IsMouseDown(ImGuiMouseButton_Right) || right_released) {
+        const auto [cx, cy] = tile16_cell_at(ImGui::GetMousePos());
+        const auto rectangle =
+            tile16_rect(browser.art_right_drag_x, browser.art_right_drag_y, cx,
+                        cy);
+        if (!SameRect(rectangle, browser.art_selection)) {
+          browser.art_selection = rectangle;
+          CancelCatalogArtPreview(browser);
+        }
+        if (right_released) {
+          picked_right_crop = true;
+          browser.art_right_drag_x = browser.art_right_drag_y = -1;
+        }
+      } else {
+        browser.art_right_drag_x = browser.art_right_drag_y = -1;
+      }
+    } else if (ImGui::IsItemHovered() && browser.art_drag_x < 0 &&
+               !ImGui::GetDragDropPayload()) {
+      const auto [cx, cy] = tile16_cell_at(ImGui::GetMousePos());
+      const auto hover_cell = tile16_rect(cx, cy, cx, cy);
+      ImVec4 hover_col = gui::GetSelectedColor();
+      hover_col.w = 0.55f;
+      draw->AddRect(
+          ImVec2(origin.x + hover_cell.x * scale,
+                 origin.y + hover_cell.y * scale),
+          ImVec2(origin.x + (hover_cell.x + hover_cell.width) * scale,
+                 origin.y + (hover_cell.y + hover_cell.height) * scale),
+          ImGui::GetColorU32(hover_col), 0.0f, 1.5f);
+    }
+  } else {
+    browser.art_right_drag_x = browser.art_right_drag_y = -1;
   }
   const auto& selected = browser.art_selection;
   // An ordinary drag adjusts the crop. It must never publish the previous
@@ -852,7 +932,8 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
       identity_ok && MatchesCatalogDragSource(*drag_source, browser.nudge_bbox,
                                               browser.mirror_h_preview,
                                               browser.mirror_v_preview);
-  if (can_drag && ImGui::GetIO().KeyAlt && browser.art_drag_x < 0)
+  if (can_drag && ImGui::GetIO().KeyAlt && browser.art_drag_x < 0 &&
+      browser.art_right_drag_x < 0)
     publish_crop();
   // Mouse motion and button-up can arrive in the same frame. Only take
   // that final sample for a crop released over its own asset.
@@ -880,6 +961,16 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
       crop_released && browser.art_drag_x >= 0 && !ImGui::GetIO().KeyAlt;
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
     browser.art_drag_x = browser.art_drag_y = -1;
+  if (browser.art_right_drag_x >= 0 &&
+      ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+    ImVec4 fill_col = gui::GetSelectedColor();
+    fill_col.w = 0.22f;
+    draw->AddRectFilled(
+        ImVec2(origin.x + selected.x * scale, origin.y + selected.y * scale),
+        ImVec2(origin.x + (selected.x + selected.width) * scale,
+               origin.y + (selected.y + selected.height) * scale),
+        ImGui::GetColorU32(fill_col));
+  }
   draw->AddRect(
       ImVec2(origin.x + selected.x * scale, origin.y + selected.y * scale),
       ImVec2(origin.x + (selected.x + selected.width) * scale,
@@ -897,8 +988,10 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
                                    selected.width, selected.height)
                        .c_str()
                  : drag_label.c_str());
-      if (picked && (picked_crop || clicked) && !ImGui::GetDragDropPayload()) {
+      if (picked && (picked_crop || picked_right_crop || clicked) &&
+          !ImGui::GetDragDropPayload()) {
         const auto& key = src->asset_id.empty() ? src->id : src->asset_id;
+        *picked = {};
         std::copy(browser.loaded_path.begin(), browser.loaded_path.end(),
                   picked->catalog_path);
         std::copy(key.begin(), key.end(), picked->source_id);
@@ -913,7 +1006,7 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
       publish_crop();
       if (picked) {
         ImGui::SetItemTooltip(
-            "Use this crop as a brush, or drag it onto the map.");
+            "Stamp this crop with left-click, or drag it onto the map.");
       } else
         HOVER_HINT(
             "Drag to the map with Plan Art on to sketch. Also accepts Pixel "
@@ -927,8 +1020,57 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
                     : "Check the catalog path and source ID before dragging.");
     }
     // Planning must never expose source edits, conversion or import.
-    if (planning && src->is_mcgfx_entry)
+    if (planning) {
+      {
+        gui::ScopedTabularFont tabular;
+        ImGui::TextWrapped("Crop %d,%d  %d x %d px", selected.x, selected.y,
+                           selected.width, selected.height);
+      }
+      if (ImGui::CollapsingHeader("Crop & grid")) {
+        gui::AutoCheckbox("8x8 Grid", &browser.show_grid_8x8);
+        fit_same_line(checkbox_width("16x16 Grid"));
+        gui::AutoCheckbox("16x16 Grid", &browser.show_grid_16x16);
+        if (!src->is_mcgfx_entry && active_image.width >= 8 &&
+            active_image.height >= 8) {
+          int crop_x = selected.x / 8, crop_y = selected.y / 8;
+          int crop_width = selected.width / 8,
+              crop_height = selected.height / 8;
+          const auto edit_crop = [](const char* label, int& value) {
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.5f);
+            const bool changed = ImGui::InputInt(
+                label, &value, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue);
+            gui::AutoRegisterLastItem("input", label);
+            return changed;
+          };
+          ImGui::TextUnformatted(
+              "Crop in 8-pixel tiles; press Enter to commit.");
+          bool crop_changed = edit_crop("Crop X (tiles)", crop_x);
+          crop_changed |= edit_crop("Crop Y (tiles)", crop_y);
+          crop_changed |= edit_crop("Crop width (tiles)", crop_width);
+          crop_changed |= edit_crop("Crop height (tiles)", crop_height);
+          if (crop_changed) {
+            crop_x = std::clamp(crop_x, 0, active_image.width / 8 - 1);
+            crop_y = std::clamp(crop_y, 0, active_image.height / 8 - 1);
+            crop_width =
+                std::clamp(crop_width, 1, active_image.width / 8 - crop_x);
+            crop_height =
+                std::clamp(crop_height, 1, active_image.height / 8 - crop_y);
+            const CatalogArtRect rectangle{crop_x * 8, crop_y * 8,
+                                           crop_width * 8, crop_height * 8};
+            if (!SameRect(rectangle, browser.art_selection)) {
+              browser.art_selection = rectangle;
+              CancelCatalogArtPreview(browser);
+            }
+          }
+        }
+        if (gui::AutoButton("Select whole asset")) {
+          browser.art_selection = {0, 0, active_image.width,
+                                   active_image.height};
+          CancelCatalogArtPreview(browser);
+        }
+      }
       return;
+    }
     if (!planning && (browser.open_png_in_image_import ||
                       browser.open_file_in_image_import)) {
       auto build_crop_png = [&]() {
@@ -1352,13 +1494,18 @@ ImU32 PackRgbaU32(int r, int g, int b, int a = 255) {
          (static_cast<ImU32>(r & 0xFF) << IM_COL32_R_SHIFT);
 }
 
-void DrawGardenStudy(const std::filesystem::path& catalog) {
+void DrawGardenStudy(const std::filesystem::path& catalog,
+                     const CatalogTileBrowserState* browser_owner = nullptr,
+                     gui::CatalogArtDragPayload* picked = nullptr) {
+  const bool planning = browser_owner != nullptr;
   const auto path = catalog.parent_path() / "Garden-study.json";
   std::error_code ec;
   if (std::filesystem::is_symlink(path, ec) || ec ||
       !std::filesystem::is_regular_file(path, ec))
     return;
-  const bool open = ImGui::TreeNode("Exterior reference");
+  if (planning)
+    ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+  const bool open = ImGui::TreeNode(planning ? "Castle Garden" : "Exterior reference");
   gui::AutoRegisterLastItem("tree", "Exterior reference");
   if (!open)
     return;
@@ -1369,16 +1516,20 @@ void DrawGardenStudy(const std::filesystem::path& catalog) {
     loaded_path = path;
     loaded = LoadSheetStudy(path);
   }
-  if (ImGui::SmallButton("Reload reference"))
+  if (!planning && ImGui::SmallButton("Reload reference"))
     loaded = LoadSheetStudy(path);
   if (!loaded.ok()) {
+    if (planning && ImGui::SmallButton("Reload reference"))
+      loaded = LoadSheetStudy(path);
     ImGui::TextWrapped("%s", std::string(loaded.status().message()).c_str());
     ImGui::TreePop();
     return;
   }
   const auto& image = loaded->image;
-  ImGui::SameLine();
-  ImGui::TextDisabled("%d x %d px", image.width, image.height);
+  if (!planning) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("%d x %d px", image.width, image.height);
+  }
   const auto& windows = loaded->windows;
   ImGuiStorage* state = ImGui::GetStateStorage();
   const auto key = ImGui::GetID("reference_window");
@@ -1394,32 +1545,62 @@ void DrawGardenStudy(const std::filesystem::path& catalog) {
     ImGui::EndCombo();
   }
   const auto& win = windows[idx];
+  const auto id = StudyWindowId(*loaded, win);
+  const auto file = path.string();
+  const bool identity_fits =
+      file.size() < sizeof(gui::CatalogArtDragPayload::catalog_path) &&
+      id.size() < sizeof(gui::CatalogArtDragPayload::source_id);
+  const auto fill_study_payload = [&](gui::CatalogArtDragPayload& payload,
+                                      const void* owner) {
+    payload = {};
+    std::copy(file.begin(), file.end(), payload.catalog_path);
+    std::copy(id.begin(), id.end(), payload.source_id);
+    payload.x = win.x;
+    payload.y = win.y;
+    payload.width = win.width;
+    payload.height = win.height;
+    payload.bpp = 32;
+    payload.browser_state = owner;
+  };
+  const auto publish_study_drag = [&]() {
+    if (ImGui::BeginDragDropSource()) {
+      if (identity_fits) {
+        gui::CatalogArtDragPayload payload{};
+        fill_study_payload(payload, nullptr);
+        ImGui::SetDragDropPayload(kStudyWindowDrag, &payload, sizeof(payload));
+        ImGui::Text("%s · %d x %d px", win.name.c_str(), win.width, win.height);
+        ImGui::TextUnformatted("Plan Art overlay only");
+      } else {
+        ImGui::TextUnformatted("Reference path is too long");
+      }
+      ImGui::EndDragDropSource();
+    }
+  };
   const float z = ImGui::GetContentRegionAvail().x >= 2 * win.width ? 2.f : 1.f;
   const auto start = ImGui::GetCursorScreenPos();
-  ImGui::InvisibleButton("##StudyWindow",
-                         ImVec2(win.width * z, win.height * z));
+  const ImGuiButtonFlags study_buttons =
+      picked ? (ImGuiButtonFlags_MouseButtonLeft |
+                ImGuiButtonFlags_MouseButtonRight)
+             : ImGuiButtonFlags_MouseButtonLeft;
+  const bool study_clicked = ImGui::InvisibleButton(
+      "##StudyWindow", ImVec2(win.width * z, win.height * z), study_buttons);
   gui::AutoRegisterLastItem("button", "Drag reference window");
-  if (ImGui::BeginDragDropSource()) {
-    gui::CatalogArtDragPayload payload{};
-    const auto id = StudyWindowId(*loaded, win);
-    const auto file = path.string();
-    if (file.size() < sizeof(payload.catalog_path) &&
-        id.size() < sizeof(payload.source_id)) {
-      std::copy(file.begin(), file.end(), payload.catalog_path);
-      std::copy(id.begin(), id.end(), payload.source_id);
-      payload.x = win.x;
-      payload.y = win.y;
-      payload.width = win.width;
-      payload.height = win.height;
-      payload.bpp = 32;
-      ImGui::SetDragDropPayload(kStudyWindowDrag, &payload, sizeof(payload));
-      ImGui::Text("%s · %d x %d px", win.name.c_str(), win.width, win.height);
-      ImGui::TextUnformatted("Plan Art overlay only");
-    } else {
-      ImGui::TextUnformatted("Reference path is too long");
-    }
-    ImGui::EndDragDropSource();
-  }
+  publish_study_drag();
+  const bool study_hovered = ImGui::IsItemHovered();
+  const bool picking = picked && identity_fits &&
+      (ImGui::IsItemActive() || ImGui::IsItemDeactivated()) &&
+      (ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
+       ImGui::IsMouseReleased(ImGuiMouseButton_Right));
+  const auto cell = [&](ImVec2 pos) {
+    return std::pair{std::clamp(int((pos.x - start.x) / z), 0, win.width - 1) / 16,
+                     std::clamp(int((pos.y - start.y) / z), 0, win.height - 1) / 16};
+  };
+  const auto [cx, cy] = cell(ImGui::GetMousePos());
+  const auto [ax, ay] = cell(picking ? ImGui::GetIO().MouseClickedPos[1]
+                                    : ImGui::GetMousePos());
+  const int left = std::min(ax, cx) * 16, top = std::min(ay, cy) * 16;
+  const int right = std::min(win.width, (std::max(ax, cx) + 1) * 16);
+  const int bottom = std::min(win.height, (std::max(ay, cy) + 1) * 16);
   if (ImGui::IsItemVisible()) {
     auto* draw = ImGui::GetWindowDrawList();
     const auto color = [&](int x, int y) {
@@ -1440,10 +1621,61 @@ void DrawGardenStudy(const std::filesystem::path& catalog) {
         x = end;
       }
     }
+    if (picked && identity_fits && (study_hovered || picking)) {
+      draw->AddRect(ImVec2(start.x + left * z, start.y + top * z),
+                    ImVec2(start.x + right * z, start.y + bottom * z),
+                    ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f,
+                    2.0f);
+    }
+  }
+  bool arm_study =
+      picked && identity_fits && !ImGui::GetDragDropPayload() &&
+      study_clicked && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+  if (picked) {
+    if (identity_fits) {
+      const bool brush_clicked = ImGui::Button(
+          absl::StrFormat("Brush %dx%d##StudyWindowBrush", win.width,
+                          win.height)
+              .c_str());
+      publish_study_drag();
+      ImGui::SetItemTooltip(
+          "Stamp this verified reference window with left-click, or drag it "
+          "onto the map.");
+      arm_study |= brush_clicked && !ImGui::GetDragDropPayload();
+    } else {
+      ImGui::TextUnformatted("Reference path is too long");
+    }
+  }
+  if (arm_study)
+    fill_study_payload(*picked, browser_owner);
+  if (picking && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+      study_hovered && !ImGui::GetDragDropPayload()) {
+    fill_study_payload(*picked, browser_owner);
+    picked->x += left;
+    picked->y += top;
+    picked->width = right - left;
+    picked->height = bottom - top;
+    if (picked->width != win.width || picked->height != win.height) {
+      const auto key = StudyCropId(id, picked->x, picked->y, picked->width,
+                                   picked->height);
+      std::copy(key.begin(), key.end(), picked->source_id);
+    }
   }
   ImGui::Text("(%d, %d) · %d x %d px", win.x, win.y, win.width, win.height);
-  ImGui::TextDisabled("Drag to Plan Art for a visual overlay");
-  ImGui::TextWrapped("%s", win.intent.c_str());
+  ImGui::TextDisabled(
+      planning ? (picked ? "Right-click a tile or right-drag a rectangle. Brush selects all."
+                         : "Drag to Plan Art for a visual overlay")
+               : "Drag to Plan Art for a visual overlay");
+  if (planning) {
+    if (ImGui::CollapsingHeader("Reference details")) {
+      ImGui::TextDisabled("Sheet: %d x %d px", image.width, image.height);
+      if (ImGui::SmallButton("Reload reference"))
+        loaded = LoadSheetStudy(path);
+      ImGui::TextWrapped("%s", win.intent.c_str());
+    }
+  } else {
+    ImGui::TextWrapped("%s", win.intent.c_str());
+  }
   ImGui::TreePop();
 }
 
@@ -2411,7 +2643,7 @@ void SizeCatalogCombo(const char* label) {
                                    std::min(ImGui::CalcItemWidth(), room)));
 }
 
-bool DrawAssetPicker(CatalogTileBrowserState& browser) {
+bool DrawAssetPicker(CatalogTileBrowserState& browser, bool planning = false) {
   const float row_right =
       ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
   // InputText can add the first character during this frame. Keep its
@@ -2445,12 +2677,23 @@ bool DrawAssetPicker(CatalogTileBrowserState& browser) {
     if (!source.category.empty())
       categories.insert(source.category);
   }
-  SizeCatalogCombo("Resource kind");
-  DrawKindFilter(browser);
-  SizeCatalogCombo("Group");
-  DrawMetadataFilter("Group", browser.group_filter, groups);
-  SizeCatalogCombo("Category");
-  DrawMetadataFilter("Category", browser.category_filter, categories);
+  const auto draw_filter_combos = [&]() {
+    SizeCatalogCombo("Resource kind");
+    DrawKindFilter(browser);
+    SizeCatalogCombo("Group");
+    DrawMetadataFilter("Group", browser.group_filter, groups);
+    SizeCatalogCombo("Category");
+    DrawMetadataFilter("Category", browser.category_filter, categories);
+  };
+  if (!planning) {
+    draw_filter_combos();
+  } else if (ImGui::CollapsingHeader("Filters & view")) {
+    draw_filter_combos();
+    const auto preview_filter = BrowserFilter(browser);
+    if (!preview_filter.palettes_only)
+      gui::AutoCheckbox("Thumbnails", &browser.show_thumbnails);
+    gui::AutoCheckbox("Hover details (Alt)", &browser.show_hover_details_);
+  }
   const auto filter = BrowserFilter(browser);
   const core::CatalogSearch search(filter.search);
   std::vector<size_t> matching_indices;
@@ -2464,9 +2707,11 @@ bool DrawAssetPicker(CatalogTileBrowserState& browser) {
   const auto clear_filters = [&]() {
     ClearCatalogFilters(browser);
   };
-  if (!filter.palettes_only)
-    gui::AutoCheckbox("Thumbnails", &browser.show_thumbnails);
-  gui::AutoCheckbox("Hover details (Alt)", &browser.show_hover_details_);
+  if (!planning) {
+    if (!filter.palettes_only)
+      gui::AutoCheckbox("Thumbnails", &browser.show_thumbnails);
+    gui::AutoCheckbox("Hover details (Alt)", &browser.show_hover_details_);
+  }
   {
     gui::ScopedTabularFont tabular;
     const auto count =
@@ -2475,9 +2720,10 @@ bool DrawAssetPicker(CatalogTileBrowserState& browser) {
     // Keep the grid at the same height as matches and filters change.
     const auto widest =
         absl::StrFormat("%zu / %zu", total_assets, total_assets);
-    if (ImGui::GetItemRectMax().x + 2 * gap +
-            ImGui::CalcTextSize(widest.c_str()).x + ImGui::GetFrameHeight() <=
-        row_right)
+    if (!planning && ImGui::GetItemRectMax().x + 2 * gap +
+                         ImGui::CalcTextSize(widest.c_str()).x +
+                         ImGui::GetFrameHeight() <=
+                     row_right)
       ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("%s", count.c_str());
@@ -2548,7 +2794,9 @@ bool DrawAssetPicker(CatalogTileBrowserState& browser) {
   return true;
 }
 
-void DrawBoundReference(const CatalogTileBrowserState& browser) {
+void DrawBoundReference(const CatalogTileBrowserState& browser,
+                        bool planning = false,
+                        gui::CatalogArtDragPayload* picked = nullptr) {
   const auto& shelves = LocalPainterCatalogs();
   // Match the project shelf accepted by Plan Art even with a separate HOME.
   // A manually browsed catalog with the same basename is not a project shelf.
@@ -2561,7 +2809,7 @@ void DrawBoundReference(const CatalogTileBrowserState& browser) {
       std::error_code ec;
       const auto catalog = std::filesystem::canonical(loaded_catalog, ec);
       if (!ec && catalog.filename() == "01.catalog.json")
-        DrawGardenStudy(catalog);
+        DrawGardenStudy(catalog, planning ? &browser : nullptr, picked);
     }
   }
 }
@@ -2630,6 +2878,7 @@ bool OpenPlanningSelection(const CatalogTileBrowserState& from,
     to.selected.clear();
     to.last_source_tile = to.drag_start = -1;
     to.art_drag_x = to.art_drag_y = -1;
+    to.art_right_drag_x = to.art_right_drag_y = -1;
     to.nudge_bbox = next.nudge_bbox;
     to.nudge_symmetry_mode = next.nudge_symmetry_mode;
     to.mirror_h_preview = next.mirror_h_preview;
@@ -2667,9 +2916,17 @@ void DrawPlanningCatalog(CatalogTileBrowserState& browser,
     browser.show_thumbnails = true;
     if (!browser.project_art_catalog_path.empty())
       (void)LoadCatalogTileBrowser(browser, browser.project_art_catalog_path);
+    else if (browser.sources.empty() && browser.path.empty()) {
+      for (const auto& shelf : LocalPainterCatalogs()) {
+        if (shelf.path.filename() == "01.catalog.json") {
+          (void)LoadCatalogTileBrowser(browser, shelf.path.string());
+          break;
+        }
+      }
+    }
   }
   DrawShelfPicker(browser);
-  DrawBoundReference(browser);
+  DrawBoundReference(browser, /*planning=*/true, picked);
   if (browser.sources.empty() || ImGui::CollapsingHeader("Catalog files")) {
     if (gui::AutoButton("Browse catalog")) {
       util::FileDialogOptions options;
@@ -2703,7 +2960,7 @@ void DrawPlanningCatalog(CatalogTileBrowserState& browser,
     ImGui::TextWrapped("Open a catalog JSON to browse artwork.");
     return;
   }
-  if (!DrawAssetPicker(browser))
+  if (!DrawAssetPicker(browser, /*planning=*/true))
     return;
   Colors colors{};
   const auto& image = *browser.asset_preview;

@@ -110,13 +110,28 @@ inline std::string StudyWindowId(const SheetStudy& study,
   return kStudyPrefix + core::ComputeSourceArtifactSha256(identity.dump());
 }
 
+inline std::string StudyCropId(const std::string& parent, int x, int y,
+                               int width, int height) {
+  const auto key = nlohmann::json::array({parent, x, y, width, height});
+  return kStudyPrefix + core::ComputeSourceArtifactSha256(key.dump());
+}
+
 inline bool MatchesStudyWindow(const SheetStudy& study, std::string_view id,
                                int x, int y, int width, int height) {
   return std::count_if(study.windows.begin(), study.windows.end(),
                        [&](const SheetStudy::Window& w) {
-                         return w.x == x && w.y == y && w.width == width &&
-                                w.height == height &&
-                                StudyWindowId(study, w) == id;
+                         if (width <= 0 || height <= 0 || x < w.x || y < w.y ||
+                             width > w.width || height > w.height ||
+                             x - w.x > w.width - width ||
+                             y - w.y > w.height - height)
+                           return false;
+                         const auto parent = StudyWindowId(study, w);
+                         if (w.width == width && w.height == height)
+                           return parent == id;
+                         return (x - w.x) % 16 == 0 && (y - w.y) % 16 == 0 &&
+                                (width % 16 == 0 || x - w.x == w.width - width) &&
+                                (height % 16 == 0 || y - w.y == w.height - height) &&
+                                StudyCropId(parent, x, y, width, height) == id;
                        }) == 1;
 }
 }  // namespace yaze::editor

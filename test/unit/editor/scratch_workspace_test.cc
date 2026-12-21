@@ -6,12 +6,14 @@
 #include "app/editor/overworld/formation_destination_check.h"
 #include "app/editor/overworld/lyra_shoreline_kit.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/overworld/panels/plan_art_panel.h"
 #include "app/editor/overworld/panels/scratch_space_panel.h"
 #include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
 #include "app/editor/overworld/ui/tiles/scratch_space.h"
 #include "app/editor/overworld/ui/tiles/sheet_byte.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/feedback/toast_manager.h"
+#include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "test_utils/overworld_model_test_peer.h"
 
@@ -42,6 +44,12 @@ class OverworldScratchTestPeer {
   static void ArtMenu(OverworldEditor& editor) {
     if (const auto action = editor.DrawArtPlanMenu())
       editor.DrawScratchPlan(*action);
+  }
+  static void PlanWindow(OverworldEditor& editor) {
+    editor.DrawPlanArtWindow(nullptr);
+  }
+  static bool PausedForTerrain(const OverworldEditor& editor) {
+    return editor.ScratchTerrainPausedPlan();
   }
   static void TagForMatching(OverworldEditor& e) {
     auto& page = e.scratch_workspace_.current();
@@ -523,6 +531,8 @@ class ScratchWorkspaceUiTest : public ScratchWorkspaceFileTest {
     ScratchWorkspaceFileTest::TearDown();
   }
   bool show_art_menu_ = false;
+  bool show_plan_art_window_ = false;
+  float plan_width_ = 560.0f;
   void Frame(ImVec2 mouse, bool left = false, bool right = false,
              bool middle = false, float wheel = 0.0f, bool ctrl = false,
              bool space = false) {
@@ -551,6 +561,15 @@ class ScratchWorkspaceUiTest : public ScratchWorkspaceFileTest {
       OverworldScratchTestPeer::ArtMenu(*editor_);
       ImGui::End();
     }
+    if (show_plan_art_window_) {
+      ImGui::SetNextWindowPos(ImVec2(400, 170), ImGuiCond_Always);
+      ImGui::SetNextWindowSize(ImVec2(plan_width_, 480), ImGuiCond_Always);
+      ImGui::Begin("PlanArtHost", nullptr,
+                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
+                       ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse);
+      OverworldScratchTestPeer::PlanWindow(*editor_);
+      ImGui::End();
+    }
     ImGui::Render();
   }
   void PressKey(ImGuiKey key, const char* text = nullptr) {
@@ -575,26 +594,37 @@ TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
   editor_->SetProjectContextProvider([&] { return &project; });
   absl::Cleanup detach = [&] { editor_->SetProjectContextProvider({}); };
   ImGui::GetStyle().FontScaleMain = 1.15f;
+  ImGui::GetIO().DisplaySize = ImVec2(1800, 1000);
   const auto draw = [&](ImVec2 mouse, bool down = false) {
     gui::WidgetIdRegistry::Instance().Clear();
     Frame(mouse, down);
   };
   show_art_menu_ = true;
-  const auto press = [&](const char* label) {
+  show_plan_art_window_ = true;
+  const auto press = [&](const char* label, const char* expected_window) {
     draw({-100, -100});
     draw({-100, -100});
     std::vector<ImVec2> hits;
-    const bool menu = std::string(label) != "Back to Scratch";
     const auto widgets = gui::WidgetIdRegistry::Instance().GetAllWidgets();
     for (const auto& [_, widget] : widgets) {
+      if (widget.window_name == "Overworld menu") {
+        EXPECT_NE(widget.label, "Art Catalog");
+      }
+      if (widget.window_name == "ScratchMouseHost") {
+        EXPECT_NE(widget.label, "Back to Scratch");
+      }
       if (widget.label != label || !widget.visible || !widget.enabled ||
           !widget.bounds.valid)
         continue;
-      EXPECT_EQ(widget.window_name,
-                menu ? "Overworld menu" : "ScratchMouseHost");
+      EXPECT_EQ(widget.window_name, expected_window);
       const auto& b = widget.bounds;
-      EXPECT_GE(b.min_x, menu ? 925.f : host_x_);
-      EXPECT_LE(b.max_x, menu ? 1175.f : host_x_ + width_);
+      if (std::string(expected_window) == "Overworld menu") {
+        EXPECT_GE(b.min_x, 925.f);
+        EXPECT_LE(b.max_x, 1175.f);
+      } else if (std::string(expected_window) == "PlanArtHost") {
+        EXPECT_GE(b.min_x, 400.f);
+        EXPECT_LE(b.max_x, 400.f + plan_width_);
+      }
       hits.emplace_back((b.min_x + b.max_x) / 2, (b.min_y + b.max_y) / 2);
     }
     ASSERT_EQ(hits.size(), 1u) << label;
@@ -610,8 +640,9 @@ TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
   absl::Cleanup reset = [&] { editor_->SetDependencies({}); };
   const auto saved_path = project.filepath;
   project.filepath.clear();
-  width_ = 320.f;
-  ASSERT_NO_FATAL_FAILURE(press("Art Catalog"));
+  width_ = 375.f;
+  plan_width_ = 320.f;
+  ASSERT_NO_FATAL_FAILURE(press("Plan Art", "Overworld menu"));
   EXPECT_FALSE(editor_->PlanningArt());
   EXPECT_EQ(Peer::State(*editor_), original);
   ASSERT_EQ(notices.pending_count(), 1u);
@@ -623,11 +654,12 @@ TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
     // Arm a different brush before each trip. A preserved book alone
     // cannot tell us which pattern the next terrain stroke will stamp.
     width_ = 375.f;
+    plan_width_ = width;
     draw({-100, -100});
     draw({-100, -100});
     const bool first = width == 320.f;
     ASSERT_NO_FATAL_FAILURE(click(first ? "ScratchBrush Willow"
-                                       : "ScratchBrush Salmon"));
+                                        : "ScratchBrush Salmon"));
     const std::vector<int> expected = first ? std::vector<int>{1, 2}
                                             : std::vector<int>{3, 4};
     const auto check_brush = [&]() {
@@ -639,30 +671,34 @@ TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
       EXPECT_EQ(Peer::State(*editor_), original);
     };
     ASSERT_NO_FATAL_FAILURE(check_brush());
-    width_ = width;
     ASSERT_FALSE(editor_->PlanningArt());
-    ASSERT_NO_FATAL_FAILURE(press("Art Catalog"));
+    ASSERT_NO_FATAL_FAILURE(press("Plan Art", "Overworld menu"));
     ASSERT_TRUE(editor_->PlanningArt());
-    ASSERT_NO_FATAL_FAILURE(press("Back to Scratch"));
-    EXPECT_TRUE(editor_->PlanningArt());
+    // Independent Plan Art window offers an explicit Return to Terrain without
+    // taking over Scratch or discarding the brush book.
+    ASSERT_NO_FATAL_FAILURE(press("Return to Terrain", "PlanArtHost"));
+    EXPECT_FALSE(editor_->PlanningArt());
+    EXPECT_TRUE(Peer::PausedForTerrain(*editor_));
     ASSERT_NO_FATAL_FAILURE(check_brush());
-    // Back only changes the pane. Even reselecting the same brush is an
-    // explicit terrain action. Neither direction should replace the book.
-    width_ = 375.f;
+    ASSERT_NO_FATAL_FAILURE(press("Resume Plan Art", "PlanArtHost"));
+    ASSERT_TRUE(editor_->PlanningArt());
+    EXPECT_FALSE(Peer::PausedForTerrain(*editor_));
+    ASSERT_NO_FATAL_FAILURE(check_brush());
+    // Scratch remains visible beside Plan Art: choosing a Scratch brush is an
+    // explicit terrain action that leaves Plan Art and keeps the brush book.
     draw({-100, -100});
     draw({-100, -100});
     ASSERT_TRUE(editor_->PlanningArt());
     editor_->SetEditingMode(EditingMode::MOUSE);
     ASSERT_NO_FATAL_FAILURE(click(first ? "ScratchBrush Willow"
-                                       : "ScratchBrush Salmon"));
+                                        : "ScratchBrush Salmon"));
     ASSERT_FALSE(editor_->PlanningArt());
     EXPECT_EQ(Peer::CurrentMode(*editor_), EditingMode::DRAW_TILE);
     ASSERT_NO_FATAL_FAILURE(check_brush());
-    width_ = width;
-    ASSERT_NO_FATAL_FAILURE(press("Plan Art"));
+    ASSERT_NO_FATAL_FAILURE(press("Plan Art", "Overworld menu"));
     ASSERT_TRUE(editor_->PlanningArt());
     ASSERT_NO_FATAL_FAILURE(check_brush());
-    ASSERT_NO_FATAL_FAILURE(press("Plan Art"));
+    ASSERT_NO_FATAL_FAILURE(press("Plan Art", "Overworld menu"));
     EXPECT_FALSE(editor_->PlanningArt());
     ASSERT_NO_FATAL_FAILURE(check_brush());
     editor_->RequestTile16Selection(Peer::CurrentTile(*editor_));
@@ -670,6 +706,93 @@ TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
     EXPECT_EQ(Peer::SelectionBrush(*editor_), nullptr);
     EXPECT_EQ(Peer::State(*editor_), original);
   }
+}
+
+TEST_F(ScratchWorkspaceUiTest,
+       PlanArtPanelLifecycleSeparatesFromScratchAndPreservesState) {
+  using Peer = OverworldScratchTestPeer;
+  Peer::Seed(*editor_);
+  const auto original = Peer::State(*editor_);
+  project::YazeProject project;
+  project.filepath = (directory_ / "fixture.yaze").string();
+  editor_->SetProjectContextProvider([&] { return &project; });
+  absl::Cleanup detach = [&] { editor_->SetProjectContextProvider({}); };
+
+  WorkspaceWindowManager wm;
+  wm.RegisterSession(0);
+  wm.SetActiveSession(0);
+  wm.SetActiveCategory("Overworld", false);
+  auto plan_panel = std::make_unique<PlanArtPanel>();
+  EXPECT_EQ(plan_panel->GetId(), "overworld.plan_art");
+  EXPECT_EQ(plan_panel->GetDisplayName(), "Plan Art");
+  EXPECT_EQ(plan_panel->GetEditorCategory(), "Overworld");
+  EXPECT_FALSE(plan_panel->IsVisibleByDefault());
+  EXPECT_EQ(plan_panel->GetPresentationPolicy().role,
+            WindowPresentationRole::kOptionalPopOut);
+  wm.RegisterWindowContent(std::move(plan_panel));
+  wm.RegisterWindowContent(std::make_unique<ScratchSpacePanel>());
+
+  ContentRegistry::Context::SetEditorWindowContext("Overworld", editor_.get());
+  EditorDependencies deps;
+  deps.window_manager = &wm;
+  editor_->SetDependencies(deps);
+  absl::Cleanup reset = [&] { editor_->SetDependencies({}); };
+
+  ASSERT_FALSE(wm.IsWindowOpen(0, "overworld.plan_art"));
+  ASSERT_FALSE(wm.IsWindowOpen(0, "overworld.scratch"));
+  ASSERT_FALSE(editor_->PlanningArt());
+
+  // Opening the independent Plan Art window activates Plan Art via OnOpen
+  // without opening or taking over Scratch.
+  ASSERT_TRUE(wm.OpenWindow(0, "overworld.plan_art"));
+  EXPECT_TRUE(wm.IsWindowOpen(0, "overworld.plan_art"));
+  EXPECT_FALSE(wm.IsWindowOpen(0, "overworld.scratch"));
+  EXPECT_TRUE(editor_->PlanningArt());
+
+  // Closing the Plan Art window hands canvas input back to terrain via OnClose
+  // while leaving Scratch state untouched.
+  ASSERT_TRUE(wm.CloseWindow(0, "overworld.plan_art"));
+  EXPECT_FALSE(wm.IsWindowOpen(0, "overworld.plan_art"));
+  EXPECT_FALSE(editor_->PlanningArt());
+  EXPECT_EQ(Peer::State(*editor_), original);
+
+  // Single Overworld "Plan Art" menu entry opens overworld.plan_art (never
+  // overworld.scratch) and toggling it again closes overworld.plan_art.
+  width_ = 375.f;
+  show_art_menu_ = true;
+  const auto toggle_menu = [&]() {
+    gui::WidgetIdRegistry::Instance().Clear();
+    Frame({-100, -100});
+    Frame({-100, -100});
+    ImVec2 target{-1, -1};
+    for (const auto& [_, widget] :
+         gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
+      if (widget.window_name != "Overworld menu")
+        continue;
+      EXPECT_NE(widget.label, "Art Catalog");
+      if (widget.label == "Plan Art" && widget.visible && widget.enabled &&
+          widget.bounds.valid) {
+        target = {(widget.bounds.min_x + widget.bounds.max_x) * 0.5f,
+                  (widget.bounds.min_y + widget.bounds.max_y) * 0.5f};
+      }
+    }
+    ASSERT_GE(target.x, 0.0f);
+    Frame(target);
+    Frame(target, true);
+    Frame(target);
+    Frame({-100, -100});
+  };
+
+  ASSERT_NO_FATAL_FAILURE(toggle_menu());
+  EXPECT_TRUE(editor_->PlanningArt());
+  EXPECT_TRUE(wm.IsWindowOpen(0, "overworld.plan_art"));
+  EXPECT_FALSE(wm.IsWindowOpen(0, "overworld.scratch"));
+
+  ASSERT_NO_FATAL_FAILURE(toggle_menu());
+  EXPECT_FALSE(editor_->PlanningArt());
+  EXPECT_FALSE(wm.IsWindowOpen(0, "overworld.plan_art"));
+  EXPECT_FALSE(wm.IsWindowOpen(0, "overworld.scratch"));
+  EXPECT_EQ(Peer::State(*editor_), original);
 }
 
 TEST_F(ScratchWorkspaceUiTest, CompactStampFitIsReachableWithoutScrolling) {

@@ -158,6 +158,11 @@ TEST(PainterSheetStudyTest, ExteriorDoorIsAFullReferenceWindow) {
   const auto id = StudyWindowId(*study, door);
   EXPECT_TRUE(MatchesStudyWindow(*study, id, 440, 0, 128, 80));
   EXPECT_FALSE(MatchesStudyWindow(*study, id, 440, 0, 128, 32));
+  const auto crop = StudyCropId(id, 456, 16, 48, 32);
+  EXPECT_TRUE(MatchesStudyWindow(*study, crop, 456, 16, 48, 32));
+  EXPECT_FALSE(MatchesStudyWindow(*study, crop, 472, 16, 48, 32));
+  EXPECT_FALSE(MatchesStudyWindow(*study, StudyCropId(id, 552, 16, 32, 32),
+                                  552, 16, 32, 32));
   EXPECT_FALSE(MatchesStudyWindow(*study, id, 441, 0, 128, 80));
   auto changed = *study;
   changed.source_sha256[0] = changed.source_sha256[0] == '0' ? '1' : '0';

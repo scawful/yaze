@@ -85,6 +85,7 @@ struct CatalogTileBrowserState {
   std::optional<CatalogAssetPreview> asset_preview;
   CatalogArtRect art_selection;
   int art_drag_x = -1, art_drag_y = -1;
+  int art_right_drag_x = -1, art_right_drag_y = -1;
   std::optional<PixelIndexPlan> object_pending;
   std::optional<uint64_t> candidate_source_revision;
   std::string candidate_source_id;

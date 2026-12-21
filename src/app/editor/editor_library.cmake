@@ -262,6 +262,7 @@ set(
   app/editor/overworld/panels/map_properties_panel.cc
   app/editor/overworld/panels/overworld_diagnostics_panel.cc
   app/editor/overworld/panels/overworld_item_list_panel.cc
+  app/editor/overworld/panels/plan_art_panel.cc
   app/editor/overworld/panels/scratch_space_panel.cc
   app/editor/overworld/panels/shape_presets_panel.cc
   app/editor/overworld/panels/tile16_inventory_panel.cc
