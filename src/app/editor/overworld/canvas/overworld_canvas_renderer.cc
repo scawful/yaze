@@ -2228,6 +2228,11 @@ void OverworldCanvasRenderer::DrawOverworldMapsForCanvas(
   }
 }
 
+void OverworldCanvasRenderer::DrawSubscreenTileHighlights() {
+  DrawTile16PlacementHighlightsForCanvas(editor_->minish_canvas_,
+                                         OverworldCanvasLayout(), 0);
+}
+
 void OverworldCanvasRenderer::DrawTile16PlacementHighlights() {
   DrawTile16PlacementHighlightsForCanvas(editor_->ow_map_canvas_,
                                          editor_->GetCanvasLayout(),
@@ -2276,8 +2281,17 @@ void OverworldCanvasRenderer::DrawTile16PlacementHighlightsForCanvas(
         continue;
       }
       const int lyra_index = map_index - core::LyraTerrainDocument::kFirstMap;
+      const auto* overlay =
+          editor_->bg_active_ ? editor_->overlays_.get() : nullptr;
+      const auto* page = overlay ? overlay->PageAt(overlay->grid().Slot(
+                                       OverworldCanvasLayout::GridX(map_index),
+                                       OverworldCanvasLayout::GridY(map_index)))
+                                 : nullptr;
+      if (overlay && !page)
+        continue;
       const auto runs =
-          lyra && lyra_index >= 0 &&
+          page ? zelda3::FindTile16MapPlacements(page->tiles, tile_id)
+          : lyra && lyra_index >= 0 &&
                   lyra_index < core::LyraTerrainDocument::kMapCount
               ? zelda3::FindTile16MapPlacements(lyra->maps()[lyra_index],
                                                 tile_id)

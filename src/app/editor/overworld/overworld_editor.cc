@@ -2461,7 +2461,7 @@ bool OverworldEditor::PickTile16FromHoveredCanvas() {
 }
 
 absl::Status OverworldEditor::Copy() {
-  if (MinishActive()) {
+  if (MinishActive() && !bg_active_) {
     return absl::FailedPreconditionError(
         "Use the terrain brush here. Return to the overworld for map clipboard "
         "edits.");
@@ -2490,7 +2490,7 @@ absl::Status OverworldEditor::Copy() {
 }
 
 absl::Status OverworldEditor::Paste() {
-  if (MinishActive()) {
+  if (MinishActive() && !bg_active_) {
     return absl::FailedPreconditionError(
         "Use the terrain brush here. Return to the overworld for map clipboard "
         "edits.");
@@ -4162,8 +4162,11 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     int tile16_id, int quadrant, bool stay_in_overworld) {
   if (MinishActive() && !bg_active_)
     return OpenMinishGraphics(tile16_id, quadrant);
-  return OpenGraphicsForTile16QuadrantOnMap(current_map_, tile16_id, quadrant,
-                                            stay_in_overworld,
+  if (bg_active_ && bg_graphics_ < 0)
+    return absl::FailedPreconditionError(
+        "Select a subscreen with loaded graphics");
+  return OpenGraphicsForTile16QuadrantOnMap(Tile16SourceMap(), tile16_id,
+                                            quadrant, stay_in_overworld,
                                             /*navigating=*/false);
 }
 
@@ -4375,7 +4378,7 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
       return;
     }
     manager->SwitchToEditor(EditorType::kOverworld, true);
-    if (current_map_ != source_map_id)
+    if (!bg_active_ && current_map_ != source_map_id)
       SelectMapForEditing(source_map_id, false);
     if (current_tile16_ != tile16_id ||
         tile16_editor_.current_tile16() != tile16_id)
@@ -5931,7 +5934,9 @@ void OverworldEditor::ContributeStatus(StatusBar* status_bar) {
                                Surface()->map_id()));
     status_bar->SetCustomSegment("Tile16",
                                  absl::StrFormat("0x%03X", current_tile16_));
-    status_bar->SetEditorMode(bg_active_ ? "Subscreen maps" : "Minish terrain");
+    status_bar->SetEditorMode(
+        bg_active_ ? (Surface()->dirty() ? "BG draft *" : "BG draft")
+                   : "Minish terrain");
     StatusBarSegmentOptions options;
     options.on_click = [this] {
       SetZoomScale(1.f);
@@ -7657,18 +7662,19 @@ void OverworldEditor::SyncTile16EditorWorldBinding() {
   if (!overworld_.is_loaded() || overworld_.is_lyra_preview()) {
     return;
   }
-  const int target_bank =
-      overworld_.HasDedicatedWorldTile16(current_world_) ? current_world_ : 0;
+  const int world = bg_active_ && bg_graphics_ >= 0
+                        ? OverworldCanvasLayout::WorldForMap(bg_graphics_)
+                        : current_world_;
+  const int target_bank = overworld_.HasDedicatedWorldTile16(world) ? world : 0;
   if (target_bank == tile16_bound_world_bank_) {
     return;
   }
-  tile16_editor_.BindDocument(
-      overworld_.mutable_tiles16_for_world(current_world_), &undo_manager_,
-      [this]() {
-        FinishScratchEdit("Edit scratch layout");
-        lyra_canvas_.FinishStroke(undo_manager_);
-        FinalizePaintOperation();
-      });
+  tile16_editor_.BindDocument(overworld_.mutable_tiles16_for_world(world),
+                              &undo_manager_, [this]() {
+                                FinishScratchEdit("Edit scratch layout");
+                                lyra_canvas_.FinishStroke(undo_manager_);
+                                FinalizePaintOperation();
+                              });
   tile16_bound_world_bank_ = target_bank;
   if (target_bank == 1)
     tile16_usage_asm_dirty_ = true;

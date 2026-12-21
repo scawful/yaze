@@ -59,51 +59,52 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     editor_->blockset_selector_->AttachCanvas(&editor_->blockset_canvas_);
     editor_->blockset_canvas_.SetContextMenuOpenCallback(
         [](const ImVec2&) { return false; });
-    editor_->blockset_selector_->SetHoverDetailProvider([this](int tile_id)
-                                                            -> std::string {
-      if (editor_->MinishActive())
-        return editor_->bg_active_ ? "BG layout brush" : "Minish terrain brush";
-      if (tile_id < 0 ||
-          tile_id >= static_cast<int>(tile16_usage_counts_.size())) {
-        return {};
-      }
-      std::string detail =
-          absl::StrFormat("Placed %d times (%s)", tile16_usage_counts_[tile_id],
-                          Tile16ScopeLabel());
-      if (const auto* catalog = editor_->tile16_catalog()) {
-        if (const auto* entry = catalog->Find(static_cast<uint16_t>(tile_id))) {
-          if (!entry->yaze_label.empty()) {
-            detail += " | " + entry->yaze_label;
+    editor_->blockset_selector_->SetHoverDetailProvider(
+        [this](int tile_id) -> std::string {
+          if (editor_->MinishActive() && !editor_->bg_active_)
+            return "Minish terrain brush";
+          if (tile_id < 0 ||
+              tile_id >= static_cast<int>(tile16_usage_counts_.size())) {
+            return {};
           }
-          if (!entry->category.empty()) {
-            detail += " [" + entry->category + "]";
+          std::string detail = absl::StrFormat("Placed %d times (%s)",
+                                               tile16_usage_counts_[tile_id],
+                                               Tile16ScopeLabel());
+          if (const auto* catalog = editor_->tile16_catalog()) {
+            if (const auto* entry =
+                    catalog->Find(static_cast<uint16_t>(tile_id))) {
+              if (!entry->yaze_label.empty()) {
+                detail += " | " + entry->yaze_label;
+              }
+              if (!entry->category.empty()) {
+                detail += " [" + entry->category + "]";
+              }
+            }
           }
-        }
-      }
-      const auto& defs =
-          editor_->overworld_.tiles16_for_world(editor_->current_world_);
-      if (tile_id < static_cast<int>(defs.size())) {
-        const auto types = editor_->overworld_.all_tiles_types();
-        bool has_64 = false;
-        bool has_65 = false;
-        const std::array<gfx::TileInfo, 4> quads = {
-            defs[tile_id].tile0_, defs[tile_id].tile1_, defs[tile_id].tile2_,
-            defs[tile_id].tile3_};
-        for (const auto& info : quads) {
-          if (info.id_ < types.size()) {
-            if (types[info.id_] == 0x64)
-              has_64 = true;
-            if (types[info.id_] == 0x65)
-              has_65 = true;
+          const auto& defs =
+              editor_->overworld_.tiles16_for_world(editor_->current_world_);
+          if (tile_id < static_cast<int>(defs.size())) {
+            const auto types = editor_->overworld_.all_tiles_types();
+            bool has_64 = false;
+            bool has_65 = false;
+            const std::array<gfx::TileInfo, 4> quads = {
+                defs[tile_id].tile0_, defs[tile_id].tile1_,
+                defs[tile_id].tile2_, defs[tile_id].tile3_};
+            for (const auto& info : quads) {
+              if (info.id_ < types.size()) {
+                if (types[info.id_] == 0x64)
+                  has_64 = true;
+                if (types[info.id_] == 0x65)
+                  has_65 = true;
+              }
+            }
+            if (has_64)
+              detail += " | HAZARD:$64 Portal";
+            if (has_65)
+              detail += " | HAZARD:$65 Minish";
           }
-        }
-        if (has_64)
-          detail += " | HAZARD:$64 Portal";
-        if (has_65)
-          detail += " | HAZARD:$65 Minish";
-      }
-      return detail;
-    });
+          return detail;
+        });
   }
 
   if (editor_->MinishActive() && !editor_->bg_active_) {
@@ -314,7 +315,10 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     const bool any_oost = editor_->overworld_.HasWorld1Tile16Bank() ||
                           editor_->overworld_.HasWorld2Tile16Bank() ||
                           editor_->overworld_.oost_header().has_value();
-    const int world = editor_->current_world_;
+    const int world =
+        editor_->bg_active_
+            ? OverworldCanvasLayout::WorldForMap(editor_->Tile16SourceMap())
+            : editor_->current_world_;
     const bool dedicated = editor_->overworld_.HasDedicatedWorldTile16(world);
     // Special World without an active World-2 bank silently shares LW IDs.
     const bool shared_special = world == 2 && !dedicated &&
@@ -325,7 +329,12 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
       const ImVec4 color = dedicated ? gui::GetSuccessVec4()
                                      : (shared_special ? gui::GetWarningVec4()
                                                        : gui::GetInfoColor());
-      ImGui::TextColored(color, "%s %s", ICON_MD_STORAGE, bank_label.c_str());
+      if (editor_->bg_active_) {
+        const int id = editor_->Surface()->map_id();
+        ImGui::TextColored(color, "BG $%02X   %s", id, bank_label.c_str());
+      } else {
+        ImGui::TextColored(color, "%s %s", ICON_MD_STORAGE, bank_label.c_str());
+      }
       if (shared_special && ImGui::IsItemHovered()) {
         ImGui::SetTooltip(
             "Special World Tile16 edits use the shared Light World bank.\n"

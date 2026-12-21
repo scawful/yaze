@@ -1144,6 +1144,11 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   int bg_world_ = 0, bg_map_ = 0;
   EditingMode before_bg_mode_ = EditingMode::DRAW_TILE;
   CanvasNavigationManager bg_navigation_;
+  int bg_graphics_ = -1;
+  uint64_t bg_serial_ = 0;
+  int Tile16SourceMap() const {
+    return bg_active_ && bg_graphics_ >= 0 ? bg_graphics_ : current_map_;
+  }
   struct OverlayAtlas {
     gfx::Bitmap tiles;
     int host = -1;
@@ -1286,6 +1291,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
       map_refresh_->RefreshMapProperties(map_id);
   }
   absl::Status RefreshTile16Blockset() {
+    if (bg_active_ && bg_graphics_ >= 0 && map_refresh_)
+      return map_refresh_->RefreshTile16Blockset(bg_graphics_);
     if (IsProjectTerrainMap(current_map_))
       return absl::OkStatus();
     if (map_refresh_)
@@ -1497,14 +1504,14 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
     }
   };
   Tile16ReturnCursor GraphicsReturnCursor() const {
-    return {current_map_,
+    return {Tile16SourceMap(),
             current_tile16_,
             tile16_editor_.current_tile16(),
             selection_revision_,
             tile_painting_ ? tile_painting_->selection_id() : 0,
             tile_painting_ ? tile_painting_->last_selection_id() : 0,
             scratch_select_active_,
-            !MinishActive() && !subscreen_workspace_};
+            (!MinishActive() || bg_active_) && !subscreen_workspace_};
   }
 
   int current_map_ = 0;     // Current map index (0-159)

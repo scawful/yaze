@@ -142,6 +142,15 @@ void OverworldEditor::LeaveMinish() {
   }
   bg_active_ = false;
   minish_active_ = minish_painting_ = false;
+  if (bg_graphics_ >= 0) {
+    bg_graphics_ = -1;
+    bg_serial_ = 0;
+    if (all_gfx_loaded_ && overworld_.is_loaded() &&
+        !tile16_editor_.has_pending_changes()) {
+      SyncTile16EditorWorldBinding();
+      status_ = RefreshTile16Blockset();
+    }
+  }
   if (canvas_renderer_)
     canvas_renderer_->MarkTile16SelectorOrderDirty();
 }
@@ -455,6 +464,20 @@ void OverworldEditor::DrawOverlayCanvas() {
                           false};
     view.Draw(*doc.PageAt(slot));
   }
+  // Use the same graphics, collision labels, and definition editor as the
+  // picker. Binding a source must not navigate the real world or lose a draft.
+  auto& selected = overlay_atlases_[doc.index()];
+  if (selected.source >= 0 && all_gfx_loaded_ && map_refresh_ &&
+      (bg_graphics_ != selected.source || bg_serial_ != selected.serial) &&
+      !tile16_editor_.has_pending_changes()) {
+    bg_graphics_ = selected.source;
+    SyncTile16EditorWorldBinding();
+    status_ = RefreshTile16Blockset();
+    if (status_.ok())
+      bg_serial_ = selected.serial;
+  }
+  if (canvas_renderer_)
+    canvas_renderer_->DrawSubscreenTileHighlights();
   if (current_mode == EditingMode::DRAW_TILE ||
       current_mode == EditingMode::FILL_TILE)
     CheckForOverworldEdits();

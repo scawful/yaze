@@ -927,29 +927,28 @@ void MapRefreshCoordinator::RefreshMapProperties(int map_id) {
   }
 }
 
-absl::Status MapRefreshCoordinator::RefreshTile16Blockset() {
+absl::Status MapRefreshCoordinator::RefreshTile16Blockset(int graphics_source) {
   LOG_DEBUG("MapRefreshCoordinator", "RefreshTile16Blockset called");
   if (!ctx_.tile16_editor || !ctx_.overworld || !ctx_.current_map) {
     return absl::FailedPreconditionError(
         "Tile16 refresh context is incomplete");
   }
+  const int map_id = graphics_source >= 0 ? graphics_source : *ctx_.current_map;
   // Do not leave the preceding map's labels visible if a later build or
   // collision-layout read fails while switching maps.
   ctx_.tile16_editor->ClearCollisionTypes();
-  if (!ctx_.overworld->overworld_map(*ctx_.current_map)) {
+  if (!ctx_.overworld->overworld_map(map_id)) {
     return absl::FailedPreconditionError("Current overworld map not loaded");
   }
-  if (auto* pre_map =
-          ctx_.overworld->mutable_overworld_map(*ctx_.current_map)) {
+  if (auto* pre_map = ctx_.overworld->mutable_overworld_map(map_id)) {
     PrepareMapForRefresh(ctx_, pre_map);
   }
-  RETURN_IF_ERROR(ctx_.overworld->EnsureMapBuilt(*ctx_.current_map));
-  auto* current_map = ctx_.overworld->mutable_overworld_map(*ctx_.current_map);
+  RETURN_IF_ERROR(ctx_.overworld->EnsureMapBuilt(map_id));
+  auto* current_map = ctx_.overworld->mutable_overworld_map(map_id);
   if (!current_map) {
     return absl::FailedPreconditionError("Current overworld map not loaded");
   }
-  const auto collision_types =
-      ctx_.overworld->GetTile8CollisionTypes(*ctx_.current_map);
+  const auto collision_types = ctx_.overworld->GetTile8CollisionTypes(map_id);
   if (collision_types.ok()) {
     ctx_.tile16_editor->SetCollisionTypes(*collision_types);
   } else {

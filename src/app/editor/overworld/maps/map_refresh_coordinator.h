@@ -145,7 +145,8 @@ class MapRefreshCoordinator {
   void RefreshMapProperties(int map_id = -1);
 
   /// @brief Refresh the tile16 blockset after graphics/palette changes
-  absl::Status RefreshTile16Blockset();
+  // Overlay maps borrow a graphics source without selecting its terrain.
+  absl::Status RefreshTile16Blockset(int graphics_source = -1);
 
   /// Rebuild and re-upload every map in the dirty set for this edit.
   void RefreshOverworldVisualEdit(int edited_map, OverworldVisualDirtyKind kind,
