@@ -68,14 +68,15 @@ struct FlagsMenu {
       ImGui::TextColored(ConvertColorToImVec4(theme.warning),
                          tr("EXPERIMENTAL FEATURE"));
       ImGui::Separator();
-      ImGui::Text(tr("Enables access to special world tail maps (0xA0-0xBF)."));
+      ImGui::Text(tr("Enables access to Special World maps (0xA0-0xBF)."));
       ImGui::Text(tr("These are unused map slots that can be made editable."));
       ImGui::Spacing();
       ImGui::TextColored(ConvertColorToImVec4(theme.error), tr("REQUIRES:"));
       ImGui::BulletText(tr("ZSCustomOverworld v3 ASM"));
       ImGui::BulletText(tr("Pointer table expansion ASM patch"));
       ImGui::Spacing();
-      ImGui::Text(tr("Without proper ASM patches, tail maps will show"));
+      ImGui::Text(
+          tr("Without proper ASM patches, Special World maps will show"));
       ImGui::Text(tr("blank tiles (safe fallback behavior)."));
       ImGui::EndPopup();
     }

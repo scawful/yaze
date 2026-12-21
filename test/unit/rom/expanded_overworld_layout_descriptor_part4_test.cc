@@ -1819,7 +1819,7 @@ TEST_F(NativeSpecialOverworldEditorTest,
   EXPECT_EQ(authoring_after.maps[kB6Index].properties.message_id, 0x0142);
   EXPECT_NE(editor::NativePropertySaveTestPeer::Canvas(*editor)
                 .last_toast_message()
-                .find("updated Lyra sidecar"),
+                .find("updated draft"),
             std::string::npos);
 
   ASSERT_TRUE(editor->Undo().ok());

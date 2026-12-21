@@ -47,7 +47,7 @@ absl::Status ValidateTarget(const fs::path& path,
                             const project::YazeProject& project) {
   if (path.extension() != ".json")
     return absl::InvalidArgumentError(
-        "Lyra terrain must use a separate .json file");
+        "Special World terrain must use a separate .json file");
   std::error_code ec;
   const auto canonical_target = fs::weakly_canonical(path, ec);
   if (ec)
@@ -97,7 +97,9 @@ class TerrainStrokeAction final : public UndoAction {
   absl::Status Redo() override {
     return document_->ApplyStroke(stroke_, false);
   }
-  std::string Description() const override { return "Paint Lyra terrain"; }
+  std::string Description() const override {
+    return "Paint Special World terrain";
+  }
   size_t MemoryUsage() const override {
     return sizeof(*this) +
            stroke_.changes.size() * sizeof(core::LyraTerrainCellChange);
@@ -197,7 +199,7 @@ class TailMapGraphicsApplyAction final : public UndoAction {
     }
     if (document_ && document_->authoring() != after_authoring_) {
       return absl::FailedPreconditionError(
-          "Lyra sidecar authoring changed outside Undo history");
+          "Special World terrain draft changed outside Undo history");
     }
     auto& image = overworld_->mutable_rom()->mutable_vector();
     for (const auto& patch : rom_patches_) {
@@ -234,7 +236,7 @@ class TailMapGraphicsApplyAction final : public UndoAction {
     }
     if (document_ && document_->authoring() != before_authoring_) {
       return absl::FailedPreconditionError(
-          "Lyra sidecar authoring changed outside Redo history");
+          "Special World terrain draft changed outside Redo history");
     }
     auto& image = overworld_->mutable_rom()->mutable_vector();
     for (const auto& patch : rom_patches_) {
@@ -325,17 +327,18 @@ absl::StatusOr<std::string> PublishLyraTerrainSource(
     return absl::FailedPreconditionError(
         "Lyra project source changed; draft retained");
   RETURN_IF_ERROR(ValidateTarget(source_path, project));
-  ASSIGN_OR_RETURN(auto lock, core::AcquireSourceArtifactPublicationLock(
-                                  {fs::absolute(project.filepath), source_path},
-                                  {"Lyra terrain", "Lyra terrain file"}));
+  ASSIGN_OR_RETURN(
+      auto lock, core::AcquireSourceArtifactPublicationLock(
+                     {fs::absolute(project.filepath), source_path},
+                     {"Special World terrain", "Special World terrain file"}));
   ASSIGN_OR_RETURN(auto current, ReadSource(source_path));
   if (current != source_bytes)
     return absl::FailedPreconditionError(
-        "Lyra terrain changed on disk; refusing stale write");
+        "Special World terrain changed on disk; refusing stale write");
   ASSIGN_OR_RETURN(auto project_bytes, ReadSource(project.filepath));
   if (!project_bytes)
     return absl::FailedPreconditionError(
-        "Save the project file before publishing Lyra terrain");
+        "Save the project file before publishing Special World terrain");
   const std::string after = document.Serialize();
   // The existing project is the primary CAS source, allowing first creation of
   // the sidecar through the same atomic publisher as existing source artifacts.
@@ -346,7 +349,8 @@ absl::StatusOr<std::string> PublishLyraTerrainSource(
       core::ComputeSourceArtifactSha256(*project_bytes), [&]() -> absl::Status {
         ASSIGN_OR_RETURN(auto saved, ReadSource(source_path));
         if (!saved)
-          return absl::DataLossError("Lyra terrain readback is missing");
+          return absl::DataLossError(
+              "Special World terrain readback is missing");
         return Document::Parse(*saved, document.profile()).status();
       }));
   return after;
@@ -773,7 +777,7 @@ absl::Status LyraTerrainCanvas::Load(project::YazeProject* project,
                                      zelda3::Overworld& overworld) {
   if (dirty())
     return absl::FailedPreconditionError(
-        "Save the current Lyra terrain draft before replacing it");
+        "Save the current Special World terrain draft before replacing it");
   if (!project) {
     Reset();
     return absl::OkStatus();
@@ -793,7 +797,8 @@ absl::Status LyraTerrainCanvas::Load(project::YazeProject* project,
   RETURN_IF_ERROR(BindSource(overworld, &profile));
   ASSIGN_OR_RETURN(auto bytes, ReadSource(path));
   if (!bytes)
-    return absl::NotFoundError("The project's Lyra terrain file is missing");
+    return absl::NotFoundError(
+        "The project's Special World terrain file is missing");
   ASSIGN_OR_RETURN(auto document, Document::Parse(*bytes, profile));
   RETURN_IF_ERROR(ValidateMapAssets(overworld, document.authoring()));
   // ROM replacement can keep the sidecar path while changing its native tile
@@ -812,9 +817,10 @@ absl::Status LyraTerrainCanvas::Open(project::YazeProject* project,
                                      zelda3::Overworld& overworld) {
   if (!project || !project->project_opened())
     return absl::FailedPreconditionError(
-        "Save a Yaze project before opening Lyra terrain");
+        "Save a Yaze project before opening Special World terrain");
   if (path.empty())
-    return absl::InvalidArgumentError("Select a Lyra terrain .json file");
+    return absl::InvalidArgumentError(
+        "Select a Special World terrain .json file");
   auto candidate = *project;
   candidate.lyra_terrain_file = path;
   RETURN_IF_ERROR(Load(&candidate, overworld));
@@ -830,14 +836,15 @@ absl::Status LyraTerrainCanvas::Create(project::YazeProject* project,
                                        zelda3::Overworld& overworld) {
   if (!project || !project->project_opened())
     return absl::FailedPreconditionError(
-        "Save a Yaze project before creating Lyra terrain");
+        "Save a Yaze project before creating Special World terrain");
   if (document_ && !dirty() &&
       project->GetAbsolutePath(project->lyra_terrain_file) == source_path_)
     return absl::OkStatus();
   if (!project->lyra_terrain_file.empty())
     return Load(project, overworld);
   if (document_)
-    return absl::FailedPreconditionError("Lyra terrain is already loaded");
+    return absl::FailedPreconditionError(
+        "Special World terrain is already loaded");
   core::LyraTerrainProfile profile;
   RETURN_IF_ERROR(BindSource(overworld, &profile));
   fs::path path(project->filepath);
@@ -1054,9 +1061,9 @@ absl::Status LyraTerrainCanvas::ApplyPropertyDraft(int map_index,
     for (int m : group_map_ids) {
       RevertPropertyDraft(m - Document::kFirstMap, &overworld);
     }
-    last_toast_message_ = absl::StrFormat(
-        "Applied Lyra properties to %s: updated Lyra sidecar draft",
-        FormatMapIds(group_map_ids));
+    last_toast_message_ =
+        absl::StrFormat("Applied Special World properties to %s: updated draft",
+                        FormatMapIds(group_map_ids));
     if (toast_manager_) {
       toast_manager_->Show(last_toast_message_, ToastType::kSuccess);
     }
@@ -1182,20 +1189,19 @@ absl::Status LyraTerrainCanvas::ApplyPropertyDraft(int map_index,
         &overworld, sealed.group_maps, std::move(rom_patches), dirty_before,
         document_, std::move(before_authoring), std::move(after_authoring),
         native_live_properties_, before_native, after_native, on_maps_changed_,
-        absl::StrFormat("Apply Lyra graphics properties (%s)", maps_label)));
+        absl::StrFormat("Apply Special World graphics properties (%s)",
+                        maps_label)));
   }
 
   if (document_) {
     last_toast_message_ = absl::StrFormat(
-        "Applied Lyra graphics to %s: wrote ROM entries 6 (sheets) & 31 "
-        "(palette $%02X), resealed descriptor + SNES checksum, and updated "
-        "Lyra sidecar",
+        "Applied Special World graphics to %s: updated sheets, palette $%02X, "
+        "layout checksum, and terrain draft",
         maps_label, draft.palette_set);
   } else {
     last_toast_message_ = absl::StrFormat(
-        "Applied Lyra graphics to %s: wrote ROM entries 6 (sheets) & 31 "
-        "(palette $%02X) and resealed descriptor + SNES checksum (no sidecar "
-        "configured)",
+        "Applied Special World graphics to %s: updated sheets, palette $%02X, "
+        "and layout checksum (no terrain draft configured)",
         maps_label, draft.palette_set);
   }
   if (toast_manager_) {
@@ -1282,11 +1288,13 @@ absl::Status LyraTerrainCanvas::PaintPattern(const TileBrush& brush, int x,
     return absl::FailedPreconditionError(
         "Lyra map assets are unavailable; terrain retained");
   if (!document_)
-    return absl::FailedPreconditionError("Lyra terrain is unavailable");
+    return absl::FailedPreconditionError(
+        "Special World terrain is unavailable");
   if (!brush.valid() || width <= 0 || width > Document::kWidth || height <= 0 ||
       height > 256 || x < 0 || x >= Document::kWidth || y < 0 ||
       y >= Document::kHeight)
-    return absl::InvalidArgumentError("Invalid Lyra terrain brush footprint");
+    return absl::InvalidArgumentError(
+        "Invalid Special World terrain brush footprint");
   for (const int tile : brush.tile_ids) {
     if (TileBrush::IsTransparent(tile)) {
       continue;
