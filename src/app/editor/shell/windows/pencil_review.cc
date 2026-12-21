@@ -169,6 +169,8 @@ absl::Status LoadTerrain(Review& review, const Source& source,
     return Refuse("This terrain packet does not belong to the paired area");
   ASSIGN_OR_RETURN(auto meta, ReadFile(folder / "page.json", 2 * kMB));
   auto page = Json::parse(meta);
+  review.image_sha = page.at("art").get<std::string>();
+  review.revision = ComputeSourceArtifactSha256(meta);
   const auto& grid = page.at("tiles");
   if (page.at("version") != version || !grid.is_array() || grid.size() != 1024)
     return Refuse("Terrain came from an older saved revision. Sync again.");
@@ -345,16 +347,12 @@ absl::StatusOr<Review> Read(const Source& source, const std::string& version,
       review.image = parent / "preview.png";
     }
     ASSIGN_OR_RETURN(auto png, ReadFile(review.image, 8 * kMB));
-    review.image_sha = ComputeSourceArtifactSha256(png);
-    if (terrain) {
-      ASSIGN_OR_RETURN(auto meta,
-                       ReadFile(parent.parent_path() / "page.json", 2 * kMB));
-      if (Json::parse(meta).at("art") != review.image_sha)
-        return Refuse("The terrain preview changed. Sync again.");
-      receipt += ComputeSourceArtifactSha256(meta);
-    }
-    review.revision =
-        ComputeSourceArtifactSha256(version + receipt + review.image_sha);
+    const auto image_sha = ComputeSourceArtifactSha256(png);
+    if (terrain && review.image_sha != image_sha)
+      return Refuse("The terrain preview changed. Sync again.");
+    review.image_sha = image_sha;
+    review.revision = ComputeSourceArtifactSha256(version + receipt +
+                                                  review.revision + image_sha);
     return review;
   } catch (const Json::exception&) {
     return Refuse("Invalid iPad packet or saved library entry");
@@ -370,7 +368,7 @@ absl::StatusOr<DungeonRoomDocument> Place(const Review& review,
   for (size_t i = 0; i < review.original.size(); ++i) {
     const auto& row = review.original[i];
     const auto index = review.stream[i];
-    if (index >= objects.size() || objects[index].id() != row.object ||
+    if (index >= objects.size() || objects[index].id_ != row.object ||
         objects[index].x() != row.x || objects[index].y() != row.y ||
         (row.size != -1 && objects[index].size() != row.size))
       return Refuse(
