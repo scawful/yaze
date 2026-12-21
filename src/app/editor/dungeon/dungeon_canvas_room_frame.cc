@@ -15,14 +15,15 @@ namespace {
 
 using namespace dungeon_ui;  // NOLINT(google-build-using-namespace)
 
-constexpr std::array<float, 15> kDungeonRoomZoomStops = {
-    0.25f, 0.33f, 0.5f, 0.67f, 0.75f, 0.85f, 1.0f, 1.25f,
-    1.5f,  1.75f, 2.0f, 2.5f,  3.0f,  4.0f,  5.0f};
+constexpr std::array<float, 22> kDungeonRoomZoomStops = {
+    0.25f, 0.33f, 0.42f, 0.5f,  0.6f,  0.67f, 0.75f, 0.85f,
+    1.0f,  1.1f,  1.2f,  1.35f, 1.5f,  1.65f, 1.8f,  2.0f,
+    2.25f, 2.5f,  3.0f,  3.5f,  4.0f,  5.0f};
 constexpr float kDungeonRoomWheelZoomUnitsPerStep = 1.0f;
 constexpr float kDungeonRoomWheelZoomIdleResetSec = 0.35f;
 
-// Canvas coordinates use logical points. UI font scale is independent of
-// backing pixels (e.g. a 1.5x room on Retina has three pixels per texel).
+// Canvas coordinates use logical points; backing scale aligns the centered
+// room origin onto whole device pixels without forcing coarse zoom jumps.
 float RoomBackingScale() {
   if (!ImGui::GetCurrentContext())
     return 1.f;
@@ -31,14 +32,6 @@ float RoomBackingScale() {
 }
 
 float StepDungeonRoomZoom(float current, int direction) {
-  const float backing = RoomBackingScale();
-  const float pixels = current * backing;
-  if ((direction > 0 && pixels >= 1.f) || (direction < 0 && pixels > 1.f)) {
-    const float next = direction > 0 ? std::floor(pixels + 0.001f) + 1.f
-                                     : std::ceil(pixels - 0.001f) - 1.f;
-    return std::clamp(next / backing, kDungeonRoomZoomStops.front(),
-                      kDungeonRoomZoomStops.back());
-  }
   constexpr float kEps = 1e-3f;
   if (direction > 0) {
     for (float stop : kDungeonRoomZoomStops) {
@@ -133,10 +126,10 @@ void DungeonCanvasViewer::UpdateRoomCanvasViewport(ImVec2 viewport_size) {
       std::max(0.001f, std::min(viewport_size.x, viewport_size.y) /
                            kDungeonRoomPixelSize);
   const float backing = RoomBackingScale();
-  const float pixels = available_scale * backing;
-  // Preserve whole-room access when even one physical pixel cannot fit.
-  const float fit_scale =
-      pixels < 1.f ? available_scale : std::floor(pixels) / backing;
+  // Fill the available viewport instead of flooring down to whole device
+  // pixels (which shrinks a 767pt Retina pane to 512pt and a 510pt pane to
+  // 256pt).
+  const float fit_scale = available_scale;
   const float current_scale = canvas_.global_scale();
   if (room_viewport_last_scale_ < 0) {
     // The initial 1x Canvas value is its default. A supplied non-default zoom
