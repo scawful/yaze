@@ -408,10 +408,14 @@ struct TabletProjectHome: View {
       Text("On this iPad").foregroundStyle(.secondary)
       Text("Oracle of Secrets").font(.largeTitle.bold())
       Text(recent?.title ?? String(format:"Overworld · $%02X",TabletResume.lastArea))
-      ViewThatFits {
-        HStack { continueButton; editors }
-        VStack(alignment:.leading) { continueButton; editors }
-      }.padding(.top,12)
+      HStack { continueButton; editors }
+      LazyVGrid(columns:[GridItem(.adaptive(minimum:134))],spacing:8) {
+        ForEach(["Overworld","Dungeon","Graphics"],id:\.self) { item in
+          Button { open(item) } label: {
+            Text(item).frame(maxWidth:.infinity,minHeight:34)
+          }
+        }
+      }.buttonStyle(.bordered)
     }.padding(26).frame(maxWidth:.infinity,alignment:.leading)
   }
 
@@ -420,8 +424,8 @@ struct TabletProjectHome: View {
   }
 
   private var editors: some View {
-    Menu("Editors") {
-      ForEach(["Overworld","Dungeon","Graphics","Room palette","Sprites","Dialogue","Plan Art","Map squares"],id:\.self) { item in
+    Menu("More") {
+      ForEach(["Room palette","Sprites","Dialogue","Plan Art","Map squares"],id:\.self) { item in
         Button(item) { open(item) }
       }
     }.controlSize(.large).buttonStyle(.bordered)

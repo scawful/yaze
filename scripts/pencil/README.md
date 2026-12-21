@@ -62,11 +62,30 @@ The job serves only POST /v1/<page>/world. It needs a paired project binding,
 the local decoder, the original page metadata, a private project context
 template and installed z3ed. It checks the saved ROM and reads a private copy.
 The tablet receives page cells, derived art, native area membership, entity markers and selected map properties. Offline terrain changes stage
-as review proposals under sync/<page>/review. They never write the project.
+as the current proposal under sync/<page>/review/terrain.json. A successful
+sync after Undo replaces or withdraws that proposal and archives previous
+terrain packets in sync/<page>/history. Other review types stay separate.
+These proposals never write the project.
 Both sides retain conflicting edits. Tile graphics changes with outstanding
 local edits require review. Switching off sync in the canvas keeps edits local.
 
 Run python3 scripts/pencil/test_world_sync.py for offline merge and replay tests.
+
+### Dungeon and Graphics review
+
+Open Dungeon or Graphics directly from Home. Save the construction draft or
+the standalone sheet on iPad, then choose **Send to Mac for review** with
+Sync enabled. For a protected sheet, **Edit Variation A** opens a separate
+drawing. A study stays separate from the source even after sending.
+
+Both sides need the updated app and helper. The receipt identifies a folder
+inside the pairing directory at `sync/editor-review/<receipt>/`. Open
+`preview.png` for the saved sheet above the drawing in grayscale, or the
+saved room with old origins in red and proposed origins in cyan. The
+placement diagram does not render changed object extents. The accompanying
+`review.json` retains the revision, source and proposed data. Each deliberate
+send creates a snapshot. Retrying identical content returns the same receipt.
+The Mac helper does not apply these snapshots to the game or desktop editor.
 
 ### Area editing
 
