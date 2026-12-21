@@ -17,6 +17,7 @@
 #include "app/gfx/resource/arena.h"
 #include "core/features.h"
 #include "core/project.h"
+#include "expanded_guard_fixture.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "mocks/mock_rom.h"
@@ -2138,6 +2139,55 @@ TEST(DungeonEditorV2RomSafetyTest, SaveRejectsDirtyRoomHeadersWhenDisabled) {
   EXPECT_EQ(reloaded_room.palette(), 0x03);
   EXPECT_EQ(reloaded_room.blockset(), 0x04);
   EXPECT_EQ(reloaded_room.message_id(), 0x1111);
+}
+
+// The Oracle project ROM: split room tables, original room loaders.
+TEST(DungeonEditorV2RomSafetyTest,
+     SplitTableHeadersSaveInProjectRomButNotCompiledOrSharedOnes) {
+  DungeonSaveFlagsGuard guard;
+  ConfigureHeaderOnlySave();
+  enum Case { kProject, kCompiled, kShared };
+  for (const Case kind : {kProject, kCompiled, kShared}) {
+    SCOPED_TRACE(kind);
+    std::vector<uint8_t> data(0x200000, 0);
+    ASSERT_NO_FATAL_FAILURE(test_fixture::SetExpandedGuardLayout(data));
+    const auto write = [&](size_t pc, std::initializer_list<uint8_t> bytes) {
+      std::copy(bytes.begin(), bytes.end(), data.begin() + pc);
+    };
+    write(0xB5DC, {0xBF, 0x00, 0x80, 0x22});
+    write(0x874B, {0xBF, 0x00, 0x80, 0x1F});
+    write(0xB6CB, {0xBF, 0xC0, 0x83, 0x1F});
+    data[0xB5E7] = 0x22;
+    // $22:8000 table: rooms 0-2 at $22:C000, $22:C020, $22:C040.
+    write(0x110000, {0x00, 0xC0, 0x20, 0xC0, 0x40, 0xC0});
+    if (kind == kCompiled)
+      data[0xB5DC] = 0x22;  // JSL to the split loader
+    if (kind == kShared)
+      data[0x110004] = 0x20;
+    Rom rom;
+    ASSERT_TRUE(rom.LoadFromData(data).ok());
+    auto editor = std::make_unique<DungeonEditorV2>(&rom);
+    auto& room = editor->rooms()[1];
+    room.SetLoaded(true);
+    room.SetPalette(0x2A);
+    const auto before = rom.vector();
+
+    const auto status = editor->SaveRoom(1);
+
+    if (kind == kProject) {
+      ASSERT_TRUE(status.ok()) << status;
+      EXPECT_FALSE(room.header_dirty());
+      EXPECT_EQ(rom.vector()[kRoom1HeaderPc + 1], 0x2A);
+      for (const int other : {kRoom0HeaderPc, kRoom2HeaderPc})
+        EXPECT_TRUE(std::equal(before.begin() + other,
+                               before.begin() + other + 14,
+                               rom.vector().begin() + other));
+    } else {
+      EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition) << status;
+      EXPECT_TRUE(room.header_dirty());
+      EXPECT_EQ(rom.vector(), before);
+    }
+  }
 }
 
 TEST(DungeonEditorV2RomSafetyTest,
