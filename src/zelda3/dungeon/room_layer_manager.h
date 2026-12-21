@@ -584,7 +584,7 @@ class RoomLayerManager {
    * @param output Output bitmap to receive composited result (512x512)
    *
    * @see ApplySDLPaletteToBitmap() for the palette extraction implementation
-   * @see docs/internal/agents/composite-layer-system.md for full documentation
+   * @see removed composite-layer-system.md (git history) for full documentation
    */
   void CompositeToOutput(Room& room, gfx::Bitmap& output) const;
 

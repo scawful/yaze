@@ -18,7 +18,7 @@ namespace yaze::cli::handlers {
 //   track rail objects; treated as a structural failure.
 //
 // Output: one JSON object with ok/status/checks fields.
-// See docs/internal/agents/rom-safety-guardrails.md for pass/fail semantics.
+// Pass/fail semantics: OracleSmokeCheckCommandHandler::Execute (.cc).
 class OracleSmokeCheckCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "oracle-smoke-check"; }

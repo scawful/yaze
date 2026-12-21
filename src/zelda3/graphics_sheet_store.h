@@ -28,7 +28,7 @@ namespace zelda3 {
  * one process-wide counter, so two stores never hand out the same number
  * for different pixels (a copied store keeps the numbers it copied). Writes through the
  * `graphics_buffer` alias bypass the revisions; see
- * docs/internal/agents/graphics-sheet-store-proposal-2026-09-26.md for the
+ * the removed graphics-sheet-store proposal (git history) for the
  * migration that moves writers onto the store.
  */
 class GraphicsSheetStore {
