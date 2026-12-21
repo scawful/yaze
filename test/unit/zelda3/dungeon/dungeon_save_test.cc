@@ -5350,12 +5350,15 @@ TEST(ExpandedEntranceLayoutTest, OracleAndVanillaSaveAsFreshReopen) {
                                      : EntranceLayoutKind::kLegacy);
     if (expanded) {
       RoomEntrance e29(&rom, 0x29), e2d(&rom, 0x2D);
-      EXPECT_EQ(e29.blockset_, 1);
+      // The approved room art can change. Read the game loader's expanded
+      // byte directly so this still catches a fallback to the legacy table.
+      const auto blockset29 = original[0x79600 + 0x29];
+      EXPECT_EQ(e29.blockset_, blockset29);
       EXPECT_EQ(e29.room_, 0x90);
       EXPECT_EQ(e2d.blockset_, 0x0D);
       EXPECT_EQ(rom.data()[0x15381 + 0x29], 9);
       const auto defaults = ComputeRoomDefaultEntrances(rom);
-      EXPECT_EQ(defaults[0x90].main_blockset, 1);
+      EXPECT_EQ(defaults[0x90].main_blockset, blockset29);
     }
     for (int id = 0; id < 0x85; ++id) {
       RoomEntrance e(&rom, id);

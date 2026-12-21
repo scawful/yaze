@@ -712,6 +712,10 @@ std::string Tile16RangePasteBlocker(int count, int dest, bool has_display_order,
 }
 
 std::string OverworldCanvasRenderer::Tile16ScopeLabel() const {
+  if (editor_->bg_active_)
+    return tile16_scope_ == Tile16UsageScope::kCurrentArea
+               ? tr("This subscreen")
+               : tr("Subscreen maps");
   switch (tile16_scope_) {
     case Tile16UsageScope::kAllMaps:
       return tr("All maps");
@@ -811,27 +815,41 @@ void OverworldCanvasRenderer::RefreshTile16Order(bool grid_hovered) {
   }
 
   std::vector<int> counts(zelda3::kNumTile16Individual, 0);
-  for (const int map_id : Tile16ScopeMaps()) {
-    if (editor_->IsProjectTerrainMap(map_id) &&
-        editor_->lyra_canvas_.document() != nullptr) {
-      const int index = map_id - core::LyraTerrainDocument::kFirstMap;
-      if (index >= 0 && index < core::LyraTerrainDocument::kMapCount) {
-        for (uint16_t tile : editor_->lyra_canvas_.document()->maps()[index]) {
-          if (tile < counts.size()) {
-            counts[tile]++;
+  if (editor_->bg_active_) {
+    const auto& doc = *editor_->overlays_;
+    const auto& grid = doc.grid();
+    for (int i = 0; i < grid.count; ++i) {
+      const int slot = grid.slots[i];
+      if (tile16_scope_ == Tile16UsageScope::kCurrentArea &&
+          slot != doc.index())
+        continue;
+      for (auto tile : doc.PageAt(slot)->tiles)
+        if (tile < counts.size())
+          ++counts[tile];
+    }
+  } else
+    for (const int map_id : Tile16ScopeMaps()) {
+      if (editor_->IsProjectTerrainMap(map_id) &&
+          editor_->lyra_canvas_.document() != nullptr) {
+        const int index = map_id - core::LyraTerrainDocument::kFirstMap;
+        if (index >= 0 && index < core::LyraTerrainDocument::kMapCount) {
+          for (uint16_t tile :
+               editor_->lyra_canvas_.document()->maps()[index]) {
+            if (tile < counts.size()) {
+              counts[tile]++;
+            }
           }
         }
+        continue;
       }
-      continue;
+      if (map_id <
+          static_cast<int>(editor_->overworld_.overworld_maps().size())) {
+        zelda3::AccumulateTile16MapUsage(
+            editor_->overworld_.GetMapTiles(
+                OverworldCanvasLayout::ClampedWorldForMap(map_id)),
+            OverworldCanvasLayout::LocalIndex(map_id), &counts);
+      }
     }
-    if (map_id <
-        static_cast<int>(editor_->overworld_.overworld_maps().size())) {
-      zelda3::AccumulateTile16MapUsage(
-          editor_->overworld_.GetMapTiles(
-              OverworldCanvasLayout::ClampedWorldForMap(map_id)),
-          OverworldCanvasLayout::LocalIndex(map_id), &counts);
-    }
-  }
   tile16_last_count_time_ = now;
   tile16_counted_world_ = editor_->current_world_;
   tile16_counted_parent_ = current_parent;
@@ -1044,7 +1062,8 @@ void OverworldCanvasRenderer::DrawTile16ViewControls() {
       tile16_only_unused_ = false;
       tile16_order_dirty_ = true;
     }
-    scope_radio(tr("Current world"), Tile16UsageScope::kCurrentWorld);
+    if (!editor_->bg_active_)
+      scope_radio(tr("Current world"), Tile16UsageScope::kCurrentWorld);
     scope_radio(tr("Current area"), Tile16UsageScope::kCurrentArea);
     if (ImGui::Checkbox(tr("Hide unused tiles"), &tile16_hide_unused_)) {
       if (tile16_hide_unused_) {
@@ -1062,7 +1081,8 @@ void OverworldCanvasRenderer::DrawTile16ViewControls() {
     }
     gui::AutoRegisterLastItem("checkbox", "tile16_only_unused");
     ImGui::Separator();
-    DrawTile16AreaPicker();
+    if (!editor_->bg_active_)
+      DrawTile16AreaPicker();
     ImGui::EndPopup();
   }
 }

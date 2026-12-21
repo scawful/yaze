@@ -244,6 +244,10 @@ void OverworldCanvasRenderer::DrawOverworldCanvas(bool show_tools) {
     }
   }
 
+  if (!show_tools && editor_->MinishActive()) {
+    editor_->DrawMinishCanvas();
+    return;
+  }
   // Keep appearance edits beside the canvas, using the same undo/refresh path
   // as the full Map Properties panel.
   if (show_tools && !lyra_preview && editor_->rom_ != nullptr &&

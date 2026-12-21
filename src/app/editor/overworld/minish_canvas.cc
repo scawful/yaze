@@ -69,6 +69,10 @@ void OverworldEditor::EnterMinish(bool bg) {
   minish_canvas_.GetConfig().is_draggable = false;
   minish_status_ = absl::OkStatus();
   if (bg) {
+    // A dormant host can have changed palette, bank or tile definitions
+    // while another surface was active. Resolve each once on re-entry.
+    for (auto& atlas : overlay_atlases_)
+      atlas.source = -1;
     if (!overlays_) {
       overlays_ = std::make_unique<MinishTerrain>();
       minish_status_ =
@@ -242,21 +246,24 @@ absl::Status OverworldEditor::RefreshOverlayAtlas(int slot) {
   // Read the overlay's own Map32 stream. The host supplies only a palette
   // and a graphics bank, including resident Cove and Lyra overrides.
   atlas.host = OverlayHostFor(slot, current_map_);
-  RETURN_IF_ERROR(refresh(atlas.host));
   const auto binding = overworld_.SubscreenBinding(atlas.host);
   const int source_id =
       binding.graphics_source >= 0 &&
               overlays_->Canonical(int(binding.overlay_id) - 0x90) == slot
           ? binding.graphics_source
           : atlas.host;
-  if (source_id != atlas.host)
-    RETURN_IF_ERROR(refresh(source_id));
+  // The normal terrain LRU holds eight built maps. An overlay atlas owns its
+  // pixels independently. Requiring all nine hosts to stay built evicts a
+  // different one every frame and retires textures before they can be drawn.
   const auto* source = overworld_.overworld_map(source_id);
+  if (source && atlas.source == source_id && atlas.tiles.is_active() &&
+      atlas.serial == source->bitmap_serial() &&
+      (!source->is_built() || !source->SourceSheetsChanged()))
+    return absl::OkStatus();
+  RETURN_IF_ERROR(refresh(source_id));
+  source = overworld_.overworld_map(source_id);
   if (!source || source->current_tile16_blockset().size() != 128 * 8192)
     return absl::FailedPreconditionError("Subscreen graphics unavailable");
-  if (atlas.source == source_id && atlas.serial == source->bitmap_serial() &&
-      atlas.tiles.is_active())
-    return absl::OkStatus();
 
   auto palette = source->current_palette();
   for (size_t i = 0; i < palette.size(); ++i)
@@ -311,7 +318,7 @@ void OverworldEditor::DrawMinishProperties() {
     if (atlas.source >= 0)
       ImGui::TextDisabled("Graphics $%02X", atlas.source);
     ImGui::TextWrapped(
-        "Painting changes the shared layout. Host terrain stays intact.");
+        "Save keeps a project draft. These shared tiles leave terrain intact.");
     return;
   }
   ImGui::Text("Minish World  $%02X", minish_->map_id());
