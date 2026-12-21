@@ -455,6 +455,10 @@ struct Picker {
         Cancel();
       ImGui::SameLine();
       ImGui::Text("X %d  Y %d", brush.x, brush.y);
+      ImGui::TextWrapped(moving >= 0
+                             ? "Click to move this reference."
+                             : "Click once to place this reference. Save plan "
+                               "keeps it separate from room objects.");
     }
     if (!load_error.empty())
       ImGui::TextWrapped("%s", load_error.c_str());

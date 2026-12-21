@@ -296,95 +296,186 @@ void ExpandedAreaInspectorPanel::DrawAreaPropertiesSection(
     }
   };
 
+  const float prop_col_w = std::max(gui::ScaledPx(132.0f),
+                                    ImGui::CalcTextSize("Animated Graphics").x +
+                                        ImGui::GetStyle().CellPadding.x * 2.0f +
+                                        gui::ScaledPx(12.0f));
+  const auto label_with_tip = [](const char* label, const char* tip) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    if (tip && ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tip);
+    }
+  };
+
   ImGui::Spacing();
-  if (ImGui::BeginTable("##ExpandedAreaProps", 2,
-                        ImGuiTableFlags_SizingStretchProp)) {
-    const float prop_col_w = std::max(
-        gui::ScaledPx(132.0f), ImGui::CalcTextSize("Main Palette").x +
-                                   ImGui::GetStyle().CellPadding.x * 2.0f +
-                                   gui::ScaledPx(12.0f));
-    ImGui::TableSetupColumn("Prop", ImGuiTableColumnFlags_WidthFixed,
-                            prop_col_w);
-    ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+  if (ImGui::CollapsingHeader("Map", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::BeginTable("##ExpandedAreaMapProps", 2,
+                          ImGuiTableFlags_SizingStretchProp)) {
+      ImGui::TableSetupColumn("Prop", ImGuiTableColumnFlags_WidthFixed,
+                              prop_col_w);
+      ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
 
-    // Main Palette (supports extended >= $06 palettes).
-    ImGui::TableNextRow();
-    ImGui::TableSetColumnIndex(0);
-    ImGui::TextUnformatted("Main Palette");
-    ImGui::TableSetColumnIndex(1);
-    int main_pal = static_cast<int>(map->main_palette());
-    ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::InputInt("##MainPal", &main_pal, 1, 4)) {
-      main_pal = std::clamp(main_pal, 0, 255);
-      apply_edit(OverworldPropertyField::kMainPalette, main_pal,
-                 "Main Palette");
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      label_with_tip("World / Screen",
+                     "Overworld world segment and current screen ID.");
+      ImGui::TableSetColumnIndex(1);
+      ImGui::Text("%s · $%02X", WorldLabel(map_id), map_id);
+
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      label_with_tip(
+          "Parent Area",
+          "Multi-screen areas inherit graphics, palette, and layout from "
+          "their parent screen.");
+      ImGui::TableSetColumnIndex(1);
+      if (is_child) {
+        ImGui::Text("$%02X (child)", parent_id);
+      } else {
+        ImGui::Text("$%02X (root)", parent_id);
+      }
+
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      label_with_tip(
+          "Area Size",
+          "Controls screen footprint: Small (1x1), Large (2x2), Wide (2x1), "
+          "or Tall (1x2). Wide/Tall require ZSCustomOverworld v3+.");
+      ImGui::TableSetColumnIndex(1);
+      int area_size = static_cast<int>(map->area_size());
+      ImGui::SetNextItemWidth(-1.0f);
+      if (ImGui::Combo("##AreaSize", &area_size, kAreaSizeLabels, 4)) {
+        apply_edit(OverworldPropertyField::kAreaSize, area_size, "Area Size");
+      }
+
+      ImGui::EndTable();
     }
+  }
 
-    // Area Palette Set.
-    ImGui::TableNextRow();
-    ImGui::TableSetColumnIndex(0);
-    ImGui::TextUnformatted("Area Palette");
-    ImGui::TableSetColumnIndex(1);
-    int area_pal = static_cast<int>(map->area_palette());
-    ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::InputInt("##AreaPal", &area_pal, 1, 4)) {
-      area_pal = std::clamp(area_pal, 0, 255);
-      apply_edit(OverworldPropertyField::kAreaPalette, area_pal,
-                 "Area Palette");
+  if (ImGui::CollapsingHeader("Graphics & Palette",
+                              ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::BeginTable("##ExpandedAreaGfxProps", 2,
+                          ImGuiTableFlags_SizingStretchProp)) {
+      ImGui::TableSetupColumn("Prop", ImGuiTableColumnFlags_WidthFixed,
+                              prop_col_w);
+      ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      label_with_tip(
+          "Main Palette",
+          "Shared world palette bank (supports extended Oracle banks >= 6). "
+          "Controls base grass, water, and cliff ramps.");
+      ImGui::TableSetColumnIndex(1);
+      int main_pal = static_cast<int>(map->main_palette());
+      ImGui::SetNextItemWidth(-1.0f);
+      if (ImGui::InputInt("##MainPal", &main_pal, 1, 4)) {
+        main_pal = std::clamp(main_pal, 0, 255);
+        apply_edit(OverworldPropertyField::kMainPalette, main_pal,
+                   "Main Palette");
+      }
+
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      label_with_tip(
+          "Area Palette",
+          "Aux palette set for trees, roofs, rocks, and regional accents.");
+      ImGui::TableSetColumnIndex(1);
+      int area_pal = static_cast<int>(map->area_palette());
+      ImGui::SetNextItemWidth(-1.0f);
+      if (ImGui::InputInt("##AreaPal", &area_pal, 1, 4)) {
+        area_pal = std::clamp(area_pal, 0, 255);
+        apply_edit(OverworldPropertyField::kAreaPalette, area_pal,
+                   "Area Palette");
+      }
+
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      label_with_tip(
+          "Area Graphics",
+          "Overworld GFX group loaded for this area's terrain sheets.");
+      ImGui::TableSetColumnIndex(1);
+      int area_gfx = static_cast<int>(map->area_graphics());
+      ImGui::SetNextItemWidth(-1.0f);
+      if (ImGui::InputInt("##AreaGfx", &area_gfx, 1, 4)) {
+        area_gfx = std::clamp(area_gfx, 0, 255);
+        apply_edit(OverworldPropertyField::kAreaGraphics, area_gfx,
+                   "Area Graphics");
+      }
+
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      label_with_tip(
+          "Animated Graphics",
+          "Animated tile sheet (water, flowers, waterfalls). Requires "
+          "ZSCustomOverworld v3+.");
+      ImGui::TableSetColumnIndex(1);
+      int anim_gfx = static_cast<int>(map->animated_gfx());
+      ImGui::SetNextItemWidth(-1.0f);
+      if (ImGui::InputInt("##AnimGfx", &anim_gfx, 1, 4)) {
+        anim_gfx = std::clamp(anim_gfx, 0, 255);
+        apply_edit(OverworldPropertyField::kAnimatedGraphics, anim_gfx,
+                   "Animated Graphics");
+      }
+
+      ImGui::EndTable();
     }
+  }
 
-    // Area Graphics Group.
-    ImGui::TableNextRow();
-    ImGui::TableSetColumnIndex(0);
-    ImGui::TextUnformatted("Area Graphics");
-    ImGui::TableSetColumnIndex(1);
-    int area_gfx = static_cast<int>(map->area_graphics());
-    ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::InputInt("##AreaGfx", &area_gfx, 1, 4)) {
-      area_gfx = std::clamp(area_gfx, 0, 255);
-      apply_edit(OverworldPropertyField::kAreaGraphics, area_gfx,
-                 "Area Graphics");
+  const int cur_overlay_id = static_cast<int>(map->subscreen_overlay());
+  const std::string subscreen_hdr =
+      cur_overlay_id == 0xFF
+          ? "Subscreen & Overlays (None)###SubscreenOverlaySection"
+          : absl::StrFormat(
+                "Subscreen & Overlays ($%02X)###SubscreenOverlaySection",
+                cur_overlay_id);
+  if (ImGui::TreeNode(subscreen_hdr.c_str())) {
+    if (ImGui::BeginTable("##ExpandedAreaOverlayProps", 2,
+                          ImGuiTableFlags_SizingStretchProp)) {
+      ImGui::TableSetupColumn("Prop", ImGuiTableColumnFlags_WidthFixed,
+                              prop_col_w);
+      ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      label_with_tip("Overlay Map ID",
+                     "Special area map ($80-$9F) drawn behind or over terrain "
+                     "(hex; $FF disables the layer).");
+      ImGui::TableSetColumnIndex(1);
+      int overlay_id = cur_overlay_id;
+      ImGui::SetNextItemWidth(-1.0f);
+      if (ImGui::InputInt("##SubscreenOv", &overlay_id, 1, 16,
+                          ImGuiInputTextFlags_CharsHexadecimal)) {
+        overlay_id = std::clamp(overlay_id, 0, 0xFF);
+        apply_edit(OverworldPropertyField::kSubscreenOverlay, overlay_id,
+                   "Subscreen Overlay");
+      }
+
+      ImGui::EndTable();
     }
+    ImGui::TreePop();
+  }
 
-    // Animated GFX.
-    ImGui::TableNextRow();
-    ImGui::TableSetColumnIndex(0);
-    ImGui::TextUnformatted("Animated GFX");
-    ImGui::TableSetColumnIndex(1);
-    int anim_gfx = static_cast<int>(map->animated_gfx());
-    ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::InputInt("##AnimGfx", &anim_gfx, 1, 4)) {
-      anim_gfx = std::clamp(anim_gfx, 0, 255);
-      apply_edit(OverworldPropertyField::kAnimatedGraphics, anim_gfx,
-                 "Animated GFX");
+  if (ImGui::TreeNode("Advanced / Flags")) {
+    if (ImGui::BeginTable("##ExpandedAreaAdvProps", 2,
+                          ImGuiTableFlags_SizingStretchProp)) {
+      ImGui::TableSetupColumn("Prop", ImGuiTableColumnFlags_WidthFixed,
+                              prop_col_w);
+      ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      label_with_tip(
+          "Native Flags",
+          "OOSOW192 per-screen appearance flags (read-only readout; edit in "
+          "Map Properties).");
+      ImGui::TableSetColumnIndex(1);
+      ImGui::Text("$%02X", map->native_appearance_flags());
+
+      ImGui::EndTable();
     }
-
-    // Subscreen Overlay ($0000..$00FF; $00FF = None).
-    ImGui::TableNextRow();
-    ImGui::TableSetColumnIndex(0);
-    ImGui::TextUnformatted("Subscreen Overlay");
-    ImGui::TableSetColumnIndex(1);
-    int overlay_id = static_cast<int>(map->subscreen_overlay());
-    ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::InputInt("##SubscreenOv", &overlay_id, 1, 16,
-                        ImGuiInputTextFlags_CharsHexadecimal)) {
-      overlay_id = std::clamp(overlay_id, 0, 0xFF);
-      apply_edit(OverworldPropertyField::kSubscreenOverlay, overlay_id,
-                 "Subscreen Overlay");
-    }
-
-    // Area Size.
-    ImGui::TableNextRow();
-    ImGui::TableSetColumnIndex(0);
-    ImGui::TextUnformatted("Area Size");
-    ImGui::TableSetColumnIndex(1);
-    int area_size = static_cast<int>(map->area_size());
-    ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::Combo("##AreaSize", &area_size, kAreaSizeLabels, 4)) {
-      apply_edit(OverworldPropertyField::kAreaSize, area_size, "Area Size");
-    }
-
-    ImGui::EndTable();
+    ImGui::TreePop();
   }
 }
 
@@ -409,34 +500,49 @@ void ExpandedAreaInspectorPanel::DrawCollisionAuditSection(
     overlay->InvalidateCache();
   }
 
-  bool cur_only = overlay->current_map_only();
-  if (ImGui::Checkbox("Current Map Only", &cur_only)) {
-    overlay->set_current_map_only(cur_only);
-  }
-  ImGui::SameLine();
-  bool show_heat = overlay->show_heatmap();
-  if (ImGui::Checkbox("Heatmap", &show_heat)) {
-    overlay->set_show_heatmap(show_heat);
-  }
-  ImGui::SameLine();
-  bool show_st = overlay->show_stairs_highlight();
-  if (ImGui::Checkbox("Stairs $22", &show_st)) {
-    overlay->set_show_stairs_highlight(show_st);
-  }
+  if (ImGui::BeginTable("##CollisionOverlayToggles", 3,
+                        ImGuiTableFlags_SizingStretchSame)) {
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    bool cur_only = overlay->current_map_only();
+    if (ImGui::Checkbox("Current Map", &cur_only)) {
+      overlay->set_current_map_only(cur_only);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Limit the collision overlay to the selected map.");
+    }
+    ImGui::TableSetColumnIndex(1);
+    bool show_heat = overlay->show_heatmap();
+    if (ImGui::Checkbox("Heatmap", &show_heat)) {
+      overlay->set_show_heatmap(show_heat);
+    }
+    ImGui::TableSetColumnIndex(2);
+    bool show_st = overlay->show_stairs_highlight();
+    if (ImGui::Checkbox("Stairs $22", &show_st)) {
+      overlay->set_show_stairs_highlight(show_st);
+    }
 
-  bool show_413 = overlay->show_record413_markers();
-  if (ImGui::Checkbox("record413", &show_413)) {
-    overlay->set_show_record413_markers(show_413);
-  }
-  ImGui::SameLine();
-  bool show_seams = overlay->show_seam_mismatches();
-  if (ImGui::Checkbox("Seams", &show_seams)) {
-    overlay->set_show_seam_mismatches(show_seams);
-  }
-  ImGui::SameLine();
-  bool show_ep = overlay->show_endpoint_pins();
-  if (ImGui::Checkbox("Entrances", &show_ep)) {
-    overlay->set_show_endpoint_pins(show_ep);
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    bool show_413 = overlay->show_record413_markers();
+    if (ImGui::Checkbox("record413", &show_413)) {
+      overlay->set_show_record413_markers(show_413);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Highlight tiles with page-local collision semantic overrides.");
+    }
+    ImGui::TableSetColumnIndex(1);
+    bool show_seams = overlay->show_seam_mismatches();
+    if (ImGui::Checkbox("Seams", &show_seams)) {
+      overlay->set_show_seam_mismatches(show_seams);
+    }
+    ImGui::TableSetColumnIndex(2);
+    bool show_ep = overlay->show_endpoint_pins();
+    if (ImGui::Checkbox("Entrances", &show_ep)) {
+      overlay->set_show_endpoint_pins(show_ep);
+    }
+    ImGui::EndTable();
   }
 
   float opacity = overlay->opacity();

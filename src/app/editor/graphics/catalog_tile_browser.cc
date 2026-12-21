@@ -599,7 +599,8 @@ void DrawPlacementReview(CatalogTileBrowserState& browser,
 enum class CatalogUse { kGraphics, kPlan };
 
 void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
-                      CatalogUse use) {
+                      CatalogUse use,
+                      gui::CatalogArtDragPayload* picked = nullptr) {
   const bool planning = use == CatalogUse::kPlan;
   if (!browser.asset_preview)
     return;
@@ -666,7 +667,9 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
     return;
   const auto& active_image = *browser.asset_preview;
 
-  ImGui::TextWrapped("Drag an 8-pixel rectangle, or select the whole asset.");
+  ImGui::TextWrapped(
+      picked ? "Select a crop, then click or drag on the map."
+             : "Drag an 8-pixel rectangle, or select the whole asset.");
   // Fit inside the bordered child. Draw and pick with the same number
   // of backing pixels per source pixel, independent of GUI font scale.
   const auto& style = ImGui::GetStyle();
@@ -873,6 +876,8 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
       CancelCatalogArtPreview(browser);
     }
   }
+  const bool picked_crop =
+      crop_released && browser.art_drag_x >= 0 && !ImGui::GetIO().KeyAlt;
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
     browser.art_drag_x = browser.art_drag_y = -1;
   draw->AddRect(
@@ -887,13 +892,33 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
         ICON_MD_DRAG_INDICATOR " Drag %dx%d Crop (%dbpp)##CatalogCropDrag",
         selected.width, selected.height, active_image.bpp);
     if (can_drag) {
-      ImGui::Button(drag_label.c_str());
+      const bool clicked = ImGui::Button(
+          picked ? absl::StrFormat("Brush %dx%d##CatalogCropDrag",
+                                   selected.width, selected.height)
+                       .c_str()
+                 : drag_label.c_str());
+      if (picked && (picked_crop || clicked) && !ImGui::GetDragDropPayload()) {
+        const auto& key = src->asset_id.empty() ? src->id : src->asset_id;
+        std::copy(browser.loaded_path.begin(), browser.loaded_path.end(),
+                  picked->catalog_path);
+        std::copy(key.begin(), key.end(), picked->source_id);
+        picked->x = selected.x;
+        picked->y = selected.y;
+        picked->width = selected.width;
+        picked->height = selected.height;
+        picked->bpp = active_image.bpp;
+        picked->browser_state = &browser;
+      }
       gui::AutoRegisterLastItem("button", "Drag catalog crop");
       publish_crop();
-      HOVER_HINT(
-          "Drag to the map with Plan Art on to sketch. Also accepts Pixel "
-          "Editor and Object Composite. Alt-drag the preview for the same "
-          "crop.");
+      if (picked) {
+        ImGui::SetItemTooltip(
+            "Use this crop as a brush, or drag it onto the map.");
+      } else
+        HOVER_HINT(
+            "Drag to the map with Plan Art on to sketch. Also accepts Pixel "
+            "Editor and Object Composite. Alt-drag the preview for the same "
+            "crop.");
     } else {
       ImGui::TextWrapped(
           "%s", identity_ok
@@ -2629,6 +2654,13 @@ bool OpenPlanningSelection(const CatalogTileBrowserState& from,
 }
 
 void DrawPlanningCatalog(CatalogTileBrowserState& browser) {
+  DrawPlanningCatalog(browser, nullptr);
+}
+
+void DrawPlanningCatalog(CatalogTileBrowserState& browser,
+                         gui::CatalogArtDragPayload* picked) {
+  if (picked)
+    *picked = {};
   gui::AutoWidgetScope widgets("Overworld/Art Catalog");
   if (!browser.default_attempted) {
     browser.default_attempted = true;
@@ -2682,7 +2714,7 @@ void DrawPlanningCatalog(CatalogTileBrowserState& browser) {
                     ? Bgr555Color(image.palette[i])
                     : PackRgbaU32(level, level, level, 255);
   }
-  DrawLogicalAsset(browser, colors, CatalogUse::kPlan);
+  DrawLogicalAsset(browser, colors, CatalogUse::kPlan, picked);
 }
 
 void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,

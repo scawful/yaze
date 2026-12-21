@@ -540,7 +540,7 @@ TEST_F(LyraTerrainOpenTest, PendingPropertiesRefuseReplacementBeforeLoading) {
 
   EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
   EXPECT_EQ(status.message(),
-            "Save the current Lyra terrain draft before replacing it");
+            "Save the current Special World terrain draft before replacing it");
   EXPECT_EQ(canvas_.document(), document_.get());
   EXPECT_EQ(canvas_.document()->Serialize(), document_before);
   EXPECT_EQ(project_.lyra_terrain_file, reference_before);
@@ -562,7 +562,7 @@ TEST_F(LyraTerrainOpenTest, PaintedDraftRefusesReplacementBeforeLoading) {
 
   EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
   EXPECT_EQ(status.message(),
-            "Save the current Lyra terrain draft before replacing it");
+            "Save the current Special World terrain draft before replacing it");
   EXPECT_EQ(canvas_.document(), document_.get());
   EXPECT_EQ(canvas_.document()->Serialize(), document_before);
   EXPECT_EQ(project_.lyra_terrain_file, reference_before);

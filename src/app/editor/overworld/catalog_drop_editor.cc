@@ -402,6 +402,11 @@ struct CatalogSketch {
   std::unordered_map<std::string, bool> trusted_catalogs;
   uint64_t catalog_generation = 0;
   std::unordered_map<std::string, Sprite> cache;
+  // A crop is a tool until the first stroke. It has no saved layer or ID.
+  std::optional<Item> picked_crop;
+  const Item* PaintSource() const {
+    return repeat && picked_crop ? &*picked_crop : Selected();
+  }
   std::string selected, notice;
   bool show_catalog = false;
   std::shared_ptr<CatalogTileBrowserState> catalog;
@@ -852,6 +857,7 @@ struct CatalogSketch {
       for (const auto& stamp : change.stroke)
         cache[stamp.id] = *replay;
     }
+    picked_crop.reset();
     store = std::move(next);
     selected = change.after ? change.after->id : "";
     if (!change.stroke.empty()) {
@@ -1118,7 +1124,7 @@ absl::Status OverworldEditor::SketchAt(const gui::CatalogArtDragPayload& a,
       IsProjectTerrainMap(target.map_id))
     return absl::FailedPreconditionError("Choose a physical Tile16 page");
   CatalogSketch::Item p;
-  const auto* previous = s.Selected();
+  const auto* previous = s.PaintSource();
   if (moving && !previous)
     return absl::FailedPreconditionError("Select a sketch");
   if (moving && previous->state != "pending")
@@ -1349,8 +1355,51 @@ bool OverworldEditor::DrawScratchCatalog() {
     }
   }
   // Keep Back to Scratch reachable even while the crop is scrolled.
-  if (ImGui::BeginChild("##PlanningCatalogBody", ImVec2(0, 0)))
-    DrawPlanningCatalog(*s->catalog);
+  if (ImGui::BeginChild("##PlanningCatalogBody", ImVec2(0, 0))) {
+    gui::CatalogArtDragPayload pick{};
+    const bool paint =
+        !s->surface && s->ready && !s->unsaved_stroke && !s->pending_review;
+    DrawPlanningCatalog(*s->catalog, paint ? &pick : nullptr);
+    if (pick.browser_state) {
+      s->brush.reset();
+      s->repeat = s->move = false;
+      s->picked_crop.reset();
+      s->selected.clear();
+      s->cache.erase("");
+      auto arm = [&]() -> absl::Status {
+        if (pick.width <= 0 || pick.height <= 0 || pick.width > 512 ||
+            pick.height > 512)
+          return absl::InvalidArgumentError("Select a crop that fits one map.");
+        CatalogSketch::Item p;
+        p.asset_id = pick.source_id;
+        p.catalog_path = pick.catalog_path;
+        p.src_x = pick.x;
+        p.src_y = pick.y;
+        p.src_w = pick.width;
+        p.src_h = pick.height;
+        p.width = (pick.width + 15) / 16;
+        p.height = (pick.height + 15) / 16;
+        p.bpp = pick.bpp;
+        auto sprite = s->Resolve(p, false, &pick);
+        if (!sprite.ok())
+          return sprite.status();
+        std::error_code ec;
+        const auto file = std::filesystem::canonical(p.catalog_path, ec);
+        if (ec)
+          return absl::NotFoundError("Reopen the catalog to paint.");
+        s->trusted_catalogs[file.string()] = true;
+        p.asset_sha256 = sprite->digest;
+        s->cache[p.id] = std::move(*sprite);
+        s->picked_crop = std::move(p);
+        s->visible = s->repeat = true;
+        return absl::OkStatus();
+      };
+      auto result = arm();
+      s->catalog->status = result.ok() ? "" : std::string(result.message());
+      s->notice = result.ok() ? "Click or drag on the map to sketch."
+                              : s->catalog->status;
+    }
+  }
   ImGui::EndChild();
   return true;
 }
@@ -1557,6 +1606,7 @@ void OverworldEditor::DrawArtPlanTools(const plan_art::Surface* target,
     holder->paused_for_terrain = false;
     holder->enabled = on;
     holder->brush.reset();
+    holder->picked_crop.reset();
     holder->repeat = holder->move = false;
   }
   if (!on) {
@@ -1571,7 +1621,8 @@ void OverworldEditor::DrawArtPlanTools(const plan_art::Surface* target,
     return;
   }
   if (changed || browse) {
-    s.show_catalog = browse;
+    s.show_catalog = browse || (on && !target && s.ready && !s.unsaved_stroke &&
+                                s.store.placements().empty());
     auto* wm = dependencies_.window_manager;
     if (wm && wm->OpenWindow("overworld.scratch")) {
       const auto title = wm->GetWorkspaceWindowName(wm->GetActiveSessionId(),
@@ -1625,6 +1676,7 @@ void OverworldEditor::DrawArtPlanTools(const plan_art::Surface* target,
       catalog_drop_.stroke_copies.erase(s.draft_key);
       s.unsaved_stroke.reset();
       s.ready = true;
+      s.picked_crop.reset();
       s.repeat = s.move = false;
       s.brush.reset();
       s.hover_browser = nullptr;
@@ -2026,16 +2078,21 @@ void OverworldEditor::DrawArtPlanCanvas(const gui::CanvasRuntime& canvas,
   };
   if (s.brush && ImGui::GetFrameCount() > s.brush_frame + 1)
     s.brush.reset();
+  if (canvas.hovered && !s.brush && s.repeat &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    s.repeat = false;
+    s.picked_crop.reset();
+  }
   if (s.ready && canvas.hovered && target && !ImGui::GetDragDropPayload() &&
       ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
     // An unresolved stamp still has a selectable footprint, but cannot
     // preview a brush or move. Keep selection and history for reconnection.
-    const auto* selected = s.Selected();
+    const auto* selected = s.PaintSource();
     if ((s.repeat || s.move) && selected && s.Preview(*selected).runs.empty()) {
       s.notice =
           "Preview unavailable. Restore the matching source before drawing.";
-    } else if (s.repeat && !s.move && s.Selected()) {
-      const auto& p = *s.Selected();
+    } else if (s.repeat && !s.move && s.PaintSource()) {
+      const auto& p = *s.PaintSource();
       s.brush.emplace(target->map_id,
                       static_cast<int>(target->world_position.x) / 16 % 32,
                       static_cast<int>(target->world_position.y) / 16 % 32,
@@ -2044,8 +2101,8 @@ void OverworldEditor::DrawArtPlanCanvas(const gui::CanvasRuntime& canvas,
       s.brush_pane = pane;
       s.brush_page_origin = page_origin(target->map_id);
       s.brush_scale = canvas.scale;
-    } else if (s.move && s.Selected()) {
-      auto status = SketchAt(s.Payload(*s.Selected()), *target, s.move);
+    } else if (s.move && s.PaintSource()) {
+      auto status = SketchAt(s.Payload(*s.PaintSource()), *target, s.move);
       if (!status.ok())
         s.notice = std::string(status.message());
     } else {
@@ -2082,7 +2139,7 @@ void OverworldEditor::DrawArtPlanCanvas(const gui::CanvasRuntime& canvas,
         current_origin.y != s.brush_page_origin.y) {
       s.brush.reset();
       s.notice = "View changed. Stroke cancelled. Drag again to sketch.";
-    } else if (!s.repeat || !s.Selected() || !canvas.hovered || !target ||
+    } else if (!s.repeat || !s.PaintSource() || !canvas.hovered || !target ||
                ImGui::GetDragDropPayload() ||
                ImGui::IsKeyPressed(ImGuiKey_Escape) ||
                frame > s.brush_frame + 1 || ImGui::GetIO().AppFocusLost ||
@@ -2101,7 +2158,7 @@ void OverworldEditor::DrawArtPlanCanvas(const gui::CanvasRuntime& canvas,
       const auto [x, y] = s.brush->stamps().front();
       anchor.world_position.x = (anchor.map_id % 8 * 32 + x) * 16;
       anchor.world_position.y = (anchor.map_id % 64 / 8 * 32 + y) * 16;
-      auto result = SketchAt(s.Payload(*s.Selected()), anchor, false);
+      auto result = SketchAt(s.Payload(*s.PaintSource()), anchor, false);
       s.brush.reset();
       if (!result.ok())
         s.notice = std::string(result.message());
@@ -2148,7 +2205,7 @@ void OverworldEditor::DrawArtPlanCanvas(const gui::CanvasRuntime& canvas,
   }
   if (s.brush && s.brush_pane == pane) {
     auto cached = s.cache.find(s.selected);
-    if (const auto* seed = s.Selected(); seed && cached != s.cache.end()) {
+    if (const auto* seed = s.PaintSource(); seed && cached != s.cache.end()) {
       const auto origin = layout.MapOrigin(s.brush->page());
       const auto& grid = overworld_.GetMapTiles(s.brush->page() / 64);
       for (auto [x, y] : s.brush->stamps()) {
@@ -2163,8 +2220,8 @@ void OverworldEditor::DrawArtPlanCanvas(const gui::CanvasRuntime& canvas,
       }
     }
   } else if (!s.brush && canvas.hovered && target && (s.move || s.repeat) &&
-             s.Selected() && !ImGui::GetDragDropPayload()) {
-    const auto& p = *s.Selected();
+             s.PaintSource() && !ImGui::GetDragDropPayload()) {
+    const auto& p = *s.PaintSource();
     const auto it = s.cache.find(p.id);
     if (it != s.cache.end()) {
       const auto block = layout.BlockOrigin(target->world);

@@ -8,6 +8,7 @@
 #include "app/editor/editor.h"
 #include "app/editor/menu/menu_shortcut_labels.h"
 #include "app/editor/menu/recent_files_menu_model.h"
+#include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/system/commands/shortcut_manager.h"
 #include "app/gui/core/platform_keys.h"
 #include "imgui/imgui.h"
@@ -170,6 +171,41 @@ TEST(EditorCanDefaultsTest, UndoRedoFollowUndoManager) {
   ASSERT_TRUE(editor.Undo().ok());
   EXPECT_FALSE(editor.CanUndo());
   EXPECT_TRUE(editor.CanRedo());
+}
+
+// --- Overworld menu contracts ------------------------------------------------
+
+TEST(OverworldMenuContractTest, DefaultHostActionsAreEmpty) {
+  OverworldEditor::MenuHostActions host_actions;
+  EXPECT_FALSE(static_cast<bool>(host_actions.open_jump_to_map));
+  EXPECT_TRUE(host_actions.jump_to_map_shortcut.empty());
+  EXPECT_FALSE(static_cast<bool>(host_actions.open_proposals_inbox));
+  EXPECT_TRUE(host_actions.proposals_inbox_shortcut.empty());
+  EXPECT_FALSE(static_cast<bool>(host_actions.can_open_proposals_inbox));
+  EXPECT_FALSE(static_cast<bool>(host_actions.reset_overworld_layout));
+  EXPECT_TRUE(host_actions.reset_layout_shortcut.empty());
+  EXPECT_FALSE(static_cast<bool>(host_actions.can_reset_overworld_layout));
+}
+
+TEST(OverworldMenuContractTest, LiveShortcutLabelsMatchOverworldBindings) {
+  ShortcutManager shortcuts;
+  shortcuts.RegisterShortcut("overworld.toggle_map_properties", {ImGuiKey_M});
+  shortcuts.RegisterShortcut("overworld.toggle_grid", {ImGuiKey_G});
+  shortcuts.RegisterShortcut("overworld.toggle_entities", {ImGuiKey_E});
+  shortcuts.RegisterShortcut("overworld.world_light",
+                             {ImGuiMod_Alt, ImGuiKey_1});
+  shortcuts.RegisterShortcut("overworld.zoom_reset", {ImGuiKey_0});
+
+  EXPECT_EQ(
+      ShortcutLabelForAction(&shortcuts, "overworld.toggle_map_properties"),
+      "M");
+  EXPECT_EQ(ShortcutLabelForAction(&shortcuts, "overworld.toggle_grid"), "G");
+  EXPECT_EQ(ShortcutLabelForAction(&shortcuts, "overworld.toggle_entities"),
+            "E");
+  EXPECT_FALSE(
+      ShortcutLabelForAction(&shortcuts, "overworld.world_light").empty());
+  EXPECT_EQ(ShortcutLabelForAction(&shortcuts, "overworld.zoom_reset"), "0");
+  EXPECT_EQ(ShortcutLabelForAction(&shortcuts, "overworld.unbound_action"), "");
 }
 
 }  // namespace

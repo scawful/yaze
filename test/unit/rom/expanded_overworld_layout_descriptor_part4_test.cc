@@ -1819,7 +1819,7 @@ TEST_F(NativeSpecialOverworldEditorTest,
   EXPECT_EQ(authoring_after.maps[kB6Index].properties.message_id, 0x0142);
   EXPECT_NE(editor::NativePropertySaveTestPeer::Canvas(*editor)
                 .last_toast_message()
-                .find("updated Lyra sidecar"),
+                .find("and terrain draft"),
             std::string::npos);
 
   ASSERT_TRUE(editor->Undo().ok());
@@ -1873,6 +1873,7 @@ TEST_F(NativeSpecialOverworldEditorTest,
         return edit.field == editor::OverworldPropertyField::kAreaGraphics;
       }));
 
+  bool opened_graphics = false;
   auto render_for_map = [&](int map_id) {
     editor->SelectMapForEditing(map_id, true);
     for (int i = 0; i < 2; ++i) {
@@ -1887,6 +1888,16 @@ TEST_F(NativeSpecialOverworldEditorTest,
       editor::NativePropertySaveTestPeer::DrawQuickProperties(*editor, map_id,
                                                               false);
       editor->DrawMapProperties();
+      if (!opened_graphics) {
+        for (const auto& [path, widget] :
+             gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
+          if (widget.label == "MapGraphics") {
+            ImGui::ActivateItemByID(widget.imgui_id);
+            opened_graphics = true;
+            break;
+          }
+        }
+      }
       ImGui::End();
     }
   };
@@ -1898,9 +1909,9 @@ TEST_F(NativeSpecialOverworldEditorTest,
     const auto prefix_toolbar = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
         "OverworldToolbar/field:Graphics");
     ASSERT_TRUE(prefix_sidebar.has_value()) << std::hex << prefix_map;
-    ASSERT_TRUE(prefix_toolbar.has_value()) << std::hex << prefix_map;
+    // Custom-sheet-per-map layouts hide the unused toolbar Graphics ID.
+    EXPECT_FALSE(prefix_toolbar.has_value()) << std::hex << prefix_map;
     EXPECT_TRUE(prefix_sidebar->enabled) << std::hex << prefix_map;
-    EXPECT_TRUE(prefix_toolbar->enabled) << std::hex << prefix_map;
   }
 
   for (int tail_map = 0xA0; tail_map < 0xC0; ++tail_map) {
@@ -1912,10 +1923,9 @@ TEST_F(NativeSpecialOverworldEditorTest,
     const auto lyra_apply = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
         "LyraMapProperties/button:Apply");
     ASSERT_TRUE(tail_sidebar.has_value()) << std::hex << tail_map;
-    ASSERT_TRUE(tail_toolbar.has_value()) << std::hex << tail_map;
+    EXPECT_FALSE(tail_toolbar.has_value()) << std::hex << tail_map;
     ASSERT_TRUE(lyra_apply.has_value()) << std::hex << tail_map;
     EXPECT_FALSE(tail_sidebar->enabled) << std::hex << tail_map;
-    EXPECT_FALSE(tail_toolbar->enabled) << std::hex << tail_map;
     EXPECT_TRUE(lyra_apply->enabled) << std::hex << tail_map;
   }
 }

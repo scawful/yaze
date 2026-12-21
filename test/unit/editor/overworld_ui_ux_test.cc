@@ -319,33 +319,46 @@ TEST_F(OverworldUiUxTest, OverworldToolbarScalesCleanlyAcrossUiScales) {
         << "fixed 680px at scale=" << scale;
   }
 
-  // Verify 1.0x laptop compatibility contract (680px keeps inline tools).
+  // Verify 1.0x laptop compatibility contract (680px keeps core icon tools
+  // and the trailing overflow menu inline, while secondary controls stay in
+  // ToolsOverflow instead of crowding the main bar).
   RunHostFrame("ToolbarLaptopContract", 680.0f, 120.0f, 1.0f, [&]() {
     toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager, &rom_,
                  &editor_->overworld(), nullptr, 0);
   });
-  for (const char* tool : {"Select", "Paint", "Fill", "Insert Item", "Annotate",
-                           "Entities", "View", "Windows"}) {
+  for (const char* tool :
+       {"Select", "Paint", "Fill", "Insert Item", "Annotate", "Tools"}) {
     const auto info = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
         std::string("OverworldToolbar/button:") + tool);
     ASSERT_TRUE(info.has_value()) << tool;
     EXPECT_TRUE(info->bounds.valid) << tool;
   }
   EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
-                   .GetWidgetInfo("OverworldToolbar/button:Tools")
+                   .GetWidgetInfo("OverworldToolbar/combo:LayoutMode")
                    .has_value());
+  for (const char* secondary : {"Entities", "View", "Windows", "Diagnostics"}) {
+    EXPECT_FALSE(
+        gui::WidgetIdRegistry::Instance()
+            .GetWidgetInfo(std::string("OverworldToolbar/button:") + secondary)
+            .has_value())
+        << secondary;
+  }
 
-  // Wide docks expose inline Stride-Repeat toggle and clickable Zoom reset.
+  // Wide docks keep the bar calm: Zoom reset and overflow stay inline while
+  // Stride-Repeat and secondary menus live inside ToolsOverflow.
   RunHostFrame("ToolbarWideContract", 980.0f, 120.0f, 1.0f, [&]() {
     toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager, &rom_,
                  &editor_->overworld(), nullptr, 0);
   });
   EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
-                  .GetWidgetInfo("OverworldToolbar/toggle:StrideRepeat")
-                  .has_value());
-  EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
                   .GetWidgetInfo("OverworldToolbar/button:ZoomReset")
                   .has_value());
+  EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
+                  .GetWidgetInfo("OverworldToolbar/button:Tools")
+                  .has_value());
+  EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
+                   .GetWidgetInfo("OverworldToolbar/toggle:StrideRepeat")
+                   .has_value());
 }
 
 TEST_F(OverworldUiUxTest,
@@ -504,6 +517,15 @@ TEST_F(OverworldUiUxTest, SecondaryOverworldPanelsScaleWithoutOverflow) {
       DrawAreaGraphicsControls(editor_.get(), {});
     });
     EXPECT_LE(ag_res.host_scroll_max_x, 2.0f) << "scale=" << scale;
+    // Also exercise narrow (1100x800 sidebar) and wide (1600x1000 sidebar)
+    // compact layout widths for the decluttered Graphics tab.
+    for (const float panel_w : {300.0f, 560.0f}) {
+      const auto ag_compact =
+          RunHostFrame("AreaGraphicsCompactHost", panel_w * scale, h, scale,
+                       [&]() { DrawAreaGraphicsControls(editor_.get(), {}); });
+      EXPECT_LE(ag_compact.host_scroll_max_x, 2.0f)
+          << "width=" << panel_w << " scale=" << scale;
+    }
     const auto sp_res =
         RunHostFrame("ShapePresetsHost", 300.0f * scale, h, scale,
                      [&]() { (void)editor_->DrawShapePresetsPanel(); });
@@ -631,17 +653,21 @@ TEST_F(OverworldUiUxTest,
     }
   }
 
-  // On a wide dock, both the master eye and per-type filter controls register.
+  // Even on a wide dock, entity visibility/filter controls stay tucked inside
+  // ToolsOverflow rather than cluttering the main toolbar row.
   RunHostFrame("EntityVisToolbarWideHost", 1280.0f, 120.0f, 1.0f, [&]() {
     toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager, &rom_,
                  &editor_->overworld(), nullptr, 0);
   });
   EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
-                  .GetWidgetInfo("OverworldToolbar/toggle:EntitiesVisibility")
+                  .GetWidgetInfo("OverworldToolbar/button:Tools")
                   .has_value());
-  EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
-                  .GetWidgetInfo("OverworldToolbar/button:EntityTypeFilters")
-                  .has_value());
+  EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
+                   .GetWidgetInfo("OverworldToolbar/toggle:EntitiesVisibility")
+                   .has_value());
+  EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
+                   .GetWidgetInfo("OverworldToolbar/button:EntityTypeFilters")
+                   .has_value());
 
   // Editor-level master preservation and stale pick clearing.
   editor_->overworld().mutable_all_items()->emplace_back(3, 0x00, 64, 64,

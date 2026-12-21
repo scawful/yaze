@@ -182,6 +182,8 @@ void InvalidateCatalogArtPayloadCache();
 bool OpenPlanningSelection(const CatalogTileBrowserState& from,
                            CatalogTileBrowserState& to);
 void DrawPlanningCatalog(CatalogTileBrowserState& browser);
+void DrawPlanningCatalog(CatalogTileBrowserState& browser,
+                         gui::CatalogArtDragPayload* picked);
 void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
                             GraphicsEditorState& destination,
                             UndoManager* undo_manager,

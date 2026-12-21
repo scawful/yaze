@@ -744,14 +744,15 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
     ImGui::PushID(this);
     constexpr auto title = "Dungeon Plan Art";
     ImGui::BeginDisabled(!ready);
-    if (ImGui::SmallButton("Plan Art")) {
+    if (ImGui::SmallButton("Place Art")) {
       CancelRoomEditGesturesForTool();
       ImGui::OpenPopup(title);
     }
     gui::AutoRegisterLastItem("button", "Plan dungeon art");
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Preview Minish Cap art over this room");
+      ImGui::SetTooltip(
+          "Place one reference at a time in a separate room plan");
     if (ImGui::IsPopupOpen(title)) {
       auto size = ImGui::GetMainViewport()->WorkSize;
       ImGui::SetNextWindowSize(

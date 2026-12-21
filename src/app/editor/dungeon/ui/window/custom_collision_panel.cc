@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/dungeon/oracle_water_markers.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -289,6 +290,11 @@ void CustomCollisionPanel::Draw(bool* p_open) {
       quick_button("Pit (20)", "quick_collision_pit_20", 0x20);
       ImGui::SameLine();
       quick_button("Spikes (0D)", "quick_collision_spikes_0d", 0x0D);
+      if (room_id == 0x27 && UsesOracleWaterMarkers(viewer_->project())) {
+        quick_button("Gate fill (F5)", "quick_collision_gate_fill", 0xF5,
+                     "Paint where the gate floods this room. Alt-drag removes "
+                     "markers. Save and Build to regenerate the fill area.");
+      }
     }
 
     ImGui::Separator();

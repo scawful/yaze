@@ -3301,6 +3301,46 @@ TEST_F(DungeonWorkbenchResetUiTest,
   EXPECT_TRUE(rooms_[0].pot_items_dirty());
 }
 
+TEST_F(DungeonWorkbenchResetUiTest, OracleGateFillUsesCollisionBrushOnlyIn27) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  rooms_.SetRom(&rom);
+  absl::Cleanup cleanup = [&] {
+    standalone_content_ = nullptr;
+    viewer_.RefreshRomBackedState(nullptr, nullptr, &rooms_, 0);
+    rooms_.SetRom(nullptr);
+  };
+  CustomCollisionPanel collision(&viewer_, &viewer_.object_interaction());
+  standalone_content_ = &collision;
+  const auto select_room = [&](int id) {
+    rooms_[id].SetLoaded(true);
+    rooms_[id].SetCollisionTile(2, 3, 0x08);
+    rooms_[id].ClearCustomCollisionDirty();
+    ASSERT_FALSE(rooms_[id].custom_collision_dirty());
+    viewer_.RefreshRomBackedState(&rom, nullptr, &rooms_, id);
+    viewer_.object_interaction().SetPaintMode(InteractionMode::PaintCollision);
+    Frame();
+    Frame();
+    ASSERT_TRUE(Find("quick_collision_floor_00").has_value());
+  };
+  select_room(0x27);
+  EXPECT_FALSE(Find("quick_collision_gate_fill").has_value());
+  ASSERT_TRUE(project_.hack_manifest.LoadFromString(R"json({
+    "manifest_version":1, "hack_name":"Oracle of Secrets",
+    "feature_flags":{"flags":[{"name":"!ENABLE_D4_LIVING_WATER_ROOMS",
+                                "value":1,"enabled":true}]}
+  })json").ok());
+  select_room(0x25);
+  EXPECT_FALSE(Find("quick_collision_gate_fill").has_value());
+  select_room(0x27);
+  auto& state = viewer_.object_interaction().mode_manager().GetModeState();
+  state.paint_collision_erase = true;
+  Click("quick_collision_gate_fill");
+  EXPECT_EQ(state.paint_collision_value, 0xF5);
+  EXPECT_FALSE(state.paint_collision_erase);
+  EXPECT_FALSE(rooms_[0x27].custom_collision_dirty());
+}
+
 TEST_F(DungeonWorkbenchResetUiTest,
        CustomCollisionPanelShowsFloorOverrideMetricsAndTogglesEraseMode) {
   Rom rom;
