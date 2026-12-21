@@ -1,6 +1,8 @@
 #include "app/editor/dungeon/castle_guard_view.h"
 #include "app/editor/dungeon/castle_guard_first_sight.h"
 
+#include <cmath>
+#include "app/editor/dungeon/castle_guard_sight_proposal.h"
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -79,6 +81,183 @@ void Warning(const char* message) {
   gui::StyleColorGuard warning(
       ImGuiCol_Text, gui::ResolveSemanticColor(gui::SemanticColor::Warning));
   ImGui::TextWrapped("%s", message);
+}
+// The popup owns its draft. No edits to the hero, sprite or live preview.
+template <class GetCover>
+void DrawSightProposal(DungeonCanvasViewer& viewer, const Guard& guard,
+                       size_t index, const zelda3::Sprite& sprite,
+                       GetCover get_cover, SightRule rule) {
+  const auto* project = viewer.project();
+  if (!project)
+    return;
+  ImGui::PushID(project->filepath.c_str());
+  ImGui::PushID(guard.room);
+  ImGui::PushID(static_cast<int>(index));
+  ImGui::PushID((sprite.id() << 16) | (sprite.subtype() << 11) |
+                (sprite.layer() << 10) | (sprite.x() << 5) | sprite.y());
+  auto* state = ImGui::GetStateStorage();
+  const auto reach = ImGui::GetID("sightReach");
+  const auto near_id = ImGui::GetID("sightNear");
+  const auto far_id = ImGui::GetID("sightFar");
+  const auto face = ImGui::GetID("sightDirection");
+  const auto saved = ImGui::GetID("sightSaved");
+  const auto current = CurrentSight(guard);
+  SightProfile draft{
+      state->GetInt(reach, current.reach),
+      state->GetInt(near_id, current.near_half),
+      state->GetInt(far_id, current.far_half),
+      static_cast<Facing>(state->GetInt(face, static_cast<int>(guard.facing)))};
+  if (ImGui::SmallButton("Propose sight"))
+    ImGui::OpenPopup("Sight proposal");
+  gui::AutoRegisterLastItem("button", "Propose sight");
+  if (ImGui::BeginPopup("Sight proposal")) {
+    const auto cover = get_cover();
+    const float size = std::min(18.f * ImGui::GetFontSize(),
+                                ImGui::GetMainViewport()->WorkSize.x * .8f);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + size);
+    ImGui::Text("%s  ·  $%03X  ·  #%d", RoleName(guard.role), guard.room,
+                static_cast<int>(index));
+    ImGui::Text(
+        "Drag the tip for reach and the side dots for width. The room keeps "
+        "its current sight.");
+    const auto before = draft;
+    const auto p = ImGui::GetCursorScreenPos();
+    const float scale = size / 288.f;
+    auto screen = [&](int x, int y) {
+      return ImVec2(p.x + (144 + x) * scale, p.y + (144 + y) * scale);
+    };
+    auto handle = [&](int i) {
+      auto o = SightOffset(draft.facing,
+                           i == 0   ? draft.reach
+                           : i == 1 ? 16
+                                    : draft.reach,
+                           i == 0   ? 0
+                           : i == 1 ? -draft.near_half
+                                    : draft.far_half);
+      return screen(o.x, o.y);
+    };
+    ImGui::InvisibleButton("##sightDiagram", {size, size});
+    gui::AutoRegisterLastItem("button", "Sight diagram");
+    auto* popup = ImGui::GetStateStorage();
+    auto grab = ImGui::GetID("grab");
+    const auto offset_x = ImGui::GetID("dragOffsetX");
+    const auto offset_y = ImGui::GetID("dragOffsetY");
+    auto mouse = ImGui::GetMousePos();
+    if (ImGui::IsItemActivated()) {
+      float best = ImGui::GetFontSize() * 0.85f;
+      popup->SetInt(grab, -1);
+      for (int i = 0; i < 3; ++i) {
+        auto h = handle(i);
+        float distance = std::hypot(h.x - mouse.x, h.y - mouse.y);
+        if (distance < best) {
+          best = distance;
+          popup->SetInt(grab, i);
+          // Preserve where the user grabbed the dot, including fractional pixels.
+          popup->SetFloat(offset_x, h.x - mouse.x);
+          popup->SetFloat(offset_y, h.y - mouse.y);
+        }
+      }
+    }
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0) && scale > 0)
+      DragSightHandle(
+          draft, popup->GetInt(grab, -1),
+          {int(std::round((mouse.x + popup->GetFloat(offset_x) - p.x) / scale -
+                          144)),
+           int(std::round((mouse.y + popup->GetFloat(offset_y) - p.y) / scale -
+                          144))});
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(p, screen(144, 144), kInk);
+    for (int n = -128; n <= 128; n += 16) {
+      draw->AddLine(screen(n, -144), screen(n, 144), kDoor);
+      draw->AddLine(screen(-144, n), screen(144, n), kDoor);
+    }
+    // Sample every two pixels for the small diagram. Keep actual cover,
+    // door exclusions and contact tests at the guard's runtime start.
+    for (int y = -128; y <= 128; y += 2) {
+      int x = -128;
+      auto sample = [&](int dx) {
+        if (cover.empty())
+          return Detection::kUnknown;
+        return DetectProfile(guard, guard.start,
+                             {guard.start.x + dx, guard.start.y + y}, cover,
+                             guard.layer, rule, draft);
+      };
+      while (x <= 128) {
+        int start = x;
+        auto result = sample(x);
+        do {
+          x += 2;
+        } while (x <= 128 && sample(x) == result);
+        if (result == Detection::kSight || result == Detection::kContact)
+          draw->AddRectFilled(screen(start, y), screen(x, y + 2),
+                              result == Detection::kSight ? kSight : kContact);
+      }
+    }
+    draw->AddLine(screen(0, 0), handle(0), kPatrol, 2);
+    for (int i = 0; i < 3; ++i)
+      draw->AddCircleFilled(handle(i), 5 * scale, kPatrol);
+    draw->AddCircleFilled(screen(0, 0), 4 * scale,
+                          ImGui::GetColorU32(ImGuiCol_Text));
+    ImGui::Text(cover.empty() ? "Cover unavailable. Handles only."
+                              : "Start estimate on guard floor. Teal sight, "
+                                "red contact. Grid = 16 px.");
+    int facing = static_cast<int>(draft.facing);
+    ImGui::SetNextItemWidth(size * .54f);
+    if (ImGui::Combo("Start facing", &facing, "East\0West\0South\0North\0"))
+      draft.facing = static_cast<Facing>(facing);
+    ImGui::PushItemWidth(size * .54f);
+    ImGui::SliderInt("Reach", &draft.reach, 32, 128, "%d px",
+                     ImGuiSliderFlags_AlwaysClamp);
+    ImGui::Text("Widths on each side. Near covers the first 24 px.");
+    ImGui::SliderInt("Near side", &draft.near_half, 8, 64, "%d px",
+                     ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SliderInt("Far side", &draft.far_half, 8, 64, "%d px",
+                     ImGuiSliderFlags_AlwaysClamp);
+    ImGui::PopItemWidth();
+    if (ImGui::SmallButton("Reset"))
+      draft = current;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Close"))
+      ImGui::CloseCurrentPopup();
+    if (draft != before)
+      state->SetInt(saved, 0);
+    state->SetInt(reach, draft.reach);
+    state->SetInt(near_id, draft.near_half);
+    state->SetInt(far_id, draft.far_half);
+    state->SetInt(face, static_cast<int>(draft.facing));
+    auto& controller = viewer.annotation_tool().controller();
+    auto* store = controller.store();
+    const bool ready =
+        guard.spawn == Point{16 * sprite.x(), 16 * sprite.y()} && store &&
+        store->path() == core::ResolveCanvasAnnotationPath(*project) &&
+        controller.target() ==
+            core::AnnotationTarget{core::AnnotationTargetKind::kRoom,
+                                   guard.room};
+    ImGui::Text("Save an open room note for agent review. No game changes.");
+    ImGui::BeginDisabled(!ready || current == draft ||
+                         (*viewer.rooms())[guard.room].sprites_dirty());
+    if (ImGui::Button("Save sight proposal")) {
+      auto result =
+          SaveSightProposal(*store, guard, index, sprite.id(), sprite.subtype(),
+                            draft, core::ComputeProjectRomSha1(*project));
+      state->SetInt(saved, result.ok() ? 1 : -1);
+      if (result.ok())
+        viewer.annotation_tool().set_layer_visible(true);
+    }
+    gui::AutoRegisterLastItem("button", "Save sight proposal");
+    ImGui::EndDisabled();
+    if (!ready)
+      Warning("Open this room in a saved project to add a note.");
+    else if ((*viewer.rooms())[guard.room].sprites_dirty())
+      Warning("Save sprite edits before attaching a proposal.");
+    else if (state->GetInt(saved) == 1)
+      ImGui::Text("Saved in room annotations.");
+    else if (state->GetInt(saved) < 0)
+      Warning("Could not save. Check the project ROM and annotations file.");
+    ImGui::PopTextWrapPos();
+    ImGui::EndPopup();
+  }
+  ImGui::PopID(); ImGui::PopID(); ImGui::PopID(); ImGui::PopID();
 }
 }  // namespace
 
@@ -304,6 +483,13 @@ void CastleGuardView::Inspector(DungeonCanvasViewer& viewer, size_t index) {
       if (ImGui::Checkbox("Preview sight", &handler.show_guard_sight))
         handler.guard_phase = Phase::kStart;
       gui::AutoRegisterLastItem("checkbox", "GuardSight");
+      if (ImGui::GetContentRegionAvail().x >
+          ImGui::GetItemRectSize().x + ImGui::CalcTextSize("Propose sight").x +
+              32)
+        ImGui::SameLine();
+      DrawSightProposal(
+          viewer, g, index, s, [&] { return Cover(viewer, room); },
+          sight_rule());
     }
     const bool sight = sight_supported() && handler.show_guard_sight;
     if (sight) {
