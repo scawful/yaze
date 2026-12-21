@@ -399,6 +399,13 @@ TEST(MinishTerrainTest, ImGuiPaintSwitchUndoAndReopenKeepsAreaZeroIntact) {
   frame();
   click(create);
   ASSERT_NE(draft.page(), nullptr);
+  EXPECT_EQ(
+      draft.page()->look.sheets,
+      (std::array<uint8_t, 8>{0x5e, 0x3b, 0xff, 0x37, 0x47, 0x48, 0x3e, 0x5b}));
+  EXPECT_EQ(draft.page()->look.main_palette, 0x00);
+  EXPECT_EQ(draft.page()->look.palette_set, 0x01);
+  EXPECT_EQ(draft.page()->look.animated, 0x5b);
+  EXPECT_FALSE(draft.page()->look.dark);
   frame();
   click(origin);
   ASSERT_EQ(draft.page()->tiles[0], 13);
@@ -458,6 +465,10 @@ TEST(MinishTerrainTest, ImGuiPaintSwitchUndoAndReopenKeepsAreaZeroIntact) {
   ASSERT_NE(draft.page(), nullptr);
   EXPECT_EQ(draft.page()->tiles[0], 13);
   EXPECT_EQ(draft.page()->tiles[1], 0xc82);
+  EXPECT_EQ(
+      draft.page()->look.sheets,
+      (std::array<uint8_t, 8>{0x5e, 0x3b, 0xff, 0x37, 0x47, 0x48, 0x3e, 0x5b}));
+  EXPECT_EQ(draft.page()->look.palette_set, 0x01);
   EXPECT_FALSE(draft.CanUndo());
   switch_to_second();
   ASSERT_NE(draft.page(), nullptr);
@@ -491,6 +502,27 @@ TEST(MinishTerrainTest, MalformedOrConflictingProjectCannotReplaceDraft) {
   EXPECT_TRUE(p.minish_terrain.empty());
   d.Committed(&p);
   EXPECT_FALSE(d.dirty());
+}
+
+TEST(MinishTerrainTest, CreateBlankUsesShrineSandOnlyOnC0) {
+  MinishTerrain d;
+  d.CreateBlank();
+  ASSERT_NE(d.page(), nullptr);
+  EXPECT_EQ(d.page()->tiles.front(), 0xc82);
+  EXPECT_EQ(d.page()->tiles.back(), 0xc82);
+  EXPECT_EQ(
+      d.page()->look.sheets,
+      (std::array<uint8_t, 8>{0x5e, 0x3b, 0xff, 0x37, 0x47, 0x48, 0x3e, 0x5b}));
+  EXPECT_EQ(d.page()->look.main_palette, 0x00);
+  EXPECT_EQ(d.page()->look.palette_set, 0x01);
+  EXPECT_EQ(d.page()->look.animated, 0x5b);
+  EXPECT_FALSE(d.page()->look.dark);
+
+  d.Select(1);
+  d.CreateBlank();
+  ASSERT_NE(d.page(), nullptr);
+  EXPECT_EQ(d.page()->tiles.front(), 0);
+  EXPECT_EQ(d.page()->look, MinishTerrain::Look{});
 }
 }  // namespace
 }  // namespace yaze::editor

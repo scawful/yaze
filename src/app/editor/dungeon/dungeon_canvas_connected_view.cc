@@ -497,8 +497,11 @@ DungeonCanvasViewer::BuildConnectedRoomGraph(int start_room_id) {
   const zelda3::PitDamageTable* pit_table =
       game_data_ ? &game_data_->pit_damage_table : nullptr;
   if (!pit_table &&
-      zelda3::PitDamageTable::LoadFromRom(rom_, &rom_pit_table).ok()) {
+      zelda3::PitDamageTable::LoadFromRom(rom_, &rom_pit_table).ok() &&
+      rom_pit_table.is_vanilla_inline()) {
     pit_table = &rom_pit_table;
+  } else if (pit_table && !pit_table->is_vanilla_inline()) {
+    pit_table = nullptr;
   }
   auto collect_diagnostics = [&](int room_id, zelda3::Room& room) {
     if (room.GetSprites().empty()) {

@@ -70,8 +70,17 @@ class MinishTerrain {
   }
   void CreateBlank() {
     Page p;
-    if (!overlay_ && index_ == 0)
+    if (!overlay_ && index_ == 0) {
+      // Match Shrine beach ($91) sand look so $C82 renders as sand instead of
+      // repeating stakes. Keep slot 2 at $FF so W4 (kMinish) does not pull in
+      // the unrelated Glacier Igloo $FC sheet.
+      p.look.sheets = {0x5e, 0x3b, 0xff, 0x37, 0x47, 0x48, 0x3e, 0x5b};
+      p.look.main_palette = 0x00;
+      p.look.palette_set = 0x01;
+      p.look.animated = 0x5b;
+      p.look.dark = false;
       p.tiles.fill(0xc82);
+    }
     Create(p);
   }
   const Page* page() const {

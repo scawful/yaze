@@ -113,7 +113,12 @@ class DungeonRoomTransferLifecycleTest : public ::testing::TestWithParam<bool> {
         rom_.WriteWord(SnesToPc(zelda3::kRoomLayoutPointers.front()), 0xFFFF)
             .ok());
     WritePointer(rom_, zelda3::kPitPointer, kPitPc);
+    rom_.mutable_data()[zelda3::kPitCount - 1] = 0xA2;
     rom_.mutable_data()[zelda3::kPitCount] = 0;
+    rom_.mutable_data()[zelda3::kPitCount + 1] = 0x00;
+    rom_.mutable_data()[zelda3::kPitCount + 2] = 0xA5;
+    rom_.mutable_data()[zelda3::kPitCount + 3] = 0xA0;
+    rom_.mutable_data()[zelda3::kPitPointer - 1] = 0xDF;
     ASSERT_TRUE(rom_.WriteWord(kPitPc, 2).ok());
     WritePointer(rom_, zelda3::kChestsDataPointer1, kChestPc);
     ASSERT_TRUE(rom_.WriteWord(zelda3::kChestsLengthPointer, 9).ok());
@@ -1339,6 +1344,24 @@ TEST_P(DungeonRoomTransferLifecycleTest,
   ASSERT_NO_FATAL_FAILURE(check(0));
   ASSERT_TRUE(editor_->Redo().ok());
   ASSERT_NO_FATAL_FAILURE(check(1));
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixExchangeRejectsHookedPitDamageEvenParity) {
+  std::string summary;
+  core::FeatureFlags::get().dungeon.kSavePits = true;
+  // Oracle JML $58E7C6; NOP; CMP.l $33F860,X has even byte 0xC6 at kPitCount.
+  const uint8_t hooked_bytes[] = {0x5C, 0xC6, 0xE7, 0x58, 0xEA,
+                                  0xDF, 0x60, 0xF8, 0x33};
+  std::copy(std::begin(hooked_bytes), std::end(hooked_bytes),
+            rom_.mutable_data() + (zelda3::kPitCount - 1));
+  pit_game_ = std::make_unique<zelda3::GameData>(&rom_);
+  editor_->SetGameData(pit_game_.get());
+  ASSERT_TRUE(
+      zelda3::PitDamageTable::LoadFromRom(&rom_, &pit_game_->pit_damage_table)
+          .ok());
+  ExpectRejectedWithoutChanges(
+      [&] { return editor_->PrepareRoomExchange(0, 1, &summary).status(); });
 }
 
 TEST_P(DungeonRoomTransferLifecycleTest,

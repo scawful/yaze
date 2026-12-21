@@ -11,6 +11,19 @@ namespace yaze {
 namespace zelda3 {
 namespace {
 
+constexpr uint8_t kOpLdxImmediate = 0xA2;
+constexpr uint8_t kOpLdaDirectPage = 0xA5;
+constexpr uint8_t kDpRoomId = 0xA0;
+constexpr uint8_t kOpJml = 0x5C;
+constexpr uint8_t kOpNop = 0xEA;
+constexpr uint8_t kOpCmpLongX = 0xDF;
+
+uint32_t ReadLongOperand(const std::vector<uint8_t>& rom_data, int pc_addr) {
+  return static_cast<uint32_t>(rom_data[pc_addr]) |
+         (static_cast<uint32_t>(rom_data[pc_addr + 1]) << 8) |
+         (static_cast<uint32_t>(rom_data[pc_addr + 2]) << 16);
+}
+
 int PitTableEntryCount(uint8_t max_offset_byte) {
   return static_cast<int>(max_offset_byte) / 2 + 1;
 }
@@ -21,23 +34,86 @@ int PitTableByteLength(uint8_t max_offset_byte) {
 
 }  // namespace
 
+PitDamageRomInfo PitDamageTable::InspectRomFormat(const Rom& rom) {
+  PitDamageRomInfo info;
+  if (!rom.is_loaded()) {
+    return info;
+  }
+  const auto& rom_data = rom.vector();
+  constexpr int kHookStartPc = kPitCount - 1;  // 0x394A5
+  if (kHookStartPc < 0 ||
+      kPitPointer + 2 >= static_cast<int>(rom_data.size())) {
+    return info;
+  }
+  if (rom_data[kPitPointer - 1] != kOpCmpLongX) {
+    return info;
+  }
+  info.table_snes_address = ReadLongOperand(rom_data, kPitPointer);
+
+  if (rom_data[kHookStartPc] == kOpLdxImmediate &&
+      rom_data[kHookStartPc + 3] == kOpLdaDirectPage &&
+      rom_data[kHookStartPc + 4] == kDpRoomId) {
+    const uint16_t max_offset =
+        static_cast<uint16_t>(rom_data[kPitCount]) |
+        (static_cast<uint16_t>(rom_data[kPitCount + 1]) << 8);
+    if ((max_offset & 1u) != 0 || max_offset > 0x00FEu) {
+      return info;
+    }
+    info.format = PitDamageTableFormat::kVanillaInline;
+    info.max_offset = max_offset;
+    return info;
+  }
+
+  if (rom_data[kHookStartPc] == kOpJml &&
+      rom_data[kHookStartPc + 4] == kOpNop) {
+    info.format = PitDamageTableFormat::kHookedExtended;
+    info.hook_target_snes = ReadLongOperand(rom_data, kHookStartPc + 1);
+    return info;
+  }
+
+  return info;
+}
+
 absl::Status PitDamageTable::LoadFromRom(Rom* rom, PitDamageTable* out) {
   if (!rom || !rom->is_loaded() || out == nullptr) {
     return absl::InvalidArgumentError("ROM not loaded");
   }
   const auto& rom_data = rom->vector();
-  if (kPitCount < 0 || kPitCount >= static_cast<int>(rom_data.size()) ||
+  if (kPitCount - 1 < 0 ||
       kPitPointer + 2 >= static_cast<int>(rom_data.size())) {
     return absl::OutOfRangeError("Pit count/pointer out of range");
   }
 
-  const uint8_t max_offset = rom_data[kPitCount];
+  const PitDamageRomInfo info = InspectRomFormat(*rom);
+  if (info.format == PitDamageTableFormat::kHookedExtended) {
+    // Oracle replaces LDX #$0070 / LDA $A0 at PC 0x394A5 with JML/NOP and
+    // retargets CMP.l to an extended table (e.g. $33:F860). Do not interpret
+    // the JML low byte at kPitCount (0x394A6) as a table offset or invent a
+    // fixed word count without matching compiler evidence.
+    out->room_ids_.clear();
+    out->max_room_count_ = ResolveRoomCount(rom_data);
+    out->source_format_ = PitDamageTableFormat::kHookedExtended;
+    out->table_snes_address_ = info.table_snes_address;
+    out->hook_target_snes_ = info.hook_target_snes;
+    out->dirty_ = false;
+    return absl::OkStatus();
+  }
+  if (info.format != PitDamageTableFormat::kVanillaInline) {
+    out->room_ids_.clear();
+    out->source_format_ = PitDamageTableFormat::kUnknown;
+    out->table_snes_address_ = info.table_snes_address;
+    out->hook_target_snes_ = 0;
+    out->dirty_ = false;
+    return absl::FailedPreconditionError(
+        "Pit damage lookup at PC 0x394A5 does not match vanilla "
+        "LDX/LDA/CMP.l or a recognized JML hook");
+  }
+
+  const uint8_t max_offset = static_cast<uint8_t>(info.max_offset & 0xFF);
   const int entry_count = PitTableEntryCount(max_offset);
   const int data_len = PitTableByteLength(max_offset);
 
-  const int pit_ptr_snes = (rom_data[kPitPointer + 2] << 16) |
-                           (rom_data[kPitPointer + 1] << 8) |
-                           rom_data[kPitPointer];
+  const int pit_ptr_snes = static_cast<int>(info.table_snes_address);
   const int pit_data_pc = SnesToPc(pit_ptr_snes);
   if (pit_data_pc < 0 ||
       pit_data_pc + data_len > static_cast<int>(rom_data.size())) {
@@ -55,6 +131,9 @@ absl::Status PitDamageTable::LoadFromRom(Rom* rom, PitDamageTable* out) {
 
   out->room_ids_ = std::move(room_ids);
   out->max_room_count_ = ResolveRoomCount(rom_data);
+  out->source_format_ = PitDamageTableFormat::kVanillaInline;
+  out->table_snes_address_ = info.table_snes_address;
+  out->hook_target_snes_ = 0;
   out->dirty_ = false;
   return absl::OkStatus();
 }
@@ -64,12 +143,19 @@ absl::Status PitDamageTable::SaveToRom(Rom* rom) const {
     return absl::InvalidArgumentError("ROM not loaded");
   }
   const auto& rom_data = rom->vector();
-  if (kPitCount < 0 || kPitCount >= static_cast<int>(rom_data.size()) ||
+  if (kPitCount - 1 < 0 ||
       kPitPointer + 2 >= static_cast<int>(rom_data.size())) {
     return absl::OutOfRangeError("Pit count/pointer out of range");
   }
+  const PitDamageRomInfo info = InspectRomFormat(*rom);
+  if (source_format_ != PitDamageTableFormat::kVanillaInline ||
+      info.format != PitDamageTableFormat::kVanillaInline) {
+    return absl::FailedPreconditionError(
+        "Refusing to write RoomsWithPitDamage because PC 0x394A5 is hooked "
+        "or does not match vanilla LDX/LDA/CMP.l");
+  }
 
-  const uint8_t max_offset = rom_data[kPitCount];
+  const uint8_t max_offset = static_cast<uint8_t>(info.max_offset & 0xFF);
   const int expected_entries = PitTableEntryCount(max_offset);
   const int data_len = PitTableByteLength(max_offset);
   if (static_cast<int>(room_ids_.size()) != expected_entries) {
@@ -95,9 +181,7 @@ absl::Status PitDamageTable::SaveToRom(Rom* rom) const {
     seen[room_id] = true;
   }
 
-  const int pit_ptr_snes = (rom_data[kPitPointer + 2] << 16) |
-                           (rom_data[kPitPointer + 1] << 8) |
-                           rom_data[kPitPointer];
+  const int pit_ptr_snes = static_cast<int>(info.table_snes_address);
   const int pit_data_pc = SnesToPc(pit_ptr_snes);
   if (pit_data_pc < 0 ||
       pit_data_pc + data_len > static_cast<int>(rom_data.size())) {

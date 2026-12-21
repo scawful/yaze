@@ -2456,6 +2456,36 @@ void DungeonWorkbenchContent::DrawPitDamageControls(int room_id, bool compact) {
     return;
   }
 
+  if (!membership.editable) {
+    bool enabled = false;
+    {
+      gui::DisabledScope disable_pit;
+      ImGui::Checkbox(compact ? "##PitDamageEnabled"
+                              : tr("Pit damage (unknown)##PitDamageEnabled"),
+                      &enabled);
+    }
+    {
+      gui::AutoWidgetScope automation_scope("Dungeon/Workbench");
+      gui::AutoRegisterLastItem("checkbox", "PitDamageEnabled");
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+      if (membership.hooked_extended) {
+        ImGui::Text("Custom pit-damage hook at $%06X (table $%06X).",
+                    membership.hook_target_snes, membership.table_snes_address);
+        ImGui::TextWrapped(
+            "Effective rule and table extent are unknown without matching "
+            "compiler evidence. Editing is disabled to protect the hook.");
+      } else {
+        ImGui::TextWrapped(
+            "Pit-damage table format at PC 0x394A5 is unrecognized; editing "
+            "is disabled.");
+      }
+      ImGui::EndTooltip();
+    }
+    return;
+  }
+
   const uint16_t current_room = membership.room_id;
   bool room_deals_damage = membership.deals_damage;
   if (ImGui::Checkbox(

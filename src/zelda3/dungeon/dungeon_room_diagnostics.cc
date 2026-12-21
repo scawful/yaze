@@ -869,7 +869,8 @@ RoomPitAuditReport AuditRoomPits(const Rom* rom, const Room& room) {
     PitDamageTable table;
     // PitDamageTable::LoadFromRom takes non-const Rom* only for historical
     // signature compatibility; it strictly reads rom->vector().
-    if (PitDamageTable::LoadFromRom(const_cast<Rom*>(rom), &table).ok()) {
+    if (PitDamageTable::LoadFromRom(const_cast<Rom*>(rom), &table).ok() &&
+        table.is_vanilla_inline()) {
       report.pit_table_loaded = true;
       report.in_pit_damage_table =
           table.Contains(static_cast<uint16_t>(room.id()));
