@@ -24,6 +24,7 @@ set(YAZE_CORE_LIB_SOURCES
   ../app/editor/graphics/catalog_tile_transfer.cc
   custom_gfx_manifest.cc
   custom_gfx_wall_kit.cc
+  dungeon_registry_edit.cc
   dungeon_stream_layout_adapter.cc
   gfx_sheet_policy_adapter.cc
   gfx_sheet_source.cc
