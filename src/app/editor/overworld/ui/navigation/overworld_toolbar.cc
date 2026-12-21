@@ -427,8 +427,11 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   {
     gui::DisabledScope story_disabled(project_terrain);
     ImGui::SameLine(0, gui::ScaledPx(4.0f));
-    const std::string story_label = absl::StrFormat("Story %d", game_state);
-    ImGui::SetNextItemWidth(ImGui::CalcTextSize("Story 0").x +
+    const bool phased = overworld->resolved_layout().lyra_layout.revision == 5;
+    const std::string story_label =
+        phased ? kOracleSpritePhases[std::clamp(game_state, 0, 2)]
+               : absl::StrFormat("Story %d", game_state);
+    ImGui::SetNextItemWidth(ImGui::CalcTextSize(story_label.c_str()).x +
                             ImGui::GetFrameHeight() + gui::ScaledPx(8.0f));
     const bool story_open = ImGui::BeginCombo("##Story", story_label.c_str());
     gui::WidgetIdRegistry::Instance().RegisterWidget(
@@ -449,8 +452,9 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     }
     if (story_open) {
       for (int state = 0; state < 3; ++state) {
-        const std::string label =
-            absl::StrFormat("%d — %s", state, kGameStateNames[state]);
+        const std::string label = absl::StrFormat(
+            "%d — %s", state,
+            phased ? kOracleSpritePhases[state] : kGameStateNames[state]);
         if (ImGui::Selectable(label.c_str(), game_state == state) &&
             on_story_changed) {
           on_story_changed(state);

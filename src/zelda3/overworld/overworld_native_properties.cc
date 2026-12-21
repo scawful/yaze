@@ -49,6 +49,10 @@ Overworld::CaptureNativePropertyRecords() const {
       add(32 + phase, index, profile.music[phase]);
     if (index >= 64 && index < 160)
       add(28, index, profile.music[0]);
+    if (index < 64 && descriptor_layout_.revision == 5) {
+      for (int phase = 0; phase < 3; ++phase)
+        add(500, index + phase * 64, profile.sprite_graphics[phase]);
+    }
     if (index >= 128) {
       constexpr std::array<uint16_t, 3> kGraphics = {24, 36, 39};
       constexpr std::array<uint16_t, 3> kPalettes = {25, 37, 38};
@@ -158,11 +162,11 @@ Overworld::NativeModelState Overworld::CaptureNativeNonTerrainState() const {
                   parent.sprite_graphics[phase]);
         inherited(m.sprite_palette(phase), old.sprite_palettes[phase],
                   parent.sprite_palettes[phase]);
-        // Original LW/DW sprite selector editing remains a separate
-        // capability.
-        if (i < 128)
-          push_slice({profiles[i].sprite_graphics[phase],
-                      profiles[i].sprite_palettes[phase]});
+        if (i < 128) {
+          if (i >= 64 || descriptor_layout_.revision != 5)
+            push_slice({profiles[i].sprite_graphics[phase]});
+          push_slice({profiles[i].sprite_palettes[phase]});
+        }
       }
     }
     add(6, {i, static_cast<int64_t>(slice.size())});

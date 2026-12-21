@@ -250,6 +250,7 @@ void ExpandedAreaInspectorPanel::DrawAreaPropertiesSection(
                         parent_id, map->native_appearance_flags());
   }
 
+  editor.DrawQuestControls(map_id);
   // Quick range jump buttons for Light / Dark / Special / Tail maps.
   if (ImGui::SmallButton("LW $00")) {
     editor.JumpToMap(0x00);

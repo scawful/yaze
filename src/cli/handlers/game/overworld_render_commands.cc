@@ -396,6 +396,8 @@ absl::StatusOr<uint32_t> ParseOverworldOverlays(const std::string& s) {
     tok.erase(tok.find_last_not_of(" \t") + 1);
     if (tok == "sprites")
       flags |= ow::kSprites;
+    else if (tok == "quests")
+      flags |= ow::kQuests;
     else if (tok == "entrances")
       flags |= ow::kEntrances;
     else if (tok == "exits")
@@ -413,11 +415,11 @@ absl::StatusOr<uint32_t> ParseOverworldOverlays(const std::string& s) {
     else if (tok == "all")
       flags |= ow::kAll & ~ow::kGrid;  // grid, priority, collision stay opt-in
     else
-      return absl::InvalidArgumentError(
-          absl::StrFormat("Unknown overlay '%s' (expected sprites, entrances, "
-                          "exits, holes, items, grid, priority, collision, "
-                          "all)",
-                          tok));
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Unknown overlay '%s' (expected sprites, quests, entrances, "
+          "exits, holes, items, grid, priority, collision, "
+          "all)",
+          tok));
   }
   return flags;
 }
@@ -1367,7 +1369,26 @@ absl::Status OverworldRenderCommandHandler::ExecuteWithContext(
       *rom, effective_project, game_data, compiled));
 
   app::service::RenderService render_service(rom, &game_data);
-  ASSIGN_OR_RETURN(auto result, render_service.RenderOverworldArea(req));
+  std::string placements, art;
+  if (req.overlay_flags & app::service::OverworldOverlay::kQuests) {
+    if (compiled || !effective_project ||
+        effective_project->code_folder.empty())
+      return absl::FailedPreconditionError(
+          "Quest preview requires an editable Oracle source project");
+    const auto root = std::filesystem::path(
+        effective_project->GetAbsolutePath(effective_project->code_folder));
+    auto read = [](const auto& path) {
+      std::ifstream file(path, std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    if (read(root / "Overworld/lyra_sea_quests.asm")
+            .find("incsrc \"lyra_placements.asm\"") == std::string::npos)
+      return absl::FailedPreconditionError("Lyra placement include is missing");
+    placements = read(root / "Overworld/lyra_placements.asm");
+    art = read(root / "Data/graphics/npcs/lyra_frog_choir.4bpp");
+  }
+  ASSIGN_OR_RETURN(auto result, render_service.RenderOverworldAreaWithQuests(
+                                    req, placements, art));
 
   RETURN_IF_ERROR(resources::CheckRenderArtifact("--out", resolved_output,
                                                  invocation_context, project_));

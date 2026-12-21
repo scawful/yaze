@@ -1,9 +1,74 @@
 #include "unit/rom/expanded_overworld_layout_descriptor_test_support.h"
+#include "zelda3/overworld/quest_placements.h"
 
 namespace yaze {
 namespace {
 
 using namespace expanded_overworld_layout_test_support;
+
+TEST(QuestPlacementsTest, GroupMoveReopensWithPixelsAndMap16InSync) {
+  const std::string data = R"(!Area = $AB
+!PoolX = $06D0
+!PoolY = $0AB0
+!PoolOffset = $059A
+!ActorX = $07A4
+!ActorY = $0B0E
+; @quest Area Spring
+; @point Pool 32 32
+; @point Actor 16 16 46 6
+; @offset PoolOffset 0 0
+)";
+  zelda3::QuestPlacements doc, reopened;
+  ASSERT_TRUE(doc.Parse(data));
+  doc.groups[0].dx = doc.groups[0].dy = -1;
+  const auto moved = doc.Moved();
+  EXPECT_NE(moved.find("$0518"), std::string::npos);
+  ASSERT_TRUE(reopened.Parse(moved));
+  EXPECT_EQ(reopened.groups[0].points[1].x, 0x794);
+  EXPECT_EQ(reopened.groups[0].points[1].y, 0xafe);
+  reopened.groups[0].dx = reopened.groups[0].dy = 1;
+  EXPECT_EQ(reopened.Moved(), data);
+  reopened.groups[0].Reset();
+  reopened.groups[0].points[1].adjustment[0] = 3;
+  const auto nudged = reopened.Moved();
+  ASSERT_TRUE(reopened.Parse(nudged));
+  EXPECT_EQ(reopened.groups[0].points[1].x, 0x797);
+  EXPECT_EQ(reopened.groups[0].points[0].x, 0x6c0);
+  EXPECT_NE(nudged.find("$0518"), std::string::npos);
+  doc.groups[0].dx = 10;
+  EXPECT_TRUE(doc.Moved().empty());
+  EXPECT_FALSE(doc.Parse(data + "!Orphan = $1234\n"));
+  EXPECT_FALSE(doc.Parse(data + "!Area = $82\n"));
+}
+
+TEST(LyraLayoutDescriptorTest, SeparateNightSelectorsKeepOriginalMirror) {
+  NativeDirectoryFixture fixture(192);
+  fixture.UpgradeToRevision4();
+  rom::NativePageTile16Initialization init{0x2C0000, 1,
+                                           std::vector<uint8_t>(12, 0)};
+  std::fill_n(fixture.bytes.begin() + init.storage_pc, 12, 0);
+  const auto base =
+      rom::PlanNativePageTile16Initialization(fixture.bytes, init, true);
+  ASSERT_TRUE(base.ok()) << base.status();
+  const std::vector<rom::NativeOverworldPropertyEdit> edits = {
+      {39, 0x86, {0x35}}, {38, 0x86, {2}}, {500, 0xae, {0x36}}};
+  auto saved =
+      rom::SealNativeOverworldTerrain(*base, *base, edits, {}, nullptr, nullptr,
+                                      nullptr, nullptr, nullptr, true);
+  ASSERT_TRUE(saved.ok()) << saved.status();
+  EXPECT_EQ((*saved)[fixture.Entry(39).pc_address + 0x86], 0x35);
+  EXPECT_EQ((*saved)[fixture.Entry(38).pc_address + 0x86], 2);
+  EXPECT_EQ((*saved)[0x7a41 + 0xae], 0x36);
+  for (int id : {24, 25, 36, 37}) {
+    auto at = fixture.Entry(id).pc_address + 0x86;
+    EXPECT_EQ((*saved)[at], (*base)[at]);
+  }
+  for (int at : {0x166e7, 0x16707, 0x7a41 + 46, 0x7a41 + 110})
+    EXPECT_EQ((*saved)[at], (*base)[at]);
+  EXPECT_FALSE(
+      rom::SealNativeOverworldTerrain(fixture.bytes, fixture.bytes, edits)
+          .ok());
+}
 
 TEST(LyraLayoutDescriptorTest, PageTile16CodecRejectsAmbiguityAndOverflow) {
   using Row = rom::NativePageTile16Definition;

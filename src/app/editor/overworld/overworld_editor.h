@@ -639,6 +639,11 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   const FlightPathOverlay* flight_path_overlay() const {
     return flight_path_overlay_.get();
   }
+  void DrawQuestControls(int map_id) {
+    if (entity_renderer_)
+      entity_renderer_->DrawQuestControls(
+          map_id, TerrainProject() ? TerrainProject() : dependencies_.project);
+  }
   /// @brief Access the toggleable collision, record413 & seam audit overlay
   OverworldCollisionOverlay* collision_overlay() {
     return collision_overlay_.get();

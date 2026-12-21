@@ -1246,6 +1246,8 @@ absl::Status OverworldEditor::Load() {
   }
   if (entity_renderer_) {
     entity_renderer_->ReloadFlyLocations(*rom_, dependencies_.project);
+    entity_renderer_->LoadQuests(TerrainProject() ? TerrainProject()
+                                                  : dependencies_.project);
   }
   if (lyra_canvas_.dirty()) {
     return absl::FailedPreconditionError(
@@ -5625,8 +5627,11 @@ void OverworldEditor::DrawOverworldMenu(const MenuHostActions& host_actions) {
     if (ImGui::BeginMenu(ICON_MD_HISTORY " Story Preview",
                          ow_loaded && !project_terrain)) {
       for (int state = 0; state < 3; ++state) {
-        const std::string label =
-            absl::StrFormat("%d — %s", state, kGameStateNames[state]);
+        const std::string label = absl::StrFormat(
+            "%d — %s", state,
+            overworld_.resolved_layout().lyra_layout.revision == 5
+                ? kOracleSpritePhases[state]
+                : kGameStateNames[state]);
         if (ImGui::MenuItem(label.c_str(), nullptr, game_state_ == state)) {
           SetPreviewStoryState(state);
         }

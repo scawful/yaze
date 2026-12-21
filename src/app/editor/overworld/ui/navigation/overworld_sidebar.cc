@@ -596,12 +596,14 @@ void OverworldSidebar::DrawAreaSection(int property_map, int& game_state) {
     return;
   }
 
-  FieldLabel(tr("Story Phase"),
+  const bool phased = overworld_->resolved_layout().lyra_layout.revision == 5;
+  const auto* names = phased ? kOracleSpritePhases : kGameStateNames;
+  FieldLabel(phased ? tr("Sprite phase") : tr("Story Phase"),
              tr("Preview phase for sprite graphics and sprite palettes "
                 "(stored per story phase)."));
   ImGui::SetNextItemWidth(-FLT_MIN);
   int selected_state = game_state;
-  if (ImGui::Combo("##GameState", &selected_state, kGameStateNames, 3) &&
+  if (ImGui::Combo("##GameState", &selected_state, names, 3) &&
       on_story_changed) {
     on_story_changed(selected_state);
   }
@@ -671,16 +673,17 @@ void OverworldSidebar::DrawGraphicsSection(int selected, int property_map,
       tail_map ? tr("Special World ($A0-$BF) maps use Custom GFX Slots")
                : nullptr);
 
-  const std::string sprite_tip =
-      absl::StrFormat("Enemy/NPC sprite graphics group during \"%s\" (hex)",
-                      kGameStateNames[state]);
+  const bool phased = overworld_->resolved_layout().lyra_layout.revision == 5;
+  const auto* names = phased ? kOracleSpritePhases : kGameStateNames;
+  const std::string sprite_tip = absl::StrFormat(
+      "Enemy/NPC sprite graphics group during \"%s\" (hex)", names[state]);
   // Enemy sets belong to the parent even for local background appearance.
   const int area = map->parent();
   const auto* owner = area >= 0 && area < overworld_->materialized_map_count()
                           ? overworld_->overworld_map(area)
                           : nullptr;
   if (owner) {
-    const bool shared = area >= 0x80 && area < 0xA0 &&
+    const bool shared = !phased && area >= 0x80 && area < 0xA0 &&
                         rom::IsNativeSpecialOverworldLayout(
                             overworld_->resolved_layout().lyra_layout);
     const int phase = shared ? 0 : state;
@@ -1322,8 +1325,11 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
                  map->main_palette(), &main_palette);
   }
 
-  const std::string sprite_tip = absl::StrFormat(
-      "Enemy/NPC sprite palette during \"%s\" (hex)", kGameStateNames[state]);
+  const std::string sprite_tip =
+      absl::StrFormat("Enemy/NPC sprite palette during \"%s\" (hex)",
+                      overworld_->resolved_layout().lyra_layout.revision == 5
+                          ? kOracleSpritePhases[state]
+                          : kGameStateNames[state]);
   const LabelTarget sprite_palette{"Sprite palette", "overworld_sprite_palette",
                                    map->sprite_palette(state)};
   HexByteField("SpritePalette", tr("Sprite Palette"), sprite_tip.c_str(),

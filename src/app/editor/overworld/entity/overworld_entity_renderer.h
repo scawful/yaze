@@ -3,10 +3,12 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <vector>
 #include "app/editor/sprite/actor_canvas_preview.h"
+#include "zelda3/overworld/quest_placements.h"
 
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/editor/overworld/entity/entity_visibility.h"
@@ -181,6 +183,11 @@ class OverworldEntityRenderer {
   void set_show_diggable_tiles(bool show) { show_diggable_tiles_ = show; }
 
   // Read-only bird / flute markers. Loaded from the ROM plus project symbols.
+  void LoadQuests(const project::YazeProject* project);
+  void DrawQuestControls(int map_id, const project::YazeProject* project);
+  zelda3::QuestPlacements quests;
+  std::filesystem::path quest_path;
+  std::string quest_art, quest_message;
   void ReloadFlyLocations(const Rom& rom, const project::YazeProject* project);
   bool show_fly_locations() const { return entity_visibility_.warps; }
   void set_show_fly_locations(bool show) {

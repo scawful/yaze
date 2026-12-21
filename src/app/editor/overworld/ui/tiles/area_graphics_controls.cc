@@ -388,11 +388,11 @@ int PresetWorld(const zelda3::GameData& data, int id) {
   return world ? static_cast<int>(*world) : -1;
 }
 
-bool SharedEnemyPhase(int id) {
-  return id >= 0x80 && id < 0xA0;
-}
-
 struct PresetEnv {
+  bool phased;
+  bool SharedEnemyPhase(int id) const {
+    return !phased && id >= 0x80 && id < 0xA0;
+  }
   zelda3::GameData* data;
   const zelda3::OverworldMap* background;
   const zelda3::OverworldMap* enemy_owner;
@@ -446,14 +446,14 @@ absl::Status BuildPresetEdits(const PresetEnv& e, const RegionalPreset& p,
           "Backdrop");
     }
   } else {
-    if (SharedEnemyPhase(t) && (p.sprite_graphics[0] != p.sprite_graphics[1] ||
-                                p.sprite_graphics[0] != p.sprite_graphics[2] ||
-                                p.sprite_palettes[0] != p.sprite_palettes[1] ||
-                                p.sprite_palettes[0] != p.sprite_palettes[2]))
+    if (e.SharedEnemyPhase(t) &&
+        (p.sprite_graphics[0] != p.sprite_graphics[1] ||
+         p.sprite_graphics[0] != p.sprite_graphics[2] ||
+         p.sprite_palettes[0] != p.sprite_palettes[1] ||
+         p.sprite_palettes[0] != p.sprite_palettes[2]))
       return absl::FailedPreconditionError(
           tr("This map shares one enemy set across phases."));
-    // Special maps ($80-$9F) have one shared phase; others have three.
-    for (int ph = 0; ph < (SharedEnemyPhase(t) ? 1 : 3); ++ph) {
+    for (int ph = 0; ph < (e.SharedEnemyPhase(t) ? 1 : 3); ++ph) {
       add(Field::kSpriteGraphics, ph, d->sprite_graphics(ph),
           p.sprite_graphics[ph], "Spriteset P");
       add(Field::kSpritePalette, ph, d->sprite_palette(ph),
@@ -509,7 +509,7 @@ void DrawRegionalPresets(const PresetEnv& e) {
     ImGui::TextWrapped(tr("Screen $%02X uses enemy settings for area $%02X. "
                           "Placements stay put."),
                        e.selected_screen, d->index());
-    if (SharedEnemyPhase(d->index())) {
+    if (e.SharedEnemyPhase(d->index())) {
       for (int ph = 1; ph < 3; ++ph) {
         if (d->sprite_graphics(ph) != d->sprite_graphics(0) ||
             d->sprite_palette(ph) != d->sprite_palette(0)) {
@@ -616,7 +616,7 @@ void DrawRegionalPresets(const PresetEnv& e) {
       np.area_palette = d->area_palette();
       np.backdrop = from.area_specific_bg_color;
       for (int ph = 0; ph < 3; ++ph) {
-        const int phase = SharedEnemyPhase(np.source_map) ? 0 : ph;
+        const int phase = e.SharedEnemyPhase(np.source_map) ? 0 : ph;
         np.sprite_graphics[ph] = d->sprite_graphics(phase);
         np.sprite_palettes[ph] = d->sprite_palette(phase);
       }
@@ -897,6 +897,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             display_map->uses_native_screen_appearance() ? display_map : map;
         gui::DisabledScope preview_busy(editor->area_palette_preview_.active());
         DrawRegionalPresets(PresetEnv{
+            editor->overworld_.resolved_layout().lyra_layout.revision == 5,
             editor->game_data_, dst,
             editor->overworld_.overworld_map(display_map->parent()),
             selected_map, editor->dependencies_.project->filepath,
