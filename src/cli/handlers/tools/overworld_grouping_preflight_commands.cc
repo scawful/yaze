@@ -1,5 +1,6 @@
 #include "cli/handlers/tools/overworld_grouping_preflight_commands.h"
 
+#include <filesystem>
 #include <set>
 #include <string>
 #include <vector>
@@ -148,6 +149,72 @@ absl::Status OverworldGroupingPreflightCommandHandler::Execute(
   ASSIGN_OR_RETURN(const auto report,
                    zelda3::BuildGroupingPreflightReport(request));
 
+  // Guarded copy-only apply. Never writes the source ROM: refuses without
+  // Lyra write admission, on any blocking preflight finding, on an existing or
+  // source-identical target, and unless --members is exactly the footprint.
+  bool copied = false;
+  if (auto out = parser.GetString("out"); out.has_value()) {
+    if (out->empty() || !parser.HasLyraWriteAdmission())
+      return absl::FailedPreconditionError(
+          "--out needs a path and --allow-lyra-layout-writes");
+    if (!report.blocking.empty() || !report.profile_mismatches.empty() ||
+        report.requested_members != report.proposed_footprint ||
+        report.proposed_footprint.size() != 2 ||
+        size == zelda3::AreaSizeEnum::LargeArea ||
+        size == zelda3::AreaSizeEnum::SmallArea)
+      return absl::FailedPreconditionError(
+          "Copy-out supports only a clean two-map wide/tall grouping whose "
+          "--members equal the footprint");
+    std::error_code ec;
+    const std::filesystem::path target(*out);
+    if (std::filesystem::symlink_status(target, ec).type() !=
+        std::filesystem::file_type::not_found)
+      return absl::AlreadyExistsError(
+          "--out must be a new file different from the source ROM");
+    RETURN_IF_ERROR(overworld.ConfigureMultiAreaMap(parent, size));
+    RETURN_IF_ERROR(overworld.Save(rom));
+    Rom::SaveSettings settings;
+    settings.filename = *out;
+    RETURN_IF_ERROR(rom->SaveToFile(settings));
+    // Reload the copy and prove grouping, entrance positions and exit
+    // owners/player positions survived.
+    Rom copy;
+    RETURN_IF_ERROR(copy.LoadFromFile(*out));
+    copy.EnableExperimentalPageTile16();
+    zelda3::Overworld reread(&copy);
+    RETURN_IF_ERROR(reread.Load(&copy));
+    for (int id : report.proposed_footprint) {
+      const auto* m = reread.overworld_map(id);
+      if (m == nullptr || m->parent() != parent || m->area_size() != size)
+        return absl::DataLossError("Copy reload lost the grouping");
+    }
+    const auto& a = overworld.entrances();
+    const auto& b = reread.entrances();
+    if (a.size() != b.size())
+      return absl::DataLossError("Copy reload changed entrance count");
+    for (size_t i = 0; i < a.size(); ++i)
+      if (a[i].deleted != b[i].deleted ||
+          (!a[i].deleted && (a[i].x_ != b[i].x_ || a[i].y_ != b[i].y_ ||
+                             a[i].map_id_ != b[i].map_id_)))
+        return absl::DataLossError("Copy reload moved an entrance");
+    const auto& ea = *overworld.exits();
+    const auto& eb = *reread.exits();
+    if (ea.size() != eb.size())
+      return absl::DataLossError("Copy reload changed exit count");
+    for (size_t i = 0; i < ea.size(); ++i) {
+      const auto& x = ea[i];
+      const auto& y = eb[i];
+      if (x.deleted_ != y.deleted_ ||
+          (!x.deleted_ &&
+           (x.x_player_ != y.x_player_ || x.y_player_ != y.y_player_ ||
+            x.map_id_ != y.map_id_ || x.x_scroll_ != y.x_scroll_ ||
+            x.y_scroll_ != y.y_scroll_ || x.x_camera_ != y.x_camera_ ||
+            x.y_camera_ != y.y_camera_ || x.map_pos_ != y.map_pos_)))
+        return absl::DataLossError("Copy reload changed an exit");
+    }
+    copied = true;
+  }
+
   if (formatter.IsJson()) {
     const auto json =
         nlohmann::ordered_json::parse(zelda3::GroupingPreflightToJson(report));
@@ -156,6 +223,8 @@ absl::Status OverworldGroupingPreflightCommandHandler::Execute(
   } else {
     formatter.AddRawText(zelda3::FormatGroupingPreflightText(report));
   }
+  if (copied)
+    formatter.AddField("copy_written", "true");
   return absl::OkStatus();
 }
 

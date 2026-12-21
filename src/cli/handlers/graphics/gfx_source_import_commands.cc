@@ -611,10 +611,7 @@ absl::Status GfxSourceImportCommandHandler::Execute(
   } catch (const std::exception& e) {
     return absl::DataLossError(absl::StrCat("Invalid spec: ", e.what()));
   }
-  if (spec.dump(2) + "\n" != spec_bytes)
-    return absl::FailedPreconditionError(
-        "Spec is not in canonical 2-space JSON; rewriting it would reformat "
-        "unrelated rows");
+  const bool canonical = spec.dump(2) + "\n" == spec_bytes;
   if (!spec.is_object() || !spec.contains("sheets") ||
       !spec.at("sheets").is_array())
     return absl::DataLossError("Spec has no \"sheets\" array");
@@ -800,6 +797,35 @@ absl::Status GfxSourceImportCommandHandler::Execute(
   ASSIGN_OR_RETURN(const auto png_bytes,
                    util::ReadBinaryFile(*parser.GetString("png")));
   ASSIGN_OR_RETURN(auto png, util::DecodePng(png_bytes));
+  // Select literal 8x8 cells before color conversion. Unselected pixels
+  // must not affect palette error checks or a donor sheet's transparency.
+  if (const auto cells = parser.GetString("source-cells")) {
+    if (png.width % 8 || png.height % 8 || !png.width || !png.height)
+      return absl::InvalidArgumentError("Expected a grid of 8x8 donor cells");
+    const int stride = png.indexed ? 1 : 4;
+    auto& pixels = png.indexed ? png.indices : png.rgba;
+    std::vector<uint8_t> selected(chars.size() * 64 * stride);
+    size_t dest = 0;
+    for (std::string_view part : absl::StrSplit(*cells, ',')) {
+      if (dest >= chars.size())
+        return absl::InvalidArgumentError("Too many donor cells");
+      ASSIGN_OR_RETURN(
+          int index, ParseDecimalFlag(part, "--source-cells", 0,
+                                      (png.width / 8) * (png.height / 8) - 1));
+      const int x = index % (png.width / 8) * 8;
+      const int y = index / (png.width / 8) * 8;
+      for (int row = 0; row < 8; ++row)
+        std::copy_n(pixels.begin() + ((y + row) * png.width + x) * stride,
+                    8 * stride,
+                    selected.begin() + (dest * 64 + row * 8) * stride);
+      ++dest;
+    }
+    if (dest != chars.size())
+      return absl::InvalidArgumentError("Missing donor cells");
+    pixels = std::move(selected);
+    png.width = 8;
+    png.height = 8 * dest;
+  }
   if (const auto colors_text = parser.GetString("colors")) {
     ASSIGN_OR_RETURN(const auto colors, ParseRowColors(*colors_text));
     std::vector<RgbColor> clear;
@@ -965,7 +991,21 @@ absl::Status GfxSourceImportCommandHandler::Execute(
     row["why"] = *parser.GetString("why");
     spec["sheets"].push_back(row);
   }
-  const std::string spec_after = spec.dump(2) + "\n";
+  std::string spec_after = spec.dump(2) + "\n";
+  if (!canonical) {
+    // Retain compact project rows byte-for-byte. Only the expected
+    // existing digest can change, and the parsed result must match.
+    const auto old = core::GfxSheetSource::DecodedSha256(before);
+    const auto pos = spec_bytes.find(old);
+    if (!entry || pos == std::string::npos ||
+        spec_bytes.find(old, pos + old.size()) != std::string::npos)
+      return absl::FailedPreconditionError(
+          "No unique source digest in compact spec");
+    spec_after = spec_bytes;
+    spec_after.replace(pos, old.size(), digest_after);
+    if (Json::parse(spec_after, nullptr, false) != spec)
+      return absl::FailedPreconditionError("Spec readback mismatch");
+  }
   const std::string source_after = core::GfxSheetSource::EncodeText(after);
 
   // Claims: merge --claim-maps into "W<world> $<sheet>".

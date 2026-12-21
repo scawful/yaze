@@ -1863,7 +1863,8 @@ void OverworldCanvasRenderer::DrawMapWithAreaLayersOnCanvas(
   // 4. Foreground Subscreen Layer (semi-transparent over terrain and events).
   if (editor_->show_fg_subscreen_layer_ && layer && !layer->background &&
       layer->bitmap.is_active() && layer->bitmap.texture()) {
-    canvas.DrawBitmap(layer->bitmap, offset, scale, 128);
+    canvas.DrawBitmap(layer->bitmap, offset, scale,
+                      layer->bitmap.depth() == 32 ? 255 : 128);
   }
 }
 
@@ -2059,13 +2060,42 @@ OverworldCanvasRenderer::EnsureOverlayLayer(int map_index) {
       entry.bitmap_serial = map->bitmap_serial();
       entry.overlay_id = layer->overlay_id;
       entry.background = layer->background;
-      if (!entry.bitmap.is_active()) {
-        entry.bitmap.Create(kOverworldMapSize, kOverworldMapSize, 8,
-                            layer->pixels);
+      const auto* source =
+          layer->graphics_source < 0
+              ? map
+              : editor_->overworld_.overworld_map(layer->graphics_source);
+      const auto* profile = header && header->profiles_active()
+                                ? header->FindEntry(layer->overlay_id)
+                                : nullptr;
+      if (!layer->background && profile && profile->profile.is_populated() &&
+          profile->profile.cgadsub == 0x32) {
+        // Cache full additive color math only for the lit terrain pixels.
+        const auto& terrain = map->bitmap_data();
+        const auto& base = map->current_palette();
+        const auto& light = source->current_palette();
+        std::vector<uint8_t> rgba(layer->pixels.size() * 4, 0);
+        for (size_t i = 0; i < layer->pixels.size() && i < terrain.size();
+             ++i) {
+          const auto mask = layer->pixels[i];
+          if (!mask || mask >= light.size() || terrain[i] >= base.size())
+            continue;
+          const auto a = base[terrain[i]].rgb();
+          const auto b = light[mask].rgb();
+          rgba[i * 4] = std::min(255, int(a.x) + int(b.x));
+          rgba[i * 4 + 1] = std::min(255, int(a.y) + int(b.y));
+          rgba[i * 4 + 2] = std::min(255, int(a.z) + int(b.z));
+          rgba[i * 4 + 3] = 255;
+        }
+        entry.bitmap.Create(kOverworldMapSize, kOverworldMapSize, 32, rgba);
       } else {
-        entry.bitmap.set_data(layer->pixels);
+        if (!entry.bitmap.is_active() || entry.bitmap.depth() != 8) {
+          entry.bitmap.Create(kOverworldMapSize, kOverworldMapSize, 8,
+                              layer->pixels);
+        } else {
+          entry.bitmap.set_data(layer->pixels);
+        }
+        entry.bitmap.SetPalette(source->current_palette());
       }
-      entry.bitmap.SetPalette(map->current_palette());
       gfx::Arena::Get().QueueTextureCommand(
           entry.bitmap.texture() ? gfx::Arena::TextureCommandType::UPDATE
                                  : gfx::Arena::TextureCommandType::CREATE,

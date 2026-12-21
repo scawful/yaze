@@ -1826,9 +1826,28 @@ Overworld::BuildSubscreenOverlayLayer(int map_index) {
       layer.overlay_screen = static_cast<int>(layer.overlay_id);
       layer.background = ResolveSubscreenLayerIsBackground(
           layer.overlay_id, map.subscreen_layer_placement(), oosv_header_ptr());
-      RETURN_IF_ERROR(
-          map.BuildSubscreenOverlayLayer(overlay_blockset, /*overlay_screen=*/0,
-                                         layer.background, &layer.pixels));
+      // Match the native resident compiler's Cove fog binding. The OOSV
+      // stream supplies the layout, while $80 supplies characters and color.
+      const bool cove = map_index == 0x81 || map_index == 0x82 ||
+                        map_index == 0x89 || map_index == 0x8A;
+      if (descriptor_layout_.presence == rom::LyraLayoutPresence::kValid &&
+          cove && map.parent() == 0x81 && layer.overlay_id == 0x97 &&
+          !layer.background) {
+        RETURN_IF_ERROR(EnsureMapBuilt(0x80));
+        layer.graphics_source = 0x80;
+      } else if (descriptor_layout_.presence ==
+                     rom::LyraLayoutPresence::kValid &&
+                 layer.overlay_id == 0x91 && !layer.background &&
+                 (map.parent() >= 0xA2 && map.parent() <= 0xA5)) {
+        // Sunbeams reuse the forest mask and palette with full addition.
+        RETURN_IF_ERROR(EnsureMapBuilt(0x10));
+        layer.graphics_source = 0x10;
+      }
+      const auto& source = layer.graphics_source < 0
+                               ? map
+                               : overworld_maps_[layer.graphics_source];
+      RETURN_IF_ERROR(source.BuildSubscreenOverlayLayer(
+          overlay_blockset, 0, layer.background, &layer.pixels));
       return layer;
     }
   }

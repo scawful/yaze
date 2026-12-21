@@ -194,6 +194,30 @@ absl::StatusOr<Tile16Users> CollectOverlayStreamTile16Refs(const Rom& rom) {
   const int map_count =
       use_vanilla_table ? kVanillaOverlayMapCount : kOverlayStreamMapCount;
   Tile16Users refs;
+  // Relocated overlays are Map32 streams independent of playable pages.
+  // Their Tile16s can have zero terrain and legacy stream references.
+  ASSIGN_OR_RETURN(const auto header, zelda3::InspectOosvHeader(rom));
+  if (header) {
+    Rom copy(rom);
+    copy.AdoptExperimentalPageTile16(rom);
+    zelda3::Overworld world(&copy);
+    RETURN_IF_ERROR(world.Load(&copy));
+    const auto quads = world.tiles32_unique();
+    for (const auto& entry : header->entries) {
+      if (!entry.populated)
+        continue;
+      ASSIGN_OR_RETURN(const auto grid,
+                       zelda3::DecodeOosvOverlayTile32(rom, entry));
+      const auto user = absl::StrFormat("OOSV $%02X", entry.overlay_id);
+      for (const auto index : grid) {
+        if (index >= quads.size())
+          return absl::DataLossError(user + " references an invalid Map32");
+        const auto& q = quads[index];
+        for (auto id : {q.tile0_, q.tile1_, q.tile2_, q.tile3_})
+          refs[id].insert(user);
+      }
+    }
+  }
   for (int map = 0; map < map_count; ++map) {
     uint32_t snes = 0;
     if (use_vanilla_table) {
