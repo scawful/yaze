@@ -799,6 +799,7 @@ TEST_F(ScratchWorkspaceUiTest, EscapeAndHiddenReleaseCancelScratchPick) {
   width_ = 375;
   Frame({-100, -100});
   Frame({-100, -100});
+  click("ScratchLayoutToggle");
   const auto before = Peer::State(*editor_);
   const auto start = Peer::CellCenter(*editor_, 1, 0);
   const auto end = Peer::CellCenter(*editor_, 2, 0);

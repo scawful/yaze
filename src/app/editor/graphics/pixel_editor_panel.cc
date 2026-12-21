@@ -1836,7 +1836,9 @@ absl::Status PixelEditorPanel::Update() {
                                   ? last_footer_height_
                                   : fallback_footer_h;
 
-  ImGui::BeginChild("##PixelEditorContent", ImVec2(0, -footer_height),
+  // Leave a row gap for the child-to-footer transition at fractional scales.
+  ImGui::BeginChild("##PixelEditorContent",
+                    ImVec2(0, -std::ceil(footer_height + style.ItemSpacing.y)),
                     ImGuiChildFlags_None);
   const ImVec2 content_avail = ImGui::GetContentRegionAvail();
   const float btn_size = frame_h;

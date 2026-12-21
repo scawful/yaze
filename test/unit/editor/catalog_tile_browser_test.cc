@@ -222,6 +222,8 @@ TEST(PainterSheetStudyTest, ExteriorDoorIsAFullReferenceWindow) {
         const auto& b = item.bounds;
         const ImVec2 center{(b.min_x + b.max_x) / 2, (b.min_y + b.max_y) / 2};
         const auto* window = ImGui::FindWindowByName(item.window_name.c_str());
+        if (!window && !ImGui::GetCurrentContext()->OpenPopupStack.empty())
+          window = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
         ASSERT_NE(window, nullptr);
         ASSERT_TRUE(window->InnerClipRect.Contains(center));
         draw(center, false);

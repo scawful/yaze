@@ -406,6 +406,7 @@ TEST(GraphicsUsagePaletteTest,
   inventory.sheets[0xE0].usage.spritesets = {1};
   inventory.sheets[0xE2].usage.ow_areas_static = {0};
   inventory.sheets[0x74].usage.ow_areas_static = {0};
+  inventory.sheets[0x75].usage.ow_areas_sprite = {0};
 
   // 1. SheetAssociations ROM group wins over PaletteCatalog and Inventory.
   auto sel_e0 = ResolveUsageDefaultPalette(0xE0, &game_data, inventory,

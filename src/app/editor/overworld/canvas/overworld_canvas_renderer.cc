@@ -2824,13 +2824,12 @@ void OverworldCanvasRenderer::DrawV3Settings() {
     last_map_area_size_ = static_cast<int>(map->area_size());
     selected_area_size_ = last_map_area_size_;
   }
-  const char* area_size_labels[] = {"Small", "Wide", "Tall", "Large"};
   ImGui::SetNextItemWidth(
       std::min(gui::ScaledPx(220.0f),
                std::max(gui::ScaledPx(110.0f),
                         ImGui::GetContentRegionAvail().x * 0.65f)));
-  ImGui::Combo(tr("Area Size"), &selected_area_size_, area_size_labels,
-               IM_ARRAYSIZE(area_size_labels));
+  ImGui::Combo(tr("Area Size"), &selected_area_size_, kAreaSizeNames,
+               IM_ARRAYSIZE(kAreaSizeNames));
 
   if (ImGui::Button(ICON_MD_SAVE " Apply Area Size")) {
     auto status = editor_->overworld_.ConfigureMultiAreaMap(

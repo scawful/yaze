@@ -164,9 +164,14 @@ void DrawViewOptionsContents(const DungeonWorkbenchToolbarParams& p) {
   }
 
   DrawDungeonOverlayControls(*p.primary_viewer);
-  if (p.draw_layout_options && ImGui::BeginMenu(tr("Layout"))) {
-    p.draw_layout_options();
-    ImGui::EndMenu();
+  if (p.draw_layout_options) {
+    if (ImGui::BeginMenu(tr("Layout"))) {
+      p.draw_layout_options();
+      ImGui::EndMenu();
+    } else {
+      // BeginMenu switches windows when open. Register the closed row only.
+      gui::AutoRegisterLastItem("menu", "WorkbenchLayoutMenu");
+    }
   }
 }
 

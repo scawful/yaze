@@ -279,6 +279,7 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
         ->c_str();
   };
   auto& io = ImGui::GetIO();
+  io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(1024, 768);
   io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
@@ -344,7 +345,7 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
   const auto initial_special = model.GetMapTiles(2);
 
   std::string paint_vertices;
-  ImGuiID remove_id = 0, copy_brief_id = 0;
+  ImGuiID remove_id = 0;
   ImGuiID brush_id = 0, move_id = 0, details_id = 0;
   bool ready_outline = false, refused_outline = false;
   ImGuiID undo_sketch_id = 0, redo_sketch_id = 0;
@@ -381,7 +382,6 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
     layer_picker_id = ImGui::GetID("##planned");
     undo_sketch_id = ImGui::GetID("Undo sketch");
     redo_sketch_id = ImGui::GetID("Redo sketch");
-    copy_brief_id = ImGui::GetID("Copy agent brief");
     canvas_origin = ImGui::GetCursorScreenPos();
     canvas_top = canvas_origin.y;
     const auto* host = ImGui::GetCurrentWindow();
@@ -1163,9 +1163,18 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
   // The private context receives only the saved drawing identity, and the
   // action must neither change the plan nor open the placement workflow.
   frame(false);
-  ASSERT_NE(copy_brief_id, 0u);
-  ImGui::ActivateItemByID(copy_brief_id);
-  frame(false);
+  const auto copy_brief = [&] {
+    ImGui::ActivateItemByID(details_id);
+    frame(false);
+    frame(false);
+    ASSERT_FALSE(popups.empty());
+    ASSERT_NE(popups.back().Window, nullptr);
+    ImGui::ActivateItemByID(popups.back().Window->GetID("Copy agent brief"));
+    frame(false);
+    ImGui::ClosePopupToLevel(0, true);
+    frame(false);
+  };
+  ASSERT_NO_FATAL_FAILURE(copy_brief());
   const auto published = plan_art::detail::Read(readback.path());
   ASSERT_TRUE(published.ok() && published->has_value());
   EXPECT_NE(clipboard.find(core::ComputeSourceArtifactSha256(**published)),
@@ -1701,6 +1710,7 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
   // Neither a failed open nor an unrelated catalog should grant access.
   drag_browser = nullptr;
   local_browser.reset();
+  frame(false);
   frame(true);
   frame(false);
   ASSERT_FALSE(Peer::Planning(editor));
@@ -1799,8 +1809,7 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
   // A newer review on disk must not overwrite the user's clipboard.
   ASSERT_TRUE(readback.Save().ok());
   clipboard = "keep existing clipboard";
-  ImGui::ActivateItemByID(copy_brief_id);
-  frame(false);
+  ASSERT_NO_FATAL_FAILURE(copy_brief());
   EXPECT_EQ(clipboard, "keep existing clipboard");
   EXPECT_TRUE(readback.CheckSaved(readback.revision()).ok());
   EXPECT_EQ(grid, original);
@@ -1833,8 +1842,7 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
   EXPECT_EQ(paint_vertices, restored_pixels);
   const auto refreshed = readback.SavedDigest(readback.revision());
   ASSERT_TRUE(refreshed.ok());
-  ImGui::ActivateItemByID(copy_brief_id);
-  frame(false);
+  ASSERT_NO_FATAL_FAILURE(copy_brief());
   EXPECT_NE(clipboard.find(*refreshed), std::string::npos);
   EXPECT_TRUE(readback.CheckSaved(readback.revision()).ok());
   EXPECT_FALSE(Peer::PlacementOpen(editor));
@@ -1910,8 +1918,7 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
   frame(false);
   EXPECT_EQ(paint_vertices, dark_pixels);
   const auto previous_clipboard = clipboard;
-  ImGui::ActivateItemByID(copy_brief_id);
-  frame(false);
+  ASSERT_NO_FATAL_FAILURE(copy_brief());
   EXPECT_EQ(clipboard, previous_clipboard);
   drag_frame(32, 24, false);
   drag_frame(32, 24, true);
@@ -1934,8 +1941,7 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
   EXPECT_EQ(paint_vertices, dark_pixels);
   const auto split_digest = split.SavedDigest(split_revision + 1);
   ASSERT_TRUE(split_digest.ok());
-  ImGui::ActivateItemByID(copy_brief_id);
-  frame(false);
+  ASSERT_NO_FATAL_FAILURE(copy_brief());
   EXPECT_NE(clipboard.find(*split_digest), std::string::npos);
   frame(true);
   frame(false);
@@ -2321,6 +2327,7 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
   // A tool switch must not lose a grouped edit or its redo. Only the
   // private pixel-pick document is used here, after the retained capture.
   const auto cycle_plan = [&]() {
+    frame(false);
     frame(true);
     frame(false);
     ASSERT_FALSE(Peer::Planning(editor));

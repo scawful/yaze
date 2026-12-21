@@ -3710,6 +3710,7 @@ void SheetBrowserPanel::DrawCollections(bool changed) {
 void SheetBrowserPanel::DrawSearchBar() {
   const std::string previous_query = search_buffer_;
   const float avail_w = ImGui::GetContentRegionAvail().x;
+  const bool compact = avail_w < 25 * ImGui::GetFontSize();
   const float row_right = ImGui::GetCursorScreenPos().x + avail_w;
   const float sp_x = 4.0f;
   const float frame_h = ImGui::GetFrameHeight();
@@ -3782,8 +3783,12 @@ void SheetBrowserPanel::DrawSearchBar() {
       ImGui::OpenPopup("Sheet filters");
     }
     gui::AutoRegisterLastItem("button", "Sheet filters");
-    HOVER_HINT("Filter range, modified sheets, free-block overlay, and hover");
+    HOVER_HINT("Sheet filters, palette preview, world and drag mode");
     if (ImGui::BeginPopup("Sheet filters")) {
+      if (compact) {
+        DrawSheetPreviewControls();
+        ImGui::Separator();
+      }
       if (ImGui::SmallButton("Reset filters")) {
         browser_mode_ = BrowserMode::kAll;
         role_filter_.reset();
@@ -3917,7 +3922,13 @@ void SheetBrowserPanel::DrawSearchBar() {
     if (collection_ != Collection::Sheets)
       return;
   }
-  // Row 2: Role-curated Palette + Subpalette switcher (display only).
+  if (!compact)
+    DrawSheetPreviewControls();
+}
+
+void SheetBrowserPanel::DrawSheetPreviewControls() {
+  const float avail_w = ImGui::GetContentRegionAvail().x;
+  // Role-curated palette + subpalette switcher (display only).
   if (state_ != nullptr) {
     const SheetClassification active_cls = ClassifyGraphicsSheet(
         state_->current_sheet_id, game_data_, inventory_, sheet_associations());

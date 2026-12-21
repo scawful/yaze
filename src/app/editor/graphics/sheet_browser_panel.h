@@ -251,6 +251,7 @@ class SheetBrowserPanel : public WindowContent {
    * @brief Draw the search/filter bar
    */
   void DrawSearchBar();
+  void DrawSheetPreviewControls();
   void DrawCuratedPaletteSwitcher(const SheetClassification& classification);
 
   /**

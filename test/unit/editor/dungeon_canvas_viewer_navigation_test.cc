@@ -1306,6 +1306,16 @@ TEST_F(DungeonCanvasWheelRoutingTest,
   frame();
   frame();
 
+  // Width controls live in Display > Layout. Open the real child menu,
+  // then let its auto-sized popup settle before measuring slider bounds.
+  const auto layout = widget("WorkbenchLayoutMenu");
+  ASSERT_TRUE(layout && layout->visible && layout->bounds.valid);
+  io.AddMousePosEvent((layout->bounds.min_x + layout->bounds.max_x) * 0.5f,
+                      (layout->bounds.min_y + layout->bounds.max_y) * 0.5f);
+  for (int i = 0; i < 24 && !widget("Browser width"); ++i)
+    frame();
+  frame();
+  frame();
   for (bool browser : {true, false}) {
     SCOPED_TRACE(browser ? "Browser width" : "Inspector width");
     const char* label = browser ? "Browser width" : "Inspector width";
@@ -1326,7 +1336,7 @@ TEST_F(DungeonCanvasWheelRoutingTest,
     ASSERT_GT(pane_before, 0.0f);
     // Stay inside the slider frame; the registered rectangle includes its label.
     io.AddMousePosEvent(
-        slider->bounds.min_x + ImGui::GetFontSize() * 16 * 0.65f,
+        slider->bounds.min_x + ImGui::GetFontSize() * 14 * 0.70f,
         (slider->bounds.min_y + slider->bounds.max_y) * 0.5f);
     frame();
     io.AddMouseButtonEvent(0, true);
@@ -1365,23 +1375,35 @@ TEST_F(DungeonCanvasWheelRoutingTest,
     }
     return nullptr;
   };
+  EXPECT_FALSE(content_->layout_state().show_nearby_rooms);
   for (float height : {900.0f, 1050.0f}) {
     SCOPED_TRACE(height);
     host_size_ = ImVec2(900, height);
-    Frame();
-    Frame();
-    auto* canvas = child("##DungeonWorkbenchCanvas");
-    auto* body = child("##DungeonCanvasBody");
-    auto* status = child("##DungeonStatusBar");
-    ASSERT_NE(canvas, nullptr);
-    ASSERT_NE(body, nullptr);
-    ASSERT_NE(status, nullptr);
-    EXPECT_EQ(child("##NearbyRoomPreviews"), nullptr);
-    EXPECT_GE(status->Pos.y - (body->Pos.y + body->Size.y), 80.0f);
-    EXPECT_NEAR(status->Pos.y + status->Size.y, canvas->InnerClipRect.Max.y,
-                1.0f);
-    EXPECT_EQ(canvas->ScrollMax.y, 0.0f);
-    EXPECT_FALSE(canvas->ScrollbarY);
+    for (bool reserve : {false, true}) {
+      SCOPED_TRACE(reserve);
+      auto layout = content_->layout_state();
+      layout.show_nearby_rooms = reserve;
+      content_->SetLayoutStateForTesting(layout);
+      Frame();
+      Frame();
+      auto* canvas = child("##DungeonWorkbenchCanvas");
+      auto* body = child("##DungeonCanvasBody");
+      auto* status = child("##DungeonStatusBar");
+      ASSERT_NE(canvas, nullptr);
+      ASSERT_NE(body, nullptr);
+      ASSERT_NE(status, nullptr);
+      EXPECT_EQ(child("##NearbyRoomPreviews"), nullptr);
+      const float gap = status->Pos.y - (body->Pos.y + body->Size.y);
+      if (reserve) {
+        EXPECT_GE(gap, 80.0f);
+      } else {
+        EXPECT_NEAR(gap, ImGui::GetStyle().ItemSpacing.y, 1.0f);
+      }
+      EXPECT_NEAR(status->Pos.y + status->Size.y, canvas->InnerClipRect.Max.y,
+                  1.0f);
+      EXPECT_EQ(canvas->ScrollMax.y, 0.0f);
+      EXPECT_FALSE(canvas->ScrollbarY);
+    }
   }
 }
 
