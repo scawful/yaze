@@ -214,8 +214,7 @@ std::vector<std::string> DashboardPanel::BuildAttentionSummary(
   if (s.has_project && s.has_rom &&
       (s.rom_hash_mismatch || s.rom_identity_mismatch)) {
     items.push_back(absl::StrFormat(
-        "Loaded ROM hash differs from expected_hash (%s vs %s).",
-        ShortHash(s.expected_hash).c_str(),
+        "ROM hash mismatch (%s vs %s)", ShortHash(s.expected_hash).c_str(),
         ShortHash(s.actual_rom_sha1.empty() ? s.actual_rom_hash
                                             : s.actual_rom_sha1)
             .c_str()));
@@ -604,7 +603,10 @@ void DashboardPanel::DrawAttentionBanner() {
   if (items.size() > 1) {
     absl::StrAppendFormat(&line, "  (+%zu more)", items.size() - 1);
   }
-  ImGui::TextColored(warn, "%s", line.c_str());
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextColored(warn, "%s", line.c_str());
+  }
   if (ImGui::IsItemHovered() && items.size() > 1) {
     ImGui::BeginTooltip();
     for (const auto& item : items) {
@@ -629,23 +631,20 @@ void DashboardPanel::DrawCompactEditors() {
   const int cols = ComputeCompactColumnCount(avail_width, min_chip_w, spacing,
                                              kDashboardMaxColumns,
                                              static_cast<int>(editors_.size()));
-  const float chip_w =
-      std::max(min_chip_w * 0.75f,
-               (avail_width - spacing * static_cast<float>(cols - 1)) /
-                   static_cast<float>(cols));
 
   const ImVec2 cell_padding(spacing * 0.5f, spacing * 0.35f);
   gui::StyleVarGuard cell_guard(ImGuiStyleVar_CellPadding, cell_padding);
   if (ImGui::BeginTable(
           "DashboardCompactEditors", cols,
-          ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoPadOuterX)) {
+          ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
     for (size_t i = 0; i < editors_.size(); ++i) {
       ImGui::TableNextColumn();
       const bool enabled = has_rom_ || !editors_[i].requires_rom;
       const bool is_recent = !recent_editors_.empty() &&
                              recent_editors_.front() == editors_[i].type;
+      const float cell_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
       DrawEditorChip(editors_[i], static_cast<int>(i),
-                     ImVec2(chip_w, chip_height), enabled, is_recent);
+                     ImVec2(cell_w, chip_height), enabled, is_recent);
     }
     ImGui::EndTable();
   }
