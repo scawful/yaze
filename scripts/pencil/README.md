@@ -167,7 +167,7 @@ in native Yaze before any separately authorized import or project save.
 
 ### iPad map surfaces
 
-BG and Map → Minish use the same pan, pinch and Pencil grid as the overworld. Fit shows the full 4×2 or 4×4 canvas. Tap a page with a finger to activate it. Shared overlay IDs edit one document. Above and Below blend the selected background with a host map at 65% upper-layer opacity for placement. This preview does not simulate SNES priority or change a host assignment. Minish slots C0 through CF use the Special 93 preview atlas. Neither editor writes the paired ROM. Switching snapshots preserves previous drafts in Application Support under Yaze/SurfaceDrafts.
+BG and Map → Minish use the same pan, pinch and Pencil grid as the overworld. Fit shows the full 4×2 or 4×4 canvas. Tap a page with a finger to activate it. Shared overlay IDs edit one document. Above and Below blend the selected background with a host map at 65% upper-layer opacity for placement. This preview does not simulate SNES priority or change a host assignment. New C0 drafts start on a 32×32 C82 floor with the Shrine of Wisdom nest appearance. Existing drafts keep their tiles and history. C1 through CF and older packs use Special 93. Neither editor writes the paired ROM. Switching snapshots preserves previous drafts in Application Support under Yaze/SurfaceDrafts.
 
 For a paired build, supply the isolated Mac helper runtime (the directory containing runtime.py) and its WorldSync directory. Run from the checkout root before compiling the iOS asset catalog.
 
@@ -205,7 +205,7 @@ For Finder, copy import_surfaces.command, tablet_surface_import.py, tablet_surfa
 
 The importer rejects stale descriptors, ROMs, atlas identities, repeated pages and alias mismatches. The Map32 writer reserves ordinary and overlay references before taking blank definitions, refreshes native checksums and compares all 192 playable maps. Review the affected IDs before approving the new copy's terrain fingerprints. The compiler still checks the approved layouts. The original project, running Yaze session, helper and drafts remain unchanged. This copy omits backups, symlinks, run artifacts and session history. It has no native Save receipt. Open it in a compatible Yaze and Save before promotion.
 
-Minish stores authored M1 records in project.yaze with default appearance settings. The preview uses Special 93. This does not allocate game maps or activate Minish gameplay. Existing authored slots are protected. The release has to be refreshed after project changes.
+Minish stores authored M1 records in project.yaze with default appearance settings. The C0 renderer uses the matching light-world 00 graphics and palettes. The 911 atlas remains part of the draft key for compatibility. This does not allocate game maps or activate Minish gameplay. Existing authored slots are protected. The release has to be refreshed after project changes.
 
 Run `python3 -B scripts/pencil/test_surface_import.py` for offline format checks. Device sharing and the compiled ROM need separate verification.
 
@@ -226,5 +226,5 @@ Each run creates a new test project next to the original, builds with
 --enable minish_module_1c and verifies the compiled rows and warp records.
 Rebuild from the launcher after edits. The route enters from the west-bank
 root on Shrine beach (91) while small and exits south onto the sand.
-The stock iPad preview uses substitute graphics. ROM readback cannot verify
+Build 911 still uses substitute graphics. Regenerate WorldSurfaces with tablet_surface_pack.py for the updated editor. ROM readback cannot verify
 appearance, traversal or camera movement in game.
