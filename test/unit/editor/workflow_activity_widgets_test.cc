@@ -220,6 +220,13 @@ TEST_F(WorkflowActivityWidgetsTest, BuildLogViewRendersStepsAndReceipt) {
   EXPECT_EQ(view.receipt()->checks.size(), 3u);
   EXPECT_EQ(view.summary().warnings, 1);
   EXPECT_EQ(view.summary().errors, 1);
+  // "[!] overlap check failed" matches the required "overlap" receipt check
+  // so it must not double-count as 2 errors.
+  EXPECT_EQ(view.counts().passed, 1);
+  EXPECT_EQ(view.counts().errors, 1);
+  EXPECT_EQ(view.counts().required_failed, 1);
+  EXPECT_EQ(view.counts().optional_failed, 0);
+  EXPECT_EQ(view.counts().skipped, 1);
 
   for (int frame = 0; frame < 2; ++frame) {
     RunFrame([&]() {
@@ -233,6 +240,69 @@ TEST_F(WorkflowActivityWidgetsTest, BuildLogViewRendersStepsAndReceipt) {
   EXPECT_TRUE(view.receipt().has_value());
   view.SetLog(log + "trailing\n");
   EXPECT_FALSE(view.receipt().has_value());
+  EXPECT_EQ(view.counts().errors, 1);
+}
+
+TEST_F(WorkflowActivityWidgetsTest,
+       BuildLogViewOptionalFailuresRenderCleanlyNarrowAndWide) {
+  const auto receipt_path =
+      std::filesystem::temp_directory_path() /
+      ("yaze-build-log-opt-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()) +
+       ".json");
+  {
+    std::ofstream receipt(receipt_path);
+    receipt << R"({"state": "completed_with_gaps", "finish": {"exit_code": 0},
+      "checks": [
+        {"name": "assembly", "status": "passed", "required": true},
+        {"name": "overlap", "status": "passed", "required": true},
+        {"name": "dungeon_sprite_art", "status": "failed", "required": false},
+        {"name": "sprite_sheet_ratchet", "status": "failed", "required": false},
+        {"name": "rule_ledger", "status": "failed", "required": false},
+        {"name": "savestate_guard", "status": "failed", "required": false},
+        {"name": "analysis", "status": "unavailable", "required": false},
+        {"name": "smoke", "status": "unavailable", "required": false}
+      ]})";
+  }
+  const std::string log =
+      "[*] Checks\n"
+      "[-] dungeon_sprite_art failed (exit 1; required=0).\n"
+      "[!] dungeon_sprite_art check failed\n"
+      "[-] analysis: unavailable (Analyzer missing; required=0).\n"
+      "Build receipt: " +
+      receipt_path.string() + "\n";
+
+  BuildLogView view;
+  view.SetLog(log);
+  EXPECT_EQ(view.counts().passed, 2);
+  EXPECT_EQ(view.counts().errors, 0);
+  EXPECT_EQ(view.counts().required_failed, 0);
+  EXPECT_EQ(view.counts().optional_failed, 4);
+  EXPECT_EQ(view.counts().skipped, 2);
+
+  // Exercise toolbar wrapping at narrow (1100x800 sidebar) and wide
+  // (1600x1000 sidebar) window widths.
+  for (const ImVec2 size : {ImVec2(280.0f, 320.0f), ImVec2(560.0f, 320.0f)}) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize =
+        size.x < 400.0f ? ImVec2(1100.0f, 800.0f) : ImVec2(1600.0f, 1000.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(size);
+    ImGui::Begin("WrapHost", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoResize |
+                     ImGuiWindowFlags_NoSavedSettings);
+    view.Draw("build_log_wrap", 200.0f, /*follow_tail=*/false);
+    EXPECT_GT(ImGui::GetCursorPosY(), 200.0f);
+    ImGui::End();
+    ImGui::EndFrame();
+    ImGui::Render();
+  }
+
+  std::filesystem::remove(receipt_path);
 }
 #endif
 

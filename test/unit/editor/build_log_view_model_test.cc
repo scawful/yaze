@@ -150,6 +150,142 @@ TEST(BuildLogViewModelTest, RejectsNonReceiptJson) {
   EXPECT_FALSE(ParseBuildReceipt("{\"state\": \"done\"}").ok());
   EXPECT_FALSE(ParseBuildReceipt("not json").ok());
 }
+
+TEST(BuildLogViewModelTest,
+     OptionalFailedReceiptChecksStayNonErrorAndSkipUsesReceipt) {
+  BuildReceiptSummary receipt;
+  receipt.state = "completed_with_gaps";
+  receipt.exit_code = 0;
+  for (int i = 0; i < 38; ++i) {
+    receipt.checks.push_back(BuildReceiptCheck{
+        .name = "req_" + std::to_string(i),
+        .status = "passed",
+        .required = true,
+    });
+  }
+  for (const char* name : {"dungeon_sprite_art", "sprite_sheet_ratchet",
+                           "rule_ledger", "savestate_guard"}) {
+    const BuildReceiptCheck check{
+        .name = name,
+        .status = "failed",
+        .required = false,
+        .detail = "Command returned 1",
+    };
+    EXPECT_EQ(ClassifyBuildReceiptCheck(check), BuildLogSeverity::kWarning);
+    receipt.checks.push_back(check);
+  }
+  for (const char* name : {"analysis", "smoke"}) {
+    const BuildReceiptCheck check{
+        .name = name,
+        .status = "unavailable",
+        .required = false,
+    };
+    EXPECT_EQ(ClassifyBuildReceiptCheck(check), BuildLogSeverity::kSkipped);
+    receipt.checks.push_back(check);
+  }
+
+  // Matches build_checks.sh output where optional failures print "[-]" lines
+  // plus raw error lines mentioning the optional check names.
+  const BuildLogSummary summary = ParseBuildLog(
+      "[*] Validating\n"
+      "[-] dungeon_sprite_art failed (exit 1; required=0).\n"
+      "[!] dungeon_sprite_art check failed\n"
+      "[-] sprite_sheet_ratchet failed (exit 1; required=0).\n"
+      "[-] rule_ledger failed (exit 1; required=0).\n"
+      "[!] rule_ledger strict check failed\n"
+      "[-] savestate_guard failed (exit 1; required=0).\n"
+      "[-] analysis: unavailable (missing; required=0).\n"
+      "[-] smoke: unavailable (no socket; required=0).\n");
+
+  const BuildLogDisplayCounts counts =
+      ComputeBuildLogDisplayCounts(summary, &receipt);
+  EXPECT_EQ(counts.passed, 38);
+  EXPECT_EQ(counts.errors, 0);
+  EXPECT_EQ(counts.required_failed, 0);
+  EXPECT_EQ(counts.optional_failed, 4);
+  EXPECT_EQ(counts.skipped, 2);
+}
+
+TEST(BuildLogViewModelTest, RequiredFailedAndUnavailableCountAsOneErrorEach) {
+  BuildReceiptSummary receipt;
+  receipt.state = "failed";
+  receipt.exit_code = 1;
+  receipt.checks = {
+      {.name = "assembly", .status = "passed", .required = true},
+      {.name = "overlap", .status = "failed", .required = true},
+  };
+  EXPECT_EQ(ClassifyBuildReceiptCheck(receipt.checks[1]),
+            BuildLogSeverity::kError);
+
+  const BuildLogDisplayCounts failed_counts =
+      ComputeBuildLogDisplayCounts(ParseBuildLog(""), &receipt);
+  EXPECT_EQ(failed_counts.passed, 1);
+  EXPECT_EQ(failed_counts.errors, 1);
+  EXPECT_EQ(failed_counts.required_failed, 1);
+  EXPECT_EQ(failed_counts.optional_failed, 0);
+  EXPECT_EQ(failed_counts.skipped, 0);
+
+  receipt.checks[1].status = "unavailable";
+  EXPECT_EQ(ClassifyBuildReceiptCheck(receipt.checks[1]),
+            BuildLogSeverity::kError);
+  const BuildLogDisplayCounts unavailable_counts =
+      ComputeBuildLogDisplayCounts(ParseBuildLog(""), &receipt);
+  EXPECT_EQ(unavailable_counts.errors, 1);
+  EXPECT_EQ(unavailable_counts.required_failed, 1);
+  EXPECT_EQ(unavailable_counts.skipped, 0);
+}
+
+TEST(BuildLogViewModelTest, LogOnlyErrorWithoutReceiptIsCountedOnce) {
+  const BuildLogSummary summary = ParseBuildLog(
+      "[*] Assembling\n"
+      "Oracle_main.asm:12: error: label not found\n"
+      "[-] analysis: skipped (disabled)\n");
+  const BuildLogDisplayCounts counts =
+      ComputeBuildLogDisplayCounts(summary, nullptr);
+  EXPECT_EQ(counts.errors, 1);
+  EXPECT_EQ(counts.required_failed, 0);
+  EXPECT_EQ(counts.optional_failed, 0);
+  EXPECT_EQ(counts.skipped, 1);
+}
+
+TEST(BuildLogViewModelTest,
+     ReceiptDeduplicatesMatchingLogErrorsButKeepsUnmatchedAndBoundaryMisses) {
+  BuildReceiptSummary receipt;
+  receipt.state = "failed";
+  receipt.exit_code = 1;
+  receipt.checks = {
+      {.name = "overlap", .status = "failed", .required = true},
+      {.name = "rule_ledger", .status = "failed", .required = false},
+  };
+
+  // Matching text error and step-title error are deduplicated; a substring
+  // token miss ("nonoverlapping") and unrelated assembler error stay counted.
+  const BuildLogSummary summary = ParseBuildLog(
+      "[*] Checking overlap\n"
+      "[!] overlap check failed\n"
+      "[*] rule_ledger\n"
+      "error: strict check returned 1\n"
+      "[*] Assembling\n"
+      "error: nonoverlapping region check\n"
+      "Oracle_main.asm:12: error: label not found\n");
+
+  const BuildLogDisplayCounts counts =
+      ComputeBuildLogDisplayCounts(summary, &receipt);
+  EXPECT_EQ(counts.required_failed, 1);
+  EXPECT_EQ(counts.optional_failed, 1);
+  EXPECT_EQ(counts.errors, 3);  // 1 required + 2 genuinely unmatched log errs
+
+  // When all raw errors match receipt checks, there is zero double-counting.
+  const BuildLogSummary matched_only = ParseBuildLog(
+      "[*] Checking overlap\n"
+      "[!] overlap check failed\n"
+      "error: rule_ledger failed\n");
+  const BuildLogDisplayCounts matched_counts =
+      ComputeBuildLogDisplayCounts(matched_only, &receipt);
+  EXPECT_EQ(matched_counts.required_failed, 1);
+  EXPECT_EQ(matched_counts.optional_failed, 1);
+  EXPECT_EQ(matched_counts.errors, 1);
+}
 #endif
 
 }  // namespace
