@@ -1603,9 +1603,10 @@ void MenuOrchestrator::OnCreateLyraTerrain() {
   if (editor_manager_) {
     auto status = editor_manager_->CreateLyraTerrain();
     if (!status.ok()) {
-      toast_manager_.Show(absl::StrFormat("Failed to create Lyra terrain: %s",
-                                          status.message()),
-                          ToastType::kError);
+      toast_manager_.Show(
+          absl::StrFormat("Failed to create Special World terrain: %s",
+                          status.message()),
+          ToastType::kError);
     }
   }
 }
@@ -1615,7 +1616,8 @@ void MenuOrchestrator::OnOpenLyraTerrain() {
     auto status = editor_manager_->OpenLyraTerrain();
     if (!status.ok()) {
       toast_manager_.Show(
-          absl::StrFormat("Failed to open Lyra terrain: %s", status.message()),
+          absl::StrFormat("Failed to open Special World terrain: %s",
+                          status.message()),
           ToastType::kError);
     }
   }
