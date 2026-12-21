@@ -247,26 +247,24 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
       if (has_native_rom && document_) {
         ImGui::SetTooltip(
             "%s",
-            tr("Apply Properties writes ROM descriptor entries 6 (8 GFX "
-               "sheets) & 31 (palette set), reseals the descriptor and SNES "
-               "checksum, and updates the Lyra sidecar draft. Save ROM / Save "
-               "Project to persist."));
+            tr("Apply Properties saves this area's 8 GFX sheets and palette "
+               "set to the ROM and project draft. Save ROM / Save Project to "
+               "persist."));
       } else if (has_native_rom) {
         ImGui::SetTooltip(
             "%s",
-            tr("Apply Properties writes ROM descriptor entries 6 (8 GFX "
-               "sheets) & 31 (palette set) and reseals the descriptor and SNES "
-               "checksum. Save ROM to persist."));
+            tr("Apply Properties saves this area's 8 GFX sheets and palette "
+               "set to the ROM. Save ROM to persist."));
       } else {
         ImGui::SetTooltip(
-            "%s", tr("Apply Properties updates the Lyra terrain sidecar draft; "
-                     "Save Project to persist."));
+            "%s", tr("Apply Properties updates this area's project draft. Save "
+                     "Project to persist."));
       }
     }
     ImGui::TextDisabled("%s", has_native_rom
-                                  ? tr("Native tail map · hover title for save "
-                                       "details")
-                                  : tr("Sidecar draft · hover title for save "
+                                  ? tr("Special World ($A0-$BF) · hover title "
+                                       "for save details")
+                                  : tr("Project draft · hover title for save "
                                        "details"));
 
     bool limitations_open = false;
@@ -274,7 +272,7 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
       gui::StyleColorGuard header_text_guard(ImGuiCol_Text,
                                              gui::GetWarningColor());
       limitations_open = ImGui::CollapsingHeader(
-          ICON_MD_INFO " Tail Map Limitations ($A0-$BF)");
+          ICON_MD_INFO " Special World Limitations ($A0-$BF)");
     }
     if (limitations_open) {
       ImGui::TextWrapped(
