@@ -3,6 +3,11 @@
 Operating rules (native windows, coordination, installs, issues, Windows): [`docs/internal/agents/operating-rules.md`](docs/internal/agents/operating-rules.md) — overrides older protocol pages.
 Core: load only task-needed context; prefer existing scripts/tools; keep edits minimal; validate before claiming; don't duplicate searchable details.
 
+Windows PR checks compile changed objects and direct header consumers. Full
+builds run nightly and for releases. Report focused results and pending checks
+promptly. Do not poll CI unless the user requests monitoring. See the merge
+rules in [operating rules](docs/internal/agents/operating-rules.md).
+
 ## Layer 1: Protocol Router
 
 ### 1) Task Classification (pick one)

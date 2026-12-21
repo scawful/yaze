@@ -16,7 +16,12 @@ on:
       - "CMakePresets.json"
       - "**/CMakeLists.txt"
       - "**/*.cmake"
+      - "cmake/dependencies.lock"
       - "ext/**"
+      # Application and test sources already build in the platform matrix.
+      # Keep root, toolchain, dependency and bootstrap changes covered here.
+      - "!src/**"
+      - "!test/**"
   workflow_dispatch:
 
 permissions:
