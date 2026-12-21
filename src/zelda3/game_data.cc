@@ -1,4 +1,7 @@
 #include "zelda3/game_data.h"
+#include "rom/planned_writes.h"
+#include "zelda3/gfx_sheet_inventory.h"
+#include "zelda3/sprite/sprite_requirements.h"
 
 #include "absl/strings/str_format.h"
 #include "app/gfx/util/compression.h"
@@ -10,6 +13,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -327,6 +331,7 @@ absl::Status LoadGameData(Rom& rom, GameData& data,
     target.set_rom(&rom);
     target.gfx_sheet_layout = layout;
     target.gfx_sheet_source = source;
+    target.project_direct_c9_row = options.project_direct_c9_row;
     target.overworld_palette_layout = palette_layout;
 
     if (options.populate_metadata) {
@@ -484,6 +489,7 @@ absl::Status LoadPalettes(const Rom& rom, GameData& data) {
 
 absl::Status LoadGfxGroups(Rom& rom, GameData& data) {
   data.gfx_groups_loaded = false;
+  data.saved_spriteset_ids.reset();
   data.gfx_main_group_address = 0;
   if (kVersionConstantsMap.find(data.version) == kVersionConstantsMap.end()) {
     return absl::FailedPreconditionError("Unsupported ROM version");
@@ -528,6 +534,7 @@ absl::Status LoadGfxGroups(Rom& rom, GameData& data) {
   }
 
   data.gfx_main_group_address = main_pc;
+  data.saved_spriteset_ids = data.spriteset_ids;
   data.gfx_groups_loaded = true;
   return absl::OkStatus();
 }
@@ -626,6 +633,93 @@ absl::StatusOr<GfxGroupDiff> DiffGfxGroups(const Rom& rom,
                         }
                       });
   return diff;
+}
+
+bool IsUsableSpriteSheet(const GameData& data, int sheet,
+                         GfxSheetWindowWorld world) {
+  if (sheet <= kSpriteBlocksetGlobalSheetBase ||
+      sheet >= static_cast<int>(kNumGfxSheets) ||
+      GetGfxSheetStorageKind(sheet) == GfxSheetStorageKind::kCompressed2bpp)
+    return false;
+  const bool source =
+      !data.gfx_sheet_window && data.HasSourceWorldSheetForWorld(sheet, world);
+  if (!source && (!data.HasGraphicsSheetForWorld(sheet, world) ||
+                  data.IsUnclaimedGraphicsSheetForWorld(sheet, world)))
+    return false;
+  const auto pixels = data.GraphicsSheetPixels(sheet, world);
+  return pixels.size() == 4096 && std::all_of(pixels.begin(), pixels.end(),
+                                              [](uint8_t v) { return v < 8; });
+}
+
+absl::Status WriteNativeSpritesetChanges(Rom& rom, GameData& data,
+                                         const SpriteBuildAssignments& source) {
+  const auto lyra_layout = rom.InspectLyraLayout();
+  if (!rom::IsNativeSpecialOverworldLayout(lyra_layout)) {
+    return absl::FailedPreconditionError(
+        lyra_layout.error.empty()
+            ? "Native sprite assignments need a valid native layout"
+            : lyra_layout.error);
+  }
+  if (data.version != zelda3_version::US || !data.gfx_groups_loaded ||
+      !data.saved_spriteset_ids)
+    return absl::FailedPreconditionError(
+        "Native sprite assignments need a loaded US table");
+  ASSIGN_OR_RETURN(const auto tables, ResolveGfxGroupTables(rom, data));
+  if (tables.sprite != kSpriteBlocksetTablePc)
+    return absl::FailedPreconditionError("Unexpected sprite table address");
+  ASSIGN_OR_RETURN(const auto areas,
+                   CollectOverworldAreaGfxChecked(rom, &data));
+  std::map<int, std::set<GfxSheetWindowWorld>> users;
+  for (const auto& [area, info] : areas) {
+    for (int row : info.sprite_graphics) {
+      const auto world = data.OverworldMapWindowWorld(area);
+      if (world)
+        users[row].insert(*world);
+      else if (row < kSpriteBlocksetTableCount &&
+               data.spriteset_ids[row] != (*data.saved_spriteset_ids)[row])
+        return absl::FailedPreconditionError("Unresolved sprite world");
+    }
+  }
+  for (const auto& [room, info] : CollectRoomGfx(rom, source.direct_c9_row))
+    users[info.SpriteRow()].insert(data.RoomWindowWorld(room));
+  std::vector<rom::PlannedWrite> writes;
+  for (int row = 0; row < kSpriteBlocksetTableCount; ++row) {
+    const auto& values = data.spriteset_ids[row];
+    if (source.unique_fd && values != (*data.saved_spriteset_ids)[row] &&
+        std::count(values.begin(), values.end(), 0x8A) > 1)
+      return absl::FailedPreconditionError(
+          absl::StrFormat("Spriteset $%02X has multiple $FD slots", row));
+    for (int slot = 0; slot < 4; ++slot) {
+      const uint32_t pc = tables.sprite + row * 4 + slot;
+      const uint8_t expected = (*data.saved_spriteset_ids)[row][slot];
+      const uint8_t value = data.spriteset_ids[row][slot];
+      if (rom.data()[pc] != expected)
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Spriteset $%02X slot %d changed since load or Save", row, slot));
+      if (value == expected)
+        continue;
+      if (source.RawByte(row, slot))
+        return absl::FailedPreconditionError(
+            absl::StrFormat("Build owns spriteset $%02X slot %d", row, slot));
+      const int sheet = kSpriteBlocksetGlobalSheetBase + value;
+      if (users[row].empty())
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "No room or map identifies a world for spriteset $%02X", row));
+      for (const auto world : users[row]) {
+        if (value && !IsUsableSpriteSheet(data, sheet, world))
+          return absl::FailedPreconditionError(
+              absl::StrFormat("Spriteset $%02X slot %d requires a loaded 3bpp "
+                              "sheet in world %d",
+                              row, slot, static_cast<int>(world)));
+      }
+      writes.push_back({pc, {value}, "SpriteBlockset"});
+    }
+  }
+  RETURN_IF_ERROR(rom::ApplyPlannedWrites(rom, writes));
+  ASSIGN_OR_RETURN(const auto verified, DiffGfxGroups(rom, data));
+  if (verified.spritesets)
+    return absl::DataLossError("Native sprite table readback differs");
+  return absl::OkStatus();
 }
 
 absl::Status SaveGfxGroups(Rom& rom, const GameData& data) {

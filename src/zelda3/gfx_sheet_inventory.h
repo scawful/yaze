@@ -48,9 +48,27 @@ struct OverworldAreaGfxInfo {
   uint16_t subscreen_overlay = 0x00FF;
 };
 
+bool HasDirectC9Row(const Rom& rom, bool project_override);
+
 struct RoomGfxInfo {
   uint8_t blockset = 0;
-  uint8_t spriteset = 0;  // header value; spriteset index = value + 0x40
+  uint8_t spriteset = 0;  // Stored header value.
+  bool direct_row = false;
+  static bool IsWindmillHeader(int room, int header) {
+    return room == 0xC9 && header == 0x22;
+  }
+  static std::optional<int> HeaderForRow(int room, int row, bool direct_c9) {
+    if (direct_c9 && IsWindmillHeader(room, row))
+      return row;
+    const int header = row - kDungeonSpritesetBase;
+    if (header < 0 || header > 0xFF ||
+        (direct_c9 && IsWindmillHeader(room, header)))
+      return std::nullopt;
+    return header;
+  }
+  int SpriteRow() const {
+    return direct_row ? spriteset : spriteset + kDungeonSpritesetBase;
+  }
 };
 
 struct GfxSheetUsage {
@@ -140,7 +158,8 @@ std::map<int, OverworldAreaGfxInfo> CollectOverworldAreaGfx(
 /// Blockset and spriteset header bytes (header +2, +3) for all 296 dungeon
 /// rooms, read the way LoadRoomHeaderFromRom() reads them. Rooms whose
 /// header pointer is out of range are left out.
-std::map<int, RoomGfxInfo> CollectRoomGfx(const Rom& rom);
+std::map<int, RoomGfxInfo> CollectRoomGfx(const Rom& rom,
+                                          bool direct_c9_row = false);
 
 /// Where one spriteset or roomset is used.
 struct GfxGroupUsage {

@@ -427,6 +427,21 @@ SpriteRuntimeContracts ParseRuntimeContracts(
     return contracts;
   }
 
+  const auto sprites = code_root / "Sprites";
+  const auto resolver =
+      ReadTextFileIfExists(sprites / "sprite_sheet_b0_slot.asm");
+  if (resolver.find("Sprite_SheetB0_GetChrSlotOffset:") != std::string::npos &&
+      resolver.find("$00DB58, X : CMP.b #$3D : BEQ .slot1") !=
+          std::string::npos) {
+    const auto calls_resolver = [&](const char* file) {
+      const auto source = ReadTextFileIfExists(sprites / "Enemies" / file);
+      return source.find("JSL Sprite_SheetB0_GetChrSlotOffset|$800000") !=
+             std::string::npos;
+    };
+    contracts.first_b0_readers.set(0xCC, calls_resolver("booki.asm"));
+    contracts.first_b0_readers.set(0xCD, calls_resolver("thunder_ghost.asm"));
+  }
+
   // !GirlMakuArea = $5A in Core/symbols.asm
   if (std::string sym_txt =
           ReadTextFileIfExists(code_root / "Core" / "symbols.asm");
@@ -1136,6 +1151,19 @@ SpriteLoadEvaluation EvaluateSpriteLocationLoad(
     }
   }
 
+  // These two routines select the first $B0 in the stored group, before
+  // loading the graphics at that position. Preserve contextual exemptions.
+  if (!eval.matched_override && primary &&
+      ContainsByte(primary->allowed_sheets, 0xB0) &&
+      catalog->contracts().first_b0_readers.test(sprite_id)) {
+    const auto pos =
+        std::find(ctx.raw_sheets.begin(), ctx.raw_sheets.end(), 0xB0);
+    if (pos != ctx.raw_sheets.end()) {
+      primary = SpriteSlotRequirement{
+          static_cast<uint8_t>(pos - ctx.raw_sheets.begin()), {0xB0}};
+      alt_slot.reset();
+    }
+  }
   if (sprite_id == 0x5C && ctx.spark_slot2_draw && !eval.matched_override &&
       primary && primary->slot == 0 &&
       ContainsByte(primary->allowed_sheets, 0x92)) {
@@ -1272,6 +1300,176 @@ std::optional<uint8_t> fortress::VerifiedPairSlot(
         !MatchesBlock(rom, item.payload))
       return std::nullopt;
   return slot;
+}
+
+bool ProjectDeclaresDirectC9Row(const std::filesystem::path& code_root) {
+  if (code_root.empty())
+    return false;
+  std::istringstream source(
+      ReadTextFileIfExists(code_root / "Sprites" / "NPCs" / "windmill_guy.asm"));
+  std::string instructions;
+  for (std::string line; std::getline(source, line);) {
+    line.resize(std::min(line.size(), line.find(';')));
+    const auto first = line.find_first_not_of(" \t\r");
+    if (first != std::string::npos) {
+      instructions += line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
+      instructions += '\n';
+    }
+  }
+  return instructions.find(
+             "\norg $01B647\nJSL WindmillGuy_HeaderSpriteset\nNOP #5\n"
+             "assert pc() == $01B650\npullpc\nWindmillGuy_HeaderSpriteset:\n"
+             "{\nINY\nLDA.b [$0D], Y\nCMP.b #$22 : BNE .add_uw_offset\n"
+             "LDA.b $A0 : CMP.b #$C9 : BNE .restore_header\n"
+             "LDA.b $A1 : BNE .restore_header\nLDA.b #$22\nBRA .store\n"
+             ".restore_header\nLDA.b #$22\n.add_uw_offset\nCLC : ADC.b #$40\n"
+             ".store\nSTA.l $7E0AA3\nRTL\n}\n") != std::string::npos;
+}
+
+SpriteBuildAssignments ReadSpriteBuildAssignments(
+    const std::filesystem::path& code_root) {
+  if (code_root.empty())
+    return {};
+  const auto enemies = code_root / "Sprites" / "Enemies";
+  static const std::regex slot_patch(
+      R"((^|\n)\s*org\s+\$00DD04\s+db\s+\$3D\s+pullpc)", std::regex::icase);
+  static const std::regex row_pair_patch(
+      R"((^|\n)\s*org\s+\$00DD1F\s+db\s+\$3D,\s*\$0F,\s*\$22,\s*\$56\s+db\s+\$3D,\s*\$0F,\s*\$22,\s*\$52\s+assert)",
+      std::regex::icase);
+  return {
+      std::regex_search(ReadTextFileIfExists(enemies / "helmet_chuchu.asm"),
+                        slot_patch),
+      std::regex_search(ReadTextFileIfExists(enemies / "booki.asm"),
+                        row_pair_patch),
+      ReadTextFileIfExists(code_root / "Sprites" / "Objects" /
+                           "stretch_mushroom.asm")
+              .find("$00DB57,X : CMP.b #$8A : BEQ .first") != std::string::npos,
+      ProjectDeclaresDirectC9Row(code_root)};
+}
+
+std::optional<uint8_t> SpriteBuildAssignments::RawByte(int row,
+                                                       int slot) const {
+  if (assigns_6b_slot1 && row == 0x6B && slot == 1)
+    return 0x3D;
+  if (assigns_72_73 && (row == 0x72 || row == 0x73) && slot >= 0 && slot < 4) {
+    const uint8_t bytes[] = {0x3D, 0x0F, 0x22, 0x56, 0x3D, 0x0F, 0x22, 0x52};
+    return bytes[(row - 0x72) * 4 + slot];
+  }
+  return std::nullopt;
+}
+
+SpriteSheetFootprint DescribeSpriteSheetFootprint(
+    uint8_t id, const SpriteLocationContext& context,
+    const SpriteRequirementsCatalog& catalog) {
+  SpriteSheetFootprint out;
+  out.load = EvaluateSpriteLocationLoad(id, context, &catalog);
+  const auto* entry = catalog.Find(id);
+  if (!entry || (entry->scope != SpriteRequirementScope::kBoth &&
+                 entry->scope != context.scope && !out.load.matched_override)) {
+    out.load.status = SpriteLoadStatus::kUnmapped;
+    out.limitation = "No rule for this scene";
+    return out;
+  }
+  // The placement checker exempts dynamic uploads before checking overrides.
+  // Do not attribute e.g. the mushroom upload to a pipe in a D8 room.
+  if (entry->kind != SpriteRequirementKind::kStaticSheet) {
+    for (const auto& change : entry->overrides) {
+      if (!MatchesOverrideCondition(change.when, context, catalog.contracts()))
+        continue;
+      out.load.status = SpriteLoadStatus::kUnmapped;
+      out.limitation =
+          change.note.empty() ? "Scene-specific graphics" : change.note;
+      return out;
+    }
+  }
+  const int slot = out.load.matched_slot;
+  const bool reads_fd =
+      (id == 0x66 || id == 0xB1) && entry->primary &&
+      entry->primary->allowed_sheets == std::vector<uint8_t>{0xFD};
+  if (reads_fd && out.load.status != SpriteLoadStatus::kExemptOverride &&
+      std::count(context.raw_sheets.begin(), context.raw_sheets.end(), 0xFD) >
+          1) {
+    out.load.status = SpriteLoadStatus::kUnmapped;
+    out.load.matched_slot = -1;
+    out.limitation = "Multiple $FD slots. Drawing selects the first.";
+    return out;
+  }
+  if ((out.load.matched_override || !out.load.note.empty()) &&
+      !(reads_fd && slot >= 0 && context.raw_sheets[slot] == 0xFD &&
+        context.effective_sheets[slot] == 0xFD)) {
+    out.limitation = out.load.note.empty() ? "Scene-specific tiles unresolved"
+                                           : out.load.note;
+    return out;
+  }
+  if (entry->kind == SpriteRequirementKind::kStaticSheet && slot < 0) {
+    out.limitation = "No matching loaded slot for these tiles";
+    return out;
+  }
+  if (out.load.status == SpriteLoadStatus::kExemptDynamic) {
+    out.limitation = "Upload extent unknown";
+    if (!entry->dynamic_vram)
+      return out;
+    const auto& dma = *entry->dynamic_vram;
+    for (auto slot : dma.full_slots) {
+      if (slot >= 4)
+        continue;
+      for (int i = 0; i < 64; ++i)
+        out.writes.set(slot * 64 + i);
+    }
+    for (auto tile : dma.tiles)
+      out.writes.set(tile);
+    if (out.writes.any())
+      out.limitation = "Known writes only. Other tiles unresolved";
+    return out;
+  }
+  if (out.load.status == SpriteLoadStatus::kExemptPage0) {
+    out.limitation = "Fixed page rule. Special poses unresolved";
+    return out;
+  }
+  for (const auto& group : entry->specific_tiles) {
+    if (out.load.matched_slot >= 0 && group.slot != out.load.matched_slot)
+      continue;
+    for (auto tile : group.tiles) {
+      if (tile / 64 != group.slot) {
+        out.reads.reset();
+        out.limitation = "Catalog tile and slot disagree";
+        return out;
+      }
+      out.reads.set(tile);
+    }
+  }
+  if (out.reads.none())
+    out.limitation = "Tile footprint unknown";
+  return out;
+}
+
+SpriteGroupComparison CompareSpriteGroup(
+    std::span<const uint8_t> actors, const SpriteLocationContext& context,
+    const SpriteRequirementsCatalog& catalog,
+    std::span<const SpritePoseReads> poses) {
+  SpriteGroupComparison result;
+  for (uint8_t id : actors) {
+    auto& f = result.actors.emplace_back(
+        DescribeSpriteSheetFootprint(id, context, catalog));
+    for (const auto& pose : poses) {
+      if (pose.actor != id)
+        continue;
+      // A drawing is evidence for reads only. Do not erase DMA claims or
+      // certify a relocation when comparing an alternative row.
+      f.reads = pose.tiles;
+      if (!f.limitation.empty())
+        f.limitation += ". ";
+      f.limitation += "Snapshot reads use the captured OBJ indices";
+      break;
+    }
+    result.incomplete |= !f.limitation.empty() || !f.load.ok();
+    result.missing_sheet |= f.load.status == SpriteLoadStatus::kMissingSheet;
+    result.overlaps |=
+        (f.writes & (result.reads | result.writes)) | (f.reads & result.writes);
+    result.reads |= f.reads;
+    result.writes |= f.writes;
+  }
+  return result;
 }
 
 }  // namespace yaze::zelda3

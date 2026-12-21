@@ -202,8 +202,7 @@ std::vector<SheetRoomUsage> FindRoomsUsingSheetInInventory(
         sheet_id < zelda3::kSpriteSheetBase + zelda3::kSpriteSheetValueCount) {
       const uint8_t target_val =
           static_cast<uint8_t>(sheet_id - zelda3::kSpriteSheetBase);
-      const size_t ss_idx =
-          static_cast<size_t>(info.spriteset) + zelda3::kDungeonSpritesetBase;
+      const size_t ss_idx = info.SpriteRow();
       if (ss_idx < inventory.spritesets.size()) {
         const auto& ss = inventory.spritesets[ss_idx];
         in_sprite = std::find(ss.begin(), ss.end(), target_val) != ss.end();

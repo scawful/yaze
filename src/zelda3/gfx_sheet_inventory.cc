@@ -305,7 +305,7 @@ absl::StatusOr<GfxSheetInventory> BuildGfxSheetInventory(
       if (!filter_world ||
           *options.window_world == GfxSheetWindowWorld::kDungeon) {
         for (const auto& [room, info] : rooms) {
-          if (uses_set(info.spriteset + kDungeonSpritesetBase)) {
+          if (uses_set(info.SpriteRow())) {
             use.rooms_sprite.push_back(room);
           }
         }
@@ -417,13 +417,41 @@ CollectOverworldAreaGfxChecked(Rom& rom, GameData* game_data) {
   return areas;
 }
 
-std::map<int, RoomGfxInfo> CollectRoomGfx(const Rom& rom) {
+bool HasDirectC9Row(const Rom& rom, bool project_override) {
+  const auto& bytes = rom.vector();
+  // An authoring project may supply the source contract. For a standalone
+  // cartridge match the actual JSL target, allowing its location to move.
+  constexpr size_t hook = 0xB647;
+  // Only predict the project patch on its asserted original instruction span.
+  // A different hook must stand on the compiled handler's own evidence.
+  constexpr std::array<uint8_t, 9> original = {
+      0xC8, 0xB7, 0x0D, 0x18, 0x69, 0x40, 0x8D, 0xA3, 0x0A};
+  if (project_override && bytes.size() >= hook + original.size() &&
+      std::equal(original.begin(), original.end(), bytes.begin() + hook))
+    return true;
+  if (bytes.size() >= hook + 9 && bytes[hook] == 0x22) {
+    const uint32_t address =
+        bytes[hook + 1] | (bytes[hook + 2] << 8) | (bytes[hook + 3] << 16);
+    constexpr std::array<uint8_t, 31> body = {
+        0xC8, 0xB7, 0x0D, 0xC9, 0x22, 0xD0, 0x10, 0xA5, 0xA0, 0xC9, 0xC9,
+        0xD0, 0x08, 0xA5, 0xA1, 0xD0, 0x04, 0xA9, 0x22, 0x80, 0x05, 0xA9,
+        0x22, 0x18, 0x69, 0x40, 0x8F, 0xA3, 0x0A, 0x7E, 0x6B};
+    const size_t pc = SnesToPc(address);
+    return (address & 0x8000) && pc <= bytes.size() &&
+           body.size() <= bytes.size() - pc &&
+           std::equal(body.begin(), body.end(), bytes.begin() + pc);
+  }
+  return false;
+}
+
+std::map<int, RoomGfxInfo> CollectRoomGfx(const Rom& rom, bool direct_c9_row) {
   std::map<int, RoomGfxInfo> rooms;
   const auto& bytes = rom.vector();
   const auto layout = ResolveDungeonRoomLayout(bytes);
   if (!layout.ok()) {
     return rooms;
   }
+  direct_c9_row = HasDirectC9Row(rom, direct_c9_row);
   for (int room = 0; room < layout->room_count; ++room) {
     // Compiled split-header ROMs replace the vanilla pointer operand with
     // a JSL. Use the same resolver as header editing, including split rooms.
@@ -431,7 +459,9 @@ std::map<int, RoomGfxInfo> CollectRoomGfx(const Rom& rom) {
     if (!header.ok()) {
       continue;
     }
-    rooms[room] = {bytes[*header + 2], bytes[*header + 3]};
+    const auto raw = bytes[*header + 3];
+    rooms[room] = {bytes[*header + 2], raw,
+                   direct_c9_row && RoomGfxInfo::IsWindmillHeader(room, raw)};
   }
   return rooms;
 }
@@ -448,7 +478,7 @@ GfxGroupUsage FindSpritesetUsage(
     }
   }
   for (const auto& [room, info] : rooms) {
-    if (info.spriteset + kDungeonSpritesetBase == spriteset) {
+    if (info.SpriteRow() == spriteset) {
       usage.rooms.push_back(room);
     }
   }

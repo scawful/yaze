@@ -1,6 +1,7 @@
 #include "app/editor/session_types.h"
 
 #include "zelda3/game_data.h"
+#include "zelda3/sprite/sprite_requirements.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -29,6 +30,13 @@
 #include "util/project_open_rom_identity.h"
 
 namespace yaze::editor {
+
+bool RomSession::ProjectUsesDirectC9Row() const {
+  if (!project_context || project_context->code_folder.empty())
+    return false;
+  return zelda3::ProjectDeclaresDirectC9Row(
+      project_context->GetAbsolutePath(project_context->code_folder));
+}
 
 absl::StatusOr<gfx::palette_group_internal::OverworldPaletteLayout>
 RomSession::ResolveOverworldPaletteLayout() const {
@@ -113,6 +121,12 @@ void EditorSet::set_user_settings(UserSettings* settings) {
 }
 
 void EditorSet::SetGameData(zelda3::GameData* game_data) {
+  // Session rebinds include in-place reloads. Lazily opening a second editor
+  // must not clear comparisons captured by the first one.
+  if (gfx_group_workspace_) {
+    gfx_group_workspace_->poses.clear();
+    gfx_group_workspace_->compare_actors.clear();
+  }
   game_data_ = game_data;
   for (auto& [type, editor] : editors_) {
     (void)type;
@@ -122,6 +136,9 @@ void EditorSet::SetGameData(zelda3::GameData* game_data) {
 
 void EditorSet::ApplyDependencies(const EditorDependencies& dependencies) {
   dependencies_ = dependencies;
+  if (gfx_group_workspace_)
+    gfx_group_workspace_->project_provider =
+        dependencies.project_context_provider;
   for (auto& [type, editor] : editors_) {
     editor->SetDependencies(dependencies);
   }
@@ -212,7 +229,33 @@ Editor* EditorSet::EnsureEditorCreated(EditorType type) const {
                                         zelda3::CollectRoomGfx(*rom_),
                                         GetOverworldData());
   };
+  auto sprite_usage = [this]() {
+    GfxGroupEditor::SpriteAssignments result;
+    if (session_teardown_prepared_ || !rom_ || !game_data_)
+      return result;
+    if (const auto* dungeon = dynamic_cast<const DungeonEditorV2*>(
+            GetExistingEditor(EditorType::kDungeon))) {
+      dungeon->rooms().ForEachLoaded([&](int id, const zelda3::Room& room) {
+        if (room.rom() == rom_ && room.game_data() == game_data_)
+          result.rooms.emplace_back(id, room.spriteset());
+      });
+    }
+    const auto* world = GetOverworldData();
+    if (world && world->is_loaded() && world->rom() == rom_) {
+      result.areas.reserve(world->materialized_map_count());
+      for (int id = 0; id < world->materialized_map_count(); ++id) {
+        if (const auto* map = world->overworld_map(id)) {
+          std::array<uint8_t, 3> phases{};
+          for (int i = 0; i < 3; ++i)
+            phases[i] = map->sprite_graphics(i);
+          result.areas.emplace_back(id, phases);
+        }
+      }
+    }
+    return result;
+  };
   if (auto* graphics = dynamic_cast<GraphicsEditor*>(editor.get())) {
+    graphics->SetSpriteUsageCallback(sprite_usage);
     graphics->SetRoomUsageProvider([this]() {
       usage_preview::LiveRoomContexts contexts;
       if (session_teardown_prepared_ || !rom_ || !game_data_)
@@ -240,6 +283,7 @@ Editor* EditorSet::EnsureEditorCreated(EditorType type) const {
     graphics->SetRoomsetGraphicsUsageCallback(roomset_usage);
   }
   if (auto* overworld = dynamic_cast<OverworldEditor*>(editor.get())) {
+    overworld->SetSpriteUsageCallback(sprite_usage);
     overworld->SetMainGraphicsUsageCallback(main_usage);
     overworld->SetRoomsetGraphicsUsageCallback(roomset_usage);
   }

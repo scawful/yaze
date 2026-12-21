@@ -1167,6 +1167,7 @@ class Room {
   }
   int animated_frame() const { return animated_frame_; }
   uint8_t spriteset() const { return spriteset_; }
+  int sprite_graphics_row() const;
   uint8_t palette() const { return palette_; }
 
   // Resolves the room's palette-set ID to the concrete dungeon_main palette
@@ -1555,7 +1556,7 @@ class Room {
   // Performance optimization: Cache room properties to avoid unnecessary
   // re-renders
   uint8_t cached_blockset_ = 0xFF;
-  uint8_t cached_spriteset_ = 0xFF;
+  int cached_sprite_row_ = -1;
   uint8_t cached_palette_ = 0xFF;
   std::optional<uint8_t> palette_preview_;
   uint8_t cached_layout_ = 0xFF;

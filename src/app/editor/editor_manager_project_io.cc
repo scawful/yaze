@@ -79,6 +79,7 @@
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_version_helper.h"
 #include "zelda3/screen/dungeon_map.h"
+#include "zelda3/sprite/sprite_requirements.h"
 
 #ifdef YAZE_ENABLE_TESTING
 #include "app/testing/test_manager.h"
@@ -871,6 +872,8 @@ struct EditorManager::PreparedRomSave::Transactions {
   ProjectContext context;
   ScopedRomTransaction rom;
   ScopedEditorSaveTransactions editors;
+  zelda3::GameData* sprite_data = nullptr;
+  decltype(zelda3::GameData::spriteset_ids) prepared_spritesets{};
 };
 
 EditorManager::PreparedRomSave::PreparedRomSave(
@@ -888,6 +891,9 @@ EditorManager::PreparedRomSave::~PreparedRomSave() = default;
 void EditorManager::PreparedRomSave::Commit() {
   transactions->editors.Commit();
   transactions->rom.Commit();
+  if (transactions->sprite_data)
+    transactions->sprite_data->saved_spriteset_ids =
+        transactions->prepared_spritesets;
 }
 
 absl::StatusOr<std::unique_ptr<EditorManager::PreparedRomSave>>
@@ -1221,6 +1227,21 @@ EditorManager::PrepareRomSave(
   // Gfx group tables are written byte-for-byte where they differ, then read
   // back. The ROM transaction restores them if a later step fails.
   if (pending_gfx_groups && core::FeatureFlags::get().kSaveGfxGroups) {
+    if (native_terrain_save) {
+      auto& data = save_session->game_data;
+      ASSIGN_OR_RETURN(const auto diff,
+                       zelda3::DiffGfxGroups(*current_rom, data));
+      if (diff.spritesets) {
+        const auto root =
+            save_project->code_folder.empty()
+                ? std::string()
+                : save_project->GetAbsolutePath(save_project->code_folder);
+        RETURN_IF_ERROR(zelda3::WriteNativeSpritesetChanges(
+            *current_rom, data, zelda3::ReadSpriteBuildAssignments(root)));
+        prepared->transactions->sprite_data = &data;
+        prepared->transactions->prepared_spritesets = data.spriteset_ids;
+      }
+    }
     RETURN_IF_ERROR(
         zelda3::SaveGfxGroups(*current_rom, save_session->game_data));
   }

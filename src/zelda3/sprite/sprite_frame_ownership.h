@@ -12,6 +12,12 @@ namespace yaze::zelda3 {
 
 struct RoomReachingWorlds;
 
+// Quadrants of a large OBJ wrap on each axis within the same name table.
+constexpr int SpriteObjectCell(int tile, int quadrant) {
+  return (tile & 0x100) | ((tile + (quadrant & 1)) & 15) |
+         ((tile + 16 * (quadrant / 2)) & 0xF0);
+}
+
 // OBJ name-table bit included. Positions are screen coordinates only for
 // supplied hardware OAM; editor poses use offsets relative to their origin.
 struct FramePiece {
