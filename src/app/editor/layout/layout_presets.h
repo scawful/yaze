@@ -187,6 +187,8 @@ class LayoutPresets {
     static constexpr const char* kOverworldAreaGraphics =
         "overworld.area_graphics";
     static constexpr const char* kOverworldScratch = "overworld.scratch";
+    static constexpr const char* kOverworldSpriteBrowser =
+        "overworld.sprite_browser";
     static constexpr const char* kOverworldGfxGroups = "overworld.gfx_groups";
     static constexpr const char* kOverworldUsageStats = "overworld.usage_stats";
     static constexpr const char* kOverworldItemList = "overworld.item_list";

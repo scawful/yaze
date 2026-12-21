@@ -88,7 +88,7 @@ class Tile16DocumentHistoryTest : public testing::Test {
 };
 
 TEST_F(Tile16DocumentHistoryTest, ProtectedDestinationsRejectWholeBatch) {
-  session_.SetWriteGuard([](int id) {
+  session_.SetWriteGuard([](int id, std::optional<int>) {
     return id == 1 ? absl::FailedPreconditionError("protected Tile16")
                    : absl::OkStatus();
   });
@@ -243,6 +243,32 @@ TEST_F(Tile16DocumentHistoryTest, PaletteUndoFromAbyssRestoresOnlyLightWorld) {
   ExpectDefinition(overworld_.tiles16_for_world(1)[0], other);
 }
 
+TEST_F(Tile16DocumentHistoryTest, CloneHistoryKeepsBaseBankAfterRebinding) {
+  session_.BindPageOverrides(&overworld_, [] { return 0; });
+  const auto original = overworld_.tiles16()[7];
+  ASSERT_TRUE(session_.CloneTile16To(0, 7).ok());
+  auto other = overworld_.tiles16();
+  session_.BindDocument(&other, &history_, {});
+  session_.SetWriteGuard([](int id, std::optional<int> bank) {
+    EXPECT_EQ(id, 7);
+    EXPECT_EQ(bank, 0);
+    return absl::OkStatus();
+  });
+  ASSERT_TRUE(history_.Undo().ok());
+  ExpectDefinition(overworld_.tiles16()[7], original);
+  ExpectDefinition(other[7], initial_);
+  other[7] = original;
+  session_.BindPageOverrides(nullptr, {});
+  EXPECT_FALSE(history_.Redo().ok());
+  ExpectDefinition(other[7], original);
+  ExpectDefinition(overworld_.tiles16()[7], original);
+  session_.BindPageOverrides(&overworld_, [] { return 0; });
+  ASSERT_TRUE(history_.Redo().ok());
+  ExpectDefinition(overworld_.tiles16()[7], initial_);
+  ExpectDefinition(other[7], original);
+  session_.BindDocument(overworld_.mutable_tiles16(), &history_, {});
+}
+
 TEST_F(Tile16DocumentHistoryTest, CloneCopiesDefinitionAndUndoRestores) {
   auto* definitions = overworld_.mutable_tiles16();
   (*definitions)[7] = gfx::Tile16(gfx::TileInfo(9, 2, true, false, true),
@@ -265,6 +291,45 @@ TEST_F(Tile16DocumentHistoryTest, CloneCopiesDefinitionAndUndoRestores) {
   ASSERT_TRUE(history_.Redo().ok());
   ExpectDefinition(overworld_.tiles16()[7], source);
   EXPECT_FALSE(session_.CloneTile16To(7, 7).ok());
+}
+
+TEST_F(Tile16DocumentHistoryTest, RightPickAndCopyLeaveDocumentClean) {
+  ASSERT_TRUE(session_.SetCurrentTile(0).ok());
+  ASSERT_TRUE(session_.HandleTile16CanvasClick({12.f, 12.f}, false, true).ok());
+  EXPECT_EQ(session_.current_tile8(), 4);
+  EXPECT_EQ(session_.current_palette(), 1);
+  ASSERT_TRUE(session_.CopyTile16ToClipboard(0).ok());
+  ASSERT_TRUE(session_.CopyTile16RangeToClipboard(0, 1).ok());
+  EXPECT_EQ(session_.range_clipboard().source_first, 0);
+  EXPECT_EQ(session_.range_clipboard().count(), 1);
+  ExpectDefinition(overworld_.tiles16()[0], initial_);
+  EXPECT_FALSE(rom_.dirty());
+  EXPECT_EQ(history_.UndoStackSize(), 0u);
+  EXPECT_TRUE(published_.empty());
+}
+
+TEST_F(Tile16DocumentHistoryTest, DisplayWordsFollowPhysicalPageWithoutEdits) {
+  zelda3::OverworldModelTestPeer::InitializeMapSlots(overworld_, 3);
+  int page = 1;
+  session_.BindPageOverrides(&overworld_, [&] { return page; });
+  for (int id : {1, 2}) {
+    zelda3::AreaGraphicsDisplayOverride display;
+    // The fixture's tile 13 contains only index 13. Resolve its high color
+    // and the page-local row independently from the native collision words.
+    display.display_words[0].fill(static_cast<uint16_t>(13 | ((id + 4) << 10)));
+    overworld_.mutable_overworld_map(id)->SetGraphicsDisplayOverride(display);
+  }
+  for (int id : {1, 2, 0, 1}) {
+    page = id;
+    ASSERT_TRUE(session_.SetCurrentTile(0).ok());
+    const auto& pixels = session_.current_tile16_bmp().vector();
+    ASSERT_EQ(pixels.size(), 256u);
+    EXPECT_EQ(pixels.front(), id ? (id + 4) * 16 + 13 : 17);
+    ExpectDefinition(overworld_.tiles16()[0], initial_);
+  }
+  EXPECT_FALSE(rom_.dirty());
+  EXPECT_EQ(history_.UndoStackSize(), 0u);
+  EXPECT_TRUE(published_.empty());
 }
 
 TEST_F(Tile16DocumentHistoryTest, RangePasteIsOneCompleteUndoStep) {

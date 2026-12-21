@@ -17,6 +17,7 @@
 #include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/sprite/sprite_oam_tables.h"
 
 namespace yaze {
 namespace editor {
@@ -73,12 +74,14 @@ class ItemEditorPanel : public WindowContent {
   struct CachedItemPreview {
     std::vector<uint8_t> pixels;
     SDL_Rect bounds{0, 0, 0, 0};
+    uint64_t sheet_revision = 0;
   };
 
   const CachedItemPreview& GetOrCreateItemPreview(uint8_t item_id,
                                                   const zelda3::Room& room);
 
   mutable std::unordered_map<uint8_t, CachedItemPreview> item_preview_cache_;
+  mutable zelda3::SpritePreviewResourceCache item_preview_resources_;
   mutable uint64_t cached_item_graphics_revision_ = 0;
 
   int* current_room_id_ = nullptr;

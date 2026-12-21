@@ -923,6 +923,35 @@ TEST_F(ExpandedCommandsTest,
 }
 
 // --- object plans -------------------------------------------------------------
+TEST_F(ExpandedCommandsTest, PreviewKeepsProjectCatalogWithoutEmbeddedTable) {
+  // A private editor can use a verified catalog from the matching build
+  // while the editable image still has no compiled OOSO header.
+  zelda3::ExpandedEntityCatalog catalog;
+  ASSERT_TRUE(catalog.LoadFromRomBytes(BuildRomBytes()).ok());
+  zelda3::ExpandedEntityCatalog::ScopedActiveCatalog active(&catalog);
+  Load({}, {{DoorByte1(1, 0), 0}}, /*with_tables=*/false);
+  core::HackManifest manifest;
+  WriteTextFile(manifest_file_.path, CowManifestJson());
+  ASSERT_TRUE(manifest.LoadFromFile(manifest_file_.path.string()).ok());
+  const auto original = rom_.vector();
+  const auto hash = core::ComputeSourceArtifactSha256(std::string_view(
+      reinterpret_cast<const char*>(rom_.data()), rom_.size()));
+  const Json object = {{"expanded", "0x001"}, {"x", 8}, {"y", 18}, {"list", 0}};
+  const Json plan = {
+      {"version", 1},
+      {"room", kTestRoom},
+      {"rom_sha256", hash},
+      {"edits", Json::array({{{"op", "append"}, {"object", object}}})}};
+  auto result = handlers::PreviewDungeonRenderObjectPlan(rom_, kTestRoom, plan,
+                                                         &manifest);
+  ASSERT_TRUE(result.ok()) << result.status();
+  ASSERT_NE(result->rom, nullptr);
+  EXPECT_TRUE(rom_.vector() == original);
+  auto room = zelda3::LoadRoomFromRom(result->rom.get(), kTestRoom, &catalog);
+  ASSERT_EQ(room.GetTileObjects().size(), 1u);
+  EXPECT_EQ(room.GetTileObjects().front().expanded_id_, 1);
+  EXPECT_EQ(room.GetDoors().size(), 1u);
+}
 
 TEST_F(ExpandedCommandsTest,
        ObjectPlanAppendsReplacesAndRemovesExpandedRecords) {

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -148,6 +149,8 @@ struct MinecartRouteSummary {
   std::vector<int> connected_rooms;
   std::vector<int> competing_route_ids;
   std::vector<int> missing_restoration_rooms;
+  // (room, object index) for wheel contacts with no same-route placement.
+  std::set<std::pair<int, size_t>> missing_restoration_rubble;
 };
 
 struct MinecartChannelSummary {

@@ -603,18 +603,29 @@ DungeonEditorV2::PrepareRoomExchange(int first, int second,
         "Open the editable project to swap rooms.");
   // Looking up a viewer via GetViewerForRoom can instantiate a panel or
   // change the LRU. Only inspect the views that actually exist.
-  auto current_view = [this](int id) -> DungeonCanvasViewer* {
-    DungeonCanvasViewer* found = nullptr;
-    const auto consider = [&](DungeonCanvasViewer* viewer) {
-      if (viewer && viewer->current_room_id() == id)
-        found = viewer;
-    };
+  // Standalone and workbench can both display this room. The permanent
+  // read-only comparison pane isn't an editor and doesn't participate.
+  auto current_view = [this](int id) -> absl::StatusOr<DungeonCanvasViewer*> {
+    DungeonCanvasViewer* standalone = nullptr;
     room_viewers_.ForEach(
         [&](int, std::unique_ptr<DungeonCanvasViewer>& viewer) {
-          consider(viewer.get());
+          if (viewer && viewer->current_room_id() == id)
+            standalone = viewer.get();
         });
-    consider(workbench_viewer_.get());
-    return found;
+    auto* workbench = workbench_viewer_.get();
+    if (workbench && workbench->current_room_id() != id)
+      workbench = nullptr;
+    for (auto* viewer : {standalone, workbench}) {
+      if (viewer &&
+          (viewer->header_read_only() || viewer->IsPreviewingRoomState(id)))
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Return to the editable room in %s for $%03X.",
+            viewer == workbench ? "Workbench" : "the room panel", id));
+    }
+    if (standalone &&
+        (focused_standalone_room_ == id || !IsWorkbenchWorkflowEnabled()))
+      return standalone;
+    return workbench ? workbench : standalone;
   };
   auto prepare = [&](int target,
                      int source) -> absl::StatusOr<DungeonRoomTransferPlan> {
@@ -622,11 +633,8 @@ DungeonEditorV2::PrepareRoomExchange(int first, int second,
     auto donor = CaptureDungeonRoomDocument(*rooms_.GetIfLoaded(source));
     ASSIGN_OR_RETURN(
         auto side, PlanDungeonRoomTransfer(*room, donor, {kTransferAll, true}));
-    if (auto* viewer = current_view(target);
-        viewer && viewer->current_room_id() == target) {
-      if (viewer->header_read_only() || viewer->IsPreviewingRoomState(target))
-        return absl::FailedPreconditionError(
-            "Return to the editable room before swapping.");
+    ASSIGN_OR_RETURN(auto* viewer, current_view(target));
+    if (viewer) {
       auto& interaction = viewer->object_interaction();
       side.before.contents.selected_objects =
           interaction.GetSelectedObjectIndices();
@@ -690,12 +698,7 @@ DungeonEditorV2::PrepareRoomExchange(int first, int second,
         return absl::FailedPreconditionError(
             absl::StrFormat("Room $%03X changed. Review both rooms again.",
                             side.target_room_id));
-      if (auto* viewer = current_view(side.target_room_id);
-          viewer && viewer->current_room_id() == side.target_room_id &&
-          (viewer->header_read_only() ||
-           viewer->IsPreviewingRoomState(side.target_room_id)))
-        return absl::FailedPreconditionError(
-            "Return to the editable room first.");
+      RETURN_IF_ERROR(current_view(side.target_room_id).status());
     }
     return absl::OkStatus();
   };
@@ -781,6 +784,10 @@ absl::Status DungeonEditorV2::RestoreRoomTransfer(
   for (auto& object : room->GetTileObjects())
     object.SetRom(rom_);
   RefreshRoomMetadataViews(room_id);
+  // Full document replacement also changes room geometry.
+  room->MarkObjectsDirty();
+  if (rom_ && room->rom() == rom_ && rom_->is_loaded())
+    room->RenderRoomGraphics();
   RefreshSelectionEditViews(room_id, &document.contents);
   undo_restore_triggered_ping_ = true;
   return absl::OkStatus();

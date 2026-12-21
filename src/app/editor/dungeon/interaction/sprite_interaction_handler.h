@@ -1,11 +1,15 @@
 #ifndef YAZE_APP_EDITOR_DUNGEON_INTERACTION_SPRITE_INTERACTION_HANDLER_H_
 #define YAZE_APP_EDITOR_DUNGEON_INTERACTION_SPRITE_INTERACTION_HANDLER_H_
 
+#include <cstddef>
 #include <functional>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
+#include "app/editor/dungeon/castle_guard_preview.h"
 #include "app/editor/dungeon/interaction/base_entity_handler.h"
 #include "app/editor/dungeon/interaction/ghost_preview_feedback.h"
 #include "zelda3/sprite/sprite.h"
@@ -99,6 +103,56 @@ class SpriteInteractionHandler : public BaseEntityHandler {
   bool UpdateSprite(size_t index, uint8_t id, int x, int y, int subtype,
                     int layer, int key_drop);
 
+  // Raw field edits (Entity Inspector ID/subtype) that actually change a
+  // Castle guard job are held for an inline Confirm/Cancel instead of applying.
+  // Only tagged projects (guard_editing()) in rooms $64/$14A can hold; every
+  // other edit, including position-only moves, applies immediately exactly as
+  // UpdateSprite does.
+  struct RawSpriteFields {
+    int id = 0, x = 0, y = 0, subtype = 0, layer = 0, key_drop = 0;
+    bool deleted = false;
+    bool operator==(const RawSpriteFields&) const = default;
+  };
+  struct GuardEditHold {
+    const DungeonRoomStore* rooms = nullptr;
+    const Rom* rom = nullptr;
+    int room = -1;
+    size_t index = 0;
+    std::optional<size_t> selected;      // selection when the hold was taken
+    std::vector<RawSpriteFields> basis;  // whole roster incl. key drops
+    RawSpriteFields next;                // proposed fields for `index`
+    std::vector<std::string> lines;      // DescribeChange per job change
+  };
+  enum class RawEditResult {
+    kRejected,  // invalid, no-op, preflight failure or no context; see
+                // mutation_status()
+    kApplied,   // one undoable mutation was made
+    kHeld,      // job change; guard_edit_hold() awaits Confirm or Cancel
+  };
+  // Replaces UpdateSprite for raw property edits. Supersedes any prior hold.
+  RawEditResult EditSpriteGuarded(size_t index, uint8_t id, int x, int y,
+                                  int subtype, int layer, int key_drop);
+  const std::optional<GuardEditHold>& guard_edit_hold() const {
+    return guard_edit_hold_;
+  }
+  // True while the hold still matches the live project, room, selection and
+  // roster (every field, key drops included).
+  bool GuardEditHoldCurrent() const;
+  // Consumes the hold. Revalidates first; a stale hold is dropped and nothing
+  // is mutated. Otherwise applies through UpdateSprite (one undo step).
+  bool ConfirmGuardEdit();
+  void CancelGuardEdit() { guard_edit_hold_.reset(); }
+
+  // This state belongs to one viewer. Only a project with the matching
+  // compiler contract may convert legacy positions to portable roles.
+  void SetGuardEditing(bool enabled);
+  bool guard_editing() const { return guard_editing_; }
+  bool show_guard_sight = false;
+  castle_guard::Phase guard_phase = castle_guard::Phase::kStart;
+  bool HandleGuardEndpoint(int canvas_x, int canvas_y);
+  castle_guard::Guard PreviewGuard(int room, size_t index,
+                                   const zelda3::Sprite& sprite) const;
+
   // Preflight is read-only and runs before history or room data changes.
   using SpriteMutationPreflight =
       std::function<absl::Status(int, const std::vector<zelda3::Sprite>&)>;
@@ -146,6 +200,14 @@ class SpriteInteractionHandler : public BaseEntityHandler {
   bool is_dragging_ = false;
   ImVec2 drag_start_pos_;
   ImVec2 drag_current_pos_;
+  bool guard_editing_ = false;
+  struct EndpointDrag {
+    int room, id, x, y, subtype, click_x, endpoint;
+    bool east;
+    std::optional<bool> short_span;
+  };
+  std::optional<EndpointDrag> endpoint_drag_;
+  std::optional<GuardEditHold> guard_edit_hold_;
 
   SpriteMutationPreflight sprite_mutation_preflight_;
   std::function<void(const absl::Status&)> mutation_error_callback_;

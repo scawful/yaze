@@ -179,6 +179,9 @@ struct DungeonStreamWritePlan {
 // LoROM bank end, or ROM end. Exact shared pointers are permitted.
 absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStream(const Rom& rom,
                                                             int room_id);
+// Keep the authoring pointer checks when the project supplies the catalog.
+absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStream(
+    const Rom& rom, int room_id, bool expanded_records);
 
 // Inspection also recognizes the read-only fallback of supported compiled
 // object loaders. It cannot select a live water state or authorize a write.

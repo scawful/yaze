@@ -19,39 +19,12 @@
 #include "imgui/imgui_internal.h"
 #include "rom/snes.h"
 #include "test_utils/expanded_entrance_fixture.h"
+#include "unit/editor/room_matrix_content_test_peer.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/game_data.h"
 
 namespace yaze::editor {
-
-class RoomMatrixContentTestPeer {
- public:
-  static zelda3::Room* Preview(RoomMatrixContent& matrix, int room_id) {
-    auto* room = matrix.HoverPreviewRoom(room_id);
-    if (room)
-      PrepareCanonicalRoomComposite(*room, matrix.tooltip_composite_output_);
-    return room;
-  }
-
-  static ImVec4 Swatch(const ImVec4& color) {
-    return ImGui::ColorConvertU32ToFloat4(
-        RoomMatrixContent::SoftenPaletteSwatch(
-            ImGui::ColorConvertFloat4ToU32(color)));
-  }
-
-  static bool HasCachedRoom(const RoomMatrixContent& matrix) {
-    return matrix.hover_preview_room_ != nullptr;
-  }
-
-  static bool HasCachedDocument(const RoomMatrixContent& matrix) {
-    return matrix.hover_preview_document_.has_value();
-  }
-
-  static bool HasComposite(const RoomMatrixContent& matrix) {
-    return matrix.tooltip_composite_output_.bitmap().is_active();
-  }
-};
 
 namespace {
 

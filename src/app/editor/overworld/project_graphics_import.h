@@ -70,6 +70,8 @@ struct ProjectGraphicsImportContext {
   int grid_width = 0;
   int grid_height = 0;
   std::vector<uint16_t> grid;  // Row-major current Tile16 IDs.
+  // Physical drop target, indexed by character. Never infer from pinned map.
+  std::vector<std::string> character_sources;
 };
 struct ProjectImportReplacement {
   int character = -1;

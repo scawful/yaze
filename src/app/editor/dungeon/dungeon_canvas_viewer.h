@@ -14,6 +14,7 @@
 #include <vector>
 #include "app/editor/sprite/actor_canvas_preview.h"
 
+#include "app/editor/dungeon/castle_guard_view.h"
 #include "app/editor/dungeon/d4_water_preview.h"
 #include "app/editor/dungeon/dungeon_abyss_gbc_controls.h"
 #include "app/editor/dungeon/dungeon_entrance_camera.h"
@@ -60,6 +61,9 @@
 namespace yaze {
 namespace editor {
 
+namespace dungeon_art {
+struct Picker;
+}
 class MinecartTrackEditorPanel;
 class DungeonCanvasViewerTestPeer;
 
@@ -323,6 +327,7 @@ class DungeonCanvasViewer {
   ImVec2 GetProposalPreviewContentSize(const DungeonProposalOverlay& overlay,
                                        float scale) const;
   void DrawConnectedToolbarControls(int center_room_id);
+  void DrawConnectedOverviewBar(int center_room_id);
   void Draw(int room_id);
   void CancelMinecartGesture() {
     minecart_canvas_tool_.Cancel();
@@ -489,6 +494,7 @@ class DungeonCanvasViewer {
   // Room data access
   void SetRooms(DungeonRoomStore* rooms) {
     if (rooms_ != rooms) {
+      CancelRoomPalettePreview();
       ResetRoomCompositeOutputs();
     }
     rooms_ = rooms;
@@ -518,6 +524,25 @@ class DungeonCanvasViewer {
   void set_current_active_room_tab(int tab) { current_active_room_tab_ = tab; }
 
   // Palette access
+  struct PalettePreviewSession {
+    ImGuiID popup_id = 0;
+    int room_id = -1;
+    int last_frame = -1;
+    int original = -1;
+    std::optional<uint8_t> candidate;
+    std::vector<std::vector<int>> shared_rows;
+  };
+  PalettePreviewSession& room_palette_preview() {
+    return room_palette_preview_;
+  }
+  void CancelRoomPalettePreview();
+  bool HasSharedPaletteEditor() const {
+    return !!show_palette_editor_callback_;
+  }
+  void OpenSharedPaletteEditor() {
+    if (show_palette_editor_callback_)
+      show_palette_editor_callback_();
+  }
   void set_current_palette_group_id(uint64_t id) {
     current_palette_group_id_ = id;
   }
@@ -878,6 +903,7 @@ class DungeonCanvasViewer {
   // Refresh external previews without replacing room data or editing state.
   void InvalidateExternalSpriteResources();
   const project::YazeProject* project() const { return project_; }
+  CastleGuardView& guard_view() { return guard_view_; }
   DungeonMechanicCollision& mechanic_collision() { return mechanic_collision_; }
   d4_water::Preview& water_preview() { return d4_water_preview_; }
 
@@ -910,8 +936,10 @@ class DungeonCanvasViewer {
 
   // Enable/disable object interaction mode
   void SetObjectInteractionEnabled(bool enabled) {
-    if (object_interaction_enabled_ && !enabled)
+    if (object_interaction_enabled_ && !enabled) {
       CancelMinecartNodeDrag();
+      CancelRoomPalettePreview();
+    }
     object_interaction_enabled_ = enabled;
   }
   bool IsObjectInteractionEnabled() const {
@@ -921,8 +949,10 @@ class DungeonCanvasViewer {
   // Make the room header controls non-interactive while retaining centered
   // canvas zoom (useful for split/compare views).
   void SetHeaderReadOnly(bool read_only) {
-    if (!header_read_only_ && read_only)
+    if (!header_read_only_ && read_only) {
       CancelMinecartNodeDrag();
+      CancelRoomPalettePreview();
+    }
     header_read_only_ = read_only;
   }
   bool header_read_only() const { return header_read_only_; }
@@ -1112,6 +1142,14 @@ class DungeonCanvasViewer {
     entity_visibility_.show_sprites = visible;
   }
   bool AreSpritesVisible() const { return entity_visibility_.show_sprites; }
+
+  // Sprite picker feeds artwork conflicts here (placement index -> why).
+  // Markers draw only while the room matches; an empty map clears them.
+  void SetSpriteConflicts(int room_id,
+                          std::unordered_map<size_t, std::string> conflicts) {
+    sprite_conflict_room_ = room_id;
+    sprite_conflicts_ = std::move(conflicts);
+  }
   void SetPotItemsVisible(bool visible) {
     entity_visibility_.show_pot_items = visible;
   }
@@ -1245,6 +1283,8 @@ class DungeonCanvasViewer {
   void RenderPotItems(const gui::CanvasRuntime& rt, const zelda3::Room& room);
   void RenderChestContents(const gui::CanvasRuntime& rt,
                            const zelda3::Room& room);
+  void RenderMovableBlockBadges(const gui::CanvasRuntime& rt,
+                                const zelda3::Room& room);
   void RenderEntityOverlay(const gui::CanvasRuntime& rt,
                            const zelda3::Room& room);
 
@@ -1289,6 +1329,7 @@ class DungeonCanvasViewer {
   void HandleRoomCanvasDropTargets(zelda3::Room& room, int room_id);
   void DrawChangePingOverlay(const gui::CanvasRuntime& canvas_rt,
                              const zelda3::Room& room);
+  void DrawGuardDeleteHold(const gui::CanvasRuntime& canvas_rt, int room_id);
   void RecordVisitedRoom(int room_id);
   gfx::Bitmap* PrepareRoomCompositeWithOutput(int room_id,
                                               RoomCompositeOutput& output);
@@ -1341,6 +1382,7 @@ class DungeonCanvasViewer {
   ImVector<int> active_rooms_;
   int current_active_room_tab_ = 0;
   int last_connected_matrix_room_id_ = -1;
+  int connected_hover_room_ = -1;
   bool connected_canvas_initialized_ = false;
   bool show_connected_overview_ = false;
   bool show_connected_current_room_preview_ = false;
@@ -1386,6 +1428,7 @@ class DungeonCanvasViewer {
   int connected_composite_prune_frame_ = -1;
 
   // Palette data
+  PalettePreviewSession room_palette_preview_;
   uint64_t current_palette_group_id_ = 0;
   uint64_t current_palette_id_ = 0;
   gfx::PaletteGroup current_palette_group_;
@@ -1439,6 +1482,9 @@ class DungeonCanvasViewer {
   bool is_pinned_ = false;
   std::function<void(bool)> pin_callback_;
   const project::YazeProject* project_ = nullptr;
+  CastleGuardView guard_view_;
+  int sprite_conflict_room_ = -1;
+  std::unordered_map<size_t, std::string> sprite_conflicts_;
   DungeonMechanicCollision mechanic_collision_;
   d4_water::Preview d4_water_preview_;
   zelda3::SpritePreviewResourceCache sprite_preview_resources_;
@@ -1491,6 +1537,7 @@ class DungeonCanvasViewer {
   DungeonRoomTransferEditorState room_transfer_state_;
   bool compact_header_mode_ = false;
   bool header_read_only_ = false;
+  std::shared_ptr<dungeon_art::Picker> art_picker_;
   bool header_visible_ = true;
   bool show_header_hidden_metadata_hud_ = true;
 

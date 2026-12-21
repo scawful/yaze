@@ -47,6 +47,7 @@ class LinkSpritePanel : public WindowContent {
   friend class GraphicsEditorUnitTestPeer;
 
  public:
+  static bool IsFormAsset(const core::CustomGfxAsset& asset);
   static constexpr int kNumLinkSheets = 14;
   using ProjectGetter = std::function<const project::YazeProject*()>;
   using CustomSheetPageOpener = std::function<absl::Status(
@@ -236,7 +237,6 @@ class LinkSpritePanel : public WindowContent {
   void ApplySelectedPalette();
 
   static const char* GetPaletteName(PaletteType type);
-  static bool IsFormAsset(const core::CustomGfxAsset& asset);
   static bool MatchesCategoryFilter(const core::CustomGfxAsset& asset,
                                     FormCategoryFilter filter);
 

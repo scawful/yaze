@@ -11,6 +11,7 @@
 
 #include "app/editor/core/undo_manager.h"
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
+#include "app/editor/overworld/entity/entity_visibility.h"
 #include "app/editor/overworld/painting/tile_brush.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/canvas/canvas.h"
@@ -91,17 +92,27 @@ class LyraTerrainCanvas {
     return document_ && placement_kind_ != 0;
   }
   void CancelEntityPlacement() { placement_kind_ = 0; }
+  void CancelHiddenEntityPlacement(OverworldEntityVisibility visibility) {
+    if ((placement_kind_ == 1 && !visibility.sprites) ||
+        (placement_kind_ == 2 && !visibility.entrances) ||
+        (placement_kind_ == 3 && !visibility.exits) ||
+        (placement_kind_ == 4 && !visibility.warps)) {
+      placement_kind_ = 0;
+    }
+  }
   void DrawSpritePreview(
       const gui::CanvasRuntime& canvas, int map_id,
       const core::LyraSpritePlacement& sprite,
       const OverworldCanvasLayout& layout = OverworldCanvasLayout());
   void DrawEntities(
       const gui::CanvasRuntime& canvas, int world, int state,
-      const OverworldCanvasLayout& layout = OverworldCanvasLayout());
+      const OverworldCanvasLayout& layout = OverworldCanvasLayout(),
+      OverworldEntityVisibility visibility = OverworldEntityVisibility::All());
   void HandleEntityInput(
       const gui::CanvasRuntime& canvas, int world, zelda3::Overworld& overworld,
       UndoManager& history,
-      const OverworldCanvasLayout& layout = OverworldCanvasLayout());
+      const OverworldCanvasLayout& layout = OverworldCanvasLayout(),
+      OverworldEntityVisibility visibility = OverworldEntityVisibility::All());
 
   using MapsChangedCallback = std::function<void(const std::vector<uint8_t>&)>;
   void SetToastManager(ToastManager* toast_manager) {

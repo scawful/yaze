@@ -9,6 +9,7 @@
 #include <optional>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -17,12 +18,14 @@
 #include "app/editor/editor.h"
 #include "app/editor/graphics/gfx_group_editor.h"
 
+#include "app/editor/overworld/area_palette_preview.h"
 #include "app/editor/overworld/canvas/canvas_navigation_manager.h"
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/editor/overworld/canvas/overworld_canvas_renderer.h"
 #include "app/editor/overworld/canvas/overworld_collision_overlay.h"
 #include "app/editor/overworld/canvas/overworld_diagnostics_overlay.h"
 #include "app/editor/overworld/canvas/overworld_split_view.h"
+#include "app/editor/overworld/catalog_drop_state.h"
 #include "app/editor/overworld/core/interaction_coordinator.h"
 #include "app/editor/overworld/entity/entity_editing_target.h"
 #include "app/editor/overworld/entity/entity_insertion_request.h"
@@ -160,6 +163,7 @@ constexpr absl::string_view kOWMapTable = "#MapSettingsTable";
 class OverworldEditor : public Editor, public gfx::GfxContext {
   friend class OverworldCanvasRenderer;
   friend class OverworldScratchTestPeer;
+  friend class Tile16SelectorSnapshotPeer;
 
  public:
   // ===========================================================================
@@ -212,12 +216,42 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   absl::Status Update() final;
   absl::Status Undo() override;
   absl::Status Redo() override;
+  bool CanUndo() const override;
+  bool CanRedo() const override;
+  std::string GetUndoDescription() const override;
+  std::string GetRedoDescription() const override;
   absl::Status Cut() override { return absl::UnimplementedError("Cut"); }
   absl::Status Copy() override;
   absl::Status Paste() override;
   /// Select `map_id` and apply a guarded stencil as one undoable paint.
   absl::StatusOr<int> ApplyTile16Stencil(
       int map_id, const std::vector<GuardedTileCell>& cells);
+
+  // Catalog art dropped on the map (exact reuse only).
+  //  - The canvas receiver (`AcceptCatalogArtDrop`) only records the drop and
+  //    builds a read-only review; it never writes the document.
+  //  - `DrawCatalogDropFootprint` / `DrawCatalogDropWindow` show the physical
+  //    destination, a scaled preview, counts, the blocked reason, Place and
+  //    Cancel.
+  //  - `CommitCatalogDrop` is the only mutation: it re-resolves the art,
+  //    recaptures the destination, re-plans, rejects any stale owner / page /
+  //    anchor / pixels / grid, then applies one guarded all-or-none map
+  //    transaction (one undo step). It never writes definitions or assets.
+  void AcceptCatalogArtDrop(const gui::CanvasRuntime& canvas,
+                            const OverworldCanvasLayout& layout);
+  void DrawCatalogDropFootprint(const gui::CanvasRuntime& canvas,
+                                const OverworldCanvasLayout& layout,
+                                int displayed_world);
+  void DrawCatalogDropWindow();
+  absl::Status CommitCatalogDrop();
+  void CancelCatalogDrop();
+  // Opens the graphics catalog as a floating window so it stays visible
+  // beside the map (a docked tab would hide the drag source).
+  void ShowCatalogBesideMap();
+  bool catalog_drop_active() const { return catalog_drop_.active; }
+  const CatalogDropEditorState& catalog_drop_state() const {
+    return catalog_drop_;
+  }
 
   // Live proposals: agent-offered Tile16 cells previewed as a canvas ghost.
   // Only the person at the editor accepts; acceptance is one undo step.
@@ -375,6 +409,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   // Tile16 ids that can be selected and edited: the definitions Save writes,
   // or every id when project terrain supplies its own Tile16 atlas.
   int EditableTile16Count() const;
+  bool IsMinishWorldActive() const { return MinishActive(); }
   bool is_lyra_preview() const { return overworld_.is_lyra_preview(); }
   bool lyra_a0_terrain_writable() const {
     return overworld_.lyra_a0_terrain_writable();
@@ -504,10 +539,6 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   bool map_pinned() const { return current_map_lock_; }
   int current_map_id() const { return current_map_; }
-  bool IsMinishWorldActive() const { return MinishActive(); }
-  int MinishWorldPage() const {
-    return MinishActive() && minish_ ? static_cast<int>(minish_->map_id()) : -1;
-  }
   int current_world() const { return current_world_; }
   int current_world_id() const { return current_world_; }
   int hovered_map_id() const { return hovered_map_; }
@@ -642,7 +673,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   /// one-tile border on `dest_screen`. Raw painting stays a separate state:
   /// any SetSelectionBrush/ClearSelectionBrush disarms it.
   bool SetVerifiedFormationBrush(const TileBrush& brush, int source_screen,
-                                 int dest_screen, std::string* error);
+                                 int dest_screen, std::string* error,
+                                 std::string family = {},
+                                 std::string pattern = {});
   bool verified_formation_active() const;
   std::string verified_formation_status() const;
   int GetTile16UsageCount(int tile_id) const;
@@ -664,6 +697,24 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void RequestItemInsertPopup(
       const std::optional<OverworldContextTarget>& target);
   void DrawItemInsertPopup();
+  bool PlanningArt() const;
+  bool SketchHistoryAvailable(bool redo) const;
+  absl::Status StepSketchHistory(bool redo);
+  void DrawArtPlanTools();
+  bool DrawScratchCatalog();
+  void DrawArtPlanCanvas(const gui::CanvasRuntime& canvas,
+                         const OverworldCanvasLayout& layout, int world);
+  absl::Status SketchAt(const gui::CatalogArtDragPayload& payload,
+                        const OverworldContextTarget& target, bool moving);
+  // Catalog drop helpers (catalog_drop_editor.cc).
+  void BeginCatalogDrop(const gui::CatalogArtDragPayload& payload,
+                        const OverworldContextTarget& target);
+  CatalogDropDestinationFacts CatalogDropFactsFor(int map_id);
+  absl::StatusOr<ProjectGraphicsImportContext> BuildCatalogDropContext(
+      int map_id);
+  bool IsWorldOnScreen(int world) const;
+  absl::Status CheckCatalogDropPages(const CatalogDropReview& review);
+  void PrepareCatalogDropPreview();
   bool TryPlaceArmedItem();
 
   /// @brief Handle tile16 editing from context menu (MOUSE mode)
@@ -694,6 +745,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   /// @brief Delete selected item and preserve nearest-item selection continuity.
   bool DeleteSelectedItem();
+  absl::Status DeletePickedEntity(zelda3::GameEntity* target, int phase);
+  absl::Status ApplyItemEdit(zelda3::OverworldItem* target,
+                             const zelda3::OverworldItem& draft);
   bool DeleteItemByIdentity(const zelda3::OverworldItem& item_identity);
 
   // ===========================================================================
@@ -725,6 +779,16 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void JumpToMap(int map_id);
   // Navigate to an inspected Tile16 without changing ROM or edit history.
   void LocateOverworldTile(int map_id, int world_x, int world_y);
+  /// Draws the sprite picker thumbnail for @p sprite_id (square @p size px),
+  /// rendered from @p map_id's current graphics and re-rendered when that
+  /// map, its graphics or the palette change (never shared with canvas art). Returns false when nothing could be
+  /// drawn (no graphics yet, or the sprite has no preview tiles).
+  bool DrawSpriteThumbnail(int sprite_id, int map_id, float size);
+  /// True when @p sprite (an occurrence in @p phase) fails the sheet-load
+  /// check on its own parent map with that occurrence as the outgoing actor.
+  /// Cached per (parent graphics, phase, map roster); the roster is hashed once
+  /// per frame, not per sprite. Same evaluation as the picker's model.
+  bool IsSpritePlacementInvalid(const zelda3::Sprite& sprite, int phase);
   void SwitchToWorld(int world);
   // View requests; applied when the canvas child begins (safe anywhere).
   void ZoomIn();
@@ -795,8 +859,17 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   bool ContributeHoverPosToStatusBar(StatusBar* status_bar) const;
   /// Entity focus (entrances/exits/items/sprites); NONE = all entities.
   void SetEntityEditMode(EntityEditMode mode);
-  void ToggleEntityVisibility() { show_entities_ = !show_entities_; }
+  void ToggleEntityVisibility();
+  void SetEntitiesVisible(bool visible);
   bool entities_visible() const { return show_entities_; }
+  const OverworldEntityVisibility& entity_visibility() const {
+    return entity_visibility_;
+  }
+  void SetEntityVisibility(OverworldEntityVisibility visibility);
+  void ShowAllEntities();
+  bool IsEntityVisible(const zelda3::GameEntity* entity) const {
+    return show_entities_ && entity_visibility_.IsEntityVisible(entity);
+  }
   void ToggleFlyLocations();
   bool fly_locations_visible() const;
   void ToggleGrid();
@@ -1354,6 +1427,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   std::optional<int> pending_event_overlay_map_id_;
   zelda3::MapEventOverlay pending_event_overlay_before_;
   bool show_entities_ = true;
+  OverworldEntityVisibility entity_visibility_;
+  void ClearHiddenEntitySelections();
 
   // ===========================================================================
   // UI Subsystem Components
@@ -1377,6 +1452,11 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   // a weak_ptr, so they go inert when this editor is destroyed.
   std::shared_ptr<PaletteHistoryLink> palette_history_link_;
 
+  // Edit Area Palette swatch picker: hover/compare/cancel/apply-once model.
+  AreaPalettePreview area_palette_preview_;
+  bool area_palette_preview_hosted_ = false;
+  void ConfigureAreaPalettePreview();
+  AreaPaletteScope AreaPaletteScopeFor(int property_map) const;
   std::unique_ptr<OverworldEntityRenderer> entity_renderer_;
   std::unique_ptr<FlightPathOverlay> flight_path_overlay_;
   std::unique_ptr<OverworldCollisionOverlay> collision_overlay_;
@@ -1461,6 +1541,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
       std::string existing_id = "");
 
   ShapePresetLibrary shape_presets_;
+  std::unordered_set<int> saved_formation_ids_;
+  absl::Status saved_formation_status_ =
+      absl::FailedPreconditionError("Formation sources not checked");
   bool shape_presets_initialized_ = false;
   std::filesystem::path shape_presets_project_path_;
   absl::Status shape_preset_action_status_;
@@ -1500,6 +1583,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   gfx::Bitmap all_gfx_bmp;
   std::array<gfx::Bitmap, zelda3::kExpandedMapCount> maps_bmp_;
   gfx::BitmapTable current_graphics_set_;
+  std::vector<gfx::Bitmap> picker_thumbs_;  // Per-id, keyed by map+gfx+palette
+  SpriteThumbnailKeys picker_thumb_keys_;
+  SpritePlacementFlagCache sprite_flag_cache_;
 
   // ===========================================================================
   // Overworld Data Layer
@@ -1530,6 +1616,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   std::optional<OverworldEntityInsertionRequest> pending_entity_insertion_;
   std::optional<OverworldContextTarget> item_insert_target_;
   bool item_insert_popup_requested_ = false;
+  CatalogDropEditorState catalog_drop_;
   bool item_placement_armed_ = false;
   uint8_t armed_item_id_ = 0;
   std::string insert_error_;
@@ -1582,6 +1669,33 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void LoadDefaultTile16Catalog();
   void LoadDefaultTerrainCatalog();
   void RebuildTile16UsageSnapshot();
+  void RebuildTile16AllocationGate(Tile16UsageSnapshot* snapshot);
+  // Re-reads every usage and protection source now (clone use, redo).
+  void RebuildTile16UsageSnapshotForAllocation();
+  // Dedicated-W1 clone destinations -> the slot's definition BEFORE the clone.
+  // A later write into a slot that is back at that definition (redo after undo)
+  // is a fresh allocation and is revalidated; any other write is an edit of a
+  // slot that already changed (undo, tweaks) and stays generic.
+  std::unordered_map<int, Tile16Words> tile16_w1_clone_origin_;
+  // Oracle-only: W1 allocation is restricted only for an Oracle-compatible
+  // project whose W1 Tile16 bank is dedicated. Everything else is generic.
+  bool Tile16W1AllocationRestricted();
+  // `offered_as_free` is true when the caller was handed this ID as an
+  // allocation (FirstUnused, or a cached snapshot that listed it): a placement
+  // that appeared since then refuses instead of becoming a manual overwrite.
+  absl::Status CloneTile16ToSlotChecked(int dest_id, bool offered_as_free);
+  // ROM-backed original W0/W1 definitions (the baseline an unsaved edit is
+  // compared with). Re-read by RebuildTile16UsageSnapshotForAllocation.
+  std::vector<gfx::Tile16> tile16_baseline_w0_;
+  std::vector<gfx::Tile16> tile16_baseline_w1_;
+  std::string tile16_baseline_gap_;
+  bool tile16_baseline_valid_ = false;
+  // `proposed_clean_id` values found in the loaded catalog file (the catalog
+  // loader drops that field). Gap text is set when the file cannot be read.
+  std::unordered_set<int> tile16_catalog_proposed_ids_;
+  std::string tile16_catalog_proposed_gap_;
+  std::string tile16_catalog_proposed_path_;
+  bool tile16_catalog_proposed_valid_ = false;
   void NoteTile16GraphicsBaseline();
   uint64_t Tile16GraphicsRevision() const;
   absl::Status RefreshTile16PreviewAfterGraphicsEdit();

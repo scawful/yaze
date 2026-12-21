@@ -1,6 +1,7 @@
 #include "app/editor/overworld/painting/tile_painting_manager.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -19,6 +20,61 @@ namespace yaze::editor {
 namespace {
 
 constexpr int kTilesPerMap = kOverworldMapSize / kTile16Size;
+
+bool SamePreviewPalette(const gfx::SnesPalette& left,
+                        const gfx::SnesPalette& right) {
+  if (left != right)
+    return false;
+  for (size_t i = 0; i < left.size(); ++i) {
+    if (left[i].is_transparent() != right[i].is_transparent())
+      return false;
+  }
+  return true;
+}
+
+// The map can rebuild a Tile16 in place between hover and mouse-down.
+// Compare only painted pixels, using the padded preview's actual stride.
+bool StampPixelsMatch(const TileBrush& stamp, const gfx::Bitmap& image,
+                      const std::vector<uint8_t>& atlas) {
+  const auto& pixels = image.vector();
+  if (image.width() < stamp.width * 16 || image.height() < stamp.height * 16 ||
+      pixels.size() < static_cast<size_t>(image.width()) * image.height())
+    return false;
+  for (int y = 0; y < stamp.height; ++y) {
+    for (int x = 0; x < stamp.width; ++x) {
+      const int tile = stamp.at(x, y);
+      if (TileBrush::IsTransparent(tile))
+        continue;
+      const size_t src = static_cast<size_t>(tile / 8) * 2048 + (tile % 8) * 16;
+      if (src + 15 * 128 + 16 > atlas.size())
+        return false;
+      for (int row = 0; row < 16; ++row) {
+        const auto first = atlas.begin() + src + row * 128;
+        const auto shown =
+            pixels.begin() + (y * 16 + row) * image.width() + x * 16;
+        if (!std::equal(first, first + 16, shown))
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool PreviewUploadReady(const gfx::Bitmap& image) {
+  using Command = gfx::Arena::TextureCommandType;
+  const auto& arena = gfx::Arena::Get();
+  return image.is_active() && image.texture() &&
+         !arena.HasPendingTextureCommand(Command::CREATE, &image) &&
+         !arena.HasPendingTextureCommand(Command::UPDATE, &image) &&
+         !arena.HasPendingTextureCommand(Command::DESTROY, &image);
+}
+
+// Scratch may outlive the painting manager. Recreating the manager must not
+// let an old stamp claim the first selection made by the new manager.
+uint64_t NextBrushSelectionId() {
+  static std::atomic<uint64_t> next{1};
+  return next.fetch_add(1, std::memory_order_relaxed);
+}
 
 int AllocatedRowsForMapCount(int world, int map_count) {
   const int world_start = OverworldCanvasLayout::WorldStartMap(
@@ -217,8 +273,11 @@ const TileBrush* TilePaintingManager::selection_brush() const {
 }
 
 void TilePaintingManager::SetSelectionBrush(TileBrush brush) {
+  if (pending_stamp_map_)
+    CancelActiveGesture();
   if (deps_.ow_map_canvas)
     deps_.ow_map_canvas->ClearSelection();
+  by_destination_ = false;
   verified_eval_ = nullptr;  // raw/manual brush: never "verified"
   verified_preview_ = {};
   brush_ = std::move(brush);
@@ -226,16 +285,19 @@ void TilePaintingManager::SetSelectionBrush(TileBrush brush) {
     *deps_.selected_tile16_ids = brush_.tile_ids;
   }
   external_brush_active_ = brush_.valid();
+  selection_id_ = external_brush_active_ ? NextBrushSelectionId() : 0;
   ResetDragRepeat();
 }
 
 void TilePaintingManager::SetVerifiedBrush(TileBrush brush,
-                                           VerifiedEvaluator evaluator) {
+                                           VerifiedEvaluator evaluator,
+                                           bool by_destination) {
   if (!brush.valid() || !evaluator) {
     ClearSelectionBrush();
     return;
   }
   SetSelectionBrush(std::move(brush));
+  by_destination_ = by_destination;
   verified_brush_ = brush_;
   verified_eval_ = std::move(evaluator);
   verified_last_denial_.clear();
@@ -246,6 +308,27 @@ bool TilePaintingManager::BrushIsVerified(const TileBrush& brush) const {
   return verified_eval_ && brush.width == verified_brush_.width &&
          brush.height == verified_brush_.height &&
          brush.tile_ids == verified_brush_.tile_ids;
+}
+
+// A reused pane can show the same grid cell at a new position after zoom,
+// scroll or a layout switch. Only a visible, current preview arms a stamp.
+std::array<float, 9> TilePaintingManager::DestinationViewport(int world) const {
+  auto* canvas = deps_.ow_map_canvas;
+  if (!canvas)
+    return {};
+  const auto origin = canvas->zero_point();
+  const auto scroll = canvas->scrolling();
+  const auto size = canvas->canvas_size();
+  const auto block = Layout().BlockOrigin(world);
+  return {origin.x,
+          origin.y,
+          scroll.x,
+          scroll.y,
+          size.x,
+          size.y,
+          canvas->global_scale(),
+          block.x,
+          block.y};
 }
 
 void TilePaintingManager::RecordVerifiedPreview(int world, TilePosition anchor,
@@ -262,14 +345,80 @@ void TilePaintingManager::RecordVerifiedPreview(int world, TilePosition anchor,
                        anchor.y,
                        v.fingerprint,
                        v.allowed,
-                       ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : 0};
+                       ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : 0,
+                       v.variant,
+                       deps_.ow_map_canvas,
+                       {},
+                       std::nullopt,
+                       {},
+                       nullptr};
+  if (by_destination_)
+    verified_preview_.viewport = DestinationViewport(world);
   verified_last_headline_ = v.headline;
   if (!draw || deps_.ow_map_canvas == nullptr)
     return;
   auto& canvas = *deps_.ow_map_canvas;
   auto* dl = canvas.draw_list();
-  if (dl == nullptr)
+  if (dl == nullptr) {
+    verified_preview_.valid = false;
     return;
+  }
+  if (by_destination_) {
+    canvas.mutable_selected_points()->clear();
+    // A verified stamp belongs to one physical page. A pinned atlas may
+    // show different pixels for the same IDs and cannot authorize a click.
+    bool clipped = false;
+    const auto draw_destination = [&] {
+      if (!v.variant || !v.variant->brush.valid())
+        return false;
+      const auto& stamp = v.variant->brush;
+      const auto id = MapIdAtGrid(world, anchor.x, anchor.y);
+      if (!id || *id != v.variant->destination || *id < 0 ||
+          *id >= deps_.overworld->materialized_map_count() ||
+          *id >= static_cast<int>(map_brush_previews_.size()) ||
+          IsProjectTileForWorld(world, anchor) ||
+          stamp.width > kTilesPerMap - anchor.x % kTilesPerMap ||
+          stamp.height > kTilesPerMap - anchor.y % kTilesPerMap)
+        return false;
+      const auto* map = deps_.overworld->overworld_map(*id);
+      if (!map || !map->is_built() || map->current_palette().size() == 0)
+        return false;
+      const auto& atlas = map->current_tile16_blockset();
+      bool painted = false;
+      for (int tile : stamp.tile_ids) {
+        if (TileBrush::IsTransparent(tile))
+          continue;
+        if (tile < 0 || static_cast<size_t>(tile / 8) * 2048 + (tile % 8) * 16 +
+                                15 * 128 + 16 >
+                            atlas.size())
+          return false;
+        painted = true;
+      }
+      if (!painted)
+        return false;
+      const bool visible =
+          DrawBrushPreview(stamp, anchor, true, 180, world, block_origin_px);
+      const auto& preview = map_brush_previews_[*id];
+      verified_preview_.texture_generation = preview.generation();
+      verified_preview_.texture = preview.texture();
+      const auto lo = dl->GetClipRectMin();
+      const auto hi = dl->GetClipRectMax();
+      verified_preview_.host_clip = {lo.x, lo.y, hi.x, hi.y};
+      if (!PreviewUploadReady(preview) ||
+          !SamePreviewPalette(preview.palette(), map->current_palette()) ||
+          preview.width() < stamp.width * 16 ||
+          preview.height() < stamp.height * 16)
+        return false;
+      clipped = !visible;
+      return visible;
+    };
+    if (!draw_destination()) {
+      verified_preview_.valid = false;
+      if (v.allowed)
+        verified_last_headline_ = clipped ? "Move the painted tiles into view"
+                                          : "Waiting for destination graphics";
+    }
+  }
   const float scale = canvas.global_scale() > 0 ? canvas.global_scale() : 1.0f;
   const ImVec2 origin(canvas.zero_point().x + canvas.scrolling().x,
                       canvas.zero_point().y + canvas.scrolling().y);
@@ -313,16 +462,19 @@ void TilePaintingManager::RecordVerifiedPreview(int world, TilePosition anchor,
   if (v.has_first) {
     const auto [a, b] = cell_rect(v.first_dx, v.first_dy);
     dl->AddRect(ImVec2(a.x - 2, a.y - 2), ImVec2(b.x + 2, b.y + 2),
-                ImGui::GetColorU32(ImGuiCol_Text), 0.0f, 3.0f);
+                // yaze-lint: allow-color: Canvas overlay legend.
+                IM_COL32(255, 255, 255, 255), 0.0f, 3.0f);
   }
   const auto [lt, rb] = cell_rect(0, 0);
   const ImVec2 text_pos(lt.x, lt.y - ImGui::GetTextLineHeight() - 6.0f);
-  const std::string text = v.headline;
+  const std::string& text = verified_last_headline_;
   const ImVec2 sz = ImGui::CalcTextSize(text.c_str());
   dl->AddRectFilled(ImVec2(text_pos.x - 3, text_pos.y - 2),
                     ImVec2(text_pos.x + sz.x + 3, text_pos.y + sz.y + 2),
-                    ImGui::GetColorU32(ImGuiCol_PopupBg));
-  dl->AddText(text_pos, v.allowed ? ok : bad, text.c_str());
+                    // yaze-lint: allow-color: Canvas overlay legend.
+                    IM_COL32(0, 0, 0, 200));
+  dl->AddText(text_pos, v.allowed && verified_preview_.valid ? ok : bad,
+              text.c_str());
   dl->PopClipRect();
 }
 
@@ -343,6 +495,11 @@ std::optional<std::string> TilePaintingManager::VerifiedPasteDenial(
   }
   const int frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : 0;
   if (!verified_preview_.valid || verified_preview_.world != world ||
+      (by_destination_ &&
+       (verified_preview_.canvas != deps_.ow_map_canvas ||
+        verified_preview_.viewport != DestinationViewport(world) ||
+        frame < verified_preview_.frame ||
+        frame - verified_preview_.frame > 1)) ||
       verified_preview_.x != anchor.x || verified_preview_.y != anchor.y ||
       frame - verified_preview_.frame > 30) {
     return deny(
@@ -355,11 +512,48 @@ std::optional<std::string> TilePaintingManager::VerifiedPasteDenial(
         "the destination changed since the preview (border, graphics or "
         "formation); re-check at the cursor");
   }
+  if (by_destination_ && (width != brush.width || height != brush.height ||
+                          !fresh.variant || !fresh.variant->brush.valid() ||
+                          verified_preview_.variant != fresh.variant)) {
+    return deny("Destination brush changed. Hover the stamp again.");
+  }
+  if (by_destination_ && verified_preview_.texture_generation) {
+    // Resizing a host can clip the stamp without changing the logical
+    // canvas dimensions, zoom, origin or mouse tile.
+    auto* draw = deps_.ow_map_canvas->draw_list();
+    if (!draw)
+      return deny("Hover the destination again.");
+    const auto lo = draw->GetClipRectMin();
+    const auto hi = draw->GetClipRectMax();
+    if (verified_preview_.host_clip !=
+        std::array<float, 4>{lo.x, lo.y, hi.x, hi.y})
+      return deny("Pane resized. Hover the destination again.");
+    const int id = fresh.variant->destination;
+    if (id < 0 || id >= deps_.overworld->materialized_map_count() ||
+        id >= static_cast<int>(map_brush_previews_.size()))
+      return deny("Destination page unavailable. Hover the stamp again.");
+    const auto* map = deps_.overworld->overworld_map(id);
+    if (!map || !map->is_built())
+      return deny("Destination page unavailable. Hover the stamp again.");
+    const auto& image = map_brush_previews_[id];
+    // The renderer can replace a handle without recreating the bitmap.
+    if (verified_preview_.texture != image.texture() ||
+        *verified_preview_.texture_generation != image.generation() ||
+        !PreviewUploadReady(image) ||
+        !SamePreviewPalette(image.palette(), map->current_palette()) ||
+        !StampPixelsMatch(fresh.variant->brush, image,
+                          map->current_tile16_blockset()))
+      return deny("Destination graphics changed. Hover the stamp again.");
+  }
   verified_last_denial_.clear();
   return std::nullopt;
 }
 
 void TilePaintingManager::ClearSelectionBrush() {
+  if (pending_stamp_map_)
+    CancelActiveGesture();
+  selection_id_ = 0;
+  by_destination_ = false;
   verified_eval_ = nullptr;
   verified_preview_ = {};
   brush_ = {};
@@ -674,6 +868,10 @@ void TilePaintingManager::RecordStrokeSnapshotIfNeeded(
 }
 
 void TilePaintingManager::FinalizePendingPaint() {
+  const auto stamp_map = pending_stamp_map_;
+  pending_stamp_map_.reset();
+  if (stamp_map)
+    deps_.rom->set_dirty(true);
   if (single_paint_pending_ && callbacks_.finalize_paint_operation) {
     callbacks_.finalize_paint_operation();
   }
@@ -689,10 +887,21 @@ void TilePaintingManager::FinalizePendingPaint() {
   paint_drag_engaged_ = false;
   active_stroke_snapshots_.clear();
   ResetDragRepeat();
+  if (stamp_map) {
+    if (callbacks_.select_map_for_editing)
+      callbacks_.select_map_for_editing(*stamp_map);
+    else
+      *deps_.current_map = *stamp_map;
+  }
 }
 
 void TilePaintingManager::SuspendCanvasGestures() {
-  FinalizePendingPaint();
+  if (pending_stamp_map_)
+    CancelActiveGesture();
+  else
+    FinalizePendingPaint();
+  if (by_destination_)
+    verified_preview_ = {};
   paint_gesture_owned_ = false;
   erase_gesture_owned_ = false;
   selection_gesture_owned_ = false;
@@ -716,6 +925,11 @@ bool TilePaintingManager::CancelActiveGesture() {
           it->position.x < static_cast<int>(tiles.size()) &&
           it->position.y >= 0 &&
           it->position.y < static_cast<int>(tiles[it->position.x].size())) {
+        // Only roll back our own provisional writes. A newer edit wins.
+        if (it->stamp_tile_id &&
+            (it->original_tile_id == *it->stamp_tile_id ||
+             tiles[it->position.x][it->position.y] != *it->stamp_tile_id))
+          continue;
         tiles[it->position.x][it->position.y] = it->original_tile_id;
         if (it->map_id >= 0 &&
             it->map_id < static_cast<int>(changed_maps.size())) {
@@ -732,6 +946,9 @@ bool TilePaintingManager::CancelActiveGesture() {
   }
   active_stroke_snapshots_.clear();
 
+  pending_stamp_map_.reset();
+  if (by_destination_)
+    verified_preview_ = {};
   if (single_paint_pending_ && callbacks_.cancel_paint_operation) {
     callbacks_.cancel_paint_operation();
   }
@@ -750,6 +967,7 @@ bool TilePaintingManager::CancelActiveGesture() {
     }
     if (!external_brush_active_) {
       brush_ = {};
+      selection_id_ = 0;
       if (deps_.selected_tile16_ids) {
         deps_.selected_tile16_ids->clear();
       }
@@ -770,6 +988,38 @@ void TilePaintingManager::CheckForOverworldEdits() {
   if (suppress_selection_until_release_ &&
       !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
     suppress_selection_until_release_ = false;
+  }
+
+  // Only the original, uninterrupted click may finalize a destination stamp.
+  // Focus loss can synthesize a release and a hidden pane can miss it entirely.
+  if (pending_stamp_map_) {
+    const int frame = ImGui::GetFrameCount();
+    if (io.AppFocusLost || frame < pending_stamp_frame_ ||
+        frame - pending_stamp_frame_ > 1 || event_overlay_edit ||
+        *deps_.current_mode != EditingMode::DRAW_TILE ||
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+      CancelActiveGesture();
+      suppress_paint_until_release_ = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+      return;
+    }
+    // Include already-matching tiles, but never holes. If any cell has
+    // moved on, avoid folding that edit into this stamp's Undo record.
+    for (const auto& cell : active_stroke_snapshots_) {
+      if (cell.stamp_tile_id &&
+          (MapIdAtGrid(cell.world, cell.position.x, cell.position.y) !=
+               cell.map_id ||
+           TileAtGrid(cell.world, cell.position.x, cell.position.y) !=
+               *cell.stamp_tile_id)) {
+        CancelActiveGesture();
+        suppress_paint_until_release_ =
+            ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        verified_last_denial_ = "Map changed. Newer edits kept. Hover again.";
+        if (callbacks_.show_toast)
+          callbacks_.show_toast(verified_last_denial_, ToastType::kInfo);
+        return;
+      }
+    }
+    pending_stamp_frame_ = frame;
   }
 
   // Pointer cancellation: Esc or right-click during an active left-button
@@ -885,6 +1135,11 @@ void TilePaintingManager::CheckForOverworldEdits() {
                    (canvas.IsMouseHovering() && IsValidTile(anchor) &&
                     gesture_project_ != IsProjectTile(anchor)));
     if (stop_gesture) {
+      if (pending_stamp_map_) {
+        CancelActiveGesture();
+        suppress_paint_until_release_ = true;
+        return;
+      }
       // A held gesture cannot cross a gutter/block edge into another world or
       // switch between ROM and project terrain storage.
       FinalizePendingPaint();
@@ -905,6 +1160,33 @@ void TilePaintingManager::CheckForOverworldEdits() {
   const bool valid_hover =
       unified ? unified_target.has_value() : IsValidTile(anchor);
   const auto* selected = selection_brush();
+  if (by_destination_) {
+    // A stamp is one reviewed footprint. Fill, repeat and event overlays
+    // must never route the starting page's brush through a raw paint path.
+    if (!selected || !valid_hover || !canvas.IsMouseHovering() ||
+        event_overlay_edit || *deps_.current_mode != EditingMode::DRAW_TILE) {
+      verified_preview_ = {};
+      verified_last_headline_.clear();
+      if (event_overlay_edit || *deps_.current_mode != EditingMode::DRAW_TILE)
+        verified_last_denial_ = "Use Draw for destination stamps";
+      return;
+    }
+    if (can_paint && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+      (void)PaintPatternForWorld(target_world, *selected, anchor,
+                                 selected->width, selected->height,
+                                 /*finalize=*/false);
+    }
+    if (by_destination_) {
+      // Keep a refused click visible through release. A fresh hover reports
+      // the actual page again, even before the next successful placement.
+      if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+          !ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+        verified_last_denial_.clear();
+      RecordVerifiedPreview(target_world, anchor, true,
+                            layout.BlockOrigin(target_world));
+    }
+    return;
+  }
   const TileBrush single{1, 1, {*deps_.current_tile16}};
 
   if (event_overlay_edit) {
@@ -1175,11 +1457,28 @@ absl::Status TilePaintingManager::EraseEventOverlayPatternForWorld(
 }
 
 absl::Status TilePaintingManager::PasteBrush(const TileBrush& brush) {
+  if (pending_stamp_map_)
+    return absl::FailedPreconditionError(
+        "Release the stamp or press Esc first.");
   if (!brush.valid()) {
     return absl::InvalidArgumentError("Clipboard tile pattern is invalid");
   }
   if (!deps_.ow_map_canvas->IsMouseHovering()) {
     return absl::FailedPreconditionError("Hover the overworld canvas to paste");
+  }
+  // Clipboard patterns target terrain. The event brush can skip invalid
+  // cells and split undo across owners, so it cannot paste a whole pattern.
+  if (callbacks_.is_event_overlay_edit_mode &&
+      callbacks_.is_event_overlay_edit_mode()) {
+    constexpr char message[] =
+        "Paste targets terrain. Turn off event editing to paste.";
+    if (!callbacks_.show_toast) {
+      return absl::FailedPreconditionError(message);
+    }
+    // Like a gutter click, consume the command with one notice for both
+    // the shortcut (which ignores status) and the menu.
+    callbacks_.show_toast(message, ToastType::kInfo);
+    return absl::OkStatus();
   }
   FinalizePendingPaint();
   if (Layout().IsUnified()) {
@@ -1197,6 +1496,9 @@ absl::Status TilePaintingManager::PasteBrush(const TileBrush& brush) {
 absl::Status TilePaintingManager::PlaceBrushAt(const TileBrush& brush, int x,
                                                int y,
                                                std::optional<int> world) {
+  if (pending_stamp_map_)
+    return absl::FailedPreconditionError(
+        "Release the stamp or press Esc first.");
   if (!brush.valid()) {
     return absl::InvalidArgumentError("Tile pattern is invalid");
   }
@@ -1245,7 +1547,16 @@ absl::Status TilePaintingManager::PaintPatternForWorld(int world,
     paint_gesture_owned_ = false;
     return absl::FailedPreconditionError(*denied);
   }
+  const bool resolved = by_destination_ && BrushIsVerified(brush);
+  const TileBrush& stamp = resolved ? verified_preview_.variant->brush : brush;
+  if (resolved) {
+    width = stamp.width;
+    height = stamp.height;
+    verified_preview_.valid = false;
+  }
   if (IsProjectTileForWorld(world, anchor)) {
+    if (resolved)
+      return absl::FailedPreconditionError("Unsupported destination");
     if (!callbacks_.paint_project_pattern)
       return absl::FailedPreconditionError("Project tile writer unavailable");
     auto status = callbacks_.paint_project_pattern(brush, anchor.x, anchor.y,
@@ -1266,16 +1577,24 @@ absl::Status TilePaintingManager::PaintPatternForWorld(int world,
   ChangedMaps changed_maps{};
   for (int y = 0; y < height; ++y) {
     for (int x = 0; x < width; ++x) {
-      const int tile_id = brush.at(x % brush.width, y % brush.height);
+      const int tile_id = stamp.at(x % stamp.width, y % stamp.height);
       if (TileBrush::IsTransparent(tile_id)) {
         continue;
       }
-      PaintWorldTile(world, {anchor.x + x, anchor.y + y}, tile_id,
-                     changed_maps);
+      PaintWorldTile(world, {anchor.x + x, anchor.y + y}, tile_id, changed_maps,
+                     resolved && !finalize);
     }
   }
   if (std::none_of(changed_maps.begin(), changed_maps.end(),
                    [](bool changed) { return changed; })) {
+    return absl::OkStatus();
+  }
+  if (resolved && !finalize) {
+    pending_stamp_frame_ = ImGui::GetFrameCount();
+    pending_stamp_map_ = MapIndexForGridPosition(world, anchor.x / kTilesPerMap,
+                                                 anchor.y / kTilesPerMap);
+    single_paint_pending_ = true;
+    RefreshChangedMaps(changed_maps);
     return absl::OkStatus();
   }
   deps_.rom->set_dirty(true);
@@ -1315,6 +1634,9 @@ absl::StatusOr<int> TilePaintingManager::ApplyGuardedCells(
 
 absl::StatusOr<int> TilePaintingManager::ApplyGuardedMapCells(
     const std::vector<GuardedMapCell>& cells) {
+  if (pending_stamp_map_)
+    return absl::FailedPreconditionError(
+        "Release the stamp or press Esc first.");
   if (cells.empty()) {
     return absl::InvalidArgumentError("Stencil has no cells");
   }
@@ -1573,19 +1895,25 @@ bool TilePaintingManager::PaintTile(TilePosition position, int tile_id,
 }
 
 bool TilePaintingManager::PaintWorldTile(int world, TilePosition position,
-                                         int tile_id,
-                                         ChangedMaps& changed_maps) {
+                                         int tile_id, ChangedMaps& changed_maps,
+                                         bool provisional) {
   if (IsProjectTileForWorld(world, position) ||
       !IsValidTileForWorld(world, position)) {
     return false;
   }
   auto& old_id = deps_.overworld->GetMapTiles(world)[position.x][position.y];
-  if (old_id == tile_id) {
-    return false;
-  }
   const int map = MapIndexForGridPosition(world, position.x / kTilesPerMap,
                                           position.y / kTilesPerMap);
-  RecordStrokeSnapshotIfNeeded(world, map, position, old_id);
+  if (provisional) {
+    // The one-shot stamp visits each opaque cell once. Matching cells
+    // participate in conflict checks but never go into the Undo action.
+    active_stroke_snapshots_.push_back(StrokeCellSnapshot{
+        world, map, position, old_id, static_cast<uint16_t>(tile_id)});
+  }
+  if (old_id == tile_id)
+    return false;
+  if (!provisional)
+    RecordStrokeSnapshotIfNeeded(world, map, position, old_id);
   callbacks_.create_undo_point(map, world, position.x, position.y, old_id);
   old_id = tile_id;
   changed_maps[map] = true;
@@ -1714,6 +2042,7 @@ void TilePaintingManager::CaptureSelection() {
   sel->push_back(ImVec2(block_origin.x + right * kTile16Size,
                         block_origin.y + bottom * kTile16Size));
   brush_ = std::move(captured);
+  selection_id_ = NextBrushSelectionId();
   *deps_.selected_tile16_ids = brush_.tile_ids;
 }
 
@@ -1767,6 +2096,7 @@ void TilePaintingManager::CheckForSelectRectangleInternal(
   if (!was_active && canvas.select_rect_active()) {
     // A new manual sample supersedes the Pattern Book selection, including
     // when the sampled rectangle happens to contain the same tile IDs.
+    by_destination_ = false;
     verified_eval_ = nullptr;
     verified_preview_ = {};
     external_brush_active_ = false;
@@ -1781,9 +2111,11 @@ void TilePaintingManager::CheckForSelectRectangleInternal(
   }
   if (!canvas.select_rect_active() && !external_brush_active_) {
     brush_ = {};
+    selection_id_ = 0;
     deps_.selected_tile16_ids->clear();
   }
-  if (draw_brush_preview && selection_brush() && canvas.IsMouseHovering()) {
+  if (!by_destination_ && draw_brush_preview && selection_brush() &&
+      canvas.IsMouseHovering()) {
     if (unified) {
       if (const auto resolved = ResolveHoveredCanvasTile()) {
         DrawBrushPreview(*selection_brush(), resolved->position,
@@ -1797,7 +2129,7 @@ void TilePaintingManager::CheckForSelectRectangleInternal(
   }
 }
 
-void TilePaintingManager::DrawBrushPreview(const TileBrush& brush,
+bool TilePaintingManager::DrawBrushPreview(const TileBrush& brush,
                                            TilePosition anchor,
                                            bool mark_selection, int alpha,
                                            std::optional<int> target_world,
@@ -1819,15 +2151,14 @@ void TilePaintingManager::DrawBrushPreview(const TileBrush& brush,
         mask[i] = false;
       }
     }
-    DrawBrushPieces(brush, anchor, alpha, map_brush_previews_, &mask,
-                    target_world, block_origin_px);
-    return;
+    return DrawBrushPieces(brush, anchor, alpha, map_brush_previews_, &mask,
+                           target_world, block_origin_px);
   }
-  DrawBrushPieces(brush, anchor, alpha, map_brush_previews_, nullptr,
-                  target_world, block_origin_px);
+  return DrawBrushPieces(brush, anchor, alpha, map_brush_previews_, nullptr,
+                         target_world, block_origin_px);
 }
 
-void TilePaintingManager::DrawBrushPieces(
+bool TilePaintingManager::DrawBrushPieces(
     const TileBrush& brush, TilePosition anchor, int alpha,
     std::array<gfx::Bitmap, zelda3::kExpandedMapCount>& storage,
     const std::vector<bool>* mask, std::optional<int> target_world,
@@ -1865,7 +2196,17 @@ void TilePaintingManager::DrawBrushPieces(
         continue;
       auto& preview = storage[map_id];
       SyncMapBrushPreview(piece, map->current_palette(), preview);
-      has_piece[map_id] = true;
+      // SnesPalette equality ignores transparency changes.
+      if (preview.is_active() &&
+          !SamePreviewPalette(preview.palette(), map->current_palette())) {
+        preview.SetPalette(map->current_palette());
+        if (preview.texture())
+          preview.UpdateTexture();
+      }
+      // Inspect the upload queue once per page, outside the cell loop.
+      has_piece[map_id] = !by_destination_ ||
+                          &storage != &map_brush_previews_ ||
+                          PreviewUploadReady(preview);
     }
   }
   const float scale = canvas.global_scale() > 0 ? canvas.global_scale() : 1.0f;
@@ -1873,8 +2214,9 @@ void TilePaintingManager::DrawBrushPieces(
                              canvas.zero_point().y + canvas.scrolling().y);
   auto* draw = canvas.draw_list();
   if (!draw) {
-    return;
+    return false;
   }
+  bool visible = false;
   draw->PushClipRect(
       canvas.zero_point(),
       ImVec2(canvas.zero_point().x + canvas.canvas_size().x * scale,
@@ -1882,6 +2224,8 @@ void TilePaintingManager::DrawBrushPieces(
       true);
   {
     gui::ScopedNearestSampling nearest_sampling(draw);
+    const auto lo = draw->GetClipRectMin();
+    const auto hi = draw->GetClipRectMax();
     for (int y = 0; y < brush.height; ++y) {
       for (int x = 0; x < brush.width; ++x) {
         if (mask && !(*mask)[y * brush.width + x])
@@ -1903,6 +2247,8 @@ void TilePaintingManager::DrawBrushPieces(
         if (!source_atlas)
           continue;
         const auto& atlas = *source_atlas;
+        if (by_destination_ && &storage == &map_brush_previews_ && !use_piece)
+          continue;
         if (!atlas.is_active() || !atlas.texture() || atlas.width() < 16 ||
             atlas.height() < 16)
           continue;
@@ -1930,14 +2276,22 @@ void TilePaintingManager::DrawBrushPieces(
                          static_cast<float>(source_y) / atlas.height());
         const ImVec2 uv1(uv0.x + 16.0f / atlas.width(),
                          uv0.y + 16.0f / atlas.height());
+        const int vertices = draw->VtxBuffer.Size;
         draw->AddImage(
             (ImTextureID)(intptr_t)atlas.texture(), start, end, uv0, uv1,
             ImGui::GetColorU32(static_cast<ImVec4>(gui::Color{
                 1.0f, 1.0f, 1.0f, static_cast<float>(alpha) / 255.0f})));
+        // ImGui can submit quads outside the clip. A transparent anchor or
+        // an offscreen quad alone cannot authorize a destination stamp.
+        if (!visible && draw->VtxBuffer.Size > vertices &&
+            std::max(start.x, lo.x) < std::min(end.x, hi.x) &&
+            std::max(start.y, lo.y) < std::min(end.y, hi.y))
+          visible = true;
       }
     }
   }
   draw->PopClipRect();
+  return visible;
 }
 
 // ---------------------------------------------------------------------------

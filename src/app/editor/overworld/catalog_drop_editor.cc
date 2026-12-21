@@ -1,0 +1,2502 @@
+// OverworldEditor side of "drop catalog art on the map" (exact reuse only).
+//
+// Order of events (see catalog_drop_session.h for the pure rules):
+//   1. AcceptCatalogArtDrop   ImGui receiver on the canvas item. Hover only
+//                             records feedback; delivery records the payload
+//                             and the PHYSICAL map under the cursor, then
+//                             builds a read-only review. Nothing is written.
+//   2. DrawCatalogDropFootprint / DrawCatalogDropWindow
+//                             Destination footprint, scaled preview, counts,
+//                             blocked reason, Place / Cancel.
+//   3. CommitCatalogDrop      The only mutation. Re-resolves the art,
+//                             recaptures the destination, re-plans, compares
+//                             fingerprints, then applies one guarded
+//                             all-or-none map transaction (one undo step).
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+#include "app/editor/editor_manager.h"
+#include "app/editor/graphics/catalog_drag_crop.h"
+#include "app/editor/graphics/catalog_tile_transfer.h"
+#include "app/editor/graphics/graphics_editor.h"
+#include "app/editor/graphics/painter_catalogs.h"
+#include "app/editor/graphics/painter_sheet_study.h"
+#include "app/editor/overworld/plan_art_review.h"
+#include "app/editor/overworld/plan_art_store.h"
+#include "app/editor/overworld/plan_art_stroke.h"
+#include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/ui_helpers.h"
+#include "core/project.h"
+#include "core/proposal_queue.h"
+#include "core/source_artifact_publisher.h"
+#include "imgui/imgui_internal.h"
+
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/str_format.h"
+#include "app/editor/graphics/catalog_tile_browser.h"
+#include "app/editor/overworld/canvas/overworld_canvas_layout.h"
+#include "app/editor/overworld/canvas/overworld_context_target.h"
+#include "app/editor/overworld/catalog_drop_plan.h"
+#include "app/editor/overworld/catalog_drop_session.h"
+#include "app/editor/overworld/catalog_drop_state.h"
+#include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/overworld/painting/tile_painting_manager.h"
+#include "app/editor/shell/feedback/toast_manager.h"
+#include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gfx/core/bitmap.h"
+#include "app/gfx/resource/arena.h"
+#include "app/gui/canvas/canvas_types.h"
+#include "app/gui/core/drag_drop.h"
+#include "imgui/imgui.h"
+#include "zelda3/gfx_sheet_storage.h"
+#include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_map.h"
+#include "zelda3/overworld/overworld_version_helper.h"
+#include "zelda3/overworld/tile16_metadata.h"
+
+namespace yaze::editor {
+
+namespace {
+
+constexpr const char* kCatalogBrowserWindowId = "graphics.sheet_browser_v2";
+constexpr const char* kCatalogDropWindowTitle =
+    "Place catalog art###CatalogDropReview";
+
+void DrawDropColors(const uint16_t* colors, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    if (i % 16)
+      ImGui::SameLine(0, 1);
+    const uint16_t c = colors[i];
+    const ImVec4 rgb((c & 31) / 31.f, ((c >> 5) & 31) / 31.f,
+                     ((c >> 10) & 31) / 31.f, 1);
+    const float size = ImGui::GetFontSize();
+    ImGui::PushID(static_cast<int>(i));
+    ImGui::ColorButton(
+        "##color", rgb,
+        ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop,
+        ImVec2(size, size));
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Index %d  $%04X", static_cast<int>(i), c);
+    ImGui::PopID();
+  }
+}
+
+void DrawDropMapping(const CatalogDropReview& review) {
+  const auto& art = review.art;
+  if (!art.page_ids.empty() && ImGui::TreeNode("Source sheets")) {
+    if (art.source_cells.empty()) {
+      ImGui::TextWrapped("%s · direct crop", art.page_ids.front().c_str());
+    } else {
+      if (ImGui::BeginChild("##source_sheets",
+                            ImVec2(0, 6 * ImGui::GetFontSize()))) {
+        for (const auto& cell : art.source_cells) {
+          if (cell.page < 0 ||
+              cell.page >= static_cast<int>(art.page_ids.size()))
+            continue;
+          ImGui::TextWrapped("(%d,%d) %s · page %d +%02X%s%s", cell.x * 8,
+                             cell.y * 8, art.page_ids[cell.page].c_str(),
+                             cell.page, cell.page_tile, cell.h ? " H" : "",
+                             cell.v ? " V" : "");
+        }
+      }
+      ImGui::EndChild();
+    }
+    ImGui::TreePop();
+  }
+  if (art.is_rgba) {
+    ImGui::TextUnformatted("Source RGBA · no indexed palette");
+  } else {
+    ImGui::Text("Source %dbpp · index 0 transparent", art.bpp);
+    ImGui::PushID("source");
+    DrawDropColors(art.palette.data(), art.palette.size());
+    ImGui::PopID();
+  }
+  const auto& stamp = review.plan.result.stamp;
+  const auto& ctx = review.context;
+  if (!stamp.valid() || !ImGui::TreeNode("Destination sheets and palettes"))
+    return;
+  if (ImGui::BeginChild("##mapping", ImVec2(0, 12 * ImGui::GetFontSize()))) {
+    for (int y = 0; y < stamp.height; ++y) {
+      for (int x = 0; x < stamp.width; ++x) {
+        const int id = stamp.at(x, y);
+        if (id < 0 || id >= static_cast<int>(ctx.definitions.size()))
+          continue;
+        ImGui::Text("(%d,%d) Tile16 $%03X", x, y, id);
+        for (int q = 0; q < 4; ++q) {
+          const auto& part = zelda3::Tile16QuadrantInfo(ctx.definitions[id], q);
+          const int ch = part.id_, row = part.palette_;
+          if (ch < 0 || ch >= static_cast<int>(ctx.character_sources.size()) ||
+              row < 0 || row > 7)
+            continue;
+          ImGui::TextWrapped("Q%d $%03X · %s · P%d", q + 1, ch,
+                             ctx.character_sources[ch].c_str(), row);
+          ImGui::PushID((y * stamp.width + x) * 4 + q);
+          DrawDropColors(ctx.palette.data() + row * 16, 16);
+          ImGui::PopID();
+        }
+      }
+    }
+  }
+  ImGui::EndChild();
+  ImGui::TreePop();
+}
+
+CatalogDropServices MakeCatalogDropServices() {
+  CatalogDropServices services;
+  services.resolve_art = [](const gui::CatalogArtDragPayload& payload) {
+    return ReadCatalogAssetForReview(payload.catalog_path, payload.source_id);
+  };
+  services.plan = [](const CatalogAssetPreview& art,
+                     const ProjectGraphicsImportContext& context, int anchor_x,
+                     int anchor_y) {
+    return PlanCatalogDrop(art, context, anchor_x, anchor_y);
+  };
+  return services;
+}
+
+int ParentOf(const zelda3::OverworldMap& map, int map_id) {
+  const int parent = map.parent();
+  return parent == 0xFF ? map_id : parent;
+}
+
+std::string BaseName(const char* path) {
+  const std::string text(path);
+  const size_t slash = text.find_last_of("/\\");
+  return slash == std::string::npos ? text : text.substr(slash + 1);
+}
+
+ImU32 Rgba(int r, int g, int b, int a) {
+  // yaze-lint: allow-color: Source pixels.
+  return IM_COL32(r, g, b, a);
+}
+
+}  // namespace
+
+// --- State ------------------------------------------------------------------
+
+bool CatalogDropEditorState::TextureReady() const {
+  if (!review || !review->preview_valid || !preview || !preview->is_active() ||
+      !preview->texture() || preview_key != review->fingerprint.plan ||
+      preview->width() != review->preview_width ||
+      preview->height() != review->preview_height)
+    return false;
+  const auto& arena = gfx::Arena::Get();
+  using Cmd = gfx::Arena::TextureCommandType;
+  return !arena.HasPendingTextureCommand(Cmd::CREATE, preview.get()) &&
+         !arena.HasPendingTextureCommand(Cmd::UPDATE, preview.get()) &&
+         !arena.HasPendingTextureCommand(Cmd::DESTROY, preview.get());
+}
+
+void CatalogDropEditorState::RetirePreview() {
+  if (preview) {
+    gfx::Arena::Get().RetireBitmap(*preview);
+    preview.reset();
+  }
+  preview_key = 0;
+  receipt = {};
+}
+
+// --- Destination facts and context ------------------------------------------
+
+bool OverworldEditor::IsWorldOnScreen(int world) const {
+  const OverworldCanvasLayout layout = GetCanvasLayout();
+  if (layout.IsSplitView()) {
+    return split_view_.FindPaneForWorld(world).has_value();
+  }
+  if (layout.IsUnified()) {
+    return layout.IsWorldVisible(world);
+  }
+  return current_world_ == world;
+}
+
+CatalogDropDestinationFacts OverworldEditor::CatalogDropFactsFor(int map_id) {
+  CatalogDropDestinationFacts facts;
+  facts.lyra_preview = is_lyra_preview();
+  facts.project_terrain = IsProjectTerrainMap(map_id);
+  const bool in_model =
+      map_id >= 0 && map_id < overworld_.materialized_map_count();
+  const zelda3::OverworldMap* map =
+      in_model ? overworld_.overworld_map(map_id) : nullptr;
+  facts.map_present =
+      overworld_.is_loaded() && map != nullptr && tile_painting_ != nullptr;
+  if (map != nullptr) {
+    facts.map_built = map->is_built();
+    facts.graphics_loaded = map->game_data() != nullptr &&
+                            map->current_graphics().size() >= 65536 &&
+                            map->current_palette().size() >= 128;
+    facts.graphics_display_override = map->HasGraphicsDisplayOverride();
+    const int parent = ParentOf(*map, map_id);
+    facts.unpublished_graphics_draft =
+        HasUnpublishedProjectGraphics() || map->HasGraphicsPreview() ||
+        overworld_.graphics_preview().contains(map_id) ||
+        overworld_.graphics_preview().contains(parent);
+  }
+  facts.world_displayed =
+      IsWorldOnScreen(OverworldCanvasLayout::ClampedWorldForMap(map_id));
+  return facts;
+}
+
+absl::StatusOr<ProjectGraphicsImportContext>
+OverworldEditor::BuildCatalogDropContext(int map_id) {
+  if (map_id < 0 || map_id >= overworld_.materialized_map_count()) {
+    return absl::OutOfRangeError("The drop is not on a ROM overworld map.");
+  }
+  const zelda3::OverworldMap* map = overworld_.overworld_map(map_id);
+  if (map == nullptr) {
+    return absl::NotFoundError("The destination map is not loaded.");
+  }
+  const int parent = ParentOf(*map, map_id);
+  const zelda3::OverworldMap* parent_map = overworld_.overworld_map(parent);
+  if (parent_map == nullptr) {
+    return absl::NotFoundError("The destination area is not loaded.");
+  }
+  int width = 32;
+  int height = 32;
+  switch (parent_map->area_size()) {
+    case zelda3::AreaSizeEnum::LargeArea:
+      width = 64;
+      height = 64;
+      break;
+    case zelda3::AreaSizeEnum::WideArea:
+      width = 64;
+      break;
+    case zelda3::AreaSizeEnum::TallArea:
+      height = 64;
+      break;
+    default:
+      break;
+  }
+  const int origin_x = (parent % 8) * 32;
+  const int origin_y = ((parent % 64) / 8) * 32;
+  const auto& blockset = overworld_.GetMapTiles(parent / 64);
+  if (static_cast<int>(blockset.size()) < origin_x + width) {
+    return absl::OutOfRangeError("The area exceeds the loaded world grid.");
+  }
+  std::vector<uint16_t> grid(static_cast<size_t>(width) * height, 0);
+  for (int x = 0; x < width; ++x) {
+    const auto& column = blockset[origin_x + x];
+    if (static_cast<int>(column.size()) < origin_y + height) {
+      return absl::OutOfRangeError("The area exceeds the loaded world grid.");
+    }
+    for (int y = 0; y < height; ++y) {
+      grid[static_cast<size_t>(y) * width + x] = column[origin_y + y];
+    }
+  }
+  const std::vector<gfx::Tile16> definitions = overworld_.Tiles16ForMap(map_id);
+  auto context = CaptureProjectGraphicsImportContext(*map, definitions, grid,
+                                                     width, height);
+  if (!context.ok())
+    return context.status();
+  using Kind = zelda3::OverworldMap::GraphicsCharacterSource::Kind;
+  for (int i = 0; i < static_cast<int>(context->characters.size()); ++i) {
+    const auto src = map->GraphicsSourceForCharacter(i);
+    auto& label = context->character_sources.emplace_back();
+    if (src.kind == Kind::kGraphicsPreview) {
+      label = "Resident 4bpp";
+    } else if (src.sheet < 0) {
+      label = "No sheet";
+    } else {
+      label = absl::StrFormat(
+          "%s$%02X +%02X",
+          src.kind == Kind::kAnimatedSheet ? "Animated " : "Sheet ", src.sheet,
+          i % 64);
+      if (src.sheet < static_cast<int>(zelda3::kGfxSheetCount)) {
+        label += zelda3::GetGfxSheetStorageKind(src.sheet) ==
+                         zelda3::GfxSheetStorageKind::kCompressed2bpp
+                     ? " 2bpp"
+                     : " 3bpp";
+      } else {
+        label += " (depth unknown)";
+      }
+      if (src.sheet_override)
+        label += " edited";
+      if (src.high_palette_half)
+        label += " high";
+    }
+  }
+  return context;
+}
+
+// Provisional art has its own transaction boundary and history. It never
+// allocates characters, mutates the tile grid or claims a collision type.
+struct CatalogSketch {
+  using Item = plan_art::Placement;
+  struct PixelRun {
+    int x, y, end;
+    ImU32 color;
+  };
+  struct Sprite {
+    std::string digest;
+    int depth = 0;
+    std::vector<PixelRun> runs;
+    std::vector<int> mask;
+
+    bool CoversPixel(int x, int y) const {
+      // Both source formats emit non-overlapping runs in scanline order.
+      const auto it = std::lower_bound(
+          runs.begin(), runs.end(), y,
+          [](const PixelRun& run, int row) { return run.y < row; });
+      for (auto run = it; run != runs.end() && run->y == y; ++run) {
+        if (x < run->x)
+          break;
+        if (x < run->end)
+          return (run->color >> IM_COL32_A_SHIFT & 255) != 0;
+      }
+      return false;
+    }
+  };
+  struct Change {
+    std::optional<Item> before, after;
+    std::vector<Item> stroke{};
+    std::optional<size_t> paint_index = std::nullopt;
+  };
+  std::optional<plan_art::Stroke> brush;
+  // Keep a failed batch separate from published placements and Undo. It
+  // belongs to this project/ROM only, including across a Plan Art toggle.
+  CatalogDropEditorState::DraftKey draft_key;
+  std::optional<std::string> unsaved_stroke;
+  int brush_frame = -1;
+  ImGuiID brush_pane = 0;
+  ImVec2 brush_page_origin{};
+  float brush_scale = 0.f;
+  plan_art::Store store;
+  std::optional<plan_art::Review> pending_review;
+  std::filesystem::path root, queue;
+  const project::YazeProject* project_identity = nullptr;
+  const Rom* rom_identity = nullptr;
+  std::vector<Change> history, redo;
+  static std::string HoverKey(const gui::CatalogArtDragPayload& art) {
+    return absl::StrFormat("%d:%s/%s/%d/%d/%d/%d/%d",
+                           std::strlen(art.catalog_path), art.catalog_path,
+                           art.source_id, art.x, art.y, art.width, art.height,
+                           art.bpp);
+  }
+  std::string hover_study;
+  const void* hover_browser = nullptr;  // Identity only, never dereferenced.
+  std::optional<Sprite> hover_ghost;
+  struct DropSite {
+    ImGuiID pane;
+    int page, column, row;
+    float left, top, scale;
+    bool operator==(const DropSite&) const = default;
+  };
+  DropSite hover_site{};
+  int hover_frame = -1;
+  std::unordered_map<std::string, bool> trusted_studies;
+  std::unordered_map<std::string, bool> trusted_catalogs;
+  uint64_t catalog_generation = 0;
+  std::unordered_map<std::string, Sprite> cache;
+  std::string selected, notice;
+  bool show_catalog = false;
+  std::shared_ptr<CatalogTileBrowserState> catalog;
+  bool enabled = false, visible = true, repeat = false, move = false;
+  bool ready = false;
+
+  // A new queue can start empty. A missing file on the same open
+  // document must never turn a saved drawing into a writable blank plan.
+  absl::Status ReadSavedPlan(bool resume = false) {
+    plan_art::Store current;
+    auto status = current.Load(root, queue);
+    if (!status.ok())
+      return status;
+    // Returning from a sibling document restores the draft but starts
+    // with an empty Store. Its base revision still identifies a saved plan.
+    if (current.revision() == 0 && unsaved_stroke) {
+      const auto draft = nlohmann::json::parse(*unsaved_stroke, nullptr, false);
+      if (!draft.is_object() || !draft.contains("base_revision") ||
+          draft.at("base_revision") != 0)
+        return absl::NotFoundError(
+            "Saved plan missing. Copy the draft, restore the file and reload.");
+    }
+    if (current.revision() == 0 && store.revision() != 0)
+      return absl::NotFoundError(
+          "Plan file missing. Restore it and reload. Local edits kept.");
+    // Toggling the tool is reversible in the same open document. Explicit
+    // reload, recovery and a changed file always start a new history.
+    if (!resume || !ready || unsaved_stroke ||
+        !store.SameSavedDocument(current)) {
+      history.clear();
+      redo.clear();
+    }
+    store = std::move(current);
+    // A restored catalog may have the same path and timestamp. Recheck
+    // assemblies once per successful reload, never on each canvas frame.
+    if (!store.placements().empty())
+      InvalidateCatalogArtPayloadCache();
+    return absl::OkStatus();
+  }
+
+  const Item* Selected(size_t* number = nullptr) const {
+    const auto& rows = store.placements();
+    for (size_t i = 0; i < rows.size(); ++i) {
+      if (rows[i].id != selected)
+        continue;
+      if (number)
+        *number = i + 1;
+      return &rows[i];
+    }
+    return nullptr;
+  }
+  // The selected stamp is already in the saved artwork. Use the same
+  // rule for hover, held samples and release so its alpha is applied once.
+  static bool RepeatsAnchor(const Item& p, int page, int x, int y,
+                            const zelda3::OverworldBlockset& grid) {
+    if (p.map_id != page || p.x != x || p.y != y || p.state != "pending" ||
+        p.mask.size() != p.before.size() ||
+        p.before.size() != static_cast<size_t>(p.width * p.height))
+      return false;
+    for (int dy = 0; dy < p.height; ++dy) {
+      for (int dx = 0; dx < p.width; ++dx) {
+        const size_t gx = page % 8 * 32 + x + dx;
+        const size_t gy = page % 64 / 8 * 32 + y + dy;
+        if (gx >= grid.size() || gy >= grid[gx].size() ||
+            (p.mask[dy * p.width + dx] &&
+             grid[gx][gy] != p.before[dy * p.width + dx]))
+          return false;
+      }
+    }
+    return true;
+  }
+  gui::CatalogArtDragPayload Payload(const Item& p) const {
+    gui::CatalogArtDragPayload a{};
+    const auto path = (root / p.catalog_path).string();
+    if (path.size() >= sizeof(a.catalog_path) ||
+        p.asset_id.size() >= sizeof(a.source_id))
+      return a;
+    std::memcpy(a.catalog_path, path.c_str(), path.size() + 1);
+    std::memcpy(a.source_id, p.asset_id.c_str(), p.asset_id.size() + 1);
+    a.x = p.src_x;
+    a.y = p.src_y;
+    a.width = p.src_w;
+    a.height = p.src_h;
+    a.bpp = p.bpp;
+    return a;
+  }
+  absl::StatusOr<Sprite> Resolve(
+      const Item& p, bool fresh = false,
+      const gui::CatalogArtDragPayload* drag = nullptr) const {
+    const auto a = Payload(p);
+    std::error_code ec;
+    const auto file = std::filesystem::canonical(a.catalog_path, ec);
+    if (ec)
+      return absl::NotFoundError("Missing catalog. Plan retained.");
+    if (p.asset_id.starts_with(kStudyPrefix)) {
+      if (!trusted_studies.count(file.string()) || p.bpp != 32)
+        return absl::FailedPreconditionError(
+            "Reconnect the original study shelf.");
+      auto study = LoadSheetStudy(file);
+      if (!study.ok())
+        return study.status();
+      if (!MatchesStudyWindow(*study, p.asset_id, p.src_x, p.src_y, p.src_w,
+                              p.src_h) ||
+          (!p.asset_sha256.empty() && p.asset_sha256 != study->source_sha256))
+        return absl::FailedPreconditionError(
+            "Reference changed. Plan retained.");
+      Sprite ghost;
+      ghost.depth = 32;
+      ghost.digest = study->source_sha256;
+      ghost.mask.assign(p.width * p.height, 0);
+      const auto& image = study->image;
+      for (int y = 0; y < p.src_h; ++y) {
+        for (int x = 0; x < p.src_w; ++x) {
+          const size_t at = (p.src_y + y) * image.width + p.src_x + x;
+          const auto* c = image.indexed
+                              ? image.palette[image.indices[at]].data()
+                              : image.rgba.data() + at * 4;
+          // Index zero is a real color unless the PNG explicitly says
+          // otherwise.
+          if (!c[3])
+            continue;
+          // yaze-lint: allow-color: Source pixels.
+          const auto color = IM_COL32(c[0], c[1], c[2], c[3] * 3 / 4);
+          ghost.mask[y / 16 * p.width + x / 16] = 1;
+          if (!ghost.runs.empty() && ghost.runs.back().y == y &&
+              ghost.runs.back().end == x && ghost.runs.back().color == color)
+            ++ghost.runs.back().end;
+          else
+            ghost.runs.push_back({x, y, x + 1, color});
+        }
+      }
+      if (ghost.runs.empty() || (!p.mask.empty() && ghost.mask != p.mask))
+        return absl::FailedPreconditionError("Check the study footprint.");
+      return ghost;
+    }
+    const bool from_browser = drag && drag->browser_state;
+    if (!from_browser && !trusted_catalogs.count(file.string()))
+      return absl::FailedPreconditionError(
+          "Open the original file in Art Catalog to restore the preview.");
+    auto original = from_browser ? LoadedCatalogDragPreview(*drag)
+                    : fresh
+                        ? ReadCatalogAssetForReview(a.catalog_path, a.source_id)
+                        : ResolveCatalogArtPayload(a);
+    if (!original.ok())
+      return original.status();
+    auto art = CropCatalogAssetToPayload(*original, a);
+    if (!art.ok())
+      return art.status();
+    if (art->width != p.src_w || art->height != p.src_h)
+      return absl::InvalidArgumentError("Catalog crop size changed");
+    auto digest = plan_art::CropDigest(*art);
+    if (!digest.ok())
+      return digest.status();
+    Sprite sprite;
+    sprite.depth = art->is_rgba ? 32 : art->bpp;
+    sprite.mask.assign(p.width * p.height, 0);
+    const auto& pixels = art->is_rgba ? art->rgba_pixels : art->indexed_pixels;
+    sprite.digest = std::move(*digest);
+    if (!p.asset_sha256.empty() && sprite.digest != p.asset_sha256)
+      return absl::FailedPreconditionError(
+          "Source changed. Original plan retained.");
+    for (int y = 0; y < p.src_h; ++y) {
+      for (int x = 0; x < p.src_w; ++x) {
+        const size_t i = y * p.src_w + x;
+        ImU32 color;
+        if (art->is_rgba) {
+          const auto* c = &pixels[i * 4];
+          if (!c[3])
+            continue;
+          // yaze-lint: allow-color: Source pixels.
+          color = IM_COL32(c[0], c[1], c[2], c[3] * 3 / 4);
+        } else {
+          const auto index = pixels[i];
+          if (!index)
+            continue;
+          if (index >= art->palette.size())
+            return absl::InvalidArgumentError("Missing source palette color");
+          const auto c = art->palette[index];
+          // yaze-lint: allow-color: Source pixels.
+          color = IM_COL32((c & 31) * 255 / 31, ((c >> 5) & 31) * 255 / 31,
+                           ((c >> 10) & 31) * 255 / 31, 192);
+        }
+        sprite.mask[y / 16 * p.width + x / 16] = 1;
+        if (!sprite.runs.empty() && sprite.runs.back().y == y &&
+            sprite.runs.back().end == x && sprite.runs.back().color == color)
+          ++sprite.runs.back().end;
+        else
+          sprite.runs.push_back({x, y, x + 1, color});
+      }
+    }
+    if (sprite.runs.empty())
+      return absl::InvalidArgumentError("Empty crop");
+    if (!p.mask.empty() && p.mask != sprite.mask)
+      return absl::FailedPreconditionError(
+          "Saved footprint differs from the art. Plan retained.");
+    return sprite;
+  }
+  // Reopening a catalog evicts its previews before canvas input. Resolve
+  // once on demand, whichever pane receives the first click or draw.
+  const Sprite& Preview(const Item& item) {
+    auto [it, inserted] = cache.try_emplace(item.id);
+    if (inserted) {
+      auto sprite = Resolve(item);
+      if (sprite.ok())
+        it->second = std::move(*sprite);
+      else
+        notice = std::string(sprite.status().message());
+    }
+    return it->second;
+  }
+
+  // Work on a copy so a failed compare-and-save cannot advance local history.
+  enum class Step { kNew, kUndo, kRedo };
+  absl::Status Edit(Change change, Step step = Step::kNew) {
+    std::optional<Sprite> replay;
+    // Reinstating a removed or moved crop needs the same fresh source
+    // check as Redo. Undoing a drop only removes it and needs no source.
+    // A grouped stroke repeats one crop. Identify that crop even when
+    // Undo left no selected layer for the Details panel to describe.
+    const Item* restore = nullptr;
+    if (change.after && step != Step::kNew)
+      restore = &*change.after;
+    else if (step == Step::kRedo && !change.stroke.empty())
+      restore = &change.stroke.front();
+    if (restore) {
+      auto resolved = Resolve(*restore, /*fresh=*/true);
+      if (!resolved.ok()) {
+        return absl::Status(
+            resolved.status().code(),
+            absl::StrFormat("%s kept. Restore the original art and retry.\n"
+                            "%s\nCrop (%d,%d)  /  %d x %d px\n%s\n%s",
+                            step == Step::kUndo ? "Undo" : "Redo",
+                            resolved.status().message(), restore->src_x,
+                            restore->src_y, restore->src_w, restore->src_h,
+                            restore->asset_id, restore->catalog_path));
+      }
+      replay = std::move(*resolved);
+    }
+    auto next = store;
+    if (!change.stroke.empty()) {
+      for (auto& stamp : change.stroke) {
+        if (step == Step::kUndo) {
+          auto removed = next.Remove(stamp.id);
+          if (!removed.ok())
+            return removed;
+        } else {
+          auto id = next.Add(stamp);
+          if (!id.ok())
+            return id.status();
+          stamp.id = *id;
+        }
+      }
+    } else if (!change.after) {
+      const auto& rows = store.placements();
+      const auto it = std::find_if(
+          rows.begin(), rows.end(),
+          [&](const Item& p) { return p.id == change.before->id; });
+      if (it == rows.end())
+        return absl::NotFoundError("Unknown Plan Art ID");
+      change.paint_index = static_cast<size_t>(it - rows.begin());
+      auto s = next.Remove(change.before->id);
+      if (!s.ok())
+        return s;
+    } else if (!change.before) {
+      auto id = next.Add(*change.after, change.paint_index);
+      if (!id.ok())
+        return id.status();
+      change.after->id = *id;
+    } else {
+      auto s = next.Update(*change.after);
+      if (!s.ok())
+        return s;
+    }
+    auto saved = next.Save(store.revision());
+    if (!saved.ok()) {
+      if (step == Step::kNew && !change.stroke.empty() && !unsaved_stroke) {
+        nlohmann::json draft = {
+            {"base_revision", store.revision()},
+            {"source_placement_id", selected},
+            {"unconfirmed_stamps", nlohmann::json::array()}};
+        for (const auto& p : change.stroke)
+          draft["unconfirmed_stamps"].push_back(plan_art::detail::Encode(p));
+        unsaved_stroke = draft.dump(2);
+      } else if (step == Step::kNew && change.after && !unsaved_stroke) {
+        // A move updates an existing ID. Never represent it as a brush
+        // batch or assume that an unconfirmed publication needs replay.
+        nlohmann::json draft = {
+            {"schema", "yaze.plan_art.unconfirmed_edit.v1"},
+            {"operation", change.before ? "move" : "drop"},
+            {"base_revision", store.revision()},
+            {"proposed", plan_art::detail::Encode(*change.after)}};
+        if (change.before)
+          draft["previous"] = plan_art::detail::Encode(*change.before);
+        unsaved_stroke = draft.dump(2);
+      }
+      if (unsaved_stroke)
+        repeat = move = false;
+      return saved;
+    }
+    if (change.before)
+      cache.erase(change.before->id);
+    if (replay) {
+      if (change.after)
+        cache[change.after->id] = std::move(*replay);
+      for (const auto& stamp : change.stroke)
+        cache[stamp.id] = *replay;
+    }
+    store = std::move(next);
+    selected = change.after ? change.after->id : "";
+    if (!change.stroke.empty()) {
+      if (step == Step::kUndo) {
+        for (const auto& stamp : change.stroke)
+          cache.erase(stamp.id);
+      } else {
+        selected = change.stroke.back().id;
+      }
+    }
+    brush.reset();
+    if (step == Step::kUndo) {
+      redo.push_back(history.back());
+      history.pop_back();
+    } else {
+      if (step == Step::kRedo)
+        redo.pop_back();
+      else
+        redo.clear();
+      history.push_back(std::move(change));
+    }
+    move = false;
+    if (selected.empty())
+      repeat = false;
+    notice = absl::StrFormat("Plan saved · revision %d", store.revision());
+    return absl::OkStatus();
+  }
+};
+
+void CatalogDropEditorState::BindPlanReview(plan_art::Review pending) {
+  if (!sketch)
+    return Clear();
+  sketch->pending_review = std::move(pending);
+}
+
+void CatalogDropEditorState::Clear() {
+  // A placement review ends on Cancel, close, replacement or commit.
+  // Leave the drawing, history and recovery copies with the document.
+  if (sketch)
+    sketch->pending_review.reset();
+  RetirePreview();
+  active = false;
+  focus_requested = false;
+  window_pos = ImVec2(0.0f, 0.0f);
+  payload = gui::CatalogArtDragPayload();
+  target = CatalogDropTarget();
+  review.reset();
+  refusal.clear();
+  outcome.clear();
+  outcome_is_error = false;
+  hover = Hover();
+}
+
+// Overworld single, unified and split canvases have no fixed viewport_size.
+// BeginCanvas returns logical content dimensions and a scrolled screen origin.
+// Match the scaled InvisibleButton, then clip to the visible child window.
+static ImRect CatalogViewport(const gui::CanvasRuntime& canvas) {
+  const auto lo = canvas.canvas_p0;
+  ImRect bounds(lo, ImVec2(lo.x + canvas.canvas_sz.x * canvas.scale,
+                           lo.y + canvas.canvas_sz.y * canvas.scale));
+  if (const auto* draw = canvas.draw_list)
+    bounds.ClipWith(ImRect(draw->GetClipRectMin(), draw->GetClipRectMax()));
+  return bounds;
+}
+
+bool OverworldEditor::PlanningArt() const {
+  return catalog_drop_.sketch && catalog_drop_.sketch->enabled;
+}
+
+// Edit menu, keyboard and sketch buttons share one document and one stack.
+// Even an empty or temporarily unavailable sketch owns the commands.
+bool OverworldEditor::SketchHistoryAvailable(bool redo) const {
+  if (!PlanningArt())
+    return false;
+  const auto& s = *catalog_drop_.sketch;
+  if (!s.ready || !s.visible || s.unsaved_stroke || s.brush ||
+      catalog_drop_.active || s.pending_review ||
+      (ImGui::GetCurrentContext() && ImGui::GetDragDropPayload()) ||
+      (redo ? s.redo : s.history).empty())
+    return false;
+  // A shortcut may arrive before DrawArtPlanTools observes a rebind.
+  const auto* project = TerrainProject();
+  if (!project || project != s.project_identity || rom_ != s.rom_identity ||
+      project->filepath.empty())
+    return false;
+  return s.draft_key ==
+         CatalogDropEditorState::DraftKey{
+             project->filepath, core::ProposalQueueDirectory(*project).string(),
+             project->rom_filename, rom_ ? rom_->filename() : std::string{}};
+}
+
+bool OverworldEditor::CanUndo() const {
+  return PlanningArt() ? SketchHistoryAvailable(false) : Editor::CanUndo();
+}
+
+bool OverworldEditor::CanRedo() const {
+  return PlanningArt() ? SketchHistoryAvailable(true) : Editor::CanRedo();
+}
+
+std::string OverworldEditor::GetUndoDescription() const {
+  if (!PlanningArt())
+    return Editor::GetUndoDescription();
+  return CanUndo() ? "sketch edit" : "";
+}
+
+std::string OverworldEditor::GetRedoDescription() const {
+  if (!PlanningArt())
+    return Editor::GetRedoDescription();
+  return CanRedo() ? "sketch edit" : "";
+}
+
+absl::Status OverworldEditor::StepSketchHistory(bool redo) {
+  if (!SketchHistoryAvailable(redo))
+    return absl::FailedPreconditionError(
+        "Sketch history unavailable. The map is unchanged.");
+  auto& s = *catalog_drop_.sketch;
+  auto change = redo ? s.redo.back() : s.history.back();
+  if (!redo)
+    std::swap(change.before, change.after);
+  auto status = s.Edit(std::move(change), redo ? CatalogSketch::Step::kRedo
+                                               : CatalogSketch::Step::kUndo);
+  s.repeat = false;
+  // Shortcut callbacks do not display returned errors.
+  if (!status.ok())
+    s.notice = std::string(status.message());
+  return status;
+}
+
+absl::Status OverworldEditor::SketchAt(const gui::CatalogArtDragPayload& a,
+                                       const OverworldContextTarget& target,
+                                       bool moving) {
+  auto& s = *catalog_drop_.sketch;
+  if (s.unsaved_stroke)
+    return absl::FailedPreconditionError("Review the unsaved edit first.");
+  if (!s.ready || !target.valid(DisplayedMapCount()) ||
+      target.map_id >= overworld_.materialized_map_count() ||
+      IsProjectTerrainMap(target.map_id))
+    return absl::FailedPreconditionError("Choose a physical Tile16 page");
+  CatalogSketch::Item p;
+  const auto* previous = s.Selected();
+  if (moving && !previous)
+    return absl::FailedPreconditionError("Select a sketch");
+  if (moving && previous->state != "pending")
+    return absl::FailedPreconditionError(
+        "Keep this review. Use Brush to sketch a new placement.");
+  if (moving)
+    p = *previous;
+  else if (s.repeat && previous)
+    p.asset_sha256 = previous->asset_sha256;
+  p.asset_id = a.source_id;
+  p.catalog_path = a.catalog_path;
+  p.src_x = a.x;
+  p.src_y = a.y;
+  p.src_w = a.width;
+  p.src_h = a.height;
+  p.bpp = a.bpp;
+  p.map_id = target.map_id;
+  p.x = static_cast<int>(target.world_position.x) / 16 % 32;
+  p.y = static_cast<int>(target.world_position.y) / 16 % 32;
+  if (a.width <= 0 || a.height <= 0 || a.width > 512 || a.height > 512)
+    return absl::InvalidArgumentError("Choose a crop up to 512 by 512 pixels");
+  p.width = (a.width + 15) / 16;
+  p.height = (a.height + 15) / 16;
+  if (p.x + p.width > 32 || p.y + p.height > 32)
+    return absl::OutOfRangeError("Keep the sketch inside one physical page");
+  // The source can change while the pointer is down, even if the catalog
+  // timestamp stays the same. Bind a new drop to its actual hover preview.
+  const bool previewed = !moving && !s.repeat && s.hover_ghost &&
+                         s.hover_study == CatalogSketch::HoverKey(a);
+  auto sprite = s.Resolve(p, /*fresh=*/true);
+  if (!sprite.ok())
+    return sprite.status();
+  if (previewed && sprite->digest != s.hover_ghost->digest)
+    return absl::FailedPreconditionError(
+        "Art changed during the drag. Reload the catalog and drag again.");
+  p.bpp = sprite->depth;
+  p.asset_sha256 = sprite->digest;
+  p.mask = sprite->mask;
+  p.before.clear();
+  p.state = "pending";
+  p.reason.clear();
+  p.palette = -1;
+  p.sheets.clear();
+  if (const auto* map = overworld_.overworld_map(p.map_id);
+      map && map->is_built()) {
+    p.palette = map->render_main_palette();
+    for (int slot = 0; slot < 16; ++slot) {
+      if (map->GraphicsSlotHasSource(slot))
+        p.sheets.push_back(map->static_graphics(slot));
+    }
+  }
+  const auto& grid = overworld_.GetMapTiles(target.world);
+  const auto capture = [&](CatalogSketch::Item& stamp) -> absl::Status {
+    for (int y = 0; y < stamp.height; ++y) {
+      for (int x = 0; x < stamp.width; ++x) {
+        const int gx = stamp.map_id % 8 * 32 + stamp.x + x;
+        const int gy = stamp.map_id % 64 / 8 * 32 + stamp.y + y;
+        if (gx >= static_cast<int>(grid.size()) ||
+            gy >= static_cast<int>(grid[gx].size()))
+          return absl::OutOfRangeError("Page is not loaded");
+        stamp.before.push_back(grid[gx][gy]);
+      }
+    }
+    return absl::OkStatus();
+  };
+  if (s.brush && !moving && s.repeat && previous) {
+    CatalogSketch::Change batch;
+    for (auto [left, top] : s.brush->stamps()) {
+      if (CatalogSketch::RepeatsAnchor(*previous, p.map_id, left, top, grid))
+        continue;
+      auto stamp = p;
+      stamp.x = left;
+      stamp.y = top;
+      auto captured = capture(stamp);
+      if (!captured.ok())
+        return captured;
+      batch.stroke.push_back(std::move(stamp));
+    }
+    if (batch.stroke.empty())
+      return absl::OkStatus();
+    const auto count = batch.stroke.size();
+    auto result = s.Edit(std::move(batch));
+    if (!result.ok() && s.unsaved_stroke)
+      catalog_drop_.stroke_copies.try_emplace(s.draft_key, *s.unsaved_stroke);
+    if (result.ok()) {
+      for (const auto& stamp : s.history.back().stroke)
+        s.cache[stamp.id] = *sprite;
+      s.notice = absl::StrFormat(
+          "Saved %d stamps for agents · Undo removes this stroke", count);
+    }
+    return result;
+  }
+  auto captured = capture(p);
+  if (!captured.ok())
+    return captured;
+  // Clicking the unchanged Move anchor must not consume Undo or publish
+  // a revision. Still report a concurrent edit to the saved drawing.
+  if (moving) {
+    // Compare only the covered cells for a same-site move. Keep the full
+    // fresh capture in p if any other property requires an actual edit.
+    if (CatalogSketch::RepeatsAnchor(*previous, p.map_id, p.x, p.y, grid)) {
+      auto same_site = p;
+      same_site.before = previous->before;
+      if (same_site == *previous)
+        return s.store.CheckSaved(s.store.revision());
+    }
+  }
+  CatalogSketch::Change change;
+  if (moving)
+    change.before = *previous;
+  change.after = p;
+  auto status = s.Edit(std::move(change));
+  if (!status.ok() && s.unsaved_stroke)
+    catalog_drop_.stroke_copies.try_emplace(s.draft_key, *s.unsaved_stroke);
+  if (status.ok()) {
+    s.cache[s.selected] = std::move(*sprite);
+    s.visible = true;
+    s.repeat = !moving;
+  }
+  return status;
+}
+
+bool OverworldEditor::DrawScratchCatalog() {
+  const auto& s = catalog_drop_.sketch;
+  auto* project = TerrainProject();
+  if (!s || !s->enabled || !project || s->project_identity != project ||
+      s->rom_identity != rom_ ||
+      s->draft_key != CatalogDropEditorState::DraftKey{
+                          project->filepath,
+                          core::ProposalQueueDirectory(*project).string(),
+                          project->rom_filename,
+                          rom_ ? rom_->filename() : std::string{}})
+    return false;
+  const char* toggle = s->show_catalog ? "Back to Scratch" : "Art Catalog";
+  const bool switch_view = ImGui::SmallButton(toggle);
+  gui::AutoRegisterLastItem("button", toggle);
+  if (s->show_catalog && ImGui::IsItemHovered())
+    ImGui::SetTooltip("Show Scratch brushes. Plan Art stays on.");
+  if (switch_view)
+    s->show_catalog = !s->show_catalog;
+  if (!s->show_catalog) {
+    ImGui::TextWrapped(
+        "Turn off Plan Art above the map to paint with Scratch.");
+    return false;
+  }
+  const std::string binding =
+      project->art_catalog_file.empty()
+          ? std::string()
+          : project->GetAbsolutePath(project->art_catalog_file);
+  if (!s->catalog || s->catalog->project_art_catalog_path != binding) {
+    s->catalog = std::make_shared<CatalogTileBrowserState>();
+    s->catalog->project_art_catalog_path = binding;
+  }
+  auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
+  if (manager && s->catalog->asset_preview) {
+    const auto session = dependencies_.session_id;
+    const std::weak_ptr<void> life = s;
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
+            ImGui::CalcTextSize("Open in Graphics").x +
+            2 * ImGui::GetStyle().FramePadding.x <=
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
+      ImGui::SameLine();
+    if (ImGui::SmallButton("Open in Graphics")) {
+      std::weak_ptr<CatalogTileBrowserState> from = s->catalog;
+      manager->QueueDeferredAction([manager, life, session, from] {
+        if (life.expired() || from.expired() ||
+            manager->GetCurrentSessionId() != session)
+          return;
+        auto* set = manager->GetCurrentEditorSet();
+        auto* graphics = set ? set->GetGraphicsEditor() : nullptr;
+        if (!graphics ||
+            !manager->EnsureEditorAssetsLoaded(EditorType::kGraphics).ok()) {
+          if (auto source = from.lock())
+            source->status = "Graphics editor unavailable.";
+          return;
+        }
+        auto& state = graphics->mutable_state();
+        state.open_plan_art = [from](CatalogTileBrowserState& to) {
+          if (auto source = from.lock())
+            OpenPlanningSelection(*source, to);
+        };
+        state.back_to_overworld = [manager, life, session] {
+          if (life.expired() || manager->GetCurrentSessionId() != session)
+            return;
+          manager->QueueDeferredAction([manager, life, session] {
+            if (!life.expired() && manager->GetCurrentSessionId() == session)
+              manager->SwitchToEditor(EditorType::kOverworld, true);
+          });
+        };
+        manager->SwitchToEditor(EditorType::kGraphics, true);
+        auto& windows = manager->window_manager();
+        windows.OpenWindow(session, "graphics.sheet_browser_v2");
+        const auto name = windows.GetWorkspaceWindowName(
+            session, "graphics.sheet_browser_v2");
+        if (!name.empty() && ImGui::GetCurrentContext())
+          ImGui::SetWindowFocus(name.c_str());
+      });
+    }
+  }
+  // Keep Back to Scratch reachable even while the crop is scrolled.
+  if (ImGui::BeginChild("##PlanningCatalogBody", ImVec2(0, 0)))
+    DrawPlanningCatalog(*s->catalog);
+  ImGui::EndChild();
+  return true;
+}
+
+void OverworldEditor::DrawArtPlanTools() {
+  auto& holder = catalog_drop_.sketch;
+  auto* project = TerrainProject();
+  if (!project || project->filepath.empty()) {
+    if (holder && holder->pending_review)
+      catalog_drop_.Clear();
+    holder.reset();
+    return;
+  }
+  const auto root = std::filesystem::path(project->filepath).parent_path();
+  const auto queue = core::ProposalQueueDirectory(*project);
+  const CatalogDropEditorState::DraftKey draft_key{
+      project->filepath, queue.string(), project->rom_filename,
+      rom_ ? rom_->filename() : std::string{}};
+  if (holder &&
+      (holder->draft_key != draft_key || holder->root != root ||
+       holder->queue != queue || holder->project_identity != project ||
+       holder->rom_identity != rom_)) {
+    if (holder->pending_review)
+      catalog_drop_.Clear();
+    holder.reset();
+  }
+  bool on = PlanningArt();
+  const bool changed = ImGui::Checkbox("Plan Art", &on);
+  if (ImGui::GetItemRectMax().x + ImGui::CalcTextSize("Art Catalog").x +
+          ImGui::GetStyle().FramePadding.x * 2 +
+          ImGui::GetStyle().ItemSpacing.x <=
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
+    ImGui::SameLine();
+  const bool browse = ImGui::SmallButton("Art Catalog");
+  gui::AutoRegisterLastItem("button", "Art Catalog");
+  if (browse)
+    on = true;
+  if (changed || (browse && !PlanningArt())) {
+    if (!holder) {
+      holder = std::make_shared<CatalogSketch>();
+      holder->project_identity = project;
+      holder->rom_identity = rom_;
+      holder->root = root;
+      holder->queue = queue;
+      holder->draft_key = draft_key;
+      const auto& copies = catalog_drop_.stroke_copies;
+      if (auto copy = copies.find(draft_key); copy != copies.end())
+        holder->unsaved_stroke = copy->second;
+    }
+    if (on) {
+      if (holder->pending_review) {
+        catalog_drop_.Clear();
+      }
+      holder->trusted_catalogs.clear();
+      holder->catalog_generation = 0;
+      holder->trusted_studies.clear();
+      for (const auto& shelf : LocalPainterCatalogs()) {
+        std::error_code ec;
+        const auto path = std::filesystem::canonical(shelf.path, ec);
+        if (!ec)
+          holder->trusted_catalogs[path.string()] = true;
+        const auto ref = shelf.path.parent_path() / "Garden-study.json";
+        const auto study = std::filesystem::canonical(ref, ec);
+        if (!ec && study.parent_path() == path.parent_path())
+          holder->trusted_studies[study.string()] = true;
+      }
+      if (!project->art_catalog_file.empty()) {
+        std::error_code ec;
+        const auto configured = std::filesystem::canonical(
+            project->GetAbsolutePath(project->art_catalog_file), ec);
+        if (!ec) {
+          holder->trusted_catalogs[configured.string()] = true;
+          if (configured.filename() == "01.catalog.json") {
+            const auto ref = configured.parent_path() / "Garden-study.json";
+            if (std::filesystem::is_regular_file(ref, ec) && !ec &&
+                !std::filesystem::is_symlink(ref, ec) && !ec)
+              holder->trusted_studies[ref.string()] = true;
+          }
+        }
+      }
+      const bool had_history =
+          !holder->history.empty() || !holder->redo.empty();
+      auto loaded = holder->ReadSavedPlan(/*resume=*/true);
+      holder->ready = loaded.ok();
+      holder->notice = loaded.ok() ? "Drag a crop from Art Catalog onto the "
+                                     "map. Sketches save separately."
+                                   : std::string(loaded.message());
+      if (loaded.ok()) {
+        holder->cache.clear();
+        if (holder->unsaved_stroke)
+          holder->notice = "Local copy kept.";
+        else if (had_history)
+          holder->notice = holder->history.empty() && holder->redo.empty()
+                               ? "Plan reloaded. Sketch history cleared."
+                               : "Plan resumed. Sketch history kept.";
+        holder->selected.clear();
+      }
+      holder->visible = true;
+    }
+    holder->enabled = on;
+    holder->brush.reset();
+    holder->repeat = holder->move = false;
+  }
+  if (!on) {
+    if (catalog_drop_.stroke_copies.contains(draft_key))
+      ImGui::TextWrapped("Open Plan Art to recover an unsaved edit.");
+    return;
+  }
+  auto& s = *holder;
+  if (browse) {
+    s.show_catalog = true;
+    auto* wm = dependencies_.window_manager;
+    if (wm && wm->OpenWindow("overworld.scratch")) {
+      const auto title = wm->GetWorkspaceWindowName(wm->GetActiveSessionId(),
+                                                    "overworld.scratch");
+      if (!title.empty() && ImGui::FindWindowByName(title.c_str()))
+        ImGui::SetWindowFocus(title.c_str());
+    } else {
+      s.notice = "Open Scratch to browse the Art Catalog.";
+    }
+  }
+  // Reconnect only an exact shelf that was opened in the browser. The plan
+  // cannot nominate another path. Recheck saved crops as they come into view.
+  if (s.ready && !s.unsaved_stroke && !s.brush &&
+      !ImGui::GetDragDropPayload()) {
+    for (const auto& [path, canonical] :
+         CatalogOpensSince(s.catalog_generation)) {
+      bool matched = false;
+      for (const auto& p : s.store.placements()) {
+        if (p.catalog_path != path || p.asset_id.starts_with(kStudyPrefix))
+          continue;
+        matched = true;
+        s.cache.erase(p.id);
+      }
+      if (matched) {
+        s.trusted_catalogs[canonical] = true;
+        s.notice =
+            "Catalog reopened. Checking saved art as it comes into view.";
+      }
+    }
+  }
+  // Use the remaining pane width and active font, including DPI scaling.
+  // Never shrink a hit target just to keep another action on this line.
+  const auto& style = ImGui::GetStyle();
+  const float pane_width = ImGui::GetContentRegionAvail().x;
+  const float right = ImGui::GetCursorScreenPos().x + pane_width;
+  const auto beside = [&](const char* label, bool checkbox = false) {
+    const float chrome =
+        checkbox ? ImGui::GetFrameHeight() + style.ItemInnerSpacing.x
+                 : 2 * style.FramePadding.x;
+    if (ImGui::GetItemRectMax().x + style.ItemSpacing.x +
+            ImGui::CalcTextSize(label).x + chrome <=
+        right)
+      ImGui::SameLine();
+  };
+  const auto reload_plan = [&]() {
+    auto loaded = s.ReadSavedPlan();
+    if (loaded.ok()) {
+      catalog_drop_.stroke_copies.erase(s.draft_key);
+      s.unsaved_stroke.reset();
+      s.ready = true;
+      s.repeat = s.move = false;
+      s.brush.reset();
+      s.hover_browser = nullptr;
+      s.hover_study.clear();
+      s.hover_ghost.reset();
+      s.selected.clear();
+      s.cache.clear();
+      s.notice =
+          absl::StrFormat("Plan reloaded · revision %d", s.store.revision());
+      return true;
+    }
+    s.ready = false;
+    s.repeat = s.move = false;
+    s.notice = std::string(loaded.message());
+    return false;
+  };
+  auto report = [&](absl::Status status) {
+    if (!status.ok())
+      s.notice = std::string(status.message());
+  };
+  // Number the current paint order, never the persistent placement ID.
+  const auto describe = [](const CatalogSketch::Item& p, size_t number) {
+    ImGui::Text("Layer %zu  /  $%02X (%d,%d)", number, p.map_id, p.x, p.y);
+    ImGui::Text("Crop (%d,%d)  /  %d x %d px", p.src_x, p.src_y, p.src_w,
+                p.src_h);
+    if (p.asset_id.starts_with(kStudyPrefix))
+      ImGui::TextUnformatted("Exterior reference");
+    else
+      ImGui::TextUnformatted(p.asset_id.c_str());
+  };
+  if (s.ready || s.unsaved_stroke || s.store.revision() != 0) {
+    ImGui::BeginDisabled(!s.ready || s.unsaved_stroke.has_value());
+    beside("Original map", true);
+    bool original = !s.visible;
+    if (ImGui::Checkbox("Original map", &original)) {
+      s.visible = !original;
+      s.brush.reset();
+    }
+    gui::AutoRegisterLastItem("checkbox", "Original map");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(
+          "Hide the sketch to inspect the map. Uncheck to resume drawing.");
+    beside("Undo sketch");
+    ImGui::BeginDisabled(original);
+    ImGui::BeginDisabled(!CanUndo());
+    if (ImGui::Button("Undo sketch")) {
+      report(Undo());
+    }
+    gui::AutoRegisterLastItem("button", "Undo sketch");
+    ImGui::EndDisabled();
+    beside("Redo sketch");
+    ImGui::BeginDisabled(!CanRedo());
+    if (ImGui::Button("Redo sketch")) {
+      report(Redo());
+    }
+    gui::AutoRegisterLastItem("button", "Redo sketch");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(original);
+    size_t number = 0;
+    const auto* item = s.Selected(&number);
+    ImGui::SetNextItemWidth(
+        std::max(1.f, std::min(pane_width, 15.f * ImGui::GetFontSize())));
+    const auto label = [](const CatalogSketch::Item& p) {
+      return p.asset_id.starts_with(kStudyPrefix)
+                 ? absl::StrFormat("Reference (%d,%d) %dx%d", p.src_x, p.src_y,
+                                   p.src_w, p.src_h)
+                 : p.asset_id;
+    };
+    const auto preview =
+        item ? absl::StrFormat("#%zu $%02X (%d,%d) · %dx%d px", number,
+                               item->map_id, item->x, item->y, item->src_w,
+                               item->src_h)
+             : std::string("Select sketch");
+    const auto hint = [&](const CatalogSketch::Item& p, size_t index) {
+      if (!ImGui::GetIO().KeyAlt || !ImGui::IsItemHovered() ||
+          !ImGui::BeginTooltip())
+        return;
+      ImGui::PushTextWrapPos(ImGui::GetCursorPosX() +
+                             24 * ImGui::GetFontSize());
+      describe(p, index);
+      ImGui::PopTextWrapPos();
+      ImGui::EndTooltip();
+    };
+    // Scrolling through long source names must not resize the popup.
+    // Leave the height automatic for short lists and the normal eight rows.
+    ImGui::SetNextWindowSize(
+        {std::min(pane_width, 36.f * ImGui::GetFontSize()), 0.f});
+    if (ImGui::BeginCombo("##planned", preview.c_str())) {
+      const auto& layers = s.store.placements();
+      ImGuiListClipper clipper;
+      clipper.Begin(static_cast<int>(layers.size()));
+      if (item)
+        clipper.IncludeItemByIndex(static_cast<int>(number - 1));
+      while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+          const auto& p = layers[i];
+          const size_t index = static_cast<size_t>(i) + 1;
+          const bool selected = item == &p;
+          ImGui::PushID(i);
+          auto row = absl::StrFormat(
+              "#%zu $%02X (%d,%d) · crop %d,%d · %dx%d · %s", index, p.map_id,
+              p.x, p.y, p.src_x, p.src_y, p.src_w, p.src_h, label(p));
+          // The clipper expects a single line. Details retains the source ID.
+          std::replace(row.begin(), row.end(), '\n', ' ');
+          std::replace(row.begin(), row.end(), '\r', ' ');
+          if (ImGui::Selectable(row.c_str(), selected)) {
+            s.selected = p.id;
+            s.repeat = s.move = false;
+          }
+          if (selected)
+            ImGui::SetItemDefaultFocus();
+          hint(p, index);
+          ImGui::PopID();
+        }
+      }
+      ImGui::EndCombo();
+    } else if (item) {
+      hint(*item, number);
+    }
+    // Reserve the same actions before the first drop and after removal.
+    // A change in selection must never move the map under a held pointer.
+    const auto* p = s.Selected();
+    ImGui::BeginDisabled(!p);
+    beside("Brush", true);
+    if (ImGui::Checkbox("Brush", &s.repeat))
+      s.move = false;
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(
+          "Drag to sketch. Release to save one stroke. Esc cancels.");
+    beside("Move", true);
+    const bool reviewed = p && p->state != "pending";
+    ImGui::BeginDisabled(reviewed);
+    if (ImGui::Checkbox("Move", &s.move))
+      s.repeat = false;
+    ImGui::EndDisabled();
+    const bool visual_only =
+        reviewed || (p && p->asset_id.starts_with(kStudyPrefix));
+    beside("Review placement");
+    ImGui::BeginDisabled(visual_only);
+    const bool review = ImGui::Button("Review placement");
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(
+          "Review changes to the map before choosing Place. Use Original map "
+          "to compare.");
+    beside("Remove");
+    const bool remove = ImGui::Button("Remove");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    const auto start_review = [&]() {
+      s.move = s.repeat = false;
+      const auto saved = s.store.CheckSaved(s.store.revision());
+      if (!saved.ok()) {
+        report(saved);
+        return;
+      }
+      auto sprite = s.Resolve(*p, /*fresh=*/true);
+      if (!sprite.ok())
+        report(sprite.status());
+      else if (p->map_id >= overworld_.materialized_map_count() ||
+               IsProjectTerrainMap(p->map_id)) {
+        s.notice = "Destination page unavailable";
+      } else {
+        const auto& grid = overworld_.GetMapTiles(p->map_id / 64);
+        int conflicts = 0;
+        for (int i = 0; i < p->width * p->height; ++i) {
+          if (!p->mask.empty() && !p->mask[i])
+            continue;
+          const int x = p->map_id % 8 * 32 + p->x + i % p->width;
+          const int y = p->map_id % 64 / 8 * 32 + p->y + i / p->width;
+          if (x >= static_cast<int>(grid.size()) ||
+              y >= static_cast<int>(grid[x].size()) ||
+              grid[x][y] != p->before[i])
+            ++conflicts;
+        }
+        if (conflicts) {
+          s.notice = absl::StrFormat(
+              "%d changed cells · plan and map preserved", conflicts);
+          return;
+        }
+        OverworldContextTarget target;
+        target.map_id = p->map_id;
+        const auto* map = overworld_.overworld_map(p->map_id);
+        if (!map) {
+          s.notice = "Physical page unavailable";
+          return;
+        }
+        target.parent_map_id = ParentOf(*map, p->map_id);
+        target.world = p->map_id / 64;
+        target.game_state = game_state_;
+        target.world_position = ImVec2((p->map_id % 8 * 32 + p->x) * 16,
+                                       (p->map_id % 64 / 8 * 32 + p->y) * 16);
+        BeginCatalogDrop(s.Payload(*p), target);
+        if (catalog_drop_.review) {
+          plan_art::Review pending{*p, s.store.revision()};
+          auto match = pending.CheckCrop(catalog_drop_.review->art);
+          if (!match.ok()) {
+            catalog_drop_.review.reset();
+            catalog_drop_.RetirePreview();
+            catalog_drop_.refusal = std::string(match.message());
+            s.cache.erase(p->id);
+          } else {
+            catalog_drop_.BindPlanReview(std::move(pending));
+          }
+        }
+      }
+    };
+    if (p && review)
+      start_review();
+    if (p && remove)
+      report(s.Edit({*p, std::nullopt}));
+    ImGui::EndDisabled();
+  }
+  // Reacquire after edits. A review reason can be several paragraphs long.
+  std::string message = s.notice;
+  if (const auto* selected = s.Selected();
+      selected && selected->state != "pending") {
+    message =
+        absl::StrFormat("%s · %s\nUse Brush to sketch a new placement.\n%s",
+                        selected->state, selected->reason, s.notice);
+  }
+  // A failed save replaces the status line. Measure both states before
+  // drawing either so recovery never pushes the map down a row.
+  const auto fits_recovery = [&](const char* copy) {
+    return ImGui::CalcTextSize(copy).x + ImGui::CalcTextSize("Recovery...").x +
+               4 * style.FramePadding.x + style.ItemSpacing.x <=
+           pane_width;
+  };
+  const char* copy_label =
+      fits_recovery("Copy unsaved edit") ? "Copy unsaved edit" : "Copy draft";
+  const bool single_row = fits_recovery(copy_label);
+  if (!s.ready && !s.unsaved_stroke && s.store.revision() != 0)
+    message = "View only. Restore the plan and reload in Details.\n" + s.notice;
+  if (s.unsaved_stroke) {
+    if (ImGui::Button(copy_label))
+      ImGui::SetClipboardText(s.unsaved_stroke->c_str());
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Copy the unsaved edit before closing the editor.");
+    if (single_row)
+      ImGui::SameLine();
+    if (ImGui::Button("Recovery..."))
+      ImGui::OpenPopup("Plan details");
+  } else {
+    if (ImGui::Button("Details"))
+      ImGui::OpenPopup("Plan details");
+    if (single_row)
+      ImGui::SameLine();
+    const auto pos = ImGui::GetCursorScreenPos();
+    const float width = std::max(1.f, ImGui::GetContentRegionAvail().x);
+    ImGui::Dummy({width, ImGui::GetFrameHeight()});
+    const auto end = message.find_first_of("\r\n");
+    ImGui::RenderTextEllipsis(
+        ImGui::GetWindowDrawList(), {pos.x, pos.y + style.FramePadding.y},
+        ImGui::GetItemRectMax(), pos.x + width, message.data(),
+        message.data() + std::min(end, message.size()), nullptr);
+  }
+  const float em = ImGui::GetFontSize();
+  ImGui::SetNextWindowSizeConstraints({0, 0}, {36 * em, 16 * em});
+  if (ImGui::BeginPopup("Plan details")) {
+    ImGui::BeginDisabled(!s.ready || s.unsaved_stroke ||
+                         s.store.placements().empty());
+    if (ImGui::Button("Copy agent brief")) {
+      auto saved = s.store.SavedDigest(s.store.revision());
+      if (saved.ok()) {
+        const auto text = absl::StrFormat(
+            "Review my saved Plan Art at %s, revision %d (%d placements). "
+            "Verify the plan file SHA-256 matches %s before review. "
+            "Keep my originals. Check source hashes, masks, overlapping layers "
+            "and current map cells. Preserve blocked and resolved sketches. "
+            "Preview the result and report palette, graphics, shared tiles "
+            "and collision impact. Wait for approval before applying changes.",
+            s.store.path().string(), s.store.revision(),
+            s.store.placements().size(), *saved);
+        ImGui::SetClipboardText(text.c_str());
+        s.notice = "Plan location, revision and checksum copied. Nothing sent.";
+      } else {
+        report(saved.status());
+      }
+    }
+    ImGui::EndDisabled();
+    if (s.unsaved_stroke && s.ready)
+      ImGui::Text("Last loaded revision %llu",
+                  static_cast<unsigned long long>(s.store.revision()));
+    else if (s.ready)
+      ImGui::Text("%zu planned", s.store.placements().size());
+    else
+      ImGui::TextUnformatted("Saved plan unavailable");
+    if (s.unsaved_stroke) {
+      ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 30 * em);
+      ImGui::TextUnformatted(
+          "Save unconfirmed. Drawing paused. The sketch is hidden. "
+          "Copy this edit before closing. Check the saved plan first. "
+          "A successful reload discards this local copy and clears sketch "
+          "history.");
+      ImGui::PopTextWrapPos();
+    } else {
+      ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 30 * em);
+      ImGui::TextUnformatted(
+          "Reload reads the saved plan and clears sketch selection, Undo "
+          "and Redo. The map stays unchanged.");
+      ImGui::PopTextWrapPos();
+    }
+    ImGui::BeginDisabled(catalog_drop_.active || s.pending_review.has_value() ||
+                         s.brush.has_value() || ImGui::GetDragDropPayload());
+    if (ImGui::Button(s.unsaved_stroke ? "Discard copy and reload plan"
+                                       : "Reload saved plan")) {
+      if (reload_plan())
+        ImGui::CloseCurrentPopup();
+      message = s.notice;
+    }
+    ImGui::EndDisabled();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 30 * em);
+    ImGui::TextUnformatted(message.c_str());
+    size_t selected_number = 0;
+    if (const auto* layer = s.Selected(&selected_number)) {
+      ImGui::Separator();
+      describe(*layer, selected_number);
+      ImGui::TextWrapped(
+          "Higher numbers are painted on top. Hold Alt over "
+          "a layer to see its source.");
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::EndPopup();
+  }
+}
+
+void OverworldEditor::DrawArtPlanCanvas(const gui::CanvasRuntime& canvas,
+                                        const OverworldCanvasLayout& layout,
+                                        int world) {
+  auto& s = *catalog_drop_.sketch;
+  if (tile_painting_)
+    tile_painting_->SuspendCanvasGestures();
+  if (s.unsaved_stroke)
+    return;
+  if ((!s.ready && s.store.revision() == 0) || catalog_drop_.active) {
+    s.brush.reset();
+    DrawCatalogDropFootprint(canvas, layout, world);
+    return;
+  }
+  if (!ImGui::GetDragDropPayload()) {
+    s.hover_study.clear();
+    s.hover_browser = nullptr;
+    s.hover_ghost.reset();
+  }
+  // IsItemHovered() may be false while the catalog source owns ActiveId.
+  // Only handle drag payloads here. Painting still requires normal hover.
+  if (s.ready && s.visible && canvas.draw_list && ImGui::GetDragDropPayload())
+    AcceptCatalogArtDrop(canvas, layout);
+  if (!s.visible || !canvas.draw_list) {
+    s.brush.reset();
+    return;
+  }
+  const auto target = ResolveOverworldContextTarget(
+      layout, world, game_state_, ImGui::GetMousePos(), canvas.canvas_p0,
+      canvas.scrolling, canvas.scale, DisplayedMapCount());
+  // Both split panes render every frame. Only the pane where the mouse
+  // went down may sample, release or cancel the in-flight stroke.
+  const ImGuiID pane = ImGui::GetID("##PlanArtCanvas");
+  // Track the visible page, including child scrolling and unified layout.
+  // A stationary pointer must not paint a line when the map moves under it.
+  const auto page_origin = [&](int page) {
+    const auto at = layout.MapOrigin(page);
+    return ImVec2(
+        canvas.canvas_p0.x + canvas.scrolling.x + at.x * canvas.scale,
+        canvas.canvas_p0.y + canvas.scrolling.y + at.y * canvas.scale);
+  };
+  if (s.brush && ImGui::GetFrameCount() > s.brush_frame + 1)
+    s.brush.reset();
+  if (s.ready && canvas.hovered && target && !ImGui::GetDragDropPayload() &&
+      ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    // An unresolved stamp still has a selectable footprint, but cannot
+    // preview a brush or move. Keep selection and history for reconnection.
+    const auto* selected = s.Selected();
+    if ((s.repeat || s.move) && selected && s.Preview(*selected).runs.empty()) {
+      s.notice =
+          "Preview unavailable. Restore the matching source before drawing.";
+    } else if (s.repeat && !s.move && s.Selected()) {
+      const auto& p = *s.Selected();
+      s.brush.emplace(target->map_id,
+                      static_cast<int>(target->world_position.x) / 16 % 32,
+                      static_cast<int>(target->world_position.y) / 16 % 32,
+                      p.width, p.height);
+      s.brush_frame = ImGui::GetFrameCount();
+      s.brush_pane = pane;
+      s.brush_page_origin = page_origin(target->map_id);
+      s.brush_scale = canvas.scale;
+    } else if (s.move && s.Selected()) {
+      auto status = SketchAt(s.Payload(*s.Selected()), *target, s.move);
+      if (!status.ok())
+        s.notice = std::string(status.message());
+    } else {
+      const int px = static_cast<int>(target->world_position.x) % 512;
+      const int py = static_cast<int>(target->world_position.y) % 512;
+      const int x = px / 16, y = py / 16;
+      s.selected.clear();
+      const auto& layers = s.store.placements();
+      for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
+        const auto& p = *it;
+        if (target->map_id != p.map_id || x < p.x || x >= p.x + p.width ||
+            y < p.y || y >= p.y + p.height ||
+            (!p.mask.empty() && !p.mask[(y - p.y) * p.width + x - p.x]))
+          continue;
+        // Keep the old cell target in empty space. When two stamps overlap,
+        // prefer visible ink. Missing sources retain their recovery target.
+        if (s.selected.empty())
+          s.selected = p.id;
+        const auto& sprite = s.Preview(p);
+        if (sprite.runs.empty() ||
+            sprite.CoversPixel(px - 16 * p.x, py - 16 * p.y)) {
+          s.selected = p.id;
+          break;
+        }
+      }
+    }
+  }
+  if (s.brush && s.brush_pane == pane) {
+    const int frame = ImGui::GetFrameCount();
+    const bool released = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    const auto current_origin = page_origin(s.brush->page());
+    if (canvas.scale != s.brush_scale ||
+        current_origin.x != s.brush_page_origin.x ||
+        current_origin.y != s.brush_page_origin.y) {
+      s.brush.reset();
+      s.notice = "View changed. Stroke cancelled. Drag again to sketch.";
+    } else if (!s.repeat || !s.Selected() || !canvas.hovered || !target ||
+               ImGui::GetDragDropPayload() ||
+               ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+               frame > s.brush_frame + 1 || ImGui::GetIO().AppFocusLost ||
+               (!released && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) ||
+               !target->valid(DisplayedMapCount()) ||
+               target->map_id >= overworld_.materialized_map_count() ||
+               IsProjectTerrainMap(target->map_id) ||
+               !s.brush->Sample(
+                   target->map_id,
+                   static_cast<int>(target->world_position.x) / 16 % 32,
+                   static_cast<int>(target->world_position.y) / 16 % 32)) {
+      s.brush.reset();
+      s.notice = "Stroke cancelled. Stay on one physical page.";
+    } else if (released) {
+      auto anchor = *target;
+      const auto [x, y] = s.brush->stamps().front();
+      anchor.world_position.x = (anchor.map_id % 8 * 32 + x) * 16;
+      anchor.world_position.y = (anchor.map_id % 64 / 8 * 32 + y) * 16;
+      auto result = SketchAt(s.Payload(*s.Selected()), anchor, false);
+      s.brush.reset();
+      if (!result.ok())
+        s.notice = std::string(result.message());
+    } else {
+      s.brush_frame = frame;
+    }
+  }
+  auto* draw = canvas.draw_list;
+  const auto lo = canvas.canvas_p0;
+  const auto viewport = CatalogViewport(canvas);
+  if (viewport.GetWidth() <= 0 || viewport.GetHeight() <= 0)
+    return;
+  draw->PushClipRect(viewport.Min, viewport.Max, true);
+  const float z = canvas.scale;
+  for (const auto& p : s.store.placements()) {
+    const int w = p.map_id / 64;
+    const bool in_pane =
+        layout.IsWorldVisible(w) && (layout.IsUnified() || world == w);
+    if (!in_pane && p.id != s.selected)
+      continue;
+    const auto origin = layout.MapOrigin(p.map_id);
+    const ImVec2 a(lo.x + canvas.scrolling.x + (origin.x + p.x * 16) * z,
+                   lo.y + canvas.scrolling.y + (origin.y + p.y * 16) * z);
+    const ImVec2 b(a.x + p.src_w * z, a.y + p.src_h * z);
+    const bool clipped = !in_pane || !viewport.Overlaps(ImRect(a, b));
+    if (clipped && p.id != s.selected)
+      continue;
+    const auto& preview = s.Preview(p);
+    if (clipped)
+      continue;
+    if (preview.runs.empty()) {
+      // yaze-lint: allow-color: Preview contrast over game art.
+      draw->AddRect(a, b, IM_COL32(255, 100, 70, 255));
+      draw->AddText(a, IM_COL32_WHITE, "Check source");
+      continue;
+    }
+    for (const auto& run : preview.runs)
+      draw->AddRectFilled(ImVec2(a.x + run.x * z, a.y + run.y * z),
+                          ImVec2(a.x + run.end * z, a.y + (run.y + 1) * z),
+                          run.color);
+    if (p.id == s.selected)
+      // yaze-lint: allow-color: Preview contrast over game art.
+      draw->AddRect(a, b, IM_COL32(255, 214, 60, 255));
+  }
+  if (s.brush && s.brush_pane == pane) {
+    auto cached = s.cache.find(s.selected);
+    if (const auto* seed = s.Selected(); seed && cached != s.cache.end()) {
+      const auto origin = layout.MapOrigin(s.brush->page());
+      const auto& grid = overworld_.GetMapTiles(s.brush->page() / 64);
+      for (auto [x, y] : s.brush->stamps()) {
+        if (CatalogSketch::RepeatsAnchor(*seed, s.brush->page(), x, y, grid))
+          continue;
+        const ImVec2 at(lo.x + canvas.scrolling.x + (origin.x + 16 * x) * z,
+                        lo.y + canvas.scrolling.y + (origin.y + 16 * y) * z);
+        for (const auto& run : cached->second.runs)
+          draw->AddRectFilled(
+              ImVec2(at.x + run.x * z, at.y + run.y * z),
+              ImVec2(at.x + run.end * z, at.y + (run.y + 1) * z), run.color);
+      }
+    }
+  } else if (!s.brush && canvas.hovered && target && (s.move || s.repeat) &&
+             s.Selected() && !ImGui::GetDragDropPayload()) {
+    const auto& p = *s.Selected();
+    const auto it = s.cache.find(p.id);
+    if (it != s.cache.end()) {
+      const auto block = layout.BlockOrigin(target->world);
+      const int x = static_cast<int>(target->world_position.x) / 16;
+      const int y = static_cast<int>(target->world_position.y) / 16;
+      const ImVec2 at(lo.x + canvas.scrolling.x + (block.x + 16 * x) * z,
+                      lo.y + canvas.scrolling.y + (block.y + 16 * y) * z);
+      const bool fits = !it->second.runs.empty() && x % 32 + p.width <= 32 &&
+                        y % 32 + p.height <= 32 &&
+                        target->map_id < overworld_.materialized_map_count() &&
+                        !IsProjectTerrainMap(target->map_id);
+      if (fits && !CatalogSketch::RepeatsAnchor(
+                      p, target->map_id, x % 32, y % 32,
+                      overworld_.GetMapTiles(target->world))) {
+        for (const auto& run : it->second.runs)
+          draw->AddRectFilled(
+              ImVec2(at.x + run.x * z, at.y + run.y * z),
+              ImVec2(at.x + run.end * z, at.y + (run.y + 1) * z), run.color);
+      }
+      draw->AddRect(
+          at, ImVec2(at.x + p.src_w * z, at.y + p.src_h * z),
+          // yaze-lint: allow-color: Preview contrast over game art.
+          fits ? IM_COL32(128, 255, 203, 255) : IM_COL32(255, 80, 80, 255));
+    }
+  }
+  draw->PopClipRect();
+}
+
+// --- Receiver -----------------------------------------------------------------
+
+void OverworldEditor::AcceptCatalogArtDrop(
+    const gui::CanvasRuntime& canvas, const OverworldCanvasLayout& layout) {
+  // A split pane or its overlays can submit another item after the canvas.
+  // Attach Plan Art to the clipped viewport, independent of the last item.
+  if (PlanningArt()) {
+    const auto viewport = CatalogViewport(canvas);
+    if (viewport.GetWidth() <= 0 || viewport.GetHeight() <= 0 ||
+        !ImGui::IsWindowHovered(
+            ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) ||
+        !ImGui::BeginDragDropTargetCustom(viewport,
+                                          ImGui::GetID("##PlanArtDrop")))
+      return;
+  } else if (!ImGui::BeginDragDropTarget()) {
+    return;
+  }
+  const auto* drag = ImGui::GetDragDropPayload();
+  const bool reference =
+      PlanningArt() && drag && drag->IsDataType(kStudyWindowDrag);
+  const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
+      reference ? kStudyWindowDrag : gui::kDragPayloadCatalogArt,
+      ImGuiDragDropFlags_AcceptBeforeDelivery |
+          ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
+  if (payload != nullptr &&
+      payload->DataSize ==
+          static_cast<int>(sizeof(gui::CatalogArtDragPayload))) {
+    gui::CatalogArtDragPayload art;
+    std::memcpy(&art, payload->Data, sizeof(art));
+    art.catalog_path[sizeof(art.catalog_path) - 1] = '\0';
+    art.source_id[sizeof(art.source_id) - 1] = '\0';
+
+    // The physical map under the cursor, not the selected or pinned map.
+    const auto target = ResolveOverworldContextTarget(
+        layout, current_world_, game_state_, ImGui::GetMousePos(),
+        canvas.canvas_p0, canvas.scrolling, canvas.scale, DisplayedMapCount());
+    // Record the snapped destination as well as the art. A split-pane
+    // switch, scroll or zoom between preview and release can move the drop.
+    const auto drop_site = [&]() {
+      const int x = static_cast<int>(target->world_position.x) / 16;
+      const int y = static_cast<int>(target->world_position.y) / 16;
+      const auto block = layout.BlockOrigin(target->world);
+      const auto lo = canvas.canvas_p0;
+      return CatalogSketch::DropSite{
+          ImGui::GetID("##PlanArtDrop"),
+          target->map_id,
+          x,
+          y,
+          lo.x + canvas.scrolling.x + (block.x + 16 * x) * canvas.scale,
+          lo.y + canvas.scrolling.y + (block.y + 16 * y) * canvas.scale,
+          canvas.scale};
+    };
+    // A transparent corner can be the only part inside the pane. Check
+    // actual ink both on hover and on release, since the clip can change
+    // without moving the snapped cell. The outline isn't part of the art.
+    const auto ink_visible = [&](const CatalogSketch::Sprite& sprite,
+                                 const CatalogSketch::DropSite& site) {
+      const auto clip = CatalogViewport(canvas);
+      const float z = site.scale;
+      for (const auto& run : sprite.runs) {
+        if (site.top + run.y * z >= clip.Max.y)
+          break;
+        if (site.top + (run.y + 1) * z > clip.Min.y &&
+            site.left + run.x * z < clip.Max.x &&
+            site.left + run.end * z > clip.Min.x &&
+            (run.color & IM_COL32_A_MASK) != 0)
+          return true;
+      }
+      return false;
+    };
+    if (PlanningArt() && !payload->IsDelivery() && target && canvas.draw_list) {
+      auto& s = *catalog_drop_.sketch;
+      const auto site = drop_site();
+      const int x = site.column, y = site.row;
+      const int limit = reference ? 256 : 512;
+      const bool size_ok = art.width > 0 && art.height > 0 &&
+                           art.width <= limit && art.height <= limit;
+      const bool fits = size_ok && x >= 0 && y >= 0 &&
+                        (x % 32) * 16 + art.width <= 512 &&
+                        (y % 32) * 16 + art.height <= 512 &&
+                        target->map_id < overworld_.materialized_map_count() &&
+                        !IsProjectTerrainMap(target->map_id);
+      if (size_ok &&
+          reference ==
+              std::string_view(art.source_id).starts_with(kStudyPrefix)) {
+        const auto key = CatalogSketch::HoverKey(art);
+        if (s.hover_study != key || s.hover_browser != art.browser_state) {
+          s.hover_study = key;
+          s.hover_browser = art.browser_state;
+          s.hover_ghost.reset();
+          CatalogSketch::Item p;
+          p.asset_id = art.source_id;
+          p.catalog_path = art.catalog_path;
+          p.bpp = art.bpp;
+          p.src_x = art.x;
+          p.src_y = art.y;
+          p.src_w = art.width;
+          p.src_h = art.height;
+          p.width = (art.width + 15) / 16;
+          p.height = (art.height + 15) / 16;
+          // Once per new drag, then reuse the same ghost on each frame.
+          auto resolved = s.Resolve(p, /*fresh=*/true, &art);
+          if (resolved.ok())
+            s.hover_ghost = std::move(*resolved);
+          else
+            s.notice = std::string(resolved.status().message());
+        }
+        const float z = site.scale;
+        const ImVec2 a(site.left, site.top);
+        auto* draw = canvas.draw_list;
+        const auto viewport = CatalogViewport(canvas);
+        draw->PushClipRect(viewport.Min, viewport.Max, true);
+        const bool visible =
+            fits && s.hover_ghost && ink_visible(*s.hover_ghost, site);
+        if (visible) {
+          s.hover_site = site;
+          s.hover_frame = ImGui::GetFrameCount();
+          for (const auto& r : s.hover_ghost->runs)
+            draw->AddRectFilled(ImVec2(a.x + r.x * z, a.y + r.y * z),
+                                ImVec2(a.x + r.end * z, a.y + (r.y + 1) * z),
+                                r.color);
+        }
+        draw->AddRect(a, ImVec2(a.x + art.width * z, a.y + art.height * z),
+                      // yaze-lint: allow-color: Preview contrast over game art.
+                      visible ? IM_COL32_WHITE : IM_COL32(255, 80, 70, 255));
+        draw->PopClipRect();
+      }
+    }
+    if (PlanningArt()) {
+      if (payload->IsDelivery()) {
+        auto& s = *catalog_drop_.sketch;
+        if (!target)
+          s.notice = "Drop inside a physical page";
+        else {
+          std::error_code ec;
+          auto file = std::filesystem::canonical(art.catalog_path, ec);
+          if (reference !=
+              std::string_view(art.source_id).starts_with(kStudyPrefix)) {
+            s.notice = "Wrong reference source type";
+            ImGui::EndDragDropTarget();
+            return;
+          }
+          const bool connected = !ec && s.trusted_catalogs.count(file.string());
+          const bool same_preview =
+              s.hover_browser == art.browser_state &&
+              s.hover_study == CatalogSketch::HoverKey(art);
+          if (!s.hover_ghost || !same_preview) {
+            if (!same_preview || s.notice.empty())
+              s.notice = "Reopen the source in Art Catalog and drag again.";
+            ImGui::EndDragDropTarget();
+            return;
+          }
+          const auto site = drop_site();
+          if (!ink_visible(*s.hover_ghost, site)) {
+            s.notice = "Drop cancelled. Drag the artwork farther into view.";
+            ImGui::EndDragDropTarget();
+            return;
+          }
+          if (s.hover_frame != ImGui::GetFrameCount() - 1 ||
+              s.hover_site != site) {
+            s.notice =
+                "Drop cancelled. Hold over the destination until the "
+                "preview appears, then release.";
+            ImGui::EndDragDropTarget();
+            return;
+          }
+          const bool connecting = !reference && !ec && !connected;
+          if (connecting)
+            s.trusted_catalogs[file.string()] = true;
+          // A fresh catalog drop must not inherit the prior crop digest.
+          // Edit clears Move on success. Keep the previous tool on refusal.
+          const bool was_brushing = std::exchange(s.repeat, false);
+          auto result = SketchAt(art, *target, false);
+          if (!result.ok()) {
+            if (connecting)
+              s.trusted_catalogs.erase(file.string());
+            if (!s.unsaved_stroke)
+              s.repeat = was_brushing;
+            s.notice = std::string(result.message());
+            if (was_brushing || s.move)
+              s.notice += " Previous selection kept.";
+          }
+        }
+      }
+    } else if (payload->IsDelivery()) {
+      if (target) {
+        BeginCatalogDrop(art, *target);
+      } else {
+        catalog_drop_.Clear();
+        catalog_drop_.active = true;
+        catalog_drop_.focus_requested = true;
+        catalog_drop_.payload = art;
+        const ImVec2 mouse = ImGui::GetMousePos();
+        catalog_drop_.window_pos = ImVec2(mouse.x + 24.0f, mouse.y + 24.0f);
+        catalog_drop_.refusal =
+            "Drop the art on a map: the cursor is not over an overworld map.";
+      }
+    } else if (target) {
+      auto& hover = catalog_drop_.hover;
+      hover.valid = true;
+      hover.frame = ImGui::GetFrameCount();
+      hover.target.map_id = target->map_id;
+      hover.target.parent_map_id = target->parent_map_id;
+      hover.target.world = target->world;
+      hover.target.tile_x =
+          static_cast<int>(std::floor(target->world_position.x / 16.0f));
+      hover.target.tile_y =
+          static_cast<int>(std::floor(target->world_position.y / 16.0f));
+      hover.art_width = art.width;
+      hover.art_height = art.height;
+      const auto refused =
+          CatalogDropDestinationRefusal(CatalogDropFactsFor(target->map_id));
+      hover.refusal = refused ? *refused : std::string();
+    }
+  }
+  ImGui::EndDragDropTarget();
+}
+
+void OverworldEditor::BeginCatalogDrop(
+    const gui::CatalogArtDragPayload& payload,
+    const OverworldContextTarget& target) {
+  auto& st = catalog_drop_;
+  st.Clear();
+  st.active = true;
+  st.focus_requested = true;
+  st.payload = payload;
+  const ImVec2 mouse = ImGui::GetMousePos();
+  const ImVec2 display = ImGui::GetIO().DisplaySize;
+  st.window_pos = ImVec2(
+      std::clamp(mouse.x + 24.0f, 0.0f, std::max(0.0f, display.x - 380.0f)),
+      std::clamp(mouse.y + 24.0f, 0.0f, std::max(0.0f, display.y - 420.0f)));
+
+  st.target.map_id = target.map_id;
+  st.target.world = target.world;
+  st.target.parent_map_id = target.parent_map_id;
+  st.target.tile_x =
+      static_cast<int>(std::floor(target.world_position.x / 16.0f));
+  st.target.tile_y =
+      static_cast<int>(std::floor(target.world_position.y / 16.0f));
+  if (target.map_id >= 0 &&
+      target.map_id < overworld_.materialized_map_count()) {
+    if (const auto* map = overworld_.overworld_map(target.map_id)) {
+      st.target.parent_map_id = ParentOf(*map, target.map_id);
+    }
+  }
+
+  // Destination fidelity first: anything the planner cannot see is refused
+  // visibly instead of placing something the game would render differently.
+  if (const auto refused = CatalogDropDestinationRefusal(
+          CatalogDropFactsFor(st.target.map_id))) {
+    st.refusal = *refused;
+    return;
+  }
+  auto context = BuildCatalogDropContext(st.target.map_id);
+  if (!context.ok()) {
+    st.refusal = std::string(context.status().message());
+    return;
+  }
+  auto review = BuildCatalogDropReview(payload, st.target, std::move(*context),
+                                       MakeCatalogDropServices());
+  if (!review.ok()) {
+    st.refusal = std::string(review.status().message());
+    return;
+  }
+  if (!review->blocked) {
+    auto status = CheckCatalogDropPages(*review);
+    if (!status.ok()) {
+      st.refusal = std::string(status.message());
+      return;
+    }
+  }
+  st.review = std::move(*review);
+}
+
+// --- Footprint overlay ------------------------------------------------------
+
+void OverworldEditor::DrawCatalogDropFootprint(
+    const gui::CanvasRuntime& canvas, const OverworldCanvasLayout& layout,
+    int displayed_world) {
+  auto& st = catalog_drop_;
+  if (canvas.draw_list == nullptr || canvas.scale <= 0.0f) {
+    return;
+  }
+  struct Box {
+    int world = 0;
+    int cell_x = 0;
+    int cell_y = 0;
+    int cells_w = 1;
+    int cells_h = 1;
+    ImU32 fill = 0;
+    ImU32 line = 0;
+    std::string label;
+  };
+  std::vector<Box> boxes;
+  const auto cells_for = [](int pixels) {
+    return std::max(1, (std::max(pixels, 1) + 15) / 16);
+  };
+
+  const int frame = ImGui::GetFrameCount();
+  if (st.hover.valid && frame - st.hover.frame <= 1 && !st.active) {
+    Box box;
+    box.world = st.hover.target.world;
+    box.cell_x = st.hover.target.tile_x;
+    box.cell_y = st.hover.target.tile_y;
+    box.cells_w = cells_for(st.hover.art_width);
+    box.cells_h = cells_for(st.hover.art_height);
+    const bool refused = !st.hover.refusal.empty();
+    box.fill = refused ? Rgba(220, 70, 60, 50) : Rgba(240, 210, 70, 50);
+    box.line = refused ? Rgba(220, 70, 60, 230) : Rgba(240, 210, 70, 230);
+    box.label = refused ? st.hover.refusal : "Release to review placement";
+    boxes.push_back(std::move(box));
+  }
+  if (st.active) {
+    Box box;
+    if (st.review) {
+      const auto& g = st.review->geometry;
+      box.world = g.world;
+      box.cell_x = g.origin_x + g.anchor_x;
+      box.cell_y = g.origin_y + g.anchor_y;
+      box.cells_w = g.cells_w;
+      box.cells_h = g.cells_h;
+      const bool ok = !st.review->blocked.has_value();
+      box.fill = ok ? Rgba(70, 200, 100, 60) : Rgba(220, 70, 60, 60);
+      box.line = ok ? Rgba(70, 200, 100, 240) : Rgba(220, 70, 60, 240);
+      box.label = ok ? "Reviewing: not placed yet" : "Blocked";
+    } else {
+      box.world = st.target.world;
+      box.cell_x = st.target.tile_x;
+      box.cell_y = st.target.tile_y;
+      box.cells_w = cells_for(st.payload.width);
+      box.cells_h = cells_for(st.payload.height);
+      box.fill = Rgba(220, 70, 60, 60);
+      box.line = Rgba(220, 70, 60, 240);
+      box.label = "Refused";
+    }
+    boxes.push_back(std::move(box));
+  }
+  if (boxes.empty()) {
+    return;
+  }
+
+  ImDrawList* draw = canvas.draw_list;
+  const auto viewport = CatalogViewport(canvas);
+  if (viewport.GetWidth() <= 0 || viewport.GetHeight() <= 0)
+    return;
+  draw->PushClipRect(viewport.Min, viewport.Max, true);
+  for (const Box& box : boxes) {
+    if (!layout.IsWorldVisible(box.world)) {
+      continue;
+    }
+    if (!layout.IsUnified() && box.world != displayed_world) {
+      continue;
+    }
+    const ImVec2 block = layout.BlockOrigin(box.world);
+    const float x0 = canvas.canvas_p0.x + canvas.scrolling.x +
+                     (block.x + box.cell_x * 16.0f) * canvas.scale;
+    const float y0 = canvas.canvas_p0.y + canvas.scrolling.y +
+                     (block.y + box.cell_y * 16.0f) * canvas.scale;
+    const float x1 = x0 + box.cells_w * 16.0f * canvas.scale;
+    const float y1 = y0 + box.cells_h * 16.0f * canvas.scale;
+    draw->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), box.fill);
+    draw->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), box.line, 0.0f, 2.0f);
+    if (!box.label.empty()) {
+      const float text_y =
+          std::max(y0 - ImGui::GetFontSize() - 2.0f, canvas.canvas_p0.y + 2.0f);
+      draw->AddText(ImVec2(x0 + 2.0f, text_y), box.line, box.label.c_str());
+    }
+  }
+  draw->PopClipRect();
+}
+
+// --- Preview ----------------------------------------------------------------
+
+void OverworldEditor::PrepareCatalogDropPreview() {
+  auto& st = catalog_drop_;
+  if (!st.review || !st.review->preview_valid || st.review->plan.rgba.empty()) {
+    if (st.preview) {
+      st.RetirePreview();
+    }
+    return;
+  }
+  const uint64_t key = st.review->fingerprint.plan;
+  if (st.preview && st.preview_key == key) {
+    return;
+  }
+  st.RetirePreview();
+  const int width = st.review->preview_width;
+  const int height = st.review->preview_height;
+  if (width <= 0 || height <= 0) {
+    return;
+  }
+  st.preview = std::make_unique<gfx::Bitmap>();
+  std::vector<uint8_t> pixels = st.review->plan.rgba;
+  st.preview->Create(width, height, 32, pixels);
+  st.preview->metadata().purpose = gfx::Bitmap::BitmapPurpose::kPreview;
+  gfx::Arena::Get().QueueTextureCommand(gfx::Arena::TextureCommandType::CREATE,
+                                        st.preview.get());
+  st.preview_key = key;
+}
+
+// --- Review window ----------------------------------------------------------
+
+void OverworldEditor::DrawCatalogDropWindow() {
+  auto& st = catalog_drop_;
+  if (!st.active) {
+    return;
+  }
+  PrepareCatalogDropPreview();
+
+  bool place = false;
+  bool cancel = false;
+  bool show_catalog = false;
+  bool open = true;
+
+  const float em = ImGui::GetFontSize();
+  if (st.focus_requested) {
+    ImGui::SetNextWindowFocus();
+    st.focus_requested = false;
+  }
+  ImGui::SetNextWindowPos(st.window_pos, ImGuiCond_Appearing);
+  const ImGuiWindowFlags flags =
+      ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings;
+  if (ImGui::Begin(kCatalogDropWindowTitle, &open, flags)) {
+    ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + 26.0f * em);
+    const auto& payload = st.payload;
+    ImGui::TextUnformatted("Catalog art");
+    ImGui::TextWrapped("%s  (%d,%d %dx%d, %dbpp)", payload.source_id, payload.x,
+                       payload.y, payload.width, payload.height, payload.bpp);
+    ImGui::TextDisabled("%s", BaseName(payload.catalog_path).c_str());
+    ImGui::Separator();
+
+    const auto& target = st.target;
+    if (target.map_id >= 0) {
+      ImGui::TextWrapped(
+          "Destination: map $%02X (area $%02X), Tile16 cell "
+          "(%d, %d)",
+          target.map_id, target.parent_map_id, target.tile_x, target.tile_y);
+    }
+
+    if (!st.refusal.empty()) {
+      // yaze-lint: allow-color: Theme color.
+      ImGui::PushStyleColor(ImGuiCol_Text, gui::GetErrorColor());
+      ImGui::TextWrapped("Cannot place: %s", st.refusal.c_str());
+      ImGui::PopStyleColor();
+    } else if (st.review) {
+      const CatalogDropReview& review = *st.review;
+      const auto& g = review.geometry;
+      ImGui::TextWrapped("Anchor (%d, %d) in area, %dx%d Tile16 cells",
+                         g.anchor_x, g.anchor_y, g.cells_w, g.cells_h);
+
+      DrawDropMapping(review);
+
+      // Destination preview: the planner's reconstructed destination pixels.
+      if (st.TextureReady()) {
+        const float longest = static_cast<float>(
+            std::max(review.preview_width, review.preview_height));
+        const auto work = ImGui::GetWindowViewport()->WorkSize;
+        const float limit = std::max(
+            1.0f, std::min({20.0f * em, work.x * 0.80f, work.y * 0.55f}));
+        float scale = std::min(6.0f, limit / std::max(longest, 1.0f));
+        if (scale >= 1.0f) {
+          scale = std::floor(scale);
+        }
+        const ImVec2 size(review.preview_width * scale,
+                          review.preview_height * scale);
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(origin,
+                            ImVec2(origin.x + size.x, origin.y + size.y),
+                            Rgba(24, 24, 28, 255));
+        const int vertices = draw->VtxBuffer.Size;
+        ImGui::Image((ImTextureID)(intptr_t)st.preview->texture(), size);
+        const bool shown = ImGui::IsItemVisible() &&
+                           draw->VtxBuffer.Size > vertices &&
+                           CatalogPreviewReceipt::FullyShown(
+                               ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                               draw->GetClipRectMin(), draw->GetClipRectMax());
+        st.receipt.Observe(review, shown, ImGui::GetFrameCount(),
+                           st.preview->texture(), st.preview->generation());
+        const float cell = 16.0f * scale;
+        if (cell >= 6.0f) {
+          for (int x = 1; x < g.cells_w; ++x) {
+            draw->AddLine(ImVec2(origin.x + x * cell, origin.y),
+                          ImVec2(origin.x + x * cell, origin.y + size.y),
+                          Rgba(255, 255, 255, 60));
+          }
+          for (int y = 1; y < g.cells_h; ++y) {
+            draw->AddLine(ImVec2(origin.x, origin.y + y * cell),
+                          ImVec2(origin.x + size.x, origin.y + y * cell),
+                          Rgba(255, 255, 255, 60));
+          }
+        }
+        draw->AddRect(origin, ImVec2(origin.x + size.x, origin.y + size.y),
+                      Rgba(255, 255, 255, 120));
+        ImGui::TextDisabled("Preview %dx%d px at %.2gx", review.preview_width,
+                            review.preview_height, scale);
+      } else if (review.preview_valid) {
+        st.receipt = {};
+        ImGui::TextDisabled("Preview is loading...");
+      } else {
+        ImGui::TextDisabled("No destination preview for this plan.");
+      }
+
+      ImGui::TextWrapped("%s", CatalogDropCountsLine(review.plan).c_str());
+      if (const auto stencil = BuildCatalogDropStencil(review); stencil.ok()) {
+        const auto changed = std::count_if(
+            stencil->begin(), stencil->end(), [](const CatalogDropCell& entry) {
+              return entry.cell.expected != entry.cell.proposed;
+            });
+        ImGui::TextWrapped(
+            "%d of %zu covered cells will change. Transparent "
+            "cells stay untouched.",
+            static_cast<int>(changed), stencil->size());
+        if (ImGui::TreeNode("Tile16 changes by map")) {
+          if (ImGui::BeginChild("##changes", ImVec2(0, 7 * em))) {
+            for (const auto& entry : *stencil) {
+              const auto& cell = entry.cell;
+              if (cell.expected == cell.proposed)
+                continue;
+              ImGui::Text("Map $%02X (%d,%d)  $%03X -> $%03X", entry.map_id,
+                          cell.x, cell.y, cell.expected, cell.proposed);
+            }
+            if (!changed)
+              ImGui::TextDisabled("All covered cells match.");
+          }
+          ImGui::EndChild();
+          ImGui::TreePop();
+        }
+      }
+      if (review.blocked) {
+        // yaze-lint: allow-color: Theme color.
+        ImGui::PushStyleColor(ImGuiCol_Text, gui::GetErrorColor());
+        ImGui::TextWrapped("Blocked: %s", review.blocked->c_str());
+        ImGui::PopStyleColor();
+      } else {
+        // yaze-lint: allow-color: Theme color.
+        ImGui::PushStyleColor(ImGuiCol_Text, gui::GetSuccessColor());
+        ImGui::TextWrapped(
+            "Exact reuse: no new graphics, Tile16 definitions "
+            "or palette changes.");
+        ImGui::PopStyleColor();
+        if (st.TextureReady() && !st.receipt.shown)
+          ImGui::TextWrapped(
+              "Bring the full destination preview into view to enable Place.");
+        else
+          ImGui::TextWrapped("Place changes the map in one undo step.");
+      }
+    }
+
+    if (!st.outcome.empty()) {
+      ImGui::Separator();
+      if (st.outcome_is_error) {
+        // yaze-lint: allow-color: Theme color.
+        ImGui::PushStyleColor(ImGuiCol_Text, gui::GetErrorColor());
+      }
+      ImGui::TextWrapped("%s", st.outcome.c_str());
+      if (st.outcome_is_error) {
+        ImGui::PopStyleColor();
+      }
+    }
+    ImGui::PopTextWrapPos();
+
+    ImGui::Separator();
+    const bool can_place = st.CanPlace(ImGui::GetFrameCount());
+    ImGui::BeginDisabled(!can_place);
+    if (ImGui::Button("Place")) {
+      place = true;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(st.review.has_value() ? "Cancel" : "Close")) {
+      cancel = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Show catalog")) {
+      show_catalog = true;
+    }
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+      cancel = true;
+    }
+  }
+  ImGui::End();
+
+  if (show_catalog) {
+    ShowCatalogBesideMap();
+  }
+  if (!open) {
+    cancel = true;
+  }
+  if (place) {
+    (void)CommitCatalogDrop();  // Outcome and toast are recorded inside.
+  } else if (cancel) {
+    CancelCatalogDrop();
+  }
+}
+
+// --- Commit -----------------------------------------------------------------
+
+absl::Status OverworldEditor::CheckCatalogDropPages(
+    const CatalogDropReview& review) {
+  const auto& target = review.target;
+  const auto* anchor = overworld_.overworld_map(target.map_id);
+  if (!anchor || ParentOf(*anchor, target.map_id) != target.parent_map_id)
+    return absl::FailedPreconditionError(
+        "Destination area changed. Drop again.");
+  auto cells = BuildCatalogDropStencil(review);
+  if (!cells.ok())
+    return cells.status();
+  std::map<int, ProjectGraphicsImportContext> pages;
+  for (const auto& entry : *cells) {
+    const int id = entry.map_id;
+    if (id == target.map_id)
+      continue;
+    if (!pages.contains(id)) {
+      if (auto why = CatalogDropDestinationRefusal(CatalogDropFactsFor(id)))
+        return absl::FailedPreconditionError(
+            absl::StrFormat("Map $%02X: %s", id, *why));
+      const auto* map = overworld_.overworld_map(id);
+      if (!map || ParentOf(*map, id) != target.parent_map_id)
+        return absl::FailedPreconditionError("Keep the crop inside one area.");
+      auto page = BuildCatalogDropContext(id);
+      if (!page.ok())
+        return page.status();
+      pages.emplace(id, std::move(*page));
+    }
+    const auto& page = pages.at(id);
+    for (int tile : {entry.cell.expected, entry.cell.proposed}) {
+      if (!CatalogTileMatchesPage(review.context, page, tile))
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Tile16 $%03X differs on map $%02X. Drop each page separately.",
+            tile, id));
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status OverworldEditor::CommitCatalogDrop() {
+  auto& st = catalog_drop_;
+  if (!st.active || !st.review) {
+    return absl::FailedPreconditionError(
+        "There is no reviewed catalog drop to place.");
+  }
+  if (st.review->blocked) {
+    return absl::FailedPreconditionError(*st.review->blocked);
+  }
+  const auto fail = [&](absl::Status status) {
+    st.outcome = std::string(status.message());
+    st.outcome_is_error = true;
+    st.review.reset();  // The user must drop again for a fresh review.
+    st.RetirePreview();
+    if (dependencies_.toast_manager) {
+      dependencies_.toast_manager->Show(st.outcome, ToastType::kError);
+    }
+    return status;
+  };
+
+  // Everything below is recomputed from live data; the reviewed copy is only
+  // what the user saw and is compared against.
+  if (!ImGui::GetCurrentContext() || !st.CanPlace(ImGui::GetFrameCount())) {
+    return absl::FailedPreconditionError(
+        "View the destination preview before placing this artwork.");
+  }
+  const CatalogDropReview reviewed = *st.review;
+  if (const auto refused = CatalogDropDestinationRefusal(
+          CatalogDropFactsFor(reviewed.target.map_id))) {
+    return fail(absl::FailedPreconditionError(*refused));
+  }
+  if (!tile_painting_) {
+    return fail(absl::FailedPreconditionError(
+        "The overworld painting service is not available."));
+  }
+  auto context = BuildCatalogDropContext(reviewed.target.map_id);
+  if (!context.ok()) {
+    return fail(context.status());
+  }
+  auto fresh = RecheckCatalogDropReview(reviewed, std::move(*context),
+                                        MakeCatalogDropServices());
+  if (!fresh.ok()) {
+    return fail(fresh.status());
+  }
+  auto pages = CheckCatalogDropPages(*fresh);
+  if (!pages.ok())
+    return fail(pages);
+  auto stencil = BuildCatalogDropStencil(*fresh);
+  if (!stencil.ok()) {
+    return fail(stencil.status());
+  }
+
+  std::vector<GuardedMapCell> cells;
+  cells.reserve(stencil->size());
+  for (const CatalogDropCell& cell : *stencil) {
+    cells.push_back(GuardedMapCell{cell.map_id, cell.cell});
+  }
+  if (st.sketch && st.sketch->pending_review) {
+    const auto& sketch = *st.sketch;
+    const auto* project = TerrainProject();
+    if (!project || project != sketch.project_identity ||
+        rom_ != sketch.rom_identity ||
+        std::filesystem::path(project->filepath).parent_path() != sketch.root ||
+        core::ProposalQueueDirectory(*project) != sketch.queue)
+      return fail(
+          absl::AbortedError("Project changed. Compare the plan again."));
+    auto source = sketch.pending_review->CheckCrop(fresh->art);
+    if (!source.ok())
+      return fail(source);
+    auto valid = sketch.pending_review->Check(sketch.store, *stencil);
+    if (!valid.ok())
+      return fail(valid);
+  }
+  // The existing guarded transaction: every cell's live Tile16 must still be
+  // the reviewed one, all cells apply or none do, one undo step, ROM dirty.
+  // It refuses project terrain and cross-world stencils on its own.
+  const absl::StatusOr<int> changed =
+      tile_painting_->ApplyGuardedMapCells(cells);
+  if (!changed.ok()) {
+    return fail(changed.status());
+  }
+
+  const std::string message =
+      *changed > 0
+          ? absl::StrFormat(
+                "Placed catalog art: %d Tile16 cell(s) on map $%02X. Undo "
+                "reverts it.",
+                *changed, reviewed.target.map_id)
+          : std::string("No cell changed: the map already shows this art.");
+  if (dependencies_.toast_manager) {
+    dependencies_.toast_manager->Show(
+        message, *changed > 0 ? ToastType::kSuccess : ToastType::kInfo);
+  }
+  st.Clear();
+  return absl::OkStatus();
+}
+
+void OverworldEditor::CancelCatalogDrop() {
+  catalog_drop_.Clear();
+}
+
+// --- Catalog visibility -----------------------------------------------------
+
+void OverworldEditor::ShowCatalogBesideMap() {
+  auto* manager = dependencies_.window_manager;
+  if (manager == nullptr) {
+    return;
+  }
+  const size_t session = manager->GetActiveSessionId();
+  if (!manager->IsWindowOpen(session, kCatalogBrowserWindowId)) {
+    // Floating, so the drag source stays visible next to the canvas; a docked
+    // tab would hide it behind the Overworld tab.
+    if (!manager->OpenWindowFloating(session, kCatalogBrowserWindowId)) {
+      manager->OpenWindow(session, kCatalogBrowserWindowId);
+    }
+  } else {
+    manager->OpenWindow(session, kCatalogBrowserWindowId);
+  }
+}
+
+}  // namespace yaze::editor

@@ -958,6 +958,39 @@ TEST(RoomGraphicsPaletteTest,
 }
 
 TEST(RoomGraphicsPaletteTest,
+     PalettePreviewSwitchesOnlyAssignedSpriteRowsAndRestoresTheDraft) {
+  GameData game_data;
+  PopulateDistinctSpritePaletteData(game_data);
+  game_data.paletteset_ids[0x0F] = {0x10, 0x05, 0x0A, 0x07};
+  game_data.paletteset_ids[0x12] = {0x12, 0x04, 0x07, 0x0A};
+  Room room;
+  room.SetPalette(0x0F);
+  const auto original = BuildDungeonSpriteRenderPalette(room, &game_data);
+  const bool dirty = room.header_dirty();
+  room.SetPalettePreview(0x12);
+  const auto preview = BuildDungeonSpriteRenderPalette(room, &game_data);
+  ExpectSdlColorMatches(
+      preview[0x81], game_data.palette_groups.sprites_aux1.palette_ref(4)[0]);
+  ExpectSdlColorMatches(
+      preview[0xD1], game_data.palette_groups.sprites_aux3.palette_ref(7)[0]);
+  ExpectSdlColorMatches(
+      preview[0xE1], game_data.palette_groups.sprites_aux3.palette_ref(10)[0]);
+  room.SetPalettePreview(std::nullopt);
+  const auto restored = BuildDungeonSpriteRenderPalette(room, &game_data);
+  for (size_t i = 0; i < original.size(); ++i) {
+    auto color = [](const SDL_Color& c) {
+      return std::array{c.r, c.g, c.b, c.a};
+    };
+    EXPECT_EQ(color(restored[i]), color(original[i]));
+    const int row = i / 16;
+    if ((row != 8 && row != 13 && row != 14) || i % 16 >= 8)
+      EXPECT_EQ(color(preview[i]), color(original[i]));
+  }
+  EXPECT_EQ(room.palette(), 0x0F);
+  EXPECT_EQ(room.header_dirty(), dirty);
+}
+
+TEST(RoomGraphicsPaletteTest,
      BuildDungeonSpriteRenderPaletteFallsBackForInvalidIds) {
   GameData game_data;
   game_data.palette_groups.global_sprites.AddPalette(

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_rendering_helpers.h"
@@ -13,6 +14,7 @@
 #include "app/gui/core/font_roles.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
+#include "core/project.h"
 #include "util/i18n/tr.h"
 
 namespace yaze {
@@ -210,20 +212,40 @@ void ItemEditorPanel::DrawPlacementControls() {
 const ItemEditorPanel::CachedItemPreview&
 ItemEditorPanel::GetOrCreateItemPreview(uint8_t item_id,
                                         const zelda3::Room& room) {
-  if (cached_item_graphics_revision_ != room.graphics_revision()) {
+  const project::YazeProject* project =
+      canvas_viewer_ ? canvas_viewer_->project() : nullptr;
+  const std::string_view hack_name =
+      project != nullptr && project->hack_manifest.loaded()
+          ? std::string_view(project->hack_manifest.hack_name())
+          : std::string_view{};
+  const bool resources_changed = item_preview_resources_.SetContext(
+      project ? project->filepath : std::string{},
+      project ? project->GetAbsolutePath(project->assets_folder)
+              : std::string{},
+      hack_name);
+  if (resources_changed ||
+      cached_item_graphics_revision_ != room.graphics_revision()) {
     item_preview_cache_.clear();
     cached_item_graphics_revision_ = room.graphics_revision();
   }
+  const auto* game_data =
+      canvas_viewer_ ? canvas_viewer_->game_data() : room.game_data();
+  const auto* layout = DungeonRenderingHelpers::GetPotItemSpriteLayout(
+      item_id, nullptr, hack_name);
+  const auto sheet_revision = layout ? layout->SheetRevision(game_data) : 0;
   auto it = item_preview_cache_.find(item_id);
-  if (it != item_preview_cache_.end()) {
+  if (it != item_preview_cache_.end() &&
+      it->second.sheet_revision == sheet_revision) {
     return it->second;
   }
 
   CachedItemPreview cached;
-  DungeonRenderingHelpers::BuildPotItemPreview(item_id, room, cached.pixels,
-                                               cached.bounds);
+  cached.sheet_revision = sheet_revision;
+  DungeonRenderingHelpers::BuildPotItemPreview(
+      item_id, room, cached.pixels, cached.bounds, hack_name,
+      &item_preview_resources_, game_data);
   auto [inserted_it, _] =
-      item_preview_cache_.emplace(item_id, std::move(cached));
+      item_preview_cache_.insert_or_assign(item_id, std::move(cached));
   return inserted_it->second;
 }
 

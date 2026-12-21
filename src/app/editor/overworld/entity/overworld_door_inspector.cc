@@ -11,6 +11,7 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/core/undo_manager.h"
 #include "app/editor/overworld/entity/entity_mutation_service.h"
+#include "app/editor/overworld/entity/exit_door_draw.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/overworld_undo_actions.h"
 #include "app/gfx/types/snes_tile.h"
@@ -231,9 +232,9 @@ void OverworldDoorInspector::DrawTriggerScannerTab(OverworldEditor& editor) {
   }
 }
 
-void OverworldDoorInspector::DrawTile16GridPreview(OverworldEditor& editor,
-                                                   const uint16_t* tile16_ids,
-                                                   int count, bool is_2x1) {
+uint8_t OverworldDoorInspector::DrawTile16GridPreview(
+    OverworldEditor& editor, const uint16_t* tile16_ids, int count, bool is_2x1,
+    const zelda3::ExitDoorOverlayGeometry* door) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const int cols = 2;
   const int rows = is_2x1 ? 1 : 2;
@@ -254,16 +255,7 @@ void OverworldDoorInspector::DrawTile16GridPreview(OverworldEditor& editor,
       origin, ImVec2(origin.x + canvas_size.x, origin.y + canvas_size.y),
       bg_u32);
 
-  std::vector<gfx::Tile16> map_tiles16 =
-      editor.overworld().Tiles16ForMap(editor.current_map_id());
-  if (map_tiles16.empty()) {
-    map_tiles16 = editor.overworld().tiles16();
-  }
-  const auto* active_map =
-      editor.overworld().overworld_map(editor.current_map_id());
-  const bool has_gfx = active_map != nullptr &&
-                       !active_map->current_graphics().empty() &&
-                       !active_map->current_palette().empty();
+  uint8_t available = 0;
 
   for (int q = 0; q < count; ++q) {
     const int gx = q % 2;
@@ -273,10 +265,10 @@ void OverworldDoorInspector::DrawTile16GridPreview(OverworldEditor& editor,
     const ImVec2 cell_max(cell_min.x + kTilePx, cell_min.y + kTilePx);
     const uint16_t tid = tile16_ids[q];
 
-    if (has_gfx && tid < map_tiles16.size()) {
-      const auto pixels = zelda3::RenderTile16Bgr555(
-          map_tiles16[tid], active_map->current_graphics(),
-          active_map->current_palette());
+    const int page = door ? DoorArtPage(*door, q) : editor.current_map_id();
+    if (const auto result = DoorArtPixels(editor.overworld(), page, tid)) {
+      available |= 1u << q;
+      const auto& pixels = *result;
       for (int py = 0; py < 16; ++py) {
         int px = 0;
         while (px < 16) {
@@ -297,18 +289,76 @@ void OverworldDoorInspector::DrawTile16GridPreview(OverworldEditor& editor,
       }
     } else {
       draw_list->AddText(ImVec2(cell_min.x + 6.0f, cell_min.y + 16.0f),
-                         text_u32, absl::StrFormat("$%04X", tid).c_str());
+                         text_u32,
+                         door ? "N/A" : absl::StrFormat("$%04X", tid).c_str());
     }
     draw_list->AddRect(cell_min, cell_max, border_u32);
   }
+  return available;
 }
 
-void OverworldDoorInspector::DrawOpenDoor(OverworldEditor& editor,
-                                          zelda3::ExitDoorOverlayStyle style) {
+void OverworldDoorInspector::DrawDoorComparison(
+    OverworldEditor& editor, const zelda3::ExitDoorOverlayGeometry& door) {
   using Style = zelda3::ExitDoorOverlayStyle;
-  SyncRomState(editor);
-  if (!catalog_ || style == Style::kNone)
+  const auto style = door.style;
+  if (!door.has_door())
     return;
+  const int cells = door.height_px == 32 ? 4 : 2;
+  const auto& grid = editor.overworld().GetMapTiles(door.parent_map_id / 64);
+  std::array<uint16_t, 4> ground{};
+  for (int i = 0; i < cells; ++i) {
+    const int tile = DoorGroundTile(grid, door.world_x / 16 + i % 2,
+                                    door.world_y / 16 + i / 2);
+    if (DoorArtPage(door, i) < 0 || tile < 0 ||
+        tile >= editor.EditableTile16Count()) {
+      ImGui::TextDisabled("Ground outside this tile bank");
+      return;
+    }
+    ground[i] = static_cast<uint16_t>(tile);
+  }
+  const auto draw = [&](const char* id, const char* title,
+                        const uint16_t* tiles) {
+    ImGui::PushID(id);
+    ImGui::BeginGroup();
+    ImGui::TextUnformatted(tr(title));
+    const auto available =
+        DrawTile16GridPreview(editor, tiles, cells, cells == 2, &door);
+    if (ImGui::IsItemHovered()) {
+      const auto start = ImGui::GetItemRectMin();
+      const auto end = ImGui::GetItemRectMax();
+      const auto p = ImGui::GetMousePos();
+      const int cell = (p.x >= (start.x + end.x) * 0.5f ? 1 : 0) +
+                       (cells == 4 && p.y >= (start.y + end.y) * 0.5f ? 2 : 0);
+      const int tile = tiles[cell];
+      const int page = DoorArtPage(door, cell);
+      const int active = editor.current_map_id();
+      const bool local = editor.overworld().HasPageTile16Override(page, tile);
+      if (tile >= editor.EditableTile16Count()) {
+        ImGui::SetTooltip("Tile16 $%03X is outside this bank.", tile);
+      } else if (!(available & (1u << cell))) {
+        ImGui::SetTooltip("Artwork unavailable on page $%02X for Tile16 $%03X.",
+                          page, tile);
+      } else if (active != page &&
+                 (local ||
+                  editor.overworld().HasPageTile16Override(active, tile))) {
+        ImGui::SetTooltip("Open page $%02X to pick Tile16 $%03X.", page, tile);
+      } else {
+        ImGui::SetTooltip("Pick %s Tile16 $%03X on page $%02X",
+                          local ? "local" : "shared", tile, page);
+        if (ImGui::IsItemClicked())
+          editor.RequestTile16Selection(tile);
+      }
+    }
+    ImGui::EndGroup();
+    ImGui::PopID();
+  };
+  const float width = ImGui::GetContentRegionAvail().x;
+  draw("ExitGround", "Ground", ground.data());
+  SyncRomState(editor);
+  if (!catalog_) {
+    ImGui::TextDisabled("Open artwork unavailable");
+    return;
+  }
   const uint16_t* ids = nullptr;
   int count = 2;
   const char* caption = "Open door";
@@ -336,27 +386,13 @@ void OverworldDoorInspector::DrawOpenDoor(OverworldEditor& editor,
       break;
     }
   }
-  if (!ids)
+  if (!ids || count != cells)
     return;
-  ImGui::PushID("ExitOpenArt");
-  ImGui::TextUnformatted(tr(caption));
-  const auto start = ImGui::GetCursorScreenPos();
-  DrawTile16GridPreview(editor, ids, count, count == 2);
-  if (ImGui::IsItemHovered()) {
-    const auto p = ImGui::GetMousePos();
-    const auto end = ImGui::GetItemRectMax();
-    const int cell = (p.x >= (start.x + end.x) * 0.5f ? 1 : 0) +
-                     (count == 4 && p.y >= (start.y + end.y) * 0.5f ? 2 : 0);
-    const int tile = ids[cell];
-    if (tile < editor.EditableTile16Count()) {
-      ImGui::SetTooltip("Pick shared Tile16 $%03X", tile);
-      if (ImGui::IsItemClicked())
-        editor.RequestTile16Selection(tile);
-    } else {
-      ImGui::SetTooltip("Tile16 $%03X is outside this bank.", tile);
-    }
-  }
-  ImGui::PopID();
+  if (width >= std::max(96.0f, ImGui::CalcTextSize(tr("Ground")).x) +
+                   ImGui::GetStyle().ItemSpacing.x +
+                   std::max(96.0f, ImGui::CalcTextSize(tr(caption)).x))
+    ImGui::SameLine();
+  draw("ExitOpenArt", caption, ids);
 }
 
 void OverworldDoorInspector::DrawAnimationEditorTab(OverworldEditor& editor) {

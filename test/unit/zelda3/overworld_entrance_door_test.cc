@@ -68,6 +68,81 @@ TEST(OverworldEntranceDoorTest,
   EXPECT_EQ(editor::DoorGroundTile(grid, 2, 1), -1);
 }
 
+TEST(OverworldEntranceDoorTest, DoorArtUsesEachPhysicalPage) {
+  ExitDoorOverlayGeometry door;
+  door.parent_map_id = 0x40;
+  door.style = ExitDoorOverlayStyle::kPalace;
+  door.height_px = 32;
+  door.world_x = door.world_y = 31 * 16;
+  const std::array expected{0x40, 0x41, 0x48, 0x49};
+  for (int cell = 0; cell < 4; ++cell)
+    EXPECT_EQ(editor::DoorArtPage(door, cell), expected[cell]);
+  door.style = ExitDoorOverlayStyle::kWooden;
+  door.height_px = 16;
+  EXPECT_EQ(editor::DoorArtPage(door, 2), -1);
+  door.world_x = 255 * 16;
+  EXPECT_EQ(editor::DoorArtPage(door, 1), -1);
+  door.parent_map_id = 0xC0;
+  EXPECT_EQ(editor::DoorArtPage(door, 0), -1);
+}
+
+TEST(OverworldEntranceDoorTest,
+     DoorArtUsesPhysicalSheetsAndPaletteOrNoPreview) {
+  struct Page {
+    std::vector<uint8_t> graphics;
+    gfx::SnesPalette palette;
+    const auto& current_graphics() const { return graphics; }
+    const auto& current_palette() const { return palette; }
+  };
+  struct World {
+    std::array<Page, 2> pages;
+    std::vector<gfx::Tile16> bank;
+    int materialized_map_count() const { return 3; }
+    const Page* overworld_map(int id) const {
+      return id == 2 ? nullptr : &pages.at(id);
+    }
+    const auto& tiles16_for_map_base(int) const { return bank; }
+    std::optional<gfx::Tile16> FindPageTile16Definition(int, uint16_t) const {
+      return std::nullopt;
+    }
+  } world;
+  const gfx::TileInfo part(0, 0, false, false, false);
+  world.bank.emplace_back(part, part, part, part);
+  for (int p : {0, 1}) {
+    auto& page = world.pages[p];
+    page.graphics.assign(1024, p + 1);
+    std::vector<gfx::SnesColor> colors(16);
+    colors[1] = gfx::SnesColor(static_cast<uint16_t>(1 + 2 * p));
+    colors[2] = gfx::SnesColor(static_cast<uint16_t>(2 + 2 * p));
+    page.palette = gfx::SnesPalette(colors);
+  }
+  ExitDoorOverlayGeometry door;
+  door.parent_map_id = 0;
+  door.style = ExitDoorOverlayStyle::kWooden;
+  door.world_x = 31 * 16;
+  auto cell = [&](int index) {
+    return editor::DoorArtPixels(world, editor::DoorArtPage(door, index), 0);
+  };
+  const auto left = cell(0);
+  const auto right = cell(1);
+  ASSERT_TRUE(left && right);
+  for (int i = 0; i < 256; ++i) {
+    EXPECT_EQ((*left)[i], 1);
+    EXPECT_EQ((*right)[i], 4);
+  }
+  world.pages[1].graphics.resize(903);
+  EXPECT_FALSE(cell(1));
+  world.pages[1].graphics.clear();
+  EXPECT_FALSE(cell(1));
+  EXPECT_TRUE(cell(0));
+  world.pages[1].graphics.assign(1024, 2);
+  world.pages[1].palette = gfx::SnesPalette();
+  EXPECT_FALSE(cell(1));
+  EXPECT_FALSE(editor::DoorArtPixels(world, 2, 0));
+  EXPECT_FALSE(editor::DoorArtPixels(world, 3, 0));
+  EXPECT_FALSE(editor::DoorArtPixels(world, 0, 1));
+}
+
 TEST(OverworldEntranceDoorTest, SnesAddressesMatchVanillaPcOffsets) {
   EXPECT_EQ(SnesToPc(kValidDoorTypesLowSnes), 0x0DB8BFu);
   EXPECT_EQ(SnesToPc(kValidDoorTypesHighSnes), 0x0DB917u);

@@ -344,7 +344,6 @@ void AddOverlayAsmTile16Refs(const std::string& asm_text,
 }
 
 std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text) {
-  static const std::regex kImmediate(R"(#\$0([0-9A-Fa-f]{3})\b)");
   static const std::regex kDefine(
       R"(^\s*!([A-Za-z0-9_]+)\s*=\s*\$0([0-9A-Fa-f]{3})\b)");
   static const std::regex kDefineTileName(
@@ -353,22 +352,57 @@ std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text) {
   static const std::regex kDefineExclude(
       R"((Off(?:set|TL|TR|BL|BR|Left|Right)?$|Indoor|Room|Msg|Span|Size|Addr|Oam|Pal))",
       std::regex::ECMAScript | std::regex::icase);
-  static const std::regex kLabel(R"(^\s*#?([A-Za-z_][A-Za-z0-9_]*):)");
-  static const std::regex kTableLabel(
-      R"((Tile16|Map16|DoorStyles|UpdateTiles|FenceTile16|GapTile16|MawTiles|(?:Open|Closed)Tiles|Reveal|Overlay))",
-      std::regex::ECMAScript | std::regex::icase);
   static const std::regex kTableExclude(
       R"((_(?:end|End)\b|Offsets|Colors|Caches|Faces))");
-  static const std::regex kOrgPatch(
-      R"(^\s*org\s+\$[0-9A-Fa-f]+.*?(UpdateTiles|Door|Reveal|RockImprint|Tile16|Map16|Overlay))",
-      std::regex::ECMAScript | std::regex::icase);
+  // The hook name may live in the comment. Avoid backtracking over
+  // variable-length addresses followed by arbitrary annotation text.
+  const auto is_tile_patch = [](absl::string_view line) {
+    line = absl::StripLeadingAsciiWhitespace(line);
+    if (line.size() < 6 || !absl::ascii_isspace(line[3]))
+      return false;
+    line = absl::StripLeadingAsciiWhitespace(line.substr(3));
+    if (line.size() < 2 || line.front() != '$' ||
+        !absl::ascii_isxdigit(line[1]))
+      return false;
+    const auto rest = absl::AsciiStrToLower(line.substr(2));
+    for (const char* name : {"updatetiles", "door", "reveal", "rockimprint",
+                             "tile16", "map16", "overlay"}) {
+      if (absl::StrContains(rest, name))
+        return true;
+    }
+    return false;
+  };
   static const std::regex kDwWord(R"(\bdw\b)",
                                   std::regex::ECMAScript | std::regex::icase);
   static const std::regex kDwLine(R"(^\s*dw\b)",
                                   std::regex::ECMAScript | std::regex::icase);
-  static const std::regex kHexTile(R"(\$0([0-9A-Fa-f]{3})\b)");
-
   std::set<uint16_t> ids;
+  // These are the hot paths in the editor's project-wide scan. Match only
+  // four-digit $0xxx words and keep the original trailing word boundary.
+  const auto word = [](char c) {
+    return absl::ascii_isalnum(c) || c == '_';
+  };
+  const auto literals = [&](absl::string_view line, absl::string_view prefix) {
+    size_t pos = 0;
+    while ((pos = line.find(prefix, pos)) != absl::string_view::npos) {
+      pos += prefix.size();
+      if (line.size() - pos < 3 ||
+          (line.size() - pos > 3 && word(line[pos + 3])))
+        continue;
+      int id = 0;
+      for (char c : line.substr(pos, 3)) {
+        if (!absl::ascii_isxdigit(c)) {
+          id = -1;
+          break;
+        }
+        id = id * 16 + (absl::ascii_isdigit(c)
+                            ? c - '0'
+                            : absl::ascii_tolower(c) - 'a' + 10);
+      }
+      if (id >= 0)
+        ids.insert(static_cast<uint16_t>(id));
+    }
+  };
   std::istringstream stream(asm_text);
   std::string raw_line;
   bool in_tile_table = false;
@@ -384,16 +418,11 @@ std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text) {
 
     // Most ASM lines contain no Tile16 literal or directive. Avoid running
     // every regular expression on each instruction in the editor census.
-    if (code.find("#$0") != std::string::npos) {
-      for (auto it = std::sregex_iterator(code.begin(), code.end(), kImmediate);
-           it != std::sregex_iterator(); ++it) {
-        ids.insert(
-            static_cast<uint16_t>(std::stoi((*it)[1].str(), nullptr, 16)));
-      }
-    }
+    literals(trimmed, "#$0");
 
     std::smatch def_match;
-    if (trimmed.front() == '!' && std::regex_search(code, def_match, kDefine)) {
+    if (trimmed.front() == '!' && absl::StrContains(trimmed, "$0") &&
+        std::regex_search(code, def_match, kDefine)) {
       const std::string sym = def_match[1].str();
       if (std::regex_search(sym, kDefineTileName) &&
           !std::regex_search(sym, kDefineExclude)) {
@@ -402,43 +431,39 @@ std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text) {
       }
     }
 
-    if (absl::StartsWithIgnoreCase(trimmed, "org") &&
-        std::regex_search(raw_line, kOrgPatch)) {
+    if (absl::StartsWithIgnoreCase(trimmed, "org") && is_tile_patch(raw_line)) {
       in_tile_table = true;
       continue;
     }
 
-    std::smatch label_match;
-    if (code.find(':') != std::string::npos &&
-        std::regex_search(code, label_match, kLabel)) {
-      const std::string lbl = label_match[1].str();
-      if (std::regex_search(lbl, kTableExclude)) {
-        in_tile_table = false;
-      } else {
-        in_tile_table = std::regex_search(lbl, kTableLabel);
-      }
-      const size_t colon = code.find(':');
-      if (in_tile_table && colon != std::string::npos) {
-        const std::string rest = code.substr(colon + 1);
-        if (std::regex_search(rest, kDwWord)) {
-          for (auto it =
-                   std::sregex_iterator(rest.begin(), rest.end(), kHexTile);
-               it != std::sregex_iterator(); ++it) {
-            ids.insert(
-                static_cast<uint16_t>(std::stoi((*it)[1].str(), nullptr, 16)));
-          }
+    const auto colon = trimmed.find(':');
+    auto label = trimmed.substr(0, colon);
+    if (label.starts_with("#"))
+      label.remove_prefix(1);
+    if (colon != absl::string_view::npos && !label.empty() &&
+        !absl::ascii_isdigit(label.front()) &&
+        std::all_of(label.begin(), label.end(), word)) {
+      const auto lower = absl::AsciiStrToLower(label);
+      in_tile_table = false;
+      for (const char* token :
+           {"tile16", "map16", "doorstyles", "updatetiles", "mawtiles",
+            "opentiles", "closedtiles", "reveal", "overlay"}) {
+        if (absl::StrContains(lower, token)) {
+          in_tile_table = !std::regex_search(std::string(label), kTableExclude);
+          break;
         }
+      }
+      if (in_tile_table) {
+        const std::string rest(trimmed.substr(colon + 1));
+        if (std::regex_search(rest, kDwWord))
+          literals(rest, "$0");
       }
       continue;
     }
 
     if (in_tile_table) {
       if (std::regex_search(code, kDwLine)) {
-        for (auto it = std::sregex_iterator(code.begin(), code.end(), kHexTile);
-             it != std::sregex_iterator(); ++it) {
-          ids.insert(
-              static_cast<uint16_t>(std::stoi((*it)[1].str(), nullptr, 16)));
-        }
+        literals(code, "$0");
       } else {
         if (!absl::StartsWithIgnoreCase(trimmed, "assert")) {
           in_tile_table = false;
@@ -687,6 +712,16 @@ absl::StatusOr<std::set<uint16_t>> CollectAsmTile16ConstantsFromDir(
   if (files_scanned != nullptr) {
     *files_scanned = 0;
   }
+  // A clone always walks the directory and reads every file. Cache only
+  // parsing, using exact contents so same-size, same-mtime edits take effect.
+  struct ParsedFile {
+    std::string text;
+    std::vector<uint16_t> ids;
+  };
+  using Cache = std::map<fs::path, ParsedFile>;
+  static thread_local Cache previous;
+  Cache next;
+  size_t remaining = 16 * 1024 * 1024;
   std::set<uint16_t> ids;
   fs::recursive_directory_iterator it(
       root, fs::directory_options::skip_permission_denied, ec);
@@ -704,7 +739,22 @@ absl::StatusOr<std::set<uint16_t>> CollectAsmTile16ConstantsFromDir(
     if (it->path().extension() != ".asm")
       continue;
     ASSIGN_OR_RETURN(std::string text, ReadTextFile(it->path().string()));
-    ids.merge(CollectAsmTile16Constants(text));
+    auto found = previous.find(it->path());
+    ParsedFile parsed;
+    if (found != previous.end() && found->second.text == text) {
+      parsed = std::move(found->second);
+    } else {
+      const auto values = CollectAsmTile16Constants(text);
+      parsed.ids.assign(values.begin(), values.end());
+      parsed.text = std::move(text);
+    }
+    ids.insert(parsed.ids.begin(), parsed.ids.end());
+    const size_t bytes =
+        parsed.text.size() + parsed.ids.size() * sizeof(uint16_t);
+    if (next.size() < 2048 && bytes <= remaining) {
+      remaining -= bytes;
+      next.emplace(it->path(), std::move(parsed));
+    }
     if (files_scanned != nullptr) {
       ++*files_scanned;
     }
@@ -713,6 +763,7 @@ absl::StatusOr<std::set<uint16_t>> CollectAsmTile16ConstantsFromDir(
     return absl::InternalError(
         absl::StrFormat("walking %s: %s", root, ec.message()));
   }
+  previous = std::move(next);
   return ids;
 }
 

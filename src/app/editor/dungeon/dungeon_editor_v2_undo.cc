@@ -9,6 +9,7 @@
 #include <exception>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -16,11 +17,13 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
 #include "absl/types/span.h"
+#include "app/editor/dungeon/castle_guard_preview.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/dungeon/inspectors/door_editor_content.h"
 #include "app/editor/dungeon/inspectors/palette_editor_content.h"
 #include "app/editor/dungeon/selectors/object_selector_content.h"
+#include "app/editor/dungeon/sprite_key_pixels.h"
 #include "app/editor/dungeon/ui/window/custom_collision_panel.h"
 #include "app/editor/dungeon/ui/window/dungeon_entrances_panel.h"
 #include "app/editor/dungeon/ui/window/item_editor_panel.h"
@@ -368,7 +371,42 @@ void DungeonEditorV2::ConfigureViewerUndoHooks(DungeonCanvasViewer* viewer) {
         return ApplyDoorConnection(plan);
       });
   viewer->object_interaction().SetSelectionEditCallbacks(
-      [this](const DungeonSelectionEditPlan& plan, bool continuous) {
+      [this, viewer](const DungeonSelectionEditPlan& plan, bool continuous) {
+        // Each drag increment was planned against the last preview. Only the
+        // original spawn determines an untagged prison guard's saved job.
+        const auto& pending = pending_selection_undo_.plan;
+        if (continuous && plan.room_id == 0x64 && pending &&
+            pending->room_id == plan.room_id &&
+            plan.kind == DungeonSelectionEditKind::kMove &&
+            (plan.domains & kSelectionSprites) &&
+            viewer->object_interaction()
+                .entity_coordinator()
+                .sprite_handler()
+                .guard_editing()) {
+          const auto& start = pending->before.sprites;
+          if (pending->after.sprites != plan.before.sprites ||
+              start.size() != plan.after.sprites.size()) {
+            return absl::FailedPreconditionError(
+                "The guard roster changed. Release and start a new drag.");
+          }
+          std::optional<DungeonSelectionEditPlan> corrected;
+          for (const auto& e : plan.after.selected_entities) {
+            if (e.type != EntityType::Sprite || e.index >= start.size())
+              continue;
+            const auto& from = start[e.index];
+            const auto& to = plan.after.sprites[e.index];
+            const int subtype =
+                castle_guard::MovedSubtype(plan.room_id, from.id, from.subtype,
+                                           from.x, from.y, to.x, to.y);
+            if (to.subtype == subtype)
+              continue;
+            if (!corrected)
+              corrected = plan;
+            corrected->after.sprites[e.index].subtype = subtype;
+          }
+          if (corrected)
+            return CommitSelectionEdit(*corrected, true);
+        }
         return CommitSelectionEdit(plan, continuous);
       },
       [this]() { FinalizeSelectionUndoAction(); },
@@ -514,9 +552,13 @@ void DungeonEditorV2::ConfigureViewerUndoHooks(DungeonCanvasViewer* viewer) {
       // Doors, pot indicators and sprite key drops all contribute pixels to
       // the object buffers. Save dirtiness alone does not refresh those pixels.
       auto& room = rooms_[rid];
-      room.MarkObjectsDirty();
-      if (room.rom() == rom_ && rom_ && rom_->is_loaded()) {
-        room.RenderRoomGraphics();
+      const auto& pending = pending_entity_undo_[EntityDomainIndex(domain)];
+      if (domain != MutationDomain::kSprites || pending.room_id != rid ||
+          SpriteKeyPixelsChanged(pending.before.sprites, room.GetSprites())) {
+        room.MarkObjectsDirty();
+        if (room.rom() == rom_ && rom_ && rom_->is_loaded()) {
+          room.RenderRoomGraphics();
+        }
       }
       FinalizeEntityUndoAction(rid, domain);
     } else if (domain == MutationDomain::kCustomCollision) {
@@ -695,9 +737,12 @@ absl::Status DungeonEditorV2::RestoreRoomEntities(
     room->GetPotItems() = snapshot.items;
     room->MarkPotItemsDirty();
   }
-  room->MarkObjectsDirty();
-  if (room->rom() == rom_ && rom_ && rom_->is_loaded()) {
-    room->RenderRoomGraphics();
+  if (domain != MutationDomain::kSprites ||
+      SpriteKeyPixelsChanged(snapshot.sprites, previous_sprites)) {
+    room->MarkObjectsDirty();
+    if (room->rom() == rom_ && rom_ && rom_->is_loaded()) {
+      room->RenderRoomGraphics();
+    }
   }
   // An offscreen restore must not flash the currently displayed room.
   undo_restore_triggered_ping_ = true;

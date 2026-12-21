@@ -345,6 +345,8 @@ class OverworldMap : public gfx::GfxContext {
   };
   /// `character` is 0-0x3FF (64 per slot). Requires LoadAreaGraphics().
   GraphicsCharacterSource GraphicsSourceForCharacter(int character) const;
+  /// Source before resident preview transfers, including unsaved sheet edits.
+  GraphicsCharacterSource BaseGraphicsSourceForCharacter(int character) const;
 
   const GameData* game_data() const { return game_data_; }
   void SetGameData(GameData* game_data) {
@@ -431,6 +433,9 @@ class OverworldMap : public gfx::GfxContext {
     return current_blockset_;
   }
   const std::vector<uint8_t>& current_graphics() const { return current_gfx_; }
+  const std::vector<uint8_t>& base_tileset_graphics() const {
+    return base_tileset_gfx_;
+  }
   const gfx::SnesPalette& current_palette() const { return current_palette_; }
   const std::string& sprite_palette_warning() const {
     return sprite_palette_warning_;

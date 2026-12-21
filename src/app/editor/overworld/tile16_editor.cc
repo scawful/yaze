@@ -58,6 +58,9 @@ absl::Status Tile16Editor::Initialize(
   tile16_edit_canvas_.InitializeDefaults();
   tile8_source_canvas_.InitializeDefaults();
 
+  // The selector draws its own menu even when the frame opts out.
+  blockset_canvas_.SetContextMenuOpenCallback(
+      [](const ImVec2&) { return false; });
   blockset_selector_.AttachCanvas(&blockset_canvas_);
   blockset_selector_.SetTileCount(session_.editable_tile16_count());
 
@@ -235,9 +238,9 @@ absl::Status Tile16Editor::UpdateBlockset() {
   gui::CanvasFrameOptions frame_opts;
   // The selector draws its own grid aligned to its tile cells.
   frame_opts.draw_grid = false;
-  frame_opts.draw_context_menu = true;
+  frame_opts.draw_context_menu = false;
   frame_opts.draw_overlay = true;
-  frame_opts.render_popups = true;
+  frame_opts.render_popups = false;
   frame_opts.use_child_window = false;
 
   auto canvas_rt = gui::BeginCanvas(blockset_canvas_, frame_opts);
@@ -252,9 +255,15 @@ absl::Status Tile16Editor::UpdateBlockset() {
   auto result =
       blockset_selector_.Render(*session_.tile16_blockset_bmp(), true);
 
-  if (result.selection_changed) {
-    // Selection does not create an edit or interrupt document history.
-    RequestTileSwitch(result.selected_tile);
+  if (result.tile_right_clicked) {
+    status_ = CopyTile16ToClipboard(result.selected_tile);
+  }
+  if (result.selection_changed || result.tile_clicked) {
+    if (services_.select_tile) {
+      status_.Update(services_.select_tile(result.selected_tile));
+    } else {
+      RequestTileSwitch(result.selected_tile);
+    }
     util::logf("Selected Tile16 from blockset: %d", result.selected_tile);
   }
 
@@ -424,6 +433,8 @@ absl::Status Tile16Editor::Redo() {
 }
 
 absl::Status Tile16Editor::SelectNextUnusedTile16() {
+  if (usage_filter() == Tile16UsageFilter::kAbyssCandidates)
+    return StepFilteredTile16(1);
   if (!services_.usage_snapshot) {
     return absl::FailedPreconditionError("Usage snapshot is unavailable");
   }

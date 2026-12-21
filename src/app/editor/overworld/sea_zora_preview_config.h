@@ -44,6 +44,7 @@ struct PreviewConfigInfo {
   int parent_map = -1;
   std::vector<PreviewTransfer> transfers;
   PreviewAnimation animation;
+  std::filesystem::path metadata_file;
 };
 
 inline PreviewConfigInfo ReadPreviewConfig(const std::string& config_path,
@@ -83,6 +84,7 @@ inline PreviewConfigInfo ReadPreviewConfig(const std::string& config_path,
         if (!rel.empty()) {
           const auto meta_path =
               std::filesystem::path(config_path).parent_path() / rel;
+          out.metadata_file = meta_path;
           std::ifstream mi(meta_path);
           if (!mi) {
             out.error = "Cannot read preview metadata: " + meta_path.string();

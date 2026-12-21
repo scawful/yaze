@@ -62,6 +62,8 @@ struct PixelIndexPlan {
   std::vector<size_t> source_targets;
   size_t physical_tiles = 0;
   size_t selected_pixels = 0;
+  // Includes unchanged targets in the review, even when no diff was needed.
+  std::map<uint16_t, zelda3::GfxSheetWindowWorld> worlds;
 };
 
 absl::StatusOr<PixelIndexPlan> PlanPixelIndexPermutation(

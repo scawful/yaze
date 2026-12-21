@@ -3,6 +3,7 @@
 #include "app/gui/core/ui_config.h"
 #include "util/i18n/tr.h"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 
@@ -381,6 +382,9 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
          on_toggle_grid);
   toggle(ICON_MD_PLACE, "Entities\nShow entrances, exits, items and sprites",
          "overworld.toggle_entities", are_entities_visible, on_toggle_entities);
+  if (in_menu) {
+    DrawEntityVisibilityControls(/*in_menu=*/true);
+  }
   toggle(ICON_MD_ALT_ROUTE,
          "Flight paths\nShow overworld flight trajectories and drag handles",
          nullptr, is_flight_paths_visible, on_toggle_flight_paths);
@@ -496,6 +500,183 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
          "overworld.center_map", on_center_map);
 }
 
+void OverworldToolbar::DrawEntityVisibilityControls(bool in_menu) {
+  const bool has_master = static_cast<bool>(on_toggle_entities);
+  const bool has_filters =
+      static_cast<bool>(get_entity_visibility && on_set_entity_visibility);
+  if (!has_master && !has_filters) {
+    return;
+  }
+
+  const bool entities_on = !are_entities_visible || are_entities_visible();
+  const OverworldEntityVisibility vis =
+      has_filters ? get_entity_visibility() : OverworldEntityVisibility::All();
+
+  const auto trigger_show_all = [&]() {
+    if (on_show_all_entities) {
+      on_show_all_entities();
+      return;
+    }
+    if (on_set_entity_visibility) {
+      auto all = OverworldEntityVisibility::All();
+      all.labels = vis.labels;
+      on_set_entity_visibility(all);
+    }
+    if (!entities_on && on_toggle_entities) {
+      on_toggle_entities();
+    }
+  };
+
+  if (in_menu) {
+    if (!has_filters) {
+      return;
+    }
+    if (ImGui::BeginMenu(ICON_MD_FILTER_LIST " Entity Types")) {
+      OverworldEntityVisibility next = vis;
+      bool changed = false;
+      changed |= ImGui::MenuItem(tr("Labels"), nullptr, &next.labels);
+      ImGui::Separator();
+      changed |= ImGui::MenuItem(ICON_MD_PEST_CONTROL_RODENT " Sprites",
+                                 nullptr, &next.sprites);
+      changed |= ImGui::MenuItem(ICON_MD_GRASS " Items", nullptr, &next.items);
+      changed |= ImGui::MenuItem(ICON_MD_DOOR_FRONT " Entrances", nullptr,
+                                 &next.entrances);
+      changed |=
+          ImGui::MenuItem(ICON_MD_CYCLONE " Holes", nullptr, &next.holes);
+      changed |=
+          ImGui::MenuItem(ICON_MD_DOOR_BACK " Exits", nullptr, &next.exits);
+      changed |= ImGui::MenuItem(ICON_MD_FLIGHT_TAKEOFF " Warps", nullptr,
+                                 &next.warps);
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Bird/flute fly locations and Lyra flight points");
+      }
+      if (changed) {
+        on_set_entity_visibility(next);
+      }
+      ImGui::Separator();
+      const bool all_shown = entities_on && vis.AllEnabled();
+      if (ImGui::MenuItem("Show All", nullptr, false, !all_shown)) {
+        trigger_show_all();
+      }
+      ImGui::EndMenu();
+    }
+    return;
+  }
+
+  const float small_gap = gui::ScaledPx(2.0f);
+  if (has_master) {
+    ImGui::SameLine(0, small_gap);
+    const char* eye_label = entities_on ? ICON_MD_VISIBILITY "##EntitiesEye"
+                                        : ICON_MD_VISIBILITY_OFF
+                                "##EntitiesEye";
+    if (gui::ToggleButton(eye_label, entities_on)) {
+      on_toggle_entities();
+    }
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "OverworldToolbar/toggle:EntitiesVisibility", "button",
+        ImGui::GetItemID());
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      std::string tip;
+      if (!entities_on) {
+        tip = WithHint(
+            "Entities: Hidden\nPer-type filters are preserved while hidden",
+            "overworld.toggle_entities");
+      } else if (!has_filters || vis.AllEnabled()) {
+        tip = WithHint("Entities: Visible (all types)",
+                       "overworld.toggle_entities");
+      } else {
+        const std::string base = absl::StrFormat(
+            "Entities: Visible (%d/%d types)", vis.EnabledCount(),
+            OverworldEntityVisibility::kTypeCount);
+        tip = WithHint(base.c_str(), "overworld.toggle_entities");
+      }
+      ImGui::SetTooltip("%s", tip.c_str());
+    }
+  }
+
+  if (!has_filters) {
+    return;
+  }
+
+  ImGui::SameLine(0, small_gap);
+  const bool filtered = !vis.AllEnabled();
+  if (gui::ToggleButton(ICON_MD_FILTER_LIST "##EntityTypeFilters", filtered)) {
+    ImGui::OpenPopup("EntityTypeVisibilityPopup");
+  }
+  gui::WidgetIdRegistry::Instance().RegisterWidget(
+      "OverworldToolbar/button:EntityTypeFilters", "button",
+      ImGui::GetItemID());
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        "Entity visibility filters (%d/%d shown)\n"
+        "Toggle Sprites, Items, Entrances, Holes, Exits, and Warps "
+        "independently",
+        vis.EnabledCount(), OverworldEntityVisibility::kTypeCount);
+  }
+
+  if (ImGui::BeginPopup("EntityTypeVisibilityPopup")) {
+    ImGui::TextDisabled("Entity Visibility");
+    if (has_master) {
+      bool master = entities_on;
+      if (ImGui::Checkbox("Show Entities##MasterEntities", &master)) {
+        on_toggle_entities();
+      }
+      gui::WidgetIdRegistry::Instance().RegisterWidget(
+          "OverworldToolbar/checkbox:MasterEntities", "checkbox",
+          ImGui::GetItemID());
+      if (!entities_on) {
+        ImGui::TextDisabled("Master off (filters preserved)");
+      }
+      ImGui::Separator();
+    }
+
+    OverworldEntityVisibility next = vis;
+    bool changed = false;
+    const auto filter_row = [&](const char* label, const char* widget_key,
+                                bool* flag, const char* tooltip = nullptr) {
+      if (ImGui::Checkbox(label, flag)) {
+        changed = true;
+      }
+      gui::WidgetIdRegistry::Instance().RegisterWidget(
+          std::string("OverworldToolbar/filter:") + widget_key, "checkbox",
+          ImGui::GetItemID());
+      if (tooltip && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", tooltip);
+      }
+    };
+    filter_row("Labels##EntityLabels", "labels", &next.labels,
+               "Show names on the map. Hover details stay available.");
+    ImGui::Separator();
+    filter_row(ICON_MD_PEST_CONTROL_RODENT " Sprites##EntityFilterSprites",
+               "sprites", &next.sprites);
+    filter_row(ICON_MD_GRASS " Items##EntityFilterItems", "items", &next.items);
+    filter_row(ICON_MD_DOOR_FRONT " Entrances##EntityFilterEntrances",
+               "entrances", &next.entrances);
+    filter_row(ICON_MD_CYCLONE " Holes##EntityFilterHoles", "holes",
+               &next.holes);
+    filter_row(ICON_MD_DOOR_BACK " Exits##EntityFilterExits", "exits",
+               &next.exits);
+    filter_row(ICON_MD_FLIGHT_TAKEOFF " Warps##EntityFilterWarps", "warps",
+               &next.warps, "Bird/flute fly locations and Lyra flight points");
+    if (changed) {
+      on_set_entity_visibility(next);
+    }
+
+    ImGui::Separator();
+    const bool all_shown = entities_on && vis.AllEnabled();
+    {
+      gui::DisabledScope all_disabled(all_shown);
+      if (ImGui::SmallButton("Show All##EntityFilterShowAll")) {
+        trigger_show_all();
+      }
+      gui::WidgetIdRegistry::Instance().RegisterWidget(
+          "OverworldToolbar/button:ShowAllEntities", "button",
+          ImGui::GetItemID());
+    }
+    ImGui::EndPopup();
+  }
+}
+
 void OverworldToolbar::Draw(int& current_world, int& current_map,
                             bool& current_map_lock, EditingMode& current_mode,
                             EntityEditMode& entity_edit_mode,
@@ -607,13 +788,13 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   }
   if (show_minish && (!tiny || editing_minish)) {
     ImGui::SameLine(0, gui::ScaledPx(2.0f));
-    if (gui::ToggleButton("MW", editing_minish) && !editing_minish &&
+    if (gui::ToggleButton("Minish", editing_minish) && !editing_minish &&
         on_open_minish)
       on_open_minish();
     gui::WidgetIdRegistry::Instance().RegisterWidget(
         "OverworldToolbar/world:minish", "button", ImGui::GetItemID());
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Minish World · Oracle project drafts $C0–$CF");
+      ImGui::SetTooltip("Minish World project terrain");
     if (editing_minish || (minish_active && minish_active()))
       return;
   }
@@ -780,8 +961,18 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     if (on_toggle_diagnostics_overlay) {
       diag_w = small_gap + button_width(ICON_MD_TROUBLESHOOT);
     }
+    float entity_vis_w = 0.0f;
+    if (on_toggle_entities) {
+      entity_vis_w +=
+          small_gap + std::max(button_width(ICON_MD_VISIBILITY),
+                               button_width(ICON_MD_VISIBILITY_OFF));
+    }
+    if (get_entity_visibility && on_set_entity_visibility) {
+      entity_vis_w += small_gap + button_width(ICON_MD_FILTER_LIST);
+    }
     return 3.0f * GroupSeparatorWidth() + drawing_width(compact_labels) +
            button_width(compact_labels ? ICON_MD_PLACE : entity_label) +
+           entity_vis_w +
            button_width(compact_labels ? ICON_MD_VISIBILITY : "View") +
            small_gap +
            button_width(compact_labels ? ICON_MD_WINDOW : "Windows") + diag_w;
@@ -809,7 +1000,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
           on_world_changed(world);
         }
       }
-      if (show_minish && ImGui::MenuItem("MW  Minish World") && on_open_minish)
+      if (show_minish && ImGui::MenuItem("Minish World") && on_open_minish)
         on_open_minish();
       ImGui::Separator();
     }
@@ -980,6 +1171,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
       ImGui::EndPopup();
     }
   }
+  DrawEntityVisibilityControls(/*in_menu=*/false);
 
   // Secondary display controls stay in a named menu, leaving space for tools.
   GroupSeparator();

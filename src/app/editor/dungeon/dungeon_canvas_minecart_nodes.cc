@@ -165,7 +165,7 @@ bool DungeonCanvasViewer::DrawMinecartNodePlacement(
                            {x, y, brush->size, brush->collision})
                            .status()
                      : PreviewMinecartNodePlacement(room, x, y, brush->node,
-                                                    panel->GetTracks())
+                                                    panel->GetBoundTracks())
                            .status();
     }
   }

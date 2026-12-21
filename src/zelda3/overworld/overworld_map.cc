@@ -1836,6 +1836,17 @@ OverworldMap::GraphicsCharacterSource OverworldMap::GraphicsSourceForCharacter(
     source.kind = Kind::kGraphicsPreview;
     return source;
   }
+  return BaseGraphicsSourceForCharacter(character);
+}
+
+OverworldMap::GraphicsCharacterSource
+OverworldMap::BaseGraphicsSourceForCharacter(int character) const {
+  using Kind = GraphicsCharacterSource::Kind;
+  GraphicsCharacterSource source;
+  if (character < 0 || character >= 0x400) {
+    return source;
+  }
+  source.slot = character / 64;
   if (game_data_ == nullptr) {
     return source;
   }

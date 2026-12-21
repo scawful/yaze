@@ -943,9 +943,10 @@ void LyraTerrainCanvas::DrawEdgeConnections(int map_id,
 
 void LyraTerrainCanvas::DrawEntities(const gui::CanvasRuntime& canvas,
                                      int world, int state,
-                                     const OverworldCanvasLayout& layout) {
+                                     const OverworldCanvasLayout& layout,
+                                     OverworldEntityVisibility visibility) {
   if (!document_ || !canvas.draw_list || !std::isfinite(canvas.scale) ||
-      canvas.scale <= 0) {
+      canvas.scale <= 0 || !visibility.AnyEnabled()) {
     return;
   }
 
@@ -963,7 +964,7 @@ void LyraTerrainCanvas::DrawEntities(const gui::CanvasRuntime& canvas,
   };
 
   const float marker_size = 16.0f * scale;
-  const bool draw_labels = ShouldRenderEntityLabels(scale);
+  const bool draw_labels = visibility.labels && ShouldRenderEntityLabels(scale);
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImU32 exit_fill = ImGui::GetColorU32(
       static_cast<ImVec4>(theme.warning.WithAlpha(180.0f / 255.0f)));
@@ -994,67 +995,76 @@ void LyraTerrainCanvas::DrawEntities(const gui::CanvasRuntime& canvas,
     const auto& map_auth = document_->authoring().maps[map_idx];
 
     // Exits (Distinct color: yellow / orange-yellow)
-    for (const auto& exit : map_auth.exits) {
-      const ImVec2 p_min = ToScreen(map_id, exit.x, exit.y);
-      const ImVec2 p_max(p_min.x + marker_size, p_min.y + marker_size);
-      draw->AddRectFilled(p_min, p_max, exit_fill);
-      draw->AddRect(p_min, p_max, marker_border);
-      if (draw_labels) {
-        draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), dark_label, "exit");
+    if (visibility.exits) {
+      for (const auto& exit : map_auth.exits) {
+        const ImVec2 p_min = ToScreen(map_id, exit.x, exit.y);
+        const ImVec2 p_max(p_min.x + marker_size, p_min.y + marker_size);
+        draw->AddRectFilled(p_min, p_max, exit_fill);
+        draw->AddRect(p_min, p_max, marker_border);
+        if (draw_labels) {
+          draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), dark_label, "exit");
+        }
       }
     }
 
     // Doors / Entrances (Distinct color: green)
-    for (const auto& door : map_auth.doors) {
-      const ImVec2 p_min = ToScreen(map_id, door.x, door.y);
-      const ImVec2 p_max(p_min.x + marker_size, p_min.y + marker_size);
-      draw->AddRectFilled(p_min, p_max, entrance_fill);
-      draw->AddRect(p_min, p_max, marker_border);
-      if (draw_labels) {
-        draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), dark_label, "entrance");
+    if (visibility.entrances) {
+      for (const auto& door : map_auth.doors) {
+        const ImVec2 p_min = ToScreen(map_id, door.x, door.y);
+        const ImVec2 p_max(p_min.x + marker_size, p_min.y + marker_size);
+        draw->AddRectFilled(p_min, p_max, entrance_fill);
+        draw->AddRect(p_min, p_max, marker_border);
+        if (draw_labels) {
+          draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), dark_label,
+                        "entrance");
+        }
       }
     }
 
     // Sprites matching current state (Distinct color: red / magenta)
-    for (const auto& sprite : map_auth.sprites) {
-      if (sprite.state != state) {
-        continue;
-      }
-      DrawSpritePreview(canvas, map_id, sprite, layout);
-      const ImVec2 p_min = ToScreen(map_id, sprite.x, sprite.y);
-      const ImVec2 p_max(p_min.x + marker_size, p_min.y + marker_size);
+    if (visibility.sprites) {
+      for (const auto& sprite : map_auth.sprites) {
+        if (sprite.state != state) {
+          continue;
+        }
+        DrawSpritePreview(canvas, map_id, sprite, layout);
+        const ImVec2 p_min = ToScreen(map_id, sprite.x, sprite.y);
+        const ImVec2 p_max(p_min.x + marker_size, p_min.y + marker_size);
 
-      draw->AddRect(p_min, p_max, marker_border);
-      if (draw_labels) {
-        draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), light_label, "S");
+        draw->AddRect(p_min, p_max, marker_border);
+        if (draw_labels) {
+          draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), light_label, "S");
+        }
       }
     }
   }
 
   // Flight points matching world in Single mode, or all worlds in Unified.
-  for (const auto& flight : document_->authoring().flight_points) {
-    if (layout.IsSingleWorld() &&
-        OverworldCanvasLayout::WorldForMap(flight.map_id) != world) {
-      continue;
-    }
-    const ImVec2 p_min = ToScreen(flight.map_id, flight.x, flight.y);
-    const ImVec2 p_max(p_min.x + marker_size, p_min.y + marker_size);
-    draw->AddRectFilled(p_min, p_max, flight_fill);
-    draw->AddRect(p_min, p_max, marker_border);
-    if (draw_labels) {
-      draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), dark_label, "flight");
+  if (visibility.warps) {
+    for (const auto& flight : document_->authoring().flight_points) {
+      if (layout.IsSingleWorld() &&
+          OverworldCanvasLayout::WorldForMap(flight.map_id) != world) {
+        continue;
+      }
+      const ImVec2 p_min = ToScreen(flight.map_id, flight.x, flight.y);
+      const ImVec2 p_max(p_min.x + marker_size, p_min.y + marker_size);
+      draw->AddRectFilled(p_min, p_max, flight_fill);
+      draw->AddRect(p_min, p_max, marker_border);
+      if (draw_labels) {
+        draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), dark_label, "flight");
+      }
     }
   }
 }
 
-void LyraTerrainCanvas::HandleEntityInput(const gui::CanvasRuntime& canvas,
-                                          int world,
-                                          zelda3::Overworld& overworld,
-                                          UndoManager& history,
-                                          const OverworldCanvasLayout& layout) {
+void LyraTerrainCanvas::HandleEntityInput(
+    const gui::CanvasRuntime& canvas, int world, zelda3::Overworld& overworld,
+    UndoManager& history, const OverworldCanvasLayout& layout,
+    OverworldEntityVisibility visibility) {
   if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
     placement_kind_ = 0;
   }
+  CancelHiddenEntityPlacement(visibility);
 
   if (placement_kind_ == 0 || !canvas.hovered || !document_) {
     return;

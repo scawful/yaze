@@ -483,6 +483,9 @@ struct YazeProject {
   // when a code folder is bound, or `overworld_scratch_sets.json` beside the
   // project file.
   std::string overworld_scratch;
+  // Read-only companion pattern books. Protect their Tile16 references
+  // without adding pages to the editable scratch workspace.
+  std::vector<std::string> overworld_reference_books;
   // Optional project-scoped overworld flight-path spot data JSON ([files]
   // overworld_flight_paths). When empty, OverworldFlightPathsPath() checks
   // `<code_folder>/Data/overworld/magic_bean_spots.json` if present.

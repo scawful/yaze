@@ -2,6 +2,7 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <string_view>
 
@@ -103,6 +104,30 @@ ImVec4 WithAlpha(ImVec4 color, float alpha) {
   return color;
 }
 
+std::string TrimAsciiWhitespace(std::string_view text) {
+  size_t start = 0;
+  while (start < text.size() &&
+         std::isspace(static_cast<unsigned char>(text[start])) != 0) {
+    ++start;
+  }
+  size_t end = text.size();
+  while (end > start &&
+         std::isspace(static_cast<unsigned char>(text[end - 1])) != 0) {
+    --end;
+  }
+  return std::string(text.substr(start, end - start));
+}
+
+std::string FoldAsciiLower(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  for (char ch : text) {
+    out.push_back(
+        static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+  }
+  return out;
+}
+
 }  // namespace
 
 void DungeonRoomSelector::Draw() {
@@ -138,6 +163,7 @@ DungeonRoomSelector::ComputeRoomLabelCacheKey() const {
     h = MixLabelBucket(h, project_->resource_labels,
                        zelda3::kRoomOverrideLabelType);
     h = MixLabelBucket(h, project_->resource_labels, "room");
+    h = MixLabelBucket(h, project_->resource_labels, kRoomGroupLabelType);
     h = MixLabelBucket(h, project_->resource_labels,
                        dungeon_project_labels::kDungeonGroupLabelType);
     h = MixLabelBucket(h, project_->resource_labels,
@@ -189,14 +215,156 @@ const std::string& DungeonRoomSelector::GetCachedRoomLabel(int room_id) const {
   return kEmptyLabel;
 }
 
+bool DungeonRoomSelector::RoomGroupSortKey::operator<(
+    const RoomGroupSortKey& other) const {
+  if (tier != other.tier) {
+    return static_cast<uint8_t>(tier) < static_cast<uint8_t>(other.tier);
+  }
+  if (numeric_order != other.numeric_order) {
+    return numeric_order < other.numeric_order;
+  }
+  if (folded_name != other.folded_name) {
+    return folded_name < other.folded_name;
+  }
+  return raw_name < other.raw_name;
+}
+
+uint64_t DungeonRoomSelector::ComputeLoadedRoomBlocksetHash() const {
+  uint64_t hash = kFnvOffsetBasis;
+  if (rooms_ == nullptr) {
+    return MixHashValue(hash, size_t{0});
+  }
+  const size_t count = rooms_->size();
+  hash = MixHashValue(hash, count);
+  for (size_t i = 0; i < count; ++i) {
+    if (const auto* loaded = rooms_->GetIfLoaded(static_cast<int>(i))) {
+      hash = MixHashValue(hash, i);
+      hash = MixHashValue(hash, loaded->blockset());
+    }
+  }
+  return hash;
+}
+
+std::optional<std::string> DungeonRoomSelector::FindProjectRoomGroup(
+    int room_id) const {
+  if (project_ == nullptr || room_id < 0) {
+    return std::nullopt;
+  }
+  const auto type_it = project_->resource_labels.find(kRoomGroupLabelType);
+  if (type_it == project_->resource_labels.end()) {
+    return std::nullopt;
+  }
+  const auto room_it = type_it->second.find(std::to_string(room_id));
+  if (room_it == type_it->second.end()) {
+    return std::nullopt;
+  }
+  std::string trimmed = TrimAsciiWhitespace(room_it->second);
+  if (trimmed.empty()) {
+    return std::nullopt;
+  }
+  return trimmed;
+}
+
+DungeonRoomSelector::ResolvedRoomGroup DungeonRoomSelector::ResolveRoomGroup(
+    int room_id, ImU32 fallback_accent_color) const {
+  ResolvedRoomGroup resolved;
+  resolved.accent_color = fallback_accent_color;
+
+  size_t dungeon_index = 0;
+  if (const auto* dungeon = dungeon_project_labels::FindDungeonForRoom(
+          project_, room_id, &dungeon_index)) {
+    resolved.sort_key.tier = RoomGroupTier::kRegisteredDungeon;
+    resolved.sort_key.numeric_order = static_cast<int>(dungeon_index);
+    resolved.state_key = absl::StrFormat("dungeon_%zu", dungeon_index);
+    resolved.storage_key =
+        dungeon_project_labels::FormatDungeonGroupStorageKey(*dungeon);
+    resolved.name =
+        dungeon_project_labels::GetDungeonGroupLabel(project_, *dungeon);
+    resolved.is_dungeon_group = true;
+    resolved.accent_color = dungeon_project_labels::GetDungeonGroupColor(
+        project_, *dungeon, dungeon_index);
+    resolved.has_custom_color = dungeon_project_labels::FindGroupColorOverride(
+                                    project_, resolved.storage_key)
+                                    .has_value();
+    return resolved;
+  }
+
+  if (const auto raw_group = FindProjectRoomGroup(room_id);
+      raw_group.has_value()) {
+    resolved.storage_key = "room_group:" + *raw_group;
+    resolved.state_key = resolved.storage_key;
+    resolved.name = dungeon_project_labels::FindDungeonGroupOverride(
+        project_, resolved.storage_key);
+    if (resolved.name.empty()) {
+      resolved.name = *raw_group;
+    }
+    resolved.sort_key.tier = RoomGroupTier::kProjectRoomGroup;
+    resolved.sort_key.numeric_order = 0;
+    resolved.sort_key.folded_name = FoldAsciiLower(resolved.name);
+    resolved.sort_key.raw_name = *raw_group;
+    resolved.is_room_group = true;
+    if (const auto custom = dungeon_project_labels::FindGroupColorOverride(
+            project_, resolved.storage_key);
+        custom.has_value()) {
+      resolved.accent_color = *custom;
+      resolved.has_custom_color = true;
+    }
+    return resolved;
+  }
+
+  if (rooms_ != nullptr && room_id >= 0 &&
+      room_id < static_cast<int>(rooms_->size())) {
+    if (const auto* loaded_room = rooms_->GetIfLoaded(room_id)) {
+      const uint8_t blockset = loaded_room->blockset();
+      resolved.sort_key.tier = RoomGroupTier::kBlockset;
+      resolved.sort_key.numeric_order = static_cast<int>(blockset);
+      resolved.storage_key =
+          dungeon_project_labels::FormatBlocksetGroupStorageKey(blockset);
+      resolved.state_key = resolved.storage_key;
+      resolved.name = GetBlocksetGroupName(blockset);
+      if (const auto custom = dungeon_project_labels::FindGroupColorOverride(
+              project_, resolved.storage_key);
+          custom.has_value()) {
+        resolved.accent_color = *custom;
+        resolved.has_custom_color = true;
+      }
+      return resolved;
+    }
+  }
+
+  resolved.sort_key.tier = RoomGroupTier::kUnloaded;
+  resolved.sort_key.numeric_order = 255;
+  resolved.storage_key = "blockset_FF";
+  resolved.state_key = resolved.storage_key;
+  resolved.name = "Unloaded";
+  if (const auto custom = dungeon_project_labels::FindGroupColorOverride(
+          project_, resolved.storage_key);
+      custom.has_value()) {
+    resolved.accent_color = *custom;
+    resolved.has_custom_color = true;
+  }
+  return resolved;
+}
+
 void DungeonRoomSelector::RebuildRoomFilterCache() {
   EnsureRoomLabelCache();
   filtered_room_indices_.clear();
   const int room_count = static_cast<int>(cached_room_labels_.size());
   filtered_room_indices_.reserve(room_count);
 
+  if (!room_filter_.IsActive()) {
+    for (int i = 0; i < room_count; ++i) {
+      filtered_room_indices_.push_back(i);
+    }
+    ++room_filter_cache_rebuilds_;
+    return;
+  }
+
   for (int i = 0; i < room_count; ++i) {
-    if (room_filter_.PassFilter(cached_room_labels_[i].c_str())) {
+    const ResolvedRoomGroup group = ResolveRoomGroup(i);
+    const std::string filter_haystack = absl::StrFormat(
+        "%03X 0x%03X %s %s", i, i, cached_room_labels_[i], group.name);
+    if (room_filter_.PassFilter(filter_haystack.c_str())) {
       filtered_room_indices_.push_back(i);
     }
   }
@@ -246,7 +414,7 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
     ImGui::SetKeyboardFocusHere();
     focus_room_filter_ = false;
   }
-  room_filter_.DrawWithHint("##RoomFilter", tr("Filter room name..."));
+  room_filter_.DrawWithHint("##RoomFilter", tr("Filter room, group, or ID..."));
   if (has_room_filter && ImGui::IsItemActive() &&
       ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
     room_filter_.Clear();
@@ -290,9 +458,14 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
 
   const bool labels_rebuilt = EnsureRoomLabelCache();
   const std::string_view current_filter(room_filter_.InputBuf);
+  const uint64_t group_state_hash =
+      room_filter_.IsActive() ? ComputeLoadedRoomBlocksetHash() : 0;
   if (labels_rebuilt || room_filter_cache_dirty_ ||
-      current_filter != last_room_filter_) {
+      current_filter != last_room_filter_ ||
+      (room_filter_.IsActive() &&
+       group_state_hash != last_filter_group_state_hash_)) {
     last_room_filter_.assign(current_filter);
+    last_filter_group_state_hash_ = group_state_hash;
     room_filter_cache_dirty_ = false;
     RebuildRoomFilterCache();
   }
@@ -946,58 +1119,32 @@ void DungeonRoomSelector::DrawGroupedRoomList(
       ImGui::ColorConvertFloat4ToU32(theme.text_secondary);
 
   struct GroupInfo {
+    RoomGroupTier tier = RoomGroupTier::kUnloaded;
+    std::string state_key;
     std::string name;
     std::string storage_key;
     bool is_dungeon_group = false;
+    bool is_room_group = false;
     ImU32 accent_color = 0;
     bool has_custom_color = false;
     std::vector<int> room_ids;
   };
-  std::map<int, GroupInfo> groups;
+  std::map<RoomGroupSortKey, GroupInfo> groups;
 
   for (int room_id : filtered_room_indices_) {
-    int key = 255;  // Unknown/unloaded
-    std::string group_name = "Unloaded";
-    std::string storage_key = "blockset_FF";
-    bool is_dungeon_group = false;
-    ImU32 accent_color = muted_category_color;
-    bool has_custom_color = false;
-
-    if (rooms_ && room_id >= 0 && room_id < static_cast<int>(rooms_->size())) {
-      size_t dungeon_index = 0;
-      if (const auto* dungeon = dungeon_project_labels::FindDungeonForRoom(
-              project_, room_id, &dungeon_index)) {
-        key = -static_cast<int>(dungeon_index) - 1;
-        is_dungeon_group = true;
-        storage_key =
-            dungeon_project_labels::FormatDungeonGroupStorageKey(*dungeon);
-        group_name =
-            dungeon_project_labels::GetDungeonGroupLabel(project_, *dungeon);
-        accent_color = dungeon_project_labels::GetDungeonGroupColor(
-            project_, *dungeon, dungeon_index);
-        has_custom_color = dungeon_project_labels::FindGroupColorOverride(
-                               project_, storage_key)
-                               .has_value();
-      } else if (auto* loaded_room = rooms_->GetIfLoaded(room_id)) {
-        const uint8_t blockset = loaded_room->blockset();
-        key = blockset;
-        group_name = GetBlocksetGroupName(blockset);
-        storage_key =
-            dungeon_project_labels::FormatBlocksetGroupStorageKey(blockset);
-        if (const auto custom = dungeon_project_labels::FindGroupColorOverride(
-                project_, storage_key);
-            custom.has_value()) {
-          accent_color = *custom;
-          has_custom_color = true;
-        }
-      }
+    const ResolvedRoomGroup resolved =
+        ResolveRoomGroup(room_id, muted_category_color);
+    auto& g = groups[resolved.sort_key];
+    if (g.room_ids.empty()) {
+      g.tier = resolved.sort_key.tier;
+      g.state_key = resolved.state_key;
+      g.name = resolved.name;
+      g.storage_key = resolved.storage_key;
+      g.is_dungeon_group = resolved.is_dungeon_group;
+      g.is_room_group = resolved.is_room_group;
+      g.accent_color = resolved.accent_color;
+      g.has_custom_color = resolved.has_custom_color;
     }
-    auto& g = groups[key];
-    g.name = group_name;
-    g.storage_key = storage_key;
-    g.is_dungeon_group = is_dungeon_group;
-    g.accent_color = accent_color;
-    g.has_custom_color = has_custom_color;
     g.room_ids.push_back(room_id);
   }
 
@@ -1010,18 +1157,21 @@ void DungeonRoomSelector::DrawGroupedRoomList(
     const int expand_request = group_expand_all_request_;
     group_expand_all_request_ = 0;
 
-    for (auto& [key, group] : groups) {
+    for (auto& [sort_key, group] : groups) {
       const char* group_icon =
           group.is_dungeon_group
               ? ICON_MD_CASTLE
-              : (key == 255 ? ICON_MD_CLOUD_OFF : ICON_MD_FOLDER_OPEN);
+              : (group.is_room_group ? ICON_MD_FOLDER
+                                     : (group.tier == RoomGroupTier::kUnloaded
+                                            ? ICON_MD_CLOUD_OFF
+                                            : ICON_MD_FOLDER_OPEN));
       const std::string header =
-          absl::StrFormat("  %s %s (%zu)##grp%d", group_icon, group.name,
-                          group.room_ids.size(), key);
+          absl::StrFormat("  %s %s (%zu)##grp_%s", group_icon, group.name,
+                          group.room_ids.size(), group.state_key);
 
       if (expand_request != 0) {
         ImGui::SetNextItemOpen(expand_request > 0, ImGuiCond_Always);
-      } else if (const auto it = group_open_override_.find(key);
+      } else if (const auto it = group_open_override_.find(group.state_key);
                  it != group_open_override_.end()) {
         ImGui::SetNextItemOpen(it->second, ImGuiCond_Always);
         group_open_override_.erase(it);
@@ -1061,7 +1211,8 @@ void DungeonRoomSelector::DrawGroupedRoomList(
       {
         gui::AutoWidgetScope scope("Dungeon/RoomSelector");
         gui::AutoRegisterLastItem("collapsing_header",
-                                  absl::StrFormat("group_%d", key), group.name);
+                                  absl::StrFormat("group_%s", group.state_key),
+                                  group.name);
       }
 
       // Draw crisp matrix color accent bar & swatch badge for dungeon groups
@@ -1086,8 +1237,10 @@ void DungeonRoomSelector::DrawGroupedRoomList(
         }
       }
 
-      // Right-click context menu on dungeon group / blockset category header.
-      const std::string hdr_ctx_id = absl::StrFormat("##GroupHdrCtx_%d", key);
+      // Right-click context menu on dungeon group / room group / blockset
+      // category header.
+      const std::string hdr_ctx_id =
+          absl::StrFormat("##GroupHdrCtx_%s", group.state_key);
       if (ImGui::BeginPopupContextItem(hdr_ctx_id.c_str())) {
         if (!group.room_ids.empty() &&
             ImGui::MenuItem(ICON_MD_LOGIN " Open First Room")) {
@@ -1099,8 +1252,8 @@ void DungeonRoomSelector::DrawGroupedRoomList(
             room_selected_callback_(first_room);
           }
         }
-        if (group.is_dungeon_group && group_label_edit_callback_ &&
-            project_ != nullptr) {
+        if ((group.is_dungeon_group || group.is_room_group) &&
+            group_label_edit_callback_ && project_ != nullptr) {
           if (ImGui::MenuItem(ICON_MD_EDIT " Rename Group...")) {
             pending_group_rename_key_ = group.storage_key;
             snprintf(group_rename_buffer_, sizeof(group_rename_buffer_), "%s",
@@ -1184,7 +1337,7 @@ void DungeonRoomSelector::DrawGroupedRoomList(
         ImGui::Separator();
         if (ImGui::MenuItem(open ? ICON_MD_UNFOLD_LESS " Collapse Group"
                                  : ICON_MD_UNFOLD_MORE " Expand Group")) {
-          group_open_override_[key] = !open;
+          group_open_override_[group.state_key] = !open;
         }
         if (ImGui::MenuItem(ICON_MD_UNFOLD_MORE " Expand All Groups")) {
           group_expand_all_request_ = 1;

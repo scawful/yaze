@@ -47,6 +47,24 @@ bool ShouldRenderEntityLabels(float scale) {
   return std::isfinite(scale) && scale >= kOverworldEntityLabelMinScale;
 }
 
+ImVec4 ApplyEntityMarkerOpacity(ImVec4 color, bool hovered, bool selected) {
+  if (hovered || selected || !std::isfinite(color.w)) {
+    return color;
+  }
+  color.w = std::clamp(color.w * kOverworldEntityIdleOpacity, 0.0f, 1.0f);
+  return color;
+}
+
+int ApplyEntityGlyphAlpha(int base_alpha, bool hovered, bool selected) {
+  const int clamped = std::clamp(base_alpha, 0, 255);
+  if (hovered || selected) {
+    return clamped;
+  }
+  return std::clamp(static_cast<int>(std::lround(static_cast<float>(clamped) *
+                                                 kOverworldEntityIdleOpacity)),
+                    0, 255);
+}
+
 namespace {
 ImVec4 MarkerColor(EntityType type, bool is_hole = false) {
   return EntityMarkerColor(gui::ThemeManager::Get().GetCurrentTheme(), type,
@@ -111,25 +129,48 @@ void DrawDashedScreenLine(ImDrawList* draw_list, ImVec2 p0, ImVec2 p1,
 
 void OverworldEntityRenderer::DrawEntrancesForWorld(
     const gui::CanvasRuntime& rt, int world) {
-  const bool draw_labels = ShouldRenderEntityLabels(rt.scale);
-  for (auto& each : overworld_->entrances()) {
-    if (OverworldCanvasLayout::WorldForMap(each.map_id_) == world &&
-        !each.deleted) {
-      gui::DrawRect(rt, each.x_, each.y_, 16, 16,
-                    MarkerColor(EntityType::kEntrance, each.is_hole_));
-      if (IsMouseHoveringOverEntity(each, rt)) {
-        hovered_entity_ = &each;
+  if (!entity_visibility_.entrances && !entity_visibility_.holes) {
+    return;
+  }
+  const bool draw_labels =
+      entity_visibility_.labels && ShouldRenderEntityLabels(rt.scale);
+  auto draw = [&](auto& records) {
+    for (auto& each : records) {
+      const bool record_visible = each.is_hole_ ? entity_visibility_.holes
+                                                : entity_visibility_.entrances;
+      if (!record_visible) {
+        continue;
       }
-      if (draw_labels) {
-        gui::DrawText(rt, OverworldEntranceDisplayName(each.entrance_id_),
-                      each.x_, each.y_);
+      if (OverworldCanvasLayout::WorldForMap(each.map_id_) == world &&
+          !each.deleted) {
+        const bool is_hit = IsMouseHoveringOverEntity(each, rt);
+        if (is_hit) {
+          RecordHit(&each);
+        }
+        const bool is_hovered = rt.hovered && is_hit;
+        const bool is_selected = IsEntitySelected(&each);
+        gui::DrawRect(rt, each.x_, each.y_, 16, 16,
+                      ApplyEntityMarkerOpacity(
+                          MarkerColor(EntityType::kEntrance, each.is_hole_),
+                          is_hovered, is_selected));
+        if (draw_labels) {
+          gui::DrawText(rt, OverworldEntranceDisplayName(each.entrance_id_),
+                        each.x_, each.y_);
+        }
       }
     }
-  }
+  };
+  draw(overworld_->entrances());
+  if (!overworld_->holes_merged_with_entrances())
+    draw(overworld_->holes());
 }
 
 void OverworldEntityRenderer::DrawExitsForWorld(const gui::CanvasRuntime& rt,
                                                 int world) {
+  if (!entity_visibility_.exits) {
+    ClearDoorOverlayDrag();
+    return;
+  }
   if (ImGui::GetCurrentContext() &&
       !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     door_overlay_drag_candidate_ = false;
@@ -137,18 +178,22 @@ void OverworldEntityRenderer::DrawExitsForWorld(const gui::CanvasRuntime& rt,
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const bool allow_door_interaction =
       canvas_ && canvas_->usage_mode() == gui::CanvasUsage::kEntityManipulation;
-  const bool draw_labels = ShouldRenderEntityLabels(rt.scale);
+  const bool draw_labels =
+      entity_visibility_.labels && ShouldRenderEntityLabels(rt.scale);
   int i = 0;
   for (auto& each : *overworld_->mutable_exits()) {
     if (OverworldCanvasLayout::WorldForMap(each.map_id_) == world &&
         !each.deleted_) {
       each.entity_id_ = i;
-      gui::DrawRect(rt, each.x_, each.y_, 16, 16,
-                    MarkerColor(EntityType::kExit));
       const bool hovering_exit = IsMouseHoveringOverEntity(each, rt);
       if (hovering_exit) {
-        hovered_entity_ = &each;
+        RecordHit(&each);
       }
+      const bool exit_hovered = rt.hovered && hovering_exit;
+      const bool exit_selected = IsEntitySelected(&each);
+      gui::DrawRect(rt, each.x_, each.y_, 16, 16,
+                    ApplyEntityMarkerOpacity(MarkerColor(EntityType::kExit),
+                                             exit_hovered, exit_selected));
 
       const auto base_geom = zelda3::DecodeExitDoorOverlay(each, overworld_);
       if (base_geom.has_door()) {
@@ -184,8 +229,25 @@ void OverworldEntityRenderer::DrawExitsForWorld(const gui::CanvasRuntime& rt,
                         static_cast<float>(draw_geom.height_px) * 0.5f) *
                            rt.scale);
 
+        // Entities draw before the canvas commits the released drag. Keep
+        // the source proxy and row intact even when another door is under
+        // the pointer in this frame (including a second world or pane).
+        const bool hovering_door =
+            !door_overlay_drag_candidate_ && rt.hovered &&
+            !(ImGui::GetCurrentContext() &&
+              ImGui::IsMouseReleased(ImGuiMouseButton_Left)) &&
+            IsPointInWorldRect(rt, draw_geom.world_x, draw_geom.world_y,
+                               draw_geom.width_px, draw_geom.height_px);
+        const bool door_selected =
+            exit_selected ||
+            (IsEntitySelected(&door_overlay_proxy_) &&
+             static_cast<size_t>(i) == door_overlay_exit_index_);
+
         ImVec4 door_fill = static_cast<ImVec4>(theme.warning);
         door_fill.w = 0.28f;
+        door_fill =
+            ApplyEntityMarkerOpacity(door_fill, hovering_door || exit_hovered,
+                                     is_dragging_this_door || door_selected);
         ImVec4 door_line = static_cast<ImVec4>(theme.warning);
         door_line.w = 0.92f;
         const ImU32 door_line_u32 = ImGui::ColorConvertFloat4ToU32(door_line);
@@ -218,15 +280,6 @@ void OverworldEntityRenderer::DrawExitsForWorld(const gui::CanvasRuntime& rt,
                         draw_geom.world_y + draw_geom.height_px + 2);
         }
 
-        // Entities draw before the canvas commits the released drag. Keep
-        // the source proxy and row intact even when another door is under
-        // the pointer in this frame (including a second world or pane).
-        const bool hovering_door =
-            !door_overlay_drag_candidate_ && rt.hovered &&
-            !(ImGui::GetCurrentContext() &&
-              ImGui::IsMouseReleased(ImGuiMouseButton_Left)) &&
-            IsPointInWorldRect(rt, draw_geom.world_x, draw_geom.world_y,
-                               draw_geom.width_px, draw_geom.height_px);
         const bool shift_held =
             ImGui::GetCurrentContext() && ImGui::GetIO().KeyShift;
         if (hovering_door && (!hovering_exit || shift_held)) {
@@ -238,6 +291,7 @@ void OverworldEntityRenderer::DrawExitsForWorld(const gui::CanvasRuntime& rt,
           door_overlay_start_pos_ =
               ImVec2(static_cast<float>(base_geom.world_x),
                      static_cast<float>(base_geom.world_y));
+          RecordHit(&each);
           hovered_entity_ = &door_overlay_proxy_;
           if (allow_door_interaction && ImGui::GetCurrentContext() &&
               ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
@@ -260,15 +314,23 @@ void OverworldEntityRenderer::DrawExitsForWorld(const gui::CanvasRuntime& rt,
 
 void OverworldEntityRenderer::DrawItemsForWorld(const gui::CanvasRuntime& rt,
                                                 int world) {
-  const bool draw_labels = ShouldRenderEntityLabels(rt.scale);
+  if (!entity_visibility_.items) {
+    return;
+  }
+  const bool draw_labels =
+      entity_visibility_.labels && ShouldRenderEntityLabels(rt.scale);
   for (auto& item : *overworld_->mutable_all_items()) {
     if (OverworldCanvasLayout::WorldForMap(item.room_map_id_) == world &&
         !item.deleted) {
-      gui::DrawRect(rt, item.x_, item.y_, 16, 16,
-                    MarkerColor(EntityType::kItem));
-      if (IsMouseHoveringOverEntity(item, rt)) {
-        hovered_entity_ = &item;
+      const bool is_hit = IsMouseHoveringOverEntity(item, rt);
+      if (is_hit) {
+        RecordHit(&item);
       }
+      const bool is_hovered = rt.hovered && is_hit;
+      const bool is_selected = IsEntitySelected(&item);
+      gui::DrawRect(rt, item.x_, item.y_, 16, 16,
+                    ApplyEntityMarkerOpacity(MarkerColor(EntityType::kItem),
+                                             is_hovered, is_selected));
       if (draw_labels) {
         std::string item_name;
         if (item.id_ < zelda3::kSecretItemNames.size()) {
@@ -305,7 +367,7 @@ OverworldEntityRenderer::PreviewForMap(const zelda3::OverworldMap& map,
 namespace {
 void DrawPlacement(ImDrawList* draw, ImVec2 origin, float scale,
                    const zelda3::OverworldMap* map, int phase, uint8_t id,
-                   float x, float y) {
+                   float x, float y, int alpha = 255) {
   if (!draw || !map || scale <= 0.f)
     return;
   const ImVec2 anchor(origin.x + x * scale, origin.y + y * scale);
@@ -317,8 +379,12 @@ void DrawPlacement(ImDrawList* draw, ImVec2 origin, float scale,
     return;
 
   // Preserve placement parity for alternate palettes (e.g. $A7).
-  const auto preview = OverworldEntityRenderer::PreviewForMap(
+  auto preview = OverworldEntityRenderer::PreviewForMap(
       *map, phase, id, static_cast<int>(x / 16.f) & 0x3F);
+  if (alpha < 255) {
+    for (auto& color : preview.colors)
+      color.a = static_cast<uint8_t>(color.a * alpha / 255);
+  }
   const auto& image = preview.image;
   if (image.status != zelda3::SpritePreviewStatus::kOk)
     return;
@@ -336,7 +402,11 @@ void OverworldEntityRenderer::DrawSpritesForWorld(const gui::CanvasRuntime& rt,
                                                   int world, int game_state) {
   const ImVec2 origin(rt.canvas_p0.x + rt.scrolling.x,
                       rt.canvas_p0.y + rt.scrolling.y);
-  const bool draw_labels = ShouldRenderEntityLabels(rt.scale);
+  if (!entity_visibility_.sprites) {
+    return;
+  }
+  const bool draw_labels =
+      entity_visibility_.labels && ShouldRenderEntityLabels(rt.scale);
   auto& records = *overworld_->mutable_sprites(game_state);
   auto ghost = character_preview.lock();
   const bool preview =
@@ -350,16 +420,32 @@ void OverworldEntityRenderer::DrawSpritesForWorld(const gui::CanvasRuntime& rt,
       int sprite_x = sprite.x_;
       int sprite_y = sprite.y_;
 
+      const bool is_hit = IsMouseHoveringOverEntity(sprite, rt);
+      if (is_hit) {
+        RecordHit(&sprite);
+      }
+      const bool is_hovered = rt.hovered && is_hit;
+      const bool is_selected = IsEntitySelected(&sprite);
+
       gui::DrawRect(rt, sprite_x, sprite_y, 16, 16,
-                    MarkerColor(EntityType::kSprite));
-      if (IsMouseHoveringOverEntity(sprite, rt)) {
-        hovered_entity_ = &sprite;
+                    ApplyEntityMarkerOpacity(MarkerColor(EntityType::kSprite),
+                                             is_hovered, is_selected));
+
+      if (sprite_invalid_fn && sprite_invalid_fn(sprite, game_state)) {
+        // Sheets not loaded on this sprite's own parent map: red outline.
+        gui::DrawOutline(rt, sprite_x - 1, sprite_y - 1, 18, 18,
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         IM_COL32(235, 70, 60, 255));
+        if (draw_labels) {
+          gui::DrawText(rt, "!", sprite_x + 2, sprite_y - 12);
+        }
       }
 
       if (core::FeatureFlags::get().overworld.kDrawOverworldSprites) {
         DrawPlacement(rt.draw_list, origin, rt.scale,
                       overworld_->overworld_map(sprite.map_id()), game_state,
-                      sprite.id(), sprite_x, sprite_y);
+                      sprite.id(), sprite_x, sprite_y,
+                      ApplyEntityGlyphAlpha(255, is_hovered, is_selected));
       }
 
       if (draw_labels) {
@@ -388,7 +474,7 @@ void OverworldEntityRenderer::DrawEntrances(const gui::CanvasRuntime& rt,
 void OverworldEntityRenderer::DrawExits(const gui::CanvasRuntime& rt,
                                         int current_world) {
   // Reset hover state at the start of entity rendering (DrawExits is called first)
-  hovered_entity_ = nullptr;
+  ResetHoveredEntity();
   DrawExitsForWorld(rt, current_world);
 }
 
@@ -407,7 +493,7 @@ void OverworldEntityRenderer::DrawAllEntities(
     int current_world, int game_state) {
   if (!layout.IsUnified()) {
     if (layout.IsSplitView()) {
-      hovered_entity_ = nullptr;
+      ResetHoveredEntity();
       DrawExitsForWorld(rt, current_world);
       DrawEntrancesForWorld(rt, current_world);
       DrawItemsForWorld(rt, current_world);
@@ -423,7 +509,7 @@ void OverworldEntityRenderer::DrawAllEntities(
     return;
   }
 
-  hovered_entity_ = nullptr;
+  ResetHoveredEntity();
   for (int world = 0; world < kOverworldWorldCount; ++world) {
     if (!layout.IsWorldVisible(world)) {
       continue;
@@ -467,17 +553,31 @@ void OverworldEntityRenderer::DrawEntrances(ImVec2 canvas_p0, ImVec2 scrolling,
                                             int current_world,
                                             int current_mode) {
   // Don't reset hovered_entity_ here - DrawExits resets it (called first)
+  if (!entity_visibility_.entrances && !entity_visibility_.holes) {
+    return;
+  }
   float scale = canvas_->global_scale();
-  const bool draw_labels = ShouldRenderEntityLabels(scale);
+  const bool draw_labels =
+      entity_visibility_.labels && ShouldRenderEntityLabels(scale);
   int i = 0;
   for (auto& each : overworld_->entrances()) {
-    if (OverworldCanvasLayout::WorldForMap(each.map_id_) == current_world &&
+    const bool record_visible =
+        each.is_hole_ ? entity_visibility_.holes : entity_visibility_.entrances;
+    if (record_visible &&
+        OverworldCanvasLayout::WorldForMap(each.map_id_) == current_world &&
         !each.deleted) {
-      canvas_->DrawRect(each.x_, each.y_, 16, 16,
-                        MarkerColor(EntityType::kEntrance, each.is_hole_));
-      if (IsMouseHoveringOverEntity(each, canvas_p0, scrolling, scale)) {
-        hovered_entity_ = &each;
+      const bool is_hit =
+          IsMouseHoveringOverEntity(each, canvas_p0, scrolling, scale);
+      if (is_hit) {
+        RecordHit(&each);
       }
+      const bool is_hovered =
+          (!canvas_ || canvas_->IsMouseHovering()) && is_hit;
+      const bool is_selected = IsEntitySelected(&each);
+      canvas_->DrawRect(each.x_, each.y_, 16, 16,
+                        ApplyEntityMarkerOpacity(
+                            MarkerColor(EntityType::kEntrance, each.is_hole_),
+                            is_hovered, is_selected));
       if (draw_labels) {
         canvas_->DrawText(OverworldEntranceDisplayName(each.entrance_id_),
                           each.x_, each.y_);
@@ -491,20 +591,30 @@ void OverworldEntityRenderer::DrawExits(ImVec2 canvas_p0, ImVec2 scrolling,
                                         int current_world, int current_mode) {
   // Reset hover state at the start of entity rendering (DrawExits is called
   // first)
-  hovered_entity_ = nullptr;
+  ResetHoveredEntity();
+  if (!entity_visibility_.exits) {
+    ClearDoorOverlayDrag();
+    return;
+  }
   float scale = canvas_->global_scale();
-  const bool draw_labels = ShouldRenderEntityLabels(scale);
+  const bool draw_labels =
+      entity_visibility_.labels && ShouldRenderEntityLabels(scale);
 
   int i = 0;
   for (auto& each : *overworld_->mutable_exits()) {
     if (OverworldCanvasLayout::WorldForMap(each.map_id_) == current_world &&
         !each.deleted_) {
-      canvas_->DrawRect(each.x_, each.y_, 16, 16,
-                        MarkerColor(EntityType::kExit));
-
-      if (IsMouseHoveringOverEntity(each, canvas_p0, scrolling, scale)) {
-        hovered_entity_ = &each;
+      const bool is_hit =
+          IsMouseHoveringOverEntity(each, canvas_p0, scrolling, scale);
+      if (is_hit) {
+        RecordHit(&each);
       }
+      const bool is_hovered =
+          (!canvas_ || canvas_->IsMouseHovering()) && is_hit;
+      const bool is_selected = IsEntitySelected(&each);
+      canvas_->DrawRect(each.x_, each.y_, 16, 16,
+                        ApplyEntityMarkerOpacity(MarkerColor(EntityType::kExit),
+                                                 is_hovered, is_selected));
       each.entity_id_ = i;
 
       if (draw_labels) {
@@ -520,21 +630,29 @@ void OverworldEntityRenderer::DrawExits(ImVec2 canvas_p0, ImVec2 scrolling,
 }
 
 void OverworldEntityRenderer::DrawItems(int current_world, int current_mode) {
+  if (!entity_visibility_.items) {
+    return;
+  }
   float scale = canvas_->global_scale();
-  const bool draw_labels = ShouldRenderEntityLabels(scale);
+  const bool draw_labels =
+      entity_visibility_.labels && ShouldRenderEntityLabels(scale);
   int i = 0;
   for (auto& item : *overworld_->mutable_all_items()) {
     // Get the item's bitmap and real X and Y positions
     if (OverworldCanvasLayout::WorldForMap(item.room_map_id_) ==
             current_world &&
         !item.deleted) {
-      canvas_->DrawRect(item.x_, item.y_, 16, 16,
-                        MarkerColor(EntityType::kItem));
-
-      if (IsMouseHoveringOverEntity(item, canvas_->zero_point(),
-                                    canvas_->scrolling(), scale)) {
-        hovered_entity_ = &item;
+      const bool is_hit = IsMouseHoveringOverEntity(
+          item, canvas_->zero_point(), canvas_->scrolling(), scale);
+      if (is_hit) {
+        RecordHit(&item);
       }
+      const bool is_hovered =
+          (!canvas_ || canvas_->IsMouseHovering()) && is_hit;
+      const bool is_selected = IsEntitySelected(&item);
+      canvas_->DrawRect(item.x_, item.y_, 16, 16,
+                        ApplyEntityMarkerOpacity(MarkerColor(EntityType::kItem),
+                                                 is_hovered, is_selected));
 
       if (draw_labels) {
         std::string item_name = "";
@@ -552,8 +670,12 @@ void OverworldEntityRenderer::DrawItems(int current_world, int current_mode) {
 
 void OverworldEntityRenderer::DrawSprites(int current_world, int game_state,
                                           int current_mode) {
+  if (!entity_visibility_.sprites) {
+    return;
+  }
   float scale = canvas_->global_scale();
-  const bool draw_labels = ShouldRenderEntityLabels(scale);
+  const bool draw_labels =
+      entity_visibility_.labels && ShouldRenderEntityLabels(scale);
   int i = 0;
   for (auto& sprite : *overworld_->mutable_sprites(game_state)) {
     // Filter sprites by current world - only show sprites for the current world
@@ -568,12 +690,19 @@ void OverworldEntityRenderer::DrawSprites(int current_world, int game_state,
       int original_x = sprite.x_;
       int original_y = sprite.y_;
 
-      canvas_->DrawRect(sprite_x, sprite_y, 16, 16,
-                        MarkerColor(EntityType::kSprite));
-      if (IsMouseHoveringOverEntity(sprite, canvas_->zero_point(),
-                                    canvas_->scrolling(), scale)) {
-        hovered_entity_ = &sprite;
+      const bool is_hit = IsMouseHoveringOverEntity(
+          sprite, canvas_->zero_point(), canvas_->scrolling(), scale);
+      if (is_hit) {
+        RecordHit(&sprite);
       }
+      const bool is_hovered =
+          (!canvas_ || canvas_->IsMouseHovering()) && is_hit;
+      const bool is_selected = IsEntitySelected(&sprite);
+
+      canvas_->DrawRect(
+          sprite_x, sprite_y, 16, 16,
+          ApplyEntityMarkerOpacity(MarkerColor(EntityType::kSprite), is_hovered,
+                                   is_selected));
 
       if (core::FeatureFlags::get().overworld.kDrawOverworldSprites) {
         const auto zero = canvas_->zero_point();
@@ -581,7 +710,8 @@ void OverworldEntityRenderer::DrawSprites(int current_world, int game_state,
         DrawPlacement(canvas_->draw_list(),
                       {zero.x + scroll.x, zero.y + scroll.y}, scale,
                       overworld_->overworld_map(sprite.map_id()), game_state,
-                      sprite.id(), sprite_x, sprite_y);
+                      sprite.id(), sprite_x, sprite_y,
+                      ApplyEntityGlyphAlpha(255, is_hovered, is_selected));
       }
 
       if (draw_labels) {
@@ -600,12 +730,14 @@ void OverworldEntityRenderer::DrawSprites(int current_world, int game_state,
 void OverworldEntityRenderer::DrawFlyOverlay(
     const gui::CanvasRuntime& rt, const OverworldCanvasLayout& layout,
     int current_world) {
-  if (!show_fly_locations_ || fly_locations_.empty()) {
+  if (!entity_visibility_.warps || !show_fly_locations_ ||
+      fly_locations_.empty()) {
     return;
   }
-  DrawFlyLocations(rt, layout, current_world, fly_locations_,
-                   ShouldRenderEntityLabels(rt.scale),
-                   hovered_entity_ == nullptr);
+  DrawFlyLocations(
+      rt, layout, current_world, fly_locations_,
+      entity_visibility_.labels && ShouldRenderEntityLabels(rt.scale),
+      hovered_entity_ == nullptr);
 }
 
 void OverworldEntityRenderer::ReloadFlyLocations(

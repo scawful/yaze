@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "app/editor/dungeon/sprite_key_pixels.h"
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 #include "app/editor/system/session/hack_manifest_save_validation.h"
 #include "core/dungeon_stream_layout_adapter.h"
@@ -16,6 +17,21 @@
 
 namespace yaze::editor {
 namespace {
+
+// A sprite-only edit changes room pixels only through key icons. Keep the
+// room revision used for Build cover when the actor overlay alone moves.
+bool ChangesObjectPixels(const zelda3::Room& room,
+                         const DungeonSelectionEditState& next,
+                         uint8_t domains) {
+  return domains != kSelectionSprites ||
+         SpriteKeyPixelsChanged(next.sprites, room.GetSprites());
+}
+
+void RedrawSelectionObjects(zelda3::Room& room) {
+  room.MarkObjectsDirty();
+  if (room.rom() && room.rom()->is_loaded())
+    room.RenderRoomGraphics();
+}
 
 absl::Status ValidateSwitchTransforms(
     std::span<const DungeonSpriteSnapshot> before,
@@ -321,6 +337,7 @@ absl::Status DungeonEditorV2::CommitSelectionEdit(
   }
   // Publish every affected collection before rendering or updating selection.
   // The planner has already validated every new or changed authored record.
+  const bool redraw = ChangesObjectPixels(*room, plan.after, plan.domains);
   ApplyDungeonSelectionEditState(*room, plan.after, plan.domains);
   if (continuous) {
     auto& pending = *pending_selection_undo_.plan;
@@ -329,6 +346,8 @@ absl::Status DungeonEditorV2::CommitSelectionEdit(
   } else {
     PushSelectionUndoAction(plan);
   }
+  if (redraw)
+    RedrawSelectionObjects(*room);
   RefreshSelectionEditViews(plan.room_id, nullptr);
   return absl::OkStatus();
 }
@@ -425,12 +444,17 @@ absl::Status DungeonEditorV2::RestoreSelectionEditBatch(
       return absl::FailedPreconditionError("Selection undo room is not loaded");
     }
   }
+  std::set<int> redraw;
   for (const auto& plan : plans) {
-    ApplyDungeonSelectionEditState(*rooms_.GetIfLoaded(plan.room_id),
-                                   after ? plan.after : plan.before,
-                                   plan.domains);
+    auto& room = *rooms_.GetIfLoaded(plan.room_id);
+    const auto& next = after ? plan.after : plan.before;
+    if (ChangesObjectPixels(room, next, plan.domains))
+      redraw.insert(plan.room_id);
+    ApplyDungeonSelectionEditState(room, next, plan.domains);
   }
   for (const auto& plan : plans) {
+    if (redraw.count(plan.room_id))
+      RedrawSelectionObjects(*rooms_.GetIfLoaded(plan.room_id));
     RefreshSelectionEditViews(plan.room_id, after ? &plan.after : &plan.before);
   }
   undo_restore_triggered_ping_ = true;
@@ -442,10 +466,7 @@ void DungeonEditorV2::RefreshSelectionEditViews(
   auto* room = rooms_.GetIfLoaded(room_id);
   if (!room)
     return;
-  room->MarkObjectsDirty();
-  if (rom_ && room->rom() == rom_ && rom_->is_loaded()) {
-    room->RenderRoomGraphics();
-  }
+  // Each caller has already refreshed the affected object buffers.
   auto refresh = [&](DungeonCanvasViewer* viewer) {
     if (!viewer)
       return;

@@ -14,8 +14,10 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
+#include "app/editor/dungeon/inspectors/minecart_ride_gestures.h"
 #include "app/editor/dungeon/ui_constants.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -218,8 +220,42 @@ ImVec2 GetConnectedCanvasSize(int min_col, int max_col, int min_row,
       (rows * kDungeonRoomPixelSize) + ((rows - 1) * kConnectedRoomGap));
 }
 
+// Fit may need a smaller scale than the normal manual zoom range.
+// Preserve it in the host's content size and on subsequent canvas frames.
+float ConnectedDisplayScale(float scale) {
+  if (!std::isfinite(scale) || scale <= 0.0f)
+    return kConnectedCanvasDefaultScale;
+  return std::min(scale, kConnectedCanvasMaxScale);
+}
+
+float ConnectedFitScale(ImVec2 content, ImVec2 viewport) {
+  const float padding =
+      std::min({24.0f, viewport.x * 0.25f, viewport.y * 0.25f});
+  return ConnectedDisplayScale(
+      gui::ComputeZoomToFit(content, viewport, padding).scale);
+}
+
+float ConnectedZoomStep(float old_scale, float requested, ImVec2 content,
+                        ImVec2 viewport) {
+  const float floor = std::min({old_scale, kConnectedCanvasMinScale,
+                                ConnectedFitScale(content, viewport)});
+  return std::clamp(requested, floor, kConnectedCanvasMaxScale);
+}
+
+void ShowConnectedRoomDetails(const std::string& text) {
+  // yaze-lint: allow-tooltip: Item hover exposes clipped details.
+  if (!ImGui::BeginTooltip())
+    return;
+  {
+    gui::TextWrapScope wrap(ImGui::GetCursorPosX() + 28 * ImGui::GetFontSize());
+    ImGui::TextUnformatted(text.c_str());
+  }
+  ImGui::EndTooltip();
+}
+
 void HandleConnectedCanvasZoom(gui::Canvas& canvas,
-                               const gui::CanvasRuntime& canvas_rt,
+                               const ImVec2& viewport_origin,
+                               const ImVec2& viewport_size,
                                const ImVec2& content_size) {
   if (!ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
     return;
@@ -232,24 +268,23 @@ void HandleConnectedCanvasZoom(gui::Canvas& canvas,
 
   const float old_scale = canvas.global_scale();
   const float zoom_factor = wheel > 0.0f ? 1.12f : (1.0f / 1.12f);
-  const float new_scale =
-      std::clamp(old_scale * zoom_factor, kConnectedCanvasMinScale,
-                 kConnectedCanvasMaxScale);
+  const float new_scale = ConnectedZoomStep(old_scale, old_scale * zoom_factor,
+                                            content_size, viewport_size);
   if (std::abs(new_scale - old_scale) < 0.0001f) {
     return;
   }
 
   const ImVec2 mouse_pos = ImGui::GetMousePos();
-  const ImVec2 mouse_local(mouse_pos.x - canvas_rt.canvas_p0.x,
-                           mouse_pos.y - canvas_rt.canvas_p0.y);
+  const ImVec2 mouse_local(mouse_pos.x - viewport_origin.x,
+                           mouse_pos.y - viewport_origin.y);
   const float world_x = (ImGui::GetScrollX() + mouse_local.x) / old_scale;
   const float world_y = (ImGui::GetScrollY() + mouse_local.y) / old_scale;
   canvas.set_global_scale(new_scale);
 
   const float max_scroll_x =
-      std::max(0.0f, (content_size.x * new_scale) - canvas_rt.canvas_sz.x);
+      std::max(0.0f, (content_size.x * new_scale) - viewport_size.x);
   const float max_scroll_y =
-      std::max(0.0f, (content_size.y * new_scale) - canvas_rt.canvas_sz.y);
+      std::max(0.0f, (content_size.y * new_scale) - viewport_size.y);
   ImGui::SetScrollX(
       std::clamp((world_x * new_scale) - mouse_local.x, 0.0f, max_scroll_x));
   ImGui::SetScrollY(
@@ -722,8 +757,7 @@ ImVec2 DungeonCanvasViewer::GetConnectedContentSize(int center_room_id) {
 }
 
 float DungeonCanvasViewer::ConnectedCanvasScale() const {
-  return std::clamp(connected_canvas_.global_scale(), kConnectedCanvasMinScale,
-                    kConnectedCanvasMaxScale);
+  return ConnectedDisplayScale(connected_canvas_.global_scale());
 }
 
 void DungeonCanvasViewer::DrawNearbyRoomPreviews(int room_id, float height) {
@@ -990,12 +1024,91 @@ void DungeonCanvasViewer::DrawConnectedToolbarControls(int center_room_id) {
   }
 }
 
+void DungeonCanvasViewer::DrawConnectedOverviewBar(int center_room_id) {
+  connected_controls_inline_ = true;
+  const int room_id =
+      connected_hover_room_ >= 0 &&
+              connected_graph_cache_start_room_id_ == center_room_id
+          ? connected_hover_room_
+          : center_room_id;
+  connected_hover_room_ = -1;
+  ImGui::PushID("ConnectedOverviewBar");
+  const auto& style = ImGui::GetStyle();
+  const float right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const auto beside = [&](float width) {
+    if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + width <= right)
+      ImGui::SameLine();
+  };
+  if (ImGui::Button(tr("Fit"))) {
+    connected_canvas_fit_requested_ = true;
+  }
+  gui::AutoRegisterLastItem("button", "ConnectedFit");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip(tr("Fit all rooms (F)"));
+  beside(ImGui::CalcTextSize(tr("Center")).x + 2 * style.FramePadding.x);
+  if (ImGui::Button(tr("Center"))) {
+    last_connected_matrix_room_id_ = -1;
+  }
+  gui::AutoRegisterLastItem("button", "ConnectedCenter");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip(tr("Center the selected room at this zoom"));
+  beside(ImGui::CalcTextSize(tr("View##ConnectedOptions"), nullptr, true).x +
+         2 * style.FramePadding.x);
+  if (ImGui::Button(tr("View##ConnectedOptions")))
+    ImGui::OpenPopup("ConnectedOptions");
+  gui::AutoRegisterLastItem("button", "ConnectedView");
+  if (ImGui::BeginPopup("ConnectedOptions")) {
+    if (ImGui::MenuItem(tr("Reset zoom"), "0"))
+      connected_canvas_reset_requested_ = true;
+    ImGui::Checkbox(tr("Mini map"), &show_connected_overview_);
+    ImGui::Checkbox(tr("Room preview"), &show_connected_current_room_preview_);
+    ImGui::Separator();
+    DrawConnectedControlsLegend();
+    ImGui::TextDisabled(tr("Wheel to zoom, right-drag to pan"));
+    ImGui::TextDisabled(tr("Hold Shift over a room for connections"));
+    ImGui::EndPopup();
+  }
+  // Reserve a stable title line even when the hovered room changes.
+  // A long project label must never resize the scrolling map underneath.
+  beside(ImGui::CalcTextSize("[000] ...").x);
+  if (ImGui::GetContentRegionAvail().x > ImGui::GetFontSize() * 12) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%.0f%%", ConnectedCanvasScale() * 100.0f);
+    ImGui::SameLine();
+  }
+  if (rooms_ && room_id >= 0 && room_id < static_cast<int>(rooms_->size())) {
+    const auto label = dungeon_project_labels::GetRoomLabel(project_, room_id);
+    const std::string floor =
+        connected_graph_cache_start_room_id_ == center_room_id
+            ? connected_graph_cache_.room_floor_labels[room_id]
+            : std::string();
+    const auto title = absl::StrFormat("[%03X] %s%s%s", room_id, floor,
+                                       floor.empty() ? "" : "  ", label);
+    auto line = title;
+    for (auto& c : line)
+      if (c == '\r' || c == '\n' || c == '\t')
+        c = ' ';
+    const auto pos = ImGui::GetCursorScreenPos();
+    const float width = std::max(1.f, ImGui::GetContentRegionAvail().x);
+    ImGui::Dummy({width, ImGui::GetFrameHeight()});
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(),
+                              {pos.x, pos.y + style.FramePadding.y},
+                              ImGui::GetItemRectMax(), pos.x + width,
+                              line.data(), line.data() + line.size(), nullptr);
+    if (ImGui::IsItemHovered() && ImGui::CalcTextSize(line.c_str()).x > width)
+      ShowConnectedRoomDetails(title);
+  }
+  ImGui::PopID();
+}
+
 std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
     int center_room_id) {
   DrawChestEditorPopup();
   // This is a read-only overview. A release here must not complete a gesture
   // that began in the editable room canvas when the user returns to that view.
   CancelMinecartGesture();
+  CancelRoomRailGestures(minecart_ride_state_);
   crumble_floor_view_.Stop();
   current_room_id_ = center_room_id;
   const int room_count =
@@ -1023,9 +1136,7 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
     connected_canvas_.GetConfig().role = gui::CanvasRole::kPreviewOnly;
     connected_canvas_initialized_ = true;
   }
-  connected_canvas_.set_global_scale(
-      std::clamp(connected_canvas_.global_scale(), kConnectedCanvasMinScale,
-                 kConnectedCanvasMaxScale));
+  connected_canvas_.set_global_scale(ConnectedCanvasScale());
 
   if (connected_graph_cache_start_room_id_ != center_room_id) {
     connected_graph_cache_ = BuildConnectedRoomGraph(center_room_id);
@@ -1050,10 +1161,9 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
   auto canvas_rt = gui::BeginCanvas(connected_canvas_, frame_opts);
   gui::EndNoPadding();
 
-  HandleConnectedCanvasZoom(connected_canvas_, canvas_rt, content_size);
-  canvas_rt.scale = connected_canvas_.global_scale();
-
-  const ImRect& content_rect = ImGui::GetCurrentWindow()->ContentRegionRect;
+  // ContentRegionRect includes the virtual extent and scroll offset.
+  // Fit and cursor-anchored zoom need the stationary child viewport.
+  const ImRect& content_rect = ImGui::GetCurrentWindow()->InnerRect;
   const ImVec2 viewport_screen_min = content_rect.Min;
   const ImVec2 viewport_screen_max = content_rect.Max;
   const ImVec2 viewport_size(
@@ -1097,6 +1207,12 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
                                      mouse_pos.y >= viewport_screen_min.y &&
                                      mouse_pos.y <= viewport_screen_max.y;
 
+  if (mouse_in_map_viewport) {
+    HandleConnectedCanvasZoom(connected_canvas_, viewport_screen_min,
+                              map_viewport_size, content_size);
+    canvas_rt.scale = connected_canvas_.global_scale();
+  }
+
   auto center_room_scroll = [&](float scale_value, int room_id) {
     const auto& placement =
         connected_graph.room_positions[static_cast<size_t>(room_id)];
@@ -1128,8 +1244,8 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
 
   auto set_scale_around_view_center = [&](float new_scale) {
     const float old_scale = connected_canvas_.global_scale();
-    const float clamped_scale = std::clamp(new_scale, kConnectedCanvasMinScale,
-                                           kConnectedCanvasMaxScale);
+    const float clamped_scale = ConnectedZoomStep(
+        old_scale, new_scale, content_size, map_viewport_size);
     if (std::abs(clamped_scale - old_scale) < 0.0001f) {
       return;
     }
@@ -1153,15 +1269,13 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
   };
 
   auto apply_fit = [&]() {
-    const auto fit =
-        gui::ComputeZoomToFit(content_size, map_viewport_size, 24.0f);
-    const float fit_scale = std::clamp(fit.scale, kConnectedCanvasMinScale,
-                                       kConnectedCanvasMaxScale);
+    const float fit_scale = ConnectedFitScale(content_size, map_viewport_size);
     connected_canvas_.set_global_scale(fit_scale);
     const ImVec2 fit_scroll = center_content_scroll(fit_scale);
     ImGui::SetScrollX(fit_scroll.x);
     ImGui::SetScrollY(fit_scroll.y);
     canvas_rt.scale = fit_scale;
+    last_connected_matrix_room_id_ = center_room_id;
   };
 
   auto apply_reset = [&]() {
@@ -1265,8 +1379,6 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
       ImGui::GetColorU32(WithAlpha(gui::GetOutlineVec4(), 0.55f));
   const ImU32 active_outline = ImGui::GetColorU32(theme.selection_primary);
   const ImU32 hover_outline = ImGui::GetColorU32(theme.agent.status_warning);
-  const ImU32 label_bg = ImGui::GetColorU32(
-      static_cast<ImVec4>(theme.agent.panel_bg_darker.WithAlpha(0.88f)));
   const ImU32 placeholder_fill = ImGui::GetColorU32(
       static_cast<ImVec4>(theme.editor_background.WithAlpha(0.95f)));
   const ImU32 link_shadow = ImGui::GetColorU32(
@@ -1366,28 +1478,8 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
                                        : kConnectedRoomOutlineThickness;
     canvas_rt.draw_list->AddRect(screen_min, screen_max, border_color, 6.0f,
                                  border_thickness);
-
-    char room_label[192];
-    if (floor_label.empty()) {
-      std::snprintf(
-          room_label, sizeof(room_label), "[%03X] %s", room_id,
-          dungeon_project_labels::GetRoomLabel(project_, room_id).c_str());
-    } else {
-      std::snprintf(
-          room_label, sizeof(room_label), "[%03X] %s - %s", room_id,
-          floor_label.c_str(),
-          dungeon_project_labels::GetRoomLabel(project_, room_id).c_str());
-    }
-    const ImVec2 label_size = ImGui::CalcTextSize(room_label);
-    const ImVec2 label_min(screen_min.x + kConnectedRoomLabelPadding,
-                           screen_min.y + kConnectedRoomLabelPadding);
-    const ImVec2 label_max(label_min.x + label_size.x + 12.0f,
-                           label_min.y + kConnectedRoomLabelHeight);
-    canvas_rt.draw_list->AddRectFilled(label_min, label_max, label_bg, 5.0f);
-    canvas_rt.draw_list->AddText(ImVec2(label_min.x + 6.0f, label_min.y + 6.0f),
-                                 ImGui::GetColorU32(theme.text_primary),
-                                 room_label);
   }
+  connected_hover_room_ = hovered_room_id;
 
   for (const auto& link : connected_graph.links) {
     if (link.type == DungeonConnectedLinkType::Door) {
@@ -1464,7 +1556,10 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
         ImGui::GetScrollY(), center_room_id, hovered_room_id,
         using_connected_side_panel
             ? ImVec2(side_panel_screen_min.x,
-                     side_panel_screen_min.y + kConnectedControlsApproxHeight +
+                     side_panel_screen_min.y +
+                         (connected_controls_inline_
+                              ? 0.0f
+                              : kConnectedControlsApproxHeight) +
                          8.0f)
             : ImVec2(
                   viewport_screen_max.x - kConnectedOverviewMaxWidth - 12.0f,
@@ -1484,7 +1579,8 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
 
   if (!control_actions.hovered && !overview_actions.hovered &&
       hovered_room_id >= 0) {
-    if (rooms_ && hovered_room_id < static_cast<int>(rooms_->size())) {
+    if ((!connected_controls_inline_ || io.KeyShift) && rooms_ &&
+        hovered_room_id < static_cast<int>(rooms_->size())) {
       std::string tooltip = absl::StrFormat(
           "[%03X] %s", hovered_room_id,
           dungeon_project_labels::GetRoomLabel(project_, hovered_room_id)
@@ -1522,7 +1618,7 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
         }
       }
       absl::StrAppend(&tooltip, "\nClick to open room view");
-      ImGui::SetTooltip("%s", tooltip.c_str());
+      ShowConnectedRoomDetails(tooltip);
     }
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
       if (hovered_room_id != center_room_id) {

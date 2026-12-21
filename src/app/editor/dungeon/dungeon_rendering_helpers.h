@@ -5,6 +5,7 @@
 #include <array>
 #include <bitset>
 #include <cstdint>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -13,6 +14,8 @@
 
 namespace yaze::zelda3 {
 class Room;
+class SpritePreviewResourceCache;
+struct GameData;
 struct SpriteOamLayout;
 }  // namespace yaze::zelda3
 
@@ -58,14 +61,23 @@ class DungeonRenderingHelpers {
       const std::array<SDL_Color, 256>& color_table,
       uint8_t transparent_index = kSpritePreviewTransparentIndex);
 
-  // Maps a pot item ID (0..27) to its sprite OAM layout and sprite ID, if one exists.
+  // Maps a pot item code to its sprite OAM layout and sprite ID. Only codes
+  // with a verified static layout resolve; unknown bytes (>= 28) and codes
+  // without art return nullptr (sprite ID 0) so callers keep their fallback.
+  // `hack_name` is the loaded project's hack name; its preview override wins.
   static const zelda3::SpriteOamLayout* GetPotItemSpriteLayout(
-      uint8_t item_id, uint8_t* out_sprite_id = nullptr);
+      uint8_t item_id, uint8_t* out_sprite_id = nullptr,
+      std::string_view hack_name = {});
 
-  // Generates rendered sprite pixels and bounds for a pot item in the context of room gfx.
-  static bool BuildPotItemPreview(uint8_t item_id, const zelda3::Room& room,
-                                  std::vector<uint8_t>& out_pixels,
-                                  SDL_Rect& out_bounds);
+  // Generates rendered sprite pixels and bounds for a pot item in the context of
+  // room gfx. `resources`/`game_data` resolve project-owned art for override
+  // layouts; without them such layouts render nothing rather than room tiles.
+  static bool BuildPotItemPreview(
+      uint8_t item_id, const zelda3::Room& room,
+      std::vector<uint8_t>& out_pixels, SDL_Rect& out_bounds,
+      std::string_view hack_name = {},
+      zelda3::SpritePreviewResourceCache* resources = nullptr,
+      const zelda3::GameData* game_data = nullptr);
 
   // Overlay rendering structures
   struct TrackCollisionConfig {

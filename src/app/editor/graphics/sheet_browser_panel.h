@@ -16,7 +16,7 @@
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_save_plan.h"
 #include "app/editor/graphics/graphics_usage_palette.h"
-#include "app/editor/graphics/minish_painter_art.h"
+#include "app/editor/graphics/sheet_browser_source_presentation.h"
 #include "app/editor/graphics/sheet_png_transfer.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
@@ -218,6 +218,16 @@ class SheetBrowserPanel : public WindowContent {
   };
 
   bool IsSourceBackedSheet(int sheet_id) const;
+  std::optional<uint8_t> ActiveOosgWorldId() const;
+  SheetSourceOrigin ResolveSourceOrigin(uint16_t sheet_id) const;
+  std::string CachedSourceSha1Short(uint16_t sheet_id,
+                                    const SheetSourceOrigin& origin) const;
+  SheetRomSyncState ResolveRomSyncState(
+      uint16_t sheet_id, const SheetSourceOrigin& origin,
+      std::string* source_sha1_out = nullptr) const;
+  SheetCardPresentation BuildCardPresentation(
+      uint16_t sheet_id, const SheetClassification& info,
+      const gfx::Bitmap* bitmap = nullptr) const;
   CustomGfxPreviewCache& PreviewCache();
   void EnsureCustomManifestLoaded();
   void EnsureAssociationsAndCatalogLoaded() const;
@@ -308,7 +318,7 @@ class SheetBrowserPanel : public WindowContent {
   void DrawHoverInspector(int sheet_id, const gfx::Bitmap& bitmap);
 
   // Grid layout
-  float thumbnail_scale_ = 3.0f;
+  float thumbnail_scale_ = 2.0f;
   int columns_ = 2;
   ThumbnailDragMode thumbnail_drag_mode_ = ThumbnailDragMode::kSheet;
   int active_drag_sheet_id_ = -1;
@@ -321,6 +331,7 @@ class SheetBrowserPanel : public WindowContent {
   std::optional<zelda3::GfxSheetInventory> inventory_;
   std::string inventory_error_;
   const Rom* inventory_rom_ = nullptr;
+  std::optional<zelda3::GfxSheetWindowWorld> inventory_window_world_;
   bool show_free_blocks_ = true;
   bool default_palettes_seeded_ = false;
   bool pending_select_details_tab_ = false;
@@ -347,7 +358,6 @@ class SheetBrowserPanel : public WindowContent {
   absl::StatusOr<zelda3::SheetPalette> PngPalette(int sheet_id = -1);
   void SetPngStatus(std::string message, bool is_error);
   CatalogTileBrowserState catalog_browser_;
-  MinishPainterArt minish_art_;
   UndoManager* undo_manager_ = nullptr;
   int png_palette_mode_ =
       0;  // 0 gray, 1 explicit left, 2 sprite, 3 loaded slot
@@ -377,7 +387,16 @@ class SheetBrowserPanel : public WindowContent {
   std::string custom_manifest_error_;
   std::string custom_manifest_key_;
   bool custom_manifest_loaded_ = false;
-  std::string custom_search_;
+  enum class Collection { Sheets, Custom, Sprites, Forms, Outfits };
+  Collection collection_ = Collection::Sheets;
+  struct OutfitLibrary;
+  std::shared_ptr<OutfitLibrary> outfits_;
+  void DrawOutfits();
+  std::vector<int> VisibleSheets() const;
+  std::vector<int> visible_sheets_;
+  std::vector<size_t> custom_matches_, sprite_matches_, form_matches_;
+  std::vector<size_t> outfit_matches_;
+  void DrawCollections(bool changed);
   std::string selected_custom_category_;
   std::string selected_custom_asset_id_;
   std::string custom_status_;
@@ -396,8 +415,10 @@ class SheetBrowserPanel : public WindowContent {
   mutable std::optional<core::SheetAssociations> sheet_associations_;
   mutable std::optional<core::PaletteCatalog> palette_catalog_;
   mutable std::string associations_project_key_;
-  mutable std::map<uint16_t, std::string> spec_notes_by_sheet_;
+  mutable SheetSourceSpecMetadataIndex spec_metadata_;
   mutable std::string spec_notes_key_;
+  mutable std::string source_sha1_cache_key_;
+  mutable std::map<std::pair<int, uint16_t>, std::string> source_sha1_cache_;
 };
 
 }  // namespace editor

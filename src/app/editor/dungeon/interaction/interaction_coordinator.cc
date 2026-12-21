@@ -161,6 +161,10 @@ bool InteractionCoordinator::HandleClick(int canvas_x, int canvas_y) {
     return tile_handler_.HandleClick(canvas_x, canvas_y);
   }
 
+  if (selected_entities_.size() == 1 && !HasGroupDragSelection() &&
+      sprite_handler_.HandleGuardEndpoint(canvas_x, canvas_y)) {
+    return true;
+  }
   if (door_handler_.HandleOverlayClick(canvas_x, canvas_y)) {
     return true;
   }
@@ -591,8 +595,41 @@ absl::Status InteractionCoordinator::ReportSelectionEditStatus(
   return selection_edit_status_;
 }
 
+namespace {
+
+// Castle jobs the surviving guards lose or change when the planned delete
+// removes its selected sprites. Slot order drives $14A facing, so removing an
+// earlier guard can retag a later one. Empty outside rooms $64 and $14A.
+std::vector<std::string> GuardDeleteLines(
+    const DungeonSelectionEditPlan& plan) {
+  const auto& sprites = plan.before.sprites;
+  std::vector<bool> removed(sprites.size(), false);
+  for (const auto& entity : plan.before.selected_entities) {
+    if (entity.type == EntityType::Sprite && entity.index < removed.size())
+      removed[entity.index] = true;
+  }
+  std::vector<castle_guard::Actor> before, after;
+  std::vector<size_t> after_of;
+  for (size_t i = 0; i < sprites.size(); ++i) {
+    const auto& s = sprites[i];
+    before.push_back({s.id, s.subtype, s.x, s.y, s.layer});
+    after_of.push_back(removed[i] ? static_cast<size_t>(-1) : after.size());
+    if (!removed[i])
+      after.push_back(before.back());
+  }
+  std::vector<std::string> lines;
+  for (const auto& change : castle_guard::RosterDelta(
+           plan.room_id, before, after, after_of, std::nullopt)) {
+    lines.push_back(castle_guard::DescribeChange(change));
+  }
+  return lines;
+}
+
+}  // namespace
+
 absl::Status InteractionCoordinator::CommitSelectionEdit(
     const DungeonSelectionEditRequest& request, bool continuous) {
+  guard_delete_hold_.reset();  // a new edit supersedes any held delete
   auto* room = ctx_ ? ctx_->GetCurrentRoom() : nullptr;
   if (!room) {
     return ReportSelectionEditStatus(absl::FailedPreconditionError(
@@ -602,7 +639,61 @@ absl::Status InteractionCoordinator::CommitSelectionEdit(
   if (!planned.ok()) {
     return ReportSelectionEditStatus(planned.status());
   }
+  // Castle jobs only exist in a project whose compiler contract tags them
+  // (guard_editing, delegated from CastleGuardView::tagged()). Any other room
+  // that happens to share id $64 or $14A deletes without a Castle warning.
+  if (sprite_handler_.guard_editing() &&
+      request.kind == DungeonSelectionEditKind::kDelete &&
+      (planned->domains & kSelectionSprites)) {
+    auto lines = GuardDeleteLines(*planned);
+    if (!lines.empty()) {
+      guard_delete_hold_ = GuardDeleteHold{*planned, std::move(lines)};
+      return ReportSelectionEditStatus(absl::FailedPreconditionError(
+          "Deleting this changes Castle guard jobs. Confirm or cancel; "
+          "nothing was deleted."));
+    }
+  }
+  if (request.kind == DungeonSelectionEditKind::kMove &&
+      sprite_handler_.guard_editing() && room->id() == 0x64) {
+    for (const auto& entity : request.entities) {
+      if (entity.type != EntityType::Sprite)
+        continue;
+      const auto& old = planned->before.sprites[entity.index];
+      auto& next = planned->after.sprites[entity.index];
+      next.subtype = castle_guard::MovedSubtype(room->id(), old.id, old.subtype,
+                                                old.x, old.y, next.x, next.y);
+    }
+  }
   return CommitPlannedSelectionEdit(*planned, continuous);
+}
+
+absl::Status InteractionCoordinator::ConfirmGuardDelete() {
+  if (!guard_delete_hold_)
+    return absl::OkStatus();
+  auto hold = std::move(*guard_delete_hold_);
+  guard_delete_hold_.reset();  // one shot: stale or not, it is consumed
+  auto* room = ctx_ ? ctx_->GetCurrentRoom() : nullptr;
+  // The project's guard contract can change (rebind or external refresh) while
+  // the hold waits; a hold from a contract that no longer applies is dropped.
+  if (!sprite_handler_.guard_editing() || !room ||
+      room->id() != hold.plan.room_id ||
+      (ChangedDungeonSelectionDomains(CaptureDungeonSelectionEditState(*room),
+                                      hold.plan.before) &
+       hold.plan.domains)) {
+    return ReportSelectionEditStatus(absl::FailedPreconditionError(
+        "The room changed while the guard change was waiting. Nothing was "
+        "deleted; delete again."));
+  }
+  // Preflight, stale re-check and the single undo step run in the editor's
+  // on_selection_edit callback.
+  return CommitPlannedSelectionEdit(hold.plan, false);
+}
+
+void InteractionCoordinator::CancelGuardDelete() {
+  if (!guard_delete_hold_)
+    return;
+  guard_delete_hold_.reset();
+  (void)ReportSelectionEditStatus(absl::OkStatus());  // clear the held notice
 }
 
 absl::Status InteractionCoordinator::CompleteDoorTrim(size_t door_index) {

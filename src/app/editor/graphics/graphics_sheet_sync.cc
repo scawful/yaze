@@ -4,6 +4,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/graphics/graphics_editor_state.h"
+#include "app/editor/graphics/graphics_plane_check.h"
 #include "app/gfx/resource/arena.h"
 #include "util/macro.h"
 #include "zelda3/game_data.h"
@@ -99,6 +100,15 @@ absl::Status ApplySheetPixelDiff(GraphicsEditorState& state,
     return absl::FailedPreconditionError(absl::StrFormat(
         "Sheet 0x%02X is not in this ROM's loaded graphics", diff.sheet));
   }
+  if (diff.world) {
+    // Never reconstruct a missing world from the currently visible sheet.
+    RETURN_IF_ERROR(CheckGraphicsPlane(state, diff.sheet, diff.world,
+                                       /*require_visible=*/false));
+  }
+  if (diff.offsets.size() != diff.before.size() ||
+      diff.offsets.size() != diff.after.size()) {
+    return absl::InvalidArgumentError("Incomplete graphics history.");
+  }
   const auto current =
       diff.world.has_value()
           ? state.game_data->GraphicsSheetPixels(diff.sheet, diff.world)
@@ -106,7 +116,15 @@ absl::Status ApplySheetPixelDiff(GraphicsEditorState& state,
   std::vector<uint8_t> pixels(current.begin(), current.end());
   const auto& values = redo ? diff.after : diff.before;
   for (size_t i = 0; i < diff.offsets.size(); ++i) {
-    pixels[diff.offsets[i]] = values[i];
+    const auto offset = diff.offsets[i];
+    if (offset >= pixels.size()) {
+      return absl::InvalidArgumentError("Invalid graphics history offset.");
+    }
+    if (diff.world && current[offset] != (redo ? diff.before : diff.after)[i]) {
+      return absl::FailedPreconditionError(
+          "World pixels changed since this edit.");
+    }
+    pixels[offset] = values[i];
   }
   if (diff.world.has_value()) {
     auto& data = *state.game_data;

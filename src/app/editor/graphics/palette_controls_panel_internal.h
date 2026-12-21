@@ -55,6 +55,9 @@ struct PaletteRowLayout {
 // migration is expected to use that test as a safety net.
 inline PaletteRowLayout GetPaletteRowLayout(std::string_view group_name,
                                             std::size_t palette_size) {
+  if (group_name == "custom" && palette_size == 8) {
+    return {8, true};
+  }
   if (group_name == "ow_main" || group_name == "ow_aux" ||
       group_name == "ow_animated" || group_name == "sprites_aux1" ||
       group_name == "sprites_aux2" || group_name == "sprites_aux3") {

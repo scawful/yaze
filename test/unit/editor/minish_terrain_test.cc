@@ -12,14 +12,54 @@ namespace {
 
 using Tier = project::ProjectCapabilityTier;
 
-TEST(MinishTerrainTest, RequiresOpenOracleEvenWithNativeRows) {
+TEST(MinishTerrainTest, AutomaticNewProtectsSavedHiddenAndRestorableTiles) {
+  MinishTerrain doc;
+  MinishTerrain::Page p;
+  p.tiles.fill(0x43);
+  p.look.dark = true;
+  doc.Create(p);
+  doc.Select(1);
+  p.tiles.fill(0x47);
+  doc.Create(p);
+  const auto encoded = doc.Serialize();
+  std::unordered_set<int> saved{0xC0};
+  EXPECT_FALSE(MinishTerrain::AddProjectTile16References("M1bad", saved).ok());
+  EXPECT_EQ(saved, (std::unordered_set<int>{0xC0}));
+  ASSERT_TRUE(MinishTerrain::AddProjectTile16References(encoded, saved).ok());
+  EXPECT_EQ(saved, (std::unordered_set<int>{0x43, 0x47, 0xC0}));
+  ASSERT_TRUE(doc.Load(encoded).ok());
+  doc.Select(1);
+  const auto ids = [&]() {
+    std::unordered_set<int> found;
+    doc.AddTile16References(found);
+    return found;
+  };
+  doc.Paint(0, 0, {1, 1, {0x55}});
+  doc.Finish();
+  doc.Paint(0, 0, {1, 1, {0x56}});
+  EXPECT_EQ(ids(), (std::unordered_set<int>{0x43, 0x47, 0x55, 0x56}));
+  doc.Finish();
+  ASSERT_TRUE(doc.Undo().ok());
+  EXPECT_TRUE(ids().contains(0x56));
+  ASSERT_TRUE(doc.Redo().ok());
+  EXPECT_TRUE(ids().contains(0x55));
+  ASSERT_TRUE(doc.Undo().ok());
+  doc.Paint(0, 0, {1, 1, {0x57}});
+  doc.Finish();
+  EXPECT_FALSE(doc.CanRedo());
+  EXPECT_EQ(ids(), (std::unordered_set<int>{0x43, 0x47, 0x55, 0x57}));
+  ASSERT_TRUE(doc.Load(encoded).ok());
+  EXPECT_EQ(ids(), (std::unordered_set<int>{0x43, 0x47}));
+}
+
+TEST(MinishTerrainTest, RequiresActiveExpandedProjectAndCompatibleSource) {
   project::YazeProject p;
   p.name = "Example";
   EXPECT_FALSE(MinishTerrain::Available(nullptr, true));
   project::ApplyCapabilityTier(Tier::kYazeExpanded, &p.feature_flags);
   EXPECT_FALSE(MinishTerrain::Available(&p, true));
   p.filepath = "example.yaze";
-  EXPECT_FALSE(MinishTerrain::Available(&p, true));
+  EXPECT_TRUE(MinishTerrain::Available(&p, true));
   EXPECT_FALSE(MinishTerrain::Available(&p, false));
   p.feature_flags.kEnableExpandedGraphicsSheets = false;
   EXPECT_FALSE(MinishTerrain::Available(&p, true));
@@ -41,9 +81,7 @@ TEST(MinishTerrainTest, OracleCanDraftWithoutEnablingProductionRows) {
   project::ApplyCapabilityTier(Tier::kYazeExpanded, &p.feature_flags);
   EXPECT_TRUE(MinishTerrain::Available(&p, false));
   p.feature_flags.overworld.kEnableSpecialWorldExpansion = false;
-  EXPECT_TRUE(MinishTerrain::Available(&p, false));
-  project::ApplyCapabilityTier(Tier::kVanilla, &p.feature_flags);
-  EXPECT_TRUE(MinishTerrain::Available(&p, true));
+  EXPECT_FALSE(MinishTerrain::Available(&p, false));
   project::ApplyCapabilityTier(Tier::kYazeExpanded, &p.feature_flags);
   MinishTerrain d;
   d.Create({});
@@ -82,6 +120,17 @@ TEST(MinishTerrainTest, SharedPointersAreReadOnlyAndRowsExpandInQuadrantOrder) {
   auto shared = MinishTerrain::ReadNative(rom, row, defs);
   ASSERT_TRUE(shared.ok());
   EXPECT_EQ(shared->tiles[0], 4);
+  std::array rows{row, row, row};
+  rows.back().map32_low_snes = 0x018200;
+  std::unordered_set<int> reserved{0x43};
+  EXPECT_FALSE(MinishTerrain::AddNativeTile16References(
+                   rom, rows, std::span(defs).first(1), reserved)
+                   .ok());
+  EXPECT_EQ(reserved, (std::unordered_set<int>{0x43}));
+  ASSERT_TRUE(
+      MinishTerrain::AddNativeTile16References(rom, rows, defs, reserved).ok());
+  EXPECT_EQ(reserved,
+            (std::unordered_set<int>{0x43, 4, 5, 6, 7, 9, 10, 11, 12}));
   row.map32_low_snes = 0x018200;
   auto end = MinishTerrain::ReadNative(rom, row, defs);
   ASSERT_TRUE(end.ok());
@@ -178,7 +227,7 @@ TEST(MinishTerrainTest, ProjectSaveReopenPreservesPagesAndDisabledDrafts) {
   EXPECT_FALSE(d.dirty());
   project::YazeProject loaded;
   ASSERT_TRUE(loaded.Open(path.string()).ok());
-  EXPECT_FALSE(MinishTerrain::Available(&loaded, true));
+  EXPECT_TRUE(MinishTerrain::Available(&loaded, true));
   ASSERT_EQ(loaded.minish_terrain, d.Serialize());
   project::ApplyCapabilityTier(Tier::kVanilla, &loaded.feature_flags);
   ASSERT_TRUE(loaded.Save().ok());
@@ -186,7 +235,7 @@ TEST(MinishTerrainTest, ProjectSaveReopenPreservesPagesAndDisabledDrafts) {
   ASSERT_TRUE(disabled.Open(path.string()).ok());
   EXPECT_FALSE(MinishTerrain::Available(&disabled, true));
   project::ApplyCapabilityTier(Tier::kYazeExpanded, &disabled.feature_flags);
-  EXPECT_FALSE(MinishTerrain::Available(&disabled, true));
+  EXPECT_TRUE(MinishTerrain::Available(&disabled, true));
   MinishTerrain reopened;
   ASSERT_TRUE(reopened.Load(disabled.minish_terrain).ok());
   for (int i = 0; i < 16; ++i) {
@@ -355,7 +404,7 @@ TEST(MinishTerrainTest, ImGuiPaintSwitchUndoAndReopenKeepsAreaZeroIntact) {
   ASSERT_FALSE(draft.dirty());
   project::YazeProject reopened;
   ASSERT_TRUE(reopened.Open(path.string()).ok());
-  EXPECT_FALSE(MinishTerrain::Available(&reopened, true));
+  ASSERT_TRUE(MinishTerrain::Available(&reopened, true));
   ASSERT_TRUE(draft.Load(reopened.minish_terrain).ok());
   frame();
   ASSERT_NE(draft.page(), nullptr);

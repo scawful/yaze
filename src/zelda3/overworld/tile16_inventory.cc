@@ -435,6 +435,47 @@ absl::StatusOr<Tile16Catalog> ParseTile16CatalogJson(
   return catalog;
 }
 
+absl::StatusOr<std::set<uint16_t>> ParseTile16CatalogReferences(
+    std::string_view json_text) {
+  const auto doc = nlohmann::json::parse(json_text, nullptr, false);
+  if (!doc.is_object() || !doc.contains("tiles") || !doc["tiles"].is_array())
+    return absl::InvalidArgumentError("Missing Tile16 catalog rows");
+  std::set<uint16_t> ids;
+  const auto add = [&](const nlohmann::json& value) {
+    uint16_t id = 0;
+    if (!ParseHexOrIntU16(value, &id) || id >= kNumTile16Individual)
+      return false;
+    ids.insert(id);
+    return true;
+  };
+  for (const auto& row : doc["tiles"]) {
+    if (!row.is_object() || !row.contains("tile16_id") ||
+        !add(row["tile16_id"]))
+      return absl::InvalidArgumentError("Invalid catalog tile16_id");
+  }
+  // Legacy and proposed IDs may be nested. Category ranges are labels.
+  const auto visit = [&](const auto& self, const nlohmann::json& node) -> bool {
+    if (!node.is_structured())
+      return true;
+    for (const auto& [key, value] : node.items()) {
+      if (key != "proposed_clean_id" && key != "migrated_from_legacy_ids") {
+        if (!self(self, value))
+          return false;
+      } else if (value.is_array()) {
+        for (const auto& id : value)
+          if (!add(id))
+            return false;
+      } else if (!value.is_null() && !add(value)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (!visit(visit, doc))
+    return absl::InvalidArgumentError("Invalid proposed or legacy Tile16 ID");
+  return ids;
+}
+
 absl::StatusOr<Tile16Catalog> LoadTile16CatalogFromFile(
     const std::string& path) {
   std::ifstream in(path, std::ios::binary);

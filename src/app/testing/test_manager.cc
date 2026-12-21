@@ -211,6 +211,7 @@ void TestManager::InitializeUITesting() {
 
 void TestManager::OnPostSwap() {
   if (ui_test_engine_ && ImGui::GetCurrentContext() != nullptr) {
+    UiPreviewTiming::AfterPresent();
     UpdateRemoteReplayFocus();
     ImGuiTestEngine_PostSwap(ui_test_engine_);
     // A harness terminal record is published inside TestFunc, before the

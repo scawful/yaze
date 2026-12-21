@@ -14,28 +14,6 @@
 
 namespace yaze::editor {
 namespace {
-std::optional<int> BoundDefinitionBank(
-    zelda3::Overworld* world, const std::vector<gfx::Tile16>* definitions) {
-  if (!world || !definitions)
-    return std::nullopt;
-  // Capture the vector actually edited, including the shared base bank.
-  for (int bank : {0, 1, 2}) {
-    if (world->mutable_tiles16_for_world(bank) == definitions)
-      return bank;
-  }
-  return std::nullopt;
-}
-
-absl::Status ValidateDefinitionBank(
-    std::optional<int> bank, const zelda3::Overworld* world,
-    const std::vector<gfx::Tile16>* definitions) {
-  if (bank && (!world || !definitions ||
-               (*bank != 0 && !world->HasDedicatedWorldTile16(*bank)))) {
-    return absl::FailedPreconditionError("Original Tile16 bank unavailable");
-  }
-  return absl::OkStatus();
-}
-
 bool SameDefinition(const gfx::Tile16& a, const gfx::Tile16& b) {
   for (int q = 0; q < 4; ++q) {
     if (gfx::TileInfoToShort(zelda3::Tile16QuadrantInfo(a, q)) !=
@@ -174,6 +152,28 @@ absl::StatusOr<gfx::Tile16> Tile16EditSession::ReadDocumentTile(int id) const {
   return ReadTargetTile(id, ActivePageOverrideMapIdFor(id));
 }
 
+std::optional<int> Tile16EditSession::BoundDefinitionBank() const {
+  if (!page_overworld_ || !document_definitions_)
+    return std::nullopt;
+  // Capture the vector actually edited, including the shared base bank.
+  for (int bank : {0, 1, 2}) {
+    if (page_overworld_->mutable_tiles16_for_world(bank) ==
+        document_definitions_)
+      return bank;
+  }
+  return std::nullopt;
+}
+
+absl::Status Tile16EditSession::ValidateDefinitionBank(
+    std::optional<int> bank) const {
+  if (bank &&
+      (!page_overworld_ || !document_definitions_ ||
+       (*bank != 0 && !page_overworld_->HasDedicatedWorldTile16(*bank)))) {
+    return absl::FailedPreconditionError("Original Tile16 bank unavailable");
+  }
+  return absl::OkStatus();
+}
+
 absl::Status Tile16EditSession::ApplyDefinitions(
     const std::vector<Tile16Commit>& definitions) {
   if (definitions.empty())
@@ -183,8 +183,7 @@ absl::Status Tile16EditSession::ApplyDefinitions(
   std::vector<gfx::Bitmap> bitmaps(definitions.size());
   for (size_t i = 0; i < definitions.size(); ++i) {
     const auto& edit = definitions[i];
-    RETURN_IF_ERROR(ValidateDefinitionBank(edit.world_id, page_overworld_,
-                                           document_definitions_));
+    RETURN_IF_ERROR(ValidateDefinitionBank(edit.world_id));
     std::vector<gfx::Tile16>* target_defs = document_definitions_;
     if (edit.world_id.has_value() && page_overworld_ != nullptr) {
       target_defs = page_overworld_->mutable_tiles16_for_world(*edit.world_id);
@@ -194,7 +193,7 @@ absl::Status Tile16EditSession::ApplyDefinitions(
          edit.tile_id >= static_cast<int>(target_defs->size()))) {
       return absl::OutOfRangeError("Tile16 edit is outside the document");
     }
-    RETURN_IF_ERROR(CheckWritable(edit.tile_id));
+    RETURN_IF_ERROR(CheckWritable(edit.tile_id, edit.world_id));
     if (edit.map_id.has_value()) {
       if (!document_definitions_ || !page_overworld_) {
         return absl::FailedPreconditionError(
@@ -260,8 +259,7 @@ absl::Status Tile16EditSession::ValidateDefinitionImport(
   std::set<std::tuple<std::optional<int>, std::optional<int>, int>>
       destinations;
   for (const auto& edit : definitions) {
-    RETURN_IF_ERROR(ValidateDefinitionBank(edit.world_id, page_overworld_,
-                                           document_definitions_));
+    RETURN_IF_ERROR(ValidateDefinitionBank(edit.world_id));
     std::vector<gfx::Tile16>* target_defs = document_definitions_;
     if (edit.world_id.has_value() && page_overworld_ != nullptr) {
       target_defs = page_overworld_->mutable_tiles16_for_world(*edit.world_id);
@@ -276,7 +274,7 @@ absl::Status Tile16EditSession::ValidateDefinitionImport(
       return absl::InvalidArgumentError(
           "Tile16 import contains a duplicate destination");
     }
-    RETURN_IF_ERROR(CheckWritable(edit.tile_id));
+    RETURN_IF_ERROR(CheckWritable(edit.tile_id, edit.world_id));
     if (edit.map_id.has_value()) {
       if (!document_definitions_ || !page_overworld_) {
         return absl::FailedPreconditionError(
@@ -317,8 +315,7 @@ Tile16EditSession::PrepareDefinitionImport(
   for (const auto& edit : definitions) {
     Tile16Commit targeted = edit;
     if (!targeted.world_id)
-      targeted.world_id =
-          BoundDefinitionBank(page_overworld_, document_definitions_);
+      targeted.world_id = BoundDefinitionBank();
     targeted.map_id =
         ResolveCommitTargetMapId(edit, route_active_page_overrides);
     resolved.push_back(std::move(targeted));
@@ -386,8 +383,7 @@ absl::Status Tile16EditSession::RunEdit(
   document_edits_ = previous;
   current_tile16_data_ = old_current;
 
-  const auto bound_bank =
-      BoundDefinitionBank(page_overworld_, document_definitions_);
+  const auto bound_bank = BoundDefinitionBank();
   std::vector<Tile16Commit> before, after;
   for (const auto& [id, data] : proposed) {
     const auto target_map_id = ActivePageOverrideMapIdFor(id);

@@ -162,6 +162,10 @@ class DungeonRoomSelector {
   // Get dungeon name from blockset value (public utility)
   static const char* GetBlocksetGroupName(uint8_t blockset);
 
+  // Project resource_labels type key for room-level fallback grouping
+  // (decimal room ID -> readable group name).
+  static constexpr const char* kRoomGroupLabelType = "room_group";
+
   // Room label/filter cache & hover controls
   void InvalidateRoomLabelCache() {
     room_label_cache_valid_ = false;
@@ -219,7 +223,7 @@ class DungeonRoomSelector {
   GroupLabelEditCallback group_label_edit_callback_;
   GroupColorEditCallback group_color_edit_callback_;
 
-  std::unordered_map<int, bool> group_open_override_;
+  std::unordered_map<std::string, bool> group_open_override_;
   int group_expand_all_request_ = 0;
   std::string pending_group_rename_key_;
   bool open_group_rename_popup_ = false;
@@ -261,10 +265,38 @@ class DungeonRoomSelector {
   RoomLabelCacheKey room_label_cache_key_{};
   size_t room_label_cache_rebuilds_ = 0;
 
+  enum class RoomGroupTier : uint8_t {
+    kRegisteredDungeon = 0,
+    kProjectRoomGroup = 1,
+    kBlockset = 2,
+    kUnloaded = 3,
+  };
+
+  struct RoomGroupSortKey {
+    RoomGroupTier tier = RoomGroupTier::kUnloaded;
+    int numeric_order = 255;
+    std::string folded_name;
+    std::string raw_name;
+
+    bool operator<(const RoomGroupSortKey& other) const;
+  };
+
+  struct ResolvedRoomGroup {
+    RoomGroupSortKey sort_key;
+    std::string state_key;
+    std::string storage_key;
+    std::string name;
+    bool is_dungeon_group = false;
+    bool is_room_group = false;
+    ImU32 accent_color = 0;
+    bool has_custom_color = false;
+  };
+
   std::vector<int> filtered_room_indices_;
   std::vector<int> filtered_entrance_indices_;
   bool room_filter_cache_dirty_ = true;
   std::string last_room_filter_;
+  uint64_t last_filter_group_state_hash_ = 0;
   size_t room_filter_cache_rebuilds_ = 0;
   std::string last_entrance_filter_;
   RoomCompositeOutput room_tooltip_composite_;
@@ -272,6 +304,10 @@ class DungeonRoomSelector {
   bool focus_room_filter_ = false;
 
   RoomLabelCacheKey ComputeRoomLabelCacheKey() const;
+  uint64_t ComputeLoadedRoomBlocksetHash() const;
+  std::optional<std::string> FindProjectRoomGroup(int room_id) const;
+  ResolvedRoomGroup ResolveRoomGroup(int room_id,
+                                     ImU32 fallback_accent_color = 0) const;
   bool EnsureRoomLabelCache();
   const std::string& GetCachedRoomLabel(int room_id) const;
   void RebuildRoomFilterCache();

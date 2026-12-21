@@ -9,6 +9,7 @@
 #include "absl/cleanup/cleanup.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_room_composite.h"
+#include "app/editor/dungeon/inspectors/minecart_ride_gestures.h"
 #include "app/editor/dungeon/workspace/room_matrix_content.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/resource/arena.h"
@@ -1191,6 +1192,44 @@ TEST_F(DungeonEditorPaletteRefreshTest,
   EXPECT_EQ(manager.GetLayerBlendMode(zelda3::LayerType::BG1_Layout),
             zelda3::LayerBlendMode::Dark);
   EXPECT_FALSE(manager.IsLayerVisible(zelda3::LayerType::BG2_Objects));
+}
+
+TEST_F(DungeonEditorPaletteRefreshTest, RideGesturesRespectRoomAndProject) {
+  DungeonRoomStore rooms(&rom_, &game_data_);
+  DungeonCanvasViewer viewer(&rom_);
+  viewer.RefreshRomBackedState(&rom_, &game_data_, &rooms, 0);
+  auto& ride = viewer.minecart_ride_state();
+  ride.link_lever_mode = true;
+  ride.link_source_room_id = 0;
+  ride.preview_switch_mask = 4;
+  ride.draw_rail_mode = ride.stroke_dragging = true;
+  ride.stroke_points.emplace_back(46, 44);
+  ride.pending_crossing_plan.emplace();
+  ride.open_crossing_popup = true;
+  CancelRoomRailGestures(ride);
+  EXPECT_TRUE(ride.link_lever_mode);
+  EXPECT_EQ(ride.link_source_room_id, 0);
+  EXPECT_FALSE(ride.draw_rail_mode || ride.stroke_dragging);
+  EXPECT_TRUE(ride.stroke_points.empty());
+  EXPECT_FALSE(ride.pending_crossing_plan || ride.open_crossing_popup);
+  viewer.ReturnToSelectMode();
+  EXPECT_FALSE(ride.link_lever_mode);
+  EXPECT_EQ(ride.preview_switch_mask, 4u);
+
+  ride.move_return_dock_mode = true;
+  ride.move_dock_room = 0;
+  ride.move_dock_stop_tile = 0xB8;
+  ride.auto_selection_token = 123;
+  ride.active_trace.emplace();
+  ride.status_message = "Old project";
+  viewer.RefreshRomBackedState(&rom_, &game_data_, &rooms, 0);
+  EXPECT_FALSE(ride.move_return_dock_mode);
+  EXPECT_EQ(ride.move_dock_room, -1);
+  EXPECT_EQ(ride.move_dock_stop_tile, 0);
+  EXPECT_EQ(ride.auto_selection_token, 0u);
+  EXPECT_EQ(ride.preview_switch_mask, 0u);
+  EXPECT_FALSE(ride.active_trace);
+  EXPECT_TRUE(ride.status_message.empty());
 }
 
 TEST_F(DungeonEditorPaletteRefreshTest,

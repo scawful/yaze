@@ -1,10 +1,12 @@
 #ifndef YAZE_APP_EDITOR_DUNGEON_INTERACTION_INTERACTION_COORDINATOR_H_
 #define YAZE_APP_EDITOR_DUNGEON_INTERACTION_INTERACTION_COORDINATOR_H_
 
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
 
+#include "app/editor/dungeon/dungeon_selection_edit.h"
 #include "app/editor/dungeon/interaction/door_interaction_handler.h"
 #include "app/editor/dungeon/interaction/interaction_context.h"
 #include "app/editor/dungeon/interaction/item_interaction_handler.h"
@@ -106,6 +108,24 @@ class InteractionCoordinator {
   absl::Status CommitSelectionEdit(const DungeonSelectionEditRequest& request,
                                    bool continuous = false);
   absl::Status CompleteDoorTrim(size_t door_index);
+
+  // A delete that changes Castle guard jobs is planned, then held here until
+  // the user confirms it. Every delete route (Delete key, canvas menu,
+  // inspector, picker) reaches CommitSelectionEdit, so one hold covers all of
+  // them. Nothing is written while held.
+  struct GuardDeleteHold {
+    DungeonSelectionEditPlan plan;
+    std::vector<std::string>
+        lines;  // one per surviving guard whose job changes
+  };
+  const std::optional<GuardDeleteHold>& guard_delete_hold() const {
+    return guard_delete_hold_;
+  }
+  // Replays the held plan (preflight and one undo step run in the editor
+  // callback). A stale hold is dropped and reported; nothing is applied.
+  absl::Status ConfirmGuardDelete();
+  void CancelGuardDelete();
+
   std::vector<SelectedEntity> SelectedEntitiesForEdit() const;
   int SelectionMoveStepPixels() const;
   void FinishSelectionGesture();
@@ -190,6 +210,7 @@ class InteractionCoordinator {
   absl::Status CommitPlannedSelectionEdit(const DungeonSelectionEditPlan& plan,
                                           bool continuous);
   absl::Status selection_edit_status_;
+  std::optional<GuardDeleteHold> guard_delete_hold_;
   Mode current_mode_ = Mode::Select;
   InteractionContext* ctx_ = nullptr;
 

@@ -191,6 +191,9 @@ class MinecartTrackEditorPanel : public WindowContent {
   bool IsPickingCoordinates() const { return picking_mode_; }
   int GetPickingTrackIndex() const { return picking_track_index_; }
   const std::vector<MinecartTrack>& GetTracks();
+  // A draft retained across a failed rebind still belongs to the old source.
+  const std::vector<MinecartTrack>& GetBoundTracks();
+  absl::Status ValidateDockMoveSource() const;
 
   // Callback to navigate to a specific room for coordinate picking
   using RoomNavigationCallback = std::function<void(int room_id)>;

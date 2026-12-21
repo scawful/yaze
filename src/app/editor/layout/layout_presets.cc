@@ -27,6 +27,7 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
           {Panels::kOverworldTile16Selector, DockPosition::Right},
           {Panels::kOverworldScratch, DockPosition::Right},
           {Panels::kOverworldAreaGraphics, DockPosition::Right},
+          {Panels::kOverworldSpriteBrowser, DockPosition::Right},
           {Panels::kOverworldTile16Editor, DockPosition::Right},
           {Panels::kOverworldTile8Selector, DockPosition::Left},
           {Panels::kOverworldMapProperties, DockPosition::Right},
@@ -38,11 +39,17 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
           {Panels::kOverworldProposals, DockPosition::Right},
       };
       preset.optional_panels = {
-          Panels::kOverworldTile16Editor,  Panels::kOverworldTile8Selector,
-          Panels::kOverworldMapProperties, Panels::kOverworldGfxGroups,
-          Panels::kOverworldUsageStats,    Panels::kOverworldItemList,
-          Panels::kOverworldV3Settings,    Panels::kOverworldDebug,
+          Panels::kOverworldTile16Editor,
+          Panels::kOverworldTile8Selector,
+          Panels::kOverworldMapProperties,
+          Panels::kOverworldGfxGroups,
+          Panels::kOverworldUsageStats,
+          Panels::kOverworldItemList,
+          Panels::kOverworldV3Settings,
+          Panels::kOverworldDebug,
           Panels::kOverworldProposals,
+          // Opened on demand (Sprites... menu); docks right beside Tile16.
+          Panels::kOverworldSpriteBrowser,
       };
       break;
 

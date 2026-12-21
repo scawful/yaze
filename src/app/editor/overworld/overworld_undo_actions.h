@@ -263,6 +263,7 @@ class OverworldTilePaintAction : public UndoAction {
 struct OverworldItemsSnapshot {
   std::vector<zelda3::OverworldItem> items;
   std::optional<zelda3::OverworldItem> selected_item_identity;
+  std::optional<size_t> selected_row;
 };
 
 // Fixed table rows are restored by value, never through a retained element

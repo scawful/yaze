@@ -26,6 +26,19 @@
 
 namespace yaze::editor {
 
+namespace {
+void DrawTileAction(const gui::CanvasMenuItem& item) {
+  if (ImGui::MenuItem(item.label.c_str(), item.shortcut.c_str(), false,
+                      item.enabled_condition())) {
+    item.callback();
+  }
+  if (!item.tooltip.empty() &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", item.tooltip.c_str());
+  }
+}
+}  // namespace
+
 absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   if (!editor_->blockset_selector_) {
     gui::TileSelectorWidget::Config selector_config;
@@ -43,9 +56,8 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     editor_->blockset_selector_ = std::make_unique<gui::TileSelectorWidget>(
         "OwBlocksetSelector", selector_config);
     editor_->blockset_selector_->AttachCanvas(&editor_->blockset_canvas_);
-    // Only the selector's own items (Edit Tile16, Copy Tile ID) belong here;
-    // the canvas debug/scale items do not apply to a fixed tile grid.
-    editor_->blockset_canvas_.SetShowBuiltinContextMenu(false);
+    editor_->blockset_canvas_.SetContextMenuOpenCallback(
+        [](const ImVec2&) { return false; });
     editor_->blockset_selector_->SetHoverDetailProvider(
         [this](int tile_id) -> std::string {
           if (editor_->MinishActive())
@@ -134,99 +146,18 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   }
   editor_->PrepareTile16UsageForSelector();
   editor_->UpdateBlocksetSelectorState();
-  editor_->blockset_canvas_.ClearContextMenuItems();
 
   auto open_tile16_editor = [this](int tile_id) {
     editor_->RequestTile16Selection(tile_id);
     if (editor_->dependencies_.window_manager) {
       const size_t session_id =
           editor_->dependencies_.window_manager->GetActiveSessionId();
-      editor_->dependencies_.window_manager->OpenWindowFloating(
+      editor_->dependencies_.window_manager->OpenWindow(
           session_id, OverworldPanelIds::kTile16Editor);
       editor_->dependencies_.window_manager->MarkWindowRecentlyUsed(
           OverworldPanelIds::kTile16Editor);
     }
   };
-
-  gui::CanvasMenuItem edit_tile_item;
-  edit_tile_item.label = "Edit Tile16";
-  edit_tile_item.icon = ICON_MD_GRID_VIEW;
-  edit_tile_item.shortcut = "Double-click";
-  edit_tile_item.enabled_condition = [this]() {
-    return editor_->blockset_selector_ &&
-           editor_->blockset_selector_->GetSelectedTileID() >= 0;
-  };
-  edit_tile_item.callback = [this, open_tile16_editor]() {
-    if (!editor_->blockset_selector_) {
-      return;
-    }
-    open_tile16_editor(editor_->blockset_selector_->GetSelectedTileID());
-  };
-  editor_->blockset_canvas_.AddContextMenuItem(edit_tile_item);
-  auto graphics_item = edit_tile_item;
-  graphics_item.label = "Edit Graphics...";
-  graphics_item.icon = ICON_MD_IMAGE;
-  graphics_item.shortcut.clear();
-  graphics_item.callback = [this]() {
-    if (editor_->blockset_selector_) {
-      editor_->status_ = editor_->OpenGraphicsForTile16Quadrant(
-          editor_->blockset_selector_->GetSelectedTileID(), 0);
-    }
-  };
-  editor_->blockset_canvas_.AddContextMenuItem(std::move(graphics_item));
-  auto graphics_live_item = edit_tile_item;
-  graphics_live_item.label = "Edit Sheet Live...";
-  graphics_live_item.icon = ICON_MD_BRUSH;
-  graphics_live_item.shortcut.clear();
-  graphics_live_item.tooltip =
-      "Edit this tile's graphics sheet beside the Overworld canvas with live "
-      "preview.";
-  graphics_live_item.callback = [this]() {
-    if (editor_->blockset_selector_) {
-      editor_->status_ = editor_->OpenGraphicsForTile16Quadrant(
-          editor_->blockset_selector_->GetSelectedTileID(), 0,
-          /*stay_in_overworld=*/true);
-    }
-  };
-  editor_->blockset_canvas_.AddContextMenuItem(std::move(graphics_live_item));
-  gui::CanvasMenuItem clone_item = edit_tile_item;
-  clone_item.label = tr("Clone to next unused tile");
-  clone_item.icon = ICON_MD_CONTENT_COPY;
-  clone_item.shortcut = "Ctrl+Shift+D";
-  clone_item.tooltip =
-      tr("Copies this Tile16 into the first unused slot. One Undo restores "
-         "that slot.");
-  clone_item.enabled_condition = [this]() {
-    const int target_id = editor_->blockset_selector_
-                              ? editor_->blockset_selector_->GetSelectedTileID()
-                              : editor_->current_tile16_id();
-    return FindFirstUnusedTile16(editor_->tile16_usage_snapshot(), target_id)
-        .has_value();
-  };
-  clone_item.callback = [this]() {
-    if (editor_->blockset_selector_) {
-      editor_->RequestTile16Selection(
-          editor_->blockset_selector_->GetSelectedTileID());
-    }
-    editor_->status_ = editor_->CloneTile16ToFirstUnused();
-  };
-  editor_->blockset_canvas_.AddContextMenuItem(std::move(clone_item));
-  gui::CanvasMenuItem swap_item = edit_tile_item;
-  swap_item.label = tr("Swap / Replace in Inventory...");
-  swap_item.icon = ICON_MD_SWAP_HORIZ;
-  swap_item.shortcut = "";
-  swap_item.tooltip = tr(
-      "Open Tile16 Inventory Manager with this tile pre-filled as Source A.");
-  swap_item.callback = [this]() {
-    if (editor_->blockset_selector_) {
-      editor_->OpenTile16InventoryManager(
-          editor_->blockset_selector_->GetSelectedTileID());
-    }
-  };
-  editor_->blockset_canvas_.AddContextMenuItem(std::move(swap_item));
-  editor_->blockset_canvas_.AddContextMenuItem(
-      editor_->blockset_selector_->CopyTileIdMenuItem());
-  AddTile16DefinitionMenuItems();
 
   const float selector_available_width = ImGui::GetContentRegionAvail().x;
   const int tile_rows =
@@ -264,6 +195,96 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   ImGui::SameLine();
   if (ImGui::SmallButton(tr("Inventory##OpenTile16Inventory"))) {
     editor_->OpenTile16InventoryManager(editor_->current_tile16_id());
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(tr("Actions##Tile16Actions"))) {
+    ImGui::OpenPopup("Tile16Actions");
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "%s", tr("Right-click a tile to copy. Shift-click selects a range."));
+  }
+  if (ImGui::BeginPopup("Tile16Actions")) {
+    gui::CanvasMenuItem edit_tile_item;
+    edit_tile_item.label = "Edit Tile16";
+    edit_tile_item.icon = ICON_MD_GRID_VIEW;
+    edit_tile_item.shortcut = "Double-click";
+    edit_tile_item.enabled_condition = [this]() {
+      return editor_->blockset_selector_ &&
+             editor_->blockset_selector_->GetSelectedTileID() >= 0;
+    };
+    edit_tile_item.callback = [this, open_tile16_editor]() {
+      if (!editor_->blockset_selector_) {
+        return;
+      }
+      open_tile16_editor(editor_->blockset_selector_->GetSelectedTileID());
+    };
+    DrawTileAction(edit_tile_item);
+    auto graphics_item = edit_tile_item;
+    graphics_item.label = "Edit Graphics...";
+    graphics_item.icon = ICON_MD_IMAGE;
+    graphics_item.shortcut.clear();
+    graphics_item.callback = [this]() {
+      if (editor_->blockset_selector_) {
+        editor_->status_ = editor_->OpenGraphicsForTile16Quadrant(
+            editor_->blockset_selector_->GetSelectedTileID(), 0);
+      }
+    };
+    DrawTileAction(graphics_item);
+    auto graphics_live_item = edit_tile_item;
+    graphics_live_item.label = "Edit Sheet Live...";
+    graphics_live_item.icon = ICON_MD_BRUSH;
+    graphics_live_item.shortcut.clear();
+    graphics_live_item.tooltip =
+        "Edit this tile's graphics sheet beside the Overworld canvas with live "
+        "preview.";
+    graphics_live_item.callback = [this]() {
+      if (editor_->blockset_selector_) {
+        editor_->status_ = editor_->OpenGraphicsForTile16Quadrant(
+            editor_->blockset_selector_->GetSelectedTileID(), 0,
+            /*stay_in_overworld=*/true);
+      }
+    };
+    DrawTileAction(graphics_live_item);
+    gui::CanvasMenuItem clone_item = edit_tile_item;
+    clone_item.label = tr("Clone to next unused tile");
+    clone_item.icon = ICON_MD_CONTENT_COPY;
+    clone_item.shortcut = "Ctrl+Shift+D";
+    clone_item.tooltip =
+        tr("Copies this Tile16 into the first unused slot. One Undo restores "
+           "that slot.");
+    clone_item.enabled_condition = [this]() {
+      const int target_id =
+          editor_->blockset_selector_
+              ? editor_->blockset_selector_->GetSelectedTileID()
+              : editor_->current_tile16_id();
+      return FindFirstUnusedTile16(editor_->tile16_usage_snapshot(), target_id)
+          .has_value();
+    };
+    clone_item.callback = [this]() {
+      if (editor_->blockset_selector_) {
+        editor_->RequestTile16Selection(
+            editor_->blockset_selector_->GetSelectedTileID());
+      }
+      editor_->status_ = editor_->CloneTile16ToFirstUnused();
+    };
+    DrawTileAction(clone_item);
+    gui::CanvasMenuItem swap_item = edit_tile_item;
+    swap_item.label = tr("Swap / Replace in Inventory...");
+    swap_item.icon = ICON_MD_SWAP_HORIZ;
+    swap_item.shortcut = "";
+    swap_item.tooltip = tr(
+        "Open Tile16 Inventory Manager with this tile pre-filled as Source A.");
+    swap_item.callback = [this]() {
+      if (editor_->blockset_selector_) {
+        editor_->OpenTile16InventoryManager(
+            editor_->blockset_selector_->GetSelectedTileID());
+      }
+    };
+    DrawTileAction(swap_item);
+    DrawTileAction(editor_->blockset_selector_->CopyTileIdMenuItem());
+    AddTile16DefinitionMenuItems();
+    ImGui::EndPopup();
   }
   {
     const bool any_oost = editor_->overworld_.HasWorld1Tile16Bank() ||
@@ -431,12 +452,23 @@ bool OverworldCanvasRenderer::HandleTile16RangeClick(int tile_id,
     return false;
   }
   if (right_click) {
-    // Right-click inside a range opens the menu for the whole range.
+    // Project terrain has its own document. Pick the brush there without
+    // copying unrelated ROM definitions into the range clipboard.
+    const bool can_copy = !editor_->IsProjectTerrainMap(editor_->current_map_);
     if (tile16_range_.count() > 1 && tile16_range_.Contains(tile_id)) {
+      if (can_copy) {
+        editor_->status_.Update(
+            editor_->tile16_editor_.CopyTile16RangeToClipboard(
+                tile16_range_.first(), tile16_range_.count()));
+      }
       selector->SetSelectedTile(tile16_range_.anchor);
       return true;
     }
     tile16_range_ = {};
+    if (can_copy) {
+      editor_->status_.Update(
+          editor_->tile16_editor_.CopyTile16RangeToClipboard(tile_id, 1));
+    }
     return false;
   }
   if (!ImGui::GetIO().KeyShift || !IsTile16IdOrder()) {
@@ -552,7 +584,7 @@ void OverworldCanvasRenderer::AddTile16DefinitionMenuItems() {
                                count, first, first + count - 1),
                ToastType::kSuccess);
   };
-  editor_->blockset_canvas_.AddContextMenuItem(std::move(copy_item));
+  DrawTileAction(copy_item);
 
   const auto& clipboard = editor_->tile16_editor_.range_clipboard();
   const int paste_count = clipboard.count();
@@ -623,7 +655,7 @@ void OverworldCanvasRenderer::AddTile16DefinitionMenuItems() {
                         Tile16ScopeLabel(), paste_count),
         ToastType::kSuccess);
   };
-  editor_->blockset_canvas_.AddContextMenuItem(std::move(paste_item));
+  DrawTileAction(paste_item);
 }
 
 std::string Tile16RangePasteBlocker(int count, int dest, bool has_display_order,

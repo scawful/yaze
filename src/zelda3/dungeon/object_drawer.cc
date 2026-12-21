@@ -24,6 +24,7 @@
 #include "zelda3/dungeon/object_dimensions.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/object_parser.h"
+#include "zelda3/dungeon/pot_item_icon.h"
 
 namespace yaze {
 namespace zelda3 {
@@ -4194,11 +4195,13 @@ void yaze::zelda3::ObjectDrawer::DrawMissingCustomObjectPlaceholder(
 void yaze::zelda3::ObjectDrawer::DrawPotItem(uint8_t item_id, int x, int y,
                                              gfx::BackgroundBuffer& bg) {
   // Draw a small colored indicator for pot items
-  // Item types from ZELDA3_DUNGEON_SPEC.md Section 7.2
+  // The code -> category table lives in pot_item_icon.h (shared with the
+  // sprite previews); this only chooses an indicator colour per category.
   // Uses palette indices that map to recognizable colors
 
-  if (item_id == 0)
-    return;  // Nothing - skip
+  const zelda3::PotItemIconKind kind = zelda3::ClassifyPotItem(item_id);
+  if (kind == zelda3::PotItemIconKind::kNothing)
+    return;  // Codes 0 and 22: nothing to show
 
   auto& bitmap = bg.bitmap();
   auto& coverage_buffer = bg.mutable_coverage_data();
@@ -4212,75 +4215,74 @@ void yaze::zelda3::ObjectDrawer::DrawPotItem(uint8_t item_id, int x, int y,
 
   // Choose color based on item category
   // Using palette indices that should be visible in dungeon palettes
-  uint8_t color_idx;
-  switch (item_id) {
+  uint8_t color_idx = 50;
+  switch (kind) {
     // Rupees (green/blue/red tones)
-    case 1:            // Green rupee
-    case 7:            // Blue rupee
-    case 12:           // Blue rupee variant
+    case zelda3::PotItemIconKind::kGreenRupee:
+    case zelda3::PotItemIconKind::kBlueRupee:
       color_idx = 30;  // Greenish (palette 2, index 0)
       break;
 
     // Hearts (red tones)
-    case 6:   // Heart
-    case 11:  // Heart
-    case 13:  // Heart variant
+    case zelda3::PotItemIconKind::kHeart:
       // NOTE: Avoid palette indices 0/16/32/.. which are transparent in SNES
       // CGRAM rows. Using 5 gives a consistently visible indicator.
       color_idx = 5;
       break;
 
     // Keys (yellow/gold)
-    case 8:            // Key*8
-    case 19:           // Key
+    case zelda3::PotItemIconKind::kKey:
       color_idx = 45;  // Yellowish (palette 3)
       break;
 
     // Bombs (dark/black)
-    case 5:            // Bomb
-    case 10:           // 1 bomb
-    case 16:           // Bomb refill
+    case zelda3::PotItemIconKind::kBomb:
       color_idx = 60;  // Darker color (palette 4)
       break;
 
     // Arrows (brown/wood)
-    case 9:            // Arrow
-    case 17:           // Arrow refill
+    case zelda3::PotItemIconKind::kArrow:
       color_idx = 15;  // Brownish (palette 1)
       break;
 
     // Magic (blue/purple)
-    case 14:           // Small magic
-    case 15:           // Big magic
+    case zelda3::PotItemIconKind::kSmallMagic:
+    case zelda3::PotItemIconKind::kLargeMagic:
       color_idx = 75;  // Bluish (palette 5)
       break;
 
     // Fairy (pink/light)
-    case 18:          // Fairy
-    case 20:          // Fairy*8
+    case zelda3::PotItemIconKind::kFairy:
       color_idx = 5;  // Pinkish
       break;
 
-    // Special/Traps (distinct colors)
-    case 2:            // Rock crab
-    case 3:            // Bee
+    // Creatures and hazards released from the pot
+    case zelda3::PotItemIconKind::kRockHoarder:
+    case zelda3::PotItemIconKind::kBee:
+    case zelda3::PotItemIconKind::kCucco:
+    case zelda3::PotItemIconKind::kGreenSoldier:
+    case zelda3::PotItemIconKind::kBushStal:
+    case zelda3::PotItemIconKind::kBlueSoldier:
+    case zelda3::PotItemIconKind::kLandmine:
       color_idx = 20;  // Enemy indicator
       break;
 
-    case 23:           // Hole
-    case 24:           // Warp
-    case 25:           // Staircase
+    case zelda3::PotItemIconKind::kHole:
+    case zelda3::PotItemIconKind::kWarp:
+    case zelda3::PotItemIconKind::kStaircase:
       color_idx = 10;  // Transport indicator
       break;
 
-    case 26:           // Bombable
-    case 27:           // Switch
+    case zelda3::PotItemIconKind::kBombable:
+    case zelda3::PotItemIconKind::kSwitch:
       color_idx = 35;  // Interactive indicator
       break;
 
-    case 4:  // Random
-    default:
-      color_idx = 50;  // Default/random indicator
+    // Bytes outside the known table (and the key-drop sentinels 0xFD/0xFE)
+    // keep the generic indicator; they are never aliased to a known category.
+    case zelda3::PotItemIconKind::kNothing:
+    case zelda3::PotItemIconKind::kUnknown:
+      color_idx = 50;
       break;
   }
 

@@ -418,10 +418,6 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
 
   auto rom_version = zelda3::OverworldVersionHelper::GetVersion(*rom_);
 
-  ImGui::TextColored(gui::GetInfoColor(), ICON_MD_LAYERS " Subscreen Layers");
-  ImGui::Text(tr("Map: 0x%02X"), current_map);
-  Separator();
-
   if (rom_version == zelda3::OverworldVersion::kVanilla) {
     ImGui::TextColored(
         gui::GetWarningColor(), ICON_MD_INFO
@@ -502,7 +498,8 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
     ImGui::Spacing();
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(tr("Placement"));
-    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x > 420.0f)
+      ImGui::SameLine();
     const auto placement_btn = [&](const char* label, Placement value) {
       const bool selected = (cur_placement == value);
       if (gui::ToggleButton(label, selected)) {
@@ -513,12 +510,15 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
       }
     };
     placement_btn(tr("Auto##SubscreenPlaceAuto"), Placement::kAuto);
-    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x > 420.0f)
+      ImGui::SameLine();
     placement_btn(tr("Background##SubscreenPlaceBg"), Placement::kBackground);
-    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x > 420.0f)
+      ImGui::SameLine();
     placement_btn(tr("Foreground##SubscreenPlaceFg"), Placement::kForeground);
     if (cur_placement == Placement::kAuto) {
-      ImGui::SameLine();
+      if (ImGui::GetContentRegionAvail().x > 420.0f)
+        ImGui::SameLine();
       ImGui::TextDisabled(tr("(%s)"),
                           auto_bg ? tr("Background") : tr("Foreground"));
     }
@@ -1134,8 +1134,7 @@ absl::Status MapPropertiesSystem::ApplyPropertyEditDirect(
       snapshot.pages[map_id].appearance_flags =
           static_cast<uint8_t>(edit.value);
       RETURN_IF_ERROR(overworld_->RestoreNativeAreaSnapshot(snapshot));
-      RefreshMapProperties(map_id);
-      RefreshOverworldMap();
+      RETURN_IF_ERROR(RefreshPaletteOrGraphics(map_id, edit.field));
       break;
     }
     case OverworldPropertyField::kScreenColor: {
@@ -1273,6 +1272,7 @@ absl::Status MapPropertiesSystem::RefreshPaletteOrGraphics(
   const bool palette = field == OverworldPropertyField::kAreaPalette ||
                        field == OverworldPropertyField::kMainPalette ||
                        field == OverworldPropertyField::kSpritePalette ||
+                       field == OverworldPropertyField::kScreenAppearance ||
                        field == OverworldPropertyField::kScreenColor ||
                        field == OverworldPropertyField::kAreaSpecificBgColor;
 

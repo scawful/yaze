@@ -5,6 +5,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_set>
 
 #include "app/editor/registry/undo_manager.h"
 #include "app/gfx/types/snes_tile.h"
@@ -42,8 +43,15 @@ class MinishTerrain {
   static absl::StatusOr<Page> ReadNative(
       const Rom& rom, const zelda3::MinishArea& area,
       std::span<const gfx::Tile32> definitions);
+  static absl::Status AddNativeTile16References(
+      const Rom& rom, std::span<const zelda3::MinishArea> areas,
+      std::span<const gfx::Tile32> definitions, std::unordered_set<int>& ids);
   absl::Status Load(const std::string& bytes);
   std::string Serialize() const;
+  // Include nonselected pages and restorable snapshots, even while hidden.
+  void AddTile16References(std::unordered_set<int>& ids) const;
+  static absl::Status AddProjectTile16References(const std::string& bytes,
+                                                 std::unordered_set<int>& ids);
   bool dirty() const { return prepared_.has_value() || pages_ != saved_; }
   absl::Status Prepare(project::YazeProject* owner);
   void Committed(const project::YazeProject* owner);
@@ -76,6 +84,9 @@ class MinishTerrain {
   int index_ = 0;
   Slot stroke_;
   int last_x_ = -1, last_y_ = -1;
+  // Each live Change owns its alternate slot. The manager must release
+  // those registrations before this set is destroyed.
+  std::unordered_set<const Slot*> history_slots_;
   UndoManager history_;
 };
 

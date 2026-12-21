@@ -1,10 +1,5 @@
 // Related header
 #include "app/editor/overworld/overworld_editor.h"
-#include <fstream>
-#include <iterator>
-#include <unordered_set>
-#include "absl/strings/ascii.h"
-#include "absl/strings/str_split.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/graphics/catalog_tile_browser.h"
 #include "app/editor/graphics/graphics_editor.h"
@@ -14,19 +9,19 @@
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/overworld_map_status.h"
 #include "app/editor/overworld/pencil_link.h"
-#include "app/editor/overworld/scratch_workspace.h"
-#include "app/editor/overworld/shape_presets.h"
+#include "app/editor/overworld/scratch_variant.h"
+#include "app/editor/overworld/tile16/formation_references.h"
 #include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
 #include "app/editor/overworld/ui/tiles/scratch_space.h"
 #include "app/editor/overworld/ui/tiles/shape_presets_view.h"
 #include "app/editor/palette/palette_editor.h"
+#include "app/testing/ui_snapshot_tests.h"
 #include "nlohmann/json.hpp"
 #include "rom/transaction.h"
 #include "util/i18n/tr.h"
 #include "util/platform_paths.h"
 #include "util/rom_hash.h"
 #include "zelda3/gfx_sheet_storage.h"
-#include "zelda3/overworld/overworld_tile16_bank.h"
 
 #ifndef IM_PI
 #define IM_PI 3.14159265358979323846f
@@ -36,18 +31,25 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 
 // C++ standard library headers
 #include <algorithm>
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <functional>
 #include <iostream>
+#include <iterator>
+#include <map>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -128,10 +130,6 @@
 #include "zelda3/overworld/tile16_usage_index.h"
 #include "zelda3/sprite/sprite.h"
 
-namespace yaze::zelda3 {
-absl::StatusOr<std::vector<int>> ReadAllocationPatternBookReferences(
-    const std::filesystem::path& path);
-}
 namespace yaze::editor {
 
 namespace {
@@ -156,6 +154,26 @@ bool ItemIdentityMatchesForUndo(const zelda3::OverworldItem& lhs,
                                 const zelda3::OverworldItem& rhs) {
   return lhs.id_ == rhs.id_ && lhs.room_map_id_ == rhs.room_map_id_ &&
          lhs.x_ == rhs.x_ && lhs.y_ == rhs.y_ && lhs.bg2_ == rhs.bg2_;
+}
+
+// A picked row wins over matching values. After reallocation, only a
+// unique match may restore selection without a saved row index.
+zelda3::OverworldItem* ResolveSelectedRow(zelda3::Overworld& world,
+                                          const zelda3::OverworldItem& identity,
+                                          const zelda3::GameEntity* preferred) {
+  zelda3::OverworldItem* match = nullptr;
+  bool ambiguous = false;
+  for (auto& row : *world.mutable_all_items()) {
+    if (row.deleted || !ItemIdentityMatchesForUndo(row, identity) ||
+        row.game_x_ != identity.game_x_ || row.game_y_ != identity.game_y_ ||
+        row.unique_id != identity.unique_id)
+      continue;
+    if (&row == preferred)
+      return &row;
+    ambiguous |= match != nullptr;
+    match = &row;
+  }
+  return ambiguous ? nullptr : match;
 }
 
 bool ItemSnapshotsEqual(const OverworldItemsSnapshot& lhs,
@@ -185,6 +203,7 @@ bool ItemSnapshotsEqual(const OverworldItemsSnapshot& lhs,
 }  // namespace
 
 OverworldEditor::~OverworldEditor() {
+  catalog_drop_.RetirePreview();
   ResetMinish();
   ClearOverworldScratchUiState(this);
   ClearBrushBrowserUiState(this);
@@ -217,6 +236,74 @@ int OverworldEditor::DisplayedMapCount() const {
 bool OverworldEditor::IsProjectTerrainMap(int map_id) const {
   return lyra_canvas_.loaded() && overworld_.is_loaded() &&
          !overworld_.is_lyra_preview() && map_id >= 0xA0 && map_id < 0xC0;
+}
+
+AreaPaletteScope OverworldEditor::AreaPaletteScopeFor(int property_map) const {
+  std::vector<OverworldRefreshMapRef> refs;
+  const auto* map = overworld_.overworld_map(property_map);
+  std::string blocked;
+  if (!overworld_.is_loaded() || map == nullptr) {
+    blocked = "Overworld map is not loaded";
+  } else if (is_lyra_preview()) {
+    blocked = "Lyra preview is read-only";
+  } else if (IsProjectTerrainMap(property_map)) {
+    blocked = "Project terrain maps have no area palette set";
+  } else if (!map_properties_system_) {
+    blocked = "Map properties are unavailable";
+  } else {
+    const auto supported = map_properties_system_->CheckPropertyEditSupported(
+        {property_map, OverworldPropertyField::kAreaPalette, 0, 0});
+    if (!supported.ok())
+      blocked = std::string(supported.message());
+  }
+  if (overworld_.is_loaded()) {
+    const int count = overworld_.materialized_map_count();
+    refs.reserve(count);
+    for (int id = 0; id < count; ++id) {
+      const auto* m = overworld_.overworld_map(id);
+      if (!m)
+        continue;
+      refs.push_back(OverworldRefreshMapRef{
+          id, m->parent(), m->area_size(), m->area_graphics(),
+          m->area_palette(), m->main_palette(), m->main_gfx_id()});
+    }
+  }
+  return ComputeAreaPaletteScope(refs, property_map,
+                                 map ? map->area_palette() : 0, blocked);
+}
+
+void OverworldEditor::ConfigureAreaPalettePreview() {
+  if (area_palette_preview_hosted_)
+    return;
+  area_palette_preview_hosted_ = true;
+  AreaPalettePreview::Host host;
+  // Render-only: stored value + palette recolor of this area. It skips
+  // ApplyPropertyEditDirect, so no ROM dirty flag, no undo, no tile rebuild.
+  host.render = [this](int map_id, int value) -> absl::Status {
+    auto* map = overworld_.mutable_overworld_map(map_id);
+    if (map == nullptr)
+      return absl::NotFoundError("Overworld map is unavailable");
+    map->set_area_palette(static_cast<uint8_t>(value));
+    RefreshMapProperties(map_id);
+    return RefreshMapPalette(map_id);
+  };
+  host.commit = [this](int map_id, int value) -> absl::Status {
+    return ApplyOverworldPropertyEdit(
+        {map_id, OverworldPropertyField::kAreaPalette, 0, value},
+        /*record_undo=*/true);
+  };
+  host.rom_dirty = [this]() {
+    return rom_ != nullptr && rom_->dirty();
+  };
+  host.set_rom_dirty = [this](bool dirty) {
+    if (rom_ != nullptr)
+      rom_->set_dirty(dirty);
+  };
+  host.on_preview = [this](int, int value) {
+    yaze::test::UiPreviewTiming::Begin("overworld_palette",
+                                       &area_palette_preview_, value);
+  };
+  area_palette_preview_.SetHost(std::move(host));
 }
 
 int OverworldEditor::EditableTile16Count() const {
@@ -303,6 +390,7 @@ void OverworldEditor::Initialize() {
             field == OverworldPropertyField::kAreaPalette ||
             field == OverworldPropertyField::kMainPalette ||
             field == OverworldPropertyField::kSpritePalette ||
+            field == OverworldPropertyField::kScreenAppearance ||
             field == OverworldPropertyField::kScreenColor ||
             field == OverworldPropertyField::kAreaSpecificBgColor;
         map_refresh_->RefreshOverworldVisualEdit(
@@ -333,6 +421,10 @@ void OverworldEditor::Initialize() {
   // Initialize OverworldEntityRenderer for entity visualization
   entity_renderer_ =
       std::make_unique<OverworldEntityRenderer>(&overworld_, &ow_map_canvas_);
+  entity_renderer_->sprite_invalid_fn = [this](const zelda3::Sprite& sprite,
+                                               int phase) {
+    return IsSpritePlacementInvalid(sprite, phase);
+  };
   flight_path_overlay_ = std::make_unique<FlightPathOverlay>();
   collision_overlay_ = std::make_unique<OverworldCollisionOverlay>();
   diagnostics_overlay_ = std::make_unique<OverworldDiagnosticsOverlay>();
@@ -533,6 +625,16 @@ void OverworldEditor::Initialize() {
   toolbar_->are_entities_visible = [this]() {
     return entities_visible();
   };
+  toolbar_->get_entity_visibility = [this]() {
+    return entity_visibility();
+  };
+  toolbar_->on_set_entity_visibility =
+      [this](OverworldEntityVisibility visibility) {
+        SetEntityVisibility(visibility);
+      };
+  toolbar_->on_show_all_entities = [this]() {
+    ShowAllEntities();
+  };
   toolbar_->on_toggle_flight_paths = [this]() {
     if (flight_path_overlay_) {
       flight_path_overlay_->ToggleVisible();
@@ -714,20 +816,31 @@ void OverworldEditor::InitInteractionCoordinator() {
     (void)DuplicateSelectedItem();
   };
   sink.on_nudge_selected = [this](int delta_x, int delta_y, bool shift_held) {
-    (void)NudgeSelectedItem(delta_x * (shift_held ? 16 : 1),
-                            delta_y * (shift_held ? 16 : 1));
+    // Native secrets store a cell index. A one-pixel preview would
+    // disappear or jump to the previous cell when the file is reopened.
+    const bool tile_step =
+        shift_held || rom::IsNativeSpecialOverworldLayout(
+                          overworld_.resolved_layout().lyra_layout);
+    const int step = tile_step ? 16 : 1;
+    (void)NudgeSelectedItem(delta_x * step, delta_y * step);
   };
   sink.on_entity_context_menu = [this](zelda3::GameEntity* entity) {
-    if (!dependencies_.window_manager)
+    if (!dependencies_.window_manager || !show_entities_ || !entity_renderer_)
+      return;
+    if (entity && !IsEntityVisible(entity))
+      return;
+    entity_renderer_->FilterHitsByVisibility();
+    const auto& hits = entity_renderer_->hover_hits();
+    if (hits.empty())
       return;
     if (auto* workbench = static_cast<OverworldEntityWorkbench*>(
             dependencies_.window_manager->GetWindowContent(
                 "overworld.entity_workbench"))) {
-      workbench->OpenContextMenuFor(entity);
+      workbench->OpenContextMenuFor(hits);
     }
   };
   sink.on_entity_double_click = [this](zelda3::GameEntity* entity) {
-    if (!entity)
+    if (!entity || !IsEntityVisible(entity))
       return;
     switch (entity->entity_type_) {
       case zelda3::GameEntity::EntityType::kExit:
@@ -743,7 +856,8 @@ void OverworldEditor::InitInteractionCoordinator() {
     }
   };
   sink.can_edit_items = [this]() {
-    return current_mode == EditingMode::MOUSE &&
+    return show_entities_ && entity_visibility_.items &&
+           current_mode == EditingMode::MOUSE &&
            (entity_edit_mode_ == EntityEditMode::ITEMS ||
             (entity_edit_mode_ == EntityEditMode::NONE &&
              GetSelectedItem() != nullptr));
@@ -781,6 +895,11 @@ void OverworldEditor::InitTilePaintingManager() {
   };
   callbacks.finalize_paint_operation = [this]() {
     this->FinalizePaintOperation();
+  };
+  callbacks.cancel_paint_operation = [this]() {
+    // The manager has already restored the original cells.
+    current_paint_operation_.reset();
+    MarkTile16UsageDirty();
   };
   callbacks.refresh_overworld_map_on_demand = [this](int map_index) {
     this->RefreshOverworldMapOnDemand(map_index);
@@ -843,6 +962,11 @@ void OverworldEditor::InitTilePaintingManager() {
     SetEditingMode(mode);
   };
   callbacks.cancel_entity_drag = [this]() {
+    if (canvas_renderer_ && is_dragging_entity_) {
+      // Roll back the preview before dropping the only handle to its row.
+      canvas_renderer_->AbortStuckEntityDrag();
+    }
+    drag_item_snapshot_.reset();
     current_entity_ = nullptr;
     dragged_entity_ = nullptr;
     is_dragging_entity_ = false;
@@ -1079,10 +1203,10 @@ absl::Status OverworldEditor::CheckRomReplacement(
 }
 
 absl::Status OverworldEditor::Load() {
-  GetPencilLink().revoke(this);
   if (minish_ && minish_->dirty())
     return absl::FailedPreconditionError(
         "Save the Minish terrain draft before reloading");
+  GetPencilLink().revoke(this);
   gfx::ScopedTimer timer("OverworldEditor::Load");
   if (graphics_source_ && graphics_source_->any_dirty())
     return absl::FailedPreconditionError(
@@ -1234,6 +1358,16 @@ absl::Status OverworldEditor::Load() {
     services.usage_snapshot = [this]() -> const Tile16UsageSnapshot& {
       return tile16_usage_snapshot();
     };
+    services.clone_checked = [this](int source, int destination) {
+      if ((destination >= 0 && !Tile16W1AllocationRestricted()) ||
+          source != current_tile16_ ||
+          source != tile16_editor_.current_tile16()) {
+        return absl::FailedPreconditionError(
+            "The active world or Tile16 changed. Select the source again.");
+      }
+      return destination < 0 ? CloneTile16ToFirstUnused()
+                             : CloneTile16ToSlot(destination);
+    };
     services.maps_using_current = [this]() {
       return Tile16MapsUsing(current_tile16_);
     };
@@ -1272,14 +1406,6 @@ absl::Status OverworldEditor::Load() {
       SetTile16UsageFilter(filter);
     };
     services.select_tile = [this](int tile_id) -> absl::Status {
-      // A New request encodes its expected source outside the tile ID range.
-      if (tile_id <= -0x10000 && tile_id > -0x11000) {
-        const int source = -0x10000 - tile_id;
-        if (source != current_tile16_ ||
-            source != tile16_editor_.current_tile16())
-          return absl::FailedPreconditionError("Select the source tile again.");
-        return CloneTile16ToFirstUnused();
-      }
       if (tile_id < 0 || tile_id >= EditableTile16Count()) {
         return absl::OutOfRangeError(
             absl::StrFormat("Tile16 0x%03X out of range", tile_id));
@@ -1471,6 +1597,9 @@ absl::Status OverworldEditor::Update() {
                      selection_brush() || scratch_select_active_;
   }
   status_ = absl::OkStatus();
+  // A picker that stopped drawing (panel hidden, ROM closed) must not leave
+  // its hover preview on the map.
+  status_.Update(area_palette_preview_.EndFrame());
   // Focused palette markers learn here when a native Undo vacated their step.
   if (palette_history_link_) {
     palette_history_link_->Observe();
@@ -1544,20 +1673,6 @@ absl::Status OverworldEditor::Update() {
     ImGui::End();
   }
 
-  // Subscreen Layers Editor (Background & Foreground layers)
-  if (show_overlay_editor_) {
-    ImGui::SetNextWindowSize(ImVec2(500, 450), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin(ICON_MD_LAYERS " Subscreen Layers###OverlayEditor",
-                     &show_overlay_editor_)) {
-      if (rom_->is_loaded() && overworld_.is_loaded() &&
-          !IsProjectTerrainMap(current_map_) && map_properties_system_) {
-        map_properties_system_->DrawOverlayEditor(current_map_,
-                                                  show_overlay_editor_);
-      }
-    }
-    ImGui::End();
-  }
-
   // Note: Tile16 Editor is now managed as an WindowContent (Tile16EditorPanel)
   // It uses UpdateAsPanel() which provides a context menu instead of MenuBar
 
@@ -1625,6 +1740,9 @@ absl::Status OverworldEditor::Update() {
   // ===========================================================================
   zelda3::GameEntity* hovered_entity =
       entity_renderer_ ? entity_renderer_->hovered_entity() : nullptr;
+  if (hovered_entity && !IsEntityVisible(hovered_entity)) {
+    hovered_entity = nullptr;
+  }
   if (interaction_coordinator_ && !MinishActive()) {
     interaction_coordinator_->Update(hovered_entity);
   }
@@ -1906,7 +2024,7 @@ void OverworldEditor::SwitchToWorld(int world) {
 
 bool OverworldEditor::SelectItemByIdentity(
     const zelda3::OverworldItem& item_identity) {
-  auto* item = FindItemByIdentity(&overworld_, item_identity);
+  auto* item = ResolveSelectedRow(overworld_, item_identity, &item_identity);
   if (!item) {
     return false;
   }
@@ -1949,11 +2067,16 @@ OverworldEntityWorkbench* OverworldEditor::GetWorkbench() {
 }
 
 zelda3::OverworldItem* OverworldEditor::GetSelectedItem() {
+  // A list or shortcut lookup must not match the original coordinates
+  // against another row while the canvas is moving this one.
+  if (is_dragging_entity_ && drag_item_snapshot_)
+    return nullptr;
   if (!selected_item_identity_.has_value()) {
     return nullptr;
   }
 
-  auto* item = FindItemByIdentity(&overworld_, *selected_item_identity_);
+  auto* item =
+      ResolveSelectedRow(overworld_, *selected_item_identity_, current_entity_);
   if (!item) {
     ClearSelectedItem();
     return nullptr;
@@ -1974,6 +2097,15 @@ OverworldItemsSnapshot OverworldEditor::CaptureItemUndoSnapshot() const {
   OverworldItemsSnapshot snapshot;
   snapshot.items = overworld_.all_items();
   snapshot.selected_item_identity = selected_item_identity_;
+  if (selected_item_identity_) {
+    const auto& rows = overworld_.all_items();
+    for (size_t i = 0; i < rows.size(); ++i) {
+      if (&rows[i] == current_entity_) {
+        snapshot.selected_row = i;
+        break;
+      }
+    }
+  }
   return snapshot;
 }
 
@@ -1984,11 +2116,23 @@ void OverworldEditor::RestoreItemUndoSnapshot(
     return;
   }
 
+  // Replacing the vector invalidates frame-local hits even when the restored
+  // selection still points to a row with identical serialized properties.
+  if (entity_renderer_) {
+    entity_renderer_->SetSelectedEntity(nullptr);
+    entity_renderer_->ResetHoveredEntity();
+  }
   *items = snapshot.items;
-  selected_item_identity_ = snapshot.selected_item_identity;
+  selected_item_identity_ = show_entities_ && entity_visibility_.items
+                                ? snapshot.selected_item_identity
+                                : std::nullopt;
   if (selected_item_identity_.has_value()) {
+    auto* preferred =
+        snapshot.selected_row && *snapshot.selected_row < items->size()
+            ? &items->at(*snapshot.selected_row)
+            : nullptr;
     auto* selected_item =
-        FindItemByIdentity(&overworld_, *selected_item_identity_);
+        ResolveSelectedRow(overworld_, *selected_item_identity_, preferred);
     if (selected_item) {
       current_entity_ = selected_item;
       if (auto* workbench = GetWorkbench()) {
@@ -2088,6 +2232,11 @@ bool OverworldEditor::NudgeSelectedItem(int delta_x, int delta_y) {
     return false;
   }
 
+  if (rom::IsNativeSpecialOverworldLayout(
+          overworld_.resolved_layout().lyra_layout) &&
+      (delta_x % 16 != 0 || delta_y % 16 != 0)) {
+    return false;
+  }
   auto before_snapshot = CaptureItemUndoSnapshot();
   auto status = NudgeItem(selected_item, delta_x, delta_y, &overworld_);
   if (!status.ok()) {
@@ -2111,7 +2260,33 @@ bool OverworldEditor::NudgeSelectedItem(int delta_x, int delta_y) {
   return true;
 }
 
+absl::Status OverworldEditor::ApplyItemEdit(
+    zelda3::OverworldItem* target, const zelda3::OverworldItem& draft) {
+  if (!target || !rom_ || current_entity_ != target ||
+      GetSelectedItem() != target)
+    return absl::FailedPreconditionError(
+        "Item selection changed. Select it again.");
+  if (draft.deleted)
+    return DeleteSelectedItem()
+               ? absl::OkStatus()
+               : absl::FailedPreconditionError("Cannot delete this item.");
+  if (draft.id_ >= zelda3::kSecretItemNames.size())
+    return absl::InvalidArgumentError("Unknown overworld item.");
+  if (draft.id_ == target->id_)
+    return absl::OkStatus();
+  auto before = CaptureItemUndoSnapshot();
+  // Only the catalog choice changes. Preserve position, layer and identity.
+  target->id_ = draft.id_;
+  target->entity_id_ = draft.id_;
+  SetCurrentEntity(target);
+  NotifyEntityModified(target);
+  PushItemUndoAction(std::move(before), "Change overworld item");
+  return absl::OkStatus();
+}
+
 bool OverworldEditor::DeleteSelectedItem() {
+  if (MinishActive())
+    return false;
   auto* selected_item = GetSelectedItem();
   if (!selected_item) {
     return false;
@@ -2120,14 +2295,7 @@ bool OverworldEditor::DeleteSelectedItem() {
   auto before_snapshot = CaptureItemUndoSnapshot();
   const zelda3::OverworldItem selected_identity = *selected_item;
   const uint8_t deleted_item_id = selected_identity.id_;
-  absl::Status remove_status =
-      absl::FailedPreconditionError("Entity mutation service not initialized");
-  if (entity_mutation_service_) {
-    remove_status =
-        entity_mutation_service_->DeleteItem(selected_identity).status;
-  } else {
-    remove_status = RemoveItemByIdentity(&overworld_, selected_identity);
-  }
+  const auto remove_status = RemoveItem(&overworld_, selected_item);
   if (!remove_status.ok()) {
     if (dependencies_.toast_manager) {
       dependencies_.toast_manager->Show("Failed to delete selected item",
@@ -2136,6 +2304,10 @@ bool OverworldEditor::DeleteSelectedItem() {
     return false;
   }
 
+  if (entity_renderer_) {
+    entity_renderer_->SetSelectedEntity(nullptr);
+    entity_renderer_->ResetHoveredEntity();
+  }
   auto* nearest_item =
       entity_mutation_service_
           ? entity_mutation_service_->ResolveNextSelection(selected_identity)
@@ -2182,6 +2354,11 @@ bool OverworldEditor::PickTile16FromHoveredCanvas() {
 }
 
 absl::Status OverworldEditor::Copy() {
+  if (MinishActive()) {
+    return absl::FailedPreconditionError(
+        "Use the Minish brush here. Return to the overworld for map clipboard "
+        "edits.");
+  }
   if (!dependencies_.shared_clipboard) {
     return absl::FailedPreconditionError("Clipboard unavailable");
   }
@@ -2206,6 +2383,11 @@ absl::Status OverworldEditor::Copy() {
 }
 
 absl::Status OverworldEditor::Paste() {
+  if (MinishActive()) {
+    return absl::FailedPreconditionError(
+        "Use the Minish brush here. Return to the overworld for map clipboard "
+        "edits.");
+  }
   if (is_lyra_preview()) {
     return absl::FailedPreconditionError("Lyra preview is read-only");
   }
@@ -2326,6 +2508,11 @@ void OverworldEditor::CommitSaveTransaction() {
 }
 
 absl::Status OverworldEditor::Save() {
+  if (tile_painting_ && tile_painting_->HasPendingDestinationStamp())
+    return absl::FailedPreconditionError(
+        "Release the stamp or press Esc first.");
+  // A hover preview is render-only and must never reach the ROM.
+  RETURN_IF_ERROR(area_palette_preview_.Cancel());
   if (graphics_source_ && graphics_source_->any_dirty())
     return absl::FailedPreconditionError(
         "Publish project graphics before Save ROM (Edit / Import Project "
@@ -2341,6 +2528,10 @@ absl::Status OverworldEditor::SaveScratchAssets() {
 }
 
 absl::Status OverworldEditor::SaveRomData() {
+  if (tile_painting_ && tile_painting_->HasPendingDestinationStamp())
+    return absl::FailedPreconditionError(
+        "Release the stamp or press Esc first.");
+  RETURN_IF_ERROR(area_palette_preview_.Cancel());
   if (graphics_source_ && graphics_source_->any_dirty())
     return absl::FailedPreconditionError(
         "Publish project graphics before Save ROM (Edit / Import Project "
@@ -2549,6 +2740,8 @@ void OverworldEditor::CreateUndoPoint(int map_id, int world, int x, int y,
 }
 
 void OverworldEditor::FinalizePaintOperation() {
+  if (tile_painting_ && tile_painting_->HasPendingDestinationStamp())
+    return;
   if (!current_paint_operation_.has_value()) {
     return;
   }
@@ -2991,6 +3184,13 @@ absl::Status OverworldEditor::EditVanillaAreaGfxGroupSlot(int area_gfx_id,
 }
 
 absl::Status OverworldEditor::Undo() {
+  if (PlanningArt())
+    return StepSketchHistory(/*redo=*/false);
+  if (tile_painting_ && tile_painting_->HasPendingDestinationStamp())
+    return absl::FailedPreconditionError(
+        "Release the stamp or press Esc first.");
+  if (is_dragging_entity_ && drag_item_snapshot_)
+    return absl::FailedPreconditionError("Finish moving the item before Undo.");
   if (MinishActive() && minish_)
     return minish_->Undo();
   // While the Annotate tool is on, Undo steps through annotation changes.
@@ -3004,6 +3204,7 @@ absl::Status OverworldEditor::Undo() {
   }
   // Finalize any pending paint operation first
   FinalizePaintOperation();
+  RETURN_IF_ERROR(area_palette_preview_.Cancel());
   RETURN_IF_ERROR(undo_manager_.Undo());
   // Invalidate the focused marker before a same-frame edit reuses its depth.
   if (palette_history_link_)
@@ -3014,6 +3215,13 @@ absl::Status OverworldEditor::Undo() {
 }
 
 absl::Status OverworldEditor::Redo() {
+  if (PlanningArt())
+    return StepSketchHistory(/*redo=*/true);
+  if (tile_painting_ && tile_painting_->HasPendingDestinationStamp())
+    return absl::FailedPreconditionError(
+        "Release the stamp or press Esc first.");
+  if (is_dragging_entity_ && drag_item_snapshot_)
+    return absl::FailedPreconditionError("Finish moving the item before Redo.");
   if (MinishActive() && minish_)
     return minish_->Redo();
   if (canvas_renderer_ && canvas_renderer_->annotation_tool().active())
@@ -3024,6 +3232,7 @@ absl::Status OverworldEditor::Redo() {
     return absl::FailedPreconditionError("Lyra preview is read-only");
   }
   FinalizePaintOperation();
+  RETURN_IF_ERROR(area_palette_preview_.Cancel());
   RETURN_IF_ERROR(undo_manager_.Redo());
   if (palette_history_link_)
     palette_history_link_->Observe();
@@ -3232,6 +3441,7 @@ void OverworldEditor::InitMapRefreshCoordinator() {
   ctx.overworld = &overworld_;
   ctx.maps_bmp = &maps_bmp_;
   ctx.tile16_blockset = &tile16_blockset_;
+  ctx.tile16_blockset_bmp = &tile16_blockset_bmp_;
   ctx.current_gfx_bmp = &current_gfx_bmp_;
   ctx.current_graphics_set = &current_graphics_set_;
   ctx.palette = &palette_;
@@ -3268,7 +3478,7 @@ namespace {
 
 void PresentOverworldGraphicsTarget(WorkspaceWindowManager* window_manager,
                                     EditorManager* manager, size_t session_id,
-                                    bool was_open, bool stay_in_overworld) {
+                                    bool stay_in_overworld) {
   if (!stay_in_overworld) {
     manager->SwitchToEditor(EditorType::kGraphics, true);
     return;
@@ -3277,13 +3487,84 @@ void PresentOverworldGraphicsTarget(WorkspaceWindowManager* window_manager,
     return;
   }
   window_manager->SetWindowPinned(session_id, "graphics.pixel_editor", true);
-  if (!was_open) {
-    if (!window_manager->OpenWindowFloating(session_id,
-                                            "graphics.pixel_editor")) {
-      window_manager->OpenWindow(session_id, "graphics.pixel_editor");
+  window_manager->OpenWindow(session_id, "graphics.pixel_editor");
+}
+
+// Binds every 4bpp preview target of `ctx` so its edits commit through
+// `editor`. `lifetime` must expire with the editor and is checked before
+// `editor` or `session_current` is touched. Each callback also refuses a tile
+// whose pixels on the map differ from what this binding last saw or wrote, so
+// an external change is never overwritten from a stale target.preview_pixels.
+void AttachGraphicsPreviewCommits(GraphicsEditContext& ctx,
+                                  OverworldEditor* editor, int source_map_id,
+                                  int parent_map_id,
+                                  std::weak_ptr<void> lifetime,
+                                  std::function<bool()> session_current) {
+  using PreviewPixels = std::array<uint8_t, 64>;
+  const auto live_pixels = [editor, source_map_id, parent_map_id](
+                               uint16_t id) -> absl::StatusOr<PreviewPixels> {
+    const auto& world = editor->overworld();
+    const auto* source = world.overworld_map(source_map_id);
+    if (!source || source->parent() != parent_map_id ||
+        (source_map_id != parent_map_id &&
+         world.graphics_preview().contains(source_map_id))) {
+      return absl::FailedPreconditionError(
+          "This page no longer inherits the selected area preview.");
     }
-  } else {
-    window_manager->OpenWindow(session_id, "graphics.pixel_editor");
+    const auto* map = editor->overworld().overworld_map(parent_map_id);
+    if (map == nullptr || map->parent() != parent_map_id) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Area $%02X is no longer a parent area; reopen Edit Graphics from "
+          "the source.",
+          parent_map_id));
+    }
+    const auto it = map->graphics_preview().find(id);
+    if (it == map->graphics_preview().end()) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Tile $%03X is no longer in the preview of area $%02X; reopen Edit "
+          "Graphics from the source.",
+          id, parent_map_id));
+    }
+    return it->second;
+  };
+  // Targets of one context that edit the same character share one record.
+  std::map<uint16_t, std::shared_ptr<absl::StatusOr<PreviewPixels>>> last_seen;
+  for (auto& target : ctx.targets) {
+    if (!target.is_4bpp_preview) {
+      continue;
+    }
+    const uint16_t char_id = target.preview_character_id;
+    auto& seen = last_seen[char_id];
+    if (!seen) {
+      seen =
+          std::make_shared<absl::StatusOr<PreviewPixels>>(live_pixels(char_id));
+    }
+    target.commit_preview_pixels =
+        [editor, lifetime, session_current, parent_map_id, char_id, seen,
+         live_pixels](const PreviewPixels& pixels) -> absl::Status {
+      const auto alive = lifetime.lock();
+      if (!alive || !session_current() || !editor->overworld().is_loaded()) {
+        return absl::FailedPreconditionError(
+            "Overworld source session changed");
+      }
+      if (!seen->ok()) {
+        return seen->status();
+      }
+      const auto live = live_pixels(char_id);
+      if (!live.ok()) {
+        return live.status();
+      }
+      if (*live != seen->value()) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Tile $%03X in area $%02X changed outside this editor; the edit "
+            "was not applied. Reopen Edit Graphics from the source.",
+            char_id, parent_map_id));
+      }
+      RETURN_IF_ERROR(
+          editor->CommitGraphicsPreviewTile(parent_map_id, char_id, pixels));
+      *seen = pixels;
+      return absl::OkStatus();
+    };
   }
 }
 
@@ -3295,35 +3576,92 @@ absl::Status OverworldEditor::CommitGraphicsPreviewTile(
   if (!overworld_.is_loaded()) {
     return absl::FailedPreconditionError("Overworld is not loaded");
   }
-  graphics_preview_baseline_[parent_map_id][char_id] = pixels;
-  auto preview = graphics_preview_baseline_;
+  const int map_count = overworld_.materialized_map_count();
+  if (parent_map_id < 0 || parent_map_id >= map_count) {
+    return absl::OutOfRangeError(
+        "Graphics preview parent map is not materialized");
+  }
+
+  const auto* area = overworld_.overworld_map(parent_map_id);
+  if (!area || area->parent() != parent_map_id ||
+      !area->graphics_preview().contains(char_id)) {
+    return absl::FailedPreconditionError("Preview source is no longer bound");
+  }
   if (graphics_source_) {
+    // Same binding contract as RefreshPendingProjectGraphics: a draft that
+    // belongs to another project must not be silently skipped.
     const auto* owner = TerrainProject();
-    if (graphics_source_project_ == owner && owner &&
-        graphics_source_->portable_catalog() == ProjectGraphicsPath() &&
-        graphics_source_->source_root() ==
+    if (graphics_source_project_ != owner || !owner ||
+        graphics_source_->portable_catalog() != ProjectGraphicsPath() ||
+        graphics_source_->source_root() !=
             owner->GetAbsolutePath(owner->git_repository)) {
-      ASSIGN_OR_RETURN(const auto pending,
-                       graphics_source_->PendingGraphicsPreview());
-      for (const auto& [parent, characters] : pending) {
-        for (const auto& [id, pending_pixels] : characters) {
-          preview[parent][id] = pending_pixels;
-        }
+      return absl::FailedPreconditionError(
+          "Project graphics draft belongs to a different project binding");
+    }
+    ASSIGN_OR_RETURN(const auto pending,
+                     graphics_source_->PendingGraphicsPreview());
+    // Pending pixels are overlaid last, so they would hide this edit while
+    // reporting success. The draft owns that tile until it is published.
+    if (const auto area = pending.find(parent_map_id);
+        area != pending.end() && area->second.contains(char_id)) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Tile $%03X in area $%02X is managed by the open project graphics "
+          "draft; edit it through the project graphics source",
+          char_id, parent_map_id));
+    }
+  }
+
+  // A single stroke must preserve unrelated installed drafts. Rebuilding all
+  // areas from the saved baseline here could discard another view's preview.
+  auto prior = overworld_.graphics_preview();
+  auto merged = prior;
+  merged[parent_map_id][char_id] = pixels;
+  overworld_.SetGraphicsPreview(std::move(merged));
+
+  // SyncAreaProperties resolves a page's own key first, even if empty.
+  // Only the parent and children inheriting that key need a refresh.
+  std::vector<int> affected;
+  for (int i = 0; i < map_count; ++i) {
+    const auto* map = overworld_.overworld_map(i);
+    if (map && map->parent() == parent_map_id &&
+        (i == parent_map_id || !prior.contains(i))) {
+      affected.push_back(i);
+    }
+  }
+  const int refreshable =
+      std::min(map_count, static_cast<int>(maps_bmp_.size()));
+  const auto refresh = [&]() -> absl::Status {
+    bool current_affected = false;
+    for (const int i : affected) {
+      current_affected |= i == current_map_;
+      if (i < refreshable) {
+        ForceRefreshGraphics(i);
+        maps_bmp_[i].set_modified(true);
       }
     }
-  }
-  overworld_.SetGraphicsPreview(std::move(preview));
-  current_graphics_set_.clear();
-  for (int i = 0; i < zelda3::kNumOverworldMaps; ++i) {
-    const auto* map = overworld_.overworld_map(i);
-    if (map != nullptr && map->parent() == parent_map_id) {
-      ForceRefreshGraphics(i);
-      maps_bmp_[i].set_modified(true);
+    if (current_affected) {
+      RETURN_IF_ERROR(RefreshTile16Blockset());
+      RefreshOverworldMapOnDemand(current_map_);
     }
+    return absl::OkStatus();
+  };
+  const absl::Status refreshed = refresh();
+  if (refreshed.ok()) {
+    graphics_preview_baseline_[parent_map_id][char_id] = pixels;
+    return refreshed;
   }
-  RETURN_IF_ERROR(RefreshTile16Blockset());
-  RefreshOverworldMapOnDemand(current_map_);
-  return absl::OkStatus();
+
+  // Restore the exact keys, including empty overrides, before refreshing.
+  overworld_.SetGraphicsPreview(std::move(prior));
+  const absl::Status restored = refresh();
+  if (!restored.ok()) {
+    return absl::Status(
+        refreshed.code(),
+        absl::StrFormat("%s (restoring the previous graphics preview also "
+                        "failed: %s)",
+                        refreshed.message(), restored.message()));
+  }
+  return refreshed;
 }
 
 absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
@@ -3384,33 +3722,25 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
     return context.status();
   }
   const auto* owner = game_data_;
-  const auto attach_preview_commits = [this, owner](GraphicsEditContext& ctx,
-                                                    int parent_map_id) {
-    for (auto& target : ctx.targets) {
-      if (!target.is_4bpp_preview) {
-        continue;
-      }
-      const uint16_t char_id = target.preview_character_id;
-      target.commit_preview_pixels =
-          [this, owner, parent_map_id,
-           char_id](const std::array<uint8_t, 64>& pixels) {
-            if (game_data_ != owner || !overworld_.is_loaded()) {
-              return absl::FailedPreconditionError(
-                  "Overworld source session changed");
-            }
-            return CommitGraphicsPreviewTile(parent_map_id, char_id, pixels);
-          };
-    }
+  if (!palette_history_link_)
+    palette_history_link_ = std::make_shared<PaletteHistoryLink>();
+  const std::weak_ptr<PaletteHistoryLink> lifetime = palette_history_link_;
+  const auto attach_preview_commits = [this, owner, lifetime, source_map_id](
+                                          GraphicsEditContext& ctx,
+                                          int parent_map_id) {
+    AttachGraphicsPreviewCommits(ctx, this, source_map_id, parent_map_id,
+                                 lifetime,
+                                 [this, owner] { return game_data_ == owner; });
   };
   attach_preview_commits(*context, map->parent());
   // Keep the source map's resolved assignments, palette, parent, and special
   // area state. The copied renderer reads live tile/map definitions and every
   // watched sheet from this ROM session on each preview refresh.
   auto preview_map = std::make_shared<zelda3::OverworldMap>(*map);
-  context->resolve_live_source = [this, owner, source_map_id, tile16_id,
-                                  quadrant, attach_preview_commits,
+  context->resolve_live_source = [this, owner, lifetime, source_map_id,
+                                  tile16_id, quadrant, attach_preview_commits,
                                   with_preview](GraphicsEditContext& fresh) {
-    if (game_data_ != owner || !overworld_.is_loaded()) {
+    if (lifetime.expired() || game_data_ != owner || !overworld_.is_loaded()) {
       return absl::FailedPreconditionError("Overworld source session changed");
     }
     const auto live_definitions = overworld_.Tiles16ForMap(source_map_id);
@@ -3436,9 +3766,9 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
   };
   context->limitation += " Palette colors follow live edits.";
   context->refresh_palettes =
-      [this, preview_map, owner, source_map_id, tile16_id, quadrant,
+      [this, preview_map, owner, lifetime, source_map_id, tile16_id, quadrant,
        with_preview](GraphicsEditContext& source) -> absl::Status {
-    if (game_data_ != owner || !overworld_.is_loaded()) {
+    if (lifetime.expired() || game_data_ != owner || !overworld_.is_loaded()) {
       return absl::FailedPreconditionError("Overworld source session changed");
     }
     const auto live_definitions = overworld_.Tiles16ForMap(source_map_id);
@@ -3453,9 +3783,9 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
       return refreshed.status();
     return UpdateGraphicsContextPalettes(source, std::move(*refreshed));
   };
-  context->preview_revision = [this, owner, source_map_id,
+  context->preview_revision = [this, lifetime, owner, source_map_id,
                                preview_row]() -> absl::StatusOr<uint64_t> {
-    if (game_data_ != owner || !overworld_.is_loaded())
+    if (lifetime.expired() || game_data_ != owner || !overworld_.is_loaded())
       return absl::FailedPreconditionError("Overworld source session changed");
     constexpr uint64_t kPrime = 1099511628211ULL;
     uint64_t hash = 1469598103934665603ULL;
@@ -3483,9 +3813,9 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
     return hash;
   };
   context->render_preview =
-      [this, preview_map, owner, source_map_id, tile16_id,
+      [this, lifetime, preview_map, owner, source_map_id, tile16_id,
        with_preview]() -> absl::StatusOr<usage_preview::PreviewImage> {
-    if (game_data_ != owner || !overworld_.is_loaded()) {
+    if (lifetime.expired() || game_data_ != owner || !overworld_.is_loaded()) {
       return absl::FailedPreconditionError(
           "Overworld graphics source session has changed");
     }
@@ -3525,10 +3855,17 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
     }
     return image;
   };
-  context->return_to_source = [this, manager, source_map_id, tile16_id]() {
+  context->return_to_source = [this, lifetime, manager, source_map_id,
+                               tile16_id]() {
+    if (lifetime.expired() ||
+        manager->GetCurrentSessionId() != dependencies_.session_id)
+      return;
     manager->SwitchToEditor(EditorType::kOverworld, true);
-    SelectMapForEditing(source_map_id, false);
-    RequestTile16Selection(tile16_id);
+    if (current_map_ != source_map_id)
+      SelectMapForEditing(source_map_id, false);
+    if (current_tile16_ != tile16_id ||
+        tile16_editor_.current_tile16() != tile16_id)
+      RequestTile16Selection(tile16_id);
     if (dependencies_.window_manager) {
       dependencies_.window_manager->OpenWindow(
           OverworldPanelIds::kTile16Editor);
@@ -3549,9 +3886,6 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
         uses.maps == 1 ? "" : "s", uses.local);
   }
 
-  if (!palette_history_link_) {
-    palette_history_link_ = std::make_shared<PaletteHistoryLink>();
-  }
   palette_history_link_->history = &undo_manager_;
   {
     const std::weak_ptr<PaletteHistoryLink> weak = palette_history_link_;
@@ -3579,8 +3913,9 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
   }
   context->navigate =
       [this, owner, source_map_id, tile16_id, quadrant, stay_in_overworld,
-       preview_row, target](const GraphicsNavRequest& request) -> absl::Status {
-    if (game_data_ != owner || !overworld_.is_loaded()) {
+       preview_row, target, saved_tile, lifetime,
+       uses](const GraphicsNavRequest& request) -> absl::Status {
+    if (lifetime.expired() || game_data_ != owner || !overworld_.is_loaded()) {
       return absl::FailedPreconditionError("Overworld source session changed");
     }
     using Kind = GraphicsNavRequest::Kind;
@@ -3618,6 +3953,18 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
         return absl::FailedPreconditionError(
             "The Tile16 destination changed. Reopen the tile before applying.");
       }
+      const auto live = overworld_.Tiles16ForMap(source_map_id);
+      if (tile16_id >= static_cast<int>(live.size()) ||
+          !FocusedPaletteStillMatches(saved_tile, live[tile16_id], quadrant)) {
+        return absl::FailedPreconditionError(
+            "This quadrant changed. Preview the palette again before "
+            "applying.");
+      }
+      if (uses != CountPalettePlacements(overworld_, source_map_id, tile16_id,
+                                         target)) {
+        return absl::FailedPreconditionError(
+            "Tile placements changed. Preview the shared palette again.");
+      }
       return ApplyFocusedQuadrantPalette(source_map_id, tile16_id, quadrant,
                                          preview_row, stay_in_overworld);
     }
@@ -3645,9 +3992,6 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
       world.has_value()) {
     gfx_editor->SetOosgEditWorld(*world);
   }
-  const bool was_open = dependencies_.window_manager != nullptr &&
-                        dependencies_.window_manager->IsWindowOpen(
-                            dependencies_.session_id, "graphics.pixel_editor");
   RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
   RETURN_IF_ERROR(gfx_editor->OpenInContext(std::move(*context)));
   if (navigating) {
@@ -3655,17 +3999,10 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
     return absl::OkStatus();
   }
   PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
-                                 dependencies_.session_id, was_open,
-                                 stay_in_overworld);
-  // Suppress the inspector without publishing a close or discarding its
-  // floating placement. Return to source reopens it in the same session.
+                                 dependencies_.session_id, stay_in_overworld);
+  // Focus after activation without rewriting the user's visible panels.
   if (!stay_in_overworld && dependencies_.window_manager) {
-    auto* windows = dependencies_.window_manager;
     const auto session = dependencies_.session_id;
-    windows->RestoreVisibilityState(
-        session, {{OverworldPanelIds::kTile16Editor, false}});
-    // The first Graphics activation queues its default docks after
-    // OpenInContext. Apply the focused visibility after those defaults too.
     const auto revision = gfx_editor->state().source_context_revision;
     manager->QueueDeferredAction([manager, session, revision] {
       if (manager->GetCurrentSessionId() != session)
@@ -3679,15 +4016,7 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
           state.SourceTarget()->is_4bpp_preview)
         return;
       auto& windows = manager->window_manager();
-      windows.RestoreVisibilityState(
-          session, {
-                       {OverworldPanelIds::kTile16Editor, false},
-                       {"graphics.pixel_editor", true},
-                       {"graphics.sheet_browser_v2", false},
-                       {"graphics.usage_preview", false},
-                       {"graphics.palette_controls", false},
-                       {"graphics.scratch", false},
-                   });
+      windows.OpenWindow(session, "graphics.pixel_editor");
       if (ImGui::GetCurrentContext()) {
         const auto name =
             windows.GetWorkspaceWindowName(session, "graphics.pixel_editor");
@@ -3760,7 +4089,7 @@ absl::Status OverworldEditor::ApplyFocusedQuadrantPalette(
       return absl::FailedPreconditionError("Lyra preview is read-only");
     }
     FinalizePaintOperation();
-    return absl::OkStatus();
+    return area_palette_preview_.Cancel();
   };
   palette_history_link_->finished = [this]() {
     SyncLiveProposalsAfterHistory();
@@ -3788,18 +4117,30 @@ absl::Status OverworldEditor::OpenSheetInGraphicsEditor(
     return absl::FailedPreconditionError("Graphics editor is unavailable");
   }
   auto* gfx_editor = editor_set->GetGraphicsEditor();
+  if (manager->GetCurrentSessionId() != dependencies_.session_id ||
+      gfx_editor->state().selection.is_floating)
+    return absl::FailedPreconditionError(
+        "Return to this session and finish any pending paste first");
+  RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
   if (auto world = zelda3::WindowWorldForOverworldMap(current_map_);
       world.has_value()) {
     gfx_editor->SetOosgEditWorld(*world);
   }
-  const bool was_open = dependencies_.window_manager != nullptr &&
-                        dependencies_.window_manager->IsWindowOpen(
-                            dependencies_.session_id, "graphics.pixel_editor");
-  RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
-  gfx_editor->SelectSheet(static_cast<uint16_t>(sheet_id));
+  RETURN_IF_ERROR(gfx_editor->OpenSheetPreservingContext(sheet_id));
+  const auto session = dependencies_.session_id;
+  if (!palette_history_link_)
+    palette_history_link_ = std::make_shared<PaletteHistoryLink>();
+  const std::weak_ptr<void> life = palette_history_link_;
+  gfx_editor->mutable_state().back_to_overworld = [manager, life, session] {
+    if (life.expired() || manager->GetCurrentSessionId() != session)
+      return;
+    manager->QueueDeferredAction([manager, life, session] {
+      if (!life.expired() && manager->GetCurrentSessionId() == session)
+        manager->SwitchToEditor(EditorType::kOverworld, true);
+    });
+  };
   PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
-                                 dependencies_.session_id, was_open,
-                                 stay_in_overworld);
+                                 dependencies_.session_id, stay_in_overworld);
   return absl::OkStatus();
 }
 
@@ -3840,8 +4181,10 @@ void OverworldEditor::RequestTile16Selection(int tile_id) {
 }
 
 absl::Status OverworldEditor::Clear() {
-  GetPencilLink().revoke(this);
+  catalog_drop_.sketch.reset();
+  catalog_drop_.Clear();  // A reviewed drop never outlives its document.
   ResetMinish();
+  GetPencilLink().revoke(this);
   CancelScreenColorEdit();
   pending_entity_insertion_.reset();
   current_entity_ = nullptr;
@@ -4022,6 +4365,82 @@ void OverworldEditor::LocateOverworldTile(int map_id, int world_x,
   }
 }
 
+bool OverworldEditor::DrawSpriteThumbnail(int sprite_id, int map_id,
+                                          float size) {
+  if (sprite_id < 0 || sprite_id > 0xFF || size <= 0.0f) {
+    return false;
+  }
+  const auto* map = overworld_.overworld_map(map_id);
+  if (!map || map->current_graphics().empty()) {
+    return false;
+  }
+  // Fixed size: queued texture commands hold element addresses.
+  if (picker_thumbs_.size() < 256) {
+    picker_thumbs_.resize(256);
+  }
+  gfx::Bitmap& preview = picker_thumbs_[sprite_id];
+  const uint64_t frame = ImGui::GetCurrentContext()
+                             ? static_cast<uint64_t>(ImGui::GetFrameCount())
+                             : 0;
+  const uint64_t key = picker_thumb_keys_.ContextKey(
+      map_id, frame, map->current_graphics(), [this] {
+        std::vector<uint16_t> words;
+        words.reserve(palette_.size());
+        for (size_t i = 0; i < palette_.size(); ++i) {
+          words.push_back(palette_[i].snes());
+        }
+        return words;
+      });
+  if (!picker_thumb_keys_.IsCurrent(sprite_id, key)) {
+    zelda3::Sprite probe(map->current_graphics(), static_cast<uint8_t>(map_id),
+                         static_cast<uint8_t>(sprite_id), 0, 0, 0, 0);
+    probe.Draw();
+    if (probe.width() == 0 || probe.height() == 0 ||
+        probe.preview_graphics()->empty()) {
+      return false;
+    }
+    preview.Create(probe.width(), probe.height(), 0x10,
+                   *probe.preview_graphics());
+    preview.SetPalette(palette_);
+    gfx::Arena::Get().QueueTextureCommand(
+        gfx::Arena::TextureCommandType::CREATE, &preview);
+    picker_thumb_keys_.Mark(sprite_id, key);
+  }
+  if (!preview.is_active() || !preview.texture()) {
+    return false;  // Texture command still queued; draw a placeholder.
+  }
+  ImGui::Image((ImTextureID)(intptr_t)preview.texture(), ImVec2(size, size));
+  return true;
+}
+
+bool OverworldEditor::IsSpritePlacementInvalid(const zelda3::Sprite& sprite,
+                                               int phase) {
+  if (sprite.deleted() || phase < 0 || phase > 2) {
+    return false;
+  }
+  auto* service = entity_mutation_service();
+  if (service == nullptr) {
+    return false;
+  }
+  if (const auto* roster = overworld_.mutable_sprites(phase)) {
+    const uint64_t epoch = ImGui::GetCurrentContext()
+                               ? static_cast<uint64_t>(ImGui::GetFrameCount())
+                               : 0;
+    sprite_flag_cache_.Refresh(phase, *roster, epoch);
+  }
+  return sprite_flag_cache_.Flag(
+      phase, sprite,
+      [service](int map_id, int p) {
+        return service->ResolveSpriteParent(map_id, p);
+      },
+      [service, phase](const zelda3::Sprite& s) {
+        const auto evaluation =
+            service->EvaluateSpritePlacement(s.map_id(), phase, s.id(), &s);
+        return ClassifySpritePlacement(evaluation) ==
+               SpritePlacementClass::kIncompatible;
+      });
+}
+
 void OverworldEditor::SetEditingMode(EditingMode mode) {
   if (is_lyra_preview()) {
     return;
@@ -4037,16 +4456,122 @@ void OverworldEditor::SetEditingMode(EditingMode mode) {
   SyncSplitCanvasSettings();
 }
 
-void OverworldEditor::ToggleFlyLocations() {
-  if (!entity_renderer_) {
+void OverworldEditor::ToggleEntityVisibility() {
+  SetEntitiesVisible(!show_entities_);
+}
+
+void OverworldEditor::SetEntitiesVisible(bool visible) {
+  if (show_entities_ == visible) {
     return;
   }
-  entity_renderer_->set_show_fly_locations(
-      !entity_renderer_->show_fly_locations());
+  show_entities_ = visible;
+  if (!show_entities_) {
+    ClearHiddenEntitySelections();
+  }
+}
+
+void OverworldEditor::SetEntityVisibility(
+    OverworldEntityVisibility visibility) {
+  entity_visibility_ = visibility;
+  if (entity_renderer_) {
+    entity_renderer_->set_entity_visibility(entity_visibility_);
+  }
+  ClearHiddenEntitySelections();
+}
+
+void OverworldEditor::ShowAllEntities() {
+  show_entities_ = true;
+  const bool labels = entity_visibility_.labels;
+  entity_visibility_ = OverworldEntityVisibility::All();
+  entity_visibility_.labels = labels;
+  if (entity_renderer_) {
+    entity_renderer_->set_entity_visibility(entity_visibility_);
+  }
+}
+
+void OverworldEditor::ClearHiddenEntitySelections() {
+  const auto target_visible = [&](const OverworldEntityEditingTarget& target) {
+    if (!show_entities_) {
+      return false;
+    }
+    switch (target.type) {
+      case zelda3::GameEntity::EntityType::kSprite:
+        return entity_visibility_.sprites;
+      case zelda3::GameEntity::EntityType::kItem:
+        return entity_visibility_.items;
+      case zelda3::GameEntity::EntityType::kEntrance:
+        return target.entrance_is_hole ? entity_visibility_.holes
+                                       : entity_visibility_.entrances;
+      case zelda3::GameEntity::EntityType::kExit:
+        return entity_visibility_.exits;
+      case zelda3::GameEntity::EntityType::kTransport:
+        return entity_visibility_.warps;
+      default:
+        return true;
+    }
+  };
+
+  if (is_dragging_entity_ &&
+      (!show_entities_ ||
+       (dragged_entity_ &&
+        !entity_visibility_.IsEntityVisible(dragged_entity_)))) {
+    if (canvas_renderer_) {
+      canvas_renderer_->AbortStuckEntityDrag();
+    } else {
+      drag_item_snapshot_.reset();
+      is_dragging_entity_ = false;
+      dragged_entity_ = nullptr;
+      dragged_entity_free_movement_ = false;
+    }
+  }
+
+  bool cleared_active = false;
+  if (current_entity_ && !IsEntityVisible(current_entity_)) {
+    current_entity_ = nullptr;
+    cleared_active = true;
+  }
+  if (selected_item_identity_.has_value() &&
+      (!show_entities_ || !entity_visibility_.items)) {
+    selected_item_identity_.reset();
+    cleared_active = true;
+  }
+  if (editing_target_.has_value() && !target_visible(*editing_target_)) {
+    editing_target_.reset();
+    cleared_active = true;
+  }
+  if (cleared_active) {
+    if (auto* workbench = GetWorkbench()) {
+      workbench->SetActiveEntity(nullptr);
+    }
+  }
+
+  if (entity_renderer_) {
+    if (!show_entities_) {
+      entity_renderer_->SetSelectedEntity(nullptr);
+      entity_renderer_->ResetHoveredEntity();
+      entity_renderer_->ClearDoorOverlayDrag();
+    } else {
+      entity_renderer_->set_entity_visibility(entity_visibility_);
+    }
+  }
+
+  if (lyra_canvas_.loaded()) {
+    if (!show_entities_) {
+      lyra_canvas_.CancelEntityPlacement();
+    } else {
+      lyra_canvas_.CancelHiddenEntityPlacement(entity_visibility_);
+    }
+  }
+}
+
+void OverworldEditor::ToggleFlyLocations() {
+  OverworldEntityVisibility next = entity_visibility_;
+  next.warps = !next.warps;
+  SetEntityVisibility(next);
 }
 
 bool OverworldEditor::fly_locations_visible() const {
-  return entity_renderer_ && entity_renderer_->show_fly_locations();
+  return entity_visibility_.warps;
 }
 
 void OverworldEditor::SetEntityEditMode(EntityEditMode mode) {
@@ -4079,8 +4604,7 @@ void OverworldEditor::OpenMapPropertiesWindow() {
     return;
   }
   const size_t session_id = window_manager->GetActiveSessionId();
-  window_manager->OpenWindowFloating(session_id,
-                                     OverworldPanelIds::kMapProperties);
+  window_manager->OpenWindow(session_id, OverworldPanelIds::kMapProperties);
   window_manager->MarkWindowRecentlyUsed(OverworldPanelIds::kMapProperties);
   const std::string window_name = window_manager->GetWorkspaceWindowName(
       session_id, OverworldPanelIds::kMapProperties);
@@ -4107,7 +4631,7 @@ void OverworldEditor::DrawEditorMenu() {
   {
     auto& link = GetPencilLink();
     const bool active = link.editor == this && link.active();
-    const bool available = !MinishActive() && GetCanvasLayout().IsUnified() &&
+    const bool available = GetCanvasLayout().IsUnified() &&
                            unified_world_visibility().Mask() == 5 &&
                            ActiveCanvasNav() &&
                            ReadLiveMapCell(current_map_, 0, 0).ok();
@@ -4134,11 +4658,25 @@ void OverworldEditor::DrawEditorMenu() {
     OpenMapPropertiesWindow();
   }
 
+  // Dockable sprite browser (replace/filter list); listed in the window
+  // browser under Overworld as well.
+  constexpr const char* kSpriteBrowserId = "overworld.sprite_browser";
+  const bool sprites_open = window_manager && window_manager->IsWindowOpen(
+                                                  session_id, kSpriteBrowserId);
+  if (ImGui::MenuItem(ICON_MD_PETS " Sprites...", nullptr, sprites_open) &&
+      window_manager) {
+    if (sprites_open) {
+      window_manager->CloseWindow(session_id, kSpriteBrowserId);
+    } else {
+      window_manager->OpenWindow(session_id, kSpriteBrowserId);
+    }
+  }
+
   ImGui::Separator();
 
   if (ImGui::BeginMenu("Scratch Workspace")) {
     const auto& pages = scratch_workspace_.state().pages;
-    const auto& page = scratch_workspace_.current();
+    const auto page_before_menu = scratch_workspace_.current().id;
     int current_page_idx = 0;
     for (size_t i = 0; i < pages.size(); ++i) {
       if (pages[i].id == scratch_workspace_.state().selected_id) {
@@ -4186,13 +4724,21 @@ void OverworldEditor::DrawEditorMenu() {
     }
     ImGui::Separator();
     const auto* active_brush = selection_brush();
-    const bool can_capture = (active_brush && active_brush->valid());
+    const bool can_capture =
+        active_brush && active_brush->valid() &&
+        !(tile_painting_ && tile_painting_->destination_brush_active());
     if (ImGui::MenuItem(
             "Capture Selection to Scratch", nullptr, false,
             can_capture && pages.size() < ScratchWorkspace::kMaxPages)) {
       (void)SaveCurrentSelectionToScratch();
     }
-    if (ImGui::MenuItem("Copy Layout as Brush", nullptr, false, page.in_use)) {
+    // Add, capture or delete may have invalidated all old page references.
+    const auto& page = scratch_workspace_.current();
+    if (page.id != page_before_menu)
+      scratch_select_active_ = scratch_selecting_ = false;
+    const char* copy_label = ScratchFamily(page) ? "Copy Layout as Raw Brush"
+                                                 : "Copy Layout as Brush";
+    if (ImGui::MenuItem(copy_label, nullptr, false, page.in_use)) {
       (void)LoadScratchToSelection();
     }
     if (ImGui::MenuItem("Refresh Preview")) {
@@ -4204,8 +4750,32 @@ void OverworldEditor::DrawEditorMenu() {
   ImGui::Separator();
 
   if (ImGui::BeginMenu("Entities")) {
-    ImGui::MenuItem("Show Entities", shortcut("overworld.toggle_entities"),
-                    &show_entities_);
+    bool entities_on = show_entities_;
+    if (ImGui::MenuItem("Show Entities", shortcut("overworld.toggle_entities"),
+                        &entities_on)) {
+      SetEntitiesVisible(entities_on);
+    }
+    if (ImGui::BeginMenu("Entity Types")) {
+      OverworldEntityVisibility next = entity_visibility_;
+      bool changed = false;
+      changed |= ImGui::MenuItem("Sprites", nullptr, &next.sprites);
+      changed |= ImGui::MenuItem("Items", nullptr, &next.items);
+      changed |= ImGui::MenuItem("Entrances", nullptr, &next.entrances);
+      changed |= ImGui::MenuItem("Holes", nullptr, &next.holes);
+      changed |= ImGui::MenuItem("Exits", nullptr, &next.exits);
+      changed |= ImGui::MenuItem(tr("Labels"), nullptr, &next.labels);
+      changed |= ImGui::MenuItem("Warps (Fly Locations)", nullptr, &next.warps);
+      if (changed) {
+        SetEntityVisibility(next);
+      }
+      ImGui::Separator();
+      if (ImGui::MenuItem(
+              "Show All", nullptr, false,
+              !show_entities_ || !entity_visibility_.AllEnabled())) {
+        ShowAllEntities();
+      }
+      ImGui::EndMenu();
+    }
     if (ImGui::MenuItem(tr("Show Fly Locations"), nullptr,
                         fly_locations_visible())) {
       ToggleFlyLocations();
@@ -4644,10 +5214,9 @@ void OverworldEditor::SetSelectionBrush(TileBrush brush) {
   }
 }
 
-bool OverworldEditor::SetVerifiedFormationBrush(const TileBrush& brush,
-                                                int source_screen,
-                                                int dest_screen,
-                                                std::string* error) {
+bool OverworldEditor::SetVerifiedFormationBrush(
+    const TileBrush& brush, int source_screen, int dest_screen,
+    std::string* error, std::string family, std::string pattern) {
   const auto fail = [&](const char* why) {
     if (error)
       *error = why;
@@ -4657,16 +5226,26 @@ bool OverworldEditor::SetVerifiedFormationBrush(const TileBrush& brush,
     return fail("Tile painting is unavailable.");
   if (!brush.valid())
     return fail("Formation has no opaque Tile16 cells.");
-  if (source_screen < 0 || dest_screen < 0) {
+  const bool automatic = !family.empty();
+  if (automatic && pattern.empty())
+    return fail("Choose a named brush.");
+  if (!automatic && (source_screen < 0 || dest_screen < 0)) {
     return fail("Bind a donor screen and a destination screen first.");
   }
   auto cache = std::make_shared<formation::ConfigCache>();
-  auto evaluator = [this, source_screen, dest_screen, cache](
+  // A changed book must be rearmed, even when a replacement reused IDs.
+  const auto armed = automatic ? std::make_shared<const ScratchWorkspaceState>(
+                                     scratch_workspace_.state())
+                               : nullptr;
+  auto evaluator = [this, source_screen, dest_screen, cache, family, pattern,
+                    armed, project = TerrainProject(), rom = rom_](
                        int world, TilePaintingManager::TilePosition anchor,
                        const TileBrush& b, int width, int height,
                        bool fresh) -> TilePaintingManager::VerifiedVerdict {
     formation::PlacementRequest req;
     req.overworld = &overworld_;
+    if (collision_overlay_)
+      req.collision_rules = &collision_overlay_->rules();
     req.graphics_source = graphics_source_.get();
     req.preview_config_path = graphics_preview_config_path_;
     req.source_screen = source_screen;
@@ -4676,6 +5255,39 @@ bool OverworldEditor::SetVerifiedFormationBrush(const TileBrush& brush,
     req.anchor_y = anchor.y;
     req.width = width;
     req.height = height;
+    TilePaintingManager::VerifiedVerdict out;
+    if (armed) {
+      const auto deny = [&](std::string reason) {
+        out.headline = std::move(reason);
+        return out;
+      };
+      if (project != TerrainProject() || rom != rom_ ||
+          scratch_workspace_.state() != *armed)
+        return deny("Book or project changed. Pick the brush again.");
+      if (width != b.width || height != b.height)
+        return deny("Place one destination stamp at a time.");
+      const auto map = tile_painting_->MapIdAtGrid(world, anchor.x, anchor.y);
+      if (!map)
+        return deny("Choose a physical map page.");
+      auto pick = ResolveScratchVariant(*armed, family, pattern, *map,
+                                        anchor.x % 32, anchor.y % 32);
+      if (!pick.plan.ok)
+        return deny(pick.plan.error);
+      if (pick.source < 0 || pick.source >= overworld_.materialized_map_count())
+        return deny("Lock the source map and clear preview overrides first.");
+      out.variant = TilePaintingManager::DestinationBrush{
+          std::move(pick.plan.brush), pick.page_id, pick.pattern_id,
+          pick.source, pick.map_id};
+      req.source_screen = pick.source;
+      req.dest_screen = pick.map_id;
+      req.brush = &out.variant->brush;
+      req.width = req.brush->width;
+      req.height = req.brush->height;
+    }
+    const auto* owner = TerrainProject();
+    if (!owner)
+      owner = dependencies_.project;
+    req.oracle_contacts = owner && owner->IsOracleCompatible();
     req.graphics_dirty = graphics_source_ && graphics_source_->any_dirty();
     req.config_cache = cache.get();
     req.fresh = fresh;
@@ -4686,9 +5298,12 @@ bool OverworldEditor::SetVerifiedFormationBrush(const TileBrush& brush,
       return tile_painting_->TileAtGrid(world, gx, gy);
     };
     const auto pv = formation::EvaluatePlacement(req);
-    TilePaintingManager::VerifiedVerdict out;
     out.allowed = pv.allowed;
-    out.headline = pv.headline;
+    out.headline =
+        armed ? absl::StrFormat("%s  $%02X to $%02X  %dx%d  %s", pattern,
+                                req.source_screen, req.dest_screen, req.width,
+                                req.height, pv.headline)
+              : pv.headline;
     out.first_failure = pv.first_failure;
     out.first_dx = pv.first_dx;
     out.first_dy = pv.first_dy;
@@ -4702,7 +5317,7 @@ bool OverworldEditor::SetVerifiedFormationBrush(const TileBrush& brush,
     return out;
   };
   active_shape_preset_.reset();
-  tile_painting_->SetVerifiedBrush(brush, std::move(evaluator));
+  tile_painting_->SetVerifiedBrush(brush, std::move(evaluator), automatic);
   if (!tile_painting_->verified_brush_active()) {
     return fail("Could not arm the verified brush.");
   }
@@ -4784,13 +5399,17 @@ const Tile16UsageSnapshot& OverworldEditor::tile16_usage_snapshot() {
 }
 
 void OverworldEditor::SetTile16UsageFilter(Tile16UsageFilter filter) {
+  if (filter == Tile16UsageFilter::kAbyssCandidates &&
+      Tile16W1AllocationRestricted()) {
+    RebuildTile16UsageSnapshotForAllocation();
+  }
   const bool changed = (tile16_usage_filter_ != filter);
   tile16_usage_filter_ = filter;
   if (canvas_renderer_) {
     // Choosing any top-level usage filter (including re-selecting All) clears
     // View popup unused-visibility overrides so the dropdown is authoritative.
     canvas_renderer_->ClearTile16UnusedVisibilityFilter();
-    if (changed) {
+    if (changed || filter == Tile16UsageFilter::kAbyssCandidates) {
       canvas_renderer_->MarkTile16SelectorOrderDirty();
     }
   }
@@ -4799,6 +5418,10 @@ void OverworldEditor::SetTile16UsageFilter(Tile16UsageFilter filter) {
 void OverworldEditor::PrepareTile16UsageForSelector() {
   const uint64_t before = tile16_usage_snapshot_.generation;
   (void)tile16_usage_snapshot();
+  if (tile16_usage_filter_ == Tile16UsageFilter::kAbyssCandidates &&
+      !tile16_usage_snapshot_.allocation_gate.restricted) {
+    SetTile16UsageFilter(Tile16UsageFilter::kAll);
+  }
   if (tile16_usage_snapshot_.generation != before && canvas_renderer_) {
     canvas_renderer_->MarkTile16SelectorOrderDirty();
   }
@@ -4819,165 +5442,7 @@ void OverworldEditor::ApplyTile16UsageFilter() {
 }
 
 namespace {
-// Allocation must see both sides of an unsaved edit. Never reload a library
-// into the editor just to inspect a newer version on disk.
-struct FormationReferences {
-  std::unordered_set<int> ids;
 
-  absl::Status ReadConfiguredBooks(const project::YazeProject& project) {
-    const auto bad = absl::FailedPreconditionError(
-        "Cannot verify the project's Tile16 reference books");
-    auto book = [&](const std::string& path) -> absl::Status {
-      if (path.empty() || path.find_first_of("\r\n") != std::string::npos ||
-          path.find('\0') != std::string::npos)
-        return bad;
-      return ReadScratch(project.GetAbsolutePath(path), true);
-    };
-    auto list = [&](const std::string& value) -> absl::Status {
-      if (value.empty())
-        return bad;
-      for (auto part : absl::StrSplit(value, ',')) {
-        RETURN_IF_ERROR(book(std::string(absl::StripAsciiWhitespace(part))));
-      }
-      return absl::OkStatus();
-    };
-    // Read both the active descriptor (including unsaved passthrough keys)
-    // and the current file. A newer disk edit must not unprotect old IDs.
-    for (const auto& section : project.file_passthrough.sections) {
-      if (section.name != "files")
-        continue;
-      for (const auto& line : section.lines) {
-        if (line.key != "overworld_reference_books")
-          continue;
-        const auto eq = line.text.find('=');
-        if (eq == std::string::npos)
-          return bad;
-        RETURN_IF_ERROR(list(line.text.substr(eq + 1)));
-      }
-    }
-    std::filesystem::path path(project.filepath);
-    if (path.extension() == ".yazeproj")
-      path /= "project.yaze";
-    std::error_code ec;
-    if (std::filesystem::symlink_status(path, ec).type() !=
-            std::filesystem::file_type::regular ||
-        ec || std::filesystem::file_size(path, ec) > 16 * 1024 * 1024 || ec)
-      return bad;
-    std::ifstream input(path, std::ios::binary);
-    if (!input)
-      return bad;
-    input >> std::ws;
-    if (input.peek() == '{') {
-      const auto j = nlohmann::json::parse(input, nullptr, false);
-      if (!j.is_object() || !j.contains("yaze_project") ||
-          !j.at("yaze_project").is_object())
-        return bad;
-      const auto& p = j.at("yaze_project");
-      if (p.contains("overworld_reference_books")) {
-        const auto& books = p.at("overworld_reference_books");
-        if (!books.is_array())
-          return bad;
-        for (const auto& entry : books) {
-          if (!entry.is_string())
-            return bad;
-          RETURN_IF_ERROR(book(entry.get<std::string>()));
-        }
-      }
-    } else {
-      std::string line;
-      bool files = false;
-      bool found = false;
-      while (std::getline(input, line)) {
-        const auto s = absl::StripAsciiWhitespace(line);
-        if (s.empty() || s.front() == '#')
-          continue;
-        if (s.front() == '[') {
-          files = s == "[files]";
-          found |= files;
-        } else if (files) {
-          const auto eq = s.find('=');
-          if (absl::StripAsciiWhitespace(s.substr(0, eq)) ==
-              "overworld_reference_books") {
-            if (eq == absl::string_view::npos)
-              return bad;
-            RETURN_IF_ERROR(list(std::string(s.substr(eq + 1))));
-          }
-        }
-      }
-      if (!found)
-        return bad;
-    }
-    if (input.bad())
-      return bad;
-    return absl::OkStatus();
-  }
-
-  void Add(const std::vector<int>& cells) {
-    for (int id : cells) {
-      if (id >= 0)
-        ids.insert(id);
-    }
-  }
-
-  void Add(const ScratchWorkspace& book) {
-    for (const auto& page : book.state().pages) {
-      for (const auto& column : page.tile_data)
-        for (int id : column)
-          if (id >= 0)
-            ids.insert(id);
-    }
-    for (const auto& [id, label] : book.state().tile_labels)
-      ids.insert(id);
-  }
-
-  void Add(const ShapePresetLibrary& library) {
-    for (auto scope : {ShapePresetScope::kProject, ShapePresetScope::kGlobal}) {
-      for (const auto& preset : library.presets(scope))
-        Add(preset.tiles);
-    }
-  }
-
-  absl::Status ReadPresets(const std::filesystem::path& path, bool required) {
-    std::error_code ec;
-    const auto kind = std::filesystem::symlink_status(path, ec).type();
-    if (!required && kind == std::filesystem::file_type::not_found)
-      return absl::OkStatus();
-    if (kind != std::filesystem::file_type::regular || ec) {
-      return absl::FailedPreconditionError(
-          absl::StrCat("Cannot verify presets at ", path.string()));
-    }
-    std::ifstream input(path, std::ios::binary);
-    if (!input || std::filesystem::file_size(path, ec) > 1024 * 1024 || ec)
-      return absl::DataLossError("Cannot read Tile16 preset library");
-    const std::string bytes((std::istreambuf_iterator<char>(input)), {});
-    if (input.bad())
-      return absl::DataLossError("Incomplete preset library");
-    const auto parsed = ShapePresetLibrary::ParseList(bytes);
-    if (!parsed.ok())
-      return parsed.status();
-    for (const auto& preset : *parsed)
-      Add(preset.tiles);
-    return absl::OkStatus();
-  }
-
-  absl::Status ReadScratch(const std::filesystem::path& path,
-                           bool required = false) {
-    std::error_code ec;
-    const auto kind = std::filesystem::symlink_status(path, ec).type();
-    if (!required && kind == std::filesystem::file_type::not_found)
-      return absl::OkStatus();
-    if (kind != std::filesystem::file_type::regular || ec)
-      return absl::FailedPreconditionError(
-          absl::StrCat("Cannot verify scratch book at ", path.string()));
-    auto refs = zelda3::ReadAllocationPatternBookReferences(path);
-    if (!refs.ok())
-      return refs.status();
-    Add(*refs);
-    return absl::OkStatus();
-  }
-};
-
-using Tile16Words = std::array<uint32_t, 4>;
 uint32_t PackTileInfo(const gfx::TileInfo& info) {
   return static_cast<uint32_t>(info.id_) |
          (static_cast<uint32_t>(info.palette_) << 16) |
@@ -5003,13 +5468,20 @@ bool Tile16QuadrantsAgree(const gfx::Tile16& tile) {
   }
   return true;
 }
+
 }  // namespace
 
 void OverworldEditor::LoadTile16Protection() {
   protected_tile16_.clear();
   tile16_protection_status_ = absl::OkStatus();
   tile16_usage_snapshot_ = {};
-  tile16_editor_.SetWriteGuard([this](int id) {
+  tile16_w1_clone_origin_.clear();
+  saved_formation_ids_.clear();
+  saved_formation_status_ =
+      absl::FailedPreconditionError("Formation sources not checked");
+  tile16_baseline_valid_ = false;
+  tile16_catalog_proposed_valid_ = false;
+  tile16_editor_.SetWriteGuard([this](int id, std::optional<int> bank) {
     if (!tile16_protection_status_.ok()) {
       return tile16_protection_status_;
     }
@@ -5017,6 +5489,35 @@ void OverworldEditor::LoadTile16Protection() {
     if (it != protected_tile16_.end()) {
       return absl::FailedPreconditionError(
           absl::StrFormat("Tile16 $%03X is protected (%s)", id, it->second));
+    }
+    // A write into a W1 clone destination that is back at its pre-clone
+    // definition (redo after undo) is a fresh allocation: revalidate it against
+    // the live sources. History carries its own bank across world switches.
+    // Any other write (undo of the clone, tweaks to the cloned tile) hits a
+    // slot that already changed and stays generic, so those are never trapped.
+    if (bank.value_or(tile16_bound_world_bank_) == 1 &&
+        overworld_.is_loaded() && overworld_.HasDedicatedWorldTile16(1)) {
+      const auto origin = tile16_w1_clone_origin_.find(id);
+      const auto& definitions = overworld_.tiles16_for_world(1);
+      if (origin != tile16_w1_clone_origin_.end() && id >= 0 &&
+          id < static_cast<int>(definitions.size()) &&
+          Tile16WordsOf(definitions[id]) == origin->second) {
+        // Usage counts and the gate describe the VIEWED world's bank, so a W1
+        // allocation cannot be revalidated from another world: fail closed.
+        if (current_world_ != 1 || tile16_bound_world_bank_ != 1) {
+          return absl::FailedPreconditionError(absl::StrFormat(
+              "Tile16 $%03X is a W1 allocation: switch to W1 so it can be "
+              "re-checked before redo",
+              id));
+        }
+        RebuildTile16UsageSnapshotForAllocation();
+        if (const auto refusal =
+                Tile16AllocationRefusal(tile16_usage_snapshot_, id)) {
+          return absl::FailedPreconditionError(absl::StrFormat(
+              "Tile16 $%03X can no longer be allocated in W1: %s", id,
+              *refusal));
+        }
+      }
     }
     return absl::OkStatus();
   });
@@ -5165,43 +5666,84 @@ void OverworldEditor::RebuildTile16UsageSnapshot() {
     tile16_listed_id_ = -1;
   }
   if (tile16_usage_asm_dirty_) {
+    // The pre-clone and redo paths force this refresh. Keep file I/O out of
+    // ordinary map, palette and selection changes.
+    const auto* formation_owner = TerrainProject();
+    if (!formation_owner)
+      formation_owner = dependencies_.project;
+    if (formation_owner && formation_owner->IsOracleCompatible()) {
+      FormationReferences saved;
+      saved_formation_status_ = [&]() -> absl::Status {
+        const auto* owner = TerrainProject();
+        if (!owner)
+          owner = dependencies_.project;
+        if (!owner || owner->code_folder.empty())
+          return absl::FailedPreconditionError("Missing formation project");
+        const auto root =
+            std::filesystem::path(owner->GetAbsolutePath(owner->code_folder)) /
+            "Overworld";
+        RETURN_IF_ERROR(saved.ReadPresets(root / "shape_presets.json", true));
+        RETURN_IF_ERROR(
+            saved.ReadPresets(owner->OverworldShapePresetsPath(), false));
+        RETURN_IF_ERROR(saved.ReadScratch(owner->OverworldScratchPath()));
+        RETURN_IF_ERROR(saved.ReadScratch(root / "scratch_sets.json"));
+        for (const auto& book : owner->overworld_reference_books) {
+          RETURN_IF_ERROR(
+              saved.ReadScratch(owner->GetAbsolutePath(book), true));
+        }
+        ASSIGN_OR_RETURN(auto config,
+                         util::PlatformPaths::GetConfigDirectory());
+        return saved.ReadPresets(config / "overworld_shape_presets.json",
+                                 false);
+      }();
+      saved_formation_ids_ = std::move(saved.ids);
+    }
     std::vector<uint8_t> hits(tile_count, 0);
     std::unordered_map<int, std::string> users;
     bool available = false;
     std::string note;
+    // W1 allocation proofs. Each stays a named gap until its source was read.
+    std::string streams_gap = "ROM is not loaded";
+    std::string project_gap = "no project with a code folder";
+    bool streams_proven = false;
+    bool project_refs_proven = false;
+    bool ledger_present = false;
     if (rom_ == nullptr || !rom_->is_loaded()) {
       note = "ROM is not loaded";
     } else {
       auto refs = cli::overworld::CollectOverlayStreamTile16Refs(*rom_);
       if (!refs.ok()) {
         note = std::string(refs.status().message());
+        streams_gap = note;
       } else {
         available = true;
+        streams_proven = true;
         note = "overlay streams";
         const auto* project = TerrainProject();
         if (!project)
           project = dependencies_.project;
         if (project && !project->code_folder.empty()) {
-          const auto root = std::filesystem::path(
+          const auto code_root = std::filesystem::path(
               project->GetAbsolutePath(project->code_folder));
+          // An overlay-only ledger omits interactive tiles and reveal rules.
+          std::error_code ledger_ec;
+          ledger_present = std::filesystem::is_regular_file(
+              code_root / "Data" / "tile16_pins.json", ledger_ec);
           int scanned = 0;
-          auto allocation =
-              cli::overworld::LoadTile16AllocationRefs(root, &scanned);
-          std::error_code ec;
-          available = allocation.ok() &&
-                      (!project->IsOracleCompatible() ||
-                       (scanned > 0 &&
-                        std::filesystem::is_regular_file(
-                            root / "Data" / "tile16_pins.json", ec) &&
-                        !ec));
+          auto allocation = cli::overworld::LoadTile16AllocationRefs(
+              code_root.string(), &scanned);
+          available = allocation.ok();
           if (available) {
+            project_refs_proven = scanned > 0;
+            if (!project_refs_proven)
+              project_gap = "No project ASM files scanned";
             note = "project ASM, pin ledgers and overlay streams";
             for (const auto& [id, reasons] : *allocation) {
               (*refs)[id].insert(reasons.begin(), reasons.end());
             }
           } else {
-            note = allocation.ok() ? "Missing ASM sources or Tile16 pin ledger"
-                                   : std::string(allocation.status().message());
+            note = std::string(allocation.status().message());
+            project_gap = note;
           }
         }
         for (const auto& [id, names] : *refs) {
@@ -5229,6 +5771,33 @@ void OverworldEditor::RebuildTile16UsageSnapshot() {
     snapshot.asm_users = std::move(users);
     snapshot.asm_note = std::move(note);
     tile16_usage_asm_dirty_ = false;
+
+    auto& gate = snapshot.allocation_gate;
+    using Source = Tile16AllocationSource;
+    if (streams_proven) {
+      gate.MarkProven(Source::kEventStreams);
+    } else {
+      gate.MarkGap(Source::kEventStreams, streams_gap);
+    }
+    if (!project_refs_proven) {
+      gate.MarkGap(Source::kUnifiedPins, project_gap);
+    } else {
+      if (!ledger_present) {
+        gate.MarkGap(
+            Source::kUnifiedPins,
+            "Missing unified Data/tile16_pins.json in project code folder");
+      } else if (!tile16_protection_status_.ok()) {
+        gate.MarkGap(Source::kUnifiedPins,
+                     std::string(tile16_protection_status_.message()));
+      } else {
+        gate.MarkProven(Source::kUnifiedPins);
+      }
+    }
+    // Catalog interactions and unified reveal pins are exclusions. Neither
+    // alone establishes coverage of custom rules in the current source.
+    gate.MarkGap(Source::kCustomRules,
+                 "no full custom-rule source is readable; the project ASM "
+                 "constant scan is a heuristic exclusion only");
   }
   if (tile16_usage_duplicates_dirty_ || counts_changed) {
     const auto* active_map = overworld_.is_loaded()
@@ -5338,6 +5907,7 @@ void OverworldEditor::RebuildTile16UsageSnapshot() {
     }
     tile16_usage_duplicates_dirty_ = false;
   }
+  RebuildTile16AllocationGate(&snapshot);
   const int previous_unused = snapshot.unused_count;
   const int previous_single = snapshot.single_use_count;
   const int previous_dup = snapshot.duplicate_count;
@@ -5346,6 +5916,287 @@ void OverworldEditor::RebuildTile16UsageSnapshot() {
       snapshot.single_use_count != previous_single ||
       snapshot.duplicate_count != previous_dup) {
     ++snapshot.generation;
+  }
+}
+
+// Fills the allocation-only gate. A dedicated W1 bank has its own backing, so
+// W0 placements of the same numeric ID do not collide and are not counted;
+// everything else that can name a W1 slot must be read here or the gate keeps
+// W1 allocation closed with the exact gap. The candidate list is advisory.
+// The event-stream, pin-ledger and project-ASM proofs come from the asm block
+// of RebuildTile16UsageSnapshot.
+void OverworldEditor::RebuildTile16AllocationGate(
+    Tile16UsageSnapshot* snapshot_out) {
+  auto& snapshot = *snapshot_out;
+  auto& gate = snapshot.allocation_gate;
+  using Source = Tile16AllocationSource;
+  gate.blocked.clear();
+  gate.inherited.clear();
+  gate.restricted = Tile16W1AllocationRestricted();
+  if (!gate.restricted) {
+    return;
+  }
+  gate.BlockKnownAbyssSlots();
+  const int tile_count = snapshot.tile_count;
+  FormationReferences drafts;
+  drafts.Add(shape_presets_);
+  drafts.Add(scratch_workspace_);
+  if (shape_preset_draft_.open || shape_preset_draft_.open_requested) {
+    drafts.Add(shape_preset_draft_.tiles);
+    drafts.Add(shape_preset_draft_.original_tiles);
+  }
+  if (const auto* brush = selection_brush())
+    drafts.Add(brush->tile_ids);
+  for (int id : saved_formation_ids_)
+    gate.Block(Source::kFormations, id);
+  for (int id : drafts.ids)
+    gate.Block(Source::kFormations, id);
+  if (saved_formation_status_.ok() && scratch_load_status_.ok()) {
+    gate.MarkProven(Source::kFormations);
+  } else {
+    const auto& failure = saved_formation_status_.ok()
+                              ? scratch_load_status_
+                              : saved_formation_status_;
+    gate.MarkGap(Source::kFormations, std::string(failure.message()));
+  }
+  const auto gap_all = [&gate](std::initializer_list<Source> sources,
+                               const std::string& reason) {
+    for (Source source : sources) {
+      gate.MarkGap(source, reason);
+    }
+  };
+
+  const bool distinct_backing =
+      &overworld_.tiles16_for_world(1) != &overworld_.tiles16_for_world(0);
+  if (!distinct_backing) {
+    gap_all({Source::kSpecialMapTerrain, Source::kUnplacedEdits},
+            "the W1 Tile16 bank is not distinct from the W0 backing");
+  }
+
+  // Special-map terrain (including rain terrain): ROM maps $80+ and any Lyra
+  // project terrain document, whatever bank they draw from.
+  if (distinct_backing) {
+    const bool lyra_doc =
+        lyra_canvas_.loaded() && lyra_canvas_.document() != nullptr;
+    if (!lyra_canvas_status_.ok()) {
+      gate.MarkGap(Source::kSpecialMapTerrain,
+                   "Lyra project terrain failed to load: " +
+                       std::string(lyra_canvas_status_.message()));
+    } else if (lyra_canvas_.loaded() && !lyra_doc) {
+      gate.MarkGap(Source::kSpecialMapTerrain,
+                   "Lyra project terrain document is missing");
+    } else {
+      const int rom_map_count = overworld_.materialized_map_count();
+      const auto& special_tiles = overworld_.GetMapTiles(2);
+      if (rom_map_count > zelda3::kSpecialWorldMapIdStart &&
+          special_tiles.empty()) {
+        gate.MarkGap(Source::kSpecialMapTerrain,
+                     "special-world terrain grid is not loaded");
+      } else {
+        std::vector<int> special(tile_count, 0);
+        for (int map_id = zelda3::kSpecialWorldMapIdStart;
+             map_id < rom_map_count; ++map_id) {
+          if (IsProjectTerrainMap(map_id)) {
+            continue;
+          }
+          zelda3::AccumulateTile16MapUsage(special_tiles, map_id % 0x40,
+                                           &special);
+        }
+        if (lyra_doc) {
+          for (const auto& terrain_map : lyra_canvas_.document()->maps()) {
+            for (uint16_t tile : terrain_map) {
+              if (tile < special.size()) {
+                ++special[tile];
+              }
+            }
+          }
+        }
+        for (int id = 0; id < tile_count; ++id) {
+          if (special[id] > 0) {
+            gate.Block(Source::kSpecialMapTerrain, id);
+          }
+        }
+        gate.MarkProven(Source::kSpecialMapTerrain);
+      }
+    }
+  }
+
+  // Table 413 page overrides: every override row, on any page.
+  for (const auto& row : overworld_.page_tile16()) {
+    gate.Block(Source::kPageOverrides, row.tile_id);
+  }
+  gate.MarkProven(Source::kPageOverrides);
+
+  // Unplaced edits and candidates. With the editor bound to the W1 bank every
+  // edit is written straight into the bank; unbound, edits sit in a private
+  // table this method cannot read. The only offerable slot is a NONBLANK slot
+  // that is an inherited untouched duplicate: current W1 == the distinct W0
+  // definition, the original (ROM-backed) W1 and W0 inputs matched each other,
+  // and neither current table moved off its original. All fields are compared
+  // (id, palette, both mirrors, priority). A slot whose current W1 differs
+  // from its original W1 is an unsaved edit and is blocked.
+  if (distinct_backing) {
+    if (tile16_bound_world_bank_ != 1) {
+      gate.MarkGap(Source::kUnplacedEdits,
+                   "the Tile16 editor is not bound to the W1 bank, so pending "
+                   "edits cannot be read");
+    } else {
+      if (!tile16_baseline_valid_) {
+        tile16_baseline_gap_.clear();
+        tile16_baseline_w0_.clear();
+        tile16_baseline_w1_.clear();
+        const auto& header = overworld_.oost_header();
+        if (rom_ == nullptr || !rom_->is_loaded()) {
+          tile16_baseline_gap_ = "ROM is not loaded";
+        } else if (!header.has_value() || !header->world1_active()) {
+          tile16_baseline_gap_ = "no active OOST W1 Tile16 header";
+        } else {
+          bool expanded = false;
+          auto original_w0 = zelda3::ReadMap16Tiles(
+              *rom_, overworld_.layout_inspect_options(), &expanded);
+          auto original_w1 = zelda3::ReadOostWorld1Table(*rom_, *header);
+          if (!original_w0.ok()) {
+            tile16_baseline_gap_ = "original W0 Tile16 table unreadable: " +
+                                   std::string(original_w0.status().message());
+          } else if (!original_w1.ok()) {
+            tile16_baseline_gap_ = "original W1 Tile16 table unreadable: " +
+                                   std::string(original_w1.status().message());
+          } else {
+            tile16_baseline_w0_ = std::move(*original_w0);
+            tile16_baseline_w1_ = std::move(*original_w1);
+            tile16_baseline_valid_ = true;
+          }
+        }
+      }
+      if (!tile16_baseline_valid_) {
+        gate.MarkGap(Source::kUnplacedEdits,
+                     "original W0/W1 input definitions unavailable: " +
+                         tile16_baseline_gap_);
+      } else {
+        const auto& w1 = overworld_.tiles16_for_world(1);
+        const auto& w0 = overworld_.tiles16_for_world(0);
+        const size_t known =
+            std::min({static_cast<size_t>(tile_count), w1.size(), w0.size(),
+                      tile16_baseline_w1_.size(), tile16_baseline_w0_.size()});
+        for (int id = 0; id < tile_count; ++id) {
+          if (static_cast<size_t>(id) >= known) {
+            // A slot one of the four tables does not hold has no provenance.
+            gate.Block(Source::kUnplacedEdits, id);
+            continue;
+          }
+          const gfx::Tile16& cur_w1 = w1[id];
+          const gfx::Tile16& cur_w0 = w0[id];
+          const bool agree =
+              Tile16QuadrantsAgree(cur_w1) && Tile16QuadrantsAgree(cur_w0);
+          const Tile16Words words_w1 = Tile16WordsOf(cur_w1);
+          const Tile16Words words_original_w1 =
+              Tile16WordsOf(tile16_baseline_w1_[id]);
+          if (!agree || words_w1 != words_original_w1) {
+            // Unsaved (or half-applied) change to the W1 definition.
+            gate.Block(Source::kUnplacedEdits, id);
+            continue;
+          }
+          if (IsInheritedUntouchedTile16(
+                  words_w1, Tile16WordsOf(cur_w0), words_original_w1,
+                  Tile16WordsOf(tile16_baseline_w0_[id]))) {
+            gate.MarkInherited(id);
+          }
+        }
+        gate.MarkProven(Source::kUnplacedEdits);
+      }
+    }
+  }
+
+  // Catalog entries and proposed replacements. A catalog file that
+  // exists but did not load is a gap; an absent file names nothing.
+  const auto* project = TerrainProject();
+  if (!project) {
+    project = dependencies_.project;
+  }
+  std::string catalog_gap;
+  std::error_code ec;
+  if (project && !project->code_folder.empty() &&
+      !tile16_catalog_.has_value()) {
+    const auto path =
+        std::filesystem::path(project->GetAbsolutePath(project->code_folder)) /
+        "Data" / "overworld" / "abyss_tile16_catalog.json";
+    if (std::filesystem::exists(path, ec) || ec) {
+      catalog_gap = "abyss_tile16_catalog.json exists but did not load";
+    }
+  }
+  if (catalog_gap.empty() && project &&
+      !project->terrain_catalog_file.empty() && !terrain_catalog_.has_value()) {
+    ec.clear();
+    if (std::filesystem::exists(
+            project->GetAbsolutePath(project->terrain_catalog_file), ec) ||
+        ec) {
+      catalog_gap = "the terrain catalog exists but did not load";
+    }
+  }
+  if (!catalog_gap.empty()) {
+    gap_all({Source::kCatalog, Source::kReservations}, catalog_gap);
+  } else {
+    std::string proposed_gap;
+    if (tile16_catalog_.has_value()) {
+      for (const auto& [id, entry] : tile16_catalog_->tiles) {
+        (void)entry;
+        gate.Block(Source::kCatalog, id);
+      }
+      // `proposed_clean_id` is dropped by the catalog loader, so read it from
+      // the catalog file itself. An unreadable file is a catalog gap.
+      std::filesystem::path catalog_path =
+          tile16_catalog_->source_path.empty()
+              ? std::filesystem::path()
+              : std::filesystem::path(tile16_catalog_->source_path);
+      if (catalog_path.empty() && project && !project->code_folder.empty()) {
+        catalog_path = std::filesystem::path(
+                           project->GetAbsolutePath(project->code_folder)) /
+                       "Data" / "overworld" / "abyss_tile16_catalog.json";
+      }
+      if (catalog_path.empty()) {
+        proposed_gap =
+            "the loaded Tile16 catalog has no file path to read "
+            "proposed_clean_id from";
+      } else {
+        if (!tile16_catalog_proposed_valid_ ||
+            tile16_catalog_proposed_path_ != catalog_path.string()) {
+          tile16_catalog_proposed_ids_.clear();
+          tile16_catalog_proposed_gap_.clear();
+          tile16_catalog_proposed_path_ = catalog_path.string();
+          std::ifstream stream(catalog_path);
+          const std::string contents((std::istreambuf_iterator<char>(stream)),
+                                     {});
+          const auto refs = zelda3::ParseTile16CatalogReferences(contents);
+          if (!stream || stream.bad()) {
+            tile16_catalog_proposed_gap_ = "Cannot read Tile16 catalog";
+          } else if (!refs.ok()) {
+            tile16_catalog_proposed_gap_ = std::string(refs.status().message());
+          } else {
+            tile16_catalog_proposed_ids_.insert(refs->begin(), refs->end());
+          }
+          tile16_catalog_proposed_valid_ = true;
+        }
+        proposed_gap = tile16_catalog_proposed_gap_;
+        for (int id : tile16_catalog_proposed_ids_) {
+          gate.Block(Source::kCatalog, id);
+        }
+      }
+    }
+    if (terrain_catalog_.has_value()) {
+      for (const auto& [id, annotation] : terrain_catalog_->IndexByTileId()) {
+        (void)annotation;
+        gate.Block(Source::kCatalog, id);
+      }
+    }
+    if (!proposed_gap.empty()) {
+      gate.MarkGap(Source::kCatalog, proposed_gap);
+    } else {
+      gate.MarkProven(Source::kCatalog);
+    }
+    // Inventory uses category ranges as fallback labels. Only explicit
+    // reservations can establish ownership of an otherwise unlisted ID.
+    gate.MarkGap(Source::kReservations,
+                 "No verified W1 reservation list is bound to this project");
   }
 }
 
@@ -5417,8 +6268,72 @@ absl::Status OverworldEditor::SelectNextUnusedTile16() {
   return absl::OkStatus();
 }
 
+bool OverworldEditor::Tile16W1AllocationRestricted() {
+  if (!overworld_.is_loaded() || current_world_ != 1 ||
+      !overworld_.HasDedicatedWorldTile16(1)) {
+    return false;
+  }
+  const auto* project = TerrainProject();
+  if (!project) {
+    project = dependencies_.project;
+  }
+  // Oracle only: any other project keeps the generic allocation behavior.
+  return project != nullptr && project->IsOracleCompatible();
+}
+
+void OverworldEditor::RebuildTile16UsageSnapshotForAllocation() {
+  tile16_baseline_valid_ = false;
+  tile16_catalog_proposed_valid_ = false;
+  tile16_usage_maps_dirty_ = true;
+  tile16_usage_asm_dirty_ = true;
+  tile16_usage_scope_dirty_ = true;
+  tile16_usage_duplicates_dirty_ = true;
+  RebuildTile16UsageSnapshot();
+}
+
 absl::Status OverworldEditor::CloneTile16ToSlot(int dest_id) {
+  // Was this ID listed as allocatable by the snapshot the caller was shown? If
+  // so, a placement that appeared since must refuse instead of silently
+  // becoming a manual overwrite. A deliberate pick of an already-placed or
+  // refused slot was never offered and keeps the generic overwrite behavior.
+  const auto& shown = tile16_usage_snapshot_;
+  const bool offered = shown.allocation_gate.restricted && shown.ready() &&
+                       !Tile16AllocationRefusal(shown, dest_id).has_value();
+  return CloneTile16ToSlotChecked(dest_id, offered);
+}
+
+absl::Status OverworldEditor::CloneTile16ToSlotChecked(int dest_id,
+                                                       bool offered_as_free) {
   const int source = current_tile16_;
+  // Oracle dedicated W1 bank: allocation is revalidated against every live
+  // protection source right now, not against the last cached snapshot.
+  bool w1_allocation = false;
+  Tile16Words pre_clone{};
+  if (Tile16W1AllocationRestricted()) {
+    RebuildTile16UsageSnapshotForAllocation();
+    const auto& usage = tile16_usage_snapshot_;
+    const bool placed = dest_id >= 0 && dest_id < usage.tile_count &&
+                        usage.ready() && usage.map_counts[dest_id] > 0;
+    if (!placed || offered_as_free) {
+      w1_allocation = true;
+      if (const auto refusal = Tile16AllocationRefusal(usage, dest_id)) {
+        const auto refused = absl::FailedPreconditionError(absl::StrFormat(
+            "Tile16 $%03X was not allocated in W1%s: %s", dest_id,
+            offered_as_free ? " (it was offered as free but changed since)"
+                            : "",
+            *refusal));
+        if (dependencies_.toast_manager) {
+          dependencies_.toast_manager->Show(std::string(refused.message()),
+                                            ToastType::kError);
+        }
+        return refused;
+      }
+      const auto& definitions = overworld_.tiles16_for_world(1);
+      if (dest_id >= 0 && dest_id < static_cast<int>(definitions.size())) {
+        pre_clone = Tile16WordsOf(definitions[dest_id]);
+      }
+    }
+  }
   const absl::Status status = tile16_editor_.CloneTile16To(source, dest_id);
   if (!status.ok()) {
     if (dependencies_.toast_manager) {
@@ -5426,6 +6341,9 @@ absl::Status OverworldEditor::CloneTile16ToSlot(int dest_id) {
                                         ToastType::kError);
     }
     return status;
+  }
+  if (w1_allocation) {
+    tile16_w1_clone_origin_[dest_id] = pre_clone;
   }
   RequestTile16Selection(tile16_editor_.current_tile16());
   if (dependencies_.toast_manager) {
@@ -5438,92 +6356,62 @@ absl::Status OverworldEditor::CloneTile16ToSlot(int dest_id) {
 
 absl::Status OverworldEditor::CloneTile16ToFirstUnused() {
   const int world = current_world_id();
-  const bool shared_special =
-      world == 2 && !overworld_.HasDedicatedWorldTile16(2);
-  const auto& usage = tile16_usage_snapshot();
-  int unused_unpinned = 0;
-  for (int id = 0; id < static_cast<int>(usage.map_counts.size()); ++id) {
-    if (usage.map_counts[id] == 0 &&
-        protected_tile16_.find(id) == protected_tile16_.end()) {
-      ++unused_unpinned;
-    }
-  }
-  if (shared_special && unused_unpinned <= 8 && dependencies_.toast_manager) {
-    dependencies_.toast_manager->Show(
-        absl::StrFormat(
-            "Special World shares LW Tile16 bank — only %d free IDs left. "
-            "Prefer reuse/remap before cloning.",
-            unused_unpinned),
-        ToastType::kWarning);
-  }
-
-  // Surface sheet-compatible reuse candidates before allocating a new ID.
-  zelda3::Tile16ReuseAuditOptions reuse_opts;
-  reuse_opts.map_id = current_map_;
-  reuse_opts.find_for_map = true;
-  reuse_opts.role = zelda3::Tile16Role::kCliff;
-  reuse_opts.max_candidates = 6;
-  for (const auto& [id, reason] : protected_tile16_) {
-    (void)reason;
-    if (id >= 0 && id < zelda3::kNumTile16Individual) {
-      reuse_opts.protected_ids.insert(static_cast<uint16_t>(id));
-    }
-  }
-  if (auto reuse =
-          zelda3::AnalyzeOverworldMapTile16Reuse(overworld_, reuse_opts);
-      reuse.ok() && !reuse->role_candidates.empty() &&
-      dependencies_.toast_manager) {
-    std::vector<std::string> ids;
-    for (size_t i = 0; i < std::min<size_t>(3, reuse->role_candidates.size());
-         ++i) {
-      ids.push_back(
-          absl::StrFormat("0x%03X", reuse->role_candidates[i].tile_id));
-    }
-    dependencies_.toast_manager->Show(
-        absl::StrFormat("Reuse candidates before clone: %s",
-                        absl::StrJoin(ids, ", ")),
-        ToastType::kInfo);
-  }
-
-  const auto* project = TerrainProject();
-  if (!project)
-    project = dependencies_.project;
-  const bool oracle = project && project->IsOracleCompatible();
-  const int bank = overworld_.HasDedicatedWorldTile16(world) ? world : 0;
-  if (oracle && bank == 1)
-    return absl::FailedPreconditionError(
-        "Automatic W1 allocation needs verified Abyss reservations.");
-  tile16_usage_maps_dirty_ = true;
-  tile16_usage_asm_dirty_ = true;
-  tile16_usage_scope_dirty_ = true;
-  RebuildTile16UsageSnapshot();
+  // Oracle W1: choose from a freshly re-read snapshot, never the cached one,
+  // and hand the chosen ID on as "offered" so a placement that appears before
+  // the write refuses instead of turning into a manual overwrite.
+  const bool w1_restricted = Tile16W1AllocationRestricted();
+  RebuildTile16UsageSnapshotForAllocation();
   const auto& fresh_usage = tile16_usage_snapshot_;
   std::optional<int> dest;
-  {
+  if (w1_restricted) {
+    dest = FindFirstUnusedTile16(fresh_usage, current_tile16_);
+  } else {
+    // Zero placements alone cannot distinguish a free slot from the copy
+    // that the artist just edited but hasn't painted onto the map yet.
+    const int bank = overworld_.HasDedicatedWorldTile16(world) ? world : 0;
     if (!rom_ || !rom_->is_loaded() || !fresh_usage.ready() ||
         !fresh_usage.asm_data_available || bank != tile16_bound_world_bank_ ||
         fresh_usage.current_world != world ||
-        current_tile16_ != tile16_editor_.current_tile16())
+        current_tile16_ != tile16_editor_.current_tile16()) {
       return absl::FailedPreconditionError(
           "Select the source again after Tile16 references finish loading.");
+    }
     RETURN_IF_ERROR(tile16_protection_status_);
+    const auto* project = TerrainProject();
+    if (!project)
+      project = dependencies_.project;
     FormationReferences keep;
-    if (oracle) {
-      if (project->code_folder.empty())
-        return absl::FailedPreconditionError("Missing project code folder");
+    if (project && project->IsOracleCompatible()) {
+      using Source = Tile16AllocationSource;
+      for (auto source : {Source::kEventStreams, Source::kUnifiedPins}) {
+        const auto index = static_cast<size_t>(source);
+        if (!fresh_usage.allocation_gate.proven[index])
+          return absl::FailedPreconditionError(
+              fresh_usage.allocation_gate.gap[index]);
+      }
+      RETURN_IF_ERROR(saved_formation_status_);
       RETURN_IF_ERROR(scratch_load_status_);
-      const auto root = std::filesystem::path(
-                            project->GetAbsolutePath(project->code_folder)) /
-                        "Overworld";
-      RETURN_IF_ERROR(keep.ReadPresets(root / "shape_presets.json", true));
-      RETURN_IF_ERROR(
-          keep.ReadPresets(project->OverworldShapePresetsPath(), false));
-      RETURN_IF_ERROR(keep.ReadScratch(project->OverworldScratchPath()));
-      RETURN_IF_ERROR(keep.ReadScratch(root / "scratch_sets.json"));
-      RETURN_IF_ERROR(keep.ReadConfiguredBooks(*project));
-      ASSIGN_OR_RETURN(auto config, util::PlatformPaths::GetConfigDirectory());
-      RETURN_IF_ERROR(
-          keep.ReadPresets(config / "overworld_shape_presets.json", false));
+      keep.ids = saved_formation_ids_;
+    }
+    // RefreshMinishAtlas resolves the base definitions, including dark looks.
+    // Minish drafts are not in the 192 native placement grids.
+    if (bank == 0) {
+      // A native source row remains copyable even without an M1 draft.
+      // Read the same Map32 definitions as DrawEmptyPage, once per scan.
+      if (game_data_ && game_data_->gfx_sheet_window &&
+          !game_data_->gfx_sheet_window->minish_areas.empty()) {
+        RETURN_IF_ERROR(MinishTerrain::AddNativeTile16References(
+            *rom_, game_data_->gfx_sheet_window->minish_areas,
+            overworld_.tiles32_unique(), keep.ids));
+      }
+      if (project) {
+        RETURN_IF_ERROR(MinishTerrain::AddProjectTile16References(
+            project->minish_terrain, keep.ids));
+      }
+      if (minish_) {
+        RETURN_IF_ERROR(minish_status_);
+        minish_->AddTile16References(keep.ids);
+      }
     }
     keep.Add(shape_presets_);
     keep.Add(scratch_workspace_);
@@ -5589,9 +6477,9 @@ absl::Status OverworldEditor::CloneTile16ToFirstUnused() {
         const auto slot = static_cast<size_t>(id);
         if (slot >= other.size() || slot >= saved_other.size() ||
             !Tile16QuadrantsAgree(other[id]) ||
-            Tile16WordsOf(live[id]) == Tile16Words{} ||
-            Tile16WordsOf(live[id]) != Tile16WordsOf(other[id]) ||
-            Tile16WordsOf(other[id]) != Tile16WordsOf(saved_other[id]))
+            !IsInheritedUntouchedTile16(
+                Tile16WordsOf(live[id]), Tile16WordsOf(other[id]),
+                Tile16WordsOf((*original)[id]), Tile16WordsOf(saved_other[id])))
           continue;
       }
       dest = id;
@@ -5599,14 +6487,35 @@ absl::Status OverworldEditor::CloneTile16ToFirstUnused() {
     }
   }
   if (!dest.has_value()) {
-    const auto status = absl::FailedPreconditionError("No unused Tile16 slot");
+    const std::string gate_text = Tile16AllocationGateText(fresh_usage);
+    const auto status = absl::FailedPreconditionError(
+        gate_text.empty()
+            ? std::string("No unused Tile16 slot")
+            : "No Tile16 slot can be allocated in W1: " + gate_text);
     if (dependencies_.toast_manager) {
       dependencies_.toast_manager->Show(std::string(status.message()),
                                         ToastType::kError);
     }
     return status;
   }
-  return CloneTile16ToSlot(*dest);
+  // Keep the low-space warning, using the snapshot already rebuilt for New.
+  if (world == 2 && !overworld_.HasDedicatedWorldTile16(2) &&
+      dependencies_.toast_manager) {
+    int remaining = 0;
+    for (int id = 0; id < fresh_usage.tile_count && remaining <= 8; ++id) {
+      if (id != current_tile16_ && !fresh_usage.map_counts[id] &&
+          !fresh_usage.asm_hit[id] && !fresh_usage.protected_ids.contains(id))
+        ++remaining;
+    }
+    if (remaining <= 8) {
+      dependencies_.toast_manager->Show(
+          absl::StrFormat("Special World shares the Light World bank. "
+                          "At most %d slots remain before cloning.",
+                          remaining),
+          ToastType::kWarning);
+    }
+  }
+  return CloneTile16ToSlotChecked(*dest, w1_restricted);
 }
 
 Tile8SheetSource OverworldEditor::DescribeTile8Source(int tile8_id) const {
@@ -5681,30 +6590,23 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
         if (context.ok()) {
           auto preview_map = std::make_shared<zelda3::OverworldMap>(*map);
           const auto* owner = game_data_;
+          if (!palette_history_link_)
+            palette_history_link_ = std::make_shared<PaletteHistoryLink>();
+          const std::weak_ptr<PaletteHistoryLink> lifetime =
+              palette_history_link_;
           const auto attach_preview_commits =
-              [this, owner](GraphicsEditContext& ctx, int parent_map_id) {
-                for (auto& target : ctx.targets) {
-                  if (!target.is_4bpp_preview) {
-                    continue;
-                  }
-                  const uint16_t char_id = target.preview_character_id;
-                  target.commit_preview_pixels =
-                      [this, owner, parent_map_id,
-                       char_id](const std::array<uint8_t, 64>& pixels) {
-                        if (game_data_ != owner || !overworld_.is_loaded()) {
-                          return absl::FailedPreconditionError(
-                              "Overworld source session changed");
-                        }
-                        return CommitGraphicsPreviewTile(parent_map_id, char_id,
-                                                         pixels);
-                      };
-                }
+              [this, owner, lifetime, source_map_id](GraphicsEditContext& ctx,
+                                                     int parent_map_id) {
+                AttachGraphicsPreviewCommits(
+                    ctx, this, source_map_id, parent_map_id, lifetime,
+                    [this, owner] { return game_data_ == owner; });
               };
           attach_preview_commits(*context, map->parent());
           context->resolve_live_source =
-              [this, owner, source_map_id, tile8_id, palette_row,
+              [this, owner, lifetime, source_map_id, tile8_id, palette_row,
                attach_preview_commits](GraphicsEditContext& fresh) {
-                if (game_data_ != owner || !overworld_.is_loaded()) {
+                if (lifetime.expired() || game_data_ != owner ||
+                    !overworld_.is_loaded()) {
                   return absl::FailedPreconditionError(
                       "Overworld source session changed");
                 }
@@ -5728,9 +6630,10 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
               };
           context->limitation += " Palette colors follow live edits.";
           context->refresh_palettes =
-              [this, preview_map, owner, source_map_id, tile8_id,
+              [this, preview_map, owner, lifetime, source_map_id, tile8_id,
                palette_row](GraphicsEditContext& src) -> absl::Status {
-            if (game_data_ != owner || !overworld_.is_loaded()) {
+            if (lifetime.expired() || game_data_ != owner ||
+                !overworld_.is_loaded()) {
               return absl::FailedPreconditionError(
                   "Overworld source session changed");
             }
@@ -5743,8 +6646,10 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
             return UpdateGraphicsContextPalettes(src, std::move(*refreshed));
           };
           context->preview_revision =
-              [this, owner, source_map_id]() -> absl::StatusOr<uint64_t> {
-            if (game_data_ != owner || !overworld_.is_loaded()) {
+              [this, lifetime, owner,
+               source_map_id]() -> absl::StatusOr<uint64_t> {
+            if (lifetime.expired() || game_data_ != owner ||
+                !overworld_.is_loaded()) {
               return absl::FailedPreconditionError(
                   "Overworld source session changed");
             }
@@ -5778,9 +6683,10 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
             return hash;
           };
           context->render_preview =
-              [this, preview_map, owner,
+              [this, lifetime, preview_map, owner,
                source_map_id]() -> absl::StatusOr<usage_preview::PreviewImage> {
-            if (game_data_ != owner || !overworld_.is_loaded()) {
+            if (lifetime.expired() || game_data_ != owner ||
+                !overworld_.is_loaded()) {
               return absl::FailedPreconditionError(
                   "Overworld graphics source session has changed");
             }
@@ -5819,20 +6725,20 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
             }
             return image;
           };
-          context->return_to_source = [this, manager, source_map_id,
+          context->return_to_source = [this, lifetime, manager, source_map_id,
                                        tile8_id]() {
+            if (lifetime.expired() ||
+                manager->GetCurrentSessionId() != dependencies_.session_id)
+              return;
             manager->SwitchToEditor(EditorType::kOverworld, true);
-            SelectMapForEditing(source_map_id, false);
+            if (current_map_ != source_map_id)
+              SelectMapForEditing(source_map_id, false);
             (void)tile16_editor_.SelectTile8(tile8_id);
             if (dependencies_.window_manager) {
               dependencies_.window_manager->OpenWindow(
                   OverworldPanelIds::kTile16Editor);
             }
           };
-          const bool was_open =
-              dependencies_.window_manager != nullptr &&
-              dependencies_.window_manager->IsWindowOpen(
-                  dependencies_.session_id, "graphics.pixel_editor");
           RETURN_IF_ERROR(
               manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
           if (const auto world =
@@ -5842,7 +6748,7 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
           }
           RETURN_IF_ERROR(graphics->OpenInContext(std::move(*context)));
           PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
-                                         dependencies_.session_id, was_open,
+                                         dependencies_.session_id,
                                          stay_in_overworld);
           return absl::OkStatus();
         }
@@ -5946,6 +6852,8 @@ void OverworldEditor::SyncTile16EditorWorldBinding() {
         FinalizePaintOperation();
       });
   tile16_bound_world_bank_ = target_bank;
+  if (target_bank == 1)
+    tile16_usage_asm_dirty_ = true;
   tile16_usage_duplicates_dirty_ = true;
 }
 

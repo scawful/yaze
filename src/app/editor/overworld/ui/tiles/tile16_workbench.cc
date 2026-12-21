@@ -114,12 +114,46 @@ void Tile16Editor::DrawEditMenuItems() {
 
 absl::Status Tile16Editor::CloneCurrentToDestination(int dest_id) {
   const int source = session_.current_tile16();
+  // Only the host can compare the bound bank with its saved definitions.
+  if (dest_id < 0 && services_.clone_checked)
+    return services_.clone_checked(source, dest_id);
+  if (services_.usage_snapshot &&
+      services_.usage_snapshot().allocation_gate.restricted) {
+    if (!services_.clone_checked) {
+      return absl::FailedPreconditionError(
+          "The world-specific clone service is unavailable.");
+    }
+    return services_.clone_checked(source, dest_id);
+  }
   int dest = dest_id;
   if (dest < 0) {
-    if (!services_.select_tile || source < 0 || source >= 0x1000)
-      return absl::FailedPreconditionError("Select a Tile16 source first.");
-    // OverworldEditor rechecks this source and all reservations before New.
-    return services_.select_tile(-0x10000 - source);
+    if (!services_.usage_snapshot) {
+      return absl::FailedPreconditionError("Tile16 usage index is not ready");
+    }
+    const auto& usage = services_.usage_snapshot();
+    if (!usage.ready() || !usage.asm_data_available ||
+        usage.allocation_gate.restricted) {
+      return absl::FailedPreconditionError(
+          "Tile16 references changed or unavailable");
+    }
+    // Skip page overrides and unwritable slots even if no map places them.
+    for (int id = 0;
+         id < std::min(usage.tile_count, session_.editable_tile16_count());
+         ++id) {
+      if (id == source || session_.is_tile_modified(id) ||
+          usage.protected_ids.contains(id) ||
+          ClassifyTile16Slot(usage, id).slot_class !=
+              Tile16SlotClass::kUnused ||
+          Tile16AllocationRefusal(usage, id).has_value() ||
+          session_.ActivePageOverrideMapIdFor(id).has_value() ||
+          !session_.CheckWritable(id).ok())
+        continue;
+      dest = id;
+      break;
+    }
+    if (dest < 0) {
+      return absl::FailedPreconditionError("No writable, verified free Tile16");
+    }
   }
   RETURN_IF_ERROR(session_.CloneTile16To(source, dest));
   if (services_.notify_cloned) {
@@ -166,7 +200,8 @@ void Tile16Editor::DrawTile16Metadata() {
   // Clone actions live in More (top action row).
   if (snapshot != nullptr && snapshot->ready()) {
     const char* kind =
-        classification.slot_class == Tile16SlotClass::kUnused ? tr("unused")
+        classification.slot_class == Tile16SlotClass::kUnused
+            ? (snapshot->asm_data_available ? tr("unplaced") : tr("Unverified"))
         : classification.slot_class == Tile16SlotClass::kAsmReferenced
             ? tr("overlay/ASM only")
             : tr("used");
@@ -444,7 +479,9 @@ absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
   const bool filtered_stepping = filter != Tile16UsageFilter::kAll &&
                                  snapshot != nullptr && snapshot->ready();
 
-  const char* next_label = tr("Next unused");
+  const bool candidates = filter == Tile16UsageFilter::kAbyssCandidates;
+  const char* next_label =
+      candidates ? tr("Next candidate") : tr("Next unplaced");
   const float pick_width =
       ImGui::CalcTextSize(next_label).x + 2 * ImGui::GetStyle().FramePadding.x;
   const float filter_width = ImGui::GetContentRegionAvail().x - pick_width -
@@ -473,7 +510,10 @@ absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
 
   const std::optional<int> next_unused =
       snapshot != nullptr && snapshot->ready()
-          ? FindNextUnusedTile16(*snapshot, session_.current_tile16())
+          ? (candidates
+                 ? FindNextMatchingTile16(*snapshot, filter,
+                                          session_.current_tile16(), 1)
+                 : FindNextUnusedTile16(*snapshot, session_.current_tile16()))
           : std::nullopt;
   if (same_line)
     ImGui::SameLine();
@@ -490,15 +530,19 @@ absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
     }
   }
   gui::AutoRegisterLastItem("button", "tile16_pick_next_unused");
-  if (!next_unused.has_value()) {
+  if (candidates) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+      ImGui::SetTooltip("%s", next_unused ? tr("Review next candidate (N)")
+                                          : tr("No Abyss candidates found."));
+  } else if (!next_unused.has_value()) {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("%s",
-                        snapshot == nullptr || !snapshot->ready()
-                            ? tr("Usage index is not ready.")
-                            : tr("Every Tile16 slot is used or referenced."));
+      ImGui::SetTooltip(
+          "%s", snapshot == nullptr || !snapshot->ready()
+                    ? tr("Usage index is not ready.")
+                    : tr("No eligible Tile16. Check map and ASM coverage."));
     }
   } else if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(tr("Jump to next unused Tile16 (0x%03X) · %d free (N)"),
+    ImGui::SetTooltip(tr("Inspect Tile16 (0x%03X) · %d unplaced (N)"),
                       *next_unused, snapshot->unused_count);
   }
 
@@ -673,44 +717,10 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
     // same session flag (SyncOverlayFlagsWithCanvases).
     tile16_edit_frame_opts.grid_step =
         kTile8Size * display_scale;  // One 8x8 source tile per cell.
-    tile16_edit_frame_opts.draw_context_menu = true;
+    tile16_edit_frame_opts.draw_context_menu = false;
     tile16_edit_frame_opts.draw_overlay = true;
-    tile16_edit_frame_opts.render_popups = true;
+    tile16_edit_frame_opts.render_popups = false;
     tile16_edit_frame_opts.use_child_window = false;
-
-    tile16_edit_canvas_.ClearContextMenuItems();
-    gui::CanvasMenuItem copy_item;
-    copy_item.label = tr("Copy Tile16");
-    copy_item.icon = ICON_MD_CONTENT_COPY;
-    copy_item.shortcut = "Ctrl+C";
-    copy_item.callback = [this]() {
-      status_ = CopyTile16ToClipboard(session_.current_tile16());
-    };
-    tile16_edit_canvas_.AddContextMenuItem(copy_item);
-    gui::CanvasMenuItem paste_item;
-    paste_item.label = tr("Paste Tile16");
-    paste_item.icon = ICON_MD_CONTENT_PASTE;
-    paste_item.shortcut = "Ctrl+V";
-    paste_item.enabled_condition = [this]() {
-      return has_tile16_clipboard();
-    };
-    paste_item.tooltip =
-        tr("Paste onto this Tile16. Disabled until one is copied.");
-    paste_item.callback = [this]() {
-      status_ = PasteTile16FromClipboard();
-    };
-    tile16_edit_canvas_.AddContextMenuItem(std::move(paste_item));
-    gui::CanvasMenuItem clone_item;
-    clone_item.label = tr("Clone to next unused tile");
-    clone_item.icon = ICON_MD_CONTENT_COPY;
-    clone_item.shortcut = "Ctrl+Shift+D";
-    clone_item.tooltip =
-        tr("Copies this Tile16 into the first unused slot. One Undo restores "
-           "that slot.");
-    clone_item.callback = [this]() {
-      status_ = CloneCurrentToDestination(-1);
-    };
-    tile16_edit_canvas_.AddContextMenuItem(std::move(clone_item));
 
     auto tile16_edit_rt =
         gui::BeginCanvas(tile16_edit_canvas_, tile16_edit_frame_opts);
@@ -1063,7 +1073,7 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
         "Paint: left-click places Tile8 into Tile16.\n"
         "Pick: left-click samples Tile8 from Tile16.\n"
         "Usage: keeps usage overlay visible and samples on click.\n"
-        "Right-click on Tile16 preview always samples.");
+        "Right-click a quadrant to sample it or a blockset tile to copy it.");
   }
 
   if (session_.edit_mode() == Tile16EditMode::kUsageProbe ||
@@ -1082,6 +1092,8 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
         // The selector draws its own cell grid; a second canvas grid here
         // would double it and ignore the Grid opt-in.
         opts.draw_grid = false;
+        opts.draw_context_menu = false;
+        opts.render_popups = false;
         opts.grid_step = 32.0f;
         opts.draw_overlay = true;
         opts.use_child_window = false;
@@ -1090,8 +1102,15 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
           auto result = blockset_selector_.Render(
               *session_.tile16_blockset_bmp(),
               session_.tile16_blockset_bmp()->is_active());
-          if (result.selection_changed) {
-            RequestTileSwitch(result.selected_tile);
+          if (result.tile_right_clicked) {
+            draw_status.Update(CopyTile16ToClipboard(result.selected_tile));
+          }
+          if (result.selection_changed || result.tile_clicked) {
+            if (services_.select_tile) {
+              draw_status.Update(services_.select_tile(result.selected_tile));
+            } else {
+              RequestTileSwitch(result.selected_tile);
+            }
           }
         }
         DrawTile8UsageOverlay();
@@ -1181,9 +1200,9 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
         int actual_slot = GetActualPaletteSlotForCurrentTile16();
         ImGui::Text(tr("Slot %d:"), actual_slot);
 
-        for (int i = 0;
-             i < 8 && (actual_slot + i) <
-                          static_cast<int>(session_.overworld_palette().size());
+        for (int i = 0; i < 16 && (actual_slot + i) <
+                                      static_cast<int>(
+                                          session_.overworld_palette().size());
              ++i) {
           int color_index = actual_slot + i;
           auto color = session_.overworld_palette()[color_index];
@@ -1317,9 +1336,11 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
 
   // Keep the current tile as the template. A negative destination uses
   // automatic allocation; a positive ID would mean manual overwrite.
-  const bool new_ready = next_free_safe.has_value() && snapshot &&
-                         snapshot->asm_data_available &&
-                         static_cast<bool>(services_.select_tile);
+  const bool restricted_new = snapshot && snapshot->allocation_gate.restricted;
+  const bool new_ready =
+      next_free_safe.has_value() &&
+      (restricted_new ? static_cast<bool>(services_.clone_checked)
+                      : snapshot->asm_data_available);
   const bool wide_actions =
       ImGui::GetContentRegionAvail().x >= gui::ScaledPx(360.0f);
   const char* new_label = wide_actions ? tr("New Tile16") : tr("New");
@@ -1372,11 +1393,15 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
         if (new_ready) {
           ImGui::SetTooltip(tr("Copy $%03X to a free tile and edit the copy."),
                             tile_id);
-        } else if (!usage_ready || !snapshot->asm_data_available) {
+        } else if (!usage_ready ||
+                   (!restricted_new && !snapshot->asm_data_available)) {
           ImGui::SetTooltip(
               "%s", tr("Waiting for tile usage and overlay references."));
         } else {
-          ImGui::SetTooltip("%s", tr("No verified free tile available."));
+          const std::string reason = Tile16AllocationGateText(*snapshot);
+          ImGui::SetTooltip("%s", reason.empty()
+                                      ? tr("No verified free tile available.")
+                                      : reason.c_str());
         }
       }
     }
@@ -1431,6 +1456,13 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
   if (ImGui::BeginPopup("Tile16MorePopup")) {
     // Clone: next free slot, or an explicit destination.
     gui::LayoutHelpers::SectionHeader(tr("Clone"));
+    const bool restricted = snapshot && snapshot->allocation_gate.restricted;
+    if (restricted && !next_free_safe) {
+      const std::string gap = Tile16AllocationGateText(*snapshot);
+      if (!gap.empty()) {
+        ImGui::TextWrapped("W1 allocation unavailable. %s", gap.c_str());
+      }
+    }
     {
       gui::DisabledScope clone_disabled(!next_free_safe.has_value());
       if (ImGui::Button(ICON_MD_CONTENT_COPY
@@ -1440,7 +1472,8 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         if (next_free_safe.has_value()) {
           ImGui::SetTooltip(
-              tr("Check references and copy Tile16 $%03X (Ctrl+Shift+D)"),
+              tr("Copy $%03X to the first available slot after checking "
+                 "references and unsaved edits (Ctrl+Shift+D)."),
               tile_id);
         } else {
           ImGui::SetTooltip("%s", usage_ready
@@ -1452,15 +1485,22 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
     }
     gui::AutoRegisterLastItem("button", "tile16_workbench_clone_unused");
     if (ImGui::IsWindowAppearing()) {
-      clone_dest_id_ = next_free_safe.value_or(0);
+      clone_dest_id_ = next_free_safe.value_or(restricted ? -1 : 0);
     }
     ImGui::SetNextItemWidth(gui::ScaledPx(90.0f));
     ImGui::InputInt(tr("Slot##CloneTile16"), &clone_dest_id_, 0, 0);
     ImGui::SameLine();
-    ImGui::TextDisabled("0x%03X", clone_dest_id_);
+    if (clone_dest_id_ >= 0) {
+      ImGui::TextDisabled("0x%03X", clone_dest_id_);
+    } else {
+      ImGui::TextDisabled("%s", tr("Enter a slot"));
+    }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Clone to slot##CloneTile16Confirm"))) {
-      action_status = CloneCurrentToDestination(clone_dest_id_);
+    {
+      gui::DisabledScope no_slot(clone_dest_id_ < 0);
+      if (ImGui::Button(tr("Clone to slot##CloneTile16Confirm"))) {
+        action_status = CloneCurrentToDestination(clone_dest_id_);
+      }
     }
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", tr("Copy this Tile16 onto a specific slot ID."));
@@ -1814,22 +1854,6 @@ absl::Status Tile16Editor::DrawTile8SourcePanel(float preferred_height) {
   if (BeginChild("##Tile8SourceScrollable", ImVec2(0, panel_height),
                  ImGuiChildFlags_Borders,
                  ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
-    tile8_source_canvas_.ClearContextMenuItems();
-    if (services_.open_tile8_sheet) {
-      const int cur_slot = GetSheetIndexForTile8(session_.current_tile8());
-      const uint16_t cur_sheet = GetSlotSheetId(cur_slot);
-      gui::CanvasMenuItem edit_sheet_item;
-      edit_sheet_item.label =
-          (cur_slot >= 0 && cur_slot < 8 && cur_sheet < zelda3::kNumGfxSheets)
-              ? absl::StrFormat("Edit Sheet $%02X in Graphics...", cur_sheet)
-              : std::string(tr("Edit Tile8 Sheet in Graphics..."));
-      edit_sheet_item.icon = ICON_MD_IMAGE;
-      edit_sheet_item.callback = [this]() {
-        status_ = services_.open_tile8_sheet(session_.current_tile8());
-      };
-      tile8_source_canvas_.AddContextMenuItem(std::move(edit_sheet_item));
-    }
-
     gui::CanvasFrameOptions tile8_frame_opts;
     // Collision IDs are custom labels drawn by Canvas::DrawGrid, so the frame
     // must reach it when IDs are on even with the grid lines off (the canvas's
@@ -1838,9 +1862,9 @@ absl::Status Tile16Editor::DrawTile8SourcePanel(float preferred_height) {
         session_.show_tile_grid() || session_.show_tile_collision_ids();
     tile8_frame_opts.grid_step =
         8.0f * session_.tile8_source_display_scale();  // Tile8 grid
-    tile8_frame_opts.draw_context_menu = true;
+    tile8_frame_opts.draw_context_menu = false;
     tile8_frame_opts.draw_overlay = true;
-    tile8_frame_opts.render_popups = true;
+    tile8_frame_opts.render_popups = false;
     tile8_frame_opts.use_child_window = false;
 
     auto tile8_rt = gui::BeginCanvas(tile8_source_canvas_, tile8_frame_opts);

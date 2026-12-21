@@ -544,8 +544,11 @@ void DungeonEditorV2::PrepareForSessionTeardown() {
   if (workbench_matrix_) {
     workbench_panel_->SetNavigationPanels(nullptr, nullptr);
     workbench_panel_->SetFocusedCallback({});
+    workbench_panel_->SetEditObjectTilesCallback({});
     workbench_matrix_->DetachRuntimeContext();
     workbench_matrix_.reset();
+  } else if (workbench_panel_) {
+    workbench_panel_->SetEditObjectTilesCallback({});
   }
   if (room_matrix_panel_) {
     room_matrix_panel_->DetachRuntimeContext();
@@ -1402,6 +1405,10 @@ void DungeonEditorV2::Initialize() {
     workbench_panel_->SetRoomLabelEditCallback(
         [this](int room_id, std::optional<std::string> label) {
           return ApplyRoomLabelEdit(room_id, std::move(label));
+        });
+    workbench_panel_->SetEditObjectTilesCallback(
+        [this](int room_id, const zelda3::RoomObject& object) {
+          return OpenObjectTileEditorForObject(room_id, object);
         });
   }
 

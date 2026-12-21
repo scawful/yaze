@@ -220,13 +220,116 @@ bool SpriteInteractionHandler::HandleClick(int canvas_x, int canvas_y) {
   return false;
 }
 
+void SpriteInteractionHandler::SetGuardEditing(bool enabled) {
+  guard_editing_ = enabled;
+  // A rebind or refresh may have changed the project contract; never carry a
+  // held job-change preview across it.
+  guard_edit_hold_.reset();
+  if (!enabled)
+    endpoint_drag_.reset();
+}
+
+castle_guard::Guard SpriteInteractionHandler::PreviewGuard(
+    int room, size_t index, const zelda3::Sprite& sprite) const {
+  using namespace castle_guard;
+  int x = sprite.x(), y = sprite.y(), subtype = sprite.subtype();
+  if (ctx_ && room == ctx_->current_room_id &&
+      selected_sprite_index_ == index) {
+    if (endpoint_drag_ && endpoint_drag_->room == room &&
+        endpoint_drag_->short_span.has_value()) {
+      subtype =
+          SavedSubtype(Resolve(room, sprite.id(), subtype, x, y, index).role,
+                       *endpoint_drag_->short_span);
+    } else if (is_dragging_) {
+      auto [next_x, next_y] =
+          CanvasToSpriteCoords(static_cast<int>(drag_current_pos_.x),
+                               static_cast<int>(drag_current_pos_.y));
+      next_x = std::clamp(next_x, 0, dungeon_coords::kSpriteGridMax);
+      next_y = std::clamp(next_y, 0, dungeon_coords::kSpriteGridMax);
+      if (guard_editing_) {
+        subtype =
+            MovedSubtype(room, sprite.id(), subtype, x, y, next_x, next_y);
+      }
+      x = next_x;
+      y = next_y;
+    }
+  }
+  int slot = static_cast<int>(index);
+  if (room == 0x14a && ctx_ && room == ctx_->current_room_id) {
+    if (const auto* current = ctx_->GetCurrentRoomConst())
+      slot = RuntimeSlot(current->GetSprites(), index);
+  }
+  return Resolve(room, sprite.id(), subtype, x, y, slot, sprite.layer());
+}
+
+bool SpriteInteractionHandler::HandleGuardEndpoint(int canvas_x, int canvas_y) {
+  if (!show_guard_sight || !guard_editing_ || !selected_sprite_index_ ||
+      !HasValidContext() || ctx_->current_room_id != 0x64)
+    return false;
+  const auto* room = ctx_->GetCurrentRoomConst();
+  const size_t index = *selected_sprite_index_;
+  if (!room || index >= room->GetSprites().size())
+    return false;
+  const auto& sprite = room->GetSprites()[index];
+  const auto guard = PreviewGuard(room->id(), index, sprite);
+  if (!guard.editable_span() || !castle_guard::ValidStart(guard))
+    return false;
+  const auto span = castle_guard::Travel(guard, {});
+  if (std::abs(canvas_y - (guard.start.y + 12)) > 6)
+    return false;
+  for (int endpoint : {span.min, span.max}) {
+    const bool east = endpoint > guard.start.x;
+    if (castle_guard::LongRadius(guard.start.x, east) <= 64 ||
+        std::abs(canvas_x - (endpoint + 8)) > 6)
+      continue;
+    endpoint_drag_ = EndpointDrag{
+        room->id(), sprite.id(), sprite.x(), sprite.y(), sprite.subtype(),
+        canvas_x,   endpoint,    east,       {}};
+    guard_phase = castle_guard::Phase::kStart;
+    return true;
+  }
+  return false;
+}
+
 void SpriteInteractionHandler::HandleDrag(ImVec2 current_pos, ImVec2 delta) {
+  if (endpoint_drag_) {
+    auto& drag = *endpoint_drag_;
+    const int x = static_cast<int>(current_pos.x);
+    if (std::abs(x - drag.click_x) >= 3) {
+      drag.short_span = castle_guard::ShortSpanForHandle(
+          drag.x * 16, drag.endpoint + x - drag.click_x, drag.east);
+    } else {
+      drag.short_span.reset();
+    }
+    return;
+  }
   if (!is_dragging_ || !selected_sprite_index_.has_value())
     return;
   drag_current_pos_ = current_pos;
 }
 
 void SpriteInteractionHandler::HandleRelease() {
+  if (endpoint_drag_) {
+    const auto drag = *endpoint_drag_;
+    endpoint_drag_.reset();
+    if (!guard_editing_ || !show_guard_sight || !drag.short_span ||
+        !selected_sprite_index_ || !HasValidContext() ||
+        ctx_->current_room_id != drag.room)
+      return;
+    const auto* room = ctx_->GetCurrentRoomConst();
+    const auto index = *selected_sprite_index_;
+    if (!room || index >= room->GetSprites().size())
+      return;
+    const auto& s = room->GetSprites()[index];
+    if (s.id() != drag.id || s.x() != drag.x || s.y() != drag.y ||
+        s.subtype() != drag.subtype)
+      return;
+    const auto g = PreviewGuard(drag.room, index, s);
+    UpdateSprite(index, s.id(), s.x(), s.y(),
+                 castle_guard::SavedSubtype(g.role, *drag.short_span),
+                 s.layer(), s.key_drop());
+    return;
+  }
   if (!is_dragging_ || !selected_sprite_index_.has_value()) {
     is_dragging_ = false;
     return;
@@ -502,6 +605,12 @@ void SpriteInteractionHandler::DrawSelectionHighlight() {
   draw_list->AddRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), color, 0.0f,
                      2.0f);
 
+  // The room overlay places the role above the helmet. A second label here
+  // would cover the guard's face during every drag.
+  if (guard_editing_ && castle_guard::Eligible(room->id(), sprite.id()) &&
+      PreviewGuard(room->id(), *selected_sprite_index_, sprite).role !=
+          castle_guard::Role::kOrdinary)
+    return;
   // Draw label
   ImVec2 text_pos(pos.x, pos.y - 14 * scale);
   draw_list->AddText(text_pos,
@@ -541,11 +650,19 @@ std::optional<size_t> SpriteInteractionHandler::GetEntityAtPosition(
 }
 
 void SpriteInteractionHandler::SelectSprite(size_t index) {
+  if (selected_sprite_index_ != index) {
+    endpoint_drag_.reset();
+    guard_edit_hold_.reset();
+    guard_phase = castle_guard::Phase::kStart;
+  }
   selected_sprite_index_ = index;
   ctx_->NotifyEntityChanged();
 }
 
 void SpriteInteractionHandler::ClearSelection() {
+  endpoint_drag_.reset();
+  guard_edit_hold_.reset();
+  guard_phase = castle_guard::Phase::kStart;
   selected_sprite_index_ = std::nullopt;
   is_dragging_ = false;
 }
@@ -660,6 +777,12 @@ absl::Status SpriteInteractionHandler::ValidateSpriteProperties(
     return absl::InvalidArgumentError(
         "Sprite fields are outside their ROM ranges");
   }
+  // Dungeon_LoadSprite skips the regular slot for an overlord. A key
+  // marker after it would attach to the previous regular slot instead.
+  if (id != 0xE4 && (subtype & 7) == 7 && key_drop != 0) {
+    return absl::InvalidArgumentError(
+        "An overlord cannot carry a key. Keep the key on a regular sprite.");
+  }
   // EncodeSprites writes Y, the high subtype bits and layer to the first
   // byte. 0xFF terminates the stream even when the remaining fields are valid.
   const int first_byte = y | ((subtype & 0x18) << 2) | (layer << 7);
@@ -668,10 +791,8 @@ absl::Status SpriteInteractionHandler::ValidateSpriteProperties(
         "Lower-layer sprites with subtype 24-31 cannot use Y 31: the ROM "
         "reads that encoding as the end of the sprite list");
   }
-  // LoadSprites folds these exact records into the preceding sprite. Authors
-  // should use its key-drop property instead of placing an ambiguous marker.
-  if (id == 0xE4 && x == 0 && (y == 29 || y == 30) && subtype == 24 &&
-      layer == 1) {
+  // $09:C327 checks E4 before the X byte, including its low subtype bits.
+  if (id == 0xE4 && (first_byte == 0xFD || first_byte == 0xFE)) {
     return absl::InvalidArgumentError(
         "This E4 position/subtype/layer encodes a hidden key marker; use "
         "the owning sprite's Key drop property");
@@ -699,6 +820,10 @@ bool SpriteInteractionHandler::UpdateSprite(size_t index, uint8_t id, int x,
     return false;
   }
   const auto sprite = room->GetSprites()[index];
+  if (guard_editing_ && id == sprite.id() && subtype == sprite.subtype()) {
+    subtype = castle_guard::MovedSubtype(room->id(), id, subtype, sprite.x(),
+                                         sprite.y(), x, y);
+  }
   if (sprite.id() == id && sprite.x() == x && sprite.y() == y &&
       sprite.subtype() == subtype && sprite.layer() == layer &&
       sprite.key_drop() == key_drop) {
@@ -723,6 +848,111 @@ bool SpriteInteractionHandler::UpdateSprite(size_t index, uint8_t id, int x,
   ctx_->NotifyInvalidateCache(MutationDomain::kSprites);
   ctx_->NotifyEntityChanged();
   return true;
+}
+
+namespace {
+
+using RawFields = SpriteInteractionHandler::RawSpriteFields;
+
+std::vector<RawFields> RawRoster(const std::vector<zelda3::Sprite>& sprites) {
+  std::vector<RawFields> out;
+  out.reserve(sprites.size());
+  for (const auto& s : sprites) {
+    out.push_back({s.id(), s.x(), s.y(), s.subtype(), s.layer(), s.key_drop(),
+                   s.deleted()});
+  }
+  return out;
+}
+
+std::vector<castle_guard::Actor> GuardActors(
+    const std::vector<RawFields>& roster) {
+  std::vector<castle_guard::Actor> out;
+  out.reserve(roster.size());
+  for (const auto& s : roster)
+    out.push_back({s.id, s.subtype, s.x, s.y, s.layer});
+  return out;
+}
+
+}  // namespace
+
+SpriteInteractionHandler::RawEditResult
+SpriteInteractionHandler::EditSpriteGuarded(size_t index, uint8_t id, int x,
+                                            int y, int subtype, int layer,
+                                            int key_drop) {
+  guard_edit_hold_.reset();  // a new edit supersedes any held one
+  const auto apply = [&]() {
+    return UpdateSprite(index, id, x, y, subtype, layer, key_drop)
+               ? RawEditResult::kApplied
+               : RawEditResult::kRejected;
+  };
+  if (!guard_editing_ || !HasValidContext())
+    return apply();
+  const auto* room = GetCurrentRoom();
+  if (!room || index >= room->GetSprites().size())
+    return apply();
+  if (!ValidateSpriteProperties(id, x, y, subtype, layer, key_drop).ok()) {
+    return apply();  // UpdateSprite reports the validation failure
+  }
+  const auto& current = room->GetSprites()[index];
+  // Position, layer and key edits use UpdateSprite's normal movement handling.
+  if (id == current.id() && subtype == current.subtype())
+    return apply();
+
+  const auto basis = RawRoster(room->GetSprites());
+  const auto roster = GuardActors(basis);
+  const castle_guard::Actor next{id, subtype, x, y, layer};
+  const auto changes =
+      castle_guard::ReplacementDelta(room->id(), roster, index, next);
+  if (changes.empty())
+    return apply();
+
+  GuardEditHold hold;
+  hold.rooms = ctx_->rooms;
+  hold.rom = ctx_->rom;
+  hold.room = room->id();
+  hold.index = index;
+  hold.selected = selected_sprite_index_;
+  hold.basis = basis;
+  hold.next = {id, x, y, subtype, layer, key_drop, basis[index].deleted};
+  for (const auto& change : changes)
+    hold.lines.push_back(castle_guard::DescribeChange(change));
+  mutation_status_ = absl::OkStatus();
+  guard_edit_hold_ = std::move(hold);
+  return RawEditResult::kHeld;
+}
+
+bool SpriteInteractionHandler::GuardEditHoldCurrent() const {
+  if (!guard_edit_hold_ || !guard_editing_ || !HasValidContext())
+    return false;
+  const auto& hold = *guard_edit_hold_;
+  if (ctx_->rooms != hold.rooms || ctx_->rom != hold.rom)
+    return false;
+  const auto* room = ctx_->GetCurrentRoomConst();
+  if (!room || room->id() != hold.room || ctx_->current_room_id != hold.room ||
+      selected_sprite_index_ != hold.selected ||
+      hold.index >= room->GetSprites().size()) {
+    return false;
+  }
+  return RawRoster(room->GetSprites()) == hold.basis;
+}
+
+bool SpriteInteractionHandler::ConfirmGuardEdit() {
+  if (!guard_edit_hold_)
+    return false;
+  // Validation reads the saved roster. Moving the proposal first would
+  // compare against a moved-from vector and reject even an unchanged room.
+  if (!GuardEditHoldCurrent()) {
+    guard_edit_hold_.reset();
+    mutation_status_ = absl::FailedPreconditionError(
+        "The room changed while the guard change was waiting. Nothing was "
+        "edited; make the change again.");
+    return false;
+  }
+  const auto index = guard_edit_hold_->index;
+  const auto next = guard_edit_hold_->next;
+  guard_edit_hold_.reset();  // Consume before notifying mutation listeners.
+  return UpdateSprite(index, static_cast<uint8_t>(next.id), next.x, next.y,
+                      next.subtype, next.layer, next.key_drop);
 }
 
 absl::Status SpriteInteractionHandler::AddSpriteAt(uint8_t id, int x, int y,

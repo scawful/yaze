@@ -1,11 +1,17 @@
 #include "app/editor/graphics/catalog_tile_browser.h"
 
+#include "app/editor/graphics/catalog_drag_crop.h"
+#include "app/editor/graphics/painter_catalogs.h"
+#include "app/editor/graphics/painter_sheet_study.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -100,6 +106,14 @@ std::mutex& PayloadCacheMutex() {
 }
 
 struct PayloadCacheState {
+  struct OpenShelf {
+    uint64_t generation;
+    ImGuiContext* context;
+    std::string path;
+    std::string canonical;
+  };
+  uint64_t generation = 0;
+  std::map<const CatalogTileBrowserState*, OpenShelf> loaded_browsers;
   std::string path;
   int64_t mtime = 0;
   std::vector<CatalogSheetSource> sources;
@@ -108,13 +122,6 @@ struct PayloadCacheState {
 PayloadCacheState& SharedPayloadCache() {
   static auto* state = new PayloadCacheState();
   return *state;
-}
-
-void InvalidateCatalogArtPayloadCache() {
-  std::lock_guard<std::mutex> lock(PayloadCacheMutex());
-  SharedPayloadCache().path.clear();
-  SharedPayloadCache().mtime = 0;
-  SharedPayloadCache().sources.clear();
 }
 
 std::string EffectiveSymmetryMode(const CatalogTileBrowserState& browser,
@@ -232,10 +239,28 @@ bool SameSourcePattern(const GraphicsEditContext& a,
       a.targets.size() != b.targets.size() ||
       a.pattern_cells.size() != b.pattern_cells.size())
     return false;
-  for (size_t i = 0; i < a.targets.size(); ++i)
-    if (a.targets[i].sheet_id != b.targets[i].sheet_id ||
-        a.targets[i].tile_index != b.targets[i].tile_index)
+  for (size_t i = 0; i < a.targets.size(); ++i) {
+    const auto& old = a.targets[i];
+    const auto& now = b.targets[i];
+    if (old.sheet_id != now.sheet_id || old.tile_index != now.tile_index ||
+        old.is_4bpp_preview != now.is_4bpp_preview ||
+        (old.is_4bpp_preview &&
+         (old.preview_character_id != now.preview_character_id ||
+          old.preview_pixels != now.preview_pixels)) ||
+        old.palette != now.palette ||
+        old.writable_palette.has_value() != now.writable_palette.has_value())
       return false;
+    for (size_t j = 0; j < old.palette.size(); ++j)
+      if (old.palette[j].is_transparent() != now.palette[j].is_transparent())
+        return false;
+    if (old.writable_palette) {
+      const auto& x = *old.writable_palette;
+      const auto& y = *now.writable_palette;
+      if (x.owner != y.owner || x.row != y.row ||
+          x.half_offset != y.half_offset || x.colors != y.colors)
+        return false;
+    }
+  }
   for (size_t i = 0; i < a.pattern_cells.size(); ++i) {
     const auto& x = a.pattern_cells[i];
     const auto& y = b.pattern_cells[i];
@@ -258,15 +283,17 @@ bool Matches(std::string value, std::string filter) {
 // Draw from the immutable source or owning store; never from the global Arena.
 int DrawSheet(const char* id, const std::vector<uint8_t>& pixels,
               const Colors& colors, const std::set<int>& selected = {},
-              int* hovered_tile = nullptr, bool show_hover_details = false) {
+              int* hovered_tile = nullptr, bool show_hover_details = false,
+              CatalogTileBrowserState::SheetReview* review = nullptr) {
   if (pixels.size() != 4096)
     return -1;
   const float scale =
-      std::clamp(ImGui::GetContentRegionAvail().x / 128.f, 2.f, 5.f);
+      std::clamp(ImGui::GetContentRegionAvail().x / 128.f, 1.f, 5.f);
   const ImVec2 origin = ImGui::GetCursorScreenPos();
   ImGui::InvisibleButton(id, ImVec2(128 * scale, 32 * scale));
   gui::AutoRegisterLastItem("canvas", id);
   auto* draw = ImGui::GetWindowDrawList();
+  const int start_vertices = draw->VtxBuffer.Size;
   const CheckerPair checker = ThemeCheckerColors();
   for (int y = 0; y < 32; ++y) {
     for (int x = 0; x < 128; ++x) {
@@ -278,6 +305,17 @@ int DrawSheet(const char* id, const std::vector<uint8_t>& pixels,
           ImVec2(origin.x + x * scale, origin.y + y * scale),
           ImVec2(origin.x + (x + 1) * scale, origin.y + (y + 1) * scale),
           color);
+    }
+  }
+  if (review && draw->VtxBuffer.Size > start_vertices) {
+    const auto lo = draw->GetClipRectMin();
+    const auto hi = draw->GetClipRectMax();
+    for (int tile = 0; tile < 64; ++tile) {
+      const float x = origin.x + (tile % 16) * 8 * scale;
+      const float y = origin.y + (tile / 16) * 8 * scale;
+      if (x >= lo.x && y >= lo.y && x + 8 * scale <= hi.x &&
+          y + 8 * scale <= hi.y)
+        review->visible[tile] = true;
     }
   }
   const ImU32 selected_col = ImGui::GetColorU32(gui::GetSelectedColor());
@@ -328,6 +366,97 @@ int DrawSheet(const char* id, const std::vector<uint8_t>& pixels,
 }
 // Compare an assembled selection, including multi-page and mirrored assets,
 // against the current sheet. Never stage a write just by hovering a tile.
+absl::Status CheckCopy(const CatalogTileBrowserState& browser, bool page) {
+  const auto* source = SelectedSource(browser);
+  if (!source || (!page && !browser.asset_preview))
+    return absl::FailedPreconditionError("Select the source again.");
+  // Programmatically supplied pages have no backing file.
+  if (browser.loaded_path.empty())
+    return absl::OkStatus();
+  return CheckCatalogCopySource(
+      browser.loaded_path, *source, page ? nullptr : &*browser.asset_preview,
+      browser.nudge_bbox, EffectiveSymmetryMode(browser, *source),
+      browser.mirror_h_preview, browser.mirror_v_preview);
+}
+
+bool ReviewedSheetChanges(CatalogTileBrowserState::SheetReview& review,
+                          const CatalogTileTransferPlan& plan) {
+  int unseen = 0;
+  for (int tile : plan.changed_tiles) {
+    if (tile < 0 || tile >= 64 || !review.visible[tile])
+      ++unseen;
+  }
+  if (unseen) {
+    review.completed_frame = -1;
+    ImGui::TextWrapped(
+        "Scroll through the preview or widen this pane to see "
+        "%d more changed tile%s.",
+        unseen, unseen == 1 ? "" : "s");
+    return false;
+  }
+  if (review.completed_frame < 0)
+    review.completed_frame = ImGui::GetFrameCount();
+  return review.completed_frame < ImGui::GetFrameCount();
+}
+
+bool DrawReplacementSummary(const CatalogTileTransferPlan& plan) {
+  const auto occupied = CatalogOccupiedChanges(plan);
+  if (!occupied.ok()) {
+    ImGui::TextWrapped("%s", std::string(occupied.status().message()).c_str());
+    return false;
+  }
+  if (occupied->empty()) {
+    if (!plan.changed_tiles.empty())
+      ImGui::TextWrapped("Only blank tiles change. They may still be in use.");
+    return false;
+  }
+  std::string ids;
+  for (int tile : *occupied)
+    ids += absl::StrFormat(" $%02X", tile);
+  ImGui::TextWrapped("Replaces existing art in %zu tile%s  %s",
+                     occupied->size(), occupied->size() == 1 ? "" : "s",
+                     ids.c_str());
+  return true;
+}
+
+void DrawCopyDetails(const CatalogTileBrowserState& browser,
+                     const GraphicsEditorState& state,
+                     const CatalogTileTransferPlan& plan, const Colors& colors,
+                     bool page_only) {
+  const auto* source = SelectedSource(browser);
+  if (!source)
+    return;
+  const auto& id = page_only ? source->id : browser.asset_cache_id;
+  ImGui::TextWrapped(
+      "%s (%dbpp) to %s sheet $%02X (3bpp)", id.c_str(), source->bpp,
+      plan.destination_world ? OosgWorldDisplayName(*plan.destination_world)
+                             : "shared",
+      plan.sheet_id);
+  if (const auto* choice = state.PreviewPalette(plan.sheet_id)) {
+    const auto& label = choice->label.empty() ? choice->group : choice->label;
+    ImGui::TextWrapped("Preview palette %s, index %d, row %d",
+                       label.empty() ? "custom" : label.c_str(),
+                       choice->palette, choice->row);
+  } else {
+    ImGui::TextUnformatted("Loaded sheet palette");
+  }
+  const auto start = ImGui::GetCursorScreenPos();
+  const float step =
+      std::min(ImGui::GetFrameHeight(),
+               std::max(1.f, ImGui::GetContentRegionAvail().x / 8));
+  auto* draw = ImGui::GetWindowDrawList();
+  for (int i = 0; i < 8; ++i) {
+    const ImVec2 from(start.x + step * i, start.y);
+    const ImVec2 to(from.x + step, from.y + step);
+    draw->AddRectFilled(from, to, colors[i]);
+    if (i == 0)
+      draw->AddLine(from, to, ImGui::GetColorU32(ImGuiCol_Text));
+  }
+  ImGui::Dummy(ImVec2(step * 8, step));
+  ImGui::TextWrapped(
+      "Only indices are copied. Shared tiles change everywhere.");
+}
+
 void DrawPlacementReview(CatalogTileBrowserState& browser,
                          GraphicsEditorState& destination, const Colors& colors,
                          const std::string& usage, UndoManager* history) {
@@ -372,6 +501,11 @@ void DrawPlacementReview(CatalogTileBrowserState& browser,
   ImGui::SameLine();
   const bool compare = gui::AutoButton("Compare positions");
   if (compare || preview) {
+    if (const auto check = CheckCopy(browser, false); !check.ok()) {
+      browser.placement.reset();
+      browser.status = std::string(check.message());
+      return;
+    }
     auto plan = compare ? core::CompareCatalogPositions(
                               sheet, before, *browser.asset_preview, crop)
                         : core::PreviewCatalogPlacement(
@@ -381,9 +515,13 @@ void DrawPlacementReview(CatalogTileBrowserState& browser,
     if (!plan.ok()) {
       browser.status = std::string(plan.status().message());
     } else {
-      plan->copy.destination_owner = destination.game_data;
-      plan->copy.destination_revision = store->Revision(sheet);
+      const auto bind = BindCatalogDestination(plan->copy, destination);
+      if (!bind.ok()) {
+        browser.status = std::string(bind.message());
+        return;
+      }
       browser.placement_first = plan->first;
+      browser.placement_review = {};
       browser.placement = std::move(*plan);
       browser.status =
           compare ? "Fewest occupied tiles changed. Blank tiles can still be "
@@ -406,8 +544,9 @@ void DrawPlacementReview(CatalogTileBrowserState& browser,
   const std::set<int> changed(copy.changed_tiles.begin(),
                               copy.changed_tiles.end());
   ImGui::Text("Proposed first tile $%02X", result.first);
+  DrawCopyDetails(browser, destination, copy, colors, false);
   DrawSheet("##PlacementProposed", copy.after_pixels, colors, changed, nullptr,
-            browser.show_hover_details_);
+            browser.show_hover_details_, &browser.placement_review);
   ImGui::TextWrapped(
       "Literal copy changes %zu tiles (%d occupied), %d pixels. "
       "%zu bytes of planar tiles touched.",
@@ -426,8 +565,25 @@ void DrawPlacementReview(CatalogTileBrowserState& browser,
   }
   if (changed.empty())
     return;
-  gui::DisabledScope blocked(!history || destination.selection.is_floating);
-  if (gui::AutoButton("Apply literal crop")) {
+  const bool replaces = DrawReplacementSummary(copy);
+  const bool reviewed = ReviewedSheetChanges(browser.placement_review, copy);
+  bool apply = false;
+  {
+    gui::DisabledScope blocked(!reviewed || !history ||
+                               destination.selection.is_floating);
+    apply = gui::AutoButton(replaces ? "Replace art with crop"
+                                     : "Apply literal crop");
+  }
+  if (gui::AutoButton("Cancel placement")) {
+    browser.placement.reset();
+    return;
+  }
+  if (apply && reviewed) {
+    if (const auto check = CheckCopy(browser, false); !check.ok()) {
+      browser.placement.reset();
+      browser.status = std::string(check.message());
+      return;
+    }
     const auto status = ApplyCatalogTileTransfer(copy, destination, history);
     browser.status = status.ok() ? "Copied the crop. Undo restores the sheet."
                                  : std::string(status.message());
@@ -435,7 +591,11 @@ void DrawPlacementReview(CatalogTileBrowserState& browser,
   }
 }
 
-void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
+enum class CatalogUse { kGraphics, kPlan };
+
+void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
+                      CatalogUse use) {
+  const bool planning = use == CatalogUse::kPlan;
   if (!browser.asset_preview)
     return;
   const auto& image = *browser.asset_preview;
@@ -486,10 +646,12 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
   fit_same_line(checkbox_width("16x16 Grid"));
   gui::AutoCheckbox("16x16 Grid", &browser.show_grid_16x16);
   bool mirror_changed = false;
-  fit_same_line(checkbox_width("H-Mirror"));
-  mirror_changed |= gui::AutoCheckbox("H-Mirror", &browser.mirror_h_preview);
-  fit_same_line(checkbox_width("V-Mirror"));
-  mirror_changed |= gui::AutoCheckbox("V-Mirror", &browser.mirror_v_preview);
+  if (!planning) {
+    fit_same_line(checkbox_width("H-Mirror"));
+    mirror_changed |= gui::AutoCheckbox("H-Mirror", &browser.mirror_h_preview);
+    fit_same_line(checkbox_width("V-Mirror"));
+    mirror_changed |= gui::AutoCheckbox("V-Mirror", &browser.mirror_v_preview);
+  }
   if (mirror_changed) {
     const auto status = RebuildLivePreview(browser);
     if (!status.ok())
@@ -499,14 +661,33 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
     return;
   const auto& active_image = *browser.asset_preview;
 
-  ImGui::TextUnformatted(
-      "Drag an 8-pixel rectangle, or select the whole asset.");
-  const float scale = std::clamp(
-      ImGui::GetContentRegionAvail().x / active_image.width, 1.f, 4.f);
-  ImGui::BeginChild(
-      "CatalogLogicalAsset",
-      ImVec2(0, std::min(330.f, active_image.height * scale + 16)),
-      ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+  ImGui::TextWrapped("Drag an 8-pixel rectangle, or select the whole asset.");
+  // Fit inside the bordered child. Draw and pick with the same number
+  // of backing pixels per source pixel, independent of GUI font scale.
+  const auto& style = ImGui::GetStyle();
+  const auto backing = ImGui::GetWindowViewport()->FramebufferScale;
+  const bool integral = backing.x == backing.y && backing.x >= 1.f &&
+                        std::floor(backing.x) == backing.x;
+  const float density = integral ? backing.x : 1.f;
+  const float inner_width = std::floor(ImGui::GetContentRegionAvail().x) -
+                            2.f * style.WindowPadding.x;
+  const auto fit = [&](float available) {
+    const float pixels = std::floor(available * density / active_image.width);
+    return std::clamp(pixels / density, 1.f, 4.f);
+  };
+  constexpr float height_limit = 330.f;
+  float scale = fit(inner_width);
+  const auto padded_height = [&] {
+    return std::ceil(active_image.height * scale + 2.f * style.WindowPadding.y);
+  };
+  if (padded_height() > height_limit)
+    scale = fit(inner_width - style.ScrollbarSize);
+  const float horizontal =
+      active_image.width * scale > inner_width ? style.ScrollbarSize : 0.f;
+  const float height = std::min(height_limit, padded_height() + horizontal);
+  ImGui::BeginChild("CatalogLogicalAsset", ImVec2(0, height),
+                    ImGuiChildFlags_Borders,
+                    ImGuiWindowFlags_HorizontalScrollbar);
   const auto origin = ImGui::GetCursorScreenPos();
   ImGui::InvisibleButton(
       "Logical asset pixels",
@@ -643,17 +824,36 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
     }
   }
   const auto& selected = browser.art_selection;
-  if (const auto* src = SelectedSource(browser)) {
-    const std::string source_key =
-        src->asset_id.empty() ? src->id : src->asset_id;
-    gui::BeginCatalogArtDragSource(
-        browser.loaded_path.c_str(), source_key.c_str(), selected.x, selected.y,
-        selected.width, selected.height, active_image.bpp, &browser,
-        src->title.c_str());
-  }
+  // An ordinary drag adjusts the crop. It must never publish the previous
+  // rectangle as a drag payload while the selection is still changing.
+  const auto* drag_source = SelectedSource(browser);
+  const auto publish_crop = [&]() {
+    const auto& key =
+        drag_source->asset_id.empty() ? drag_source->id : drag_source->asset_id;
+    gui::BeginCatalogArtDragSource(browser.loaded_path.c_str(), key.c_str(),
+                                   selected.x, selected.y, selected.width,
+                                   selected.height, active_image.bpp, &browser,
+                                   drag_source->title.c_str());
+  };
+  const bool identity_ok =
+      drag_source &&
+      CatalogDragIdentityFits(browser.loaded_path, drag_source->asset_id.empty()
+                                                       ? drag_source->id
+                                                       : drag_source->asset_id);
+  const bool can_drag =
+      identity_ok && MatchesCatalogDragSource(*drag_source, browser.nudge_bbox,
+                                              browser.mirror_h_preview,
+                                              browser.mirror_v_preview);
+  if (can_drag && ImGui::GetIO().KeyAlt && browser.art_drag_x < 0)
+    publish_crop();
+  // Mouse motion and button-up can arrive in the same frame. Only take
+  // that final sample for a crop released over its own asset.
+  const bool crop_released = ImGui::IsItemDeactivated() &&
+                             ImGui::IsItemHovered() &&
+                             ImGui::IsMouseReleased(ImGuiMouseButton_Left);
   if (!ImGui::GetIO().KeyAlt && browser.art_drag_x >= 0 &&
-      ImGui::IsMouseDown(ImGuiMouseButton_Left) && active_image.width >= 8 &&
-      active_image.height >= 8) {
+      (ImGui::IsMouseDown(ImGuiMouseButton_Left) || crop_released) &&
+      active_image.width >= 8 && active_image.height >= 8) {
     const auto mouse = ImGui::GetMousePos();
     const int x = std::clamp(int((mouse.x - origin.x) / (8 * scale)), 0,
                              active_image.width / 8 - 1);
@@ -678,20 +878,29 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
       ImDrawFlags_None);
   ImGui::EndChild();
   if (const auto* src = SelectedSource(browser)) {
-    const std::string source_key =
-        src->asset_id.empty() ? src->id : src->asset_id;
     const std::string drag_label = absl::StrFormat(
         ICON_MD_DRAG_INDICATOR " Drag %dx%d Crop (%dbpp)##CatalogCropDrag",
         selected.width, selected.height, active_image.bpp);
-    ImGui::Button(drag_label.c_str());
-    gui::BeginCatalogArtDragSource(
-        browser.loaded_path.c_str(), source_key.c_str(), selected.x, selected.y,
-        selected.width, selected.height, active_image.bpp, &browser,
-        src->title.c_str());
-    HOVER_HINT(
-        "Drag onto Pixel Editor or Object Composite canvas (or Alt+Drag on "
-        "preview)");
-    if (browser.open_png_in_image_import || browser.open_file_in_image_import) {
+    if (can_drag) {
+      ImGui::Button(drag_label.c_str());
+      gui::AutoRegisterLastItem("button", "Drag catalog crop");
+      publish_crop();
+      HOVER_HINT(
+          "Drag to the map with Plan Art on to sketch. Also accepts Pixel "
+          "Editor and Object Composite. Alt-drag the preview for the same "
+          "crop.");
+    } else {
+      ImGui::TextWrapped(
+          "%s", identity_ok
+                    ? "Drag uses saved art. Reset the preview or use "
+                      "Image Import to keep these changes."
+                    : "Check the catalog path and source ID before dragging.");
+    }
+    // Planning must never expose source edits, conversion or import.
+    if (planning && src->is_mcgfx_entry)
+      return;
+    if (!planning && (browser.open_png_in_image_import ||
+                      browser.open_file_in_image_import)) {
       auto build_crop_png = [&]() {
         util::PngImage crop_png;
         crop_png.width = selected.width;
@@ -778,7 +987,7 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
     }
   }
 
-  if (active_source && active_source->is_mcgfx_entry) {
+  if (!planning && active_source && active_source->is_mcgfx_entry) {
     ImGui::SeparatorText("Bbox Nudge (source sheet px)");
     bool bbox_changed = false;
     const int sheet_w =
@@ -919,37 +1128,153 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
     browser.art_selection = {0, 0, active_image.width, active_image.height};
     CancelCatalogArtPreview(browser);
   }
-  ImGui::SameLine();
+  if (!planning)
+    ImGui::SameLine();
   {
     gui::ScopedTabularFont tabular;
-    ImGui::Text("Crop %d,%d: %d x %d pixels", selected.x, selected.y,
-                selected.width, selected.height);
+    ImGui::TextWrapped("Crop %d,%d  %d x %d pixels", selected.x, selected.y,
+                       selected.width, selected.height);
   }
 }
 
-void DrawStagedPreview(CatalogTileBrowserState& browser) {
-  if (!browser.staged_bitmap.is_active())
+void DrawObjectTransferDetails(const CatalogTileBrowserState& browser) {
+  const auto& plan = *browser.object_pending;
+  const auto& crop = browser.candidate_selection;
+  const auto* source = SelectedSource(browser);
+  if (!source)
     return;
-  const float scale = std::clamp(
-      ImGui::GetContentRegionAvail().x / browser.staged_bitmap.width(), 0.25f,
-      2.f);
+  ImGui::TextWrapped("%s (%dbpp)  Crop (%d,%d) %dx%d", source->id.c_str(),
+                     source->bpp, crop.x, crop.y, crop.width, crop.height);
+  if (plan.sheets.empty()) {
+    ImGui::TextWrapped("Destination pixels already match.");
+    return;
+  }
+  for (const auto& diff : plan.sheets) {
+    const auto world = plan.worlds.find(diff.sheet);
+    std::array<bool, 64> changed{};
+    for (const auto offset : diff.offsets) {
+      const size_t tile = (offset / 128 / 8) * 16 + (offset % 128) / 8;
+      if (tile < changed.size())
+        changed[tile] = true;
+    }
+    std::string tiles;
+    for (size_t tile = 0; tile < changed.size(); ++tile)
+      if (changed[tile])
+        tiles += absl::StrFormat(" $%02X", tile);
+    ImGui::TextWrapped(
+        "%s sheet $%02X (%dbpp)  Tiles%s",
+        world == plan.worlds.end() ? "Shared"
+                                   : OosgWorldDisplayName(world->second),
+        diff.sheet, plan.max_color_index == 15 ? 4 : 3, tiles.c_str());
+    if (!plan.source)
+      continue;
+    std::array<bool, 16> bindings{};
+    bool unknown = false;
+    for (const auto& target : plan.source->targets) {
+      if (target.sheet_id != diff.sheet ||
+          target.tile_index >= changed.size() || !changed[target.tile_index] ||
+          target.is_4bpp_preview)
+        continue;
+      const auto& palette = target.writable_palette;
+      if (!palette || palette->row >= 8 ||
+          (palette->half_offset != 0 && palette->half_offset != 8)) {
+        unknown = true;
+        continue;
+      }
+      bindings[2 * palette->row + palette->half_offset / 8] = true;
+    }
+    for (int i = 0; i < 16; ++i)
+      if (bindings[i])
+        ImGui::TextWrapped("Palette row %d, colors %d to %d", i / 2,
+                           (i % 2) * 8, (i % 2) * 8 + 7);
+    if (unknown)
+      ImGui::TextWrapped("Palette row unavailable for some tiles.");
+  }
+  ImGui::TextWrapped(
+      "Keeps the object's palette. All uses of these tiles "
+      "change together in one undo step.");
+}
+
+bool DrawStagedPreview(CatalogTileBrowserState& browser) {
+  const auto& image = browser.staged_bitmap;
+  if (!image.is_active() || image.width() <= 0 || image.height() <= 0) {
+    browser.staged_visible_frame = -1;
+    return false;
+  }
+  const auto& arena = gfx::Arena::Get();
+  using Cmd = gfx::Arena::TextureCommandType;
+  const bool ready = image.texture() &&
+                     !arena.HasPendingTextureCommand(Cmd::CREATE, &image) &&
+                     !arena.HasPendingTextureCommand(Cmd::UPDATE, &image) &&
+                     !arena.HasPendingTextureCommand(Cmd::DESTROY, &image);
+  const int frame = ImGui::GetFrameCount();
+  if (!ready || browser.staged_visible_generation != image.generation() ||
+      browser.staged_visible_texture != image.texture() ||
+      frame < browser.staged_visible_frame) {
+    browser.staged_visible_frame = -1;
+    browser.staged_actual_size = false;
+  }
   gui::CanvasFrameOptions options;
-  options.canvas_size = ImVec2(browser.staged_bitmap.width() * scale + 4,
-                               browser.staged_bitmap.height() * scale + 4);
   options.draw_grid = options.draw_context_menu = options.draw_overlay =
       options.render_popups = options.use_child_window = false;
   // The scrollbar helper takes content size and fills the remaining viewport.
   // Bound the preview viewport so Apply/Cancel remain reachable below it.
-  const float preview_height =
-      std::clamp(options.canvas_size.y + ImGui::GetStyle().WindowPadding.y * 2,
-                 64.f, 330.f);
-  ImGui::BeginChild("CatalogDetachedPreview", ImVec2(0, preview_height),
-                    ImGuiChildFlags_Borders,
-                    ImGuiWindowFlags_HorizontalScrollbar);
-  auto canvas = gui::BeginCanvas(browser.staged_canvas, options);
-  browser.staged_canvas.DrawBitmap(browser.staged_bitmap, 2, 2, scale);
-  gui::EndCanvas(browser.staged_canvas, canvas, options);
+  const float preview_height = std::clamp(
+      image.height() * 2.f + 8.f + ImGui::GetStyle().WindowPadding.y * 2, 64.f,
+      330.f);
+  bool offer_detail = browser.staged_actual_size;
+  if (ImGui::BeginChild("CatalogDetachedPreview", ImVec2(0, preview_height),
+                        ImGuiChildFlags_Borders,
+                        ImGuiWindowFlags_HorizontalScrollbar)) {
+    if (!ready) {
+      ImGui::TextWrapped("Waiting for the object preview...");
+    } else {
+      // Fit to the child's layout, never the sliver left by a clipped host.
+      // After the overview was shown, keep 1:1 scrolling for large objects.
+      const auto area = ImGui::GetContentRegionAvail();
+      const float fit =
+          std::min({2.f, std::max(1.f, area.x - 8.f) / image.width(),
+                    std::max(1.f, area.y - 8.f) / image.height()});
+      offer_detail |= fit < 1.f;
+      const float scale = browser.staged_actual_size ? 1.f : fit;
+      options.canvas_size =
+          ImVec2(image.width() * scale + 4, image.height() * scale + 4);
+      auto& view = browser.staged_canvas;
+      view.set_scrolling({0, 0});
+      auto canvas = gui::BeginCanvas(view, options);
+      const auto origin = view.zero_point();
+      const auto scroll = view.scrolling();
+      const ImVec2 pos(origin.x + scroll.x + 2, origin.y + scroll.y + 2);
+      const ImVec2 end(pos.x + image.width() * scale,
+                       pos.y + image.height() * scale);
+      auto* draw = view.draw_list();
+      if (draw) {
+        const int before = draw->VtxBuffer.Size;
+        view.DrawBitmap(browser.staged_bitmap, 2, 2, scale);
+        const auto lo = draw->GetClipRectMin();
+        const auto hi = draw->GetClipRectMax();
+        // Keep at least one display point per 8px character in the overview.
+        if (scale >= 0.125f && draw->VtxBuffer.Size > before && pos.x >= lo.x &&
+            pos.y >= lo.y && end.x <= hi.x && end.y <= hi.y &&
+            end.x - pos.x >= 1.f && end.y - pos.y >= 1.f &&
+            browser.staged_visible_frame < 0) {
+          browser.staged_visible_texture = image.texture();
+          browser.staged_visible_frame = frame;
+          browser.staged_visible_generation = image.generation();
+        }
+      }
+      gui::EndCanvas(view, canvas, options);
+    }
+  }
   ImGui::EndChild();
+  const bool reviewed = ready && browser.staged_visible_frame >= 0 &&
+                        browser.staged_visible_frame < frame;
+  if (offer_detail && reviewed)
+    ImGui::Checkbox("Inspect at actual size", &browser.staged_actual_size);
+  if (ready && browser.staged_visible_frame < 0)
+    ImGui::TextWrapped(
+        "Scroll to the full object or widen the pane before applying.");
+  return reviewed;
 }
 
 struct KindFilterOption {
@@ -995,6 +1320,101 @@ ImU32 PackRgbaU32(int r, int g, int b, int a = 255) {
          (static_cast<ImU32>(b & 0xFF) << IM_COL32_B_SHIFT) |
          (static_cast<ImU32>(g & 0xFF) << IM_COL32_G_SHIFT) |
          (static_cast<ImU32>(r & 0xFF) << IM_COL32_R_SHIFT);
+}
+
+void DrawGardenStudy(const std::filesystem::path& catalog) {
+  const auto path = catalog.parent_path() / "Garden-study.json";
+  std::error_code ec;
+  if (std::filesystem::is_symlink(path, ec) || ec ||
+      !std::filesystem::is_regular_file(path, ec))
+    return;
+  const bool open = ImGui::TreeNode("Exterior reference");
+  gui::AutoRegisterLastItem("tree", "Exterior reference");
+  if (!open)
+    return;
+  ImGui::TextWrapped("Hyrule Castle Garden · exterior reference");
+  static auto loaded = LoadSheetStudy(path);
+  static auto loaded_path = path;
+  if (path != loaded_path) {
+    loaded_path = path;
+    loaded = LoadSheetStudy(path);
+  }
+  if (ImGui::SmallButton("Reload reference"))
+    loaded = LoadSheetStudy(path);
+  if (!loaded.ok()) {
+    ImGui::TextWrapped("%s", std::string(loaded.status().message()).c_str());
+    ImGui::TreePop();
+    return;
+  }
+  const auto& image = loaded->image;
+  ImGui::SameLine();
+  ImGui::TextDisabled("%d x %d px", image.width, image.height);
+  const auto& windows = loaded->windows;
+  ImGuiStorage* state = ImGui::GetStateStorage();
+  const auto key = ImGui::GetID("reference_window");
+  int idx =
+      std::clamp(state->GetInt(key), 0, static_cast<int>(windows.size()) - 1);
+  ImGui::SetNextItemWidth(-1);
+  if (ImGui::BeginCombo("##Window", windows[idx].name.c_str())) {
+    for (int i = 0; i < static_cast<int>(windows.size()); ++i)
+      if (ImGui::Selectable(windows[i].name.c_str(), idx == i)) {
+        state->SetInt(key, i);
+        idx = i;
+      }
+    ImGui::EndCombo();
+  }
+  const auto& win = windows[idx];
+  const float z = ImGui::GetContentRegionAvail().x >= 2 * win.width ? 2.f : 1.f;
+  const auto start = ImGui::GetCursorScreenPos();
+  ImGui::InvisibleButton("##StudyWindow",
+                         ImVec2(win.width * z, win.height * z));
+  gui::AutoRegisterLastItem("button", "Drag reference window");
+  if (ImGui::BeginDragDropSource()) {
+    gui::CatalogArtDragPayload payload{};
+    const auto id = StudyWindowId(*loaded, win);
+    const auto file = path.string();
+    if (file.size() < sizeof(payload.catalog_path) &&
+        id.size() < sizeof(payload.source_id)) {
+      std::copy(file.begin(), file.end(), payload.catalog_path);
+      std::copy(id.begin(), id.end(), payload.source_id);
+      payload.x = win.x;
+      payload.y = win.y;
+      payload.width = win.width;
+      payload.height = win.height;
+      payload.bpp = 32;
+      ImGui::SetDragDropPayload(kStudyWindowDrag, &payload, sizeof(payload));
+      ImGui::Text("%s · %d x %d px", win.name.c_str(), win.width, win.height);
+      ImGui::TextUnformatted("Plan Art overlay only");
+    } else {
+      ImGui::TextUnformatted("Reference path is too long");
+    }
+    ImGui::EndDragDropSource();
+  }
+  if (ImGui::IsItemVisible()) {
+    auto* draw = ImGui::GetWindowDrawList();
+    const auto color = [&](int x, int y) {
+      const size_t at = (win.y + y) * image.width + win.x + x;
+      const auto* c = image.indexed ? image.palette[image.indices[at]].data()
+                                    : image.rgba.data() + at * 4;
+      return PackRgbaU32(c[0], c[1], c[2], c[3]);
+    };
+    for (int y = 0; y < win.height; ++y) {
+      for (int x = 0; x < win.width;) {
+        const auto c = color(x, y);
+        int end = x + 1;
+        while (end < win.width && color(end, y) == c)
+          ++end;
+        draw->AddRectFilled(ImVec2(start.x + x * z, start.y + y * z),
+                            ImVec2(start.x + end * z, start.y + (y + 1) * z),
+                            c);
+        x = end;
+      }
+    }
+  }
+  ImGui::Text("(%d, %d) · %d x %d px", win.x, win.y, win.width, win.height);
+  ImGui::TextDisabled("Drag to Plan Art for a visual overlay");
+  ImGui::TextWrapped("%s", win.intent.c_str());
+  ImGui::TreePop();
 }
 
 ImU32 Bgr555Color(uint16_t color) {
@@ -1132,6 +1552,93 @@ void DrawProvenance(const CatalogSheetSource& source, bool show_hover_details,
                           source.planning_targets);
 }
 
+void DrawUseOnMapSection(CatalogTileBrowserState& browser,
+                         const CatalogSheetSource& source,
+                         GraphicsEditorState& destination,
+                         const std::function<void(int)>& on_sheet_click) {
+  const CatalogAssetPreview* preview =
+      browser.asset_preview ? &*browser.asset_preview : nullptr;
+  const CatalogMapUsePlan plan =
+      BuildCatalogMapUsePlan(source, preview, destination);
+
+  ImGui::SeparatorText("Map navigation");
+  if (!plan.supported) {
+    gui::StatusBadge("Map use unavailable", gui::ButtonType::Warning);
+    ImGui::TextWrapped("%s", plan.reason.c_str());
+    ImGui::TextWrapped("Next step: %s", plan.next_step.c_str());
+    if (!plan.linked_sheets.empty()) {
+      DrawAssociationLinkPills("cat_use_on_map_sheets", "Linked sheets",
+                               plan.linked_sheets, AssociationLinkKind::kSheet,
+                               "Select Graphics Sheet", on_sheet_click);
+    }
+    return;
+  }
+
+  ImGui::TextDisabled("%s", plan.map_targets.front().from_catalog_link
+                                ? "Linked map"
+                                : "Current map (link unverified)");
+  const auto& primary = plan.map_targets.front();
+  const core::AssociationLink primary_link{primary.map_id, primary.hex,
+                                           primary.name};
+  const std::string primary_label =
+      FormatAssociationPillText(primary_link, AssociationLinkKind::kMap);
+  ImGui::SameLine();
+  ImGui::TextUnformatted(primary_label.c_str());
+
+  if (plan.has_active_overworld_context &&
+      !plan.active_context_summary.empty()) {
+    ImGui::TextDisabled("Active map context: %s",
+                        plan.active_context_summary.c_str());
+  }
+
+  if (gui::AutoButton(primary.from_catalog_link ? "Open linked map"
+                                                : "Return to current map")) {
+    const auto status =
+        NavigateCatalogMapTarget(plan, plan.primary_map_id, destination);
+    browser.status = status.ok()
+                         ? absl::StrFormat("Requested map %s. Sheet unchanged.",
+                                           primary_label)
+                         : std::string(status.message());
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Navigate to %s before staging sheet writes",
+                      primary_label.c_str());
+  }
+
+  if (plan.can_return_to_active_map && destination.source_context &&
+      destination.source_context->resolved.id != plan.primary_map_id) {
+    const int active_id = destination.source_context->resolved.id;
+    ImGui::SameLine();
+    if (gui::AutoButton("Return to active map")) {
+      const auto status =
+          NavigateCatalogMapTarget(plan, active_id, destination);
+      browser.status = status.ok()
+                           ? absl::StrFormat(
+                                 "Returned to Overworld Map 0x%02X; no sheet "
+                                 "pixels were modified.",
+                                 active_id)
+                           : std::string(status.message());
+    }
+  }
+
+  if (plan.map_targets.size() > 1) {
+    std::vector<core::AssociationLink> map_links;
+    map_links.reserve(plan.map_targets.size());
+    for (const auto& target : plan.map_targets) {
+      map_links.push_back({target.map_id, target.hex, target.name});
+    }
+    DrawAssociationLinkPills("cat_use_on_map_targets", "Linked maps", map_links,
+                             AssociationLinkKind::kMap, "Open Overworld Map");
+  }
+  if (!plan.linked_sheets.empty()) {
+    DrawAssociationLinkPills("cat_use_on_map_sheets",
+                             "Inspect sheet before writing", plan.linked_sheets,
+                             AssociationLinkKind::kSheet,
+                             "Select Graphics Sheet", on_sheet_click);
+  }
+  ImGui::TextDisabled("%s", plan.next_step.c_str());
+}
+
 bool DrawMetadataFilter(const char* label, std::string& selected,
                         const std::set<std::string>& values) {
   const bool open =
@@ -1155,33 +1662,99 @@ bool DrawMetadataFilter(const char* label, std::string& selected,
 }
 }  // namespace
 
+void InvalidateCatalogArtPayloadCache() {
+  std::lock_guard<std::mutex> lock(PayloadCacheMutex());
+  SharedPayloadCache().path.clear();
+  SharedPayloadCache().mtime = 0;
+  SharedPayloadCache().sources.clear();
+}
+
+std::vector<std::pair<std::string, std::string>> CatalogOpensSince(
+    uint64_t& generation) {
+  std::lock_guard<std::mutex> lock(PayloadCacheMutex());
+  const auto& cache = SharedPayloadCache();
+  std::vector<std::pair<std::string, std::string>> opened;
+  if (generation == cache.generation)
+    return opened;
+  for (const auto& [browser, shelf] : cache.loaded_browsers) {
+    if (shelf.generation > generation && !shelf.canonical.empty() &&
+        shelf.context == ImGui::GetCurrentContext() &&
+        browser->loaded_path == shelf.path)
+      opened.emplace_back(shelf.path, shelf.canonical);
+  }
+  generation = cache.generation;
+  return opened;
+}
+
+absl::StatusOr<CatalogAssetPreview> LoadedCatalogDragPreview(
+    const gui::CatalogArtDragPayload& drag) {
+  std::lock_guard<std::mutex> lock(PayloadCacheMutex());
+  // Never dereference a drag pointer. Only consult live browser instances
+  // that successfully loaded a shelf on the editor thread.
+  for (const auto& [browser, shelf] : SharedPayloadCache().loaded_browsers) {
+    if (browser == drag.browser_state && shelf.path == drag.catalog_path &&
+        shelf.context == ImGui::GetCurrentContext() &&
+        browser->loaded_path == shelf.path &&
+        browser->asset_cache_id == drag.source_id && browser->asset_preview)
+      return *browser->asset_preview;
+  }
+  return absl::FailedPreconditionError(
+      "Reopen the source in Art Catalog and drag again.");
+}
+
 CatalogTileBrowserState::~CatalogTileBrowserState() {
+  {
+    std::lock_guard<std::mutex> lock(PayloadCacheMutex());
+    SharedPayloadCache().loaded_browsers.erase(this);
+  }
   gfx::Arena::Get().RetireBitmap(staged_bitmap);
 }
 
 void CancelCatalogArtPreview(CatalogTileBrowserState& browser) {
   browser.placement.reset();
   browser.object_pending.reset();
+  browser.staged_visible_frame = -1;
+  browser.staged_visible_texture = nullptr;
+  browser.staged_actual_size = false;
   browser.candidate_source_revision.reset();
   browser.candidate_source_id.clear();
   gfx::Arena::Get().RetireBitmap(browser.staged_bitmap);
 }
 
+namespace {
+void RegisterOpenShelf(CatalogTileBrowserState& browser) {
+  const auto& filename = browser.loaded_path;
+  {
+    std::error_code ec;
+    const auto path = std::filesystem::canonical(filename, ec);
+    std::lock_guard<std::mutex> lock(PayloadCacheMutex());
+    auto& cache = SharedPayloadCache();
+    cache.loaded_browsers[&browser] = {++cache.generation,
+                                       ImGui::GetCurrentContext(), filename,
+                                       ec ? std::string() : path.string()};
+  }
+}
+}  // namespace
+
 absl::Status LoadCatalogTileBrowser(CatalogTileBrowserState& browser,
                                     const std::string& filename) {
   auto sources = LoadCatalogSheetSources(filename);
   if (!sources.ok()) {
-    browser.status = "Catalog load failed; previous library retained: " +
-                     std::string(sources.status().message());
+    browser.status = browser.sources.empty()
+                         ? "No catalog loaded. "
+                         : "Catalog load failed, previous library retained. ";
+    browser.status += std::string(sources.status().message());
     return sources.status();
   }
   std::vector<CatalogPreviewPalette> palettes;
   auto loaded_palettes = LoadCatalogPreviewPalettes(filename);
   if (loaded_palettes.ok())
     palettes = std::move(*loaded_palettes);
+  browser.thumbnails.clear();
   browser.sources = std::move(*sources);
   browser.palettes = std::move(palettes);
   browser.path = browser.loaded_path = filename;
+  RegisterOpenShelf(browser);
   browser.pending.reset();
   InvalidateCatalogArtPayloadCache();
   browser.palette =
@@ -1218,6 +1791,9 @@ absl::Status ValidateCatalogArtPreviewInputs(
   };
   const auto& plan = *browser.object_pending;
   const auto* source = SelectedSource(browser);
+  if (destination.active_scratch_asset_id ||
+      browser.destination_sheet != destination.current_sheet_id)
+    return refuse("Return to the object's sheet and try the art again.");
   if (plan.owner != destination.game_data ||
       plan.source_context_revision != destination.source_context_revision ||
       !destination.source_context || !source ||
@@ -1228,6 +1804,10 @@ absl::Status ValidateCatalogArtPreviewInputs(
   if (!store)
     return refuse("Destination graphics session is inactive.");
   for (const auto& [sheet, before] : plan.before_sheets) {
+    if (const auto world = plan.worlds.find(sheet);
+        world != plan.worlds.end() &&
+        world->second != destination.oosg_edit_world)
+      return refuse("The destination world changed. Try the art again.");
     const auto revision = plan.sheet_revisions.find(sheet);
     if (!store->HasSheet(sheet) || revision == plan.sheet_revisions.end() ||
         store->Revision(sheet) != revision->second)
@@ -1240,6 +1820,8 @@ absl::Status ValidateCatalogArtPreviewInputs(
   const auto& context = *destination.source_context;
   if (!plan.source || !context.resolve_live_source)
     return refuse("Selected object cannot resolve its live source.");
+  if (!SameSourcePattern(*plan.source, context))
+    return refuse("Object tiles or palette changed. Try the art again.");
   // A room-aware source trace replays the preceding object stream. Keep that
   // work at Try/Apply boundaries when the source supplies a semantic stamp.
   // Callers without a stamp retain full validation on each draw.
@@ -1247,7 +1829,7 @@ absl::Status ValidateCatalogArtPreviewInputs(
     GraphicsEditContext fresh;
     const auto resolved = context.resolve_live_source(fresh);
     if (!resolved.ok() || !SameSourcePattern(*plan.source, fresh))
-      return refuse("Selected object pattern changed; try the art again.");
+      return refuse("Object tiles or palette changed. Try the art again.");
   }
   if (context.preview_revision) {
     const auto revision = context.preview_revision();
@@ -1260,6 +1842,11 @@ absl::Status ValidateCatalogArtPreviewInputs(
   return absl::OkStatus();
 }
 }  // namespace
+
+bool HasCatalogTileBrowserFocusRequest() {
+  std::lock_guard<std::mutex> lock(FocusRequestMutex());
+  return PendingFocusRequest().has_value();
+}
 
 void RequestCatalogTileBrowserFocus(
     const CatalogTileBrowserFocusRequest& request) {
@@ -1349,6 +1936,7 @@ absl::Status TryCatalogArtOnObject(CatalogTileBrowserState& browser,
                                    GraphicsEditorState& destination) {
   CancelCatalogArtPreview(browser);
   RETURN_IF_ERROR(EnsureAssetPreview(browser));
+  RETURN_IF_ERROR(CheckCopy(browser, false));
   if (!destination.source_context ||
       !destination.source_context->render_staged_preview)
     return absl::FailedPreconditionError(
@@ -1408,141 +1996,397 @@ absl::Status ApplyCatalogArtToObject(CatalogTileBrowserState& browser,
   RETURN_IF_ERROR(ValidateCatalogArtPreview(browser, destination));
   if (!browser.object_pending)
     return absl::FailedPreconditionError("Try the art before applying it.");
+  if (const auto check = CheckCopy(browser, false); !check.ok()) {
+    CancelCatalogArtPreview(browser);
+    return check;
+  }
   RETURN_IF_ERROR(
       ApplyPixelIndexPlan(destination, history, *browser.object_pending));
   CancelCatalogArtPreview(browser);
   return absl::OkStatus();
 }
 
-void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
-                            GraphicsEditorState& destination,
-                            UndoManager* undo_manager,
-                            const std::string& destination_usage) {
-  gui::AutoWidgetScope widgets("Graphics/Catalog");
-  if (!browser.default_attempted) {
-    browser.default_attempted = true;
-    if (browser.sources.empty() && browser.path.empty()) {
-      bool loaded_project = false;
-      if (!browser.project_art_catalog_path.empty()) {
-        const auto status =
-            LoadCatalogTileBrowser(browser, browser.project_art_catalog_path);
-        if (status.ok()) {
-          browser.path = browser.project_art_catalog_path;
-          loaded_project = true;
-        }
-      }
-      if (!loaded_project) {
-        const auto bundled =
-            AssetLoader::FindAssetFile("graphics/catalog/minish/catalog.json");
-        if (bundled.ok()) {
-          (void)LoadCatalogTileBrowser(browser, bundled->string());
-        } else if (browser.status.empty()) {
-          browser.status =
-              "Bundled art catalog is unavailable; open a catalog JSON.";
-        }
-      }
-    }
-  }
-  if (const auto focus = ConsumeCatalogTileBrowserFocusRequest()) {
-    if (!focus->catalog_path.empty() &&
-        focus->catalog_path != browser.loaded_path) {
-      browser.path = focus->catalog_path;
-      (void)LoadCatalogTileBrowser(browser, focus->catalog_path);
-    }
-    browser.search = focus->search;
-    browser.kind_filter =
-        CatalogKindFilterIndexFor(focus->kind, focus->palettes_only);
-    browser.group_filter.clear();
-    browser.category_filter.clear();
-    if (!focus->asset_id_or_name.empty()) {
-      const int idx =
-          FindCatalogSourceMatchIndex(browser.sources, focus->asset_id_or_name);
-      if (idx >= 0) {
-        ResetSourceSelection(browser, idx);
-        browser.palette = browser.sources[idx].palette.empty() ? -1 : -3;
-      }
-    }
-  }
-  if (browser.destination_owner != destination.game_data ||
-      browser.destination_sheet != destination.current_sheet_id) {
-    browser.pending.reset();
-    CancelCatalogArtPreview(browser);
-    browser.destination_owner = destination.game_data;
-    browser.destination_sheet = destination.current_sheet_id;
-  }
-  const auto valid_candidate =
-      ValidateCatalogArtPreviewInputs(browser, destination, false);
-  if (!valid_candidate.ok())
-    browser.status = std::string(valid_candidate.message());
-  ImGui::TextWrapped(
-      "Browse complete art assets or source sheets. Try an art rectangle on "
-      "the "
-      "selected object's existing graphics before applying pixel changes.");
-  ImGui::TextDisabled("Catalog JSON");
-  ImGui::SetNextItemWidth(-FLT_MIN);
-  if (ImGui::InputTextWithHint("##CatalogJsonPath", "references.catalog.json",
-                               &browser.path))
-    browser.pending.reset();
-  gui::AutoRegisterLastItem("input", "Catalog JSON");
+CatalogMapUsePlan BuildCatalogMapUsePlan(
+    const CatalogSheetSource& source, const CatalogAssetPreview* preview,
+    const GraphicsEditorState& destination) {
+  CatalogMapUsePlan plan;
+  plan.planar_verified = !source.binary_path.empty();
 
-  const float row_right =
-      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-  const auto same_line_if_fits = [&](const char* label) {
-    const float button_w =
-        ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
-    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
-            button_w <=
-        row_right) {
-      ImGui::SameLine();
+  std::set<int> seen_sheets;
+  for (const auto& sheet : source.linked_sheets) {
+    if (sheet.id < 0 || !seen_sheets.insert(sheet.id).second) {
+      continue;
     }
-  };
-
-  if (gui::AutoButton("Browse catalog")) {
-    util::FileDialogOptions options;
-    options.filters.push_back({"Graphics catalog", "json"});
-    const auto path = util::FileDialogWrapper::ShowOpenFileDialog(options);
-    if (!path.empty()) {
-      browser.path = path;
-      browser.pending.reset();
-    }
+    plan.linked_sheets.push_back(sheet);
   }
-  same_line_if_fits("Load catalog");
-  if (gui::AutoButton("Load catalog"))
-    (void)LoadCatalogTileBrowser(browser, browser.path);
-  if (!browser.project_art_catalog_path.empty()) {
-    same_line_if_fits("Project catalog");
-    if (gui::AutoButton("Project catalog")) {
-      browser.path = browser.project_art_catalog_path;
-      (void)LoadCatalogTileBrowser(browser, browser.path);
+
+  const bool active_overworld =
+      destination.source_context.has_value() &&
+      destination.game_data != nullptr &&
+      destination.source_context->owner == destination.game_data &&
+      destination.source_context->resolved.surface == "overworld_map" &&
+      destination.source_context->resolved.id >= 0;
+  int active_map_id = -1;
+  if (active_overworld) {
+    active_map_id = destination.source_context->resolved.id;
+    plan.has_active_overworld_context = true;
+    plan.can_return_to_active_map =
+        static_cast<bool>(destination.source_context->return_to_source);
+    plan.active_context_summary =
+        !destination.source_context->nav_summary.empty()
+            ? destination.source_context->nav_summary
+            : destination.source_context->label;
+  }
+
+  std::set<int> seen_maps;
+  for (const auto& link : source.linked_maps) {
+    if (link.id < 0 || !seen_maps.insert(link.id).second) {
+      continue;
     }
-    if (const auto bundled =
-            AssetLoader::FindAssetFile("graphics/catalog/minish/catalog.json");
-        bundled.ok()) {
-      same_line_if_fits("Bundled Minish");
-      if (gui::AutoButton("Bundled Minish")) {
-        browser.path = bundled->string();
-        (void)LoadCatalogTileBrowser(browser, browser.path);
+    CatalogMapTarget target;
+    target.map_id = link.id;
+    target.hex =
+        !link.hex.empty() ? link.hex : absl::StrFormat("0x%02X", link.id);
+    target.name = link.name;
+    target.from_catalog_link = true;
+    target.from_active_context = (active_overworld && link.id == active_map_id);
+    plan.map_targets.push_back(std::move(target));
+  }
+  if (active_overworld && seen_maps.insert(active_map_id).second) {
+    CatalogMapTarget target;
+    target.map_id = active_map_id;
+    target.hex = absl::StrFormat("0x%02X", active_map_id);
+    target.name = plan.active_context_summary;
+    target.from_active_context = true;
+    plan.map_targets.push_back(std::move(target));
+  }
+  if (!plan.map_targets.empty()) {
+    plan.primary_map_id = plan.map_targets.front().map_id;
+  }
+
+  if (source.is_mcgfx_entry || source.source_kind == "mcgfx-rgba" ||
+      (preview != nullptr && preview->is_rgba)) {
+    plan.supported = false;
+    plan.reason =
+        "Raw PNG / MCGFX art is not mapped to ROM Tile16 IDs (Tile16 IDs are "
+        "never guessed from raw PNG).";
+    plan.next_step =
+        "Use Quantize / Slice... or Convert to 3bpp (Image Import) to import "
+        "into a 3bpp sheet first.";
+    return plan;
+  }
+
+  const auto rom_depth = ValidateCatalogSourceForRomSheet(source);
+  if (!rom_depth.ok()) {
+    plan.supported = false;
+    plan.reason = std::string(rom_depth.message());
+    plan.next_step =
+        "Use Convert to 3bpp (Image Import) to convert this art to a 3bpp "
+        "sheet first.";
+    return plan;
+  }
+
+  const bool has_valid_3bpp_data =
+      source.indexed_pixels.size() == 4096 ||
+      (preview != nullptr && !preview->is_rgba && preview->bpp == 3 &&
+       !preview->indexed_pixels.empty());
+  if (!has_valid_3bpp_data) {
+    plan.supported = false;
+    plan.reason = "This catalog entry does not have validated 3bpp tile data.";
+    plan.next_step =
+        "Load a verified 3bpp catalog page or import the source image via "
+        "Image Import.";
+    return plan;
+  }
+
+  const auto has_valid_link =
+      [](const std::vector<core::AssociationLink>& links) {
+        return std::any_of(links.begin(), links.end(),
+                           [](const auto& link) { return link.id >= 0; });
+      };
+  if (plan.map_targets.empty()) {
+    plan.supported = false;
+    if (!plan.linked_sheets.empty()) {
+      plan.reason =
+          "No linked overworld map is associated with this 3bpp entry yet.";
+      plan.next_step =
+          "Select a linked sheet below to inspect its map usage, or open an "
+          "Overworld map graphics source first.";
+    } else if (has_valid_link(source.linked_rooms) ||
+               source.resource_kind == CatalogResourceKind::kDungeonTile) {
+      plan.reason =
+          "This 3bpp entry targets dungeon rooms rather than an overworld map.";
+      plan.next_step =
+          "Use Linked Rooms in Provenance to jump to a room, or open an "
+          "Overworld map graphics source to target a map.";
+    } else if (has_valid_link(source.linked_sprites) ||
+               source.resource_kind == CatalogResourceKind::kSpritePose) {
+      plan.reason =
+          "This 3bpp entry targets sprites rather than an overworld map.";
+      plan.next_step =
+          "Use Linked Sprites in Provenance to open the Sprite Directory, or "
+          "open an Overworld map graphics source to target a map.";
+    } else {
+      plan.reason = "This 3bpp entry is not mapped to an overworld map yet.";
+      plan.next_step =
+          "Open an Overworld map's Tile16 or graphics source in the Overworld "
+          "Editor, or add linked_maps metadata to the catalog entry.";
+    }
+    return plan;
+  }
+
+  plan.supported = true;
+  plan.reason = plan.planar_verified
+                    ? "Validated 3bpp planar art with mapped overworld context."
+                    : "Validated 3bpp art with mapped overworld context.";
+  plan.next_step =
+      plan.has_active_overworld_context
+          ? "Inspect the active map or jump to a linked map before staging "
+            "sheet writes."
+          : "Open a linked map to inspect its tileset and context before "
+            "staging sheet writes.";
+  return plan;
+}
+
+absl::Status NavigateCatalogMapTarget(const CatalogMapUsePlan& plan, int map_id,
+                                      const GraphicsEditorState& destination) {
+  if (!plan.supported) {
+    return absl::FailedPreconditionError(
+        plan.next_step.empty() ? plan.reason : plan.next_step);
+  }
+  const auto found = std::find_if(
+      plan.map_targets.begin(), plan.map_targets.end(),
+      [map_id](const CatalogMapTarget& t) { return t.map_id == map_id; });
+  if (map_id < 0 || found == plan.map_targets.end()) {
+    return absl::InvalidArgumentError(
+        "Map target is not linked to the selected catalog entry.");
+  }
+  if (destination.source_context && destination.game_data != nullptr &&
+      destination.source_context->owner == destination.game_data &&
+      destination.source_context->resolved.surface == "overworld_map" &&
+      destination.source_context->resolved.id == map_id &&
+      destination.source_context->return_to_source) {
+    auto navigate = destination.source_context->return_to_source;
+    navigate();
+    return absl::OkStatus();
+  }
+  if (ContentRegistry::Context::event_bus() == nullptr) {
+    return absl::FailedPreconditionError(
+        "Overworld map navigation bus is unavailable.");
+  }
+  PublishAssociationJump(AssociationLinkKind::kMap, map_id);
+  return absl::OkStatus();
+}
+
+// Draw only visible logical assets. Never use a page number as a ROM slot.
+CatalogThumbnail MakeCatalogThumbnail(const CatalogAssetPreview& image) {
+  CatalogThumbnail result;
+  const int w = image.width, h = image.height;
+  if (w <= 0 || h <= 0 || w > 4096 || h > 4096)
+    return result;
+  const size_t count = static_cast<size_t>(w) * h;
+  if (image.is_rgba ? image.rgba_pixels.size() != 4 * count
+                    : image.indexed_pixels.size() != count)
+    return result;
+  const int edge = std::max({w, h, CatalogThumbnail::kSide});
+  result.width = std::max(1, w * CatalogThumbnail::kSide / edge);
+  result.height = std::max(1, h * CatalogThumbnail::kSide / edge);
+  for (int y = 0; y < result.height; ++y) {
+    for (int x = 0; x < result.width; ++x) {
+      const size_t offset = ((2 * y + 1) * h / (2 * result.height)) * w +
+                            (2 * x + 1) * w / (2 * result.width);
+      auto& out = result.pixels[y * result.width + x];
+      if (image.is_rgba) {
+        const auto* p = image.rgba_pixels.data() + 4 * offset;
+        // yaze-lint: allow-color: Source pixels.
+        out = IM_COL32(p[0], p[1], p[2], p[3]);
+      } else {
+        const auto index = image.indexed_pixels[offset];
+        if (index == 0)
+          continue;
+        if (index >= image.palette.size())
+          return {};
+        const auto rgb = gfx::ConvertSnesToRgb(image.palette[index]);
+        // yaze-lint: allow-color: Source pixels.
+        out = IM_COL32(static_cast<uint8_t>(rgb.red),
+                       static_cast<uint8_t>(rgb.green),
+                       static_cast<uint8_t>(rgb.blue), 255);
       }
     }
   }
-  if (!browser.status.empty())
-    ImGui::TextWrapped("%s", browser.status.c_str());
-  if (browser.sources.empty()) {
-    gui::DrawEmptyState(
-        {ICON_MD_COLLECTIONS_BOOKMARK, "No graphics catalog loaded",
-         "Browse or load a references.catalog.json library to preview and "
-         "stage tile transfers.",
-         nullptr, nullptr, true});
+  return result;
+}
+
+namespace {
+void DrawCatalogGrid(CatalogTileBrowserState& browser,
+                     const std::vector<size_t>& matches) {
+  const float line = ImGui::GetTextLineHeightWithSpacing();
+  if (!ImGui::BeginListBox("##CatalogGrid", ImVec2(-1, line * 11)))
+    return;
+  const float gap = ImGui::GetStyle().ItemSpacing.x;
+  const float avail = ImGui::GetContentRegionAvail().x;
+  const int columns =
+      std::clamp(static_cast<int>((avail + gap) / (line * 6 + gap)), 1, 4);
+  const float width = std::max(1.f, (avail + gap) / columns - gap);
+  const float height = line * 5;
+  ImGuiListClipper clip;
+  clip.Begin(static_cast<int>((matches.size() + columns - 1) / columns),
+             height + ImGui::GetStyle().ItemSpacing.y);
+  while (clip.Step()) {
+    for (int row = clip.DisplayStart; row < clip.DisplayEnd; ++row) {
+      for (int col = 0; col < columns; ++col) {
+        size_t position = row * columns + col;
+        if (position >= matches.size())
+          break;
+        if (col)
+          ImGui::SameLine();
+        const size_t i = matches[position];
+        const auto& source = browser.sources[i];
+        const auto& id = source.asset_id.empty() ? source.id : source.asset_id;
+        const auto& name = source.name.empty() ? source.title : source.name;
+        const auto* active = SelectedSource(browser);
+        bool selected =
+            active &&
+            (active->asset_id.empty() ? active->id : active->asset_id) == id;
+        gui::IdScope scope(static_cast<int>(i));
+        auto& cache = browser.thumbnails;
+        if (cache.size() >= 128 && cache.find(i) == cache.end())
+          cache.clear();
+        auto [it, inserted] = cache.try_emplace(i);
+        if (inserted) {
+          auto image = AssembleCatalogAsset(browser.sources, id);
+          if (image.ok())
+            it->second = MakeCatalogThumbnail(*image);
+        }
+        const auto& tile = it->second;
+        const auto pos = ImGui::GetCursorScreenPos();
+        if (ImGui::Selectable("##Asset", selected, 0, ImVec2(width, height))) {
+          ResetSourceSelection(browser, static_cast<int>(i));
+          browser.palette = source.palette.empty() ? -1 : -3;
+        }
+        gui::AutoRegisterLastItem("selectable", name);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+          ImGui::SetTooltip("%s\n%s\n%d x %d  ·  %d bpp", name.c_str(),
+                            id.c_str(), source.pixel_width, source.pixel_height,
+                            source.bpp);
+        if (!ImGui::IsItemVisible() || width < 9)
+          continue;
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRect(pos, ImVec2(pos.x + width, pos.y + height), true);
+        if (tile.width > 0 && tile.height > 0) {
+          const float scale = std::min((width - 8) / tile.width,
+                                       (height - line - 6) / tile.height);
+          const float left = pos.x + (width - scale * tile.width) * .5f;
+          const float top = pos.y + (height - line - scale * tile.height) * .5f;
+          for (int y = 0; y < tile.height; ++y) {
+            for (int x = 0; x < tile.width;) {
+              int end = x + 1;
+              const auto color = tile.pixels[y * tile.width + x];
+              while (end < tile.width &&
+                     tile.pixels[y * tile.width + end] == color)
+                ++end;
+              if (color & IM_COL32_A_MASK)
+                draw->AddRectFilled(
+                    ImVec2(left + x * scale, top + y * scale),
+                    ImVec2(left + end * scale, top + (y + 1) * scale), color);
+              x = end;
+            }
+          }
+        } else {
+          draw->AddText(ImVec2(pos.x + 4, pos.y + line),
+                        ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                        "No preview");
+        }
+        const auto prefix = source.group + " / ";
+        const char* caption = name.c_str();
+        if (!source.group.empty() && name.find(prefix) == 0)
+          caption += prefix.size();
+        draw->AddText(ImVec2(pos.x + 4, pos.y + height - line),
+                      ImGui::GetColorU32(ImGuiCol_Text), caption);
+        draw->PopClipRect();
+      }
+    }
+  }
+  ImGui::EndListBox();
+}
+}  // namespace
+
+void DrawCatalogShelfPicker(CatalogTileBrowserState& browser,
+                            const std::vector<PainterCatalog>& shelves) {
+  const std::filesystem::path active(browser.loaded_path);
+  if (shelves.empty()) {
+    if (!active.empty()) {
+      ImGui::TextWrapped("Shelf: %s", active.filename().string().c_str());
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", browser.loaded_path.c_str());
+    }
     return;
   }
-  ImGui::TextWrapped("Loaded source: %s", browser.loaded_path.c_str());
-  const float clear_search_reserve =
-      browser.search.empty()
-          ? 0.0f
-          : (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x);
-  ImGui::SetNextItemWidth(
-      std::max(ImGui::GetFontSize() * 8.0f,
-               ImGui::GetContentRegionAvail().x - clear_search_reserve));
+  std::map<std::string, size_t> counts;
+  for (const auto& shelf : shelves)
+    ++counts[shelf.title];
+  const auto caption = [&](const PainterCatalog& shelf) {
+    return counts.at(shelf.title) > 1
+               ? shelf.path.filename().string() + " · " + shelf.title
+               : shelf.title;
+  };
+  std::string label =
+      active.empty() ? "Choose a shelf" : active.filename().string();
+  for (const auto& shelf : shelves)
+    if (shelf.path == active)
+      label = caption(shelf);
+  ImGui::SetNextItemWidth(-1);
+  const bool open = ImGui::BeginCombo("##PainterShelf", label.c_str());
+  gui::AutoRegisterLastItem("combo", "Art shelf");
+  if (!open) {
+    if (!active.empty() && ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s\n%s", label.c_str(), browser.loaded_path.c_str());
+    return;
+  }
+  for (const auto& shelf : shelves) {
+    const auto file = shelf.path.string();
+    gui::IdScope id(file.c_str());
+    const auto title = caption(shelf);
+    const bool selected = shelf.path == active;
+    const bool clicked = ImGui::Selectable(title.c_str(), selected);
+    gui::AutoRegisterLastItem("selectable", title);
+    if (selected)
+      ImGui::SetItemDefaultFocus();
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s\n%s", shelf.title.c_str(), file.c_str());
+    if (clicked && LoadCatalogTileBrowser(browser, file).ok()) {
+      ClearCatalogFilters(browser);
+      browser.show_thumbnails = true;
+    }
+  }
+  ImGui::EndCombo();
+}
+
+namespace {
+void DrawShelfPicker(CatalogTileBrowserState& browser) {
+  DrawCatalogShelfPicker(browser, LocalPainterCatalogs());
+}
+
+void SizeCatalogSearch() {
+  ImGui::SetNextItemWidth(std::max(1.f, ImGui::GetContentRegionAvail().x -
+                                            ImGui::GetStyle().ItemSpacing.x -
+                                            ImGui::GetFrameHeight()));
+}
+
+void SizeCatalogCombo(const char* label) {
+  const float room = ImGui::GetContentRegionAvail().x -
+                     ImGui::GetStyle().ItemInnerSpacing.x -
+                     ImGui::CalcTextSize(label).x;
+  ImGui::SetNextItemWidth(std::max(ImGui::GetFrameHeight(),
+                                   std::min(ImGui::CalcItemWidth(), room)));
+}
+
+bool DrawAssetPicker(CatalogTileBrowserState& browser) {
+  const float row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  // InputText can add the first character during this frame. Keep its
+  // clear button inside the pane without resizing the active field.
+  SizeCatalogSearch();
   ImGui::InputTextWithHint("##FilterSources",
                            "Search game, object or source (e.g. Minish pillar)",
                            &browser.search);
@@ -1556,6 +2400,7 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     if (gui::SmallIconButton(ICON_MD_CLOSE "##ClearCatalogSearch")) {
       browser.search.clear();
     }
+    gui::AutoRegisterLastItem("button", "Clear source search");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
       ImGui::SetTooltip("Clear search (Esc)");
     }
@@ -1570,8 +2415,11 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     if (!source.category.empty())
       categories.insert(source.category);
   }
+  SizeCatalogCombo("Resource kind");
   DrawKindFilter(browser);
+  SizeCatalogCombo("Group");
   DrawMetadataFilter("Group", browser.group_filter, groups);
+  SizeCatalogCombo("Category");
   DrawMetadataFilter("Category", browser.category_filter, categories);
   const auto filter = BrowserFilter(browser);
   const core::CatalogSearch search(filter.search);
@@ -1586,17 +2434,33 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   const auto clear_filters = [&]() {
     ClearCatalogFilters(browser);
   };
+  if (!filter.palettes_only)
+    gui::AutoCheckbox("Thumbnails", &browser.show_thumbnails);
   gui::AutoCheckbox("Hover details (Alt)", &browser.show_hover_details_);
-  ImGui::SameLine();
   {
     gui::ScopedTabularFont tabular;
-    ImGui::TextDisabled("%zu / %zu", matching_indices.size(), total_assets);
+    const auto count =
+        absl::StrFormat("%zu / %zu", matching_indices.size(), total_assets);
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    // Keep the grid at the same height as matches and filters change.
+    const auto widest =
+        absl::StrFormat("%zu / %zu", total_assets, total_assets);
+    if (ImGui::GetItemRectMax().x + 2 * gap +
+            ImGui::CalcTextSize(widest.c_str()).x + ImGui::GetFrameHeight() <=
+        row_right)
+      ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", count.c_str());
   }
   if (has_active_filter) {
-    ImGui::SameLine();
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
+            ImGui::GetFrameHeight() <=
+        row_right)
+      ImGui::SameLine();
     if (gui::SmallIconButton(ICON_MD_CLEAR "##ClearCatalogFilters")) {
       clear_filters();
     }
+    gui::AutoRegisterLastItem("button", "Clear catalog filters");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
       ImGui::SetTooltip("Clear all catalog filters");
     }
@@ -1605,6 +2469,8 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     gui::DrawEmptyState({ICON_MD_FILTER_ALT_OFF, "No matching catalog entries",
                          "No sheets or assets match the current filter.",
                          "Clear filter", clear_filters, true});
+  } else if (browser.show_thumbnails && !filter.palettes_only) {
+    DrawCatalogGrid(browser, matching_indices);
   } else if (ImGui::BeginListBox(
                  "##CatalogSources",
                  ImVec2(-1, ImGui::GetTextLineHeightWithSpacing() * 7.5f))) {
@@ -1642,13 +2508,299 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     ImGui::EndListBox();
   }
   if (!SelectedSource(browser))
-    return;
+    return false;
   const auto assembled = EnsureAssetPreview(browser);
   if (!assembled.ok()) {
     ImGui::TextWrapped("Asset preview unavailable: %s",
                        std::string(assembled.message()).c_str());
+    return false;
+  }
+  return true;
+}
+
+void DrawBoundReference(const CatalogTileBrowserState& browser) {
+  const auto& shelves = LocalPainterCatalogs();
+  // Match the project shelf accepted by Plan Art even with a separate HOME.
+  // A manually browsed catalog with the same basename is not a project shelf.
+  const std::filesystem::path loaded_catalog(browser.loaded_path);
+  if (loaded_catalog.filename() == "01.catalog.json") {
+    const bool local =
+        std::any_of(shelves.begin(), shelves.end(),
+                    [&](const auto& s) { return s.path == loaded_catalog; });
+    if (local || browser.loaded_path == browser.project_art_catalog_path) {
+      std::error_code ec;
+      const auto catalog = std::filesystem::canonical(loaded_catalog, ec);
+      if (!ec && catalog.filename() == "01.catalog.json")
+        DrawGardenStudy(catalog);
+    }
+  }
+}
+}  // namespace
+
+bool OpenPlanningSelection(const CatalogTileBrowserState& from,
+                           CatalogTileBrowserState& to) {
+  if (&from == &to)
+    return false;
+  // The tab draws immediately after this explicit request. Even a refused
+  // crop must keep its explanation instead of opening a default shelf.
+  to.default_attempted = true;
+  if (to.pending || to.object_pending || to.placement) {
+    to.status = "Finish or cancel the current preview before opening plan art.";
+    return false;
+  }
+  const auto* src = SelectedSource(from);
+  if (!src || !from.asset_preview || from.loaded_path.empty()) {
+    to.status = "Select a planning asset first.";
+    return false;
+  }
+  // A failed handoff leaves the other editor's selected shelf, page,
+  // filters and crop intact. Decode once, then publish that exact snapshot.
+  auto pages = LoadCatalogSheetSources(from.loaded_path);
+  if (!pages.ok()) {
+    to.status =
+        "Could not open planning art. " + std::string(pages.status().message());
+    return false;
+  }
+  CatalogTileBrowserState next;
+  next.sources = std::move(*pages);
+  for (size_t i = 0; i < next.sources.size(); ++i) {
+    const auto& candidate = next.sources[i];
+    if (candidate.id != src->id || candidate.asset_id != src->asset_id ||
+        candidate.page != src->page)
+      continue;
+    ResetSourceSelection(next, static_cast<int>(i));
+    if (!next.asset_preview) {
+      to.status = "Could not preview the requested source. Selection retained.";
+      return false;
+    }
+    const auto& a = *from.asset_preview;
+    const auto& b = *next.asset_preview;
+    const auto& crop = from.art_selection;
+    if (a.width != b.width || a.height != b.height || a.bpp != b.bpp ||
+        a.indexed_pixels != b.indexed_pixels || a.palette != b.palette ||
+        a.rgba_pixels != b.rgba_pixels || a.is_rgba != b.is_rgba ||
+        a.rgba_source_loaded != b.rgba_source_loaded ||
+        a.page_ids != b.page_ids || a.source_cells != b.source_cells ||
+        crop.x < 0 || crop.y < 0 || crop.width <= 0 || crop.height <= 0 ||
+        crop.x > b.width - crop.width || crop.y > b.height - crop.height) {
+      to.status = "The artwork or crop changed. Select the crop again.";
+      return false;
+    }
+    auto palettes = LoadCatalogPreviewPalettes(from.loaded_path);
+    if (!palettes.ok()) {
+      to.status = "Check the source palettes. Selection retained.";
+      return false;
+    }
+    CancelCatalogArtPreview(to);
+    to.thumbnails.clear();
+    to.sources = std::move(next.sources);
+    to.palettes = std::move(*palettes);
+    to.loaded_path = to.path = from.loaded_path;
+    to.source = next.source;
+    to.selected.clear();
+    to.last_source_tile = to.drag_start = -1;
+    to.art_drag_x = to.art_drag_y = -1;
+    to.nudge_bbox = next.nudge_bbox;
+    to.nudge_symmetry_mode = next.nudge_symmetry_mode;
+    to.mirror_h_preview = next.mirror_h_preview;
+    to.mirror_v_preview = next.mirror_v_preview;
+    to.active_sheet_size = next.active_sheet_size;
+    to.asset_cache_id = std::move(next.asset_cache_id);
+    to.palette = b.palette.empty() ? -1 : -3;
+    to.asset_preview = std::move(next.asset_preview);
+    to.status = "Planning crop selected.";
+    RegisterOpenShelf(to);
+    InvalidateCatalogArtPayloadCache();
+    to.search = from.search;
+    to.kind_filter = from.kind_filter;
+    to.category_filter = from.category_filter;
+    to.group_filter = from.group_filter;
+    to.show_thumbnails = from.show_thumbnails;
+    to.art_selection = crop;
+    return true;
+  }
+  to.status = "The selected asset is no longer on this shelf.";
+  return false;
+}
+
+void DrawPlanningCatalog(CatalogTileBrowserState& browser) {
+  gui::AutoWidgetScope widgets("Overworld/Art Catalog");
+  if (!browser.default_attempted) {
+    browser.default_attempted = true;
+    browser.show_thumbnails = true;
+    if (!browser.project_art_catalog_path.empty())
+      (void)LoadCatalogTileBrowser(browser, browser.project_art_catalog_path);
+  }
+  DrawShelfPicker(browser);
+  DrawBoundReference(browser);
+  if (browser.sources.empty() || ImGui::CollapsingHeader("Catalog files")) {
+    if (gui::AutoButton("Browse catalog")) {
+      util::FileDialogOptions options;
+      options.filters.push_back({"Graphics catalog", "json"});
+      const auto path = util::FileDialogWrapper::ShowOpenFileDialog(options);
+      if (!path.empty() && LoadCatalogTileBrowser(browser, path).ok())
+        ClearCatalogFilters(browser);
+    }
+    const bool retry_project = browser.loaded_path.empty() &&
+                               !browser.project_art_catalog_path.empty();
+    if (retry_project || !browser.loaded_path.empty()) {
+      const char* label =
+          retry_project ? "Retry project catalog" : "Reload shelf";
+      const float right =
+          ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+      if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
+              ImGui::CalcTextSize(label).x +
+              2 * ImGui::GetStyle().FramePadding.x <=
+          right)
+        ImGui::SameLine();
+      if (gui::AutoButton(label)) {
+        const auto path = retry_project ? browser.project_art_catalog_path
+                                        : browser.loaded_path;
+        (void)LoadCatalogTileBrowser(browser, path);
+      }
+    }
+  }
+  if (!browser.status.empty())
+    ImGui::TextWrapped("%s", browser.status.c_str());
+  if (browser.sources.empty()) {
+    ImGui::TextWrapped("Open a catalog JSON to browse artwork.");
     return;
   }
+  if (!DrawAssetPicker(browser))
+    return;
+  Colors colors{};
+  const auto& image = *browser.asset_preview;
+  for (size_t i = 0; i < colors.size(); ++i) {
+    const int level =
+        std::min(255, static_cast<int>(i) * 255 / ((1 << image.bpp) - 1));
+    colors[i] = i < image.palette.size()
+                    ? Bgr555Color(image.palette[i])
+                    : PackRgbaU32(level, level, level, 255);
+  }
+  DrawLogicalAsset(browser, colors, CatalogUse::kPlan);
+}
+
+void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
+                            GraphicsEditorState& destination,
+                            UndoManager* undo_manager,
+                            const std::string& destination_usage) {
+  gui::AutoWidgetScope widgets("Graphics/Catalog");
+  if (!browser.default_attempted) {
+    browser.default_attempted = true;
+    if (browser.sources.empty() && browser.path.empty()) {
+      if (!browser.project_art_catalog_path.empty()) {
+        // Keep the configured source and its error visible. A different
+        // library may contain the same IDs. Bundled Minish remains explicit.
+        browser.path = browser.project_art_catalog_path;
+        (void)LoadCatalogTileBrowser(browser, browser.project_art_catalog_path);
+      } else {
+        const auto bundled =
+            AssetLoader::FindAssetFile("graphics/catalog/minish/catalog.json");
+        if (bundled.ok()) {
+          (void)LoadCatalogTileBrowser(browser, bundled->string());
+        } else if (browser.status.empty()) {
+          browser.status =
+              "Bundled art catalog is unavailable; open a catalog JSON.";
+        }
+      }
+    }
+  }
+  // A failed shelf switch retains the old library. Never resolve a new
+  // request against it, even when both shelves contain the same asset ID.
+  const auto focus = ConsumeCatalogTileBrowserFocusRequest();
+  if (focus && (focus->catalog_path.empty() ||
+                focus->catalog_path == browser.loaded_path ||
+                LoadCatalogTileBrowser(browser, focus->catalog_path).ok())) {
+    browser.search = focus->search;
+    browser.kind_filter =
+        CatalogKindFilterIndexFor(focus->kind, focus->palettes_only);
+    browser.group_filter.clear();
+    browser.category_filter.clear();
+    if (!focus->asset_id_or_name.empty()) {
+      const int idx =
+          FindCatalogSourceMatchIndex(browser.sources, focus->asset_id_or_name);
+      if (idx >= 0) {
+        ResetSourceSelection(browser, idx);
+        browser.palette = browser.sources[idx].palette.empty() ? -1 : -3;
+      }
+    }
+  }
+  if (browser.destination_owner != destination.game_data ||
+      browser.destination_sheet != destination.current_sheet_id) {
+    browser.pending.reset();
+    CancelCatalogArtPreview(browser);
+    browser.destination_owner = destination.game_data;
+    browser.destination_sheet = destination.current_sheet_id;
+  }
+  const auto valid_candidate =
+      ValidateCatalogArtPreviewInputs(browser, destination, false);
+  if (!valid_candidate.ok())
+    browser.status = std::string(valid_candidate.message());
+  DrawShelfPicker(browser);
+  const float row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const auto same_line_if_fits = [&](const char* label) {
+    const float button_w =
+        ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
+            button_w <=
+        row_right) {
+      ImGui::SameLine();
+    }
+  };
+
+  DrawBoundReference(browser);
+  if (browser.sources.empty() || ImGui::CollapsingHeader("Catalog files")) {
+    ImGui::TextDisabled("Catalog JSON");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::InputTextWithHint("##CatalogJsonPath", "references.catalog.json",
+                                 &browser.path))
+      browser.pending.reset();
+    gui::AutoRegisterLastItem("input", "Catalog JSON");
+
+    if (gui::AutoButton("Browse catalog")) {
+      util::FileDialogOptions options;
+      options.filters.push_back({"Graphics catalog", "json"});
+      const auto path = util::FileDialogWrapper::ShowOpenFileDialog(options);
+      if (!path.empty()) {
+        browser.path = path;
+        browser.pending.reset();
+      }
+    }
+    same_line_if_fits("Load catalog");
+    if (gui::AutoButton("Load catalog"))
+      (void)LoadCatalogTileBrowser(browser, browser.path);
+    if (!browser.project_art_catalog_path.empty()) {
+      same_line_if_fits("Project catalog");
+      if (gui::AutoButton("Project catalog")) {
+        browser.path = browser.project_art_catalog_path;
+        (void)LoadCatalogTileBrowser(browser, browser.path);
+      }
+      if (const auto bundled = AssetLoader::FindAssetFile(
+              "graphics/catalog/minish/catalog.json");
+          bundled.ok()) {
+        same_line_if_fits("Bundled Minish");
+        if (gui::AutoButton("Bundled Minish")) {
+          browser.path = bundled->string();
+          (void)LoadCatalogTileBrowser(browser, browser.path);
+        }
+      }
+    }
+    if (!browser.loaded_path.empty())
+      ImGui::TextWrapped("Loaded source: %s", browser.loaded_path.c_str());
+  }
+  if (!browser.status.empty())
+    ImGui::TextWrapped("%s", browser.status.c_str());
+  if (browser.sources.empty()) {
+    gui::DrawEmptyState(
+        {ICON_MD_COLLECTIONS_BOOKMARK, "No graphics catalog loaded",
+         "Browse or load a references.catalog.json library to preview and "
+         "stage tile transfers.",
+         nullptr, nullptr, true});
+    return;
+  }
+  if (!DrawAssetPicker(browser))
+    return;
   Colors colors;
   for (int i = 0; i < 16; ++i) {
     const int level =
@@ -1662,7 +2814,9 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   if ((browser.palette == -3 && !source_colors_available) ||
       (!eight_color_preview && (browser.palette == -2 || browser.palette >= 0)))
     browser.palette = source_colors_available ? -3 : -1;
-  ImGui::InputTextWithHint("Filter palettes", "ROM, walls, sprites, overworld",
+  ImGui::TextUnformatted("Filter palettes");
+  SizeCatalogSearch();
+  ImGui::InputTextWithHint("##FilterPalettes", "ROM, walls, sprites, overworld",
                            &browser.palette_search);
   gui::AutoRegisterLastItem("input", "Filter palettes");
   if ((ImGui::IsItemActive() || ImGui::IsItemDeactivated()) &&
@@ -1674,6 +2828,7 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     if (gui::SmallIconButton(ICON_MD_CLOSE "##ClearPaletteFilter")) {
       browser.palette_search.clear();
     }
+    gui::AutoRegisterLastItem("button", "Clear palette search");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
       ImGui::SetTooltip("Clear palette filter (Esc)");
     }
@@ -1683,6 +2838,7 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
       : browser.palette == -1 ? "Grayscale"
       : browser.palette == -2 ? "Destination palette"
                               : browser.palettes[browser.palette].label.c_str();
+  SizeCatalogCombo("Preview colors");
   const bool palette_open = ImGui::BeginCombo("Preview colors", palette_label);
   gui::AutoRegisterLastItem("combo", "Preview colors");
   if (palette_open) {
@@ -1760,6 +2916,17 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
       }
     }
   }
+  std::array<uint32_t, 8> swatches{};
+  std::copy_n(destination_colors.begin(), swatches.size(), swatches.begin());
+  if (!destination_colors_available || browser.copy_palette != swatches) {
+    if (browser.placement || browser.pending)
+      browser.status = "Destination colors changed. Preview the copy again.";
+    browser.placement.reset();
+    browser.pending.reset();
+    browser.copy_palette.reset();
+    if (destination_colors_available)
+      browser.copy_palette = swatches;
+  }
   if (!destination_colors_available) {
     ImGui::TextWrapped(
         "Destination colors unavailable; select a loaded sheet "
@@ -1785,6 +2952,33 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     PublishAssociationJump(AssociationLinkKind::kSheet, sheet_id);
   };
   DrawProvenance(source, browser.show_hover_details_, on_sheet_click);
+  DrawUseOnMapSection(browser, source, destination, on_sheet_click);
+  const auto sheet = destination.current_sheet_id;
+  if (sheet != browser.destination_sheet) {
+    browser.pending.reset();
+    CancelCatalogArtPreview(browser);
+    return;  // A linked sheet jump changed the palette after it was resolved.
+  }
+  const bool two_bit = zelda3::GetGfxSheetStorageKind(sheet) ==
+                       zelda3::GfxSheetStorageKind::kCompressed2bpp;
+  if (destination.active_scratch_asset_id || two_bit) {
+    browser.pending.reset();
+    browser.placement.reset();
+    ImGui::TextWrapped("%s",
+                       destination.active_scratch_asset_id
+                           ? "Scratch is active. Select a sheet for tile copy."
+                           : "This sheet is 2bpp. Tile copy needs 3bpp.");
+  }
+  const auto world = CanEditOosgWorldSheet(destination, sheet)
+                         ? std::optional{destination.oosg_edit_world}
+                         : std::nullopt;
+  if ((browser.pending && browser.pending->destination_world != world) ||
+      (browser.placement &&
+       browser.placement->copy.destination_world != world)) {
+    browser.pending.reset();
+    browser.placement.reset();
+    browser.status = "Destination world changed. Preview again.";
+  }
   const auto rom_sheet_depth = ValidateCatalogSourceForRomSheet(source);
   if (rom_sheet_depth.ok())
     ImGui::TextWrapped(
@@ -1792,8 +2986,9 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
         "tiles will also show the new artwork.");
   else
     ImGui::TextWrapped("%s", std::string(rom_sheet_depth.message()).c_str());
-  DrawLogicalAsset(browser, colors);
-  if (destination_colors_available) {
+  DrawLogicalAsset(browser, colors, CatalogUse::kGraphics);
+  if (destination_colors_available && !destination.active_scratch_asset_id &&
+      !two_bit) {
     DrawPlacementReview(browser, destination, destination_colors,
                         destination_usage, undo_manager);
   }
@@ -1813,6 +3008,7 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   }
   {
     const bool try_is_disabled =
+        destination.active_scratch_asset_id.has_value() ||
         !rom_sheet_depth.ok() || !destination.source_context ||
         !destination.source_context->render_staged_preview;
     {
@@ -1829,6 +3025,8 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       if (!rom_sheet_depth.ok()) {
         ImGui::SetTooltip("%s", std::string(rom_sheet_depth.message()).c_str());
+      } else if (destination.active_scratch_asset_id) {
+        ImGui::SetTooltip("Return to the object's sheet before trying art.");
       } else if (!destination.source_context) {
         ImGui::SetTooltip("Open an object's graphics source first.");
       } else {
@@ -1838,10 +3036,11 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     }
   }
   if (browser.object_pending) {
-    DrawStagedPreview(browser);
+    DrawObjectTransferDetails(browser);
+    const bool reviewed = DrawStagedPreview(browser);
     {
       const bool apply_is_disabled =
-          !undo_manager || destination.selection.is_floating;
+          !reviewed || !undo_manager || destination.selection.is_floating;
       {
         gui::DisabledScope apply_disabled(apply_is_disabled);
         if (gui::AutoButton("Apply imported art")) {
@@ -1858,20 +3057,22 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
           ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip(
             "%s",
-            destination.selection.is_floating
+            !reviewed ? "View the object preview before applying."
+            : destination.selection.is_floating
                 ? "Commit or cancel the floating pixel selection before "
                   "applying."
                 : "Undo history is unavailable for applying imported art.");
       }
     }
-    ImGui::SameLine();
+    same_line_if_fits("Cancel imported art");
     if (gui::AutoButton("Cancel imported art")) {
       CancelCatalogArtPreview(browser);
       browser.status =
           "Detached candidate canceled; destination pixels were unchanged.";
     }
   }
-  if (!destination_colors_available)
+  if (!destination_colors_available || destination.active_scratch_asset_id ||
+      two_bit)
     return;
   if (source.is_mcgfx_entry || source.indexed_pixels.size() != 4096) {
     ImGui::TextDisabled(
@@ -1922,8 +3123,23 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     browser.last_source_tile = clicked;
     browser.pending.reset();
   }
+  // ImGui updates the drag maximum only while down. Count the release
+  // displacement too, but never convert a click or jitter into a rectangle.
+  const auto& io = ImGui::GetIO();
+  bool released_drag = false;
   if (browser.drag_start >= 0 && hovered_source >= 0 &&
-      ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+      ImGui::IsItemDeactivated() &&
+      ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+    const auto start = io.MouseClickedPos[ImGuiMouseButton_Left];
+    const float dx = io.MousePos.x - start.x;
+    const float dy = io.MousePos.y - start.y;
+    const float held = io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left];
+    const float distance = std::max(held, dx * dx + dy * dy);
+    released_drag = distance > 0 &&
+                    distance >= io.MouseDragThreshold * io.MouseDragThreshold;
+  }
+  if (browser.drag_start >= 0 && hovered_source >= 0 &&
+      (ImGui::IsMouseDragging(ImGuiMouseButton_Left) || released_drag)) {
     std::set<int> rectangle;
     const int x0 = std::min(browser.drag_start % 16, hovered_source % 16);
     const int x1 = std::max(browser.drag_start % 16, hovered_source % 16);
@@ -1946,30 +3162,30 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
       browser.selected.insert(i);
     browser.pending.reset();
   }
-  ImGui::SameLine();
+  same_line_if_fits("Clear selection");
   if (gui::AutoButton("Clear selection")) {
     browser.selected.clear();
+    browser.last_source_tile = browser.drag_start = -1;
     browser.pending.reset();
   }
-  if (!browser.selected.empty() && source.page_count == 1) {
-    int min_tx = 15, min_ty = 3, max_tx = 0, max_ty = 0;
-    for (int tile : browser.selected) {
-      min_tx = std::min(min_tx, tile % 16);
-      max_tx = std::max(max_tx, tile % 16);
-      min_ty = std::min(min_ty, tile / 16);
-      max_ty = std::max(max_ty, tile / 16);
+  if (!browser.selected.empty()) {
+    // A source page may be packed in a different order from the artwork.
+    const auto& page = *SelectedSource(browser);
+    const auto& key = page.asset_id.empty() ? page.id : page.asset_id;
+    const auto crop = CatalogPageDragCrop(page, browser.selected);
+    if (!crop.ok()) {
+      ImGui::TextWrapped("%s", std::string(crop.status().message()).c_str());
+    } else if (!CatalogDragIdentityFits(browser.loaded_path, key)) {
+      ImGui::TextWrapped(
+          "Check the catalog path and source ID before dragging.");
+    } else {
+      ImGui::Button(absl::StrFormat(ICON_MD_DRAG_INDICATOR " Drag %dx%d Tiles",
+                                    crop->width / 8, crop->height / 8)
+                        .c_str());
+      gui::BeginCatalogArtDragSource(
+          browser.loaded_path.c_str(), key.c_str(), crop->x, crop->y,
+          crop->width, crop->height, page.bpp, &browser, page.title.c_str());
     }
-    const int drag_w = (max_tx - min_tx + 1) * 8;
-    const int drag_h = (max_ty - min_ty + 1) * 8;
-    const std::string source_key =
-        source.asset_id.empty() ? source.id : source.asset_id;
-    ImGui::SameLine();
-    ImGui::Button(absl::StrFormat(ICON_MD_DRAG_INDICATOR " Drag %dx%d Tiles",
-                                  drag_w, drag_h)
-                      .c_str());
-    gui::BeginCatalogArtDragSource(
-        browser.loaded_path.c_str(), source_key.c_str(), min_tx * 8, min_ty * 8,
-        drag_w, drag_h, source.bpp, &browser, source.title.c_str());
   }
   if (gui::AutoInputInt("First destination tile",
                         &browser.first_destination_tile)) {
@@ -2033,6 +3249,11 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     {
       gui::DisabledScope preview_disabled(preview_is_disabled);
       if (gui::AutoButton("Preview tile copy")) {
+        if (const auto check = CheckCopy(browser, true); !check.ok()) {
+          browser.pending.reset();
+          browser.status = std::string(check.message());
+          return;
+        }
         const std::vector<int> selected(browser.selected.begin(),
                                         browser.selected.end());
         auto plan = PreviewCatalogTileTransfer(
@@ -2043,11 +3264,14 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
         if (!plan.ok())
           browser.status = std::string(plan.status().message());
         else {
-          plan->destination_owner = destination.game_data;
-          plan->destination_revision =
-              store->Revision(destination.current_sheet_id);
+          const auto bind = BindCatalogDestination(*plan, destination);
+          if (!bind.ok()) {
+            browser.status = std::string(bind.message());
+            return;
+          }
+          browser.page_review = {};
           browser.pending = std::move(*plan);
-          browser.status = "Ready to apply one undoable tile copy.";
+          browser.status = "Review the changed tiles before applying.";
         }
       }
     }
@@ -2078,10 +3302,27 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
       ImGui::Text("After copy: %zu changed tiles",
                   browser.pending->changed_tiles.size());
     }
+    DrawCopyDetails(browser, destination, *browser.pending, destination_colors,
+                    true);
     DrawSheet("##CatalogAfterPixels", browser.pending->after_pixels,
               destination_colors, target_tiles, nullptr,
-              browser.show_hover_details_);
-    if (gui::AutoButton("Apply tile copy")) {
+              browser.show_hover_details_, &browser.page_review);
+    const bool replaces = DrawReplacementSummary(*browser.pending);
+    const bool reviewed =
+        ReviewedSheetChanges(browser.page_review, *browser.pending);
+    bool apply = false;
+    {
+      gui::DisabledScope blocked(!reviewed || !undo_manager ||
+                                 destination.selection.is_floating);
+      apply =
+          gui::AutoButton(replaces ? "Replace tile art" : "Apply tile copy");
+    }
+    if (apply && reviewed) {
+      if (const auto check = CheckCopy(browser, true); !check.ok()) {
+        browser.pending.reset();
+        browser.status = std::string(check.message());
+        return;
+      }
       const auto result =
           ApplyCatalogTileTransfer(*browser.pending, destination, undo_manager);
       browser.status = !result.ok() ? std::string(result.message())
@@ -2090,7 +3331,7 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
                            : "Copied tiles. Undo restores prior pixels.";
       browser.pending.reset();
     }
-    ImGui::SameLine();
+    same_line_if_fits("Cancel copy");
     if (gui::AutoButton("Cancel copy"))
       browser.pending.reset();
   }

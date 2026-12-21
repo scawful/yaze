@@ -36,7 +36,6 @@ class Tile16EditorView : public WindowContent {
   std::string GetWorkflowGroup() const override { return "Editors"; }
   float GetPreferredWidth() const override { return 1180.0f; }
   float GetPreferredHeight() const override { return 760.0f; }
-  bool PrefersFloating() const override { return true; }
 
   void Draw(bool* p_open) override;
 

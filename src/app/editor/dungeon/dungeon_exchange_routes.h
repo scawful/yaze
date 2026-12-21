@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/dungeon/d4_water_preview.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "zelda3/dungeon/room_header_destination.h"
 #include "zelda3/dungeon/room_links.h"
@@ -72,6 +73,25 @@ inline const char* WaterRule(int room) {
   }
 }
 
+// Report the actual art the aqueduct would inherit. Only the water preview
+// resolves whether a project's A area is fixed or follows the enabled star.
+inline std::string SluiceArt(const zelda3::Room& room) {
+  const auto marker = d4_water::FindSluice(0x38, room.GetTileObjects());
+  switch (marker.binding) {
+    case d4_water::Binding::kReady:
+      return absl::StrFormat("(%d,%d)", marker.x, marker.y);
+    case d4_water::Binding::kMissing:
+      return "missing";
+    case d4_water::Binding::kAmbiguous:
+      return "multiple stars";
+    case d4_water::Binding::kLower:
+      return "lower floor";
+    case d4_water::Binding::kOutside:
+      return "outside room";
+  }
+  return "unknown";
+}
+
 inline Review Inspect(const Rom& rom, const DungeonRoomStore& rooms, int first,
                       int second, bool oracle = false) {
   Review result;
@@ -83,6 +103,15 @@ inline Review Inspect(const Rom& rom, const DungeonRoomStore& rooms, int first,
               "\nCheck Zora water. Water Fill moves, but these rules stay "
               "here.";
         result.warnings += absl::StrFormat("\n$%03X  %s", room, rule);
+      }
+    }
+    if (first == 0x38 || second == 0x38) {
+      const auto* here = rooms.GetIfLoaded(0x38);
+      const auto* incoming = rooms.GetIfLoaded(first == 0x38 ? second : first);
+      if (here && incoming) {
+        result.warnings += absl::StrFormat(
+            "\n$038 sluice star %s -> %s. Check A in Water preview.",
+            SluiceArt(*here), SluiceArt(*incoming));
       }
     }
   }

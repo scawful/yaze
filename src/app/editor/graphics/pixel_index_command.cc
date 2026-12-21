@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "app/editor/graphics/graphics_editor_state.h"
+#include "app/editor/graphics/graphics_plane_check.h"
 #include "app/editor/registry/undo_manager.h"
 #include "util/macro.h"
 #include "zelda3/game_data.h"
@@ -319,6 +320,11 @@ absl::StatusOr<PixelIndexPlan> InitReplacementOrPermutationPlan(
                 ? "Selected graphics sheet is not loaded as raw 3bpp indices"
                 : "Selected graphics sheet is not loaded as raw 4bpp indices");
       }
+      if (CanEditOosgWorldSheet(state, sheet)) {
+        RETURN_IF_ERROR(CheckGraphicsPlane(state, sheet, state.oosg_edit_world,
+                                           /*require_visible=*/true));
+        plan.worlds[sheet] = state.oosg_edit_world;
+      }
       plan.sheet_revisions[sheet] = store->Revision(sheet);
       plan.before_sheets[sheet] =
           std::vector<uint8_t>(pixels.begin(), pixels.end());
@@ -439,6 +445,14 @@ absl::Status ExecutePixelIndexPlan(
   }
   ASSIGN_OR_RETURN(const auto selected_offsets, SelectionOffsets(plan));
   RETURN_IF_ERROR(CheckLiveSource(plan));
+  for (const auto& [sheet, snapshot] : plan.before_sheets) {
+    const auto world = plan.worlds.find(sheet);
+    RETURN_IF_ERROR(CheckGraphicsPlane(
+        state, sheet,
+        world == plan.worlds.end() ? std::nullopt
+                                   : std::optional{world->second},
+        execution == PixelIndexExecution::kApply));
+  }
   if (execution == PixelIndexExecution::kApply) {
     if (state.source_context_revision != plan.source_context_revision) {
       return absl::FailedPreconditionError(
@@ -470,7 +484,11 @@ absl::Status ExecutePixelIndexPlan(
         diff.offsets.size() != diff.after.size() || next.contains(diff.sheet)) {
       return absl::InvalidArgumentError("Invalid pixel edit sheet diff");
     }
-    const auto current = store->Sheet(diff.sheet);
+    const auto world = plan.worlds.find(diff.sheet);
+    const auto current =
+        world == plan.worlds.end()
+            ? store->Sheet(diff.sheet)
+            : state.game_data->GraphicsSheetPixels(diff.sheet, world->second);
     if (!IsRawIndexedPixels(current, plan.max_color_index)) {
       return absl::FailedPreconditionError(
           plan.max_color_index <= 7
@@ -504,7 +522,13 @@ absl::Status ExecutePixelIndexPlan(
   const auto before = *store;
   size_t written = 0;
   for (const auto& [sheet, pixels] : next) {
-    auto status = store->WriteSheet(sheet, pixels, plan.max_color_index);
+    // Publish hidden planes only after every fallible store write succeeds.
+    const auto world = plan.worlds.find(sheet);
+    const bool visible =
+        world == plan.worlds.end() || world->second == state.oosg_edit_world;
+    auto status = visible
+                      ? store->WriteSheet(sheet, pixels, plan.max_color_index)
+                      : absl::OkStatus();
     if (status.ok() && after_sheet_write) {
       status = after_sheet_write(++written);
     }
@@ -513,10 +537,26 @@ absl::Status ExecutePixelIndexPlan(
       return status;
     }
   }
-  if (next.contains(state.current_sheet_id)) {
+  if (next.contains(state.current_sheet_id) &&
+      (!plan.worlds.contains(state.current_sheet_id) ||
+       plan.worlds.at(state.current_sheet_id) == state.oosg_edit_world)) {
     RefreshSelectionPixels(state);
   }
   for (const auto& [sheet, pixels] : next) {
+    if (const auto it = plan.worlds.find(sheet); it != plan.worlds.end()) {
+      auto& data = *state.game_data;
+      const auto world = it->second;
+      if (data.gfx_sheet_window)
+        data.SetWindowSheetPixels(world, sheet, pixels);
+      else
+        data.source_world_sheet_pixels[static_cast<size_t>(world)][sheet] =
+            pixels;
+      state.oosg_modified_worlds[sheet].insert(world);
+      if (world != state.oosg_edit_world) {
+        state.modified_sheets.insert(sheet);
+        continue;
+      }
+    }
     RefreshArenaSheet(state, sheet);
     state.MarkSheetModified(sheet);
   }

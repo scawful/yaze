@@ -13,6 +13,10 @@
 #include "core/story_event_graph.h"
 #include "hacks/oracle/oracle_progression.h"
 
+namespace yaze::project {
+struct YazeProject;
+}
+
 namespace yaze::core {
 
 // Private, exact-save producer transfer. Every PC range is half-open.
@@ -516,6 +520,11 @@ class HackManifest {
   [[nodiscard]] const MinecartTrackLayout& minecart_track_layout() const {
     return minecart_track_layout_;
   }
+
+  // One-time split bundle migration for the two copies held by the editor.
+  static absl::Status RefreshPublishedCartBinding(
+      project::YazeProject& active, project::YazeProject& session,
+      const std::string& completed_sha, bool has_cart_draft);
 
   // ─── Dungeon Stream Allocation Layouts ────────────────────────────
 

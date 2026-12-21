@@ -1,8 +1,11 @@
 #include "app/editor/overworld/project_graphics_import.h"
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -11,6 +14,8 @@
 
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
+#include "app/editor/overworld/catalog_drop_plan.h"
+#include "app/gfx/types/snes_color_math.h"
 #include "core/overworld_graphics_preview.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
@@ -18,6 +23,7 @@
 #include "zelda3/overworld/graphics_preview.h"
 #include "zelda3/overworld/overworld_map.h"
 #include "zelda3/overworld/tile16_metadata.h"
+#include "zelda3/overworld/zscream_custom_layout.h"
 
 namespace yaze::editor {
 namespace {
@@ -730,6 +736,608 @@ absl::StatusOr<ProjectGraphicsImportPlan> PlanProjectGraphicsImport(
   plan.notes.push_back(
       "Only caller-owned ranges are planned; current-map pixel equality does "
       "not prove global allocation or collision ownership.");
+  return plan;
+}
+
+namespace {
+
+using QuadrantColors = std::array<uint16_t, 64>;
+using QuadrantRgba = std::array<uint32_t, 64>;
+
+enum class BehaviorMatch {
+  kSameTile8Id,
+  kSameCollisionType,
+  kDifferentCollisionType,
+  kUnknown,
+};
+
+std::array<uint8_t, 4> Bgr555ToRgba(uint16_t bgr555) {
+  return {gfx::ExpandSnesChannel(static_cast<uint8_t>(bgr555 & 31)),
+          gfx::ExpandSnesChannel(static_cast<uint8_t>((bgr555 >> 5) & 31)),
+          gfx::ExpandSnesChannel(static_cast<uint8_t>((bgr555 >> 10) & 31)),
+          255};
+}
+
+uint32_t PackRgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  return (static_cast<uint32_t>(r) << 24) | (static_cast<uint32_t>(g) << 16) |
+         (static_cast<uint32_t>(b) << 8) | static_cast<uint32_t>(a);
+}
+
+std::optional<uint16_t> TryExactRgbaToBgr555(uint8_t r, uint8_t g, uint8_t b) {
+  const uint8_t r5 = static_cast<uint8_t>(r >> 3);
+  const uint8_t g5 = static_cast<uint8_t>(g >> 3);
+  const uint8_t b5 = static_cast<uint8_t>(b >> 3);
+  if (gfx::ExpandSnesChannel(r5) != r || gfx::ExpandSnesChannel(g5) != g ||
+      gfx::ExpandSnesChannel(b5) != b) {
+    return std::nullopt;
+  }
+  return static_cast<uint16_t>(r5 | (static_cast<uint16_t>(g5) << 5) |
+                               (static_cast<uint16_t>(b5) << 10));
+}
+
+std::optional<std::array<uint8_t, 0x200>> TryResolveReliableCollisionTypes(
+    const zelda3::GameData* owner) {
+  if (!owner || !owner->rom() || !owner->rom()->is_loaded()) {
+    return std::nullopt;
+  }
+  const auto& rom = *owner->rom();
+  const auto layout = zelda3::zscream::DetectLayout(rom);
+  if (layout == zelda3::zscream::LayoutDialect::kZScreamV5 ||
+      layout == zelda3::zscream::LayoutDialect::kUnknown) {
+    return std::nullopt;
+  }
+  if (owner->gfx_sheet_source.has_value()) {
+    for (const auto& [sheet_id, sheet] : owner->gfx_sheet_source->sheets()) {
+      if (sheet.collision_attributes.has_value()) {
+        return std::nullopt;
+      }
+    }
+  }
+  const auto it = zelda3::kVersionConstantsMap.find(owner->version);
+  if (it == zelda3::kVersionConstantsMap.end()) {
+    return std::nullopt;
+  }
+  const size_t offset = it->second.kOverworldTilesType;
+  if (offset == 0 || offset > rom.vector().size() ||
+      rom.vector().size() - offset < 0x200) {
+    return std::nullopt;
+  }
+  std::array<uint8_t, 0x200> types{};
+  std::copy_n(rom.vector().begin() + static_cast<std::ptrdiff_t>(offset),
+              types.size(), types.begin());
+  return types;
+}
+
+BehaviorMatch CheckQuadrantBehavior(
+    uint16_t target_id, uint16_t candidate_id,
+    const std::optional<std::array<uint8_t, 0x200>>& collision_types) {
+  if (candidate_id == target_id) {
+    return BehaviorMatch::kSameTile8Id;
+  }
+  if (!collision_types.has_value() || target_id >= collision_types->size() ||
+      candidate_id >= collision_types->size()) {
+    return BehaviorMatch::kUnknown;
+  }
+  return (*collision_types)[candidate_id] == (*collision_types)[target_id]
+             ? BehaviorMatch::kSameCollisionType
+             : BehaviorMatch::kDifferentCollisionType;
+}
+
+bool QuadrantMatchesColors(const Pixels& character, uint8_t palette_row,
+                           bool hflip, bool vflip,
+                           const std::array<uint16_t, 128>& palette,
+                           const QuadrantColors& wanted) {
+  const int base = static_cast<int>(palette_row & 0x07) * 16;
+  for (int y = 0; y < 8; ++y) {
+    const int src_y = vflip ? (7 - y) : y;
+    for (int x = 0; x < 8; ++x) {
+      const int src_x = hflip ? (7 - x) : x;
+      const uint8_t index = character[src_y * 8 + src_x] & 0x0F;
+      if (palette[base + index] != wanted[y * 8 + x]) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool Tile16MatchesColors(const gfx::Tile16& tile,
+                         const std::vector<Pixels>& characters,
+                         const std::array<uint16_t, 128>& palette,
+                         const std::array<QuadrantColors, 4>& wanted) {
+  for (int q = 0; q < 4; ++q) {
+    const auto& info = zelda3::Tile16QuadrantInfo(tile, q);
+    if (info.id_ >= characters.size() || info.palette_ > 7) {
+      return false;
+    }
+    if (!QuadrantMatchesColors(characters[info.id_], info.palette_,
+                               info.horizontal_mirror_, info.vertical_mirror_,
+                               palette, wanted[q])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+template <typename T>
+std::array<T, 64> FlipQuadrantPixels(const std::array<T, 64>& pixels,
+                                     bool hflip, bool vflip) {
+  std::array<T, 64> result{};
+  for (int y = 0; y < 8; ++y) {
+    const int src_y = vflip ? (7 - y) : y;
+    for (int x = 0; x < 8; ++x) {
+      const int src_x = hflip ? (7 - x) : x;
+      result[y * 8 + x] = pixels[src_y * 8 + src_x];
+    }
+  }
+  return result;
+}
+
+struct NewCharKey {
+  bool exact_bgr555 = false;
+  bool has_collision_type = false;
+  uint16_t behavior_key = 0;
+  std::array<uint32_t, 64> canonical_pixels{};
+
+  bool operator<(const NewCharKey& other) const {
+    return std::tie(exact_bgr555, has_collision_type, behavior_key,
+                    canonical_pixels) <
+           std::tie(other.exact_bgr555, other.has_collision_type,
+                    other.behavior_key, other.canonical_pixels);
+  }
+};
+
+struct QuadrantPlanDesc {
+  bool reused = false;
+  int id = 0;
+  uint8_t palette = 0;
+  bool hflip = false;
+  bool vflip = false;
+  bool priority = false;
+
+  bool operator<(const QuadrantPlanDesc& other) const {
+    return std::tie(reused, id, palette, hflip, vflip, priority) <
+           std::tie(other.reused, other.id, other.palette, other.hflip,
+                    other.vflip, other.priority);
+  }
+};
+
+struct Tile16LookupKey {
+  std::array<QuadrantColors, 4> wanted{};
+  std::array<bool, 4> priorities{};
+  std::array<uint16_t, 4> target_ids{};
+
+  bool operator<(const Tile16LookupKey& other) const {
+    return std::tie(wanted, priorities, target_ids) <
+           std::tie(other.wanted, other.priorities, other.target_ids);
+  }
+};
+
+struct Tile8Match {
+  uint16_t id = 0;
+  uint8_t palette = 0;
+  bool hflip = false;
+  bool vflip = false;
+};
+
+std::optional<Tile8Match> FindReusableTile8(
+    const gfx::TileInfo& old_q, const QuadrantColors& wanted,
+    const ProjectGraphicsImportContext& context,
+    const std::optional<std::array<uint8_t, 0x200>>& collision_types) {
+  if (old_q.id_ < context.characters.size() && old_q.palette_ <= 7 &&
+      QuadrantMatchesColors(context.characters[old_q.id_], old_q.palette_,
+                            old_q.horizontal_mirror_, old_q.vertical_mirror_,
+                            context.palette, wanted)) {
+    return Tile8Match{old_q.id_, old_q.palette_, old_q.horizontal_mirror_,
+                      old_q.vertical_mirror_};
+  }
+  constexpr std::array<std::pair<bool, bool>, 4> kFlips = {
+      {{false, false}, {true, false}, {false, true}, {true, true}}};
+  if (old_q.id_ < context.characters.size()) {
+    for (int row = 0; row < 8; ++row) {
+      for (const auto& [hflip, vflip] : kFlips) {
+        if (QuadrantMatchesColors(context.characters[old_q.id_],
+                                  static_cast<uint8_t>(row), hflip, vflip,
+                                  context.palette, wanted)) {
+          return Tile8Match{old_q.id_, static_cast<uint8_t>(row), hflip, vflip};
+        }
+      }
+    }
+  }
+  if (!collision_types.has_value() || old_q.id_ >= collision_types->size()) {
+    return std::nullopt;
+  }
+  const uint8_t target_type = (*collision_types)[old_q.id_];
+  const size_t limit =
+      std::min(context.characters.size(), collision_types->size());
+  for (size_t c = 0; c < limit; ++c) {
+    if (c == old_q.id_ || (*collision_types)[c] != target_type) {
+      continue;
+    }
+    for (int row = 0; row < 8; ++row) {
+      for (const auto& [hflip, vflip] : kFlips) {
+        if (QuadrantMatchesColors(context.characters[c],
+                                  static_cast<uint8_t>(row), hflip, vflip,
+                                  context.palette, wanted)) {
+          return Tile8Match{static_cast<uint16_t>(c), static_cast<uint8_t>(row),
+                            hflip, vflip};
+        }
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
+absl::StatusOr<CatalogDropPlan> PlanCatalogDrop(
+    const CatalogAssetPreview& art, const ProjectGraphicsImportContext& context,
+    int anchor_x, int anchor_y) {
+  if (art.width < 1 || art.width > 4096 || art.height < 1 ||
+      art.height > 4096) {
+    return Invalid("Invalid catalog art dimensions");
+  }
+  const int cell_w = (art.width + 15) / 16;
+  const int cell_h = (art.height + 15) / 16;
+  if (art.is_rgba) {
+    if (art.rgba_pixels.size() !=
+        static_cast<size_t>(art.width) * art.height * 4) {
+      return Invalid("Invalid catalog RGBA pixel buffer size");
+    }
+  } else {
+    if ((art.bpp != 3 && art.bpp != 4) ||
+        art.indexed_pixels.size() !=
+            static_cast<size_t>(art.width) * art.height) {
+      return Invalid("Invalid catalog indexed pixel buffer or depth");
+    }
+    for (uint16_t color : art.palette) {
+      if (color > 0x7FFF) {
+        return Invalid("Catalog palette color exceeds BGR555");
+      }
+    }
+    const int max_index = 1 << art.bpp;
+    for (uint8_t pixel : art.indexed_pixels) {
+      if (pixel >= max_index) {
+        return Invalid("Catalog indexed pixel exceeds bit depth");
+      }
+      if (pixel != 0 && pixel >= art.palette.size()) {
+        return Invalid(
+            "Catalog indexed pixel references missing palette entry");
+      }
+    }
+  }
+  if (context.grid_width < 1 || context.grid_width > 256 ||
+      context.grid_height < 1 || context.grid_height > 256 ||
+      context.grid.size() !=
+          static_cast<size_t>(context.grid_width) * context.grid_height ||
+      context.characters.empty() || context.characters.size() > 1024 ||
+      context.definitions.empty() || context.definitions.size() > 65536 ||
+      anchor_x < 0 || anchor_y < 0 || anchor_x > context.grid_width - cell_w ||
+      anchor_y > context.grid_height - cell_h) {
+    return Invalid("Invalid drop context or anchor");
+  }
+
+  const auto collision_types = TryResolveReliableCollisionTypes(context.owner);
+
+  CatalogDropPlan plan;
+  const int preview_w = cell_w * 16;
+  const int preview_h = cell_h * 16;
+  plan.rgba.resize(static_cast<size_t>(preview_w) * preview_h * 4, 0);
+
+  std::vector<int> matched_tile16_ids;
+  matched_tile16_ids.reserve(static_cast<size_t>(cell_w) * cell_h);
+  std::set<uint16_t> reused_char_ids;
+  std::map<NewCharKey, int> new_char_map;
+  std::set<std::array<QuadrantPlanDesc, 4>> new_def_set;
+  std::map<Tile16LookupKey, int> tile16_cache;
+
+  bool saw_non_exact_rgba = false;
+  bool saw_translucent_rgba = false;
+  bool saw_priority_mismatch = false;
+  bool saw_unknown_behavior = false;
+  bool saw_behavior_mismatch = false;
+
+  for (int cy = 0; cy < cell_h; ++cy) {
+    for (int cx = 0; cx < cell_w; ++cx) {
+      const uint16_t old_id =
+          context.grid[(anchor_y + cy) * context.grid_width + (anchor_x + cx)];
+      if (old_id >= context.definitions.size()) {
+        return Invalid("Current grid references an unknown Tile16");
+      }
+      const gfx::Tile16& old_tile = context.definitions[old_id];
+      auto target_colors =
+          RenderColors(old_tile, context.characters, context.palette);
+      if (!target_colors.ok()) {
+        return target_colors.status();
+      }
+
+      std::array<QuadrantColors, 4> wanted_quads{};
+      std::array<QuadrantRgba, 4> quad_rgba{};
+      std::array<bool, 4> quad_exact = {true, true, true, true};
+      bool cell_exact = true;
+
+      for (int py = 0; py < 16; ++py) {
+        const int sy = cy * 16 + py;
+        for (int px = 0; px < 16; ++px) {
+          const int sx = cx * 16 + px;
+          const int q = (py / 8) * 2 + (px / 8);
+          const int q_idx = (py % 8) * 8 + (px % 8);
+          const uint16_t bg_bgr = (*target_colors)[py * 16 + px];
+          const auto bg_rgba = Bgr555ToRgba(bg_bgr);
+          std::array<uint8_t, 4> out_rgba = bg_rgba;
+          std::optional<uint16_t> out_bgr = bg_bgr;
+
+          if (sx < art.width && sy < art.height) {
+            if (art.is_rgba) {
+              const size_t src = (static_cast<size_t>(sy) * art.width + sx) * 4;
+              const uint8_t r = art.rgba_pixels[src + 0];
+              const uint8_t g = art.rgba_pixels[src + 1];
+              const uint8_t b = art.rgba_pixels[src + 2];
+              const uint8_t a = art.rgba_pixels[src + 3];
+              if (a == 255) {
+                out_rgba = {r, g, b, 255};
+                out_bgr = TryExactRgbaToBgr555(r, g, b);
+                if (!out_bgr.has_value()) {
+                  saw_non_exact_rgba = true;
+                }
+              } else if (a > 0) {
+                for (int ch = 0; ch < 3; ++ch) {
+                  const uint8_t fg = art.rgba_pixels[src + ch];
+                  out_rgba[ch] = static_cast<uint8_t>(
+                      (static_cast<int>(fg) * a +
+                       static_cast<int>(bg_rgba[ch]) * (255 - a) + 127) /
+                      255);
+                }
+                out_rgba[3] = 255;
+                out_bgr = std::nullopt;
+                saw_translucent_rgba = true;
+              }
+            } else {
+              const uint8_t idx =
+                  art.indexed_pixels[static_cast<size_t>(sy) * art.width + sx];
+              if (idx != 0) {
+                const uint16_t bgr = art.palette[idx];
+                out_bgr = bgr;
+                out_rgba = Bgr555ToRgba(bgr);
+              }
+            }
+          }
+
+          if (out_bgr.has_value()) {
+            wanted_quads[q][q_idx] = *out_bgr;
+          } else {
+            quad_exact[q] = false;
+            cell_exact = false;
+          }
+          quad_rgba[q][q_idx] =
+              PackRgba(out_rgba[0], out_rgba[1], out_rgba[2], out_rgba[3]);
+
+          const size_t dst =
+              (static_cast<size_t>(cy * 16 + py) * preview_w + (cx * 16 + px)) *
+              4;
+          std::copy(out_rgba.begin(), out_rgba.end(), plan.rgba.begin() + dst);
+        }
+      }
+
+      // Stage 1: Existing Tile16 reuse first (check underlying tile first).
+      int matched_tile16 = -1;
+      if (cell_exact) {
+        if (Tile16MatchesColors(old_tile, context.characters, context.palette,
+                                wanted_quads)) {
+          matched_tile16 = static_cast<int>(old_id);
+        } else {
+          Tile16LookupKey key;
+          key.wanted = wanted_quads;
+          for (int q = 0; q < 4; ++q) {
+            const auto& old_q = zelda3::Tile16QuadrantInfo(old_tile, q);
+            key.priorities[q] = old_q.over_;
+            key.target_ids[q] = old_q.id_;
+          }
+          const auto cached = tile16_cache.find(key);
+          if (cached != tile16_cache.end()) {
+            matched_tile16 = cached->second;
+          } else {
+            int best_same_id = -1;
+            int best_collision = -1;
+            for (size_t cand_id = 0; cand_id < context.definitions.size();
+                 ++cand_id) {
+              if (cand_id == old_id) {
+                continue;
+              }
+              const gfx::Tile16& cand = context.definitions[cand_id];
+              bool valid_refs = true;
+              bool priority_ok = true;
+              bool all_same_id = true;
+              bool behavior_ok = true;
+              bool any_unknown = false;
+              bool any_diff = false;
+              for (int q = 0; q < 4; ++q) {
+                const auto& cand_q = zelda3::Tile16QuadrantInfo(cand, q);
+                if (cand_q.id_ >= context.characters.size() ||
+                    cand_q.palette_ > 7) {
+                  valid_refs = false;
+                  break;
+                }
+                if (cand_q.over_ != key.priorities[q]) {
+                  priority_ok = false;
+                }
+                const auto match = CheckQuadrantBehavior(
+                    key.target_ids[q], cand_q.id_, collision_types);
+                if (match != BehaviorMatch::kSameTile8Id) {
+                  all_same_id = false;
+                }
+                if (match == BehaviorMatch::kUnknown) {
+                  behavior_ok = false;
+                  any_unknown = true;
+                } else if (match == BehaviorMatch::kDifferentCollisionType) {
+                  behavior_ok = false;
+                  any_diff = true;
+                }
+              }
+              if (!valid_refs) {
+                continue;
+              }
+              if (priority_ok && behavior_ok) {
+                if (Tile16MatchesColors(cand, context.characters,
+                                        context.palette, wanted_quads)) {
+                  if (all_same_id) {
+                    best_same_id = static_cast<int>(cand_id);
+                    break;
+                  }
+                  if (best_collision == -1) {
+                    best_collision = static_cast<int>(cand_id);
+                  }
+                }
+              } else {
+                const bool want_diag =
+                    (!priority_ok && !saw_priority_mismatch) ||
+                    (any_unknown && !saw_unknown_behavior) ||
+                    (any_diff && !saw_behavior_mismatch);
+                if (want_diag &&
+                    Tile16MatchesColors(cand, context.characters,
+                                        context.palette, wanted_quads)) {
+                  if (!priority_ok) {
+                    saw_priority_mismatch = true;
+                  }
+                  if (any_unknown) {
+                    saw_unknown_behavior = true;
+                  }
+                  if (any_diff) {
+                    saw_behavior_mismatch = true;
+                  }
+                }
+              }
+            }
+            matched_tile16 = best_same_id != -1 ? best_same_id : best_collision;
+            tile16_cache.emplace(std::move(key), matched_tile16);
+          }
+        }
+      }
+
+      if (matched_tile16 != -1) {
+        ++plan.reused_cells;
+        matched_tile16_ids.push_back(matched_tile16);
+        const gfx::Tile16& chosen = context.definitions[matched_tile16];
+        for (int q = 0; q < 4; ++q) {
+          reused_char_ids.insert(zelda3::Tile16QuadrantInfo(chosen, q).id_);
+        }
+        continue;
+      }
+
+      // Stage 2: Tile8 reuse (including flips and compatible palette rows)
+      // next, and accurate potential new character/definition counting.
+      std::array<QuadrantPlanDesc, 4> def_desc{};
+      constexpr std::array<std::pair<bool, bool>, 4> kFlips = {
+          {{false, false}, {true, false}, {false, true}, {true, true}}};
+      for (int q = 0; q < 4; ++q) {
+        const auto& old_q = zelda3::Tile16QuadrantInfo(old_tile, q);
+        if (quad_exact[q]) {
+          if (auto reused = FindReusableTile8(old_q, wanted_quads[q], context,
+                                              collision_types);
+              reused.has_value()) {
+            reused_char_ids.insert(reused->id);
+            def_desc[q] = QuadrantPlanDesc{true,
+                                           static_cast<int>(reused->id),
+                                           reused->palette,
+                                           reused->hflip,
+                                           reused->vflip,
+                                           old_q.over_};
+            continue;
+          }
+        }
+        NewCharKey char_key;
+        char_key.exact_bgr555 = quad_exact[q];
+        char_key.has_collision_type =
+            collision_types.has_value() && old_q.id_ < collision_types->size();
+        char_key.behavior_key = char_key.has_collision_type
+                                    ? (*collision_types)[old_q.id_]
+                                    : old_q.id_;
+        bool best_h = false;
+        bool best_v = false;
+        if (quad_exact[q]) {
+          QuadrantColors canonical = wanted_quads[q];
+          for (size_t f = 1; f < kFlips.size(); ++f) {
+            auto candidate = FlipQuadrantPixels(
+                wanted_quads[q], kFlips[f].first, kFlips[f].second);
+            if (candidate < canonical) {
+              canonical = candidate;
+              best_h = kFlips[f].first;
+              best_v = kFlips[f].second;
+            }
+          }
+          for (size_t i = 0; i < 64; ++i) {
+            char_key.canonical_pixels[i] = canonical[i];
+          }
+        } else {
+          QuadrantRgba canonical = quad_rgba[q];
+          for (size_t f = 1; f < kFlips.size(); ++f) {
+            auto candidate = FlipQuadrantPixels(quad_rgba[q], kFlips[f].first,
+                                                kFlips[f].second);
+            if (candidate < canonical) {
+              canonical = candidate;
+              best_h = kFlips[f].first;
+              best_v = kFlips[f].second;
+            }
+          }
+          char_key.canonical_pixels = canonical;
+        }
+        const int next_id = static_cast<int>(new_char_map.size());
+        const auto [it, inserted] = new_char_map.emplace(char_key, next_id);
+        def_desc[q] =
+            QuadrantPlanDesc{false, it->second, 0, best_h, best_v, old_q.over_};
+      }
+      new_def_set.insert(def_desc);
+    }
+  }
+
+  plan.reused_characters = static_cast<int>(reused_char_ids.size());
+  plan.new_characters = static_cast<int>(new_char_map.size());
+  plan.new_definitions = static_cast<int>(new_def_set.size());
+  const int total_cells = cell_w * cell_h;
+  plan.can_place = (plan.reused_cells == total_cells) &&
+                   (plan.new_definitions == 0) && (plan.new_characters == 0);
+
+  if (plan.can_place) {
+    plan.result.stamp.width = cell_w;
+    plan.result.stamp.height = cell_h;
+    plan.result.stamp.tile_ids = std::move(matched_tile16_ids);
+    plan.reason = absl::StrFormat(
+        "Exact existing Tile16 match: reused %d/%d cell(s) and %d Tile8 "
+        "character(s); no allocation required.",
+        plan.reused_cells, total_cells, plan.reused_characters);
+  } else {
+    plan.reason = absl::StrFormat(
+        "Placement blocked: requires allocation (%d new Tile16 definition(s), "
+        "%d new Tile8 character(s); reused %d/%d cell(s), %d Tile8 "
+        "character(s)).",
+        plan.new_definitions, plan.new_characters, plan.reused_cells,
+        total_cells, plan.reused_characters);
+    if (saw_translucent_rgba) {
+      plan.reason +=
+          " Art contains translucent alpha pixels with no exact BGR555 match.";
+    }
+    if (saw_non_exact_rgba) {
+      plan.reason +=
+          " Art contains RGBA pixels that do not exactly match BGR555.";
+    }
+    if (saw_priority_mismatch) {
+      plan.reason +=
+          " Matching Tile16 pixels rejected due to per-quadrant priority "
+          "mismatch.";
+    }
+    if (saw_unknown_behavior) {
+      plan.reason +=
+          " Matching Tile16 pixels with different Tile8 IDs conservatively "
+          "refused because collision behavior is unknown.";
+    }
+    if (saw_behavior_mismatch) {
+      plan.reason +=
+          " Matching Tile16 pixels rejected due to per-quadrant collision "
+          "behavior mismatch.";
+    }
+    plan.result.notes.push_back(plan.reason);
+  }
+
   return plan;
 }
 }  // namespace yaze::editor

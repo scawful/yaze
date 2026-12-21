@@ -13,12 +13,12 @@
 namespace yaze::editor {
 
 bool MinishTerrain::Available(const project::YazeProject* owner,
-                              bool /*native_rows*/) {
-  // An OOSM row alone does not opt an unrelated project into Oracle.
-  // Project drafts do not require enabling additional ROM storage.
+                              bool native_rows) {
   return owner && owner->project_opened() &&
          owner->format == project::ProjectFormat::kYazeNative &&
-         owner->IsOracleCompatible();
+         project::InferCapabilityTier(owner->feature_flags) ==
+             project::ProjectCapabilityTier::kYazeExpanded &&
+         (native_rows || owner->IsOracleCompatible());
 }
 
 absl::StatusOr<MinishTerrain::Page> MinishTerrain::ReadNative(
@@ -47,6 +47,22 @@ absl::StatusOr<MinishTerrain::Page> MinishTerrain::ReadNative(
   if (std::ranges::any_of(page.tiles, [](auto id) { return id > 0xfff; }))
     return absl::DataLossError("Invalid Minish Tile16 definition");
   return page;
+}
+
+// A shared native page can still be copied after a project draft is created.
+// Publish the set only after all rows have decoded successfully.
+absl::Status MinishTerrain::AddNativeTile16References(
+    const Rom& rom, std::span<const zelda3::MinishArea> areas,
+    std::span<const gfx::Tile32> definitions, std::unordered_set<int>& ids) {
+  std::unordered_set<int> native;
+  for (const auto& area : areas) {
+    const auto page = ReadNative(rom, area, definitions);
+    if (!page.ok())
+      return page.status();
+    native.insert(page->tiles.begin(), page->tiles.end());
+  }
+  ids.insert(native.begin(), native.end());
+  return absl::OkStatus();
 }
 
 // Fixed-width hexadecimal survives both native INI and JSON. Only authored
@@ -148,13 +164,44 @@ void MinishTerrain::Committed(const project::YazeProject* owner) {
   }
 }
 
+void MinishTerrain::AddTile16References(std::unordered_set<int>& ids) const {
+  const auto collect = [&](const Slot& slot) {
+    if (slot)
+      ids.insert(slot->tiles.begin(), slot->tiles.end());
+  };
+  for (const auto& page : pages_)
+    collect(page);
+  for (const auto& page : saved_)
+    collect(page);
+  collect(stroke_);
+  for (const auto* slot : history_slots_)
+    collect(*slot);
+}
+
+absl::Status MinishTerrain::AddProjectTile16References(
+    const std::string& bytes, std::unordered_set<int>& ids) {
+  if (bytes.empty())
+    return absl::OkStatus();
+  auto document = std::make_unique<MinishTerrain>();
+  const auto status = document->Load(bytes);
+  if (!status.ok())
+    return status;
+  document->AddTile16References(ids);
+  return absl::OkStatus();
+}
+
 class MinishTerrain::Change : public UndoAction {
  public:
   Change(MinishTerrain& d, Slot before, std::string label)
       : doc(d),
         index(d.index_),
         other(std::move(before)),
-        name(std::move(label)) {}
+        name(std::move(label)) {
+    doc.history_slots_.insert(&other);
+  }
+  ~Change() override { doc.history_slots_.erase(&other); }
+  Change(const Change&) = delete;
+  Change& operator=(const Change&) = delete;
   absl::Status Undo() override {
     doc.index_ = index;
     doc.pages_[index].swap(other);

@@ -1323,6 +1323,13 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStream(const Rom& rom,
                                      /*compiled_inspection=*/false);
 }
 
+absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStream(
+    const Rom& rom, int room_id, bool expanded_records) {
+  return ReadDungeonObjectStreamImpl(rom, room_id,
+                                     /*compiled_inspection=*/false,
+                                     expanded_records);
+}
+
 absl::StatusOr<DungeonStreamRecord> InspectDungeonObjectStream(
     const Rom& rom, int room_id, std::optional<bool> expanded_records) {
   return ReadDungeonObjectStreamImpl(rom, room_id,

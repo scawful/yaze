@@ -2,6 +2,7 @@
 #include "app/editor/overworld/maps/map_properties.h"
 #include "app/editor/overworld/maps/map_texture_coordinator.h"
 #include "app/editor/overworld/overworld_undo_actions.h"
+#include "app/editor/overworld/tile16_editor.h"
 
 #include <array>
 #include <memory>
@@ -613,6 +614,123 @@ TEST_F(OverworldPaintRefreshTest, GraphicsPreviewSurvivesEditRefreshAndClears) {
   coordinator_->RefreshOverworldMapOnDemand(0);
   EXPECT_EQ(maps_bmp_[0].vector()[0], 16);
   EXPECT_EQ(overworld_->overworld_map(0)->current_graphics()[0], 0);
+}
+
+TEST_F(OverworldPaintRefreshTest,
+       Tile16EditorSyncsCustomPaletteAnd4bppDisplayOverrides) {
+  // Build a custom 256-color overworld palette distinct from the stale
+  // initial palette seeded into Tile16Editor's blockset bitmap.
+  std::vector<gfx::SnesColor> stale_colors(256, gfx::SnesColor(0x001F));
+  std::vector<gfx::SnesColor> custom_colors(256, gfx::SnesColor(0x0000));
+  for (int row = 0; row < 8; ++row) {
+    stale_colors[row * 16].set_transparent(true);
+    custom_colors[row * 16].set_transparent(true);
+    for (int col = 1; col < 16; ++col) {
+      custom_colors[row * 16 + col] = gfx::SnesColor(static_cast<uint16_t>(
+          ((row + 1) << 10) | ((col + 1) << 5) | (col + 2)));
+    }
+  }
+  const gfx::SnesPalette stale_palette(stale_colors);
+  const gfx::SnesPalette custom_palette(custom_colors);
+
+  // Seed resident 4bpp preview pixels (index 13 > 7) and a display_words
+  // override on Tile16 0 (palette row 2) while leaving Tile16 1 un-overridden
+  // (palette row 1, must fall back to pre-preview base_tileset_gfx_).
+  zelda3::PreviewTile8 preview_4bpp{};
+  preview_4bpp.fill(13);
+  overworld_->SetGraphicsPreview({{0, {{0, preview_4bpp}}}});
+
+  const uint16_t override_word =
+      gfx::TileInfoToWord(gfx::TileInfo(0, 2, false, false, false));
+  zelda3::AreaGraphicsDisplayOverride display_override;
+  display_override.display_words[0] = {override_word, override_word,
+                                       override_word, override_word};
+  ASSERT_TRUE(
+      overworld_->SetGraphicsDisplayOverrides({{0, display_override}}).ok());
+
+  ASSERT_TRUE(overworld_->EnsureMapBuilt(0).ok());
+  auto* map = overworld_->mutable_overworld_map(0);
+  ASSERT_NE(map, nullptr);
+  *map->mutable_current_palette() = custom_palette;
+
+  // Verify the authoritative overworld map blockset encodes:
+  //   Tile16 0 -> overridden palette 2 + 4bpp pixel 13 = 0x2D (45)
+  //   Tile16 1 -> non-overridden palette 1 + base_tileset_gfx_ pixel 0 = 0x10
+  ASSERT_EQ(map->current_tile16_blockset()[0], 0x2D);
+  ASSERT_EQ(map->current_tile16_blockset()[16], 0x10);
+
+  // Initialize Tile16Editor with stale blockset bitmap and stale palette.
+  std::vector<uint8_t> stale_blockset_data(0x80 * 0x2000, 0x00);
+  tile16_blockset_ =
+      gfx::CreateTilemap(nullptr, stale_blockset_data, 0x80, 0x2000, 16,
+                         zelda3::kNumTile16Individual, stale_palette);
+  gfx::Bitmap tile16_blockset_bmp;
+  tile16_blockset_bmp.Create(0x80, 0x2000, 8, stale_blockset_data);
+  tile16_blockset_bmp.SetPalette(stale_palette);
+  current_gfx_bmp_.Create(0x80, 0x200, 8,
+                          std::vector<uint8_t>(0x80 * 0x200, 0));
+  current_gfx_bmp_.SetPalette(stale_palette);
+
+  std::array<uint8_t, 0x200> collision_types{};
+  Tile16Editor tile16_editor(&rom_, &tile16_blockset_);
+  tile16_editor.BindDocument(overworld_->mutable_tiles16(), nullptr);
+  ASSERT_TRUE(
+      tile16_editor
+          .Initialize(tile16_blockset_bmp, current_gfx_bmp_, collision_types)
+          .ok());
+
+  ctx_.tile16_editor = &tile16_editor;
+  ctx_.tile16_blockset_bmp = &tile16_blockset_bmp;
+  coordinator_ = std::make_unique<MapRefreshCoordinator>(ctx_);
+
+  ASSERT_TRUE(coordinator_->RefreshTile16Blockset().ok());
+
+  // 1. Tile16Editor's blockset bitmap must match the map's blockset pixels
+  //    and custom overworld palette (not the stale initial bitmap/palette).
+  EXPECT_EQ(tile16_blockset_bmp.vector()[0], 0x2D);
+  EXPECT_EQ(tile16_blockset_bmp.vector()[16], 0x10);
+  ASSERT_EQ(tile16_blockset_bmp.palette().size(), 256u);
+  EXPECT_EQ(tile16_blockset_bmp.palette()[0x2D].snes(),
+            custom_palette[0x2D].snes());
+  EXPECT_EQ(tile16_blockset_.atlas.palette()[0x2D].snes(),
+            custom_palette[0x2D].snes());
+
+  // 2. Current Tile16 preview (Tile16 0) must reflect display_words + 4bpp
+  //    pixels and custom palette, matching the overworld map.
+  EXPECT_EQ(tile16_editor.current_tile16_bmp().vector()[0], 0x2D);
+  ASSERT_EQ(tile16_editor.current_tile16_bmp().palette().size(), 256u);
+  EXPECT_EQ(tile16_editor.current_tile16_bmp().palette()[0x2D].snes(),
+            custom_palette[0x2D].snes());
+
+  // 3. Non-overridden Tile16 1 must fall back to base_tileset_gfx_ instead of
+  //    compacted 4bpp preview pixels in current_gfx_.
+  ASSERT_TRUE(tile16_editor.SetCurrentTile(1).ok());
+  EXPECT_EQ(tile16_editor.current_tile16_bmp().vector()[0], 0x10);
+
+  // 4. 3bpp low-half (0..7), 3bpp high-half (+0x88 -> 8..15), and 4bpp (0..15)
+  //    remapping behavior must all be preserved.
+  const gfx::SnesPalette remapped =
+      tile16_editor.CreateRemappedPaletteForViewing(custom_palette, 2);
+  ASSERT_EQ(remapped.size(), 256u);
+  EXPECT_TRUE(remapped[0x00].is_transparent());
+  EXPECT_EQ(remapped[0x03].snes(), custom_palette[2 * 16 + 3].snes());
+  EXPECT_FALSE(remapped[0x88].is_transparent());
+  EXPECT_EQ(remapped[0x88].snes(), custom_palette[2 * 16 + 8].snes());
+  EXPECT_EQ(remapped[0x8B].snes(), custom_palette[2 * 16 + 11].snes());
+  EXPECT_EQ(remapped[0x0D].snes(), custom_palette[2 * 16 + 13].snes());
+
+  // 5. Clearing preview/display overrides restores ordinary Tile16 rendering.
+  overworld_->SetGraphicsPreview({});
+  ASSERT_TRUE(overworld_->SetGraphicsDisplayOverrides({}).ok());
+  ASSERT_TRUE(overworld_->EnsureMapBuilt(0).ok());
+  *map->mutable_current_palette() = custom_palette;
+  ASSERT_TRUE(tile16_editor.SetCurrentTile(0).ok());
+  ASSERT_TRUE(coordinator_->RefreshTile16Blockset().ok());
+  EXPECT_EQ(tile16_blockset_bmp.vector()[0], 0x00);
+  EXPECT_EQ(tile16_editor.current_tile16_bmp().vector()[0], 0x00);
+
+  // Clear deferred Arena texture commands before local bitmaps destruct.
+  gfx::Arena::Get().ClearTextureQueue();
 }
 
 OverworldRefreshMapRef RefreshRef(int id, int parent, zelda3::AreaSizeEnum size,

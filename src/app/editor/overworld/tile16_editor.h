@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -66,6 +67,9 @@ class Tile16Editor : public gfx::GfxContext {
     std::function<void(Tile16UsageFilter)> set_usage_filter;
     std::function<absl::Status(int tile_id)> select_tile;
     std::function<std::string()> active_bank_label;
+    // The host rechecks protected destinations at commit time. A negative
+    // destination requests a fresh search for the first available slot.
+    std::function<absl::Status(int source, int destination)> clone_checked;
   };
   void SetServices(Services services) { services_ = std::move(services); }
   void SetHoverDetailProvider(std::function<std::string(int)> provider) {
@@ -140,7 +144,7 @@ class Tile16Editor : public gfx::GfxContext {
       services_.set_usage_filter(filter);
     }
   }
-  void SetWriteGuard(std::function<absl::Status(int)> guard) {
+  void SetWriteGuard(Tile16EditSession::WriteGuard guard) {
     session_.SetWriteGuard(std::move(guard));
   }
   absl::Status CheckWritable(int id) const {
@@ -325,6 +329,15 @@ class Tile16Editor : public gfx::GfxContext {
 
   void set_palette(const gfx::SnesPalette& palette) {
     session_.set_palette(palette);
+  }
+  void SetMapDisplayOverride(
+      const std::map<uint16_t, std::array<uint16_t, 4>>& display_words,
+      const std::vector<uint8_t>& base_tileset_gfx) {
+    session_.SetMapDisplayOverride(display_words, base_tileset_gfx);
+  }
+  gfx::Bitmap* tile16_blockset_bmp() { return session_.tile16_blockset_bmp(); }
+  const gfx::Bitmap& current_tile16_bmp() const {
+    return session_.current_tile16_bmp();
   }
 
   void set_on_document_changed(

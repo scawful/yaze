@@ -112,6 +112,91 @@ TEST_F(Zelda3ScratchWorkspaceV2Test, PatternBookV2RoundTripPreservesAllFields) {
   EXPECT_EQ(reopened.FindTileLabel(0x765)->name, "mc_portal_nw");
 }
 
+TEST_F(Zelda3ScratchWorkspaceV2Test, ImportLegacyRectangleTwiceAndReopen) {
+  const char* old = R"({"version":1,"name":"Coast","width":3,"height":2,
+      "tiles":[[0,1,2],[3,4,5]]})";
+  ScratchWorkspace ws;
+  ASSERT_TRUE(ws.ImportPatternBookJson(old).ok());
+  const auto* coast = ws.FindPageByName("Coast");
+  ASSERT_NE(coast, nullptr);
+  ASSERT_TRUE(ws.Select(coast->id));
+  const auto before = ws.state();
+  const char* label = R"({"schema":"yaze.overworld_pattern_book.v1",
+    "patterns":[{"page":"Coast","name":"Bend",
+                 "rect":{"x":0,"y":0,"width":2,"height":2}}]})";
+  ASSERT_TRUE(ws.ImportPatternBookJson(label).ok());
+  const auto after = ws.state();
+  ASSERT_TRUE(ws.ImportPatternBookJson(label).ok());
+  EXPECT_EQ(after, ws.state());
+  ASSERT_EQ(ws.current().patterns.size(), 1u);
+  EXPECT_EQ(ws.current().PatternAsBrush(ws.current().patterns[0]).tile_ids,
+            (std::vector<int>{0, 1, 3, 4}));
+  ws.Restore(before);
+  EXPECT_TRUE(ws.current().patterns.empty());
+  ws.Restore(after);
+  EXPECT_EQ(ws.current().tile_data, before.pages.back().tile_data);
+  ws.MarkLoadedAsNew();
+  const auto file = dir_ / "reusable.json";
+  ASSERT_TRUE(ws.Save(file).ok());
+  ScratchWorkspace cold;
+  ASSERT_TRUE(cold.Load(file).ok());
+  EXPECT_EQ(cold.current().name, "Coast");
+  ASSERT_EQ(cold.current().patterns.size(), 1u);
+  EXPECT_EQ(cold.current().patterns.front().name, "Bend");
+  EXPECT_EQ(cold.current().AsBrush().tile_ids, ws.current().AsBrush().tile_ids);
+}
+
+TEST_F(Zelda3ScratchWorkspaceV2Test, ImportFlatBookKeepsEveryStampAndHole) {
+  const char* old = R"({"schema":"yaze.overworld_pattern_book.v1",
+    "patterns":[{"name":"First","tiles":[[0,1]]},
+                {"name":"Next","x":3,"y":1,"tiles_hex":[["$042","-1"]]}]})";
+  ScratchWorkspace ws;
+  for (bool load : {false, true}) {
+    ASSERT_TRUE((load ? ws.Parse(old) : ws.ImportPatternBookJson(old)).ok());
+    const auto* page = ws.FindPageByName("Imported Patterns");
+    ASSERT_NE(page, nullptr);
+    ASSERT_EQ(page->patterns.size(), 2u);
+    EXPECT_EQ(page->tile_data[0][0], 0);
+    EXPECT_EQ(page->tile_data[2][0], TileBrush::kTransparentTile);
+    EXPECT_EQ(page->PatternAsBrush(page->patterns.back()).tile_ids,
+              (std::vector<int>{0x42, -1}));
+  }
+}
+
+TEST_F(Zelda3ScratchWorkspaceV2Test, ImportConflictKeepsAllLocalWork) {
+  ScratchWorkspace ws;
+  ASSERT_TRUE(ws.ImportPatternBookJson(R"({
+    "schema":"yaze.overworld_pattern_book.v2",
+    "sets":[{"name":"Reef","tiles":[[12,13]],"width":1,"height":1}],
+    "tile16_labels":{"0x00C":{"name":"Justin"}}})")
+                  .ok());
+  const auto before = ws.state();
+  for (
+      const auto* entry :
+      {R"("sets":[{"name":"Added","tiles":[[7]]},{"name":"Reef","tiles":[[5]]}])",
+       R"("tile16_labels":{"12":{"name":"Other"}})",
+       R"("patterns":[{"name":"Missing","page":"No grid"}])",
+       R"("patterns":[{"name":"One","tiles":[[1]]},{"name":"Two","tiles":[[2]]}])",
+       R"("sets":[{"name":"Bad","tiles":[[1,2],[3]]}])",
+       R"("sets":[{"name":"Bad","tiles":[[1]],"tiles_hex":[["0x002"]]}])",
+       R"("sets":[{"name":"Bad","tiles":[[65536]]}])",
+       R"("patterns":[{"name":"Bad","x":31,"tiles":[[1,2]]}])"}) {
+    const auto status = ws.ImportPatternBookJson(
+        std::string(R"({"schema":"yaze.overworld_pattern_book.v2",)") + entry +
+        "}");
+    EXPECT_FALSE(status.ok()) << entry;
+    EXPECT_EQ(before, ws.state()) << entry;
+  }
+  ScratchWorkspace restored;
+  ASSERT_TRUE(restored.Parse(ws.ExportPatternBookJson()).ok());
+  const auto* page = restored.FindPageByName("Reef");
+  ASSERT_NE(page, nullptr);
+  EXPECT_EQ(page->width, 1);
+  EXPECT_EQ(page->tile_data[1][0], 13);
+  ASSERT_NE(restored.FindTileLabel(12), nullptr);
+  EXPECT_EQ(restored.FindTileLabel(12)->name, "Justin");
+}
+
 TEST_F(Zelda3ScratchWorkspaceV2Test, ImportsLegacyPatternBookV1Cleanly) {
   const std::string v1_json = R"({
     "schema": "yaze.overworld_pattern_book.v1",

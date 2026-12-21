@@ -30,8 +30,10 @@
 #include "rom/rom.h"
 #include "util/i18n/tr.h"
 #include "zelda3/dungeon/chest_edit.h"
+#include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/dungeon_layout_lints.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/object_tile_editor.h"
 #include "zelda3/game_primitive_card.h"
 #include "zelda3/resource_labels.h"
 #include "zelda3/zelda3_labels.h"
@@ -228,6 +230,48 @@ void DungeonWorkbenchContent::DrawSelectedObjectActions(
   const int room_id = viewer.current_room_id();
   const std::vector<size_t> indices = {index};
   ImGui::Spacing();
+  if (edit_object_tiles_callback_) {
+    const zelda3::Room* room =
+        viewer.rooms() ? viewer.rooms()->GetIfLoaded(room_id) : nullptr;
+    if (room != nullptr && index < room->GetTileObjects().size()) {
+      const auto& selected_object = room->GetTileObjects()[index];
+      const bool is_custom =
+          zelda3::HasActiveCustomObjectOverride(selected_object);
+      const bool can_edit_tiles =
+          is_custom || zelda3::ObjectTileEditor::IsEditableStandardObject(
+                           selected_object.id_);
+      if (can_edit_tiles) {
+        if (edit_object_tiles_error_room_id_ != room_id ||
+            edit_object_tiles_error_object_id_ != selected_object.id_ ||
+            edit_object_tiles_error_size_ != selected_object.size_) {
+          edit_object_tiles_error_.clear();
+        }
+        const char* edit_label = is_custom ? ICON_MD_EDIT " Edit Tile Layout"
+                                           : ICON_MD_EDIT " Edit Tiles";
+        if (workbench::DrawActionButton(edit_label, ImVec2(-1, 0))) {
+          const absl::Status status =
+              edit_object_tiles_callback_(room_id, selected_object);
+          if (status.ok()) {
+            edit_object_tiles_error_.clear();
+          } else {
+            edit_object_tiles_error_ = std::string(status.message());
+            edit_object_tiles_error_room_id_ = room_id;
+            edit_object_tiles_error_object_id_ = selected_object.id_;
+            edit_object_tiles_error_size_ = selected_object.size_;
+          }
+        }
+        {
+          gui::AutoWidgetScope scope("Dungeon/Workbench");
+          gui::AutoRegisterLastItem("button", "edit_object_tiles", edit_label);
+        }
+        if (!edit_object_tiles_error_.empty()) {
+          const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+          ImGui::TextColored(theme.agent.status_error, "%s",
+                             edit_object_tiles_error_.c_str());
+        }
+      }
+    }
+  }
   if (workbench::DrawActionButton(ICON_MD_ADD_CIRCLE " Place another",
                                   ImVec2(-1, 0))) {
     if (interaction.BeginPlacementFromSelection()) {

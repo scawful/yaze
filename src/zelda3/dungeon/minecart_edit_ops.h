@@ -43,6 +43,16 @@ absl::StatusOr<MinecartDockEditPlan> PlanAttachReturnDock(
     std::span<const MinecartTrackStart> starts,
     const MinecartNetworkModel* network = nullptr);
 
+// Require one valid start row and, in its room, a unique physical home.
+bool HasConsistentDockStart(const Room& room,
+                            std::span<const MinecartTrackStart> starts,
+                            int route_id);
+
+// Check the other room once at commit. A materialized shell alone does not
+// establish that its sprite list has been read.
+absl::Status ValidateRemoteDockHome(Rom& rom, const MinecartTrackStart& start,
+                                    const Room* authored = nullptr);
+
 // Moves an existing non-home return dock in `room` from `(source_tile_x,
 // source_tile_y)` to `(dest_tile_x, dest_tile_y)` while keeping sprite list
 // order intact, clearing the old stop override, and stamping `dest_stop_tile`.

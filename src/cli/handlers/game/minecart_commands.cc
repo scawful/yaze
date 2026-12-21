@@ -1573,6 +1573,11 @@ absl::Status DungeonMinecartAttachDockCommandHandler::Execute(
 
   zelda3::MinecartDockEditPlan plan;
   if (move_from) {
+    for (const auto& row : starts) {
+      if (row.id == route_id && row.room_id != room_id) {
+        RETURN_IF_ERROR(zelda3::ValidateRemoteDockHome(*rom, row));
+      }
+    }
     ASSIGN_OR_RETURN(plan, zelda3::PlanMoveReturnDock(
                                room, move_from->first, move_from->second, x, y,
                                route_id, stop_tile, starts));

@@ -169,5 +169,162 @@ TEST(OverworldEntityRendererTest,
   ImGui::DestroyContext(context);
 }
 
+TEST(OverworldEntityRendererTest,
+     PerTypeVisibilityFiltersExcludeHiddenTypesFromDrawHoverAndOverlap) {
+  ImGuiContext* context = ImGui::CreateContext();
+  ImGui::SetCurrentContext(context);
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280, 960);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+  gui::ThemeManager::Get().ApplyClassicYazeTheme();
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  zelda3::Overworld overworld(&rom);
+  zelda3::OverworldModelTestPeer::SetLoaded(overworld, true);
+
+  // Stack all 5 editable entity kinds at the exact same position on LW $00 so
+  // overlap hit lists exercise every type simultaneously.
+  overworld.mutable_entrances()->emplace_back(64, 64, 0x05, 0x00, 0x0000,
+                                              /*hole=*/false);
+  overworld.mutable_holes()->emplace_back(64, 64, 0x06, 0x00, 0x0000,
+                                          /*hole=*/true);
+  overworld.mutable_exits()->emplace_back(0x10, 0x00, 0, 0, 0, 64, 64, 0, 0, 0,
+                                          0, 0, 0);
+  overworld.mutable_all_items()->emplace_back(3, 0x00, 64, 64, false);
+  overworld.mutable_sprites(0)->emplace_back(std::vector<uint8_t>{}, 0x00, 0x09,
+                                             0, 0, 64, 64);
+
+  gui::Canvas canvas;
+  OverworldEntityRenderer renderer(&overworld, &canvas);
+
+  auto render_at = [&](const OverworldCanvasLayout& layout,
+                       ImVec2 mouse_pos) -> int {
+    io.AddMousePosEvent(mouse_pos.x, mouse_pos.y);
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(1280, 960), ImGuiCond_Always);
+    ImGui::Begin("EntityVisibilityTestHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse);
+    ImDrawList* draw_list = ImGui::GetWindowDrawList();
+    const int vtx_before = draw_list->VtxBuffer.Size;
+    gui::CanvasRuntime rt;
+    rt.draw_list = draw_list;
+    rt.canvas_p0 = ImVec2(0, 0);
+    rt.scrolling = ImVec2(0, 0);
+    rt.scale = 1.0f;
+    rt.hovered = true;
+    renderer.DrawAllEntities(rt, layout, /*current_world=*/0,
+                             /*game_state=*/0);
+    const int vtx_added = draw_list->VtxBuffer.Size - vtx_before;
+    ImGui::End();
+    ImGui::Render();
+    return vtx_added;
+  };
+
+  auto has_type = [&](zelda3::GameEntity::EntityType type,
+                      bool require_hole = false, bool check_hole = false) {
+    for (const auto* hit : renderer.hover_hits()) {
+      if (hit->entity_type_ != type) {
+        continue;
+      }
+      if (check_hole) {
+        const auto* ent = static_cast<const zelda3::OverworldEntrance*>(hit);
+        if (ent->is_hole_ != require_hole) {
+          continue;
+        }
+      }
+      return true;
+    }
+    return false;
+  };
+
+  const ImVec2 hit_pos(68.0f, 68.0f);
+  for (const auto mode : {OverworldCanvasLayoutMode::kSingleWorld,
+                          OverworldCanvasLayoutMode::kSplitView}) {
+    const OverworldCanvasLayout layout(mode);
+
+    renderer.set_entity_visibility(OverworldEntityVisibility::All());
+    EXPECT_GT(render_at(layout, hit_pos), 0);
+    EXPECT_EQ(renderer.hover_hits().size(), 5u);
+    ASSERT_NE(renderer.hovered_entity(), nullptr);
+
+    // Hiding sprites removes only sprites from hover and overlap hits.
+    OverworldEntityVisibility vis = OverworldEntityVisibility::All();
+    vis.sprites = false;
+    renderer.set_entity_visibility(vis);
+    EXPECT_EQ(renderer.hover_hits().size(), 4u);
+    EXPECT_FALSE(has_type(zelda3::GameEntity::EntityType::kSprite));
+    EXPECT_GT(render_at(layout, hit_pos), 0);
+    EXPECT_EQ(renderer.hover_hits().size(), 4u);
+    EXPECT_FALSE(has_type(zelda3::GameEntity::EntityType::kSprite));
+
+    // Hiding holes keeps entrances visible and clickable; hiding entrances
+    // keeps holes visible and clickable.
+    vis = OverworldEntityVisibility::All();
+    vis.holes = false;
+    renderer.set_entity_visibility(vis);
+    EXPECT_GT(render_at(layout, hit_pos), 0);
+    EXPECT_TRUE(has_type(zelda3::GameEntity::EntityType::kEntrance,
+                         /*require_hole=*/false, /*check_hole=*/true));
+    EXPECT_FALSE(has_type(zelda3::GameEntity::EntityType::kEntrance,
+                          /*require_hole=*/true, /*check_hole=*/true));
+
+    vis = OverworldEntityVisibility::All();
+    vis.entrances = false;
+    renderer.set_entity_visibility(vis);
+    EXPECT_GT(render_at(layout, hit_pos), 0);
+    EXPECT_FALSE(has_type(zelda3::GameEntity::EntityType::kEntrance,
+                          /*require_hole=*/false, /*check_hole=*/true));
+    EXPECT_TRUE(has_type(zelda3::GameEntity::EntityType::kEntrance,
+                         /*require_hole=*/true, /*check_hole=*/true));
+
+    // Hiding items or exits excludes each independently.
+    vis = OverworldEntityVisibility::All();
+    vis.items = false;
+    vis.exits = false;
+    renderer.set_entity_visibility(vis);
+    EXPECT_GT(render_at(layout, hit_pos), 0);
+    EXPECT_FALSE(has_type(zelda3::GameEntity::EntityType::kItem));
+    EXPECT_FALSE(has_type(zelda3::GameEntity::EntityType::kExit));
+    EXPECT_EQ(renderer.hover_hits().size(), 3u);
+
+    // Stale selected entity is cleared when its type is hidden.
+    auto* item_ptr = &(*overworld.mutable_all_items())[0];
+    renderer.set_entity_visibility(OverworldEntityVisibility::All());
+    renderer.SetSelectedEntity(item_ptr);
+    EXPECT_EQ(renderer.selected_entity(), item_ptr);
+    vis = OverworldEntityVisibility::All();
+    vis.items = false;
+    renderer.set_entity_visibility(vis);
+    EXPECT_EQ(renderer.selected_entity(), nullptr);
+
+    // Hiding every type draws zero geometry and produces no hover/overlap hits.
+    OverworldEntityVisibility none;
+    none.sprites = false;
+    none.items = false;
+    none.entrances = false;
+    none.holes = false;
+    none.exits = false;
+    none.warps = false;
+    renderer.set_entity_visibility(none);
+    EXPECT_EQ(render_at(layout, hit_pos), 0);
+    EXPECT_TRUE(renderer.hover_hits().empty());
+    EXPECT_EQ(renderer.hovered_entity(), nullptr);
+  }
+
+  // Warps toggle stays synced with show_fly_locations().
+  OverworldEntityVisibility warp_off = OverworldEntityVisibility::All();
+  warp_off.warps = false;
+  renderer.set_entity_visibility(warp_off);
+  EXPECT_FALSE(renderer.show_fly_locations());
+  renderer.set_show_fly_locations(true);
+  EXPECT_TRUE(renderer.entity_visibility().warps);
+
+  ImGui::DestroyContext(context);
+}
+
 }  // namespace
 }  // namespace yaze::editor

@@ -20,13 +20,6 @@
 namespace yaze::editor {
 namespace {
 
-bool ItemIdentityMatches(const zelda3::OverworldItem& lhs,
-                         const zelda3::OverworldItem& rhs) {
-  return lhs.id_ == rhs.id_ && lhs.room_map_id_ == rhs.room_map_id_ &&
-         lhs.x_ == rhs.x_ && lhs.y_ == rhs.y_ && lhs.game_x_ == rhs.game_x_ &&
-         lhs.game_y_ == rhs.game_y_ && lhs.bg2_ == rhs.bg2_;
-}
-
 std::string ToLower(std::string value) {
   std::transform(
       value.begin(), value.end(), value.begin(),
@@ -196,7 +189,9 @@ void OverworldItemListPanel::Draw(bool* p_open) {
         std::max(gui::ScaledPx(96.0f),
                  ImGui::CalcTextSize(del_lbl).x + style.FramePadding.x * 2.0f);
     if (ImGui::Button(del_lbl, ImVec2(del_w, 0.0f))) {
-      ow_editor->DeleteSelectedItem();
+      // The filtered indices describe the vector before the erase.
+      if (ow_editor->DeleteSelectedItem())
+        return;
       selected_item = ow_editor->GetSelectedItem();
     }
   }
@@ -218,9 +213,13 @@ void OverworldItemListPanel::Draw(bool* p_open) {
   ImGui::SameLine();
   ImGui::TextDisabled("(?)");
   if (ImGui::IsItemHovered()) {
+    const bool native = rom::IsNativeSpecialOverworldLayout(
+        ow_editor->overworld().resolved_layout().lyra_layout);
     ImGui::SetTooltip(
-        "%s", tr("Shortcuts: Ctrl+D duplicate, arrows nudge, Shift+arrows "
-                 "nudge by 16px"));
+        "%s",
+        native ? tr("Ctrl+D duplicates. Arrows move one 16px item cell.")
+               : tr("Shortcuts: Ctrl+D duplicate, arrows nudge, Shift+arrows "
+                    "nudge by 16px"));
   }
 
   if (ImGui::BeginTable("##OverworldItemListTable", 6,
@@ -260,8 +259,7 @@ void OverworldItemListPanel::Draw(bool* p_open) {
          ++visible_row) {
       const size_t index = filtered_indices[visible_row];
       const auto& item = items->at(index);
-      const bool is_selected =
-          selected_item && ItemIdentityMatches(item, *selected_item);
+      const bool is_selected = selected_item == &item;
 
       ImGui::TableNextRow();
 

@@ -104,7 +104,7 @@ class UserSettings {
     // 5=Last Active (append only)
     int default_editor = 0;
     // When false (default), Overworld starts at 100% (1:1) and Dungeon rooms
-    // start in Auto-Fit instead of inheriting zoom from view_prefs.json.
+    // start in Auto-Fit. Sheets start at up to 2x. Saved zoom is retained.
     bool remember_canvas_zoom = false;
 
     // Main Window Geometry (0 / kWindowPosUndefined = auto-fit centered)

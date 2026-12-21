@@ -4313,6 +4313,234 @@ TEST_F(DungeonWorkbenchResetUiTest,
   EXPECT_EQ(*custom_col, IM_COL32(0x12, 0xAB, 0xCD, 0xFF));
 }
 
+TEST_F(
+    DungeonWorkbenchResetUiTest,
+    GroupedRoomSelectorUsesProjectRoomGroupFallbackBeforeBlocksetAndUnloaded) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  const auto temp_root = MakeTempProjectRoot();
+  const auto planning_dir = temp_root / "Docs" / "Dev" / "Planning";
+  std::error_code ec;
+  std::filesystem::create_directories(planning_dir, ec);
+  ASSERT_FALSE(ec);
+  absl::Cleanup cleanup = [&] {
+    std::error_code rm_ec;
+    std::filesystem::remove_all(temp_root, rm_ec);
+  };
+  {
+    std::ofstream out(planning_dir / "dungeons.json");
+    ASSERT_TRUE(out.is_open());
+    out << R"json({
+  "dungeons": [
+    {"id": "D1", "name": "Test Keep", "rooms": [{"id": "0x00", "name": "Entry Hall"}]}
+  ]
+})json";
+  }
+  project_.name = "RoomGroupFallbackTest";
+  project_.filepath = (temp_root / "room_group_fallback.yaze").string();
+  ASSERT_TRUE(
+      project_.hack_manifest.LoadProjectRegistry(temp_root.string()).ok());
+
+  // Separate project-local room_group data (decimal room ID -> group name).
+  project_.resource_labels[DungeonRoomSelector::kRoomGroupLabelType]["0"] =
+      "Ignored Over Registered Dungeon";
+  project_.resource_labels[DungeonRoomSelector::kRoomGroupLabelType]["1"] =
+      "Harbor Interiors";
+  project_.resource_labels[DungeonRoomSelector::kRoomGroupLabelType]["2"] =
+      "Caves & Shrines";
+  project_.resource_labels[DungeonRoomSelector::kRoomGroupLabelType]["3"] =
+      "   ";
+
+  // Preserve user edits on both rooms and room_group categories.
+  dungeon_project_labels::SetRoomLabel(&project_, 1, "Dock Warehouse");
+  dungeon_project_labels::SetGroupColorOverride(
+      &project_, "room_group:Harbor Interiors",
+      IM_COL32(0x33, 0x99, 0xCC, 0xFF));
+
+  DungeonRoomSelector selector(&rom);
+  selector.SetProject(&project_);
+  DungeonRoomStore rooms(&rom);
+  rooms[0].SetLoaded(true);
+  rooms[0].SetBlockset(0);
+  rooms[1].SetLoaded(true);
+  rooms[1].SetBlockset(1);
+  // Room 2 remains unloaded initially to verify fallback runs before Unloaded.
+  rooms[3].SetLoaded(true);
+  rooms[3].SetBlockset(2);
+  selector.set_rooms(&rooms);
+
+  int selected_room = -1;
+  selector.SetRoomSelectedCallback([&](int id) { selected_room = id; });
+
+  auto draw_selector = [&] {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(320, 480), ImGuiCond_Always);
+    ImGui::Begin("RoomGroupSelectorHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings);
+    ImGui::LogToBuffer();
+    ImGui::GetCurrentContext()->LogDepthToExpand = 0;
+    selector.DrawRoomBrowser(RoomSelectionIntent::kFocusInWorkbench);
+    const std::string log = ImGui::GetCurrentContext()->LogBuffer.c_str();
+    ImGui::LogFinish();
+    ImGui::End();
+    ImGui::Render();
+    return log;
+  };
+
+  // Precedence & stable tier ordering:
+  // Registered dungeon -> project room_group (sorted) -> blockset -> Unloaded.
+  const std::string initial_log = draw_selector();
+  const size_t pos_dungeon = initial_log.find("D1 Test Keep");
+  const size_t pos_caves = initial_log.find("Caves & Shrines");
+  const size_t pos_harbor = initial_log.find("Harbor Interiors");
+  const size_t pos_desert = initial_log.find("Desert Palace");
+  const size_t pos_unloaded = initial_log.find("Unloaded");
+  ASSERT_NE(pos_dungeon, std::string::npos);
+  ASSERT_NE(pos_caves, std::string::npos);
+  ASSERT_NE(pos_harbor, std::string::npos);
+  ASSERT_NE(pos_desert, std::string::npos);
+  ASSERT_NE(pos_unloaded, std::string::npos);
+  EXPECT_LT(pos_dungeon, pos_caves);
+  EXPECT_LT(pos_caves, pos_harbor);
+  EXPECT_LT(pos_harbor, pos_desert);
+  EXPECT_LT(pos_desert, pos_unloaded);
+  EXPECT_EQ(initial_log.find("Ignored Over Registered Dungeon"),
+            std::string::npos);
+  EXPECT_EQ(initial_log.find("Eastern Palace"), std::string::npos);
+
+  // Gameplay blockset values are never modified by grouping.
+  EXPECT_EQ(rooms[1].blockset(), 1);
+  EXPECT_EQ(rooms[3].blockset(), 2);
+
+  // Search by room_group name matches both loaded and unloaded rooms and keeps
+  // room IDs selectable.
+  // The built-in name for $124 also contains Caves. Search the full group.
+  selector.SetRoomFilterForTesting("Caves & Shrines");
+  draw_selector();
+  EXPECT_EQ(DungeonRoomSelectorTestPeer::FilteredRoomIndices(selector),
+            (std::vector<int>{2}));
+
+  selector.SetRoomFilterForTesting("Harbor");
+  selector.set_current_room_id(1);
+  const std::string harbor_log = draw_selector();
+  EXPECT_EQ(DungeonRoomSelectorTestPeer::FilteredRoomIndices(selector),
+            (std::vector<int>{1}));
+  EXPECT_NE(harbor_log.find("Dock Warehouse"), std::string::npos);
+  const auto room_row = Find("room_001");
+  ASSERT_TRUE(room_row.has_value());
+  ASSERT_TRUE(room_row->visible);
+  auto& io = ImGui::GetIO();
+  io.AddMousePosEvent((room_row->bounds.min_x + room_row->bounds.max_x) * 0.5f,
+                      (room_row->bounds.min_y + room_row->bounds.max_y) * 0.5f);
+  draw_selector();
+  io.AddMouseButtonEvent(0, true);
+  draw_selector();
+  io.AddMouseButtonEvent(0, false);
+  draw_selector();
+  EXPECT_EQ(selected_room, 1);
+
+  // Search by hex room ID still matches directly.
+  selector.SetRoomFilterForTesting("002");
+  draw_selector();
+  EXPECT_EQ(DungeonRoomSelectorTestPeer::FilteredRoomIndices(selector),
+            (std::vector<int>{2}));
+
+  // Loading room 2 with a different blockset keeps ordering and grouping
+  // stable.
+  selector.SetRoomFilterForTesting("");
+  rooms[2].SetLoaded(true);
+  rooms[2].SetBlockset(4);
+  const std::string loaded_log = draw_selector();
+  EXPECT_LT(loaded_log.find("Caves & Shrines"),
+            loaded_log.find("Harbor Interiors"));
+  EXPECT_EQ(loaded_log.find("Agahnim's Tower"), std::string::npos);
+  EXPECT_EQ(rooms[2].blockset(), 4);
+
+  // Mutating room_group or user group rename invalidates caches automatically.
+  const size_t rebuilds_before =
+      selector.room_label_cache_rebuilds_for_testing();
+  dungeon_project_labels::SetDungeonGroupLabel(
+      &project_, "room_group:Harbor Interiors", "Port District");
+  const std::string renamed_log = draw_selector();
+  EXPECT_GT(selector.room_label_cache_rebuilds_for_testing(), rebuilds_before);
+  EXPECT_NE(renamed_log.find("Port District"), std::string::npos);
+
+  selector.SetRoomFilterForTesting("Port District");
+  draw_selector();
+  EXPECT_EQ(DungeonRoomSelectorTestPeer::FilteredRoomIndices(selector),
+            (std::vector<int>{1}));
+
+  const size_t rebuilds_before_group_edit =
+      selector.room_label_cache_rebuilds_for_testing();
+  project_.resource_labels[DungeonRoomSelector::kRoomGroupLabelType]["2"] =
+      "Updated Shrines";
+  selector.SetRoomFilterForTesting("Updated Shrines");
+  const std::string updated_group_log = draw_selector();
+  EXPECT_GT(selector.room_label_cache_rebuilds_for_testing(),
+            rebuilds_before_group_edit);
+  EXPECT_EQ(DungeonRoomSelectorTestPeer::FilteredRoomIndices(selector),
+            (std::vector<int>{2}));
+  EXPECT_NE(updated_group_log.find("Updated Shrines"), std::string::npos);
+}
+
+TEST_F(
+    DungeonWorkbenchResetUiTest,
+    GroupedRoomSelectorStaysVanillaWithoutProjectRoomGroupAndIsProjectLocal) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+
+  // Pollute process-global resource labels to ensure lookup stays strictly
+  // project-local.
+  zelda3::ResourceLabelProvider::ProjectLabels foreign_global_labels;
+  foreign_global_labels[DungeonRoomSelector::kRoomGroupLabelType]["1"] =
+      "Foreign Global Group";
+  zelda3::GetResourceLabels().SetProjectLabels(&foreign_global_labels);
+  absl::Cleanup restore_global = [] {
+    zelda3::GetResourceLabels().SetProjectLabels(nullptr);
+  };
+
+  DungeonRoomSelector selector(&rom);
+  DungeonRoomStore rooms(&rom);
+  rooms[1].SetLoaded(true);
+  rooms[1].SetBlockset(1);
+  selector.set_rooms(&rooms);
+
+  auto draw_selector = [&] {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(320, 480), ImGuiCond_Always);
+    ImGui::Begin("VanillaRoomGroupHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings);
+    ImGui::LogToBuffer();
+    ImGui::GetCurrentContext()->LogDepthToExpand = 0;
+    selector.DrawRoomBrowser(RoomSelectionIntent::kFocusInWorkbench);
+    const std::string log = ImGui::GetCurrentContext()->LogBuffer.c_str();
+    ImGui::LogFinish();
+    ImGui::End();
+    ImGui::Render();
+    return log;
+  };
+
+  // Without a project, selector uses vanilla blockset and Unloaded groups.
+  const std::string vanilla_log = draw_selector();
+  EXPECT_NE(vanilla_log.find("Eastern Palace"), std::string::npos);
+  EXPECT_NE(vanilla_log.find("Unloaded"), std::string::npos);
+  EXPECT_EQ(vanilla_log.find("Foreign Global Group"), std::string::npos);
+
+  // With a project that has no room_group entries, behavior remains vanilla and
+  // isolated from global labels.
+  project_.name = "VanillaFallbackProject";
+  project_.filepath = "/tmp/vanilla_fallback_project.yaze";
+  selector.SetProject(&project_);
+  const std::string project_log = draw_selector();
+  EXPECT_NE(project_log.find("Eastern Palace"), std::string::npos);
+  EXPECT_NE(project_log.find("Unloaded"), std::string::npos);
+  EXPECT_EQ(project_log.find("Foreign Global Group"), std::string::npos);
+}
+
 namespace {
 
 void SeedMinimalDungeonRomAndGameData(Rom& rom, zelda3::GameData& game_data) {
@@ -4765,6 +4993,319 @@ TEST_F(DungeonWorkbenchResetUiTest,
   Click("modular_windows_tool");
   EXPECT_EQ(modular_room_requested, room_id_);
   content_.FocusRoomInspector();
+}
+
+// Sprite picker replacement rules. The fake checker reports that $10 writes
+// over $20's graphics slot whenever both load in the same room.
+sprite_roster::Checker TwoActorConflictChecker() {
+  return [](const std::set<int>& actors) -> sprite_roster::CheckResult {
+    std::vector<sprite_roster::ArtConflict> out;
+    if (actors.count(0x10) && actors.count(0x20))
+      out.push_back({0x10, 0x20, 1, "Writer", "Reader", ""});
+    return out;
+  };
+}
+
+TEST(DungeonSpriteReplacementTest, ProspectiveRosterRemovesOnlyOutgoing) {
+  const std::vector<int> roster = {0x10, 0x20, 0x10, sprite_roster::kNoActor};
+  EXPECT_EQ(sprite_roster::ProspectiveRoster(roster, 0, 0x30),
+            (std::vector<int>{0x20, 0x10, sprite_roster::kNoActor, 0x30}));
+  EXPECT_EQ(
+      sprite_roster::ProspectiveRoster(roster, std::nullopt, 0x30),
+      (std::vector<int>{0x10, 0x20, 0x10, sprite_roster::kNoActor, 0x30}));
+  EXPECT_EQ(sprite_roster::ActorSet(roster), (std::set<int>{0x10, 0x20}));
+}
+
+TEST(DungeonSpriteReplacementTest, ConflictGoneWhenSoleActorReplaced) {
+  const std::vector<int> roster = {0x10, 0x20};
+  const auto checker = TwoActorConflictChecker();
+  // Control: the room already has the conflict.
+  ASSERT_FALSE(checker(sprite_roster::ActorSet(roster))->empty());
+  const auto replaced = sprite_roster::EvaluateFit(roster, 0, 0x30, checker);
+  EXPECT_EQ(replaced.fit, sprite_roster::Fit::kCompatible);
+  EXPECT_TRUE(replaced.room_conflicts.empty());
+}
+
+TEST(DungeonSpriteReplacementTest, ConflictRetainedWhenAnotherRemains) {
+  const std::vector<int> roster = {0x10, 0x10, 0x20};
+  const auto replaced =
+      sprite_roster::EvaluateFit(roster, 0, 0x30, TwoActorConflictChecker());
+  // The candidate itself is fine, but the room still has the duplicate $10.
+  EXPECT_EQ(replaced.fit, sprite_roster::Fit::kCompatible);
+  EXPECT_EQ(replaced.room_conflicts.size(), 1u);
+}
+
+TEST(DungeonSpriteReplacementTest, AppendStillBlockedAndReplaceNotBlocked) {
+  const std::vector<int> roster = {0x10};
+  const auto checker = TwoActorConflictChecker();
+  const auto appended =
+      sprite_roster::EvaluateFit(roster, std::nullopt, 0x20, checker);
+  EXPECT_EQ(appended.fit, sprite_roster::Fit::kIncompatible);
+  ASSERT_EQ(appended.candidate_conflicts.size(), 1u);
+  EXPECT_EQ(appended.candidate_conflicts[0].reader, 0x20);
+  // Replacing the only $10 with $20 leaves nothing to overwrite it.
+  EXPECT_EQ(sprite_roster::EvaluateFit(roster, 0, 0x20, checker).fit,
+            sprite_roster::Fit::kCompatible);
+}
+
+TEST(DungeonSpriteReplacementTest,
+     ReplaceAndAppendJudgeTheSameRosterDifferently) {
+  // Selected placement 1 is the sole $10 next to $20. Replacing it with $30
+  // clears the clash; appending $30 keeps it. A picker that judged the
+  // immediate replacement as an append would warn about a conflict the edit
+  // removes.
+  const std::vector<int> roster = {0x20, 0x10};
+  const auto checker = TwoActorConflictChecker();
+  const auto replaced = sprite_roster::EvaluateFit(roster, 1, 0x30, checker);
+  const auto appended =
+      sprite_roster::EvaluateFit(roster, std::nullopt, 0x30, checker);
+  EXPECT_TRUE(replaced.room_conflicts.empty());
+  EXPECT_FALSE(appended.room_conflicts.empty());
+  // Both questions are answered from separate actor sets, so one batch must
+  // carry both keys.
+  EXPECT_NE(sprite_roster::ActorSetKey(sprite_roster::ActorSet(
+                sprite_roster::ProspectiveRoster(roster, 1, 0x30))),
+            sprite_roster::ActorSetKey(sprite_roster::ActorSet(
+                sprite_roster::ProspectiveRoster(roster, std::nullopt, 0x30))));
+}
+
+TEST(DungeonSpriteReplacementTest, PendingAnswerIsUnknownNeverCompatible) {
+  const sprite_roster::Checker pending =
+      [](const std::set<int>&) -> sprite_roster::CheckResult {
+    return absl::UnavailableError("Checking sprite artwork...");
+  };
+  const auto fit = sprite_roster::EvaluateFit({0x10, 0x20}, 0, 0x30, pending);
+  EXPECT_EQ(fit.fit, sprite_roster::Fit::kUnknown);
+  EXPECT_TRUE(fit.room_conflicts.empty());
+}
+
+TEST(DungeonSpriteReplacementTest, OverlordsAreNotActors) {
+  const std::vector<int> roster = {sprite_roster::kNoActor, 0x20};
+  const auto result = sprite_roster::EvaluateFit(roster, std::nullopt, 0x10,
+                                                 TwoActorConflictChecker());
+  EXPECT_EQ(result.fit, sprite_roster::Fit::kIncompatible);
+}
+
+TEST(DungeonSpriteReplacementTest, CheckerFailureIsUnknownNotCompatible) {
+  const sprite_roster::Checker failing =
+      [](const std::set<int>&) -> sprite_roster::CheckResult {
+    return absl::UnavailableError("no checker");
+  };
+  const auto result = sprite_roster::EvaluateFit({0x10}, 0, 0x30, failing);
+  EXPECT_EQ(result.fit, sprite_roster::Fit::kUnknown);
+  EXPECT_EQ(result.reason, "no checker");
+  EXPECT_TRUE(result.candidate_conflicts.empty());
+}
+
+TEST(DungeonSpriteReplacementTest, ActorSetKeyIsOrderIndependent) {
+  EXPECT_EQ(sprite_roster::ActorSetKey({0x20, 0x0a}), "0a,20");
+  EXPECT_EQ(sprite_roster::ActorSetKey({}), "");
+}
+
+TEST(DungeonSpriteReplacementTest, ReplacementKeepsCompatibleParameters) {
+  const auto kept =
+      sprite_roster::CarryReplacementParams(12, 34, 1, 3, 2, false, 0x40);
+  EXPECT_EQ(kept.x, 12);
+  EXPECT_EQ(kept.y, 34);
+  EXPECT_EQ(kept.layer, 1);
+  EXPECT_EQ(kept.subtype, 3);
+  EXPECT_EQ(kept.key_drop, 2);
+  // An overlord's subtype marker is not an ordinary sprite's subtype.
+  EXPECT_EQ(
+      sprite_roster::CarryReplacementParams(1, 2, 0, 7, 0, true, 0x40).subtype,
+      0);
+  // Subtype 7 on a low id would turn the new sprite into an overlord.
+  EXPECT_EQ(
+      sprite_roster::CarryReplacementParams(1, 2, 0, 7, 0, false, 0x05).subtype,
+      0);
+  EXPECT_EQ(
+      sprite_roster::CarryReplacementParams(1, 2, 0, 7, 0, false, 0x40).subtype,
+      7);
+}
+
+TEST(DungeonSpriteReplacementTest, DroppedSubtypeIsFlaggedNotSilent) {
+  // Carried subtype: nothing lost, key drop kept.
+  const auto ok =
+      sprite_roster::CarryReplacementParams(1, 2, 0, 3, 2, false, 0x40);
+  EXPECT_FALSE(ok.subtype_lost);
+  EXPECT_EQ(ok.key_drop, 2);
+  // Non-zero subtype that cannot be kept must be flagged so it is refused.
+  EXPECT_TRUE(sprite_roster::CarryReplacementParams(1, 2, 0, 7, 1, false, 0x05)
+                  .subtype_lost);
+  EXPECT_TRUE(sprite_roster::CarryReplacementParams(1, 2, 0, 5, 0, true, 0x40)
+                  .subtype_lost);
+  // A zero subtype loses nothing, even when it is reset.
+  EXPECT_FALSE(sprite_roster::CarryReplacementParams(1, 2, 0, 0, 0, true, 0x40)
+                   .subtype_lost);
+}
+
+// ---- Castle guard job confirmation (held until explicit Confirm). ----
+using castle_guard::Actor;
+
+TEST(DungeonGuardConfirmationTest, LegacyUpperReplacementIsHeldWithDelta) {
+  const std::array<Actor, 2> roster{{{0x41, 0, 15, 6, 0}, {0x41, 0, 8, 22, 0}}};
+  const Actor next{0x43, 0, 15, 6, 0};
+  const auto hold = sprite_roster::GuardConfirmationFor(0x64, roster, 0, &next);
+  ASSERT_TRUE(hold.has_value());
+  ASSERT_EQ(hold->lines.size(), 1u);
+  EXPECT_EQ(hold->lines[0], "Guard at (15, 6): Upper patrol -> No patrol");
+  EXPECT_EQ(hold->new_id, 0x43);
+}
+
+TEST(DungeonGuardConfirmationTest, Tag13IsHeldBothDirections) {
+  const std::array<Actor, 1> upper{{{0x41, 0x13, 14, 8, 0}}};
+  const Actor red{0x43, 0x13, 14, 8, 0};
+  const auto up = sprite_roster::GuardConfirmationFor(0x64, upper, 0, &red);
+  ASSERT_TRUE(up.has_value());
+  EXPECT_EQ(up->lines[0], "Guard at (14, 8): Upper patrol -> Warden");
+  const std::array<Actor, 1> warden{{red}};
+  const Actor blue{0x41, 0x13, 14, 8, 0};
+  const auto down = sprite_roster::GuardConfirmationFor(0x64, warden, 0, &blue);
+  ASSERT_TRUE(down.has_value());
+  EXPECT_EQ(down->lines[0], "Guard at (14, 8): Warden -> Upper patrol");
+}
+
+TEST(DungeonGuardConfirmationTest, Room14aDeletionNamesSurvivingSlots) {
+  const std::array<Actor, 3> roster{
+      {{0x41, 0, 16, 20, 0}, {0x42, 0, 23, 18, 0}, {0x41, 0, 19, 8, 0}}};
+  const auto hold =
+      sprite_roster::GuardConfirmationFor(0x14a, roster, 0, nullptr);
+  ASSERT_TRUE(hold.has_value());
+  EXPECT_EQ(hold->new_id, -1);
+  ASSERT_EQ(hold->lines.size(), 2u);
+  EXPECT_NE(hold->lines[0].find("facing south"), std::string::npos);
+  EXPECT_NE(hold->lines[1].find("facing west"), std::string::npos);
+  // Deleting the last slot leaves every survivor as it was: no hold.
+  EXPECT_FALSE(sprite_roster::GuardConfirmationFor(0x14a, roster, 2, nullptr));
+}
+
+TEST(DungeonGuardConfirmationTest, OrdinaryEditsAreNotHeld) {
+  const std::array<Actor, 2> roster{{{0x20, 0, 5, 5, 0}, {0x41, 0, 15, 6, 0}}};
+  const Actor next{0x21, 0, 5, 5, 0};
+  EXPECT_FALSE(sprite_roster::GuardConfirmationFor(0x64, roster, 0, &next));
+  EXPECT_FALSE(sprite_roster::GuardConfirmationFor(0x64, roster, 0, nullptr));
+  // Other rooms never consult the Castle rules.
+  const Actor red{0x43, 0, 15, 6, 0};
+  EXPECT_FALSE(sprite_roster::GuardConfirmationFor(0x63, roster, 1, &red));
+  // Same-ID move through the normal path is not a replacement at all.
+  const Actor same{0x41, 0, 15, 6, 0};
+  EXPECT_FALSE(sprite_roster::GuardConfirmationFor(0x64, roster, 1, &same));
+}
+
+TEST(DungeonGuardConfirmationTest, StaleProposalIsDetectedNotApplied) {
+  std::array<Actor, 3> roster{
+      {{0x41, 0, 16, 20, 0}, {0x42, 0, 23, 18, 0}, {0x41, 0, 19, 8, 0}}};
+  const auto hold =
+      sprite_roster::GuardConfirmationFor(0x14a, roster, 0, nullptr);
+  ASSERT_TRUE(hold.has_value());
+  EXPECT_FALSE(sprite_roster::GuardConfirmationStale(*hold, 0x14a, roster));
+  auto moved = roster;
+  moved[2].x++;  // another edit landed while the proposal waited
+  EXPECT_TRUE(sprite_roster::GuardConfirmationStale(*hold, 0x14a, moved));
+  EXPECT_TRUE(sprite_roster::GuardConfirmationStale(*hold, 0x64, roster));
+  const std::array<Actor, 2> shorter{{roster[0], roster[1]}};
+  EXPECT_TRUE(sprite_roster::GuardConfirmationStale(*hold, 0x14a, shorter));
+}
+
+TEST_F(DungeonWorkbenchResetUiTest,
+       SelectedCustomObjectExposesNativeEditTilesActionAndRetainsUndo) {
+  const auto nonce =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto temp_dir =
+      std::filesystem::temp_directory_path() /
+      ("yaze_workbench_custom_object_" + std::to_string(nonce));
+  std::filesystem::create_directories(temp_dir);
+  absl::Cleanup remove_temp = [&] {
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+  };
+  const std::vector<uint8_t> kValidPayload = {
+      0x01, 0x00,  // count=1, jump=0
+      0x10, 0x28,  // tile word
+      0x00, 0x00,
+  };
+  for (const char* filename : {"track_00.bin", "track_01.bin"}) {
+    std::ofstream out(temp_dir / filename, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(kValidPayload.data()),
+              static_cast<std::streamsize>(kValidPayload.size()));
+    ASSERT_TRUE(out.good());
+  }
+
+  core::FeatureFlags::get().kEnableCustomObjects = true;
+  zelda3::CustomObjectManager::Get().Initialize(temp_dir.string());
+  zelda3::CustomObjectManager::Get().SetObjectFileMap(
+      {{0x31, {"track_00.bin", "track_01.bin"}}});
+  rooms_[0].GetTileObjects().clear();
+  rooms_[0].GetTileObjects().push_back(zelda3::RoomObject(0x31, 8, 9, 0, 0));
+  rooms_[0].GetTileObjects().push_back(zelda3::RoomObject(0xF99, 12, 12, 0, 0));
+  viewer_.object_interaction().SetSelectedObjects({0});
+
+  auto draw_actions = [&](size_t index) {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(320, 420), ImGuiCond_Always);
+    ImGui::Begin("SelectedCustomObjectActionsHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings);
+    DungeonWorkbenchContentTestPeer::DrawSelectedObjectActions(content_,
+                                                               viewer_, index);
+    ImGui::End();
+    ImGui::Render();
+  };
+
+  // Without a native callback, no fake edit button is shown.
+  draw_actions(0);
+  draw_actions(0);
+  EXPECT_FALSE(Find("edit_object_tiles").has_value());
+
+  // With the native callback wired, selecting an active custom object exposes
+  // Edit Tile Layout and routes straight to the native callback.
+  int edit_calls = 0;
+  int edited_room = -1;
+  int16_t edited_id = -1;
+  uint8_t edited_size = 0xFF;
+  content_.SetEditObjectTilesCallback(
+      [&](int room_id, const zelda3::RoomObject& obj) {
+        ++edit_calls;
+        edited_room = room_id;
+        edited_id = obj.id_;
+        edited_size = obj.size_;
+        return absl::OkStatus();
+      });
+
+  draw_actions(0);
+  draw_actions(0);
+  const auto edit_btn = Find("edit_object_tiles");
+  ASSERT_TRUE(edit_btn.has_value());
+  EXPECT_TRUE(edit_btn->visible);
+  EXPECT_TRUE(edit_btn->enabled);
+
+  auto& io = ImGui::GetIO();
+  io.AddMousePosEvent((edit_btn->bounds.min_x + edit_btn->bounds.max_x) * 0.5f,
+                      (edit_btn->bounds.min_y + edit_btn->bounds.max_y) * 0.5f);
+  draw_actions(0);
+  io.AddMouseButtonEvent(0, true);
+  draw_actions(0);
+  io.AddMouseButtonEvent(0, false);
+  draw_actions(0);
+
+  EXPECT_EQ(edit_calls, 1);
+  EXPECT_EQ(edited_room, 0);
+  EXPECT_EQ(edited_id, 0x31);
+  EXPECT_EQ(edited_size, 0);
+
+  // Non-editable objects (neither custom override nor editable standard shape)
+  // do not show a fake Edit Tiles button.
+  draw_actions(1);
+  draw_actions(1);
+  EXPECT_FALSE(Find("edit_object_tiles").has_value());
+
+  // Existing room-level undo/mutation path remains intact for custom objects.
+  int mutations = 0;
+  viewer_.object_interaction().SetMutationCallback([&] { ++mutations; });
+  EXPECT_TRUE(viewer_.object_interaction().SetObjectSize(0, 1));
+  EXPECT_EQ(rooms_[0].GetTileObjects()[0].size_, 1);
+  EXPECT_GT(mutations, 0);
 }
 
 }  // namespace

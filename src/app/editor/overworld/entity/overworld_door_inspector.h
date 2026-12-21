@@ -23,8 +23,8 @@ class OverworldEditor;
 class OverworldDoorInspector {
  public:
   void Draw(OverworldEditor& editor);
-  void DrawOpenDoor(OverworldEditor& editor,
-                    zelda3::ExitDoorOverlayStyle style);
+  void DrawDoorComparison(OverworldEditor& editor,
+                          const zelda3::ExitDoorOverlayGeometry& door);
 
  private:
   void SyncRomState(OverworldEditor& editor);
@@ -32,9 +32,9 @@ class OverworldDoorInspector {
   void DrawTriggerScannerTab(OverworldEditor& editor);
   void DrawAnimationEditorTab(OverworldEditor& editor);
   void DrawValidDoorTypesTab(OverworldEditor& editor);
-  void DrawTile16GridPreview(OverworldEditor& editor,
-                             const uint16_t* tile16_ids, int count,
-                             bool is_2x1);
+  uint8_t DrawTile16GridPreview(
+      OverworldEditor& editor, const uint16_t* tile16_ids, int count,
+      bool is_2x1, const zelda3::ExitDoorOverlayGeometry* door = nullptr);
 
   const Rom* inspected_rom_ = nullptr;
   const uint8_t* inspected_rom_data_ = nullptr;

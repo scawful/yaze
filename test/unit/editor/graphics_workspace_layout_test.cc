@@ -688,17 +688,18 @@ TEST_F(GraphicsWorkspaceLayoutTest,
   Click("Details", frame);
   EXPECT_NE(ActiveChild("##SheetDetails"), nullptr);
   EXPECT_EQ(ActiveChild("##SheetGridChild"), nullptr);
-  // Peer PNG/Catalog tabs are retired; both live under Details.
+  // Outside artwork has a separate space. PNG transfer remains in Details.
   EXPECT_FALSE(FindWidget("PNG"));
-  Click("Catalog", frame);
+  Click("Art Catalog", frame);
   EXPECT_NE(ActiveChild("##CatalogTileTransfer"), nullptr);
+  Click("Details", frame);
   Click("PNG export and import", frame);
   EXPECT_NE(ActiveChild("##SheetTransfer"), nullptr);
-  Click("Sheets", frame);
+  Click("Graphics", frame);
   Click("Sheet filters", frame);
   EXPECT_TRUE(ImGui::IsPopupOpen("Sheet filters", ImGuiPopupFlags_AnyPopupId));
 
-  // On wider docks, ROM sheets display comfortably at 3.0x default scale (>= 384px).
+  // Opening a wider dock must not inflate an untouched 2x sheet.
   const auto wide_frame = [&] {
     Frame([&] { EXPECT_TRUE(browser.Update().ok()); }, 760);
   };
@@ -706,8 +707,9 @@ TEST_F(GraphicsWorkspaceLayoutTest,
   wide_frame();
   auto* wide_thumb = ActiveChild("/##Sheet00");
   ASSERT_NE(wide_thumb, nullptr);
-  EXPECT_GE(wide_thumb->Size.x, 384.0f);
-  EXPECT_GE(wide_thumb->Size.y, 100.0f);
+  EXPECT_GE(wide_thumb->Size.x, 256.0f);
+  EXPECT_LT(wide_thumb->Size.x, 384.0f);
+  EXPECT_GE(wide_thumb->Size.y, 64.0f);
 }
 
 TEST_F(GraphicsWorkspaceLayoutTest,
@@ -2057,6 +2059,13 @@ TEST_F(GraphicsWorkspaceLayoutTest,
   };
   frame();
   frame();
+  Click("Link forms", frame);
+  EXPECT_TRUE(FindWidget("Custom asset hero_form").has_value());
+  EXPECT_FALSE(FindWidget("Custom asset dungeon_relic").has_value());
+  Click("Custom sprites", frame);
+  EXPECT_TRUE(FindWidget("Custom asset hero_form").has_value());
+  Click("Outfits", frame);
+  EXPECT_FALSE(FindWidget("Custom asset hero_form").has_value());
   Click("Custom Sheets", frame);
   ASSERT_NE(ActiveChild("##CustomSheetsTab"), nullptr);
   ASSERT_TRUE(browser.custom_manifest().has_value());
@@ -2760,6 +2769,76 @@ TEST_F(GraphicsWorkspaceLayoutTest,
   Frame([&] { editor.DrawWorkbench(); }, 1280.0f);
   EXPECT_EQ(context_->StyleVarStack.Size, style_before);
   EXPECT_EQ(context_->ColorStack.Size, color_before);
+}
+
+TEST(SheetPreviewRowTest, PackedRowsDoNotShiftAcrossHalvesOrRows) {
+  auto data = std::make_unique<zelda3::GameData>();
+  std::vector<uint16_t> words;
+  for (uint16_t i = 1; i <= 90; ++i)
+    words.push_back(i);
+  for (const char* group : {"global_sprites", "dungeon_main"}) {
+    auto* palettes = data->palette_groups.get_group(group);
+    ASSERT_NE(palettes, nullptr);
+    palettes->AddPalette(gfx::SnesPalette(words));
+    GraphicsPaletteSelection choice;
+    choice.group = group;
+    choice.palette = static_cast<int>(palettes->size()) - 1;
+    for (int row = 0; row < 6; ++row) {
+      choice.row = row;
+      for (int half : {0, 8}) {
+        choice.half_offset = half;
+        auto preview = ResolveGraphicsPreviewPalette(*data, choice);
+        ASSERT_TRUE(preview.ok()) << preview.status();
+        EXPECT_EQ(preview->row_count, 6);
+        ASSERT_EQ(preview->colors.size(), 8u);
+        EXPECT_TRUE(preview->colors[0].is_transparent());
+        for (int i = 1; i <= 7; ++i)
+          EXPECT_EQ(preview->colors[i].snes(), row * 15 + half + i);
+      }
+    }
+    choice.row = 6;
+    EXPECT_FALSE(ResolveGraphicsPreviewPalette(*data, choice).ok());
+  }
+}
+
+TEST(SheetPreviewRowTest, FileAndInlineColorsPreserveTransparentSlot) {
+  auto data = std::make_unique<zelda3::GameData>();
+  const auto path = std::filesystem::path(testing::TempDir()) /
+                    absl::StrFormat("yaze-preview-%p.pal", data.get());
+  absl::Cleanup cleanup = [&] {
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+  };
+  std::vector<uint16_t> words;
+  {
+    std::ofstream out(path, std::ios::binary);
+    for (int i = 0; i < 16; ++i) {
+      words.push_back(100 + i);
+      out.put(static_cast<char>(words.back()));
+      out.put(0);
+    }
+    ASSERT_TRUE(out.good());
+  }
+  GraphicsPaletteSelection choice;
+  choice.pal_file = path.string();
+  for (int count : {0, 16, 8}) {
+    if (count) {
+      words.resize(count);
+      choice.custom_palette = gfx::SnesPalette(words);
+    }
+    auto info = InspectGraphicsPreviewPaletteLayout(*data, choice);
+    ASSERT_TRUE(info.ok()) << info.status();
+    EXPECT_EQ(info->row_count, 1);
+    EXPECT_EQ(info->supports_half_offset, count != 8);
+    for (int half : {0, 8}) {
+      choice.half_offset = half;
+      auto preview = ResolveGraphicsPreviewPalette(*data, choice);
+      ASSERT_TRUE(preview.ok()) << preview.status();
+      EXPECT_TRUE(preview->colors[0].is_transparent());
+      for (int i = 1; i <= 7; ++i)
+        EXPECT_EQ(preview->colors[i].snes(), 100 + (count == 8 ? 0 : half) + i);
+    }
+  }
 }
 
 }  // namespace

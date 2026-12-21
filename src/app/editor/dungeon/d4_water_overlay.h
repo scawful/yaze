@@ -11,6 +11,13 @@ class Room;
 namespace yaze::editor {
 class DungeonCanvasViewer;
 
+namespace d4_water {
+struct Sluice;
+}
+
+// The control rechecks the compiler source before issuing the move.
+bool AlignFixedSluice(DungeonCanvasViewer& viewer,
+                      const d4_water::Sluice& expected);
 void DrawWaterPreviewControls(DungeonCanvasViewer& viewer);
 void DrawWaterPreviewOverlay(DungeonCanvasViewer& viewer,
                              const gui::CanvasRuntime& rt,

@@ -757,14 +757,46 @@ absl::Status DungeonEditorV2::ValidateSaveScope(int only_room,
     collision |= room.custom_collision_dirty();
     water_fill |= room.water_fill_dirty();
   });
-  // OOSR v2 split rooms (0x140..0x14F) have a verified header writer only.
-  // Object/door relocation, sprites and the room-keyed tables still assume
-  // the contiguous 0x000..0x13F layout, so refuse those edits before any byte
-  // is written. Expanded-room objects can be placed through the Room Matrix.
+  // For split rooms, admit position edits to an existing sprite roster.
+  // Keep allocation, shared streams and write fences with the native writer.
   if (rom_) {
     const auto split_layout = zelda3::ResolveDungeonRoomLayout(rom_->vector());
     if (split_layout.ok() && split_layout->has_v2_tables()) {
       std::vector<std::string> blocked;
+      const auto position_edit = [&](int id, const zelda3::Room& room) {
+        if (!room.IsLoaded() || !room.AreSpritesLoaded() ||
+            room.rom() != rom_ || room.id() != id || room.header_dirty() ||
+            !zelda3::CheckSplitRoomAuthoringRom(*rom_).ok())
+          return false;
+        const auto view = zelda3::Oosr2RoomInspection::Open(rom_->vector());
+        if (!view.ok())
+          return false;
+        const auto row = view->Read(id);
+        if (!row.ok() || !row->staged)
+          return false;
+        const auto source = zelda3::ReadDungeonSpriteStream(*rom_, id);
+        if (!source.ok())
+          return false;
+        const auto& before = source->encoded_stream;  // Includes room byte.
+        const auto after = room.EncodeSprites();      // Payload and terminator.
+        if (after.empty() || after.size() != room.GetSprites().size() * 3 + 1 ||
+            before.size() != after.size() + 1 || after.back() != 0xFF ||
+            before.back() != 0xFF)
+          return false;
+        for (size_t i = 0; i + 2 < after.size(); i += 3) {
+          const auto& actor = room.GetSprites()[i / 3];
+          if (static_cast<unsigned>(actor.x()) > 31 ||
+              static_cast<unsigned>(actor.y()) > 31 || actor.id() == 0xE4)
+            return false;
+          // Only the five low coordinate bits may change. Reject a new
+          // terminator and leave hidden key-drop records unsupported.
+          if (after[i] == 0xFF || ((before[i + 1] ^ after[i]) & 0xE0) ||
+              ((before[i + 2] ^ after[i + 1]) & 0xE0) ||
+              before[i + 3] != after[i + 2])
+            return false;
+        }
+        return true;
+      };
       rooms_.ForEachMaterialized([&](int id, const zelda3::Room& room) {
         if ((only_room >= 0 && only_room != id) ||
             !split_layout->uses_v2_tables(id))
@@ -786,6 +818,9 @@ absl::Status DungeonEditorV2::ValidateSaveScope(int only_room,
           kinds.emplace_back("collision");
         if (room.water_fill_dirty())
           kinds.emplace_back("water fill");
+        if (room.sprites_dirty() && kinds.size() == 1 &&
+            position_edit(id, room))
+          return;
         if (!kinds.empty())
           blocked.push_back(
               absl::StrFormat("$%03X (%s)", id, absl::StrJoin(kinds, ", ")));

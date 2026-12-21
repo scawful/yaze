@@ -117,6 +117,42 @@ TEST(OverworldTile16RefsTest, AsmImmediatesUseTheLastLabel) {
               ElementsAre(0x123, 0xABC));
 }
 
+TEST(OverworldTile16RefsTest, RechecksContentsAndMembershipOnEveryAllocation) {
+  namespace fs = std::filesystem;
+  const auto dir =
+      fs::temp_directory_path() /
+      ("new_tile16_refs_" +
+       std::to_string(::testing::UnitTest::GetInstance()->random_seed()));
+  ASSERT_TRUE(fs::create_directory(dir));
+  const auto file = dir / "map.asm";
+  std::ofstream(file) << "LDA #$0043";
+  const auto stamp = fs::last_write_time(file);
+  int count = 0;
+  auto scan = [&]() {
+    auto result =
+        overworld::CollectAsmTile16ConstantsFromDir(dir.string(), &count);
+    EXPECT_TRUE(result.ok());
+    return result.value_or(std::set<uint16_t>{});
+  };
+  EXPECT_THAT(scan(), ElementsAre(0x43));
+  EXPECT_THAT(scan(), ElementsAre(0x43));
+  std::ofstream(file) << "LDA #$0047";
+  fs::last_write_time(file, stamp);
+  EXPECT_THAT(scan(), ElementsAre(0x47));
+  std::ofstream(dir / "new.asm") << "LDA #$0043";
+  EXPECT_THAT(scan(), ElementsAre(0x43, 0x47));
+  EXPECT_EQ(count, 2);
+  fs::remove(file);
+  EXPECT_THAT(scan(), ElementsAre(0x43));
+  EXPECT_EQ(count, 1);
+  fs::remove(dir / "new.asm");
+  EXPECT_TRUE(scan().empty());
+  EXPECT_EQ(count, 0);
+  fs::remove(dir);
+  EXPECT_FALSE(
+      overworld::CollectAsmTile16ConstantsFromDir(dir.string(), &count).ok());
+}
+
 TEST(OverworldTile16RefsTest, RuntimePinsKeepWarnOnlySlotsWritable) {
   const auto pins_path =
       std::filesystem::temp_directory_path() /
@@ -254,6 +290,21 @@ TEST(OverworldTile16RefsTest, DecodesIndexedOverlayStreamsWithLdxRepSepAndRts) {
   ASSERT_TRUE(vanilla_refs.ok()) << vanilla_refs.status();
   EXPECT_THAT(vanilla_refs->at(0x126), ElementsAre("ov04"));
   EXPECT_THAT(vanilla_refs->at(0x127), ElementsAre("ov04"));
+}
+
+TEST(OverworldTile16RefsTest, TileWordBoundariesAndPatchAnnotations) {
+  auto ids = overworld::CollectAsmTile16Constants(
+      "  lda #$0abc : cmp #$0CDE ; #$0EEE\n"
+      "  lda #$01111 : cmp #$0222_A : lda #$0333Z\n"
+      "#mixed_gApTiLe16: dw $0123,$0456\n"
+      "mixed_GapTile16_End:\n"
+      "  dw $0777\n"
+      " OrG   $02AD0A ; GraveyardReveals\n"
+      "  dw $0789\n"
+      "  nop\n"
+      " org $X123 ; Door\n"
+      "  dw $0888\n");
+  EXPECT_THAT(ids, ElementsAre(0x123, 0x456, 0x789, 0xABC, 0xCDE));
 }
 
 TEST(OverworldTile16RefsTest,

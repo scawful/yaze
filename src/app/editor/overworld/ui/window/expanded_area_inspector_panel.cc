@@ -24,6 +24,184 @@
 namespace yaze::editor {
 namespace {
 
+void DrawOracleContacts(OverworldEditor& editor,
+                        OverworldCollisionOverlay& overlay,
+                        const zelda3::OverworldMapCollisionAudit& audit) {
+  auto& focus = overlay.contact();
+  if (!focus.oracle || !audit.valid || audit.map_id >= 0xc0 ||
+      editor.is_lyra_preview() || editor.IsProjectTerrainMap(audit.map_id) ||
+      !ImGui::CollapsingHeader("Oracle terrain",
+                               ImGuiTreeNodeFlags_DefaultOpen))
+    return;
+  const int page = audit.map_id;
+  const auto* map = editor.overworld().overworld_map(page);
+  if (!map)
+    return;
+  const int parent = map->parent();
+  if (focus.pinned && !focus.OnPage(page)) {
+    ImGui::Text("Pinned on $%02X (%d, %d)", focus.page, focus.cell % 32,
+                focus.cell / 32);
+    if (ImGui::SmallButton("Return to pinned page")) {
+      editor.JumpToMap(focus.page);
+      return;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Unpin"))
+      focus.pinned = false;
+    if (focus.pinned)
+      return;
+  }
+  const auto* label =
+      focus.filter < 0
+          ? nullptr
+          : zelda3::OracleContactName(static_cast<uint8_t>(focus.filter));
+  const std::string preview =
+      focus.filter < 0 ? "Find a behavior"
+                       : absl::StrFormat("$%02X  %s", focus.filter,
+                                         label ? label : "Tile type");
+  if (ImGui::BeginCombo("Highlight", preview.c_str())) {
+    if (ImGui::Selectable("Clear highlights", focus.filter < 0))
+      focus.filter = -1;
+    for (int id :
+         {0x64, 0x65, 0x22, 0x20, 0x08, 0x09, 0x6c, 0x6d, 0x6e, 0x6f}) {
+      const auto choice =
+          absl::StrFormat("$%02X  %s", id, zelda3::OracleContactName(id));
+      if (ImGui::Selectable(choice.c_str(), focus.filter == id)) {
+        focus.filter = id;
+        overlay.set_visible(true);
+      }
+    }
+    ImGui::EndCombo();
+  }
+  if (focus.filter >= 0) {
+    int count = 0, first = -1, next = -1;
+    for (int i = 0; i < 1024; ++i) {
+      const auto& c = audit.cells[i];
+      if (!focus.Contains(c))
+        continue;
+      ++count;
+      if (first < 0)
+        first = i;
+      if (next < 0 && (!focus.OnPage(page) || i > focus.cell))
+        next = i;
+    }
+    ImGui::Text("%d matching cells on $%02X", count, page);
+    if (count) {
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Next match")) {
+        focus.page = page;
+        focus.cell = next < 0 ? first : next;
+        focus.pinned = true;
+        overlay.set_visible(true);
+      }
+    }
+    if (ImGui::SmallButton("Find on next page")) {
+      const int total = std::min(
+          0xc0, static_cast<int>(editor.overworld().inspected_map_count()));
+      focus.skipped = 0;
+      for (int delta = 1; delta < total; ++delta) {
+        const int other = (page + delta) % total;
+        if (other >= editor.DisplayedMapCount() ||
+            editor.IsProjectTerrainMap(other) ||
+            !editor.overworld().overworld_map(other)) {
+          ++focus.skipped;
+          continue;
+        }
+        const auto& result =
+            overlay.GetOrComputeAudit(editor.overworld(), editor.rom(), other);
+        if (!result.valid) {
+          ++focus.skipped;
+          continue;
+        }
+        for (int i = 0; i < 1024; ++i) {
+          if (!focus.Contains(result.cells[i]))
+            continue;
+          focus.page = other;
+          focus.cell = i;
+          focus.pinned = true;
+          overlay.set_visible(true);
+          editor.JumpToMap(other);
+          return;
+        }
+      }
+      ImGui::OpenPopup("Contact search");
+    }
+    if (ImGui::BeginPopup("Contact search")) {
+      ImGui::Text("No other matching pages found. %d unavailable.",
+                  focus.skipped);
+      ImGui::EndPopup();
+    }
+  }
+  if (!focus.OnPage(page)) {
+    ImGui::TextWrapped(
+        "Enable the overlay and hover a cell on this page, or find a behavior "
+        "above.");
+    return;
+  }
+  const auto& c = audit.cells[focus.cell];
+  ImGui::Text("$%02X  (%d, %d)   Tile16 $%03X", page, focus.cell % 32,
+              focus.cell / 32, c.tile16_id);
+  ImGui::SameLine();
+  ImGui::Checkbox("Pin", &focus.pinned);
+  if (!c.resolved) {
+    ImGui::TextDisabled("Missing Tile16 definition.");
+    return;
+  }
+  if (c.has_semantic_override)
+    ImGui::TextDisabled("Page-local definition");
+  const auto& shared = editor.overworld().all_tiles_types();
+  bool portal = false, passage = false, vine = false;
+  constexpr const char* corners[] = {"TL", "TR", "BL", "BR"};
+  for (int q = 0; q < 4; ++q) {
+    const auto id = c.tile8_ids[q];
+    const auto type = c.quad_tile_types[q];
+    const auto* name = zelda3::OracleContactName(type);
+    const auto row = absl::StrFormat(
+        "%s  $%03X   $%02X  %s", corners[q], id, type,
+        name ? name
+             : zelda3::OverworldCollisionCategoryName(c.quad_categories[q]));
+    if (ImGui::Selectable(row.c_str(), focus.Matches(type))) {
+      focus.filter = type;
+      overlay.set_visible(true);
+    }
+    const auto index = zelda3::OracleContactIndex(id);
+    if (id != index)
+      ImGui::TextDisabled("     Contact index $%03X", index);
+    if (index < shared.size() && shared[index] != type)
+      ImGui::TextDisabled("     Shared type $%02X", shared[index]);
+    portal |= type == 0x64;
+    passage |= type == 0x65;
+    vine |= zelda3::IsCrenelVine(parent, id, focus.vine_rule);
+  }
+  if (vine)
+    ImGui::TextWrapped("Red Rock vine · Outdoor rule from project source.");
+  if (parent == 0x23 || parent == 0x2e || page >= 0x80)
+    ImGui::TextWrapped(
+        "Sheet values only. Area scripts may change contact in game.");
+  if (portal)
+    ImGui::TextWrapped(
+        "Shrink / grow contact. Check the area's registered portal coordinates "
+        "before moving or copying it.");
+  if (passage)
+    ImGui::TextWrapped("%s",
+                       zelda3::OraclePassageShape(c.quad_tile_types)
+                           ? "Passage shape accepts Minish and Moosh. Solid "
+                             "corners still block."
+                           : "Mixed collision fails the Minish passage check.");
+  const bool editable = c.tile16_id < editor.EditableTile16Count();
+  ImGui::BeginDisabled(!editable);
+  if (ImGui::Button("Use as brush")) {
+    editor.RequestTile16Selection(c.tile16_id);
+    if (editor.current_tile16_id() == c.tile16_id)
+      editor.SetEditingMode(EditingMode::DRAW_TILE);
+  }
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (ImGui::Button("Inspect uses"))
+    editor.OpenTile16InventoryManager(c.tile16_id);
+  ImGui::TextDisabled("Picking a brush leaves shared collision unchanged.");
+}
+
 const char* WorldLabel(int map_id) {
   if (map_id < 0x40) {
     return "Light World";
@@ -286,6 +464,9 @@ void ExpandedAreaInspectorPanel::DrawCollisionAuditSection(
                        audit.error.c_str());
     return;
   }
+  DrawOracleContacts(editor, *overlay, audit);
+  if (editor.current_map_id() != map_id)
+    return;
 
   ImGui::TextDisabled("Walkable: %d | Stairs $22: %d | Water: %d | Solid: %d",
                       audit.walkable_tiles, audit.stairs_tiles,
@@ -357,8 +538,17 @@ void ExpandedAreaInspectorPanel::Draw(bool* p_open) {
   }
 
   gui::IdScope panel_id("ExpandedAreaInspectorPanel");
+  if (ow_editor->IsMinishWorldActive()) {
+    ImGui::TextWrapped(
+        "Minish World uses a separate terrain document. Switch to the "
+        "overworld to inspect its collision.");
+    return;
+  }
   if (auto* ov = ow_editor->collision_overlay()) {
-    ov->SyncRulesWithProject(ContentRegistry::Context::current_project());
+    ov->SyncRulesWithProject(ow_editor->project()
+                                 ? ow_editor->project()
+                                 : ContentRegistry::Context::current_project());
+    ov->SyncGeneration(ow_editor->tile16_usage_snapshot().generation);
   }
   const int map_id = ow_editor->current_map_id();
   DrawAreaPropertiesSection(*ow_editor, map_id);
@@ -441,7 +631,7 @@ void ExpandedAreaInspectorPanel::DrawCollisionRulesSection(
 
   // 3. TileType ($00..$FF) Reclassifier.
   ImGui::Spacing();
-  ImGui::TextDisabled("Reclassify TileType Byte ($00-$FF):");
+  ImGui::TextDisabled("Audit category only · game collision stays unchanged");
   ImGui::SetNextItemWidth(std::max(gui::ScaledPx(92.0f),
                                    ImGui::CalcTextSize("FF").x +
                                        ImGui::GetStyle().FramePadding.x * 2.0f +

@@ -574,6 +574,9 @@ class Overworld {
    */
   void SyncAreaProperties(int map_index);
   void SetGraphicsPreview(OverworldGraphicsPreview preview);
+  const OverworldGraphicsPreview& graphics_preview() const {
+    return graphics_preview_;
+  }
   absl::Status SetGraphicsDisplayOverrides(
       OverworldGraphicsDisplayOverrides overrides);
 

@@ -1658,6 +1658,8 @@ void YazeProject::NormalizePathsToAbsolute() {
   normalize(&overworld_graphics_preview);
   normalize(&overworld_shape_presets);
   normalize(&overworld_scratch);
+  for (auto& book : overworld_reference_books)
+    normalize(&book);
   normalize(&overworld_flight_paths);
   normalize(&sprite_requirements_file);
   normalize(&dungeon_tile_patterns);
@@ -2381,6 +2383,7 @@ void YazeProject::InitializeDefaults() {
   graphics_sheets = GraphicsSheetSettings{};
   overworld_shape_presets.clear();
   overworld_scratch.clear();
+  overworld_reference_books.clear();
   overworld_flight_paths.clear();
   sprite_requirements_file.clear();
   dungeon_tile_patterns.clear();

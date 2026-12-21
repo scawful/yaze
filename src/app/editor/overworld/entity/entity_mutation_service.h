@@ -10,6 +10,8 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "app/editor/overworld/canvas/overworld_context_target.h"
+#include "app/editor/overworld/entity/sprite_placement_flag_cache.h"
+#include "app/editor/overworld/entity/sprite_placement_picker.h"
 #include "imgui/imgui.h"
 #include "zelda3/overworld/overworld_door_catalog.h"
 #include "zelda3/overworld/overworld_item.h"
@@ -144,11 +146,26 @@ class EntityMutationService {
     sprite_requirements_ = catalog;
   }
 
-  std::optional<zelda3::SpriteLoadEvaluation> EvaluateSpritePlacement(
-      int map_id, int phase, uint8_t sprite_id) const;
+  // Parent area and its sprite graphics set for `phase`, exactly as
+  // EvaluateSpritePlacement resolves them (shared by the canvas flag cache).
+  SpriteParentContext ResolveSpriteParent(int map_id, int phase) const;
 
-  std::string FormatSpritePlacementWarning(int map_id, int phase,
-                                           uint8_t sprite_id) const;
+  // Evaluates `sprite_id` against the roster that would exist on `map_id`
+  // for `phase`. When `outgoing` is the exact live sprite being replaced, only
+  // that occurrence is removed from the roster (duplicates elsewhere stay) and
+  // the candidate substituted; null means an append.
+  std::optional<zelda3::SpriteLoadEvaluation> EvaluateSpritePlacement(
+      int map_id, int phase, uint8_t sprite_id,
+      const zelda3::Sprite* outgoing = nullptr) const;
+
+  std::string FormatSpritePlacementWarning(
+      int map_id, int phase, uint8_t sprite_id,
+      const zelda3::Sprite* outgoing = nullptr) const;
+
+  // Here / placeable / incompatible / unknown view for the picker, using the
+  // same evaluation (real parent map, phase, Oracle overrides) as above.
+  SpritePickerModel BuildSpritePickerModel(
+      int map_id, int phase, const zelda3::Sprite* outgoing = nullptr) const;
 
  private:
   const zelda3::SpriteRequirementsCatalog* ResolveSpriteRequirementsCatalog()

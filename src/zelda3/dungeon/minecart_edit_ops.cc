@@ -1,4 +1,6 @@
 #include "zelda3/dungeon/minecart_edit_ops.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
+#include "zelda3/dungeon/minecart_switch_channel.h"
 
 #include <algorithm>
 #include <array>
@@ -264,12 +266,12 @@ absl::StatusOr<MinecartDockEditPlan> PlanAttachReturnDock(
   }
 
   const size_t offset = static_cast<size_t>(tile_y * 64 + tile_x);
-  if (plan.collision_after.HasOverride(offset)) {
-    const uint8_t existing = plan.collision_after.tiles[offset];
-    if (existing != 0 && MinecartCollisionTileDirMask(existing) == 0) {
-      return absl::FailedPreconditionError(
-          "Existing non-rail collision occupies that return dock cell");
-    }
+  // Attaching to an existing matching bumper is intentional. A different
+  // authored tile (including explicit floor zero) cannot be recovered later.
+  if (plan.collision_after.HasOverride(offset) &&
+      plan.collision_after.tiles[offset] != stop_tile) {
+    return absl::FailedPreconditionError(
+        "Choose a rail without custom collision or match the existing stop");
   }
 
   // Append $A3 with route_id (layer 0, 16px sprite tile coordinates).
@@ -293,6 +295,67 @@ absl::StatusOr<MinecartDockEditPlan> PlanAttachReturnDock(
   return plan;
 }
 
+bool HasConsistentDockStart(const Room& room,
+                            std::span<const MinecartTrackStart> starts,
+                            int route_id) {
+  if (route_id < 0 || route_id >= kMinecartTrackSlotCount)
+    return false;
+  bool found = false;
+  for (const auto& start : starts) {
+    if (start.id != route_id)
+      continue;
+    if (found || start.room_id >= kMaxExpandedDungeonRooms ||
+        start.start_x % 16 || start.start_y % 16 ||
+        !MinecartStartLocalTileCoords(start)) {
+      return false;
+    }
+    found = true;
+    if (start.room_id != room.id())
+      continue;
+
+    // A table-only edit can reclassify a stranded home as a return.
+    // Require one actual matching cart at the designated local home.
+    const auto [x, y] = *MinecartStartLocalTileCoords(start);
+    int matches = 0;
+    for (const auto& sprite : room.GetSprites()) {
+      if (!sprite.deleted() && sprite.id() == kMinecartSpriteId &&
+          sprite.subtype() == route_id && sprite.x() * 2 == x &&
+          sprite.y() * 2 == y) {
+        ++matches;
+      }
+    }
+    if (matches != 1)
+      return false;
+  }
+  return found;
+}
+
+absl::Status ValidateRemoteDockHome(Rom& rom, const MinecartTrackStart& start,
+                                    const Room* authored) {
+  if (!rom.is_loaded() || start.room_id <= 0 ||
+      start.room_id >= ResolveRoomCount(rom.vector())) {
+    return absl::FailedPreconditionError("Invalid home room for this route");
+  }
+  const auto check = [&](const Room& home) -> absl::Status {
+    if (home.id() != start.room_id || home.rom() != &rom ||
+        !HasConsistentDockStart(home, std::span(&start, 1), start.id)) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Check route %d in room 0x%03X. Its start must match one home cart.",
+          start.id, start.room_id));
+    }
+    return absl::OkStatus();
+  };
+  if (authored && (authored->AreSpritesLoaded() || authored->sprites_dirty())) {
+    return check(*authored);
+  }
+  Room cold(start.room_id, &rom);
+  cold.LoadSprites(false);
+  if (!cold.AreSpritesLoaded()) {
+    return absl::FailedPreconditionError("Cannot read the home room's carts");
+  }
+  return check(cold);
+}
+
 absl::StatusOr<MinecartDockEditPlan> PlanMoveReturnDock(
     const Room& room, int source_tile_x, int source_tile_y, int dest_tile_x,
     int dest_tile_y, int route_id, uint8_t dest_stop_tile,
@@ -305,6 +368,11 @@ absl::StatusOr<MinecartDockEditPlan> PlanMoveReturnDock(
   }
   if (!IsValidStopTile(dest_stop_tile)) {
     return absl::InvalidArgumentError("Destination stop_tile must be $B7..$BA");
+  }
+  if (!HasConsistentDockStart(room, starts, route_id)) {
+    return absl::FailedPreconditionError(
+        "Check the route start and matching home cart "
+        "before moving a return dock.");
   }
   if (IsHomeDockPosition(starts, route_id, room.id(), source_tile_x,
                          source_tile_y)) {
@@ -328,8 +396,19 @@ absl::StatusOr<MinecartDockEditPlan> PlanMoveReturnDock(
     if (s.deleted() || s.id() != kMinecartSpriteId) {
       continue;
     }
-    if (s.x() * 2 == source_tile_x && s.y() * 2 == source_tile_y &&
-        s.subtype() == route_id) {
+    if (s.x() * 2 == source_tile_x && s.y() * 2 == source_tile_y) {
+      // Clearing a shared source stop would strand the other route.
+      if (s.subtype() != route_id) {
+        if (s.layer() == 0) {
+          return absl::FailedPreconditionError(
+              "Another cart route uses the source stop");
+        }
+        continue;
+      }
+      if (s.layer() != 0) {
+        return absl::FailedPreconditionError(
+            "Select a return dock on the upper layer");
+      }
       if (dock_idx) {
         return absl::FailedPreconditionError(
             "Multiple matching $A3 placements occupy source cell");
@@ -351,12 +430,11 @@ absl::StatusOr<MinecartDockEditPlan> PlanMoveReturnDock(
 
   const size_t dest_offset =
       static_cast<size_t>(dest_tile_y * 64 + dest_tile_x);
+  // Moving away clears the stop. A saved dock has no field for restoring
+  // a previous override under it, even when that override is a rail.
   if (plan.collision_after.HasOverride(dest_offset)) {
-    const uint8_t existing = plan.collision_after.tiles[dest_offset];
-    if (existing != 0 && MinecartCollisionTileDirMask(existing) == 0) {
-      return absl::FailedPreconditionError(
-          "Non-rail collision occupies destination return dock cell");
-    }
+    return absl::FailedPreconditionError(
+        "This cell has custom collision. Choose an unmodified rail");
   }
 
   // Mutate sprite position in place to preserve sprite list order.
@@ -405,6 +483,9 @@ std::vector<MinecartDockCandidate> FindCandidateReturnDockCells(
         continue;
       }
       const bool is_cur = (x == current_x && y == current_y);
+      if (!is_cur && room.custom_collision().HasOverride(y * 64 + x)) {
+        continue;
+      }
       if (!is_cur && SpriteOccupiesCell(sprites, x, y, std::nullopt)) {
         continue;
       }
@@ -820,20 +901,39 @@ absl::StatusOr<std::vector<Sprite>> PlanSetSpriteSwitchChannel(
     return absl::InvalidArgumentError(
         "Sprite must be a switch lever ($AF) or switch track ($B0)");
   }
+  if (MinecartRoomSwitchChannel(room.id(), target.id(), target.subtype()) < 0) {
+    return absl::FailedPreconditionError(
+        "This sprite does not use a switch channel.");
+  }
+  int encoded = new_channel;
+  if (target.id() == kMinecartLeverSpriteId &&
+      IsMinecartFormLever(target.subtype())) {
+    if (new_channel > 6) {
+      return absl::InvalidArgumentError(
+          "Hammer stakes and Goron bumpers use channels 0 through 6.");
+    }
+    encoded |= target.subtype() & 0x18;
+  }
+  if (MinecartRoomSwitchChannel(room.id(), target.id(), encoded) !=
+      new_channel) {
+    return absl::InvalidArgumentError(
+        "This channel would change the sprite's job. Choose another channel.");
+  }
   if (target.id() == kMinecartLeverSpriteId) {
     for (size_t i = 0; i < sprites.size(); ++i) {
       if (i == sprite_index || sprites[i].deleted()) {
         continue;
       }
       if (sprites[i].id() == kMinecartLeverSpriteId &&
-          sprites[i].subtype() == new_channel) {
+          MinecartRoomSwitchChannel(room.id(), sprites[i].id(),
+                                    sprites[i].subtype()) == new_channel) {
         return absl::FailedPreconditionError(absl::StrFormat(
             "Room 0x%03X already has a $AF lever for channel %d", room.id(),
             new_channel));
       }
     }
   }
-  target.set_subtype(new_channel);
+  target.set_subtype(encoded);
   return sprites;
 }
 

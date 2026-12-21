@@ -233,8 +233,9 @@ std::array<SDL_Color, 256> BuildDungeonSpriteRenderPalette(
   // header. USDASM then maps slots 1..3 to $0AAC/$0AAD/$0AAE. The latter two
   // both index PaletteData_spriteaux_00, represented by sprites_aux3 in Yaze.
   std::array<uint8_t, 4> palette_set{};
-  if (room.palette() < game_data->paletteset_ids.size()) {
-    palette_set = game_data->paletteset_ids[room.palette()];
+  const auto header = room.palette_preview().value_or(room.palette());
+  if (header < game_data->paletteset_ids.size()) {
+    palette_set = game_data->paletteset_ids[header];
   }
 
   const auto& groups = game_data->palette_groups;

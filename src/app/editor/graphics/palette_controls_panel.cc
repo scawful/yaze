@@ -294,8 +294,9 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
     }
   }
   // 3bpp sheets on 16-color CGRAM rows: LOW (0-7) vs HIGH (8-15).
-  const auto row_layout =
-      internal::GetPaletteRowLayout(choice.group, /*palette_size=*/16);
+  const auto row_layout = internal::GetPaletteRowLayout(
+      choice.group.empty() ? "custom" : choice.group,
+      choice.custom_palette ? choice.custom_palette->size() : 16);
   if (row_layout.colors_per_row >= 15) {
     next_control(ImGui::CalcTextSize("HIGH").x + ImGui::GetFrameHeight() * 2);
     int half = choice.half_offset == 8 ? 1 : 0;
@@ -474,8 +475,7 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
       palette_ptr = &resolved->colors;
     }
     if (layout_group.empty()) {
-      layout_group =
-          palette_ptr->size() >= 15 ? "dungeon_main" : "sprites_aux1";
+      layout_group = "custom";
     }
   } else {
     const auto* grp = state_->game_data->palette_groups.get_group(choice.group);
@@ -521,7 +521,11 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
         palette.size(), row_start + static_cast<size_t>(layout.colors_per_row));
     for (size_t i = row_start; i < row_end; ++i) {
       const size_t local_idx = i - row_start;
-      if (local_idx % display_wrap_cols != 0 &&
+      const size_t slot =
+          local_idx +
+          (layout.colors_per_row == 15 && !layout.has_explicit_transparent ? 1
+                                                                           : 0);
+      if (local_idx != 0 && slot % display_wrap_cols != 0 &&
           ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
                   swatch_side <=
               row_right) {
@@ -534,7 +538,6 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
                              ImVec2(swatch_side, swatch_side))) {
         choice.row = row;
         if (layout.colors_per_row >= 15) {
-          const int slot = static_cast<int>(local_idx);
           choice.half_offset = slot >= 8 ? 8 : 0;
         }
         Choose(*state_, choice, rail_scope_);
@@ -542,8 +545,8 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
       if (ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
         gui::ScopedTabularFont tabular;
-        const std::string tip = FormatPaletteSwatchTooltip(
-            row, row_label, local_idx, palette[i].snes());
+        const std::string tip =
+            FormatPaletteSwatchTooltip(row, row_label, slot, palette[i].snes());
         ImGui::TextUnformatted(tip.c_str());
         ImGui::EndTooltip();
       }

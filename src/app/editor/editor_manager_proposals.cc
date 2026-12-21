@@ -674,6 +674,46 @@ void EditorManager::InitializeProposalWorkspace() {
                              session->rom.size()));
       },
       .board_http = MakePlanningBoardTransport(),
+      .review_cells =
+          [this](const auto& entry) -> ProposalInboxPanel::CellReview {
+        auto* set = GetCurrentEditorSet();
+        auto* world = set ? static_cast<OverworldEditor*>(
+                                set->GetExistingEditor(EditorType::kOverworld))
+                          : nullptr;
+        const auto* packet =
+            world ? world->live_proposals().Selected() : nullptr;
+        if (!packet || !reviewed_overworld_packet_ ||
+            reviewed_overworld_packet_->session != GetCurrentSessionId() ||
+            reviewed_overworld_packet_->project != current_project_.filepath ||
+            reviewed_overworld_packet_->queue_revision !=
+                entry.revision_sha256 ||
+            packet->id != entry.id ||
+            packet->packet_sha256 != reviewed_overworld_packet_->packet_sha256)
+          return {true,
+                  "Open this revision to compare it with your current map."};
+        auto cells = world->ClassifyLiveProposalCells(*packet);
+        if (!cells.ok())
+          return {true, std::string(cells.status().message())};
+        auto message = absl::StrFormat(
+            "%d ready · %d already match · %d conflicts", cells->ready,
+            cells->already_applied, cells->conflicts);
+        if (!cells->conflict_cells.empty()) {
+          const auto& c = cells->conflict_cells.front();
+          return {
+              true,
+              message + absl::StrFormat(
+                            ". Map $%02X (%d,%d) has $%03X, expected $%03X. "
+                            "Your edits are preserved. Review this group in "
+                            "Overworld.",
+                            c.map_id, c.x, c.y, c.found, c.expected)};
+        }
+        if (packet->decision == LiveProposalDecision::kAccepted && cells->ready)
+          return {true, message + ". Review the changed cells in Overworld."};
+        if (packet->groups.size() > 1 &&
+            packet->decision != LiveProposalDecision::kAccepted)
+          return {true, message + ". Review each group in Overworld."};
+        return {false, message};
+      },
   });
   proposal_inbox_ = inbox.get();
   window_manager_.RegisterWindowContent(std::move(inbox));

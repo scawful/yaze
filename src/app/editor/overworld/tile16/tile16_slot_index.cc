@@ -25,7 +25,159 @@ bool HasZeroCountInScope(const std::vector<int>& counts, int tile_count,
          tile_id < tile_count && counts[tile_id] == 0;
 }
 
+int SourceIndex(Tile16AllocationSource source) {
+  return static_cast<int>(source);
+}
+
 }  // namespace
+
+const char* Tile16AllocationSourceLabel(Tile16AllocationSource source) {
+  switch (source) {
+    case Tile16AllocationSource::kSpecialMapTerrain:
+      return "special-map terrain";
+    case Tile16AllocationSource::kEventStreams:
+      return "event streams";
+    case Tile16AllocationSource::kPageOverrides:
+      return "table 413 page overrides";
+    case Tile16AllocationSource::kUnifiedPins:
+      return "unified pins";
+    case Tile16AllocationSource::kCustomRules:
+      return "custom rules";
+    case Tile16AllocationSource::kUnplacedEdits:
+      return "unplaced edits";
+    case Tile16AllocationSource::kCatalog:
+      return "catalog";
+    case Tile16AllocationSource::kReservations:
+      return "reservations";
+    case Tile16AllocationSource::kFormations:
+      return "saved formations and drafts";
+  }
+  return "unknown source";
+}
+
+bool IsBlankTile16Words(const Tile16Words& words) {
+  return std::all_of(words.begin(), words.end(),
+                     [](uint32_t word) { return word == 0; });
+}
+
+bool IsInheritedUntouchedTile16(const Tile16Words& w1, const Tile16Words& w0,
+                                const Tile16Words& original_w1,
+                                const Tile16Words& original_w0) {
+  return !IsBlankTile16Words(w1) && w1 == w0 && original_w1 == original_w0 &&
+         w1 == original_w1 && w0 == original_w0;
+}
+
+void Tile16AllocationGate::BlockKnownAbyssSlots() {
+  if (!restricted) {
+    return;
+  }
+  // Oracle Scripts/Overworld/abyss_tile16_manager.py skips two walkable
+  // bridges and a plain stump before assigning proposed_clean_id values.
+  for (int id : {0x300, 0x301, 0x480}) {
+    Block(Tile16AllocationSource::kReservations, id);
+  }
+  // INTERACTIVE_NAMES remains authoritative even when a row drops out of
+  // the generated catalog because it has no current map placement.
+  for (int id : {0x036, 0x142, 0x172, 0x17D, 0x20F, 0x211, 0x239, 0x251, 0x695,
+                 0x697, 0x75D, 0x75E, 0xAE8}) {
+    Block(Tile16AllocationSource::kCustomRules, id);
+  }
+}
+
+void Tile16AllocationGate::MarkProven(Tile16AllocationSource source) {
+  proven[SourceIndex(source)] = true;
+  gap[SourceIndex(source)].clear();
+}
+
+void Tile16AllocationGate::MarkGap(Tile16AllocationSource source,
+                                   std::string reason) {
+  proven[SourceIndex(source)] = false;
+  gap[SourceIndex(source)] =
+      reason.empty() ? std::string("not provable") : std::move(reason);
+}
+
+void Tile16AllocationGate::Block(Tile16AllocationSource source, int tile_id) {
+  if (tile_id >= 0) {
+    blocked.emplace(tile_id, source);
+  }
+}
+
+bool Tile16AllocationGate::AllProven() const {
+  return std::all_of(proven.begin(), proven.end(), [](bool ok) { return ok; });
+}
+
+std::string Tile16AllocationGate::GapSummary() const {
+  std::string text;
+  for (int i = 0; i < kTile16AllocationSourceCount; ++i) {
+    if (proven[i]) {
+      continue;
+    }
+    if (!text.empty()) {
+      text += "; ";
+    }
+    text += Tile16AllocationSourceLabel(static_cast<Tile16AllocationSource>(i));
+    text += ": ";
+    text += gap[i].empty() ? std::string("not read") : gap[i];
+  }
+  return text;
+}
+
+std::string Tile16AllocationGateText(const Tile16UsageSnapshot& snapshot) {
+  const auto& gate = snapshot.allocation_gate;
+  if (!gate.restricted || gate.AllProven()) {
+    return {};
+  }
+  return gate.GapSummary();
+}
+
+std::optional<std::string> Tile16AllocationRefusal(
+    const Tile16UsageSnapshot& snapshot, int tile_id) {
+  const auto& gate = snapshot.allocation_gate;
+  if (!gate.restricted) {
+    if (!snapshot.asm_data_available) {
+      return std::string("Unverified. Overlay/ASM references are missing.");
+    }
+    return std::nullopt;
+  }
+  if (!snapshot.ready()) {
+    return std::string("W1 Tile16 usage index is not ready");
+  }
+  if (!gate.AllProven()) {
+    return "W1 Tile16 allocation is gated: " + gate.GapSummary();
+  }
+  if (tile_id < 0 || tile_id >= snapshot.tile_count) {
+    return std::string("Tile16 slot is outside the W1 bank");
+  }
+  if (snapshot.protected_ids.contains(tile_id)) {
+    return std::string("pinned");
+  }
+  if (snapshot.map_counts[tile_id] > 0) {
+    return std::string("placed on a map that uses the W1 bank");
+  }
+  // Read the hit table directly: ClassifyTile16Slot ignores it when overlay /
+  // ASM data is partial, but a partial hit is still a reference.
+  if (snapshot.asm_hit[tile_id] != 0) {
+    // The project ASM constant scan is a heuristic exclusion, not a custom-rule
+    // or ledger proof; say which kind of hit this is.
+    const auto user = snapshot.asm_users.find(tile_id);
+    if (user != snapshot.asm_users.end() &&
+        user->second == "project ASM constant") {
+      return std::string(
+          "named by the project ASM constant scan (heuristic exclusion)");
+    }
+    return std::string("referenced by an event stream or pin ledger");
+  }
+  const auto blocked = gate.blocked.find(tile_id);
+  if (blocked != gate.blocked.end()) {
+    return std::string("named by ") +
+           Tile16AllocationSourceLabel(blocked->second);
+  }
+  if (!gate.inherited.contains(tile_id)) {
+    return std::string(
+        "not a nonblank untouched duplicate of the distinct W0 definition");
+  }
+  return std::nullopt;
+}
 
 Tile16SlotClassification ClassifyTile16Slot(const Tile16UsageSnapshot& snapshot,
                                             int tile_id) {
@@ -88,7 +240,7 @@ std::string Tile16UnusedSourceText(const Tile16UsageSnapshot& snapshot) {
   }
   if (!snapshot.asm_data_available) {
     std::string text =
-        "Unused: no map placements in the usage index. Overlay/ASM "
+        "Unverified. No map placements found. Overlay/ASM "
         "references are not loaded";
     if (!snapshot.asm_note.empty()) {
       text += " (";
@@ -104,6 +256,9 @@ std::string Tile16UnusedSourceText(const Tile16UsageSnapshot& snapshot) {
 
 std::optional<int> FindNextUnusedTile16(const Tile16UsageSnapshot& snapshot,
                                         int from) {
+  if (!snapshot.asm_data_available && !snapshot.allocation_gate.restricted) {
+    return std::nullopt;
+  }
   if (!snapshot.ready() || snapshot.tile_count <= 0) {
     return std::nullopt;
   }
@@ -125,7 +280,10 @@ std::optional<int> FindNextUnusedTile16(const Tile16UsageSnapshot& snapshot,
 
 std::optional<int> FindFirstUnusedTile16(const Tile16UsageSnapshot& snapshot,
                                          int exclude) {
-  if (!snapshot.ready() || !snapshot.asm_data_available) {
+  // A missing source closes the entire bank. Avoid constructing the same
+  // refusal string for every unplaced tile on every selector frame.
+  if (!snapshot.ready() || (snapshot.allocation_gate.restricted &&
+                            !snapshot.allocation_gate.AllProven())) {
     return std::nullopt;
   }
   for (int id = 0; id < snapshot.tile_count; ++id) {
@@ -133,7 +291,8 @@ std::optional<int> FindFirstUnusedTile16(const Tile16UsageSnapshot& snapshot,
       continue;
     }
     if (!snapshot.protected_ids.contains(id) &&
-        IsCountedUnused(ClassifyTile16Slot(snapshot, id))) {
+        IsCountedUnused(ClassifyTile16Slot(snapshot, id)) &&
+        !Tile16AllocationRefusal(snapshot, id).has_value()) {
       return id;
     }
   }
@@ -159,6 +318,11 @@ bool Tile16MatchesUsageFilter(const Tile16UsageSnapshot& snapshot,
       return !IsCountedUnused(ClassifyTile16Slot(snapshot, tile_id));
     case Tile16UsageFilter::kUnused:
       return IsCountedUnused(ClassifyTile16Slot(snapshot, tile_id));
+    case Tile16UsageFilter::kAbyssCandidates:
+      return snapshot.allocation_gate.restricted &&
+             snapshot.map_counts[tile_id] == 0 && !snapshot.asm_hit[tile_id] &&
+             snapshot.allocation_gate.inherited.contains(tile_id) &&
+             !snapshot.allocation_gate.blocked.contains(tile_id);
     case Tile16UsageFilter::kUnusedInMap:
       return HasZeroCountInScope(snapshot.current_map_counts,
                                  snapshot.tile_count, tile_id);
@@ -196,6 +360,7 @@ int CountMatchingTile16Slots(const Tile16UsageSnapshot& snapshot,
       return snapshot.expanded_count;
     case Tile16UsageFilter::kDuplicates:
       return snapshot.duplicate_count;
+    case Tile16UsageFilter::kAbyssCandidates:
     case Tile16UsageFilter::kCurrentMap:
     case Tile16UsageFilter::kCurrentArea:
     case Tile16UsageFilter::kCurrentWorld:
@@ -218,9 +383,7 @@ std::optional<int> FindNextMatchingTile16(const Tile16UsageSnapshot& snapshot,
   if (!snapshot.ready() || snapshot.tile_count <= 0) {
     return std::nullopt;
   }
-  if (filter == Tile16UsageFilter::kUnused && step > 0) {
-    return FindNextUnusedTile16(snapshot, from);
-  }
+  // Browsing unplaced definitions never implies allocation permission.
   const int dir = step < 0 ? -1 : 1;
   int anchor = from;
   if (anchor < 0 || anchor >= snapshot.tile_count) {
@@ -250,7 +413,7 @@ const char* Tile16UsageFilterLabel(Tile16UsageFilter filter) {
     case Tile16UsageFilter::kUsed:
       return "Used";
     case Tile16UsageFilter::kUnused:
-      return "Unused";
+      return "Unplaced";
     case Tile16UsageFilter::kUnusedInMap:
       return "Unused in Map";
     case Tile16UsageFilter::kUnusedInArea:
@@ -261,17 +424,25 @@ const char* Tile16UsageFilterLabel(Tile16UsageFilter filter) {
       return "Expanded ($800+)";
     case Tile16UsageFilter::kDuplicates:
       return "Duplicates";
+    case Tile16UsageFilter::kAbyssCandidates:
+      return "Abyss candidates";
   }
   return "All";
 }
 
-const std::array<Tile16UsageFilter, 11>& AllTile16UsageFilters() {
-  static constexpr std::array<Tile16UsageFilter, 11> kFilters = {
-      Tile16UsageFilter::kAll,         Tile16UsageFilter::kCurrentMap,
-      Tile16UsageFilter::kCurrentArea, Tile16UsageFilter::kCurrentWorld,
-      Tile16UsageFilter::kUsed,        Tile16UsageFilter::kUnused,
-      Tile16UsageFilter::kUnusedInMap, Tile16UsageFilter::kUnusedInArea,
-      Tile16UsageFilter::kSingleUse,   Tile16UsageFilter::kExpandedOnly,
+const std::array<Tile16UsageFilter, 12>& AllTile16UsageFilters() {
+  static constexpr std::array<Tile16UsageFilter, 12> kFilters = {
+      Tile16UsageFilter::kAll,
+      Tile16UsageFilter::kCurrentMap,
+      Tile16UsageFilter::kCurrentArea,
+      Tile16UsageFilter::kCurrentWorld,
+      Tile16UsageFilter::kAbyssCandidates,
+      Tile16UsageFilter::kUsed,
+      Tile16UsageFilter::kUnused,
+      Tile16UsageFilter::kUnusedInMap,
+      Tile16UsageFilter::kUnusedInArea,
+      Tile16UsageFilter::kSingleUse,
+      Tile16UsageFilter::kExpandedOnly,
       Tile16UsageFilter::kDuplicates,
   };
   return kFilters;

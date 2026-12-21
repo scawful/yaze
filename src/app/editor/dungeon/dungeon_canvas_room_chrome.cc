@@ -29,6 +29,7 @@
 #include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/themed_widgets.h"
+#include "app/testing/ui_snapshot_tests.h"
 #include "hacks/oracle/dungeon_object_label.h"
 #include "imgui/imgui.h"
 #include "util/log.h"
@@ -62,35 +63,39 @@ std::string GetLayer2ModeName(int value) {
   return value >= 0 && value < 8 ? zelda3::RoomEffect[value] : "Unknown";
 }
 
-// One palette popup at a time owns a room's render-only palette preview.
-// Two property panes can draw the same room; tracking the owner stops a closed
-// popup in one pane from clearing the preview another pane is showing.
-struct PalettePreviewOwner {
-  ImGuiID popup_id = 0;
-  int room_id = -1;
-};
-
-PalettePreviewOwner& ActivePalettePreview() {
-  static PalettePreviewOwner owner;
-  return owner;
-}
-
 void SetRoomPalettePreview(DungeonCanvasViewer& viewer, zelda3::Room& room,
                            std::optional<uint8_t> header_palette) {
   if (room.palette_preview() == header_palette)
     return;
+  test::UiPreviewTiming::Begin("dungeon_palette", &room,
+                               header_palette.value_or(room.palette()));
   // Render-only: the header palette, save-dirty flags and ROM stay untouched.
   room.SetPalettePreview(header_palette);
-  room.ReloadGraphics(viewer.current_entrance_blockset());
+  // The room retains its actual entrance graphics and animation phase.
+  // SetPalettePreview invalidates only this room, never shared game data.
+  room.RenderRoomGraphics();
 }
 
-void ReleasePalettePreview(DungeonCanvasViewer& viewer) {
-  auto& owner = ActivePalettePreview();
-  if (auto* rooms = viewer.rooms(); rooms && owner.room_id >= 0) {
-    if (auto* room = rooms->GetIfMaterialized(owner.room_id))
-      SetRoomPalettePreview(viewer, *room, std::nullopt);
+void CollectSharedRows(DungeonCanvasViewer& viewer, const zelda3::Room& room) {
+  auto& shared = viewer.room_palette_preview().shared_rows;
+  auto* rooms = viewer.rooms();
+  if (!rooms || !viewer.game_data())
+    return;
+  shared.resize(viewer.game_data()->palette_groups.dungeon_main.size());
+  // Inspect loaded headers once on open. Never materialize a second room or
+  // redraw the whole dungeon on hover. This is header use, before kit overrides.
+  std::array<int, 256> rows;
+  rows.fill(-1);
+  for (size_t id = 0; id < rooms->size(); ++id) {
+    const auto* other = rooms->GetIfMaterialized(id);
+    if (!other || other->id() == room.id())
+      continue;
+    int& row = rows[other->palette()];
+    if (row < 0)
+      row = room.ResolveDungeonPaletteIdFor(other->palette());
+    if (row >= 0 && static_cast<size_t>(row) < shared.size())
+      shared[row].push_back(id);
   }
-  owner = {};
 }
 
 // Swatch button + popup grid of header palette sets 00-47. Hover previews the
@@ -111,47 +116,93 @@ void DrawRoomPaletteSwatchPicker(DungeonCanvasViewer& viewer,
       absl::StrFormat("%s##Swatch%s", ICON_MD_PALETTE, field_id + 2);
   if (ImGui::SmallButton(button_label.c_str()))
     ImGui::OpenPopup(popup_name.c_str());
+  gui::AutoRegisterLastItem("button", "RoomPaletteSwatches");
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(
         "%s", tr("Palette swatches: hover to preview, click to apply."));
   }
 
-  auto& owner = ActivePalettePreview();
+  auto& owner = viewer.room_palette_preview();
+  const float font = ImGui::GetFontSize();
+  ImGui::SetNextWindowSizeConstraints(
+      {0, 0}, {font * 34, ImGui::GetMainViewport()->WorkSize.y * 0.94f});
   if (!ImGui::BeginPopup(popup_name.c_str())) {
     if (owner.popup_id == popup_id)
-      ReleasePalettePreview(viewer);
+      viewer.CancelRoomPalettePreview();
     return;
   }
-  if (owner.popup_id != popup_id || owner.room_id != room_id) {
-    if (owner.popup_id != 0)
-      ReleasePalettePreview(viewer);
-    owner = {popup_id, room_id};
+  if (owner.popup_id == popup_id &&
+      (owner.room_id != room_id || owner.original != room.palette())) {
+    viewer.CancelRoomPalettePreview();
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return;
   }
+  if (owner.popup_id != popup_id) {
+    viewer.CancelRoomPalettePreview();
+    owner.popup_id = popup_id;
+    owner.room_id = room_id;
+    owner.original = room.palette();
+    CollectSharedRows(viewer, room);
+  }
+  owner.last_frame = ImGui::GetFrameCount();
 
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  ImGui::TextUnformatted(tr("Room palette"));
+  ImGui::Text("Room $%03X    Set $%02X", room_id, room.palette());
   ImGui::SameLine();
-  ImGui::TextDisabled("%s",
-                      tr("(hover to preview, click to apply, Esc to cancel)"));
-  if (room.HasWallKitPaletteOverride()) {
-    gui::StyleColorGuard warn(ImGuiCol_Text,
-                              gui::ConvertColorToImVec4(theme.warning));
-    ImGui::TextWrapped("%s",
-                       tr("This room's wall kit sets its draw palette. A new "
-                          "header value is saved but the kit palette still "
-                          "draws."));
+  ImGui::SmallButton(tr("Hold original"));
+  const bool compare =
+      ImGui::IsItemActive() || ImGui::IsKeyDown(ImGuiKey_Space);
+  if (viewer.HasSharedPaletteEditor()) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Shared colors..."))) {
+      viewer.CancelRoomPalettePreview();
+      ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+      viewer.OpenSharedPaletteEditor();
+      return;
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", tr("Opens the shared palette editor for the "
+                                 "current room. Hovered sets are discarded."));
   }
+  ImGui::TextDisabled(
+      "%s", tr("Hover to preview. Hold Space to compare. Esc cancels."));
+  ImGui::TextDisabled(
+      "%s",
+      tr("Click to assign this room only. Shared colors stay unchanged."));
 
   auto* game_data = viewer.game_data();
+  const char* blocked = nullptr;
+  if (room.HasWallKitPaletteOverride())
+    blocked =
+        tr("The wall kit owns these colors. Choose its palette in Wall Kit "
+           "Studio.");
+  else if (room.dungeon_palette_override() &&
+           !room.dungeon_palette_override()->empty())
+    blocked =
+        tr("A custom palette is active. Close that preview before changing the "
+           "room set.");
+  else if (room.abyss_style_preview())
+    blocked = tr("Close the alternate world preview to edit the room palette.");
+  else if (!game_data || game_data->palette_groups.dungeon_main.empty())
+    blocked = tr("Dungeon palettes are not loaded.");
+  if (blocked) {
+    SetRoomPalettePreview(viewer, room, std::nullopt);
+    gui::StyleColorGuard warn(ImGuiCol_Text,
+                              gui::ConvertColorToImVec4(theme.warning));
+    ImGui::TextWrapped("%s", blocked);
+    ImGui::EndPopup();
+    return;
+  }
   std::optional<uint8_t> hovered;
   std::optional<int> clicked;
-  if (!game_data || game_data->palette_groups.dungeon_main.empty()) {
-    ImGui::TextDisabled("%s", tr("Dungeon palettes are not loaded."));
-  } else if (ImGui::BeginTable("##PaletteSwatchGrid", kColumns,
-                               ImGuiTableFlags_SizingFixedFit)) {
+  const auto info_pos = ImGui::GetCursorScreenPos();
+  ImGui::Dummy({font * 30, ImGui::GetTextLineHeightWithSpacing() * 3});
+  if (ImGui::BeginTable("##PaletteSwatchGrid", kColumns,
+                        ImGuiTableFlags_SizingFixedFit)) {
     const auto& group = game_data->palette_groups.dungeon_main;
-    const float font = ImGui::GetFontSize();
-    const ImVec2 cell_size(font * 7.0f, font * 2.1f);
+    const ImVec2 cell_size(font * 7.0f, font * 1.95f);
     const float strip_height = font * 0.8f;
     auto* draw_list = ImGui::GetWindowDrawList();
     const ImU32 current_border =
@@ -163,12 +214,16 @@ void DrawRoomPaletteSwatchPicker(DungeonCanvasViewer& viewer,
       ImGui::TableNextColumn();
       ImGui::PushID(value);
       const ImVec2 min = ImGui::GetCursorScreenPos();
-      if (ImGui::InvisibleButton("##swatch", cell_size))
+      const bool available =
+          value < static_cast<int>(game_data->paletteset_ids.size());
+      if (ImGui::InvisibleButton("##swatch", cell_size) && available &&
+          !compare)
         clicked = value;
-      const bool is_hovered = ImGui::IsItemHovered();
+      const bool is_hovered = ImGui::IsItemHovered() && available;
       if (is_hovered)
         hovered = static_cast<uint8_t>(value);
-      const int palette_id = room.ResolveDungeonPaletteIdFor(value);
+      const int palette_id =
+          available ? room.ResolveDungeonPaletteIdFor(value) : -1;
       const ImVec2 max(min.x + cell_size.x, min.y + cell_size.y);
       const std::string label =
           palette_id >= 0 ? absl::StrFormat("%02X  pal %d", value, palette_id)
@@ -200,23 +255,68 @@ void DrawRoomPaletteSwatchPicker(DungeonCanvasViewer& viewer,
     ImGui::EndTable();
   }
   // Gaps between cells keep the last preview so the room does not flicker.
-  if (!hovered && ImGui::IsWindowHovered())
-    hovered = room.palette_preview();
+  if (hovered)
+    owner.candidate = hovered;
+  if (!ImGui::IsWindowHovered() && !compare)
+    owner.candidate.reset();
+  const auto candidate =
+      compare ? room.palette() : owner.candidate.value_or(room.palette());
+  const int row = room.ResolveDungeonPaletteIdFor(candidate);
+  const auto end = ImGui::GetCursorScreenPos();
+  ImGui::SetCursorScreenPos(info_pos);
+  if (candidate < game_data->paletteset_ids.size()) {
+    const auto& set = game_data->paletteset_ids[candidate];
+    ImGui::Text("%s $%02X    BG %02d    OBJ 8/D/E   %02X / %02X / %02X",
+                compare ? "Compare" : "Set", candidate, row, set[1], set[2],
+                set[3]);
+  }
+  if (row >= 0 && static_cast<size_t>(row) < owner.shared_rows.size()) {
+    const auto& others = owner.shared_rows[row];
+    std::string examples;
+    for (size_t i = 0; i < std::min<size_t>(others.size(), 4); ++i)
+      examples += absl::StrFormat(" $%03X", others[i]);
+    ImGui::Text("Other headers using BG %02d  (%zu)%s%s", row, others.size(),
+                examples.c_str(), others.size() > 4 ? " ..." : "");
+    // yaze-lint: allow-tooltip: Delayed hover exposes clipped room IDs.
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) &&
+        ImGui::BeginTooltip()) {
+      ImGui::TextUnformatted(
+          tr("Other loaded room headers before wall kit overrides"));
+      for (size_t i = 0; i < others.size(); ++i) {
+        if (i % 8)
+          ImGui::SameLine();
+        ImGui::Text("$%03X", others[i]);
+      }
+      ImGui::EndTooltip();
+    }
+  }
+  if (auto sheet = room.resolved_animated_sheet())
+    ImGui::TextDisabled("Entrance set $%02X    Animation $%02X    Phase %d",
+                        room.resolved_main_blockset(), *sheet,
+                        room.animated_frame());
+  else
+    ImGui::TextDisabled("Entrance set $%02X    No animated sheet",
+                        room.resolved_main_blockset());
+  ImGui::SetCursorScreenPos(end);
+  ImGui::Dummy({0, 0});  // Submit the restored table extent before EndPopup.
 
   if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-    ReleasePalettePreview(viewer);
+    viewer.CancelRoomPalettePreview();
     ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
     return;
   }
   if (clicked) {
-    ReleasePalettePreview(viewer);
+    viewer.CancelRoomPalettePreview();
     ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
-    commit(*clicked);
+    if (*clicked != room.palette())
+      commit(*clicked);
     return;
   }
-  SetRoomPalettePreview(viewer, room, hovered);
+  const auto preview =
+      compare || candidate == room.palette() ? std::nullopt : owner.candidate;
+  SetRoomPalettePreview(viewer, room, preview);
   ImGui::EndPopup();
 }
 
@@ -379,6 +479,17 @@ void DrawRoomGraphicsKitPicker(DungeonCanvasViewer& viewer, int room_id,
 }
 
 }  // namespace
+
+void DungeonCanvasViewer::CancelRoomPalettePreview() {
+  auto& owner = room_palette_preview_;
+  if (!owner.popup_id)
+    return;
+  if (rooms_ && owner.room_id >= 0) {
+    if (auto* room = rooms_->GetIfMaterialized(owner.room_id))
+      SetRoomPalettePreview(*this, *room, std::nullopt);
+  }
+  owner = {};
+}
 
 void DrawDungeonRoomPropertyFields(
     DungeonCanvasViewer& viewer, zelda3::Room& room, int room_id,

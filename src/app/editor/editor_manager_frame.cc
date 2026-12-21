@@ -380,6 +380,27 @@ void EditorManager::PollProjectWorkflowTasks() {
     return;
   }
 
+#if defined(YAZE_WITH_JSON) && !defined(__EMSCRIPTEN__)
+  if (finished.run_eligible && session_coordinator_ &&
+      finished.origin.session_id == GetCurrentSessionId() &&
+      finished.origin.project_descriptor_path == current_project_.filepath) {
+    auto* session = session_coordinator_->GetActiveRomSession();
+    auto* editors = GetCurrentEditorSet();
+    auto* dungeon = editors ? editors->GetDungeonEditor() : nullptr;
+    if (session && session->session_id() == finished.origin.session_id &&
+        session->project_context && dungeon) {
+      const auto refresh = core::HackManifest::RefreshPublishedCartBinding(
+          current_project_, *session->project_context, finished.output_sha256,
+          dungeon->HasUnpublishedMinecartTrackChanges() ||
+              dungeon->HasIndependentProjectDraftChanges());
+      if (!refresh.ok()) {
+        toast_manager_.Show(
+            absl::StrFormat("Cart source unchanged: %s", refresh.message()),
+            ToastType::kWarning);
+      }
+    }
+  }
+#endif
   AppendWorkflowHistoryEntry(
       "Build",
       MakeBuildStatus(

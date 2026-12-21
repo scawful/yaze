@@ -2293,10 +2293,15 @@ void LiveProposalsPanel::DrawInboxTab(OverworldEditor* editor) {
     Remember(id, serial, editor->FocusLiveProposal(id, group));
 
   const bool pending = current.decision == LiveProposalDecision::kPending;
-  // Same rule as AcceptLiveProposalWith: Accept needs a ready cell, or cells
-  // that already hold their proposed tile (then it records the decision and
-  // writes nothing).
-  const bool acceptable = c.ready > 0 || c.applied > 0;
+  // Keep each reviewed group intact even if other groups are ready.
+  if (pending && c.conflicts) {
+    ImGui::TextWrapped(
+        "Your edits are preserved. Rebase this group before "
+        "accepting it. Other groups can still be reviewed.");
+    if (ImGui::SmallButton("Show conflicts in this group"))
+      inbox.conflicts_only = true;
+  }
+  const bool acceptable = !c.conflicts && (c.ready > 0 || c.applied > 0);
   {
     gui::DisabledScope disabled_accept(!pending || !acceptable);
     const std::string accept =
@@ -2307,7 +2312,7 @@ void LiveProposalsPanel::DrawInboxTab(OverworldEditor* editor) {
       Remember(id, serial, editor->AcceptLiveProposal(id, group).status());
     ImGui::SetItemTooltip("Writes this group's ready cells as one undo step");
   }
-  if (pending && !acceptable) {
+  if (pending && !acceptable && !c.conflicts) {
     ImGui::SameLine();
     ImGui::TextDisabled(c.cells == 0 ? "Notes only" : "No cell still matches");
   }

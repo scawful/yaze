@@ -74,6 +74,7 @@ struct MapRefreshContext {
   zelda3::Overworld* overworld = nullptr;
   std::array<gfx::Bitmap, zelda3::kExpandedMapCount>* maps_bmp = nullptr;
   gfx::Tilemap* tile16_blockset = nullptr;
+  gfx::Bitmap* tile16_blockset_bmp = nullptr;
   gfx::Bitmap* current_gfx_bmp = nullptr;
   gfx::BitmapTable* current_graphics_set = nullptr;
   gfx::SnesPalette* palette = nullptr;

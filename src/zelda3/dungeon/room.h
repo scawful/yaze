@@ -1184,7 +1184,11 @@ class Room {
   void SetPalettePreview(std::optional<uint8_t> header_palette) {
     if (palette_preview_ != header_palette) {
       palette_preview_ = header_palette;
-      MarkGraphicsDirty();
+      // The four surfaces retain indexed pixels. A different CGRAM set
+      // updates their palettes and the composed output only. Preserve any
+      // pending sheet, layout or object invalidations from actual edits.
+      dirty_state_.textures = true;
+      MarkCompositeDirty();
     }
   }
   const std::optional<uint8_t>& palette_preview() const {

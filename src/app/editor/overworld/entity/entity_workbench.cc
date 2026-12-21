@@ -1,4 +1,5 @@
 #include "app/editor/overworld/entity/entity_workbench.h"
+#include <cstdlib>
 #include "app/editor/overworld/entity/exit_door_draw.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/feedback/toast_manager.h"
@@ -6,8 +7,11 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
+#include <cctype>
 #include <memory>
+#include <span>
+#include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -20,6 +24,7 @@
 #include "app/editor/overworld/entity/entity.h"
 #include "app/editor/overworld/entity/entity_mutation_service.h"
 #include "app/editor/overworld/entity/entity_operations.h"
+#include "app/editor/overworld/entity/overworld_entity_labels.h"
 #include "app/editor/overworld/entity/overworld_entity_renderer.h"
 #include "app/editor/overworld/overworld_undo_actions.h"
 #include "app/editor/overworld/panels/overworld_panel_access.h"
@@ -28,6 +33,7 @@
 #include "app/gui/core/popup_id.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
+#include "core/project.h"
 #include "imgui/imgui.h"
 #include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/native_overworld_authoring_metadata.h"
@@ -756,6 +762,152 @@ absl::Status OverworldEditor::MoveEndpointPair(
   return absl::OkStatus();
 }
 
+static void DrawExitDoorControls(OverworldEditor* editor,
+                                 zelda3::OverworldExit* exit_ptr,
+                                 OverworldDoorInspector& inspector) {
+  gui::AutoWidgetScope scope("Overworld/DoorDrawing");
+  const auto geom =
+      zelda3::DecodeExitDoorOverlay(*exit_ptr, &editor->overworld());
+  gui::TextWithSeparators("Door Overlay");
+  int max_x = 63, max_y = 63;
+  zelda3::GetExitAreaTileBounds(geom.parent_map_id, &editor->overworld(),
+                                &max_x, &max_y);
+  const auto commit_door =
+      [&](const absl::StatusOr<zelda3::OverworldExit>& draft) {
+        const auto status = draft.ok() ? editor->ApplyExitEdit(exit_ptr, *draft)
+                                       : draft.status();
+        if (!status.ok())
+          editor->insert_error() = std::string(status.message());
+      };
+  int style_idx = static_cast<int>(geom.style);
+  const std::array<const char*, 5> kStyleNames = {
+      "None", "Wooden", "Bombable", "Sanctuary", "Castle / Palace"};
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.0f);
+  if (ImGui::Combo("Door Style", &style_idx, kStyleNames.data(),
+                   static_cast<int>(kStyleNames.size()))) {
+    const auto style = static_cast<zelda3::ExitDoorOverlayStyle>(style_idx);
+    if (geom.has_door() || style == zelda3::ExitDoorOverlayStyle::kNone)
+      commit_door(PlanExitDoorStyle(*exit_ptr, style, geom.local_tile_x,
+                                    geom.local_tile_y, max_x, max_y));
+    else
+      commit_door(PlanExitDoorAtPixel(*exit_ptr, style, exit_ptr->x_,
+                                      exit_ptr->y_, editor->overworld()));
+  }
+
+  if (geom.has_door()) {
+    // The return is a player spawn. A palace animation instead starts
+    // on the upper left tile of the physical 2x2 doorway.
+    if (geom.style == zelda3::ExitDoorOverlayStyle::kPalace &&
+        exit_ptr->door_type_1_ == 0 && (exit_ptr->door_type_2_ & 0x6001) == 0 &&
+        !exit_ptr->authoring_placement_id.has_value()) {
+      const int origin_x = geom.world_x - geom.local_tile_x * 16;
+      const int origin_y = geom.world_y - geom.local_tile_y * 16;
+      for (const auto& door : editor->overworld().entrances()) {
+        if (door.deleted || door.is_hole_ || door.map_id_ != geom.parent_map_id)
+          continue;
+        const int dx = static_cast<int>(door.x_) - origin_x;
+        const int dy = static_cast<int>(door.y_) - origin_y;
+        if (dx < 0 || dy < 0 || dx % 16 || dy % 16 || dx / 16 >= max_x ||
+            dy / 16 >= max_y ||
+            std::abs(static_cast<int>(door.x_) -
+                     static_cast<int>(exit_ptr->x_)) > 24 ||
+            std::abs(static_cast<int>(door.y_) -
+                     static_cast<int>(exit_ptr->y_)) > 24)
+          continue;
+        const int x = dx / 16, y = dy / 16;
+        if (x == geom.local_tile_x && y == geom.local_tile_y)
+          continue;
+        const auto label = absl::StrFormat("Align animation to $%02X (%d,%d)",
+                                           door.entrance_id_, x, y);
+        ImGui::PushID(&door);
+        const bool align = ImGui::SmallButton(label.c_str());
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip(
+              "Move the 2x2 animation from (%d,%d). Keep the return and "
+              "camera.",
+              geom.local_tile_x, geom.local_tile_y);
+        ImGui::PopID();
+        if (align) {
+          commit_door(PlanExitDoorDraw(*exit_ptr, x, y, max_x, max_y));
+          break;
+        }
+      }
+    }
+    const int world = geom.parent_map_id / 64;
+    const bool in_bank = geom.parent_map_id >= 0 && geom.parent_map_id < 0xC0 &&
+                         editor->current_world() == world;
+    ImGui::TextDisabled("Door draw   %d x %d Tile16", geom.width_px / 16,
+                        geom.height_px / 16);
+    if (in_bank) {
+      const int active = editor->current_map_id();
+      const auto* area =
+          active >= 0 && active < editor->overworld().materialized_map_count()
+              ? editor->overworld().overworld_map(active)
+              : nullptr;
+      const bool same_area = area && (active == geom.parent_map_id ||
+                                      area->parent() == geom.parent_map_id);
+      if (!same_area)
+        ImGui::TextDisabled(tr("Locate Door to pick its graphics."));
+      if (same_area) {
+        if (geom.local_tile_x + geom.width_px / 16 > max_x + 1 ||
+            geom.local_tile_y + geom.height_px / 16 > max_y + 1) {
+          ImGui::TextDisabled("Outside area. Move the whole door inside.");
+        } else {
+          inspector.DrawDoorComparison(*editor, geom);
+        }
+      }
+    }
+    const auto nudge = [&](const char* name, int dx, int dy) {
+      const int x = geom.local_tile_x + dx, y = geom.local_tile_y + dy;
+      const auto next = PlanExitDoorDraw(*exit_ptr, x, y, max_x, max_y);
+      gui::DisabledScope unavailable(!next.ok());
+      if (ImGui::SmallButton(name))
+        commit_door(next);
+      gui::AutoRegisterLastItem("button", name);
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (!next.ok())
+          ImGui::SetTooltip("%s", std::string(next.status().message()).c_str());
+        else
+          ImGui::SetTooltip("Draw at (%d,%d). Keep the return and camera.", x,
+                            y);
+      }
+    };
+    nudge("Left", -1, 0);
+    ImGui::SameLine();
+    nudge("Right", 1, 0);
+    ImGui::SameLine();
+    nudge("Up", 0, -1);
+    ImGui::SameLine();
+    nudge("Down", 0, 1);
+    int tile_x = geom.local_tile_x;
+    int tile_y = geom.local_tile_y;
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+    bool moved = ImGui::InputInt("Door X", &tile_x, 0, 0,
+                                 ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+    moved |= ImGui::InputInt("Door Y", &tile_y, 0, 0,
+                             ImGuiInputTextFlags_EnterReturnsTrue);
+    if (moved)
+      commit_door(PlanExitDoorDraw(*exit_ptr, tile_x, tile_y, max_x, max_y));
+    ImGui::TextDisabled("World px (%d, %d) · D1 $%04X · D2 $%04X", geom.world_x,
+                        geom.world_y, exit_ptr->door_type_1_,
+                        exit_ptr->door_type_2_);
+    if (ImGui::Button(ICON_MD_CENTER_FOCUS_STRONG " Locate Door")) {
+      editor->LocateOverworldTile(geom.parent_map_id, geom.world_x / 16,
+                                  geom.world_y / 16);
+    }
+    ImGui::SameLine();
+  }
+  if (ImGui::Button(ICON_MD_MY_LOCATION " Snap Door to Exit")) {
+    const auto style =
+        geom.has_door() ? geom.style : zelda3::ExitDoorOverlayStyle::kWooden;
+    commit_door(PlanExitDoorAtPixel(*exit_ptr, style, exit_ptr->x_,
+                                    exit_ptr->y_, editor->overworld()));
+  }
+  ImGui::Separator();
+}
+
 void OverworldEntityWorkbench::Draw(bool* p_open) {
   (void)p_open;
   const auto ctx = CurrentOverworldWindowContext();
@@ -955,184 +1107,20 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
 
     if (active_entity->entity_type_ == zelda3::GameEntity::EntityType::kExit) {
       auto* exit_ptr = static_cast<zelda3::OverworldExit*>(active_entity);
-      const auto geom =
-          zelda3::DecodeExitDoorOverlay(*exit_ptr, &editor->overworld());
       if (!exit_ptr->deleted_ && exit_ptr->room_id_ != 0xFFFF &&
           ImGui::Button(
               absl::StrFormat("Open interior $%03X", exit_ptr->room_id_)
                   .c_str()))
         editor->RequestJumpToRoom(exit_ptr->room_id_);
-      gui::TextWithSeparators("Door Overlay");
-      int max_x = 63, max_y = 63;
-      zelda3::GetExitAreaTileBounds(geom.parent_map_id, &editor->overworld(),
-                                    &max_x, &max_y);
-      const auto commit_door =
-          [&](const absl::StatusOr<zelda3::OverworldExit>& draft) {
-            const auto status = draft.ok()
-                                    ? editor->ApplyExitEdit(exit_ptr, *draft)
-                                    : draft.status();
-            if (!status.ok())
-              editor->insert_error() = std::string(status.message());
-          };
-      int style_idx = static_cast<int>(geom.style);
-      const std::array<const char*, 5> kStyleNames = {
-          "None", "Wooden", "Bombable", "Sanctuary", "Castle / Palace"};
-      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.0f);
-      if (ImGui::Combo("Door Style", &style_idx, kStyleNames.data(),
-                       static_cast<int>(kStyleNames.size()))) {
-        const auto style = static_cast<zelda3::ExitDoorOverlayStyle>(style_idx);
-        if (geom.has_door() || style == zelda3::ExitDoorOverlayStyle::kNone)
-          commit_door(PlanExitDoorStyle(*exit_ptr, style, geom.local_tile_x,
-                                        geom.local_tile_y, max_x, max_y));
-        else
-          commit_door(PlanExitDoorAtPixel(*exit_ptr, style, exit_ptr->x_,
-                                          exit_ptr->y_, editor->overworld()));
-      }
-
-      if (geom.has_door()) {
-        // The return is a player spawn. A palace animation instead starts
-        // on the upper left tile of the physical 2x2 doorway.
-        if (geom.style == zelda3::ExitDoorOverlayStyle::kPalace &&
-            exit_ptr->door_type_1_ == 0 &&
-            (exit_ptr->door_type_2_ & 0x6001) == 0 &&
-            !exit_ptr->authoring_placement_id.has_value()) {
-          const int origin_x = geom.world_x - geom.local_tile_x * 16;
-          const int origin_y = geom.world_y - geom.local_tile_y * 16;
-          for (const auto& door : editor->overworld().entrances()) {
-            if (door.deleted || door.is_hole_ ||
-                door.map_id_ != geom.parent_map_id)
-              continue;
-            const int dx = static_cast<int>(door.x_) - origin_x;
-            const int dy = static_cast<int>(door.y_) - origin_y;
-            if (dx < 0 || dy < 0 || dx % 16 || dy % 16 || dx / 16 >= max_x ||
-                dy / 16 >= max_y ||
-                std::abs(static_cast<int>(door.x_) -
-                         static_cast<int>(exit_ptr->x_)) > 24 ||
-                std::abs(static_cast<int>(door.y_) -
-                         static_cast<int>(exit_ptr->y_)) > 24)
-              continue;
-            const int x = dx / 16, y = dy / 16;
-            if (x == geom.local_tile_x && y == geom.local_tile_y)
-              continue;
-            const auto label = absl::StrFormat(
-                "Align animation to $%02X (%d,%d)", door.entrance_id_, x, y);
-            ImGui::PushID(&door);
-            const bool align = ImGui::SmallButton(label.c_str());
-            if (ImGui::IsItemHovered())
-              ImGui::SetTooltip(
-                  "Move the 2x2 animation from (%d,%d). Keep the return and "
-                  "camera.",
-                  geom.local_tile_x, geom.local_tile_y);
-            ImGui::PopID();
-            if (align) {
-              commit_door(PlanExitDoorDraw(*exit_ptr, x, y, max_x, max_y));
-              break;
-            }
-          }
-        }
-        const int world = geom.parent_map_id / 64;
-        const bool in_bank = geom.parent_map_id >= 0 &&
-                             geom.parent_map_id < 0xC0 &&
-                             editor->current_world() == world;
-        ImGui::TextDisabled("Door draw   %d x %d Tile16", geom.width_px / 16,
-                            geom.height_px / 16);
-        if (in_bank) {
-          const int active = editor->current_map_id();
-          const auto* area =
-              active >= 0 &&
-                      active < editor->overworld().materialized_map_count()
-                  ? editor->overworld().overworld_map(active)
-                  : nullptr;
-          const bool same_area = area && (active == geom.parent_map_id ||
-                                          area->parent() == geom.parent_map_id);
-          if (!same_area)
-            ImGui::TextDisabled(tr("Locate Door to pick its graphics."));
-          if (same_area)
-            door_inspector_.DrawOpenDoor(*editor, geom.style);
-          gui::DisabledScope outside_area(!same_area);
-          ImGui::TextDisabled("Ground Tile16");
-          const auto& grid = editor->overworld().GetMapTiles(world);
-          for (int j = 0; j < geom.height_px / 16; ++j) {
-            for (int i = 0; i < geom.width_px / 16; ++i) {
-              if (i)
-                ImGui::SameLine();
-              const int gx = geom.world_x / 16 + i, gy = geom.world_y / 16 + j;
-              const int tile = DoorGroundTile(grid, gx, gy);
-              ImGui::PushID(j * 2 + i);
-              if (tile < 0 || tile >= editor->EditableTile16Count() ||
-                  geom.local_tile_x + i > max_x ||
-                  geom.local_tile_y + j > max_y) {
-                ImGui::TextDisabled("Outside");
-              } else {
-                const auto name = absl::StrFormat("$%03X", tile);
-                if (ImGui::SmallButton(name.c_str()))
-                  editor->RequestTile16Selection(tile);
-                ImGui::SetItemTooltip(
-                    "Pick ground Tile16 at (%d,%d). Door animation is "
-                    "separate.",
-                    geom.local_tile_x + i, geom.local_tile_y + j);
-              }
-              ImGui::PopID();
-            }
-          }
-        }
-        const auto nudge = [&](const char* name, int dx, int dy) {
-          const int x = geom.local_tile_x + dx, y = geom.local_tile_y + dy;
-          const auto next = PlanExitDoorDraw(*exit_ptr, x, y, max_x, max_y);
-          gui::DisabledScope unavailable(!next.ok());
-          if (ImGui::SmallButton(name))
-            commit_door(next);
-          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            if (!next.ok())
-              ImGui::SetTooltip("%s",
-                                std::string(next.status().message()).c_str());
-            else
-              ImGui::SetTooltip("Draw at (%d,%d). Keep the return and camera.",
-                                x, y);
-          }
-        };
-        nudge("Left", -1, 0);
-        ImGui::SameLine();
-        nudge("Right", 1, 0);
-        ImGui::SameLine();
-        nudge("Up", 0, -1);
-        ImGui::SameLine();
-        nudge("Down", 0, 1);
-        int tile_x = geom.local_tile_x;
-        int tile_y = geom.local_tile_y;
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
-        bool moved = ImGui::InputInt("Door X", &tile_x, 0, 0,
-                                     ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
-        moved |= ImGui::InputInt("Door Y", &tile_y, 0, 0,
-                                 ImGuiInputTextFlags_EnterReturnsTrue);
-        if (moved)
-          commit_door(
-              PlanExitDoorDraw(*exit_ptr, tile_x, tile_y, max_x, max_y));
-        ImGui::TextDisabled("World px (%d, %d) · D1 $%04X · D2 $%04X",
-                            geom.world_x, geom.world_y, exit_ptr->door_type_1_,
-                            exit_ptr->door_type_2_);
-        if (ImGui::Button(ICON_MD_CENTER_FOCUS_STRONG " Locate Door")) {
-          editor->LocateOverworldTile(geom.parent_map_id, geom.world_x / 16,
-                                      geom.world_y / 16);
-        }
-        ImGui::SameLine();
-      }
-      if (ImGui::Button(ICON_MD_MY_LOCATION " Snap Door to Exit")) {
-        const auto style = geom.has_door()
-                               ? geom.style
-                               : zelda3::ExitDoorOverlayStyle::kWooden;
-        commit_door(PlanExitDoorAtPixel(*exit_ptr, style, exit_ptr->x_,
-                                        exit_ptr->y_, editor->overworld()));
-      }
-      ImGui::Separator();
+      DrawExitDoorControls(editor, exit_ptr, door_inspector_);
     }
 
     if (ImGui::Button(ICON_MD_SETTINGS " Open Popup Editor")) {
       pending_open_editor_entity_ = active_entity;
     }
   }
+
+  DrawSpritePickerPanel(*editor, active_entity);
 
   ImGui::Separator();
   door_inspector_.Draw(*editor);
@@ -1151,7 +1139,12 @@ void OverworldEntityWorkbench::OpenEditorFor(zelda3::GameEntity* entity) {
     return;
 
   auto* editor = ctx.editor;
-  entity = ResolveWorkbenchEntity(*editor, entity);
+  editing_choice_ =
+      EntityChoice::Find(editor->overworld(), editor->game_state(), entity);
+  if (!editing_choice_ ||
+      !editing_choice_->Resolve(editor->overworld(), editor->game_state()))
+    return;
+  BindChoiceContext(*editor);
   editor->SetCurrentEntity(entity);
   editing_entity_ = entity;
 
@@ -1186,13 +1179,396 @@ void OverworldEntityWorkbench::OpenEditorFor(zelda3::GameEntity* entity) {
   }
 }
 
-void OverworldEntityWorkbench::OpenContextMenuFor(zelda3::GameEntity* entity) {
+namespace {
+std::string ActiveDescriptor() {
+  const auto* project = ContentRegistry::Context::current_project();
+  return project ? project->filepath : std::string{};
+}
+
+std::string ChoiceLabel(const EntityChoice& hit) {
+  using Pool = EntityChoice::Pool;
+  switch (hit.pool) {
+    case Pool::kSprites:
+      return absl::StrFormat("Sprite $%02X  %s  ·  subtype %d", hit.id,
+                             zelda3::GetSpriteLabel(hit.id), hit.detail);
+    case Pool::kItems:
+      return absl::StrFormat("Item $%02X  %s", hit.id,
+                             hit.id < zelda3::kSecretItemNames.size()
+                                 ? std::string(zelda3::kSecretItemNames[hit.id])
+                                 : std::string{});
+    case Pool::kEntrances:
+    case Pool::kHoles:
+      return absl::StrFormat(
+          "%s $%02X  %s",
+          hit.layer || hit.pool == Pool::kHoles ? "Hole" : "Entrance", hit.id,
+          OverworldEntranceDisplayName(hit.id));
+    case Pool::kExits:
+      return absl::StrFormat("Exit to $%03X  %s", hit.id,
+                             OverworldExitDisplayName(hit.id).value_or("Room"));
+  }
+  return {};
+}
+}  // namespace
+
+void OverworldEntityWorkbench::BindChoiceContext(
+    const OverworldEditor& editor) {
+  choice_editor_ = &editor;
+  choice_rom_ = editor.rom();
+  choice_project_ = ActiveDescriptor();
+  choice_phase_ = editor.game_state();
+}
+
+bool OverworldEntityWorkbench::ChoiceContextCurrent(
+    const OverworldEditor& editor) const {
+  return choice_editor_ == &editor && choice_rom_ == editor.rom() &&
+         choice_phase_ == editor.game_state() &&
+         choice_project_ == ActiveDescriptor();
+}
+
+void OverworldEntityWorkbench::OpenContextMenuFor(
+    const std::vector<zelda3::GameEntity*>& hits) {
+  auto* editor = CurrentOverworldEditor();
+  if (!editor || hits.empty() ||
+      ImGui::IsPopupOpen(
+          nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+    return;
+  BindChoiceContext(*editor);
+  choices_.clear();
+  context_choice_.reset();
+  for (auto it = hits.rbegin(); it != hits.rend(); ++it) {
+    auto hit = EntityChoice::Find(editor->overworld(), choice_phase_, *it);
+    if (hit && hit->Resolve(editor->overworld(), choice_phase_) &&
+        editor->IsEntityVisible(*it) &&
+        std::find(choices_.begin(), choices_.end(), *hit) == choices_.end())
+      choices_.push_back(*hit);
+  }
+  if (choices_.empty())
+    return;
+  if (choices_.size() == 1)
+    context_choice_ = choices_.front();
+  ImGui::OpenPopup(kContextMenuPopupId);
+}
+
+void OverworldEntityWorkbench::RefreshSpritePicker(
+    OverworldEditor& editor, const EntityMutationService& mutator, int map_id,
+    const zelda3::Sprite* outgoing, SpritePickerModel& model,
+    SpriteTableState& table, PickerSlot& slot) {
+  const int phase = editor.game_state();
+  uint64_t roster_hash = 1469598103934665603ull;
+  const auto mix = [&](uint64_t value) {
+    roster_hash = (roster_hash ^ value) * 1099511628211ull;
+  };
+  // The first occurrence drives Locate. A move within one map or a change
+  // to its parent's graphics can invalidate the picker without changing IDs.
+  // Same parent/graphics resolution as the canvas outline's cache.
+  const SpriteParentContext parent = mutator.ResolveSpriteParent(map_id, phase);
+  mix(parent.valid ? 1u : 0u);
+  mix(static_cast<uint64_t>(parent.parent_id));
+  mix(parent.spr_gfx);
+  mix(parent.blockset_sig);
+  if (const auto* live = editor.overworld().mutable_sprites(phase)) {
+    for (const auto& sprite : *live) {
+      if (sprite.map_id() == map_id) {
+        mix(sprite.deleted() ? 0x100u : sprite.id());
+        mix(sprite.x());
+        mix(sprite.y());
+      }
+    }
+  }
+  if (!model.valid || outgoing != slot.outgoing || map_id != slot.map_id ||
+      phase != slot.phase || roster_hash != slot.roster_hash) {
+    model = mutator.BuildSpritePickerModel(map_id, phase, outgoing);
+    slot = {outgoing, map_id, phase, roster_hash};
+  }
+  auto* editor_ptr = &editor;
+  table.locate = [editor_ptr, map_id](const SpriteHereEntry& entry) {
+    const auto target =
+        SpriteLocateTargetFor(map_id, entry.first_x, entry.first_y);
+    editor_ptr->LocateOverworldTile(target.screen_map, target.tile_x,
+                                    target.tile_y);
+  };
+  table.draw_thumbnail = [this, editor_ptr, map_id](int id, float size) {
+    return DrawPickerThumbnail(*editor_ptr, map_id, id, size);
+  };
+}
+
+SpriteThumbChoice ChooseSpriteThumbLayout(int sprite_id, bool oracle_compatible,
+                                          std::string_view hack_name) {
+  SpriteThumbChoice choice;
+  if (!oracle_compatible || sprite_id < 0 || sprite_id > 0xFF) {
+    return choice;  // Vanilla controls: layout == nullptr, vanilla art.
+  }
+  // Overworld table, not the dungeon one: $39 Zora Baby stays vanilla here.
+  if (const auto* layout = zelda3::SpriteOamRegistry::GetPreviewOverride(
+          static_cast<uint8_t>(sprite_id), hack_name)) {
+    choice.source = SpriteThumbSource::kOverride;
+    choice.layout = layout;
+    return choice;
+  }
+  // Oracle reuses vanilla $2C (Lumberjack) as Goriya. No OAM layout exists
+  // for it yet, so say so rather than draw the wrong enemy.
+  if (sprite_id == 0x2C) {
+    choice.source = SpriteThumbSource::kUnavailable;
+    choice.reason =
+        "Preview unavailable: Oracle's Goriya has no preview layout yet "
+        "(vanilla art here would be the Lumberjack).";
+  }
+  return choice;
+}
+
+bool OverworldEntityWorkbench::DrawPickerThumbnail(OverworldEditor& editor,
+                                                   int map_id, int sprite_id,
+                                                   float size) {
+  if (sprite_id < 0 || sprite_id > 0xFF || size <= 0.0f) {
+    return false;
+  }
+  const auto* map = editor.overworld().overworld_map(map_id);
+  if (map == nullptr || map->current_graphics().empty()) {
+    return false;  // Caller reserves the slot; nothing is drawn.
+  }
+  const gfx::SnesPalette& palette = map->current_palette();
+
+  // Project context for Oracle OAM overrides; vanilla projects are untouched.
+  const auto* project = editor.project();
+  const bool oracle = project != nullptr && project->IsOracleCompatible();
+  std::string hack_name;
+  if (oracle) {
+    hack_name = project->hack_manifest.hack_name();
+    std::string lower = hack_name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    if (lower.find("oracle") == std::string::npos) {
+      // Compatible via progression state: use the registry's Oracle name.
+      hack_name = "Oracle of Secrets";
+    }
+  }
+  const bool context_changed =
+      oracle ? sprite_resources_.SetContext(
+                   project->filepath,
+                   project->GetAbsolutePath(project->assets_folder), hack_name)
+             : sprite_resources_.SetContext({}, {}, {});
+  if (context_changed) {
+    thumb_cache_.clear();  // Different project or hack: nothing carries over.
+  }
+  auto* game_data = editor.game_data();
+  const SpriteThumbChoice choice =
+      ChooseSpriteThumbLayout(sprite_id, oracle, hack_name);
+  const uint64_t revision =
+      choice.layout ? choice.layout->SheetRevision(game_data) : 0;
+  const uint64_t key = thumb_keys_.ContextKey(
+      map_id, static_cast<uint64_t>(ImGui::GetFrameCount()),
+      map->current_graphics(), [&palette] {
+        std::vector<uint16_t> words;
+        words.reserve(palette.size());
+        for (size_t i = 0; i < palette.size(); ++i) {
+          words.push_back(palette[i].snes());
+        }
+        return words;
+      });
+  if (!thumb_key_valid_ || key != thumb_key_) {
+    thumb_cache_.clear();  // Map, sheets or palette changed: redraw lazily.
+    thumb_key_ = key;
+    thumb_key_valid_ = true;
+  }
+  auto it = thumb_cache_.find(sprite_id);
+  if (it != thumb_cache_.end() && it->second.revision != revision) {
+    thumb_cache_.erase(it);  // Layout art appeared or vanished.
+    it = thumb_cache_.end();
+  }
+  if (it == thumb_cache_.end()) {
+    SpriteThumb thumb;
+    thumb.revision = revision;
+    zelda3::Sprite sprite;
+    sprite.set_id(static_cast<uint8_t>(sprite_id));
+    const auto& gfx = map->current_graphics();
+    std::span<const uint8_t> resource;
+    const bool layout_needs_art =
+        choice.layout != nullptr &&
+        (choice.layout->graphics_resource != nullptr ||
+         choice.layout->graphics_sheet.has_value());
+    if (layout_needs_art) {
+      resource = sprite_resources_.GetGraphics(choice.layout, game_data);
+    }
+    zelda3::SpritePreviewImage image;
+    if (choice.source == SpriteThumbSource::kUnavailable) {
+      image.status = zelda3::SpritePreviewStatus::kMissingResource;
+      image.reason = choice.reason;
+    } else if (layout_needs_art && resource.empty()) {
+      image.status = zelda3::SpritePreviewStatus::kMissingResource;
+      image.reason =
+          "Preview unavailable: this Oracle sprite's art resource is missing "
+          "from the project.";
+    } else {
+      image = zelda3::RenderSpritePreview(
+          sprite, std::span<const uint8_t>(gfx.data(), gfx.size()),
+          choice.layout, resource);
+      if (image.status != zelda3::SpritePreviewStatus::kOk &&
+          image.reason.empty()) {
+        image.reason = "Preview unavailable for this sprite.";
+      }
+    }
+    thumb.status = image.status;
+    thumb.reason = std::move(image.reason);
+    thumb.width = image.width;
+    thumb.height = image.height;
+    thumb.indices = std::move(image.indices);
+    if (thumb.status == zelda3::SpritePreviewStatus::kOk) {
+      const uint8_t max_index =
+          *std::max_element(thumb.indices.begin(), thumb.indices.end());
+      if (max_index >= palette.size()) {
+        thumb.status = zelda3::SpritePreviewStatus::kMissingResource;
+        thumb.reason = "This area's palette has no sprite colors loaded";
+        thumb.indices.clear();
+      }
+    }
+    it = thumb_cache_.emplace(sprite_id, std::move(thumb)).first;
+  }
+  const SpriteThumb& thumb = it->second;
+
+  const ImVec2 min = ImGui::GetCursorScreenPos();
+  ImGui::Dummy(ImVec2(size, size));
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+  const ImVec2 max(min.x + size, min.y + size);
+  if (thumb.status != zelda3::SpritePreviewStatus::kOk) {
+    // Obvious "no art": warning-colored tinted slot with a slash, never a
+    // blank cell. The explanation is a tooltip (see entity.cc, which defers
+    // its row tooltip while the pointer is over this slot).
+    const ImU32 warn = ImGui::ColorConvertFloat4ToU32(gui::GetWarningColor());
+    draw->AddRectFilled(min, max, (warn & 0x00FFFFFFu) | 0x30000000u, 2.0f);
+    draw->AddRect(min, max, warn, 2.0f, 1.5f);
+    const float inset = size * 0.2f;
+    draw->AddLine(ImVec2(min.x + inset, max.y - inset),
+                  ImVec2(max.x - inset, min.y + inset), warn, 2.0f);
+    if (ImGui::IsMouseHoveringRect(min, max) && !thumb.reason.empty()) {
+      ImGui::SetTooltip("%s", thumb.reason.c_str());
+    }
+    return true;
+  }
+  const float scale = std::min(size / static_cast<float>(thumb.width),
+                               size / static_cast<float>(thumb.height));
+  const float draw_w = thumb.width * scale;
+  const float draw_h = thumb.height * scale;
+  const float ox = min.x + (size - draw_w) * 0.5f;
+  const float oy = min.y + (size - draw_h) * 0.5f;
+  const auto cgram = zelda3::SpriteCgramFromPalette(palette);
+  for (int y = 0; y < thumb.height; ++y) {
+    int x = 0;
+    while (x < thumb.width) {
+      const size_t row = static_cast<size_t>(y) * thumb.width;
+      const uint8_t index = thumb.indices[row + x];
+      if (index == 0) {
+        ++x;
+        continue;
+      }
+      int run = 1;
+      while (x + run < thumb.width && thumb.indices[row + x + run] == index) {
+        ++run;
+      }
+      const SDL_Color c = cgram[index];
+      draw->AddRectFilled(ImVec2(ox + x * scale, oy + y * scale),
+                          ImVec2(ox + (x + run) * scale, oy + (y + 1) * scale),
+                          // yaze-lint: allow-color: Source pixels.
+                          IM_COL32(c.r, c.g, c.b, 255));
+      x += run;
+    }
+  }
+  return true;
+}
+
+void OverworldEntityWorkbench::DrawSpriteBrowser() {
   const auto ctx = CurrentOverworldWindowContext();
-  if (!ctx || !entity) {
+  if (!ctx || !ctx.editor || !ctx.editor->overworld().is_loaded()) {
+    ImGui::TextDisabled("Open a ROM to browse overworld sprites");
     return;
   }
-  ctx.editor->SetCurrentEntity(ResolveWorkbenchEntity(*ctx.editor, entity));
-  ImGui::OpenPopup(kContextMenuPopupId);
+  DrawSpritePickerPanel(*ctx.editor, ctx.editor->current_entity(),
+                        /*standalone=*/true);
+}
+
+void OverworldSpriteBrowser::Draw(bool* /*p_open*/) {
+  const auto ctx = CurrentOverworldWindowContext();
+  if (!ctx || !ctx.editor) {
+    ImGui::TextDisabled("Open a ROM to browse overworld sprites");
+    return;
+  }
+  if (auto* workbench = ctx.editor->GetWorkbench()) {
+    workbench->DrawSpriteBrowser();
+  }
+}
+
+void OverworldEntityWorkbench::DrawSpritePickerPanel(
+    OverworldEditor& editor, zelda3::GameEntity* active_entity,
+    bool standalone) {
+  auto* mutator = editor.entity_mutation_service();
+  if (!mutator || !editor.overworld().is_loaded()) {
+    return;
+  }
+  zelda3::Sprite* selected = nullptr;
+  if (active_entity &&
+      active_entity->entity_type_ == zelda3::GameEntity::EntityType::kSprite) {
+    selected = static_cast<zelda3::Sprite*>(active_entity);
+  }
+  int map_id = editor.current_map_id();
+  if (selected) {
+    map_id = selected->map_id();
+  } else if (const auto* map = editor.overworld().overworld_map(map_id)) {
+    const int parent = map->parent();
+    if (parent >= 0 && parent < zelda3::kExpandedMapCount) {
+      map_id = parent;
+    }
+  }
+  if (!standalone) {
+    ImGui::Separator();
+    if (!ImGui::CollapsingHeader(ICON_MD_PETS " Sprites",
+                                 ImGuiTreeNodeFlags_DefaultOpen)) {
+      return;
+    }
+    ImGui::TextDisabled("Dock the full list: Window > Overworld > Sprites");
+  }
+  RefreshSpritePicker(editor, *mutator, map_id, selected, panel_picker_,
+                      panel_table_, panel_picker_slot_);
+  panel_table_.picker = panel_picker_.valid ? &panel_picker_ : nullptr;
+  if (!panel_table_.picker) {
+    ImGui::TextDisabled("Sprite roster unavailable for this map");
+    return;
+  }
+  if (selected) {
+    panel_selected_id_ = selected->id();
+    ImGui::Text("Replace %s", selected->name().c_str());
+    const auto warning = mutator->FormatSpritePlacementWarning(
+        selected->map_id(), editor.game_state(), selected->id(), selected);
+    if (!warning.empty()) {
+      gui::StyleColorGuard warn_text(ImGuiCol_Text, gui::GetWarningColor());
+      ImGui::TextWrapped(ICON_MD_WARNING " %s", warning.c_str());
+    }
+  } else {
+    ImGui::TextDisabled("Select a sprite on the canvas to replace it");
+  }
+  // Fill whatever the window has left (never a fixed 320px that scrolls off
+  // a 400x300 float); keep a floor so rows stay visible in the embedded view.
+  const float list_floor = standalone ? 120.0f : 240.0f;
+  const float list_height =
+      std::max(ImGui::GetContentRegionAvail().y, list_floor);
+  if (ImGui::BeginChild("##OverworldSpritePickerPanel", ImVec2(0, list_height),
+                        ImGuiChildFlags_Borders)) {
+    DrawSpriteTable(
+        [&editor, selected](int id) {
+          if (!selected || id < 0 || id > 0xFF) {
+            return;
+          }
+          zelda3::Sprite draft = *selected;
+          draft.set_id(static_cast<uint8_t>(id));
+          draft.UpdateMapProperties(draft.map_id(), nullptr);
+          const auto status = editor.ApplySpriteEdit(selected, draft);
+          if (!status.ok()) {
+            editor.insert_error() = std::string(status.message());
+          } else {
+            editor.NotifyEntityModified(selected);
+          }
+        },
+        panel_selected_id_, &panel_table_);
+  }
+  ImGui::EndChild();
 }
 
 void OverworldEntityWorkbench::DrawPopups() {
@@ -1211,11 +1587,61 @@ void OverworldEntityWorkbench::DrawPopups() {
       !ImGui::IsPopupOpen("Entity Insert Error")) {
     ImGui::OpenPopup("Entity Edit Error");
   }
+  if (editing_choice_) {
+    editing_entity_ =
+        ChoiceContextCurrent(*editor)
+            ? editing_choice_->Resolve(editor->overworld(), choice_phase_)
+            : nullptr;
+    if (!editor->IsEntityVisible(editing_entity_)) {
+      editing_entity_ = nullptr;
+      editing_choice_.reset();
+      editor->insert_error() =
+          "The entity changed. Close the draft and select it again.";
+    }
+  }
   auto* editing_entity = editing_entity_;
 
   zelda3::GameEntity* entity_to_edit = nullptr;
+  if (ImGui::IsPopupOpen(kContextMenuPopupId))
+    ImGui::SetNextWindowSizeConstraints(
+        ImVec2(0, 0), ImVec2(ImGui::GetMainViewport()->WorkSize.x * 0.9f,
+                             ImGui::GetTextLineHeightWithSpacing() * 13));
   if (ImGui::BeginPopup(kContextMenuPopupId)) {
-    entity_to_edit = DrawEntityContextMenu();
+    auto& world = editor->overworld();
+    const bool fresh =
+        ChoiceContextCurrent(*editor) &&
+        std::all_of(choices_.begin(), choices_.end(), [&](const auto& hit) {
+          return editor->IsEntityVisible(hit.Resolve(world, choice_phase_));
+        });
+    if (!fresh || choices_.empty()) {
+      ImGui::CloseCurrentPopup();
+    } else if (!context_choice_) {
+      ImGui::TextDisabled("Choose an entity (%d)",
+                          static_cast<int>(choices_.size()));
+      ImGui::Separator();
+      for (size_t i = 0; i < choices_.size(); ++i) {
+        const auto& hit = choices_[i];
+        ImGui::PushID(static_cast<int>(i));
+        const auto label =
+            absl::StrFormat("%s  ·  #%d", ChoiceLabel(hit), hit.row);
+        if (ImGui::Selectable(label.c_str(), false,
+                              ImGuiSelectableFlags_NoAutoClosePopups))
+          context_choice_ = hit;
+        ImGui::PopID();
+      }
+    } else {
+      auto* target = context_choice_->Resolve(world, choice_phase_);
+      if (editor->current_entity() != target)
+        editor->SetCurrentEntity(target);
+      ImGui::TextUnformatted(ChoiceLabel(*context_choice_).c_str());
+      ImGui::Separator();
+      entity_to_edit = DrawEntityContextMenu();
+      editing_entity = editing_entity_;
+      if (choices_.size() > 1 &&
+          ImGui::Selectable("Back to entities", false,
+                            ImGuiSelectableFlags_NoAutoClosePopups))
+        context_choice_.reset();
+    }
     ImGui::EndPopup();
   }
   if (entity_to_edit) {
@@ -1286,27 +1712,41 @@ void OverworldEntityWorkbench::DrawPopups() {
   if (DrawItemEditorPopup(editor->edit_item())) {
     if (editing_entity &&
         editing_entity->entity_type_ == zelda3::GameEntity::EntityType::kItem) {
-      if (editor->edit_item().deleted) {
-        (void)editor->DeleteSelectedItem();
-      } else {
-        *static_cast<zelda3::OverworldItem*>(editing_entity) =
-            editor->edit_item();
-        editor->NotifyEntityModified(editing_entity);
+      const auto status = editor->ApplyItemEdit(
+          static_cast<zelda3::OverworldItem*>(editing_entity),
+          editor->edit_item());
+      if (!status.ok()) {
+        editor->insert_error() = std::string(status.message());
+        ImGui::OpenPopup("Entity Edit Error");
+      } else if (editor->edit_item().deleted) {
+        // Erase invalidated the local pointer as well as the popup target.
+        editing_entity = nullptr;
+        editing_entity_ = nullptr;
+        editing_choice_.reset();
       }
     }
   }
   if (editing_entity &&
       editing_entity->entity_type_ == zelda3::GameEntity::EntityType::kSprite) {
+    // The live sprite being replaced: its occurrence (not its id) leaves the
+    // prospective roster, so duplicates elsewhere on the map still count.
+    const auto* outgoing = static_cast<const zelda3::Sprite*>(editing_entity);
     if (auto* mutator = editor->entity_mutation_service()) {
       sprite_popup_state_.placement_warning =
-          mutator->FormatSpritePlacementWarning(editor->edit_sprite().map_id(),
-                                                editor->game_state(),
-                                                editor->edit_sprite().id());
+          mutator->FormatSpritePlacementWarning(
+              editor->edit_sprite().map_id(), editor->game_state(),
+              editor->edit_sprite().id(), outgoing);
+      RefreshSpritePicker(*editor, *mutator, editor->edit_sprite().map_id(),
+                          outgoing, sprite_popup_state_.picker,
+                          sprite_popup_state_.table, popup_picker_slot_);
     } else {
       sprite_popup_state_.placement_warning.clear();
+      sprite_popup_state_.picker = SpritePickerModel{};
     }
   } else {
     sprite_popup_state_.placement_warning.clear();
+    sprite_popup_state_.picker = SpritePickerModel{};
+    popup_picker_slot_ = {};
   }
   if (DrawSpriteEditorPopup(editor->edit_sprite(), &sprite_popup_state_)) {
     if (editing_entity && editing_entity->entity_type_ ==
@@ -1351,6 +1791,7 @@ void OverworldEntityWorkbench::DrawPopups() {
   if (!exit_popup_open && !entrance_popup_open && !item_popup_open &&
       !sprite_popup_open) {
     editing_entity_ = nullptr;
+    editing_choice_.reset();
   }
 }
 
@@ -1382,6 +1823,63 @@ void OverworldEntityWorkbench::ProcessPendingInsertion(
   }
 }
 
+absl::Status OverworldEditor::DeletePickedEntity(zelda3::GameEntity* target,
+                                                 int phase) {
+  if (!target || target != current_entity_ || phase != game_state() || !rom_ ||
+      !entity_mutation_service_ || is_lyra_preview() || is_dragging_entity_) {
+    return absl::FailedPreconditionError("Select a current editable entity.");
+  }
+  const auto hit = EntityChoice::Find(overworld_, phase, target);
+  if (!hit || hit->Resolve(overworld_, phase) != target ||
+      !IsEntityVisible(target)) {
+    return absl::FailedPreconditionError("The selected row has changed.");
+  }
+
+  using Pool = EntityChoice::Pool;
+  auto& service = *entity_mutation_service_;
+  switch (hit->pool) {
+    case Pool::kSprites:
+      RETURN_IF_ERROR(
+          service.DeleteSprite(static_cast<zelda3::Sprite*>(target), phase)
+              .status);
+      break;
+    case Pool::kEntrances:
+    case Pool::kHoles:
+      RETURN_IF_ERROR(
+          service
+              .DeleteEntrance(static_cast<zelda3::OverworldEntrance*>(target))
+              .status);
+      break;
+    case Pool::kExits:
+      RETURN_IF_ERROR(
+          service.DeleteExit(static_cast<zelda3::OverworldExit*>(target))
+              .status);
+      break;
+    case Pool::kItems: {
+      // Two stacked items can have identical serialized identity. Erase the
+      // revalidated row, never the first item with matching properties.
+      auto before = CaptureItemUndoSnapshot();
+      auto* rows = overworld_.mutable_all_items();
+      SetCurrentEntity(nullptr);
+      rows->erase(rows->begin() + hit->row);
+      PushItemUndoAction(std::move(before), "Delete overworld item");
+      break;
+    }
+  }
+  SetCurrentEntity(nullptr);
+  dragged_entity_ = nullptr;
+  dragged_entity_free_movement_ = false;
+  editing_target_.reset();
+  drag_item_snapshot_.reset();
+  if (entity_renderer_) {
+    entity_renderer_->SetSelectedEntity(nullptr);
+    entity_renderer_->ResetHoveredEntity();
+    entity_renderer_->ClearDoorOverlayDrag();
+  }
+  NotifyEntityModified(nullptr);
+  return absl::OkStatus();
+}
+
 zelda3::GameEntity* OverworldEntityWorkbench::DrawEntityContextMenu() {
   const auto ctx = CurrentOverworldWindowContext();
   if (!ctx)
@@ -1398,17 +1896,59 @@ zelda3::GameEntity* OverworldEntityWorkbench::DrawEntityContextMenu() {
       "Edit Properties...", ICON_MD_EDIT,
       [&entity_to_edit, active_entity]() { entity_to_edit = active_entity; });
 
+  items.emplace_back("Delete", ICON_MD_DELETE, [this, editor, active_entity]() {
+    if (!context_choice_ || !ChoiceContextCurrent(*editor) ||
+        context_choice_->Resolve(editor->overworld(), choice_phase_) !=
+            active_entity) {
+      editor->insert_error() =
+          "The selection changed. Choose the entity again.";
+      return;
+    }
+    const auto status =
+        editor->DeletePickedEntity(active_entity, choice_phase_);
+    if (!status.ok()) {
+      editor->insert_error() = std::string(status.message());
+      return;
+    }
+    choices_.clear();
+    context_choice_.reset();
+    pending_open_editor_entity_ = nullptr;
+    editing_choice_.reset();
+    editing_entity_ = nullptr;
+  });
+
   if (active_entity->entity_type_ == zelda3::GameEntity::EntityType::kExit) {
     auto* exit = static_cast<zelda3::OverworldExit*>(active_entity);
+    const auto* records = editor->overworld().mutable_exits();
+    if (!editor->is_lyra_preview() && records &&
+        FindRecordRow(*records, exit).has_value() && !exit->deleted_ &&
+        !exit->is_hole_ && exit->room_id_ != 0xFFFF &&
+        !exit->authoring_placement_id.has_value()) {
+      if (ImGui::BeginMenu(tr("Door drawing"))) {
+        DrawExitDoorControls(editor, exit, door_inspector_);
+        ImGui::EndMenu();
+      } else {
+        gui::AutoRegisterLastItem("menu", "ExitDoorDrawing");
+      }
+    }
     items.emplace_back("Jump to Room", ICON_MD_LINK, [editor, exit]() {
       editor->RequestJumpToRoom(exit->room_id_);
     });
   } else if (active_entity->entity_type_ ==
              zelda3::GameEntity::EntityType::kEntrance) {
     auto* entrance = static_cast<zelda3::OverworldEntrance*>(active_entity);
-    items.emplace_back("Jump to Entrance", ICON_MD_LINK, [editor, entrance]() {
-      editor->RequestJumpToEntrance(entrance->entrance_id_);
-    });
+    if (!entrance->deleted && !entrance->is_hole_) {
+      const int id = entrance->entrance_id_;
+      gui::RenderMenuItem(gui::MenuItemSpec(
+          absl::StrFormat("Interior camera $%02X", id), ICON_MD_LINK,
+          [editor, id]() { editor->RequestJumpToEntrance(id); }));
+      gui::AutoRegisterLastItem("menu", "EntranceInteriorCamera");
+    } else if (!entrance->deleted) {
+      items.emplace_back(
+          "Jump to Entrance", ICON_MD_LINK, [editor, entrance]() {
+            editor->RequestJumpToEntrance(entrance->entrance_id_);
+          });
+    }
     items.emplace_back(
         "Add Entrance", ICON_MD_ADD, [editor, entrance, &entity_to_edit]() {
           if (auto* mutator = editor->entity_mutation_service()) {
@@ -1427,28 +1967,13 @@ zelda3::GameEntity* OverworldEntityWorkbench::DrawEntityContextMenu() {
             }
           }
         });
-    items.emplace_back(
-        "Delete Entrance", ICON_MD_DELETE, [this, editor, entrance]() {
-          if (auto* mutator = editor->entity_mutation_service()) {
-            auto res = mutator->DeleteEntrance(entrance);
-            if (!res.ok()) {
-              editor->insert_error() = !res.error_message.empty()
-                                           ? res.error_message
-                                           : std::string(res.status.message());
-            } else {
-              editor->NotifyEntityModified(entrance);
-              if (editing_entity_ == entrance) {
-                editing_entity_ = nullptr;
-              }
-            }
-          }
-        });
   }
   gui::RenderMenuItems(items);
   return entity_to_edit;
 }
 
 REGISTER_PANEL(OverworldEntityWorkbench);
+REGISTER_PANEL(OverworldSpriteBrowser);
 
 }  // namespace editor
 }  // namespace yaze

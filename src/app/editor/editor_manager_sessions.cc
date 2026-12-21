@@ -472,7 +472,8 @@ void ApplyViewPrefsToDungeon(EditorManager& manager, ViewPrefsRuntime& rt,
   sstate.applied_dungeon = dungeon;
 }
 
-void ApplyViewPrefsToGraphics(ViewPrefsRuntime& rt,
+void ApplyViewPrefsToGraphics(const EditorManager& manager,
+                              ViewPrefsRuntime& rt,
                               SessionViewPrefsState& sstate,
                               RomSession* session) {
   if (!session) {
@@ -490,7 +491,8 @@ void ApplyViewPrefsToGraphics(ViewPrefsRuntime& rt,
     return;
   }
   sstate.applied_graphics = graphics;
-  if (rt.prefs.pixel_editor_zoom.has_value()) {
+  if (ShouldRememberCanvasZoom(manager) &&
+      rt.prefs.pixel_editor_zoom.has_value()) {
     graphics->SetPixelEditorZoom(
         ViewPreferences::ClampPixelEditorZoom(*rt.prefs.pixel_editor_zoom));
   }
@@ -519,7 +521,7 @@ void ApplyViewPrefsToSession(EditorManager& manager, ViewPrefsRuntime& rt,
   ApplyViewPrefsToOverworld(manager, rt, sstate, session);
   ApplyViewPrefsToDungeon(manager, rt, sstate, session,
                           /*explicit_editor_load=*/false);
-  ApplyViewPrefsToGraphics(rt, sstate, session);
+  ApplyViewPrefsToGraphics(manager, rt, sstate, session);
 }
 
 DungeonCanvasViewer* ResolveActiveObservableDungeonViewer(
@@ -622,7 +624,7 @@ void ObserveSessionViewPrefs(const EditorManager& manager, ViewPrefsRuntime& rt,
       const float px_zoom = graphics->PixelEditorZoom();
       if (std::isfinite(px_zoom) && px_zoom > 0.0f) {
         const float clamped = ViewPreferences::ClampPixelEditorZoom(px_zoom);
-        if (sync_baseline_only ||
+        if (!remember_canvas_zoom || sync_baseline_only ||
             !sstate.observed_pixel_editor_zoom.has_value()) {
           sstate.observed_pixel_editor_zoom = clamped;
         } else if (std::abs(clamped - *sstate.observed_pixel_editor_zoom) >
@@ -2674,7 +2676,7 @@ void EditorManager::ApplyPendingSessionRestoreViewport(RomSession* session,
     ApplyPendingPanelFilters(rt, session);
   } else if (type == EditorType::kGraphics) {
     if (rt.enabled) {
-      ApplyViewPrefsToGraphics(rt, rt.sessions[sid], session);
+      ApplyViewPrefsToGraphics(*this, rt, rt.sessions[sid], session);
       ObserveSessionViewPrefs(*this, rt, session, /*sync_baseline_only=*/true);
     }
   }

@@ -1,5 +1,8 @@
 #include "zelda3/dungeon/minecart_route_model.h"
+#include "zelda3/dungeon/minecart_junction.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
@@ -19,6 +22,62 @@ namespace {
 
 using ::testing::ElementsAre;
 using ::testing::IsEmpty;
+
+TEST(MinecartRouteModelTest, OccupiedStopsAndRailCellsRespectFloor) {
+  for (const int cart_x : {20, 24}) {
+    for (const int floor : {0, 1}) {
+      MinecartNetworkModel model;
+      auto& view = model.rooms[0x89];
+      view.room_id = 0x89;
+      auto& grid = floor ? view.rail_tiles_floor1 : view.rail_tiles_floor0;
+      grid[34 * 64 + 18] = 0xB9;
+      grid[34 * 64 + 20] = 0xB0;
+      grid[34 * 64 + 22] = 0xB0;
+      grid[34 * 64 + 24] = 0xBA;
+      MinecartDockInfo parked;
+      parked.room_id = view.room_id;
+      parked.tile_x = cart_x;
+      parked.tile_y = 34;
+      parked.route_id = 14;
+      parked.layer = 1 - floor;
+      view.docks.push_back(parked);
+
+      MinecartRideTraceOptions opts;
+      opts.start_room_id = view.room_id;
+      opts.start_tile_x = 18;
+      opts.start_tile_y = 34;
+      opts.start_floor = floor;
+      opts.route_id = 10;
+      const auto clear = TraceMinecartRide(model, opts);
+      EXPECT_EQ(clear.outcome, MinecartRideOutcome::kReachedDock);
+      EXPECT_EQ(clear.end_tile_x, 24);
+      EXPECT_TRUE(clear.issues.empty());
+
+      view.docks.front().layer = floor;
+      const auto blocked = TraceMinecartRide(model, opts);
+      EXPECT_EQ(blocked.outcome, MinecartRideOutcome::kBlockedByCart);
+      EXPECT_EQ(blocked.end_tile_x, cart_x);
+      ASSERT_EQ(blocked.issues.size(), 1u);
+      EXPECT_EQ(blocked.issues.front().code, cart_x == 24
+                                                 ? "occupied_dock_collision"
+                                                 : "competing_cart_on_track");
+    }
+  }
+}
+
+TEST(MinecartRouteModelTest, CompetingRoutesExcludeStackedCartOnOtherFloor) {
+  MinecartRoomInput room;
+  room.room_id = 0x89;
+  room.custom_collision.SetOverride(34 * 64 + 18, 0xB9);
+  room.custom_collision.SetOverride(34 * 64 + 20, 0xBA);
+  room.sprites.emplace_back(kMinecartSpriteId, 9, 17, 10, 0);
+  room.sprites.emplace_back(kMinecartSpriteId, 10, 17, 14, 0);
+  room.sprites.emplace_back(kMinecartSpriteId, 10, 17, 15, 1);
+  const auto model = BuildMinecartNetworkModel({room});
+  const auto* route = model.FindRoute(10);
+  ASSERT_NE(route, nullptr);
+  EXPECT_THAT(route->competing_route_ids, ElementsAre(14));
+}
 
 TEST(MinecartRouteModelTest, ParsesAsmStartTableAndLocalCoords) {
   std::string asm_text;
@@ -206,7 +265,14 @@ TEST(MinecartRouteModelTest,
 
   const auto* route = network.FindRoute(10);
   ASSERT_NE(route, nullptr);
-  EXPECT_THAT(route->missing_restoration_rooms, ElementsAre(0x99));
+  EXPECT_TRUE(route->missing_restoration_rooms.empty());
+  EXPECT_TRUE(route->missing_restoration_rubble.empty());
+  EXPECT_TRUE(std::any_of(network.network_findings.begin(),
+                          network.network_findings.end(),
+                          [](const auto& issue) {
+                            return issue.room_id == 0x99 &&
+                                   issue.code == "interactive_slot_overflow";
+                          }));
 
   const auto* view_b = network.FindRoom(0x99);
   ASSERT_NE(view_b, nullptr);
@@ -220,7 +286,14 @@ TEST(MinecartRouteModelTest,
   opts.start_tile_y = 34;
   opts.start_dir = kMinecartDirSouth;
   opts.route_id = 10;
-  auto blocked = TraceMinecartRide(network, opts);
+  const auto overflow = TraceMinecartRide(network, opts);
+  EXPECT_FALSE(overflow.blocking_rubble.has_value());
+  EXPECT_EQ(overflow.outcome, MinecartRideOutcome::kReachedDock);
+
+  // Free two slots for the on-track and beside-track controls below.
+  room_b.objects.erase(room_b.objects.begin() + 1, room_b.objects.begin() + 3);
+  auto registered = BuildMinecartNetworkModel({room_a, room_b}, starts);
+  auto blocked = TraceMinecartRide(registered, opts);
   EXPECT_EQ(blocked.outcome, MinecartRideOutcome::kBlockedByRubble);
   EXPECT_EQ(blocked.end_room_id, 0x99);
 
@@ -241,6 +314,10 @@ TEST(MinecartRouteModelTest,
   ASSERT_NE(mixed.FindRoute(10), nullptr);
   EXPECT_THAT(mixed.FindRoute(10)->missing_restoration_rooms,
               ElementsAre(0x99));
+  const auto& hits = mixed.FindRoute(10)->missing_restoration_rubble;
+  EXPECT_EQ(hits.size(), 1u);
+  EXPECT_FALSE(hits.contains({0x99, room_b.objects.size() - 2}));
+  EXPECT_TRUE(hits.contains({0x99, room_b.objects.size() - 1}));
   bool found = false;
   for (const auto& issue : mixed.network_findings) {
     if (issue.code == "missing_restoration_dock") {
@@ -249,6 +326,58 @@ TEST(MinecartRouteModelTest,
     }
   }
   EXPECT_TRUE(found);
+}
+
+TEST(MinecartRouteModelTest, SteeringFindsOnlyRubbleBeforeTheSideBumper) {
+  MinecartRoomInput home;
+  home.room_id = 0x89;
+  home.objects.emplace_back(0x5A, 46, 34, 14, 0);
+  home.custom_collision.SetOverride(34 * 64 + 46, 0xB7);
+  home.sprites.emplace_back(kMinecartSpriteId, 23, 17, 10, 0);
+  const std::vector<MinecartTrackStart> starts = {
+      {10, 0x89, 9 * 512 + 46 * 8, 8 * 512 + 34 * 8}};
+  MinecartRoomInput side;
+  side.room_id = 0x99;
+  side.objects.emplace_back(0x5A, 46, 0, 4, 0);
+  side.objects.emplace_back(0x59, 46, 4, 4, 0);
+  side.objects.emplace_back(kMinecartLooseRubbleObjectId, 52, 4,
+                            kMinecartLooseRubbleSubtype, 0);
+  side.custom_collision.SetOverride(8 * 64 + 46, 0xB8);
+  side.custom_collision.SetOverride(4 * 64 + 54, 0xBA);
+  for (uint8_t junction : {0xB6, 0xBE}) {
+    SCOPED_TRACE(static_cast<int>(junction));
+    side.custom_collision.SetOverride(4 * 64 + 46, junction);
+    side.custom_collision.ClearOverride(4 * 64 + 48);
+    const auto network = BuildMinecartNetworkModel({home, side}, starts);
+    MinecartRideTraceOptions opts;
+    opts.start_room_id = 0x89;
+    opts.start_tile_x = 46;
+    opts.start_tile_y = 34;
+    opts.route_id = 10;
+    const auto straight = TraceMinecartRide(network, opts);
+    ASSERT_EQ(straight.outcome, MinecartRideOutcome::kReachedDock);
+    EXPECT_EQ(straight.end_tile_y, 8);
+    opts.turn_room = 0x99;
+    opts.turn_x = 46;
+    opts.turn_y = 4;
+    opts.turn_dir = kMinecartDirEast;
+    const auto east = TraceMinecartRide(network, opts);
+    ASSERT_TRUE(east.blocking_rubble);
+    EXPECT_EQ(east.blocking_rubble->object_index, 2u);
+    const auto* route = network.FindRoute(10);
+    ASSERT_NE(route, nullptr);
+    EXPECT_THAT(route->missing_restoration_rooms, ElementsAre(0x99));
+    EXPECT_TRUE(route->missing_restoration_rubble.contains({0x99, 2u}));
+
+    // Same placement beyond an earlier stop cannot be reached by either wheel.
+    side.custom_collision.SetOverride(4 * 64 + 48, 0xBA);
+    const auto short_leg = BuildMinecartNetworkModel({home, side}, starts);
+    ASSERT_NE(short_leg.FindRoute(10), nullptr);
+    EXPECT_TRUE(short_leg.FindRoute(10)->missing_restoration_rubble.empty());
+    const auto stopped = TraceMinecartRide(short_leg, opts);
+    EXPECT_EQ(stopped.outcome, MinecartRideOutcome::kReachedDock);
+    EXPECT_EQ(stopped.end_tile_x, 48);
+  }
 }
 
 TEST(MinecartRouteModelTest, HalfCellStopKeepsExactDeparture) {
@@ -268,6 +397,57 @@ TEST(MinecartRouteModelTest, HalfCellStopKeepsExactDeparture) {
   EXPECT_EQ(ride.steps.front().tile_y, 11);
   EXPECT_EQ(ride.steps[1].tile_y, 12);
   EXPECT_EQ(ride.end_tile_y, 22);
+}
+
+TEST(MinecartRouteModelTest, JunctionDefaultsMatchCartWithNoSteering) {
+  // Recorded CheckForPlayerInput results in N,S,W,E order. Include the
+  // straight rail and crossing as controls against unintended turns.
+  constexpr uint8_t n = kMinecartDirNorth, s = kMinecartDirSouth;
+  constexpr uint8_t w = kMinecartDirWest, e = kMinecartDirEast;
+  constexpr std::array<uint8_t, 4> incoming{n, s, w, e};
+  struct Check {
+    uint8_t tile;
+    std::array<uint8_t, 4> outgoing;
+  };
+  constexpr Check checks[] = {
+      {0xB1, {n, s, w, e}}, {0xB6, {n, s, w, e}}, {0xBB, {e, s, w, e}},
+      {0xBC, {n, e, w, e}}, {0xBD, {n, s, w, n}}, {0xBE, {n, s, n, e}},
+  };
+  for (const auto& check : checks) {
+    for (size_t i = 0; i < incoming.size(); ++i) {
+      EXPECT_EQ(MinecartJunctionDefault(check.tile, incoming[i]),
+                check.outgoing[i])
+          << "tile " << +check.tile << ", " << MinecartDirName(incoming[i]);
+    }
+  }
+}
+
+TEST(MinecartRouteModelTest, SouthTDoesNotAutoSteerAroundBrokenEastArm) {
+  MinecartNetworkModel model;
+  auto& view = model.rooms[0x87];
+  view.room_id = 0x87;
+  auto& grid = view.rail_tiles_floor0;
+  grid[46 * 64 + 44] = 0xB7;
+  grid[48 * 64 + 44] = 0xBC;
+  grid[48 * 64 + 42] = 0xB9;
+  grid[48 * 64 + 46] = 0xBA;
+  MinecartRideTraceOptions opts;
+  opts.start_room_id = 0x87;
+  opts.start_tile_x = 44;
+  opts.start_tile_y = 46;
+  const auto east = TraceMinecartRide(model, opts);
+  ASSERT_EQ(east.outcome, MinecartRideOutcome::kReachedDock);
+  EXPECT_EQ(east.end_tile_x, 46);
+  grid[48 * 64 + 46] = 0;
+  const auto broken = TraceMinecartRide(model, opts);
+  EXPECT_EQ(broken.outcome, MinecartRideOutcome::kDerailOrDeadEnd);
+  opts.turn_room = 0x87;
+  opts.turn_x = 44;
+  opts.turn_y = 48;
+  opts.turn_dir = kMinecartDirWest;
+  const auto west = TraceMinecartRide(model, opts);
+  ASSERT_EQ(west.outcome, MinecartRideOutcome::kReachedDock);
+  EXPECT_EQ(west.end_tile_x, 42);
 }
 
 TEST(MinecartRouteModelTest, OracleRouteThreeSwitchAndReturn) {
@@ -294,17 +474,57 @@ TEST(MinecartRouteModelTest, OracleRouteThreeSwitchAndReturn) {
     opts.switch_channel_mask = mask;
     const auto out = TraceMinecartRide(network, opts);
     ASSERT_EQ(out.outcome, MinecartRideOutcome::kReachedDock);
-    EXPECT_EQ(out.end_room_id, mask ? 0x97 : 0x77);
-    opts.start_room_id = out.end_room_id;
-    opts.start_tile_x = out.end_tile_x;
-    opts.start_tile_y = out.end_tile_y;
-    opts.start_floor = out.end_floor;
+    EXPECT_EQ(out.end_room_id, mask ? 0x87 : 0x77);
+    EXPECT_EQ(out.steps.size(), mask ? 46u : 72u);
+    EXPECT_EQ(out.end_tile_x, mask ? 48 : 50);
+    EXPECT_EQ(out.end_tile_y, mask ? 48 : 19);
+    auto arrival = out;
+    if (mask) {
+      auto side = opts;
+      side.start_room_id = out.end_room_id;
+      side.start_tile_x = out.end_tile_x;
+      side.start_tile_y = out.end_tile_y;
+      side.start_floor = out.end_floor;
+      const auto no_input = TraceMinecartRide(network, side);
+      ASSERT_EQ(no_input.outcome, MinecartRideOutcome::kReachedDock);
+      EXPECT_EQ(no_input.end_room_id, 0x97);
+      EXPECT_EQ(no_input.end_tile_x, 16);
+      EXPECT_EQ(no_input.end_tile_y, 12);
+      EXPECT_EQ(no_input.steps.size(), 31u);
+      side.turn_room = 0x87;
+      side.turn_x = 44;
+      side.turn_y = 48;
+      side.turn_dir = kMinecartDirNorth;
+      const auto home = TraceMinecartRide(network, side);
+      ASSERT_EQ(home.outcome, MinecartRideOutcome::kReachedDock);
+      EXPECT_EQ(home.end_room_id, 0x88);
+      EXPECT_EQ(home.end_tile_x, 44);
+      EXPECT_EQ(home.end_tile_y, 26);
+      EXPECT_EQ(home.steps.size(), 46u);
+
+      auto west = opts;
+      west.turn_room = 0x87;
+      west.turn_x = 44;
+      west.turn_y = 48;
+      west.turn_dir = kMinecartDirWest;
+      arrival = TraceMinecartRide(network, west);
+      ASSERT_EQ(arrival.outcome, MinecartRideOutcome::kReachedDock);
+      EXPECT_EQ(arrival.end_room_id, 0x97);
+      EXPECT_EQ(arrival.end_tile_x, 16);
+      EXPECT_EQ(arrival.end_tile_y, 12);
+      EXPECT_EQ(arrival.steps.size(), 72u);
+    }
+    opts.start_room_id = arrival.end_room_id;
+    opts.start_tile_x = arrival.end_tile_x;
+    opts.start_tile_y = arrival.end_tile_y;
+    opts.start_floor = arrival.end_floor;
     if (mask) {
       const auto straight = TraceMinecartRide(network, opts);
       EXPECT_EQ(straight.outcome, MinecartRideOutcome::kReachedDock);
       EXPECT_EQ(straight.end_room_id, 0x87);
       EXPECT_EQ(straight.end_tile_x, 48);
       EXPECT_EQ(straight.end_tile_y, 48);
+      EXPECT_EQ(straight.steps.size(), 31u);
       opts.turn_room = 0x87;
       opts.turn_x = 44;
       opts.turn_y = 48;
@@ -312,12 +532,88 @@ TEST(MinecartRouteModelTest, OracleRouteThreeSwitchAndReturn) {
     }
     const auto back = TraceMinecartRide(network, opts);
     ASSERT_FALSE(back.steps.empty());
-    EXPECT_EQ(back.steps.front().tile_y, out.end_tile_y);
+    EXPECT_EQ(back.steps.front().tile_y, arrival.end_tile_y);
+    EXPECT_EQ(back.steps.size(), 72u);
     EXPECT_EQ(back.outcome, MinecartRideOutcome::kReachedDock);
     EXPECT_EQ(back.end_room_id, dock.room_id);
     EXPECT_EQ(back.end_tile_x, dock.tile_x);
     EXPECT_EQ(back.end_tile_y, dock.tile_y);
   }
+}
+
+TEST(MinecartEditOpsTest, ExpressControlIsNotSwitchChannelThirty) {
+  Rom rom;
+  Room room(0x87, &rom);
+  room.GetSprites().emplace_back(0xAF, 23, 17, 0x1E, 0);
+  auto network =
+      BuildMinecartNetworkModel({BuildMinecartRoomInputFromRoom(room)});
+  EXPECT_EQ(network.FindChannel(30), nullptr);
+  EXPECT_FALSE(PlanSetSpriteSwitchChannel(room, 0, 2).ok());
+  room.GetSprites()[0].set_subtype(2);
+  EXPECT_FALSE(PlanSetSpriteSwitchChannel(room, 0, 30).ok());
+  EXPECT_FALSE(PlanSetSpriteSwitchChannel(room, 0, 10).ok());
+  EXPECT_TRUE(PlanSetSpriteSwitchChannel(room, 0, 3).ok());
+}
+
+TEST(MinecartEditOpsTest, FormSwitchKeepsToolAndUsesLogicalChannel) {
+  Rom rom;
+  Room room(0x87, &rom);
+  for (int tool : {8, 16}) {
+    room.GetSprites().clear();
+    room.GetSprites().emplace_back(0xAF, 23, 17, tool + 2, 1);
+    auto network =
+        BuildMinecartNetworkModel({BuildMinecartRoomInputFromRoom(room)});
+    EXPECT_NE(network.FindChannel(2), nullptr);
+    EXPECT_EQ(network.FindChannel(tool + 2), nullptr);
+    auto edit = PlanSetSpriteSwitchChannel(room, 0, 5);
+    ASSERT_TRUE(edit.ok());
+    EXPECT_EQ(edit->front().subtype(), tool + 5);
+    EXPECT_EQ(edit->front().layer(), 1);
+    EXPECT_FALSE(PlanSetSpriteSwitchChannel(room, 0, 7).ok());
+    EXPECT_FALSE(PlanSetSpriteSwitchChannel(room, 0, 24).ok());
+    room.GetSprites().emplace_back(0xAF, 15, 9, 3, 0);
+    EXPECT_FALSE(PlanSetSpriteSwitchChannel(room, 1, 2).ok());
+  }
+}
+
+TEST(MinecartEditOpsTest, BombchuTargetNeverCountsAsChannelZero) {
+  Rom rom;
+  for (int id : {0xD7, 0xD9}) {
+    Room room(id, &rom);
+    room.GetSprites().emplace_back(0xAF, 12, 12, 0, 0);
+    auto model =
+        BuildMinecartNetworkModel({BuildMinecartRoomInputFromRoom(room)});
+    EXPECT_EQ(model.FindChannel(0), nullptr);
+    EXPECT_FALSE(PlanSetSpriteSwitchChannel(room, 0, 2).ok());
+    EXPECT_EQ(room.GetSprites()[0].subtype(), 0);
+    room.GetSprites().emplace_back(0xAF, 16, 12, 0x0A, 0);
+    room.GetSprites().emplace_back(0xAF, 16, 18, 0x13, 0);
+    auto forms =
+        BuildMinecartNetworkModel({BuildMinecartRoomInputFromRoom(room)});
+    EXPECT_NE(forms.FindChannel(2), nullptr);
+    EXPECT_NE(forms.FindChannel(3), nullptr);
+    EXPECT_TRUE(PlanSetSpriteSwitchChannel(room, 1, 0).ok());
+    EXPECT_TRUE(PlanSetSpriteSwitchChannel(room, 2, 0).ok());
+  }
+  for (int id : {0x87, 0x97}) {
+    Room room(id, &rom);
+    room.GetSprites().emplace_back(0xAF, 12, 12, 0, 0);
+    auto model =
+        BuildMinecartNetworkModel({BuildMinecartRoomInputFromRoom(room)});
+    EXPECT_NE(model.FindChannel(0), nullptr);
+    EXPECT_TRUE(PlanSetSpriteSwitchChannel(room, 0, 2).ok());
+  }
+}
+
+TEST(MinecartEditOpsTest, TrackKeepsRawChannelAndRefusesOverlordFlags) {
+  Rom rom;
+  Room room(0x87, &rom);
+  room.GetSprites().emplace_back(0xB0, 22, 13, 2, 0);
+  for (int reserved : {7, 15, 23, 31})
+    EXPECT_FALSE(PlanSetSpriteSwitchChannel(room, 0, reserved).ok());
+  auto edit = PlanSetSpriteSwitchChannel(room, 0, 10);
+  ASSERT_TRUE(edit.ok());
+  EXPECT_EQ(edit->front().subtype(), 10);
 }
 
 TEST(MinecartEditOpsTest, AttachAndMoveReturnDockPreserveOrderAndStarts) {
@@ -339,6 +635,28 @@ TEST(MinecartEditOpsTest, AttachAndMoveReturnDockPreserveOrderAndStarts) {
 
   // Refuses moving home dock (ore wagon route 19 in 0x99).
   EXPECT_FALSE(PlanMoveReturnDock(room, 36, 48, 38, 48, 19, 0xBA, starts).ok());
+
+  // Unavailable or ambiguous starts must not make a dock movable.
+  const auto blocked = [&](std::vector<MinecartTrackStart> rows) {
+    const auto result =
+        PlanMoveReturnDock(room, 42, 48, 44, 48, 10, 0xB9, rows);
+    EXPECT_EQ(result.status().code(), absl::StatusCode::kFailedPrecondition);
+  };
+  blocked({});
+  blocked({starts[1]});
+  blocked({{10, 0, 0, 0}});
+  blocked({{10, 0x89, 0, 0}});
+  blocked({starts[0], starts[0]});
+  blocked({{10, 0x89, 0x1271, 0x1110}});
+  const MinecartTrackStart local_home{10, 0x99, 0x1300, 0x1380};
+  blocked({local_home});  // start moved to (32,48) without its cart
+  room.GetSprites().emplace_back(kMinecartSpriteId, 16, 24, 10, 0);
+  const std::vector<MinecartTrackStart> local_rows{local_home};
+  EXPECT_TRUE(
+      PlanMoveReturnDock(room, 42, 48, 44, 48, 10, 0xB9, local_rows).ok());
+  room.GetSprites().back().set_deleted(true);
+  blocked(local_rows);
+  room.GetSprites().pop_back();
 
   auto moved = PlanMoveReturnDock(room, 42, 48, 44, 48, 10, 0xB9, starts);
   ASSERT_TRUE(moved.ok()) << moved.status();

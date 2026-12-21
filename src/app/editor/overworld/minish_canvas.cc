@@ -2,9 +2,6 @@
 
 #include <cmath>
 
-#include "app/editor/graphics/minish_painter_request.h"
-#include "app/editor/overworld/pencil_link.h"
-
 #include "absl/strings/str_format.h"
 #include "app/editor/overworld/minish_canvas_controls.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
@@ -29,7 +26,6 @@ bool OverworldEditor::MinishAvailable() const {
 void OverworldEditor::EnterMinish() {
   if (!MinishAvailable())
     return;
-  GetPencilLink().revoke(this);
   SuspendCanvasInteraction();
   if (canvas_renderer_)
     canvas_renderer_->annotation_tool().Stop();
@@ -85,8 +81,8 @@ absl::Status OverworldEditor::RefreshMinishAtlas() {
     const auto id =
         i == 8 ? source.animated_sheet() : source.static_graphics(i);
     if (i < 8 && look.sheets[i] != 0xff && id != look.sheets[i])
-      return absl::FailedPreconditionError(
-          "Custom overworld sheet assignments are unavailable.");
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Slot %d needs custom sheet $%02X.", i, look.sheets[i]));
     if (id < 0xdf || id == 0xff)
       continue;
     const auto pixels = game_data_->GraphicsSheetPixels(id, world);
@@ -100,7 +96,8 @@ absl::Status OverworldEditor::RefreshMinishAtlas() {
             : game_data_->HasSourceWorldSheetForWorld(id, world);
     if (!sourced || pixels.size() != 0x1000)
       return absl::FailedPreconditionError(
-          absl::StrFormat("Minish sheet $%02X is unavailable.", id));
+          i == 8 ? absl::StrFormat("Animated sheet $%02X is unavailable.", id)
+                 : absl::StrFormat("Slot %d needs Minish sheet $%02X.", i, id));
     sheets[id].assign(pixels.begin(), pixels.end());
   }
   source.SetGraphicsSheetOverrides(std::move(sheets));
@@ -180,13 +177,6 @@ void OverworldEditor::DrawMinishCanvas() {
     return ImGui::Button(label);
   };
   minish::DrawHistory(d);
-  if (auto* wm = dependencies_.window_manager; wm && button("Painter Art")) {
-    if (auto* project = TerrainProject();
-        project && MinishActive() &&
-        RequestMinishPainterArt(*project, MinishWorldPage())) {
-      wm->OpenWindow(wm->GetActiveSessionId(), "graphics.sheet_browser_v2");
-    }
-  }
   if (!d.page()) {
     const auto& window = game_data_->gfx_sheet_window;
     minish::DrawEmptyPage(

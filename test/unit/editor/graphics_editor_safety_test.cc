@@ -100,6 +100,17 @@ class GraphicsEditorUnitTestPeer {
   static absl::Status SaveRomData(GraphicsEditor& editor) {
     return editor.SaveRomData();
   }
+  static UndoManager& PreviewHistory(GraphicsEditor& editor) {
+    return editor.undo_manager_;
+  }
+  static GraphicsScratchView& InstallPreviewScratch(GraphicsEditor& editor,
+                                                    const std::string& path) {
+    editor.scratch_view_ = std::make_unique<GraphicsScratchView>(
+        &editor.state_, &editor.undo_manager_, path);
+    editor.scratch_view_->SetAssetMutatedCallback(
+        [&editor](uint64_t id) { editor.HandleScratchAssetMutated(id); });
+    return *editor.scratch_view_;
+  }
   static GraphicsScratchView* ScratchView(GraphicsEditor& editor) {
     return editor.scratch_view_.get();
   }
@@ -511,6 +522,103 @@ TEST_F(GraphicsEditorSafetyTest, WorldPaintSwitchAndSavePreservesBothPlanes) {
     editor.SelectSheet(sheet);
     EXPECT_EQ(data->sheet_store.Sheet(sheet)[0], 5);
   }
+}
+
+TEST_F(GraphicsEditorSafetyTest, PreviewUndoStaysWithItsSourceAcrossAreas) {
+  const auto root = MakeTempDir("yaze_preview_history_");
+  temp_dirs_.push_back(root);
+  Rom rom;
+  auto data = MakeGameDataWithSheets(&rom, 0);
+  std::array<uint8_t, 64> cove{}, other{};
+  cove.fill(9);
+  other.fill(12);
+  GraphicsEditor editor(&rom);
+  editor.SetGameData(data.get());
+  auto& scratch = GraphicsEditorUnitTestPeer::InstallPreviewScratch(
+      editor, (root / "scratch.json").string());
+  GraphicsScratchAsset normal;
+  normal.name = "Ordinary draft";
+  const auto ordinary = scratch.CreateCharacterDraft(normal);
+  ASSERT_TRUE(ordinary.ok());
+  bool reject = false;
+  uint16_t shade = 0;
+  auto open = [&](int parent, std::array<uint8_t, 64>* pixels) {
+    GraphicsEditContext ctx;
+    ctx.owner = data.get();
+    ctx.resolved.surface = "overworld_map";
+    ctx.resolved.parent_id = parent;
+    GraphicsEditTarget target;
+    target.tile_index = 9;
+    target.preview_character_id = 0x0C9;
+    target.is_4bpp_preview = true;
+    target.preview_pixels = *pixels;
+    if (shade && parent == 0x81)
+      target.preview_pixels[0] = 9;  // Stale palette-pass input.
+    target.commit_preview_pixels = [pixels, &reject](const auto& updated) {
+      if (reject)
+        return absl::FailedPreconditionError("Preview unavailable");
+      *pixels = updated;
+      return absl::OkStatus();
+    };
+    for (int c = 0; c < 16; ++c)
+      target.palette.AddColor(
+          gfx::SnesColor(static_cast<uint16_t>(c * 0x421 + shade)));
+    ctx.targets.push_back(std::move(target));
+    return editor.OpenInContext(std::move(ctx));
+  };
+  ASSERT_TRUE(open(0x81, &cove).ok());
+  const auto first = scratch.selected_id();
+  ASSERT_NE(first, 0u);
+  ASSERT_TRUE(scratch.PaintSelectedPixel(72, 0, 15).ok());
+  ASSERT_EQ(cove[0], 15);
+  shade = 1;
+  ASSERT_TRUE(open(0x81, &cove).ok());
+  ASSERT_EQ(scratch.selected_id(), first);
+  EXPECT_EQ(scratch.AssetById(first)->pixels[72], 15);
+  EXPECT_EQ(cove[0], 15);  // Navigation preserves the stroke.
+  ASSERT_TRUE(scratch.IsAssetDirty(first));
+  EXPECT_EQ(scratch.AssetById(first)->palette[1], 0x422);
+  ASSERT_TRUE(open(0x38, &other).ok());
+  const auto second = scratch.selected_id();
+  EXPECT_NE(first, second);
+  const auto expected = other;
+  auto& history = GraphicsEditorUnitTestPeer::PreviewHistory(editor);
+  reject = true;
+  EXPECT_FALSE(history.Undo().ok());
+  EXPECT_TRUE(history.CanUndo());
+  EXPECT_EQ(scratch.AssetById(first)->pixels[72], 15);
+  EXPECT_EQ(cove[0], 15);
+  EXPECT_EQ(other, expected);
+  reject = false;
+  ASSERT_TRUE(history.Undo().ok());
+  EXPECT_EQ(cove[0], 9);
+  EXPECT_EQ(other, expected);
+  ASSERT_NE(scratch.AssetById(second), nullptr);
+  EXPECT_EQ(scratch.AssetById(second)->pixels[72], 12);
+  EXPECT_EQ(scratch.AssetById(first)->palette[1], 0x422);
+  ASSERT_TRUE(history.Undo().ok());
+  ASSERT_EQ(scratch.AssetById(*ordinary), nullptr);
+  ASSERT_NE(scratch.AssetById(first), nullptr);
+  ASSERT_NE(scratch.AssetById(second), nullptr);
+  ASSERT_TRUE(history.Redo().ok());
+  ASSERT_TRUE(scratch.Flush().ok());
+  EXPECT_TRUE(scratch.IsAssetDirty(first));
+  const auto stored =
+      graphics_scratch_storage::LoadLibrary((root / "scratch.json").string());
+  ASSERT_TRUE(stored.ok());
+  ASSERT_EQ(stored->library.assets.size(), 1u);
+  EXPECT_EQ(stored->library.assets.front().id, *ordinary);
+  ASSERT_TRUE(history.Redo().ok());
+  EXPECT_EQ(cove[0], 15);
+  EXPECT_EQ(other, expected);
+  ASSERT_NE(scratch.AssetById(second), nullptr);
+  EXPECT_EQ(scratch.AssetById(second)->pixels[72], 12);
+  editor.SetGameData(nullptr);
+  EXPECT_FALSE(history.Undo().ok());
+  EXPECT_TRUE(history.CanUndo());
+  EXPECT_EQ(cove[0], 15);
+  EXPECT_EQ(other, expected);
+  EXPECT_EQ(scratch.AssetById(first)->pixels[72], 15);
 }
 
 TEST_F(GraphicsEditorSafetyTest, OpenInContextLoadsSelectedOosgWorldPlane) {

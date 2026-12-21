@@ -25,19 +25,29 @@ def main():
     if len(raw) != 4:
         raise ValueError(f"Missing sprite blockset ${blockset:02X}")
     sheets = [b + 0x73 if b else 0 for b in raw]
-    findings = checker._detect_runtime_vram_collisions(
-        [(0, 0, actor) for actor in request["actors"]], sheets, "dungeon",
-        room, -1, blockset, checker.parse_runtime_vram_contracts(root)
-    )
-    print(json.dumps([{
-        "writer": int(row["trigger_sprite"], 16),
-        "reader": int(row["victim_sprite_id"], 16),
-        "writer_name": display_name(checker.DYNAMIC_VRAM_SPRITES.get(
-            int(row["trigger_sprite"], 16), {}).get("name", "")),
-        "reader_name": display_name(row["victim_sprite_name"]),
-        "slot": row["colliding_slot"],
-        "tiles": [int(t, 16) for t in row.get("overlapping_tiles", [])],
-    } for row in findings]))
+    contracts = checker.parse_runtime_vram_contracts(root)
+
+    def conflicts(actors):
+        findings = checker._detect_runtime_vram_collisions(
+            [(0, 0, actor) for actor in actors], sheets, "dungeon",
+            room, -1, blockset, contracts
+        )
+        return [{
+            "writer": int(row["trigger_sprite"], 16),
+            "reader": int(row["victim_sprite_id"], 16),
+            "writer_name": display_name(checker.DYNAMIC_VRAM_SPRITES.get(
+                int(row["trigger_sprite"], 16), {}).get("name", "")),
+            "reader_name": display_name(row["victim_sprite_name"]),
+            "slot": row["colliding_slot"],
+            "tiles": [int(t, 16) for t in row.get("overlapping_tiles", [])],
+        } for row in findings]
+
+    if "rosters" in request:
+        # Picker batch: {roster key: actor list} -> {roster key: conflicts}.
+        print(json.dumps({key: conflicts(actors)
+                          for key, actors in request["rosters"].items()}))
+    else:
+        print(json.dumps(conflicts(request["actors"])))
 
 
 if __name__ == "__main__":

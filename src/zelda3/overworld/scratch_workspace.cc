@@ -492,14 +492,23 @@ bool ApplyPatternBookIntoState(const Json& root, ScratchWorkspaceState& merged,
     }
   }
 
+  // File open restores individual sets. Explicit import still merges by name.
+  std::set<std::string> repeated_sets;
+  bool page_limit_hit = false;
   auto find_or_create_page = [&](const std::string& page_name,
-                                 bool init_transparent) -> ScratchPage* {
+                                 bool init_transparent,
+                                 bool append = false) -> ScratchPage* {
     for (auto& p : merged.pages) {
       if (p.name == page_name) {
+        if (append) {
+          repeated_sets.insert(page_name);
+          break;
+        }
         return &p;
       }
     }
     if (merged.pages.size() >= ScratchWorkspace::kMaxPages) {
+      page_limit_hit = true;
       return nullptr;
     }
     ScratchPage np;
@@ -598,8 +607,8 @@ bool ApplyPatternBookIntoState(const Json& root, ScratchWorkspaceState& merged,
     if (!lo.is_object() || !lo.contains("name") || !lo["name"].is_string()) {
       return;
     }
-    ScratchPage* page =
-        find_or_create_page(lo["name"].get<std::string>(), is_v2_set);
+    ScratchPage* page = find_or_create_page(
+        lo["name"].get<std::string>(), is_v2_set, replace_mode && is_v2_set);
     if (page == nullptr) {
       return;
     }
@@ -738,12 +747,28 @@ bool ApplyPatternBookIntoState(const Json& root, ScratchWorkspaceState& merged,
           po.contains("page") && po["page"].is_string()
               ? po["page"].get<std::string>()
               : std::string("Imported Patterns");
+      // The flat index repeats the nested annotations. With duplicate page
+      // names, applying it to the first page leaks later annotations into it.
+      if (repeated_sets.contains(page_name)) {
+        const auto& name = po["name"].get_ref<const std::string&>();
+        const bool nested = std::any_of(
+            merged.pages.begin(), merged.pages.end(), [&](const auto& p) {
+              return p.name == page_name &&
+                     std::any_of(
+                         p.patterns.begin(), p.patterns.end(),
+                         [&](const auto& pat) { return pat.name == name; });
+            });
+        if (nested)
+          continue;
+      }
       ScratchPage* page = find_or_create_page(page_name, false);
       apply_pattern_object(page, po,
                            /*stamp_tiles=*/page != nullptr && !page->in_use);
     }
   }
 
+  if (replace_mode && page_limit_hit)
+    return false;
   if (merged.pages.empty()) {
     ScratchPage def;
     def.id = merged.next_id++;
@@ -753,6 +778,17 @@ bool ApplyPatternBookIntoState(const Json& root, ScratchWorkspaceState& merged,
     merged.selected_id = merged.pages.front().id;
     if (root.contains("selected_set") && root["selected_set"].is_string()) {
       const std::string wanted = root["selected_set"].get<std::string>();
+      if (repeated_sets.contains(wanted) &&
+          root.contains("selected_set_index") &&
+          IsInteger(root["selected_set_index"], 0,
+                    static_cast<int>(merged.pages.size()) - 1)) {
+        const auto& page =
+            merged.pages[root["selected_set_index"].get<size_t>()];
+        if (page.name == wanted) {
+          merged.selected_id = page.id;
+          return true;
+        }
+      }
       for (const auto& p : merged.pages) {
         if (p.name == wanted) {
           merged.selected_id = p.id;
@@ -762,6 +798,244 @@ bool ApplyPatternBookIntoState(const Json& root, ScratchWorkspaceState& merged,
     }
   }
   return true;
+}
+
+// Import is additive. Validate both representations before publishing anything,
+// including the flat index which old books use as their only tile source.
+absl::StatusOr<std::vector<std::vector<int>>> ImportGrid(const Json& entry) {
+  std::vector<std::vector<int>> result;
+  for (const char* key : {"tiles_hex", "tiles"}) {
+    if (!entry.contains(key))
+      continue;
+    const auto& rows = entry[key];
+    if (!rows.is_array() || rows.empty() || rows.size() > 32)
+      return absl::InvalidArgumentError("Expected 1 to 32 rows");
+    std::vector<std::vector<int>> grid;
+    for (const auto& row : rows) {
+      if (!row.is_array() || row.empty() || row.size() > 32 ||
+          row.size() != rows.front().size())
+        return absl::InvalidArgumentError("Uneven or oversized tile grid");
+      grid.emplace_back();
+      for (const auto& item : row) {
+        const auto tile = ParseFlexibleTileCell(item);
+        if (!tile)
+          return absl::InvalidArgumentError(absl::StrFormat(
+              "Invalid tile at (%d,%d)", grid.back().size(), grid.size() - 1));
+        grid.back().push_back(*tile);
+      }
+    }
+    if (!result.empty() && grid != result)
+      return absl::InvalidArgumentError("tiles and tiles_hex disagree");
+    result = std::move(grid);
+  }
+  return result;
+}
+
+absl::Status ImportBook(const Json& root, ScratchWorkspaceState& out,
+                        const ScratchWorkspaceState* existing = nullptr) {
+  using W = ScratchWorkspace;
+  if (!root.contains("schema") || (root["schema"] != W::kPatternBookSchemaV1 &&
+                                   root["schema"] != W::kPatternBookSchemaV2))
+    return absl::InvalidArgumentError("Expected a v1 or v2 pattern book");
+  for (const char* key : {"sets", "layouts", "patterns"})
+    if (root.contains(key) && !root[key].is_array())
+      return absl::InvalidArgumentError(absl::StrCat("Invalid ", key));
+  out.pages.clear();
+  out.next_id = 1;
+  if (root.contains("tile16_labels")) {
+    const auto& labels = root["tile16_labels"];
+    if (!labels.is_object())
+      return absl::InvalidArgumentError("Expected Tile16 labels by ID");
+    for (const auto& [key, value] : labels.items()) {
+      auto id = ParseTileIdKey(key);
+      if (!value.is_object() || !id ||
+          (value.contains("id") &&
+           (!IsInteger(value["id"], 0, 65535) || value["id"] != *id)))
+        return absl::InvalidArgumentError(absl::StrCat("Invalid label ", key));
+      Json label = value;
+      label["tile_id"] = *id;
+      auto parsed = ParseTileLabelJson(label);
+      if (!parsed.ok() || !out.tile_labels.emplace(*id, *parsed).second)
+        return absl::InvalidArgumentError(
+            absl::StrCat("Invalid or repeated label ", key));
+    }
+  }
+  std::map<std::string, size_t> index;
+  std::map<std::string, std::set<int>> written;
+  auto pattern = [&](ScratchPage& page, Json po) -> absl::Status {
+    const auto bad = [&](const std::string& why) {
+      return absl::InvalidArgumentError(absl::StrCat(
+          page.name, " / ",
+          po.is_object() && po.contains("name") && po["name"].is_string()
+              ? po["name"].get<std::string>()
+              : "(unnamed)",
+          " - ", why));
+    };
+    if (!po.is_object() || (po.contains("rect") && !po["rect"].is_object()))
+      return bad("Invalid stamp rectangle");
+    auto grid = ImportGrid(po);
+    if (!grid.ok())
+      return bad(std::string(grid.status().message()));
+    auto& rect = po.contains("rect") ? po["rect"] : po;
+    if (!grid->empty()) {
+      if (!rect.contains("x"))
+        rect["x"] = 0;
+      if (!rect.contains("y"))
+        rect["y"] = 0;
+      if (!rect.contains("width"))
+        rect["width"] = grid->front().size();
+      if (!rect.contains("height"))
+        rect["height"] = grid->size();
+    }
+    po["id"] = uint64_t{1};
+    auto p = ParsePatternJson(po);
+    if (!p.ok())
+      return bad("Check name, bounds and metadata");
+    if (po.contains("source_map") && !po["source_map"].is_null()) {
+      const auto source = ParseFlexibleInt(po["source_map"], -1, 0xffff);
+      if (!source || (page.source_map >= 0 && page.source_map != *source))
+        return bad("Source maps disagree");
+      page.source_map = *source;
+    }
+    if (!grid->empty() &&
+        (grid->size() != static_cast<size_t>(p->height) ||
+         grid->front().size() != static_cast<size_t>(p->width)))
+      return bad("Tile grid does not match the rectangle");
+    auto& seen = written[page.name];
+    for (int y = 0; y < p->height; ++y) {
+      for (int x = 0; x < p->width; ++x) {
+        const int cx = p->x + x, cy = p->y + y;
+        int& cell = page.tile_data[cx][cy];
+        if (grid->empty()) {
+          if (!seen.count(32 * cy + cx))
+            return bad("Missing stamp tiles");
+          continue;
+        }
+        const int tile = (*grid)[y][x];
+        if (!seen.insert(32 * cy + cx).second && cell != tile)
+          return bad(absl::StrFormat("Conflicting tile at (%d,%d)", cx, cy));
+        cell = tile;
+        if (!TileBrush::IsTransparent(tile))
+          page.in_use = true;
+      }
+    }
+    for (const auto& old : page.patterns) {
+      if (old.name != p->name)
+        continue;
+      p->id = old.id;
+      if (*p != old)
+        return bad("Conflicting stamp name");
+      return absl::OkStatus();
+    }
+    if (page.patterns.size() >= W::kMaxPatternsPerPage)
+      return bad("Too many stamps");
+    p->id = page.next_pattern_id++;
+    page.patterns.push_back(std::move(*p));
+    return absl::OkStatus();
+  };
+  for (const char* key : {"sets", "layouts"}) {
+    if (!root.contains(key))
+      continue;
+    for (const auto& entry : root[key]) {
+      if (!entry.is_object() || !entry.contains("name") ||
+          !entry["name"].is_string())
+        return absl::InvalidArgumentError("Unnamed Scratch page");
+      const auto name = entry["name"].get<std::string>();
+      const auto bad = [&](const std::string& why) {
+        return absl::InvalidArgumentError(absl::StrCat(name, " - ", why));
+      };
+      if (name.empty() || name.size() > 128 ||
+          !index.emplace(name, out.pages.size()).second)
+        return bad("Invalid or repeated page name");
+      if (out.pages.size() >= W::kMaxPages)
+        return bad("Too many pages");
+      auto grid = ImportGrid(entry);
+      if (!grid.ok())
+        return bad(std::string(grid.status().message()));
+      if (grid->empty() &&
+          (!entry.contains("patterns") || entry["patterns"].empty()))
+        return bad("No supported tile grid or stamps");
+      Json page = entry;
+      page["id"] = out.next_id++;
+      page.erase("patterns");
+      page.erase("next_pattern_id");
+      if (!page.contains("width"))
+        page["width"] = grid->empty() ? 32 : grid->front().size();
+      if (!page.contains("height"))
+        page["height"] = grid->empty() ? 32 : grid->size();
+      if (!page.contains("in_use"))
+        page["in_use"] = !grid->empty();
+      if (page.contains("preview_map") && !page["preview_map"].is_null() &&
+          !page.contains("lock_preview_map") && std::string(key) == "sets")
+        page["lock_preview_map"] = true;
+      std::vector<std::vector<int>> tiles(32, std::vector<int>(32, -1));
+      for (size_t y = 0; y < grid->size(); ++y)
+        for (size_t x = 0; x < (*grid)[y].size(); ++x) {
+          tiles[y][x] = (*grid)[y][x];
+          written[name].insert(static_cast<int>(32 * y + x));
+        }
+      page["tiles"] = std::move(tiles);
+      auto parsed = ParsePage(page, false);
+      if (!parsed.ok())
+        return bad("Invalid page dimensions or settings");
+      if (!parsed->in_use && !grid->empty()) {
+        for (const auto& row : *grid)
+          for (int cell : row)
+            if (!TileBrush::IsTransparent(cell))
+              return bad("Inactive page contains tiles. Mark it in use first.");
+      }
+      if (entry.contains("patterns")) {
+        if (!entry["patterns"].is_array())
+          return bad("Invalid stamps");
+        for (const auto& po : entry["patterns"]) {
+          const auto status = pattern(*parsed, po);
+          if (!status.ok())
+            return status;
+        }
+      }
+      out.pages.push_back(std::move(*parsed));
+    }
+  }
+  if (root.contains("patterns")) {
+    for (const auto& po : root["patterns"]) {
+      if (!po.is_object() || (po.contains("page") && !po["page"].is_string()))
+        return absl::InvalidArgumentError("Invalid stamp or page");
+      const auto name = po.value("page", std::string("Imported Patterns"));
+      if (!index.count(name)) {
+        if (name.empty() || name.size() > 128 ||
+            out.pages.size() >= W::kMaxPages)
+          return absl::InvalidArgumentError("Invalid stamp page or page limit");
+        index[name] = out.pages.size();
+        auto& page = out.pages.emplace_back();
+        page.id = out.next_id++;
+        page.name = name;
+        page.width = page.height = 32;
+        for (auto& column : page.tile_data)
+          column.fill(-1);
+        // A flat annotation can name a region on a page already in Scratch.
+        // Never invent blank cells for a missing page or overwrite its tiles.
+        if (existing) {
+          for (const auto& original : existing->pages) {
+            if (original.name != name)
+              continue;
+            page = original;
+            page.patterns.clear();
+            page.next_pattern_id = 1;
+            for (int y = 0; y < original.height; ++y)
+              for (int x = 0; x < original.width; ++x)
+                written[name].insert(32 * y + x);
+            break;
+          }
+        }
+      }
+      const auto status = pattern(out.pages[index.at(name)], po);
+      if (!status.ok())
+        return status;
+    }
+  }
+  if (out.pages.empty() && out.tile_labels.empty())
+    return absl::InvalidArgumentError("No supported pages, stamps or labels");
+  return absl::OkStatus();
 }
 
 bool IsJsonExtension(const std::filesystem::path& path) {
@@ -978,7 +1252,11 @@ absl::Status ScratchWorkspace::Capture(const TileBrush& brush, int source_map) {
   page.height = brush.height;
   page.source_map = source_map;
   page.lock_preview_map = (source_map >= 0);
-  page.name = absl::StrCat("Map ", source_map, " selection");
+  const auto base = absl::StrCat("Map ", source_map, " selection");
+  std::string name = base;
+  for (int suffix = 2; FindPageByName(name); ++suffix)
+    name = absl::StrCat(base, " (", suffix, ")");
+  page.name = std::move(name);
   return Stamp(brush, 0, 0);
 }
 
@@ -1306,7 +1584,16 @@ absl::Status ScratchWorkspace::Parse(absl::string_view contents) {
   // First-class Pattern Book v1/v2 support for project-tracked scratch_sets.json.
   if (root.contains("schema") && root["schema"].is_string()) {
     ScratchWorkspaceState parsed;
-    if (!ApplyPatternBookIntoState(root, parsed, /*replace_mode=*/true)) {
+    if (root.contains("patterns") && !root.contains("sets") &&
+        !root.contains("layouts")) {
+      const auto status = ImportBook(root, parsed);
+      if (!status.ok())
+        return status;
+      if (parsed.pages.empty())
+        return InvalidScratch();
+      parsed.selected_id = parsed.pages.front().id;
+    } else if (!ApplyPatternBookIntoState(root, parsed,
+                                          /*replace_mode=*/true)) {
       return InvalidScratch();
     }
     state_ = std::move(parsed);
@@ -1494,6 +1781,9 @@ absl::Status ScratchWorkspace::Save(const std::filesystem::path& path) {
   const bool save_as_book = loaded_as_pattern_book_ || IsJsonExtension(path);
   const std::string serialized =
       save_as_book ? ExportPatternBookJson() : Serialize();
+  if (serialized.size() > kMaxScratchFileBytes)
+    return absl::ResourceExhaustedError(
+        "Scratch workspace exceeds the 4 MiB reopen limit");
 #ifndef __EMSCRIPTEN__
   const auto status = project::WriteProjectFileAtomically(
       path.string(), serialized, contents->has_value());
@@ -1516,7 +1806,13 @@ std::string ScratchWorkspace::ExportPatternBookJson() const {
   OrderedJson root;
   root["schema"] = kPatternBookSchemaV2;
   if (!state_.pages.empty()) {
-    root["selected_set"] = current().name;
+    const auto& selected = current();
+    root["selected_set"] = selected.name;
+    // Keep the existing v2 key for readers that only understand names.
+    if (FindPageByName(selected.name) != &selected) {
+      root["selected_set_index"] =
+          static_cast<size_t>(&selected - state_.pages.data());
+    }
   }
 
   // 1. Canonical v2 "sets" array with full preview context, transparent cells,
@@ -1558,10 +1854,25 @@ std::string ScratchWorkspace::ExportPatternBookJson() const {
       so["notes"] = page.notes;
     }
 
+    // Width and height describe the visible brush. The v2 loader retains
+    // additional cells up to 32x32 and honors both explicit dimensions.
+    // Preserve hidden opaque tiles (including #0) across JSON Save/Load.
+    int stored_width = page.width;
+    int stored_height = page.height;
+    if (page.in_use) {
+      for (int x = 0; x < 32; ++x) {
+        for (int y = 0; y < 32; ++y) {
+          if (!TileBrush::IsTransparent(page.tile_data[x][y])) {
+            stored_width = std::max(stored_width, x + 1);
+            stored_height = std::max(stored_height, y + 1);
+          }
+        }
+      }
+    }
     OrderedJson tiles_hex = OrderedJson::array();
-    for (int y = 0; y < page.height; ++y) {
+    for (int y = 0; y < stored_height; ++y) {
       OrderedJson row_hex = OrderedJson::array();
-      for (int x = 0; x < page.width; ++x) {
+      for (int x = 0; x < stored_width; ++x) {
         const int cell =
             page.in_use ? page.tile_data[x][y] : TileBrush::kTransparentTile;
         row_hex.push_back(FormatTileCellHex(cell));
@@ -1698,6 +2009,9 @@ absl::Status ScratchWorkspace::ExportPatternBook(
     }
   }
   const std::string payload = ExportPatternBookJson();
+  if (payload.size() > kMaxScratchFileBytes)
+    return absl::ResourceExhaustedError(
+        "Pattern book exceeds the 4 MiB import limit");
 #ifndef __EMSCRIPTEN__
   const bool existed = std::filesystem::exists(path, ec);
   return project::WriteProjectFileAtomically(path.string(), payload, existed);
@@ -1720,18 +2034,116 @@ absl::Status ScratchWorkspace::ImportPatternBookJson(
   if (!root.is_object()) {
     return absl::InvalidArgumentError("Invalid pattern book JSON");
   }
-  ScratchWorkspaceState merged = state_;
-  if (!ApplyPatternBookIntoState(root, merged, /*replace_mode=*/false)) {
-    return absl::InvalidArgumentError(
-        "Unsupported pattern book schema (expected "
-        "yaze.overworld_pattern_book.v1 or yaze.overworld_pattern_book.v2)");
+  ScratchWorkspaceState incoming;
+  if (root.contains("schema")) {
+    const auto status = ImportBook(root, incoming, &state_);
+    if (!status.ok())
+      return status;
+  } else {
+    ScratchWorkspace legacy;
+    const auto status = legacy.Parse(contents);
+    if (!status.ok())
+      return absl::InvalidArgumentError(
+          "Unsupported file. Choose ScratchPad.dat or a v1/v2 pattern book.");
+    incoming = legacy.state();
+    if (root["version"] == 1 && !root.contains("in_use"))
+      incoming.pages.front().in_use = true;
   }
+  ScratchWorkspaceState merged = state_;
+  for (const auto& [id, label] : incoming.tile_labels) {
+    const auto [it, added] = merged.tile_labels.emplace(id, label);
+    if (!added && it->second != label)
+      return absl::AlreadyExistsError(absl::StrFormat(
+          "Tile $%03X already has the label '%s'. Nothing imported.", id,
+          it->second.name));
+  }
+  if (merged.tile_labels.size() > kMaxTileLabels)
+    return absl::ResourceExhaustedError("Too many Tile16 labels");
+  std::set<std::string> names;
+  for (auto& page : incoming.pages) {
+    const auto conflict = [&] {
+      return absl::AlreadyExistsError(
+          absl::StrCat("Page '", page.name,
+                       "' has different contents or a repeated name. Rename "
+                       "one copy. Nothing imported."));
+    };
+    if (!names.insert(page.name).second)
+      return conflict();
+    ScratchPage* target = nullptr;
+    for (auto& old : merged.pages) {
+      if (old.name != page.name)
+        continue;
+      if (target)
+        return conflict();
+      target = &old;
+    }
+    if (!target) {
+      if (merged.pages.size() >= kMaxPages ||
+          merged.next_id >= std::numeric_limits<uint64_t>::max() - 1)
+        return absl::ResourceExhaustedError("No room for another Scratch page");
+      page.id = merged.next_id++;
+      merged.pages.push_back(std::move(page));
+      continue;
+    }
+    page.id = target->id;
+    if (*target == ScratchPage{}) {
+      *target = std::move(page);
+      continue;
+    }
+    // An additive update may name existing shapes, never replace their tiles.
+    auto annotations = std::move(page.patterns);
+    page.patterns = target->patterns;
+    page.next_pattern_id = target->next_pattern_id;
+    if (page != *target)
+      return conflict();
+    for (auto& stamp : annotations) {
+      const auto old = std::find_if(
+          target->patterns.begin(), target->patterns.end(),
+          [&](const auto& item) { return item.name == stamp.name; });
+      if (old != target->patterns.end()) {
+        stamp.id = old->id;
+        if (*old != stamp)
+          return absl::AlreadyExistsError(
+              absl::StrCat(page.name, " / ", stamp.name,
+                           " already exists. Nothing imported."));
+        continue;
+      }
+      if (target->patterns.size() >= kMaxPatternsPerPage ||
+          target->next_pattern_id >= std::numeric_limits<uint64_t>::max() - 1)
+        return absl::ResourceExhaustedError("No room for another stamp");
+      stamp.id = target->next_pattern_id++;
+      target->patterns.push_back(std::move(stamp));
+    }
+  }
+  ScratchWorkspace preview;
+  preview.Restore(merged);
+  if (preview.ExportPatternBookJson().size() > kMaxScratchFileBytes ||
+      preview.Serialize().size() > kMaxScratchFileBytes)
+    return absl::ResourceExhaustedError(
+        "Import exceeds Scratch's 4 MiB reopen limit");
   state_ = std::move(merged);
   return absl::OkStatus();
 }
 
-absl::StatusOr<std::vector<int>> ReadAllocationPatternBookReferences(
-    const std::filesystem::path& path) {
+std::vector<int> ScratchWorkspace::AllocationReferences() const {
+  std::set<int> ids;
+  // Resize changes the visible brush, but Serialize retains all 32x32 cells.
+  for (const auto& page : state_.pages) {
+    for (const auto& column : page.tile_data) {
+      for (const int id : column) {
+        if (id < 0 || (id == 0 && !page.in_use && page.patterns.empty()))
+          continue;
+        ids.insert(id);
+      }
+    }
+  }
+  for (const auto& entry : state_.tile_labels)
+    ids.insert(entry.first);
+  return std::vector<int>(ids.begin(), ids.end());
+}
+
+absl::StatusOr<std::vector<int>> ScratchWorkspace::ReadPatternBookReferences(
+    const std::filesystem::path& path, bool allow_native_workspace) {
   const auto contents = ReadContents(path);
   if (!contents.ok())
     return contents.status();
@@ -1740,25 +2152,18 @@ absl::StatusOr<std::vector<int>> ReadAllocationPatternBookReferences(
   const Json root = Json::parse(**contents, nullptr, false);
   const auto invalid = absl::DataLossError(
       absl::StrCat("Cannot verify Tile16 references in ", path.string()));
-  std::set<int> ids;
-  if (!root.is_object())
-    return invalid;
-  if (!root.contains("schema")) {
-    ScratchWorkspace legacy;
-    if (!legacy.Parse(**contents).ok())
-      return invalid;
-    for (const auto& page : legacy.state().pages)
-      for (const auto& column : page.tile_data)
-        for (int id : column)
-          if (!TileBrush::IsTransparent(id))
-            ids.insert(id);
-    for (const auto& entry : legacy.state().tile_labels)
-      ids.insert(entry.first);
-    return std::vector<int>(ids.begin(), ids.end());
+  if (allow_native_workspace && root.is_object() && !root.contains("schema")) {
+    ScratchWorkspace saved;
+    const auto status = saved.Parse(**contents);
+    if (!status.ok())
+      return status;
+    return saved.AllocationReferences();
   }
-  if (root["schema"] != ScratchWorkspace::kPatternBookSchemaV1 &&
-      root["schema"] != ScratchWorkspace::kPatternBookSchemaV2)
+  if (!root.is_object() || !root.contains("schema") ||
+      (root["schema"] != kPatternBookSchemaV1 &&
+       root["schema"] != kPatternBookSchemaV2))
     return invalid;
+  std::set<int> ids;
   // Import intentionally merges pages and skips unsupported cells. Preserve
   // all grids for allocation, including pattern-local and legacy layouts.
   const auto read_grids = [&](const auto& self, const Json& item,

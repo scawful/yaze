@@ -38,9 +38,7 @@
 #include "core/features.h"
 #include "core/graphics_sheet_labels.h"
 #include "imgui/imgui.h"
-#include "rom/expanded_overworld_layout_descriptor.h"
 #include "util/i18n/tr.h"
-#include "util/macro.h"
 #include "zelda3/game_data.h"
 #include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/overworld/overworld_map.h"
@@ -143,8 +141,10 @@ gfx::Bitmap* SyncSlotSheetPreview(
   }
   const auto pixels = world ? data->GraphicsSheetPixels(sheet, world)
                             : data->sheet_store.Sheet(sheet);
-  const auto key = MakeOverworldSheetPreviewKey(
-      sheet, data->sheet_store.Revision(sheet), slot_palette);
+  auto key = MakeOverworldSheetPreviewKey(
+      sheet, data->GraphicsSheetRevision(sheet, world), slot_palette);
+  if (world)
+    key.palette_hash ^= (1ull + static_cast<uint64_t>(*world)) << 56;
   return SheetPreviewCache().Sync(key, pixels, slot_palette);
 }
 
@@ -217,7 +217,7 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
           zelda3::GfxSheetStorageKind::kCompressed2bpp) {
         continue;
       }
-      if (!data || !data->sheet_store.HasSheet(static_cast<uint16_t>(id))) {
+      if (!data || data->GraphicsSheetPixels(id, world).size() != 0x1000) {
         continue;
       }
       if (!SheetMatchesFilter(id, filter_lower)) {
@@ -253,6 +253,132 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
   ImGui::EndPopup();
 }
 
+// Edit Area Palette swatch picker. Same gesture as the dungeon room palette:
+// hover previews on the open area, Space / Hold original compares, Esc or
+// closing cancels (no dirty, no undo), a click applies once.
+constexpr const char* kAreaPalettePopup = "OwAreaPalettePicker";
+
+void DrawAreaPalettePicker(AreaPalettePreview& preview, bool can_edit,
+                           const std::function<AreaPaletteScope()>& make_scope,
+                           int map_id, int stored_value, absl::Status* status) {
+  // The editor restores the baseline if this function stops running (panel
+  // hidden, tab switched); this marks the frame as drawn.
+  preview.NoteDrawn();
+  const bool popup_open = ImGui::IsPopupOpen(kAreaPalettePopup);
+  // Popup closed (click away) or target switched: restore. A failed restore
+  // keeps the session active and is retried next frame, never silently lost.
+  if (preview.active() && (!popup_open || preview.map() != map_id)) {
+    const absl::Status restored = preview.Cancel();
+    if (!restored.ok() && status != nullptr)
+      status->Update(restored);
+  }
+  {
+    gui::DisabledScope disabled(!can_edit);
+    if (ImGui::SmallButton(ICON_MD_COLOR_LENS " Pick##OwAreaPalPick")) {
+      ImGui::OpenPopup(kAreaPalettePopup);
+    }
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", can_edit ? "Hover swatches to preview this "
+                                       "area's palette set"
+                                     : "Area palette edits are unavailable "
+                                       "for this map");
+  }
+  if (!ImGui::BeginPopup(kAreaPalettePopup))
+    return;
+  // Scope scan runs only while the picker is open, never per panel frame.
+  const AreaPaletteScope scope = make_scope();
+  if (!scope.blocked.empty()) {
+    ImGui::TextColored(gui::GetWarningColor(), "%s", scope.blocked.c_str());
+    ImGui::EndPopup();
+    return;
+  }
+
+  if (!preview.active() || preview.map() != map_id) {
+    if (preview.Open(map_id, stored_value) == 0) {
+      if (status != nullptr)
+        status->Update(preview.last_error());
+      ImGui::TextColored(gui::GetWarningColor(),
+                         "Could not restore the earlier palette preview");
+      ImGui::EndPopup();
+      return;
+    }
+  }
+  const uint32_t session = preview.session();
+  const int original = preview.original();
+
+  const bool compare_down =
+      ImGui::IsKeyDown(ImGuiKey_Space) && !ImGui::GetIO().WantTextInput;
+  ImGui::SmallButton(ICON_MD_COMPARE " Hold original##OwAreaPalHold");
+  const bool compare = compare_down || ImGui::IsItemActive();
+  preview.SetCompare(compare);
+  ImGui::SameLine();
+  ImGui::TextDisabled("%s", compare ? "Showing original"
+                                    : "Hover to preview. Hold Space to "
+                                      "compare. Esc cancels.");
+
+  const int cells = std::max(0x40, original + 1);
+  int hovered = -1;
+  bool applied = false;
+  for (int v = 0; v < cells; ++v) {
+    if (v % 8 != 0)
+      ImGui::SameLine();
+    const bool is_original = v == original;
+    const bool is_shown = v == preview.shown();
+    if (is_original) {
+      // yaze-lint: allow-color: Theme color.
+      ImGui::PushStyleColor(ImGuiCol_Button, gui::GetSuccessColor());
+    } else if (is_shown) {
+      // yaze-lint: allow-color: Theme color.
+      ImGui::PushStyleColor(ImGuiCol_Button, gui::GetInfoColor());
+    }
+    const bool clicked =
+        ImGui::Button(absl::StrFormat("%02X##OwAreaPalSwatch%d", v, v).c_str(),
+                      ImVec2(gui::ScaledPx(30.0f), 0));
+    if (is_original || is_shown)
+      ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered())
+      hovered = v;
+    if (clicked && !preview.comparing()) {
+      if (status != nullptr)
+        status->Update(preview.Apply(session, v));
+      applied = true;
+      break;
+    }
+  }
+  if (!applied && hovered >= 0 && !preview.Hover(session, hovered) &&
+      !preview.last_error().ok() && status != nullptr) {
+    status->Update(preview.last_error());
+  }
+
+  ImGui::Separator();
+  ImGui::TextWrapped(
+      "%s", scope.Summary(applied ? original : preview.shown()).c_str());
+  if (!scope.sharing_maps.empty()) {
+    std::string list;
+    int shown_count = 0;
+    for (int id : scope.sharing_maps) {
+      if (shown_count++ >= 8) {
+        list += " ...";
+        break;
+      }
+      list += absl::StrFormat("$%02X ", id);
+    }
+    ImGui::TextDisabled("Also uses set $%02X: %s", original, list.c_str());
+  }
+  ImGui::TextDisabled("Click assigns to this area only (one undo).");
+
+  if (applied) {
+    ImGui::CloseCurrentPopup();
+  } else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    const absl::Status restored = preview.Cancel();
+    if (!restored.ok() && status != nullptr)
+      status->Update(restored);
+    if (restored.ok())
+      ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+}
 int PresetWorld(const zelda3::GameData& data, int id) {
   const auto world = data.OverworldMapWindowWorld(id);
   return world ? static_cast<int>(*world) : -1;
@@ -567,8 +693,14 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
         .ok();
   };
 
+  const bool native_layout = rom::IsNativeSpecialOverworldLayout(
+      editor->overworld_.resolved_layout().lyra_layout);
+  // The layout admits custom slot assignments as one field family.
+  // Validate the exact slot and value again at edit time.
+  const bool slots_allowed =
+      custom_tile_gfx && can_edit(OverworldPropertyField::kCustomTileset, 0);
   const bool native_descriptor =
-      map->uses_native_screen_appearance() ||
+      native_layout || map->uses_native_screen_appearance() ||
       (supports_v3 && !can_edit(OverworldPropertyField::kCustomTileset, 0));
 
   auto apply_prop = [&](OverworldPropertyField field, int index, int value) {
@@ -583,8 +715,10 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
   uint8_t area_gfx = map->area_graphics();
   const bool group_editable =
       shared_group && area_gfx < editor->game_data_->room_blockset_ids.size();
-  const auto* visible = selected ? selected : map;
-  const gfx::SnesPalette& map_palette = visible->current_palette();
+  // Parent owns property edits. The canvas resolves the selected screen's
+  // world window, project transfers and live edits before drawing this panel.
+  const auto* display_map = selected ? selected : map;
+  const gfx::SnesPalette& map_palette = display_map->current_palette();
 
   // Crisp 1-line header with compact '...' overflow actions menu.
   const std::string mode_badge =
@@ -652,20 +786,121 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
 
   if (ImGui::BeginTabBar("##OverworldAreaGraphicsTabs")) {
     if (ImGui::BeginTabItem(tr("Sheets & Palettes"))) {
-      const auto* display_map = visible;
       const auto rows =
           OverworldPagePaletteRows(editor->overworld_, selected_map);
       const auto world =
           editor->game_data_
               ? editor->game_data_->OverworldMapWindowWorld(selected_map)
               : zelda3::WindowWorldForOverworldMap(selected_map);
-      const bool native_layout = rom::IsNativeSpecialOverworldLayout(
-          editor->overworld_.resolved_layout().lyra_layout);
+      // A session-local donor, not a new ROM graphics group. Read its
+      // assignments again at Apply so a changed map cannot paste stale IDs.
+      if (slots_allowed && editor->game_data_ && native_layout &&
+          ImGui::TreeNode(tr("Copy sheet set"))) {
+        ImGui::PushID(editor->game_data_);
+        auto* state = ImGui::GetStateStorage();
+        const auto source_key = ImGui::GetID("SheetSetSource");
+        int donor = state->GetInt(source_key, selected_map);
+        if (ImGui::SmallButton(tr("Use this map"))) {
+          donor = selected_map;
+          state->SetBool(ImGui::GetID("SheetSetColors"), false);
+        }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(gui::ScaledPx(58.0f));
+        ImGui::InputScalar("##SheetSetMap", ImGuiDataType_S32, &donor, nullptr,
+                           nullptr, "%02X",
+                           ImGuiInputTextFlags_CharsHexadecimal);
+        state->SetInt(source_key, donor);
+        const auto* src =
+            donor >= 0 && donor < editor->overworld_.materialized_map_count()
+                ? editor->overworld_.overworld_map(donor)
+                : nullptr;
+        const auto* dst =
+            display_map->uses_native_screen_appearance() ? display_map : map;
+        const int target = dst->index();
+        const auto* data = editor->game_data_;
+        if (!src || src->roomset_source() !=
+                        zelda3::OverworldRoomsetSource::kCustomTileGroups) {
+          ImGui::TextWrapped("%s", tr("Choose a map with custom sheets."));
+        } else if (src->parent() == dst->parent() &&
+                   !src->uses_native_screen_appearance() &&
+                   !dst->uses_native_screen_appearance()) {
+          ImGui::TextWrapped("%s", tr("Select another area to use this set."));
+        } else if (data->OverworldMapWindowWorld(donor) !=
+                       data->OverworldMapWindowWorld(target) ||
+                   (donor >> 6) != (target >> 6)) {
+          ImGui::TextWrapped("%s", tr("Different sheet banks. Matching IDs may "
+                                      "show different art."));
+        } else {
+          ImGui::Text(tr("Source $%02X → target $%02X"), donor, target);
+          ImGui::TextWrapped(
+              "%s", tr("Background IDs only. $FF inherits the world default."));
+          const auto from = src->area_render_properties();
+          const auto to = dst->area_render_properties();
+          using Field = OverworldPropertyField;
+          std::vector<OverworldPropertyEdit> edits;
+          for (int s = 0; s < 8; ++s) {
+            if (from.custom_gfx_ids[s] == to.custom_gfx_ids[s])
+              continue;
+            ImGui::Text(tr("Slot %d   $%02X → $%02X"), s, to.custom_gfx_ids[s],
+                        from.custom_gfx_ids[s]);
+            edits.push_back(
+                {target, Field::kCustomTileset, s, from.custom_gfx_ids[s]});
+          }
+          if (edits.empty())
+            ImGui::TextDisabled("%s", tr("Sheet IDs match"));
+          const auto colors_key = ImGui::GetID("SheetSetColors");
+          bool colors = state->GetBool(colors_key, false);
+          if (ImGui::Checkbox(tr("Include map colors"), &colors))
+            state->SetBool(colors_key, colors);
+          if (colors) {
+            const auto add = [&](Field field, const char* label, int before,
+                                 int after) {
+              if (before == after)
+                return;
+              ImGui::Text("%s   $%02X → $%02X", label, before, after);
+              edits.push_back({target, field, 0, after});
+            };
+            add(Field::kMainPalette, tr("Main"), to.main_palette,
+                from.main_palette);
+            add(Field::kAreaPalette, tr("Area"), dst->area_palette(),
+                src->area_palette());
+            add(Field::kAreaSpecificBgColor, tr("Backdrop"),
+                to.area_specific_bg_color, from.area_specific_bg_color);
+          }
+          if (src->HasGraphicsPreview() || src->HasGraphicsDisplayOverride() ||
+              dst->HasGraphicsPreview() || dst->HasGraphicsDisplayOverride())
+            ImGui::TextWrapped("%s",
+                               tr("Project art stays local. Only sheet "
+                                  "assignments and selected colors transfer."));
+          if (from.appearance_flags || to.appearance_flags)
+            ImGui::TextWrapped("%s",
+                               tr("Screen overrides may change the result."));
+          if (!edits.empty() && ImGui::Button(tr("Apply sheet set"))) {
+            auto apply_set = [&]() -> absl::Status {
+              if (!editor->map_properties_system_)
+                return absl::FailedPreconditionError(
+                    "Map properties unavailable");
+              for (const auto& edit : edits) {
+                RETURN_IF_ERROR(
+                    editor->map_properties_system_->CheckPropertyEditSupported(
+                        edit));
+              }
+              return editor->ApplyOverworldPropertyEdits(edits,
+                                                         "Copy sheet set");
+            };
+            editor->status_.Update(apply_set());
+          }
+        }
+        ImGui::PopID();
+        ImGui::TreePop();
+      }
+
       if (custom_tile_gfx && native_layout && editor->game_data_ &&
           has_project && !editor->dependencies_.project->filepath.empty() &&
           ImGui::TreeNode(tr("Regional presets"))) {
         const auto* dst =
             display_map->uses_native_screen_appearance() ? display_map : map;
+        gui::DisabledScope preview_busy(editor->area_palette_preview_.active());
         DrawRegionalPresets(PresetEnv{
             editor->game_data_, dst,
             editor->overworld_.overworld_map(display_map->parent()),
@@ -718,7 +953,9 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           req.sheet_id = static_cast<int>(anim_sheet);
           req.palette = MakeOverworldSlotPaletteSelection(*map, 7);
           req.oosg_world =
-              zelda3::WindowWorldForOverworldMap(editor->current_map_);
+              editor->game_data_
+                  ? editor->game_data_->OverworldMapWindowWorld(selected_map)
+                  : zelda3::WindowWorldForOverworldMap(selected_map);
           req.switch_to_graphics = true;
           req.open_pixel_editor = true;
           if (auto* bus = ContentRegistry::Context::event_bus()) {
@@ -743,23 +980,39 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             apply_prop(OverworldPropertyField::kAreaGraphics, 0, area_gfx);
           }
         }
-      } else {
-        ImGui::TextDisabled(
-            "%s", tr("Area graphics are driven by the native descriptor."));
       }
 
       ImGui::Spacing();
 
       // Count materialized overworld maps referencing each BG sheet (blast radius).
       std::array<int, zelda3::kNumGfxSheets> bg_sheet_map_counts{};
+      const auto* graphics = editor->game_data_;
+      const auto plane = graphics
+                             ? graphics->OverworldMapWindowWorld(selected_map)
+                             : zelda3::WindowWorldForOverworldMap(selected_map);
+      auto world_sheet = [&](uint16_t id, const auto& world) {
+        if (!graphics || !world)
+          return false;
+        return graphics->gfx_sheet_window
+                   ? graphics->gfx_sheet_window->ContainsSheet(id)
+                   : graphics->HasSourceWorldSheetForWorld(id, *world);
+      };
+      const auto render_props = display_map->area_render_properties();
       const int total_ow_maps = editor->overworld_.materialized_map_count();
       for (int mid = 0; mid < total_ow_maps; ++mid) {
         const auto* om = editor->overworld_.overworld_map(mid);
         if (!om)
           continue;
+        const auto other = graphics ? graphics->OverworldMapWindowWorld(mid)
+                                    : zelda3::WindowWorldForOverworldMap(mid);
         std::array<bool, zelda3::kNumGfxSheets> seen_in_map{};
         for (int s = 0; s < 8; ++s) {
           const uint8_t sh = om->static_graphics(s);
+          if (!om->GraphicsSlotHasSource(s))
+            continue;
+          if (plane != other &&
+              (world_sheet(sh, plane) || world_sheet(sh, other)))
+            continue;
           if (sh < zelda3::kNumGfxSheets && !seen_in_map[sh]) {
             seen_in_map[sh] = true;
             ++bg_sheet_map_counts[sh];
@@ -817,12 +1070,12 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           }
           ImGui::TableNextColumn();
           gui::IdScope slot_id(slot);
-          const uint16_t resolved = visible->static_graphics(slot);
+          const uint16_t resolved = display_map->static_graphics(slot);
           const int preview_row = rows[slot];
           const gfx::SnesPalette slot_palette =
               OverworldSlotPreviewPalette(map_palette, slot, preview_row);
 
-          auto open_slot_in_graphics = [editor, map = visible, slot,
+          auto open_slot_in_graphics = [editor, map = display_map, slot,
                                         preview_row, world](uint16_t sheet_id) {
             if (sheet_id == 0xFF || sheet_id >= zelda3::kNumGfxSheets) {
               return;
@@ -1007,14 +1260,16 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             editor->status_.Update(editor->OpenSheetInGraphicsEditor(sheet_id));
           };
 
-          const bool is_unused = (resolved == 0xFF);
-          const bool is_shared_global = !is_unused && resolved < 0xDF;
+          const bool is_unused =
+              resolved == 0xFF || !display_map->GraphicsSlotHasSource(slot);
+          const bool is_shared_global =
+              !is_unused && !world_sheet(resolved, plane);
           const int consumer_maps =
               (!is_unused && resolved < zelda3::kNumGfxSheets)
                   ? bg_sheet_map_counts[resolved]
                   : 0;
           const bool is_source_backed =
-              !is_unused && editor->game_data_ != nullptr &&
+              !is_unused && is_shared_global && editor->game_data_ != nullptr &&
               editor->game_data_->gfx_sheet_source &&
               editor->game_data_->gfx_sheet_source->sheets().contains(resolved);
           const std::string sheet_label =
@@ -1073,6 +1328,16 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                   tr("Scoped to this world's OOSG plane."));
             }
           }
+          if (custom_tile_gfx) {
+            const auto raw = render_props.custom_gfx_ids[slot];
+            const auto bank =
+                world_sheet(resolved, plane)
+                    ? std::string(zelda3::GfxSheetWindowWorldName(*plane))
+                    : std::string("shared");
+            ImGui::TextWrapped("%s · %s",
+                               raw == 0xFF ? "World default" : "Explicit",
+                               is_unused ? "No source" : bank.c_str());
+          }
           if (!sheet_label.empty()) {
             ImGui::TextDisabled("%s", sheet_label.c_str());
             if (ImGui::CalcTextSize(sheet_label.c_str()).x > slot_w &&
@@ -1085,7 +1350,11 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           const float preview_h = preview_w * (32.0f / 128.0f);
           auto* preview = SyncSlotSheetPreview(editor->game_data_, resolved,
                                                slot_palette, world);
-          if (preview && preview->texture()) {
+          const bool ready = preview && preview->texture();
+          auto draw_slot = [&](ImVec2 size) {
+            ImGui::Image((ImTextureID)(intptr_t)preview->texture(), size);
+          };
+          if (ready) {
             ImGui::Image((ImTextureID)(intptr_t)preview->texture(),
                          ImVec2(preview_w, preview_h));
           } else {
@@ -1102,7 +1371,12 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           gui::GfxSheetDragPayload drop{};
           if ((custom_slot || group_slot) && gui::AcceptGfxSheetDrop(&drop) &&
               drop.owner == editor->game_data_ && editor->game_data_ &&
-              editor->game_data_->sheet_store.HasSheet(drop.sheet_id) &&
+              editor->game_data_
+                      ->GraphicsSheetPixels(
+                          drop.sheet_id,
+                          editor->game_data_->OverworldMapWindowWorld(
+                              selected_map))
+                      .size() == 0x1000 &&
               zelda3::GetGfxSheetStorageKind(drop.sheet_id) !=
                   zelda3::GfxSheetStorageKind::kCompressed2bpp) {
             if (custom_slot)
@@ -1116,9 +1390,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             if (gui::TileSelectorWidget::ShouldShowHoverTooltip(
                     show_hover_details, ImGui::GetIO().KeyAlt)) {
               ImGui::BeginTooltip();
-              if (preview && preview->texture()) {
-                ImGui::Image((ImTextureID)(intptr_t)preview->texture(),
-                             gui::ScaledSize(256.0f, 64.0f));
+              if (ready) {
+                draw_slot(gui::ScaledSize(256.0f, 64.0f));
               }
               ImGui::Text(tr("Sheet $%02X, palette row %d %s"), resolved,
                           preview_row,
@@ -1163,6 +1436,15 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             }
             draw_edit_slot_tooltip();
           };
+          if (slot == 0 && custom_tile_gfx && !custom_slot &&
+              editor->map_properties_system_) {
+            const auto reason =
+                editor->map_properties_system_->CheckPropertyEditSupported(
+                    {property_map, OverworldPropertyField::kCustomTileset, slot,
+                     0});
+            if (!reason.ok())
+              ImGui::TextWrapped("%s", reason.ToString().c_str());
+          }
           if (custom_slot) {
             uint8_t raw_val = map->custom_tileset(slot);
             if (gui::InputHexByte("##SlotVal", &raw_val, 0xFF, input_w)) {
@@ -1412,6 +1694,12 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                    "1-click extended clone)"),
                 area_pal);
           }
+          ImGui::SameLine();
+          editor->ConfigureAreaPalettePreview();
+          DrawAreaPalettePicker(
+              editor->area_palette_preview_, can_area_pal,
+              [&]() { return editor->AreaPaletteScopeFor(property_map); },
+              property_map, map->area_palette(), &editor->status_);
 
           uint8_t main_pal = map->render_main_palette();
           const bool can_main_pal =

@@ -536,6 +536,8 @@ if(YAZE_BUILD_TESTS)
     unit/editor/command_palette_workflow_test.cc
     unit/editor/command_palette_search_test.cc
     unit/editor/dungeon_undo_actions_test.cc
+    unit/editor/castle_guard_preview_test.cc
+    unit/editor/castle_guard_build_test.cc
     unit/editor/d4_water_preview_test.cc
     unit/editor/dungeon_room_edit_test.cc
     unit/editor/dungeon_selection_edit_test.cc
@@ -601,10 +603,14 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_canvas_viewer_navigation_test.cc
     unit/editor/dungeon_editor_palette_refresh_test.cc
     unit/editor/dungeon_palette_source_test.cc
+    unit/editor/dungeon_art_plan_test.cc
     unit/editor/dungeon_object_selector_palette_test.cc
+    unit/editor/dungeon_pot_item_preview_test.cc
+    unit/editor/dungeon_movable_block_overlay_test.cc
     unit/editor/room_graphics_content_test.cc
     unit/editor/dungeon_workbench_toolbar_test.cc
     unit/editor/dungeon_workbench_content_test.cc
+    unit/editor/sprite_editor_panel_test.cc
     unit/editor/editor_frame_test.cc
     unit/editor/room_matrix_content_test.cc
     unit/editor/object_tile_editor_panel_test.cc
@@ -629,6 +635,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/overworld/scratch_workspace_test.cc
     unit/editor/project_graphics_source_test.cc
     unit/editor/project_graphics_import_test.cc
+    unit/editor/catalog_drop_session_test.cc
     unit/editor/project_graphics_import_command_test.cc
     unit/editor/project_graphics_import_save_test.cc
     unit/editor/project_graphics_import_workflow_test.cc
@@ -662,10 +669,12 @@ if(YAZE_BUILD_TESTS)
     unit/editor/scratch_bin_roundtrip_test.cc
     unit/editor/scratch_sprite_preview_test.cc
     unit/editor/scratch_workspace_test.cc
+    unit/editor/plan_art_store_test.cc
     unit/editor/shape_presets_test.cc
     unit/editor/graphics_usage_preview_test.cc
     unit/editor/trade_chain_panel_test.cc
     unit/editor/overworld_graphics_context_test.cc
+    unit/editor/overworld_entity_overlap_test.cc
     unit/editor/sprite_graphics_context_test.cc
     unit/editor/screen_graphics_context_test.cc
     unit/editor/palette_controls_panel_layout_test.cc
@@ -915,6 +924,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/editor_control_schema_test.cc
     unit/editor/sprite_editor_safety_test.cc
     unit/editor/graphics_usage_palette_test.cc
+    unit/editor/sheet_browser_source_presentation_test.cc
     unit/editor/graphics_workspace_layout_test.cc
     unit/editor/gfx_group_workspace_state_test.cc
     unit/editor/shortcut_manager_test.cc
@@ -941,6 +951,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/overworld_sprite_io_test.cc
     unit/zelda3/overworld_terrain_io_test.cc
     unit/zelda3/overworld_collision_audit_test.cc
+    unit/zelda3/oracle_contact_test.cc
     unit/zelda3/project_graphics_asset_catalog_test.cc
     unit/core/project_capability_profile_test.cc
     unit/zelda3/overworld_flight_path_test.cc
@@ -1012,6 +1023,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/dungeon_tile_patterns_test.cc
     unit/zelda3/dungeon/room_manipulation_test.cc
     unit/zelda3/dungeon/pot_item_position_test.cc
+    unit/zelda3/dungeon/pot_item_icon_test.cc
     unit/zelda3/dungeon/dungeon_save_test.cc
     unit/zelda3/dungeon/dungeon_editor_system_test.cc
     unit/zelda3/dungeon_stream_auto_relocation_test.cc

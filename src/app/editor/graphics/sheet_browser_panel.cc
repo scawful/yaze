@@ -3,13 +3,18 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <vector>
+#include "app/editor/graphics/link_sprite_panel.h"
+#include "app/gfx/util/zspr_loader.h"
+#include "zelda3/graphics/project_graphics_asset_catalog.h"
 
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -93,6 +98,56 @@ void DrawPillBadge(ImDrawList* draw, ImVec2 pos, const std::string& label,
 
 float CalcPillBadgeWidth(const std::string& label) {
   return ImGui::CalcTextSize(label.c_str()).x + 10.0f;
+}
+
+ImVec4 BadgeToneFill(SheetCardBadgeTone tone) {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  switch (tone) {
+    case SheetCardBadgeTone::kAccent:
+      return gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.90f));
+    case SheetCardBadgeTone::kInfo:
+      return gui::ConvertColorToImVec4(theme.info.WithAlpha(0.88f));
+    case SheetCardBadgeTone::kSuccess:
+      return gui::ConvertColorToImVec4(theme.success.WithAlpha(0.88f));
+    case SheetCardBadgeTone::kWarning:
+      return gui::ConvertColorToImVec4(theme.warning.WithAlpha(0.90f));
+    case SheetCardBadgeTone::kError:
+      return gui::ConvertColorToImVec4(theme.error.WithAlpha(0.90f));
+    case SheetCardBadgeTone::kNeutral:
+      return ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive);
+  }
+  return ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive);
+}
+
+ImU32 BadgeToneTextU32(SheetCardBadgeTone tone, const ImVec4& fill) {
+  if (tone == SheetCardBadgeTone::kNeutral) {
+    return ImGui::GetColorU32(ImGuiCol_TextDisabled);
+  }
+  return ImGui::ColorConvertFloat4ToU32(
+      gui::TextColorForFill(fill, ImGui::GetStyleColorVec4(ImGuiCol_Text),
+                            ImGui::GetStyleColorVec4(ImGuiCol_WindowBg)));
+}
+
+struct SheetCardMetrics {
+  float header_h = 0.0f;
+  float footer_h = 0.0f;
+  // Padding (top 3 + bottom 3) + 2 vertical item gaps (2 + 2) + 1px canvas border.
+  static constexpr float kVerticalChromeExtra = 11.0f;
+  float total_chrome_h() const {
+    return header_h + footer_h + kVerticalChromeExtra;
+  }
+};
+
+SheetCardMetrics ComputeSheetCardMetrics(float thumb_width) {
+  const float line_h = ImGui::GetTextLineHeight();
+  // Keep the clipper and the child on one measured stride at every zoom.
+  const float lines =
+      std::clamp(std::ceil(30.0f * line_h / std::max(1.0f, thumb_width - 4.0f)),
+                 2.0f, 5.0f);
+  return {
+      .header_h = std::max(18.0f, line_h + 4.0f),
+      .footer_h = lines * line_h + 6.0f,
+  };
 }
 
 ImVec4 SemanticCategoryColor(SheetSemanticCategory category) {
@@ -213,7 +268,7 @@ CustomGfxPreviewCache& SheetBrowserPanel::PreviewCache() {
 
 void SheetBrowserPanel::Initialize() {
   // Initialize with sensible defaults
-  thumbnail_scale_ = 3.0f;
+  thumbnail_scale_ = 2.0f;
   columns_ = 2;
   thumbnail_canvas_.SetWheelZoomEnabled(false);
 }
@@ -224,16 +279,28 @@ void SheetBrowserPanel::Draw(bool* p_open) {
 }
 
 absl::Status SheetBrowserPanel::Update() {
+  const std::optional<zelda3::GfxSheetWindowWorld> desired_inventory_world =
+      (state_ != nullptr && game_data_ != nullptr &&
+       game_data_->gfx_sheet_window.has_value())
+          ? std::optional<zelda3::GfxSheetWindowWorld>(state_->oosg_edit_world)
+          : std::nullopt;
   if (rom_ != inventory_rom_ ||
+      inventory_window_world_ != desired_inventory_world ||
       (!inventory_.has_value() && inventory_error_.empty())) {
     RefreshInventory();
   }
   if (rom_ != nullptr && rom_->is_loaded() && !default_palettes_seeded_ &&
       state_ != nullptr && state_->game_data != nullptr &&
       gfx::Arena::Get().gfx_sheets_owner() == state_->game_data) {
-    SeedBrowserDefaultPalettes(*state_, inventory_, sheet_associations(),
-                               palette_catalog());
-    default_palettes_seeded_ = true;
+    // A source jump or manual choice can suppress the first seed. Retry
+    // when the browser is free, preserving explicit per-sheet previews.
+    if ((!state_->source_context ||
+         state_->source_context->owner != state_->game_data) &&
+        !state_->browser_palette.has_value()) {
+      SeedBrowserDefaultPalettes(*state_, inventory_, sheet_associations(),
+                                 palette_catalog());
+      default_palettes_seeded_ = true;
+    }
   }
   const project::YazeProject* project =
       project_getter_ ? project_getter_() : nullptr;
@@ -244,37 +311,55 @@ absl::Status SheetBrowserPanel::Update() {
   DrawSourceContextBanner();
   DrawPendingSave();
   DrawSharedSheetWarning();
-  if (minish_art_.owner && (!project || project != minish_art_.owner ||
-                            project->filepath != minish_art_.path ||
-                            !IsMinishPainterProject(*project)))
-    minish_art_ = {};
-  if (ImGui::BeginTabBar("##SheetBrowserTabs")) {
-    const int requested = project ? TakeMinishPainterRequest(*project) : -1;
-    if (requested >= 0) {
-      minish_art_.owner = project;
-      minish_art_.path = project->filepath;
-      minish_art_.page = requested;
-      minish_art_.open = true;
-    }
+  if (ImGui::BeginTabBar("##SheetBrowserTabs",
+                         ImGuiTabBarFlags_FittingPolicyScroll)) {
+    if (pending_select_custom_sheets_tab_)
+      collection_ = Collection::Custom;
+    const auto flags = (pending_select_custom_sheets_tab_ || focus_search_)
+                           ? ImGuiTabItemFlags_SetSelected
+                           : ImGuiTabItemFlags_None;
     const bool show_sheets = ImGui::BeginTabItem(
-        absl::StrFormat("%s###Sheets", tr("ROM Sheets")).c_str());
-    gui::AutoRegisterLastItem("tab", "Sheets");
+        absl::StrFormat("%s###Sheets", tr("Graphics")).c_str(), nullptr, flags);
+    gui::AutoRegisterLastItem("tab", "Graphics");
     if (show_sheets) {
+      pending_select_custom_sheets_tab_ = false;
+      EnsureCustomManifestLoaded();
       DrawSearchBar();
-      DrawSheetGrid();
+      if (collection_ == Collection::Sheets) {
+        DrawSheetGrid();
+      } else {
+        if (ImGui::BeginChild("##CustomSheetsTab", ImVec2(0, 0))) {
+          if (collection_ == Collection::Outfits)
+            DrawOutfits();
+          else
+            DrawCustomSheetsTab();
+        }
+        ImGui::EndChild();
+      }
       ImGui::EndTabItem();
     }
-    const ImGuiTabItemFlags custom_flags = pending_select_custom_sheets_tab_
-                                               ? ImGuiTabItemFlags_SetSelected
-                                               : ImGuiTabItemFlags_None;
-    pending_select_custom_sheets_tab_ = false;
-    const bool show_custom = ImGui::BeginTabItem(
-        absl::StrFormat("%s###Custom Sheets", tr("Custom Assets")).c_str(),
-        nullptr, custom_flags);
-    gui::AutoRegisterLastItem("tab", "Custom Sheets");
-    if (show_custom) {
-      ImGui::BeginChild("##CustomSheetsTab", ImVec2(0, 0));
-      DrawCustomSheetsTab();
+    const auto art_flags =
+        (state_->open_plan_art || HasCatalogTileBrowserFocusRequest())
+            ? ImGuiTabItemFlags_SetSelected
+            : ImGuiTabItemFlags_None;
+    const bool show_art = ImGui::BeginTabItem(
+        absl::StrFormat("%s###ArtCatalog", tr("Art Catalog")).c_str(), nullptr,
+        art_flags);
+    gui::AutoRegisterLastItem("tab", "Art Catalog");
+    if (show_art) {
+      if (ImGui::BeginChild("##CatalogTileTransfer", ImVec2(0, 0))) {
+        if (state_->open_plan_art && !HasCatalogTileBrowserFocusRequest()) {
+          auto open = std::move(state_->open_plan_art);
+          state_->open_plan_art = {};
+          open(catalog_browser_);
+        }
+        if (state_->back_to_overworld && ImGui::SmallButton("Back to map")) {
+          auto back = state_->back_to_overworld;
+          back();
+        }
+        DrawCatalogTileBrowser(catalog_browser_, *state_, undo_manager_,
+                               SheetUsageSummary(state_->current_sheet_id));
+      }
       ImGui::EndChild();
       ImGui::EndTabItem();
     }
@@ -290,27 +375,8 @@ absl::Status SheetBrowserPanel::Update() {
       ImGui::BeginChild("##SheetDetails", ImVec2(0, 0));
       DrawActiveCustomDetails();
       DrawSelectedSheetInfo();
-      if (ImGui::CollapsingHeader(tr("Catalog"))) {
-        gui::AutoRegisterLastItem("header", "Catalog");
-        ImGui::BeginChild("##CatalogTileTransfer", ImVec2(0, 220),
-                          ImGuiChildFlags_Borders);
-        DrawCatalogTileBrowser(catalog_browser_, *state_, undo_manager_,
-                               SheetUsageSummary(state_->current_sheet_id));
-        ImGui::EndChild();
-      } else {
-        gui::AutoRegisterLastItem("header", "Catalog");
-      }
       // DrawPngTransfer owns its collapsing "PNG export and import" header.
       DrawPngTransfer(state_->current_sheet_id);
-      ImGui::EndChild();
-      ImGui::EndTabItem();
-    }
-    if (minish_art_.open &&
-        ImGui::BeginTabItem("Painter Art###MinishPainterArt", &minish_art_.open,
-                            requested >= 0 ? ImGuiTabItemFlags_SetSelected
-                                           : ImGuiTabItemFlags_None)) {
-      ImGui::BeginChild("##MinishSourceShelf", ImVec2(0, 0));
-      minish_art_.Draw();
       ImGui::EndChild();
       ImGui::EndTabItem();
     }
@@ -360,33 +426,65 @@ void SheetBrowserPanel::DrawSourceContextBanner() {
     const uint16_t sheet_id = state_->current_sheet_id;
     const SheetClassification cls = ClassifyGraphicsSheet(
         sheet_id, game_data_, inventory_, sheet_associations());
+    const auto& arena_sheets = gfx::Arena::Get().gfx_sheets();
+    const gfx::Bitmap* active_bmp =
+        sheet_id < arena_sheets.size() && arena_sheets[sheet_id].is_active()
+            ? &arena_sheets[sheet_id]
+            : nullptr;
+    const SheetSourceOrigin origin = ResolveSourceOrigin(sheet_id);
+    std::string source_sha1;
+    const SheetRomSyncState rom_sync =
+        ResolveRomSyncState(sheet_id, origin, &source_sha1);
+    const SheetCardPresentation card =
+        BuildCardPresentation(sheet_id, cls, active_bmp);
     const auto* preview_sel = state_->PreviewPalette(sheet_id);
     const auto* src_target = state_->SourceTarget();
     const bool high_half =
         (preview_sel != nullptr && preview_sel->half_offset >= 8) ||
         (src_target != nullptr && src_target->IsHighHalf3bpp());
     const bool is_shared_global = sheet_id < 0xDF;
+    if (!card.footer_label.empty())
+      ImGui::TextWrapped("%s", card.footer_label.c_str());
     const bool compact_banner = ImGui::GetContentRegionAvail().x < 340.0f;
     ImGui::TextColored(SemanticCategoryColor(cls.category), "[%s]",
                        cls.short_badge.c_str());
     ImGui::SameLine(0.0f, 4.0f);
     if (compact_banner) {
-      const char* short_bpp =
-          cls.bpp_label.rfind("2bpp", 0) == 0 ? "2bpp" : "3bpp";
-      ImGui::TextDisabled("$%02X · %s", sheet_id, short_bpp);
+      ImGui::TextDisabled("%s · %s", card.id_text.c_str(),
+                          card.bpp_text.c_str());
     } else {
-      ImGui::TextDisabled("Sheet $%02X · %s", sheet_id, cls.bpp_label.c_str());
+      ImGui::TextDisabled("Sheet %s · %s", card.id_text.c_str(),
+                          cls.bpp_label.c_str());
+    }
+    if (!card.source_badge.empty()) {
+      ImGui::SameLine(0.0f, 4.0f);
+      ImGui::TextColored(BadgeToneFill(card.source_tone), "[%s]",
+                         card.source_badge.c_str());
+    }
+    if (!card.state_badge.empty()) {
+      ImGui::SameLine(0.0f, 4.0f);
+      ImGui::TextColored(BadgeToneFill(card.state_tone), "[%s]",
+                         card.state_badge.c_str());
     }
     if (ImGui::IsItemHovered()) {
       const std::string sheet_name = SheetLabel(sheet_id);
+      std::string extra;
+      if (origin.is_source_backed_in_plane) {
+        extra = absl::StrFormat(
+            "\nSource: %s (%s)\nROM Sync: %s", origin.source_filename,
+            SheetSourceFormatLabel(origin.format), SheetRomSyncLabel(rom_sync));
+      } else if (origin.has_source_in_other_worlds) {
+        extra = absl::StrFormat("\nSource: %s", card.provenance_summary);
+      }
       ImGui::SetTooltip(
-          "Sheet $%02X (%d)%s\nRole: %s\nFormat: %s %s (%s)", sheet_id,
+          "Sheet $%02X (%d)%s\nRole: %s\nFormat: %s %s (%s)%s", sheet_id,
           sheet_id,
           sheet_name.empty() ? ""
                              : absl::StrFormat(" — %s", sheet_name).c_str(),
           cls.label.c_str(), cls.bpp_label.c_str(),
           high_half ? "Hi (8–15)" : "Lo (0–7)",
-          is_shared_global ? "Shared Global $00–$DE" : "Isolated OOSG $DF–$FE");
+          is_shared_global ? "Shared Global $00–$DE" : "Isolated OOSG $DF–$FE",
+          extra.c_str());
     }
   }
   gui::AutoRegisterLastItem("text", "Browser active source badge");
@@ -512,8 +610,11 @@ void SheetBrowserPanel::SetDataSources(
     sheet_associations_.reset();
     palette_catalog_.reset();
     associations_project_key_.clear();
-    spec_notes_by_sheet_.clear();
+    spec_metadata_.clear();
     spec_notes_key_.clear();
+    source_sha1_cache_.clear();
+    source_sha1_cache_key_.clear();
+    inventory_window_world_.reset();
     default_palettes_seeded_ = false;
   }
   rom_ = rom;
@@ -521,11 +622,309 @@ void SheetBrowserPanel::SetDataSources(
   project_getter_ = std::move(project_getter);
 }
 
+std::optional<uint8_t> SheetBrowserPanel::ActiveOosgWorldId() const {
+  if (state_ == nullptr || OosgEditableWorldCount(*state_) <= 0) {
+    return std::nullopt;
+  }
+  return static_cast<uint8_t>(state_->oosg_edit_world);
+}
+
+SheetSourceOrigin SheetBrowserPanel::ResolveSourceOrigin(
+    uint16_t sheet_id) const {
+  EnsureSpecNotesLoaded();
+  return ResolveSheetSourceOrigin(
+      sheet_id, game_data_, ActiveOosgWorldId(),
+      spec_metadata_.empty() ? nullptr : &spec_metadata_);
+}
+
+std::string SheetBrowserPanel::CachedSourceSha1Short(
+    uint16_t sheet_id, const SheetSourceOrigin& origin) const {
+  if (!origin.is_source_backed_in_plane || origin.active_sheet == nullptr) {
+    return {};
+  }
+  const std::string key =
+      (game_data_ != nullptr && game_data_->gfx_sheet_source.has_value())
+          ? game_data_->gfx_sheet_source->spec_sha1()
+          : std::string();
+  if (key != source_sha1_cache_key_) {
+    source_sha1_cache_key_ = key;
+    source_sha1_cache_.clear();
+  }
+  const int world_key = ActiveOosgWorldId().has_value()
+                            ? static_cast<int>(*ActiveOosgWorldId())
+                            : -1;
+  const std::pair<int, uint16_t> cache_key{world_key, sheet_id};
+  if (const auto it = source_sha1_cache_.find(cache_key);
+      it != source_sha1_cache_.end()) {
+    return it->second;
+  }
+  std::string sha1 = ComputeSheet3bppSha1Short(origin.active_sheet->pixels);
+  source_sha1_cache_.emplace(cache_key, sha1);
+  return sha1;
+}
+
+SheetRomSyncState SheetBrowserPanel::ResolveRomSyncState(
+    uint16_t sheet_id, const SheetSourceOrigin& origin,
+    std::string* source_sha1_out) const {
+  if (!origin.is_source_backed_in_plane) {
+    return SheetRomSyncState::kNotApplicable;
+  }
+  const std::string sha1 = CachedSourceSha1Short(sheet_id, origin);
+  if (source_sha1_out != nullptr) {
+    *source_sha1_out = sha1;
+  }
+  const zelda3::GfxSheetInventoryEntry* rom_entry =
+      (inventory_.has_value() && sheet_id < inventory_->sheets.size())
+          ? &inventory_->sheets[sheet_id]
+          : nullptr;
+  return EvaluateSheetRomSyncState(origin, sha1, rom_entry);
+}
+
+SheetCardPresentation SheetBrowserPanel::BuildCardPresentation(
+    uint16_t sheet_id, const SheetClassification& info,
+    const gfx::Bitmap* bitmap) const {
+  const SheetSourceOrigin origin = ResolveSourceOrigin(sheet_id);
+  const SheetRomSyncState rom_sync = ResolveRomSyncState(sheet_id, origin);
+  const bool is_modified =
+      state_ != nullptr && state_->modified_sheets.count(sheet_id) > 0;
+
+  bool loaded_match = true;
+  if (origin.is_source_backed_in_plane && !is_modified) {
+    if (bitmap != nullptr && bitmap->is_active() &&
+        bitmap->vector().size() == 4096u) {
+      loaded_match = LoadedPixelsMatchSource(origin, bitmap->vector());
+    } else if (game_data_ != nullptr &&
+               game_data_->sheet_store.HasSheet(sheet_id)) {
+      loaded_match = LoadedPixelsMatchSource(
+          origin, game_data_->sheet_store.Sheet(sheet_id));
+    }
+  }
+
+  bool rom_reserved = false;
+  bool rom_flagged = false;
+  if (inventory_.has_value() && sheet_id < inventory_->sheets.size()) {
+    rom_reserved = inventory_->sheets[sheet_id].reserved;
+    rom_flagged = inventory_->sheets[sheet_id].flagged;
+  }
+
+  const bool is_4bpp_preview = state_ != nullptr &&
+                               state_->SourceTarget() != nullptr &&
+                               state_->SourceTarget()->sheet_id == sheet_id &&
+                               state_->SourceTarget()->is_4bpp_preview;
+
+  SheetCardPresentationInput input;
+  input.sheet_id = sheet_id;
+  input.classification = info;
+  input.origin = origin;
+  input.rom_sync = rom_sync;
+  input.is_modified = is_modified;
+  input.loaded_pixels_match_source = loaded_match;
+  input.rom_reserved = rom_reserved;
+  input.rom_flagged = rom_flagged;
+  input.is_4bpp_preview = is_4bpp_preview;
+  input.active_world = ActiveOosgWorldId();
+  input.sheet_label = SheetLabel(sheet_id);
+  return BuildSheetCardPresentation(input);
+}
+
 bool SheetBrowserPanel::IsSourceBackedSheet(int sheet_id) const {
-  return game_data_ != nullptr && game_data_->gfx_sheet_source.has_value() &&
-         sheet_id >= 0 &&
-         game_data_->gfx_sheet_source->sheets().contains(
-             static_cast<uint16_t>(sheet_id));
+  if (sheet_id < 0 ||
+      sheet_id >= static_cast<int>(gfx::kGraphicsSheetCapacity)) {
+    return false;
+  }
+  return ResolveSourceOrigin(static_cast<uint16_t>(sheet_id))
+      .is_source_backed_in_plane;
+}
+
+namespace {
+// Only the active roster is authoritative. Reserve and external source paths
+// are deliberately ignored. Generated sheets are browse-only build inputs.
+struct OutfitSource {
+  int slot;
+  std::string name;
+  std::string stem;
+  std::vector<uint8_t> graphics;
+  std::array<uint16_t, 16> colors{};
+  bool has_palette = false;
+};
+
+std::vector<OutfitSource> ReadActiveOutfits(const std::filesystem::path& root) {
+  std::vector<OutfitSource> rows;
+  if (root.empty())
+    return rows;
+  std::ifstream input(root / "Data/wardrobe_roster.json");
+  if (!input)
+    return rows;
+  const auto doc = nlohmann::json::parse(input, nullptr, false);
+  if (!doc.is_object() || !doc.contains("outfits") ||
+      !doc["outfits"].is_array() || doc["outfits"].size() > 256)
+    return rows;
+  const auto generated = root / "Core/Generated";
+  std::ifstream asm_in(generated / "wardrobe_sheets.asm");
+  std::map<std::string, std::array<uint16_t, 16>> palettes;
+  std::string line;
+  while (std::getline(asm_in, line)) {
+    if (line.ends_with('\r'))
+      line.pop_back();
+    if (!line.starts_with("WardrobePal_") || !line.ends_with(':'))
+      continue;
+    const auto key = line.substr(12, line.size() - 13);
+    std::array<uint16_t, 16> colors{};
+    size_t n = 0;
+    while (n < colors.size() && std::getline(asm_in, line)) {
+      std::istringstream stream(line);
+      std::string op;
+      if (!(stream >> op) || op.starts_with(';'))
+        continue;
+      if (op != "dw")
+        break;
+      char prefix;
+      unsigned value;
+      while (n < colors.size() && stream >> prefix && prefix == '$' &&
+             stream >> std::hex >> value && value <= 0x7fff) {
+        colors[n++] = value;
+        if (stream.peek() == ',')
+          stream.get();
+      }
+    }
+    if (n == colors.size())
+      palettes.emplace(key, colors);
+  }
+  std::set<int> seen;
+  for (const auto& row : doc["outfits"]) {
+    if (!row.is_object() || !row.contains("id") ||
+        !row["id"].is_number_unsigned() || row["id"].get<uint64_t>() > 255 ||
+        !row.contains("slug") || !row["slug"].is_string() ||
+        !row.contains("name") || !row["name"].is_string())
+      continue;
+    const int id = row["id"].get<int>();
+    auto slug = row["slug"].get<std::string>();
+    if (slug.empty() || slug.size() > 96 ||
+        slug.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") !=
+            std::string::npos ||
+        !seen.insert(id).second)
+      continue;
+    OutfitSource item{};
+    item.slot = id;
+    item.name = row["name"].get<std::string>();
+    item.stem = (id < 10 ? "0" : "") + std::to_string(id) + "_" + slug;
+    if (id != 0) {
+      std::ifstream file(generated / "wardrobe" / (item.stem + ".4bpp"),
+                         std::ios::binary | std::ios::ate);
+      if (file && file.tellg() == 0x7000) {
+        item.graphics.resize(0x7000);
+        if (!file.seekg(0).read(reinterpret_cast<char*>(item.graphics.data()),
+                                0x7000))
+          item.graphics.clear();
+      }
+      if (auto it = palettes.find(item.stem); it != palettes.end()) {
+        item.colors = it->second;
+        item.has_palette = true;
+      }
+    }
+    rows.push_back(std::move(item));
+  }
+  return rows;
+}
+}  // namespace
+
+struct SheetBrowserPanel::OutfitLibrary {
+  std::vector<OutfitSource> rows;
+  int selected = -1;
+  int cached_slot = -1;
+  std::vector<uint8_t> cached_source;
+  std::vector<uint8_t> decoded;
+};
+
+void SheetBrowserPanel::DrawOutfits() {
+  if (!outfits_)
+    return;
+  if (outfit_matches_.empty()) {
+    ImGui::TextWrapped("No matching outfits.");
+    return;
+  }
+  if (std::none_of(outfit_matches_.begin(), outfit_matches_.end(),
+                   [&](size_t i) {
+                     return outfits_->rows[i].slot == outfits_->selected;
+                   }))
+    outfits_->selected = outfits_->rows[outfit_matches_.front()].slot;
+  for (auto i : outfit_matches_) {
+    const auto& row = outfits_->rows[i];
+    gui::IdScope scope(row.slot);
+    const auto label = row.name + (row.slot == 0 ? "  (ROM)" : "");
+    if (ImGui::Selectable(label.c_str(), outfits_->selected == row.slot))
+      outfits_->selected = row.slot;
+  }
+  const auto it =
+      std::find_if(outfits_->rows.begin(), outfits_->rows.end(),
+                   [&](const auto& r) { return r.slot == outfits_->selected; });
+  if (it == outfits_->rows.end())
+    return;
+  ImGui::Separator();
+  const uint8_t* data = it->graphics.data();
+  auto colors = it->colors;
+  if (it->slot == 0) {
+    const auto base = gfx::ZsprLoader::kLinkPaletteBaseUS;
+    if (!rom_ || !rom_->is_loaded() || rom_->size() < base + 30 ||
+        rom_->size() < zelda3::kLinkGfxOffset + 0x7000) {
+      ImGui::TextWrapped("Load a ROM to preview Link.");
+      return;
+    }
+    data = rom_->data() + zelda3::kLinkGfxOffset;
+    const auto* pal = rom_->data() + base;
+    for (int i = 0; i < 15; ++i)
+      colors[i + 1] = pal[2 * i] | (pal[2 * i + 1] << 8);
+  } else if (it->graphics.empty() || !it->has_palette) {
+    ImGui::TextWrapped(
+        "Generated outfit or palette unavailable. Refresh after building.");
+    return;
+  }
+  ImGui::TextWrapped("%s · %s", it->name.c_str(),
+                     it->slot == 0 ? "ROM preview" : "Generated preview");
+  if (outfits_->cached_slot != it->slot ||
+      (it->slot == 0 &&
+       (outfits_->cached_source.size() != 0x7000 ||
+        std::memcmp(outfits_->cached_source.data(), data, 0x7000) != 0))) {
+    auto sheet = zelda3::DecodePlanarSnesGraphics(
+        std::span<const uint8_t>(data, 0x7000), 4, 16);
+    if (!sheet.ok() || sheet->pixels.size() != 14 * 4096) {
+      ImGui::TextWrapped("Unable to decode this outfit.");
+      return;
+    }
+    outfits_->decoded = std::move(sheet->pixels);
+    outfits_->cached_source.assign(data, data + 0x7000);
+    outfits_->cached_slot = it->slot;
+  }
+  const float scale = ImGui::GetContentRegionAvail().x >= 256 ? 2.f : 1.f;
+  ImGuiListClipper clipper;
+  clipper.Begin(14, 32 * scale + ImGui::GetStyle().ItemSpacing.y);
+  while (clipper.Step()) {
+    for (int page = clipper.DisplayStart; page < clipper.DisplayEnd; ++page) {
+      const auto pos = ImGui::GetCursorScreenPos();
+      ImGui::Dummy(ImVec2(128 * scale, 32 * scale));
+      if (!ImGui::IsItemVisible())
+        continue;
+      const auto* pixels = outfits_->decoded.data() + 4096 * page;
+      auto* draw = ImGui::GetWindowDrawList();
+      for (int y = 0; y < 32; ++y) {
+        for (int x = 0; x < 128;) {
+          const int start = x;
+          const auto index = pixels[y * 128 + x++];
+          while (x < 128 && pixels[y * 128 + x] == index)
+            ++x;
+          if (!index || index >= colors.size())
+            continue;
+          const auto c = colors[index];
+          draw->AddRectFilled(
+              {pos.x + start * scale, pos.y + y * scale},
+              {pos.x + x * scale, pos.y + (y + 1) * scale},
+              // yaze-lint: allow-color: Source pixels.
+              IM_COL32((c & 31) * 255 / 31, ((c >> 5) & 31) * 255 / 31,
+                       ((c >> 10) & 31) * 255 / 31, 255));
+        }
+      }
+    }
+  }
 }
 
 void SheetBrowserPanel::EnsureCustomManifestLoaded() {
@@ -543,6 +942,9 @@ void SheetBrowserPanel::EnsureCustomManifestLoaded() {
 void SheetBrowserPanel::RefreshCustomManifest() {
   PreviewCache().Clear();
   custom_manifest_.reset();
+  outfits_ = std::make_shared<OutfitLibrary>();
+  outfits_->rows.push_back({0, "Link", "rom_link", {}});
+  outfits_->selected = 0;
   custom_manifest_error_.clear();
   custom_manifest_loaded_ = true;
   const project::YazeProject* project =
@@ -556,6 +958,12 @@ void SheetBrowserPanel::RefreshCustomManifest() {
   custom_manifest_key_ =
       project->code_folder + "|" + project->graphics_sheets.custom_gfx_manifest;
   auto loaded = core::CustomGfxManifest::Load(*project);
+  const auto root = loaded.ok() ? loaded->code_root : project->code_folder;
+  auto roster = ReadActiveOutfits(root);
+  if (!roster.empty()) {
+    outfits_->rows = std::move(roster);
+    outfits_->selected = outfits_->rows.front().slot;
+  }
   if (!loaded.ok()) {
     custom_manifest_error_ = std::string(loaded.status().message());
     selected_custom_asset_id_.clear();
@@ -654,9 +1062,7 @@ absl::Status SheetBrowserPanel::FocusCustomAsset(const std::string& asset_id) {
       target->category != selected_custom_category_) {
     selected_custom_category_.clear();
   }
-  if (!custom_search_.empty()) {
-    custom_search_.clear();
-  }
+  search_buffer_[0] = '\0';
   selected_custom_asset_id_ = asset_id;
   pending_select_custom_sheets_tab_ = true;
   custom_status_ = absl::StrFormat("Selected %s (%zu page(s))", target->id,
@@ -815,25 +1221,14 @@ void SheetBrowserPanel::DrawCustomSheetsTab() {
   const std::optional<std::pair<std::string, size_t>> active_custom =
       active_custom_sheet_query_ ? active_custom_sheet_query_() : std::nullopt;
 
-  // Filter matching assets.
-  const std::string needle = ToLowerCopy(custom_search_);
-  std::vector<size_t> filtered_indices;
-  filtered_indices.reserve(manifest.assets.size());
-  for (size_t i = 0; i < manifest.assets.size(); ++i) {
-    const auto& asset = manifest.assets[i];
-    if (!selected_custom_category_.empty() &&
-        asset.category != selected_custom_category_) {
-      continue;
-    }
-    if (!needle.empty()) {
-      const std::string haystack =
-          ToLowerCopy(asset.id + " " + asset.label + " " + asset.category +
-                      " " + asset.palette_label);
-      if (haystack.find(needle) == std::string::npos) {
-        continue;
-      }
-    }
-    filtered_indices.push_back(i);
+  auto filtered_indices = collection_ == Collection::Forms ? form_matches_
+                          : collection_ == Collection::Sprites
+                              ? sprite_matches_
+                              : custom_matches_;
+  if (!selected_custom_category_.empty()) {
+    std::erase_if(filtered_indices, [&](size_t i) {
+      return manifest.assets[i].category != selected_custom_category_;
+    });
   }
 
   // When drilled into a specific asset's visual page gallery, show its sticky
@@ -865,38 +1260,7 @@ void SheetBrowserPanel::DrawCustomSheetsTab() {
     selected_custom_asset_id_.clear();
   }
 
-  // Row 1: Search input + inline Clear + Refresh button.
-  const float btn_size = ImGui::GetFrameHeight();
-  const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
-  const bool has_search = !custom_search_.empty();
-  const float controls_w =
-      btn_size + (has_search ? (btn_size + spacing_x) : 0.0f) + spacing_x;
-  ImGui::SetNextItemWidth(
-      std::max(80.0f, ImGui::GetContentRegionAvail().x - controls_w));
-  if (ImGui::InputTextWithHint("##CustomSheetSearch",
-                               tr("Search custom sheets..."),
-                               &custom_search_)) {
-    selected_custom_asset_id_.clear();
-  }
-  gui::AutoRegisterLastItem("input", "Custom sheet search");
-  if (has_search) {
-    ImGui::SameLine(0.0f, spacing_x);
-    if (gui::CenteredIconButton(ICON_MD_CLOSE "##ClearCustomSearch",
-                                btn_size)) {
-      custom_search_.clear();
-    }
-    gui::AutoRegisterLastItem("button", "Clear custom search");
-    HOVER_HINT("Clear search filter");
-  }
-  ImGui::SameLine(0.0f, spacing_x);
-  if (gui::CenteredIconButton(ICON_MD_REFRESH "##RefreshCustomManifest",
-                              btn_size)) {
-    RefreshCustomManifest();
-    return;
-  }
-  gui::AutoRegisterLastItem("button", "Refresh custom sheets");
-  HOVER_HINT("Reload manifest and refresh cached previews from disk");
-
+  // Category filters only apply to the complete custom gallery.
   // Row 2: Wrapped Category Filter Pills (replaces dropdown).
   struct CategoryPill {
     std::string raw;
@@ -924,7 +1288,21 @@ void SheetBrowserPanel::DrawCustomSheetsTab() {
     selected_custom_category_.clear();
   }
 
-  if (pills.size() > 1) {
+  if (collection_ == Collection::Custom && pills.size() > 6) {
+    const auto display =
+        selected_custom_category_.empty()
+            ? std::string("All categories")
+            : FormatCustomCategoryDisplayName(selected_custom_category_);
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##CustomCategory", display.c_str())) {
+      for (const auto& pill : pills)
+        if (ImGui::Selectable(
+                absl::StrFormat("%s (%zu)", pill.display, pill.count).c_str(),
+                selected_custom_category_ == pill.raw))
+          selected_custom_category_ = pill.raw;
+      ImGui::EndCombo();
+    }
+  } else if (collection_ == Collection::Custom && pills.size() > 1) {
     gui::StyleVarGuard pad_guard(ImGuiStyleVar_FramePadding,
                                  ImVec2(6.0f, 2.0f));
     gui::StyleVarGuard sp_guard(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 3.0f));
@@ -980,8 +1358,7 @@ void SheetBrowserPanel::DrawCustomAssetGallery(
     return;
   }
 
-  ImGui::TextDisabled("%zu of %zu sheets | click to browse or edit",
-                      filtered_indices.size(), manifest.assets.size());
+  ImGui::TextDisabled("%zu assets", filtered_indices.size());
 
   ImGui::BeginChild("##CustomAssetGallery", ImVec2(0, 0),
                     ImGuiChildFlags_Borders,
@@ -1423,11 +1800,14 @@ void SheetBrowserPanel::RefreshInventory() {
   inventory_.reset();
   inventory_error_.clear();
   inventory_rom_ = rom_;
+  inventory_window_world_.reset();
   sheet_associations_.reset();
   palette_catalog_.reset();
   associations_project_key_.clear();
-  spec_notes_by_sheet_.clear();
+  spec_metadata_.clear();
   spec_notes_key_.clear();
+  source_sha1_cache_.clear();
+  source_sha1_cache_key_.clear();
   default_palettes_seeded_ = false;
   if (rom_ == nullptr || !rom_->is_loaded()) {
     inventory_error_ = "No ROM loaded";
@@ -1435,7 +1815,12 @@ void SheetBrowserPanel::RefreshInventory() {
   }
   const project::YazeProject* project =
       project_getter_ ? project_getter_() : nullptr;
-  const auto options = core::BuildGfxSheetInventoryOptions(project);
+  auto options = core::BuildGfxSheetInventoryOptions(project);
+  if (game_data_ != nullptr && game_data_->gfx_sheet_window.has_value() &&
+      state_ != nullptr) {
+    options.window_world = state_->oosg_edit_world;
+    inventory_window_world_ = state_->oosg_edit_world;
+  }
   const auto areas = zelda3::CollectOverworldAreaGfx(*rom_, game_data_);
   const auto rooms = zelda3::CollectRoomGfx(*rom_);
   auto inventory = zelda3::BuildGfxSheetInventory(*rom_, areas, rooms, options);
@@ -1522,7 +1907,7 @@ void SheetBrowserPanel::EnsureSpecNotesLoaded() const {
     return;
   }
   spec_notes_key_ = spec_path;
-  spec_notes_by_sheet_.clear();
+  spec_metadata_.clear();
   if (spec_path.empty()) {
     return;
   }
@@ -1532,55 +1917,26 @@ void SheetBrowserPanel::EnsureSpecNotesLoaded() const {
   }
   std::string json_text((std::istreambuf_iterator<char>(in)),
                         std::istreambuf_iterator<char>());
-  const auto doc = nlohmann::json::parse(json_text, nullptr, false);
-  if (doc.is_discarded() || !doc.is_object() || !doc.contains("sheets") ||
-      !doc["sheets"].is_array()) {
-    return;
-  }
-  for (const auto& item : doc["sheets"]) {
-    if (!item.is_object() || !item.contains("why") ||
-        !item["why"].is_string()) {
-      continue;
-    }
-    const std::string& why = item["why"].get_ref<const std::string&>();
-    if (why.empty()) {
-      continue;
-    }
-    std::optional<uint16_t> sid;
-    if (item.contains("global_sheet") && item["global_sheet"].is_string()) {
-      if (auto id_or = core::ParseAssociationIdString(
-              item["global_sheet"].get_ref<const std::string&>(),
-              gfx::kGraphicsSheetCapacity - 1);
-          id_or.ok()) {
-        sid = static_cast<uint16_t>(*id_or);
-      }
-    } else if (item.contains("sprite_sheet") &&
-               item["sprite_sheet"].is_string()) {
-      if (auto id_or = core::ParseAssociationIdString(
-              item["sprite_sheet"].get_ref<const std::string&>(), 0x6A);
-          id_or.ok()) {
-        sid = static_cast<uint16_t>(*id_or + zelda3::kSpriteSheetBase);
-      }
-    }
-    if (sid.has_value() && !spec_notes_by_sheet_.contains(*sid)) {
-      spec_notes_by_sheet_[*sid] = why;
-    }
-  }
+  spec_metadata_ = SheetSourceSpecMetadataIndex::ParseSpecJson(json_text);
 }
 
 std::string SheetBrowserPanel::SheetSpecNote(uint16_t sheet_id) const {
+  const SheetSourceOrigin origin = ResolveSourceOrigin(sheet_id);
+  if (!origin.spec_why.empty()) {
+    return origin.spec_why;
+  }
   EnsureSpecNotesLoaded();
-  if (const auto it = spec_notes_by_sheet_.find(sheet_id);
-      it != spec_notes_by_sheet_.end()) {
-    return it->second;
+  if (const auto* meta = spec_metadata_.Find(sheet_id, {}, ActiveOosgWorldId());
+      meta != nullptr) {
+    return meta->why;
   }
   return {};
 }
 
 std::string SheetBrowserPanel::SheetSourcePath(uint16_t sheet_id) const {
-  if (game_data_ != nullptr && game_data_->gfx_sheet_source.has_value() &&
-      game_data_->gfx_sheet_source->sheets().contains(sheet_id)) {
-    return game_data_->gfx_sheet_source->sheets().at(sheet_id).path;
+  const SheetSourceOrigin origin = ResolveSourceOrigin(sheet_id);
+  if (origin.is_source_backed_in_plane && !origin.source_path.empty()) {
+    return origin.source_path;
   }
   if (const auto* associations = sheet_associations()) {
     if (const auto* entry = associations->Find(sheet_id);
@@ -1743,6 +2099,16 @@ void SheetBrowserPanel::DrawInspectorSummaryCard(
   }
 
   const bool is_modified = state_->modified_sheets.count(sheet_id) > 0;
+  const SheetSourceOrigin origin = ResolveSourceOrigin(sheet_id);
+  std::string source_sha1;
+  const SheetRomSyncState rom_sync =
+      ResolveRomSyncState(sheet_id, origin, &source_sha1);
+  const auto& arena_sheets = gfx::Arena::Get().gfx_sheets();
+  const gfx::Bitmap* active_bitmap =
+      sheet_id < arena_sheets.size() ? &arena_sheets[sheet_id] : nullptr;
+  const SheetCardPresentation card =
+      BuildCardPresentation(sheet_id, info, active_bitmap);
+
   ImGui::BeginChild("##SheetSummaryCard", ImVec2(0, 0),
                     ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
 
@@ -1758,24 +2124,43 @@ void SheetBrowserPanel::DrawInspectorSummaryCard(
     ImGui::TextDisabled(ICON_MD_CHECK_CIRCLE_OUTLINE " Clean");
   }
 
-  // Semantic role pill + BPP + Shared/Isolated indicator.
+  // Semantic role pill + BPP + Source format + Sync/State badge.
   {
     auto* draw = ImGui::GetWindowDrawList();
     const ImVec2 pos = ImGui::GetCursorScreenPos();
+    float cursor_x = pos.x;
     const ImVec4 fill = SemanticCategoryColor(info.category);
     const ImU32 bg = ImGui::ColorConvertFloat4ToU32(fill);
     const ImU32 fg = ImGui::ColorConvertFloat4ToU32(
         gui::TextColorForFill(fill, ImGui::GetStyleColorVec4(ImGuiCol_Text),
                               ImGui::GetStyleColorVec4(ImGuiCol_WindowBg)));
-    DrawPillBadge(draw, pos, info.label, bg, fg);
-    const float role_w = CalcPillBadgeWidth(info.label);
-    const float bpp_w = CalcPillBadgeWidth(info.bpp_label);
-    const ImVec2 bpp_pos(pos.x + role_w + 5.0f, pos.y);
-    DrawPillBadge(draw, bpp_pos, info.bpp_label,
+    DrawPillBadge(draw, ImVec2(cursor_x, pos.y), info.label, bg, fg);
+    cursor_x += CalcPillBadgeWidth(info.label) + 5.0f;
+
+    const std::string& bpp_str =
+        card.bpp_text.empty() ? info.bpp_label : card.bpp_text;
+    DrawPillBadge(draw, ImVec2(cursor_x, pos.y), bpp_str,
                   ImGui::GetColorU32(ImGuiCol_Header),
                   ImGui::GetColorU32(ImGuiCol_Text));
-    ImGui::Dummy(
-        ImVec2(role_w + bpp_w + 8.0f, ImGui::GetTextLineHeight() + 4.0f));
+    cursor_x += CalcPillBadgeWidth(bpp_str) + 5.0f;
+
+    if (!card.source_badge.empty()) {
+      const ImVec4 src_fill = BadgeToneFill(card.source_tone);
+      DrawPillBadge(draw, ImVec2(cursor_x, pos.y), card.source_badge,
+                    ImGui::ColorConvertFloat4ToU32(src_fill),
+                    BadgeToneTextU32(card.source_tone, src_fill));
+      cursor_x += CalcPillBadgeWidth(card.source_badge) + 5.0f;
+    }
+
+    if (!card.state_badge.empty()) {
+      const ImVec4 state_fill = BadgeToneFill(card.state_tone);
+      DrawPillBadge(draw, ImVec2(cursor_x, pos.y), card.state_badge,
+                    ImGui::ColorConvertFloat4ToU32(state_fill),
+                    BadgeToneTextU32(card.state_tone, state_fill));
+      cursor_x += CalcPillBadgeWidth(card.state_badge) + 5.0f;
+    }
+
+    ImGui::Dummy(ImVec2(cursor_x - pos.x, ImGui::GetTextLineHeight() + 4.0f));
   }
 
   if (!info.secondary_note.empty()) {
@@ -1784,10 +2169,35 @@ void SheetBrowserPanel::DrawInspectorSummaryCard(
 
   DrawSheetLabelEditor(sheet_id);
 
-  // Provenance & source path / spec note.
-  ImGui::TextDisabled("Source:");
+  // Provenance & source path / ROM sync / spec note.
+  ImGui::TextDisabled("Origin:");
   ImGui::SameLine();
-  ImGui::TextWrapped("%s", info.provenance.c_str());
+  ImGui::TextWrapped("%s", card.provenance_summary.c_str());
+
+  if (origin.is_source_backed_in_plane) {
+    ImGui::TextDisabled("ROM sync:");
+    ImGui::SameLine();
+    const ImVec4 sync_col =
+        rom_sync == SheetRomSyncState::kMatchesRom
+            ? gui::GetSuccessColor()
+            : (rom_sync == SheetRomSyncState::kDiffersFromRom ||
+                       rom_sync == SheetRomSyncState::kSourceOnly
+                   ? gui::GetWarningColor()
+                   : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextColored(sync_col, "%s", SheetRomSyncLabel(rom_sync));
+    if (!is_modified && active_bitmap != nullptr &&
+        active_bitmap->is_active() &&
+        !LoadedPixelsMatchSource(origin, active_bitmap->vector())) {
+      ImGui::TextColored(
+          gui::GetWarningColor(), "%s",
+          "Loaded thumbnail pixels do not match the active plane's source "
+          "file.");
+    }
+  } else if (origin.has_source_in_other_worlds) {
+    ImGui::TextDisabled(
+        "Other worlds: source-backed in %s",
+        FormatWorldListCompact(origin.other_source_worlds).c_str());
+  }
 
   if (CanEditOosgWorldSheet(*state_, sheet_id)) {
     ImGui::TextDisabled("OOSG Plane:");
@@ -2116,16 +2526,33 @@ void SheetBrowserPanel::DrawInspectorAdvancedDetails(
   ImGui::Checkbox(tr("Show free 16x16"), &show_free_blocks_);
   HOVER_HINT("Outline empty, unreserved 16x16 blocks on the thumbnails");
 
-  const bool is_source_backed = IsSourceBackedSheet(sheet_id);
-  if (is_source_backed) {
-    const auto& src_sheet = game_data_->gfx_sheet_source->sheets().at(sheet_id);
-    if (!src_sheet.flag.empty()) {
-      ImGui::TextDisabled("Active define: !%s", src_sheet.flag.c_str());
+  const SheetSourceOrigin origin = ResolveSourceOrigin(sheet_id);
+  std::string source_sha1;
+  const SheetRomSyncState rom_sync =
+      ResolveRomSyncState(sheet_id, origin, &source_sha1);
+  if (origin.is_source_backed_in_plane) {
+    ImGui::TextDisabled("Source format: %s%s",
+                        SheetSourceFormatLabel(origin.format),
+                        origin.is_identity_override ? " (identity)" : "");
+    if (!origin.worlds.empty()) {
+      ImGui::TextDisabled("Source worlds: %s",
+                          FormatWorldListCompact(origin.worlds).c_str());
     }
-    ImGui::TextWrapped("Source path: %s", src_sheet.path.c_str());
+    if (!origin.flag.empty()) {
+      ImGui::TextDisabled("Active define: !%s", origin.flag.c_str());
+    }
+    if (!source_sha1.empty()) {
+      ImGui::TextDisabled("Source SHA-1 (3bpp): %s (%s)", source_sha1.c_str(),
+                          SheetRomSyncLabel(rom_sync));
+    }
+    ImGui::TextWrapped("Source path: %s", origin.source_path.c_str());
     ImGui::TextWrapped(
         "Saved atomically to the repository source file on normal Save "
         "Project. Base ROM bytes are unchanged.");
+  } else if (origin.has_source_in_other_worlds) {
+    ImGui::TextDisabled(
+        "No source file in active plane; source-backed in %s.",
+        FormatWorldListCompact(origin.other_source_worlds).c_str());
   }
 
   if (const auto* sel = state_->PreviewPalette(sheet_id)) {
@@ -2728,6 +3155,12 @@ void SheetBrowserPanel::DrawHoverInspector(int sheet_id,
   const bool is_modified = state_->modified_sheets.count(sid) > 0;
   const SheetClassification info =
       ClassifyGraphicsSheet(sid, game_data_, inventory_, sheet_associations());
+  const SheetSourceOrigin origin = ResolveSourceOrigin(sid);
+  std::string source_sha1;
+  const SheetRomSyncState rom_sync =
+      ResolveRomSyncState(sid, origin, &source_sha1);
+  const SheetCardPresentation card = BuildCardPresentation(sid, info, &bitmap);
+
   ImGui::BeginTooltip();
   ImGui::Text(tr("Sheet: 0x%02X (%d)"), sheet_id, sheet_id);
   if (const std::string label = SheetLabel(sid); !label.empty()) {
@@ -2736,16 +3169,18 @@ void SheetBrowserPanel::DrawHoverInspector(int sheet_id,
   }
   ImGui::TextColored(SemanticCategoryColor(info.category), "[%s] %s",
                      info.short_badge.c_str(), info.label.c_str());
-  if (!info.bpp_label.empty() || bitmap.is_active()) {
+  const std::string& bpp_str =
+      card.bpp_text.empty() ? info.bpp_label : card.bpp_text;
+  if (!bpp_str.empty() || bitmap.is_active()) {
     if (bitmap.is_active()) {
-      ImGui::Text(tr("%s | %dx%d | %d bpp"), info.bpp_label.c_str(),
+      ImGui::Text(tr("%s | %dx%d | %d bpp buffer"), bpp_str.c_str(),
                   bitmap.width(), bitmap.height(), bitmap.depth());
     } else {
-      ImGui::Text(tr("%s | (Inactive)"), info.bpp_label.c_str());
+      ImGui::Text(tr("%s | (Inactive)"), bpp_str.c_str());
     }
   }
-  if (!info.provenance.empty()) {
-    ImGui::TextDisabled("%s", info.provenance.c_str());
+  if (!card.provenance_summary.empty()) {
+    ImGui::TextDisabled("%s", card.provenance_summary.c_str());
   }
   if (!info.secondary_note.empty()) {
     ImGui::TextDisabled("%s", info.secondary_note.c_str());
@@ -2753,16 +3188,48 @@ void SheetBrowserPanel::DrawHoverInspector(int sheet_id,
   if (is_modified) {
     ImGui::TextColored(gui::GetModifiedColor(), "%s", tr("Modified"));
   }
-  const bool is_source_backed = IsSourceBackedSheet(sheet_id);
+  const bool is_source_backed = origin.is_source_backed_in_plane;
   if (is_source_backed) {
-    const auto& src_sheet = game_data_->gfx_sheet_source->sheets().at(sid);
-    const std::string filename =
-        std::filesystem::path(src_sheet.path).filename().string();
-    ImGui::TextColored(gui::GetPrimaryVec4(), "Source-Backed (%s)",
-                       filename.c_str());
+    ImGui::TextColored(
+        gui::GetPrimaryVec4(), "%s (%s)", SheetSourceFormatLabel(origin.format),
+        origin.source_filename.empty() ? origin.source_path.c_str()
+                                       : origin.source_filename.c_str());
+    const std::string world_info = origin.worlds.empty()
+                                       ? std::string("All planes")
+                                       : FormatWorldListCompact(origin.worlds);
     ImGui::TextDisabled(
-        "%s | %s", src_sheet.is_global ? "Expanded $DF-$FE" : "Sprite Override",
-        src_sheet.is_png ? "Indexed PNG" : "Text Grid");
+        "%s | %s%s",
+        origin.is_global ? "Expanded $DF-$FE"
+                         : (origin.is_identity_override ? "Identity Sprite"
+                                                        : "Sprite Override"),
+        world_info.c_str(),
+        origin.flag.empty() ? ""
+                            : absl::StrFormat(" | !%s", origin.flag).c_str());
+    const ImVec4 sync_col =
+        rom_sync == SheetRomSyncState::kMatchesRom
+            ? gui::GetSuccessColor()
+            : (rom_sync == SheetRomSyncState::kDiffersFromRom ||
+                       rom_sync == SheetRomSyncState::kSourceOnly
+                   ? gui::GetWarningColor()
+                   : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextColored(sync_col, "ROM sync: %s", SheetRomSyncLabel(rom_sync));
+    if (rom_sync == SheetRomSyncState::kDiffersFromRom &&
+        !source_sha1.empty() && inventory_ &&
+        sheet_id < static_cast<int>(inventory_->sheets.size()) &&
+        !inventory_->sheets[sheet_id].sha1.empty()) {
+      ImGui::TextDisabled("Source %s vs ROM %s", source_sha1.c_str(),
+                          inventory_->sheets[sheet_id].sha1.c_str());
+    }
+    if (!is_modified && bitmap.is_active() &&
+        !LoadedPixelsMatchSource(origin, bitmap.vector())) {
+      ImGui::TextColored(
+          gui::GetWarningColor(), "%s",
+          "Loaded pixels differ from active plane's source file");
+    }
+  } else if (origin.has_source_in_other_worlds) {
+    ImGui::TextDisabled(
+        "ROM in active plane (source-backed in %s)",
+        FormatWorldListCompact(origin.other_source_worlds).c_str());
   }
   if (const std::string spec_note = SheetSpecNote(sid); !spec_note.empty()) {
     ImGui::TextWrapped("Spec: %s", spec_note.c_str());
@@ -3114,7 +3581,134 @@ void SheetBrowserPanel::DrawCuratedPaletteSwitcher(
   }
 }
 
+std::vector<int> SheetBrowserPanel::VisibleSheets() const {
+  const auto& sheets = gfx::Arena::Get().gfx_sheets();
+  std::vector<int> visible_sheets;
+  visible_sheets.reserve(zelda3::kNumGfxSheets);
+  for (int i = filter_min_; i <= filter_max_ && i < zelda3::kNumGfxSheets;
+       ++i) {
+    if (!sheets[i].is_active()) {
+      continue;
+    }
+    if (!PassesBrowserFilter(i)) {
+      continue;
+    }
+    if (range_filter_ == SheetRangeFilter::kSourceBacked &&
+        !IsSourceBackedSheet(i)) {
+      continue;
+    }
+    if (range_filter_ == SheetRangeFilter::kExpandedSource &&
+        (i < 0xDF || i > 0xFE)) {
+      continue;
+    }
+    visible_sheets.push_back(i);
+  }
+
+  return visible_sheets;
+}
+
+void SheetBrowserPanel::DrawCollections(bool changed) {
+  visible_sheets_ = VisibleSheets();
+  const auto query = ToLowerCopy(search_buffer_);
+  custom_matches_.clear();
+  sprite_matches_.clear();
+  form_matches_.clear();
+  outfit_matches_.clear();
+  if (custom_manifest_) {
+    for (size_t i = 0; i < custom_manifest_->assets.size(); ++i) {
+      const auto& a = custom_manifest_->assets[i];
+      const bool form = LinkSpritePanel::IsFormAsset(a);
+      const bool sprite = form || a.category == "sprites" ||
+                          a.category == "enemies" || a.category == "npcs" ||
+                          a.category == "bosses" || a.category == "mounts" ||
+                          a.category == "packs" || a.category == "items";
+      if (!query.empty() &&
+          ToLowerCopy(a.id + " " + a.label + " " + a.category + " " +
+                      a.palette_label + (form ? " link forms" : "") +
+                      (sprite ? " custom sprites" : ""))
+                  .find(query) == std::string::npos)
+        continue;
+      custom_matches_.push_back(i);
+      if (sprite)
+        sprite_matches_.push_back(i);
+      if (form)
+        form_matches_.push_back(i);
+    }
+  }
+  if (outfits_) {
+    for (size_t i = 0; i < outfits_->rows.size(); ++i) {
+      const auto& r = outfits_->rows[i];
+      if (query.empty() ||
+          ToLowerCopy(r.name + " " + r.stem + " link outfits wardrobe" +
+                      (r.slot == 0 ? " rom link" : ""))
+                  .find(query) != std::string::npos)
+        outfit_matches_.push_back(i);
+    }
+  }
+  if (changed) {
+    selected_custom_asset_id_.clear();
+    selected_custom_category_.clear();
+    if (!query.empty() && !TryParsePureHexSheetId(query)) {
+      if (query == "sprites" || query == "custom sprites")
+        collection_ = Collection::Sprites;
+      else if (!outfit_matches_.empty() &&
+               (query == "outfits" || query == "wardrobe" ||
+                (custom_matches_.empty() && visible_sheets_.empty())))
+        collection_ = Collection::Outfits;
+      else if (query == "link" ||
+               (!form_matches_.empty() &&
+                form_matches_.size() == custom_matches_.size()))
+        collection_ = Collection::Forms;
+      else if (!custom_matches_.empty() &&
+               (visible_sheets_.empty() ||
+                (collection_ == Collection::Forms && form_matches_.empty()) ||
+                (collection_ == Collection::Outfits &&
+                 outfit_matches_.empty()) ||
+                (collection_ == Collection::Sprites &&
+                 sprite_matches_.empty())))
+        collection_ = Collection::Custom;
+      else if (!visible_sheets_.empty() && custom_matches_.empty() &&
+               outfit_matches_.empty())
+        collection_ = Collection::Sheets;
+    }
+  }
+  gui::StyleVarGuard compact(ImGuiStyleVar_FramePadding, ImVec2(4.f, 2.f));
+  gui::StyleVarGuard gaps(ImGuiStyleVar_ItemSpacing, ImVec2(3.f, 3.f));
+  const float right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  bool first = true;
+  const auto choice = [&](Collection col, const char* label,
+                          const char* automation, size_t count) {
+    const std::string title(label);
+    const auto& style = ImGui::GetStyle();
+    if (!first && ImGui::GetItemRectMax().x + style.ItemSpacing.x +
+                          ImGui::CalcTextSize(title.c_str()).x +
+                          2 * style.FramePadding.x <=
+                      right)
+      ImGui::SameLine();
+    first = false;
+    std::optional<gui::StyleColorGuard> active;
+    if (col == collection_)
+      active.emplace(ImGuiCol_Button, gui::GetSelectedColor());
+    if (ImGui::SmallButton((title + "###" + automation).c_str())) {
+      collection_ = col;
+      selected_custom_asset_id_.clear();
+      selected_custom_category_.clear();
+    }
+    gui::AutoRegisterLastItem("button", automation);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s (%zu)", label, count);
+  };
+  choice(Collection::Sheets, "Sheets", "Sheets", visible_sheets_.size());
+  choice(Collection::Sprites, "Sprites", "Custom sprites",
+         sprite_matches_.size());
+  choice(Collection::Forms, "Link forms", "Link forms", form_matches_.size());
+  choice(Collection::Outfits, "Outfits", "Outfits", outfit_matches_.size());
+  choice(Collection::Custom, "Custom", "Custom Sheets", custom_matches_.size());
+}
+
 void SheetBrowserPanel::DrawSearchBar() {
+  const std::string previous_query = search_buffer_;
   const float avail_w = ImGui::GetContentRegionAvail().x;
   const float row_right = ImGui::GetCursorScreenPos().x + avail_w;
   const float sp_x = 4.0f;
@@ -3126,28 +3720,26 @@ void SheetBrowserPanel::DrawSearchBar() {
   };
 
   const bool has_query = search_buffer_[0] != '\0';
-  const float clear_w = has_query ? (frame_h + sp_x) : 0.0f;
-  const float gear_w = ImGui::CalcTextSize(ICON_MD_TUNE).x +
+  const bool filtered =
+      browser_mode_ != BrowserMode::kAll || role_filter_ ||
+      range_filter_ != SheetRangeFilter::kAll || filter_min_ != 0 ||
+      filter_max_ != gfx::kGraphicsSheetCapacity - 1 || show_only_modified_;
+  const float gear_w = std::max(ImGui::CalcTextSize("Filters *").x,
+                                ImGui::CalcTextSize("Refresh").x) +
                        ImGui::GetStyle().FramePadding.x * 2.0f;
-  const float mode_w =
-      std::min(88.0f, ImGui::CalcTextSize("Modified").x + frame_h + 12.0f);
-  const float role_w =
-      avail_w >= 340.0f
-          ? 94.0f
-          : std::min(62.0f, ImGui::CalcTextSize("Role").x + frame_h + 12.0f);
-  const float search_w = std::clamp(
-      avail_w - clear_w - mode_w - role_w - gear_w - sp_x * 3.0f - 2.0f, 52.0f,
-      132.0f);
-
+  const float search_w =
+      std::max(52.f, avail_w - frame_h - gear_w - sp_x * 2 - 2);
   ImGui::SetNextItemWidth(search_w);
   if (focus_search_) {
     ImGui::SetKeyboardFocusHere();
     focus_search_ = false;
   }
-  if (ImGui::InputTextWithHint("##SheetSearch", tr("Hex / text"),
-                               search_buffer_, sizeof(search_buffer_))) {
+  if (ImGui::InputTextWithHint("##SheetSearch", tr("Search graphics"),
+                               search_buffer_, sizeof(search_buffer_),
+                               ImGuiInputTextFlags_EnterReturnsTrue)) {
     if (const auto parsed = TryParsePureHexSheetId(search_buffer_);
-        parsed.has_value()) {
+        parsed.has_value() && !state_->selection.is_floating) {
+      collection_ = Collection::Sheets;
       const int value = *parsed;
       if (game_data_ && game_data_->sheet_store.HasSheet(value) &&
           game_data_->gfx_bitmaps[value].is_active()) {
@@ -3164,7 +3756,7 @@ void SheetBrowserPanel::DrawSearchBar() {
     search_buffer_[0] = '\0';
   }
   HOVER_HINT(
-      "Type a hex ID (00-FE) to jump directly, or text to filter by label, "
+      "Press Enter on a hex ID to open a sheet. Search names, forms, outfits, "
       "role, or source path");
 
   if (has_query) {
@@ -3175,131 +3767,161 @@ void SheetBrowserPanel::DrawSearchBar() {
     HOVER_HINT("Clear search");
   }
 
-  same_line_if_fits(mode_w);
-  const char* mode_labels[] = {"All", "Used", "Unused", "Modified", "Source"};
-  int mode = static_cast<int>(browser_mode_);
-  ImGui::SetNextItemWidth(mode_w);
-  if (ImGui::Combo("##BrowserMode", &mode, mode_labels,
-                   IM_ARRAYSIZE(mode_labels))) {
-    browser_mode_ = static_cast<BrowserMode>(mode);
-    show_only_modified_ = browser_mode_ == BrowserMode::kModified;
-  }
-  gui::AutoRegisterLastItem("combo", "Sheet browser mode");
-  HOVER_HINT(
-      "All sheets, table-used, unreferenced, dirty, or source-context targets");
-
-  same_line_if_fits(role_w);
-  const char* role_preview =
-      role_filter_.has_value()
-          ? (avail_w >= 340.0f ? SheetSemanticCategoryLabel(*role_filter_)
-                               : SheetSemanticCategoryBadge(*role_filter_))
-          : (avail_w >= 340.0f ? tr("All Roles") : tr("Role"));
-  ImGui::SetNextItemWidth(role_w);
-  const bool role_open = ImGui::BeginCombo("##RoleFilter", role_preview);
-  gui::AutoRegisterLastItem("combo", "Sheet role filter");
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        "%s",
-        role_filter_.has_value()
-            ? SheetSemanticCategoryLabel(*role_filter_)
-            : tr("Filter grid by semantic role (Dungeon, Overworld, Sprite, "
-                 "HUD, Animated, Custom)"));
-  }
-  if (role_open) {
-    if (ImGui::Selectable(tr("All Roles"), !role_filter_.has_value())) {
-      role_filter_.reset();
-    }
-    constexpr SheetSemanticCategory kCategories[] = {
-        SheetSemanticCategory::kDungeonWallFloor,
-        SheetSemanticCategory::kOverworldTerrain,
-        SheetSemanticCategory::kSprite,
-        SheetSemanticCategory::kHudFontMenu,
-        SheetSemanticCategory::kAnimated,
-        SheetSemanticCategory::kCustomOracle,
-    };
-    for (SheetSemanticCategory cat : kCategories) {
-      const bool selected = role_filter_ == cat;
-      if (ImGui::Selectable(
-              absl::StrFormat("[%s] %s", SheetSemanticCategoryBadge(cat),
-                              SheetSemanticCategoryLabel(cat))
-                  .c_str(),
-              selected)) {
-        role_filter_ = cat;
-      }
-    }
-    ImGui::EndCombo();
-  }
-
   same_line_if_fits(gear_w);
-  if (ImGui::Button(ICON_MD_TUNE "##SheetFilters")) {
-    ImGui::OpenPopup("Sheet filters");
-  }
-  gui::AutoRegisterLastItem("button", "Sheet filters");
-  HOVER_HINT("Filter range, modified sheets, free-block overlay, and hover");
-  if (ImGui::BeginPopup("Sheet filters")) {
-    ImGui::SetNextItemWidth(gui::ScaledPx(70));
-    ImGui::DragInt("First", &filter_min_, 1.0f, 0,
-                   gfx::kGraphicsSheetCapacity - 1, "%02X");
-    ImGui::SetNextItemWidth(gui::ScaledPx(70));
-    ImGui::DragInt("Last", &filter_max_, 1.0f, 0,
-                   gfx::kGraphicsSheetCapacity - 1, "%02X");
-    filter_min_ = std::clamp(filter_min_, 0,
-                             static_cast<int>(gfx::kGraphicsSheetCapacity) - 1);
-    filter_max_ = std::clamp(filter_max_, filter_min_,
-                             static_cast<int>(gfx::kGraphicsSheetCapacity) - 1);
-    if (ImGui::Checkbox(tr("Modified only"), &show_only_modified_)) {
-      browser_mode_ =
-          show_only_modified_ ? BrowserMode::kModified : BrowserMode::kAll;
+  if (collection_ != Collection::Sheets) {
+    if (ImGui::Button("Refresh##RefreshCustomManifest", ImVec2(gear_w, 0)))
+      RefreshCustomManifest();
+    gui::AutoRegisterLastItem("button", "Refresh custom sheets");
+    DrawCollections(previous_query != search_buffer_);
+    if (collection_ != Collection::Sheets)
+      return;
+  } else {
+    if (ImGui::Button(
+            filtered ? "Filters *###SheetFilters" : "Filters###SheetFilters",
+            ImVec2(gear_w, 0))) {
+      ImGui::OpenPopup("Sheet filters");
     }
-    ImGui::Checkbox(tr("Show free 16x16 blocks"), &show_free_blocks_);
-    ImGui::Checkbox(tr("Hover details (Alt peeks)"), &show_hover_details_);
-    ImGui::Separator();
-    DrawBatchOperations();
-    ImGui::EndPopup();
-  }
+    gui::AutoRegisterLastItem("button", "Sheet filters");
+    HOVER_HINT("Filter range, modified sheets, free-block overlay, and hover");
+    if (ImGui::BeginPopup("Sheet filters")) {
+      if (ImGui::SmallButton("Reset filters")) {
+        browser_mode_ = BrowserMode::kAll;
+        role_filter_.reset();
+        range_filter_ = SheetRangeFilter::kAll;
+        show_only_modified_ = false;
+        filter_min_ = 0;
+        filter_max_ = gfx::kGraphicsSheetCapacity - 1;
+      }
+      ImGui::Separator();
+      const float mode_w = 12 * ImGui::GetFontSize();
+      const float role_w = mode_w;
+      const char* mode_labels[] = {"All", "Used", "Unused", "Modified",
+                                   "Source"};
+      int mode = static_cast<int>(browser_mode_);
+      ImGui::SetNextItemWidth(mode_w);
+      if (ImGui::Combo("Mode###BrowserMode", &mode, mode_labels,
+                       IM_ARRAYSIZE(mode_labels))) {
+        browser_mode_ = static_cast<BrowserMode>(mode);
+        show_only_modified_ = browser_mode_ == BrowserMode::kModified;
+      }
+      gui::AutoRegisterLastItem("combo", "Sheet browser mode");
+      HOVER_HINT(
+          "All sheets, table-used, unreferenced, dirty, or source-context "
+          "targets");
 
+      const char* role_preview = role_filter_
+                                     ? SheetSemanticCategoryLabel(*role_filter_)
+                                     : tr("All Roles");
+      ImGui::SetNextItemWidth(role_w);
+      const bool role_open =
+          ImGui::BeginCombo("Role###RoleFilter", role_preview);
+      gui::AutoRegisterLastItem("combo", "Sheet role filter");
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", role_filter_.has_value()
+                                    ? SheetSemanticCategoryLabel(*role_filter_)
+                                    : tr("Filter grid by semantic role "
+                                         "(Dungeon, Overworld, Sprite, "
+                                         "HUD, Animated, Custom)"));
+      }
+      if (role_open) {
+        if (ImGui::Selectable(tr("All Roles"), !role_filter_.has_value())) {
+          role_filter_.reset();
+        }
+        constexpr SheetSemanticCategory kCategories[] = {
+            SheetSemanticCategory::kDungeonWallFloor,
+            SheetSemanticCategory::kOverworldTerrain,
+            SheetSemanticCategory::kSprite,
+            SheetSemanticCategory::kHudFontMenu,
+            SheetSemanticCategory::kAnimated,
+            SheetSemanticCategory::kCustomOracle,
+        };
+        for (SheetSemanticCategory cat : kCategories) {
+          const bool selected = role_filter_ == cat;
+          if (ImGui::Selectable(
+                  absl::StrFormat("[%s] %s", SheetSemanticCategoryBadge(cat),
+                                  SheetSemanticCategoryLabel(cat))
+                      .c_str(),
+                  selected)) {
+            role_filter_ = cat;
+          }
+        }
+        ImGui::EndCombo();
+      }
+
+      // Quick scope toggles for source-backed sheets and expanded slots
+      // ($DF-$FE).
+      size_t source_count = 0;
+      if (game_data_ != nullptr && game_data_->gfx_sheet_source.has_value()) {
+        for (int i = 0; i < zelda3::kNumGfxSheets; ++i) {
+          if (IsSourceBackedSheet(i)) {
+            ++source_count;
+          }
+        }
+      }
+      auto& arena_sheets = gfx::Arena::Get().gfx_sheets();
+      int expanded_active_count = 0;
+      for (int i = 0xDF; i <= 0xFE && i < zelda3::kNumGfxSheets; ++i) {
+        if (arena_sheets[i].is_active()) {
+          ++expanded_active_count;
+        }
+      }
+      auto draw_filter_pill = [&](const std::string& label,
+                                  SheetRangeFilter target) {
+        const bool active = (range_filter_ == target);
+        std::optional<gui::StyleColorGuard> guard;
+        if (active) {
+          guard.emplace(ImGuiCol_Button, gui::GetSelectedColor());
+        }
+        if (ImGui::SmallButton(label.c_str())) {
+          range_filter_ = target;
+        }
+      };
+      draw_filter_pill("All", SheetRangeFilter::kAll);
+      if (source_count > 0) {
+        ImGui::SameLine();
+        draw_filter_pill(absl::StrFormat("Source (%zu)", source_count),
+                         SheetRangeFilter::kSourceBacked);
+        HOVER_HINT("Source-backed PNG / text-grid sheets");
+      }
+      if (expanded_active_count > 0) {
+        ImGui::SameLine();
+        draw_filter_pill(
+            absl::StrFormat("Expanded (%d)", expanded_active_count),
+            SheetRangeFilter::kExpandedSource);
+        HOVER_HINT("Expanded global sheets ($DF-$FE)");
+      }
+
+      ImGui::SetNextItemWidth(gui::ScaledPx(70));
+      ImGui::DragInt("First", &filter_min_, 1.0f, 0,
+                     gfx::kGraphicsSheetCapacity - 1, "%02X");
+      ImGui::SetNextItemWidth(gui::ScaledPx(70));
+      ImGui::DragInt("Last", &filter_max_, 1.0f, 0,
+                     gfx::kGraphicsSheetCapacity - 1, "%02X");
+      filter_min_ = std::clamp(
+          filter_min_, 0, static_cast<int>(gfx::kGraphicsSheetCapacity) - 1);
+      filter_max_ =
+          std::clamp(filter_max_, filter_min_,
+                     static_cast<int>(gfx::kGraphicsSheetCapacity) - 1);
+      ImGui::Separator();
+      ImGui::Checkbox(tr("Show free 16x16 blocks"), &show_free_blocks_);
+      ImGui::Checkbox(tr("Hover details (Alt peeks)"), &show_hover_details_);
+      ImGui::Separator();
+      ImGui::SetNextItemWidth(10 * ImGui::GetFontSize());
+      ImGui::SliderFloat("Thumbnails", &thumbnail_scale_, 1.f, 5.f, "%.1fx");
+      if (ImGui::CollapsingHeader("Batch operations"))
+        DrawBatchOperations();
+      ImGui::EndPopup();
+    }
+
+    DrawCollections(previous_query != search_buffer_);
+    if (collection_ != Collection::Sheets)
+      return;
+  }
   // Row 2: Role-curated Palette + Subpalette switcher (display only).
   if (state_ != nullptr) {
     const SheetClassification active_cls = ClassifyGraphicsSheet(
         state_->current_sheet_id, game_data_, inventory_, sheet_associations());
     DrawCuratedPaletteSwitcher(active_cls);
-  }
-
-  // Quick scope toggles for source-backed sheets and expanded slots ($DF-$FE).
-  const size_t source_count =
-      (game_data_ && game_data_->gfx_sheet_source)
-          ? game_data_->gfx_sheet_source->sheets().size()
-          : 0;
-  auto& arena_sheets = gfx::Arena::Get().gfx_sheets();
-  int expanded_active_count = 0;
-  for (int i = 0xDF; i <= 0xFE && i < zelda3::kNumGfxSheets; ++i) {
-    if (arena_sheets[i].is_active()) {
-      ++expanded_active_count;
-    }
-  }
-  auto draw_filter_pill = [&](const std::string& label,
-                              SheetRangeFilter target) {
-    const bool active = (range_filter_ == target);
-    std::optional<gui::StyleColorGuard> guard;
-    if (active) {
-      guard.emplace(ImGuiCol_Button, gui::GetSelectedColor());
-    }
-    if (ImGui::SmallButton(label.c_str())) {
-      range_filter_ = target;
-    }
-  };
-  draw_filter_pill("All", SheetRangeFilter::kAll);
-  if (source_count > 0) {
-    ImGui::SameLine();
-    draw_filter_pill(absl::StrFormat("Source (%zu)", source_count),
-                     SheetRangeFilter::kSourceBacked);
-    HOVER_HINT("Source-backed PNG / text-grid sheets");
-  }
-  if (expanded_active_count > 0) {
-    ImGui::SameLine();
-    draw_filter_pill(absl::StrFormat("Expanded (%d)", expanded_active_count),
-                     SheetRangeFilter::kExpandedSource);
-    HOVER_HINT("Expanded global sheets ($DF-$FE)");
   }
 
   // OOSG v2 world plane selector when expanded world-scoped sheets exist.
@@ -3308,39 +3930,38 @@ void SheetBrowserPanel::DrawSearchBar() {
     gui::StyleVarGuard w_pad(ImGuiStyleVar_FramePadding, ImVec2(5.0f, 1.0f));
     gui::StyleVarGuard w_sp(ImGuiStyleVar_ItemSpacing, ImVec2(3.0f, 2.0f));
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("OOSG:");
-    static constexpr const char* kShortWorldLabels[] = {
-        "W0 LW", "W1 DW", "W2 Sp", "W3 Dng", "W4 Min"};
-    const int count = std::min(oosg_worlds, 5);
-    for (int wi = 0; wi < count; ++wi) {
-      const auto world = static_cast<zelda3::GfxSheetWindowWorld>(wi);
-      const bool active = (state_->oosg_edit_world == world);
-      ImGui::SameLine();
-      std::optional<gui::StyleColorGuard> guard;
-      if (active) {
-        guard.emplace(ImGuiCol_Button, gui::GetSelectedColor());
-      }
-      if (ImGui::SmallButton(
-              absl::StrFormat("%s##OosgBrowserW%d", kShortWorldLabels[wi], wi)
-                  .c_str()) &&
-          !active) {
-        if (CanEditOosgWorldSheet(*state_, state_->current_sheet_id) &&
-            state_->modified_sheets.contains(state_->current_sheet_id)) {
-          SyncEditorSheetToOosgWindow(*state_, state_->current_sheet_id,
-                                      state_->oosg_edit_world);
-        }
-        state_->oosg_edit_world = world;
-        for (uint16_t sid = 0xDF; sid <= 0xFE; ++sid) {
-          if (CanEditOosgWorldSheet(*state_, sid)) {
-            LoadOosgWorldIntoEditor(*state_, sid, world).IgnoreError();
+    ImGui::SetNextItemWidth(
+        std::max(1.f, std::min(avail_w, 14 * ImGui::GetFontSize())));
+    if (ImGui::BeginCombo("##SheetWorld",
+                          OosgWorldDisplayName(state_->oosg_edit_world))) {
+      for (int wi = 0; wi < std::min(oosg_worlds, 5); ++wi) {
+        const auto world = static_cast<zelda3::GfxSheetWindowWorld>(wi);
+        const bool active = state_->oosg_edit_world == world;
+        if (ImGui::Selectable(OosgWorldDisplayName(world), active) && !active) {
+          if (CanEditOosgWorldSheet(*state_, state_->current_sheet_id) &&
+              state_->modified_sheets.contains(state_->current_sheet_id)) {
+            SyncEditorSheetToOosgWindow(*state_, state_->current_sheet_id,
+                                        state_->oosg_edit_world);
+          }
+          state_->oosg_edit_world = world;
+          for (uint16_t sid = 0xDF; sid <= 0xFE; ++sid) {
+            if (CanEditOosgWorldSheet(*state_, sid)) {
+              LoadOosgWorldIntoEditor(*state_, sid, world).IgnoreError();
+            }
+          }
+          if (game_data_ != nullptr &&
+              game_data_->gfx_sheet_window.has_value()) {
+            RefreshInventory();
           }
         }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("Switch $DF-$FE thumbnails & editor plane to %s",
+                            OosgWorldDisplayName(world));
+        }
       }
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Switch $DF-$FE thumbnails & editor plane to %s",
-                          OosgWorldDisplayName(world));
-      }
+      ImGui::EndCombo();
     }
+    HOVER_HINT("World for expanded sheets ($DF-$FE)");
   }
 
   // Compact drag mode selector: keep inline with filter pills when space allows
@@ -3407,11 +4028,6 @@ void SheetBrowserPanel::DrawBatchOperations() {
     ImGui::SameLine();
     ImGui::Text(tr("(%zu selected)"), state_->selected_sheets.size());
   }
-
-  // Thumbnail size slider
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(gui::LayoutHelpers::GetSliderWidth());
-  ImGui::SliderFloat("##Scale", &thumbnail_scale_, 1.0f, 5.0f, "%.1fx");
 }
 
 void SheetBrowserPanel::DrawSheetGrid() {
@@ -3430,34 +4046,13 @@ void SheetBrowserPanel::DrawSheetGrid() {
       std::max(0.25f, (available_width - kCardChromeW - 4.0f) / 128.0f));
   const float thumb_width = 128.0f * fit_scale;
   const float thumb_height = 32.0f * fit_scale;
-  const float card_footer_h =
-      std::max(24.0f, ImGui::GetTextLineHeight() + 8.0f);
+  const SheetCardMetrics card_metrics = ComputeSheetCardMetrics(thumb_width);
   const float card_width = thumb_width + kCardChromeW;
   const float stride = card_width + spacing_x;
   columns_ =
       std::max(1, static_cast<int>((available_width + spacing_x) / stride));
 
-  std::vector<int> visible_sheets;
-  visible_sheets.reserve(zelda3::kNumGfxSheets);
-  for (int i = filter_min_; i <= filter_max_ && i < zelda3::kNumGfxSheets;
-       ++i) {
-    if (!sheets[i].is_active()) {
-      continue;
-    }
-    if (!PassesBrowserFilter(i)) {
-      continue;
-    }
-    if (range_filter_ == SheetRangeFilter::kSourceBacked &&
-        !IsSourceBackedSheet(i)) {
-      continue;
-    }
-    if (range_filter_ == SheetRangeFilter::kExpandedSource &&
-        (i < 0xDF || i > 0xFE)) {
-      continue;
-    }
-    visible_sheets.push_back(i);
-  }
-
+  const auto& visible_sheets = visible_sheets_;
   if (visible_sheets.empty()) {
     const char* empty_detail =
         range_filter_ == SheetRangeFilter::kExpandedSource
@@ -3520,8 +4115,8 @@ void SheetBrowserPanel::DrawSheetGrid() {
 
     const int total_rows =
         (static_cast<int>(visible_sheets.size()) + columns_ - 1) / columns_;
-    const float row_height =
-        thumb_height + card_footer_h + ImGui::GetStyle().ItemSpacing.y;
+    const float row_height = thumb_height + card_metrics.total_chrome_h() +
+                             ImGui::GetStyle().ItemSpacing.y;
     ImGuiListClipper clipper;
     clipper.Begin(total_rows, row_height);
     while (clipper.Step()) {
@@ -3709,11 +4304,91 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap,
     sel_bg_guard.emplace(ImGuiCol_ChildBg, multi_bg);
   }
 
-  const float card_footer_h =
-      std::max(24.0f, ImGui::GetTextLineHeight() + 8.0f);
-  ImGui::BeginChild(absl::StrFormat("##Sheet%02X", sheet_id).c_str(),
-                    ImVec2(thumb_width + 8, thumb_height + card_footer_h),
-                    ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+  const uint16_t sid = static_cast<uint16_t>(sheet_id);
+  const SheetClassification info =
+      ClassifyGraphicsSheet(sid, game_data_, inventory_, sheet_associations());
+  const SheetCardPresentation card = BuildCardPresentation(sid, info, &bitmap);
+  const SheetCardMetrics card_metrics = ComputeSheetCardMetrics(thumb_width);
+
+  gui::StyleVarGuard card_pad(ImGuiStyleVar_WindowPadding, ImVec2(3.0f, 3.0f));
+  gui::StyleVarGuard card_sp(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 2.0f));
+  ImGui::BeginChild(
+      absl::StrFormat("##Sheet%02X", sheet_id).c_str(),
+      ImVec2(thumb_width + 8.0f, thumb_height + card_metrics.total_chrome_h()),
+      ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+
+  // Header strip ABOVE the thumbnail art: ID + BPP on the left,
+  // sync/status + source origin pills on the right. Never overlaps art pixels.
+  {
+    const ImVec2 hdr_pos = ImGui::GetCursorScreenPos();
+    const float hdr_w = thumb_width + 1.0f;
+    ImGui::Dummy(ImVec2(hdr_w, card_metrics.header_h));
+    if (ImDrawList* draw_list = ImGui::GetWindowDrawList()) {
+      const float text_y =
+          hdr_pos.y +
+          std::max(0.0f,
+                   (card_metrics.header_h - ImGui::GetTextLineHeight()) * 0.5f);
+      const float pill_y = hdr_pos.y + 1.0f;
+      const ImU32 id_col = ImGui::GetColorU32(
+          is_modified
+              ? gui::GetModifiedColor()
+              : (is_selected ? gui::GetPrimaryVec4()
+                             : ImGui::GetStyleColorVec4(ImGuiCol_Text)));
+      draw_list->AddText(ImVec2(hdr_pos.x + 1.0f, text_y), id_col,
+                         card.id_text.c_str());
+      const float id_right =
+          hdr_pos.x + 1.0f + ImGui::CalcTextSize(card.id_text.c_str()).x;
+
+      float right_x = hdr_pos.x + hdr_w;
+      if (!card.world_tag.empty()) {
+        const float tag_width = ImGui::CalcTextSize(card.world_tag.c_str()).x;
+        const float keep = card.state_badge.empty()
+                               ? 0.0f
+                               : CalcPillBadgeWidth(card.state_badge) + 4.0f;
+        if (right_x - tag_width - keep > id_right + 8.0f) {
+          right_x -= tag_width;
+          draw_list->AddText(ImVec2(right_x, text_y),
+                             ImGui::GetColorU32(ImGuiCol_Text),
+                             card.world_tag.c_str());
+          right_x -= 4.0f;
+        }
+      }
+      if (!card.source_badge.empty()) {
+        const float src_w = CalcPillBadgeWidth(card.source_badge);
+        // Preserve a status such as RES or ASK when only one pill fits.
+        const float reserved =
+            card.state_badge.empty()
+                ? 0.0f
+                : CalcPillBadgeWidth(card.state_badge) + 3.0f;
+        if (right_x - src_w - reserved > id_right + 4.0f) {
+          right_x -= src_w;
+          const ImVec4 src_fill = BadgeToneFill(card.source_tone);
+          DrawPillBadge(draw_list, ImVec2(right_x, pill_y), card.source_badge,
+                        ImGui::ColorConvertFloat4ToU32(src_fill),
+                        BadgeToneTextU32(card.source_tone, src_fill));
+        }
+      }
+      if (!card.state_badge.empty()) {
+        const float state_w = CalcPillBadgeWidth(card.state_badge);
+        if (right_x - state_w - 3.0f > id_right + 4.0f) {
+          right_x -= (state_w + 3.0f);
+          const ImVec4 state_fill = BadgeToneFill(card.state_tone);
+          DrawPillBadge(draw_list, ImVec2(right_x, pill_y), card.state_badge,
+                        ImGui::ColorConvertFloat4ToU32(state_fill),
+                        BadgeToneTextU32(card.state_tone, state_fill));
+        }
+      }
+      if (!card.bpp_text.empty()) {
+        const float bpp_x = id_right + 5.0f;
+        const float bpp_w = ImGui::CalcTextSize(card.bpp_text.c_str()).x;
+        if (bpp_x + bpp_w + 4.0f <= right_x) {
+          draw_list->AddText(ImVec2(bpp_x, text_y),
+                             ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                             card.bpp_text.c_str());
+        }
+      }
+    }
+  }
 
   gui::BitmapPreviewOptions preview_opts;
   preview_opts.canvas_size = ImVec2(thumb_width + 1, thumb_height + 1);
@@ -3737,81 +4412,21 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap,
     auto rt = gui::BeginCanvas(thumbnail_canvas_, frame_opts);
     gui::DrawBitmapPreview(rt, bitmap, preview_opts);
 
-    // Sheet label with modification indicator
-    std::string label = absl::StrFormat("%02X", sheet_id);
-    if (is_modified) {
-      label += "*";
-    }
-
-    // Draw label with background
-    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-    ImVec2 text_pos = ImGui::GetCursorScreenPos();
-    ImVec2 text_size = ImGui::CalcTextSize(label.c_str());
-    const gui::Color badge_tone = is_modified ? theme.warning : theme.success;
-    thumbnail_canvas_.AddRectFilledAt(
-        ImVec2(2, 2), ImVec2(text_size.x + 4, text_size.y + 2),
-        ImGui::GetColorU32(gui::ConvertColorToImVec4(
-            badge_tone.Darker(0.15f).WithAlpha(is_modified ? 0.78f : 0.71f))));
-
-    thumbnail_canvas_.AddTextAt(ImVec2(4, 2), label,
-                                ImGui::GetColorU32(gui::ConvertColorToImVec4(
-                                    badge_tone.Lighter(0.25f))));
-    if (is_modified) {
-      // Dirty dot: unsaved pixel edits in this sheet.
-      const ImVec2 dot =
-          ImVec2(thumbnail_canvas_.zero_point().x + thumb_width - 8,
-                 thumbnail_canvas_.zero_point().y + thumb_height - 8);
-      ImGui::GetWindowDrawList()->AddCircleFilled(
-          dot, 4.0f, ImGui::GetColorU32(gui::GetModifiedColor()));
-    }
-
-    const bool is_source_backed = IsSourceBackedSheet(sheet_id);
-    if (is_source_backed) {
-      constexpr const char* kSrcBadge = "SRC";
-      const ImVec2 badge_size = ImGui::CalcTextSize(kSrcBadge);
-      const ImVec2 badge_pos(thumb_width - badge_size.x - 4, 2);
-      thumbnail_canvas_.AddRectFilledAt(
-          badge_pos, ImVec2(badge_size.x + 4, badge_size.y + 2),
-          ImGui::GetColorU32(
-              gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.88f))));
-      thumbnail_canvas_.AddTextAt(ImVec2(badge_pos.x + 2, badge_pos.y),
-                                  kSrcBadge,
-                                  ImGui::GetColorU32(gui::GetOnPrimaryVec4()));
-    }
-
-    if (inventory_.has_value() &&
+    if (show_free_blocks_ && inventory_.has_value() &&
         sheet_id < static_cast<int>(inventory_->sheets.size())) {
       const auto& entry = inventory_->sheets[sheet_id];
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
       const float block_w = preview_opts.dest_size.x / 8.0f;
       const float block_h = preview_opts.dest_size.y / 2.0f;
-      if (show_free_blocks_) {
-        const ImU32 free_block_color =
-            ImGui::GetColorU32(gui::ConvertColorToImVec4(
-                (entry.flagged ? theme.warning : theme.success)
-                    .WithAlpha(0.27f)));
-        for (int block : entry.FreeBlocks()) {
-          thumbnail_canvas_.AddRectFilledAt(
-              ImVec2(preview_opts.dest_pos.x + (block % 8) * block_w,
-                     preview_opts.dest_pos.y + (block / 8) * block_h),
-              ImVec2(block_w, block_h), free_block_color);
-        }
-      }
-      const char* badge =
-          is_source_backed
-              ? nullptr
-              : (entry.reserved ? "RES" : (entry.flagged ? "ASK" : nullptr));
-      if (badge != nullptr) {
-        const ImVec2 badge_size = ImGui::CalcTextSize(badge);
-        const ImVec2 badge_pos(thumb_width - badge_size.x - 4, 2);
-        const gui::Color status_tone =
-            entry.reserved ? theme.error : theme.warning;
+      const ImU32 free_block_color =
+          ImGui::GetColorU32(gui::ConvertColorToImVec4(
+              (entry.flagged ? theme.warning : theme.success)
+                  .WithAlpha(0.27f)));
+      for (int block : entry.FreeBlocks()) {
         thumbnail_canvas_.AddRectFilledAt(
-            badge_pos, ImVec2(badge_size.x + 4, badge_size.y + 2),
-            ImGui::GetColorU32(
-                gui::ConvertColorToImVec4(status_tone.WithAlpha(0.86f))));
-        thumbnail_canvas_.AddTextAt(
-            ImVec2(badge_pos.x + 2, badge_pos.y), badge,
-            ImGui::GetColorU32(gui::GetOnPrimaryVec4()));
+            ImVec2(preview_opts.dest_pos.x + (block % 8) * block_w,
+                   preview_opts.dest_pos.y + (block / 8) * block_h),
+            ImVec2(block_w, block_h), free_block_color);
       }
     }
     if (effective_subset_size > 0 && thumbnail_canvas_.IsMouseHovering() &&
@@ -3945,37 +4560,20 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap,
     ImGui::EndPopup();
   }
 
-  // Bottom footer bar: semantic role pill + ellipsized label / role fallback.
+  // Reserve the full width for the name. The header retains the plane tag.
   {
-    const uint16_t sid = static_cast<uint16_t>(sheet_id);
-    const SheetClassification info = ClassifyGraphicsSheet(
-        sid, game_data_, inventory_, sheet_associations());
-    ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    const ImVec2 win_pos = ImGui::GetWindowPos();
-    const float footer_x = win_pos.x + 5.0f;
-    const float footer_y = thumbnail.Max.y + 3.0f;
-    DrawPillBadge(draw_list, ImVec2(footer_x, footer_y), info.short_badge,
-                  ImGui::GetColorU32(SemanticCategoryColor(info.category)),
-                  ImGui::GetColorU32(gui::GetOnPrimaryVec4()));
-
-    const float badge_w = CalcPillBadgeWidth(info.short_badge);
-    const float label_x = footer_x + badge_w + 5.0f;
-    const float label_max_w = (win_pos.x + thumb_width + 4.0f) - label_x;
-    std::string footer_label = SheetLabel(sid);
-    if (footer_label.empty() && info.is_source_backed) {
-      const std::string src_path = SheetSourcePath(sid);
-      if (!src_path.empty()) {
-        footer_label = std::filesystem::path(src_path).filename().string();
-      }
-    }
-    if (footer_label.empty()) {
-      footer_label = info.label;
-    }
-    const ImU32 text_col = ImGui::GetColorU32(
-        is_selected ? gui::GetPrimaryVec4()
-                    : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    DrawEllipsizedText(draw_list, ImVec2(label_x, footer_y + 1.0f), label_max_w,
-                       text_col, footer_label);
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - 4.0f);
+    ImGui::Dummy(ImVec2(width, card_metrics.footer_h));
+    auto* draw = ImGui::GetWindowDrawList();
+    const auto color = ImGui::GetColorU32(ImGuiCol_Text);
+    const auto& label = card.footer_label;
+    const ImVec2 origin(pos.x + 2.0f, pos.y + 2.0f);
+    draw->PushClipRect(
+        origin, ImVec2(origin.x + width, pos.y + card_metrics.footer_h), true);
+    draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), origin, color,
+                  label.c_str(), label.c_str() + label.size(), width);
+    draw->PopClipRect();
   }
 
   ImGui::EndChild();

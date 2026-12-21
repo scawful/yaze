@@ -55,6 +55,9 @@ struct DungeonObjectPreviewFit {
 DungeonObjectSelectorGridLayout ResolveDungeonObjectSelectorGridLayout(
     float available_width, float preferred_item_size, float item_spacing,
     float min_item_size = 32.0f);
+DungeonObjectSelectorGridLayout ResolveObjectPreviewGrid(float width,
+                                                         float preferred,
+                                                         float spacing);
 DungeonObjectPreviewFit ResolveDungeonObjectPreviewFit(float source_width,
                                                        float source_height,
                                                        float box_width,
@@ -304,6 +307,7 @@ class DungeonObjectSelector {
   std::string GetObjectTypeSymbol(int object_id);
   absl::Status GetCustomObjectAssetStatus(int object_id, int subtype);
   void DrawCustomObjectAssetBrowser();
+  void DrawWorkbenchCustomAssetPreview();
   void DrawReloadAssetsButton();
   absl::Status OpenExistingCustomObjectEditor(int16_t object_id, int subtype,
                                               int room_id);

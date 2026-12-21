@@ -11,10 +11,12 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <iterator>
 
 // Third-party library headers
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 
 // Project headers
 #include "app/editor/dungeon/ui/window/object_tile_editor_panel.h"
@@ -83,12 +85,12 @@ void DrawBrowserNameStrip(const BrowserNameStrip& strip,
 float GetObjectGridItemSize(int density) {
   switch (density) {
     case 0:
-      return gui::ScaledPx(64.0f);
+      return gui::ScaledPx(76.0f);
     case 2:
-      return gui::ScaledPx(112.0f);
+      return gui::ScaledPx(128.0f);
     case 1:
     default:
-      return gui::ScaledPx(84.0f);
+      return gui::ScaledPx(96.0f);
   }
 }
 
@@ -156,6 +158,23 @@ DungeonObjectSelectorGridLayout ResolveDungeonObjectSelectorGridLayout(
   const float occupied_width =
       layout.item_size * layout.columns + total_spacing;
   layout.leading_inset = std::max((usable_width - occupied_width) * 0.5f, 0.0f);
+  return layout;
+}
+
+// Share spare horizontal space among the visible cards. Keep integer edges
+// and a small centered remainder instead of leaving a wide empty gutter.
+DungeonObjectSelectorGridLayout ResolveObjectPreviewGrid(float width,
+                                                         float preferred,
+                                                         float spacing) {
+  // A fractional density must fit an entire integer card before adding
+  // another column. Otherwise the first few widths undershoot the request.
+  auto layout = ResolveDungeonObjectSelectorGridLayout(
+      width, std::ceil(preferred), spacing);
+  const float available =
+      std::max(1.f, width) - (layout.columns - 1) * std::max(0.f, spacing);
+  layout.item_size = std::floor(available / layout.columns);
+  layout.leading_inset =
+      std::floor((available - layout.columns * layout.item_size) / 2.f);
   return layout;
 }
 
@@ -616,6 +635,10 @@ void DungeonObjectSelector::SelectObject(int obj_id, int subtype) {
   }
 
   selected_object_id_ = obj_id;
+  if (subtype >= 0 && IsDungeonCustomObjectRuntimeSlot(obj_id, subtype)) {
+    custom_asset_family_id_ = obj_id;
+    custom_asset_subtype_ = subtype;
+  }
 
   // Create and update preview object
   uint8_t size = zelda3::DefaultRoomObjectSizeForPlacement(obj_id);
@@ -804,6 +827,32 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
       ImGui::TextDisabled("Custom objects are disabled");
       return;
     }
+    {
+      const char* new_label = ICON_MD_ADD " New custom object...";
+      const float new_btn_w = ImGui::CalcTextSize(new_label).x +
+                              ImGui::GetStyle().FramePadding.x * 2.0f;
+      if (ImGui::GetItemRectMax().x + spacing + new_btn_w <=
+          ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x) {
+        ImGui::SameLine(0.0f, spacing);
+      }
+      {
+        gui::DisabledScope disabled(!create_dialog_.has_host());
+        if (ImGui::SmallButton(new_label)) {
+          const int initial_family =
+              custom_asset_family_id_ == 0x6E ? 0x54 : custom_asset_family_id_;
+          create_dialog_.Open(initial_family);
+        }
+        gui::AutoRegisterLastItem("button", "new_custom_object",
+                                  "Create a new custom object");
+      }
+      if (!create_dialog_.has_host() &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", tr("Open a project to create custom objects"));
+      } else if (create_dialog_.has_host() && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", tr("Create a new custom object"));
+      }
+    }
+    DrawWorkbenchCustomAssetPreview();
     struct Asset {
       int id;
       int slot;
@@ -833,7 +882,7 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
                        });
     if (ImGui::BeginChild("##CustomLibrary", ImVec2(0, 0),
                           ImGuiChildFlags_None)) {
-      const auto layout = ResolveDungeonObjectSelectorGridLayout(
+      const auto layout = ResolveObjectPreviewGrid(
           ImGui::GetContentRegionAvail().x,
           GetObjectGridItemSize(object_grid_density_), spacing);
       int column = 0;
@@ -847,10 +896,11 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
         gui::IdScope asset_id(asset.id * 1000 + asset.slot);
         const auto status = GetCustomObjectAssetStatus(asset.id, asset.slot);
         bool picked = false;
-        const bool selected = selected_object_id_ == asset.id &&
-                              preview_object_.size_ == asset.slot;
+        const bool selected = custom_asset_family_id_ == asset.id &&
+                              custom_asset_subtype_ == asset.slot;
         {
-          gui::DisabledScope disabled(!status.ok());
+          gui::StyleVarGuard alpha_guard(ImGuiStyleVar_Alpha,
+                                         status.ok() ? 1.0f : 0.55f);
           const auto preview = [&](ImVec2 pos, ImVec2 size) {
             auto object = MakePreviewObject(asset.id);
             object.size_ = zelda3::CanonicalRoomObjectSize(
@@ -866,11 +916,16 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
                                                        selected, preview, badge,
                                                        show_hover_tooltip);
         }
-        if (!status.ok() && show_hover_tooltip &&
-            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        if (!status.ok() && show_hover_tooltip && ImGui::IsItemHovered())
           ImGui::SetTooltip("%s", std::string(status.message()).c_str());
-        if (picked && status.ok())
-          SelectObject(asset.id, asset.slot);
+        if (picked) {
+          custom_asset_family_id_ = asset.id;
+          custom_asset_subtype_ = asset.slot;
+          custom_object_action_error_.clear();
+          if (status.ok()) {
+            SelectObject(asset.id, asset.slot);
+          }
+        }
         DrawObjectContextMenu(asset.id, asset.slot);
         if (status.ok())
           gui::BeginRoomObjectDragSource(
@@ -911,7 +966,7 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
                      });
   if (ImGui::BeginChild("##ObjectLibrary", ImVec2(0, 0),
                         ImGuiChildFlags_None)) {
-    const auto layout = ResolveDungeonObjectSelectorGridLayout(
+    const auto layout = ResolveObjectPreviewGrid(
         ImGui::GetContentRegionAvail().x,
         GetObjectGridItemSize(object_grid_density_), spacing);
     int column = 0;
@@ -1161,10 +1216,8 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
   if (ImGui::BeginChild("##ObjectGrid", ImVec2(0, child_height),
                         ImGuiChildFlags_None)) {
     const float item_spacing = control_spacing;
-    // GetContentRegionAvail() already excludes the child window's scrollbar
-    // and padding. Centering the fixed-density grid balances any remainder so
-    // a resize cannot leave a second, artificial gutter on the right.
-    const auto grid_layout = ResolveDungeonObjectSelectorGridLayout(
+    // Measure inside the child after padding and scrollbar reservation.
+    const auto grid_layout = ResolveObjectPreviewGrid(
         ImGui::GetContentRegionAvail().x,
         GetObjectGridItemSize(object_grid_density_), item_spacing);
     const float item_size = grid_layout.item_size;
@@ -1222,7 +1275,11 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
         bool is_selected = (selected_object_id_ == obj_id);
         ImVec2 button_size(item_size, item_size);
 
-        if (ImGui::Selectable("", is_selected, 0, button_size)) {
+        // The item rectangle also positions the art, footer and outline.
+        // Keep the half-spacing outside both the card and its hit target.
+        if (ImGui::Selectable("", is_selected,
+                              ImGuiSelectableFlags_NoPadWithHalfSpacing,
+                              button_size)) {
           SelectObject(obj_id);
         }
         const bool item_visible = ImGui::IsItemVisible();
@@ -2234,6 +2291,166 @@ void DungeonObjectSelector::DrawReloadAssetsButton() {
     ImGui::SetTooltip("%s", tr("Reload assets from disk"));
 }
 
+void DungeonObjectSelector::DrawWorkbenchCustomAssetPreview() {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  auto& obj_manager = zelda3::CustomObjectManager::Get();
+
+  const auto runtime_ids =
+      zelda3::CustomObjectManager::RuntimeObjectIds(/*include_prison=*/true);
+  if (runtime_ids.empty()) {
+    return;
+  }
+  bool valid_family = false;
+  for (int id : runtime_ids) {
+    if (custom_asset_family_id_ == id) {
+      valid_family = true;
+      break;
+    }
+  }
+  if (!valid_family) {
+    custom_asset_family_id_ = runtime_ids.front();
+    custom_asset_subtype_ = 0;
+  }
+  const int subtype_count =
+      std::min(obj_manager.GetSubtypeCount(custom_asset_family_id_),
+               kPersistedCustomSubtypeSlots);
+  if (subtype_count <= 0) {
+    return;
+  }
+  if (custom_asset_subtype_ < 0 || custom_asset_subtype_ >= subtype_count) {
+    custom_asset_subtype_ = 0;
+  }
+
+  const std::string selected_name = GetDungeonCustomObjectSlotName(
+      custom_asset_family_id_, custom_asset_subtype_);
+  const auto selected_binding_or = obj_manager.ResolveSlotBinding(
+      custom_asset_family_id_, custom_asset_subtype_);
+  const std::string selected_filename =
+      selected_binding_or.ok() ? selected_binding_or->filename : "";
+  const absl::Status selected_asset_status = GetCustomObjectAssetStatus(
+      custom_asset_family_id_, custom_asset_subtype_);
+  const bool selected_asset_ready = selected_asset_status.ok();
+
+  ImGui::Separator();
+  const float preview_dim = gui::ScaledPx(48.0f);
+  const ImVec2 preview_min = ImGui::GetCursorScreenPos();
+  ImGui::InvisibleButton("##custom_asset_preview",
+                         ImVec2(preview_dim, preview_dim));
+  gui::AutoRegisterLastItem("custom", "custom_asset_preview",
+                            selected_name.c_str());
+  const ImVec2 preview_max(preview_min.x + preview_dim,
+                           preview_min.y + preview_dim);
+  ImDrawList* draw_list = ImGui::GetWindowDrawList();
+  draw_list->AddRectFilled(
+      preview_min, preview_max,
+      ImGui::GetColorU32(WithAlpha(theme.agent.panel_bg_darker, 0.85f)), 2.0f);
+  const float pad = 3.0f;
+  const ImVec2 inner_pos(preview_min.x + pad, preview_min.y + pad);
+  const ImVec2 inner_size(std::max(1.0f, preview_dim - pad * 2.0f),
+                          std::max(1.0f, preview_dim - pad * 2.0f));
+  bool rendered = false;
+  if (enable_object_previews_) {
+    auto preview_obj = MakePreviewObject(custom_asset_family_id_);
+    preview_obj.size_ = zelda3::CanonicalRoomObjectSize(
+        custom_asset_family_id_, static_cast<uint8_t>(custom_asset_subtype_));
+    rendered = DrawObjectPreview(preview_obj, inner_pos, inner_size);
+  }
+  if (!rendered) {
+    const std::string sub_text = absl::StrFormat("%02X", custom_asset_subtype_);
+    DrawFallbackPreviewTile(draw_list, inner_pos, inner_size,
+                            selected_asset_ready ? theme.agent.status_success
+                                                 : theme.agent.status_error,
+                            sub_text.c_str());
+  }
+  draw_list->AddRect(preview_min, preview_max,
+                     ImGui::GetColorU32(theme.agent.panel_border), 2.0f);
+
+  ImGui::SameLine();
+  ImGui::BeginGroup();
+  ImGui::TextColored(theme.selection_primary, "0x%02X:%02X  %s",
+                     custom_asset_family_id_, custom_asset_subtype_,
+                     selected_name.c_str());
+  ImGui::TextDisabled("%s", selected_filename.empty()
+                                ? "(unmapped)"
+                                : selected_filename.c_str());
+  if (selected_asset_ready) {
+    ImGui::TextColored(theme.agent.status_success, ICON_MD_CHECK_CIRCLE " %s",
+                       tr("Asset ready"));
+  } else {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR " %s",
+                       std::string(selected_asset_status.message()).c_str());
+  }
+  ImGui::EndGroup();
+
+  const bool has_room_context =
+      rooms_ != nullptr && rooms_->GetIfLoaded(current_room_id_) != nullptr;
+#if defined(__EMSCRIPTEN__)
+  constexpr bool kCanPublishCustomAssets = false;
+#else
+  constexpr bool kCanPublishCustomAssets = true;
+#endif
+  const bool can_edit = selected_asset_ready && has_room_context &&
+                        tile_editor_panel_ != nullptr &&
+                        kCanPublishCustomAssets;
+  const bool can_use_in_room = selected_asset_ready && has_room_context;
+
+  if (ImGui::BeginTable(
+          "##WorkbenchCustomAssetActions", 2,
+          ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
+    ImGui::TableNextColumn();
+    {
+      gui::DisabledScope disabled(!can_edit);
+      if (ImGui::SmallButton(ICON_MD_EDIT " Edit Tile Layout")) {
+        const absl::Status status = OpenExistingCustomObjectEditor(
+            static_cast<int16_t>(custom_asset_family_id_),
+            custom_asset_subtype_, current_room_id_);
+        if (status.ok()) {
+          custom_object_action_error_.clear();
+        } else {
+          custom_object_action_error_ = std::string(status.message());
+        }
+      }
+      gui::AutoRegisterLastItem("button", "edit_custom_object_tiles",
+                                "Edit selected custom object tiles");
+    }
+    if (!kCanPublishCustomAssets &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s", tr("Custom asset publishing is desktop-only until browser "
+                   "persistence can be verified."));
+    }
+
+    ImGui::TableNextColumn();
+    {
+      gui::DisabledScope disabled(!can_use_in_room);
+      if (ImGui::SmallButton(ICON_MD_ADD " Place in Room")) {
+        SelectObject(custom_asset_family_id_, custom_asset_subtype_);
+        custom_object_action_error_.clear();
+      }
+      gui::AutoRegisterLastItem("button", "place_custom_object",
+                                "Place selected custom object in room");
+    }
+    ImGui::EndTable();
+  }
+
+  if (IsMinecartGraphicsRuntimeSlot(custom_asset_family_id_,
+                                    custom_asset_subtype_) &&
+      open_minecart_editor_window_callback_) {
+    if (ImGui::SmallButton(ICON_MD_TRAIN " Minecart Routes & Collision")) {
+      if (open_minecart_editor_window_callback_()) {
+        custom_object_action_error_.clear();
+      } else {
+        custom_object_action_error_ =
+            "Minecart Tracks window is unavailable in this session";
+      }
+    }
+    gui::AutoRegisterLastItem("button", "minecart_routes_collision",
+                              "Open Minecart Tracks editor");
+  }
+  ImGui::Separator();
+}
+
 void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   auto& obj_manager = zelda3::CustomObjectManager::Get();
@@ -2344,7 +2561,7 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
   {
     const ImGuiStyle& style = ImGui::GetStyle();
     const float item_spacing = std::max(2.0f, style.ItemSpacing.x * 0.5f);
-    const auto grid_layout = ResolveDungeonObjectSelectorGridLayout(
+    const auto grid_layout = ResolveObjectPreviewGrid(
         ImGui::GetContentRegionAvail().x,
         GetObjectGridItemSize(object_grid_density_), item_spacing);
     const int columns = grid_layout.columns;
@@ -2381,7 +2598,9 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
                                  custom_asset_subtype_ == subtype;
         ImVec2 button_size(item_size, item_size);
 
-        if (ImGui::Selectable("", is_selected, 0, button_size)) {
+        if (ImGui::Selectable("", is_selected,
+                              ImGuiSelectableFlags_NoPadWithHalfSpacing,
+                              button_size)) {
           custom_asset_family_id_ = obj_id;
           custom_asset_subtype_ = subtype;
           custom_object_action_error_.clear();

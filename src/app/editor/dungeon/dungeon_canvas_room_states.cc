@@ -9,6 +9,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
+#include "app/editor/dungeon/inspectors/minecart_ride_gestures.h"
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/resource/bitmap_texture_queue.h"
@@ -156,6 +157,7 @@ void DungeonCanvasViewer::SelectRoomState(int room_id,
   object_interaction_.ClearSelection();
   object_interaction_.entity_coordinator().ClearAllEntitySelections();
   CancelMinecartGesture();
+  CancelRideTool(minecart_ride_state_);
   crumble_floor_view_.Stop();
   if (minecart_track_panel_) {
     minecart_track_panel_->set_canvas_editing(false);

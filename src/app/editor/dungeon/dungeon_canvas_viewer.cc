@@ -1,4 +1,6 @@
 #include "dungeon_canvas_viewer.h"
+#include "app/editor/dungeon/dungeon_art_picker.h"
+#include "app/editor/dungeon/inspectors/minecart_ride_gestures.h"
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 
 #include <algorithm>
@@ -200,18 +202,28 @@ void DungeonCanvasViewer::RecordVisitedRoom(int room_id) {
 
 void DungeonCanvasViewer::SetProject(const project::YazeProject* project) {
   if (project_ != project) {
+    CancelRoomPalettePreview();
+    project_ = project;
     mechanic_collision_.Reset();
     d4_water_preview_ = {};
+    object_interaction_.entity_coordinator().sprite_handler().show_guard_sight =
+        false;
     crumble_floor_view_.Reset();
     room_state_preview_.Reset();
     preview_composite_output_.Retire();
     InvalidateExternalSpriteResources();
   }
-  project_ = project;
   ApplyTrackCollisionConfig();
 }
 
 void DungeonCanvasViewer::InvalidateExternalSpriteResources() {
+  guard_view_.Bind(project_);
+  auto& handler = object_interaction_.entity_coordinator().sprite_handler();
+  handler.SetGuardEditing(guard_view_.tagged());
+  if (!guard_view_.sight_supported()) {
+    handler.show_guard_sight = false;
+    handler.guard_phase = castle_guard::Phase::kStart;
+  }
   sprite_preview_resources_.SetContext({}, {}, {});
   sprite_preview_cache_.Clear();
   item_preview_cache_.Clear();
@@ -571,6 +583,7 @@ void DungeonCanvasViewer::RefreshRomBackedState(Rom* rom,
   // Refresh can replace Room values in place while all backing pointers stay
   // identical. Discard presentation stamps before those replacements occur.
   CancelMinecartGesture();
+  minecart_ride_state_ = {};
   ResetRoomCompositeOutputs();
   connection_editor_state_ = {};
   room_transfer_state_ = {};
@@ -630,6 +643,13 @@ void DungeonCanvasViewer::PruneConnectedRoomCompositeOutputs() {
 }
 
 void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
+  if (current_room_id_ != room_id)
+    CancelRoomRailGestures(minecart_ride_state_);
+  if (room_palette_preview_.popup_id &&
+      (room_palette_preview_.room_id != room_id ||
+       room_palette_preview_.last_frame + 1 < ImGui::GetFrameCount())) {
+    CancelRoomPalettePreview();
+  }
   current_room_id_ = room_id;
   if (!ValidateRoomCanvasRequest(room_id)) {
     return;
@@ -646,6 +666,7 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
   if (header_visible_ && minecart_track_panel_ && object_interaction_enabled_) {
     bool tracks = minecart_track_panel_->canvas_editing();
     if (ImGui::Checkbox("Tracks##canvas_tracks", &tracks)) {
+      CancelRideTool(minecart_ride_state_);
       object_interaction_.HandleMouseRelease();
       object_interaction_.CancelPlacement();
       object_interaction_.mode_manager().CancelCurrentMode();
@@ -671,6 +692,7 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
     const bool was_rehearsing = crumble_floor_view_.rehearsing();
     crumble_floor_view_.DrawControls(object_interaction_enabled_);
     if (!was_rehearsing && crumble_floor_view_.rehearsing()) {
+      CancelRideTool(minecart_ride_state_);
       annotation_tool_.Stop();
       object_interaction_.HandleMouseRelease();
       object_interaction_.CancelPlacement();
@@ -692,6 +714,63 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
   // edit menu and tools stay off the canvas until the saved room is back.
   const bool previewing_state =
       active_room != nullptr && IsPreviewingRoomState(room_id);
+  if (active_room && !previewing_state && object_interaction_enabled_ &&
+      !crumble_floor_view_.rehearsing()) {
+    // This is also reachable from the headerless main workbench. The modal
+    // owns its own click surface and never sends pointer events to room tools.
+    auto* base = PrepareRoomCompositeBitmap(room_id);
+    const bool ready = base && base->texture() && base->width() == 512 &&
+                       base->height() == 512 && base->data() && base->size();
+    ImGui::PushID(this);
+    constexpr auto title = "Dungeon Plan Art";
+    ImGui::BeginDisabled(!ready);
+    if (ImGui::SmallButton("Plan Art")) {
+      CancelRoomEditGesturesForTool();
+      ImGui::OpenPopup(title);
+    }
+    gui::AutoRegisterLastItem("button", "Plan dungeon art");
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Preview Minish Cap art over this room");
+    if (ImGui::IsPopupOpen(title)) {
+      auto size = ImGui::GetMainViewport()->WorkSize;
+      ImGui::SetNextWindowSize(
+          {std::min(1080.f, size.x * .92f), std::min(820.f, size.y * .92f)},
+          ImGuiCond_Appearing);
+      if (ImGui::BeginPopupModal(title, nullptr,
+                                 ImGuiWindowFlags_NoSavedSettings)) {
+        if (ready) {
+          auto before = dungeon_art::RoomDigest(*base, active_room->blockset(),
+                                                active_room->palette(),
+                                                current_palette_id_);
+          if (!art_picker_) {
+            art_picker_ = std::make_shared<dungeon_art::Picker>();
+            art_picker_->Open(project_, rom_, room_id, before);
+          }
+          if (art_picker_->room == room_id && art_picker_->owner == rom_ &&
+              art_picker_->project_file ==
+                  (project_ ? project_->filepath : "") &&
+              (!project_ || project_->filepath.empty() ||
+               art_picker_->queue == core::ProposalQueueDirectory(*project_))) {
+            art_picker_->Draw(*base, before);
+          } else {
+            ImGui::TextUnformatted(
+                "Room or project changed. Return to the original session to "
+                "continue.");
+            if (ImGui::Button("Discard and close"))
+              ImGui::CloseCurrentPopup();
+          }
+        } else {
+          ImGui::TextUnformatted("Waiting for the room preview.");
+          if (ImGui::Button("Discard and close"))
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+      }
+    } else
+      art_picker_.reset();
+    ImGui::PopID();
+  }
   if (previewing_state) {
     canvas_.ClearContextMenuItems();
     gui::CanvasMenuItem back_item(
@@ -741,6 +820,7 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
     DrawRoomCanvasContent(canvas_rt, *active_room, room_id);
     DrawRoomCanvasOverlays(canvas_rt, *active_room, room_id);
     DrawChangePingOverlay(canvas_rt, *active_room);
+    DrawGuardDeleteHold(canvas_rt, room_id);
   }
 
   DrawCoordinateOverlayHud(room_id);
@@ -762,6 +842,7 @@ void DungeonCanvasViewer::UpdateRoomCanvasShortcutFocus(bool hovered,
 }
 
 void DungeonCanvasViewer::CancelRoomEditGesturesForTool() {
+  CancelRideTool(minecart_ride_state_);
   object_interaction_.HandleMouseRelease();
   object_interaction_.CancelPlacement();
   object_interaction_.mode_manager().CancelCurrentMode();
@@ -795,6 +876,54 @@ bool DungeonCanvasViewer::HasRoomCanvasShortcutFocusForFrame(
          !IsPreviewingRoomState(current_room_id_) &&
          !annotation_tool_.active() && room_canvas_shortcut_focus_ &&
          room_canvas_last_draw_frame_ == frame_index;
+}
+
+// Confirmation for a Castle guard delete held by the coordinator. It lives on
+// the canvas so Delete key, context menu and inspector deletes are confirmable
+// with the Sprites panel closed. Cancel and Confirm both consume the hold.
+void DungeonCanvasViewer::DrawGuardDeleteHold(
+    const gui::CanvasRuntime& canvas_rt, int room_id) {
+  auto& coordinator = object_interaction_.entity_coordinator();
+  const auto& hold = coordinator.guard_delete_hold();
+  if (!hold || !ImGui::GetCurrentContext()) {
+    return;
+  }
+  if (hold->plan.room_id != room_id) {
+    coordinator.CancelGuardDelete();  // never offer another room's delete
+    return;
+  }
+  const std::vector<std::string> lines = hold->lines;  // Confirm resets hold
+  const float wrap = std::clamp(canvas_rt.canvas_sz.x - 48.0f, 160.0f, 420.0f);
+  ImGui::SetNextWindowPos(
+      ImVec2(canvas_rt.canvas_p0.x + 12.0f, canvas_rt.canvas_p0.y + 12.0f),
+      ImGuiCond_Always);
+  constexpr ImGuiWindowFlags kFlags =
+      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+      ImGuiWindowFlags_NoNav;
+  ImGui::PushID(this);
+  if (ImGui::Begin("##GuardDeleteHold", nullptr, kFlags)) {
+    ImGui::PushTextWrapPos(wrap);
+    ImGui::TextWrapped(ICON_MD_WARNING " Deleting changes Castle guard jobs:");
+    for (const auto& line : lines) {
+      ImGui::Bullet();
+      ImGui::TextWrapped("%s", line.c_str());
+    }
+    ImGui::PopTextWrapPos();
+    const bool can_commit = IsObjectInteractionEnabled() && !header_read_only();
+    ImGui::BeginDisabled(!can_commit);
+    const bool confirmed = ImGui::SmallButton("Delete anyway");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    const bool canceled = ImGui::SmallButton("Cancel");
+    if (confirmed) {
+      (void)coordinator.ConfirmGuardDelete();  // errors reach the status toast
+    } else if (canceled) {
+      coordinator.CancelGuardDelete();
+    }
+  }
+  ImGui::End();
+  ImGui::PopID();
 }
 
 void DungeonCanvasViewer::DrawChangePingOverlay(

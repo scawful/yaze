@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
+#include "app/editor/overworld/entity/entity_visibility.h"
 #include "app/editor/overworld/ui/ui_constants.h"
 #include "app/gui/core/icons.h"
 #include "imgui/imgui.h"
@@ -87,6 +88,9 @@ class OverworldToolbar {
   std::function<bool()> is_grid_visible;
   std::function<void()> on_toggle_entities;
   std::function<bool()> are_entities_visible;
+  std::function<OverworldEntityVisibility()> get_entity_visibility;
+  std::function<void(OverworldEntityVisibility)> on_set_entity_visibility;
+  std::function<void()> on_show_all_entities;
   std::function<void()> on_toggle_flight_paths;
   std::function<bool()> is_flight_paths_visible;
   std::function<void()> on_toggle_fly_locations;
@@ -138,6 +142,7 @@ class OverworldToolbar {
   std::string WithHint(const char* text, const char* shortcut_name) const;
 
   void DrawViewControls(bool in_menu);
+  void DrawEntityVisibilityControls(bool in_menu);
   void DrawZoomReadoutButton();
   void DrawUnifiedWorldVisibility(bool in_menu);
 };

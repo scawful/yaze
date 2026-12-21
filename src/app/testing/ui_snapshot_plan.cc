@@ -126,12 +126,73 @@ absl::StatusOr<UiSnapshotStep> ParseStep(const json& step, size_t index) {
     if (!ref.ok())
       return ref.status();
     out.ref = *ref;
+  } else if (what == "pointer") {
+    out.kind = UiSnapshotStep::Kind::kPointer;
+    auto name = RequiredString(step, index, "name");
+    if (!name.ok())
+      return name.status();
+    if (*name != "down" && *name != "up" && *name != "move" &&
+        *name != "verified_stamp" && *name != "click" &&
+        *name != "right_click" && *name != "double_click" &&
+        *name != "wheel_up" && *name != "wheel_down")
+      return StepError(index, "unknown pointer action");
+    out.name = *name;
+    if (step.contains("room")) {
+      auto room = RequiredInt(step, index, "room", 0, 0x3ff);
+      if (!room.ok())
+        return room.status();
+      out.room = *room;
+    }
+    if (*name == "verified_stamp" && !step.contains("map"))
+      return StepError(index, "verified_stamp requires an overworld map");
+    if (step.contains("map")) {
+      if (out.room >= 0 ||
+          (*name != "move" && *name != "click" && *name != "right_click" &&
+           *name != "verified_stamp"))
+        return StepError(index,
+                         "map pointers require a move or click without a room");
+      auto map = RequiredInt(step, index, "map", 0, 0xbf);
+      if (!map.ok())
+        return map.status();
+      out.map = *map;
+    }
+    if (step.contains("source")) {
+      if (!step.at("source").is_boolean() || out.room >= 0 || out.map >= 0)
+        return StepError(index,
+                         "source must be a boolean without a room or map");
+      out.source = step.at("source").get<bool>();
+    }
+    const int limit =
+        out.source ? 7 : (out.room >= 0 || out.map >= 0 ? 511 : 8191);
+    auto x = RequiredInt(step, index, "x", 0, limit);
+    auto y = RequiredInt(step, index, "y", 0, limit);
+    if (!x.ok())
+      return x.status();
+    if (!y.ok())
+      return y.status();
+    out.x = *x;
+    out.y = *y;
+  } else if (what == "shortcut") {
+    out.kind = UiSnapshotStep::Kind::kShortcut;
+    auto name = RequiredString(step, index, "name");
+    if (!name.ok())
+      return name.status();
+    if (*name != "undo" && *name != "redo" && *name != "save" &&
+        *name != "escape" && *name != "space_down" && *name != "space_up")
+      return StepError(index, "unknown snapshot shortcut");
+    out.name = *name;
   } else if (what == "panel") {
     out.kind = UiSnapshotStep::Kind::kPanel;
     auto id = RequiredString(step, index, "id");
     if (!id.ok())
       return id.status();
     out.panel = *id;
+    for (auto key : {"floating", "pinned"}) {
+      if (step.contains(key) && !step.at(key).is_boolean())
+        return StepError(index, "floating and pinned must be booleans");
+    }
+    out.floating = step.value("floating", false);
+    out.pinned = step.value("pinned", false);
   } else if (what == "layout_preset") {
     out.kind = UiSnapshotStep::Kind::kLayoutPreset;
     auto name = RequiredString(step, index, "name");
@@ -144,6 +205,37 @@ absl::StatusOr<UiSnapshotStep> ParseStep(const json& step, size_t index) {
     if (!id.ok())
       return id.status();
     out.sheet = *id;
+  } else if (what == "graphics_baseline") {
+    out.kind = UiSnapshotStep::Kind::kGraphicsBaseline;
+  } else if (what == "tile16") {
+    out.kind = UiSnapshotStep::Kind::kTile16;
+    auto id = RequiredInt(step, index, "id", 0, 0xffff);
+    if (!id.ok())
+      return id.status();
+    out.tile16 = *id;
+    if (step.contains("quadrant")) {
+      auto q = RequiredInt(step, index, "quadrant", 1, 4);
+      if (!q.ok())
+        return q.status();
+      out.quadrant = *q;
+    }
+  } else if (what == "map") {
+    out.kind = UiSnapshotStep::Kind::kMap;
+    auto id = RequiredInt(step, index, "id", 0, 0xbf);
+    if (!id.ok())
+      return id.status();
+    out.map = *id;
+    out.x = out.y = -1;
+    if (step.contains("tile_x") || step.contains("tile_y")) {
+      auto x = RequiredInt(step, index, "tile_x", 0, 31);
+      auto y = RequiredInt(step, index, "tile_y", 0, 31);
+      if (!x.ok())
+        return x.status();
+      if (!y.ok())
+        return y.status();
+      out.x = *x;
+      out.y = *y;
+    }
   } else if (what == "room") {
     out.kind = UiSnapshotStep::Kind::kRoom;
     auto id = RequiredInt(step, index, "id", 0, 0x3FF);
@@ -231,10 +323,44 @@ absl::StatusOr<UiSnapshotPlan> ParseUiSnapshotPlan(const std::string& text) {
         "UI snapshot plan needs a non-empty steps array");
   }
   std::set<std::string> captures;
+  bool pointer_down = false;
+  bool space_down = false;
+  bool graphics_baseline = false;
   for (size_t i = 0; i < steps->size(); ++i) {
     auto step = ParseStep((*steps)[i], i);
     if (!step.ok()) {
       return step.status();
+    }
+    if (step->kind == UiSnapshotStep::Kind::kGraphicsBaseline) {
+      if (graphics_baseline)
+        return StepError(i, "only one graphics baseline per plan");
+      graphics_baseline = true;
+    }
+    if (step->kind == UiSnapshotStep::Kind::kShortcut &&
+        (step->name == "space_down" || step->name == "space_up")) {
+      if ((step->name == "space_down") == space_down)
+        return StepError(i, "unbalanced Space key");
+      space_down = !space_down;
+    } else if (space_down && step->kind != UiSnapshotStep::Kind::kCapture &&
+               step->kind != UiSnapshotStep::Kind::kWaitFrames &&
+               !(step->kind == UiSnapshotStep::Kind::kPointer &&
+                 step->name == "move")) {
+      return StepError(i, "release Space before editing");
+    }
+    if (step->kind == UiSnapshotStep::Kind::kPointer) {
+      if ((step->name == "up" && !pointer_down) ||
+          (pointer_down &&
+           (step->name == "click" || step->name == "right_click" ||
+            step->name == "double_click" || step->name == "verified_stamp" ||
+            step->name == "down")))
+        return StepError(i, "unbalanced pointer action");
+      if (step->name == "down")
+        pointer_down = true;
+      if (step->name == "up")
+        pointer_down = false;
+    } else if (pointer_down && step->kind != UiSnapshotStep::Kind::kCapture &&
+               step->kind != UiSnapshotStep::Kind::kWaitFrames) {
+      return StepError(i, "release the pointer before changing view");
     }
     if (step->kind == UiSnapshotStep::Kind::kCapture &&
         !captures.insert(step->name).second) {
@@ -242,6 +368,10 @@ absl::StatusOr<UiSnapshotPlan> ParseUiSnapshotPlan(const std::string& text) {
     }
     plan.steps.push_back(std::move(*step));
   }
+  if (pointer_down)
+    return absl::InvalidArgumentError("UI snapshot plan leaves a drag open");
+  if (space_down)
+    return absl::InvalidArgumentError("UI snapshot plan leaves Space held");
   if (captures.empty()) {
     return absl::InvalidArgumentError("UI snapshot plan has no capture step");
   }

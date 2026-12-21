@@ -181,6 +181,9 @@ inline QuadrantCompare CompareResolved(
           "%s source differs: donor %s vs destination %s. Different sources "
           "need an explicit reviewed equivalence even if pixels look alike.",
           kCorner[q], DescribeQuadrant(qa), DescribeQuadrant(qb));
+    } else if (qa.priority != qb.priority) {
+      why = absl::StrFormat(
+          "%s priority differs between source and destination", kCorner[q]);
     } else if (qa.drawn_palette != qb.drawn_palette || qa.flip_x != qb.flip_x ||
                qa.flip_y != qb.flip_y ||
                qa.high_palette_half != qb.high_palette_half) {
@@ -381,6 +384,42 @@ inline Check CheckFormation(const zelda3::Overworld& overworld,
     out.cells.push_back(std::move(cell));
   }
   return out;
+}
+
+// One-line, read-only verdict of an existing Check for always-visible UI. It
+// only words the result (placeable() stays the sole gate) and, when the fit
+// fails, names the first conflicting cell and the next action.
+struct FitSummary {
+  bool fits = false;
+  std::string text;
+};
+
+inline FitSummary SummarizeFit(const Check& c) {
+  FitSummary s;
+  if (!c.ok) {
+    s.text = c.error;
+    return s;
+  }
+  if (c.placeable()) {
+    s.fits = true;
+    s.text = absl::StrFormat("Fits $%02X: all %d cells verified.",
+                             c.dest_screen, c.verified);
+    return s;
+  }
+  if (c.first_failure < 0 ||
+      c.first_failure >= static_cast<int>(c.cells.size())) {
+    s.text = "Nothing to place: no opaque Tile16 cell was verified.";
+    return s;
+  }
+  const auto& f = c.cells[c.first_failure];
+  s.text = absl::StrFormat(
+      "Does not fit $%02X: %d blocked, %d unresolved. First: cell (%d,%d) "
+      "Tile16 $%03X: %s %s",
+      c.dest_screen, c.blocked, c.unresolved, f.dx, f.dy, f.tile16, f.reason,
+      c.unresolved > 0
+          ? "Use Build donor + destination (Details > Pattern Book)."
+          : "Pick another destination or paint it manually.");
+  return s;
 }
 
 }  // namespace yaze::editor::formation

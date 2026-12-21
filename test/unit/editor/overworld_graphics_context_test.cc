@@ -589,6 +589,20 @@ TEST(OverworldGraphicsContextUiTest,
   // slot 5).
   ASSERT_TRUE(editor.StepFilteredTile16(-1).ok());
   EXPECT_EQ(selected_tile, 5);
+
+  // The N shortcut must stay inside the Abyss list even when a lower ID
+  // has zero map uses. The candidate list alone cannot enable cloning.
+  snapshot.allocation_gate.restricted = true;
+  snapshot.allocation_gate.MarkInherited(1);
+  snapshot.allocation_gate.MarkInherited(4);
+  snapshot.allocation_gate.MarkInherited(6);
+  snapshot.allocation_gate.Block(Tile16AllocationSource::kFormations, 1);
+  editor.SetUsageFilter(Tile16UsageFilter::kAbyssCandidates);
+  ASSERT_TRUE(editor.SelectNextUnusedTile16().ok());
+  EXPECT_EQ(selected_tile, 4);
+  ASSERT_TRUE(editor.StepFilteredTile16(-1).ok());
+  EXPECT_EQ(selected_tile, 6);
+  EXPECT_FALSE(FindFirstUnusedTile16(snapshot, 0).has_value());
 }
 
 TEST_F(OverworldGraphicsContextTest,

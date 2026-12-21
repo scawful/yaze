@@ -12,6 +12,7 @@
 #include "absl/status/status.h"
 #include "app/editor/graphics/graphics_edit_context.h"
 #include "app/editor/graphics/graphics_editor_state.h"
+#include "app/editor/graphics/graphics_plane_check.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/graphics_undo_actions.h"
 #include "app/editor/registry/undo_manager.h"
@@ -49,6 +50,9 @@ absl::StatusOr<PixelIndexPlan> PlanCatalogObjectTransfer(
     const GraphicsEditorState& state, const CatalogAssetPreview& asset,
     const CatalogArtRect& crop) {
   const auto* store = ActiveSheetStore(state);
+  if (state.active_scratch_asset_id)
+    return absl::FailedPreconditionError(
+        "Return to the object's sheet before trying art.");
   if (!store || !state.source_context ||
       state.source_context->owner != state.game_data ||
       !state.source_context->resolve_live_source) {
@@ -117,6 +121,15 @@ absl::StatusOr<PixelIndexPlan> PlanCatalogObjectTransfer(
     const auto& target = source.targets[cell->target];
     const TileKey key{target.sheet_id, target.tile_index};
     const bool inside = cell->x < crop.width / 8 && cell->y < crop.height / 8;
+    // Preview characters use a project override, even if the underlying
+    // sheet and tile happen to be loaded and contain only low indices.
+    if (target.is_4bpp_preview) {
+      if (inside)
+        return absl::FailedPreconditionError(
+            "This crop targets a 4bpp project preview. Open that character "
+            "in Graphics to edit it without replacing the 3bpp sheet.");
+      continue;
+    }
     TilePixels desired;
     const auto before = store->Sheet(target.sheet_id);
     for (int y = 0; y < kTileSize; ++y) {
@@ -168,6 +181,28 @@ absl::StatusOr<PixelIndexPlan> PlanCatalogObjectTransfer(
                                    "Apply catalog art to object source");
 }
 
+absl::Status BindCatalogDestination(CatalogTileTransferPlan& plan,
+                                    const GraphicsEditorState& state) {
+  const auto sheet = plan.sheet_id;
+  const auto* store = ActiveSheetStore(state);
+  if (!store || state.active_scratch_asset_id ||
+      state.current_sheet_id != sheet || !store->HasSheet(sheet))
+    return absl::FailedPreconditionError("Select the destination sheet first.");
+  const auto visible = store->Sheet(sheet);
+  if (visible.size() != plan.before_pixels.size() ||
+      !std::equal(visible.begin(), visible.end(), plan.before_pixels.begin()))
+    return absl::FailedPreconditionError("Sheet changed. Preview again.");
+
+  std::optional<zelda3::GfxSheetWindowWorld> world;
+  if (CanEditOosgWorldSheet(state, sheet))
+    world = state.oosg_edit_world;
+  RETURN_IF_ERROR(CheckGraphicsPlane(state, sheet, world, true));
+  plan.destination_owner = state.game_data;
+  plan.destination_revision = store->Revision(sheet);
+  plan.destination_world = world;
+  return absl::OkStatus();
+}
+
 absl::Status ApplyCatalogTileTransfer(const CatalogTileTransferPlan& plan,
                                       GraphicsEditorState& state,
                                       UndoManager* undo_manager) {
@@ -175,6 +210,9 @@ absl::Status ApplyCatalogTileTransfer(const CatalogTileTransferPlan& plan,
     return absl::FailedPreconditionError(
         "Catalog transfer requires undo history");
   }
+  if (state.active_scratch_asset_id)
+    return absl::FailedPreconditionError(
+        "Select a sheet outside Scratch first.");
   if (!plan.destination_owner || plan.destination_owner != state.game_data ||
       state.current_sheet_id != plan.sheet_id || state.selection.is_floating) {
     return absl::FailedPreconditionError(
@@ -196,12 +234,19 @@ absl::Status ApplyCatalogTileTransfer(const CatalogTileTransferPlan& plan,
     return absl::FailedPreconditionError(
         "Catalog destination changed after preview; preview again");
   }
+  RETURN_IF_ERROR(
+      CheckGraphicsPlane(state, plan.sheet_id, plan.destination_world, true));
   auto diff = MakeSheetPixelDiff(plan.sheet_id, current, plan.after_pixels);
+  diff.world = plan.destination_world;
   if (diff.empty())
     return absl::OkStatus();
   auto action = std::make_unique<GraphicsPixelEditAction>(
       &state, std::move(diff), "Copy catalog tiles");
   RETURN_IF_ERROR(CommitSheetPixels(state, plan.sheet_id, plan.after_pixels));
+  if (plan.destination_world) {
+    SyncEditorSheetToOosgWindow(state, plan.sheet_id, *plan.destination_world);
+    state.oosg_modified_worlds[plan.sheet_id].insert(*plan.destination_world);
+  }
   undo_manager->Push(std::move(action));
   return absl::OkStatus();
 }

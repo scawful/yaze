@@ -1,4 +1,5 @@
 #include "app/editor/overworld/ui/tiles/scratch_space.h"
+#include "app/editor/overworld/scratch_variant.h"
 #include "app/editor/overworld/stamp_arming.h"
 
 #include <algorithm>
@@ -239,6 +240,17 @@ struct OverworldScratchUiState {
   uint64_t synced_page_id = 0;
   uint64_t selected_pattern_id = 0;
   std::array<char, 128> pattern_name{};
+  std::array<char, 129> region_name{};
+  uint64_t pick_page = 0;
+  uint64_t pick_revision = 0;
+  int pick_map = -1;
+  ImVec2 pick_origin{};
+  float pick_scale = 0.0f;
+  decltype(ScratchPage::tile_data) pick_tiles{};
+  int pick_width = 0, pick_height = 0, pick_frame = -1;
+  uint64_t region_page = 0;
+  int region_x = 0, region_y = 0, region_width = 0, region_height = 0;
+  std::vector<int> region_tiles;
   int pattern_role_idx = 0;
   std::array<char, 256> pattern_tags{};
   std::array<char, 512> pattern_notes{};
@@ -278,9 +290,55 @@ struct OverworldScratchUiState {
   int formation_cached_dest = -2;
   std::vector<int> formation_cached_tiles;
   std::optional<formation::Check> formation_check;
+  // Last always-visible fit verdict (also sizes the footer next frame).
+  std::string formation_fit_line;
+  bool formation_fit_ok = false;
   // Which page/pattern the active quick-stamp brush came from (stale guard).
+  bool use_destination = true;
   StampArmOwner stamp_owner;
   zelda3::TileBrush stamp_brush;
+  uint64_t stamp_selection_id = 0;
+  void RememberStamp(const OverworldEditor& editor, uint64_t page,
+                     uint64_t pattern, const zelda3::TileBrush& brush,
+                     int checked_source = -1) {
+    const auto* paint = editor.tile_painting();
+    stamp_selection_id = paint ? paint->selection_id() : 0;
+    if (stamp_selection_id == 0) {
+      stamp_owner.Clear();
+      stamp_brush = {};
+      return;
+    }
+    stamp_owner.Arm(page, pattern, checked_source);
+    stamp_brush = brush;
+  }
+  bool OwnsSelection(const OverworldEditor& editor) const {
+    const auto* paint = editor.tile_painting();
+    return stamp_owner.armed() && paint && stamp_selection_id != 0 &&
+           stamp_selection_id == paint->selection_id();
+  }
+  void ReviewStamp(OverworldEditor& editor, const zelda3::ScratchPage* page,
+                   bool& selecting, bool painting) {
+    if (!stamp_owner.armed())
+      return;
+    using Action = StampArmOwner::Action;
+    const auto decision = stamp_owner.Review(
+        page, stamp_brush,
+        OwnsSelection(editor) ? editor.selection_brush() : nullptr,
+        editor.verified_formation_active());
+    if (decision == Action::kKeep)
+      return;
+    if (decision == Action::kDisarm) {
+      editor.ClearSelectionBrush();
+      if (painting)
+        editor.SetEditingMode(EditingMode::MOUSE);
+      selecting = false;
+    }
+    stamp_owner.Clear();
+    stamp_brush = {};
+    formation_check.reset();
+    formation_fit_line.clear();
+    formation_fit_ok = false;
+  }
   bool MatchesStamp(const zelda3::TileBrush* brush) const {
     return brush != nullptr && brush->width == stamp_brush.width &&
            brush->height == stamp_brush.height &&
@@ -973,6 +1031,8 @@ absl::Status OverworldEditor::LoadScratchPad() {
   scratch_edit_before_.reset();
 
   auto& ui = ScratchUiStateFor(this);
+  ui.ReviewStamp(*this, nullptr, scratch_select_active_,
+                 current_mode != EditingMode::MOUSE);
   ui = OverworldScratchUiState{};
   ui.was_initialized = true;
   LoadPrefsIntoState(ui, scratch_path_);
@@ -1014,6 +1074,9 @@ void OverworldEditor::FinishScratchEdit(const std::string& description) {
     return;
   }
   if (!(*scratch_edit_before_ == scratch_workspace_.state())) {
+    ScratchUiStateFor(this).ReviewStamp(*this, &scratch_workspace_.current(),
+                                        scratch_select_active_,
+                                        current_mode != EditingMode::MOUSE);
     MarkScratchSpaceDirty();
     undo_manager_.Push(std::make_unique<ScratchWorkspaceUndoAction>(
         std::move(*scratch_edit_before_), scratch_workspace_.state(),
@@ -1042,6 +1105,8 @@ absl::Status OverworldEditor::RebuildScratchBitmapFromTileData() {
   const int height = page.height * 16;
 
   auto& ui = ScratchUiStateFor(this);
+  ui.ReviewStamp(*this, &page, scratch_select_active_,
+                 current_mode != EditingMode::MOUSE);
   int render_map_id = current_map_;
   const zelda3::OverworldMap* preview_map = ResolveScratchPreviewMap(
       page, overworld_, current_map_, IsProjectTerrainMap(current_map_),
@@ -1136,6 +1201,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     TextDisabled("%s", tr("Lyra preview: scratch editing unavailable"));
     return absl::OkStatus();
   }
+  if (DrawScratchCatalog())
+    return absl::OkStatus();
   if (!scratch_load_status_.ok()) {
     TextWrapped("Scratch workspace retained on disk: %s",
                 std::string(scratch_load_status_.message()).c_str());
@@ -1173,13 +1240,19 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   };
 
   // Escape cancels inline rename or clears active scratch selection/brush.
-  if (IsKeyPressed(ImGuiKey_Escape)) {
+  if ((scratch_selecting_ ||
+       IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) &&
+      IsKeyPressed(ImGuiKey_Escape)) {
+    scratch_selecting_ = false;
+    ui.region_page = 0;
     if (ui.renaming_page_id != 0) {
       ui.renaming_page_id = 0;
       ui.focus_rename_input = false;
     } else if (scratch_select_active_ || selection_brush() != nullptr) {
       scratch_select_active_ = false;
       ClearSelectionBrush();
+      ui.stamp_owner.Clear();
+      ui.stamp_brush = {};
     }
   }
 
@@ -1189,6 +1262,62 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   // or erase elements of `pages` mid-frame.
   const auto current_page = [&]() -> const ScratchPage& {
     return scratch_workspace_.current();
+  };
+  const auto draw_destination_mode = [&](bool picker = false) {
+    if (!ScratchFamily(current_page()))
+      return;
+    // Check fit temporarily selects without arming. Preserve the user's
+    // normal click preference for both the strip and the compact picker.
+    bool matching = ui.use_destination && (picker || !ui.formation_dest_mode);
+    if (Checkbox("Match destination", &matching)) {
+      ui.use_destination = matching;
+      if (ui.OwnsSelection(*this)) {
+        ClearSelectionBrush();
+        SetEditingMode(EditingMode::MOUSE);
+        ui.stamp_owner.Clear();
+        ui.stamp_brush = {};
+      }
+      ui.formation_dest_mode = false;
+      ui.formation_check.reset();
+    }
+    gui::AutoRegisterLastItem("checkbox", "Match destination");
+    if (IsItemHovered())
+      SetTooltip(
+          "Use the named brush for the page under the cursor. "
+          "Turn off for manual painting.");
+    if (tile_painting_ && tile_painting_->destination_brush_active()) {
+      auto status = verified_formation_status();
+      TextWrapped("%s", status.empty()
+                            ? "Hover a destination to check the brush."
+                            : status.c_str());
+    }
+  };
+  const auto arm_destination = [&](const std::string& name, uint64_t pattern,
+                                   const TileBrush& brush) {
+    const auto& page = current_page();
+    const auto family = ScratchFamily(page);
+    if (!family || !ui.use_destination || !pattern)
+      return false;
+    ClearSelectionBrush();
+    ui.stamp_owner.Clear();
+    ui.stamp_brush = {};
+    std::string error;
+    if (family->empty() || !page.lock_preview_map || page.source_map < 0 ||
+        page.HasPreviewOverrides() ||
+        !SetVerifiedFormationBrush(brush, page.source_map, -1, &error, *family,
+                                   name)) {
+      SetEditingMode(EditingMode::MOUSE);
+      report(absl::FailedPreconditionError(
+          error.empty()
+              ? "Check the variant family, locked source map and overrides."
+              : error));
+      return true;
+    }
+    ui.RememberStamp(*this, page.id, pattern, brush, page.source_map);
+    SetEditingMode(EditingMode::DRAW_TILE);
+    ui.status_notice.clear();
+    ui.status_notice_is_error = false;
+    return true;
   };
   const auto current_page_index = [&]() -> int {
     const uint64_t selected_id = scratch_workspace_.state().selected_id;
@@ -1210,8 +1339,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       return;
     }
     if (ui.stamp_owner.armed()) {
-      if (selection_brush() &&
-          selection_brush()->tile_ids == ui.stamp_brush.tile_ids) {
+      if (ui.OwnsSelection(*this)) {
         ClearSelectionBrush();
         SetEditingMode(EditingMode::MOUSE);
       }
@@ -1219,6 +1347,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       ui.stamp_brush = {};
     }
     FinishScratchEdit("Switch scratch layout");
+    ui.region_page = 0;
     scratch_workspace_.Select(pages[clamped].id);
     scratch_select_active_ = false;
     ui.renaming_page_id = 0;
@@ -1357,17 +1486,25 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         }
         EndCombo();
       }
-      if (const auto* active = selection_brush()) {
+      const bool matching =
+          tile_painting_ && tile_painting_->destination_brush_active();
+      if (matching) {
+        TextUnformatted("By page");
+      } else if (const auto* active = selection_brush()) {
         Text("Brush  %d x %d", active->width, active->height);
       } else {
         Text("Tile16  $%03X", current_tile16_);
       }
       SameLineIfFits(SmallButtonWidth("Capture"));
-      BeginDisabled(!selection_brush());
+      BeginDisabled(matching || !selection_brush() ||
+                    pages.size() >= ScratchWorkspace::kMaxPages);
       if (SmallButton("Capture"))
         report(SaveCurrentSelectionToScratch());
       gui::AutoRegisterLastItem("button", "CaptureMapToScratch");
       EndDisabled();
+      if (matching && IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        SetTooltip(
+            "Right-drag a map selection first. The brush varies by page.");
       if (scratch_space_dirty_) {
         SameLineIfFits(SmallButtonWidth("Save"));
         if (SmallButton("Save"))
@@ -1382,6 +1519,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       if (page.lock_preview_map && page.source_map >= 0)
         TextDisabled("Source $%02X   /   Map $%02X", page.source_map,
                      current_map_);
+      draw_destination_mode(/*picker=*/true);
       if (BeginChild("##BrushPicker", ImVec2(0, 0))) {
         const auto card = [&](const std::string& name, int x, int y,
                               TileBrush brush, uint64_t pattern) {
@@ -1440,19 +1578,30 @@ absl::Status OverworldEditor::DrawScratchSpace() {
           ui.selected_pattern_id = pattern;
           ui.formation_dest_mode = false;
           ui.formation_check.reset();
+          if (arm_destination(name, pattern, *valid))
+            return;
           tile_painting_->SetSelectionBrush(*valid);
-          ui.stamp_owner.Arm(page.id, pattern);
-          ui.stamp_brush = *valid;
+          if (pattern)
+            ui.RememberStamp(*this, page.id, pattern, *valid);
+          else {
+            ui.stamp_owner.Clear();
+            ui.stamp_brush = {};
+          }
           SetEditingMode(EditingMode::DRAW_TILE);
           report(absl::OkStatus());
           ui.status_notice.clear();
           ui.status_notice_is_error = false;
         };
-        if (page.patterns.empty()) {
-          if (page.in_use && page.AsBrush().valid())
-            card(page.name, 0, 0, page.AsBrush(), 0);
-          else
-            TextWrapped("Right-drag a rectangle on the map, then Capture.");
+        if (page.in_use && page.AsBrush().valid()) {
+          if (SmallButton("Name a region")) {
+            ui.edit_layout = true;
+            ui.region_page = 0;
+          }
+          gui::AutoRegisterLastItem("button", "Name a region");
+          if (page.patterns.empty())
+            TextWrapped("Right-drag over the tiles you want to reuse.");
+        } else if (page.patterns.empty()) {
+          TextWrapped("Right-drag a rectangle on the map, then Capture.");
         }
         for (const auto& pat : page.patterns) {
           gui::IdScope id(static_cast<int>(pat.id));
@@ -1461,6 +1610,13 @@ absl::Status OverworldEditor::DrawScratchSpace() {
             card(pat.name, plan.x, plan.y, plan.brush, pat.id);
           else
             TextWrapped("%s: %s", pat.name.c_str(), plan.error.c_str());
+        }
+        if (page.in_use && page.AsBrush().valid()) {
+          gui::IdScope whole("WholeScratchPage");
+          const bool manual = ui.use_destination && ScratchFamily(page);
+          card(manual ? "Whole page (manual)"
+                      : (page.patterns.empty() ? page.name : "Whole page"),
+               0, 0, page.AsBrush(), 0);
         }
       }
       EndChild();
@@ -1705,6 +1861,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
             begin_page_rename(p, false);
           }
         }
+        gui::AutoRegisterLastItem("selectable",
+                                  absl::StrCat("Scratch page ", p.name));
         const ImVec2 row_max = GetItemRectMax();
         const bool row_hovered = IsItemHovered(ImGuiHoveredFlags_DelayNormal);
 
@@ -2069,6 +2227,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       const int sh =
           static_cast<int>(scratch_select_max_.y - scratch_select_min_.y) + 1;
       tool_badge = absl::StrFormat("Sel %dx%d", sw, sh);
+    } else if (tile_painting_ && tile_painting_->destination_brush_active()) {
+      tool_badge = "By page";
     } else if (active_brush && active_brush->valid()) {
       tool_badge = absl::StrFormat("Brush %dx%d", active_brush->width,
                                    active_brush->height);
@@ -2088,8 +2248,9 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   {
     const auto* active_brush = selection_brush();
     const bool has_map_selection =
-        (active_brush && active_brush->valid()) ||
-        (tile_painting_ != nullptr && ow_map_canvas_.select_rect_active());
+        !(tile_painting_ && tile_painting_->destination_brush_active()) &&
+        ((active_brush && active_brush->valid()) ||
+         (tile_painting_ != nullptr && ow_map_canvas_.select_rect_active()));
     const bool can_capture =
         has_map_selection && pages.size() < ScratchWorkspace::kMaxPages;
     const bool can_push_brush = scratch_select_active_ || current_page().in_use;
@@ -2118,7 +2279,9 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                      : "Right-drag a selection on the Overworld map first"));
     }
 
-    const char* use_brush_lbl = "Use brush";
+    const char* use_brush_lbl =
+        ui.use_destination && ScratchFamily(current_page()) ? "Use raw brush"
+                                                            : "Use brush";
     SameLineIfFits(ButtonWidth(use_brush_lbl));
     {
       gui::DisabledScope disabled(!can_push_brush);
@@ -2272,8 +2435,29 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     if (page.patterns.empty())
       return line;
     const TileBrush* active = selection_brush();
-    if (ui.stamp_owner.armed() && !ui.stamp_owner.StaleFor(page.id) &&
-        ui.MatchesStamp(active)) {
+    if (active && verified_formation_active()) {
+      line.armed = true;
+      if (tile_painting_->destination_brush_active()) {
+        line.text = "Matching the destination page";
+        return line;
+      }
+      line.text = absl::StrFormat("Verified brush %dx%d", active->width,
+                                  active->height);
+      if (ui.stamp_owner.checked_source >= 0 && ui.OwnsSelection(*this) &&
+          !ui.stamp_owner.StaleFor(page.id) && ui.MatchesStamp(active)) {
+        for (const auto& pat : page.patterns) {
+          if (pat.id != ui.stamp_owner.pattern_id)
+            continue;
+          line.text = absl::StrFormat("Verified %s %dx%d for $%02X", pat.name,
+                                      active->width, active->height,
+                                      ui.formation_cached_dest);
+          break;
+        }
+      }
+      return line;
+    }
+    if (ui.stamp_owner.checked_source < 0 && ui.OwnsSelection(*this) &&
+        !ui.stamp_owner.StaleFor(page.id) && ui.MatchesStamp(active)) {
       for (const auto& pat : page.patterns) {
         if (pat.id != ui.stamp_owner.pattern_id)
           continue;
@@ -2287,16 +2471,40 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       }
     }
     if (!line.armed) {
-      line.text = "Brush: none armed. Click a stamp above to load it.";
+      if (active) {
+        line.text = absl::StrFormat("Manual brush %dx%d", active->width,
+                                    active->height);
+      } else {
+        line.text = ui.formation_dest_mode
+                        ? "Select a stamp to check its fit."
+                        : "Brush: none armed. Click a stamp above to load it.";
+      }
     }
     return line;
   };
-  // EndChild adds item spacing before the always-visible Details header.
-  float footer_h = GetFrameHeight() + GetStyle().ItemSpacing.y;
+  // The collapsed "Details & Slot Setup" header is always submitted below the
+  // scroll child, and EndChild advances the cursor by ItemSpacing.y first. Both
+  // paths below must therefore reserve one header plus that spacing, taken from
+  // the live style rather than a fixed fraction of a frame.
+  const float details_header_h = GetFrameHeight() + GetStyle().ItemSpacing.y;
+  float footer_h = details_header_h;
+  if (canvas_page.in_use)
+    footer_h += GetFrameHeightWithSpacing();
   if (!canvas_page.patterns.empty()) {
+    if (ScratchFamily(canvas_page)) {
+      footer_h += GetFrameHeightWithSpacing();
+      if (tile_painting_ && tile_painting_->destination_brush_active()) {
+        const auto status = verified_formation_status();
+        footer_h +=
+            wrapped_h(status.empty() ? "Hover a destination to check the brush."
+                                     : status);
+      }
+    }
     const float gap = gui::ScaledPx(4.0f);
     int rows = 1;
-    float x = CalcTextSize("Stamps").x;
+    float x = CalcTextSize("Stamps").x + GetFrameHeight() +
+              CalcTextSize("Check fit").x + GetStyle().ItemInnerSpacing.x +
+              GetStyle().ItemSpacing.x;
     for (const auto& pat : canvas_page.patterns) {
       const std::string chip_text =
           StampChipLabel(pat.name, pat.width, pat.height);
@@ -2316,6 +2524,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     float brush_h = wrapped_h(brush_line.text);
     if (!brush_line.warning.empty())
       brush_h += wrapped_h(brush_line.warning);
+    if (ui.formation_dest_mode && !ui.formation_fit_line.empty())
+      brush_h += wrapped_h(ui.formation_fit_line) + GetFrameHeightWithSpacing();
     footer_h += std::max(brush_h, GetTextLineHeightWithSpacing() * 3.0f);
   } else {
     footer_h += GetFrameHeightWithSpacing() * 0.4f;
@@ -2529,7 +2739,18 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                               GetColorU32(sel_border), 0.0f, 2.0f);
   }
 
-  const auto* active_brush = selection_brush();
+  // A release after changing layouts or hiding Scratch belongs to the old
+  // canvas. Do not sample a different tile or arm a brush on the new page.
+  const int pick_frame = GetFrameCount();
+  if (scratch_selecting_ &&
+      (ui.pick_page != canvas_page.id || ui.pick_width != canvas_page.width ||
+       ui.pick_height != canvas_page.height || !map_blockset_loaded_ ||
+       ui.pick_map != current_map_ || ui.pick_revision != target_rev ||
+       ui.pick_origin.x != grid_min.x || ui.pick_origin.y != grid_min.y ||
+       ui.pick_scale != scale || ui.pick_tiles != canvas_page.tile_data ||
+       pick_frame - ui.pick_frame > 1 || pick_frame < ui.pick_frame)) {
+    scratch_selecting_ = false;
+  }
   if (scratch_selecting_ || (canvas.hovered && map_blockset_loaded_)) {
     const auto cursor = ScratchMousePosition(scratch_canvas_);
     const int x = static_cast<int>(std::floor(cursor.x / 16.0f));
@@ -2539,13 +2760,26 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     if (canvas.hovered && map_blockset_loaded_ &&
         IsMouseClicked(ImGuiMouseButton_Right) && x >= 0 && y >= 0 &&
         x < canvas_page.width && y < canvas_page.height) {
+      scratch_select_active_ = false;
       scratch_selecting_ = true;
+      ui.pick_page = canvas_page.id;
+      // A dock move can put a different cell under a stationary cursor.
+      // Tile swaps can also leave the set of preview graphics unchanged.
+      ui.pick_origin = grid_min;
+      ui.pick_scale = scale;
+      ui.pick_map = current_map_;
+      ui.pick_revision = target_rev;
+      ui.pick_tiles = canvas_page.tile_data;
+      ui.pick_width = canvas_page.width;
+      ui.pick_height = canvas_page.height;
       scratch_drag_start_ =
           ImVec2(static_cast<float>(x), static_cast<float>(y));
       scratch_select_min_ = scratch_drag_start_;
       scratch_select_max_ = scratch_drag_start_;
     }
 
+    if (scratch_selecting_)
+      ui.pick_frame = pick_frame;
     if (scratch_selecting_ && IsMouseDragging(ImGuiMouseButton_Right)) {
       const int cur_x = std::clamp(x, 0, canvas_page.width - 1);
       const int cur_y = std::clamp(y, 0, canvas_page.height - 1);
@@ -2582,6 +2816,19 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       const int end_x = std::clamp(x, 0, canvas_page.width - 1);
       const int end_y = std::clamp(y, 0, canvas_page.height - 1);
 
+      // Keep the selected cells separate from the label editor and the active
+      // map brush. A single right click still picks a Tile16 as before.
+      ui.region_page = canvas_page.id;
+      ui.region_x = std::min(start_x, end_x);
+      ui.region_y = std::min(start_y, end_y);
+      ui.region_width = std::abs(start_x - end_x) + 1;
+      ui.region_height = std::abs(start_y - end_y) + 1;
+      ui.region_name[0] = '\0';
+      ui.region_tiles = BuildScratchBrushFromRect(
+                            canvas_page, ui.region_x, ui.region_y,
+                            std::max(start_x, end_x), std::max(start_y, end_y))
+                            .tile_ids;
+
       if (start_x == end_x && start_y == end_y) {
         const int picked = canvas_page.tile_data[start_x][start_y];
         if (!TileBrush::IsTransparent(picked)) {
@@ -2605,6 +2852,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
     if (canvas.hovered && map_blockset_loaded_ && !space_held) {
       if (x >= 0 && y >= 0 && x < canvas_page.width && y < canvas_page.height) {
+        // A right release above can replace or clear the brush this frame.
+        const auto* active_brush = selection_brush();
         if (active_brush && active_brush->valid()) {
           const float bx0 = grid_min.x + x * cell_size;
           const float by0 = grid_min.y + y * cell_size;
@@ -2800,9 +3049,186 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     ui.stamp_owner.Clear();
     ui.stamp_brush = {};
   };
+  const auto formation_dests = [&]() {
+    std::vector<int> ids = {current_map_};
+    for (int sc : sea_zora::kScreens)
+      ids.push_back(sc);
+    return ids;
+  };
+  // Keeps ui.formation_check current for the selected stamp and returns why a
+  // check cannot run (empty when it is current). Shared by the always-visible
+  // fit line and Details > Pattern Book. Never builds or paints.
+  const auto refresh_formation_check = [&]() -> std::string {
+    const ScratchPage& fpage = current_page();
+    const auto* fpat = scratch_workspace_.FindPattern(ui.selected_pattern_id);
+    if (fpat == nullptr)
+      return "Select a Stamps chip to check a formation.";
+    const std::vector<int> dest_ids = formation_dests();
+    ui.formation_dest_choice = std::clamp(
+        ui.formation_dest_choice, 0, static_cast<int>(dest_ids.size()) - 1);
+    const int dest_screen = dest_ids[ui.formation_dest_choice];
+    const int source_screen = fpage.source_map;
+    std::string gate;
+    if (!fpage.lock_preview_map || source_screen < 0) {
+      gate = "Lock the stamp to its donor map before checking.";
+    } else if (fpage.palette_override || !fpage.gfx_slot_overrides.empty()) {
+      gate =
+          "Clear scratch palette and sheet overrides to check the original "
+          "donor graphics.";
+    } else if (graphics_source_ && graphics_source_->any_dirty()) {
+      gate = "Save or revert project graphics before checking.";
+    }
+    if (!gate.empty()) {
+      if (verified_formation_active())
+        disarm_stamp();
+      ui.formation_check.reset();
+      return gate;
+    }
+    TileBrush fbrush = fpage.PatternAsBrush(*fpat);
+    if (!ui.formation_check.has_value() ||
+        (ui.formation_check->ok &&
+         (ui.formation_check->width != fbrush.width ||
+          ui.formation_check->height != fbrush.height)) ||
+        ui.formation_cached_generation != ui.formation_generation ||
+        ui.formation_cached_pattern != fpat->id ||
+        ui.formation_cached_source != source_screen ||
+        ui.formation_cached_dest != dest_screen ||
+        ui.formation_cached_tiles != fbrush.tile_ids) {
+      if (verified_formation_active())
+        disarm_stamp();
+      ui.formation_check = formation::CheckFormation(
+          overworld_, fbrush, source_screen, dest_screen,
+          graphics_source_.get(), graphics_preview_config_path_);
+      ui.formation_cached_generation = ui.formation_generation;
+      ui.formation_cached_pattern = fpat->id;
+      ui.formation_cached_source = source_screen;
+      ui.formation_cached_dest = dest_screen;
+      ui.formation_cached_tiles = fbrush.tile_ids;
+    }
+    return {};
+  };
+  // Both controls must describe the exact brush handed to the cursor.
+  const auto arm_checked_stamp = [&](const ScratchPatternAnnotation& pattern,
+                                     const TileBrush& brush, int dest) {
+    const auto& page = current_page();
+    if (!ui.formation_check || !ui.formation_check->placeable() ||
+        ui.formation_cached_pattern != pattern.id ||
+        ui.formation_cached_source != page.source_map ||
+        ui.formation_cached_dest != dest ||
+        ui.formation_cached_generation != ui.formation_generation ||
+        ui.formation_check->width != brush.width ||
+        ui.formation_check->height != brush.height ||
+        ui.formation_cached_tiles != brush.tile_ids) {
+      report(absl::FailedPreconditionError("Stamp changed. Check fit again."));
+      return;
+    }
+    std::string error;
+    if (!SetVerifiedFormationBrush(brush, page.source_map, dest, &error)) {
+      report(absl::FailedPreconditionError(error));
+      return;
+    }
+    ui.RememberStamp(*this, page.id, pattern.id, brush, page.source_map);
+    report(absl::OkStatus());
+    ui.status_notice.clear();
+    ui.status_notice_is_error = false;
+  };
+  if (current_page().in_use) {
+    if (ui.region_page != current_page().id) {
+      TextDisabled("Right-drag to name a brush");
+    } else {
+      const float button_w = ButtonWidth("Save brush");
+      SetNextItemWidth(std::max(40.0f, GetContentRegionAvail().x - button_w -
+                                           GetStyle().ItemSpacing.x));
+      const auto hint = absl::StrFormat("Name %dx%d brush", ui.region_width,
+                                        ui.region_height);
+      const bool enter = InputTextWithHint(
+          "##RegionName", hint.c_str(), ui.region_name.data(),
+          ui.region_name.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+      gui::AutoRegisterLastItem("input", "Scratch brush name");
+      SameLine();
+      const bool save = Button("Save brush");
+      gui::AutoRegisterLastItem("button", "Save brush");
+      if (enter || save) {
+        ui.status_notice_is_error = false;
+        const auto add = [&]() -> absl::Status {
+          ScratchPatternAnnotation pat;
+          pat.name =
+              std::string(absl::StripAsciiWhitespace(ui.region_name.data()));
+          pat.role = "custom";
+          pat.x = ui.region_x;
+          pat.y = ui.region_y;
+          pat.width = ui.region_width;
+          pat.height = ui.region_height;
+          if (scratch_workspace_.FindPatternByName(pat.name))
+            return absl::AlreadyExistsError("Choose a different brush name");
+          const auto& page = current_page();
+          const auto plan = PlanStampArm(page, pat, current_map_);
+          if (!plan.ok || pat.x + pat.width > page.width ||
+              pat.y + pat.height > page.height ||
+              plan.brush.tile_ids != ui.region_tiles)
+            return absl::FailedPreconditionError(
+                "Select a nonempty region again. Its tiles changed or are "
+                "empty.");
+          auto valid = TilePaintingManager::CreateBrushFromTiles(
+              pat.width, pat.height, plan.brush.tile_ids);
+          if (!valid.ok())
+            return valid.status();
+          if (!tile_painting_ ||
+              std::any_of(ui.region_tiles.begin(), ui.region_tiles.end(),
+                          [&](int id) {
+                            return !TileBrush::IsTransparent(id) &&
+                                   static_cast<size_t>(id) >=
+                                       overworld_.tiles16().size();
+                          }))
+            return absl::FailedPreconditionError(
+                "Brush uses tiles missing from this map");
+          BeginScratchEdit();
+          const auto name = pat.name;
+          auto added = scratch_workspace_.AddPattern(std::move(pat));
+          FinishScratchEdit("Name Scratch brush");
+          if (!added.ok())
+            return added.status();
+          disarm_stamp();
+          ui.region_page = 0;
+          ui.selected_pattern_id = *added;
+          CopyTextBuf(ui.region_name.data(), ui.pattern_name.data(),
+                      ui.pattern_name.size());
+          ui.pattern_role_idx = 5;
+          ui.pattern_tags[0] = ui.pattern_notes[0] = '\0';
+          if (!ui.formation_dest_mode &&
+              !arm_destination(name, *added, *valid)) {
+            tile_painting_->SetSelectionBrush(*valid);
+            ui.RememberStamp(*this, current_page().id, *added, *valid);
+            SetEditingMode(EditingMode::DRAW_TILE);
+          }
+          return FlushScratchPadIfDirty();
+        };
+        const auto status = add();
+        if (!status.ok() || !ui.status_notice_is_error)
+          report(status, "Brush saved");
+        if (status.ok() && compact_stacked && !ui.formation_dest_mode)
+          ui.edit_layout = false;
+      }
+    }
+  }
   // --- Quick-Stamp Formation Strip (1-click brush load without Details) ---
   if (const auto& stamp_page = current_page(); !stamp_page.patterns.empty()) {
+    draw_destination_mode();
     AlignTextToFramePadding();
+    if (Checkbox("Check fit##QuickStamp", &ui.formation_dest_mode)) {
+      disarm_stamp();
+      ui.formation_dest_choice = 0;
+      ++ui.formation_generation;
+    }
+    gui::AutoRegisterLastItem("checkbox", "Check fit");
+    if (IsItemHovered())
+      SetTooltip(
+          "%s",
+          ui.use_destination && ScratchFamily(stamp_page)
+              ? "Select without painting. Turn off to resume matching the "
+                "destination."
+              : "Select without painting. Turn off to resume manual painting.");
+    SameLine();
     TextDisabled("Stamps");
     for (const auto& pat : stamp_page.patterns) {
       const std::string chip_text =
@@ -2813,10 +3239,12 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       SameLineIfFits(SmallButtonWidth(chip_text.c_str()) + gui::ScaledPx(4.0f),
                      gui::ScaledPx(4.0f));
       const bool active_chip = (ui.selected_pattern_id == pat.id);
-      if (DrawCompactActiveButton(chip_id.c_str(), active_chip,
-                                  ui.formation_dest_mode
-                                      ? "Select for destination checks"
-                                      : "Load this stamp for painting")) {
+      const bool clicked = DrawCompactActiveButton(
+          chip_id.c_str(), active_chip,
+          ui.formation_dest_mode ? "Select for destination checks"
+                                 : "Load this stamp for painting");
+      gui::AutoRegisterLastItem("button", absl::StrCat("Stamp ", pat.name));
+      if (clicked) {
         ui.selected_pattern_id = pat.id;
         // One plan drives the highlight, the brush and the status text, so
         // the armed rectangle is exactly the clicked stamp and nothing from a
@@ -2830,11 +3258,10 @@ absl::Status OverworldEditor::DrawScratchSpace() {
           scratch_select_max_ =
               ImVec2(static_cast<float>(plan.x + plan.width - 1),
                      static_cast<float>(plan.y + plan.height - 1));
-          // Destination mode: selecting never loads a brush; the Formation
-          // check (Details & Slot Setup > Pattern Book) decides.
-          report(absl::OkStatus(),
-                 "Destination mode: selected. Open Details > Pattern Book to "
-                 "check and load this formation.");
+          // The fit line and action directly below are the next step.
+          report(absl::OkStatus());
+          ui.status_notice.clear();
+          ui.status_notice_is_error = false;
           continue;
         }
         disarm_stamp();  // Never keep the previous stamp while arming.
@@ -2844,6 +3271,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                                  : absl::StatusOr<TileBrush>(
                                        absl::InvalidArgumentError(plan.error));
         if (validated.ok()) {
+          if (arm_destination(pat.name, pat.id, *validated))
+            continue;
           SetSelectionBrush(*validated);
           scratch_select_active_ = true;
           scratch_select_min_ =
@@ -2851,8 +3280,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
           scratch_select_max_ =
               ImVec2(static_cast<float>(plan.x + plan.width - 1),
                      static_cast<float>(plan.y + plan.height - 1));
-          ui.stamp_owner.Arm(stamp_page.id, pat.id);
-          ui.stamp_brush = *validated;
+          ui.RememberStamp(*this, stamp_page.id, pat.id, *validated);
           if (current_mode == EditingMode::MOUSE) {
             current_mode = EditingMode::DRAW_TILE;
             ow_map_canvas_.SetUsageMode(gui::CanvasUsage::kTilePainting);
@@ -2866,6 +3294,37 @@ absl::Status OverworldEditor::DrawScratchSpace() {
           ui.status_notice_is_error = false;
         } else {
           report(validated.status());
+        }
+      }
+    }
+    // Destination mode: the fit of the selected stamp on the chosen
+    // destination, always visible (read-only; the Pattern Book tab still
+    // offers other destinations and the full grids).
+    if (ui.formation_dest_mode) {
+      ui.formation_fit_ok = false;
+      ui.formation_fit_line = refresh_formation_check();
+      if (ui.formation_fit_line.empty() && ui.formation_check.has_value()) {
+        const auto fit = formation::SummarizeFit(*ui.formation_check);
+        ui.formation_fit_ok = fit.fits;
+        ui.formation_fit_line = fit.text;
+      }
+      PushTextWrapPos(0.0f);
+      if (scratch_workspace_.FindPattern(ui.selected_pattern_id) == nullptr) {
+        TextDisabled("%s", ui.formation_fit_line.c_str());
+      } else {
+        TextColored(
+            ui.formation_fit_ok ? gui::GetSuccessVec4() : gui::GetWarningVec4(),
+            "%s", ui.formation_fit_line.c_str());
+      }
+      PopTextWrapPos();
+      if (ui.formation_fit_ok && ui.formation_cached_dest == current_map_) {
+        const bool use_here = SmallButton("Use on this map##QuickVerified");
+        gui::AutoRegisterLastItem("button", "Use on this map");
+        const auto* pattern =
+            scratch_workspace_.FindPattern(ui.selected_pattern_id);
+        if (use_here && pattern) {
+          arm_checked_stamp(*pattern, current_page().PatternAsBrush(*pattern),
+                            current_map_);
         }
       }
     }
@@ -2922,20 +3381,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   // --- Sync Page / Tile16 label buffers ---
   if (const auto& sync_page = current_page();
       ui.synced_page_id != sync_page.id) {
-    if (ui.formation_dest_mode && verified_formation_active())
-      disarm_stamp();
-    // A stamp armed on another page must not stay armed (or highlighted) on
-    // this one. A brush the user has since replaced is left alone.
-    if (ui.stamp_owner.StaleFor(sync_page.id)) {
-      const TileBrush* active = selection_brush();
-      if (ui.MatchesStamp(active)) {
-        disarm_stamp();
-      } else {
-        ui.stamp_owner.Clear();
-        ui.stamp_brush = {};
-      }
-      scratch_select_active_ = false;
-    }
+    ui.ReviewStamp(*this, &sync_page, scratch_select_active_,
+                   current_mode != EditingMode::MOUSE);
     ui.synced_page_id = sync_page.id;
     ui.selected_pattern_id = 0;
     CopyTextBuf(ScratchWorkspace::JoinTagsCsv(sync_page.tags),
@@ -3297,7 +3744,12 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                   disarm_stamp();
                   ui.selected_pattern_id = pat.id;
                 } else {
-                  SetSelectionBrush(list_page.PatternAsBrush(pat));
+                  const auto brush = list_page.PatternAsBrush(pat);
+                  ui.selected_pattern_id = pat.id;
+                  if (!arm_destination(pat.name, pat.id, brush)) {
+                    SetSelectionBrush(brush);
+                    ui.RememberStamp(*this, list_page.id, pat.id, brush);
+                  }
                 }
                 scratch_select_active_ = true;
                 scratch_select_min_ = ImVec2(static_cast<float>(pat.x),
@@ -3316,7 +3768,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
               BeginScratchEdit();
               const auto st = scratch_workspace_.RemovePattern(pending_delete);
               FinishScratchEdit("Remove scratch pattern label");
-              if (ui.selected_pattern_id == pending_delete) {
+              if (st.ok() && ui.selected_pattern_id == pending_delete) {
                 ui.selected_pattern_id = 0;
               }
               report(st);
@@ -3424,23 +3876,23 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       if (BeginTabItem("Pattern Book")) {
         // ---- Formation destination (read-only check; manual painting stays
         // available and unchanged) ----
-        if (Checkbox("Destination mode", &ui.formation_dest_mode) &&
-            ui.formation_dest_mode)
+        if (Checkbox("Destination mode", &ui.formation_dest_mode)) {
           disarm_stamp();
+          ui.formation_dest_choice = 0;
+          ++ui.formation_generation;
+        }
         if (IsItemHovered()) {
           SetTooltip("%s",
                      "On: clicking a Stamps chip selects the formation without "
                      "loading a brush. The check below must verify every cell "
-                     "on the destination before it can be loaded. Off: chips "
-                     "load the raw Tile16 brush as before.");
+                     "the destination before it can be loaded. Turn off to "
+                     "resume your previous brush mode.");
         }
         if (ui.formation_dest_mode) {
           const ScratchPage& fpage = current_page();
           const auto* fpat =
               scratch_workspace_.FindPattern(ui.selected_pattern_id);
-          std::vector<int> dest_ids = {current_map_};
-          for (int sc : sea_zora::kScreens)
-            dest_ids.push_back(sc);
+          const std::vector<int> dest_ids = formation_dests();
           ui.formation_dest_choice =
               std::clamp(ui.formation_dest_choice, 0,
                          static_cast<int>(dest_ids.size()) - 1);
@@ -3475,47 +3927,15 @@ absl::Status OverworldEditor::DrawScratchSpace() {
           SameLine();
           if (SmallButton("Re-check"))
             ++ui.formation_generation;
-          if (fpat == nullptr) {
-            TextDisabled("%s", "Select a Stamps chip to check a formation.");
-          } else if (!fpage.lock_preview_map || source_screen < 0 ||
-                     fpage.palette_override ||
-                     !fpage.gfx_slot_overrides.empty() ||
-                     (graphics_source_ && graphics_source_->any_dirty())) {
-            if (verified_formation_active())
-              disarm_stamp();
-            ui.formation_check.reset();
-            if (!fpage.lock_preview_map || source_screen < 0) {
-              TextWrapped("Lock the stamp to its donor map before checking.");
-            } else if (fpage.palette_override ||
-                       !fpage.gfx_slot_overrides.empty()) {
-              TextWrapped(
-                  "Clear scratch palette and sheet overrides to check the "
-                  "original donor graphics.");
+          const std::string gate = refresh_formation_check();
+          if (!gate.empty()) {
+            if (fpat == nullptr) {
+              TextDisabled("%s", gate.c_str());
             } else {
-              TextWrapped("Save or revert project graphics before checking.");
+              TextWrapped("%s", gate.c_str());
             }
           } else {
             TileBrush fbrush = fpage.PatternAsBrush(*fpat);
-            if (!ui.formation_check.has_value() ||
-                (ui.formation_check->ok &&
-                 (ui.formation_check->width != fbrush.width ||
-                  ui.formation_check->height != fbrush.height)) ||
-                ui.formation_cached_generation != ui.formation_generation ||
-                ui.formation_cached_pattern != fpat->id ||
-                ui.formation_cached_source != source_screen ||
-                ui.formation_cached_dest != dest_screen ||
-                ui.formation_cached_tiles != fbrush.tile_ids) {
-              if (verified_formation_active())
-                disarm_stamp();
-              ui.formation_check = formation::CheckFormation(
-                  overworld_, fbrush, source_screen, dest_screen,
-                  graphics_source_.get(), graphics_preview_config_path_);
-              ui.formation_cached_generation = ui.formation_generation;
-              ui.formation_cached_pattern = fpat->id;
-              ui.formation_cached_source = source_screen;
-              ui.formation_cached_dest = dest_screen;
-              ui.formation_cached_tiles = fbrush.tile_ids;
-            }
             const formation::Check& chk = *ui.formation_check;
             TextWrapped("%s", absl::StrFormat("%s  %dx%d", fpat->name,
                                               fpat->width, fpat->height)
@@ -3550,8 +3970,10 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                 for (const auto& c : chk.cells) {
                   const ImVec2 co(o.x + c.dx * cell, o.y + c.dy * cell);
                   if (c.result == formation::CellResult::kEmpty) {
-                    dl->AddRect(co, ImVec2(co.x + cell, co.y + cell),
-                                ImGui::GetColorU32(ImGuiCol_Border));
+                    dl->AddRect(
+                        co, ImVec2(co.x + cell, co.y + cell),
+                        // yaze-lint: allow-color: Preview contrast over game art.
+                        IM_COL32(70, 70, 70, 255));
                     continue;
                   }
                   if (c.has_pixels) {
@@ -3561,9 +3983,10 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                         const auto& p = pxs[y * 16 + x];
                         const ImU32 col =
                             (p.index & 0x0F) == 0
-                                ? ImGui::GetColorU32(ImGuiCol_FrameBg)
-                                : static_cast<ImU32>(
-                                      ImColor(p.r, p.g, p.b, 255));
+                                // yaze-lint: allow-color: Preview contrast over game art.
+                                ? IM_COL32(35, 35, 35, 255)
+                                // yaze-lint: allow-color: Source pixels.
+                                : IM_COL32(p.r, p.g, p.b, 255);
                         dl->AddRectFilled(
                             ImVec2(co.x + x * px, co.y + y * px),
                             ImVec2(co.x + (x + 1) * px, co.y + (y + 1) * px),
@@ -3573,19 +3996,16 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                   if (dest && c.result != formation::CellResult::kVerified) {
                     const ImU32 edge =
                         c.result == formation::CellResult::kBlocked
-                            ? ImGui::GetColorU32(
-                                  static_cast<ImVec4>(gui::ThemeManager::Get()
-                                                          .GetCurrentTheme()
-                                                          .error))
-                            : ImGui::GetColorU32(
-                                  static_cast<ImVec4>(gui::ThemeManager::Get()
-                                                          .GetCurrentTheme()
-                                                          .warning));
+                            // yaze-lint: allow-color: Preview contrast over game art.
+                            ? IM_COL32(230, 60, 60, 255)
+                            // yaze-lint: allow-color: Preview contrast over game art.
+                            : IM_COL32(230, 160, 40, 255);
                     const bool first =
                         chk.first_failure == c.dy * chk.width + c.dx;
                     const bool hover = IsMouseHoveringRect(
                         co, ImVec2(co.x + cell, co.y + cell));
-                    if (hover && ImGui::GetIO().KeyAlt && BeginTooltip()) {
+                    // yaze-lint: allow-tooltip: Item hover exposes clipped details.
+                    if (hover && BeginTooltip()) {
                       PushTextWrapPos(GetFontSize() * 26.0f);
                       TextUnformatted(c.reason.c_str());
                       PopTextWrapPos();
@@ -3643,15 +4063,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                   "border.");
               BeginDisabled(!chk.placeable());
               if (Button("Arm verified brush (cursor-checked paste)")) {
-                std::string arm_error;
-                if (SetVerifiedFormationBrush(fbrush, source_screen,
-                                              dest_screen, &arm_error)) {
-                  report(absl::OkStatus(),
-                         "Verified brush armed: it pastes only where the live "
-                         "cursor check passes.");
-                } else {
-                  report(absl::FailedPreconditionError(arm_error));
-                }
+                arm_checked_stamp(*fpat, fbrush, dest_screen);
               }
               EndDisabled();
               if (!chk.placeable() &&
@@ -3672,6 +4084,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                   fbrush.width, fbrush.height, fbrush.tile_ids);
               if (validated.ok()) {
                 SetSelectionBrush(*validated);
+                ui.RememberStamp(*this, fpage.id, fpat->id, *validated);
                 current_mode = EditingMode::DRAW_TILE;
                 ow_map_canvas_.SetUsageMode(gui::CanvasUsage::kTilePainting);
                 report(absl::OkStatus(),
@@ -3704,26 +4117,48 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         }
         SameLineIfFits(ButtonWidth(ICON_MD_FILE_DOWNLOAD " Import / Merge"));
         if (Button(ICON_MD_FILE_DOWNLOAD " Import / Merge")) {
+          const auto count_stamps = [&]() {
+            size_t total = 0;
+            for (const auto& p : scratch_workspace_.state().pages)
+              total += p.patterns.size();
+            return total;
+          };
+          const size_t before_pages = pages.size();
+          const size_t before_stamps = count_stamps();
+          const size_t before_labels =
+              scratch_workspace_.state().tile_labels.size();
           BeginScratchEdit();
           const auto st = scratch_workspace_.ImportPatternBook(
               std::filesystem::path(ui.export_path.data()));
           FinishScratchEdit("Import pattern book into scratch workspace");
           if (st.ok()) {
-            ui.export_status = "Merged pattern book into scratch space.";
-            ui.export_status_is_error = false;
+            ui.region_page = 0;
+            ui.formation_check.reset();
+            const auto saved = FlushScratchPadIfDirty();
+            ui.export_status =
+                saved.ok() ? absl::StrFormat(
+                                 "Added %d pages, %d brushes and %d labels.",
+                                 pages.size() - before_pages,
+                                 count_stamps() - before_stamps,
+                                 scratch_workspace_.state().tile_labels.size() -
+                                     before_labels)
+                           : absl::StrCat("Imported in memory. Save failed. ",
+                                          saved.message());
+            ui.export_status_is_error = !saved.ok();
             ui.synced_page_id = 0;
             ui.synced_tile_id = -1;
             report(RebuildScratchBitmapFromTileData());
-            (void)FlushScratchPadIfDirty();
           } else {
             ui.export_status = std::string(st.message());
             ui.export_status_is_error = true;
           }
         }
         if (!ui.export_status.empty()) {
+          PushTextWrapPos(0);
           TextColored(ui.export_status_is_error ? gui::GetErrorVec4()
                                                 : gui::GetSuccessVec4(),
                       "%s", ui.export_status.c_str());
+          PopTextWrapPos();
         }
         EndTabItem();
       }
@@ -3819,6 +4254,9 @@ void OverworldEditor::UpdateScratchBitmapTile(int tile_x, int tile_y,
 }
 
 absl::Status OverworldEditor::SaveCurrentSelectionIntoActiveScratchPage() {
+  if (tile_painting_ && tile_painting_->destination_brush_active())
+    return absl::FailedPreconditionError(
+        "Right-drag a map selection first. A matching brush varies by page.");
   TileBrush captured;
   if (const auto* brush =
           tile_painting_ ? tile_painting_->selection_brush() : nullptr;
@@ -3880,6 +4318,9 @@ absl::Status OverworldEditor::SaveCurrentSelectionIntoActiveScratchPage() {
 }
 
 absl::Status OverworldEditor::SaveCurrentSelectionToScratch() {
+  if (tile_painting_ && tile_painting_->destination_brush_active())
+    return absl::FailedPreconditionError(
+        "Right-drag a map selection first. A matching brush varies by page.");
   TileBrush captured;
   if (const auto* brush =
           tile_painting_ ? tile_painting_->selection_brush() : nullptr;

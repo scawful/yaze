@@ -1651,7 +1651,7 @@ void SettingsPanel::DrawEditorBehavior() {
       "%s", tr("Opens after a ROM or project loads. Ask shows the picker; Last "
                "Active restores the previous editor."));
 
-  if (ImGui::Checkbox(tr("Remember Overworld & Dungeon zoom across restarts"),
+  if (ImGui::Checkbox(tr("Remember map, room and sheet zoom across restarts"),
                       &user_settings_->prefs().remember_canvas_zoom)) {
     user_settings_->Save();
   }
@@ -1659,7 +1659,8 @@ void SettingsPanel::DrawEditorBehavior() {
     ImGui::SetTooltip(
         "%s",
         tr("When disabled (default), Overworld opens at 100%% (1:1 true size) "
-           "and Dungeon rooms auto-fit the viewport instead of inheriting the "
+           "Dungeon rooms auto-fit and sheets start at up to 2x instead of "
+           "using the "
            "previous session's zoom."));
   }
 

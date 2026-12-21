@@ -2,8 +2,10 @@
 
 #if defined(YAZE_WITH_JSON) && !defined(__EMSCRIPTEN__)
 
+#include <algorithm>
 #include <exception>
 #include <fstream>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -177,6 +179,145 @@ Json ParseReceipt(const std::string& bytes) {
   });
 }
 
+// Like ParseReceipt, and a repeated key in any object is an error: the last
+// duplicate would otherwise silently win.
+Json ParseUniqueKeys(const std::string& bytes) {
+  std::vector<std::set<std::string>> seen;
+  return Json::parse(
+      bytes, [&seen](int depth, Json::parse_event_t event, Json& parsed) {
+        if (depth > 64)
+          throw std::runtime_error("manifest nesting is too deep");
+        if (event == Json::parse_event_t::object_start) {
+          seen.emplace_back();
+        } else if (event == Json::parse_event_t::object_end) {
+          seen.pop_back();
+        } else if (event == Json::parse_event_t::key &&
+                   !seen.back().insert(parsed.get<std::string>()).second) {
+          throw std::runtime_error("duplicate key in manifest");
+        }
+        return true;
+      });
+}
+
+// A split bundle can rebind the dialogue pair and the canonical cart table.
+// Check each rebound file against the retained snapshot and compare the
+// entire resulting document. Older builds rebound only the dialogue pair.
+absl::Status VerifyRewrittenManifest(const fs::path& root, const fs::path& code,
+                                     const fs::path& retained_path,
+                                     const fs::path& published_path,
+                                     const Json& recorded,
+                                     std::vector<std::string>& inputs) {
+  try {
+    ASSIGN_OR_RETURN(const auto checked,
+                     CheckArtifact(recorded, "the retained manifest",
+                                   /*require_size=*/true));
+    if (checked != retained_path) {
+      return Refused("the retained manifest is not the compiler's");
+    }
+    ASSIGN_OR_RETURN(
+        const auto retained_bytes,
+        ReadBounded(retained_path, kMaxReceiptBytes, "the retained manifest"));
+    ASSIGN_OR_RETURN(const auto expected_row,
+                     Recorded(recorded, "the retained manifest"));
+    if (!MatchesRecorded(retained_bytes, expected_row)) {
+      return Refused("the retained manifest changed while reading");
+    }
+    ASSIGN_OR_RETURN(const auto published_bytes,
+                     ReadBounded(published_path, kMaxReceiptBytes,
+                                 "the published manifest"));
+    auto expected = ParseUniqueKeys(retained_bytes);
+    const auto published = ParseUniqueKeys(published_bytes);
+    if (!expected.is_object() || !published.is_object()) {
+      return Refused("the published manifest must be an object");
+    }
+    std::vector<std::string> touched;
+    const auto bind = [&](Json& source, const char* key) -> absl::Status {
+      if (!source.contains(key) || !source.at(key).is_string()) {
+        return Refused(
+            absl::StrCat("the published manifest source lacks ", key));
+      }
+      const auto configured = fs::u8path(source.at(key).get<std::string>());
+      fs::path relative;
+      auto part = configured.begin();
+      if (configured.is_absolute() || configured.has_root_name() ||
+          part == configured.end() || *part != "source-native") {
+        return Refused("a source path is not under source-native");
+      }
+      for (++part; part != configured.end(); ++part) {
+        if (part->empty() || *part == "." || *part == "..") {
+          return Refused("a source path escapes its folder");
+        }
+        relative /= *part;
+      }
+      if (relative.empty()) {
+        return Refused("a source path names no file");
+      }
+      const auto old_file = root / relative;
+      const auto new_file = code / relative;
+      std::error_code size_error;
+      const auto size = fs::file_size(old_file, size_error);
+      const auto digest =
+          size_error
+              ? absl::StatusOr<std::string>(absl::InternalError("unreadable"))
+              : ComputeSourceArtifactFileSha256(old_file);
+      if (size_error || !digest.ok()) {
+        return Refused(absl::StrCat("the snapshot source is missing: ",
+                                    PathText(relative)));
+      }
+      const RecordedBytes bytes{PathText(old_file), *digest, size};
+      if (HolderOf(PathText(old_file), bytes).empty() ||
+          HolderOf(PathText(new_file), bytes).empty()) {
+        return Refused(absl::StrCat(
+            "the project source differs from the build: ", PathText(relative)));
+      }
+      touched.push_back(PathText(old_file));
+      touched.push_back(PathText(new_file));
+      source[key] = PathText(fs::path(code.filename()) / relative);
+      return absl::OkStatus();
+    };
+    if (expected.contains("messages") &&
+        expected.at("messages").contains("source")) {
+      auto& dialogue = expected.at("messages").at("source");
+      RETURN_IF_ERROR(bind(dialogue, "canonical_bundle_path"));
+      RETURN_IF_ERROR(bind(dialogue, "generated_asm_include_path"));
+    }
+    if (expected.contains("minecart_tracks") &&
+        published.contains("minecart_tracks") &&
+        expected.at("minecart_tracks").dump() !=
+            published.at("minecart_tracks").dump()) {
+      auto& tracks = expected.at("minecart_tracks");
+      if (!tracks.is_object() || tracks.size() != 1 ||
+          !tracks.contains("source")) {
+        return Refused("unexpected published manifest minecart layout");
+      }
+      auto& table = tracks.at("source");
+      if (!table.is_object() || table.size() != 3 ||
+          table.value("format", "") != "yaze-minecart-track-table" ||
+          !table.contains("version") ||
+          !table.at("version").is_number_integer() ||
+          table.at("version") != 1 ||
+          table.value("path", "") !=
+              "source-native/Sprites/Objects/data/minecart_tracks.asm") {
+        return Refused("unexpected published manifest minecart table");
+      }
+      RETURN_IF_ERROR(bind(table, "path"));
+    }
+    if (touched.empty()) {
+      return Refused("the published manifest has no verified source rewrite");
+    }
+    // dump() orders keys and keeps integer/float spelling distinct, so any
+    // other field (graphics layout included) that moved fails here.
+    if (expected.dump() != published.dump()) {
+      return Refused(
+          "the published manifest differs beyond verified source paths");
+    }
+    inputs.insert(inputs.end(), touched.begin(), touched.end());
+    return absl::OkStatus();
+  } catch (const std::exception& error) {
+    return Refused(absl::StrCat("malformed manifest: ", error.what()));
+  }
+}
+
 // Dev Build runs in a private snapshot and publishes its receipt verbatim.
 // A matching path pattern or ROM hash alone cannot bind it to this project.
 // Require the bundle's published receipt, its retained compiler counterpart,
@@ -290,8 +431,21 @@ absl::Status VerifyPublishedSnapshot(const project::YazeProject& project,
     }
     auto published_row = recorded;
     published_row["path"] = PathText(active);
-    RETURN_IF_ERROR(
-        CheckArtifact(published_row, "the published manifest", true).status());
+    // Exact bytes are the fast path. Check split source bindings otherwise.
+    const auto exact =
+        CheckArtifact(published_row, "the published manifest", true);
+    if (!exact.ok()) {
+      ASSIGN_OR_RETURN(const auto code,
+                       Canonical(project.GetAbsolutePath(project.code_folder),
+                                 "the project code folder"));
+      const auto rewritten = VerifyRewrittenManifest(
+          root, code, manifest, active, recorded, identity.publication_inputs);
+      if (!rewritten.ok()) {
+        return absl::FailedPreconditionError(absl::StrCat(
+            exact.status().message(),
+            " (publication rewrite check: ", rewritten.message(), ")"));
+      }
+    }
     identity.publication_inputs.push_back(PathText(active));
   }
   identity.native_save_sha256 = ComputeSourceArtifactSha256(original);
@@ -511,6 +665,74 @@ absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(
   return VerifyReceipt(receipt_path, &project, loaded_rom, loaded_size, policy);
 }
 
+absl::Status HackManifest::RefreshPublishedCartBinding(
+    project::YazeProject& active, project::YazeProject& session,
+    const std::string& completed_sha, bool has_cart_draft) {
+  auto& a = active.hack_manifest.minecart_track_layout_.source;
+  auto& b = session.hack_manifest.minecart_track_layout_.source;
+  constexpr char kOld[] =
+      "source-native/Sprites/Objects/data/minecart_tracks.asm";
+  constexpr char kNew[] =
+      "compiler-source/Sprites/Objects/data/minecart_tracks.asm";
+  if (!a || a->path != kOld || active.code_folder != "compiler-source" ||
+      active.hack_manifest_file != "source-native/Roms/hack_manifest.json")
+    return absl::OkStatus();
+  if (has_cart_draft || a != b || active.filepath != session.filepath ||
+      active.code_folder != session.code_folder ||
+      active.hack_manifest_file != session.hack_manifest_file ||
+      active.rom_filename != session.rom_filename ||
+      active.build_target != session.build_target ||
+      !active.hack_manifest.loaded() || !session.hack_manifest.loaded())
+    return Refused("cart draft or project context changed during Build");
+
+  // Never move a working source or follow an alias. Only recover the known
+  // missing path after the publisher has actually changed the manifest.
+  std::error_code ec;
+  const auto old =
+      fs::symlink_status(fs::u8path(active.GetAbsolutePath(kOld)), ec);
+  if (old.type() != fs::file_type::not_found) {
+    if (ec)
+      return Refused("cannot check the previous cart source");
+    return absl::OkStatus();
+  }
+  HackManifest published;
+  ASSIGN_OR_RETURN(
+      const auto manifest_bytes,
+      ReadBounded(fs::u8path(active.GetAbsolutePath(active.hack_manifest_file)),
+                  kMaxReceiptBytes, "the published manifest"));
+  RETURN_IF_ERROR(published.LoadFromString(manifest_bytes));
+  const auto& next = published.minecart_track_layout().source;
+  if (next == a)
+    return absl::OkStatus();
+  if (!next || next->path != kNew || a->format != next->format ||
+      a->version != next->version)
+    return Refused("unexpected cart source after Build");
+
+  auto receipt = fs::u8path(active.GetAbsolutePath(active.build_target));
+  receipt.replace_extension(".build.json");
+  ASSIGN_OR_RETURN(
+      const auto identity,
+      VerifyProjectBuildReceipt(active, receipt, nullptr, 0,
+                                BuildReceiptRoot::kProjectOrPublishedSnapshot));
+  if (identity.native_save_sha256.empty() ||
+      identity.output_rom_sha256 != completed_sha)
+    return Refused("cart source does not belong to the completed Build");
+  ASSIGN_OR_RETURN(const auto descriptor,
+                   Canonical(active.filepath, "the project"));
+  const auto& inputs = identity.publication_inputs;
+  const auto table = descriptor.parent_path() / kNew;
+  const auto snapshot =
+      fs::u8path(identity.manifest_path).parent_path().parent_path() /
+      "Sprites/Objects/data/minecart_tracks.asm";
+  for (const auto& file : {table, snapshot}) {
+    if (std::find(inputs.begin(), inputs.end(), PathText(file)) == inputs.end())
+      return Refused("cart table was not verified by this Build");
+  }
+  a = next;
+  b = next;
+  return absl::OkStatus();
+}
+
 absl::StatusOr<CompiledBuildIdentity> VerifyCatalogBuildReceipt(
     const fs::path& receipt_path, const uint8_t* base, size_t size,
     const fs::path& manifest_path) {
@@ -547,6 +769,7 @@ absl::Status CheckCompiledBuildBytes(const CompiledBuildIdentity& build,
 #else
 
 #include "core/compiled_overworld_graphics.h"
+#include "core/hack_manifest.h"
 namespace yaze::core {
 
 absl::StatusOr<ResidentGraphicsTables> ReadResidentGraphicsTables(
@@ -557,6 +780,14 @@ absl::StatusOr<ResidentGraphicsTables> ReadResidentGraphicsTables(
 
 bool IsSuccessfulBuildReceipt(const nlohmann::json&) {
   return false;
+}
+
+absl::Status HackManifest::RefreshPublishedCartBinding(project::YazeProject&,
+                                                       project::YazeProject&,
+                                                       const std::string&,
+                                                       bool) {
+  return absl::UnimplementedError(
+      "Compiled build receipts require desktop JSON support");
 }
 
 absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(

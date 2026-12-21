@@ -219,7 +219,9 @@ class PixelEditorPanel : public WindowContent {
   void set_auto_remap_out_of_depth(bool enable) {
     auto_remap_out_of_depth_ = enable;
   }
-  float zoom_level() const { return state_ ? state_->zoom_level : 4.0f; }
+  float zoom_level() const {
+    return state_ ? state_->zoom_level : GraphicsEditorState::kInitialSheetZoom;
+  }
   void set_zoom_level(float zoom);
   void RequestActiveFit();
   bool IsAtFitZoom() const;
@@ -662,6 +664,7 @@ class PixelEditorPanel : public WindowContent {
                            bool canvas_hovered);
 
   friend class PixelEditorPanelTestPeer;
+  friend class PaletteStripTestPeer;
   friend class DonorStampTestPeer;
   friend class AuthoringSaveWorkflowTestPeer;
   friend class GfxSubsetDropTestPeer;
@@ -673,7 +676,7 @@ class PixelEditorPanel : public WindowContent {
                       gui::CanvasGridSize::k8x8};
   gui::Canvas* active_canvas_ = &canvas_;
   struct PopoutViewState {
-    float zoom = 4.0f;
+    float zoom = GraphicsEditorState::kInitialSheetZoom;
     bool fit_requested = false;
     bool subset_flip_h = false;
     bool subset_flip_v = false;
@@ -769,8 +772,8 @@ class PixelEditorPanel : public WindowContent {
   mutable std::optional<core::SheetAssociations> cached_sheet_associations_;
 
   // Centered zoom tracking for main canvas.
-  float last_seen_state_zoom_ = 4.0f;
-  float last_rendered_zoom_ = 4.0f;
+  float last_seen_state_zoom_ = GraphicsEditorState::kInitialSheetZoom;
+  float last_rendered_zoom_ = GraphicsEditorState::kInitialSheetZoom;
   uint16_t last_rendered_sheet_ = 0xFFFF;
   std::optional<uint64_t> last_rendered_scratch_id_;
   ImVec2 last_canvas_inner_min_{0.0f, 0.0f};

@@ -511,6 +511,119 @@ TEST_F(NativeSpecialOverworldEditorTest,
 }
 
 TEST_F(NativeSpecialOverworldEditorTest,
+       StackedItemMovesAcrossChildAndPreservesOrderThroughSaves) {
+  const auto flags = core::FeatureFlags::get();
+  auto restore = absl::MakeCleanup([&] { core::FeatureFlags::get() = flags; });
+  NativeDirectoryFixture fixture;
+  fixture.SeedNativeSpritePrefix();
+  fixture.UpgradeToRevision4();
+  fixture.AddAuthoringMetadata();
+  ConfigureMultiScreenNativeFixture(&fixture);
+  // Rows zero and one are identical on disk. Row two shares the cell
+  // with a different secret. Preserve the lookup order and the tail map.
+  SeedNativeItemsRegion(&fixture,
+                        {
+                            {0x00, {{31, 4, 1}, {31, 4, 1}, {31, 4, 5}}},
+                            {0xA0, {{40, 10, 7}}},
+                        });
+  fixture.Seal();
+  const auto root = test::UniqueTempPath("ow_stacked_item_history");
+  std::filesystem::create_directories(root);
+  auto cleanup = absl::MakeCleanup([&] { std::filesystem::remove_all(root); });
+  const auto source = root / "in.sfc";
+  const auto target = root / "out.sfc";
+  WriteBytes(source, fixture.bytes);
+  auto manager = std::make_unique<editor::EditorManager>();
+  test::InitializeWithIsolatedSettings(*manager, renderer_.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  manager->user_settings().prefs().backup_before_save = false;
+  ASSERT_TRUE(manager->OpenRomOrProject(source.string()).ok());
+  auto& save = core::FeatureFlags::get().overworld;
+  save.kSaveOverworldMaps = false;
+  save.kSaveOverworldSprites = false;
+  save.kSaveOverworldProperties = false;
+  save.kSaveOverworldEntrances = false;
+  save.kSaveOverworldExits = false;
+  save.kSaveOverworldItems = true;
+  ASSERT_TRUE(
+      manager->EnsureEditorAssetsLoaded(editor::EditorType::kOverworld).ok());
+  auto* ow = manager->GetCurrentEditorSet()->GetOverworldEditor();
+  ASSERT_NE(ow, nullptr);
+  ow->SetEntitiesVisible(true);
+  ow->SetEditingMode(editor::EditingMode::MOUSE);
+  auto* input = editor::NativePropertySaveTestPeer::ItemInput(*ow);
+  ASSERT_NE(input, nullptr);
+  auto arrow = [&](ImGuiKey key) {
+    for (bool down : {true, false}) {
+      ImGui::EndFrame();
+      ImGui::GetIO().AddKeyEvent(key, down);
+      ImGui::NewFrame();
+      input->Update(nullptr);
+    }
+  };
+  auto& rows = *ow->overworld().mutable_all_items();
+  ASSERT_EQ(rows.size(), 4u);
+  ASSERT_TRUE(ow->SelectItemByIdentity(rows[1]));
+  ASSERT_EQ(ow->GetSelectedItem(), &rows[1]);
+  EXPECT_FALSE(ow->NudgeSelectedItem(1, 0));
+  EXPECT_FALSE(ow->NudgeSelectedItem(-1, 0));
+  EXPECT_FALSE(ow->HasPendingNativeItemChanges());
+  arrow(ImGuiKey_RightArrow);
+  ASSERT_EQ(rows[1].x_, 512);
+  ASSERT_EQ(rows[1].room_map_id_, 0);
+  arrow(ImGuiKey_DownArrow);
+  ASSERT_EQ(rows[1].y_, 80);
+  ASSERT_TRUE(ow->Undo().ok());
+  ASSERT_EQ(ow->GetSelectedItem(), &rows[1]);
+  EXPECT_EQ(rows[1].game_x_, 32);
+  EXPECT_EQ(rows[1].game_y_, 4);
+  ASSERT_TRUE(ow->Redo().ok());
+  ASSERT_EQ(ow->GetSelectedItem(), &rows[1]);
+  ASSERT_TRUE(ow->HasPendingNativeItemChanges());
+  const auto check_disk = [&](bool deleted, int x, int y) {
+    Rom disk;
+    ASSERT_TRUE(disk.LoadFromFile(target.string()).ok());
+    zelda3::Overworld reopened(&disk);
+    ASSERT_TRUE(reopened.Load(&disk).ok());
+    const auto& restored = reopened.all_items();
+    ASSERT_EQ(restored.size(), deleted ? 3u : 4u);
+    auto check = [&](size_t i, int map, int gx, int gy, int id) {
+      const auto& item = restored[i];
+      EXPECT_EQ(item.room_map_id_, map);
+      EXPECT_EQ(item.game_x_, gx);
+      EXPECT_EQ(item.game_y_, gy);
+      EXPECT_EQ(item.x_, (map % 8) * 512 + gx * 16);
+      EXPECT_EQ(item.y_, ((map % 64) / 8) * 512 + gy * 16);
+      EXPECT_EQ(item.id_, id);
+    };
+    check(0, 0, 31, 4, 1);
+    if (!deleted)
+      check(1, 0, x, y, 1);
+    check(restored.size() - 2, 0, 31, 4, 5);
+    check(restored.size() - 1, 0xA0, 40, 10, 7);
+    EXPECT_FALSE(ow->HasPendingNativeItemChanges());
+  };
+  ASSERT_TRUE(manager->SaveRomAs(target.string()).ok());
+  check_disk(false, 32, 5);
+  ASSERT_TRUE(ow->Undo().ok());
+  ASSERT_TRUE(ow->Undo().ok());
+  ASSERT_EQ(ow->GetSelectedItem(), &rows[1]);
+  ASSERT_TRUE(manager->SaveRom().ok());
+  check_disk(false, 31, 4);
+  ASSERT_TRUE(ow->DeletePickedEntity(&rows[1], ow->game_state()).ok());
+  ASSERT_TRUE(manager->SaveRom().ok());
+  check_disk(true, 0, 0);
+  ASSERT_TRUE(ow->Undo().ok());
+  ASSERT_EQ(ow->GetSelectedItem(), &rows[1]);
+  ASSERT_TRUE(manager->SaveRom().ok());
+  check_disk(false, 31, 4);
+  ASSERT_TRUE(ow->Redo().ok());
+  ASSERT_TRUE(manager->SaveRom().ok());
+  check_disk(true, 0, 0);
+  EXPECT_EQ(ReadBytes(source), fixture.bytes);
+}
+
+TEST_F(NativeSpecialOverworldEditorTest,
        NativeItemsRollbackOnStagingFailureAndDisabledFlagRetainsPending) {
   const auto flags = core::FeatureFlags::get();
   auto restore = absl::MakeCleanup([&] { core::FeatureFlags::get() = flags; });

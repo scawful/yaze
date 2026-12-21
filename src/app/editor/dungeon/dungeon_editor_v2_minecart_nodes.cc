@@ -11,6 +11,7 @@
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/minecart_edit_ops.h"
+#include "zelda3/dungeon/minecart_route_model.h"
 
 namespace yaze::editor {
 namespace {
@@ -107,6 +108,12 @@ absl::StatusOr<MinecartNodePlacement> PreviewMinecartNodePlacement(
     return absl::InvalidArgumentError(
         "Cart identity or switch channel is 0..31");
 
+  // Return docks finish inside the switch and need this check too.
+  if (brush.expected_collision &&
+      !(room.custom_collision() == *brush.expected_collision))
+    return absl::FailedPreconditionError(
+        "Collision changed. Start the node move again");
+
   uint8_t sprite_id = 0;
   switch (brush.kind) {
     case MinecartNodeKind::kCartStart:
@@ -157,10 +164,6 @@ absl::StatusOr<MinecartNodePlacement> PreviewMinecartNodePlacement(
   }
 
   const bool moving = brush.source_x != -1 || brush.source_y != -1;
-  if (brush.expected_collision &&
-      !(room.custom_collision() == *brush.expected_collision))
-    return absl::FailedPreconditionError(
-        "Collision changed; start the node move again");
   if (moving && brush.kind == MinecartNodeKind::kCartStart)
     return absl::FailedPreconditionError(
         "Move carts with their existing Move Cart start operation");
@@ -273,7 +276,30 @@ absl::Status DungeonEditorV2::PlaceMinecartNode(
   if (auto* viewer = GetViewerForRoom(room_id);
       viewer && viewer->header_read_only())
     return absl::FailedPreconditionError("This room is read only");
-  const auto& tracks = panel->GetTracks();
+  const auto& tracks = panel->GetBoundTracks();
+  std::optional<MinecartTrack> dock_start;
+  if (brush_snapshot.kind == MinecartNodeKind::kReturnDock) {
+    for (const auto& row : tracks) {
+      if (row.id != brush_snapshot.id)
+        continue;
+      if (dock_start || row.room_id <= 0)
+        return absl::FailedPreconditionError("Choose one active cart route");
+      dock_start = row;
+    }
+    if (!dock_start)
+      return absl::FailedPreconditionError("Load the cart route first");
+    // Attach already refuses a second cart of the same route in this room.
+    // Allow restoring a missing local home only at the table position.
+    if (dock_start->room_id == room_id && brush_snapshot.source_x == -1 &&
+        brush_snapshot.source_y == -1) {
+      const auto home = zelda3::MinecartStartLocalTileCoords(
+          {dock_start->id, room_id, dock_start->start_x, dock_start->start_y});
+      if (!home || dock_start->start_x % 16 || dock_start->start_y % 16 ||
+          home->first != tile_x || home->second != tile_y)
+        return absl::FailedPreconditionError(
+            "Restore the home cart at its track start first.");
+    }
+  }
   ASSIGN_OR_RETURN(auto candidate,
                    PreviewMinecartNodePlacement(*room, tile_x, tile_y,
                                                 brush_snapshot, tracks));
@@ -309,7 +335,7 @@ absl::Status DungeonEditorV2::PlaceMinecartNode(
                            sizeof(zelda3::Sprite);
   auto restore =
       [this, room_id, source_rom, panel, generation, source_generation,
-       sprites_before, collision_before, preflight_node_sprites,
+       sprites_before, collision_before, preflight_node_sprites, dock_start,
        candidate = std::move(candidate)](bool forward) -> absl::Status {
     auto* current = rooms_.GetIfLoaded(room_id);
     if (rom_ != source_rom || !current || current->rom() != source_rom ||
@@ -328,6 +354,23 @@ absl::Status DungeonEditorV2::PlaceMinecartNode(
         !(current->custom_collision() == expected_collision))
       return absl::FailedPreconditionError(
           "Minecart node sprites or collision changed outside Undo");
+    // Attach, move and Redo all publish a dock. A table draft can change
+    // without advancing track_generation(). Keep Undo available for recovery.
+    if (forward && dock_start) {
+      const auto& rows = panel->GetBoundTracks();
+      const auto& start = *dock_start;
+      if (panel->track_generation() != source_generation || start.id < 0 ||
+          static_cast<size_t>(start.id) >= rows.size() ||
+          rows[start.id] != start)
+        return absl::FailedPreconditionError(
+            "The route start changed. Review the home cart first.");
+      RETURN_IF_ERROR(panel->ValidateDockMoveSource());
+      if (start.room_id != room_id) {
+        RETURN_IF_ERROR(zelda3::ValidateRemoteDockHome(
+            *rom_, {start.id, start.room_id, start.start_x, start.start_y},
+            rooms_.GetIfMaterialized(start.room_id)));
+      }
+    }
     const auto& replacement_sprites =
         forward ? candidate.sprites : sprites_before;
     RETURN_IF_ERROR(preflight_node_sprites(replacement_sprites));
@@ -353,8 +396,19 @@ absl::Status DungeonEditorV2::PlaceMinecartNode(
     rom_->set_dirty(true);
     current->MarkObjectsDirty();
     InvalidateConnectedRoomGraphs();
-    if (auto* viewer = GetViewerForRoom(room_id))
+    if (auto* viewer = GetViewerForRoom(room_id)) {
+      // Undo and redo use this same restore path. Drop the prior gesture and
+      // its coordinates only after the replacement succeeded. A canvas click
+      // publishes its new destination when this callback returns.
+      if (dock_start && viewer->current_room_id() == room_id) {
+        auto& ride = viewer->minecart_ride_state();
+        ride.move_return_dock_mode = false;
+        ride.move_dock_stop_tile = 0;
+        ride.status_message.clear();
+        ride.status_is_error = false;
+      }
       viewer->TriggerChangePing();
+    }
     return absl::OkStatus();
   };
   RETURN_IF_ERROR(restore(true));

@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "app/editor/core/undo_manager.h"
 #include "app/editor/overworld/entity/entity_mutation_service.h"
+#include "app/editor/overworld/entity/entity_workbench.h"
+#include "app/editor/overworld/entity/sprite_placement_flag_cache.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/panels/overworld_diagnostics_panel.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
@@ -733,6 +736,487 @@ TEST_F(OverworldDiagnosticsFixture,
   ASSERT_TRUE(history.Redo().ok());
   EXPECT_FALSE(overworld_->sprites(1)[0].deleted());
   EXPECT_EQ(overworld_->sprites(1)[0].id(), 0x42);
+}
+
+// Replacement roster regression: the outgoing occurrence (and only it) leaves
+// the prospective roster before the candidate is evaluated. Oracle's EonOwl
+// override (map $40, spriteset $18, owl present -> slot 0 = $B5) is the
+// roster-dependent rule exercised here.
+class OverworldSpriteReplacementFixture : public OverworldDiagnosticsFixture {
+ protected:
+  static constexpr int kMap = 0x40;
+  static constexpr int kPhase = 1;
+  static constexpr uint8_t kOwl = 0x0A;
+  static constexpr uint8_t kNeedsOwlSheet = 0x43;
+  static constexpr uint8_t kBystander = 0x44;
+  // Needs the base slot-0 sheet, which the EonOwl override replaces.
+  static constexpr uint8_t kNeedsBaseSheet = 0x45;
+
+  void SetUp() override {
+    OverworldDiagnosticsFixture::SetUp();
+    const char* kCatalogJson = R"json({
+      "schema": "oracle.sprite_requirements.v1",
+      "sprites": [
+        {
+          "id": "0x43",
+          "name": "NeedsOwlSheet",
+          "kind": "static_sheet",
+          "scope": "both",
+          "slot": 0,
+          "allowed_sheets": ["0xB5"]
+        },
+        {
+          "id": "0x45",
+          "name": "NeedsBaseSheet",
+          "kind": "static_sheet",
+          "scope": "both",
+          "slot": 0,
+          "allowed_sheets": ["0x00"]
+        }
+      ]
+    })json";
+    auto catalog_or =
+        zelda3::SpriteRequirementsCatalog::ParseJson(kCatalogJson);
+    ASSERT_TRUE(catalog_or.ok()) << catalog_or.status();
+    catalog_ = std::make_unique<zelda3::SpriteRequirementsCatalog>(
+        std::move(*catalog_or));
+    overworld_->mutable_overworld_map(kMap)->set_sprite_graphics(kPhase, 0x18);
+    service_ = std::make_unique<EntityMutationService>(*overworld_, &history_);
+    service_->set_sprite_requirements(catalog_.get());
+  }
+
+  void AddSprite(int phase, int map_id, uint8_t id, int x, int y) {
+    overworld_->mutable_sprites(phase)->emplace_back(
+        std::vector<uint8_t>{}, static_cast<uint8_t>(map_id), id,
+        static_cast<uint8_t>(x / 16), static_cast<uint8_t>(y / 16), x, y);
+  }
+
+  const zelda3::Sprite* Live(int phase, size_t index) {
+    return &(*overworld_->mutable_sprites(phase))[index];
+  }
+
+  std::optional<zelda3::SpriteLoadStatus> Status(
+      uint8_t candidate, const zelda3::Sprite* outgoing = nullptr) {
+    const auto eval =
+        service_->EvaluateSpritePlacement(kMap, kPhase, candidate, outgoing);
+    if (!eval.has_value()) {
+      return std::nullopt;
+    }
+    return eval->status;
+  }
+
+  UndoManager history_;
+  std::unique_ptr<zelda3::SpriteRequirementsCatalog> catalog_;
+  std::unique_ptr<EntityMutationService> service_;
+};
+
+TEST_F(OverworldSpriteReplacementFixture,
+       ReplacingSoleOverrideProviderRemovesItsContribution) {
+  AddSprite(kPhase, kMap, kOwl, 16, 16);
+  AddSprite(kPhase, kMap, kBystander, 96, 96);
+
+  // Append: the owl is present, so the Oracle override loads $B5 in slot 0.
+  EXPECT_EQ(Status(kNeedsOwlSheet), zelda3::SpriteLoadStatus::kSatisfied);
+  // Replace the only owl: the override is gone with it, so the candidate that
+  // relied on it is now blocked. The old code kept the owl in the roster.
+  EXPECT_EQ(Status(kNeedsOwlSheet, Live(kPhase, 0)),
+            zelda3::SpriteLoadStatus::kMissingSheet);
+  const auto warning = service_->FormatSpritePlacementWarning(
+      kMap, kPhase, kNeedsOwlSheet, Live(kPhase, 0));
+  EXPECT_NE(warning.find("SPR-GFX-001"), std::string::npos);
+  EXPECT_TRUE(
+      service_->FormatSpritePlacementWarning(kMap, kPhase, kNeedsOwlSheet)
+          .empty());
+}
+
+TEST_F(OverworldSpriteReplacementFixture,
+       ReplacementKeepsDuplicateOccurrencesElsewhere) {
+  AddSprite(kPhase, kMap, kOwl, 16, 16);
+  AddSprite(kPhase, kMap, kOwl, 64, 16);
+  AddSprite(kPhase, kMap, kBystander, 96, 96);
+
+  // Either owl can be replaced; the other still supplies the override.
+  EXPECT_EQ(Status(kNeedsOwlSheet, Live(kPhase, 0)),
+            zelda3::SpriteLoadStatus::kSatisfied);
+  EXPECT_EQ(Status(kNeedsOwlSheet, Live(kPhase, 1)),
+            zelda3::SpriteLoadStatus::kSatisfied);
+}
+
+TEST_F(OverworldSpriteReplacementFixture,
+       ReplacingOtherActorOrDeletedOwlRespectsRoster) {
+  AddSprite(kPhase, kMap, kOwl, 16, 16);
+  AddSprite(kPhase, kMap, kBystander, 96, 96);
+
+  // Removing a bystander never touches the owl's override.
+  EXPECT_EQ(Status(kNeedsOwlSheet, Live(kPhase, 1)),
+            zelda3::SpriteLoadStatus::kSatisfied);
+  // A deleted owl never counts, whether or not it is the outgoing sprite.
+  (*overworld_->mutable_sprites(kPhase))[0].set_deleted(true);
+  EXPECT_EQ(Status(kNeedsOwlSheet), zelda3::SpriteLoadStatus::kMissingSheet);
+}
+
+TEST_F(OverworldSpriteReplacementFixture,
+       AppendStaysBlockedAndOtherPhaseOwlsDoNotCount) {
+  AddSprite(kPhase, kMap, kBystander, 96, 96);
+  // An owl in another phase or on another map is not on this roster.
+  AddSprite(0, kMap, kOwl, 16, 16);
+  AddSprite(kPhase, 0x41, kOwl, 16, 16);
+
+  EXPECT_EQ(Status(kNeedsOwlSheet), zelda3::SpriteLoadStatus::kMissingSheet);
+  EXPECT_FALSE(
+      service_->FormatSpritePlacementWarning(kMap, kPhase, kNeedsOwlSheet)
+          .empty());
+}
+
+// The conflict direction: the owl is the actor that breaks 0x45 (it swaps
+// slot 0 to $B5). Replacing the SOLE owl clears the conflict; replacing one of
+// two owls does not; appending never removes anything.
+TEST_F(OverworldSpriteReplacementFixture,
+       ConflictClearedByReplacingSoleConflictingActor) {
+  AddSprite(kPhase, kMap, kOwl, 16, 16);
+  AddSprite(kPhase, kMap, kNeedsBaseSheet, 96, 96);
+
+  // Append (and the sprite's own occurrence as seen by the canvas flag): the
+  // owl is on the roster, so the base sheet is gone.
+  EXPECT_EQ(Status(kNeedsBaseSheet), zelda3::SpriteLoadStatus::kMissingSheet);
+  EXPECT_EQ(Status(kNeedsBaseSheet, Live(kPhase, 1)),
+            zelda3::SpriteLoadStatus::kMissingSheet);
+  // Replace the only owl with the same actor type: no owl remains.
+  EXPECT_EQ(Status(kNeedsBaseSheet, Live(kPhase, 0)),
+            zelda3::SpriteLoadStatus::kSatisfied);
+  EXPECT_TRUE(service_
+                  ->FormatSpritePlacementWarning(kMap, kPhase, kNeedsBaseSheet,
+                                                 Live(kPhase, 0))
+                  .empty());
+  const auto replace =
+      service_->BuildSpritePickerModel(kMap, kPhase, Live(kPhase, 0));
+  EXPECT_EQ(replace.assessments[kNeedsBaseSheet].cls,
+            SpritePlacementClass::kPlaceable);
+  const auto append = service_->BuildSpritePickerModel(kMap, kPhase);
+  EXPECT_EQ(append.assessments[kNeedsBaseSheet].cls,
+            SpritePlacementClass::kIncompatible);
+}
+
+TEST_F(OverworldSpriteReplacementFixture,
+       ConflictRetainedWhenDuplicateConflictingActorRemains) {
+  AddSprite(kPhase, kMap, kOwl, 16, 16);
+  AddSprite(kPhase, kMap, kOwl, 64, 16);
+  AddSprite(kPhase, kMap, kNeedsBaseSheet, 96, 96);
+
+  // Removing either owl leaves the other, so the conflict stays.
+  EXPECT_EQ(Status(kNeedsBaseSheet, Live(kPhase, 0)),
+            zelda3::SpriteLoadStatus::kMissingSheet);
+  EXPECT_EQ(Status(kNeedsBaseSheet, Live(kPhase, 1)),
+            zelda3::SpriteLoadStatus::kMissingSheet);
+  EXPECT_FALSE(service_
+                   ->FormatSpritePlacementWarning(kMap, kPhase, kNeedsBaseSheet,
+                                                  Live(kPhase, 0))
+                   .empty());
+  EXPECT_EQ(service_->BuildSpritePickerModel(kMap, kPhase, Live(kPhase, 0))
+                .assessments[kNeedsBaseSheet]
+                .cls,
+            SpritePlacementClass::kIncompatible);
+  // Once the second owl is deleted too, replacing the last one clears it.
+  (*overworld_->mutable_sprites(kPhase))[1].set_deleted(true);
+  EXPECT_EQ(Status(kNeedsBaseSheet, Live(kPhase, 0)),
+            zelda3::SpriteLoadStatus::kSatisfied);
+}
+
+TEST_F(OverworldSpriteReplacementFixture,
+       PickerModelClassifiesHereIncompatibleAndUnknown) {
+  AddSprite(kPhase, kMap, kOwl, 16, 16);
+  AddSprite(kPhase, kMap, kBystander, 96, 96);
+  AddSprite(kPhase, kMap, kBystander, 112, 96);
+
+  const auto append = service_->BuildSpritePickerModel(kMap, kPhase);
+  ASSERT_TRUE(append.valid);
+  ASSERT_EQ(append.assessments.size(), 256u);
+  EXPECT_EQ(append.assessments[kNeedsOwlSheet].cls,
+            SpritePlacementClass::kPlaceable);
+  // Only the project catalog entry has a rule; everything else is unknown.
+  EXPECT_EQ(append.assessments[0x01].cls, SpritePlacementClass::kUnknown);
+  EXPECT_FALSE(append.assessments[0x01].reason.empty());
+  EXPECT_EQ(
+      append.placeable_count + append.incompatible_count + append.unknown_count,
+      256);
+  ASSERT_EQ(append.here.size(), 2u);
+  EXPECT_EQ(append.here[0].id, kOwl);
+  EXPECT_EQ(append.here[0].count, 1);
+  EXPECT_EQ(append.here[1].id, kBystander);
+  EXPECT_EQ(append.here[1].count, 2);
+  EXPECT_EQ(append.here[1].first_x, 96);
+
+  // Replacing the owl flips the candidate to incompatible with a reason.
+  const auto replace =
+      service_->BuildSpritePickerModel(kMap, kPhase, Live(kPhase, 0));
+  EXPECT_EQ(replace.assessments[kNeedsOwlSheet].cls,
+            SpritePlacementClass::kIncompatible);
+  EXPECT_NE(replace.assessments[kNeedsOwlSheet].reason.find("$B5"),
+            std::string::npos);
+  // Removing the owl is a simultaneous loss and gain: $43 (needs the owl's
+  // $B5) becomes incompatible while $45 (needs base $00, which the owl
+  // override replaced) becomes placeable. The totals therefore stay equal;
+  // the per-id flips are the real contract.
+  EXPECT_EQ(append.assessments[kNeedsBaseSheet].cls,
+            SpritePlacementClass::kIncompatible);
+  EXPECT_EQ(replace.assessments[kNeedsBaseSheet].cls,
+            SpritePlacementClass::kPlaceable);
+  EXPECT_EQ(append.incompatible_count, 1);
+  EXPECT_EQ(replace.incompatible_count, 1);
+  EXPECT_EQ(append.placeable_count, 1);
+  EXPECT_EQ(replace.placeable_count, 1);
+  EXPECT_EQ(append.unknown_count, 254);
+  EXPECT_EQ(replace.unknown_count, 254);
+
+  // Out-of-range phase yields an empty, invalid model instead of garbage.
+  EXPECT_FALSE(service_->BuildSpritePickerModel(kMap, 3).valid);
+}
+
+// Canvas-outline cache (OverworldEditor::IsSpritePlacementInvalid): the same
+// invalidation rules, driven through the service the editor uses.
+class OverworldSpriteFlagCacheFixture
+    : public OverworldSpriteReplacementFixture {
+ protected:
+  bool Flag(size_t index, int phase = kPhase) {
+    auto* roster = overworld_->mutable_sprites(phase);
+    cache_.Refresh(phase, *roster, epoch_);
+    return cache_.Flag(
+        phase, (*roster)[index],
+        [this](int map_id, int p) {
+          return service_->ResolveSpriteParent(map_id, p);
+        },
+        [this, phase](const zelda3::Sprite& s) {
+          return ClassifySpritePlacement(service_->EvaluateSpritePlacement(
+                     s.map_id(), phase, s.id(), &s)) ==
+                 SpritePlacementClass::kIncompatible;
+        });
+  }
+
+  SpritePlacementFlagCache cache_;
+  uint64_t epoch_ = 1;
+};
+
+TEST_F(OverworldSpriteFlagCacheFixture, RosterEditsInvalidateFlag) {
+  AddSprite(kPhase, kMap, kOwl, 16, 16);
+  AddSprite(kPhase, kMap, kNeedsBaseSheet, 96, 96);
+  EXPECT_TRUE(Flag(1));  // Owl override replaces the sheet it needs.
+  EXPECT_TRUE(Flag(1));
+  EXPECT_EQ(cache_.evaluation_count(), 1u);  // Second call was a hit.
+
+  (*overworld_->mutable_sprites(kPhase))[0].set_deleted(true);
+  ++epoch_;
+  EXPECT_FALSE(Flag(1));  // Sole provider gone -> flag clears.
+
+  (*overworld_->mutable_sprites(kPhase))[0].set_deleted(false);
+  ++epoch_;
+  EXPECT_TRUE(Flag(1));  // Restored -> flag returns.
+
+  // A replacement of the owl by a bystander (same size, new epoch).
+  (*overworld_->mutable_sprites(kPhase))[0].set_id(kBystander);
+  ++epoch_;
+  EXPECT_FALSE(Flag(1));
+}
+
+TEST_F(OverworldSpriteFlagCacheFixture,
+       ParentGraphicsChangeInvalidatesWithoutNewEpoch) {
+  AddSprite(kPhase, kMap, kOwl, 16, 16);
+  AddSprite(kPhase, kMap, kNeedsBaseSheet, 96, 96);
+  ASSERT_TRUE(Flag(1));
+  // Parent's sprite graphics leave the EonOwl spriteset ($18): override off.
+  overworld_->mutable_overworld_map(kMap)->set_sprite_graphics(kPhase, 0x10);
+  EXPECT_FALSE(Flag(1));  // Same epoch, same storage: still re-evaluated.
+  overworld_->mutable_overworld_map(kMap)->set_sprite_graphics(kPhase, 0x18);
+  EXPECT_TRUE(Flag(1));
+}
+
+TEST_F(OverworldSpriteFlagCacheFixture, PhasesAreIndependent) {
+  AddSprite(kPhase, kMap, kOwl, 16, 16);
+  AddSprite(kPhase, kMap, kNeedsBaseSheet, 96, 96);
+  AddSprite(2, kMap, kNeedsBaseSheet, 96, 96);  // No owl in phase 2.
+  overworld_->mutable_overworld_map(kMap)->set_sprite_graphics(2, 0x18);
+  EXPECT_TRUE(Flag(1, kPhase));
+  EXPECT_FALSE(Flag(0, 2));
+  EXPECT_TRUE(Flag(1, kPhase));
+}
+
+TEST_F(OverworldSpriteFlagCacheFixture, ReusedAddressDoesNotInheritOldFlag) {
+  AddSprite(kPhase, kMap, kOwl, 16, 16);
+  AddSprite(kPhase, kMap, kNeedsBaseSheet, 96, 96);
+  ASSERT_TRUE(Flag(1));
+  ASSERT_FALSE(Flag(0));  // Owl itself, cached at &roster[0].
+  // Erase the owl: the base-sheet sprite shifts into the old owl slot, and
+  // capacity is unchanged so the storage pointer is reused.
+  auto* roster = overworld_->mutable_sprites(kPhase);
+  const zelda3::Sprite* old_slot0 = &(*roster)[0];
+  roster->erase(roster->begin());
+  ASSERT_EQ(&(*roster)[0], old_slot0);
+  EXPECT_FALSE(Flag(0));  // No owl any more; must not reuse stale entries.
+  // Put an owl back at the same address via insert at front.
+  roster->insert(roster->begin(), zelda3::Sprite(std::vector<uint8_t>{}, kMap,
+                                                 kOwl, 1, 1, 16, 16));
+  EXPECT_TRUE(Flag(1));
+}
+
+TEST_F(OverworldSpriteFlagCacheFixture,
+       RosterIsHashedOncePerFrameNotPerSprite) {
+  AddSprite(kPhase, kMap, kOwl, 16, 16);
+  for (int i = 0; i < 200; ++i) {
+    AddSprite(kPhase, kMap, kNeedsBaseSheet, 16 + (i % 40) * 16, 96);
+  }
+  const size_t n = overworld_->mutable_sprites(kPhase)->size();
+  for (size_t pass = 0; pass < 2; ++pass) {
+    for (size_t i = 0; i < n; ++i) {
+      Flag(i);
+    }
+  }
+  // Flag() refreshes only when needed: one hash, one evaluation per sprite.
+  EXPECT_EQ(cache_.refresh_count(), 1u);
+  EXPECT_EQ(cache_.evaluation_count(), n);
+}
+
+TEST_F(OverworldSpriteFlagCacheFixture, OutlineAgreesWithPickerModel) {
+  AddSprite(kPhase, kMap, kOwl, 16, 16);
+  AddSprite(kPhase, kMap, kNeedsBaseSheet, 96, 96);
+  AddSprite(kPhase, kMap, kBystander, 112, 96);
+  for (const bool owl_alive : {true, false}) {
+    (*overworld_->mutable_sprites(kPhase))[0].set_deleted(!owl_alive);
+    ++epoch_;
+    for (size_t i = 0; i < 3; ++i) {
+      const auto* sprite = Live(kPhase, i);
+      if (sprite->deleted()) {
+        EXPECT_FALSE(Flag(i));
+        continue;
+      }
+      const auto model = service_->BuildSpritePickerModel(kMap, kPhase, sprite);
+      ASSERT_TRUE(model.valid);
+      EXPECT_EQ(Flag(i), model.assessments[sprite->id()].cls ==
+                             SpritePlacementClass::kIncompatible)
+          << "sprite index " << i << " owl_alive=" << owl_alive;
+    }
+  }
+}
+
+TEST_F(OverworldSpriteFlagCacheFixture,
+       BlocksetRowEditInvalidatesWithoutIndexChange) {
+  // No owl: $45 needs the base slot-0 sheet, which a zero row provides.
+  AddSprite(kPhase, kMap, kNeedsBaseSheet, 96, 96);
+  ASSERT_FALSE(Flag(0));
+  const size_t row = zelda3::kSpriteBlocksetTablePc + 0x18 * 4;
+  const uint8_t original = rom_.mutable_data()[row];
+  // Same spr_gfx index ($18), same epoch, same roster: only the graphics set
+  // behind the index changes (slot 0 now loads a non-base sheet).
+  rom_.mutable_data()[row] = 0x01;
+  EXPECT_TRUE(Flag(0));
+  rom_.mutable_data()[row] = original;
+  EXPECT_FALSE(Flag(0));
+}
+
+TEST_F(OverworldSpriteFlagCacheFixture,
+       ClickReplaceUndoRedoKeepOutlineAndPickerInAgreement) {
+  AddSprite(kPhase, kMap, kOwl, 16, 16);
+  AddSprite(kPhase, kMap, kNeedsBaseSheet, 96, 96);
+  auto* roster = overworld_->mutable_sprites(kPhase);
+  const zelda3::Sprite before = (*roster)[1];
+  const auto agree = [&](size_t i) {
+    const auto* sprite = Live(kPhase, i);
+    const auto model = service_->BuildSpritePickerModel(kMap, kPhase, sprite);
+    EXPECT_EQ(Flag(i), model.assessments[sprite->id()].cls ==
+                           SpritePlacementClass::kIncompatible);
+    return Flag(i);
+  };
+  EXPECT_TRUE(agree(1));
+  // What the picker click commits (id swap on a copy, then the record is
+  // replaced); Undo/Redo restore the whole record the same way.
+  zelda3::Sprite draft = before;
+  draft.set_id(kBystander);
+  draft.UpdateMapProperties(draft.map_id(), nullptr);
+  ++epoch_;
+  (*roster)[1] = draft;  // click replace
+  EXPECT_FALSE(agree(1));
+  (*roster)[1] = before;  // undo
+  ++epoch_;
+  EXPECT_TRUE(agree(1));
+  (*roster)[1] = draft;  // redo
+  ++epoch_;
+  EXPECT_FALSE(agree(1));
+  // Same-frame undo (no epoch bump): per-entry id check still catches it.
+  (*roster)[1] = before;
+  EXPECT_TRUE(agree(1));
+}
+
+TEST(SpriteThumbnailKeysTest, StaleOnMapGraphicsPaletteChangeOnly) {
+  SpriteThumbnailKeys keys;
+  std::vector<uint8_t> gfx(64, 3);
+  std::vector<uint16_t> pal(4, 7);
+  int palette_calls = 0;
+  const auto words = [&] {
+    ++palette_calls;
+    return pal;
+  };
+  const uint64_t a = keys.ContextKey(0x40, 1, gfx, words);
+  keys.Mark(5, a);
+  EXPECT_TRUE(keys.IsCurrent(5, a));
+  // Same frame and map: memoized, palette not re-read.
+  EXPECT_EQ(keys.ContextKey(0x40, 1, gfx, words), a);
+  EXPECT_EQ(palette_calls, 1);
+  // Map change.
+  const uint64_t b = keys.ContextKey(0x41, 1, gfx, words);
+  EXPECT_NE(a, b);
+  EXPECT_FALSE(keys.IsCurrent(5, b));
+  // Graphics change on the same map in a later frame.
+  gfx[10] = 9;
+  const uint64_t c = keys.ContextKey(0x40, 2, gfx, words);
+  EXPECT_NE(a, c);
+  EXPECT_FALSE(keys.IsCurrent(5, c));
+  // Palette change.
+  pal[0] = 8;
+  const uint64_t d = keys.ContextKey(0x40, 3, gfx, words);
+  EXPECT_NE(c, d);
+  // Unchanged inputs in a later frame stay current.
+  keys.Mark(5, d);
+  EXPECT_EQ(keys.ContextKey(0x40, 4, gfx, words), d);
+  EXPECT_TRUE(keys.IsCurrent(5, d));
+}
+
+TEST(SpriteThumbnailLayoutTest, VanillaProjectsKeepNullLayoutForEveryId) {
+  for (int id : {0x2C, 0x39, 0x88, 0xB1}) {
+    const auto c = ChooseSpriteThumbLayout(id, false, "Oracle of Secrets");
+    EXPECT_EQ(c.source, SpriteThumbSource::kVanilla);
+    EXPECT_EQ(c.layout, nullptr);
+  }
+}
+
+TEST(SpriteThumbnailLayoutTest, OracleOverridesUseExistingRegistryLayouts) {
+  for (int id : {0x88, 0xB1}) {
+    const auto c = ChooseSpriteThumbLayout(id, true, "Oracle of Secrets");
+    EXPECT_EQ(c.source, SpriteThumbSource::kOverride);
+    ASSERT_NE(c.layout, nullptr);
+    EXPECT_EQ(c.layout, zelda3::SpriteOamRegistry::GetPreviewOverride(
+                            static_cast<uint8_t>(id), "Oracle of Secrets"));
+  }
+}
+
+TEST(SpriteThumbnailLayoutTest, ZoraBabyIsDungeonOnlyInOverworld) {
+  const auto c = ChooseSpriteThumbLayout(0x39, true, "Oracle of Secrets");
+  EXPECT_EQ(c.source, SpriteThumbSource::kVanilla);
+  EXPECT_EQ(c.layout, nullptr);
+}
+
+TEST(SpriteThumbnailLayoutTest, OracleGoriyaIsUnavailableNotLumberjack) {
+  const auto c = ChooseSpriteThumbLayout(0x2C, true, "Oracle of Secrets");
+  EXPECT_EQ(c.source, SpriteThumbSource::kUnavailable);
+  EXPECT_EQ(c.layout, nullptr);
+  EXPECT_NE(c.reason.find("Goriya"), std::string::npos);
+}
+
+TEST(SpriteThumbnailLayoutTest, OverrideWithoutArtIsNotOkPreview) {
+  const auto c = ChooseSpriteThumbLayout(0x88, true, "Oracle of Secrets");
+  ASSERT_NE(c.layout, nullptr);
+  zelda3::Sprite sprite;
+  sprite.set_id(0x88);
+  std::vector<uint8_t> gfx(0x10000, 1);
+  const auto image = zelda3::RenderSpritePreview(sprite, gfx, c.layout, {});
+  EXPECT_NE(image.status, zelda3::SpritePreviewStatus::kOk);
 }
 
 }  // namespace

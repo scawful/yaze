@@ -370,7 +370,7 @@ class DungeonObjectSelectorBrowsingTest : public ::testing::Test {
   void Frame() {
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(30, 30));
-    ImGui::SetNextWindowSize(ImVec2(420, 760));
+    ImGui::SetNextWindowSize(browser_size_);
     ImGui::Begin("QuietObjectBrowser", nullptr,
                  ImGuiWindowFlags_NoSavedSettings);
     draw_();
@@ -399,12 +399,59 @@ class DungeonObjectSelectorBrowsingTest : public ::testing::Test {
     }
   }
 
+  ImVec2 browser_size_{420, 760};
   std::unique_ptr<DungeonObjectSelector> selector_;
   std::function<void()> draw_;
   ImGuiContext* context_ = nullptr;
   ImGuiContext* previous_context_ = nullptr;
   bool custom_enabled_ = false;
 };
+
+TEST_F(DungeonObjectSelectorBrowsingTest, CardGapsDoNotPlaceAdjacentObjects) {
+  auto& style = ImGui::GetStyle();
+  style.FontScaleMain = 1.15f;
+  style.FontScaleDpi = 1.f;
+  style.ItemSpacing = {8, 4};
+  int placements = 0;
+  selector_->SetObjectSelectedCallback([&](const auto&) { ++placements; });
+  for (float width : {621.f, 480.f, 320.f}) {
+    SCOPED_TRACE(width);
+    browser_size_ = {width, 692};
+    Frame();
+    Frame();
+    ImGuiWindow* grid = nullptr;
+    for (auto* window : context_->Windows) {
+      if (window->Active &&
+          std::string(window->Name).find("##ObjectGrid") != std::string::npos)
+        grid = window;
+    }
+    ASSERT_NE(grid, nullptr);
+    ASSERT_TRUE(HoverItem(grid, grid->GetID(0)));
+    const auto layout =
+        ResolveObjectPreviewGrid(grid->WorkRect.GetWidth(), 76.f * 1.15f, 4.f);
+    ASSERT_GE(layout.columns, 2);
+    const float start = grid->WorkRect.Min.x + layout.leading_inset;
+    const float y = ImGui::GetMousePos().y + 12.f;
+    const auto click = [&](float x) {
+      ImGui::GetIO().AddMousePosEvent(x, y);
+      Frame();
+      ImGui::GetIO().AddMouseButtonEvent(0, true);
+      Frame();
+      ImGui::GetIO().AddMouseButtonEvent(0, false);
+      Frame();
+    };
+    const int before = placements;
+    click(start + layout.item_size + 1.f);
+    ASSERT_EQ(placements, before);
+    click(start + layout.item_size - 1.f);
+    EXPECT_EQ(placements, before + 1);
+    EXPECT_EQ(selector_->selected_object_id_for_testing(), 0);
+    const int last = layout.columns - 1;
+    click(start + last * (layout.item_size + 4.f) + layout.item_size - 1.f);
+    EXPECT_EQ(placements, before + 2);
+    EXPECT_EQ(selector_->selected_object_id_for_testing(), last);
+  }
+}
 
 TEST_F(DungeonObjectSelectorBrowsingTest,
        OrdinaryHoverIsQuietAndKeepsGridFixed) {
@@ -966,6 +1013,20 @@ TEST(DungeonObjectSelectorPaletteTest, ObjectPreviewsDefaultOn) {
   EXPECT_TRUE(selector.object_previews_enabled_for_testing());
 }
 
+TEST(DungeonObjectSelectorLayoutTest, PreviewGridUsesWidthWithoutOverflow) {
+  for (float width : {28.f, 375.f, 545.f, 547.f, 548.f, 621.f, 713.f}) {
+    for (float size : {76.f, 96.f, 128.f}) {
+      const auto grid = ResolveObjectPreviewGrid(width, size * 1.15f, 4.f);
+      const float end = grid.leading_inset + grid.columns * grid.item_size +
+                        (grid.columns - 1) * 4.f;
+      EXPECT_GE(grid.item_size, std::min(width, size * 1.15f));
+      EXPECT_GE(grid.leading_inset, 0.f);
+      EXPECT_LE(end, width);
+      EXPECT_LT(width - end, grid.columns);
+    }
+  }
+}
+
 TEST(DungeonObjectSelectorLayoutTest,
      GridBalancesRemainingWidthWithoutChangingDensity) {
   constexpr float kAvailableWidth = 400.0f;
@@ -1199,6 +1260,120 @@ TEST(DungeonObjectSelectorCustomEditorTest,
   EXPECT_TRUE(absl::IsOutOfRange(status));
   EXPECT_EQ(open_window_count, 0);
   EXPECT_FALSE(panel.IsOpen());
+}
+
+TEST(DungeonObjectSelectorCustomEditorTest,
+     WorkbenchCustomAssetsExposesCreateEditAndPreview) {
+  ScopedSelectorCustomObjectState custom_state;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  DungeonRoomStore rooms(&rom);
+  rooms[0].SetLoaded(true);
+
+  ImGuiContext* previous = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  absl::Cleanup cleanup = [&] {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+  };
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.LogFilename = nullptr;
+  io.DisplaySize = ImVec2(900.0f, 700.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.ConfigInputTrickleEventQueue = false;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  ObjectTileEditorPanel panel(nullptr, &rom);
+  DungeonObjectSelector selector(&rom);
+  selector.set_rooms(&rooms);
+  selector.set_current_room_id(0);
+  selector.SetTileEditorPanel(&panel);
+  int open_window_count = 0;
+  selector.SetOpenTileEditorWindowCallback([&open_window_count]() {
+    ++open_window_count;
+    return true;
+  });
+  int create_host_queries = 0;
+  selector.SetCustomObjectAuthoringHost(
+      {
+          .project_paths = [&]() -> absl::StatusOr<CustomObjectProjectPaths> {
+            ++create_host_queries;
+            return absl::FailedPreconditionError("No project");
+          },
+          .commit_mapping =
+              [](int, std::vector<std::string>) {
+                ADD_FAILURE()
+                    << "Opening create dialog must not write project mappings";
+                return absl::OkStatus();
+              },
+          .refresh_slots = [] {},
+      });
+  std::optional<zelda3::RoomObject> placed_object;
+  selector.SetObjectSelectedCallback(
+      [&](const zelda3::RoomObject& obj) { placed_object = obj; });
+  DungeonObjectSelectorTestAccess::ShowCustomAssets(selector);
+
+  auto& registry = gui::WidgetIdRegistry::Instance();
+  auto frame = [&]() {
+    registry.Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(360.0f, 520.0f), ImGuiCond_Always);
+    ImGui::Begin(
+        "WorkbenchCustomAssetsTest", nullptr,
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar);
+    selector.DrawWorkbenchBrowser();
+    ImGui::End();
+    ImGui::Render();
+  };
+  auto click = [&](const char* full_path) {
+    frame();
+    const auto widget = registry.GetWidgetInfo(full_path);
+    ASSERT_TRUE(widget.has_value()) << full_path;
+    ASSERT_TRUE(widget->visible) << full_path;
+    ASSERT_TRUE(widget->enabled) << full_path;
+    io.AddMousePosEvent((widget->bounds.min_x + widget->bounds.max_x) * 0.5f,
+                        (widget->bounds.min_y + widget->bounds.max_y) * 0.5f);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+  };
+
+  frame();
+  frame();
+
+  // 1. Live custom asset preview is visible in Workbench Custom assets.
+  const auto preview = registry.GetWidgetInfo(
+      "Dungeon/ObjectBrowser/custom:custom_asset_preview");
+  ASSERT_TRUE(preview.has_value());
+  EXPECT_TRUE(preview->visible);
+
+  // 2. Existing custom object edit opens ObjectTileEditorPanel natively.
+  click("Dungeon/ObjectBrowser/button:edit_custom_object_tiles");
+  EXPECT_EQ(open_window_count, 1);
+  EXPECT_TRUE(panel.IsOpen());
+  EXPECT_TRUE(panel.IsEditingCustomObject());
+
+  // 3. Place in Room uses the native object-selected placement path.
+  click("Dungeon/ObjectBrowser/button:place_custom_object");
+  ASSERT_TRUE(placed_object.has_value());
+  EXPECT_EQ(placed_object->id_, 0x31);
+  EXPECT_EQ(placed_object->size_ & 0x1F, 0);
+
+  // 4. New custom object opens the native CustomObjectCreateDialog modal.
+  click("Dungeon/ObjectBrowser/button:new_custom_object");
+  frame();
+  EXPECT_EQ(create_host_queries, 1);
+  ASSERT_EQ(ctx->OpenPopupStack.size(), 1);
+  ASSERT_NE(ctx->OpenPopupStack.back().Window, nullptr);
+  EXPECT_TRUE(ctx->OpenPopupStack.back().Window->Flags &
+              ImGuiWindowFlags_Modal);
 }
 
 TEST(DungeonObjectSelectorCustomRuntimeTest, FixedSlotsMatchOracleDispatch) {

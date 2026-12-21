@@ -167,6 +167,12 @@ class ScratchWorkspace {
   // existing pages.
   absl::Status ImportPatternBookJson(absl::string_view contents);
   absl::Status ImportPatternBook(const std::filesystem::path& path);
+  // Allocation needs every source cell, including pages shadowed during
+  // name-based import. This never modifies the workspace.
+  // Optional project scratch paths also accept native workspace files.
+  static absl::StatusOr<std::vector<int>> ReadPatternBookReferences(
+      const std::filesystem::path& path, bool allow_native_workspace = false);
+  std::vector<int> AllocationReferences() const;
 
  private:
   ScratchWorkspaceState state_;

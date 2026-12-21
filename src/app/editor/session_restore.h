@@ -572,7 +572,7 @@ struct ViewPreferences {
   static constexpr float kMinDungeonZoom = 0.25f;
   static constexpr float kMaxDungeonZoom = 8.0f;
 
-  static constexpr float kDefaultPixelEditorZoom = 4.0f;
+  static constexpr float kDefaultPixelEditorZoom = 2.0f;
   static constexpr float kMinPixelEditorZoom = 1.0f;
   static constexpr float kMaxPixelEditorZoom = 16.0f;
 

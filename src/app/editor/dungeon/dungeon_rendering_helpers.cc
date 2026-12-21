@@ -8,6 +8,7 @@
 #include "app/gui/core/theme_manager.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dimension_service.h"
+#include "zelda3/dungeon/pot_item_icon.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/sprite/sprite.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
@@ -215,56 +216,20 @@ bool DungeonRenderingHelpers::DrawSpritePreview(
 }
 
 const zelda3::SpriteOamLayout* DungeonRenderingHelpers::GetPotItemSpriteLayout(
-    uint8_t item_id, uint8_t* out_sprite_id) {
+    uint8_t item_id, uint8_t* out_sprite_id, std::string_view hack_name) {
   const zelda3::SpriteOamLayout* layout = nullptr;
   uint8_t sprite_id = 0;
-  switch (item_id) {
-    case 1:  // Green Rupee
-      layout = &zelda3::kGreenRupeeLayout;
-      sprite_id = 0xDA;
-      break;
-    case 4:   // Heart (4)
-    case 6:   // Heart
-    case 11:  // Heart
-    case 19:  // Heart
-    case 21:  // Heart
-      layout = &zelda3::kSmallHeartLayout;
-      sprite_id = 0xDE;
-      break;
-    case 7:  // Blue Rupee
-      layout = &zelda3::kBlueRupeeLayout;
-      sprite_id = 0xDB;
-      break;
-    case 8:  // Key
-      layout = &zelda3::kKeyLayout;
-      sprite_id = 0xDF;
-      break;
-    case 12:  // Small Magic
-      layout = &zelda3::kSmallMagicLayout;
-      sprite_id = 0xE1;
-      break;
-    case 13:  // Large Magic
-      layout = &zelda3::kLargeMagicLayout;
-      sprite_id = 0xE2;
-      break;
-    case 14:  // Cucco
-      layout = &zelda3::kChickenLayout;
-      sprite_id = 0x0B;
-      break;
-    case 15:  // Green Soldier
-      layout = &zelda3::kGreenSoldierLayout;
-      sprite_id = 0x0E;
-      break;
-    case 16:  // Bush Stal
-      layout = zelda3::SpriteOamRegistry::GetLayout(0xA7);
-      sprite_id = 0xA7;
-      break;
-    case 17:  // Blue Soldier
-      layout = &zelda3::kBlueSoldierLayout;
-      sprite_id = 0x0F;
-      break;
-    default:
-      break;
+  // The code table is shared with the room-bitmap indicator. Codes without a
+  // verified static layout (and every unknown byte) draw no sprite.
+  if (const auto id = zelda3::PotItemSpriteId(item_id)) {
+    sprite_id = *id;
+    // Same project-aware resolution as room sprites: a loaded project's
+    // override wins, otherwise the vanilla layout.
+    layout = zelda3::SpriteOamRegistry::GetDungeonPreviewOverride(sprite_id,
+                                                                  hack_name);
+    if (layout == nullptr) {
+      layout = zelda3::SpriteOamRegistry::GetLayout(sprite_id);
+    }
   }
   if (out_sprite_id != nullptr) {
     *out_sprite_id = sprite_id;
@@ -274,9 +239,11 @@ const zelda3::SpriteOamLayout* DungeonRenderingHelpers::GetPotItemSpriteLayout(
 
 bool DungeonRenderingHelpers::BuildPotItemPreview(
     uint8_t item_id, const zelda3::Room& room, std::vector<uint8_t>& out_pixels,
-    SDL_Rect& out_bounds) {
+    SDL_Rect& out_bounds, std::string_view hack_name,
+    zelda3::SpritePreviewResourceCache* resources,
+    const zelda3::GameData* game_data) {
   uint8_t sprite_id = 0;
-  const auto* layout = GetPotItemSpriteLayout(item_id, &sprite_id);
+  const auto* layout = GetPotItemSpriteLayout(item_id, &sprite_id, hack_name);
   if (!layout) {
     return false;
   }
@@ -285,7 +252,12 @@ bool DungeonRenderingHelpers::BuildPotItemPreview(
   const auto& room_gfx = room.get_gfx_buffer();
   const std::span<const uint8_t> room_gfx_span(room_gfx.data(),
                                                room_gfx.size());
-  sprite.RenderPreviewGraphics(room_gfx_span, layout, {});
+  // Project art is only used when the caller supplied its resource cache; a
+  // missing resource leaves the preview empty instead of showing room tiles.
+  const std::span<const uint8_t> resource =
+      resources != nullptr ? resources->GetGraphics(layout, game_data)
+                           : std::span<const uint8_t>{};
+  sprite.RenderPreviewGraphics(room_gfx_span, layout, resource);
   if (sprite.preview_graphics() != nullptr &&
       !sprite.preview_graphics()->empty()) {
     out_pixels = *sprite.preview_graphics();

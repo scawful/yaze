@@ -156,12 +156,56 @@ class GraphicsScratchView : public WindowContent {
   // Opens or updates an in-memory 4bpp scratch buffer representing a project
   // preview tile (for example, Overworld HasGraphicsPreview overrides) so
   // PixelEditorPanel can inspect and edit all 16 colors live.
+  //
+  // A preview draft belongs to one numeric source identity (never a display
+  // name, palette or quadrant): the owning parent area, the ROM reload
+  // generation and the character id. Two sources that share a character id
+  // therefore get separate drafts. Drafts are session-only: they are kept out
+  // of the saved scratch library. History checks the original source before
+  // changing a draft, even when a different preview is active.
+  struct PreviewIdentity {
+    int parent_id = -1;
+    uint64_t rom_generation = 0;
+    uint16_t character_id = 0;
+    bool operator==(const PreviewIdentity& o) const {
+      return parent_id == o.parent_id && rom_generation == o.rom_generation &&
+             character_id == o.character_id;
+    }
+  };
+  enum class PreviewOpenState {
+    kSeeded,     // First open of this tile for this source.
+    kRefreshed,  // Clean draft (or draft equal to the source) re-synced.
+    kDraftKept,  // Draft is ahead of an unchanged source; caller may re-send.
+    kConflict    // Draft and source both changed; draft kept, source not sent.
+  };
   absl::StatusOr<uint64_t> OpenPreviewTargetAsset(
-      const std::string& name, uint16_t tile_index,
-      const std::array<uint8_t, 64>& tile_pixels,
-      const gfx::SnesPalette& palette);
+      const PreviewIdentity& identity, const std::string& name,
+      uint16_t tile_index, const std::array<uint8_t, 64>& tile_pixels,
+      const gfx::SnesPalette& palette, PreviewOpenState* open_state = nullptr);
   bool IsPreviewBridgeAsset(uint64_t id) const {
     return preview_bridge_assets_.contains(id);
+  }
+  using PreviewWriter =
+      std::function<absl::Status(const GraphicsScratchAsset&)>;
+  void BindPreviewWriter(uint64_t id, PreviewWriter writer) {
+    if (auto it = preview_bindings_.find(id); it != preview_bindings_.end())
+      it->second.write = std::move(writer);
+  }
+  std::optional<PreviewIdentity> PreviewIdentityFor(uint64_t id) const {
+    const auto it = preview_bindings_.find(id);
+    if (it == preview_bindings_.end())
+      return std::nullopt;
+    return it->second.identity;
+  }
+  // Records that the source now holds exactly `pixels` for `tile`, so the
+  // draft is no longer ahead of it. Called by the owner after a successful
+  // commit to the live source; nothing is retained for later.
+  void NoteSourcePreviewTile(uint64_t id, uint16_t tile,
+                             const std::array<uint8_t, 64>& pixels) {
+    const auto it = preview_bindings_.find(id);
+    if (it != preview_bindings_.end()) {
+      it->second.seeded[static_cast<uint16_t>(tile % 64)] = pixels;
+    }
   }
   void SetAssetMutatedCallback(std::function<void(uint64_t)> callback) {
     on_asset_mutated_ = std::move(callback);
@@ -450,6 +494,14 @@ class GraphicsScratchView : public WindowContent {
   SpecPublishGuard spec_publish_guard_;
   std::function<void(uint64_t)> on_asset_mutated_;
   std::set<uint64_t> preview_bridge_assets_;
+  // Per-draft source identity and the last tile pixels known to match the
+  // source. The writer rejects a stale session before calling its source.
+  struct PreviewBinding {
+    PreviewIdentity identity;
+    PreviewWriter write;
+    std::map<uint16_t, std::array<uint8_t, 64>> seeded;
+  };
+  std::map<uint64_t, PreviewBinding> preview_bindings_;
   std::function<absl::Status(uint16_t)> apply_validator_;
   std::function<absl::Status(const std::string&)> export_validator_;
   ScratchPreviewCallback preview_callback_;

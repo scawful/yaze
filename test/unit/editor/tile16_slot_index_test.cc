@@ -133,7 +133,7 @@ TEST_F(Tile16SelectorToolbarTest,
   ASSERT_NE(popup, nullptr);
   // The combo choices use real ImGui Selectables. Locate the desired item
   // by its rendered ID so spacing and font size can change independently.
-  const auto target = popup->GetID("Unused (2)");
+  const auto target = popup->GetID("Unplaced (2)");
   const float x = popup->WorkRect.GetCenter().x;
   for (float y = popup->InnerClipRect.Min.y + 1;
        y < popup->InnerClipRect.Max.y && context_->HoveredId != target;
@@ -191,6 +191,298 @@ TEST(Tile16SlotIndexTest, ProtectedSlotsAreHiddenAndNeverAllocated) {
   EXPECT_EQ(CountMatchingTile16Slots(snapshot, Tile16UsageFilter::kUsed), 1);
 }
 
+// Dedicated W1 bank view: IDs 0 and 4 are placed on W1 maps, 1/2/3/5 have no
+// W1 placement. W0 may place the same numeric IDs; its counts are not part of
+// this snapshot because the W1 bank has distinct backing.
+// Slots 1/2/3/5 are also nonblank inherited untouched duplicates of W0; blank
+// slots would never be offered.
+Tile16UsageSnapshot W1Snapshot() {
+  auto snapshot = Snapshot({3, 0, 0, 0, 1, 0}, {}, true);
+  snapshot.allocation_gate.restricted = true;
+  for (int i = 0; i < kTile16AllocationSourceCount; ++i) {
+    snapshot.allocation_gate.MarkProven(static_cast<Tile16AllocationSource>(i));
+  }
+  for (int id : {1, 2, 3, 5}) {
+    snapshot.allocation_gate.MarkInherited(id);
+  }
+  return snapshot;
+}
+
+// Synthetic repeated nonzero words: no project data, no hardcoded slot IDs.
+Tile16Words Repeated(uint32_t word) {
+  return {word, word, word, word};
+}
+
+TEST(Tile16AllocationGateTest, AbyssReservationsSurviveMissingCatalogRows) {
+  auto snapshot = W1Snapshot();
+  snapshot.tile_count = 0x1000;
+  snapshot.map_counts.assign(snapshot.tile_count, 0);
+  snapshot.asm_hit.assign(snapshot.tile_count, 0);
+  auto& gate = snapshot.allocation_gate;
+  using Source = Tile16AllocationSource;
+  gate.MarkGap(Source::kReservations, "unknown");
+  gate.MarkGap(Source::kCustomRules, "unknown");
+  gate.BlockKnownAbyssSlots();
+  EXPECT_FALSE(gate.AllProven());
+  gate.MarkProven(Source::kReservations);
+  EXPECT_FALSE(gate.AllProven());
+  gate.MarkProven(Source::kCustomRules);
+  for (int id : {0x300, 0x301, 0x480, 0x142, 0x695, 0x697, 0xAE8}) {
+    gate.MarkInherited(id);
+    EXPECT_TRUE(Tile16AllocationRefusal(snapshot, id).has_value()) << id;
+  }
+  EXPECT_EQ(gate.blocked.at(0x301), Source::kReservations);
+  EXPECT_EQ(gate.blocked.at(0x142), Source::kCustomRules);
+  for (int id : {0x302, 0x481}) {
+    gate.MarkInherited(id);
+    EXPECT_FALSE(Tile16AllocationRefusal(snapshot, id).has_value()) << id;
+  }
+  gate.restricted = false;
+  EXPECT_FALSE(Tile16AllocationRefusal(snapshot, 0x301).has_value());
+}
+
+TEST(Tile16AllocationGateTest, InheritedUntouchedDuplicateNeedsEveryProof) {
+  const Tile16Words dup = Repeated(0x00010123);  // id, palette, flags nonzero
+  // Positive: nonblank, equals W0, original W1 == original W0, nothing moved.
+  EXPECT_TRUE(IsInheritedUntouchedTile16(dup, dup, dup, dup));
+
+  // Equality of the current W1 and W0 definitions alone is never enough.
+  EXPECT_FALSE(IsInheritedUntouchedTile16(dup, dup, Repeated(0x44), dup));
+  EXPECT_FALSE(IsInheritedUntouchedTile16(dup, dup, dup, Repeated(0x44)));
+  EXPECT_FALSE(
+      IsInheritedUntouchedTile16(dup, dup, Repeated(0x44), Repeated(0x44)));
+
+  // Unsaved changed W1 (original W1 == W0 but the current W1 moved) is
+  // negative, even when the edit happens to make it differ from W0.
+  const Tile16Words edited = Repeated(0x00010124);
+  EXPECT_FALSE(IsInheritedUntouchedTile16(edited, dup, dup, dup));
+  // ...and an edit that converges on a changed W0 is still not untouched.
+  EXPECT_FALSE(IsInheritedUntouchedTile16(edited, edited, dup, dup));
+  // An edited W0 with an untouched W1 is not inherited either.
+  EXPECT_FALSE(IsInheritedUntouchedTile16(dup, edited, dup, dup));
+}
+
+TEST(Tile16AllocationGateTest, SavedUnplacedCopyIsNotInheritedOnReopen) {
+  // Packed TileInfo tuples, in the editor's PackTileInfo format. The W2
+  // copy of $CE3 changes its bottom right palette without losing X flip.
+  const Tile16Words initial{0x000701ee, 0x000701ee, 0x000701ee, 0x000701fd};
+  const Tile16Words copy{0x000400d1, 0x020400d1, 0x000400d2, 0x020200d2};
+  EXPECT_TRUE(IsInheritedUntouchedTile16(initial, initial, initial, initial));
+  EXPECT_FALSE(IsInheritedUntouchedTile16(copy, initial, initial, initial));
+  EXPECT_FALSE(IsInheritedUntouchedTile16(copy, initial, copy, initial));
+  EXPECT_FALSE(IsInheritedUntouchedTile16(initial, copy, initial, copy));
+  // A single saved palette edit on an otherwise matching pair also counts.
+  auto changed = copy;
+  changed[3] = 0x020400d2;
+  EXPECT_FALSE(IsInheritedUntouchedTile16(copy, changed, copy, changed));
+}
+
+TEST(Tile16AllocationGateTest, BlankIsNeverAPositiveCandidate) {
+  const Tile16Words blank{};
+  EXPECT_TRUE(IsBlankTile16Words(blank));
+  EXPECT_FALSE(IsInheritedUntouchedTile16(blank, blank, blank, blank));
+  // One nonzero word in one quadrant is nonblank.
+  Tile16Words one = blank;
+  one[3] = 1;
+  EXPECT_FALSE(IsBlankTile16Words(one));
+  EXPECT_TRUE(IsInheritedUntouchedTile16(one, one, one, one));
+}
+
+TEST(Tile16AllocationGateTest, EveryFieldParticipatesInTheComparison) {
+  const Tile16Words base = Repeated(0x00000012);
+  // id (bits 0-15), palette (16-23), vertical/horizontal mirror and priority
+  // (24-26) each differing in a single quadrant breaks the match.
+  for (uint32_t bit : {0u, 15u, 16u, 20u, 24u, 25u, 26u}) {
+    Tile16Words other = base;
+    other[2] ^= (1u << bit);
+    EXPECT_FALSE(IsInheritedUntouchedTile16(other, base, base, base)) << bit;
+    EXPECT_FALSE(IsInheritedUntouchedTile16(base, other, base, base)) << bit;
+    EXPECT_FALSE(IsInheritedUntouchedTile16(base, base, other, base)) << bit;
+    EXPECT_FALSE(IsInheritedUntouchedTile16(base, base, base, other)) << bit;
+  }
+}
+
+TEST(Tile16AllocationGateTest, OnlyMarkedInheritedSlotsAreOffered) {
+  auto snapshot = W1Snapshot();
+  // Slots 1-3 lose their provenance (blank, or differ from W0): never offered,
+  // even though they have no placement and no source names them.
+  for (int id : {1, 2, 3}) {
+    snapshot.allocation_gate.inherited.erase(id);
+  }
+  const auto refusal = Tile16AllocationRefusal(snapshot, 3);
+  ASSERT_TRUE(refusal.has_value());
+  EXPECT_NE(refusal->find("nonblank"), std::string::npos);
+  EXPECT_EQ(FindFirstUnusedTile16(snapshot, -1), 5);
+  // Browsing still lists them as unused.
+  EXPECT_EQ(FindNextUnusedTile16(snapshot, 2), 3);
+  // With no provable candidate at all nothing is allocatable.
+  snapshot.allocation_gate.inherited.clear();
+  EXPECT_FALSE(FindFirstUnusedTile16(snapshot, -1).has_value());
+  EXPECT_EQ(FindNextUnusedTile16(snapshot, -1), 1);
+}
+
+TEST(Tile16AllocationGateTest, AsmConstantScanIsLabelledAsHeuristic) {
+  auto snapshot = W1Snapshot();
+  snapshot.asm_hit[1] = 1;
+  snapshot.asm_users[1] = "project ASM constant";
+  snapshot.asm_hit[2] = 1;
+  snapshot.asm_users[2] = "tile16_pins.json";
+  const auto heuristic = Tile16AllocationRefusal(snapshot, 1);
+  ASSERT_TRUE(heuristic.has_value());
+  EXPECT_NE(heuristic->find("heuristic"), std::string::npos);
+  const auto ledger = Tile16AllocationRefusal(snapshot, 2);
+  ASSERT_TRUE(ledger.has_value());
+  EXPECT_EQ(ledger->find("heuristic"), std::string::npos);
+  EXPECT_NE(ledger->find("pin ledger"), std::string::npos);
+}
+
+TEST(Tile16AllocationGateTest, UnrestrictedSnapshotsKeepGenericBehavior) {
+  auto snapshot = Sample(true);
+  // Even a fully unproven gate changes nothing unless the bank is W1.
+  EXPECT_FALSE(snapshot.allocation_gate.restricted);
+  EXPECT_FALSE(snapshot.allocation_gate.AllProven());
+  for (int id = 0; id < snapshot.tile_count; ++id) {
+    EXPECT_FALSE(Tile16AllocationRefusal(snapshot, id).has_value()) << id;
+  }
+  EXPECT_TRUE(Tile16AllocationGateText(snapshot).empty());
+  EXPECT_EQ(FindFirstUnusedTile16(snapshot, -1), 1);
+  EXPECT_EQ(FindFirstUnusedTile16(snapshot, 1), 3);
+}
+
+TEST(Tile16AllocationGateTest, ProvenW1AllocatesOnlyFreeSlots) {
+  auto snapshot = W1Snapshot();
+  EXPECT_TRUE(Tile16AllocationGateText(snapshot).empty());
+  EXPECT_EQ(FindFirstUnusedTile16(snapshot, -1), 1);
+  EXPECT_EQ(FindFirstUnusedTile16(snapshot, 1), 2);
+  // A W0 placement of the same numeric ID is independent backing: it is not in
+  // this snapshot, so the ID stays allocatable. A W1 placement is not.
+  EXPECT_FALSE(Tile16AllocationRefusal(snapshot, 2).has_value());
+  const auto placed = Tile16AllocationRefusal(snapshot, 0);
+  ASSERT_TRUE(placed.has_value());
+  EXPECT_NE(placed->find("placed"), std::string::npos);
+  EXPECT_TRUE(Tile16AllocationRefusal(snapshot, -1).has_value());
+  EXPECT_TRUE(
+      Tile16AllocationRefusal(snapshot, snapshot.tile_count).has_value());
+
+  snapshot.protected_ids.insert(1);
+  EXPECT_TRUE(Tile16AllocationRefusal(snapshot, 1).has_value());
+  EXPECT_EQ(FindFirstUnusedTile16(snapshot, -1), 2);
+}
+
+TEST(Tile16AllocationGateTest, EventStreamAndAsmHitsBlockEvenWhenPartial) {
+  auto snapshot = W1Snapshot();
+  // Partial overlay/ASM data (asm_data_available false) must still block.
+  snapshot.asm_data_available = false;
+  snapshot.asm_hit[1] = 1;
+  FinalizeTile16UsageSnapshot(&snapshot);
+  const auto refusal = Tile16AllocationRefusal(snapshot, 1);
+  ASSERT_TRUE(refusal.has_value());
+  EXPECT_NE(refusal->find("event stream"), std::string::npos);
+  EXPECT_EQ(FindFirstUnusedTile16(snapshot, -1), 2);
+}
+
+TEST(Tile16AllocationGateTest, AbyssReviewDoesNotAuthorizeAllocation) {
+  auto snapshot = W1Snapshot();
+  auto& gate = snapshot.allocation_gate;
+  gate.MarkGap(Tile16AllocationSource::kReservations, "unverified");
+  gate.Block(Tile16AllocationSource::kFormations, 1);
+  snapshot.asm_data_available = false;
+  snapshot.asm_hit[3] = 1;
+  const auto filter = Tile16UsageFilter::kAbyssCandidates;
+  EXPECT_EQ(CountMatchingTile16Slots(snapshot, filter), 2);
+  EXPECT_EQ(FilterTile16DisplayOrder(snapshot, filter, {}).order,
+            (std::vector<int>{2, 5}));
+  EXPECT_EQ(FindNextMatchingTile16(snapshot, filter, 2, 1), 5);
+  EXPECT_EQ(FindNextMatchingTile16(snapshot, filter, 2, -1), 5);
+  EXPECT_FALSE(FindFirstUnusedTile16(snapshot, -1).has_value());
+  gate.inherited.erase(2);
+  EXPECT_EQ(CountMatchingTile16Slots(snapshot, filter), 1);
+  gate.restricted = false;
+  EXPECT_EQ(CountMatchingTile16Slots(snapshot, filter), 0);
+  EXPECT_FALSE(FindFirstUnusedTile16(snapshot, -1));
+}
+
+TEST(Tile16AllocationGateTest, EveryNamedSourceBlocksItsIds) {
+  for (int i = 0; i < kTile16AllocationSourceCount; ++i) {
+    const auto source = static_cast<Tile16AllocationSource>(i);
+    auto snapshot = W1Snapshot();
+    snapshot.allocation_gate.Block(source, 1);
+    snapshot.allocation_gate.Block(source, 2);
+    const auto refusal = Tile16AllocationRefusal(snapshot, 1);
+    ASSERT_TRUE(refusal.has_value()) << Tile16AllocationSourceLabel(source);
+    EXPECT_NE(refusal->find(Tile16AllocationSourceLabel(source)),
+              std::string::npos);
+    EXPECT_EQ(FindFirstUnusedTile16(snapshot, -1), 3)
+        << Tile16AllocationSourceLabel(source);
+    // Other free slots stay open.
+    EXPECT_FALSE(Tile16AllocationRefusal(snapshot, 5).has_value());
+  }
+}
+
+TEST(Tile16AllocationGateTest, UnprovenSourceClosesW1AllocationOnly) {
+  for (int i = 0; i < kTile16AllocationSourceCount; ++i) {
+    const auto source = static_cast<Tile16AllocationSource>(i);
+    auto snapshot = W1Snapshot();
+    snapshot.allocation_gate.MarkGap(source, "cannot read it");
+    const std::string text = Tile16AllocationGateText(snapshot);
+    EXPECT_NE(text.find(Tile16AllocationSourceLabel(source)),
+              std::string::npos);
+    EXPECT_NE(text.find("cannot read it"), std::string::npos);
+    // Exactly the named gap, not every source.
+    for (int other = 0; other < kTile16AllocationSourceCount; ++other) {
+      if (other != i) {
+        EXPECT_EQ(text.find(Tile16AllocationSourceLabel(
+                      static_cast<Tile16AllocationSource>(other))),
+                  std::string::npos)
+            << text;
+      }
+    }
+    for (int id = 0; id < snapshot.tile_count; ++id) {
+      EXPECT_TRUE(Tile16AllocationRefusal(snapshot, id).has_value()) << id;
+    }
+    EXPECT_FALSE(FindFirstUnusedTile16(snapshot, -1).has_value());
+
+    // Browsing and generic navigation are untouched by the gap.
+    EXPECT_EQ(FindNextUnusedTile16(snapshot, -1), 1);
+    EXPECT_EQ(snapshot.unused_count, 4);
+    EXPECT_EQ(CountMatchingTile16Slots(snapshot, Tile16UsageFilter::kUnused),
+              4);
+    EXPECT_EQ(FilterTile16DisplayOrder(snapshot, Tile16UsageFilter::kUnused, {})
+                  .order,
+              (std::vector<int>{1, 2, 3, 5}));
+    EXPECT_TRUE(Tile16MatchesUsageFilter(snapshot, Tile16UsageFilter::kAll, 0));
+  }
+}
+
+TEST(Tile16AllocationGateTest, FreshGateIsUnprovenUntilEverySourceIsRead) {
+  auto snapshot = Snapshot({0, 0, 0}, {}, true);
+  snapshot.allocation_gate.restricted = true;
+  EXPECT_FALSE(FindFirstUnusedTile16(snapshot, -1).has_value());
+  const std::string text = Tile16AllocationGateText(snapshot);
+  for (int i = 0; i < kTile16AllocationSourceCount; ++i) {
+    EXPECT_NE(text.find(Tile16AllocationSourceLabel(
+                  static_cast<Tile16AllocationSource>(i))),
+              std::string::npos)
+        << text;
+  }
+}
+
+TEST(Tile16AllocationGateTest, RevalidationFollowsSourceChanges) {
+  auto snapshot = W1Snapshot();
+  ASSERT_FALSE(Tile16AllocationRefusal(snapshot, 1).has_value());
+  // A later source read (clone use, or redo after undo) names the slot.
+  snapshot.allocation_gate.Block(Tile16AllocationSource::kPageOverrides, 1);
+  EXPECT_TRUE(Tile16AllocationRefusal(snapshot, 1).has_value());
+  // The same read failing closes every slot until it is proven again.
+  snapshot.allocation_gate.MarkGap(Tile16AllocationSource::kCatalog, "gone");
+  EXPECT_TRUE(Tile16AllocationRefusal(snapshot, 5).has_value());
+  snapshot.allocation_gate.MarkProven(Tile16AllocationSource::kCatalog);
+  EXPECT_FALSE(Tile16AllocationRefusal(snapshot, 5).has_value());
+  EXPECT_TRUE(Tile16AllocationRefusal(snapshot, 1).has_value());
+  snapshot.allocation_gate.blocked.clear();
+  EXPECT_FALSE(Tile16AllocationRefusal(snapshot, 1).has_value());
+}
+
 TEST(Tile16SlotIndexTest, ClassifiesUsedUnusedAndAsmReferences) {
   const auto loaded = Sample(true);
   EXPECT_EQ(ClassifyTile16Slot(loaded, 0).slot_class, Tile16SlotClass::kUsed);
@@ -211,16 +503,19 @@ TEST(Tile16SlotIndexTest, ClassifiesUsedUnusedAndAsmReferences) {
             Tile16SlotClass::kUnused);
   EXPECT_FALSE(ClassifyTile16Slot(maps_only, 2).asm_referenced);
   EXPECT_EQ(maps_only.unused_count, 3);
+  EXPECT_FALSE(FindNextUnusedTile16(maps_only, -1));
+  EXPECT_FALSE(FindFirstUnusedTile16(maps_only, -1));
+  EXPECT_TRUE(Tile16AllocationRefusal(maps_only, 1));
+  EXPECT_NE(Tile16UnusedSourceText(maps_only).find("Unverified"),
+            std::string::npos);
+  EXPECT_EQ(FindNextMatchingTile16(maps_only, Tile16UsageFilter::kUnused, 1, 1),
+            2);
+  EXPECT_EQ(
+      FindNextMatchingTile16(maps_only, Tile16UsageFilter::kUnused, 3, -1), 2);
   EXPECT_NE(Tile16UnusedSourceText(loaded).find("no overlay/ASM"),
             std::string::npos);
   EXPECT_NE(Tile16UnusedSourceText(maps_only).find("not loaded"),
             std::string::npos);
-}
-
-TEST(Tile16SlotIndexTest, BrowseUnverifiedButNeverAllocate) {
-  const auto snapshot = Sample(false);
-  EXPECT_EQ(FindNextUnusedTile16(snapshot, -1), 1);
-  EXPECT_FALSE(FindFirstUnusedTile16(snapshot, -1).has_value());
 }
 
 TEST(Tile16SlotIndexTest, NextUnusedWalksForwardThenWraps) {
@@ -330,7 +625,7 @@ TEST(Tile16SlotIndexTest, SupportsScopedSingleUseExpandedAndDuplicateFilters) {
       FindNextMatchingTile16(snapshot, Tile16UsageFilter::kDuplicates, 4, -1),
       0x802);
 
-  EXPECT_EQ(AllTile16UsageFilters().size(), 11u);
+  EXPECT_EQ(AllTile16UsageFilters().size(), 12u);
   EXPECT_STREQ(Tile16UsageFilterLabel(Tile16UsageFilter::kUnusedInMap),
                "Unused in Map");
   EXPECT_STREQ(Tile16UsageFilterLabel(Tile16UsageFilter::kUnusedInArea),

@@ -3,6 +3,7 @@
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/editor/overworld/canvas/overworld_context_target.h"
 #include "app/gui/canvas/canvas_utils.h"
+#include "app/testing/ui_snapshot_tests.h"
 #include "util/i18n/tr.h"
 
 #ifndef IM_PI
@@ -263,6 +264,12 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
       return;
     }
     DrawAnnotationControls();
+    if (editor_->sidebar_ && editor_->sidebar_->tile16_source_pick_mode()) {
+      ImGui::TextUnformatted(tr("Picking tile sources · painting off"));
+      ImGui::SameLine();
+      if (ImGui::SmallButton(tr("Stop picking")))
+        editor_->sidebar_->SetTile16SourcePickMode(false);
+    }
   }
   const OverworldCanvasLayout layout = editor_->GetCanvasLayout();
   const bool unified_layout = layout.IsUnified();
@@ -279,6 +286,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
     player_overlap_.Deactivate();
     DrawSplitOverworldCanvas();
     editor_->DrawItemInsertPopup();
+    editor_->DrawCatalogDropWindow();
     return;
   }
 
@@ -293,7 +301,9 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   // Keep rendering an open menu even after entity hover changes. Paint modes
   // keep right-click for sampling; Shift+right-click opens the menu there
   // (PrepareContextMenu vetoes a plain right-click).
-  const bool show_context_menu = !lyra_preview;
+  if (!lyra_preview && !player_overlap_.active)
+    editor_->DrawArtPlanTools();
+  const bool show_context_menu = !lyra_preview && !editor_->PlanningArt();
 
   // Configure canvas frame options
   gui::CanvasFrameOptions frame_opts;
@@ -368,6 +378,16 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
       return;
     }
 
+    if (editor_->PlanningArt()) {
+      editor_->DrawArtPlanCanvas(canvas_rt, layout, editor_->current_world_);
+      if (unified_layout)
+        DrawUnifiedBlockChrome(canvas_rt, layout);
+      gui::EndCanvas(editor_->ow_map_canvas_, canvas_rt, frame_opts);
+      ImGui::EndChild();
+      editor_->DrawCatalogDropWindow();
+      return;
+    }
+
     // The lower four Special World rows are project terrain. Navigation uses
     // the same canvas, while these cells bypass the legacy ROM editing model.
     editor_->status_ = editor_->CheckForCurrentMap();
@@ -377,6 +397,9 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
       editor_->current_mode = EditingMode::DRAW_TILE;
       editor_->ow_map_canvas_.SetUsageMode(gui::CanvasUsage::kTilePainting);
     }
+    // Catalog art: records the physical drop target and builds a read-only
+    // review. Nothing is written until Place in the review window.
+    editor_->AcceptCatalogArtDrop(canvas_rt, layout);
     const bool placing_project_entity =
         editor_->lyra_canvas_.entity_placement_active();
     if (placing_project_entity)
@@ -419,25 +442,43 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
       editor_->tile_painting_->SuspendCanvasGestures();
     // Live proposal ghost: drawn under entities, only while the inbox is open.
     editor_->DrawLiveProposalGhost();
+    editor_->DrawCatalogDropFootprint(canvas_rt, layout,
+                                      editor_->current_world_);
 
     if (editor_->lyra_canvas_.loaded() && editor_->show_entities_) {
       editor_->lyra_canvas_.DrawEntities(canvas_rt, editor_->current_world_,
-                                         editor_->game_state_, layout);
-      if (!annotating) {
+                                         editor_->game_state_, layout,
+                                         editor_->entity_visibility());
+      if (!annotating && !source_pick_mode) {
         editor_->lyra_canvas_.HandleEntityInput(
             canvas_rt, editor_->current_world_, editor_->overworld_,
-            editor_->undo_manager_, layout);
+            editor_->undo_manager_, layout, editor_->entity_visibility());
       }
     }
     // Draw all entities using the new CanvasRuntime-based methods
     if (editor_->entity_renderer_ && editor_->show_entities_) {
+      editor_->entity_renderer_->set_entity_visibility(
+          editor_->entity_visibility());
+      const zelda3::GameEntity* selected_entity = editor_->dragged_entity_;
+      if (!selected_entity && editor_->selected_item_identity().has_value()) {
+        selected_entity = editor_->GetSelectedItem();
+      }
+      if (!selected_entity) {
+        selected_entity = editor_->current_entity();
+      }
+      if (selected_entity && !editor_->IsEntityVisible(selected_entity)) {
+        selected_entity = nullptr;
+      }
+      editor_->entity_renderer_->SetSelectedEntity(selected_entity);
       editor_->entity_renderer_->DrawAllEntities(
           canvas_rt, layout, editor_->current_world_, editor_->game_state_);
       FilterHoveredEntityByMode();
       DrawEntityHoverTooltip();
     } else if (editor_->entity_renderer_) {
       // Hidden entities can't be hovered, dragged or right-clicked.
+      editor_->entity_renderer_->SetSelectedEntity(nullptr);
       editor_->entity_renderer_->ResetHoveredEntity();
+      editor_->entity_renderer_->ClearDoorOverlayDrag();
     }
 
     // Draw toggleable overworld collision, record413, seam & entrance overlay.
@@ -459,8 +500,9 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
         editor_->flight_path_overlay_->visible()) {
       editor_->flight_path_overlay_->SyncWithProject(
           editor_->dependencies_.project);
-      const bool allow_flight_drag =
-          !placing_project_entity && !editor_->is_dragging_entity_;
+      const bool allow_flight_drag = !source_pick_mode &&
+                                     !placing_project_entity &&
+                                     !editor_->is_dragging_entity_;
       flight_path_consumed_input =
           editor_->flight_path_overlay_->DrawAndInteract(
               canvas_rt, layout, editor_->current_world_, editor_->overworld_,
@@ -472,7 +514,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
 
     // Always refresh hover preview: when the canvas is not hovered this clears
     // hovered_map_ so the status bar falls back to the selected map.
-    if (canvas_rt.hovered && !annotating) {
+    if (canvas_rt.hovered && !annotating && !source_pick_mode) {
       editor_->HandleMapInteraction();
     }
 
@@ -496,7 +538,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
         (annotating || editor_->current_mode != EditingMode::MOUSE)) {
       AbortStuckEntityDrag();
     }
-    if (!annotating && !flight_path_consumed_input) {
+    if (!source_pick_mode && !annotating && !flight_path_consumed_input) {
       (void)HandleEntityDragInteraction(
           canvas_rt, layout, editor_->current_world_, unified_layout);
     }
@@ -517,6 +559,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   gui::EndCanvas(editor_->ow_map_canvas_, canvas_rt, frame_opts);
   ImGui::EndChild();
   editor_->DrawItemInsertPopup();
+  editor_->DrawCatalogDropWindow();
 }
 
 bool OverworldCanvasRenderer::CanTogglePlayerOverlap() const {
@@ -726,9 +769,19 @@ void OverworldCanvasRenderer::AbortStuckEntityDrag() {
     return;
   }
   if (editor_->dragged_entity_) {
-    if (entity_drag_entrance_ &&
-        editor_->dragged_entity_->entity_type_ ==
-            zelda3::GameEntity::EntityType::kEntrance) {
+    if (editor_->drag_item_snapshot_) {
+      const auto& before = *editor_->drag_item_snapshot_;
+      auto& rows = *editor_->overworld_.mutable_all_items();
+      if (before.selected_row && rows.size() == before.items.size() &&
+          *before.selected_row < rows.size() &&
+          &rows[*before.selected_row] == editor_->dragged_entity_) {
+        auto& item = rows[*before.selected_row];
+        item = before.items[*before.selected_row];
+        editor_->SetCurrentEntity(&item);
+      }
+    } else if (entity_drag_entrance_ &&
+               editor_->dragged_entity_->entity_type_ ==
+                   zelda3::GameEntity::EntityType::kEntrance) {
       *static_cast<zelda3::OverworldEntrance*>(editor_->dragged_entity_) =
           *entity_drag_entrance_;
     } else if (entity_drag_exit_ && editor_->dragged_entity_->entity_type_ ==
@@ -805,10 +858,15 @@ void OverworldCanvasRenderer::DrawEventOverlayModeStrip() {
 bool OverworldCanvasRenderer::HandleEntityDragInteraction(
     const gui::CanvasRuntime& canvas_rt, const OverworldCanvasLayout& layout,
     int active_world, bool unified_layout) {
-  if (editor_->current_mode != EditingMode::MOUSE) {
+  if (editor_->current_mode != EditingMode::MOUSE || !editor_->show_entities_) {
     if (editor_->is_dragging_entity_) {
       AbortStuckEntityDrag();
     }
+    return false;
+  }
+  if (editor_->is_dragging_entity_ && editor_->dragged_entity_ &&
+      !editor_->IsEntityVisible(editor_->dragged_entity_)) {
+    AbortStuckEntityDrag();
     return false;
   }
   if (editor_->TryPlaceArmedItem()) {
@@ -819,6 +877,9 @@ bool OverworldCanvasRenderer::HandleEntityDragInteraction(
     return false;
   }
   auto hovered_entity = editor_->entity_renderer_->hovered_entity();
+  if (hovered_entity && !editor_->IsEntityVisible(hovered_entity)) {
+    hovered_entity = nullptr;
+  }
 
   if (hovered_entity && !editor_->is_dragging_entity_ &&
       ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
@@ -1009,6 +1070,9 @@ bool OverworldCanvasRenderer::HandleEntityDragInteraction(
           editor_->status_.Update(editor_->ApplyExitEdit(exit, after));
           endpoint_drag = true;
         } else if (editor_->drag_item_snapshot_) {
+          // UpdateMapProperties changed the item's identity. Capture the
+          // moved row, including its new parent and game coordinates.
+          editor_->SetCurrentEntity(editor_->dragged_entity_);
           // No-op if the item ended where it started.
           editor_->PushItemUndoAction(std::move(*editor_->drag_item_snapshot_),
                                       "Move overworld item");
@@ -1033,6 +1097,7 @@ void OverworldCanvasRenderer::DrawSplitOverworldCanvas() {
     return;
   }
   editor_->SyncSplitCanvasSettings();
+  editor_->DrawArtPlanTools();
   DrawEventOverlayModeStrip();
 
   const auto& split_view = editor_->split_view();
@@ -1056,6 +1121,9 @@ void OverworldCanvasRenderer::DrawSplitOverworldCanvas() {
   bool right_has_hover = false;
 
   DrawSplitPane(0, ImVec2(left_w, avail_h), &left_has_hover, &left_hovered);
+  const auto left_hits = editor_->entity_renderer_
+                             ? editor_->entity_renderer_->hover_hits()
+                             : std::vector<zelda3::GameEntity*>{};
 
   ImGui::SameLine(0.0f, 0.0f);
   const ImVec2 splitter_pos = ImGui::GetCursorScreenPos();
@@ -1120,6 +1188,7 @@ void OverworldCanvasRenderer::DrawSplitOverworldCanvas() {
       editor_->entity_renderer_->SetHoveredEntity(right_hovered);
     } else if (editor_->split_left_canvas_.IsMouseHovering() &&
                left_has_hover) {
+      editor_->entity_renderer_->RestoreHits(left_hits);
       editor_->entity_renderer_->SetHoveredEntity(left_hovered);
     } else {
       editor_->entity_renderer_->ResetHoveredEntity();
@@ -1333,7 +1402,7 @@ void OverworldCanvasRenderer::DrawSplitPane(
     gui::CanvasFrameOptions frame_opts;
     frame_opts.canvas_size = single_layout.CanvasSize();
     frame_opts.draw_grid = true;
-    frame_opts.draw_context_menu = true;
+    frame_opts.draw_context_menu = !editor_->PlanningArt();
     frame_opts.draw_overlay = true;
     frame_opts.render_popups = true;
     frame_opts.use_child_window = false;
@@ -1383,11 +1452,25 @@ void OverworldCanvasRenderer::DrawSplitPane(
         editor_->SyncSplitZoomFromPane(pane);
       }
 
+      if (editor_->PlanningArt()) {
+        editor_->DrawArtPlanCanvas(canvas_rt, single_layout, pane_state.world);
+        editor_->current_world_ = saved_world;
+        editor_->current_map_ = saved_map;
+        editor_->current_parent_ = saved_parent;
+        editor_->hovered_map_ = saved_hovered;
+        gui::EndCanvas(pane_canvas, canvas_rt, frame_opts);
+        ImGui::EndChild();
+        ImGui::EndChild();
+        return;
+      }
       gui::TileDragPayload tile_drop;
       if (canvas_rt.hovered && gui::AcceptTileDrop(&tile_drop)) {
         editor_->ActivateSplitPane(pane);
         editor_->RequestTile16Selection(tile_drop.tile_id);
         editor_->SetEditingMode(EditingMode::DRAW_TILE);
+      }
+      if (canvas_rt.hovered) {
+        editor_->AcceptCatalogArtDrop(canvas_rt, single_layout);
       }
 
       const bool placing_project_entity =
@@ -1396,6 +1479,8 @@ void OverworldCanvasRenderer::DrawSplitPane(
         annotation_tool_.Stop();
       }
       const bool annotating = annotation_tool_.active();
+      const bool source_pick_mode =
+          editor_->sidebar_ && editor_->sidebar_->tile16_source_pick_mode();
       if (editor_->is_dragging_entity_ &&
           (placing_project_entity || annotating ||
            editor_->current_mode != EditingMode::MOUSE)) {
@@ -1410,11 +1495,13 @@ void OverworldCanvasRenderer::DrawSplitPane(
                                                single_layout.LyraTailOrigin());
         if (editor_->show_entities_) {
           editor_->lyra_canvas_.DrawEntities(
-              canvas_rt, pane_state.world, editor_->game_state_, single_layout);
-          if (canvas_rt.hovered && !annotating) {
+              canvas_rt, pane_state.world, editor_->game_state_, single_layout,
+              editor_->entity_visibility());
+          if (canvas_rt.hovered && !annotating && !source_pick_mode) {
             editor_->lyra_canvas_.HandleEntityInput(
                 canvas_rt, pane_state.world, editor_->overworld_,
-                editor_->undo_manager_, single_layout);
+                editor_->undo_manager_, single_layout,
+                editor_->entity_visibility());
           }
         }
         if (editor_->IsProjectTerrainMap(pane_state.map_id)) {
@@ -1427,11 +1514,13 @@ void OverworldCanvasRenderer::DrawSplitPane(
       } else if (pane_state.world != 2 && editor_->lyra_canvas_.loaded() &&
                  editor_->show_entities_) {
         editor_->lyra_canvas_.DrawEntities(canvas_rt, pane_state.world,
-                                           editor_->game_state_, single_layout);
-        if (canvas_rt.hovered && !annotating) {
+                                           editor_->game_state_, single_layout,
+                                           editor_->entity_visibility());
+        if (canvas_rt.hovered && !annotating && !source_pick_mode) {
           editor_->lyra_canvas_.HandleEntityInput(
               canvas_rt, pane_state.world, editor_->overworld_,
-              editor_->undo_manager_, single_layout);
+              editor_->undo_manager_, single_layout,
+              editor_->entity_visibility());
         }
       }
 
@@ -1439,8 +1528,7 @@ void OverworldCanvasRenderer::DrawSplitPane(
                                              pane_state.world);
 
       const bool tile_tool = !placing_project_entity && !annotating &&
-                             !(editor_->sidebar_ &&
-                               editor_->sidebar_->tile16_source_pick_mode()) &&
+                             !source_pick_mode &&
                              (editor_->current_mode == EditingMode::DRAW_TILE ||
                               editor_->current_mode == EditingMode::FILL_TILE);
       const bool owns_tile_pane =
@@ -1466,9 +1554,24 @@ void OverworldCanvasRenderer::DrawSplitPane(
       if (is_active) {
         editor_->DrawLiveProposalGhost();
       }
+      editor_->DrawCatalogDropFootprint(canvas_rt, single_layout,
+                                        pane_state.world);
 
       if (editor_->entity_renderer_ && editor_->show_entities_) {
         editor_->entity_renderer_->SetCanvas(&pane_canvas);
+        editor_->entity_renderer_->set_entity_visibility(
+            editor_->entity_visibility());
+        const zelda3::GameEntity* selected_entity = editor_->dragged_entity_;
+        if (!selected_entity && editor_->selected_item_identity().has_value()) {
+          selected_entity = editor_->GetSelectedItem();
+        }
+        if (!selected_entity) {
+          selected_entity = editor_->current_entity();
+        }
+        if (selected_entity && !editor_->IsEntityVisible(selected_entity)) {
+          selected_entity = nullptr;
+        }
+        editor_->entity_renderer_->SetSelectedEntity(selected_entity);
         editor_->entity_renderer_->DrawAllEntities(
             canvas_rt, split_layout, pane_state.world, editor_->game_state_);
         if (canvas_rt.hovered) {
@@ -1482,7 +1585,9 @@ void OverworldCanvasRenderer::DrawSplitPane(
           }
         }
       } else if (editor_->entity_renderer_) {
+        editor_->entity_renderer_->SetSelectedEntity(nullptr);
         editor_->entity_renderer_->ResetHoveredEntity();
+        editor_->entity_renderer_->ClearDoorOverlayDrag();
       }
 
       if (editor_->collision_overlay_ &&
@@ -1506,7 +1611,7 @@ void OverworldCanvasRenderer::DrawSplitPane(
         const bool allow_flight_drag =
             (canvas_rt.hovered ||
              editor_->flight_path_overlay_->IsCapturingPointer()) &&
-            !placing_project_entity && !annotating &&
+            !source_pick_mode && !placing_project_entity && !annotating &&
             !editor_->is_dragging_entity_;
         flight_path_consumed_input =
             editor_->flight_path_overlay_->DrawAndInteract(
@@ -1514,7 +1619,7 @@ void OverworldCanvasRenderer::DrawSplitPane(
                 allow_flight_drag);
       }
 
-      if (canvas_rt.hovered && !annotating && pane_nav) {
+      if (canvas_rt.hovered && !annotating && !source_pick_mode && pane_nav) {
         pane_nav->HandleMapInteraction();
       }
 
@@ -1551,7 +1656,7 @@ void OverworldCanvasRenderer::DrawSplitPane(
         split_tile_gesture_pane_.reset();
       }
 
-      if (!placing_project_entity && !annotating &&
+      if (!source_pick_mode && !placing_project_entity && !annotating &&
           !flight_path_consumed_input &&
           ((canvas_rt.hovered && !split_entity_drag_pane_.has_value()) ||
            split_entity_drag_pane_ == pane_index)) {
@@ -1725,6 +1830,13 @@ void OverworldCanvasRenderer::DrawMapWithAreaLayersOnCanvas(
 
   // 2. Base terrain + Background Subscreen Layer (masked to backdrop pixels).
   canvas.DrawBitmap(bitmap, offset, scale);
+  // Palette picker timing: the previewed area has now been drawn.
+  if (editor_->area_palette_preview_.active() &&
+      &canvas == &editor_->ow_map_canvas_ &&
+      map_index == editor_->area_palette_preview_.map()) {
+    yaze::test::UiPreviewTiming::Drawn(&editor_->area_palette_preview_,
+                                       editor_->area_palette_preview_.shown());
+  }
   // Match the probe's uncomposited bitmap without changing saved layer toggles.
   if (player_overlap_.active && &canvas == &editor_->ow_map_canvas_)
     return;
@@ -2230,25 +2342,6 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
     }
   }
 
-  editor_->graphics_bin_canvas_.SetShowBuiltinContextMenu(false);
-  editor_->graphics_bin_canvas_.SetContextMenuOpenCallback(
-      [this](const ImVec2& /*pos*/) {
-        editor_->graphics_bin_canvas_.ClearContextMenuItems();
-        const int sheet = context_tile8_sheet_;
-        if (sheet < 0 || sheet >= static_cast<int>(zelda3::kNumGfxSheets)) {
-          return false;
-        }
-        gui::CanvasMenuItem open_item;
-        open_item.label =
-            absl::StrFormat("Open Sheet $%02X in Graphics", sheet);
-        open_item.icon = ICON_MD_IMAGE;
-        open_item.callback = [this, sheet]() {
-          editor_->status_.Update(editor_->OpenSheetInGraphicsEditor(sheet));
-        };
-        editor_->graphics_bin_canvas_.AddContextMenuItem(std::move(open_item));
-        return true;
-      });
-
   gui::CanvasFrameOptions frame_opts;
   frame_opts.canvas_size = ImVec2(
       sheet_w + 4.0f,
@@ -2256,9 +2349,9 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
           4.0f);
   frame_opts.draw_grid = true;
   frame_opts.grid_step = 8.0f * scale;
-  frame_opts.draw_context_menu = true;
+  frame_opts.draw_context_menu = false;
   frame_opts.draw_overlay = true;
-  frame_opts.render_popups = true;
+  frame_opts.render_popups = false;
   frame_opts.use_child_window = false;
 
   gui::BeginPadding(3);
@@ -2319,7 +2412,10 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
     if (rel_x >= 0.0f && rel_x < sheet_w && rel_y >= 0.0f && hovered_row >= 0 &&
         hovered_row < static_cast<int>(visible_sheets.size())) {
       const int hovered_sheet = visible_sheets[hovered_row];
-      context_tile8_sheet_ = hovered_sheet;
+      if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        editor_->status_.Update(
+            editor_->OpenSheetInGraphicsEditor(hovered_sheet));
+      }
 
       const float tile_px = 8.0f * scale;
       const int local_x = std::clamp(static_cast<int>(rel_x / tile_px), 0, 15);
@@ -2338,7 +2434,8 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
           show_tile_hover_tooltips_, ImGui::GetIO().KeyAlt);
       if (mapped_slot >= 0) {
         const int tile8_id = mapped_slot * 64 + local_tile;
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+            ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
           editor_->status_.Update(
               editor_->tile16_editor_.SelectTile8(tile8_id));
         }
@@ -2346,14 +2443,15 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
           ImGui::BeginTooltip();
           ImGui::Text(tr("Sheet $%02X | Local %02X | Slot %d -> Tile8 0x%03X"),
                       hovered_sheet, local_tile, mapped_slot, tile8_id);
-          ImGui::TextDisabled(tr("Click to select for Tile16 brush"));
+          ImGui::TextDisabled(
+              tr("Right-click to pick. Double-click to open in Graphics."));
           ImGui::EndTooltip();
         }
       } else if (show_tip) {
         ImGui::BeginTooltip();
         ImGui::Text(tr("Sheet $%02X | Local %02X"), hovered_sheet, local_tile);
         ImGui::TextDisabled(
-            tr("Not in current map slots (right-click to open in Graphics)"));
+            tr("Not in current map slots (double-click to open in Graphics)"));
         ImGui::EndTooltip();
       }
     }
@@ -2755,30 +2853,32 @@ void OverworldCanvasRenderer::DrawV3Settings() {
 }
 
 void OverworldCanvasRenderer::FilterHoveredEntityByMode() {
-  auto* entity = editor_->entity_renderer_->hovered_entity();
+  auto& renderer = *editor_->entity_renderer_;
+  if (!editor_->show_entities_) {
+    renderer.ResetHoveredEntity();
+    return;
+  }
+  renderer.FilterHitsByVisibility();
+  auto* entity = renderer.hovered_entity();
   if (!entity) {
     return;
   }
   using Type = zelda3::GameEntity::EntityType;
-  bool allowed = true;
   switch (editor_->entity_edit_mode_) {
     case EntityEditMode::ENTRANCES:
-      allowed = entity->entity_type_ == Type::kEntrance;
+      renderer.FilterHits(Type::kEntrance);
       break;
     case EntityEditMode::EXITS:
-      allowed = entity->entity_type_ == Type::kExit;
+      renderer.FilterHits(Type::kExit);
       break;
     case EntityEditMode::ITEMS:
-      allowed = entity->entity_type_ == Type::kItem;
+      renderer.FilterHits(Type::kItem);
       break;
     case EntityEditMode::SPRITES:
-      allowed = entity->entity_type_ == Type::kSprite;
+      renderer.FilterHits(Type::kSprite);
       break;
     default:
-      break;  // NONE / TRANSPORTS / MUSIC: every entity stays interactive.
-  }
-  if (!allowed) {
-    editor_->entity_renderer_->ResetHoveredEntity();
+      break;
   }
 }
 
@@ -2792,7 +2892,7 @@ void OverworldCanvasRenderer::DrawEntityHoverTooltipForCanvas(
     return;
   }
   const auto* entity = editor_->entity_renderer_->hovered_entity();
-  if (!entity) {
+  if (!entity || !editor_->IsEntityVisible(entity)) {
     return;
   }
   if (ImGui::BeginTooltip()) {
@@ -2839,8 +2939,19 @@ void OverworldCanvasRenderer::DrawEntityHoverTooltipForCanvas(
                     sprite->name().c_str());
         ImGui::Text("Sprite ID: 0x%02X | Map: 0x%02X", sprite->id(),
                     sprite->map_id());
-        ImGui::TextDisabled("Pos: (%d, %d) · Game: (%d, %d)", sprite->x_,
-                            sprite->y_, sprite->game_x_, sprite->game_y_);
+        // Match the native writer. Dragging changes world pixels while
+        // nx/ny still describe the originally loaded placement.
+        const int map = sprite->map_id();
+        const int x = sprite->x() - (map % 8) * 512;
+        const int y = sprite->y() - ((map % 64) / 8) * 512;
+        if (map >= 0 && map < 192 && x >= 0 && x < 1024 && y >= 0 && y < 1024 &&
+            x % 16 == 0 && y % 16 == 0) {
+          ImGui::TextDisabled("Map cell (%d, %d)  ·  World pixels (%d, %d)",
+                              x / 16, y / 16, sprite->x(), sprite->y());
+        } else {
+          ImGui::TextDisabled("World pixels (%d, %d)", sprite->x(),
+                              sprite->y());
+        }
         break;
       }
       default:

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 
 #include "absl/strings/str_format.h"
 #include "app/gui/core/color.h"
@@ -39,9 +41,27 @@ void OverworldCollisionOverlay::SyncRulesWithProject(
                       .string();
     }
   }
-  if (candidate == bound_project_rules_path_) {
+  const bool active = project && project->project_opened();
+  const bool oracle = active && project->IsOracleCompatible();
+  const std::string file = active ? project->filepath : "";
+  if (candidate == bound_project_rules_path_ && bound_project_ == project &&
+      file == bound_project_file_ && oracle == contact_.oracle) {
     return;
   }
+  bound_project_ = project;
+  bound_project_file_ = file;
+  contact_.Reset(oracle, false);
+  if (oracle && !project->code_folder.empty()) {
+    auto read = [&](const char* name) {
+      std::ifstream in(std::filesystem::path(project->code_folder) /
+                       "Overworld" / name);
+      return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    contact_.vine_rule = zelda3::HasCrenelVineRule(read("sky_tile_types.asm"),
+                                                   read("tile_type_fast.asm"));
+  }
+  rules_ = zelda3::OverworldCollisionRuleSet::Default();
+  InvalidateCache();
   bound_project_rules_path_ = candidate;
   rules_path_ = candidate;
   if (!candidate.empty()) {
@@ -64,9 +84,10 @@ OverworldCollisionOverlay::GetOrComputeAudit(const zelda3::Overworld& overworld,
   if (it != audit_cache_.end()) {
     return it->second;
   }
-  auto inserted = audit_cache_.emplace(
-      map_id,
-      zelda3::AuditOverworldMapCollision(overworld, rom, map_id, rules_));
+  auto inserted =
+      audit_cache_.emplace(map_id, zelda3::AuditOverworldMapCollision(
+                                       overworld, rom, map_id, rules_,
+                                       contact_.oracle && contact_.vine_rule));
   return inserted.first->second;
 }
 
@@ -104,9 +125,18 @@ void OverworldCollisionOverlay::DrawMapAudit(
                                    ImVec2(qx + quad_px, qy + quad_px),
                                    ColorForCategory(rules_, cat, opacity_));
         }
+        if (cell.resolved && contact_.Matches(cell.quad_tile_types[q])) {
+          const ImVec2 p(x0 + (q & 1) * quad_px, y0 + (q >> 1) * quad_px);
+          draw_list->AddRect(p, ImVec2(p.x + quad_px, p.y + quad_px),
+                             ImGui::GetColorU32(gui::GetWarningVec4()), 0,
+                             2.0f);
+        }
       }
 
-      if (show_stairs_highlight_ && has_stairs) {
+      if (contact_.OnPage(audit.map_id) && contact_.cell == ty * 32 + tx) {
+        draw_list->AddRect(ImVec2(x0, y0), ImVec2(x0 + tile_px, y0 + tile_px),
+                           ImGui::GetColorU32(ImGuiCol_Text), 0, 2.5f);
+      } else if (show_stairs_highlight_ && has_stairs) {
         draw_list->AddRect(ImVec2(x0 + 0.5f, y0 + 0.5f),
                            ImVec2(x0 + tile_px - 0.5f, y0 + tile_px - 0.5f),
                            stairs_border, 0.0f, std::max(1.5f, scale));
@@ -233,9 +263,7 @@ void OverworldCollisionOverlay::Draw(const gui::CanvasRuntime& rt,
   }
 
   // Hover inspection tooltip for exact quadrant TileTypes and record413 status.
-  if (gui::TileSelectorWidget::ShouldShowHoverTooltip(show_hover_tooltip_,
-                                                      ImGui::GetIO().KeyAlt) &&
-      rt.hovered) {
+  if (rt.hovered) {
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const ImVec2 canvas_1x((mouse.x - base_screen.x) / scale,
                            (mouse.y - base_screen.y) / scale);
@@ -248,6 +276,10 @@ void OverworldCollisionOverlay::Draw(const gui::CanvasRuntime& rt,
       const int ty =
           static_cast<int>(std::floor((canvas_1x.y - map_origin.y) / 16.0f));
       if (tx >= 0 && tx < 32 && ty >= 0 && ty < 32) {
+        contact_.Follow(*hovered_map, ty * 32 + tx);
+        if (!gui::TileSelectorWidget::ShouldShowHoverTooltip(
+                show_hover_tooltip_, ImGui::GetIO().KeyAlt))
+          return;
         const auto& audit = GetOrComputeAudit(overworld, rom, *hovered_map);
         if (audit.valid) {
           const auto& cell = audit.Cell(tx, ty);
@@ -260,10 +292,13 @@ void OverworldCollisionOverlay::Draw(const gui::CanvasRuntime& rt,
             }
             constexpr const char* kQuadNames[4] = {"TL", "TR", "BL", "BR"};
             for (int q = 0; q < 4; ++q) {
-              ImGui::Text("  %s: $%02X (%s)", kQuadNames[q],
-                          cell.quad_tile_types[static_cast<size_t>(q)],
-                          zelda3::OverworldCollisionCategoryName(
-                              cell.quad_categories[static_cast<size_t>(q)]));
+              const auto type = cell.quad_tile_types[q];
+              const auto* label =
+                  contact_.oracle ? zelda3::OracleContactName(type) : nullptr;
+              ImGui::Text("  %s  $%02X  %s", kQuadNames[q], type,
+                          label ? label
+                                : zelda3::OverworldCollisionCategoryName(
+                                      cell.quad_categories[q]));
             }
             ImGui::EndTooltip();
           }

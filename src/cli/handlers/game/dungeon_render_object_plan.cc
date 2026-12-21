@@ -249,21 +249,29 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlanImpl(
     return absl::InvalidArgumentError(
         "Object-plan edits must be an array of at most 4096 entries");
   }
+  // The editable project may supply the five-byte $F7 catalog before the
+  // compiled table exists. Keep that interpretation across both reads.
+  const auto* active_catalog = zelda3::ExpandedEntityCatalog::ActiveCatalog();
+  const bool expanded_records =
+      zelda3::RomHasExpandedObjectTable(source.vector()) ||
+      (active_catalog != nullptr && !active_catalog->objects().empty());
   bool compiled_read_only = false;
   zelda3::DungeonStreamRecord stream;
   if (allow_compiled_preview) {
-    auto editable = zelda3::ReadDungeonObjectStream(source, room_id);
+    auto editable =
+        zelda3::ReadDungeonObjectStream(source, room_id, expanded_records);
     if (editable.ok()) {
       stream = std::move(*editable);
     } else if (zelda3::HasCompiledRoomObjectHook(source.vector())) {
-      ASSIGN_OR_RETURN(stream,
-                       zelda3::InspectDungeonObjectStream(source, room_id));
+      ASSIGN_OR_RETURN(stream, zelda3::InspectDungeonObjectStream(
+                                   source, room_id, expanded_records));
       compiled_read_only = true;
     } else {
       return editable.status();
     }
   } else {
-    auto editable = zelda3::ReadDungeonObjectStream(source, room_id);
+    auto editable =
+        zelda3::ReadDungeonObjectStream(source, room_id, expanded_records);
     if (editable.ok()) {
       stream = std::move(*editable);
     } else if (room_id >= zelda3::kMaxOosrV1DungeonRooms &&
@@ -299,7 +307,7 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlanImpl(
   };
   ASSIGN_OR_RETURN(auto scratch, DetachedRom(source.vector()));
   auto room = std::make_unique<zelda3::Room>(
-      zelda3::LoadRoomFromRom(scratch.get(), room_id));
+      zelda3::LoadRoomFromRom(scratch.get(), room_id, active_catalog));
   // Stream indices exclude pot-table/special objects, exactly as describe-room.
   room->LoadObjects();
   const auto original_objects = room->GetTileObjects();
@@ -389,10 +397,6 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlanImpl(
     encoded_stream.push_back(stream.encoded_stream[1]);
     encoded_stream.insert(encoded_stream.end(), encoded_objects.begin(),
                           encoded_objects.end());
-    const auto* active_catalog = zelda3::ExpandedEntityCatalog::ActiveCatalog();
-    const bool expanded_records =
-        zelda3::RomHasExpandedObjectTable(source.vector()) ||
-        (active_catalog != nullptr && !active_catalog->objects().empty());
     ASSIGN_OR_RETURN(const auto extent, zelda3::InspectDungeonObjectBytes(
                                             encoded_stream, expanded_records));
     if (extent.size != encoded_stream.size()) {
@@ -443,10 +447,11 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlanImpl(
       ASSIGN_OR_RETURN(scratch, DetachedRom(candidate));
     }
     reopened = std::make_unique<zelda3::Room>(
-        zelda3::LoadRoomFromRom(scratch.get(), room_id));
+        zelda3::LoadRoomFromRom(scratch.get(), room_id, active_catalog));
     reopened->LoadObjects();
-    ASSIGN_OR_RETURN(const auto saved,
-                     zelda3::ReadDungeonObjectStream(*scratch, room_id));
+    ASSIGN_OR_RETURN(
+        const auto saved,
+        zelda3::ReadDungeonObjectStream(*scratch, room_id, expanded_records));
     if (Lists(*reopened) != expected_lists ||
         Doors(*reopened) != original_doors ||
         reopened->door_marker() != original_marker ||

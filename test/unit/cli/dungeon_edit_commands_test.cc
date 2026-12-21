@@ -530,6 +530,35 @@ TEST(DungeonNativeSpriteRouteTest, MoveWritesOnlyRoomStreamAndReverses) {
   EXPECT_EQ(ReadFile(cleanup.rom_path), before);
 }
 
+TEST(DungeonNativeSpriteRouteTest, RejectsOverlordWithKeyBeforeSave) {
+  auto image = NativeSpriteRouteImage(kPlacementSpriteDataPc);
+  image[kPlacementSpriteDataPc + 3] = 0x0A;
+  image[kPlacementSpriteDataPc + 4] = 0xFD;
+  image[kPlacementSpriteDataPc + 5] = 0;
+  image[kPlacementSpriteDataPc + 6] = 0xE4;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(image).ok());
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+  WriteRomFile(rom, cleanup.rom_path);
+  const auto before = rom.vector();
+  handlers::DungeonMoveSpriteCommandHandler handler;
+  for (bool write : {false, true}) {
+    std::vector<std::string> args = {"--room=0xB8", "--index=0",
+                                     "--x=11",      "--y=10",
+                                     "--subtype=7", "--format=json"};
+    if (write)
+      args.push_back("--write");
+    std::string output;
+    const auto status = handler.Run(args, &rom, &output);
+    EXPECT_TRUE(absl::IsInvalidArgument(status));
+    EXPECT_THAT(std::string(status.message()), HasSubstr("cannot carry a key"));
+    EXPECT_EQ(rom.vector(), before);
+    EXPECT_EQ(ReadFile(cleanup.rom_path), before);
+  }
+}
+
 TEST(DungeonNativeSpriteRouteTest, ChangesSubtypeWithoutReorderingPlacements) {
   Rom rom;
   ASSERT_TRUE(
@@ -2890,7 +2919,7 @@ TEST_F(DungeonPlaceSpriteStorageTest, UnsafeEncodingsRejectBothModes) {
     int layer;
     const char* error;
   };
-  const std::array<EncodingCase, 9> cases = {{
+  const std::array<EncodingCase, 12> cases = {{
       {0xA3, 7, 20, 7, 0, "overlord"},
       {0xA3, 7, 20, 15, 0, "overlord"},
       {0xA3, 7, 20, 23, 0, "overlord"},
@@ -2900,6 +2929,9 @@ TEST_F(DungeonPlaceSpriteStorageTest, UnsafeEncodingsRejectBothModes) {
       {0xA3, 7, 31, 24, 1, "0xFF"},
       {0xE4, 0, 29, 24, 1, "hidden key marker"},
       {0xE4, 0, 30, 24, 1, "hidden key marker"},
+      {0xE4, 1, 30, 24, 1, "hidden key marker"},
+      {0xE4, 0, 29, 25, 1, "hidden key marker"},
+      {0xE4, 31, 30, 30, 1, "hidden key marker"},
   }};
   const auto baseline = CaptureRomFailClosedBaseline(rom_, cleanup_.rom_path);
   for (const auto& test_case : cases) {

@@ -118,6 +118,42 @@ absl::Status Tile16EditSession::InitializeBitmaps(
   return absl::OkStatus();
 }
 
+void Tile16EditSession::SetMapDisplayOverride(
+    const std::map<uint16_t, std::array<uint16_t, 4>>& display_words,
+    const std::vector<uint8_t>& base_tileset_gfx) {
+  map_display_words_ = display_words;
+  base_gfx_individual_.clear();
+  if (map_display_words_.empty() || base_tileset_gfx.empty()) {
+    return;
+  }
+
+  constexpr int kGfxWidth = 0x80;
+  if (base_tileset_gfx.size() % kGfxWidth != 0) {
+    return;
+  }
+  const int tiles_per_row = kGfxWidth / 8;
+  const int total_rows =
+      static_cast<int>(base_tileset_gfx.size() / kGfxWidth) / 8;
+  base_gfx_individual_.reserve(static_cast<size_t>(tiles_per_row * total_rows));
+  for (int tile_y = 0; tile_y < total_rows; ++tile_y) {
+    for (int tile_x = 0; tile_x < tiles_per_row; ++tile_x) {
+      zelda3::Tile8PixelData tile_data{};
+      for (int py = 0; py < 8; ++py) {
+        for (int px = 0; px < 8; ++px) {
+          const int src_index =
+              (tile_y * 8 + py) * kGfxWidth + (tile_x * 8 + px);
+          uint8_t pixel_value = base_tileset_gfx[src_index];
+          if (auto_normalize_pixels_) {
+            pixel_value &= palette_normalization_mask_;
+          }
+          tile_data[py * 8 + px] = pixel_value;
+        }
+      }
+      base_gfx_individual_.push_back(tile_data);
+    }
+  }
+}
+
 void Tile16EditSession::set_palette(const gfx::SnesPalette& palette) {
   palette_ = palette;
 
@@ -265,7 +301,32 @@ absl::Status Tile16EditSession::RegenerateTile16BitmapFromROM() {
   }
 
   // Shared render path used by regeneration, stamping, and multi-tile updates.
-  RETURN_IF_ERROR(BuildTile16BitmapFromData(*tile_data, &current_tile16_bmp_));
+  // Match OverworldMap::BuildTiles16Gfx when the active map has resident 4bpp
+  // display_words: overridden Tile16s use their display_words and current_gfx,
+  // while non-overridden Tile16s fall back to the pre-preview 3bpp tileset.
+  const auto* display_words = &map_display_words_;
+  if (page_overworld_ && active_map_provider_) {
+    if (const auto* map =
+            page_overworld_->overworld_map(active_map_provider_())) {
+      display_words = &map->graphics_display_override().display_words;
+    }
+  }
+  const auto override_it =
+      display_words->find(static_cast<uint16_t>(current_tile16_));
+  if (override_it != display_words->end()) {
+    const auto& words = override_it->second;
+    gfx::Tile16 override_tile(
+        gfx::WordToTileInfo(words[0]), gfx::WordToTileInfo(words[1]),
+        gfx::WordToTileInfo(words[2]), gfx::WordToTileInfo(words[3]));
+    RETURN_IF_ERROR(zelda3::RenderTile16BitmapFromMetadata(
+        override_tile, current_gfx_individual_, &current_tile16_bmp_));
+  } else if (!display_words->empty() && !base_gfx_individual_.empty()) {
+    RETURN_IF_ERROR(zelda3::RenderTile16BitmapFromMetadata(
+        *tile_data, base_gfx_individual_, &current_tile16_bmp_));
+  } else {
+    RETURN_IF_ERROR(
+        BuildTile16BitmapFromData(*tile_data, &current_tile16_bmp_));
+  }
 
   // Set the appropriate palette using the same system as overworld
   ApplyPaletteToCurrentTile16Bitmap();
@@ -1611,6 +1672,19 @@ absl::Status Tile16EditSession::RefreshAllPalettes() {
     // Queue texture update via Arena's deferred system
     gfx::Arena::Get().QueueTextureCommand(
         gfx::Arena::TextureCommandType::UPDATE, current_gfx_bmp_);
+  }
+
+  // Keep the Tile16 editor blockset view palette aligned with the current map
+  // palette so standalone and coordinator palette refreshes never leave it
+  // showing an earlier map's colors.
+  if (HasTile16BlocksetBitmap()) {
+    tile16_blockset_bmp_->SetPalette(*display_palette);
+    tile16_blockset_bmp_->set_modified(true);
+    gfx::Arena::Get().QueueTextureCommand(
+        tile16_blockset_bmp_->texture()
+            ? gfx::Arena::TextureCommandType::UPDATE
+            : gfx::Arena::TextureCommandType::CREATE,
+        tile16_blockset_bmp_);
   }
 
   // Update current tile16 being edited - regenerate from ROM so per-quadrant

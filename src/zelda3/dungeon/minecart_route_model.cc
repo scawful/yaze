@@ -1,4 +1,6 @@
 #include "zelda3/dungeon/minecart_route_model.h"
+#include "zelda3/dungeon/minecart_junction.h"
+#include "zelda3/dungeon/minecart_switch_channel.h"
 
 #include <algorithm>
 #include <array>
@@ -393,16 +395,16 @@ uint8_t InferNeighborStepDir(const MinecartRoomRouteView& room_view, int tx,
   if (IsSwitchTile(tile)) {
     return ResolveMinecartSwitchExitDir(tile, current_dir, switch_on);
   }
+  if (tile == 0xB6 || (tile >= 0xBB && tile <= 0xBE))
+    return MinecartJunctionDefault(tile, current_dir);
   const uint8_t ports = MinecartCollisionTileDirMask(tile);
   if (ports == kMinecartDirNone) {
     return kMinecartDirNone;
   }
   if (ports & current_dir) {
-    // Prefer continuing straight when valid (e.g. $B6 cross or $BB-$BE T-stem).
     return current_dir;
   }
-  // T-junction entered along the dead stem: look for a perpendicular open port
-  // connected to an adjacent rail cell inside the room or at the room edge.
+  // Keep the existing recovery for other malformed rail entries.
   const uint8_t rev = OppositeMinecartDir(current_dir);
   const std::array<uint8_t, 4> kDirs = {kMinecartDirNorth, kMinecartDirSouth,
                                         kMinecartDirWest, kMinecartDirEast};
@@ -429,6 +431,10 @@ std::optional<MinecartRoadblockInfo> FindRubbleAtCell(
     const MinecartRoomRouteView& room_view, int px, int py, int floor,
     const std::map<std::pair<int, size_t>, RubbleSimState>& rubble_states) {
   for (const auto& rb : room_view.roadblocks) {
+    // LooseRubble_Register skips the stamp at slot 16. CartAhead checks
+    // the registered slot tag, not the drawn object's bounding box.
+    if (!rb.is_registered_rubble)
+      continue;
     const int rb_floor = (rb.layer == 1) ? 1 : 0;
     if (rb_floor != floor) {
       continue;
@@ -881,15 +887,22 @@ MinecartNetworkModel BuildMinecartNetworkModel(
         }
         view.docks.push_back(dock);
       } else if (sprite.id() == kMinecartLeverSpriteId) {
+        const int channel = MinecartRoomSwitchChannel(
+            input.room_id, sprite.id(), sprite.subtype());
+        if (channel < 0)
+          continue;
         view.levers.push_back(MinecartSwitchLeverInfo{
             .room_id = input.room_id,
             .sprite_index = s,
-            .channel = sprite.subtype(),
+            .channel = channel,
             .tile_x = tx,
             .tile_y = ty,
             .layer = sprite.layer(),
         });
       } else if (sprite.id() == kMinecartSwitchTrackSpriteId) {
+        if (MinecartRoomSwitchChannel(input.room_id, sprite.id(),
+                                      sprite.subtype()) < 0)
+          continue;
         const int sw_floor = (sprite.layer() == 1) ? 1 : 0;
         const uint8_t sw_tile = view.RailTileAt(tx, ty, sw_floor);
         const auto ports = MinecartSwitchTileStatePorts(sw_tile);
@@ -1093,6 +1106,7 @@ MinecartNetworkModel BuildMinecartNetworkModel(
     }
     std::set<int> visited_rooms;
     std::map<int, MinecartRoadblockInfo> contacted;
+    std::set<std::pair<int, size_t>> contacts;
     std::set<int> competing;
     visited_rooms.insert(summary.home_dock->room_id);
 
@@ -1114,6 +1128,7 @@ MinecartNetworkModel BuildMinecartNetworkModel(
       while (trace.blocking_rubble) {
         const auto& rb = *trace.blocking_rubble;
         contacted.try_emplace(rb.room_id, rb);
+        contacts.emplace(rb.room_id, rb.object_index);
         if (!opts.rubble_states
                  .emplace(std::make_pair(rb.room_id, rb.object_index),
                           RubbleSimState::kCleared)
@@ -1129,7 +1144,7 @@ MinecartNetworkModel BuildMinecartNetworkModel(
       if (trace.outcome == MinecartRideOutcome::kBlockedByCart) {
         if (const auto* r = model.FindRoom(trace.end_room_id)) {
           for (const auto& other : r->docks) {
-            if (other.route_id != route_id &&
+            if (other.route_id != route_id && other.layer == trace.end_floor &&
                 other.tile_x == trace.end_tile_x &&
                 other.tile_y == trace.end_tile_y) {
               competing.insert(other.route_id);
@@ -1148,17 +1163,54 @@ MinecartNetworkModel BuildMinecartNetworkModel(
       opts.start_floor = (summary.home_dock->layer == 1) ? 1 : 0;
       opts.route_id = route_id;
       opts.switch_channel_mask = mask;
-      const auto out = audit_leg(opts);
-      if (out.outcome == MinecartRideOutcome::kReachedDock) {
-        // Depart using the arrival stop's own direction. Preserve cleared
-        // rubble and the switch state for this return trip.
-        opts.start_room_id = out.end_room_id;
-        opts.start_tile_x = out.end_tile_x;
-        opts.start_tile_y = out.end_tile_y;
-        opts.start_floor = out.end_floor;
-        opts.start_dir = kMinecartDirNone;
-        audit_leg(opts);
-      }
+      // Match the inspector's single steering choice. Branch only from
+      // default traces so that successive junctions do not multiply paths.
+      auto alternatives = [](const MinecartRideTraceResult& trace,
+                             const MinecartRideTraceOptions& start,
+                             auto visit) {
+        for (const auto& step : trace.steps) {
+          if (step.rail_tile != 0xB6 &&
+              (step.rail_tile < 0xBB || step.rail_tile > 0xBE))
+            continue;
+          const auto ports = MinecartCollisionTileDirMask(step.rail_tile);
+          const auto automatic =
+              MinecartJunctionDefault(step.rail_tile, step.dir);
+          for (uint8_t dir : {kMinecartDirNorth, kMinecartDirSouth,
+                              kMinecartDirWest, kMinecartDirEast}) {
+            if (!(ports & dir) || dir == automatic || dir == step.dir ||
+                dir == OppositeMinecartDir(step.dir))
+              continue;
+            auto choice = start;
+            choice.turn_room = step.room_id;
+            choice.turn_x = step.tile_x;
+            choice.turn_y = step.tile_y;
+            choice.turn_dir = dir;
+            visit(choice);
+          }
+        }
+      };
+      auto round_trip = [&](MinecartRideTraceOptions leg) {
+        const bool automatic = leg.turn_room < 0;
+        const auto out = audit_leg(leg);
+        if (out.outcome == MinecartRideOutcome::kReachedDock) {
+          // A steering choice belongs only to the outbound leg. Carry
+          // forward the switch state and any rubble this trip cleared.
+          leg.start_room_id = out.end_room_id;
+          leg.start_tile_x = out.end_tile_x;
+          leg.start_tile_y = out.end_tile_y;
+          leg.start_floor = out.end_floor;
+          leg.start_dir = kMinecartDirNone;
+          leg.turn_room = -1;
+          leg.turn_dir = kMinecartDirNone;
+          auto back = leg;
+          const auto returned = audit_leg(back);
+          if (automatic)
+            alternatives(returned, leg, audit_leg);
+        }
+        return out;
+      };
+      const auto out = round_trip(opts);
+      alternatives(out, opts, round_trip);
     }
 
     for (int r_id : visited_rooms) {
@@ -1182,6 +1234,11 @@ MinecartNetworkModel BuildMinecartNetworkModel(
       const auto hit = contacted.find(r_id);
       if (hit != contacted.end() && !has_restoration_dock) {
         summary.missing_restoration_rooms.push_back(r_id);
+        for (const auto& contact : contacts) {
+          if (contact.first == r_id) {
+            summary.missing_restoration_rubble.insert(contact);
+          }
+        }
         model.network_findings.push_back(MinecartAuditFinding{
             .code = "missing_restoration_dock",
             .severity = MinecartAuditSeverity::kError,
@@ -1339,7 +1396,7 @@ MinecartRideTraceResult TraceMinecartRide(
           result.outcome = MinecartRideOutcome::kReachedDock;
           for (const auto& dock : room_view->docks) {
             if (dock.tile_x == tx && dock.tile_y == ty && opts.route_id >= 0 &&
-                dock.route_id != opts.route_id) {
+                dock.route_id != opts.route_id && dock.layer == floor) {
               result.outcome = MinecartRideOutcome::kBlockedByCart;
               result.issues.push_back(MinecartRideIssue{
                   .code = "occupied_dock_collision",
@@ -1348,7 +1405,7 @@ MinecartRideTraceResult TraceMinecartRide(
                   .tile_x = tx,
                   .tile_y = ty,
                   .message = absl::StrFormat(
-                      "Cart arrives at stop occupied by route %d in 0x%03X "
+                      "Route %d has a cart placed at this stop in 0x%03X "
                       "(%d,%d)",
                       dock.route_id, room_id, tx, ty),
               });
@@ -1457,18 +1514,6 @@ MinecartRideTraceResult TraceMinecartRide(
     if (hit_rubble) {
       result.outcome = MinecartRideOutcome::kBlockedByRubble;
       result.blocking_rubble = *hit_rubble;
-      if (!hit_rubble->is_registered_rubble) {
-        result.issues.push_back(MinecartRideIssue{
-            .code = "unregistered_rubble_slot_overflow",
-            .severity = MinecartAuditSeverity::kError,
-            .room_id = room_id,
-            .tile_x = hit_rubble->tile_x,
-            .tile_y = hit_rubble->tile_y,
-            .message = absl::StrFormat(
-                "Loose rubble at 0x%03X (%d,%d) exceeds 16 interactive slots",
-                room_id, hit_rubble->tile_x, hit_rubble->tile_y),
-        });
-      }
       break;
     }
 
@@ -1529,7 +1574,7 @@ MinecartRideTraceResult TraceMinecartRide(
     // a matching bumper stop (passing through or colliding mid-track).
     for (const auto& dock : room_view->docks) {
       if (dock.tile_x == ntx && dock.tile_y == nty && opts.route_id >= 0 &&
-          dock.route_id != opts.route_id &&
+          dock.route_id != opts.route_id && dock.layer == floor &&
           !IsStopTile(room_view->RailTileAt(ntx, nty, floor))) {
         result.outcome = MinecartRideOutcome::kBlockedByCart;
         result.issues.push_back(MinecartRideIssue{
@@ -1539,7 +1584,7 @@ MinecartRideTraceResult TraceMinecartRide(
             .tile_x = ntx,
             .tile_y = nty,
             .message = absl::StrFormat(
-                "Cart from route %d occupies active rail at 0x%03X (%d,%d)",
+                "Route %d has a cart placed on the rail at 0x%03X (%d,%d)",
                 dock.route_id, room_id, ntx, nty),
         });
         tx = ntx;

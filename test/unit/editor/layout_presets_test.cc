@@ -93,6 +93,28 @@ TEST(LayoutPresetsTest, OverworldDefaultUsesMinimalWorkbenchArrangement) {
   }
 }
 
+TEST(LayoutPresetsTest, OverworldSpriteBrowserDocksOnDemandBesideTile16) {
+  auto preset = LayoutPresets::GetDefaultPreset(EditorType::kOverworld);
+
+  // Not a default window: the clean default keeps its four panels.
+  EXPECT_FALSE(ContainsPanel(preset.default_visible_panels,
+                             LayoutPresets::Panels::kOverworldSpriteBrowser));
+  EXPECT_EQ(preset.default_visible_panels.size(), 4u);
+  EXPECT_TRUE(ContainsPanel(preset.optional_panels,
+                            LayoutPresets::Panels::kOverworldSpriteBrowser));
+
+  // When opened it docks in the same node as Tile16.
+  auto tile16_pos = preset.panel_positions.find(
+      LayoutPresets::Panels::kOverworldTile16Selector);
+  auto sprites_pos = preset.panel_positions.find(
+      LayoutPresets::Panels::kOverworldSpriteBrowser);
+  ASSERT_NE(tile16_pos, preset.panel_positions.end());
+  ASSERT_NE(sprites_pos, preset.panel_positions.end());
+  EXPECT_EQ(sprites_pos->second, tile16_pos->second);
+  EXPECT_STREQ(LayoutPresets::Panels::kOverworldSpriteBrowser,
+               "overworld.sprite_browser");
+}
+
 TEST(LayoutPresetsTest, GraphicsDefaultWorkbenchOmitsCatalogDock) {
   auto preset = LayoutPresets::GetDefaultPreset(EditorType::kGraphics);
 

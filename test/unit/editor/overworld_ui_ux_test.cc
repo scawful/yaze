@@ -130,6 +130,93 @@ class OverworldUiUxTest : public ::testing::Test {
   std::unique_ptr<OverworldEditor> editor_;
 };
 
+TEST_F(OverworldUiUxTest, DeleteOnlyPickedVisibleItemInCurrentPhase) {
+  auto& items = *editor_->overworld().mutable_all_items();
+  items.clear();
+  items.emplace_back(3, 0x00, 64, 64, false);
+  items.front().unique_id = 71;
+  auto duplicate = items.front();
+  duplicate.unique_id = 72;
+  items.push_back(duplicate);
+  const int phase = editor_->game_state();
+  editor_->SetEntitiesVisible(true);
+  editor_->SetCurrentEntity(&items.back());
+  EXPECT_FALSE(
+      editor_->DeletePickedEntity(&items.back(), (phase + 1) % 3).ok());
+  EXPECT_FALSE(editor_->DeletePickedEntity(&items.front(), phase).ok());
+  auto visibility = OverworldEntityVisibility::All();
+  visibility.items = false;
+  editor_->SetEntityVisibility(visibility);
+  EXPECT_FALSE(editor_->DeletePickedEntity(&items.back(), phase).ok());
+  ASSERT_EQ(items.size(), 2u);
+  editor_->SetEntityVisibility(OverworldEntityVisibility::All());
+  editor_->SetCurrentEntity(&items.back());
+  ASSERT_TRUE(editor_->DeletePickedEntity(&items.back(), phase).ok());
+  EXPECT_EQ(editor_->current_entity(), nullptr);
+  ASSERT_EQ(items.size(), 1u);
+  EXPECT_EQ(items.front().unique_id, 71);
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_EQ(items.size(), 2u);
+  EXPECT_EQ(items.back().unique_id, 72);
+  EXPECT_EQ(editor_->current_entity(), &items.back());
+  EXPECT_EQ(editor_->GetSelectedItem(), &items.back());
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_EQ(items.size(), 1u);
+  EXPECT_EQ(items.front().unique_id, 71);
+  EXPECT_EQ(editor_->GetSelectedItem(), nullptr);
+  editor_->SetEntityVisibility(visibility);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(items.size(), 2u);
+  EXPECT_EQ(editor_->current_entity(), nullptr);
+  EXPECT_EQ(editor_->GetSelectedItem(), nullptr);
+}
+
+TEST_F(OverworldUiUxTest, StackedItemPropertiesDeleteUsesExactRow) {
+  auto& items = *editor_->overworld().mutable_all_items();
+  items.clear();
+  items.emplace_back(3, 0, 64, 64, false);
+  items.front().unique_id = 71;
+  items.emplace_back(3, 0, 64, 64, false);
+  items.back().unique_id = 72;
+  editor_->SetEntitiesVisible(true);
+  ASSERT_TRUE(editor_->SelectItemByIdentity(items.back()));
+  ASSERT_EQ(editor_->GetSelectedItem(), &items.back());
+  auto draft = items.back();
+  draft.deleted = true;
+  ASSERT_TRUE(editor_->ApplyItemEdit(&items.back(), draft).ok());
+  ASSERT_EQ(items.size(), 1u);
+  EXPECT_EQ(items.front().unique_id, 71);
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_EQ(items.size(), 2u);
+  EXPECT_EQ(editor_->GetSelectedItem(), &items.back());
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_EQ(items.size(), 1u);
+  EXPECT_EQ(items.front().unique_id, 71);
+}
+
+TEST_F(OverworldUiUxTest, StackedItemWithoutUniqueIdKeepsRowThroughHistory) {
+  auto& items = *editor_->overworld().mutable_all_items();
+  items.clear();
+  items.emplace_back(3, 0, 64, 64, false);
+  items.emplace_back(3, 0, 64, 64, false);
+  editor_->SetEntitiesVisible(true);
+  auto draft = items.back();
+  EXPECT_FALSE(editor_->SelectItemByIdentity(draft));
+  ASSERT_TRUE(editor_->SelectItemByIdentity(items.back()));
+  ASSERT_EQ(editor_->GetSelectedItem(), &items.back());
+  draft.id_ = 4;
+  ASSERT_TRUE(editor_->ApplyItemEdit(&items.back(), draft).ok());
+  EXPECT_EQ(items.front().id_, 3);
+  EXPECT_EQ(items.back().id_, 4);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(editor_->GetSelectedItem(), &items.back());
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_EQ(editor_->GetSelectedItem(), &items.back());
+  ASSERT_TRUE(editor_->Undo().ok());
+  items.reserve(items.capacity() + 1);
+  EXPECT_EQ(editor_->GetSelectedItem(), nullptr);
+}
+
 TEST_F(OverworldUiUxTest, OverworldToolbarScalesCleanlyAcrossUiScales) {
   OverworldToolbar toolbar;
   WorkspaceWindowManager window_manager;
@@ -464,6 +551,129 @@ TEST_F(OverworldUiUxTest,
 
   io.AddKeyEvent(ImGuiKey_0, false);
   io.AddKeyEvent(ImGuiMod_Super, false);
+}
+
+TEST_F(OverworldUiUxTest,
+       EntityVisibilityToolbarPreservesMasterAndClearsStaleSelections) {
+  OverworldToolbar toolbar;
+  WorkspaceWindowManager window_manager;
+  bool master_visible = true;
+  OverworldEntityVisibility vis = OverworldEntityVisibility::All();
+  toolbar.on_toggle_entities = [&]() {
+    master_visible = !master_visible;
+  };
+  toolbar.are_entities_visible = [&]() {
+    return master_visible;
+  };
+  toolbar.get_entity_visibility = [&]() {
+    return vis;
+  };
+  toolbar.on_set_entity_visibility = [&](OverworldEntityVisibility next) {
+    vis = next;
+  };
+  toolbar.on_show_all_entities = [&]() {
+    master_visible = true;
+    vis = OverworldEntityVisibility::All();
+  };
+
+  int world = 0;
+  int map = 0;
+  bool lock = false;
+  auto mode = EditingMode::MOUSE;
+  auto entity_mode = EntityEditMode::NONE;
+
+  // Compact eye + filter buttons next to Entities must keep the toolbar single
+  // row and free of horizontal overflow across all scales and dock widths.
+  for (const float scale : kTestUiScales) {
+    for (const float base_width : {480.0f, 680.0f, 980.0f}) {
+      const FrameResult res = RunHostFrame(
+          "EntityVisToolbarHost", base_width * scale, 120.0f * scale, scale,
+          [&]() {
+            toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager,
+                         &rom_, &editor_->overworld(), nullptr, 0);
+          });
+      EXPECT_LE(res.row_height, res.font_size + 10.0f * scale)
+          << "scale=" << scale << " base_width=" << base_width;
+      EXPECT_LE(res.content_max_x, res.work_max_x + 2.0f)
+          << "scale=" << scale << " base_width=" << base_width;
+    }
+  }
+
+  // On a wide dock, both the master eye and per-type filter controls register.
+  RunHostFrame("EntityVisToolbarWideHost", 1280.0f, 120.0f, 1.0f, [&]() {
+    toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager, &rom_,
+                 &editor_->overworld(), nullptr, 0);
+  });
+  EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
+                  .GetWidgetInfo("OverworldToolbar/toggle:EntitiesVisibility")
+                  .has_value());
+  EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
+                  .GetWidgetInfo("OverworldToolbar/button:EntityTypeFilters")
+                  .has_value());
+
+  // Editor-level master preservation and stale pick clearing.
+  editor_->overworld().mutable_all_items()->emplace_back(3, 0x00, 64, 64,
+                                                         false);
+  auto* item = &(*editor_->overworld().mutable_all_items())[0];
+  editor_->SetCurrentEntity(item);
+  EXPECT_EQ(editor_->current_entity(), item);
+  EXPECT_TRUE(editor_->selected_item_identity().has_value());
+
+  auto no_text = editor_->entity_visibility();
+  no_text.labels = false;
+  editor_->SetEntityVisibility(no_text);
+  EXPECT_TRUE(editor_->IsEntityVisible(item));
+  EXPECT_TRUE(editor_->entity_visibility().AllEnabled());
+  EXPECT_EQ(editor_->entity_visibility().HiddenCount(), 0);
+  EXPECT_EQ(editor_->current_entity(), item);
+  editor_->ShowAllEntities();
+  EXPECT_FALSE(editor_->entity_visibility().labels);
+  EXPECT_EQ(editor_->GetSelectedItem(), item);
+
+  // Hiding an unrelated type keeps the visible item selected.
+  OverworldEntityVisibility hide_sprites = OverworldEntityVisibility::All();
+  hide_sprites.sprites = false;
+  hide_sprites.holes = false;
+  editor_->SetEntityVisibility(hide_sprites);
+  EXPECT_EQ(editor_->current_entity(), item);
+  EXPECT_TRUE(editor_->selected_item_identity().has_value());
+
+  // Toggling master visibility off preserves per-type filters and clears stale
+  // picks; toggling master back on restores the preserved per-type filters.
+  editor_->ToggleEntityVisibility();
+  EXPECT_FALSE(editor_->entities_visible());
+  EXPECT_EQ(editor_->current_entity(), nullptr);
+  EXPECT_FALSE(editor_->selected_item_identity().has_value());
+  EXPECT_FALSE(editor_->entity_visibility().sprites);
+  EXPECT_FALSE(editor_->entity_visibility().holes);
+  EXPECT_TRUE(editor_->entity_visibility().items);
+
+  editor_->ToggleEntityVisibility();
+  EXPECT_TRUE(editor_->entities_visible());
+  EXPECT_FALSE(editor_->entity_visibility().sprites);
+  EXPECT_FALSE(editor_->entity_visibility().holes);
+
+  // Hiding items directly clears the selected item.
+  editor_->SetCurrentEntity(item);
+  EXPECT_EQ(editor_->current_entity(), item);
+  OverworldEntityVisibility hide_items = editor_->entity_visibility();
+  hide_items.items = false;
+  editor_->SetEntityVisibility(hide_items);
+  EXPECT_EQ(editor_->current_entity(), nullptr);
+  EXPECT_FALSE(editor_->selected_item_identity().has_value());
+
+  // ToggleFlyLocations stays synced with warps visibility.
+  EXPECT_TRUE(editor_->fly_locations_visible());
+  editor_->ToggleFlyLocations();
+  EXPECT_FALSE(editor_->fly_locations_visible());
+  EXPECT_FALSE(editor_->entity_visibility().warps);
+
+  // ShowAllEntities restores master visibility and every entity type.
+  editor_->SetEntitiesVisible(false);
+  editor_->ShowAllEntities();
+  EXPECT_TRUE(editor_->entities_visible());
+  EXPECT_TRUE(editor_->entity_visibility().AllEnabled());
+  EXPECT_TRUE(editor_->fly_locations_visible());
 }
 
 }  // namespace

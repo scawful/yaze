@@ -1,11 +1,18 @@
 #include "app/editor/overworld/entity/entity.h"
+#include "app/editor/overworld/entity/overworld_entity_labels.h"
 #include "util/i18n/tr.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdarg>
+#include <cstdio>
 #include <fstream>
+#include <iterator>
+#include <optional>
 #include <string>
 
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
 #include "app/editor/overworld/entity/exit_door_draw.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
@@ -32,6 +39,59 @@ using ImGui::Selectable;
 using ImGui::Text;
 
 constexpr float kInputFieldSize = 30.f;
+
+namespace {
+
+// Strips the vanilla "XX " id prefix from a label, if present.
+std::string StripIdPrefix(std::string name) {
+  if (name.size() > 3 && std::isxdigit(static_cast<unsigned char>(name[0])) &&
+      std::isxdigit(static_cast<unsigned char>(name[1])) && name[2] == ' ') {
+    name.erase(0, 3);
+  }
+  return name;
+}
+
+// Do not consume the next-window hint on an unrelated popup. Grow toward
+// the center when opening near a viewport edge, then allow normal movement.
+void PlaceEntityEditor(const char* name) {
+  const auto id = gui::MakePopupId(gui::EditorNames::kOverworld, name);
+  if (!ImGui::IsPopupOpen(id.c_str()))
+    return;
+  const auto* view = ImGui::GetMainViewport();
+  const auto pos = ImGui::GetMousePos();
+  if (!ImGui::IsMousePosValid(&pos))
+    return;
+  const auto center = view->GetWorkCenter();
+  ImGui::SetNextWindowPos(
+      pos, ImGuiCond_Appearing,
+      ImVec2(pos.x > center.x ? 1.f : 0.f, pos.y > center.y ? 1.f : 0.f));
+  ImGui::SetNextWindowSizeConstraints(
+      ImVec2(0, 0), ImVec2(view->WorkSize.x * 0.95f, view->WorkSize.y * 0.95f));
+}
+
+void DrawEntityHeader(const char* label, int id, int id_digits) {
+  if (id_digits >= 4) {
+    ImGui::Text("%s  ($%04X)", label, id);
+  } else {
+    ImGui::Text("%s  ($%02X)", label, id);
+  }
+  ImGui::Separator();
+}
+
+// Draws a dimmed single-line detail string.
+void DrawDetailLine(const char* fmt, ...) IM_FMTARGS(1);
+void DrawDetailLine(const char* fmt, ...) {
+  va_list args;
+  va_start(args, fmt);
+  // yaze-lint: allow-color: Theme color.
+  ImGui::PushStyleColor(ImGuiCol_Text,
+                        ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+  ImGui::TextV(fmt, args);
+  ImGui::PopStyleColor();
+  va_end(args);
+}
+
+}  // namespace
 
 bool IsMouseHoveringOverEntity(const zelda3::GameEntity& entity,
                                ImVec2 canvas_p0, ImVec2 scrolling,
@@ -99,16 +159,26 @@ bool DrawOverworldEntrancePopup(zelda3::OverworldEntrance& entrance,
                                 const char* hole_lock_reason) {
   bool set_done = false;
 
+  PlaceEntityEditor("Entrance Editor");
   if (ImGui::BeginPopupModal(
           gui::MakePopupId(gui::EditorNames::kOverworld, "Entrance Editor")
               .c_str(),
           NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
+    // Draft guard: Cancel restores the values seen when the popup opened.
+    static std::optional<zelda3::OverworldEntrance> snapshot;
     if (ImGui::IsWindowAppearing()) {
-      // Reset state if needed
+      snapshot = entrance;
     }
 
-    ImGui::Text(tr("Entrance ID: %d"), entrance.entrance_id_);
-    ImGui::Separator();
+    DrawEntityHeader(entrance.is_hole_ ? tr("Hole") : tr("Entrance"),
+                     static_cast<int>(entrance.entrance_id_), 2);
+    ImGui::TextWrapped(
+        "%s", OverworldEntranceDisplayName(entrance.entrance_id_).c_str());
+    DrawDetailLine("Area $%02X  |  pixel (%d, %d)  |  tile (%d, %d)",
+                   static_cast<int>(entrance.map_id_),
+                   static_cast<int>(entrance.x_), static_cast<int>(entrance.y_),
+                   static_cast<int>(entrance.x_) / 16,
+                   static_cast<int>(entrance.y_) / 16);
 
     gui::InputHexWord("Map ID", &entrance.map_id_);
     gui::InputHexByte("Entrance ID", &entrance.entrance_id_,
@@ -140,6 +210,9 @@ bool DrawOverworldEntrancePopup(zelda3::OverworldEntrance& entrance,
     }
     ImGui::SameLine();
     if (Button(tr("Cancel"))) {
+      if (snapshot.has_value()) {
+        entrance = *snapshot;
+      }
       ImGui::CloseCurrentPopup();
     }
 
@@ -155,19 +228,28 @@ bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
     return false;
   }
   bool set_done = false;
+  PlaceEntityEditor("Exit Editor");
   if (ImGui::BeginPopupModal(
           gui::MakePopupId(gui::EditorNames::kOverworld, "Exit Editor").c_str(),
           NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
+    static std::optional<zelda3::OverworldExit> snapshot;
     if (ImGui::IsWindowAppearing()) {
+      snapshot = exit;
       state->ResetFrom(exit, overworld);
     } else if (exit.door_type_1_ != state->synced_door_type_1 ||
                exit.door_type_2_ != state->synced_door_type_2) {
       state->SyncDoorOverlayFrom(exit, overworld);
     }
 
+    DrawEntityHeader(tr("Exit"), static_cast<int>(exit.entity_id_), 2);
+    if (const auto room = OverworldExitDisplayName(exit.room_id_))
+      ImGui::TextWrapped("%s", room->c_str());
+    DrawDetailLine("To room $%04X  |  from area $%02X  |  pixel (%d, %d)",
+                   static_cast<int>(exit.room_id_),
+                   static_cast<int>(exit.map_id_), static_cast<int>(exit.x_),
+                   static_cast<int>(exit.y_));
+
     gui::InputHexWord("Room", &exit.room_id_);
-    SameLine();
-    ImGui::Text("Row: %02X", exit.entity_id_);
     gui::InputHexWord("Map", &exit.map_id_);
     SameLine();
     Checkbox(tr("Automatic"), &exit.is_automatic_);
@@ -344,7 +426,10 @@ bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
     SameLine();
 
     if (Button(ICON_MD_CANCEL)) {
-      // FIX: Discard changes - don't set set_done
+      // Discard changes: restore the draft and don't set set_done.
+      if (snapshot.has_value()) {
+        exit = *snapshot;
+      }
       ImGui::CloseCurrentPopup();
     }
 
@@ -363,14 +448,40 @@ bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
 
 bool DrawItemEditorPopup(zelda3::OverworldItem& item) {
   bool set_done = false;
+  PlaceEntityEditor("Item Editor");
   if (ImGui::BeginPopupModal(
           gui::MakePopupId(gui::EditorNames::kOverworld, "Item Editor").c_str(),
           NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
-    BeginChild("ScrollRegion", ImVec2(150, 150), ImGuiChildFlags_Borders,
+    static std::optional<zelda3::OverworldItem> snapshot;
+    static ImGuiTextFilter item_filter;
+    if (ImGui::IsWindowAppearing()) {
+      snapshot = item;
+      item_filter.Clear();
+    }
+
+    const size_t current_id = static_cast<size_t>(item.id_);
+    DrawEntityHeader(current_id < zelda3::kSecretItemNames.size()
+                         ? zelda3::kSecretItemNames[current_id].c_str()
+                         : tr("Unknown item"),
+                     static_cast<int>(item.id_), 2);
+    DrawDetailLine("Area $%02X  |  pixel (%d, %d)",
+                   static_cast<int>(item.room_map_id_),
+                   static_cast<int>(item.x_), static_cast<int>(item.y_));
+    ImGui::SetNextItemWidth(gui::ScaledPx(150));
+    item_filter.Draw("Filter");
+
+    BeginChild("ScrollRegion", ImVec2(gui::ScaledPx(220), gui::ScaledPx(180)),
+               ImGuiChildFlags_Borders,
                ImGuiWindowFlags_AlwaysVerticalScrollbar);
     ImGui::BeginGroup();
     for (size_t i = 0; i < zelda3::kSecretItemNames.size(); i++) {
-      if (Selectable(zelda3::kSecretItemNames[i].c_str(), item.id_ == i)) {
+      if (!item_filter.PassFilter(zelda3::kSecretItemNames[i].c_str())) {
+        continue;
+      }
+      char row[96];
+      snprintf(row, sizeof(row), "%02X  %s", static_cast<unsigned>(i),
+               zelda3::kSecretItemNames[i].c_str());
+      if (Selectable(row, item.id_ == i)) {
         item.id_ = i;
         item.entity_id_ = i;
         item.UpdateMapProperties(item.room_map_id_, nullptr);
@@ -379,16 +490,19 @@ bool DrawItemEditorPopup(zelda3::OverworldItem& item) {
     ImGui::EndGroup();
     EndChild();
 
-    if (Button(ICON_MD_DONE)) {
+    if (Button(ICON_MD_DONE " Save")) {
       set_done = true;
       ImGui::CloseCurrentPopup();
     }
     SameLine();
-    if (Button(ICON_MD_CLOSE)) {
+    if (Button(ICON_MD_CLOSE " Cancel")) {
+      if (snapshot.has_value()) {
+        item = *snapshot;
+      }
       ImGui::CloseCurrentPopup();
     }
     SameLine();
-    if (Button(ICON_MD_DELETE)) {
+    if (Button(ICON_MD_DELETE " Delete")) {
       item.deleted = true;
       set_done = true;
       ImGui::CloseCurrentPopup();
@@ -404,16 +518,74 @@ std::vector<SpriteItem> BuildSpriteTableItems(
   std::vector<SpriteItem> items;
   items.reserve(256);
   for (int i = 0; i < 256; ++i) {
-    std::string name = labels.GetLabel(zelda3::ResourceType::kSprite, i);
     // The vanilla table is "XX Name"; the picker already has an ID column.
-    if (name.size() > 3 && std::isxdigit(static_cast<unsigned char>(name[0])) &&
-        std::isxdigit(static_cast<unsigned char>(name[1])) && name[2] == ' ') {
-      name.erase(0, 3);
-    }
+    std::string name =
+        StripIdPrefix(labels.GetLabel(zelda3::ResourceType::kSprite, i));
     items.push_back(SpriteItem{i, std::move(name)});
   }
   return items;
 }
+
+const char* SpritePickerViewLabel(SpritePickerView view) {
+  switch (view) {
+    case SpritePickerView::kPlaceable:
+      return "Placeable";
+    case SpritePickerView::kHere:
+      return "Here";
+    case SpritePickerView::kIncompatible:
+      return "Incompatible";
+    case SpritePickerView::kUnknown:
+      return "Unknown";
+    case SpritePickerView::kAll:
+      return "All";
+  }
+  return "";
+}
+
+bool SpritePickerViewIncludes(const SpritePickerModel& model,
+                              SpritePickerView view, int id) {
+  if (view == SpritePickerView::kAll) {
+    return true;
+  }
+  if (view == SpritePickerView::kHere) {
+    return std::any_of(model.here.begin(), model.here.end(),
+                       [id](const SpriteHereEntry& e) { return e.id == id; });
+  }
+  const auto* assessment = model.For(id);
+  if (assessment == nullptr) {
+    return false;
+  }
+  switch (view) {
+    case SpritePickerView::kPlaceable:
+      return assessment->cls == SpritePlacementClass::kPlaceable;
+    case SpritePickerView::kIncompatible:
+      return assessment->cls == SpritePlacementClass::kIncompatible;
+    case SpritePickerView::kUnknown:
+      return assessment->cls == SpritePlacementClass::kUnknown;
+    default:
+      return false;
+  }
+}
+
+namespace {
+
+int PickerViewCount(const SpritePickerModel& model, SpritePickerView view) {
+  switch (view) {
+    case SpritePickerView::kPlaceable:
+      return model.placeable_count;
+    case SpritePickerView::kHere:
+      return static_cast<int>(model.here.size());
+    case SpritePickerView::kIncompatible:
+      return model.incompatible_count;
+    case SpritePickerView::kUnknown:
+      return model.unknown_count;
+    case SpritePickerView::kAll:
+      return static_cast<int>(model.assessments.size());
+  }
+  return 0;
+}
+
+}  // namespace
 
 void DrawSpriteTable(std::function<void(int)> onSpriteSelect, int& selected_id,
                      SpriteTableState* state) {
@@ -436,16 +608,65 @@ void DrawSpriteTable(std::function<void(int)> onSpriteSelect, int& selected_id,
     }
   }
 
-  ImGui::SetNextItemWidth(gui::ScaledPx(180));
+  const SpritePickerModel* model =
+      (state->picker != nullptr && state->picker->valid) ? state->picker
+                                                         : nullptr;
+
+  if (model != nullptr) {
+    static constexpr SpritePickerView kViews[] = {
+        SpritePickerView::kPlaceable, SpritePickerView::kHere,
+        SpritePickerView::kIncompatible, SpritePickerView::kUnknown,
+        SpritePickerView::kAll};
+    // Wrap the view tabs instead of clipping them: a 300-535px window fits two
+    // to four per row, so every count stays visible without horizontal scroll.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float row_right =
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    for (size_t i = 0; i < std::size(kViews); ++i) {
+      const std::string label = absl::StrFormat(
+          "%s %d##spview%d", SpritePickerViewLabel(kViews[i]),
+          PickerViewCount(*model, kViews[i]), static_cast<int>(i));
+      if (i > 0) {
+        const float item_width =
+            ImGui::GetFrameHeight() + style.ItemInnerSpacing.x +
+            ImGui::CalcTextSize(label.c_str(), nullptr, true).x;
+        const float next_right =
+            ImGui::GetItemRectMax().x + style.ItemSpacing.x + item_width;
+        if (next_right <= row_right) {
+          ImGui::SameLine();
+        }
+      }
+      if (ImGui::RadioButton(label.c_str(), state->view == kViews[i])) {
+        state->view = kViews[i];
+      }
+    }
+  }
+
+  // Leave room for the "Filter" label so the box never runs off a narrow dock.
+  ImGui::SetNextItemWidth(std::clamp(ImGui::GetContentRegionAvail().x -
+                                         ImGui::CalcTextSize("Filter").x -
+                                         ImGui::GetStyle().ItemInnerSpacing.x,
+                                     gui::ScaledPx(80), gui::ScaledPx(180)));
   state->filter.Draw("Filter");
 
-  if (ImGui::BeginTable("##sprites", 2,
-                        ImGuiTableFlags_Sortable | ImGuiTableFlags_Resizable)) {
-    ImGui::TableSetupColumn(gui::ColumnLabel(tr("ID"), "id").c_str(),
-                            ImGuiTableColumnFlags_DefaultSort, 0.0f,
-                            SpriteItemColumnID_ID);
-    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Name"), "name").c_str(), 0,
-                            0.0f, SpriteItemColumnID_Name);
+  const float thumb = ImGui::GetTextLineHeight() * 1.6f;
+  // With map context the picker shows thumbnail + name only. DefaultHide on a
+  // column of a non-Hideable table did not collapse it (the ID column kept a
+  // wide stretch share), so the ID column simply is not part of that table.
+  const bool show_id_column = model == nullptr;
+  if (ImGui::BeginTable(show_id_column ? "##sprites" : "##sprites_ctx",
+                        show_id_column ? 2 : 1,
+                        ImGuiTableFlags_Sortable | ImGuiTableFlags_Resizable |
+                            ImGuiTableFlags_SizingStretchProp)) {
+    if (show_id_column) {
+      ImGui::TableSetupColumn(
+          gui::ColumnLabel(tr("ID"), "id").c_str(),
+          ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_WidthFixed,
+          gui::ScaledPx(48), SpriteItemColumnID_ID);
+    }
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Name"), "name").c_str(),
+                            ImGuiTableColumnFlags_WidthStretch, 0.0f,
+                            SpriteItemColumnID_Name);
     ImGui::TableHeadersRow();
 
     // Handle sorting
@@ -458,18 +679,110 @@ void DrawSpriteTable(std::function<void(int)> onSpriteSelect, int& selected_id,
 
     // Display filtered and sorted items
     for (const auto& item : state->items) {
-      if (state->filter.PassFilter(item.name.c_str())) {
-        ImGui::TableNextRow();
+      if (model != nullptr &&
+          !SpritePickerViewIncludes(*model, state->view, item.id)) {
+        continue;
+      }
+      if (!state->filter.PassFilter(item.name.c_str())) {
+        continue;
+      }
+      ImGui::TableNextRow();
+      if (show_id_column) {
         ImGui::TableSetColumnIndex(0);
         Text("%d", item.id);
         ImGui::TableSetColumnIndex(1);
+      } else {
+        ImGui::TableSetColumnIndex(0);
+      }
+      ImGui::PushID(item.id);
 
-        if (Selectable(item.name.c_str(), selected_id == item.id,
-                       ImGuiSelectableFlags_SpanAllColumns)) {
+      const SpritePlacementAssessment* assessment =
+          model != nullptr ? model->For(item.id) : nullptr;
+      const SpriteHereEntry* here = nullptr;
+      if (model != nullptr) {
+        for (const auto& entry : model->here) {
+          if (entry.id == item.id) {
+            here = &entry;
+            break;
+          }
+        }
+      }
+
+      bool pointer_on_thumbnail = false;
+      if (model != nullptr) {
+        const bool drew =
+            state->draw_thumbnail && state->draw_thumbnail(item.id, thumb);
+        if (!drew) {
+          ImGui::Dummy(ImVec2(thumb, thumb));
+        }
+        // A thumbnail explains itself (e.g. "preview unavailable"); keep the
+        // row tooltip from replacing it while the pointer is over the slot.
+        pointer_on_thumbnail = ImGui::IsMouseHoveringRect(
+            ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        ImGui::SameLine();
+      }
+
+      std::optional<gui::StyleColorGuard> tint;
+      const char* marker = "";
+      if (assessment != nullptr &&
+          assessment->cls == SpritePlacementClass::kIncompatible) {
+        tint.emplace(ImGuiCol_Text, gui::GetWarningColor());
+        marker = ICON_MD_WARNING " ";
+      } else if (assessment != nullptr &&
+                 assessment->cls == SpritePlacementClass::kUnknown) {
+        tint.emplace(ImGuiCol_Text,
+                     ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        marker = ICON_MD_HELP_OUTLINE " ";
+      }
+      std::string row = absl::StrCat(marker, item.name);
+      if (here != nullptr && here->count > 1) {
+        absl::StrAppend(&row, "  x", here->count);
+      }
+      const bool locating = state->view == SpritePickerView::kHere &&
+                            here != nullptr && state->locate;
+      // Here rows pair the name with a "Use" button. They must not overlap: a
+      // spanning Selectable owns hover for the whole row, so a button drawn on
+      // top of it never becomes hovered. Reserve the button's width explicitly;
+      // the name Selectable gets the rest of the cell and clips its label.
+      const float use_width = ImGui::CalcTextSize("Use").x +
+                              ImGui::GetStyle().FramePadding.x * 2.0f;
+      bool row_clicked;
+      if (locating) {
+        const float name_width =
+            std::max(1.0f, ImGui::GetContentRegionAvail().x - use_width -
+                               ImGui::GetStyle().ItemSpacing.x);
+        row_clicked = ImGui::Selectable(row.c_str(), selected_id == item.id, 0,
+                                        ImVec2(name_width, 0.0f));
+      } else {
+        row_clicked = Selectable(row.c_str(), selected_id == item.id,
+                                 ImGuiSelectableFlags_SpanAllColumns);
+      }
+      if (row_clicked) {
+        if (locating) {
+          state->locate(*here);
+        } else {
           selected_id = item.id;
           onSpriteSelect(item.id);
         }
       }
+      tint.reset();
+      if (ImGui::IsItemHovered() && !pointer_on_thumbnail) {
+        if (assessment != nullptr && !assessment->reason.empty()) {
+          ImGui::SetTooltip("%s", assessment->reason.c_str());
+        } else if (locating) {
+          ImGui::SetTooltip("%s", "Click to find it on the map");
+        }
+      }
+      if (locating) {
+        // Here rows locate on click, so replacement needs its own action, in
+        // the width reserved above (cell right edge - use_width).
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Use")) {
+          selected_id = item.id;
+          onSpriteSelect(item.id);
+        }
+      }
+      ImGui::PopID();
     }
     ImGui::EndTable();
   }
@@ -481,18 +794,36 @@ bool DrawSpriteEditorPopup(zelda3::Sprite& sprite,
     return false;
   }
   bool set_done = false;
+  PlaceEntityEditor("Sprite Editor");
   if (ImGui::BeginPopupModal(
           gui::MakePopupId(gui::EditorNames::kOverworld, "Sprite Editor")
               .c_str(),
           NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
+    static std::optional<zelda3::Sprite> snapshot;
     if (ImGui::IsWindowAppearing()) {
+      snapshot = sprite;
       state->selected_id = sprite.id();
     }
 
-    BeginChild("ScrollRegion", ImVec2(350, 350), ImGuiChildFlags_Borders,
+    DrawEntityHeader(
+        StripIdPrefix(zelda3::GetResourceLabels().GetLabel(
+                          zelda3::ResourceType::kSprite, sprite.id()))
+            .c_str(),
+        static_cast<int>(sprite.id()), 2);
+    DrawDetailLine("Subtype %d  |  area $%02X  |  pixel (%d, %d)",
+                   static_cast<int>(sprite.subtype()),
+                   static_cast<int>(sprite.map_id()),
+                   static_cast<int>(sprite.x_), static_cast<int>(sprite.y_));
+
+    // The host fills `picker` for this map/phase; an invalid model keeps the
+    // plain table.
+    state->table.picker = state->picker.valid ? &state->picker : nullptr;
+    const bool contextual = state->table.picker != nullptr;
+
+    BeginChild("ScrollRegion", ImVec2(contextual ? 460.0f : 350.0f, 350),
+               ImGuiChildFlags_Borders,
                ImGuiWindowFlags_AlwaysVerticalScrollbar);
     ImGui::BeginGroup();
-    Text("%s", sprite.name().c_str());
 
     DrawSpriteTable(
         [&sprite](int id) {
@@ -511,17 +842,20 @@ bool DrawSpriteEditorPopup(zelda3::Sprite& sprite,
       ImGui::PopTextWrapPos();
     }
 
-    if (Button(ICON_MD_DONE)) {
-      set_done = true;  // FIX: Save changes when Done is clicked
+    if (Button(ICON_MD_DONE " Save")) {
+      set_done = true;
       ImGui::CloseCurrentPopup();
     }
     SameLine();
-    if (Button(ICON_MD_CLOSE)) {
-      // FIX: Discard changes - don't set set_done
+    if (Button(ICON_MD_CLOSE " Cancel")) {
+      // Discard changes: restore the draft and don't set set_done.
+      if (snapshot.has_value()) {
+        sprite = *snapshot;
+      }
       ImGui::CloseCurrentPopup();
     }
     SameLine();
-    if (Button(ICON_MD_DELETE)) {
+    if (Button(ICON_MD_DELETE " Delete")) {
       sprite.set_deleted(true);
       set_done = true;  // FIX: Save deletion when Delete is clicked
       ImGui::CloseCurrentPopup();

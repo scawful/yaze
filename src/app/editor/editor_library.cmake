@@ -12,6 +12,7 @@ set(
   app/editor/code/diagnostics_panel.cc
   app/editor/code/memory_editor.cc
   app/editor/code/project_file_editor.cc
+  app/editor/dungeon/castle_guard_view.cc
   app/editor/dungeon/dungeon_mechanic_collision.cc
   app/editor/dungeon/d4_water_overlay.cc
   app/editor/dungeon/dungeon_abyss_gbc_controls.cc
@@ -131,6 +132,7 @@ set(
   app/editor/graphics/screen_editor.cc
   app/editor/graphics/screen_menu_tilemap_editor.cc
   app/editor/graphics/sheet_browser_panel.cc
+  app/editor/graphics/sheet_browser_source_presentation.cc
   app/editor/graphics/trade_chain_panel.cc
   app/editor/graphics/sheet_png_transfer.cc
   app/editor/graphics/catalog_palette_preview.cc
@@ -231,6 +233,8 @@ set(
   app/editor/overworld/maps/overworld_map_metadata.cc
   app/editor/overworld/maps/overworld_property_edit.cc
   app/editor/overworld/overworld_editor.cc
+  app/editor/overworld/catalog_drop_editor.cc
+  app/editor/overworld/catalog_drop_session.cc
   app/editor/overworld/live_proposal_editor.cc
   app/editor/overworld/project_graphics_source.cc
   app/editor/overworld/project_graphics_source_ui.cc

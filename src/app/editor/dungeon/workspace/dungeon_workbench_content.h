@@ -26,6 +26,7 @@ class Rom;
 namespace yaze::zelda3 {
 class PitDamageTable;
 class Room;
+class RoomObject;
 }  // namespace yaze::zelda3
 
 namespace yaze::editor {
@@ -162,6 +163,10 @@ class DungeonWorkbenchContent : public WindowContent {
       std::function<absl::Status(int, std::optional<std::string>)>;
   void SetRoomLabelEditCallback(RoomLabelEditCallback callback) {
     room_label_edit_callback_ = std::move(callback);
+  }
+  void SetEditObjectTilesCallback(
+      std::function<absl::Status(int, const zelda3::RoomObject&)> callback) {
+    edit_object_tiles_callback_ = std::move(callback);
   }
   void SetStandaloneToolCallbacks(
       std::function<bool(const std::string&)> is_window_open,
@@ -413,6 +418,12 @@ class DungeonWorkbenchContent : public WindowContent {
   std::function<void(int)> on_duplicate_room_view_;
   std::function<void(int)> prepare_room_render_context_;
   RoomLabelEditCallback room_label_edit_callback_;
+  std::function<absl::Status(int, const zelda3::RoomObject&)>
+      edit_object_tiles_callback_;
+  std::string edit_object_tiles_error_;
+  int edit_object_tiles_error_room_id_ = -1;
+  int16_t edit_object_tiles_error_object_id_ = -1;
+  uint8_t edit_object_tiles_error_size_ = 0;
   char room_rename_buffer_[128] = {};
   std::string room_rename_error_;
   int cached_prim_room_id_ = -1;

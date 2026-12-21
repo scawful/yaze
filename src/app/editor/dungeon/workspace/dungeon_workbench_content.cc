@@ -1841,6 +1841,8 @@ void DungeonWorkbenchContent::DrawCanvasPane(
       ImGuiWindowFlags body_flags =
           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
       if (connected_mode) {
+        // Keep room names and controls outside the scrolled artwork.
+        primary_viewer->DrawConnectedOverviewBar(*current_room_id_);
         // Body child owns the connected-mode scroll container; matrix no
         // longer nests its own BeginChild for scrolling.
         const ImVec2 content_size =

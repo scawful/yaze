@@ -77,11 +77,10 @@ class Tile16EditSession {
   }
   std::optional<int> ActivePageOverrideMapId() const;
   std::optional<int> ActivePageOverrideMapIdFor(int tile_id) const;
-  void SetWriteGuard(std::function<absl::Status(int)> guard) {
-    write_guard_ = std::move(guard);
-  }
-  absl::Status CheckWritable(int id) const {
-    return write_guard_ ? write_guard_(id) : absl::OkStatus();
+  using WriteGuard = std::function<absl::Status(int, std::optional<int>)>;
+  void SetWriteGuard(WriteGuard guard) { write_guard_ = std::move(guard); }
+  absl::Status CheckWritable(int id, std::optional<int> bank = {}) const {
+    return write_guard_ ? write_guard_(id, bank) : absl::OkStatus();
   }
   bool has_shared_history() const { return history_ != &undo_manager_; }
   // Document Save writes only this many definitions (3752 without expanded
@@ -232,6 +231,9 @@ class Tile16EditSession {
   zelda3::GameData* game_data() const { return game_data_; }
 
   void set_palette(const gfx::SnesPalette& palette);
+  void SetMapDisplayOverride(
+      const std::map<uint16_t, std::array<uint16_t, 4>>& display_words,
+      const std::vector<uint8_t>& base_tileset_gfx);
 
   void set_on_document_changed(
       std::function<void(const std::vector<Tile16Commit>&)> callback) {
@@ -447,7 +449,11 @@ class Tile16EditSession {
   std::map<int, gfx::Tile16> document_edits_;
   std::map<int, gfx::Bitmap> edited_tile_bitmaps_;
   std::vector<zelda3::Tile8PixelData> current_gfx_individual_;
-  std::function<absl::Status(int)> write_guard_;
+  WriteGuard write_guard_;
+  std::optional<int> BoundDefinitionBank() const;
+  absl::Status ValidateDefinitionBank(std::optional<int> bank) const;
+  std::map<uint16_t, std::array<uint16_t, 4>> map_display_words_;
+  std::vector<zelda3::Tile8PixelData> base_gfx_individual_;
   std::function<void()> before_edit_;
   std::function<void(const std::vector<Tile16Commit>&)> on_document_changed_;
   std::function<absl::Status(const std::vector<Tile16Commit>&)>

@@ -1120,6 +1120,16 @@ absl::StatusOr<int> AcceptLiveProposalWith(LiveProposal& proposal,
   auto classification = ClassifyLiveProposalWith(proposal, hooks, group);
   if (!classification.ok())
     return classification.status();
+  // V2 groups are independently reversible decisions. A partial coastline
+  // or doorway is not the group the author reviewed. Keep v1 skip semantics.
+  if (proposal.schema_version == 2 && classification->conflicts > 0) {
+    const auto& c = classification->conflict_cells.front();
+    auto message = absl::StrFormat(
+        "Map $%02X (%d,%d) changed. Review this group again. No cells written.",
+        c.map_id, c.x, c.y);
+    SetGroupResult(proposal, group, message);
+    return absl::FailedPreconditionError(message);
+  }
   if (classification->ready == 0 && classification->already_applied == 0) {
     return absl::FailedPreconditionError(
         "Every cell conflicts with the current map; nothing to accept");
@@ -1144,23 +1154,45 @@ absl::StatusOr<int> AcceptLiveProposalWith(LiveProposal& proposal,
             written.message()));
     return written;
   }
+  const auto fail = [&](const absl::Status& status) {
+    LiveProposalFeedbackEntry failed = BaseEntry(proposal, group, hooks);
+    failed.decision = "accept_failed";
+    failed.comment = std::string(status.message());
+    const auto noted = hooks.write_feedback(proposal, failed);
+    SetGroupResult(
+        proposal, group,
+        absl::StrFormat("Not accepted: %s. No cell was written%s.",
+                        status.message(),
+                        noted.ok() ? "" : "; feedback file NOT updated"));
+    return status;
+  };
+  if (proposal.schema_version == 2) {
+    // Feedback may take time. Guard the entire selected footprint, including
+    // matching cells that will never enter the write or undo list.
+    for (size_t i = 0; i < proposal.cells.size(); ++i) {
+      const auto& cell = proposal.cells[i];
+      if (cell.group != group)
+        continue;
+      auto current = hooks.read(cell.map_id, cell.x, cell.y);
+      if (!current.ok())
+        return fail(current.status());
+      const auto prior =
+          classification->states[i] == LiveProposalCellState::kAlreadyApplied
+              ? cell.proposed
+              : cell.expected;
+      if (*current != prior) {
+        return fail(absl::AbortedError(
+            absl::StrFormat("Map $%02X (%d,%d) changed during review",
+                            cell.map_id, cell.x, cell.y)));
+      }
+    }
+  }
   int applied = 0;
   if (classification->ready > 0) {
-    // `apply` re-checks every ready cell and writes all or none, as one
-    // non-merging undo step.
+    // The editor checks again at the single guarded write.
     auto result = hooks.apply(classification->ready_cells);
-    if (!result.ok()) {
-      LiveProposalFeedbackEntry failed = BaseEntry(proposal, group, hooks);
-      failed.decision = "accept_failed";
-      failed.comment = std::string(result.status().message());
-      const auto noted = hooks.write_feedback(proposal, failed);
-      SetGroupResult(
-          proposal, group,
-          absl::StrFormat("Not accepted: %s. No cell was written%s.",
-                          result.status().message(),
-                          noted.ok() ? "" : "; feedback file NOT updated"));
-      return result.status();
-    }
+    if (!result.ok())
+      return fail(result.status());
     applied = *result;
   }
   auto& target = proposal.groups[group];
@@ -1171,6 +1203,10 @@ absl::StatusOr<int> AcceptLiveProposalWith(LiveProposal& proposal,
   target.adjust_baseline = CaptureAdjustBaseline(proposal, group, hooks);
   target.last_adjusted_signature.clear();
   RefreshLiveProposalDecision(proposal);
+  if (applied == 0 && proposal.schema_version == 2) {
+    SetGroupResult(proposal, group, "Accepted: all cells already match");
+    return 0;
+  }
   SetGroupResult(
       proposal, group,
       absl::StrFormat(
@@ -1291,6 +1327,21 @@ bool SyncLiveProposalWith(LiveProposal& proposal,
       group.adjust_baseline.clear();
       entry.decision = "undone";
     } else if (undone && all_proposed) {
+      // Undo tracks only writes. A matching tile on another map may have
+      // changed since review, so infer v2 Redo from the entire group.
+      if (proposal.schema_version == 2) {
+        for (const auto& cell : proposal.cells) {
+          if (cell.group != index)
+            continue;
+          auto tile = hooks.read(cell.map_id, cell.x, cell.y);
+          if (!tile.ok() || *tile != cell.proposed) {
+            all_proposed = false;
+            break;
+          }
+        }
+        if (!all_proposed)
+          continue;
+      }
       group.decision = LiveProposalDecision::kAccepted;
       group.undone = false;
       group.adjust_baseline = CaptureAdjustBaseline(proposal, index, hooks);

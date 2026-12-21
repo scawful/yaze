@@ -3,10 +3,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
 
+#include "app/editor/overworld/entity/sprite_placement_picker.h"
 #include "app/gfx/types/snes_tile.h"
 #include "app/gui/canvas/canvas.h"
 #include "imgui/imgui.h"
@@ -224,16 +226,43 @@ struct SpriteItem {
   }
 };
 
+/// Which slice of the sprite catalog the picker lists. Placeable is the
+/// default; Here is what the current map already holds (with counts).
+enum class SpritePickerView : uint8_t {
+  kPlaceable,
+  kHere,
+  kIncompatible,
+  kUnknown,
+  kAll,
+};
+
 struct SpriteTableState {
   ImGuiTextFilter filter;
   std::vector<SpriteItem> items;
+  // Optional context model (not owned). Null keeps the plain id/name table.
+  const SpritePickerModel* picker = nullptr;
+  SpritePickerView view = SpritePickerView::kPlaceable;
+  // Jump to an existing occurrence on the map; unset hides the locate action.
+  std::function<void(const SpriteHereEntry&)> locate;
+  // Draws a real sprite thumbnail of `size` px and returns true, or returns
+  // false when no preview art exists (a neutral placeholder is drawn).
+  std::function<bool(int id, float size)> draw_thumbnail;
 };
 
 struct SpriteEditorPopupState {
   int selected_id = 0;
   SpriteTableState table;
   std::string placement_warning;
+  // Filled by the host for the sprite being replaced (map, phase, outgoing).
+  SpritePickerModel picker;
 };
+
+/// Plain-language name for a placement class, used in headers and tests.
+const char* SpritePickerViewLabel(SpritePickerView view);
+
+/// True when `id` belongs in `view` for `model` (id order is the caller's).
+bool SpritePickerViewIncludes(const SpritePickerModel& model,
+                              SpritePickerView view, int id);
 
 struct DiggableTilesEditorPopupState {
   ImGuiTextFilter filter;

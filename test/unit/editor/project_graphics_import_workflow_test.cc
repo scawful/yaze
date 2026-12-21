@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "app/editor/editor_manager.h"
+#include "app/editor/overworld/catalog_drop_allocation.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/gfx/backend/null_renderer.h"
 #include "app/gfx/resource/arena.h"
@@ -27,6 +28,7 @@
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/game_data.h"
+#include "zelda3/overworld/tile16_metadata.h"
 #include "zelda3/overworld/tile16_renderer.h"
 
 namespace yaze::editor {
@@ -410,6 +412,374 @@ TEST_F(ProjectGraphicsImportWorkflowTest,
                  "Private Working44f46 product "
                  "import/publish/SaveROM/SaveAs/fresh-reopen; not global "
                  "palette allocation or native gameplay");
+}
+
+gfx::Tile16 SolidBackgroundTile16(uint8_t palette_row = 7) {
+  const gfx::TileInfo q(0, palette_row, false, false, false);
+  return gfx::Tile16(q, q, q, q);
+}
+
+CatalogAssetPreview Make3bppTile16Preview(int width, int height,
+                                          uint16_t color1,
+                                          bool partial_alpha_quad0 = false) {
+  CatalogAssetPreview art;
+  art.width = width;
+  art.height = height;
+  art.bpp = 3;
+  art.palette = {0x0000, color1, 0x03E0, 0x7C00,
+                 0x03FF, 0x7C1F, 0x7FE0, 0x7FFF};
+  art.indexed_pixels.assign(static_cast<size_t>(width) * height, 0);
+  if (partial_alpha_quad0) {
+    art.indexed_pixels[0] = 1;
+  } else {
+    for (int y = 0; y < 8; ++y) {
+      for (int x = 0; x < 8; ++x) {
+        art.indexed_pixels[static_cast<size_t>(y * width + x)] = 1;
+      }
+    }
+  }
+  return art;
+}
+
+class CatalogDropAllocationTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    gfx::SnesPalette main, aux;
+    for (int i = 0; i < 35; ++i)
+      main.AddColor(gfx::SnesColor(uint16_t{0}));
+    for (int i = 0; i < 21; ++i)
+      aux.AddColor(gfx::SnesColor(uint16_t{0}));
+    owner_.palette_groups.overworld_main.AddPalette(main);
+    owner_.palette_groups.overworld_aux.AddPalette(aux);
+
+    context_.owner = &owner_;
+    context_.characters.resize(64);
+    context_.characters[0].fill(1);
+    context_.palette[7 * 16 + 1] = 0x7C00;  // Blue background tile color.
+    context_.definitions.assign(32, SolidBackgroundTile16(7));
+    context_.grid_width = 4;
+    context_.grid_height = 2;
+    context_.grid = {0, 1, 0, 0, 0, 0, 0, 0};
+
+    for (int p = 1; p < 8; ++p) {
+      context_.palette_addresses[5 * 16 + p] = zelda3::PaletteColorAddress{
+          zelda3::PaletteAddressGroup::kOverworldMain, 0, 20 + p};
+      context_.palette_addresses[5 * 16 + 8 + p] = zelda3::PaletteColorAddress{
+          zelda3::PaletteAddressGroup::kOverworldAux, 0, p - 1};
+      context_.palette_addresses[6 * 16 + p] = zelda3::PaletteColorAddress{
+          zelda3::PaletteAddressGroup::kOverworldMain, 0, 27 + p};
+      context_.palette_addresses[6 * 16 + 8 + p] = zelda3::PaletteColorAddress{
+          zelda3::PaletteAddressGroup::kOverworldAux, 0, 7 + (p - 1)};
+    }
+
+    reservations_.expected_owner = &owner_;
+    reservations_.resource_first_character = 16;
+    reservations_.target_resource.assign(24 * 32, 0);
+    reservations_.palette_rows = {{5, kAllWritableBgRowColors},
+                                  {6, kAllWritableBgRowColors}};
+    reservations_.character_ranges = {{16, 8}, {24, 8}};
+    reservations_.tile16_ranges = {{10, 4}, {16, 8}};
+    reservations_.expected_context_sha256 =
+        ComputeCatalogImportContextFingerprint(context_);
+  }
+
+  void SetResolvedColor(int bg_row, int index, uint16_t bgr555) {
+    const int slot = bg_row * 16 + index;
+    ASSERT_TRUE(context_.palette_addresses[slot].has_value());
+    const auto& addr = *context_.palette_addresses[slot];
+    if (addr.group == zelda3::PaletteAddressGroup::kOverworldMain) {
+      (*owner_.palette_groups.overworld_main.mutable_palette(
+          addr.palette_index))[addr.color_index] = gfx::SnesColor(bgr555);
+    } else if (addr.group == zelda3::PaletteAddressGroup::kOverworldAux) {
+      (*owner_.palette_groups.overworld_aux.mutable_palette(
+          addr.palette_index))[addr.color_index] = gfx::SnesColor(bgr555);
+    }
+    context_.palette[slot] = bgr555;
+    reservations_.expected_context_sha256 =
+        ComputeCatalogImportContextFingerprint(context_);
+  }
+
+  zelda3::GameData owner_;
+  ProjectGraphicsImportContext context_;
+  CatalogDropAllocationReservations reservations_;
+};
+
+TEST_F(CatalogDropAllocationTest,
+       Converts3bppPreviewAndAutoSelectsFromReservations) {
+  const auto art = Make3bppTile16Preview(16, 16, 0x001F);
+  const auto result =
+      PlanCatalogDropAllocation(art, reservations_, context_, 0, 0);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_EQ(result->asset.width, 1);
+  EXPECT_EQ(result->asset.height, 1);
+  EXPECT_FALSE(result->asset.source_sha256.empty());
+  EXPECT_EQ(result->selected_bg_row, 5);
+  EXPECT_EQ(result->selected_first_character, 16);
+  EXPECT_EQ(result->selected_first_tile16, 10);
+  ASSERT_EQ(result->plan.definitions.size(), 1u);
+  EXPECT_EQ(result->plan.definitions[0].tile_id, 10);
+  EXPECT_EQ(result->plan.stamp.at(0, 0), 10);
+  const auto& q0 =
+      zelda3::Tile16QuadrantInfo(result->plan.definitions[0].tile_data, 0);
+  EXPECT_EQ(q0.id_, 16);
+  EXPECT_EQ(q0.palette_, 5);
+  ASSERT_EQ(result->plan.palette_changes.size(), 1u);
+  EXPECT_EQ(result->plan.palette_changes[0].new_color.snes(), 0x001F);
+  // Pure preview must never mutate owner_ or context_.
+  EXPECT_EQ(owner_.palette_groups.overworld_main[0][21].snes(), 0);
+  EXPECT_EQ(context_.definitions[10], SolidBackgroundTile16(7));
+}
+
+TEST_F(CatalogDropAllocationTest,
+       PrefersReadOnlyExactPaletteRowOverWritableRow) {
+  SetResolvedColor(5, 3, 0x001F);
+  reservations_.palette_rows = {{5, 0}, {6, kLowHalfBgRowColors}};
+  const auto art = Make3bppTile16Preview(16, 16, 0x001F);
+  const auto result =
+      PlanCatalogDropAllocation(art, reservations_, context_, 0, 0);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_EQ(result->selected_bg_row, 5);
+  EXPECT_TRUE(result->plan.palette_changes.empty());
+  const auto& q0 =
+      zelda3::Tile16QuadrantInfo(result->plan.definitions[0].tile_data, 0);
+  EXPECT_EQ(q0.palette_, 5);
+}
+
+TEST_F(CatalogDropAllocationTest,
+       SkipsBlockedPaletteRowAndUndersizedRangesToPickValidGrant) {
+  // Row 5 is already consumed by placed Tile16 #1 outside the 2x1 stamp.
+  context_.grid[3] = 1;
+  context_.definitions[1] = SolidBackgroundTile16(5);
+  reservations_.expected_context_sha256 =
+      ComputeCatalogImportContextFingerprint(context_);
+
+  // 2x1 Tile16 preview with 2 distinct opaque 8x8 characters.
+  auto art = Make3bppTile16Preview(32, 16, 0x001F);
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 16; x < 24; ++x) {
+      art.indexed_pixels[static_cast<size_t>(y * art.width + x)] = 2;
+    }
+  }
+  reservations_.character_ranges = {{16, 1}, {24, 4}};
+  reservations_.tile16_ranges = {{10, 1}, {16, 4}};
+
+  const auto result =
+      PlanCatalogDropAllocation(art, reservations_, context_, 0, 0);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_EQ(result->selected_bg_row, 6);
+  EXPECT_EQ(result->selected_first_character, 24);
+  EXPECT_EQ(result->selected_owned_character_count, 4);
+  EXPECT_EQ(result->selected_first_tile16, 16);
+  EXPECT_EQ(result->selected_owned_tile16_count, 4);
+  EXPECT_EQ(result->plan.definitions.size(), 2u);
+}
+
+TEST_F(CatalogDropAllocationTest,
+       RefusesPaletteOverwriteOutsideWritableMaskIncludingPartialAlpha) {
+  // Partial alpha over blue background (0x7C00) requires 2 color slots:
+  // foreground 0x001F + composed background 0x7C00.
+  const auto art =
+      Make3bppTile16Preview(16, 16, 0x001F, /*partial_alpha_quad0=*/true);
+  reservations_.palette_rows = {{5, uint16_t{1u << 1}}};
+  const auto refused =
+      PlanCatalogDropAllocation(art, reservations_, context_, 0, 0);
+  EXPECT_EQ(refused.status().code(), absl::StatusCode::kFailedPrecondition);
+
+  // Granting a second writable color slot allows exact background composition
+  // without touching any index outside the granted mask.
+  reservations_.palette_rows = {{5, uint16_t{(1u << 1) | (1u << 2)}}};
+  const auto allowed =
+      PlanCatalogDropAllocation(art, reservations_, context_, 0, 0);
+  ASSERT_TRUE(allowed.ok()) << allowed.status();
+  ASSERT_EQ(allowed->plan.palette_changes.size(), 2u);
+  for (const auto& change : allowed->plan.palette_changes) {
+    EXPECT_EQ(change.group_name, "ow_main");
+    EXPECT_EQ(change.palette_index, 0);
+    EXPECT_TRUE(change.color_index == 21 || change.color_index == 22);
+  }
+}
+
+TEST_F(CatalogDropAllocationTest,
+       RefusesUnownedSlotsWhenReservationsEmptyOrExhausted) {
+  const auto art = Make3bppTile16Preview(16, 16, 0x001F);
+
+  auto no_palettes = reservations_;
+  no_palettes.palette_rows.clear();
+  EXPECT_EQ(PlanCatalogDropAllocation(art, no_palettes, context_, 0, 0)
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  auto no_chars = reservations_;
+  no_chars.character_ranges.clear();
+  EXPECT_EQ(
+      PlanCatalogDropAllocation(art, no_chars, context_, 0, 0).status().code(),
+      absl::StatusCode::kFailedPrecondition);
+
+  auto no_tiles = reservations_;
+  no_tiles.tile16_ranges.clear();
+  EXPECT_EQ(
+      PlanCatalogDropAllocation(art, no_tiles, context_, 0, 0).status().code(),
+      absl::StatusCode::kFailedPrecondition);
+
+  // Overlapping and out-of-range grants are rejected.
+  auto overlapping_chars = reservations_;
+  overlapping_chars.character_ranges = {{16, 6}, {20, 4}};
+  EXPECT_EQ(PlanCatalogDropAllocation(art, overlapping_chars, context_, 0, 0)
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+
+  auto forbidden_mask = reservations_;
+  forbidden_mask.palette_rows = {{5, uint16_t{1u << 8}}};
+  EXPECT_EQ(PlanCatalogDropAllocation(art, forbidden_mask, context_, 0, 0)
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+}
+
+TEST_F(CatalogDropAllocationTest,
+       RefusesStaleContextOwnerFingerprintResourceAndPalette) {
+  const auto art = Make3bppTile16Preview(16, 16, 0x001F);
+
+  // 1. Owner mismatch.
+  zelda3::GameData other_owner;
+  auto stale_owner = reservations_;
+  stale_owner.expected_owner = &other_owner;
+  EXPECT_EQ(PlanCatalogDropAllocation(art, stale_owner, context_, 0, 0)
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  // 2. Context snapshot fingerprint drift (grid changed after authorization).
+  auto drifted_context = context_;
+  drifted_context.grid[3] = 1;
+  EXPECT_EQ(PlanCatalogDropAllocation(art, reservations_, drifted_context, 0, 0)
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  // 3. Pending target resource differs from resolved context characters.
+  auto stale_resource = reservations_;
+  stale_resource.target_resource[0] = 0xFF;
+  EXPECT_EQ(PlanCatalogDropAllocation(art, stale_resource, context_, 0, 0)
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  // 4. Live GameData palette mutated after context snapshot capture.
+  (*owner_.palette_groups.overworld_main.mutable_palette(0))[21] =
+      gfx::SnesColor(uint16_t{0x03E0});
+  EXPECT_EQ(PlanCatalogDropAllocation(art, reservations_, context_, 0, 0)
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+}
+
+TEST_F(CatalogDropAllocationTest, RefusesUnsupportedPagesAndLossyConversions) {
+  // Unsupported 2bpp page.
+  CatalogAssetPreview bpp2;
+  bpp2.width = 16;
+  bpp2.height = 16;
+  bpp2.bpp = 2;
+  bpp2.palette = {0, 0x001F, 0x03E0, 0x7C00};
+  bpp2.indexed_pixels.assign(16 * 16, 1);
+  EXPECT_EQ(BuildCatalogImportAsset(bpp2).status().code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  // Non-Tile16-aligned dimensions (24x16).
+  auto unaligned = Make3bppTile16Preview(16, 16, 0x001F);
+  unaligned.width = 24;
+  unaligned.indexed_pixels.assign(24 * 16, 1);
+  EXPECT_EQ(BuildCatalogImportAsset(unaligned).status().code(),
+            absl::StatusCode::kInvalidArgument);
+
+  // Unloaded metadata-only RGBA preview.
+  CatalogAssetPreview unloaded_rgba;
+  unloaded_rgba.width = 16;
+  unloaded_rgba.height = 16;
+  unloaded_rgba.is_rgba = true;
+  unloaded_rgba.rgba_source_loaded = false;
+  unloaded_rgba.rgba_pixels.assign(16 * 16 * 4, 0);
+  EXPECT_EQ(BuildCatalogImportAsset(unloaded_rgba).status().code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  // Partial alpha in RGBA preview.
+  CatalogAssetPreview partial_rgba = unloaded_rgba;
+  partial_rgba.rgba_source_loaded = true;
+  partial_rgba.rgba_pixels[0] = 255;
+  partial_rgba.rgba_pixels[3] = 128;
+  EXPECT_EQ(BuildCatalogImportAsset(partial_rgba).status().code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  // Non-exact BGR555 RGB888 color (channel 13 does not round-trip 5-bit SNES).
+  CatalogAssetPreview non_bgr555 = unloaded_rgba;
+  non_bgr555.rgba_source_loaded = true;
+  non_bgr555.rgba_pixels[0] = 13;
+  non_bgr555.rgba_pixels[3] = 255;
+  EXPECT_EQ(BuildCatalogImportAsset(non_bgr555).status().code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  // 4bpp indexed preview using 15 distinct opaque colors (including index 8).
+  CatalogAssetPreview fifteen_colors;
+  fifteen_colors.width = 16;
+  fifteen_colors.height = 16;
+  fifteen_colors.bpp = 4;
+  fifteen_colors.palette.resize(16);
+  for (int i = 0; i < 16; ++i)
+    fifteen_colors.palette[i] = static_cast<uint16_t>(i * 0x0021);
+  fifteen_colors.indexed_pixels.assign(16 * 16, 0);
+  for (int i = 1; i < 16; ++i)
+    fifteen_colors.indexed_pixels[static_cast<size_t>(i)] =
+        static_cast<uint8_t>(i);
+  EXPECT_EQ(BuildCatalogImportAsset(fifteen_colors).status().code(),
+            absl::StatusCode::kFailedPrecondition);
+}
+
+TEST_F(CatalogDropAllocationTest,
+       Converts4bppWithIndex8AndExactBgr555RgbaLosslessly) {
+  // 4bpp preview using index 8 alongside index 1 remaps index 8 losslessly.
+  CatalogAssetPreview art_4bpp;
+  art_4bpp.width = 16;
+  art_4bpp.height = 16;
+  art_4bpp.bpp = 4;
+  art_4bpp.palette.assign(16, 0);
+  art_4bpp.palette[1] = 0x001F;
+  art_4bpp.palette[8] = 0x03E0;
+  art_4bpp.indexed_pixels.assign(16 * 16, 0);
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 8; ++x) {
+      art_4bpp.indexed_pixels[static_cast<size_t>(y * 16 + x)] =
+          (x < 4) ? 1 : 8;
+    }
+  }
+  const auto plan_4bpp =
+      PlanCatalogDropAllocation(art_4bpp, reservations_, context_, 0, 0);
+  ASSERT_TRUE(plan_4bpp.ok()) << plan_4bpp.status();
+  EXPECT_FALSE(plan_4bpp->asset.palettes[0].colors[8].has_value());
+  EXPECT_EQ(plan_4bpp->plan.palette_changes.size(), 2u);
+
+  // Exact BGR555 RGBA preview with binary alpha converts losslessly.
+  CatalogAssetPreview art_rgba;
+  art_rgba.width = 16;
+  art_rgba.height = 16;
+  art_rgba.is_rgba = true;
+  art_rgba.rgba_source_loaded = true;
+  art_rgba.rgba_pixels.assign(16 * 16 * 4, 0);
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 8; ++x) {
+      const size_t offset = static_cast<size_t>(y * 16 + x) * 4;
+      art_rgba.rgba_pixels[offset + 0] = gfx::ExpandSnesChannel(31);  // R=255
+      art_rgba.rgba_pixels[offset + 1] = 0;
+      art_rgba.rgba_pixels[offset + 2] = 0;
+      art_rgba.rgba_pixels[offset + 3] = 255;
+    }
+  }
+  const auto plan_rgba =
+      PlanCatalogDropAllocation(art_rgba, reservations_, context_, 0, 0);
+  ASSERT_TRUE(plan_rgba.ok()) << plan_rgba.status();
+  ASSERT_EQ(plan_rgba->plan.palette_changes.size(), 1u);
+  EXPECT_EQ(plan_rgba->plan.palette_changes[0].new_color.snes(), 0x001F);
 }
 
 }  // namespace

@@ -365,6 +365,62 @@ void DrawDoor(DungeonCanvasViewer& viewer, size_t index,
   DrawDungeonConnectionEditor(viewer, index, jump_to_reciprocal);
 }
 
+// Inline Confirm/Cancel for a raw ID/subtype edit that changes Castle guard
+// jobs. The handler owns the held proposal and revalidates it (project, room,
+// selection, whole roster incl. key drops) before it ever mutates. Holds no
+// reference into room data, so it is safe after any mutation.
+void DrawGuardEditHold(DungeonCanvasViewer& viewer, size_t index) {
+  auto& handler =
+      viewer.object_interaction().entity_coordinator().sprite_handler();
+  const ImGuiID note_id = ImGui::GetID("GuardEditNote");
+  auto* storage = ImGui::GetStateStorage();
+  if (handler.guard_edit_hold() &&
+      (!handler.GuardEditHoldCurrent() ||
+       handler.guard_edit_hold()->index != index)) {
+    handler.CancelGuardEdit();
+    storage->SetBool(note_id, true);
+    storage->SetBool(ImGui::GetID("GuardEditNoteFailed"), false);
+  }
+  if (!handler.guard_edit_hold()) {
+    if (storage->GetBool(note_id)) {
+      const bool failed = storage->GetBool(ImGui::GetID("GuardEditNoteFailed"));
+      gui::TextMutedWrapped(
+          failed ? "Guard change not applied. Nothing was edited."
+                 : "The room changed while the guard change was waiting. "
+                   "Nothing was edited; make the change again.");
+    }
+    return;
+  }
+  {
+    gui::StyleColorGuard warn(
+        ImGuiCol_Text, gui::ResolveSemanticColor(gui::SemanticColor::Warning));
+    ImGui::TextWrapped(ICON_MD_WARNING
+                       " This edit changes Castle guard jobs (ID 0x%02X, "
+                       "subtype %d):",
+                       handler.guard_edit_hold()->next.id,
+                       handler.guard_edit_hold()->next.subtype);
+  }
+  // Bullet + TextWrapped: BulletText never wraps and clips at the panel edge.
+  for (const auto& line : handler.guard_edit_hold()->lines) {
+    ImGui::Bullet();
+    ImGui::TextWrapped("%s", line.c_str());
+  }
+  if (ImGui::SmallButton("Apply change##ConfirmGuardEdit")) {
+    // The hold is consumed inside ConfirmGuardEdit; `lines` is gone after it.
+    const bool applied = handler.ConfirmGuardEdit();
+    storage->SetBool(note_id, !applied);
+    storage->SetBool(ImGui::GetID("GuardEditNoteFailed"), !applied);
+    return;
+  }
+  gui::AutoRegisterLastItem("button", "confirm_guard_edit");
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Cancel##CancelGuardEdit")) {
+    handler.CancelGuardEdit();
+    storage->SetBool(note_id, false);
+  }
+  gui::AutoRegisterLastItem("button", "cancel_guard_edit");
+}
+
 void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
                 gui::InputScalarTargetIdentity identity) {
   const auto& sprites =
@@ -386,8 +442,28 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
       absl::StrFormat("%d,%d tile (%d,%d px)", sprite.x(), sprite.y(),
                       sprite.x() * 16, sprite.y() * 16));
   int id = sprite.id(), x = sprite.x(), y = sprite.y();
+  const auto placed_id = sprite.id();
   int subtype = sprite.subtype(), layer = sprite.layer(),
       key = sprite.key_drop();
+  {
+    // While a guard change waits, show and compound the proposed fields so a
+    // second edit does not silently drop the first. The room is unchanged
+    // until Apply; a stale hold is dropped in DrawGuardEditHold below.
+    const auto& handler =
+        viewer.object_interaction().entity_coordinator().sprite_handler();
+    if (handler.guard_edit_hold() &&
+        handler.guard_edit_hold()->index == index &&
+        handler.GuardEditHoldCurrent()) {
+      const auto& next = handler.guard_edit_hold()->next;
+      id = next.id;
+      x = next.x;
+      y = next.y;
+      subtype = next.subtype;
+      layer = next.layer;
+      key = next.key_drop;
+    }
+  }
+  viewer.guard_view().Inspector(viewer, index);
   const ImGuiID error_id = ImGui::GetID("SpriteEditRejected");
   bool changed = false;
   if (BeginProperties()) {
@@ -426,22 +502,42 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
   if (changed) {
     const auto validation = SpriteInteractionHandler::ValidateSpriteProperties(
         static_cast<uint8_t>(id), x, y, subtype, layer, key);
-    ImGui::GetStateStorage()->SetBool(error_id, !validation.ok());
+    const bool invalid_carrier = id != 0xE4 && (subtype & 7) == 7 && key != 0;
+    ImGui::GetStateStorage()->SetInt(
+        error_id, validation.ok() ? 0 : (invalid_carrier ? 2 : 1));
     if (validation.ok()) {
+      // Job-changing ID/subtype edits in tagged projects are held for the
+      // inline confirmation below; everything else applies immediately.
+      // `sprite`/`sprites` may dangle after this call; only locals are used.
+      (void)viewer.object_interaction()
+          .entity_coordinator()
+          .sprite_handler()
+          .EditSpriteGuarded(index, static_cast<uint8_t>(id), x, y, subtype,
+                             layer, key);
+      ImGui::GetStateStorage()->SetBool(ImGui::GetID("GuardEditNote"), false);
+    } else {
+      // An invalid follow-up must never leave the previous proposal armed.
       viewer.object_interaction()
           .entity_coordinator()
           .sprite_handler()
-          .UpdateSprite(index, static_cast<uint8_t>(id), x, y, subtype, layer,
-                        key);
+          .CancelGuardEdit();
     }
   }
-  if (ImGui::GetStateStorage()->GetBool(error_id)) {
+  DrawGuardEditHold(viewer, index);
+  if (const int error = ImGui::GetStateStorage()->GetInt(error_id)) {
     gui::StyleColorGuard err_color(
         ImGuiCol_Text, gui::ResolveSemanticColor(gui::SemanticColor::Error));
-    ImGui::TextWrapped(
-        "%s Edit not applied: those fields encode a reserved sprite-list "
-        "marker. Change the position, subtype, or layer before trying again.",
-        ICON_MD_ERROR_OUTLINE);
+    if (error == 2) {
+      ImGui::TextWrapped(
+          "%s An overlord cannot carry a key. Keep the key "
+          "on a regular sprite. No change was made.",
+          ICON_MD_ERROR_OUTLINE);
+    } else {
+      ImGui::TextWrapped(
+          "%s Those fields encode a reserved sprite-list marker. "
+          "Change the position, subtype, or layer before trying again.",
+          ICON_MD_ERROR_OUTLINE);
+    }
   }
   gui::TextMutedWrapped("16-px tile grid · Drag in canvas to move.");
   if (ImGui::TreeNode("Details & Encoding##SpriteDetails")) {
@@ -455,16 +551,23 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
         absl::StrFormat("0x%02X (%d)", subtype, subtype).c_str());
     ImGui::TreePop();
   }
+  // Keep placement and deletion on the committed actor while an edit is held.
+  const bool held = viewer.object_interaction()
+                        .entity_coordinator()
+                        .sprite_handler()
+                        .guard_edit_hold()
+                        .has_value();
+  ImGui::BeginDisabled(held);
   (void)DrawEntityActionRow(
       [&]() {
-        viewer.object_interaction().SetSpritePlacementMode(
-            true, static_cast<uint8_t>(id));
+        viewer.object_interaction().SetSpritePlacementMode(true, placed_id);
       },
       [&]() {
         (void)viewer.object_interaction()
             .entity_coordinator()
             .DeleteSelectedEntity();
       });
+  ImGui::EndDisabled();
 
   if (HasMinecartRideInspectorSelection(viewer)) {
     ImGui::Separator();

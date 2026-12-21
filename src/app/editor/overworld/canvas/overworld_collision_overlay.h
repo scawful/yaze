@@ -1,5 +1,6 @@
 #ifndef YAZE_APP_EDITOR_OVERWORLD_CANVAS_OVERWORLD_COLLISION_OVERLAY_H_
 #define YAZE_APP_EDITOR_OVERWORLD_CANVAS_OVERWORLD_COLLISION_OVERLAY_H_
+#include "zelda3/overworld/oracle_contact.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -28,6 +29,7 @@ namespace editor {
 class OverworldCollisionOverlay {
  public:
   OverworldCollisionOverlay() = default;
+  zelda3::OracleContactFocus& contact() { return contact_; }
 
   void Draw(const gui::CanvasRuntime& rt, const OverworldCanvasLayout& layout,
             int current_world, int current_map_id,
@@ -38,6 +40,11 @@ class OverworldCollisionOverlay {
       const zelda3::Overworld& overworld, const Rom* rom, int map_id);
 
   void InvalidateCache() { audit_cache_.clear(); }
+  void SyncGeneration(uint64_t generation) {
+    if (generation != generation_)
+      InvalidateCache();
+    generation_ = generation;
+  }
   void InvalidateMap(int map_id) { audit_cache_.erase(map_id); }
 
   bool visible() const { return visible_; }
@@ -92,6 +99,10 @@ class OverworldCollisionOverlay {
   zelda3::OverworldCollisionRuleSet rules_ =
       zelda3::OverworldCollisionRuleSet::Default();
   std::string bound_project_rules_path_;
+  std::string bound_project_file_;
+  uint64_t generation_ = 0;
+  const project::YazeProject* bound_project_ = nullptr;
+  zelda3::OracleContactFocus contact_;
   std::string rules_path_;
   std::unordered_map<int, zelda3::OverworldMapCollisionAudit> audit_cache_;
 };

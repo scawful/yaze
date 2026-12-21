@@ -1537,6 +1537,8 @@ TEST(MinecartTrackEditorPanelTest,
   EXPECT_NE(std::string(relocation_status.message()).find("descriptor moved"),
             std::string::npos);
   EXPECT_EQ(panel.GetTracks()[0].room_id, 0x0777);
+  EXPECT_TRUE(panel.GetBoundTracks().empty());
+  EXPECT_FALSE(panel.ValidateDockMoveSource().ok());
   EXPECT_TRUE(panel.HasUnpublishedChanges());
   EXPECT_TRUE(
       absl::IsFailedPrecondition(panel.ResolveTrackSourcePath().status()));
@@ -1570,6 +1572,34 @@ TEST(MinecartTrackEditorPanelTest, RejectsSourceSymlinkOutsideProjectRoot) {
   EXPECT_TRUE(absl::IsPermissionDenied(status)) << status;
   EXPECT_TRUE(panel.GetTracks().empty());
   EXPECT_FALSE(panel.HasUnpublishedChanges());
+}
+
+TEST(MinecartTrackEditorPanelTest, MissingHomeRecoversOnNextCanvasRead) {
+  ScopedTestProject fixture;
+  constexpr char old_path[] =
+      "source-native/Sprites/Objects/data/minecart_tracks.asm";
+  constexpr char new_path[] =
+      "compiler-source/Sprites/Objects/data/minecart_tracks.asm";
+  fixture.WriteSourceAt(new_path, MakeFlatSource(32, 0x85));
+  ASSERT_TRUE(fixture.LoadManifest(old_path).ok());
+  MinecartTrackEditorPanel panel;
+  ASSERT_TRUE(panel.SetProject(fixture.project()).ok());
+  EXPECT_TRUE(panel.GetBoundTracks().empty());
+  EXPECT_FALSE(panel.ValidateDockMoveSource().ok());
+  ASSERT_TRUE(fixture.LoadManifest(new_path).ok());
+  const auto& rows = panel.GetBoundTracks();
+  ASSERT_EQ(rows.size(), 32u);
+  EXPECT_EQ(rows[3].room_id, 0x88);
+  EXPECT_TRUE(panel.ValidateDockMoveSource().ok());
+  auto draft = rows[3];
+  draft.room_id = 0x87;
+  ASSERT_TRUE(panel.UpdateTrack(3, draft).ok());
+  ASSERT_TRUE(fixture.LoadManifest(old_path).ok());
+  EXPECT_TRUE(panel.GetBoundTracks().empty());
+  EXPECT_FALSE(panel.ValidateDockMoveSource().ok());
+  ASSERT_EQ(panel.GetTracks().size(), 32u);
+  EXPECT_EQ(panel.GetTracks()[3].room_id, 0x87);
+  EXPECT_TRUE(panel.HasUnpublishedChanges());
 }
 
 TEST(MinecartTrackEditorPanelTest,
@@ -1637,10 +1667,12 @@ TEST(MinecartTrackEditorPanelTest,
   MinecartTrack draft = panel.GetTracks()[0];
   draft.room_id = 0x0777;
   ASSERT_TRUE(panel.UpdateTrack(0, draft).ok());
+  EXPECT_TRUE(panel.ValidateDockMoveSource().ok());
 
   const std::string external_source =
       fixture.ReadSource() + "\n; external author update\n";
   fixture.WriteSource(external_source);
+  EXPECT_TRUE(absl::IsAborted(panel.ValidateDockMoveSource()));
   const absl::Status status = panel.SaveTracks();
 
   EXPECT_TRUE(absl::IsAborted(status)) << status;

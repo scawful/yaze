@@ -111,6 +111,48 @@ void SyncCurrentGraphicsBitmapForTile16Editor(const MapRefreshContext& ctx,
   gfx::Arena::Get().QueueTextureCommand(command, ctx.current_gfx_bmp);
 }
 
+void SyncTile16BlocksetBitmapForTile16Editor(
+    const MapRefreshContext& ctx, const std::vector<uint8_t>& tile16_data,
+    const gfx::SnesPalette& palette) {
+  gfx::Bitmap* blockset_bmp =
+      ctx.tile16_blockset_bmp
+          ? ctx.tile16_blockset_bmp
+          : (ctx.tile16_editor ? ctx.tile16_editor->tile16_blockset_bmp()
+                               : nullptr);
+  if (!blockset_bmp || tile16_data.empty()) {
+    return;
+  }
+
+  constexpr int kTile16BlocksetWidth = 0x80;
+  if (tile16_data.size() % kTile16BlocksetWidth != 0) {
+    LOG_WARN("MapRefreshCoordinator",
+             "Tile16 blockset size %zu is not divisible by bitmap width %d",
+             tile16_data.size(), kTile16BlocksetWidth);
+    return;
+  }
+
+  const int bitmap_height =
+      static_cast<int>(tile16_data.size() / kTile16BlocksetWidth);
+  const bool recreate_bitmap = !blockset_bmp->is_active() ||
+                               blockset_bmp->width() != kTile16BlocksetWidth ||
+                               blockset_bmp->height() != bitmap_height ||
+                               blockset_bmp->depth() != 0x08;
+
+  if (recreate_bitmap) {
+    blockset_bmp->Create(kTile16BlocksetWidth, bitmap_height, 0x08,
+                         tile16_data);
+  } else {
+    blockset_bmp->set_data(tile16_data);
+  }
+  blockset_bmp->SetPalette(palette);
+  blockset_bmp->set_modified(true);
+
+  const auto command = blockset_bmp->texture()
+                           ? gfx::Arena::TextureCommandType::UPDATE
+                           : gfx::Arena::TextureCommandType::CREATE;
+  gfx::Arena::Get().QueueTextureCommand(command, blockset_bmp);
+}
+
 const OverworldRefreshMapRef* FindRefreshMap(
     absl::Span<const OverworldRefreshMapRef> maps, int id) {
   for (const auto& map : maps) {
@@ -925,9 +967,12 @@ absl::Status MapRefreshCoordinator::RefreshTile16Blockset() {
   }
   ctx_.tile16_editor->SetSlotSheetIds(slot_sheets);
   // The Tile16 editor rebuilds selected-tile previews from current_gfx_bmp.
-  // Keep that source data aligned with the current map before set_palette()
-  // reloads Tile8s and remaps the sheet to the selected brush row.
+  // Keep that source data and any resident 4bpp display overrides aligned with
+  // the current map before set_palette() reloads Tile8s and remaps the sheet.
   SyncCurrentGraphicsBitmapForTile16Editor(ctx_, *current_map);
+  ctx_.tile16_editor->SetMapDisplayOverride(
+      current_map->graphics_display_override().display_words,
+      current_map->base_tileset_graphics());
   // Tile16Editor::set_palette refreshes the Tile8 source bitmap with the
   // selected brush palette. Keeping that remap intact makes the source sheet,
   // held Tile8 preview, and painted Tile16 pixels agree after blockset refresh.
@@ -940,6 +985,7 @@ absl::Status MapRefreshCoordinator::RefreshTile16Blockset() {
 
   const auto& tile16_data = current_map->current_tile16_blockset();
 
+  SyncTile16BlocksetBitmapForTile16Editor(ctx_, tile16_data, *ctx_.palette);
   gfx::UpdateTilemap(ctx_.renderer, *ctx_.tile16_blockset, tile16_data);
   ctx_.tile16_blockset->atlas.SetPalette(*ctx_.palette);
 

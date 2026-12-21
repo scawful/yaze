@@ -991,6 +991,75 @@ TEST(LiveProposalV2Test, V1PacketHasOneImplicitGroupAndV1ShapedFeedback) {
   EXPECT_EQ(feedback["history"][0]["cells_total"], 2);
 }
 
+TEST(LiveProposalV2Test, ConflictLeavesWholeGroupPendingAndOtherGroupsUsable) {
+  for (int first : {1, 3}) {
+    FakeEditor editor = V2Editor();
+    auto proposal = *Parse(V2Packet());
+    editor.tiles[{0x58, 20, 20}] = first;
+    editor.tiles[{0x59, 20, 20}] = 7;
+    const auto before = editor.tiles;
+    auto result = AcceptLiveProposalWith(proposal, editor.Hooks(), 1);
+    EXPECT_TRUE(absl::IsFailedPrecondition(result.status()));
+    EXPECT_EQ(editor.tiles, before);
+    EXPECT_EQ(editor.apply_calls, 0);
+    EXPECT_TRUE(editor.history.empty());
+    EXPECT_EQ(proposal.groups[1].decision, LiveProposalDecision::kPending);
+    EXPECT_TRUE(proposal.groups[1].applied_cells.empty());
+    EXPECT_NE(proposal.last_result.find("$59 (20,20)"), std::string::npos);
+    ASSERT_TRUE(AcceptLiveProposalWith(proposal, editor.Hooks(), 0).ok());
+    EXPECT_EQ(editor.At(0x59, 20, 20), 7);
+    EXPECT_EQ(editor.At(0x58, 20, 20), first);
+    EXPECT_EQ(editor.apply_calls, 1);
+  }
+}
+
+TEST(LiveProposalV2Test,
+     ChangedMatchingCellDuringFeedbackPreventsPartialWrite) {
+  for (int first : {1, 3}) {
+    FakeEditor editor = V2Editor();
+    auto proposal = *Parse(V2Packet());
+    editor.tiles[{0x58, 20, 20}] = first;
+    editor.tiles[{0x59, 20, 20}] = 3;
+    auto hooks = editor.Hooks();
+    const auto feedback = hooks.write_feedback;
+    hooks.write_feedback = [&](const LiveProposal& p,
+                               const LiveProposalFeedbackEntry& entry) {
+      if (entry.decision == "accepted")
+        editor.tiles[{0x59, 20, 20}] = 7;
+      return feedback(p, entry);
+    };
+    auto result = AcceptLiveProposalWith(proposal, hooks, 1);
+    EXPECT_TRUE(absl::IsAborted(result.status()));
+    EXPECT_EQ(editor.apply_calls, 0);
+    EXPECT_EQ(editor.At(0x58, 20, 20), first);
+    EXPECT_EQ(editor.At(0x59, 20, 20), 7);
+    EXPECT_EQ(proposal.groups[1].decision, LiveProposalDecision::kPending);
+    ASSERT_EQ(editor.history.size(), 2u);
+    EXPECT_EQ(editor.history.back().decision, "accept_failed");
+  }
+}
+
+TEST(LiveProposalV2Test, MatchingCellStaysOutsideUndoAndUnrelatedEditSurvives) {
+  FakeEditor editor = V2Editor();
+  auto proposal = *Parse(V2Packet());
+  editor.tiles[{0x59, 20, 20}] = 3;
+  auto hooks = editor.Hooks();
+  const auto feedback = hooks.write_feedback;
+  hooks.write_feedback = [&](const LiveProposal& p,
+                             const LiveProposalFeedbackEntry& entry) {
+    editor.tiles[{0x58, 4, 4}] = 9;
+    return feedback(p, entry);
+  };
+  auto result = AcceptLiveProposalWith(proposal, hooks, 1);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_EQ(*result, 1);
+  ASSERT_EQ(proposal.groups[1].applied_cells.size(), 1u);
+  editor.Restore(proposal.groups[1].applied_cells);
+  EXPECT_EQ(editor.At(0x58, 20, 20), 1);
+  EXPECT_EQ(editor.At(0x59, 20, 20), 3);
+  EXPECT_EQ(editor.At(0x58, 4, 4), 9);
+}
+
 TEST(LiveProposalV2Test, AcceptWritesOneGroupAcrossMapsInOneStep) {
   FakeEditor editor = V2Editor();
   LiveProposal proposal = *Parse(V2Packet());
@@ -1113,6 +1182,60 @@ TEST(LiveProposalV2Test, NotesAreNeverApplied) {
   // cell 4,5) are untouched and no apply carried more than the cells.
   EXPECT_EQ(editor.apply_sizes, (std::vector<size_t>{2, 2}));
   EXPECT_EQ(editor.tiles.size(), 4u);
+}
+
+TEST(LiveProposalV2Test, RedoRequiresTheWholeReviewedFootprint) {
+  FakeEditor editor = V2Editor();
+  auto proposal = *Parse(V2Packet());
+  editor.tiles[{0x59, 20, 20}] = 3;
+  ASSERT_TRUE(AcceptLiveProposalWith(proposal, editor.Hooks(), 0).ok());
+  ASSERT_TRUE(AcceptLiveProposalWith(proposal, editor.Hooks(), 1).ok());
+  auto& pond = proposal.groups[1];
+  ASSERT_EQ(pond.applied_cells.size(), 1u);
+  editor.Restore(pond.applied_cells);
+  ASSERT_TRUE(SyncLiveProposalWith(proposal, editor.Hooks()));
+  const auto events = editor.history.size();
+  editor.Redo(pond.applied_cells);
+  for (int tile : {9, 1}) {
+    editor.tiles[{0x59, 20, 20}] = tile;
+    EXPECT_FALSE(SyncLiveProposalWith(proposal, editor.Hooks()));
+    EXPECT_EQ(editor.At(0x59, 20, 20), tile);
+    EXPECT_EQ(pond.decision, LiveProposalDecision::kPending);
+    EXPECT_TRUE(pond.undone);
+    EXPECT_TRUE(pond.adjust_baseline.empty());
+    EXPECT_EQ(proposal.groups[0].decision, LiveProposalDecision::kAccepted);
+  }
+  editor.tiles[{0x59, 20, 20}] = 3;
+  auto hooks = editor.Hooks();
+  const auto read = hooks.read;
+  hooks.read = [&](int map, int x, int y) -> absl::StatusOr<uint16_t> {
+    if (map == 0x59)
+      return absl::UnavailableError("map closed");
+    return read(map, x, y);
+  };
+  EXPECT_FALSE(SyncLiveProposalWith(proposal, hooks));
+  EXPECT_EQ(editor.history.size(), events);
+  EXPECT_TRUE(SyncLiveProposalWith(proposal, editor.Hooks()));
+  ASSERT_EQ(editor.history.size(), events + 1);
+  EXPECT_EQ(editor.history.back().decision, "redone");
+  EXPECT_EQ(editor.history.back().cells_applied, 1);
+  EXPECT_EQ(editor.apply_calls, 2);
+}
+
+TEST(LiveProposalV2Test, MatchingGroupCreatesNoUndoStep) {
+  FakeEditor editor = V2Editor();
+  auto proposal = *Parse(V2Packet());
+  for (int map : {0x58, 0x59})
+    editor.tiles[{map, 20, 20}] = 3;
+  auto result = AcceptLiveProposalWith(proposal, editor.Hooks(), 1);
+  ASSERT_TRUE(result.ok());
+  EXPECT_EQ(*result, 0);
+  EXPECT_EQ(editor.apply_calls, 0);
+  EXPECT_TRUE(proposal.groups[1].applied_cells.empty());
+  EXPECT_EQ(proposal.groups[1].last_result.find("one undo step"),
+            std::string::npos);
+  editor.tiles[{0x59, 20, 20}] = 1;
+  EXPECT_FALSE(SyncLiveProposalWith(proposal, editor.Hooks()));
 }
 
 TEST(LiveProposalV2Test, UndoAndRedoSyncPerGroup) {

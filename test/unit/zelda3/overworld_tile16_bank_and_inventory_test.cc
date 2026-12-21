@@ -20,6 +20,23 @@
 namespace yaze::zelda3 {
 namespace {
 
+TEST(Tile16CatalogReferencesTest,
+     IncludesLegacyAndProposedButNotCategoryRanges) {
+  auto ids = ParseTile16CatalogReferences(R"({
+    "categories":[{"range_start":"0xB41","range_end":"0xB81"}],
+    "tiles":[{"tile16_id":"142","proposed_clean_id":"$380",
+              "migrated_from_legacy_ids":[17,"0x697"]}],
+    "plan":{"proposed_clean_id":["0x380","0x400"]}
+  })");
+  ASSERT_TRUE(ids.ok()) << ids.status();
+  EXPECT_EQ(*ids, (std::set<uint16_t>{17, 0x142, 0x380, 0x400, 0x697}));
+  EXPECT_FALSE(ParseTile16CatalogReferences(R"({"tiles":[{}]})").ok());
+  EXPECT_FALSE(
+      ParseTile16CatalogReferences(
+          R"({"tiles":[{"tile16_id":3,"proposed_clean_id":"0x1000"}]})")
+          .ok());
+}
+
 using test::native_overworld::NativeDirectoryFixture;
 
 gfx::Tile16 MakeTile(uint16_t t0, uint16_t t1, uint16_t t2, uint16_t t3,

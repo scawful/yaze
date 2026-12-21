@@ -1,4 +1,5 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
+#include "expanded_guard_fixture.h"
 
 #include <memory>
 #include <tuple>
@@ -203,6 +204,100 @@ class DungeonSelectionEditsLifecycleTest
   }
   size_t UndoDepth() const { return editor_->undo_manager().UndoStackSize(); }
   size_t RedoDepth() const { return editor_->undo_manager().RedoStackSize(); }
+
+  static constexpr int kGuardRoom = 0x14A;
+
+  // Room $14A with its own streams. Guards are slots 0 and 1: slot 0 faces
+  // east and slot 1 west, so deleting the first slot turns the survivor east.
+  // Sprite 2 is unrelated; the object and pot item make a mixed selection.
+  //
+  // Castle behavior is opt-in per project (CastleGuardView::tagged() feeds the
+  // sprite handler's guard_editing). The fixture has no Oracle project, so it
+  // is enabled explicitly; pass false for the same-id non-Oracle control.
+  zelda3::Room& UseGuardRoom(bool guard_editing = true, int id = kGuardRoom) {
+    if (id == kGuardRoom) {
+      test_fixture::SetExpandedGuardLayout(
+          std::span<uint8_t>(rom_.mutable_data(), rom_.size()));
+      const int slot = id - zelda3::kOosrV2RoomBase;
+      EXPECT_TRUE(
+          rom_.WriteWord(SnesToPc(zelda3::kOosrV2HeaderPointersSnes) + slot * 2,
+                         PcToSnes(kHeaderPc + 0x40) & 0xFFFF)
+              .ok());
+      WritePointer(rom_, SnesToPc(zelda3::kOosrV2ObjectPointersSnes) + slot * 3,
+                   kObjectPc + 0x200);
+      WritePointer(rom_, SnesToPc(zelda3::kOosrV2DoorPointersSnes) + slot * 3,
+                   kObjectPc + 0x206);
+      EXPECT_TRUE(
+          rom_.WriteWord(SnesToPc(zelda3::kOosrV2SpritePointersSnes) + slot * 2,
+                         PcToSnes(kSpritePc + 0x200) & 0xFFFF)
+              .ok());
+      // Bound both synthetic streams with a second, empty room. A final
+      // stream without a known end is deliberately not editable.
+      WritePointer(rom_,
+                   SnesToPc(zelda3::kOosrV2ObjectPointersSnes) + (slot + 1) * 3,
+                   kObjectPc + 0x240);
+      EXPECT_TRUE(
+          rom_.WriteVector(kObjectPc + 0x240, {0, 0, 0xFF, 0xFF, 0xFF, 0xFF,
+                                               0xF0, 0xFF, 0xFF, 0xFF})
+              .ok());
+      WritePointer(rom_,
+                   SnesToPc(zelda3::kOosrV2DoorPointersSnes) + (slot + 1) * 3,
+                   kObjectPc + 0x246);
+      EXPECT_TRUE(rom_.WriteWord(SnesToPc(zelda3::kOosrV2SpritePointersSnes) +
+                                     (slot + 1) * 2,
+                                 PcToSnes(kSpritePc + 0x240) & 0xFFFF)
+                      .ok());
+      EXPECT_TRUE(rom_.WriteVector(kSpritePc + 0x240, {0, 0xFF}).ok());
+      editor_->rooms().RefreshRoomCount();
+      EXPECT_NE(editor_->rooms().TryEnsureRoom(id), nullptr);
+    }
+    EXPECT_TRUE(rom_.WriteWord(kHeaderTablePc + id * 2,
+                               PcToSnes(kHeaderPc + 0x40) & 0xFFFF)
+                    .ok());
+    WritePointer(rom_, 0x0F8000 + id * 3, kObjectPc + 0x200);
+    EXPECT_TRUE(
+        rom_.WriteVector(kObjectPc + 0x200,
+                         {0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0, 0xFF, 0xFF, 0xFF})
+            .ok());
+    EXPECT_TRUE(rom_.WriteWord(kSpriteTablePc + id * 2,
+                               PcToSnes(kSpritePc + 0x200) & 0xFFFF)
+                    .ok());
+    EXPECT_TRUE(rom_.WriteVector(kSpritePc + 0x200, {0, 0xFF}).ok());
+    EXPECT_TRUE(rom_.WriteWord(zelda3::kRoomItemsPointers + id * 2,
+                               PcToSnes(kPotPc + 0x80) & 0xFFFF)
+                    .ok());
+    EXPECT_TRUE(rom_.WriteWord(kPotPc + 0x80, 0xFFFF).ok());
+    auto& room = editor_->rooms()[id];
+    room = zelda3::LoadRoomHeaderFromRom(&rom_, id);
+    room.SetLoaded(true);
+    room.SetTileObjects({});
+    room.LoadChests();
+    room.LoadSprites();
+    room.LoadPotItems();
+    room.SetTileObjects({zelda3::RoomObject(0x01, 8, 8, 0, 0)});
+    room.GetSprites().emplace_back(0x41, 6, 8, 0, 0);
+    room.GetSprites().emplace_back(0x41, 9, 8, 0, 0);
+    room.GetSprites().emplace_back(9, 12, 8, 3, 1);
+    room.GetPotItems().push_back({0x0A20, 6});
+    room.ClearSaveDirtyState();
+    room_ = &room;
+    viewer_ = DungeonSelectionEditsTestPeer::Viewer(*editor_, id);
+    // After Viewer(): refreshing rebinds the project and resets the flag.
+    coordinator().sprite_handler().SetGuardEditing(guard_editing);
+    return room;
+  }
+  // Object 0, the first guard and the pot item.
+  void SelectGuardMixed() {
+    interaction().SetSelectedObjects({0});
+    coordinator().SetSelectedEntities(
+        {{EntityType::Sprite, 0}, {EntityType::Item, 0}});
+  }
+  void ExpectUntouched(const DungeonSelectionEditState& data, size_t undo,
+                       size_t redo) {
+    ExpectRoomData(*room_, data);
+    EXPECT_EQ(UndoDepth(), undo);
+    EXPECT_EQ(RedoDepth(), redo);
+  }
 
   void ExpectRejectedWithoutChanges(const std::function<absl::Status()>& edit) {
     const auto data = CaptureDungeonSelectionEditState(*room_);
@@ -1105,9 +1200,123 @@ TEST_P(DungeonSelectionEditsLifecycleTest,
   EXPECT_EQ(room_->GetSprites().size(), 2u);
 }
 
+TEST_P(DungeonSelectionEditsLifecycleTest, CellblockMovesSaveOnlyOnStagedRom) {
+  auto& flags = core::FeatureFlags::get().dungeon;
+  flags.kSaveChests = flags.kSavePotItems = false;
+  auto& room = UseGuardRoom();
+  constexpr int stream = kSpritePc + 0x200;
+  ASSERT_TRUE(
+      rom_.WriteVector(stream, {0, 8, 6, 0x41, 8, 9, 0x41, 8, 12, 9, 0xFF})
+          .ok());
+  room.GetSprites().clear();
+  room.LoadSprites(false);
+  ASSERT_EQ(room.GetSprites().size(), 3u);
+  room.ClearSaveDirtyState();
+  ASSERT_TRUE(rom_.WriteVector(0xB5DC, {0xBF, 0, 0x80, 0x22}).ok());
+  rom_.mutable_data()[0xB5E7] = 0x22;
+  ASSERT_TRUE(rom_.WriteVector(0x874B, {0xBF, 0, 0x80, 0x1F}).ok());
+  ASSERT_TRUE(rom_.WriteVector(0xB6CB, {0xBF, 0xC0, 0x83, 0x1F}).ok());
+  auto expected = rom_.vector();
+  DungeonSelectionEditRequest request;
+  request.kind = DungeonSelectionEditKind::kMove;
+  request.entities = {{EntityType::Sprite, 0}};
+  request.delta_x_pixels = 16;
+  ASSERT_TRUE(coordinator().CommitSelectionEdit(request).ok());
+  ASSERT_TRUE(coordinator().CommitSelectionEdit(request).ok());
+  ASSERT_EQ(room.GetSprites()[0].x(), 8);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(room.GetSprites()[0].x(), 7);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(room.GetSprites()[0].x(), 6);
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_EQ(rom_.vector(), expected);
+  ASSERT_TRUE(room.sprites_dirty());
+
+  // Substitute the compiled loader opcode. Neither Save path may write.
+  rom_.mutable_data()[0xB5DC] = 0x22;
+  const auto compiled = rom_.vector();
+  EXPECT_FALSE(editor_->ValidateSaveScope().ok());
+  EXPECT_FALSE(editor_->SaveRoom(kGuardRoom).ok());
+  EXPECT_EQ(rom_.vector(), compiled);
+  ASSERT_TRUE(room.sprites_dirty());
+  rom_.mutable_data()[0xB5DC] = 0xBF;
+  const auto scope = editor_->ValidateSaveScope();
+  ASSERT_TRUE(scope.ok()) << scope;
+  room.GetSprites().emplace_back(0x42, 13, 8, 0, 0);
+  EXPECT_FALSE(editor_->ValidateSaveScope(kGuardRoom).ok());
+  room.GetSprites().pop_back();
+  EXPECT_EQ(rom_.vector(), expected);
+  const auto save = editor_->SaveRoom(kGuardRoom);
+  ASSERT_TRUE(save.ok()) << save;
+  expected[stream + 2] = 8;
+  ASSERT_EQ(rom_.vector(), expected);
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromData(rom_.vector()).ok());
+  auto saved = zelda3::LoadRoomHeaderFromRom(&reopened, kGuardRoom);
+  saved.LoadSprites(false);
+  ASSERT_EQ(saved.GetSprites().size(), 3u);
+  EXPECT_EQ(saved.GetSprites()[0].x(), 8);
+  EXPECT_EQ(saved.GetSprites()[1].x(), 9);
+  EXPECT_EQ(saved.GetSprites()[2].x(), 12);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest, CellblockPairDragRetainsCover) {
+  auto& room = UseGuardRoom();
+  const auto before = CaptureDungeonSelectionEditState(room);
+  const auto revision = room.composite_source_revision();
+  coordinator().SetSelectedEntities(
+      {{EntityType::Sprite, 0}, {EntityType::Sprite, 1}});
+  coordinator().BeginSelectionDrag(ImVec2(96, 128));
+  for (const int step : {1, 2}) {
+    coordinator().HandleDrag(ImVec2(96 + step * 16, 128), ImVec2(16, 0));
+    ASSERT_TRUE(coordinator().selection_edit_status().ok())
+        << coordinator().selection_edit_status();
+    EXPECT_EQ(room.GetSprites()[0].x(), 6 + step);
+    EXPECT_EQ(room.GetSprites()[1].x(), 9 + step);
+    EXPECT_EQ(room.GetSprites()[2].x(), 12);
+    EXPECT_EQ(room.composite_source_revision(), revision);
+  }
+  coordinator().HandleRelease();
+  ASSERT_EQ(UndoDepth(), 1u);
+  const auto moved = CaptureDungeonSelectionEditState(room);
+  ASSERT_TRUE(editor_->Undo().ok());
+  ExpectRoomData(room, before);
+  EXPECT_EQ(room.composite_source_revision(), revision);
+  ASSERT_TRUE(editor_->Redo().ok());
+  ExpectRoomData(room, moved);
+  EXPECT_EQ(room.composite_source_revision(), revision);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest, MovingOnlyPatrolPreservesCover) {
+  // A different sprite has a big key. It stays put through both moves.
+  ASSERT_EQ(room_->GetSprites().size(), 1u);
+  ASSERT_EQ(room_->GetSprites()[0].key_drop(), 2);
+  room_->GetSprites().emplace_back(0x41, 4, 6, 0, 0);
+  const auto baseline = room_->composite_source_revision();
+  DungeonSelectionEditRequest request;
+  request.kind = DungeonSelectionEditKind::kMove;
+  request.entities = {{EntityType::Sprite, 1}};
+  request.delta_x_pixels = 16;
+  ASSERT_TRUE(coordinator().CommitSelectionEdit(request).ok());
+  ASSERT_TRUE(coordinator().CommitSelectionEdit(request).ok());
+  EXPECT_EQ(room_->GetSprites()[1].x(), 6);
+  EXPECT_EQ(room_->composite_source_revision(), baseline);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(room_->GetSprites()[1].x(), 5);
+  EXPECT_EQ(room_->composite_source_revision(), baseline);
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_EQ(room_->GetSprites()[1].x(), 6);
+  EXPECT_EQ(room_->composite_source_revision(), baseline);
+  request.entities = {{EntityType::Sprite, 0}};
+  ASSERT_TRUE(coordinator().CommitSelectionEdit(request).ok());
+  EXPECT_NE(room_->composite_source_revision(), baseline);
+}
+
 TEST_P(DungeonSelectionEditsLifecycleTest,
        MixedDragRecordsOneActionAndRejectsOutOfBoundsIncrement) {
   SelectMixed();
+  const auto revision = room_->composite_source_revision();
   const auto before = CaptureDungeonSelectionEditState(*room_);
   coordinator().BeginSelectionDrag(ImVec2(64, 64));
   coordinator().HandleDrag(ImVec2(80, 80), ImVec2(16, 16));
@@ -1115,6 +1324,7 @@ TEST_P(DungeonSelectionEditsLifecycleTest,
   EXPECT_EQ(UndoDepth(), 0u);
   EXPECT_EQ(room_->GetTileObjects()[0].x_, 12);
   EXPECT_EQ(room_->GetSprites()[0].x(), 8);
+  EXPECT_NE(room_->composite_source_revision(), revision);
   const auto moved = CaptureDungeonSelectionEditState(*room_);
   coordinator().HandleDrag(ImVec2(640, 640), ImVec2(544, 544));
   EXPECT_FALSE(coordinator().selection_edit_status().ok());
@@ -1146,6 +1356,61 @@ TEST_P(DungeonSelectionEditsLifecycleTest,
   EXPECT_EQ(coordinator().GetSelectedEntity(),
             (SelectedEntity{EntityType::Sprite, 0}));
   EXPECT_FALSE(other.HasUnsavedChanges());
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       PrisonGroupDragUsesOriginalJobsAcrossEveryIncrement) {
+  auto& room = UseGuardRoom(true, 0x64);
+  auto& sprites = room.GetSprites();
+  sprites.clear();
+  sprites.emplace_back(0x41, 15, 6, 0, 0);
+  sprites.emplace_back(0x41, 14, 6, 0, 0);
+  sprites.emplace_back(0x41, 8, 22, 0, 0);
+  sprites.emplace_back(0x43, 15, 26, 0, 0);
+  sprites.emplace_back(0x41, 7, 21, 0x14, 1);
+  const auto start = CaptureDungeonSelectionEditState(room);
+  const auto dirty = DirtyFields(room);
+  const auto begin = [&] {
+    coordinator().SetSelectedEntities({{EntityType::Sprite, 0},
+                                       {EntityType::Sprite, 1},
+                                       {EntityType::Sprite, 2},
+                                       {EntityType::Sprite, 3},
+                                       {EntityType::Sprite, 4}});
+    coordinator().BeginSelectionDrag(ImVec2(240, 96));
+  };
+  const auto drag = [&](int step, int delta) {
+    coordinator().HandleDrag(ImVec2(240 + step * 16, 96),
+                             ImVec2(delta * 16, 0));
+    ASSERT_TRUE(coordinator().selection_edit_status().ok());
+    ASSERT_EQ(sprites.size(), 5u);
+    EXPECT_EQ(sprites[0].x(), 15 + step);
+    EXPECT_EQ(sprites[0].subtype(), step ? 0x11 : 0);
+    // The second soldier only passed through the legacy upper spawn.
+    EXPECT_EQ(sprites[1].subtype(), 0);
+    EXPECT_EQ(sprites[2].subtype(), step ? 0x12 : 0);
+    EXPECT_EQ(sprites[3].subtype(), step ? 0x13 : 0);
+    EXPECT_EQ(sprites[4].subtype(), 0x14);
+    EXPECT_EQ(sprites[4].layer(), 1);
+  };
+  begin();
+  drag(1, 1);
+  drag(2, 1);
+  coordinator().HandleRelease();
+  ASSERT_EQ(UndoDepth(), 1u);
+  const auto moved = CaptureDungeonSelectionEditState(room);
+  ASSERT_TRUE(editor_->Undo().ok());
+  ExpectRoomData(room, start);
+  room.ClearSaveDirtyState();
+  begin();
+  drag(1, 1);
+  drag(0, -1);
+  coordinator().HandleRelease();
+  ExpectRoomData(room, start);
+  EXPECT_EQ(DirtyFields(room), dirty);
+  EXPECT_EQ(UndoDepth(), 0u);
+  ASSERT_EQ(RedoDepth(), 1u);
+  ASSERT_TRUE(editor_->Redo().ok());
+  ExpectRoomData(room, moved);
 }
 
 TEST_P(DungeonSelectionEditsLifecycleTest,
@@ -1276,6 +1541,161 @@ TEST_P(DungeonSelectionEditsLifecycleTest,
   ASSERT_TRUE(zelda3::ValidateChestObjectMapping(restored.GetTileObjects(),
                                                  restored.GetChests())
                   .ok());
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       GuardDeleteHoldsFirstSlotSurvivorThenConfirmsMixedSelectionAsOneUndo) {
+  UseGuardRoom();
+  SelectGuardMixed();
+  const auto before = CaptureDungeonSelectionEditState(*room_);
+  const auto objects = interaction().GetSelectedObjectIndices();
+  const auto entities = coordinator().SelectedEntitiesForEdit();
+  const auto undo = UndoDepth();
+  const auto redo = RedoDepth();
+
+  // Delete key, canvas menu and inspector all end in this call.
+  EXPECT_FALSE(interaction().HandleDeleteSelected().ok());
+  ASSERT_TRUE(coordinator().guard_delete_hold().has_value());
+  const auto& hold = *coordinator().guard_delete_hold();
+  ASSERT_EQ(hold.lines.size(), 1u);  // only the surviving slot-1 guard changes
+  EXPECT_NE(hold.lines[0].find("(9, 8)"), std::string::npos);
+  EXPECT_NE(hold.lines[0].find("East-west patrol"), std::string::npos);
+  EXPECT_NE(hold.lines[0].find("west"), std::string::npos);
+  EXPECT_NE(hold.lines[0].find("east"), std::string::npos);
+  ExpectUntouched(before, undo, redo);
+  EXPECT_EQ(interaction().GetSelectedObjectIndices(), objects);
+  EXPECT_EQ(coordinator().SelectedEntitiesForEdit(), entities);
+
+  const auto deletion = coordinator().ConfirmGuardDelete();
+  ASSERT_TRUE(deletion.ok()) << deletion;
+  EXPECT_FALSE(coordinator().guard_delete_hold().has_value());
+  EXPECT_EQ(UndoDepth(), undo + 1);  // object, guard and item: one step
+  EXPECT_TRUE(room_->GetTileObjects().empty());
+  EXPECT_TRUE(room_->GetPotItems().empty());
+  ASSERT_EQ(room_->GetSprites().size(), 2u);
+  EXPECT_EQ(room_->GetSprites()[0].id(), 0x41);  // survivor, now slot 0
+  EXPECT_EQ(room_->GetSprites()[0].x(), 9);
+  EXPECT_EQ(room_->GetSprites()[1].id(), 9);  // unrelated sprite kept
+  const auto after = CaptureDungeonSelectionEditState(*room_);
+
+  ASSERT_TRUE(editor_->Undo().ok());
+  ExpectRoomData(*room_, before);
+  EXPECT_EQ(interaction().GetSelectedObjectIndices(), objects);
+  EXPECT_EQ(coordinator().SelectedEntitiesForEdit(), entities);
+  EXPECT_EQ(UndoDepth(), undo);
+  ASSERT_TRUE(editor_->Redo().ok());
+  ExpectRoomData(*room_, after);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       GuardDeleteCancelLeavesRoomSelectionAndHistoryUntouched) {
+  UseGuardRoom();
+  SelectGuardMixed();
+  const auto before = CaptureDungeonSelectionEditState(*room_);
+  const auto objects = interaction().GetSelectedObjectIndices();
+  const auto entities = coordinator().SelectedEntitiesForEdit();
+  const auto undo = UndoDepth();
+  const auto redo = RedoDepth();
+  const auto bytes = rom_.vector();
+  EXPECT_FALSE(interaction().HandleDeleteSelected().ok());
+  ASSERT_TRUE(coordinator().guard_delete_hold().has_value());
+  coordinator().CancelGuardDelete();
+  EXPECT_FALSE(coordinator().guard_delete_hold().has_value());
+  EXPECT_TRUE(coordinator().selection_edit_status().ok());  // notice cleared
+  ExpectUntouched(before, undo, redo);
+  EXPECT_EQ(interaction().GetSelectedObjectIndices(), objects);
+  EXPECT_EQ(coordinator().SelectedEntitiesForEdit(), entities);
+  EXPECT_EQ(rom_.vector(), bytes);
+  // A late Confirm after Cancel has nothing to apply.
+  EXPECT_TRUE(coordinator().ConfirmGuardDelete().ok());
+  ExpectUntouched(before, undo, redo);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       GuardDeleteStaleRosterIsDroppedNeverApplied) {
+  auto& room = UseGuardRoom();
+  SelectGuardMixed();
+  EXPECT_FALSE(interaction().HandleDeleteSelected().ok());
+  ASSERT_TRUE(coordinator().guard_delete_hold().has_value());
+  room.GetSprites().emplace_back(9, 14, 8, 3, 1);  // roster changed meanwhile
+  const auto changed = CaptureDungeonSelectionEditState(*room_);
+  const auto undo = UndoDepth();
+  const auto redo = RedoDepth();
+  EXPECT_FALSE(coordinator().ConfirmGuardDelete().ok());
+  EXPECT_FALSE(coordinator().guard_delete_hold().has_value());
+  ExpectUntouched(changed, undo, redo);
+  EXPECT_EQ(room_->GetSprites().size(), 4u);
+  // The dropped hold cannot be confirmed a second time.
+  EXPECT_TRUE(coordinator().ConfirmGuardDelete().ok());
+  ExpectUntouched(changed, undo, redo);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       GuardDeleteRoomSwitchDropsHoldEvenWhenReturningToIdenticalRoom) {
+  UseGuardRoom();
+  SelectGuardMixed();
+  const auto before = CaptureDungeonSelectionEditState(*room_);
+  const auto undo = UndoDepth();
+  const auto redo = RedoDepth();
+  EXPECT_FALSE(interaction().HandleDeleteSelected().ok());
+  ASSERT_TRUE(coordinator().guard_delete_hold().has_value());
+  interaction().SetCurrentRoom(&editor_->rooms(), 1);
+  EXPECT_FALSE(coordinator().guard_delete_hold().has_value());
+  interaction().SetCurrentRoom(&editor_->rooms(), kGuardRoom);
+  EXPECT_FALSE(coordinator().guard_delete_hold().has_value());
+  EXPECT_TRUE(coordinator().ConfirmGuardDelete().ok());  // nothing to apply
+  ExpectUntouched(before, undo, redo);
+  EXPECT_EQ(room_->GetSprites().size(), 3u);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       GuardDeleteConfirmRechecksContractAndDropsHoldWhenNoLongerTagged) {
+  UseGuardRoom();
+  SelectGuardMixed();
+  const auto before = CaptureDungeonSelectionEditState(*room_);
+  const auto undo = UndoDepth();
+  const auto redo = RedoDepth();
+  EXPECT_FALSE(interaction().HandleDeleteSelected().ok());
+  ASSERT_TRUE(coordinator().guard_delete_hold().has_value());
+  // Project rebind or external refresh while the hold waits.
+  coordinator().sprite_handler().SetGuardEditing(false);
+  EXPECT_FALSE(coordinator().ConfirmGuardDelete().ok());
+  EXPECT_FALSE(coordinator().guard_delete_hold().has_value());
+  ExpectUntouched(before, undo, redo);
+  EXPECT_EQ(room_->GetSprites().size(), 3u);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       NonOracleRoomSharingGuardIdDeletesWithoutCastleWarning) {
+  UseGuardRoom(/*guard_editing=*/false);  // same room $14A, same roster
+  SelectGuardMixed();
+  const auto before = CaptureDungeonSelectionEditState(*room_);
+  const auto undo = UndoDepth();
+  const auto deletion = interaction().HandleDeleteSelected();
+  ASSERT_TRUE(deletion.ok()) << deletion;
+  EXPECT_FALSE(coordinator().guard_delete_hold().has_value());
+  EXPECT_EQ(UndoDepth(), undo + 1);
+  EXPECT_TRUE(room_->GetTileObjects().empty());
+  EXPECT_TRUE(room_->GetPotItems().empty());
+  ASSERT_EQ(room_->GetSprites().size(), 2u);
+  EXPECT_EQ(room_->GetSprites()[0].x(), 9);  // survivor retained, no prompt
+  ASSERT_TRUE(editor_->Undo().ok());
+  ExpectRoomData(*room_, before);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       GuardRoomDeleteWithoutJobChangeIsImmediateAndHoldFree) {
+  UseGuardRoom();
+  coordinator().SelectEntity(EntityType::Sprite, 2);  // unrelated sprite
+  const auto undo = UndoDepth();
+  ASSERT_TRUE(interaction().HandleDeleteSelected().ok());
+  EXPECT_FALSE(coordinator().guard_delete_hold().has_value());
+  EXPECT_EQ(UndoDepth(), undo + 1);
+  ASSERT_EQ(room_->GetSprites().size(), 2u);
+  EXPECT_EQ(room_->GetSprites()[0].id(), 0x41);
+  EXPECT_EQ(room_->GetSprites()[1].id(), 0x41);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(room_->GetSprites().size(), 3u);
 }
 
 INSTANTIATE_TEST_SUITE_P(ViewerModes, DungeonSelectionEditsLifecycleTest,

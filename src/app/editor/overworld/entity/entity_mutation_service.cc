@@ -393,16 +393,12 @@ EntityMutationService::ResolveSpriteRequirementsCatalog() const {
   return &cache.catalog;
 }
 
-std::optional<zelda3::SpriteLoadEvaluation>
-EntityMutationService::EvaluateSpritePlacement(int map_id, int phase,
-                                               uint8_t sprite_id) const {
-  constexpr uint8_t kMinOverlordSpriteId = 0xF3;
-  const Rom* rom = overworld_.rom();
-  if (rom == nullptr || !rom->is_loaded() || phase < 0 || phase >= 3 ||
-      map_id < 0 || sprite_id >= kMinOverlordSpriteId) {
-    return std::nullopt;
+SpriteParentContext EntityMutationService::ResolveSpriteParent(
+    int map_id, int phase) const {
+  SpriteParentContext out;
+  if (phase < 0 || phase >= 3 || map_id < 0) {
+    return out;
   }
-
   const int max_maps = overworld_.inspected_map_count();
   const auto* ow_map = overworld_.overworld_map(map_id);
   int parent_id = map_id;
@@ -417,19 +413,56 @@ EntityMutationService::EvaluateSpritePlacement(int map_id, int phase,
     parent_map = ow_map;
   }
   if (parent_map == nullptr) {
+    return out;
+  }
+  out.valid = true;
+  out.parent_id = parent_id;
+  out.spr_gfx = parent_map->sprite_graphics(phase);
+  if (const Rom* rom = overworld_.rom(); rom != nullptr && rom->is_loaded()) {
+    if (const auto raw = zelda3::ReadSpriteBlocksetRaw(*rom, out.spr_gfx);
+        raw.ok()) {
+      for (uint8_t b : *raw) {
+        out.blockset_sig = (out.blockset_sig << 8) | b;
+      }
+    }
+  }
+  return out;
+}
+
+std::optional<zelda3::SpriteLoadEvaluation>
+EntityMutationService::EvaluateSpritePlacement(
+    int map_id, int phase, uint8_t sprite_id,
+    const zelda3::Sprite* outgoing) const {
+  constexpr uint8_t kMinOverlordSpriteId = 0xF3;
+  const Rom* rom = overworld_.rom();
+  if (rom == nullptr || !rom->is_loaded() || phase < 0 || phase >= 3 ||
+      map_id < 0 || sprite_id >= kMinOverlordSpriteId) {
     return std::nullopt;
   }
 
+  const SpriteParentContext parent = ResolveSpriteParent(map_id, phase);
+  if (!parent.valid) {
+    return std::nullopt;
+  }
+  const int parent_id = parent.parent_id;
+
+  // Prospective roster: every live sprite on this map except the exact
+  // outgoing occurrence (identity, not id), then the candidate.
   std::vector<uint8_t> present_ids;
-  for (const auto& sprite : overworld_.sprites(phase)) {
-    if (!sprite.deleted() && sprite.map_id() == map_id) {
-      present_ids.push_back(sprite.id());
+  if (const auto* live = overworld_.mutable_sprites(phase)) {
+    for (const auto& sprite : *live) {
+      if (&sprite == outgoing) {
+        continue;
+      }
+      if (!sprite.deleted() && sprite.map_id() == map_id) {
+        present_ids.push_back(sprite.id());
+      }
     }
   }
   present_ids.push_back(sprite_id);
 
   const auto* catalog = ResolveSpriteRequirementsCatalog();
-  const uint8_t spr_gfx = parent_map->sprite_graphics(phase);
+  const uint8_t spr_gfx = parent.spr_gfx;
   const auto loc_ctx = zelda3::BuildOverworldSpriteLocationContext(
       *rom, map_id, parent_id, phase, spr_gfx, present_ids,
       /*apply_oracle_load_overrides=*/true,
@@ -441,30 +474,47 @@ EntityMutationService::EvaluateSpritePlacement(int map_id, int phase,
 }
 
 std::string EntityMutationService::FormatSpritePlacementWarning(
-    int map_id, int phase, uint8_t sprite_id) const {
-  const auto eval = EvaluateSpritePlacement(map_id, phase, sprite_id);
+    int map_id, int phase, uint8_t sprite_id,
+    const zelda3::Sprite* outgoing) const {
+  const auto eval = EvaluateSpritePlacement(map_id, phase, sprite_id, outgoing);
   if (!eval.has_value() ||
       eval->status != zelda3::SpriteLoadStatus::kMissingSheet) {
     return {};
   }
-  const std::string name =
-      eval->resolved_name.empty() ? "Sprite" : eval->resolved_name;
-  if (eval->expected_primary.has_value()) {
-    std::vector<std::string> allowed;
-    allowed.reserve(eval->expected_primary->allowed_sheets.size());
-    for (uint8_t s : eval->expected_primary->allowed_sheets) {
-      allowed.push_back(absl::StrFormat("$%02X", s));
-    }
-    return absl::StrFormat(
-        "[SPR-GFX-001] Sheet not loaded: Sprite $%02X (%s) needs slot %u in "
-        "{%s}, map $%02X loads $%02X",
-        sprite_id, name.c_str(), eval->expected_primary->slot,
-        absl::StrJoin(allowed, "/").c_str(), map_id,
-        eval->actual_primary_sheet);
+  return FormatSpriteLoadWarning(*eval, sprite_id, map_id);
+}
+
+SpritePickerModel EntityMutationService::BuildSpritePickerModel(
+    int map_id, int phase, const zelda3::Sprite* outgoing) const {
+  SpritePickerModel model;
+  model.map_id = map_id;
+  model.phase = phase;
+  if (phase < 0 || phase >= 3 || map_id < 0) {
+    return model;
   }
-  return absl::StrFormat(
-      "[SPR-GFX-001] Sheet not loaded: Sprite $%02X (%s) on map $%02X",
-      sprite_id, name.c_str(), map_id);
+  model.valid = true;
+  if (const auto* live = overworld_.mutable_sprites(phase)) {
+    model.here = CountSpritesOnMap(*live, map_id);
+  }
+  model.assessments.resize(256);
+  for (int id = 0; id < 256; ++id) {
+    const auto eval = EvaluateSpritePlacement(
+        map_id, phase, static_cast<uint8_t>(id), outgoing);
+    model.assessments[id] =
+        AssessSpritePlacement(eval, static_cast<uint8_t>(id), map_id);
+    switch (model.assessments[id].cls) {
+      case SpritePlacementClass::kPlaceable:
+        ++model.placeable_count;
+        break;
+      case SpritePlacementClass::kIncompatible:
+        ++model.incompatible_count;
+        break;
+      case SpritePlacementClass::kUnknown:
+        ++model.unknown_count;
+        break;
+    }
+  }
+  return model;
 }
 
 EntityMutationService::MutationResult EntityMutationService::DuplicateItem(

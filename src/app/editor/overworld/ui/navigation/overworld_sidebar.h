@@ -23,6 +23,7 @@ namespace yaze {
 namespace editor {
 
 class ProjectGraphicsSource;
+class OosvPanel;
 namespace sea_zora {
 struct Inspection;
 }  // namespace sea_zora
@@ -118,10 +119,11 @@ class OverworldSidebar {
   void DrawHeader(int current_world, int current_map, int property_map,
                   bool& current_map_lock, int game_state);
   void DrawAreaSection(int property_map, int& game_state);
-  void DrawGraphicsSection(int property_map, int game_state);
+  void DrawGraphicsSection(int selected, int property_map, int game_state);
   void DrawPaletteSection(int property_map, int current_map, int game_state,
                           bool& show_custom_bg_color_editor);
   void DrawMusicSection(int property_map);
+  void DrawTransitions(int screen, int owner);
   void DrawEffectsSection(int property_map, bool& show_overlay_editor);
   void DrawTile16ReferenceSection();
   void DrawSeaZoraSourceSection(int screen, int tile16);
@@ -141,6 +143,7 @@ class OverworldSidebar {
              int value);
 
   zelda3::Overworld* overworld_;
+  std::shared_ptr<OosvPanel> overlay_panel_;
   Rom* rom_;
   MapPropertiesSystem* map_properties_system_;
   project::YazeProject* project_ = nullptr;

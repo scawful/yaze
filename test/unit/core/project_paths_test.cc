@@ -1024,6 +1024,98 @@ TEST(ProjectPathsTest, WaterFillSaveScopeRoundTripsThroughIni) {
   EXPECT_FALSE(reopened.feature_flags.dungeon.kSaveWaterFillZones);
 }
 
+// Synthetic fixture: RoomGroupLabelsCoexistAndDoNotLeak. No ROM, no real
+// project; every label below is invented for this test.
+TEST(ProjectPathsTest, RoomGroupLabelsCoexistAndDoNotLeak) {
+  ScopedTempDir temp(MakeUniqueTempDir("yaze_room_group_labels"));
+  const auto grouped_file = temp.path() / "Grouped.yaze";
+  const auto plain_file = temp.path() / "Plain.yaze";
+
+  const std::string kGroupName = "Tour des étoiles ★";
+  const std::string kRoomName = "Salle du trône";
+  const std::string kOverrideName = "ボス 部屋";
+  const std::string kSpriteName = "Gardien 🐉";
+  const std::string kEntranceName = "Porte = nord";  // value keeps its '='
+
+  {
+    YazeProject project;
+    project.filepath = grouped_file.string();
+    project.name = "Room Group Labels";
+    // Decimal IDs, as written by project serialization everywhere else.
+    project.resource_labels["room_group"]["12"] = kGroupName;
+    project.resource_labels["room"]["12"] = kRoomName;
+    project.resource_labels["room_override"]["12"] = kOverrideName;
+    project.resource_labels["sprite"]["12"] = kSpriteName;
+    project.resource_labels["entrance"]["12"] = kEntranceName;
+    // A second group id proves the section holds more than one entry.
+    project.resource_labels["room_group"]["300"] = "Custom group 300";
+    ASSERT_TRUE(project.Save().ok());
+  }
+
+  const auto saved = ReadTextFile(grouped_file);
+  EXPECT_NE(saved.find("[labels_room_group]"), std::string::npos);
+  EXPECT_NE(saved.find("12=" + kGroupName), std::string::npos);
+  EXPECT_NE(saved.find("[labels_room]"), std::string::npos);
+  EXPECT_NE(saved.find("[labels_room_override]"), std::string::npos);
+  EXPECT_NE(saved.find("[labels_sprite]"), std::string::npos);
+  EXPECT_NE(saved.find("[labels_entrance]"), std::string::npos);
+
+  // Fresh reload: each type keeps its own value under the same decimal key.
+  {
+    YazeProject reloaded;
+    ASSERT_TRUE(reloaded.Open(grouped_file.string()).ok());
+    const auto& labels = reloaded.resource_labels;
+    ASSERT_EQ(labels.count("room_group"), 1u);
+    EXPECT_EQ(labels.at("room_group").size(), 2u);
+    EXPECT_EQ(labels.at("room_group").at("12"), kGroupName);
+    EXPECT_EQ(labels.at("room_group").at("300"), "Custom group 300");
+    ASSERT_EQ(labels.count("room"), 1u);
+    EXPECT_EQ(labels.at("room").size(), 1u);
+    EXPECT_EQ(labels.at("room").at("12"), kRoomName);
+    ASSERT_EQ(labels.count("room_override"), 1u);
+    EXPECT_EQ(labels.at("room_override").at("12"), kOverrideName);
+    ASSERT_EQ(labels.count("sprite"), 1u);
+    EXPECT_EQ(labels.at("sprite").at("12"), kSpriteName);
+    ASSERT_EQ(labels.count("entrance"), 1u);
+    EXPECT_EQ(labels.at("entrance").at("12"), kEntranceName);
+  }
+
+  // Second descriptor: has room/sprite labels but no group labels at all.
+  WriteTextFile(plain_file, R"([project]
+name=Plain Labels
+
+[labels_room]
+12=Plain room
+
+[labels_sprite]
+7=Plain sprite
+)");
+
+  // Supported API: reuse one YazeProject object for a second Open().
+  YazeProject project;
+  ASSERT_TRUE(project.Open(grouped_file.string()).ok());
+  ASSERT_EQ(project.resource_labels.count("room_group"), 1u);
+  ASSERT_TRUE(project.Open(plain_file.string()).ok());
+
+  EXPECT_EQ(project.name, "Plain Labels");
+  EXPECT_EQ(project.resource_labels.count("room_group"), 0u)
+      << "room_group labels leaked from the previous descriptor";
+  EXPECT_EQ(project.resource_labels.count("room_override"), 0u);
+  EXPECT_EQ(project.resource_labels.count("entrance"), 0u);
+  ASSERT_EQ(project.resource_labels.count("room"), 1u);
+  EXPECT_EQ(project.resource_labels.at("room").size(), 1u);
+  EXPECT_EQ(project.resource_labels.at("room").at("12"), "Plain room");
+  ASSERT_EQ(project.resource_labels.count("sprite"), 1u);
+  EXPECT_EQ(project.resource_labels.at("sprite").size(), 1u);
+  EXPECT_EQ(project.resource_labels.at("sprite").at("7"), "Plain sprite");
+
+  // Saving the second descriptor must not write group sections either.
+  ASSERT_TRUE(project.Save().ok());
+  const auto plain_saved = ReadTextFile(plain_file);
+  EXPECT_EQ(plain_saved.find("[labels_room_group]"), std::string::npos);
+  EXPECT_EQ(plain_saved.find(kGroupName), std::string::npos);
+}
+
 TEST(ProjectPathsTest, CrLfStandaloneMatchesLfAndPreservesFeatureFlags) {
   ScopedTempDir temp(MakeUniqueTempDir("yaze_project_crlf_standalone"));
   const std::string descriptor = R"([project]

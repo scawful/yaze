@@ -13,6 +13,7 @@
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_mechanic_source.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
+#include "app/editor/dungeon/dungeon_selection_edit.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/theme_manager.h"
 #include "core/project.h"
@@ -23,22 +24,6 @@
 namespace yaze::editor {
 namespace {
 using d4_water::Source;
-
-// Fixed map legend. Keep the same colors and opacity over room art in all themes.
-constexpr ImU32 kWaterBlocked =
-    IM_COL32(240, 82, 78, 95);  // yaze-lint: allow-color
-constexpr ImU32 kWaterCurrent =
-    IM_COL32(34, 147, 238, 70);  // yaze-lint: allow-color
-constexpr ImU32 kWaterArrow =
-    IM_COL32(180, 244, 255, 255);  // yaze-lint: allow-color
-constexpr ImU32 kWaterShallow =
-    IM_COL32(255, 208, 120, 210);  // yaze-lint: allow-color
-constexpr ImU32 kWaterStill =
-    IM_COL32(184, 241, 248, 197);  // yaze-lint: allow-color
-constexpr ImU32 kWaterDry =
-    IM_COL32(72, 228, 154, 98);  // yaze-lint: allow-color
-constexpr ImU32 kWaterReachable =
-    IM_COL32(72, 228, 154, 245);  // yaze-lint: allow-color
 
 bool CanPreview(const DungeonCanvasViewer& viewer, int room_id) {
   return d4_water::Supports(room_id) && viewer.project() &&
@@ -107,6 +92,49 @@ void DrawCurrentArrow(ImDrawList& list, ImVec2 center, d4_water::Flow flow,
 }
 
 }  // namespace
+
+bool AlignFixedSluice(DungeonCanvasViewer& viewer,
+                      const d4_water::Sluice& expected) {
+  const int id = viewer.current_room_id();
+  if (id != 0x38 || !CanPreview(viewer, id) ||
+      viewer.water_preview().source != Source::kFixed ||
+      !viewer.IsObjectInteractionEnabled() || viewer.header_read_only() ||
+      viewer.IsPreviewingRoomState(id) || !expected.valid())
+    return false;
+  auto& input = viewer.object_interaction();
+  auto& coordinator = input.entity_coordinator();
+  const auto* context = coordinator.tile_handler().context();
+  if (!context || !context->on_selection_edit ||
+      !input.IsBoundTo(viewer.rooms()) || context->current_room_id != id)
+    return false;
+  const auto anchor = d4_water::SwitchForSource(Source::kFixed, {});
+  if (expected.x == anchor.x && expected.y == anchor.y)
+    return false;
+  const auto still_matches = [&] {
+    if (!input.IsBoundTo(viewer.rooms()) || context->current_room_id != id ||
+        viewer.current_room_id() != id)
+      return false;
+    const auto* room = viewer.rooms()->GetIfLoaded(id);
+    if (!room || room->id() != id)
+      return false;
+    const auto current = d4_water::FindSluice(id, room->GetTileObjects());
+    return current.valid() && current.index == expected.index &&
+           current.x == expected.x && current.y == expected.y;
+  };
+  if (!still_matches())
+    return false;
+  viewer.ReturnToSelectMode();
+  // Releasing a drag can finish an edit. Never retarget another star.
+  if (!still_matches())
+    return false;
+  DungeonSelectionEditRequest move;
+  move.kind = DungeonSelectionEditKind::kMove;
+  move.objects = {expected.index};
+  move.delta_x_pixels = (anchor.x - expected.x) * 8;
+  move.delta_y_pixels = (anchor.y - expected.y) * 8;
+  input.CancelReplaceSelection();
+  return coordinator.CommitSelectionEdit(move).ok();
+}
 
 void DrawWaterPreviewControls(DungeonCanvasViewer& viewer) {
   const int id = viewer.current_room_id();
@@ -191,8 +219,15 @@ void DrawWaterPreviewControls(DungeonCanvasViewer& viewer) {
   if (id == 0x36 || id == 0x37) {
     // Their runtime object stream depends on the drain or inlet state.
     // Never bind the ordinary object table as if it were that stream.
-    ImGui::TextWrapped("%s", tr("Saved room estimate. The runtime water "
-                                "state can load a different layout."));
+    if (id == 0x36) {
+      ImGui::TextWrapped(
+          "%s", tr("Saved center pool. Opening the drain here tests the dive "
+                   "gate only. The drained room loads separate objects."));
+    } else {
+      ImGui::TextWrapped(
+          "%s", tr("Saved spillway. Calm changes the current only. Closing "
+                   "the inlet loads separate objects and collision."));
+    }
   } else {
     if (collision.build_sha().empty()) {
       if (ImGui::Button(tr("Use Build collision")))
@@ -213,22 +248,57 @@ void DrawWaterPreviewControls(DungeonCanvasViewer& viewer) {
   if (id != 0x38)
     return;
   const auto star = d4_water::FindSluice(id, room->GetTileObjects());
+  auto& input = viewer.object_interaction();
+  const auto* context = input.entity_coordinator().tile_handler().context();
+  const bool editable = viewer.IsObjectInteractionEnabled() &&
+                        !viewer.header_read_only() &&
+                        input.IsBoundTo(viewer.rooms()) && context &&
+                        context->current_room_id == id;
   if (state.source == Source::kFixed) {
-    ImGui::TextWrapped("%s", tr("Old compiler. Moving the star leaves A and "
-                                "the sparkle at (51, 47)."));
+    const auto anchor = d4_water::SwitchForSource(state.source, {});
+    ImGui::TextWrapped(tr("The switch and sparkle stay at (%d, %d)."), anchor.x,
+                       anchor.y);
+    if (!star.valid()) {
+      ImGui::TextWrapped(
+          "%s",
+          tr("To align the art, keep one enabled star on the upper floor."));
+    } else if (star.x != anchor.x || star.y != anchor.y) {
+      ImGui::Text(tr("Star at (%d, %d)"), star.x, star.y);
+      if (editable && context->on_selection_edit) {
+        if (ImGui::Button(tr("Align star to switch"))) {
+          // A source change since opening the overlay invalidates this action.
+          state.source = InspectSource(*viewer.project());
+          if (state.source == Source::kFixed)
+            AlignFixedSluice(viewer, star);
+        }
+        gui::AutoRegisterLastItem("button", "Align star to switch");
+        ImGui::SetItemTooltip("%s", tr("Move only the star. Check the dry path "
+                                       "from the stair before saving."));
+      }
+    } else {
+      ImGui::TextDisabled("%s", tr("Star aligned. Check the dry approach."));
+    }
     return;
   }
   ImGui::TextWrapped("%s", SluiceMessage(star.binding));
   if (!star.valid())
     return;
-  if (viewer.IsObjectInteractionEnabled()) {
-    if (ImGui::Button(tr("Select sluice")))
-      viewer.object_interaction().SetSelectedObjects({star.index});
+  if (editable) {
+    if (ImGui::Button(tr("Select sluice"))) {
+      // Selection alone leaves the old paint tool consuming the next drag.
+      viewer.ReturnToSelectMode();
+      input.CancelReplaceSelection();
+      const auto current = d4_water::FindSluice(id, room->GetTileObjects());
+      if (current.valid())
+        input.SetSelectedObjects({current.index});
+    }
     gui::AutoRegisterLastItem("button", "Select sluice");
-    ImGui::SetItemTooltip("%s", tr("Move the star with the object tool. Green "
-                                   "shows dry positions for A."));
+    ImGui::SetItemTooltip(
+        "%s",
+        tr("Drag the star or use arrows. Green shows dry positions for A."));
   } else {
-    ImGui::TextWrapped("%s", tr("Switch to Objects to move the sluice star."));
+    ImGui::TextWrapped("%s",
+                       tr("Open the editable room to move the sluice star."));
   }
   if (collision.build_sha().empty()) {
     ImGui::TextDisabled(tr("Star (%d, %d) requires a matching Build."), star.x,
@@ -306,27 +376,38 @@ void DrawWaterPreviewOverlay(DungeonCanvasViewer& viewer,
         if (state.diving && room_id == 0x37 && cell.deep) {
           d4_water::VisitSpillwaySpikeMarks(
               x, y, state, map, [&](d4_water::Rect r) {
-                list.AddRectFilled(at(r.left, r.top), at(r.right, r.bottom),
-                                   kWaterBlocked);
+                list.AddRectFilled(
+                    at(r.left, r.top), at(r.right, r.bottom),
+                    // yaze-lint: allow-color: Canvas overlay legend.
+                    IM_COL32(240, 82, 78, 95));
               });
         } else if (state.diving && cell.blocked_surface &&
                    (cell.deep || cell.barrier || cell.in_undertow ||
                     d4_water::Lower(map, x, y) == 0x44)) {
-          list.AddRectFilled(at(x, y), at(x + 8, y + 8), kWaterBlocked);
+          list.AddRectFilled(at(x, y), at(x + 8, y + 8),
+                             // yaze-lint: allow-color: Canvas overlay legend.
+                             IM_COL32(240, 82, 78, 95));
         }
         if (cell.flow != d4_water::Flow::kStill) {
-          list.AddRectFilled(at(x, y), at(x + 8, y + 8), kWaterCurrent);
+          list.AddRectFilled(at(x, y), at(x + 8, y + 8),
+                             // yaze-lint: allow-color: Canvas overlay legend.
+                             IM_COL32(34, 147, 238, 70));
           if (x % 24 == 0 && y % 24 == 0)
             DrawCurrentArrow(list, at(x + 4, y + 4), cell.flow,
-                             std::max(3.0f, tf.scale() * 6), kWaterArrow);
+                             std::max(3.0f, tf.scale() * 6),
+                             // yaze-lint: allow-color: Canvas overlay legend.
+                             IM_COL32(180, 244, 255, 255));
         }
         if (!state.diving && x % 16 == 0 && y % 16 == 0) {
           if (cell.shallow) {
-            list.AddLine(at(x + 2, y + 4), at(x + 6, y + 4), kWaterShallow,
-                         1.5f);
+            list.AddLine(at(x + 2, y + 4), at(x + 6, y + 4),
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         IM_COL32(255, 208, 120, 210), 1.5f);
           } else if (cell.deep && cell.flow == d4_water::Flow::kStill) {
-            list.AddCircleFilled(at(x + 4, y + 4), std::max(1.2f, tf.scale()),
-                                 kWaterStill);
+            list.AddCircleFilled(
+                at(x + 4, y + 4), std::max(1.2f, tf.scale()),
+                // yaze-lint: allow-color: Canvas overlay legend.
+                IM_COL32(184, 241, 248, 197));
           }
         }
       }
@@ -352,7 +433,8 @@ void DrawWaterPreviewOverlay(DungeonCanvasViewer& viewer,
             ++count;
           d4_water::VisitDryOrigins(star, x, y, map, [&](d4_water::Rect r) {
             list.AddRectFilled(at(r.left, r.top), at(r.right, r.bottom),
-                               kWaterDry);
+                               // yaze-lint: allow-color: Canvas overlay legend.
+                               IM_COL32(72, 228, 154, 98));
           });
         }
       }
@@ -394,10 +476,12 @@ void DrawWaterPreviewOverlay(DungeonCanvasViewer& viewer,
             break;
         }
         if (approach != SluiceHint::kNone) {
-          list.AddRect(
-              at(x, y), at(x + 16, y + 16),
-              approach == SluiceHint::kReachable ? kWaterReachable : warning,
-              0.0f, 1.5f);
+          list.AddRect(at(x, y), at(x + 16, y + 16),
+                       approach == SluiceHint::kReachable
+                           // yaze-lint: allow-color: Canvas overlay legend.
+                           ? IM_COL32(72, 228, 154, 245)
+                           : warning,
+                       0.0f, 1.5f);
         }
         label = absl::StrFormat("%s (%d, %d)   /   %s   /   %s", tr("Sluice"),
                                 star.x, star.y, phase, hint);

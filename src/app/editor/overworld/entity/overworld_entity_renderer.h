@@ -1,12 +1,15 @@
 #ifndef YAZE_APP_EDITOR_OVERWORLD_OVERWORLD_ENTITY_RENDERER_H
 #define YAZE_APP_EDITOR_OVERWORLD_OVERWORLD_ENTITY_RENDERER_H
 
+#include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <vector>
 #include "app/editor/sprite/actor_canvas_preview.h"
 
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
+#include "app/editor/overworld/entity/entity_visibility.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/theme_manager.h"
@@ -47,6 +50,21 @@ inline constexpr float kOverworldEntityLabelMinScale = 0.5f;
 /// Pure predicate returning whether entity text labels should render at @p scale.
 bool ShouldRenderEntityLabels(float scale);
 
+/// Idle opacity multiplier applied to overworld entity marker fills and sprite
+/// preview glyphs so underlying terrain remains visible. Hovered and selected
+/// entities render at their existing alpha (normal contrast).
+inline constexpr float kOverworldEntityIdleOpacity = 0.78f;
+
+/// Multiplies @p color's alpha by kOverworldEntityIdleOpacity when an entity is
+/// idle (neither hovered nor selected), preserving existing alpha on hover or
+/// selection and respecting pre-existing translucent/disabled alpha values.
+ImVec4 ApplyEntityMarkerOpacity(ImVec4 color, bool hovered, bool selected);
+
+/// Multiplies an 8-bit glyph/bitmap alpha in [0, 255] by
+/// kOverworldEntityIdleOpacity when idle, preserving @p base_alpha when hovered
+/// or selected.
+int ApplyEntityGlyphAlpha(int base_alpha, bool hovered, bool selected);
+
 /**
  * @class OverworldEntityRenderer
  * @brief Handles visualization of all overworld entities (entrances, exits,
@@ -58,6 +76,9 @@ bool ShouldRenderEntityLabels(float scale);
 class OverworldEntityRenderer {
  public:
   std::weak_ptr<ActorCanvasPreview> character_preview;
+  /// Optional: true when a sprite occurrence in @p phase cannot load its
+  /// sheets on its own parent map. Drawn as a warning outline on the canvas.
+  std::function<bool(const zelda3::Sprite&, int phase)> sprite_invalid_fn;
   OverworldEntityRenderer(zelda3::Overworld* overworld, gui::Canvas* canvas)
       : overworld_(overworld), canvas_(canvas) {}
 
@@ -105,9 +126,51 @@ class OverworldEntityRenderer {
   void DrawDiggableTileHighlights(int current_world, int current_map);
 
   auto hovered_entity() const { return hovered_entity_; }
-  void ResetHoveredEntity() { hovered_entity_ = nullptr; }
+  // Transient, in draw order. Convert to checked record identities on click.
+  const auto& hover_hits() const { return hover_hits_; }
+  void ResetHoveredEntity() {
+    hover_hits_.clear();
+    hovered_entity_ = nullptr;
+  }
   void SetHoveredEntity(zelda3::GameEntity* entity) {
     hovered_entity_ = entity;
+  }
+  void RestoreHits(std::vector<zelda3::GameEntity*> hits) {
+    hover_hits_ = std::move(hits);
+    hovered_entity_ = hover_hits_.empty() ? nullptr : hover_hits_.back();
+  }
+  void FilterHits(zelda3::GameEntity::EntityType type) {
+    std::erase_if(hover_hits_,
+                  [type](auto* e) { return e->entity_type_ != type; });
+    if (!hovered_entity_ || hovered_entity_->entity_type_ != type)
+      hovered_entity_ = hover_hits_.empty() ? nullptr : hover_hits_.back();
+  }
+  void FilterHitsByVisibility() {
+    std::erase_if(hover_hits_, [this](const zelda3::GameEntity* e) {
+      return !entity_visibility_.IsEntityVisible(e);
+    });
+    if (hovered_entity_ &&
+        !entity_visibility_.IsEntityVisible(hovered_entity_)) {
+      hovered_entity_ = hover_hits_.empty() ? nullptr : hover_hits_.back();
+    }
+  }
+  const OverworldEntityVisibility& entity_visibility() const {
+    return entity_visibility_;
+  }
+  void set_entity_visibility(const OverworldEntityVisibility& visibility) {
+    entity_visibility_ = visibility;
+    show_fly_locations_ = visibility.warps;
+    if (!visibility.exits) {
+      ClearDoorOverlayDrag();
+    }
+    if (selected_entity_ && !visibility.IsEntityVisible(selected_entity_)) {
+      selected_entity_ = nullptr;
+    }
+    FilterHitsByVisibility();
+  }
+  const zelda3::GameEntity* selected_entity() const { return selected_entity_; }
+  void SetSelectedEntity(const zelda3::GameEntity* entity) {
+    selected_entity_ = entity;
   }
   void SetCanvas(gui::Canvas* canvas) {
     if (canvas) {
@@ -119,8 +182,11 @@ class OverworldEntityRenderer {
 
   // Read-only bird / flute markers. Loaded from the ROM plus project symbols.
   void ReloadFlyLocations(const Rom& rom, const project::YazeProject* project);
-  bool show_fly_locations() const { return show_fly_locations_; }
-  void set_show_fly_locations(bool show) { show_fly_locations_ = show; }
+  bool show_fly_locations() const { return entity_visibility_.warps; }
+  void set_show_fly_locations(bool show) {
+    show_fly_locations_ = show;
+    entity_visibility_.warps = show;
+  }
 
   // Door Overlay canvas hover/drag proxy for Exit door_type_1_ / door_type_2_.
   zelda3::OverworldExit* door_overlay_proxy() { return &door_overlay_proxy_; }
@@ -139,11 +205,23 @@ class OverworldEntityRenderer {
   void DrawFlyOverlay(const gui::CanvasRuntime& rt,
                       const OverworldCanvasLayout& layout, int current_world);
 
+  bool IsEntitySelected(const zelda3::GameEntity* entity) const {
+    return entity != nullptr && entity == selected_entity_;
+  }
+
+  void RecordHit(zelda3::GameEntity* hit) {
+    hovered_entity_ = hit;
+    hover_hits_.push_back(hit);
+  }
+  std::vector<zelda3::GameEntity*> hover_hits_;
   zelda3::GameEntity* hovered_entity_ = nullptr;
+
+  const zelda3::GameEntity* selected_entity_ = nullptr;
   zelda3::Overworld* overworld_;
   gui::Canvas* canvas_;
   bool show_diggable_tiles_ = false;
   bool show_fly_locations_ = true;
+  OverworldEntityVisibility entity_visibility_;
   bool logged_missing_expanded_fly_symbols_ = false;
   bool logged_fly_load_error_ = false;
   std::vector<zelda3::FlyLocation> fly_locations_;

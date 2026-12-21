@@ -205,12 +205,40 @@ class DungeonEntityUndoLifecycleTest : public ::testing::TestWithParam<bool> {
   bool previous_workbench_ = false;
 };
 
+TEST_P(DungeonEntityUndoLifecycleTest, PatrolMovesRetainCoverUntilKeyChanges) {
+  room_->GetSprites().emplace_back(0x41, 4, 6, 0, 0);
+  coordinator().SelectEntity(EntityType::Sprite, 0);
+  const auto baseline = room_->composite_source_revision();
+  auto& handler = coordinator().sprite_handler();
+  ASSERT_TRUE(handler.UpdateSprite(0, 0x41, 5, 6, 0, 0, 0));
+  ASSERT_TRUE(handler.UpdateSprite(0, 0x41, 6, 6, 0, 0, 0));
+  ASSERT_EQ(UndoDepth(), 2u);
+  EXPECT_TRUE(room_->sprites_dirty());
+  EXPECT_EQ(room_->composite_source_revision(), baseline);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(room_->GetSprites()[0].x(), 5);
+  EXPECT_EQ(room_->composite_source_revision(), baseline);
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_EQ(room_->GetSprites()[0].x(), 6);
+  EXPECT_EQ(room_->composite_source_revision(), baseline);
+  ASSERT_TRUE(handler.UpdateSprite(0, 0x41, 6, 6, 0, 0, 1));
+  const auto keyed = room_->composite_source_revision();
+  EXPECT_NE(keyed, baseline);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_NE(room_->composite_source_revision(), keyed);
+  EXPECT_EQ(room_->GetSprites()[0].key_drop(), 0);
+}
+
 TEST_P(DungeonEntityUndoLifecycleTest,
        SpritePropertiesUndoRedoRestoreIdentityAndDirtyState) {
   room_->GetSprites().emplace_back(0x09, 4, 6, 0, 0);
   coordinator().SelectEntity(EntityType::Sprite, 0);
-  ASSERT_TRUE(
+  EXPECT_FALSE(
       coordinator().sprite_handler().UpdateSprite(0, 0x01, 8, 9, 7, 1, 2));
+  EXPECT_EQ(UndoDepth(), 0u);
+  EXPECT_FALSE(room_->sprites_dirty());
+  ASSERT_TRUE(
+      coordinator().sprite_handler().UpdateSprite(0, 0x01, 8, 9, 7, 1, 0));
   ASSERT_EQ(UndoDepth(), 1u);
   EXPECT_TRUE(room_->GetSprites()[0].IsOverlord());
   EXPECT_TRUE(room_->sprites_dirty());
@@ -229,8 +257,17 @@ TEST_P(DungeonEntityUndoLifecycleTest,
   EXPECT_EQ(room_->GetSprites()[0].x(), 8);
   EXPECT_EQ(room_->GetSprites()[0].y(), 9);
   EXPECT_EQ(room_->GetSprites()[0].layer(), 1);
-  EXPECT_EQ(room_->GetSprites()[0].key_drop(), 2);
+  EXPECT_EQ(room_->GetSprites()[0].key_drop(), 0);
   EXPECT_TRUE(room_->GetSprites()[0].IsOverlord());
+  ASSERT_TRUE(
+      coordinator().sprite_handler().UpdateSprite(0, 0x01, 8, 9, 6, 1, 2));
+  EXPECT_FALSE(room_->GetSprites()[0].IsOverlord());
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_TRUE(room_->GetSprites()[0].IsOverlord());
+  EXPECT_EQ(room_->GetSprites()[0].key_drop(), 0);
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_FALSE(room_->GetSprites()[0].IsOverlord());
+  EXPECT_EQ(room_->GetSprites()[0].key_drop(), 2);
 }
 
 class DungeonEntityUndoPersistenceTest : public DungeonEntityUndoLifecycleTest {
@@ -304,10 +341,17 @@ TEST_P(DungeonEntityUndoPersistenceTest,
       ExpectPersistedEntities(original_sprite, original_door));
 
   coordinator().SelectEntity(EntityType::Sprite, 0);
-  ASSERT_TRUE(
+  EXPECT_FALSE(
       coordinator().sprite_handler().UpdateSprite(0, 0x0A, 8, 9, 7, 1, 2));
+  EXPECT_EQ(UndoDepth(), 0u);
+  EXPECT_EQ(room_->GetSprites()[0].key_drop(), 1);
+  EXPECT_FALSE(room_->sprites_dirty());
+  ASSERT_TRUE(
+      coordinator().sprite_handler().UpdateSprite(0, 0x0A, 8, 9, 6, 1, 2));
   ASSERT_EQ(UndoDepth(), 1u);
   const auto changed_sprite = room_->GetSprites()[0];
+  ASSERT_EQ(changed_sprite.key_drop(), 2);
+  ASSERT_FALSE(changed_sprite.IsOverlord());
   const auto saved = editor_->Save();
   ASSERT_TRUE(saved.ok()) << saved;
   EXPECT_FALSE(room_->sprites_dirty());
@@ -647,8 +691,18 @@ TEST_P(DungeonEntityUndoLifecycleTest,
   EXPECT_EQ(room_->GetSprites()[1].y(), 12);
   EXPECT_EQ(UndoDepth(), 0u);
   EXPECT_FALSE(room_->sprites_dirty());
-  // E4 is an ordinary editable ID outside the exact reserved marker encoding.
-  EXPECT_TRUE(handler.UpdateSprite(0, 0xE4, 1, 30, 24, 1, 0));
+  // Nonzero X and low subtype bits still produce a key at runtime.
+  for (int y : {29, 30}) {
+    for (int subtype = 24; subtype <= 31; ++subtype) {
+      for (int x = 0; x <= 31; ++x) {
+        EXPECT_FALSE(handler.UpdateSprite(0, 0xE4, x, y, subtype, 1, 0));
+      }
+    }
+  }
+  EXPECT_EQ(UndoDepth(), 0u);
+  EXPECT_FALSE(room_->sprites_dirty());
+  EXPECT_EQ(room_->GetSprites()[0].id(), 9);
+  EXPECT_TRUE(handler.UpdateSprite(0, 0xE4, 1, 28, 24, 1, 0));
   EXPECT_EQ(UndoDepth(), 1u);
 }
 

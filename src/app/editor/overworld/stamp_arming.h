@@ -86,10 +86,39 @@ inline StampArmPlan PlanStampArm(const zelda3::ScratchPage& page,
 struct StampArmOwner {
   uint64_t page_id = 0;
   uint64_t pattern_id = 0;
+  int checked_source = -1;
+  enum class Action { kKeep, kForgetOwner, kDisarm };
   bool armed() const { return page_id != 0; }
-  void Arm(uint64_t page, uint64_t pattern) {
+  void Arm(uint64_t page, uint64_t pattern, int checked_map = -1) {
     page_id = page;
     pattern_id = pattern;
+    checked_source = checked_map;
+  }
+  // Called on workspace changes, including Undo while Scratch is closed.
+  // A manual selection can have the same Tile16 IDs as a checked stamp.
+  Action Review(const zelda3::ScratchPage* page,
+                const zelda3::TileBrush& armed_brush,
+                const zelda3::TileBrush* active, bool checked) const {
+    if (!armed())
+      return Action::kKeep;
+    const auto matches = [&](const zelda3::TileBrush& other) {
+      return other.width == armed_brush.width &&
+             other.height == armed_brush.height &&
+             other.tile_ids == armed_brush.tile_ids;
+    };
+    if (!active || checked != (checked_source >= 0) || !matches(*active))
+      return Action::kForgetOwner;
+    if (!page || StaleFor(page->id))
+      return Action::kDisarm;
+    if (checked && (!page->lock_preview_map || page->HasPreviewOverrides() ||
+                    page->source_map != checked_source))
+      return Action::kDisarm;
+    for (const auto& pattern : page->patterns) {
+      if (pattern.id == pattern_id)
+        return matches(page->PatternAsBrush(pattern)) ? Action::kKeep
+                                                      : Action::kDisarm;
+    }
+    return Action::kDisarm;
   }
   void Clear() { *this = {}; }
   // True when the armed stamp belongs to a different page than the one shown.

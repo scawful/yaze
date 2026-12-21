@@ -21,7 +21,24 @@ constexpr std::array<float, 15> kDungeonRoomZoomStops = {
 constexpr float kDungeonRoomWheelZoomUnitsPerStep = 1.0f;
 constexpr float kDungeonRoomWheelZoomIdleResetSec = 0.35f;
 
+// Canvas coordinates use logical points. UI font scale is independent of
+// backing pixels (e.g. a 1.5x room on Retina has three pixels per texel).
+float RoomBackingScale() {
+  if (!ImGui::GetCurrentContext())
+    return 1.f;
+  const auto scale = ImGui::GetIO().DisplayFramebufferScale;
+  return std::max(1.f, std::min(scale.x, scale.y));
+}
+
 float StepDungeonRoomZoom(float current, int direction) {
+  const float backing = RoomBackingScale();
+  const float pixels = current * backing;
+  if ((direction > 0 && pixels >= 1.f) || (direction < 0 && pixels > 1.f)) {
+    const float next = direction > 0 ? std::floor(pixels + 0.001f) + 1.f
+                                     : std::ceil(pixels - 0.001f) - 1.f;
+    return std::clamp(next / backing, kDungeonRoomZoomStops.front(),
+                      kDungeonRoomZoomStops.back());
+  }
   constexpr float kEps = 1e-3f;
   if (direction > 0) {
     for (float stop : kDungeonRoomZoomStops) {
@@ -43,6 +60,9 @@ float StepDungeonRoomZoom(float current, int direction) {
 }  // namespace
 
 void DungeonCanvasViewer::ZoomInRoom() {
+  if (canvas_.global_scale() >= kDungeonRoomZoomStops.back()) {
+    return;
+  }
   room_viewport_auto_fit_ = false;
   const float next = StepDungeonRoomZoom(canvas_.global_scale(), +1);
   canvas_.set_global_scale(next);
@@ -50,6 +70,11 @@ void DungeonCanvasViewer::ZoomInRoom() {
 }
 
 void DungeonCanvasViewer::ZoomOutRoom() {
+  // A short Compare pane can fit below the smallest manual stop. A no-op
+  // must preserve automatic fitting when the pane grows again.
+  if (canvas_.global_scale() <= kDungeonRoomZoomStops.front()) {
+    return;
+  }
   room_viewport_auto_fit_ = false;
   const float next = StepDungeonRoomZoom(canvas_.global_scale(), -1);
   canvas_.set_global_scale(next);
@@ -104,9 +129,14 @@ gui::CanvasFrameOptions DungeonCanvasViewer::BuildRoomCanvasFrameOptions()
 }
 
 void DungeonCanvasViewer::UpdateRoomCanvasViewport(ImVec2 viewport_size) {
-  const float fit_scale =
+  const float available_scale =
       std::max(0.001f, std::min(viewport_size.x, viewport_size.y) /
                            kDungeonRoomPixelSize);
+  const float backing = RoomBackingScale();
+  const float pixels = available_scale * backing;
+  // Preserve whole-room access when even one physical pixel cannot fit.
+  const float fit_scale =
+      pixels < 1.f ? available_scale : std::floor(pixels) / backing;
   const float current_scale = canvas_.global_scale();
   if (room_viewport_last_scale_ < 0) {
     // The initial 1x Canvas value is its default. A supplied non-default zoom
@@ -138,8 +168,11 @@ void DungeonCanvasViewer::UpdateRoomCanvasViewport(ImVec2 viewport_size) {
   }
   room_viewport_last_scale_ = canvas_.global_scale();
   const float room_size = kDungeonRoomPixelSize * room_viewport_last_scale_;
-  canvas_.set_scrolling(ImVec2((viewport_size.x - room_size) * 0.5f,
-                               (viewport_size.y - room_size) * 0.5f));
+  const auto center = [&](float span) {
+    return std::round((span - room_size) * 0.5f * backing) / backing;
+  };
+  canvas_.set_scrolling(
+      ImVec2(center(viewport_size.x), center(viewport_size.y)));
 }
 
 void DungeonCanvasViewer::HandleRoomCanvasNavigation(
@@ -172,7 +205,8 @@ void DungeonCanvasViewer::HandleRoomCanvasNavigation(
           }
         }
       }
-    } else {
+    } else if (!zoom_modifier && !io.WantTextInput && !any_popup) {
+      // A sub-threshold zoom or blocked wheel must never edit the room.
       const auto interaction_mode =
           object_interaction_.mode_manager().GetMode();
       const bool tool_active =

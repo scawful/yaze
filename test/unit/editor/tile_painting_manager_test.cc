@@ -334,6 +334,9 @@ class TilePaintingManagerGestureTest : public ::testing::Test {
                                          int old_id) {
       undo_points_.push_back({map, world, x, y, old_id});
     };
+    callbacks.cancel_paint_operation = [this] {
+      ++cancel_count_;
+    };
     callbacks.finalize_paint_operation = [this] {
       ++finalize_count_;
     };
@@ -404,6 +407,16 @@ class TilePaintingManagerGestureTest : public ::testing::Test {
     callbacks.canvas_layout = [this]() {
       return OverworldCanvasLayout(layout_mode_);
     };
+    callbacks.is_event_overlay_edit_mode = [this] {
+      return event_edit_;
+    };
+    callbacks.is_event_overlay_preview_enabled = [this] {
+      return event_preview_;
+    };
+    callbacks.paint_event_overlay_tile = [this](int, int, int, uint16_t) {
+      ++event_writes_;
+      return absl::OkStatus();
+    };
     callbacks.show_toast = [this](const std::string& message, ToastType type) {
       toasts_.emplace_back(message, type);
     };
@@ -416,6 +429,8 @@ class TilePaintingManagerGestureTest : public ::testing::Test {
 
   void TearDown() override {
     gfx::Arena::Get().ClearTextureQueue();
+    if (manager_ && DestinationTexture().texture() == &texture_tag_)
+      DestinationTexture().set_texture(nullptr);
     manager_.reset();
     ImGui::DestroyContext(context_);
   }
@@ -450,6 +465,24 @@ class TilePaintingManagerGestureTest : public ::testing::Test {
   }
 
   ImVec2 Outside() const { return At(-60, 112); }
+
+  // The fixture owns these non-const model and preview objects. Give page
+  // zero its own 128px atlas, distinct from the 80px pinned atlas.
+  void BindDestinationGraphics() {
+    auto* map = overworld_->mutable_overworld_map(0);
+    auto& pixels =
+        const_cast<std::vector<uint8_t>&>(map->current_tile16_blockset());
+    pixels.resize(128 * 16);
+    for (int y = 0; y < 16; ++y)
+      for (int x = 0; x < 128; ++x)
+        pixels[y * 128 + x] = x / 16;
+    *map->mutable_current_palette() =
+        gfx::SnesPalette(std::vector<uint16_t>{0, 1, 2, 3, 4, 5, 6, 7});
+  }
+  int texture_tag_ = 0;
+  gfx::Bitmap& DestinationTexture() {
+    return const_cast<gfx::Bitmap&>(manager_->map_brush_preview(0));
+  }
 
   void InitializeMapBitmap(int map) {
     (*maps_)[map].Create(512, 512, 8, initial_pixels_);
@@ -614,8 +647,12 @@ class TilePaintingManagerGestureTest : public ::testing::Test {
   int current_world_ = 0;
   EditingMode current_mode_ = EditingMode::DRAW_TILE;
   int finalize_count_ = 0;
+  int cancel_count_ = 0;
   int refresh_count_ = 0;
   bool suspend_canvas_gestures_ = false;
+  bool event_edit_ = false;
+  bool event_preview_ = false;
+  int event_writes_ = 0;
   std::unique_ptr<core::LyraTerrainDocument> project_document_;
   std::vector<core::LyraTerrainStroke> project_strokes_;
   int project_paint_calls_ = 0;
@@ -2739,6 +2776,500 @@ TilePaintingManager::VerifiedVerdict MakeVerdict(bool allowed,
 }  // namespace
 
 TEST_F(TilePaintingManagerGestureTest,
+       EventEditConsumesPasteWithoutTerrainWrites) {
+  const TileBrush raw{1, 1, {2}};
+  const TileBrush checked{2, 1, {3, 4}};
+  const auto mouse = At(36, 36);
+  event_preview_ = event_edit_ = true;
+  auto expect_denied = [&](const TileBrush& brush) {
+    toasts_.clear();
+    ASSERT_TRUE(PasteAt(mouse, brush).ok());
+    ExpectUnchanged();
+    EXPECT_EQ(event_writes_, 0);
+    EXPECT_EQ(project_paint_calls_, 0);
+    ASSERT_EQ(toasts_.size(), 1u);
+    EXPECT_NE(toasts_[0].first.find("event editing"), std::string::npos);
+    EXPECT_EQ(toasts_[0].second, ToastType::kInfo);
+  };
+  expect_denied(raw);
+  manager_->SetVerifiedBrush(
+      checked, [](int, TilePaintingManager::TilePosition, const TileBrush&, int,
+                  int, bool) { return MakeVerdict(true, 1); });
+  for (auto layout : {OverworldCanvasLayoutMode::kSingleWorld,
+                      OverworldCanvasLayoutMode::kUnified}) {
+    layout_mode_ = layout;
+    expect_denied(raw);
+    expect_denied(checked);
+    EXPECT_TRUE(manager_->verified_brush_active());
+  }
+
+  // Showing the event preview alone must still allow a separate raw paste.
+  event_edit_ = false;
+  toasts_.clear();
+  ASSERT_TRUE(PasteAt(mouse, raw).ok());
+  EXPECT_TRUE(toasts_.empty());
+  EXPECT_EQ(overworld_->GetMapTiles(0)[2][2], 2);
+  EXPECT_EQ(undo_points_.size(), 1u);
+  EXPECT_EQ(finalize_count_, 1);
+  EXPECT_EQ(event_writes_, 0);
+}
+
+TEST_F(TilePaintingManagerGestureTest,
+       DestinationCancelThenRetryCommitsOnlyTheReleasedStamp) {
+  BindDestinationGraphics();
+  DestinationTexture().set_texture(&texture_tag_);
+  current_mode_ = EditingMode::DRAW_TILE;
+  manager_->SetVerifiedBrush(
+      TileBrush{1, 1, {1}},
+      [](int, TilePaintingManager::TilePosition, const TileBrush&, int, int,
+         bool) {
+        auto v = MakeVerdict(true, 11);
+        v.variant = TilePaintingManager::DestinationBrush{
+            TileBrush{3, 1, {3, -1, 4}}, 8, 3, 0, 0};
+        return v;
+      },
+      true);
+  const auto first = At(36, 36);
+  const auto second = At(100, 84);
+  const auto& tiles = overworld_->GetMapTiles(0);
+  int selections = 0;
+  select_map_hook_ = [&](int id) {
+    EXPECT_EQ(id, 0);
+    EXPECT_EQ(finalize_count_, 1);
+    ++selections;
+  };
+  for (bool right : {false, true}) {
+    // A clean document stays clean on cancel. Prior edits stay dirty.
+    rom_.set_dirty(right);
+    Frame(first);
+    if (gfx::Arena::Get().HasPendingTextureCommand(
+            gfx::Arena::TextureCommandType::UPDATE, &DestinationTexture())) {
+      gfx::Arena::Get().ClearTextureQueue();
+      Frame(first);
+    }
+    Frame(first, true);
+    ASSERT_EQ(tiles[2][2], 3);
+    ASSERT_EQ(tiles[3][2], 0);
+    ASSERT_EQ(tiles[4][2], 4);
+    EXPECT_EQ(finalize_count_, 0);
+    if (!right)
+      ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+    Frame(first, true, right);
+    if (!right)
+      ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+    Frame(second, true, right);
+    Frame(second);
+    EXPECT_EQ(tiles[2][2], 0);
+    EXPECT_EQ(tiles[4][2], 0);
+    EXPECT_EQ(tiles[6][5], 0);
+    EXPECT_EQ(rom_.dirty(), right);
+    EXPECT_EQ(selections, 0);
+    EXPECT_EQ(finalize_count_, 0);
+    EXPECT_TRUE(manager_->destination_brush_active());
+  }
+  EXPECT_EQ(cancel_count_, 2);
+  // The map preview is provisional until the original release. Opening
+  // Plan Art, hiding the pane or changing tools cannot commit it.
+  for (int interruption = 0; interruption < 3; ++interruption) {
+    SCOPED_TRACE(interruption);
+    rom_.set_dirty(false);
+    Frame(first);
+    Frame(first, true);
+    ASSERT_EQ(tiles[2][2], 3);
+    if (interruption == 0) {
+      suspend_canvas_gestures_ = true;
+      Frame(first, true);
+      suspend_canvas_gestures_ = false;
+    } else if (interruption == 1) {
+      ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+      ImGui::NewFrame();
+      ImGui::Render();
+    } else {
+      current_mode_ = EditingMode::FILL_TILE;
+    }
+    Frame(first);
+    current_mode_ = EditingMode::DRAW_TILE;
+    EXPECT_EQ(tiles[2][2], 0);
+    EXPECT_EQ(tiles[3][2], 0);
+    EXPECT_EQ(tiles[4][2], 0);
+    EXPECT_FALSE(rom_.dirty());
+    EXPECT_EQ(finalize_count_, 0);
+    EXPECT_EQ(selections, 0);
+    EXPECT_EQ(cancel_count_, 3 + interruption);
+    EXPECT_TRUE(manager_->destination_brush_active());
+  }
+  rom_.set_dirty(false);
+  Frame(second);
+  Frame(second, true);
+  Frame(first, true);
+  EXPECT_EQ(finalize_count_, 0);
+  Frame(first);
+  Frame(first);
+  EXPECT_EQ(tiles[6][5], 3);
+  EXPECT_EQ(tiles[7][5], 0);
+  EXPECT_EQ(tiles[8][5], 4);
+  EXPECT_EQ(tiles[2][2], 0);
+  EXPECT_EQ(finalize_count_, 1);
+  EXPECT_EQ(selections, 1);
+  EXPECT_EQ(cancel_count_, 5);
+  EXPECT_TRUE(rom_.dirty());
+}
+
+TEST_F(TilePaintingManagerGestureTest,
+       DestinationPreservesNewerCellsOnRelease) {
+  BindDestinationGraphics();
+  DestinationTexture().set_texture(&texture_tag_);
+  current_mode_ = EditingMode::DRAW_TILE;
+  const auto arm = [&] {
+    manager_->SetVerifiedBrush(
+        TileBrush{1, 1, {1}},
+        [](int, TilePaintingManager::TilePosition, const TileBrush&, int, int,
+           bool) {
+          auto v = MakeVerdict(true, 11);
+          v.variant = TilePaintingManager::DestinationBrush{
+              TileBrush{3, 1, {3, -1, 4}}, 8, 3, 0, 0};
+          return v;
+        },
+        true);
+  };
+  auto& tiles = overworld_->GetMapTiles(0);
+  const auto at = At(36, 36);
+  for (int scenario = 0; scenario < 5; ++scenario) {
+    SCOPED_TRACE(scenario);
+    arm();
+    tiles[2][2] = 0;
+    tiles[3][2] = 0;
+    tiles[4][2] = scenario == 1 ? 4 : 0;
+    rom_.set_dirty(false);
+    Frame(at);
+    gfx::Arena::Get().ClearTextureQueue();
+    Frame(at);
+    undo_points_.clear();
+    Frame(at, true);
+    ASSERT_EQ(tiles[2][2], 3);
+    EXPECT_EQ(undo_points_.size(), scenario == 1 ? 1u : 2u);
+    ASSERT_EQ(tiles[4][2], 4);
+    if (scenario == 3) {
+      EXPECT_FALSE(manager_->PlaceBrushAt(TileBrush{1, 1, {1}}, 8, 8).ok());
+      EXPECT_FALSE(manager_->PasteBrush(TileBrush{1, 1, {1}}).ok());
+    }
+    ASSERT_EQ(tiles[8][8], 0);
+    if (scenario == 3) {
+      manager_->ClearSelectionBrush();
+    } else {
+      // A change inside the transparent hole is independent of the stamp.
+      tiles[scenario == 4 ? 3 : 4][2] = 2;
+      rom_.set_dirty(true);
+      if (scenario == 2)
+        manager_->CancelActiveGesture();
+    }
+    Frame(at);
+    EXPECT_EQ(tiles[2][2], scenario == 4 ? 3 : 0);
+    EXPECT_EQ(tiles[3][2], scenario == 4 ? 2 : 0);
+    EXPECT_EQ(tiles[4][2], scenario == 4 ? 4 : scenario == 3 ? 0 : 2);
+    EXPECT_EQ(rom_.dirty(), scenario != 3);
+    EXPECT_EQ(finalize_count_, scenario == 4 ? 1 : 0);
+    EXPECT_EQ(cancel_count_, std::min(scenario + 1, 4));
+    EXPECT_EQ(selected_maps_.size(), scenario == 4 ? 1u : 0u);
+  }
+  // Two consecutive releases remain separate actions. The first stamp
+  // has a hole. The second has a matching cell that belongs to the painter.
+  UndoManager history;
+  const auto remember = [&] {
+    std::vector<OverworldTileChange> changes;
+    for (const auto& [map, world, x, y, old] : undo_points_) {
+      ASSERT_EQ(map, 0);
+      ASSERT_EQ(world, 0);
+      changes.push_back({x, y, old, tiles[x][y]});
+    }
+    history.Push(std::make_unique<OverworldTilePaintAction>(
+        0, 0, std::move(changes), overworld_.get(), std::function<void()>{},
+        std::function<void(int)>{}, false));
+    undo_points_.clear();
+  };
+  ASSERT_EQ(undo_points_.size(), 2u);
+  ASSERT_NO_FATAL_FAILURE(remember());
+  tiles[8][5] = 4;
+  const auto next = At(100, 84);
+  Frame(next);
+  gfx::Arena::Get().ClearTextureQueue();
+  Frame(next);
+  Frame(next, true);
+  Frame(next);
+  ASSERT_EQ(finalize_count_, 2);
+  ASSERT_EQ(undo_points_.size(), 1u);
+  ASSERT_EQ(tiles[6][5], 3);
+  ASSERT_NO_FATAL_FAILURE(remember());
+  tiles[8][5] = 2;
+  auto both = tiles;
+  auto first = both;
+  first[6][5] = 0;
+  auto neither = first;
+  neither[2][2] = neither[4][2] = 0;
+  ASSERT_TRUE(history.Undo().ok());
+  EXPECT_EQ(tiles, first);
+  ASSERT_TRUE(history.Undo().ok());
+  EXPECT_EQ(tiles, neither);
+  EXPECT_FALSE(history.CanUndo());
+  ASSERT_TRUE(history.Redo().ok());
+  EXPECT_EQ(tiles, first);
+  ASSERT_TRUE(history.Redo().ok());
+  EXPECT_EQ(tiles, both);
+  EXPECT_FALSE(history.CanRedo());
+}
+
+TEST_F(TilePaintingManagerGestureTest,
+       DestinationRequiresPreviewInReceivingPane) {
+  const TileBrush seed{1, 1, {1}};
+  manager_->SetVerifiedBrush(
+      seed,
+      [](int, TilePaintingManager::TilePosition, const TileBrush&, int, int,
+         bool) {
+        auto v = MakeVerdict(true, 11);
+        v.variant = TilePaintingManager::DestinationBrush{TileBrush{1, 1, {3}},
+                                                          8, 3, 0, 0};
+        return v;
+      },
+      true);
+  gui::Canvas other;
+  other.Init("destination_second_canvas", ImVec2(512, 512));
+  const auto denied = [&] {
+    return manager_->VerifiedPasteDenialForTest(0, seed, {2, 2}, 1, 1);
+  };
+  manager_->RecordVerifiedPreviewForTest(0, {2, 2});
+  EXPECT_FALSE(denied().has_value());
+  manager_->SetTargetContext(&other, &current_world_, &current_map_, false);
+  EXPECT_TRUE(denied().has_value());
+  manager_->RecordVerifiedPreviewForTest(0, {2, 2});
+  EXPECT_FALSE(denied().has_value());
+  manager_->SetTargetContext(&canvas_, &current_world_, &current_map_, false);
+  EXPECT_TRUE(denied().has_value());
+  EXPECT_TRUE(manager_->destination_brush_active());
+  EXPECT_EQ(finalize_count_, 0);
+  EXPECT_TRUE(undo_points_.empty());
+}
+
+TEST_F(TilePaintingManagerGestureTest,
+       DestinationNeedsHoverAfterTransformOrHiddenFrame) {
+  current_mode_ = EditingMode::DRAW_TILE;
+  const TileBrush seed{1, 1, {1}};
+  manager_->SetVerifiedBrush(
+      seed,
+      [](int, TilePaintingManager::TilePosition, const TileBrush&, int, int,
+         bool) {
+        auto v = MakeVerdict(true, 11);
+        v.variant = TilePaintingManager::DestinationBrush{TileBrush{1, 1, {3}},
+                                                          8, 3, 0, 0};
+        return v;
+      },
+      true);
+  const auto denied = [&] {
+    return manager_->VerifiedPasteDenialForTest(0, seed, {2, 2}, 1, 1);
+  };
+  const auto hover = [&] {
+    manager_->RecordVerifiedPreviewForTest(0, {2, 2});
+    EXPECT_FALSE(denied().has_value());
+  };
+  hover();
+  canvas_.set_scrolling(ImVec2(-3, -5));
+  EXPECT_TRUE(denied().has_value());
+  hover();
+  canvas_.set_global_scale(2.0f);
+  EXPECT_TRUE(denied().has_value());
+  hover();
+  // The canvas is absent for a frame. No mouse-leave event is available.
+  for (int i = 0; i < 2; ++i) {
+    ImGui::NewFrame();
+    EXPECT_EQ(denied().has_value(), i == 1);
+    ImGui::Render();
+  }
+  hover();
+  EXPECT_TRUE(undo_points_.empty());
+  EXPECT_EQ(finalize_count_, 0);
+}
+
+TEST_F(TilePaintingManagerGestureTest,
+       DestinationSparseStampNeedsVisiblePaint) {
+  BindDestinationGraphics();
+  current_mode_ = EditingMode::DRAW_TILE;
+  manager_->SetVerifiedBrush(
+      TileBrush{1, 1, {1}},
+      [](int, TilePaintingManager::TilePosition, const TileBrush&, int, int,
+         bool) {
+        auto v = MakeVerdict(true, 11);
+        v.variant = TilePaintingManager::DestinationBrush{
+            TileBrush{6, 1, {-1, -1, -1, -1, -1, 4}}, 8, 3, 0, 0};
+        return v;
+      },
+      true);
+  host_size_.x = 152;
+  const auto cursor = At(100, 36);
+  const auto& tiles = overworld_->GetMapTiles(0);
+  Frame(cursor);
+  ASSERT_TRUE(DestinationTexture().is_active());
+  DestinationTexture().set_texture(&texture_tag_);
+  gfx::Arena::Get().ClearTextureQueue();
+  Frame(cursor, false, false, [&] {
+    EXPECT_TRUE(canvas_.IsMouseHovering());
+    EXPECT_LE(canvas_.draw_list()->GetClipRectMax().x, At(176, 36).x);
+  });
+  EXPECT_EQ(manager_->verified_last_headline(),
+            "Move the painted tiles into view");
+  Frame(cursor, true);
+  Frame(cursor);
+  EXPECT_EQ(tiles[11][2], 0);
+  EXPECT_EQ(finalize_count_, 0);
+  EXPECT_TRUE(undo_points_.empty());
+
+  // A pane can shrink on the click frame. Its logical canvas stays 256.
+  host_size_.x = 400;
+  Frame(cursor);
+  Frame(cursor);
+  host_size_.x = 152;
+  Frame(cursor, true);
+  Frame(cursor);
+  EXPECT_EQ(tiles[11][2], 0);
+  EXPECT_EQ(finalize_count_, 0);
+  EXPECT_TRUE(undo_points_.empty());
+
+  host_size_.x = 400;
+  Frame(cursor);
+  Frame(cursor);
+  Frame(cursor, true);
+  Frame(cursor);
+  EXPECT_EQ(tiles[6][2], 0);
+  EXPECT_EQ(tiles[11][2], 4);
+  EXPECT_EQ(finalize_count_, 1);
+}
+
+TEST_F(TilePaintingManagerGestureTest,
+       DestinationUsesExactPreviewNotSeedBrush) {
+  current_mode_ = EditingMode::DRAW_TILE;
+  TileBrush destination{3, 1, {3, -1, 4}};
+  bool bound = true;
+  manager_->SetVerifiedBrush(
+      TileBrush{1, 1, {1}},
+      [&](int, TilePaintingManager::TilePosition, const TileBrush&, int, int,
+          bool) {
+        auto v = MakeVerdict(bound, 11);
+        if (bound)
+          v.variant =
+              TilePaintingManager::DestinationBrush{destination, 8, 3, 0, 0};
+        return v;
+      },
+      true);
+  const auto first = At(2 * 16 + 4, 2 * 16 + 4);
+  const auto second = At(6 * 16 + 4, 5 * 16 + 4);
+  const auto& tiles = overworld_->GetMapTiles(0);
+  // Neither the selected atlas nor an upload still in the queue is proof.
+  Frame(first);
+  Frame(first, true);
+  Frame(first);
+  EXPECT_EQ(tiles[2][2], 0);
+  EXPECT_EQ(finalize_count_, 0);
+  BindDestinationGraphics();
+  Frame(first);
+  ASSERT_TRUE(DestinationTexture().is_active());
+  ASSERT_EQ(DestinationTexture().texture(), nullptr);
+  EXPECT_EQ(DestinationTexture().vector()[0], 3);
+  EXPECT_EQ(DestinationTexture().vector()[32], 4);
+  Frame(first, true);
+  Frame(first);
+  EXPECT_EQ(tiles[2][2], 0);
+  EXPECT_EQ(finalize_count_, 0);
+  DestinationTexture().set_texture(&texture_tag_);
+  gfx::Arena::Get().ClearTextureQueue();
+  Frame(first);
+  auto& color =
+      (*overworld_->mutable_overworld_map(0)->mutable_current_palette())[3];
+  const bool transparent = color.is_transparent();
+  color.set_transparent(!transparent);
+  Frame(first, true);
+  Frame(first);
+  EXPECT_EQ(tiles[2][2], 0);
+  EXPECT_EQ(finalize_count_, 0);
+  EXPECT_EQ(DestinationTexture().palette()[3].is_transparent(), !transparent);
+  EXPECT_TRUE(gfx::Arena::Get().HasPendingTextureCommand(
+      gfx::Arena::TextureCommandType::UPDATE, &DestinationTexture()));
+  Frame(first, true);
+  Frame(first);
+  EXPECT_EQ(finalize_count_, 0);
+  color.set_transparent(transparent);
+  Frame(first);
+  gfx::Arena::Get().ClearTextureQueue();
+  Frame(first);
+  // Last pixel of the far tile changes without a new variant or palette.
+  auto& atlas = const_cast<std::vector<uint8_t>&>(
+      overworld_->mutable_overworld_map(0)->current_tile16_blockset());
+  constexpr size_t last = 15 * 128 + 4 * 16 + 15;
+  ASSERT_EQ(atlas.at(last), 4);
+  atlas[last] = 7;
+  Frame(first, true);
+  Frame(first);
+  EXPECT_EQ(tiles[2][2], 0);
+  EXPECT_EQ(tiles[4][2], 0);
+  EXPECT_EQ(finalize_count_, 0);
+  EXPECT_EQ(DestinationTexture().vector().at(15 * 512 + 47), 7);
+  gfx::Arena::Get().ClearTextureQueue();
+  Frame(first);
+  // A new renderer handle has not been seen under this cursor yet,
+  // even when every CPU pixel, palette entry and generation still matches.
+  int replacement = 0;
+  const auto generation = DestinationTexture().generation();
+  DestinationTexture().set_texture(&replacement);
+  EXPECT_EQ(DestinationTexture().generation(), generation);
+  Frame(first, true);
+  DestinationTexture().set_texture(&texture_tag_);
+  EXPECT_EQ(tiles[2][2], 0);
+  EXPECT_EQ(tiles[4][2], 0);
+  EXPECT_NE(manager_->verified_last_denial().find("graphics changed"),
+            std::string::npos);
+  Frame(first);
+  EXPECT_EQ(finalize_count_, 0);
+  EXPECT_FALSE(manager_->verified_last_denial().empty());
+  gfx::Arena::Get().ClearTextureQueue();
+  Frame(first);
+  EXPECT_TRUE(manager_->verified_last_denial().empty());
+  EXPECT_EQ(manager_->verified_last_headline(), "Verified");
+  Frame(Outside());
+  EXPECT_TRUE(manager_->verified_last_headline().empty());
+  Frame(first);
+  EXPECT_EQ(manager_->verified_last_headline(), "Verified");
+  EXPECT_EQ(finalize_count_, 0);
+  // An unrelated tile in the same atlas must not invalidate the stamp.
+  atlas[0] = 5;
+  Frame(first, true);
+  Frame(first, false);
+  EXPECT_EQ(tiles[2][2], 3);
+  EXPECT_EQ(tiles[3][2], 0);
+  EXPECT_EQ(tiles[4][2], 4);
+  EXPECT_EQ(finalize_count_, 1);
+  Frame(second);
+  destination = TileBrush{1, 2, {4, 3}};
+  // Deliberately keep the evaluator fingerprint identical.
+  Frame(second, true);
+  Frame(second, false);
+  EXPECT_EQ(tiles[6][5], 0);
+  EXPECT_EQ(finalize_count_, 1);
+  gfx::Arena::Get().ClearTextureQueue();
+  Frame(second);
+  Frame(second, true);
+  Frame(second, false);
+  EXPECT_EQ(tiles[6][5], 4);
+  EXPECT_EQ(tiles[6][6], 3);
+  EXPECT_EQ(finalize_count_, 2);
+  bound = false;
+  Frame(first);
+  Frame(first, true);
+  Frame(first, false);
+  EXPECT_EQ(tiles[2][2], 3);
+  EXPECT_EQ(finalize_count_, 2);
+  manager_->SetSelectionBrush(TileBrush{1, 1, {1}});
+  EXPECT_FALSE(manager_->destination_brush_active());
+  EXPECT_FALSE(manager_->verified_brush_active());
+}
+
+TEST_F(TilePaintingManagerGestureTest,
        VerifiedPlacementRejectsStaleSecondClickThenRetries) {
   current_mode_ = EditingMode::DRAW_TILE;
   uint64_t revision = 1;
@@ -2776,6 +3307,44 @@ TEST_F(TilePaintingManagerGestureTest,
   EXPECT_EQ(tiles[3][2], 4);
   EXPECT_EQ(undo_points_.size(), 4u);
   EXPECT_EQ(finalize_count_, 2);
+}
+
+TEST_F(TilePaintingManagerGestureTest, IdenticalManualSampleReplacesStamp) {
+  manager_->SetSelectionBrush(TileBrush{2, 2, {1, 2, 3, 4}});
+  const auto stamp = manager_->selection_id();
+  ASSERT_NE(stamp, 0u);
+  SelectFourTileBrush();
+  const auto sample = manager_->selection_id();
+  ASSERT_NE(sample, 0u);
+  EXPECT_NE(sample, stamp);
+  gui::Canvas other;
+  other.Init("second_canvas", ImVec2(512, 512));
+  manager_->SetTargetContext(&other, &current_world_, &current_map_);
+  EXPECT_EQ(manager_->selection_id(), sample);
+  ExpectBrush(2, 2, {1, 2, 3, 4});
+  manager_->SetTargetContext(&canvas_, &current_world_, &current_map_);
+  EXPECT_EQ(manager_->selection_id(), sample);
+  manager_->ClearSelectionBrush();
+  EXPECT_EQ(manager_->selection_id(), 0u);
+  ExpectUnchanged();
+}
+
+TEST_F(TilePaintingManagerTest, ReloadingIdenticalStampGetsFreshIdentity) {
+  const TileBrush stamp{2, 1, {3, 4}};
+  manager_->SetSelectionBrush(stamp);
+  const auto first = manager_->selection_id();
+  ASSERT_NE(first, 0u);
+  manager_->SetSelectionBrush(stamp);
+  const auto second = manager_->selection_id();
+  ASSERT_NE(second, 0u);
+  EXPECT_NE(second, first);
+  manager_ = std::make_unique<TilePaintingManager>(deps_, callbacks_);
+  EXPECT_EQ(manager_->selection_id(), 0u);
+  manager_->SetSelectionBrush(stamp);
+  EXPECT_NE(manager_->selection_id(), first);
+  EXPECT_NE(manager_->selection_id(), second);
+  manager_->SetSelectionBrush(TileBrush{});
+  EXPECT_EQ(manager_->selection_id(), 0u);
 }
 
 TEST_F(TilePaintingManagerGestureTest, SampleRectDisarmsVerifiedFormation) {

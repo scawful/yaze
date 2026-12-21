@@ -1,10 +1,15 @@
 #include "app/editor/dungeon/inspectors/minecart_ride_inspector.h"
+#include "app/editor/dungeon/inspectors/minecart_return_preview.h"
+#include "app/editor/dungeon/inspectors/minecart_return_source.h"
+#include "zelda3/dungeon/minecart_junction.h"
+#include "zelda3/dungeon/minecart_switch_channel.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <set>
@@ -15,13 +20,22 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
+#include "app/editor/dungeon/dungeon_room_store.h"
+#include "app/editor/dungeon/inspectors/minecart_leg_choice.h"
+#include "app/editor/dungeon/inspectors/minecart_ore_wagon.h"
+#include "app/editor/dungeon/inspectors/minecart_recall_check.h"
+#include "app/editor/dungeon/inspectors/minecart_rubble_preview.h"
+#include "app/editor/dungeon/inspectors/minecart_stop_placement.h"
 #include "app/editor/dungeon/ui/minecart/minecart_node_tool.h"
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 #include "app/editor/dungeon/workspace/dungeon_workbench_inspector_helpers.h"
+#include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "core/source_artifact_publisher.h"
 #include "imgui/imgui.h"
+#include "zelda3/dungeon/minecart_edit_ops.h"
 #include "zelda3/dungeon/minecart_object_semantics.h"
 
 namespace yaze::editor {
@@ -54,12 +68,14 @@ uint64_t ComputeRoomSetSignature(DungeonRoomStore* rooms, int focus_room_id,
     return sig;
   }
   // Include all already-loaded rooms so cross-room changes invalidate cache.
-  for (int room_id = 0; room_id < 0x150; ++room_id) {
+  for (int room_id = 0; room_id < static_cast<int>(rooms->size()); ++room_id) {
     const auto* r = rooms->GetIfMaterialized(room_id);
     if (!r) {
       continue;
     }
     mix(static_cast<uint64_t>(room_id));
+    mix(r->IsLoaded() ? 1 : 0);
+    mix(r->AreSpritesLoaded() || r->sprites_dirty() ? 1 : 0);
     mix(r->GetSprites().size());
     mix(r->GetTileObjects().size());
     for (const auto& s : r->GetSprites()) {
@@ -173,6 +189,79 @@ void FocusRideTile(DungeonCanvasViewer& viewer, int room_id, int tile_x,
   }
 }
 
+bool HasKnownRecallSource(const project::YazeProject& project) {
+  if (project.code_folder.empty())
+    return false;
+  const auto source =
+      std::filesystem::path(project.GetAbsolutePath(project.code_folder)) /
+      "Dungeons/d6_cart_circuit.asm";
+  // Cache only source identity. Placement and collision follow the current
+  // room model, including uncommitted edits, on every frame.
+  struct Stamp {
+    std::filesystem::path path;
+    std::filesystem::file_time_type time;
+    bool known = false;
+  };
+  static thread_local Stamp stamp;
+  std::error_code error;
+  const auto time = std::filesystem::last_write_time(source, error);
+  if (error) {
+    stamp = {};
+    return false;
+  }
+  if (source != stamp.path || time != stamp.time) {
+    const auto sha = core::ComputeSourceArtifactFileSha256(source);
+    if (!sha.ok()) {
+      stamp = {};
+      return false;
+    }
+    stamp = {source, time, *sha == minecart_recall::kCircuitSha};
+  }
+  return stamp.known;
+}
+
+void DrawRecallReview(DungeonCanvasViewer& viewer,
+                      const zelda3::MinecartRoomRouteView& room) {
+  if (room.room_id != 0xd7 && room.room_id != 0xd8)
+    return;
+  const auto* project = viewer.project();
+  if (!project || !project->IsOracleCompatible())
+    return;
+  if (!HasKnownRecallSource(*project)) {
+    ImGui::TextDisabled("Recall post rules unavailable.");
+    return;
+  }
+  const auto* rooms = viewer.rooms();
+  const auto* current = rooms ? rooms->GetIfLoaded(room.room_id) : nullptr;
+  if (current && minecart_recall::MissingRecallTag(*current)) {
+    ImGui::TextWrapped(
+        "Recall posts need room tag $39. Check the tags in Room properties.");
+  }
+  for (const auto& post : minecart_recall::kPosts) {
+    if (post.room != room.room_id)
+      continue;
+    const auto check = minecart_recall::Inspect(room, post);
+    if (!check.needs_review())
+      continue;
+    ImGui::PushID(post.x);
+    ImGui::TextWrapped("Check recall for route %d after the Veteran rescue.",
+                       post.route);
+    if (!check.matching_cart)
+      ImGui::TextWrapped("No cart for this route is placed in this room.");
+    if (!check.matching_stop)
+      ImGui::TextWrapped("The destination needs a stop going %s.",
+                         zelda3::MinecartDirName(post.departure));
+    if (!check.solid_post_override)
+      ImGui::TextWrapped("Check the four solid tiles under the post.");
+    if (ImGui::SmallButton("Show post"))
+      FocusRideTile(viewer, post.room, post.x, post.y);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Show destination"))
+      FocusRideTile(viewer, post.room, post.dock_x, post.dock_y);
+    ImGui::PopID();
+  }
+}
+
 bool IsInspectorTrackObject(const zelda3::RoomObject& obj) {
   const int sub = obj.size_ & 0x1F;
   return zelda3::IsMinecartTrackVisualObject(obj.id_, sub);
@@ -186,11 +275,11 @@ bool IsInspectorRubbleObject(const zelda3::RoomObject& obj) {
 const char* OutcomeFriendlyText(zelda3::MinecartRideOutcome outcome) {
   switch (outcome) {
     case zelda3::MinecartRideOutcome::kReachedDock:
-      return "Reached partner stop";
+      return "Reached a rail stop";
     case zelda3::MinecartRideOutcome::kBlockedByRubble:
       return "Stopped at loose rubble";
     case zelda3::MinecartRideOutcome::kBlockedByCart:
-      return "Stopped by another parked cart";
+      return "Possible cart collision";
     case zelda3::MinecartRideOutcome::kBlockedByDecorativeArt:
       return "Blocked by decorative room object";
     case zelda3::MinecartRideOutcome::kWrongFacingStop:
@@ -212,6 +301,7 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
                       const char* label) {
   auto& state = viewer.minecart_ride_state();
   bool refresh = false;
+  const auto previous_mask = state.preview_switch_mask;
 
   // Switch previews affecting this network.
   if (!network.channels.empty()) {
@@ -229,7 +319,7 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
           ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x) {
         ImGui::SameLine();
       }
-      if (ImGui::Checkbox(tag.c_str(), &on)) {
+      if (gui::AutoCheckbox(tag.c_str(), &on)) {
         if (on) {
           state.preview_switch_mask |= (1u << ch_id);
         } else {
@@ -244,17 +334,26 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
   // The original test button always restarts at the selected dock.
   if (state.active_trace && state.active_trace->blocking_rubble) {
     const auto& rb = *state.active_trace->blocking_rubble;
-    if (ImGui::Button("Step: Clear next rubble")) {
+    if (gui::AutoButton("Step: Clear next rubble")) {
       state.preview_rubble_states[{rb.room_id, rb.object_index}] =
           zelda3::RubbleSimState::kCleared;
       refresh = true;
     }
   }
-  if (!state.preview_rubble_states.empty() && ImGui::Button("Reset rubble")) {
-    state.preview_rubble_states.clear();
-    refresh = true;
+  if (!state.preview_rubble_states.empty()) {
+    int cleared = 0;
+    for (const auto& entry : state.preview_rubble_states) {
+      if (entry.second == zelda3::RubbleSimState::kCleared)
+        ++cleared;
+    }
+    ImGui::TextDisabled("Cleared in preview: %d", cleared);
+    if (gui::AutoButton("Reset rubble")) {
+      state.preview_rubble_states.clear();
+      refresh = true;
+    }
   }
   const bool restart = workbench::DrawActionButton(label, ImVec2(-1, 0));
+  gui::AutoRegisterLastItem("button", label);
   if (restart || refresh) {
     zelda3::MinecartRideTraceOptions opts;
     if (!restart && state.active_trace && !state.active_trace->steps.empty()) {
@@ -264,6 +363,8 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
       opts.start_tile_y = first.tile_y;
       opts.start_dir = first.dir;
       opts.start_floor = first.floor;
+      if (previous_mask == state.preview_switch_mask)
+        KeepRideTurn(*state.active_trace, opts);
     } else {
       opts.start_room_id = start_room_id;
       opts.start_tile_x = start_x;
@@ -289,17 +390,25 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
       if (step.rail_tile != 0xB6 &&
           (step.rail_tile < 0xBB || step.rail_tile > 0xBE))
         continue;
-      const auto ports = zelda3::MinecartCollisionTileDirMask(step.rail_tile);
+      const auto automatic =
+          zelda3::MinecartJunctionDefault(step.rail_tile, step.dir);
+      const auto selected = RideExit(tr, &step - tr.steps.data());
       for (uint8_t dir : {zelda3::kMinecartDirNorth, zelda3::kMinecartDirSouth,
                           zelda3::kMinecartDirWest, zelda3::kMinecartDirEast}) {
-        if (!(ports & dir) || dir == step.dir ||
-            dir == zelda3::OppositeMinecartDir(step.dir))
+        if (!RideHasExit(step, dir))
           continue;
         gui::IdScope id(static_cast<int>(&step - tr.steps.data()));
+        if (dir == selected) {
+          ImGui::TextDisabled("Following %s at %03X (%d,%d)",
+                              zelda3::MinecartDirName(dir), step.room_id,
+                              step.tile_x, step.tile_y);
+          continue;
+        }
         const auto turn = absl::StrFormat(
-            "Try %s at %03X (%d,%d)", zelda3::MinecartDirName(dir),
-            step.room_id, step.tile_x, step.tile_y);
-        if (ImGui::SmallButton(turn.c_str())) {
+            "%s %s at %03X (%d,%d)", dir == automatic ? "Default" : "Try",
+            zelda3::MinecartDirName(dir), step.room_id, step.tile_x,
+            step.tile_y);
+        if (gui::AutoSmallButton(turn.c_str())) {
           const auto& first = tr.steps.front();
           zelda3::MinecartRideTraceOptions choice;
           choice.start_room_id = first.room_id;
@@ -320,17 +429,15 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
       }
     }
     if (tr.outcome == zelda3::MinecartRideOutcome::kReachedDock) {
-      const auto* destination = network.FindRoom(tr.end_room_id);
-      const bool placed =
-          destination &&
-          std::any_of(destination->docks.begin(), destination->docks.end(),
-                      [route_id](const auto& dock) {
-                        return dock.route_id == route_id;
-                      });
+      if (IsOreWagonBerth(
+              viewer.project() && viewer.project()->IsOracleCompatible(),
+              start_room_id, route_id)) {
+        ImGui::TextWrapped("The empty wagon returns to its berth on reload.");
+        return;
+      }
       ImGui::TextWrapped("%s Re-entry is unverified.",
-                         placed ? "Same route placed in this room."
-                                : "No matching cart placed in this room.");
-      if (ImGui::Button("Preview return from this stop")) {
+                         MinecartStopPlacementText(network, route_id, tr));
+      if (gui::AutoButton("Preview return from this stop")) {
         zelda3::MinecartRideTraceOptions back;
         back.start_room_id = tr.end_room_id;
         back.start_tile_x = tr.end_tile_x;
@@ -342,6 +449,14 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
         state.active_trace = zelda3::TraceMinecartRide(network, back);
         return;
       }
+      const auto* project = viewer.project();
+      const char* hint = project && project->IsOracleCompatible()
+                             ? MinecartYardReturnHint(network, route_id, tr)
+                             : nullptr;
+      if (hint)
+        ImGui::TextWrapped("%s", hint);
+      else if ((tr.end_tile_x | tr.end_tile_y) & 1)
+        ImGui::TextWrapped("This stop lies between 16px cart positions.");
     }
     if (tr.blocking_rubble) {
       const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
@@ -351,6 +466,10 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
           tr.blocking_rubble->tile_y,
           tr.blocking_rubble->is_registered_rubble ? "registered"
                                                    : "OVER 16 SLOTS");
+      if (const auto* hint = GoronRubbleReturnHint(
+              viewer.project() && viewer.project()->IsOracleCompatible(),
+              route_id, network, tr))
+        ImGui::TextWrapped("%s", hint);
     }
     for (size_t i = 0; i < tr.issues.size(); ++i) {
       const auto& issue = tr.issues[i];
@@ -366,6 +485,28 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
   }
 }
 
+bool CheckArmedReturn(DungeonCanvasViewer& viewer, const zelda3::Room* room,
+                      std::span<const MinecartTrack> tracks) {
+  auto& state = viewer.minecart_ride_state();
+  if (!state.move_return_dock_mode)
+    return true;
+  auto& interaction = viewer.object_interaction();
+  std::optional<size_t> selected;
+  if (interaction.HasEntitySelection()) {
+    const auto entity = interaction.GetSelectedEntity();
+    if (entity.type == EntityType::Sprite)
+      selected = entity.index;
+  }
+  if (room && ReturnDockSourceMatches(state, *room, selected, tracks))
+    return true;
+  state.move_return_dock_mode = false;
+  state.move_dock_stop_tile = 0;
+  state.status_message =
+      "Cart, route or collision changed. Select the dock again.";
+  state.status_is_error = true;
+  return false;
+}
+
 void DrawStatusBanner(const MinecartRideInspectorState& state) {
   if (state.status_message.empty()) {
     return;
@@ -373,10 +514,39 @@ void DrawStatusBanner(const MinecartRideInspectorState& state) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   ImVec4 color = state.status_is_error ? ThemeColorVec4(theme.error)
                                        : ThemeColorVec4(theme.success);
-  ImGui::TextColored(color, "%s", state.status_message.c_str());
+  gui::StyleColorGuard text_color(ImGuiCol_Text, color);
+  ImGui::TextWrapped("%s", state.status_message.c_str());
 }
 
 }  // namespace
+
+std::optional<zelda3::MinecartRoomInput> BuildMinecartRideRoomInput(
+    DungeonRoomStore& rooms, int room_id) {
+  if (room_id < 0 || room_id >= static_cast<int>(rooms.size())) {
+    return std::nullopt;
+  }
+  // Authored (loaded) rooms carry live unsaved edits, so they win.
+  if (const auto* live = rooms.GetIfLoaded(room_id)) {
+    return zelda3::BuildMinecartRoomInputFromRoom(*live);
+  }
+  // TryEnsureRoom only materializes an empty shell (no objects, sprites or
+  // custom collision), which made cold neighbors invisible to the tracer and
+  // stopped rides at the seam. Read such rooms from the ROM without mutating
+  // the store.
+  Rom* rom = rooms.rom();
+  if (!rom || !rom->is_loaded()) {
+    return std::nullopt;
+  }
+  auto inputs = zelda3::BuildMinecartRoomInputsFromRom(rom, {room_id});
+  if (inputs.empty()) {
+    return std::nullopt;
+  }
+  if (const auto* partial = rooms.GetIfMaterialized(room_id);
+      partial && (partial->AreSpritesLoaded() || partial->sprites_dirty())) {
+    inputs.front().sprites = partial->GetSprites();
+  }
+  return std::move(inputs.front());
+}
 
 const zelda3::MinecartNetworkModel* EnsureMinecartRideNetworkModel(
     DungeonCanvasViewer& viewer) {
@@ -388,7 +558,8 @@ const zelda3::MinecartNetworkModel* EnsureMinecartRideNetworkModel(
     return nullptr;
   }
   const std::vector<MinecartTrack> empty_tracks;
-  const auto& panel_tracks = panel ? panel->GetTracks() : empty_tracks;
+  const auto& panel_tracks = panel ? panel->GetBoundTracks() : empty_tracks;
+  CheckArmedReturn(viewer, rooms->GetIfLoaded(room_id), panel_tracks);
   const uint64_t sig = ComputeRoomSetSignature(rooms, room_id, panel_tracks);
   if (state.network && state.network_room_id == room_id &&
       state.network_signature == sig) {
@@ -403,16 +574,35 @@ const zelda3::MinecartNetworkModel* EnsureMinecartRideNetworkModel(
   // Ensure immediate grid neighbors are loaded for cross-room dock jumps and
   // route tracing.
   std::vector<int> seed_ids = CollectSeedRoomIds(viewer, room_id);
+  // A remote return can be farther than the two-hop preview radius.
+  if (const auto* focus = rooms->GetIfLoaded(room_id)) {
+    for (const auto& cart : focus->GetSprites()) {
+      if (cart.deleted() || cart.id() != zelda3::kMinecartSpriteId)
+        continue;
+      for (const auto& start : state.starts) {
+        if (start.id == cart.subtype() && start.room_id > 0 &&
+            start.room_id < static_cast<int>(rooms->size()) &&
+            std::find(seed_ids.begin(), seed_ids.end(), start.room_id) ==
+                seed_ids.end()) {
+          seed_ids.push_back(start.room_id);
+        }
+      }
+    }
+  }
   std::vector<zelda3::MinecartRoomInput> inputs;
   inputs.reserve(seed_ids.size());
   for (int id : seed_ids) {
-    if (auto* r = rooms->TryEnsureRoom(id)) {
-      inputs.push_back(zelda3::BuildMinecartRoomInputFromRoom(*r));
+    if (auto input = BuildMinecartRideRoomInput(*rooms, id)) {
+      inputs.push_back(std::move(*input));
     }
   }
-  state.network = zelda3::BuildMinecartNetworkModel(inputs, state.starts);
+  ReplaceRideNetwork(state,
+                     zelda3::BuildMinecartNetworkModel(inputs, state.starts));
   state.network_room_id = room_id;
   state.network_signature = sig;
+  // A home cart can move in another room without changing the track row.
+  // Retire the gesture before drawing targets from the replacement network.
+  CheckArmedReturn(viewer, rooms->GetIfLoaded(room_id), panel_tracks);
   return &(*state.network);
 }
 
@@ -466,15 +656,22 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
 
   workbench::DrawInspectorSectionHeader(ICON_MD_TRAIN " Ride Inspector");
   DrawStatusBanner(state);
+  if (room_view)
+    DrawRecallReview(viewer, *room_view);
 
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
   // Active interactive gesture banner controls remain accessible even if canvas
   // click temporarily shifts focus.
   if (state.move_return_dock_mode) {
-    ImGui::TextColored(
-        ThemeColorVec4(theme.info),
-        "Click a highlighted rail cell on the canvas to move return dock.");
+    if (room_id == state.move_dock_room &&
+        InGoronBerthHeatZone(
+            viewer.project() && viewer.project()->IsOracleCompatible(), room_id,
+            state.move_dock_source_x, state.move_dock_source_y)) {
+      ImGui::TextColored(ThemeColorVec4(theme.warning),
+                         "Bare floor under this stop becomes hot.");
+    }
+    ImGui::TextWrapped("Click a highlighted rail to move the dock.");
     if (workbench::DrawActionButton("Cancel move return dock", ImVec2(-1, 0))) {
       state.move_return_dock_mode = false;
     }
@@ -510,6 +707,13 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
   }
   if (ImGui::BeginPopupModal("Ambiguous Rail Crossing##MinecartCrossing",
                              nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (!state.draw_rail_mode || !state.pending_crossing_plan ||
+        state.pending_crossing_plan->room_id != room_id ||
+        state.stroke_points.empty()) {
+      ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+      return;
+    }
     ImGui::TextWrapped(
         "This rail stroke meets existing rails, turnouts, or switch tracks.");
     ImGui::Spacing();
@@ -576,16 +780,55 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
 
         const auto role =
             dock_info ? dock_info->role : zelda3::MinecartDockRole::kStandalone;
-        ImGui::Text("Cart route: #%d (%s)", route_id,
-                    zelda3::MinecartDockRoleName(role));
-        ImGui::Text("Departing: %s",
-                    dock_info && dock_info->has_valid_stop
-                        ? StopTileDepartureLabel(dock_info->stop_tile)
-                        : "Missing $B7-$BA stop tile");
+        bool verified =
+            zelda3::HasConsistentDockStart(room, network->starts, route_id);
+        for (const auto& start : network->starts) {
+          if (!verified || start.id != route_id || start.room_id == room_id)
+            continue;
+          verified = HasUniqueRideHome(*network, start);
+        }
+        ImGui::Text(
+            "Cart route: #%d (%s)", route_id,
+            verified ? zelda3::MinecartDockRoleName(role) : "home unverified");
+        const bool wagon = IsOreWagonBerth(
+            viewer.project() && viewer.project()->IsOracleCompatible(), room_id,
+            route_id);
+        if (wagon) {
+          ImGui::TextWrapped(
+              "Ore wagon always departs west. Roll left into it "
+              "with momentum to board.");
+          if (!dock_info || dock_info->stop_tile != 0xBA)
+            ImGui::TextWrapped(
+                "Check the westbound stop ($BA) under the wagon.");
+          switch (FindWagonWedge(room.GetSprites(), sprite.layer())) {
+            case WagonWedge::kSameFloor:
+              ImGui::TextWrapped("First ride: punch the wheel chock loose.");
+              break;
+            case WagonWedge::kAbsent:
+              ImGui::TextWrapped("No separate chock. Punch the wagon first.");
+              break;
+            case WagonWedge::kOtherFloor:
+              ImGui::TextWrapped(
+                  "The chock is on another floor. It still "
+                  "blocks the first ride until broken.");
+              break;
+            case WagonWedge::kMultiple:
+              ImGui::TextWrapped(
+                  "Multiple chocks. Each live chock blocks "
+                  "the first ride until broken.");
+              break;
+          }
+        } else {
+          ImGui::Text("Departing: %s",
+                      dock_info && dock_info->has_valid_stop
+                          ? StopTileDepartureLabel(dock_info->stop_tile)
+                          : "Missing $B7-$BA stop tile");
+        }
 
         // Partner dock navigation.
         if (summary) {
-          if (role == zelda3::MinecartDockRole::kReturn && summary->home_dock) {
+          if (verified && role == zelda3::MinecartDockRole::kReturn &&
+              summary->home_dock) {
             std::string jump_label = absl::StrFormat(
                 "Go to home dock (0x%03X %d,%d)", summary->home_dock->room_id,
                 summary->home_dock->tile_x, summary->home_dock->tile_y);
@@ -612,43 +855,70 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
           }
           if (!summary->competing_route_ids.empty()) {
             ImGui::TextColored(ThemeColorVec4(theme.error),
-                               "Warning: shares connected rail with route %d!",
+                               "Check the cart on route %d.",
                                summary->competing_route_ids.front());
           }
           for (int missing_r : summary->missing_restoration_rooms) {
-            ImGui::TextColored(
-                ThemeColorVec4(theme.warning),
-                "Needs route #%d dock in 0x%03X for rubble re-entry", route_id,
-                missing_r);
+            ImGui::TextWrapped(
+                "Rubble can stop route %d in 0x%03X. No matching cart placed.",
+                route_id, missing_r);
           }
         }
 
-        // Move return dock button (when non-home dock).
-        if (role != zelda3::MinecartDockRole::kHome) {
-          if (workbench::DrawActionButton(state.move_return_dock_mode
-                                              ? "Moving return dock..."
-                                              : "Move return dock",
-                                          ImVec2(-1, 0))) {
+        if (!verified) {
+          ImGui::TextWrapped(
+              "Cannot verify the home dock. Check the start and cart before "
+              "moving this cart.");
+        } else if (role == zelda3::MinecartDockRole::kReturn &&
+                   dock_info->layer != 0) {
+          ImGui::TextWrapped("Return dock moves currently edit floor 0 only.");
+        } else if (role == zelda3::MinecartDockRole::kReturn) {
+          const char* move_label = state.move_return_dock_mode
+                                       ? "Moving return dock..."
+                                       : "Move return dock";
+          const bool move =
+              workbench::DrawActionButton(move_label, ImVec2(-1, 0));
+          gui::AutoRegisterLastItem("button", move_label);
+          if (move) {
+            state.status_message.clear();
+            state.status_is_error = false;
             state.move_return_dock_mode = true;
             state.link_lever_mode = false;
             state.draw_rail_mode = false;
             state.move_dock_route_id = route_id;
             state.move_dock_source_x = tx;
             state.move_dock_source_y = ty;
-            state.move_dock_stop_tile = dock_info && dock_info->has_valid_stop
-                                            ? dock_info->stop_tile
-                                            : 0xB9;
+            state.move_dock_room = room_id;
+            state.move_dock_stop_tile = 0;
           }
-          int dir_idx = IndexForStopTile(state.move_dock_stop_tile);
-          if (ImGui::Combo(
-                  "Return departure", &dir_idx,
-                  "North ($B8)\0South ($B7)\0East ($B9)\0West ($BA)\0")) {
-            state.move_dock_stop_tile = StopTileForIndex(dir_idx);
+          if (state.move_return_dock_mode && state.move_dock_room == room_id &&
+              state.move_dock_route_id == route_id &&
+              state.move_dock_source_x == tx &&
+              state.move_dock_source_y == ty) {
+            constexpr const char* choices[] = {"From rail", "North ($B8)",
+                                               "South ($B7)", "East ($B9)",
+                                               "West ($BA)"};
+            const int selected =
+                state.move_dock_stop_tile
+                    ? IndexForStopTile(state.move_dock_stop_tile) + 1
+                    : 0;
+            if (ImGui::BeginCombo("Return departure", choices[selected])) {
+              for (int i = 0; i < IM_ARRAYSIZE(choices); ++i) {
+                if (gui::AutoSelectable(choices[i], i == selected))
+                  state.move_dock_stop_tile = i ? StopTileForIndex(i - 1) : 0;
+                if (i == selected)
+                  ImGui::SetItemDefaultFocus();
+              }
+              ImGui::EndCombo();
+            } else {
+              gui::AutoRegisterLastItem("combo", "Return departure");
+            }
           }
         }
 
         const uint8_t depart =
-            dock_info ? dock_info->depart_dir : zelda3::kMinecartDirNone;
+            BerthDeparture(wagon, dock_info ? dock_info->depart_dir
+                                            : zelda3::kMinecartDirNone);
         DrawTraceSection(viewer, *network, room_id, tx, ty, depart,
                          sprite.layer() == 1 ? 1 : 0, route_id, "Test ride");
 
@@ -673,12 +943,40 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
 
       if (sprite.id() == zelda3::kMinecartLeverSpriteId ||
           sprite.id() == zelda3::kMinecartSwitchTrackSpriteId) {
-        const int channel = sprite.subtype();
-        const bool is_lever = (sprite.id() == zelda3::kMinecartLeverSpriteId);
+        const bool is_lever = sprite.id() == zelda3::kMinecartLeverSpriteId;
+        if (zelda3::IsMinecartBombchuTarget(room_id, sprite.id(),
+                                            sprite.subtype())) {
+          if (room_id == 0xD7) {
+            const bool aligned =
+                sprite.x() == 12 && sprite.y() == 12 && sprite.layer() == 0;
+            ImGui::TextWrapped(
+                aligned ? "Bombchu target. Moving it leaves the hit area here."
+                        : "Bombchu target moved. The hit area stays at sprite "
+                          "cell (12, 12) on the upper floor.");
+          } else {
+            ImGui::TextWrapped("Bombchu target. No rail channel.");
+          }
+          return;
+        }
+        const int channel = zelda3::MinecartRoomSwitchChannel(
+            room.id(), sprite.id(), sprite.subtype());
+        if (channel < 0) {
+          ImGui::TextWrapped(is_lever && sprite.subtype() == 0x1E
+                                 ? "Brakeman express lever. Rescue the "
+                                   "Brakeman to enable speed control on route "
+                                   "3. This lever does not change a junction."
+                                 : "Reserved sprite flags. This actor cannot "
+                                   "link to a switch.");
+          return;
+        }
         const auto* ch = network->FindChannel(channel);
-        ImGui::Text("%s · Channel %d",
-                    is_lever ? "Track Lever ($AF)" : "Switch Track ($B0)",
-                    channel);
+        const bool form =
+            is_lever && zelda3::IsMinecartFormLever(sprite.subtype());
+        const char* kind =
+            is_lever ? "Track Lever ($AF)" : "Switch Track ($B0)";
+        if (form)
+          kind = sprite.subtype() < 16 ? "Hammer stake" : "Goron bumper";
+        ImGui::Text("%s · Channel %d", kind, channel);
         if (ch) {
           ImGui::Text("Shared across %zu room(s): %zu lever(s), %zu track(s)",
                       ch->affected_rooms.size(), ch->levers.size(),
@@ -708,9 +1006,27 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
           }
         }
 
-        int new_channel = channel;
-        if (ImGui::InputInt("Channel (0..31)##SwitchChan", &new_channel)) {
-          new_channel = std::clamp(new_channel, 0, 31);
+        // Keep the proposed channel alive until the separate Apply click.
+        gui::IdScope room_scope(room_id);
+        gui::IdScope sprite_scope(static_cast<int>(sel.index));
+        gui::IdScope flags_scope((sprite.id() << 8) | sprite.subtype());
+        auto* storage = ImGui::GetStateStorage();
+        const auto pending = ImGui::GetID("Pending switch channel");
+        int new_channel = storage->GetInt(pending, channel);
+        if (ImGui::BeginCombo("Channel##SwitchChan",
+                              std::to_string(new_channel).c_str())) {
+          for (int n = 0; n < zelda3::kMinecartTrackSlotCount; ++n) {
+            if (form ? n > 6
+                     : zelda3::MinecartRoomSwitchChannel(room.id(), sprite.id(),
+                                                         n) != n)
+              continue;
+            if (ImGui::Selectable(std::to_string(n).c_str(),
+                                  n == new_channel)) {
+              new_channel = n;
+              storage->SetInt(pending, n);
+            }
+          }
+          ImGui::EndCombo();
         }
         if (new_channel != channel) {
           const auto preview = zelda3::PreviewSwitchChannelChange(
@@ -727,6 +1043,7 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
                                           ImVec2(-1, 0))) {
             auto st = panel->switch_channel_callback()(room_id, sel.index,
                                                        new_channel);
+            storage->SetInt(pending, channel);
             if (!st.ok()) {
               state.status_message = std::string(st.message());
               state.status_is_error = true;
@@ -735,6 +1052,7 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
                   absl::StrFormat("Updated switch channel to %d", new_channel);
               state.status_is_error = false;
             }
+            return;
           }
         }
 
@@ -748,6 +1066,7 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
           state.draw_rail_mode = false;
           state.link_source_room_id = room_id;
           state.link_source_sprite_index = sel.index;
+          state.link_source_record = state.LinkRecord(sprite);
         }
 
         // Branch trace preview for Switch Track ($B0).
@@ -821,22 +1140,32 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
                     zelda3::kMaxRoomInteractiveSlots);
         if (!registered) {
           ImGui::TextColored(ThemeColorVec4(theme.error),
-                             "Slot #%d exceeds 16 — rubble will NOT register!",
-                             slot_idx);
-        }
-        auto key = std::make_pair(room_id, obj_idx);
-        int sim_idx = static_cast<int>(state.preview_rubble_states[key]);
-        if (ImGui::Combo("Preview state##RubbleSim", &sim_idx,
-                         "Intact\0Cracked\0Cleared\0")) {
-          state.preview_rubble_states[key] =
-              static_cast<zelda3::RubbleSimState>(sim_idx);
-        }
-        // Quick attach return dock helper if route passes rubble without
-        // restoration placement.
-        if (room_view->docks.empty() && !network->routes.empty()) {
-          ImGui::TextColored(
-              ThemeColorVec4(theme.warning),
-              "Room has no $A3 dock for abandoned cart reentry.");
+                             "Slot %d exceeds 16. Rubble cannot register.",
+                             slot_idx + 1);
+        } else {
+          auto key = std::make_pair(room_id, obj_idx);
+          const auto it = state.preview_rubble_states.find(key);
+          int sim_idx = it == state.preview_rubble_states.end()
+                            ? static_cast<int>(zelda3::RubbleSimState::kIntact)
+                            : static_cast<int>(it->second);
+          if (ImGui::Combo("Preview state##RubbleSim", &sim_idx,
+                           "Intact\0Cracked\0Cleared\0")) {
+            const auto value = static_cast<zelda3::RubbleSimState>(sim_idx);
+            if (value == zelda3::RubbleSimState::kIntact) {
+              state.preview_rubble_states.erase(key);
+            } else {
+              state.preview_rubble_states[key] = value;
+            }
+            InvalidateRidePreview(state);
+          }
+          for (const auto& [route, summary] : network->routes) {
+            if (summary.missing_restoration_rubble.contains(key)) {
+              ImGui::TextWrapped(
+                  "This rubble can stop route %d. No matching cart is placed "
+                  "here for re-entry.",
+                  route);
+            }
+          }
         }
       }
       if (ImGui::CollapsingHeader("Technical details##RubbleTech")) {
@@ -862,7 +1191,11 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
           active_routes.push_back(s.id);
         }
       }
-      if (!active_routes.empty()) {
+      if (!active_routes.empty() && obj.GetLayerValue() == 1) {
+        ImGui::TextWrapped("Return docks attach to floor 0 rails only.");
+      } else if (!active_routes.empty() && ((obj.x_ | obj.y_) & 1)) {
+        ImGui::TextWrapped("Choose a rail aligned to the 16px cart grid.");
+      } else if (!active_routes.empty()) {
         if (std::find(active_routes.begin(), active_routes.end(),
                       state.attach_route_id) == active_routes.end()) {
           state.attach_route_id = active_routes.front();
@@ -881,15 +1214,15 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
           brush.kind = MinecartNodeKind::kReturnDock;
           brush.id = state.attach_route_id;
           brush.collision = state.attach_stop_tile;
-          auto st = panel->node_placement_callback()(room_id, obj.x_ & ~1,
-                                                     obj.y_ & ~1, brush);
+          auto st =
+              panel->node_placement_callback()(room_id, obj.x_, obj.y_, brush);
           if (!st.ok()) {
             state.status_message = std::string(st.message());
             state.status_is_error = true;
           } else {
-            state.status_message = absl::StrFormat(
-                "Attached route %d return dock at (%d,%d)",
-                state.attach_route_id, obj.x_ & ~1, obj.y_ & ~1);
+            state.status_message =
+                absl::StrFormat("Attached route %d return dock at (%d,%d)",
+                                state.attach_route_id, obj.x_, obj.y_);
             state.status_is_error = false;
           }
         }
@@ -936,12 +1269,17 @@ void DrawMinecartRideCanvasOverlay(DungeonCanvasViewer& viewer,
         const auto& sp = room.GetSprites()[sel.index];
         if (sp.id() == zelda3::kMinecartSpriteId) {
           for (const auto& dock : room_view->docks) {
-            if (dock.sprite_index == sel.index && dock.has_valid_stop) {
+            if (dock.sprite_index != sel.index)
+              continue;
+            const bool wagon = IsOreWagonBerth(
+                viewer.project() && viewer.project()->IsOracleCompatible(),
+                room_id, dock.route_id);
+            if (wagon || dock.has_valid_stop) {
               zelda3::MinecartRideTraceOptions opts;
               opts.start_room_id = room_id;
               opts.start_tile_x = dock.tile_x;
               opts.start_tile_y = dock.tile_y;
-              opts.start_dir = dock.depart_dir;
+              opts.start_dir = BerthDeparture(wagon, dock.depart_dir);
               opts.start_floor = dock.layer == 1 ? 1 : 0;
               opts.route_id = dock.route_id;
               opts.switch_channel_mask = state.preview_switch_mask;
@@ -952,7 +1290,9 @@ void DrawMinecartRideCanvasOverlay(DungeonCanvasViewer& viewer,
           }
         } else if (sp.id() == zelda3::kMinecartLeverSpriteId ||
                    sp.id() == zelda3::kMinecartSwitchTrackSpriteId) {
-          const auto* ch = network->FindChannel(sp.subtype());
+          const auto* ch =
+              network->FindChannel(zelda3::MinecartRoomSwitchChannel(
+                  room.id(), sp.id(), sp.subtype()));
           if (ch && !ch->tracks.empty()) {
             const auto& sw = ch->tracks.front();
             // Pick a live incoming heading supported by the switch tile.
@@ -1039,7 +1379,8 @@ void DrawMinecartRideCanvasOverlay(DungeonCanvasViewer& viewer,
       const auto& sp = room.GetSprites()[sel.index];
       if (sp.id() == zelda3::kMinecartLeverSpriteId ||
           sp.id() == zelda3::kMinecartSwitchTrackSpriteId) {
-        const auto* ch = network->FindChannel(sp.subtype());
+        const auto* ch = network->FindChannel(zelda3::MinecartRoomSwitchChannel(
+            room.id(), sp.id(), sp.subtype()));
         if (ch) {
           ImVec2 origin = cell_center(sp.x() * 2, sp.y() * 2);
           for (const auto& l : ch->levers) {
@@ -1059,11 +1400,9 @@ void DrawMinecartRideCanvasOverlay(DungeonCanvasViewer& viewer,
     }
   }
 
-  // Highlight candidate return dock snap cells while moving.
-  if (state.move_return_dock_mode) {
-    const auto candidates = zelda3::FindCandidateReturnDockCells(
-        room, state.move_dock_route_id, state.move_dock_source_x,
-        state.move_dock_source_y);
+  // Highlight only in the room where the move started.
+  if (state.move_return_dock_mode && state.move_dock_room == room_id) {
+    const auto candidates = PreviewReturnCells(state, room);
     for (const auto& cand : candidates) {
       ImVec2 tl =
           tf.RoomPixelsToScreen(ImVec2(cand.tile_x * 8.0f, cand.tile_y * 8.0f));
@@ -1075,6 +1414,13 @@ void DrawMinecartRideCanvasOverlay(DungeonCanvasViewer& viewer,
                                      : ThemeColorU32(theme.info, 0.94f);
       rt.draw_list->AddRectFilled(tl, br, fill);
       rt.draw_list->AddRect(tl, br, edge, 0.0f, 1.5f);
+      if (!cand.current_dock && rt.hovered &&
+          ImGui::IsMouseHoveringRect(tl, br)) {
+        const auto stop = state.move_dock_stop_tile ? state.move_dock_stop_tile
+                                                    : cand.inferred_stop_tile;
+        ImGui::SetTooltip("Route %d returns %s", state.move_dock_route_id,
+                          StopTileDepartureLabel(stop));
+      }
     }
   }
 
@@ -1120,6 +1466,12 @@ bool HandleMinecartRideCanvasInput(DungeonCanvasViewer& viewer,
   const int aligned_y = std::clamp(ry & ~1, 0, 62);
 
   if (state.move_return_dock_mode) {
+    if (state.move_dock_room != room_id) {
+      state.move_return_dock_mode = false;
+      state.status_message = "Room changed. Select the return dock again.";
+      state.status_is_error = true;
+      return true;
+    }
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
         ImGui::IsKeyPressed(ImGuiKey_Escape)) {
       state.move_return_dock_mode = false;
@@ -1127,22 +1479,24 @@ bool HandleMinecartRideCanvasInput(DungeonCanvasViewer& viewer,
     }
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && panel &&
         panel->node_placement_callback()) {
-      const auto candidates = zelda3::FindCandidateReturnDockCells(
-          room, state.move_dock_route_id, state.move_dock_source_x,
-          state.move_dock_source_y);
-      uint8_t stop_tile = state.move_dock_stop_tile;
-      for (const auto& c : candidates) {
-        if (c.tile_x == aligned_x && c.tile_y == aligned_y) {
-          stop_tile = c.inferred_stop_tile;
-          break;
-        }
+      if (!CheckArmedReturn(viewer, &room, panel->GetBoundTracks()))
+        return true;
+      const auto candidates = PreviewReturnCells(state, room);
+      const auto target = state.ReturnDockTarget(room_id, rx, ry, candidates);
+      if (!target) {
+        state.status_message =
+            "Choose a highlighted rail away from the current dock.";
+        state.status_is_error = true;
+        return true;
       }
+      const uint8_t stop_tile = *target;
       MinecartNodeBrush brush;
       brush.kind = MinecartNodeKind::kReturnDock;
       brush.id = state.move_dock_route_id;
       brush.collision = stop_tile;
       brush.source_x = state.move_dock_source_x;
       brush.source_y = state.move_dock_source_y;
+      brush.expected_collision = room.custom_collision();
       auto st = panel->node_placement_callback()(room_id, aligned_x, aligned_y,
                                                  brush);
       if (!st.ok()) {
@@ -1170,31 +1524,30 @@ bool HandleMinecartRideCanvasInput(DungeonCanvasViewer& viewer,
     }
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && panel &&
         panel->switch_channel_callback()) {
-      const auto& sprites = room.GetSprites();
-      for (size_t i = 0; i < sprites.size(); ++i) {
-        const auto& s = sprites[i];
-        if (s.deleted())
-          continue;
-        if (s.x() * 2 == aligned_x && s.y() * 2 == aligned_y &&
-            (s.id() == zelda3::kMinecartLeverSpriteId ||
-             s.id() == zelda3::kMinecartSwitchTrackSpriteId)) {
-          // Adopt target's channel onto source sprite (or vice-versa).
-          int target_ch = s.subtype();
-          auto st = panel->switch_channel_callback()(
-              state.link_source_room_id, state.link_source_sprite_index,
-              target_ch);
-          if (!st.ok()) {
-            state.status_message = std::string(st.message());
-            state.status_is_error = true;
-          } else {
-            state.status_message =
-                absl::StrFormat("Linked switch channel %d", target_ch);
-            state.status_is_error = false;
-          }
-          state.link_lever_mode = false;
-          break;
-        }
+      auto* rooms = viewer.rooms();
+      const auto* source =
+          rooms ? rooms->GetIfLoaded(state.link_source_room_id) : nullptr;
+      if (!source ||
+          !state.LinkSourceMatches(source->id(), source->GetSprites())) {
+        state.status_message = "The source changed. Select the control again.";
+        state.status_is_error = true;
+        state.link_lever_mode = false;
+        return true;
       }
+      const auto channel =
+          state.LinkPeerChannel(room_id, room.GetSprites(), rx, ry);
+      if (!channel) {
+        state.status_message = "Choose one matching lever or switch track.";
+        state.status_is_error = true;
+        return true;
+      }
+      auto st = panel->switch_channel_callback()(
+          state.link_source_room_id, state.link_source_sprite_index, *channel);
+      state.status_is_error = !st.ok();
+      state.status_message =
+          st.ok() ? absl::StrFormat("Linked switch channel %d", *channel)
+                  : std::string(st.message());
+      state.link_lever_mode = false;
       return true;
     }
     return true;

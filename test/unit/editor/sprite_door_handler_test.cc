@@ -4,6 +4,7 @@
 #include "app/editor/dungeon/interaction/item_interaction_handler.h"
 #include "app/editor/dungeon/interaction/sprite_interaction_handler.h"
 #include "app/gui/canvas/canvas.h"
+#include "expanded_guard_fixture.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/room.h"
 
@@ -54,6 +55,17 @@ class SpriteInteractionHandlerTest : public ::testing::Test {
     ImGui::DestroyContext();
   }
 
+  // The default room store ends at $127. These tests need the expanded
+  // room range to exercise selection and mutation in the east wing.
+  void EnableEastWing() {
+    std::vector<uint8_t> expanded;
+    expanded.resize(0x200000, 0x00);
+    ASSERT_NO_FATAL_FAILURE(test_fixture::SetExpandedGuardLayout(expanded));
+    ASSERT_TRUE(expanded_rom_.LoadFromData(expanded).ok());
+    rooms_.SetRom(&expanded_rom_);
+    ASSERT_NE(rooms_.TryEnsureRoom(0x14A), nullptr);
+  }
+
   void AddSprites(int count) {
     auto& sprites = rooms_[0].GetSprites();
     for (int i = 0; i < count; ++i) {
@@ -64,12 +76,222 @@ class SpriteInteractionHandlerTest : public ::testing::Test {
   }
 
   std::unique_ptr<gui::Canvas> canvas_;
+  Rom expanded_rom_;
   DungeonRoomStore rooms_;
   InteractionContext ctx_;
   TestableSpriteInteractionHandler handler_;
   int mutation_count_ = 0;
   int invalidate_count_ = 0;
 };
+
+TEST_F(SpriteInteractionHandlerTest, LegacyGuardDragAndEndpointAreSingleEdits) {
+  ctx_.current_room_id = 0x64;
+  auto& sprites = rooms_[0x64].GetSprites();
+  sprites.emplace_back(0x41, 15, 6, 0, 1);
+  sprites.front().set_key_drop(2);
+  handler_.SetGuardEditing(true);
+  handler_.show_guard_sight = true;
+  ASSERT_TRUE(handler_.HandleClick(248, 104));
+  handler_.HandleRelease();
+  EXPECT_FALSE(handler_.HandleGuardEndpoint(392, 140));
+  EXPECT_FALSE(handler_.HandleClick(248, 136));
+  EXPECT_EQ(mutation_count_, 0);
+  ASSERT_TRUE(handler_.HandleClick(248, 104));
+  handler_.HandleDrag({232, 104}, {});
+  const auto preview = handler_.PreviewGuard(0x64, 0, sprites.front());
+  EXPECT_EQ(preview.start, (castle_guard::Point{224, 96}));
+  EXPECT_FALSE(preview.legacy);
+  EXPECT_EQ(sprites.front().subtype(), 0);
+  handler_.HandleRelease();
+  EXPECT_EQ(mutation_count_, 1);
+  EXPECT_EQ(sprites.front().subtype(), 0x11);
+  EXPECT_EQ(sprites.front().x(), 14);
+  ASSERT_TRUE(handler_.HandleGuardEndpoint(392, 108));
+  handler_.HandleDrag({296, 108}, {});
+  EXPECT_TRUE(handler_.PreviewGuard(0x64, 0, sprites.front()).short_span);
+  EXPECT_EQ(sprites.front().subtype(), 0x11);
+  handler_.HandleRelease();
+  EXPECT_EQ(mutation_count_, 2);
+  EXPECT_EQ(sprites.front().subtype(), 0x13);
+  EXPECT_EQ(sprites.front().layer(), 1);
+  EXPECT_EQ(sprites.front().key_drop(), 2);
+  EXPECT_EQ(sprites.front().x(), 14);
+  EXPECT_EQ(sprites.front().y(), 6);
+}
+
+TEST_F(SpriteInteractionHandlerTest, UnsupportedGuardSourceDoesNotWriteJobs) {
+  ctx_.current_room_id = 0x64;
+  auto& sprites = rooms_[0x64].GetSprites();
+  sprites.emplace_back(0x41, 8, 22, 0, 0);
+  handler_.SetGuardEditing(false);
+  ASSERT_TRUE(handler_.HandleClick(136, 360));
+  handler_.HandleDrag({152, 376}, {});
+  handler_.HandleRelease();
+  EXPECT_EQ(sprites.front().subtype(), 0);
+  EXPECT_EQ(sprites.front().x(), 9);
+  EXPECT_EQ(sprites.front().y(), 23);
+  EXPECT_EQ(mutation_count_, 1);
+}
+
+using RawResult = SpriteInteractionHandler::RawEditResult;
+
+TEST_F(SpriteInteractionHandlerTest,
+       InspectorGuardChangeWaitsForOneConfirmation) {
+  ctx_.current_room_id = 0x64;
+  auto& sprites = rooms_[0x64].GetSprites();
+  sprites.emplace_back(0x41, 14, 8, 0x13, 0);
+  sprites[0].set_key_drop(2);
+  handler_.SetGuardEditing(true);
+  handler_.SelectSprite(0);
+  int checks = 0;
+  handler_.SetSpriteMutationPreflight([&](int room, const auto& candidate) {
+    ++checks;
+    EXPECT_EQ(room, 0x64);
+    EXPECT_EQ(candidate.at(0).id(), 0x43);
+    EXPECT_EQ(candidate.at(0).key_drop(), 2);
+    return absl::OkStatus();
+  });
+  auto replace = [&] {
+    return handler_.EditSpriteGuarded(0, 0x43, 14, 8, 0x13, 0, 2);
+  };
+  ASSERT_EQ(replace(), RawResult::kHeld);
+  ASSERT_TRUE(handler_.guard_edit_hold());
+  ASSERT_EQ(handler_.guard_edit_hold()->lines.size(), 1u);
+  EXPECT_EQ(handler_.guard_edit_hold()->lines.front(),
+            "Guard at (14, 8): Upper patrol -> Warden");
+  handler_.CancelGuardEdit();
+  EXPECT_FALSE(handler_.ConfirmGuardEdit());
+  EXPECT_EQ(sprites[0].id(), 0x41);
+  EXPECT_EQ(mutation_count_, 0);
+  ASSERT_EQ(replace(), RawResult::kHeld);
+  EXPECT_EQ(checks, 0);
+  ASSERT_TRUE(handler_.ConfirmGuardEdit());
+  EXPECT_FALSE(handler_.ConfirmGuardEdit());
+  EXPECT_EQ(checks, 1);
+  EXPECT_EQ(mutation_count_, 1);
+  EXPECT_EQ(invalidate_count_, 1);
+  EXPECT_EQ(sprites[0].id(), 0x43);
+  EXPECT_EQ(sprites[0].subtype(), 0x13);
+  EXPECT_EQ(sprites[0].key_drop(), 2);
+}
+
+TEST_F(SpriteInteractionHandlerTest, InspectorGuardStaleRosterAndSelection) {
+  ASSERT_NO_FATAL_FAILURE(EnableEastWing());
+  ctx_.current_room_id = 0x14A;
+  auto& sprites = rooms_[0x14A].GetSprites();
+  sprites.emplace_back(0x41, 16, 20, 0, 0);
+  sprites.emplace_back(0x42, 23, 18, 0, 0);
+  handler_.SetGuardEditing(true);
+  handler_.SelectSprite(0);
+  auto replace = [&] {
+    return handler_.EditSpriteGuarded(0, 0x42, 16, 20, 0, 0, 0);
+  };
+  ASSERT_EQ(replace(), RawResult::kHeld);
+  sprites[1].set_key_drop(1);
+  EXPECT_FALSE(handler_.GuardEditHoldCurrent());
+  EXPECT_FALSE(handler_.ConfirmGuardEdit());
+  ASSERT_EQ(replace(), RawResult::kHeld);
+  handler_.SelectSprite(1);
+  EXPECT_FALSE(handler_.ConfirmGuardEdit());
+  handler_.SelectSprite(0);
+  ASSERT_EQ(replace(), RawResult::kHeld);
+  ctx_.current_room_id = 0x64;
+  EXPECT_FALSE(handler_.ConfirmGuardEdit());
+  ctx_.current_room_id = 0x14A;
+  ASSERT_EQ(replace(), RawResult::kHeld);
+  DungeonRoomStore other(&expanded_rom_);
+  other[0x14A].GetSprites() = sprites;
+  ctx_.rooms = &other;
+  EXPECT_FALSE(handler_.ConfirmGuardEdit());
+  EXPECT_EQ(other[0x14A].GetSprites()[0].id(), 0x41);
+  ctx_.rooms = &rooms_;
+  ASSERT_EQ(replace(), RawResult::kHeld);
+  handler_.SetGuardEditing(true);  // Rebind to another tagged project.
+  EXPECT_FALSE(handler_.ConfirmGuardEdit());
+  ASSERT_EQ(replace(), RawResult::kHeld);
+  handler_.SetGuardEditing(false);
+  EXPECT_FALSE(handler_.ConfirmGuardEdit());
+  EXPECT_EQ(mutation_count_, 0);
+  EXPECT_EQ(sprites[0].id(), 0x41);
+  EXPECT_EQ(sprites[1].key_drop(), 1);
+  EXPECT_EQ(replace(), RawResult::kApplied);
+  EXPECT_EQ(mutation_count_, 1);
+}
+
+TEST_F(SpriteInteractionHandlerTest, InspectorRejectsOverlordWithKey) {
+  ASSERT_NO_FATAL_FAILURE(EnableEastWing());
+  ctx_.current_room_id = 0x14A;
+  auto& sprites = rooms_[0x14A].GetSprites();
+  sprites.emplace_back(9, 4, 6, 0, 0);
+  sprites.emplace_back(10, 8, 9, 1, 0);
+  sprites.emplace_back(0x41, 16, 20, 0, 0);
+  handler_.SetGuardEditing(true);
+  handler_.SelectSprite(1);
+  for (int key : {1, 2}) {
+    sprites[1].set_key_drop(key);
+    for (int subtype : {7, 15, 23, 31}) {
+      EXPECT_EQ(handler_.EditSpriteGuarded(1, 10, 8, 9, subtype, 0, key),
+                RawResult::kRejected);
+      EXPECT_FALSE(handler_.guard_edit_hold());
+      EXPECT_EQ(sprites[0].key_drop(), 0);
+      EXPECT_EQ(sprites[1].key_drop(), key);
+      EXPECT_EQ(sprites[1].subtype(), 1);
+      EXPECT_EQ(mutation_count_, 0);
+    }
+  }
+}
+
+TEST_F(SpriteInteractionHandlerTest,
+       InspectorOverlordWarnsAboutFollowingPatrol) {
+  ASSERT_NO_FATAL_FAILURE(EnableEastWing());
+  ctx_.current_room_id = 0x14A;
+  auto& sprites = rooms_[0x14A].GetSprites();
+  sprites.emplace_back(0x0A, 8, 9, 0, 0);
+  sprites.emplace_back(0x41, 16, 20, 0, 0);
+  handler_.SetGuardEditing(true);
+  handler_.SelectSprite(0);
+  // A non-guard subtype edit that leaves slot parity unchanged stays direct.
+  ASSERT_EQ(handler_.EditSpriteGuarded(0, 0x0A, 8, 9, 1, 0, 0),
+            RawResult::kApplied);
+  ASSERT_EQ(handler_.EditSpriteGuarded(0, 0x0A, 8, 9, 7, 0, 0),
+            RawResult::kHeld);
+  ASSERT_TRUE(handler_.guard_edit_hold());
+  ASSERT_EQ(handler_.guard_edit_hold()->lines.size(), 1u);
+  EXPECT_EQ(handler_.guard_edit_hold()->lines.front(),
+            "Guard at (16, 20): East-west patrol, facing west -> "
+            "East-west patrol, facing east");
+  EXPECT_EQ(sprites[0].subtype(), 1);
+  EXPECT_EQ(mutation_count_, 1);
+  handler_.CancelGuardEdit();
+  EXPECT_FALSE(handler_.guard_edit_hold());
+  EXPECT_EQ(sprites[0].subtype(), 1);
+}
+
+TEST_F(SpriteInteractionHandlerTest, InspectorGuardMoveAndRejectedSpanEdit) {
+  ctx_.current_room_id = 0x64;
+  auto& sprites = rooms_[0x64].GetSprites();
+  sprites.emplace_back(0x41, 15, 6, 0, 0);
+  handler_.SetGuardEditing(true);
+  handler_.SelectSprite(0);
+  ASSERT_EQ(handler_.EditSpriteGuarded(0, 0x41, 14, 8, 0, 1, 1),
+            RawResult::kApplied);
+  ASSERT_EQ(sprites[0].subtype(), 0x11);
+  ASSERT_EQ(handler_.EditSpriteGuarded(0, 0x41, 13, 9, 0x11, 1, 1),
+            RawResult::kApplied);
+  EXPECT_FALSE(handler_.guard_edit_hold());
+  ASSERT_EQ(handler_.EditSpriteGuarded(0, 0x41, 13, 9, 0x13, 1, 1),
+            RawResult::kHeld);
+  handler_.SetSpriteMutationPreflight([](int, const auto&) {
+    return absl::FailedPreconditionError("Room changed");
+  });
+  EXPECT_FALSE(handler_.ConfirmGuardEdit());
+  EXPECT_FALSE(handler_.guard_edit_hold());
+  EXPECT_FALSE(handler_.mutation_status().ok());
+  EXPECT_EQ(mutation_count_, 2);
+  EXPECT_EQ(sprites[0].subtype(), 0x11);
+  EXPECT_EQ(sprites[0].layer(), 1);
+  EXPECT_EQ(sprites[0].key_drop(), 1);
+}
 
 TEST_F(SpriteInteractionHandlerTest, PlacementSucceedsUnderLimit) {
   handler_.SetSpriteId(0x42);

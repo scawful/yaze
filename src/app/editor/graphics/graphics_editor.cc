@@ -450,12 +450,65 @@ void GraphicsEditor::SyncPreviewTargetToScratch(size_t target_index) {
   if (!scratch_view_) {
     return;
   }
+  // Numeric identity only: display names, palette and quadrant never decide
+  // which draft a source owns.
+  const GraphicsScratchView::PreviewIdentity identity{
+      state_.source_context->resolved.parent_id, rom_reload_generation_,
+      target.preview_character_id};
   const std::string asset_name =
-      absl::StrFormat("4bpp Preview $%03X", target.preview_character_id);
+      absl::StrFormat("4bpp Preview $%03X (area %d)",
+                      target.preview_character_id, identity.parent_id);
+  GraphicsScratchView::PreviewOpenState open_state =
+      GraphicsScratchView::PreviewOpenState::kSeeded;
   auto id_or = scratch_view_->OpenPreviewTargetAsset(
-      asset_name, target.tile_index, target.preview_pixels, target.palette);
+      identity, asset_name, target.tile_index, target.preview_pixels,
+      target.palette, &open_state);
   if (!id_or.ok()) {
+    status_ = id_or.status();
     return;
+  }
+  // Bind history to this specific preview. The active tab can change before
+  // Undo, and a later tab may use the same character in another parent.
+  const auto* owner = state_.source_context->owner;
+  const uint16_t tile = target.tile_index % 64;
+  scratch_view_->BindPreviewWriter(
+      *id_or,
+      [this, owner, identity, tile, id = *id_or,
+       commit = target.commit_preview_pixels](
+          const GraphicsScratchAsset& asset) -> absl::Status {
+        if (!owner || state_.game_data != owner ||
+            rom_reload_generation_ != identity.rom_generation)
+          return absl::FailedPreconditionError("Preview session changed");
+        if (asset.pixels.size() != 4096 || asset.bpp != 4)
+          return absl::FailedPreconditionError("Invalid preview buffer");
+        std::array<uint8_t, 64> pixels{};
+        for (int y = 0; y < 8; ++y)
+          for (int x = 0; x < 8; ++x)
+            pixels[y * 8 + x] =
+                asset.pixels[(tile / 16 * 8 + y) * 128 + tile % 16 * 8 + x] &
+                15;
+        if (commit) {
+          RETURN_IF_ERROR(commit(pixels));
+          scratch_view_->NoteSourcePreviewTile(id, tile, pixels);
+        }
+        auto& ctx = state_.source_context;
+        if (ctx && ctx->owner == owner &&
+            ctx->resolved.parent_id == identity.parent_id) {
+          for (auto& peer : ctx->targets)
+            if (peer.is_4bpp_preview &&
+                peer.preview_character_id == identity.character_id)
+              peer.preview_pixels = pixels;
+        }
+        return absl::OkStatus();
+      });
+  if (open_state == GraphicsScratchView::PreviewOpenState::kDraftKept) {
+    // Draft is ahead of an unchanged source (e.g. Undo while another preview
+    // was active). Rebind it to the current target; nothing is retained.
+    HandleScratchAssetMutated(*id_or);
+  } else if (open_state == GraphicsScratchView::PreviewOpenState::kConflict) {
+    status_ = absl::FailedPreconditionError(
+        "4bpp preview draft kept: the source tile changed after the draft "
+        "diverged, so the draft was not sent");
   }
   state_.OpenScratchAssetInPixelEditor(*id_or);
   state_.HighlightTile(target.sheet_id, target.tile_index % 64, target.label,
@@ -463,8 +516,7 @@ void GraphicsEditor::SyncPreviewTargetToScratch(size_t target_index) {
 }
 
 void GraphicsEditor::HandleScratchAssetMutated(uint64_t asset_id) {
-  if (!scratch_view_ || !state_.source_context ||
-      state_.active_scratch_asset_id != asset_id) {
+  if (!scratch_view_ || !state_.source_context) {
     return;
   }
   const size_t idx = state_.source_context->selected_target;
@@ -473,6 +525,16 @@ void GraphicsEditor::HandleScratchAssetMutated(uint64_t asset_id) {
   }
   auto& target = state_.source_context->targets[idx];
   if (!target.is_4bpp_preview) {
+    return;
+  }
+  // Only the draft bound to the active source target may be sent. A draft for
+  // another parent/ROM generation/character stays in the scratch library and
+  // is re-bound the next time its own source opens.
+  const auto bound = scratch_view_->PreviewIdentityFor(asset_id);
+  if (!bound.has_value() ||
+      !(*bound == GraphicsScratchView::PreviewIdentity{
+                      state_.source_context->resolved.parent_id,
+                      rom_reload_generation_, target.preview_character_id})) {
     return;
   }
   const auto* asset = scratch_view_->AssetById(asset_id);
@@ -491,15 +553,20 @@ void GraphicsEditor::HandleScratchAssetMutated(uint64_t asset_id) {
     }
   }
   if (updated == target.preview_pixels) {
+    scratch_view_->NoteSourcePreviewTile(asset_id, clamped_tile, updated);
+    return;
+  }
+  if (!target.commit_preview_pixels) {
+    target.preview_pixels = updated;
+    return;
+  }
+  const auto status = target.commit_preview_pixels(updated);
+  if (!status.ok()) {
+    status_ = status;
     return;
   }
   target.preview_pixels = updated;
-  if (target.commit_preview_pixels) {
-    const auto status = target.commit_preview_pixels(updated);
-    if (!status.ok()) {
-      status_ = status;
-    }
-  }
+  scratch_view_->NoteSourcePreviewTile(asset_id, clamped_tile, updated);
 }
 
 void GraphicsEditor::Initialize() {
@@ -2929,7 +2996,7 @@ void GraphicsEditor::ResetZoom() {
   if (pixel_editor_panel_) {
     pixel_editor_panel_->RequestActiveFit();
   } else {
-    state_.SetZoom(4.0f);
+    state_.SetZoom(GraphicsEditorState::kInitialSheetZoom);
   }
 }
 
@@ -2937,7 +3004,8 @@ bool GraphicsEditor::IsPixelEditorAtFitZoom() const {
   if (pixel_editor_panel_) {
     return pixel_editor_panel_->IsAtFitZoom();
   }
-  return std::fabs(state_.zoom_level - 4.0f) <= 1e-3f;
+  return std::fabs(state_.zoom_level -
+                   GraphicsEditorState::kInitialSheetZoom) <= 1e-3f;
 }
 
 void GraphicsEditor::ToggleGrid() {
@@ -3025,7 +3093,12 @@ absl::Status GraphicsEditor::OpenSheet(
 
   if (source_context.has_value()) {
     size_t matched_target = source_context->selected_target;
-    for (size_t i = 0; i < source_context->targets.size(); ++i) {
+    const bool current_matches =
+        matched_target < source_context->targets.size() &&
+        !source_context->targets[matched_target].is_4bpp_preview &&
+        source_context->targets[matched_target].sheet_id == sid;
+    for (size_t i = 0; !current_matches && i < source_context->targets.size();
+         ++i) {
       const auto& target = source_context->targets[i];
       if (!target.is_4bpp_preview && target.sheet_id == sid) {
         matched_target = i;
@@ -3079,7 +3152,13 @@ absl::Status GraphicsEditor::OpenSheetPreservingContext(
   std::optional<GraphicsEditContext> preserved_ctx;
   if (state_.source_context &&
       state_.source_context->owner == state_.game_data) {
-    for (size_t i = 0; i < state_.source_context->targets.size(); ++i) {
+    // A Tile16 can use the same sheet for several quadrants.
+    if (const auto* active = state_.SourceTarget();
+        active && !active->is_4bpp_preview && active->sheet_id == sid) {
+      preserved_ctx = *state_.source_context;
+    }
+    for (size_t i = 0;
+         !preserved_ctx && i < state_.source_context->targets.size(); ++i) {
       if (!state_.source_context->targets[i].is_4bpp_preview &&
           state_.source_context->targets[i].sheet_id == sid) {
         preserved_ctx = *state_.source_context;

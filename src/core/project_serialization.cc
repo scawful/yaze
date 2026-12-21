@@ -419,6 +419,16 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
     file << "overworld_scratch="
          << GetRelativePath(GetAbsolutePath(overworld_scratch)) << "\n";
   }
+  if (!overworld_reference_books.empty()) {
+    std::vector<std::string> paths;
+    for (const auto& book : overworld_reference_books) {
+      const auto path = GetRelativePath(GetAbsolutePath(book));
+      if (path.empty() || path.find_first_of(",\r\n") != std::string::npos)
+        return absl::InvalidArgumentError("Invalid reference book path");
+      paths.push_back(path);
+    }
+    file << "overworld_reference_books=" << absl::StrJoin(paths, ",") << "\n";
+  }
   if (!overworld_flight_paths.empty()) {
     file << "overworld_flight_paths="
          << GetRelativePath(GetAbsolutePath(overworld_flight_paths)) << "\n";
@@ -872,6 +882,9 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
         "Project file contains unsupported lone carriage returns");
   }
 
+  // A reused project must not import labels from the previous descriptor.
+  // Publish only after parsing succeeds, keeping the bound map object stable.
+  decltype(resource_labels) parsed_labels;
   run_script.clear();
   rom_metadata.write_policy = RomWritePolicy::kWarn;
   feature_flags.overworld.kSaveOverworldSprites = true;
@@ -899,6 +912,7 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
   graphics_sheets = GraphicsSheetSettings{};
   overworld_shape_presets.clear();
   overworld_scratch.clear();
+  overworld_reference_books.clear();
   overworld_flight_paths.clear();
   sprite_requirements_file.clear();
   dungeon_tile_patterns.clear();
@@ -997,6 +1011,8 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
         overworld_shape_presets = value;
       else if (key == "overworld_scratch")
         overworld_scratch = value;
+      else if (key == "overworld_reference_books")
+        overworld_reference_books = ParsePositionalStringList(value);
       else if (key == "overworld_flight_paths")
         overworld_flight_paths = value;
       else if (key == "sprite_requirements_file")
@@ -1351,7 +1367,7 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
         understood = false;
     } else if (current_section.rfind("labels_", 0) == 0) {
       std::string label_type = current_section.substr(7);
-      resource_labels[label_type][key] = value;
+      parsed_labels[label_type][key] = value;
     } else if (current_section == "keybindings") {
       workspace_settings.custom_keybindings[key] = value;
     } else if (current_section == "editor_visibility") {
@@ -1381,7 +1397,8 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
                   ProjectFilePassthrough::Line::Kind::kUnknownLine, key, line});
   }
 
-  MigrateGfxGroupLabelKeys(resource_labels);
+  MigrateGfxGroupLabelKeys(parsed_labels);
+  resource_labels.swap(parsed_labels);
 
   if (metadata.project_id.empty()) {
     metadata.project_id = GenerateProjectId();

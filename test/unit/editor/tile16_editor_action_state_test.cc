@@ -26,6 +26,10 @@
 namespace yaze::editor {
 class Tile16OverlayTestPeer {
  public:
+  static absl::Status Clone(Tile16Editor& editor, int destination) {
+    return editor.CloneCurrentToDestination(destination);
+  }
+
   static void Set(Tile16Editor& editor, bool enabled) {
     *editor.session_.mutable_show_tile_grid() = enabled;
     *editor.session_.mutable_show_tile_collision_ids() = enabled;
@@ -47,6 +51,37 @@ class Tile16OverlayTestPeer {
   }
 };
 namespace {
+
+TEST(Tile16EditorActionStateTest, RestrictedCloneDefersBothChoicesToHost) {
+  gfx::Tilemap blockset;
+  Tile16Editor editor(nullptr, &blockset);
+  Tile16UsageSnapshot usage;
+  usage.allocation_gate.restricted = true;
+  Tile16Editor::Services services;
+  services.usage_snapshot = [&]() -> const Tile16UsageSnapshot& {
+    return usage;
+  };
+  editor.SetServices(services);
+  EXPECT_EQ(Tile16OverlayTestPeer::Clone(editor, 7).code(),
+            absl::StatusCode::kFailedPrecondition);
+  std::vector<int> requests;
+  const int original = editor.current_tile16();
+  services.clone_checked = [&](int source, int destination) {
+    EXPECT_EQ(source, original);
+    requests.push_back(destination);
+    return absl::AbortedError("Destination changed since preview");
+  };
+  services.notify_cloned = [](int, int) {
+    ADD_FAILURE() << "Unexpected clone";
+  };
+  editor.SetServices(services);
+  for (int destination : {-1, 7}) {
+    EXPECT_EQ(Tile16OverlayTestPeer::Clone(editor, destination).code(),
+              absl::StatusCode::kAborted);
+  }
+  EXPECT_EQ(requests, (std::vector<int>{-1, 7}));
+  EXPECT_EQ(editor.current_tile16(), original);
+}
 
 TEST(Tile16EditorActionStateTest, NoPendingNoUndoDisablesStagedActions) {
   const auto state = ComputeTile16ActionControlState(

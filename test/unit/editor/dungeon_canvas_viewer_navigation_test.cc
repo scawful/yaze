@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -187,6 +188,10 @@ class DungeonCanvasViewerTestPeer {
     return viewer.sprite_preview_cache_.Size();
   }
 
+  static void MeasureRoom(DungeonCanvasViewer& viewer, ImVec2 size) {
+    viewer.UpdateRoomCanvasViewport(size);
+  }
+
   static void UpdateRoomCanvasShortcutFocus(DungeonCanvasViewer& viewer,
                                             bool hovered, bool pointer_pressed,
                                             int frame_index) {
@@ -304,6 +309,22 @@ class DungeonCanvasViewerTestPeer {
   static DungeonCanvasViewer::ConnectedRoomGraphData BuildConnectedRoomGraph(
       DungeonCanvasViewer& viewer, int start_room_id) {
     return viewer.BuildConnectedRoomGraph(start_room_id);
+  }
+
+  static void SetOverviewSpan(DungeonCanvasViewer& viewer, int cols, int rows) {
+    auto& graph = viewer.connected_graph_cache_;
+    graph = {};
+    graph.room_count = 2;
+    graph.max_col = cols - 1;
+    graph.max_row = rows - 1;
+    graph.room_mask[0] = graph.room_mask[1] = true;
+    graph.room_positions[0] = {0, 0, true, true};
+    graph.room_positions[1] = {cols - 1, rows - 1, true, true};
+    viewer.connected_graph_cache_start_room_id_ = 0;
+  }
+
+  static void SetOverviewHover(DungeonCanvasViewer& viewer, int room) {
+    viewer.connected_hover_room_ = room;
   }
 
   static int ApplyConnectedStaircaseIssueAutoFixes(DungeonCanvasViewer& viewer,
@@ -682,10 +703,14 @@ class DungeonCanvasWheelRoutingTest : public ::testing::Test {
     EXPECT_GE(frame.bitmap.Min.y, frame.viewport.Min.y - 1);
     EXPECT_LE(frame.bitmap.Max.x, frame.viewport.Max.x + 1);
     EXPECT_LE(frame.bitmap.Max.y, frame.viewport.Max.y + 1);
-    EXPECT_NEAR(frame.bitmap.GetWidth(),
-                std::min(frame.canvas_bounds.GetWidth(),
-                         frame.canvas_bounds.GetHeight()),
-                1);
+    const auto scale = ImGui::GetIO().DisplayFramebufferScale;
+    const float backing = std::max(1.f, std::min(scale.x, scale.y));
+    const float span = std::min(frame.canvas_bounds.GetWidth(),
+                                frame.canvas_bounds.GetHeight());
+    const float step = 512.f / backing;
+    const float expected = span < step ? span : std::floor(span / step) * step;
+    EXPECT_NEAR(frame.bitmap.GetWidth(), expected, 1);
+    EXPECT_NEAR(frame.bitmap.GetHeight(), expected, 1);
   }
 
   void ExpectAttached(const Snapshot& frame) {
@@ -791,6 +816,23 @@ TEST_F(DungeonCanvasWheelRoutingTest,
     auto& interaction = primary_->object_interaction();
     interaction.SetSelectedObjects({0});
     const auto before = Frame();
+    const auto check_zoom_tail = [&]() {
+      auto& io = ImGui::GetIO();
+      const float scale = primary_->canvas().global_scale();
+      for (auto mod : {ImGuiMod_Ctrl, ImGuiMod_Super}) {
+        io.AddKeyEvent(mod, true);
+        const auto tail =
+            Wheel(*primary_, before.viewport.GetCenter(), 0, .005f);
+        EXPECT_TRUE(io.KeyCtrl || io.KeySuper);
+        ExpectAttached(tail);
+        EXPECT_FLOAT_EQ(primary_->canvas().global_scale(), scale);
+        EXPECT_FLOAT_EQ(tail.remaining_wheel.y, 0.f);
+        io.AddKeyEvent(mod, false);
+        Frame();
+      }
+    };
+    check_zoom_tail();
+    EXPECT_EQ(rooms_[0].GetTileObjects()[0].size_, 3);
     const auto after = Wheel(*primary_, before.viewport.GetCenter(), 0, 1);
     ExpectAttached(after);
     EXPECT_EQ(rooms_[0].GetTileObjects()[0].size_, 4);
@@ -804,6 +846,9 @@ TEST_F(DungeonCanvasWheelRoutingTest,
     EXPECT_FLOAT_EQ(shifted.pan.y, before.pan.y);
     interaction.ClearSelection();
     primary_->SetPreviewObject(zelda3::RoomObject(0x01, 0, 0, 3, 0));
+    check_zoom_tail();
+    ASSERT_NE(interaction.GetPlacementPreview(), nullptr);
+    EXPECT_EQ(interaction.GetPlacementPreview()->size_, 3);
     const auto preview = Wheel(*primary_, before.viewport.GetCenter(), 0, 1);
     ExpectAttached(preview);
     ASSERT_NE(interaction.GetPlacementPreview(), nullptr);
@@ -951,6 +996,34 @@ TEST_F(DungeonCanvasWheelRoutingTest, ShortProductCompareUsesVisibleViewport) {
   }
 }
 
+TEST_F(DungeonCanvasWheelRoutingTest, RoomFitAndStepsUseDevicePixels) {
+  auto& io = ImGui::GetIO();
+  auto& style = ImGui::GetStyle();
+  const auto old_backing = io.DisplayFramebufferScale;
+  const auto old_font = style.FontScaleMain;
+  style.FontScaleMain = 1.15f;
+  io.DisplayFramebufferScale = ImVec2(2, 2);
+  auto& viewer = *primary_;
+  const auto fit = [&](float height) {
+    DungeonCanvasViewerTestPeer::MeasureRoom(viewer, ImVec2(930, height));
+    return viewer.canvas().global_scale();
+  };
+  EXPECT_FLOAT_EQ(fit(767), 1.0f);
+  EXPECT_FLOAT_EQ(fit(768), 1.5f);
+  EXPECT_FLOAT_EQ(fit(886), 1.5f);
+  EXPECT_FLOAT_EQ(viewer.canvas().scrolling().x, 81.0f);
+  EXPECT_FLOAT_EQ(viewer.canvas().scrolling().y, 59.0f);
+  viewer.ZoomInRoom();
+  EXPECT_FLOAT_EQ(fit(886), 2.0f);
+  viewer.ZoomInRoom();
+  EXPECT_FLOAT_EQ(fit(886), 2.5f);
+  io.DisplayFramebufferScale = ImVec2(1, 1);
+  DungeonCanvasViewerTestPeer::MeasureRoom(*compare_, ImVec2(930, 886));
+  EXPECT_FLOAT_EQ(compare_->canvas().global_scale(), 1.0f);
+  io.DisplayFramebufferScale = old_backing;
+  style.FontScaleMain = old_font;
+}
+
 TEST_F(DungeonCanvasWheelRoutingTest, AutomaticFitTracksPaneAndCompareResize) {
   product_host_ = true;
   synthetic_overflow_ = false;
@@ -1043,9 +1116,27 @@ TEST_F(DungeonCanvasWheelRoutingTest, RepeatedZoomOutKeepsRoomVisible) {
   const float fitted = primary_->canvas().global_scale();
   ASSERT_GT(fitted, 0.0f);
   ASSERT_LT(fitted, 0.25f);
+  // Exercise the room viewer used by the menu and modified wheel.
+  ASSERT_TRUE(DungeonCanvasViewerTestPeer::InvokeViewContextMenuItem(
+      *primary_, primary_->current_room_id(), "Zoom out"));
+  EXPECT_FLOAT_EQ(primary_->canvas().global_scale(), fitted);
+  EXPECT_TRUE(primary_->is_room_viewport_auto_fit());
+  ExpectRoomFits(Frame());
   primary_->canvas().ZoomOut();
   EXPECT_FLOAT_EQ(primary_->canvas().global_scale(), fitted);
   ExpectRoomFits(Frame());
+}
+
+TEST_F(DungeonCanvasWheelRoutingTest, ZoomInCannotShrinkAboveManualLimit) {
+  product_host_ = true;
+  synthetic_overflow_ = false;
+  SetHost(Host::Workbench, 5.5f);
+  Frame();
+  ASSERT_FLOAT_EQ(primary_->canvas().global_scale(), 5.5f);
+  primary_->ZoomInRoom();
+  EXPECT_FLOAT_EQ(primary_->canvas().global_scale(), 5.5f);
+  primary_->ZoomOutRoom();
+  EXPECT_FLOAT_EQ(primary_->canvas().global_scale(), 5.0f);
 }
 
 TEST_F(DungeonCanvasWheelRoutingTest, SmallPaneZoomIsNotMistakenForFit) {
@@ -1291,6 +1382,107 @@ TEST_F(DungeonCanvasWheelRoutingTest,
                 1.0f);
     EXPECT_EQ(canvas->ScrollMax.y, 0.0f);
     EXPECT_FALSE(canvas->ScrollbarY);
+  }
+}
+
+TEST_F(DungeonCanvasWheelRoutingTest, OverviewTitleKeepsMapOrigin) {
+  project::YazeProject project;
+  dungeon_project_labels::SetRoomLabel(&project, 0, "Hall");
+  const std::string long_name =
+      "North gallery\nEast stairs  " + std::string(180, 'W');
+  dungeon_project_labels::SetRoomLabel(&project, 1, long_name);
+  primary_->SetProject(&project);
+  DungeonCanvasViewerTestPeer::SetOverviewSpan(*primary_, 2, 1);
+  ImGui::GetIO().DisplaySize = {1200, 900};
+  ImGui::GetStyle().FontScaleMain = 1.15f;
+  for (float width : {192.f, 320.f, 480.f, 932.f}) {
+    SCOPED_TRACE(width);
+    const auto bar = [&](int hover) {
+      ImGui::NewFrame();
+      ImGui::SetNextWindowPos({0, 0});
+      ImGui::SetNextWindowSize({width, 659});
+      ImGui::Begin("Overview title", nullptr, ImGuiWindowFlags_NoDecoration);
+      DungeonCanvasViewerTestPeer::SetOverviewHover(*primary_, hover);
+      ImGui::LogToBuffer();
+      primary_->DrawConnectedOverviewBar(0);
+      const std::string text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+      ImGui::LogFinish();
+      EXPECT_NE(text.find(hover == 1 ? "[001] North gallery East stairs"
+                                     : "[000] Hall"),
+                std::string::npos);
+      const auto* host = ImGui::GetCurrentWindow();
+      EXPECT_LE(host->DC.CursorMaxPos.x, host->WorkRect.Max.x + 1.f);
+      const auto origin = ImGui::GetCursorScreenPos();
+      EXPECT_LE(ImGui::GetItemRectMax().y, origin.y);
+      ImGui::End();
+      ImGui::Render();
+      return origin;
+    };
+    const auto initial = bar(-1);
+    for (int hover : {1, 0, 1, -1}) {
+      const auto next = bar(hover);
+      EXPECT_FLOAT_EQ(initial.x, next.x);
+      EXPECT_FLOAT_EQ(initial.y, next.y);
+    }
+  }
+  EXPECT_EQ(dungeon_project_labels::GetRoomLabel(&project, 1), long_name);
+  primary_->SetProject(nullptr);
+}
+
+TEST_F(DungeonCanvasWheelRoutingTest, OverviewFitSurvivesCenterAndWheel) {
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = {1200, 900};
+  ImGui::GetStyle().FontScaleMain = 1.15f;
+  ImGuiID fit = 0, center = 0;
+  ImRect viewport;
+  const auto draw = [&] {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos({0, 0});
+    ImGui::SetNextWindowSize({1000, 790});
+    ImGui::Begin("Overview fit", nullptr, ImGuiWindowFlags_NoDecoration);
+    ImGui::PushID("ConnectedOverviewBar");
+    fit = ImGui::GetID("Fit");
+    center = ImGui::GetID("Center");
+    ImGui::PopID();
+    primary_->DrawConnectedOverviewBar(0);
+    const auto extent = primary_->GetConnectedContentSize(0);
+    const float scale = primary_->ConnectedCanvasScale();
+    ImGui::SetNextWindowContentSize({extent.x * scale, extent.y * scale});
+    ImGui::BeginChild("Overview body", {932, 659}, ImGuiChildFlags_None,
+                      ImGuiWindowFlags_HorizontalScrollbar |
+                          ImGuiWindowFlags_NoScrollWithMouse);
+    viewport = ImGui::GetCurrentWindow()->InnerRect;
+    primary_->DrawConnectedRoomMatrix(0);
+    ImGui::EndChild();
+    ImGui::End();
+    ImGui::Render();
+    return primary_->ConnectedCanvasScale();
+  };
+  for (auto [cols, rows] :
+       {std::pair{14, 2}, std::pair{2, 14}, std::pair{4, 3}}) {
+    SCOPED_TRACE(cols);
+    DungeonCanvasViewerTestPeer::SetOverviewSpan(*primary_, cols, rows);
+    draw();
+    draw();
+    ImGui::ActivateItemByID(fit);
+    const float fitted = draw();
+    EXPECT_FLOAT_EQ(draw(), fitted);
+    const auto size = primary_->GetConnectedContentSize(0);
+    EXPECT_LE(size.x * fitted, viewport.GetWidth() + 0.01f);
+    EXPECT_LE(size.y * fitted, viewport.GetHeight() + 0.01f);
+    EXPECT_GT(fitted, 0.f);
+    EXPECT_EQ(fitted < dungeon_ui::kConnectedCanvasMinScale,
+              cols == 14 || rows == 14);
+    ImGui::ActivateItemByID(center);
+    EXPECT_FLOAT_EQ(draw(), fitted);
+    const auto mouse = viewport.GetCenter();
+    io.AddMousePosEvent(mouse.x, mouse.y);
+    draw();
+    io.AddMouseWheelEvent(0, 1);
+    EXPECT_NEAR(draw(), fitted * 1.12f, 0.0001f);
+    io.AddMouseWheelEvent(0, -1);
+    EXPECT_NEAR(draw(), fitted, 0.0001f);
+    EXPECT_NEAR(draw(), fitted, 0.0001f);
   }
 }
 

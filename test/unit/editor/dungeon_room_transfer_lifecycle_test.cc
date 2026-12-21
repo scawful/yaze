@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "absl/cleanup/cleanup.h"
+#include "app/editor/dungeon/d4_water_overlay.h"
 #include "app/editor/dungeon/dungeon_exchange_routes.h"
 #include "app/editor/dungeon/dungeon_room_transfer.h"
 #include "app/editor/dungeon/workspace/room_matrix_content.h"
@@ -23,6 +24,7 @@
 #include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/snes.h"
 #include "rom/transaction.h"
+#include "unit/editor/room_matrix_content_test_peer.h"
 #include "zelda3/dungeon/dungeon_block_codec.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/object_dimensions.h"
@@ -39,6 +41,16 @@ class DungeonRoomTransferTestPeer {
     auto* viewer = editor.GetViewerForRoom(room_id);
     viewer->RefreshRomBackedState(editor.rom_, nullptr, &editor.rooms_,
                                   room_id);
+    return viewer;
+  }
+  static DungeonCanvasViewer* SecondView(DungeonEditorV2& editor,
+                                         bool workbench) {
+    // A comparison pane is intentionally always read-only and must not block.
+    editor.GetWorkbenchCompareViewer(1)->RefreshRomBackedState(
+        editor.rom_, nullptr, &editor.rooms_, 1);
+    auto* viewer = workbench ? editor.GetWorkbenchViewer()
+                             : editor.GetStandaloneViewerForRoom(1);
+    viewer->RefreshRomBackedState(editor.rom_, nullptr, &editor.rooms_, 1);
     return viewer;
   }
   static void ReloadWaterFillZones(DungeonEditorV2& editor) {
@@ -655,6 +667,154 @@ TEST_P(DungeonRoomTransferLifecycleTest,
   EXPECT_FALSE(Source().AreBlocksLoaded());
 }
 
+TEST_P(DungeonRoomTransferLifecycleTest,
+       SelectSluiceLeavesPaintAndMovesOnlyStar) {
+  constexpr int id = 0x38;
+  // The generic fixture aliases all streams above room 2. Give the aqueduct
+  // its own bounded stream and leave the following room as a dry control.
+  for (int i : {0, 1}) {
+    const int pc = kObjectPc + (4 + i) * 0x100;
+    WritePointer(rom_, kObjectTablePc + (id + i) * 3, pc);
+    ASSERT_TRUE(rom_.WriteVector(pc, {0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0, 0xFF,
+                                      0xFF, 0xFF})
+                    .ok());
+  }
+  auto& room = editor_->rooms()[id];
+  room = zelda3::LoadRoomFromRom(&rom_, id);
+  room.LoadSprites();
+  room.SetTileObjects({zelda3::RoomObject(1, 8, 8, 0, 0),
+                       zelda3::RoomObject(0x11F, 51, 47, 0, 0)});
+  viewer_ = DungeonRoomTransferTestPeer::Viewer(*editor_, id);
+  project::YazeProject oracle;
+  ASSERT_TRUE(
+      oracle.hack_manifest
+          .LoadFromString(R"({"version":1,"hack_name":"Oracle of Secrets"})")
+          .ok());
+  ASSERT_TRUE(oracle.IsOracleCompatible());
+  viewer_->SetProject(&oracle);
+  auto& widgets = gui::WidgetIdRegistry::Instance();
+  absl::Cleanup clear = [&] {
+    viewer_->SetProject(nullptr);
+    widgets.Clear();
+  };
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1512, 982);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.ConfigInputTrickleEventQueue = false;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+  auto frame = [&] {
+    widgets.Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos({20, 20});
+    ImGui::SetNextWindowSize({430, 800});
+    ImGui::Begin("Water controls", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    DrawWaterPreviewControls(*viewer_);
+    ImGui::End();
+    ImGui::Render();
+  };
+  frame();
+  // Model a recognized source without probing a real compiler or project.
+  auto& water = viewer_->water_preview();
+  water.enabled = true;
+  water.source = d4_water::Source::kStar;
+  auto select = [&] {
+    frame();
+    for (const auto& entry : widgets.GetAllWidgets()) {
+      const auto& w = entry.second;
+      if (w.label != gui::WidgetIdRegistry::NormalizeLabel("Select sluice"))
+        continue;
+      ASSERT_TRUE(w.visible && w.enabled && w.bounds.valid);
+      io.AddMousePosEvent((w.bounds.min_x + w.bounds.max_x) / 2,
+                          (w.bounds.min_y + w.bounds.max_y) / 2);
+      frame();
+      io.AddMouseButtonEvent(0, true);
+      frame();
+      io.AddMouseButtonEvent(0, false);
+      frame();
+      return;
+    }
+    FAIL() << "Missing Select sluice";
+  };
+  const auto before = CaptureDungeonRoomDocument(room);
+  const auto bytes = rom_.vector();
+  // A Workbench switch can leave the tool pointed at a different room for a frame.
+  viewer_->object_interaction().SetCurrentRoom(&editor_->rooms(), 1);
+  frame();
+  for (const auto& entry : widgets.GetAllWidgets())
+    EXPECT_NE(entry.second.label,
+              gui::WidgetIdRegistry::NormalizeLabel("Select sluice"));
+  viewer_->object_interaction().SetCurrentRoom(&editor_->rooms(), id);
+  auto& input = viewer_->object_interaction();
+  for (auto mode :
+       {InteractionMode::PaintWaterFill, InteractionMode::PaintCollision}) {
+    input.SetPaintMode(mode);
+    input.SetSelectedObjects({0});
+    input.ArmReplaceSelection();
+    ASSERT_NO_FATAL_FAILURE(select());
+    ASSERT_EQ(input.mode_manager().GetMode(), InteractionMode::Select);
+    ASSERT_FALSE(input.IsReplaceArmed());
+    ASSERT_EQ(input.GetSelectedObjectIndices(), std::vector<size_t>{1});
+    ExpectDocument(room, before);
+    EXPECT_EQ(UndoDepth(), 0u);
+  }
+  ASSERT_TRUE(input.NudgeSelected(1, 0));
+  ASSERT_TRUE(input.NudgeSelected(0, -1));
+  auto star = d4_water::FindSluice(id, room.GetTileObjects());
+  ASSERT_TRUE(star.valid());
+  EXPECT_EQ(star.x, 52);
+  EXPECT_EQ(star.y, 46);
+  EXPECT_EQ(room.GetTileObjects()[0].x(), 8);
+  EXPECT_EQ(room.GetTileObjects()[0].y(), 8);
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_TRUE(editor_->Undo().ok());
+  ExpectDocument(room, before);
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_TRUE(editor_->Redo().ok());
+  star = d4_water::FindSluice(id, room.GetTileObjects());
+  EXPECT_EQ(star.x, 52);
+  EXPECT_EQ(star.y, 46);
+  // On the fixed compiler only the art can move. Prior selection must not
+  // be dragged along, and the command must share the editor's undo stack.
+  viewer_->SetProject(&oracle);
+  water.source = d4_water::Source::kFixed;
+  input.SetSelectedObjects({0});
+  auto stale = star;
+  ++stale.x;
+  EXPECT_FALSE(AlignFixedSluice(*viewer_, stale));
+  viewer_->SetHeaderReadOnly(true);
+  EXPECT_FALSE(AlignFixedSluice(*viewer_, star));
+  viewer_->SetHeaderReadOnly(false);
+  water.source = d4_water::Source::kStar;
+  EXPECT_FALSE(AlignFixedSluice(*viewer_, star));
+  water.source = d4_water::Source::kFixed;
+  EXPECT_EQ(UndoDepth(), 2u);
+  ASSERT_TRUE(AlignFixedSluice(*viewer_, star));
+  EXPECT_EQ(UndoDepth(), 3u);
+  const auto aligned = d4_water::FindSluice(id, room.GetTileObjects());
+  ASSERT_TRUE(aligned.valid());
+  EXPECT_EQ(aligned.x, 51);
+  EXPECT_EQ(aligned.y, 47);
+  EXPECT_FALSE(AlignFixedSluice(*viewer_, aligned));
+  EXPECT_EQ(room.GetTileObjects()[0].x(), 8);
+  EXPECT_EQ(room.GetTileObjects()[0].y(), 8);
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_EQ(d4_water::FindSluice(id, room.GetTileObjects()).x, 51);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(d4_water::FindSluice(id, room.GetTileObjects()).x, 52);
+  EXPECT_EQ(rom_.vector(), bytes);
+  const auto saved = editor_->SaveRoom(id);
+  ASSERT_TRUE(saved.ok()) << saved;
+  auto fresh = zelda3::LoadRoomFromRom(&rom_, id);
+  const auto restored = d4_water::FindSluice(id, fresh.GetTileObjects());
+  ASSERT_TRUE(restored.valid());
+  EXPECT_EQ(restored.x, 52);
+  EXPECT_EQ(restored.y, 46);
+  auto control = zelda3::LoadRoomFromRom(&rom_, id + 1);
+  EXPECT_TRUE(control.GetTileObjects().empty());
+}
+
 TEST_P(DungeonRoomTransferLifecycleTest, MatrixReviewTracksIncomingDrafts) {
   auto& neighbor = editor_->rooms()[2];
   neighbor.SetHolewarp(1);
@@ -692,6 +852,24 @@ TEST_P(DungeonRoomTransferLifecycleTest,
   EXPECT_NE(inspect(0x36, 0x44).find("drained layout"), std::string::npos);
   EXPECT_NE(inspect(0x44, 0x45).find("$044  dive curtain"), std::string::npos);
   EXPECT_NE(inspect(0x44, 0x45).find("$045  dive curtain"), std::string::npos);
+  EXPECT_EQ(rivers.find("sluice star"), std::string::npos);
+  auto& aqueduct = rooms[0x38];
+  aqueduct = zelda3::LoadRoomFromRom(&rom_, 0x38);
+  aqueduct.SetTileObjects({zelda3::RoomObject(0x11F, 51, 47, 0, 0)});
+  auto& donor = rooms[0x37];
+  donor = zelda3::LoadRoomFromRom(&rom_, 0x37);
+  donor.SetTileObjects({});
+  EXPECT_NE(inspect(0x38, 0x37).find("(51,47) -> missing"), std::string::npos);
+  donor.SetTileObjects({zelda3::RoomObject(0x11F, 46, 43, 0, 0)});
+  EXPECT_NE(inspect(0x37, 0x38).find("(51,47) -> (46,43)"), std::string::npos);
+  donor.SetTileObjects({zelda3::RoomObject(0x11F, 46, 43, 0, 1)});
+  EXPECT_NE(inspect(0x38, 0x37).find("-> lower floor"), std::string::npos);
+  donor.AddTileObject(zelda3::RoomObject(0x11F, 51, 47, 0, 0));
+  EXPECT_NE(inspect(0x37, 0x38).find("-> multiple stars"), std::string::npos);
+  EXPECT_EQ(inspect(0x38, 0x37, false).find("sluice star"), std::string::npos);
+  EXPECT_EQ(inspect(0x138, 0x37).find("sluice star"), std::string::npos);
+  EXPECT_EQ(aqueduct.GetTileObjects().size(), 1u);
+  EXPECT_EQ(donor.GetTileObjects().size(), 2u);
   EXPECT_EQ(rom_.vector(), bytes);
 }
 
@@ -718,6 +896,82 @@ TEST_P(DungeonRoomTransferLifecycleTest, MatrixReviewExplainsPageChange) {
   EXPECT_EQ(UndoDepth(), 0u);
   const auto same = exchange_routes::Inspect(rom_, rooms, 0, 1);
   EXPECT_EQ(same.warnings.find("Page change"), std::string::npos);
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixRetainedPreviewsFollowDraftSwapSaveUndoRedo) {
+  gfx::Arena::Get().ClearTextureQueue();
+  gfx::Arena::Get().Initialize(nullptr);
+  pit_game_ = std::make_unique<zelda3::GameData>(&rom_);
+  auto& game = *pit_game_;
+  ASSERT_TRUE(
+      zelda3::PitDamageTable::LoadFromRom(&rom_, &game.pit_damage_table).ok());
+  game.graphics_buffer.assign(zelda3::kNumGfxSheets * 4096, 1);
+  game.palette_groups.dungeon_main.AddPalette(gfx::SnesPalette(
+      std::vector<gfx::SnesColor>(90, gfx::SnesColor(64, 96, 128))));
+  game.palette_groups.hud.AddPalette(gfx::SnesPalette(
+      std::vector<gfx::SnesColor>(32, gfx::SnesColor(0, 0, 0))));
+  for (int id = 0; id < 3; ++id) {
+    game.room_blockset_ids[id][0] = 11 + id;
+    std::fill_n(game.graphics_buffer.begin() + (11 + id) * 4096, 4096, 3 + id);
+  }
+  editor_->SetGameData(&game);
+  // Save the control and keep the target's new graphics unsaved. Each
+  // consumer stays on its original ID throughout, never manually invalidated.
+  editor_->rooms()[2].SetBlockset(2);
+  ASSERT_TRUE(editor_->Save().ok());
+  Target().SetBlockset(1);
+  const auto original = rom_.vector();
+  const std::array docs{CaptureDungeonRoomDocument(Source()),
+                        CaptureDungeonRoomDocument(Target()),
+                        CaptureDungeonRoomDocument(editor_->rooms()[2])};
+  std::array<int, 3> current{0, 1, 2};
+  ImVector<int> active;
+  std::array<std::unique_ptr<RoomMatrixContent>, 3> panels;
+  for (int id = 0; id < 3; ++id)
+    panels[id] = std::make_unique<RoomMatrixContent>(
+        &current[id], &active, [](int) {}, nullptr, &editor_->rooms());
+  auto check = [&](std::array<int, 3> order) {
+    const auto bytes = rom_.vector();
+    const auto undo = UndoDepth();
+    const auto redo = RedoDepth();
+    for (int id = 0; id < 3; ++id) {
+      SCOPED_TRACE(id);
+      auto& live = editor_->rooms()[id];
+      const auto dirty = DirtyFields(live);
+      const auto revision = live.composite_source_revision();
+      auto& panel = *panels[id];
+      auto* copy = RoomMatrixContentTestPeer::Preview(panel, id);
+      ASSERT_NE(copy, nullptr);
+      ASSERT_NE(copy, &live);
+      ASSERT_TRUE(RoomMatrixContentTestPeer::HasComposite(panel));
+      EXPECT_EQ(copy->id(), id);
+      EXPECT_EQ(copy->blockset(), order[id]);
+      EXPECT_EQ(copy->get_gfx_buffer()[3 * 4096],
+                3 + order[id] + copy->BackgroundPaletteOffset(3));
+      ExpectDocument(*copy, docs[order[id]], true);
+      ExpectDocument(live, docs[order[id]], true);
+      EXPECT_EQ(DirtyFields(live), dirty);
+      EXPECT_EQ(live.composite_source_revision(), revision);
+    }
+    EXPECT_EQ(rom_.vector(), bytes);
+    EXPECT_EQ(UndoDepth(), undo);
+    EXPECT_EQ(RedoDepth(), redo);
+  };
+  ASSERT_NO_FATAL_FAILURE(check({0, 1, 2}));
+  std::string review;
+  auto command = editor_->PrepareRoomExchange(0, 1, &review);
+  ASSERT_TRUE(command.ok()) << command.status();
+  ASSERT_NO_FATAL_FAILURE(check({0, 1, 2}));
+  ASSERT_TRUE((*command)().ok());
+  ASSERT_NO_FATAL_FAILURE(check({1, 0, 2}));
+  EXPECT_EQ(rom_.vector(), original);
+  ASSERT_TRUE(editor_->Save().ok());
+  ASSERT_NO_FATAL_FAILURE(check({1, 0, 2}));
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_NO_FATAL_FAILURE(check({0, 1, 2}));
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_NO_FATAL_FAILURE(check({1, 0, 2}));
 }
 
 TEST_P(DungeonRoomTransferLifecycleTest, MatrixContextReviewCancelThenSwap) {
@@ -981,6 +1235,55 @@ TEST_P(DungeonRoomTransferLifecycleTest, MatrixExchangeRoundTripAndOneUndo) {
   save_and_check(a, b);
   ASSERT_TRUE(editor_->Redo().ok());
   save_and_check(b, a);
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixChecksBothEditorsBeforeSwapping) {
+  auto* second = DungeonRoomTransferTestPeer::SecondView(*editor_, !GetParam());
+  ASSERT_NE(second, viewer_);
+  ASSERT_EQ(viewer_->current_room_id(), 1);
+  ASSERT_EQ(second->current_room_id(), 1);
+  const auto before = CaptureDungeonRoomDocument(Target());
+  const auto original = rom_.vector();
+  auto* standalone = GetParam() ? second : viewer_;
+  auto* workbench = GetParam() ? viewer_ : second;
+  std::string summary;
+  auto preview = [&] {
+    return editor_->PrepareRoomExchange(0, 1, &summary);
+  };
+  zelda3::RoomStateDefinition low;
+  low.name = "low";
+  zelda3::RoomStateSet room;
+  room.room_id = 1;
+  room.states = {low};
+  zelda3::RoomStateManifest manifest;
+  manifest.rooms = {room};
+  auto& state = standalone->room_state_preview();
+  state.SetManifest(&rom_, nullptr, manifest, {});
+  ASSERT_TRUE(state.Select(1, "low").ok());
+  ASSERT_TRUE(standalone->IsPreviewingRoomState(1));
+  ExpectRejectedWithoutChanges([&] { return preview().status(); });
+  ASSERT_TRUE(state.Select(1, "").ok());
+  auto plan = preview();
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  for (auto* panel : {standalone, workbench}) {
+    panel->SetHeaderReadOnly(true);
+    ExpectRejectedWithoutChanges([&] { return (*plan)(); });
+    panel->SetHeaderReadOnly(false);
+  }
+  ASSERT_TRUE((*plan)().ok());
+  ASSERT_EQ(UndoDepth(), 1u);
+  ASSERT_TRUE(state.Select(1, "low").ok());
+  ExpectRejectedWithoutChanges([&] { return editor_->Undo(); });
+  ASSERT_TRUE(state.Select(1, "").ok());
+  ASSERT_TRUE(editor_->Undo().ok());
+  ExpectDocument(Target(), before);
+  ASSERT_TRUE(state.Select(1, "low").ok());
+  ExpectRejectedWithoutChanges([&] { return editor_->Redo(); });
+  ASSERT_TRUE(state.Select(1, "").ok());
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_EQ(UndoDepth(), 1u);
+  EXPECT_EQ(rom_.vector(), original);
 }
 
 TEST_P(DungeonRoomTransferLifecycleTest,

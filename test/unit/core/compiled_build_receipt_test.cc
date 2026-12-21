@@ -284,6 +284,315 @@ TEST_F(PublishedBuildReceiptTest,
   EXPECT_FALSE(ReadPublished().ok());
 }
 
+// The split Mac compiler rewrites two dialogue paths in the manifest it
+// publishes. The receipt keeps naming the retained compiler manifest.
+class RewrittenManifestReceiptTest : public PublishedBuildReceiptTest {
+ protected:
+  void SetUp() override {
+    PublishedBuildReceiptTest::SetUp();
+    published_manifest_ = output_.parent_path() / "hack_manifest.json";
+    snapshot_dir_ = stage_ / "source-native" / "Core";
+    project_dir_ = bundle_ / "compiler-source" / "Core";
+    for (const auto& dir : {snapshot_dir_, project_dir_}) {
+      WriteFile(dir / "messages.json", std::string_view("bundle bytes"));
+      WriteFile(dir / "messages.asm", std::string_view("asm bytes"));
+    }
+    retained_ = Json::parse(R"({
+      "manifest_version": 3,
+      "graphics": {"pages": [1, 2, 3], "scale": 1},
+      "messages": {"source": {
+        "canonical_bundle_path": "source-native/Core/messages.json",
+        "generated_asm_include_path": "source-native/Core/messages.asm",
+        "count": 2}}})");
+    published_ = retained_;
+    published_["messages"]["source"]["canonical_bundle_path"] =
+        "compiler-source/Core/messages.json";
+    published_["messages"]["source"]["generated_asm_include_path"] =
+        "compiler-source/Core/messages.asm";
+    Commit(retained_.dump(2) + "\n", published_.dump(2) + "\n");
+  }
+
+  // Retained bytes are what the receipt records. Published bytes are free.
+  void Commit(const std::string& retained, const std::string& published) {
+    WriteFile(manifest_, retained);
+    WriteFile(published_manifest_, published);
+    receipt_json_["artifacts"]["manifest"]["sha256"] =
+        ComputeSourceArtifactSha256(retained);
+    receipt_json_["artifacts"]["manifest"]["size"] = retained.size();
+    WriteFile(receipt_, receipt_json_.dump());
+    WriteFile(stage_ / "source-native" / "Roms" / receipt_.filename(),
+              receipt_json_.dump());
+  }
+  void CommitPublished() {
+    Commit(retained_.dump(2) + "\n", published_.dump(2));
+  }
+
+  fs::path published_manifest_, snapshot_dir_, project_dir_;
+  Json retained_, published_;
+};
+
+TEST_F(RewrittenManifestReceiptTest, AcceptsOnlyTheRecordedTwoPathRewrite) {
+  EXPECT_NE(fs::file_size(manifest_), fs::file_size(published_manifest_));
+  const auto result = ReadPublished();
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_EQ(result->receipt_sha256,
+            ComputeSourceArtifactSha256(receipt_json_.dump()));
+  EXPECT_EQ(fs::u8path(result->manifest_path), manifest_);
+  const auto& inputs = result->publication_inputs;
+  for (const auto& dir : {snapshot_dir_, project_dir_}) {
+    for (const auto* name : {"messages.json", "messages.asm"}) {
+      EXPECT_NE(std::find(inputs.begin(), inputs.end(), Text(dir / name)),
+                inputs.end())
+          << Text(dir / name);
+    }
+  }
+  EXPECT_NE(std::find(inputs.begin(), inputs.end(), Text(published_manifest_)),
+            inputs.end());
+}
+
+TEST_F(RewrittenManifestReceiptTest, ExactPublicationStaysOnTheFastPath) {
+  // No dialogue files are consulted when the bytes already match.
+  fs::remove(snapshot_dir_ / "messages.json");
+  fs::remove(project_dir_ / "messages.json");
+  Commit(retained_.dump(2) + "\n", retained_.dump(2) + "\n");
+  EXPECT_TRUE(ReadPublished().ok());
+}
+
+TEST_F(RewrittenManifestReceiptTest, RefusesAnyOtherManifestChange) {
+  const auto refused = [&](const char* what) {
+    SCOPED_TRACE(what);
+    CommitPublished();
+    const auto result = ReadPublished();
+    EXPECT_FALSE(result.ok());
+    if (!result.ok()) {
+      EXPECT_NE(result.status().message().find("published manifest"),
+                std::string_view::npos)
+          << result.status();
+    }
+  };
+  const Json good = published_;
+  published_["graphics"]["pages"] = Json::array({1, 2, 4});
+  refused("graphics edited after Build");
+  published_ = good;
+  published_["graphics"]["scale"] = 1.0;
+  refused("number spelling changed");
+  published_ = good;
+  published_["extra"] = true;
+  refused("added field");
+  published_ = good;
+  published_["messages"]["source"]["count"] = 3;
+  refused("sibling dialogue field edited");
+  published_ = good;
+  published_.erase("graphics");
+  refused("removed field");
+  published_ = good;
+  published_["messages"]["source"]["canonical_bundle_path"] =
+      "other-folder/Core/messages.json";
+  refused("rewritten to another folder");
+  published_ = good;
+  published_["messages"]["source"]["canonical_bundle_path"] =
+      "source-native/Core/messages.json";
+  refused("only one path rewritten");
+  published_ = good;
+  published_["messages"]["source"]["generated_asm_include_path"] =
+      "compiler-source/Core/../Core/messages.asm";
+  refused("unnormalized rewrite");
+  published_ = good;
+  CommitPublished();
+  ASSERT_TRUE(ReadPublished().ok());
+}
+
+TEST_F(RewrittenManifestReceiptTest, RefusesDuplicateKeysAndMalformedBytes) {
+  const std::string retained = retained_.dump(2) + "\n";
+  std::string published = published_.dump(2);
+  published.insert(published.find('{') + 1, "\"manifest_version\": 3,");
+  Commit(retained, published);
+  EXPECT_FALSE(ReadPublished().ok());
+  Commit(retained, "{\"manifest_version\": 3");
+  EXPECT_FALSE(ReadPublished().ok());
+  Commit(retained, "");
+  EXPECT_FALSE(ReadPublished().ok());
+  // A duplicate in the retained manifest is refused too, even with the
+  // receipt hashing those exact bytes.
+  std::string doubled = retained_.dump(2);
+  doubled.insert(doubled.find('{') + 1, "\"graphics\": {},");
+  Commit(doubled, published_.dump(2));
+  EXPECT_FALSE(ReadPublished().ok());
+}
+
+TEST_F(RewrittenManifestReceiptTest,
+       VerifiesReboundCartTableWithOrWithoutDialogue) {
+  const fs::path rel = "Sprites/Objects/data/minecart_tracks.asm";
+  const auto old_file = snapshot_dir_.parent_path() / rel;
+  const auto new_file = project_dir_.parent_path() / rel;
+  for (const auto& file : {old_file, new_file}) {
+    WriteFile(file, std::string_view("cart bytes"));
+  }
+  retained_["minecart_tracks"]["source"] =
+      Json{{"format", "yaze-minecart-track-table"},
+           {"version", 1},
+           {"path", Text(fs::path("source-native") / rel)}};
+  auto& tracks = published_["minecart_tracks"];
+  tracks = retained_.at("minecart_tracks");
+  CommitPublished();
+  ASSERT_TRUE(ReadPublished().ok());  // Legacy dialogue-only publication.
+  tracks["source"]["path"] = Text(fs::path("compiler-source") / rel);
+  for (bool dialogue : {true, false}) {
+    if (!dialogue) {
+      retained_.erase("messages");
+      published_.erase("messages");
+    }
+    CommitPublished();
+    const auto result = ReadPublished();
+    ASSERT_TRUE(result.ok()) << result.status();
+    const auto& inputs = result->publication_inputs;
+    for (const auto& file : {old_file, new_file}) {
+      EXPECT_NE(std::find(inputs.begin(), inputs.end(), Text(file)),
+                inputs.end());
+      WriteFile(file, std::string_view("late edits"));
+      EXPECT_FALSE(ReadPublished().ok());
+      WriteFile(file, std::string_view("cart bytes"));
+      ASSERT_TRUE(ReadPublished().ok());
+    }
+    const auto good = tracks;
+    tracks["source"]["path"] = "compiler-source/Core/messages.asm";
+    CommitPublished();
+    EXPECT_FALSE(ReadPublished().ok());
+    tracks = good;
+    published_["graphics"]["scale"] = 1.0;
+    CommitPublished();
+    EXPECT_FALSE(ReadPublished().ok());
+    published_["graphics"]["scale"] = 1;
+  }
+  for (const auto& version : {Json(1.0), Json(2)}) {
+    tracks["source"]["version"] = version;
+    retained_["minecart_tracks"]["source"]["version"] = version;
+    CommitPublished();
+    EXPECT_FALSE(ReadPublished().ok());
+  }
+}
+
+TEST_F(RewrittenManifestReceiptTest, RecoversOnlyMissingSessionCartAfterBuild) {
+  const fs::path rel = "Sprites/Objects/data/minecart_tracks.asm";
+  const auto original = Text(fs::path("source-native") / rel);
+  const auto updated = Text(fs::path("compiler-source") / rel);
+  const auto old_file = snapshot_dir_.parent_path() / rel;
+  const auto new_file = project_dir_.parent_path() / rel;
+  for (const auto& file : {old_file, new_file})
+    WriteFile(file, std::string_view("cart bytes"));
+  retained_ = Json{{"manifest_version", 3}};
+  retained_["minecart_tracks"]["source"] =
+      Json{{"format", "yaze-minecart-track-table"},
+           {"version", 1},
+           {"path", original}};
+  published_ = retained_;
+  published_["minecart_tracks"]["source"]["path"] = updated;
+  CommitPublished();
+  auto initial = retained_;
+  initial["hack_name"] = "active";
+  ASSERT_TRUE(project_.hack_manifest.LoadFromString(initial.dump()).ok());
+  auto session = project_;
+  initial["hack_name"] = "session";
+  ASSERT_TRUE(session.hack_manifest.LoadFromString(initial.dump()).ok());
+  const auto sha = Sha256(output_bytes_);
+  auto refresh = [&](bool draft, const std::string& completed) {
+    return HackManifest::RefreshPublishedCartBinding(project_, session,
+                                                     completed, draft);
+  };
+  auto expect = [&](const std::string& path) {
+    for (const auto* p : {&project_, &session}) {
+      const auto& src = p->hack_manifest.minecart_track_layout().source;
+      ASSERT_TRUE(src);
+      EXPECT_EQ(src->path, path);
+    }
+    EXPECT_EQ(project_.hack_manifest.hack_name(), "active");
+    EXPECT_EQ(session.hack_manifest.hack_name(), "session");
+  };
+  EXPECT_FALSE(refresh(true, sha).ok());
+  expect(original);
+  EXPECT_FALSE(refresh(false, Sha256(base_bytes_)).ok());
+  expect(original);
+  session.filepath += ".other";
+  EXPECT_FALSE(refresh(false, sha).ok());
+  session.filepath = project_.filepath;
+  expect(original);
+  WriteFile(new_file, std::string_view("late edits"));
+  EXPECT_FALSE(refresh(false, sha).ok());
+  expect(original);
+  WriteFile(new_file, std::string_view("cart bytes"));
+  const auto ok = refresh(false, sha);
+  ASSERT_TRUE(ok.ok()) << ok;
+  expect(updated);
+  EXPECT_TRUE(refresh(false, sha).ok());
+  expect(updated);
+  ASSERT_TRUE(project_.hack_manifest.LoadFromString(initial.dump()).ok());
+  session = project_;
+  WriteFile(bundle_ / original, std::string_view("independent source"));
+  ASSERT_TRUE(refresh(false, sha).ok());
+  EXPECT_EQ(project_.hack_manifest.minecart_track_layout().source->path,
+            original);
+  EXPECT_EQ(session.hack_manifest.minecart_track_layout().source->path,
+            original);
+}
+
+TEST_F(RewrittenManifestReceiptTest, RequiresIdenticalDialogueInBothFolders) {
+  ASSERT_TRUE(ReadPublished().ok());
+  for (const auto& dir : {snapshot_dir_, project_dir_}) {
+    SCOPED_TRACE(Text(dir));
+    const auto file = dir / "messages.asm";
+    WriteFile(file, std::string_view("late edit"));
+    EXPECT_FALSE(ReadPublished().ok());
+    WriteFile(file, std::string_view("asm bytes"));
+    EXPECT_TRUE(ReadPublished().ok());
+    fs::remove(file);
+    EXPECT_FALSE(ReadPublished().ok());
+    WriteFile(file, std::string_view("asm bytes"));
+  }
+  // A redirected copy is not the project's file.
+  const auto link = project_dir_ / "messages.json";
+  fs::remove(link);
+  std::error_code error;
+  fs::create_symlink(snapshot_dir_ / "messages.json", link, error);
+  if (!error) {
+    EXPECT_FALSE(ReadPublished().ok());
+  }
+}
+
+TEST_F(RewrittenManifestReceiptTest, RefusesRecordedPathsThatEscape) {
+  const auto escape = [&](const char* configured) {
+    SCOPED_TRACE(configured);
+    auto retained = retained_;
+    retained["messages"]["source"]["canonical_bundle_path"] = configured;
+    auto published = retained;
+    published["messages"]["source"]["generated_asm_include_path"] =
+        "compiler-source/Core/messages.asm";
+    published["messages"]["source"]["canonical_bundle_path"] =
+        std::string("compiler-source/") +
+        std::string(configured).substr(std::string("source-native/").size());
+    Commit(retained.dump(2) + "\n", published.dump(2) + "\n");
+    EXPECT_FALSE(ReadPublished().ok());
+  };
+  WriteFile(bundle_ / "outside.json", std::string_view("bundle bytes"));
+  WriteFile(stage_ / "outside.json", std::string_view("bundle bytes"));
+  escape("source-native/../../outside.json");
+  escape("source-native/./Core/messages.json");
+  escape("source-native//Core/messages.json");
+  for (const char* configured :
+       {"/etc/hosts", "Core/messages.json", "source-native", ""}) {
+    SCOPED_TRACE(configured);
+    auto retained = retained_;
+    retained["messages"]["source"]["canonical_bundle_path"] = configured;
+    Commit(retained.dump(2) + "\n", published_.dump(2) + "\n");
+    EXPECT_FALSE(ReadPublished().ok());
+  }
+}
+
+TEST_F(RewrittenManifestReceiptTest, RefusesRetainedManifestEditedAfterBuild) {
+  ASSERT_TRUE(ReadPublished().ok());
+  WriteFile(manifest_, std::string_view("{\"manifest_version\":3}"));
+  EXPECT_FALSE(ReadPublished().ok());
+}
+
 // Minimal bank-local v1 layout with two pages, one static character,
 // one animated character and a host-specific background.
 class CompiledOverworldGraphicsTest : public ::testing::Test {

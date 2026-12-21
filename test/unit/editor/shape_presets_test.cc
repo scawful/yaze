@@ -18,6 +18,7 @@
 #include "app/editor/overworld/painting/tile_brush_preview.h"
 #include "app/editor/overworld/painting/tile_painting_manager.h"
 #include "app/editor/overworld/scratch_workspace.h"
+#include "app/editor/overworld/tile16/formation_references.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
 #include "core/expanded_overworld_terrain_document.h"
@@ -309,6 +310,154 @@ TEST(ShapePresetsTest, ProjectPathHonorsFilesKeyAndDefaultsBesideProjectFile) {
   ASSERT_TRUE(reopened.Open(project_file.string()).ok());
   EXPECT_EQ(reopened.OverworldShapePresetsPath(),
             proj.OverworldShapePresetsPath());
+}
+
+TEST(ShapePresetsTest, AllocationReadsShadowedSetsAndRejectsMalformedCells) {
+  TempDirGuard temp("shadowed_book");
+  const auto file = temp.dir / "Study.json";
+  WriteText(file, R"({
+    "schema":"yaze.overworld_pattern_book.v2",
+    "sets":[{"name":"Bank","tiles_hex":[["0x301",null]]},
+            {"name":"Bank","tiles":[[17,-1]],
+             "patterns":[{"name":"Edge","tiles_hex":[["0xB41"]]}]}],
+    "tile16_labels":{"spare":{"name":"Marked","id":23}}
+  })");
+  FormationReferences refs;
+  ASSERT_TRUE(refs.ReadScratch(file, true).ok());
+  FormationReferences project_scratch;
+  ASSERT_TRUE(project_scratch.ReadScratch(file).ok());
+  EXPECT_EQ(project_scratch.ids, refs.ids);
+  EXPECT_EQ(refs.ids.size(), 4u);
+  for (int id : {0x301, 17, 0xB41, 23})
+    EXPECT_TRUE(refs.ids.contains(id));
+  WriteText(file, R"({"schema":"yaze.overworld_pattern_book.v2",
+                       "sets":[{"name":"Bank","tiles":[[42,"bad cell"]]}]})");
+  EXPECT_FALSE(refs.ReadScratch(file, true).ok());
+  EXPECT_FALSE(project_scratch.ReadScratch(file).ok());
+  EXPECT_FALSE(project_scratch.ids.contains(42));
+  EXPECT_FALSE(refs.ids.contains(42));
+  WriteText(file, R"({"schema":"yaze.overworld_pattern_book.v2","sets":{}})");
+  EXPECT_FALSE(refs.ReadScratch(file, true).ok());
+}
+
+TEST(ShapePresetsTest, ReferenceBooksSurviveReopenAndRemainIndependent) {
+  TempDirGuard temp("reference_books");
+  project::YazeProject proj;
+  proj.name = "Oracle";
+  proj.filepath = (temp.dir / "Edit.yaze").string();
+  proj.rom_filename = "Roms/oos.sfc";
+  proj.overworld_reference_books = {"Paint.json", "workshop/Study.json"};
+  const auto write_book = [&](const std::string& file, int tile) {
+    ScratchWorkspace scratch;
+    scratch.current().in_use = true;
+    scratch.current().tile_data[0][0] = tile;
+    WriteText(temp.dir / file, scratch.ExportPatternBookJson());
+  };
+  write_book("Paint.json", 17);
+  write_book("workshop/Study.json", 29);
+  ASSERT_TRUE(proj.Save().ok());
+  project::YazeProject reopened;
+  ASSERT_TRUE(reopened.Open(proj.filepath).ok());
+  ASSERT_EQ(reopened.overworld_reference_books.size(), 2u);
+  const auto collect = [&]() {
+    FormationReferences refs;
+    for (const auto& path : reopened.overworld_reference_books) {
+      EXPECT_TRUE(refs.ReadScratch(reopened.GetAbsolutePath(path), true).ok());
+    }
+    return refs.ids;
+  };
+  const auto first = collect();
+  EXPECT_TRUE(first.contains(17));
+  EXPECT_TRUE(first.contains(29));
+  write_book("workshop/Study.json", 31);
+  const auto second = collect();
+  EXPECT_TRUE(second.contains(17));
+  EXPECT_TRUE(second.contains(31));
+  EXPECT_FALSE(second.contains(29));
+  FormationReferences refs;
+  EXPECT_FALSE(refs.ReadScratch(temp.dir / "missing.json", true).ok());
+}
+
+TEST(ShapePresetsTest, AllocationReadsBothSavedLibrariesAndRetainsDrafts) {
+  TempDirGuard temp("formation_references");
+  const auto compiler = temp.dir / "compiler.json";
+  const auto project = temp.dir / "project.json";
+  ShapePreset preset;
+  preset.id = "bank";
+  preset.name = "Bank";
+  preset.width = 3;
+  preset.height = 1;
+  preset.tiles = {1, -1, 2};
+  WriteText(compiler, ShapePresetLibrary::SerializeList({preset}));
+  preset.tiles = {2, 3, -1};
+  WriteText(project, ShapePresetLibrary::SerializeList({preset}));
+  ShapePresetLibrary live;
+  ASSERT_TRUE(live.LoadScope(ShapePresetScope::kProject, project).ok());
+  preset.tiles = {1, 4, -1};
+  ASSERT_TRUE(live.Upsert(ShapePresetScope::kProject, preset).ok());
+  preset.tiles = {5, -1, -1};
+  ASSERT_TRUE(live.Upsert(ShapePresetScope::kGlobal, preset).ok());
+  const auto before = live.state();
+  FormationReferences first;
+  ASSERT_TRUE(first.ReadPresets(compiler, true).ok());
+  ASSERT_TRUE(first.ReadPresets(project, false).ok());
+  first.Add(live);
+  first.Add(std::vector<int>{-1, 6});
+  EXPECT_EQ(first.ids, (std::unordered_set<int>{1, 2, 3, 4, 5, 6}));
+
+  preset.tiles = {8, -1, -1};
+  WriteText(project, ShapePresetLibrary::SerializeList({preset}));
+  FormationReferences redo;
+  ASSERT_TRUE(redo.ReadPresets(project, false).ok());
+  redo.Add(live);
+  EXPECT_TRUE(redo.ids.contains(8));
+  EXPECT_TRUE(redo.ids.contains(4));
+  EXPECT_EQ(before, live.state());
+  EXPECT_TRUE(live.dirty(ShapePresetScope::kProject));
+  EXPECT_FALSE(redo.ReadPresets(temp.dir / "missing", true).ok());
+  EXPECT_TRUE(redo.ReadPresets(temp.dir / "missing", false).ok());
+  WriteText(compiler, "{");
+  EXPECT_FALSE(redo.ReadPresets(compiler, true).ok());
+}
+
+TEST(ShapePresetsTest, AllocationProtectsHiddenScratchCellsAcrossResize) {
+  TempDirGuard temp("hidden_scratch");
+  const auto path = temp.dir / "scratch.json";
+  ScratchWorkspace book;
+  book.current().in_use = true;
+  book.current().tile_data[12][7] = 0x043;
+  ASSERT_TRUE(book.Resize(2, 2).ok());
+  WriteText(path, book.Serialize());
+  book.current().tile_data[12][7] = 0x047;
+  FormationReferences refs;
+  ASSERT_TRUE(refs.ReadScratch(path).ok());
+  EXPECT_TRUE(refs.ids.contains(0x043));
+  EXPECT_FALSE(refs.ids.contains(0x047));
+  refs.Add(book);
+  EXPECT_TRUE(refs.ids.contains(0x047));
+  EXPECT_EQ(book.current().width, 2);
+  ASSERT_TRUE(book.Resize(16, 16).ok());
+  EXPECT_EQ(book.current().tile_data[12][7], 0x047);
+  // Explicit reference books still require the pattern-book schema.
+  EXPECT_FALSE(refs.ReadScratch(path, true).ok());
+}
+
+TEST(ShapePresetsTest, AllocationIncludesSavedAndUnsavedScratchCells) {
+  TempDirGuard temp("scratch_references");
+  ScratchWorkspace book;
+  book.current().in_use = true;
+  book.current().tile_data[1][2] = 17;
+  const auto path = temp.dir / "scratch.json";
+  WriteText(path, book.Serialize());
+  book.current().tile_data[1][2] = 19;
+  FormationReferences refs;
+  ASSERT_TRUE(refs.ReadScratch(path).ok());
+  refs.Add(book);
+  EXPECT_TRUE(refs.ids.contains(17));
+  EXPECT_TRUE(refs.ids.contains(19));
+  EXPECT_EQ(book.current().tile_data[1][2], 19);
+  WriteText(path, "{");
+  EXPECT_FALSE(refs.ReadScratch(path).ok());
 }
 
 TEST(ShapePresetsTest, AtomicSaveDetectsExternalChangesAndPreservesDrafts) {

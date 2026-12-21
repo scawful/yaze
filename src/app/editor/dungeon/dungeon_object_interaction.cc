@@ -674,6 +674,9 @@ void DungeonObjectInteraction::SetCurrentRoom(DungeonRoomStore* rooms,
     // canceled by clearing their selections below.
     entity_coordinator_.tile_handler().HandleRelease();
     selection_.CancelRectangleSelection();
+    // A held guard delete belongs to one room visit. Leaving and returning
+    // must not revive it, even when the roster looks identical.
+    entity_coordinator_.CancelGuardDelete();
     entity_coordinator_.ClearAllEntitySelections();
     ClearSelection();
   }

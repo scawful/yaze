@@ -112,6 +112,11 @@ class ShapePresetLibrary {
   void ClearScope(ShapePresetScope scope);
 
   bool has_path(ShapePresetScope scope) const;
+  // A new, empty library can have a configured path without a file.
+  bool loaded_from_file(ShapePresetScope scope) const {
+    const auto& store = Store(scope);
+    return store.file_loaded && store.saved_contents.has_value();
+  }
   const std::filesystem::path& path(ShapePresetScope scope) const;
   bool dirty(ShapePresetScope scope) const;
   bool any_dirty() const;

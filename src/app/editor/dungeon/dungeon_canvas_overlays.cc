@@ -10,11 +10,13 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/dungeon_coordinates.h"
+#include "app/editor/dungeon/dungeon_movable_block_overlay.h"
 #include "app/editor/dungeon/inspectors/dungeon_entity_inspector.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/resource/bitmap_texture_queue.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/testing/ui_snapshot_tests.h"
 #include "core/project.h"
 #include "dungeon_canvas_viewer.h"
 #include "hacks/oracle/dungeon_object_label.h"
@@ -24,6 +26,7 @@
 #include "zelda3/dungeon/dimension_service.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/palette_debug.h"
+#include "zelda3/dungeon/pot_item_icon.h"
 #include "zelda3/resource_labels.h"
 #include "zelda3/sprite/sprite.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
@@ -138,6 +141,21 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
   const int entity_size = is_touch ? 24 : 16;
   const auto sprite_colors =
       zelda3::BuildDungeonSpriteRenderPalette(room, game_data_);
+  const bool prison =
+      guard_view_.active() && (room.id() == 0x64 || room.id() == 0x14a);
+  const bool guard_sheet = prison && guard_view_.HasGuardSheet(room);
+  auto guard_colors = sprite_colors;
+  if (guard_sheet) {
+    // HylianGuard_SyncIndigoPalette replaces only the low half of OBJ 5.
+    constexpr uint16_t kIndigo[] = {0x7fff, 0x32fb, 0x1d93, 0x369e,
+                                    0x14a5, 0x69ae, 0x40e7};
+    for (size_t i = 0; i < std::size(kIndigo); ++i) {
+      const auto color = gfx::ConvertSnesToRgb(kIndigo[i]);
+      guard_colors[0xd1 + i] = {static_cast<uint8_t>(color.red),
+                                static_cast<uint8_t>(color.green),
+                                static_cast<uint8_t>(color.blue), 255};
+    }
+  }
   const std::string_view hack_name =
       project_ != nullptr && project_->hack_manifest.loaded()
           ? std::string_view(project_->hack_manifest.hack_name())
@@ -148,6 +166,7 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
                    : std::string{},
           hack_name)) {
     sprite_preview_cache_.Clear();
+    item_preview_cache_.Clear();
   }
   const auto& room_gfx = room.get_gfx_buffer();
   const std::span<const uint8_t> room_gfx_span(room_gfx.data(),
@@ -171,21 +190,62 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
       continue;
     const auto& sprite =
         index < sprites.size() ? sprites[index] : *proposed_sprite;
-    const int canvas_x = sprite.x() * 16;
-    const int canvas_y = sprite.y() * 16;
+    int canvas_x = sprite.x() * 16;
+    int canvas_y = sprite.y() * 16;
+    std::optional<castle_guard::Guard> guard;
+    bool showing_sight = false;
+    if (prison && index < sprites.size() &&
+        castle_guard::Eligible(room.id(), sprite.id())) {
+      const auto& handler =
+          object_interaction_.entity_coordinator().sprite_handler();
+      auto pose = handler.PreviewGuard(room.id(), index, sprite);
+      canvas_x = pose.spawn.x;
+      canvas_y = pose.spawn.y;
+      const bool known_job =
+          (guard_view_.tagged() && room.id() == 0x64) ||
+          (guard_view_.native_jobs() && (pose.legacy || room.id() == 0x14a));
+      if (known_job && pose.role != castle_guard::Role::kOrdinary) {
+        if (guard_view_.sight_supported() && selected.size() == 1 &&
+            selected.front().type == EntityType::Sprite &&
+            selected.front().index == index && handler.show_guard_sight &&
+            room.id() == current_room_id_ && !preview) {
+          showing_sight = true;
+          guard_view_.Overlay(*this, rt, room, pose);
+          if (pose.spawn != pose.start && rt.draw_list) {
+            // Keep the selectable body on its saved tile. The projected
+            // position is a labeled marker, never a second draggable actor.
+            gui::DrawOutline(rt, pose.start.x, pose.start.y, 16, 16,
+                             // yaze-lint: allow-color: Canvas overlay legend.
+                             IM_COL32(255, 213, 102, 255));
+            gui::DrawText(
+                rt,
+                handler.guard_phase == castle_guard::Phase::kFirstTurn ||
+                        handler.guard_phase == castle_guard::Phase::kLastTurn
+                    ? "Turn"
+                    : "Start",
+                pose.start.x + 18, pose.start.y);
+          }
+        }
+        guard = pose;
+      }
+    }
 
     if (canvas_x >= -entity_size && canvas_y >= -entity_size &&
         canvas_x < 512 + entity_size && canvas_y < 512 + entity_size) {
       ImVec4 sprite_color = sprite.layer() == 0 ? theme.dungeon.sprite_layer0
                                                 : theme.dungeon.sprite_layer1;
 
+      const bool draw_guard =
+          guard && guard_sheet && !guard_view_.page().empty();
       const auto* preview_layout =
-          zelda3::SpriteOamRegistry::GetDungeonPreviewOverride(sprite.id(),
-                                                               hack_name);
+          draw_guard ? &guard_view_.BoundLayout(sprite.id(), guard->facing)
+                     : zelda3::SpriteOamRegistry::GetDungeonPreviewOverride(
+                           sprite.id(), hack_name);
       const auto sheet_revision =
           preview_layout ? preview_layout->SheetRevision(game_data_) : 0;
       const SpritePreviewKey preview_key{
-          room.graphics_revision(), sprite.id(), sprite.subtype(),
+          room.graphics_revision(), sprite.id(),
+          draw_guard ? 32 + static_cast<int>(guard->facing) : sprite.subtype(),
           sprite.IsOverlord(),
           zelda3::SpriteOamRegistry::UsesAlternateStalfosPalette(sprite.id(),
                                                                  sprite.nx())};
@@ -199,7 +259,9 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
         zelda3::Sprite preview_sprite = sprite;
         preview_sprite.RenderPreviewGraphics(
             room_gfx_span, preview_layout,
-            sprite_preview_resources_.GetGraphics(preview_layout, game_data_));
+            draw_guard ? guard_view_.page()
+                       : sprite_preview_resources_.GetGraphics(preview_layout,
+                                                               game_data_));
         CachedSpritePreview rendered{*preview_sprite.preview_graphics(),
                                      preview_sprite.preview_bounds(),
                                      sheet_revision};
@@ -214,7 +276,8 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
       const SDL_Rect preview_bounds = preview->bounds;
       const bool drew_preview = DrawSpritePreviewPixels(
           rt, preview->pixels, preview_bounds, canvas_x + preview_bounds.x,
-          canvas_y + preview_bounds.y, sprite_colors);
+          canvas_y + preview_bounds.y,
+          draw_guard ? guard_colors : sprite_colors);
 
       const bool show_label = ShowEntityLabel(
           rt, canvas_x, canvas_y, entity_size, entity_size,
@@ -243,8 +306,32 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
             absl::StrFormat("%02X %s", sprite.id(), full_name.c_str());
       }
 
-      if (show_label)
+      if (show_label && guard) {
+        // The inspector names this guard. At 1x the caption's fixed-size
+        // glyphs cover the upper edge of its sight and contact colors.
+        if (!showing_sight)
+          gui::DrawText(rt, castle_guard::RoleName(guard->role), canvas_x,
+                        canvas_y - 30);
+      } else if (show_label)
         gui::DrawText(rt, sprite_text, canvas_x, canvas_y);
+
+      // Artwork conflicts reported by the sprite picker's project check.
+      if (index < sprites.size() && sprite_conflict_room_ == room.id()) {
+        const auto conflict = sprite_conflicts_.find(index);
+        if (conflict != sprite_conflicts_.end()) {
+          gui::DrawOutline(
+              rt, canvas_x - 1, canvas_y - 1, entity_size + 2, entity_size + 2,
+              ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.warning)));
+          gui::DrawText(rt, "!", canvas_x + entity_size - 5, canvas_y - 3);
+          const ImVec2 min(
+              rt.canvas_p0.x + rt.scrolling.x + canvas_x * rt.scale,
+              rt.canvas_p0.y + rt.scrolling.y + canvas_y * rt.scale);
+          const ImVec2 max(min.x + entity_size * rt.scale,
+                           min.y + entity_size * rt.scale);
+          if (ImGui::IsMouseHoveringRect(min, max))
+            ImGui::SetTooltip("%s", conflict->second.c_str());
+        }
+      }
     }
   }
   if (preview)
@@ -267,6 +354,19 @@ void DungeonCanvasViewer::RenderPotItems(const gui::CanvasRuntime& rt,
 
   const auto sprite_colors =
       zelda3::BuildDungeonSpriteRenderPalette(room, game_data_);
+  // Resolve project preview overrides/resources exactly as RenderSprites does.
+  const std::string_view hack_name =
+      project_ != nullptr && project_->hack_manifest.loaded()
+          ? std::string_view(project_->hack_manifest.hack_name())
+          : std::string_view{};
+  if (sprite_preview_resources_.SetContext(
+          project_ ? project_->filepath : std::string{},
+          project_ ? project_->GetAbsolutePath(project_->assets_folder)
+                   : std::string{},
+          hack_name)) {
+    sprite_preview_cache_.Clear();
+    item_preview_cache_.Clear();
+  }
   const auto& selected =
       object_interaction_.entity_coordinator().GetSelectedEntities();
   for (size_t index = 0; index < pot_items.size(); ++index) {
@@ -284,7 +384,8 @@ void DungeonCanvasViewer::RenderPotItems(const gui::CanvasRuntime& rt,
         canvas_x < 512 + entity_size && canvas_y < 512 + entity_size) {
       const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
       ImVec4 pot_item_color;
-      if (pot_item.item == 0) {
+      if (zelda3::ClassifyPotItem(pot_item.item) ==
+          zelda3::PotItemIconKind::kNothing) {
         pot_item_color = theme.agent.status_inactive;
         pot_item_color.w = 0.4f;
       } else {
@@ -293,14 +394,24 @@ void DungeonCanvasViewer::RenderPotItems(const gui::CanvasRuntime& rt,
       }
 
       const ItemPreviewKey preview_key{room.graphics_revision(), pot_item.item};
+      const auto* item_layout = DungeonRenderingHelpers::GetPotItemSpriteLayout(
+          pot_item.item, nullptr, hack_name);
+      const auto item_sheet_revision =
+          item_layout ? item_layout->SheetRevision(game_data_) : 0;
       auto* preview = room.graphics_revision() != 0
                           ? item_preview_cache_.Get(preview_key)
                           : nullptr;
       CachedSpritePreview uncached_preview;
+      if (preview != nullptr &&
+          preview->sheet_revision != item_sheet_revision) {
+        preview = nullptr;
+      }
       if (preview == nullptr) {
         CachedSpritePreview rendered;
+        rendered.sheet_revision = item_sheet_revision;
         if (DungeonRenderingHelpers::BuildPotItemPreview(
-                pot_item.item, room, rendered.pixels, rendered.bounds)) {
+                pot_item.item, room, rendered.pixels, rendered.bounds,
+                hack_name, &sprite_preview_resources_, game_data_)) {
           if (room.graphics_revision() != 0) {
             preview =
                 item_preview_cache_.Insert(preview_key, std::move(rendered));
@@ -425,8 +536,94 @@ void DungeonCanvasViewer::RenderChestContents(const gui::CanvasRuntime& rt,
   rt.draw_list->PopClipRect();
 }
 
+void DungeonCanvasViewer::RenderMovableBlockBadges(const gui::CanvasRuntime& rt,
+                                                   const zelda3::Room& room) {
+  if (!rt.draw_list || rt.canvas_sz.x <= 16.0f || rt.canvas_sz.y <= 16.0f) {
+    return;
+  }
+
+  const auto blocks = CollectActualPushableBlocks(room);
+  if (blocks.empty()) {
+    return;
+  }
+
+  const DungeonCanvasTransform transform(rt.canvas_p0, rt.scrolling, rt.scale);
+  const ImVec2 canvas_max(rt.canvas_p0.x + rt.canvas_sz.x,
+                          rt.canvas_p0.y + rt.canvas_sz.y);
+  const bool can_hover =
+      rt.hovered &&
+      ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+      !ImGui::IsMouseDown(ImGuiMouseButton_Left);
+  const std::optional<size_t> hovered_block =
+      can_hover
+          ? FindHoveredMovableBlock(blocks, transform, ImGui::GetMousePos(),
+                                    rt.canvas_p0, canvas_max)
+          : std::nullopt;
+
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  rt.draw_list->PushClipRect(rt.canvas_p0, canvas_max, true);
+  for (size_t i = 0; i < blocks.size(); ++i) {
+    const auto& block = blocks[i];
+    const ImVec2 block_min =
+        transform.RoomPixelsToScreen(ImVec2(block.pixel_x, block.pixel_y));
+    const ImVec2 block_max = transform.RoomPixelsToScreen(ImVec2(
+        block.pixel_x + block.width_px, block.pixel_y + block.height_px));
+    if (block_max.x < rt.canvas_p0.x || block_min.x > canvas_max.x ||
+        block_max.y < rt.canvas_p0.y || block_min.y > canvas_max.y) {
+      continue;
+    }
+
+    const bool is_hovered = hovered_block.has_value() && *hovered_block == i;
+    if (is_hovered) {
+      rt.draw_list->AddRect(block_min, block_max,
+                            ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                                theme.info.WithAlpha(0.55f))),
+                            1.0f);
+    }
+
+    const MovableBlockBadgeRect badge =
+        ComputeMovableBlockBadgeRect(block_min, block_max);
+    if (!badge.visible) {
+      continue;
+    }
+
+    const ImU32 bg_col = ImGui::GetColorU32(gui::ConvertColorToImVec4(
+        theme.popup_bg.WithAlpha(is_hovered ? 0.88f : 0.74f)));
+    const ImU32 accent_col = ImGui::GetColorU32(gui::ConvertColorToImVec4(
+        theme.info.WithAlpha(is_hovered ? 0.96f : 0.76f)));
+    const float rounding = std::min(2.0f, (badge.max.x - badge.min.x) * 0.25f);
+    rt.draw_list->AddRectFilled(badge.min, badge.max, bg_col, rounding);
+    rt.draw_list->AddRect(badge.min, badge.max, accent_col, rounding);
+
+    // Subtle 4-way push cross glyph inside the corner chip so pushable blocks
+    // read distinctly from static blocks, chests, and sprites without text
+    // clutter, grid lines, or hitbox changes.
+    const ImVec2 center((badge.min.x + badge.max.x) * 0.5f,
+                        (badge.min.y + badge.max.y) * 0.5f);
+    const float arm = std::max(1.5f, (badge.max.x - badge.min.x) * 0.28f);
+    rt.draw_list->AddLine(ImVec2(center.x - arm, center.y),
+                          ImVec2(center.x + arm, center.y), accent_col, 1.0f);
+    rt.draw_list->AddLine(ImVec2(center.x, center.y - arm),
+                          ImVec2(center.x, center.y + arm), accent_col, 1.0f);
+  }
+  rt.draw_list->PopClipRect();
+
+  if (hovered_block.has_value() &&
+      ImGui::
+          BeginTooltip()) {  // yaze-lint: allow-tooltip (movable block hover)
+    const MovableBlockHoverDescription desc =
+        BuildMovableBlockHoverDescription(blocks[*hovered_block]);
+    ImGui::TextColored(gui::ConvertColorToImVec4(theme.info), "%s",
+                       desc.title.c_str());
+    ImGui::TextUnformatted(desc.summary.c_str());
+    ImGui::TextDisabled("%s", desc.details.c_str());
+    ImGui::EndTooltip();
+  }
+}
+
 void DungeonCanvasViewer::RenderEntityOverlay(const gui::CanvasRuntime& rt,
                                               const zelda3::Room& room) {
+  RenderMovableBlockBadges(rt, room);
   RenderSprites(rt, room);
   RenderPotItems(rt, room);
   RenderChestContents(rt, room);
@@ -748,6 +945,9 @@ bool DungeonCanvasViewer::DrawRoomBackgroundLayers(int room_id) {
 
   if (composite->texture()) {
     canvas_.DrawBitmap(*composite, 0, 0, scale, 255);
+    if (const auto* room = rooms_->GetIfLoaded(room_id))
+      test::UiPreviewTiming::Drawn(
+          room, room->palette_preview().value_or(room->palette()));
     return true;
   }
 

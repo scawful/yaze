@@ -1,7 +1,10 @@
 #ifndef YAZE_APP_EDITOR_GRAPHICS_CATALOG_TILE_BROWSER_H_
 #define YAZE_APP_EDITOR_GRAPHICS_CATALOG_TILE_BROWSER_H_
 
+#include <array>
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -22,6 +25,14 @@ namespace yaze::editor {
 class GraphicsEditorState;
 class UndoManager;
 
+struct CatalogThumbnail {
+  static constexpr int kSide = 32;
+  int width = 0, height = 0;
+  std::array<uint32_t, kSide * kSide> pixels{};
+};
+CatalogThumbnail MakeCatalogThumbnail(const CatalogAssetPreview& image);
+bool HasCatalogTileBrowserFocusRequest();
+
 // Transient source selection; authored pixels remain in the session sheet store.
 struct CatalogTileBrowserState {
   CatalogTileBrowserState() = default;
@@ -33,6 +44,8 @@ struct CatalogTileBrowserState {
   std::string loaded_path;
   std::string search;
   std::string group_filter, category_filter;
+  bool show_thumbnails = false;
+  std::map<size_t, CatalogThumbnail> thumbnails;
   // 0 shows every kind; see CatalogKindFilterOptions in the browser.
   int kind_filter = 0;
   std::string palette_search;
@@ -43,6 +56,14 @@ struct CatalogTileBrowserState {
   int palette = -1;  // -1 grayscale, -2 destination, -3 source asset colors.
   int first_destination_tile = 0;
   int placement_first = 0;
+  std::optional<std::array<uint32_t, 8>> copy_palette;
+  // Reviews belong to one retained preview. Allow scrolling through a
+  // tall sheet without losing previously displayed rows.
+  struct SheetReview {
+    std::array<bool, 64> visible{};
+    int completed_frame = -1;
+  };
+  SheetReview placement_review, page_review;
   std::optional<core::CatalogPlacement> placement;
   int last_source_tile = -1;
   int drag_start = -1;
@@ -69,6 +90,10 @@ struct CatalogTileBrowserState {
   std::string candidate_source_id;
   CatalogArtRect candidate_selection;
   gfx::Bitmap staged_bitmap;
+  int staged_visible_frame = -1;
+  uint32_t staged_visible_generation = 0;
+  const void* staged_visible_texture = nullptr;
+  bool staged_actual_size = false;
   gui::Canvas staged_canvas{"CatalogStagedPreview", ImVec2(256, 256),
                             gui::CanvasGridSize::k8x8};
   std::function<void(const std::string& file_path, const std::string& label)>
@@ -91,6 +116,40 @@ void CancelCatalogArtPreview(CatalogTileBrowserState& browser);
 absl::Status ValidateCatalogArtPreview(CatalogTileBrowserState& browser,
                                        const GraphicsEditorState& destination);
 
+struct CatalogMapTarget {
+  int map_id = -1;
+  std::string hex;
+  std::string name;
+  bool from_catalog_link = false;
+  bool from_active_context = false;
+};
+
+struct CatalogMapUsePlan {
+  bool supported = false;
+  std::string reason;
+  std::string next_step;
+  std::vector<CatalogMapTarget> map_targets;
+  std::vector<core::AssociationLink> linked_sheets;
+  int primary_map_id = -1;
+  bool has_active_overworld_context = false;
+  bool can_return_to_active_map = false;
+  std::string active_context_summary;
+  bool planar_verified = false;
+};
+
+// Discovers validated map targets and native navigation options for the
+// selected catalog entry before any sheet writes. Never guesses Tile16 IDs
+// from raw PNG / MCGFX art.
+CatalogMapUsePlan BuildCatalogMapUsePlan(
+    const CatalogSheetSource& source, const CatalogAssetPreview* preview,
+    const GraphicsEditorState& destination);
+
+// Navigates to a validated map target without modifying sheet pixels. Prefers
+// the active overworld context's return_to_source callback when targeting the
+// active map; otherwise publishes JumpToMapRequestEvent.
+absl::Status NavigateCatalogMapTarget(const CatalogMapUsePlan& plan, int map_id,
+                                      const GraphicsEditorState& destination);
+
 struct CatalogTileBrowserFocusRequest {
   std::string search;
   std::string asset_id_or_name;
@@ -112,6 +171,17 @@ int CatalogKindFilterIndexFor(std::optional<CatalogResourceKind> kind,
 bool HasActiveCatalogFilters(const CatalogTileBrowserState& browser);
 void ClearCatalogFilters(CatalogTileBrowserState& browser);
 
+struct PainterCatalog;
+void DrawCatalogShelfPicker(CatalogTileBrowserState& browser,
+                            const std::vector<PainterCatalog>& shelves);
+
+// Drop cached assemblies while preserving open browsers and their sources.
+void InvalidateCatalogArtPayloadCache();
+
+// Source selection and crop only. No graphics destination or write controls.
+bool OpenPlanningSelection(const CatalogTileBrowserState& from,
+                           CatalogTileBrowserState& to);
+void DrawPlanningCatalog(CatalogTileBrowserState& browser);
 void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
                             GraphicsEditorState& destination,
                             UndoManager* undo_manager,

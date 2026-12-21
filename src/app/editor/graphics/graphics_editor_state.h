@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_GRAPHICS_GRAPHICS_EDITOR_STATE_H
 #define YAZE_APP_EDITOR_GRAPHICS_GRAPHICS_EDITOR_STATE_H
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -123,8 +124,14 @@ struct GraphicsPaletteSelection {
  * a single source of truth for selection, current sheet, palette, and
  * editing state.
  */
+struct CatalogTileBrowserState;
+
 class GraphicsEditorState {
  public:
+  // Navigation belongs to this editor session. Never carry write previews.
+  std::function<void(CatalogTileBrowserState&)> open_plan_art;
+  std::function<void()> back_to_overworld;
+
   // --- Current Selection ---
   uint16_t current_sheet_id = 0;
   std::set<uint16_t> open_sheets;
@@ -178,11 +185,13 @@ class GraphicsEditorState {
   }
 
   // --- View State ---
-  float zoom_level = 4.0f;           // 1x to 16x
-  bool show_grid = true;             // 8x8 tile grid
-  bool show_pixel_grid = false;      // 1-pixel grid (drawn at 6x and up)
-  bool show_tile_boundaries = true;  // 16x16 tile boundaries
-  ImVec2 pan_offset = {0, 0};        // Canvas pan offset
+  static constexpr float kInitialSheetZoom = 2.0f;
+  bool use_initial_sheet_zoom = true;
+  float zoom_level = kInitialSheetZoom;  // 1x to 16x
+  bool show_grid = true;                 // 8x8 tile grid
+  bool show_pixel_grid = false;          // 1-pixel grid (drawn at 6x and up)
+  bool show_tile_boundaries = true;      // 16x16 tile boundaries
+  ImVec2 pan_offset = {0, 0};            // Canvas pan offset
 
   // --- Overlay State (for enhanced UX) ---
   bool show_cursor_crosshair = true;     // Crosshair at cursor position
@@ -360,7 +369,21 @@ class GraphicsEditorState {
   /**
    * @brief Set zoom level with clamping
    */
-  void SetZoom(float zoom) { zoom_level = std::clamp(zoom, 1.0f, 16.0f); }
+  void SetZoom(float zoom) {
+    use_initial_sheet_zoom = false;
+    zoom_level = std::clamp(zoom, 1.0f, 16.0f);
+  }
+
+  // Keep the complete sheet visible until a deliberate Zoom or Fit.
+  void SizeInitialSheet(float width, float height, int pixels_x, int pixels_y) {
+    if (!use_initial_sheet_zoom || pixels_x <= 0 || pixels_y <= 0 ||
+        width <= 0 || height <= 0)
+      return;
+    zoom_level = width >= pixels_x * kInitialSheetZoom &&
+                         height >= pixels_y * kInitialSheetZoom
+                     ? kInitialSheetZoom
+                     : 1.0f;
+  }
 
   void ZoomIn() { SetZoom(zoom_level + 1.0f); }
   void ZoomOut() { SetZoom(zoom_level - 1.0f); }

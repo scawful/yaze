@@ -20,6 +20,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/strings/str_format.h"
@@ -107,7 +108,16 @@ struct EffectiveAnimation {
 };
 
 struct QuadrantSource {
-  uint16_t operand_word = 0;  // informational: Tile16 operand tile8 + palette
+  // The number alone cannot distinguish palette, flip or priority edits.
+  uint16_t DrawnWord() const {
+    return static_cast<uint16_t>(drawn_tile8 | (drawn_palette << 10) |
+                                 (priority ? 0x2000 : 0) |
+                                 (flip_x ? 0x4000 : 0) | (flip_y ? 0x8000 : 0));
+  }
+  bool ReplacesOperand() const {
+    return basis == DrawBasis::kDisplayOverride && operand_word != DrawnWord();
+  }
+  uint16_t operand_word = 0;
   int operand_tile8 = 0;
   int drawn_tile8 = 0;
   int drawn_palette = 0;
@@ -132,6 +142,7 @@ struct ScreenResolution {
   int screen = 0;
   bool built = false;
   int resolving_map = 0;
+  int transfer_parent = -1;
   int area_graphics = 0;
   int area_palette = 0;
   int main_palette = 0;
@@ -157,7 +168,55 @@ struct PreviewPixel {
   uint8_t r = 0, g = 0, b = 0;
 };
 
+struct SourceState {
+  int parent = -1;
+  std::string profile;
+  std::vector<std::pair<std::string, bool>> resources;
+  bool operator==(const SourceState&) const = default;
+};
+
+inline SourceState CurrentSourceState(const ProjectGraphicsSource* source) {
+  SourceState state;
+  if (source && source->loaded()) {
+    state.parent = source->parent_map();
+    state.profile = source->profile_id();
+    for (const auto& resource : source->resources())
+      state.resources.emplace_back(resource.id, resource.dirty());
+  }
+  return state;
+}
+
+// Only the read-only inspector shares parsed metadata across selections.
+// Placement and Save checks must continue using their own fresh inputs.
+struct InspectorConfigs {
+  std::map<int, PreviewConfigInfo> entries;
+  std::map<std::filesystem::path, std::filesystem::file_time_type> times;
+  bool reusable = true;
+
+  void Remember(const std::filesystem::path& file) {
+    std::error_code ec;
+    const auto time = std::filesystem::last_write_time(file, ec);
+    if (ec)
+      reusable = false;
+    else
+      times.emplace(file, time);
+  }
+
+  bool Matches(const std::string& config) const {
+    if (!reusable || config.empty() || !times.contains(config))
+      return false;
+    for (const auto& [file, time] : times) {
+      std::error_code ec;
+      if (std::filesystem::last_write_time(file, ec) != time || ec)
+        return false;
+    }
+    return true;
+  }
+};
+
 struct Inspection {
+  InspectorConfigs configs;
+  SourceState source_state;
   bool ok = false;
   std::string error;
   int screen = 0;
@@ -178,13 +237,11 @@ namespace internal {
 
 inline const zelda3::OverworldMap* ResolvingMap(
     const zelda3::Overworld& overworld, int screen) {
-  const auto* map = overworld.overworld_map(screen);
-  if (map == nullptr)
-    return nullptr;
-  if (map->uses_native_screen_appearance())
-    return map;
-  const auto* parent = overworld.overworld_map(map->parent());
-  return parent != nullptr ? parent : map;
+  // SyncAreaProperties already inherits area settings on the physical page.
+  // Keep that page's display words and blockset even with inherited graphics.
+  // In particular, $A1 shares transfers with $A0 but has its own Tile16s.
+  // ResolveMapTile rejects an unbuilt page instead of borrowing stale pixels.
+  return overworld.overworld_map(screen);
 }
 
 inline std::optional<gfx::Tile16> DefinitionFor(
@@ -272,18 +329,43 @@ inline ResidentOrigin ResolveResident(
 inline std::string Signature(const QuadrantSource& q) {
   auto signature = absl::StrFormat(
       "%s|w%04X|%s|s%d|r%d|ov%d|an%d/%d/%d", SourceClassName(q.cls),
-      q.drawn_tile8 | (q.drawn_palette << 10) | (q.flip_x ? 0x4000 : 0) |
-          (q.flip_y ? 0x8000 : 0),
-      q.resident.resolved ? q.resident.resource_id.c_str() : "-", q.sheet,
-      static_cast<int>(q.resident.resource_tile), q.sheet_override ? 1 : 0,
-      static_cast<int>(q.animation.kind), q.animation.frame_count,
-      q.animation.frames_differ ? 1 : 0);
+      q.DrawnWord(), q.resident.resolved ? q.resident.resource_id.c_str() : "-",
+      q.sheet, static_cast<int>(q.resident.resource_tile),
+      q.sheet_override ? 1 : 0, static_cast<int>(q.animation.kind),
+      q.animation.frame_count, q.animation.frames_differ ? 1 : 0);
   for (const auto& frame : q.animation.frame_bytes)
     signature += "|" + frame;
   return signature;
 }
 
 }  // namespace internal
+
+inline auto CharacterSource(const zelda3::OverworldMap& map, DrawBasis basis,
+                            int character) {
+  return basis == DrawBasis::kBaseLayout
+             ? map.BaseGraphicsSourceForCharacter(character)
+             : map.GraphicsSourceForCharacter(character);
+}
+
+inline bool SourceMatches(const QuadrantSource& old,
+                          const zelda3::OverworldMap& map) {
+  using Kind = zelda3::OverworldMap::GraphicsCharacterSource::Kind;
+  const auto src = CharacterSource(map, old.basis, old.drawn_tile8);
+  if (src.sheet_override != old.sheet_override ||
+      src.high_palette_half != old.high_palette_half || src.sheet != old.sheet)
+    return false;
+  switch (src.kind) {
+    case Kind::kNone:
+      return old.cls == SourceClass::kNone;
+    case Kind::kSheet:
+      return old.cls == SourceClass::kNative3bpp;
+    case Kind::kAnimatedSheet:
+      return old.cls == SourceClass::kAnimated;
+    case Kind::kGraphicsPreview:
+      return old.cls == SourceClass::kResident4bpp;
+  }
+  return false;
+}
 
 // Resolve one built map's view of a Tile16 definition. Pure function of the
 // map's own state (display words, slots, overlay); never builds anything.
@@ -313,10 +395,12 @@ inline ScreenResolution ResolveMapTile(
   const bool has_override = override_it != display.display_words.end();
   const bool base_layout = !has_override && !display.display_words.empty();
   const int parent_map = map.parent();
+  out.transfer_parent = parent_map;
 
   for (int q = 0; q < 4; ++q) {
     QuadrantSource& qs = out.quadrants[q];
     const gfx::TileInfo operand = def.tiles_info[q];
+    qs.operand_word = gfx::TileInfoToWord(operand);
     qs.operand_tile8 = operand.id_;
     const gfx::TileInfo drawn =
         has_override ? gfx::WordToTileInfo(override_it->second[q]) : operand;
@@ -331,24 +415,7 @@ inline ScreenResolution ResolveMapTile(
     qs.slot = drawn.id_ / 64;
     qs.slot_character = drawn.id_ % 64;
 
-    auto src = map.GraphicsSourceForCharacter(drawn.id_);
-    if (qs.basis == DrawBasis::kBaseLayout &&
-        src.kind == Kind::kGraphicsPreview) {
-      // BuildTiles16Gfx ignores the resident overlay on this path: report the
-      // plain slot layout (animated top of slot 7, else the slot's sheet).
-      const bool animated_top = qs.slot == 7 &&
-                                (qs.slot_character / 16) * 0x400 < 0x800 &&
-                                map.animated_sheet() != 0;
-      if (animated_top) {
-        src.kind = Kind::kAnimatedSheet;
-        src.sheet = map.animated_sheet();
-      } else {
-        src.kind = Kind::kSheet;
-        src.sheet = map.static_graphics(qs.slot);
-      }
-      src.high_palette_half =
-          qs.slot == 0 || qs.slot == 3 || qs.slot == 4 || qs.slot == 5;
-    }
+    const auto src = CharacterSource(map, qs.basis, drawn.id_);
     qs.sheet_override = src.sheet_override;
     qs.high_palette_half = src.high_palette_half;
     switch (src.kind) {
@@ -501,68 +568,18 @@ inline int CountSharing(const zelda3::OverworldMap& map,
   return count;
 }
 
-inline Inspection Inspect(const zelda3::Overworld& overworld, int screen,
-                          int tile16, const ProjectGraphicsSource* source,
-                          const std::string& preview_config_path = "") {
-  // One config read per parent map (siblings may have different parents).
-  std::map<int, PreviewConfigInfo> configs;
-  auto config_for = [&](int scr) -> const PreviewConfigInfo* {
-    if (preview_config_path.empty())
-      return nullptr;
-    const auto* m = internal::ResolvingMap(overworld, scr);
-    if (m == nullptr)
-      return nullptr;
-    const int parent = m->parent();
-    auto it = configs.find(parent);
-    if (it == configs.end())
-      it = configs
-               .emplace(parent, ReadPreviewConfig(preview_config_path, parent))
-               .first;
-    return &it->second;
-  };
-  Inspection out;
-  out.screen = screen;
-  out.tile16 = tile16;
-  if (!IsSeaZoraScreen(screen)) {
-    out.error = absl::StrFormat(
-        "Screen $%02X is not a Sea Zora screen ($90/$91/$98/$99/$A0/$A1).",
-        screen);
-    return out;
-  }
-  if (!overworld.is_loaded()) {
-    out.error = "Overworld is not loaded.";
-    return out;
-  }
-  out.page_override =
-      overworld.HasPageTile16Override(screen, static_cast<uint16_t>(tile16));
-  out.clicked =
-      ResolveScreen(overworld, screen, tile16, source, config_for(screen));
-  if (!out.clicked.built) {
-    out.error = out.clicked.reason;
-    return out;
-  }
-  out.ok = true;
-  const auto* map = internal::ResolvingMap(overworld, screen);
-
-  for (int q = 0; q < 4; ++q) {
-    SlotBank& bank = out.banks[q];
-    const auto& qs = out.clicked.quadrants[q];
-    if (qs.slot >= 0 && qs.slot < 8) {
-      const auto prov = map->MainSlotProvenance(qs.slot);
-      bank.available = true;
-      bank.slot = qs.slot;
-      bank.main_group_id = prov.main_group_id;
-      bank.main_sheet = prov.main_sheet;
-      bank.effective_sheet = prov.effective_sheet;
-      bank.source = prov.source;
-      bank.bottom_half_only = prov.bottom_half_only;
-    }
-  }
-
-  // True pixels: the map's own Tile16 blockset and palette, exactly what the
-  // canvas draws (not a reconstruction from the operand).
-  const auto& blockset = map->current_tile16_blockset();
-  const auto& palette = map->current_palette();
+// Keep the pinned preview tied to the current blockset. This small read avoids
+// rescanning every Tile16 and reopening source files for each animation frame.
+inline void RefreshPixels(Inspection& out, const std::vector<uint8_t>& blockset,
+                          const gfx::SnesPalette& palette) {
+  const int tile16 = out.tile16;
+  out.preview_valid = false;
+  for (auto& crop : out.quadrant_preview)
+    crop.clear();
+  out.preview.fill({});
+  out.subpalette = {};
+  if (!out.ok || tile16 < 0 || tile16 > 0xffff)
+    return;
   const size_t base = static_cast<size_t>(tile16 / 8) * 0x800 +
                       static_cast<size_t>(tile16 % 8) * 0x10;
   if (base + 15 * 0x80 + 16 <= blockset.size()) {
@@ -601,6 +618,127 @@ inline Inspection Inspect(const zelda3::Overworld& overworld, int screen,
       }
     }
   }
+}
+
+inline bool BuildStateChanged(const zelda3::Overworld& overworld,
+                              const Inspection& in,
+                              const ProjectGraphicsSource* source = nullptr) {
+  if (!overworld.is_loaded())
+    return in.ok;
+  if (in.source_state != CurrentSourceState(source))
+    return true;
+  if (!in.ok) {
+    const auto* map = internal::ResolvingMap(overworld, in.screen);
+    return map && map->is_built() && map->game_data() &&
+           internal::DefinitionFor(overworld, in.screen, in.tile16).has_value();
+  }
+  if (overworld.HasPageTile16Override(in.screen, in.tile16) != in.page_override)
+    return true;
+  for (const auto& prev : in.siblings) {
+    const auto* map = internal::ResolvingMap(overworld, prev.screen);
+    auto def = internal::DefinitionFor(overworld, prev.screen, in.tile16);
+    const bool ready = map && map->is_built() && map->game_data() && def;
+    if (ready != prev.built)
+      return true;
+    if (!ready)
+      continue;
+    if (map->index() != prev.resolving_map ||
+        map->parent() != prev.transfer_parent ||
+        map->area_graphics() != prev.area_graphics ||
+        map->area_palette() != prev.area_palette ||
+        map->main_palette() != prev.main_palette)
+      return true;
+    const auto& words = map->graphics_display_override().display_words;
+    const auto it = words.find(in.tile16);
+    const auto basis = it != words.end() ? DrawBasis::kDisplayOverride
+                       : words.empty()   ? DrawBasis::kOperand
+                                         : DrawBasis::kBaseLayout;
+    for (int i = 0; i < 4; ++i) {
+      const auto& old = prev.quadrants[i];
+      const auto& op = def->tiles_info[i];
+      const auto drawn =
+          it != words.end() ? gfx::WordToTileInfo(it->second[i]) : op;
+      if (gfx::TileInfoToWord(op) != old.operand_word || basis != old.basis ||
+          drawn.id_ != old.drawn_tile8 || drawn.palette_ != old.drawn_palette ||
+          drawn.horizontal_mirror_ != old.flip_x ||
+          drawn.vertical_mirror_ != old.flip_y || drawn.over_ != old.priority)
+        return true;
+      if (!SourceMatches(old, *map))
+        return true;
+    }
+  }
+  return false;
+}
+
+inline Inspection Inspect(const zelda3::Overworld& overworld, int screen,
+                          int tile16, const ProjectGraphicsSource* source,
+                          const std::string& preview_config_path = "",
+                          InspectorConfigs configs = {}) {
+  // One config read per parent map (siblings may have different parents).
+  if (!configs.Matches(preview_config_path))
+    configs = {};
+  if (!preview_config_path.empty() && configs.times.empty())
+    configs.Remember(preview_config_path);
+  auto config_for = [&](int scr) -> const PreviewConfigInfo* {
+    if (preview_config_path.empty())
+      return nullptr;
+    const auto* m = internal::ResolvingMap(overworld, scr);
+    if (m == nullptr)
+      return nullptr;
+    const int parent = m->parent();
+    auto it = configs.entries.find(parent);
+    if (it == configs.entries.end()) {
+      it = configs.entries
+               .emplace(parent, ReadPreviewConfig(preview_config_path, parent))
+               .first;
+      if (!it->second.loaded)
+        configs.reusable = false;
+      if (!it->second.metadata_file.empty())
+        configs.Remember(it->second.metadata_file);
+    }
+    return &it->second;
+  };
+  Inspection out;
+  out.source_state = CurrentSourceState(source);
+  out.screen = screen;
+  out.tile16 = tile16;
+  if (!IsSeaZoraScreen(screen)) {
+    out.error = absl::StrFormat(
+        "Screen $%02X is not a Sea Zora screen ($90/$91/$98/$99/$A0/$A1).",
+        screen);
+    return out;
+  }
+  if (!overworld.is_loaded()) {
+    out.error = "Overworld is not loaded.";
+    return out;
+  }
+  out.page_override =
+      overworld.HasPageTile16Override(screen, static_cast<uint16_t>(tile16));
+  out.clicked =
+      ResolveScreen(overworld, screen, tile16, source, config_for(screen));
+  if (!out.clicked.built) {
+    out.error = out.clicked.reason;
+    return out;
+  }
+  out.ok = true;
+  const auto* map = internal::ResolvingMap(overworld, screen);
+
+  for (int q = 0; q < 4; ++q) {
+    SlotBank& bank = out.banks[q];
+    const auto& qs = out.clicked.quadrants[q];
+    if (qs.slot >= 0 && qs.slot < 8) {
+      const auto prov = map->MainSlotProvenance(qs.slot);
+      bank.available = true;
+      bank.slot = qs.slot;
+      bank.main_group_id = prov.main_group_id;
+      bank.main_sheet = prov.main_sheet;
+      bank.effective_sheet = prov.effective_sheet;
+      bank.source = prov.source;
+      bank.bottom_half_only = prov.bottom_half_only;
+    }
+  }
+
+  RefreshPixels(out, map->current_tile16_blockset(), map->current_palette());
 
   // Sharing: other Tile16s drawing the same tile8 on the clicked screen.
   const auto tiles = overworld.Tiles16ForMap(screen);
@@ -615,6 +753,7 @@ inline Inspection Inspect(const zelda3::Overworld& overworld, int screen,
                                out.siblings.back().signature ==
                                    out.clicked.signature);
   }
+  out.configs = std::move(configs);
   return out;
 }
 

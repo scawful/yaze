@@ -14,7 +14,8 @@
 
 namespace yaze::zelda3 {
 struct GameData;
-}
+enum class GfxSheetWindowWorld : uint8_t;
+}  // namespace yaze::zelda3
 
 namespace yaze::editor {
 
@@ -134,6 +135,9 @@ struct CatalogAssetPreview {
   std::vector<uint8_t> rgba_pixels;
   // Metadata-only MCGFX previews also have a transparent canvas.
   bool rgba_source_loaded = false;
+  // Detached catalog page IDs and assembly coordinates, never ROM IDs.
+  std::vector<std::string> page_ids;
+  std::vector<CatalogAssemblyCell> source_cells;
 };
 
 // Reconstructs the complete logical asset from page-local 8x8 cells, including
@@ -142,6 +146,20 @@ struct CatalogAssetPreview {
 absl::StatusOr<CatalogAssetPreview> AssembleCatalogAsset(
     const std::vector<CatalogSheetSource>& sources,
     const std::string& asset_id);
+
+// Resolve a new snapshot for each review or commit. Neither catalog nor
+// sheet timestamps establish that the previously reviewed pixels still match.
+// Revalidate the physical page, or the assembled preview with its current
+// local adjustments. Never reuse the hover cache at a write boundary.
+absl::Status CheckCatalogCopySource(const std::string& path,
+                                    const CatalogSheetSource& selected,
+                                    const CatalogAssetPreview* image,
+                                    const CatalogArtRect& bbox,
+                                    const std::string& symmetry, bool mirror_h,
+                                    bool mirror_v);
+
+absl::StatusOr<CatalogAssetPreview> ReadCatalogAssetForReview(
+    const std::string& filename, const std::string& asset_id);
 
 // Reconstructs a live preview from an MCGFX catalog source using an explicit
 // source-sheet bounding box and symmetry_mode (full, mirror_h_half,
@@ -168,7 +186,12 @@ struct CatalogTileTransferPlan {
   // UI binds owner and the store revision when retaining the preview.
   const zelda3::GameData* destination_owner = nullptr;
   uint64_t destination_revision = 0;
+  std::optional<zelda3::GfxSheetWindowWorld> destination_world;
 };
+
+// Capture the physical destination, including the world behind a shared ID.
+absl::Status BindCatalogDestination(CatalogTileTransferPlan& plan,
+                                    const GraphicsEditorState& state);
 
 // Copies the selected row-major 8x8 tile IDs in the supplied order into
 // contiguous destination tile IDs, or preserves their source bounding-box layout
@@ -178,6 +201,10 @@ absl::StatusOr<CatalogTileTransferPlan> PreviewCatalogTileTransfer(
     const std::vector<uint8_t>& source_pixels,
     const std::vector<int>& source_tiles, int first_destination_tile,
     bool preserve_layout = false);
+
+// Nonblank destination tiles whose pixels the preview would replace.
+absl::StatusOr<std::vector<int>> CatalogOccupiedChanges(
+    const CatalogTileTransferPlan& plan);
 
 absl::Status ValidateCatalogTilePlan(const CatalogTileTransferPlan& plan);
 

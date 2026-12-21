@@ -818,6 +818,7 @@ TEST(ViewPreferencesIntegrationTest,
     ViewPreferences pre;
     pre.overworld_zoom = 1.75f;
     pre.dungeon_zoom = 1.625f;
+    pre.pixel_editor_zoom = 12.0f;
     ASSERT_OK(pre.Save(prefs_path));
   }
 
@@ -847,6 +848,13 @@ TEST(ViewPreferencesIntegrationTest,
   EXPECT_FLOAT_EQ(dungeon_viewer->canvas().global_scale(), 1.0f);
   EXPECT_TRUE(dungeon_viewer->is_room_viewport_auto_fit());
 
+  ASSERT_OK(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
+  auto* graphics = editors->GetEditorAs<GraphicsEditor>(EditorType::kGraphics);
+  ASSERT_NE(graphics, nullptr);
+  EXPECT_FLOAT_EQ(graphics->PixelEditorZoom(), 2.0f);
+  graphics->SetPixelEditorZoom(5.0f);
+  EXPECT_FLOAT_EQ(graphics->PixelEditorZoom(), 5.0f);
+
   // Zooming Overworld while remember_canvas_zoom is off must not overwrite the
   // persisted file with a new zoom.
   overworld->ow_map_canvas().set_global_scale(2.5f);
@@ -856,6 +864,7 @@ TEST(ViewPreferencesIntegrationTest,
   ASSERT_OK_AND_ASSIGN(after, ViewPreferences::Load(prefs_path));
   EXPECT_EQ(after.overworld_zoom, 1.75f);
   EXPECT_EQ(after.dungeon_zoom, 1.625f);
+  EXPECT_EQ(after.pixel_editor_zoom, 12.0f);
 }
 
 TEST(ViewPreferencesIntegrationTest,

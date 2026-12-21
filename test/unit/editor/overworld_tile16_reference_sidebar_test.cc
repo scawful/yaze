@@ -54,6 +54,7 @@ TEST(OverworldTile16ReferenceSidebarTest,
   sidebar.SetTile16ReferencePinned(true);
   EXPECT_TRUE(sidebar.tile16_reference_pinned());
   sidebar.SetTile16ReferenceHover(0x0D, 16, 9);
+  EXPECT_FALSE(sidebar.tile16_reference_live_hover());
   EXPECT_EQ(sidebar.tile16_reference_x_for_test(), 13);
   EXPECT_EQ(sidebar.tile16_reference_y_for_test(), 5);
 }
@@ -142,6 +143,42 @@ class SeaZoraSourceInspectorTest : public ::testing::Test {
   zelda3::GameData game_;
 };
 
+TEST_F(SeaZoraSourceInspectorTest, PinnedPixelsFollowEditsAndUndo) {
+  sea_zora::Inspection in;
+  in.ok = true;
+  in.tile16 = 9;
+  for (auto& q : in.clicked.quadrants)
+    q.drawn_palette = 1;
+  std::vector<uint8_t> blockset(4096, 17);
+  std::vector<uint16_t> colors(256, 0);
+  const auto refresh = [&] {
+    sea_zora::RefreshPixels(in, blockset, gfx::SnesPalette(colors));
+  };
+  refresh();
+  ASSERT_TRUE(in.preview_valid);
+  EXPECT_EQ(in.preview[255].index, 17);
+  blockset[0x810 + 15 * 128 + 15] = 18;
+  colors[18] = 0x7fff;
+  refresh();
+  EXPECT_EQ(in.preview[255].index, 18);
+  EXPECT_NE(in.preview[255].r, 0);
+  EXPECT_EQ(in.quadrant_preview[3].at(63).r, in.preview[255].r);
+  EXPECT_EQ(in.subpalette[3][2].r, in.preview[255].r);
+  EXPECT_EQ(in.quadrant_preview[0].at(0).index, 17);
+  colors[18] = 0;
+  refresh();
+  EXPECT_EQ(in.preview[255].r, 0);
+  EXPECT_EQ(in.subpalette[3][2].r, 0);
+  blockset[0x810 + 15 * 128 + 15] = 17;
+  refresh();
+  EXPECT_EQ(in.preview[255].index, 17);
+  blockset.clear();
+  refresh();
+  EXPECT_FALSE(in.preview_valid);
+  EXPECT_TRUE(in.quadrant_preview[3].empty());
+  EXPECT_EQ(in.preview[255].index, 0);
+}
+
 TEST_F(SeaZoraSourceInspectorTest, KnowsTheSixSeaZoraScreens) {
   for (int s : {0x90, 0x91, 0x98, 0x99, 0xA0, 0xA1})
     EXPECT_TRUE(sea_zora::IsSeaZoraScreen(s)) << s;
@@ -155,6 +192,44 @@ TEST_F(SeaZoraSourceInspectorTest, UnbuiltMapReportsNothingGuessed) {
   const auto res = sea_zora::ResolveMapTile(*map, def, 5, nullptr);
   EXPECT_FALSE(res.built);
   EXPECT_FALSE(res.reason.empty());
+}
+
+TEST_F(SeaZoraSourceInspectorTest, SameCharacterStillShowsStoredDifferences) {
+  auto map = MakeMap(0x30);
+  zelda3::AreaGraphicsDisplayOverride display;
+  // Actual examples from $91 $7AA BL, $A0 $092 TR and $90 $0B3 TR.
+  display.display_words[5] = {0x0806, 0x08f4, 0xcc82, 0x0411};
+  map->SetGraphicsDisplayOverride(display);
+  ASSERT_TRUE(map->BuildTileset().ok());
+  const gfx::Tile16 def(
+      gfx::WordToTileInfo(0x0006), gfx::WordToTileInfo(0x28f4),
+      gfx::WordToTileInfo(0x1082), gfx::WordToTileInfo(0x0411));
+  const auto result = sea_zora::ResolveMapTile(*map, def, 5, nullptr, false);
+  ASSERT_TRUE(result.built);
+  for (int i = 0; i < 4; ++i) {
+    const auto& q = result.quadrants[i];
+    EXPECT_EQ(q.operand_tile8, q.drawn_tile8);
+    EXPECT_EQ(q.operand_word, gfx::TileInfoToWord(def.tiles_info[i]));
+    EXPECT_EQ(q.DrawnWord(), display.display_words.at(5)[i]);
+    EXPECT_EQ(q.ReplacesOperand(), i != 3);
+  }
+}
+
+TEST_F(SeaZoraSourceInspectorTest, PriorityOnlyMismatchChangesPlacementCheck) {
+  auto map = MakeMap(0x30);
+  auto def = Tile(0x041, 0x041, 0x081, 0x081);
+  const auto a = sea_zora::ResolveMapTile(*map, def, 3, nullptr, false);
+  def.tiles_info[1].over_ = true;
+  const auto b = sea_zora::ResolveMapTile(*map, def, 3, nullptr, false);
+  ASSERT_TRUE(a.built && b.built);
+  EXPECT_NE(a.signature[1], b.signature[1]);
+  const std::array<std::optional<int>, 4> terrain{1, 1, 1, 1};
+  const auto cmp = formation::internal::CompareResolved(a, b, terrain, terrain);
+  EXPECT_NE(cmp.first.find("TR priority"), std::string::npos);
+  for (int i = 0; i < 4; ++i)
+    EXPECT_EQ(cmp.bad[i], i == 1);
+  EXPECT_TRUE(formation::internal::CompareResolved(a, a, terrain, terrain)
+                  .first.empty());
 }
 
 TEST_F(SeaZoraSourceInspectorTest, DisplayOverrideWinsOverOperandTile8) {
@@ -226,6 +301,41 @@ TEST_F(SeaZoraSourceInspectorTest, MissingOverrideFallsBackToBaseLayout) {
   EXPECT_TRUE(res.quadrants[0].high_palette_half);
 }
 
+TEST_F(SeaZoraSourceInspectorTest,
+       PinnedBaseTracksSheetUnderResidentCharacter) {
+  auto map = MakeMap(0x30);
+  zelda3::PreviewTile8 boat{};
+  boat.fill(13);
+  map->SetGraphicsPreview({{0xC0, boat}});
+  zelda3::AreaGraphicsDisplayOverride display;
+  display.display_words[5] = {0x0C0, 0x0C0, 0x0C0, 0x0C0};
+  map->SetGraphicsDisplayOverride(display);
+  ASSERT_TRUE(map->BuildTileset().ok());
+  const auto def = Tile(0xC0, 0x41, 0x41, 0x41);
+  const auto resolve = [&](int id) {
+    return sea_zora::ResolveMapTile(*map, def, id, nullptr, false).quadrants[0];
+  };
+  const auto base = resolve(6);
+  const auto resident = resolve(5);
+  ASSERT_EQ(base.sheet, 0x33);
+  ASSERT_EQ(resident.cls, sea_zora::SourceClass::kResident4bpp);
+  EXPECT_TRUE(sea_zora::SourceMatches(base, *map));
+  *map->mutable_static_graphics(3) = 0x3A;
+  ASSERT_TRUE(map->BuildTileset().ok());
+  EXPECT_FALSE(sea_zora::SourceMatches(base, *map));
+  EXPECT_TRUE(sea_zora::SourceMatches(resident, *map));
+  EXPECT_EQ(resolve(6).sheet, 0x3A);
+  *map->mutable_static_graphics(3) = 0x33;
+  map->SetGraphicsSheetOverrides({{0x33, std::vector<uint8_t>(0x1000, 4)}});
+  ASSERT_TRUE(map->BuildTileset().ok());
+  EXPECT_FALSE(sea_zora::SourceMatches(base, *map));
+  EXPECT_TRUE(resolve(6).sheet_override);
+  EXPECT_TRUE(sea_zora::SourceMatches(resident, *map));
+  map->SetGraphicsSheetOverrides({});
+  ASSERT_TRUE(map->BuildTileset().ok());
+  EXPECT_TRUE(sea_zora::SourceMatches(base, *map));
+}
+
 TEST_F(SeaZoraSourceInspectorTest, NoDisplayWordsUsesOperandOnCurrentGfx) {
   auto map = MakeMap(0x30);
   zelda3::PreviewTile8 boat{};
@@ -271,6 +381,8 @@ TEST(OverworldTile16ReferenceSidebarTest, PickModeDefaultsOffAndPickPins) {
   OverworldSidebar sidebar(&overworld, &rom, &props);
 
   EXPECT_FALSE(sidebar.tile16_source_pick_mode());
+  sidebar.SetTile16ReferencePinned(true);
+  EXPECT_FALSE(sidebar.tile16_reference_pinned());
   sidebar.SetTile16SourcePickMode(true);
   EXPECT_TRUE(sidebar.tile16_source_pick_mode());
 
@@ -280,6 +392,10 @@ TEST(OverworldTile16ReferenceSidebarTest, PickModeDefaultsOffAndPickPins) {
   EXPECT_EQ(sidebar.tile16_reference_map_for_test(), 0x90);
   EXPECT_EQ(sidebar.tile16_reference_x_for_test(), 4);
   EXPECT_EQ(sidebar.tile16_reference_y_for_test(), 7);
+  EXPECT_FALSE(sidebar.tile16_reference_live_hover());
+  sidebar.InvalidateTile16ReferenceContext();
+  EXPECT_FALSE(sidebar.tile16_source_pick_mode());
+  EXPECT_FALSE(sidebar.tile16_reference_pinned());
 }
 
 TEST(SeaZoraPreviewConfigTest, MissingAndEmptyConfigReportWhy) {
@@ -528,6 +644,54 @@ class FormationPlacementTest : public ::testing::Test {
   int unreadable_x_ = 0, unreadable_y_ = 0;
 };
 
+TEST(FormationTerrainEdgesTest, PlankPierInThreeSurroundings) {
+  using C = zelda3::OverworldCollisionCategory;
+  const std::array<std::string, 4> pier = {"ttttttss", "sssddddd", "dddddddd",
+                                           "tggggtdd"};
+  const auto check = [&](std::array<std::string, 4> ring, uint64_t& fp) {
+    auto sample = [&](int x, int y) {
+      const bool outside = x < 0 || x >= 8 || y < 0 || y >= 8;
+      const auto& edge = outside ? ring : pier;
+      const char c = y < 0    ? edge[0][x]
+                     : x >= 8 ? edge[1][y]
+                     : y >= 8 ? edge[2][x]
+                     : x < 0  ? edge[3][y]
+                     : y == 0 ? edge[0][x]
+                     : x == 7 ? edge[1][y]
+                     : y == 7 ? edge[2][x]
+                              : edge[3][y];
+      switch (c) {
+        case 'g':
+          return C::kWalkable;
+        case 't':
+          return C::kStairs;
+        case 's':
+          return C::kShallowWater;
+        case 'd':
+          return C::kDeepWater;
+        case '?':
+          return C::kUnknown;
+        default:
+          return C::kSolid;
+      }
+    };
+    return formation::internal::TerrainEdges(8, 8, sample, &fp);
+  };
+  uint64_t donor = 0, first = 0, second = 0, narrow = 0, unknown = 0;
+  EXPECT_EQ(check({"ssssssss", "sssddddd", "dddddddd", "tggggt-d"}, donor),
+            "16px ground W  deep ES");
+  EXPECT_EQ(check({"gggggggg", "ssssgggg", "gggggggg", "gggggggg"}, first),
+            "16px ground W  deep -  stairs N");
+  EXPECT_EQ(check({"ssddddss", "sssssggg", "gggggggg", "dsssssgg"}, second),
+            "16px ground -  deep -");
+  EXPECT_NE(first, second);
+  EXPECT_EQ(check({"ssddddss", "sssssggg", "gggggggg", "dgssssgg"}, narrow),
+            "16px ground -  deep -");
+  EXPECT_NE(second, narrow);
+  EXPECT_EQ(check({"?sddddss", "sssssggg", "gggggggg", "dsssssgg"}, unknown),
+            "Edges unknown");
+}
+
 TEST_F(FormationPlacementTest, NewEditUnderOpaqueCellInvalidatesPreview) {
   auto brush = Brush(2, 1);
   brush.tile_ids[1] = zelda3::TileBrush::kTransparentTile;
@@ -563,6 +727,107 @@ TEST_F(FormationPlacementTest, UnreadableOpaqueDestinationBlocksPaste) {
   EXPECT_FALSE(result.allowed);
   EXPECT_EQ(result.first_dx, 1);
   EXPECT_EQ(result.first_dy, 0);
+}
+
+TEST(FormationContactsTest, ShrineStairRegistrationAndReturnAreDistinct) {
+  formation::internal::ShrineBeach beach{true, 0xD0, 0xDC + 8};
+  EXPECT_STREQ(beach.At(13, 12), "Shrine stair approach");
+  EXPECT_STREQ(beach.At(13, 13), "Shrine entrance $81");
+  EXPECT_STREQ(beach.At(13, 14), "Shrine return from room $0CA");
+  EXPECT_STREQ(beach.At(13, 15), "Shrine return from room $0CA");
+  EXPECT_EQ(beach.At(12, 12), nullptr);
+  EXPECT_EQ(beach.At(14, 14), nullptr);
+  EXPECT_EQ(beach.At(13, 16), nullptr);
+  beach.door = false;
+  EXPECT_EQ(beach.At(13, 12), nullptr);
+  beach.return_x += 8;
+  EXPECT_STREQ(beach.At(14, 14), "Shrine return from room $0CA");
+  EXPECT_EQ(beach.At(15, 14), nullptr);
+}
+
+TEST(FormationPlacementPixelsTest, PaletteAndIndexChangeIndependently) {
+  formation::internal::PlacementPixels pixels{};
+  auto hash = [&]() {
+    uint64_t fp = 0;
+    formation::internal::MixPixels(&fp, pixels);
+    return fp;
+  };
+  const auto original = hash();
+  pixels.back().b = 8;
+  EXPECT_NE(original, hash());
+  pixels.back().b = 0;
+  pixels.front().index = 1;
+  EXPECT_NE(original, hash());
+  pixels.front().index = 0;
+  EXPECT_EQ(original, hash());
+}
+
+TEST_F(FormationPlacementTest, ContactChangesWithUnchangedPixelsAndTileIds) {
+  auto brush = Brush(1, 1, 0xAFF);
+  auto r = Request(brush, 0x91, 48, 80);
+  r.tile_at = [](int x, int y) -> std::optional<int> {
+    return x == 48 && y == 80 ? 0x7BE : 0x2BC;
+  };
+  formation::Contacts under{}, stamp{}, ring{};
+  r.contacts_override = [&](int id) -> std::optional<formation::Contacts> {
+    return id == 0x7BE ? under : id == 0xAFF ? stamp : ring;
+  };
+  const auto original = formation::EvaluatePlacement(r);
+  ASSERT_TRUE(original.allowed);
+  r.fresh = true;
+  for (auto* data : {&under, &stamp, &ring}) {
+    (*data)[3].type = 0x08;
+    EXPECT_NE(original.fingerprint,
+              formation::EvaluatePlacement(r).fingerprint);
+    (*data)[3] = {0x2000, 0};
+    EXPECT_NE(original.fingerprint,
+              formation::EvaluatePlacement(r).fingerprint);
+    (*data)[3] = {};
+    EXPECT_EQ(original.fingerprint,
+              formation::EvaluatePlacement(r).fingerprint);
+  }
+  under[3] = {0x1D, 0x64};
+  EXPECT_TRUE(formation::EvaluatePlacement(r).allowed);
+  r.oracle_contacts = true;
+  const auto blocked = formation::EvaluatePlacement(r);
+  EXPECT_FALSE(blocked.allowed);
+  EXPECT_NE(blocked.first_failure.find("replace Minish tile type $64"),
+            std::string::npos);
+  under[3] = {};
+  stamp[0].type = 0x65;
+  EXPECT_FALSE(formation::EvaluatePlacement(r).allowed);
+  brush.tile_ids[0] = 0x7BE;
+  under[3].type = 0x64;
+  EXPECT_TRUE(formation::EvaluatePlacement(r).allowed);
+}
+
+TEST_F(FormationPlacementTest, RejectsStaleOrPartialPlacementResults) {
+  auto brush = Brush(2, 1);
+  brush.tile_ids[1] = zelda3::TileBrush::kTransparentTile;
+  auto request = Request(brush, 0x98, 4, 100);
+  request.fresh = true;
+  const auto original = MakeCheck(brush, 0x98);
+  auto current = original;
+  request.check_override = [&](bool) {
+    return current;
+  };
+  ASSERT_TRUE(formation::EvaluatePlacement(request).allowed);
+  const auto reject = [&](auto mutate) {
+    current = original;
+    mutate(current);
+    EXPECT_FALSE(formation::EvaluatePlacement(request).allowed);
+  };
+  reject([](auto& c) { c.cells.clear(); });
+  reject([](auto& c) { c.cells.pop_back(); });
+  reject([](auto& c) { c.first_failure = 2; });
+  reject([](auto& c) { ++c.source_screen; });
+  reject([](auto& c) { ++c.dest_screen; });
+  reject([](auto& c) { ++c.width; });
+  reject([](auto& c) { ++c.cells[0].dx; });
+  reject([](auto& c) { ++c.cells[0].tile16; });
+  reject([](auto& c) { c.cells[1].result = formation::CellResult::kVerified; });
+  current = original;
+  EXPECT_TRUE(formation::EvaluatePlacement(request).allowed);
 }
 
 TEST_F(FormationPlacementTest, LaterFrameChangeInvalidatesPreview) {
@@ -1092,6 +1357,18 @@ TEST(AreaPalettePreviewTest, OnPreviewHookFiresOncePerVisibleChange) {
   EXPECT_EQ(hooks, 2);
 }
 
+TEST(AreaPalettePreviewTest, TimingHookSamplesPostDraw) {
+  yaze::test::UiPreviewTiming::Start();
+  int token = 0;
+  yaze::test::UiPreviewTiming::Begin("overworld_palette", &token, 0x20);
+  yaze::test::UiPreviewTiming::Drawn(&token, 0x20);
+  yaze::test::UiPreviewTiming::AfterPresent();
+  const auto results = yaze::test::UiPreviewTiming::Stop();
+  ASSERT_EQ(results.samples.size(), 1u);
+  EXPECT_EQ(results.samples[0].surface, "overworld_palette");
+  EXPECT_EQ(results.samples[0].choice, 0x20);
+}
+
 TEST(AreaPaletteScopeTest, ListsAreaMapsAndOtherSharersWithoutMutation) {
   using zelda3::AreaSizeEnum;
   std::vector<OverworldRefreshMapRef> maps;
@@ -1192,6 +1469,47 @@ TEST(StampArmingTest, ArmedStampIsStaleOnAnotherPageOnly) {
   EXPECT_TRUE(owner.StaleFor(2));  // $99 -> $A0
   owner.Clear();
   EXPECT_FALSE(owner.StaleFor(2));
+}
+
+TEST(StampArmingTest, RestoredWorkspaceChecksOnlyTheOwnedStamp) {
+  auto page = StampPage(3, 4, 9, 0x300, 0xA1, true);
+  page.patterns.push_back(Stamp(8, 0, 5, 4, 4));
+  const auto brush = page.PatternAsBrush(page.patterns.front());
+  StampArmOwner owner;
+  using Action = StampArmOwner::Action;
+  owner.Arm(3, 8, 0xA1);
+  const auto review = [&] {
+    return owner.Review(&page, brush, &brush, true);
+  };
+  EXPECT_EQ(review(), Action::kKeep);
+  page.tile_data[3][4]++;  // Immediately above the stamp.
+  EXPECT_EQ(review(), Action::kKeep);
+  page.tile_data[3][5]++;
+  EXPECT_EQ(review(), Action::kDisarm);
+  page.tile_data[3][5]--;
+  page.id = 2;
+  EXPECT_EQ(review(), Action::kDisarm);
+  EXPECT_EQ(owner.Review(&page, brush, &brush, false), Action::kForgetOwner);
+  EXPECT_EQ(owner.Review(&page, brush, nullptr, false), Action::kForgetOwner);
+  page.id = 3;
+  page.source_map = 0xA0;
+  EXPECT_EQ(review(), Action::kDisarm);
+  page.source_map = 0xA1;
+  page.palette_override = 3;
+  EXPECT_EQ(review(), Action::kDisarm);
+  page.palette_override.reset();
+  page.lock_preview_map = false;
+  EXPECT_EQ(review(), Action::kDisarm);
+  page.lock_preview_map = true;
+  EXPECT_EQ(review(), Action::kKeep);
+  EXPECT_EQ(owner.Review(nullptr, brush, &brush, true), Action::kDisarm);
+  page.patterns.clear();
+  EXPECT_EQ(review(), Action::kDisarm);
+  owner.Arm(3, 8);
+  EXPECT_EQ(owner.Review(&page, brush, &brush, false), Action::kDisarm);
+  auto other = brush;
+  other.tile_ids.front()++;
+  EXPECT_EQ(owner.Review(&page, brush, &other, false), Action::kForgetOwner);
 }
 
 TEST(StampArmingTest, EmptyRectangleFailsAndNamesMissingTiles) {

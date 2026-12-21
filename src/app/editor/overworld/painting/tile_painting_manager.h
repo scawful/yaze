@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_OVERWORLD_PAINTING_TILE_PAINTING_MANAGER_H
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -135,6 +136,9 @@ class TilePaintingManager {
   void SetTargetContext(gui::Canvas* canvas, int* current_world,
                         int* current_map, bool transfer_selection = true);
 
+  bool HasPendingDestinationStamp() const {
+    return pending_stamp_map_.has_value();
+  }
   bool HasActiveGesture() const {
     return paint_gesture_owned_ || erase_gesture_owned_ ||
            selection_gesture_owned_;
@@ -144,7 +148,8 @@ class TilePaintingManager {
   /// @brief Main entry point: check for tile edits (paint, fill, stamp).
   void CheckForOverworldEdits();
 
-  /// Finish pending painting before another tool owns the canvas. Releases
+  /// Roll back a held destination stamp and finish other painting before
+  /// another tool owns the canvas. Releases
   /// may occur while that tool handles input, so discard gesture ownership
   /// without discarding an already captured tile brush.
   void SuspendCanvasGestures();
@@ -164,6 +169,8 @@ class TilePaintingManager {
 
   /// The captured selection, independent of its source or preview position.
   const TileBrush* selection_brush() const;
+  // Per selection, not per payload. Retained across a split-canvas transfer.
+  uint64_t selection_id() const { return selection_id_; }
   void SetSelectionBrush(TileBrush brush);
   void ClearSelectionBrush();
 
@@ -185,6 +192,22 @@ class TilePaintingManager {
     int dy = 0;
     VerifiedCellState state = VerifiedCellState::kSkip;
   };
+  // The armed brush identifies the user's selection. A destination variant
+  // owns its own geometry and cells, which must agree at preview and click.
+  struct DestinationBrush {
+    TileBrush brush;
+    uint64_t page_id = 0;
+    uint64_t pattern_id = 0;
+    int source = -1;
+    int destination = -1;
+    bool operator==(const DestinationBrush& other) const {
+      return page_id == other.page_id && pattern_id == other.pattern_id &&
+             source == other.source && destination == other.destination &&
+             brush.width == other.brush.width &&
+             brush.height == other.brush.height &&
+             brush.tile_ids == other.brush.tile_ids;
+    }
+  };
   struct VerifiedVerdict {
     bool allowed = false;
     std::string headline;
@@ -194,6 +217,7 @@ class TilePaintingManager {
     bool has_first = false;
     std::vector<VerifiedCell> cells;
     uint64_t fingerprint = 0;
+    std::optional<DestinationBrush> variant;
   };
   struct TilePosition {
     int x;
@@ -202,7 +226,9 @@ class TilePaintingManager {
   using VerifiedEvaluator = std::function<VerifiedVerdict(
       int world, TilePosition anchor, const TileBrush& brush, int width,
       int height, bool fresh)>;
-  void SetVerifiedBrush(TileBrush brush, VerifiedEvaluator evaluator);
+  void SetVerifiedBrush(TileBrush brush, VerifiedEvaluator evaluator,
+                        bool by_destination = false);
+  bool destination_brush_active() const { return by_destination_; }
   /// Map id owning world-grid tile (gx, gy); nullopt when outside the
   /// displayed world or when the cell is a project (non-ROM) tile.
   std::optional<int> MapIdAtGrid(int world, int gx, int gy) const;
@@ -335,13 +361,14 @@ class TilePaintingManager {
   void CaptureSelection();
   // Draws `brush` at `anchor` with each destination map's own graphics and
   // palette. `mark_selection` also moves the canvas selection rectangle.
-  void DrawBrushPreview(const TileBrush& brush, TilePosition anchor,
+  // Returns true if a painted tile was submitted inside the pane clip.
+  bool DrawBrushPreview(const TileBrush& brush, TilePosition anchor,
                         bool mark_selection, int alpha,
                         std::optional<int> target_world = std::nullopt,
                         ImVec2 block_origin_px = ImVec2(0.0f, 0.0f));
   // Draws brush cells (only those set in `mask`, when given) using `storage`
   // for per-map preview textures.
-  void DrawBrushPieces(
+  bool DrawBrushPieces(
       const TileBrush& brush, TilePosition anchor, int alpha,
       std::array<gfx::Bitmap, zelda3::kExpandedMapCount>& storage,
       const std::vector<bool>* mask,
@@ -356,7 +383,7 @@ class TilePaintingManager {
   absl::Status PaintPattern(const TileBrush& brush, TilePosition anchor,
                             int width, int height, bool finalize = true);
   bool PaintWorldTile(int world, TilePosition position, int tile_id,
-                      ChangedMaps& changed_maps);
+                      ChangedMaps& changed_maps, bool provisional = false);
   bool PaintTile(TilePosition position, int tile_id, ChangedMaps& changed_maps);
   void RefreshChangedMaps(const ChangedMaps& changed_maps);
   void RenderMapTile(int map_id, TilePosition position,
@@ -397,6 +424,7 @@ class TilePaintingManager {
     int map_id = 0;
     TilePosition position{0, 0};
     uint16_t original_tile_id = 0;
+    std::optional<uint16_t> stamp_tile_id = std::nullopt;
   };
 
   void RecordStrokeSnapshotIfNeeded(int world, int map_id,
@@ -408,6 +436,10 @@ class TilePaintingManager {
   bool paint_gesture_owned_ = false;
   bool erase_gesture_owned_ = false;
   bool single_paint_pending_ = false;
+  // Selecting a different world may publish the editor's pending Undo batch.
+  // Keep destination stamp navigation with the release that commits it.
+  std::optional<int> pending_stamp_map_;
+  int pending_stamp_frame_ = -1;
   bool project_paint_pending_ = false;
   bool event_overlay_paint_pending_ = false;
   bool gesture_project_ = false;
@@ -421,7 +453,9 @@ class TilePaintingManager {
   bool paint_drag_engaged_ = false;
   std::vector<StrokeCellSnapshot> active_stroke_snapshots_;
   bool external_brush_active_ = false;
+  uint64_t selection_id_ = 0;
   VerifiedEvaluator verified_eval_;
+  bool by_destination_ = false;
   TileBrush verified_brush_;
   std::string verified_last_denial_;
   std::string verified_last_headline_;
@@ -433,8 +467,15 @@ class TilePaintingManager {
     uint64_t fingerprint = 0;
     bool allowed = false;
     int frame = -1000;
+    std::optional<DestinationBrush> variant;
+    const gui::Canvas* canvas = nullptr;
+    std::array<float, 9> viewport{};
+    std::optional<uint32_t> texture_generation;
+    std::array<float, 4> host_clip{};
+    gfx::TextureHandle texture = nullptr;
   };
   VerifiedPreviewRecord verified_preview_;
+  std::array<float, 9> DestinationViewport(int world) const;
   bool BrushIsVerified(const TileBrush& brush) const;
   std::optional<std::string> VerifiedPasteDenial(int world,
                                                  const TileBrush& brush,

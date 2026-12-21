@@ -14,6 +14,7 @@
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/panels/overworld_panel_access.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
+#include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -325,6 +326,34 @@ void Tile16InventoryPanel::DrawHeaderSummary(OverworldEditor* editor) {
   if (r.minish_65_tiles > 0) {
     ImGui::SameLine();
     ImGui::TextColored(gui::GetWarningVec4(), "  $65:%d", r.minish_65_tiles);
+  }
+
+  // A cliff search is independent of cloning the currently selected tile.
+  if (auto* toast = editor->dependencies_.toast_manager;
+      toast && ImGui::SmallButton(tr("Find cliff tiles on this map"))) {
+    zelda3::Tile16ReuseAuditOptions opts;
+    opts.map_id = editor->current_map_id();
+    opts.find_for_map = true;
+    opts.role = zelda3::Tile16Role::kCliff;
+    opts.max_candidates = 6;
+    for (const auto& entry : editor->CollectTile16PinSources())
+      opts.protected_ids.insert(entry.first);
+    const auto reuse =
+        zelda3::AnalyzeOverworldMapTile16Reuse(editor->overworld(), opts);
+    if (!reuse.ok()) {
+      toast->Show(std::string(reuse.status().message()), ToastType::kError);
+    } else {
+      std::vector<std::string> ids;
+      for (const auto& candidate : reuse->role_candidates) {
+        ids.push_back(absl::StrFormat("$%03X", candidate.tile_id));
+        if (ids.size() == 3)
+          break;
+      }
+      toast->Show(
+          absl::StrFormat("Map $%02X cliff candidates: %s", opts.map_id,
+                          ids.empty() ? "none" : absl::StrJoin(ids, ", ")),
+          ToastType::kInfo);
+    }
   }
 
   // Optional catalog loader row (tucked under Details)
@@ -641,7 +670,7 @@ void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
           editor->RequestTile16Selection(e.tile_id);
           if (auto* wm = editor->dependencies_.window_manager) {
             const size_t sid = wm->GetActiveSessionId();
-            wm->OpenWindowFloating(sid, OverworldPanelIds::kTile16Editor);
+            wm->OpenWindow(sid, OverworldPanelIds::kTile16Editor);
             wm->MarkWindowRecentlyUsed(OverworldPanelIds::kTile16Editor);
           }
         }

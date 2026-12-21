@@ -66,6 +66,9 @@
 namespace yaze::editor {
 class NativePropertySaveTestPeer {
  public:
+  static OverworldInteractionCoordinator* ItemInput(OverworldEditor& editor) {
+    return editor.interaction_coordinator_.get();
+  }
   static absl::Status Apply(OverworldEditor& editor,
                             const OverworldPropertyEdit& edit) {
     return editor.map_properties_system_->ApplyPropertyEdit(edit);

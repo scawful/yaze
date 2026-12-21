@@ -23,6 +23,10 @@ class ProposalInboxPanel : public WindowContent {
  public:
   using Entry = core::ProposalQueueEntry;
   using State = core::ProposalQueueState;
+  struct CellReview {
+    bool blocked = false;
+    std::string message;
+  };
   struct Actions {
     std::function<absl::Status(const Entry&)> open;
     std::function<absl::Status(const Entry&)> diff;
@@ -36,6 +40,7 @@ class ProposalInboxPanel : public WindowContent {
     // Opens a URL in the browser (the board's decision form). Null uses the
     // platform default; tests inject a recorder.
     std::function<bool(const std::string&)> open_url;
+    std::function<CellReview(const Entry&)> review_cells;
   };
 
   explicit ProposalInboxPanel(Actions actions) : actions_(std::move(actions)) {}

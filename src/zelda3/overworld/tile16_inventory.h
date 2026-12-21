@@ -77,6 +77,10 @@ absl::StatusOr<Tile16Catalog> ParseTile16CatalogJson(
 absl::StatusOr<Tile16Catalog> LoadTile16CatalogFromFile(
     const std::string& path);
 
+// Allocation cannot silently drop a malformed row as the browser can.
+absl::StatusOr<std::set<uint16_t>> ParseTile16CatalogReferences(
+    std::string_view json_text);
+
 // =============================================================================
 // Live Tile16 Inventory, Frequency & Hazard/Pin Index
 // =============================================================================

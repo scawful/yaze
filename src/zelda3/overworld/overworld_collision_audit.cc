@@ -19,6 +19,7 @@
 #include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "zelda3/common.h"
+#include "zelda3/overworld/oracle_contact.h"
 #include "zelda3/overworld/overworld.h"
 
 namespace yaze::zelda3 {
@@ -140,9 +141,17 @@ absl::Status AtomicWriteRuleFile(const std::filesystem::path& path,
 }
 
 bool ResolveTileTypesForMap(const Overworld& overworld, int map_id,
-                            std::array<uint8_t, kNumTileTypes>* out) {
+                            std::array<uint8_t, kNumTileTypes>* out,
+                            bool crenel_vine) {
   if (auto resolved = overworld.GetTile8CollisionTypes(map_id); resolved.ok()) {
     *out = *resolved;
+    const auto* page = overworld.overworld_map(map_id);
+    if (crenel_vine && page) {
+      for (auto id : {0x09a, 0x16a}) {
+        if (IsCrenelVine(page->parent(), id, true))
+          (*out)[id] = 0x65;
+      }
+    }
     return true;
   }
   if (overworld.rom() == nullptr || !overworld.rom()->is_loaded()) {
@@ -209,6 +218,8 @@ bool EvaluateCell(const Overworld& overworld, const OverworldBlockset& blockset,
 
   const std::array<uint16_t, 4> qids = {def.tile0_.id_, def.tile1_.id_,
                                         def.tile2_.id_, def.tile3_.id_};
+  out->tile8_ids = qids;
+  out->resolved = true;
   for (size_t q = 0; q < 4; ++q) {
     const uint8_t tt = tile_types[qids[q] & 0x1FFu];
     out->quad_tile_types[q] = tt;
@@ -632,7 +643,7 @@ OverworldMapCollisionAudit AuditOverworldMapCollision(
 
 OverworldMapCollisionAudit AuditOverworldMapCollision(
     const Overworld& overworld, const Rom* rom, int map_id,
-    const OverworldCollisionRuleSet& rules) {
+    const OverworldCollisionRuleSet& rules, bool crenel_vine) {
   OverworldMapCollisionAudit report;
   report.map_id = map_id;
 
@@ -645,7 +656,7 @@ OverworldMapCollisionAudit AuditOverworldMapCollision(
   }
 
   std::array<uint8_t, kNumTileTypes> tile_types{};
-  if (!ResolveTileTypesForMap(overworld, map_id, &tile_types)) {
+  if (!ResolveTileTypesForMap(overworld, map_id, &tile_types, crenel_vine)) {
     report.error = absl::StrFormat(
         "Tile8 collision table unavailable for map $%02X", map_id);
     return report;
@@ -732,7 +743,8 @@ OverworldMapCollisionAudit AuditOverworldMapCollision(
     }
 
     std::array<uint8_t, kNumTileTypes> neighbor_tt{};
-    if (!ResolveTileTypesForMap(overworld, neighbor_id, &neighbor_tt)) {
+    if (!ResolveTileTypesForMap(overworld, neighbor_id, &neighbor_tt,
+                                crenel_vine)) {
       continue;
     }
     const std::set<uint16_t> neighbor_r413 =

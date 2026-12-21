@@ -613,8 +613,8 @@ struct SheetCacheKey {
   bool operator==(const SheetCacheKey& other) const = default;
 };
 
-absl::StatusOr<std::shared_ptr<const DecodedSheetRgba>> DecodeSheetRgbaCached(
-    const std::filesystem::path& path) {
+absl::StatusOr<std::shared_ptr<const DecodedSheetRgba>> DecodeSheetRgba(
+    const std::filesystem::path& path, bool use_cache) {
   std::error_code ec;
   const auto canonical = std::filesystem::weakly_canonical(path, ec);
   const std::string key_path =
@@ -636,7 +636,7 @@ absl::StatusOr<std::shared_ptr<const DecodedSheetRgba>> DecodeSheetRgbaCached(
   static auto* cache = new std::list<CacheEntry>();
   constexpr size_t kMaxCachedSheets = 16;
 
-  {
+  if (use_cache) {
     std::lock_guard<std::mutex> lock(*cache_mutex);
     for (auto it = cache->begin(); it != cache->end(); ++it) {
       if (it->key == key) {
@@ -685,7 +685,7 @@ absl::StatusOr<std::shared_ptr<const DecodedSheetRgba>> DecodeSheetRgbaCached(
     decoded->rgba = std::move(png.rgba);
   }
 
-  {
+  if (use_cache) {
     std::lock_guard<std::mutex> lock(*cache_mutex);
     cache->push_front({key, decoded});
     while (cache->size() > kMaxCachedSheets) {
@@ -1999,9 +1999,9 @@ std::optional<std::pair<int, int>> InspectMcgfxSourceSheetSize(
   return std::make_pair(w, h);
 }
 
-absl::StatusOr<CatalogAssetPreview> BuildMcgfxAssetPreview(
+static absl::StatusOr<CatalogAssetPreview> BuildMcgfxPreviewImpl(
     const CatalogSheetSource& source, const CatalogArtRect& bbox,
-    const std::string& symmetry_mode, bool use_assembly_parts) {
+    const std::string& symmetry_mode, bool use_assembly_parts, bool use_cache) {
   if (bbox.x < 0 || bbox.y < 0 || bbox.width <= 0 || bbox.height <= 0 ||
       bbox.width > kMaxAssetDimension || bbox.height > kMaxAssetDimension ||
       static_cast<size_t>(bbox.width) * bbox.height > kMaxAssetPixels) {
@@ -2086,7 +2086,7 @@ absl::StatusOr<CatalogAssetPreview> BuildMcgfxAssetPreview(
             all_parts_ok = false;
             break;
           }
-          auto sheet_or = DecodeSheetRgbaCached(part_path);
+          auto sheet_or = DecodeSheetRgba(part_path, use_cache);
           if (!sheet_or.ok()) {
             all_parts_ok = false;
             break;
@@ -2120,7 +2120,8 @@ absl::StatusOr<CatalogAssetPreview> BuildMcgfxAssetPreview(
         rebuild_spec->at("subtile_box").is_array() &&
         rebuild_spec->at("subtile_box").size() == 4) {
       ASSIGN_OR_RETURN(
-          auto sheet, DecodeSheetRgbaCached(source.resolved_source_sheet_path));
+          auto sheet,
+          DecodeSheetRgba(source.resolved_source_sheet_path, use_cache));
       const auto& sb = rebuild_spec->at("subtile_box");
       const int sw = std::max(1, sb[2].get<int>());
       const int sh = std::max(1, sb[3].get<int>());
@@ -2135,7 +2136,8 @@ absl::StatusOr<CatalogAssetPreview> BuildMcgfxAssetPreview(
     } else if (assembly == "paste_slices" && rebuild_spec->contains("slices") &&
                rebuild_spec->at("slices").is_array()) {
       ASSIGN_OR_RETURN(
-          auto sheet, DecodeSheetRgbaCached(source.resolved_source_sheet_path));
+          auto sheet,
+          DecodeSheetRgba(source.resolved_source_sheet_path, use_cache));
       for (const auto& sl : rebuild_spec->at("slices")) {
         if (!sl.is_object() || !sl.contains("box") || !sl.contains("dest") ||
             sl.at("box").size() != 4 || sl.at("dest").size() != 2) {
@@ -2166,7 +2168,7 @@ absl::StatusOr<CatalogAssetPreview> BuildMcgfxAssetPreview(
     if (!sheet_path.empty()) {
       std::error_code ec;
       if (std::filesystem::is_regular_file(sheet_path, ec)) {
-        ASSIGN_OR_RETURN(auto sheet, DecodeSheetRgbaCached(sheet_path));
+        ASSIGN_OR_RETURN(auto sheet, DecodeSheetRgba(sheet_path, use_cache));
         if (source.resolved_source_sheet_path.empty() &&
             !source.preview_path.empty()) {
           // Preview fallback holds the pre-cropped rebuilt PNG directly.
@@ -2192,6 +2194,99 @@ absl::StatusOr<CatalogAssetPreview> BuildMcgfxAssetPreview(
   preview.rgba_source_loaded = assembled;
   QuantizePreviewRgbaTo3bpp(preview);
   return preview;
+}
+
+absl::StatusOr<CatalogAssetPreview> BuildMcgfxAssetPreview(
+    const CatalogSheetSource& source, const CatalogArtRect& bbox,
+    const std::string& symmetry_mode, bool use_assembly_parts) {
+  return BuildMcgfxPreviewImpl(source, bbox, symmetry_mode, use_assembly_parts,
+                               /*use_cache=*/true);
+}
+
+absl::Status CheckCatalogCopySource(const std::string& path,
+                                    const CatalogSheetSource& selected,
+                                    const CatalogAssetPreview* image,
+                                    const CatalogArtRect& bbox,
+                                    const std::string& symmetry, bool mirror_h,
+                                    bool mirror_v) {
+  const auto stale = absl::FailedPreconditionError(
+      "Catalog art changed. Reload the catalog and preview again.");
+  ASSIGN_OR_RETURN(auto pages, LoadCatalogSheetSources(path));
+  const CatalogSheetSource* current = nullptr;
+  for (const auto& page : pages) {
+    if (page.id != selected.id)
+      continue;
+    if (current)
+      return stale;
+    current = &page;
+  }
+  if (!current || current->asset_id != selected.asset_id ||
+      current->source_path != selected.source_path ||
+      current->source_sha256 != selected.source_sha256 ||
+      current->page != selected.page || current->bpp != selected.bpp ||
+      current->page_count != selected.page_count ||
+      current->is_mcgfx_entry != selected.is_mcgfx_entry ||
+      current->indexed_pixels != selected.indexed_pixels ||
+      current->palette != selected.palette ||
+      current->assembly != selected.assembly)
+    return stale;
+  if (!image)
+    return current->is_mcgfx_entry ? stale : absl::OkStatus();
+
+  CatalogAssetPreview fresh;
+  if (current->is_mcgfx_entry) {
+    if (current->source_bbox != selected.source_bbox ||
+        current->symmetry_mode != selected.symmetry_mode ||
+        current->resolved_source_sheet_path !=
+            selected.resolved_source_sheet_path)
+      return stale;
+    const bool both = mirror_h && mirror_v;
+    ASSIGN_OR_RETURN(
+        fresh, BuildMcgfxPreviewImpl(*current, bbox, both ? "full" : symmetry,
+                                     /*use_assembly_parts=*/true,
+                                     /*use_cache=*/false));
+    if (!fresh.rgba_source_loaded)
+      return stale;
+    if (both)
+      ApplyCatalogPreviewMirror(fresh, true, true);
+  } else {
+    const auto& id =
+        selected.asset_id.empty() ? selected.id : selected.asset_id;
+    ASSIGN_OR_RETURN(fresh, AssembleCatalogAsset(pages, id));
+    if (mirror_h || mirror_v)
+      ApplyCatalogPreviewMirror(fresh, mirror_h, mirror_v);
+  }
+  if (fresh.width != image->width || fresh.height != image->height ||
+      fresh.bpp != image->bpp || fresh.palette != image->palette ||
+      fresh.indexed_pixels != image->indexed_pixels ||
+      fresh.rgba_pixels != image->rgba_pixels ||
+      fresh.page_ids != image->page_ids ||
+      fresh.source_cells != image->source_cells)
+    return stale;
+  return absl::OkStatus();
+}
+
+absl::StatusOr<CatalogAssetPreview> ReadCatalogAssetForReview(
+    const std::string& filename, const std::string& asset_id) {
+  if (filename.empty() || asset_id.empty())
+    return absl::InvalidArgumentError("Missing catalog or source ID");
+  ASSIGN_OR_RETURN(auto sources, LoadCatalogSheetSources(filename));
+  for (const auto& source : sources) {
+    if ((source.asset_id.empty() ? source.id : source.asset_id) != asset_id)
+      continue;
+    if (source.is_mcgfx_entry) {
+      ASSIGN_OR_RETURN(auto preview,
+                       BuildMcgfxPreviewImpl(source, source.source_bbox,
+                                             source.symmetry_mode,
+                                             /*use_assembly_parts=*/true,
+                                             /*use_cache=*/false));
+      if (!preview.rgba_source_loaded)
+        return absl::FailedPreconditionError("Reconnect the source sheet.");
+      return preview;
+    }
+    break;
+  }
+  return AssembleCatalogAsset(sources, asset_id);
 }
 
 absl::StatusOr<CatalogAssetPreview> AssembleCatalogAsset(
@@ -2231,6 +2326,9 @@ absl::StatusOr<CatalogAssetPreview> AssembleCatalogAsset(
   preview.height = first.pixel_height;
   preview.bpp = first.bpp;
   preview.palette = first.palette;
+  for (const auto* page : pages)
+    preview.page_ids.push_back(page->id);
+  preview.source_cells = first.assembly;
   if (first.assembly.empty()) {
     preview.indexed_pixels = first.indexed_pixels;
     return preview;
@@ -2310,7 +2408,43 @@ absl::Status ValidateCatalogTilePlan(const CatalogTileTransferPlan& plan) {
   RETURN_IF_ERROR(ValidateDestination(plan.sheet_id));
   RETURN_IF_ERROR(ValidatePixels(plan.before_pixels));
   RETURN_IF_ERROR(ValidatePixels(plan.after_pixels));
+  std::array<bool, 64> reported{};
+  for (int tile : plan.changed_tiles) {
+    if (tile < 0 || tile >= 64 || reported[tile])
+      return absl::InvalidArgumentError("Invalid tile in copy preview.");
+    reported[tile] = true;
+  }
+  for (int tile = 0; tile < 64; ++tile) {
+    bool differs = false;
+    for (int y = 0; y < 8 && !differs; ++y) {
+      for (int x = 0; x < 8; ++x) {
+        const auto pos = PixelOffset(tile, x, y);
+        if (plan.before_pixels[pos] != plan.after_pixels[pos]) {
+          differs = true;
+          break;
+        }
+      }
+    }
+    if (reported[tile] != differs)
+      return absl::FailedPreconditionError(
+          "Tile changes differ from the preview. Preview again.");
+  }
   return absl::OkStatus();
+}
+
+absl::StatusOr<std::vector<int>> CatalogOccupiedChanges(
+    const CatalogTileTransferPlan& plan) {
+  RETURN_IF_ERROR(ValidateCatalogTilePlan(plan));
+  std::vector<int> occupied;
+  for (int tile : plan.changed_tiles) {
+    bool painted = false;
+    for (int y = 0; y < 8 && !painted; ++y)
+      for (int x = 0; x < 8; ++x)
+        painted |= plan.before_pixels[PixelOffset(tile, x, y)] != 0;
+    if (painted)
+      occupied.push_back(tile);
+  }
+  return occupied;
 }
 
 }  // namespace yaze::editor

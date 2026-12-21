@@ -843,7 +843,17 @@ void PixelEditorPanel::DrawFocusedNavigation() {
 
 void PixelEditorPanel::DrawFocusedPalette() {
   const auto& view = state_->source_context->palette_nav;
+  const float right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const auto beside = [right](float width, float gap) {
+    if (ImGui::GetItemRectMax().x + gap + width <= right)
+      ImGui::SameLine(0.0f, gap);
+  };
+  const auto button_width = [](const char* text) {
+    return ImGui::CalcTextSize(text).x + 2 * ImGui::GetStyle().FramePadding.x;
+  };
   if (!view.available) {
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::AlignTextToFramePadding();
     if (!nav_status_.empty()) {
       ImGui::TextColored(gui::GetWarningColor(), "%s", nav_status_.c_str());
@@ -852,6 +862,7 @@ void PixelEditorPanel::DrawFocusedPalette() {
     } else {
       ImGui::TextDisabled(" ");  // keep the line so the layout is stable
     }
+    ImGui::PopTextWrapPos();
     return;
   }
   const auto& style = ImGui::GetStyle();
@@ -865,21 +876,21 @@ void PixelEditorPanel::DrawFocusedPalette() {
   gui::DisabledScope disabled(!CanNavigateNow());
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted(tr("Palette"));
-  ImGui::SameLine();
+  beside(button_width("<"), style.ItemSpacing.x);
   if (ImGui::SmallButton("<##NavPalettePrev")) {
     request(GraphicsNavRequest::Kind::kStepPalette, -1, 0);
   }
   gui::AutoRegisterLastItem("button", "Previous palette row");
-  ImGui::SameLine(0.0f, style.ItemSpacing.x * 0.5f);
   // One chip per palette row, drawn with that row's real colors for this
   // quadrant's sheet half (or 4bpp override). Saved row: info outline.
   // Previewed row: selected outline.
   const bool wide = view.swatch_count > 8;
   const int columns = wide ? 8 : 4;
-  const float cell = 6.0f;
+  const float cell = std::max(4.0f, std::round(gui::ScaledPx(6.0f)));
   const ImVec2 chip(columns * cell + 4.0f, 2 * cell + 4.0f);
   bool strip_hovered = false;
   for (int row = 0; row < 8; ++row) {
+    beside(chip.x, style.ItemSpacing.x * 0.5f);
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const std::string id = absl::StrCat("##NavPaletteRow", row);
     const bool clicked = ImGui::InvisibleButton(id.c_str(), chip);
@@ -912,8 +923,8 @@ void PixelEditorPanel::DrawFocusedPalette() {
     if (clicked) {
       request(GraphicsNavRequest::Kind::kSetPalette, 0, row);
     }
-    ImGui::SameLine(0.0f, style.ItemSpacing.x * 0.5f);
   }
+  beside(button_width(">"), style.ItemSpacing.x * 0.5f);
   if (ImGui::SmallButton(">##NavPaletteNext")) {
     request(GraphicsNavRequest::Kind::kStepPalette, +1, 0);
   }
@@ -922,12 +933,12 @@ void PixelEditorPanel::DrawFocusedPalette() {
                         strip_hovered);
   {
     gui::DisabledScope needs_preview(!view.dirty);
-    ImGui::SameLine();
+    beside(button_width("Cancel"), style.ItemSpacing.x);
     if (ImGui::SmallButton("Cancel##NavPaletteCancel")) {
       request(GraphicsNavRequest::Kind::kCancelPalette, 0, 0);
     }
     gui::AutoRegisterLastItem("button", "Cancel palette preview");
-    ImGui::SameLine();
+    beside(button_width("Apply"), style.ItemSpacing.x);
     if (ImGui::SmallButton("Apply##NavPaletteApply")) {
       request(GraphicsNavRequest::Kind::kApplyPalette, 0, 0);
     }
@@ -939,6 +950,7 @@ void PixelEditorPanel::DrawFocusedPalette() {
     }
   }
   ImGui::AlignTextToFramePadding();
+  ImGui::PushTextWrapPos(0.0f);
   if (!nav_status_.empty()) {
     ImGui::TextColored(gui::GetWarningColor(), "%s", nav_status_.c_str());
   } else if (view.dirty) {
@@ -947,6 +959,7 @@ void PixelEditorPanel::DrawFocusedPalette() {
   } else {
     ImGui::TextDisabled("Row %d. %s", view.saved, view.scope.c_str());
   }
+  ImGui::PopTextWrapPos();
 }
 
 void PixelEditorPanel::HandleFocusedShortcuts() {
@@ -984,6 +997,13 @@ void PixelEditorPanel::HandleFocusedShortcuts() {
 void PixelEditorPanel::DrawFocusedHeader() {
   auto& context = *state_->source_context;
   const float font = ImGui::GetFontSize();
+  const float nav_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const auto beside_nav = [&](float width) {
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <=
+        nav_right)
+      ImGui::SameLine();
+  };
   if (ImGui::SmallButton(ICON_MD_GRID_ON " Full sheet##FocusedFullSheet")) {
     RequestFullSheet();
     return;
@@ -992,7 +1012,8 @@ void PixelEditorPanel::DrawFocusedHeader() {
   HOVER_HINT("Edit the whole sheet instead. Your edits and undo are kept.");
   {
     gui::DisabledScope disabled(!context.return_to_source);
-    ImGui::SameLine();
+    beside_nav(ImGui::CalcTextSize("Return to source").x +
+               2 * ImGui::GetStyle().FramePadding.x);
     const bool back = ImGui::SmallButton("Return to source##FocusedReturn");
     gui::AutoRegisterLastItem("button", "Return to source");
     if (back) {
@@ -1003,9 +1024,10 @@ void PixelEditorPanel::DrawFocusedHeader() {
     }
   }
   if (context.targets.size() > 1) {
-    ImGui::SameLine();
+    beside_nav(16 * font);
     gui::DisabledScope disabled(HasActiveStroke());
-    ImGui::SetNextItemWidth(16 * font);
+    ImGui::SetNextItemWidth(
+        std::min(16 * font, ImGui::GetContentRegionAvail().x));
     const auto& current = context.targets[context.selected_target];
     if (ImGui::BeginCombo("##FocusedSourceTile", current.label.c_str())) {
       for (size_t i = 0; i < context.targets.size(); ++i) {
@@ -1021,8 +1043,8 @@ void PixelEditorPanel::DrawFocusedHeader() {
     }
     gui::AutoRegisterLastItem("combo", "Source tile");
   }
-  ImGui::SameLine();
-  ImGui::TextDisabled("%s", context.label.c_str());
+  beside_nav(ImGui::CalcTextSize(context.label.c_str()).x);
+  ImGui::TextWrapped("%s", context.label.c_str());
   if (!context.palette_error.empty()) {
     ImGui::TextColored(gui::GetWarningColor(),
                        tr("Source colors could not refresh: %s"),
@@ -1154,8 +1176,10 @@ void DrawFocusedCell(ImDrawList* dl, const ImVec2& p0, const ImVec2& p1,
     return;
   }
   // Index 0 is backdrop: show a checker so it reads as empty, not black.
-  const ImU32 a = ImGui::GetColorU32(ImGuiCol_FrameBg);
-  const ImU32 b = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+  // yaze-lint: allow-color: Pixel grid and alpha preview.
+  const ImU32 a = IM_COL32(74, 74, 78, 255);
+  // yaze-lint: allow-color: Pixel grid and alpha preview.
+  const ImU32 b = IM_COL32(104, 104, 110, 255);
   const ImVec2 mid((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f);
   dl->AddRectFilled(p0, p1, odd ? b : a);
   dl->AddRectFilled(p0, mid, odd ? a : b);
@@ -1182,7 +1206,8 @@ void PixelEditorPanel::DrawFocusedAssembled(float max_w, float max_h) {
   gui::AutoRegisterLastItem("canvas", "Focused assembled tile");
   auto* dl = ImGui::GetWindowDrawList();
   dl->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y),
-                    ImGui::GetColorU32(ImGuiCol_WindowBg));
+                    // yaze-lint: allow-color: Pixel grid and alpha preview.
+                    IM_COL32(40, 40, 44, 255));
   for (const auto& cell : context.pattern_cells) {
     if (cell.target >= context.targets.size()) {
       continue;
@@ -1205,7 +1230,8 @@ void PixelEditorPanel::DrawFocusedAssembled(float max_w, float max_h) {
         const int dy = cell.y * focused_tile::kTileSize + py;
         const ImVec2 p0(origin.x + dx * scale, origin.y + dy * scale);
         const ImVec2 p1(p0.x + scale, p0.y + scale);
-        ImVec4 color = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+        // yaze-lint: allow-color: Pixel grid and alpha preview.
+        ImVec4 color(0, 0, 0, 1);
         if (index < target.palette.size()) {
           color = gui::ConvertSnesColorToImVec4(target.palette[index]);
           color.w = 1.0f;
@@ -1235,7 +1261,8 @@ void PixelEditorPanel::DrawFocusedTileCanvas(float cell) {
       const uint8_t index = FocusedReadPixel(sheet, rect.x + x, rect.y + y);
       const ImVec2 p0(origin.x + x * cell, origin.y + y * cell);
       const ImVec2 p1(p0.x + cell, p0.y + cell);
-      ImVec4 color = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+      // yaze-lint: allow-color: Pixel grid and alpha preview.
+      ImVec4 color(0, 0, 0, 1);
       if (index < palette.size()) {
         color = gui::ConvertSnesColorToImVec4(palette[index]);
         color.w = 1.0f;
@@ -1243,7 +1270,8 @@ void PixelEditorPanel::DrawFocusedTileCanvas(float cell) {
       DrawFocusedCell(dl, p0, p1, index == 0, color, ((x + y) & 1) != 0);
     }
   }
-  const ImU32 grid = ImGui::GetColorU32(ImGuiCol_Border, 0.6f);
+  // yaze-lint: allow-color: Pixel grid and alpha preview.
+  const ImU32 grid = IM_COL32(0, 0, 0, 90);
   for (int i = 0; i <= focused_tile::kTileSize; ++i) {
     const float o = i * cell;
     dl->AddLine(ImVec2(origin.x + o, origin.y),
@@ -1561,7 +1589,8 @@ void PixelEditorPanel::set_zoom_level(float zoom) {
   if (!state_) {
     return;
   }
-  const float safe_zoom = std::isfinite(zoom) ? zoom : 4.0f;
+  const float safe_zoom =
+      std::isfinite(zoom) ? zoom : GraphicsEditorState::kInitialSheetZoom;
   state_->SetZoom(safe_zoom);
   fit_to_pane_ = false;
   fit_canvas_requested_ = false;
@@ -1669,8 +1698,10 @@ void PixelEditorPanel::StepZoom(int direction) {
 void PixelEditorPanel::ApplyCenteredZoom(float new_zoom, ImVec2 anchor_screen,
                                          bool anchor_in_canvas) {
   const float old_zoom = ActiveZoom();
-  const float clamped =
-      std::clamp(std::isfinite(new_zoom) ? new_zoom : 4.0f, 1.0f, 16.0f);
+  const float clamped = std::clamp(std::isfinite(new_zoom)
+                                       ? new_zoom
+                                       : GraphicsEditorState::kInitialSheetZoom,
+                                   1.0f, 16.0f);
   if (rendering_popout_key_.empty()) {
     fit_to_pane_ = false;
     fit_canvas_requested_ = false;
@@ -1770,7 +1801,7 @@ absl::Status PixelEditorPanel::Update() {
   // Two-tier progressive-disclosure bar above the sheet/toolbox:
   // Row 1: Context Bar (Title + Role badge, Palette/Subpalette, Zoom, Live Preview)
   DrawActiveContextBar();
-  // Row 2: Primary Tool Strip (Essential tools, Grid, Undo/Redo, Save/Apply, Donor, Tools, + New)
+  // Row 2: Primary Tool Strip (Active tool, Grid, Save/Apply, Donor, Tools)
   DrawPrimaryToolStrip();
 
   // Optional contextual sub-strips (zero vertical space when inactive):
@@ -2749,82 +2780,22 @@ void PixelEditorPanel::DrawPrimaryToolStrip() {
     }
   };
 
-  // Group 1: Essential Drawing Tools (labeled pills so left toolbox icons
-  // remain unique per test invariant).
-  struct StripToolDef {
-    PixelTool tool;
-    const char* visible;
-    const char* id;
-    const char* reg_label;
-    const char* tip;
-  };
-  constexpr StripToolDef kEssentialTools[] = {
-      {PixelTool::kPencil, "Pencil", "Pencil##StripPencil", "Strip Pencil",
-       "Pencil (B) — Crisp pixel drawing"},
-      {PixelTool::kEraser, "Eraser", "Eraser##StripEraser", "Strip Eraser",
-       "Eraser (E) — Paint transparent index 0"},
-      {PixelTool::kFill, "Fill", "Fill##StripFill", "Strip Fill",
-       "Fill (G) — Flood-fill matching region"},
-      {PixelTool::kEyedropper, "Pick", "Pick##StripEyedropper",
-       "Strip Eyedropper", "Eyedropper (I) — Also Right-Click canvas"},
-      {PixelTool::kSelect, "Select", "Select##StripSelect", "Strip Select",
-       "Select / Marquee (M) — Select region for copy, swap, or transform"},
-  };
-
-  bool first_item = true;
-  bool current_in_essential = false;
-  for (const auto& t : kEssentialTools) {
-    const float btn_w = ImGui::CalcTextSize(t.visible).x + pad_x;
-    if (!first_item) {
-      place_inline(btn_w);
-    }
-    first_item = false;
-    const bool active = state_->current_tool == t.tool;
-    current_in_essential |= active;
-    std::optional<gui::StyleColorGuard> bg;
-    std::optional<gui::StyleColorGuard> fg;
-    if (active) {
-      const ImVec4 primary = gui::GetPrimaryVec4();
-      bg.emplace(ImGuiCol_Button, primary);
-      fg.emplace(ImGuiCol_Text, ContrastTextForFill(primary));
-    }
-    if (ImGui::SmallButton(t.id)) {
-      state_->SetTool(t.tool);
-    }
-    gui::AutoRegisterLastItem("button", t.reg_label);
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s", t.tip);
-    }
-  }
-
-  if (!current_in_essential) {
-    const std::string mode_badge =
-        absl::StrFormat("[%s]##StripActiveTool", state_->GetToolName());
-    place_inline(ImGui::CalcTextSize(state_->GetToolName()).x + pad_x + 8.0f);
-    const ImVec4 primary = gui::GetPrimaryVec4();
-    gui::StyleColorGuard bg(ImGuiCol_Button, primary);
-    gui::StyleColorGuard fg(ImGuiCol_Text, ContrastTextForFill(primary));
-    ImGui::SmallButton(mode_badge.c_str());
-    HOVER_HINT("Active tool from left toolbox");
-  }
-
+  // Editing controls and history have one home in the rail beside the sheet.
+  ImGui::AlignTextToFramePadding();
   if (state_->current_tool == PixelTool::kPencil ||
       state_->current_tool == PixelTool::kBrush ||
       state_->current_tool == PixelTool::kEraser) {
-    const std::string sz_lbl =
-        absl::StrFormat("%dpx##StripBrushSize", state_->brush_size);
-    place_inline(ImGui::CalcTextSize("8px").x + pad_x);
-    if (ImGui::SmallButton(sz_lbl.c_str())) {
-      ImGui::OpenPopup("StripBrushSizePopup");
-    }
-    HOVER_HINT("Brush / Pencil / Eraser size ([ / ])");
-    if (ImGui::BeginPopup("StripBrushSizePopup")) {
-      int brush = state_->brush_size;
-      ImGui::SetNextItemWidth(gui::ScaledPx(110.0f));
-      if (ImGui::SliderInt("Size##StripBrushSlider", &brush, 1, 8, "%dpx")) {
-        state_->brush_size = static_cast<uint8_t>(brush);
-      }
-      ImGui::EndPopup();
+    ImGui::Text("%s  %d px", state_->GetToolName(), state_->brush_size);
+  } else {
+    ImGui::TextUnformatted(state_->GetToolName());
+  }
+
+  if (state_->back_to_overworld && !state_->SourceTarget()) {
+    place_inline(ImGui::CalcTextSize("Back to map").x + pad_x);
+    gui::DisabledScope busy(HasActiveStroke() || state_->selection.is_floating);
+    if (ImGui::SmallButton("Back to map")) {
+      auto back = state_->back_to_overworld;
+      back();
     }
   }
 
@@ -2844,30 +2815,6 @@ void PixelEditorPanel::DrawPrimaryToolStrip() {
     }
     gui::AutoRegisterLastItem("button", "Strip Grid");
     HOVER_HINT("Toggle 8x8 tile grid (see View options for 16x16 & 1px)");
-  }
-
-  // Group 3: Undo / Redo
-  {
-    const float undo_w = ImGui::CalcTextSize("Undo").x + pad_x;
-    place_inline(undo_w);
-    gui::DisabledScope undo_dis(HasActiveStroke() || !undo_manager_ ||
-                                !undo_manager_->CanUndo());
-    if (ImGui::SmallButton("Undo##StripUndo") && undo_manager_) {
-      ExecuteHistoryStep(false);
-    }
-    gui::AutoRegisterLastItem("button", "Strip Undo");
-    HOVER_HINT("Undo (Cmd/Ctrl+Z)");
-  }
-  {
-    const float redo_w = ImGui::CalcTextSize("Redo").x + pad_x;
-    place_inline(redo_w);
-    gui::DisabledScope redo_dis(HasActiveStroke() || !undo_manager_ ||
-                                !undo_manager_->CanRedo());
-    if (ImGui::SmallButton("Redo##StripRedo") && undo_manager_) {
-      ExecuteHistoryStep(true);
-    }
-    gui::AutoRegisterLastItem("button", "Strip Redo");
-    HOVER_HINT("Redo (Cmd/Ctrl+Shift+Z)");
   }
 
   // Group 4: Save / Apply (or floating paste Commit/Discard when floating)
@@ -3006,7 +2953,7 @@ void PixelEditorPanel::DrawPrimaryToolStrip() {
                        : "Save graphics changes via Editor Save (Cmd/Ctrl+S)");
   }
 
-  // Group 5: Progressive Disclosure Triggers (Donor Drawer, Advanced Tools, + New)
+  // Group 5: Progressive Disclosure Triggers (Donor Drawer, Advanced Tools)
   {
     const char* donor_vis = ICON_MD_COLLECTIONS " Donor";
     place_inline(ImGui::CalcTextSize(donor_vis).x + pad_x);
@@ -3040,22 +2987,9 @@ void PixelEditorPanel::DrawPrimaryToolStrip() {
     }
     gui::AutoRegisterLastItem("button", "Advanced tools");
     HOVER_HINT(
-        "Color-ID swap/reorder, PNG/BIN import-export, pixel diagnostics, "
+        "New graphic, color swap, PNG/BIN import-export, pixel diagnostics, "
         "annotations, and polyhedral panels");
     DrawAdvancedToolsPopup();
-  }
-
-  {
-    const float new_w = ImGui::CalcTextSize(ICON_MD_ADD " New").x + pad_x;
-    place_inline(new_w);
-    const ImVec4 primary = gui::GetPrimaryVec4();
-    gui::StyleColorGuard new_col(ImGuiCol_Button, primary);
-    gui::StyleColorGuard new_fg(ImGuiCol_Text, ContrastTextForFill(primary));
-    if (ImGui::SmallButton(ICON_MD_ADD " New##NewGraphicBtn")) {
-      open_new_graphic_modal_ = true;
-    }
-    gui::AutoRegisterLastItem("button", "New Graphic");
-    HOVER_HINT("Create a new 2/3/4bpp graphic or import PNG/BIN");
   }
 
   if (scratch_action_is_error_ && !scratch_action_status_.empty()) {
@@ -3294,8 +3228,11 @@ void PixelEditorPanel::DrawAdvancedToolsPopup() {
   if (!ImGui::BeginPopup("PixelAdvancedTools")) {
     return;
   }
-  ImGui::TextColored(gui::GetPrimaryVec4(),
-                     ICON_MD_BUILD " Secondary & Advanced Tools");
+  if (ImGui::Selectable(ICON_MD_ADD " New graphic...##NewGraphicBtn")) {
+    open_new_graphic_modal_ = true;
+  }
+  gui::AutoRegisterLastItem("button", "New Graphic");
+  HOVER_HINT("Create a new 2/3/4bpp graphic or import PNG/BIN");
   if (!advanced_tools_status_.empty()) {
     ImGui::TextColored(advanced_tools_status_is_error_ ? gui::GetErrorColor()
                                                        : gui::GetSuccessColor(),
@@ -4704,6 +4641,11 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
     state_->SetZoom(std::floor(
         std::min(available.x / sheet.width(), available.y / sheet.height())));
     fit_canvas_requested_ = false;
+  }
+
+  if (rendering_popout_key_.empty()) {
+    state_->SizeInitialSheet(available.x, available.y, sheet.width(),
+                             sheet.height());
   }
 
   // Calculate canvas size based on zoom

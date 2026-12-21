@@ -745,6 +745,35 @@ void MinecartTrackEditorPanel::DrawOverlaySettings() {
   }
 }
 
+const std::vector<MinecartTrack>& MinecartTrackEditorPanel::GetBoundTracks() {
+  const auto& rows = GetTracks();
+  static const std::vector<MinecartTrack> empty;
+  if (!loaded_ || !project_ || project_->filepath != bound_project_filepath_ ||
+      !ValidateLoadedManifestIdentity().ok()) {
+    return empty;
+  }
+  return rows;
+}
+
+// Check disk only at placement, never on every canvas frame.
+absl::Status MinecartTrackEditorPanel::ValidateDockMoveSource() const {
+  if (!loaded_ || !source_document_) {
+    return absl::FailedPreconditionError("Load the track source first");
+  }
+  RETURN_IF_ERROR(ValidateLoadedManifestIdentity());
+  ASSIGN_OR_RETURN(auto path, ResolveTrackSourcePath());
+  if (path != loaded_source_path_) {
+    return absl::FailedPreconditionError("Track source moved. Reload tracks.");
+  }
+  ASSIGN_OR_RETURN(auto bytes, ReadSourceFile(path));
+  if (bytes != source_document_->source_bytes()) {
+    return absl::AbortedError(
+        "Track source changed. Review the draft and reload before moving a "
+        "dock.");
+  }
+  return absl::OkStatus();
+}
+
 const std::vector<MinecartTrack>& MinecartTrackEditorPanel::GetTracks() {
   const absl::Status binding_status = RefreshProjectBinding();
   if (!binding_status.ok()) {

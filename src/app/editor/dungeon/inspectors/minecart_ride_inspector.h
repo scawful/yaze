@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_DUNGEON_INSPECTORS_MINECART_RIDE_INSPECTOR_H_
 #define YAZE_APP_EDITOR_DUNGEON_INSPECTORS_MINECART_RIDE_INSPECTOR_H_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -11,6 +12,7 @@
 
 #include "zelda3/dungeon/minecart_edit_ops.h"
 #include "zelda3/dungeon/minecart_route_model.h"
+#include "zelda3/dungeon/minecart_switch_channel.h"
 
 namespace yaze::gui {
 struct CanvasRuntime;
@@ -23,6 +25,7 @@ class Room;
 namespace yaze::editor {
 
 class DungeonCanvasViewer;
+class DungeonRoomStore;
 
 struct MinecartRideInspectorState {
   int network_room_id = -1;
@@ -35,11 +38,68 @@ struct MinecartRideInspectorState {
   int move_dock_route_id = 0;
   int move_dock_source_x = -1;
   int move_dock_source_y = -1;
-  uint8_t move_dock_stop_tile = 0xB9;
+  int move_dock_room = -1;
+  uint8_t move_dock_stop_tile =
+      0;  // Zero uses the highlighted rail's direction.
+
+  std::optional<uint8_t> ReturnDockTarget(
+      int room_id, int x, int y,
+      const std::vector<zelda3::MinecartDockCandidate>& cells) const {
+    if (!move_return_dock_mode || move_dock_room != room_id || room_id < 0 ||
+        x < 0 || y < 0 || x >= 64 || y >= 64)
+      return std::nullopt;
+    for (const auto& cell : cells) {
+      if (cell.current_dock || cell.tile_x != (x & ~1) ||
+          cell.tile_y != (y & ~1))
+        continue;
+      const uint8_t stop =
+          move_dock_stop_tile ? move_dock_stop_tile : cell.inferred_stop_tile;
+      if (stop >= 0xB7 && stop <= 0xBA)
+        return stop;
+    }
+    return std::nullopt;
+  }
 
   bool link_lever_mode = false;
   size_t link_source_sprite_index = 0;
   int link_source_room_id = -1;
+  std::array<int, 6> link_source_record{};
+
+  template <class Sprite>
+  static std::array<int, 6> LinkRecord(const Sprite& s) {
+    return {s.id(), s.subtype(), s.x(), s.y(), s.layer(), s.key_drop()};
+  }
+
+  template <class Sprites>
+  bool LinkSourceMatches(int id, const Sprites& sprites) const {
+    if (!link_lever_mode || id != link_source_room_id ||
+        link_source_sprite_index >= sprites.size())
+      return false;
+    const auto& s = sprites[link_source_sprite_index];
+    return !s.deleted() && LinkRecord(s) == link_source_record &&
+           zelda3::MinecartRoomSwitchChannel(id, s.id(), s.subtype()) >= 0;
+  }
+
+  template <class Sprites>
+  std::optional<int> LinkPeerChannel(int id, const Sprites& sprites, int x,
+                                     int y) const {
+    if (!link_lever_mode || x < 0 || x >= 64 || y < 0 || y >= 64)
+      return std::nullopt;
+    const int peer = link_source_record[0] == zelda3::kMinecartLeverSpriteId
+                         ? zelda3::kMinecartSwitchTrackSpriteId
+                         : zelda3::kMinecartLeverSpriteId;
+    std::optional<int> channel;
+    for (const auto& s : sprites) {
+      if (s.deleted() || s.id() != peer || s.x() != x / 2 || s.y() != y / 2)
+        continue;
+      const int value =
+          zelda3::MinecartRoomSwitchChannel(id, s.id(), s.subtype());
+      if (value < 0 || channel.has_value())
+        return std::nullopt;
+      channel = value;
+    }
+    return channel;
+  }
 
   bool draw_rail_mode = false;
   zelda3::RailStrokeStyle stroke_style = zelda3::RailStrokeStyle::kFloor;
@@ -69,6 +129,12 @@ struct MinecartRideInspectorState {
   std::string status_message;
   bool status_is_error = false;
 };
+
+// Route-model input for `room_id`: the live room when loaded (keeps unsaved
+// edits), otherwise a ROM read of objects/sprites/custom collision. Never
+// materializes or mutates the store.
+std::optional<zelda3::MinecartRoomInput> BuildMinecartRideRoomInput(
+    DungeonRoomStore& rooms, int room_id);
 
 // Rebuilds/refreshes the cached network model across loaded rooms on demand.
 const zelda3::MinecartNetworkModel* EnsureMinecartRideNetworkModel(

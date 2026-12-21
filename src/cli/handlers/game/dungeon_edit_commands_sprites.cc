@@ -22,7 +22,7 @@ struct SpriteSavePreview {
   std::vector<std::pair<uint32_t, uint32_t>> write_ranges;
 };
 
-absl::Status ValidateSpriteEncoding(int id, int x, int y, int subtype,
+absl::Status ValidateSpriteEncoding(int id, int /*x*/, int y, int subtype,
                                     int layer) {
   // The low subtype bits select the engine's overlord record format. Only
   // IDs 01-1A represent overlords; a cart with track/subtype 7 is not a cart.
@@ -30,12 +30,13 @@ absl::Status ValidateSpriteEncoding(int id, int x, int y, int subtype,
     return absl::InvalidArgumentError(
         "Subtype low bits 7 encode an overlord; only IDs 0x01-0x1A are valid");
   }
-  if ((y | ((subtype & 0x18) << 2) | (layer << 7)) == 0xFF) {
+  const int first_byte = y | ((subtype & 0x18) << 2) | (layer << 7);
+  if (first_byte == 0xFF) {
     return absl::InvalidArgumentError(
         "Sprite encoding is the end of the sprite list (0xFF)");
   }
-  if (id == 0xE4 && x == 0 && (y == 29 || y == 30) && subtype == 24 &&
-      layer == 1) {
+  // $09:C327 checks E4 before the X byte, including its low subtype bits.
+  if (id == 0xE4 && (first_byte == 0xFD || first_byte == 0xFE)) {
     return absl::InvalidArgumentError(
         "This E4 position/subtype/layer encodes a hidden key marker; use "
         "the owning sprite's Key drop property");
@@ -578,6 +579,10 @@ absl::Status DungeonMoveSpriteCommandHandler::Execute(
   RETURN_IF_ERROR(
       ValidateSpriteEncoding(sprite.id(), x, y, subtype, sprite.layer()));
 
+  if ((subtype & 7) == 7 && sprite.key_drop() != 0) {
+    return absl::InvalidArgumentError(
+        "An overlord cannot carry a key. Keep the key on a regular sprite.");
+  }
   formatter.BeginObject("Move Sprite");
   formatter.AddHexField("room_id", room_id, 2);
   formatter.AddField("index", index);

@@ -242,9 +242,79 @@ class GraphicsScratchView::LibraryEdit : public UndoAction {
 
  private:
   absl::Status Restore(const GraphicsScratchLibrary& library) {
+    // A snapshot with repeated ids is malformed; never adopt it.
+    {
+      std::set<uint64_t> seen;
+      for (const auto& asset : library.assets) {
+        if (!seen.insert(asset.id).second) {
+          return absl::FailedPreconditionError(
+              "Scratch history snapshot has duplicate asset ids");
+        }
+      }
+    }
     // IDs are never reused, including after undoing a creation.
     const uint64_t next_id = owner_->library_.next_id;
+    const bool preview_edit =
+        modified_asset_id_ != 0 &&
+        owner_->preview_bridge_assets_.contains(modified_asset_id_);
+    if (preview_edit) {
+      // A transient 4bpp preview draft only touches its own asset. Other
+      // assets (including previews opened after this edit) stay as they are.
+      GraphicsScratchAsset* current = nullptr;
+      for (auto& asset : owner_->library_.assets) {
+        if (asset.id == modified_asset_id_)
+          current = &asset;
+      }
+      if (!current)
+        return absl::FailedPreconditionError("Preview draft is no longer open");
+      const GraphicsScratchAsset* snapshot = nullptr;
+      for (const auto& asset : library.assets) {
+        if (asset.id == modified_asset_id_)
+          snapshot = &asset;
+      }
+      if (snapshot == nullptr) {
+        return absl::FailedPreconditionError(
+            "Scratch history snapshot is missing the preview asset");
+      }
+      // A source can be reopened with a different display row. Undo only
+      // changes the stroke. A refused source write must leave history intact.
+      auto restored = *snapshot;
+      restored.palette = current->palette;
+      const auto binding = owner_->preview_bindings_.find(modified_asset_id_);
+      if (binding != owner_->preview_bindings_.end() && binding->second.write) {
+        RETURN_IF_ERROR(binding->second.write(restored));
+      }
+      *current = std::move(restored);
+      owner_->library_.next_id = std::max(next_id, library.next_id);
+      owner_->RefreshPublishedBaselines();
+      // Transient drafts never make the saved library dirty.
+      owner_->dirty_asset_ids_.insert(modified_asset_id_);
+      ++owner_->revision_;
+      owner_->rename_asset_id_ = 0;
+      if (owner_->on_asset_mutated_) {
+        owner_->on_asset_mutated_(modified_asset_id_);
+      }
+      return absl::OkStatus();
+    }
+    // Ordinary (or whole-library) edit: restore the snapshot, but keep the
+    // live transient previews rather than the snapshot's stale copies.
+    std::vector<GraphicsScratchAsset> live_previews;
+    for (const auto& asset : owner_->library_.assets) {
+      if (owner_->preview_bridge_assets_.contains(asset.id)) {
+        live_previews.push_back(asset);
+      }
+    }
     owner_->library_ = library;
+    auto& assets = owner_->library_.assets;
+    assets.erase(std::remove_if(
+                     assets.begin(), assets.end(),
+                     [&](const GraphicsScratchAsset& asset) {
+                       return owner_->preview_bridge_assets_.contains(asset.id);
+                     }),
+                 assets.end());
+    for (auto& preview : live_previews) {
+      assets.push_back(std::move(preview));
+    }
     owner_->library_.next_id = std::max(next_id, library.next_id);
     owner_->RefreshPublishedBaselines();
     owner_->dirty_ = true;
@@ -498,13 +568,36 @@ absl::Status GraphicsScratchView::Flush() {
   if (stroke_)
     return absl::FailedPreconditionError(
         "Finish the graphics scratch stroke before saving");
+  // Transient 4bpp preview drafts are session-only and never persisted.
+  GraphicsScratchLibrary persisted = library_;
+  persisted.assets.erase(
+      std::remove_if(persisted.assets.begin(), persisted.assets.end(),
+                     [&](const GraphicsScratchAsset& asset) {
+                       return preview_bridge_assets_.contains(asset.id);
+                     }),
+      persisted.assets.end());
+  {
+    std::set<uint64_t> seen;
+    for (const auto& asset : persisted.assets) {
+      if (!seen.insert(asset.id).second) {
+        return absl::FailedPreconditionError(
+            "Scratch library has duplicate asset ids; it will not be saved");
+      }
+    }
+  }
   const auto expected =
       existed_ ? std::optional<std::string>(loaded_bytes_) : std::nullopt;
   ASSIGN_OR_RETURN(loaded_bytes_, graphics_scratch_storage::SaveLibrary(
-                                      path_, library_, expected));
+                                      path_, persisted, expected));
   existed_ = true;
   dirty_ = false;
-  dirty_asset_ids_.clear();
+  // Keep dirty marks for drafts that were not saved; clean previews stay clean.
+  std::set<uint64_t> kept_dirty;
+  for (const uint64_t id : dirty_asset_ids_) {
+    if (preview_bridge_assets_.contains(id))
+      kept_dirty.insert(id);
+  }
+  dirty_asset_ids_ = std::move(kept_dirty);
   return absl::OkStatus();
 }
 
@@ -1185,14 +1278,17 @@ absl::Status GraphicsScratchView::OpenCustomSheetPage(
 }
 
 absl::StatusOr<uint64_t> GraphicsScratchView::OpenPreviewTargetAsset(
-    const std::string& name, uint16_t tile_index,
-    const std::array<uint8_t, 64>& tile_pixels,
-    const gfx::SnesPalette& palette) {
+    const PreviewIdentity& identity, const std::string& name,
+    uint16_t tile_index, const std::array<uint8_t, 64>& tile_pixels,
+    const gfx::SnesPalette& palette, PreviewOpenState* open_state) {
+  if (open_state != nullptr)
+    *open_state = PreviewOpenState::kSeeded;
+  RETURN_IF_ERROR(PrepareCommand());
+  // A library that failed to load is never treated as valid, so previews are
+  // refused too instead of silently replacing the unreadable file later.
   if (!load_ok_) {
-    PrepareCommand().IgnoreError();
+    return absl::FailedPreconditionError("Scratch library could not be loaded");
   }
-  // Preview bridge buffers operate in-memory even if no scratch JSON exists.
-  load_ok_ = true;
   const uint16_t clamped_tile = static_cast<uint16_t>(tile_index % 64);
   const int tile_x = (clamped_tile % 16) * 8;
   const int tile_y = (clamped_tile / 16) * 8;
@@ -1202,39 +1298,106 @@ absl::StatusOr<uint64_t> GraphicsScratchView::OpenPreviewTargetAsset(
     words[i] = palette[i].snes();
   }
 
-  auto write_tile = [&](GraphicsScratchAsset& asset) {
+  std::array<uint8_t, 64> source_tile{};
+  for (size_t i = 0; i < source_tile.size(); ++i) {
+    source_tile[i] = static_cast<uint8_t>(tile_pixels[i] & 0x0F);
+  }
+
+  auto ensure_surface = [&](GraphicsScratchAsset& asset) {
     asset.bpp = 4;
-    asset.palette = words;
     if (asset.pixels.size() != 128 * 32) {
       asset.pixels.assign(128 * 32, 0);
     }
+  };
+  auto read_tile = [&](const GraphicsScratchAsset& asset) {
+    std::array<uint8_t, 64> out{};
+    if (asset.pixels.size() != 128 * 32)
+      return out;
+    for (int py = 0; py < 8; ++py) {
+      for (int px = 0; px < 8; ++px) {
+        out[static_cast<size_t>(py) * 8 + px] =
+            asset.pixels[static_cast<size_t>(tile_y + py) * 128 + tile_x + px];
+      }
+    }
+    return out;
+  };
+  auto write_tile = [&](GraphicsScratchAsset& asset,
+                        const std::array<uint8_t, 64>& tile) {
+    ensure_surface(asset);
     for (int py = 0; py < 8; ++py) {
       for (int px = 0; px < 8; ++px) {
         asset.pixels[static_cast<size_t>(tile_y + py) * 128 + tile_x + px] =
-            static_cast<uint8_t>(tile_pixels[static_cast<size_t>(py) * 8 + px] &
-                                 0x0F);
+            tile[static_cast<size_t>(py) * 8 + px];
       }
     }
   };
+  auto is_blank = [](const std::array<uint8_t, 64>& tile) {
+    return std::all_of(tile.begin(), tile.end(),
+                       [](uint8_t v) { return v == 0; });
+  };
 
+  // Reuse only an asset bound to the same numeric source identity.
   for (auto& existing : library_.assets) {
-    if (preview_bridge_assets_.contains(existing.id) && existing.name == name) {
-      write_tile(existing);
-      selected_id_ = existing.id;
-      SyncRenameBuffer();
-      ++revision_;
-      return existing.id;
+    if (!preview_bridge_assets_.contains(existing.id))
+      continue;
+    const auto binding_it = preview_bindings_.find(existing.id);
+    if (binding_it == preview_bindings_.end() ||
+        !(binding_it->second.identity == identity)) {
+      continue;
     }
+    auto& seeded = binding_it->second.seeded;
+    ensure_surface(existing);
+    // Same source: its palette may follow the source.
+    existing.palette = words;
+    const auto draft = read_tile(existing);
+    const auto seed_it = seeded.find(clamped_tile);
+    PreviewOpenState result = PreviewOpenState::kRefreshed;
+    if (seed_it == seeded.end()) {
+      if (draft == source_tile || is_blank(draft)) {
+        write_tile(existing, source_tile);
+        seeded[clamped_tile] = source_tile;
+        result = draft == source_tile ? PreviewOpenState::kRefreshed
+                                      : PreviewOpenState::kSeeded;
+      } else {
+        // Painted before this tile was ever synced with the source.
+        result = PreviewOpenState::kConflict;
+      }
+    } else if (draft == seed_it->second && draft != source_tile &&
+               dirty_asset_ids_.contains(existing.id)) {
+      // A palette-only reopen can supply pixels from before the last stroke.
+      // Preserve the draft and never publish over a conflicting source here.
+      result = PreviewOpenState::kConflict;
+    } else if (draft == seed_it->second) {
+      write_tile(existing, source_tile);  // Clean draft follows the source.
+      seed_it->second = source_tile;
+    } else if (draft == source_tile) {
+      seed_it->second = source_tile;  // Draft already reached the source.
+    } else if (source_tile == seed_it->second) {
+      result = PreviewOpenState::kDraftKept;  // Draft ahead; owner re-sends.
+    } else {
+      result = PreviewOpenState::kConflict;  // Both sides changed.
+    }
+    if (open_state != nullptr)
+      *open_state = result;
+    selected_id_ = existing.id;
+    SyncRenameBuffer();
+    ++revision_;
+    return existing.id;
   }
 
   GraphicsScratchAsset asset;
   asset.name = name.empty() ? "4bpp Preview" : name;
   asset.bpp = 4;
+  asset.palette = words;
   asset.source = "Project Graphics Preview";
-  write_tile(asset);
+  write_tile(asset, source_tile);
   RETURN_IF_ERROR(library_.Add(std::move(asset)));
   const uint64_t new_id = library_.assets.back().id;
   preview_bridge_assets_.insert(new_id);
+  PreviewBinding binding;
+  binding.identity = identity;
+  binding.seeded[clamped_tile] = source_tile;
+  preview_bindings_[new_id] = std::move(binding);
   selected_id_ = new_id;
   SyncRenameBuffer();
   ++revision_;

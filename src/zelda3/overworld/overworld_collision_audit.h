@@ -79,6 +79,8 @@ struct OverworldTileCollisionCell {
   std::array<uint8_t, 4> quad_tile_types{};
   std::array<OverworldCollisionCategory, 4> quad_categories{};
   bool has_semantic_override = false;
+  std::array<uint16_t, 4> tile8_ids{};
+  bool resolved = false;
 };
 
 struct OverworldSeamMismatch {
@@ -164,7 +166,7 @@ OverworldMapCollisionAudit AuditOverworldMapCollision(
 // classification and seam-mismatch evaluation.
 OverworldMapCollisionAudit AuditOverworldMapCollision(
     const Overworld& overworld, const Rom* rom, int map_id,
-    const OverworldCollisionRuleSet& rules);
+    const OverworldCollisionRuleSet& rules, bool crenel_vine = false);
 
 }  // namespace yaze::zelda3
 

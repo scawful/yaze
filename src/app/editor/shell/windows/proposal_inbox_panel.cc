@@ -913,8 +913,14 @@ void ProposalInboxPanel::DrawDetails(const ReviewRow& row, bool compact) {
                          (board_open || local != nullptr);
   const bool needs_form = board_open && board->RequiresBoardDecisionForm();
   const char* accept_label = needs_form ? "Choose on board…" : "Accept";
-  const bool can_apply = local_reviewable && actions_.can_apply(*local);
-  const bool show_disabled_apply = local_reviewable && health.missing_packet;
+  CellReview review;
+  if (local_reviewable && local->kind == "overworld" &&
+      !health.missing_packet && actions_.review_cells)
+    review = actions_.review_cells(*local);
+  const bool can_apply = local_reviewable && !review.blocked &&
+                         actions_.can_apply && actions_.can_apply(*local);
+  const bool show_disabled_apply =
+      local_reviewable && (health.missing_packet || review.blocked);
   const Entry* comparison = local ? ComparisonForDraft(*local, rows_) : nullptr;
   const bool whole_rom = comparison && comparison != local;
   const char* compare_label =
@@ -1057,7 +1063,8 @@ void ProposalInboxPanel::DrawDetails(const ReviewRow& row, bool compact) {
       gui::DisabledScope disable_apply(true);
       ImGui::Button("Apply");
     }
-    gui::DisabledTooltip(health.detail.c_str());
+    gui::DisabledTooltip(review.blocked ? review.message.c_str()
+                                        : health.detail.c_str());
   } else if (can_apply) {
     place("Apply");
     if (ImGui::Button("Apply"))
@@ -1115,6 +1122,12 @@ void ProposalInboxPanel::DrawDetails(const ReviewRow& row, bool compact) {
   if (header_columns)
     ImGui::EndTable();
   ImGui::Separator();
+  if (!review.message.empty()) {
+    gui::StyleColorGuard color(ImGuiCol_Text, review.blocked
+                                                  ? gui::GetWarningColor()
+                                                  : gui::GetSuccessColor());
+    ImGui::TextWrapped("%s", review.message.c_str());
+  }
   if (!health.detail.empty()) {
     gui::StyleColorGuard detail_color(
         ImGuiCol_Text,
