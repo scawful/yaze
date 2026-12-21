@@ -155,6 +155,7 @@ absl::StatusOr<GroupingPreflightReport> BuildGroupingPreflightReport(
     member.animated_gfx = snap->animated_gfx;
     member.subscreen_overlay = snap->subscreen_overlay;
 
+    // Children inherit their owner's size. Only the owner starts a footprint.
     touched_parents.insert(snap->parent);
     if (request.size == AreaSizeEnum::SmallArea &&
         (snap->parent != request.parent || snap->size != footprint_size))

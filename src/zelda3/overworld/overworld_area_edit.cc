@@ -163,6 +163,14 @@ absl::StatusOr<OverworldAreaSnapshot> Overworld::CaptureNativeAreaSnapshot()
   for (const auto& item : all_items_) {
     snapshot.items.push_back({item.room_map_id_, item.game_x_, item.game_y_});
   }
+  CaptureNativeAreaEndpoints(snapshot);
+  return snapshot;
+}
+
+void Overworld::CaptureNativeAreaEndpoints(
+    OverworldAreaSnapshot& snapshot) const {
+  snapshot.exits.clear();
+  snapshot.entrances.clear();
   snapshot.exits.reserve(all_exits_.size());
   for (const auto& e : all_exits_)
     snapshot.exits.push_back({e.map_id_, e.map_pos_, e.y_scroll_, e.x_scroll_,
@@ -174,7 +182,6 @@ absl::StatusOr<OverworldAreaSnapshot> Overworld::CaptureNativeAreaSnapshot()
     snapshot.entrances.push_back({e.map_id_, e.map_pos_, e.game_x_, e.game_y_,
                                   e.x_, e.y_, e.entrance_id_, e.deleted,
                                   e.is_hole_, e.authoring_placement_id});
-  return snapshot;
 }
 
 absl::Status Overworld::RestoreNativeAreaSnapshot(
@@ -363,7 +370,8 @@ absl::Status Overworld::ConfigureNativeMultiAreaMap(int parent,
       size == AreaSizeEnum::LargeArea || size == AreaSizeEnum::WideArea ? 2 : 1;
   const int height =
       size == AreaSizeEnum::LargeArea || size == AreaSizeEnum::TallArea ? 2 : 1;
-  if (parent % 8 + width > 8 || parent % 64 / 8 + height > 8 ||
+  if (parent < 0 || parent >= materialized_map_count() ||
+      parent % 8 + width > 8 || parent % 64 / 8 + height > 8 ||
       parent + (height - 1) * 8 + width > materialized_map_count())
     return absl::InvalidArgumentError(
         "Area size crosses an overworld boundary");
@@ -383,13 +391,11 @@ absl::Status Overworld::ConfigureNativeMultiAreaMap(int parent,
   const auto plan = PlanExpandedOverworldGeometry(after.geometry);
   if (!plan.ok())
     return plan.status();
-  std::vector<bool> affected(before.size(), false);
-  for (size_t i = 0; i < before.size(); ++i)
-    affected[i] = before[i] != after.geometry[i];
-  if (std::none_of(affected.begin(), affected.end(), [](bool v) { return v; }))
+  if (before == after.geometry)
     return absl::OkStatus();
-  auto touches = [&](int map) {
-    return map >= 0 && map < static_cast<int>(affected.size()) && affected[map];
+  const auto touches = [&](int map) {
+    return map >= 0 && map < static_cast<int>(before.size()) &&
+           before[map] != after.geometry[map];
   };
   // Limit endpoint migration to reversible two-page operations. Holes and
   // regrouping overlapping areas still require a separate migration.
@@ -400,8 +406,9 @@ absl::Status Overworld::ConfigureNativeMultiAreaMap(int parent,
   bool pure_grouping =
       size == AreaSizeEnum::WideArea || size == AreaSizeEnum::TallArea;
   for (size_t i = 0; i < before.size(); ++i)
-    if (affected[i] && (before[i].parent != static_cast<int>(i) ||
-                        before[i].size != AreaSizeEnum::SmallArea))
+    if (touches(static_cast<int>(i)) &&
+        (before[i].parent != static_cast<int>(i) ||
+         before[i].size != AreaSizeEnum::SmallArea))
       pure_grouping = false;
   for (const auto& e : all_holes_)
     if (!e.deleted && touches(e.map_id_))
@@ -488,6 +495,44 @@ absl::Status Overworld::ConfigureNativeMultiAreaMap(int parent,
     const int new_owner = after.geometry[px].parent;
     exit_owner.emplace_back(row, new_owner);
   }
+  RETURN_IF_ERROR(PlanNativeAreaRegroup(before, &after));
+  RETURN_IF_ERROR(RestoreNativeAreaSnapshot(after));
+  // Geometry is now live, so the exit derivation sees the grouped area size.
+  // Player coordinates are untouched; owner, scroll, camera and VRAM follow.
+  for (const auto& [row, owner] : exit_owner) {
+    auto& e = all_exits_[row];
+    // Derive the new camera on a copy. Preserve drag coordinates, player
+    // position and the author's automatic/manual setting in both histories.
+    auto derived = e;
+    derived.x_ = e.x_player_;
+    derived.y_ = e.y_player_;
+    derived.is_automatic_ = true;
+    derived.UpdateMapProperties(static_cast<uint16_t>(owner), this);
+    e.map_id_ = derived.map_id_;
+    e.map_pos_ = derived.map_pos_;
+    e.game_x_ = derived.game_x_;
+    e.game_y_ = derived.game_y_;
+    e.x_scroll_ = derived.x_scroll_;
+    e.y_scroll_ = derived.y_scroll_;
+    e.x_camera_ = derived.x_camera_;
+    e.y_camera_ = derived.y_camera_;
+  }
+  return absl::OkStatus();
+}
+
+absl::Status Overworld::PlanNativeAreaRegroup(
+    const std::vector<OverworldAreaGeometry>& before,
+    OverworldAreaSnapshot* regrouped) const {
+  auto& after = *regrouped;
+  if (before.size() != after.geometry.size())
+    return absl::FailedPreconditionError(
+        "Native area snapshot does not match the model");
+  std::vector<bool> affected(before.size(), false);
+  for (size_t i = 0; i < before.size(); ++i)
+    affected[i] = before[i] != after.geometry[i];
+  auto touches = [&](int map) {
+    return map >= 0 && map < static_cast<int>(affected.size()) && affected[map];
+  };
   if (!core::FeatureFlags::get().overworld.kSaveOverworldItems) {
     auto item_on_touched_area = [&](int map_id, int x, int y) {
       if (touches(map_id))
@@ -643,27 +688,6 @@ absl::Status Overworld::ConfigureNativeMultiAreaMap(int parent,
                               i, phase));
       }
     }
-  }
-  RETURN_IF_ERROR(RestoreNativeAreaSnapshot(after));
-  // Geometry is now live, so the exit derivation sees the grouped area size.
-  // Player coordinates are untouched; owner, scroll, camera and VRAM follow.
-  for (const auto& [row, owner] : exit_owner) {
-    auto& e = all_exits_[row];
-    // Derive the new camera on a copy. Preserve drag coordinates, player
-    // position and the author's automatic/manual setting in both histories.
-    auto derived = e;
-    derived.x_ = e.x_player_;
-    derived.y_ = e.y_player_;
-    derived.is_automatic_ = true;
-    derived.UpdateMapProperties(static_cast<uint16_t>(owner), this);
-    e.map_id_ = derived.map_id_;
-    e.map_pos_ = derived.map_pos_;
-    e.game_x_ = derived.game_x_;
-    e.game_y_ = derived.game_y_;
-    e.x_scroll_ = derived.x_scroll_;
-    e.y_scroll_ = derived.y_scroll_;
-    e.x_camera_ = derived.x_camera_;
-    e.y_camera_ = derived.y_camera_;
   }
   return absl::OkStatus();
 }

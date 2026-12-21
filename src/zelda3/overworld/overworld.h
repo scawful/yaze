@@ -28,6 +28,7 @@
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/diggable_tiles.h"
 #include "zelda3/overworld/oosv_overlay_table.h"
+#include "zelda3/overworld/overworld_area_split.h"
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_exit.h"
 #include "zelda3/overworld/overworld_geometry.h"
@@ -764,6 +765,16 @@ class Overworld {
   absl::Status ConfigureMultiAreaMap(int parent_index, AreaSizeEnum size);
   absl::StatusOr<OverworldAreaSnapshot> CaptureNativeAreaSnapshot() const;
   absl::Status RestoreNativeAreaSnapshot(const OverworldAreaSnapshot& snapshot);
+  // Regroups one complete large area into a north and a south wide area in
+  // one model transaction. Entrances, holes, automatic return exits, items and
+  // sprites follow their physical screen; nothing changes on refusal. Sprites
+  // that would draw with a different sprite set on the south owner are refused
+  // unless accept_south_sprite_sets is set.
+  absl::StatusOr<OverworldAreaSplit> SplitNativeLargeAreaIntoWides(
+      int parent, bool accept_south_sprite_sets = false);
+  // Restores the exact state before `split`. Refuses, without changing the
+  // model, when the area or its endpoints were edited after the split.
+  absl::Status UndoNativeAreaSplit(const OverworldAreaSplit& split);
   absl::Status SyncTailMapGraphicsFromRom(std::span<const uint8_t> group_maps);
 
   auto rom() const { return rom_; }
@@ -1159,6 +1170,12 @@ class Overworld {
   std::vector<OverworldAreaProfile> CaptureNativeAreaProfiles() const;
   void ApplyNativeAreaProfiles();
   absl::Status ConfigureNativeMultiAreaMap(int parent, AreaSizeEnum size);
+  // Checks a complete regrouping and fills the item and sprite ownership of
+  // `regrouped` without changing the model.
+  absl::Status PlanNativeAreaRegroup(
+      const std::vector<OverworldAreaGeometry>& before,
+      OverworldAreaSnapshot* regrouped) const;
+  void CaptureNativeAreaEndpoints(OverworldAreaSnapshot& snapshot) const;
   absl::StatusOr<std::vector<rom::NativeOverworldPropertyEdit>>
   PrepareNativeGeometrySave() const;
   absl::Status ValidateNativeGeometrySaveFlags() const;
