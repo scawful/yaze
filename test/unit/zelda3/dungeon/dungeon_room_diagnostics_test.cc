@@ -22,6 +22,7 @@
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_links.h"
 #include "zelda3/dungeon/room_object.h"
+#include "zelda3/game_data.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -980,6 +981,19 @@ TEST(DungeonRoomDiagnosticsTest,
             PitDamageTableFormat::kUnknown);
   EXPECT_TRUE(
       absl::IsFailedPrecondition(PitDamageTable::LoadFromRom(&rom, &table)));
+  GameData data(&rom);
+  LoadOptions options;
+  options.load_graphics = options.load_palettes = options.load_gfx_groups =
+      false;
+  options.expand_rom = options.populate_metadata = false;
+  const auto result = LoadGameData(rom, data, options);
+  ASSERT_TRUE(result.ok()) << result;
+  EXPECT_EQ(data.pit_damage_table.source_format(),
+            PitDamageTableFormat::kUnknown);
+  EXPECT_TRUE(data.pit_damage_table.room_ids().empty());
+  EXPECT_TRUE(
+      absl::IsFailedPrecondition(data.pit_damage_table.SaveToRom(&rom)));
+  EXPECT_EQ(rom.vector(), rom_bytes);
 }
 
 TEST(DungeonRoomDiagnosticsTest, StyleManifestParsesAssignsAndPreservesJson) {

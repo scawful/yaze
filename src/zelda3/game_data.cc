@@ -354,8 +354,15 @@ absl::Status LoadGameData(Rom& rom, GameData& data,
       }
     }
 
-    RETURN_IF_ERROR(
-        PitDamageTable::LoadFromRom(&rom, &target.pit_damage_table));
+    // Custom pit handlers may be opaque to the editor. The table loader
+    // clears membership and disables writes for those handlers. Keep other
+    // surfaces usable, but still reject a broken pointer or truncated data.
+    const auto pits =
+        PitDamageTable::LoadFromRom(&rom, &target.pit_damage_table);
+    if (!pits.ok() && !(absl::IsFailedPrecondition(pits) &&
+                        target.pit_damage_table.source_format() ==
+                            PitDamageTableFormat::kUnknown))
+      return pits;
 
     target.room_default_entrances = ComputeRoomDefaultEntrances(rom);
 
