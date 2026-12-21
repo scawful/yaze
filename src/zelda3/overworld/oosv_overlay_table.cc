@@ -6,6 +6,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "app/gfx/util/compression.h"
+#include "zelda3/overworld/oosv_overlay_aliases.h"
 
 namespace yaze::zelda3 {
 

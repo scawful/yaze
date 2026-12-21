@@ -12,7 +12,7 @@
 
 #include "absl/status/statusor.h"
 #include "rom/rom.h"
-#include "zelda3/overworld/oosv_overlay_table.h"
+#include "zelda3/overworld/oosv_overlay_aliases.h"
 #include "zelda3/overworld/overworld_layout.h"
 
 namespace yaze::zelda3 {

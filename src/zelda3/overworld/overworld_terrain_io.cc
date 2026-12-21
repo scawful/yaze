@@ -504,21 +504,15 @@ absl::StatusOr<OverworldTerrainSavePlan> PlanTerrainSave(
         continue;
       }
       for (uint32_t pc : {entry.high_pc, entry.low_pc}) {
-        if (pc >= plan.baseline.size()) {
-          continue;
-        }
         const MapStreamScan scan =
             ScanMapStream(plan.baseline.data(), plan.baseline.size(), pc);
-        if (scan.in_rom && scan.compressed_bytes > 0) {
-          const size_t end =
-              std::min<size_t>(plan.baseline.size(),
-                               static_cast<size_t>(scan.pc) +
-                                   static_cast<size_t>(scan.compressed_bytes));
-          std::fill(oosv_pinned.begin() + scan.pc, oosv_pinned.begin() + end,
-                    true);
-        } else {
-          oosv_pinned[pc] = true;
+        if (!scan.terminated || !scan.error.empty() ||
+            scan.decoded_bytes < 256) {
+          return absl::FailedPreconditionError(absl::StrFormat(
+              "Cannot preserve incomplete overlay 0x%02X at PC 0x%06X",
+              entry.overlay_id, pc));
         }
+        std::fill_n(oosv_pinned.begin() + pc, scan.compressed_bytes, true);
       }
     }
   }

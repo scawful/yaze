@@ -553,6 +553,13 @@ TEST_F(OverworldTerrainIoTest,
   // Malformed OOSV header control: refuse to plan a save blindly.
   storage.stream_regions = {{0x10000, 0x10400, "test streams"}};
   auto bad = data;
+  // A valid pointer to a truncated overlay cannot establish a safe span.
+  PutPointer(&bad, base + 0x20 + slot94 * 3, bad.size() - 1);
+  bad.back() = 0;
+  ASSERT_TRUE(rom.LoadFromData(bad).ok());
+  EXPECT_EQ(PlanOverworldTerrainSave(rom, storage, pages).status().code(),
+            absl::StatusCode::kFailedPrecondition);
+  bad = data;
   bad[base + 0x04] = 99;
   ASSERT_TRUE(rom.LoadFromData(bad).ok());
   EXPECT_EQ(PlanOverworldTerrainSave(rom, storage, pages).status().code(),
