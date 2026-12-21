@@ -1189,6 +1189,8 @@ void DungeonCanvasViewer::DrawCompactLayerToggles(int room_id) {
     ImGui::OpenPopup("##RoomViewOptions");
   if (ImGui::BeginPopup("##RoomViewOptions")) {
     DrawDungeonOverlayControls(*this);
+    ImGui::Separator();
+    DrawPlanArtMenuItem(room_id);
     ImGui::EndPopup();
   }
   DrawRoomStateSwitcher(room_id);

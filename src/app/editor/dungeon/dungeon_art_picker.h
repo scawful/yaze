@@ -92,6 +92,8 @@ struct Art {
 };
 
 struct Picker {
+  // A menu click is consumed by the matching room viewport in this frame.
+  int request_frame = -1;
   Plan plan;
   std::string status, project_file, group, selected, library, load_error;
   std::map<std::string, std::unique_ptr<Art>> art;
