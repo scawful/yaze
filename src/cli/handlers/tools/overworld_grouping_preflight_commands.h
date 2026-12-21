@@ -21,7 +21,7 @@ class OverworldGroupingPreflightCommandHandler
 
   std::string GetUsage() const override {
     return "overworld-grouping-preflight --rom <path> --parent <hex> "
-           "--size <large|wide|tall> --members <hex,hex,...> "
+           "--size <large|wide|tall|small> --members <hex,hex,...> "
            "[--contact <id:label>]... [--out <new-copy.sfc>] [--project "
            "<file.yaze>] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] [--format "
@@ -38,9 +38,9 @@ class OverworldGroupingPreflightCommandHandler
     Descriptor d;
     d.display_name = "overworld-grouping-preflight";
     d.summary =
-        "Read-only preflight for a proposed tall/wide/large area grouping: "
-        "footprint, foreign-parent refusal, and graphics/palette mismatches. "
-        "Contact labels are design-only.";
+        "Check a grouping or split a wide/tall pair with --size small. "
+        "Both members must match the current pair for a split. Writes only "
+        "to a new --out copy. Contact labels are design-only.";
     return d;
   }
 

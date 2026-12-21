@@ -27,6 +27,7 @@ TEST(OverworldGroupingPreflightCommandTest, RegisteredInTheOverworldCategory) {
 TEST(OverworldGroupingPreflightCommandTest, UsageDocumentsCopyOnlyOut) {
   OverworldGroupingPreflightCommandHandler handler;
   EXPECT_NE(handler.GetUsage().find("--out"), std::string::npos);
+  EXPECT_NE(handler.GetUsage().find("small"), std::string::npos);
 }
 
 TEST(OverworldGroupingPreflightCommandTest, OutWithoutLoadedRomIsRefused) {

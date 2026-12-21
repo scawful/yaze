@@ -40,6 +40,21 @@ struct OverworldItemArea {
   uint8_t y = 0;
   bool operator==(const OverworldItemArea&) const = default;
 };
+// Splitting a parent-keyed entrance changes both the owner and its local
+// position. The destination and world position identify the original row.
+struct OverworldEntranceArea {
+  uint16_t owner;
+  uint16_t position;
+  int local_x;
+  int local_y;
+  int x;
+  int y;
+  uint8_t target;
+  bool deleted;
+  bool hole;
+  std::optional<uint32_t> placement_id;
+  bool operator==(const OverworldEntranceArea&) const = default;
+};
 // Return-exit ownership and derived camera values (player position is never
 // rewritten by area grouping, so it is not part of the snapshot).
 struct OverworldExitArea {
@@ -49,6 +64,9 @@ struct OverworldExitArea {
   uint16_t x_scroll = 0;
   uint16_t y_camera = 0;
   uint16_t x_camera = 0;
+  int local_x = 0;
+  int local_y = 0;
+  bool automatic = true;
   bool operator==(const OverworldExitArea&) const = default;
 };
 struct OverworldPageProperties {
@@ -73,6 +91,7 @@ struct OverworldAreaSnapshot {
   std::vector<OverworldItemArea> items;
   // Empty means "do not touch exits" (older callers); otherwise one per row.
   std::vector<OverworldExitArea> exits;
+  std::vector<OverworldEntranceArea> entrances;
   bool operator==(const OverworldAreaSnapshot&) const = default;
 };
 

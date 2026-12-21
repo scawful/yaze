@@ -94,8 +94,20 @@ absl::Status OverworldGroupingPreflightCommandHandler::Execute(
   request.members = members;
   request.contacts = std::move(contacts);
 
+  const bool split = size == zelda3::AreaSizeEnum::SmallArea;
+  auto footprint_size = size;
+  if (split) {
+    const auto* map = overworld.overworld_map(parent);
+    if (!rom::IsNativeSpecialOverworldLayout(layout) || !map ||
+        map->parent() != parent ||
+        (map->area_size() != zelda3::AreaSizeEnum::WideArea &&
+         map->area_size() != zelda3::AreaSizeEnum::TallArea))
+      return absl::InvalidArgumentError(
+          "A split requires the native root of a wide or tall pair");
+    footprint_size = map->area_size();
+  }
   ASSIGN_OR_RETURN(const auto footprint,
-                   zelda3::ProposedGroupingFootprint(parent, size));
+                   zelda3::ProposedGroupingFootprint(parent, footprint_size));
   std::set<int> needed(footprint.begin(), footprint.end());
   needed.insert(members.begin(), members.end());
   // Expand to every sibling of current multi-area parents that touch the
@@ -123,7 +135,6 @@ absl::Status OverworldGroupingPreflightCommandHandler::Execute(
       const auto* parent_map = overworld.overworld_map(map->parent());
       absorb(map->parent(),
              parent_map ? parent_map->area_size() : map->area_size());
-      absorb(map_id, map->area_size());
     }
   }
   for (int map_id : needed) {
@@ -160,10 +171,9 @@ absl::Status OverworldGroupingPreflightCommandHandler::Execute(
     if (!report.blocking.empty() || !report.profile_mismatches.empty() ||
         report.requested_members != report.proposed_footprint ||
         report.proposed_footprint.size() != 2 ||
-        size == zelda3::AreaSizeEnum::LargeArea ||
-        size == zelda3::AreaSizeEnum::SmallArea)
+        size == zelda3::AreaSizeEnum::LargeArea)
       return absl::FailedPreconditionError(
-          "Copy-out supports only a clean two-map wide/tall grouping whose "
+          "Copy-out supports only a clean wide/tall join or split whose "
           "--members equal the footprint");
     std::error_code ec;
     const std::filesystem::path target(*out);
@@ -185,7 +195,8 @@ absl::Status OverworldGroupingPreflightCommandHandler::Execute(
     RETURN_IF_ERROR(reread.Load(&copy));
     for (int id : report.proposed_footprint) {
       const auto* m = reread.overworld_map(id);
-      if (m == nullptr || m->parent() != parent || m->area_size() != size)
+      if (m == nullptr || m->parent() != (split ? id : parent) ||
+          m->area_size() != size)
         return absl::DataLossError("Copy reload lost the grouping");
     }
     const auto& a = overworld.entrances();
@@ -194,8 +205,11 @@ absl::Status OverworldGroupingPreflightCommandHandler::Execute(
       return absl::DataLossError("Copy reload changed entrance count");
     for (size_t i = 0; i < a.size(); ++i)
       if (a[i].deleted != b[i].deleted ||
-          (!a[i].deleted && (a[i].x_ != b[i].x_ || a[i].y_ != b[i].y_ ||
-                             a[i].map_id_ != b[i].map_id_)))
+          (!a[i].deleted &&
+           (a[i].x_ != b[i].x_ || a[i].y_ != b[i].y_ ||
+            a[i].map_id_ != b[i].map_id_ || a[i].map_pos_ != b[i].map_pos_ ||
+            a[i].entrance_id_ != b[i].entrance_id_ ||
+            a[i].is_hole_ != b[i].is_hole_)))
         return absl::DataLossError("Copy reload moved an entrance");
     const auto& ea = *overworld.exits();
     const auto& eb = *reread.exits();
@@ -207,9 +221,10 @@ absl::Status OverworldGroupingPreflightCommandHandler::Execute(
       if (x.deleted_ != y.deleted_ ||
           (!x.deleted_ &&
            (x.x_player_ != y.x_player_ || x.y_player_ != y.y_player_ ||
-            x.map_id_ != y.map_id_ || x.x_scroll_ != y.x_scroll_ ||
-            x.y_scroll_ != y.y_scroll_ || x.x_camera_ != y.x_camera_ ||
-            x.y_camera_ != y.y_camera_ || x.map_pos_ != y.map_pos_)))
+            x.room_id_ != y.room_id_ || x.map_id_ != y.map_id_ ||
+            x.x_scroll_ != y.x_scroll_ || x.y_scroll_ != y.y_scroll_ ||
+            x.x_camera_ != y.x_camera_ || x.y_camera_ != y.y_camera_ ||
+            x.map_pos_ != y.map_pos_)))
         return absl::DataLossError("Copy reload changed an exit");
     }
     copied = true;
