@@ -8,10 +8,13 @@ builds run nightly and for releases. Report focused results and pending checks
 promptly. Do not poll CI unless the user requests monitoring. See the merge
 rules in [operating rules](docs/internal/agents/operating-rules.md).
 
+For Oracle coordination, follow the current owner and restrictions in `~/.context/projects/oracle-of-secrets/scratchpad/engagement_rules.md`. Continue through checkpoints in the same chat. Run `scripts/dev/check-editor-workflows.sh` for early desktop or tablet checks. Report actual Save, reopen, Build and device results separately.
+
 ## Layer 1: Protocol Router
 
+
 ### 1) Task Classification (pick one)
-- `ui_ux_editor`
+- `ui_ux_editor` uses `yaze-editor-dev`. For panel changes start with Overworld → Panel layout. Bind existing commands and undo paths. The UI lint rejects new generic overflow buttons.
 - `build_ci_release`
 - `ai_agent_cli`
 - `emu_runtime_debug`

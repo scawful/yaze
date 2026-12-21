@@ -68,6 +68,7 @@ class AgentBuildTest(unittest.TestCase):
         self.root = self.directory / "repo"
         self.root.mkdir()
         self.mode_file = self.directory / "build_mode"
+        self.mode_file.write_text("laptop\n")
         self.log = self.directory / "calls.jsonl"
         self.bin = self.directory / "bin"
         self.bin.mkdir()
@@ -396,14 +397,15 @@ class AgentBuildTest(unittest.TestCase):
             with self.assertRaisesRegex(build.BuildError, "commit differs"):
                 build.reuse_checkout(self.root, other)
 
-    def test_unknown_build_mode_falls_back_to_laptop(self):
+    def test_unknown_build_mode_falls_back_to_desk(self):
         self.cache()
         self.mode_file.write_text("turbo\n")
         result, output = self.invoke("--dry-run")
         self.assertEqual(result, 0, output)
-        self.assertIn("Build mode: laptop", output)
-        self.assertIn("taskpolicy -b nice -n 10", output)
-        self.assertIn("--parallel 2", output)
+        self.assertIn("Build mode: desk", output)
+        self.assertNotIn("taskpolicy -b nice -n 10", output)
+        self.mode_file.unlink()
+        self.assertEqual(build.build_mode({"OOS_BUILD_MODE_FILE": str(self.mode_file)}), "desk")
 
     def test_failure_returns_build_status(self):
         self.cache()

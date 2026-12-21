@@ -427,8 +427,8 @@ def build_mode(env):
     try:
         mode = Path(path).read_text().strip()
     except OSError:
-        return "laptop"
-    return mode if mode in BUILD_MODES else "laptop"
+        return "desk"
+    return mode if mode in BUILD_MODES else "desk"
 
 
 def host_pressure(path):
@@ -468,7 +468,7 @@ def main(argv=None, *, root=ROOT, platform=None):
     parser.add_argument("targets", nargs="*", default=["yaze"])
     parser.add_argument("--preset", default={"Darwin": "mac-ai", "Linux": "lin-ai"}.get(platform, "win-ai"))
     parser.add_argument("--jobs", type=int,
-                        help="workers (desk: all host cores; laptop/unset: default 2, max 4; "
+                        help="workers (desk/unset: all host cores; laptop: default 2, max 4; "
                              "YAZE_BUILD_JOBS overrides the default)")
     parser.add_argument("--dry-run", action="store_true", help="show commands without running them")
     parser.add_argument("--fresh", action="store_true", help="explicitly reconfigure with cmake --fresh")

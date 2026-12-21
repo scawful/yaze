@@ -2,7 +2,7 @@
 
 Status: ACTIVE  
 Owner: `ai-infra-architect`  
-Last Reviewed: 2026-09-23
+Last Reviewed: 2026-12-21
 
 This file maps task classes to focused skills and tool stacks.  
 Rule: load only the smallest skill/tool set needed for the current task.
@@ -13,6 +13,7 @@ Use session-available skill lists as source of truth. Common mappings:
 
 | Task Class | Preferred Skills |
 |---|---|
+| `ui_ux_editor` | `yaze-editor-dev` for editor changes and `focused-verification` for workflow checks |
 | `ai_agent_cli` | `agentic-context`, `yaze-z3ed-workflow` |
 | `rom_gameplay_data` | `z3ed-dungeon-edit-commands`, `z3ed-dungeon-edit-audit`, `alttp-disasm-labels` |
 | `emu_runtime_debug` | `oracle-debugging`, `mesen2-oos-debugging` |
