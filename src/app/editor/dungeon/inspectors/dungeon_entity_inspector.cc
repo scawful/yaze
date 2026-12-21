@@ -6,6 +6,7 @@
 #include <string>
 
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_selection_snapshot.h"
@@ -23,7 +24,9 @@
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 #include "zelda3/dungeon/door_position.h"
+#include "zelda3/dungeon/dungeon_limits.h"
 #include "zelda3/sprite/sprite.h"
+#include "zelda3/sprite/sprite_requirements.h"
 
 namespace yaze::editor {
 namespace {
@@ -449,6 +452,182 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
       ICON_MD_GRID_ON, "Pos",
       absl::StrFormat("%d,%d tile (%d,%d px)", sprite.x(), sprite.y(),
                       sprite.x() * 16, sprite.y() * 16));
+
+  // Surface missing sprite graphics ([SPR-GFX-001]) with direct remediation.
+  if (!sprite.IsOverlord()) {
+    auto& sprite_handler =
+        viewer.object_interaction().entity_coordinator().sprite_handler();
+    const auto load_eval =
+        sprite_handler.EvaluateRoomSpriteLoad(sprite.id(), false);
+    if (load_eval.has_value() &&
+        load_eval->status == zelda3::SpriteLoadStatus::kMissingSheet) {
+      const auto& room = (*viewer.rooms())[viewer.current_room_id()];
+      const uint8_t cur_ss = room.spriteset();
+      std::string needed_sheets = "required sheet";
+      int req_slot = -1;
+      if (load_eval->expected_primary.has_value()) {
+        req_slot = load_eval->expected_primary->slot;
+        std::vector<std::string> parts;
+        for (uint8_t s : load_eval->expected_primary->allowed_sheets) {
+          parts.push_back(absl::StrFormat("$%02X", s));
+        }
+        if (!parts.empty()) {
+          needed_sheets = absl::StrJoin(parts, "/");
+        }
+      }
+      ImGui::Spacing();
+      {
+        gui::StyleColorGuard warn_col(
+            ImGuiCol_Text,
+            gui::ResolveSemanticColor(gui::SemanticColor::Warning));
+        if (req_slot >= 0) {
+          ImGui::TextWrapped(
+              "%s Missing GFX [SPR-GFX-001]: %s ($%02X) needs %s in slot %d "
+              "(spriteset $%02X loads $%02X).",
+              ICON_MD_WARNING, name.c_str(), sprite.id(), needed_sheets.c_str(),
+              req_slot, cur_ss, load_eval->actual_primary_sheet);
+        } else {
+          ImGui::TextWrapped(
+              "%s Missing GFX [SPR-GFX-001]: %s ($%02X) sheet not loaded by "
+              "spriteset $%02X.",
+              ICON_MD_WARNING, name.c_str(), sprite.id(), cur_ss);
+        }
+      }
+
+      // Scan underworld spritesets (0x00..kMaxDungeonSpriteset) for compatible
+      // remediations that load this sprite while keeping room peers satisfied.
+      const auto* catalog = sprite_handler.ResolveSpriteRequirementsCatalog();
+      struct CandidateSpriteset {
+        int spriteset = 0;
+        int peers_ok = 0;
+        int peers_total = 0;
+      };
+      std::vector<CandidateSpriteset> candidates;
+      if (viewer.rom() && viewer.rom()->is_loaded()) {
+        std::vector<uint8_t> present_ids;
+        for (const auto& s : sprites) {
+          if (!s.deleted() && !s.IsOverlord()) {
+            present_ids.push_back(s.id());
+          }
+        }
+        for (int ss = 0; ss <= zelda3::kMaxDungeonSpriteset; ++ss) {
+          if (ss == cur_ss) {
+            continue;
+          }
+          auto loc_ctx = zelda3::BuildDungeonSpriteLocationContext(
+              *viewer.rom(), viewer.current_room_id(), static_cast<uint8_t>(ss),
+              present_ids,
+              /*apply_oracle_load_overrides=*/true,
+              catalog ? &catalog->contracts() : nullptr);
+          if (!loc_ctx.ok()) {
+            continue;
+          }
+          const auto target_eval = zelda3::EvaluateSpriteLocationLoad(
+              sprite.id(), *loc_ctx, catalog);
+          if (target_eval.status == zelda3::SpriteLoadStatus::kMissingSheet) {
+            continue;
+          }
+          int ok_count = 0;
+          for (uint8_t pid : present_ids) {
+            const auto pe =
+                zelda3::EvaluateSpriteLocationLoad(pid, *loc_ctx, catalog);
+            if (pe.status != zelda3::SpriteLoadStatus::kMissingSheet) {
+              ++ok_count;
+            }
+          }
+          candidates.push_back(
+              {ss, ok_count, static_cast<int>(present_ids.size())});
+        }
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const CandidateSpriteset& a, const CandidateSpriteset& b) {
+                    if (a.peers_ok != b.peers_ok) {
+                      return a.peers_ok > b.peers_ok;
+                    }
+                    return a.spriteset < b.spriteset;
+                  });
+      }
+
+      const bool can_edit_room =
+          !viewer.header_read_only() && viewer.IsObjectInteractionEnabled();
+      if (!candidates.empty()) {
+        ImGui::TextDisabled("Compatible spritesets:");
+        const size_t show_n = std::min<size_t>(candidates.size(), 3);
+        for (size_t ci = 0; ci < show_n; ++ci) {
+          const auto& c = candidates[ci];
+          if (ci > 0) {
+            ImGui::SameLine();
+          }
+          const std::string btn =
+              absl::StrFormat("Use $%02X (%d/%d)##FixSprSet_%02X", c.spriteset,
+                              c.peers_ok, c.peers_total, c.spriteset);
+          gui::DisabledScope disabled_apply(!can_edit_room);
+          if (ImGui::SmallButton(btn.c_str()) && can_edit_room) {
+            (void)viewer.EditRoomMetadata(
+                viewer.current_room_id(),
+                {.field = RoomMetadataField::kSpriteset, .value = c.spriteset});
+          }
+          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip(
+                "Switch room 0x%03X spriteset to $%02X (%d/%d room sprites "
+                "satisfied). Undoable.",
+                viewer.current_room_id(), c.spriteset, c.peers_ok,
+                c.peers_total);
+          }
+        }
+      } else {
+        int shared_rooms = 0;
+        if (viewer.rooms()) {
+          for (int r = 0; r < static_cast<int>(viewer.rooms()->size()); ++r) {
+            if ((*viewer.rooms())[r].spriteset() == cur_ss) {
+              ++shared_rooms;
+            }
+          }
+        }
+        gui::TextMutedWrapped(
+            req_slot >= 0
+                ? absl::StrFormat(
+                      "No underworld spriteset loads %s in slot %d "
+                      "(spriteset $%02X is used by %d room%s). Needs a "
+                      "spriteset slot edit or room GFX overlay.",
+                      needed_sheets.c_str(), req_slot, cur_ss, shared_rooms,
+                      shared_rooms == 1 ? "" : "s")
+                      .c_str()
+                : "No compatible underworld spriteset found. Needs a spriteset "
+                  "edit or room GFX overlay.");
+      }
+
+      if (ImGui::SmallButton(ICON_MD_CONTENT_COPY
+                             " Copy Fix Spec##SprGfxFix")) {
+        const std::string spec = absl::StrFormat(
+            "[SPR-GFX-001] Room 0x%03X Sprite 0x%02X (%s): needs %s in slot %d "
+            "(room spriteset 0x%02X currently loads 0x%02X)",
+            viewer.current_room_id(), sprite.id(), name.c_str(),
+            needed_sheets.c_str(), req_slot, cur_ss,
+            load_eval->actual_primary_sheet);
+        ImGui::SetClipboardText(spec.c_str());
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Copy exact room, sprite, slot, and missing sheet spec to "
+            "clipboard.");
+      }
+      ImGui::Spacing();
+    } else if (load_eval.has_value() &&
+               (load_eval->status == zelda3::SpriteLoadStatus::kExemptDynamic ||
+                load_eval->status ==
+                    zelda3::SpriteLoadStatus::kExemptOverride)) {
+      ImGui::Spacing();
+      gui::TextMutedWrapped(
+          load_eval->note.empty()
+              ? ICON_MD_INFO
+              " Runtime dynamic GFX: tiles stream via ASM at runtime (static "
+              "spriteset preview may appear blank)."
+              : absl::StrFormat("%s Runtime dynamic GFX: %s", ICON_MD_INFO,
+                                load_eval->note.c_str())
+                    .c_str());
+      ImGui::Spacing();
+    }
+  }
   int id = sprite.id(), x = sprite.x(), y = sprite.y();
   int subtype = sprite.subtype(), layer = sprite.layer(),
       key = sprite.key_drop();
