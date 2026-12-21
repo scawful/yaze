@@ -70,7 +70,7 @@ constexpr const char* kUnifiedWorldTips[] = {
     "Light World\nLeft-click: show/hide • Right-click: scroll to world",
     "Dark World (Eon Abyss)\nLeft-click: show/hide • Right-click: scroll to "
     "world",
-    "Special World, including the Lyra tail\nLeft-click: show/hide • "
+    "Special World ($80-$BF)\nLeft-click: show/hide • "
     "Right-click: scroll to world"};
 
 }  // namespace
@@ -164,24 +164,25 @@ std::string OverworldToolbar::DisabledControlReason(std::string_view control_id,
                                                     bool can_annotate_flag,
                                                     bool is_tail_map) {
   if (control_id == "Story" && project_terrain) {
-    return "Story preview unavailable on project terrain maps ($A0-$BF).\n"
+    return "Story preview unavailable on Special World ($A0-$BF) maps.\n"
            "Switch to a ROM overworld map to preview story states.";
   }
   if (control_id == "Insert Item" && project_terrain) {
-    return "Insert Item unavailable on project terrain maps ($A0-$BF).\n"
-           "Project terrain stores tiles separately from ROM item tables.";
+    return "Insert Item unavailable on Special World ($A0-$BF) maps.\n"
+           "These maps store tiles separately from ROM item tables.";
   }
   if (control_id == "Annotate" && !can_annotate_flag) {
     return "Annotate unavailable: open or bind a project to save map review "
            "notes.";
   }
   if (control_id == "Entities" && project_terrain) {
-    return "Entity tools unavailable on project terrain maps ($A0-$BF).\n"
+    return "Entity tools unavailable on Special World ($A0-$BF) maps.\n"
            "Switch to a ROM overworld map to edit entrances, exits, items, or "
            "sprites.";
   }
   if (control_id == "Items" && is_tail_map) {
-    return "Items unavailable on Tail Maps (SRAM event storage unallocated)";
+    return "Items unavailable on Special World ($A0-$BF) maps "
+           "(SRAM event storage unallocated)";
   }
   return {};
 }
@@ -690,7 +691,9 @@ void OverworldToolbar::DrawEntityVisibilityControls(bool in_menu) {
       gui::WidgetIdRegistry::Instance().RegisterWidget(
           "OverworldToolbar/filter:warps", "checkbox", ImGui::GetItemID());
       if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Bird/flute fly locations and Lyra flight points");
+        ImGui::SetTooltip(
+            "Bird/flute fly locations and Special area flight "
+            "points");
       }
       if (changed) {
         on_set_entity_visibility(next);
@@ -806,7 +809,8 @@ void OverworldToolbar::DrawEntityVisibilityControls(bool in_menu) {
     filter_row(ICON_MD_DOOR_BACK " Exits##EntityFilterExits", "exits",
                &next.exits);
     filter_row(ICON_MD_FLIGHT_TAKEOFF " Warps##EntityFilterWarps", "warps",
-               &next.warps, "Bird/flute fly locations and Lyra flight points");
+               &next.warps,
+               "Bird/flute fly locations and Special area flight points");
     if (changed) {
       on_set_entity_visibility(next);
     }
@@ -972,7 +976,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     ImGui::TextColored(gui::GetWarningColor(), ICON_MD_INFO);
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
-          "Tail Map ($A0-$BF) • Entity Limits:\n"
+          "Special World ($A0-$BF) • Entity Limits:\n"
           "• Items: Disabled (SRAM event storage $7EF000-$7EF4FF unallocated)\n"
           "• Exits: 1 free slot (full links need exit table v2)\n"
           "• Entrances: Trigger table v2 in development (Phase P2)\n"
