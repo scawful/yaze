@@ -273,7 +273,6 @@ set(
   app/editor/overworld/ui/debug/debug_window_card.cc
   app/editor/overworld/ui/debug/usage_statistics_card.cc
   app/editor/overworld/ui/navigation/overworld_sidebar.cc
-  app/editor/overworld/ui/shared/overworld_live_layout.cc
   app/editor/overworld/ui/navigation/overworld_toolbar.cc
   app/editor/overworld/ui/tiles/scratch_space.cc
   app/editor/overworld/ui/tiles/shape_presets_view.cc
@@ -449,6 +448,7 @@ target_link_libraries(yaze_editor_system_shortcuts PUBLIC
 
 # Shared by the editor and the ROM-free Lab without the Overworld controller.
 add_library(yaze_tile16_selector STATIC
+  app/editor/overworld/ui/shared/overworld_live_layout.cc
   app/editor/overworld/tile16/tile16_slot_index.cc
   app/editor/overworld/ui/tiles/tile16_selector_toolbar.cc
 )
