@@ -5185,7 +5185,7 @@ void OverworldEditor::DrawOverworldMenu(const MenuHostActions& host_actions) {
         }
       }
       if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", tr("Minish World project terrain"));
+        ImGui::SetTooltip("%s", tr("Minish World terrain"));
       }
     }
     ImGui::Separator();
@@ -5495,8 +5495,8 @@ void OverworldEditor::DrawOverworldMenu(const MenuHostActions& host_actions) {
       }
       if (items_disabled &&
           ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("%s",
-                          tr("Items unavailable on Tail Maps ($A0-$BF)."));
+        ImGui::SetTooltip(
+            "%s", tr("Items unavailable on Special World maps ($A0-$BF)."));
       }
       if (ImGui::MenuItem("Sprites Mode", "6",
                           entity_edit_mode_ == EntityEditMode::SPRITES)) {
