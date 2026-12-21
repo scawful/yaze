@@ -169,15 +169,6 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
           tile16_scale_mode_, 0.25f, 4.0f,
           gui::TileSelectorWidget::CurrentScrollbarSize());
   editor_->blockset_selector_->SetDisplayScale(selector_layout.display_scale);
-  ImGui::SameLine();
-  {
-    gui::ScopedTabularFont tabular_font;
-    ImGui::TextDisabled("%.2fx", selector_layout.display_scale);
-  }
-
-  // Tile lookup and filtering share the scale row; only the grid scrolls.
-  // The child fills the panel width (the panel's preferred width is grid +
-  // scrollbar), has no padding or border, and never scrolls horizontally.
   if (editor_->blockset_selector_->DrawFilterBar()) {
     const int id = editor_->blockset_selector_->GetSelectedTileID();
     const auto writable = editor_->tile16_editor_.CheckWritable(id);
@@ -193,16 +184,12 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   }
   DrawTile16ViewControls();
   ImGui::SameLine();
-  if (ImGui::SmallButton(tr("Inventory##OpenTile16Inventory"))) {
-    editor_->OpenTile16InventoryManager(editor_->current_tile16_id());
-  }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(tr("Actions##Tile16Actions"))) {
+  if (ImGui::Button(ICON_MD_MORE_HORIZ "##Tile16Actions")) {
     ImGui::OpenPopup("Tile16Actions");
   }
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
-        "%s", tr("Right-click a tile to copy. Shift-click selects a range."));
+        "%s", tr("Tile actions and Inventory. Right-click a tile to copy."));
   }
   if (ImGui::BeginPopup("Tile16Actions")) {
     gui::CanvasMenuItem edit_tile_item;
@@ -937,8 +924,9 @@ gfx::Bitmap* OverworldCanvasRenderer::ResolveTile16SelectorAtlas(
 
 void OverworldCanvasRenderer::DrawTile16ViewControls() {
   ImGui::SameLine();
-  if (ImGui::Button(tr("View##Tile16")))
+  if (ImGui::Button(ICON_MD_TUNE "##Tile16View"))
     ImGui::OpenPopup("Tile16UsageScope");
+  ImGui::SetItemTooltip("%s", tr("Scale, sort and usage scope"));
   gui::AutoRegisterLastItem("button", "tile16_usage_scope");
 
   ImGui::SetNextWindowSizeConstraints(gui::ScaledSize(250.0f, 0.0f),

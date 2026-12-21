@@ -9,6 +9,7 @@
 #include "app/editor/overworld/panels/scratch_space_panel.h"
 #include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
 #include "app/editor/overworld/ui/tiles/scratch_space.h"
+#include "app/editor/overworld/ui/tiles/sheet_byte.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/automation/widget_id_registry.h"
@@ -816,6 +817,44 @@ TEST_F(ScratchWorkspaceUiTest, LayoutToolsExpandWithoutEditingThePage) {
   EXPECT_EQ(Peer::State(*editor_), saved);
 }
 
+TEST_F(ScratchWorkspaceUiTest, SheetWheelChangesByteWithoutMovingParent) {
+  uint8_t value = 2;
+  ImVec2 point(-100, -100);
+  auto frame = [&](float wheel) {
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(point.x, point.y);
+    if (wheel)
+      io.AddMouseWheelEvent(0, wheel);
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos({10, 10});
+    ImGui::SetNextWindowSize({365, 180});
+    ImGui::Begin("SheetHost");
+    SheetByte("##Slot", &value, 2, 60);
+    const auto pos = ImGui::GetItemRectMin();
+    point = {pos.x + 10, pos.y + 5};
+    ImGui::Dummy({10, 800});
+    const float scroll = ImGui::GetScrollY();
+    ImGui::End();
+    ImGui::Render();
+    return scroll;
+  };
+  frame(0);
+  frame(0);
+  EXPECT_EQ(frame(-1), 0);
+  EXPECT_EQ(value, 1);
+  EXPECT_EQ(frame(-1), 0);
+  EXPECT_EQ(value, 0);
+  EXPECT_EQ(frame(-1), 0);
+  EXPECT_EQ(value, 0);
+  EXPECT_EQ(frame(1), 0);
+  EXPECT_EQ(value, 1);
+  point.x += 180;
+  frame(0);
+  point.x += 180;
+  EXPECT_GT(frame(-1), 0);
+  EXPECT_EQ(value, 1);
+}
+
 TEST_F(ScratchWorkspaceUiTest, PropertiesKeepPickEscapeAndRevealGraphics) {
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
@@ -856,11 +895,12 @@ TEST_F(ScratchWorkspaceUiTest, PropertiesKeepPickEscapeAndRevealGraphics) {
   draw({-100, -100}, false);
   draw({-100, -100}, false);
   EXPECT_FALSE(registry.GetWidgetInfo("OverworldSidebar/field:AreaGfx"));
+  EXPECT_TRUE(registry.GetWidgetInfo("OverworldSidebar/field:Music0"));
   press("StopTile16Pick");
   EXPECT_FALSE(sidebar.tile16_source_pick_mode());
   press("MapGraphics");
   EXPECT_TRUE(registry.GetWidgetInfo("OverworldSidebar/field:AreaGfx"));
-  press("MapGraphics");
+  press("MapArea");
   EXPECT_FALSE(registry.GetWidgetInfo("OverworldSidebar/field:AreaGfx"));
   EXPECT_EQ(map, 0);
   EXPECT_FALSE(locked || bg || overlay);

@@ -160,96 +160,59 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
       ImGui::PopStyleColor();
     }
     NotifyTile16ReferenceMapContext(current_world);
-    // One visible group at a time. Switching groups leaves the map and
-    // explicit pick state alone, including a way out of non-painting mode.
-    enum Group { Area, Graphics, Palettes, Source, Transitions, Music, Layers };
-    auto* storage = ImGui::GetStateStorage();
-    const auto group_id = ImGui::GetID("##MapPropertyGroup");
-    int group = storage->GetInt(group_id, Area);
-    const auto& style = ImGui::GetStyle();
-    const float right =
-        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-    const auto choose = [&](Group value, const char* title, const char* key) {
-      const float width =
-          ImGui::CalcTextSize(title).x + 2 * style.FramePadding.x;
-      if (value != Area &&
-          ImGui::GetItemRectMax().x + style.ItemInnerSpacing.x + width <= right)
-        ImGui::SameLine(0, style.ItemInnerSpacing.x);
-      ImGui::PushID(key);
-      const bool active = (value == group);
-      const ImVec4 btn_col = active ? style.Colors[ImGuiCol_TabSelected]
-                                    : style.Colors[ImGuiCol_FrameBg];
-      const ImVec4 hover_col = active ? style.Colors[ImGuiCol_TabSelected]
-                                      : style.Colors[ImGuiCol_FrameBgHovered];
-      gui::StyleColorGuard bg_guard(ImGuiCol_Button, btn_col);
-      gui::StyleColorGuard hover_guard(ImGuiCol_ButtonHovered, hover_col);
-      const bool clicked = ImGui::SmallButton(title);
-      ImGui::PopID();
-      gui::AutoRegisterLastItem("collapsing", key);
-      if (clicked) {
-        group = group == value ? Area : value;
-        storage->SetInt(group_id, group);
-      }
-    };
-    choose(Area, tr("Map"), "MapArea");
-    choose(Graphics, tr("Graphics"), "MapGraphics");
-    choose(Palettes, tr("Palettes"), "MapPalettes");
-    choose(Source, tr("Tile source"), "MapTile16Reference");
-    choose(Transitions, tr("Transitions"), "MapTransitions");
-    choose(Music, tr("Music"), "MapMusic");
-    choose(Layers, tr("Layers"), "MapLayers");
-
-    if (group != Source && !tile16_source_pick_mode_) {
-      const auto* pick = tr("Pick source");
-      if (ImGui::GetItemRectMax().x + style.ItemInnerSpacing.x +
-              ImGui::CalcTextSize(pick).x + 2 * style.FramePadding.x <=
-          right)
-        ImGui::SameLine(0, style.ItemInnerSpacing.x);
-      if (ImGui::SmallButton(pick)) {
-        SetTile16SourcePickMode(true);
-        group = Source;
-        storage->SetInt(group_id, group);
-      }
-      gui::AutoRegisterLastItem("button", "inspect_tile_source");
-    }
-    if (group != Source && tile16_source_pick_mode_) {
-      if (ImGui::Button(tr("Stop picking source")))
-        tile16_source_pick_mode_ = false;
+    bool layers_open = false;
+    if (tile16_source_pick_mode_ && ImGui::Button(tr("Stop picking source")))
+      tile16_source_pick_mode_ = false;
+    if (tile16_source_pick_mode_)
       gui::AutoRegisterLastItem("button", "StopTile16Pick");
-    }
-    ImGui::Separator();
-    ImGui::Spacing();
-    if (group == Area)
-      DrawAreaSection(property_map, game_state);
-    else if (group == Graphics)
-      DrawGraphicsSection(current_map, appearance_map, game_state);
-    else if (group == Palettes)
-      DrawPaletteSection(appearance_map, current_map, game_state,
-                         show_custom_bg_color_editor);
-    else if (group == Source)
-      DrawTile16ReferenceSection();
-    else if (group == Transitions)
-      DrawTransitions(current_map, property_map);
-    else if (group == Music)
-      DrawMusicSection(property_map);
-    if (group == Layers) {
-      if (rom_ && (open_subscreen || overworld_->oosv_header_ptr())) {
-        if (!overlay_panel_)
-          overlay_panel_ = std::make_shared<OosvPanel>();
-        if (subscreen_in_workspace) {
-          ImGui::TextWrapped("Subscreen open on the main canvas.");
-        } else {
-          if (open_subscreen && ImGui::Button("Open subscreen map"))
-            open_subscreen(overlay_panel_);
-          gui::AutoRegisterLastItem("button", "Open subscreen map");
-          if (!subscreen_in_workspace && overworld_->oosv_header_ptr())
-            overlay_panel_->Draw(*overworld_, *rom_, current_map);
-        }
-      } else if (overlay_panel_) {
-        overlay_panel_->Suspend();
+
+    if (ImGui::BeginTabBar("##PropertyPages")) {
+      const bool map_open = ImGui::BeginTabItem(tr("Map"));
+      gui::AutoRegisterLastItem("tab", "MapArea");
+      if (map_open) {
+        DrawAreaSection(property_map, game_state);
+        ImGui::Separator();
+        DrawTransitions(current_map, property_map);
+        ImGui::SeparatorText(tr("Music"));
+        DrawMusicSection(property_map);
+        ImGui::EndTabItem();
       }
-      DrawEffectsSection(appearance_map, show_overlay_editor);
-    } else if (overlay_panel_ && !subscreen_in_workspace) {
+      const bool art_open = ImGui::BeginTabItem(tr("Art"));
+      gui::AutoRegisterLastItem("tab", "MapGraphics");
+      if (art_open) {
+        DrawGraphicsSection(current_map, appearance_map, game_state);
+        ImGui::SeparatorText(tr("Palettes"));
+        DrawPaletteSection(appearance_map, current_map, game_state,
+                           show_custom_bg_color_editor);
+        ImGui::EndTabItem();
+      }
+      if (ImGui::BeginTabItem(tr("Tile source"))) {
+        DrawTile16ReferenceSection();
+        ImGui::EndTabItem();
+      }
+      layers_open = ImGui::BeginTabItem(tr("Layers"));
+      if (layers_open) {
+        if (rom_ && (open_subscreen || overworld_->oosv_header_ptr())) {
+          if (!overlay_panel_)
+            overlay_panel_ = std::make_shared<OosvPanel>();
+          if (subscreen_in_workspace) {
+            ImGui::TextWrapped("Subscreen open on the main canvas.");
+          } else {
+            if (open_subscreen && ImGui::Button("Open subscreen map"))
+              open_subscreen(overlay_panel_);
+            gui::AutoRegisterLastItem("button", "Open subscreen map");
+            if (!subscreen_in_workspace && overworld_->oosv_header_ptr())
+              overlay_panel_->Draw(*overworld_, *rom_, current_map);
+          }
+        } else if (overlay_panel_) {
+          overlay_panel_->Suspend();
+        }
+        DrawEffectsSection(appearance_map, show_overlay_editor);
+        ImGui::EndTabItem();
+      }
+      ImGui::EndTabBar();
+    }
+    if (!layers_open && overlay_panel_ && !subscreen_in_workspace) {
       overlay_panel_->Suspend();
     }
 

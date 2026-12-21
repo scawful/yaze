@@ -65,9 +65,9 @@ Tile16ToolbarAction DrawTile16SelectorToolbar(const Tile16UsageSnapshot& usage,
                                               Tile16UsageFilter filter,
                                               int selected_tile) {
   Tile16ToolbarAction action;
-  const char* more = tr("Actions");
+  const char* more = ICON_MD_SKIP_NEXT "##Tile16Next";
   const float button_width =
-      ImGui::CalcTextSize(more).x + 2 * ImGui::GetStyle().FramePadding.x;
+      ImGui::CalcTextSize(more, nullptr, true).x + 2 * ImGui::GetStyle().FramePadding.x;
   const float combo_width = ImGui::GetContentRegionAvail().x - button_width -
                             ImGui::GetStyle().ItemSpacing.x;
   const bool same_line = combo_width >= 3 * ImGui::GetFrameHeight();
@@ -76,19 +76,16 @@ Tile16ToolbarAction DrawTile16SelectorToolbar(const Tile16UsageSnapshot& usage,
                                         "tile16_usage_filter", &usage, filter);
   if (same_line)
     ImGui::SameLine();
-  if (ImGui::Button(more))
-    ImGui::OpenPopup("Tile16Actions");
-  if (ImGui::BeginPopup("Tile16Actions")) {
+  {
     const bool candidates = filter == Tile16UsageFilter::kAbyssCandidates;
     const auto next =
         candidates ? FindNextMatchingTile16(usage, filter, selected_tile, 1)
                    : FindNextUnusedTile16(usage, selected_tile);
-    if (ImGui::MenuItem(candidates ? tr("Pick next candidate")
-                                   : tr("Inspect next unplaced tile"),
-                        nullptr, false, next.has_value())) {
+    ImGui::BeginDisabled(!next);
+    if (ImGui::Button(more))
       action.select_tile = next;
-    }
-    gui::AutoRegisterLastItem("menu_item", "tile16_next_unused");
+    ImGui::EndDisabled();
+    gui::AutoRegisterLastItem("button", "tile16_next_unused");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       if (candidates && next)
         ImGui::SetTooltip(tr("Review candidate 0x%03X."), *next);
@@ -101,26 +98,6 @@ Tile16ToolbarAction DrawTile16SelectorToolbar(const Tile16UsageSnapshot& usage,
                                     ? tr("No unused Tile16 slot available.")
                                     : tr("Usage index is not ready."));
     }
-    const auto dest = FindFirstUnusedTile16(usage, selected_tile);
-    const char* clone_shortcut =
-        gui::IsMacPlatform() ? "Cmd+Shift+D" : "Ctrl+Shift+D";
-    if (ImGui::MenuItem(tr("Clone to unused tile"), clone_shortcut, false,
-                        dest.has_value())) {
-      action.clone_selected = true;
-    }
-    gui::AutoRegisterLastItem("menu_item", "tile16_clone_unused");
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      if (dest)
-        ImGui::SetTooltip(tr("Clone into 0x%03X. Undo restores that slot."),
-                          *dest);
-      else if (const auto gap = Tile16AllocationGateText(usage); !gap.empty())
-        ImGui::SetTooltip("%s", gap.c_str());
-      else
-        ImGui::SetTooltip("%s", usage.ready()
-                                    ? tr("No unused Tile16 slot available.")
-                                    : tr("Usage index is not ready."));
-    }
-    ImGui::EndPopup();
   }
 
   if (filter == Tile16UsageFilter::kAbyssCandidates &&
