@@ -928,6 +928,15 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   /// @brief Draw the main overworld canvas
   void DrawOverworldCanvas();
+  bool CanUseTabletMap() const {
+    return all_gfx_loaded_ && overworld_.is_loaded() && !is_lyra_preview();
+  }
+  void DrawTabletMap() {
+    NormalizeCurrentSelectionState();
+    if (canvas_renderer_)
+      canvas_renderer_->DrawOverworldCanvas(false);
+  }
+  void FinishTabletStroke() { SuspendCanvasInteraction(); }
 
  private:
   void SuspendCanvasInteraction();

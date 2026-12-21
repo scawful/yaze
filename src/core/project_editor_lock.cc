@@ -15,8 +15,11 @@
 #include "util/log.h"
 
 #if defined(__APPLE__)
+#include <TargetConditionals.h>
 #include <fcntl.h>
+#if TARGET_OS_OSX
 #include <libproc.h>
+#endif
 #include <signal.h>
 #include <sys/sysctl.h>
 #include <sys/types.h>
@@ -169,7 +172,7 @@ absl::Status WriteTextAtomic(const fs::path& target, const std::string& body,
 }
 
 std::string CurrentExecutable() {
-#if defined(__APPLE__)
+#if defined(__APPLE__) && TARGET_OS_OSX
   char buffer[PROC_PIDPATHINFO_MAXSIZE];
   if (proc_pidpath(::getpid(), buffer, sizeof(buffer)) > 0) {
     return buffer;
@@ -206,6 +209,9 @@ bool RecordIsLive(const EditorLockRecord& record) {
   if (record.pid <= 0) {
     return true;
   }
+#if defined(__APPLE__) && TARGET_OS_IOS
+  return true;
+#endif
   auto start = ProcessStartString(record.pid);
   return start.ok() && *start == record.start;
 }
@@ -216,7 +222,14 @@ absl::StatusOr<std::string> ProcessStartString(long pid) {
   if (pid <= 0) {
     return absl::InvalidArgumentError("pid must be positive");
   }
-#if defined(__APPLE__)
+#if defined(__APPLE__) && TARGET_OS_IOS
+  // The sandbox cannot inspect other processes. Only generate our own
+  // stable lease identity and never infer that a foreign lock is stale.
+  if (pid != CurrentPid())
+    return absl::UnavailableError("Cannot inspect another iOS process");
+  static const auto identity = FormatLocalStart(std::time(nullptr));
+  return identity;
+#elif defined(__APPLE__)
   int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, static_cast<int>(pid)};
   struct kinfo_proc info{};
   size_t size = sizeof(info);
@@ -344,6 +357,10 @@ absl::Status ProjectEditorLock::Acquire(const fs::path& path,
       return absl::FailedPreconditionError(absl::StrFormat(
           "project is locked: unreadable lock file %s", path.string()));
     }
+#if defined(__APPLE__) && TARGET_OS_IOS
+    // iOS has no launcher exec handoff, even if the same PID is reused.
+    return absl::FailedPreconditionError("Project has an existing editor lock");
+#endif
     if (RecordIsLive(*record)) {
       if (record->pid == self) {
         // A launcher took the lock for this pid and exec'd yaze; keep it and

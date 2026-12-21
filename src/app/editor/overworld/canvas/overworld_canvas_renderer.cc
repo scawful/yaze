@@ -196,7 +196,7 @@ OverworldCanvasRenderer::OverworldCanvasRenderer(OverworldEditor* editor)
 // Main Canvas Drawing
 // =============================================================================
 
-void OverworldCanvasRenderer::DrawOverworldCanvas() {
+void OverworldCanvasRenderer::DrawOverworldCanvas(bool show_tools) {
   if (!editor_) {
     return;
   }
@@ -240,8 +240,9 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
 
   // Keep appearance edits beside the canvas, using the same undo/refresh path
   // as the full Map Properties panel.
-  if (!lyra_preview && editor_->rom_ != nullptr && editor_->rom_->is_loaded() &&
-      editor_->overworld_.is_loaded() && editor_->toolbar_) {
+  if (show_tools && !lyra_preview && editor_->rom_ != nullptr &&
+      editor_->rom_->is_loaded() && editor_->overworld_.is_loaded() &&
+      editor_->toolbar_) {
     SyncAnnotationTarget();
     editor_->toolbar_->shortcuts = editor_->dependencies_.shortcut_manager;
     editor_->toolbar_->Draw(

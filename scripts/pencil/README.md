@@ -1,0 +1,183 @@
+# Yaze Mac Remote for iPad
+
+Open **Mac Remote** in the iPad Yaze toolbar or the main menu. The project
+card reads the active desktop project and open sessions. It does not switch
+sessions, run a build, or save. Desktop Connection opens the existing
+desktop workflow settings, which use their own service.
+
+## Private setup
+
+Run the helper on the same Mac as Yaze, on a trusted LAN. Its dependencies
+are Python 3, Pillow and cryptography. Set YAZE_PENCIL_HOME to a private
+directory outside the checkout for each pairing. The default is
+~/Library/Application Support/Yaze/Pencil.
+
+1. Run `python3 scripts/pencil/pair.py <Mac-LAN-IPv4>` once. The certificate
+   lasts seven days. Keep the private key on the Mac. Treat Mac.json as a
+   secret and transfer it privately over USB to the main app's data container
+   in Library/Application Support/YazePencil/Mac.json. Never put these files
+   in Documents, an app bundle, a project or version control.
+2. Start `python3 scripts/pencil/serve.py` for a four-hour session. Quit
+   with Control-C. The bridge listens on the specified interface on port
+   49718 and uses Yaze's loopback editor control at 127.0.0.1 port 8080.
+   Leave the desktop editor control on loopback. Live painting does not
+   require screen capture, a ROM copy or changing the TV output.
+3. On the Mac, focus Overworld and show Unified Light and Special only.
+   In the window menu beside View choose **Overworld → Enable Live Pencil
+   (1 hour)**. **Stop Live Pencil** revokes editing. Join from the iPad.
+4. The opening Pencil mode is Pan. Fingers pan and pinch. Sample picks
+   one Tile16. Select copies a rectangle inside the active map. Choose
+   Brush to stamp it with the top left at the tip. Tap a neighboring
+   map with a finger to select it. Only the active map is live. Neighbor
+   previews require matching saved 512px images in World4/<decimal ID>.png
+   in the private iPad directory. Refresh these from the correct project.
+5. Tap Tile16 to search, filter, choose an existing ID or compose a
+   New Tile16 draft. Draft recipes stay on the device. The Mac must
+   independently verify buffer, usage, page and overlay references before
+   allocation. No free ID is inferred from what appears on one map.
+
+The optional separate map proposal workflow requires a private saved
+snapshot.json (editor status), base.sfc and art/world.yaze from the same
+project on the Mac. Without these inputs the bridge only serves project
+status and live operations. Drafts never apply automatically.
+
+## Local checks
+
+Run `python3 scripts/pencil/test_project.py`,
+`python3 scripts/pencil/test_live.py` and `scripts/pencil/test_canvas.sh`.
+None connects to the editor. Device testing still needs a paired iPad and
+a disposable map for paint and undo.
+
+## Offline project editing
+
+The main app's Open Oracle and On this iPad routes open TabletWorldEditor.
+Mac Remote is optional. Existing app support data supplies the local page
+and artwork. Local drafts remain in Application Support/Yaze/Overworld,
+separate from the paired artwork and from the Mac document.
+
+The optional world_host.py login job uses its own private YAZE_PENCIL_HOME,
+local DNS name, TLS identity and port 49719. World.json on the device is
+a private pairing file. Never put that file, a key, or project data in Git.
+The job serves only POST /v1/<page>/world. It needs a paired project binding,
+the local decoder, the original page metadata, a private project context
+template and installed z3ed. It checks the saved ROM and reads a private copy.
+The tablet receives page cells, derived art, native area membership, entity markers and selected map properties. Offline terrain changes stage
+as review proposals under sync/<page>/review. They never write the project.
+Both sides retain conflicting edits. Tile graphics changes with outstanding
+local edits require review. Switching off sync in the canvas keeps edits local.
+
+Run python3 scripts/pencil/test_world_sync.py for offline merge and replay tests.
+
+### Area editing
+
+The mint outline and Fit use the parent and size records for all 192 pages.
+A dashed line bounds the editable page inside a multi-page area. Tap a
+neighbor to switch pages. Sync refreshes saved siblings once per Mac
+revision. The Mac file time describes the saved terrain file. In-flight
+desktop changes are invisible until saved.
+
+In Pan, tap a marker for overlapping records. Entities filters by kind and
+sprite phase. Choose a row to locate its page and cell. Items, entrances, holes and
+exits are read only. Select a rectangle and open Terrain stamps to keep a named brush
+on the tablet. Reuse requires matching atlas data. Brush and Tile controls
+offer a four-connected Fill with one undo step.
+
+### Map properties
+
+The inspector reads overworld-describe-map and resolves child ownership
+with the native area property command. The Objective-C++ bridge calls
+BuildOverworldMetadataPasteEdits for palette and graphics transfers.
+Only exposed fields participate. The tablet keeps proposals in Properties
+beside the page drafts. Closing without queuing discards panel changes.
+The helper runs overworld-set-area-properties without --write on private
+inputs. It checks the expected values, native reload and unchanged file
+before recording a review under sync/<page>/properties. These packets
+are separate from tile proposals. There is no automatic apply or Mac
+review UI for property packets. Removing a local draft keeps earlier
+Mac review files. A different project revision requires fresh review.
+
+After updating both clients, refresh an area before taking it offline.
+Older helpers still support terrain. No new pairing is needed.
+
+### Sprite proposals
+
+In Entities, choose Add sprite or Edit on a sprite row. Search the ID list
+by name or hex code. Project labels take priority over names from the native
+sprite list. Unnamed slots retain their numeric IDs. Tap or drag on the
+area preview, or use the column and row controls for exact placement.
+The mint square marks the proposal, orange marks the source, and indigo
+marks other saved sprites in the same phase. A replacement keeps its row
+and phase. Propose removal targets the selected row.
+
+Queue draft saves the proposal locally. Each draft is checked independently
+against the saved Mac revision. The helper reuses the native add, move and
+remove sprite commands in dry-run mode. It compares the complete before
+and after lists and checks the original ID, phase, row and position.
+Review packets stay in sync/<parent>/sprites. A revision change requires a
+new proposal from the latest saved record. Swipe a draft to discard its
+local copy. Previously staged proposals stay on the Mac. An independently
+validated set of proposals still needs combined review before application.
+
+### Open Oracle project library
+
+The map menu switches between Overworld, Dungeon and Graphics. The paired
+helper supplies a searchable index of saved dungeon headers and graphics
+sheets. The index refreshes with the saved project revision. Previews are
+fetched when opened and cached locally. Use **On this iPad only** to find
+previously viewed rooms and sheets in the current revision and window.
+An uncached preview needs a connection. The library never sends raw ROM
+bytes, project files, export paths or native diagnostic logs.
+
+Dungeon uses the native room renderer. The entrance menu requests a new
+render for that entrance. Tap near a Tile8 origin, repeat to cycle stacked
+objects or use the arrows for other occurrences of the selected type.
+Markers identify origins, not complete object footprints. Expanded room
+headers may exist without a layout. A sheet number in a room is a reference
+and does not establish the graphics window or its palette.
+
+Graphics uses the grayscale export for a global or explicitly windowed
+sheet. Select Light, Dark, Special or Dungeon for windowed sheets. Tap or
+drag to inspect any of the 64 Tile8 cells. This browser is read only.
+The separate ROM-backed workspace still uses native tool selection.
+The graphics sheet inventory is distinct from detached art catalogs.
+
+Run the following focused checks from the Yaze tree.
+
+    python3 -B scripts/pencil/test_world_sync.py
+    quiet-build bash scripts/pencil/test_tablet_browser.sh
+    quiet-build bash scripts/pencil/test_room_picking.sh
+    quiet-build bash scripts/pencil/test_tablet_library.sh
+    quiet-build bash scripts/pencil/test_canvas.sh
+
+### Dungeon object artwork
+
+With a paired project and an object trace from the room renderer, open a room,
+choose an occurrence and open its full object. Pick a tile to see its sheet and
+palette row. Paint changes every visible use of that source pixel in the object,
+including flips. Save stores the edited indexed sheets on this iPad for that
+project revision. Where Used checks downloaded room drawings and can request
+missing default views. A tile may be covered by later objects in the final room.
+
+Planning saves an image and a proposed room position separately. Staging sends
+saved tile differences from the selected object for review. The Mac helper
+rerenders the source and checks its pixel digest before writing review.json
+and indexed PNGs under sync/object-art in its private store. An import dry run
+can flag reserved or unsupported sheets. Recheck the current source and preview
+in native Yaze before any separately authorized import or project save.
+
+### iPad map surfaces
+
+The local canvas opens the map grid through Map. Overlays and Minish are in the grid and the editor menu. The picker groups relocated streams by both pointers. It shows the alias IDs together and labels the preview host. Minish slots C0 through CF are independent local planning pages with the Special 93 preview atlas. Neither editor writes the paired ROM. Switching snapshots preserves previous drafts in Application Support under Yaze/SurfaceDrafts.
+
+For a paired build, supply the isolated Mac helper runtime (the directory containing runtime.py) and its WorldSync directory. Run from the checkout root before compiling the iOS asset catalog.
+
+```sh
+python3 -I -B scripts/pencil/tablet_surface_pack.py --runtime "$YAZE_PAIRED_RUNTIME" \
+  --workspace "$HOME/Library/Application Support/Yaze/WorldSync" \
+  --output src/ios/Media.xcassets/WorldSurfaces.dataset
+bash scripts/pencil/test_surface_drafts.sh
+```
+
+Only the export code belongs in source control. The generated dataset contains project-specific art. Without it the extra canvas reports a missing snapshot. The helper release supplies check_tile16_pins and the native renderer. Use a saved project with authored OOSV v1 tables. Re-export after changing the dictionary or the host graphics.
+
+For the native shape contract test, set YAZE_PENCIL_RENDERER_SOURCE to the matching renderer checkout when it differs from the app checkout. It must include the layout lint and diagonal donor tests.

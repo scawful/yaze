@@ -211,6 +211,7 @@ class PaletteGroupPanel : public WindowContent {
   int GetSelectedPaletteIndex() const { return selected_palette_; }
   void SetSelectedPaletteIndex(int index);
 
+  int ColorsPerRow() const { return GetColorsPerRow(); }
   int GetSelectedColorIndex() const { return selected_color_; }
   void SetSelectedColorIndex(int index) { selected_color_ = index; }
 
