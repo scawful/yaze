@@ -653,13 +653,19 @@ absl::Status InteractionCoordinator::CommitSelectionEdit(
           "nothing was deleted."));
     }
   }
-  if (request.kind == DungeonSelectionEditKind::kMove &&
-      sprite_handler_.guard_editing() && room->id() == 0x64) {
+  if (request.kind == DungeonSelectionEditKind::kMove && room->id() == 0x64) {
     for (const auto& entity : request.entities) {
       if (entity.type != EntityType::Sprite)
         continue;
       const auto& old = planned->before.sprites[entity.index];
       auto& next = planned->after.sprites[entity.index];
+      const auto status = sprite_handler_.CheckGuardChange(
+          room->id(), old.id, old.subtype, old.x, old.y, next.id, next.subtype,
+          next.x, next.y);
+      if (!status.ok())
+        return ReportSelectionEditStatus(status);
+      if (!sprite_handler_.guard_editing())
+        continue;
       next.subtype = castle_guard::MovedSubtype(room->id(), old.id, old.subtype,
                                                 old.x, old.y, next.x, next.y);
     }

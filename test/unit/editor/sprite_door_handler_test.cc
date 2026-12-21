@@ -15,7 +15,11 @@
 #include <optional>
 #include <vector>
 
+#include <cstdlib>
+#include <filesystem>
+#include "app/editor/dungeon/castle_guard_view.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
+#include "core/project.h"
 #include "rom/rom.h"
 #include "zelda3/sprite/sprite_requirements.h"
 namespace yaze::editor {
@@ -135,6 +139,80 @@ TEST_F(SpriteInteractionHandlerTest, UnsupportedGuardSourceDoesNotWriteJobs) {
 }
 
 using RawResult = SpriteInteractionHandler::RawEditResult;
+
+TEST_F(SpriteInteractionHandlerTest, NativeCastleFixtureKeepsJobs) {
+  const char* root = std::getenv("YAZE_NATIVE_CASTLE_FIXTURE");
+  if (!root || !*root)
+    GTEST_SKIP() << "Supply a private position-bound Castle fixture";
+  const std::filesystem::path path(root);
+  project::YazeProject project;
+  project.filepath = (path / "project.yaze").string();
+  project.code_folder = (path / "compiler-source").string();
+  ASSERT_TRUE(project.hack_manifest
+                  .LoadFromFile(
+                      (path / "source-native/Roms/hack_manifest.json").string())
+                  .ok());
+  CastleGuardView view;
+  view.Bind(&project);
+  ASSERT_TRUE(view.native_jobs());
+  ASSERT_FALSE(view.tagged());
+  handler_.SetGuardEditing(view.tagged(), view.native_jobs());
+  ASSERT_TRUE(expanded_rom_.LoadFromFile((path / "rom").string()).ok());
+  auto source = zelda3::LoadRoomHeaderFromRom(&expanded_rom_, 0x64);
+  source.LoadSprites();
+  ctx_.current_room_id = 0x64;
+  auto& sprites = rooms_[0x64].GetSprites();
+  sprites = source.GetSprites();
+  ASSERT_GE(sprites.size(), 3u);
+  ASSERT_EQ(sprites[0].x(), 15);
+  ASSERT_EQ(sprites[0].y(), 6);
+  ASSERT_TRUE(handler_.HandleClick(248, 104));
+  handler_.HandleDrag({232, 104}, {});
+  EXPECT_TRUE(handler_.PreviewGuard(0x64, 0, sprites[0]).legacy);
+  handler_.HandleRelease();
+  EXPECT_EQ(sprites[0].x(), 15);
+  EXPECT_FALSE(handler_.NudgeSelected(-1, 0));
+  for (int i = 0; i < 3; ++i) {
+    const auto s = source.GetSprites()[i];
+    ASSERT_TRUE(
+        castle_guard::Resolve(0x64, s.id(), s.subtype(), s.x(), s.y(), i)
+            .legacy);
+    EXPECT_EQ(handler_.EditSpriteGuarded(i, s.id(), s.x(), s.y() + 1,
+                                         s.subtype(), s.layer(), s.key_drop()),
+              RawResult::kRejected);
+    EXPECT_EQ(sprites[i].y(), s.y());
+    EXPECT_EQ(sprites[i].subtype(), 0);
+  }
+  EXPECT_EQ(mutation_count_, 0);
+  EXPECT_EQ(invalidate_count_, 0);
+}
+
+TEST_F(SpriteInteractionHandlerTest, NativeCastleMoveControls) {
+  ctx_.current_room_id = 0x64;
+  auto& sprites = rooms_[0x64].GetSprites();
+  sprites.emplace_back(0x41, 15, 6, 0, 0);
+  sprites.emplace_back(0x41, 13, 6, 0, 0);
+  handler_.SetGuardEditing(false, true);
+  EXPECT_FALSE(handler_.UpdateSprite(0, 0x41, 15, 6, 0x11, 0, 0));
+  EXPECT_FALSE(handler_.UpdateSprite(1, 0x41, 15, 6, 0, 0, 0));
+  EXPECT_TRUE(handler_.UpdateSprite(1, 0x41, 14, 6, 0, 0, 0));
+  EXPECT_TRUE(handler_.UpdateSprite(1, 0x41, 14, 7, 0, 0, 0));
+  EXPECT_EQ(sprites[1].subtype(), 0);
+  handler_.SetGuardEditing(true, true);
+  EXPECT_EQ(handler_.EditSpriteGuarded(0, 0x41, 14, 6, 0, 0, 0),
+            RawResult::kApplied);
+  EXPECT_EQ(handler_.EditSpriteGuarded(0, 0x41, 14, 8, 0x11, 0, 0),
+            RawResult::kApplied);
+  EXPECT_EQ(sprites[0].subtype(), 0x11);
+  EnableEastWing();
+  ctx_.current_room_id = 0x14a;
+  handler_.SetGuardEditing(false, true);
+  auto& east = rooms_[0x14a].GetSprites();
+  east.emplace_back(0x41, 15, 6, 0, 0);
+  ASSERT_TRUE(handler_.UpdateSprite(0, 0x41, 14, 6, 0, 0, 0));
+  EXPECT_EQ(handler_.PreviewGuard(0x14a, 0, east[0]).role,
+            castle_guard::Role::kHorizontal);
+}
 
 TEST_F(SpriteInteractionHandlerTest,
        InspectorGuardChangeWaitsForOneConfirmation) {

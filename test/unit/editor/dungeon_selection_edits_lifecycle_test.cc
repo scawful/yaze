@@ -1,6 +1,8 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "expanded_guard_fixture.h"
 
+#include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <tuple>
 #include <vector>
@@ -1356,6 +1358,97 @@ TEST_P(DungeonSelectionEditsLifecycleTest,
   EXPECT_EQ(coordinator().GetSelectedEntity(),
             (SelectedEntity{EntityType::Sprite, 0}));
   EXPECT_FALSE(other.HasUnsavedChanges());
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       NativeCastleRebindDragInspectorUndo) {
+  const char* root = std::getenv("YAZE_NATIVE_CASTLE_FIXTURE");
+  const char* port = std::getenv("YAZE_TEST_OOS_GUARD_PORT");
+  if (!root || !port)
+    GTEST_SKIP() << "Supply private native and tagged Castle sources";
+  project::YazeProject project;
+  const std::filesystem::path path(root);
+  project.filepath = (path / "project.yaze").string();
+  project.code_folder = (path / "compiler-source").string();
+  ASSERT_TRUE(project.hack_manifest
+                  .LoadFromFile(
+                      (path / "source-native/Roms/hack_manifest.json").string())
+                  .ok());
+  auto& room = UseGuardRoom(false, 0x64);
+  auto& sprites = room.GetSprites();
+  sprites.clear();
+  sprites.emplace_back(0x41, 15, 6, 0, 0);
+  viewer_->SetProject(&project);
+  absl::Cleanup clear = [&] {
+    viewer_->SetProject(nullptr);
+  };
+  auto& handler = coordinator().sprite_handler();
+  using Result = SpriteInteractionHandler::RawEditResult;
+  ASSERT_TRUE(viewer_->guard_view().native_jobs());
+  ASSERT_FALSE(handler.guard_editing());
+  ASSERT_TRUE(handler.HandleClick(248, 104));
+  handler.HandleDrag({232, 104}, {});
+  handler.HandleRelease();
+  EXPECT_EQ(handler.EditSpriteGuarded(0, 0x41, 15, 8, 0, 0, 0),
+            Result::kRejected);
+  ASSERT_EQ(UndoDepth(), 0u);
+  ASSERT_EQ(sprites[0].x(), 15);
+  project.code_folder = port;
+  viewer_->InvalidateExternalSpriteResources();
+  ASSERT_TRUE(handler.guard_editing());
+  ASSERT_TRUE(handler.HandleClick(248, 104));
+  handler.HandleDrag({232, 104}, {});
+  handler.HandleRelease();
+  ASSERT_EQ(sprites[0].x(), 14);
+  ASSERT_EQ(sprites[0].subtype(), 0x11);
+  ASSERT_EQ(handler.EditSpriteGuarded(0, 0x41, 14, 8, 0x11, 0, 0),
+            Result::kApplied);
+  ASSERT_EQ(UndoDepth(), 2u);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(sprites[0].y(), 6);
+  EXPECT_EQ(sprites[0].subtype(), 0x11);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(sprites[0].x(), 15);
+  EXPECT_EQ(sprites[0].subtype(), 0);
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_EQ(sprites[0].x(), 14);
+  EXPECT_EQ(sprites[0].y(), 8);
+  EXPECT_EQ(sprites[0].subtype(), 0x11);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       NativeCastleRejectsGroupWithoutUndo) {
+  auto& room = UseGuardRoom(false, 0x64);
+  auto& sprites = room.GetSprites();
+  sprites.clear();
+  sprites.emplace_back(0x41, 15, 6, 0, 0);
+  sprites.emplace_back(0x41, 10, 6, 0, 0);
+  sprites.emplace_back(0x12, 8, 10, 0, 0);
+  auto& handler = coordinator().sprite_handler();
+  handler.SetGuardEditing(false, true);
+  const auto start = CaptureDungeonSelectionEditState(room);
+  coordinator().SetSelectedEntities(
+      {{EntityType::Sprite, 0}, {EntityType::Sprite, 1}});
+  coordinator().BeginSelectionDrag(ImVec2(240, 96));
+  coordinator().HandleDrag(ImVec2(224, 96), ImVec2(-16, 0));
+  EXPECT_FALSE(coordinator().selection_edit_status().ok());
+  coordinator().HandleRelease();
+  ExpectRoomData(room, start);
+  EXPECT_EQ(UndoDepth(), 0u);
+  coordinator().SetSelectedEntities(
+      {{EntityType::Sprite, 1}, {EntityType::Sprite, 2}});
+  for (int x : {10, 11}) {
+    coordinator().BeginSelectionDrag(ImVec2(x * 16, 96));
+    coordinator().HandleDrag(ImVec2((x + 1) * 16, 96), ImVec2(16, 0));
+    coordinator().HandleRelease();
+    ASSERT_EQ(sprites[1].x(), x + 1);
+  }
+  ASSERT_EQ(UndoDepth(), 2u);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(sprites[1].x(), 11);
+  ASSERT_TRUE(editor_->Undo().ok());
+  ExpectRoomData(room, start);
 }
 
 TEST_P(DungeonSelectionEditsLifecycleTest,

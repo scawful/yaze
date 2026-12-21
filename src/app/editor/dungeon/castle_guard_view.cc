@@ -336,8 +336,8 @@ void CastleGuardView::Inspector(DungeonCanvasViewer& viewer, size_t index) {
           subtype = SavedSubtype(g.role, false);
       } else
         Warning(
-            "Moving this guard loses the job on this source. The editor "
-            "contract is missing.");
+            "This guard's job requires its original position and type. "
+            "Moving or replacing it is blocked on this source.");
     }
     if (g.editable_span() && tagged_) {
       if (ImGui::RadioButton("4 tiles", g.short_span))

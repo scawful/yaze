@@ -239,7 +239,7 @@ void DungeonCanvasViewer::InvalidateExternalSpriteResources() {
   sprite_directory_.clear();
   guard_view_.Bind(project_);
   auto& handler = object_interaction_.entity_coordinator().sprite_handler();
-  handler.SetGuardEditing(guard_view_.tagged());
+  handler.SetGuardEditing(guard_view_.tagged(), guard_view_.native_jobs());
   if (!guard_view_.sight_supported()) {
     handler.show_guard_sight = false;
     handler.guard_phase = castle_guard::Phase::kStart;

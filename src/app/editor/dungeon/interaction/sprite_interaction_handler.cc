@@ -221,13 +221,30 @@ bool SpriteInteractionHandler::HandleClick(int canvas_x, int canvas_y) {
   return false;
 }
 
-void SpriteInteractionHandler::SetGuardEditing(bool enabled) {
+void SpriteInteractionHandler::SetGuardEditing(bool enabled, bool native_jobs) {
   guard_editing_ = enabled;
+  position_bound_jobs_ = native_jobs && !enabled;
+  is_dragging_ = false;
   // A rebind or refresh may have changed the project contract; never carry a
   // held job-change preview across it.
   guard_edit_hold_.reset();
   if (!enabled)
     endpoint_drag_.reset();
+}
+
+absl::Status SpriteInteractionHandler::CheckGuardChange(
+    int room, int id, int subtype, int x, int y, int next_id, int next_subtype,
+    int next_x, int next_y) const {
+  if (!position_bound_jobs_ || room != 0x64 ||
+      (id == next_id && subtype == next_subtype && x == next_x && y == next_y))
+    return absl::OkStatus();
+  if (castle_guard::Resolve(room, id, subtype, x, y, 0).legacy ||
+      castle_guard::Resolve(room, next_id, next_subtype, next_x, next_y, 0)
+          .legacy)
+    return absl::FailedPreconditionError(
+        "Castle guard jobs require their original position and type on this "
+        "source. Keep the guard and its start together.");
+  return absl::OkStatus();
 }
 
 castle_guard::Guard SpriteInteractionHandler::PreviewGuard(
@@ -306,6 +323,23 @@ void SpriteInteractionHandler::HandleDrag(ImVec2 current_pos, ImVec2 delta) {
   }
   if (!is_dragging_ || !selected_sprite_index_.has_value())
     return;
+  if (position_bound_jobs_ && HasValidContext()) {
+    const auto* room = ctx_->GetCurrentRoomConst();
+    if (room && *selected_sprite_index_ < room->GetSprites().size()) {
+      const auto& s = room->GetSprites()[*selected_sprite_index_];
+      const auto [x, y] = CanvasToSpriteCoords(static_cast<int>(current_pos.x),
+                                               static_cast<int>(current_pos.y));
+      auto status = CheckGuardChange(room->id(), s.id(), s.subtype(), s.x(),
+                                     s.y(), s.id(), s.subtype(), x, y);
+      if (!status.ok()) {
+        is_dragging_ = false;
+        mutation_status_ = status;
+        if (mutation_error_callback_)
+          mutation_error_callback_(mutation_status_);
+        return;
+      }
+    }
+  }
   drag_current_pos_ = current_pos;
 }
 
@@ -823,6 +857,14 @@ bool SpriteInteractionHandler::UpdateSprite(size_t index, uint8_t id, int x,
     return false;
   }
   const auto sprite = room->GetSprites()[index];
+  mutation_status_ =
+      CheckGuardChange(room->id(), sprite.id(), sprite.subtype(), sprite.x(),
+                       sprite.y(), id, subtype, x, y);
+  if (!mutation_status_.ok()) {
+    if (mutation_error_callback_)
+      mutation_error_callback_(mutation_status_);
+    return false;
+  }
   if (guard_editing_ && id == sprite.id() && subtype == sprite.subtype()) {
     subtype = castle_guard::MovedSubtype(room->id(), id, subtype, sprite.x(),
                                          sprite.y(), x, y);

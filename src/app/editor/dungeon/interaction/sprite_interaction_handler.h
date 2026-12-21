@@ -151,7 +151,10 @@ class SpriteInteractionHandler : public BaseEntityHandler {
 
   // This state belongs to one viewer. Only a project with the matching
   // compiler contract may convert legacy positions to portable roles.
-  void SetGuardEditing(bool enabled);
+  void SetGuardEditing(bool enabled, bool native_jobs = false);
+  absl::Status CheckGuardChange(int room, int id, int subtype, int x, int y,
+                                int next_id, int next_subtype, int next_x,
+                                int next_y) const;
   bool guard_editing() const { return guard_editing_; }
   bool show_guard_sight = false;
   castle_guard::Phase guard_phase = castle_guard::Phase::kStart;
@@ -209,6 +212,7 @@ class SpriteInteractionHandler : public BaseEntityHandler {
   ImVec2 drag_start_pos_;
   ImVec2 drag_current_pos_;
   bool guard_editing_ = false;
+  bool position_bound_jobs_ = false;
   struct EndpointDrag {
     int room, id, x, y, subtype, click_x, endpoint;
     bool east;
