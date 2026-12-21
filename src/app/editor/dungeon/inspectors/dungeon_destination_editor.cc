@@ -12,6 +12,7 @@
 #include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/room_census.h"
 #include "zelda3/dungeon/room_collision.h"
 #include "zelda3/dungeon/room_links.h"
 
@@ -217,6 +218,20 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
       !viewer.header_read_only() && viewer.IsObjectInteractionEnabled();
   int navigate_to = -1;
   constexpr const char* planes[] = {"Upper BG1", "Lower BG1", "Lower BG2"};
+  // Match the connected-room view, including a warp tag in the second
+  // field. A vanilla room with the same tag number still has ordinary stairs.
+  bool quadrant_warp = false;
+  if (const auto* project = viewer.project()) {
+    const auto tags =
+        zelda3::RoomCensusWarpTagsFromManifest(project->hack_manifest);
+    quadrant_warp = tags.contains(static_cast<uint8_t>(room->tag1())) ||
+                    tags.contains(static_cast<uint8_t>(room->tag2()));
+  }
+  if (quadrant_warp) {
+    ImGui::TextWrapped(
+        "Pits and warp pads use the four stair slots by quadrant. "
+        "Pit is the default destination.");
+  }
   if (ImGui::BeginTable(
           "##DestinationRows", 5,
           ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
@@ -251,10 +266,20 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
       }
       ImGui::TableNextColumn();
       ImGui::AlignTextToFramePadding();
-      if (pit)
+      if (pit) {
         ImGui::TextUnformatted("Pit");
-      else
+      } else if (quadrant_warp) {
+        constexpr const char* quadrants[] = {"NW", "NE", "SW", "SE"};
+        ImGui::Text("%s %d", quadrants[index], row);
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              "%s quadrant uses Stair %d. A project can redirect a pad "
+              "on a quadrant boundary.",
+              quadrants[index], row);
+        }
+      } else {
         ImGui::Text("Stair %d", row);
+      }
       ImGui::TableNextColumn();
       {
         gui::DisabledScope disabled_edit(!editable);
