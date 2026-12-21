@@ -73,6 +73,7 @@ struct YazeOverlayView: View {
     case oracleTools
     case remoteDesktop
     case pencilRemote
+    case proposals, reviews, worldAtlas, romInspector
   }
 
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -108,7 +109,11 @@ struct YazeOverlayView: View {
     resumeLocal = true
     showWorldEditor = true
   }
-  @StateObject private var desktopAPIClient = DesktopAPIClient()
+  @State private var showProposals = false
+  @State private var showReviews = false
+  @State private var showWorldAtlas = false
+  @State private var showRomInspector = false
+  @State private var sheetBadgeCount = 0
   @State private var exportURL: URL?
   @State private var showMainMenu = false
   @State private var overlayHeight: CGFloat = 0
@@ -523,6 +528,7 @@ struct YazeOverlayView: View {
   }
 
   private func topBar() -> some View {
+    let isCompact = horizontalSizeClass == .compact
     let controlSize: CGFloat = settingsStore.settings.mobile.largeTouchTargets ? 46 : 44
 
     return HStack(spacing: isCompact ? 6 : 8) {
