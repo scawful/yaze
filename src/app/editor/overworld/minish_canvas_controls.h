@@ -171,9 +171,10 @@ struct TileView {
 };
 
 // Return a picked Tile16 so the owner can clear its multi-tile selection.
-inline std::optional<int> DrawTiles(MinishTerrain& d, const TileView& view,
-                                    bool& painting, int tile_id,
-                                    const zelda3::TileBrush* selection) {
+inline std::optional<int> DrawTiles(
+    MinishTerrain& d, const TileView& view, bool& painting, int tile_id,
+    const zelda3::TileBrush* selection,
+    bool pick = ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
   std::optional<int> picked;
   const auto origin = view.origin;
   const float step = 16 * view.scale;
@@ -185,7 +186,7 @@ inline std::optional<int> DrawTiles(MinishTerrain& d, const TileView& view,
                      mouse.y < origin.y + 32 * step;
   const int x = hover ? int((mouse.x - origin.x) / step) : 0;
   const int y = hover ? int((mouse.y - origin.y) / step) : 0;
-  if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+  if (hover && pick) {
     picked = d.page()->tiles[y * 32 + x];
     selection = nullptr;
   }

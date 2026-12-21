@@ -64,6 +64,8 @@ void OverworldEditor::EnterMinish(bool bg) {
     LeavePlanArt(/*paused_for_terrain=*/true);
   LeaveMinish();
   bg_active_ = bg;
+  minish_canvas_.SetWheelZoomEnabled(true);
+  minish_canvas_.GetConfig().is_draggable = bg;
   minish_status_ = absl::OkStatus();
   if (bg) {
     if (!overlays_) {
@@ -370,8 +372,14 @@ void OverworldEditor::DrawOverlayCanvas() {
   const int hovered = rt.hovered ? board.At(mouse, start, rt.scale) : -1;
   // A fresh press can select and paint in the same frame. Crossing the edge
   // with the button down must never start painting another layout.
-  const bool press = ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-                     ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+  // Defer a pick until release so panning never replaces the current brush.
+  const auto delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Right);
+  const bool pick =
+      ImGui::IsMouseReleased(ImGuiMouseButton_Right) && delta.x == 0 &&
+      delta.y == 0 &&
+      board.At(ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Right], start,
+               rt.scale) == hovered;
+  const bool press = ImGui::IsMouseClicked(ImGuiMouseButton_Left) || pick;
   if (press && hovered >= 0 && hovered != doc.index() &&
       !ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
     doc.Finish();
@@ -419,7 +427,7 @@ void OverworldEditor::DrawOverlayCanvas() {
       if (active) {
         if (auto picked =
                 minish::DrawTiles(doc, view, minish_painting_, current_tile16_,
-                                  selection_brush())) {
+                                  selection_brush(), pick)) {
           ClearSelectionBrush();
           current_tile16_ = *picked;
         }
