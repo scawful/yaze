@@ -116,7 +116,7 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
       {
         gui::StyleColorGuard info_text_guard(ImGuiCol_Text,
                                              gui::GetWarningColor());
-        ImGui::Text(ICON_MD_INFO " Tail Map Limitations ($A0-$BF)");
+        ImGui::Text(ICON_MD_INFO " Special World Limitations ($A0-$BF)");
       }
       ImGui::TextWrapped(
           "• Items & Bomb Doors: Disabled (pending SRAM event allocation in "
@@ -313,6 +313,9 @@ void OverworldSidebar::DrawQuickProperties(int current_map,
       ImGui::CalcTextSize("FF").x + ImGui::GetStyle().FramePadding.x * 2.0f;
   bool first_field = true;
   const bool tail_map = property_map >= 0xA0 && property_map < 0xC0;
+  const bool uses_custom_sheets =
+      tail_map || map->roomset_source() ==
+                      zelda3::OverworldRoomsetSource::kCustomTileGroups;
   const auto field = [&](const char* label, const char* tip,
                          OverworldPropertyField kind, uint8_t value,
                          const char* disabled_reason = nullptr) {
@@ -366,10 +369,10 @@ void OverworldSidebar::DrawQuickProperties(int current_map,
           edit_error_.empty() ? "" : "\nEdit failed: ", edit_error_.c_str());
     }
   };
-  field("Graphics", "Tile graphics group assigned to this area",
-        OverworldPropertyField::kAreaGraphics, map->area_graphics(),
-        tail_map ? tr("Tail maps use Lyra Map Properties > Custom GFX Slots")
-                 : nullptr);
+  if (!uses_custom_sheets) {
+    field("Graphics", "Tile graphics group assigned to this area",
+          OverworldPropertyField::kAreaGraphics, map->area_graphics());
+  }
   field("Palette", "Area palette set assigned to this area",
         OverworldPropertyField::kAreaPalette, map->area_palette());
   const auto version = zelda3::OverworldVersionHelper::GetVersion(*rom_);
@@ -660,15 +663,22 @@ void OverworldSidebar::DrawGraphicsSection(int selected, int property_map,
   const int state = std::clamp(game_state, 0, 2);
 
   const bool tail_map = property_map >= 0xA0 && property_map < 0xC0;
+  const bool uses_custom_sheets =
+      tail_map || map->roomset_source() ==
+                      zelda3::OverworldRoomsetSource::kCustomTileGroups;
   const LabelTarget area_gfx{"Area graphics", "graphics", map->area_graphics()};
-  HexByteField("AreaGfx", tr("Area Graphics"),
-               tr("Terrain tile graphics group for this area (hex). Changing "
-                  "refreshes the canvas and Tile16 preview."),
-               OverworldPropertyField::kAreaGraphics, 0, property_map,
-               map->area_graphics(), &area_gfx,
-               tail_map
-                   ? tr("Tail maps use Lyra Map Properties > Custom GFX Slots")
-                   : nullptr);
+  HexByteField(
+      "AreaGfx",
+      uses_custom_sheets ? tr("Area GFX (unused)") : tr("Area Graphics"),
+      uses_custom_sheets
+          ? tr("Ignored in custom-sheet-per-map mode; edit Custom Tile Sheets "
+               "(S0-S7) below.")
+          : tr("Terrain tile graphics group for this area (hex). Changing "
+               "refreshes the canvas and Tile16 preview."),
+      OverworldPropertyField::kAreaGraphics, 0, property_map,
+      map->area_graphics(), &area_gfx,
+      tail_map ? tr("Special World ($A0-$BF) maps use Custom GFX Slots")
+               : nullptr);
 
   const std::string sprite_tip =
       absl::StrFormat("Enemy/NPC sprite graphics group during \"%s\" (hex)",
@@ -722,7 +732,10 @@ void OverworldSidebar::DrawGraphicsSection(int selected, int property_map,
   }
   if (zelda3::OverworldVersionHelper::SupportsExpandedSpace(rom_version)) {
     ImGui::Spacing();
-    if (ImGui::TreeNode(tr("Custom Tile Sheets (S0–S7)"))) {
+    const ImGuiTreeNodeFlags sheet_flags = uses_custom_sheets
+                                               ? ImGuiTreeNodeFlags_DefaultOpen
+                                               : ImGuiTreeNodeFlags_None;
+    if (ImGui::TreeNodeEx(tr("Custom Tile Sheets (S0–S7)"), sheet_flags)) {
       if (BeginFieldTable("CustomTileSheets")) {
         // Admission is common to all rows. Apply validates the actual edit.
         const auto supported =

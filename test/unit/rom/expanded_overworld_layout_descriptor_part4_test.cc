@@ -1898,9 +1898,9 @@ TEST_F(NativeSpecialOverworldEditorTest,
     const auto prefix_toolbar = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
         "OverworldToolbar/field:Graphics");
     ASSERT_TRUE(prefix_sidebar.has_value()) << std::hex << prefix_map;
-    ASSERT_TRUE(prefix_toolbar.has_value()) << std::hex << prefix_map;
+    // Custom-sheet-per-map layouts hide the unused toolbar Graphics ID.
+    EXPECT_FALSE(prefix_toolbar.has_value()) << std::hex << prefix_map;
     EXPECT_TRUE(prefix_sidebar->enabled) << std::hex << prefix_map;
-    EXPECT_TRUE(prefix_toolbar->enabled) << std::hex << prefix_map;
   }
 
   for (int tail_map = 0xA0; tail_map < 0xC0; ++tail_map) {
@@ -1912,10 +1912,9 @@ TEST_F(NativeSpecialOverworldEditorTest,
     const auto lyra_apply = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
         "LyraMapProperties/button:Apply");
     ASSERT_TRUE(tail_sidebar.has_value()) << std::hex << tail_map;
-    ASSERT_TRUE(tail_toolbar.has_value()) << std::hex << tail_map;
+    EXPECT_FALSE(tail_toolbar.has_value()) << std::hex << tail_map;
     ASSERT_TRUE(lyra_apply.has_value()) << std::hex << tail_map;
     EXPECT_FALSE(tail_sidebar->enabled) << std::hex << tail_map;
-    EXPECT_FALSE(tail_toolbar->enabled) << std::hex << tail_map;
     EXPECT_TRUE(lyra_apply->enabled) << std::hex << tail_map;
   }
 }
