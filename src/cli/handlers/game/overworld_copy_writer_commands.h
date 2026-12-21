@@ -123,6 +123,29 @@ class OverworldTile16DefineCommandHandler : public resources::CommandHandler {
   std::string GetOutputTitle() const override { return "Tile16 Define"; }
 };
 
+class OverworldOverlayGridCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "overworld-overlay-grid"; }
+  std::string GetUsage() const override {
+    return "overworld-overlay-grid --rom <file> --overlay <hex> --grid <16x16 "
+           "Map32 JSON> "
+           "--experimental-page-tile16 [--out <new copy>]";
+  }
+  Descriptor Describe() const override {
+    Descriptor d;
+    d.display_name = "Overworld overlay grid";
+    d.summary =
+        "Detach a shared authored OOSV layout into unused stream space. Dry "
+        "run by default.";
+    return d;
+  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& p) override {
+    return p.RequireArgs({"overlay", "grid"});
+  }
+  absl::Status Execute(Rom*, const resources::ArgumentParser&,
+                       resources::OutputFormatter&) override;
+};
+
 // OOSOW192 Lyra directory CRC check. Lists stale entry CRCs and the descriptor
 // CRC; exits nonzero (FailedPrecondition, JSON still printed) when any is
 // stale. Uses the InspectLyraLayout decoder; no second parser.

@@ -85,7 +85,8 @@ class GfxSourceImportCommandHandler : public resources::CommandHandler {
   std::string GetName() const override { return "gfx-source-import"; }
   std::string GetUsage() const override {
     return "gfx-source-import --project <repo|bundle|project.yaze> "
-           "--sheet <DF-FE> --world <lw|dw|special|dungeon|minish> --png "
+           "--sheet <DF-FE> --world <lw|dw|special|dungeon|minish> "
+           "[--source-cells <decimal,...>] --png "
            "<indexed PNG> [--chars <hex,...>] [--protect <hex,...>] "
            "[--expect-spec-sha1 <sha1>] [--expect-sha256 <sha256|absent>] "
            "[--base-sheet <id> "

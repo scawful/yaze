@@ -54,14 +54,7 @@ void OverworldEditor::ChooseOverlayHost(int preferred) {
   bg_host_ = host < 0 ? (0x90 + slot) : host;
   host_preview_ = 0;
   if (host >= 0) {
-    const auto* map = overworld_.overworld_map(host);
-    const auto* header = overworld_.oosv_header_ptr();
-    const auto* entry =
-        header ? header->FindEntry(map->render_subscreen_overlay()) : nullptr;
-    const bool below = entry && map->subscreen_layer_placement() ==
-                                    zelda3::SubscreenLayerPlacement::kAuto
-                           ? entry->profile.is_backdrop_only()
-                           : map->effective_subscreen_is_background();
+    const bool below = overworld_.SubscreenBinding(host).background;
     host_preview_ = below ? 2 : 1;
   }
 }
@@ -130,6 +123,9 @@ void OverworldEditor::ResetMinish() {
   overlays_.reset();
   if (bg_host_bitmap_.is_active())
     gfx::Arena::Get().RetireBitmap(bg_host_bitmap_);
+  if (bg_light_bitmap_.is_active())
+    gfx::Arena::Get().RetireBitmap(bg_light_bitmap_);
+  bg_light_tiles_.reset();
   minish_.reset();
   minish_copy_error_.clear();
   minish_atlas_look_.reset();
@@ -203,42 +199,89 @@ absl::StatusOr<zelda3::OverworldMap> OverworldEditor::ResolveMinishLook(
 
 absl::Status OverworldEditor::RefreshMinishAtlas() {
   if (bg_active_) {
-    RETURN_IF_ERROR(overworld_.EnsureMapBuilt(bg_host_));
-    const auto* host = overworld_.overworld_map(bg_host_);
-    if (host && host->SourceSheetsChanged()) {
-      bg_atlas_host_ = -1;
-      if (map_refresh_) {
-        map_refresh_->ForceRefreshGraphics(bg_host_);
-        // The explicitly chosen BG host can be in a different world.
-        map_refresh_->RefreshChildMapOnDemand(bg_host_);
-        host = overworld_.overworld_map(bg_host_);
+    auto refresh = [this](int id) -> absl::Status {
+      RETURN_IF_ERROR(overworld_.EnsureMapBuilt(id));
+      const auto* map = overworld_.overworld_map(id);
+      if (map && map->SourceSheetsChanged() && map_refresh_) {
+        bg_atlas_host_ = -1;
+        map_refresh_->ForceRefreshGraphics(id);
+        // The selected host and its resident sheet provider can be in
+        // different worlds. Do not navigate away to refresh either.
+        map_refresh_->RefreshChildMapOnDemand(id);
+        map = overworld_.overworld_map(id);
       }
-      if (!host || host->SourceSheetsChanged())
+      if (!map || map->SourceSheetsChanged())
         return absl::FailedPreconditionError(
-            "Refresh the host graphics before editing this BG.");
-    }
-    if (bg_atlas_host_ == bg_host_ && minish_atlas_.is_active() &&
-        bg_host_bitmap_.is_active())
+            "Refresh the BG graphics before editing.");
       return absl::OkStatus();
-    if (!host || host->bitmap_data().size() != 512 * 512 ||
-        host->current_tile16_blockset().size() != 128 * 8192)
-      return absl::FailedPreconditionError("BG host graphics unavailable");
-    auto palette = host->current_palette();
-    for (size_t i = 0; i < palette.size(); ++i)
-      if (zelda3::IsOverworldBackdropPixel(i))
-        palette[i].set_transparent(true);
-    auto upload = [&](gfx::Bitmap& image, int w, int h,
-                      std::vector<uint8_t> data) {
-      auto& arena = gfx::Arena::Get();
-      if (image.is_active())
-        arena.RetireBitmap(image);
-      image.Create(w, h, 8, std::move(data));
-      image.SetPalette(palette);
-      arena.QueueTextureCommand(gfx::Arena::TextureCommandType::CREATE, &image);
     };
-    upload(minish_atlas_, 128, 8192, host->current_tile16_blockset());
-    upload(bg_host_bitmap_, 512, 512, host->bitmap_data());
-    bg_atlas_host_ = bg_host_;
+    RETURN_IF_ERROR(refresh(bg_host_));
+    auto binding = overworld_.SubscreenBinding(bg_host_);
+    // A layout without a host uses its physical page as a palette fallback.
+    // That page may itself have an unrelated overlay.
+    if (overlays_->Canonical(int(binding.overlay_id) - 0x90) !=
+        overlays_->index())
+      binding = {};
+    const int source_id =
+        binding.graphics_source < 0 ? bg_host_ : binding.graphics_source;
+    if (source_id != bg_host_)
+      RETURN_IF_ERROR(refresh(source_id));
+    const auto* host = overworld_.overworld_map(bg_host_);
+    const auto* source = overworld_.overworld_map(source_id);
+    if (!host || !source || host->bitmap_data().size() != 512 * 512 ||
+        source->current_tile16_blockset().size() != 128 * 8192)
+      return absl::FailedPreconditionError("BG host graphics unavailable");
+    auto& arena = gfx::Arena::Get();
+    if (bg_atlas_host_ != bg_host_ || bg_atlas_source_ != source_id ||
+        bg_source_serial_ != source->bitmap_serial() ||
+        bg_host_serial_ != host->bitmap_serial() ||
+        !minish_atlas_.is_active() || !bg_host_bitmap_.is_active()) {
+      auto upload = [&](gfx::Bitmap& image, int w, int h,
+                        std::vector<uint8_t> data, gfx::SnesPalette palette) {
+        for (size_t i = 0; i < palette.size(); ++i)
+          if (zelda3::IsOverworldBackdropPixel(i))
+            palette[i].set_transparent(true);
+        if (image.is_active())
+          arena.RetireBitmap(image);
+        image.Create(w, h, 8, std::move(data));
+        image.SetPalette(palette);
+        arena.QueueTextureCommand(gfx::Arena::TextureCommandType::CREATE,
+                                  &image);
+      };
+      upload(minish_atlas_, 128, 8192, source->current_tile16_blockset(),
+             source->current_palette());
+      upload(bg_host_bitmap_, 512, 512, host->bitmap_data(),
+             host->current_palette());
+      bg_atlas_host_ = bg_host_;
+      bg_atlas_source_ = source_id;
+      bg_host_serial_ = host->bitmap_serial();
+      bg_source_serial_ = source->bitmap_serial();
+      bg_light_tiles_.reset();
+    }
+    if (!binding.additive || host_preview_ != 1) {
+      bg_light_tiles_.reset();
+    } else if (overlays_->page() &&
+               bg_light_tiles_ != overlays_->page()->tiles) {
+      // Composite the unsaved layout with the same resident sources and
+      // saturated color math as the ordinary map and exported PNG.
+      const auto& tiles = overlays_->page()->tiles;
+      zelda3::OverworldBlockset grid(32, std::vector<uint16_t>(32));
+      for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x)
+          grid[x][y] = tiles[y * 32 + x];
+      RETURN_IF_ERROR(
+          source->BuildSubscreenOverlayLayer(grid, 0, false, &binding.pixels));
+      auto pixels = binding.AdditivePixels(*host, *source);
+      if (!bg_light_bitmap_.is_active())
+        bg_light_bitmap_.Create(512, 512, 32, pixels);
+      else
+        bg_light_bitmap_.set_data(pixels);
+      arena.QueueTextureCommand(bg_light_bitmap_.texture()
+                                    ? gfx::Arena::TextureCommandType::UPDATE
+                                    : gfx::Arena::TextureCommandType::CREATE,
+                                &bg_light_bitmap_);
+      bg_light_tiles_ = tiles;
+    }
     return absl::OkStatus();
   }
   if (!MinishActive() || !minish_ || !minish_->page())
@@ -520,16 +563,19 @@ void OverworldEditor::DrawMinishCanvas() {
   auto rt = gui::BeginCanvas(minish_canvas_, opts);
   const ImVec2 origin(rt.canvas_p0.x + rt.scrolling.x,
                       rt.canvas_p0.y + rt.scrolling.y);
-  auto draw_host = [&] {
-    auto& bitmap = bg_host_bitmap_;
+  auto draw_layer = [&](gfx::Bitmap& bitmap) {
     if (bitmap.is_active() && bitmap.texture())
       rt.draw_list->AddImage(
           (ImTextureID)(intptr_t)bitmap.texture(), origin,
           ImVec2(origin.x + 512 * rt.scale, origin.y + 512 * rt.scale),
           ImVec2(0, 0), ImVec2(1, 1), ImGui::GetColorU32(IM_COL32_WHITE, 1.f));
   };
-  if (bg_active_ && host_preview_ == 1)
-    draw_host();
+  const bool above = bg_active_ && host_preview_ == 1;
+  const bool lit = above && bg_light_tiles_.has_value();
+  if (above)
+    draw_layer(bg_host_bitmap_);
+  if (lit)
+    draw_layer(bg_light_bitmap_);
   const minish::TileView view{rt.draw_list,
                               (ImTextureID)(intptr_t)SurfaceAtlas().texture(),
                               static_cast<int>(SurfaceAtlas().height()),
@@ -538,7 +584,7 @@ void OverworldEditor::DrawMinishCanvas() {
                               rt.scale,
                               rt.hovered && !planning,
                               minish_grid_,
-                              bg_active_ && host_preview_ == 1 ? 0.65f : 1.f};
+                              lit ? 0.f : (above ? 0.5f : 1.f)};
   if (auto picked =
           minish::DrawTiles(d, view, minish_painting_, current_tile16_,
                             planning ? nullptr : selection_brush())) {
@@ -548,7 +594,7 @@ void OverworldEditor::DrawMinishCanvas() {
   if (planning && bound)
     DrawSurfacePlanCanvas(rt, plane);
   if (bg_active_ && host_preview_ == 2)
-    draw_host();
+    draw_layer(bg_host_bitmap_);
   gui::EndCanvas(minish_canvas_, rt, opts);
   ImGui::EndChild();
   ImGui::PopID();

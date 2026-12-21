@@ -1789,6 +1789,55 @@ void Overworld::SyncAreaProperties(int map_index) {
   map.InheritAreaProperties(overworld_maps_[parent]);
 }
 
+Overworld::SubscreenOverlayLayer Overworld::SubscreenBinding(
+    int map_index) const {
+  SubscreenOverlayLayer layer;
+  const auto* map = overworld_map(map_index);
+  if (!map)
+    return layer;
+  layer.overlay_id = map->render_subscreen_overlay();
+  const auto* header = oosv_header_ptr();
+  layer.background = ResolveSubscreenLayerIsBackground(
+      layer.overlay_id, map->subscreen_layer_placement(), header);
+  const auto* entry = header ? header->FindEntry(layer.overlay_id) : nullptr;
+  if (!entry || !entry->populated || layer.background)
+    return layer;
+  layer.additive = header->profiles_active() && entry->profile.is_populated() &&
+                   entry->profile.cgadsub == 0x32;
+  if (descriptor_layout_.presence != rom::LyraLayoutPresence::kValid)
+    return layer;
+  // Resident Cove fog uses $80 characters and color. Lyra sunbeams reuse
+  // the $10 forest mask without changing the host's own graphics slots.
+  const bool cove = map_index == 0x81 || map_index == 0x82 ||
+                    map_index == 0x89 || map_index == 0x8A;
+  if (cove && map->parent() == 0x81 && layer.overlay_id == 0x97)
+    layer.graphics_source = 0x80;
+  else if (layer.overlay_id == 0x91 && map->parent() >= 0xA2 &&
+           map->parent() <= 0xA5)
+    layer.graphics_source = 0x10;
+  return layer;
+}
+
+std::vector<uint8_t> Overworld::SubscreenOverlayLayer::AdditivePixels(
+    const OverworldMap& host, const OverworldMap& source) const {
+  const auto& terrain = host.bitmap_data();
+  const auto& base = host.current_palette();
+  const auto& light = source.current_palette();
+  std::vector<uint8_t> rgba(pixels.size() * 4, 0);
+  for (size_t i = 0; i < pixels.size() && i < terrain.size(); ++i) {
+    const auto mask = pixels[i];
+    if (!mask || mask >= light.size() || terrain[i] >= base.size())
+      continue;
+    const auto a = base[terrain[i]].rgb();
+    const auto b = light[mask].rgb();
+    rgba[i * 4] = std::min(255, int(a.x) + int(b.x));
+    rgba[i * 4 + 1] = std::min(255, int(a.y) + int(b.y));
+    rgba[i * 4 + 2] = std::min(255, int(a.z) + int(b.z));
+    rgba[i * 4 + 3] = 255;
+  }
+  return rgba;
+}
+
 absl::StatusOr<Overworld::SubscreenOverlayLayer>
 Overworld::BuildSubscreenOverlayLayer(int map_index) {
   if (map_index < 0 || map_index >= materialized_map_count()) {
@@ -1800,8 +1849,7 @@ Overworld::BuildSubscreenOverlayLayer(int map_index) {
     oosv_inspected_ = true;
   }
   const auto& map = overworld_maps_[map_index];
-  SubscreenOverlayLayer layer;
-  layer.overlay_id = map.render_subscreen_overlay();
+  auto layer = SubscreenBinding(map_index);
 
   // OOSV v1 relocated overlay streams (Bank $5D:E000+): when present and
   // populated for this overlay ID, decode Map32 High/Low directly from OOSV
@@ -1825,11 +1873,13 @@ Overworld::BuildSubscreenOverlayLayer(int map_index) {
         }
       }
       layer.overlay_screen = static_cast<int>(layer.overlay_id);
-      layer.background = ResolveSubscreenLayerIsBackground(
-          layer.overlay_id, map.subscreen_layer_placement(), oosv_header_ptr());
-      RETURN_IF_ERROR(
-          map.BuildSubscreenOverlayLayer(overlay_blockset, /*overlay_screen=*/0,
-                                         layer.background, &layer.pixels));
+      if (layer.graphics_source >= 0)
+        RETURN_IF_ERROR(EnsureMapBuilt(layer.graphics_source));
+      const auto& source = layer.graphics_source < 0
+                               ? map
+                               : overworld_maps_[layer.graphics_source];
+      RETURN_IF_ERROR(source.BuildSubscreenOverlayLayer(
+          overlay_blockset, 0, layer.background, &layer.pixels));
       return layer;
     }
   }
@@ -3331,7 +3381,8 @@ absl::Status Overworld::SaveNativeTerrain() {
     OverworldTile32StableBaseline baseline{loaded_tile32_definitions_,
                                            loaded_tile32_pages_, pins};
     const OverworldTile32StableBaseline* baseline_ptr =
-        loaded_tile32_definitions_.empty() && pins.empty() ? nullptr : &baseline;
+        loaded_tile32_definitions_.empty() && pins.empty() ? nullptr
+                                                           : &baseline;
     ASSIGN_OR_RETURN(auto packing,
                      PlanOverworldTile32Packing(map_tiles_, layout.capacity,
                                                 17728, nullptr, baseline_ptr));

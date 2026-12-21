@@ -1139,6 +1139,11 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   int bg_host_ = -1;
   int bg_atlas_host_ = -1;
   gfx::Bitmap bg_host_bitmap_;
+  gfx::Bitmap bg_light_bitmap_;
+  uint64_t bg_host_serial_ = 0;
+  uint64_t bg_source_serial_ = 0;
+  int bg_atlas_source_ = -1;
+  std::optional<std::array<uint16_t, 32 * 32>> bg_light_tiles_;
   void ChooseOverlayHost(int preferred);
   std::unique_ptr<MinishTerrain> overlays_;
   MinishTerrain* Surface() {

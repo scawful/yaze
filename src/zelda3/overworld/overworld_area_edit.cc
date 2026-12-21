@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <set>
+#include <utility>
 
 #include "absl/strings/str_format.h"
 #include "core/features.h"
@@ -162,6 +163,12 @@ absl::StatusOr<OverworldAreaSnapshot> Overworld::CaptureNativeAreaSnapshot()
   for (const auto& item : all_items_) {
     snapshot.items.push_back({item.room_map_id_, item.game_x_, item.game_y_});
   }
+  snapshot.exits.reserve(all_exits_.size());
+  for (const auto& e : all_exits_)
+    snapshot.exits.push_back({e.map_id_, e.map_pos_, e.y_scroll_, e.x_scroll_,
+                              e.y_camera_, e.x_camera_, e.game_x_, e.game_y_,
+                              e.room_id_, e.x_player_, e.y_player_, e.deleted_,
+                              e.authoring_placement_id});
   return snapshot;
 }
 
@@ -248,6 +255,18 @@ absl::Status Overworld::RestoreNativeAreaSnapshot(
             "A new live sprite prevents restoring this area snapshot");
     }
   }
+  if (!snapshot.exits.empty() && snapshot.exits.size() != all_exits_.size())
+    return absl::FailedPreconditionError(
+        "Exit row identity changed after area snapshot");
+  for (size_t row = 0; row < snapshot.exits.size(); ++row) {
+    const auto& value = snapshot.exits[row];
+    const auto& e = all_exits_[row];
+    if (e.room_id_ != value.room || e.x_player_ != value.player_x ||
+        e.y_player_ != value.player_y || e.deleted_ != value.deleted ||
+        e.authoring_placement_id != value.placement)
+      return absl::FailedPreconditionError(
+          "Exit changed after area snapshot. Restore its placement first.");
+  }
   // No allocation, reader or file is mutated here. All checks precede the
   // synchronous model change, so a refused Undo leaves the current edit intact.
   native_area_profiles_ = snapshot.profiles;
@@ -288,6 +307,20 @@ absl::Status Overworld::RestoreNativeAreaSnapshot(
     all_items_[row].map_id_ = value.owner;
     all_items_[row].game_x_ = value.x;
     all_items_[row].game_y_ = value.y;
+  }
+  if (!snapshot.exits.empty()) {
+    for (size_t row = 0; row < all_exits_.size(); ++row) {
+      const auto& v = snapshot.exits[row];
+      auto& e = all_exits_[row];
+      e.map_id_ = v.map_id;
+      e.map_pos_ = v.map_pos;
+      e.y_scroll_ = v.y_scroll;
+      e.x_scroll_ = v.x_scroll;
+      e.y_camera_ = v.y_camera;
+      e.x_camera_ = v.x_camera;
+      e.game_x_ = v.game_x;
+      e.game_y_ = v.game_y;
+    }
   }
   ApplyNativeAreaProfiles();
   rom_->set_dirty(true);
@@ -331,17 +364,82 @@ absl::Status Overworld::ConfigureNativeMultiAreaMap(int parent,
   auto touches = [&](int map) {
     return map >= 0 && map < static_cast<int>(affected.size()) && affected[map];
   };
-  // Those domains have no native geometry-coupled writer yet. Keep their
-  // authored rows intact and report the precise dependency before mutation.
-  for (const auto* list : {&all_entrances_, &all_holes_})
-    for (const auto& e : *list)
-      if (!e.deleted && touches(e.map_id_))
-        return absl::FailedPreconditionError(
-            "Area resize needs entrance/hole migration first");
-  for (const auto& e : all_exits_)
-    if (!e.deleted_ && touches(e.map_id_))
+  // Holes have no native geometry-coupled writer. Entrances and return exits
+  // are migrated only for pure grouping: every touched map was a lone small
+  // root and the new area is a Wide/Tall pair. Anything else (splits, regroups,
+  // Large) keeps the precise refusal before any mutation.
+  bool pure_grouping =
+      size == AreaSizeEnum::WideArea || size == AreaSizeEnum::TallArea;
+  for (size_t i = 0; i < before.size(); ++i)
+    if (affected[i] && (before[i].parent != static_cast<int>(i) ||
+                        before[i].size != AreaSizeEnum::SmallArea))
+      pure_grouping = false;
+  for (const auto& e : all_holes_)
+    if (!e.deleted && touches(e.map_id_))
+      return absl::FailedPreconditionError(
+          "Area resize needs entrance/hole migration first");
+  std::vector<size_t> exit_rows;
+  for (const auto& e : all_entrances_) {
+    if (e.deleted || !touches(e.map_id_))
+      continue;
+    if (!pure_grouping)
+      return absl::FailedPreconditionError(
+          "Area resize needs entrance/hole migration first");
+    // Entrances are keyed by physical page, which grouping never changes.
+    // Refuse rows whose page, world position or packed map_pos disagree.
+    const int page = e.y_ / 512 * 8 + e.x_ / 512 + e.map_id_ / 64 * 64;
+    const int lx = (e.x_ - e.map_id_ % 8 * 512) / 16;
+    const int ly = (e.y_ - e.map_id_ % 64 / 8 * 512) / 16;
+    if (e.is_hole_ || e.x_ < 0 || e.y_ < 0 || page != e.map_id_ || lx < 0 ||
+        lx > 31 || ly < 0 || ly > 31 ||
+        e.map_pos_ != static_cast<uint16_t>(((ly << 6) | lx) << 1))
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Entrance on map $%02X is not page-keyed; cannot group safely",
+          e.map_id_));
+  }
+  for (size_t row = 0; row < all_exits_.size(); ++row) {
+    const auto& e = all_exits_[row];
+    if (e.deleted_ || !touches(e.map_id_))
+      continue;
+    if (!pure_grouping)
       return absl::FailedPreconditionError(
           "Area resize needs return-exit migration first");
+    exit_rows.push_back(row);
+  }
+  if (!exit_rows.empty() &&
+      (!core::FeatureFlags::get().overworld.kSaveOverworldExits ||
+       !core::FeatureFlags::get().overworld.kSaveOverworldEntrances))
+    return absl::FailedPreconditionError(
+        "Enable entrance and exit saving before grouping areas with exits");
+  // Return exits: owner becomes the new parent; scroll/camera/VRAM are the
+  // automatic derivation from the unchanged player position. Only exits whose
+  // stored values already equal the old-geometry derivation are migrated, so a
+  // hand-authored camera is refused rather than silently replaced.
+  std::vector<std::pair<size_t, int>> exit_owner;
+  for (size_t row : exit_rows) {
+    OverworldExit probe = all_exits_[row];
+    const int old_owner = probe.map_id_;
+    probe.x_ = probe.x_player_;
+    probe.y_ = probe.y_player_;
+    probe.is_automatic_ = true;
+    probe.UpdateMapProperties(static_cast<uint16_t>(old_owner), this);
+    const auto& cur = all_exits_[row];
+    if (probe.x_scroll_ != cur.x_scroll_ || probe.y_scroll_ != cur.y_scroll_ ||
+        probe.x_camera_ != cur.x_camera_ || probe.y_camera_ != cur.y_camera_ ||
+        probe.map_pos_ != cur.map_pos_)
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Exit row %zu has a custom scroll/camera; preserve it manually "
+          "before grouping",
+          row));
+    const int px =
+        cur.x_player_ / 512 + cur.y_player_ / 512 * 8 + old_owner / 64 * 64;
+    if (px >= materialized_map_count() || before[px].parent != px ||
+        !affected[px])
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Exit row %zu player lies outside the grouped pages", row));
+    const int new_owner = after.geometry[px].parent;
+    exit_owner.emplace_back(row, new_owner);
+  }
   if (!core::FeatureFlags::get().overworld.kSaveOverworldItems) {
     auto item_on_touched_area = [&](int map_id, int x, int y) {
       if (touches(map_id))
@@ -498,7 +596,28 @@ absl::Status Overworld::ConfigureNativeMultiAreaMap(int parent,
       }
     }
   }
-  return RestoreNativeAreaSnapshot(after);
+  RETURN_IF_ERROR(RestoreNativeAreaSnapshot(after));
+  // Geometry is now live, so the exit derivation sees the grouped area size.
+  // Player coordinates are untouched; owner, scroll, camera and VRAM follow.
+  for (const auto& [row, owner] : exit_owner) {
+    auto& e = all_exits_[row];
+    // Derive the new camera on a copy. Preserve drag coordinates, player
+    // position and the author's automatic/manual setting in both histories.
+    auto derived = e;
+    derived.x_ = e.x_player_;
+    derived.y_ = e.y_player_;
+    derived.is_automatic_ = true;
+    derived.UpdateMapProperties(static_cast<uint16_t>(owner), this);
+    e.map_id_ = derived.map_id_;
+    e.map_pos_ = derived.map_pos_;
+    e.game_x_ = derived.game_x_;
+    e.game_y_ = derived.game_y_;
+    e.x_scroll_ = derived.x_scroll_;
+    e.y_scroll_ = derived.y_scroll_;
+    e.x_camera_ = derived.x_camera_;
+    e.y_camera_ = derived.y_camera_;
+  }
+  return absl::OkStatus();
 }
 
 absl::StatusOr<std::vector<rom::NativeOverworldPropertyEdit>>

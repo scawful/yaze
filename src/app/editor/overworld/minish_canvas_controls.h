@@ -127,10 +127,11 @@ inline std::optional<int> DrawTiles(MinishTerrain& d, const TileView& view,
   const auto& brush = selection ? *selection : single;
   if (painting)
     d.Drag(hover ? x : -1, hover ? y : -1, brush);
-  for (int j = 0; j < 32; ++j)
-    for (int i = 0; i < 32; ++i)
-      tile(i, j, d.page()->tiles[j * 32 + i],
-           ImGui::GetColorU32(IM_COL32_WHITE, view.opacity));
+  if (view.opacity > 0.f)
+    for (int j = 0; j < 32; ++j)
+      for (int i = 0; i < 32; ++i)
+        tile(i, j, d.page()->tiles[j * 32 + i],
+             ImGui::GetColorU32(IM_COL32_WHITE, view.opacity));
   if (view.grid) {
     const auto line = ImGui::GetColorU32(ImGuiCol_Border);
     for (int i = 0; i <= 32; ++i) {

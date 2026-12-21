@@ -10,7 +10,7 @@ namespace yaze::cli {
  *
  * Reports proposed vs current footprint, foreign-parent refusals, and
  * graphics/palette/animation mismatches. Contact labels are echoed as design
- * labels only (not collision proof). Never writes grouping.
+ * labels only (not collision proof). Read-only unless --out names a NEW copy (never the source ROM).
  */
 class OverworldGroupingPreflightCommandHandler
     : public resources::CommandHandler {
@@ -22,7 +22,8 @@ class OverworldGroupingPreflightCommandHandler
   std::string GetUsage() const override {
     return "overworld-grouping-preflight --rom <path> --parent <hex> "
            "--size <large|wide|tall> --members <hex,hex,...> "
-           "[--contact <id:label>]... [--project <file.yaze>] "
+           "[--contact <id:label>]... [--out <new-copy.sfc>] [--project "
+           "<file.yaze>] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] [--format "
            "json|text]";
   }

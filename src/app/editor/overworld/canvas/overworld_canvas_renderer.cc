@@ -1864,7 +1864,8 @@ void OverworldCanvasRenderer::DrawMapWithAreaLayersOnCanvas(
   // 4. Foreground Subscreen Layer (semi-transparent over terrain and events).
   if (editor_->show_fg_subscreen_layer_ && layer && !layer->background &&
       layer->bitmap.is_active() && layer->bitmap.texture()) {
-    canvas.DrawBitmap(layer->bitmap, offset, scale, 128);
+    canvas.DrawBitmap(layer->bitmap, offset, scale,
+                      layer->bitmap.depth() == 32 ? 255 : 128);
   }
 }
 
@@ -2029,9 +2030,10 @@ OverworldCanvasRenderer::EnsureOverlayLayer(int map_index) {
     return nullptr;
   }
   const uint16_t overlay_id = map->render_subscreen_overlay();
-  const bool want_background = zelda3::ResolveSubscreenLayerIsBackground(
-      overlay_id, map->subscreen_layer_placement(),
-      editor_->overworld_.oosv_header_ptr());
+  const auto binding = editor_->overworld_.SubscreenBinding(map_index);
+  const bool want_background = binding.background;
+  const auto* supplier =
+      editor_->overworld_.overworld_map(binding.graphics_source);
   const auto* header = editor_->overworld_.oosv_header_ptr();
   const int screen = zelda3::SubscreenOverlayScreen(overlay_id, header);
   const bool has_overlay =
@@ -2041,8 +2043,12 @@ OverworldCanvasRenderer::EnsureOverlayLayer(int map_index) {
   auto it = overlay_layers_.find(map_index);
   const bool missing =
       it == overlay_layers_.end() || it->second.has_overlay != has_overlay ||
-      (has_overlay && (it->second.overlay_id != overlay_id ||
-                       it->second.background != want_background));
+      (has_overlay &&
+       (it->second.overlay_id != overlay_id ||
+        it->second.background != want_background ||
+        it->second.graphics_source != binding.graphics_source ||
+        it->second.additive != binding.additive ||
+        (supplier && it->second.source_serial != supplier->bitmap_serial())));
   const bool stale = !missing && map->is_built() &&
                      it->second.bitmap_serial != map->bitmap_serial();
   if (missing || stale) {
@@ -2060,13 +2066,27 @@ OverworldCanvasRenderer::EnsureOverlayLayer(int map_index) {
       entry.bitmap_serial = map->bitmap_serial();
       entry.overlay_id = layer->overlay_id;
       entry.background = layer->background;
-      if (!entry.bitmap.is_active()) {
-        entry.bitmap.Create(kOverworldMapSize, kOverworldMapSize, 8,
-                            layer->pixels);
-      } else {
-        entry.bitmap.set_data(layer->pixels);
-      }
-      entry.bitmap.SetPalette(map->current_palette());
+      const auto* source =
+          layer->graphics_source < 0
+              ? map
+              : editor_->overworld_.overworld_map(layer->graphics_source);
+      if (!source)
+        return nullptr;
+      entry.source_serial = source->bitmap_serial();
+      entry.graphics_source = layer->graphics_source;
+      entry.additive = layer->additive;
+      const int depth = layer->additive ? 32 : 8;
+      auto pixels = layer->additive ? layer->AdditivePixels(*map, *source)
+                                    : std::move(layer->pixels);
+      if (entry.bitmap.is_active() && entry.bitmap.depth() != depth)
+        gfx::Arena::Get().RetireBitmap(entry.bitmap);
+      if (!entry.bitmap.is_active() || entry.bitmap.depth() != depth)
+        entry.bitmap.Create(kOverworldMapSize, kOverworldMapSize, depth,
+                            pixels);
+      else
+        entry.bitmap.set_data(pixels);
+      if (depth == 8)
+        entry.bitmap.SetPalette(source->current_palette());
       gfx::Arena::Get().QueueTextureCommand(
           entry.bitmap.texture() ? gfx::Arena::TextureCommandType::UPDATE
                                  : gfx::Arena::TextureCommandType::CREATE,

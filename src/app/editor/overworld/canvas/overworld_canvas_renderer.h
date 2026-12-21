@@ -240,6 +240,9 @@ class OverworldCanvasRenderer {
   struct OverlayLayer {
     gfx::Bitmap bitmap;
     uint64_t bitmap_serial = 0;
+    int graphics_source = -1;
+    uint64_t source_serial = 0;
+    bool additive = false;
     uint16_t overlay_id = 0x00FF;
     bool background = false;
     bool has_overlay = false;

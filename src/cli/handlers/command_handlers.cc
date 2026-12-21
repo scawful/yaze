@@ -368,6 +368,7 @@ CreateCliCommandHandlers() {
       std::make_unique<OverworldPlanNativeImportCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16RemapCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16DefineCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldOverlayGridCommandHandler>());
   handlers.push_back(std::make_unique<OverworldWalkCommandHandler>());
   handlers.push_back(std::make_unique<OverworldOverlapCommandHandler>());
   handlers.push_back(std::make_unique<OverworldBoardCommandHandler>());

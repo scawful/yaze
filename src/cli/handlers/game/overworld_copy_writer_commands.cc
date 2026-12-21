@@ -1,5 +1,6 @@
 #include "cli/handlers/game/overworld_copy_writer_commands.h"
 
+#include "app/gfx/util/compression.h"
 #include "cli/handlers/game/overworld_tile16_refs.h"
 
 #include <algorithm>
@@ -882,6 +883,106 @@ OverworldTile16DefineCommandHandler::Describe() const {
        ""},
   };
   return descriptor;
+}
+
+absl::Status OverworldOverlayGridCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& p,
+    resources::OutputFormatter& result) {
+  RETURN_IF_ERROR(ValidateArgs(p));
+  if (!rom || !rom->is_loaded() || !p.HasLyraWriteAdmission())
+    return absl::FailedPreconditionError("Requires admitted native ROM");
+  int id = 0;
+  if (!util::ParseHexString(*p.GetString("overlay"), &id) || id < 0x90 ||
+      id > 0x9F)
+    return absl::InvalidArgumentError("Expected overlay 90-9F");
+  auto image = rom->vector();
+  constexpr size_t base = 0x2EE000, end = base + 0x7C0;
+  ASSIGN_OR_RETURN(auto header, zelda3::InspectOosvHeader(*rom));
+  if (!header || image.size() < end || image[base + 14] != 'Y' ||
+      image[base + 15] != 'A' || header->map32_high_ptrs_pc != base + 32 ||
+      header->map32_low_ptrs_pc != base + 80 || header->base_overlay_id != 0x90)
+    return absl::FailedPreconditionError("Requires Yaze-owned OOSV v1 storage");
+  auto* target = header->FindEntry(id);
+  if (!target || !std::any_of(header->entries.begin(), header->entries.end(),
+                              [&](const auto& e) {
+                                return e.populated && e.overlay_id != id &&
+                                       e.high_pc == target->high_pc &&
+                                       e.low_pc == target->low_pc;
+                              }))
+    return absl::FailedPreconditionError(
+        "Only a shared populated stream pair can be detached");
+  ASSIGN_OR_RETURN(auto grid, LoadDefsJson(*p.GetString("grid")));
+  if (grid.size() != 16)
+    return absl::InvalidArgumentError("Expected 16 rows");
+  Rom model(*rom);
+  model.AdoptExperimentalPageTile16(*rom);
+  zelda3::Overworld world(&model);
+  RETURN_IF_ERROR(world.Load(&model));
+  const auto count = world.tiles32_unique().size();
+  std::array<uint16_t, 256> cells{};
+  size_t i = 0;
+  for (const auto& row : grid) {
+    if (!row.is_array() || row.size() != 16)
+      return absl::InvalidArgumentError("Expected 16 columns");
+    for (const auto& value : row) {
+      int n = 0;
+      if (!value.is_string() ||
+          !util::ParseHexString(value.get<std::string>(), &n) || n < 0 ||
+          static_cast<size_t>(n) >= count)
+        return absl::InvalidArgumentError("Invalid Map32 hex ID");
+      cells[i++] = n;
+    }
+  }
+  size_t cursor = end;
+  while (cursor > base + 256 && !image[cursor - 1])
+    --cursor;
+  for (const auto& e : header->entries)
+    if (e.populated && (e.high_pc < base + 256 || e.low_pc < base + 256 ||
+                        e.high_pc >= cursor || e.low_pc >= cursor))
+      return absl::FailedPreconditionError("Stream outside authored pool");
+  const size_t start = cursor;
+  for (int plane = 0; plane < 2; ++plane) {
+    std::array<uint8_t, 256> raw{};
+    for (size_t k = 0; k < cells.size(); ++k)
+      raw[k] = plane ? cells[k] & 255 : cells[k] >> 8;
+    int size = 0;
+    auto packed = gfx::HyruleMagicCompress(raw.data(), 256, &size, 1);
+    if (packed.empty() || packed.size() + cursor > end || packed.back() != 255)
+      return absl::ResourceExhaustedError(
+          "Overlay exceeds free OOSV stream space");
+    const auto ptr = base + 32 + plane * 48 + 3 * (id - 0x90);
+    const uint32_t snes = 0x5DE000 + cursor - base;
+    for (int b = 0; b < 3; ++b)
+      image[ptr + b] = (snes >> (8 * b)) & 255;
+    std::copy(packed.begin(), packed.end(), image.begin() + cursor);
+    cursor += packed.size();
+  }
+  ASSIGN_OR_RETURN(auto next, zelda3::InspectOosvHeader(image));
+  if (!next)
+    return absl::DataLossError("Lost OOSV header");
+  for (const auto& e : header->entries) {
+    if (!e.populated)
+      continue;
+    const auto* after = next->FindEntry(e.overlay_id);
+    if (!after)
+      return absl::DataLossError("Lost OOSV entry");
+    ASSIGN_OR_RETURN(auto old, zelda3::DecodeOosvOverlayTile32(*rom, e));
+    ASSIGN_OR_RETURN(auto decoded,
+                     zelda3::DecodeOosvOverlayTile32(image, *after));
+    if (decoded != (e.overlay_id == id ? cells : old))
+      return absl::DataLossError("OOSV layout roundtrip failed");
+  }
+  result.AddField("stream_bytes", static_cast<int>(cursor - start));
+  result.AddField("remaining_bytes", static_cast<int>(end - cursor));
+  if (auto out = p.GetString("out")) {
+    ASSIGN_OR_RETURN(auto path, resources::ResolveStableArtifactPath(*out));
+    if (std::filesystem::exists(path) ||
+        std::filesystem::exists(path.string() + ".partial"))
+      return absl::AlreadyExistsError("Choose a new output path");
+    RETURN_IF_ERROR(WriteImageCopy(*rom, image, path, ContextFromRom(rom)));
+    result.AddField("output", path.string());
+  }
+  return absl::OkStatus();
 }
 
 absl::Status OverworldTile16DefineCommandHandler::ValidateArgs(

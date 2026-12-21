@@ -593,7 +593,16 @@ class Overworld {
     int overlay_screen = -1;      // -1: the area has no subscreen overlay
     bool background = false;      // drawn over backdrop pixels only
     std::vector<uint8_t> pixels;  // 512x512, 0 = transparent
+    int graphics_source = -1;     // -1 uses the host's palette
+    bool additive = false;
+    // Unlit pixels remain transparent. The same calculation feeds the canvas,
+    // the BG draft and native render exports.
+    std::vector<uint8_t> AdditivePixels(const OverworldMap& host,
+                                        const OverworldMap& source) const;
   };
+
+  // Resolve host assignments independently of any saved or provisional grid.
+  SubscreenOverlayLayer SubscreenBinding(int map_index) const;
 
   /**
    * @brief Build the subscreen overlay layer for a screen (builds the screen

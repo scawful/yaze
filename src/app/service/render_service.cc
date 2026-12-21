@@ -802,12 +802,22 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
       // this screen's graphics and palette, like the game's BG1.
       std::vector<uint8_t> overlay_pixels;
       bool overlay_is_background = false;
+      std::vector<uint8_t> light_pixels;
+      int overlay_source = screen;
       if (req.area_overlay) {
         ASSIGN_OR_RETURN(auto layer,
                          overworld.BuildSubscreenOverlayLayer(screen));
         if (layer.overlay_screen >= 0) {
-          overlay_pixels = std::move(layer.pixels);
           overlay_is_background = layer.background;
+          if (layer.graphics_source >= 0)
+            overlay_source = layer.graphics_source;
+          if (layer.additive) {
+            light_pixels =
+                layer.AdditivePixels(*overworld.overworld_map(screen),
+                                     *overworld.overworld_map(overlay_source));
+          } else {
+            overlay_pixels = std::move(layer.pixels);
+          }
           result.subscreen_overlay = layer.overlay_screen;
         }
       }
@@ -822,6 +832,8 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
       }
       const auto& pixels = map->bitmap_data();
       const auto& palette = map->current_palette();
+      const auto& overlay_palette =
+          overworld.overworld_map(overlay_source)->current_palette();
       if (!map->sprite_palette_warning().empty()) {
         result.warnings.push_back(absl::StrFormat(
             "Map 0x%02X: %s", screen, map->sprite_palette_warning()));
@@ -843,11 +855,16 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
           const uint8_t idx = pixels[y * kScreen + x];
           uint8_t r = 0, g = 0, b = 0;
           palette_rgb(palette, idx, r, g, b);
-          if (!overlay_pixels.empty()) {
+          const size_t lit = (y * kScreen + x) * 4;
+          if (lit + 3 < light_pixels.size() && light_pixels[lit + 3]) {
+            r = light_pixels[lit];
+            g = light_pixels[lit + 1];
+            b = light_pixels[lit + 2];
+          } else if (!overlay_pixels.empty()) {
             const uint8_t oidx = overlay_pixels[y * kScreen + x];
             if (oidx != 0) {
               uint8_t orr = 0, og = 0, ob = 0;
-              palette_rgb(palette, oidx, orr, og, ob);
+              palette_rgb(overlay_palette, oidx, orr, og, ob);
               if (overlay_is_background) {
                 // The layer only covers backdrop pixels.
                 r = orr;
