@@ -656,6 +656,12 @@ absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
         return oam.status();
       entry.oam_tiles_max = *oam;
     }
+    if (item.contains("world_gate") && !item["world_gate"].is_null()) {
+      auto wg = ParseByte(item["world_gate"], "sprites[].world_gate");
+      if (!wg.ok())
+        return wg.status();
+      entry.world_gate = *wg;
+    }
 
     if (item.contains("dynamic_vram") && item["dynamic_vram"].is_object()) {
       const auto& dyn = item["dynamic_vram"];
@@ -1088,6 +1094,11 @@ SpriteLoadEvaluation EvaluateSpriteLocationLoad(
   eval.resolved_name = entry->name;
   eval.oam_tiles_max = entry->oam_tiles_max;
   eval.palette_row = entry->palette_row;
+  eval.world_gate = entry->world_gate;
+  if (entry->world_gate.has_value() && ctx.saved_world.has_value() &&
+      *ctx.saved_world != *entry->world_gate) {
+    eval.world_gate_mismatch = true;
+  }
 
   if (entry->kind == SpriteRequirementKind::kPage0) {
     eval.status = SpriteLoadStatus::kExemptPage0;
@@ -1160,6 +1171,94 @@ SpriteLoadEvaluation EvaluateSpriteLocationLoad(
   eval.status = SpriteLoadStatus::kMissingSheet;
   eval.diagnostic_code = "SPR-GFX-001";
   return eval;
+}
+
+bool DynamicVramWritesSlot(const SpriteDynamicVramInfo& info, int slot) {
+  if (slot < 0 || slot > 3) {
+    return false;
+  }
+  const uint8_t target = static_cast<uint8_t>(slot);
+  return ContainsByte(info.vram_slots, target) ||
+         ContainsByte(info.full_slots, target);
+}
+
+bool SpriteUsesStaticSlot(const SpriteRequirementEntry* entry,
+                          const SpriteLoadEvaluation& eval, int slot) {
+  if (entry == nullptr || entry->kind != SpriteRequirementKind::kStaticSheet ||
+      slot < 0 || slot > 3) {
+    return false;
+  }
+  if (eval.status == SpriteLoadStatus::kExemptPage0 ||
+      eval.status == SpriteLoadStatus::kExemptDynamic ||
+      eval.status == SpriteLoadStatus::kExemptOverride ||
+      eval.status == SpriteLoadStatus::kUnmapped) {
+    return false;
+  }
+  if (eval.matched_slot >= 0) {
+    return eval.matched_slot == slot;
+  }
+  return (eval.expected_primary && eval.expected_primary->slot == slot) ||
+         (eval.expected_alt && eval.expected_alt->slot == slot);
+}
+
+std::vector<DynamicVramSlotConflict> FindDynamicVramSlotConflicts(
+    std::span<const uint8_t> sprite_ids, const SpriteLocationContext& ctx,
+    const SpriteRequirementsCatalog* catalog) {
+  std::vector<DynamicVramSlotConflict> conflicts;
+  if (catalog == nullptr || !catalog->is_project_catalog()) {
+    return conflicts;
+  }
+  std::vector<uint8_t> unique_ids(sprite_ids.begin(), sprite_ids.end());
+  std::sort(unique_ids.begin(), unique_ids.end());
+  unique_ids.erase(std::unique(unique_ids.begin(), unique_ids.end()),
+                   unique_ids.end());
+
+  std::vector<const SpriteRequirementEntry*> entries;
+  std::vector<SpriteLoadEvaluation> evals;
+  entries.reserve(unique_ids.size());
+  evals.reserve(unique_ids.size());
+  for (uint8_t id : unique_ids) {
+    entries.push_back(catalog->Find(id));
+    evals.push_back(EvaluateSpriteLocationLoad(id, ctx, catalog));
+  }
+
+  for (size_t i = 0; i < unique_ids.size(); ++i) {
+    const SpriteRequirementEntry* dyn_entry = entries[i];
+    if (dyn_entry == nullptr || !dyn_entry->dynamic_vram.has_value()) {
+      continue;
+    }
+    for (int slot = 0; slot < 4; ++slot) {
+      if (!DynamicVramWritesSlot(*dyn_entry->dynamic_vram, slot)) {
+        continue;
+      }
+      for (size_t j = 0; j < unique_ids.size(); ++j) {
+        if (i == j || !SpriteUsesStaticSlot(entries[j], evals[j], slot)) {
+          continue;
+        }
+        std::vector<uint8_t> allowed;
+        if (evals[j].expected_primary &&
+            evals[j].expected_primary->slot == slot) {
+          allowed.insert(allowed.end(),
+                         evals[j].expected_primary->allowed_sheets.begin(),
+                         evals[j].expected_primary->allowed_sheets.end());
+        }
+        if (evals[j].expected_alt && evals[j].expected_alt->slot == slot) {
+          allowed.insert(allowed.end(),
+                         evals[j].expected_alt->allowed_sheets.begin(),
+                         evals[j].expected_alt->allowed_sheets.end());
+        }
+        conflicts.push_back(DynamicVramSlotConflict{
+            .dynamic_sprite_id = unique_ids[i],
+            .dynamic_sprite_name = dyn_entry->name,
+            .static_sprite_id = unique_ids[j],
+            .static_sprite_name = evals[j].resolved_name,
+            .slot = static_cast<uint8_t>(slot),
+            .static_allowed_sheets = std::move(allowed),
+        });
+      }
+    }
+  }
+  return conflicts;
 }
 
 std::optional<uint8_t> fortress::VerifiedPairSlot(

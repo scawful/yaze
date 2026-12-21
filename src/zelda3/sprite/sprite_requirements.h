@@ -90,6 +90,9 @@ struct SpriteRequirementEntry {
   std::optional<int> oam_tiles_max;
   std::optional<SpriteDynamicVramInfo> dynamic_vram;
   std::vector<SpriteSpecificTiles> specific_tiles;
+  // Optional required world flag ($7EF3CA) for actor Prep to keep the sprite
+  // alive (e.g. 0x40 for Dark World / Eon Abyss). Absent/null means ungated.
+  std::optional<uint8_t> world_gate;
 };
 
 // Runtime ASM contracts parsed from a project's code_root (or safe Oracle
@@ -151,6 +154,8 @@ struct SpriteLocationContext {
   std::array<uint8_t, 4> effective_sheets = {0, 0, 0, 0};
   // True only when both load paths and the matching draw routine are present.
   bool spark_slot2_draw = false;
+  // Optional known world flag ($7EF3CA) for world-gated Prep checks.
+  std::optional<uint8_t> saved_world;
 };
 
 enum class SpriteLoadStatus : uint8_t {
@@ -173,6 +178,8 @@ struct SpriteLoadEvaluation {
   std::optional<int> oam_tiles_max;
   std::optional<uint8_t> palette_row;
   bool matched_override = false;
+  std::optional<uint8_t> world_gate;
+  bool world_gate_mismatch = false;
   std::string diagnostic_code;  // "SPR-GFX-001" / "SPR-GFX-002" when !ok()
   std::string note;
 
@@ -227,6 +234,31 @@ absl::StatusOr<SpriteLocationContext> BuildOverworldSpriteLocationContext(
 SpriteLoadEvaluation EvaluateSpriteLocationLoad(
     uint8_t sprite_id, const SpriteLocationContext& ctx,
     const SpriteRequirementsCatalog* catalog = nullptr);
+
+// True when `info` dynamically writes Page-1 VRAM `slot` (0..3) via
+// `vram_slots` or `full_slots`. Read-only `reads_slots` do not count as writes.
+bool DynamicVramWritesSlot(const SpriteDynamicVramInfo& info, int slot);
+
+// True when `entry` + `eval` consume `slot` (0..3) as a static Page-1 sheet
+// (uses `matched_slot` when satisfied; falls back to primary/alt when sheet is
+// missing or unresolved).
+bool SpriteUsesStaticSlot(const SpriteRequirementEntry* entry,
+                          const SpriteLoadEvaluation& eval, int slot);
+
+struct DynamicVramSlotConflict {
+  uint8_t dynamic_sprite_id = 0;
+  std::string dynamic_sprite_name;
+  uint8_t static_sprite_id = 0;
+  std::string static_sprite_name;
+  uint8_t slot = 0;
+  std::vector<uint8_t> static_allowed_sheets;
+};
+
+// Detects collisions where one actor's `dynamic_vram` writes (`vram_slots` /
+// `full_slots`) intersect a distinct peer's static Page-1 slot.
+std::vector<DynamicVramSlotConflict> FindDynamicVramSlotConflicts(
+    std::span<const uint8_t> sprite_ids, const SpriteLocationContext& ctx,
+    const SpriteRequirementsCatalog* catalog);
 
 }  // namespace yaze::zelda3
 

@@ -153,6 +153,16 @@ struct SpriteAuditPlacementIssue {
   std::string note;
 };
 
+struct SpriteWorldGateIssue {
+  int actor_index = 0;
+  uint8_t sprite_id = 0;
+  std::string sprite_name;
+  int x = 0;
+  int y = 0;
+  uint8_t required_world = 0;
+  uint8_t room_world = 0;
+};
+
 struct RoomSpriteLoadInput {
   int room_id = 0;
   int spriteset = 0;
@@ -163,6 +173,8 @@ struct RoomSpriteLoadInput {
   std::array<uint8_t, 8> sheets{};
   std::vector<int> sprite_ids;
   std::vector<EncounterSprite> sprite_placements;
+  std::optional<uint8_t> saved_world;
+  std::vector<uint8_t> reaching_worlds;
 };
 
 struct SpriteTypeLoad {
@@ -189,6 +201,10 @@ struct RoomSpriteLoadReport {
   std::vector<uint8_t> missing_sheets;
   std::vector<SpriteTypeLoad> types;
   std::vector<SpriteAuditPlacementIssue> placement_issues;
+  std::optional<uint8_t> saved_world;
+  std::vector<uint8_t> reaching_worlds;
+  std::vector<SpriteWorldGateIssue> world_gate_issues;
+  std::vector<zelda3::DynamicVramSlotConflict> dynamic_vram_conflicts;
 };
 
 struct SpriteLoadThresholds {

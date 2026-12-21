@@ -11,7 +11,9 @@
 #include "util/macro.h"
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
+#include "zelda3/dungeon/overworld_entrance_context.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_default_entrance.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
 #include "zelda3/sprite/sprite_sheet_slots.h"
 
@@ -227,7 +229,8 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
     const std::vector<uint8_t>& placements,
     const SpriteRequirementsCatalog* catalog, const Json* evidence,
     std::optional<uint8_t> header_spriteset,
-    std::optional<uint8_t> verified_pair_slot) {
+    std::optional<uint8_t> verified_pair_slot,
+    const RoomReachingWorlds* reaching_worlds) {
   auto context = original;
   if (request.room != context.context_id || request.id < 0 ||
       request.id > 255 ||
@@ -236,6 +239,16 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
     return absl::InvalidArgumentError(
         "Invalid room, sprite ID or expected sheet");
   ASSIGN_OR_RETURN(const auto world, FrameWorld(request, evidence));
+  std::optional<uint8_t> effective_world = world;
+  std::string world_source = world ? "explicit" : "unknown";
+  if (!effective_world && reaching_worlds != nullptr) {
+    if (auto inferred = reaching_worlds->unambiguous_world();
+        inferred.has_value()) {
+      effective_world = inferred;
+      world_source = "reaching_entrance";
+    }
+  }
+  context.saved_world = effective_world;
   if (verified_pair_slot && *verified_pair_slot != 2 &&
       *verified_pair_slot != 3)
     return absl::InvalidArgumentError("Unexpected packed graphics slot");
@@ -305,6 +318,10 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
       {"page0", Json::array({fixed[0], fixed[1], fixed[2], fixed[3]})},
       {"raw_page1", context.raw_sheets},
       {"saved_world", world ? Json(*world) : Json(nullptr)},
+      {"world_gate", eval.world_gate ? Json(*eval.world_gate) : Json(nullptr)},
+      {"world_gate_mismatch", eval.world_gate_mismatch},
+      {"world_gate_source",
+       eval.world_gate ? Json(world_source) : Json(nullptr)},
       {"world_dependent_load", verified_pair_slot.has_value()},
       {"compiled_spark_slot2_draw", context.spark_slot2_draw},
       {"page1", sheets},
@@ -313,7 +330,13 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
       {"pose_source", source},
       {"pieces", Json::array()},
       {"peers", Json::array()},
+      {"dynamic_vram_conflicts", Json::array()},
+      {"findings", Json::array()},
       {"writer_evidence", writers.empty() ? "unknown" : "supplied_per_tile"}};
+  if (reaching_worlds != nullptr) {
+    out["reaching_worlds"] = reaching_worlds->worlds;
+    out["reaching_entrances"] = reaching_worlds->entrance_ids;
+  }
   text = StrFormat(
       "Room $%03X | $%02X %s (%d placed) | header spriteset %s | "
       "effective_spr_gfx $%02X\nPage 1 slots 0-3: $%02X "
@@ -365,7 +388,31 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
   }
   if (writers.empty())
     text += "Runtime writers unknown. Sheets describe room load only.\n";
+  if (eval.world_gate_mismatch && effective_world.has_value()) {
+    const std::string message = StrFormat(
+        "Sprite $%02X %s requires world $%02X ($7EF3CA), room world is $%02X "
+        "(%s): never spawns in this world",
+        request.id, eval.resolved_name, *eval.world_gate, *effective_world,
+        world_source);
+    out["findings"].push_back({{"id", "world_gate_mismatch"},
+                               {"severity", "error"},
+                               {"message", message}});
+    text += "ERROR: " + message + "\n";
+  } else if (eval.world_gate.has_value() && !effective_world.has_value()) {
+    text += StrFormat(
+        "World gate $%02X ($7EF3CA); room world unknown (supply "
+        "--saved-world=0x00|0x40 to verify spawn)\n",
+        *eval.world_gate);
+  }
   std::set<int> slots;
+  if (catalog && entry && entry->dynamic_vram) {
+    for (int slot : entry->dynamic_vram->vram_slots)
+      slots.insert(slot);
+    for (int slot : entry->dynamic_vram->full_slots)
+      slots.insert(slot);
+    for (int slot : entry->dynamic_vram->reads_slots)
+      slots.insert(slot);
+  }
   if (catalog && eval.expected_primary) {
     const auto& rule = *eval.expected_primary;
     slots.insert(rule.slot);
@@ -506,6 +553,36 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
     text += StrFormat("Sheet evidence covers %d of %d pose cells.\n", compared,
                       total);
   // Actor requirements indicate potential sharing, never a DMA observation.
+  std::vector<uint8_t> scoped_placements = placements;
+  if (!std::ranges::contains(scoped_placements,
+                             static_cast<uint8_t>(request.id))) {
+    scoped_placements.push_back(static_cast<uint8_t>(request.id));
+  }
+  const auto all_conflicts =
+      FindDynamicVramSlotConflicts(scoped_placements, context, catalog);
+  for (const auto& conflict : all_conflicts) {
+    if (conflict.dynamic_sprite_id != request.id &&
+        conflict.static_sprite_id != request.id) {
+      continue;
+    }
+    const std::string message = StrFormat(
+        "Dynamic VRAM slot %d written by $%02X %s overlaps static slot %d "
+        "resident $%02X %s (%s)",
+        conflict.slot, conflict.dynamic_sprite_id, conflict.dynamic_sprite_name,
+        conflict.slot, conflict.static_sprite_id, conflict.static_sprite_name,
+        SheetList(conflict.static_allowed_sheets));
+    out["dynamic_vram_conflicts"].push_back(
+        {{"dynamic_sprite_id", conflict.dynamic_sprite_id},
+         {"dynamic_sprite_name", conflict.dynamic_sprite_name},
+         {"static_sprite_id", conflict.static_sprite_id},
+         {"static_sprite_name", conflict.static_sprite_name},
+         {"slot", conflict.slot},
+         {"static_allowed_sheets", conflict.static_allowed_sheets}});
+    out["findings"].push_back({{"id", "dynamic_vram_overlap"},
+                               {"severity", "warning"},
+                               {"message", message}});
+    text += "CONFLICT: " + message + "\n";
+  }
   std::map<int, int> counts;
   for (int id : placements)
     if (id != request.id)
@@ -524,16 +601,27 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
       auto allowed = catalog ? Expected(peer, slot) : std::vector<uint8_t>{};
       const bool dynamic =
           rule && rule->dynamic_vram && Claims(*rule->dynamic_vram, slot);
+      const bool subject_writes =
+          entry && entry->dynamic_vram &&
+          DynamicVramWritesSlot(*entry->dynamic_vram, slot);
+      const bool peer_writes = rule && rule->dynamic_vram &&
+                               DynamicVramWritesSlot(*rule->dynamic_vram, slot);
+      const bool dynamic_vram_conflict =
+          (subject_writes && SpriteUsesStaticSlot(rule, peer, slot)) ||
+          (peer_writes && SpriteUsesStaticSlot(entry, eval, slot));
       if (allowed.empty() && !dynamic)
         continue;
       known = true;
-      other["shared_slots"].push_back({{"slot", slot},
-                                       {"allowed_sheets", allowed},
-                                       {"dynamic_claim", dynamic},
-                                       {"matched", peer.matched_slot == slot}});
-      text += StrFormat(" %s slot %d (%s%s)",
+      other["shared_slots"].push_back(
+          {{"slot", slot},
+           {"allowed_sheets", allowed},
+           {"dynamic_claim", dynamic},
+           {"dynamic_vram_conflict", dynamic_vram_conflict},
+           {"matched", peer.matched_slot == slot}});
+      text += StrFormat(" %s slot %d (%s%s%s)",
                         peer.matched_slot == slot ? "shares" : "may use", slot,
-                        SheetList(allowed), dynamic ? ", dynamic claim" : "");
+                        SheetList(allowed), dynamic ? ", dynamic claim" : "",
+                        dynamic_vram_conflict ? ", dynamic VRAM conflict" : "");
     }
     if (!known)
       text += " no confirmed shared slot";
@@ -588,11 +676,22 @@ absl::StatusOr<FrameOwnershipReport> InspectSpriteFrame(
     pair_slot =
         fortress::VerifiedPairSlot(rom, request.room, context.effective_spr_gfx,
                                    context.raw_sheets, placements);
-  ASSIGN_OR_RETURN(auto report,
-                   AnalyzeSpriteFrame(request, context, placements,
-                                      catalog ? &*catalog : nullptr,
-                                      supplied ? &evidence : nullptr,
-                                      room.spriteset(), pair_slot));
+  RoomReachingWorlds reaching;
+  const RoomReachingWorlds* reaching_ptr = nullptr;
+  if (auto placement_maps = ReadEntrancePlacementMaps(rom);
+      placement_maps.ok()) {
+    const auto defaults = ComputeRoomDefaultEntrances(rom);
+    if (request.room >= 0 && request.room < static_cast<int>(defaults.size())) {
+      reaching =
+          ResolveRoomReachingWorlds(defaults[request.room], *placement_maps);
+      reaching_ptr = &reaching;
+    }
+  }
+  ASSIGN_OR_RETURN(auto report, AnalyzeSpriteFrame(
+                                    request, context, placements,
+                                    catalog ? &*catalog : nullptr,
+                                    supplied ? &evidence : nullptr,
+                                    room.spriteset(), pair_slot, reaching_ptr));
   report.data["rom_sha1"] = sha;
   if (supplied) {
     const bool matched = evidence.contains("rom_sha1");

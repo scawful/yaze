@@ -11,6 +11,7 @@
 #include "unique_temp_path.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "util/indexed_png.h"
+#include "zelda3/dungeon/room_default_entrance.h"
 #include "zelda3/sprite/sprite_frame_ownership.h"
 
 namespace yaze::cli::handlers {
@@ -672,6 +673,148 @@ TEST(SpriteFrameOwnershipTest, ExportsActualFortressPackAndOffsetDonor) {
     EXPECT_FALSE(std::filesystem::exists(png));
     byte ^= 1;
   }
+}
+
+constexpr auto kAbyssRules = R"({
+  "schema":"oracle.sprite_requirements.v1",
+  "sprites":[
+    {"id":"0x47","name":"TorchFreezeSlug","kind":"dynamic_vram",
+     "world_gate":"0x40","dynamic_vram":{"reads_slots":[],"vram_slots":[1]}},
+    {"id":"0x49","name":"Caromadillo","kind":"dynamic_vram",
+     "world_gate":"0x40","dynamic_vram":{"reads_slots":[],"vram_slots":[1]}},
+    {"id":"0x4C","name":"Geldman","kind":"static_sheet","slot":2,
+     "allowed_sheets":["0x85"]},
+    {"id":"0x4F","name":"Popo2","kind":"static_sheet","slot":1,
+     "allowed_sheets":["0x93","0x9F"]},
+    {"id":"0x8F","name":"Blob","kind":"static_sheet","slot":1,
+     "allowed_sheets":["0x80","0x91","0x93","0x9F"]},
+    {"id":"0x91","name":"StalfosKnight","kind":"static_sheet","slot":1,
+     "allowed_sheets":["0x93"]},
+    {"id":"0x99","name":"UngatedActor","kind":"static_sheet","slot":2,
+     "allowed_sheets":["0x85"]}
+  ]})";
+
+TEST(SpriteFrameOwnershipTest, WorldGateMismatchMatchAndAbsentControls) {
+  const auto rules = LoadSpriteRequirementsFromJson(kAbyssRules);
+  ASSERT_TRUE(rules.ok()) << rules.status();
+
+  SpriteLocationContext context;
+  context.context_id = 0x034;
+  context.effective_spr_gfx = 0x41;
+  context.effective_sheets = {0x92, 0x93, 0x85, 0xC5};
+
+  // (1) Explicit Light World vs $49 world_gate 0x40 -> finding emitted.
+  const auto lw_explicit =
+      AnalyzeSpriteFrame({.room = 0x034, .id = 0x49, .saved_world = 0x00},
+                         context, {0x49}, &*rules);
+  ASSERT_TRUE(lw_explicit.ok()) << lw_explicit.status();
+  EXPECT_EQ(lw_explicit->data["load_status"], "dynamic");
+  EXPECT_EQ(lw_explicit->data["world_gate"], 0x40);
+  EXPECT_EQ(lw_explicit->data["world_gate_mismatch"], true);
+  EXPECT_EQ(lw_explicit->data["world_gate_source"], "explicit");
+  ASSERT_EQ(lw_explicit->data["findings"].size(), 1u);
+  EXPECT_EQ(lw_explicit->data["findings"][0]["id"], "world_gate_mismatch");
+  EXPECT_NE(lw_explicit->text.find("never spawns in this world"),
+            std::string::npos);
+
+  // Reaching-entrance Light World (entrance $25 on map $1E) with omitted
+  // --saved-world still detects mismatch while keeping saved_world null.
+  RoomDefaultEntrance lw_entry;
+  lw_entry.entrance_id = 0x25;
+  lw_entry.source = RoomEntranceSource::kDirect;
+  const RoomReachingWorlds lw_reach =
+      ResolveRoomReachingWorlds(lw_entry, {{0x25, {0x1E}}});
+  ASSERT_EQ(lw_reach.unambiguous_world(), 0x00);
+  const auto lw_inferred =
+      AnalyzeSpriteFrame({.room = 0x034, .id = 0x49}, context, {0x49}, &*rules,
+                         nullptr, std::nullopt, std::nullopt, &lw_reach);
+  ASSERT_TRUE(lw_inferred.ok()) << lw_inferred.status();
+  EXPECT_TRUE(lw_inferred->data["saved_world"].is_null());
+  EXPECT_EQ(lw_inferred->data["world_gate_mismatch"], true);
+  EXPECT_EQ(lw_inferred->data["world_gate_source"], "reaching_entrance");
+  EXPECT_EQ(lw_inferred->data["reaching_worlds"], Json::array({0x00}));
+
+  // (2a) Dark World / Abyss match control -> no mismatch finding.
+  const auto dw_match =
+      AnalyzeSpriteFrame({.room = 0x034, .id = 0x49, .saved_world = 0x40},
+                         context, {0x49}, &*rules);
+  ASSERT_TRUE(dw_match.ok()) << dw_match.status();
+  EXPECT_EQ(dw_match->data["world_gate"], 0x40);
+  EXPECT_EQ(dw_match->data["world_gate_mismatch"], false);
+  EXPECT_TRUE(dw_match->data["findings"].empty());
+
+  // (2b) Absent world_gate control -> null gate, no mismatch finding.
+  const auto ungated =
+      AnalyzeSpriteFrame({.room = 0x034, .id = 0x99, .saved_world = 0x00},
+                         context, {0x99}, &*rules);
+  ASSERT_TRUE(ungated.ok()) << ungated.status();
+  EXPECT_TRUE(ungated->data["world_gate"].is_null());
+  EXPECT_EQ(ungated->data["world_gate_mismatch"], false);
+  EXPECT_TRUE(ungated->data["findings"].empty());
+
+  // Ambiguous (both LW + DW) and special-map (>= 0x80) entrances do not
+  // fabricate a world gate mismatch.
+  const RoomReachingWorlds both =
+      ResolveRoomReachingWorlds(lw_entry, {{0x25, {0x1E, 0x46}}});
+  EXPECT_FALSE(both.unambiguous_world().has_value());
+  const auto both_res =
+      AnalyzeSpriteFrame({.room = 0x034, .id = 0x49}, context, {0x49}, &*rules,
+                         nullptr, std::nullopt, std::nullopt, &both);
+  ASSERT_TRUE(both_res.ok());
+  EXPECT_EQ(both_res->data["world_gate_mismatch"], false);
+  EXPECT_TRUE(both_res->data["findings"].empty());
+}
+
+TEST(SpriteFrameOwnershipTest, DynamicSlot1OverlapsStaticSlot1Peers) {
+  const auto rules = LoadSpriteRequirementsFromJson(kAbyssRules);
+  ASSERT_TRUE(rules.ok()) << rules.status();
+
+  SpriteLocationContext context;
+  context.context_id = 0x014;
+  context.effective_spr_gfx = 0x66;
+  context.effective_sheets = {0x92, 0x93, 0x85, 0xC5};
+
+  // (3) Unplaced $47 evaluated against room $014 holding $91, $8F, $4F on slot
+  // 1 and $4C on slot 2 -> flags all three slot-1 peers, ignores slot-2 peer.
+  const auto report =
+      AnalyzeSpriteFrame({.room = 0x014, .id = 0x47, .saved_world = 0x40},
+                         context, {0x91, 0x8F, 0x4F, 0x4C}, &*rules);
+  ASSERT_TRUE(report.ok()) << report.status();
+  EXPECT_EQ(report->data["placements"], 0);
+  EXPECT_EQ(report->data["world_gate_mismatch"], false);
+  ASSERT_EQ(report->data["dynamic_vram_conflicts"].size(), 3u);
+  ASSERT_EQ(report->data["findings"].size(), 3u);
+  for (const auto& peer : report->data["peers"]) {
+    const int pid = peer["id"].get<int>();
+    if (pid == 0x4C) {
+      EXPECT_TRUE(peer["shared_slots"].empty());
+    } else {
+      ASSERT_EQ(peer["shared_slots"].size(), 1u);
+      EXPECT_EQ(peer["shared_slots"][0]["slot"], 1);
+      EXPECT_EQ(peer["shared_slots"][0]["dynamic_vram_conflict"], true);
+    }
+  }
+  EXPECT_NE(report->text.find("Dynamic VRAM slot 1 written by $47"),
+            std::string::npos);
+
+  // Reverse direction: inspecting static $91 beside dynamic $47 also flags.
+  const auto reverse =
+      AnalyzeSpriteFrame({.room = 0x014, .id = 0x91, .saved_world = 0x40},
+                         context, {0x91, 0x47}, &*rules);
+  ASSERT_TRUE(reverse.ok()) << reverse.status();
+  ASSERT_EQ(reverse->data["dynamic_vram_conflicts"].size(), 1u);
+  EXPECT_EQ(reverse->data["dynamic_vram_conflicts"][0]["dynamic_sprite_id"],
+            0x47);
+  EXPECT_EQ(reverse->data["dynamic_vram_conflicts"][0]["static_sprite_id"],
+            0x91);
+
+  // (4) Disjoint dynamic slot 1 vs static slot 2 control -> no conflict.
+  const auto disjoint =
+      AnalyzeSpriteFrame({.room = 0x014, .id = 0x47, .saved_world = 0x40},
+                         context, {0x4C}, &*rules);
+  ASSERT_TRUE(disjoint.ok()) << disjoint.status();
+  EXPECT_TRUE(disjoint->data["dynamic_vram_conflicts"].empty());
+  EXPECT_TRUE(disjoint->data["findings"].empty());
 }
 }  // namespace
 }  // namespace yaze::cli::handlers
