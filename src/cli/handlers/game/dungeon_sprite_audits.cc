@@ -400,9 +400,12 @@ absl::StatusOr<ResolvedRequirements> ResolveRequirementsCatalog(
     return ResolvedRequirements{std::move(catalog), "project_json", *req_arg};
   }
 
-  // 2. Explicit --project <path.yaze|.yazeproj>.
-  if (auto proj_arg = parser.GetString("project");
-      proj_arg.has_value() && !proj_arg->empty()) {
+  // 2. Explicit --project or --project-context <path.yaze|.yazeproj>.
+  auto proj_arg = parser.GetString("project");
+  if (!proj_arg.has_value() || proj_arg->empty()) {
+    proj_arg = parser.GetString("project-context");
+  }
+  if (proj_arg.has_value() && !proj_arg->empty()) {
     project::YazeProject project;
     RETURN_IF_ERROR(project.Open(*proj_arg));
     if (code_root.empty() && !project.code_folder.empty()) {
@@ -415,6 +418,10 @@ absl::StatusOr<ResolvedRequirements> ResolveRequirementsCatalog(
                            fs::path(req_path), code_root));
       return ResolvedRequirements{std::move(catalog), "project_json", req_path};
     }
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Project '%s' does not provide %s (pass --requirements <json> "
+        "explicitly)",
+        *proj_arg, zelda3::kProjectSpriteRequirementsPath));
   }
 
   // 3. Explicit --code-folder <dir>.

@@ -324,7 +324,8 @@ class DungeonSpriteLoadAuditCommandHandler : public resources::CommandHandler {
     return "Dungeon Sprite Load Audit";
   }
   std::string GetUsage() const override {
-    return "dungeon-sprite-load-audit [--room <hex>] [--project <path>] "
+    return "dungeon-sprite-load-audit [--room <hex>] "
+           "[--project|--project-context <path>] "
            "[--code-folder <dir>] [--requirements <json>] [--only-issues] "
            "[--slow-sprites <n>] [--slow-oam <n>] [--slow-cost <n>] "
            "[--format <json|text>]";
@@ -345,7 +346,8 @@ class OverworldSpriteLoadAuditCommandHandler
   }
   std::string GetUsage() const override {
     return "overworld-sprite-load-audit [--map <hex>] [--state <0|1|2>] "
-           "[--project <path>] [--code-folder <dir>] [--requirements <json>] "
+           "[--project|--project-context <path>] [--code-folder <dir>] "
+           "[--requirements <json>] "
            "[--no-tail] [--roots-only] [--slow-sprites <n>] [--slow-tiles <n>] "
            "[--only-issues] [--format <json|text>]";
   }
