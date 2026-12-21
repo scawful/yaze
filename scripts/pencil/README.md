@@ -181,3 +181,22 @@ bash scripts/pencil/test_surface_drafts.sh
 Only the export code belongs in source control. The generated dataset contains project-specific art. Without it the extra canvas reports a missing snapshot. The helper release supplies check_tile16_pins and the native renderer. Use a saved project with authored OOSV v1 tables. Re-export after changing the dictionary or the host graphics.
 
 For the native shape contract test, set YAZE_PENCIL_RENDERER_SOURCE to the matching renderer checkout when it differs from the app checkout. It must include the layout lint and diagonal donor tests.
+
+### Import an iPad background or Minish draft on Mac
+
+Choose **BG**, or **Map → Minish**, paint, then use **Send to Mac** to share the JSON via AirDrop or Files. Select all pages to combine in a single import. The Mac uses the matching exported surfaces.json, a trusted paired decoder directory and the saved Dev project. The transfer contains no project paths or commands.
+
+```sh
+python3 -E -s -B scripts/pencil/tablet_surface_import.py \
+  --project "$YAZE_PROJECT_BUNDLE" --pack "$YAZE_SURFACE_PACK" \
+  --decoder "$YAZE_PAIRED_RUNTIME/bin" --review \
+  --output "$HOME/Zelda/Projects/iPad Review.yazeproj" "$HOME/Downloads/Yaze-96.json"
+```
+
+For Finder, copy import_surfaces.command, tablet_surface_import.py, tablet_surface_pack.py and surfaces.json together into a private directory outside Git. Configure surface_paths.zsh there with absolute paths for project, decoder, python, ASAR_BIN and MESEN2_OOS_ROOT. The launcher uses the installed quiet-build and the project's Dev build script. It reveals the review copy in Finder and prompts before building.
+
+The importer rejects stale descriptors, ROMs, atlas identities, repeated pages and alias mismatches. The Map32 writer reserves ordinary and overlay references before taking blank definitions, refreshes native checksums and compares all 192 playable maps. Review the affected IDs before approving the new copy's terrain fingerprints. The compiler still checks the approved layouts. The original project, running Yaze session, helper and drafts remain unchanged. This copy omits backups, symlinks, run artifacts and session history. It has no native Save receipt. Open it in a compatible Yaze and Save before promotion.
+
+Minish stores authored M1 records in project.yaze with default appearance settings. The preview uses Special 93. This does not allocate game maps or activate Minish gameplay. Existing authored slots are protected. The release has to be refreshed after project changes.
+
+Run `python3 -B scripts/pencil/test_surface_import.py` for offline format checks. Device sharing and the compiled ROM need separate verification.

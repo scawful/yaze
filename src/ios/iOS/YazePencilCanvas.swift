@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import ImageIO
+import UniformTypeIdentifiers
 
 struct YazePencilMap: Codable {
   let target: String
@@ -2712,7 +2713,7 @@ struct TabletExtraMaps:View {
       if pages.indices.contains(index) {
         let item = pages[index]
         let identity = [anchor,revision,kind.rawValue,String(item.source),TabletWorldPage.digest(item.atlas)].joined(separator:"-")
-        TabletExtraEditor(page:item,identity:identity,drawing:$drawing)
+        TabletExtraEditor(page:item,identity:identity,host:host,drawing:$drawing)
           .id(identity)
           .toolbar {
             ToolbarItem(placement:.principal) {
@@ -2746,9 +2747,22 @@ struct TabletExtraMaps:View {
   }
 }
 
+private struct TabletSurfaceTransfer: Codable, Transferable {
+  let identity: String
+  let host: Int
+  let aliases: [Int]
+  let tiles: [Int]
+
+  static var transferRepresentation: some TransferRepresentation {
+    CodableRepresentation(contentType: .json)
+      .suggestedFileName { "Yaze-" + String(format:"%02X", $0.aliases.first ?? 0) + ".json" }
+  }
+}
+
 private struct TabletExtraEditor:View {
   let page:TabletExtraPack.Page
   let identity:String
+  let host:Int
   @Binding var drawing:Bool
   @State private var draft:TabletExtraDraft?
   @State private var baseline:Data?
@@ -2849,6 +2863,10 @@ private struct TabletExtraEditor:View {
         }
         HStack {
           Text(String(format:"Tile $%03X",brush))
+          ShareLink(item:TabletSurfaceTransfer(identity:identity,host:host,aliases:page.aliases,tiles:draft.tiles),
+                    preview:SharePreview(page.title)) {
+            Label("Send to Mac",systemImage:"square.and.arrow.up").frame(minHeight:44)
+          }.disabled(drawing || baseline == nil)
           Spacer()
           Text(page.source >= 192 ? "Local Minish draft · $93 preview tiles" :
             String(format:page.hosts.isEmpty ? "Local draft · Preview $%02X" : "Local draft · Host $%02X",page.preview))
