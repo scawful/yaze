@@ -46,10 +46,19 @@
 #include "zelda3/dungeon/room_layer_manager.h"
 #include "zelda3/dungeon/room_object.h"
 #include "zelda3/dungeon/track_collision_generator.h"
+#include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/sprite/sprite.h"
 
 namespace yaze {
 namespace zelda3 {
+
+int Room::sprite_graphics_row() const {
+  const bool source = game_data_ && game_data_->project_direct_c9_row;
+  const bool direct = rom_ &&
+                      RoomGfxInfo::IsWindmillHeader(room_id_, spriteset_) &&
+                      HasDirectC9Row(*rom_, source);
+  return RoomGfxInfo{blockset_, spriteset_, direct}.SpriteRow();
+}
 
 namespace {
 
@@ -1464,7 +1473,7 @@ void Room::LoadRoomGraphics(std::optional<uint8_t> entrance_blockset) {
   blocks_[9] = 115 + 10;
   blocks_[10] = 115 + 6;
   blocks_[11] = 115 + 7;
-  const size_t sprite_gfx_index = static_cast<size_t>(spriteset_) + 64;
+  const size_t sprite_gfx_index = sprite_graphics_row();
   if (sprite_gfx_index < sprite_gfx.size()) {
     for (int i = 0; i < 4; i++) {
       blocks_[12 + i] =
@@ -1852,12 +1861,13 @@ absl::Status Room::RenderRoomGraphicsChecked(RoomArtTrace* art) {
   bool properties_changed = false;
 
   // Check if graphics properties changed
-  if (cached_blockset_ != blockset_ || cached_spriteset_ != spriteset_ ||
+  const int sprite_row = sprite_graphics_row();
+  if (cached_blockset_ != blockset_ || cached_sprite_row_ != sprite_row ||
       cached_palette_ != palette_ || cached_layout_ != layout_id_ ||
       cached_floor1_graphics_ != floor1_graphics_ ||
       cached_floor2_graphics_ != floor2_graphics_) {
     cached_blockset_ = blockset_;
-    cached_spriteset_ = spriteset_;
+    cached_sprite_row_ = sprite_row;
     cached_palette_ = palette_;
     cached_layout_ = layout_id_;
     cached_floor1_graphics_ = floor1_graphics_;

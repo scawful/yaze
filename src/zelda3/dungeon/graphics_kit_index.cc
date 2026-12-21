@@ -295,7 +295,8 @@ GraphicsKitIndex GraphicsKitIndex::Build(const Sources& sources) {
   // 5. Sheet -> Rooms usage lookup from ROM headers + GameData blocksets.
   if (sources.rom != nullptr && sources.rom->is_loaded() &&
       sources.game_data != nullptr) {
-    const auto room_gfx = CollectRoomGfx(*sources.rom);
+    const auto room_gfx =
+        CollectRoomGfx(*sources.rom, sources.game_data->project_direct_c9_row);
     const auto& main_ids = sources.game_data->main_blockset_ids;
     const auto& room_ids = sources.game_data->room_blockset_ids;
     const auto& sprite_ids = sources.game_data->spriteset_ids;
@@ -322,7 +323,7 @@ GraphicsKitIndex GraphicsKitIndex::Build(const Sources& sources) {
       sheets[9] = 115 + 10;
       sheets[10] = 115 + 6;
       sheets[11] = 115 + 7;
-      const size_t sprite_idx = static_cast<size_t>(info.spriteset) + 64;
+      const size_t sprite_idx = info.SpriteRow();
       if (sprite_idx < sprite_ids.size()) {
         for (int s = 0; s < 4; ++s) {
           sheets[12 + s] =

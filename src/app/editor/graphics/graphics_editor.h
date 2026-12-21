@@ -192,6 +192,11 @@ class GraphicsEditor : public Editor {
     if (gfx_group_panel_)
       gfx_group_panel_->SetRoomsetUsageCallback(roomset_graphics_usage_);
   }
+  void SetSpriteUsageCallback(GfxGroupEditor::SpriteUsageCallback callback) {
+    sprite_usage_ = std::move(callback);
+    if (gfx_group_panel_)
+      gfx_group_panel_->SetSpriteUsageCallback(sprite_usage_);
+  }
   void SetRoomUsageProvider(usage_preview::LiveRoomProvider provider) {
     room_usage_provider_ = std::move(provider);
     if (usage_preview_view_)
@@ -210,6 +215,7 @@ class GraphicsEditor : public Editor {
     SetOverworldUsageProvider({});
     main_graphics_usage_ = {};
     roomset_graphics_usage_ = {};
+    sprite_usage_ = {};
   }
   void Initialize() override;
   absl::Status Load() override;
@@ -503,6 +509,7 @@ class GraphicsEditor : public Editor {
   std::unique_ptr<GfxGroupEditor> gfx_group_panel_;
   GfxGroupEditor::MainUsageCallback main_graphics_usage_;
   GfxGroupEditor::RoomsetUsageCallback roomset_graphics_usage_;
+  GfxGroupEditor::SpriteUsageCallback sprite_usage_;
   std::unique_ptr<PalettesetEditorPanel> paletteset_panel_;
   std::unique_ptr<PolyhedralEditorPanel> polyhedral_panel_;
   std::unique_ptr<ImageImportView> image_import_view_;

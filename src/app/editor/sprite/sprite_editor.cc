@@ -15,6 +15,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/graphics/gfx_group_workspace_state.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/message/message_editor.h"
 #include "app/editor/sprite/actor_review.h"
@@ -206,7 +207,8 @@ absl::Status SpriteEditor::RefreshRomBackedState() {
   if (sheets_loaded_) {
     const auto slots = zelda3::SpriteSheetSlots(
         game_data()->spriteset_ids[preview_spriteset_],
-        zelda3::IsUnderworldSpriteset(preview_spriteset_));
+        preview_direct_room_row_ ||
+            zelda3::IsUnderworldSpriteset(preview_spriteset_));
     std::copy(slots.begin(), slots.end(), vanilla_sheets_);
     if (!current_custom_sprite())
       std::copy(slots.begin(), slots.end(), current_sheets_);
@@ -250,7 +252,8 @@ absl::Status SpriteEditor::Load() {
   if (sheets_loaded_) {
     const auto slots = zelda3::SpriteSheetSlots(
         game_data()->spriteset_ids[preview_spriteset_],
-        zelda3::IsUnderworldSpriteset(preview_spriteset_));
+        preview_direct_room_row_ ||
+            zelda3::IsUnderworldSpriteset(preview_spriteset_));
     std::copy(slots.begin(), slots.end(), vanilla_sheets_);
     if (!current_custom_sprite())
       std::copy(slots.begin(), slots.end(), current_sheets_);
@@ -775,9 +778,9 @@ void SpriteEditor::ApplySpritesetToSheets(int spriteset,
       spriteset >= static_cast<int>(zelda3::kNumSpritesets)) {
     return;
   }
-  const auto slots =
-      zelda3::SpriteSheetSlots(game_data()->spriteset_ids[spriteset],
-                               zelda3::IsUnderworldSpriteset(spriteset));
+  const auto slots = zelda3::SpriteSheetSlots(
+      game_data()->spriteset_ids[spriteset],
+      preview_direct_room_row_ || zelda3::IsUnderworldSpriteset(spriteset));
   const bool owns_transaction =
       use_asset_binding && current_custom_sprite() && !undo_snapshot_pending_;
   if (owns_transaction)
@@ -890,9 +893,19 @@ void SpriteEditor::DrawSpritesetPicker(bool use_asset_binding) {
     ImGui::TextDisabled(tr("Load a ROM to preview against spritesets."));
     return;
   }
-  if (usage_rom_ != rom_ || !usage_areas_.has_value()) {
+  const auto* owner = dependencies_.project_context_provider
+                          ? dependencies_.project_context_provider()
+                          : project();
+  const std::string root = owner && !owner->code_folder.empty()
+                               ? owner->GetAbsolutePath(owner->code_folder)
+                               : "";
+  if (usage_rom_ != rom_ || !usage_areas_ || !usage_rooms_ ||
+      root != preview_assignment_root_) {
+    preview_assignment_root_ = root;
+    preview_direct_room_row_ = false;
     usage_areas_ = zelda3::CollectOverworldAreaGfx(*rom_, game_data());
-    usage_rooms_ = zelda3::CollectRoomGfx(*rom_);
+    usage_rooms_ = zelda3::CollectRoomGfx(
+        *rom_, zelda3::ReadSpriteBuildAssignments(root).direct_c9_row);
     usage_rom_ = rom_;
   }
 
@@ -900,6 +913,7 @@ void SpriteEditor::DrawSpritesetPicker(bool use_asset_binding) {
   if (gui::InputHexByte("Spriteset", &set,
                         static_cast<uint8_t>(zelda3::kNumSpritesets - 1))) {
     preview_spriteset_ = std::min<int>(set, zelda3::kNumSpritesets - 1);
+    preview_direct_room_row_ = false;
   }
   ImGui::SameLine();
   if (ImGui::Button(ICON_MD_DONE " Apply to sheets")) {
@@ -913,7 +927,8 @@ void SpriteEditor::DrawSpritesetPicker(bool use_asset_binding) {
 
   const auto& values = game_data()->spriteset_ids[preview_spriteset_];
   const auto slots = zelda3::SpriteSheetSlots(
-      values, zelda3::IsUnderworldSpriteset(preview_spriteset_));
+      values, preview_direct_room_row_ ||
+                  zelda3::IsUnderworldSpriteset(preview_spriteset_));
   ImGui::TextDisabled(
       "Values %02X %02X %02X %02X -> sheets %02X %02X %02X %02X", values[0],
       values[1], values[2], values[3], slots[4], slots[5], slots[6], slots[7]);
@@ -944,23 +959,22 @@ void SpriteEditor::DrawSpritesetPicker(bool use_asset_binding) {
   if (ImGui::InputScalar("Room", ImGuiDataType_U16, &preview_room_, nullptr,
                          nullptr, "%03X",
                          ImGuiInputTextFlags_CharsHexadecimal)) {
-    preview_room_ =
-        std::min<uint16_t>(preview_room_, zelda3::kNumDungeonRooms - 1);
     if (preview_use_room_palette_) {
       room_palette_cache_.reset();
       vanilla_preview_needs_update_ = true;
       preview_needs_update_ = true;
     }
   }
-  preview_room_ =
-      std::min<uint16_t>(preview_room_, zelda3::kNumDungeonRooms - 1);
   ImGui::SameLine();
+  const auto room = usage_rooms_->find(preview_room_);
+  const bool available =
+      room != usage_rooms_->end() &&
+      room->second.SpriteRow() < static_cast<int>(zelda3::kNumSpritesets);
+  ImGui::BeginDisabled(!available);
   if (ImGui::Button(ICON_MD_MEETING_ROOM " Use room")) {
-    if (auto room = usage_rooms_->find(preview_room_);
-        room != usage_rooms_->end()) {
-      preview_spriteset_ =
-          std::min<int>(room->second.spriteset + zelda3::kDungeonSpritesetBase,
-                        zelda3::kNumSpritesets - 1);
+    if (available) {
+      preview_direct_room_row_ = room->second.direct_row;
+      preview_spriteset_ = room->second.SpriteRow();
       ApplySpritesetToSheets(preview_spriteset_, use_asset_binding);
       preview_use_room_palette_ = true;
       room_palette_cache_.reset();
@@ -970,8 +984,10 @@ void SpriteEditor::DrawSpritesetPicker(bool use_asset_binding) {
       preview_needs_update_ = true;
     }
   }
-  ShowHoverHint(
-      "Use the room's header spriteset (+0x40) and its sprite palette");
+  ImGui::EndDisabled();
+  ShowHoverHint("Use the room's resolved spriteset and sprite palette");
+  if (!available)
+    ImGui::TextDisabled("Room header or spriteset unavailable");
   if (ImGui::Checkbox(tr("Room palette (CGRAM rows 8-15)"),
                       &preview_use_room_palette_)) {
     room_palette_cache_.reset();
@@ -1036,6 +1052,50 @@ void SpriteEditor::DrawFrameOwnership(bool custom) {
         "Confirm the actor ID. External BIN art is not a ROM sheet.");
   if (ownership_generation_ != rom_reload_generation_)
     ownership_snapshot_.clear();
+  if (custom && !supplied && dependencies_.gfx_group_workspace) {
+    const auto* sprite = current_custom_sprite();
+    if (sprite && current_frame_ >= 0 &&
+        current_frame_ < static_cast<int>(sprite->editor.Frames.size())) {
+      const auto label =
+          absl::StrFormat("Snapshot poses for $%02X", ownership_actor_);
+      if (ImGui::Button(label.c_str())) {
+        auto& workspace = *dependencies_.gfx_group_workspace;
+        GfxGroupWorkspaceState::PoseSnapshot capture;
+        capture.name = sprite->sprName;
+        capture.choice = current_frame_ + 2;
+        bool valid = true;
+        for (const auto& frame : sprite->editor.Frames) {
+          auto& cells = capture.page_one.emplace_back();
+          for (const auto& tile : frame.Tiles) {
+            if (tile.id > 0x1FF) {
+              valid = false;
+              break;
+            }
+            if (tile.id < 0x100)
+              continue;
+            for (int n = 0; n < (tile.size ? 4 : 1); ++n)
+              cells.set(zelda3::SpriteObjectCell(tile.id, n) & 0xFF);
+          }
+          if (!valid)
+            break;
+        }
+        if (valid) {
+          workspace.poses[ownership_actor_] = std::move(capture);
+          auto& actors = workspace.compare_actors;
+          if (std::find(actors.begin(), actors.end(), ownership_actor_) ==
+              actors.end())
+            actors.push_back(ownership_actor_);
+          ownership_snapshot_ =
+              "Captured for Gfx Groups > Spritesets > Compare enemies. Capture "
+              "again after edits.";
+        } else {
+          ownership_snapshot_ =
+              "Invalid OBJ tile above $1FF. Previous snapshots unchanged.";
+        }
+        ownership_generation_ = rom_reload_generation_;
+      }
+    }
+  }
   const bool inspect = ImGui::Button(tr("Inspect frame"));
   gui::AutoRegisterLastItem("button", "sprite_inspect_frame");
   if (inspect) {
@@ -2410,7 +2470,8 @@ void SpriteEditor::LoadSpritePalettes(bool use_asset_binding) {
     else
       pipeline.palettes->clear();
   }
-  if (preview_use_room_palette_ && game_data() != nullptr) {
+  if (preview_use_room_palette_ && game_data() != nullptr &&
+      (!usage_rooms_ || usage_rooms_->contains(preview_room_))) {
     if (!room_palette_cache_.has_value() ||
         room_palette_cache_room_ != preview_room_) {
       const auto room = zelda3::LoadRoomHeaderFromRom(rom_, preview_room_);

@@ -183,6 +183,12 @@ struct SpriteTypeLoad {
   int oam_each = 0;
   int cost_each = 0;
   std::vector<uint8_t> missing_sheets;
+  std::string resolved_name;
+};
+
+struct SpriteSlotOverwrite {
+  int writer_id, reader_id, slot, actor_index, x, y;
+  std::string writer_name, reader_name;
 };
 
 struct RoomSpriteLoadReport {
@@ -205,6 +211,7 @@ struct RoomSpriteLoadReport {
   std::vector<uint8_t> reaching_worlds;
   std::vector<SpriteWorldGateIssue> world_gate_issues;
   std::vector<zelda3::DynamicVramSlotConflict> dynamic_vram_conflicts;
+  std::vector<SpriteSlotOverwrite> slot_overwrites;
 };
 
 struct SpriteLoadThresholds {
@@ -236,6 +243,7 @@ struct OverworldAreaPhaseSpriteAudit {
   bool likely_lag = false;
   std::string stream_error;
   std::vector<SpriteAuditPlacementIssue> missing_gfx;
+  std::vector<SpriteSlotOverwrite> slot_overwrites;
 };
 
 struct OverworldSpriteLoadAuditOptions {
@@ -285,6 +293,26 @@ class SpriteSheetCatalogCommandHandler : public resources::CommandHandler {
   }
   Descriptor Describe() const override;
   absl::Status ValidateArgs(const resources::ArgumentParser&) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+class SpritesetSlotCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "gfx-spriteset-slot"; }
+  std::string GetOutputTitle() const override {
+    return "Shared spriteset slot";
+  }
+  std::string GetUsage() const override {
+    return "gfx-spriteset-slot --row <hex> --slot <0..3> --expect-raw <hex> "
+           "--sheet <global hex> --project-context <project.yaze> "
+           "[--write --out <new temporary .sfc>]";
+  }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    return parser.RequireArgs(
+        {"row", "slot", "expect-raw", "sheet", "project-context"});
+  }
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
                        resources::OutputFormatter& formatter) override;
 };

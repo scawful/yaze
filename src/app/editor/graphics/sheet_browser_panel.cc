@@ -1822,7 +1822,8 @@ void SheetBrowserPanel::RefreshInventory() {
     inventory_window_world_ = state_->oosg_edit_world;
   }
   const auto areas = zelda3::CollectOverworldAreaGfx(*rom_, game_data_);
-  const auto rooms = zelda3::CollectRoomGfx(*rom_);
+  const auto rooms = zelda3::CollectRoomGfx(
+      *rom_, game_data_ && game_data_->project_direct_c9_row);
   auto inventory = zelda3::BuildGfxSheetInventory(*rom_, areas, rooms, options);
   if (!inventory.ok()) {
     inventory_error_ = std::string(inventory.status().message());

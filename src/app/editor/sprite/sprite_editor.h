@@ -483,6 +483,8 @@ class SpriteEditor : public Editor {
   absl::Status OpenSelectedOamGraphics();
   absl::Status graphics_context_status_;
   int preview_spriteset_ = 0;
+  bool preview_direct_room_row_ = false;
+  std::string preview_assignment_root_;
   uint16_t preview_room_ = 0;
   bool preview_use_room_palette_ = false;
   std::optional<gfx::PaletteGroup> room_palette_cache_;
