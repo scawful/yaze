@@ -1,16 +1,17 @@
 #include "app/editor/dungeon/castle_guard_view.h"
-#include "app/editor/dungeon/castle_guard_first_sight.h"
 
-#include <cmath>
-#include "app/editor/dungeon/castle_guard_sight_proposal.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <string_view>
 
 #include "absl/strings/match.h"
+#include "absl/strings/str_format.h"
+#include "app/editor/dungeon/castle_guard_first_sight.h"
+#include "app/editor/dungeon/castle_guard_sight_proposal.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_mechanic_source.h"
@@ -471,6 +472,22 @@ void CastleGuardView::Inspector(DungeonCanvasViewer& viewer, size_t index) {
         "The source does not assign this sprite a patrol. Check its job and "
         "subtype.");
   } else if (known_jobs) {
+    {
+      const std::string job_badge =
+          g.legacy ? absl::StrFormat("%s · Legacy (pinned to spawn)",
+                                     RoleName(g.role))
+          : g.room == 0x64
+              ? absl::StrFormat("%s · Subtype $%02X (movable)",
+                                RoleName(g.role), subtype)
+              : absl::StrFormat("%s · Type-bound ($14A)", RoleName(g.role));
+      if (g.legacy && !tagged_) {
+        const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+        ImGui::TextColored(gui::ConvertColorToImVec4(theme.warning), "%s",
+                           job_badge.c_str());
+      } else {
+        ImGui::TextDisabled("%s", job_badge.c_str());
+      }
+    }
     if (sight_supported() && !InBand(g, g.start))
       Warning("This job cannot see outside its corridor.");
     if (g.mobile() && !ValidStart(g))
@@ -649,6 +666,20 @@ void CastleGuardView::Overlay(DungeonCanvasViewer& viewer,
   stroke(door, east ? ImVec2(door.x, bottom.y) : ImVec2(bottom.x, door.y),
          // yaze-lint: allow-color: Canvas overlay legend.
          IM_COL32(134, 188, 255, 230));
+  if (bottom.x - top.x >= 160.0f && bottom.y - top.y >= 160.0f) {
+    const char* door_label = "Protected door";
+    const ImVec2 dsz = ImGui::CalcTextSize(door_label);
+    const ImVec2 dpos =
+        east ? ImVec2(std::min(bottom.x - dsz.x - 4.0f, door.x + 4.0f),
+                      std::max(top.y + 4.0f, door.y + 18.0f))
+             : ImVec2(std::max(top.x + 4.0f, door.x + 16.0f),
+                      std::min(bottom.y - dsz.y - 4.0f, door.y + 4.0f));
+    draw->AddRectFilled({dpos.x - 2.0f, dpos.y - 1.0f},
+                        {dpos.x + dsz.x + 2.0f, dpos.y + dsz.y + 1.0f},
+                        ImGui::GetColorU32(ImGuiCol_PopupBg), 2.0f);
+    // yaze-lint: allow-color: Canvas overlay legend.
+    draw->AddText(dpos, IM_COL32(184, 218, 255, 255), door_label);
+  }
   const auto origin = sight.start;
   const int reach = pose.role == Role::kWarden ? 88 : 80;
   // Scanline runs retain the exact per-pixel edge and the game's discrete
@@ -689,6 +720,7 @@ void CastleGuardView::Overlay(DungeonCanvasViewer& viewer,
       }
     }
     if (tagged_ && pose.editable_span()) {
+      int drawn_handles = 0;
       for (int p : {span.min, span.max}) {
         if (LongRadius(anchor.x, p > anchor.x) <= 64)
           continue;
@@ -696,8 +728,36 @@ void CastleGuardView::Overlay(DungeonCanvasViewer& viewer,
         draw->AddCircleFilled(c, 6 * rt.scale, kInk);
         draw->AddCircleFilled(c, 4 * rt.scale, kPatrol);
         draw->AddCircleFilled(c, 1.5f * rt.scale, kInk);
+        ++drawn_handles;
+      }
+      if (drawn_handles == 0) {
+        const ImVec2 hpos = center(anchor.x, anchor.y - 26);
+        const char* note = "Edge clamp: 4t max";
+        const ImVec2 nsz = ImGui::CalcTextSize(note);
+        draw->AddRectFilled(
+            {hpos.x - nsz.x * 0.5f - 3.0f, hpos.y - 1.0f},
+            {hpos.x + nsz.x * 0.5f + 3.0f, hpos.y + nsz.y + 1.0f},
+            ImGui::GetColorU32(ImGuiCol_PopupBg), 2.0f);
+        draw->AddText({hpos.x - nsz.x * 0.5f, hpos.y}, kPatrol, note);
       }
     }
+    const std::string chip =
+        pose.legacy ? absl::StrFormat("%s · legacy", RoleName(pose.role))
+                    : (pose.room == 0x64
+                           ? absl::StrFormat("%s · %dt", RoleName(pose.role),
+                                             pose.short_span ? 4 : 10)
+                           : std::string(RoleName(pose.role)));
+    const ImVec2 csz = ImGui::CalcTextSize(chip.c_str());
+    const ImVec2 cbase = center(anchor.x, anchor.y + 18);
+    const ImVec2 cpos(
+        std::clamp(cbase.x - csz.x * 0.5f, top.x + 2.0f,
+                   std::max(top.x + 2.0f, bottom.x - csz.x - 2.0f)),
+        std::clamp(cbase.y, top.y + 2.0f,
+                   std::max(top.y + 2.0f, bottom.y - csz.y - 2.0f)));
+    draw->AddRectFilled({cpos.x - 3.0f, cpos.y - 1.0f},
+                        {cpos.x + csz.x + 3.0f, cpos.y + csz.y + 1.0f},
+                        ImGui::GetColorU32(ImGuiCol_PopupBg), 2.0f);
+    draw->AddText(cpos, pose.legacy ? kBlocked : kPatrol, chip.c_str());
   }
   if (pose.spawn != pose.start)
     draw->AddRect(center(pose.spawn.x - 8, pose.spawn.y - 12),

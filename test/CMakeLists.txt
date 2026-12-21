@@ -608,6 +608,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_editor_palette_refresh_test.cc
     unit/editor/dungeon_palette_source_test.cc
     unit/editor/dungeon_art_plan_test.cc
+    unit/editor/bg_sheet_patch_proposal_test.cc
     unit/editor/dungeon_object_selector_palette_test.cc
     unit/editor/dungeon_pot_item_preview_test.cc
     unit/editor/dungeon_movable_block_overlay_test.cc
