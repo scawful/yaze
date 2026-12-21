@@ -6,8 +6,11 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <string_view>
+#include <type_traits>
 #include <utility>
 
+#include "core/project.h"
 #include "imgui/imgui.h"
 #include "nlohmann/json.hpp"
 #include "util/build_identity.h"
@@ -57,183 +60,185 @@ bool Read(Json& obj, const char* name, std::vector<std::string>& order) {
   return true;
 }
 
-std::string Decode(Json root, OverworldLiveLayout& out) {
+// One list owns the file format, bounds and live controls. Order fields are
+// permutations: changing a layout can never remove a tool or add a callback.
+template <typename Layout, typename Visit>
+void Fields(Layout& l, Visit visit) {
+  visit("toolbar", "tools", "Tools", l.toolbar.tools);
+  visit("toolbar", "text", "Text labels", l.toolbar.text);
+  visit("toolbar", "zoom", "Zoom readout", l.toolbar.zoom);
+  visit("toolbar", "gap", "Spacing", l.toolbar.gap, 0, 14);
+  visit("toolbar", "padding", "Padding", l.toolbar.padding, 1, 12);
+  visit("graphics", "tabs", "Tabs", l.graphics.tabs);
+  visit("graphics", "sections", "Sections", l.graphics.sections);
+  visit("graphics", "columns", "Columns", l.graphics.columns, 0, 8);
+  visit("graphics", "preview", "Preview size", l.graphics.preview, 64, 320);
+  visit("graphics", "gap", "Spacing", l.graphics.gap, 0, 14);
+  visit("graphics", "palettes_inline", "Inline palettes",
+        l.graphics.palettes_inline);
+  visit("graphics", "palette_labels", "Palette labels",
+        l.graphics.palette_labels);
+  visit("graphics", "drag_hex", "Drag hex values", l.graphics.drag_hex);
+  visit("tile16", "controls", "Controls", l.tile16.controls);
+  visit("tile16", "text", "Text labels", l.tile16.text);
+  visit("tile16", "stack", "Stack controls", l.tile16.stack);
+  visit("tile16", "gap", "Spacing", l.tile16.gap, -1, 20);
+  visit("tile16", "next_first", "Next tile first", l.tile16.next_first);
+  visit("map", "tabs", "Tabs", l.map.tabs);
+  visit("map", "map", "Map", l.map.map);
+  visit("map", "art", "Art", l.map.art);
+  visit("map", "label_width", "Label width", l.map.label_width, 60, 240);
+  visit("map", "gap", "Spacing", l.map.gap, -1, 20);
+  visit("map", "steppers", "Step buttons", l.map.steppers);
+  visit("scratch", "actions", "Actions", l.scratch.actions);
+  visit("scratch", "compact_below", "Compact below", l.scratch.compact_below,
+        380, 1400);
+  visit("scratch", "thumbnail", "Thumbnail size", l.scratch.thumbnail, 32, 144);
+  visit("scratch", "columns", "Columns", l.scratch.columns, 1, 6);
+  visit("scratch", "icons", "Icons", l.scratch.icons);
+  visit("scratch", "whole_page_first", "Whole page first",
+        l.scratch.whole_page_first);
+  visit("scratch", "gap", "Spacing", l.scratch.gap, -1, 18);
+}
+}  // namespace
+
+std::string ParseOverworldLayout(const std::string& bytes,
+                                 OverworldLiveLayout& out) {
+  if (bytes.size() > 32768)
+    return "Layout exceeds 32 KiB";
+  auto root = Json::parse(bytes, nullptr, false);
   if (!root.is_object())
     return "Expected a JSON object";
-  if (auto it = root.find("toolbar"); it != root.end()) {
-    auto panel = *it;
-    if (!panel.is_object())
-      return "toolbar must be an object";
-    if (!Read(panel, "tools", out.toolbar.tools))
-      return "Invalid toolbar.tools";
-    if (!Read(panel, "gap", out.toolbar.gap, 0, 14))
-      return "Invalid toolbar.gap";
-    if (!Read(panel, "padding", out.toolbar.padding, 1, 12))
-      return "Invalid toolbar.padding";
-    if (!Read(panel, "text", out.toolbar.text))
-      return "Invalid toolbar.text";
-    if (!Read(panel, "overflow", out.toolbar.overflow))
+  // Older Dev layouts had a switch for hiding all drawing tools.
+  if (root.contains("toolbar") && root["toolbar"].is_object()) {
+    bool legacy = false;
+    if (!Read(root["toolbar"], "overflow", legacy))
       return "Invalid toolbar.overflow";
-    if (!Read(panel, "zoom", out.toolbar.zoom))
-      return "Invalid toolbar.zoom";
-    if (!panel.empty())
-      return "Unknown toolbar key " + panel.begin().key();
-    root.erase(it);
   }
-  if (auto it = root.find("graphics"); it != root.end()) {
-    auto panel = *it;
-    if (!panel.is_object())
-      return "graphics must be an object";
-    if (!Read(panel, "tabs", out.graphics.tabs))
-      return "Invalid graphics.tabs";
-    if (!Read(panel, "sections", out.graphics.sections))
-      return "Invalid graphics.sections";
-    if (!Read(panel, "columns", out.graphics.columns, 0, 8))
-      return "Invalid graphics.columns";
-    if (!Read(panel, "preview", out.graphics.preview, 64, 320))
-      return "Invalid graphics.preview";
-    if (!Read(panel, "gap", out.graphics.gap, 0, 14))
-      return "Invalid graphics.gap";
-    if (!Read(panel, "palettes_inline", out.graphics.palettes_inline))
-      return "Invalid graphics.palettes_inline";
-    if (!Read(panel, "palette_labels", out.graphics.palette_labels))
-      return "Invalid graphics.palette_labels";
-    if (!Read(panel, "drag_hex", out.graphics.drag_hex))
-      return "Invalid graphics.drag_hex";
-    if (!panel.empty())
-      return "Unknown graphics key " + panel.begin().key();
-    root.erase(it);
+  OverworldLiveLayout candidate;
+  std::string error;
+  Fields(candidate, [&](const char* panel, const char* key, const char*,
+                        auto& value, auto... bounds) {
+    if (!error.empty() || !root.contains(panel))
+      return;
+    auto& group = root[panel];
+    if (!group.is_object() || !Read(group, key, value, bounds...)) {
+      error = std::string("Invalid ") + panel + "." + key;
+    } else if (group.empty()) {
+      root.erase(panel);
+    }
+  });
+  if (!error.empty())
+    return error;
+  if (!root.empty()) {
+    auto it = root.begin();
+    return "Unknown setting " + it.key() +
+           (it->is_object() && !it->empty() ? "." + it->begin().key() : "");
   }
-  if (auto it = root.find("tile16"); it != root.end()) {
-    auto panel = *it;
-    if (!panel.is_object())
-      return "tile16 must be an object";
-    if (!Read(panel, "controls", out.tile16.controls))
-      return "Invalid tile16.controls";
-    if (!Read(panel, "text", out.tile16.text))
-      return "Invalid tile16.text";
-    if (!Read(panel, "stack", out.tile16.stack))
-      return "Invalid tile16.stack";
-    if (!Read(panel, "gap", out.tile16.gap, -1, 20))
-      return "Invalid tile16.gap";
-    if (!Read(panel, "next_first", out.tile16.next_first))
-      return "Invalid tile16.next_first";
-    if (!panel.empty())
-      return "Unknown tile16 key " + panel.begin().key();
-    root.erase(it);
-  }
-  if (auto it = root.find("map"); it != root.end()) {
-    auto panel = *it;
-    if (!panel.is_object())
-      return "map must be an object";
-    if (!Read(panel, "tabs", out.map.tabs))
-      return "Invalid map.tabs";
-    if (!Read(panel, "map", out.map.map))
-      return "Invalid map.map";
-    if (!Read(panel, "art", out.map.art))
-      return "Invalid map.art";
-    if (!Read(panel, "label_width", out.map.label_width, 60, 240))
-      return "Invalid map.label_width";
-    if (!Read(panel, "gap", out.map.gap, -1, 18))
-      return "Invalid map.gap";
-    if (!Read(panel, "steppers", out.map.steppers))
-      return "Invalid map.steppers";
-    if (!panel.empty())
-      return "Unknown map key " + panel.begin().key();
-    root.erase(it);
-  }
-  if (auto it = root.find("scratch"); it != root.end()) {
-    auto panel = *it;
-    if (!panel.is_object())
-      return "scratch must be an object";
-    if (!Read(panel, "actions", out.scratch.actions))
-      return "Invalid scratch.actions";
-    if (!Read(panel, "compact_below", out.scratch.compact_below, 380, 1400))
-      return "Invalid scratch.compact_below";
-    if (!Read(panel, "thumbnail", out.scratch.thumbnail, 32, 144))
-      return "Invalid scratch.thumbnail";
-    if (!Read(panel, "columns", out.scratch.columns, 1, 6))
-      return "Invalid scratch.columns";
-    if (!Read(panel, "icons", out.scratch.icons))
-      return "Invalid scratch.icons";
-    if (!Read(panel, "whole_page_first", out.scratch.whole_page_first))
-      return "Invalid scratch.whole_page_first";
-    if (!Read(panel, "gap", out.scratch.gap, -1, 18))
-      return "Invalid scratch.gap";
-    if (!panel.empty())
-      return "Unknown scratch key " + panel.begin().key();
-    root.erase(it);
-  }
-
-  if (!root.empty())
-    return "Unknown panel " + root.begin().key();
+  out = std::move(candidate);
   return {};
 }
 
+std::string SerializeOverworldLayout(const OverworldLiveLayout& layout) {
+  Json root;
+  Fields(layout, [&](const char* panel, const char* key, const char*,
+                     const auto& value, auto...) { root[panel][key] = value; });
+  return root.dump(2) + "\n";
+}
+
+namespace {
 fs::path LayoutPath() {
-#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__) && \
+    !defined(__IPHONE_OS_VERSION_MIN_REQUIRED)
   const char* home = std::getenv("HOME");
-  if (home && *home && util::detail::CompiledBuildChannel() == "dev")
+  const auto channel = util::detail::CompiledBuildChannel();
+  if (home && *home && (channel == "dev" || channel == "daily"))
     return fs::path(home) / ".yaze/dev/overworld-ui.json";
 #endif
   return {};
 }
 
+// Nullopt represents a missing file. Other read errors must never authorize
+// overwriting a layout that the user may be editing outside of Yaze.
+bool ReadLayout(const fs::path& path, std::optional<std::string>& result) {
+  std::error_code ec;
+  auto info = fs::symlink_status(path, ec);
+  if (info.type() == fs::file_type::not_found) {
+    result.reset();
+    return true;
+  }
+  if (ec || !fs::is_regular_file(info))
+    return false;
+  auto size = fs::file_size(path, ec);
+  if (ec || size > 32768)
+    return false;
+  std::ifstream input(path, std::ios::binary);
+  std::string bytes(size, '\0');
+  if (!input.read(bytes.data(), size) || input.peek() != EOF)
+    return false;
+  result = std::move(bytes);
+  return true;
+}
+
 struct LayoutState {
   const fs::path path = LayoutPath();
   OverworldLiveLayout current;
-  std::optional<fs::file_time_type> stamp;
+  std::optional<OverworldLiveLayout> draft;
+  std::optional<std::string> saved;
   Clock::time_point due{};
   int frame = -1;
-  int revision = 0;
-  bool enabled = true;
-  bool requested = true;
+  int window_frame = -1;
   std::string error;
+  std::string save_error;
 
-  void Poll() {
-    if (path.empty() || frame == ImGui::GetFrameCount())
+  void Poll(bool refresh = false) {
+    if (path.empty() || draft || (!refresh && frame == ImGui::GetFrameCount()))
       return;
     frame = ImGui::GetFrameCount();
     const auto now = Clock::now();
-    if (now < due && requested == enabled)
-      return;
-    // Never move a hit target during painting, text entry or popup selection.
-    if (ImGui::IsAnyItemActive() || ImGui::GetIO().WantTextInput ||
-        ImGui::IsMouseDown(0) || ImGui::IsMouseDown(1) ||
-        ImGui::IsMouseDown(2) ||
-        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
+    if (!refresh && (now < due || ImGui::IsAnyItemActive() ||
+                     ImGui::GetIO().WantTextInput || ImGui::IsMouseDown(0) ||
+                     ImGui::IsMouseDown(1) || ImGui::IsMouseDown(2) ||
+                     ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)))
       return;
     due = now + std::chrono::milliseconds(350);
-    enabled = requested;
-    if (!enabled)
+    std::optional<std::string> input;
+    if (!ReadLayout(path, input)) {
+      error = "Cannot read the layout. Keeping the previous settings.";
       return;
+    }
+    if (input == saved && error.empty())
+      return;
+    if (!input && saved) {
+      error = "Layout removed outside Yaze. Keeping the previous settings.";
+      return;
+    }
+    error = input ? ParseOverworldLayout(*input, current) : std::string{};
+    if (error.empty())
+      saved = std::move(input);
+  }
+  void Save() {
+    std::optional<std::string> disk;
+    if (!ReadLayout(path, disk) || disk != saved) {
+      save_error = "Layout changed on disk. Cancel and reopen to reload.";
+      return;
+    }
+    auto bytes = SerializeOverworldLayout(*draft);
     std::error_code ec;
-    const auto changed = fs::last_write_time(path, ec);
+    fs::create_directories(path.parent_path(), ec);
     if (ec) {
-      if (stamp)
-        error = "Layout unavailable. Keeping previous layout.";
-      stamp.reset();
+      save_error = ec.message();
       return;
     }
-    if (stamp == changed)
-      return;
-    const auto size = fs::file_size(path, ec);
-    if (ec || size > 32768) {
-      error = "Cannot read layout (32 KiB limit)";
+    auto status = project::WriteProjectFileAtomically(path.string(), bytes,
+                                                      saved.has_value());
+    if (!status.ok()) {
+      save_error = std::string(status.message());
       return;
     }
-    std::ifstream input(path, std::ios::binary);
-    std::string data(size, '\0');
-    if (!input.read(data.data(), size) || input.peek() != EOF ||
-        fs::last_write_time(path, ec) != changed || ec)
-      return;
-    stamp = changed;
-    OverworldLiveLayout candidate;
-    error = Decode(Json::parse(data, nullptr, false), candidate);
-    if (!error.empty())
-      return;
-    current = std::move(candidate);
-    ++revision;
+    current = *draft;
+    saved = std::move(bytes);
+    draft.reset();
   }
 };
 
@@ -241,28 +246,127 @@ LayoutState& State() {
   static LayoutState state;
   return state;
 }
+
+void OrderRow(const char* label, std::vector<std::string>& items) {
+  ImGui::TextDisabled("%s", label);
+  const float right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  int from = -1, to = -1;
+  for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+    auto& item = items[i];
+    const auto width = ImGui::CalcTextSize(item.c_str()).x +
+                       2 * ImGui::GetStyle().FramePadding.x;
+    if (i &&
+        ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <
+            right)
+      ImGui::SameLine();
+    ImGui::PushID(item.c_str());
+    ImGui::Button(item.c_str());
+    ImGui::SetItemTooltip(
+        "Drag to reorder, or use the left and right arrow keys");
+    int step = 0;
+    if (ImGui::IsItemActive() &&
+        ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+      const auto x = ImGui::GetIO().MousePos.x;
+      step = x < ImGui::GetItemRectMin().x
+                 ? -1
+                 : (x > ImGui::GetItemRectMax().x ? 1 : 0);
+    } else if (ImGui::IsItemFocused()) {
+      step = ImGui::IsKeyPressed(ImGuiKey_LeftArrow)
+                 ? -1
+                 : (ImGui::IsKeyPressed(ImGuiKey_RightArrow) ? 1 : 0);
+    }
+    if (step && i + step >= 0 && i + step < static_cast<int>(items.size())) {
+      from = i;
+      to = i + step;
+    }
+    ImGui::PopID();
+  }
+  if (from >= 0)
+    std::swap(items[from], items[to]);
+}
 }  // namespace
 
 const OverworldLiveLayout& CurrentOverworldLayout() {
-  static const OverworldLiveLayout defaults;
   auto& state = State();
   state.Poll();
-  return state.enabled ? state.current : defaults;
+  return state.draft ? *state.draft : state.current;
 }
 
-void DrawOverworldLayoutStatus() {
+void DrawOverworldLayoutMenu() {
   auto& state = State();
   if (state.path.empty())
     return;
-  ImGui::Separator();
-  ImGui::MenuItem("Live Overworld layout", nullptr, &state.requested);
-  if (!state.error.empty())
-    ImGui::TextWrapped("%s", state.error.c_str());
-  else if (state.enabled && state.revision)
-    ImGui::TextDisabled("Layout revision %d", state.revision);
-  else
-    ImGui::TextDisabled("Built-in layout");
-  if (ImGui::MenuItem("Copy layout path"))
-    ImGui::SetClipboardText(state.path.string().c_str());
+  if (ImGui::MenuItem("Panel layout", nullptr, state.draft.has_value())) {
+    state.Poll(true);
+    state.save_error.clear();
+    if (!state.draft)
+      state.draft = state.current;
+    ImGui::SetWindowFocus("Panel layout###OWLayout");
+  }
+}
+
+void DrawOverworldLayoutEditor() {
+  auto& state = State();
+  if (!state.draft || state.window_frame == ImGui::GetFrameCount())
+    return;
+  state.window_frame = ImGui::GetFrameCount();
+  bool open = true;
+  ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 26, 0));
+  if (ImGui::Begin("Panel layout###OWLayout", &open,
+                   ImGuiWindowFlags_NoDocking |
+                       ImGuiWindowFlags_NoSavedSettings |
+                       ImGuiWindowFlags_AlwaysAutoResize)) {
+    static const char* panels[] = {"toolbar", "graphics", "tile16", "map",
+                                   "scratch"};
+    static int panel = 0;
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::Combo("##Panel", &panel,
+                 "Toolbar\0Graphics\0Tile16\0Map\0Scratch\0");
+    ImGui::Separator();
+    Fields(*state.draft, [&](const char* section, const char* key,
+                             const char* label, auto& value, int low = 0,
+                             int high = 0) {
+      if (std::string_view(section) != panels[panel])
+        return;
+      ImGui::PushID(section);
+      ImGui::PushID(key);
+      using Type = std::decay_t<decltype(value)>;
+      if constexpr (std::is_same_v<Type, bool>) {
+        ImGui::Checkbox(label, &value);
+      } else if constexpr (std::is_same_v<Type, int>) {
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11);
+        const bool automatic =
+            value == low &&
+            (low == -1 || (low == 0 && std::string_view(key) == "columns"));
+        ImGui::SliderInt(label, &value, low, high, automatic ? "Auto" : "%d",
+                         ImGuiSliderFlags_AlwaysClamp);
+      } else {
+        OrderRow(label, value);
+      }
+      ImGui::PopID();
+      ImGui::PopID();
+    });
+    ImGui::Separator();
+    if (!state.error.empty() || !state.save_error.empty()) {
+      ImGui::TextWrapped(
+          "%s", (state.error.empty() ? state.save_error : state.error).c_str());
+      if (ImGui::SmallButton("Copy layout path"))
+        ImGui::SetClipboardText(state.path.string().c_str());
+    }
+    ImGui::BeginDisabled(!state.error.empty());
+    if (ImGui::Button("Save layout") && open)
+      state.Save();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel"))
+      open = false;
+    ImGui::SameLine();
+    if (ImGui::Button("Defaults") && state.draft)
+      *state.draft = OverworldLiveLayout{};
+  }
+  ImGui::End();
+  if (!open)
+    state.draft.reset();
 }
 }  // namespace yaze::editor

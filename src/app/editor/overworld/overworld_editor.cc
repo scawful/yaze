@@ -1656,6 +1656,7 @@ absl::Status OverworldEditor::Update() {
   status_.Update(SyncProjectGraphicsPreview());
 
   DrawProjectGraphicsSource();
+  DrawOverworldLayoutEditor();
 
   // Process deferred textures for smooth loading
   ProcessDeferredTextures();
@@ -5150,7 +5151,7 @@ void OverworldEditor::DrawOverworldMenu(const MenuHostActions& host_actions) {
   const bool project_terrain = IsProjectTerrainMap(current_map_);
   const bool editing_minish = MinishAvailable() && MinishActive();
 
-  DrawOverworldLayoutStatus();
+  DrawOverworldLayoutMenu();
   if (const auto action = DrawArtPlanMenu())
     DrawScratchPlan(*action);
   ImGui::Separator();

@@ -13,7 +13,6 @@ struct OverworldLiveLayout {
     int gap = 2;
     int padding = 4;
     bool text = false;
-    bool overflow = false;
     bool zoom = true;
   } toolbar;
   struct {
@@ -52,7 +51,11 @@ struct OverworldLiveLayout {
   } scratch;
 };
 
+std::string ParseOverworldLayout(const std::string& bytes,
+                                 OverworldLiveLayout& out);
+std::string SerializeOverworldLayout(const OverworldLiveLayout& layout);
 const OverworldLiveLayout& CurrentOverworldLayout();
-void DrawOverworldLayoutStatus();
+void DrawOverworldLayoutMenu();
+void DrawOverworldLayoutEditor();
 
 }  // namespace yaze::editor

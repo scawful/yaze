@@ -17,6 +17,7 @@
 #include "app/editor/overworld/ui/navigation/oosv_draft.h"
 #include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
+#include "app/editor/overworld/ui/shared/overworld_live_layout.h"
 #include "app/editor/overworld/ui/tiles/area_graphics_controls.h"
 #include "app/editor/overworld/ui/window/expanded_area_inspector_panel.h"
 #include "app/editor/overworld/ui/window/overworld_flight_path_panel.h"
@@ -54,6 +55,42 @@ Rom BuildMinimalOverworldTestRom() {
   Rom rom;
   EXPECT_TRUE(rom.LoadFromData(fixture.bytes).ok());
   return rom;
+}
+
+TEST(OverworldLayoutTest, PreservesPanelChoicesAndMigratesLegacyToolbar) {
+  OverworldLiveLayout layout;
+  ASSERT_TRUE(
+      ParseOverworldLayout(
+          R"({"toolbar":{"overflow":true,"gap":7},"tile16":{"controls":["view","actions","lookup"]},"scratch":{"columns":4}})",
+          layout)
+          .empty());
+  const auto file = SerializeOverworldLayout(layout);
+  EXPECT_EQ(file.find("overflow"), std::string::npos);
+  OverworldLiveLayout reopened;
+  ASSERT_TRUE(ParseOverworldLayout(file, reopened).empty());
+  EXPECT_EQ(reopened.toolbar.gap, 7);
+  EXPECT_EQ(reopened.toolbar.tools.size(), 5u);
+  EXPECT_EQ(reopened.scratch.columns, 4);
+  EXPECT_EQ(reopened.tile16.controls.front(), "view");
+  EXPECT_EQ(SerializeOverworldLayout(reopened), file);
+}
+
+TEST(OverworldLayoutTest,
+     RejectsPartialInvalidChangesWithoutLosingPreviousLayout) {
+  OverworldLiveLayout layout;
+  layout.graphics.preview = 256;
+  const auto original = SerializeOverworldLayout(layout);
+  for (
+      const auto* invalid :
+      {R"({"map":{"steppers":true,"label_width":1}})",
+       R"({"toolbar":{"tools":["select","select","fill","insert","annotate"]}})",
+       R"({"toolbar":{"tools":["paint"]}})",
+       R"({"graphics":{"tabs":["sheets","tile16"]}})",
+       R"({"scratch":{"columns":7}})", R"({"graphics":{"columns":"3"}})",
+       R"({"map":{"fake":true}})", R"({"unknown":{}})", "{"}) {
+    EXPECT_FALSE(ParseOverworldLayout(invalid, layout).empty()) << invalid;
+    EXPECT_EQ(SerializeOverworldLayout(layout), original);
+  }
 }
 
 class OverworldUiUxTest : public ::testing::Test {
