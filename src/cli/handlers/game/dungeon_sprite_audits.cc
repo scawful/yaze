@@ -1331,6 +1331,7 @@ absl::Status SpritesetSlotCommandHandler::Execute(
   // on a detached image so neither a dry run nor a failure edits the caller.
   Rom staged;
   RETURN_IF_ERROR(staged.LoadFromData(rom->vector()));
+  staged.AdoptExperimentalPageTile16(*rom);
   data->spriteset_ids[row][slot] = static_cast<uint8_t>(encoded);
   ASSIGN_OR_RETURN(auto diff, zelda3::DiffGfxGroups(staged, *data));
   if (diff.changed_bytes != (encoded != *expected ? 1 : 0) ||

@@ -653,8 +653,14 @@ bool IsUsableSpriteSheet(const GameData& data, int sheet,
 
 absl::Status WriteNativeSpritesetChanges(Rom& rom, GameData& data,
                                          const SpriteBuildAssignments& source) {
-  if (!rom::IsNativeSpecialOverworldLayout(rom.InspectLyraLayout()) ||
-      data.version != zelda3_version::US || !data.gfx_groups_loaded ||
+  const auto lyra_layout = rom.InspectLyraLayout();
+  if (!rom::IsNativeSpecialOverworldLayout(lyra_layout)) {
+    return absl::FailedPreconditionError(
+        lyra_layout.error.empty()
+            ? "Native sprite assignments need a valid native layout"
+            : lyra_layout.error);
+  }
+  if (data.version != zelda3_version::US || !data.gfx_groups_loaded ||
       !data.saved_spriteset_ids)
     return absl::FailedPreconditionError(
         "Native sprite assignments need a loaded US table");
