@@ -1198,7 +1198,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   using namespace ImGui;
   gui::AutoWidgetScope scratch_scope("Overworld/Scratch");
   if (is_lyra_preview()) {
-    TextDisabled("%s", tr("Lyra preview: scratch editing unavailable"));
+    TextDisabled("%s", tr("Read-only preview: scratch editing unavailable"));
     return absl::OkStatus();
   }
   const bool had_plan = PlanningArt() || ScratchTerrainPausedPlan();
