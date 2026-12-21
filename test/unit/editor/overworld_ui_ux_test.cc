@@ -504,6 +504,15 @@ TEST_F(OverworldUiUxTest, SecondaryOverworldPanelsScaleWithoutOverflow) {
       DrawAreaGraphicsControls(editor_.get(), {});
     });
     EXPECT_LE(ag_res.host_scroll_max_x, 2.0f) << "scale=" << scale;
+    // Also exercise narrow (1100x800 sidebar) and wide (1600x1000 sidebar)
+    // compact layout widths for the decluttered Graphics tab.
+    for (const float panel_w : {300.0f, 560.0f}) {
+      const auto ag_compact =
+          RunHostFrame("AreaGraphicsCompactHost", panel_w * scale, h, scale,
+                       [&]() { DrawAreaGraphicsControls(editor_.get(), {}); });
+      EXPECT_LE(ag_compact.host_scroll_max_x, 2.0f)
+          << "width=" << panel_w << " scale=" << scale;
+    }
     const auto sp_res =
         RunHostFrame("ShapePresetsHost", 300.0f * scale, h, scale,
                      [&]() { (void)editor_->DrawShapePresetsPanel(); });
