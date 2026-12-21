@@ -80,5 +80,11 @@ absl::StatusOr<std::vector<OverworldGeometryRow>> PlanExpandedOverworldGeometry(
 absl::StatusOr<std::vector<OverworldGeometryRow>> PlanExpandedOverworldGeometry(
     std::span<const OverworldAreaGeometry> maps);
 
+// Regroups the complete large area owned by `parent` into a north wide area
+// (parent, parent + 1) and a south wide area (parent + 8, parent + 9). Every
+// other screen keeps its grouping. Refuses an incomplete or foreign footprint.
+absl::StatusOr<std::vector<OverworldAreaGeometry>> SplitLargeAreaIntoWides(
+    std::span<const OverworldAreaGeometry> maps, int parent);
+
 }  // namespace yaze::zelda3
 #endif

@@ -573,4 +573,44 @@ absl::StatusOr<std::vector<OverworldGeometryRow>> PlanExpandedOverworldGeometry(
   return rows;
 }
 
+absl::StatusOr<std::vector<OverworldAreaGeometry>> SplitLargeAreaIntoWides(
+    std::span<const OverworldAreaGeometry> maps, int parent) {
+  const int count = static_cast<int>(maps.size());
+  if (parent < 0 || parent >= count)
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Map $%02X is outside the overworld", parent));
+  if (parent % 8 == 7 || parent % 64 / 8 == 7 || parent + 9 >= count)
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Map $%02X cannot own a large area at the overworld edge", parent));
+  const auto current = PlanExpandedOverworldGeometry(maps);
+  if (!current.ok())
+    return current.status();
+  constexpr std::array<int, 4> kOffsets = {0, 1, 8, 9};
+  for (int quadrant = 0; quadrant < 4; ++quadrant) {
+    const int map = parent + kOffsets[quadrant];
+    const OverworldAreaGeometry expected{parent, AreaSizeEnum::LargeArea,
+                                         quadrant};
+    if (maps[map] != expected)
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Map $%02X is not part of a complete large area owned by $%02X; "
+          "a partial split is unsupported",
+          map, parent));
+  }
+  for (int map = 0; map < count; ++map)
+    if (maps[map].parent == parent && map != parent && map != parent + 1 &&
+        map != parent + 8 && map != parent + 9)
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Map $%02X also claims owner $%02X outside its large area", map,
+          parent));
+  std::vector<OverworldAreaGeometry> split(maps.begin(), maps.end());
+  split[parent] = {parent, AreaSizeEnum::WideArea, 0};
+  split[parent + 1] = {parent, AreaSizeEnum::WideArea, 1};
+  split[parent + 8] = {parent + 8, AreaSizeEnum::WideArea, 0};
+  split[parent + 9] = {parent + 8, AreaSizeEnum::WideArea, 1};
+  const auto planned = PlanExpandedOverworldGeometry(split);
+  if (!planned.ok())
+    return planned.status();
+  return split;
+}
+
 }  // namespace yaze::zelda3

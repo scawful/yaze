@@ -798,6 +798,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/overworld_allocation_commands_test.cc
     unit/cli/overworld_exit_camera_audit_test.cc
     unit/cli/overworld_grouping_preflight_commands_test.cc
+    unit/cli/overworld_area_split_commands_test.cc
     unit/cli/graphics_doctor_test.cc
     unit/cli/rom_header_size_test.cc
     unit/cli/overworld_agent_commands_test.cc
@@ -971,6 +972,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/overworld_allocation_test.cc
     unit/zelda3/oosv_overlay_table_test.cc
     unit/zelda3/overworld_grouping_preflight_test.cc
+    unit/zelda3/overworld_area_split_test.cc
     unit/zelda3/special_entrance_inspector_test.cc
     unit/zelda3/zelda3_version_test.cc
     unit/zelda3/overworld_tile16_bank_and_inventory_test.cc

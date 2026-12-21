@@ -323,25 +323,39 @@ absl::Status Overworld::ConfigureNativeMultiAreaMap(int parent,
   const auto plan = PlanExpandedOverworldGeometry(after.geometry);
   if (!plan.ok())
     return plan.status();
+  if (before == after.geometry)
+    return absl::OkStatus();
+  RETURN_IF_ERROR(PlanNativeAreaRegroup(before, &after, false));
+  return RestoreNativeAreaSnapshot(after);
+}
+
+absl::Status Overworld::PlanNativeAreaRegroup(
+    const std::vector<OverworldAreaGeometry>& before,
+    OverworldAreaSnapshot* regrouped, bool migrates_endpoints) const {
+  auto& after = *regrouped;
+  if (before.size() != after.geometry.size())
+    return absl::FailedPreconditionError(
+        "Native area snapshot does not match the model");
   std::vector<bool> affected(before.size(), false);
   for (size_t i = 0; i < before.size(); ++i)
     affected[i] = before[i] != after.geometry[i];
-  if (std::none_of(affected.begin(), affected.end(), [](bool v) { return v; }))
-    return absl::OkStatus();
   auto touches = [&](int map) {
     return map >= 0 && map < static_cast<int>(affected.size()) && affected[map];
   };
-  // Those domains have no native geometry-coupled writer yet. Keep their
-  // authored rows intact and report the precise dependency before mutation.
-  for (const auto* list : {&all_entrances_, &all_holes_})
-    for (const auto& e : *list)
-      if (!e.deleted && touches(e.map_id_))
+  // A plain resize has no geometry-coupled endpoint writer. Keep its authored
+  // rows intact and report the precise dependency before mutation. A caller
+  // that migrates endpoints in the same transaction validates them itself.
+  if (!migrates_endpoints) {
+    for (const auto* list : {&all_entrances_, &all_holes_})
+      for (const auto& e : *list)
+        if (!e.deleted && touches(e.map_id_))
+          return absl::FailedPreconditionError(
+              "Area resize needs entrance/hole migration first");
+    for (const auto& e : all_exits_)
+      if (!e.deleted_ && touches(e.map_id_))
         return absl::FailedPreconditionError(
-            "Area resize needs entrance/hole migration first");
-  for (const auto& e : all_exits_)
-    if (!e.deleted_ && touches(e.map_id_))
-      return absl::FailedPreconditionError(
-          "Area resize needs return-exit migration first");
+            "Area resize needs return-exit migration first");
+  }
   if (!core::FeatureFlags::get().overworld.kSaveOverworldItems) {
     auto item_on_touched_area = [&](int map_id, int x, int y) {
       if (touches(map_id))
@@ -498,7 +512,7 @@ absl::Status Overworld::ConfigureNativeMultiAreaMap(int parent,
       }
     }
   }
-  return RestoreNativeAreaSnapshot(after);
+  return absl::OkStatus();
 }
 
 absl::StatusOr<std::vector<rom::NativeOverworldPropertyEdit>>
