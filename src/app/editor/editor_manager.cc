@@ -772,6 +772,170 @@ void EditorManager::RegisterEditors() {
 
   // STEP 4.8: Initialize DashboardPanel
   dashboard_panel_ = std::make_unique<DashboardPanel>(this);
+  dashboard_panel_->SetSnapshotProvider([this](bool refresh_expensive) {
+    DashboardSnapshot snap;
+    snap.running_yaze_version = YAZE_VERSION_STRING;
+    const bool has_project = current_project_.project_opened();
+    snap.has_project = has_project;
+    if (has_project) {
+      snap.project_name = current_project_.name;
+      snap.project_filepath = current_project_.filepath;
+      snap.project_format =
+          current_project_.format == project::ProjectFormat::kYazeNative
+              ? ".yaze"
+              : ".zsproj";
+      snap.author = current_project_.metadata.author;
+      snap.description = current_project_.metadata.description;
+      snap.project_version = current_project_.metadata.version;
+      snap.project_yaze_version = current_project_.metadata.yaze_version;
+      snap.last_modified = current_project_.metadata.last_modified;
+      snap.project_dirty = IsCurrentProjectDirty();
+      snap.is_private_draft =
+          project::YazeProject::IsPrivateDraftDescriptorPath(
+              current_project_.filepath);
+      const std::string bundle_root =
+          project::YazeProject::ResolveBundleRoot(current_project_.filepath);
+      if (!bundle_root.empty()) {
+        snap.is_bundle = true;
+        snap.bundle_name =
+            std::filesystem::path(bundle_root).filename().string();
+      }
+      snap.rom_filepath = current_project_.rom_filename;
+      snap.rom_role = current_project_.rom_metadata.role;
+      snap.write_policy = current_project_.rom_metadata.write_policy;
+      snap.expected_hash = current_project_.rom_metadata.expected_hash;
+      const std::string lock_path =
+          ResolveProjectEditorLockPath(current_project_);
+      snap.editor_lock_configured = !lock_path.empty();
+      snap.editor_lock_path = lock_path;
+      snap.editor_lock_held =
+          !lock_path.empty() && project_editor_locks_.count(lock_path) > 0;
+      snap.build_script = current_project_.build_script;
+      snap.build_target = current_project_.build_target;
+      snap.asm_entry_point = current_project_.asm_entry_point;
+      snap.run_script = current_project_.run_script;
+      snap.build_number = current_project_.build_number;
+      snap.has_hack_manifest = current_project_.hack_manifest.loaded();
+      snap.hack_manifest_name = current_project_.hack_manifest.hack_name();
+      snap.is_oracle_compatible = current_project_.IsOracleCompatible();
+      snap.has_z3dk_config = current_project_.HasZ3dkConfig();
+      snap.z3dk_preset = current_project_.z3dk_settings.preset;
+      snap.planning_file = current_project_.planning.file;
+      snap.has_custom_collision =
+          !current_project_.custom_collision_json.empty();
+      snap.has_source_spec =
+          !current_project_.graphics_sheets.source_spec.empty();
+      snap.reserved_sheet_count =
+          current_project_.graphics_sheets.reserved_sheets.size();
+      snap.flagged_sheet_count =
+          current_project_.graphics_sheets.flagged_sheets.size();
+      snap.experimental_page_tile16 = current_project_.experimental_page_tile16;
+      snap.proposal_inbox_available =
+          proposal_inbox_ != nullptr &&
+          IsCurrentProjectContextOwnedBySession(GetCurrentSessionId());
+      snap.proposal_inbox_count = status_bar_.proposal_inbox_count_for_test();
+    }
+
+    Rom* rom = GetCurrentRom();
+    snap.has_rom = rom != nullptr && rom->is_loaded();
+    if (snap.has_rom) {
+      snap.rom_filepath = rom->filename();
+      snap.rom_filename = DashboardPanel::BasenameForDisplay(rom->filename());
+      snap.rom_title = rom->title();
+      snap.rom_size_bytes = rom->size();
+      snap.rom_dirty = rom->dirty();
+      snap.actual_rom_hash = GetCurrentRomHash();
+      snap.actual_rom_sha1 = rom_lifecycle_.current_rom_sha1();
+      snap.rom_hash_mismatch = IsRomHashMismatch();
+      snap.rom_identity_mismatch = IsRomIdentityMismatch();
+    }
+    snap.has_pending_write_confirm = rom_lifecycle_.IsRomWriteConfirmPending();
+    snap.has_external_rom_conflict = external_rom_dirty_conflict_pending_;
+    snap.build_status = ContentRegistry::Context::build_workflow_status();
+    snap.run_status = ContentRegistry::Context::run_workflow_status();
+    snap.has_build_log = snap.build_status.visible;
+    snap.open_session_count =
+        session_coordinator_
+            ? static_cast<int>(session_coordinator_->GetTotalSessionCount())
+            : 1;
+
+    if (refresh_expensive) {
+      snap.has_build_log =
+          snap.build_status.visible ||
+          !ContentRegistry::Context::build_workflow_log().empty();
+      if (has_project) {
+        snap.missing_files = current_project_.GetMissingFiles();
+        const auto report =
+            project::InspectProjectCapabilities(current_project_, rom);
+        snap.opted_in_tier = report.opted_in_tier;
+        snap.effective_tier = report.effective_tier;
+        snap.has_unopted_expansions = report.HasUnoptedDetectedExpansions();
+        snap.output_rom_path =
+            current_project_.ResolveConfiguredOutputRomPath();
+        const std::string plan_path = current_project_.PlanningFilePath();
+        if (!plan_path.empty()) {
+          std::error_code ec;
+          snap.has_planning_file = std::filesystem::exists(plan_path, ec);
+        }
+        if (version_manager_ != nullptr &&
+            version_manager_->IsGitInitialized()) {
+          snap.git_initialized = true;
+          snap.git_head_hash = version_manager_->GetCurrentHash();
+        }
+      }
+    }
+    return snap;
+  });
+
+  DashboardActions dashboard_actions;
+  dashboard_actions.on_save = [this]() {
+    auto status = SaveCurrentSession(/*allow_dialogs=*/true);
+    if (!status.ok()) {
+      toast_manager_.Show(absl::StrFormat("Save failed: %s", status.message()),
+                          ToastType::kError);
+    }
+  };
+  dashboard_actions.on_build = [this]() {
+    QueueBuildCurrentProject();
+  };
+  dashboard_actions.on_cancel_build = [this]() {
+    CancelQueuedProjectBuild();
+  };
+  dashboard_actions.on_run = [this]() {
+    auto status = RunCurrentProject();
+    if (!status.ok()) {
+      toast_manager_.Show(absl::StrFormat("Run failed: %s", status.message()),
+                          ToastType::kError);
+    }
+  };
+  dashboard_actions.on_open_project_management = [this]() {
+    ShowProjectManagement();
+  };
+  dashboard_actions.on_edit_project_file = [this]() {
+    ShowProjectFileEditor();
+  };
+  dashboard_actions.on_open_proposals = [this]() {
+    OpenProposalInbox();
+  };
+  dashboard_actions.on_show_build_log = [this]() {
+    window_manager_.OpenWindow("workflow.output");
+    window_manager_.MarkWindowRecentlyUsed("workflow.output");
+  };
+  dashboard_actions.on_open_settings = [this]() {
+    window_manager_.TriggerShowSettings();
+  };
+  dashboard_actions.on_open_project = [this]() {
+    auto status = OpenProject();
+    if (!status.ok() && !absl::IsCancelled(status)) {
+      toast_manager_.Show(
+          absl::StrFormat("Failed to open project: %s", status.message()),
+          ToastType::kError);
+    }
+  };
+  dashboard_actions.on_copied = [this](const std::string& msg) {
+    toast_manager_.Show(msg, ToastType::kInfo);
+  };
+  dashboard_panel_->SetActions(std::move(dashboard_actions));
 
   if (window_host_) {
     WindowDefinition dashboard_definition;
