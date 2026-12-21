@@ -530,7 +530,10 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
       }
       ASSIGN_OR_RETURN(
           const auto baseline_path,
-          CaptureRomPathIdentity(std::filesystem::u8path(*baseline_of)));
+          CaptureRomPathIdentity(std::filesystem::path(
+              reinterpret_cast<const char8_t*>(baseline_of->data()),
+              reinterpret_cast<const char8_t*>(baseline_of->data() +
+                                               baseline_of->size()))));
       baseline_rom.emplace();
       RETURN_IF_ERROR(baseline_rom->LoadFromFile(baseline_path.string()));
       ASSIGN_OR_RETURN(

@@ -47,8 +47,12 @@ inline absl::Status CheckRenderArtifact(absl::string_view flag,
     for (const auto& input : {project->filepath, baseline->baseline_path}) {
       if (input.empty())
         continue;
-      ASSIGN_OR_RETURN(const bool aliases,
-                       PathsAlias(output, std::filesystem::u8path(input)));
+      ASSIGN_OR_RETURN(
+          const bool aliases,
+          PathsAlias(output, std::filesystem::path(
+                                 reinterpret_cast<const char8_t*>(input.data()),
+                                 reinterpret_cast<const char8_t*>(
+                                     input.data() + input.size()))));
       if (aliases) {
         return absl::InvalidArgumentError(absl::StrFormat(
             "%s aliases a --baseline-of input: %s", flag, input));

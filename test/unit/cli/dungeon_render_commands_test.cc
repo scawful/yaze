@@ -4762,6 +4762,15 @@ class DungeonRenderBaselineOfTest : public DungeonRenderCommandsTest {
                                         0x06, 0x11, 0x49, 0xFF};
     std::copy(room0.begin(), room0.end(),
               saved_bytes_.begin() + kRoom0StreamPc);
+    const auto gfx = test::BuildGfxSheetTestRom();
+    const zelda3::GfxSheetPointerTables tables;
+    for (const auto pc : {tables.bank, tables.high, tables.low}) {
+      std::copy_n(gfx.bytes.begin() + pc, tables.usable_rows,
+                  saved_bytes_.begin() + pc);
+    }
+    const auto gfx_start = test::GfxSheetTestRom::kSheetDataStart;
+    std::copy(gfx.bytes.begin() + gfx_start, gfx.bytes.end(),
+              saved_bytes_.begin() + gfx_start);
 
     ASSERT_TRUE(project_.Create("baseline_proj", Text(root_)).ok());
     saved_path_ = root_ / "saved.sfc";
@@ -4852,18 +4861,10 @@ TEST_F(DungeonRenderBaselineOfTest,
 
   out.clear();
   const auto status = handler.Run(Args(saved_path_, true), &rom_, &out);
-  EXPECT_EQ(status.message().find("expected ROM identity"),
-            absl::string_view::npos)
-      << status;
-  EXPECT_EQ(status.message().find("--baseline-of"), absl::string_view::npos)
-      << status;
-  EXPECT_EQ(status.message().find("outside room"), absl::string_view::npos)
-      << status;
-  if (status.ok()) {
-    EXPECT_NE(out.find("\"baseline_of\""), std::string::npos) << out;
-    EXPECT_NE(out.find("\"changed_bytes\": 2"), std::string::npos) << out;
-    EXPECT_TRUE(std::filesystem::exists(png_));
-  }
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_NE(out.find("\"baseline_of\""), std::string::npos) << out;
+  EXPECT_NE(out.find("\"changed_bytes\": 2"), std::string::npos) << out;
+  EXPECT_TRUE(std::filesystem::exists(png_));
   EXPECT_EQ(rom_.vector(), in_place);
   EXPECT_FALSE(rom_.dirty());
   EXPECT_EQ(ReadBytes(saved_path_), saved_bytes_);
