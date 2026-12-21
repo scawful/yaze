@@ -215,7 +215,6 @@ absl::StatusOr<std::vector<ProgressionRoom>> ReadProgressionRooms(
     }
 
     std::set<int> object_ids;
-    int key_block_count = 0;
     for (const auto& object : room.GetTileObjects()) {
       const auto object_options = static_cast<int>(object.options());
       if ((object_options & static_cast<int>(zelda3::ObjectOption::Torch)) !=
@@ -231,7 +230,6 @@ absl::StatusOr<std::vector<ProgressionRoom>> ReadProgressionRooms(
       object_ids.insert(id);
     }
     out.object_ids.assign(object_ids.begin(), object_ids.end());
-    out.key_block_count = key_block_count;
 
     // Custom collision is read straight from its table so the result does not
     // depend on which loaders the census ran.
@@ -474,10 +472,6 @@ std::vector<DungeonKeyBalance> ComputeDungeonKeyBalances(
         balance.sinks.push_back({room->room_id, "compass_big_chest",
                                  static_cast<int>(i), chest.id, true});
         ++balance.compass_big_chests;
-      }
-      for (int kb = 0; kb < room->key_block_count; ++kb) {
-        balance.sinks.push_back({room->room_id, "key_block", kb, 0xF98, false});
-        ++balance.key_blocks;
       }
     }
 

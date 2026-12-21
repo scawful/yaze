@@ -33,9 +33,6 @@ struct ProgressionRoom {
   bool interior = false;
   DungeonFindRoom content;  // header, sprites, chests, pot items
   std::vector<ProgressionDoor> doors;
-  std::vector<int> object_ids;  // unique, sorted
-  // Count of Big Key Lock objects (Yaze 0xF98 / ASM 0x218). Unique object_ids
-  // cannot express multiples in one room, so this is tracked separately.
   int key_block_count = 0;
   std::vector<int> collision_values;  // custom collision overrides, unique
   std::string object_stream_error;    // empty when the room loaded cleanly
@@ -93,6 +90,7 @@ struct DungeonKeyBalance {
   int balance = 0;  // small_keys - (small_key_doors + small_key_blocks)
   int big_key_sources = 0;
   int big_key_sinks = 0;
+  int compass_big_chests = 0;
   std::map<int, int> big_key_lock_objects_by_room;
   // UnopenableBigKeyDoor (0x2C) entries: listed, not counted as sinks.
   std::vector<int> unopenable_big_key_door_rooms;
