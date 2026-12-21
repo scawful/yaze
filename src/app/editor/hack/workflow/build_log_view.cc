@@ -49,19 +49,6 @@ const char* SeverityIcon(BuildLogSeverity severity) {
   }
 }
 
-BuildLogSeverity ReceiptCheckSeverity(const BuildReceiptCheck& check) {
-  const bool not_run =
-      check.status == "unavailable" || check.status == "skipped";
-  if (check.status == "passed") {
-    return BuildLogSeverity::kSuccess;
-  }
-  if (check.status == "failed" || check.status == "error" ||
-      (check.required && not_run)) {
-    return BuildLogSeverity::kError;
-  }
-  return not_run ? BuildLogSeverity::kSkipped : BuildLogSeverity::kInfo;
-}
-
 bool IsProblem(BuildLogSeverity severity) {
   return severity == BuildLogSeverity::kWarning ||
          severity == BuildLogSeverity::kError;
@@ -102,8 +89,7 @@ void BuildLogView::SetLog(const std::string& log) {
   log_ = log;
   summary_ = ParseBuildLog(log_);
   receipt_.reset();
-  receipt_passed_ = 0;
-  receipt_failed_ = 0;
+  counts_ = ComputeBuildLogDisplayCounts(summary_, nullptr);
   if (summary_.receipt_path.empty()) {
     return;
   }
@@ -118,11 +104,7 @@ void BuildLogView::SetLog(const std::string& log) {
     return;
   }
   receipt_ = std::move(*receipt);
-  for (const auto& check : receipt_->checks) {
-    const BuildLogSeverity severity = ReceiptCheckSeverity(check);
-    receipt_passed_ += severity == BuildLogSeverity::kSuccess ? 1 : 0;
-    receipt_failed_ += severity == BuildLogSeverity::kError ? 1 : 0;
-  }
+  counts_ = ComputeBuildLogDisplayCounts(summary_, &*receipt_);
 }
 
 void BuildLogView::Draw(const char* id, float height, bool follow_tail) {
@@ -143,14 +125,17 @@ void BuildLogView::Draw(const char* id, float height, bool follow_tail) {
 }
 
 void BuildLogView::DrawToolbar() {
-  DrawCount(BuildLogSeverity::kSuccess,
-            receipt_ ? receipt_passed_ : summary_.passed, tr("passed"),
+  DrawCount(BuildLogSeverity::kSuccess, counts_.passed, tr("passed"),
             /*continue_row=*/false);
-  DrawCount(BuildLogSeverity::kWarning, summary_.warnings, tr("warn"),
+  DrawCount(BuildLogSeverity::kWarning, counts_.warnings, tr("warn"),
             /*continue_row=*/true);
-  DrawCount(BuildLogSeverity::kError, summary_.errors + receipt_failed_,
-            tr("err"), /*continue_row=*/true);
-  DrawCount(BuildLogSeverity::kSkipped, summary_.skipped, tr("skipped"),
+  DrawCount(BuildLogSeverity::kError, counts_.errors, tr("err"),
+            /*continue_row=*/true);
+  if (counts_.optional_failed > 0) {
+    DrawCount(BuildLogSeverity::kWarning, counts_.optional_failed,
+              tr("opt failed"), /*continue_row=*/true);
+  }
+  DrawCount(BuildLogSeverity::kSkipped, counts_.skipped, tr("skipped"),
             /*continue_row=*/true);
 
   const float buttons_width =
@@ -186,10 +171,10 @@ void BuildLogView::DrawReceiptChecks() {
     return;
   }
   const ImGuiTreeNodeFlags flags =
-      receipt_failed_ > 0 ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+      counts_.required_failed > 0 ? ImGuiTreeNodeFlags_DefaultOpen : 0;
   if (!ImGui::TreeNodeEx("##receipt_checks", flags, "%s %s (%d/%zu)",
                          ICON_MD_FACT_CHECK, tr("Build receipt checks"),
-                         receipt_passed_, receipt_->checks.size())) {
+                         counts_.passed, receipt_->checks.size())) {
     return;
   }
   if (!receipt_->state.empty()) {
@@ -197,7 +182,7 @@ void BuildLogView::DrawReceiptChecks() {
                        receipt_->state.c_str(), receipt_->exit_code);
   }
   for (const auto& check : receipt_->checks) {
-    const BuildLogSeverity severity = ReceiptCheckSeverity(check);
+    const BuildLogSeverity severity = ClassifyBuildReceiptCheck(check);
     if (problems_only_ && !IsProblem(severity)) {
       continue;
     }
