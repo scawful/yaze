@@ -484,20 +484,4 @@ EditorContextSnapshot DungeonEditorV2::BuildContextSnapshot() const {
   return snapshot;
 }
 
-DungeonCanvasViewer* DungeonEditorV2::ActiveRoomViewer() {
-  if (IsWorkbenchWorkflowEnabled()) {
-    return workbench_viewer_.get();
-  }
-  const int room_id =
-      (focused_standalone_room_.has_value() && *focused_standalone_room_ >= 0)
-          ? *focused_standalone_room_
-          : current_room_id();
-  if (room_id >= 0) {
-    if (auto* viewer = room_viewers_.Get(room_id)) {
-      return viewer->get();
-    }
-  }
-  return nullptr;
-}
-
 }  // namespace yaze::editor
