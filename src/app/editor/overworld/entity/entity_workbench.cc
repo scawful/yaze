@@ -1943,6 +1943,31 @@ zelda3::GameEntity* OverworldEntityWorkbench::DrawEntityContextMenu() {
           absl::StrFormat("Interior camera $%02X", id), ICON_MD_LINK,
           [editor, id]() { editor->RequestJumpToEntrance(id); }));
       gui::AutoRegisterLastItem("menu", "EntranceInteriorCamera");
+      // An entrance and a return are separate records. Offer nearby doors
+      // explicitly by room, never move one as a side effect of moving Link.
+      auto& world = editor->overworld();
+      auto* exits = world.mutable_exits();
+      if (exits && !editor->is_lyra_preview()) {
+        for (auto& row : *exits) {
+          if (row.deleted_ || row.is_hole_ || row.room_id_ == 0xFFFF ||
+              row.authoring_placement_id.has_value() ||
+              std::abs(int(row.x_) - int(entrance->x_)) > 24 ||
+              std::abs(int(row.y_) - int(entrance->y_)) > 24)
+            continue;
+          const auto geom = zelda3::DecodeExitDoorOverlay(row, &world);
+          if (geom.parent_map_id != entrance->map_id_ ||
+              geom.style != zelda3::ExitDoorOverlayStyle::kPalace)
+            continue;
+          const auto label =
+              absl::StrFormat("Exit animation · room $%03X", row.room_id_);
+          ImGui::PushID(&row);
+          if (ImGui::BeginMenu(label.c_str())) {
+            DrawExitDoorControls(editor, &row, door_inspector_);
+            ImGui::EndMenu();
+          }
+          ImGui::PopID();
+        }
+      }
     } else if (!entrance->deleted) {
       items.emplace_back(
           "Jump to Entrance", ICON_MD_LINK, [editor, entrance]() {
