@@ -1816,7 +1816,7 @@ void ObjectTileEditorPanel::DrawCopyLayoutButton() {
           current_object_id_);
   {
     gui::DisabledScope disabled(candidates.empty());
-    if (ImGui::Button(ICON_MD_CONTENT_COPY " Copy layout from...")) {
+    if (ImGui::Button(ICON_MD_CONTENT_COPY " Use layout")) {
       ImGui::OpenPopup("##CopyLayoutFrom");
     }
   }
@@ -1825,7 +1825,7 @@ void ObjectTileEditorPanel::DrawCopyLayoutButton() {
         "%s", candidates.empty()
                   ? tr("No other object has this tile shape.")
                   : tr("Copy every tile from another object of the same "
-                       "shape. Apply writes the copy; Revert discards it."));
+                       "shape. Apply writes the copy. Revert discards it."));
   }
   if (!ImGui::BeginPopup("##CopyLayoutFrom")) {
     return;
@@ -1868,7 +1868,11 @@ void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
       ++modified_count;
   }
 
-  bool has_mods = modified_count > 0;
+  const bool has_mods = modified_count > 0;
+  // A pixel proposal cannot be applied with the ROM tile layout controls.
+  // Keep those controls reachable when an earlier layout edit is pending.
+  const bool show_layout_actions =
+      edit_mode_ == EditMode::kTileComposition || has_mods;
 
   if (has_mods) {
     ImGui::Text(tr("%d tile(s) modified"), modified_count);
@@ -1936,33 +1940,35 @@ void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
       ImGui::SameLine();
     }
 
-    // Apply button
-    {
-      gui::DisabledScope disabled(!has_mods);
-      const char* primary_action_label =
-          (current_layout_.is_custom || current_layout_.pattern_source)
-              ? ICON_MD_SAVE " Publish Asset"
-              : ICON_MD_SAVE " Apply";
-      if (ImGui::Button(primary_action_label)) {
-        ApplyChanges();
+    if (show_layout_actions) {
+      {
+        gui::DisabledScope disabled(!has_mods);
+        const char* primary_action_label =
+            (current_layout_.is_custom || current_layout_.pattern_source)
+                ? ICON_MD_SAVE " Publish Asset"
+                : ICON_MD_SAVE " Apply";
+        if (ImGui::Button(primary_action_label)) {
+          ApplyChanges();
+        }
       }
-    }
 
-    ImGui::SameLine();
-
-    // Revert button
-    {
-      gui::DisabledScope disabled(!has_mods);
-      if (ImGui::Button(ICON_MD_UNDO " Revert")) {
-        RevertCurrentLayout();
-      }
-    }
-
-    ImGui::SameLine();
-
-    if (!current_layout_.is_custom) {
-      DrawCopyLayoutButton();
       ImGui::SameLine();
+
+      // Revert button
+      {
+        gui::DisabledScope disabled(!has_mods);
+        if (ImGui::Button(ICON_MD_UNDO " Revert")) {
+          RevertCurrentLayout();
+        }
+      }
+
+      ImGui::SameLine();
+
+      if (edit_mode_ == EditMode::kTileComposition &&
+          !current_layout_.is_custom) {
+        DrawCopyLayoutButton();
+        ImGui::SameLine();
+      }
     }
   }
 
@@ -1989,11 +1995,14 @@ void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s", path.c_str());
   }
-  ImGui::TextDisabled(
-      "%s", (current_layout_.is_custom || current_layout_.pattern_source)
-                ? ICON_MD_INFO
-                " Project source-asset edit; not covered by Ctrl+Z."
-                : ICON_MD_INFO " Global ROM tile edit; not covered by Ctrl+Z.");
+  if (show_layout_actions && !is_door_session_ &&
+      !current_layout_.is_wall_profile_override) {
+    ImGui::TextDisabled(
+        "%s", (current_layout_.is_custom || current_layout_.pattern_source)
+                  ? ICON_MD_INFO " Project source edit. Ctrl+Z cannot undo it."
+                  : ICON_MD_INFO
+                  " Global ROM tile edit. Ctrl+Z cannot undo it.");
+  }
 
   if (action_status_tone_ != ActionStatusTone::kNone &&
       !action_status_message_.empty()) {
