@@ -2,8 +2,13 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <filesystem>
+
 #include "absl/strings/str_join.h"
 #include "nlohmann/json.hpp"
+#include "rom/rom.h"
+#include "zelda3/overworld/overworld.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -35,6 +40,38 @@ TEST(OverworldGroupingPreflightTest, WideFootprintA0PlusA1) {
   EXPECT_EQ(*maps, (std::vector<int>{0xA0, 0xA1}));
 }
 
+TEST(OverworldGroupingPreflightTest, SplitUsesOnlyExistingTwoPageFootprint) {
+  for (auto size : {AreaSizeEnum::WideArea, AreaSizeEnum::TallArea}) {
+    const int child = size == AreaSizeEnum::WideArea ? 0x85 : 0x8C;
+    GroupingPreflightRequest request;
+    request.parent = 0x84;
+    request.size = AreaSizeEnum::SmallArea;
+    request.members = {0x84, child};
+    request.current = {Snap(0x84, 0x84, size), Snap(child, 0x84, size)};
+    auto report = BuildGroupingPreflightReport(request);
+    ASSERT_TRUE(report.ok()) << report.status();
+    EXPECT_TRUE(report->ok) << absl::StrJoin(report->blocking, " | ");
+    EXPECT_EQ(report->proposed_footprint, request.members);
+    EXPECT_EQ(report->proposed_size, AreaSizeEnum::SmallArea);
+    request.parent = child;
+    EXPECT_FALSE(BuildGroupingPreflightReport(request).ok());
+    request.parent = 0x84;
+    request.members = {0x84};
+    report = BuildGroupingPreflightReport(request);
+    ASSERT_TRUE(report.ok());
+    EXPECT_FALSE(report->ok);
+    request.members.push_back(child);
+    request.current.back().parent = child;
+    report = BuildGroupingPreflightReport(request);
+    ASSERT_TRUE(report.ok());
+    EXPECT_FALSE(report->ok);
+    request.current.front().size = AreaSizeEnum::LargeArea;
+    EXPECT_FALSE(BuildGroupingPreflightReport(request).ok());
+    request.current.front().size = AreaSizeEnum::SmallArea;
+    EXPECT_FALSE(BuildGroupingPreflightReport(request).ok());
+  }
+}
+
 TEST(OverworldGroupingPreflightTest, CompatibleTallPassesWithContactLabels) {
   GroupingPreflightRequest request;
   request.parent = 0x90;
@@ -53,6 +90,60 @@ TEST(OverworldGroupingPreflightTest, CompatibleTallPassesWithContactLabels) {
   EXPECT_FALSE(report->warnings.empty());  // contact disclaimer
   EXPECT_NE(report->contact_disclaimer.find("not collision proof"),
             std::string::npos);
+}
+
+TEST(OverworldGroupingPreflightTest,
+     NativeSplitRebasesParentKeyedDoorAndLegacyReturnAtomically) {
+  const char* path = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!path || !std::filesystem::exists(path))
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to a native Sky area fixture";
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(path).ok());
+  rom.EnableExperimentalPageTile16();
+  if (!rom::IsNativeSpecialOverworldLayout(rom.InspectLyraLayout()))
+    GTEST_SKIP() << "Native area fixture required";
+  Overworld world(&rom);
+  ASSERT_TRUE(world.Load(&rom).ok());
+  const auto* root = world.overworld_map(0x84);
+  if (!root || root->parent() != 0x84 ||
+      root->area_size() != AreaSizeEnum::WideArea)
+    GTEST_SKIP() << "Use a pre-split Sky fixture";
+  // Exercise the conversion independently of whatever entrance IDs that
+  // fixture uses. All edits stay in the in-memory model.
+  auto& doors = *world.mutable_entrances();
+  auto& exits = *world.mutable_exits();
+  doors.emplace_back(2848, 160, 0x71, 0x84, 0x0564, false);
+  exits.emplace_back(0xF7, 0x84, 0x01D6, 120, 2736, 200, 2856, 231, 2863, 0, 0,
+                     0, 0);
+  auto split = [&] {
+    return world.ConfigureMultiAreaMap(0x84, AreaSizeEnum::SmallArea);
+  };
+  const auto before = world.CaptureNativeAreaSnapshot();
+  ASSERT_TRUE(before.ok()) << before.status();
+  doors.back().map_pos_ ^= 2;
+  EXPECT_FALSE(split().ok());
+  doors.back().map_pos_ ^= 2;
+  exits.back().x_camera_++;
+  EXPECT_FALSE(split().ok());
+  exits.back().x_camera_--;
+  exits.back().map_pos_ ^= 2;
+  EXPECT_FALSE(split().ok());
+  exits.back().map_pos_ ^= 2;
+  EXPECT_EQ(world.CaptureNativeAreaSnapshot().value(), *before);
+  const auto result = split();
+  ASSERT_TRUE(result.ok()) << result;
+  EXPECT_EQ(doors.back().map_id_, 0x85);
+  EXPECT_EQ(doors.back().map_pos_, 0x0524);
+  EXPECT_EQ(doors.back().x_, 2848);
+  EXPECT_EQ(doors.back().y_, 160);
+  EXPECT_EQ(doors.back().game_x_, 18);
+  EXPECT_EQ(doors.back().game_y_, 10);
+  EXPECT_EQ(exits.back().map_id_, 0x85);
+  EXPECT_EQ(exits.back().x_player_, 2856);
+  EXPECT_EQ(exits.back().y_player_, 200);
+  EXPECT_EQ(exits.back().map_pos_, 0x0396);
+  ASSERT_TRUE(world.RestoreNativeAreaSnapshot(*before).ok());
+  EXPECT_EQ(world.CaptureNativeAreaSnapshot().value(), *before);
 }
 
 TEST(OverworldGroupingPreflightTest, WrongMembersFail) {
