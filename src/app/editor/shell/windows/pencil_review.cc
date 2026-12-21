@@ -13,6 +13,7 @@
 #include "nlohmann/json.hpp"
 #include "util/macro.h"
 #include "util/rom_hash.h"
+#include "zelda3/dungeon/object_layer_semantics.h"
 
 namespace yaze::editor::pencil {
 namespace {
@@ -77,30 +78,50 @@ absl::Status LoadRoom(Review& review, const Json& packet, const Json& library) {
   if (review.original.size() != objects.size() ||
       review.rows == review.original)
     return Refuse("Empty edit or incomplete room baseline");
+  const auto& bindings = library.at("construction").at("rows");
+  if (!bindings.is_array() || bindings.size() != objects.size())
+    return Refuse("Sync the room with the current Mac inspector first.");
   for (size_t i = 0; i < objects.size(); ++i) {
     const auto& entry = objects[i];
     const auto& row = review.original[i];
     if (row.identity != static_cast<int64_t>(i) || row.source != int(i) ||
         entry.at("id") != row.object || entry.at("x") != row.x ||
-        entry.at("y") != row.y ||
-        !Range(entry.at("index"), 0, kMaxDungeonRoomDocumentObjects - 1))
+        entry.at("y") != row.y || entry.at("index") != i)
       return Refuse("Room layout no longer matches the iPad source");
-    const auto index = entry.at("index").get<size_t>();
-    if (!review.stream.empty() && index <= review.stream.back())
-      return Refuse("Ambiguous room object index");
-    review.stream.push_back(index);
+    const auto& b = bindings.at(i);
+    if (b.at("index") != i || b.at("kind") != row.object ||
+        b.at("x") != row.x || b.at("y") != row.y ||
+        !Range(b.at("layer"), 0, 2) || !Range(b.at("size"), 0, 255) ||
+        !Range(b.at("options"), 0, 65535) ||
+        (row.size != -1 && b.at("size") != row.size) ||
+        (i && b.at("layer") < review.bindings.back().layer))
+      return Refuse("Ambiguous layer, size or object identity");
+    bool editable = b.at("valid") == true && b.at("options") == 0 &&
+                    b.at("both") == false && b.at("interaction").is_null();
+    review.bindings.push_back({b.at("layer"), b.at("size"), b.at("options"),
+                               b.value("expanded", -1), b.value("flags", 0),
+                               b.at("both"), editable});
   }
   int added = 0, changed = 0;
+  std::vector<bool> retained(objects.size());
   for (const auto& row : review.rows) {
     const auto& original = review.original[row.source];
     if (row.object != original.object ||
         (row.size == -1) != (original.size == -1))
       return Refuse("Object type or sizing mode changed");
+    if (row != original && !review.bindings[row.source].editable)
+      return Refuse("This object must be edited in Dungeon.");
     if (row.identity >= int64_t(objects.size()))
       ++added;
-    else if (row != original)
-      ++changed;
+    else {
+      retained[row.source] = true;
+      if (row != original)
+        ++changed;
+    }
   }
+  for (size_t i = 0; i < objects.size(); ++i)
+    if (!retained[i] && !review.bindings[i].editable)
+      return Refuse("This object cannot be removed from an iPad review.");
   review.summary = absl::StrFormat(
       "%d moved or resized · %d added · %d removed", changed, added,
       int(objects.size()) + added - int(review.rows.size()));
@@ -363,25 +384,45 @@ absl::StatusOr<DungeonRoomDocument> Place(const Review& review,
                                           const DungeonRoomDocument& room) {
   const auto& objects = room.contents.objects;
   if (review.kind != Kind::kRoom || room.source_room_id != review.id ||
-      review.stream.size() != review.original.size() || review.original.empty())
+      review.bindings.size() != review.original.size() ||
+      review.original.empty())
     return Refuse("Room binding is unavailable");
+  std::vector<size_t> stream;
+  for (size_t i = 0; i < objects.size(); ++i)
+    if (zelda3::UsesRoomObjectStream(objects[i]))
+      stream.push_back(i);
+  if (stream.size() != review.original.size())
+    return Refuse("The room object count changed. Sync again.");
   for (size_t i = 0; i < review.original.size(); ++i) {
     const auto& row = review.original[i];
-    const auto index = review.stream[i];
-    if (index >= objects.size() || objects[index].id_ != row.object ||
-        objects[index].x() != row.x || objects[index].y() != row.y ||
-        (row.size != -1 && objects[index].size() != row.size))
+    const auto& b = review.bindings[i];
+    const auto& object = objects[stream[i]];
+    if (object.id_ != row.object || object.x() != row.x ||
+        object.y() != row.y || object.size() != b.size ||
+        object.GetLayerValue() != b.layer ||
+        static_cast<int>(object.options()) != b.options ||
+        object.all_bgs_ != b.both ||
+        object.is_expanded_ != (b.expanded != -1) ||
+        (object.is_expanded_ && (object.expanded_id_ != b.expanded ||
+                                 object.expanded_flags_ != b.flags)))
       return Refuse(
           "Room objects have changed. Keep the desktop draft and sync again.");
   }
   auto result = room;
   auto& updated = result.contents.objects;
   updated.clear();
+  std::array<std::vector<Row>, 3> copies;
+  for (const auto& row : review.rows) {
+    if (row.source < 0 || static_cast<size_t>(row.source) >= stream.size())
+      return Refuse("Invalid room object source");
+    if (row.identity >= static_cast<int64_t>(stream.size()))
+      copies[objects[stream[row.source]].GetLayerValue()].push_back(row);
+  }
   size_t item = 0, next = 0;
   // Only visible objects are sent to the iPad. Walk the original native
   // stream so all other records retain their original positions and layers.
   auto append = [&](const Row& row) {
-    auto obj = objects[review.stream[row.source]];
+    auto obj = objects[stream[row.source]];
     obj.set_x(row.x);
     obj.set_y(row.y);
     if (row.size >= 0)
@@ -389,17 +430,22 @@ absl::StatusOr<DungeonRoomDocument> Place(const Review& review,
     updated.push_back(std::move(obj));
   };
   for (size_t i = 0; i < objects.size(); ++i) {
-    if (item >= review.stream.size() || i != review.stream[item]) {
+    if (item >= stream.size() || i != stream[item]) {
       updated.push_back(objects[i]);
     } else {
       if (next < review.rows.size() &&
           review.rows[next].identity == static_cast<int64_t>(item))
         append(review.rows[next++]);
+      const auto layer = objects[i].GetLayerValue();
       ++item;
+      // The tablet creates copies in identity order, the native stream
+      // appends each copy to the end of its own layer.
+      if (item == stream.size() ||
+          objects[stream[item]].GetLayerValue() != layer)
+        for (const auto& copy : copies[layer])
+          append(copy);
     }
   }
-  while (next < review.rows.size())
-    append(review.rows[next++]);
   RETURN_IF_ERROR(ValidateDungeonRoomDocumentForInterchange(result));
   return result;
 }

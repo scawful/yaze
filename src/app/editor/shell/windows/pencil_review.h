@@ -25,6 +25,11 @@ struct Row {
   bool operator==(const Row&) const = default;
 };
 
+struct Binding {
+  int layer, size, options, expanded, flags;
+  bool both, editable;
+};
+
 enum class Kind { kTerrain, kRoom, kSheet, kStudy };
 struct Review {
   Kind kind;
@@ -33,7 +38,7 @@ struct Review {
   std::string revision, image_sha, window, summary;
   std::optional<LiveProposal> terrain;
   std::vector<Row> original, rows;
-  std::vector<size_t> stream;
+  std::vector<Binding> bindings;
   std::string pixels;
   std::vector<core::ActorPixel> edits;
 };
