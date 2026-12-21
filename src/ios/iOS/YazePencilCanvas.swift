@@ -611,6 +611,9 @@ private struct PencilSurface: UIViewRepresentable {
   let stroke: (Set<Int>) -> Void
   let drawing: (Bool) -> Void
 
+  var extraImages: [UIImage] = []
+  var extraLabels: [String] = []
+
   func makeUIView(context: Context) -> PencilGrid { PencilGrid(frame: .zero) }
   func updateUIView(_ uiView: PencilGrid, context: Context) { uiView.configure(self) }
   static func dismantleUIView(_ uiView: PencilGrid, coordinator: ()) {
@@ -636,11 +639,15 @@ private final class PencilGrid: UIView, UIGestureRecognizerDelegate {
   private let neighbors = NSCache<NSNumber,UIImage>()
   private var world: Bool { surface?.world == true }
   private var map: Int { surface?.frame.map.map ?? 0 }
+  private var extraCount: Int { surface?.extraImages.count ?? 0 }
+  private func row(_ id:Int) -> CGFloat { CGFloat(extraCount > 0 ? id/4 : id%64/8) }
   private func col(_ id:Int) -> CGFloat {
-    CGFloat(id%8) + (id >= 128 ? 8.0625 : 0)
+    if extraCount > 0 { return CGFloat(id%4) }
+    return CGFloat(id%8) + (id >= 128 ? 8.0625 : 0)
   }
   private var visibleMaps: [Int] {
-    map/64 == 1 ? Array(64..<128) : Array(0..<64) + Array(128..<192)
+    if extraCount > 0 { return Array(0..<extraCount) }
+    return map/64 == 1 ? Array(64..<128) : Array(0..<64) + Array(128..<192)
   }
   private var gestures = Set<ObjectIdentifier>()
   private var delayedView: YazePencilViewport?
@@ -701,7 +708,7 @@ private final class PencilGrid: UIView, UIGestureRecognizerDelegate {
   }
   private func position(_ id: Int) -> CGRect {
     CGRect(x: origin.x + (col(id) - col(map))*side,
-           y: origin.y + CGFloat((id%64)/8 - (map%64)/8)*side,
+           y: origin.y + (row(id) - row(map))*side,
            width: side, height: side)
   }
 
@@ -712,6 +719,12 @@ private final class PencilGrid: UIView, UIGestureRecognizerDelegate {
   }
 
   private func fitArea() {
+    if extraCount > 0, min(bounds.width,bounds.height) > 0 {
+      let rows = CGFloat((extraCount+3)/4)
+      zoom = 0.96 * min(bounds.width/4,bounds.height/rows) / min(bounds.width,bounds.height)
+      offset = CGPoint(x:(col(map)-1.5)*side,y:(row(map)-(rows-1)/2)*side)
+      return
+    }
     guard let pages = surface?.region?.members(map), let first = pages.first,
           let last = pages.last, min(bounds.width,bounds.height) > 0 else {
       zoom = world ? 0.52 : 1
@@ -827,7 +840,8 @@ private final class PencilGrid: UIView, UIGestureRecognizerDelegate {
       stop()
       endMovement()
       priorSize = bounds.size
-      if let view = delayedView { applyDesktop(view) }
+      if extraCount > 0 { fitArea() }
+      else if let view = delayedView { applyDesktop(view) }
       else if surface?.live == true, let view = surface?.frame.map.viewport {
         applyDesktop(view)
       }
@@ -844,11 +858,12 @@ private final class PencilGrid: UIView, UIGestureRecognizerDelegate {
         setNeedsDisplay()
         return
       }
-      let cols: CGFloat = map/64 == 1 ? 8 : 16.0625
-      let column = col(map), row = CGFloat((map%64)/8)
+      let cols: CGFloat = extraCount > 0 ? 4 : (map/64 == 1 ? 8 : 16.0625)
+      let rows: CGFloat = extraCount > 0 ? CGFloat((extraCount+3)/4) : 8
+      let column = col(map), row = self.row(map)
       let padX = max(0,(cols*side - bounds.width)/2) + min(bounds.width/4,side)
-      let padY = max(0,(8*side - bounds.height)/2) + min(bounds.height/4,side)
-      let centerX = (column-(cols-1)/2)*side, centerY = (row-3.5)*side
+      let padY = max(0,(rows*side - bounds.height)/2) + min(bounds.height/4,side)
+      let centerX = (column-(cols-1)/2)*side, centerY = (row-(rows-1)/2)*side
       offset.x = min(centerX+padX,max(centerX-padX,offset.x))
       offset.y = min(centerY+padY,max(centerY-padY,offset.y))
       setNeedsDisplay()
@@ -914,6 +929,17 @@ private final class PencilGrid: UIView, UIGestureRecognizerDelegate {
       for id in visibleMaps where id != map {
         let r = position(id)
         guard bounds.intersects(r) else {continue}
+        if extraCount > 0 {
+          surface.extraImages[id].draw(in:r)
+          context.setStrokeColor(UIColor.white.withAlphaComponent(0.45).cgColor)
+          context.stroke(r.insetBy(dx:0.5,dy:0.5),width:1)
+          if side > 68, surface.extraLabels.indices.contains(id) {
+            (surface.extraLabels[id] as NSString).draw(at:CGPoint(x:r.minX+4,y:r.minY+4),
+              withAttributes:[.foregroundColor:UIColor.white,.backgroundColor:UIColor.black.withAlphaComponent(0.6),
+                               .font:UIFont.monospacedSystemFont(ofSize:12,weight:.medium)])
+          }
+          continue
+        }
         let key = NSNumber(value:id)
         if let image = neighbors.object(forKey:key) {
           image.draw(in:r)
@@ -929,7 +955,8 @@ private final class PencilGrid: UIView, UIGestureRecognizerDelegate {
       }
     }
     let pageRect = CGRect(origin: origin, size: CGSize(width: side, height: side))
-    surface.frame.image.draw(in: pageRect)
+    if extraCount > 0 { surface.extraImages[map].draw(in:pageRect) }
+    else { surface.frame.image.draw(in: pageRect) }
     if surface.offline, !reportedLocalDraw, window != nil, bounds.intersects(pageRect),
        surface.frame.atlas != nil, surface.frame.map.tiles.count == 1024 {
       reportedLocalDraw = true
@@ -2401,7 +2428,7 @@ struct YazePencilCanvas: View {
       }
     }
     .sheet(isPresented:$worldToolsOpen) { worldToolsPanel }
-    .sheet(item:$surfaceKind) { kind in
+    .fullScreenCover(item:$surfaceKind) { kind in
       if let frame {
         TabletExtraMaps(kind:kind,host:frame.map.map,version:region?.version)
           .presentationDetents([.large])
@@ -2712,9 +2739,7 @@ struct TabletExtraMaps:View {
     NavigationStack {
       if pages.indices.contains(index) {
         let item = pages[index]
-        let identity = [anchor,revision,kind.rawValue,String(item.source),TabletWorldPage.digest(item.atlas)].joined(separator:"-")
-        TabletExtraEditor(page:item,identity:identity,host:host,drawing:$drawing)
-          .id(identity)
+        TabletExtraEditor(pages:pages,index:$index,anchor:anchor,revision:revision,kind:kind,host:host,drawing:$drawing)
           .toolbar {
             ToolbarItem(placement:.principal) {
               Menu {
@@ -2760,9 +2785,19 @@ private struct TabletSurfaceTransfer: Codable, Transferable {
 }
 
 private struct TabletExtraEditor:View {
-  let page:TabletExtraPack.Page
-  let identity:String
+  let pages:[TabletExtraPack.Page]
+  @Binding var index:Int
+  let anchor,revision:String
+  let kind:TabletExtraKind
   let host:Int
+  private var page:TabletExtraPack.Page { pages[index] }
+  private var identity:String { identities[index] }
+  @State private var identities = [String]()
+  @State private var images = [UIImage]()
+  @State private var layer = 0
+  @State private var previewHost = 0
+  @State private var saving = false
+  @State private var receipt = ""
   @Binding var drawing:Bool
   @State private var draft:TabletExtraDraft?
   @State private var baseline:Data?
@@ -2773,12 +2808,14 @@ private struct TabletExtraEditor:View {
   @State private var issue = ""
   @State private var serial = 0
 
-  private var file:URL {
+  private var file:URL { location(identity) }
+  private func location(_ identity:String) -> URL {
     URL.applicationSupportDirectory.appendingPathComponent("Yaze/SurfaceDrafts")
       .appendingPathComponent(TabletWorldPage.digest(Data(identity.utf8)) + ".json")
   }
 
-  private func render(_ value:TabletExtraDraft) throws -> PencilFrame {
+  private func render(_ value:TabletExtraDraft, at slot:Int) throws -> PencilFrame {
+    let page = pages[slot], identity = identities[slot]
     guard value.identity == identity,value.tiles.count == 1024,
           value.tiles.allSatisfy({ (0..<4096).contains($0) }),
           let atlas = UIImage(data:page.atlas)?.cgImage,atlas.width == 128,atlas.height == 8192 else {
@@ -2797,7 +2834,7 @@ private struct TabletExtraEditor:View {
         images[tile]?.draw(in:CGRect(x:i%32*16,y:i/32*16,width:16,height:16))
       }
     }
-    return try PencilFrame(.init(target:identity,revision:UUID().uuidString,map:page.source,brush:brush,
+    return try PencilFrame(.init(target:identity,revision:UUID().uuidString,map:slot,brush:brush,
       tiles:value.tiles,png:png,atlas:page.atlas,tileCount:4096))
   }
 
@@ -2805,10 +2842,13 @@ private struct TabletExtraEditor:View {
     guard var next = draft else { return }
     action(&next)
     do {
-      let nextFrame = try render(next)
+      let nextFrame = try render(next,at:index)
       baseline = try next.store(file,baseline:baseline)
       draft = next
       frame = nextFrame
+      images[index] = nextFrame.image
+      composite()
+      receipt = ""
       issue = ""
     } catch { issue = "Couldn’t save. Reopen this page to check the draft." }
   }
@@ -2832,13 +2872,84 @@ private struct TabletExtraEditor:View {
     }.disabled(drawing)
   }
 
+  private func composite() {
+    guard let frame, images.indices.contains(index) else { return }
+    images[index] = frame.image
+    guard layer != 0, page.hosts.contains(previewHost),
+          let map = TabletWorldPage.preview(previewHost) else { return }
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    let rect = CGRect(x:0,y:0,width:512,height:512)
+    images[index] = UIGraphicsImageRenderer(size:rect.size,format:format).image { context in
+      context.cgContext.interpolationQuality = .none
+      let above = layer == 1
+      (above ? map : frame.image).draw(in:rect)
+      (above ? frame.image : map).draw(in:rect,blendMode:.normal,alpha:0.65)
+    }
+  }
+
+  private func openPage(_ slot:Int) throws -> (TabletExtraDraft,Data?,PencilFrame) {
+    let key = identities[slot], url = location(key)
+    let bytes = FileManager.default.fileExists(atPath:url.path) ? try Data(contentsOf:url) : nil
+    let value = try bytes.map { try JSONDecoder().decode(TabletExtraDraft.self,from:$0) }
+      ?? TabletExtraDraft(identity:key,tiles:pages[slot].tiles)
+    return (value,bytes,try render(value,at:slot))
+  }
+
+  private func selectPage() {
+    do {
+      if images.isEmpty {
+        identities = pages.map { [anchor,revision,kind.rawValue,String($0.source),TabletWorldPage.digest($0.atlas)].joined(separator:"-") }
+        images = pages.indices.map { (try? openPage($0).2.image) ?? UIImage() }
+      }
+      let (value,bytes,image) = try openPage(index)
+      previewHost = page.hosts.contains(host) ? host : page.preview
+      if page.hosts.isEmpty { layer = 0 }
+      brush = value.tiles.first(where:{ $0 != 0 }) ?? 0
+      all = Set(value.tiles).count < 8
+      draft = value
+      baseline = bytes
+      frame = image
+      receipt = ""
+      issue = ""
+      composite()
+    } catch {
+      frame = nil
+      draft = nil
+      issue = "Unable to open this page. The saved draft is unchanged."
+    }
+  }
+
+  private func save(_ value:TabletExtraDraft) {
+    let transfer = TabletSurfaceTransfer(identity:identity,host:host,aliases:page.aliases,tiles:value.tiles)
+    let key = identity
+    saving = true; drawing = true
+    receipt = "Saving…"
+    Task { @MainActor in
+      defer { saving = false; drawing = false }
+      do {
+        struct Packet:Encodable { let anchor:String; let surfaceV1:TabletSurfaceTransfer; let previous:String }
+        struct Reply:Decodable { let identity:String; let tiles:[Int]; let status:String; let revision:String }
+        let storage = "TabletSurface." + TabletWorldPage.digest(Data(key.utf8))
+        let packet = Packet(anchor:anchor,surfaceV1:transfer,previous:UserDefaults.standard.string(forKey:storage) ?? "")
+        let bytes = try await YazePencilClient().call("world",body:JSONEncoder().encode(packet),pageID:host)
+        let result = try JSONDecoder().decode(Reply.self,from:bytes)
+        guard result.identity == key, result.tiles == value.tiles else { throw YazePencilError.invalid }
+        UserDefaults.standard.set(result.revision,forKey:storage)
+        receipt = result.status
+      } catch YazePencilError.stale { receipt = "Mac changed · local draft kept" }
+      catch { receipt = "Mac unavailable · local draft kept" }
+    }
+  }
+
   private func grid(_ f:PencilFrame) -> some View {
-    PencilSurface(frame:f,world:false,live:false,offline:false,region:nil,pins:[],proposals:[],
-      inspect:{_ in},neighborRevision:0,canNavigate:false,moving:{_ in},moved:{_,_ in},
-      switchMap:{_ in},pendingMap:nil,brush:brush,pending:nil,mode:mode,stamp:nil,selected:{_,_ in},
-      cursor:nil,enabled:mode != .pan,navigation:.fit,serial:serial,
+    PencilSurface(frame:f,world:true,live:false,offline:false,region:nil,pins:[],proposals:[],
+      inspect:{_ in},neighborRevision:0,canNavigate:!drawing && !saving,moving:{_ in},moved:{_,_ in},
+      switchMap:{ index = $0 },pendingMap:nil,brush:brush,pending:nil,mode:mode,stamp:nil,selected:{_,_ in},
+      cursor:nil,enabled:mode != .pan && !saving,navigation:.fit,serial:serial,
       sampled:{ brush = f.map.tiles[$0]; mode = .brush },
-      stroke:{ cells in apply { $0.stroke(cells,tile:brush) } },drawing:{ drawing = $0 })
+      stroke:{ cells in apply { $0.stroke(cells,tile:brush) } },drawing:{ drawing = $0 },
+      extraImages:images,extraLabels:pages.map { String(format:"$%02X",$0.source) })
   }
 
   var body:some View {
@@ -2863,28 +2974,36 @@ private struct TabletExtraEditor:View {
         }
         HStack {
           Text(String(format:"Tile $%03X",brush))
-          ShareLink(item:TabletSurfaceTransfer(identity:identity,host:host,aliases:page.aliases,tiles:draft.tiles),
-                    preview:SharePreview(page.title)) {
-            Label("Send to Mac",systemImage:"square.and.arrow.up").frame(minHeight:44)
-          }.disabled(drawing || baseline == nil)
+          if !page.hosts.isEmpty {
+            Picker("Layer",selection:$layer) {
+              Text("BG").tag(0)
+              Text("Above").tag(1)
+              Text("Below").tag(2)
+            }.pickerStyle(.segmented).frame(maxWidth:230)
+            Menu(String(format:"Host $%02X",previewHost)) {
+              ForEach(page.hosts,id:\.self) { id in
+                Button(String(format:"Map $%02X",id)) { previewHost = id }
+              }
+            }
+          }
           Spacer()
-          Text(page.source >= 192 ? "Local Minish draft · $93 preview tiles" :
-            String(format:page.hosts.isEmpty ? "Local draft · Preview $%02X" : "Local draft · Host $%02X",page.preview))
-        }.font(.caption)
+          Text(receipt).font(.caption)
+          Button("Save to Mac",systemImage:"desktopcomputer") { save(draft) }
+            .buttonStyle(.borderedProminent).disabled(baseline == nil)
+          ShareLink(item:TabletSurfaceTransfer(identity:identity,host:host,aliases:page.aliases,tiles:draft.tiles),
+                    preview:SharePreview(page.title)) { Image(systemName:"square.and.arrow.up") }
+            .disabled(baseline == nil).accessibilityLabel("Export copy")
+        }.disabled(drawing || saving)
       }
       if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
     }.padding(.horizontal,10)
-      .onAppear {
-        do {
-          let bytes = FileManager.default.fileExists(atPath:file.path) ? try Data(contentsOf:file) : nil
-          let value = try bytes.map { try JSONDecoder().decode(TabletExtraDraft.self,from:$0) }
-            ?? TabletExtraDraft(identity:identity,tiles:page.tiles)
-          brush = value.tiles.first(where:{ $0 != 0 }) ?? 0
-          all = Set(value.tiles).count < 8
-          frame = try render(value)
-          draft = value
-          baseline = bytes
-        } catch { issue = "Unable to open this page. The saved draft is unchanged." }
+      .disabled(saving)
+      .onAppear { selectPage() }
+      .onChange(of:index) { old,_ in
+        if images.indices.contains(old), let frame { images[old] = frame.image }
+        selectPage()
       }
+      .onChange(of:layer) { _,_ in composite() }
+      .onChange(of:previewHost) { _,_ in composite() }
   }
 }

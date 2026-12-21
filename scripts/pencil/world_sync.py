@@ -1103,6 +1103,10 @@ def sync(home, area, message):
     if original["base"] != message["anchor"]:
         raise Conflict()
     version = digest(project + rom)
+    if "surfaceV1" in message:
+        from tablet_surface_sync import route
+        pack = json.loads(Path(__file__).with_name("surfaces.json").read_bytes())
+        return route(root, project, rom, config, area, message, pack, Conflict)
     if "kitStudio" in message:
         from tablet_kit_studio import reply
         return reply(home, root, project, rom, config, version, area, message["kitStudio"],

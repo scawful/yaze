@@ -167,7 +167,7 @@ in native Yaze before any separately authorized import or project save.
 
 ### iPad map surfaces
 
-The local canvas opens the map grid through Map. Overlays and Minish are in the grid and the editor menu. The picker groups relocated streams by both pointers. It shows the alias IDs together and labels the preview host. Minish slots C0 through CF are independent local planning pages with the Special 93 preview atlas. Neither editor writes the paired ROM. Switching snapshots preserves previous drafts in Application Support under Yaze/SurfaceDrafts.
+BG and Map → Minish use the same pan, pinch and Pencil grid as the overworld. Fit shows the full 4×2 or 4×4 canvas. Tap a page with a finger to activate it. Shared overlay IDs edit one document. Above and Below blend the selected background with a host map at 65% upper-layer opacity for placement. This preview does not simulate SNES priority or change a host assignment. Minish slots C0 through CF use the Special 93 preview atlas. Neither editor writes the paired ROM. Switching snapshots preserves previous drafts in Application Support under Yaze/SurfaceDrafts.
 
 For a paired build, supply the isolated Mac helper runtime (the directory containing runtime.py) and its WorldSync directory. Run from the checkout root before compiling the iOS asset catalog.
 
@@ -182,9 +182,17 @@ Only the export code belongs in source control. The generated dataset contains p
 
 For the native shape contract test, set YAZE_PENCIL_RENDERER_SOURCE to the matching renderer checkout when it differs from the app checkout. It must include the layout lint and diagonal donor tests.
 
-### Import an iPad background or Minish draft on Mac
+### Save directly over the paired connection
 
-Choose **BG**, or **Map → Minish**, paint, then use **Send to Mac** to share the JSON via AirDrop or Files. Select all pages to combine in a single import. The Mac uses the matching exported surfaces.json, a trusted paired decoder directory and the saved Dev project. The transfer contains no project paths or commands.
+Use **Save to Mac** on a painted page. The paired helper needs tablet_surface_sync.py, tablet_surface_import.py, tablet_surface_pack.py and the same surfaces.json alongside world_sync.py. Include all four in the runtime manifest. The request only uses the existing paired world endpoint. It binds the project, version, host, source, aliases, atlas and previous save revision. No path or build command comes from the tablet.
+
+The helper saves into project/iPad-Surfaces under the exact saved snapshot. For Minish, it also commits the M1 page into project.yaze when it can acquire the editor lock. A descriptor change requires a normal Mac Save to refresh the native receipt. An open editor keeps ownership. If the tablet reports a Mac project draft, tap Save to Mac again after closing the editor to commit that Minish page. Backgrounds remain project drafts pending layout approval. Existing game hooks and the live ROM are untouched.
+
+Double-click import_surfaces.command to review and build from all paired drafts without selecting files. The launcher uses --paired and creates an isolated review project. Minish is project data only until the runtime provides native map slots. Run python3 -B scripts/pencil/test_surface_sync.py for lock and replay controls.
+
+### Optional file export
+
+Choose **BG**, or **Map → Minish**, paint, then use the share icon to share the JSON via AirDrop or Files. Select all pages to combine in a single import. The Mac uses the matching exported surfaces.json, a trusted paired decoder directory and the saved Dev project. The transfer contains no project paths or commands.
 
 ```sh
 python3 -E -s -B scripts/pencil/tablet_surface_import.py \

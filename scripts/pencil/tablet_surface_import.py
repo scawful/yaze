@@ -217,10 +217,42 @@ def minish(project, changes):
     return project.replace(b"[project]\n", b"[project]\n" + line + b"\n")
 
 
-def prepare(root, pack, files, dec):
+def paired_files(root, pack):
+    version = pack["version"]
+    require(re.fullmatch("[0-9a-f]{64}", version), "Bad snapshot ID")
+    directory = root / "project" / "iPad-Surfaces" / version
+    require(directory.resolve() == directory, "Redirected surface directory")
+    files = sorted(directory.glob("[0-9A-F][0-9A-F].json"))
+    require(
+        files and all(path.is_file() and not path.is_symlink() for path in files),
+        "No paired drafts here yet. Use Save to Mac on iPad first.",
+    )
+    return files
+
+
+def prepare(root, pack, files, dec, paired=False):
     project = (root / "project.yaze").read_bytes()
     rom = (root / "rom").read_bytes()
     digest = hashlib.sha256(project + rom).hexdigest()
+    native_slots = set()
+    if paired and digest != pack["version"]:
+        directory = files[0].parent
+        require(
+            any(
+                (directory / name).is_file()
+                and (directory / name).read_text()
+                == hashlib.sha256(project).hexdigest()
+                for name in ("descriptor", "descriptor-next")
+            ),
+            "Another editor changed the project",
+        )
+        match = re.search(rb"(?m)^minish_terrain=M1([0-9A-F]+)\n", project)
+        require(match and len(match[1]) % RECORD == 0, "Unknown saved Minish data")
+        native_slots = {
+            192 + int(match[1][i : i + 1], 16) for i in range(0, len(match[1]), RECORD)
+        }
+        project = project[: match.start()] + project[match.end() :]
+        digest = hashlib.sha256(project + rom).hexdigest()
     old = b"expected_hash=" + hashlib.sha1(rom).hexdigest().encode()
     require(
         pack["version"] == digest
@@ -238,6 +270,8 @@ def prepare(root, pack, files, dec):
         anchor, version, kind, src, art = doc["identity"].split("-")
         source = int(src)
         tiles = doc["tiles"]
+        if paired:
+            require(file.name == f"{source:02X}.json", "Wrong paired surface")
         require(
             anchor == pack["anchor"]
             and version == digest
@@ -268,6 +302,7 @@ def prepare(root, pack, files, dec):
         require(
             hashlib.sha256(base64.b64decode(atlas)).hexdigest() == art, "Wrong atlas"
         )
+    require(native_slots <= small.keys(), "Missing previously saved Minish draft")
     if small:
         print(
             "Project-only Minish pages", ", ".join(f"${x:02X}" for x in sorted(small))
@@ -363,7 +398,10 @@ def main():
         metavar="ID=SHA256",
         help="Approve one reviewed layout in the new copy only",
     )
-    parser.add_argument("files", type=Path, nargs="+")
+    parser.add_argument(
+        "--paired", action="store_true", help="Read the paired drafts from the project"
+    )
+    parser.add_argument("files", type=Path, nargs="*")
     args = parser.parse_args()
     sys.path.insert(0, str(args.decoder.resolve()))
     import check_tile16_pins as dec
@@ -376,7 +414,13 @@ def main():
         "Choose a new separate .yazeproj",
     )
     pack = json.loads(args.pack.read_bytes())
-    project, rom = prepare(root, pack, args.files, dec)
+    require(bool(args.files) != args.paired, "Choose paired drafts or export files")
+    files = paired_files(root, pack) if args.paired else args.files
+    snapshot = {path: path.read_bytes() for path in files}
+    initial = hashlib.sha256(
+        (root / "project.yaze").read_bytes() + (root / "rom").read_bytes()
+    ).hexdigest()
+    project, rom = prepare(root, pack, files, dec, args.paired)
     layouts = reviewed_layouts(root, rom, dec, args.approve_layout, args.review)
     with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
         work = Path(scratch) / dest.name
@@ -386,7 +430,7 @@ def main():
             return [
                 name
                 for name in names
-                if name in (".git", ".context", "SaveStates")
+                if name in (".git", ".context", "SaveStates", "iPad-Surfaces")
                 or name.endswith((".sfc", ".build.json"))
                 or (Path(path) / name).is_symlink()
             ]
@@ -404,7 +448,9 @@ def main():
             hashlib.sha256(
                 (root / "project.yaze").read_bytes() + (root / "rom").read_bytes()
             ).hexdigest()
-            == pack["version"],
+            == initial
+            and all(path.read_bytes() == data for path, data in snapshot.items())
+            and (not args.paired or paired_files(root, pack) == files),
             "Source changed while copying",
         )
         work.rename(dest)
