@@ -19,6 +19,9 @@ inputs:
     description: 'Maximum parallel build jobs'
     required: false
     default: '4'
+  incremental-windows:
+    description: 'Compile only changed Windows objects on a PR merge checkout'
+    default: 'false'
   cache-suffix:
     description: 'Inserted after "build" in the Windows cache key. Set when targets is a subset so a partial tree cannot restore over the full build cache.'
     required: false
@@ -86,8 +89,13 @@ runs:
         fi
         cmake "${build_args[@]}"
 
+    - name: Compile changed Windows objects
+      if: inputs.platform == 'windows' && inputs.incremental-windows == 'true'
+      shell: pwsh
+      run: python .github/workflows/scripts/windows-pr-objects.py "build/presets/${{ inputs.preset }}" "${{ inputs.build-type }}"
+
     - name: Build project (Windows)
-      if: inputs.platform == 'windows'
+      if: inputs.platform == 'windows' && inputs.incremental-windows != 'true'
       shell: pwsh
       env:
         BUILD_JOBS: ${{ inputs.jobs }}

@@ -1,14 +1,9 @@
 name: CI/CD Pipeline
 
-# Test Strategy:
-# - PR/Push: Run lean test set (stable tests + Linux GUI smoke) for fast feedback.
-#   The test job compiles only those binaries: yaze_test_unit,
-#   yaze_test_integration, z3ed, and on Linux yaze_test_gui. CI presets also
-#   leave the quick binaries unconfigured. Benchmark and GUI binaries stay in
-#   the default build for local use and nightly.
-# - Nightly: Run comprehensive suite including ROM-dependent, experimental, benchmarks
-# - See .github/workflows/nightly.yml for extended test coverage
-#
+# PRs compile changed Windows objects and direct header consumers.
+# Linux and macOS run stable tests. Nightly and manual qualification also
+# link all default targets, run Windows stable tests and check the AI stack.
+# Release packaging and smoke tests remain in release.yml.
 # Test Labels:
 # - stable: Core functionality tests that should always pass
 # - unit: Fast isolated component tests (subset of stable)
@@ -22,9 +17,12 @@ name: CI/CD Pipeline
 # docs/internal/agents/**) are not listed below: they run the same build-free
 # checks in docs-checks.yml and no longer compile yaze on three platforms.
 on:
+  schedule:
+    - cron: '23 7 * * *'
   push:
     branches: [ "master", "develop" ]
     paths:
+      - '.github/workflows/scripts/*windows-pr-objects.py'
       - 'src/**'
       - 'test/**'
       - 'cmake/**'
@@ -47,6 +45,7 @@ on:
   pull_request:
     branches: [ "master", "develop" ]
     paths:
+      - '.github/workflows/scripts/*windows-pr-objects.py'
       - 'src/**'
       - 'test/**'
       - 'cmake/**'
@@ -104,12 +103,9 @@ concurrency:
 
 jobs:
   test:
+    if: github.event_name != 'push'
     name: "Test - ${{ matrix.name }}"
     runs-on: ${{ matrix.os }}
-    # Pull requests build only the lean test targets and run stable tests.
-    # Pushes and manual runs reuse the same build tree on each platform to run
-    # tests and then build the remaining default targets (yaze, yaze_emu,
-    # yaze_emu_test, Windows artifacts) without compiling shared objects twice.
     strategy:
       fail-fast: false
       matrix:
@@ -138,6 +134,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 2
 
       - name: Free up disk space (Linux)
         if: matrix.platform == 'linux'
@@ -159,6 +156,10 @@ jobs:
           preset: ${{ matrix.preset }}
           cache-key: ${{ hashFiles('cmake/dependencies.lock') }}
 
+      - name: Validate Windows object selection
+        if: matrix.platform == 'windows' && github.event_name == 'pull_request'
+        run: python .github/workflows/scripts/test-windows-pr-objects.py
+
       - name: Build project (test targets)
         uses: ./.github/actions/build-project
         with:
@@ -166,9 +167,11 @@ jobs:
           preset: ${{ matrix.preset }}
           build-type: ${{ env.BUILD_TYPE }}
           targets: ${{ matrix.test_targets }}
+          incremental-windows: ${{ matrix.platform == 'windows' && github.event_name == 'pull_request' && 'true' || 'false' }}
 
       - name: Run stable tests only
         id: stable-tests
+        if: matrix.platform != 'windows' || github.event_name != 'pull_request'
         continue-on-error: ${{ github.event_name != 'pull_request' }}
         uses: ./.github/actions/run-tests
         with:
@@ -220,7 +223,7 @@ jobs:
         continue-on-error: ${{ github.event_name != 'pull_request' }}
         run: scripts/agents/test-http-api.sh
 
-      - name: Build remaining full targets (Linux/macOS push)
+      - name: Build remaining full targets (Linux/macOS qualification)
         id: full-build-unix
         if: github.event_name != 'pull_request' && matrix.platform != 'windows'
         continue-on-error: true
@@ -234,7 +237,7 @@ jobs:
           fi
           cmake --build --preset "${{ matrix.preset }}" --config "${{ env.BUILD_TYPE }}" --parallel 4
 
-      - name: Build remaining full targets (Windows push)
+      - name: Build remaining full targets (Windows qualification)
         id: full-build-win
         if: github.event_name != 'pull_request' && matrix.platform == 'windows'
         continue-on-error: true
@@ -243,7 +246,7 @@ jobs:
           cmake --build --preset "${{ matrix.preset }}" --config "${{ env.BUILD_TYPE }}" --parallel 4
 
       - name: Upload build artifacts (Windows)
-        if: matrix.platform == 'windows' && (github.event.inputs.upload_artifacts == 'true' || github.event_name == 'push') && steps.full-build-win.outcome == 'success'
+        if: matrix.platform == 'windows' && (github.event.inputs.upload_artifacts == 'true' || github.event_name == 'schedule') && steps.full-build-win.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: yaze-windows-ci-${{ github.run_number }}
@@ -257,7 +260,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - name: Verify push build and test outcomes
+      - name: Verify qualification build and test outcomes
         if: github.event_name != 'pull_request'
         shell: bash
         env:
@@ -284,7 +287,7 @@ jobs:
             local label="$1"
             local value="$2"
             if [[ "$value" != "success" ]]; then
-              echo "::error::Required push step '${label}' did not succeed (outcome=${value:-missing})"
+              echo "::error::Required qualification step '${label}' did not succeed (outcome=${value:-missing})"
               failed=1
             fi
           }
@@ -307,7 +310,7 @@ jobs:
     name: "Windows Agent (Full Stack)"
     runs-on: windows-2022
     needs: [test]
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
 
     steps:
       - name: Checkout code
@@ -432,12 +435,9 @@ jobs:
   memory-sanitizer:
     name: "Memory Sanitizer"
     runs-on: ubuntu-22.04
-    # Runs after merge, not on pull requests. At about 94 minutes it was more
-    # than twice the next-slowest job, so on PRs it set the wait for every
-    # change. It now runs on each push to master/develop that touches code, and
-    # on demand via workflow_dispatch with run_sanitizers=true.
+    # Keep the sanitizer build off the merge path.
     if: |
-      github.event_name == 'push' ||
+      github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.run_sanitizers == 'true')
     
     steps:
