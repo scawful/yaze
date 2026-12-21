@@ -981,16 +981,16 @@ bool OverworldEditor::ScratchTerrainPausedPlan() const {
 }
 
 void OverworldEditor::ActivateScratchTerrain() {
-  if (!PlanningArt() || subscreen_workspace_ || ScratchTerrainBlocked() ||
-      !selection_brush())
+  if (!PlanningArt() || subscreen_workspace_ || ScratchTerrainBlocked())
     return;
-  // Keep the same document, history and recovery copy. A successful
-  // terrain pick changes input ownership only. Never re-arm the brush here.
+  // A Tile16 pick has no selection brush. Keep the draft, history and
+  // recovery copy in place for both individual tiles and Scratch stamps.
   auto& sketch = *catalog_drop_.sketch;
   sketch.enabled = false;
   sketch.paused_for_terrain = true;
   sketch.show_catalog = false;
   sketch.repeat = sketch.move = false;
+  sketch.picked_crop.reset();
   sketch.hover_frame = -1;
   sketch.hover_ghost.reset();
   sketch.hover_study.clear();
@@ -1532,9 +1532,32 @@ void OverworldEditor::DrawArtPlanTools(const plan_art::Surface* target,
   }
   if (ui == PlanUi::kCanvasSync && !PlanningArt())
     return;
+  // Escape first disarms a placement. The stroke renderer owns Escape
+  // during an in-flight gesture. An idle Escape returns to the prior tool.
+  if (ui == PlanUi::kCanvasSync && PlanningArt() &&
+      ImGui::GetCurrentContext() && !ImGui::GetIO().WantTextInput &&
+      !ImGui::IsAnyItemActive() &&
+      !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) &&
+      ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ScratchTerrainBlocked()) {
+    if (holder->move || holder->repeat) {
+      holder->move = holder->repeat = false;
+      holder->picked_crop.reset();
+    } else {
+      holder->enabled = holder->show_catalog = false;
+      holder->paused_for_terrain = true;
+    }
+    return;
+  }
   bool on = PlanningArt();
   const bool changed = ui == PlanUi::kToggle;
   const bool browse = ui == PlanUi::kOpenCatalog;
+  if (changed && on && ScratchTerrainBlocked()) {
+    if (dependencies_.toast_manager)
+      dependencies_.toast_manager->Show(
+          "Finish or cancel the gesture or review first.", ToastType::kWarning);
+    return;
+  }
   if (changed)
     on = !on;
   if (browse)

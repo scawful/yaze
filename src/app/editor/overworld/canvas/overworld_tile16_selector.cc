@@ -138,8 +138,13 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
           ImVec2(size.x / scale, size.y / scale));
       auto result = picker.Render(editor_->minish_atlas_, true);
       if (filter_pick || result.tile_clicked || result.selection_changed) {
-        editor_->ClearSelectionBrush();
-        editor_->current_tile16_ = picker.GetSelectedTileID();
+        if (editor_->ScratchTerrainBlocked()) {
+          picker.SetSelectedTile(editor_->current_tile16_);
+        } else {
+          editor_->ActivateScratchTerrain();
+          editor_->ClearSelectionBrush();
+          editor_->current_tile16_ = picker.GetSelectedTileID();
+        }
       }
     }
     ImGui::EndChild();
@@ -170,6 +175,17 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
           tile16_scale_mode_, 0.25f, 4.0f,
           gui::TileSelectorWidget::CurrentScrollbarSize());
   editor_->blockset_selector_->SetDisplayScale(selector_layout.display_scale);
+  const auto pick_terrain = [this](int tile) {
+    if (editor_->PlanningArt()) {
+      if (editor_->ScratchTerrainBlocked() || tile < 0 ||
+          tile >= editor_->EditableTile16Count()) {
+        editor_->blockset_selector_->SetSelectedTile(editor_->current_tile16_);
+        return;
+      }
+      editor_->ActivateScratchTerrain();
+    }
+    editor_->RequestTile16Selection(tile);
+  };
   const auto& layout = CurrentOverworldLayout().tile16;
   const float gap = layout.gap < 0 ? ImGui::GetStyle().ItemSpacing.x
                                    : gui::ScaledPx(layout.gap);
@@ -191,7 +207,7 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
         const int id = editor_->blockset_selector_->GetSelectedTileID();
         const auto writable = editor_->tile16_editor_.CheckWritable(id);
         if (writable.ok()) {
-          editor_->RequestTile16Selection(id);
+          pick_terrain(id);
         } else {
           editor_->blockset_selector_->SetSelectedTile(
               editor_->current_tile16_);
@@ -415,13 +431,19 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   auto result = editor_->blockset_selector_->Render(atlas, atlas_ready);
   DrawTile16RangeOverlay();
 
+  if (editor_->ScratchTerrainBlocked() &&
+      (result.tile_clicked || result.tile_right_clicked)) {
+    editor_->blockset_selector_->SetSelectedTile(editor_->current_tile16_);
+    ImGui::EndChild();
+    return absl::OkStatus();
+  }
   bool range_only = false;
   if (result.tile_clicked || result.tile_right_clicked) {
     range_only =
         HandleTile16RangeClick(result.selected_tile, result.tile_right_clicked);
   }
   if ((result.selection_changed || result.tile_clicked) && !range_only) {
-    editor_->RequestTile16Selection(result.selected_tile);
+    pick_terrain(result.selected_tile);
     // Note: We do NOT auto-scroll here because it breaks user interaction.
     // The canvas should only scroll when explicitly requested (e.g., when
     // selecting a tile from the overworld canvas via
