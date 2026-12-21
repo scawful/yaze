@@ -60,6 +60,31 @@ struct BuildReceiptSummary {
 // Reads the checks of an Oracle-style build receipt JSON document.
 absl::StatusOr<BuildReceiptSummary> ParseBuildReceipt(std::string_view json);
 
+// Outcome severity for one build-receipt check. Optional failed/error checks
+// report as warnings so they do not masquerade as blocking build errors;
+// required checks that fail or did not run report as errors.
+BuildLogSeverity ClassifyBuildReceiptCheck(const BuildReceiptCheck& check);
+
+// Deduplicated toolbar counts combining parsed build log output with an
+// optional build receipt.
+struct BuildLogDisplayCounts {
+  int passed = 0;
+  int warnings = 0;
+  // Required receipt failures plus raw log errors not attributed to a receipt
+  // check. Optional check failures never inflate this count.
+  int errors = 0;
+  // Required receipt checks that failed or did not run.
+  int required_failed = 0;
+  // Optional receipt checks with failed/error status.
+  int optional_failed = 0;
+  // Optional unavailable/skipped receipt checks (or raw log skipped lines when
+  // no receipt is loaded).
+  int skipped = 0;
+};
+
+BuildLogDisplayCounts ComputeBuildLogDisplayCounts(
+    const BuildLogSummary& summary, const BuildReceiptSummary* receipt);
+
 }  // namespace yaze::editor
 
 #endif  // YAZE_APP_EDITOR_SYSTEM_SESSION_BUILD_LOG_VIEW_MODEL_H_
