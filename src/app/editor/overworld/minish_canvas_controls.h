@@ -75,51 +75,30 @@ inline void DrawEmptyPage(MinishTerrain& d, const Rom& rom,
     ImGui::TextWrapped("%s", copy_error.c_str());
 }
 
-// Each independently stored subscreen layout appears once. Aliases retain
-// their original numbers in the label and share one undo history.
-struct OverlayBoard {
+// View and input share the document's canonical slots. There is no padding
+// between pages, even at fractional zoom.
+struct OverlayBoard : MinishTerrain::OverlayGrid {
   static constexpr float kPage = 512.f;
-  static constexpr float kGap = 8.f;
-  std::array<int, MinishTerrain::kCount> slots{};
-  int count = 0, columns = 1, rows = 1;
-  float header;
 
-  explicit OverlayBoard(const MinishTerrain& doc, float font_height)
-      : header(font_height + 6.f) {
-    for (int i = 0; i < MinishTerrain::kCount; ++i)
-      if (doc.has(i) && doc.Canonical(i) == i)
-        slots[count++] = i;
-    while (columns * columns < count)
-      ++columns;
-    rows = std::max(1, (count + columns - 1) / columns);
-  }
+  explicit OverlayBoard(const MinishTerrain& doc) : OverlayGrid(doc.grid()) {}
 
   ImVec2 Size(float scale) const {
-    return {kGap + columns * (kGap + kPage * scale),
-            kGap + rows * (header + kGap + kPage * scale)};
+    return {columns * kPage * scale, rows * kPage * scale};
   }
-
   float Fit(ImVec2 space) const {
-    const auto margins = Size(0.f);
-    return std::clamp(std::min((space.x - margins.x) / (kPage * columns),
-                               (space.y - margins.y) / (kPage * rows)),
-                      0.0625f, 2.f);
+    return std::clamp(
+        std::min(space.x / (kPage * columns), space.y / (kPage * rows)),
+        0.0625f, 2.f);
   }
-
-  ImVec2 Origin(int position, ImVec2 start, float scale) const {
-    return {start.x + kGap + (position % columns) * (kPage * scale + kGap),
-            start.y + kGap + header +
-                (position / columns) * (kPage * scale + kGap + header)};
+  ImVec2 Origin(int i, ImVec2 start, float scale) const {
+    return {start.x + (i % columns) * kPage * scale,
+            start.y + (i / columns) * kPage * scale};
   }
-
   int At(ImVec2 mouse, ImVec2 start, float scale) const {
-    for (int i = 0; i < count; ++i) {
-      const auto p = Origin(i, start, scale);
-      if (mouse.x >= p.x && mouse.y >= p.y - header &&
-          mouse.x < p.x + kPage * scale && mouse.y < p.y + kPage * scale)
-        return slots[i];
-    }
-    return -1;
+    if (scale <= 0 || mouse.x < start.x || mouse.y < start.y)
+      return -1;
+    return Slot(int((mouse.x - start.x) / (scale * kPage)),
+                int((mouse.y - start.y) / (scale * kPage)));
   }
 };
 

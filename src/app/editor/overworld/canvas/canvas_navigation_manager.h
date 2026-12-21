@@ -275,6 +275,9 @@ struct CanvasNavigationContext {
 
   // Widgets (read-only pointer to editor's unique_ptr)
   std::unique_ptr<gui::TileSelectorWidget>* blockset_selector = nullptr;
+
+  // Project-only surfaces can be smaller than a full world.
+  std::optional<ImVec2> content_size;
 };
 
 /// @brief Callbacks for operations that remain in the OverworldEditor.

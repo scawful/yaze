@@ -10,6 +10,7 @@
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/canvas/canvas_pipelines.h"
+#include "app/gui/core/style.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "util/macro.h"
 #include "zelda3/game_data.h"
@@ -65,7 +66,7 @@ void OverworldEditor::EnterMinish(bool bg) {
   LeaveMinish();
   bg_active_ = bg;
   minish_canvas_.SetWheelZoomEnabled(true);
-  minish_canvas_.GetConfig().is_draggable = bg;
+  minish_canvas_.GetConfig().is_draggable = false;
   minish_status_ = absl::OkStatus();
   if (bg) {
     if (!overlays_) {
@@ -80,6 +81,24 @@ void OverworldEditor::EnterMinish(bool bg) {
       if (slot >= 0)
         overlays_->Select(slot);
     }
+    before_bg_mode_ = current_mode;
+    current_mode = EditingMode::DRAW_TILE;
+    bg_map_ = bg_world_ = 0;
+    minish_canvas_.SetUsageMode(gui::CanvasUsage::kTilePainting);
+    minish_canvas_.SetClampRectToLocalMaps(false);
+    CanvasNavigationContext context;
+    context.ow_map_canvas = &minish_canvas_;
+    context.current_mode = &current_mode;
+    context.current_world = &bg_world_;
+    context.current_map = &bg_map_;
+    context.content_size = minish::OverlayBoard(*overlays_).Size(1.f);
+    bg_navigation_ = {};
+    bg_navigation_.Initialize(context, {});
+    if (tile_painting_)
+      tile_painting_->SetTargetContext(&minish_canvas_, &bg_world_, &bg_map_,
+                                       /*transfer_selection=*/true);
+    if (canvas_renderer_)
+      canvas_renderer_->MarkTile16SelectorOrderDirty();
   } else if (!minish_) {
     minish_session_ = std::make_shared<int>(0);
     minish_ = std::make_unique<MinishTerrain>();
@@ -95,6 +114,21 @@ void OverworldEditor::EnterMinish(bool bg) {
 void OverworldEditor::LeaveMinish() {
   if (!minish_active_)
     return;
+  if (bg_active_) {
+    if (tile_painting_) {
+      tile_painting_->SuspendCanvasGestures();
+      if (IsSplitView()) {
+        const auto pane = split_view_.active_pane();
+        auto& target = split_view_.mutable_pane(pane);
+        tile_painting_->SetTargetContext(&split_pane_canvas(pane),
+                                         &target.world, &target.map_id, true);
+      } else {
+        tile_painting_->SetTargetContext(&ow_map_canvas_, &current_world_,
+                                         &current_map_, true);
+      }
+    }
+    current_mode = before_bg_mode_;
+  }
   Surface()->Finish();
   if (!minish_status_.ok()) {
     if (bg_active_)
@@ -343,116 +377,84 @@ absl::Status OverworldEditor::ResolveMinishPlan(plan_art::SurfacePlane& out) {
 }
 
 void OverworldEditor::DrawOverlayCanvas() {
-  auto& doc = *overlays_;
-  const minish::OverlayBoard board(doc, ImGui::GetFontSize());
-  ImGui::BeginChild(
-      "##SubscreenMaps", ImVec2(0, 0), ImGuiChildFlags_None,
-      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-  const auto space = ImGui::GetContentRegionAvail();
-  if (space.x < 2 || space.y < 2) {
-    ImGui::EndChild();
+  if (!minish_status_.ok() || !overlays_->page()) {
+    ImGui::TextWrapped("%s", minish_status_.ok()
+                                 ? "No subscreen maps available"
+                                 : minish_status_.ToString().c_str());
     return;
   }
+  auto& doc = *overlays_;
+  const minish::OverlayBoard board(doc);
+  const auto space = ImGui::GetContentRegionAvail();
+  const float bar = ImGui::GetStyle().ScrollbarSize;
+  if (space.x <= bar || space.y <= bar)
+    return;
   if (minish_fit_) {
-    minish_canvas_.SetGlobalScale(board.Fit(space));
-    minish_canvas_.set_scrolling(ImVec2(0, 0));
+    minish_canvas_.SetGlobalScale(board.Fit({space.x - bar, space.y - bar}));
+    ImGui::SetNextWindowScroll({0, 0});
     minish_fit_ = false;
   }
   gui::CanvasFrameOptions opts;
   opts.canvas_size = board.Size(1.f);
-  opts.viewport_size = space;
-  opts.draw_grid = opts.draw_overlay = opts.draw_context_menu =
-      opts.render_popups = false;
+  opts.draw_context_menu = opts.render_popups = opts.use_child_window = false;
+  opts.draw_grid = true;
+  opts.draw_overlay = true;
+  minish_canvas_.SetGridEnabled(ow_map_canvas_.GetConfig().enable_grid);
+  minish_canvas_.GetConfig().grid_step = ow_map_canvas_.GetGridStep();
+  gui::BeginNoPadding();
+  bg_navigation_.BeginCanvasViewport();
+  ImGui::BeginChild("##SubscreenMaps", space, ImGuiChildFlags_Borders,
+                    ImGuiWindowFlags_AlwaysVerticalScrollbar |
+                        ImGuiWindowFlags_AlwaysHorizontalScrollbar |
+                        ImGuiWindowFlags_NoScrollWithMouse);
+  minish_canvas_.set_scrolling({0, 0});
   auto rt = gui::BeginCanvas(minish_canvas_, opts);
-  const ImVec2 size = board.Size(rt.scale);
-  const ImVec2 start(
-      rt.canvas_p0.x + rt.scrolling.x + std::max(0.f, (space.x - size.x) / 2),
-      rt.canvas_p0.y + rt.scrolling.y + std::max(0.f, (space.y - size.y) / 2));
-  const auto mouse = ImGui::GetMousePos();
-  const int hovered = rt.hovered ? board.At(mouse, start, rt.scale) : -1;
-  // A fresh press can select and paint in the same frame. Crossing the edge
-  // with the button down must never start painting another layout.
-  // Defer a pick until release so panning never replaces the current brush.
-  const auto delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Right);
-  const bool pick =
-      ImGui::IsMouseReleased(ImGuiMouseButton_Right) && delta.x == 0 &&
-      delta.y == 0 &&
-      board.At(ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Right], start,
-               rt.scale) == hovered;
-  const bool press = ImGui::IsMouseClicked(ImGuiMouseButton_Left) || pick;
-  if (press && hovered >= 0 && hovered != doc.index() &&
-      !ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-    doc.Finish();
-    doc.Select(hovered);
-    minish_painting_ = false;
-    ++selection_revision_;
-  }
-  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-    doc.Finish();
-    minish_painting_ = false;
-  }
-  auto* draw = rt.draw_list;
-  const auto border = ImGui::GetColorU32(ImGuiCol_Border);
-  const auto accent = ImGui::GetColorU32(ImGuiCol_CheckMark);
+  gui::EndNoPadding();
+  bg_navigation_.EndCanvasViewport(rt.hovered);
+
+  const ImVec2 start(rt.canvas_p0.x + rt.scrolling.x,
+                     rt.canvas_p0.y + rt.scrolling.y);
+  const int hovered =
+      rt.hovered ? board.At(ImGui::GetMousePos(), start, rt.scale) : -1;
+  const int prior = doc.index();
   for (int i = 0; i < board.count; ++i) {
     const int slot = board.slots[i];
-    const bool active = slot == doc.index();
     const auto origin = board.Origin(i, start, rt.scale);
     const ImVec2 end(origin.x + board.kPage * rt.scale,
                      origin.y + board.kPage * rt.scale);
-    const ImVec2 label(origin.x, origin.y - board.header);
-    if (!ImGui::IsRectVisible(label, end)) {
-      if (active && minish_painting_) {
-        doc.Finish();
-        minish_painting_ = false;
-      }
+    if (!ImGui::IsRectVisible(origin, end))
+      continue;
+    const auto ready = RefreshOverlayAtlas(slot);
+    const auto& atlas = overlay_atlases_[slot];
+    if (!ready.ok() || !atlas.tiles.texture()) {
+      if (!ready.ok())
+        rt.draw_list->AddText(origin, ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                              ready.message().data());
       continue;
     }
-    const auto ready = RefreshOverlayAtlas(slot);
-    auto& atlas = overlay_atlases_[slot];
-    const auto text = minish::OverlayLabel(doc, slot);
-    draw->PushClipRect(label, end, true);
-    draw->AddText(label, active ? accent : ImGui::GetColorU32(ImGuiCol_Text),
-                  text.c_str());
-    draw->AddRectFilled(origin, end, ImGui::GetColorU32(ImGuiCol_FrameBg));
-    if (ready.ok() && atlas.tiles.texture()) {
-      minish::TileView view{draw,
-                            (ImTextureID)(intptr_t)atlas.tiles.texture(),
-                            static_cast<int>(atlas.tiles.height()),
-                            static_cast<int>(overworld_.tiles16().size()),
-                            origin,
-                            rt.scale,
-                            hovered == slot,
-                            minish_grid_};
-      if (active) {
-        if (auto picked =
-                minish::DrawTiles(doc, view, minish_painting_, current_tile16_,
-                                  selection_brush(), pick)) {
-          ClearSelectionBrush();
-          current_tile16_ = *picked;
-        }
-      } else {
-        view.Draw(*doc.PageAt(slot));
-      }
-    } else {
-      if (active) {
-        doc.Finish();
-        minish_painting_ = false;
-      }
-      draw->AddText(origin, ImGui::GetColorU32(ImGuiCol_TextDisabled),
-                    ready.ok() ? "Loading" : "Graphics unavailable");
+    if (hovered == slot && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+                            ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
+      bg_map_ = (i / board.columns) * kOverworldGridCols + i % board.columns;
+      if (slot != doc.index())
+        doc.Select(slot);
     }
-    draw->PopClipRect();
-    draw->AddRect(origin, end, active ? accent : border, 0.f,
-                  active ? 2.f : 1.f);
-    if (hovered == slot) {
-      if (!ready.ok()) {
-        ImGui::SetTooltip("%s", ready.ToString().c_str());
-      } else if (mouse.y < origin.y) {
-        ImGui::SetTooltip("Subscreen %s  ·  Graphics $%02X", text.c_str(),
-                          atlas.source);
-      }
-    }
+    minish::TileView view{rt.draw_list,
+                          (ImTextureID)(intptr_t)atlas.tiles.texture(),
+                          static_cast<int>(atlas.tiles.height()),
+                          static_cast<int>(overworld_.tiles16().size()),
+                          origin,
+                          rt.scale,
+                          hovered == slot,
+                          false};
+    view.Draw(*doc.PageAt(slot));
+  }
+  if (current_mode == EditingMode::DRAW_TILE ||
+      current_mode == EditingMode::FILL_TILE)
+    CheckForOverworldEdits();
+  if (doc.index() != prior) {
+    ++selection_revision_;
+    if (canvas_renderer_)
+      canvas_renderer_->MarkTile16SelectorOrderDirty();
   }
   gui::EndCanvas(minish_canvas_, rt, opts);
   ImGui::EndChild();
@@ -461,16 +463,16 @@ void OverworldEditor::DrawOverlayCanvas() {
 void OverworldEditor::DrawMinishCanvas() {
   if (!MinishActive())
     return;
+  if (bg_active_)
+    return DrawOverlayCanvas();
   auto& d = *Surface();
   ImGui::PushID("MinishTerrain");
   if (ImGui::GetContentRegionAvail().x > 24 * ImGui::GetFontSize())
     ImGui::SameLine();
   const int old_page = d.index();
-  if (!bg_active_) {
-    minish::DrawPagePicker(d, minish_painting_, minish_copy_error_);
-    if (d.index() == 0)
-      ImGui::TextUnformatted("Shrine of Wisdom");
-  }
+  minish::DrawPagePicker(d, minish_painting_, minish_copy_error_);
+  if (d.index() == 0)
+    ImGui::TextUnformatted("Shrine of Wisdom");
   if (old_page != d.index()) {
     // Never let an in-flight sketch become a terrain stroke on another page.
     minish_graphics_error_.clear();
@@ -493,16 +495,8 @@ void OverworldEditor::DrawMinishCanvas() {
       ImGui::SameLine();
     return ImGui::Button(label);
   };
-  const int previous_slot = d.index();
-  if (bg_active_ || !PlanningArt())
+  if (!PlanningArt())
     minish::DrawHistory(d);
-  if (bg_active_ && previous_slot != d.index())
-    ++selection_revision_;
-  if (!d.page() && bg_active_) {
-    ImGui::TextDisabled("No subscreen maps available");
-    ImGui::PopID();
-    return;
-  }
   if (!d.page()) {
     const auto& window = game_data_->gfx_sheet_window;
     minish::DrawEmptyPage(
@@ -529,11 +523,6 @@ void OverworldEditor::DrawMinishCanvas() {
     minish_canvas_.ZoomIn();
   if (button("Fit"))
     minish_fit_ = true;
-  if (bg_active_) {
-    DrawOverlayCanvas();
-    ImGui::PopID();
-    return;
-  }
   plan_art::SurfacePlane plane{};
   const bool bound = ResolveMinishPlan(plane).ok();
   if (bound) {

@@ -1140,6 +1140,10 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   bool MinishActive() const { return minish_active_ && MinishAvailable(); }
   void EnterMinish(bool bg = false);
   bool bg_active_ = false;
+  // Coordinates on this plane are independent of the selected playable map.
+  int bg_world_ = 0, bg_map_ = 0;
+  EditingMode before_bg_mode_ = EditingMode::DRAW_TILE;
+  CanvasNavigationManager bg_navigation_;
   struct OverlayAtlas {
     gfx::Bitmap tiles;
     int host = -1;

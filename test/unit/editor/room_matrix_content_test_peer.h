@@ -8,6 +8,9 @@ namespace yaze::editor {
 
 class RoomMatrixContentTestPeer {
  public:
+  static void UseFullPalette(RoomMatrixContent& matrix) {
+    matrix.full_palette_ = true;
+  }
   static zelda3::Room* Preview(RoomMatrixContent& matrix, int room_id) {
     auto* room = matrix.HoverPreviewRoom(room_id);
     if (room)

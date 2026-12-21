@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_OVERWORLD_MINISH_TERRAIN_H_
 
 #include <array>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -68,6 +69,26 @@ class MinishTerrain {
           return i;
     return -1;
   }
+  // Map the populated OOSV streams to one dense Tile16 plane. Two IDs
+  // pointing at the same stream have exactly one editable location.
+  struct OverlayGrid {
+    std::array<int, kCount> slots{};
+    int count = 0, columns = 1, rows = 1;
+    int Slot(int col, int row) const {
+      if (col < 0 || row < 0 || col >= columns || row >= rows)
+        return -1;
+      const int i = row * columns + col;
+      return i < count ? slots[i] : -1;
+    }
+    int AtTile(int x, int y) const {
+      return x < 0 || y < 0 ? -1 : Slot(x / kSide, y / kSide);
+    }
+  };
+  const OverlayGrid& grid() const { return grid_; }
+  absl::StatusOr<uint16_t> ReadOverlayTile(int x, int y) const;
+  absl::Status PaintOverlay(const zelda3::TileBrush& brush, int x, int y,
+                            int width, int height, bool finalize);
+  void CancelStroke();
   void CreateBlank() {
     Page p;
     if (!overlay_ && index_ == 0) {
@@ -100,10 +121,12 @@ class MinishTerrain {
   void Finish();
   absl::Status Undo();
   absl::Status Redo();
-  bool CanUndo() const { return history_.CanUndo() || stroke_.has_value(); }
-  bool CanRedo() const { return !stroke_ && history_.CanRedo(); }
+  bool CanUndo() const { return history_.CanUndo() || !stroke_.empty(); }
+  bool CanRedo() const { return stroke_.empty() && history_.CanRedo(); }
   std::string GetUndoDescription() const {
-    return stroke_ ? "Paint Minish terrain" : history_.GetUndoDescription();
+    return !stroke_.empty()
+               ? (overlay_ ? "Paint BG layout" : "Paint Minish terrain")
+               : history_.GetUndoDescription();
   }
   std::string GetRedoDescription() const {
     return CanRedo() ? history_.GetRedoDescription() : "";
@@ -120,7 +143,9 @@ class MinishTerrain {
   std::string baseline_;
   std::optional<std::string> prepared_;
   int index_ = 0;
-  Slot stroke_;
+  OverlayGrid grid_;
+  using Snapshots = std::map<int, Slot>;
+  Snapshots stroke_;
   int last_x_ = -1, last_y_ = -1;
   // Each live Change owns its alternate slot. The manager must release
   // those registrations before this set is destroyed.

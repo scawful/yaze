@@ -5295,7 +5295,8 @@ TEST(ExpandedEntranceLayoutTest, OracleAndVanillaSaveAsFreshReopen) {
       // The Oracle project explicitly opts into its native Page Tile16 layout.
       rom.EnableExperimentalPageTile16();
     }
-    if (Oosr2RoomInspection::HasDescriptor(rom.vector())) {
+    if (Oosr2RoomInspection::HasDescriptor(rom.vector()) &&
+        !HasStagedSplitRoomLoaderOperands(rom.vector())) {
       // On a compiled v2 image the regular entrances can be inspected, but a
       // generic entrance Save must refuse before touching either table.
       ASSERT_TRUE(

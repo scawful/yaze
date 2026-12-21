@@ -374,107 +374,112 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
         "OverworldToolbar/world:minish", "button", ImGui::GetItemID());
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("Minish World project terrain");
-    if (editing_minish || (minish_active && minish_active()))
+    if ((editing_minish || (minish_active && minish_active())) &&
+        !(bg_active && bg_active()))
       return;
   }
 
-  // --- Map -------------------------------------------------------------------
-  if (!tiny)
-    GroupSeparator();
-  const auto metadata = BuildOverworldMapMetadata(*overworld, rom, project,
-                                                  current_map, game_state);
-  {
-    gui::ScopedTabularFont tabular_font;
-    if (ImGui::Button(metadata.map_id_label.c_str()) &&
-        on_open_map_properties) {
-      on_open_map_properties();
+  const bool subscreens = bg_active && bg_active();
+  if (!subscreens) {
+    // --- Map -------------------------------------------------------------------
+    if (!tiny)
+      GroupSeparator();
+    const auto metadata = BuildOverworldMapMetadata(*overworld, rom, project,
+                                                    current_map, game_state);
+    {
+      gui::ScopedTabularFont tabular_font;
+      if (ImGui::Button(metadata.map_id_label.c_str()) &&
+          on_open_map_properties) {
+        on_open_map_properties();
+      }
     }
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        "%s\n%s\nClick this button or double-click the canvas map for "
-        "properties.\n"
-        "%s / %s: adjacent map",
-        metadata.map_title.c_str(), metadata.area_size_label.c_str(),
-        WithHint("Previous", "overworld.map_left").c_str(),
-        WithHint("Next", "overworld.map_right").c_str());
-  }
-  if (current_map >= 0xA0 && current_map < 0xC0) {
-    ImGui::SameLine(0, gui::ScaledPx(2.0f));
-    ImGui::TextColored(gui::GetWarningColor(), ICON_MD_INFO);
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
-          "Special World ($A0-$BF) • Entity Limits:\n"
-          "• Items: Disabled (SRAM event storage $7EF000-$7EF4FF unallocated)\n"
-          "• Exits: 1 free slot (full links need exit table v2)\n"
-          "• Entrances: Trigger table v2 in development (Phase P2)\n"
-          "• Sprites: Draft state (actor compilation needed for ROM)");
+          "%s\n%s\nClick this button or double-click the canvas map for "
+          "properties.\n"
+          "%s / %s: adjacent map",
+          metadata.map_title.c_str(), metadata.area_size_label.c_str(),
+          WithHint("Previous", "overworld.map_left").c_str(),
+          WithHint("Next", "overworld.map_right").c_str());
     }
-  }
-  ImGui::SameLine(0, gui::ScaledPx(2.0f));
-  const std::string pin_tip =
-      current_map_lock
-          ? WithHint(
-                "Unpin map\nClicks and keyboard navigation still change it",
-                "overworld.toggle_lock")
-          : WithHint("Pin map\nHold this map across world changes",
-                     "overworld.toggle_lock");
-  if (gui::ThemedIconButton(
-          current_map_lock ? ICON_MD_PUSH_PIN : ICON_MD_GPS_FIXED,
-          pin_tip.c_str(),
-          ImVec2(ImGui::GetFrameHeight(), ImGui::GetFrameHeight()),
-          current_map_lock)) {
-    current_map_lock = !current_map_lock;
-  }
+    if (current_map >= 0xA0 && current_map < 0xC0) {
+      ImGui::SameLine(0, gui::ScaledPx(2.0f));
+      ImGui::TextColored(gui::GetWarningColor(), ICON_MD_INFO);
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Special World ($A0-$BF) • Entity Limits:\n"
+            "• Items: Disabled (SRAM event storage $7EF000-$7EF4FF "
+            "unallocated)\n"
+            "• Exits: 1 free slot (full links need exit table v2)\n"
+            "• Entrances: Trigger table v2 in development (Phase P2)\n"
+            "• Sprites: Draft state (actor compilation needed for ROM)");
+      }
+    }
+    ImGui::SameLine(0, gui::ScaledPx(2.0f));
+    const std::string pin_tip =
+        current_map_lock
+            ? WithHint(
+                  "Unpin map\nClicks and keyboard navigation still change it",
+                  "overworld.toggle_lock")
+            : WithHint("Pin map\nHold this map across world changes",
+                       "overworld.toggle_lock");
+    if (gui::ThemedIconButton(
+            current_map_lock ? ICON_MD_PUSH_PIN : ICON_MD_GPS_FIXED,
+            pin_tip.c_str(),
+            ImVec2(ImGui::GetFrameHeight(), ImGui::GetFrameHeight()),
+            current_map_lock)) {
+      current_map_lock = !current_map_lock;
+    }
 
-  // Map properties use the same edit callbacks as the sidebar.
-  {
-    gui::DisabledScope story_disabled(project_terrain);
-    ImGui::SameLine(0, gui::ScaledPx(4.0f));
-    const bool phased = overworld->resolved_layout().lyra_layout.revision == 5;
-    const std::string story_label =
-        phased ? kOracleSpritePhases[std::clamp(game_state, 0, 2)]
-               : absl::StrFormat("Story %d", game_state);
-    ImGui::SetNextItemWidth(ImGui::CalcTextSize(story_label.c_str()).x +
-                            ImGui::GetFrameHeight() + gui::ScaledPx(8.0f));
-    const bool story_open = ImGui::BeginCombo("##Story", story_label.c_str());
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "OverworldToolbar/combo:Story", "combobox", ImGui::GetItemID());
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      if (project_terrain) {
-        ImGui::SetTooltip(
-            "%s", DisabledControlReason("Story", /*project_terrain=*/true,
-                                        /*can_annotate_flag=*/true,
-                                        /*is_tail_map=*/false)
-                      .c_str());
-      } else {
-        ImGui::SetTooltip(
-            "Story part to preview. Changes the active sprite set, "
-            "sprite graphics and sprite palettes. "
-            "Shared item placements stay the same.");
-      }
-    }
-    if (story_open) {
-      for (int state = 0; state < 3; ++state) {
-        const std::string label = absl::StrFormat(
-            "%d — %s", state,
-            phased ? kOracleSpritePhases[state] : kGameStateNames[state]);
-        if (ImGui::Selectable(label.c_str(), game_state == state) &&
-            on_story_changed) {
-          on_story_changed(state);
-        }
-        gui::WidgetIdRegistry::Instance().RegisterWidget(
-            absl::StrFormat("OverworldToolbar/story:%d", state), "selectable",
-            ImGui::GetItemID());
-      }
-      ImGui::EndCombo();
-    }
-    if (draw_appearance) {
+    // Map properties use the same edit callbacks as the sidebar.
+    {
+      gui::DisabledScope story_disabled(project_terrain);
       ImGui::SameLine(0, gui::ScaledPx(4.0f));
-      draw_appearance();
+      const bool phased =
+          overworld->resolved_layout().lyra_layout.revision == 5;
+      const std::string story_label =
+          phased ? kOracleSpritePhases[std::clamp(game_state, 0, 2)]
+                 : absl::StrFormat("Story %d", game_state);
+      ImGui::SetNextItemWidth(ImGui::CalcTextSize(story_label.c_str()).x +
+                              ImGui::GetFrameHeight() + gui::ScaledPx(8.0f));
+      const bool story_open = ImGui::BeginCombo("##Story", story_label.c_str());
+      gui::WidgetIdRegistry::Instance().RegisterWidget(
+          "OverworldToolbar/combo:Story", "combobox", ImGui::GetItemID());
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (project_terrain) {
+          ImGui::SetTooltip(
+              "%s", DisabledControlReason("Story", /*project_terrain=*/true,
+                                          /*can_annotate_flag=*/true,
+                                          /*is_tail_map=*/false)
+                        .c_str());
+        } else {
+          ImGui::SetTooltip(
+              "Story part to preview. Changes the active sprite set, "
+              "sprite graphics and sprite palettes. "
+              "Shared item placements stay the same.");
+        }
+      }
+      if (story_open) {
+        for (int state = 0; state < 3; ++state) {
+          const std::string label = absl::StrFormat(
+              "%d — %s", state,
+              phased ? kOracleSpritePhases[state] : kGameStateNames[state]);
+          if (ImGui::Selectable(label.c_str(), game_state == state) &&
+              on_story_changed) {
+            on_story_changed(state);
+          }
+          gui::WidgetIdRegistry::Instance().RegisterWidget(
+              absl::StrFormat("OverworldToolbar/story:%d", state), "selectable",
+              ImGui::GetItemID());
+        }
+        ImGui::EndCombo();
+      }
+      if (draw_appearance) {
+        ImGui::SameLine(0, gui::ScaledPx(4.0f));
+        draw_appearance();
+      }
     }
   }
-
   // Secondary actions already live in the Overworld menu. Draw one set of
   // tools, in the user's order, regardless of available dock width.
   const auto button_width = [](const char* label) {
@@ -484,6 +489,12 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   const float small_gap = gui::ScaledPx(layout.gap);
   const float remaining = right_edge - ImGui::GetItemRectMax().x;
   const auto group_width = [&](bool text) {
+    if (subscreens)
+      return GroupSeparatorWidth() +
+             button_width(text ? "Select" : ICON_MD_MOUSE) +
+             button_width(text ? "Paint" : ICON_MD_DRAW) +
+             button_width(text ? "Fill" : ICON_MD_FORMAT_COLOR_FILL) +
+             2 * small_gap;
     return GroupSeparatorWidth() +
            button_width(text ? "Select" : ICON_MD_MOUSE) +
            button_width(text ? "Paint" : ICON_MD_DRAW) +
@@ -545,6 +556,8 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
       GroupSeparator();
     bool first = true;
     for (const auto& tool : layout.tools) {
+      if (subscreens && (tool == "insert" || tool == "annotate"))
+        continue;
       if (tool == "annotate" && !on_toggle_annotate)
         continue;
       if (!first)
@@ -553,9 +566,12 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
       if (tool == "select") {
         if (ToolButton(
                 select_label,
-                "Select (1)\nLeft-drag empty map: pan   Middle-drag: pan\n"
-                "Drag entities to move them   Right-click: map menu\n"
-                "Double-click a map: Map Properties",
+                subscreens
+                    ? "Select (1)\nLeft-drag or middle-drag to pan"
+                    : "Select (1)\nLeft-drag empty map: pan   Middle-drag: "
+                      "pan\n"
+                      "Drag entities to move them   Right-click: map menu\n"
+                      "Double-click a map: Map Properties",
                 current_mode == EditingMode::MOUSE, "Select")) {
           set_mode(EditingMode::MOUSE);
         }

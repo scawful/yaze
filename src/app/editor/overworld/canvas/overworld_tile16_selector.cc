@@ -106,14 +106,13 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     });
   }
 
-  if (editor_->MinishActive()) {
+  if (editor_->MinishActive() && !editor_->bg_active_) {
     // Use the same picker, without any shared-definition write actions.
     auto& picker = *editor_->blockset_selector_;
     editor_->blockset_canvas_.ClearContextMenuItems();
     picker.ClearDisplayOrder();
     tile16_order_dirty_ = true;
-    ImGui::Text("%s  $%02X", editor_->bg_active_ ? "BG" : "Minish",
-                editor_->Surface()->map_id());
+    ImGui::Text("Minish  $%02X", editor_->Surface()->map_id());
     if (!editor_->Surface()->page()) {
       ImGui::TextDisabled("Choose or create a page.");
       return absl::OkStatus();
@@ -883,6 +882,14 @@ gfx::Bitmap* OverworldCanvasRenderer::ResolveTile16SelectorAtlas(
     bool* out_ready, bool* out_using_scope_preview) {
   if (out_using_scope_preview) {
     *out_using_scope_preview = false;
+  }
+  if (editor_->bg_active_) {
+    const bool ready = editor_->minish_status_.ok() &&
+                       editor_->overlays_->page() &&
+                       editor_->RefreshMinishAtlas().ok();
+    if (out_ready)
+      *out_ready = ready && editor_->SurfaceAtlas().texture();
+    return ready ? &editor_->SurfaceAtlas() : nullptr;
   }
   const int current_map_id = editor_->current_map_;
   const auto* active_map = editor_->overworld_.overworld_map(current_map_id);

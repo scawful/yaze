@@ -581,7 +581,8 @@ ImVec2 ScrollForZoomAtAnchor(ImVec2 scroll, ImVec2 anchor, float old_scale,
 ImVec2 CanvasNavigationManager::ContentSize() const {
   const float scale =
       ctx_.ow_map_canvas ? ctx_.ow_map_canvas->global_scale() : 1.0f;
-  const ImVec2 canvas_size = LayoutFor(callbacks_).CanvasSize();
+  const ImVec2 canvas_size =
+      ctx_.content_size.value_or(LayoutFor(callbacks_).CanvasSize());
   return ImVec2(canvas_size.x * scale, canvas_size.y * scale);
 }
 
@@ -898,7 +899,8 @@ void CanvasNavigationManager::ResetZoomToTrueSize() {
     return;
   }
   const float old_scale = ctx_.ow_map_canvas->global_scale();
-  const ImVec2 canvas_size = LayoutFor(callbacks_).CanvasSize();
+  const ImVec2 canvas_size =
+      ctx_.content_size.value_or(LayoutFor(callbacks_).CanvasSize());
   const ImVec2 old_content(canvas_size.x * old_scale,
                            canvas_size.y * old_scale);
   const bool zoomed_out_overview = old_scale < kOverworldDefaultZoom &&
