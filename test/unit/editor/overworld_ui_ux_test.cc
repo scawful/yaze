@@ -477,19 +477,44 @@ TEST_F(OverworldUiUxTest, OverworldSidebarDefaultDisclosureAndScaling) {
   bool show_overlay_editor = false;
 
   for (const float scale : kTestUiScales) {
-    const FrameResult res =
-        RunHostFrame("SidebarScaleHost", 300.0f * scale, 900.0f, scale, [&]() {
-          sidebar.Draw(world, map, lock, game_state, show_bg_picker,
-                       show_overlay_editor, nullptr);
-        });
+    const auto draw = [&]() {
+      return RunHostFrame(
+          "SidebarScaleHost", 300.0f * scale, 900.0f, scale, [&]() {
+            sidebar.Draw(world, map, lock, game_state, show_bg_picker,
+                         show_overlay_editor, nullptr);
+          });
+    };
+    const auto click_tab = [&](const char* label) {
+      auto& registry = gui::WidgetIdRegistry::Instance();
+      const auto ids = registry.FindWidgets(std::string("*tab:") + label);
+      ASSERT_EQ(ids.size(), 1u) << label;
+      const auto info = registry.GetWidgetInfo(ids.front());
+      ASSERT_TRUE(info && info->bounds.valid);
+      const auto b = info->bounds;
+      auto& io = ImGui::GetIO();
+      io.AddMousePosEvent((b.min_x + b.max_x) * 0.5f,
+                          (b.min_y + b.max_y) * 0.5f);
+      draw();
+      io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+      draw();
+      io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+      draw();
+    };
+    const auto res = draw();
     EXPECT_LE(res.sidebar_scroll_max_x, 2.0f) << "scale=" << scale;
 
-    // Primary headers stay visible; secondary sections start collapsed.
+    // Map is the default page. Reach the actual Art fields via its tab.
     EXPECT_NE(res.logged_text.find("Area"), std::string::npos);
-    EXPECT_NE(res.logged_text.find("Graphics"), std::string::npos);
-    EXPECT_NE(res.logged_text.find("Palettes"), std::string::npos);
+    EXPECT_EQ(res.logged_text.find("Palettes"), std::string::npos);
     EXPECT_EQ(res.logged_text.find("Music: start"), std::string::npos);
     EXPECT_EQ(res.logged_text.find("Pin occurrence"), std::string::npos);
+    click_tab("MapGraphics");
+    const auto art = draw();
+    EXPECT_NE(art.logged_text.find("Graphics"), std::string::npos);
+    EXPECT_NE(art.logged_text.find("Palettes"), std::string::npos);
+    EXPECT_LE(art.sidebar_scroll_max_x, 2.0f) << "scale=" << scale;
+    click_tab("MapArea");
+    EXPECT_NE(draw().logged_text.find("Area"), std::string::npos);
   }
 }
 

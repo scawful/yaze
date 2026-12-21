@@ -134,9 +134,11 @@ TEST(OverworldTile32PackingTest,
               baseline[id].GetPackedValue());
   // An out-of-bounds pin must fail before either packing strategy can run.
   source.definitions = {};
-  EXPECT_FALSE(PlanOverworldTile32Packing(tiles, 192, 4, nullptr, &source).ok());
+  EXPECT_FALSE(
+      PlanOverworldTile32Packing(tiles, 192, 4, nullptr, &source).ok());
   source.definitions = std::span(baseline).first(3);
-  EXPECT_FALSE(PlanOverworldTile32Packing(tiles, 192, 8, nullptr, &source).ok());
+  EXPECT_FALSE(
+      PlanOverworldTile32Packing(tiles, 192, 8, nullptr, &source).ok());
   source.definitions = baseline;
   auto stable = PlanOverworldTile32Packing(tiles, 192, 8, nullptr, &source);
   ASSERT_TRUE(stable.ok()) << stable.status();
@@ -306,7 +308,8 @@ TEST(SpecialOverworldTerrainImportTest,
   Rom source;
   ASSERT_TRUE(source.LoadFromFile(path).ok());
   Overworld world(&source);
-  ASSERT_TRUE(world.Load(&source).ok());
+  const auto load = world.Load(&source);
+  ASSERT_TRUE(load.ok()) << load;
   const auto before = source.vector();
   const std::array<OverworldBlockset, 3> original = {
       world.GetMapTiles(0), world.GetMapTiles(1), world.GetMapTiles(2)};
