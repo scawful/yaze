@@ -18,6 +18,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "rom/expanded_overworld_layout_descriptor.h"
@@ -241,34 +242,39 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
     core::LyraMapProperties& draft = PropertyDraftFor(map_index, &overworld);
 
     gui::IdScope properties_scope("LyraProperties");
-    ImGui::Text("Lyra Map Properties ($%02X)", map_id);
-    if (has_native_rom && document_) {
-      ImGui::TextWrapped(
-          "%s",
-          tr("Apply Properties writes ROM descriptor entries 6 (8 GFX sheets) "
-             "& 31 (palette set), reseals the descriptor and SNES checksum, "
-             "and updates the Lyra sidecar draft. Save ROM / Save Project to "
-             "persist."));
-    } else if (has_native_rom) {
-      ImGui::TextWrapped(
-          "%s",
-          tr("Apply Properties writes ROM descriptor entries 6 (8 GFX sheets) "
-             "& 31 (palette set) and reseals the descriptor and SNES checksum. "
-             "Save ROM to persist."));
-    } else {
-      ImGui::TextWrapped(
-          "%s",
-          tr("Apply Properties updates the Lyra terrain sidecar draft; Save "
-             "Project to persist."));
+    ImGui::Text(ICON_MD_MAP " Map Properties ($%02X)", map_id);
+    if (ImGui::IsItemHovered()) {
+      if (has_native_rom && document_) {
+        ImGui::SetTooltip(
+            "%s",
+            tr("Apply Properties writes ROM descriptor entries 6 (8 GFX "
+               "sheets) & 31 (palette set), reseals the descriptor and SNES "
+               "checksum, and updates the Lyra sidecar draft. Save ROM / Save "
+               "Project to persist."));
+      } else if (has_native_rom) {
+        ImGui::SetTooltip(
+            "%s",
+            tr("Apply Properties writes ROM descriptor entries 6 (8 GFX "
+               "sheets) & 31 (palette set) and reseals the descriptor and SNES "
+               "checksum. Save ROM to persist."));
+      } else {
+        ImGui::SetTooltip(
+            "%s", tr("Apply Properties updates the Lyra terrain sidecar draft; "
+                     "Save Project to persist."));
+      }
     }
+    ImGui::TextDisabled("%s", has_native_rom
+                                  ? tr("Native tail map · hover title for save "
+                                       "details")
+                                  : tr("Sidecar draft · hover title for save "
+                                       "details"));
 
     bool limitations_open = false;
     {
       gui::StyleColorGuard header_text_guard(ImGuiCol_Text,
                                              gui::GetWarningColor());
       limitations_open = ImGui::CollapsingHeader(
-          ICON_MD_INFO " Tail Map Limitations ($A0-$BF)",
-          ImGuiTreeNodeFlags_DefaultOpen);
+          ICON_MD_INFO " Tail Map Limitations ($A0-$BF)");
     }
     if (limitations_open) {
       ImGui::TextWrapped(
@@ -284,160 +290,312 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
       DrawGameplayArea(map_id, overworld, history);
     }
 
-    // Game state selector combo 0..2
-    const char* state_names[] = {"State 0", "State 1", "State 2"};
-    int current_state = state;
-    if (current_state < 0)
-      current_state = 0;
-    if (current_state > 2)
-      current_state = 2;
-    if (ImGui::Combo("Game State", &current_state, state_names, 3)) {
-      state = current_state;
-    }
+    ImGui::Spacing();
+    if (ImGui::CollapsingHeader(tr("Graphics & Palette"),
+                                ImGuiTreeNodeFlags_DefaultOpen)) {
+      if (ImGui::BeginTable(
+              "##LyraMainPropsTable", 2,
+              ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX)) {
+        const float col_w = std::max(gui::ScaledPx(118.0f),
+                                     ImGui::GetContentRegionAvail().x * 0.42f);
+        ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed,
+                                std::min(col_w, gui::ScaledPx(148.0f)));
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
 
-    // Main palette (uint8_t)
-    int main_pal = draft.main_palette;
-    if (ImGui::InputInt("Main palette", &main_pal)) {
-      draft.main_palette = static_cast<uint8_t>(std::clamp(main_pal, 0, 255));
-    }
+        // Game state selector combo 0..2
+        const char* state_names[] = {"State 0 (Start)", "State 1 (Zelda)",
+                                     "State 2 (Master)"};
+        int current_state = std::clamp(state, 0, 2);
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(tr("Story Phase"));
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              "%s",
+              tr("Preview story phase for sprite graphics and palettes."));
+        }
+        ImGui::TableSetColumnIndex(1);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::Combo("##GameState", &current_state, state_names, 3)) {
+          state = current_state;
+        }
 
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "LyraMapProperties/input:MainPalette", "input",
-        ImGui::GetID("Main palette"));
-    // Area palette (uint8_t)
-    int area_pal = draft.palette_set;
-    if (ImGui::InputInt("Area palette", &area_pal)) {
-      draft.palette_set = static_cast<uint8_t>(std::clamp(area_pal, 0, 255));
-    }
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "LyraMapProperties/input:AreaPalette", "input",
-        ImGui::GetID("Area palette"));
-
-    if (draft.background_palette) {
-      ImGui::TextUnformatted(
-          "Background colors: project override (128 colors)");
-      ImGui::TextWrapped(
-          "This map uses project colors. Native palettes and sprite colors "
-          "stay unchanged.");
-      if (ImGui::Button("Use native palette")) {
-        draft.background_palette.reset();
-        status_ = ApplyPropertyDraft(map_index, overworld, history);
-      }
-    } else {
-      ImGui::TextUnformatted("Background colors: native palette");
-    }
-
-    // Animated GFX (uint8_t hex)
-    int anim_sheet = draft.animated_sheet;
-    if (ImGui::InputScalar("Animated GFX", ImGuiDataType_S32, &anim_sheet,
-                           nullptr, nullptr, "%02X",
-                           ImGuiInputTextFlags_CharsHexadecimal)) {
-      draft.animated_sheet =
-          static_cast<uint8_t>(std::clamp(anim_sheet, 0, 255));
-    }
-
-    // Custom GFX slots 0..7
-    if (ImGui::TreeNode("Custom GFX Slots")) {
-      for (int i = 0; i < 8; ++i) {
-        gui::IdScope slot_scope(i);
-        int sheet_val = draft.graphics_sheets[i];
-        std::string label = absl::StrFormat("Custom GFX slot %d", i);
-        if (ImGui::InputScalar(label.c_str(), ImGuiDataType_S32, &sheet_val,
-                               nullptr, nullptr, "%02X",
-                               ImGuiInputTextFlags_CharsHexadecimal)) {
-          draft.graphics_sheets[i] =
-              static_cast<uint8_t>(std::clamp(sheet_val, 0, 255));
+        // Main palette (uint8_t) — preserve exact label for GetID.
+        int main_pal = draft.main_palette;
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(tr("Main Palette"));
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              "%s", tr("Shared world palette bank for grass, water, and "
+                       "cliffs."));
+        }
+        ImGui::TableSetColumnIndex(1);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::InputInt("##Main palette", &main_pal)) {
+          draft.main_palette =
+              static_cast<uint8_t>(std::clamp(main_pal, 0, 255));
         }
         gui::WidgetIdRegistry::Instance().RegisterWidget(
-            absl::StrFormat("LyraMapProperties/input:CustomGfxSlot%d", i),
-            "input_scalar", ImGui::GetItemID());
+            "LyraMapProperties/input:MainPalette", "input", ImGui::GetItemID());
+
+        // Area palette (uint8_t) — preserve widget registration.
+        int area_pal = draft.palette_set;
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(tr("Area Palette"));
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              "%s", tr("Aux palette set for trees, roofs, and coastal/terrain "
+                       "accents."));
+        }
+        ImGui::TableSetColumnIndex(1);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::InputInt("##Area palette", &area_pal)) {
+          draft.palette_set =
+              static_cast<uint8_t>(std::clamp(area_pal, 0, 255));
+        }
+        gui::WidgetIdRegistry::Instance().RegisterWidget(
+            "LyraMapProperties/input:AreaPalette", "input", ImGui::GetItemID());
+
+        // Animated GFX (uint8_t hex)
+        int anim_sheet = draft.animated_sheet;
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(tr("Animated GFX"));
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              "%s", tr("Animated tile sheet ID (water, flowers) in hex."));
+        }
+        ImGui::TableSetColumnIndex(1);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::InputScalar("##AnimatedGFX", ImGuiDataType_S32, &anim_sheet,
+                               nullptr, nullptr, "%02X",
+                               ImGuiInputTextFlags_CharsHexadecimal)) {
+          draft.animated_sheet =
+              static_cast<uint8_t>(std::clamp(anim_sheet, 0, 255));
+        }
+
+        // Background color source readout
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::TextDisabled("%s", tr("Background Colors"));
+        ImGui::TableSetColumnIndex(1);
+        if (draft.background_palette) {
+          ImGui::TextWrapped("%s", tr("Project override (128 colors)"));
+          if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(
+                "%s", tr("Native palettes and sprite colors stay unchanged."));
+          }
+          if (ImGui::SmallButton(tr("Use native palette"))) {
+            draft.background_palette.reset();
+            status_ = ApplyPropertyDraft(map_index, overworld, history);
+          }
+        } else {
+          ImGui::TextDisabled("%s", tr("Native palette"));
+        }
+
+        ImGui::EndTable();
+      }
+    }
+
+    // Custom GFX slots 0..7 (collapsed)
+    if (ImGui::TreeNode("Custom GFX Slots")) {
+      if (ImGui::BeginTable(
+              "##LyraCustomGfxTable", 2,
+              ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX)) {
+        ImGui::TableSetupColumn("Slot", ImGuiTableColumnFlags_WidthFixed,
+                                gui::ScaledPx(118.0f));
+        ImGui::TableSetupColumn("Sheet", ImGuiTableColumnFlags_WidthStretch);
+        for (int i = 0; i < 8; ++i) {
+          gui::IdScope slot_scope(i);
+          int sheet_val = draft.graphics_sheets[i];
+          ImGui::TableNextRow();
+          ImGui::TableSetColumnIndex(0);
+          ImGui::AlignTextToFramePadding();
+          ImGui::Text("Slot %d", i);
+          if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s",
+                              tr("Hex sheet ID (FF inherits world default)."));
+          }
+          ImGui::TableSetColumnIndex(1);
+          ImGui::SetNextItemWidth(-FLT_MIN);
+          if (ImGui::InputScalar("##Sheet", ImGuiDataType_S32, &sheet_val,
+                                 nullptr, nullptr, "%02X",
+                                 ImGuiInputTextFlags_CharsHexadecimal)) {
+            draft.graphics_sheets[i] =
+                static_cast<uint8_t>(std::clamp(sheet_val, 0, 255));
+          }
+          gui::WidgetIdRegistry::Instance().RegisterWidget(
+              absl::StrFormat("LyraMapProperties/input:CustomGfxSlot%d", i),
+              "input_scalar", ImGui::GetItemID());
+        }
+        ImGui::EndTable();
       }
       ImGui::TreePop();
     }
 
-    // Sprite set / palette for states 0..2 (-1 inherit)
+    // Sprite set / palette for states 0..2 (-1 inherit, collapsed)
     if (ImGui::TreeNode("Sprite Graphics & Palettes")) {
-      for (int s = 0; s < 3; ++s) {
-        gui::IdScope state_scope(s);
-        std::string gfx_label =
-            absl::StrFormat("Sprite set (State %d, -1 inherit)", s);
-        int gfx_val = draft.sprite_graphics[s];
-        if (ImGui::InputInt(gfx_label.c_str(), &gfx_val)) {
-          draft.sprite_graphics[s] = std::clamp(gfx_val, -1, 255);
-        }
+      if (ImGui::BeginTable(
+              "##LyraSpriteGfxTable", 2,
+              ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX)) {
+        ImGui::TableSetupColumn("Phase", ImGuiTableColumnFlags_WidthFixed,
+                                gui::ScaledPx(132.0f));
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+        for (int s = 0; s < 3; ++s) {
+          gui::IdScope state_scope(s);
+          ImGui::TableNextRow();
+          ImGui::TableSetColumnIndex(0);
+          ImGui::AlignTextToFramePadding();
+          ImGui::Text("State %d Set", s);
+          if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", tr("Sprite GFX set (-1 inherits parent)."));
+          }
+          ImGui::TableSetColumnIndex(1);
+          ImGui::SetNextItemWidth(-FLT_MIN);
+          int gfx_val = draft.sprite_graphics[s];
+          if (ImGui::InputInt("##SprGfx", &gfx_val)) {
+            draft.sprite_graphics[s] = std::clamp(gfx_val, -1, 255);
+          }
 
-        std::string pal_label =
-            absl::StrFormat("Sprite palette (State %d, -1 inherit)", s);
-        int pal_val = draft.sprite_palettes[s];
-        if (ImGui::InputInt(pal_label.c_str(), &pal_val)) {
-          draft.sprite_palettes[s] = std::clamp(pal_val, -1, 255);
+          ImGui::TableNextRow();
+          ImGui::TableSetColumnIndex(0);
+          ImGui::AlignTextToFramePadding();
+          ImGui::Text("State %d Palette", s);
+          if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s",
+                              tr("Sprite palette ID (-1 inherits parent)."));
+          }
+          ImGui::TableSetColumnIndex(1);
+          ImGui::SetNextItemWidth(-FLT_MIN);
+          int pal_val = draft.sprite_palettes[s];
+          if (ImGui::InputInt("##SprPal", &pal_val)) {
+            draft.sprite_palettes[s] = std::clamp(pal_val, -1, 255);
+          }
         }
+        ImGui::EndTable();
       }
       ImGui::TreePop();
     }
 
+    // Exact label "Music and message" preserved for widget registration tests.
     const bool music_open = ImGui::TreeNode("Music and message");
     gui::WidgetIdRegistry::Instance().RegisterWidget(
         absl::StrFormat("LyraMapProperties/%02X/tree:MusicMessage", map_id),
         "tree", ImGui::GetItemID());
     if (music_open) {
-      for (int i = 0; i < 4; ++i) {
-        gui::IdScope music_scope(i);
-        int value = draft.music[i];
-        if (ImGui::InputInt("Music", &value))
-          draft.music[i] = std::clamp(value, 0, 255);
+      if (ImGui::BeginTable(
+              "##LyraMusicTable", 2,
+              ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX)) {
+        ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed,
+                                gui::ScaledPx(132.0f));
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+        static constexpr const char* kLyraMusicLabels[4] = {
+            "Start (Initial)", "Zelda Saved", "Master Sword",
+            "Agahnim Defeated"};
+        for (int i = 0; i < 4; ++i) {
+          gui::IdScope music_scope(i);
+          ImGui::TableNextRow();
+          ImGui::TableSetColumnIndex(0);
+          ImGui::AlignTextToFramePadding();
+          ImGui::TextUnformatted(tr(kLyraMusicLabels[i]));
+          ImGui::TableSetColumnIndex(1);
+          ImGui::SetNextItemWidth(-FLT_MIN);
+          int value = draft.music[i];
+          if (ImGui::InputInt("##Music", &value))
+            draft.music[i] = std::clamp(value, 0, 255);
+        }
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(tr("Message ID"));
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              "%s", tr("Dialogue message ID shown on entry (4-digit hex)."));
+        }
+        ImGui::TableSetColumnIndex(1);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        int value = draft.message_id;
+        if (ImGui::InputScalar("##MessageID", ImGuiDataType_S32, &value,
+                               nullptr, nullptr, "%04X",
+                               ImGuiInputTextFlags_CharsHexadecimal))
+          draft.message_id = std::clamp(value, 0, 65535);
+        gui::WidgetIdRegistry::Instance().RegisterWidget(
+            absl::StrFormat("LyraMapProperties/%02X/input_scalar:MessageId",
+                            map_id),
+            "input_scalar", ImGui::GetItemID());
+        ImGui::EndTable();
       }
-      int value = draft.message_id;
-      if (ImGui::InputScalar("Message ID", ImGuiDataType_S32, &value, nullptr,
-                             nullptr, "%04X",
-                             ImGuiInputTextFlags_CharsHexadecimal))
-        draft.message_id = std::clamp(value, 0, 65535);
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          absl::StrFormat("LyraMapProperties/%02X/input_scalar:MessageId",
-                          map_id),
-          "input_scalar", ImGui::GetItemID());
       ImGui::TreePop();
     }
 
-    int copy_source = copy_source_map_;
-    if (ImGui::InputScalar("Native source map", ImGuiDataType_S32, &copy_source,
-                           nullptr, nullptr, "%02X",
-                           ImGuiInputTextFlags_CharsHexadecimal)) {
-      copy_source_map_ = std::clamp(copy_source, 0, 0x9F);
-    }
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "LyraMapProperties/input:NativeSourceMap", "input_scalar",
-        ImGui::GetItemID());
-    if (const auto* source = overworld.overworld_map(copy_source_map_)) {
-      ImGui::Text("Source $%02X, area parent $%02X", copy_source_map_,
-                  source->parent());
-    }
-    if (ImGui::Button("Copy graphics settings")) {
-      auto copied =
-          CopyNativeGraphicsSettings(overworld, copy_source_map_, draft);
-      copy_failed_ = !copied.ok();
-      if (copied.ok()) {
-        draft = *std::move(copied);
-        copy_message_ = absl::StrFormat(
-            "Copied $%02X (area parent $%02X) into the $%02X draft",
-            copy_source_map_,
-            overworld.overworld_map(copy_source_map_)->parent(), map_id);
-      } else {
-        copy_message_ = copied.status().ToString();
+    // Keep Copy-from-Native visible (DefaultOpen) for overworld_ui_tests.cc
+    // while aligning it cleanly into a compact 2-column row.
+    if (ImGui::CollapsingHeader(tr("Copy from Native Map"),
+                                ImGuiTreeNodeFlags_DefaultOpen)) {
+      if (ImGui::BeginTable(
+              "##LyraCopyTable", 2,
+              ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX)) {
+        ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed,
+                                gui::ScaledPx(118.0f));
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(tr("Source Map"));
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              "%s", tr("Native map ID ($00-$9F, hex) to copy sheets, palettes, "
+                       "animation, and sprite sets from. Background colors, "
+                       "overlays, and runtime graphics are not copied."));
+        }
+        ImGui::TableSetColumnIndex(1);
+        int copy_source = copy_source_map_;
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::InputScalar("##NativeSourceMap", ImGuiDataType_S32,
+                               &copy_source, nullptr, nullptr, "%02X",
+                               ImGuiInputTextFlags_CharsHexadecimal)) {
+          copy_source_map_ = std::clamp(copy_source, 0, 0x9F);
+        }
+        gui::WidgetIdRegistry::Instance().RegisterWidget(
+            "LyraMapProperties/input:NativeSourceMap", "input_scalar",
+            ImGui::GetItemID());
+        ImGui::EndTable();
+      }
+      if (const auto* source = overworld.overworld_map(copy_source_map_)) {
+        ImGui::TextDisabled("Source $%02X · parent $%02X", copy_source_map_,
+                            source->parent());
+      }
+      if (ImGui::Button(tr("Copy graphics settings"), ImVec2(-FLT_MIN, 0))) {
+        auto copied =
+            CopyNativeGraphicsSettings(overworld, copy_source_map_, draft);
+        copy_failed_ = !copied.ok();
+        if (copied.ok()) {
+          draft = *std::move(copied);
+          copy_message_ = absl::StrFormat(
+              "Copied $%02X (area parent $%02X) into the $%02X draft",
+              copy_source_map_,
+              overworld.overworld_map(copy_source_map_)->parent(), map_id);
+        } else {
+          copy_message_ = copied.status().ToString();
+        }
+      }
+      gui::WidgetIdRegistry::Instance().RegisterWidget(
+          "LyraMapProperties/button:CopyGraphics", "button",
+          ImGui::GetItemID());
+      if (copy_failed_) {
+        ImGui::TextColored(gui::GetErrorColor(), "%s", copy_message_.c_str());
+      } else if (!copy_message_.empty()) {
+        ImGui::TextWrapped("%s", copy_message_.c_str());
       }
     }
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "LyraMapProperties/button:CopyGraphics", "button", ImGui::GetItemID());
-    ImGui::TextWrapped(
-        "Copies native sheets, palettes, animation and sprite sets. Background "
-        "colors, overlays and runtime graphics are not copied. Apply "
-        "Properties to keep these settings.");
-    if (copy_failed_) {
-      ImGui::TextColored(gui::GetErrorColor(), "%s", copy_message_.c_str());
-    } else if (!copy_message_.empty()) {
-      ImGui::TextWrapped("%s", copy_message_.c_str());
-    }
 
+    ImGui::Spacing();
     // Apply and Revert buttons
     if (ImGui::Button("Apply Properties")) {
       status_ = ApplyPropertyDraft(map_index, overworld, history);
