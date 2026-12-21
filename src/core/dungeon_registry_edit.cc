@@ -500,7 +500,42 @@ absl::StatusOr<DungeonRegistryEdit> PlanDungeonRoomSwap(
   return Guarded([&] { return PlanSwap(contents, first, second); });
 }
 
+std::vector<std::string> DungeonFeaturesNamingRoom(std::string_view contents,
+                                                   int room_id) {
+  std::vector<std::string> names;
+  const auto root = OrderedJson::parse(contents, nullptr,
+                                       /*allow_exceptions=*/false);
+  if (!root.is_object() || !root.contains("dungeons") ||
+      !root["dungeons"].is_array())
+    return names;
+  for (const auto& dungeon : root["dungeons"]) {
+    if (!dungeon.is_object() || !dungeon.contains("features") ||
+        !dungeon["features"].is_object())
+      continue;
+    const auto id = dungeon.find("id");
+    for (const auto& [name, feature] : dungeon["features"].items()) {
+      if (!feature.is_object() || !feature.contains("rooms") ||
+          !feature["rooms"].is_array())
+        continue;
+      const auto& rooms = feature["rooms"];
+      if (std::none_of(rooms.begin(), rooms.end(), [&](const auto& room) {
+            return ParseRoomId(room) == room_id;
+          }))
+        continue;
+      names.push_back(
+          id != dungeon.end() && id->is_string()
+              ? absl::StrFormat("%s %s", id->get<std::string>(), name)
+              : name);
+    }
+  }
+  return names;
+}
+
 #else
+
+std::vector<std::string> DungeonFeaturesNamingRoom(std::string_view, int) {
+  return {};
+}
 
 absl::StatusOr<DungeonRegistryEdit> PlanDungeonRoomAssignment(
     std::string_view, int, std::string_view, const DungeonRegistryRoomFacts&,

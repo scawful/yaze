@@ -486,7 +486,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   bool CanTriggerUpdateAndRelaunch() const;
   absl::Status TriggerUpdateAndRelaunch();
   void PollExternalRomChangeForTest();
-  void PollProjectRegistryChangeForTest();
+  void ReloadProjectRegistryIfChanged();
   bool auto_reload_clean_on_external_change() const {
     return auto_reload_clean_on_external_change_;
   }
@@ -1176,6 +1176,8 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
           ExternalRomOverwriteSaveTarget::kRom);
   // rom_written=false records a project-only Save: the ROM is bound as it is
   // on disk and is never rewritten.
+  // Moves names and dungeons in the project's list for swaps just saved.
+  void PublishSavedRoomSwaps(const Rom& rom);
   absl::Status RecordCompletedNativeSave(const project::YazeProject& project,
                                          const std::string& saved_rom,
                                          bool save_as, bool rom_written = true);

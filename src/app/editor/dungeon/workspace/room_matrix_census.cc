@@ -87,7 +87,16 @@ ImVec4 RoomMatrixCensusOverlay::OwnerColor(int owner_index, bool interior) {
   if (owner_index < 0) {
     return kUnownedColor;
   }
-  return kOwnerPalette[static_cast<size_t>(owner_index) % kOwnerPalette.size()];
+  const auto index = static_cast<size_t>(owner_index);
+  ImVec4 color = kOwnerPalette[index % kOwnerPalette.size()];
+  if (index >= kOwnerPalette.size()) {
+    // Projects can list more dungeons than hues. The second round is paler.
+    constexpr float kPale = 0.45f;
+    color.x += (1.0f - color.x) * kPale;
+    color.y += (1.0f - color.y) * kPale;
+    color.z += (1.0f - color.z) * kPale;
+  }
+  return color;
 }
 
 void RoomMatrixCensusOverlay::StartComputation(Rom* rom) {

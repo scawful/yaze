@@ -1092,7 +1092,7 @@ void EditorManager::UpdateSystemUIs() {
   }
 }
 
-void EditorManager::PollProjectRegistryChangeForTest() {
+void EditorManager::ReloadProjectRegistryIfChanged() {
   PollProjectRegistryChange(/*ignore_interval=*/true);
 }
 

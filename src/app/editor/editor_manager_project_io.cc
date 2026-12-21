@@ -1533,6 +1533,7 @@ absl::Status EditorManager::SaveRomInternal(
         prepared->project.rom_metadata.expected_hash =
             current_project_.rom_metadata.expected_hash;
       }
+      PublishSavedRoomSwaps(*current_rom);
       project_asset_watcher_.RefreshBaseline();
     }
     return RecordCompletedNativeSave(
@@ -1540,6 +1541,35 @@ absl::Status EditorManager::SaveRomInternal(
         save_as_filename.has_value());
   }
   return save_status;
+}
+
+void EditorManager::PublishSavedRoomSwaps(const Rom& rom) {
+  auto* editor_set = GetCurrentEditorSet();
+  auto* dungeon = editor_set
+                      ? static_cast<DungeonEditorV2*>(
+                            editor_set->GetExistingEditor(EditorType::kDungeon))
+                      : nullptr;
+  if (!dungeon)
+    return;
+  // Practice copies opened under the project leave its dungeon list alone.
+  std::error_code error;
+  const bool project_rom =
+      !current_project_.rom_filename.empty() &&
+      std::filesystem::equivalent(
+          current_project_.GetAbsolutePath(current_project_.rom_filename),
+          rom.filename(), error);
+  if (!project_rom) {
+    dungeon->DropRoomSwapOwnership();
+    return;
+  }
+  // The ROM is already on disk, so this can't fail the save. The swaps stay
+  // queued and the next save tries again.
+  if (const auto status = dungeon->PublishRoomSwapOwnership(); !status.ok())
+    toast_manager_.Show(
+        absl::StrFormat("Rooms saved, but their names and dungeons didn't "
+                        "move: %s",
+                        status.message()),
+        ToastType::kWarning, 8.0f);
 }
 
 absl::Status EditorManager::RecordCompletedNativeSave(

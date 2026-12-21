@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -57,6 +58,11 @@ absl::StatusOr<DungeonRegistryEdit> PlanDungeonRoomAssignment(
 // them. Entrances, doors and arrivals belong to the number and stay put.
 absl::StatusOr<DungeonRegistryEdit> PlanDungeonRoomSwap(
     std::string_view contents, int first, int second);
+
+// Names of `features` lists that mention the room ("D4 water_fill"). Edits
+// leave these lists alone, so reviews show what still points at the number.
+std::vector<std::string> DungeonFeaturesNamingRoom(std::string_view contents,
+                                                   int room_id);
 
 absl::StatusOr<std::string> ReadDungeonRegistry(
     const std::filesystem::path& path);
