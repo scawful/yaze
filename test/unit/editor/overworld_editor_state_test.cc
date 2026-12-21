@@ -568,6 +568,8 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
       ASSERT_TRUE(fs::copy_file(retained, folder / "placements.json"));
       project.planning.proposals_dir = "review/reconnected";
       frame(false);
+      // Let the new plan host acquire hover before pressing its checkbox.
+      frame(false);
       ASSERT_FALSE(Peer::Planning(editor));
       frame(true);
       frame(false);

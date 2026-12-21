@@ -3672,7 +3672,7 @@ void SheetBrowserPanel::DrawCollections(bool changed) {
         collection_ = Collection::Sheets;
     }
   }
-  gui::StyleVarGuard compact(ImGuiStyleVar_FramePadding, ImVec2(4.f, 2.f));
+  gui::StyleVarGuard compact(ImGuiStyleVar_FramePadding, ImVec2(3.f, 2.f));
   gui::StyleVarGuard gaps(ImGuiStyleVar_ItemSpacing, ImVec2(3.f, 3.f));
   const float right =
       ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
@@ -3702,7 +3702,9 @@ void SheetBrowserPanel::DrawCollections(bool changed) {
   choice(Collection::Sheets, "Sheets", "Sheets", visible_sheets_.size());
   choice(Collection::Sprites, "Sprites", "Custom sprites",
          sprite_matches_.size());
-  choice(Collection::Forms, "Link forms", "Link forms", form_matches_.size());
+  const bool narrow = ImGui::GetWindowWidth() < ImGui::GetFontSize() * 25;
+  choice(Collection::Forms, narrow ? "Link" : "Link forms", "Link forms",
+         form_matches_.size());
   choice(Collection::Outfits, "Outfits", "Outfits", outfit_matches_.size());
   choice(Collection::Custom, "Custom", "Custom Sheets", custom_matches_.size());
 }
