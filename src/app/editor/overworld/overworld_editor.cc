@@ -5113,6 +5113,9 @@ void OverworldEditor::DrawEditorMenu() {
 
   ImGui::Separator();
 
+  if (const auto action = DrawArtPlanMenu())
+    DrawScratchPlan(*action);
+
   if (ImGui::BeginMenu("Scratch Workspace")) {
     const auto& pages = scratch_workspace_.state().pages;
     const auto page_before_menu = scratch_workspace_.current().id;

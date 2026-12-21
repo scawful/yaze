@@ -1355,16 +1355,27 @@ bool OverworldEditor::DrawScratchCatalog() {
   return true;
 }
 
-void OverworldEditor::DrawScratchPlan(bool open_catalog) {
-  // The entry button calls this once on release. Keep a refusal readable
-  // after that frame without reserving space in Scratch.
+std::optional<OverworldEditor::PlanUi> OverworldEditor::DrawArtPlanMenu() {
+  const bool toggle = ImGui::MenuItem("Plan Art", nullptr, PlanningArt());
+  gui::AutoRegisterLastItem("menuitem", "Plan Art");
+  const bool browse = ImGui::MenuItem("Art Catalog");
+  gui::AutoRegisterLastItem("menuitem", "Art Catalog");
+  if (browse)
+    return PlanUi::kOpenCatalog;
+  if (toggle)
+    return PlanUi::kToggle;
+  return std::nullopt;
+}
+
+void OverworldEditor::DrawScratchPlan(PlanUi ui) {
+  const bool requested = ui != PlanUi::kScratch;
   const auto refuse = [&](const std::string& message) {
-    if (open_catalog && dependencies_.toast_manager)
+    if (requested && dependencies_.toast_manager)
       dependencies_.toast_manager->Show(message, ToastType::kWarning);
     else
       ImGui::TextWrapped("%s", message.c_str());
   };
-  if (open_catalog) {
+  if (requested) {
     const auto* project = TerrainProject();
     if (!project || project->filepath.empty()) {
       refuse("Open or save a project before starting Plan Art.");
@@ -1375,30 +1386,29 @@ void OverworldEditor::DrawScratchPlan(bool open_catalog) {
   const auto& active = catalog_drop_.sketch;
   const bool browsing = active && active->enabled && active->show_catalog &&
                         active->ready && !active->unsaved_stroke;
-  const auto ui = open_catalog ? PlanUi::kOpenCatalog : PlanUi::kScratch;
   if (MinishActive() || subscreen_workspace_) {
     plan_art::SurfacePlane plane{};
     const auto status =
         MinishActive() ? ResolveMinishPlan(plane) : ResolveSubscreenPlan(plane);
     if (!status.ok() || minish_painting_ ||
         (subscreen_workspace_ && subscreen_workspace_->PaintingTerrain())) {
-      if (PlanningArt() && ImGui::Button("Leave Plan Art"))
+      if (!requested && PlanningArt() && ImGui::Button("Leave Plan Art"))
         ResetSurfaceSketch();
-      if (open_catalog || PlanningArt())
+      if (requested || PlanningArt())
         refuse(status.ok() ? "Finish terrain painting first." : status.ToString());
       return;
     }
-    if (browsing && active->surface == plane.target)
+    if (!requested && browsing && active->surface == plane.target)
       return;
     DrawArtPlanTools(&plane.target, ui);
     return;
   }
   if (canvas_renderer_ && canvas_renderer_->player_overlap_enabled()) {
-    if (open_catalog)
+    if (requested)
       refuse("Leave Player Overlap first.");
     return;
   }
-  if (!browsing || active->surface)
+  if (requested || !browsing || active->surface)
     DrawArtPlanTools(nullptr, ui);
 }
 
@@ -1474,19 +1484,10 @@ void OverworldEditor::DrawArtPlanTools(const plan_art::Surface* target,
   if (ui == PlanUi::kCanvasSync && !PlanningArt())
     return;
   bool on = PlanningArt();
-  bool changed = false;
-  bool browse = ui == PlanUi::kOpenCatalog;
-  if (controls) {
-    changed = ImGui::Checkbox("Plan Art", &on);
-    gui::AutoRegisterLastItem("checkbox", "Plan Art");
-    if (ImGui::GetItemRectMax().x + ImGui::CalcTextSize("Art Catalog").x +
-            ImGui::GetStyle().FramePadding.x * 2 +
-            ImGui::GetStyle().ItemSpacing.x <=
-        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
-      ImGui::SameLine();
-    browse = ImGui::SmallButton("Art Catalog");
-    gui::AutoRegisterLastItem("button", "Art Catalog");
-  }
+  const bool changed = ui == PlanUi::kToggle;
+  const bool browse = ui == PlanUi::kOpenCatalog;
+  if (changed)
+    on = !on;
   if (browse)
     on = true;
   if (changed || (browse && !PlanningArt())) {
@@ -1558,12 +1559,8 @@ void OverworldEditor::DrawArtPlanTools(const plan_art::Surface* target,
     holder->brush.reset();
     holder->repeat = holder->move = false;
   }
-  if (ui == PlanUi::kOpenCatalog) {
-    holder->show_catalog = true;
-    return;
-  }
   if (!on) {
-    if (catalog_drop_.stroke_copies.contains(draft_key))
+    if (controls && catalog_drop_.stroke_copies.contains(draft_key))
       ImGui::TextWrapped("Open Plan Art to recover an unsaved edit.");
     return;
   }
@@ -1573,16 +1570,17 @@ void OverworldEditor::DrawArtPlanTools(const plan_art::Surface* target,
       s.DrawSourceRecovery(*target);
     return;
   }
-  if (browse) {
-    s.show_catalog = true;
+  if (changed || browse) {
+    s.show_catalog = browse;
     auto* wm = dependencies_.window_manager;
     if (wm && wm->OpenWindow("overworld.scratch")) {
       const auto title = wm->GetWorkspaceWindowName(wm->GetActiveSessionId(),
                                                     "overworld.scratch");
       if (!title.empty() && ImGui::FindWindowByName(title.c_str()))
         ImGui::SetWindowFocus(title.c_str());
-    } else {
-      s.notice = "Open Scratch to browse the Art Catalog.";
+    } else if (dependencies_.toast_manager) {
+      dependencies_.toast_manager->Show("Open Scratch to use the art tools.",
+                                        ToastType::kWarning);
     }
   }
   // Reconnect only an exact shelf that was opened in the browser. The plan

@@ -718,13 +718,14 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   absl::Status OpenSubscreenGraphics(const plan_art::Surface& expected,
                                      int cell, int quadrant);
-  enum class PlanUi { kCanvasSync, kScratch, kOpenCatalog };
+  enum class PlanUi { kCanvasSync, kScratch, kToggle, kOpenCatalog };
   void DrawArtPlanTools(const plan_art::Surface* target = nullptr,
                         PlanUi ui = PlanUi::kScratch);
   void SyncArtPlan(const plan_art::Surface* target = nullptr) {
     DrawArtPlanTools(target, PlanUi::kCanvasSync);
   }
-  void DrawScratchPlan(bool open_catalog);
+  std::optional<PlanUi> DrawArtPlanMenu();
+  void DrawScratchPlan(PlanUi ui);
   bool DrawScratchCatalog();
   void DrawArtPlanCanvas(const gui::CanvasRuntime& canvas,
                          const OverworldCanvasLayout& layout, int world);

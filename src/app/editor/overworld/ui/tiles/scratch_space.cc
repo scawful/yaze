@@ -1207,7 +1207,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   else if (PlanningArt() && selection_brush())
     TextDisabled("Plan Art active · Terrain brush paused");
   if (had_plan)
-    DrawScratchPlan(false);
+    DrawScratchPlan(PlanUi::kScratch);
   if (DrawScratchCatalog())
     return absl::OkStatus();
   const bool blocked = ScratchTerrainBlocked();
@@ -1477,25 +1477,6 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   const float avail_y = GetContentRegionAvail().y;
   const bool compact_stacked = avail_x < gui::ScaledPx(440.0f);
 
-  // Share the current row. Reserve room for the page picker in narrow docks.
-  const auto art_entry = [&](bool compact) {
-    if (had_plan || !TerrainProject())
-      return;
-    const char* label =
-        !compact && CanFitSameLine(SmallButtonWidth("Art Catalog"))
-            ? "Art Catalog"
-            : "Art";
-    if (!CanFitSameLine(SmallButtonWidth(label)) && !ui.show_view_options)
-      return;
-    SameLineIfFits(SmallButtonWidth(label));
-    const bool open = SmallButton(label);
-    gui::AutoRegisterLastItem("button", "Art Catalog");
-    if (IsItemHovered())
-      SetTooltip("Open Art Catalog and start Plan Art");
-    if (open)
-      DrawScratchPlan(true);
-  };
-
   // Narrow dock: picking a brush is the primary action. Keep layout tools
   // available without putting the editable canvas in front of the picker.
   if (compact_stacked) {
@@ -1503,7 +1484,6 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     gui::AutoRegisterLastItem("button", "ScratchLayoutToggle");
     if (toggle)
       ui.edit_layout = !ui.edit_layout;
-    art_entry(true);
     if (!ui.edit_layout) {
       SameLine();
       SetNextItemWidth(-1);
@@ -2415,8 +2395,6 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                                 view_tip.c_str()))
       ui.show_view_options = !ui.show_view_options;
     gui::AutoRegisterLastItem("button", "ScratchViewOptions");
-    if (!compact_stacked)
-      art_entry(false);
     if (ui.show_view_options) {
       SameLineIfFits(SmallButtonWidth("1x"), gui::ScaledPx(3.0f));
       zoom_btn("1x##ScratchZoom", "Zoom1x", OverworldScratchZoomMode::k1x,

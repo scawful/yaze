@@ -38,6 +38,10 @@ namespace yaze::editor {
 
 class OverworldScratchTestPeer {
  public:
+  static void ArtMenu(OverworldEditor& editor) {
+    if (const auto action = editor.DrawArtPlanMenu())
+      editor.DrawScratchPlan(*action);
+  }
   static void TagForMatching(OverworldEditor& e) {
     auto& page = e.scratch_workspace_.current();
     page.tags = {"variant:ridge", "map:00"};
@@ -517,6 +521,7 @@ class ScratchWorkspaceUiTest : public ScratchWorkspaceFileTest {
     ImGui::DestroyContext();
     ScratchWorkspaceFileTest::TearDown();
   }
+  bool show_art_menu_ = false;
   void Frame(ImVec2 mouse, bool left = false, bool right = false,
              bool middle = false, float wheel = 0.0f, bool ctrl = false,
              bool space = false) {
@@ -538,6 +543,13 @@ class ScratchWorkspaceUiTest : public ScratchWorkspaceFileTest {
                      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse);
     EXPECT_TRUE(OverworldScratchTestPeer::Draw(*editor_).ok());
     ImGui::End();
+    if (show_art_menu_) {
+      ImGui::SetNextWindowPos(ImVec2(925, 10));
+      ImGui::SetNextWindowSize(ImVec2(250, 145));
+      ImGui::Begin("Overworld menu");
+      OverworldScratchTestPeer::ArtMenu(*editor_);
+      ImGui::End();
+    }
     ImGui::Render();
   }
   void PressKey(ImGuiKey key, const char* text = nullptr) {
@@ -566,38 +578,22 @@ TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
     gui::WidgetIdRegistry::Instance().Clear();
     Frame(mouse, down);
   };
+  show_art_menu_ = true;
   const auto press = [&](const char* label) {
     draw({-100, -100});
     draw({-100, -100});
     std::vector<ImVec2> hits;
-    const bool entry = std::string(label) == "Art Catalog";
-    const bool wide = width_ == 900.f;
+    const bool menu = std::string(label) != "Back to Scratch";
     const auto widgets = gui::WidgetIdRegistry::Instance().GetAllWidgets();
     for (const auto& [_, widget] : widgets) {
-      // The registry strips the hidden ImGui suffix on child windows.
-      const bool in_pane = widget.window_name ==
-          gui::WidgetIdRegistry::NormalizeLabel(
-              entry && wide ? "ScratchMouseHost/##OverworldScratchWorkspace"
-                            : "ScratchMouseHost");
-      if (!in_pane || widget.label != label ||
-          !widget.visible || !widget.enabled || !widget.bounds.valid)
+      if (widget.label != label || !widget.visible || !widget.enabled ||
+          !widget.bounds.valid)
         continue;
+      EXPECT_EQ(widget.window_name,
+                menu ? "Overworld menu" : "ScratchMouseHost");
       const auto& b = widget.bounds;
-      EXPECT_GE(b.min_x, host_x_);
-      EXPECT_LE(b.max_x, host_x_ + width_);
-      if (entry) {
-        const char* neighbor = wide ? "ScratchViewOptions" : "ScratchLayoutToggle";
-        int found = 0;
-        for (const auto& [path, other] : widgets) {
-          if (other.window_name != widget.window_name ||
-              other.label != neighbor || !other.visible || !other.bounds.valid)
-            continue;
-          ++found;
-          EXPECT_LE(other.bounds.max_x, b.min_x);
-          EXPECT_NEAR(other.bounds.min_y, b.min_y, 1.f);
-        }
-        EXPECT_EQ(found, 1);
-      }
+      EXPECT_GE(b.min_x, menu ? 925.f : host_x_);
+      EXPECT_LE(b.max_x, menu ? 1175.f : host_x_ + width_);
       hits.emplace_back((b.min_x + b.max_x) / 2, (b.min_y + b.max_y) / 2);
     }
     ASSERT_EQ(hits.size(), 1u) << label;

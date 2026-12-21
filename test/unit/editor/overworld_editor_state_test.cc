@@ -92,6 +92,8 @@ class OverworldEditorStateTestPeer {
     EXPECT_EQ(ImGui::GetCursorScreenPos().y, cursor.y);
     EXPECT_EQ(ImGui::GetWindowDrawList()->VtxBuffer.Size, vertices);
     EXPECT_TRUE(gui::WidgetIdRegistry::Instance().GetAllWidgets().empty());
+    if (const auto action = e.DrawArtPlanMenu())
+      e.DrawArtPlanTools(target, *action);
     e.DrawArtPlanTools(target);
   }
   static ImVec2 PlanControl(const char* label) {
