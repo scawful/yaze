@@ -237,6 +237,19 @@ absl::Status DungeonRenderCommandHandler::ValidateArgs(
         "--object-plan previews authoring edits; it cannot be combined with "
         "--compiled-build-receipt");
   }
+  if (parser.GetString("baseline-of").has_value() ||
+      parser.HasFlag("baseline-of")) {
+    const auto baseline = parser.GetString("baseline-of");
+    if (!baseline.has_value() || baseline->empty()) {
+      return absl::InvalidArgumentError(
+          "--baseline-of requires a saved ROM path");
+    }
+    if (parser.GetString("compiled-build-receipt").has_value() ||
+        parser.HasFlag("compiled-build-receipt")) {
+      return absl::InvalidArgumentError(
+          "--baseline-of cannot be combined with --compiled-build-receipt");
+    }
+  }
   RETURN_IF_ERROR(ValidateRoomStateArgs(parser));
   const bool has_room_state = parser.GetString("room-state").has_value();
   if (has_room_state && parser.GetString("object-plan").has_value()) {
@@ -426,14 +439,22 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   // Load GameData (palette groups, tileset tables). Sheet pixels always come
   // from the loaded ROM; the project's graphics source is never selected here.
   const auto* compiled = invocation_context.compiled_build;
+  const auto* baseline = invocation_context.baseline_proof;
   if (compiled != nullptr && project_ == nullptr) {
     return absl::FailedPreconditionError(
         "A compiled build render requires its project context");
   }
+  if (baseline != nullptr &&
+      (project_ == nullptr || baseline->baseline_rom == nullptr ||
+       baseline->room_id != room_id)) {
+    return absl::FailedPreconditionError(
+        "A --baseline-of render requires verified room-sprite proof for the "
+        "requested room");
+  }
   zelda3::LoadOptions load_options;
-  // Both the compiled receipt and an object plan identify the original ROM
-  // body. Padding a vanilla image here would invalidate that identity.
-  if (compiled != nullptr || object_plan.has_value()) {
+  // Compiled receipts, object plans, and baseline-of draft clones identify the
+  // original ROM body. Padding a vanilla image here would invalidate identity.
+  if (compiled != nullptr || object_plan.has_value() || baseline != nullptr) {
     load_options.expand_rom = false;
   }
   if (project_ != nullptr) {
@@ -441,6 +462,8 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
         auto layout,
         compiled != nullptr
             ? core::ResolveGfxSheetLayout(*rom, *project_, *compiled)
+        : baseline != nullptr
+            ? core::ResolveGfxSheetLayout(*baseline->baseline_rom, *project_)
             : core::ResolveGfxSheetLayout(*rom, *project_));
     // Keep ordinary ROM decoding unchanged. Expanded inspection must use the
     // identity-bound project layout rather than the legacy sheet limit.
@@ -688,6 +711,25 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   if (annotation_file.has_value()) {
     formatter.AddField("annotations_file", annotation_file->string());
     formatter.AddField("annotations_drawn", annotations_drawn);
+  }
+  if (baseline != nullptr) {
+    formatter.BeginObject("baseline_of");
+    formatter.AddField("mode", baseline->scope);
+    formatter.AddField("path", baseline->baseline_path);
+    formatter.AddField("baseline_sha256", baseline->baseline_sha256);
+    formatter.AddField("draft_sha256", baseline->draft_sha256);
+    formatter.AddField("room_id", absl::StrFormat("0x%02X", baseline->room_id));
+    formatter.AddField("changed_bytes",
+                       static_cast<int>(baseline->changed_bytes));
+    formatter.BeginArray("allowed_ranges");
+    for (const auto& range : baseline->allowed_ranges) {
+      formatter.BeginObject();
+      formatter.AddField("begin", absl::StrFormat("0x%06X", range.begin));
+      formatter.AddField("end", absl::StrFormat("0x%06X", range.end));
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+    formatter.EndObject();
   }
   if (preview.has_value()) {
     formatter.BeginObject("object_plan");

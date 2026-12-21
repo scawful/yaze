@@ -20,6 +20,24 @@ namespace yaze {
 namespace cli {
 namespace resources {
 
+struct RenderBaselinePcRange {
+  uint32_t begin = 0;  // Inclusive headerless PC offset.
+  uint32_t end = 0;    // Exclusive headerless PC offset.
+};
+
+// Proof emitted when --baseline-of verifies a read-only private draft clone
+// against the project's expected saved ROM.
+struct RenderBaselineProof {
+  std::string baseline_path;
+  std::string baseline_sha256;
+  std::string draft_sha256;
+  std::string scope = "room_sprites";
+  int room_id = 0;
+  uint32_t changed_bytes = 0;
+  std::vector<RenderBaselinePcRange> allowed_ranges;
+  const Rom* baseline_rom = nullptr;
+};
+
 // Immutable ROM path identity captured for one CommandHandler::Run invocation.
 // The source path remains the caller's ROM when sandbox mode swaps the active
 // path to a command-local copy.
@@ -30,7 +48,19 @@ struct CommandInvocationContext {
   // Set when --compiled-build-receipt authenticated the active ROM as the
   // compiled output of the --project-context project.
   const core::CompiledBuildIdentity* compiled_build = nullptr;
+  // Set when --baseline-of proved the active draft ROM differs from a saved
+  // ROM matching project expected_hash only in the requested room's sprites.
+  const RenderBaselineProof* baseline_proof = nullptr;
 };
+
+// Proves `draft_rom` differs from `baseline_rom` only in `room_id`'s sprite
+// stream bytes (or its 2-byte sprite pointer slot + relocated stream on a
+// copy-on-write sprite save) while `baseline_rom` matches `project`'s
+// expected_hash. Fails closed on any mismatch or unauthorized byte diff.
+absl::StatusOr<RenderBaselineProof> VerifyRenderDraftBaseline(
+    const Rom& draft_rom, const Rom& baseline_rom,
+    const std::string& baseline_path, const project::YazeProject& project,
+    int room_id);
 
 // Resolve an artifact destination once and reject aliases of either ROM used
 // by the invocation, including the original source when sandboxing is enabled.
@@ -151,6 +181,14 @@ class CommandHandler {
    * and --write/--sandbox are refused with the receipt.
    */
   virtual bool AcceptsCompiledBuildReceipt() const { return false; }
+
+  /**
+   * @brief Whether --baseline-of may admit a private draft clone for preview.
+   *
+   * Only read-only room renderers may return true: the active ROM stays
+   * read-only and --write/--sandbox/--compiled-build-receipt are refused.
+   */
+  virtual bool AcceptsBaselineOf() const { return false; }
 
   /**
    * @brief Set the YazeProject context.

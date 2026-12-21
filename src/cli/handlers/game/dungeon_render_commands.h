@@ -21,6 +21,7 @@ namespace handlers {
 //           [--no-project-wall-kits]
 //           [--try-wall-kit=<asset id>]
 //           [--compiled-build-receipt=<build.json>]
+//           [--baseline-of=<saved.sfc>]
 //           [--object-plan=<plan.json>] [--manifest=<manifest.json>]
 //           [--room-state=<name>] [--room-states=<manifest.json>]
 //           [--state-root=<dir>]
@@ -40,6 +41,11 @@ namespace handlers {
 // the receipt must bind the project ROM, code folder and build target, and the
 // loaded ROM must be its output. Graphics pixels come from the compiled ROM;
 // custom objects and labels come from the current project descriptor.
+//
+// --baseline-of previews a read-only private draft clone of the saved project
+// ROM by proving <saved.sfc> matches --project-context expected_hash and the
+// draft differs from <saved.sfc> only in the requested room's sprite bytes (or
+// its 2-byte pointer slot and relocated stream). Fails closed otherwise.
 //
 // --room-state renders one named state of the room from the room-state
 // manifest (see dungeon-room-states): that state's object stream replaces the
@@ -71,6 +77,7 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
            "[--no-project-wall-kits] "
            "[--try-wall-kit=<asset id>] "
            "[--compiled-build-receipt=<build.json>] "
+           "[--baseline-of=<saved.sfc>] "
            "[--object-plan=<plan.json>] [--manifest=<manifest.json>] "
            "[--catalog-build-receipt=<build.json>] [--project-root=<dir>] "
            "[--room-state=<name>] [--room-states=<manifest.json>] "
@@ -79,6 +86,7 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
   }
 
   bool AcceptsCompiledBuildReceipt() const override { return true; }
+  bool AcceptsBaselineOf() const override { return true; }
 
   Descriptor Describe() const override {
     auto descriptor = resources::CommandHandler::Describe();
@@ -162,6 +170,11 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
         {"compiled-build-receipt",
          "Oracle build receipt (oos168x.build.json) proving --rom is the "
          "compiled output of the --project-context project; read-only",
+         ""},
+        {"baseline-of",
+         "Saved project ROM matching --project-context expected_hash; allows "
+         "read-only preview of a draft clone that differs only in --room "
+         "sprite bytes",
          ""}};
     return descriptor;
   }

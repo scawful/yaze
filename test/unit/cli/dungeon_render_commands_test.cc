@@ -4541,5 +4541,219 @@ TEST(DungeonApplyObjectPlanRoomStateTest,
   EXPECT_EQ(bad_out.code(), absl::StatusCode::kInvalidArgument) << bad_out;
 }
 
+class DungeonRenderBaselineOfTest : public DungeonRenderCommandsTest {
+ protected:
+  static constexpr uint32_t kSpriteTableSnes = 0xD62E;
+  static constexpr uint32_t kSpriteTablePc = 0x4D62E;
+  static constexpr uint32_t kEmptyStreamSnes = 0xD8AE;
+  static constexpr uint32_t kEmptyStreamPc = 0x4D8AE;
+  static constexpr uint32_t kRoom0StreamSnes = 0xD8B0;
+  static constexpr uint32_t kRoom0StreamPc = 0x4D8B0;
+  static constexpr uint32_t kRelocStreamSnes = 0xDA00;
+  static constexpr uint32_t kRelocStreamPc = 0x4DA00;
+
+  void SetUp() override {
+    DungeonRenderCommandsTest::SetUp();
+    root_ = std::filesystem::canonical(directory_);
+    saved_bytes_.assign(0x200000, 0);
+    saved_bytes_[0x7FD9] = 1;  // US graphics tables.
+    // Seed bank-$09 sprite pointer table at PC 0x4D62E (table source 0x4C298).
+    saved_bytes_[zelda3::kRoomsSpritePointer] =
+        static_cast<uint8_t>(kSpriteTableSnes & 0xFF);
+    saved_bytes_[zelda3::kRoomsSpritePointer + 1] =
+        static_cast<uint8_t>((kSpriteTableSnes >> 8) & 0xFF);
+    for (int room = 0; room < zelda3::kNumberOfRooms; ++room) {
+      const uint32_t ptr = room == 0 ? kRoom0StreamSnes : kEmptyStreamSnes;
+      const uint32_t slot = kSpriteTablePc + static_cast<uint32_t>(room) * 2u;
+      saved_bytes_[slot] = static_cast<uint8_t>(ptr & 0xFF);
+      saved_bytes_[slot + 1] = static_cast<uint8_t>((ptr >> 8) & 0xFF);
+    }
+    saved_bytes_[kEmptyStreamPc] = 0x00;
+    saved_bytes_[kEmptyStreamPc + 1] = 0xFF;
+    const std::vector<uint8_t> room0 = {0x00, 0x05, 0x10, 0x47,
+                                        0x06, 0x11, 0x49, 0xFF};
+    std::copy(room0.begin(), room0.end(),
+              saved_bytes_.begin() + kRoom0StreamPc);
+
+    ASSERT_TRUE(project_.Create("baseline_proj", Text(root_)).ok());
+    saved_path_ = root_ / "saved.sfc";
+    draft_path_ = root_ / "draft.sfc";
+    project_.rom_filename = Text(saved_path_);
+    project_.rom_metadata.expected_hash =
+        util::ComputeSha1Hex(saved_bytes_.data(), saved_bytes_.size());
+    ASSERT_TRUE(project_.Save().ok());
+    Write(saved_path_, saved_bytes_);
+    ASSERT_TRUE(baseline_rom_.LoadFromData(saved_bytes_).ok());
+    baseline_rom_.set_filename(saved_path_.string());
+    png_ = root_ / "room0.png";
+  }
+
+  static std::string Text(const std::filesystem::path& path) {
+    const auto text = path.generic_u8string();
+    return std::string(text.begin(), text.end());
+  }
+
+  static void Write(const std::filesystem::path& path,
+                    const std::vector<uint8_t>& bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    ASSERT_TRUE(out.good());
+  }
+
+  std::vector<uint8_t> MakeInPlaceSpriteDraft() const {
+    auto draft = saved_bytes_;
+    // Swap sprite IDs inside room 0's existing stream [0x4D8B0, 0x4D8B8).
+    draft[kRoom0StreamPc + 3] = 0x4D;
+    draft[kRoom0StreamPc + 6] = 0x47;
+    return draft;
+  }
+
+  std::vector<uint8_t> MakeRelocatedSpriteDraft() const {
+    auto draft = saved_bytes_;
+    draft[kSpriteTablePc] = static_cast<uint8_t>(kRelocStreamSnes & 0xFF);
+    draft[kSpriteTablePc + 1] =
+        static_cast<uint8_t>((kRelocStreamSnes >> 8) & 0xFF);
+    const std::vector<uint8_t> expanded = {0x00, 0x05, 0x10, 0x47, 0x06, 0x11,
+                                           0x49, 0x07, 0x12, 0x4D, 0xFF};
+    std::copy(expanded.begin(), expanded.end(), draft.begin() + kRelocStreamPc);
+    return draft;
+  }
+
+  std::vector<std::string> Args(const std::filesystem::path& baseline,
+                                bool include_baseline = true) const {
+    std::vector<std::string> args{"--room=0", "--output=" + png_.string(),
+                                  "--project-context=" + project_.filepath};
+    if (include_baseline) {
+      args.push_back("--baseline-of=" + baseline.string());
+    }
+    return args;
+  }
+
+  std::filesystem::path root_, saved_path_, draft_path_, png_;
+  std::vector<uint8_t> saved_bytes_;
+  Rom baseline_rom_;
+  project::YazeProject project_;
+};
+
+TEST_F(DungeonRenderBaselineOfTest,
+       OmittedBaselineRefusesWhileInPlaceAndRelocatedDraftsPass) {
+  const auto in_place = MakeInPlaceSpriteDraft();
+  Write(draft_path_, in_place);
+  ASSERT_TRUE(rom_.LoadFromData(in_place).ok());
+  rom_.set_filename(draft_path_.string());
+
+  // (1) Omitted --baseline-of still refuses mismatched draft clone.
+  handlers::DungeonRenderCommandHandler handler;
+  std::string out;
+  const auto refused = handler.Run(Args(saved_path_, false), &rom_, &out);
+  EXPECT_TRUE(absl::IsFailedPrecondition(refused)) << refused;
+  EXPECT_NE(refused.message().find("expected ROM identity"),
+            absl::string_view::npos)
+      << refused;
+  EXPECT_FALSE(std::filesystem::exists(png_));
+
+  // (2a) Valid in-place room sprite edit passes proof and guard.
+  const auto in_place_proof = resources::VerifyRenderDraftBaseline(
+      rom_, baseline_rom_, saved_path_.string(), project_, 0);
+  ASSERT_TRUE(in_place_proof.ok()) << in_place_proof.status();
+  EXPECT_EQ(in_place_proof->changed_bytes, 2u);
+  ASSERT_EQ(in_place_proof->allowed_ranges.size(), 1u);
+  EXPECT_EQ(in_place_proof->allowed_ranges[0].begin, kRoom0StreamPc);
+  EXPECT_EQ(in_place_proof->allowed_ranges[0].end, kRoom0StreamPc + 8u);
+
+  out.clear();
+  const auto status = handler.Run(Args(saved_path_, true), &rom_, &out);
+  EXPECT_EQ(status.message().find("expected ROM identity"),
+            absl::string_view::npos)
+      << status;
+  EXPECT_EQ(status.message().find("--baseline-of"), absl::string_view::npos)
+      << status;
+  EXPECT_EQ(status.message().find("outside room"), absl::string_view::npos)
+      << status;
+  if (status.ok()) {
+    EXPECT_NE(out.find("\"baseline_of\""), std::string::npos) << out;
+    EXPECT_NE(out.find("\"changed_bytes\": 2"), std::string::npos) << out;
+    EXPECT_TRUE(std::filesystem::exists(png_));
+  }
+  EXPECT_EQ(rom_.vector(), in_place);
+  EXPECT_FALSE(rom_.dirty());
+  EXPECT_EQ(ReadBytes(saved_path_), saved_bytes_);
+
+  // (2b) Valid relocated (copy-on-write) sprite edit passes proof.
+  const auto relocated = MakeRelocatedSpriteDraft();
+  Rom reloc_rom;
+  ASSERT_TRUE(reloc_rom.LoadFromData(relocated).ok());
+  const auto reloc_proof = resources::VerifyRenderDraftBaseline(
+      reloc_rom, baseline_rom_, saved_path_.string(), project_, 0);
+  ASSERT_TRUE(reloc_proof.ok()) << reloc_proof.status();
+  ASSERT_EQ(reloc_proof->allowed_ranges.size(), 2u);
+  EXPECT_EQ(reloc_proof->allowed_ranges[0].begin, kSpriteTablePc);
+  EXPECT_EQ(reloc_proof->allowed_ranges[0].end, kSpriteTablePc + 2u);
+  EXPECT_EQ(reloc_proof->allowed_ranges[1].begin, kRelocStreamPc);
+  EXPECT_EQ(reloc_proof->allowed_ranges[1].end, kRelocStreamPc + 11u);
+}
+
+TEST_F(DungeonRenderBaselineOfTest,
+       ForeignByteDiffAndMismatchedBaselineFailClosed) {
+  // (3) Draft with a foreign byte outside room 0 sprite bytes fails closed.
+  auto foreign = MakeInPlaceSpriteDraft();
+  foreign[0x000100] ^= 0xFF;
+  ASSERT_TRUE(rom_.LoadFromData(foreign).ok());
+  rom_.set_filename(draft_path_.string());
+  handlers::DungeonRenderCommandHandler handler;
+  std::string out;
+  const auto foreign_status = handler.Run(Args(saved_path_, true), &rom_, &out);
+  EXPECT_TRUE(absl::IsFailedPrecondition(foreign_status)) << foreign_status;
+  EXPECT_NE(foreign_status.message().find("1 unauthorized of 3 changed"),
+            absl::string_view::npos)
+      << foreign_status;
+  EXPECT_NE(foreign_status.message().find("0x000100"), absl::string_view::npos)
+      << foreign_status;
+  EXPECT_FALSE(std::filesystem::exists(png_));
+
+  // (4) --baseline-of ROM not matching project expected_hash fails closed.
+  auto bad_saved = saved_bytes_;
+  bad_saved[0x000200] ^= 0xFF;
+  const auto bad_saved_path = root_ / "wrong_saved.sfc";
+  Write(bad_saved_path, bad_saved);
+  const auto valid_draft = MakeInPlaceSpriteDraft();
+  ASSERT_TRUE(rom_.LoadFromData(valid_draft).ok());
+  out.clear();
+  const auto bad_base_status =
+      handler.Run(Args(bad_saved_path, true), &rom_, &out);
+  EXPECT_TRUE(absl::IsFailedPrecondition(bad_base_status)) << bad_base_status;
+  EXPECT_NE(bad_base_status.message().find("differs from --project-context"),
+            absl::string_view::npos)
+      << bad_base_status;
+  EXPECT_FALSE(std::filesystem::exists(png_));
+  EXPECT_EQ(ReadBytes(saved_path_), saved_bytes_);
+
+  // Read-only / mutual-exclusion / alias guards.
+  EXPECT_TRUE(absl::IsInvalidArgument(
+      handler.Run({"--room=0", "--output=" + png_.string(),
+                   "--project-context=" + project_.filepath, "--baseline-of="},
+                  &rom_, &out)));
+  EXPECT_TRUE(absl::IsInvalidArgument(
+      handler.Run({"--room=0", "--output=" + png_.string(),
+                   "--baseline-of=" + saved_path_.string()},
+                  &rom_, &out)));
+  EXPECT_TRUE(absl::IsInvalidArgument(
+      handler.Run({"--room=0", "--output=" + png_.string(),
+                   "--project-context=" + project_.filepath,
+                   "--baseline-of=" + saved_path_.string(), "--write"},
+                  &rom_, &out)));
+  EXPECT_TRUE(absl::IsInvalidArgument(
+      handler.Run({"--room=0", "--output=" + png_.string(),
+                   "--project-context=" + project_.filepath,
+                   "--baseline-of=" + saved_path_.string(), "--sandbox"},
+                  &rom_, &out)));
+  EXPECT_TRUE(absl::IsInvalidArgument(
+      handler.Run({"--room=0", "--output=" + saved_path_.string(),
+                   "--project-context=" + project_.filepath,
+                   "--baseline-of=" + saved_path_.string()},
+                  &rom_, &out)));
+}
+
 }  // namespace
 }  // namespace yaze::cli
