@@ -11,6 +11,21 @@ using namespace editor_manager_internal;
 
 namespace {
 
+std::string SurfaceDraftBuildWarning(const project::YazeProject& project) {
+  const bool has_bg = !project.overlay_terrain.empty();
+  const bool has_minish = !project.minish_terrain.empty();
+  if (!has_bg && !has_minish) {
+    return "";
+  }
+  const char* which = (has_bg && has_minish) ? "BG and Minish"
+                      : has_bg               ? "BG"
+                                             : "Minish";
+  return absl::StrFormat(
+      "Saved %s terrain drafts are excluded from ordinary Build. Compile a "
+      "review copy with scripts/pencil/build_desktop_surfaces.command.",
+      which);
+}
+
 struct TileJoin {
   struct Edit {
     int world;
@@ -1438,13 +1453,24 @@ absl::Status EditorManager::BuildCurrentProject() {
   }
 
   const std::string summary = *result_or;
+  const std::string draft_warning = SurfaceDraftBuildWarning(current_project_);
+  const std::string detail =
+      draft_warning.empty()
+          ? summary
+          : (summary.empty()
+                 ? draft_warning
+                 : absl::StrFormat("%s\n%s", summary, draft_warning));
   UpdateBuildWorkflowStatus(&status_bar_, project_management_panel_.get(),
-                            MakeBuildStatus("Build succeeded", summary,
+                            MakeBuildStatus("Build succeeded", detail,
                                             ProjectWorkflowState::kSuccess));
   toast_manager_.Show(
       summary.empty() ? "Project build completed"
                       : absl::StrFormat("Project build completed: %s", summary),
       ToastType::kSuccess);
+  if (!draft_warning.empty()) {
+    toast_manager_.Show(draft_warning, ToastType::kWarning, 10.0f);
+    LOG_WARN("EditorManager", "%s", draft_warning.c_str());
+  }
   LOG_INFO("EditorManager", "Project build completed: %s", summary.c_str());
   return absl::OkStatus();
 }
@@ -1480,11 +1506,18 @@ void EditorManager::QueueBuildCurrentProject() {
     return;
   }
 
+  const std::string draft_warning = SurfaceDraftBuildWarning(current_project_);
   UpdateBuildWorkflowStatus(
       &status_bar_, project_management_panel_.get(),
       MakeBuildStatus("Build running",
-                      "Running the configured project build command",
+                      draft_warning.empty()
+                          ? "Running the configured project build command"
+                          : draft_warning,
                       ProjectWorkflowState::kRunning, "", true));
+  if (!draft_warning.empty()) {
+    toast_manager_.Show(draft_warning, ToastType::kWarning, 10.0f);
+    LOG_WARN("EditorManager", "%s", draft_warning.c_str());
+  }
   if (project_management_panel_) {
     project_management_panel_->SetBuildLogOutput("");
   }
