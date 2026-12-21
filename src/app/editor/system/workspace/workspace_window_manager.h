@@ -117,6 +117,9 @@ struct WindowDescriptor {
     return label;
   }
 
+  // A later explicit show, hide or pop-out supersedes a temporary visit.
+  uint64_t visibility_revision = 0;
+
   bool IsAdmitted() const { return presentation.IsAdmitted(); }
   bool IsListedInWindowBrowser() const {
     return presentation.list_in_window_browser && IsAdmitted();
@@ -296,6 +299,13 @@ class WorkspaceWindowManager {
    * (they use manual drawing).
    */
   void DrawAllVisiblePanels();
+  void SetPendingOverworldLayout(size_t session, bool pending) {
+    if (pending) {
+      pending_overworld_layout_ = session;
+    } else if (pending_overworld_layout_ == session) {
+      pending_overworld_layout_.reset();
+    }
+  }
   void DrawVisibleWindows() { DrawAllVisiblePanels(); }
   void set_pre_panel_draw_hook(std::function<void()> hook) {
     pre_panel_draw_hook_ = std::move(hook);
@@ -325,6 +335,10 @@ class WorkspaceWindowManager {
                         uint32_t target_dock_id = 0);
   bool IsWindowPoppedOut(size_t session_id,
                          const std::string& base_window_id) const;
+  // Drop only the cross-editor carry from a newly floating panel. Keep
+  // its open flag, geometry, contents and persisted visibility intact.
+  void ReleaseVisitPopOut(size_t session, const std::string& id,
+                          uint64_t revision);
   int PopOutEditorCategory(size_t session_id, const std::string& category);
   int DockCategoryToMain(size_t session_id, const std::string& category);
   int DockAllPoppedToMain(size_t session_id);
@@ -986,7 +1000,7 @@ class WorkspaceWindowManager {
                                       const std::string& prefixed_window_id,
                                       const std::string& base_window_id,
                                       const std::string& category,
-                                      bool visible) const;
+                                      bool visible);
   bool OpenWindowImpl(size_t session_id, const std::string& base_card_id);
   bool CloseWindowImpl(size_t session_id, const std::string& base_card_id);
   bool ToggleWindowImpl(size_t session_id, const std::string& base_card_id);
@@ -1161,6 +1175,7 @@ class WorkspaceWindowManager {
   std::function<void(const std::string&, const std::string&)> on_file_clicked_;
   std::function<Editor*(const std::string&)> editor_resolver_;
   std::function<void()> pre_panel_draw_hook_;
+  std::optional<size_t> pending_overworld_layout_;
 
   // Helper methods
   void UpdateSessionCount();

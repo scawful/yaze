@@ -249,8 +249,20 @@ void EditorActivator::QueueEditorLayoutInitialization(EditorType type) {
   const bool validate_session = static_cast<bool>(deps_.get_current_session_id);
   const size_t expected_session_id =
       validate_session ? deps_.get_current_session_id() : 0;
+  // Visibility restoration precedes the deferred dock build. Do not let a
+  // first Begin without a dock register as a deliberate pop-out.
+  const bool first_overworld = type == EditorType::kOverworld &&
+                               validate_session && deps_.window_manager &&
+                               !deps_.layout_manager->IsLayoutInitialized(type);
+  if (first_overworld) {
+    deps_.window_manager->SetPendingOverworldLayout(expected_session_id, true);
+  }
   deps_.queue_deferred_action(
-      [this, type, validate_session, expected_session_id]() {
+      [this, type, validate_session, expected_session_id, first_overworld]() {
+        if (first_overworld && deps_.window_manager) {
+          deps_.window_manager->SetPendingOverworldLayout(expected_session_id,
+                                                          false);
+        }
         if (validate_session &&
             (!deps_.get_current_session_id ||
              deps_.get_current_session_id() != expected_session_id)) {

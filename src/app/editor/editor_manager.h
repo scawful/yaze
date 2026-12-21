@@ -102,6 +102,7 @@ namespace editor {
 
 struct AgentReviewActionChip;
 std::optional<EditorType> ParseEditorTypeFromString(absl::string_view name);
+class ScratchGraphicsReturn;
 class EditorManagerLayoutTestPeer;
 class ExpandedGraphicsLoadTestPeer;
 
@@ -993,6 +994,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
 
  public:
  private:
+  std::shared_ptr<ScratchGraphicsReturn> scratch_visit_;
   Editor* current_editor_ = nullptr;
   // Tracks which session is currently active so delegators (menus, popups,
   // shortcuts) stay in sync without relying on per-editor context.

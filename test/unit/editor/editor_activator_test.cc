@@ -12,6 +12,8 @@
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/animation/animator.h"
+#include "app/gui/app/editor_layout.h"
 #include "core/custom_gfx_manifest.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
@@ -109,6 +111,147 @@ class EditorActivatorLayoutTest : public ::testing::Test {
   EditorSet editor_set_{nullptr, nullptr, nullptr, 0, nullptr};
   EditorActivator activator_;
 };
+
+class TransitionPanel final : public WindowContent {
+ public:
+  explicit TransitionPanel(const char* id) : id_(id) {}
+  std::string GetId() const override { return id_; }
+  std::string GetDisplayName() const override { return id_; }
+  std::string GetIcon() const override { return "ICON"; }
+  std::string GetEditorCategory() const override { return "Overworld"; }
+  bool IsVisibleByDefault() const override { return true; }
+  void Draw(bool*) override {}
+
+ private:
+  std::string id_;
+};
+
+class OverworldFirstDockTest : public EditorActivatorLayoutTest {
+ protected:
+  using Panels = LayoutPresets::Panels;
+  void SetUp() override {
+    EditorActivatorLayoutTest::SetUp();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().DisplaySize = ImVec2(1600, 1000);
+    auto& animator = gui::GetAnimator();
+    reduced_ = animator.reduced_motion();
+    animator.SetMotionPreferences(true, animator.motion_profile());
+    ASSERT_NE(editor_set_.GetDungeonEditor(), nullptr);
+    ASSERT_NE(editor_set_.GetOverworldEditor(), nullptr);
+    activator_.SwitchToEditor(EditorType::kDungeon, true);
+    ASSERT_EQ(window_manager_.GetActiveCategory(), "Dungeon");
+    for (auto id :
+         {Panels::kOverworldCanvas, Panels::kOverworldTile16Selector}) {
+      window_manager_.RegisterWindowContent(
+          std::make_unique<TransitionPanel>(id));
+      ASSERT_TRUE(window_manager_.OpenWindow(0, id));
+    }
+    defer_layout_actions_ = true;
+  }
+
+  void TearDown() override {
+    auto& animator = gui::GetAnimator();
+    animator.SetMotionPreferences(reduced_, animator.motion_profile());
+    EditorActivatorLayoutTest::TearDown();
+  }
+
+  void SwitchAndDraw() {
+    activator_.SwitchToEditor(EditorType::kOverworld, true);
+    ASSERT_EQ(window_manager_.GetActiveCategory(), "Overworld");
+    ASSERT_FALSE(deferred_layout_actions_.empty());
+    gui::PanelWindow::ResetFrameTracking();
+    window_manager_.DrawAllVisiblePanels();
+    ImGui::EndFrame();
+    ImGui::NewFrame();
+    auto actions = std::move(deferred_layout_actions_);
+    deferred_layout_actions_.clear();
+    for (auto& action : actions)
+      action();
+    ASSERT_TRUE(layout_manager_.IsLayoutInitialized(EditorType::kOverworld));
+    ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+    ImGui::Begin("Transition host");
+    ImGui::DockSpace(LayoutManager::EditorDockspaceId(EditorType::kOverworld));
+    ImGui::End();
+    gui::PanelWindow::ResetFrameTracking();
+    window_manager_.DrawAllVisiblePanels();
+  }
+
+  ImGuiWindow* Find(const char* id) {
+    return ImGui::FindWindowByName(
+        window_manager_.GetWorkspaceWindowName(0, id).c_str());
+  }
+
+  bool reduced_ = false;
+};
+
+TEST_F(OverworldFirstDockTest, RestoredVisibilityWaitsForFirstDock) {
+  SwitchAndDraw();
+  auto* canvas = Find(Panels::kOverworldCanvas);
+  auto* selector = Find(Panels::kOverworldTile16Selector);
+  ASSERT_NE(canvas, nullptr);
+  ASSERT_NE(selector, nullptr);
+  ASSERT_NE(canvas->DockNode, nullptr);
+  ASSERT_NE(selector->DockNode, nullptr);
+  EXPECT_TRUE(canvas->DockNode->IsCentralNode());
+  EXPECT_NE(canvas->DockId, selector->DockId);
+  EXPECT_EQ(canvas->DockNode->ParentNode, selector->DockNode->ParentNode);
+}
+
+TEST_F(OverworldFirstDockTest, ExplicitPopOutRemainsFloating) {
+  ASSERT_TRUE(
+      window_manager_.PopOutWindow(0, Panels::kOverworldTile16Selector));
+  SwitchAndDraw();
+  ASSERT_NE(Find(Panels::kOverworldCanvas), nullptr);
+  EXPECT_NE(Find(Panels::kOverworldCanvas)->DockId, 0u);
+  ASSERT_NE(Find(Panels::kOverworldTile16Selector), nullptr);
+  EXPECT_EQ(Find(Panels::kOverworldTile16Selector)->DockId, 0u);
+}
+
+TEST_F(OverworldFirstDockTest, RestoredLeftHandToolsStayOnTheLeft) {
+  const auto type = EditorType::kOverworld;
+  const auto root = LayoutManager::EditorDockspaceId(type);
+  ImGui::DockBuilderAddNode(root, ImGuiDockNodeFlags_DockSpace);
+  ImGui::DockBuilderSetNodeSize(root, ImGui::GetIO().DisplaySize);
+  ImGuiID tools = 0, map = 0;
+  ImGui::DockBuilderSplitNode(root, ImGuiDir_Left, 0.3f, &tools, &map);
+  ImGui::DockBuilderDockWindow(
+      window_manager_.GetWorkspaceWindowName(0, Panels::kOverworldCanvas)
+          .c_str(),
+      map);
+  ImGui::DockBuilderDockWindow(
+      window_manager_
+          .GetWorkspaceWindowName(0, Panels::kOverworldTile16Selector)
+          .c_str(),
+      tools);
+  ImGui::DockBuilderFinish(root);
+  layout_manager_.MarkLayoutInitialized(type);
+  ImGui::DockSpace(root, ImVec2(0, 0), ImGuiDockNodeFlags_KeepAliveOnly);
+  SwitchAndDraw();
+  auto* canvas = Find(Panels::kOverworldCanvas);
+  auto* selector = Find(Panels::kOverworldTile16Selector);
+  ASSERT_NE(canvas, nullptr);
+  ASSERT_NE(selector, nullptr);
+  EXPECT_EQ(canvas->DockId, map);
+  EXPECT_EQ(selector->DockId, tools);
+  EXPECT_LT(selector->Pos.x, canvas->Pos.x);
+}
+
+TEST_F(OverworldFirstDockTest, SavedFloatingCanvasKeepsItsPosition) {
+  const auto title =
+      window_manager_.GetWorkspaceWindowName(0, Panels::kOverworldCanvas);
+  auto* saved = ImGui::CreateNewWindowSettings(title.c_str());
+  saved->Pos = ImVec2ih(90, 110);
+  saved->Size = ImVec2ih(620, 410);
+  saved->DockId = 0;
+  SwitchAndDraw();
+  auto* canvas = Find(Panels::kOverworldCanvas);
+  ASSERT_NE(canvas, nullptr);
+  EXPECT_EQ(canvas->DockId, 0u);
+  EXPECT_FLOAT_EQ(canvas->Pos.x, 90);
+  EXPECT_FLOAT_EQ(canvas->Pos.y, 110);
+  ASSERT_NE(Find(Panels::kOverworldTile16Selector), nullptr);
+  EXPECT_NE(Find(Panels::kOverworldTile16Selector)->DockId, 0u);
+}
 
 TEST(EditorActivatorTest, RejectsInvalidOverworldMapJumpTargets) {
   EditorSet editor_set(nullptr, nullptr, nullptr, 0, nullptr);
