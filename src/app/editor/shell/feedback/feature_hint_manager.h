@@ -39,6 +39,7 @@ struct FeatureHintDefinition {
   float ttl_seconds = 8.0f;
   /// When true and a guide callback is set, toast shows an "Open guide" button.
   bool offer_guide = false;
+  ToastAnchor anchor = ToastAnchor::kTopRight;
 };
 
 /**

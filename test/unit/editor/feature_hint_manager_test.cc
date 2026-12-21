@@ -3,6 +3,7 @@
 #include "app/editor/shell/feedback/feature_hint_manager.h"
 
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 
@@ -10,6 +11,7 @@
 
 #include "app/editor/system/session/user_settings.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 
 namespace yaze::editor {
 namespace {
@@ -160,6 +162,68 @@ TEST_F(FeatureHintDrawTest, WaitingTipShowsAfterTheVisibleTipExpires) {
   EXPECT_TRUE(mgr_.MaybeShow(FeatureHintId::kZScreamOverworld));
   EXPECT_TRUE(mgr_.IsDismissed(FeatureHintId::kZScreamOverworld));
   EXPECT_EQ(timed_.pending_count(), 2u);
+}
+
+TEST_F(FeatureHintDrawTest, Tile16TipAnchorsLeftAwayFromRightPanelAt1100x800) {
+  ImGui::GetIO().DisplaySize = ImVec2(1100.0f, 800.0f);
+  bool guide_opened = false;
+  mgr_.SetGuideCallback([&]() { guide_opened = true; });
+
+  ASSERT_TRUE(mgr_.MaybeShow(FeatureHintId::kZScreamTile16));
+  EXPECT_TRUE(mgr_.IsDismissed(FeatureHintId::kZScreamTile16));
+  ASSERT_EQ(timed_.pending_count(), 1u);
+
+  const Toast* tile16 = timed_.GetPendingToast(0);
+  ASSERT_NE(tile16, nullptr);
+  EXPECT_EQ(tile16->anchor, ToastAnchor::kTopLeft);
+  EXPECT_FLOAT_EQ(tile16->ttl_seconds, 9.0f);
+  EXPECT_EQ(tile16->action_label, "Open guide");
+  ASSERT_TRUE(static_cast<bool>(tile16->on_action));
+  tile16->on_action();
+  EXPECT_TRUE(guide_opened);
+
+  // Coexist with a default right-anchored toast and a second left toast.
+  timed_.Show("Project saved", ToastType::kSuccess, 30.0f);
+  timed_.Show("Left note", ToastType::kInfo, 9.0f, {}, nullptr,
+              ToastAnchor::kTopLeft);
+  DrawFrame(1.0f / 60.0f);
+  DrawFrame(1.0f / 60.0f);
+
+  ASSERT_EQ(timed_.pending_count(), 3u);
+  tile16 = timed_.GetPendingToast(0);
+  const Toast* right_toast = timed_.GetPendingToast(1);
+  const Toast* second_left = timed_.GetPendingToast(2);
+  ASSERT_NE(tile16, nullptr);
+  ASSERT_NE(right_toast, nullptr);
+  ASSERT_NE(second_left, nullptr);
+
+  EXPECT_EQ(right_toast->anchor, ToastAnchor::kTopRight);
+  const auto window = [](const Toast* toast) {
+    char name[32];
+    std::snprintf(name, sizeof(name), "##toast_%p",
+                  static_cast<void*>(const_cast<Toast*>(toast)));
+    return ImGui::FindWindowByName(name);
+  };
+  auto* hint = window(tile16);
+  auto* saved = window(right_toast);
+  auto* next = window(second_left);
+  ASSERT_NE(hint, nullptr);
+  ASSERT_NE(saved, nullptr);
+  ASSERT_NE(next, nullptr);
+  EXPECT_GE(hint->Pos.x, 64.0f);
+  EXPECT_GE(hint->Pos.y, 85.0f);
+  EXPECT_LT(hint->Rect().Max.x, 550.0f);
+  EXPECT_GT(saved->Pos.x, 550.0f);
+  EXPECT_FLOAT_EQ(next->Pos.x, hint->Pos.x);
+  EXPECT_GE(next->Pos.y, hint->Rect().Max.y);
+
+  // Normal TTL still expires kZScreamTile16; other tips stay top-right.
+  DrawFrame(9.5f);
+  ASSERT_EQ(timed_.pending_count(), 1u);
+  EXPECT_EQ(timed_.GetPendingToast(0)->message, "Project saved");
+  ASSERT_TRUE(mgr_.MaybeShow(FeatureHintId::kZScreamOverworld));
+  ASSERT_EQ(timed_.pending_count(), 2u);
+  EXPECT_EQ(timed_.GetPendingToast(1)->anchor, ToastAnchor::kTopRight);
 }
 
 TEST_F(FeatureHintManagerTest, UnknownIdIsNoOp) {

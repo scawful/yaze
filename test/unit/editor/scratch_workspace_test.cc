@@ -131,6 +131,9 @@ class OverworldScratchTestPeer {
   static absl::Status Draw(OverworldEditor& editor) {
     return editor.DrawScratchSpace();
   }
+  static float CanvasTop(OverworldEditor& editor) {
+    return editor.scratch_canvas_.zero_point().y;
+  }
   static ImVec2 CellCenter(OverworldEditor& editor, int x, int y) {
     const auto& canvas = editor.scratch_canvas_;
     const auto origin = canvas.zero_point();
@@ -472,6 +475,7 @@ TEST_F(ScratchWorkspaceFileTest,
 class ScratchWorkspaceUiTest : public ScratchWorkspaceFileTest {
  protected:
   float width_ = 1100;
+  float height_ = 950;
   float host_x_ = 10;
   void click(const char* label) {
     auto& reg = gui::WidgetIdRegistry::Instance();
@@ -528,7 +532,7 @@ class ScratchWorkspaceUiTest : public ScratchWorkspaceFileTest {
     }
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(host_x_, 10), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(width_, 950), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(width_, height_), ImGuiCond_Always);
     ImGui::Begin("ScratchMouseHost", nullptr,
                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse);
@@ -669,6 +673,35 @@ TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
     EXPECT_EQ(Peer::SelectionBrush(*editor_), nullptr);
     EXPECT_EQ(Peer::State(*editor_), original);
   }
+}
+
+TEST_F(ScratchWorkspaceUiTest, CompactStampFitIsReachableWithoutScrolling) {
+  using Peer = OverworldScratchTestPeer;
+  Peer::Seed(*editor_);
+  const auto original = Peer::State(*editor_);
+  ImGui::GetStyle().FontScaleMain = 1.15f;
+  width_ = 425;
+  ImGui::GetStyle().FramePadding.y = 8.0f;
+  ImGui::GetStyle().ItemSpacing.y = 7.0f;
+  auto& registry = gui::WidgetIdRegistry::Instance();
+  const auto settle = [&]() {
+    Frame({-100, -100});
+    registry.Clear();
+    Frame({-100, -100});
+  };
+  settle();
+  ASSERT_NO_FATAL_FAILURE(click("ScratchLayoutToggle"));
+  settle();
+  // Reproduce the 1100 x 800 dock with 195 px below the brush tools.
+  height_ = Peer::CanvasTop(*editor_) - 10 + 195;
+  settle();
+  const auto paths = registry.FindWidgets("*Check fit*");
+  ASSERT_EQ(paths.size(), 1u);
+  const auto fit = registry.GetWidgetInfo(paths.front());
+  ASSERT_TRUE(fit && fit->visible && fit->enabled && fit->bounds.valid);
+  EXPECT_LE(fit->bounds.max_y, 10 + height_);
+  ASSERT_NO_FATAL_FAILURE(click("Check fit"));
+  EXPECT_EQ(Peer::State(*editor_), original);
 }
 
 TEST_F(ScratchWorkspaceUiTest, UnlockedVariantNeedsExplicitManualChoice) {

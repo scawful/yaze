@@ -2590,9 +2590,18 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   if (ui.prefs.details_open) {
     footer_h += gui::ScaledPx(190.0f);
   }
+  // On short stamp pages leave room for Check fit below the canvas. Keep
+  // two rows of canvas visible and allow the rest to scroll inside the child.
+  float scroll_child_min_h = gui::ScaledPx(150.0f);
+  if (compact_stacked && !canvas_page.patterns.empty()) {
+    scroll_child_min_h =
+        std::min(scroll_child_min_h, GetFrameHeightWithSpacing() * 2.0f);
+  }
   const float scroll_child_h =
-      std::max(gui::ScaledPx(150.0f), GetContentRegionAvail().y - footer_h);
+      std::max(scroll_child_min_h, GetContentRegionAvail().y - footer_h);
 
+  const bool short_stamp_page = compact_stacked && !canvas_page.patterns.empty() &&
+                                scroll_child_h <= scroll_child_min_h;
   BeginChild("##ScratchSpaceScrollRegion", ImVec2(0.0f, scroll_child_h),
              ImGuiChildFlags_None,
              ImGuiWindowFlags_AlwaysVerticalScrollbar |
@@ -3179,7 +3188,12 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   };
   if (current_page().in_use) {
     if (ui.region_page != current_page().id) {
-      TextDisabled("Right-drag to name a brush");
+      if (short_stamp_page) {
+        if (IsItemHovered())
+          SetTooltip("Right-drag to name a brush");
+      } else {
+        TextDisabled("Right-drag to name a brush");
+      }
     } else {
       const float button_w = ButtonWidth("Save brush");
       SetNextItemWidth(std::max(40.0f, GetContentRegionAvail().x - button_w -
@@ -3365,6 +3379,12 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       }
       PopTextWrapPos();
       if (ui.formation_fit_ok && ui.formation_cached_dest == current_map_) {
+        // Keep the verified action beside a short fit result when it fits.
+        if (short_stamp_page &&
+            GetItemRectMax().x + GetStyle().ItemSpacing.x +
+                    SmallButtonWidth("Use on this map") <=
+                GetCursorScreenPos().x + GetContentRegionAvail().x)
+          SameLine();
         const bool use_here = SmallButton("Use on this map##QuickVerified");
         gui::AutoRegisterLastItem("button", "Use on this map");
         const auto* pattern =

@@ -30,7 +30,7 @@ void FeatureHintManager::RegisterBuiltinHints() {
        "ZScream tip: Tile16 palette + paint tools live in the "
        "overworld sidebar (tile16 selector / workbench) — same role as "
        "ZScream's tile picker.",
-       ToastType::kInfo, 9.0f, true});
+       ToastType::kInfo, 9.0f, true, ToastAnchor::kTopLeft});
   RegisterHint({FeatureHintId::kZScreamZso,
                 "ZScream tip: This ROM has ZSCustomOverworld ASM. Area sizes, "
                 "BG colors, and overlays depend on v1/v2/v3 — check Map "
@@ -67,9 +67,10 @@ bool FeatureHintManager::MaybeShow(std::string_view id) {
   const FeatureHintDefinition& hint = it->second;
   if (hint.offer_guide && guide_callback_) {
     toast_manager_->Show(hint.message, hint.type, hint.ttl_seconds,
-                         "Open guide", guide_callback_);
+                         "Open guide", guide_callback_, hint.anchor);
   } else {
-    toast_manager_->Show(hint.message, hint.type, hint.ttl_seconds);
+    toast_manager_->Show(hint.message, hint.type, hint.ttl_seconds, {},
+                         nullptr, hint.anchor);
   }
   Dismiss(id);
   return true;

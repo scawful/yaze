@@ -23,6 +23,7 @@ namespace yaze {
 namespace editor {
 
 enum class ToastType { kInfo, kSuccess, kWarning, kError };
+enum class ToastAnchor { kTopRight, kTopLeft };
 
 struct Toast {
   std::string message;
@@ -32,6 +33,7 @@ struct Toast {
   std::string action_label;
   std::function<void()> on_action;
   std::chrono::steady_clock::time_point last_tick;
+  ToastAnchor anchor = ToastAnchor::kTopRight;
 };
 
 /**
@@ -57,7 +59,8 @@ class ToastManager {
 
   void Show(const std::string& message, ToastType type = ToastType::kInfo,
             float ttl_seconds = 3.0f, std::string action_label = {},
-            std::function<void()> on_action = nullptr) {
+            std::function<void()> on_action = nullptr,
+            ToastAnchor anchor = ToastAnchor::kTopRight) {
     // Dedup: skip if same message+type was shown within the cooldown window.
     const auto now = now_();
     if (message == last_shown_message_ && type == last_shown_type_) {
@@ -72,7 +75,7 @@ class ToastManager {
     last_shown_time_ = now;
 
     toasts_.push_back({message, type, ttl_seconds, std::move(action_label),
-                       std::move(on_action), now});
+                       std::move(on_action), now, anchor});
 
     // Also add to notification history
     NotificationEntry entry;
@@ -122,9 +125,12 @@ class ToastManager {
     const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     const auto now = now_();
 
-    // Position toasts from the top-right, below menu bar
-    ImVec2 pos(viewport->WorkPos.x + viewport->WorkSize.x - 16.0f,
-               viewport->WorkPos.y + 48.0f);
+    // Position toasts from the top-right (default) or opt-in top-left, below
+    // menu bar. Each anchor maintains its own vertical stack.
+    ImVec2 right_pos(viewport->WorkPos.x + viewport->WorkSize.x - 16.0f,
+                     viewport->WorkPos.y + 48.0f);
+    // Inset the map-side hint past the editor rail and the map toolbar.
+    ImVec2 left_pos(viewport->WorkPos.x + 80.0f, viewport->WorkPos.y + 96.0f);
 
     // Iterate copy so we can mutate ttl while drawing ordered from newest.
     for (auto it = toasts_.begin(); it != toasts_.end();) {
@@ -172,9 +178,13 @@ class ToastManager {
           break;
       }
 
+      const bool left_anchor = (t.anchor == ToastAnchor::kTopLeft);
+      ImVec2& anchor_pos = left_anchor ? left_pos : right_pos;
+      const ImVec2 pivot = left_anchor ? ImVec2(0.f, 0.f) : ImVec2(1.f, 0.f);
+
       ImGui::SetNextWindowViewport(viewport->ID);
       ImGui::SetNextWindowBgAlpha(bg.w);
-      ImGui::SetNextWindowPos(pos, ImGuiCond_Always, ImVec2(1.f, 0.f));
+      ImGui::SetNextWindowPos(anchor_pos, ImGuiCond_Always, pivot);
       ImGuiWindowFlags flags =
           ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
           ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
@@ -252,7 +262,7 @@ class ToastManager {
       } else {
         // ItemRect is only the last text/button. Stack by the full toast
         // window height so actionable toasts cannot overlap the next toast.
-        pos.y += std::max(toast_height, ImGui::GetFrameHeight()) + 8.f;
+        anchor_pos.y += std::max(toast_height, ImGui::GetFrameHeight()) + 8.f;
         ++it;
       }
     }
