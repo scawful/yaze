@@ -657,11 +657,14 @@ void CommandRegistry::RegisterHandlers(
       } else if (name == "oracle-alloc-status") {
         metadata.examples = {
             "z3ed oracle-alloc-status --rom oos168.sfc --json",
+            "z3ed oracle-alloc-status --rom oos168.sfc --asm-root=. --json",
             "z3ed oracle-alloc-status --rom oos168.sfc --project=. "
             "--format=text"};
       } else if (name == "oracle-alloc-next") {
         metadata.examples = {
             "z3ed oracle-alloc-next --rom oos168.sfc --kind=exit --json",
+            "z3ed oracle-alloc-next --rom oos168.sfc --kind=dungeon-entrance "
+            "--asm-root=. --json",
             "z3ed oracle-alloc-next --rom oos168.sfc --kind=room "
             "--project=. --json",
             "z3ed oracle-alloc-next --rom oos168.sfc --kind=chest --count=2 "

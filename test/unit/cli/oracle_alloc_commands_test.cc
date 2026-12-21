@@ -3,7 +3,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -461,6 +464,371 @@ TEST(OracleAllocCommandsTest,
   EXPECT_EQ(vj["slots"]["ow-entrance"]["capacity"], 129);
   EXPECT_EQ(vj["slots"]["ow-entrance"]["source"], "legacy ($1B:B96F)");
   EXPECT_FALSE(vj["slots"]["ow-entrance"].contains("reserved_ids"));
+}
+
+namespace {
+
+class ScopedTempDir {
+ public:
+  explicit ScopedTempDir(const std::string& prefix) {
+    const auto stamp =
+        std::chrono::steady_clock::now().time_since_epoch().count();
+    path_ = std::filesystem::temp_directory_path() /
+            (prefix + "_" + std::to_string(stamp));
+    std::filesystem::remove_all(path_);
+    std::filesystem::create_directories(path_);
+  }
+  ~ScopedTempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path_, ec);
+  }
+  const std::filesystem::path& path() const { return path_; }
+
+  void WriteFile(const std::string& rel_path,
+                 const std::string& content) const {
+    const auto full = path_ / rel_path;
+    std::filesystem::create_directories(full.parent_path());
+    std::ofstream out(full);
+    ASSERT_TRUE(out.is_open()) << full.string();
+    out << content;
+    out.close();
+    ASSERT_FALSE(out.fail()) << full.string();
+  }
+
+ private:
+  std::filesystem::path path_;
+};
+
+std::vector<uint8_t> BuildEntranceGapTestRom(int fill_through_exclusive) {
+  auto bytes = BuildStageAExpandedTestRom();
+  // Clear seeded rows 0x85..0xFE in expanded tables and legacy spillover bytes.
+  for (int id = 0x85; id < 0xFF; ++id) {
+    for (const auto field :
+         {zelda3::EntranceField::kRoom, zelda3::EntranceField::kYScroll,
+          zelda3::EntranceField::kXScroll, zelda3::EntranceField::kYPosition,
+          zelda3::EntranceField::kXPosition}) {
+      Put16(&bytes, zelda3::kExpandedEntranceLayout.address(field, id), 0x0000);
+      Put16(&bytes, zelda3::kLegacyEntranceLayout.address(field, id), 0x0000);
+    }
+    bytes[zelda3::kExpandedEntranceLayout.address(
+        zelda3::EntranceField::kDungeon, id)] = 0xFF;
+    bytes[zelda3::kLegacyEntranceLayout.address(zelda3::EntranceField::kDungeon,
+                                                id)] = 0xFF;
+  }
+  for (int id = 0; id < fill_through_exclusive; ++id) {
+    Put16(&bytes,
+          zelda3::kExpandedEntranceLayout.address(zelda3::EntranceField::kRoom,
+                                                  id),
+          0x0003);
+  }
+  return bytes;
+}
+
+}  // namespace
+
+TEST(OracleAllocCommandsTest,
+     DungeonEntranceStatusAndNextHonorAsmAssignmentsAndReportConflicts) {
+  ScopedTempDir asm_dir("oracle_alloc_asm_entrances");
+  asm_dir.WriteFile("Overworld/entrances.asm", R"(
+; Conditional pre-OOSX table initialization (matches Oracle layout)
+!OOSX_EntNeedsInit = 0
+if read4($68A000) != $58534F4F
+  if read2($5E8000) == $FFFF
+    !OOSX_EntNeedsInit #= 1
+  endif
+endif
+if !OOSX_EntNeedsInit == 1
+  pushpc
+  org $5E8000
+  Overworld_ExpandedEntranceScreens:
+    dw $0063, $0063, $0063, $0018, $0090, $00A0, $FFFF, $00AD, $0083
+    fillbyte $FF : fill 238
+  Overworld_ExpandedEntranceTileIndex:
+    dw $035C, $0360, $0362, $10BC, $031E, $08CE, $FFFF, $0A9E, $109E
+    fillbyte $FF : fill 238
+  Overworld_ExpandedEntranceID:
+    db $33, $33, $33, $87, $88, $47, $FF, $8A, $8B
+    fillbyte $FF : fill 247
+  pullpc
+else
+  if read4($68A000) != $58534F4F && read2($5E800C) == $FFFF
+    pushpc
+    org $5E8206 : db $89
+    pullpc
+  endif
+endif
+
+; Conditional bank $0F row definitions for Ent $8A and $8B (no OOSX guard).
+if read2($0F8114) == $0000 && read2($0F9E14) == $FFFF
+  pushpc
+  org $0F:8114 : dw $0126 ; Room ($0F:8000 + $8A*2)
+  org $0F9E14 : dw $0000
+  pullpc
+endif
+if read2($0F8116) == $0000 && read2($0F9E16) == $FFFF
+  pushpc
+  org $0F8000 + ($8B * 2) : dw $0147 ; Room ($0F:8000 + $8B*2)
+  org $0F988B : db $26
+  pullpc
+endif
+)");
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(BuildEntranceGapTestRom(0x8A)).ok());
+
+  OracleAllocStatusCommandHandler status_handler;
+  OracleAllocNextCommandHandler next_handler;
+
+  // Control: without --asm-root on an in-memory ROM, 0x8A looks free.
+  std::string baseline_out;
+  ASSERT_TRUE(status_handler.Run({"--json"}, &rom, &baseline_out).ok())
+      << baseline_out;
+  const auto baseline_j = nlohmann::json::parse(baseline_out, nullptr, false);
+  ASSERT_FALSE(baseline_j.is_discarded()) << baseline_out;
+  EXPECT_FALSE(baseline_j["layout"].contains("asm_root"));
+  EXPECT_EQ(baseline_j["slots"]["dungeon-entrance"]["next_id"], 0x8A);
+  EXPECT_EQ(baseline_j["slots"]["dungeon-entrance"]["next_id_hex"], "0x8A");
+  EXPECT_FALSE(
+      baseline_j["slots"]["dungeon-entrance"].contains("reserved_ids"));
+  EXPECT_FALSE(baseline_j["slots"]["dungeon-entrance"].contains("conflicts"));
+  EXPECT_FALSE(
+      baseline_j["slots"]["dungeon-entrance"].contains("asm_assigned"));
+  const int baseline_free =
+      baseline_j["slots"]["dungeon-entrance"]["free"].get<int>();
+  const int baseline_used =
+      baseline_j["slots"]["dungeon-entrance"]["used"].get<int>();
+
+  // With --asm-root, 0x8A and 0x8B are reserved and next shifts to 0x8C.
+  // 0x89 is pre-OOSX-only, so on this sealed OOSX ROM it stays inactive.
+  std::string out;
+  ASSERT_TRUE(
+      status_handler
+          .Run({"--asm-root=" + asm_dir.path().string(), "--json"}, &rom, &out)
+          .ok())
+      << out;
+  const auto j = nlohmann::json::parse(out, nullptr, false);
+  ASSERT_FALSE(j.is_discarded()) << out;
+
+  EXPECT_EQ(j["layout"]["asm_root"], asm_dir.path().string());
+  EXPECT_EQ(j["layout"]["asm_discovery"], "explicit");
+  EXPECT_EQ(j["layout"]["asm_files_scanned"], 1);
+
+  const auto& de = j["slots"]["dungeon-entrance"];
+  EXPECT_EQ(de["source"], "OOSR + $0F:8000 + ASM");
+  EXPECT_EQ(de["used"], baseline_used);
+  EXPECT_EQ(de["free"], baseline_free - 2);
+  EXPECT_EQ(de["reserved_ids"], nlohmann::json::array({0x8A, 0x8B}));
+  EXPECT_EQ(de["reserved_reason"],
+            "ASM-assigned dungeon entrances (Overworld/entrances.asm)");
+  EXPECT_EQ(de["next_id"], 0x8C);
+  EXPECT_EQ(de["next_id_hex"], "0x8C");
+  EXPECT_EQ(de["used"].get<int>() + de["free"].get<int>() +
+                static_cast<int>(de["reserved_ids"].size()),
+            de["capacity"].get<int>());
+
+  ASSERT_TRUE(de.contains("asm_assigned"));
+  bool saw_89 = false;
+  bool saw_8a = false;
+  bool saw_8b = false;
+  for (const auto& item : de["asm_assigned"]) {
+    const int id = item["id"].get<int>();
+    if (id == 0x89) {
+      saw_89 = true;
+      EXPECT_FALSE(item["active"].get<bool>());
+      EXPECT_TRUE(item["pre_oosx_only"].get<bool>());
+    } else if (id == 0x8A) {
+      saw_8a = true;
+      EXPECT_TRUE(item["active"].get<bool>());
+      EXPECT_EQ(item["hex"], "0x8A");
+      EXPECT_EQ(item["rom_state"], "free");
+      EXPECT_EQ(item["room_id"], 0x0126);
+      EXPECT_EQ(item["room_id_hex"], "0x126");
+      EXPECT_TRUE(item["conditional"].get<bool>());
+      EXPECT_FALSE(item["pre_oosx_only"].get<bool>());
+      ASSERT_FALSE(item["sources"].empty());
+      EXPECT_NE(item["sources"][0].get<std::string>().find(
+                    "Overworld/entrances.asm:"),
+                std::string::npos);
+    } else if (id == 0x8B) {
+      saw_8b = true;
+      EXPECT_TRUE(item["active"].get<bool>());
+      EXPECT_EQ(item["hex"], "0x8B");
+      EXPECT_EQ(item["rom_state"], "free");
+      EXPECT_EQ(item["room_id"], 0x0147);
+      EXPECT_EQ(item["room_id_hex"], "0x147");
+    }
+  }
+  EXPECT_TRUE(saw_89);
+  EXPECT_TRUE(saw_8a);
+  EXPECT_TRUE(saw_8b);
+
+  ASSERT_EQ(de["conflicts"].size(), 2u);
+  EXPECT_EQ(de["conflicts"][0]["hex"], "0x8A");
+  EXPECT_EQ(de["conflicts"][0]["kind"], "rom-free-asm-assigned");
+  EXPECT_EQ(de["conflicts"][1]["hex"], "0x8B");
+  EXPECT_EQ(de["conflicts"][1]["kind"], "rom-free-asm-assigned");
+
+  // oracle-alloc-next shares the same ASM reservation logic.
+  out.clear();
+  ASSERT_TRUE(next_handler
+                  .Run({"--kind=dungeon-entrance",
+                        "--asm-root=" + asm_dir.path().string(), "--json"},
+                       &rom, &out)
+                  .ok())
+      << out;
+  const auto next_j = nlohmann::json::parse(out, nullptr, false);
+  ASSERT_FALSE(next_j.is_discarded()) << out;
+  EXPECT_EQ(next_j["next_id"], 0x8C);
+  EXPECT_EQ(next_j["next_id_hex"], "0x8C");
+  EXPECT_EQ(next_j["source"], "OOSR + $0F:8000 + ASM");
+
+  // Text output surfaces ASM root, reserved IDs, and conflicts clearly.
+  out.clear();
+  ASSERT_TRUE(
+      status_handler
+          .Run({"--asm-root=" + asm_dir.path().string(), "--format=text"}, &rom,
+               &out)
+          .ok())
+      << out;
+  EXPECT_NE(out.find("ASM:"), std::string::npos);
+  EXPECT_NE(out.find("0x8C"), std::string::npos);
+  EXPECT_NE(out.find("Reserved dungeon-entrance: 0x8A, 0x8B"),
+            std::string::npos);
+  EXPECT_NE(out.find("CONFLICT dungeon-entrance 0x8A [rom-free-asm-assigned]"),
+            std::string::npos);
+}
+
+TEST(
+    OracleAllocCommandsTest,
+    AsmScanControlsIgnoreEmptyCommentsUnrelatedHexMacrosAndMatchAutoDiscovery) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(BuildEntranceGapTestRom(0x8A)).ok());
+  OracleAllocStatusCommandHandler status_handler;
+
+  // 1. Empty directory: zero findings, unaffected next_id.
+  ScopedTempDir empty_dir("oracle_alloc_asm_empty");
+  std::string out;
+  ASSERT_TRUE(status_handler
+                  .Run({"--asm-root=" + empty_dir.path().string(), "--json"},
+                       &rom, &out)
+                  .ok())
+      << out;
+  auto j = nlohmann::json::parse(out);
+  EXPECT_EQ(j["layout"]["asm_files_scanned"], 0);
+  EXPECT_EQ(j["slots"]["dungeon-entrance"]["next_id"], 0x8A);
+  EXPECT_FALSE(j["slots"]["dungeon-entrance"].contains("reserved_ids"));
+  EXPECT_FALSE(j["slots"]["dungeon-entrance"].contains("conflicts"));
+
+  // 2. Comments, unrelated bank writes, macro bodies, assertions, pullpc.
+  ScopedTempDir noise_dir("oracle_alloc_asm_noise");
+  noise_dir.WriteFile("Overworld/noise.asm", R"(
+; org $0F8114 : dw $0126
+; 0x8A - OW XX - Fake comment
+; 0x8B - OW XX - Another comment
+assert read1($0F9F00+$29) == $0F, "not a write"
+if read2($0F8114) == $0000
+  LDA.l $0F8114
+  CMP.w #$0126
+endif
+macro EmitEntrance()
+  org $0F8114 : dw $0126
+endmacro
+pushpc
+org $1BC955
+  dw $0126, $0147
+pullpc
+ValidDoorTypesExpanded_low:
+  dw $00FE, $0126
+org $5E8207 : db $FF
+org $0F8114 : dw $0000
+)");
+  out.clear();
+  ASSERT_TRUE(status_handler
+                  .Run({"--asm-root=" + noise_dir.path().string(), "--json"},
+                       &rom, &out)
+                  .ok())
+      << out;
+  j = nlohmann::json::parse(out);
+  EXPECT_EQ(j["layout"]["asm_files_scanned"], 1);
+  EXPECT_EQ(j["slots"]["dungeon-entrance"]["next_id"], 0x8A);
+  EXPECT_FALSE(j["slots"]["dungeon-entrance"].contains("reserved_ids"));
+  EXPECT_FALSE(j["slots"]["dungeon-entrance"].contains("asm_assigned"));
+  EXPECT_FALSE(j["slots"]["dungeon-entrance"].contains("conflicts"));
+
+  // 3. Invalid / missing --asm-root fails cleanly.
+  EXPECT_EQ(
+      status_handler
+          .Run({"--asm-root=" + (empty_dir.path() / "does_not_exist").string(),
+                "--json"},
+               &rom, &out)
+          .code(),
+      absl::StatusCode::kNotFound);
+  EXPECT_EQ(status_handler.Run({"--asm-root=", "--json"}, &rom, &out).code(),
+            absl::StatusCode::kInvalidArgument);
+
+  // 4. Unconditional room mismatch emits rom-room-mismatch; conditional yield
+  //    when ROM slot is already populated emits no conflict.
+  auto used_bytes = BuildEntranceGapTestRom(0x8C);
+  Put16(&used_bytes,
+        zelda3::kExpandedEntranceLayout.address(zelda3::EntranceField::kRoom,
+                                                0x8A),
+        0x0130);
+  Rom used_rom;
+  ASSERT_TRUE(used_rom.LoadFromData(used_bytes).ok());
+  ScopedTempDir mismatch_dir("oracle_alloc_asm_mismatch");
+  mismatch_dir.WriteFile("Overworld/entrances.asm", R"(
+if read2($0F8114) == $0000
+  org $0F8114 : dw $0126
+endif
+org $0F8116 : dw $0199
+)");
+  out.clear();
+  ASSERT_TRUE(status_handler
+                  .Run({"--asm-root=" + mismatch_dir.path().string(), "--json"},
+                       &used_rom, &out)
+                  .ok())
+      << out;
+  j = nlohmann::json::parse(out);
+  EXPECT_EQ(j["slots"]["dungeon-entrance"]["next_id"], 0x8C);
+  ASSERT_EQ(j["slots"]["dungeon-entrance"]["conflicts"].size(), 1u);
+  EXPECT_EQ(j["slots"]["dungeon-entrance"]["conflicts"][0]["hex"], "0x8B");
+  EXPECT_EQ(j["slots"]["dungeon-entrance"]["conflicts"][0]["kind"],
+            "rom-room-mismatch");
+
+  // 5. Auto-discovery from --project folder and ROM ancestor directory.
+  ScopedTempDir repo_dir("oracle_alloc_asm_repo");
+  repo_dir.WriteFile("Overworld/entrances.asm", R"(
+org $0F8114 : dw $0126
+org $0F8116 : dw $0147
+)");
+  out.clear();
+  ASSERT_TRUE(
+      status_handler
+          .Run({"--project=" + repo_dir.path().string(), "--json"}, &rom, &out)
+          .ok())
+      << out;
+  j = nlohmann::json::parse(out);
+  EXPECT_EQ(j["layout"]["asm_discovery"], "project");
+  EXPECT_EQ(j["slots"]["dungeon-entrance"]["next_id"], 0x8C);
+
+  const auto saved_rom_path = repo_dir.path() / "Roms" / "saved.sfc";
+  std::filesystem::create_directories(saved_rom_path.parent_path());
+  {
+    auto rom_bytes = BuildEntranceGapTestRom(0x8A);
+    std::ofstream rom_out(saved_rom_path, std::ios::binary);
+    rom_out.write(reinterpret_cast<const char*>(rom_bytes.data()),
+                  static_cast<std::streamsize>(rom_bytes.size()));
+    ASSERT_FALSE(rom_out.fail());
+  }
+  Rom disk_rom;
+  ASSERT_TRUE(disk_rom.LoadFromFile(saved_rom_path.string()).ok());
+  out.clear();
+  ASSERT_TRUE(status_handler.Run({"--json"}, &disk_rom, &out).ok()) << out;
+  j = nlohmann::json::parse(out);
+  EXPECT_EQ(j["layout"]["asm_discovery"], "rom-ancestor");
+  EXPECT_EQ(j["slots"]["dungeon-entrance"]["next_id"], 0x8C);
+  EXPECT_EQ(j["slots"]["dungeon-entrance"]["reserved_ids"],
+            nlohmann::json::array({0x8A, 0x8B}));
 }
 
 }  // namespace

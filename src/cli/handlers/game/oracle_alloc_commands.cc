@@ -1,16 +1,22 @@
 #include "cli/handlers/game/oracle_alloc_commands.h"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
 #include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "core/project.h"
 #include "nlohmann/json.hpp"
 #include "rom/expanded_tables_descriptor.h"
@@ -88,16 +94,21 @@ absl::Status LoadAllocProjectFolder(const fs::path& folder,
 }
 
 absl::Status LoadAllocProjectData(const std::string& project_arg,
-                                  core::HackManifest* manifest) {
+                                  core::HackManifest* manifest,
+                                  std::string* out_code_folder = nullptr) {
   const fs::path path(project_arg);
   std::error_code ec;
   if (!fs::exists(path, ec)) {
     return absl::NotFoundError(
         absl::StrFormat("--project path does not exist: %s", project_arg));
   }
-  const bool is_folder =
-      fs::is_directory(path, ec) && path.extension() != ".yazeproj";
+  const bool is_folder = fs::is_directory(path, ec) &&
+                         path.extension() != ".yazeproj" &&
+                         !fs::exists(path / "project.yaze", ec);
   if (is_folder) {
+    if (out_code_folder != nullptr) {
+      *out_code_folder = path.string();
+    }
     return LoadAllocProjectFolder(path, manifest);
   }
   project::YazeProject project;
@@ -115,7 +126,839 @@ absl::Status LoadAllocProjectData(const std::string& project_arg,
     return status;
   }
   *manifest = project.hack_manifest;
+  if (out_code_folder != nullptr && !project.code_folder.empty()) {
+    *out_code_folder = project.GetAbsolutePath(project.code_folder);
+  }
   return absl::OkStatus();
+}
+
+std::optional<std::string> ReadCodeFolderFromProjectFile(
+    const fs::path& project_file) {
+  std::error_code ec;
+  if (!fs::is_regular_file(project_file, ec)) {
+    return std::nullopt;
+  }
+  std::ifstream in(project_file);
+  if (!in.is_open()) {
+    return std::nullopt;
+  }
+  std::string line;
+  while (std::getline(in, line)) {
+    const std::string_view trimmed = absl::StripAsciiWhitespace(line);
+    if (trimmed.empty() || trimmed.front() == '#' || trimmed.front() == ';') {
+      continue;
+    }
+    const size_t eq = trimmed.find('=');
+    if (eq == std::string_view::npos) {
+      continue;
+    }
+    const std::string_view key =
+        absl::StripAsciiWhitespace(trimmed.substr(0, eq));
+    if (key != "code_folder") {
+      continue;
+    }
+    std::string_view val = absl::StripAsciiWhitespace(trimmed.substr(eq + 1));
+    if (val.size() >= 2 && ((val.front() == '"' && val.back() == '"') ||
+                            (val.front() == '\'' && val.back() == '\''))) {
+      val = val.substr(1, val.size() - 2);
+    }
+    if (val.empty()) {
+      return std::nullopt;
+    }
+    fs::path resolved{std::string(val)};
+    if (resolved.is_relative()) {
+      resolved = project_file.parent_path() / resolved;
+    }
+    return resolved.lexically_normal().string();
+  }
+  return std::nullopt;
+}
+
+bool IsSnesBankColon(std::string_view s, size_t colon_pos) {
+  if (colon_pos == 0 || colon_pos + 4 >= s.size()) {
+    return false;
+  }
+  for (size_t i = 1; i <= 4; ++i) {
+    if (!absl::ascii_isxdigit(static_cast<unsigned char>(s[colon_pos + i]))) {
+      return false;
+    }
+  }
+  if (colon_pos + 5 < s.size() &&
+      absl::ascii_isxdigit(static_cast<unsigned char>(s[colon_pos + 5]))) {
+    return false;
+  }
+  size_t hex_before = 0;
+  size_t pos = colon_pos;
+  while (pos > 0 &&
+         absl::ascii_isxdigit(static_cast<unsigned char>(s[pos - 1]))) {
+    ++hex_before;
+    --pos;
+  }
+  return hex_before >= 1 && hex_before <= 2 && pos > 0 && s[pos - 1] == '$';
+}
+
+std::string_view StripAsmComment(std::string_view line) {
+  bool in_quotes = false;
+  for (size_t i = 0; i < line.size(); ++i) {
+    const char c = line[i];
+    if (c == '"') {
+      in_quotes = !in_quotes;
+    } else if (c == ';' && !in_quotes) {
+      return line.substr(0, i);
+    }
+  }
+  return line;
+}
+
+std::vector<std::string_view> SplitAsmStatements(std::string_view code) {
+  std::vector<std::string_view> parts;
+  bool in_quotes = false;
+  size_t start = 0;
+  for (size_t i = 0; i < code.size(); ++i) {
+    const char c = code[i];
+    if (c == '"') {
+      in_quotes = !in_quotes;
+    } else if (c == ':' && !in_quotes && !IsSnesBankColon(code, i)) {
+      parts.push_back(code.substr(start, i - start));
+      start = i + 1;
+    }
+  }
+  parts.push_back(code.substr(start));
+  return parts;
+}
+
+std::vector<std::string_view> SplitCsvRespectingQuotes(std::string_view text) {
+  std::vector<std::string_view> items;
+  bool in_quotes = false;
+  int paren_depth = 0;
+  size_t start = 0;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char c = text[i];
+    if (c == '"') {
+      in_quotes = !in_quotes;
+    } else if (!in_quotes) {
+      if (c == '(') {
+        ++paren_depth;
+      } else if (c == ')' && paren_depth > 0) {
+        --paren_depth;
+      } else if (c == ',' && paren_depth == 0) {
+        items.push_back(
+            absl::StripAsciiWhitespace(text.substr(start, i - start)));
+        start = i + 1;
+      }
+    }
+  }
+  items.push_back(absl::StripAsciiWhitespace(text.substr(start)));
+  return items;
+}
+
+class AsmExprParser {
+ public:
+  explicit AsmExprParser(std::string_view input) : input_(input) {}
+
+  std::optional<int64_t> Parse() {
+    auto val = ParseAddSub();
+    SkipWs();
+    if (!val.has_value() || pos_ != input_.size()) {
+      return std::nullopt;
+    }
+    return val;
+  }
+
+ private:
+  void SkipWs() {
+    while (pos_ < input_.size() &&
+           absl::ascii_isspace(static_cast<unsigned char>(input_[pos_]))) {
+      ++pos_;
+    }
+  }
+
+  std::optional<int64_t> ParseAddSub() {
+    auto lhs = ParseMulDiv();
+    if (!lhs.has_value()) {
+      return std::nullopt;
+    }
+    while (true) {
+      SkipWs();
+      if (pos_ >= input_.size() ||
+          (input_[pos_] != '+' && input_[pos_] != '-')) {
+        break;
+      }
+      const char op = input_[pos_++];
+      auto rhs = ParseMulDiv();
+      if (!rhs.has_value()) {
+        return std::nullopt;
+      }
+      *lhs = (op == '+') ? (*lhs + *rhs) : (*lhs - *rhs);
+    }
+    return lhs;
+  }
+
+  std::optional<int64_t> ParseMulDiv() {
+    auto lhs = ParseUnary();
+    if (!lhs.has_value()) {
+      return std::nullopt;
+    }
+    while (true) {
+      SkipWs();
+      if (pos_ >= input_.size() ||
+          (input_[pos_] != '*' && input_[pos_] != '/')) {
+        break;
+      }
+      const char op = input_[pos_++];
+      auto rhs = ParseUnary();
+      if (!rhs.has_value()) {
+        return std::nullopt;
+      }
+      if (op == '*') {
+        *lhs *= *rhs;
+      } else {
+        if (*rhs == 0) {
+          return std::nullopt;
+        }
+        *lhs /= *rhs;
+      }
+    }
+    return lhs;
+  }
+
+  std::optional<int64_t> ParseUnary() {
+    SkipWs();
+    if (pos_ < input_.size() && (input_[pos_] == '+' || input_[pos_] == '-')) {
+      const char op = input_[pos_++];
+      auto operand = ParseUnary();
+      if (!operand.has_value()) {
+        return std::nullopt;
+      }
+      return op == '-' ? -*operand : *operand;
+    }
+    return ParsePrimary();
+  }
+
+  std::optional<int64_t> ParsePrimary() {
+    SkipWs();
+    if (pos_ >= input_.size()) {
+      return std::nullopt;
+    }
+    if (input_[pos_] == '(') {
+      ++pos_;
+      auto val = ParseAddSub();
+      SkipWs();
+      if (!val.has_value() || pos_ >= input_.size() || input_[pos_] != ')') {
+        return std::nullopt;
+      }
+      ++pos_;
+      return val;
+    }
+    if (input_[pos_] == '$') {
+      ++pos_;
+      return ParseHex(true);
+    }
+    if (input_[pos_] == '0' && pos_ + 1 < input_.size() &&
+        (input_[pos_ + 1] == 'x' || input_[pos_ + 1] == 'X')) {
+      pos_ += 2;
+      return ParseHex(false);
+    }
+    if (input_[pos_] == '%') {
+      ++pos_;
+      size_t digits = 0;
+      int64_t val = 0;
+      while (pos_ < input_.size() &&
+             (input_[pos_] == '0' || input_[pos_] == '1')) {
+        if (digits >= 32) {
+          return std::nullopt;
+        }
+        val = (val << 1) | (input_[pos_] - '0');
+        ++pos_;
+        ++digits;
+      }
+      if (digits == 0) {
+        return std::nullopt;
+      }
+      return val;
+    }
+    if (absl::ascii_isdigit(static_cast<unsigned char>(input_[pos_]))) {
+      size_t digits = 0;
+      int64_t val = 0;
+      while (pos_ < input_.size() &&
+             absl::ascii_isdigit(static_cast<unsigned char>(input_[pos_]))) {
+        if (digits >= 12) {
+          return std::nullopt;
+        }
+        val = val * 10 + (input_[pos_] - '0');
+        ++pos_;
+        ++digits;
+      }
+      return val;
+    }
+    return std::nullopt;
+  }
+
+  std::optional<int64_t> ParseHex(bool allow_bank_colon) {
+    size_t digits = 0;
+    int64_t val = 0;
+    bool saw_colon = false;
+    while (pos_ < input_.size()) {
+      const char c = input_[pos_];
+      if (absl::ascii_isxdigit(static_cast<unsigned char>(c))) {
+        if (digits >= 8) {
+          return std::nullopt;
+        }
+        const int nibble =
+            absl::ascii_isdigit(static_cast<unsigned char>(c))
+                ? (c - '0')
+                : (absl::ascii_tolower(static_cast<unsigned char>(c)) - 'a' +
+                   10);
+        val = (val << 4) | nibble;
+        ++pos_;
+        ++digits;
+      } else if (allow_bank_colon && !saw_colon && c == ':' && digits >= 1 &&
+                 digits <= 2 && IsSnesBankColon(input_, pos_)) {
+        saw_colon = true;
+        ++pos_;
+      } else {
+        break;
+      }
+    }
+    if (digits == 0) {
+      return std::nullopt;
+    }
+    return val;
+  }
+
+  std::string_view input_;
+  size_t pos_ = 0;
+};
+
+std::optional<int64_t> EvalAsmExpr(std::string_view expr) {
+  AsmExprParser parser(expr);
+  return parser.Parse();
+}
+
+std::string NormalizeCondition(std::string_view cond) {
+  std::string out;
+  out.reserve(cond.size());
+  for (size_t i = 0; i < cond.size(); ++i) {
+    const char c = cond[i];
+    if (absl::ascii_isspace(static_cast<unsigned char>(c))) {
+      continue;
+    }
+    if (c == ':' && IsSnesBankColon(cond, i)) {
+      continue;
+    }
+    out.push_back(
+        static_cast<char>(absl::ascii_tolower(static_cast<unsigned char>(c))));
+  }
+  return out;
+}
+
+bool IsPreOosxGuardCondition(std::string_view cond,
+                             const std::set<std::string>& pre_oosx_defines) {
+  const std::string norm = NormalizeCondition(cond);
+  if (absl::StrContains(norm, "read4($68a000)!=$58534f4f")) {
+    return true;
+  }
+  for (const auto& def : pre_oosx_defines) {
+    const std::string needle = "!" + def;
+    size_t pos = 0;
+    while ((pos = norm.find(needle, pos)) != std::string::npos) {
+      const size_t after = pos + needle.size();
+      const bool boundary =
+          after >= norm.size() ||
+          (!absl::ascii_isalnum(static_cast<unsigned char>(norm[after])) &&
+           norm[after] != '_');
+      if (boundary) {
+        const std::string_view tail(norm.data() + after, norm.size() - after);
+        if (tail.empty() || absl::StartsWith(tail, "==1") ||
+            absl::StartsWith(tail, "!=0") || absl::StartsWith(tail, "&&")) {
+          return true;
+        }
+      }
+      pos = after;
+    }
+  }
+  return false;
+}
+
+bool ConsumeKeyword(std::string_view stmt, std::string_view kw,
+                    std::string_view* rest) {
+  if (stmt.size() < kw.size()) {
+    return false;
+  }
+  if (!absl::EqualsIgnoreCase(stmt.substr(0, kw.size()), kw)) {
+    return false;
+  }
+  if (stmt.size() > kw.size() &&
+      !absl::ascii_isspace(static_cast<unsigned char>(stmt[kw.size()]))) {
+    return false;
+  }
+  if (rest != nullptr) {
+    *rest = absl::StripAsciiWhitespace(stmt.substr(kw.size()));
+  }
+  return true;
+}
+
+struct ExpandedEntranceFieldRange {
+  uint32_t snes_start;
+  uint32_t snes_end_exclusive;
+  uint32_t stride;
+  const char* name;
+  bool is_room;
+};
+
+constexpr ExpandedEntranceFieldRange kExpandedEntranceFieldRanges[] = {
+    {0x0F8000, 0x0F8200, 2, "Room", true},
+    {0x0F8200, 0x0F8A00, 8, "ScrollEdge", false},
+    {0x0F8A00, 0x0F8C00, 2, "XScroll", false},
+    {0x0F8C00, 0x0F8E00, 2, "YScroll", false},
+    {0x0F8E00, 0x0F9000, 2, "YPos", false},
+    {0x0F9000, 0x0F9200, 2, "XPos", false},
+    {0x0F9200, 0x0F9400, 2, "CamY", false},
+    {0x0F9400, 0x0F9600, 2, "CamX", false},
+    {0x0F9600, 0x0F9700, 1, "Blockset", false},
+    {0x0F9700, 0x0F9800, 1, "Floor", false},
+    {0x0F9800, 0x0F9900, 1, "Dungeon", false},
+    {0x0F9900, 0x0F9A00, 1, "Door", false},
+    {0x0F9A00, 0x0F9B00, 1, "LadderBG", false},
+    {0x0F9B00, 0x0F9C00, 1, "Scrolling", false},
+    {0x0F9C00, 0x0F9D00, 1, "ScrollQuad", false},
+    {0x0F9D00, 0x0F9F00, 2, "Exit", false},
+    {0x0F9F00, 0x0FA000, 1, "Music", false},
+    {0x0FA000, 0x0FA100, 1, "Extra", false},
+};
+
+const ExpandedEntranceFieldRange* LookupExpandedEntranceField(
+    uint32_t snes_addr) {
+  for (const auto& range : kExpandedEntranceFieldRanges) {
+    if (snes_addr >= range.snes_start && snes_addr < range.snes_end_exclusive) {
+      return &range;
+    }
+  }
+  return nullptr;
+}
+
+bool ContainsOrgKeywordCaseInsensitive(std::string_view text) {
+  size_t pos = 0;
+  while (pos + 3 <= text.size()) {
+    if ((text[pos] == 'o' || text[pos] == 'O') &&
+        (text[pos + 1] == 'r' || text[pos + 1] == 'R') &&
+        (text[pos + 2] == 'g' || text[pos + 2] == 'G')) {
+      const bool left_ok =
+          pos == 0 ||
+          (!absl::ascii_isalnum(static_cast<unsigned char>(text[pos - 1])) &&
+           text[pos - 1] != '_');
+      const bool right_ok =
+          pos + 3 == text.size() ||
+          absl::ascii_isspace(static_cast<unsigned char>(text[pos + 3]));
+      if (left_ok && right_ok) {
+        return true;
+      }
+    }
+    ++pos;
+  }
+  return false;
+}
+
+void RecordEvidence(OracleAllocAsmScanResult* result,
+                    OracleAsmEntranceEvidence ev,
+                    std::set<std::string>* dedup_keys) {
+  const std::string key = absl::StrFormat(
+      "%d|%s|%d|%s|%s", ev.entrance_id, ev.source_file, ev.line, ev.kind,
+      ev.room_id.has_value() ? absl::StrFormat("%04X", *ev.room_id) : "-");
+  if (!dedup_keys->insert(key).second) {
+    return;
+  }
+  result->entrances[ev.entrance_id].push_back(ev);
+  result->evidence.push_back(std::move(ev));
+}
+
+void ParseOracleAsmFile(const std::string& text, const std::string& rel_path,
+                        OracleAllocAsmScanResult* result,
+                        std::set<std::string>* dedup_keys) {
+  struct IfFrame {
+    bool pre_oosx_only = false;
+    bool parent_pre_oosx = false;
+  };
+  std::optional<uint32_t> current_pc;
+  std::vector<std::optional<uint32_t>> pc_stack;
+  std::vector<IfFrame> if_stack;
+  std::set<std::string> pre_oosx_defines;
+  int macro_depth = 0;
+
+  std::istringstream stream(text);
+  std::string raw_line;
+  int line_no = 0;
+  while (std::getline(stream, raw_line)) {
+    ++line_no;
+    const std::string_view code = StripAsmComment(raw_line);
+    if (absl::StripAsciiWhitespace(code).empty()) {
+      continue;
+    }
+    const auto stmts = SplitAsmStatements(code);
+    for (std::string_view raw_stmt : stmts) {
+      std::string_view stmt = absl::StripAsciiWhitespace(raw_stmt);
+      if (stmt.empty()) {
+        continue;
+      }
+      std::string_view rest;
+      if (ConsumeKeyword(stmt, "macro", &rest)) {
+        ++macro_depth;
+        continue;
+      }
+      if (ConsumeKeyword(stmt, "endmacro", &rest)) {
+        if (macro_depth > 0) {
+          --macro_depth;
+        }
+        continue;
+      }
+      if (macro_depth > 0) {
+        continue;
+      }
+
+      if (ConsumeKeyword(stmt, "if", &rest)) {
+        const bool parent_pre =
+            !if_stack.empty() && if_stack.back().pre_oosx_only;
+        const bool pre =
+            parent_pre || IsPreOosxGuardCondition(rest, pre_oosx_defines);
+        if_stack.push_back({pre, parent_pre});
+        continue;
+      }
+      if (ConsumeKeyword(stmt, "elseif", &rest)) {
+        if (!if_stack.empty()) {
+          const bool parent_pre = if_stack.back().parent_pre_oosx;
+          if_stack.back().pre_oosx_only =
+              parent_pre || IsPreOosxGuardCondition(rest, pre_oosx_defines);
+        }
+        continue;
+      }
+      if (ConsumeKeyword(stmt, "else", &rest)) {
+        if (!if_stack.empty()) {
+          if_stack.back().pre_oosx_only = if_stack.back().parent_pre_oosx;
+        }
+        continue;
+      }
+      if (ConsumeKeyword(stmt, "endif", &rest)) {
+        if (!if_stack.empty()) {
+          if_stack.pop_back();
+        }
+        continue;
+      }
+
+      const bool pre_oosx_only =
+          !if_stack.empty() && if_stack.back().pre_oosx_only;
+      const bool conditional = !if_stack.empty();
+
+      // Track `!Define = 1` / `#= 1` set exclusively under a pre-OOSX guard.
+      if (stmt.front() == '!') {
+        size_t name_end = 1;
+        while (
+            name_end < stmt.size() &&
+            (absl::ascii_isalnum(static_cast<unsigned char>(stmt[name_end])) ||
+             stmt[name_end] == '_')) {
+          ++name_end;
+        }
+        if (name_end > 1) {
+          const std::string_view assign =
+              absl::StripAsciiWhitespace(stmt.substr(name_end));
+          std::string_view rhs;
+          if (absl::StartsWith(assign, "#=")) {
+            rhs = absl::StripAsciiWhitespace(assign.substr(2));
+          } else if (absl::StartsWith(assign, "=")) {
+            rhs = absl::StripAsciiWhitespace(assign.substr(1));
+          }
+          if (!rhs.empty()) {
+            const std::string def_name =
+                absl::AsciiStrToLower(stmt.substr(1, name_end - 1));
+            const auto val = EvalAsmExpr(rhs);
+            if (val.has_value() && *val != 0 && pre_oosx_only) {
+              pre_oosx_defines.insert(def_name);
+            } else if (val.has_value() && *val == 0 && !conditional) {
+              pre_oosx_defines.erase(def_name);
+            }
+          }
+        }
+        continue;
+      }
+
+      if (ConsumeKeyword(stmt, "pushpc", &rest)) {
+        pc_stack.push_back(current_pc);
+        continue;
+      }
+      if (ConsumeKeyword(stmt, "pullpc", &rest)) {
+        if (!pc_stack.empty()) {
+          current_pc = pc_stack.back();
+          pc_stack.pop_back();
+        } else {
+          current_pc.reset();
+        }
+        continue;
+      }
+      if (ConsumeKeyword(stmt, "org", &rest)) {
+        const auto addr = EvalAsmExpr(rest);
+        if (addr.has_value() && *addr >= 0 && *addr <= 0xFFFFFF) {
+          current_pc = static_cast<uint32_t>(*addr);
+        } else {
+          current_pc.reset();
+        }
+        continue;
+      }
+      if (ConsumeKeyword(stmt, "fillbyte", &rest)) {
+        continue;
+      }
+      if (ConsumeKeyword(stmt, "fill", &rest) ||
+          ConsumeKeyword(stmt, "skip", &rest)) {
+        if (current_pc.has_value()) {
+          const auto items = SplitCsvRespectingQuotes(rest);
+          const auto count =
+              items.empty() ? std::nullopt : EvalAsmExpr(items.front());
+          if (count.has_value() && *count >= 0 && *count <= 0x100000) {
+            *current_pc += static_cast<uint32_t>(*count);
+          } else {
+            current_pc.reset();
+          }
+        }
+        continue;
+      }
+
+      int elem_width = 0;
+      if (ConsumeKeyword(stmt, "db", &rest)) {
+        elem_width = 1;
+      } else if (ConsumeKeyword(stmt, "dw", &rest)) {
+        elem_width = 2;
+      } else if (ConsumeKeyword(stmt, "dl", &rest)) {
+        elem_width = 3;
+      }
+      if (elem_width == 0 || !current_pc.has_value()) {
+        continue;
+      }
+
+      for (std::string_view item : SplitCsvRespectingQuotes(rest)) {
+        if (item.empty()) {
+          continue;
+        }
+        if (elem_width == 1 && item.size() >= 2 && item.front() == '"' &&
+            item.back() == '"') {
+          *current_pc += static_cast<uint32_t>(item.size() - 2);
+          continue;
+        }
+        const uint32_t addr = *current_pc;
+        const auto val = EvalAsmExpr(item);
+        if (val.has_value()) {
+          if (elem_width == 1) {
+            const uint8_t byte_val = static_cast<uint8_t>(*val & 0xFF);
+            if (addr >= 0x5E8200 && addr < 0x5E8300 && byte_val != 0xFF) {
+              OracleAsmEntranceEvidence ev;
+              ev.entrance_id = byte_val;
+              ev.source_file = rel_path;
+              ev.line = line_no;
+              ev.kind = "ow-entrance-id";
+              ev.detail = absl::StrFormat("%s -> Ent $%02X", FormatSnes24(addr),
+                                          byte_val);
+              ev.pre_oosx_only = pre_oosx_only;
+              ev.conditional = conditional;
+              RecordEvidence(result, std::move(ev), dedup_keys);
+            } else if (const auto* field = LookupExpandedEntranceField(addr);
+                       field != nullptr) {
+              const int id =
+                  static_cast<int>((addr - field->snes_start) / field->stride);
+              if (!field->is_room || byte_val != 0) {
+                OracleAsmEntranceEvidence ev;
+                ev.entrance_id = id;
+                ev.source_file = rel_path;
+                ev.line = line_no;
+                ev.kind = "table-write";
+                ev.detail = absl::StrFormat("%s (%s) = $%02X", field->name,
+                                            FormatSnes24(addr), byte_val);
+                ev.pre_oosx_only = pre_oosx_only;
+                ev.conditional = conditional;
+                RecordEvidence(result, std::move(ev), dedup_keys);
+              }
+            }
+          } else if (elem_width == 2) {
+            const uint16_t word_val = static_cast<uint16_t>(*val & 0xFFFF);
+            if (const auto* field = LookupExpandedEntranceField(addr);
+                field != nullptr) {
+              const uint32_t offset = addr - field->snes_start;
+              const int id = static_cast<int>(offset / field->stride);
+              if (field->is_room) {
+                if ((offset % 2) == 0 && word_val != 0x0000 &&
+                    word_val != 0xFFFF) {
+                  OracleAsmEntranceEvidence ev;
+                  ev.entrance_id = id;
+                  ev.source_file = rel_path;
+                  ev.line = line_no;
+                  ev.kind = "table-write";
+                  ev.detail = absl::StrFormat("%s (%s) = $%04X", field->name,
+                                              FormatSnes24(addr), word_val);
+                  ev.room_id = word_val;
+                  ev.pre_oosx_only = pre_oosx_only;
+                  ev.conditional = conditional;
+                  RecordEvidence(result, std::move(ev), dedup_keys);
+                }
+              } else {
+                OracleAsmEntranceEvidence ev;
+                ev.entrance_id = id;
+                ev.source_file = rel_path;
+                ev.line = line_no;
+                ev.kind = "table-write";
+                ev.detail = absl::StrFormat("%s (%s) = $%04X", field->name,
+                                            FormatSnes24(addr), word_val);
+                ev.pre_oosx_only = pre_oosx_only;
+                ev.conditional = conditional;
+                RecordEvidence(result, std::move(ev), dedup_keys);
+              }
+            }
+          } else {
+            if (const auto* field = LookupExpandedEntranceField(addr);
+                field != nullptr) {
+              const int id =
+                  static_cast<int>((addr - field->snes_start) / field->stride);
+              OracleAsmEntranceEvidence ev;
+              ev.entrance_id = id;
+              ev.source_file = rel_path;
+              ev.line = line_no;
+              ev.kind = "table-write";
+              ev.detail = absl::StrFormat(
+                  "%s (%s) = $%06X", field->name, FormatSnes24(addr),
+                  static_cast<uint32_t>(*val & 0xFFFFFF));
+              ev.pre_oosx_only = pre_oosx_only;
+              ev.conditional = conditional;
+              RecordEvidence(result, std::move(ev), dedup_keys);
+            }
+          }
+        }
+        *current_pc += static_cast<uint32_t>(elem_width);
+      }
+    }
+  }
+}
+
+absl::StatusOr<OracleAllocAsmScanResult> ResolveAndScanAsmEntrances(
+    const Rom& rom, const std::optional<std::string>& explicit_asm_root,
+    const std::optional<std::string>& project_code_folder,
+    const project::YazeProject* project_context) {
+  if (explicit_asm_root.has_value()) {
+    if (explicit_asm_root->empty()) {
+      return absl::InvalidArgumentError("--asm-root must not be empty");
+    }
+    return ScanOracleAsmEntrances(*explicit_asm_root, "explicit");
+  }
+
+  auto try_project_dir =
+      [](const std::string& dir) -> absl::StatusOr<OracleAllocAsmScanResult> {
+    std::error_code ec;
+    if (fs::is_directory(dir, ec) && !ec) {
+      return ScanOracleAsmEntrances(dir, "project");
+    }
+    OracleAllocAsmScanResult result;
+    result.warnings.push_back(
+        absl::StrFormat("Project code_folder is not a directory: %s", dir));
+    return result;
+  };
+
+  if (project_code_folder.has_value() && !project_code_folder->empty()) {
+    return try_project_dir(*project_code_folder);
+  }
+  if (project_context != nullptr && !project_context->code_folder.empty()) {
+    return try_project_dir(
+        project_context->GetAbsolutePath(project_context->code_folder));
+  }
+
+  if (!rom.filename().empty()) {
+    const fs::path rom_dir = fs::path(rom.filename()).parent_path();
+    if (!rom_dir.empty()) {
+      if (const auto code_dir =
+              ReadCodeFolderFromProjectFile(rom_dir / "project.yaze");
+          code_dir.has_value()) {
+        std::error_code ec;
+        if (fs::is_directory(*code_dir, ec) && !ec) {
+          return ScanOracleAsmEntrances(*code_dir, "rom-ancestor");
+        }
+      }
+      fs::path cursor = rom_dir;
+      for (int depth = 0; depth < 3 && !cursor.empty(); ++depth) {
+        std::error_code ec;
+        if (fs::is_regular_file(cursor / "Overworld" / "entrances.asm", ec) &&
+            !ec) {
+          return ScanOracleAsmEntrances(cursor.string(), "rom-ancestor");
+        }
+        if (!cursor.has_parent_path() || cursor.parent_path() == cursor) {
+          break;
+        }
+        cursor = cursor.parent_path();
+      }
+    }
+  }
+
+  return OracleAllocAsmScanResult{};
+}
+
+absl::StatusOr<OracleAllocNextResult> AllocateNextFromReport(
+    const OracleAllocStatusReport& report, OracleAllocKind kind, int count,
+    bool include_reclaimable) {
+  const OracleAllocDomainStatus* domain = nullptr;
+  switch (kind) {
+    case OracleAllocKind::kRoom:
+      domain = &report.room;
+      break;
+    case OracleAllocKind::kDungeonEntrance:
+      domain = &report.dungeon_entrance;
+      break;
+    case OracleAllocKind::kOwEntrance:
+      domain = &report.ow_entrance;
+      break;
+    case OracleAllocKind::kExit:
+      domain = &report.exit;
+      break;
+    case OracleAllocKind::kHole:
+      domain = &report.hole;
+      break;
+    case OracleAllocKind::kChest:
+      domain = &report.chest;
+      break;
+  }
+
+  if (domain->blocked) {
+    return absl::FailedPreconditionError(domain->blocked_reason);
+  }
+
+  OracleAllocNextResult result;
+  result.kind = kind;
+  result.kind_name = domain->kind;
+  result.source = domain->source;
+  result.capacity = domain->capacity;
+  result.used = domain->used;
+  result.free = domain->free;
+  result.requested = count;
+
+  for (int id : domain->free_ids) {
+    if (static_cast<int>(result.allocated.size()) >= count) {
+      break;
+    }
+    result.allocated.push_back({id, FormatSlotHex(kind, id),
+                                OracleAllocSlotRegion(kind, id, report),
+                                false});
+  }
+  if (kind == OracleAllocKind::kRoom && include_reclaimable) {
+    for (int id : domain->reclaimable_ids) {
+      if (static_cast<int>(result.allocated.size()) >= count) {
+        break;
+      }
+      result.allocated.push_back({id, FormatSlotHex(kind, id),
+                                  OracleAllocSlotRegion(kind, id, report),
+                                  true});
+    }
+  }
+
+  if (static_cast<int>(result.allocated.size()) < count) {
+    return absl::ResourceExhaustedError(absl::StrFormat(
+        "Insufficient free slots for kind '%s': requested %d, available %d "
+        "(used %d / capacity %d)",
+        domain->kind, count, static_cast<int>(result.allocated.size()),
+        domain->used, domain->capacity));
+  }
+
+  return result;
 }
 
 const char* EntranceLayoutKindName(zelda3::EntranceLayoutKind kind) {
@@ -146,6 +989,41 @@ nlohmann::ordered_json DomainToJson(const OracleAllocDomainStatus& domain) {
     j["reserved_ids"] = domain.reserved_ids;
     j["reserved_reason"] = domain.reserved_reason;
   }
+  if (!domain.asm_assigned.empty()) {
+    nlohmann::ordered_json assigned_json = nlohmann::ordered_json::array();
+    for (const auto& entry : domain.asm_assigned) {
+      nlohmann::ordered_json item;
+      item["id"] = entry.id;
+      item["hex"] = entry.hex;
+      item["active"] = entry.active;
+      item["rom_state"] = entry.rom_state;
+      if (entry.room_id.has_value()) {
+        item["room_id"] = *entry.room_id;
+        item["room_id_hex"] = absl::StrFormat("0x%03X", *entry.room_id);
+      }
+      item["pre_oosx_only"] = entry.pre_oosx_only;
+      item["conditional"] = entry.conditional;
+      item["sources"] = entry.sources;
+      if (!entry.detail.empty()) {
+        item["detail"] = entry.detail;
+      }
+      assigned_json.push_back(std::move(item));
+    }
+    j["asm_assigned"] = std::move(assigned_json);
+  }
+  if (!domain.conflicts.empty()) {
+    nlohmann::ordered_json conflicts_json = nlohmann::ordered_json::array();
+    for (const auto& conflict : domain.conflicts) {
+      nlohmann::ordered_json item;
+      item["id"] = conflict.id;
+      item["hex"] = conflict.hex;
+      item["kind"] = conflict.kind;
+      item["detail"] = conflict.detail;
+      item["source"] = conflict.source;
+      conflicts_json.push_back(std::move(item));
+    }
+    j["conflicts"] = std::move(conflicts_json);
+  }
   if (domain.first_free().has_value()) {
     j["next_id"] = *domain.first_free();
     j["next_id_hex"] = FormatAnySlotHex(domain.kind, *domain.first_free());
@@ -165,11 +1043,17 @@ std::string FormatAllocStatusText(const OracleAllocStatusReport& report) {
                         report.room_count, report.regular_entrance_count,
                         report.entrance_layout_kind);
   os << absl::StrFormat(
-      "OOSX: %s (flags=0x%04X, chests=%s / PC 0x%06X)\n\n",
+      "OOSX: %s (flags=0x%04X, chests=%s / PC 0x%06X)\n",
       report.oosx_present ? absl::StrFormat("v%u", report.oosx_version)
                           : "absent",
       report.oosx_flags, absl::StrFormat("$%06X", report.chests_snes),
       report.chests_pc);
+  if (report.asm_scan.scanned) {
+    os << absl::StrFormat("ASM: %s (%s, files=%d)\n", report.asm_scan.asm_root,
+                          report.asm_scan.discovery,
+                          report.asm_scan.files_scanned);
+  }
+  os << "\n";
   os << "Kind               Cap   Used   Free  Next     Source\n";
   os << "------------------------------------------------------------------\n";
   for (const auto* d :
@@ -181,6 +1065,23 @@ std::string FormatAllocStatusText(const OracleAllocStatusReport& report) {
             : (d->blocked ? "MERGED" : "FULL");
     os << absl::StrFormat("%-16s %5d  %5d  %5d  %-8s %s\n", d->kind,
                           d->capacity, d->used, d->free, next_str, d->source);
+  }
+  if (!report.dungeon_entrance.reserved_ids.empty()) {
+    std::vector<std::string> hex_ids;
+    hex_ids.reserve(report.dungeon_entrance.reserved_ids.size());
+    for (int id : report.dungeon_entrance.reserved_ids) {
+      hex_ids.push_back(FormatAnySlotHex("dungeon-entrance", id));
+    }
+    os << absl::StrFormat("\nReserved dungeon-entrance: %s (%s)\n",
+                          absl::StrJoin(hex_ids, ", "),
+                          report.dungeon_entrance.reserved_reason);
+  }
+  for (const auto& conflict : report.dungeon_entrance.conflicts) {
+    os << absl::StrFormat("CONFLICT dungeon-entrance %s [%s]: %s\n",
+                          conflict.hex, conflict.kind, conflict.detail);
+  }
+  for (const auto& warning : report.asm_scan.warnings) {
+    os << absl::StrFormat("ASM warning: %s\n", warning);
   }
   return os.str();
 }
@@ -261,8 +1162,86 @@ std::string OracleAllocSlotRegion(OracleAllocKind kind, int slot_id,
   return "base";
 }
 
+absl::StatusOr<OracleAllocAsmScanResult> ScanOracleAsmEntrances(
+    const std::string& asm_root, const std::string& discovery) {
+  if (asm_root.empty()) {
+    return absl::InvalidArgumentError("--asm-root must not be empty");
+  }
+  std::error_code ec;
+  if (!fs::is_directory(asm_root, ec) || ec) {
+    return absl::NotFoundError(
+        absl::StrFormat("--asm-root is not a directory: %s", asm_root));
+  }
+
+  OracleAllocAsmScanResult result;
+  result.scanned = true;
+  result.asm_root = asm_root;
+  result.discovery = discovery;
+
+  std::vector<fs::path> asm_files;
+  fs::recursive_directory_iterator it(
+      asm_root, fs::directory_options::skip_permission_denied, ec);
+  for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+    const std::string name = it->path().filename().string();
+    std::error_code type_ec;
+    if (!name.empty() && name[0] == '.') {
+      if (it->is_directory(type_ec)) {
+        it.disable_recursion_pending();
+      }
+      continue;
+    }
+    if (it->is_directory(type_ec)) {
+      continue;
+    }
+    const std::string ext =
+        absl::AsciiStrToLower(it->path().extension().string());
+    if (ext != ".asm") {
+      continue;
+    }
+    asm_files.push_back(it->path());
+  }
+  if (ec) {
+    return absl::InternalError(
+        absl::StrFormat("Walking --asm-root '%s': %s", asm_root, ec.message()));
+  }
+
+  std::sort(asm_files.begin(), asm_files.end());
+  const fs::path root_path(asm_root);
+  std::set<std::string> dedup_keys;
+  for (const fs::path& file : asm_files) {
+    std::error_code rel_ec;
+    fs::path rel = fs::relative(file, root_path, rel_ec);
+    const std::string rel_str = (rel_ec || rel.empty())
+                                    ? file.filename().string()
+                                    : rel.generic_string();
+    std::ifstream in(file);
+    if (!in.is_open()) {
+      result.warnings.push_back(
+          absl::StrFormat("Unreadable ASM file: %s", rel_str));
+      continue;
+    }
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    if (in.bad()) {
+      result.warnings.push_back(
+          absl::StrFormat("Unreadable ASM file: %s", rel_str));
+      continue;
+    }
+    ++result.files_scanned;
+    const std::string content = buffer.str();
+    if (!ContainsOrgKeywordCaseInsensitive(content)) {
+      continue;
+    }
+    ParseOracleAsmFile(content, rel_str, &result, &dedup_keys);
+  }
+  return result;
+}
+
 absl::StatusOr<OracleAllocStatusReport> InspectOracleAllocStatusImpl(
-    Rom* rom, const core::HackManifest* manifest, bool include_room_census) {
+    Rom* rom, const core::HackManifest* manifest, bool include_room_census,
+    const std::optional<std::string>& explicit_asm_root = std::nullopt,
+    const std::optional<std::string>& project_code_folder = std::nullopt,
+    const project::YazeProject* project_context = nullptr) {
   if (rom == nullptr || !rom->is_loaded()) {
     return absl::InvalidArgumentError("ROM not loaded");
   }
@@ -288,6 +1267,9 @@ absl::StatusOr<OracleAllocStatusReport> InspectOracleAllocStatusImpl(
       zelda3::ActiveRegularEntranceCount(entrance_layout);
   report.entrance_layout_kind = EntranceLayoutKindName(entrance_layout.kind);
   report.holes_merged_with_entrances = ow_layout.holes_merged_with_entrances;
+  ASSIGN_OR_RETURN(report.asm_scan, ResolveAndScanAsmEntrances(
+                                        *rom, explicit_asm_root,
+                                        project_code_folder, project_context));
 
   if (oosx.has_value()) {
     report.oosx_present = true;
@@ -466,9 +1448,11 @@ absl::StatusOr<OracleAllocStatusReport> InspectOracleAllocStatusImpl(
     const int expanded_start =
         std::min(zelda3::kNumRegularDungeonEntrances, d.capacity);
     std::vector<bool> slot_free(d.capacity, false);
+    std::vector<uint16_t> rom_rooms(d.capacity, 0);
     for (int id = 0; id < d.capacity; ++id) {
       const uint16_t room_word = ReadLe16(
           rom_data, entrance_layout.address(zelda3::EntranceField::kRoom, id));
+      rom_rooms[id] = room_word;
       const uint16_t y_scroll = ReadLe16(
           rom_data,
           entrance_layout.address(zelda3::EntranceField::kYScroll, id));
@@ -513,6 +1497,110 @@ absl::StatusOr<OracleAllocStatusReport> InspectOracleAllocStatusImpl(
         if (dungeon_id != 0xFF && (dungeon_id & 1) == 0) {
           active_dungeon_ids.insert(dungeon_id);
         }
+      }
+    }
+    if (report.asm_scan.scanned && !report.asm_scan.entrances.empty()) {
+      std::set<int> asm_reserved_ids;
+      std::set<std::string> reserved_files;
+      for (const auto& [id, items] : report.asm_scan.entrances) {
+        bool any_active = false;
+        bool all_pre_oosx = true;
+        bool all_conditional = true;
+        const OracleAsmEntranceEvidence* primary = nullptr;
+        const OracleAsmEntranceEvidence* uncond_room = nullptr;
+        std::vector<std::string> sources;
+        std::set<std::string> seen_sources;
+        auto push_source = [&](const OracleAsmEntranceEvidence& ev) {
+          const std::string src =
+              absl::StrFormat("%s:%d", ev.source_file, ev.line);
+          if (seen_sources.insert(src).second && sources.size() < 8) {
+            sources.push_back(src);
+          }
+        };
+        for (const auto& ev : items) {
+          const bool ev_active = !(ev.pre_oosx_only && report.oosx_present);
+          if (ev_active) {
+            any_active = true;
+          }
+          all_pre_oosx = all_pre_oosx && ev.pre_oosx_only;
+          all_conditional = all_conditional && ev.conditional;
+          if (ev_active && ev.room_id.has_value()) {
+            if (!ev.conditional && uncond_room == nullptr) {
+              uncond_room = &ev;
+            }
+            if (primary == nullptr || !primary->room_id.has_value()) {
+              primary = &ev;
+            }
+          } else if (ev_active && primary == nullptr) {
+            primary = &ev;
+          }
+        }
+        if (primary == nullptr) {
+          primary = &items.front();
+        }
+        push_source(*primary);
+        for (const auto& ev : items) {
+          if (ev.room_id.has_value() || ev.kind == "ow-entrance-id") {
+            push_source(ev);
+          }
+        }
+        for (const auto& ev : items) {
+          push_source(ev);
+        }
+
+        OracleAllocAsmAssignedEntrance entry;
+        entry.id = id;
+        entry.hex = FormatSlotHex(OracleAllocKind::kDungeonEntrance, id);
+        entry.active = any_active;
+        entry.rom_state = (id >= 0 && id < d.capacity)
+                              ? (slot_free[id] ? "free" : "used")
+                              : "out-of-range";
+        if (uncond_room != nullptr) {
+          entry.room_id = uncond_room->room_id;
+        } else if (primary->room_id.has_value()) {
+          entry.room_id = primary->room_id;
+        }
+        entry.pre_oosx_only = all_pre_oosx;
+        entry.conditional = all_conditional;
+        entry.sources = std::move(sources);
+        entry.detail = primary->detail;
+        d.asm_assigned.push_back(std::move(entry));
+
+        if (!any_active || id < 0 || id >= d.capacity) {
+          continue;
+        }
+        const std::string primary_src =
+            absl::StrFormat("%s:%d", primary->source_file, primary->line);
+        const std::string ent_hex =
+            FormatSlotHex(OracleAllocKind::kDungeonEntrance, id);
+        if (slot_free[id]) {
+          slot_free[id] = false;
+          asm_reserved_ids.insert(id);
+          reserved_files.insert(primary->source_file);
+          d.conflicts.push_back(
+              {id, ent_hex, "rom-free-asm-assigned",
+               absl::StrFormat("ROM slot is free, but ASM assigns %s (%s)",
+                               primary->detail, primary_src),
+               primary_src});
+        } else if (uncond_room != nullptr &&
+                   *uncond_room->room_id != rom_rooms[id]) {
+          const std::string mismatch_src = absl::StrFormat(
+              "%s:%d", uncond_room->source_file, uncond_room->line);
+          d.conflicts.push_back(
+              {id, ent_hex, "rom-room-mismatch",
+               absl::StrFormat(
+                   "ROM room is $%04X, but ASM unconditionally assigns $%04X "
+                   "(%s)",
+                   rom_rooms[id], *uncond_room->room_id, mismatch_src),
+               mismatch_src});
+        }
+      }
+      if (!asm_reserved_ids.empty()) {
+        d.reserved_ids.assign(asm_reserved_ids.begin(), asm_reserved_ids.end());
+        d.reserved_reason =
+            absl::StrFormat("ASM-assigned dungeon entrances (%s)",
+                            absl::StrJoin(reserved_files, ", "));
+        d.source += " + ASM";
       }
     }
     for (int id = expanded_start; id < d.capacity; ++id) {
@@ -586,85 +1674,29 @@ absl::StatusOr<OracleAllocStatusReport> InspectOracleAllocStatusImpl(
 }
 
 absl::StatusOr<OracleAllocStatusReport> InspectOracleAllocStatus(
-    Rom* rom, const core::HackManifest* manifest) {
+    Rom* rom, const core::HackManifest* manifest,
+    const std::optional<std::string>& asm_root,
+    const project::YazeProject* project_context) {
   return InspectOracleAllocStatusImpl(rom, manifest,
-                                      /*include_room_census=*/true);
+                                      /*include_room_census=*/true, asm_root,
+                                      std::nullopt, project_context);
 }
 
 absl::StatusOr<OracleAllocNextResult> AllocateNextOracleSlots(
     Rom* rom, OracleAllocKind kind, int count, bool include_reclaimable,
-    const core::HackManifest* manifest) {
+    const core::HackManifest* manifest,
+    const std::optional<std::string>& asm_root,
+    const project::YazeProject* project_context) {
   if (count <= 0) {
     return absl::InvalidArgumentError("--count must be >= 1");
   }
-  ASSIGN_OR_RETURN(const auto report, InspectOracleAllocStatusImpl(
-                                          rom, manifest,
-                                          /*include_room_census=*/
-                                          kind == OracleAllocKind::kRoom));
-
-  const OracleAllocDomainStatus* domain = nullptr;
-  switch (kind) {
-    case OracleAllocKind::kRoom:
-      domain = &report.room;
-      break;
-    case OracleAllocKind::kDungeonEntrance:
-      domain = &report.dungeon_entrance;
-      break;
-    case OracleAllocKind::kOwEntrance:
-      domain = &report.ow_entrance;
-      break;
-    case OracleAllocKind::kExit:
-      domain = &report.exit;
-      break;
-    case OracleAllocKind::kHole:
-      domain = &report.hole;
-      break;
-    case OracleAllocKind::kChest:
-      domain = &report.chest;
-      break;
-  }
-
-  if (domain->blocked) {
-    return absl::FailedPreconditionError(domain->blocked_reason);
-  }
-
-  OracleAllocNextResult result;
-  result.kind = kind;
-  result.kind_name = domain->kind;
-  result.source = domain->source;
-  result.capacity = domain->capacity;
-  result.used = domain->used;
-  result.free = domain->free;
-  result.requested = count;
-
-  for (int id : domain->free_ids) {
-    if (static_cast<int>(result.allocated.size()) >= count) {
-      break;
-    }
-    result.allocated.push_back({id, FormatSlotHex(kind, id),
-                                OracleAllocSlotRegion(kind, id, report),
-                                false});
-  }
-  if (kind == OracleAllocKind::kRoom && include_reclaimable) {
-    for (int id : domain->reclaimable_ids) {
-      if (static_cast<int>(result.allocated.size()) >= count) {
-        break;
-      }
-      result.allocated.push_back({id, FormatSlotHex(kind, id),
-                                  OracleAllocSlotRegion(kind, id, report),
-                                  true});
-    }
-  }
-
-  if (static_cast<int>(result.allocated.size()) < count) {
-    return absl::ResourceExhaustedError(absl::StrFormat(
-        "Insufficient free slots for kind '%s': requested %d, available %d "
-        "(used %d / capacity %d)",
-        domain->kind, count, static_cast<int>(result.allocated.size()),
-        domain->used, domain->capacity));
-  }
-
-  return result;
+  ASSIGN_OR_RETURN(
+      const auto report,
+      InspectOracleAllocStatusImpl(rom, manifest,
+                                   /*include_room_census=*/
+                                   kind == OracleAllocKind::kRoom, asm_root,
+                                   std::nullopt, project_context));
+  return AllocateNextFromReport(report, kind, count, include_reclaimable);
 }
 
 resources::CommandHandler::Descriptor
@@ -678,6 +1710,10 @@ OracleAllocStatusCommandHandler::Describe() const {
       "and dungeon IDs.";
   desc.entries = {
       {"--project", "Optional project path or folder for dungeon room owners",
+       ""},
+      {"--asm-root",
+       "Optional ASM/code root to scan for ASM-assigned dungeon entrances "
+       "(auto-discovered from --project or ROM ancestors when omitted)",
        ""},
       {"--format", "Output format: json (default) or text", ""},
       {"--json", "Emit structured JSON output", ""},
@@ -701,13 +1737,22 @@ absl::Status OracleAllocStatusCommandHandler::Execute(
     resources::OutputFormatter& formatter) {
   core::HackManifest manifest;
   const core::HackManifest* manifest_ptr = nullptr;
+  std::optional<std::string> project_code_folder;
   if (auto project_arg = parser.GetString("project"); project_arg.has_value()) {
-    RETURN_IF_ERROR(LoadAllocProjectData(*project_arg, &manifest));
+    std::string code_folder;
+    RETURN_IF_ERROR(
+        LoadAllocProjectData(*project_arg, &manifest, &code_folder));
     manifest_ptr = &manifest;
+    if (!code_folder.empty()) {
+      project_code_folder = std::move(code_folder);
+    }
   }
+  const auto asm_root = parser.GetString("asm-root");
 
   ASSIGN_OR_RETURN(const auto report,
-                   InspectOracleAllocStatus(rom, manifest_ptr));
+                   InspectOracleAllocStatusImpl(
+                       rom, manifest_ptr, /*include_room_census=*/true,
+                       asm_root, project_code_folder, project_));
 
   if (formatter.IsText()) {
     formatter.AddRawText(FormatAllocStatusText(report));
@@ -728,6 +1773,14 @@ absl::Status OracleAllocStatusCommandHandler::Execute(
   layout_json["chests_pc"] = absl::StrFormat("0x%06X", report.chests_pc);
   layout_json["holes_merged_with_entrances"] =
       report.holes_merged_with_entrances;
+  if (report.asm_scan.scanned) {
+    layout_json["asm_root"] = report.asm_scan.asm_root;
+    layout_json["asm_discovery"] = report.asm_scan.discovery;
+    layout_json["asm_files_scanned"] = report.asm_scan.files_scanned;
+  }
+  if (!report.asm_scan.warnings.empty()) {
+    layout_json["asm_warnings"] = report.asm_scan.warnings;
+  }
   formatter.AddRawJsonField("layout", layout_json.dump());
 
   nlohmann::ordered_json slots_json;
@@ -759,6 +1812,10 @@ resources::CommandHandler::Descriptor OracleAllocNextCommandHandler::Describe()
        "completely free rooms remain",
        ""},
       {"--project", "Optional project path or folder for dungeon room owners",
+       ""},
+      {"--asm-root",
+       "Optional ASM/code root to scan for ASM-assigned dungeon entrances "
+       "(auto-discovered from --project or ROM ancestors when omitted)",
        ""},
       {"--format", "Output format: json (default) or text", ""},
       {"--json", "Emit structured JSON output", ""},
@@ -800,14 +1857,27 @@ absl::Status OracleAllocNextCommandHandler::Execute(
 
   core::HackManifest manifest;
   const core::HackManifest* manifest_ptr = nullptr;
+  std::optional<std::string> project_code_folder;
   if (auto project_arg = parser.GetString("project"); project_arg.has_value()) {
-    RETURN_IF_ERROR(LoadAllocProjectData(*project_arg, &manifest));
+    std::string code_folder;
+    RETURN_IF_ERROR(
+        LoadAllocProjectData(*project_arg, &manifest, &code_folder));
     manifest_ptr = &manifest;
+    if (!code_folder.empty()) {
+      project_code_folder = std::move(code_folder);
+    }
   }
+  const auto asm_root = parser.GetString("asm-root");
 
-  ASSIGN_OR_RETURN(const auto alloc,
-                   AllocateNextOracleSlots(rom, kind, count,
-                                           include_reclaimable, manifest_ptr));
+  ASSIGN_OR_RETURN(
+      const auto report,
+      InspectOracleAllocStatusImpl(rom, manifest_ptr,
+                                   /*include_room_census=*/
+                                   kind == OracleAllocKind::kRoom, asm_root,
+                                   project_code_folder, project_));
+  ASSIGN_OR_RETURN(
+      const auto alloc,
+      AllocateNextFromReport(report, kind, count, include_reclaimable));
 
   if (formatter.IsText()) {
     std::ostringstream os;
