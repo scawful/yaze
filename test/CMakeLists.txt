@@ -542,6 +542,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/castle_guard_preview_test.cc
     unit/editor/castle_guard_build_test.cc
     unit/editor/d4_water_preview_test.cc
+    unit/editor/oracle_mechanic_previews_test.cc
     unit/editor/dungeon_room_edit_test.cc
     unit/editor/dungeon_selection_edit_test.cc
     unit/editor/dungeon_connection_edit_test.cc
