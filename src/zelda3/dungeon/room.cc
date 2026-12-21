@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -3451,6 +3452,157 @@ absl::StatusOr<Room::StagedRanges> Room::StageRoomHeaderSave(
     std::vector<uint8_t>& image) const {
   ASSIGN_OR_RETURN(const StreamSavePlan plan, PlanRoomHeaderSave());
   return StageStreamSavePlan(plan, image);
+}
+
+absl::StatusOr<std::vector<std::pair<uint32_t, uint32_t>>>
+ExchangeRoomObjectSlots(Rom* rom,
+                        const std::vector<RoomObjectSlotRequest>& requests,
+                        const DungeonStreamLayout* layout) {
+  struct Slot {
+    int room_id = 0;
+    size_t need = 0;
+    size_t capacity = 0;
+    uint32_t address = 0;
+    uint32_t door_offset = 0;
+    bool movable = false;
+    bool overflows() const { return movable && need > capacity; }
+  };
+  std::vector<std::pair<uint32_t, uint32_t>> ranges;
+  if (rom == nullptr)
+    return absl::InvalidArgumentError("ROM pointer is null");
+  if (requests.size() < 2)
+    return ranges;
+
+  const auto baseline = rom->vector();
+  std::vector<Slot> slots;
+  for (const auto& request : requests) {
+    Slot slot{.room_id = request.room_id, .need = request.bytes};
+    if (request.room_id >= 0 && request.room_id < kMaxOosrV1DungeonRooms) {
+      const auto info = GetObjectStreamInfo(baseline, request.room_id);
+      if (info.ok() && !info->shared && info->capacity() > 2) {
+        slot.address = info->address;
+        slot.capacity = info->capacity();
+        slot.movable = true;
+      }
+    }
+    slots.push_back(slot);
+  }
+  if (std::none_of(slots.begin(), slots.end(),
+                   [](const Slot& slot) { return slot.overflows(); }))
+    return ranges;
+
+  for (auto& slot : slots) {
+    if (!slot.movable)
+      continue;
+    slot.movable = false;
+    const auto source = ReadDungeonObjectStream(*rom, slot.room_id);
+    if (!source.ok() || source->data_pc != slot.address ||
+        source->door_pointer_snes == 0)
+      continue;
+    const auto offset = DungeonObjectDoorListOffset(source->encoded_stream);
+    if (!offset.ok())
+      continue;
+    // A separate door list stays with its room. One pointing just before its
+    // own list is a known stale pointer, corrected by the save that follows.
+    const uint32_t doors = SnesToPc(source->door_pointer_snes);
+    if (doors != slot.address + *offset && doors + 2 != slot.address + *offset)
+      continue;
+    slot.door_offset = *offset;
+    slot.movable = true;
+  }
+
+  const auto fits = [&](const Slot& room,
+                        const Slot& slot) -> absl::StatusOr<bool> {
+    if (!room.movable || !slot.movable || room.need > slot.capacity)
+      return false;
+    if (!layout)
+      return true;
+    ASSIGN_OR_RETURN(const bool blocked,
+                     DungeonStreamRequiresCopyOnWrite(
+                         *rom, slot.room_id, DungeonStreamKind::kObject,
+                         *layout, room.need));
+    return !blocked;
+  };
+
+  // owner[slot] is the request that will use that slot. Each pass finds the
+  // shortest cycle that gives one overflowing room a slot and still fits every
+  // room it displaces, so a chain of swaps resolves as well as a single pair.
+  std::vector<size_t> owner(slots.size());
+  std::iota(owner.begin(), owner.end(), size_t{0});
+  for (size_t start = 0; start < slots.size(); ++start) {
+    if (!slots[owner[start]].movable ||
+        slots[owner[start]].need <= slots[start].capacity)
+      continue;
+    constexpr size_t kUnseen = std::numeric_limits<size_t>::max();
+    std::vector<size_t> previous(slots.size(), kUnseen);
+    std::vector<size_t> queue{start};
+    std::optional<size_t> last;
+    for (size_t head = 0; head < queue.size() && !last; ++head) {
+      const size_t from = queue[head];
+      for (size_t to = 0; to < slots.size(); ++to) {
+        if (to == from || (to != start && previous[to] != kUnseen))
+          continue;
+        ASSIGN_OR_RETURN(const bool ok, fits(slots[owner[from]], slots[to]));
+        if (!ok)
+          continue;
+        if (to == start) {
+          last = from;
+          break;
+        }
+        previous[to] = from;
+        queue.push_back(to);
+      }
+    }
+    if (!last)
+      continue;
+    const size_t displaced = owner[*last];
+    for (size_t at = *last; at != start; at = previous[at])
+      owner[at] = owner[previous[at]];
+    owner[start] = displaced;
+  }
+
+  int table_pc = 0;
+  RETURN_IF_ERROR(GetObjectPointerTablePc(baseline, &table_pc));
+  std::vector<std::pair<uint32_t, std::vector<uint8_t>>> writes;
+  for (size_t i = 0; i < slots.size(); ++i) {
+    if (owner[i] == i)
+      continue;
+    const Slot& slot = slots[i];
+    const Slot& room = slots[owner[i]];
+    const auto pointer = [&](uint32_t entry_pc, uint32_t destination) {
+      // Keep the room's own slow or fast bank mirror.
+      const uint32_t snes =
+          PcToSnes(destination) | ((baseline[entry_pc + 2] & 0x80u) << 16);
+      writes.emplace_back(
+          entry_pc, std::vector<uint8_t>{static_cast<uint8_t>(snes),
+                                         static_cast<uint8_t>(snes >> 8),
+                                         static_cast<uint8_t>(snes >> 16)});
+    };
+    pointer(table_pc + room.room_id * 3, slot.address);
+    pointer(kDoorPointers + room.room_id * 3, slot.address + slot.door_offset);
+    // Floors and layout belong to the room. The header save that may follow
+    // only changes the fields that were edited.
+    std::vector<uint8_t> header(baseline.begin() + room.address,
+                                baseline.begin() + room.address + 2);
+    RETURN_IF_ERROR(CheckDungeonObjectWriteDoors(*rom, slot.room_id,
+                                                 slot.address, header, true));
+    writes.emplace_back(slot.address, std::move(header));
+  }
+  for (const auto& [address, bytes] : writes)
+    ranges.emplace_back(address, address + bytes.size());
+  if (writes.empty())
+    return ranges;
+  if (rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
+    auto candidate = baseline;
+    for (const auto& [address, bytes] : writes)
+      std::copy(bytes.begin(), bytes.end(), candidate.begin() + address);
+    RETURN_IF_ERROR(rom->CommitNativeNonOverworldImage(
+        baseline, std::move(candidate), ranges));
+  } else {
+    for (const auto& [address, bytes] : writes)
+      RETURN_IF_ERROR(rom->WriteVector(address, bytes));
+  }
+  return ranges;
 }
 
 absl::StatusOr<Room::StreamSavePlan> Room::PlanObjectSave(

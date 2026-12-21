@@ -691,6 +691,9 @@ class DungeonEditorV2 : public Editor {
   void RemoveViewerFromLru(int room_id);
 
   absl::Status SaveRoomData(int room_id);
+  // Before every pending room is saved, let changed rooms trade object slots
+  // when one has outgrown its own. PlanPendingRoomStreamRanges simulates it.
+  absl::Status ExchangePendingObjectSlots();
   absl::Status SaveRoomImpl(int room_id, bool room_data_only);
   // Fixed 14-byte room headers have no copy-on-write allocator. Refuse an
   // in-place header write that would also change another room's header.

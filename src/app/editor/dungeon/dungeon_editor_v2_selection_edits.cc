@@ -224,40 +224,65 @@ DungeonEditorV2::PlanPendingRoomStreamRanges(
   const auto append = [&](const auto& ranges) {
     writes.insert(writes.end(), ranges.begin(), ranges.end());
   };
-  // Save visits loaded rooms in ascending order. Simulate every pending stream
-  // in that same order so object/header and sprite relocations share the actual
-  // remaining space. Detached authored state never loads graphics or touches Undo.
+  // Save lets changed rooms trade object slots, then visits loaded rooms in
+  // ascending order. Simulate every pending stream the same way so object,
+  // header and sprite relocations share the actual remaining space. Detached
+  // authored state never loads graphics or touches Undo.
   Rom scratch(*rom_);
+  const auto pending = [&](int id, const zelda3::Room& source) {
+    auto dirty = source.CaptureSaveDirtySnapshot();
+    const auto candidate = std::find_if(
+        candidates.begin(), candidates.end(),
+        [id](const auto& edit) { return edit.room_id == id && edit.domains; });
+    if (candidate != candidates.end()) {
+      dirty.object_stream |=
+          (candidate->domains & (kSelectionObjects | kSelectionDoors)) != 0;
+      dirty.sprites |= (candidate->domains & kSelectionSprites) != 0;
+    }
+    return std::pair{dirty, candidate};
+  };
+  const auto stage = [&](const zelda3::Room& source, const auto& candidate,
+                         zelda3::Room& staged) {
+    staged.RestoreMetadataSnapshot(source.CaptureMetadataSnapshot());
+    ApplyDungeonSelectionEditState(
+        staged, CaptureDungeonSelectionEditState(source), streams);
+    if (candidate != candidates.end())
+      ApplyDungeonSelectionEditState(staged, candidate->after,
+                                     candidate->domains);
+  };
+  const auto* objects = object_layout ? &*object_layout : nullptr;
+  const auto* sprites = sprite_layout ? &*sprite_layout : nullptr;
+  int changed_objects = 0;
+  rooms_.ForEachLoaded([&](int id, const zelda3::Room& source) {
+    changed_objects += pending(id, source).first.object_stream;
+  });
+  if (objects_enabled && changed_objects > 1) {
+    std::vector<zelda3::RoomObjectSlotRequest> requests;
+    rooms_.ForEachLoaded([&](int id, const zelda3::Room& source) {
+      const auto [dirty, candidate] = pending(id, source);
+      if (!dirty.object_stream)
+        return;
+      zelda3::Room staged(id, &scratch);
+      stage(source, candidate, staged);
+      requests.push_back({id, staged.EncodeObjects().size() + 2});
+    });
+    ASSIGN_OR_RETURN(const auto ranges, zelda3::ExchangeRoomObjectSlots(
+                                            &scratch, requests, objects));
+    append(ranges);
+  }
   absl::Status status;
   rooms_.ForEachLoaded([&](int id, const zelda3::Room& source) {
     if (!status.ok())
       return;
     const auto check_room = [&]() -> absl::Status {
-      auto dirty = source.CaptureSaveDirtySnapshot();
-      const auto candidate = std::find_if(
-          candidates.begin(), candidates.end(), [id](const auto& edit) {
-            return edit.room_id == id && edit.domains;
-          });
-      const bool has_candidate = candidate != candidates.end();
-      if (has_candidate) {
-        dirty.object_stream |=
-            (candidate->domains & (kSelectionObjects | kSelectionDoors)) != 0;
-        dirty.sprites |= (candidate->domains & kSelectionSprites) != 0;
-      }
+      const auto [dirty, candidate] = pending(id, source);
       if (!(objects_enabled &&
             (dirty.object_stream || dirty.object_stream_header)) &&
           !(sprites_enabled && dirty.sprites))
         return absl::OkStatus();
       zelda3::Room staged(id, &scratch);
-      staged.RestoreMetadataSnapshot(source.CaptureMetadataSnapshot());
-      ApplyDungeonSelectionEditState(
-          staged, CaptureDungeonSelectionEditState(source), streams);
-      if (has_candidate)
-        ApplyDungeonSelectionEditState(staged, candidate->after,
-                                       candidate->domains);
+      stage(source, candidate, staged);
       staged.RestoreSaveDirtySnapshot(dirty);
-      const auto* objects = object_layout ? &*object_layout : nullptr;
-      const auto* sprites = sprite_layout ? &*sprite_layout : nullptr;
       if (objects_enabled && dirty.object_stream) {
         ASSIGN_OR_RETURN(auto ranges, staged.GetObjectSaveWriteRanges(objects));
         append(ranges);

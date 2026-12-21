@@ -377,6 +377,7 @@ absl::Status DungeonEditorV2::PreflightRoomTransfer(
     });
     if (pending.size() < 2)
       return absl::FailedPreconditionError("Both rooms must remain loaded.");
+    RETURN_IF_ERROR(shadow->ExchangePendingObjectSlots());
     for (size_t i = 0; i + 1 < pending.size(); ++i) {
       RETURN_IF_ERROR(shadow->SaveRoomData(pending[i]));
     }
