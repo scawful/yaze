@@ -39,6 +39,11 @@ struct ProposalInboxView: View {
   @State private var isLoading = false
   @State private var errorMessage = ""
   @State private var offlineBannerMessage = ""
+  @State private var showTriageDeck = false
+
+  private var uniqueAuthors: [String] {
+    Array(Set(displayProposals.map(\.author).filter { !$0.isEmpty })).sorted()
+  }
 
   private var displayProposals: [ProposalSummary] {
     let source = proposals.isEmpty ? apiClient.cachedProposals : proposals
@@ -562,6 +567,7 @@ struct ProposalInboxView: View {
       async let boardTask = fetchBoardProposalsIfAvailable()
       let (response, boardMap) = try await (queueTask, boardTask)
       await MainActor.run {
+        boardEntriesById = boardMap
         apiClient.cacheProposals(response.proposals)
         proposals = apiClient.cachedProposals
         waitingCount = displayProposals.filter(\.state.isWaiting).count

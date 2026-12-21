@@ -66,7 +66,7 @@ struct ProposalDetailView: View {
   private var trustCue: ProposalTrustCue {
     ProposalTrustCue.evaluate(
       summary: summary,
-      previews: previews,
+      previews: effectivePreviews,
       pendingOfflineCount: pendingOfflineActions.count
     )
   }
@@ -292,17 +292,17 @@ struct ProposalDetailView: View {
     VStack(alignment: .leading, spacing: 10) {
       ViewThatFits(in: .horizontal) {
         HStack {
-          Text("Previews (\(previews.count))")
+          Text("Previews (\(effectivePreviews.count))")
             .font(.headline.monospacedDigit())
           Spacer()
-          if previews.count >= 2 {
+          if effectivePreviews.count >= 2 {
             previewModePicker
           }
         }
         VStack(alignment: .leading, spacing: 6) {
-          Text("Previews (\(previews.count))")
+          Text("Previews (\(effectivePreviews.count))")
             .font(.headline.monospacedDigit())
-          if previews.count >= 2 {
+          if effectivePreviews.count >= 2 {
             previewModePicker
           }
         }
@@ -410,7 +410,7 @@ struct ProposalDetailView: View {
             .tag(ref.index)
           }
         }
-        .tabViewStyle(.page(indexDisplayMode: previews.count > 1 ? .automatic : .never))
+        .tabViewStyle(.page(indexDisplayMode: effectivePreviews.count > 1 ? .automatic : .never))
         .frame(height: pagerHeight)
       }
     }
@@ -427,6 +427,102 @@ struct ProposalDetailView: View {
     .onChange(of: previewMode) { _, _ in
       CompanionHaptics.selectionTick()
     }
+  }
+
+  private func variantsSection(_ variants: [BoardProposalVariant]) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Variant")
+        .font(.headline)
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(variants) { variant in
+            let isSelected = selectedVariantId == variant.id
+            Button {
+              selectedVariantId = isSelected ? "" : variant.id
+            } label: {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(variant.label)
+                  .font(.caption.weight(.semibold))
+                if !variant.caption.isEmpty {
+                  Text(variant.caption)
+                    .font(.caption2)
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
+                    .lineLimit(1)
+                }
+              }
+              .padding(.horizontal, 10)
+              .padding(.vertical, 6)
+              .background(isSelected ? Color.accentColor : Color(.secondarySystemGroupedBackground))
+              .foregroundStyle(isSelected ? Color.white : Color.primary)
+              .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+          }
+        }
+      }
+    }
+  }
+
+  private func storyBeatSection(_ beat: BoardProposalStoryBeat) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        Text("SNES Story Beat")
+          .font(.headline)
+        Spacer()
+        if !beat.speaker.isEmpty {
+          Text(beat.speaker)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+        }
+        if !beat.messageId.isEmpty {
+          Text("Msg \(beat.messageId)")
+            .font(.caption2.monospaced())
+            .foregroundStyle(.secondary)
+        }
+        if !beat.room.isEmpty {
+          Text(beat.room)
+            .font(.caption2.monospaced())
+            .foregroundStyle(.secondary)
+        }
+      }
+
+      Text("123456789012345678901 · 21-char SNES guide")
+        .font(.caption2.monospaced())
+        .foregroundStyle(.secondary)
+
+      ForEach(0..<3, id: \.self) { idx in
+        HStack(spacing: 8) {
+          TextField("Line \(idx + 1)", text: Binding(
+            get: { storyLines.indices.contains(idx) ? storyLines[idx] : "" },
+            set: { newValue in
+              while storyLines.count <= idx { storyLines.append("") }
+              storyLines[idx] = String(newValue.prefix(28))
+            }
+          ))
+          .font(.callout.monospaced())
+          .textFieldStyle(.roundedBorder)
+
+          let count = storyLines.indices.contains(idx) ? storyLines[idx].count : 0
+          Text("\(count)/21")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(count > 21 ? .red : .secondary)
+            .frame(width: 40, alignment: .trailing)
+        }
+      }
+
+      Button {
+        Task { await saveStoryBeat() }
+      } label: {
+        Label("Save Story Beat (Canon Approval)", systemImage: "text.bubble.fill")
+          .frame(maxWidth: .infinity)
+      }
+      .buttonStyle(.bordered)
+      .tint(.blue)
+      .disabled(isSubmitting || !apiClient.isConnected || apiClient.health?.boardProxy != true)
+    }
+    .padding(12)
+    .background(Color(.secondarySystemGroupedBackground))
+    .clipShape(RoundedRectangle(cornerRadius: 12))
   }
 
   private var actionButtonsSection: some View {
@@ -755,6 +851,51 @@ struct ProposalDetailView: View {
     let variantArg = selectedVariantId.isEmpty ? nil : selectedVariantId
 
     do {
+      if apiClient.isConnected && apiClient.health?.boardProxy == true && draftShapes.isEmpty {
+        let effectiveComment: String
+        if decision == .needsChanges && trimmed.isEmpty && tags.isEmpty {
+          effectiveComment = "Needs changes"
+        } else {
+          effectiveComment = trimmed
+        }
+        let verdictRes = try await apiClient.submitBoardProposalVerdict(
+          id: summary.id,
+          request: BoardProposalVerdictRequest(
+            decision: decision.rawValue,
+            comment: effectiveComment,
+            tags: tags,
+            selectedVariant: variantArg
+          )
+        )
+        await MainActor.run {
+          UINotificationFeedbackGenerator().notificationOccurred(decision == .approve ? .success : .warning)
+          isSubmitting = false
+          commentText = ""
+          statusBanner = verdictRes.summary.isEmpty ? "Submitted \(decision.displayName)" : verdictRes.summary
+          if var current = detail {
+            if let nextState = ProposalQueueState(rawValue: verdictRes.state) {
+              current.state = nextState
+            }
+            if decision == .approve {
+              current.verdict = .approved
+            } else if decision == .needsChanges {
+              current.verdict = .needsChanges
+            }
+            current.commentCount += 1
+            detail = current
+            onUpdated?(current.asSummary)
+          }
+        }
+        await loadDetail()
+        return
+      }
+      let req = ProposalFeedbackRequest(
+        decision: decision,
+        author: "scawful",
+        comment: trimmed,
+        revisionSha256: summary.revisionSha256,
+        shapes: draftShapes
+      )
       let result = try await apiClient.enqueueOrSubmitProposalFeedback(
         proposal: summary,
         request: req
