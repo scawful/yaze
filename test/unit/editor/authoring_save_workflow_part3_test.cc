@@ -1486,7 +1486,13 @@ TEST_F(AuthoringSaveWorkflowTest,
   };
   frame();
   frame();
-  for (const char* id : {"field:Graphics", "field:Palette", "combo:Story"}) {
+  // Native custom-sheet-per-map projects hide the unused toolbar Graphics ID
+  // (paired with agy/ui-props-1221 OverworldSidebar::DrawQuickProperties);
+  // Palette and Story stay visible and fit within 480px.
+  EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
+                   .GetWidgetInfo("OverworldToolbar/field:Graphics")
+                   .has_value());
+  for (const char* id : {"field:Palette", "combo:Story"}) {
     const auto info = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
         std::string("OverworldToolbar/") + id);
     ASSERT_TRUE(info.has_value()) << id;
