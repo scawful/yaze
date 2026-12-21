@@ -79,6 +79,24 @@ TEST(MinishTerrainTest, OverlayDraftSharesOnlyCompletePointerPairs) {
   ASSERT_TRUE(bg.LoadOverlays(rom, defs, "").ok());
   EXPECT_EQ(bg.Canonical(14), 1);
   EXPECT_EQ(bg.Canonical(13), 7);
+  const minish::OverlayBoard board(bg, 15.f);
+  ASSERT_EQ(board.count, 2);
+  EXPECT_EQ(board.slots[0], 1);
+  EXPECT_EQ(board.slots[1], 7);
+  EXPECT_EQ(minish::OverlayLabel(bg, 1), "$91 / $9E");
+  EXPECT_EQ(minish::OverlayLabel(bg, 7), "$97 / $9D");
+  const ImVec2 pan(-77, 21);
+  for (const float zoom : {0.25f, 0.5f, 1.f, 2.f}) {
+    const auto start = board.Origin(0, pan, zoom);
+    const auto next = board.Origin(1, pan, zoom);
+    EXPECT_EQ(board.At(start, pan, zoom), 1);
+    EXPECT_EQ(board.At(ImVec2(start.x + 512 * zoom, start.y), pan, zoom), -1);
+    EXPECT_EQ(board.At(next, pan, zoom), 7);
+    EXPECT_EQ(board.At(ImVec2(next.x, next.y + 512 * zoom), pan, zoom), -1);
+  }
+  const auto fit = board.Size(board.Fit(ImVec2(330, 290)));
+  EXPECT_LE(fit.x, 330.01f);
+  EXPECT_LE(fit.y, 290.01f);
   bg.Select(bg.Canonical(13));
   bg.Paint(1, 1, {1, 1, {45}});
   bg.Finish();

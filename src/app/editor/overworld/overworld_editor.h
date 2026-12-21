@@ -1140,21 +1140,24 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   bool MinishActive() const { return minish_active_ && MinishAvailable(); }
   void EnterMinish(bool bg = false);
   bool bg_active_ = false;
-  int host_preview_ = 0;
-  int bg_host_ = -1;
-  int bg_atlas_host_ = -1;
-  gfx::Bitmap bg_host_bitmap_;
-  gfx::Bitmap bg_light_bitmap_;
-  uint64_t bg_host_serial_ = 0;
-  uint64_t bg_source_serial_ = 0;
-  int bg_atlas_source_ = -1;
-  std::optional<std::array<uint16_t, 32 * 32>> bg_light_tiles_;
-  void ChooseOverlayHost(int preferred);
+  struct OverlayAtlas {
+    gfx::Bitmap tiles;
+    int host = -1;
+    int source = -1;
+    uint64_t serial = 0;
+  };
+  std::array<OverlayAtlas, MinishTerrain::kCount> overlay_atlases_;
+  int OverlayHostFor(int slot, int preferred) const;
+  absl::Status RefreshOverlayAtlas(int slot);
+  void DrawOverlayCanvas();
   std::unique_ptr<MinishTerrain> overlays_;
   MinishTerrain* Surface() {
     return bg_active_ ? overlays_.get() : minish_.get();
   }
-  gfx::Bitmap& SurfaceAtlas() { return minish_atlas_; }
+  gfx::Bitmap& SurfaceAtlas() {
+    return bg_active_ ? overlay_atlases_[overlays_->index()].tiles
+                      : minish_atlas_;
+  }
   void LeaveMinish();
   void ResetMinish();
   void DrawMinishCanvas();
@@ -1291,9 +1294,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
       map_refresh_->UpdateBlocksetWithPendingTileChanges();
   }
   void ForceRefreshGraphics(int map_index) {
-    // A draft BG and its host share sheet and palette sources. Never let
-    // their cached composite outlive an editor graphics refresh.
-    bg_atlas_host_ = -1;
+    for (auto& atlas : overlay_atlases_)
+      if (atlas.source == map_index || atlas.host == map_index)
+        atlas.source = -1;
     if (map_refresh_ && !IsProjectTerrainMap(map_index))
       map_refresh_->ForceRefreshGraphics(map_index);
   }

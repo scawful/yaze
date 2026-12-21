@@ -3288,7 +3288,7 @@ absl::Status OverworldEditor::Undo() {
     const int before = Surface()->index();
     RETURN_IF_ERROR(Surface()->Undo());
     if (bg_active_ && before != Surface()->index())
-      ChooseOverlayHost(current_map_);
+      ++selection_revision_;
     return absl::OkStatus();
   }
   // While the Annotate tool is on, Undo steps through annotation changes.
@@ -3337,7 +3337,7 @@ absl::Status OverworldEditor::Redo() {
     const int before = Surface()->index();
     RETURN_IF_ERROR(Surface()->Redo());
     if (bg_active_ && before != Surface()->index())
-      ChooseOverlayHost(current_map_);
+      ++selection_revision_;
     return absl::OkStatus();
   }
   if (canvas_renderer_ && canvas_renderer_->annotation_tool().active())
@@ -5238,8 +5238,8 @@ void OverworldEditor::DrawOverworldMenu(const MenuHostActions& host_actions) {
     }
     if (MinishAvailable()) {
       if (overworld_.oosv_header_ptr() &&
-          ImGui::MenuItem("BG layouts", nullptr, editing_minish && bg_active_,
-                          ow_loaded)) {
+          ImGui::MenuItem("Subscreen maps", nullptr,
+                          editing_minish && bg_active_, ow_loaded)) {
         if (editing_minish && bg_active_)
           LeaveMinish();
         else
@@ -5892,7 +5892,7 @@ void OverworldEditor::ContributeStatus(StatusBar* status_bar) {
                                Surface()->map_id()));
     status_bar->SetCustomSegment("Tile16",
                                  absl::StrFormat("0x%03X", current_tile16_));
-    status_bar->SetEditorMode(bg_active_ ? "BG layout" : "Minish terrain");
+    status_bar->SetEditorMode(bg_active_ ? "Subscreen maps" : "Minish terrain");
     StatusBarSegmentOptions options;
     options.on_click = [this] {
       minish_canvas_.SetGlobalScale(1.f);

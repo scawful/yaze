@@ -361,6 +361,10 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     if (can_open_bg && can_open_bg()) {
       if (gui::ToggleButton("BG", bg) && !bg && on_open_bg)
         on_open_bg();
+      gui::WidgetIdRegistry::Instance().RegisterWidget(
+          "OverworldToolbar/world:bg", "button", ImGui::GetItemID());
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Subscreen overlay maps");
       ImGui::SameLine();
     }
     if (gui::ToggleButton("Minish", editing_minish && !bg) &&
