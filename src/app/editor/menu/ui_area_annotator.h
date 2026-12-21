@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "absl/status/statusor.h"
+#include "app/editor/menu/ui_component_browser.h"
 
 namespace yaze::editor {
 
@@ -61,6 +62,10 @@ struct UiAnnotationRecord {
   std::filesystem::path saved_json_path;
   std::filesystem::path saved_markdown_path;
   size_t session_id = 0;  // In-memory pin scope only.
+  bool preserve_only = false;
+  bool whole_panel = false;
+  std::string preserve;
+  std::string component_key;
 };
 
 /**
@@ -85,6 +90,7 @@ class UiAreaAnnotator {
   void set_show_pins(bool show_pins) { show_pins_ = show_pins; }
   bool is_viewer_open() const { return viewer_open_; }
   void SetViewerOpen(bool open) { viewer_open_ = open; }
+  void OpenComponents() { components_open_ = true; }
   bool is_popover_open() const { return popover_open_; }
 
   const std::vector<UiAnnotationRecord>& annotations() const {
@@ -132,6 +138,12 @@ class UiAreaAnnotator {
   float drag_current_y_ = 0.0f;
 
   UiAnnotationTarget pending_target_;
+  UiComponentBrowser components_;
+  bool components_open_ = false;
+  bool preserve_only_ = false;
+  bool whole_panel_ = false;
+  std::string preserve_;
+  std::string component_key_;
   std::string note_buffer_;
   std::string popover_error_;
   std::vector<UiAnnotationRecord> annotations_;

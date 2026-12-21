@@ -271,6 +271,10 @@ TEST_F(UiAreaAnnotatorTest,
   UiAnnotationRecord second = first;
   second.id = "ui_20261126T193105Z";
   second.note = "Status chip needs extra spacing.";
+  second.preserve_only = true;
+  second.whole_panel = true;
+  first.component_key = "yaze.input_hex_byte";
+  first.preserve = "Keep the palette order";
   second.target.panel_id = "status_bar";
   second.target.panel_display_name = "Status Bar";
 
@@ -280,6 +284,10 @@ TEST_F(UiAreaAnnotatorTest,
   const std::string batch =
       UiAreaAnnotator::FormatBatchAgentPrompt({first, second});
   EXPECT_NE(batch.find("2 items"), std::string::npos);
+  EXPECT_NE(batch.find("Whole panel"), std::string::npos);
+  EXPECT_NE(batch.find("Keep unchanged"), std::string::npos);
+  EXPECT_NE(batch.find("Keep the palette order"), std::string::npos);
+  EXPECT_NE(batch.find("yaze.input_hex_byte"), std::string::npos);
   EXPECT_NE(batch.find("### 1. Object Selector"), std::string::npos);
   EXPECT_NE(batch.find("### 2. Status Bar"), std::string::npos);
   EXPECT_NE(batch.find("Status chip needs extra spacing."), std::string::npos);
@@ -299,6 +307,8 @@ TEST_F(UiAreaAnnotatorTest,
   input.id = "ui_test_capture";
   input.created_utc = "2026-11-26T19:31:02Z";
   input.note = "Palette swatches overlap header.";
+  input.preserve = "Leave the \"Tile16\" grid alone.";
+  input.component_key = "yaze.input_hex_word";
   input.active_editor = "Overworld";
   input.active_category = "Overworld";
   input.detail_context = "Map 0x40";
@@ -323,6 +333,10 @@ TEST_F(UiAreaAnnotatorTest,
 #if defined(YAZE_WITH_JSON)
   const auto parsed = yaze::Json::parse(json_raw);
   EXPECT_EQ(parsed["schema"], 1);
+  EXPECT_EQ(parsed["intent"], "change");
+  EXPECT_EQ(parsed["scope"], "region");
+  EXPECT_EQ(parsed["component_key"], input.component_key);
+  EXPECT_EQ(parsed["preserve"], input.preserve);
   EXPECT_EQ(parsed["id"], "ui_test_capture");
   EXPECT_EQ(parsed["created_utc"], "2026-11-26T19:31:02Z");
   EXPECT_EQ(parsed["note"], "Palette swatches overlap header.");
@@ -343,6 +357,8 @@ TEST_F(UiAreaAnnotatorTest,
 #endif
 
   const std::string md_raw = ReadFile(first->saved_markdown_path);
+  EXPECT_NE(md_raw.find(input.component_key), std::string::npos);
+  EXPECT_NE(md_raw.find(input.preserve), std::string::npos);
   EXPECT_NE(md_raw.find("Tile16 Editor"), std::string::npos);
   EXPECT_NE(md_raw.find("Palette swatches overlap header."), std::string::npos);
   EXPECT_NE(md_raw.find(first->saved_json_path.generic_string()),
@@ -354,6 +370,42 @@ TEST_F(UiAreaAnnotatorTest,
   EXPECT_EQ(second->saved_json_path.filename(), "ui_test_capture-2.json");
   EXPECT_EQ(second->saved_markdown_path.filename(), "ui_test_capture-2.md");
   EXPECT_TRUE(fs::exists(second->saved_json_path));
+}
+
+TEST_F(UiAreaAnnotatorTest, ComponentPickerUsesNativeHexExampleAndCancels) {
+  UiComponentBrowser browser;
+  std::string key;
+  auto frame = [&](bool open = false) {
+    ImGui::NewFrame();
+    ImGui::Begin("Feedback host");
+    if (open)
+      ImGui::OpenPopup("Components##UiAreaAnnotatorPicker");
+    browser.DrawPicker(&key);
+    ImGui::End();
+    ImGui::Render();
+  };
+  frame(true);
+  frame();
+  auto* popup = ImGui::FindWindowByName("Components##UiAreaAnnotatorPicker");
+  ASSERT_NE(popup, nullptr);
+  ASSERT_FALSE(popup->DC.ChildWindows.empty());
+  auto* list = popup->DC.ChildWindows.front();
+  auto& io = ImGui::GetIO();
+  io.AddMousePosEvent(list->InnerRect.Min.x + 10, list->InnerRect.Min.y + 10);
+  frame();
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  frame();
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  frame();
+  EXPECT_EQ(key, "yaze.input_hex_byte");
+  frame(true);
+  frame();
+  io.AddKeyEvent(ImGuiKey_Escape, true);
+  frame();
+  io.AddKeyEvent(ImGuiKey_Escape, false);
+  frame();
+  EXPECT_EQ(key, "yaze.input_hex_byte");
+  EXPECT_TRUE(ImGui::GetCurrentContext()->OpenPopupStack.empty());
 }
 
 TEST_F(UiAreaAnnotatorTest,

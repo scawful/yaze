@@ -844,6 +844,16 @@ void MenuOrchestrator::BuildToolsMenu() {
 
 void MenuOrchestrator::AddToolsMenuItems() {
   AddSearchMenuItems();
+  if (editor_manager_) {
+    menu_builder_
+        .Item("UI Components", ICON_MD_DASHBOARD,
+              [this]() {
+                editor_manager_->ui_area_annotator()->OpenComponents();
+              })
+        .Item("Saved UI Feedback", ICON_MD_EDIT_NOTE, [this]() {
+          editor_manager_->ui_area_annotator()->SetViewerOpen(true);
+        });
+  }
   AddHackWorkflowMenuItems();
   menu_builder_.Separator();
 

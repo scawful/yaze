@@ -296,6 +296,18 @@ void AppendRecordMarkdown(std::string* out, const UiAnnotationRecord& record,
     absl::StrAppendFormat(out, "### UI Area Annotation: %s\n", target_label);
   }
 
+  absl::StrAppend(
+      out,
+      "- **Scope**: ", record.whole_panel ? "Whole panel" : "Selected region",
+      "\n- **Intent**: ",
+      record.preserve_only ? "Keep unchanged" : "Change only as requested",
+      "\n");
+  if (!record.preserve_only && !record.component_key.empty()) {
+    absl::StrAppend(out, "- **Component**: `", record.component_key, "`\n");
+  }
+  if (!record.preserve.empty()) {
+    absl::StrAppend(out, "- **Keep unchanged**: ", record.preserve, "\n");
+  }
   if (!record.id.empty()) {
     absl::StrAppendFormat(out, "- **ID**: `%s`\n", record.id);
   }
@@ -410,6 +422,10 @@ std::string SerializeAnnotationJson(const UiAnnotationRecord& record) {
   json["id"] = record.id;
   json["created_utc"] = record.created_utc;
   json["note"] = record.note;
+  json["intent"] = record.preserve_only ? "keep" : "change";
+  json["scope"] = record.whole_panel ? "panel" : "region";
+  json["preserve"] = record.preserve;
+  json["component_key"] = record.component_key;
   json["active_editor"] = record.active_editor;
   json["active_category"] = record.active_category;
   json["detail_context"] = record.detail_context;
@@ -447,6 +463,10 @@ std::string SerializeAnnotationJson(const UiAnnotationRecord& record) {
       "  \"id\": \"%s\",\n"
       "  \"created_utc\": \"%s\",\n"
       "  \"note\": \"%s\",\n"
+      "  \"intent\": \"%s\",\n"
+      "  \"scope\": \"%s\",\n"
+      "  \"preserve\": \"%s\",\n"
+      "  \"component_key\": \"%s\",\n"
       "  \"active_editor\": \"%s\",\n"
       "  \"active_category\": \"%s\",\n"
       "  \"detail_context\": \"%s\",\n"
@@ -468,7 +488,10 @@ std::string SerializeAnnotationJson(const UiAnnotationRecord& record) {
       "  }\n"
       "}\n",
       EscapeJsonString(record.id), EscapeJsonString(record.created_utc),
-      EscapeJsonString(record.note), EscapeJsonString(record.active_editor),
+      EscapeJsonString(record.note), record.preserve_only ? "keep" : "change",
+      record.whole_panel ? "panel" : "region",
+      EscapeJsonString(record.preserve), EscapeJsonString(record.component_key),
+      EscapeJsonString(record.active_editor),
       EscapeJsonString(record.active_category),
       EscapeJsonString(record.detail_context),
       EscapeJsonString(fs::path(record.project_path).generic_string()),
@@ -698,9 +721,15 @@ UiAnnotationTarget UiAreaAnnotator::ResolveTargetForRect(
   return target;
 }
 
+static constexpr char kReviewInstructions[] =
+    "Preserve everything outside the requested changes. Treat Keep notes as "
+    "constraints. Flag conflicting instructions before editing. Use the named "
+    "native component when given. Show the affected view before and after "
+    "in Yaze for review and identify anything unverified.\n\n";
+
 std::string UiAreaAnnotator::FormatAgentPrompt(
     const UiAnnotationRecord& record) {
-  std::string out;
+  std::string out = kReviewInstructions;
   AppendRecordMarkdown(&out, record, std::nullopt);
   return out;
 }
@@ -713,6 +742,7 @@ std::string UiAreaAnnotator::FormatBatchAgentPrompt(
   std::string out;
   absl::StrAppendFormat(&out, "## UI Area Feedback Batch (%zu %s)\n\n",
                         records.size(), records.size() == 1 ? "item" : "items");
+  absl::StrAppend(&out, kReviewInstructions);
   for (size_t i = 0; i < records.size(); ++i) {
     if (i > 0) {
       absl::StrAppend(&out, "\n---\n\n");
@@ -821,6 +851,12 @@ UiAnnotationRecord UiAreaAnnotator::BuildDraftRecord(
   record.created_utc =
       absl::FormatTime("%Y-%m-%dT%H:%M:%SZ", absl::Now(), absl::UTCTimeZone());
   record.note = note_buffer_;
+  record.preserve_only = preserve_only_;
+  record.whole_panel = whole_panel_;
+  if (!preserve_only_) {
+    record.preserve = preserve_;
+    record.component_key = component_key_;
+  }
   record.session_id = ctx.session_id;
   record.active_editor = ctx.active_editor;
   record.active_category = ctx.active_category;
@@ -841,6 +877,9 @@ void UiAreaAnnotator::FinalizeSelection(const UiRectPx& viewport_rect,
   open_popover_next_frame_ = true;
   focus_note_next_frame_ = true;
   note_buffer_.clear();
+  preserve_only_ = whole_panel_ = false;
+  preserve_.clear();
+  component_key_.clear();
   popover_error_.clear();
 }
 
@@ -853,6 +892,9 @@ void UiAreaAnnotator::DrawOverlay(const UiAnnotatorContext& ctx) {
     DrawSavedPins(ctx);
   }
 
+  if (components_open_) {
+    components_.DrawWindow(&components_open_);
+  }
   if (viewer_open_) {
     DrawSavedViewerWindow(ctx);
   }
@@ -1141,15 +1183,6 @@ void UiAreaAnnotator::DrawFeedbackPopover(const UiAnnotatorContext& ctx) {
     ImGui::TextWrapped("%s %s", ICON_MD_EDIT_NOTE, target_label.c_str());
   }
 
-  if (!pending_target_.panel_id.empty()) {
-    gui::StyleColorGuard secondary(ImGuiCol_Text, gui::GetTextSecondaryVec4());
-    ImGui::TextWrapped("Panel ID: %s", pending_target_.panel_id.c_str());
-  }
-  if (!pending_target_.window_name.empty()) {
-    gui::StyleColorGuard secondary(ImGuiCol_Text, gui::GetTextSecondaryVec4());
-    ImGui::TextWrapped("Window: %s", pending_target_.window_name.c_str());
-  }
-
   const std::string context_line = DescribeContextLine(
       ctx.active_editor, ctx.active_category, ctx.detail_context);
   if (!context_line.empty()) {
@@ -1157,31 +1190,49 @@ void UiAreaAnnotator::DrawFeedbackPopover(const UiAnnotatorContext& ctx) {
     ImGui::TextWrapped("Context: %s", context_line.c_str());
   }
 
-  {
-    gui::StyleColorGuard secondary(ImGuiCol_Text, gui::GetTextSecondaryVec4());
-    ImGui::TextWrapped(
-        "Viewport: (%.0f, %.0f, %.0fx%.0f)  Relative: (%.0f, %.0f, %.0fx%.0f)  "
-        "Scale: %.2fx",
-        pending_target_.viewport_rect.x, pending_target_.viewport_rect.y,
-        pending_target_.viewport_rect.w, pending_target_.viewport_rect.h,
-        pending_target_.window_relative_rect.x,
-        pending_target_.window_relative_rect.y,
-        pending_target_.window_relative_rect.w,
-        pending_target_.window_relative_rect.h, pending_target_.ui_scale);
-  }
-
   ImGui::Spacing();
   ImGui::Separator();
   ImGui::Spacing();
 
-  ImGui::TextUnformatted(tr("Feedback / Instructions for Agent"));
+  if (ImGui::RadioButton(tr("Change"), !preserve_only_))
+    preserve_only_ = false;
+  ImGui::SameLine();
+  if (ImGui::RadioButton(tr("Keep"), preserve_only_))
+    preserve_only_ = true;
+  if (!pending_target_.panel_id.empty() ||
+      !pending_target_.window_name.empty()) {
+    SameLineIfFits(ImGui::CalcTextSize(tr("Whole panel")).x + 3 * em);
+    ImGui::Checkbox(tr("Whole panel"), &whole_panel_);
+  }
+  ImGui::TextUnformatted(preserve_only_
+                             ? tr("Keep unchanged (optional details)")
+                             : tr("What should change?"));
   if (focus_note_next_frame_) {
     ImGui::SetKeyboardFocusHere();
     focus_note_next_frame_ = false;
   }
   ImGui::InputTextMultiline("##UiAreaFeedbackNote", &note_buffer_,
-                            ImVec2(-FLT_MIN, em * 6.5f),
+                            ImVec2(-FLT_MIN, em * 4.0f),
                             ImGuiInputTextFlags_WordWrap);
+
+  const bool picker_was_open =
+      ImGui::IsPopupOpen("Components##UiAreaAnnotatorPicker");
+  if (!preserve_only_) {
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##preserve", tr("Keep unchanged (optional)"),
+                             &preserve_);
+    if (ImGui::Button(tr("Choose component"))) {
+      ImGui::OpenPopup("Components##UiAreaAnnotatorPicker");
+    }
+    if (!component_key_.empty()) {
+      SameLineIfFits(ImGui::CalcTextSize(component_key_.c_str()).x + 4 * em);
+      ImGui::TextUnformatted(component_key_.c_str());
+      ImGui::SameLine();
+      if (ImGui::SmallButton(tr("Clear")))
+        component_key_.clear();
+    }
+    components_.DrawPicker(&component_key_);
+  }
 
   if (!popover_error_.empty()) {
     ImGui::Spacing();
@@ -1238,7 +1289,8 @@ void UiAreaAnnotator::DrawFeedbackPopover(const UiAnnotatorContext& ctx) {
 
   SameLineIfFits(ButtonWidthForLabel(cancel_label.c_str()));
   bool do_cancel = ImGui::Button(cancel_label.c_str());
-  if (ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+  if (!picker_was_open &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
     do_cancel = true;
   }
   if (do_cancel) {
@@ -1411,7 +1463,9 @@ void UiAreaAnnotator::DrawSavedViewerWindow(const UiAnnotatorContext& ctx) {
           gui::IdScope row_id(static_cast<int>(i));
           const auto& rec = annotations_[i];
           const std::string header = absl::StrFormat(
-              "[%zu] %s", i + 1, DescribeTargetLabel(rec.target));
+              "[%zu] %s · %s · %s", i + 1, DescribeTargetLabel(rec.target),
+              rec.preserve_only ? "Keep" : "Change",
+              rec.whole_panel ? "Whole panel" : "Region");
           ImGui::TextWrapped("%s", header.c_str());
 
           {
@@ -1435,6 +1489,10 @@ void UiAreaAnnotator::DrawSavedViewerWindow(const UiAnnotatorContext& ctx) {
           if (!rec.note.empty()) {
             ImGui::TextWrapped("%s", rec.note.c_str());
           }
+          if (!rec.preserve.empty())
+            ImGui::TextWrapped("Keep: %s", rec.preserve.c_str());
+          if (!rec.component_key.empty())
+            ImGui::TextWrapped("%s", rec.component_key.c_str());
 
           const std::string copy_one =
               absl::StrCat(ICON_MD_CONTENT_COPY " ", tr("Copy"));
