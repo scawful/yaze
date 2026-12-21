@@ -1299,6 +1299,8 @@ TEST_P(DungeonRoomTightSwapTest, DifferentSizesTradeSlotsAndUndo) {
 }
 
 TEST_P(DungeonRoomTightSwapTest, OverlappingSwapsSaveTogether) {
+  // The fixture lists room 2 for pit damage, which needs loaded game data.
+  ASSERT_TRUE(rom_.WriteWord(kPitPc, 9).ok());
   const auto a = CaptureDungeonRoomDocument(Source());
   const auto b = CaptureDungeonRoomDocument(Target());
   const auto c = CaptureDungeonRoomDocument(editor_->rooms()[2]);
