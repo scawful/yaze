@@ -2252,7 +2252,7 @@ struct YazePencilCanvas: View {
       Button { navigateWorld = true } label: {
         Label(String(format:"Map $%02X",page),systemImage:"map").frame(minHeight:44)
       }
-      TabletWorldButtons(selected:page / 64) { bank in
+      TabletWorldButtons(selected:page / 64 == 1 ? 1 : 0, backgrounds: { surfaceKind = .overlays }) { bank in
         switchMap(bank * 64 + page % 64)
         fitAfterLoad = true
       }
@@ -2695,7 +2695,7 @@ struct TabletExtraDraft: Codable {
   }
 }
 
-private struct TabletExtraMaps:View {
+struct TabletExtraMaps:View {
   let kind:TabletExtraKind
   let host:Int
   let version:String?
