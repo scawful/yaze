@@ -13,6 +13,7 @@
 #include "app/gfx/util/compression.h"
 #include "rom/rom.h"
 #include "util/rom_hash.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/gfx_sheet_storage.h"
 
 namespace yaze::test {
@@ -74,6 +75,13 @@ inline GfxSheetTestRom BuildGfxSheetTestRom(bool alias_2bpp = false) {
   out.bytes.assign(GfxSheetTestRom::kRomSize, 0x00);
   std::fill(out.bytes.begin() + GfxSheetTestRom::kFreeStart,
             out.bytes.begin() + GfxSheetTestRom::kFreeEnd, 0xFF);
+  // Minimal valid vanilla RoomsWithPitDamage lookup at PC 0x394A5..0x394AA.
+  out.bytes[zelda3::kPitCount - 1] = 0xA2;
+  out.bytes[zelda3::kPitCount] = 0x00;
+  out.bytes[zelda3::kPitCount + 1] = 0x00;
+  out.bytes[zelda3::kPitCount + 2] = 0xA5;
+  out.bytes[zelda3::kPitCount + 3] = 0xA0;
+  out.bytes[zelda3::kPitPointer - 1] = 0xDF;
 
   uint32_t cursor = GfxSheetTestRom::kSheetDataStart;
   for (uint16_t sheet = 0; sheet < zelda3::kGfxSheetCount; ++sheet) {

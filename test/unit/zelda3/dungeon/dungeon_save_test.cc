@@ -363,7 +363,12 @@ class DungeonSaveTest : public ::testing::Test {
     // See `RoomsWithPitDamage table format pins` in
     // `test/integration/zelda3/dungeon_save_region_test.cc`.
     WriteLongPointer(kPitPointer, PcToSnes(kPitDataPc));
+    rom_->mutable_data()[kPitCount - 1] = 0xA2;
     rom_->mutable_data()[kPitCount] = 0x00;
+    rom_->mutable_data()[kPitCount + 1] = 0x00;
+    rom_->mutable_data()[kPitCount + 2] = 0xA5;
+    rom_->mutable_data()[kPitCount + 3] = 0xA0;
+    rom_->mutable_data()[kPitPointer - 1] = 0xDF;
     rom_->mutable_data()[kPitDataPc + 0] = 0x34;
     rom_->mutable_data()[kPitDataPc + 1] = 0x12;
   }

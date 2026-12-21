@@ -317,9 +317,14 @@ absl::Status DungeonEditorV2::PreflightRoomTransfer(
     // A room header stores the warp destination. A separate table decides
     // whether the player takes damage instead. Never infer absence from a
     // detached editor or a partially initialized GameData.
-    if (scratch.vector().size() <= zelda3::kPitCount ||
-        (scratch.vector()[zelda3::kPitCount] & 1) != 0)
-      return absl::FailedPreconditionError("Invalid pit damage table offset.");
+    const auto pit_info = zelda3::PitDamageTable::InspectRomFormat(scratch);
+    if (pit_info.format != zelda3::PitDamageTableFormat::kVanillaInline) {
+      return absl::FailedPreconditionError(
+          pit_info.format == zelda3::PitDamageTableFormat::kHookedExtended
+              ? "Pit damage lookup is hooked (JML at PC 0x394A5); room swap "
+                "cannot verify or move pit damage safely."
+              : "Invalid pit damage table signature at PC 0x394A5.");
+    }
     zelda3::PitDamageTable saved_pits;
     RETURN_IF_ERROR(zelda3::PitDamageTable::LoadFromRom(&scratch, &saved_pits));
     const int a = plan.target_room_id, b = other->target_room_id;
