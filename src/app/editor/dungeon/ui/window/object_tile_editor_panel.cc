@@ -65,6 +65,8 @@ struct ObjectTileEditorPanel::ObjectArt {
   std::optional<CatalogAssetPreview> image;
   bool room_colors = true;
   bool compare = false;
+  bool overlay_reference = true;
+  float reference_opacity = 0.55f;
   std::optional<ObjectArtFit> fit;
   std::vector<uint8_t> proposal;
   std::vector<std::vector<uint8_t>> past, future;
@@ -201,6 +203,7 @@ void ObjectTileEditorPanel::ResetTransientState() {
   shared_tile_data_usage_override_ = -1;
   source_impact_display_cache_key_.reset();
   source_impact_display_cache_result_.reset();
+  source_impact_display_cache_summary_.clear();
   ClearActionStatus();
   ClearRenderedBitmaps();
 }
@@ -232,8 +235,8 @@ absl::Status ObjectTileEditorPanel::OpenForObject(
   }
 
   auto& room = (*rooms)[room_id];
-  auto layout_or =
-      tile_editor_->CaptureEditableObjectLayout(object_id, room, palette_group);
+  auto layout_or = tile_editor_->CaptureObjectLayoutForEditor(object_id, room,
+                                                              palette_group);
   if (!layout_or.ok()) {
     return layout_or.status();
   }
@@ -656,6 +659,7 @@ void ObjectTileEditorPanel::DiscardSourceImpactConfirmation() {
   pending_shared_confirmation_.reset();
   source_impact_display_cache_key_.reset();
   source_impact_display_cache_result_.reset();
+  source_impact_display_cache_summary_.clear();
 }
 
 void ObjectTileEditorPanel::SnapshotCustomBaseline() {
@@ -770,6 +774,20 @@ ObjectTileEditorPanel::AnalyzeSourceImpactSnapshot() const {
 
   uint64_t fingerprint = 1469598103934665603ULL;
   MixFingerprint(&fingerprint, impact_or->affected_objects.size());
+  std::string summary;
+  if (!impact_or->affected_objects.empty()) {
+    summary += "Objects:";
+    size_t shown = 0;
+    for (const auto& entry : impact_or->affected_objects) {
+      if (shown < 8) {
+        summary += absl::StrFormat(" $%03X", entry.object_id);
+      }
+      ++shown;
+    }
+    if (shown > 8) {
+      summary += absl::StrFormat(" (+%zu more)", shown - 8);
+    }
+  }
   for (const auto& entry : impact_or->affected_objects) {
     MixFingerprint(&fingerprint, 0xA11EC7EDULL);
     MixFingerprint(&fingerprint, static_cast<uint16_t>(entry.object_id));
@@ -780,9 +798,23 @@ ObjectTileEditorPanel::AnalyzeSourceImpactSnapshot() const {
     }
   }
   MixFingerprint(&fingerprint, impact_or->runtime_consumers.size());
+  if (!impact_or->runtime_consumers.empty()) {
+    if (!summary.empty()) {
+      summary += "\n";
+    }
+    summary += "Runtime:";
+  }
   for (const auto& entry : impact_or->runtime_consumers) {
     MixFingerprint(&fingerprint, 0x52754E71ULL);
     MixFingerprint(&fingerprint, static_cast<uint64_t>(entry.consumer));
+    switch (entry.consumer) {
+      case zelda3::ObjectTileRuntimeConsumer::kLightableTorchDraw:
+        summary += " Lightable torch draw ($150);";
+        break;
+      case zelda3::ObjectTileRuntimeConsumer::kTorchLightingChange:
+        summary += " Torch lighting change;";
+        break;
+    }
     MixFingerprint(&fingerprint, entry.overlapping_ranges.size());
     for (const auto& range : entry.overlapping_ranges) {
       MixFingerprint(&fingerprint, range.begin);
@@ -790,7 +822,32 @@ ObjectTileEditorPanel::AnalyzeSourceImpactSnapshot() const {
     }
   }
   return SourceImpactSnapshot{static_cast<int>(impact_or->consumer_count()),
-                              fingerprint};
+                              fingerprint, std::move(summary)};
+}
+
+std::string ObjectTileEditorPanel::BuildSourceImpactSummary() const {
+  auto snapshot_or = AnalyzeSourceImpactSnapshot();
+  if (!snapshot_or.ok()) {
+    return {};
+  }
+  return snapshot_or->summary;
+}
+
+std::string ObjectTileEditorPanel::BuildWallProfileRequestText() const {
+  std::string note = absl::StrFormat(
+      "Dungeon room $%03X object $%03X uses compiled wall profile #%u "
+      "(read-only in Edit Object).\n"
+      "Update Dungeons/Data/wall_profiles/ rather than generic ROM tables.\n",
+      current_room_id_, current_object_id_, current_layout_.wall_profile_id);
+  for (const auto& cell : current_layout_.cells) {
+    note += absl::StrFormat(
+        "(%d,%d) word $%04X (tile $%03X pal %u%s%s%s)\n", cell.rel_x,
+        cell.rel_y, gfx::TileInfoToWord(cell.tile_info), cell.tile_info.id_,
+        cell.tile_info.palette_, cell.tile_info.horizontal_mirror_ ? " H" : "",
+        cell.tile_info.vertical_mirror_ ? " V" : "",
+        cell.tile_info.over_ ? " P" : "");
+  }
+  return note;
 }
 
 absl::StatusOr<int> ObjectTileEditorPanel::GetSharedTileDataUsageCount() const {
@@ -863,7 +920,14 @@ ObjectTileEditorPanel::GetDisplayedSharedTileDataUsageCount() {
   }
 
   source_impact_display_cache_key_ = key;
-  source_impact_display_cache_result_ = GetSharedTileDataUsageCount();
+  auto snapshot_or = AnalyzeSourceImpactSnapshot();
+  if (!snapshot_or.ok()) {
+    source_impact_display_cache_result_ = snapshot_or.status();
+    source_impact_display_cache_summary_.clear();
+  } else {
+    source_impact_display_cache_result_ = snapshot_or->consumer_count;
+    source_impact_display_cache_summary_ = snapshot_or->summary;
+  }
   return *source_impact_display_cache_result_;
 }
 
@@ -931,7 +995,12 @@ void ObjectTileEditorPanel::Draw(bool* p_open) {
 
   const std::string session_title = BuildWindowTitle();
   ImGui::TextUnformatted(session_title.c_str());
-  ImGui::TextDisabled(tr("Room 0x%03X"), current_room_id_);
+  if (current_layout_.is_wall_profile_override) {
+    ImGui::TextDisabled("Room 0x%03X · Wall profile #%u (read-only tiles)",
+                        current_room_id_, current_layout_.wall_profile_id);
+  } else {
+    ImGui::TextDisabled(tr("Room 0x%03X"), current_room_id_);
+  }
   ImGui::SameLine();
 
   auto draw_mode_button = [&](const char* label, EditMode mode) {
@@ -958,23 +1027,42 @@ void ObjectTileEditorPanel::Draw(bool* p_open) {
 
   if (edit_mode_ == EditMode::kPlanArt) {
     DrawObjectArt();
+    ImGui::Separator();
+    DrawActionBar(p_open);
     return;
   }
 
   if (edit_mode_ == EditMode::kCompositePixelPaint) {
     if (!EnsureCompositeContext()) {
       ImGui::TextWrapped("This object has no editable source tiles.");
+      ImGui::Separator();
+      DrawActionBar(p_open);
+      return;
+    }
+    if (!is_door_session_ && HasPendingTileWrites()) {
+      ImGui::TextWrapped(
+          "Pending tile changes in Tiles. Apply or revert them before "
+          "painting pixels so strokes target the committed tiles.");
+      if (ImGui::SmallButton("Back to Tiles")) {
+        edit_mode_ = EditMode::kTileComposition;
+      }
+      ImGui::Separator();
+      DrawActionBar(p_open);
       return;
     }
     const auto restriction = PaintRestriction(*composite_context_);
     if (!restriction.empty() || (art_ && art_->HasProposal())) {
       DrawPixelProposal(*composite_context_, restriction);
+      ImGui::Separator();
+      DrawActionBar(p_open);
       return;
     }
     if (!CanSavePaint(*composite_context_)) {
       ImGui::TextWrapped(
           "Painting requires the original room sheet in the active graphics "
           "session. Remapped sheets and local previews are read-only.");
+      ImGui::Separator();
+      DrawActionBar(p_open);
       return;
     }
     DrawCompositePixelPaint();
@@ -1394,8 +1482,10 @@ void ObjectTileEditorPanel::DrawSourceSheet() {
           click_row * zelda3::ObjectTileEditor::kAtlasTilesPerRow + click_col;
       selected_source_tile_ = tile_id;
 
-      // If a cell is selected, replace its tile
-      if (selected_cell_index_ >= 0 &&
+      // If a cell is selected, replace its tile (disabled on read-only wall
+      // profile overrides).
+      if (!current_layout_.is_wall_profile_override &&
+          selected_cell_index_ >= 0 &&
           selected_cell_index_ <
               static_cast<int>(current_layout_.cells.size())) {
         auto& cell = current_layout_.cells[selected_cell_index_];
@@ -1420,6 +1510,17 @@ void ObjectTileEditorPanel::DrawTileProperties() {
     ImGui::TextDisabled(
         "Door tile words are read-only here; switch to Composite Pixel Paint "
         "above to edit the door's pixels.");
+    return;
+  }
+  if (current_layout_.is_wall_profile_override) {
+    ImGui::TextWrapped(
+        "Tile words come from room wall profile #%u (read-only here). Edit "
+        "Dungeons/Data/wall_profiles/ to change tile arrangement. Pixels and "
+        "Plan Art still operate on these rendered tiles.",
+        current_layout_.wall_profile_id);
+    if (ImGui::SmallButton("Copy wall profile request")) {
+      ImGui::SetClipboardText(BuildWallProfileRequestText().c_str());
+    }
     return;
   }
   if (selected_cell_index_ < 0 ||
@@ -1506,6 +1607,16 @@ absl::Status ObjectTileEditorPanel::WriteBackCurrentLayout() {
 }
 
 void ObjectTileEditorPanel::ApplyChanges(bool confirm_shared) {
+  if (current_layout_.is_wall_profile_override) {
+    SetActionStatus(
+        ActionStatusTone::kError,
+        absl::StrFormat(ICON_MD_ERROR
+                        " Wall profile #%u tile words are read-only here. "
+                        "Edit Dungeons/Data/wall_profiles/ or use Pixels / "
+                        "Plan Art.",
+                        current_layout_.wall_profile_id));
+    return;
+  }
   // Resolve the complete source impact before every write, including
   // the second call after the user accepts the shared-data confirmation. A
   // malformed or unresolved object family must block the write rather than be
@@ -1668,6 +1779,11 @@ ObjectTileEditorPanel::CopyLayoutFromObject(int16_t source_object_id) {
     return absl::FailedPreconditionError(
         "Copy layout works on an open standard object");
   }
+  if (current_layout_.is_wall_profile_override) {
+    return absl::FailedPreconditionError(
+        "Wall profile tile words are read-only here; copy the request to "
+        "update Dungeons/Data/wall_profiles/");
+  }
   if (source_object_id == current_object_id_) {
     return absl::InvalidArgumentError("Pick a different object to copy from");
   }
@@ -1762,6 +1878,16 @@ void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
     ImGui::TextDisabled(ICON_MD_INFO
                         " Door session: pixel strokes write directly to "
                         "loaded GFX sheets (Undo/Redo supported).");
+  } else if (current_layout_.is_wall_profile_override) {
+    ImGui::TextDisabled(ICON_MD_INFO
+                        " Wall profile #%u (read-only tiles; Pixels/Plan Art "
+                        "use rendered tiles).",
+                        current_layout_.wall_profile_id);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Copy wall profile request##ActionBar")) {
+      ImGui::SetClipboardText(BuildWallProfileRequestText().c_str());
+    }
+    ImGui::SameLine();
   } else {
     // Shared tile data warning. Keep analysis errors visible here, but enforce
     // fail-closed behavior in ApplyChanges so the disabled-by-default standard
@@ -1793,12 +1919,17 @@ void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
                  "source-asset edit is not covered by Ctrl+Z."),
               shared_count);
         } else {
-          ImGui::SetItemTooltip(
-              tr("This object reuses tile data with %d consumers.\nApplying "
-                 "changes will update every object or runtime consumer in that "
-                 "shared data group.\nThis shared tile edit is not covered by "
-                 "Ctrl+Z."),
+          std::string tip = absl::StrFormat(
+              "This object reuses tile data with %d consumers.\nApplying "
+              "changes will update every object or runtime consumer in that "
+              "shared data group.\nThis shared tile edit is not covered by "
+              "Ctrl+Z.",
               shared_count);
+          if (!source_impact_display_cache_summary_.empty()) {
+            tip += "\n";
+            tip += source_impact_display_cache_summary_;
+          }
+          ImGui::SetItemTooltip("%s", tip.c_str());
         }
       }
       ImGui::SameLine();
@@ -1955,7 +2086,8 @@ void ObjectTileEditorPanel::HandleKeyboardShortcuts(bool* p_open) {
   }
 
   // Number keys 0-7: set palette on selected cell
-  if (edit_mode_ == EditMode::kTileComposition && !ImGui::GetIO().KeyCtrl &&
+  if (edit_mode_ == EditMode::kTileComposition &&
+      !current_layout_.is_wall_profile_override && !ImGui::GetIO().KeyCtrl &&
       !ImGui::GetIO().KeySuper && selected_cell_index_ >= 0 &&
       selected_cell_index_ < cell_count) {
     auto& cell = current_layout_.cells[selected_cell_index_];
@@ -3043,9 +3175,51 @@ void ObjectTileEditorPanel::DrawCompositeCanvas(
   }
   dl->PopClipRect();
 
-  if (edit_mode_ == EditMode::kPlanArt && art_ && art_->fit && !art_->compare) {
+  const bool show_ref_only = edit_mode_ == EditMode::kPlanArt && art_ &&
+                             art_->fit && !art_->compare &&
+                             !art_->overlay_reference;
+  if (!show_ref_only) {
+    if (composite_paint_bmp_.is_active() &&
+        composite_paint_bmp_.texture() != nullptr) {
+      dl->AddImage((ImTextureID)(intptr_t)composite_paint_bmp_.texture(),
+                   origin, ImVec2(origin.x + canvas_w, origin.y + canvas_h),
+                   ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE);
+    } else if (composite_paint_bmp_.is_active()) {
+      const auto& pixels = composite_paint_bmp_.vector();
+      auto* surface = composite_paint_bmp_.surface();
+      const auto* pal =
+          surface ? platform::GetSurfacePalette(surface) : nullptr;
+      for (int py = 0; py < h; ++py) {
+        for (int px = 0; px < w; ++px) {
+          const size_t i = static_cast<size_t>(py) * w + px;
+          if (i >= pixels.size()) {
+            continue;
+          }
+          const uint8_t pidx = pixels[i];
+          if (!pal || pidx == 0 || pidx >= pal->ncolors) {
+            continue;
+          }
+          const auto c = pal->colors[pidx];
+          dl->AddRectFilled(
+              ImVec2(origin.x + px * composite_zoom_,
+                     origin.y + py * composite_zoom_),
+              ImVec2(origin.x + (px + 1) * composite_zoom_,
+                     origin.y + (py + 1) * composite_zoom_),
+              IM_COL32(c.r, c.g, c.b, 255));  // yaze-lint: allow-color
+        }
+      }
+    }
+  }
+  if (art_ && art_->fit && !art_->compare &&
+      (show_ref_only ||
+       (art_->overlay_reference && art_->reference_opacity > 0.0f))) {
     const auto& fit = *art_->fit;
     const auto& colors = art_->room_colors ? fit.mapped : fit.original;
+    const uint8_t alpha =
+        show_ref_only
+            ? 255
+            : static_cast<uint8_t>(std::lround(
+                  std::clamp(art_->reference_opacity, 0.0f, 1.0f) * 255.0f));
     for (int y = 0; y < h; ++y)
       for (int x = 0; x < w; ++x) {
         if (!fit.indexed.indexed_pixels[y * w + x])
@@ -3056,36 +3230,8 @@ void ObjectTileEditorPanel::DrawCompositeCanvas(
         dl->AddRectFilled(
             p, ImVec2(p.x + composite_zoom_, p.y + composite_zoom_),
             IM_COL32(c[0], c[1], c[2],
-                     255));  // yaze-lint: allow-color (actual artwork RGB)
+                     alpha));  // yaze-lint: allow-color (actual artwork RGB)
       }
-  } else if (composite_paint_bmp_.is_active() &&
-             composite_paint_bmp_.texture() != nullptr) {
-    dl->AddImage((ImTextureID)(intptr_t)composite_paint_bmp_.texture(), origin,
-                 ImVec2(origin.x + canvas_w, origin.y + canvas_h), ImVec2(0, 0),
-                 ImVec2(1, 1), IM_COL32_WHITE);
-  } else if (composite_paint_bmp_.is_active()) {
-    const auto& pixels = composite_paint_bmp_.vector();
-    auto* surface = composite_paint_bmp_.surface();
-    const auto* pal = surface ? platform::GetSurfacePalette(surface) : nullptr;
-    for (int py = 0; py < h; ++py) {
-      for (int px = 0; px < w; ++px) {
-        const size_t i = static_cast<size_t>(py) * w + px;
-        if (i >= pixels.size()) {
-          continue;
-        }
-        const uint8_t pidx = pixels[i];
-        if (!pal || pidx == 0 || pidx >= pal->ncolors) {
-          continue;
-        }
-        const auto c = pal->colors[pidx];
-        dl->AddRectFilled(
-            ImVec2(origin.x + px * composite_zoom_,
-                   origin.y + py * composite_zoom_),
-            ImVec2(origin.x + (px + 1) * composite_zoom_,
-                   origin.y + (py + 1) * composite_zoom_),
-            IM_COL32(c.r, c.g, c.b, 255));  // yaze-lint: allow-color
-      }
-    }
   }
 
   ImGui::InvisibleButton(
@@ -3363,14 +3509,34 @@ void ObjectTileEditorPanel::DrawPixelProposal(const GraphicsEditContext& ctx,
   }
   ImGui::SameLine();
   if (ImGui::Button("Copy pixel request")) {
+    static constexpr char kHexDigits[] = "0123456789ABCDEF";
     std::string note = absl::StrFormat(
         "Proposed dungeon room $%03X object $%03X, %dx%d, 0 transparent. "
         "Preserve unrelated tiles. Check shared and mirrored uses.\n",
         current_room_id_, current_object_id_, w, h);
+    if (current_layout_.is_wall_profile_override) {
+      note += absl::StrFormat(
+          "Wall profile override: #%u (Dungeons/Data/wall_profiles/).\n",
+          current_layout_.wall_profile_id);
+    }
+    if (!reason.empty()) {
+      note += absl::StrFormat("Restriction: %s (graphics allocation needed)\n",
+                              reason);
+    }
+    if (a.fit) {
+      note += absl::StrFormat(
+          "Palette match: avg dRGB %.1f, max dRGB %d, %d/%d far (>60)%s\n",
+          a.fit->mean_color_error, a.fit->max_color_error,
+          a.fit->poorly_matched_pixels, a.fit->matched_opaque_pixels,
+          a.fit->NeedsPaletteReview() ? " (palette work recommended)" : "");
+      if (a.fit->shared_conflict) {
+        note += "Mirrored/shared tile conflict: layout/code change needed.\n";
+      }
+    }
     note += a.proposal_origin;
     note += layout;
     for (int i = 0; i < w * h; ++i) {
-      note += char('0' + a.proposal[i]);
+      note += kHexDigits[a.proposal[i] & 0x0F];
       if ((i + 1) % w == 0)
         note += '\n';
     }
@@ -3381,6 +3547,7 @@ void ObjectTileEditorPanel::DrawPixelProposal(const GraphicsEditContext& ctx,
     a.ClearProposal();
     return;
   }
+  DrawReferenceOverlayControls();
   const float zoom = std::clamp(
       std::floor((ImGui::GetContentRegionAvail().x - 8) / w), 1.f, 12.f);
   const auto o = ImGui::GetCursorScreenPos();
@@ -3429,6 +3596,76 @@ void ObjectTileEditorPanel::DrawPixelProposal(const GraphicsEditContext& ctx,
       dl->AddRectFilled({o.x + x * zoom, o.y + y * zoom},
                         {o.x + (x + 1) * zoom, o.y + (y + 1) * zoom}, col);
     }
+  if (a.fit && a.overlay_reference && !a.compare &&
+      a.reference_opacity > 0.0f) {
+    const auto& fit = *a.fit;
+    const auto& colors = a.room_colors ? fit.mapped : fit.original;
+    const uint8_t alpha = static_cast<uint8_t>(
+        std::lround(std::clamp(a.reference_opacity, 0.0f, 1.0f) * 255.0f));
+    for (int y = 0; y < std::min(h, fit.indexed.height); ++y)
+      for (int x = 0; x < std::min(w, fit.indexed.width); ++x) {
+        if (!fit.indexed.indexed_pixels[y * fit.indexed.width + x])
+          continue;
+        const auto& c = colors[y * fit.indexed.width + x];
+        dl->AddRectFilled(
+            {o.x + x * zoom, o.y + y * zoom},
+            {o.x + (x + 1) * zoom, o.y + (y + 1) * zoom},
+            IM_COL32(c[0], c[1], c[2],
+                     alpha));  // yaze-lint: allow-color (reference overlay)
+      }
+  }
+}
+
+void ObjectTileEditorPanel::DrawReferenceOverlayControls() {
+  if (!art_ || !art_->fit) {
+    return;
+  }
+  ImGui::Checkbox("Overlay reference", &art_->overlay_reference);
+  if (art_->overlay_reference) {
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x,
+                                     ImGui::GetFontSize() * 7.0f));
+    ImGui::SliderFloat("##RefOpacity", &art_->reference_opacity, 0.0f, 1.0f,
+                       "%.0f%%");
+  }
+}
+
+absl::Status ObjectTileEditorPanel::ResolveLiveObjectEditContext(
+    const std::array<uint8_t, 16>& expected_blocks,
+    const std::vector<zelda3::ObjectTileLayout::Cell>& expected_cells,
+    const zelda3::GameData* expected_owner, const GraphicsEditContext& snapshot,
+    GraphicsEditContext& out) const {
+  if (rooms_ == nullptr) {
+    return absl::FailedPreconditionError("Room store is no longer available");
+  }
+  const auto* r = rooms_->GetIfLoaded(current_room_id_);
+  if (r == nullptr) {
+    return absl::FailedPreconditionError("Room is no longer loaded");
+  }
+  if (HasPendingTileWrites()) {
+    return absl::FailedPreconditionError(
+        "Apply or revert pending tile changes before applying art");
+  }
+  if (r->game_data() != expected_owner) {
+    return absl::AbortedError("Room graphics owner changed after preview");
+  }
+  if (r->blocks() != expected_blocks) {
+    return absl::AbortedError("Room graphics sheets changed after preview");
+  }
+  if (current_layout_.cells.size() != expected_cells.size()) {
+    return absl::AbortedError("Object tile layout changed after preview");
+  }
+  for (size_t i = 0; i < expected_cells.size(); ++i) {
+    const auto& cur = current_layout_.cells[i];
+    const auto& exp = expected_cells[i];
+    if (cur.rel_x != exp.rel_x || cur.rel_y != exp.rel_y ||
+        gfx::TileInfoToWord(cur.tile_info) !=
+            gfx::TileInfoToWord(exp.tile_info)) {
+      return absl::AbortedError("Object tile layout changed after preview");
+    }
+  }
+  out = snapshot;
+  return absl::OkStatus();
 }
 
 void ObjectTileEditorPanel::DrawObjectArt() {
@@ -3476,7 +3713,19 @@ void ObjectTileEditorPanel::DrawObjectArt() {
   if (draft.fit) {
     ImGui::Checkbox("Room colors", &draft.room_colors);
     ImGui::SameLine();
-    ImGui::Checkbox("Original object", &draft.compare);
+    ImGui::Checkbox("Original only", &draft.compare);
+    DrawReferenceOverlayControls();
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    const int far_pct = draft.fit->matched_opaque_pixels > 0
+                            ? (draft.fit->poorly_matched_pixels * 100) /
+                                  draft.fit->matched_opaque_pixels
+                            : 0;
+    const bool warn_pal = draft.fit->NeedsPaletteReview();
+    ImGui::TextColored(gui::ConvertColorToImVec4(
+                           warn_pal ? theme.warning : theme.text_secondary),
+                       "Palette match: avg dRGB %.1f, max %d, %d%% far%s",
+                       draft.fit->mean_color_error, draft.fit->max_color_error,
+                       far_pct, warn_pal ? " (palette work suggested)" : "");
   } else {
     ImGui::TextWrapped("Choose a catalog crop to preview it here.");
   }
@@ -3498,6 +3747,29 @@ void ObjectTileEditorPanel::DrawObjectArt() {
           "Check mirrored tiles and palette before applying.\n",
           current_room_id_, current_object_id_, p.catalog_path, p.source_id,
           p.x, p.y, p.width, p.height, ctx.pattern_width, ctx.pattern_height);
+      if (current_layout_.is_wall_profile_override) {
+        note += absl::StrFormat(
+            "Wall profile override: #%u (Dungeons/Data/wall_profiles/).\n",
+            current_layout_.wall_profile_id);
+      }
+      const auto req_restriction = PaintRestriction(ctx);
+      if (!req_restriction.empty()) {
+        note += absl::StrFormat(
+            "Sheet restriction: %s (graphics allocation "
+            "needed).\n",
+            req_restriction);
+      }
+      if (draft.fit) {
+        note += absl::StrFormat(
+            "Palette match: avg dRGB %.1f, max dRGB %d, %d/%d far (>60)%s\n",
+            draft.fit->mean_color_error, draft.fit->max_color_error,
+            draft.fit->poorly_matched_pixels, draft.fit->matched_opaque_pixels,
+            draft.fit->NeedsPaletteReview() ? " (palette work recommended)"
+                                            : "");
+        if (draft.fit->shared_conflict) {
+          note += "Mirrored/shared tile conflict: layout/code change needed.\n";
+        }
+      }
       for (const auto& c : ctx.pattern_cells)
         note += absl::StrFormat("(%d,%d) %s%s%s\n", c.x, c.y,
                                 ctx.targets.at(c.target).label,
@@ -3550,9 +3822,14 @@ void ObjectTileEditorPanel::DrawObjectArt() {
           "Uses existing room colors. Shared tiles change everywhere.");
       if (ImGui::Button("Apply to shared pixels") && draft.VerifySource()) {
         auto source = ctx;
-        source.resolve_live_source = [ctx](GraphicsEditContext& out) {
-          out = ctx;
-          return absl::OkStatus();
+        const auto expected_blocks = room->blocks();
+        const auto expected_cells = current_layout_.cells;
+        const auto* expected_owner = room->game_data();
+        source.resolve_live_source = [this, expected_blocks, expected_cells,
+                                      expected_owner,
+                                      ctx](GraphicsEditContext& out) {
+          return ResolveLiveObjectEditContext(expected_blocks, expected_cells,
+                                              expected_owner, ctx, out);
         };
         paint_gfx_state_.source_context = std::move(source);
         ++paint_gfx_state_.source_context_revision;
@@ -3651,6 +3928,7 @@ void ObjectTileEditorPanel::DrawCompositePixelPaint() {
   }
 
   ImGui::Separator();
+  DrawReferenceOverlayControls();
   DrawCompositePaletteStrip(ctx);
   ImGui::Separator();
   DrawCompositeCanvas(ctx);

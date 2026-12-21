@@ -579,6 +579,85 @@ absl::StatusOr<ObjectTileLayout> ObjectTileEditor::CaptureEditableObjectLayout(
   return layout;
 }
 
+absl::StatusOr<ObjectTileLayout> ObjectTileEditor::CaptureObjectLayoutForEditor(
+    int16_t object_id, const Room& room, const gfx::PaletteGroup& palette) {
+  auto editable_or = CaptureEditableObjectLayout(object_id, room, palette);
+  if (editable_or.ok()) {
+    return editable_or;
+  }
+  const auto shape = ShapeForObject(object_id);
+  if (!shape.has_value() || rom_ == nullptr || !rom_->is_loaded()) {
+    return editable_or.status();
+  }
+
+  bool has_wall_override = false;
+  std::optional<CompiledWallProfile> wall_override;
+  const absl::Status wall_status = room.ResolveWallProfileOverrideForDraw(
+      &has_wall_override, &wall_override);
+  if (!wall_status.ok() || !has_wall_override || !wall_override.has_value()) {
+    return editable_or.status();
+  }
+  const auto class_it = wall_override->class_words.find(object_id);
+  if (class_it == wall_override->class_words.end()) {
+    return editable_or.status();
+  }
+  const auto& override_words = class_it->second;
+  if (override_words.size() != shape->word_count()) {
+    return absl::FailedPreconditionError(
+        "Room wall profile word count does not match the audited object shape");
+  }
+
+  auto layout_or =
+      CaptureObjectLayout(object_id, room, palette, shape->capture_size);
+  if (!layout_or.ok()) {
+    return layout_or.status();
+  }
+  ObjectTileLayout layout = std::move(*layout_or);
+  if (layout.is_custom) {
+    return absl::FailedPreconditionError(
+        "Custom objects do not use wall profile provenance");
+  }
+  if (layout.object_id != object_id ||
+      layout.cells.size() != shape->word_count() ||
+      layout.bounds_width != shape->width ||
+      layout.bounds_height != shape->height) {
+    return absl::FailedPreconditionError(
+        "Object draw does not match the audited wall profile layout");
+  }
+
+  std::vector<bool> mapped_words(shape->word_count(), false);
+  for (const auto& cell : layout.cells) {
+    auto source_word_index_or = ResolveSourceWordIndex(cell, *shape);
+    if (!source_word_index_or.ok()) {
+      return source_word_index_or.status();
+    }
+    const size_t source_word_index = *source_word_index_or;
+    if (mapped_words[source_word_index]) {
+      return absl::FailedPreconditionError(
+          "Wall profile layout maps multiple cells to one source word");
+    }
+    if (cell.original_word != override_words[source_word_index]) {
+      return absl::FailedPreconditionError(
+          "Draw trace does not match the room's wall profile words");
+    }
+    mapped_words[source_word_index] = true;
+  }
+  if (std::find(mapped_words.begin(), mapped_words.end(), false) !=
+      mapped_words.end()) {
+    return absl::FailedPreconditionError(
+        "Wall profile layout does not cover every override word");
+  }
+
+  // Keep source_provenance and per-cell source_ref unset so generic ROM tile
+  // writes remain blocked; mark read-only wall profile ownership explicitly.
+  layout.tile_data_address = -1;
+  layout.source_provenance.reset();
+  layout.pattern_source.reset();
+  layout.is_wall_profile_override = true;
+  layout.wall_profile_id = wall_override->profile_id;
+  return layout;
+}
+
 absl::Status ObjectTileEditor::RenderLayoutToBitmap(
     const ObjectTileLayout& layout, gfx::Bitmap& bitmap,
     const uint8_t* room_gfx_buffer, const gfx::PaletteGroup& palette) {
@@ -753,6 +832,11 @@ absl::StatusOr<ObjectTileWritePlan> ObjectTileEditor::BuildStandardWritePlan(
   if (layout.is_custom) {
     return absl::InvalidArgumentError(
         "Cannot build a standard ROM write plan for a custom object");
+  }
+  if (layout.is_wall_profile_override) {
+    return absl::FailedPreconditionError(
+        "Tile words are overridden by the room's wall profile; edit "
+        "Dungeons/Data/wall_profiles/ instead");
   }
 
   ObjectTileWritePlan plan;

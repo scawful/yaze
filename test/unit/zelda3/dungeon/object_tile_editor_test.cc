@@ -2061,6 +2061,65 @@ TEST(ObjectTileEditorTest,
   EXPECT_EQ(identities, before);
 }
 
+TEST(ObjectTileEditorTest,
+     WallProfileOverrideRejectsGenericWriteButOpensReadOnlyForEditor) {
+  ScopedCustomObjectsDisabled custom_objects_disabled;
+  std::vector<uint8_t> rom_data(0x200000, 0);
+  // Seed descriptor for 4x4 corner object 0x100 pointing at generic ROM words.
+  constexpr uint16_t kGenericOffset = 0x0600;
+  StoreWord(rom_data, kRoomObjectSubtype2 + (0x100 - 0x100) * 2,
+            kGenericOffset);
+  for (size_t i = 0; i < 16; ++i) {
+    StoreWord(rom_data, kRoomObjectTileAddress + kGenericOffset + i * 2,
+              static_cast<uint16_t>(0x1010 + i));
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::move(rom_data)).ok());
+
+  Room room(/*room_id=*/0x4A, &rom, /*game_data=*/nullptr);
+  CompiledWallProfile profile;
+  profile.profile_id = 1;
+  profile.class_words[0x100] = {0x144B, 0x14DE, 0x14D9, 0x14DE, 0x14C2, 0x144F,
+                                0x14DC, 0x14DF, 0x14C0, 0x14C3, 0x1450, 0x14E8,
+                                0x14C2, 0x14C4, 0x14C7, 0x1486};
+  room.SetCustomWallProfilePreview(profile);
+
+  ObjectTileEditor editor(&rom);
+  // Strict write-provenance capture must still reject the overridden room.
+  EXPECT_TRUE(absl::IsFailedPrecondition(
+      editor.CaptureEditableObjectLayout(0x100, room, {}).status()));
+
+  // Editor capture succeeds read-only with exact wall profile words and no
+  // generic ROM provenance.
+  auto layout_or = editor.CaptureObjectLayoutForEditor(0x100, room, {});
+  ASSERT_TRUE(layout_or.ok()) << layout_or.status();
+  EXPECT_TRUE(layout_or->is_wall_profile_override);
+  EXPECT_EQ(layout_or->wall_profile_id, 1);
+  EXPECT_EQ(layout_or->tile_data_address, -1);
+  EXPECT_FALSE(layout_or->source_provenance.has_value());
+  EXPECT_FALSE(layout_or->pattern_source);
+  ASSERT_EQ(layout_or->cells.size(), 16u);
+  for (const auto& cell : layout_or->cells) {
+    EXPECT_FALSE(cell.source_ref.has_value());
+    const size_t col_major_idx =
+        static_cast<size_t>(cell.rel_x * 4 + cell.rel_y);
+    EXPECT_EQ(cell.original_word, profile.class_words[0x100][col_major_idx]);
+  }
+
+  // Write plan must reject wall-profile-override layouts even if modified.
+  layout_or->cells[0].tile_info.horizontal_mirror_ = true;
+  layout_or->cells[0].modified = true;
+  EXPECT_TRUE(absl::IsFailedPrecondition(
+      editor.BuildStandardWritePlan(*layout_or).status()));
+
+  // Wrong word count in profile still fails closed.
+  CompiledWallProfile bad_profile = profile;
+  bad_profile.class_words[0x100].pop_back();
+  room.SetCustomWallProfilePreview(bad_profile);
+  EXPECT_TRUE(absl::IsFailedPrecondition(
+      editor.CaptureObjectLayoutForEditor(0x100, room, {}).status()));
+}
+
 }  // namespace
 }  // namespace zelda3
 }  // namespace yaze

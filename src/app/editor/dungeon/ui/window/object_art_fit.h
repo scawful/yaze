@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <map>
 #include <vector>
 #include "absl/status/statusor.h"
@@ -16,6 +17,16 @@ struct ObjectArtFit {
   bool has_colors = true;
   bool can_apply = true;
   bool shared_conflict = false;
+  int matched_opaque_pixels = 0;
+  int poorly_matched_pixels = 0;
+  int max_color_error = 0;
+  double mean_color_error = 0.0;
+
+  bool NeedsPaletteReview() const {
+    return !has_colors || !can_apply ||
+           poorly_matched_pixels * 4 >= std::max(1, matched_opaque_pixels) ||
+           max_color_error >= 90;
+  }
 };
 
 // Fit a detached crop to the current tile composition. Index 0 always stays
@@ -60,6 +71,8 @@ inline absl::StatusOr<ObjectArtFit> FitObjectArt(
   const int fw = std::max(1, int(crop.width * scale + 0.5));
   const int fh = std::max(1, int(crop.height * scale + 0.5));
   bool visible = false;
+  double total_color_error = 0.0;
+  constexpr int kPoorMatchDistanceSq = 60 * 60;
   for (int y = 0; y < fh; ++y)
     for (int x = 0; x < fw; ++x) {
       int ox = x + (w - fw) / 2, oy = y + (h - fh) / 2, dst = oy * w + ox;
@@ -104,9 +117,21 @@ inline absl::StatusOr<ObjectArtFit> FitObjectArt(
           result.mapped[dst] = {int(p.x), int(p.y), int(p.z)};
         }
       }
+      const double dist = std::sqrt(static_cast<double>(best));
+      ++result.matched_opaque_pixels;
+      total_color_error += dist;
+      result.max_color_error =
+          std::max(result.max_color_error, static_cast<int>(std::lround(dist)));
+      if (best > kPoorMatchDistanceSq) {
+        ++result.poorly_matched_pixels;
+      }
     }
   if (!visible)
     return absl::FailedPreconditionError("The crop is empty.");
+  if (result.matched_opaque_pixels > 0) {
+    result.mean_color_error =
+        total_color_error / static_cast<double>(result.matched_opaque_pixels);
+  }
   // Compare physical pixels, including transparent padding and mirrored uses.
   std::map<std::pair<int, int>, std::array<uint8_t, 64>> tiles;
   for (const auto& cell : ctx.pattern_cells) {

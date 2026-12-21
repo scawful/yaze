@@ -134,6 +134,8 @@ struct ObjectTileLayout {
   int tile_data_address = -1;
   std::optional<ObjectTileSourceProvenance> source_provenance;
   std::shared_ptr<const DungeonTilePatterns> pattern_source;
+  bool is_wall_profile_override = false;
+  uint8_t wall_profile_id = 0;
   bool is_custom = false;
   int custom_subtype = -1;
   std::string custom_filename;
@@ -232,6 +234,14 @@ class ObjectTileEditor {
   // source maps cover straight walls, 4x4 corners and fixed 2x2 objects.
   // Repeating walls capture one source unit, independent of placed length.
   absl::StatusOr<ObjectTileLayout> CaptureEditableObjectLayout(
+      int16_t object_id, const Room& room, const gfx::PaletteGroup& palette);
+
+  // Capture a standard object for the unified Edit Object panel. Prefers exact
+  // ROM source provenance via CaptureEditableObjectLayout; when a room wall
+  // profile overrides the object's class_words and matches the draw trace
+  // verbatim, returns a read-only layout (no source_provenance or source_ref)
+  // so Pixels and Plan Art stay usable without weakening ROM write guards.
+  absl::StatusOr<ObjectTileLayout> CaptureObjectLayoutForEditor(
       int16_t object_id, const Room& room, const gfx::PaletteGroup& palette);
 
   // Load one existing fixed runtime custom-object asset directly from its

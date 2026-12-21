@@ -5255,4 +5255,42 @@ TEST(ObjectArtFitTest, CropsRgbaAndUsesEachPalette) {
   ctx.pattern_cells.push_back(ctx.pattern_cells.front());
   EXPECT_FALSE(FitObjectArt(ctx, image, {1, 0, 1, 1}).ok());
 }
+
+TEST(ObjectArtFitTest, ReportsPaletteMatchErrorMetrics) {
+  GraphicsEditContext ctx;
+  ctx.pattern_width = 8;
+  ctx.pattern_height = 8;
+  ctx.targets.emplace_back();
+  // Pure red room palette (SNES BGR555 0x001F).
+  ctx.targets[0].palette =
+      gfx::SnesPalette(std::vector<uint16_t>{0, 31, 31, 31, 31, 31, 31, 31});
+  ctx.pattern_cells = {{0, 0, 0}};
+
+  // Exact red reference matches cleanly.
+  CatalogAssetPreview exact_red;
+  exact_red.width = 1;
+  exact_red.height = 1;
+  exact_red.palette = {0, 31};
+  exact_red.indexed_pixels = {1};
+  auto good_fit = FitObjectArt(ctx, exact_red, {0, 0, 1, 1});
+  ASSERT_TRUE(good_fit.ok());
+  EXPECT_EQ(good_fit->matched_opaque_pixels, 64);
+  EXPECT_EQ(good_fit->poorly_matched_pixels, 0);
+  EXPECT_EQ(good_fit->max_color_error, 0);
+  EXPECT_DOUBLE_EQ(good_fit->mean_color_error, 0.0);
+  EXPECT_FALSE(good_fit->NeedsPaletteReview());
+
+  // Blue reference (SNES BGR555 0x7C00) against red palette flags review.
+  CatalogAssetPreview blue;
+  blue.width = 1;
+  blue.height = 1;
+  blue.palette = {0, 0x7C00};
+  blue.indexed_pixels = {1};
+  auto bad_fit = FitObjectArt(ctx, blue, {0, 0, 1, 1});
+  ASSERT_TRUE(bad_fit.ok());
+  EXPECT_EQ(bad_fit->matched_opaque_pixels, 64);
+  EXPECT_EQ(bad_fit->poorly_matched_pixels, 64);
+  EXPECT_GT(bad_fit->max_color_error, 200);
+  EXPECT_TRUE(bad_fit->NeedsPaletteReview());
+}
 }  // namespace yaze::editor

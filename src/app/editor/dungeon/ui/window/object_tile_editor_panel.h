@@ -194,7 +194,15 @@ class ObjectTileEditorPanel : public WindowContent {
   void DrawCompositePixelPaint();
   void DrawCompositePaletteStrip(const GraphicsEditContext& ctx);
   void DrawCompositeCanvas(const GraphicsEditContext& ctx);
+  void DrawReferenceOverlayControls();
   void RenderCompositePaintBitmap(const GraphicsEditContext& ctx);
+  absl::Status ResolveLiveObjectEditContext(
+      const std::array<uint8_t, 16>& expected_blocks,
+      const std::vector<zelda3::ObjectTileLayout::Cell>& expected_cells,
+      const zelda3::GameData* expected_owner,
+      const GraphicsEditContext& snapshot, GraphicsEditContext& out) const;
+  std::string BuildWallProfileRequestText() const;
+  std::string BuildSourceImpactSummary() const;
   absl::Status CommitCompositePixelEdit(
       const std::vector<PixelIndexTarget>& targets,
       const std::map<uint16_t, std::vector<uint8_t>>& after_sheets,
@@ -228,8 +236,12 @@ class ObjectTileEditorPanel : public WindowContent {
   struct SourceImpactSnapshot {
     int consumer_count = 0;
     uint64_t fingerprint = 0;
+    std::string summary;
 
-    bool operator==(const SourceImpactSnapshot&) const = default;
+    bool operator==(const SourceImpactSnapshot& other) const {
+      return consumer_count == other.consumer_count &&
+             fingerprint == other.fingerprint;
+    }
   };
   absl::StatusOr<SourceImpactSnapshot> AnalyzeSourceImpactSnapshot() const;
   absl::StatusOr<int> GetSharedTileDataUsageCount() const;
@@ -333,6 +345,7 @@ class ObjectTileEditorPanel : public WindowContent {
   };
   std::optional<SourceImpactDisplayCacheKey> source_impact_display_cache_key_;
   std::optional<absl::StatusOr<int>> source_impact_display_cache_result_;
+  std::string source_impact_display_cache_summary_;
   ActionStatusTone action_status_tone_ = ActionStatusTone::kNone;
   std::string action_status_message_;
 

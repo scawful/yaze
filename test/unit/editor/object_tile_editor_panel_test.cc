@@ -42,6 +42,29 @@ struct ObjectTileEditorPanelTestAccess {
     panel.paint_gfx_state_.MarkSheetModified(sheet);
     panel.RefreshLoadedRoomsAfterSheetMutation();
   }
+  static bool EnsureComposite(ObjectTileEditorPanel& panel) {
+    return panel.EnsureCompositeContext();
+  }
+  static std::string SourceImpactSummary(const ObjectTileEditorPanel& panel) {
+    return panel.BuildSourceImpactSummary();
+  }
+  static std::string WallProfileRequestText(
+      const ObjectTileEditorPanel& panel) {
+    return panel.BuildWallProfileRequestText();
+  }
+  static absl::Status ResolveLiveContext(
+      const ObjectTileEditorPanel& panel,
+      const std::array<uint8_t, 16>& expected_blocks,
+      const std::vector<zelda3::ObjectTileLayout::Cell>& expected_cells,
+      const zelda3::GameData* expected_owner,
+      const GraphicsEditContext& snapshot, GraphicsEditContext& out) {
+    return panel.ResolveLiveObjectEditContext(expected_blocks, expected_cells,
+                                              expected_owner, snapshot, out);
+  }
+  static const zelda3::ObjectTileLayout& ConstLayout(
+      const ObjectTileEditorPanel& panel) {
+    return panel.current_layout_;
+  }
   static bool HasLayout(const ObjectTileEditorPanel& panel) {
     return !panel.current_layout_.cells.empty();
   }
@@ -4331,5 +4354,125 @@ TEST(ObjectTileEditorPanelTest, OnlyTheOwningSessionReceivesSheetEdits) {
   panel.SetGraphicsSaveOwner([&] { return &foreign; });
   ObjectTileEditorPanelTestAccess::NotifyPaint(panel, data.get(), 0x11);
   EXPECT_TRUE(foreign.modified_sheets.empty());
+}
+
+TEST(ObjectTileEditorPanelTest,
+     WallProfileOverrideSessionBlocksWritesAndExposesCompositeContext) {
+  std::vector<uint8_t> rom_data(0x200000, 0);
+  constexpr uint16_t kGenericOffset = 0x0600;
+  StoreWord(rom_data, zelda3::kRoomObjectSubtype2, kGenericOffset);
+  for (size_t i = 0; i < 16; ++i) {
+    StoreWord(rom_data, zelda3::kRoomObjectTileAddress + kGenericOffset + i * 2,
+              static_cast<uint16_t>(0x1010 + i));
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
+
+  DungeonRoomStore rooms(&rom);
+  auto& room = rooms[0x4A];
+  room = zelda3::Room(0x4A, &rom, nullptr);
+  room.SetLoaded(true);
+  zelda3::CompiledWallProfile profile;
+  profile.profile_id = 1;
+  profile.class_words[0x100] = {0x144B, 0x14DE, 0x14D9, 0x14DE, 0x14C2, 0x144F,
+                                0x14DC, 0x14DF, 0x14C0, 0x14C3, 0x1450, 0x14E8,
+                                0x14C2, 0x14C4, 0x14C7, 0x1486};
+  room.SetCustomWallProfilePreview(profile);
+
+  ObjectTileEditorPanel panel(nullptr, &rom);
+  ASSERT_TRUE(panel.OpenForObject(0x100, 0x4A, &rooms, {}).ok());
+  EXPECT_TRUE(panel.IsOpen());
+  EXPECT_TRUE(ObjectTileEditorPanelTestAccess::ConstLayout(panel)
+                  .is_wall_profile_override);
+  EXPECT_EQ(ObjectTileEditorPanelTestAccess::ConstLayout(panel).wall_profile_id,
+            1);
+
+  const std::string request =
+      ObjectTileEditorPanelTestAccess::WallProfileRequestText(panel);
+  EXPECT_NE(request.find("$04A"), std::string::npos);
+  EXPECT_NE(request.find("$100"), std::string::npos);
+  EXPECT_NE(request.find("#1"), std::string::npos);
+
+  const auto rom_before = rom.vector();
+  ObjectTileEditorPanelTestAccess::ApplyChanges(panel, false);
+  EXPECT_TRUE(ObjectTileEditorPanelTestAccess::ActionStatusIsError(panel));
+  EXPECT_EQ(rom.vector(), rom_before);
+  EXPECT_TRUE(
+      absl::IsFailedPrecondition(panel.CopyLayoutFromObject(0x101).status()));
+
+  // Composite pixel/Plan Art context resolves the actual wall profile tiles.
+  ASSERT_TRUE(ObjectTileEditorPanelTestAccess::EnsureComposite(panel));
+  ASSERT_TRUE(panel.composite_context().has_value());
+  EXPECT_EQ(panel.composite_context()->pattern_width, 32);
+  EXPECT_EQ(panel.composite_context()->pattern_height, 32);
+  EXPECT_EQ(panel.composite_context()->pattern_cells.size(), 16u);
+}
+
+TEST(ObjectTileEditorPanelTest,
+     Object120SourceImpactSummaryNamesTorchRuntimeConsumers) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(MakeEditableStandardObjectRomData()).ok());
+
+  ObjectTileEditorPanel panel(nullptr, &rom);
+  auto layout_or = CaptureEditableStandardLayout(rom, kTorchAliasObjectId);
+  ASSERT_TRUE(layout_or.ok()) << layout_or.status();
+  ObjectTileEditorPanelTestAccess::SetLayout(panel, std::move(*layout_or));
+  ObjectTileEditorPanelTestAccess::SetCurrentObjectId(panel,
+                                                      kTorchAliasObjectId);
+
+  const std::string summary =
+      ObjectTileEditorPanelTestAccess::SourceImpactSummary(panel);
+  EXPECT_NE(summary.find("$120"), std::string::npos);
+  EXPECT_NE(summary.find("Lightable torch draw ($150)"), std::string::npos);
+  EXPECT_NE(summary.find("Torch lighting change"), std::string::npos);
+}
+
+TEST(ObjectTileEditorPanelTest,
+     ResolveLiveObjectEditContextRejectsBlockOwnerAndLayoutDrift) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(MakeEditableStandardObjectRomData()).ok());
+  auto gd = std::make_unique<zelda3::GameData>();
+  DungeonRoomStore rooms(&rom);
+  auto& room = rooms[0];
+  room = zelda3::Room(0, &rom, gd.get());
+  room.SetLoaded(true);
+
+  ObjectTileEditorPanel panel(nullptr, &rom);
+  ASSERT_TRUE(panel.OpenForObject(0x11F, 0, &rooms, {}).ok());
+  ASSERT_TRUE(ObjectTileEditorPanelTestAccess::EnsureComposite(panel));
+  const auto snapshot = *panel.composite_context();
+  const auto expected_blocks = room.blocks();
+  const auto expected_cells =
+      ObjectTileEditorPanelTestAccess::ConstLayout(panel).cells;
+
+  GraphicsEditContext out;
+  EXPECT_TRUE(
+      ObjectTileEditorPanelTestAccess::ResolveLiveContext(
+          panel, expected_blocks, expected_cells, gd.get(), snapshot, out)
+          .ok());
+
+  auto drifted_blocks = expected_blocks;
+  drifted_blocks[0] ^= 1;
+  EXPECT_TRUE(
+      absl::IsAborted(ObjectTileEditorPanelTestAccess::ResolveLiveContext(
+          panel, drifted_blocks, expected_cells, gd.get(), snapshot, out)));
+
+  auto other_gd = std::make_unique<zelda3::GameData>();
+  EXPECT_TRUE(
+      absl::IsAborted(ObjectTileEditorPanelTestAccess::ResolveLiveContext(
+          panel, expected_blocks, expected_cells, other_gd.get(), snapshot,
+          out)));
+
+  auto drifted_cells = expected_cells;
+  drifted_cells[0].tile_info.horizontal_mirror_ =
+      !drifted_cells[0].tile_info.horizontal_mirror_;
+  EXPECT_TRUE(
+      absl::IsAborted(ObjectTileEditorPanelTestAccess::ResolveLiveContext(
+          panel, expected_blocks, drifted_cells, gd.get(), snapshot, out)));
+
+  ObjectTileEditorPanelTestAccess::SetFirstCellTileAndPalette(panel, 0x123, 3);
+  EXPECT_TRUE(absl::IsFailedPrecondition(
+      ObjectTileEditorPanelTestAccess::ResolveLiveContext(
+          panel, expected_blocks, expected_cells, gd.get(), snapshot, out)));
 }
 }  // namespace yaze::editor
