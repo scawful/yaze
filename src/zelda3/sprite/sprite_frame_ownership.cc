@@ -460,8 +460,7 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
     text += "\n";
     // OBJ tile coordinates wrap independently inside their 16x16 name table.
     for (int n = 0; n < (piece.large ? 4 : 1); ++n) {
-      const int tile = (piece.tile & 0x100) | ((piece.tile + (n & 1)) & 15) |
-                       ((piece.tile + 16 * (n / 2)) & 0xF0);
+      const int tile = SpriteObjectCell(piece.tile, n);
       const int page = tile >> 8, slot = SpriteSlotForTile(tile) % 4;
       if (page)
         slots.insert(slot);

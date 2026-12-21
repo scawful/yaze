@@ -140,6 +140,9 @@ struct GameData : GraphicsSheetStoreHolder {
   std::array<std::array<uint8_t, 8>, kNumMainBlocksets> main_blockset_ids{};
   std::array<std::array<uint8_t, 4>, kNumRoomBlocksets> room_blockset_ids{};
   std::array<std::array<uint8_t, 4>, kNumSpritesets> spriteset_ids{};
+  // Last loaded or committed assignment bytes, independent of Undo history.
+  std::optional<decltype(spriteset_ids)> saved_spriteset_ids;
+  bool project_direct_c9_row = false;
   // Zero is a valid assignment. Do not infer readiness from table contents.
   bool gfx_groups_loaded = false;
   uint32_t gfx_main_group_address = 0;
@@ -343,6 +346,8 @@ struct GameData : GraphicsSheetStoreHolder {
 
   void Clear() {
     gfx_groups_loaded = false;
+    saved_spriteset_ids.reset();
+    project_direct_c9_row = false;
     gfx_main_group_address = 0;
     gfx_sheet_table = GfxSheetPointerTable();
     unclaimed_gfx_sheets.clear();
@@ -384,6 +389,7 @@ struct LoadOptions {
   bool load_gfx_groups = true;
   bool expand_rom = true;
   bool populate_metadata = true;
+  bool project_direct_c9_row = false;
 };
 
 /**
@@ -436,6 +442,14 @@ absl::StatusOr<GfxGroupDiff> DiffGfxGroups(const Rom& rom,
 /// Writes the gfx group bytes that differ from the ROM, then reads the
 /// tables back and fails with DataLoss if any byte still differs.
 absl::Status SaveGfxGroups(Rom& rom, const GameData& data);
+
+struct SpriteBuildAssignments;
+// Within an enclosing ROM transaction, admit only known sprite-table edits.
+// The regular group saver still checks every other table afterwards.
+absl::Status WriteNativeSpritesetChanges(Rom& rom, GameData& data,
+                                         const SpriteBuildAssignments& source);
+bool IsUsableSpriteSheet(const GameData& data, int sheet,
+                         GfxSheetWindowWorld world);
 
 /**
  * @brief Loads Link's graphics sheets from ROM.

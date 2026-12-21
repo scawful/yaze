@@ -74,6 +74,8 @@ GfxGroupEditor::~GfxGroupEditor() {
     gfx::Arena::Get().RetireBitmap(preview);
   for (auto& preview : spriteset_previews_)
     gfx::Arena::Get().RetireBitmap(preview);
+  for (auto& preview : actor_previews_)
+    gfx::Arena::Get().RetireBitmap(preview);
 }
 
 void GfxGroupEditor::ResetSheetPicker() {
@@ -107,6 +109,13 @@ void GfxGroupEditor::SetGameData(zelda3::GameData* data) {
   // notification starts a new assignment generation.
   ++assignment_session_->generation;
   ResetSheetPicker();
+  usage_areas_.reset();
+  usage_rooms_.reset();
+  requirements_path_.clear();
+  source_root_.clear();
+  build_assignments_ = {};
+  actor_catalog_.reset();
+  scene_index_ = 0;
   current_palette_ = nullptr;
   baseline_captured_ = false;
   open_reset_confirm_modal_ = false;
@@ -121,6 +130,8 @@ void GfxGroupEditor::DetachRuntimeContext() {
   undo_ = nullptr;
   main_usage_ = {};
   roomset_usage_ = {};
+  sprite_usage_ = {};
+  last_assignments_ = {};
   workspace_ = nullptr;
 }
 
@@ -420,6 +431,9 @@ absl::Status GfxGroupEditor::EditGraphicsSheet(GroupKind kind, int group,
       sheet >= zelda3::GraphicsSheetStore::kSheetCount) {
     return absl::InvalidArgumentError(
         "Choose a valid graphics group, slot and sheet");
+  }
+  if (spriteset && build_assignments_.RawByte(group, slot)) {
+    return absl::FailedPreconditionError("Build assigns this sprite slot");
   }
   if (spriteset && sheet < 115) {
     return absl::InvalidArgumentError(

@@ -2,6 +2,7 @@
 #define YAZE_ZELDA3_SPRITE_SPRITE_REQUIREMENTS_H_
 
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -97,7 +98,20 @@ struct SpriteRequirementEntry {
 
 // Runtime ASM contracts parsed from a project's code_root (or safe Oracle
 // defaults when code_root is absent).
+struct SpriteBuildAssignments {
+  bool assigns_6b_slot1 = false;
+  bool assigns_72_73 = false;
+  bool unique_fd = false;
+  bool direct_c9_row = false;
+  std::optional<uint8_t> RawByte(int row, int slot) const;
+};
+
+bool ProjectDeclaresDirectC9Row(const std::filesystem::path& code_root);
+SpriteBuildAssignments ReadSpriteBuildAssignments(
+    const std::filesystem::path& code_root);
+
 struct SpriteRuntimeContracts {
+  std::bitset<256> first_b0_readers;
   int girl_maku_area = 0x5A;
   std::vector<int> sea_zora_cast_ow_areas = {0xA6};
   int eon_owl_area = 0x40;
@@ -259,6 +273,35 @@ struct DynamicVramSlotConflict {
 std::vector<DynamicVramSlotConflict> FindDynamicVramSlotConflicts(
     std::span<const uint8_t> sprite_ids, const SpriteLocationContext& ctx,
     const SpriteRequirementsCatalog* catalog);
+
+// Page 1 only. Unmarked tiles have no recorded claim in this selection.
+struct SpriteSheetFootprint {
+  SpriteLoadEvaluation load;
+  std::bitset<256> reads;
+  std::bitset<256> writes;
+  std::string limitation;
+};
+
+SpriteSheetFootprint DescribeSpriteSheetFootprint(
+    uint8_t id, const SpriteLocationContext& context,
+    const SpriteRequirementsCatalog& catalog);
+
+struct SpriteGroupComparison {
+  std::vector<SpriteSheetFootprint> actors;
+  std::bitset<256> reads, writes, overlaps;
+  bool missing_sheet = false;
+  bool incomplete = false;
+};
+
+struct SpritePoseReads {
+  uint8_t actor;
+  std::bitset<256> tiles;
+};
+
+SpriteGroupComparison CompareSpriteGroup(
+    std::span<const uint8_t> actors, const SpriteLocationContext& context,
+    const SpriteRequirementsCatalog& catalog,
+    std::span<const SpritePoseReads> poses = {});
 
 }  // namespace yaze::zelda3
 

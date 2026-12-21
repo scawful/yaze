@@ -192,6 +192,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
       GfxGroupEditor::MainUsageCallback callback) {
     gfx_group_editor_.SetMainUsageCallback(std::move(callback));
   }
+  void SetSpriteUsageCallback(GfxGroupEditor::SpriteUsageCallback callback) {
+    gfx_group_editor_.SetSpriteUsageCallback(std::move(callback));
+  }
   void SetRoomsetGraphicsUsageCallback(
       GfxGroupEditor::RoomsetUsageCallback callback) {
     gfx_group_editor_.SetRoomsetUsageCallback(std::move(callback));

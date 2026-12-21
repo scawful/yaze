@@ -27,6 +27,7 @@
 #include "app/gui/widgets/empty_state.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "app/gui/widgets/tile_selector_widget.h"
+#include "core/project.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "util/macro.h"
@@ -115,19 +116,20 @@ void DrawScaledSheet(gui::Canvas& canvas, gfx::Bitmap& sheet, int unique_id,
 
 }  // namespace
 
-gfx::Bitmap* GfxGroupEditor::PrepareSheetPreview(int sheet_id,
-                                                 gfx::SheetRole role,
-                                                 gfx::Bitmap& preview,
-                                                 int slot) {
+gfx::Bitmap* GfxGroupEditor::PrepareSheetPreview(
+    int sheet_id, gfx::SheetRole role, gfx::Bitmap& preview, int slot,
+    std::optional<zelda3::GfxSheetWindowWorld> world) {
   EnsureBaselineCaptured();
   UpdateCurrentPalette();
   if (!game_data_ || sheet_id < 0 ||
       sheet_id >= zelda3::GraphicsSheetStore::kSheetCount ||
-      !game_data_->sheet_store.HasSheet(sheet_id)) {
+      (world ? !zelda3::IsUsableSpriteSheet(*game_data_, sheet_id, *world)
+             : !game_data_->sheet_store.HasSheet(sheet_id))) {
     Text("Sheet 0x%02X is not loaded", sheet_id);
     return nullptr;
   }
-  const auto pixels = game_data_->sheet_store.Sheet(sheet_id);
+  const auto pixels = world ? game_data_->GraphicsSheetPixels(sheet_id, world)
+                            : game_data_->sheet_store.Sheet(sheet_id);
   const bool changed =
       !preview.surface() || preview.vector().size() != pixels.size() ||
       !std::equal(pixels.begin(), pixels.end(), preview.vector().begin());
@@ -204,6 +206,7 @@ absl::Status GfxGroupEditor::Update() {
       rom()->resource_label()->SelectableLabelWithNameEdit(
           false, "spriteset", std::to_string(Ws().selected_spriteset),
           absl::StrFormat("Spriteset 0x%02X", Ws().selected_spriteset));
+      DrawActorComparison(Ws().selected_spriteset);
       DrawSpritesetUsage(Ws().selected_spriteset);
       DrawSpritesetViewer();
       EndTabItem();
@@ -215,19 +218,420 @@ absl::Status GfxGroupEditor::Update() {
   return absl::OkStatus();
 }
 
+void GfxGroupEditor::DrawActorComparison(int id) {
+  if (!game_data_ || !rom_ || !rom_->is_loaded() || id < 0 ||
+      id >= zelda3::kSpriteBlocksetTableCount)
+    return;
+  const auto* project =
+      Ws().project_provider ? Ws().project_provider() : nullptr;
+  const std::string path = project ? project->SpriteRequirementsPath() : "";
+  const std::string root = project && !project->code_folder.empty()
+                               ? project->GetAbsolutePath(project->code_folder)
+                               : "";
+  const bool open = ImGui::CollapsingHeader("Compare enemies");
+  auto& selected_actors_ = Ws().compare_actors;
+  const bool refresh = open && ImGui::SmallButton("Reload project rules");
+  if (refresh || root != source_root_ || path != requirements_path_) {
+    if (root != source_root_ || path != requirements_path_) {
+      scene_index_ = 0;
+    }
+    source_root_ = root;
+    requirements_path_ = path;
+    build_assignments_ = zelda3::ReadSpriteBuildAssignments(root);
+    actor_catalog_.reset();
+    catalog_error_.clear();
+    usage_areas_.reset();
+    usage_rooms_.reset();
+    if (!path.empty()) {
+      auto result = zelda3::LoadSpriteRequirementsFromFile(path, root);
+      if (result.ok())
+        actor_catalog_ = std::move(*result);
+      else
+        catalog_error_ = result.status().ToString();
+    }
+  }
+  RefreshSpriteUsage(false);
+  if (!open)
+    return;
+  if (!actor_catalog_) {
+    ImGui::TextWrapped("%s", catalog_error_.empty()
+                                 ? "Select a project with sprite requirements."
+                                 : catalog_error_.c_str());
+    return;
+  }
+  const auto& catalog = *actor_catalog_;
+  if (ImGui::BeginCombo("Enemies", "Choose actors",
+                        ImGuiComboFlags_HeightLarge)) {
+    for (int n = 0; n < 256; ++n) {
+      const auto* entry = catalog.Find(n);
+      const auto pose = Ws().poses.find(n);
+      if (!entry && pose == Ws().poses.end())
+        continue;
+      const auto label = absl::StrFormat(
+          "$%02X  %s", n, entry ? entry->name : pose->second.name);
+      auto it = std::find(selected_actors_.begin(), selected_actors_.end(), n);
+      const bool picked = it != selected_actors_.end();
+      if (ImGui::Selectable(label.c_str(), picked,
+                            ImGuiSelectableFlags_NoAutoClosePopups)) {
+        if (picked)
+          selected_actors_.erase(it);
+        else
+          selected_actors_.push_back(n);
+      }
+    }
+    ImGui::EndCombo();
+  }
+  if (!selected_actors_.empty() && ImGui::SmallButton("Clear enemies"))
+    selected_actors_.clear();
+  if (Ws().poses.empty())
+    ImGui::TextWrapped(
+        "For individual poses, open a custom sprite in Frame ownership, "
+        "confirm the actor ID and snapshot its poses.");
+
+  std::vector<zelda3::SpritePoseReads> poses;
+  for (auto id_byte : selected_actors_) {
+    auto found = Ws().poses.find(id_byte);
+    if (found == Ws().poses.end())
+      continue;
+    auto& snap = found->second;
+    gui::IdScope actor_scope(id_byte);
+    ImGui::TextWrapped("$%02X   %s (snapshot)", id_byte, snap.name.c_str());
+    const auto label = [](int i) -> std::string {
+      if (i == 0)
+        return "Project rules";
+      if (i == 1)
+        return "All captured frames";
+      return absl::StrFormat("Frame %d", i - 2);
+    };
+    if (ImGui::BeginCombo("Pose", label(snap.choice).c_str())) {
+      for (int i = 0; i < static_cast<int>(snap.page_one.size()) + 2; ++i)
+        if (ImGui::Selectable(label(i).c_str(), i == snap.choice))
+          snap.choice = i;
+      ImGui::EndCombo();
+    }
+    if (ImGui::SmallButton("Discard snapshot")) {
+      Ws().poses.erase(found);
+      continue;
+    }
+    if (snap.choice == 0)
+      continue;
+    zelda3::SpritePoseReads reads{id_byte, {}};
+    if (snap.choice == 1) {
+      for (const auto& tiles : snap.page_one)
+        reads.tiles |= tiles;
+    } else {
+      reads.tiles = snap.page_one[snap.choice - 2];
+    }
+    if (reads.tiles.none())
+      ImGui::TextDisabled("No page 1 tiles in this pose");
+    poses.push_back(reads);
+  }
+
+  using Scope = zelda3::SpriteRequirementScope;
+  std::vector<zelda3::SpriteLocationContext> scenes;
+  std::vector<std::string> labels;
+  for (const auto& [room, info] : *usage_rooms_) {
+    if (info.SpriteRow() != id)
+      continue;
+    scenes.push_back(
+        {Scope::kDungeon, room, room, -1, static_cast<uint8_t>(id)});
+    labels.push_back(absl::StrFormat("Room $%03X", room));
+  }
+  for (const auto& [area, info] : *usage_areas_) {
+    for (int phase = 0; phase < 3; ++phase) {
+      if (info.sprite_graphics[phase] != id)
+        continue;
+      scenes.push_back({Scope::kOverworld, area, info.parent, phase,
+                        static_cast<uint8_t>(id)});
+      labels.push_back(absl::StrFormat("Map $%02X  phase %d", area, phase));
+    }
+  }
+  if (scenes.empty()) {
+    ImGui::TextWrapped("No scene resolved for this set. Usage is unknown.");
+    return;
+  }
+  if (scene_index_ >= static_cast<int>(scenes.size()))
+    scene_index_ = 0;
+  if (ImGui::BeginCombo("Scene", labels[scene_index_].c_str())) {
+    for (int i = 0; i < static_cast<int>(labels.size()); ++i)
+      if (ImGui::Selectable(labels[i].c_str(), i == scene_index_))
+        scene_index_ = i;
+    ImGui::EndCombo();
+  }
+  auto& ctx = scenes[scene_index_];
+  const bool dungeon = ctx.scope == Scope::kDungeon;
+  const bool direct_c9 = dungeon && ctx.context_id == 0xC9 &&
+                         zelda3::HasDirectC9Row(*rom_, build_assignments_.direct_c9_row);
+  if (dungeon)
+    ImGui::Text("Room header $%02X   Set $%02X",
+                usage_rooms_->at(ctx.context_id).spriteset, id);
+  auto row = game_data_->spriteset_ids[id];
+  for (int slot = 0; slot < 4; ++slot) {
+    if (auto byte = build_assignments_.RawByte(id, slot))
+      row[slot] = *byte;
+    if (row[slot] > 0xFE - 0x73) {
+      ImGui::Text("Invalid raw byte in slot %d", slot);
+      return;
+    }
+  }
+  ctx.raw_sheets = zelda3::RawSpritesetToGlobalSheets(row);
+  if (build_assignments_.unique_fd &&
+      std::count(row.begin(), row.end(), 0x8A) > 1)
+    ImGui::TextWrapped(
+        "Remove duplicate $FD assignments before saving this row.");
+  ctx.effective_sheets = zelda3::ApplyLoadTimeSheetOverrides(
+      ctx.raw_sheets, ctx.scope, ctx.context_id, id, selected_actors_,
+      &catalog.contracts());
+  const auto world =
+      ctx.scope == Scope::kOverworld
+          ? game_data_->OverworldMapWindowWorld(ctx.context_id)
+          : std::optional{game_data_->RoomWindowWorld(ctx.context_id)};
+  if (!world) {
+    ImGui::TextWrapped("The sheet world for this scene is unresolved.");
+    return;
+  }
+  ImGui::Text("Sheet world %d", static_cast<int>(*world));
+  const auto report =
+      zelda3::CompareSpriteGroup(selected_actors_, ctx, catalog, poses);
+  const auto& actors = report.actors;
+  const auto& reads = report.reads;
+  const auto& writes = report.writes;
+  const auto& overlaps = report.overlaps;
+  if (!actors.empty()) {
+    if (std::any_of(ctx.effective_sheets.begin(), ctx.effective_sheets.end(),
+                    [&](int sheet) {
+                      return sheet && !zelda3::IsUsableSpriteSheet(
+                                          *game_data_, sheet, *world);
+                    }))
+      ImGui::TextWrapped("One or more sheets are unavailable in this world.");
+    else if (report.missing_sheet)
+      ImGui::TextWrapped("This set lacks required graphics.");
+    else if (overlaps.any())
+      ImGui::TextWrapped("An upload overlaps another actor.");
+    else if (report.incomplete)
+      ImGui::TextWrapped(
+          "Compatibility unresolved. See individual rules below.");
+    else
+      ImGui::TextWrapped("All listed sheets match. No known upload conflicts.");
+  }
+  ImGui::TextWrapped(
+      "Selected actors only. Project rules predict loads. Unmarked tiles are "
+      "unresolved.");
+  for (const auto& f : actors) {
+    const auto& load = f.load;
+    ImGui::Text("$%02X  %s", load.sprite_id, load.resolved_name.c_str());
+    if (load.status == zelda3::SpriteLoadStatus::kMissingSheet) {
+      for (const auto& req : {load.expected_primary, load.expected_alt}) {
+        if (!req || req->slot >= 4)
+          continue;
+        for (auto sheet : req->allowed_sheets)
+          ImGui::Text("Needs $%02X in slot %d (has $%02X)", sheet, req->slot,
+                      ctx.effective_sheets[req->slot]);
+      }
+    } else if (load.matched_slot >= 0) {
+      ImGui::Text("Sheet matches slot %d", load.matched_slot);
+    }
+    if (!f.limitation.empty())
+      ImGui::TextWrapped("%s", f.limitation.c_str());
+    if (f.reads.any() || f.writes.any())
+      ImGui::Text("%zu known reads   %zu known writes", f.reads.count(),
+                  f.writes.count());
+  }
+  if (!actors.empty() && ImGui::TreeNode("Other sets for this scene")) {
+    ImGui::TextWrapped(
+        "Existing sets for the selected actors. Check other residents before "
+        "changing the assignment. Editing a set affects all its users.");
+    std::array<int, zelda3::kSpriteBlocksetTableCount> rooms{}, phases{};
+    for (const auto& [room, info] : *usage_rooms_) {
+      const int set = info.SpriteRow();
+      if (set >= 0 && set < zelda3::kSpriteBlocksetTableCount)
+        ++rooms[set];
+    }
+    for (const auto& [area, info] : *usage_areas_)
+      for (auto set : info.sprite_graphics)
+        if (set < zelda3::kSpriteBlocksetTableCount)
+          ++phases[set];
+    int matches = 0;
+    for (int other = 0; other < zelda3::kSpriteBlocksetTableCount; ++other) {
+      if (other == id)
+        continue;
+      const auto header = zelda3::RoomGfxInfo::HeaderForRow(
+          ctx.context_id, other, direct_c9);
+      if (dungeon ? (!header || (!rooms[other] &&
+                                 !(direct_c9 && other == 0x22 && phases[other])))
+                  : !phases[other])
+        continue;
+      auto candidate = ctx;
+      candidate.effective_spr_gfx = other;
+      auto bytes = game_data_->spriteset_ids[other];
+      if (build_assignments_.unique_fd &&
+          std::count(bytes.begin(), bytes.end(), 0x8A) > 1)
+        continue;
+      for (int i = 0; i < 4; ++i)
+        bytes[i] = build_assignments_.RawByte(other, i).value_or(bytes[i]);
+      if (std::any_of(bytes.begin(), bytes.end(),
+                      [](auto b) { return b > 0xFE - 0x73; }))
+        continue;
+      candidate.raw_sheets = zelda3::RawSpritesetToGlobalSheets(bytes);
+      candidate.effective_sheets = zelda3::ApplyLoadTimeSheetOverrides(
+          candidate.raw_sheets, candidate.scope, candidate.context_id, other,
+          selected_actors_, &catalog.contracts());
+      const auto comparison = zelda3::CompareSpriteGroup(
+          selected_actors_, candidate, catalog, poses);
+      if (comparison.missing_sheet || comparison.overlaps.any() ||
+          std::none_of(
+              comparison.actors.begin(), comparison.actors.end(),
+              [](const auto& a) { return a.load.matched_slot >= 0; }) ||
+          std::any_of(comparison.actors.begin(), comparison.actors.end(),
+                      [](const auto& a) { return !a.load.ok(); }))
+        continue;
+      const auto& sheets = candidate.effective_sheets;
+      if (std::any_of(sheets.begin(), sheets.end(), [&](int sheet) {
+            return sheet &&
+                   !zelda3::IsUsableSpriteSheet(*game_data_, sheet, *world);
+          }))
+        continue;
+      if (dungeon)
+        ImGui::Text("Room header $%02X", *header);
+      ImGui::TextWrapped("Set $%02X   %02X %02X %02X %02X%s", other, sheets[0],
+                         sheets[1], sheets[2], sheets[3],
+                         comparison.incomplete ? "   partial" : "");
+      ImGui::TextDisabled("%d rooms, %d map phases", rooms[other], phases[other]);
+      ++matches;
+    }
+    if (!matches)
+      ImGui::TextWrapped("No alternative with a confirmed sheet match.");
+    ImGui::TreePop();
+  }
+  ImGui::TextWrapped(
+      "Blue reads, gold uploads, red overlap. Hover for actors.");
+  const float cell =
+      std::clamp(ImGui::GetContentRegionAvail().x / 16.f, 4.f, 18.f);
+  for (int slot = 0; slot < 4; ++slot) {
+    const int sheet = ctx.effective_sheets[slot];
+    gui::IdScope scope(slot);
+    ImGui::Text("Slot %d   $%02X   $%02X-$%02X", slot, sheet, slot * 64,
+                slot * 64 + 63);
+    if (sheet) {
+      auto* preview =
+          PrepareSheetPreview(sheet, gfx::RoleForSpritesetSlot(slot),
+                              actor_previews_[slot], -1, world);
+      if (preview && preview->texture()) {
+        const auto pos = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(cell * 16, cell * 4));
+        ImGui::GetWindowDrawList()->AddImage(
+            (ImTextureID)preview->texture(), pos,
+            ImVec2(pos.x + cell * 16, pos.y + cell * 4));
+      }
+    } else {
+      ImGui::TextDisabled("Unassigned");
+    }
+    const auto origin = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(cell * 16, cell * 4));
+    auto* draw = ImGui::GetWindowDrawList();
+    for (int i = 0; i < 64; ++i) {
+      const int tile = slot * 64 + i;
+      const ImVec2 p(origin.x + (i % 16) * cell, origin.y + (i / 16) * cell);
+      const ImVec2 end(p.x + cell - 1, p.y + cell - 1);
+      const auto color = overlaps[tile] ? IM_COL32(236, 78, 72, 255)   // yaze-lint: allow-color
+                         : writes[tile] ? IM_COL32(237, 177, 60, 255)   // yaze-lint: allow-color
+                         : reads[tile]  ? IM_COL32(59, 165, 240, 255)   // yaze-lint: allow-color
+                                        : ImGui::GetColorU32(ImGuiCol_FrameBg);
+      draw->AddRectFilled(p, end, color);
+      if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(p, end)) {
+        ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+        ImGui::Text("Tile $%02X", tile);
+        if (!reads[tile] && !writes[tile])
+          ImGui::TextUnformatted("No recorded claim");
+        for (const auto& actor : actors) {
+          if (actor.reads[tile] || actor.writes[tile])
+            ImGui::Text("%s %s", actor.load.resolved_name.c_str(),
+                        actor.writes[tile] ? "writes" : "reads");
+        }
+        ImGui::EndTooltip();
+      }
+    }
+    if (!sheet)
+      continue;
+    if (!ImGui::TreeNode("Shared sheet users"))
+      continue;
+    bool shared = false;
+    for (int other = 0; other < zelda3::kSpriteBlocksetTableCount; ++other) {
+      if (other == id)
+        continue;
+      for (int pos = 0; pos < 4; ++pos) {
+        const int raw = build_assignments_.RawByte(other, pos)
+                            .value_or(game_data_->spriteset_ids[other][pos]);
+        if (!raw || raw + 0x73 != sheet)
+          continue;
+        shared = true;
+        std::string users;
+        for (const auto& [room, info] : *usage_rooms_)
+          if (info.SpriteRow() == other)
+            users += absl::StrFormat(" room $%03X", room);
+        for (const auto& [area, info] : *usage_areas_)
+          for (int phase = 0; phase < 3; ++phase)
+            if (info.sprite_graphics[phase] == other)
+              users += absl::StrFormat(" map $%02X phase %d", area, phase);
+        ImGui::TextWrapped("Set $%02X%s", other,
+                           users.empty() ? " (users unknown)" : users.c_str());
+        break;
+      }
+    }
+    if (!shared)
+      ImGui::TextDisabled("No other matching rows found");
+    ImGui::TreePop();
+  }
+  if (overlaps.any())
+    ImGui::TextWrapped(
+        "%zu tiles overlap an upload. Separate the actors or choose another "
+        "slot.",
+        overlaps.count());
+  ImGui::TextWrapped(
+      "For a local change use a separate set and separate sheet pixels.");
+}
+
+void GfxGroupEditor::RefreshSpriteUsage(bool force) {
+  if (!rom_ || !rom_->is_loaded() || !game_data_)
+    return;
+  auto live = sprite_usage_ ? sprite_usage_() : SpriteAssignments{};
+  if (!force && usage_rom_ == rom_ && usage_rooms_ && usage_areas_ &&
+      live == last_assignments_)
+    return;
+  usage_areas_ = zelda3::CollectOverworldAreaGfx(*rom_, game_data_);
+  usage_rooms_ = zelda3::CollectRoomGfx(*rom_, build_assignments_.direct_c9_row);
+  const bool direct =
+      zelda3::HasDirectC9Row(*rom_, build_assignments_.direct_c9_row);
+  pending_assignments_ = false;
+  for (const auto& [room, header] : live.rooms) {
+    auto [it, inserted] = usage_rooms_->try_emplace(room);
+    auto& info = it->second;
+    pending_assignments_ |= inserted || info.spriteset != header;
+    info.spriteset = header;
+    info.direct_row = direct && zelda3::RoomGfxInfo::IsWindmillHeader(room, header);
+  }
+  for (const auto& [area, phases] : live.areas) {
+    auto it = usage_areas_->find(area);
+    if (it != usage_areas_->end()) {
+      pending_assignments_ |= it->second.sprite_graphics != phases;
+      it->second.sprite_graphics = phases;
+    }
+  }
+  usage_rom_ = rom_;
+  last_assignments_ = std::move(live);
+}
+
 void GfxGroupEditor::DrawSpritesetUsage(int id) {
   if (!ImGui::TreeNodeEx("Used by##SpritesetUsage",
                          ImGuiTreeNodeFlags_DefaultOpen)) {
     return;
   }
   const bool refresh = ImGui::SmallButton(ICON_MD_REFRESH " Refresh");
-  HOVER_HINT("Re-read overworld areas and room headers from the ROM buffer");
-  if (rom_ != nullptr && rom_->is_loaded() &&
-      (refresh || usage_rom_ != rom_ || !usage_areas_.has_value())) {
-    usage_areas_ = zelda3::CollectOverworldAreaGfx(*rom_, game_data_);
-    usage_rooms_ = zelda3::CollectRoomGfx(*rom_);
-    usage_rom_ = rom_;
-  }
+  HOVER_HINT("Re-read saved assignments and include unsaved room and map edits");
+  if (refresh)
+    RefreshSpriteUsage(true);
+  if (pending_assignments_)
+    ImGui::TextWrapped("Includes room or map assignments that differ from the last ROM scan.");
   if (!rom_ || !rom_->is_loaded() || !usage_areas_.has_value() ||
       !usage_rooms_.has_value()) {
     ImGui::TextDisabled(tr("Load a ROM to see usage."));
@@ -258,11 +662,10 @@ void GfxGroupEditor::DrawSpritesetUsage(int id) {
                          usage.ow_areas_by_state[state].size(),
                          hex_list(usage.ow_areas_by_state[state]).c_str());
     }
-    ImGui::TextWrapped("Rooms, header $%02X (%zu): %s",
-                       std::max(0, id - zelda3::kDungeonSpritesetBase),
+    ImGui::TextWrapped("Rooms using set $%02X (%zu): %s", id,
                        usage.rooms.size(), hex_list(usage.rooms).c_str());
   }
-  if (id < zelda3::kDungeonSpritesetBase) {
+  if (id < zelda3::kDungeonSpritesetBase && usage.rooms.empty()) {
     ImGui::TextDisabled(
         "%s", tr("Dungeon rooms use spritesets $40-$8F (header + $40)."));
   }
@@ -451,6 +854,14 @@ void GfxGroupEditor::DrawSpritesetViewer(bool sheet_only) {
       Text("%s", tr("Sprite sheet IDs (base $73 / 115+):"));
       for (int idx = 0; idx < 4; idx++) {
         gui::IdScope input_scope(idx);
+        if (auto forced =
+                build_assignments_.RawByte(ws.selected_spriteset, idx)) {
+          const int stored =
+              game_data_->spriteset_ids[ws.selected_spriteset][idx];
+          ImGui::Text("Slot %d  raw $%02X", idx, stored);
+          ImGui::Text("Build assigns $%02X", *forced + 0x73);
+          continue;
+        }
         const bool slot_mod =
             IsSpritesetSlotModified(ws.selected_spriteset, idx);
         const std::string slot_label =
@@ -459,9 +870,14 @@ void GfxGroupEditor::DrawSpritesetViewer(bool sheet_only) {
         {
           gui::ScopedTabularFont tabular_font;
           SetNextItemWidth(gui::LayoutHelpers::GetSliderWidth());
-          gui::InputHexByte(
-              slot_label.c_str(),
-              &game_data()->spriteset_ids[ws.selected_spriteset][idx]);
+          auto raw = game_data()->spriteset_ids[ws.selected_spriteset][idx];
+          if (gui::InputHexByte(slot_label.c_str(), &raw)) {
+            const auto status = EditGraphicsSheet(
+                GroupKind::kSpriteset, ws.selected_spriteset, idx,
+                zelda3::kSpriteBlocksetGlobalSheetBase + raw);
+            assignment_error_ =
+                status.ok() ? "" : std::string(status.message());
+          }
         }
         AcceptSlotSheetDrop(GroupKind::kSpriteset, ws.selected_spriteset, idx);
         SameLine();
@@ -477,6 +893,10 @@ void GfxGroupEditor::DrawSpritesetViewer(bool sheet_only) {
     BeginGroup();
     for (int idx = 0; idx < 4; idx++) {
       int sheet_offset = game_data()->spriteset_ids[ws.selected_spriteset][idx];
+      if (!sheet_offset) {
+        ImGui::Text("Slot %d  unassigned", idx);
+        continue;
+      }
       int sheet_id = 115 + sheet_offset;
       auto* sheet = PrepareSheetPreview(
           sheet_id, gfx::RoleForSpritesetSlot(idx), spriteset_previews_[idx]);
@@ -488,7 +908,8 @@ void GfxGroupEditor::DrawSpritesetViewer(bool sheet_only) {
           (0x2000) | (ws.selected_spriteset << 8) | (idx << 4) | sheet_offset;
       DrawScaledSheet(spriteset_canvases_[idx], *sheet, unique_id,
                       ws.view_scale, [&]() {
-                        if (!sheet_only) {
+                        if (!sheet_only && !build_assignments_.RawByte(
+                                               ws.selected_spriteset, idx)) {
                           AcceptSlotSheetDrop(GroupKind::kSpriteset,
                                               ws.selected_spriteset, idx);
                         }
@@ -497,6 +918,8 @@ void GfxGroupEditor::DrawSpritesetViewer(bool sheet_only) {
     EndGroup();
     EndTable();
   }
+  if (!assignment_error_.empty())
+    ImGui::TextWrapped("%s", assignment_error_.c_str());
 }
 
 namespace {

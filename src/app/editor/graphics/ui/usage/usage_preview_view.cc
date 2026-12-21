@@ -189,10 +189,11 @@ void UsagePreviewView::EnsureTables() {
   groups(game_data_->main_blockset_ids);
   groups(game_data_->room_blockset_ids);
   groups(game_data_->spriteset_ids);
+  hash = (hash ^ game_data_->project_direct_c9_row) * kFnvPrime;
   if (tables_ready_ && group_hash_ == hash)
     return;
   group_hash_ = hash;
-  room_gfx_ = zelda3::CollectRoomGfx(*rom_);
+  room_gfx_ = zelda3::CollectRoomGfx(*rom_, game_data_->project_direct_c9_row);
   fallback_room_blocks_ =
       usage_preview::CollectRoomSheetBlocks(rom_, game_data_, room_gfx_);
   room_preview_.Reset();
@@ -1126,7 +1127,7 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
     // 0x40), else the default sprite preview rows.
     int palette_room = -1;
     for (const auto& [room_id, info] : room_gfx_) {
-      if (info.spriteset + zelda3::kDungeonSpritesetBase == spriteset) {
+      if (info.SpriteRow() == spriteset) {
         palette_room = room_id;
         break;
       }

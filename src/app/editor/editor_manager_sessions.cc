@@ -805,6 +805,7 @@ void EditorManager::BindProjectContextToSession(
         std::make_unique<core::VersionManager>(&*session->project_context);
   }
   session->feature_flags = project.feature_flags;
+  session->game_data.project_direct_c9_row = session->ProjectUsesDirectC9Row();
   // Configure after the stable context and VersionManager exist. EditorSet
   // instances are created before SessionCreatedEvent, so their first
   // dependency pass can legitimately have no project yet.

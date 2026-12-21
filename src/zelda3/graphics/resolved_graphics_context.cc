@@ -439,7 +439,7 @@ ResolvedGraphicsContext DescribeDungeonGraphicsContext(
                                          ? room.compiled_wall_profile_->blockset
                                          : room.blockset();
   const bool room_ok = effective_blockset < data.room_blockset_ids.size();
-  const size_t sprite_index = static_cast<size_t>(room.spriteset()) + 64;
+  const size_t sprite_index = room.sprite_graphics_row();
   const bool sprites_ok = sprite_index < data.spriteset_ids.size();
   static constexpr uint8_t kStaticSpriteSheets[] = {115, 125, 121, 122};
 
