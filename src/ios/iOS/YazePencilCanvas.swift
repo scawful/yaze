@@ -2668,13 +2668,18 @@ struct TabletExtraPack:Decodable {
   let version,anchor:String
   let overlays:[Page]
   let minishPreview:Data
+  let nestAtlas:Data?
   struct Page:Decodable {
     let source:Int
     let aliases,hosts:[Int]
     let preview:Int
     let tiles:[Int]
     let atlas:Data
+    // Keep 911 draft filenames and paired receipts stable across preview changes.
+    var legacyAtlas:Data? = nil
+    var identityAtlas:Data { legacyAtlas ?? atlas }
     var title:String {
+      if source == 0xC0 && legacyAtlas != nil { return "$C0 · Shrine of Wisdom nest" }
       let ids = ([source]+aliases.filter { $0 != source }).map { String(format:"$%02X",$0) }.joined(separator:" / ")
       return source == 0x96 ? ids + " · Biggoron" : ids
     }
@@ -2682,7 +2687,11 @@ struct TabletExtraPack:Decodable {
   func pages(_ kind:TabletExtraKind) -> [Page] {
     if kind == .overlays { return overlays }
     return (192...207).map {
-      Page(source:$0,aliases:[$0],hosts:[],preview:0x93,tiles:Array(repeating:0,count:1024),atlas:minishPreview)
+      if $0 == 0xC0, let nestAtlas {
+        return Page(source:$0,aliases:[$0],hosts:[],preview:0,
+                    tiles:Array(repeating:0xC82,count:1024),atlas:nestAtlas,legacyAtlas:minishPreview)
+      }
+      return Page(source:$0,aliases:[$0],hosts:[],preview:0x93,tiles:Array(repeating:0,count:1024),atlas:minishPreview)
     }
   }
 }
@@ -2899,7 +2908,7 @@ private struct TabletExtraEditor:View {
   private func selectPage() {
     do {
       if images.isEmpty {
-        identities = pages.map { [anchor,revision,kind.rawValue,String($0.source),TabletWorldPage.digest($0.atlas)].joined(separator:"-") }
+        identities = pages.map { [anchor,revision,kind.rawValue,String($0.source),TabletWorldPage.digest($0.identityAtlas)].joined(separator:"-") }
         images = pages.indices.map { (try? openPage($0).2.image) ?? UIImage() }
       }
       let (value,bytes,image) = try openPage(index)

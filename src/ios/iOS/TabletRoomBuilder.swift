@@ -361,6 +361,9 @@ private struct ConstructionCanvas: View {
   @Environment(\.dismiss) private var dismiss
   @State private var confirmExit = false
   @GestureState private var drag: DragGesture.Value?
+  private func reviewRows(_ rows: [Row]) -> [[Int]] {
+    rows.map { [$0.id, $0.source, $0.kind, $0.x, $0.y, $0.size ?? -1] }
+  }
   private var active: Row? { model.rows.first { $0.id == selected && stamps[$0.source] != nil } }
 
   private func hits(_ point: CGPoint, _ step: CGFloat) -> [Row] {
@@ -573,6 +576,10 @@ private struct ConstructionCanvas: View {
           do { try model.save(); notice = "Saved on iPad." }
           catch { notice = "Save failed. Check for a newer draft." }
         }.disabled(!model.dirty)
+        if !model.dirty && model.rows != model.original {
+          TabletMacReview(key:model.key, original:reviewRows(model.original),
+                          rows:reviewRows(model.rows), message:$notice)
+        }
         if !notice.isEmpty { Text(notice) }
         selectionTools.disabled(reference || pending != nil)
         if placing != nil {

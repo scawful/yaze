@@ -58,9 +58,21 @@ def export(ws, dec, home, root, rom, config, version, anchor, dest):
                             tiles=tiles,atlas=base64.b64encode(atlas).decode()))
     if len(layouts)!=8 or {s['source'] for s in layouts} != set(preferred):
         raise ValueError("Review OOSV aliases before exporting")
-    # Minish planning has no native C0-CF allocation on this project.
+    # M1 slot zero uses the light world with the exact $00 look. A page
+    # override would leak donor-specific Tile16 into the global nest atlas.
+    look = rom[tables["gfx"]:tables["gfx"]+8] + bytes(
+        rom[tables[key]] for key in ("main_palette", "palette_set", "animated"))
+    _, _, entries = dec.lnl.read_native_directory(rom, experimental_page_tile16=True)
+    address, size = entries[413]
+    start = dec.snes_to_pc(address)
+    local = dec.lnl.decode_page_tile16(rom[start:start+12*size], count)
+    if look != bytes.fromhex("3A3B3CFF534DFF5B00025B") or any(area == 0 for area, _ in local):
+        raise ValueError("Review Minish nest graphics before exporting")
+    _, nest = ws.saved_page(home,root,0,rom,config,dec)
+    # Keep 911 identity and the planning atlas for other slots.
     _, atlas = ws.saved_page(home,root,0x93,rom,config,dec)
     payload = dict(version=version,anchor=anchor,overlays=sorted(layouts,key=lambda s:s['source']),
+                   nestAtlas=base64.b64encode(nest).decode(),
                    minishPreview=base64.b64encode(atlas).decode())
     dest=Path(dest)
     dest.mkdir(exist_ok=True)
