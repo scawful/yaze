@@ -1260,7 +1260,8 @@ class DungeonRoomTightSwapTest : public DungeonRoomTransferLifecycleTest {
       const auto doors =
           zelda3::DungeonObjectDoorListOffset(stream->encoded_stream);
       ASSERT_TRUE(doors.ok());
-      EXPECT_EQ(SnesToPc(stream->door_pointer_snes), stream->data_pc + *doors);
+      EXPECT_EQ(SnesToPc(*rom_.ReadLong(zelda3::kDoorPointers + id * 3)),
+                stream->data_pc + *doors);
     }
   }
 };

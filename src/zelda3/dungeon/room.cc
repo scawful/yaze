@@ -3496,15 +3496,16 @@ ExchangeRoomObjectSlots(Rom* rom,
       continue;
     slot.movable = false;
     const auto source = ReadDungeonObjectStream(*rom, slot.room_id);
-    if (!source.ok() || source->data_pc != slot.address ||
-        source->door_pointer_snes == 0)
+    const auto door_pointer = rom->ReadLong(kDoorPointers + slot.room_id * 3);
+    if (!source.ok() || source->data_pc != slot.address || !door_pointer.ok() ||
+        *door_pointer == 0)
       continue;
     const auto offset = DungeonObjectDoorListOffset(source->encoded_stream);
     if (!offset.ok())
       continue;
     // A separate door list stays with its room. One pointing just before its
     // own list is a known stale pointer, corrected by the save that follows.
-    const uint32_t doors = SnesToPc(source->door_pointer_snes);
+    const uint32_t doors = SnesToPc(*door_pointer);
     if (doors != slot.address + *offset && doors + 2 != slot.address + *offset)
       continue;
     slot.door_offset = *offset;
