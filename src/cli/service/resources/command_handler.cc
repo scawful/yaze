@@ -7,10 +7,13 @@
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "cli/service/rom/rom_sandbox_manager.h"
+#include "core/source_artifact_publisher.h"
 #include "rom/page_tile16_admission.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"
+#include "zelda3/dungeon/dungeon_stream_allocator.h"
 
 ABSL_DECLARE_FLAG(bool, sandbox);
 ABSL_DECLARE_FLAG(std::string, rom);
@@ -68,7 +71,144 @@ absl::StatusOr<std::filesystem::path> CaptureRomPathIdentity(
   return canonical.lexically_normal();
 }
 
+absl::StatusOr<int> ParseStrictRoomId(absl::string_view raw) {
+  const std::string text(raw);
+  if (text.empty()) {
+    return absl::InvalidArgumentError("--room cannot be empty");
+  }
+  try {
+    size_t consumed = 0;
+    const int room_id = std::stoi(text, &consumed, 0);
+    if (consumed != text.size() || room_id < 0) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Invalid room id: %s", text));
+    }
+    return room_id;
+  } catch (...) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid room id: %s", text));
+  }
+}
+
+bool OffsetInRanges(uint32_t offset,
+                    const std::vector<RenderBaselinePcRange>& ranges) {
+  for (const auto& range : ranges) {
+    if (offset >= range.begin && offset < range.end) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string FormatPcRanges(const std::vector<RenderBaselinePcRange>& ranges) {
+  std::vector<std::string> parts;
+  parts.reserve(ranges.size());
+  for (const auto& range : ranges) {
+    parts.push_back(absl::StrFormat("[0x%06X,0x%06X)", range.begin, range.end));
+  }
+  return absl::StrJoin(parts, ",");
+}
+
 }  // namespace
+
+absl::StatusOr<RenderBaselineProof> VerifyRenderDraftBaseline(
+    const Rom& draft_rom, const Rom& baseline_rom,
+    const std::string& baseline_path, const project::YazeProject& project,
+    int room_id) {
+  if (!draft_rom.is_loaded() || !baseline_rom.is_loaded()) {
+    return absl::FailedPreconditionError(
+        "Both draft ROM and --baseline-of ROM must be loaded");
+  }
+  if (room_id < 0) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid room id: %d", room_id));
+  }
+  if (project.rom_metadata.expected_hash.empty()) {
+    return absl::FailedPreconditionError(
+        "Rendering with --baseline-of requires --project-context with [rom] "
+        "expected_hash.");
+  }
+  if (util::ComputeRomIdentityHashes(baseline_rom.data(), baseline_rom.size())
+          .Match(project.rom_metadata.expected_hash) ==
+      util::RomHashMatch::kMismatch) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "--baseline-of ROM differs from --project-context expected_hash (%s): "
+        "%s",
+        project.rom_metadata.expected_hash, baseline_path));
+  }
+  if (draft_rom.size() != baseline_rom.size()) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Draft ROM size (%zu bytes) differs from --baseline-of ROM size (%zu "
+        "bytes)",
+        draft_rom.size(), baseline_rom.size()));
+  }
+
+  ASSIGN_OR_RETURN(const auto baseline_stream,
+                   zelda3::ReadDungeonSpriteStream(baseline_rom, room_id));
+  ASSIGN_OR_RETURN(const auto draft_stream,
+                   zelda3::ReadDungeonSpriteStream(draft_rom, room_id));
+  if (baseline_stream.pointer_slot_pc != draft_stream.pointer_slot_pc) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Draft ROM room 0x%03X sprite pointer slot (0x%06X) differs from "
+        "--baseline-of slot (0x%06X)",
+        room_id, draft_stream.pointer_slot_pc,
+        baseline_stream.pointer_slot_pc));
+  }
+
+  std::vector<RenderBaselinePcRange> allowed_ranges;
+  if (baseline_stream.data_pc == draft_stream.data_pc) {
+    allowed_ranges.push_back(
+        {baseline_stream.data_pc, std::max(baseline_stream.logical_end_pc,
+                                           draft_stream.logical_end_pc)});
+  } else {
+    allowed_ranges.push_back({baseline_stream.pointer_slot_pc,
+                              baseline_stream.pointer_slot_pc + 2u});
+    allowed_ranges.push_back(
+        {draft_stream.data_pc, draft_stream.logical_end_pc});
+  }
+
+  uint32_t total_diff_bytes = 0;
+  uint32_t unauthorized_diff_bytes = 0;
+  std::vector<std::string> unauthorized_samples;
+  constexpr size_t kMaxSamples = 8;
+  const uint8_t* const baseline_ptr = baseline_rom.data();
+  const uint8_t* const draft_ptr = draft_rom.data();
+  for (size_t i = 0; i < draft_rom.size(); ++i) {
+    if (baseline_ptr[i] == draft_ptr[i]) {
+      continue;
+    }
+    ++total_diff_bytes;
+    if (!OffsetInRanges(static_cast<uint32_t>(i), allowed_ranges)) {
+      ++unauthorized_diff_bytes;
+      if (unauthorized_samples.size() < kMaxSamples) {
+        unauthorized_samples.push_back(absl::StrFormat(
+            "0x%06X (0x%02X->0x%02X)", i, baseline_ptr[i], draft_ptr[i]));
+      }
+    }
+  }
+  if (unauthorized_diff_bytes > 0) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Draft ROM differs from --baseline-of outside room 0x%03X sprite "
+        "bytes: %u unauthorized of %u changed byte(s); allowed=%s; "
+        "samples=%s%s",
+        room_id, unauthorized_diff_bytes, total_diff_bytes,
+        FormatPcRanges(allowed_ranges),
+        absl::StrJoin(unauthorized_samples, ", "),
+        unauthorized_diff_bytes > kMaxSamples ? ", ..." : ""));
+  }
+
+  RenderBaselineProof proof;
+  proof.baseline_path = baseline_path;
+  proof.baseline_sha256 = core::ComputeSourceArtifactSha256(std::string_view(
+      reinterpret_cast<const char*>(baseline_ptr), baseline_rom.size()));
+  proof.draft_sha256 = core::ComputeSourceArtifactSha256(std::string_view(
+      reinterpret_cast<const char*>(draft_ptr), draft_rom.size()));
+  proof.room_id = room_id;
+  proof.changed_bytes = total_diff_bytes;
+  proof.allowed_ranges = std::move(allowed_ranges);
+  proof.baseline_rom = &baseline_rom;
+  return proof;
+}
 
 absl::StatusOr<std::filesystem::path> ResolveStableArtifactPath(
     const std::filesystem::path& path) {
@@ -197,6 +337,39 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
     }
   }
 
+  const auto baseline_of = parser.GetString("baseline-of");
+  int baseline_room_id = -1;
+  if (baseline_of.has_value() || parser.HasFlag("baseline-of")) {
+    if (!AcceptsBaselineOf()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s does not accept --baseline-of", GetName()));
+    }
+    if (!baseline_of.has_value() || baseline_of->empty()) {
+      return absl::InvalidArgumentError(
+          "--baseline-of requires a saved ROM path");
+    }
+    if (compiled_receipt.has_value() ||
+        parser.HasFlag("compiled-build-receipt")) {
+      return absl::InvalidArgumentError(
+          "--baseline-of cannot be combined with --compiled-build-receipt");
+    }
+    if (!parser.GetString("project-context").has_value()) {
+      return absl::InvalidArgumentError(
+          "--baseline-of requires --project-context");
+    }
+    if (parser.HasFlag("write") || parser.GetString("write").has_value() ||
+        parser.HasFlag("sandbox") || parser.GetString("sandbox").has_value() ||
+        absl::GetFlag(FLAGS_sandbox)) {
+      return absl::InvalidArgumentError(
+          "--baseline-of is read-only; --write and --sandbox are refused");
+    }
+    const auto room_arg = parser.GetString("room");
+    if (!room_arg.has_value()) {
+      return absl::InvalidArgumentError("--baseline-of requires --room");
+    }
+    ASSIGN_OR_RETURN(baseline_room_id, ParseStrictRoomId(*room_arg));
+  }
+
   // 2. Validate arguments
   auto validation_status = ValidateArgs(parser);
   if (!validation_status.ok()) {
@@ -304,6 +477,8 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
   bool sandbox_enabled = false;
   CommandInvocationContext invocation_context;
   std::optional<core::CompiledBuildIdentity> compiled_build;
+  std::optional<Rom> baseline_rom;
+  std::optional<RenderBaselineProof> baseline_proof;
 
   // Set symbol provider regardless of ROM loading (it might load its own symbols)
   SetSymbolProvider(context.GetSymbolProvider());
@@ -347,6 +522,25 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
     };
     admit_page_tile16(rom);
 
+    if (baseline_of.has_value()) {
+      const auto* project = context.GetProjectContext();
+      if (project == nullptr) {
+        return absl::FailedPreconditionError(
+            "--baseline-of requires a loaded project context");
+      }
+      ASSIGN_OR_RETURN(
+          const auto baseline_path,
+          CaptureRomPathIdentity(std::filesystem::u8path(*baseline_of)));
+      baseline_rom.emplace();
+      RETURN_IF_ERROR(baseline_rom->LoadFromFile(baseline_path.string()));
+      ASSIGN_OR_RETURN(
+          baseline_proof,
+          VerifyRenderDraftBaseline(*rom, *baseline_rom, baseline_path.string(),
+                                    *project, baseline_room_id));
+      invocation_context.baseline_proof = &*baseline_proof;
+      read_only_scope.emplace(*rom);
+    }
+
     if (image_render && rom->InspectLyraLayout().presence !=
                             ::yaze::rom::LyraLayoutPresence::kAbsent) {
       const auto* project = context.GetProjectContext();
@@ -356,7 +550,7 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
             "--project-context "
             "with [rom] expected_hash.");
       }
-      if (!compiled_receipt &&
+      if (!compiled_receipt && !baseline_proof &&
           ::yaze::util::ComputeRomIdentityHashes(rom->data(), rom->size())
                   .Match(project->rom_metadata.expected_hash) ==
               ::yaze::util::RomHashMatch::kMismatch) {

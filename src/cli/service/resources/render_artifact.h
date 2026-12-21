@@ -39,6 +39,22 @@ inline absl::Status CheckRenderArtifact(absl::string_view flag,
                                         const CommandInvocationContext& context,
                                         const project::YazeProject* project) {
   RETURN_IF_ERROR(RejectArtifactRomAliases(flag, output, context));
+  if (const auto* baseline = context.baseline_proof; baseline != nullptr) {
+    if (!project) {
+      return absl::FailedPreconditionError(
+          "A --baseline-of render requires its authoring project");
+    }
+    for (const auto& input : {project->filepath, baseline->baseline_path}) {
+      if (input.empty())
+        continue;
+      ASSIGN_OR_RETURN(const bool aliases,
+                       PathsAlias(output, std::filesystem::u8path(input)));
+      if (aliases) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "%s aliases a --baseline-of input: %s", flag, input));
+      }
+    }
+  }
   const auto* build = context.compiled_build;
   if (!build) {
     return absl::OkStatus();
