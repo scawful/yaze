@@ -83,7 +83,12 @@ class CopyProjectTest(unittest.TestCase):
                 path.write_text(PROJECT if name == "project.yaze" else name)
             scratch = Path(root) / "scratch"
             scratch.mkdir()
+            compiler = live / "compiler-source"
+            compiler.mkdir()
+            (compiler / ".context").symlink_to(live, target_is_directory=True)
+            (compiler / "loop").symlink_to(compiler, target_is_directory=True)
             target, identity = snap.copy_project(live, scratch)
+            self.assertEqual(list((target / "compiler-source").iterdir()), [])
             copied = sorted(str(p.relative_to(target)) for p in target.rglob("*")
                             if p.is_file())
             self.assertEqual(copied, [".workspace/yaze/imgui.ini", "manifest.json",
