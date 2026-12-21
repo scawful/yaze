@@ -662,6 +662,21 @@ void DungeonCanvasViewer::PruneConnectedRoomCompositeOutputs() {
   });
 }
 
+void DungeonCanvasViewer::DrawPlanArtMenuItem(int room_id) {
+  const bool enabled = room_id >= 0 && room_id == current_room_id_ &&
+                       object_interaction_enabled_ && rooms_ && rom_ &&
+                       !IsPreviewingRoomState(room_id) &&
+                       !crumble_floor_view_.rehearsing();
+  if (ImGui::MenuItem("Plan Art...", nullptr, false, enabled)) {
+    art_picker_ = std::make_shared<dungeon_art::Picker>();
+    art_picker_->room = room_id;
+    art_picker_->request_frame = ImGui::GetFrameCount();
+  }
+  gui::AutoRegisterLastItem("menuitem", "Plan dungeon art");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Preview Minish Cap art over this room");
+}
+
 void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
   if (current_room_id_ != room_id)
     CancelRoomRailGestures(minecart_ride_state_);
@@ -736,23 +751,18 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
       active_room != nullptr && IsPreviewingRoomState(room_id);
   if (active_room && !previewing_state && object_interaction_enabled_ &&
       !crumble_floor_view_.rehearsing()) {
-    // This is also reachable from the headerless main workbench. The modal
-    // owns its own click surface and never sends pointer events to room tools.
-    auto* base = PrepareRoomCompositeBitmap(room_id);
-    const bool ready = base && base->texture() && base->width() == 512 &&
-                       base->height() == 512 && base->data() && base->size();
+    // Open at the viewport's popup depth after the tools menu has closed.
     ImGui::PushID(this);
     constexpr auto title = "Dungeon Plan Art";
-    ImGui::BeginDisabled(!ready);
-    if (ImGui::SmallButton("Plan Art")) {
+    if (art_picker_ && art_picker_->request_frame == ImGui::GetFrameCount() &&
+        art_picker_->room == room_id) {
       CancelRoomEditGesturesForTool();
       ImGui::OpenPopup(title);
     }
-    gui::AutoRegisterLastItem("button", "Plan dungeon art");
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Preview Minish Cap art over this room");
-    if (ImGui::IsPopupOpen(title)) {
+    if (art_picker_ && ImGui::IsPopupOpen(title)) {
+      auto* base = PrepareRoomCompositeBitmap(room_id);
+      const bool ready = base && base->texture() && base->width() == 512 &&
+                         base->height() == 512 && base->data() && base->size();
       auto size = ImGui::GetMainViewport()->WorkSize;
       ImGui::SetNextWindowSize(
           {std::min(1080.f, size.x * .92f), std::min(820.f, size.y * .92f)},
@@ -763,8 +773,8 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
           auto before = dungeon_art::RoomDigest(*base, active_room->blockset(),
                                                 active_room->palette(),
                                                 current_palette_id_);
-          if (!art_picker_) {
-            art_picker_ = std::make_shared<dungeon_art::Picker>();
+          if (art_picker_->request_frame >= 0) {
+            art_picker_->request_frame = -1;
             art_picker_->Open(project_, rom_, room_id, before);
           }
           if (art_picker_->room == room_id && art_picker_->owner == rom_ &&

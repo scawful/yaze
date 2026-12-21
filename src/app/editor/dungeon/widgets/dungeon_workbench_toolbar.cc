@@ -754,6 +754,8 @@ bool DrawRoomToolsMenu(const DungeonWorkbenchToolbarParams& p,
     p.draw_tools();
     ImGui::Separator();
   }
+  if (p.primary_viewer && !p.layout->show_connected_canvas_view)
+    p.primary_viewer->DrawPlanArtMenuItem(*p.current_room_id);
   if (p.on_request_dungeon_map && ImGui::MenuItem(ICON_MD_MAP " Dungeon Map"))
     p.on_request_dungeon_map();
   if (!visibility.apply_room && p.on_save_room && *p.current_room_id >= 0 &&

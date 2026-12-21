@@ -312,6 +312,7 @@ class DungeonCanvasViewer {
   }
   ~DungeonCanvasViewer();
 
+  void DrawPlanArtMenuItem(int room_id);
   void DrawDungeonCanvas(int room_id);
   std::optional<int> DrawConnectedRoomMatrix(int center_room_id);
   // Read-only direct-neighbor thumbnails within the caller's spare height,

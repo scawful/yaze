@@ -1,3 +1,4 @@
+#include "app/editor/dungeon/castle_guard_sight_proposal.h"
 #include "app/editor/dungeon/castle_guard_preview.h"
 #include "app/editor/dungeon/castle_guard_first_sight.h"
 
@@ -7,6 +8,94 @@
 
 namespace yaze::editor::castle_guard {
 namespace {
+
+TEST(GuardSightProposalTest, DraftDoesNotChangeLiveDetection) {
+  std::array<uint8_t, 4096> map{};
+  const auto g = Resolve(0x64, 0x41, 0x11, 14, 6, 0);
+  auto draft = CurrentSight(g);
+  ASSERT_EQ(draft.reach, 80);
+  EXPECT_EQ(CurrentSight(Resolve(0x64, 0x43, 0x13, 16, 25, 2)).reach, 88);
+  auto check = [&](int dx, int dy, int layer = 0) {
+    return DetectProfile(g, g.start, {g.start.x + dx, g.start.y + dy}, map,
+                         layer, SightRule::kStepped, draft);
+  };
+  EXPECT_EQ(check(81, 0), Detection::kOutside);
+  DragSightHandle(draft, 0, {100, 0});
+  EXPECT_EQ(check(100, 0), Detection::kSight);
+  EXPECT_EQ(check(101, 0), Detection::kOutside);
+  EXPECT_EQ(check(100, 0, 1), Detection::kOutside);
+  DragSightHandle(draft, 1, {16, -32});
+  DragSightHandle(draft, 2, {100, 12});
+  EXPECT_EQ(check(24, 32), Detection::kSight);
+  EXPECT_EQ(check(25, 32), Detection::kOutside);
+  EXPECT_EQ(check(25, 12), Detection::kSight);
+  EXPECT_EQ(check(0, 0), Detection::kContact);
+  map[13 * 64 + 35] = 1;
+  EXPECT_EQ(check(100, 0), Detection::kHidden);
+  map.fill(0);
+  draft.facing = Facing::kWest;
+  EXPECT_EQ(check(-100, 0), Detection::kSight);
+  EXPECT_EQ(check(100, 0), Detection::kOutside);
+  EXPECT_EQ(Detect(g, g.start, g.facing, {324, 96}, map), Detection::kOutside);
+  const auto vertical = Resolve(0x14a, 0x42, 0, 23, 22, 0);
+  draft.facing = Facing::kSouth;
+  EXPECT_EQ(DetectProfile(vertical, vertical.start, {368, 440}, map, 0,
+                          SightRule::kStepped, draft),
+            Detection::kDoor);
+  for (auto facing :
+       {Facing::kEast, Facing::kWest, Facing::kNorth, Facing::kSouth}) {
+    draft.facing = facing;
+    DragSightHandle(draft, 0, SightOffset(facing, 180, 0));
+    DragSightHandle(draft, 1, SightOffset(facing, 16, -1));
+    DragSightHandle(draft, 2, SightOffset(facing, 128, 90));
+    EXPECT_EQ(draft.reach, 128);
+    EXPECT_EQ(draft.near_half, 8);
+    EXPECT_EQ(draft.far_half, 64);
+  }
+}
+
+TEST(GuardSightProposalTest, ColdReopenPreservesOtherNotesAndDeduplicates) {
+  const auto path = std::filesystem::path(testing::TempDir()) /
+                    "guard-sight-test" / "annotations.json";
+  std::filesystem::create_directories(path.parent_path());
+  core::CanvasAnnotationStore store(path);
+  ASSERT_TRUE(store.Load().ok());
+  core::CanvasAnnotation other;
+  other.target = {core::AnnotationTargetKind::kRoom, 0x14a};
+  other.note = "Keep me";
+  other.shapes.push_back({core::AnnotationShapeType::kMarker, {{3, 4}}});
+  auto id = store.Add(other);
+  ASSERT_TRUE(id.ok()) << id.status();
+  auto g = Resolve(0x64, 0x41, 0x11, 14, 6, 0, 1);
+  auto draft = CurrentSight(g);
+  const std::string sha(40, 'a');
+  auto save = [&]() {
+    return SaveSightProposal(store, g, 0, 0x41, 0x11, draft, sha);
+  };
+  EXPECT_FALSE(save().ok());
+  draft.reach = 112;
+  draft.facing = Facing::kWest;
+  auto note = save();
+  ASSERT_TRUE(note.ok()) << note.status();
+  ASSERT_EQ(save(), note);
+  core::CanvasAnnotationStore reopened(path);
+  ASSERT_TRUE(reopened.Load().ok());
+  ASSERT_NE(reopened.Find(*id), nullptr);
+  const auto* mark = reopened.Find(*note);
+  ASSERT_NE(mark, nullptr);
+  EXPECT_EQ(mark->status, core::AnnotationStatus::kOpen);
+  EXPECT_EQ(mark->rom_sha1, sha);
+  EXPECT_EQ(mark->target,
+            (core::AnnotationTarget{core::AnnotationTargetKind::kRoom, 0x64}));
+  EXPECT_EQ(mark->shapes.at(0).points.at(0), (core::AnnotationPoint{29, 13}));
+  for (auto part :
+       {"layer 1", "subtype $11", "east, reach 80", "west, reach 112"})
+    EXPECT_NE(mark->note.find(part), std::string::npos);
+  ASSERT_TRUE(store.Undo().ok());
+  EXPECT_EQ(store.Find(*note), nullptr);
+  EXPECT_NE(store.Find(*id), nullptr);
+  ASSERT_TRUE(store.Redo().ok());
+}
 
 TEST(CastleGuardPreviewTest, FirstCheckFollowsMotionWithoutMovingTheAnchor) {
   std::array<uint8_t, 4096> map{};
