@@ -43,9 +43,10 @@ struct OverworldPanelIds {
   static constexpr const char* kDiagnostics = "overworld.diagnostics";
 };
 
-/// Canvas navigation, labeled drawing tools, view controls and editing windows.
-/// One row at every dock width; narrow docks expose tools through overflow.
-/// Graphics, palette and story preview remain directly on the canvas bar.
+/// Primary canvas navigation, core drawing tools, zoom readout and overflow.
+/// One calm row at every dock width; secondary layout, entity, view,
+/// diagnostics and window controls live in the trailing `...` overflow menu
+/// (mirrored in the top `Overworld` menu bar).
 class OverworldToolbar {
  public:
   OverworldToolbar() = default;
@@ -143,6 +144,10 @@ class OverworldToolbar {
 
   void DrawViewControls(bool in_menu);
   void DrawEntityVisibilityControls(bool in_menu);
+  void DrawLayoutMenuItems(OverworldCanvasLayoutMode layout_mode);
+  void DrawEntityModeMenuItems(int current_map, bool project_terrain,
+                               EntityEditMode& entity_edit_mode);
+  void DrawWindowsMenuItems(WorkspaceWindowManager* window_manager, Rom* rom);
   void DrawZoomReadoutButton();
   void DrawUnifiedWorldVisibility(bool in_menu);
 };
