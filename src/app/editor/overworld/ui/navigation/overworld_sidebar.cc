@@ -44,13 +44,13 @@ constexpr float kFieldLabelWidth = 118.0f;
 constexpr const char* kLabelPopupId = "OverworldPropertyLabelPopup";
 
 // Music bytes are indexed by story progress, not by the preview game state.
-constexpr const char* kMusicLabels[] = {"Music: start", "Music: Zelda saved",
-                                        "Music: Master Sword",
-                                        "Music: Agahnim"};
+constexpr const char* kMusicLabels[] = {"Start (Initial)", "Zelda Saved",
+                                        "Master Sword", "Agahnim Defeated"};
 constexpr const char* kMusicTooltips[] = {
-    "Track before rescuing Zelda",
-    "Track after rescuing Zelda from Hyrule Castle",
-    "Track after drawing the Master Sword", "Track after defeating Agahnim"};
+    "Overworld track played before rescuing Zelda (hex ID)",
+    "Overworld track played after rescuing Zelda from the castle (hex ID)",
+    "Overworld track played after drawing the Master Sword (hex ID)",
+    "Overworld track played after defeating Agahnim (hex ID)"};
 
 std::string FormatId(int id, int width) {
   return width <= 2 ? absl::StrFormat("0x%02X", id)
@@ -176,9 +176,13 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
           ImGui::GetItemRectMax().x + style.ItemInnerSpacing.x + width <= right)
         ImGui::SameLine(0, style.ItemInnerSpacing.x);
       ImGui::PushID(key);
-      std::optional<gui::StyleColorGuard> highlight;
-      if (value == group)
-        highlight.emplace(ImGuiCol_Button, style.Colors[ImGuiCol_ButtonActive]);
+      const bool active = (value == group);
+      const ImVec4 btn_col = active ? style.Colors[ImGuiCol_TabSelected]
+                                    : style.Colors[ImGuiCol_FrameBg];
+      const ImVec4 hover_col = active ? style.Colors[ImGuiCol_TabSelected]
+                                      : style.Colors[ImGuiCol_FrameBgHovered];
+      gui::StyleColorGuard bg_guard(ImGuiCol_Button, btn_col);
+      gui::StyleColorGuard hover_guard(ImGuiCol_ButtonHovered, hover_col);
       const bool clicked = ImGui::SmallButton(title);
       ImGui::PopID();
       gui::AutoRegisterLastItem("collapsing", key);
@@ -187,7 +191,7 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
         storage->SetInt(group_id, group);
       }
     };
-    choose(Area, tr("Area"), "MapArea");
+    choose(Area, tr("Map"), "MapArea");
     choose(Graphics, tr("Graphics"), "MapGraphics");
     choose(Palettes, tr("Palettes"), "MapPalettes");
     choose(Source, tr("Tile source"), "MapTile16Reference");
@@ -213,6 +217,8 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
         tile16_source_pick_mode_ = false;
       gui::AutoRegisterLastItem("button", "StopTile16Pick");
     }
+    ImGui::Separator();
+    ImGui::Spacing();
     if (group == Area)
       DrawAreaSection(property_map, game_state);
     else if (group == Graphics)
@@ -382,7 +388,7 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
                                   int game_state) {
   const auto metadata = BuildOverworldMapMetadata(*overworld_, rom_, project_,
                                                   current_map, game_state);
-  // Title on its own line (map names can be long); actions below it.
+  // Title on its own line (map names can be long); compact badge + actions below.
   ImGui::TextWrapped(ICON_MD_MAP " %s", metadata.map_title.c_str());
 
   const float line_right =
@@ -394,12 +400,14 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
   };
 
   ImGui::AlignTextToFramePadding();
-  ImGui::Text("%s 0x%02X", tr("Editing map"), property_map);
+  ImGui::Text("%s $%02X", tr("Map"), property_map);
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
-        "%s", tr("Properties below edit this map.\n"
-                 "Hover on the canvas only highlights a map.\n"
-                 "Click a map, or use the keyboard, to edit a different one."));
+        "%s\n%s",
+        tr("Properties below edit this map.\n"
+           "Hover on the canvas only highlights a map.\n"
+           "Click a map, or use the keyboard, to edit a different one."),
+        metadata.version_label.c_str());
   }
   const float btn_w =
       ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x;
@@ -434,19 +442,22 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
   if (property_map != current_map) {
     // Multi-screen areas: values below belong to the parent screen.
     ImGui::TextDisabled("%s", metadata.parent_label.c_str());
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", metadata.version_label.c_str());
   }
-  if (ImGui::IsItemHovered())
-    ImGui::SetTooltip("%s", metadata.version_label.c_str());
+  ImGui::Spacing();
 }
 
 bool OverworldSidebar::BeginFieldTable(const char* id) {
-  if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingFixedFit)) {
+  if (!ImGui::BeginTable(
+          id, 2,
+          ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX)) {
     return false;
   }
   const float avail = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
   const float label_width =
-      std::min(gui::ScaledPx(kFieldLabelWidth),
-               std::max(gui::ScaledPx(72.0f), avail * 0.44f));
+      std::min(gui::ScaledPx(kFieldLabelWidth + 6.0f),
+               std::max(gui::ScaledPx(84.0f), avail * 0.44f));
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Label"), "label").c_str(),
                           ImGuiTableColumnFlags_WidthFixed, label_width);
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Value"), "value").c_str(),
@@ -591,9 +602,9 @@ void OverworldSidebar::DrawAreaSection(int property_map, int& game_state) {
     return;
   }
 
-  FieldLabel(tr("Game state"),
-             tr("Story state to preview. Sprite graphics and sprite "
-                "palettes below are stored per game state."));
+  FieldLabel(tr("Story Phase"),
+             tr("Preview phase for sprite graphics and sprite palettes "
+                "(stored per story phase)."));
   ImGui::SetNextItemWidth(-FLT_MIN);
   int selected_state = game_state;
   if (ImGui::Combo("##GameState", &selected_state, kGameStateNames, 3) &&
@@ -601,8 +612,9 @@ void OverworldSidebar::DrawAreaSection(int property_map, int& game_state) {
     on_story_changed(selected_state);
   }
 
-  FieldLabel(tr("Area size"), tr("Screens this area spans. Wide and Tall need "
-                                 "ZSCustomOverworld v3."));
+  FieldLabel(tr("Area Size"),
+             tr("Screens this area spans. Wide (2x1) and Tall (1x2) require "
+                "ZSCustomOverworld v3+."));
   const auto rom_version = zelda3::OverworldVersionHelper::GetVersion(*rom_);
   int area_size = static_cast<int>(map->area_size());
   ImGui::SetNextItemWidth(-FLT_MIN);
@@ -622,7 +634,9 @@ void OverworldSidebar::DrawAreaSection(int property_map, int& game_state) {
   }
 
   const LabelTarget message_label{"Message", "message", map->message_id(), 4};
-  FieldLabel(tr("Message"), tr("Area name message shown on entry (hex)"));
+  FieldLabel(tr("Entry Message"),
+             tr("Dialogue message ID shown when entering this area (hex). "
+                "Right-click the input to rename its project label."));
   {
     gui::IdScope message_id_scope("Message");
     uint16_t message_id = map->message_id();
@@ -647,16 +661,18 @@ void OverworldSidebar::DrawGraphicsSection(int selected, int property_map,
 
   const bool tail_map = property_map >= 0xA0 && property_map < 0xC0;
   const LabelTarget area_gfx{"Area graphics", "graphics", map->area_graphics()};
-  HexByteField("AreaGfx", tr("Area graphics"),
-               tr("Tile graphics group for this area (hex)"),
+  HexByteField("AreaGfx", tr("Area Graphics"),
+               tr("Terrain tile graphics group for this area (hex). Changing "
+                  "refreshes the canvas and Tile16 preview."),
                OverworldPropertyField::kAreaGraphics, 0, property_map,
                map->area_graphics(), &area_gfx,
                tail_map
                    ? tr("Tail maps use Lyra Map Properties > Custom GFX Slots")
                    : nullptr);
 
-  const std::string sprite_tip = absl::StrFormat(
-      "Sprite graphics group while in \"%s\" (hex)", kGameStateNames[state]);
+  const std::string sprite_tip =
+      absl::StrFormat("Enemy/NPC sprite graphics group during \"%s\" (hex)",
+                      kGameStateNames[state]);
   // Enemy sets belong to the parent even for local background appearance.
   const int area = map->parent();
   const auto* owner = area >= 0 && area < overworld_->materialized_map_count()
@@ -673,8 +689,8 @@ void OverworldSidebar::DrawGraphicsSection(int selected, int property_map,
         {area, OverworldPropertyField::kSpriteGraphics, phase,
          owner->sprite_graphics(phase)});
     const auto reason = supported.ToString();
-    HexByteField("SpriteGfx", tr("Sprite graphics"),
-                 shared ? tr("Shared by all phases") : sprite_tip.c_str(),
+    HexByteField("SpriteGfx", tr("Sprite Graphics"),
+                 shared ? tr("Shared by all story phases") : sprite_tip.c_str(),
                  OverworldPropertyField::kSpriteGraphics, phase, area,
                  owner->sprite_graphics(phase), &sprite_gfx,
                  supported.ok() ? nullptr : reason.c_str());
@@ -683,8 +699,9 @@ void OverworldSidebar::DrawGraphicsSection(int selected, int property_map,
   if (zelda3::OverworldVersionHelper::SupportsAnimatedGFX(rom_version)) {
     const LabelTarget animated{"Animated graphics", "graphics",
                                map->animated_gfx()};
-    HexByteField("AnimatedGfx", tr("Animated graphics"),
-                 tr("Animated tile sheet (water, flowers) (hex)"),
+    HexByteField("AnimatedGfx", tr("Animated Graphics"),
+                 tr("Animated tile sheet for water, flowers, and waterfalls "
+                    "(hex)"),
                  OverworldPropertyField::kAnimatedGraphics, 0, property_map,
                  map->animated_gfx(), &animated);
   }
@@ -696,38 +713,45 @@ void OverworldSidebar::DrawGraphicsSection(int selected, int property_map,
                       zelda3::OverworldRoomsetSource::kCustomTileGroups;
   const auto* display = overworld_->overworld_map(selected);
   if (native && custom && display) {
-    ImGui::TextWrapped("Screen $%02X · sheets from $%02X · enemies from $%02X",
-                       selected, property_map, area);
+    ImGui::TextDisabled("Screen $%02X · sheets $%02X · enemies $%02X", selected,
+                        property_map, area);
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip(
           "%s", tr("Displayed sheet on left, assignment on right. FF inherits "
                    "the world default. 00 selects sheet zero."));
   }
   if (zelda3::OverworldVersionHelper::SupportsExpandedSpace(rom_version)) {
-    ImGui::TextDisabled("%s", tr("Custom tile sheets"));
-    if (BeginFieldTable("CustomTileSheets")) {
-      // Admission is common to all rows. Apply validates the actual edit.
-      const auto supported = map_properties_system_->CheckPropertyEditSupported(
-          {property_map, OverworldPropertyField::kCustomTileset, 0, 0});
-      const auto reason = supported.ToString();
-      const auto props = map->area_render_properties();
-      for (int i = 0; i < 8; ++i) {
-        const std::string id = absl::StrFormat("Sheet%d", i);
-        const bool ready = custom && display && display->is_built();
-        const auto label = ready ? absl::StrFormat("S%d  $%02X", i,
+    ImGui::Spacing();
+    if (ImGui::TreeNode(tr("Custom Tile Sheets (S0–S7)"))) {
+      if (BeginFieldTable("CustomTileSheets")) {
+        // Admission is common to all rows. Apply validates the actual edit.
+        const auto supported =
+            map_properties_system_->CheckPropertyEditSupported(
+                {property_map, OverworldPropertyField::kCustomTileset, 0, 0});
+        const auto reason = supported.ToString();
+        const auto props = map->area_render_properties();
+        for (int i = 0; i < 8; ++i) {
+          const std::string id = absl::StrFormat("Sheet%d", i);
+          const bool ready = custom && display && display->is_built();
+          const auto label = ready
+                                 ? absl::StrFormat("S%d  $%02X", i,
                                                    display->static_graphics(i))
-                                 : absl::StrFormat("Sheet %d", i);
-        const auto raw = map->custom_tileset(i);
-        const auto tip =
-            absl::StrFormat("Slot %d · %s · owner $%02X · assignment $%02X", i,
-                            props.custom_gfx_ids[i] == 0xFF ? "World default"
-                                                            : "Explicit sheet",
-                            property_map, raw);
-        HexByteField(id.c_str(), label.c_str(), tip.c_str(),
-                     OverworldPropertyField::kCustomTileset, i, property_map,
-                     raw, nullptr, supported.ok() ? nullptr : reason.c_str());
+                                 : absl::StrFormat("Slot %d", i);
+          const auto raw = map->custom_tileset(i);
+          const auto tip = absl::StrFormat(
+              "Slot %d · %s · owner $%02X · assignment $%02X (FF inherits "
+              "world default)",
+              i,
+              props.custom_gfx_ids[i] == 0xFF ? "World default"
+                                              : "Explicit sheet",
+              property_map, raw);
+          HexByteField(id.c_str(), label.c_str(), tip.c_str(),
+                       OverworldPropertyField::kCustomTileset, i, property_map,
+                       raw, nullptr, supported.ok() ? nullptr : reason.c_str());
+        }
+        ImGui::EndTable();
       }
-      ImGui::EndTable();
+      ImGui::TreePop();
     }
   }
 }
@@ -1278,32 +1302,41 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
 
   const LabelTarget area_palette{"Area palette", "overworld_area_palette",
                                  map->area_palette()};
-  HexByteField("AreaPalette", tr("Area palette"), tr("Area palette set (hex)"),
+  HexByteField("AreaPalette", tr("Area Palette"),
+               tr("Aux palette set for trees, roofs, rocks, and regional "
+                  "accents (hex)"),
                OverworldPropertyField::kAreaPalette, 0, property_map,
                map->area_palette(), &area_palette);
 
   if (zelda3::OverworldVersionHelper::SupportsCustomBGColors(rom_version)) {
     const LabelTarget main_palette{"Main palette", "overworld_main_palette",
                                    map->main_palette()};
-    HexByteField("MainPalette", tr("Main palette"),
-                 tr("Extended main palette (ZSCustomOverworld v2+) (hex)"),
+    HexByteField("MainPalette", tr("Main Palette"),
+                 tr("Shared world palette bank for grass, water, and cliffs "
+                    "(ZSCustomOverworld v2+, hex)"),
                  OverworldPropertyField::kMainPalette, 0, property_map,
                  map->main_palette(), &main_palette);
   }
 
   const std::string sprite_tip = absl::StrFormat(
-      "Sprite palette while in \"%s\" (hex)", kGameStateNames[state]);
+      "Enemy/NPC sprite palette during \"%s\" (hex)", kGameStateNames[state]);
   const LabelTarget sprite_palette{"Sprite palette", "overworld_sprite_palette",
                                    map->sprite_palette(state)};
-  HexByteField("SpritePalette", tr("Sprite palette"), sprite_tip.c_str(),
+  HexByteField("SpritePalette", tr("Sprite Palette"), sprite_tip.c_str(),
                OverworldPropertyField::kSpritePalette, state, property_map,
                map->sprite_palette(state), &sprite_palette);
   ImGui::EndTable();
 
   if (zelda3::OverworldVersionHelper::SupportsCustomBGColors(rom_version)) {
-    if (ImGui::Button(ICON_MD_FORMAT_COLOR_FILL " Background color...",
+    ImGui::Spacing();
+    if (ImGui::Button(ICON_MD_FORMAT_COLOR_FILL " Background Color...",
                       ImVec2(-FLT_MIN, 0))) {
       show_custom_bg_color_editor = true;
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "%s",
+          tr("Open the per-area custom SNES BGR555 background color editor."));
     }
   }
 
@@ -1625,7 +1658,9 @@ void OverworldSidebar::DrawTransitions(int screen, int owner) {
     const int cell = screen % 64;
     const bool border[] = {cell < 8, cell >= 56, cell % 8 == 0, cell % 8 == 7};
     auto mosaic = map->mosaic_expanded();
-    if (ImGui::BeginTable("MosaicTable", 3, ImGuiTableFlags_RowBg)) {
+    if (ImGui::BeginTable(
+            "MosaicTable", 3,
+            ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
       // Admission is common to all rows. Apply validates the actual edit.
       const auto status = map_properties_system_->CheckPropertyEditSupported(
           {owner, OverworldPropertyField::kMosaicExpanded, 0, 0});
