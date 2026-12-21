@@ -372,6 +372,30 @@ TEST_F(UiAreaAnnotatorTest,
   EXPECT_TRUE(fs::exists(second->saved_json_path));
 }
 
+TEST_F(UiAreaAnnotatorTest, ComponentGroupsRenderAtNarrowAndWideSizes) {
+  UiComponentBrowser browser;
+  bool open = true;
+  for (float width : {530.f, 960.f}) {
+    for (int i = 0; i <= UiComponentBrowser::Overview; ++i) {
+      browser.SelectGroup(static_cast<UiComponentBrowser::Group>(i));
+      for (int frame = 0; frame < 3; ++frame) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSizeConstraints({width, 720}, {width, 720});
+        browser.DrawWindow(&open);
+        ImGui::Render();
+      }
+      auto* window =
+          ImGui::FindWindowByName("UI Components##UiAreaAnnotatorComponents");
+      ASSERT_NE(window, nullptr);
+      ASSERT_FALSE(window->DC.ChildWindows.empty());
+      auto* grid = window->DC.ChildWindows.front();
+      EXPECT_GE(grid->DC.ChildWindows.Size, 6) << i;
+      EXPECT_EQ(grid->ScrollMax.x, 0) << i;
+    }
+  }
+}
+
 TEST_F(UiAreaAnnotatorTest, ComponentPickerUsesNativeHexExampleAndCancels) {
   UiComponentBrowser browser;
   std::string key;
