@@ -67,8 +67,8 @@ void Tile16InventoryPanel::Draw(bool* p_open) {
     return;
   }
   if (editor->is_lyra_preview()) {
-    ImGui::TextDisabled("%s",
-                        tr("Lyra preview: Tile16 inventory is read-only."));
+    ImGui::TextDisabled(
+        "%s", tr("Read-only preview: Tile16 inventory edits disabled."));
     return;
   }
   if (!editor->overworld().is_loaded()) {

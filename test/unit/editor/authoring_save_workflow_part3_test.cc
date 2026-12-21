@@ -1421,8 +1421,8 @@ TEST_F(AuthoringSaveWorkflowTest,
       EXPECT_LE(window->DC.CursorMaxPos.y - start.y,
                 ImGui::GetFontSize() + 6.0f);
       if (dock_width >= 680.0f) {
-        for (const char* tool : {"Select", "Paint", "Fill", "Insert Item",
-                                 "Annotate", "Entities", "View", "Windows"}) {
+        for (const char* tool :
+             {"Select", "Paint", "Fill", "Insert Item", "Annotate", "Tools"}) {
           const auto info = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
               std::string("OverworldToolbar/button:") + tool);
           ASSERT_TRUE(info.has_value()) << tool;
@@ -1430,7 +1430,7 @@ TEST_F(AuthoringSaveWorkflowTest,
           EXPECT_LE(info->bounds.max_x, right) << tool;
         }
         EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
-                         .GetWidgetInfo("OverworldToolbar/button:Tools")
+                         .GetWidgetInfo("OverworldToolbar/combo:LayoutMode")
                          .has_value());
       }
       ImGui::End();
@@ -1486,7 +1486,13 @@ TEST_F(AuthoringSaveWorkflowTest,
   };
   frame();
   frame();
-  for (const char* id : {"field:Graphics", "field:Palette", "combo:Story"}) {
+  // Native custom-sheet-per-map projects hide the unused toolbar Graphics ID
+  // (paired with agy/ui-props-1221 OverworldSidebar::DrawQuickProperties);
+  // Palette and Story stay visible and fit within 480px.
+  EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
+                   .GetWidgetInfo("OverworldToolbar/field:Graphics")
+                   .has_value());
+  for (const char* id : {"field:Palette", "combo:Story"}) {
     const auto info = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
         std::string("OverworldToolbar/") + id);
     ASSERT_TRUE(info.has_value()) << id;
@@ -1524,7 +1530,7 @@ TEST_F(AuthoringSaveWorkflowTest,
   click("button:Select");
   EXPECT_EQ(AuthoringSaveWorkflowTestPeer::EditingModeOf(*overworld),
             EditingMode::MOUSE);
-  click("button:View");
+  click("button:Tools");
   ASSERT_FALSE(GImGui->OpenPopupStack.empty());
   ASSERT_NE(GImGui->OpenPopupStack.back().Window, nullptr);
   EXPECT_TRUE(GImGui->OpenPopupStack.back().Window->Active);

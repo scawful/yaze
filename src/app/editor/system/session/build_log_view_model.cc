@@ -107,6 +107,30 @@ BuildLogLine Classify(absl::string_view line) {
   return result;
 }
 
+bool IsTokenChar(char c) {
+  return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+}
+
+bool ContainsTokenNoCase(absl::string_view text, absl::string_view token) {
+  if (token.empty() || text.size() < token.size()) {
+    return false;
+  }
+  const size_t limit = text.size() - token.size();
+  for (size_t i = 0; i <= limit; ++i) {
+    if (i > 0 && IsTokenChar(text[i - 1])) {
+      continue;
+    }
+    const size_t end = i + token.size();
+    if (end < text.size() && IsTokenChar(text[end])) {
+      continue;
+    }
+    if (absl::EqualsIgnoreCase(text.substr(i, token.size()), token)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 BuildLogSummary ParseBuildLog(std::string_view log) {
@@ -216,6 +240,94 @@ absl::StatusOr<BuildReceiptSummary> ParseBuildReceipt(std::string_view json) {
   (void)json;
   return absl::UnimplementedError("Build receipts require JSON support");
 #endif
+}
+
+BuildLogSeverity ClassifyBuildReceiptCheck(const BuildReceiptCheck& check) {
+  const bool not_run =
+      check.status == "unavailable" || check.status == "skipped";
+  const bool failed = check.status == "failed" || check.status == "error";
+  if (check.status == "passed") {
+    return BuildLogSeverity::kSuccess;
+  }
+  if (check.required && (failed || not_run)) {
+    return BuildLogSeverity::kError;
+  }
+  if (failed) {
+    return BuildLogSeverity::kWarning;
+  }
+  return not_run ? BuildLogSeverity::kSkipped : BuildLogSeverity::kInfo;
+}
+
+BuildLogDisplayCounts ComputeBuildLogDisplayCounts(
+    const BuildLogSummary& summary, const BuildReceiptSummary* receipt) {
+  BuildLogDisplayCounts counts;
+  counts.warnings = summary.warnings;
+  if (receipt == nullptr) {
+    counts.passed = summary.passed;
+    counts.errors = summary.errors;
+    counts.skipped = summary.skipped;
+    return counts;
+  }
+
+  std::vector<absl::string_view> receipt_problem_names;
+  receipt_problem_names.reserve(receipt->checks.size());
+  for (const auto& check : receipt->checks) {
+    const BuildLogSeverity severity = ClassifyBuildReceiptCheck(check);
+    switch (severity) {
+      case BuildLogSeverity::kSuccess:
+        ++counts.passed;
+        break;
+      case BuildLogSeverity::kError:
+        ++counts.required_failed;
+        if (!check.name.empty()) {
+          receipt_problem_names.push_back(check.name);
+        }
+        break;
+      case BuildLogSeverity::kWarning:
+        ++counts.optional_failed;
+        if (!check.name.empty()) {
+          receipt_problem_names.push_back(check.name);
+        }
+        break;
+      case BuildLogSeverity::kSkipped:
+        ++counts.skipped;
+        break;
+      default:
+        break;
+    }
+  }
+
+  int unmatched_log_errors = 0;
+  for (const auto& step : summary.steps) {
+    bool step_matches_receipt = false;
+    for (const absl::string_view name : receipt_problem_names) {
+      if (ContainsTokenNoCase(step.title, name)) {
+        step_matches_receipt = true;
+        break;
+      }
+    }
+    for (const auto& line : step.lines) {
+      if (line.severity != BuildLogSeverity::kError) {
+        continue;
+      }
+      if (step_matches_receipt) {
+        continue;
+      }
+      bool line_matches_receipt = false;
+      for (const absl::string_view name : receipt_problem_names) {
+        if (ContainsTokenNoCase(line.text, name)) {
+          line_matches_receipt = true;
+          break;
+        }
+      }
+      if (!line_matches_receipt) {
+        ++unmatched_log_errors;
+      }
+    }
+  }
+
+  counts.errors = counts.required_failed + unmatched_log_errors;
+  return counts;
 }
 
 }  // namespace yaze::editor

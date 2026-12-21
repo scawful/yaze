@@ -24,7 +24,7 @@ void Tile16EditorView::Draw(bool* p_open) {
   if (ctx.editor->is_lyra_preview()) {
     gui::EmptyStateOptions opts;
     opts.icon = ICON_MD_EDIT_OFF;
-    opts.title = tr("Tile16 editing unavailable in Lyra preview");
+    opts.title = tr("Tile16 editing unavailable in read-only preview");
     opts.detail =
         tr("Switch to a standard ROM overworld map to edit Tile16 "
            "definitions.");
