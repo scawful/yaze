@@ -17,6 +17,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "util/file_util.h"
@@ -124,6 +125,108 @@ void DrawMutedSeparatorDot() {
   ImGui::SameLine(0.0f, 6.0f);
   gui::TextMutedUnformatted("·");
   ImGui::SameLine(0.0f, 6.0f);
+}
+
+void DrawWrappedTooltip(const char* text, const char* hint = nullptr) {
+  const float wrap_w =
+      std::min(360.0f, std::max(220.0f, ImGui::GetFontSize() * 22.0f));
+  ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                      ImVec2(wrap_w + 20.0f, FLT_MAX));
+  ImGui::BeginTooltip();
+  if (text != nullptr && text[0] != '\0') {
+    ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + wrap_w);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+  }
+  if (hint != nullptr && hint[0] != '\0') {
+    ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + wrap_w);
+    gui::TextMutedUnformatted(hint);
+    ImGui::PopTextWrapPos();
+  }
+  ImGui::EndTooltip();
+}
+
+struct AttentionAction {
+  const char* label = nullptr;
+  const char* tooltip = nullptr;
+  bool dismiss = false;
+  bool force_refresh = false;
+  std::function<void()> callback;
+};
+
+AttentionAction BuildPrimaryAttentionAction(const DashboardSnapshot& s,
+                                            const DashboardActions& actions) {
+  AttentionAction action;
+  if (s.has_external_rom_conflict) {
+    if (actions.on_open_project_management) {
+      action.label = "Review";
+      action.tooltip = "Open Project panel to inspect or reload the ROM";
+      action.dismiss = true;
+      action.callback = actions.on_open_project_management;
+    }
+    return action;
+  }
+  if (s.has_pending_write_confirm) {
+    if (actions.on_save) {
+      action.label = "Review";
+      action.tooltip = "Run Save to review the pending ROM write confirmation";
+      action.callback = actions.on_save;
+    }
+    return action;
+  }
+  if (s.has_project && s.has_rom &&
+      (s.rom_hash_mismatch || s.rom_identity_mismatch)) {
+    if (actions.on_open_project_management) {
+      action.label = "Review";
+      action.tooltip =
+          "Open Project panel to reload the expected ROM or check hash policy";
+      action.dismiss = true;
+      action.callback = actions.on_open_project_management;
+    }
+    return action;
+  }
+  if (s.has_project && !s.project_yaze_version.empty() &&
+      !s.running_yaze_version.empty() &&
+      s.project_yaze_version != s.running_yaze_version) {
+    if (actions.on_save) {
+      action.label = "Save Project";
+      action.tooltip = "Save to update the project's recorded Yaze version";
+      action.force_refresh = true;
+      action.callback = actions.on_save;
+    }
+    return action;
+  }
+  if (s.has_unopted_expansions) {
+    if (actions.on_open_project_management) {
+      action.label = "Review Flags";
+      action.tooltip =
+          "Open Project panel -> Capability Profile to review or sync detected "
+          "flags";
+      action.dismiss = true;
+      action.callback = actions.on_open_project_management;
+    }
+    return action;
+  }
+  if (!s.missing_files.empty()) {
+    if (actions.on_edit_project_file) {
+      action.label = "Edit .yaze";
+      action.tooltip = "Open the project file to fix missing paths";
+      action.dismiss = true;
+      action.callback = actions.on_edit_project_file;
+    } else if (actions.on_open_project_management) {
+      action.label = "Project";
+      action.tooltip = "Open Project panel to check configured file paths";
+      action.dismiss = true;
+      action.callback = actions.on_open_project_management;
+    }
+    return action;
+  }
+  if (s.editor_lock_configured && !s.editor_lock_held) {
+    action.label = "Recheck";
+    action.tooltip = "Re-check editor lock and project file status";
+    action.force_refresh = true;
+  }
+  return action;
 }
 
 }  // namespace
@@ -410,8 +513,8 @@ void DashboardPanel::DrawProjectHeader() {
   }
   if (snapshot_.has_project && !snapshot_.project_filepath.empty()) {
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s\n(Click to copy path)",
-                        snapshot_.project_filepath.c_str());
+      DrawWrappedTooltip(snapshot_.project_filepath.c_str(),
+                         "Click to copy path");
     }
     if (ImGui::IsItemClicked()) {
       CopyWithFeedback(snapshot_.project_filepath, "Project path");
@@ -454,12 +557,11 @@ void DashboardPanel::DrawProjectHeader() {
   }
 
   if (show_refresh) {
-    if (ImGui::Button(ICON_MD_REFRESH "##dash_refresh",
-                      ImVec2(icon_btn_w, icon_btn_w))) {
+    if (gui::CenteredIconButton(ICON_MD_REFRESH "##dash_refresh", icon_btn_w)) {
       RefreshSnapshot(/*force_expensive=*/true);
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(tr("Refresh project checks"));
+      ImGui::SetTooltip("%s", tr("Refresh project checks"));
     }
     if (show_settings) {
       ImGui::SameLine();
@@ -467,13 +569,13 @@ void DashboardPanel::DrawProjectHeader() {
   }
 
   if (show_settings) {
-    if (ImGui::Button(ICON_MD_SETTINGS "##dash_settings",
-                      ImVec2(icon_btn_w, icon_btn_w))) {
+    if (gui::CenteredIconButton(ICON_MD_SETTINGS "##dash_settings",
+                                icon_btn_w)) {
       Dismiss();
       actions_.on_open_settings();
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(tr("Settings"));
+      ImGui::SetTooltip("%s", tr("Settings"));
     }
   }
 }
@@ -517,8 +619,11 @@ void DashboardPanel::DrawQuickActions() {
         actions_.on_build();
       }
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("%s", has_build ? snapshot_.build_script.c_str()
-                                          : tr("No build script configured"));
+        if (has_build) {
+          DrawWrappedTooltip(snapshot_.build_script.c_str(), "Build command");
+        } else {
+          DrawWrappedTooltip(tr("No build script configured"));
+        }
       }
     }
 
@@ -532,9 +637,11 @@ void DashboardPanel::DrawQuickActions() {
         actions_.on_run();
       }
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("%s", snapshot_.run_script.empty()
-                                    ? tr("Run in built-in emulator")
-                                    : snapshot_.run_script.c_str());
+        if (snapshot_.run_script.empty()) {
+          DrawWrappedTooltip(tr("Run in built-in emulator"));
+        } else {
+          DrawWrappedTooltip(snapshot_.run_script.c_str(), "Run command");
+        }
       }
     }
 
@@ -597,22 +704,71 @@ void DashboardPanel::DrawAttentionBanner() {
 
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec4 warn = gui::ConvertColorToImVec4(theme.warning);
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const AttentionAction action =
+      BuildPrimaryAttentionAction(snapshot_, actions_);
 
   ImGui::Spacing();
   std::string line = absl::StrCat(ICON_MD_WARNING " ", items.front());
   if (items.size() > 1) {
     absl::StrAppendFormat(&line, "  (+%zu more)", items.size() - 1);
   }
-  {
+
+  const float avail_x = ImGui::GetContentRegionAvail().x;
+  const float btn_w = action.label != nullptr
+                          ? ImGui::CalcTextSize(action.label).x +
+                                style.FramePadding.x * 2.0f + 4.0f
+                          : 0.0f;
+  const auto draw_warning_text = [&]() {
+    ImGui::AlignTextToFramePadding();
     gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(warn, "%s", line.c_str());
-  }
-  if (ImGui::IsItemHovered() && items.size() > 1) {
-    ImGui::BeginTooltip();
-    for (const auto& item : items) {
-      ImGui::TextUnformatted(item.c_str());
+    if (ImGui::IsItemHovered() && items.size() > 1) {
+      const float tip_wrap_w =
+          std::min(360.0f, std::max(220.0f, ImGui::GetFontSize() * 22.0f));
+      ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                          ImVec2(tip_wrap_w + 20.0f, FLT_MAX));
+      ImGui::BeginTooltip();
+      ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + tip_wrap_w);
+      for (const auto& item : items) {
+        ImGui::TextUnformatted(item.c_str());
+      }
+      ImGui::PopTextWrapPos();
+      ImGui::EndTooltip();
     }
-    ImGui::EndTooltip();
+  };
+
+  if (action.label == nullptr) {
+    draw_warning_text();
+    return;
+  }
+
+  (void)avail_x;
+  if (ImGui::BeginTable(
+          "DashboardAttentionRow", 2,
+          ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX)) {
+    ImGui::TableSetupColumn("Msg", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("Act", ImGuiTableColumnFlags_WidthFixed, btn_w);
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    draw_warning_text();
+    ImGui::TableNextColumn();
+    const std::string btn_id = absl::StrCat(action.label, "##dash_warn_fix");
+    if (ImGui::Button(btn_id.c_str(), ImVec2(btn_w, 0.0f))) {
+      if (action.dismiss) {
+        Dismiss();
+      }
+      if (action.callback) {
+        action.callback();
+      }
+      if (!action.dismiss) {
+        RefreshSnapshot(action.force_refresh);
+      }
+    }
+    if (action.tooltip != nullptr && ImGui::IsItemHovered()) {
+      DrawWrappedTooltip(action.tooltip);
+    }
+    ImGui::EndTable();
   }
 }
 
@@ -794,7 +950,7 @@ void DashboardPanel::DrawProjectDetails() {
       CopyWithFeedback(snapshot_.rom_filepath, "ROM path");
     }
     if (ImGui::IsItemHovered() && !snapshot_.rom_filepath.empty()) {
-      ImGui::SetTooltip("%s\n(Click to copy)", snapshot_.rom_filepath.c_str());
+      DrawWrappedTooltip(snapshot_.rom_filepath.c_str(), "Click to copy");
     }
   } else {
     gui::TextMutedUnformatted("Not loaded");
@@ -820,15 +976,16 @@ void DashboardPanel::DrawProjectDetails() {
       if (snapshot_.rom_hash_mismatch || snapshot_.rom_identity_mismatch) {
         ImGui::TextColored(err, ICON_MD_ERROR " Mismatch");
         if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip("Loaded:   %s\nExpected: %s", loaded_hash.c_str(),
-                            snapshot_.expected_hash.c_str());
+          DrawWrappedTooltip(absl::StrFormat("Loaded:   %s\nExpected: %s",
+                                             loaded_hash.c_str(),
+                                             snapshot_.expected_hash.c_str())
+                                 .c_str());
         }
       } else {
         ImGui::TextColored(success, ICON_MD_CHECK_CIRCLE " %s",
                            ShortHash(snapshot_.expected_hash, 8).c_str());
         if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip("%s\n(Click to copy)",
-                            snapshot_.expected_hash.c_str());
+          DrawWrappedTooltip(snapshot_.expected_hash.c_str(), "Click to copy");
         }
         if (ImGui::IsItemClicked()) {
           CopyWithFeedback(snapshot_.expected_hash, "Expected hash");
@@ -864,7 +1021,7 @@ void DashboardPanel::DrawProjectDetails() {
           CopyWithFeedback(target_full, "Build target");
         }
         if (ImGui::IsItemHovered() && !target_full.empty()) {
-          ImGui::SetTooltip("%s\n(Click to copy)", target_full.c_str());
+          DrawWrappedTooltip(target_full.c_str(), "Click to copy");
         }
         has_item = true;
       }
@@ -880,7 +1037,7 @@ void DashboardPanel::DrawProjectDetails() {
         ImGui::TextColored(WorkflowColor(snapshot_.build_status.state, theme),
                            "%s", status_text.c_str());
         if (ImGui::IsItemHovered() && !snapshot_.build_status.detail.empty()) {
-          ImGui::SetTooltip("%s", snapshot_.build_status.detail.c_str());
+          DrawWrappedTooltip(snapshot_.build_status.detail.c_str());
         }
         has_item = true;
       }
@@ -893,8 +1050,7 @@ void DashboardPanel::DrawProjectDetails() {
         const std::string short_head = ShortHash(snapshot_.git_head_hash, 7);
         gui::TextMuted("git %s", short_head.c_str());
         if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip("%s\n(Click to copy)",
-                            snapshot_.git_head_hash.c_str());
+          DrawWrappedTooltip(snapshot_.git_head_hash.c_str(), "Click to copy");
         }
         if (ImGui::IsItemClicked()) {
           CopyWithFeedback(snapshot_.git_head_hash, "Git commit");
