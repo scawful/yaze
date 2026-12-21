@@ -806,9 +806,47 @@ absl::StatusOr<OverworldAllocationReport> BuildOverworldAllocationReport(
   const OosvOverlayHeader* oosv_header =
       (oosv_header_or.ok() && oosv_header_or->has_value()) ? &(**oosv_header_or)
                                                            : nullptr;
-  const auto is_relocated_oosv_overlay = [oosv_header](int area_id) {
+  if (oosv_header != nullptr && oosv_header->relocated_active()) {
+    std::vector<OosvPhysicalMapStreams> physical_maps;
+    physical_maps.reserve(report.areas.size());
+    for (const auto& area : report.areas) {
+      if (area.map_pointer_source == "none") {
+        continue;
+      }
+      if (!area.high.in_rom && !area.low.in_rom) {
+        continue;
+      }
+      physical_maps.push_back(
+          {area.area, area.high.pc, area.low.pc, area.high.compressed_bytes,
+           area.low.compressed_bytes, area.high.in_rom, area.low.in_rom});
+    }
+    report.oosv_aliases = DetectOosvPhysicalMapAliases(
+        std::span<const uint8_t>(rom->data(), rom->size()), *oosv_header,
+        physical_maps);
+    for (const auto& alias : report.oosv_aliases) {
+      if (alias.overlay_id < kAllocationAreaCount) {
+        auto& maps = report.areas[alias.overlay_id].oosv_alias_maps;
+        if (std::find(maps.begin(), maps.end(), alias.physical_map) ==
+            maps.end()) {
+          maps.push_back(alias.physical_map);
+        }
+      }
+      if (alias.physical_map >= 0 &&
+          alias.physical_map < kAllocationAreaCount) {
+        auto& overlays =
+            report.areas[alias.physical_map].oosv_aliased_by_overlays;
+        if (std::find(overlays.begin(), overlays.end(),
+                      static_cast<int>(alias.overlay_id)) == overlays.end()) {
+          overlays.push_back(static_cast<int>(alias.overlay_id));
+        }
+      }
+    }
+  }
+  const auto is_relocated_oosv_overlay = [oosv_header, &report](int area_id) {
     return oosv_header != nullptr &&
-           oosv_header->HasRelocatedOverlay(static_cast<uint16_t>(area_id));
+           oosv_header->HasRelocatedOverlay(static_cast<uint16_t>(area_id)) &&
+           !IsOosvOverlayAliased(static_cast<uint16_t>(area_id),
+                                 report.oosv_aliases);
   };
 
   if (zs_v3) {
@@ -993,6 +1031,15 @@ absl::StatusOr<OverworldAllocationReport> BuildOverworldAllocationReport(
     }
     if (area.overlay_named_in_code) {
       area.evidence.push_back("overlay ID named in code");
+    }
+    if (!area.oosv_alias_maps.empty()) {
+      area.evidence.push_back(absl::StrCat("OOSV overlay aliases physical map ",
+                                           JoinAreas(area.oosv_alias_maps)));
+    }
+    if (!area.oosv_aliased_by_overlays.empty()) {
+      area.evidence.push_back(
+          absl::StrCat("terrain stream aliased by OOSV overlay ",
+                       JoinAreas(area.oosv_aliased_by_overlays)));
     }
     area.used = !area.evidence.empty();
     if (native_tail(area.area)) {
@@ -1493,6 +1540,20 @@ ordered_json AreaJson(const AreaAllocation& area) {
     j["authoring_placements"] = area.authoring_placements;
   }
   j["uncovered_tables"] = area.uncovered_tables;
+  if (!area.oosv_alias_maps.empty()) {
+    ordered_json maps = ordered_json::array();
+    for (int id : area.oosv_alias_maps) {
+      maps.push_back(HexByte(id));
+    }
+    j["oosv_alias_maps"] = maps;
+  }
+  if (!area.oosv_aliased_by_overlays.empty()) {
+    ordered_json overlays = ordered_json::array();
+    for (int id : area.oosv_aliased_by_overlays) {
+      overlays.push_back(HexByte(id));
+    }
+    j["oosv_aliased_by_overlays"] = overlays;
+  }
   return j;
 }
 
@@ -1631,6 +1692,20 @@ std::string OverworldAllocationToJson(const OverworldAllocationReport& report,
     areas.push_back(AreaJson(area));
   }
   j["areas"] = areas;
+  if (!report.oosv_aliases.empty()) {
+    ordered_json aliases = ordered_json::array();
+    for (const auto& alias : report.oosv_aliases) {
+      ordered_json a;
+      a["overlay_id"] = HexByte(alias.overlay_id);
+      a["physical_map"] = HexByte(alias.physical_map);
+      a["high_aliased"] = alias.high_aliased;
+      a["low_aliased"] = alias.low_aliased;
+      a["high_pc"] = absl::StrFormat("0x%06X", alias.high_pc);
+      a["low_pc"] = absl::StrFormat("0x%06X", alias.low_pc);
+      aliases.push_back(a);
+    }
+    j["oosv_aliases"] = aliases;
+  }
   if (tail_check != nullptr) {
     j["tail_check"] = TailJson(*tail_check);
   }
@@ -1665,6 +1740,11 @@ std::string FormatOverworldAllocationText(
     out << "  Unverified IDs have no evidence, but inbound transitions and "
            "code references were not scanned, or the native directory does "
            "not declare them; they are not free.\n";
+  }
+  if (!report.oosv_aliases.empty()) {
+    out << absl::StrFormat(
+        "\nOOSV aliases (retained as used, not safely reclaimed): %s\n",
+        FormatOosvAliasSummary(report.oosv_aliases));
   }
 
   out << "\nPer-area tables (a read past the last entry returns the data "

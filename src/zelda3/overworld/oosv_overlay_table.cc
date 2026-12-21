@@ -4,6 +4,7 @@
 
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "app/gfx/util/compression.h"
 
 namespace yaze::zelda3 {
@@ -223,6 +224,117 @@ absl::StatusOr<std::array<uint16_t, 256>> DecodeOosvOverlayTile32(
     const Rom& rom, const OosvOverlayEntry& entry) {
   return DecodeOosvOverlayTile32(
       std::span<const uint8_t>(rom.data(), rom.size()), entry);
+}
+
+namespace {
+
+constexpr uint32_t kDefaultMap32HighTablePc = 0x1794Du;
+constexpr uint32_t kDefaultMap32LowTablePc = 0x17B2Du;
+constexpr int kDefaultMapCount = 0xA0;
+
+bool StreamPcHitsSpan(uint32_t stream_pc, uint32_t base_pc, int span_bytes) {
+  if (span_bytes > 0) {
+    return stream_pc >= base_pc && static_cast<uint64_t>(stream_pc) <
+                                       static_cast<uint64_t>(base_pc) +
+                                           static_cast<uint64_t>(span_bytes);
+  }
+  return stream_pc == base_pc;
+}
+
+bool TryLoRomSnesToPc(uint32_t snes, size_t rom_size, uint32_t* out_pc) {
+  if ((snes & 0x8000u) == 0) {
+    return false;
+  }
+  const uint32_t pc = ((snes & 0x7F0000u) >> 1) | (snes & 0x7FFFu);
+  if (pc >= rom_size) {
+    return false;
+  }
+  *out_pc = pc;
+  return true;
+}
+
+}  // namespace
+
+std::vector<OosvOverlayAlias> DetectOosvPhysicalMapAliases(
+    std::span<const uint8_t> rom_bytes, const OosvOverlayHeader& header,
+    std::span<const OosvPhysicalMapStreams> physical_maps) {
+  std::vector<OosvOverlayAlias> aliases;
+  if (!header.relocated_active()) {
+    return aliases;
+  }
+
+  std::vector<OosvPhysicalMapStreams> default_maps;
+  if (physical_maps.empty()) {
+    default_maps.reserve(kDefaultMapCount);
+    for (int map_id = 0; map_id < kDefaultMapCount; ++map_id) {
+      OosvPhysicalMapStreams entry;
+      entry.map_id = map_id;
+      const size_t hi_off =
+          kDefaultMap32HighTablePc + static_cast<size_t>(map_id) * 3;
+      const size_t lo_off =
+          kDefaultMap32LowTablePc + static_cast<size_t>(map_id) * 3;
+      if (hi_off + 3 <= rom_bytes.size()) {
+        entry.high_valid = TryLoRomSnesToPc(ReadLe24(rom_bytes, hi_off),
+                                            rom_bytes.size(), &entry.high_pc);
+      }
+      if (lo_off + 3 <= rom_bytes.size()) {
+        entry.low_valid = TryLoRomSnesToPc(ReadLe24(rom_bytes, lo_off),
+                                           rom_bytes.size(), &entry.low_pc);
+      }
+      if (entry.high_valid || entry.low_valid) {
+        default_maps.push_back(entry);
+      }
+    }
+    physical_maps = default_maps;
+  }
+
+  for (const auto& entry : header.entries) {
+    if (!entry.populated) {
+      continue;
+    }
+    for (const auto& map : physical_maps) {
+      const bool high_aliased =
+          (map.high_valid &&
+           StreamPcHitsSpan(entry.high_pc, map.high_pc, map.high_bytes)) ||
+          (map.low_valid &&
+           StreamPcHitsSpan(entry.high_pc, map.low_pc, map.low_bytes));
+      const bool low_aliased =
+          (map.high_valid &&
+           StreamPcHitsSpan(entry.low_pc, map.high_pc, map.high_bytes)) ||
+          (map.low_valid &&
+           StreamPcHitsSpan(entry.low_pc, map.low_pc, map.low_bytes));
+      if (high_aliased || low_aliased) {
+        aliases.push_back({entry.overlay_id, map.map_id, high_aliased,
+                           low_aliased, entry.high_pc, entry.low_pc,
+                           map.high_pc, map.low_pc});
+      }
+    }
+  }
+  return aliases;
+}
+
+bool IsOosvOverlayAliased(uint16_t overlay_id,
+                          std::span<const OosvOverlayAlias> aliases) {
+  for (const auto& alias : aliases) {
+    if (alias.overlay_id == overlay_id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string FormatOosvAliasSummary(std::span<const OosvOverlayAlias> aliases) {
+  std::vector<std::string> parts;
+  parts.reserve(aliases.size());
+  for (const auto& alias : aliases) {
+    const char* planes = (alias.high_aliased && alias.low_aliased)
+                             ? "high+low"
+                             : (alias.high_aliased ? "high" : "low");
+    parts.push_back(absl::StrFormat("overlay $%02X -> map $%02X (%s)",
+                                    alias.overlay_id, alias.physical_map,
+                                    planes));
+  }
+  return absl::StrJoin(parts, ", ");
 }
 
 }  // namespace yaze::zelda3
