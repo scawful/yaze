@@ -34,6 +34,7 @@
 #include "zelda3/dungeon/dungeon_layout_lints.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/object_tile_editor.h"
+#include "zelda3/dungeon/room_links.h"
 #include "zelda3/game_primitive_card.h"
 #include "zelda3/resource_labels.h"
 #include "zelda3/zelda3_labels.h"
@@ -587,6 +588,20 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
           if (!description.wheel_hint.empty())
             ImGui::TextUnformatted(description.wheel_hint.c_str());
           ImGui::EndTooltip();
+        }
+
+        const bool warp_tile = zelda3::IsWarpTileObjectId(obj.id_);
+        if ((warp_tile || zelda3::IsPitObjectId(obj.id_)) &&
+            !zelda3::HasActiveCustomObjectOverride(obj)) {
+          if (ImGui::CollapsingHeader(
+                  warp_tile ? "Warp destinations" : "Pit destinations",
+                  ImGuiTreeNodeFlags_DefaultOpen)) {
+            DrawDungeonDestinationEditor(
+                viewer, warp_tile ? DestinationView::kSelectedWarpTile
+                                  : DestinationView::kSelectedPit);
+            if (viewer.current_room_id() != room_id)
+              return;
+          }
         }
 
         if (chest_index) {
