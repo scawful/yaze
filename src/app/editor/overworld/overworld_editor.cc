@@ -5053,6 +5053,10 @@ void OverworldEditor::OpenMapPropertiesWindow() {
 }
 
 void OverworldEditor::DrawEditorMenu() {
+  DrawOverworldMenu({});
+}
+
+void OverworldEditor::DrawOverworldMenu(const MenuHostActions& host_actions) {
   auto* window_manager = dependencies_.window_manager;
   const size_t session_id =
       window_manager ? window_manager->GetActiveSessionId() : 0;
@@ -5066,143 +5070,397 @@ void OverworldEditor::DrawEditorMenu() {
     const std::string& label = shortcut_labels.back();
     return label.empty() ? nullptr : label.c_str();
   };
-
-  {
-    auto& link = GetPencilLink();
-    const bool active = link.editor == this && link.active();
-    const bool available = GetCanvasLayout().IsUnified() &&
-                           unified_world_visibility().Mask() == 5 &&
-                           ActiveCanvasNav() &&
-                           ReadLiveMapCell(current_map_, 0, 0).ok();
-    if (ImGui::MenuItem(
-            active ? "Stop Live Pencil" : "Enable Live Pencil (1 hour)",
-            nullptr, active, active || available)) {
-      link = {};
-      if (!active) {
-        link.editor = this;
-        link.nav = ActiveCanvasNav();
-        link.expires = PencilLink::Clock::now() + std::chrono::hours(1);
+  const auto host_shortcut = [](const std::string& label) -> const char* {
+    return label.empty() ? nullptr : label.c_str();
+  };
+  const auto report_status = [this](const absl::Status& status) {
+    status_.Update(status);
+    if (!status.ok() && dependencies_.toast_manager) {
+      dependencies_.toast_manager->Show(std::string(status.message()),
+                                        ToastType::kError);
+    }
+  };
+  const auto toggle_panel = [&](const char* label, const char* panel_id,
+                                const char* shortcut_id = nullptr) {
+    const bool open =
+        window_manager && window_manager->IsWindowOpen(session_id, panel_id);
+    const char* key = shortcut_id ? shortcut(shortcut_id) : nullptr;
+    if (ImGui::MenuItem(label, key, open, window_manager != nullptr)) {
+      const bool opening = !open;
+      window_manager->ToggleWindow(session_id, panel_id);
+      if (opening &&
+          std::string_view(panel_id) == OverworldPanelIds::kItemList) {
+        SetEntityEditMode(EntityEditMode::ITEMS);
       }
     }
-    ImGui::SetItemTooltip(
-        "Share this Light + Special canvas with paired Yaze Remote. Pencil "
-        "strokes change the unsaved map.");
-  }
-  const bool properties_open =
-      window_manager && window_manager->IsWindowOpen(
-                            session_id, OverworldPanelIds::kMapProperties);
-  const char* map_props_key = shortcut("overworld.toggle_map_properties");
-  if (ImGui::MenuItem("Map Properties...", map_props_key ? map_props_key : "M",
-                      properties_open)) {
-    OpenMapPropertiesWindow();
-  }
-
-  // Dockable sprite browser (replace/filter list); listed in the window
-  // browser under Overworld as well.
-  constexpr const char* kSpriteBrowserId = "overworld.sprite_browser";
-  const bool sprites_open = window_manager && window_manager->IsWindowOpen(
-                                                  session_id, kSpriteBrowserId);
-  if (ImGui::MenuItem(ICON_MD_PETS " Sprites...", nullptr, sprites_open) &&
-      window_manager) {
-    if (sprites_open) {
-      window_manager->CloseWindow(session_id, kSpriteBrowserId);
-    } else {
-      window_manager->OpenWindow(session_id, kSpriteBrowserId);
+  };
+  const auto open_panel = [&](const char* label, const char* panel_id) {
+    const bool open =
+        window_manager && window_manager->IsWindowOpen(session_id, panel_id);
+    if (ImGui::MenuItem(label, nullptr, open, window_manager != nullptr)) {
+      window_manager->OpenWindow(session_id, panel_id);
+      window_manager->MarkWindowRecentlyUsed(panel_id);
     }
-  }
+  };
 
-  ImGui::Separator();
+  const bool rom_ok = rom_ && rom_->is_loaded();
+  const bool ow_loaded = rom_ok && overworld_.is_loaded();
+  const bool project_terrain = IsProjectTerrainMap(current_map_);
+  const bool editing_minish = MinishAvailable() && MinishActive();
 
-  if (ImGui::BeginMenu("Scratch Workspace")) {
-    const auto& pages = scratch_workspace_.state().pages;
-    const auto page_before_menu = scratch_workspace_.current().id;
-    int current_page_idx = 0;
-    for (size_t i = 0; i < pages.size(); ++i) {
-      if (pages[i].id == scratch_workspace_.state().selected_id) {
-        current_page_idx = static_cast<int>(i);
-        break;
+  // --- Map & Navigation ------------------------------------------------------
+  if (ImGui::BeginMenu(ICON_MD_MAP " Map & Navigation")) {
+    if (host_actions.open_jump_to_map &&
+        ImGui::MenuItem(ICON_MD_SEARCH " Jump to Map...",
+                        host_shortcut(host_actions.jump_to_map_shortcut), false,
+                        ow_loaded)) {
+      host_actions.open_jump_to_map();
+    }
+    if (host_actions.open_jump_to_map && ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s",
+                        tr("Open Command Palette (type \"map 0x0B\" or \"ow "
+                           "0x0B\" to jump directly)."));
+    }
+    const bool has_distinct_parent = ow_loaded && current_parent_ >= 0 &&
+                                     current_parent_ < DisplayedMapCount() &&
+                                     current_parent_ != current_map_;
+    if (ImGui::MenuItem(ICON_MD_SUBDIRECTORY_ARROW_LEFT " Go to Parent Map",
+                        nullptr, false, has_distinct_parent)) {
+      JumpToMap(current_parent_);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("Jump from map $%02X to its parent map $%02X.",
+                        current_map_, current_parent_);
+    }
+    if (ImGui::BeginMenu(ICON_MD_OPEN_WITH " Adjacent Map")) {
+      const bool can_step = ow_loaded && !editing_minish;
+      if (ImGui::MenuItem(ICON_MD_ARROW_BACK " Map to the Left",
+                          shortcut("overworld.map_left"), false, can_step)) {
+        SelectAdjacentMap(-1, 0);
       }
+      if (ImGui::MenuItem(ICON_MD_ARROW_FORWARD " Map to the Right",
+                          shortcut("overworld.map_right"), false, can_step)) {
+        SelectAdjacentMap(1, 0);
+      }
+      if (ImGui::MenuItem(ICON_MD_ARROW_UPWARD " Map Above",
+                          shortcut("overworld.map_up"), false, can_step)) {
+        SelectAdjacentMap(0, -1);
+      }
+      if (ImGui::MenuItem(ICON_MD_ARROW_DOWNWARD " Map Below",
+                          shortcut("overworld.map_down"), false, can_step)) {
+        SelectAdjacentMap(0, 1);
+      }
+      ImGui::EndMenu();
     }
-    if (ImGui::MenuItem("Previous Layout", nullptr, false,
-                        current_page_idx > 0)) {
-      FinishScratchEdit("Switch scratch layout");
-      scratch_workspace_.Select(pages[current_page_idx - 1].id);
-      MarkScratchSpaceDirty();
-      (void)RebuildScratchBitmapFromTileData();
+    const bool properties_open =
+        window_manager && window_manager->IsWindowOpen(
+                              session_id, OverworldPanelIds::kMapProperties);
+    if (ImGui::MenuItem(ICON_MD_TUNE " Map Properties...",
+                        shortcut("overworld.toggle_map_properties"),
+                        properties_open, ow_loaded)) {
+      OpenMapPropertiesWindow();
     }
-    if (ImGui::MenuItem(
-            "Next Layout", nullptr, false,
-            current_page_idx < static_cast<int>(pages.size()) - 1)) {
-      FinishScratchEdit("Switch scratch layout");
-      scratch_workspace_.Select(pages[current_page_idx + 1].id);
-      MarkScratchSpaceDirty();
-      (void)RebuildScratchBitmapFromTileData();
-    }
-    if (ImGui::MenuItem("New Layout", nullptr, false,
-                        pages.size() < ScratchWorkspace::kMaxPages)) {
-      BeginScratchEdit();
-      (void)scratch_workspace_.AddPage();
-      FinishScratchEdit("New scratch layout");
-      (void)RebuildScratchBitmapFromTileData();
-    }
-    if (ImGui::MenuItem("Duplicate Layout", nullptr, false,
-                        pages.size() < ScratchWorkspace::kMaxPages)) {
-      BeginScratchEdit();
-      (void)scratch_workspace_.AddPage(true);
-      FinishScratchEdit("Duplicate scratch layout");
-      (void)RebuildScratchBitmapFromTileData();
-    }
-    if (ImGui::MenuItem("Clear Layout")) {
-      (void)ClearScratchSpace();
-    }
-    if (ImGui::MenuItem("Delete Layout", nullptr, false, pages.size() > 1)) {
-      BeginScratchEdit();
-      (void)scratch_workspace_.DeletePage();
-      FinishScratchEdit("Delete scratch layout");
-      (void)RebuildScratchBitmapFromTileData();
+    if (ImGui::MenuItem(ICON_MD_PUSH_PIN " Pin Map",
+                        shortcut("overworld.toggle_lock"), current_map_lock_,
+                        ow_loaded)) {
+      ToggleMapLock();
     }
     ImGui::Separator();
-    const auto* active_brush = selection_brush();
-    const bool can_capture =
-        active_brush && active_brush->valid() &&
-        !(tile_painting_ && tile_painting_->destination_brush_active());
-    if (ImGui::MenuItem(
-            "Capture Selection to Scratch", nullptr, false,
-            can_capture && pages.size() < ScratchWorkspace::kMaxPages)) {
-      (void)SaveCurrentSelectionToScratch();
+    static constexpr const char* kWorldShortcuts[] = {
+        "overworld.world_light", "overworld.world_dark",
+        "overworld.world_special"};
+    for (int world = 0; world < kOverworldWorldCount; ++world) {
+      if (ImGui::MenuItem(kWorldNames[world], shortcut(kWorldShortcuts[world]),
+                          !editing_minish && current_world_ == world,
+                          ow_loaded)) {
+        SwitchToWorld(world);
+      }
     }
-    // Add, capture or delete may have invalidated all old page references.
-    const auto& page = scratch_workspace_.current();
-    if (page.id != page_before_menu)
-      scratch_select_active_ = scratch_selecting_ = false;
-    const char* copy_label = ScratchFamily(page) ? "Copy Layout as Raw Brush"
-                                                 : "Copy Layout as Brush";
-    if (ImGui::MenuItem(copy_label, nullptr, false, page.in_use)) {
-      (void)LoadScratchToSelection();
+    if (MinishAvailable()) {
+      if (ImGui::MenuItem("Minish World", nullptr, editing_minish, ow_loaded)) {
+        if (editing_minish) {
+          LeaveMinish();
+        } else {
+          EnterMinish();
+        }
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", tr("Minish World project terrain"));
+      }
     }
-    if (ImGui::MenuItem("Refresh Preview")) {
-      (void)RebuildScratchBitmapFromTileData();
+    ImGui::Separator();
+    if (ImGui::BeginMenu(ICON_MD_VIEW_QUILT " Canvas Layout")) {
+      const auto layout_mode = canvas_layout_mode();
+      const bool single_layout =
+          layout_mode == OverworldCanvasLayoutMode::kSingleWorld;
+      const bool unified_layout =
+          layout_mode == OverworldCanvasLayoutMode::kUnified;
+      const bool split_layout =
+          layout_mode == OverworldCanvasLayoutMode::kSplitView;
+      if (ImGui::MenuItem("Single World", nullptr, single_layout, ow_loaded)) {
+        SetCanvasLayoutMode(OverworldCanvasLayoutMode::kSingleWorld);
+      }
+      if (ImGui::MenuItem("Unified", nullptr, unified_layout, ow_loaded)) {
+        SetCanvasLayoutMode(OverworldCanvasLayoutMode::kUnified);
+      }
+      if (ImGui::MenuItem("Split View", nullptr, split_layout, ow_loaded)) {
+        SetCanvasLayoutMode(OverworldCanvasLayoutMode::kSplitView);
+      }
+      if (unified_layout) {
+        ImGui::SeparatorText(tr("Visible Worlds"));
+        static constexpr const char* kShortWorldLabels[] = {"LW", "DW", "SW"};
+        for (int world = 0; world < kOverworldWorldCount; ++world) {
+          const bool on = unified_world_visibility_.IsVisible(world);
+          if (ImGui::MenuItem(kShortWorldLabels[world], nullptr, on,
+                              ow_loaded)) {
+            SetUnifiedWorldVisibility(
+                unified_world_visibility_.WithWorld(world, !on));
+          }
+        }
+      }
+      if (split_layout) {
+        ImGui::SeparatorText(tr("Split View Presets"));
+        if (ImGui::MenuItem("Preset: LW | SW", nullptr,
+                            split_view_.IsLightSpecialPreset(), ow_loaded)) {
+          ApplySplitPresetLightSpecial();
+        }
+        if (ImGui::MenuItem("Preset: DW | SW", nullptr,
+                            split_view_.IsDarkSpecialPreset(), ow_loaded)) {
+          ApplySplitPresetDarkSpecial();
+        }
+        if (ImGui::MenuItem("Link Zoom", nullptr, split_view_.link_zoom(),
+                            ow_loaded)) {
+          SetSplitLinkZoom(!split_view_.link_zoom());
+        }
+      }
+      ImGui::EndMenu();
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem(ICON_MD_CENTER_FOCUS_STRONG " Center on Selected Map",
+                        shortcut("overworld.center_map"), false, ow_loaded)) {
+      CenterOverworldView();
+    }
+    if (ImGui::MenuItem(ICON_MD_FIT_SCREEN " Zoom to Fit World",
+                        shortcut("overworld.zoom_fit"), false, ow_loaded)) {
+      ZoomToFit();
+    }
+    const float current_zoom = ActiveOverworldCanvas().global_scale();
+    const bool at_100 = std::fabs(current_zoom - kOverworldDefaultZoom) < 1e-3f;
+    if (ImGui::MenuItem(ICON_MD_CENTER_FOCUS_WEAK " Reset Zoom to 100%",
+                        shortcut("overworld.zoom_reset"), at_100, ow_loaded)) {
+      SetZoomScale(kOverworldDefaultZoom);
+    }
+    if (ImGui::MenuItem(ICON_MD_ZOOM_IN " Zoom In",
+                        shortcut("overworld.zoom_in"), false, ow_loaded)) {
+      ZoomIn();
+    }
+    if (ImGui::MenuItem(ICON_MD_ZOOM_OUT " Zoom Out",
+                        shortcut("overworld.zoom_out"), false, ow_loaded)) {
+      ZoomOut();
+    }
+    if (ImGui::BeginMenu(ICON_MD_SEARCH " Zoom Presets", ow_loaded)) {
+      for (float stop : kOverworldZoomStops) {
+        const int stop_pct = static_cast<int>(std::lround(stop * 100.0f));
+        const std::string item_label =
+            stop_pct == 100 ? absl::StrFormat("%d%% (1:1)", stop_pct)
+                            : absl::StrFormat("%d%%", stop_pct);
+        const bool selected = std::fabs(current_zoom - stop) < 1e-3f;
+        if (ImGui::MenuItem(item_label.c_str(), nullptr, selected)) {
+          SetZoomScale(stop);
+        }
+      }
+      ImGui::EndMenu();
+    }
+    if (ImGui::MenuItem(ICON_MD_FULLSCREEN " Canvas Fullscreen",
+                        shortcut("overworld.toggle_fullscreen"),
+                        overworld_canvas_fullscreen_, ow_loaded)) {
+      ToggleCanvasFullscreen();
     }
     ImGui::EndMenu();
   }
 
-  ImGui::Separator();
+  // --- Painting & Art --------------------------------------------------------
+  if (ImGui::BeginMenu(ICON_MD_DRAW " Painting & Art")) {
+    const auto set_tool = [this](EditingMode mode) {
+      if (canvas_renderer_) {
+        canvas_renderer_->annotation_tool().Stop();
+      }
+      SetEditingMode(mode);
+    };
+    if (ImGui::MenuItem(ICON_MD_MOUSE " Select Tool", "1",
+                        current_mode == EditingMode::MOUSE, ow_loaded)) {
+      set_tool(EditingMode::MOUSE);
+    }
+    if (ImGui::MenuItem(ICON_MD_DRAW " Brush Tool",
+                        shortcut("overworld.brush_toggle"),
+                        current_mode == EditingMode::DRAW_TILE, ow_loaded)) {
+      set_tool(EditingMode::DRAW_TILE);
+    }
+    if (ImGui::MenuItem(ICON_MD_FORMAT_COLOR_FILL " Fill Screen Tool",
+                        shortcut("overworld.fill"),
+                        current_mode == EditingMode::FILL_TILE, ow_loaded)) {
+      set_tool(EditingMode::FILL_TILE);
+    }
+    if (tile_painting_ &&
+        ImGui::MenuItem(ICON_MD_REPEAT " Stride-Repeat Brush Drag",
+                        "Shift+drag", tile_painting_->is_stride_repeat_mode(),
+                        ow_loaded)) {
+      tile_painting_->ToggleBrushDragMode();
+    }
+    if (ImGui::MenuItem(ICON_MD_GRASS " Insert Item...", nullptr, false,
+                        ow_loaded && !project_terrain)) {
+      RequestItemInsertPopup(std::nullopt);
+    }
+    if (canvas_renderer_ && canvas_renderer_->annotation_tool().has_store()) {
+      auto& tool = canvas_renderer_->annotation_tool();
+      if (ImGui::MenuItem(ICON_MD_EDIT_NOTE " Annotate", nullptr,
+                          tool.active())) {
+        tool.set_active(!tool.active());
+      }
+    }
+    ImGui::Separator();
+    toggle_panel(ICON_MD_GRID_ON " Tile16 Selector",
+                 OverworldPanelIds::kTile16Selector);
+    toggle_panel(ICON_MD_EDIT " Tile16 Editor",
+                 OverworldPanelIds::kTile16Editor,
+                 "overworld.toggle_tile16_editor");
+    const bool inventory_open =
+        window_manager && window_manager->IsWindowOpen(
+                              session_id, OverworldPanelIds::kTile16Inventory);
+    if (ImGui::MenuItem(ICON_MD_INVENTORY_2 " Tile16 Inventory...", nullptr,
+                        inventory_open, ow_loaded)) {
+      OpenTile16InventoryManager();
+    }
+    toggle_panel(ICON_MD_GRID_VIEW " Tile8 Selector",
+                 OverworldPanelIds::kTile8Selector);
+    toggle_panel(ICON_MD_IMAGE " Area Graphics",
+                 OverworldPanelIds::kAreaGraphics);
+    if (ImGui::MenuItem(ICON_MD_PALETTE " Area Palette...", nullptr, false,
+                        ow_loaded && !is_lyra_preview() && !project_terrain)) {
+      report_status(OpenCurrentAreaPalette());
+    }
+    toggle_panel(ICON_MD_LAYERS " GFX Groups", OverworldPanelIds::kGfxGroups);
+    ImGui::Separator();
+    if (ImGui::MenuItem(ICON_MD_COLLECTIONS " Art Catalog", nullptr, false,
+                        window_manager != nullptr)) {
+      ShowCatalogBesideMap();
+    }
+    const bool presets_open =
+        window_manager && window_manager->IsWindowOpen(
+                              session_id, OverworldPanelIds::kShapePresets);
+    if (ImGui::MenuItem(ICON_MD_WIDGETS " Shape Presets", nullptr, presets_open,
+                        window_manager != nullptr)) {
+      OpenShapePresetsWindow();
+    }
+    if (ImGui::MenuItem(ICON_MD_FOLDER_OPEN " Project Graphics Source", nullptr,
+                        false, ow_loaded && TerrainProject() != nullptr)) {
+      report_status(OpenProjectGraphicsSource());
+    }
+    if (ImGui::BeginMenu(ICON_MD_AUTO_FIX_HIGH " Scratch Workspace")) {
+      toggle_panel(ICON_MD_AUTO_FIX_HIGH " Scratch Panel",
+                   OverworldPanelIds::kScratchSpace);
+      ImGui::Separator();
+      const auto& pages = scratch_workspace_.state().pages;
+      const auto page_before_menu = scratch_workspace_.current().id;
+      int current_page_idx = 0;
+      for (size_t i = 0; i < pages.size(); ++i) {
+        if (pages[i].id == scratch_workspace_.state().selected_id) {
+          current_page_idx = static_cast<int>(i);
+          break;
+        }
+      }
+      if (ImGui::MenuItem("Previous Layout", nullptr, false,
+                          current_page_idx > 0)) {
+        FinishScratchEdit("Switch scratch layout");
+        scratch_workspace_.Select(pages[current_page_idx - 1].id);
+        MarkScratchSpaceDirty();
+        (void)RebuildScratchBitmapFromTileData();
+      }
+      if (ImGui::MenuItem(
+              "Next Layout", nullptr, false,
+              current_page_idx < static_cast<int>(pages.size()) - 1)) {
+        FinishScratchEdit("Switch scratch layout");
+        scratch_workspace_.Select(pages[current_page_idx + 1].id);
+        MarkScratchSpaceDirty();
+        (void)RebuildScratchBitmapFromTileData();
+      }
+      if (ImGui::MenuItem("New Layout", nullptr, false,
+                          pages.size() < ScratchWorkspace::kMaxPages)) {
+        BeginScratchEdit();
+        (void)scratch_workspace_.AddPage();
+        FinishScratchEdit("New scratch layout");
+        (void)RebuildScratchBitmapFromTileData();
+      }
+      if (ImGui::MenuItem("Duplicate Layout", nullptr, false,
+                          pages.size() < ScratchWorkspace::kMaxPages)) {
+        BeginScratchEdit();
+        (void)scratch_workspace_.AddPage(true);
+        FinishScratchEdit("Duplicate scratch layout");
+        (void)RebuildScratchBitmapFromTileData();
+      }
+      if (ImGui::MenuItem("Clear Layout")) {
+        (void)ClearScratchSpace();
+      }
+      if (ImGui::MenuItem("Delete Layout", nullptr, false, pages.size() > 1)) {
+        BeginScratchEdit();
+        (void)scratch_workspace_.DeletePage();
+        FinishScratchEdit("Delete scratch layout");
+        (void)RebuildScratchBitmapFromTileData();
+      }
+      ImGui::Separator();
+      const auto* active_brush = selection_brush();
+      const bool can_capture =
+          active_brush && active_brush->valid() &&
+          !(tile_painting_ && tile_painting_->destination_brush_active());
+      if (ImGui::MenuItem(
+              "Capture Selection to Scratch", nullptr, false,
+              can_capture && pages.size() < ScratchWorkspace::kMaxPages)) {
+        (void)SaveCurrentSelectionToScratch();
+      }
+      // Add, capture or delete may have invalidated all old page references.
+      const auto& page = scratch_workspace_.current();
+      if (page.id != page_before_menu)
+        scratch_select_active_ = scratch_selecting_ = false;
+      const char* copy_label = ScratchFamily(page) ? "Copy Layout as Raw Brush"
+                                                   : "Copy Layout as Brush";
+      if (ImGui::MenuItem(copy_label, nullptr, false, page.in_use)) {
+        (void)LoadScratchToSelection();
+      }
+      if (ImGui::MenuItem("Refresh Preview")) {
+        (void)RebuildScratchBitmapFromTileData();
+      }
+      ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Tile16 Actions", Tile16MenuEnabled())) {
+      tile16_editor_.DrawOverworldMenuItems();
+      ImGui::EndMenu();
+    }
+    ImGui::EndMenu();
+  }
 
-  if (ImGui::BeginMenu("Entities")) {
+  // --- View & Overlays -------------------------------------------------------
+  if (ImGui::BeginMenu(ICON_MD_VISIBILITY " View & Overlays")) {
+    if (ImGui::MenuItem(ICON_MD_GRID_4X4 " Grid",
+                        shortcut("overworld.toggle_grid"), grid_visible(),
+                        ow_loaded)) {
+      ToggleGrid();
+    }
     bool entities_on = show_entities_;
-    if (ImGui::MenuItem("Show Entities", shortcut("overworld.toggle_entities"),
-                        &entities_on)) {
+    if (ImGui::MenuItem(ICON_MD_PLACE " Show Entities",
+                        shortcut("overworld.toggle_entities"), &entities_on,
+                        ow_loaded)) {
       SetEntitiesVisible(entities_on);
     }
-    if (ImGui::BeginMenu("Entity Types")) {
+    if (ImGui::BeginMenu(ICON_MD_FILTER_LIST " Entity Types")) {
       OverworldEntityVisibility next = entity_visibility_;
       bool changed = false;
+      changed |= ImGui::MenuItem(tr("Labels"), nullptr, &next.labels);
+      ImGui::Separator();
       changed |= ImGui::MenuItem("Sprites", nullptr, &next.sprites);
       changed |= ImGui::MenuItem("Items", nullptr, &next.items);
       changed |= ImGui::MenuItem("Entrances", nullptr, &next.entrances);
       changed |= ImGui::MenuItem("Holes", nullptr, &next.holes);
       changed |= ImGui::MenuItem("Exits", nullptr, &next.exits);
-      changed |= ImGui::MenuItem(tr("Labels"), nullptr, &next.labels);
       changed |= ImGui::MenuItem("Warps (Fly Locations)", nullptr, &next.warps);
       if (changed) {
         SetEntityVisibility(next);
@@ -5215,82 +5473,191 @@ void OverworldEditor::DrawEditorMenu() {
       }
       ImGui::EndMenu();
     }
-    if (ImGui::MenuItem(tr("Show Fly Locations"), nullptr,
-                        fly_locations_visible())) {
+    if (ImGui::BeginMenu(ICON_MD_PLACE " Entity Edit Mode",
+                         ow_loaded && !project_terrain)) {
+      if (ImGui::MenuItem("All Entities (Select Mode)", "1",
+                          entity_edit_mode_ == EntityEditMode::NONE)) {
+        SetEntityEditMode(EntityEditMode::NONE);
+      }
+      if (ImGui::MenuItem("Entrances Mode", "3",
+                          entity_edit_mode_ == EntityEditMode::ENTRANCES)) {
+        SetEntityEditMode(EntityEditMode::ENTRANCES);
+      }
+      if (ImGui::MenuItem("Exits Mode", "4",
+                          entity_edit_mode_ == EntityEditMode::EXITS)) {
+        SetEntityEditMode(EntityEditMode::EXITS);
+      }
+      const bool items_disabled = current_map_ >= 0xA0 && current_map_ < 0xC0;
+      if (ImGui::MenuItem("Items Mode", "5",
+                          entity_edit_mode_ == EntityEditMode::ITEMS,
+                          !items_disabled)) {
+        SetEntityEditMode(EntityEditMode::ITEMS);
+      }
+      if (items_disabled &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s",
+                          tr("Items unavailable on Tail Maps ($A0-$BF)."));
+      }
+      if (ImGui::MenuItem("Sprites Mode", "6",
+                          entity_edit_mode_ == EntityEditMode::SPRITES)) {
+        SetEntityEditMode(EntityEditMode::SPRITES);
+      }
+      ImGui::EndMenu();
+    }
+    ImGui::Separator();
+    if (collision_overlay_ &&
+        ImGui::MenuItem(ICON_MD_LAYERS " Collision & Seam Overlay", nullptr,
+                        collision_overlay_->visible(), ow_loaded)) {
+      collision_overlay_->ToggleVisible();
+    }
+    if (diagnostics_overlay_ &&
+        ImGui::MenuItem(ICON_MD_TROUBLESHOOT " Diagnostics Overlay", nullptr,
+                        diagnostics_overlay_->visible(), ow_loaded)) {
+      diagnostics_overlay_->Toggle();
+    }
+    if (canvas_renderer_) {
+      const bool can_overlap = canvas_renderer_->CanTogglePlayerOverlap();
+      if (ImGui::MenuItem(ICON_MD_PERSON_SEARCH " Player Overlap", nullptr,
+                          canvas_renderer_->player_overlap_enabled(),
+                          can_overlap)) {
+        canvas_renderer_->TogglePlayerOverlap();
+      }
+    }
+    if (flight_path_overlay_ &&
+        ImGui::MenuItem(ICON_MD_ALT_ROUTE " Flight Paths Overlay", nullptr,
+                        flight_path_overlay_->visible(), ow_loaded)) {
+      flight_path_overlay_->ToggleVisible();
+    }
+    if (ImGui::MenuItem(ICON_MD_FLIGHT_TAKEOFF " Show Fly Locations", nullptr,
+                        fly_locations_visible(), ow_loaded)) {
       ToggleFlyLocations();
     }
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", tr("Bird and flute destinations. Read only."));
     }
+    if (canvas_renderer_ &&
+        ImGui::MenuItem(ICON_MD_COMMENT " Annotation Notes", nullptr,
+                        canvas_renderer_->annotation_tool().layer_visible())) {
+      auto& tool = canvas_renderer_->annotation_tool();
+      tool.set_layer_visible(!tool.layer_visible());
+    }
     ImGui::Separator();
-    if (ImGui::MenuItem("All Entities (Select Mode)", "1",
-                        entity_edit_mode_ == EntityEditMode::NONE)) {
-      SetEntityEditMode(EntityEditMode::NONE);
+    if (ImGui::MenuItem(ICON_MD_FLIP_TO_BACK " Background Subscreen Layer",
+                        nullptr, bg_subscreen_layer_enabled(), ow_loaded)) {
+      ToggleBgSubscreenLayer();
     }
-    if (ImGui::MenuItem("Entrances Mode", "3",
-                        entity_edit_mode_ == EntityEditMode::ENTRANCES)) {
-      SetEntityEditMode(EntityEditMode::ENTRANCES);
+    if (ImGui::MenuItem(ICON_MD_FLIP_TO_FRONT " Foreground Subscreen Layer",
+                        nullptr, fg_subscreen_layer_enabled(), ow_loaded)) {
+      ToggleFgSubscreenLayer();
     }
-    if (ImGui::MenuItem("Exits Mode", "4",
-                        entity_edit_mode_ == EntityEditMode::EXITS)) {
-      SetEntityEditMode(EntityEditMode::EXITS);
+    if (ImGui::MenuItem(ICON_MD_AUTO_FIX_NORMAL " Event Overlay Preview",
+                        nullptr, event_overlay_preview_enabled(), ow_loaded)) {
+      ToggleEventOverlayPreview();
     }
-    if (ImGui::MenuItem("Items Mode", "5",
-                        entity_edit_mode_ == EntityEditMode::ITEMS)) {
-      SetEntityEditMode(EntityEditMode::ITEMS);
+    if (ImGui::MenuItem(ICON_MD_EDIT " Edit Event Overlay", nullptr,
+                        event_overlay_edit_mode(), ow_loaded)) {
+      ToggleEventOverlayEditMode();
     }
-    if (ImGui::MenuItem("Sprites Mode", "6",
-                        entity_edit_mode_ == EntityEditMode::SPRITES)) {
-      SetEntityEditMode(EntityEditMode::SPRITES);
+    ImGui::Separator();
+    if (ImGui::BeginMenu(ICON_MD_HISTORY " Story Preview",
+                         ow_loaded && !project_terrain)) {
+      for (int state = 0; state < 3; ++state) {
+        const std::string label =
+            absl::StrFormat("%d — %s", state, kGameStateNames[state]);
+        if (ImGui::MenuItem(label.c_str(), nullptr, game_state_ == state)) {
+          SetPreviewStoryState(state);
+        }
+      }
+      ImGui::EndMenu();
     }
-    ImGui::EndMenu();
-  }
-
-  if (ImGui::BeginMenu("Tiles & Graphics")) {
-    if (ImGui::MenuItem("Tile16 Editor",
-                        shortcut("overworld.toggle_tile16_editor"), false)) {
-      ToggleTile16EditorWindow();
-    }
-    if (ImGui::MenuItem("Shape Presets", nullptr, false)) {
-      OpenShapePresetsWindow();
-    }
-    if (ImGui::MenuItem("Item List", shortcut("overworld.toggle_item_list"),
-                        false)) {
-      ToggleItemListWindow();
-    }
-    ImGui::EndMenu();
-  }
-
-  if (ImGui::BeginMenu("Tile16", Tile16MenuEnabled())) {
-    tile16_editor_.DrawOverworldMenuItems();
+    ImGui::Separator();
+    toggle_panel(ICON_MD_LIST " Item List", OverworldPanelIds::kItemList,
+                 "overworld.toggle_item_list");
+    // Dockable sprite browser (replace/filter list); listed in Window Browser.
+    toggle_panel(ICON_MD_PETS " Sprites Browser...",
+                 "overworld.sprite_browser");
+    toggle_panel(ICON_MD_WIDGETS " Entity Workbench",
+                 "overworld.entity_workbench");
+    toggle_panel(ICON_MD_ALT_ROUTE " Flight Paths Panel",
+                 OverworldPanelIds::kFlightPaths);
     ImGui::EndMenu();
   }
 
   ImGui::Separator();
 
-  if (ImGui::BeginMenu("Diagnostics")) {
-    const bool overlay_on =
-        diagnostics_overlay_ && diagnostics_overlay_->visible();
-    if (ImGui::MenuItem("Diagnostics Overlay", nullptr, overlay_on)) {
-      if (diagnostics_overlay_) {
-        diagnostics_overlay_->Toggle();
+  // --- Tools & Data ----------------------------------------------------------
+  if (ImGui::BeginMenu(ICON_MD_TROUBLESHOOT " Tools & Data")) {
+    if (host_actions.open_proposals_inbox) {
+      const bool can_open = !host_actions.can_open_proposals_inbox ||
+                            host_actions.can_open_proposals_inbox();
+      if (ImGui::MenuItem(ICON_MD_INBOX " Proposals Inbox",
+                          host_shortcut(host_actions.proposals_inbox_shortcut),
+                          false, can_open)) {
+        host_actions.open_proposals_inbox();
       }
     }
-    if (ImGui::MenuItem("Overworld Diagnostics Inspector", nullptr, false)) {
-      if (window_manager) {
-        window_manager->OpenWindow(session_id, OverworldPanelIds::kDiagnostics);
-        window_manager->MarkWindowRecentlyUsed(OverworldPanelIds::kDiagnostics);
+    toggle_panel(ICON_MD_INBOX " Live Proposals Panel",
+                 OverworldPanelIds::kLiveProposals);
+    ImGui::Separator();
+    open_panel(ICON_MD_TROUBLESHOOT " Diagnostics Inspector",
+               OverworldPanelIds::kDiagnostics);
+    open_panel(ICON_MD_ANALYTICS " Usage Statistics",
+               OverworldPanelIds::kUsageStats);
+    open_panel(ICON_MD_SETTINGS " ZSCustomOverworld Settings",
+               OverworldPanelIds::kV3Settings);
+    open_panel(ICON_MD_BUG_REPORT " Debug Window",
+               OverworldPanelIds::kDebugWindow);
+    if (rom_ok && zelda3::OverworldVersionHelper::GetVersion(*rom_) ==
+                      zelda3::OverworldVersion::kVanilla) {
+      ImGui::Separator();
+      if (ImGui::MenuItem(ICON_MD_UPGRADE
+                          " Upgrade to ZSCustomOverworld v3...")) {
+        if (toolbar_ && toolbar_->on_upgrade_rom_version) {
+          toolbar_->on_upgrade_rom_version(3);
+        } else {
+          ImGui::OpenPopup("UpgradeROMVersion");
+        }
       }
     }
     ImGui::Separator();
-    if (ImGui::MenuItem("Usage Statistics", nullptr, false)) {
-      if (window_manager) {
-        window_manager->OpenWindow(session_id, OverworldPanelIds::kUsageStats);
-      }
+    if (ImGui::MenuItem(ICON_MD_REFRESH " Refresh Graphics & Maps", nullptr,
+                        false, ow_loaded)) {
+      RefreshPaletteVisuals();
     }
-    if (ImGui::MenuItem("Debug Window", nullptr, false)) {
-      if (window_manager) {
-        window_manager->OpenWindow(session_id, OverworldPanelIds::kDebugWindow);
+    if (ImGui::MenuItem(ICON_MD_SYNC " Reload Project Graphics", nullptr, false,
+                        ow_loaded && TerrainProject() != nullptr)) {
+      report_status(ReloadProjectGraphics());
+    }
+    ImGui::Separator();
+    {
+      auto& link = GetPencilLink();
+      const bool active = link.editor == this && link.active();
+      const bool available = GetCanvasLayout().IsUnified() &&
+                             unified_world_visibility().Mask() == 5 &&
+                             ActiveCanvasNav() &&
+                             ReadLiveMapCell(current_map_, 0, 0).ok();
+      if (ImGui::MenuItem(
+              active ? "Stop Live Pencil" : "Enable Live Pencil (1 hour)",
+              nullptr, active, active || available)) {
+        link = {};
+        if (!active) {
+          link.editor = this;
+          link.nav = ActiveCanvasNav();
+          link.expires = PencilLink::Clock::now() + std::chrono::hours(1);
+        }
+      }
+      ImGui::SetItemTooltip(
+          "Share this Light + Special canvas with paired Yaze Remote. Pencil "
+          "strokes change the unsaved map.");
+    }
+    if (host_actions.reset_overworld_layout) {
+      ImGui::Separator();
+      const bool can_reset = !host_actions.can_reset_overworld_layout ||
+                             host_actions.can_reset_overworld_layout();
+      if (ImGui::MenuItem(ICON_MD_RESET_TV " Reset Overworld Layout",
+                          host_shortcut(host_actions.reset_layout_shortcut),
+                          false, can_reset)) {
+        host_actions.reset_overworld_layout();
       }
     }
     ImGui::EndMenu();

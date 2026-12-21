@@ -352,8 +352,19 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
       minish_->Committed(TerrainProject());
   }
   void ContributeStatus(StatusBar* status_bar) override;
+  struct MenuHostActions {
+    std::function<void()> open_jump_to_map;
+    std::string jump_to_map_shortcut;
+    std::function<void()> open_proposals_inbox;
+    std::string proposals_inbox_shortcut;
+    std::function<bool()> can_open_proposals_inbox;
+    std::function<void()> reset_overworld_layout;
+    std::string reset_layout_shortcut;
+    std::function<bool()> can_reset_overworld_layout;
+  };
   bool HasEditorMenu() const override { return true; }
   void DrawEditorMenu() override;
+  void DrawOverworldMenu(const MenuHostActions& host_actions);
   void DrawEditMenuItems() override;
   void DrawFocusedMapCanvas(int map_id,
                             const std::function<void()>& open_full_overworld);
