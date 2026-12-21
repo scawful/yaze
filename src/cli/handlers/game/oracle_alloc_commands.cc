@@ -584,6 +584,12 @@ void ParseOracleAsmFile(const std::string& text, const std::string& rel_path,
   std::vector<IfFrame> if_stack;
   std::set<std::string> pre_oosx_defines;
   int macro_depth = 0;
+  const bool entrance_file =
+      absl::EndsWithIgnoreCase(rel_path, "entrances.asm");
+  const auto in_table = [&]() {
+    return current_pc && (LookupExpandedEntranceField(*current_pc) ||
+                          (*current_pc >= 0x5E8000 && *current_pc < 0x5E8300));
+  };
 
   std::istringstream stream(text);
   std::string raw_line;
@@ -595,6 +601,11 @@ void ParseOracleAsmFile(const std::string& text, const std::string& rel_path,
       continue;
     }
     const auto stmts = SplitAsmStatements(code);
+    const auto uncertain = [&]() {
+      result->warnings.push_back(absl::StrFormat(
+          "%s:%d: unresolved entrance directive: %s", rel_path, line_no, code));
+      current_pc.reset();
+    };
     for (std::string_view raw_stmt : stmts) {
       std::string_view stmt = absl::StripAsciiWhitespace(raw_stmt);
       if (stmt.empty()) {
@@ -696,26 +707,49 @@ void ParseOracleAsmFile(const std::string& text, const std::string& rel_path,
       if (ConsumeKeyword(stmt, "org", &rest)) {
         const auto addr = EvalAsmExpr(rest);
         if (addr.has_value() && *addr >= 0 && *addr <= 0xFFFFFF) {
-          current_pc = static_cast<uint32_t>(*addr);
+          current_pc = static_cast<uint32_t>(*addr) & 0x7FFFFF;
         } else {
+          // Sprite handlers routinely use symbolic orgs in unrelated banks.
+          // Never ignore an unresolved origin in the entrance source or one
+          // that explicitly targets either entrance bank.
+          const std::string expr = NormalizeCondition(rest);
+          if (entrance_file || in_table() ||
+              absl::StrContains(expr, "entrance") ||
+              absl::StrContains(expr, "$0f") ||
+              absl::StrContains(expr, "$8f") ||
+              absl::StrContains(expr, "$5e") ||
+              absl::StrContains(expr, "$de")) {
+            uncertain();
+          }
           current_pc.reset();
         }
         continue;
       }
-      if (ConsumeKeyword(stmt, "fillbyte", &rest)) {
+      if (ConsumeKeyword(stmt, "assert", &rest) ||
+          ConsumeKeyword(stmt, "fillbyte", &rest)) {
         continue;
       }
-      if (ConsumeKeyword(stmt, "fill", &rest) ||
-          ConsumeKeyword(stmt, "skip", &rest)) {
+      const bool fill = ConsumeKeyword(stmt, "fill", &rest);
+      if (fill || ConsumeKeyword(stmt, "skip", &rest)) {
         if (current_pc.has_value()) {
           const auto items = SplitCsvRespectingQuotes(rest);
           const auto count =
               items.empty() ? std::nullopt : EvalAsmExpr(items.front());
-          if (count.has_value() && *count >= 0 && *count <= 0x100000) {
-            *current_pc += static_cast<uint32_t>(*count);
-          } else {
+          if (!count || *count < 0 || *count > 0x100000) {
+            if (in_table()) {
+              uncertain();
+            }
             current_pc.reset();
+            continue;
           }
+          const uint32_t end = *current_pc + static_cast<uint32_t>(*count);
+          if (fill &&
+              ((*current_pc < 0x0FA100 && end > 0x0F8000) ||
+               (!pre_oosx_only && *current_pc < 0x5E8300 && end > 0x5E8200))) {
+            uncertain();
+            continue;
+          }
+          current_pc = end;
         }
         continue;
       }
@@ -729,6 +763,16 @@ void ParseOracleAsmFile(const std::string& text, const std::string& rel_path,
         elem_width = 3;
       }
       if (elem_width == 0 || !current_pc.has_value()) {
+        // SplitAsmStatements removes the colon following an Asar label.
+        const bool label =
+            stmt.data() + stmt.size() < code.data() + code.size() &&
+            stmt.data()[stmt.size()] == ':' &&
+            stmt.find_first_not_of(
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                "_") == std::string_view::npos;
+        if (in_table() && !label) {
+          uncertain();
+        }
         continue;
       }
 
@@ -738,11 +782,25 @@ void ParseOracleAsmFile(const std::string& text, const std::string& rel_path,
         }
         if (elem_width == 1 && item.size() >= 2 && item.front() == '"' &&
             item.back() == '"') {
+          if (in_table()) {
+            uncertain();
+            break;
+          }
           *current_pc += static_cast<uint32_t>(item.size() - 2);
           continue;
         }
         const uint32_t addr = *current_pc;
         const auto val = EvalAsmExpr(item);
+        const auto* range = LookupExpandedEntranceField(addr);
+        if (in_table() &&
+            (!val ||
+             (range &&
+              ((addr - range->snes_start) % range->stride + elem_width >
+               range->stride)) ||
+             (addr >= 0x5E8200 && elem_width != 1))) {
+          uncertain();
+          break;
+        }
         if (val.has_value()) {
           if (elem_width == 1) {
             const uint8_t byte_val = static_cast<uint8_t>(*val & 0xFF);
@@ -874,6 +932,7 @@ absl::StatusOr<OracleAllocAsmScanResult> ResolveAndScanAsmEntrances(
         if (fs::is_directory(*code_dir, ec) && !ec) {
           return ScanOracleAsmEntrances(*code_dir, "rom-ancestor");
         }
+        return try_project_dir(*code_dir);
       }
       fs::path cursor = rom_dir;
       for (int depth = 0; depth < 3 && !cursor.empty(); ++depth) {
@@ -1062,9 +1121,12 @@ std::string FormatAllocStatusText(const OracleAllocStatusReport& report) {
     const std::string next_str =
         d->first_free().has_value()
             ? FormatAnySlotHex(d->kind, *d->first_free())
-            : (d->blocked ? "MERGED" : "FULL");
+            : (d->blocked ? "BLOCKED" : "FULL");
     os << absl::StrFormat("%-16s %5d  %5d  %5d  %-8s %s\n", d->kind,
                           d->capacity, d->used, d->free, next_str, d->source);
+    if (d->blocked) {
+      os << "  " << d->blocked_reason << "\n";
+    }
   }
   if (!report.dungeon_entrance.reserved_ids.empty()) {
     std::vector<std::string> hex_ids;
@@ -1179,8 +1241,7 @@ absl::StatusOr<OracleAllocAsmScanResult> ScanOracleAsmEntrances(
   result.discovery = discovery;
 
   std::vector<fs::path> asm_files;
-  fs::recursive_directory_iterator it(
-      asm_root, fs::directory_options::skip_permission_denied, ec);
+  fs::recursive_directory_iterator it(asm_root, ec);
   for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
     const std::string name = it->path().filename().string();
     std::error_code type_ec;
@@ -1191,6 +1252,14 @@ absl::StatusOr<OracleAllocAsmScanResult> ScanOracleAsmEntrances(
       continue;
     }
     if (it->is_directory(type_ec)) {
+      if (it->is_symlink(type_ec)) {
+        result.warnings.push_back("Unscanned directory symlink: " +
+                                  it->path().string());
+      }
+      continue;
+    }
+    if (type_ec) {
+      result.warnings.push_back("Cannot inspect: " + it->path().string());
       continue;
     }
     const std::string ext =
@@ -1201,7 +1270,7 @@ absl::StatusOr<OracleAllocAsmScanResult> ScanOracleAsmEntrances(
     asm_files.push_back(it->path());
   }
   if (ec) {
-    return absl::InternalError(
+    result.warnings.push_back(
         absl::StrFormat("Walking --asm-root '%s': %s", asm_root, ec.message()));
   }
 
@@ -1232,7 +1301,12 @@ absl::StatusOr<OracleAllocAsmScanResult> ScanOracleAsmEntrances(
     if (!ContainsOrgKeywordCaseInsensitive(content)) {
       continue;
     }
+    const auto before = result.evidence.size();
     ParseOracleAsmFile(content, rel_str, &result, &dedup_keys);
+    if (rel_str == "Overworld/entrances.asm" &&
+        result.evidence.size() > before) {
+      result.entrance_source_read = true;
+    }
   }
   return result;
 }
@@ -1445,6 +1519,19 @@ absl::StatusOr<OracleAllocStatusReport> InspectOracleAllocStatusImpl(
                    ? "zscream-expanded ($0F:8000)"
                    : "legacy ($02:C813)");
     d.capacity = report.regular_entrance_count;
+    const auto& scan = report.asm_scan;
+    if ((report.oosr_present || report.oosx_present || scan.scanned ||
+         !scan.warnings.empty()) &&
+        (!scan.entrance_source_read || !scan.warnings.empty())) {
+      d.blocked = true;
+      d.source += " (ROM census only)";
+      d.blocked_reason = absl::StrFormat(
+          "Dungeon entrance allocation requires a complete ASM scan. %s. "
+          "Supply --asm-root pointing to the matching compiler source.",
+          scan.warnings.empty()
+              ? "Missing or unrecognized Overworld/entrances.asm"
+              : scan.warnings.front());
+    }
     const int expanded_start =
         std::min(zelda3::kNumRegularDungeonEntrances, d.capacity);
     std::vector<bool> slot_free(d.capacity, false);

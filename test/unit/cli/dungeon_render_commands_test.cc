@@ -548,7 +548,8 @@ TEST_F(DungeonRenderCompiledBuildTest,
   EXPECT_EQ(ReadBytes(root_ / "authoring.sfc"), base_bytes_);
 }
 
-TEST_F(DungeonRenderCompiledBuildTest, MissingObjectDirectoryStopsAuthoredExport) {
+TEST_F(DungeonRenderCompiledBuildTest,
+       MissingObjectDirectoryStopsAuthoredExport) {
   project_.custom_objects_folder = Text(root_ / "missing-objects");
   project_.custom_object_files[0x31] = {"track.bin"};
   ASSERT_TRUE(project_.Save().ok());
@@ -559,7 +560,8 @@ TEST_F(DungeonRenderCompiledBuildTest, MissingObjectDirectoryStopsAuthoredExport
   const auto status = handler.Run(args, &rom_, &formatted);
   EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
   EXPECT_NE(status.message().find("custom_objects_folder"),
-            absl::string_view::npos) << status;
+            absl::string_view::npos)
+      << status;
   ExpectNothingWritten();
 }
 
@@ -575,7 +577,8 @@ TEST_F(DungeonRenderCompiledBuildTest, ProtectsMappedObjectHardlink) {
   const auto alias = root_ / "object-alias.png";
   std::error_code ec;
   std::filesystem::create_hard_link(input, alias, ec);
-  if (ec) GTEST_SKIP() << ec.message();
+  if (ec)
+    GTEST_SKIP() << ec.message();
   auto args = Args();
   args[2] = Text(alias);
   handlers::DungeonRenderCommandHandler handler;
@@ -613,21 +616,27 @@ TEST_F(DungeonRenderCommandsTest, AuthoredPlacementControlRooms) {
   struct Expected {
     int room, count, stamps;
   };
-  for (const auto& c : {Expected{0x03b, 2, 28}, {0x04a, 2, 24},
-                        {0x04b, 5, 64}, {0x05b, 5, 126}, {0x14d, 12, 467},
+  for (const auto& c : {Expected{0x03b, 2, 28},
+                        {0x04a, 2, 24},
+                        {0x04b, 5, 64},
+                        {0x05b, 5, 126},
+                        {0x14d, 12, 467},
                         {0x04c, 0, 0}}) {
     SCOPED_TRACE(c.room);
     std::vector<uint8_t> control;
     for (bool enabled : {false, true}) {
-      const auto output = directory_ / absl::StrFormat(
-          "%03X-%d.png", c.room, static_cast<int>(enabled));
+      const auto output =
+          directory_ /
+          absl::StrFormat("%03X-%d.png", c.room, static_cast<int>(enabled));
       std::vector<std::string> args{
           absl::StrFormat("--room=0x%03X", c.room),
           "--output=" + output.string(), "--overlays=collision",
           std::string("--project-context=") + context,
           std::string("--compiled-build-receipt=") + receipt};
-      if (c.room == 0x04b) args.push_back("--graphics-entrance=0x26");
-      if (enabled) args.push_back("--authored-placements");
+      if (c.room == 0x04b)
+        args.push_back("--graphics-entrance=0x26");
+      if (enabled)
+        args.push_back("--authored-placements");
       handlers::DungeonRenderCommandHandler handler;
       std::string formatted;
       const auto status = handler.Run(args, &rom_, &formatted);
@@ -677,7 +686,8 @@ TEST_F(DungeonRenderCommandsTest, AuthoredPlacementControlRooms) {
         }
       } else if (c.room == 0x14d) {
         EXPECT_EQ(extra.size(), 72u);
-        for (const auto& cell : extra) EXPECT_EQ(cell.at("value"), "0x00");
+        for (const auto& cell : extra)
+          EXPECT_EQ(cell.at("value"), "0x00");
       } else if (c.room == 0x04c || c.room == 0x04a) {
         EXPECT_TRUE(extra.empty());
       }
@@ -1624,7 +1634,9 @@ endif
 TEST_F(DungeonRenderCommandsTest, InlineHoleSamplesUpperWallAtMovedAnchor) {
   auto& manager = zelda3::CustomObjectManager::Get();
   const auto prior = manager.SnapshotState();
-  const absl::Cleanup restore = [&] { manager.RestoreState(prior); };
+  const absl::Cleanup restore = [&] {
+    manager.RestoreState(prior);
+  };
   manager.Initialize(directory_.string());
   manager.SetObjectFileMap(
       {{0x6E, {"prison_table.bin", "minish_wall_hole.bin"}}});
@@ -1646,8 +1658,10 @@ TEST_F(DungeonRenderCommandsTest, InlineHoleSamplesUpperWallAtMovedAnchor) {
       zelda3::ObjectDrawer drawer(&rom_, 0x65, nullptr, &source);
       std::vector<zelda3::ObjectDrawer::TileTrace> cells;
       drawer.SetTraceCollector(&cells, true);
-      EXPECT_TRUE(drawer.DrawObject(hole, upper, lower, gfx::PaletteGroup{},
-                                    nullptr, &layout).ok());
+      EXPECT_TRUE(drawer
+                      .DrawObject(hole, upper, lower, gfx::PaletteGroup{},
+                                  nullptr, &layout)
+                      .ok());
       return cells;
     };
     const auto cells = trace(dynamic);
@@ -4918,6 +4932,46 @@ TEST_F(DungeonRenderBaselineOfTest,
   EXPECT_EQ(reloc_proof->allowed_ranges[0].end, kSpriteTablePc + 2u);
   EXPECT_EQ(reloc_proof->allowed_ranges[1].begin, kRelocStreamPc);
   EXPECT_EQ(reloc_proof->allowed_ranges[1].end, kRelocStreamPc + 11u);
+}
+
+TEST_F(DungeonRenderBaselineOfTest, RejectsSharedAndUnownedSpriteStorage) {
+  auto reject = [&](const std::vector<uint8_t>& bytes, int room) {
+    Rom draft;
+    ASSERT_TRUE(draft.LoadFromData(bytes).ok());
+    const auto proof = resources::VerifyRenderDraftBaseline(
+        draft, baseline_rom_, saved_path_.string(), project_, room);
+    EXPECT_TRUE(absl::IsFailedPrecondition(proof.status())) << proof.status();
+  };
+
+  // Rooms 1 and 2 share the empty list. Even its sort header is shared.
+  auto empty = saved_bytes_;
+  empty[kEmptyStreamPc] = 1;
+  reject(empty, 1);
+
+  // Pointer-only relocation into another room's live list must fail too.
+  auto occupied = saved_bytes_;
+  std::copy_n(occupied.begin() + kSpriteTablePc + 2, 2,
+              occupied.begin() + kSpriteTablePc);
+  reject(occupied, 0);
+
+  auto outside = saved_bytes_;
+  outside[kSpriteTablePc] = 0;
+  outside[kSpriteTablePc + 1] = 0xF0;
+  outside[0x4F001] = 0xFF;
+  reject(outside, 0);
+
+  // Give room 1 a second reference to room 0's populated list.
+  std::copy_n(saved_bytes_.begin() + kSpriteTablePc, 2,
+              saved_bytes_.begin() + kSpriteTablePc + 2);
+  ASSERT_TRUE(baseline_rom_.LoadFromData(saved_bytes_).ok());
+  project_.rom_metadata.expected_hash =
+      util::ComputeSha1Hex(saved_bytes_.data(), saved_bytes_.size());
+  reject(MakeInPlaceSpriteDraft(), 0);
+  Rom detached;
+  ASSERT_TRUE(detached.LoadFromData(MakeRelocatedSpriteDraft()).ok());
+  const auto proof = resources::VerifyRenderDraftBaseline(
+      detached, baseline_rom_, saved_path_.string(), project_, 0);
+  EXPECT_TRUE(proof.ok()) << proof.status();
 }
 
 TEST_F(DungeonRenderBaselineOfTest,

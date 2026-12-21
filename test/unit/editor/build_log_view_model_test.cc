@@ -258,8 +258,7 @@ TEST(BuildLogViewModelTest,
       {.name = "rule_ledger", .status = "failed", .required = false},
   };
 
-  // Matching text error and step-title error are deduplicated; a substring
-  // token miss ("nonoverlapping") and unrelated assembler error stay counted.
+  // A section title alone cannot attribute an unnamed error to a check.
   const BuildLogSummary summary = ParseBuildLog(
       "[*] Checking overlap\n"
       "[!] overlap check failed\n"
@@ -273,7 +272,7 @@ TEST(BuildLogViewModelTest,
       ComputeBuildLogDisplayCounts(summary, &receipt);
   EXPECT_EQ(counts.required_failed, 1);
   EXPECT_EQ(counts.optional_failed, 1);
-  EXPECT_EQ(counts.errors, 3);  // 1 required + 2 genuinely unmatched log errs
+  EXPECT_EQ(counts.errors, 4);  // 1 required + 3 unmatched log errors
 
   // When all raw errors match receipt checks, there is zero double-counting.
   const BuildLogSummary matched_only = ParseBuildLog(
@@ -285,6 +284,22 @@ TEST(BuildLogViewModelTest,
   EXPECT_EQ(matched_counts.required_failed, 1);
   EXPECT_EQ(matched_counts.optional_failed, 1);
   EXPECT_EQ(matched_counts.errors, 1);
+}
+
+TEST(BuildLogViewModelTest, OptionalCheckSectionKeepsIndependentErrors) {
+  BuildReceiptSummary receipt;
+  receipt.checks = {
+      {.name = "sprite_sheet_ratchet", .status = "failed", .required = false},
+  };
+  const auto summary = ParseBuildLog(
+      "[*] sprite_sheet_ratchet\n"
+      "[!] sprite_sheet_ratchet check failed\n"
+      "error: cannot write output ROM\n"
+      "error: cannot create sprite_sheet_ratchet.log\n"
+      "Oracle_main.asm:12: error: sprite_sheet_ratchet failed\n");
+  const auto counts = ComputeBuildLogDisplayCounts(summary, &receipt);
+  EXPECT_EQ(counts.optional_failed, 1);
+  EXPECT_EQ(counts.errors, 3);
 }
 #endif
 

@@ -1,5 +1,6 @@
 #include "cli/service/resources/command_handler.h"
 
+#include <algorithm>
 #include <iostream>
 #include <optional>
 #include <utility>
@@ -9,10 +10,12 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "cli/service/rom/rom_sandbox_manager.h"
+#include "core/dungeon_stream_layout_adapter.h"
 #include "core/source_artifact_publisher.h"
 #include "rom/page_tile16_admission.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 
 ABSL_DECLARE_FLAG(bool, sandbox);
@@ -109,6 +112,83 @@ std::string FormatPcRanges(const std::vector<RenderBaselinePcRange>& ranges) {
   return absl::StrJoin(parts, ",");
 }
 
+absl::StatusOr<zelda3::DungeonStreamLayout> RenderSpriteLayout(
+    const Rom& baseline, const project::YazeProject& project) {
+  constexpr auto kind = core::DungeonStreamType::kSprites;
+  if (const auto* declared =
+          project.hack_manifest.GetDungeonStreamLayout(kind)) {
+    return core::ToDungeonStreamAllocatorLayout(kind, *declared);
+  }
+  if (!project.hack_manifest_file.empty()) {
+    return absl::FailedPreconditionError(
+        "Project manifest has no verified sprite storage layout");
+  }
+  // Unmanifested retail projects use the stock sprite pool only.
+  ASSIGN_OR_RETURN(const auto first,
+                   zelda3::ReadDungeonSpriteStream(baseline, 0));
+  zelda3::DungeonStreamLayout layout;
+  layout.kind = zelda3::DungeonStreamKind::kSprite;
+  layout.pointer_table_pc = first.pointer_slot_pc;
+  layout.pointer_count = zelda3::kNumberOfRooms;
+  layout.pointer_encoding = zelda3::DungeonPointerEncoding::kFixedBank16;
+  layout.pointer_bank = 0x09;
+  layout.data_ranges = {
+      {zelda3::kSpritesDataEmptyRoom, zelda3::kSpritesDataEndExclusive}};
+  layout.allocation_ranges = {
+      {zelda3::kSpritesData, zelda3::kSpritesDataEndExclusive}};
+  return layout;
+}
+
+absl::Status CheckSpriteOwnership(const Rom& baseline, const Rom& draft,
+                                  const project::YazeProject& project,
+                                  const zelda3::DungeonStreamRecord& before,
+                                  const zelda3::DungeonStreamRecord& after) {
+  ASSIGN_OR_RETURN(const auto layout, RenderSpriteLayout(baseline, project));
+  ASSIGN_OR_RETURN(const auto rooms,
+                   zelda3::ResolveDungeonRoomLayout(baseline.vector()));
+  ASSIGN_OR_RETURN(const auto inventory,
+                   zelda3::InventoryDungeonStreams(baseline, layout));
+  if (!inventory.ok() ||
+      inventory.streams.size() + inventory.reserved_streams.size() !=
+          static_cast<size_t>(rooms.room_count)) {
+    return absl::FailedPreconditionError(
+        "Incomplete sprite inventory for --baseline-of");
+  }
+  // Include aliases and the OOSR split tables. A changed shared header alone
+  // changes every room reading the stream, even for an empty sprite list.
+  for (const auto* group : {&inventory.streams, &inventory.reserved_streams}) {
+    for (const auto& stream : *group) {
+      if (stream.room_id == before.room_id)
+        continue;
+      if (!std::equal(stream.encoded_stream.begin(),
+                      stream.encoded_stream.end(),
+                      draft.data() + stream.data_pc) ||
+          !std::equal(baseline.data() + stream.pointer_slot_pc,
+                      baseline.data() + stream.pointer_slot_pc + 2,
+                      draft.data() + stream.pointer_slot_pc)) {
+        return absl::FailedPreconditionError(
+            absl::StrFormat("Draft changes sprite data shared with room 0x%03X",
+                            stream.room_id));
+      }
+    }
+  }
+  // Both a relocation and the tail of a growing in-place edit must occupy
+  // allocator-owned free space in the original image.
+  const uint32_t begin =
+      before.data_pc == after.data_pc ? before.logical_end_pc : after.data_pc;
+  const auto& free = inventory.allocatable_free_intervals;
+  if (begin < after.logical_end_pc &&
+      !std::any_of(
+          free.begin(), free.end(),
+          [&](const auto& range) {
+            return range.begin <= begin && after.logical_end_pc <= range.end;
+          })) {
+    return absl::FailedPreconditionError(
+        "Draft sprite destination is outside free allocator-owned space");
+  }
+  return absl::OkStatus();
+}
+
 }  // namespace
 
 absl::StatusOr<RenderBaselineProof> VerifyRenderDraftBaseline(
@@ -197,6 +277,8 @@ absl::StatusOr<RenderBaselineProof> VerifyRenderDraftBaseline(
         unauthorized_diff_bytes > kMaxSamples ? ", ..." : ""));
   }
 
+  RETURN_IF_ERROR(CheckSpriteOwnership(baseline_rom, draft_rom, project,
+                                       baseline_stream, draft_stream));
   RenderBaselineProof proof;
   proof.baseline_path = baseline_path;
   proof.baseline_sha256 = core::ComputeSourceArtifactSha256(std::string_view(

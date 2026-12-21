@@ -271,7 +271,8 @@ TEST(OracleAllocCommandsTest, ExpandedOosrAndOosxStageAStatusAndNext) {
   EXPECT_EQ(j["slots"]["room"]["capacity"], 320);
   EXPECT_EQ(j["slots"]["room"]["next_id"], 0x128);
   EXPECT_EQ(j["slots"]["dungeon-entrance"]["capacity"], 255);
-  EXPECT_EQ(j["slots"]["dungeon-entrance"]["next_id"], 0x85);
+  EXPECT_TRUE(j["slots"]["dungeon-entrance"]["blocked"].get<bool>());
+  EXPECT_TRUE(j["slots"]["dungeon-entrance"]["next_id"].is_null());
   EXPECT_EQ(j["slots"]["ow-entrance"]["capacity"], 256);
   EXPECT_EQ(j["slots"]["ow-entrance"]["used"], 130);
   EXPECT_EQ(j["slots"]["ow-entrance"]["next_id"], 130);
@@ -293,7 +294,6 @@ TEST(OracleAllocCommandsTest, ExpandedOosrAndOosxStageAStatusAndNext) {
   for (const auto& [kind, expected_id, expected_region] :
        std::vector<std::tuple<std::string, int, std::string>>{
            {"room", 0x128, "oosr-tail"},
-           {"dungeon-entrance", 0x85, "oosr-extended"},
            {"ow-entrance", 130, "oosx-ext"},
            {"exit", 0x4F, "oosx-exits"},
            {"hole", 19, "oosx-holes"},
@@ -579,15 +579,18 @@ endif
   OracleAllocStatusCommandHandler status_handler;
   OracleAllocNextCommandHandler next_handler;
 
-  // Control: without --asm-root on an in-memory ROM, 0x8A looks free.
+  // A ROM-only census can count blank slots but cannot assign one.
   std::string baseline_out;
   ASSERT_TRUE(status_handler.Run({"--json"}, &rom, &baseline_out).ok())
       << baseline_out;
   const auto baseline_j = nlohmann::json::parse(baseline_out, nullptr, false);
   ASSERT_FALSE(baseline_j.is_discarded()) << baseline_out;
   EXPECT_FALSE(baseline_j["layout"].contains("asm_root"));
-  EXPECT_EQ(baseline_j["slots"]["dungeon-entrance"]["next_id"], 0x8A);
-  EXPECT_EQ(baseline_j["slots"]["dungeon-entrance"]["next_id_hex"], "0x8A");
+  EXPECT_TRUE(baseline_j["slots"]["dungeon-entrance"]["next_id"].is_null());
+  EXPECT_TRUE(baseline_j["slots"]["dungeon-entrance"]["next_id_hex"].is_null());
+  EXPECT_EQ(
+      next_handler.Run({"--kind=dungeon-entrance"}, &rom, &baseline_out).code(),
+      absl::StatusCode::kFailedPrecondition);
   EXPECT_FALSE(
       baseline_j["slots"]["dungeon-entrance"].contains("reserved_ids"));
   EXPECT_FALSE(baseline_j["slots"]["dungeon-entrance"].contains("conflicts"));
@@ -705,7 +708,7 @@ TEST(
   ASSERT_TRUE(rom.LoadFromData(BuildEntranceGapTestRom(0x8A)).ok());
   OracleAllocStatusCommandHandler status_handler;
 
-  // 1. Empty directory: zero findings, unaffected next_id.
+  // 1. Empty directory: zero findings cannot establish ownership.
   ScopedTempDir empty_dir("oracle_alloc_asm_empty");
   std::string out;
   ASSERT_TRUE(status_handler
@@ -715,7 +718,7 @@ TEST(
       << out;
   auto j = nlohmann::json::parse(out);
   EXPECT_EQ(j["layout"]["asm_files_scanned"], 0);
-  EXPECT_EQ(j["slots"]["dungeon-entrance"]["next_id"], 0x8A);
+  EXPECT_TRUE(j["slots"]["dungeon-entrance"]["next_id"].is_null());
   EXPECT_FALSE(j["slots"]["dungeon-entrance"].contains("reserved_ids"));
   EXPECT_FALSE(j["slots"]["dungeon-entrance"].contains("conflicts"));
 
@@ -750,7 +753,7 @@ org $0F8114 : dw $0000
       << out;
   j = nlohmann::json::parse(out);
   EXPECT_EQ(j["layout"]["asm_files_scanned"], 1);
-  EXPECT_EQ(j["slots"]["dungeon-entrance"]["next_id"], 0x8A);
+  EXPECT_TRUE(j["slots"]["dungeon-entrance"]["next_id"].is_null());
   EXPECT_FALSE(j["slots"]["dungeon-entrance"].contains("reserved_ids"));
   EXPECT_FALSE(j["slots"]["dungeon-entrance"].contains("asm_assigned"));
   EXPECT_FALSE(j["slots"]["dungeon-entrance"].contains("conflicts"));
@@ -765,6 +768,24 @@ org $0F8114 : dw $0000
       absl::StatusCode::kNotFound);
   EXPECT_EQ(status_handler.Run({"--asm-root=", "--json"}, &rom, &out).code(),
             absl::StatusCode::kInvalidArgument);
+
+  // A recognized owner plus one ambiguous write still cannot assign an ID.
+  OracleAllocNextCommandHandler next_handler;
+  ScopedTempDir partial("oracle_alloc_partial");
+  for (const char* unresolved :
+       {"org !unknown : dw $0126", "org $0F8114 : dw !room",
+        "org $0F8114 : incbin \"data.bin\" : dw $0126"}) {
+    partial.WriteFile("Overworld/entrances.asm",
+                      std::string("org $0F8116 : dw $0147\n") + unresolved);
+    out.clear();
+    EXPECT_EQ(next_handler
+                  .Run({"--asm-root=" + partial.path().string(),
+                        "--kind=dungeon-entrance"},
+                       &rom, &out)
+                  .code(),
+              absl::StatusCode::kFailedPrecondition)
+        << unresolved;
+  }
 
   // 4. Unconditional room mismatch emits rom-room-mismatch; conditional yield
   //    when ROM slot is already populated emits no conflict.

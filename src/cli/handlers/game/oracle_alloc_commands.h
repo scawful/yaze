@@ -69,6 +69,7 @@ struct OracleAllocAsmScanResult {
   std::string discovery =
       "none";  // "explicit", "project", "rom-ancestor", "none"
   int files_scanned = 0;
+  bool entrance_source_read = false;
   std::vector<std::string> warnings;
   std::vector<OracleAsmEntranceEvidence> evidence;
   std::map<int, std::vector<OracleAsmEntranceEvidence>> entrances;
@@ -91,7 +92,7 @@ struct OracleAllocDomainStatus {
   std::vector<OracleAllocAsmAssignedEntrance> asm_assigned;
   std::vector<OracleAllocConflict> conflicts;
   std::optional<int> first_free() const {
-    if (free_ids.empty()) {
+    if (blocked || free_ids.empty()) {
       return std::nullopt;
     }
     return free_ids.front();

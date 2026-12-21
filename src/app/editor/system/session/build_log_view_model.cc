@@ -107,28 +107,24 @@ BuildLogLine Classify(absl::string_view line) {
   return result;
 }
 
-bool IsTokenChar(char c) {
-  return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
-}
-
-bool ContainsTokenNoCase(absl::string_view text, absl::string_view token) {
-  if (token.empty() || text.size() < token.size()) {
+bool ReportsCheckFailure(const BuildLogLine& line, absl::string_view name) {
+  // A section can contain unrelated diagnostics, including errors that
+  // mention the check in a file name. Only match a named failure summary.
+  if (!line.location.empty()) {
     return false;
   }
-  const size_t limit = text.size() - token.size();
-  for (size_t i = 0; i <= limit; ++i) {
-    if (i > 0 && IsTokenChar(text[i - 1])) {
-      continue;
-    }
-    const size_t end = i + token.size();
-    if (end < text.size() && IsTokenChar(text[end])) {
-      continue;
-    }
-    if (absl::EqualsIgnoreCase(text.substr(i, token.size()), token)) {
-      return true;
-    }
+  absl::string_view text = absl::StripAsciiWhitespace(line.text);
+  if (StartsWithNoCase(text, "error:")) {
+    text = absl::StripAsciiWhitespace(text.substr(6));
   }
-  return false;
+  if (!StartsWithNoCase(text, name)) {
+    return false;
+  }
+  const auto suffix = text.substr(name.size());
+  return absl::EqualsIgnoreCase(suffix, " failed") ||
+         absl::EqualsIgnoreCase(suffix, " check failed") ||
+         absl::EqualsIgnoreCase(suffix, " strict check failed") ||
+         StartsWithNoCase(suffix, " failed (exit ");
 }
 
 }  // namespace
@@ -299,23 +295,13 @@ BuildLogDisplayCounts ComputeBuildLogDisplayCounts(
 
   int unmatched_log_errors = 0;
   for (const auto& step : summary.steps) {
-    bool step_matches_receipt = false;
-    for (const absl::string_view name : receipt_problem_names) {
-      if (ContainsTokenNoCase(step.title, name)) {
-        step_matches_receipt = true;
-        break;
-      }
-    }
     for (const auto& line : step.lines) {
       if (line.severity != BuildLogSeverity::kError) {
         continue;
       }
-      if (step_matches_receipt) {
-        continue;
-      }
       bool line_matches_receipt = false;
       for (const absl::string_view name : receipt_problem_names) {
-        if (ContainsTokenNoCase(line.text, name)) {
+        if (ReportsCheckFailure(line, name)) {
           line_matches_receipt = true;
           break;
         }
