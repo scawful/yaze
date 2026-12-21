@@ -2,6 +2,9 @@
 #define YAZE_ZELDA3_DUNGEON_ROOM_DEFAULT_ENTRANCE_H
 
 #include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
 #include <vector>
 
 namespace yaze {
@@ -80,6 +83,30 @@ int DungeonBackgroundPaletteOffset(uint8_t main_blockset, int destination_slot);
 int SelectRoomEntranceCandidate(
     const std::vector<RoomEntranceCandidate>& candidates,
     uint8_t header_blockset);
+
+struct RoomReachingWorlds {
+  std::vector<int> entrance_ids;
+  std::vector<int> overworld_maps;
+  // Sorted unique world flags implied by placed reaching entrances:
+  // 0x00 = Light World (maps 0x00..0x3F), 0x40 = Dark World / Abyss (0x40..0x7F).
+  std::vector<uint8_t> worlds;
+  // True when a reaching entrance originates on a special map (>= 0x80), whose
+  // map ID alone does not establish $7EF3CA.
+  bool has_unknown_world = false;
+
+  std::optional<uint8_t> unambiguous_world() const {
+    if (has_unknown_world || worlds.size() != 1) {
+      return std::nullopt;
+    }
+    return worlds.front();
+  }
+};
+
+// Derives the world flag(s) ($7EF3CA) from placed overworld entrances/holes
+// reaching `default_entrance`. Unplaced candidates are ignored.
+RoomReachingWorlds ResolveRoomReachingWorlds(
+    const RoomDefaultEntrance& default_entrance,
+    const std::map<int, std::set<int>>& placements);
 
 // One entry per dungeon room (kNumberOfRooms), in order:
 //  1. an entrance whose room is this room;

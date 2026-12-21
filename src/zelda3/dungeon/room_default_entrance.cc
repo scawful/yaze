@@ -14,6 +14,7 @@
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/overworld_entrance.h"
+#include "zelda3/overworld/overworld_map.h"
 #include "zelda3/screen/dungeon_map.h"
 
 namespace yaze::zelda3 {
@@ -94,6 +95,46 @@ absl::StatusOr<EntrancePlacementMaps> ReadEntrancePlacementMaps(Rom& rom) {
       if (!row.deleted)
         maps[row.entrance_id_].insert(row.map_id_);
   return maps;
+}
+
+RoomReachingWorlds ResolveRoomReachingWorlds(
+    const RoomDefaultEntrance& default_entrance,
+    const EntrancePlacementMaps& placements) {
+  RoomReachingWorlds result;
+  std::set<int> candidate_ids;
+  if (!default_entrance.candidates.empty()) {
+    for (const auto& candidate : default_entrance.candidates) {
+      if (candidate.entrance_id >= 0) {
+        candidate_ids.insert(candidate.entrance_id);
+      }
+    }
+  } else if (default_entrance.entrance_id >= 0) {
+    candidate_ids.insert(default_entrance.entrance_id);
+  }
+
+  std::set<int> maps;
+  std::set<uint8_t> worlds;
+  for (int id : candidate_ids) {
+    const auto it = placements.find(id);
+    if (it == placements.end() || it->second.empty()) {
+      continue;
+    }
+    result.entrance_ids.push_back(id);
+    for (int map_id : it->second) {
+      maps.insert(map_id);
+      if (map_id >= 0 && map_id < kDarkWorldMapIdStart) {
+        worlds.insert(0x00);
+      } else if (map_id >= kDarkWorldMapIdStart &&
+                 map_id < kSpecialWorldMapIdStart) {
+        worlds.insert(0x40);
+      } else {
+        result.has_unknown_world = true;
+      }
+    }
+  }
+  result.overworld_maps.assign(maps.begin(), maps.end());
+  result.worlds.assign(worlds.begin(), worlds.end());
+  return result;
 }
 
 std::vector<RoomDefaultEntrance> ComputeRoomDefaultEntrances(Rom& rom) {

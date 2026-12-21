@@ -18,8 +18,10 @@
 #include "util/macro.h"
 #include "zelda3/common.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
+#include "zelda3/dungeon/overworld_entrance_context.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_census.h"
+#include "zelda3/dungeon/room_default_entrance.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_layout.h"
 #include "zelda3/overworld/overworld_map.h"
@@ -619,13 +621,30 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
     loc_ctx.raw_sheets =
         zelda3::RawSpritesetToGlobalSheets(room.spriteset_values);
     loc_ctx.effective_sheets = report.effective_sheets;
+    loc_ctx.saved_world = room.saved_world;
+    report.saved_world = room.saved_world;
+    report.reaching_worlds = room.reaching_worlds;
 
-    if (use_project_catalog && room.spriteset_ok) {
+    std::vector<uint8_t> present_ids;
+    if (use_project_catalog) {
       int actor_index = 0;
       auto eval_one = [&](int id, int x, int y) {
+        present_ids.push_back(static_cast<uint8_t>(id));
         const auto eval = zelda3::EvaluateSpriteLocationLoad(
             static_cast<uint8_t>(id), loc_ctx, requirements);
-        if (!eval.ok()) {
+        if (eval.world_gate_mismatch && room.saved_world.has_value() &&
+            eval.world_gate.has_value()) {
+          report.world_gate_issues.push_back(SpriteWorldGateIssue{
+              .actor_index = actor_index,
+              .sprite_id = static_cast<uint8_t>(id),
+              .sprite_name = eval.resolved_name,
+              .x = x,
+              .y = y,
+              .required_world = *eval.world_gate,
+              .room_world = *room.saved_world,
+          });
+        }
+        if (room.spriteset_ok && !eval.ok()) {
           SpriteAuditPlacementIssue issue;
           issue.actor_index = actor_index;
           issue.sprite_id = static_cast<uint8_t>(id);
@@ -663,6 +682,8 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
           eval_one(id, 0, 0);
         }
       }
+      report.dynamic_vram_conflicts = zelda3::FindDynamicVramSlotConflicts(
+          present_ids, loc_ctx, requirements);
     }
 
     for (const auto& [id, count] : counts) {
@@ -1147,6 +1168,18 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
   std::array<SpriteProperty, 256> properties{};
   RETURN_IF_ERROR(ReadProperties(*rom, &properties));
 
+  std::vector<zelda3::RoomDefaultEntrance> default_entrances;
+  zelda3::EntrancePlacementMaps placement_maps;
+  bool has_reaching_worlds = false;
+  if (req_ptr != nullptr) {
+    if (auto placements_or = zelda3::ReadEntrancePlacementMaps(*rom);
+        placements_or.ok()) {
+      placement_maps = std::move(*placements_or);
+      default_entrances = zelda3::ComputeRoomDefaultEntrances(*rom);
+      has_reaching_worlds = true;
+    }
+  }
+
   std::vector<RoomSpriteLoadInput> inputs;
   const int first = only_room.value_or(0);
   const int last = only_room.value_or(room_count - 1);
@@ -1156,6 +1189,13 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
     RoomSpriteLoadInput input;
     input.room_id = room_id;
     input.spriteset = room.spriteset();
+    if (has_reaching_worlds && room_id >= 0 &&
+        room_id < static_cast<int>(default_entrances.size())) {
+      const auto rw = zelda3::ResolveRoomReachingWorlds(
+          default_entrances[room_id], placement_maps);
+      input.saved_world = rw.unambiguous_world();
+      input.reaching_worlds = rw.worlds;
+    }
     input.effective_spr_gfx = zelda3::DungeonEffectiveSprGfx(
         room_id, static_cast<uint8_t>(room.spriteset()));
     if (auto values =
@@ -1200,6 +1240,8 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
   int missing_rooms = 0;
   int missing_placements = 0;
   int unmapped_placements = 0;
+  int world_gate_mismatch_placements = 0;
+  int dynamic_vram_conflict_count = 0;
   int slow_rooms = 0;
   std::vector<DiagnosticFinding> findings;
   std::vector<const RoomSpriteLoadReport*> emitted_reports;
@@ -1257,7 +1299,53 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
       f.jump_target = JumpTarget{"dungeon", report.room_id, 0, 0};
       findings.push_back(std::move(f));
     }
-    if (!only_issues || report.missing_gfx) {
+    for (const auto& wg : report.world_gate_issues) {
+      ++world_gate_mismatch_placements;
+      DiagnosticFinding f;
+      f.id = "dungeon_sprite_world_gate_mismatch";
+      f.severity = DiagnosticSeverity::kError;
+      f.location = absl::StrFormat("room %s (%d,%d)", HexRoom(report.room_id),
+                                   wg.x, wg.y);
+      f.finding_key = absl::StrFormat(
+          "dungeon_sprite_load_audit.world_gate.r%03X.i%d.s%02X",
+          report.room_id, wg.actor_index, wg.sprite_id);
+      f.message = absl::StrFormat(
+          "SPR-WORLD-001: sprite %s (%s) requires world %s ($7EF3CA), room %s "
+          "is reached from world %s: never spawns in this world",
+          Hex2(wg.sprite_id), wg.sprite_name, Hex2(wg.required_world),
+          HexRoom(report.room_id), Hex2(wg.room_world));
+      f.suggested_action =
+          "Move the sprite to a room in the required world, replace it, or "
+          "lift the world gate in ASM";
+      f.jump_target = JumpTarget{"dungeon", report.room_id, wg.x, wg.y};
+      findings.push_back(std::move(f));
+    }
+    for (const auto& vc : report.dynamic_vram_conflicts) {
+      ++dynamic_vram_conflict_count;
+      DiagnosticFinding f;
+      f.id = "dungeon_sprite_dynamic_vram_overlap";
+      f.severity = DiagnosticSeverity::kWarning;
+      f.location =
+          absl::StrFormat("room %s slot %d", HexRoom(report.room_id), vc.slot);
+      f.finding_key = absl::StrFormat(
+          "dungeon_sprite_load_audit.dynamic_vram.r%03X.slot%d.d%02X.s%02X",
+          report.room_id, vc.slot, vc.dynamic_sprite_id, vc.static_sprite_id);
+      f.message = absl::StrFormat(
+          "SPR-VRAM-001: dynamic VRAM slot %d owner %s (%s) overlaps static "
+          "slot %d resident %s (%s) [%s]",
+          vc.slot, Hex2(vc.dynamic_sprite_id), vc.dynamic_sprite_name, vc.slot,
+          Hex2(vc.static_sprite_id), vc.static_sprite_name,
+          FormatHexList(vc.static_allowed_sheets));
+      f.suggested_action =
+          "Remove or relocate the static slot resident or dynamic VRAM owner "
+          "so they do not share the same Page-1 slot";
+      f.jump_target = JumpTarget{"dungeon", report.room_id, 0, 0};
+      findings.push_back(std::move(f));
+    }
+    const bool has_issue = report.missing_gfx ||
+                           !report.world_gate_issues.empty() ||
+                           !report.dynamic_vram_conflicts.empty();
+    if (!only_issues || has_issue) {
       emitted_reports.push_back(&report);
     }
   }
@@ -1269,6 +1357,9 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
   formatter.AddField("missing_gfx_rooms", missing_rooms);
   formatter.AddField("missing_gfx_placements", missing_placements);
   formatter.AddField("unmapped_placements", unmapped_placements);
+  formatter.AddField("world_gate_mismatch_placements",
+                     world_gate_mismatch_placements);
+  formatter.AddField("dynamic_vram_conflicts", dynamic_vram_conflict_count);
   formatter.AddField("slow_rooms", slow_rooms);
   formatter.AddField("slow_sprites", thresholds.slow_sprites);
   formatter.AddField("slow_oam", thresholds.slow_oam);
@@ -1308,6 +1399,43 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
     formatter.BeginArray("mismatches");
     for (const auto& issue : report.placement_issues) {
       EmitPlacementIssue(formatter, issue);
+    }
+    formatter.EndArray();
+    if (report.saved_world.has_value()) {
+      formatter.AddField("saved_world", Hex2(*report.saved_world));
+    }
+    formatter.BeginArray("reaching_worlds");
+    for (uint8_t world : report.reaching_worlds) {
+      formatter.AddArrayItem(Hex2(world));
+    }
+    formatter.EndArray();
+    formatter.BeginArray("world_gate_mismatches");
+    for (const auto& wg : report.world_gate_issues) {
+      formatter.BeginObject();
+      formatter.AddField("actor_index", wg.actor_index);
+      formatter.AddField("sprite_id", Hex2(wg.sprite_id));
+      formatter.AddField("sprite_name", wg.sprite_name);
+      formatter.AddField("x", wg.x);
+      formatter.AddField("y", wg.y);
+      formatter.AddField("required_world", Hex2(wg.required_world));
+      formatter.AddField("room_world", Hex2(wg.room_world));
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+    formatter.BeginArray("dynamic_vram_conflicts");
+    for (const auto& vc : report.dynamic_vram_conflicts) {
+      formatter.BeginObject();
+      formatter.AddField("slot", static_cast<int>(vc.slot));
+      formatter.AddField("dynamic_sprite_id", Hex2(vc.dynamic_sprite_id));
+      formatter.AddField("dynamic_sprite_name", vc.dynamic_sprite_name);
+      formatter.AddField("static_sprite_id", Hex2(vc.static_sprite_id));
+      formatter.AddField("static_sprite_name", vc.static_sprite_name);
+      formatter.BeginArray("static_allowed_sheets");
+      for (uint8_t s : vc.static_allowed_sheets) {
+        formatter.AddArrayItem(Hex2(s));
+      }
+      formatter.EndArray();
+      formatter.EndObject();
     }
     formatter.EndArray();
     formatter.BeginArray("sprites");

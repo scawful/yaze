@@ -686,5 +686,115 @@ TEST(DungeonSpriteAuditsTest, AuditSpriteLoadsHonorsProjectCatalogSlotRules) {
   EXPECT_EQ(reports[0].placement_issues[0].diagnostic_code, "SPR-GFX-001");
 }
 
+TEST(DungeonSpriteAuditsTest, WorldGateAndDynamicVramSlotOverlap) {
+  constexpr const char* kCatalogJson = R"json({
+    "schema": "oracle.sprite_requirements.v1",
+    "sprites": [
+      {
+        "id": "0x47",
+        "name": "TorchFreezeSlug",
+        "kind": "dynamic_vram",
+        "world_gate": "0x40",
+        "dynamic_vram": { "reads_slots": [], "vram_slots": [1] }
+      },
+      {
+        "id": "0x49",
+        "name": "Caromadillo",
+        "kind": "dynamic_vram",
+        "world_gate": "0x40",
+        "dynamic_vram": { "reads_slots": [], "vram_slots": [1] }
+      },
+      {
+        "id": "0x4C",
+        "name": "Geldman",
+        "kind": "static_sheet",
+        "slot": 2,
+        "allowed_sheets": ["0x85"]
+      },
+      {
+        "id": "0x91",
+        "name": "StalfosKnight",
+        "kind": "static_sheet",
+        "slot": 1,
+        "allowed_sheets": ["0x93"]
+      }
+    ]
+  })json";
+
+  // Invalid world_gate must fail closed.
+  EXPECT_FALSE(zelda3::SpriteRequirementsCatalog::ParseJson(R"json({
+    "schema": "oracle.sprite_requirements.v1",
+    "sprites": [
+      { "id": "0x49", "kind": "dynamic_vram", "world_gate": "0x140" }
+    ]
+  })json")
+                   .ok());
+
+  auto catalog_or = zelda3::SpriteRequirementsCatalog::ParseJson(kCatalogJson);
+  ASSERT_TRUE(catalog_or.ok()) << catalog_or.status();
+
+  // Room 0x034 (LW 0x00) holding $49 -> world_gate_issue, no VRAM conflict.
+  RoomSpriteLoadInput lw_room;
+  lw_room.room_id = 0x034;
+  lw_room.spriteset = 0x01;
+  lw_room.effective_spr_gfx = 0x41;
+  lw_room.spriteset_values = {0x00, 0x20, 0x12,
+                              0x00};  // slot 1=0x93, slot 2=0x85
+  lw_room.saved_world = 0x00;
+  lw_room.reaching_worlds = {0x00};
+  lw_room.sprite_placements = {EncounterSprite{0x49, 20, 5, false, 0}};
+
+  // Room 0x014 (DW 0x40) holding $47 + $91 -> no world_gate issue, slot-1 overlap.
+  RoomSpriteLoadInput dw_conflict;
+  dw_conflict.room_id = 0x014;
+  dw_conflict.spriteset = 0x26;
+  dw_conflict.effective_spr_gfx = 0x66;
+  dw_conflict.spriteset_values = {0x00, 0x20, 0x12, 0x00};
+  dw_conflict.saved_world = 0x40;
+  dw_conflict.reaching_worlds = {0x40};
+  dw_conflict.sprite_placements = {
+      EncounterSprite{0x47, 10, 10, false, 0},
+      EncounterSprite{0x91, 14, 10, false, 0},
+  };
+
+  // Room 0x015 (DW 0x40) holding $47 + $4C (slot 2) -> clean control.
+  RoomSpriteLoadInput dw_clean;
+  dw_clean.room_id = 0x015;
+  dw_clean.spriteset = 0x26;
+  dw_clean.effective_spr_gfx = 0x66;
+  dw_clean.spriteset_values = {0x00, 0x20, 0x12, 0x00};
+  dw_clean.saved_world = 0x40;
+  dw_clean.reaching_worlds = {0x40};
+  dw_clean.sprite_placements = {
+      EncounterSprite{0x47, 10, 10, false, 0},
+      EncounterSprite{0x4C, 14, 10, false, 0},
+  };
+
+  const auto reports = AuditSpriteLoads({lw_room, dw_conflict, dw_clean},
+                                        nullptr, {}, &*catalog_or);
+  ASSERT_EQ(reports.size(), 3u);
+
+  // 0x014
+  EXPECT_EQ(reports[0].room_id, 0x014);
+  EXPECT_TRUE(reports[0].world_gate_issues.empty());
+  ASSERT_EQ(reports[0].dynamic_vram_conflicts.size(), 1u);
+  EXPECT_EQ(reports[0].dynamic_vram_conflicts[0].slot, 1);
+  EXPECT_EQ(reports[0].dynamic_vram_conflicts[0].dynamic_sprite_id, 0x47);
+  EXPECT_EQ(reports[0].dynamic_vram_conflicts[0].static_sprite_id, 0x91);
+
+  // 0x015
+  EXPECT_EQ(reports[1].room_id, 0x015);
+  EXPECT_TRUE(reports[1].world_gate_issues.empty());
+  EXPECT_TRUE(reports[1].dynamic_vram_conflicts.empty());
+
+  // 0x034
+  EXPECT_EQ(reports[2].room_id, 0x034);
+  EXPECT_TRUE(reports[2].dynamic_vram_conflicts.empty());
+  ASSERT_EQ(reports[2].world_gate_issues.size(), 1u);
+  EXPECT_EQ(reports[2].world_gate_issues[0].sprite_id, 0x49);
+  EXPECT_EQ(reports[2].world_gate_issues[0].required_world, 0x40);
+  EXPECT_EQ(reports[2].world_gate_issues[0].room_world, 0x00);
+}
+
 }  // namespace
 }  // namespace yaze::cli::handlers

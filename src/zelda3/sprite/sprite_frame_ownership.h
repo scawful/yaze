@@ -10,6 +10,8 @@
 
 namespace yaze::zelda3 {
 
+struct RoomReachingWorlds;
+
 // OBJ name-table bit included. Positions are screen coordinates only for
 // supplied hardware OAM; editor poses use offsets relative to their origin.
 struct FramePiece {
@@ -44,7 +46,8 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
     const SpriteRequirementsCatalog* catalog,
     const nlohmann::json* evidence = nullptr,
     std::optional<uint8_t> header_spriteset = std::nullopt,
-    std::optional<uint8_t> verified_pair_slot = std::nullopt);
+    std::optional<uint8_t> verified_pair_slot = std::nullopt,
+    const RoomReachingWorlds* reaching_worlds = nullptr);
 
 absl::StatusOr<FrameOwnershipReport> InspectSpriteFrame(
     Rom& rom, const FrameOwnershipRequest& request);
