@@ -222,7 +222,8 @@ class DungeonObjectInteraction {
   }
 
   // Sprite placement mode
-  void SetSpritePlacementMode(bool enabled, uint8_t sprite_id = 0);
+  void SetSpritePlacementMode(bool enabled, uint8_t sprite_id = 0,
+                              int subtype = 0, int layer = 0);
   bool IsSpritePlacementActive() const {
     return mode_manager_.GetMode() == InteractionMode::PlaceSprite;
   }

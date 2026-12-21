@@ -229,7 +229,6 @@ class SpriteEditorPanel : public WindowContent {
   bool replace_armed_ = false;
   std::string replace_error_;  // last refused replacement, shown in the picker
 
-  void EnsureProjectDirectoryLoaded() const;
   std::string SpriteName(int sprite_id) const;
   bool MatchesFilter(int sprite_id) const;
   bool MatchesQuery(std::string_view query,
@@ -272,12 +271,6 @@ class SpriteEditorPanel : public WindowContent {
   mutable uint64_t cached_graphics_revision_ = 0;
   mutable const zelda3::GameData* cached_game_data_ = nullptr;
   zelda3::SpritePreviewResourceCache sprite_preview_resources_;
-
-  // Cached project sprite directory (loaded once per project/code_root change).
-  mutable std::string directory_project_file_;
-  mutable std::string directory_code_root_;
-  mutable std::vector<zelda3::SpriteDirectoryEntry> project_directory_;
-  mutable std::string directory_problem_;
 
   // Selection state
   workbench::DungeonBrowserState browser_state_;

@@ -200,7 +200,8 @@ bool SpriteInteractionHandler::HandleClick(int canvas_x, int canvas_y) {
 
   if (sprite_placement_mode_) {
     if (IsWithinBounds(canvas_x, canvas_y)) {
-      PlaceSpriteAtPosition(canvas_x, canvas_y);
+      PlaceSpriteAtPosition(canvas_x, canvas_y, preview_sprite_id_,
+                            preview_subtype_, preview_layer_);
     }
     return true;
   }
@@ -412,6 +413,8 @@ void SpriteInteractionHandler::DrawGhostPreview() {
 
   // Draw sprite ID label
   std::string label = absl::StrFormat("%02X", preview_sprite_id_);
+  if (preview_subtype_ != 0)
+    label += absl::StrFormat("/%02X", preview_subtype_);
   canvas->draw_list()->AddText(rect_min, ImGui::GetColorU32(theme.text_primary),
                                label.c_str());
 
