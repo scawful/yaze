@@ -3407,11 +3407,9 @@ static void RegisterUnifiedCanvasPhase1AcceptanceTest(ImGuiTestEngine* engine) {
     ctx->Yield(30);
     const fs::path single_shot = take_shot("single_candidate.png");
 
-    // 2. Toggle Unified via toolbar button & capture full overview.
-    const ImGuiID unified_btn =
-        visible_widget("OverworldToolbar/button:Unified");
-    IM_CHECK(unified_btn != 0);
-    ctx->ItemClick(unified_btn);
+    // 2. Switch to Unified layout (moved off the main toolbar into Tools ->
+    // Canvas Layout) & capture full overview.
+    overworld->SetCanvasLayoutMode(editor::OverworldCanvasLayoutMode::kUnified);
     ctx->Yield(4);
     IM_CHECK(overworld->IsUnifiedCanvas());
     park_cursor_off_canvas();
@@ -3644,11 +3642,9 @@ static void RegisterUnifiedCanvasPhase2SaveTest(ImGuiTestEngine* engine) {
     ctx->Yield(30);
     const fs::path single_tip_shot = take_shot("single_tip.png");
 
-    // 2. Switch to Unified mode via toolbar button.
-    const ImGuiID unified_btn =
-        visible_widget("OverworldToolbar/button:Unified");
-    IM_CHECK(unified_btn != 0);
-    ctx->ItemClick(unified_btn);
+    // 2. Switch to Unified layout (moved off the main toolbar into Tools ->
+    // Canvas Layout).
+    overworld->SetCanvasLayoutMode(editor::OverworldCanvasLayoutMode::kUnified);
     ctx->Yield(6);
     IM_CHECK(overworld->IsUnifiedCanvas());
 
@@ -4156,18 +4152,32 @@ static void RegisterLyraNativePropsSaveTest(ImGuiTestEngine* engine) {
 
     auto& widgets = gui::WidgetIdRegistry::Instance();
 
-    // 1. Control check on $2F (native prefix $00-$9F): Area Graphics enabled.
+    // 1. Control check on $2F (native prefix $00-$9F): sidebar AreaGfx is
+    // enabled; toolbar Graphics is hidden when custom-sheet-per-map mode is
+    // active, while Palette stays visible and enabled.
     overworld->JumpToMap(0x2F);
     ctx->Yield(20);
     const auto prefix_sidebar_gfx =
         widgets.GetWidgetInfo("OverworldSidebar/field:AreaGfx");
     const auto prefix_toolbar_gfx =
         widgets.GetWidgetInfo("OverworldToolbar/field:Graphics");
+    const auto prefix_toolbar_pal =
+        widgets.GetWidgetInfo("OverworldToolbar/field:Palette");
+    const auto* prefix_map = overworld->overworld().overworld_map(0x2F);
+    const bool prefix_uses_custom_sheets =
+        prefix_map != nullptr &&
+        prefix_map->roomset_source() ==
+            zelda3::OverworldRoomsetSource::kCustomTileGroups;
     IM_CHECK(prefix_sidebar_gfx.has_value() && prefix_sidebar_gfx->enabled);
-    IM_CHECK(prefix_toolbar_gfx.has_value() && prefix_toolbar_gfx->enabled);
+    if (prefix_uses_custom_sheets) {
+      IM_CHECK(!prefix_toolbar_gfx.has_value());
+    } else {
+      IM_CHECK(prefix_toolbar_gfx.has_value() && prefix_toolbar_gfx->enabled);
+    }
+    IM_CHECK(prefix_toolbar_pal.has_value() && prefix_toolbar_pal->enabled);
     const fs::path shot_prefix_2f = take_shot("prefix_2F_control.png");
 
-    // 2. Select free Small tail map $B7 (34 unique island/shore tiles; not in {$A0, $A1, $A8, $A9}).
+    // 2. Select free Small Special World map $B7 (34 unique island/shore tiles; not in {$A0, $A1, $A8, $A9}).
     constexpr int kTargetMap = 0xB7;
     overworld->JumpToMap(kTargetMap);
     ctx->Yield(20);
@@ -4176,8 +4186,11 @@ static void RegisterLyraNativePropsSaveTest(ImGuiTestEngine* engine) {
         widgets.GetWidgetInfo("OverworldSidebar/field:AreaGfx");
     const auto tail_toolbar_gfx =
         widgets.GetWidgetInfo("OverworldToolbar/field:Graphics");
+    const auto tail_toolbar_pal =
+        widgets.GetWidgetInfo("OverworldToolbar/field:Palette");
     IM_CHECK(tail_sidebar_gfx.has_value() && !tail_sidebar_gfx->enabled);
-    IM_CHECK(tail_toolbar_gfx.has_value() && !tail_toolbar_gfx->enabled);
+    IM_CHECK(!tail_toolbar_gfx.has_value());
+    IM_CHECK(tail_toolbar_pal.has_value() && tail_toolbar_pal->enabled);
 
     const auto* target_map = overworld->overworld().overworld_map(kTargetMap);
     const auto* a8_map = overworld->overworld().overworld_map(0xA8);
