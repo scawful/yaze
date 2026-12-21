@@ -6,6 +6,7 @@
 #include <unordered_set>
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_coordinates.h"
+#include "app/editor/dungeon/dungeon_selection_edit.h"
 #include "app/editor/dungeon/object_selection.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/theme_manager.h"
@@ -431,6 +432,8 @@ void TileObjectHandler::HandleRelease() {
     // interaction mode has returned to Select), so emit one more invalidation
     // on release if anything changed.
     if (had_mutation && ctx_) {
+      if (ctx_->on_selection_edit_finished)
+        ctx_->on_selection_edit_finished();
       ctx_->NotifyInvalidateCache(MutationDomain::kTileObjects);
     }
   }
@@ -851,6 +854,28 @@ bool TileObjectHandler::MoveObjects(int room_id,
   if (SameAuthoredObjects(objects, candidate)) {
     return false;
   }
+  // Use the same two-stream undo action as keyboard and mixed moves. Keep
+  // the actual clamped distance for a single object at the room edge.
+  if (!room->GetPotItems().empty() &&
+      std::any_of(indices.begin(), indices.end(),
+                  [&](size_t i) { return IsLiftablePotObject(before[i]); })) {
+    DungeonSelectionEditRequest move;
+    move.kind = DungeonSelectionEditKind::kMove;
+    move.objects = indices;
+    const size_t i = indices.front();
+    move.delta_x_pixels = (candidate[i].x_ - before[i].x_) * 8;
+    move.delta_y_pixels = (candidate[i].y_ - before[i].y_) * 8;
+    auto plan = PlanDungeonSelectionEdit(*room, move);
+    if (!plan.ok())
+      return RejectMutation(plan.status());
+    if (plan->domains & kSelectionItems) {
+      if (!ctx_->on_selection_edit)
+        return RejectMutation(absl::FailedPreconditionError(
+            "Moving this pot requires editing its contents as well"));
+      const auto status = ctx_->on_selection_edit(*plan, is_dragging_);
+      return status.ok() || RejectMutation(status);
+    }
+  }
   const auto admission = ValidateObjectCandidates(
       objects, candidate, IdentitySources(objects.size()));
   if (!admission.ok()) {
@@ -1032,6 +1057,21 @@ void TileObjectHandler::UpdateObjectsSize(int room_id,
     ctx_->NotifyMutation(MutationDomain::kTileObjects);
   objects = std::move(candidate);
   NotifyChange(room);
+}
+
+bool TileObjectHandler::SetBlockBehaviorLayer(int room_id, size_t index,
+                                              int layer) {
+  auto* room = GetRoom(room_id);
+  if (!room || index >= room->GetTileObjects().size() || layer < 0 || layer > 1)
+    return RejectMutation(absl::InvalidArgumentError("Invalid block or layer"));
+  auto candidate = room->GetTileObjects();
+  if ((candidate[index].options() & zelda3::ObjectOption::Block) ==
+      zelda3::ObjectOption::Nothing)
+    return RejectMutation(
+        absl::InvalidArgumentError("Select a pushable block"));
+  candidate[index].set_block_behavior_layer(layer);
+  return CommitCandidate(room_id, std::move(candidate),
+                         IdentitySources(room->GetTileObjects().size()));
 }
 
 bool TileObjectHandler::UpdateObjectsLayer(int room_id,

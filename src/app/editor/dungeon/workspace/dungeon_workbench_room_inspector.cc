@@ -570,7 +570,30 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
         const bool editable =
             viewer.IsObjectInteractionEnabled() && !viewer.header_read_only();
 
-        ImGui::TextWrapped("%s  ($%03X)", object_label.name.c_str(), obj.id_);
+        const bool pushable = (obj.options() & zelda3::ObjectOption::Block) !=
+                              zelda3::ObjectOption::Nothing;
+        if (pushable) {
+          ImGui::TextUnformatted("Pushable block");
+          if (viewer.rom()) {
+            const auto table = zelda3::GetBlockTableUsage(*viewer.rom());
+            if (table.ok()) {
+              ImGui::TextWrapped(
+                  "Saved blocks  %d / %d%s", table->saved, table->capacity,
+                  table->saved == table->capacity ? "  Full" : "");
+              if (obj.block_load_order() >= 0)
+                ImGui::TextDisabled("Slot #%d", obj.block_load_order());
+              else
+                ImGui::TextDisabled("New block");
+            } else {
+              ImGui::TextWrapped("Block table unavailable");
+            }
+          }
+          if (displayed_layer != obj.block_behavior_layer())
+            ImGui::TextWrapped(
+                "Draw and pit layers differ. Moving keeps both.");
+        } else {
+          ImGui::TextWrapped("%s  ($%03X)", object_label.name.c_str(), obj.id_);
+        }
         DrawSelectedObjectPrimitiveBadge(viewer, room, room_id, idx, obj.id_);
         if (ImGui::IsItemHovered()) {
           ImGui::BeginTooltip();
@@ -702,7 +725,10 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
               }
 
               gui::LayoutHelpers::PropertyRow(
-                  uses_room_stream ? "Stream" : "Layer", [&]() {
+                  uses_room_stream ? "Stream"
+                  : pushable       ? "Draw"
+                                   : "Layer",
+                  [&]() {
                     int layer = displayed_layer;
                     const char* stream_names[] = {"Primary", "BG2 overlay",
                                                   "BG1 overlay"};
@@ -724,6 +750,21 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
                       }
                     }
                   });
+              if (pushable) {
+                gui::LayoutHelpers::PropertyRow("Pit / collision", [&]() {
+                  int behavior = obj.block_behavior_layer();
+                  const char* layers[] = {"Upper (BG1)", "Lower (BG2)"};
+                  ImGui::SetNextItemWidth(-1);
+                  if (ImGui::Combo("##BlockBehavior", &behavior, layers, 2))
+                    interaction.entity_coordinator()
+                        .tile_handler()
+                        .SetBlockBehaviorLayer(room_id, idx, behavior);
+                  if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(
+                        "Layer checked when pushed over a pit. "
+                        "Changing this leaves the artwork in place.");
+                });
+              }
               ImGui::EndTable();
             }
             // Actions can reallocate the room's object vector; no object references

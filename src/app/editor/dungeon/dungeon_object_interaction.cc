@@ -724,6 +724,26 @@ absl::Status DungeonObjectInteraction::HandleDeleteSelected() {
   DungeonSelectionEditRequest request;
   request.kind = DungeonSelectionEditKind::kDelete;
   request.objects = selection_.GetSelectedIndices();
+  // A layer can be hidden or filtered after the selection was made. Keep
+  // mixed selections atomic instead of deleting only their visible subset.
+  if (!request.objects.empty()) {
+    const auto* room = interaction_context_.GetCurrentRoomConst();
+    if (!room) {
+      return entity_coordinator_.ReportSelectionEditStatus(
+          absl::FailedPreconditionError("No room is available to edit"));
+    }
+    const auto& objects = room->GetTileObjects();
+    for (size_t index : request.objects) {
+      if (index >= objects.size() ||
+          !interaction_context_.IsObjectVisibleForSelection(objects[index]) ||
+          !selection_.PassesLayerFilterForObject(objects[index])) {
+        return entity_coordinator_.ReportSelectionEditStatus(
+            absl::FailedPreconditionError(
+                "Show all selected layers or reselect visible objects before "
+                "deleting."));
+      }
+    }
+  }
   request.entities = entity_coordinator_.SelectedEntitiesForEdit();
   return entity_coordinator_.CommitSelectionEdit(request);
 }
@@ -1027,7 +1047,11 @@ void DungeonObjectInteraction::HandleLayerKeyboardShortcuts() {
       current_room_id_ >= 0 &&
       current_room_id_ < static_cast<int>(rooms_->size())) {
     entity_coordinator_.ClearEntitySelection();
-    selection_.SelectAll((*rooms_)[current_room_id_].GetTileObjects());
+    selection_.SelectAll(
+        (*rooms_)[current_room_id_].GetTileObjects(),
+        [this](const zelda3::RoomObject& object) {
+          return interaction_context_.IsObjectVisibleForSelection(object);
+        });
     return;
   }
 

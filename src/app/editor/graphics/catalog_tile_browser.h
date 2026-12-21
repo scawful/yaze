@@ -182,6 +182,10 @@ void InvalidateCatalogArtPayloadCache();
 // Source selection and crop only. No graphics destination or write controls.
 bool OpenPlanningSelection(const CatalogTileBrowserState& from,
                            CatalogTileBrowserState& to);
+enum class CatalogDestination { kMap, kObject };
+void DrawPlanningCatalog(CatalogTileBrowserState& browser,
+                         gui::CatalogArtDragPayload* picked,
+                         CatalogDestination destination);
 void DrawPlanningCatalog(CatalogTileBrowserState& browser);
 void DrawPlanningCatalog(CatalogTileBrowserState& browser,
                          gui::CatalogArtDragPayload* picked);

@@ -94,7 +94,8 @@ std::optional<EditableShape> ShapeForObject(int16_t id) {
     return EditableShape{2, 4, false, 0};
   if (id == 0x63 || id == 0x64)
     return EditableShape{4, 2, true, 0};
-  if (id >= 0x100 && id <= 0x107)
+  // RoomDraw_4x4 ($0197ED) reads the large brazier / Minish pot in columns.
+  if ((id >= 0x100 && id <= 0x107) || id == 0x11C)
     return EditableShape{4, 4, false, 0};
   if (id == 0x11F || id == 0x120)
     return EditableShape{2, 2, false, 0};
@@ -1069,6 +1070,21 @@ absl::Status ObjectTileEditor::ApplyStandardWritePlan(
       return absl::FailedPreconditionError(
           "Object tile write target changed after the plan was built");
     }
+  }
+
+  // Native layouts reject generic WriteWord. Commit only the validated
+  // descriptor-backed words, preserving native ownership and write fences.
+  if (rom::IsNativeSpecialOverworldLayout(rom_->InspectLyraLayout())) {
+    const auto baseline = rom_->vector();
+    auto candidate = baseline;
+    for (const auto& write : plan.writes_) {
+      candidate[write.address] = static_cast<uint8_t>(write.word);
+      candidate[write.address + 1] = static_cast<uint8_t>(write.word >> 8);
+    }
+    RETURN_IF_ERROR(rom_->CommitNativeNonOverworldImage(
+        baseline, std::move(candidate), plan.write_ranges_));
+    rom_->AdvanceObjectTileRevision();
+    return absl::OkStatus();
   }
 
   const bool was_dirty = rom_->dirty();

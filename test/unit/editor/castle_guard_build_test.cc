@@ -1,8 +1,11 @@
 #include "app/editor/dungeon/dungeon_mechanic_collision.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <set>
 #include <string_view>
@@ -11,12 +14,144 @@
 #include "app/editor/dungeon/castle_guard_preview.h"
 #include "app/editor/dungeon/castle_guard_view.h"
 #include "app/emu/render/underworld_tile_type_replay.h"
+#include "core/native_save_receipt.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "gtest/gtest.h"
+#include "test_utils/scoped_env.h"
 
 namespace yaze::editor {
 namespace {
+
+TEST(BuildFootprintsTest, RequiresCurrentNativeSaveAndDropsStaleOverlay) {
+  namespace fs = std::filesystem;
+  const char* input = std::getenv("YAZE_FOOTPRINT_PRIVATE_PROJECT");
+  const char* context_file = std::getenv("YAZE_FOOTPRINT_PRIVATE_CONTEXT");
+  if (!input && !context_file)
+    GTEST_SKIP() << "Supply the private Save fixture";
+  ASSERT_TRUE(input && context_file);
+  const fs::path root(input);
+  const auto descriptor = root / "project.yaze";
+  std::ifstream stream(descriptor, std::ios::binary);
+  ASSERT_TRUE(stream);
+  const std::string content((std::istreambuf_iterator<char>(stream)), {});
+  project::YazeProject project;
+  ASSERT_TRUE(
+      project.LoadDescriptorFromString(content, descriptor.string()).ok());
+  ASSERT_TRUE(
+      project.hack_manifest
+          .LoadFromFile(project.GetAbsolutePath(project.hack_manifest_file))
+          .ok());
+  ASSERT_TRUE(project.IsOracleCompatible());
+  const auto base = project.GetAbsolutePath(project.rom_filename);
+  auto rom = std::make_unique<Rom>();
+  ASSERT_TRUE(rom->LoadFromFile(base).ok());
+  auto room = zelda3::LoadRoomFromRom(rom.get(), 0x4b);
+  ASSERT_TRUE(room.object_load_status().ok());
+  const auto original = room.EncodeObjects();
+
+  // Never retire the fixture's own context. Use a new app-data root, and
+  // require the destination not to exist before copying the exact bytes.
+  const auto dir =
+      fs::temp_directory_path() /
+      ("footprints-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  ASSERT_TRUE(fs::create_directory(dir));
+  test::ScopedEnvVar isolated("YAZE_APP_DATA_DIR", dir.string());
+  const auto context = core::GetNativeSaveContext(base, project.filepath);
+  ASSERT_TRUE(context.ok()) << context.status();
+  ASSERT_EQ(context->path.parent_path(), fs::canonical(dir) / "native-saves");
+  DungeonMechanicCollision view;
+  view.UseFootprints(project, room);
+  EXPECT_EQ(view.Footprints(room), nullptr);
+  EXPECT_FALSE(view.build_warning().empty());
+  ASSERT_TRUE(fs::copy_file(context_file, context->path));
+  ASSERT_FALSE(fs::equivalent(context_file, context->path));
+
+  view.UseFootprints(project, room);
+  const auto* grotto = view.Footprints(room);
+  ASSERT_NE(grotto, nullptr) << view.build_warning();
+  EXPECT_EQ(grotto->count, 5);
+  EXPECT_EQ(grotto->cells.at(15 * 64 + 19).stamp, 0x27);
+  EXPECT_EQ(view.build_sha(), "ac46ea4edead");
+  EXPECT_EQ(room.EncodeObjects(), original);
+  room.MarkTileObjectCollectionDirty();
+  ASSERT_TRUE(room.object_stream_dirty());
+  EXPECT_EQ(view.Footprints(room), nullptr);
+  EXPECT_TRUE(view.build_sha().empty());
+  view.UseFootprints(project, room);
+  EXPECT_EQ(view.Footprints(room), nullptr);
+
+  auto house = zelda3::LoadRoomFromRom(rom.get(), 0x14d);
+  ASSERT_TRUE(house.object_load_status().ok());
+  view.UseFootprints(project, house);
+  const auto* furniture = view.Footprints(house);
+  ASSERT_NE(furniture, nullptr) << view.build_warning();
+  EXPECT_EQ(furniture->count, 12);
+  EXPECT_EQ(furniture->cells.at(40 * 64 + 14).stamp_id, 0x22);
+  const auto previous_time = fs::last_write_time(context->path);
+  ASSERT_TRUE(core::RetireNativeSaveContext(*context, "session_changed").ok());
+  fs::last_write_time(context->path, previous_time);
+  EXPECT_EQ(view.Footprints(house), nullptr);
+  EXPECT_TRUE(view.build_sha().empty());
+  view.UseFootprints(project, house);
+  EXPECT_EQ(view.Footprints(house), nullptr);
+  EXPECT_FALSE(view.build_warning().empty());
+  EXPECT_FALSE(rom->dirty());
+}
+
+TEST(BuildFootprintsTest, RejectsUnboundAndIncompleteInput) {
+  DungeonMechanicCollision view;
+  project::YazeProject project;
+  zelda3::Room room;
+  view.UseFootprints(project, room);
+  EXPECT_EQ(view.Footprints(room), nullptr);
+  EXPECT_FALSE(view.build_warning().empty());
+  EXPECT_TRUE(view.build_sha().empty());
+  view.Reset();
+  EXPECT_TRUE(view.build_warning().empty());
+  EXPECT_FALSE(AuthoredFootprints::Decode({}, 0x4b, 0, 0, 0).error.empty());
+}
+
+TEST(BuildFootprintsTest, ResolvesIndependentLastWriters) {
+  const char* path = std::getenv("YAZE_B112_SELECTION_ROM");
+  if (!path)
+    GTEST_SKIP() << "Use retained b112 selection fixture";
+  std::ifstream input(path, std::ios::binary);
+  ASSERT_TRUE(input);
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), {});
+  auto read = [&](int room) {
+    return AuthoredFootprints::Decode(bytes, room, 0x73a07e, 0x73a120,
+                                      0x73a13a);
+  };
+  const auto pot = read(0x4b);
+  ASSERT_TRUE(pot.error.empty()) << pot.error;
+  ASSERT_EQ(pot.count, 5);
+  ASSERT_EQ(pot.cells.size(), 64u);
+  EXPECT_EQ(pot.cells.at(15 * 64 + 19).word, -1);
+  EXPECT_EQ(pot.cells.at(15 * 64 + 19).stamp, 0x27);
+  EXPECT_EQ(pot.cells.at(16 * 64 + 20).stamp, 0x64);
+  const auto house = read(0x14d);
+  ASSERT_TRUE(house.error.empty()) << house.error;
+  ASSERT_EQ(house.count, 12);
+  ASSERT_EQ(house.cells.size(), 247u);
+  const auto& overlap = house.cells.at(40 * 64 + 14);
+  EXPECT_EQ(overlap.art_id, 0x28);
+  EXPECT_EQ(overlap.art_record, 6);
+  EXPECT_EQ(overlap.word, 0x1544);
+  EXPECT_EQ(overlap.stamp_id, 0x22);
+  EXPECT_EQ(overlap.stamp_record, 5);
+  EXPECT_EQ(overlap.stamp, 1);
+  const auto& clear = house.cells.at(54 * 64 + 11);
+  EXPECT_EQ(clear.stamp, 0);
+  EXPECT_EQ(clear.art_id, -1);
+  EXPECT_TRUE(read(0x4c).cells.empty());
+  bytes[0x8875] ^= 1;
+  const auto stale = read(0x4b);
+  EXPECT_FALSE(stale.error.empty());
+  EXPECT_TRUE(stale.cells.empty());
+}
 
 TEST(CastleGuardBuildTest, RefusesAbsentRoom) {
   auto rom = std::make_unique<Rom>();

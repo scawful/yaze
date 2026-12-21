@@ -88,7 +88,9 @@ class ObjectSelection {
    * @brief Select all objects in the current room respecting layer filter
    * @param objects Object list to select from
    */
-  void SelectAll(const std::vector<zelda3::RoomObject>& objects);
+  void SelectAll(
+      const std::vector<zelda3::RoomObject>& objects,
+      std::function<bool(const zelda3::RoomObject&)> is_object_visible = {});
 
   /**
    * @brief Clear all selections

@@ -1307,6 +1307,8 @@ class Room {
     graphics_sheet_overrides_ = std::move(overrides);
     MarkGraphicsDirty();
   }
+  // True only when painting this sheet would edit the pixels this room uses.
+  bool UsesDirectGraphicsSheet(uint16_t sheet_id) const;
   bool HasGraphicsSheetOverride(uint16_t sheet_id) const {
     return graphics_sheet_overrides_.count(sheet_id) != 0;
   }
@@ -1708,6 +1710,11 @@ absl::Status SaveAllBlocks(Rom* rom);
 // 4 bytes per entry).
 absl::Status SaveAllBlocks(Rom* rom, int room_count,
                            const std::function<const Room*(int)>& room_lookup);
+struct BlockTableUsage {
+  int saved;
+  int capacity;
+};
+absl::StatusOr<BlockTableUsage> GetBlockTableUsage(const Rom& rom);
 // Validate and describe the room-aware block serializer's exact write spans
 // without changing ROM bytes, dirty flags, or block load-order identities.
 absl::StatusOr<std::vector<std::pair<uint32_t, uint32_t>>>

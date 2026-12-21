@@ -91,11 +91,12 @@ void ObjectSelection::SelectAll(size_t object_count) {
 }
 
 void ObjectSelection::SelectAll(
-    const std::vector<zelda3::RoomObject>& objects) {
+    const std::vector<zelda3::RoomObject>& objects,
+    std::function<bool(const zelda3::RoomObject&)> is_object_visible) {
   selected_indices_.clear();
   for (size_t i = 0; i < objects.size(); ++i) {
-    // Only select objects that pass the layer filter
-    if (PassesLayerFilter(objects[i])) {
+    if (PassesLayerFilter(objects[i]) &&
+        (!is_object_visible || is_object_visible(objects[i]))) {
       selected_indices_.insert(i);
     }
   }

@@ -66,8 +66,30 @@ void DungeonMechanicCollision::UseBuild(const project::YazeProject& project,
     build_warning_ = std::string(status.message());
 }
 
-absl::Status DungeonMechanicCollision::ReadBuild(
+void DungeonMechanicCollision::UseFootprints(
     const project::YazeProject& project, const zelda3::Room& room) {
+  UseEditable();
+  const auto status = ReadBuild(project, room, true);
+  if (!status.ok())
+    build_warning_ = std::string(status.message());
+}
+
+const AuthoredFootprints* DungeonMechanicCollision::Footprints(
+    const zelda3::Room& room) {
+  if (!build_ || !build_->footprints)
+    return nullptr;
+  if (!MatchesBuild(room) || !build_->save_context.Matches()) {
+    UseEditable();
+    build_warning_ = "Room or Build changed. Refresh the footprint view.";
+    return nullptr;
+  }
+  return &*build_->footprints;
+}
+
+absl::Status DungeonMechanicCollision::ReadBuild(
+    const project::YazeProject& project, const zelda3::Room& room,
+    bool footprints) {
+
   if (GeometryChanged(room))
     return absl::FailedPreconditionError(
         "Save and Build the room geometry first.");
@@ -88,6 +110,14 @@ absl::Status DungeonMechanicCollision::ReadBuild(
   if (!watch(receipt) || !watch(project.filepath) || !watch(base) ||
       !watch(project.filepath + ".native-save.json"))
     return absl::FailedPreconditionError("Save and Build this project first.");
+  if (footprints) {
+    // A project switch can retire this pointer without changing the receipt.
+    ASSIGN_OR_RETURN(const auto context,
+                     core::GetNativeSaveContext(base, project.filepath));
+    if (!watch(context.path) || !candidate.save_context.Capture(context.path))
+      return absl::FailedPreconditionError(
+          "Save and Build this project first.");
+  }
   RETURN_IF_ERROR(core::ReadVerifiedCommittedNativeSaveIdentity(
                       base, project.filepath, base)
                       .status());
@@ -111,7 +141,22 @@ absl::Status DungeonMechanicCollision::ReadBuild(
   RETURN_IF_ERROR(rom->LoadFromFile(identity.output_rom_path));
   RETURN_IF_ERROR(
       core::CheckCompiledBuildBytes(identity, rom->data(), rom->size()));
-  ASSIGN_OR_RETURN(candidate.maps, BuildMaps(*rom, room.id()));
+  if (footprints) {
+    ASSIGN_OR_RETURN(const auto symbols,
+                     core::ReadCompiledPlacementSymbols(identity));
+    if (!watch(symbols.path))
+      return absl::FailedPreconditionError("Missing Build symbols.");
+    candidate.footprints =
+        AuthoredFootprints::Decode(rom->vector(), room.id(), symbols.directory,
+                                   symbols.find, symbols.draw);
+    if (!candidate.footprints->error.empty())
+      return absl::FailedPreconditionError(candidate.footprints->error);
+    if (!candidate.footprints->count)
+      return absl::NotFoundError("No Build-only placements in this room.");
+  } else {
+    ASSIGN_OR_RETURN(candidate.maps, BuildMaps(*rom, room.id()));
+  }
+
   candidate.rom = editable;
   candidate.room = room.id();
   candidate.sha = identity.output_rom_sha256.substr(0, 12);

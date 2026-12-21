@@ -1,4 +1,5 @@
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
+#include "app/editor/dungeon/ui/window/object_art_fit.h"
 
 #include <algorithm>
 #include <array>
@@ -2942,7 +2943,7 @@ TEST(DungeonCanvasViewerContextMenuTest,
   ScopedImGuiContext imgui;
   DungeonRoomStore rooms;
   rooms[0].GetTileObjects().push_back(
-      zelda3::RoomObject{0x11F, 10, 10, 0x00, 0});
+      zelda3::RoomObject{0x11C, 10, 10, 0x00, 0});
 
   int opened_room = -1;
   int opened_object = -1;
@@ -2950,6 +2951,7 @@ TEST(DungeonCanvasViewerContextMenuTest,
   viewer.SetRooms(&rooms);
   viewer.object_interaction().SetCurrentRoom(&rooms, 0);
   viewer.object_interaction().SetSelectedObjects({0});
+  viewer.SetShowRoomGraphicsCallback([] {});
   viewer.SetEditObjectTilesCallback(
       [&](int room_id, const zelda3::RoomObject& object) {
         opened_room = room_id;
@@ -2958,11 +2960,12 @@ TEST(DungeonCanvasViewerContextMenuTest,
 
   const auto labels =
       DungeonCanvasViewerTestPeer::SelectionContextMenuLabels(viewer, 0);
-  EXPECT_LT(FindLabelIndex(labels, "Edit Object Tiles..."), labels.size());
+  EXPECT_LT(FindLabelIndex(labels, "Edit Object..."), labels.size());
+  EXPECT_EQ(FindLabelIndex(labels, "Edit Sheet Live..."), labels.size());
   EXPECT_TRUE(DungeonCanvasViewerTestPeer::InvokeSelectionContextMenuItem(
-      viewer, 0, "Edit Object Tiles..."));
+      viewer, 0, "Edit Object..."));
   EXPECT_EQ(opened_room, 0);
-  EXPECT_EQ(opened_object, 0x11F);
+  EXPECT_EQ(opened_object, 0x11C);
 }
 
 TEST(DungeonCanvasViewerContextMenuTest,
@@ -3039,15 +3042,15 @@ TEST(DungeonCanvasViewerContextMenuTest,
   viewer.object_interaction().SetSelectedObjects({1});
   auto labels =
       DungeonCanvasViewerTestPeer::SelectionContextMenuLabels(viewer, 0);
-  EXPECT_LT(FindLabelIndex(labels, "Edit Object Tiles..."), labels.size());
+  EXPECT_LT(FindLabelIndex(labels, "Edit Object..."), labels.size());
 
   viewer.object_interaction().SetSelectedObjects({2});
   labels = DungeonCanvasViewerTestPeer::SelectionContextMenuLabels(viewer, 0);
-  EXPECT_EQ(FindLabelIndex(labels, "Edit Object Tiles..."), labels.size());
+  EXPECT_EQ(FindLabelIndex(labels, "Edit Object..."), labels.size());
 
   viewer.object_interaction().SetSelectedObjects({0, 1});
   labels = DungeonCanvasViewerTestPeer::SelectionContextMenuLabels(viewer, 0);
-  EXPECT_EQ(FindLabelIndex(labels, "Edit Object Tiles..."), labels.size());
+  EXPECT_EQ(FindLabelIndex(labels, "Edit Object..."), labels.size());
 }
 
 TEST(DungeonCanvasViewerPingTest, TriggerCanvasPingRectClampsToCanvasBounds) {
@@ -5198,4 +5201,58 @@ TEST(DungeonCanvasViewerNavigationTest,
   EXPECT_TRUE(clear_it->shortcut.empty());
 }
 
+}  // namespace yaze::editor
+
+namespace yaze::editor {
+TEST(ObjectArtFitTest, MapsRoomColorsAndRespectsMirrors) {
+  GraphicsEditContext ctx;
+  ctx.pattern_width = 16;
+  ctx.pattern_height = 8;
+  ctx.targets.emplace_back();
+  ctx.targets[0].palette =
+      gfx::SnesPalette(std::vector<uint16_t>{0, 31, 0, 0, 0, 0, 0, 0x7c00});
+  ctx.pattern_cells = {{0, 0, 0}, {1, 0, 0, true}};
+  CatalogAssetPreview image;
+  image.width = 4;
+  image.height = 1;
+  image.palette = {0, 0x7c00, 31};
+  image.indexed_pixels = {1, 2, 2, 1};
+  auto fit = FitObjectArt(ctx, image, {0, 0, 4, 1});
+  ASSERT_TRUE(fit.ok());
+  EXPECT_FALSE(fit->shared_conflict);
+  EXPECT_EQ(fit->indexed.indexed_pixels[0], 0);
+  EXPECT_EQ(fit->indexed.indexed_pixels[32], 7);
+  EXPECT_EQ(fit->indexed.indexed_pixels[36], 1);
+  image.indexed_pixels[3] = 0;
+  fit = FitObjectArt(ctx, image, {0, 0, 4, 1});
+  ASSERT_TRUE(fit.ok());
+  EXPECT_TRUE(fit->shared_conflict);
+  EXPECT_FALSE(FitObjectArt(ctx, image, {1, 0, 4, 1}).ok());
+  EXPECT_FALSE(FitObjectArt(ctx, image, {3, 0, 1, 1}).ok());
+}
+
+TEST(ObjectArtFitTest, CropsRgbaAndUsesEachPalette) {
+  GraphicsEditContext ctx;
+  ctx.pattern_width = 16;
+  ctx.pattern_height = 8;
+  ctx.targets.resize(2);
+  ctx.targets[0].palette =
+      gfx::SnesPalette(std::vector<uint16_t>{0, 31, 0, 0, 0, 0, 0, 0});
+  ctx.targets[1].palette =
+      gfx::SnesPalette(std::vector<uint16_t>{0, 0, 31, 0, 0, 0, 0, 0});
+  ctx.targets[1].tile_index = 1;
+  ctx.pattern_cells = {{0, 0, 0}, {1, 0, 1}};
+  CatalogAssetPreview image;
+  image.width = 2;
+  image.height = 1;
+  image.is_rgba = image.rgba_source_loaded = true;
+  image.rgba_pixels = {0, 0, 0, 0, 255, 0, 0, 255};
+  auto fit = FitObjectArt(ctx, image, {1, 0, 1, 1});
+  ASSERT_TRUE(fit.ok());
+  EXPECT_EQ(fit->indexed.indexed_pixels[4], 1);
+  EXPECT_EQ(fit->indexed.indexed_pixels[8], 2);
+  EXPECT_FALSE(FitObjectArt(ctx, image, {0, 0, 1, 1}).ok());
+  ctx.pattern_cells.push_back(ctx.pattern_cells.front());
+  EXPECT_FALSE(FitObjectArt(ctx, image, {1, 0, 1, 1}).ok());
+}
 }  // namespace yaze::editor

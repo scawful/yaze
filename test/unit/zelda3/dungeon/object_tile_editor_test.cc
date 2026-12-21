@@ -15,6 +15,7 @@
 #include "core/features.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "rom/rom.h"
 #include "rom/write_fence.h"
 #include "unique_temp_path.h"
@@ -581,7 +582,9 @@ TEST(ObjectTileEditorTest, EditableShapeClassesGroupMatchingSourceUnits) {
               ::testing::ElementsAre(0x120));
   EXPECT_THAT(ObjectTileEditor::EditableObjectsWithSameShape(0x01),
               ::testing::ElementsAre(0x02, 0x03, 0x04));
-  EXPECT_EQ(ObjectTileEditor::EditableObjectsWithSameShape(0x100).size(), 7u);
+  EXPECT_THAT(ObjectTileEditor::EditableObjectsWithSameShape(0x100),
+              ::testing::ElementsAre(0x101, 0x102, 0x103, 0x104, 0x105, 0x106,
+                                     0x107, 0x11C));
   EXPECT_TRUE(ObjectTileEditor::EditableObjectsWithSameShape(0x11E).empty());
 }
 
@@ -944,6 +947,53 @@ TEST(ObjectTileEditorTest, CompletePatternSourcePublishesWithoutChangingRom) {
   EXPECT_EQ(reopened->FindCell(1, 0)->original_word, 0x4C22);
   manager.SetTilePatternsSource("");
   EXPECT_FALSE(editor.BuildStandardWritePlan(*reopened).ok());
+}
+
+TEST(ObjectTileEditorTest, NativeLargePotFlipsRespectFencesAndStalePlans) {
+  ScopedCustomObjectsDisabled disable_custom_objects;
+  test::native_overworld::NativeDirectoryFixture native;
+  StoreWord(native.bytes, 0x8428, 0x0E32);
+  for (int i = 0; i < 16; ++i) {
+    StoreWord(native.bytes, 0x2984 + i * 2, 0x0D04 + i);
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(native.bytes).ok());
+  ASSERT_TRUE(rom::IsNativeSpecialOverworldLayout(rom.InspectLyraLayout()));
+  const auto before = rom.vector();
+  const bool dirty = rom.dirty();
+  const auto revision = rom.object_tile_revision();
+  Room room(0, &rom, nullptr);
+  ObjectTileEditor editor(&rom);
+  auto layout = editor.CaptureEditableObjectLayout(0x11C, room, {});
+  ASSERT_TRUE(layout.ok()) << layout.status();
+  ASSERT_EQ(layout->cells.size(), 16u);
+  for (int y : {0, 1}) {
+    auto* cell = layout->FindCell(0, y);
+    ASSERT_NE(cell, nullptr);
+    cell->tile_info.horizontal_mirror_ = true;
+    cell->modified = true;
+  }
+  auto plan = editor.BuildStandardWritePlan(*layout);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  {
+    rom::WriteFence fence;
+    ASSERT_TRUE(fence.Allow(0x2984, 0x2986, "first word only").ok());
+    rom::ScopedWriteFence limit(&rom, &fence);
+    EXPECT_TRUE(absl::IsPermissionDenied(editor.ApplyStandardWritePlan(*plan)));
+    EXPECT_EQ(rom.vector(), before);
+    EXPECT_EQ(rom.dirty(), dirty);
+    EXPECT_EQ(rom.object_tile_revision(), revision);
+  }
+  const auto result = editor.ApplyStandardWritePlan(*plan);
+  ASSERT_TRUE(result.ok()) << result;
+  auto expected = before;
+  expected[0x2985] ^= 0x40;
+  expected[0x2987] ^= 0x40;
+  EXPECT_EQ(rom.vector(), expected);
+  EXPECT_TRUE(rom.dirty());
+  EXPECT_GT(rom.object_tile_revision(), revision);
+  EXPECT_FALSE(editor.ApplyStandardWritePlan(*plan).ok());
+  EXPECT_EQ(rom.vector(), expected);
 }
 
 TEST(ObjectTileEditorTest, PatternSourceBlocksCaptureAndStaleWritePlan) {

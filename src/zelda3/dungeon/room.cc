@@ -1748,6 +1748,15 @@ const uint8_t* Room::GraphicsSheetSource(int sheet_id) const {
   return span.data();
 }
 
+bool Room::UsesDirectGraphicsSheet(uint16_t sheet_id) const {
+  if (!game_data_)
+    return false;
+  const auto expected = game_data_->GraphicsSheetPixels(
+      sheet_id, game_data_->RoomWindowWorld(room_id_));
+  return expected.size() == GraphicsSheetStore::kSheetBytes &&
+         expected.data() == GraphicsSheetSource(sheet_id);
+}
+
 void Room::RecordSourceSheet(int sheet_id) {
   if (game_data_ == nullptr || sheet_id < 0 || sheet_id > 0xFFFF) {
     return;
@@ -4921,6 +4930,71 @@ struct BlockSavePlan {
   std::vector<std::pair<const RoomObject*, int>> load_order_updates;
 };
 
+// Native layouts may share the unused tail with torches. Only encode the two
+// position/layer bytes of an existing block in its original room and slot.
+absl::StatusOr<std::vector<DungeonStreamWrite>> NativeBlockMoves(
+    const Rom& rom, int room_count,
+    const std::function<const Room*(int)>& room_lookup) {
+  std::vector<DungeonStreamWrite> writes;
+  std::array<int, 4> pcs{};
+  const auto& data = rom.vector();
+  bool checked = false;
+  int length = 0;
+  for (int id = 0; id < room_count; ++id) {
+    const Room* room = room_lookup(id);
+    if (!room || !room->blocks_dirty())
+      continue;
+    if (!room->AreBlocksLoaded() || room->id() != id || room->rom() != &rom)
+      return absl::FailedPreconditionError("Reload the room's block table");
+    if (!checked) {
+      RETURN_IF_ERROR(PreflightBlocksLoaderDestinations(data, &pcs));
+      ASSIGN_OR_RETURN(length, rom.ReadWord(kBlocksLength));
+      RETURN_IF_ERROR(PreflightBlocksPayloadDestinations(pcs, length));
+      checked = true;
+    }
+    std::unordered_set<int> slots;
+    const auto address = [&](int offset) {
+      return pcs[offset / kBlocksRegionSize] + offset % kBlocksRegionSize;
+    };
+    for (int offset = 0; offset < length; offset += 4) {
+      const int pc = address(offset);
+      if ((data[pc] | (data[pc + 1] << 8)) == id)
+        slots.insert(offset / 4);
+    }
+    for (const auto& obj : room->GetTileObjects()) {
+      if ((obj.options() & ObjectOption::Block) == ObjectOption::Nothing)
+        continue;
+      if (!slots.erase(obj.block_load_order()))
+        return absl::FailedPreconditionError(
+            "Move an existing pushable block. This layout keeps fixed slots.");
+      const int pc = address(obj.block_load_order() * 4) + 2;
+      if (obj.GetLayerValue() > 1 || obj.block_behavior_layer() > 1)
+        return absl::InvalidArgumentError("Invalid block layer");
+      const int word = (obj.x() << 1) | (obj.y() << 7) |
+                       (obj.GetLayerValue() << 13) |
+                       (obj.block_behavior_layer() << 14);
+      const int original = data[pc] | (data[pc + 1] << 8);
+      // Preserve legacy edge slots, but never let an oversized coordinate
+      // alias the next row or the layer bit.
+      if (obj.x() < 64 && obj.y() < 64 && word == (original & 0x7FFE))
+        continue;
+      if (obj.x() > 62 || obj.y() > 62)
+        return absl::OutOfRangeError("Keep the full 2x2 block inside the room");
+      const int encoded = word | (original & 0x8001);
+      DungeonStreamWrite write;
+      write.address = pc;
+      write.bytes = {static_cast<uint8_t>(encoded),
+                     static_cast<uint8_t>(encoded >> 8)};
+      writes.push_back(std::move(write));
+    }
+    if (!slots.empty())
+      return absl::FailedPreconditionError(
+          "This layout keeps fixed pushable block slots. Move the block "
+          "instead.");
+  }
+  return writes;
+}
+
 absl::StatusOr<BlockSavePlan> BuildBlockSavePlan(
     const Rom* rom, int room_count,
     const std::function<const Room*(int)>& room_lookup) {
@@ -5127,8 +5201,41 @@ absl::StatusOr<BlockSavePlan> BuildBlockSavePlan(
 
 }  // namespace
 
+absl::StatusOr<BlockTableUsage> GetBlockTableUsage(const Rom& rom) {
+  std::array<int, 4> pcs{};
+  RETURN_IF_ERROR(PreflightBlocksLoaderDestinations(rom.vector(), &pcs));
+  ASSIGN_OR_RETURN(const auto length, rom.ReadWord(kBlocksLength));
+  RETURN_IF_ERROR(PreflightBlocksPayloadDestinations(pcs, length));
+  int capacity = length;
+  while (capacity < 4 * kBlocksRegionSize &&
+         PreflightBlocksPayloadDestinations(pcs, capacity + 4).ok())
+    capacity += 4;
+  return BlockTableUsage{length / 4, capacity / 4};
+}
+
 absl::Status SaveAllBlocks(Rom* rom, int room_count,
                            const std::function<const Room*(int)>& room_lookup) {
+  if (rom && rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
+    ASSIGN_OR_RETURN(auto moves,
+                     NativeBlockMoves(*rom, room_count, room_lookup));
+    if (!moves.empty()) {
+      const auto& base = rom->vector();
+      auto candidate = base;
+      Room::StagedRanges ranges;
+      for (const auto& move : moves) {
+        std::copy(move.bytes.begin(), move.bytes.end(),
+                  candidate.begin() + move.address);
+        ranges.emplace_back(move.address, move.address + 2);
+      }
+      RETURN_IF_ERROR(rom->CommitNativeNonOverworldImage(
+          base, std::move(candidate), ranges));
+    }
+    for (int id = 0; id < room_count; ++id) {
+      if (const auto* room = room_lookup(id); room && room->blocks_dirty())
+        const_cast<Room*>(room)->ClearBlocksDirty();
+    }
+    return absl::OkStatus();
+  }
   ASSIGN_OR_RETURN(auto plan, BuildBlockSavePlan(rom, room_count, room_lookup));
 
   // Write each prevalidated region. We do not relocate the data — the four
@@ -5163,6 +5270,14 @@ absl::Status SaveAllBlocks(Rom* rom, int room_count,
 absl::StatusOr<std::vector<std::pair<uint32_t, uint32_t>>>
 GetBlockSaveWriteRanges(const Rom* rom, int room_count,
                         const std::function<const Room*(int)>& room_lookup) {
+  if (rom && rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
+    ASSIGN_OR_RETURN(auto moves,
+                     NativeBlockMoves(*rom, room_count, room_lookup));
+    Room::StagedRanges ranges;
+    for (const auto& move : moves)
+      ranges.emplace_back(move.address, move.address + 2);
+    return ranges;
+  }
   ASSIGN_OR_RETURN(const auto plan,
                    BuildBlockSavePlan(rom, room_count, room_lookup));
   std::vector<std::pair<uint32_t, uint32_t>> ranges;

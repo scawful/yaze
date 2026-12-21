@@ -11,6 +11,8 @@
 
 namespace yaze::editor {
 
+bool IsLiftablePotObject(const zelda3::RoomObject& object);
+
 // Authored fields only: snapshots never retain borrowed sprite preview buffers.
 struct DungeonSpriteSnapshot {
   uint8_t id;

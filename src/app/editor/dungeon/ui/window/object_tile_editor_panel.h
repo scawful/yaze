@@ -57,7 +57,7 @@ class ObjectTileEditorPanel : public WindowContent {
   ~ObjectTileEditorPanel() override;
 
   std::string GetId() const override { return "dungeon.object_tile_editor"; }
-  std::string GetDisplayName() const override { return "Object Tile Editor"; }
+  std::string GetDisplayName() const override { return "Edit Object"; }
   std::string GetIcon() const override { return ICON_MD_GRID_ON; }
   std::string GetEditorCategory() const override { return "Dungeon"; }
   int GetPriority() const override { return 65; }
@@ -86,13 +86,17 @@ class ObjectTileEditorPanel : public WindowContent {
   bool IsOpen() const { return is_open_; }
   bool is_door_session() const { return is_door_session_; }
   int current_room_id() const { return current_room_id_; }
-  bool HasUnappliedChanges() const {
+  bool HasPendingTileWrites() const {
     return current_layout_.HasModifications();
+  }
+  bool HasUnappliedChanges() const {
+    return current_layout_.HasModifications() || HasArtDraft();
   }
 
   enum class EditMode {
     kTileComposition = 0,
     kCompositePixelPaint = 1,
+    kPlanArt = 2,
   };
 
   enum class CompositePaintTool {
@@ -156,6 +160,10 @@ class ObjectTileEditorPanel : public WindowContent {
     on_tiles_applied_ = std::move(callback);
   }
 
+  void SetGraphicsSaveOwner(std::function<GraphicsEditorState*()> resolve) {
+    graphics_save_owner_ = std::move(resolve);
+  }
+
   bool IsEditingCustomObject() const { return current_layout_.is_custom; }
 
   // Seed the open standard-object layout with the tile words of another
@@ -165,6 +173,9 @@ class ObjectTileEditorPanel : public WindowContent {
       int16_t source_object_id);
 
  private:
+  struct ObjectArt;
+  bool HasArtDraft() const;
+  void DrawObjectArt();
   enum class ActionStatusTone {
     kNone,
     kWarning,
@@ -192,6 +203,10 @@ class ObjectTileEditorPanel : public WindowContent {
                                        int start_px, int start_py,
                                        uint8_t replacement_color);
   void SyncPaintStateWithRoom(const zelda3::Room& room);
+  bool CanSavePaint(const GraphicsEditContext& ctx);
+  std::string PaintRestriction(const GraphicsEditContext& ctx) const;
+  void DrawPixelProposal(const GraphicsEditContext& ctx,
+                         const std::string& reason);
   void RefreshLoadedRoomsAfterSheetMutation();
   void HandleCompositeDragDrops(const GraphicsEditContext& ctx);
   void HandleTileGridSheetDrop();
@@ -295,6 +310,7 @@ class ObjectTileEditorPanel : public WindowContent {
   size_t active_paint_target_ = 0;
   std::optional<GraphicsEditContext> composite_context_;
   GraphicsEditorState paint_gfx_state_;
+  std::function<GraphicsEditorState*()> graphics_save_owner_;
   UndoManager paint_undo_manager_;
   bool stroke_active_ = false;
   std::pair<int, int> last_paint_pixel_{-1, -1};
@@ -331,6 +347,7 @@ class ObjectTileEditorPanel : public WindowContent {
   DungeonRoomStore* rooms_ = nullptr;
   gfx::PaletteGroup current_palette_group_;
   bool is_open_ = false;
+  std::unique_ptr<ObjectArt> art_;
 };
 
 }  // namespace editor

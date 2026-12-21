@@ -11,6 +11,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "zelda3/dungeon/dimension_service.h"
 
 namespace yaze::editor {
@@ -205,6 +206,7 @@ void DungeonCanvasViewer::SetProject(const project::YazeProject* project) {
     CancelRoomPalettePreview();
     project_ = project;
     mechanic_collision_.Reset();
+    build_footprints_.reset();
     d4_water_preview_ = {};
     object_interaction_.entity_coordinator().sprite_handler().show_guard_sight =
         false;
@@ -647,6 +649,7 @@ void DungeonCanvasViewer::RefreshRomBackedState(Rom* rom,
 }
 
 void DungeonCanvasViewer::ResetRoomCompositeOutputs() {
+  build_footprints_.reset();
   primary_composite_output_.Retire();
   preview_composite_output_.Retire();
   room_state_preview_.InvalidateRender();
@@ -671,6 +674,48 @@ void DungeonCanvasViewer::PruneConnectedRoomCompositeOutputs() {
     return item.second.last_used_frame >= 0 &&
            item.second.last_used_frame < frame - 1;
   });
+}
+
+void DungeonCanvasViewer::DrawBuildFootprintsControl() {
+  const int room_id = current_room_id_;
+  if (!project_ || !project_->IsOracleCompatible() || !rooms_ || !rom_ ||
+      !object_interaction_enabled_ || IsPreviewingRoomState(room_id) ||
+      crumble_floor_view_.rehearsing() ||
+      !(room_id == 0x3b || room_id == 0x4a || room_id == 0x4b ||
+        room_id == 0x5b || room_id == 0x14d))
+    return;
+  auto* room = rooms_->TryEnsureRoom(room_id);
+  if (!room)
+    return;
+  bool showing = build_footprints_ && footprint_room_ == room_id &&
+                 !build_footprints_->build_sha().empty();
+  if (ImGui::Checkbox("Build footprints", &showing)) {
+    if (showing) {
+      footprint_room_ = room_id;
+      build_footprints_ = std::make_unique<DungeonMechanicCollision>();
+      build_footprints_->UseFootprints(*project_, *room);
+    } else {
+      build_footprints_.reset();
+    }
+  }
+  gui::AutoRegisterLastItem("checkbox", "Build footprints");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip(
+        "Inspect objects added by the saved Build.\n"
+        "Shaded cells show art. Outlines alone show collision.\n"
+        "Dots mark floor and rings mark other collision.\n"
+        "Hold Alt over a cell for details. Click edits the room underneath.");
+  if (build_footprints_ && footprint_room_ == room_id) {
+    if (!build_footprints_->build_warning().empty()) {
+      ImGui::PushTextWrapPos(ImGui::GetCursorPosX() +
+                             ImGui::GetFontSize() * 16);
+      ImGui::TextDisabled("%s", build_footprints_->build_warning().c_str());
+      ImGui::PopTextWrapPos();
+    } else {
+      ImGui::TextDisabled("Read only  %.8s",
+                          build_footprints_->build_sha().c_str());
+    }
+  }
 }
 
 void DungeonCanvasViewer::DrawPlanArtMenuItem(int room_id) {
@@ -760,6 +805,11 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
   // edit menu and tools stay off the canvas until the saved room is back.
   const bool previewing_state =
       active_room != nullptr && IsPreviewingRoomState(room_id);
+  if (build_footprints_ &&
+      (!active_room || previewing_state || !object_interaction_enabled_ ||
+       crumble_floor_view_.rehearsing() || footprint_room_ != room_id ||
+       !project_ || !project_->IsOracleCompatible()))
+    build_footprints_.reset();
   if (active_room && !previewing_state && object_interaction_enabled_ &&
       !crumble_floor_view_.rehearsing()) {
     // Open at the viewport's popup depth after the tools menu has closed.
@@ -860,6 +910,59 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
   } else if (active_room != nullptr) {
     DrawRoomCanvasContent(canvas_rt, *active_room, room_id);
     DrawRoomCanvasOverlays(canvas_rt, *active_room, room_id);
+    // Draw-list primitives only. The underlying room owns all hit tests.
+    if (build_footprints_ && canvas_rt.draw_list) {
+      if (const auto* plan = build_footprints_->Footprints(*active_room)) {
+        auto* draw = canvas_rt.draw_list;
+        const auto origin =
+            ImVec2(canvas_rt.canvas_p0.x + canvas_rt.scrolling.x,
+                   canvas_rt.canvas_p0.y + canvas_rt.scrolling.y);
+        const float step = 8.f * canvas_rt.scale;
+        const auto mouse = ImGui::GetMousePos();
+        auto ink = gui::GetInfoColor();
+        ink.w = .17f;
+        const auto fill = ImGui::GetColorU32(ink);
+        ink.w = .6f;
+        const auto edge = ImGui::GetColorU32(ink);
+        const auto floor_color = ImGui::GetColorU32(gui::GetSuccessColor());
+        const auto solid_color = ImGui::GetColorU32(gui::GetWarningColor());
+        for (const auto& [offset, cell] : plan->cells) {
+          const int x = offset % 64, y = offset / 64;
+          const ImVec2 lo(origin.x + x * step, origin.y + y * step);
+          const ImVec2 hi(lo.x + step, lo.y + step);
+          if (cell.word >= 0) {
+            draw->AddRectFilled(lo, hi, fill);
+            draw->AddRect(lo, hi, edge);
+          } else {
+            draw->AddRect(lo, hi, solid_color);
+          }
+          const ImVec2 center(lo.x + step * .5f, lo.y + step * .5f);
+          if (cell.stamp == 0)
+            draw->AddCircleFilled(center, std::max(1.f, step * .13f),
+                                  floor_color);
+          else if (cell.stamp > 0)
+            draw->AddCircle(center, std::max(1.5f, step * .20f), solid_color);
+          if (!canvas_rt.hovered || mouse.x < lo.x || mouse.x >= hi.x ||
+              mouse.y < lo.y || mouse.y >= hi.y || ImGui::IsMouseDown(0))
+            continue;
+          if (ImGui::GetIO().KeyAlt && ImGui::BeginTooltip()) {
+            ImGui::Text("Build-only objects at (%d, %d)", x, y);
+            if (cell.word >= 0)
+              ImGui::Text("Art #%d  $%03X   word $%04X", cell.art_record,
+                          cell.art_id, cell.word);
+            else
+              ImGui::TextUnformatted("No added art");
+            if (cell.stamp >= 0)
+              ImGui::Text("Collision #%d  $%03X   stamp $%02X",
+                          cell.stamp_record, cell.stamp_id, cell.stamp);
+            else
+              ImGui::TextUnformatted("No added collision");
+            ImGui::TextDisabled("Click edits the room underneath");
+            ImGui::EndTooltip();
+          }
+        }
+      }
+    }
     DrawChangePingOverlay(canvas_rt, *active_room);
     DrawGuardDeleteHold(canvas_rt, room_id);
   }

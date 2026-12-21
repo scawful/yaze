@@ -59,6 +59,7 @@ class TileObjectHandler : public BaseEntityHandler {
   bool HandleClick(int canvas_x, int canvas_y) override;
   void HandleDrag(ImVec2 current_pos, ImVec2 delta) override;
   void HandleRelease() override;
+  bool SetBlockBehaviorLayer(int room_id, size_t index, int layer);
   bool HandleMouseWheel(float delta) override;
 
   void DrawGhostPreview() override;

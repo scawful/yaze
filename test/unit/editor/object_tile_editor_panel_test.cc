@@ -8,6 +8,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,12 @@
 namespace yaze::editor {
 
 struct ObjectTileEditorPanelTestAccess {
+  static void NotifyPaint(ObjectTileEditorPanel& panel, zelda3::GameData* data,
+                          uint16_t sheet) {
+    panel.paint_gfx_state_.game_data = data;
+    panel.paint_gfx_state_.MarkSheetModified(sheet);
+    panel.RefreshLoadedRoomsAfterSheetMutation();
+  }
   static bool HasLayout(const ObjectTileEditorPanel& panel) {
     return !panel.current_layout_.cells.empty();
   }
@@ -4291,4 +4298,38 @@ TEST(ObjectTileEditorPanelTest, DungeonBrowserMatchesHexSubstringAndFolds) {
 }
 
 }  // namespace
+}  // namespace yaze::editor
+
+namespace yaze::editor {
+TEST(ObjectTileEditorPanelTest, IdenticalPreviewPixelsAreNotTheSavedSheet) {
+  auto data = std::make_unique<zelda3::GameData>();
+  data->graphics_buffer.resize(0x12 * 4096, 3);
+  zelda3::Room room;
+  EXPECT_FALSE(room.UsesDirectGraphicsSheet(0x11));
+  room.SetGameData(data.get());
+  EXPECT_TRUE(room.UsesDirectGraphicsSheet(0x11));
+  EXPECT_FALSE(room.UsesDirectGraphicsSheet(0x12));
+  room.SetGraphicsSheetOverrides({{0x11, std::vector<uint8_t>(4096, 3)}});
+  EXPECT_FALSE(room.UsesDirectGraphicsSheet(0x11));
+  room.SetGraphicsSheetOverrides({});
+  EXPECT_TRUE(room.UsesDirectGraphicsSheet(0x11));
+}
+
+TEST(ObjectTileEditorPanelTest, OnlyTheOwningSessionReceivesSheetEdits) {
+  auto data = std::make_unique<zelda3::GameData>();
+  auto other = std::make_unique<zelda3::GameData>();
+  GraphicsEditorState owner, foreign;
+  owner.game_data = data.get();
+  foreign.game_data = other.get();
+  ObjectTileEditorPanel panel(nullptr, nullptr);
+  panel.SetGraphicsSaveOwner([&] { return &owner; });
+  ObjectTileEditorPanelTestAccess::NotifyPaint(panel, data.get(), 0x11);
+  EXPECT_EQ(owner.modified_sheets, std::set<uint16_t>{0x11});
+  owner.ClearModifiedSheets();
+  ObjectTileEditorPanelTestAccess::NotifyPaint(panel, data.get(), 0x10);
+  EXPECT_EQ(owner.modified_sheets, std::set<uint16_t>{0x10});
+  panel.SetGraphicsSaveOwner([&] { return &foreign; });
+  ObjectTileEditorPanelTestAccess::NotifyPaint(panel, data.get(), 0x11);
+  EXPECT_TRUE(foreign.modified_sheets.empty());
+}
 }  // namespace yaze::editor

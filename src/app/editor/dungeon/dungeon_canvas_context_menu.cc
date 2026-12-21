@@ -299,7 +299,8 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
       };
       can_edit_selected_tiles =
           edit_object_tiles_callback_ != nullptr &&
-          zelda3::ObjectTileEditor::IsEditableStandardObject(object.id_);
+          (zelda3::HasActiveCustomObjectOverride(object) ||
+           zelda3::ObjectTileEditor::IsEditableStandardObject(object.id_));
       edit_selected_tiles = [this, room_id, object]() {
         if (edit_object_tiles_callback_) {
           edit_object_tiles_callback_(room_id, object);
@@ -507,7 +508,7 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
     }
   }
 
-  if (can_edit_selected_graphics) {
+  if (can_edit_selected_graphics && !can_edit_selected_tiles) {
     items.emplace_back("Edit Sheet Live...", ICON_MD_IMAGE,
                        std::move(edit_selected_graphics));
   }
@@ -527,7 +528,7 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
     }
   }
   if (can_edit_selected_tiles) {
-    items.emplace_back("Edit Object Tiles...", ICON_MD_GRID_ON,
+    items.emplace_back("Edit Object...", ICON_MD_GRID_ON,
                        std::move(edit_selected_tiles));
   }
   if (check_selected_coverage) {

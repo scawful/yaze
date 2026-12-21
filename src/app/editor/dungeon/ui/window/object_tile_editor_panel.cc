@@ -1,15 +1,18 @@
 #include "app/editor/dungeon/ui/window/object_tile_editor_panel.h"
+#include "app/editor/dungeon/ui/window/object_art_fit.h"
 #include "util/i18n/tr.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <queue>
 #include <set>
 
 #include "absl/strings/str_format.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/graphics/catalog_tile_browser.h"
+#include "app/editor/graphics/graphics_plane_check.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/pixel_index_command.h"
 #include "app/editor/registry/content_registry.h"
@@ -19,8 +22,11 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/platform/sdl_compat.h"
 #include "core/features.h"
+#include "core/gfx_sheet_policy_adapter.h"
 #include "core/project.h"
+#include "hacks/oracle/dungeon_object_label.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/room_object.h"
@@ -52,6 +58,82 @@ bool PathsReferToSameAsset(const std::filesystem::path& lhs,
 }
 
 }  // namespace
+
+struct ObjectTileEditorPanel::ObjectArt {
+  CatalogTileBrowserState browser;
+  gui::CatalogArtDragPayload source{};
+  std::optional<CatalogAssetPreview> image;
+  bool room_colors = true;
+  bool compare = false;
+  std::optional<ObjectArtFit> fit;
+  std::vector<uint8_t> proposal;
+  std::vector<std::vector<uint8_t>> past, future;
+  int width = 0, height = 0;
+  uint8_t pen = 1;
+  bool drawing = false;
+  std::string proposal_origin;
+  std::string proposal_layout;
+  bool HasProposal() const {
+    return !proposal_origin.empty() || !past.empty() || !future.empty();
+  }
+  int last_x = 0, last_y = 0;
+  void Checkpoint() {
+    if (past.size() >= 32)
+      past.erase(past.begin());
+    past.push_back(proposal);
+    future.clear();
+  }
+  void ClearProposal() {
+    proposal.clear();
+    past.clear();
+    future.clear();
+    drawing = false;
+    proposal_origin.clear();
+    proposal_layout.clear();
+  }
+  std::string error;
+
+  bool VerifySource() {
+    // Re-read the backing pages even when the catalog JSON hasn't changed.
+    auto fresh =
+        ReadCatalogAssetForReview(source.catalog_path, source.source_id);
+    if (!fresh.ok() || !image || image->width != fresh->width ||
+        image->height != fresh->height || image->bpp != fresh->bpp ||
+        image->is_rgba != fresh->is_rgba ||
+        image->rgba_source_loaded != fresh->rgba_source_loaded ||
+        image->page_ids != fresh->page_ids ||
+        image->source_cells != fresh->source_cells ||
+        image->palette != fresh->palette ||
+        image->indexed_pixels != fresh->indexed_pixels ||
+        image->rgba_pixels != fresh->rgba_pixels) {
+      error =
+          "Source changed or unavailable. Reload the catalog and preview "
+          "again. Your draft is still here.";
+      return false;
+    }
+    return true;
+  }
+
+  void Pick(gui::CatalogArtDragPayload pick) {
+    auto next = ResolveCatalogArtPayload(pick);
+    if (!next.ok()) {
+      image.reset();
+      fit.reset();
+      error = std::string(next.status().message());
+      return;
+    }
+    pick.browser_state = nullptr;
+    source = pick;
+    fit.reset();
+    image = std::move(*next);
+    compare = false;
+    error.clear();
+  }
+};
+
+bool ObjectTileEditorPanel::HasArtDraft() const {
+  return art_ && (art_->image.has_value() || art_->HasProposal());
+}
 
 ObjectTileEditorPanel::ObjectTileEditorPanel(gfx::IRenderer* renderer, Rom* rom)
     : renderer_(renderer), rom_(rom) {
@@ -97,6 +179,7 @@ void ObjectTileEditorPanel::SetActionStatus(ActionStatusTone tone,
 }
 
 void ObjectTileEditorPanel::ResetTransientState() {
+  art_.reset();
   selected_cell_index_ = -1;
   selected_source_tile_ = -1;
   source_attributes_ = 0;
@@ -142,7 +225,7 @@ absl::Status ObjectTileEditorPanel::OpenForObject(
   if (room_id < 0 || room_id >= static_cast<int>(rooms->size())) {
     return absl::OutOfRangeError("Dungeon room id is outside the room store");
   }
-  if (is_open_ && current_layout_.HasModifications()) {
+  if (is_open_ && HasUnappliedChanges()) {
     return absl::FailedPreconditionError(
         "Apply, revert, or close the current Object Tile Editor session "
         "before opening another object");
@@ -200,7 +283,7 @@ absl::Status ObjectTileEditorPanel::OpenForCustomObject(
     return absl::FailedPreconditionError(
         "Load the current dungeon room before editing custom object graphics");
   }
-  if (is_open_ && current_layout_.HasModifications()) {
+  if (is_open_ && HasUnappliedChanges()) {
     return absl::FailedPreconditionError(
         "Apply, revert, or explicitly discard the current Object Tile Editor "
         "session before opening another custom object");
@@ -261,7 +344,7 @@ absl::Status ObjectTileEditorPanel::OpenForDoor(int room_id, size_t door_index,
 
 absl::Status ObjectTileEditorPanel::OpenForDoor(int room_id, size_t door_index,
                                                 const zelda3::Room& room) {
-  if (is_open_ && current_layout_.HasModifications()) {
+  if (is_open_ && HasUnappliedChanges()) {
     return absl::FailedPreconditionError(
         "Apply, revert, or close the current Object Tile Editor session "
         "before opening a door");
@@ -361,7 +444,7 @@ void ObjectTileEditorPanel::OnClose() {
   // Hiding a modified editor window must not silently throw away tile edits.
   // The session remains available when the workspace window is reopened; the
   // explicit action-bar close remains the user's discard action.
-  if (!current_layout_.HasModifications()) {
+  if (!HasUnappliedChanges()) {
     Close();
   }
 }
@@ -393,6 +476,11 @@ std::string ObjectTileEditorPanel::BuildWindowTitle() const {
                            current_layout_.custom_filename.c_str());
   }
 
+  if (current_object_id_ == 0x11C && rom_ &&
+      zelda3::oracle::IsEditableOracleRom(
+          ContentRegistry::Context::current_project(), *rom_)) {
+    return "Minish pot ($11C)";
+  }
   return absl::StrFormat(ICON_MD_GRID_ON " Object 0x%03X - %s",
                          current_object_id_,
                          zelda3::GetObjectName(current_object_id_).c_str());
@@ -857,14 +945,38 @@ void ObjectTileEditorPanel::Draw(bool* p_open) {
       composite_dirty_ = true;
     }
   };
-  draw_mode_button(ICON_MD_GRID_ON " Tile Composition",
-                   EditMode::kTileComposition);
+  draw_mode_button("Tiles", EditMode::kTileComposition);
   ImGui::SameLine();
-  draw_mode_button(ICON_MD_BRUSH " Composite Pixel Paint",
+  draw_mode_button(art_ && art_->HasProposal() ? "Pixels *" : "Pixels",
                    EditMode::kCompositePixelPaint);
+  if (!is_door_session_) {
+    ImGui::SameLine();
+    draw_mode_button(art_ && art_->image ? "Plan Art *" : "Plan Art",
+                     EditMode::kPlanArt);
+  }
   ImGui::Separator();
 
+  if (edit_mode_ == EditMode::kPlanArt) {
+    DrawObjectArt();
+    return;
+  }
+
   if (edit_mode_ == EditMode::kCompositePixelPaint) {
+    if (!EnsureCompositeContext()) {
+      ImGui::TextWrapped("This object has no editable source tiles.");
+      return;
+    }
+    const auto restriction = PaintRestriction(*composite_context_);
+    if (!restriction.empty() || (art_ && art_->HasProposal())) {
+      DrawPixelProposal(*composite_context_, restriction);
+      return;
+    }
+    if (!CanSavePaint(*composite_context_)) {
+      ImGui::TextWrapped(
+          "Painting requires the original room sheet in the active graphics "
+          "session. Remapped sheets and local previews are read-only.");
+      return;
+    }
     DrawCompositePixelPaint();
     ImGui::Separator();
     DrawActionBar(p_open);
@@ -1722,8 +1834,9 @@ void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
     }
   }
 
-  const char* close_label =
-      has_mods ? ICON_MD_CLOSE " Discard & Close" : ICON_MD_CLOSE " Close";
+  const char* close_label = (has_mods || HasArtDraft())
+                                ? ICON_MD_CLOSE " Discard & Close"
+                                : ICON_MD_CLOSE " Close";
   if (ImGui::Button(close_label)) {
     if (p_open != nullptr) {
       *p_open = false;
@@ -1775,9 +1888,14 @@ void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
 }
 
 void ObjectTileEditorPanel::RequestSafeWindowClose(bool* p_open) {
-  if (current_layout_.HasModifications()) {
+  if (HasUnappliedChanges()) {
     if (p_open != nullptr) {
       *p_open = false;
+    }
+    if (HasArtDraft()) {
+      SetActionStatus(ActionStatusTone::kWarning,
+                      "Your draft was kept. Reopen Edit Object to continue.");
+      return;
     }
     SetActionStatus(
         ActionStatusTone::kWarning, ICON_MD_WARNING
@@ -1793,6 +1911,8 @@ void ObjectTileEditorPanel::RequestSafeWindowClose(bool* p_open) {
 }
 
 void ObjectTileEditorPanel::HandleKeyboardShortcuts(bool* p_open) {
+  if (ImGui::GetIO().WantTextInput)
+    return;
   // Only handle shortcuts when this window is focused
   if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
     return;
@@ -1835,7 +1955,9 @@ void ObjectTileEditorPanel::HandleKeyboardShortcuts(bool* p_open) {
   }
 
   // Number keys 0-7: set palette on selected cell
-  if (selected_cell_index_ >= 0 && selected_cell_index_ < cell_count) {
+  if (edit_mode_ == EditMode::kTileComposition && !ImGui::GetIO().KeyCtrl &&
+      !ImGui::GetIO().KeySuper && selected_cell_index_ >= 0 &&
+      selected_cell_index_ < cell_count) {
     auto& cell = current_layout_.cells[selected_cell_index_];
     for (int key = 0; key <= 7; ++key) {
       if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_0 + key), false)) {
@@ -2058,7 +2180,45 @@ bool ObjectTileEditorPanel::EnsureCompositeContext() {
   return true;
 }
 
+bool ObjectTileEditorPanel::CanSavePaint(const GraphicsEditContext& ctx) {
+  if (!graphics_save_owner_)
+    return true;
+  auto* owner = graphics_save_owner_();
+  if (!owner || !ctx.owner || owner->game_data != ctx.owner ||
+      !ActiveSheetStore(*owner))
+    return false;
+  const auto* room = GetActiveRoom();
+  if (!room || room->game_data() != owner->game_data)
+    return false;
+  const auto world = owner->game_data->RoomWindowWorld(room->id());
+  for (const auto& target : ctx.targets) {
+    if (!room->UsesDirectGraphicsSheet(target.sheet_id))
+      return false;
+    if (CanEditOosgWorldSheet(*owner, target.sheet_id) &&
+        !CheckGraphicsPlane(*owner, target.sheet_id, world, true).ok())
+      return false;
+  }
+  paint_gfx_state_.oosg_edit_world = world;
+  return true;
+}
+
 void ObjectTileEditorPanel::RefreshLoadedRoomsAfterSheetMutation() {
+  // Pixel history is local to this panel. Project Save reads the session's
+  // Graphics editor, including after a save followed by Undo or Redo.
+  if (graphics_save_owner_) {
+    auto* owner = graphics_save_owner_();
+    if (owner && owner->game_data == paint_gfx_state_.game_data) {
+      for (auto sheet : paint_gfx_state_.modified_sheets) {
+        if (const auto it = paint_gfx_state_.oosg_modified_worlds.find(sheet);
+            it != paint_gfx_state_.oosg_modified_worlds.end()) {
+          owner->oosg_modified_worlds[sheet].insert(it->second.begin(),
+                                                    it->second.end());
+        }
+        owner->MarkSheetModified(sheet);
+      }
+      paint_gfx_state_.ClearModifiedSheets();
+    }
+  }
   composite_dirty_ = true;
   preview_dirty_ = true;
   atlas_dirty_ = true;
@@ -2090,6 +2250,14 @@ void ObjectTileEditorPanel::HandleCompositeDragDrops(
       art_payload->DataSize == sizeof(gui::CatalogArtDragPayload)) {
     const auto drop =
         *static_cast<const gui::CatalogArtDragPayload*>(art_payload->Data);
+    if (!is_door_session_) {
+      if (!art_)
+        art_ = std::make_unique<ObjectArt>();
+      art_->Pick(drop);
+      edit_mode_ = EditMode::kPlanArt;
+      ImGui::EndDragDropTarget();
+      return;
+    }
     auto asset_or = ResolveCatalogArtPayload(drop);
     if (!asset_or.ok()) {
       SetActionStatus(ActionStatusTone::kError,
@@ -2264,6 +2432,12 @@ void ObjectTileEditorPanel::HandleTileGridSheetDrop() {
   }
   const int slot = tid / 64;
   const uint16_t dst_sheet = room->blocks()[static_cast<size_t>(slot)];
+  if (!EnsureCompositeContext() || !CanSavePaint(*composite_context_) ||
+      !PaintRestriction(*composite_context_).empty()) {
+    SetActionStatus(ActionStatusTone::kWarning,
+                    "Sheet copy unavailable. Use Pixels for a proposal.");
+    return;
+  }
   const uint16_t tile_idx = static_cast<uint16_t>(tid % 64);
   if (!store->HasSheet(dst_sheet) || dst_sheet == drop.sheet_id) {
     SetActionStatus(ActionStatusTone::kError,
@@ -2422,6 +2596,17 @@ void ObjectTileEditorPanel::DrawCompositePaletteStrip(
   if (active_target.writable_palette.has_value()) {
     pal_row = active_target.writable_palette->row;
     half_offset = active_target.writable_palette->half_offset;
+  } else if (!is_door_session_ && room) {
+    for (const auto& cell : ctx.pattern_cells) {
+      if (cell.target != target_idx)
+        continue;
+      if (auto* original = current_layout_.FindCell(cell.x, cell.y)) {
+        pal_row = original->tile_info.palette_;
+        half_offset =
+            room->BackgroundPaletteOffset(original->tile_info.id_ / 64);
+      }
+      break;
+    }
   }
 
   std::array<ImVec4, 16> row_colors{};
@@ -2858,14 +3043,30 @@ void ObjectTileEditorPanel::DrawCompositeCanvas(
   }
   dl->PopClipRect();
 
-  if (composite_paint_bmp_.is_active() &&
-      composite_paint_bmp_.texture() != nullptr) {
+  if (edit_mode_ == EditMode::kPlanArt && art_ && art_->fit && !art_->compare) {
+    const auto& fit = *art_->fit;
+    const auto& colors = art_->room_colors ? fit.mapped : fit.original;
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        if (!fit.indexed.indexed_pixels[y * w + x])
+          continue;
+        const auto& c = colors[y * w + x];
+        const ImVec2 p(origin.x + x * composite_zoom_,
+                       origin.y + y * composite_zoom_);
+        dl->AddRectFilled(
+            p, ImVec2(p.x + composite_zoom_, p.y + composite_zoom_),
+            IM_COL32(c[0], c[1], c[2],
+                     255));  // yaze-lint: allow-color (actual artwork RGB)
+      }
+  } else if (composite_paint_bmp_.is_active() &&
+             composite_paint_bmp_.texture() != nullptr) {
     dl->AddImage((ImTextureID)(intptr_t)composite_paint_bmp_.texture(), origin,
                  ImVec2(origin.x + canvas_w, origin.y + canvas_h), ImVec2(0, 0),
                  ImVec2(1, 1), IM_COL32_WHITE);
   } else if (composite_paint_bmp_.is_active()) {
     const auto& pixels = composite_paint_bmp_.vector();
-    const auto& pal = composite_paint_bmp_.palette();
+    auto* surface = composite_paint_bmp_.surface();
+    const auto* pal = surface ? platform::GetSurfacePalette(surface) : nullptr;
     for (int py = 0; py < h; ++py) {
       for (int px = 0; px < w; ++px) {
         const size_t i = static_cast<size_t>(py) * w + px;
@@ -2873,18 +3074,16 @@ void ObjectTileEditorPanel::DrawCompositeCanvas(
           continue;
         }
         const uint8_t pidx = pixels[i];
-        if (pidx == 0 || pidx >= pal.size()) {
+        if (!pal || pidx == 0 || pidx >= pal->ncolors) {
           continue;
         }
-        const auto c = pal[pidx].rgb();
+        const auto c = pal->colors[pidx];
         dl->AddRectFilled(
             ImVec2(origin.x + px * composite_zoom_,
                    origin.y + py * composite_zoom_),
             ImVec2(origin.x + (px + 1) * composite_zoom_,
                    origin.y + (py + 1) * composite_zoom_),
-            IM_COL32(static_cast<uint8_t>(c.x), static_cast<uint8_t>(c.y),
-                     static_cast<uint8_t>(c.z),
-                     255));  // yaze-lint: allow-color
+            IM_COL32(c.r, c.g, c.b, 255));  // yaze-lint: allow-color
       }
     }
   }
@@ -2892,6 +3091,17 @@ void ObjectTileEditorPanel::DrawCompositeCanvas(
   ImGui::InvisibleButton(
       "##CompositePaintHit", ImVec2(canvas_w, canvas_h),
       ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+  if (edit_mode_ == EditMode::kPlanArt) {
+    if (ImGui::BeginDragDropTarget()) {
+      const auto* drop =
+          ImGui::AcceptDragDropPayload(gui::kDragPayloadCatalogArt);
+      if (drop && drop->DataSize == sizeof(gui::CatalogArtDragPayload))
+        art_->Pick(*static_cast<const gui::CatalogArtDragPayload*>(drop->Data));
+      ImGui::EndDragDropTarget();
+    }
+    ImGui::EndChild();
+    return;
+  }
   HandleCompositeDragDrops(ctx);
   const bool hovered = ImGui::IsItemHovered();
 
@@ -3034,12 +3244,346 @@ void ObjectTileEditorPanel::DrawCompositeCanvas(
   ImGui::EndChild();
 }
 
-void ObjectTileEditorPanel::DrawCompositePixelPaint() {
-  if (!EnsureCompositeContext() || !composite_context_.has_value()) {
-    ImGui::TextDisabled(
-        "Composite pixel painting requires an open room and tile layout.");
+std::string ObjectTileEditorPanel::PaintRestriction(
+    const GraphicsEditContext& ctx) const {
+  const auto* project = ContentRegistry::Context::current_project();
+  const auto* room = GetActiveRoom();
+  if (!project)
+    return {};
+  auto policy = core::BuildGfxSheetWritePolicy(*project);
+  if (!policy.ok())
+    return "Project graphics are read-only.";
+  for (const auto& t : ctx.targets) {
+    bool protected_tile =
+        policy->reserved_sheets.contains(t.sheet_id) ||
+        (room &&
+         (stroke_active_ ? pre_stroke_room_overrides_.contains(t.sheet_id)
+                         : room->HasGraphicsSheetOverride(t.sheet_id)));
+    auto blocks = policy->reserved_blocks.find(t.sheet_id);
+    if (blocks != policy->reserved_blocks.end()) {
+      for (int block : blocks->second) {
+        const auto tiles = zelda3::GfxSheetBlockTiles(block);
+        protected_tile |=
+            std::find(tiles.begin(), tiles.end(), t.tile_index) != tiles.end();
+      }
+    }
+    if (protected_tile)
+      return absl::StrFormat("Project-controlled art on sheet $%02X.",
+                             t.sheet_id);
+  }
+  return {};
+}
+
+void ObjectTileEditorPanel::DrawPixelProposal(const GraphicsEditContext& ctx,
+                                              const std::string& reason) {
+  if (!art_)
+    art_ = std::make_unique<ObjectArt>();
+  auto& a = *art_;
+  const int w = ctx.pattern_width, h = ctx.pattern_height;
+  ImGui::TextWrapped(
+      "%s Paint a proposal here, then copy it for review. Project art stays "
+      "unchanged.",
+      reason.c_str());
+  if (w <= 0 || h <= 0 || w > 256 || h > 256 || !GetActiveRoom())
+    return;
+  std::string layout;
+  for (const auto& c : ctx.pattern_cells)
+    layout += absl::StrFormat("(%d,%d) %s%s%s\n", c.x, c.y,
+                              ctx.targets.at(c.target).label,
+                              c.hflip ? " H" : "", c.vflip ? " V" : "");
+  if (!a.HasProposal() && !a.drawing)
+    a.proposal.clear();
+  if (!a.proposal.empty() &&
+      (a.width != w || a.height != h ||
+       (!a.proposal_layout.empty() && a.proposal_layout != layout))) {
+    ImGui::TextWrapped(
+        "Return to the original layout or discard the proposal.");
+    if (ImGui::Button("Discard proposal"))
+      a.ClearProposal();
     return;
   }
+  a.proposal_layout = layout;
+  if (a.proposal.empty()) {
+    a.width = w;
+    a.height = h;
+    a.proposal.resize(w * h);
+    const auto& gfx = GetActiveRoom()->get_gfx_buffer();
+    const auto slots = GetActiveRoom()->blocks();
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        auto m = ResolveCompositePixel(ctx, x, y);
+        if (!m)
+          continue;
+        for (int slot = 0; slot < 8; ++slot)
+          if (slots[slot] == m->sheet_id) {
+            a.proposal[y * w + x] = gfx[slot * 4096 + m->sheet_offset] & 7;
+            break;
+          }
+      }
+  }
+  const auto& pal =
+      ctx.targets[std::min(active_paint_target_, ctx.targets.size() - 1)]
+          .palette;
+  if (pal.size() < 8)
+    return;
+  for (int i = 0; i < 8; ++i) {
+    ImGui::PushID(i);
+    if (i)
+      ImGui::SameLine();
+    if (i == 0) {
+      if (ImGui::Button("Erase"))
+        a.pen = 0;
+    } else if (ImGui::ColorButton(
+                   "##ink", gui::ConvertSnesColorToImVec4(pal[i]),
+                   ImGuiColorEditFlags_NoTooltip, ImVec2(22, 20)))
+      a.pen = i;
+    ImGui::PopID();
+  }
+  ImGui::SameLine();
+  ImGui::Text("Index %d", a.pen);
+  auto& io = ImGui::GetIO();
+  const bool accel =
+      (io.KeyCtrl || io.KeySuper) && !io.WantTextInput &&
+      ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+  if ((ImGui::Button("Undo") ||
+       (accel && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z))) &&
+      !a.past.empty()) {
+    a.future.push_back(std::move(a.proposal));
+    a.proposal = std::move(a.past.back());
+    a.past.pop_back();
+  }
+  ImGui::SameLine();
+  if ((ImGui::Button("Redo") ||
+       (accel && (ImGui::IsKeyPressed(ImGuiKey_Y) ||
+                  (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z))))) &&
+      !a.future.empty()) {
+    a.past.push_back(std::move(a.proposal));
+    a.proposal = std::move(a.future.back());
+    a.future.pop_back();
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Copy pixel request")) {
+    std::string note = absl::StrFormat(
+        "Proposed dungeon room $%03X object $%03X, %dx%d, 0 transparent. "
+        "Preserve unrelated tiles. Check shared and mirrored uses.\n",
+        current_room_id_, current_object_id_, w, h);
+    note += a.proposal_origin;
+    note += layout;
+    for (int i = 0; i < w * h; ++i) {
+      note += char('0' + a.proposal[i]);
+      if ((i + 1) % w == 0)
+        note += '\n';
+    }
+    ImGui::SetClipboardText(note.c_str());
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Discard proposal")) {
+    a.ClearProposal();
+    return;
+  }
+  const float zoom = std::clamp(
+      std::floor((ImGui::GetContentRegionAvail().x - 8) / w), 1.f, 12.f);
+  const auto o = ImGui::GetCursorScreenPos();
+  ImGui::InvisibleButton(
+      "##proposal", ImVec2(w * zoom, h * zoom),
+      ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+  if (ImGui::IsItemHovered()) {
+    int x = std::clamp(int((io.MousePos.x - o.x) / zoom), 0, w - 1),
+        y = std::clamp(int((io.MousePos.y - o.y) / zoom), 0, h - 1);
+    if (auto m = ResolveCompositePixel(ctx, x, y)) {
+      active_paint_target_ = m->target_index;
+      if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+        a.pen = a.proposal[y * w + x];
+      if (ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        if (!a.drawing) {
+          a.Checkpoint();
+          a.last_x = x;
+          a.last_y = y;
+        }
+        a.drawing = true;
+        const int dx = x - a.last_x, dy = y - a.last_y;
+        const int steps = std::max({1, std::abs(dx), std::abs(dy)});
+        for (int i = 1; i <= steps; ++i) {
+          const int u = a.last_x + std::lround(double(dx) * i / steps);
+          const int v = a.last_y + std::lround(double(dy) * i / steps);
+          if (ResolveCompositePixel(ctx, u, v))
+            a.proposal[v * w + u] = a.pen;
+        }
+        a.last_x = x;
+        a.last_y = y;
+      }
+    }
+  }
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+    a.drawing = false;
+  auto* dl = ImGui::GetWindowDrawList();
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const auto m = ResolveCompositePixel(ctx, x, y);
+      const auto v = a.proposal[y * w + x];
+      ImU32 col = ImGui::GetColorU32((x + y) % 2 ? ImGuiCol_FrameBg
+                                                 : ImGuiCol_WindowBg);
+      if (m && v && v < ctx.targets[m->target_index].palette.size())
+        col = ImGui::GetColorU32(gui::ConvertSnesColorToImVec4(
+            ctx.targets[m->target_index].palette[v]));
+      dl->AddRectFilled({o.x + x * zoom, o.y + y * zoom},
+                        {o.x + (x + 1) * zoom, o.y + (y + 1) * zoom}, col);
+    }
+}
+
+void ObjectTileEditorPanel::DrawObjectArt() {
+  if (!art_)
+    art_ = std::make_unique<ObjectArt>();
+  auto& draft = *art_;
+  if (!draft.browser.default_attempted) {
+    const auto* project = ContentRegistry::Context::current_project();
+    if (project && !project->art_catalog_file.empty()) {
+      draft.browser.project_art_catalog_path =
+          project->GetAbsolutePath(project->art_catalog_file);
+    }
+  }
+  const auto* room = GetActiveRoom();
+  if (!room || !EnsureCompositeContext()) {
+    ImGui::TextWrapped("Load this object's tiles to preview catalog art.");
+    return;
+  }
+  const auto& ctx = *composite_context_;
+  if (!ImGui::BeginTable("##ObjectArt", 2, ImGuiTableFlags_Resizable))
+    return;
+  ImGui::TableSetupColumn("Catalog", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+  ImGui::TableSetupColumn("Object", ImGuiTableColumnFlags_WidthStretch, 1.f);
+  ImGui::TableNextRow();
+  ImGui::TableNextColumn();
+  ImGui::BeginChild(
+      "##ArtSource",
+      ImVec2(0, std::max(260.f, ImGui::GetContentRegionAvail().y - 8)));
+  gui::CatalogArtDragPayload pick{};
+  DrawPlanningCatalog(draft.browser, &pick, CatalogDestination::kObject);
+  if (pick.width > 0)
+    draft.Pick(pick);
+  ImGui::EndChild();
+  ImGui::TableNextColumn();
+  ImGui::Text("Object   %d x %d px", ctx.pattern_width, ctx.pattern_height);
+  draft.fit.reset();
+  if (draft.image) {
+    const auto& p = draft.source;
+    auto fit = FitObjectArt(ctx, *draft.image, {p.x, p.y, p.width, p.height});
+    if (fit.ok())
+      draft.fit = std::move(*fit);
+    else
+      draft.error = std::string(fit.status().message());
+  }
+  if (draft.fit) {
+    ImGui::Checkbox("Room colors", &draft.room_colors);
+    ImGui::SameLine();
+    ImGui::Checkbox("Original object", &draft.compare);
+  } else {
+    ImGui::TextWrapped("Choose a catalog crop to preview it here.");
+  }
+  const float old_zoom = composite_zoom_;
+  composite_zoom_ =
+      std::clamp(std::floor((ImGui::GetContentRegionAvail().x - 24) /
+                            std::max(8, ctx.pattern_width)),
+                 1.f, 12.f);
+  DrawCompositeCanvas(ctx);
+  composite_zoom_ = old_zoom;
+  if (draft.image) {
+    const auto& p = draft.source;
+    ImGui::TextWrapped("%s  (%d x %d)", p.source_id, p.width, p.height);
+    if (ImGui::Button("Copy art request")) {
+      std::string note = absl::StrFormat(
+          "Dungeon room $%03X object $%03X. Catalog %s asset %s, crop (%d,%d) "
+          "%dx%d. "
+          "Fit centered in %dx%d. Keep tile behavior and unrelated sheet uses. "
+          "Check mirrored tiles and palette before applying.\n",
+          current_room_id_, current_object_id_, p.catalog_path, p.source_id,
+          p.x, p.y, p.width, p.height, ctx.pattern_width, ctx.pattern_height);
+      for (const auto& c : ctx.pattern_cells)
+        note += absl::StrFormat("(%d,%d) %s%s%s\n", c.x, c.y,
+                                ctx.targets.at(c.target).label,
+                                c.hflip ? " H" : "", c.vflip ? " V" : "");
+      ImGui::SetClipboardText(note.c_str());
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Discard preview")) {
+      draft.image.reset();
+      draft.fit.reset();
+      draft.error.clear();
+    }
+  }
+  if (draft.fit) {
+    const auto restriction = PaintRestriction(ctx);
+    if (!draft.fit->can_apply || !draft.fit->has_colors ||
+        room->rendered_palette().size() < 128) {
+      ImGui::TextWrapped(
+          "Palette or tiles unresolved. Copy the request for review.");
+    } else if (!restriction.empty()) {
+      ImGui::TextWrapped("%s Only a proposal can be made here.",
+                         restriction.c_str());
+      if (draft.HasProposal()) {
+        ImGui::TextWrapped(
+            "Discard the current pixel proposal before replacing it.");
+      } else if (ImGui::Button("Paint this in Pixels") &&
+                 draft.VerifySource()) {
+        draft.width = ctx.pattern_width;
+        draft.height = ctx.pattern_height;
+        draft.proposal = draft.fit->indexed.indexed_pixels;
+        const auto& p = draft.source;
+        draft.proposal_origin = absl::StrFormat(
+            "Catalog %s, source %s, crop (%d,%d) %dx%d.\n", p.catalog_path,
+            p.source_id, p.x, p.y, p.width, p.height);
+        edit_mode_ = EditMode::kCompositePixelPaint;
+      }
+    } else if (draft.fit->shared_conflict) {
+      ImGui::TextWrapped(
+          "This design needs different pixels on a reused or mirrored tile. "
+          "Copy the request to change the layout.");
+    } else if (current_layout_.HasModifications()) {
+      ImGui::TextWrapped(
+          "Apply the pending tile layout before changing pixels.");
+    } else if (!ActiveSheetStore(paint_gfx_state_) || !CanSavePaint(ctx)) {
+      ImGui::TextWrapped(
+          "Apply requires the original room sheet in the active graphics "
+          "session.");
+    } else if (draft.room_colors && !draft.compare) {
+      ImGui::TextWrapped(
+          "Uses existing room colors. Shared tiles change everywhere.");
+      if (ImGui::Button("Apply to shared pixels") && draft.VerifySource()) {
+        auto source = ctx;
+        source.resolve_live_source = [ctx](GraphicsEditContext& out) {
+          out = ctx;
+          return absl::OkStatus();
+        };
+        paint_gfx_state_.source_context = std::move(source);
+        ++paint_gfx_state_.source_context_revision;
+        auto plan = PlanCatalogObjectTransfer(
+            paint_gfx_state_, draft.fit->indexed,
+            {0, 0, ctx.pattern_width, ctx.pattern_height});
+        auto status = plan.status();
+        if (plan.ok())
+          status =
+              ApplyPixelIndexPlan(paint_gfx_state_, paint_undo_manager_, *plan);
+        paint_gfx_state_.source_context.reset();
+        if (status.ok()) {
+          RefreshLoadedRoomsAfterSheetMutation();
+          draft.image.reset();
+          draft.fit.reset();
+          draft.error.clear();
+          edit_mode_ = EditMode::kCompositePixelPaint;
+          SetActionStatus(ActionStatusTone::kSuccess,
+                          "Art applied. Undo restores the sheet.");
+        } else {
+          draft.error = std::string(status.message());
+        }
+      }
+    }
+  }
+  if (!draft.error.empty())
+    ImGui::TextWrapped("%s", draft.error.c_str());
+  ImGui::EndTable();
+}
+
+void ObjectTileEditorPanel::DrawCompositePixelPaint() {
   const GraphicsEditContext& ctx = *composite_context_;
 
   // Tool & zoom & Undo/Redo bar

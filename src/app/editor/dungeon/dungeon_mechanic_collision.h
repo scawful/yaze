@@ -8,6 +8,8 @@
 #include <vector>
 
 #include "absl/status/statusor.h"
+#include "app/editor/dungeon/authored_footprints.h"
+#include "app/editor/dungeon/footprint_save_context.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/room_collision.h"
 
@@ -27,6 +29,9 @@ class DungeonMechanicCollision {
     UseEditable();
   }
   void UseBuild(const project::YazeProject& project, const zelda3::Room& room);
+  void UseFootprints(const project::YazeProject& project,
+                     const zelda3::Room& room);
+  const AuthoredFootprints* Footprints(const zelda3::Room& room);
   void UseEditable() {
     build_.reset();
     build_warning_.clear();
@@ -48,7 +53,7 @@ class DungeonMechanicCollision {
       return nullptr;
     }
     if (build_) {
-      if (MatchesBuild(room))
+      if (MatchesBuild(room) && !build_->footprints)
         return &build_->maps;
       UseEditable();
       build_warning_ = "Room or Build changed. Check the Build again.";
@@ -86,6 +91,8 @@ class DungeonMechanicCollision {
     uint64_t revision = 0;
     uint64_t tile_revision = 0;
     std::string sha;
+    std::optional<AuthoredFootprints> footprints;
+    FootprintSaveContext save_context;
     zelda3::RoomCollisionMaps maps;
     struct Input {
       std::filesystem::path path;
@@ -94,7 +101,7 @@ class DungeonMechanicCollision {
     std::vector<Input> inputs;
   };
   absl::Status ReadBuild(const project::YazeProject& project,
-                         const zelda3::Room& room);
+                         const zelda3::Room& room, bool footprints = false);
   bool MatchesBuild(const zelda3::Room& room) const;
   std::optional<BoundMap> build_;
   std::string build_warning_;

@@ -22,9 +22,9 @@
 #include "app/editor/graphics/graphics_association_links.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
-#include "app/editor/graphics/surface_tile_users.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/palette_controls_panel.h"
+#include "app/editor/graphics/surface_tile_users.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/drag_drop.h"
@@ -603,7 +603,8 @@ enum class CatalogUse { kGraphics, kPlan };
 
 void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
                       CatalogUse use,
-                      gui::CatalogArtDragPayload* picked = nullptr) {
+                      gui::CatalogArtDragPayload* picked = nullptr,
+                      bool object = false) {
   const bool planning = use == CatalogUse::kPlan;
   if (!browser.asset_preview)
     return;
@@ -671,10 +672,11 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
   const auto& active_image = *browser.asset_preview;
 
   ImGui::TextWrapped(
-      planning ? (picked ? "Right-click or right-drag a Tile16 crop, then "
-                           "left-click map to stamp."
-                         : "Right-click or drag a crop.")
-               : "Drag an 8-pixel rectangle, or select the whole asset.");
+      object     ? "Right-drag a crop to preview it on the object."
+      : planning ? (picked ? "Right-click or right-drag a Tile16 crop, then "
+                             "left-click map to stamp."
+                           : "Right-click or drag a crop.")
+                 : "Drag an 8-pixel rectangle, or select the whole asset.");
   // Fit inside the bordered child. Draw and pick with the same number
   // of backing pixels per source pixel, independent of GUI font scale.
   const auto& style = ImGui::GetStyle();
@@ -875,15 +877,14 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
       }
     }
     if (browser.art_right_drag_x >= 0) {
-      const bool right_released = ImGui::IsMouseReleased(ImGuiMouseButton_Right);
-      if (ImGui::IsKeyPressed(ImGuiKey_Escape) ||
-          ImGui::GetIO().AppFocusLost) {
+      const bool right_released =
+          ImGui::IsMouseReleased(ImGuiMouseButton_Right);
+      if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::GetIO().AppFocusLost) {
         browser.art_right_drag_x = browser.art_right_drag_y = -1;
       } else if (ImGui::IsMouseDown(ImGuiMouseButton_Right) || right_released) {
         const auto [cx, cy] = tile16_cell_at(ImGui::GetMousePos());
-        const auto rectangle =
-            tile16_rect(browser.art_right_drag_x, browser.art_right_drag_y, cx,
-                        cy);
+        const auto rectangle = tile16_rect(browser.art_right_drag_x,
+                                           browser.art_right_drag_y, cx, cy);
         if (!SameRect(rectangle, browser.art_selection)) {
           browser.art_selection = rectangle;
           CancelCatalogArtPreview(browser);
@@ -984,8 +985,9 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
         selected.width, selected.height, active_image.bpp);
     if (can_drag) {
       const bool clicked = ImGui::Button(
-          picked ? absl::StrFormat("Brush %dx%d##CatalogCropDrag",
-                                   selected.width, selected.height)
+          picked ? absl::StrFormat("%s %dx%d##CatalogCropDrag",
+                                   object ? "Preview" : "Brush", selected.width,
+                                   selected.height)
                        .c_str()
                  : drag_label.c_str());
       if (picked && (picked_crop || picked_right_crop || clicked) &&
@@ -1006,7 +1008,9 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors,
       publish_crop();
       if (picked) {
         ImGui::SetItemTooltip(
-            "Stamp this crop with left-click, or drag it onto the map.");
+            object
+                ? "Preview this crop on the object."
+                : "Stamp this crop with left-click, or drag it onto the map.");
       } else
         HOVER_HINT(
             "Drag to the map with Plan Art on to sketch. Also accepts Pixel "
@@ -1505,7 +1509,8 @@ void DrawGardenStudy(const std::filesystem::path& catalog,
     return;
   if (planning)
     ImGui::SetNextItemOpen(true, ImGuiCond_Once);
-  const bool open = ImGui::TreeNode(planning ? "Castle Garden" : "Exterior reference");
+  const bool open =
+      ImGui::TreeNode(planning ? "Castle Garden" : "Exterior reference");
   gui::AutoRegisterLastItem("tree", "Exterior reference");
   if (!open)
     return;
@@ -1588,16 +1593,17 @@ void DrawGardenStudy(const std::filesystem::path& catalog,
   publish_study_drag();
   const bool study_hovered = ImGui::IsItemHovered();
   const bool picking = picked && identity_fits &&
-      (ImGui::IsItemActive() || ImGui::IsItemDeactivated()) &&
-      (ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
-       ImGui::IsMouseReleased(ImGuiMouseButton_Right));
+                       (ImGui::IsItemActive() || ImGui::IsItemDeactivated()) &&
+                       (ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
+                        ImGui::IsMouseReleased(ImGuiMouseButton_Right));
   const auto cell = [&](ImVec2 pos) {
-    return std::pair{std::clamp(int((pos.x - start.x) / z), 0, win.width - 1) / 16,
-                     std::clamp(int((pos.y - start.y) / z), 0, win.height - 1) / 16};
+    return std::pair{
+        std::clamp(int((pos.x - start.x) / z), 0, win.width - 1) / 16,
+        std::clamp(int((pos.y - start.y) / z), 0, win.height - 1) / 16};
   };
   const auto [cx, cy] = cell(ImGui::GetMousePos());
-  const auto [ax, ay] = cell(picking ? ImGui::GetIO().MouseClickedPos[1]
-                                    : ImGui::GetMousePos());
+  const auto [ax, ay] =
+      cell(picking ? ImGui::GetIO().MouseClickedPos[1] : ImGui::GetMousePos());
   const int left = std::min(ax, cx) * 16, top = std::min(ay, cy) * 16;
   const int right = std::min(win.width, (std::max(ax, cx) + 1) * 16);
   const int bottom = std::min(win.height, (std::max(ay, cy) + 1) * 16);
@@ -1624,19 +1630,18 @@ void DrawGardenStudy(const std::filesystem::path& catalog,
     if (picked && identity_fits && (study_hovered || picking)) {
       draw->AddRect(ImVec2(start.x + left * z, start.y + top * z),
                     ImVec2(start.x + right * z, start.y + bottom * z),
-                    ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f,
-                    2.0f);
+                    ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 2.0f);
     }
   }
-  bool arm_study =
-      picked && identity_fits && !ImGui::GetDragDropPayload() &&
-      study_clicked && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+  bool arm_study = picked && identity_fits && !ImGui::GetDragDropPayload() &&
+                   study_clicked &&
+                   ImGui::IsMouseReleased(ImGuiMouseButton_Left);
   if (picked) {
     if (identity_fits) {
-      const bool brush_clicked = ImGui::Button(
-          absl::StrFormat("Brush %dx%d##StudyWindowBrush", win.width,
-                          win.height)
-              .c_str());
+      const bool brush_clicked =
+          ImGui::Button(absl::StrFormat("Brush %dx%d##StudyWindowBrush",
+                                        win.width, win.height)
+                            .c_str());
       publish_study_drag();
       ImGui::SetItemTooltip(
           "Stamp this verified reference window with left-click, or drag it "
@@ -1656,16 +1661,17 @@ void DrawGardenStudy(const std::filesystem::path& catalog,
     picked->width = right - left;
     picked->height = bottom - top;
     if (picked->width != win.width || picked->height != win.height) {
-      const auto key = StudyCropId(id, picked->x, picked->y, picked->width,
-                                   picked->height);
+      const auto key =
+          StudyCropId(id, picked->x, picked->y, picked->width, picked->height);
       std::copy(key.begin(), key.end(), picked->source_id);
     }
   }
   ImGui::Text("(%d, %d) · %d x %d px", win.x, win.y, win.width, win.height);
-  ImGui::TextDisabled(
-      planning ? (picked ? "Right-click a tile or right-drag a rectangle. Brush selects all."
-                         : "Drag to Plan Art for a visual overlay")
-               : "Drag to Plan Art for a visual overlay");
+  ImGui::TextDisabled(planning
+                          ? (picked ? "Right-click a tile or right-drag a "
+                                      "rectangle. Brush selects all."
+                                    : "Drag to Plan Art for a visual overlay")
+                          : "Drag to Plan Art for a visual overlay");
   if (planning) {
     if (ImGui::CollapsingHeader("Reference details")) {
       ImGui::TextDisabled("Sheet: %d x %d px", image.width, image.height);
@@ -2721,9 +2727,9 @@ bool DrawAssetPicker(CatalogTileBrowserState& browser, bool planning = false) {
     const auto widest =
         absl::StrFormat("%zu / %zu", total_assets, total_assets);
     if (!planning && ImGui::GetItemRectMax().x + 2 * gap +
-                         ImGui::CalcTextSize(widest.c_str()).x +
-                         ImGui::GetFrameHeight() <=
-                     row_right)
+                             ImGui::CalcTextSize(widest.c_str()).x +
+                             ImGui::GetFrameHeight() <=
+                         row_right)
       ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("%s", count.c_str());
@@ -2908,9 +2914,17 @@ void DrawPlanningCatalog(CatalogTileBrowserState& browser) {
 
 void DrawPlanningCatalog(CatalogTileBrowserState& browser,
                          gui::CatalogArtDragPayload* picked) {
+  DrawPlanningCatalog(browser, picked, CatalogDestination::kMap);
+}
+
+void DrawPlanningCatalog(CatalogTileBrowserState& browser,
+                         gui::CatalogArtDragPayload* picked,
+                         CatalogDestination destination) {
+  const bool object = destination == CatalogDestination::kObject;
   if (picked)
     *picked = {};
-  gui::AutoWidgetScope widgets("Overworld/Art Catalog");
+  gui::AutoWidgetScope widgets(object ? "Dungeon/Object Art"
+                                      : "Overworld/Art Catalog");
   if (!browser.default_attempted) {
     browser.default_attempted = true;
     browser.show_thumbnails = true;
@@ -2971,7 +2985,7 @@ void DrawPlanningCatalog(CatalogTileBrowserState& browser,
                     ? Bgr555Color(image.palette[i])
                     : PackRgbaU32(level, level, level, 255);
   }
-  DrawLogicalAsset(browser, colors, CatalogUse::kPlan, picked);
+  DrawLogicalAsset(browser, colors, CatalogUse::kPlan, picked, object);
 }
 
 void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
@@ -3290,7 +3304,9 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     const auto& context = *destination.source_context;
     if (context.query_tile_users && destination.SourceTarget()) {
       ImGui::TextWrapped("%s", destination.SourceTarget()->label.c_str());
-      ImGui::TextWrapped("Preview shows the selected layer alone. Shared pixels also change in other views.");
+      ImGui::TextWrapped(
+          "Preview shows the selected layer alone. Shared pixels also change "
+          "in other views.");
       DrawSurfaceUsers(destination);
     }
     ImGui::TextWrapped("Selected object: %s", context.label.c_str());

@@ -841,7 +841,21 @@ absl::Status DungeonEditorV2::ValidateSaveScope(int only_room,
         unsupported.emplace_back(name);
     };
     add(pending.chests, "chests");
-    add(pending.blocks, "blocks");
+    if (pending.blocks && flags.kSaveBlocks) {
+      ASSIGN_OR_RETURN(auto ranges, zelda3::GetBlockSaveWriteRanges(
+                                        rom_, static_cast<int>(rooms_.size()),
+                                        [this](int id) {
+                                          return rooms_.GetIfMaterialized(id);
+                                        }));
+      if (dependencies_.project &&
+          dependencies_.project->hack_manifest.loaded()) {
+        RETURN_IF_ERROR(ValidateHackManifestSaveConflicts(
+            dependencies_.project->hack_manifest,
+            dependencies_.project->rom_metadata.write_policy, ranges,
+            "pushable block positions", "DungeonEditorV2",
+            dependencies_.toast_manager));
+      }
+    }
     add(water_fill, "water fill");
     add(game_data_ && game_data_->pit_damage_table.dirty(), "pit damage");
     add(std::any_of(entrances_.begin(), entrances_.end(),
@@ -1029,7 +1043,7 @@ absl::Status DungeonEditorV2::Save() {
     return absl::FailedPreconditionError("ROM not loaded");
   }
   if (object_tile_editor_panel_ != nullptr &&
-      object_tile_editor_panel_->HasUnappliedChanges()) {
+      object_tile_editor_panel_->HasPendingTileWrites()) {
     return absl::FailedPreconditionError(
         "Apply or explicitly discard Object Tile Editor changes before "
         "using Save or Apply Room");
@@ -1153,7 +1167,7 @@ absl::Status DungeonEditorV2::Save() {
     }
   }
 
-  if (!native && flags.kSaveBlocks) {
+  if (flags.kSaveBlocks) {
     auto status = zelda3::SaveAllBlocks(
         rom_, static_cast<int>(rooms_.size()),
         [this](int room_id) { return rooms_.GetIfMaterialized(room_id); });
@@ -1351,7 +1365,7 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
     return absl::FailedPreconditionError(kMinecartDraftSaveBlockMessage);
   }
   if (object_tile_editor_panel_ != nullptr &&
-      object_tile_editor_panel_->HasUnappliedChanges()) {
+      object_tile_editor_panel_->HasPendingTileWrites()) {
     return absl::FailedPreconditionError(
         "Apply or explicitly discard Object Tile Editor changes before "
         "using Save or Apply Room");
@@ -1364,7 +1378,7 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
     RETURN_IF_ERROR(ValidateSaveScope(room_id, room_data_only));
     const auto& flags = core::FeatureFlags::get().dungeon;
     // Native Lyra layouts repurpose the vanilla global tables (water fill,
-    // entrances, chests, pits, blocks). Their shared writers are off
+    // entrances, chests, pits). Their shared writers are off
     // here exactly as in Save(); room data, collision and pot items stay on.
     const bool native =
         rom::IsNativeSpecialOverworldLayout(rom_->InspectLyraLayout());
@@ -1438,7 +1452,7 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
       RETURN_IF_ERROR(zelda3::SaveAllPits(
           rom_, game_data_ ? &game_data_->pit_damage_table : nullptr));
     }
-    if (!native && flags.kSaveBlocks) {
+    if (flags.kSaveBlocks) {
       RETURN_IF_ERROR(zelda3::SaveAllBlocks(
           rom_, static_cast<int>(rooms_.size()),
           [this](int id) { return rooms_.GetIfMaterialized(id); }));

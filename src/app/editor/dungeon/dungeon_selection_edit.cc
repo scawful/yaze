@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <utility>
 
 #include "absl/strings/str_format.h"
@@ -13,6 +14,22 @@
 #include "zelda3/dungeon/object_layer_semantics.h"
 
 namespace yaze::editor {
+
+bool IsLiftablePotObject(const zelda3::RoomObject& object) {
+  if (!zelda3::UsesRoomObjectStream(object))
+    return false;
+  switch (object.id_) {
+    case 0x095:
+    case 0x0BC:
+    case 0xFAF:
+    case 0xFAB:
+    case 0xFB0:
+      return true;
+    default:
+      return false;
+  }
+}
+
 namespace {
 
 template <typename T>
@@ -215,6 +232,64 @@ std::vector<size_t> EntityIndices(const std::vector<SelectedEntity>& entities,
   return indices;
 }
 
+// Match RoomCollision::RecordObject. The reveal lookup ignores bit 15 but
+// distinguishes the lower layer. A row or column has one entry per 2x2 pot.
+absl::Status MovePotContents(const DungeonSelectionEditState& before,
+                             DungeonSelectionEditState& after, int dx, int dy) {
+  if (before.items.empty() ||
+      std::none_of(
+          before.selected_objects.begin(), before.selected_objects.end(),
+          [&](size_t i) { return IsLiftablePotObject(before.objects[i]); }))
+    return absl::OkStatus();
+  std::map<uint16_t, int> sources, destinations, stationary;
+  for (size_t i = 0; i < before.objects.size(); ++i) {
+    const auto& obj = before.objects[i];
+    if (!IsLiftablePotObject(obj))
+      continue;
+    const bool moving =
+        obj.x_ != after.objects[i].x_ || obj.y_ != after.objects[i].y_;
+    const int last =
+        (obj.id_ == 0x095 || obj.id_ == 0x0BC) ? (obj.size() & 15) : 0;
+    for (int j = 0; j <= last; ++j) {
+      const int x = obj.x_ * 8 + (obj.id_ == 0x0BC ? j * 16 : 0);
+      const int y = obj.y_ * 8 + (obj.id_ == 0x095 ? j * 16 : 0);
+      const int layer = obj.GetLayerValue() == 1 ? 0x2000 : 0;
+      const auto src = zelda3::EncodePotItemPosition(x, y, layer);
+      if (!moving) {
+        if (src)
+          ++stationary[*src];
+        continue;
+      }
+      const auto dst = zelda3::EncodePotItemPosition(x + dx, y + dy, layer);
+      if (!src || !dst || x + dx > 496 || y + dy > 496)
+        return absl::OutOfRangeError("Keep the whole pot inside the room");
+      ++sources[*src];
+      ++destinations[*dst];
+    }
+  }
+  std::map<uint16_t, int> counts;
+  for (const auto& item : before.items)
+    ++counts[item.position & 0x7FFF];
+  for (size_t i = 0; i < before.items.size(); ++i) {
+    const uint16_t src = before.items[i].position & 0x7FFF;
+    if (sources.count(src)) {
+      if (sources.at(src) != 1 || stationary.count(src) || counts.at(src) != 1)
+        return absl::FailedPreconditionError(
+            "Multiple pots or items share this position. Separate them first.");
+      // A mixed selection already translated this item once.
+      if (before.items[i].position == after.items[i].position)
+        RETURN_IF_ERROR(TranslateItem(after.items[i], dx, dy));
+    }
+    const uint16_t dst = after.items[i].position & 0x7FFF;
+    if (destinations.count(dst) &&
+        (!sources.count(src) || stationary.count(dst) ||
+         destinations.at(dst) != 1))
+      return absl::FailedPreconditionError(
+          "Another pot or item occupies the destination. Choose a clear tile.");
+  }
+  return absl::OkStatus();
+}
+
 }  // namespace
 
 DungeonSelectionEditState CaptureDungeonSelectionEditState(
@@ -367,6 +442,7 @@ absl::StatusOr<DungeonSelectionEditPlan> PlanDungeonSelectionEdit(
           RETURN_IF_ERROR(TranslateItem(after.items[entity.index], dx, dy));
         }
       }
+      RETURN_IF_ERROR(MovePotContents(plan.before, after, dx, dy));
       break;
     case DungeonSelectionEditKind::kDuplicate:
     case DungeonSelectionEditKind::kPaste: {

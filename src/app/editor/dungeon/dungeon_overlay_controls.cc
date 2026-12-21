@@ -131,6 +131,7 @@ void DrawDungeonOverlayControls(DungeonCanvasViewer& viewer) {
       SetDungeonOverlayControlEnabled(viewer, spec.id, enabled);
     gui::AutoRegisterLastItem("checkbox", spec.label);
   }
+  viewer.DrawBuildFootprintsControl();
   bool pots = viewer.ArePotItemsVisible();
   if (ImGui::Checkbox(tr("Pot items"), &pots))
     viewer.SetPotItemsVisible(pots);

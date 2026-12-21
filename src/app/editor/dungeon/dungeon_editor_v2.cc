@@ -565,6 +565,7 @@ void DungeonEditorV2::PrepareForSessionTeardown() {
     object_tile_editor_panel_->Close();
     object_tile_editor_panel_->SetStandardWritePreflightCallback({});
     object_tile_editor_panel_->SetTilesAppliedCallback({});
+    object_tile_editor_panel_->SetGraphicsSaveOwner({});
     object_tile_editor_panel_ = nullptr;
   }
   if (object_selector_panel_) {
@@ -1719,6 +1720,15 @@ absl::Status DungeonEditorV2::Load() {
       auto tile_editor_panel =
           std::make_unique<ObjectTileEditorPanel>(renderer_, rom_);
       tile_editor_panel->SetCurrentPaletteGroup(current_palette_group_);
+      tile_editor_panel->SetGraphicsSaveOwner([this]() -> GraphicsEditorState* {
+        auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
+        auto* editors = manager ? manager->GetCurrentEditorSet() : nullptr;
+        if (!editors || editors->session_id() != dependencies_.session_id)
+          return nullptr;
+        // Materialize the save owner without opening or switching workspaces.
+        auto* graphics = editors->GetGraphicsEditor();
+        return graphics ? &graphics->mutable_state() : nullptr;
+      });
       tile_editor_panel->SetStandardWritePreflightCallback(
           [this](const std::vector<std::pair<uint32_t, uint32_t>>& ranges) {
             if (ranges.empty() || dependencies_.project == nullptr ||
@@ -2223,12 +2233,21 @@ bool DungeonEditorV2::CycleObjectSelection(int direction) {
   const auto& objects = room->GetTileObjects();
   const size_t count = objects.size();
   const size_t current = selected.empty() ? 0 : selected.front();
-  const size_t next =
-      ((current < count ? current : 0) + (direction > 0 ? 1 : count - 1)) %
-      count;
-  interaction.SetSelectedObjects({next});
-  viewer->ScrollToTile(objects[next].x_, objects[next].y_);
-  return true;
+  if (!context->selection)
+    return false;
+  size_t next = current < count ? current : 0;
+  for (size_t scanned = 0; scanned < count; ++scanned) {
+    next = (next + (direction > 0 ? 1 : count - 1)) % count;
+    const auto& object = objects[next];
+    if (!context->IsObjectVisibleForSelection(object) ||
+        !context->selection->PassesLayerFilterForObject(object)) {
+      continue;
+    }
+    interaction.SetSelectedObjects({next});
+    viewer->ScrollToTile(object.x_, object.y_);
+    return true;
+  }
+  return false;
 }
 
 int DungeonEditorV2::LoadedRoomCount() const {

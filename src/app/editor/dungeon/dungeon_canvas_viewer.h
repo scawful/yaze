@@ -312,6 +312,7 @@ class DungeonCanvasViewer {
   }
   ~DungeonCanvasViewer();
 
+  void DrawBuildFootprintsControl();
   void DrawPlanArtMenuItem(int room_id);
   void DrawDungeonCanvas(int room_id);
   std::optional<int> DrawConnectedRoomMatrix(int center_room_id);
@@ -1496,6 +1497,8 @@ class DungeonCanvasViewer {
   int sprite_conflict_room_ = -1;
   std::unordered_map<size_t, std::string> sprite_conflicts_;
   DungeonMechanicCollision mechanic_collision_;
+  std::unique_ptr<DungeonMechanicCollision> build_footprints_;
+  int footprint_room_ = -1;
   d4_water::Preview d4_water_preview_;
   zelda3::SpritePreviewResourceCache sprite_preview_resources_;
   // Room graphics revisions are globally unique. Retain indexed pixels across

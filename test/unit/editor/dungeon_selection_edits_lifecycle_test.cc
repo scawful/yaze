@@ -14,6 +14,7 @@
 #include "app/gfx/resource/arena.h"
 #include "core/features.h"
 #include "core/project.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "gtest/gtest.h"
 #include "imgui/imgui.h"
 #include "rom/snes.h"
@@ -190,6 +191,18 @@ class DungeonSelectionEditsLifecycleTest
     ImGui::SetCurrentContext(previous_context_);
   }
 
+  void UseGrottoPots() {
+    // $4A, two vertical pairs with nonconsecutive contents records.
+    room_->SetTileObjects({zelda3::RoomObject(0x095, 27, 39, 1, 0),
+                           room_->GetTileObjects()[1],
+                           zelda3::RoomObject(0x095, 35, 39, 1, 0),
+                           zelda3::RoomObject(0x11C, 34, 48, 0, 0)});
+    room_->GetPotItems() = {
+        {0x14C6, 0x0C}, {0x14B6, 0x0A}, {0x13B6, 0x03}, {0x13C6, 0x0C}};
+    room_->ClearSaveDirtyState();
+    interaction().SetSelectedObjects({0});
+  }
+
   DungeonObjectInteraction& interaction() {
     return viewer_->object_interaction();
   }
@@ -331,6 +344,115 @@ class DungeonSelectionEditsLifecycleTest
 };
 
 TEST_P(DungeonSelectionEditsLifecycleTest,
+       GrottoPotDragInspectorUndoAndReopen) {
+  UseGrottoPots();
+  auto& handler = coordinator().tile_handler();
+  interaction().mode_manager().SetMode(InteractionMode::DraggingObjects);
+  handler.InitDrag(ImVec2(216, 312));
+  handler.HandleDrag(ImVec2(224, 312), ImVec2(8, 0));
+  handler.HandleDrag(ImVec2(232, 312), ImVec2(8, 0));
+  handler.HandleRelease();
+  interaction().mode_manager().SetMode(InteractionMode::Select);
+  ASSERT_EQ(room_->GetTileObjects()[0].x_, 29);
+  EXPECT_EQ(room_->GetPotItems()[1].position, 0x14BA);
+  EXPECT_EQ(room_->GetPotItems()[2].position, 0x13BA);
+  ASSERT_TRUE(handler.MoveObjects(0, {0}, 0, 2));
+  EXPECT_EQ(room_->GetPotItems()[1].position, 0x15BA);
+  EXPECT_EQ(room_->GetPotItems()[2].position, 0x14BA);
+  EXPECT_EQ(room_->GetPotItems()[0].position, 0x14C6);
+  EXPECT_EQ(room_->GetPotItems()[3].position, 0x13C6);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(room_->GetPotItems()[2].position, 0x13BA);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(room_->GetTileObjects()[0].x_, 27);
+  EXPECT_EQ(room_->GetPotItems()[2].position, 0x13B6);
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_TRUE(editor_->SaveRoom(0).ok());
+  auto saved = zelda3::LoadRoomHeaderFromRom(&rom_, 0);
+  saved.LoadObjects();
+  saved.LoadPotItems();
+  ASSERT_EQ(saved.GetPotItems().size(), 4u);
+  EXPECT_EQ(saved.GetPotItems()[1].position, 0x15BA);
+  EXPECT_EQ(saved.GetPotItems()[2].position, 0x14BA);
+  EXPECT_EQ(saved.GetPotItems()[2].item, 0x03);
+  EXPECT_EQ(saved.GetTileObjects().at(0).x_, 29);
+  EXPECT_EQ(saved.GetTileObjects().at(0).y_, 41);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       GrottoPotMixedMoveOncePreservesFlagsAndOtherLayer) {
+  UseGrottoPots();
+  room_->GetPotItems()[2].position |= 0x8000;
+  room_->GetPotItems().push_back({0x33B6, 0x09});
+  DungeonSelectionEditRequest move;
+  move.kind = DungeonSelectionEditKind::kMove;
+  move.objects = {0};
+  move.entities = {{EntityType::Item, 2}};
+  move.delta_x_pixels = 16;
+  ASSERT_TRUE(coordinator().CommitSelectionEdit(move).ok());
+  EXPECT_EQ(room_->GetPotItems()[1].position, 0x14BA);
+  EXPECT_EQ(room_->GetPotItems()[2].position, 0x93BA);
+  EXPECT_EQ(room_->GetPotItems()[4].position, 0x33B6);
+  EXPECT_EQ(UndoDepth(), 1u);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(room_->GetPotItems()[2].position, 0x93B6);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       GrottoPotHorizontalLowerLayerAndAmbiguousOwner) {
+  UseGrottoPots();
+  room_->GetTileObjects()[0] = zelda3::RoomObject(0xBC, 25, 39, 1, 1);
+  room_->GetPotItems().push_back({0x33B6, 0x09});
+  ASSERT_TRUE(coordinator().NudgeSelected(1, 0));
+  EXPECT_EQ(room_->GetPotItems()[4].GetTileX(),
+            room_->GetTileObjects()[0].x_ + 2);
+  EXPECT_EQ(room_->GetPotItems()[4].position & 0x2000, 0x2000);
+  EXPECT_EQ(room_->GetPotItems()[2].position, 0x13B6);
+  ASSERT_TRUE(editor_->Undo().ok());
+  room_->GetTileObjects().emplace_back(
+      0xFAF, 27, 39, zelda3::CanonicalRoomObjectSize(0xFAF, 0), 1);
+  const auto before = CaptureDungeonSelectionEditState(*room_);
+  EXPECT_FALSE(coordinator().NudgeSelected(1, 0));
+  ExpectRoomData(*room_, before);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       GrottoPotSingleAndDragBackRetainHistory) {
+  UseGrottoPots();
+  room_->GetTileObjects()[0] = zelda3::RoomObject(
+      0xFAF, 27, 39, zelda3::CanonicalRoomObjectSize(0xFAF, 0), 0);
+  auto& handler = coordinator().tile_handler();
+  ASSERT_TRUE(handler.MoveObjects(0, {0}, 2, 0)) << handler.mutation_status();
+  EXPECT_EQ(room_->GetPotItems()[2].position, 0x13BA);
+  EXPECT_EQ(room_->GetPotItems()[1].position, 0x14B6);
+  ASSERT_TRUE(editor_->Undo().ok());
+  room_->ClearSaveDirtyState();
+  const auto before = CaptureDungeonSelectionEditState(*room_);
+  handler.InitDrag(ImVec2(216, 312));
+  handler.HandleDrag(ImVec2(232, 312), ImVec2(16, 0));
+  handler.HandleDrag(ImVec2(216, 312), ImVec2(-16, 0));
+  handler.HandleRelease();
+  ExpectRoomData(*room_, before);
+  EXPECT_EQ(UndoDepth(), 0u);
+  EXPECT_EQ(RedoDepth(), 1u);
+  EXPECT_FALSE(room_->HasUnsavedChanges());
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       GrottoPotRejectsOccupiedDestinationAndKeepsOrdinaryMove) {
+  UseGrottoPots();
+  auto& handler = coordinator().tile_handler();
+  const auto before = CaptureDungeonSelectionEditState(*room_);
+  EXPECT_FALSE(handler.MoveObjects(0, {0}, 8, 0));
+  ExpectRoomData(*room_, before);
+  EXPECT_EQ(UndoDepth(), 0u);
+  EXPECT_TRUE(handler.MoveObjects(0, {3}, 2, 0));
+  EXPECT_EQ(room_->GetTileObjects()[3].x_, 36);
+  EXPECT_FALSE(room_->pot_items_dirty());
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
        DoorTrimUsesOneUndoReusesExistingAndSurvivesSaveReopen) {
   ASSERT_TRUE(room_->SaveObjects().ok());
   room_->MarkSpritesDirty();
@@ -424,6 +546,73 @@ TEST_P(DungeonSelectionEditsLifecycleTest,
   EXPECT_TRUE(room_->GetSprites().empty());
   EXPECT_TRUE(room_->GetDoors().empty());
   EXPECT_TRUE(room_->GetPotItems().empty());
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       DeleteAfterHidingSelectedLayerLeavesWholeSelectionIntact) {
+  interaction().SetSelectedObjects({0, 1});
+  const auto original = CaptureDungeonSelectionEditState(*room_);
+  const auto depth = UndoDepth();
+  viewer_->SetBG1Visible(0, false);
+  EXPECT_FALSE(interaction().HandleDeleteSelected().ok());
+  EXPECT_EQ(UndoDepth(), depth);
+  ExpectRoomData(*room_, original);
+  EXPECT_FALSE(room_->HasUnsavedChanges());
+  EXPECT_EQ(interaction().GetSelectedObjectIndices(),
+            (std::vector<size_t>{0, 1}));
+  viewer_->SetBG1Visible(0, true);
+  interaction().SetLayerFilter(ObjectSelection::kLayer1);
+  EXPECT_FALSE(interaction().HandleDeleteSelected().ok());
+  EXPECT_EQ(UndoDepth(), depth);
+  ExpectRoomData(*room_, original);
+  interaction().SetLayerFilter(ObjectSelection::kLayerAll);
+  ASSERT_TRUE(interaction().HandleDeleteSelected().ok());
+  EXPECT_TRUE(room_->GetTileObjects().empty());
+  ASSERT_TRUE(editor_->Undo().ok());
+  ExpectRoomData(*room_, original);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       KeyboardSelectAllDeletePreservesHiddenChest) {
+  const auto original = CaptureDungeonSelectionEditState(*room_);
+  interaction().SetObjectSelectionVisibilityPredicate(
+      [](int, const zelda3::RoomObject& obj) {
+        return obj.GetLayerValue() == 0;
+      });
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(800, 600);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+  io.AddKeyEvent(ImGuiMod_Ctrl, true);
+  io.AddKeyEvent(ImGuiKey_A, true);
+  ImGui::NewFrame();
+  interaction().HandleLayerKeyboardShortcuts();
+  ImGui::EndFrame();
+  EXPECT_EQ(interaction().GetSelectedObjectIndices(), (std::vector<size_t>{0}));
+  ASSERT_TRUE(interaction().HandleDeleteSelected().ok());
+  ASSERT_EQ(room_->GetTileObjects().size(), 1u);
+  EXPECT_EQ(room_->GetTileObjects().front().GetLayerValue(), 1);
+  EXPECT_FALSE(room_->chests_dirty());
+  ASSERT_TRUE(editor_->Undo().ok());
+  ExpectRoomData(*room_, original);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       BracketCycleIntersectsVisibilityAndLayerFilter) {
+  interaction().SetSelectedObjects({});
+  interaction().SetObjectSelectionVisibilityPredicate(
+      [](int, const zelda3::RoomObject& obj) {
+        return obj.GetLayerValue() == 0;
+      });
+  interaction().SetLayerFilter(ObjectSelection::kLayer2);
+  EXPECT_FALSE(editor_->CycleObjectSelection(1));
+  EXPECT_TRUE(interaction().GetSelectedObjectIndices().empty());
+  interaction().SetLayerFilter(ObjectSelection::kLayerAll);
+  ASSERT_TRUE(editor_->CycleObjectSelection(1));
+  EXPECT_EQ(interaction().GetSelectedObjectIndices(), (std::vector<size_t>{0}));
+  ASSERT_TRUE(editor_->CycleObjectSelection(-1));
+  EXPECT_EQ(interaction().GetSelectedObjectIndices(), (std::vector<size_t>{0}));
+  EXPECT_FALSE(room_->HasUnsavedChanges());
 }
 
 TEST_P(DungeonSelectionEditsLifecycleTest,
@@ -1042,6 +1231,80 @@ TEST_P(DungeonSelectionEditsLifecycleTest,
   });
   ExpectRoomData(editor_->rooms()[0], pending_room);
   EXPECT_EQ(editor_->rooms().GetIfMaterialized(2), nullptr);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest, NativeBlockMotionAndUndo) {
+  core::FeatureFlags::get().dungeon.kSaveBlocks = true;
+  test::native_overworld::NativeDirectoryFixture native;
+  auto& image = native.bytes;
+  for (size_t i = 0; i < rom_.vector().size(); ++i) {
+    if (rom_.vector()[i]) {
+      ASSERT_TRUE(image[i] == 0 || image[i] == rom_.vector()[i]);
+      image[i] = rom_.vector()[i];
+    }
+  }
+  const int pointers[] = {zelda3::kBlocksPointer1, zelda3::kBlocksPointer2,
+                          zelda3::kBlocksPointer3, zelda3::kBlocksPointer4};
+  constexpr int pc = 0x271DE;
+  for (int page = 0; page < 4; ++page) {
+    const int at = pointers[page];
+    image[at - 1] = 0xBF;
+    image[at + 3] = 0x9D;
+    const auto snes = PcToSnes(pc + page * 0x80);
+    for (int i = 0; i < 3; ++i)
+      image[at + i] = (snes >> (8 * i)) & 255;
+  }
+  // Interleave a foreign slot with a lower-drawn, upper-behavior block.
+  const uint8_t rows[] = {1, 0, 16, 4, 0, 0, 20, 0x36};
+  std::copy(std::begin(rows), std::end(rows), image.begin() + pc);
+  image[zelda3::kBlocksLength] = sizeof(rows);
+  image[zelda3::kBlocksLength + 1] = 0;
+  ASSERT_TRUE(rom_.LoadFromData(image).ok());
+  ASSERT_TRUE(rom::IsNativeSpecialOverworldLayout(rom_.InspectLyraLayout()));
+  editor_ = std::make_unique<DungeonEditorV2>(&rom_);
+  room_ = &editor_->rooms()[0];
+  *room_ = zelda3::LoadRoomFromRom(&rom_, 0);
+  room_->ClearSaveDirtyState();
+  viewer_ = DungeonSelectionEditsTestPeer::Viewer(*editor_, 0);
+  ASSERT_EQ(room_->GetTileObjects().size(), 1u);
+  interaction().SetSelectedObjects({0});
+  auto& handler = coordinator().tile_handler();
+  ASSERT_TRUE(handler.MoveObjects(0, {0}, 2, 0)) << handler.mutation_status();
+  ASSERT_TRUE(handler.MoveObjects(0, {0}, 0, 2)) << handler.mutation_status();
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(room_->GetTileObjects()[0].y_, 44);
+  ASSERT_TRUE(editor_->Redo().ok());
+  auto status = editor_->SaveRoom(0);
+  ASSERT_TRUE(status.ok()) << status;
+  image[pc + 6] = 24;
+  image[pc + 7] = 0x37;
+  EXPECT_EQ(rom_.vector(), image);
+  zelda3::Room saved(0, &rom_);
+  saved.LoadBlocks();
+  ASSERT_EQ(saved.GetTileObjects().size(), 1u);
+  const auto& block = saved.GetTileObjects().front();
+  EXPECT_EQ(block.block_load_order(), 1);
+  EXPECT_EQ(block.GetLayerValue(), 1);
+  EXPECT_EQ(block.block_behavior_layer(), 0);
+  EXPECT_EQ(block.x_, 12);
+  EXPECT_EQ(block.y_, 46);
+  EXPECT_FALSE(handler.MoveObjects(0, {0}, 51, 0));
+  EXPECT_EQ(room_->GetTileObjects()[0].x_, 12);
+  ASSERT_TRUE(handler.SetBlockBehaviorLayer(0, 0, 1));
+  ASSERT_TRUE(editor_->SaveRoom(0).ok());
+  image[pc + 7] = 0x77;
+  EXPECT_EQ(rom_.vector(), image);
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_TRUE(editor_->SaveRoom(0).ok());
+  image[pc + 7] = 0x37;
+  EXPECT_EQ(rom_.vector(), image);
+  ASSERT_TRUE(handler.UpdateObjectsLayer(0, {0}, 0));
+  ASSERT_TRUE(editor_->SaveRoom(0).ok());
+  image[pc + 7] = 0x17;
+  EXPECT_EQ(rom_.vector(), image);
+  EXPECT_FALSE(interaction().HandleDuplicateSelected().ok());
+  EXPECT_FALSE(interaction().HandleDeleteSelected().ok());
+  EXPECT_EQ(rom_.vector(), image);
 }
 
 TEST_P(DungeonSelectionEditsLifecycleTest,
