@@ -206,6 +206,8 @@ class DungeonEditorV2 : public Editor {
   void ZoomOut();
   void ResetZoom();
   void ZoomToFit();
+  void DrawTabletRoom();
+  void FinishTabletStroke() { FinalizePendingUndoActions(); }
   bool HasEditorMenu() const override { return true; }
   void DrawEditorMenu() override;
   void DrawFocusedRoomTab(int room_id,

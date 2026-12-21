@@ -690,14 +690,14 @@ absl::Status Controller::OnLoad() {
     auto* editor = editor_manager_.GetCurrentEditor();
     auto* rom = editor_manager_.GetCurrentRom();
     if (editor) {
-      snap.can_undo = editor->undo_manager().CanUndo();
-      snap.can_redo = editor->undo_manager().CanRedo();
+      snap.can_undo = editor->CanUndo();
+      snap.can_redo = editor->CanRedo();
       snap.editor_type =
           editor::kEditorNames[editor::EditorTypeIndex(editor->type())];
     }
     if (rom && rom->is_loaded()) {
       snap.can_save = true;
-      snap.is_dirty = rom->dirty();
+      snap.is_dirty = rom->dirty() || editor_manager_.CurrentSessionHasDrafts();
       snap.rom_title = rom->title();
     }
     platform::ios::PostEditorStateUpdate(snap);

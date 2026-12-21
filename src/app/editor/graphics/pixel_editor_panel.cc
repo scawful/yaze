@@ -5045,52 +5045,6 @@ void PixelEditorPanel::DrawSymmetryGuide(int sheet_w, int sheet_h) {
                              state_->symmetry_mode, bounds);
 }
 
-void PixelEditorPanel::SyncAnnotationTarget() {
-  const gfx::Bitmap& sheet = DisplaySheet();
-  const bool usable = sheet.is_active() && sheet.width() > 0 &&
-                      sheet.height() > 0 &&
-                      state_->current_sheet_id <= core::kAnnotationMaxSheetId;
-  annotation_tool_.Sync(
-      usable && project_provider_ ? project_provider_() : nullptr,
-      {core::AnnotationTargetKind::kSheet,
-       static_cast<int>(state_->current_sheet_id)},
-      usable ? sheet.width() : 0, usable ? sheet.height() : 0);
-}
-
-void PixelEditorPanel::DrawAnnotationControls() {
-  SyncAnnotationTarget();
-  const bool was_active = annotation_tool_.active();
-  annotation_tool_.DrawControls(/*interactive=*/!HasActiveStroke());
-  if (!was_active && annotation_tool_.active()) {
-    // Entering the tool ends the pixel gesture: its pointer now belongs to
-    // the annotation.
-    FinishGesture();
-  }
-}
-
-bool PixelEditorPanel::DrawAnnotationLayer(float canvas_width,
-                                           float canvas_height,
-                                           bool canvas_hovered) {
-  AnnotationCanvasFrame frame;
-  frame.draw_list = ActiveCanvas().draw_list();
-  // Clip to the visible canvas area, not the sheet: a label beside a mark at
-  // the sheet edge stays readable.
-  const ImVec2 window_pos = ImGui::GetWindowPos();
-  const ImVec2 window_size = ImGui::GetWindowSize();
-  frame.clip_min = window_pos;
-  frame.clip_max =
-      ImVec2(window_pos.x + window_size.x, window_pos.y + window_size.y);
-  frame.origin = ActiveCanvas().zero_point();
-  frame.pixels_per_unit = ActiveZoom();
-  frame.hovered = canvas_hovered;
-  frame.shortcut_focus =
-      canvas_hovered ||
-      ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-  (void)canvas_width;
-  (void)canvas_height;
-  return annotation_tool_.DrawCanvas(frame, /*interactive=*/true);
-}
-
 void PixelEditorPanel::DrawCanvas() {
   // Prune any open scratch tabs whose assets were deleted.
   if (scratch_view_) {
@@ -7649,6 +7603,62 @@ void PixelEditorPanel::DrawNewGraphicModal() {
     ImGui::CloseCurrentPopup();
   }
   ImGui::EndPopup();
+}
+
+std::string PixelEditorPanel::TabletSourceLabel() const {
+  if (const auto* asset = ActiveScratchAsset()) {
+    return absl::StrFormat("%s · %d bpp", asset->name, asset->bpp);
+  }
+  if (const auto* target = state_->SourceTarget()) {
+    return target->label + " · " + target->FormatBadge();
+  }
+  if (const auto* preview = state_->PreviewPalette(state_->current_sheet_id)) {
+    return absl::StrFormat(
+        "%s · Palette %d · Row %d · %s",
+        preview->label.empty() ? preview->group : preview->label,
+        preview->palette, preview->row,
+        preview->half_offset >= 8 ? "High" : "Low");
+  }
+  return "Loaded sheet colors";
+}
+
+void PixelEditorPanel::DrawTabletSurface() {
+  if (state_->active_scratch_asset_id && !IsEditingScratch()) {
+    ImGui::TextWrapped("This asset is no longer available. Choose a sheet.");
+    return;
+  }
+  auto& sheet = DisplaySheet();
+  if (!sheet.is_active() || sheet.width() <= 0 || sheet.height() <= 0) {
+    ImGui::TextWrapped("Choose a loaded sheet in the inspector.");
+    return;
+  }
+  if (pending_canvas_scroll_) {
+    ImGui::SetNextWindowScroll(*pending_canvas_scroll_);
+    pending_canvas_scroll_.reset();
+  }
+  // This canvas has its own pixel zoom. Consume touch wheel input here before
+  // Canvas::DrawBackground can apply the generic canvas scale a second time.
+  if (ImGui::BeginChild("##TabletPixels", ImVec2(0, 0), ImGuiChildFlags_None,
+                        ImGuiWindowFlags_HorizontalScrollbar |
+                            ImGuiWindowFlags_NoScrollWithMouse)) {
+    auto& io = ImGui::GetIO();
+    if (ImGui::IsWindowHovered() && !io.WantTextInput && !io.MouseDown[0] &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+      if (io.KeyCtrl && io.MouseWheel != 0.0f) {
+        ApplyCenteredZoom(ActiveZoom() * (1.0f + io.MouseWheel), io.MousePos,
+                          true);
+      } else if (!io.KeyCtrl) {
+        if (io.MouseWheelH != 0.0f)
+          ImGui::SetScrollX(ImGui::GetScrollX() - 10.0f * io.MouseWheelH);
+        if (io.MouseWheel != 0.0f)
+          ImGui::SetScrollY(ImGui::GetScrollY() - 10.0f * io.MouseWheel);
+      }
+      io.MouseWheel = io.MouseWheelH = 0.0f;
+    }
+    DrawActiveCanvasSurface(sheet);
+  }
+  ImGui::EndChild();
+  FinishReleasedGesture();
 }
 
 void PixelEditorPanel::DrawEmbeddedSurface() {

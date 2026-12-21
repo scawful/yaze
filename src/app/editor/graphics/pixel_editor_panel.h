@@ -243,6 +243,13 @@ class PixelEditorPanel : public WindowContent {
   }
   // Compact canvas + tools for EmbeddedTool hosts (no sheet tabs / source split).
   void DrawEmbeddedSurface();
+  void DrawTabletSurface();
+  gfx::SnesPalette TabletColors() const { return DisplayPalette(); }
+  bool CanPickTabletColor(int index) const {
+    return IsColorAllowed(index) &&
+           index < static_cast<int>(DisplayPalette().size());
+  }
+  std::string TabletSourceLabel() const;
 
   // Active target transforms (selection, floating paste, or active 8x8 tile).
   void TransformFlipHorizontal();

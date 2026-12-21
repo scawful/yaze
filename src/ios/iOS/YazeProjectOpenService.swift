@@ -1,11 +1,13 @@
 import Foundation
 
 enum YazeProjectOpenError: Error, LocalizedError {
+  case editor(String)
   case notFound
   case notBundle
 
   var errorDescription: String? {
     switch self {
+    case .editor(let reason): return reason
     case .notFound:
       return "The selected project could not be found."
     case .notBundle:
@@ -60,7 +62,8 @@ final class YazeProjectOpenService {
 
     // Start security-scope early: even `fileExists` can fail without it on iOS.
     // We'll switch/rebind the scope to the resolved bundle root once we have it.
-    YazeSecurityScopeManager.shared.beginAccess(to: url)
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
     do {
       guard fm.fileExists(atPath: url.path) else {
@@ -78,18 +81,11 @@ final class YazeProjectOpenService {
       try? fm.startDownloadingUbiquitousItem(at: bundleRoot.appendingPathComponent("rom"))
       try? fm.startDownloadingUbiquitousItem(at: bundleRoot.appendingPathComponent("manifest.json"))
 
-      // Keep access alive for the duration of the project session.
-      // Prefer the bundle root, but also include the originally picked URL in
-      // case the system granted a narrower security scope.
-      YazeSecurityScopeManager.shared.beginAccess(toAnyOf: [bundleRoot, url])
-
-      // Update settings first so any crash/restart can recover the opened bundle.
-      settingsStore.updateCurrentProjectPath(bundleRoot.path)
-      let romPath = bundleRoot.appendingPathComponent("rom").path
-      if fm.fileExists(atPath: romPath) {
-        settingsStore.updateCurrentRomPath(romPath)
+      let rootScope = bundleRoot.startAccessingSecurityScopedResource()
+      defer { if rootScope { bundleRoot.stopAccessingSecurityScopedResource() } }
+      guard NSFileVersion.unresolvedConflictVersionsOfItem(at: bundleRoot)?.isEmpty != false else {
+        throw YazeProjectOpenError.editor("Resolve the project conflict before opening it.")
       }
-
       // Finally, open via the shared C++ project loader.
       let openPath: String
       if bundleRoot.pathExtension.lowercased() == "yazeproj" {
@@ -97,12 +93,20 @@ final class YazeProjectOpenService {
       } else {
         openPath = bundleRoot.appendingPathComponent("project.yaze").path
       }
-      YazeIOSBridge.openProject(atPath: openPath)
+      if let reason = YazeIOSBridge.openProject(atPath: openPath) {
+        throw YazeProjectOpenError.editor(reason)
+      }
+      // Commit the new access scope and recent project only after native activation.
+      YazeSecurityScopeManager.shared.beginAccess(toAnyOf: [bundleRoot, url])
+      settingsStore.updateCurrentProjectPath(bundleRoot.path)
+      let romPath = bundleRoot.appendingPathComponent("rom").path
+      if fm.fileExists(atPath: romPath) {
+        settingsStore.updateCurrentRomPath(romPath)
+      }
 
       // Override the "Saved settings.json" status for clarity.
       settingsStore.statusMessage = "Opened \(bundleRoot.deletingPathExtension().lastPathComponent)"
     } catch {
-      YazeSecurityScopeManager.shared.endAccess()
       throw error
     }
   }

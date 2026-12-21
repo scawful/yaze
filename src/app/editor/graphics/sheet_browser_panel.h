@@ -191,6 +191,7 @@ class SheetBrowserPanel : public WindowContent {
   const std::optional<core::CustomGfxManifest>& custom_manifest() const {
     return custom_manifest_;
   }
+  std::string SheetLabel(uint16_t sheet) const;
   const core::SheetAssociations* sheet_associations() const;
   const core::PaletteCatalog* palette_catalog() const;
   // Opens a specific page of a manifest asset by ID, reloading the manifest
@@ -343,7 +344,6 @@ class SheetBrowserPanel : public WindowContent {
   bool action_status_is_error_ = false;
 
   // Project sheet labels.
-  std::string SheetLabel(uint16_t sheet) const;
   void DrawSheetLabelEditor(uint16_t sheet_id);
   LabelSetter label_setter_;
   LabelImporter label_importer_;

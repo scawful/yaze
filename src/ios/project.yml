@@ -65,6 +65,24 @@ targets:
       - path: main.mm
       - path: iOS/YazeIOSBridge.mm
       - path: iOS/YazeOverlayView.swift
+      - path: iOS/YazePencilWorkspace.swift
+      - path: iOS/YazePencilClient.swift
+      - path: iOS/TabletProjectLibrary.swift
+      - path: iOS/TabletRoomMechanics.swift
+      - path: iOS/TabletRoomSystems.swift
+      - path: iOS/TabletObjectStudio.swift
+      - path: iOS/TabletRoomBuilder.swift
+      - path: iOS/TabletSheetStudio.swift
+      - path: iOS/TabletPaletteStudio.swift
+      - path: iOS/TabletSpriteStudio.swift
+      - path: iOS/TabletRoomShapes.swift
+      - path: iOS/TabletKitStudio.swift
+      - path: iOS/TabletActorActions.swift
+      - path: iOS/TabletRouteStudio.swift
+      - path: iOS/TabletObjectVariants.swift
+      - path: iOS/TabletWorldTools.swift
+      - path: iOS/YazePencilCanvas.swift
+      - path: iOS/PencilTileWorkbench.swift
       - path: iOS/YazeSettingsStore.swift
       - path: iOS/RemoteBuildClient.swift
       - path: iOS/DesktopAPIClient.swift

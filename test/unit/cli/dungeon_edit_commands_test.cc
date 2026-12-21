@@ -2135,6 +2135,104 @@ TEST(DungeonNativeChestTest, PruneSucceedsWhenTailRowBelongsToTwoChestRoom) {
   EXPECT_TRUE(room2.GetChests()[1].size);
 }
 
+TEST(DungeonLegacyChestTest, PruneDryRunAndWritePreservesMultiChestOrder) {
+  // Mirror the tail-fill two-chest prune regression on a legacy (non-native)
+  // ROM so scratch preflight and legacy in-place SaveChestTableEdits both run.
+  std::vector<uint8_t> bytes(0x200000, 0x00);
+  PutLong(bytes, zelda3::kRoomObjectPointer, PcToSnes(kObjectPointerTablePc));
+  const std::vector<uint8_t> room0 = {kObjectHeaderByte0,
+                                      kObjectHeaderByte1,
+                                      0xFF,
+                                      0xFF,
+                                      0xFF,
+                                      0xFF,
+                                      0xFF,
+                                      0xFF};
+  const std::vector<uint8_t> empty = {0x00, 0x00, 0xFF, 0xFF, 0xFF,
+                                      0xFF, 0xF0, 0xFF, 0xFF, 0xFF};
+  std::copy(room0.begin(), room0.end(), bytes.begin() + kNativeSourceStreamPc);
+  std::copy(empty.begin(), empty.end(),
+            bytes.begin() + kNativeObjectDataPc + 0x10);
+  PutLong(bytes, kObjectPointerTablePc,
+          PcToSnes(kNativeSourceStreamPc) | 0x800000);
+  PutLong(bytes, zelda3::kDoorPointers,
+          PcToSnes(kNativeSourceStreamPc + room0.size() - 2) | 0x800000);
+  for (int room_id = 1; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    PutLong(bytes, kObjectPointerTablePc + room_id * 3,
+            PcToSnes(kNativeObjectDataPc + 0x10));
+    PutLong(bytes, zelda3::kDoorPointers + room_id * 3,
+            PcToSnes(kNativeObjectDataPc + 0x18));
+  }
+  const uint16_t pot_pointer = PcToSnes(kSyntheticPotTerminatorPc) & 0xFFFF;
+  for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    bytes[zelda3::kRoomItemsPointers + room_id * 2] = pot_pointer & 0xFF;
+    bytes[zelda3::kRoomItemsPointers + room_id * 2 + 1] = pot_pointer >> 8;
+  }
+  bytes[kSyntheticPotTerminatorPc] = 0xFF;
+  bytes[kSyntheticPotTerminatorPc + 1] = 0xFF;
+
+  const std::vector<std::pair<uint16_t, uint8_t>> rows = {
+      {0x0000, 0x11}, {0x0001, 0x22}, {0x0002, 0x41}, {0x8002, 0x42}};
+  PutLong(bytes, zelda3::kChestsDataPointer1, PcToSnes(kChestTableDataPc));
+  const int length =
+      static_cast<int>(rows.size()) * zelda3::kChestTableRecordSize;
+  bytes[zelda3::kChestsLengthPointer] = length & 0xFF;
+  bytes[zelda3::kChestsLengthPointer + 1] = (length >> 8) & 0xFF;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const int record = kChestTableDataPc + static_cast<int>(i) * 3;
+    bytes[record] = rows[i].first & 0xFF;
+    bytes[record + 1] = rows[i].first >> 8;
+    bytes[record + 2] = rows[i].second;
+  }
+
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  ASSERT_FALSE(handlers::IsNativeDungeonLayout(rom));
+  rom.set_filename(cleanup.rom_path.string());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_dirty(false);
+  const auto baseline = rom.vector();
+
+  handlers::DungeonPruneChestRowsCommandHandler handler;
+  std::string output;
+  const absl::Status dry =
+      handler.Run({"--room=0x00", "--format=json"}, &rom, &output);
+  ASSERT_TRUE(dry.ok()) << dry << output;
+  auto dry_json = nlohmann::json::parse(output).at("Prune Chest Rows");
+  EXPECT_EQ(dry_json.at("layout"), "legacy");
+  EXPECT_EQ(dry_json.at("preflight_status"), "passed");
+  EXPECT_EQ(dry_json.at("records_pruned"), 1);
+  EXPECT_EQ(rom.vector(), baseline);
+
+  output.clear();
+  const absl::Status written =
+      handler.Run({"--room=0x00", "--write", "--format=json"}, &rom, &output);
+  ASSERT_TRUE(written.ok()) << written << output;
+  auto write_json = nlohmann::json::parse(output).at("Prune Chest Rows");
+  EXPECT_EQ(write_json.at("layout"), "legacy");
+  EXPECT_EQ(write_json.at("preflight_status"), "passed");
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+  const auto& after = reopened.vector();
+  EXPECT_EQ(after[zelda3::kChestsLengthPointer], 9);
+  EXPECT_EQ(after[zelda3::kChestsLengthPointer + 1], 0);
+  EXPECT_EQ(after[kChestTableDataPc + 3], 0x01);
+  EXPECT_EQ(after[kChestTableDataPc + 4], 0x00);
+  EXPECT_EQ(after[kChestTableDataPc + 5], 0x22);
+  EXPECT_EQ(zelda3::LoadRoomFromRom(&reopened, 0).GetChests().size(), 0u);
+  const auto room1 = zelda3::LoadRoomFromRom(&reopened, 1);
+  ASSERT_EQ(room1.GetChests().size(), 1u);
+  EXPECT_EQ(room1.GetChests()[0].id, 0x22);
+  const auto room2 = zelda3::LoadRoomFromRom(&reopened, 2);
+  ASSERT_EQ(room2.GetChests().size(), 2u);
+  EXPECT_EQ(room2.GetChests()[0].id, 0x41);
+  EXPECT_FALSE(room2.GetChests()[0].size);
+  EXPECT_EQ(room2.GetChests()[1].id, 0x42);
+  EXPECT_TRUE(room2.GetChests()[1].size);
+}
+
 TEST(DungeonNativeChestTest, RemoveChestObjectDropsOnlyItsRecord) {
   const zelda3::RoomObject chest_a(0xF99, 4, 4, 0, 0);
   const zelda3::RoomObject chest_b(0xF99, 10, 4, 0, 0);

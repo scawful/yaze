@@ -677,6 +677,20 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   }
   void MarkCurrentProjectDirty();
   bool IsCurrentProjectDirty() const;
+  bool CurrentSessionHasDrafts() const {
+    return GetCurrentRom() &&
+           SessionHasPendingUnsavedWork(GetCurrentSessionIndex());
+  }
+  // Focus changes presentation only. The live session retains its models,
+  // layout, viewer cache and undo managers, including during rotation.
+  bool TabletCanvasActive() const {
+    return tablet_canvas_owner_ && current_editor_ == tablet_canvas_owner_ &&
+           GetCurrentSessionId() == tablet_canvas_session_;
+  }
+  void SetTabletCanvas(bool enabled) {
+    tablet_canvas_owner_ = enabled ? current_editor_ : nullptr;
+    tablet_canvas_session_ = GetCurrentSessionId();
+  }
   // Rebuilds the process-wide label provider from the current project; call
   // after mutating current_project_.resource_labels in place.
   void RefreshResourceLabelProvider();
@@ -726,6 +740,8 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   bool CanApplyQueuedProposal(const core::ProposalQueueEntry& entry);
   absl::Status ApplyQueuedProposal(const core::ProposalQueueEntry& entry);
   void PollProposalInbox();
+  Editor* tablet_canvas_owner_ = nullptr;
+  size_t tablet_canvas_session_ = 0;
   enum class ProjectViewPlacement { kDocked, kDetached };
   struct ProjectView {
     std::string kind;

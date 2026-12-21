@@ -29,6 +29,7 @@
 
 #if !TARGET_OS_OSX
 #import "yaze-Swift.h"
+#import "iOS/YazeIOSBridge.h"
 #endif
 
 #include <string>
@@ -63,6 +64,21 @@ yaze::ios::IOSHost g_ios_host;
 // AppViewController
 // ----------------------------------------------------------------------------
 
+#if !TARGET_OS_OSX
+// SwiftUI's clear hosting view is otherwise eligible for every canvas hit.
+// Sheets and popovers have their own presentation surfaces.
+@interface YazeOverlayContainer : UIView
+@end
+@implementation YazeOverlayContainer
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+  const CGFloat top = yaze::platform::ios::GetOverlayTopInset();
+  if ([YazeIOSBridge tabletCanvasActive] && top > 0 && point.y >= top &&
+      ![[YazeIOSBridge currentEditorType] isEqualToString:@"Palette"]) return NO;
+  return [super pointInside:point withEvent:event];
+}
+@end
+#endif
+
 @interface AppViewController ()
 @property(nonatomic, strong) UIViewController *overlayController;
 - (void)queueOpenURL:(NSURL *)url;
@@ -72,6 +88,12 @@ yaze::ios::IOSHost g_ios_host;
   yaze::AppConfig app_config_;
   bool host_initialized_;
   UITouch *primary_touch_;
+#if !TARGET_OS_OSX
+  UIPanGestureRecognizer *canvasPan_;
+  UITapGestureRecognizer *canvasTap_;
+  CGSize canvasBounds_;
+  BOOL suppressFingerTap_;
+#endif
   NSURL *pending_open_url_;
   NSURL *security_scoped_url_;
   BOOL security_scope_granted_;
@@ -173,6 +195,21 @@ yaze::ios::IOSHost g_ios_host;
     _twoFingerPanRecognizer.allowedTouchTypes = directTouches;
   }
 
+  canvasPan_ = [[UIPanGestureRecognizer alloc] initWithTarget:self
+      action:@selector(HandleTwoFingerPan:)];
+  canvasPan_.maximumNumberOfTouches = 1;
+  canvasPan_.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
+  canvasPan_.delegate = self;
+  [self.view addGestureRecognizer:canvasPan_];
+  canvasTap_ = [[UITapGestureRecognizer alloc] initWithTarget:self
+      action:@selector(handleCanvasTap:)];
+  canvasTap_.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
+  canvasTap_.delegate = self;
+  [canvasTap_ requireGestureRecognizerToFail:canvasPan_];
+  [canvasTap_ requireGestureRecognizerToFail:_pinchRecognizer];
+  [canvasTap_ requireGestureRecognizerToFail:_twoFingerPanRecognizer];
+  [self.view addGestureRecognizer:canvasTap_];
+
   // Three-finger swipe left → Undo (iOS 13+ convention)
   UISwipeGestureRecognizer *threeFingerSwipeLeft =
       [[UISwipeGestureRecognizer alloc] initWithTarget:self
@@ -218,6 +255,12 @@ yaze::ios::IOSHost g_ios_host;
   [super viewDidLoad];
 
   self.view.multipleTouchEnabled = YES;
+  [[NSNotificationCenter defaultCenter] addObserver:self
+      selector:@selector(interruptCanvasGesture:)
+      name:UIApplicationWillResignActiveNotification object:nil];
+  [[NSNotificationCenter defaultCenter] addObserver:self
+      selector:@selector(releaseTabletPointer:)
+      name:@"YazeReleaseTabletPointer" object:nil];
 
   self.mtkView.device = self.device;
   self.mtkView.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -492,16 +535,10 @@ yaze::ios::IOSHost g_ios_host;
                               image:[UIImage systemImageNamed:@"doc.on.doc"]
                              action:@selector(handleOpenFilesCommand:)
                        propertyList:nil];
-    UICommand *hideOverlay =
-        [UICommand commandWithTitle:@"Hide Top Bar"
-                              image:[UIImage systemImageNamed:@"chevron.up"]
-                             action:@selector(handleHideOverlayCommand:)
-                       propertyList:nil];
-
     UIMenu *yazeMenu = [UIMenu menuWithTitle:@"Yaze"
                                        image:[UIImage systemImageNamed:@"line.3.horizontal"]
                                   identifier:@"org.halext.yaze.menu"
-                                     options:UIMenuOptionsDisplayInline
+                                     options:0
                                     children:@[
                                       menu,
                                       openRom,
@@ -513,8 +550,7 @@ yaze::ios::IOSHost g_ios_host;
                                       settings,
                                       aiHosts,
                                       remoteBuild,
-                                      files,
-                                      hideOverlay
+                                      files
                                     ]];
 
     [builder insertChildMenu:yazeMenu atStartOfMenuForIdentifier:UIMenuFile];
@@ -553,8 +589,24 @@ yaze::ios::IOSHost g_ios_host;
   }
 }
 
+- (void)releaseTabletPointer:(NSNotification *)notification {
+  if (![YazeIOSBridge tabletCanvasActive] || !ImGui::GetCurrentContext()) return;
+  suppressFingerTap_ = YES;
+  primary_touch_ = nil;
+  ImGui::GetIO().AddMouseButtonEvent(0, false);
+  ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+}
+
+- (void)interruptCanvasGesture:(NSNotification *)notification {
+  [YazeIOSBridge finishTabletGesture];
+}
+
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
+  if (!CGSizeEqualToSize(canvasBounds_, self.view.bounds.size)) {
+    canvasBounds_ = self.view.bounds.size;
+    [self interruptCanvasGesture:nil];
+  }
   if (self.overlayController) {
     self.overlayController.view.frame = self.view.bounds;
   }
@@ -579,7 +631,11 @@ yaze::ios::IOSHost g_ios_host;
   overlay.view.autoresizingMask =
       UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   [self addChildViewController:overlay];
-  [self.view addSubview:overlay.view];
+  YazeOverlayContainer *container =
+      [[YazeOverlayContainer alloc] initWithFrame:self.view.bounds];
+  container.autoresizingMask = overlay.view.autoresizingMask;
+  [self.view addSubview:container];
+  [container addSubview:overlay.view];
   [overlay didMoveToParentViewController:self];
   self.overlayController = overlay;
 }
@@ -790,11 +846,8 @@ yaze::ios::IOSHost g_ios_host;
 
 #if !TARGET_OS_OSX
 
-// This touch mapping is super cheesy/hacky. We treat any touch on the screen
-// as if it were a depressed left mouse button, and we don't bother handling
-// multitouch correctly at all. This causes the "cursor" to behave very erratically
-// when there are multiple active touches. But for demo purposes, single-touch
-// interaction actually works surprisingly well.
+// The full workspace retains direct ImGui touch. In canvas focus only
+// Pencil sends a drag. UIKit resolves finger taps against pan and pinch.
 - (void)UpdateIOWithTouchEvent:(UIEvent *)event {
   ImGuiIO &io = ImGui::GetIO();
 
@@ -809,6 +862,20 @@ yaze::ios::IOSHost g_ios_host;
         touch.phase != UITouchPhaseCancelled) {
       active_touch = touch;
       break;
+    }
+  }
+
+  if ([YazeIOSBridge tabletCanvasActive]) {
+    if ([[YazeIOSBridge currentEditorType] isEqualToString:@"Palette"]) return;
+    // A finger is not a mouse-down. Tap commits only after pan and pinch
+    // fail. A second finger, palm or interrupted stroke never starts a mark.
+    if (active_touch) {
+      suppressFingerTap_ = YES;
+      if (active_touch != primary_touch_ && active_touch.phase != UITouchPhaseBegan)
+        return;  // Do not resume a cancelled stroke after a resize.
+    } else if (!primary_was_stylus) {
+      if (event.allTouches.count != 1) suppressFingerTap_ = YES;
+      return;
     }
   }
 
@@ -909,13 +976,46 @@ yaze::ios::IOSHost g_ios_host;
   io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
   // Cast to UIGestureRecognizer to UIGestureRecognizer to get locationInView
   UIGestureRecognizer *gestureRecognizer = (UIGestureRecognizer *)gesture;
-  if (gesture.zOffset < 0.50) {
+  if (gesture.zOffset < 0.50 && !primary_touch_) {
     io.AddMousePosEvent([gestureRecognizer locationInView:self.view].x,
                         [gestureRecognizer locationInView:self.view].y);
   }
 }
 
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer
+       shouldReceiveTouch:(UITouch *)touch {
+  if (![YazeIOSBridge tabletCanvasActive])
+    return recognizer != canvasPan_ && recognizer != canvasTap_;
+  if ([touch.view isDescendantOfView:self.overlayController.view] ||
+      primary_touch_.type == UITouchTypeStylus || recognizer == _longPressRecognizer ||
+      [recognizer isKindOfClass:[UISwipeGestureRecognizer class]] ||
+      [recognizer isKindOfClass:[UIScreenEdgePanGestureRecognizer class]]) return NO;
+  if (recognizer == canvasTap_) {
+    if (![YazeIOSBridge fingerTapEditing]) return NO;
+    suppressFingerTap_ = NO;
+  }
+  return YES;
+}
+
+- (void)handleCanvasTap:(UITapGestureRecognizer *)gesture {
+  if (![YazeIOSBridge tabletCanvasActive] || ![YazeIOSBridge fingerTapEditing] ||
+      suppressFingerTap_ || primary_touch_) return;
+  CGPoint location = [gesture locationInView:self.view];
+  auto& io = ImGui::GetIO();
+  io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+  io.AddMousePosEvent(location.x, location.y);
+  io.AddMouseButtonEvent(0, true);
+  io.AddMouseButtonEvent(0, false);
+}
+
 - (void)HandlePinch:(UIPinchGestureRecognizer *)gesture {
+  if ([YazeIOSBridge tabletCanvasActive]) {
+    suppressFingerTap_ = YES;
+    if (primary_touch_) {
+      ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+      return;
+    }
+  }
   ImGuiIO &io = ImGui::GetIO();
   io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
 
@@ -947,9 +1047,22 @@ yaze::ios::IOSHost g_ios_host;
 }
 
 - (void)HandleTwoFingerPan:(UIPanGestureRecognizer *)gesture {
+  if (gesture == canvasPan_ && ![YazeIOSBridge tabletCanvasActive]) return;
+  if ([YazeIOSBridge tabletCanvasActive]) {
+    suppressFingerTap_ = YES;
+    if (primary_touch_ || _pinchRecognizer.state == UIGestureRecognizerStateBegan ||
+        _pinchRecognizer.state == UIGestureRecognizerStateChanged) {
+      [gesture setTranslation:CGPointZero inView:self.view];
+      return;
+    }
+  }
   ImGuiIO &io = ImGui::GetIO();
   io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
 
+  if ([YazeIOSBridge tabletCanvasActive]) {
+    CGPoint point = [gesture locationInView:self.view];
+    io.AddMousePosEvent(point.x, point.y);
+  }
   CGPoint translation = [gesture translationInView:self.view];
   // Send as mouse wheel events so Canvas pan responds
   // Scale down to get reasonable scroll speed

@@ -5,6 +5,12 @@ import UniformTypeIdentifiers
 struct ProjectBrowserView: View {
   @ObservedObject var documentManager: YazeDocumentManager
   @ObservedObject var settingsStore: YazeSettingsStore
+  @ObservedObject var desktopClient: DesktopAPIClient
+  @StateObject private var remote = YazePencilClient()
+  @State private var macProject: YazePencilProject?
+  @State private var showWorldEditor = false
+  @State private var showRemote = false
+  @State private var macRefresh = 0
   @State private var showCreateSheet = false
   @State private var newProjectName = ""
   @State private var showLegacyMigration = false
@@ -12,6 +18,41 @@ struct ProjectBrowserView: View {
 
   var body: some View {
     List {
+      if UIDevice.current.userInterfaceIdiom == .pad {
+        if TabletWorldPage.installed {
+          Section("On this iPad") {
+            Button { showWorldEditor = true } label: {
+              Label("Oracle of Secrets · Overworld", systemImage: "map").frame(minHeight: 44)
+            }
+          }
+        }
+        Section("On your Mac") {
+          Button { showRemote = true } label: {
+            HStack(spacing: 12) {
+              Image(systemName: "desktopcomputer").font(.title2)
+              VStack(alignment: .leading, spacing: 4) {
+                Text(macProject?.project ?? "Mac Remote").font(.headline)
+                if let project = macProject {
+                  Text(project.editor + (project.unsaved ? " · Unsaved changes" : " · No pending changes"))
+                    .font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                  Text("Connect to Yaze and work on the open project")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                }
+              }
+              Spacer()
+              if macProject?.live == true { Label("Live", systemImage:"applepencil").foregroundStyle(.teal) }
+              Image(systemName: "chevron.right").foregroundStyle(.secondary)
+            }.frame(minHeight:44)
+          }
+        }
+        .task(id: macRefresh) {
+          guard !showRemote else { return }
+          macProject = nil
+          let result = try? await remote.projectStatus()
+          if !Task.isCancelled { macProject = result }
+        }
+      }
       Section {
         HStack {
           Image(systemName: documentManager.isICloudAvailable
@@ -79,6 +120,12 @@ struct ProjectBrowserView: View {
       }
     }
     .navigationTitle("Projects")
+    .fullScreenCover(isPresented: $showWorldEditor) {
+      TabletWorldEditor()
+    }
+    .fullScreenCover(isPresented: $showRemote, onDismiss: { macRefresh += 1 }) {
+      YazePencilWorkspace(desktopClient: desktopClient, settingsStore: settingsStore)
+    }
     .toolbar {
       ToolbarItem(placement: .primaryAction) {
         Button {
@@ -90,6 +137,7 @@ struct ProjectBrowserView: View {
       ToolbarItem(placement: .topBarLeading) {
         Button {
           documentManager.startMonitoring()
+          macRefresh += 1
         } label: {
           Image(systemName: "arrow.clockwise")
         }

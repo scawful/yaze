@@ -87,6 +87,7 @@ set(
   app/editor/dungeon/ui/reporting/dungeon_issue_report_storage.cc
   app/editor/dungeon/ui/window/dungeon_placed_pattern.cc
   app/editor/dungeon/ui/window/placed_pattern_save.cc
+  app/editor/dungeon/ui/window/dungeon_wall_kit_studio_audit.cc
   app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.cc
   app/editor/dungeon/ui/window/minecart_track_editor_panel.cc
   app/editor/dungeon/ui/window/object_tile_editor_panel.cc
@@ -118,12 +119,14 @@ set(
   app/editor/graphics/gfx_group_editor.cc
   app/editor/graphics/gfx_group_editor_main.cc
   app/editor/graphics/graphics_editor.cc
+  app/editor/graphics/graphics_slot_palette_selection.cc
   app/editor/graphics/ui/scratch/graphics_scratch_view.cc
   app/editor/graphics/graphics_scratch_storage.cc
   app/editor/overworld/shape_presets.cc
   app/editor/graphics/link_sprite_panel.cc
   app/editor/graphics/palette_controls_panel.cc
   app/editor/graphics/paletteset_editor_panel.cc
+  app/editor/graphics/pixel_editor_annotations.cc
   app/editor/graphics/pixel_editor_panel.cc
   app/editor/graphics/pixel_editor_donor.cc
   app/editor/graphics/pixel_editor_ux_helpers.cc
@@ -236,6 +239,7 @@ set(
   app/editor/overworld/overworld_editor.cc
   app/editor/overworld/catalog_drop_editor.cc
   app/editor/overworld/catalog_drop_session.cc
+  app/editor/overworld/overworld_editor_context.cc
   app/editor/overworld/live_proposal_editor.cc
   app/editor/overworld/project_graphics_source.cc
   app/editor/overworld/project_graphics_source_ui.cc
@@ -274,6 +278,7 @@ set(
   app/editor/overworld/ui/debug/usage_statistics_card.cc
   app/editor/overworld/ui/navigation/overworld_sidebar.cc
   app/editor/overworld/ui/navigation/overworld_toolbar.cc
+  app/editor/overworld/ui/tiles/scratch_page_summary.cc
   app/editor/overworld/ui/tiles/scratch_space.cc
   app/editor/overworld/ui/tiles/shape_presets_view.cc
   app/editor/overworld/ui/tiles/tile16_editor_view.cc
