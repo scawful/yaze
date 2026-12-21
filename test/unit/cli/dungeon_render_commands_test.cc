@@ -4574,6 +4574,43 @@ class DungeonRenderBaselineOfTest : public DungeonRenderCommandsTest {
                                         0x06, 0x11, 0x49, 0xFF};
     std::copy(room0.begin(), room0.end(),
               saved_bytes_.begin() + kRoom0StreamPc);
+    const auto write_long = [&](int pc, uint32_t value) {
+      for (int byte = 0; byte < 3; ++byte) {
+        saved_bytes_[pc + byte] =
+            static_cast<uint8_t>((value >> (byte * 8)) & 0xFF);
+      }
+    };
+    constexpr int kObjTable = 0x70000;
+    constexpr int kObjData = 0x60000;
+    constexpr int kObjOther = 0x60100;
+    write_long(zelda3::kRoomObjectPointer, PcToSnes(kObjTable));
+    write_long(zelda3::kRoomHeaderPointer, PcToSnes(0x20000));
+    saved_bytes_[zelda3::kRoomHeaderPointerBank] =
+        static_cast<uint8_t>(PcToSnes(0x21000) >> 16);
+    for (int room = 0; room < zelda3::kNumberOfRooms; ++room) {
+      write_long(kObjTable + room * 3,
+                 PcToSnes(room == 0 ? kObjData : kObjOther));
+      write_long(zelda3::kDoorPointers + room * 3,
+                 PcToSnes(room == 0 ? kObjData + 14 : kObjOther + 8));
+      saved_bytes_[0x20000 + room * 2] = 0;
+      saved_bytes_[0x20001 + room * 2] = 0x90;
+      const auto pot = PcToSnes(0xF000);
+      saved_bytes_[zelda3::kRoomItemsPointers + room * 2] =
+          static_cast<uint8_t>(pot & 0xFF);
+      saved_bytes_[zelda3::kRoomItemsPointers + room * 2 + 1] =
+          static_cast<uint8_t>((pot >> 8) & 0xFF);
+    }
+    saved_bytes_[0xF000] = 0xFF;
+    saved_bytes_[0xF001] = 0xFF;
+    const std::vector<uint8_t> room0_obj = {0x12, 0,    40,   12,   5,    0xFF,
+                                            0xFF, 20,   42,   0x63, 0xFF, 0xFF,
+                                            0xF0, 0xFF, 0x20, 0x38, 0xFF, 0xFF};
+    std::copy(room0_obj.begin(), room0_obj.end(),
+              saved_bytes_.begin() + kObjData);
+    const std::vector<uint8_t> other_obj = {0,    0,    0xFF, 0xFF, 0xFF,
+                                            0xFF, 0xF0, 0xFF, 0xFF, 0xFF};
+    std::copy(other_obj.begin(), other_obj.end(),
+              saved_bytes_.begin() + kObjOther);
     const auto gfx = test::BuildGfxSheetTestRom();
     const zelda3::GfxSheetPointerTables tables;
     for (const auto pc : {tables.bank, tables.high, tables.low}) {
