@@ -19,6 +19,7 @@
 #include "app/editor/menu/published_beta_panel.h"
 #include "app/editor/menu/recent_files_menu_model.h"
 #include "app/editor/menu/right_drawer_manager.h"
+#include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/shell/feedback/feature_hint_manager.h"
 #include "app/editor/shell/feedback/popup_manager.h"
 #include "app/editor/shell/feedback/toast_manager.h"
@@ -632,6 +633,40 @@ void MenuOrchestrator::BuildEditorMenu() {
 
   if (menu_title != nullptr) {
     menu_builder_.CustomMenu(menu_title, [this, current_editor, menu_title]() {
+      if (current_editor->type() == EditorType::kOverworld) {
+        auto* editor_set = editor_manager_->GetCurrentEditorSet();
+        if (auto* overworld_editor =
+                editor_set ? editor_set->GetOverworldEditor() : nullptr) {
+          OverworldEditor::MenuHostActions host_actions;
+          host_actions.open_jump_to_map = [this]() {
+            OnShowCommandPalette();
+          };
+          host_actions.jump_to_map_shortcut =
+              GetShortcutForAction("Command Palette");
+          host_actions.open_proposals_inbox = [this]() {
+            if (editor_manager_) {
+              editor_manager_->OpenProposalInbox();
+            }
+          };
+          host_actions.proposals_inbox_shortcut =
+              GetShortcutForAction("Proposal Drawer");
+          host_actions.can_open_proposals_inbox = [this]() {
+            return editor_manager_ != nullptr && HasActiveProject();
+          };
+          host_actions.reset_overworld_layout = [this]() {
+            if (editor_manager_) {
+              editor_manager_->ResetCurrentEditorLayout();
+            }
+          };
+          host_actions.reset_layout_shortcut =
+              GetShortcutForAction("Reset Layout");
+          host_actions.can_reset_overworld_layout = [this]() {
+            return editor_manager_ != nullptr;
+          };
+          overworld_editor->DrawOverworldMenu(host_actions);
+          return;
+        }
+      }
       if (current_editor->HasEditorMenu()) {
         current_editor->DrawEditorMenu();
         return;
