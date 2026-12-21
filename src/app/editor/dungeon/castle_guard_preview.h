@@ -167,9 +167,20 @@ inline Point Midpoint(Point a, Point b) {
 
 enum class SightRule { kThreeSamples, kStepped };
 
-inline Detection Detect(const Guard& g, Point origin, Facing facing, Point link,
-                        Attributes map, int link_layer = 0,
-                        SightRule rule = SightRule::kThreeSamples) {
+struct SightProfile {
+  int reach, near_half = 24, far_half = 28;
+  Facing facing;
+  bool operator==(const SightProfile&) const = default;
+};
+
+inline SightProfile CurrentSight(const Guard& g) {
+  return {g.role == Role::kWarden ? 88 : 80, 24, 28, g.facing};
+}
+
+inline Detection DetectProfile(const Guard& g, Point origin, Point link,
+                               Attributes map, int link_layer, SightRule rule,
+                               const SightProfile& profile) {
+  const auto facing = profile.facing;
   if (link_layer != g.layer || g.role == Role::kOrdinary || !InBand(g, origin))
     return Detection::kOutside;
   if (InDoor(g.room, link))
@@ -185,8 +196,9 @@ inline Detection Detect(const Guard& g, Point origin, Facing facing, Point link,
     int forward = horizontal ? dx : dy;
     if (facing == Facing::kWest || facing == Facing::kNorth)
       forward = -forward;
-    if (forward < 0 || forward > (g.role == Role::kWarden ? 88 : 80) ||
-        std::abs(horizontal ? dy : dx) > (forward <= 24 ? 24 : 28))
+    if (forward < 0 || forward > profile.reach ||
+        std::abs(horizontal ? dy : dx) >
+            (forward <= 24 ? profile.near_half : profile.far_half))
       return Detection::kOutside;
   }
   if (map.size() < 4096)
@@ -211,6 +223,14 @@ inline Detection Detect(const Guard& g, Point origin, Facing facing, Point link,
       return Detection::kHidden;
   }
   return Detection::kSight;
+}
+
+inline Detection Detect(const Guard& g, Point origin, Facing facing, Point link,
+                        Attributes map, int link_layer = 0,
+                        SightRule rule = SightRule::kThreeSamples) {
+  auto current = CurrentSight(g);
+  current.facing = facing;
+  return DetectProfile(g, origin, link, map, link_layer, rule, current);
 }
 
 struct Span {
