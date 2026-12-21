@@ -191,24 +191,43 @@ inline std::vector<MechanicMarker> GlaciaGateMarkers(int room_id, int tag1,
   return markers;
 }
 
-// Conservative 2x2-tile (16x16px) ice-block slide trace against upper
-// collision. Walks in direction (dx, dy) in {-1,0,1} until hitting
-// solid/non-clear cells.
+// 16x16px Ice Block ($D5) slide trace matching Sprites/Objects/ice_block.asm:
+//   - Steps/snaps on the 8px (1 Tile8) grid (`IceBlock_StopAtWall` AND #$F8).
+//   - Stops when the block's center hits switch tiles ($23, $24, $25, $3B).
+//   - Stops flush against solid collision (attr != 0x00) or sibling $D5/$1C
+//     rects passed in `blockers` (room-pixel coordinates).
 struct IceSlideResult {
   int stop_tx = 0;
   int stop_ty = 0;
-  int steps = 0;
+  int steps = 0;  // 8px Tile8 steps moved.
   bool blocked_immediately = false;
   bool hit_bounds = false;
+  bool stopped_on_switch = false;
+  bool stopped_on_blocker = false;
 };
 
+inline bool IsIceBlockSwitchTile(uint8_t attr) {
+  return attr == 0x23 || attr == 0x24 || attr == 0x25 || attr == 0x3B;
+}
+
 inline IceSlideResult TraceIceSlide(std::span<const uint8_t> map, int start_tx,
-                                    int start_ty, int dx, int dy) {
-  IceSlideResult out{start_tx, start_ty, 0, false, false};
+                                    int start_ty, int dx, int dy,
+                                    std::span<const Rect> blockers = {}) {
+  IceSlideResult out{start_tx, start_ty, 0, false, false, false, false};
   if (map.size() < 4096 || (dx == 0 && dy == 0)) {
     out.blocked_immediately = true;
     return out;
   }
+  const auto hits_blocker = [&](int tx, int ty) {
+    const Rect box{tx * 8, ty * 8, tx * 8 + 16, ty * 8 + 16};
+    for (const auto& b : blockers) {
+      if (box.left < b.right && box.right > b.left && box.top < b.bottom &&
+          box.bottom > b.top) {
+        return true;
+      }
+    }
+    return false;
+  };
   const auto clear_2x2 = [&](int tx, int ty) {
     if (tx < 0 || ty < 0 || tx > 62 || ty > 62) {
       return false;
@@ -216,20 +235,31 @@ inline IceSlideResult TraceIceSlide(std::span<const uint8_t> map, int start_tx,
     for (int ry = 0; ry < 2; ++ry) {
       for (int rx = 0; rx < 2; ++rx) {
         const uint8_t attr = map[(ty + ry) * 64 + (tx + rx)];
-        if (attr != 0x00 && attr != 0x3B) {
+        if (attr != 0x00 && !IsIceBlockSwitchTile(attr)) {
           return false;
         }
       }
     }
     return true;
   };
+  const auto hits_switch_center = [&](int tx, int ty) {
+    // Center of 16x16 block at (tx*8 + 8, ty*8 + 8) -> Tile8 (tx+1, ty+1).
+    if (tx + 1 < 0 || tx + 1 >= 64 || ty + 1 < 0 || ty + 1 >= 64) {
+      return false;
+    }
+    return IsIceBlockSwitchTile(map[(ty + 1) * 64 + (tx + 1)]);
+  };
   int tx = start_tx;
   int ty = start_ty;
-  for (int i = 0; i < 32; ++i) {
-    const int nx = tx + dx * 2;
-    const int ny = ty + dy * 2;
+  for (int i = 0; i < 64; ++i) {
+    const int nx = tx + dx;
+    const int ny = ty + dy;
     if (nx < 0 || ny < 0 || nx > 62 || ny > 62) {
       out.hit_bounds = true;
+      break;
+    }
+    if (hits_blocker(nx, ny)) {
+      out.stopped_on_blocker = true;
       break;
     }
     if (!clear_2x2(nx, ny)) {
@@ -238,6 +268,10 @@ inline IceSlideResult TraceIceSlide(std::span<const uint8_t> map, int start_tx,
     tx = nx;
     ty = ny;
     ++out.steps;
+    if (hits_switch_center(tx, ty)) {
+      out.stopped_on_switch = true;
+      break;
+    }
   }
   out.stop_tx = tx;
   out.stop_ty = ty;
