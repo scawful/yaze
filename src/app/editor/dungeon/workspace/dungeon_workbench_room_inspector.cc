@@ -574,23 +574,57 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
                               zelda3::ObjectOption::Nothing;
         if (pushable) {
           ImGui::TextUnformatted("Pushable block");
+          const auto& block_theme = gui::ThemeManager::Get().GetCurrentTheme();
           if (viewer.rom()) {
             const auto table = zelda3::GetBlockTableUsage(*viewer.rom());
             if (table.ok()) {
-              ImGui::TextWrapped(
-                  "Saved blocks  %d / %d%s", table->saved, table->capacity,
-                  table->saved == table->capacity ? "  Full" : "");
-              if (obj.block_load_order() >= 0)
-                ImGui::TextDisabled("Slot #%d", obj.block_load_order());
-              else
-                ImGui::TextDisabled("New block");
+              const bool full = table->saved >= table->capacity;
+              const float frac =
+                  table->capacity > 0
+                      ? std::clamp(static_cast<float>(table->saved) /
+                                       static_cast<float>(table->capacity),
+                                   0.0f, 1.0f)
+                      : 0.0f;
+              const std::string cap_label =
+                  absl::StrFormat("%d / %d%s", table->saved, table->capacity,
+                                  full ? " (Full)" : "");
+              if (full) {
+                gui::StyleColorGuard bar_guard(
+                    ImGuiCol_PlotHistogram,
+                    gui::ConvertColorToImVec4(block_theme.warning));
+                ImGui::ProgressBar(frac, ImVec2(-1, 0), cap_label.c_str());
+              } else {
+                ImGui::ProgressBar(frac, ImVec2(-1, 0), cap_label.c_str());
+              }
+              if (obj.block_load_order() >= 0) {
+                ImGui::TextDisabled("Table slot #%d (fixed)",
+                                    obj.block_load_order());
+              } else if (full) {
+                gui::StyleColorGuard warn_guard(
+                    ImGuiCol_Text,
+                    gui::ConvertColorToImVec4(block_theme.warning));
+                ImGui::TextWrapped(
+                    "Unsaved new block — table is full (torch data follows). "
+                    "Move an existing slot instead.");
+              } else {
+                ImGui::TextDisabled("New block (uses 1 slot on save)");
+              }
             } else {
               ImGui::TextWrapped("Block table unavailable");
             }
           }
-          if (displayed_layer != obj.block_behavior_layer())
-            ImGui::TextWrapped(
+          const char* draw_label = displayed_layer == 0   ? "Upper (BG1)"
+                                   : displayed_layer == 1 ? "Lower (BG2)"
+                                                          : "Invalid";
+          const char* beh_label =
+              (obj.block_behavior_layer() & 0x01) != 0 ? "Lower" : "Upper";
+          ImGui::TextDisabled("Draw: %s  |  Pit/behavior: %s", draw_label,
+                              beh_label);
+          if (displayed_layer != obj.block_behavior_layer()) {
+            ImGui::TextColored(
+                gui::ConvertColorToImVec4(block_theme.warning),
                 "Draw and pit layers differ. Moving keeps both.");
+          }
         } else {
           ImGui::TextWrapped("%s  ($%03X)", object_label.name.c_str(), obj.id_);
         }

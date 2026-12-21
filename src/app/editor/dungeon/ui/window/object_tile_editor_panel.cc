@@ -1,6 +1,4 @@
 #include "app/editor/dungeon/ui/window/object_tile_editor_panel.h"
-#include "app/editor/dungeon/ui/window/object_art_fit.h"
-#include "util/i18n/tr.h"
 
 #include <algorithm>
 #include <array>
@@ -10,6 +8,8 @@
 #include <set>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/dungeon/ui/window/bg_sheet_patch_proposal.h"
+#include "app/editor/dungeon/ui/window/object_art_fit.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/graphics/catalog_tile_browser.h"
 #include "app/editor/graphics/graphics_plane_check.h"
@@ -28,6 +28,7 @@
 #include "core/project.h"
 #include "hacks/oracle/dungeon_object_label.h"
 #include "imgui/imgui.h"
+#include "util/i18n/tr.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/room_object.h"
 #include "zelda3/game_data.h"
@@ -3542,10 +3543,52 @@ void ObjectTileEditorPanel::DrawPixelProposal(const GraphicsEditContext& ctx,
     }
     ImGui::SetClipboardText(note.c_str());
   }
+  const auto bg_patch = BuildBgSheetPatchProposal(
+      ctx, a.proposal, GetActiveRoom()->get_gfx_buffer().data(),
+      GetActiveRoom()->blocks(), current_room_id_, current_object_id_);
+  ImGui::SameLine();
+  {
+    gui::DisabledScope disable_json(bg_patch.changed_tile_count == 0);
+    if (ImGui::Button("Copy bg_sheets JSON")) {
+      ImGui::SetClipboardText(bg_patch.json_text.c_str());
+      SetActionStatus(
+          bg_patch.conflicts.empty() ? ActionStatusTone::kSuccess
+                                     : ActionStatusTone::kWarning,
+          bg_patch.conflicts.empty()
+              ? absl::StrFormat("Copied %d tile_8x8 patch(es) for "
+                                "Data/graphics/dungeon_bg_sheets.json",
+                                bg_patch.changed_tile_count)
+              : absl::StrFormat("Copied %d tile_8x8 patch(es) with %zu mirror "
+                                "conflict(s) — review before applying",
+                                bg_patch.changed_tile_count,
+                                bg_patch.conflicts.size()));
+    }
+  }
   ImGui::SameLine();
   if (ImGui::Button("Discard proposal")) {
     a.ClearProposal();
     return;
+  }
+  if (bg_patch.changed_tile_count > 0 || !bg_patch.conflicts.empty()) {
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    if (!bg_patch.conflicts.empty()) {
+      std::string detail = bg_patch.conflicts[0];
+      if (bg_patch.conflicts.size() > 1) {
+        detail += ", " + bg_patch.conflicts[1];
+      }
+      if (bg_patch.conflicts.size() > 2) {
+        detail +=
+            absl::StrFormat(" (+%zu more)", bg_patch.conflicts.size() - 2);
+      }
+      gui::StyleColorGuard warn_guard(ImGuiCol_Text,
+                                      gui::ConvertColorToImVec4(theme.warning));
+      ImGui::TextWrapped("%d changed tile(s) · %zu mirror conflict(s): %s",
+                         bg_patch.changed_tile_count, bg_patch.conflicts.size(),
+                         detail.c_str());
+    } else {
+      ImGui::TextDisabled("%d changed tile(s) ready for dungeon_bg_sheets.json",
+                          bg_patch.changed_tile_count);
+    }
   }
   DrawReferenceOverlayControls();
   const float zoom = std::clamp(

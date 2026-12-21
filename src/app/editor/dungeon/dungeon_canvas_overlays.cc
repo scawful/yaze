@@ -573,12 +573,18 @@ void DungeonCanvasViewer::RenderMovableBlockBadges(const gui::CanvasRuntime& rt,
       continue;
     }
 
+    const bool layer_mismatch = block.draw_layer != block.behavior_layer;
+    const bool unsaved_slot = block.table_slot < 0;
+    const bool needs_attention = layer_mismatch || unsaved_slot;
+    const auto& accent_theme = needs_attention ? theme.warning : theme.info;
+
     const bool is_hovered = hovered_block.has_value() && *hovered_block == i;
-    if (is_hovered) {
-      rt.draw_list->AddRect(block_min, block_max,
-                            ImGui::GetColorU32(gui::ConvertColorToImVec4(
-                                theme.info.WithAlpha(0.55f))),
-                            1.0f);
+    if (is_hovered || needs_attention) {
+      rt.draw_list->AddRect(
+          block_min, block_max,
+          ImGui::GetColorU32(gui::ConvertColorToImVec4(
+              accent_theme.WithAlpha(is_hovered ? 0.85f : 0.45f))),
+          1.0f);
     }
 
     const MovableBlockBadgeRect badge =
@@ -588,9 +594,9 @@ void DungeonCanvasViewer::RenderMovableBlockBadges(const gui::CanvasRuntime& rt,
     }
 
     const ImU32 bg_col = ImGui::GetColorU32(gui::ConvertColorToImVec4(
-        theme.popup_bg.WithAlpha(is_hovered ? 0.88f : 0.74f)));
+        theme.popup_bg.WithAlpha(is_hovered ? 0.90f : 0.76f)));
     const ImU32 accent_col = ImGui::GetColorU32(gui::ConvertColorToImVec4(
-        theme.info.WithAlpha(is_hovered ? 0.96f : 0.76f)));
+        accent_theme.WithAlpha(is_hovered ? 0.98f : 0.82f)));
     const float rounding = std::min(2.0f, (badge.max.x - badge.min.x) * 0.25f);
     rt.draw_list->AddRectFilled(badge.min, badge.max, bg_col, rounding);
     rt.draw_list->AddRect(badge.min, badge.max, accent_col, rounding);
@@ -605,6 +611,25 @@ void DungeonCanvasViewer::RenderMovableBlockBadges(const gui::CanvasRuntime& rt,
                           ImVec2(center.x + arm, center.y), accent_col, 1.0f);
     rt.draw_list->AddLine(ImVec2(center.x, center.y - arm),
                           ImVec2(center.x, center.y + arm), accent_col, 1.0f);
+
+    // At 2x+ zoom show compact slot number inside the bottom-left edge of the
+    // 16x16 footprint without overflowing bounds or crowding the top-right
+    // chip.
+    if (block_max.x - block_min.x >= 32.0f &&
+        block_max.y - block_min.y >= 32.0f) {
+      const std::string tag = unsaved_slot
+                                  ? std::string("NEW")
+                                  : absl::StrFormat("#%d", block.table_slot);
+      const ImVec2 tag_sz = ImGui::CalcTextSize(tag.c_str());
+      if (tag_sz.x + 6.0f <= (block_max.x - block_min.x) &&
+          tag_sz.y + 4.0f <= (block_max.y - block_min.y)) {
+        const ImVec2 tag_min(block_min.x + 2.0f, block_max.y - tag_sz.y - 2.0f);
+        const ImVec2 tag_max(tag_min.x + tag_sz.x + 4.0f, block_max.y - 1.0f);
+        rt.draw_list->AddRectFilled(tag_min, tag_max, bg_col, 2.0f);
+        rt.draw_list->AddText(ImVec2(tag_min.x + 2.0f, tag_min.y), accent_col,
+                              tag.c_str());
+      }
+    }
   }
   rt.draw_list->PopClipRect();
 

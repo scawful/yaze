@@ -198,10 +198,11 @@ void DrawWaterPreviewControls(DungeonCanvasViewer& viewer) {
       }
     }
   }
-  if (id == 0x36 && state.diving) {
+  if (id == 0x36) {
     check("Drain open", state.drained);
     ImGui::SetItemTooltip(
-        "%s", tr("Tests the dive gate only. The drawn room stays unchanged."));
+        "%s", tr("Tests the dive gate, drain plug, and rim valve hitboxes. "
+                 "The drawn room stays unchanged."));
   }
   ImGui::TextDisabled("%s", tr("Preview only. Water Fill stays unchanged."));
   if (!state.diving)
@@ -417,6 +418,57 @@ void DrawWaterPreviewOverlay(DungeonCanvasViewer& viewer,
     if (room_id == 0x45 && state.diving && !has_deep) {
       label = tr("Dive curtain only. No deep water on the saved lower plane.");
       warn = true;
+    }
+    if (room_id == 0x36) {
+      for (const auto& control : d4_water::Room36Controls()) {
+        const bool active = (control.requires_drained == state.drained) &&
+                            (control.requires_dive == state.diving);
+        const auto& box = control.rect;
+        const ImVec2 p0 = at(box.left, box.top);
+        const ImVec2 p1 = at(box.right, box.bottom);
+        const ImU32 fill_col =
+            active
+                // yaze-lint: allow-color: Canvas overlay legend.
+                ? IM_COL32(72, 228, 154, 72)
+                // yaze-lint: allow-color: Canvas overlay legend.
+                : IM_COL32(160, 176, 192, 28);
+        const ImU32 border_col =
+            active
+                // yaze-lint: allow-color: Canvas overlay legend.
+                ? IM_COL32(72, 228, 154, 235)
+                // yaze-lint: allow-color: Canvas overlay legend.
+                : IM_COL32(200, 210, 220, 130);
+        list.AddRectFilled(p0, p1, fill_col);
+        list.AddRect(p0, p1, border_col, 0.0f, active ? 2.0f : 1.0f);
+        if (p1.x - p0.x >= 28.0f) {
+          const char* short_tag =
+              control.kind == d4_water::Room36ControlKind::kDrainPlug
+                  ? (active ? tr("Plug [A]") : tr("Plug (dive)"))
+                  : (active ? tr("Valve [A]") : tr("Valve (surface)"));
+          const ImVec2 tag_sz = ImGui::CalcTextSize(short_tag);
+          const ImVec2 tag_pos(
+              p0.x, std::max(rt.canvas_p0.y + 2.0f, p0.y - tag_sz.y - 3.0f));
+          list.AddRectFilled(
+              {tag_pos.x - 2.0f, tag_pos.y - 1.0f},
+              {tag_pos.x + tag_sz.x + 2.0f, tag_pos.y + tag_sz.y + 1.0f},
+              ImGui::GetColorU32(ImGuiCol_PopupBg), 2.0f);
+          list.AddText(tag_pos, active ? border_col : text, short_tag);
+        }
+      }
+      if (rt.hovered) {
+        const auto [hx, hy] =
+            tf.ScreenToRoomPixelCoordinates(ImGui::GetMousePos());
+        const auto hit = d4_water::CheckRoom36Control(state, hx, hy);
+        if (hit.kind != d4_water::Room36ControlKind::kNone) {
+          label =
+              absl::StrFormat("%s   /   %s", tr(hit.hint), tr("fixed A rect"));
+          warn = !hit.active;
+        } else {
+          label += tr("   /   fixed plug & valve rects");
+        }
+      } else {
+        label += tr("   /   fixed plug & valve rects");
+      }
     }
     if (room_id == 0x38 && !star.valid()) {
       label = SluiceMessage(star.binding);
