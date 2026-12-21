@@ -712,8 +712,30 @@ void DungeonCanvasViewer::DrawBuildFootprintsControl() {
       ImGui::TextDisabled("%s", build_footprints_->build_warning().c_str());
       ImGui::PopTextWrapPos();
     } else {
-      ImGui::TextDisabled("Read only  %.8s",
-                          build_footprints_->build_sha().c_str());
+      const auto* fp = build_footprints_->Footprints(*room);
+      if (fp) {
+        int art_only = 0;
+        int col_only = 0;
+        int both = 0;
+        for (const auto& [idx, cell] : fp->cells) {
+          const bool has_art = cell.word >= 0;
+          const bool has_col = cell.stamp >= 0;
+          if (has_art && has_col) {
+            ++both;
+          } else if (has_art) {
+            ++art_only;
+          } else if (has_col) {
+            ++col_only;
+          }
+        }
+        ImGui::TextDisabled(
+            "Read only · %.8s · %d obj (%d art, %d col, %d both)",
+            build_footprints_->build_sha().c_str(), fp->count, art_only,
+            col_only, both);
+      } else {
+        ImGui::TextDisabled("Read only  %.8s",
+                            build_footprints_->build_sha().c_str());
+      }
     }
   }
 }
