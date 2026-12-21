@@ -307,6 +307,61 @@ TEST(OosvOverlayTableTest, AllocationPermitsReclaimedOverlaySlotsUnderOosvV1) {
         << "OOSV v1 ROM should permit blank reclaimed slot 0x" << std::hex << id
         << " as free/playable";
   }
+  EXPECT_TRUE(oosv_report->oosv_aliases.empty());
+  const std::string clean_json =
+      OverworldAllocationToJson(*oosv_report, nullptr);
+  EXPECT_EQ(clean_json.find("\"oosv_aliases\""), std::string::npos);
+}
+
+TEST(OosvOverlayTableTest, DetectsPhysicalMapAliasesAndProtectsAllocation) {
+  auto alias_bytes = test::BuildOverworldAllocationTestRom(/*zs_v3=*/true);
+  StampValidOosvV1(alias_bytes);
+
+  // Give map $94 its own distinct low stream so alias assertions stay exact,
+  // and point OOSV slot $94's low plane directly at it (b110-style alias).
+  constexpr uint32_t kDedicated94LowPc = 0x058040u;
+  const std::array<uint8_t, 4> blank_stream = {0xE4, 0xFF, 0x00, 0xFF};
+  std::copy(blank_stream.begin(), blank_stream.end(),
+            alias_bytes.begin() + kDedicated94LowPc);
+  test::TestWriteLong(alias_bytes, 0x17B2D + 0x94 * 3,
+                      test::TestPcToSnes(kDedicated94LowPc));
+  WriteLe24(alias_bytes, kLowTablePc + (0x94 - kOosvDefaultBaseOverlayId) * 3,
+            test::TestPcToSnes(kDedicated94LowPc));
+
+  // Cross-plane interior alias: point OOSV slot $96 high plane inside map
+  // $80's low stream [0x058010, 0x058014).
+  WriteLe24(alias_bytes, kHighTablePc + (0x96 - kOosvDefaultBaseOverlayId) * 3,
+            test::TestPcToSnes(test::kTestContentLowStreamPc + 1));
+
+  Rom alias_rom;
+  ASSERT_TRUE(alias_rom.LoadFromData(alias_bytes).ok());
+  auto report = BuildOverworldAllocationReport(&alias_rom);
+  ASSERT_TRUE(report.ok()) << report.status();
+
+  EXPECT_TRUE(IsOosvOverlayAliased(0x94, report->oosv_aliases));
+  EXPECT_TRUE(IsOosvOverlayAliased(0x96, report->oosv_aliases));
+  // Unaffected cleanly relocated slot $95 stays free.
+  EXPECT_FALSE(IsOosvOverlayAliased(0x95, report->oosv_aliases));
+  EXPECT_FALSE(report->areas[0x95].overlay_named_in_code);
+  EXPECT_FALSE(report->areas[0x95].used);
+  EXPECT_TRUE(report->areas[0x95].oosv_alias_maps.empty());
+
+  // Aliased slot $94 retains its code reservation and reports explicit map.
+  EXPECT_TRUE(report->areas[0x94].overlay_named_in_code);
+  EXPECT_TRUE(report->areas[0x94].used);
+  EXPECT_EQ(report->areas[0x94].oosv_alias_maps, std::vector<int>{0x94});
+  EXPECT_TRUE(report->areas[0x96].overlay_named_in_code);
+  EXPECT_TRUE(report->areas[0x96].used);
+  EXPECT_NE(std::find(report->areas[0x96].oosv_alias_maps.begin(),
+                      report->areas[0x96].oosv_alias_maps.end(), 0x80),
+            report->areas[0x96].oosv_alias_maps.end());
+
+  const std::string json = OverworldAllocationToJson(*report, nullptr);
+  EXPECT_NE(json.find("\"oosv_aliases\""), std::string::npos);
+  EXPECT_NE(json.find("\"oosv_alias_maps\""), std::string::npos);
+  const std::string text = FormatOverworldAllocationText(*report, nullptr);
+  EXPECT_NE(text.find("OOSV aliases"), std::string::npos);
+  EXPECT_NE(text.find("overlay $94 -> map $94 (low)"), std::string::npos);
 }
 
 }  // namespace

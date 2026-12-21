@@ -11,6 +11,7 @@
 #include "rom/transaction.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"
+#include "zelda3/overworld/oosv_overlay_table.h"
 #include "zelda3/overworld/overworld_allocation.h"
 #include "zelda3/overworld/overworld_map.h"
 
@@ -492,6 +493,36 @@ absl::StatusOr<OverworldTerrainSavePlan> PlanTerrainSave(
     }
   }
 
+  // Pin every stream byte referenced by populated OOSV v1 overlay entries so
+  // aliased overlays (like b110 where OOSV points at physical map streams) are
+  // never reclaimed or overwritten during ordinary saves or compaction.
+  std::vector<bool> oosv_pinned(rom.size(), false);
+  ASSIGN_OR_RETURN(const auto oosv_header, InspectOosvHeader(plan.baseline));
+  if (oosv_header.has_value() && oosv_header->relocated_active()) {
+    for (const auto& entry : oosv_header->entries) {
+      if (!entry.populated) {
+        continue;
+      }
+      for (uint32_t pc : {entry.high_pc, entry.low_pc}) {
+        if (pc >= plan.baseline.size()) {
+          continue;
+        }
+        const MapStreamScan scan =
+            ScanMapStream(plan.baseline.data(), plan.baseline.size(), pc);
+        if (scan.in_rom && scan.compressed_bytes > 0) {
+          const size_t end =
+              std::min<size_t>(plan.baseline.size(),
+                               static_cast<size_t>(scan.pc) +
+                                   static_cast<size_t>(scan.compressed_bytes));
+          std::fill(oosv_pinned.begin() + scan.pc, oosv_pinned.begin() + end,
+                    true);
+        } else {
+          oosv_pinned[pc] = true;
+        }
+      }
+    }
+  }
+
   // Reclaim old streams only after choosing every surviving pointer. This
   // includes sharing across planes and pointers into another stream's span.
   std::vector<bool> occupied(rom.size(), false);
@@ -500,6 +531,12 @@ absl::StatusOr<OverworldTerrainSavePlan> PlanTerrainSave(
     if (request.old)
       std::fill_n(reusable.begin() + request.old->pc,
                   request.old->compressed_bytes, true);
+  }
+  for (size_t at = 0; at < oosv_pinned.size(); ++at) {
+    if (oosv_pinned[at]) {
+      occupied[at] = true;
+      reusable[at] = false;
+    }
   }
   std::map<Plane, uint32_t> placements;
   for (const auto& request : requests) {
@@ -526,6 +563,11 @@ absl::StatusOr<OverworldTerrainSavePlan> PlanTerrainSave(
   std::map<Plane, Plane> encoded;
   if (compact) {
     std::fill(occupied.begin(), occupied.end(), false);
+    for (size_t at = 0; at < oosv_pinned.size(); ++at) {
+      if (oosv_pinned[at]) {
+        occupied[at] = true;
+      }
+    }
     placements.clear();
     for (const auto& r : requests) {
       if (!encoded.contains(r.wanted))
