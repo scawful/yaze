@@ -2,6 +2,7 @@
 #define YAZE_SRC_CLI_HANDLERS_GAME_ORACLE_ALLOC_COMMANDS_H_
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -9,6 +10,10 @@
 #include "absl/status/statusor.h"
 #include "cli/service/resources/command_handler.h"
 #include "core/hack_manifest.h"
+
+namespace yaze::project {
+struct YazeProject;
+}  // namespace yaze::project
 
 namespace yaze::cli::handlers {
 
@@ -26,6 +31,49 @@ std::string OracleAllocKindName(OracleAllocKind kind);
 std::string OracleAllocSlotRegion(OracleAllocKind kind, int slot_id,
                                   const struct OracleAllocStatusReport& report);
 
+struct OracleAsmEntranceEvidence {
+  int entrance_id = 0;
+  std::string source_file;
+  int line = 0;
+  std::string
+      kind;  // "table-write" ($0F:8000-$0F:A0FF) or "ow-entrance-id" ($5E:8200-$5E:82FF)
+  std::string detail;
+  std::optional<uint16_t> room_id;
+  bool pre_oosx_only = false;
+  bool conditional = false;
+};
+
+struct OracleAllocAsmAssignedEntrance {
+  int id = 0;
+  std::string hex;
+  bool active = true;
+  std::string rom_state;  // "free" or "used"
+  std::optional<uint16_t> room_id;
+  bool pre_oosx_only = false;
+  bool conditional = false;
+  std::vector<std::string> sources;
+  std::string detail;
+};
+
+struct OracleAllocConflict {
+  int id = 0;
+  std::string hex;
+  std::string kind;  // "rom-free-asm-assigned" or "rom-room-mismatch"
+  std::string detail;
+  std::string source;
+};
+
+struct OracleAllocAsmScanResult {
+  bool scanned = false;
+  std::string asm_root;
+  std::string discovery =
+      "none";  // "explicit", "project", "rom-ancestor", "none"
+  int files_scanned = 0;
+  std::vector<std::string> warnings;
+  std::vector<OracleAsmEntranceEvidence> evidence;
+  std::map<int, std::vector<OracleAsmEntranceEvidence>> entrances;
+};
+
 struct OracleAllocDomainStatus {
   std::string kind;
   std::string source;
@@ -40,6 +88,8 @@ struct OracleAllocDomainStatus {
   // Empty slots the Oracle build claims at assembly time; never allocated.
   std::vector<int> reserved_ids;
   std::string reserved_reason;
+  std::vector<OracleAllocAsmAssignedEntrance> asm_assigned;
+  std::vector<OracleAllocConflict> conflicts;
   std::optional<int> first_free() const {
     if (free_ids.empty()) {
       return std::nullopt;
@@ -62,6 +112,7 @@ struct OracleAllocStatusReport {
   uint32_t chests_snes = 0;
   uint32_t chests_pc = 0;
   bool holes_merged_with_entrances = false;
+  OracleAllocAsmScanResult asm_scan;
 
   OracleAllocDomainStatus room;
   OracleAllocDomainStatus dungeon_entrance;
@@ -90,20 +141,27 @@ struct OracleAllocNextResult {
   std::vector<OracleAllocSlotEntry> allocated;
 };
 
+absl::StatusOr<OracleAllocAsmScanResult> ScanOracleAsmEntrances(
+    const std::string& asm_root, const std::string& discovery = "explicit");
+
 absl::StatusOr<OracleAllocStatusReport> InspectOracleAllocStatus(
-    Rom* rom, const core::HackManifest* manifest = nullptr);
+    Rom* rom, const core::HackManifest* manifest = nullptr,
+    const std::optional<std::string>& asm_root = std::nullopt,
+    const project::YazeProject* project_context = nullptr);
 
 absl::StatusOr<OracleAllocNextResult> AllocateNextOracleSlots(
     Rom* rom, OracleAllocKind kind, int count = 1,
     bool include_reclaimable = false,
-    const core::HackManifest* manifest = nullptr);
+    const core::HackManifest* manifest = nullptr,
+    const std::optional<std::string>& asm_root = std::nullopt,
+    const project::YazeProject* project_context = nullptr);
 
 class OracleAllocStatusCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "oracle-alloc-status"; }
   std::string GetUsage() const override {
-    return "oracle-alloc-status [--project <path>] [--format <json|text>] "
-           "[--json]";
+    return "oracle-alloc-status [--project <path>] [--asm-root <dir>] "
+           "[--format <json|text>] [--json]";
   }
   std::string GetOutputTitle() const override {
     return "Oracle Free-Slot Allocation Status";
@@ -124,7 +182,7 @@ class OracleAllocNextCommandHandler : public resources::CommandHandler {
     return "oracle-alloc-next "
            "--kind <room|dungeon-entrance|ow-entrance|exit|hole|chest> "
            "[--count <N>] [--reclaimable] [--project <path>] "
-           "[--format <json|text>] [--json]";
+           "[--asm-root <dir>] [--format <json|text>] [--json]";
   }
   std::string GetOutputTitle() const override {
     return "Oracle Next Free Slot";
