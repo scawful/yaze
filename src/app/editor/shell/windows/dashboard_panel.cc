@@ -947,14 +947,14 @@ void DashboardPanel::DrawEditorChip(const EditorInfo& info, int index,
                                   : ScaleColor(base, 0.55f, 0.55f * alpha);
 
   dl->AddRectFilled(pos, end, ImGui::GetColorU32(fill), rounding);
-  dl->AddRect(pos, end, ImGui::GetColorU32(border), rounding, 0,
+  dl->AddRect(pos, end, ImGui::GetColorU32(border), rounding,
               is_recent ? 1.5f : 1.0f);
   const float font_size = ImGui::GetFontSize();
   const float scale = std::max(font_size / 16.0f, 0.75f);
   const float bar_w = 3.0f * scale;
   dl->AddRectFilled(pos, ImVec2(pos.x + bar_w, end.y),
                     ImGui::GetColorU32(WithAlpha(base, 0.92f * alpha)),
-                    rounding, ImDrawFlags_RoundCornersLeft);
+                    rounding, ImDrawFlags_RoundLeft);
 
   ImVec4 btn_bg = ImGui::GetStyleColorVec4(ImGuiCol_Button);
   btn_bg.w = 0.0f;
