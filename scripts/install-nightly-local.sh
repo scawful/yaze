@@ -361,6 +361,16 @@ if [[ "${1:-}" == "--prune" ]]; then
   exit 0
 fi
 
+# Share the host compiler slot with agent_build.py across separate caches.
+# Diagnostic modes above stay available while another build owns the slot.
+gate="$HOME/.config/oos/yaze_build_lock.py"
+if [[ "$(uname -s)" == Darwin && ( -f "$gate" || -L "$gate" ) &&
+      ( "${OOS_HEAVY_LOCK_LANE:-}" != yaze-build || -z "${OOS_HEAVY_LOCK_OWNER_PID:-}" ) &&
+      " $* " != *" --help "* && " $* " != *" -h "* ]]; then
+  exec python3 "$gate" run --lane yaze-build --owner "yaze-install-$$" \
+    --purpose "Install Yaze $channel" --wait 1800 --poll 5 -- bash "$0" "$@"
+fi
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --fast)

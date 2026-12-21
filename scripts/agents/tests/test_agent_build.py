@@ -600,5 +600,24 @@ class AgentBuildTest(unittest.TestCase):
                         proc.wait(timeout=15)
 
 
+class HostBuildGateTest(unittest.TestCase):
+    def test_only_real_mac_builds_join_the_shared_slot_once(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home}
+            args = ["--jobs", "4", "yaze_test_unit"]
+            self.assertIsNone(build.host_build_command(args, env, "Darwin"))
+            gate = Path(home) / ".config/oos/yaze_build_lock.py"
+            gate.parent.mkdir(parents=True)
+            gate.touch()
+            cmd = build.host_build_command(args, env, "Darwin")
+            self.assertEqual(cmd[1:5], [str(gate), "run", "--lane", "yaze-build"])
+            self.assertEqual(cmd[-len(args):], args)
+            self.assertIsNone(build.host_build_command(args, env, "Linux"))
+            for mode in ("--preflight", "--dry-run", "--help"):
+                self.assertIsNone(build.host_build_command([mode, *args], env, "Darwin"))
+            env.update(OOS_HEAVY_LOCK_LANE="yaze-build", OOS_HEAVY_LOCK_OWNER_PID="1234")
+            self.assertIsNone(build.host_build_command(args, env, "Darwin"))
+
+
 if __name__ == "__main__":
     unittest.main()

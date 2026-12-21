@@ -462,6 +462,20 @@ def mac_pressure_check(root, cold, env):
             "YAZE_AGENT_BUILD_LOCAL=1.")
 
 
+def host_build_command(argv, env, platform):
+    """Join the existing Mac build lane across checkouts when installed."""
+    if platform != "Darwin" or any(x in argv for x in ("--preflight", "--dry-run", "--help", "-h")):
+        return None
+    gate = Path(env.get("HOME") or Path.home()) / ".config/oos/yaze_build_lock.py"
+    if not gate.exists() and not gate.is_symlink():
+        return None
+    if env.get("OOS_HEAVY_LOCK_LANE") == "yaze-build" and env.get("OOS_HEAVY_LOCK_OWNER_PID"):
+        return None
+    return [sys.executable, str(gate), "run", "--lane", "yaze-build",
+            "--owner", f"agent-build-{os.getpid()}", "--purpose", "Yaze agent build",
+            "--wait", "1800", "--poll", "5", "--", sys.executable, str(Path(__file__).resolve()), *argv]
+
+
 def main(argv=None, *, root=ROOT, platform=None):
     platform = platform or host_platform.system()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -535,4 +549,7 @@ def main(argv=None, *, root=ROOT, platform=None):
 
 
 if __name__ == "__main__":
+    command = host_build_command(sys.argv[1:], os.environ, host_platform.system())
+    if command:
+        os.execv(command[0], command)
     sys.exit(main())
