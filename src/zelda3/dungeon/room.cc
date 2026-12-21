@@ -4695,9 +4695,7 @@ GetTorchSaveWriteRanges(const Rom* rom, int room_count,
       {kTorchData, kTorchData + static_cast<uint32_t>(plan.bytes.size())}};
 }
 
-// Region preservation for `RoomsWithPitDamage` when no edited table is supplied.
-// When `pit_damage_table` is non-null and dirty, encode the in-memory membership
-// list through `PitDamageTable::SaveToRom` instead of blind preservation.
+// Save only an explicit membership edit. Room destinations are saved in headers.
 absl::Status SaveAllPits(Rom* rom) {
   return SaveAllPits(rom, nullptr);
 }
@@ -4711,30 +4709,9 @@ absl::Status SaveAllPits(Rom* rom, PitDamageTable* pit_damage_table) {
   if (!rom || !rom->is_loaded()) {
     return absl::InvalidArgumentError("ROM not loaded");
   }
-  const auto& rom_data = rom->vector();
-  if (kPitCount < 0 || kPitCount >= static_cast<int>(rom_data.size()) ||
-      kPitPointer + 2 >= static_cast<int>(rom_data.size())) {
-    return absl::OutOfRangeError("Pit count/pointer out of range");
-  }
-  int max_offset = rom_data[kPitCount];
-  // Total bytes = max_offset + 2 (covers offsets 0..max_offset
-  // inclusive, with each entry being a 2-byte word). When max_offset
-  // is 0, there's still 1 word to preserve (the entry at offset 0).
-  int data_len = max_offset + 2;
-  int pit_ptr_snes = (rom_data[kPitPointer + 2] << 16) |
-                     (rom_data[kPitPointer + 1] << 8) | rom_data[kPitPointer];
-  int pit_data_pc = SnesToPc(pit_ptr_snes);
-  if (pit_data_pc < 0 ||
-      pit_data_pc + data_len > static_cast<int>(rom_data.size())) {
-    return absl::OutOfRangeError("Pit data region out of range");
-  }
-  std::vector<uint8_t> data(rom_data.begin() + pit_data_pc,
-                            rom_data.begin() + pit_data_pc + data_len);
-  RETURN_IF_ERROR(rom->WriteByte(kPitCount, max_offset));
-  RETURN_IF_ERROR(rom->WriteByte(kPitPointer, pit_ptr_snes & 0xFF));
-  RETURN_IF_ERROR(rom->WriteByte(kPitPointer + 1, (pit_ptr_snes >> 8) & 0xFF));
-  RETURN_IF_ERROR(rom->WriteByte(kPitPointer + 2, (pit_ptr_snes >> 16) & 0xFF));
-  return rom->WriteVector(pit_data_pc, data);
+  // No pending edit means no writes. Re-encoding the "preserved" opcode
+  // operands would treat arbitrary bytes in a custom handler as a table.
+  return absl::OkStatus();
 }
 
 namespace {
@@ -5955,31 +5932,9 @@ void Room::LoadPotItems() {
 }
 
 void Room::LoadPits() {
-  auto rom_data = rom()->vector();
-
-  // The legacy symbol `kPitCount` is the LDX.w immediate at PC 0x394A6
-  // — the **maximum X offset** in the runtime CMP loop, not an entry
-  // count. Total entries = `(max_offset / 2) + 1`. This function does
-  // not actually consume the table contents (yaze has no editable
-  // surface for pit-damage gating); it just resolves the dereferenced
-  // address for diagnostic logging. See
-  // `test/integration/zelda3/dungeon_save_region_test.cc` for the
-  // format-pinning tests and `memory/project_dungeon_pit_audit.md`
-  // for the audit conclusion.
-  const int max_offset = rom_data[kPitCount];
-  const int pit_entries = max_offset / 2 + 1;
-
-  const int pit_ptr = (rom_data[kPitPointer + 2] << 16) |
-                      (rom_data[kPitPointer + 1] << 8) | rom_data[kPitPointer];
-
-  LOG_DEBUG("Room",
-            "LoadPits: room_id=%d, RoomsWithPitDamage entries=%d, "
-            "table_snes=0x%06X",
-            room_id_, pit_entries, pit_ptr);
-
   // The per-room pit DESTINATION (where Link goes when falling through
   // a non-damaging pit) is unrelated to the global RoomsWithPitDamage
-  // table read above. It lives in the room header and was loaded into
+  // table. It lives in the room header and was loaded into
   // `pits_` (target room + target_layer) by `LoadRoomFromRom`. The
   // round-trip for that state goes through the room header save path,
   // not `SaveAllPits`.

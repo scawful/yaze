@@ -47,6 +47,13 @@ absl::Status ValidateTableAndRoom(zelda3::PitDamageTable* table,
         absl::StrFormat("%s room 0x%03X is outside the dungeon room range",
                         room_label, room_id));
   }
+  if (!table->is_vanilla_inline()) {
+    return absl::FailedPreconditionError(
+        table->is_hooked_extended()
+            ? "Pit damage table is hooked (JML at PC 0x394A5); editing is "
+              "disabled without matching compiler evidence"
+            : "Pit damage table format is unknown; editing is disabled");
+  }
   return absl::OkStatus();
 }
 
@@ -65,8 +72,15 @@ PitDamageMembershipState BuildPitDamageMembershipState(
   }
 
   state.room_id = static_cast<uint16_t>(room_id);
-  state.deals_damage = table->Contains(state.room_id);
+  state.hooked_extended = table->is_hooked_extended();
+  state.table_snes_address = table->table_snes_address();
+  state.hook_target_snes = table->hook_target_snes();
+  state.editable = table->is_vanilla_inline();
   state.dirty = table->dirty();
+  if (!state.editable) {
+    return state;
+  }
+  state.deals_damage = table->Contains(state.room_id);
   state.suggested_replacement_room =
       FirstNonPitDamageRoom(*table, replacement_fallback);
   state.suggested_victim_room = FirstPitDamageMember(*table);

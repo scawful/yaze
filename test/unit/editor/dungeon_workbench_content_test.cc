@@ -2838,6 +2838,33 @@ TEST(DungeonWorkbenchPitDamageTest, RejectsInvalidMembershipSwaps) {
             absl::StatusCode::kFailedPrecondition);
 }
 
+TEST(DungeonWorkbenchPitDamageTest, HookedPitDamageTableIsReadOnly) {
+  std::vector<uint8_t> rom_bytes(0x80000, 0);
+  const uint8_t hooked_bytes[] = {0x5C, 0xC6, 0xE7, 0x58, 0xEA,
+                                  0xDF, 0x60, 0xF8, 0x33};
+  std::copy(std::begin(hooked_bytes), std::end(hooked_bytes),
+            rom_bytes.begin() + (zelda3::kPitCount - 1));
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+  zelda3::PitDamageTable table;
+  ASSERT_TRUE(zelda3::PitDamageTable::LoadFromRom(&rom, &table).ok());
+
+  const auto state = BuildPitDamageMembershipState(&table, 0x090, 0x020, 0x010);
+  EXPECT_TRUE(state.table_available);
+  EXPECT_TRUE(state.room_valid);
+  EXPECT_FALSE(state.editable);
+  EXPECT_TRUE(state.hooked_extended);
+  EXPECT_EQ(state.hook_target_snes, 0x58E7C6u);
+  EXPECT_EQ(state.table_snes_address, 0x33F860u);
+  EXPECT_FALSE(state.suggested_replacement_room.has_value());
+  EXPECT_FALSE(state.suggested_victim_room.has_value());
+
+  EXPECT_EQ(AddCurrentRoomToPitDamage(&table, 0x020, 0x010).code(),
+            absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(RemoveCurrentRoomFromPitDamage(&table, 0x020, 0x030).code(),
+            absl::StatusCode::kFailedPrecondition);
+}
+
 TEST_F(DungeonWorkbenchPitDamageUiTest,
        ButtonsRefreshCachedOverviewAfterPitDamageMembershipSwaps) {
   int current_room_id = 0x020;
@@ -3326,11 +3353,13 @@ TEST_F(DungeonWorkbenchResetUiTest, OracleGateFillUsesCollisionBrushOnlyIn27) {
   };
   select_room(0x27);
   EXPECT_FALSE(Find("quick_collision_gate_fill").has_value());
-  ASSERT_TRUE(project_.hack_manifest.LoadFromString(R"json({
+  ASSERT_TRUE(project_.hack_manifest
+                  .LoadFromString(R"json({
     "manifest_version":1, "hack_name":"Oracle of Secrets",
     "feature_flags":{"flags":[{"name":"!ENABLE_D4_LIVING_WATER_ROOMS",
                                 "value":1,"enabled":true}]}
-  })json").ok());
+  })json")
+                  .ok());
   select_room(0x25);
   EXPECT_FALSE(Find("quick_collision_gate_fill").has_value());
   select_room(0x27);

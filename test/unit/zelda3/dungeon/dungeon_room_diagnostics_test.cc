@@ -889,7 +889,12 @@ TEST(DungeonRoomDiagnosticsTest, AuditRoomStairsCountsOnlyRealStairObjects) {
 TEST(DungeonRoomDiagnosticsTest, AuditRoomPitsClassifiesAllCases) {
   std::vector<uint8_t> rom_bytes(0x80000, 0);
   // Configure RoomsWithPitDamage table at SNES $00:990C (PC 0x0190C) with 2 entries.
-  rom_bytes[kPitCount] = 0x02;  // 2 entries: offsets 0 and 2
+  rom_bytes[kPitCount - 1] = 0xA2;  // LDX.w #$0002
+  rom_bytes[kPitCount] = 0x02;      // 2 entries: offsets 0 and 2
+  rom_bytes[kPitCount + 1] = 0x00;
+  rom_bytes[kPitCount + 2] = 0xA5;  // LDA.b $A0
+  rom_bytes[kPitCount + 3] = 0xA0;
+  rom_bytes[kPitPointer - 1] = 0xDF;  // CMP.l $00990C,X
   PutLe(rom_bytes, kPitPointer, 0x00990C, 3);
   PutLe(rom_bytes, 0x0190C, 0x0025, 2);
   PutLe(rom_bytes, 0x0190E, 0x0086, 2);
@@ -921,6 +926,60 @@ TEST(DungeonRoomDiagnosticsTest, AuditRoomPitsClassifiesAllCases) {
   risk_room.SetHolewarp(0x00);
   EXPECT_EQ(AuditRoomPits(&rom, risk_room).classification,
             RoomPitClassification::kHolewarpRisk);
+}
+
+TEST(DungeonRoomDiagnosticsTest,
+     DetectsHookedPitDamageTableWithoutGuessingExtent) {
+  std::vector<uint8_t> rom_bytes(0x80000, 0);
+  // Oracle sky_pit_damage.asm bytes at PC 0x394A5..0x394AD:
+  // JML $58E7C6; NOP; CMP.l $33F860,X (0xC6 is even and must NOT be read as
+  // a table max offset of 100 words).
+  const uint8_t hooked_bytes[] = {0x5C, 0xC6, 0xE7, 0x58, 0xEA,
+                                  0xDF, 0x60, 0xF8, 0x33};
+  std::copy(std::begin(hooked_bytes), std::end(hooked_bytes),
+            rom_bytes.begin() + (kPitCount - 1));
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+
+  const auto info = PitDamageTable::InspectRomFormat(rom);
+  EXPECT_EQ(info.format, PitDamageTableFormat::kHookedExtended);
+  EXPECT_EQ(info.hook_target_snes, 0x58E7C6u);
+  EXPECT_EQ(info.table_snes_address, 0x33F860u);
+
+  PitDamageTable table;
+  ASSERT_TRUE(PitDamageTable::LoadFromRom(&rom, &table).ok());
+  EXPECT_TRUE(table.is_hooked_extended());
+  EXPECT_FALSE(table.is_vanilla_inline());
+  EXPECT_TRUE(table.room_ids().empty());
+  EXPECT_EQ(table.hook_target_snes(), 0x58E7C6u);
+  EXPECT_EQ(table.table_snes_address(), 0x33F860u);
+  EXPECT_TRUE(absl::IsFailedPrecondition(table.SaveToRom(&rom)));
+
+  const auto original = rom.vector();
+  rom.ClearDirty();
+  ASSERT_TRUE(SaveAllPits(&rom).ok());
+  ASSERT_TRUE(SaveAllPits(&rom, &table).ok());
+  EXPECT_FALSE(rom.dirty());
+  EXPECT_EQ(rom.vector(), original);
+  table.MarkDirty();
+  EXPECT_TRUE(absl::IsFailedPrecondition(SaveAllPits(&rom, &table)));
+  EXPECT_TRUE(table.dirty());
+  EXPECT_FALSE(rom.dirty());
+  EXPECT_EQ(rom.vector(), original);
+
+  Room pit_room(0x090, &rom);
+  pit_room.SetTileObjects({RoomObject(0x0A4, 10, 10, 0, 0)});
+  const auto report = AuditRoomPits(&rom, pit_room);
+  EXPECT_FALSE(report.pit_table_loaded);
+  EXPECT_FALSE(report.in_pit_damage_table);
+
+  // Unknown opcode at 0x394A5 fails closed on LoadFromRom.
+  rom_bytes[kPitCount - 1] = 0xEA;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+  EXPECT_EQ(PitDamageTable::InspectRomFormat(rom).format,
+            PitDamageTableFormat::kUnknown);
+  EXPECT_TRUE(
+      absl::IsFailedPrecondition(PitDamageTable::LoadFromRom(&rom, &table)));
 }
 
 TEST(DungeonRoomDiagnosticsTest, StyleManifestParsesAssignsAndPreservesJson) {
