@@ -15,6 +15,8 @@
 #include "absl/status/status.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
+#include "app/editor/dungeon/inspectors/dungeon_entity_inspector.h"
+#include "app/editor/dungeon/inspectors/dungeon_sprite_variant_picker.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "core/project.h"
@@ -333,6 +335,140 @@ TEST_F(SpriteEditorPanelTest,
   EXPECT_NE(text_.find("16/16 vanilla sprites"), std::string::npos);
 
   Click("finish_sprite_placement");
+  EXPECT_FALSE(viewer_.object_interaction().IsSpritePlacementActive());
+}
+
+TEST_F(SpriteEditorPanelTest,
+       PlacementControlsUseBrushSpriteIdWithoutClobberingBrowserSelection) {
+  namespace fs = std::filesystem;
+  const auto root =
+      fs::temp_directory_path() /
+      ("yaze_sprite_panel_brush_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  ASSERT_TRUE(fs::create_directories(root / "Data"));
+  absl::Cleanup cleanup = [&] {
+    std::error_code ec;
+    fs::remove_all(root, ec);
+  };
+  {
+    std::ofstream out(root / "Data/sprite_catalog.json");
+    out << R"({
+      "format": "oracle_sprite_catalog_v1",
+      "sprites": {
+        "$73": {
+          "id_dec": 115,
+          "yaze_label": "Brush NPC",
+          "variants": [
+            {"subtype": 0, "display_label": "Alpha", "room_scope": "Any"},
+            {"subtype": 2, "display_label": "Beta", "room_scope": "Room $0104"}
+          ]
+        },
+        "$02": {
+          "id_dec": 2,
+          "yaze_label": "Library Sprite",
+          "variants": [
+            {"subtype": 0, "display_label": "LibA"},
+            {"subtype": 1, "display_label": "LibB"}
+          ]
+        }
+      }
+    })";
+  }
+  project_.filepath = (root / "oracle.yaze").string();
+  project_.code_folder = root.string();
+
+  ASSERT_TRUE(panel_.StartPlacingSprite(0x02));
+  viewer_.object_interaction().SetSpritePlacementMode(true, 0x73, 2, 1);
+  DrawWorkbenchFrame(360.0f);
+
+  EXPECT_NE(text_.find("Placing 73 Brush NPC"), std::string::npos);
+  EXPECT_NE(text_.find("Beta"), std::string::npos);
+  EXPECT_NE(text_.find("outside room $000"), std::string::npos);
+  EXPECT_EQ(viewer_.object_interaction()
+                .entity_coordinator()
+                .sprite_handler()
+                .GetSpriteId(),
+            0x73);
+  EXPECT_EQ(viewer_.object_interaction()
+                .entity_coordinator()
+                .sprite_handler()
+                .GetPlacementSubtype(),
+            2);
+  EXPECT_EQ(viewer_.object_interaction()
+                .entity_coordinator()
+                .sprite_handler()
+                .GetPlacementLayer(),
+            1);
+}
+
+TEST_F(SpriteEditorPanelTest,
+       SpriteDirectoryParseErrorSurfacesAndClearsOnRebind) {
+  namespace fs = std::filesystem;
+  const auto root =
+      fs::temp_directory_path() /
+      ("yaze_sprite_panel_err_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  ASSERT_TRUE(fs::create_directories(root / "Data"));
+  absl::Cleanup cleanup = [&] {
+    std::error_code ec;
+    fs::remove_all(root, ec);
+  };
+  {
+    std::ofstream out(root / "Data/sprite_catalog.json");
+    out << "{ not valid json";
+  }
+  project_.filepath = (root / "oracle.yaze").string();
+  project_.code_folder = root.string();
+  viewer_.InvalidateExternalSpriteResources();
+
+  DrawWorkbenchFrame(360.0f);
+  EXPECT_FALSE(viewer_.sprite_directory_problem().empty());
+  EXPECT_NE(text_.find(viewer_.sprite_directory_problem()), std::string::npos);
+
+  project_.code_folder.clear();
+  EXPECT_EQ(viewer_.ProjectSpriteEntry(0x73), nullptr);
+  EXPECT_TRUE(viewer_.sprite_directory_problem().empty());
+}
+
+TEST_F(SpriteEditorPanelTest, VariantPickerRoomScopeMatchingAndWarning) {
+  EXPECT_EQ(RoomScopeMatchesDungeonRoom("", 0x03A), true);
+  EXPECT_EQ(RoomScopeMatchesDungeonRoom("Any", 0x03A), true);
+  EXPECT_EQ(RoomScopeMatchesDungeonRoom("Default", 0x03A), true);
+  EXPECT_EQ(RoomScopeMatchesDungeonRoom("Indoors", 0x03A), true);
+  EXPECT_EQ(RoomScopeMatchesDungeonRoom("Any / Room $119", 0x03A), true);
+  EXPECT_EQ(RoomScopeMatchesDungeonRoom("Room $0104", 0x104), true);
+  EXPECT_EQ(RoomScopeMatchesDungeonRoom("Room $0104", 0x03A), false);
+  EXPECT_EQ(RoomScopeMatchesDungeonRoom("Rooms $008/$02C/$114-$116/$72", 0x115),
+            true);
+  EXPECT_EQ(RoomScopeMatchesDungeonRoom("Rooms $008/$02C/$114-$116/$72", 0x117),
+            false);
+  EXPECT_EQ(
+      RoomScopeMatchesDungeonRoom(
+          "Sky OW $84-$87/$8C-$8F / Rooms $00F7/$0065/$0129-$012D", 0x12A),
+      true);
+  EXPECT_EQ(
+      RoomScopeMatchesDungeonRoom(
+          "Sky OW $84-$87/$8C-$8F / Rooms $00F7/$0065/$0129-$012D", 0x084),
+      false);
+  EXPECT_EQ(RoomScopeMatchesDungeonRoom("OW $23", 0x03A), false);
+  EXPECT_EQ(RoomScopeMatchesDungeonRoom("Overworld", 0x03A), false);
+  EXPECT_EQ(RoomScopeMatchesDungeonRoom("Runtime (SprMiscA=$F1)", 0x03A),
+            std::nullopt);
+}
+
+TEST_F(SpriteEditorPanelTest, InspectorPlaceAnotherGuardsMissingRoom) {
+  // Missing/unloaded rooms must never dereference a null or unloaded slot.
+  viewer_.RefreshRomBackedState(nullptr, nullptr, nullptr, 0);
+  DrawWorkbenchFrame(360.0f);
+  EXPECT_FALSE(viewer_.HasRooms());
+  // Also ensure DrawDungeonEntityInspector compiles & handles missing rooms.
+  ImGui::NewFrame();
+  ImGui::Begin("InspectorHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+  DrawDungeonEntityInspector(viewer_);
+  ImGui::End();
+  ImGui::Render();
   EXPECT_FALSE(viewer_.object_interaction().IsSpritePlacementActive());
 }
 

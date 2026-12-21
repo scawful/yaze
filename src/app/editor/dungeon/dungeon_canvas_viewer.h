@@ -906,6 +906,9 @@ class DungeonCanvasViewer {
   void InvalidateExternalSpriteResources();
   const project::YazeProject* project() const { return project_; }
   const zelda3::SpriteDirectoryEntry* ProjectSpriteEntry(int id) const;
+  const std::string& sprite_directory_problem() const {
+    return sprite_directory_problem_;
+  }
   CastleGuardView& guard_view() { return guard_view_; }
   DungeonMechanicCollision& mechanic_collision() { return mechanic_collision_; }
   d4_water::Preview& water_preview() { return d4_water_preview_; }
@@ -1488,6 +1491,7 @@ class DungeonCanvasViewer {
   mutable std::string directory_project_file_;
   mutable std::string directory_code_root_;
   mutable std::vector<zelda3::SpriteDirectoryEntry> sprite_directory_;
+  mutable std::string sprite_directory_problem_;
   CastleGuardView guard_view_;
   int sprite_conflict_room_ = -1;
   std::unordered_map<size_t, std::string> sprite_conflicts_;
