@@ -9,6 +9,7 @@
 #include "app/editor/sprite/zsprite.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/types/snes_palette.h"
+#include "zelda3/sprite/sprite_palette_rows.h"
 
 namespace yaze {
 namespace editor {
@@ -41,25 +42,21 @@ inline int StepFrameIndex(int current, int delta, int frame_count) {
   return std::clamp(current + delta, 0, frame_count - 1);
 }
 
-// The preview palettes SpriteEditor uses without a binding: the global
-// sprite palettes, then aux1/aux2/aux3 palettes until there are 8 rows.
+// Without a selected room or overworld, use Light World and the first
+// available area swatches. Each OAM row still has its hardware color slots.
 inline gfx::PaletteGroup DefaultSpritePreviewPalettes(
-    const gfx::PaletteGroup& global, const gfx::PaletteGroup& aux1,
-    const gfx::PaletteGroup& aux2, const gfx::PaletteGroup& aux3) {
+    const gfx::PaletteGroupMap& groups) {
+  const gfx::SnesPalette empty;
+  const auto& aux = groups.sprites_aux3;
+  const auto colors = zelda3::OutdoorSpriteColors(
+      groups, false, aux.empty() ? empty : aux.palette_ref(0),
+      aux.empty() ? empty : aux.palette_ref(aux.size() > 1 ? 1 : 0));
   gfx::PaletteGroup palettes;
-  for (size_t i = 0; i < global.size() && i < 8; i++) {
-    palettes.AddPalette(global.palette(i));
-  }
-  while (palettes.size() < 8) {
-    if (palettes.size() < 4 && aux1.size() > 0) {
-      palettes.AddPalette(aux1.palette(palettes.size() % aux1.size()));
-    } else if (palettes.size() < 6 && aux2.size() > 0) {
-      palettes.AddPalette(aux2.palette((palettes.size() - 4) % aux2.size()));
-    } else if (aux3.size() > 0) {
-      palettes.AddPalette(aux3.palette((palettes.size() - 6) % aux3.size()));
-    } else {
-      palettes.AddPalette(gfx::SnesPalette());
-    }
+  for (int row = 0; row < 8; ++row) {
+    gfx::SnesPalette palette;
+    for (int i = 0; i < 16; ++i)
+      palette.AddColor(colors[row * 16 + i]);
+    palettes.AddPalette(palette);
   }
   return palettes;
 }

@@ -25,6 +25,7 @@
 #include "app/platform/timing.h"
 #include "app/testing/test_manager.h"
 #include "imgui/imgui_internal.h"
+#include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/resource_labels.h"
 
 namespace yaze {
@@ -199,7 +200,74 @@ void EditorManager::UpdateEditorState() {
 
   // Delegate session updates to SessionCoordinator
   if (session_coordinator_) {
+    const auto owner_id = session_coordinator_->GetActiveSessionId();
     session_coordinator_->UpdateSessions();
+
+    // Dungeon activation changes the active editor list. Consume navigation
+    // only after transient session iteration has restored the original owner.
+    auto* owner = session_coordinator_->GetActiveRomSession();
+    int room = -1;
+    int entrance = -1;
+    for (size_t i = 0; i < session_coordinator_->GetActiveSessionCount(); ++i) {
+      auto* session =
+          static_cast<RomSession*>(session_coordinator_->GetSession(i));
+      if (!session)
+        continue;
+      auto* world = static_cast<OverworldEditor*>(
+          session->editors.GetExistingEditor(EditorType::kOverworld));
+      if (!world)
+        continue;
+      // Cancel background requests so they cannot fire on a later tab switch.
+      const int requested_room = std::exchange(world->jump_to_tab_, -1);
+      const int requested_entrance =
+          std::exchange(world->jump_to_entrance_, -1);
+      if (session == owner && session->session_id() == owner_id &&
+          session->rom.is_loaded() && world->rom() == &session->rom &&
+          *world->active()) {
+        room = requested_room;
+        entrance = requested_entrance;
+      }
+    }
+    if (room < 0 && entrance < 0)
+      return;
+    if (room >= 0 && entrance >= 0) {
+      toast_manager_.Show("Select a single entrance or return.",
+                          ToastType::kWarning);
+      return;
+    }
+    if (entrance >= 0) {
+      const auto layout = zelda3::ResolveEntranceLayout(
+          owner->rom.vector(), zelda3::EntranceLayoutAccess::kInspect);
+      if (!layout.ok() ||
+          entrance >= zelda3::ActiveRegularEntranceCount(*layout)) {
+        toast_manager_.Show("This entrance is unavailable in the current ROM.",
+                            ToastType::kWarning);
+        return;
+      }
+    }
+    const auto loaded = EnsureEditorAssetsLoaded(EditorType::kDungeon);
+    if (!loaded.ok()) {
+      toast_manager_.Show(std::string(loaded.message()), ToastType::kError);
+      return;
+    }
+    if (session_coordinator_->GetActiveRomSession() != owner ||
+        session_coordinator_->GetActiveSessionId() != owner_id)
+      return;
+    auto* dungeon = owner->editors.GetDungeonEditor();
+    if (!dungeon || dungeon->rom() != &owner->rom ||
+        room >= dungeon->TotalRoomCount()) {
+      toast_manager_.Show("Interior target unavailable.", ToastType::kWarning);
+      return;
+    }
+    SwitchToEditor(EditorType::kDungeon, true);
+    if (session_coordinator_->GetActiveRomSession() != owner ||
+        session_coordinator_->GetActiveSessionId() != owner_id ||
+        owner->editors.GetDungeonEditor() != dungeon)
+      return;
+    if (entrance >= 0)
+      dungeon->OpenRegularEntrance(entrance);
+    else
+      dungeon->add_room(room);
   }
 }
 

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <string>
 
+#include "app/editor/overworld/entity/exit_door_draw.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
@@ -249,25 +250,41 @@ bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
 
     const auto target_style =
         static_cast<zelda3::ExitDoorOverlayStyle>(style_idx);
-    if (door_changed) {
-      if (target_style == zelda3::ExitDoorOverlayStyle::kNone) {
-        exit.door_type_1_ = 0;
-        exit.door_type_2_ = 0;
-      } else if (!prev_geom.has_door()) {
-        zelda3::SnapExitDoorOverlayToExit(&exit, target_style, overworld);
+    int max_tile_x = 63, max_tile_y = 63;
+    zelda3::GetExitAreaTileBounds(prev_geom.parent_map_id, overworld,
+                                  &max_tile_x, &max_tile_y);
+    auto* storage = ImGui::GetStateStorage();
+    const auto issue_key = ImGui::GetID("##DoorPlacementIssue");
+    if (ImGui::IsWindowAppearing())
+      storage->SetInt(issue_key, 0);
+    auto update = [&](const absl::StatusOr<zelda3::OverworldExit>& next) {
+      storage->SetInt(issue_key, next.ok() ? 0 : 1);
+      if (next.ok()) {
+        exit.door_type_1_ = next->door_type_1_;
+        exit.door_type_2_ = next->door_type_2_;
       } else {
-        zelda3::EncodeExitDoorOverlay(target_style, state->x_pos, state->y_pos,
-                                      &exit.door_type_1_, &exit.door_type_2_);
+        ImGui::SetTooltip("%s", std::string(next.status().message()).c_str());
       }
       state->SyncDoorOverlayFrom(exit, overworld);
+    };
+    auto snap = [&](zelda3::ExitDoorOverlayStyle style) {
+      if (!overworld) {
+        storage->SetInt(issue_key, 2);
+        return;
+      }
+      update(PlanExitDoorAtPixel(exit, style, exit.x_, exit.y_, *overworld));
+    };
+    if (door_changed) {
+      if (prev_geom.has_door() ||
+          target_style == zelda3::ExitDoorOverlayStyle::kNone)
+        update(PlanExitDoorStyle(exit, target_style, state->x_pos, state->y_pos,
+                                 max_tile_x, max_tile_y));
+      else
+        snap(target_style);
     }
 
     const auto current_geom = zelda3::DecodeExitDoorOverlay(exit, overworld);
     if (current_geom.has_door()) {
-      int max_tile_x = 63;
-      int max_tile_y = 63;
-      zelda3::GetExitAreaTileBounds(current_geom.parent_map_id, overworld,
-                                    &max_tile_x, &max_tile_y);
       const float field_width = ImGui::GetFontSize() * 5.5f;
       bool pos_changed = false;
       ImGui::SetNextItemWidth(field_width);
@@ -276,12 +293,8 @@ bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
       ImGui::SetNextItemWidth(field_width);
       pos_changed |= ImGui::InputInt("Door Tile Y", &state->y_pos);
       if (pos_changed) {
-        state->x_pos = std::clamp(state->x_pos, 0, max_tile_x);
-        state->y_pos = std::clamp(state->y_pos, 0, max_tile_y);
-        zelda3::EncodeExitDoorOverlay(current_geom.style, state->x_pos,
-                                      state->y_pos, &exit.door_type_1_,
-                                      &exit.door_type_2_);
-        state->SyncDoorOverlayFrom(exit, overworld);
+        update(PlanExitDoorDraw(exit, state->x_pos, state->y_pos, max_tile_x,
+                                max_tile_y));
       }
       Text(tr("World px: (%d, %d)  Raw D1:$%04X D2:$%04X"),
            current_geom.world_x, current_geom.world_y, exit.door_type_1_,
@@ -291,10 +304,15 @@ bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
            exit.door_type_2_);
     }
     if (Button(ICON_MD_MY_LOCATION " Snap Door to Exit")) {
-      zelda3::SnapExitDoorOverlayToExit(
-          &exit, zelda3::ExitDoorOverlayStyle::kWooden, overworld);
-      state->SyncDoorOverlayFrom(exit, overworld);
+      snap(current_geom.has_door() ? current_geom.style
+                                   : zelda3::ExitDoorOverlayStyle::kWooden);
     }
+
+    if (storage->GetInt(issue_key) == 2)
+      ImGui::TextUnformatted(tr("Open a map to snap this door."));
+    else if (storage->GetInt(issue_key) == 1)
+      ImGui::TextUnformatted(
+          tr("Door unchanged. Check its bounds and return record."));
 
     Checkbox(tr("Special exit"), &state->special_exit);
     if (state->special_exit) {

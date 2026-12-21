@@ -183,6 +183,80 @@ absl::StatusOr<uint32_t> ValidateWindowLoRomSpan(uint32_t snes,
   return pc;
 }
 
+// OOSM v1, published by Core/gfx_sheet_table.asm only with native $1C rows.
+// Each pointer identifies one parallel table, not a packed per-map record.
+absl::Status ParseMinishAreas(const Rom& rom, GfxSheetWindowLayout& layout) {
+  constexpr uint32_t base = kMinishDirectoryPc;
+  if (rom.size() < base + 4 || ReadLe32(rom.data() + base) != 0x4D534F4F) {
+    return absl::OkStatus();
+  }
+  constexpr std::array<uint8_t, 13> strides = {3, 3, 1, 1, 1, 8, 1,
+                                               1, 1, 1, 1, 1, 1};
+  const auto* header = rom.data() + base;
+  if (rom.size() < base + 8 + 3 * strides.size() || header[4] != 1 ||
+      header[5] != kMinishFirstArea || header[6] != kMinishAreaCount ||
+      header[7] != static_cast<uint8_t>(GfxSheetWindowWorld::kMinish)) {
+    return absl::InvalidArgumentError("Invalid OOSM v1 Minish area header");
+  }
+  auto read24 = [](const uint8_t* p) {
+    return ReadLe16(p) | (static_cast<uint32_t>(p[2]) << 16);
+  };
+  std::array<uint32_t, strides.size()> offsets{};
+  for (size_t i = 0; i < strides.size(); ++i) {
+    const uint32_t address = read24(header + 8 + 3 * i);
+    const uint32_t length = strides[i] * kMinishAreaCount;
+    if (address < 0x28E600 || address + length > 0x28F000) {
+      return absl::InvalidArgumentError("OOSM table outside Minish row space");
+    }
+    ASSIGN_OR_RETURN(offsets[i], ValidateWindowLoRomSpan(address, length,
+                                                         rom.size(), "OOSM"));
+    for (size_t j = 0; j < i; ++j) {
+      if (Overlaps(offsets[i], offsets[i] + length, offsets[j],
+                   offsets[j] + strides[j] * kMinishAreaCount)) {
+        return absl::InvalidArgumentError("Overlapping OOSM tables");
+      }
+    }
+  }
+
+  layout.minish_areas.reserve(kMinishAreaCount);
+  for (int i = 0; i < kMinishAreaCount; ++i) {
+    auto row = [&](size_t column) {
+      return rom.data() + offsets[column] + strides[column] * i;
+    };
+    MinishArea area{};
+    area.map32_high_snes = read24(row(0));
+    area.map32_low_snes = read24(row(1));
+    for (uint32_t ptr : {area.map32_high_snes, area.map32_low_snes}) {
+      if (ptr == 0xFFFFFF) {
+        return absl::InvalidArgumentError("Empty OOSM Map32 pointer");
+      }
+      RETURN_IF_ERROR(
+          ValidateWindowLoRomSpan(ptr, 1, rom.size(), "OOSM Map32").status());
+    }
+    area.size = *row(2);
+    area.parent = *row(3);
+    const uint8_t world = *row(4);
+    if (area.size > 3 || area.parent < kMinishFirstArea ||
+        area.parent >= kMinishFirstArea + kMinishAreaCount ||
+        (world != 0 && world != 0x40)) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Invalid OOSM size, parent or world for $%02X",
+                          kMinishFirstArea + i));
+    }
+    area.dark = world == 0x40;
+    std::copy_n(row(5), area.sheets.size(), area.sheets.begin());
+    area.main_palette = *row(6);
+    area.palette_set = *row(7);
+    area.animated = *row(8);
+    area.area_gfx = *row(9);
+    area.entry_gfx = *row(10);
+    area.sprite_gfx = *row(11);
+    area.sprite_palette = *row(12);
+    layout.minish_areas.push_back(area);
+  }
+  return absl::OkStatus();
+}
+
 // Validates and loads a version 2 world-select block into `layout`.
 absl::Status ParseWindowWorldSelect(const uint8_t* block,
                                     GfxSheetWindowLayout& layout) {
@@ -314,6 +388,7 @@ absl::StatusOr<std::optional<GfxSheetWindowLayout>> InspectGfxSheetWindowHeader(
                                 rom.size(), "world_select_snes"));
     RETURN_IF_ERROR(
         ParseWindowWorldSelect(rom.data() + layout.world_select_pc, layout));
+    RETURN_IF_ERROR(ParseMinishAreas(rom, layout));
   }
 
   struct Span {
@@ -1391,6 +1466,9 @@ std::optional<GfxSheetWindowWorld> WindowWorldForOverworldMap(int map_id) {
 
 std::optional<GfxSheetWindowWorld> WindowWorldForOverworldMap(
     const std::optional<GfxSheetWindowLayout>& window, int map_id) {
+  if (window && window->FindMinishArea(map_id)) {
+    return GfxSheetWindowWorld::kMinish;
+  }
   if (window.has_value() && window->HasWorldSelect() && map_id >= 0 &&
       static_cast<size_t>(map_id) < kGfxSheetWindowOverworldMapCount) {
     return static_cast<GfxSheetWindowWorld>(

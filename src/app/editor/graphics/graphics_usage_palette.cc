@@ -644,11 +644,24 @@ std::optional<GraphicsPaletteSelection> ResolveUsageDefaultPalette(
     if (classification.category == SheetSemanticCategory::kSprite ||
         (!use.spritesets.empty() || !use.ow_areas_sprite.empty() ||
          !use.rooms_sprite.empty())) {
+      // A sheet carries no OBJ palette bits. Without a scene or a project
+      // binding use the first global OBJ row from the most common world.
+      int light = 0;
+      int dark = 0;
+      for (int id : use.ow_areas_sprite) {
+        if (id >= 0 && id < 0x40)
+          ++light;
+        if (id >= 0x40 && id < 0x80)
+          ++dark;
+      }
+      const auto& globals = game_data->palette_groups.global_sprites;
+      if (!globals.empty()) {
+        return GraphicsPaletteSelection{
+            .group = "global_sprites",
+            .palette = dark > light && globals.size() > 1 ? 1 : 0,
+            .row = 0};
+      }
       auto selection = FromRole(gfx::SheetRole::kSpriteAux1);
-      if (GroupExists(game_data, selection.group))
-        return selection;
-      selection = GraphicsPaletteSelection{
-          .group = "global_sprites", .palette = 0, .row = 0};
       if (GroupExists(game_data, selection.group))
         return selection;
     }

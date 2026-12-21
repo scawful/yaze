@@ -28,6 +28,7 @@
 
 // Project headers
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
+#include "app/editor/dungeon/dungeon_entrance_edit_policy.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/dungeon/dungeon_room_transfer.h"
@@ -139,6 +140,10 @@ void DungeonEditorV2::SetDependencies(const EditorDependencies& deps) {
   }
   minecart_collision_ownership_.clear();
   ++minecart_collision_generation_;
+  const std::string path = deps.project ? deps.project->filepath : "";
+  const bool project_changed =
+      dependencies_.project != deps.project || preview_project_path_ != path;
+  preview_project_path_ = path;
   Editor::SetDependencies(deps);
   room_selector_.SetProject(deps.project);
   abyss_gbc_.SetProject(deps.project);
@@ -153,6 +158,18 @@ void DungeonEditorV2::SetDependencies(const EditorDependencies& deps) {
   // Dependency rebinding is the project-reload boundary even when the project
   // object is reused in place with a newly loaded manifest.
   InvalidateDungeonRenderContextCensus();
+  if (project_changed) {
+    pending_graphics_preview_entrance_.reset();
+    automatic_entrance_preview_ = true;
+    pinned_entrance_slot_ = -1;
+    current_entrance_id_ = zelda3::kNumDungeonSpawnPoints;
+    room_selector_.set_current_entrance_id(current_entrance_id_);
+  }
+  DropLocalEntranceContext();
+  if (project_changed && is_loaded_) {
+    ApplyEntranceRenderContextToLoadedRooms();
+    RefreshEntranceCameraOverlays();
+  }
   if (minecart_track_editor_panel_) {
     const absl::Status status =
         minecart_track_editor_panel_->RebindProjectContext(deps.project);
@@ -794,6 +811,7 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
   pending_entity_undo_ = {};
   pending_selection_undo_ = {};
   pending_swap_ = {};
+  exchange_pending_ = false;
   pending_workflow_mode_ = {};
   pending_standalone_tool_window_ = {};
   undo_restore_triggered_ping_ = false;
@@ -810,6 +828,10 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
   entrances_ = std::move(refreshed_entrances);
   spawn_points_ = std::move(refreshed_spawn_points);
   InvalidateDungeonRenderContextCensus();
+  // The entrance tables were just replaced; a local slot may now name another
+  // room's entrance. The load-wide re-apply below resolves every room again.
+  local_entrance_slot_ = -1;
+  local_entrance_room_ = -1;
   ReloadWaterFillZones();
   // Refreshed rooms were move-assigned and lost their catalog pointer.
   ReloadExpandedEntityCatalog();
@@ -871,6 +893,9 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
       });
   bind_viewer(workbench_viewer_.get(), current_room_id_);
   bind_viewer(workbench_compare_viewer_.get(), compare_room_id);
+  // Move-assigned rooms lost their render-local context. Restore it for every
+  // loaded room, not only the ones a viewer is bound to.
+  ApplyEntranceRenderContextToLoadedRooms();
 
   if (object_selector_panel_) {
     object_selector_panel_->SetContext({rom_, game_data_});
@@ -1218,6 +1243,31 @@ void DungeonEditorV2::Initialize() {
           SwapRoomInPanel(old_room, new_room);
         },
         &rooms_);
+    matrix_panel->SetExchangeCallback(
+        [this](int a, int b, std::string* review) {
+          return PrepareRoomExchange(a, b, review);
+        });
+    matrix_panel->SetArrivalMenu([this](int id) {
+      std::vector<gui::MenuItemSpec> items;
+      for (int slot : RoomArrivalSlots(id)) {
+        items.emplace_back(
+            absl::StrFormat("Camera - %s", DungeonEntrancePreviewLabel(slot)),
+            [this, slot, id]() {
+              const auto current = RoomArrivalSlots(id);
+              if (std::find(current.begin(), current.end(), slot) ==
+                  current.end())
+                return;
+              OnEntranceSelected(slot);
+              if (IsWorkbenchWorkflowEnabled() && workbench_panel_) {
+                workbench_panel_->FocusEntranceBrowser();
+                OpenWindow("dungeon.workbench");
+              } else {
+                OpenWindow("dungeon.entrance_properties");
+              }
+            });
+      }
+      return items;
+    });
     matrix_panel->SetExpandedCreationCallback(
         [this](int id) { return CreateExpandedRoom(id); });
     matrix_panel->SetExpandedObjectCallback(
@@ -1398,8 +1448,12 @@ absl::Status DungeonEditorV2::Load() {
       if (!automatic_entrance_preview_) {
         current_entrance_id_ = pending_entrance;
       }
+      pinned_entrance_slot_ =
+          automatic_entrance_preview_ ? -1 : pending_entrance;
     }
   }
+  local_entrance_slot_ = -1;
+  local_entrance_room_ = -1;
   InvalidateDungeonRenderContextCensus();
   InvalidateGraphicsKitIndex();
 
@@ -1542,6 +1596,7 @@ absl::Status DungeonEditorV2::Load() {
   custom_collision_panel_ = custom_collision_panel.get();
 
   auto water_fill_panel = std::make_unique<WaterFillPanel>(nullptr, nullptr);
+  water_fill_panel->SetUndoManager(&undo_manager_);
   water_fill_panel_ = water_fill_panel.get();
 
   auto room_tag_panel = std::make_unique<RoomTagEditorPanel>();
@@ -2008,6 +2063,15 @@ absl::Status DungeonEditorV2::Update() {
   // Poll the async ownership census and propagate a newly resolved entrance
   // context before any room or graphics surface draws this frame.
   ApplyEntranceRenderContext(current_room_id_);
+  if (dungeon_render_context_census_revision_ !=
+      applied_dungeon_render_context_census_revision_) {
+    // A census result arrived (possibly polled by another room's resolution).
+    // Rooms no viewer shows would otherwise keep the header fallback they were
+    // given while ownership was still unknown.
+    applied_dungeon_render_context_census_revision_ =
+        dungeon_render_context_census_revision_;
+    ApplyEntranceRenderContextToLoadedRooms();
+  }
 
   if (!IsWorkbenchWorkflowEnabled() || active_rooms_.Size > 0) {
     DrawRoomPanels();
@@ -3254,6 +3318,11 @@ void DungeonEditorV2::OnRoomSelected(int room_id, bool request_focus) {
   if (room_id != current_room_id_ && workbench_panel_) {
     workbench_panel_->NotifyRoomChanged(current_room_id_);
   }
+  // An entrance opened by navigation covers only its own target room. Any
+  // other room is an ordinary selection and goes back to automatic context.
+  if (local_entrance_room_ >= 0 && room_id != local_entrance_room_) {
+    DropLocalEntranceContext();
+  }
   current_room_id_ = room_id;
   if (automatic_entrance_preview_) {
     const auto context = ResolveDungeonRenderContextForRoom(room_id);
@@ -3352,16 +3421,28 @@ void DungeonEditorV2::OnEntranceSelected(int entrance_id) {
   if (entrance_id < 0 || entrance_id >= static_cast<int>(entrances_.size())) {
     return;
   }
+  // Navigation only: the entrance decides graphics for its own target room,
+  // including a room with several entrances. It is not a global pin, so
+  // automatic_entrance_preview_ and any pin from SetGraphicsPreviewEntrance
+  // are left alone.
   current_entrance_id_ = entrance_id;
-  automatic_entrance_preview_ = false;
   room_selector_.set_current_entrance_id(entrance_id);
-  RefreshEntranceCameraOverlays();
-
   const int room_id = ResolveEntranceRoomId(entrance_id);
-  if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
-    return;
+  const bool target_valid =
+      room_id >= 0 && room_id < static_cast<int>(rooms_.size());
+  const int previous_local_room = local_entrance_room_;
+  local_entrance_slot_ = target_valid ? entrance_id : -1;
+  local_entrance_room_ = target_valid ? room_id : -1;
+  if (previous_local_room >= 0 && previous_local_room != local_entrance_room_) {
+    ApplyEntranceRenderContext(previous_local_room);
   }
-  OnRoomSelected(room_id);
+  RefreshEntranceCameraOverlays();
+  if (target_valid) {
+    OnRoomSelected(room_id);
+  }
+  // Rooms that were showing the previous local entrance (or are otherwise
+  // open) re-resolve; none of them inherits this entrance.
+  RefreshOpenRoomGraphicsContexts();
 }
 
 void DungeonEditorV2::SetGraphicsPreviewRegularEntrance(
@@ -3394,6 +3475,8 @@ void DungeonEditorV2::SetGraphicsPreviewEntrance(int entrance_id) {
     if (!automatic_entrance_preview_) {
       current_entrance_id_ = entrance_id;
     }
+    pinned_entrance_slot_ = automatic_entrance_preview_ ? -1 : entrance_id;
+    DropLocalEntranceContext();
     room_selector_.set_current_entrance_id(current_entrance_id_);
     return;
   }
@@ -3401,21 +3484,79 @@ void DungeonEditorV2::SetGraphicsPreviewEntrance(int entrance_id) {
   automatic_entrance_preview_ = (entrance_id == -1);
   if (!automatic_entrance_preview_)
     current_entrance_id_ = entrance_id;
+  // The only global pin. A deliberate choice (or reset to Auto) replaces any
+  // entrance that navigation had scoped to a single room.
+  pinned_entrance_slot_ = automatic_entrance_preview_ ? -1 : entrance_id;
+  DropLocalEntranceContext();
   room_selector_.set_current_entrance_id(current_entrance_id_);
   RefreshEntranceCameraOverlays();
   OnRoomSelected(current_room_id_, /*request_focus=*/false);
+  RefreshOpenRoomGraphicsContexts();
+}
+
+void DungeonEditorV2::RefreshOpenRoomGraphicsContexts() {
+  std::vector<int> other_room_ids;
+  const auto add_other_room = [this, &other_room_ids](int room_id) {
+    if (room_id == current_room_id_ || !IsValidRoomId(room_id) ||
+        std::find(other_room_ids.begin(), other_room_ids.end(), room_id) !=
+            other_room_ids.end()) {
+      return;
+    }
+    other_room_ids.push_back(room_id);
+  };
   for (int i = 0; i < active_rooms_.Size; ++i) {
-    const int rid = active_rooms_[i];
-    if (rid != current_room_id_) {
-      ApplyCurrentRoomPalette(rid);
-      if (IsValidRoomId(rid) && rooms_[rid].IsLoaded()) {
-        rooms_[rid].PrepareForRender();
-      }
+    add_other_room(active_rooms_[i]);
+  }
+  // Workbench workflows open standalone rooms without listing them in
+  // active_rooms_, so also cover every room that owns a viewer.
+  room_viewers_.ForEach(
+      [&add_other_room](int room_id, std::unique_ptr<DungeonCanvasViewer>&) {
+        add_other_room(room_id);
+      });
+  for (const int room_id : other_room_ids) {
+    ApplyCurrentRoomPalette(room_id);
+    if (rooms_[room_id].IsLoaded()) {
+      rooms_[room_id].PrepareForRender();
     }
   }
-  if (IsValidRoomId(current_room_id_) && rooms_[current_room_id_].IsLoaded()) {
-    rooms_[current_room_id_].PrepareForRender();
+  // ApplyCurrentRoomPalette writes editor-wide palette state and, in the
+  // workbench, reconfigures the shared viewer. Apply the current room last so
+  // that state is never left describing a different room.
+  if (IsValidRoomId(current_room_id_)) {
+    ApplyCurrentRoomPalette(current_room_id_);
+    if (rooms_[current_room_id_].IsLoaded()) {
+      rooms_[current_room_id_].PrepareForRender();
+    }
   }
+}
+
+std::vector<int> DungeonEditorV2::RoomArrivalSlots(int room_id) const {
+  std::vector<int> slots;
+  if (!rom() || !rom()->is_loaded() || room_id < 0 ||
+      room_id >= static_cast<int>(rooms_.size()))
+    return slots;
+  constexpr int first = zelda3::kNumDungeonSpawnPoints;
+  for (int slot = 0; slot < first; ++slot) {
+    if (CanEditDungeonSpawnPoint(slot, spawn_points_[slot]) &&
+        ResolveEntranceRoomId(slot) == room_id)
+      slots.push_back(slot);
+  }
+  auto layout = zelda3::ResolveEntranceLayout(
+      rom()->vector(), zelda3::EntranceLayoutAccess::kInspect);
+  if (!layout.ok())
+    return slots;
+  const int end = first + zelda3::ActiveRegularEntranceCount(*layout);
+  for (int slot = first;
+       slot < end && slot < static_cast<int>(entrances_.size()); ++slot) {
+    const auto& record = entrances_[slot];
+    if (record.loaded_layout_kind() == layout->kind &&
+        record.loaded_regular_entrance_count() == end - first &&
+        record.entrance_id_ == slot - first && record.load_status().ok() &&
+        CanEditDungeonEntrance(slot, record) &&
+        ResolveEntranceRoomId(slot) == room_id)
+      slots.push_back(slot);
+  }
+  return slots;
 }
 
 int DungeonEditorV2::ResolveEntranceRoomId(int entrance_id) const {
@@ -3489,7 +3630,24 @@ void DungeonEditorV2::OpenRegularEntrance(int entrance_id) {
   }
   if (entrance_id < 0 || entrance_id >= active_count)
     return;
-  OnEntranceSelected(zelda3::kNumDungeonSpawnPoints + entrance_id);
+  const int slot = zelda3::kNumDungeonSpawnPoints + entrance_id;
+  if (is_loaded_ || dependencies_.window_manager) {
+    const auto slots = RoomArrivalSlots(ResolveEntranceRoomId(slot));
+    if (std::find(slots.begin(), slots.end(), slot) == slots.end()) {
+      if (dependencies_.toast_manager)
+        dependencies_.toast_manager->Show(
+            "Entrance unavailable. Check the door target.",
+            ToastType::kWarning);
+      return;
+    }
+  }
+  OnEntranceSelected(slot);
+  if (IsWorkbenchWorkflowEnabled() && workbench_panel_) {
+    workbench_panel_->FocusEntranceBrowser();
+    OpenWindow("dungeon.workbench");
+  } else {
+    OpenWindow("dungeon.entrance_properties");
+  }
 }
 
 void DungeonEditorV2::FocusRoom(int room_id) {
@@ -4623,9 +4781,21 @@ void DungeonEditorV2::DrawEditorMenu() {
   }
 
   ImGui::Separator();
-  if (ImGui::MenuItem(ICON_MD_SAVE " Apply Room", nullptr, false,
-                      valid_room && rom_ && rom_->is_loaded())) {
-    (void)SaveRoom(current_room_id_);
+  if (exchange_pending_) {
+    ImGui::MenuItem(ICON_MD_SAVE " File > Save keeps both rooms together",
+                    nullptr, false, false);
+  } else if (ImGui::MenuItem(ICON_MD_SAVE " Apply Room", nullptr, false,
+                             valid_room && rom_ && rom_->is_loaded())) {
+    const auto status = SaveRoom(current_room_id_);
+    if (!status.ok()) {
+      LOG_ERROR("DungeonEditorV2", "Apply Room failed: %s",
+                status.message().data());
+      if (dependencies_.toast_manager) {
+        dependencies_.toast_manager->Show(
+            absl::StrFormat("Apply Room failed: %s", status.message()),
+            ToastType::kError);
+      }
+    }
   }
   if (ImGui::MenuItem(ICON_MD_SAVE_ALT " Apply All Loaded Rooms", nullptr,
                       false, rom_ && rom_->is_loaded())) {

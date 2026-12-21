@@ -22,6 +22,57 @@
 namespace yaze::editor {
 namespace {
 
+TEST(SpritesetPreviewTest, OutdoorRowsRespectPackedBanksAndOamIndices) {
+  auto packed = [](int base, int n) {
+    gfx::SnesPalette p;
+    for (int i = 0; i < n; ++i)
+      p.AddColor(gfx::SnesColor(static_cast<uint16_t>(base + i)));
+    return p;
+  };
+  gfx::PaletteGroupMap groups;
+  for (int i = 0; i < 10; ++i) {
+    groups.sprites_aux1.AddPalette(packed(100 + 10 * i, 7));
+    groups.sprites_aux2.AddPalette(packed(200 + 10 * i, 7));
+  }
+  groups.global_sprites.AddPalette(packed(300, 60));
+  groups.global_sprites.AddPalette(packed(400, 60));
+  groups.sprites_aux3.AddPalette(packed(500, 7));
+  groups.sprites_aux3.AddPalette(packed(600, 7));
+  groups.armors.AddPalette(packed(700, 15));
+  const auto light = internal::DefaultSpritePreviewPalettes(groups);
+  ASSERT_EQ(light.size(), 8u);
+  for (int r = 0; r < 8; ++r)
+    ASSERT_EQ(light.palette_ref(r).size(), 16u);
+  EXPECT_EQ(light.palette_ref(0)[1].snes(), 110);
+  EXPECT_EQ(light.palette_ref(0)[9].snes(), 270);
+  EXPECT_EQ(light.palette_ref(1)[1].snes(), 300);
+  EXPECT_EQ(light.palette_ref(4)[15].snes(), 359);
+  EXPECT_EQ(light.palette_ref(5)[1].snes(), 500);
+  EXPECT_EQ(light.palette_ref(6)[1].snes(), 600);
+  EXPECT_EQ(light.palette_ref(6)[9].snes(), 260);
+  EXPECT_EQ(light.palette_ref(7)[15].snes(), 714);
+  const auto dark =
+      zelda3::OutdoorSpriteColors(groups, true, packed(800, 7), packed(900, 7));
+  EXPECT_EQ(dark[0x01].snes(), 130);
+  EXPECT_EQ(dark[0x09].snes(), 290);
+  EXPECT_EQ(dark[0x11].snes(), 400);
+  EXPECT_EQ(dark[0x4F].snes(), 459);
+  EXPECT_EQ(dark[0x51].snes(), 800);
+  EXPECT_EQ(dark[0x61].snes(), 900);
+  EXPECT_EQ(dark[0x69].snes(), 280);
+
+  project::SpriteAssetBinding binding;
+  binding.palette_rows[3] = {"global_sprites", 1};
+  binding.palette_rows[6] = {"sprites_aux3", 0};
+  auto bound = sprite_authoring::BindPaletteRows(
+      binding, light, groups.global_sprites, groups.sprites_aux1,
+      groups.sprites_aux2, groups.sprites_aux3);
+  ASSERT_TRUE(bound.ok()) << bound.status();
+  EXPECT_EQ(bound->palette_ref(3)[1].snes(), 430);
+  EXPECT_EQ(bound->palette_ref(6)[1].snes(), 500);
+  EXPECT_EQ(bound->palette_ref(6)[9].snes(), 260);
+}
+
 TEST(SpritesetPreviewTest, FrameTilesExpand16x16EntriesOnce) {
   zsprite::Frame frame;
   frame.Tiles.emplace_back(128, 112, false, false, 0x186, 5, true, 3);
@@ -76,9 +127,7 @@ Render RenderFrame(const Rom& rom, const zelda3::GameData& data,
     std::copy_n(indexed.begin(), std::min<size_t>(indexed.size(), 0x1000),
                 buffer.begin() + slot * 0x1000);
   }
-  auto palettes = internal::DefaultSpritePreviewPalettes(
-      data.palette_groups.global_sprites, data.palette_groups.sprites_aux1,
-      data.palette_groups.sprites_aux2, data.palette_groups.sprites_aux3);
+  auto palettes = internal::DefaultSpritePreviewPalettes(data.palette_groups);
   SpriteDrawer drawer(buffer.data());
   drawer.SetPalettes(&palettes);
   gfx::Bitmap bitmap;
@@ -100,9 +149,7 @@ void DumpPpm(const std::string& name, const Render& render,
   if (dir == nullptr) {
     return;
   }
-  auto palettes = internal::DefaultSpritePreviewPalettes(
-      data.palette_groups.global_sprites, data.palette_groups.sprites_aux1,
-      data.palette_groups.sprites_aux2, data.palette_groups.sprites_aux3);
+  auto palettes = internal::DefaultSpritePreviewPalettes(data.palette_groups);
   constexpr int kScale = 4;
   std::ofstream out(std::filesystem::path(dir) / (name + ".ppm"),
                     std::ios::binary);

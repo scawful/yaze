@@ -303,6 +303,62 @@ void OverworldDoorInspector::DrawTile16GridPreview(OverworldEditor& editor,
   }
 }
 
+void OverworldDoorInspector::DrawOpenDoor(OverworldEditor& editor,
+                                          zelda3::ExitDoorOverlayStyle style) {
+  using Style = zelda3::ExitDoorOverlayStyle;
+  SyncRomState(editor);
+  if (!catalog_ || style == Style::kNone)
+    return;
+  const uint16_t* ids = nullptr;
+  int count = 2;
+  const char* caption = "Open door";
+  if (style == Style::kWooden) {
+    ids = catalog_->wooden_door_open_tiles.data();
+    if (!catalog_->wooden_door_rom_verified)
+      caption = "Wooden reference";
+  } else if (style == Style::kBombable) {
+    ids = zelda3::kVanillaBombableDoorOpenTile16.data();
+    caption = "Bombable reference";
+  } else {
+    const auto sequence =
+        style == Style::kSanctuary
+            ? zelda3::DoorAnimationSequenceId::kSanctuaryDoor
+            : zelda3::DoorAnimationSequenceId::kCastlePalaceDoor;
+    for (const auto& spec : zelda3::GetDoorAnimationSequences()) {
+      if (spec.id != sequence || spec.frame_entry_indices.empty())
+        continue;
+      const int index = spec.frame_entry_indices.back();
+      if (index < 0 ||
+          index >= static_cast<int>(catalog_->animation_tiles.entries.size()))
+        return;
+      ids = catalog_->animation_tiles.entries[index].tile16_ids.data();
+      count = 4;
+      break;
+    }
+  }
+  if (!ids)
+    return;
+  ImGui::PushID("ExitOpenArt");
+  ImGui::TextUnformatted(tr(caption));
+  const auto start = ImGui::GetCursorScreenPos();
+  DrawTile16GridPreview(editor, ids, count, count == 2);
+  if (ImGui::IsItemHovered()) {
+    const auto p = ImGui::GetMousePos();
+    const auto end = ImGui::GetItemRectMax();
+    const int cell = (p.x >= (start.x + end.x) * 0.5f ? 1 : 0) +
+                     (count == 4 && p.y >= (start.y + end.y) * 0.5f ? 2 : 0);
+    const int tile = ids[cell];
+    if (tile < editor.EditableTile16Count()) {
+      ImGui::SetTooltip("Pick shared Tile16 $%03X", tile);
+      if (ImGui::IsItemClicked())
+        editor.RequestTile16Selection(tile);
+    } else {
+      ImGui::SetTooltip("Tile16 $%03X is outside this bank.", tile);
+    }
+  }
+  ImGui::PopID();
+}
+
 void OverworldDoorInspector::DrawAnimationEditorTab(OverworldEditor& editor) {
   const auto sequences = zelda3::GetDoorAnimationSequences();
   if (sequences.empty()) {

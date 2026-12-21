@@ -5,7 +5,9 @@
 #include <string>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/dungeon/dungeon_rendering_helpers.h"
 #include "app/editor/overworld/entity/entity.h"
+#include "app/editor/overworld/entity/exit_door_draw.h"
 #include "app/editor/overworld/entity/fly_location_layer.h"
 #include "app/editor/overworld/entity/overworld_entity_labels.h"
 #include "app/gui/canvas/canvas.h"
@@ -18,6 +20,7 @@
 #include "util/log.h"
 #include "zelda3/common.h"
 #include "zelda3/overworld/overworld_item.h"
+#include "zelda3/sprite/sprite_oam_tables.h"
 
 namespace yaze {
 namespace editor {
@@ -158,11 +161,14 @@ void OverworldEntityRenderer::DrawExitsForWorld(const gui::CanvasRuntime& rt,
              door_overlay_proxy_.y_ !=
                  static_cast<int>(door_overlay_start_pos_.y));
         if (is_dragging_this_door) {
-          zelda3::OverworldExit preview_exit = each;
-          zelda3::SetExitDoorOverlayFromWorldPos(
-              &preview_exit, base_geom.style, door_overlay_proxy_.x_,
-              door_overlay_proxy_.y_, overworld_);
-          draw_geom = zelda3::DecodeExitDoorOverlay(preview_exit, overworld_);
+          const auto preview =
+              PlanExitDoorAtPixel(each, base_geom.style, door_overlay_proxy_.x_,
+                                  door_overlay_proxy_.y_, *overworld_);
+          if (preview.ok())
+            draw_geom = zelda3::DecodeExitDoorOverlay(*preview, overworld_);
+          else
+            ImGui::SetTooltip("%s",
+                              std::string(preview.status().message()).c_str());
         }
 
         const ImVec2 origin(rt.canvas_p0.x + rt.scrolling.x,
@@ -212,8 +218,13 @@ void OverworldEntityRenderer::DrawExitsForWorld(const gui::CanvasRuntime& rt,
                         draw_geom.world_y + draw_geom.height_px + 2);
         }
 
+        // Entities draw before the canvas commits the released drag. Keep
+        // the source proxy and row intact even when another door is under
+        // the pointer in this frame (including a second world or pane).
         const bool hovering_door =
             !door_overlay_drag_candidate_ && rt.hovered &&
+            !(ImGui::GetCurrentContext() &&
+              ImGui::IsMouseReleased(ImGuiMouseButton_Left)) &&
             IsPointInWorldRect(rt, draw_geom.world_x, draw_geom.world_y,
                                draw_geom.width_px, draw_geom.height_px);
         const bool shift_held =
@@ -271,9 +282,60 @@ void OverworldEntityRenderer::DrawItemsForWorld(const gui::CanvasRuntime& rt,
   }
 }
 
+OverworldEntityRenderer::PlacementPreview
+OverworldEntityRenderer::PreviewForMap(const zelda3::OverworldMap& map,
+                                       int phase, uint8_t sprite_id,
+                                       uint8_t tile_x) {
+  if (phase != map.game_state() || map.current_graphics().size() < 0x10000 ||
+      map.current_palette().size() < 256) {
+    return {};
+  }
+  // BuildTileset has already applied the selected map's graphics window.
+  // Use a fresh pose to avoid copying the placement's old 64 KiB CHR buffer.
+  zelda3::Sprite pose;
+  pose.set_id(sprite_id);
+  pose.SetOverworldArea(map.index(), tile_x, 0);
+  const auto* layout = zelda3::SpriteOamRegistry::GetLayout(sprite_id);
+  if (layout && (layout->graphics_resource || layout->graphics_sheet))
+    layout = nullptr;
+  return {zelda3::RenderSpritePreview(pose, map.current_graphics(), layout),
+          zelda3::SpriteCgramFromPalette(map.current_palette())};
+}
+
+namespace {
+void DrawPlacement(ImDrawList* draw, ImVec2 origin, float scale,
+                   const zelda3::OverworldMap* map, int phase, uint8_t id,
+                   float x, float y) {
+  if (!draw || !map || scale <= 0.f)
+    return;
+  const ImVec2 anchor(origin.x + x * scale, origin.y + y * scale);
+  const ImVec2 lo = draw->GetClipRectMin();
+  const ImVec2 hi = draw->GetClipRectMax();
+  const float margin = 128.f * scale;
+  if (anchor.x + margin < lo.x || anchor.x - margin > hi.x ||
+      anchor.y + margin < lo.y || anchor.y - margin > hi.y)
+    return;
+
+  // Preserve placement parity for alternate palettes (e.g. $A7).
+  const auto preview = OverworldEntityRenderer::PreviewForMap(
+      *map, phase, id, static_cast<int>(x / 16.f) & 0x3F);
+  const auto& image = preview.image;
+  if (image.status != zelda3::SpritePreviewStatus::kOk)
+    return;
+  const ImVec2 start(anchor.x + image.offset_x * scale,
+                     anchor.y + image.offset_y * scale);
+  const ImVec2 end(start.x + image.width * scale,
+                   start.y + image.height * scale);
+  DungeonRenderingHelpers::DrawSpritePreview(draw, image.indices,
+                                             {0, 0, image.width, image.height},
+                                             start, end, preview.colors);
+}
+}  // namespace
+
 void OverworldEntityRenderer::DrawSpritesForWorld(const gui::CanvasRuntime& rt,
-                                                  int world, int game_state,
-                                                  bool unified_bitmap) {
+                                                  int world, int game_state) {
+  const ImVec2 origin(rt.canvas_p0.x + rt.scrolling.x,
+                      rt.canvas_p0.y + rt.scrolling.y);
   const bool draw_labels = ShouldRenderEntityLabels(rt.scale);
   auto& records = *overworld_->mutable_sprites(game_state);
   auto ghost = character_preview.lock();
@@ -294,19 +356,10 @@ void OverworldEntityRenderer::DrawSpritesForWorld(const gui::CanvasRuntime& rt,
         hovered_entity_ = &sprite;
       }
 
-      if (core::FeatureFlags::get().overworld.kDrawOverworldSprites &&
-          sprite_previews_ && sprite.id() < sprite_previews_->size() &&
-          (*sprite_previews_)[sprite.id()].is_active()) {
-        if (unified_bitmap) {
-          gui::DrawBitmap(rt, (*sprite_previews_)[sprite.id()],
-                          static_cast<int>(sprite_x * rt.scale),
-                          static_cast<int>(sprite_y * rt.scale),
-                          2.0f * rt.scale, 255);
-        } else {
-          // Preserve byte-for-byte Single-mode DrawBitmap semantics.
-          canvas_->DrawBitmap((*sprite_previews_)[sprite.id()], sprite_x,
-                              sprite_y, 2.0f);
-        }
+      if (core::FeatureFlags::get().overworld.kDrawOverworldSprites) {
+        DrawPlacement(rt.draw_list, origin, rt.scale,
+                      overworld_->overworld_map(sprite.map_id()), game_state,
+                      sprite.id(), sprite_x, sprite_y);
       }
 
       if (draw_labels) {
@@ -315,13 +368,10 @@ void OverworldEntityRenderer::DrawSpritesForWorld(const gui::CanvasRuntime& rt,
       }
     }
   }
-  if (preview && ghost->position && ghost->art.empty() && sprite_previews_ &&
-      ghost->sprite_id < sprite_previews_->size() &&
-      (*sprite_previews_)[ghost->sprite_id].is_active()) {
-    gui::DrawBitmap(rt, (*sprite_previews_)[ghost->sprite_id],
-                    static_cast<int>(ghost->position->x * rt.scale),
-                    static_cast<int>(ghost->position->y * rt.scale),
-                    2.f * rt.scale, 255);
+  if (preview && ghost->position && ghost->art.empty()) {
+    DrawPlacement(rt.draw_list, origin, rt.scale,
+                  overworld_->overworld_map(ghost->target), game_state,
+                  ghost->sprite_id, ghost->position->x, ghost->position->y);
   }
   if (preview)
     ghost->Draw(
@@ -349,7 +399,7 @@ void OverworldEntityRenderer::DrawItems(const gui::CanvasRuntime& rt,
 
 void OverworldEntityRenderer::DrawSprites(const gui::CanvasRuntime& rt,
                                           int current_world, int game_state) {
-  DrawSpritesForWorld(rt, current_world, game_state, /*unified_bitmap=*/false);
+  DrawSpritesForWorld(rt, current_world, game_state);
 }
 
 void OverworldEntityRenderer::DrawAllEntities(
@@ -361,8 +411,7 @@ void OverworldEntityRenderer::DrawAllEntities(
       DrawExitsForWorld(rt, current_world);
       DrawEntrancesForWorld(rt, current_world);
       DrawItemsForWorld(rt, current_world);
-      DrawSpritesForWorld(rt, current_world, game_state,
-                          /*unified_bitmap=*/true);
+      DrawSpritesForWorld(rt, current_world, game_state);
       DrawFlyOverlay(rt, layout, current_world);
       return;
     }
@@ -405,7 +454,7 @@ void OverworldEntityRenderer::DrawAllEntities(
     }
     const gui::CanvasRuntime world_rt =
         OffsetRuntime(rt, layout.BlockOrigin(world));
-    DrawSpritesForWorld(world_rt, world, game_state, /*unified_bitmap=*/true);
+    DrawSpritesForWorld(world_rt, world, game_state);
   }
   DrawFlyOverlay(rt, layout, current_world);
 }
@@ -526,12 +575,13 @@ void OverworldEntityRenderer::DrawSprites(int current_world, int game_state,
         hovered_entity_ = &sprite;
       }
 
-      if (core::FeatureFlags::get().overworld.kDrawOverworldSprites &&
-          sprite_previews_ && sprite.id() < sprite_previews_->size()) {
-        if ((*sprite_previews_)[sprite.id()].is_active()) {
-          canvas_->DrawBitmap((*sprite_previews_)[sprite.id()], sprite_x,
-                              sprite_y, 2.0f);
-        }
+      if (core::FeatureFlags::get().overworld.kDrawOverworldSprites) {
+        const auto zero = canvas_->zero_point();
+        const auto scroll = canvas_->scrolling();
+        DrawPlacement(canvas_->draw_list(),
+                      {zero.x + scroll.x, zero.y + scroll.y}, scale,
+                      overworld_->overworld_map(sprite.map_id()), game_state,
+                      sprite.id(), sprite_x, sprite_y);
       }
 
       if (draw_labels) {

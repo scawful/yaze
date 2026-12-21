@@ -258,6 +258,10 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
           }
         });
     editor_->NormalizeCurrentSelectionState();
+    if (editor_->MinishActive()) {
+      editor_->DrawMinishCanvas();
+      return;
+    }
     DrawAnnotationControls();
   }
   const OverworldCanvasLayout layout = editor_->GetCanvasLayout();
@@ -2388,8 +2392,12 @@ absl::Status OverworldCanvasRenderer::DrawAreaGraphics() {
       map->LoadAreaGraphics();
       RETURN_IF_ERROR(map->BuildTileset());
     }
-    const uint64_t sheet_rev_hash =
+    const auto palette_rows =
+        OverworldPagePaletteRows(editor_->overworld_, graphics_map);
+    uint64_t sheet_rev_hash =
         ComputeOverworldMapSheetRevisionsHash(*map, editor_->game_data_);
+    for (int row : palette_rows)
+      sheet_rev_hash = sheet_rev_hash * 31 + row;
     const uint64_t current_hash = HashOverworldTile8AreaGraphics(
         map->current_graphics(), map->current_palette(), sheet_rev_hash);
     const auto cached_it = area_graphics_hashes_.find(graphics_map);
@@ -2399,8 +2407,8 @@ absl::Status OverworldCanvasRenderer::DrawAreaGraphics() {
         cached_it->second != current_hash;
     if (needs_rebuild) {
       editor_->palette_ = map->current_palette();
-      const auto remapped =
-          BuildRemappedTile8AreaGraphics(map->current_graphics());
+      const auto remapped = BuildRemappedTile8AreaGraphics(
+          map->current_graphics(), &palette_rows);
       const int height = std::max(1, static_cast<int>(remapped.size() / 0x80));
       auto& bmp_slot = editor_->current_graphics_set_[graphics_map];
       const bool needs_create =
@@ -2843,6 +2851,10 @@ void OverworldCanvasRenderer::DrawEntityHoverTooltipForCanvas(
 }
 
 void OverworldCanvasRenderer::DrawMapProperties() {
+  if (editor_->MinishActive()) {
+    editor_->DrawMinishProperties();
+    return;
+  }
   if (editor_->IsProjectTerrainMap(editor_->current_map_)) {
     if (ImGui::BeginChild("OverworldSidebar", ImVec2(0, 0),
                           ImGuiChildFlags_None))

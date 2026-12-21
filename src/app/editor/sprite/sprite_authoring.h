@@ -46,7 +46,28 @@ inline absl::StatusOr<gfx::PaletteGroup> BindPaletteRows(
     if (!group || index < 0 || static_cast<size_t>(index) >= group->size())
       return absl::OutOfRangeError(
           "Sprite palette binding unavailable in loaded ROM");
-    result.AddPalette(group->palette(index));
+    const auto& source = group->palette_ref(index);
+    if (row.group != "auto" && (source.size() == 7 || source.size() == 60)) {
+      // Bind a packed ROM row into the selected OAM row. Seven-color
+      // bindings retain the independent right half (environment/equipment).
+      gfx::SnesPalette bound;
+      if (i < defaults.size())
+        bound = defaults.palette_ref(i);
+      while (bound.size() < 16)
+        bound.AddColor(gfx::SnesColor(uint16_t{0}));
+      bound[0].set_transparent(true);
+      const int first = source.size() == 60 && i >= 1 && i <= 4
+                            ? static_cast<int>(i - 1) * 15
+                            : 0;
+      const int count = source.size() == 60 ? 15 : 7;
+      for (int c = 0; c < count; ++c) {
+        bound[c + 1] = source[first + c];
+        bound[c + 1].set_transparent(false);
+      }
+      result.AddPalette(bound);
+    } else {
+      result.AddPalette(source);
+    }
   }
   return result;
 }

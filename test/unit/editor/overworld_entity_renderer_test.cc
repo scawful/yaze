@@ -19,6 +19,54 @@
 namespace yaze::editor {
 namespace {
 
+TEST(OverworldEntityRendererTest, MissingMapArtNeverReusesThePreviousPose) {
+  zelda3::OverworldMap map;
+  map.set_game_state(0);
+  map.mutable_current_graphics()->assign(0x10000, 1);
+  map.mutable_current_palette()->set_size(256);
+  const auto read = [&]() {
+    return OverworldEntityRenderer::PreviewForMap(map, 0, 0x08).image;
+  };
+  ASSERT_EQ(read().status, zelda3::SpritePreviewStatus::kOk);
+  map.mutable_current_graphics()->pop_back();
+  EXPECT_TRUE(read().indices.empty());
+  map.mutable_current_graphics()->assign(0x10000, 2);
+  map.mutable_current_palette()->set_size(255);
+  EXPECT_TRUE(read().indices.empty());
+  map.mutable_current_palette()->set_size(256);
+  const auto restored = read();
+  ASSERT_FALSE(restored.indices.empty());
+  EXPECT_EQ(restored.indices.front(), 0xE2);
+}
+
+TEST(OverworldEntityRendererTest, SameSpriteUsesOwningMapAndPhase) {
+  zelda3::OverworldMap a, b;
+  for (auto* map : {&a, &b}) {
+    map->mutable_current_graphics()->assign(0x10000, 1);
+    map->mutable_current_palette()->set_size(256);
+  }
+  // The registered $08 pose uses OBJ 6. Identical pixels should resolve
+  // through different $E1 entries on the two maps.
+  (*a.mutable_current_palette())[0xE1] = gfx::SnesColor(uint16_t{0x001F});
+  (*b.mutable_current_palette())[0xE1] = gfx::SnesColor(uint16_t{0x7C00});
+  const auto first = OverworldEntityRenderer::PreviewForMap(a, 0, 0x08);
+  const auto second = OverworldEntityRenderer::PreviewForMap(b, 0, 0x08);
+  ASSERT_EQ(first.image.status, zelda3::SpritePreviewStatus::kOk);
+  ASSERT_EQ(second.image.status, zelda3::SpritePreviewStatus::kOk);
+  ASSERT_FALSE(first.image.indices.empty());
+  EXPECT_EQ(first.image.indices.front(), 0xE1);
+  EXPECT_EQ(first.image.indices, second.image.indices);
+  EXPECT_GT(first.colors[0xE1].r, second.colors[0xE1].r);
+  EXPECT_LT(first.colors[0xE1].b, second.colors[0xE1].b);
+  EXPECT_EQ(OverworldEntityRenderer::PreviewForMap(b, 1, 0x08).image.status,
+            zelda3::SpritePreviewStatus::kEmpty);
+  b.set_game_state(1);
+  b.mutable_current_graphics()->assign(0x10000, 2);
+  const auto changed = OverworldEntityRenderer::PreviewForMap(b, 1, 0x08);
+  ASSERT_FALSE(changed.image.indices.empty());
+  EXPECT_EQ(changed.image.indices.front(), 0xE2);
+}
+
 TEST(OverworldEntityRendererTest,
      ShouldRenderEntityLabelsRespectsZoomThreshold) {
   EXPECT_FLOAT_EQ(kOverworldEntityLabelMinScale, 0.5f);
@@ -67,8 +115,7 @@ TEST(OverworldEntityRendererTest,
                                              0, 0, 96, 96);
 
   gui::Canvas canvas;
-  std::vector<gfx::Bitmap> sprite_previews;
-  OverworldEntityRenderer renderer(&overworld, &canvas, &sprite_previews);
+  OverworldEntityRenderer renderer(&overworld, &canvas);
   const OverworldCanvasLayout unified(OverworldCanvasLayoutMode::kUnified);
 
   auto render_entities = [&](float scale, ImVec2 mouse_pos) -> int {

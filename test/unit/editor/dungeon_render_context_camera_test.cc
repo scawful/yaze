@@ -168,9 +168,76 @@ class DungeonEditorV2EntranceCameraTestPeer {
   static absl::Status Repair(DungeonEditorV2& editor, int slot_index) {
     return editor.RepairEntranceCamera(slot_index);
   }
+
+  // Sets an entrance's target room and main GFX without selecting it.
+  static void SetEntranceGraphics(DungeonEditorV2& editor, int slot_index,
+                                  int room_id, uint8_t main_gfx) {
+    editor.entrances_[slot_index].room_ = static_cast<int16_t>(room_id);
+    editor.entrances_[slot_index].blockset_ = main_gfx;
+  }
+
+  // Automatic mode as left behind by browsing: no explicit selection, but
+  // current_entrance_id_ still names the last room's entrance.
+  static void UseAutomaticPreview(DungeonEditorV2& editor,
+                                  int stale_entrance_slot) {
+    editor.automatic_entrance_preview_ = true;
+    editor.current_entrance_id_ = stale_entrance_slot;
+  }
+
+  static void ApplyToLoadedRooms(DungeonEditorV2& editor) {
+    editor.ApplyEntranceRenderContextToLoadedRooms();
+  }
+
+  static void SelectEntrance(DungeonEditorV2& editor, int slot_index) {
+    editor.OnEntranceSelected(slot_index);
+  }
+
+  static void AddOpenRoom(DungeonEditorV2& editor, int room_id) {
+    editor.active_rooms_.push_back(room_id);
+  }
+
+  static uint64_t CensusRevision(const DungeonEditorV2& editor) {
+    return editor.dungeon_render_context_census_revision_;
+  }
+
+  static uint64_t AppliedCensusRevision(const DungeonEditorV2& editor) {
+    return editor.applied_dungeon_render_context_census_revision_;
+  }
+
+  static DungeonRenderContext Resolve(const DungeonEditorV2& editor,
+                                      int room_id) {
+    return editor.ResolveDungeonRenderContextForRoom(room_id);
+  }
+
+  static void SelectRoom(DungeonEditorV2& editor, int room_id) {
+    editor.OnRoomSelected(room_id, /*request_focus=*/false);
+  }
+
+  static bool AutomaticPreview(const DungeonEditorV2& editor) {
+    return editor.automatic_entrance_preview_;
+  }
+
+  static int LocalEntranceSlot(const DungeonEditorV2& editor) {
+    return editor.local_entrance_slot_;
+  }
+
+  static int LocalEntranceRoom(const DungeonEditorV2& editor) {
+    return editor.local_entrance_room_;
+  }
 };
 
 namespace {
+
+// Materializes a loaded room with only its header blockset set, so resolution
+// reads the header without LoadRoom replacing it.
+void MaterializeLoadedRoom(DungeonEditorV2& editor, Rom* rom, int room_id,
+                           uint8_t header_blockset) {
+  auto& room = editor.rooms()[room_id];
+  room = zelda3::Room(room_id, rom);
+  room.SetLoaded(true);
+  room.SetTileObjects({});
+  room.SetBlockset(header_blockset);
+}
 
 class RoomMatrixCensusChipTest : public ::testing::Test {
  protected:
@@ -1007,6 +1074,357 @@ TEST(DungeonRenderContextTest, ContextSnapshotReportsOwnerSourceAndCamera) {
   EXPECT_EQ(value_for("graphics_source"), "Selected entrance");
   EXPECT_EQ(value_for("dungeon_owner"), "Dungeon 1");
   EXPECT_EQ(value_for("entrance_camera"), "Matches player position");
+}
+
+// Automatic mode leaves current_entrance_id_ on the previous room's entrance
+// when the new room has none. The snapshot must report the resolved graphics
+// entrance (none here), not that stale slot's camera.
+TEST(DungeonRenderContextTest,
+     ContextSnapshotIgnoresStaleEntranceCameraForRoomWithoutEntrance) {
+  using Peer = DungeonEditorV2EntranceCameraTestPeer;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  DungeonEditorV2 editor(&rom);
+  Peer::SetRenderContextCensus(editor, MakeCensus({{0x10, 0x11}}));
+  constexpr int kEntranceSlot = zelda3::kNumDungeonSpawnPoints;
+  Peer::SetRegularEntrance(
+      editor, kEntranceSlot,
+      StateFromDerived(/*room_id=*/0x10, /*player_x=*/0x0180,
+                       /*player_y=*/0x0290));
+  Peer::SetEntranceGraphics(editor, kEntranceSlot, 0x10, 0x2A);
+  Peer::UseAutomaticPreview(editor, kEntranceSlot);
+  // Room 0x70 has no owner and no direct entrance.
+  Peer::MaterializeCurrentRoom(editor, /*room_id=*/0x70,
+                               /*room_blockset=*/0x04);
+
+  const EditorContextSnapshot snapshot = editor.BuildContextSnapshot();
+  const auto value_for = [&snapshot](const std::string& id) {
+    const auto it = std::find_if(
+        snapshot.metadata.begin(), snapshot.metadata.end(),
+        [&id](const EditorContextValue& value) { return value.id == id; });
+    return it == snapshot.metadata.end() ? std::string{} : it->value;
+  };
+
+  EXPECT_EQ(value_for("graphics_entrance"), "None");
+  EXPECT_EQ(value_for("blockset"), "main 0x04 / room 0x04");
+  EXPECT_EQ(value_for("entrance_camera"), "");
+  for (const auto& diagnostic : snapshot.diagnostics) {
+    EXPECT_NE(diagnostic.id, "entrance_camera_invalid");
+    EXPECT_NE(diagnostic.id, "entrance_camera_custom");
+  }
+}
+
+// Rooms that no viewer shows only learn their render context when it is
+// re-applied. Each loaded room must get its own resolution: an inferred owner
+// entrance, the header for an ambiguous owner, and the header for an unowned
+// room. No entrance is ever chosen for the last two.
+TEST(DungeonRenderContextTest, LoadedRoomsResolveTheirOwnRenderContext) {
+  using Peer = DungeonEditorV2EntranceCameraTestPeer;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  zelda3::GameData data;
+  DungeonEditorV2 editor(&rom);
+  Peer::SetRenderContextCensus(editor,
+                               MakeCensus({{0x10, 0x11}, {0x50, 0x51, 0x52}}));
+  constexpr int kSlotA = zelda3::kNumDungeonSpawnPoints;
+  Peer::SetEntranceGraphics(editor, kSlotA, 0x10, 0x2A);
+  Peer::SetEntranceGraphics(editor, kSlotA + 1, 0x50, 0x10);
+  Peer::SetEntranceGraphics(editor, kSlotA + 2, 0x51, 0x11);
+  Peer::ClearSelectedEntrance(editor);
+  Peer::UseAutomaticPreview(editor, /*stale_entrance_slot=*/-1);
+
+  struct Case {
+    int room_id;
+    uint8_t header_blockset;
+    uint8_t expected;
+  };
+  const std::array<Case, 3> cases = {{
+      {0x11, 0x03, 0x2A},  // Sole owner entrance.
+      {0x52, 0x07, 0x07},  // Owner entrances disagree: header, no guess.
+      {0x70, 0x05, 0x05},  // No owner and no entrance: header.
+  }};
+  for (const auto& test_case : cases) {
+    auto& room = editor.rooms()[test_case.room_id];
+    room = zelda3::Room(test_case.room_id, &rom, &data);
+    room.SetLoaded(true);
+    room.SetBlockset(test_case.header_blockset);
+    ASSERT_EQ(room.render_entrance_blockset(), 0xFF) << test_case.room_id;
+  }
+  // A header-only room is not loaded and must be left untouched.
+  auto& unloaded = editor.rooms()[0x12];
+  unloaded = zelda3::Room(0x12, &rom, &data);
+  unloaded.SetBlockset(0x01);
+
+  Peer::ApplyToLoadedRooms(editor);
+
+  for (const auto& test_case : cases) {
+    EXPECT_EQ(editor.rooms()[test_case.room_id].render_entrance_blockset(),
+              test_case.expected)
+        << test_case.room_id;
+  }
+  EXPECT_EQ(editor.rooms()[0x12].render_entrance_blockset(), 0xFF);
+}
+
+// A globally pinned entrance owns graphics for every room, including loaded
+// rooms that are not the one being opened.
+TEST(DungeonRenderContextTest, ExplicitLoadedRoomRefreshKeepsSelectedEntrance) {
+  using Peer = DungeonEditorV2EntranceCameraTestPeer;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  zelda3::GameData data;
+  DungeonEditorV2 editor(&rom);
+  Peer::SetRenderContextCensus(editor, MakeCensus({{0x10, 0x11}}));
+  constexpr int kSlot = zelda3::kNumDungeonSpawnPoints;
+  Peer::SetSelectedEntranceGraphics(editor, kSlot, 0x10, 0x2A);
+  for (const int room_id : {0x11, 0x70}) {
+    auto& room = editor.rooms()[room_id];
+    room = zelda3::Room(room_id, &rom, &data);
+    room.SetLoaded(true);
+    room.SetBlockset(0x04);
+  }
+
+  Peer::ApplyToLoadedRooms(editor);
+
+  EXPECT_EQ(editor.rooms()[0x11].render_entrance_blockset(), 0x2A);
+  EXPECT_EQ(editor.rooms()[0x70].render_entrance_blockset(), 0x2A);
+  EXPECT_EQ(editor.rooms()[0x70].blockset(), 0x04) << "Header stays untouched";
+}
+
+// Opening an entrance (OnEntranceSelected) is navigation: its graphics apply
+// to the entrance's own target room only. Other open rooms keep resolving
+// automatically and the global pin stays untouched.
+TEST(DungeonRenderContextTest, OpeningEntranceScopesGraphicsToItsTargetRoom) {
+  using Peer = DungeonEditorV2EntranceCameraTestPeer;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  DungeonEditorV2 editor(&rom);
+  constexpr int kSlot = zelda3::kNumDungeonSpawnPoints;
+  constexpr int kOpenedRoom = 0x10;
+  constexpr int kOtherRoom = 0x20;
+  Peer::SetEntranceGraphics(editor, kSlot, kOpenedRoom, 0x2A);
+  MaterializeLoadedRoom(editor, &rom, kOpenedRoom, 0x05);
+  MaterializeLoadedRoom(editor, &rom, kOtherRoom, 0x04);
+  Peer::AddOpenRoom(editor, kOtherRoom);
+  ASSERT_TRUE(Peer::AutomaticPreview(editor));
+
+  Peer::SelectEntrance(editor, kSlot);
+
+  EXPECT_EQ(*editor.mutable_current_room_id(), kOpenedRoom);
+  EXPECT_TRUE(Peer::AutomaticPreview(editor)) << "Navigation must not pin";
+  EXPECT_EQ(editor.current_graphics_preview_entrance(), -1);
+  EXPECT_EQ(Peer::LocalEntranceSlot(editor), kSlot);
+  EXPECT_EQ(Peer::LocalEntranceRoom(editor), kOpenedRoom);
+  const auto opened = Peer::Resolve(editor, kOpenedRoom);
+  EXPECT_EQ(opened.entrance_slot, kSlot);
+  EXPECT_EQ(opened.effective_blockset(), 0x2A);
+  const auto other = Peer::Resolve(editor, kOtherRoom);
+  EXPECT_FALSE(other.uses_entrance());
+  EXPECT_EQ(other.effective_blockset(), 0x04);
+  EXPECT_EQ(editor.rooms()[kOtherRoom].render_entrance_blockset(), 0x04);
+  EXPECT_EQ(editor.rooms()[kOtherRoom].blockset(), 0x04);
+}
+
+// Ordinary selection of an unrelated room returns to automatic context; a room
+// with no entrance falls back to its own header, never to the last entrance.
+TEST(DungeonRenderContextTest, UnrelatedRoomSelectionReturnsToAutomatic) {
+  using Peer = DungeonEditorV2EntranceCameraTestPeer;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  DungeonEditorV2 editor(&rom);
+  constexpr int kSlot = zelda3::kNumDungeonSpawnPoints;
+  constexpr int kOpenedRoom = 0x10;
+  constexpr int kUnrelatedRoom = 0x20;
+  Peer::SetEntranceGraphics(editor, kSlot, kOpenedRoom, 0x2A);
+  MaterializeLoadedRoom(editor, &rom, kOpenedRoom, 0x05);
+  MaterializeLoadedRoom(editor, &rom, kUnrelatedRoom, 0x04);
+  Peer::SelectEntrance(editor, kSlot);
+  ASSERT_EQ(Peer::LocalEntranceRoom(editor), kOpenedRoom);
+
+  Peer::SelectRoom(editor, kUnrelatedRoom);
+
+  EXPECT_EQ(*editor.mutable_current_room_id(), kUnrelatedRoom);
+  EXPECT_EQ(Peer::LocalEntranceRoom(editor), -1);
+  EXPECT_EQ(Peer::LocalEntranceSlot(editor), -1);
+  EXPECT_TRUE(Peer::AutomaticPreview(editor));
+  const auto unrelated = Peer::Resolve(editor, kUnrelatedRoom);
+  EXPECT_FALSE(unrelated.uses_entrance());
+  EXPECT_EQ(unrelated.source, DungeonRenderContextSource::kRoomHeaderFallback);
+  EXPECT_EQ(unrelated.effective_blockset(), 0x04);
+  EXPECT_EQ(editor.rooms()[kUnrelatedRoom].render_entrance_blockset(), 0x04);
+  // The opened room is re-resolved automatically (sole direct entrance), not
+  // left on the explicit choice.
+  EXPECT_NE(Peer::Resolve(editor, kOpenedRoom).source,
+            DungeonRenderContextSource::kSelectedEntrance);
+}
+
+// A multi-entry room keeps the entrance the user chose for its own target, and
+// returns to the ambiguous header fallback afterwards; no canonical entrance
+// is guessed.
+TEST(DungeonRenderContextTest, MultiEntryRoomKeepsChosenEntrance) {
+  using Peer = DungeonEditorV2EntranceCameraTestPeer;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  DungeonEditorV2 editor(&rom);
+  constexpr int kFirst = zelda3::kNumDungeonSpawnPoints;
+  constexpr int kSecond = kFirst + 1;
+  constexpr int kRoom = 0x10;
+  constexpr int kUnrelatedRoom = 0x20;
+  Peer::SetEntranceGraphics(editor, kFirst, kRoom, 0x2A);
+  Peer::SetEntranceGraphics(editor, kSecond, kRoom, 0x3B);
+  MaterializeLoadedRoom(editor, &rom, kRoom, 0x05);
+  MaterializeLoadedRoom(editor, &rom, kUnrelatedRoom, 0x04);
+
+  const auto before = Peer::Resolve(editor, kRoom);
+  EXPECT_EQ(before.source, DungeonRenderContextSource::kAmbiguous);
+  EXPECT_FALSE(before.uses_entrance());
+  EXPECT_EQ(before.effective_blockset(), 0x05);
+
+  Peer::SelectEntrance(editor, kSecond);
+  EXPECT_EQ(Peer::Resolve(editor, kRoom).entrance_slot, kSecond);
+  EXPECT_EQ(Peer::Resolve(editor, kRoom).effective_blockset(), 0x3B);
+  EXPECT_EQ(editor.rooms()[kRoom].render_entrance_blockset(), 0x3B);
+
+  Peer::SelectEntrance(editor, kFirst);
+  EXPECT_EQ(Peer::Resolve(editor, kRoom).entrance_slot, kFirst);
+  EXPECT_EQ(Peer::Resolve(editor, kRoom).effective_blockset(), 0x2A);
+  EXPECT_EQ(editor.rooms()[kRoom].render_entrance_blockset(), 0x2A);
+  EXPECT_TRUE(Peer::AutomaticPreview(editor));
+
+  Peer::SelectRoom(editor, kUnrelatedRoom);
+  const auto after = Peer::Resolve(editor, kRoom);
+  EXPECT_EQ(after.source, DungeonRenderContextSource::kAmbiguous);
+  EXPECT_FALSE(after.uses_entrance());
+  EXPECT_EQ(after.effective_blockset(), 0x05);
+  EXPECT_EQ(editor.rooms()[kRoom].render_entrance_blockset(), 0x05);
+}
+
+// A navigation-local entrance belongs to the session that created it.
+TEST(DungeonRenderContextTest, SessionChangeDropsLocalEntrance) {
+  using Peer = DungeonEditorV2EntranceCameraTestPeer;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  Rom other_rom;
+  ASSERT_TRUE(other_rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  DungeonEditorV2 editor(&rom);
+  constexpr int kSlot = zelda3::kNumDungeonSpawnPoints;
+  constexpr int kRoom = 0x10;
+  Peer::SetEntranceGraphics(editor, kSlot, kRoom, 0x2A);
+  MaterializeLoadedRoom(editor, &rom, kRoom, 0x05);
+
+  Peer::SelectEntrance(editor, kSlot);
+  ASSERT_EQ(Peer::LocalEntranceRoom(editor), kRoom);
+  project::YazeProject project;
+  EditorDependencies deps;
+  deps.project = &project;
+  editor.SetDependencies(deps);
+  EXPECT_EQ(Peer::LocalEntranceRoom(editor), -1) << "Project switch";
+  EXPECT_EQ(Peer::LocalEntranceSlot(editor), -1);
+  EXPECT_NE(Peer::Resolve(editor, kRoom).source,
+            DungeonRenderContextSource::kSelectedEntrance);
+
+  Peer::SelectEntrance(editor, kSlot);
+  ASSERT_EQ(Peer::LocalEntranceRoom(editor), kRoom);
+  editor.SetRom(&other_rom);
+  EXPECT_EQ(Peer::LocalEntranceRoom(editor), -1) << "ROM change";
+  EXPECT_EQ(Peer::LocalEntranceSlot(editor), -1);
+  EXPECT_TRUE(Peer::AutomaticPreview(editor));
+  EXPECT_EQ(editor.current_graphics_preview_entrance(), -1);
+}
+
+TEST(DungeonRenderContextTest, ProjectSwitchResetsGlobalPinWithoutRomChange) {
+  using Peer = DungeonEditorV2EntranceCameraTestPeer;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  project::YazeProject first, second;
+  first.filepath = "first.yaze";
+  second.filepath = "second.yaze";
+  DungeonEditorV2 editor(&rom);
+  EditorDependencies deps;
+  deps.project = &first;
+  editor.SetDependencies(deps);
+  constexpr int slot = zelda3::kNumDungeonSpawnPoints;
+  Peer::SetEntranceGraphics(editor, slot, 0x30, 0x3B);
+  MaterializeLoadedRoom(editor, &rom, 0x70, 0x04);
+  editor.SetGraphicsPreviewEntrance(slot);
+  editor.SetDependencies(deps);
+  ASSERT_EQ(editor.current_graphics_preview_entrance(), slot);
+  first.filepath = "reopened.yaze";
+  editor.SetDependencies(deps);
+  EXPECT_EQ(editor.current_graphics_preview_entrance(), -1);
+  EXPECT_EQ(Peer::Resolve(editor, 0x70).effective_blockset(), 0x04);
+  editor.SetGraphicsPreviewEntrance(slot);
+  deps.project = &second;
+  editor.SetDependencies(deps);
+  EXPECT_EQ(editor.current_graphics_preview_entrance(), -1);
+  EXPECT_EQ(Peer::Resolve(editor, 0x70).effective_blockset(), 0x04);
+}
+
+// Only SetGraphicsPreviewEntrance pins globally. Navigation scopes its own
+// entrance to its target and the pin survives it; Auto clears the pin.
+TEST(DungeonRenderContextTest, GlobalPinSurvivesNavigationAndResetsToAuto) {
+  using Peer = DungeonEditorV2EntranceCameraTestPeer;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  DungeonEditorV2 editor(&rom);
+  constexpr int kNavSlot = zelda3::kNumDungeonSpawnPoints;
+  constexpr int kPinSlot = kNavSlot + 1;
+  constexpr int kNavRoom = 0x10;
+  constexpr int kPinRoom = 0x30;
+  constexpr int kBrowsedRoom = 0x70;
+  Peer::SetEntranceGraphics(editor, kNavSlot, kNavRoom, 0x2A);
+  Peer::SetEntranceGraphics(editor, kPinSlot, kPinRoom, 0x3B);
+  MaterializeLoadedRoom(editor, &rom, kNavRoom, 0x05);
+  MaterializeLoadedRoom(editor, &rom, kBrowsedRoom, 0x04);
+
+  editor.SetGraphicsPreviewEntrance(kPinSlot);
+  EXPECT_EQ(editor.current_graphics_preview_entrance(), kPinSlot);
+  EXPECT_EQ(Peer::Resolve(editor, kBrowsedRoom).entrance_slot, kPinSlot);
+  EXPECT_EQ(Peer::Resolve(editor, kBrowsedRoom).effective_blockset(), 0x3B);
+
+  Peer::SelectEntrance(editor, kNavSlot);
+  EXPECT_EQ(editor.current_graphics_preview_entrance(), kPinSlot)
+      << "Navigation must not move the pin";
+  EXPECT_EQ(Peer::Resolve(editor, kNavRoom).entrance_slot, kNavSlot);
+  EXPECT_EQ(Peer::Resolve(editor, kNavRoom).effective_blockset(), 0x2A);
+  EXPECT_EQ(Peer::Resolve(editor, kBrowsedRoom).entrance_slot, kPinSlot);
+
+  Peer::SelectRoom(editor, kBrowsedRoom);
+  EXPECT_EQ(Peer::LocalEntranceRoom(editor), -1);
+  EXPECT_EQ(editor.current_graphics_preview_entrance(), kPinSlot);
+  EXPECT_EQ(Peer::Resolve(editor, kNavRoom).entrance_slot, kPinSlot);
+  EXPECT_EQ(Peer::Resolve(editor, kBrowsedRoom).entrance_slot, kPinSlot);
+
+  editor.SetGraphicsPreviewEntrance(-1);
+  EXPECT_EQ(editor.current_graphics_preview_entrance(), -1);
+  EXPECT_TRUE(Peer::AutomaticPreview(editor));
+  EXPECT_FALSE(Peer::Resolve(editor, kBrowsedRoom).uses_entrance());
+  EXPECT_EQ(Peer::Resolve(editor, kBrowsedRoom).effective_blockset(), 0x04);
+}
+
+// The async census may be polled by any room's resolution. Update() applies
+// loaded rooms whenever the stored result's revision changes, so the revision
+// must move exactly once per stored census.
+TEST(DungeonRenderContextTest, StoredCensusAdvancesRevisionOnce) {
+  using Peer = DungeonEditorV2EntranceCameraTestPeer;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(zelda3::test::BuildRoomCensusTestRom()).ok());
+  project::YazeProject project;
+  ASSERT_TRUE(
+      project.hack_manifest.LoadFromString(R"({"manifest_version":2})").ok());
+  DungeonEditorV2 editor(&rom);
+  EditorDependencies deps;
+  deps.project = &project;
+  editor.SetDependencies(deps);
+  const uint64_t before = Peer::CensusRevision(editor);
+  EXPECT_EQ(Peer::Census(editor), nullptr);
+  EXPECT_EQ(Peer::CensusRevision(editor), before);
+  ASSERT_TRUE(Peer::WaitForPendingCensus(editor));
+
+  ASSERT_NE(Peer::Census(editor), nullptr);
+  EXPECT_EQ(Peer::CensusRevision(editor), before + 1);
+  ASSERT_NE(Peer::Census(editor), nullptr);
+  EXPECT_EQ(Peer::CensusRevision(editor), before + 1);
+  EXPECT_EQ(Peer::AppliedCensusRevision(editor), before);
 }
 
 TEST(DungeonEntranceCameraTest, DerivesUpperLeftAndLowerRightStates) {

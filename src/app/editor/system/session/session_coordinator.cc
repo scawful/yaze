@@ -1163,21 +1163,6 @@ void SessionCoordinator::UpdateSessions() {
           continue;
         }
 
-        if (rom_loaded && editor->type() == EditorType::kOverworld) {
-          auto& overworld_editor = static_cast<OverworldEditor&>(*editor);
-          if (overworld_editor.jump_to_tab() != -1) {
-            // Set the dungeon editor to the jump to tab
-            session->editors.GetDungeonEditor()->add_room(
-                overworld_editor.jump_to_tab());
-            overworld_editor.jump_to_tab_ = -1;
-          }
-          if (overworld_editor.jump_to_entrance_ != -1) {
-            session->editors.GetDungeonEditor()->OpenRegularEntrance(
-                overworld_editor.jump_to_entrance_);
-            overworld_editor.jump_to_entrance_ = -1;
-          }
-        }
-
         // CARD-BASED EDITORS: Don't wrap in Begin/End, they manage own windows
         bool is_card_based_editor =
             EditorManager::IsPanelBasedEditor(editor->type());

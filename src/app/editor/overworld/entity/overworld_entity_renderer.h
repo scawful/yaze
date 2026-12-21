@@ -15,6 +15,7 @@
 #include "zelda3/overworld/fly_locations.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_exit.h"
+#include "zelda3/sprite/sprite_preview_export.h"
 
 namespace yaze {
 class Rom;
@@ -57,11 +58,16 @@ bool ShouldRenderEntityLabels(float scale);
 class OverworldEntityRenderer {
  public:
   std::weak_ptr<ActorCanvasPreview> character_preview;
-  OverworldEntityRenderer(zelda3::Overworld* overworld, gui::Canvas* canvas,
-                          std::vector<gfx::Bitmap>* sprite_previews)
-      : overworld_(overworld),
-        canvas_(canvas),
-        sprite_previews_(sprite_previews) {}
+  OverworldEntityRenderer(zelda3::Overworld* overworld, gui::Canvas* canvas)
+      : overworld_(overworld), canvas_(canvas) {}
+
+  struct PlacementPreview {
+    zelda3::SpritePreviewImage image;
+    zelda3::SpriteCgram colors;
+  };
+  static PlacementPreview PreviewForMap(const zelda3::OverworldMap& map,
+                                        int phase, uint8_t sprite_id,
+                                        uint8_t tile_x = 0);
 
   // ==========================================================================
   // Modern CanvasRuntime-based rendering methods (Phase 2)
@@ -129,14 +135,13 @@ class OverworldEntityRenderer {
   void DrawEntrancesForWorld(const gui::CanvasRuntime& rt, int world);
   void DrawItemsForWorld(const gui::CanvasRuntime& rt, int world);
   void DrawSpritesForWorld(const gui::CanvasRuntime& rt, int world,
-                           int game_state, bool unified_bitmap);
+                           int game_state);
   void DrawFlyOverlay(const gui::CanvasRuntime& rt,
                       const OverworldCanvasLayout& layout, int current_world);
 
   zelda3::GameEntity* hovered_entity_ = nullptr;
   zelda3::Overworld* overworld_;
   gui::Canvas* canvas_;
-  std::vector<gfx::Bitmap>* sprite_previews_;
   bool show_diggable_tiles_ = false;
   bool show_fly_locations_ = true;
   bool logged_missing_expanded_fly_symbols_ = false;

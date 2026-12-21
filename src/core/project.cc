@@ -2371,6 +2371,7 @@ void YazeProject::InitializeDefaults() {
   sprite_assets.clear();
   terrain_catalog_file.clear();
   lyra_terrain_file.clear();
+  minish_terrain.clear();
   lyra_build_request_file.clear();
   native_save_producer_file.clear();
   native_save_transfer_proof_file.clear();

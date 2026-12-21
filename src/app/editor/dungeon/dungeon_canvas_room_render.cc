@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/dungeon/d4_water_overlay.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/inspectors/minecart_ride_inspector.h"
@@ -402,6 +403,7 @@ void DungeonCanvasViewer::HandleRoomCanvasInput(
   }
 
   DrawMinecartRideCanvasOverlay(*this, canvas_rt, room, room_id);
+  DrawWaterPreviewOverlay(*this, canvas_rt, room, room_id);
 
   if (object_interaction_enabled_ && !tool_owns_input) {
     HandleRoomCanvasDropTargets(room, room_id);

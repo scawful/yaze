@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include "zelda3/overworld/overworld_exit.h"
 
 #include "absl/status/status.h"
 #include "zelda3/overworld/overworld_door_catalog.h"
@@ -22,6 +23,8 @@ class OverworldEditor;
 class OverworldDoorInspector {
  public:
   void Draw(OverworldEditor& editor);
+  void DrawOpenDoor(OverworldEditor& editor,
+                    zelda3::ExitDoorOverlayStyle style);
 
  private:
   void SyncRomState(OverworldEditor& editor);

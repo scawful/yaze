@@ -1,3 +1,4 @@
+#include "app/editor/overworld/entity/exit_door_draw.h"
 #include "app/editor/overworld/overworld_editor.h"
 
 #include <memory>
@@ -252,6 +253,90 @@ class OverworldRecordEditLifecycleTest : public ::testing::Test {
   Rom rom_;
   std::unique_ptr<OverworldEditor> editor_;
 };
+
+TEST_F(OverworldRecordEditLifecycleTest,
+       CastleDoorAlignmentOnlyMovesTheAnimation) {
+  for (const auto& [slot, room, original, x, y, expected] :
+       {std::tuple{13, 0x59, 0x8AB6, 27, 9, 0x84B6},
+        std::tuple{8, 0x56, 0x8692, 9, 4, 0x8212}}) {
+    auto& row = Returns()[slot];
+    row.room_id_ = room;
+    row.door_type_1_ = 0;
+    row.door_type_2_ = original;
+    const auto before = ReturnRecordState(row);
+    auto aligned = PlanExitDoorDraw(row, x, y, 31, 31);
+    ASSERT_TRUE(aligned.ok()) << aligned.status();
+    auto after = row;
+    after.door_type_2_ = expected;
+    ASSERT_TRUE(editor_->ApplyExitEdit(&row, *aligned).ok());
+    EXPECT_EQ(ReturnRecordState(row), ReturnRecordState(after));
+    ASSERT_TRUE(editor_->Undo().ok());
+    EXPECT_EQ(ReturnRecordState(row), before);
+  }
+}
+
+TEST_F(OverworldRecordEditLifecycleTest,
+       DoorDrawingTwoMovesUndoRedoAndReloadKeepTheReturn) {
+  using Style = zelda3::ExitDoorOverlayStyle;
+  auto& row = Returns()[kReturnRow];
+  row.x_camera_ = 0x129;
+  row.y_camera_ = 0x132;
+  row.map_pos_ = 0x178;
+  zelda3::EncodeExitDoorOverlay(Style::kWooden, 6, 31, &row.door_type_1_,
+                                &row.door_type_2_);
+  const auto original = row;
+  const auto neighbor = ReturnRecordState(Returns()[kReturnRow + 1]);
+  ASSERT_TRUE(zelda3::SaveExits(&rom_, Returns()).ok());
+  const auto initial = rom_.vector();
+  const auto& world = editor_->overworld();
+  EXPECT_FALSE(PlanExitDoorStyle(row, Style::kPalace, 6, 31, 31, 31).ok());
+  EXPECT_FALSE(PlanExitDoorAtPixel(row, Style::kWooden, 496, 48, world).ok());
+  EXPECT_FALSE(PlanExitDoorAtPixel(row, Style::kWooden, 0, 0, world).ok());
+  EXPECT_FALSE(PlanExitDoorAtPixel(row, Style::kPalace, 48, 496, world).ok());
+  EXPECT_EQ(ReturnRecordState(row), ReturnRecordState(original));
+  EXPECT_EQ(rom_.vector(), initial);
+  auto first = PlanExitDoorAtPixel(row, Style::kPalace, 479, 480, world);
+  ASSERT_TRUE(first.ok()) << first.status();
+  ASSERT_TRUE(editor_->ApplyExitEdit(&row, *first).ok());
+  EXPECT_EQ(ReturnRecordState(row), ReturnRecordState(*first));
+  auto second = PlanExitDoorDraw(row, 29, 30, 31, 31);
+  ASSERT_TRUE(second.ok()) << second.status();
+  ASSERT_TRUE(editor_->ApplyExitEdit(&row, *second).ok());
+  EXPECT_EQ(ReturnRecordState(row), ReturnRecordState(*second));
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(ReturnRecordState(row), ReturnRecordState(*first));
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(ReturnRecordState(row), ReturnRecordState(original));
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_EQ(ReturnRecordState(row), ReturnRecordState(*second));
+  EXPECT_EQ(ReturnRecordState(Returns()[kReturnRow + 1]), neighbor);
+  ASSERT_TRUE(zelda3::SaveExits(&rom_, Returns()).ok());
+  // Construct expected bytes independently of the overlay encoder.
+  auto expected = initial;
+  const auto write = [&](int base, uint16_t word) {
+    expected.at(base + 2 * kReturnRow) = word & 0xFF;
+    expected.at(base + 2 * kReturnRow + 1) = word >> 8;
+  };
+  write(zelda3::OWExitDoorType1, 0);
+  write(zelda3::OWExitDoorType2, 0x8000 | ((30 * 64 + 29) << 1));
+  ASSERT_EQ(rom_.vector(), expected);
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromData(rom_.vector()).ok());
+  auto loaded = zelda3::LoadExits(&reopened);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  const auto& saved = loaded->at(kReturnRow);
+  EXPECT_EQ(saved.room_id_, original.room_id_);
+  EXPECT_EQ(saved.map_pos_, original.map_pos_);
+  EXPECT_EQ(saved.x_player_, original.x_player_);
+  EXPECT_EQ(saved.y_player_, original.y_player_);
+  EXPECT_EQ(saved.x_camera_, original.x_camera_);
+  EXPECT_EQ(saved.y_camera_, original.y_camera_);
+  const auto overlay = zelda3::DecodeExitDoorOverlay(saved);
+  EXPECT_EQ(overlay.style, Style::kPalace);
+  EXPECT_EQ(overlay.local_tile_x, 29);
+  EXPECT_EQ(overlay.local_tile_y, 30);
+}
 
 TEST_F(OverworldRecordEditLifecycleTest,
        UnchangedLoadedReturnAndRoomOnlyEditPreserveRetainedCamera) {

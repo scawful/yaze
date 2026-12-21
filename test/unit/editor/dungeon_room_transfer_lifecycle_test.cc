@@ -8,19 +8,27 @@
 #include <utility>
 #include <vector>
 
+#include "absl/cleanup/cleanup.h"
+#include "app/editor/dungeon/dungeon_exchange_routes.h"
 #include "app/editor/dungeon/dungeon_room_transfer.h"
+#include "app/editor/dungeon/workspace/room_matrix_content.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gui/automation/widget_id_registry.h"
 #include "core/features.h"
 #include "core/project.h"
 #include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "gtest/gtest.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/snes.h"
+#include "rom/transaction.h"
 #include "zelda3/dungeon/dungeon_block_codec.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/object_dimensions.h"
+#include "zelda3/dungeon/pit_damage_table.h"
 #include "zelda3/dungeon/water_fill_zone.h"
+#include "zelda3/game_data.h"
 
 namespace yaze::editor {
 
@@ -47,6 +55,7 @@ constexpr int kObjectPc = 0x100000;
 constexpr int kSpriteTablePc = 0x04D000;
 constexpr int kSpritePc = 0x04D900;
 constexpr int kPotPc = 0x008000;
+constexpr int kPitPc = 0x116000;
 constexpr int kBlocksPc = 0x115000;
 
 void WritePointer(Rom& rom, int address, int destination) {
@@ -91,6 +100,9 @@ class DungeonRoomTransferLifecycleTest : public ::testing::TestWithParam<bool> {
     ASSERT_TRUE(
         rom_.WriteWord(SnesToPc(zelda3::kRoomLayoutPointers.front()), 0xFFFF)
             .ok());
+    WritePointer(rom_, zelda3::kPitPointer, kPitPc);
+    rom_.mutable_data()[zelda3::kPitCount] = 0;
+    ASSERT_TRUE(rom_.WriteWord(kPitPc, 2).ok());
     WritePointer(rom_, zelda3::kChestsDataPointer1, kChestPc);
     ASSERT_TRUE(rom_.WriteWord(zelda3::kChestsLengthPointer, 9).ok());
     ASSERT_TRUE(
@@ -234,7 +246,10 @@ class DungeonRoomTransferLifecycleTest : public ::testing::TestWithParam<bool> {
               selection);
   }
 
+  void CheckAutoChain(int via, bool return_to_middle);
+
   Rom rom_;
+  std::unique_ptr<zelda3::GameData> pit_game_;
   std::unique_ptr<DungeonEditorV2> editor_;
   DungeonCanvasViewer* viewer_ = nullptr;
   decltype(core::FeatureFlags::get().dungeon) previous_flags_{};
@@ -638,6 +653,672 @@ TEST_P(DungeonRoomTransferLifecycleTest,
   Source().MarkBlocksDirty();
   ExpectRejectedWithoutChanges([&] { return Preview().status(); });
   EXPECT_FALSE(Source().AreBlocksLoaded());
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest, MatrixReviewTracksIncomingDrafts) {
+  auto& neighbor = editor_->rooms()[2];
+  neighbor.SetHolewarp(1);
+  neighbor.SetStaircaseRoom(2, 1);
+  std::string text;
+  auto command = editor_->PrepareRoomExchange(0, 1, &text);
+  ASSERT_TRUE(command.ok()) << command.status();
+  EXPECT_NE(text.find("$002 pit/warp"), std::string::npos);
+  EXPECT_NE(text.find("$002 stair 3"), std::string::npos);
+  EXPECT_NE(text.find("Zero targets omitted"), std::string::npos);
+  neighbor.SetStaircaseRoom(2, 8);
+  ExpectRejectedWithoutChanges([&] { return (*command)(); });
+  EXPECT_EQ(neighbor.staircase_room(2), 8);
+  EXPECT_TRUE(neighbor.header_dirty());
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixSeparatesWaterFillFromZoraRules) {
+  auto& rooms = editor_->rooms();
+  const auto bytes = rom_.vector();
+  const auto inspect = [&](int first, int second, bool oracle = true) {
+    return exchange_routes::Inspect(rom_, rooms, first, second, oracle)
+        .warnings;
+  };
+  const auto rivers = inspect(0x38, 0x37);
+  EXPECT_NE(rivers.find("Water Fill moves"), std::string::npos);
+  EXPECT_NE(rivers.find("$038  south current and sluice"), std::string::npos);
+  EXPECT_NE(rivers.find("$037  closed inlet layout, west current and undertow"),
+            std::string::npos);
+  EXPECT_EQ(inspect(0x38, 0x37, false).find("Zora water"), std::string::npos);
+  EXPECT_EQ(inspect(0x138, 0x137).find("Zora water"), std::string::npos);
+  EXPECT_EQ(inspect(0x27, 0x28).find("Zora water"), std::string::npos);
+  EXPECT_NE(inspect(0x25, 0x26).find("dam layouts"), std::string::npos);
+  EXPECT_NE(inspect(0x26, 0x36).find("low reservoir"), std::string::npos);
+  EXPECT_NE(inspect(0x36, 0x44).find("drained layout"), std::string::npos);
+  EXPECT_NE(inspect(0x44, 0x45).find("$044  dive curtain"), std::string::npos);
+  EXPECT_NE(inspect(0x44, 0x45).find("$045  dive curtain"), std::string::npos);
+  EXPECT_EQ(rom_.vector(), bytes);
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest, MatrixReviewExplainsPageChange) {
+  Source().SetHolewarp(0x1D);
+  const auto before = rom_.vector();
+  auto& rooms = editor_->rooms();
+  const auto* untouched = rooms.GetIfMaterialized(0x119);
+  const auto review = exchange_routes::Inspect(rom_, rooms, 0, 0x119);
+  EXPECT_NE(review.warnings.find("Page change"), std::string::npos);
+  EXPECT_NE(review.warnings.find("$01D"), std::string::npos);
+  EXPECT_NE(review.warnings.find("$11D"), std::string::npos);
+  // The unopened fixture rooms share stream 3. An inbound header from
+  // the upper page must resolve to $119 even though the stored byte is $19.
+  ASSERT_TRUE(rom_.WriteByte(kHeaderPc + 3 * 0x20 + 10, 0x19).ok());
+  auto from_rom = exchange_routes::Inspect(rom_, rooms, 0x19, 0x119);
+  EXPECT_NE(from_rom.Incoming(0x119).find("$100 stair 1"), std::string::npos);
+  EXPECT_NE(from_rom.Incoming(0x19).find("$003 stair 1"), std::string::npos);
+  ASSERT_TRUE(rom_.WriteByte(kHeaderPc + 3 * 0x20 + 10,
+                             before.at(kHeaderPc + 3 * 0x20 + 10))
+                  .ok());
+  EXPECT_EQ(rooms.GetIfMaterialized(0x119), untouched);
+  EXPECT_EQ(rom_.vector(), before);
+  EXPECT_EQ(UndoDepth(), 0u);
+  const auto same = exchange_routes::Inspect(rom_, rooms, 0, 1);
+  EXPECT_EQ(same.warnings.find("Page change"), std::string::npos);
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest, MatrixContextReviewCancelThenSwap) {
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1512, 982);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.ConfigInputTrickleEventQueue = false;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+  auto& widgets = gui::WidgetIdRegistry::Instance();
+  absl::Cleanup clear = [&] {
+    widgets.Clear();
+  };
+  int current = 0, navigated = 0, reviews = 0;
+  ImVector<int> active;
+  RoomMatrixContent matrix(
+      &current, &active, [&](int) { ++navigated; },
+      [&](int, int) { ++navigated; });
+  matrix.SetExchangeCallback([&](int from, int to, std::string* review) {
+    ++reviews;
+    EXPECT_EQ(from, 0);
+    EXPECT_EQ(to, 1);
+    return editor_->PrepareRoomExchange(from, to, review);
+  });
+  const auto a = CaptureDungeonRoomDocument(Source());
+  const auto b = CaptureDungeonRoomDocument(Target());
+  const auto original = rom_.vector();
+  auto frame = [&] {
+    widgets.Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos({20, 20}, ImGuiCond_Always);
+    ImGui::SetNextWindowSize({460, 680}, ImGuiCond_Always);
+    ImGui::Begin("Room matrix", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    if (GetParam())
+      matrix.DrawInWorkbench();
+    else
+      matrix.Draw(nullptr);
+    ImGui::End();
+    ImGui::Render();
+  };
+  auto click = [&](ImVec2 point, int button) {
+    io.AddMousePosEvent(point.x, point.y);
+    frame();
+    io.AddMouseButtonEvent(button, true);
+    frame();
+    io.AddMouseButtonEvent(button, false);
+    frame();
+    frame();
+    frame();
+  };
+  auto hit = [&](const char* name, int button) {
+    for (const auto& entry : widgets.GetAllWidgets()) {
+      const auto& w = entry.second;
+      if (w.label != name)
+        continue;
+      ASSERT_TRUE(w.visible && w.enabled) << name;
+      click({(w.bounds.min_x + w.bounds.max_x) * 0.5f,
+             (w.bounds.min_y + w.bounds.max_y) * 0.5f},
+            button);
+      return;
+    }
+    FAIL() << "Missing matrix control " << name;
+  };
+  auto open_review = [&] {
+    ASSERT_NO_FATAL_FAILURE(hit("Room 0x001", ImGuiMouseButton_Right));
+    ASSERT_FALSE(context_->OpenPopupStack.empty());
+    auto* popup = context_->OpenPopupStack.back().Window;
+    ASSERT_NE(popup, nullptr);
+    // Swap Room Data is the last row. Use its rendered line instead of
+    // assuming a fixed font size, padding, popup placement or window origin.
+    ASSERT_GT(popup->DC.PrevLineSize.y, 0.0f);
+    const ImVec2 pos(
+        popup->Pos.x + popup->Size.x * 0.5f,
+        popup->DC.CursorPosPrevLine.y + popup->DC.PrevLineSize.y * 0.5f);
+    ASSERT_TRUE(popup->Rect().Contains(pos));
+    click(pos, ImGuiMouseButton_Left);
+    EXPECT_EQ(navigated, 0);
+    EXPECT_EQ(UndoDepth(), 0u);
+    ExpectDocument(Source(), a);
+    ExpectDocument(Target(), b);
+    EXPECT_EQ(rom_.vector(), original);
+  };
+  frame();
+  frame();
+  ASSERT_NO_FATAL_FAILURE(open_review());
+  ASSERT_EQ(reviews, 1);
+  io.AddKeyEvent(ImGuiKey_Escape, true);
+  frame();
+  io.AddKeyEvent(ImGuiKey_Escape, false);
+  frame();
+  frame();
+  ASSERT_TRUE(context_->OpenPopupStack.empty());
+  ASSERT_NO_FATAL_FAILURE(open_review());
+  ASSERT_EQ(reviews, 2);
+  ASSERT_NO_FATAL_FAILURE(hit("MatrixSwapBoth", ImGuiMouseButton_Left));
+  EXPECT_EQ(navigated, 0);
+  EXPECT_TRUE(context_->OpenPopupStack.empty());
+  EXPECT_EQ(UndoDepth(), 1u);
+  EXPECT_EQ(rom_.vector(), original);
+  ExpectDocument(Source(), b, true);
+  ExpectDocument(Target(), a, true);
+  ASSERT_TRUE(editor_->Undo().ok());
+  ExpectDocument(Source(), a, true);
+  ExpectDocument(Target(), b, true);
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixLateFailureRestoresBothRoomsForRetry) {
+  pit_game_ = std::make_unique<zelda3::GameData>(&rom_);
+  ASSERT_TRUE(
+      zelda3::PitDamageTable::LoadFromRom(&rom_, &pit_game_->pit_damage_table)
+          .ok());
+  editor_->SetGameData(pit_game_.get());
+  core::FeatureFlags::get().dungeon.kSavePits = true;
+  auto& third = editor_->rooms()[2];
+  const std::array docs{CaptureDungeonRoomDocument(Source()),
+                        CaptureDungeonRoomDocument(Target()),
+                        CaptureDungeonRoomDocument(third)};
+  std::string review;
+  auto command = editor_->PrepareRoomExchange(0, 1, &review);
+  ASSERT_TRUE(command.ok()) << command.status();
+  ASSERT_TRUE((*command)().ok());
+
+  // A clean stream skips relocation planning. Its loaded data is validated
+  // in room order, after both swapped streams have been written.
+  ASSERT_FALSE(third.object_stream_dirty());
+  ASSERT_FALSE(third.GetTileObjects().empty());
+  const auto x = third.GetTileObjects()[0].x_;
+  third.GetTileObjects()[0].x_ = 64;
+  ExpectRejectedWithoutChanges([&] {
+    const auto status = editor_->Save();
+    EXPECT_NE(
+        std::string(status.message()).find("Room 0x002 failed validation"),
+        std::string::npos)
+        << status;
+    return status;
+  });
+  EXPECT_EQ(third.GetTileObjects()[0].x_, 64);
+  third.GetTileObjects()[0].x_ = x;
+  EXPECT_FALSE(editor_->SaveRoom(0).ok());
+  EXPECT_FALSE(editor_->SaveRoom(1).ok());
+  const auto retry = editor_->Save();
+  ASSERT_TRUE(retry.ok()) << retry;
+  Rom fresh;
+  ASSERT_TRUE(fresh.LoadFromData(rom_.vector()).ok());
+  const std::array order{1, 0, 2};
+  for (int id : {0, 1, 2}) {
+    auto room = zelda3::LoadRoomFromRom(&fresh, id);
+    room.LoadSprites();
+    ExpectDocument(room, docs[order[id]], true);
+  }
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixTwoSwapsRetryFullSaveAndUndoEachAcrossReload) {
+  pit_game_ = std::make_unique<zelda3::GameData>(&rom_);
+  auto& pits = pit_game_->pit_damage_table;
+  ASSERT_TRUE(zelda3::PitDamageTable::LoadFromRom(&rom_, &pits).ok());
+  editor_->SetGameData(pit_game_.get());
+  auto& flags = core::FeatureFlags::get().dungeon;
+  flags.kSavePits = true;
+  const auto original = rom_.vector();
+  const std::array docs{CaptureDungeonRoomDocument(Source()),
+                        CaptureDungeonRoomDocument(Target()),
+                        CaptureDungeonRoomDocument(editor_->rooms()[2])};
+  auto swap = [&](int first, int second) {
+    std::string review;
+    auto command = editor_->PrepareRoomExchange(first, second, &review);
+    ASSERT_TRUE(command.ok()) << command.status();
+    const auto status = (*command)();
+    ASSERT_TRUE(status.ok()) << status;
+  };
+  // Reversed click order, with room 1 participating in both exchanges.
+  ASSERT_NO_FATAL_FAILURE(swap(1, 0));
+  ASSERT_NO_FATAL_FAILURE(swap(2, 1));
+  ASSERT_EQ(UndoDepth(), 2u);
+  EXPECT_EQ(rom_.vector(), original);
+  auto pending = [&] {
+    ExpectDocument(Source(), docs[1], true);
+    ExpectDocument(Target(), docs[2], true);
+    ExpectDocument(editor_->rooms()[2], docs[0], true);
+    EXPECT_TRUE(pits.Contains(1));
+    EXPECT_TRUE(pits.dirty());
+    EXPECT_EQ(UndoDepth(), 2u);
+    for (int id : {0, 1, 2})
+      EXPECT_FALSE(editor_->SaveRoom(id).ok());
+    EXPECT_EQ(rom_.vector(), original);
+  };
+  ASSERT_NO_FATAL_FAILURE(pending());
+  flags.kSaveSprites = false;
+  EXPECT_FALSE(editor_->Save().ok());
+  flags.kSaveSprites = true;
+  ASSERT_NO_FATAL_FAILURE(pending());
+  // Simulate a later File > Save participant declining the transaction.
+  {
+    ScopedRomTransaction transaction(rom_);
+    ASSERT_TRUE(editor_->BeginSaveTransaction().ok());
+    const auto status = editor_->Save();
+    editor_->RollbackSaveTransaction();
+    transaction.Rollback();
+    ASSERT_TRUE(status.ok()) << status;
+  }
+  ASSERT_NO_FATAL_FAILURE(pending());
+  auto persist = [&](std::array<int, 3> order, int pit) {
+    const auto status = editor_->Save();
+    ASSERT_TRUE(status.ok()) << status;
+    Rom fresh;
+    ASSERT_TRUE(fresh.LoadFromData(rom_.vector()).ok());
+    zelda3::PitDamageTable table;
+    ASSERT_TRUE(zelda3::PitDamageTable::LoadFromRom(&fresh, &table).ok());
+    ASSERT_EQ(table.room_ids().size(), 1u);
+    EXPECT_TRUE(table.Contains(pit));
+    for (int id : {0, 1, 2}) {
+      auto room = zelda3::LoadRoomFromRom(&fresh, id);
+      room.LoadSprites();
+      ExpectDocument(room, docs[order[id]], true);
+    }
+  };
+  ASSERT_NO_FATAL_FAILURE(persist({1, 2, 0}, 1));
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_NO_FATAL_FAILURE(persist({1, 0, 2}, 2));
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_NO_FATAL_FAILURE(persist({0, 1, 2}, 2));
+  ASSERT_EQ(UndoDepth(), 0u);
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_NO_FATAL_FAILURE(persist({1, 2, 0}, 1));
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest, MatrixExchangeRoundTripAndOneUndo) {
+  const auto a = CaptureDungeonRoomDocument(Source());
+  const auto b = CaptureDungeonRoomDocument(Target());
+  const auto c = CaptureDungeonRoomDocument(editor_->rooms()[2]);
+  const auto bytes = rom_.vector();
+  std::string review;
+  auto command = editor_->PrepareRoomExchange(0, 1, &review);
+  ASSERT_TRUE(command.ok()) << command.status();
+  EXPECT_NE(review.find("$000"), std::string::npos);
+  EXPECT_NE(review.find("$001"), std::string::npos);
+  EXPECT_EQ(UndoDepth(), 0u);
+  ExpectDocument(Source(), a);
+  ExpectDocument(Target(), b);
+  ASSERT_TRUE((*command)().ok());
+  EXPECT_EQ(UndoDepth(), 1u);
+  EXPECT_FALSE((*command)().ok());
+  EXPECT_FALSE(editor_->SaveRoom(1).ok());
+  EXPECT_EQ(rom_.vector(), bytes);
+  auto save_and_check = [&](const auto& left, const auto& right) {
+    const auto status = editor_->Save();
+    ASSERT_TRUE(status.ok()) << status;
+    for (const auto& [id, expected] :
+         {std::pair{0, left}, std::pair{1, right}, std::pair{2, c}}) {
+      auto fresh = zelda3::LoadRoomFromRom(&rom_, id);
+      fresh.LoadSprites();
+      ExpectDocument(fresh, expected, true);
+    }
+  };
+  save_and_check(b, a);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(UndoDepth(), 0u);
+  save_and_check(a, b);
+  ASSERT_TRUE(editor_->Redo().ok());
+  save_and_check(b, a);
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixExchangeRejectsStalePairAndDisabledSave) {
+  std::string summary;
+  EXPECT_FALSE(editor_->PrepareRoomExchange(0, 0, &summary).ok());
+  EXPECT_FALSE(editor_->PrepareRoomExchange(0, -1, &summary).ok());
+  for (int id : {0, 1}) {
+    auto plan = editor_->PrepareRoomExchange(0, 1, &summary);
+    ASSERT_TRUE(plan.ok()) << plan.status();
+    editor_->rooms()[id].SetMessageId(0x80 + id);
+    ExpectRejectedWithoutChanges([&] { return (*plan)(); });
+  }
+  core::FeatureFlags::get().dungeon.kSaveSprites = false;
+  ExpectRejectedWithoutChanges(
+      [&] { return editor_->PrepareRoomExchange(0, 1, &summary).status(); });
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixExchangePreservesPitBehaviorThroughSaveAndUndo) {
+  std::string summary;
+  core::FeatureFlags::get().dungeon.kSavePits = true;
+  rom_.mutable_data()[zelda3::kPitCount] = 2;
+  ASSERT_TRUE(rom_.WriteWord(kPitPc + 2, 0).ok());
+  auto reject = [&]() {
+    ExpectRejectedWithoutChanges(
+        [&] { return editor_->PrepareRoomExchange(0, 1, &summary).status(); });
+  };
+  reject();
+  pit_game_ = std::make_unique<zelda3::GameData>(&rom_);
+  editor_->SetGameData(pit_game_.get());
+  reject();
+  auto& pits = pit_game_->pit_damage_table;
+  ASSERT_TRUE(zelda3::PitDamageTable::LoadFromRom(&rom_, &pits).ok());
+  auto command = editor_->PrepareRoomExchange(0, 1, &summary);
+  ASSERT_TRUE(command.ok()) << command.status();
+  ASSERT_TRUE(rom_.WriteWord(kPitPc + 2, 1).ok());
+  ExpectRejectedWithoutChanges([&] { return (*command)(); });
+  ASSERT_TRUE(rom_.WriteWord(kPitPc + 2, 0).ok());
+  command = editor_->PrepareRoomExchange(0, 1, &summary);
+  ASSERT_TRUE(command.ok()) << command.status();
+  ASSERT_TRUE((*command)().ok());
+  auto check = [&](uint16_t id) {
+    const std::vector<uint16_t> expected{2, id};
+    EXPECT_EQ(pits.room_ids(), expected);
+    ASSERT_TRUE(editor_->Save().ok());
+    zelda3::PitDamageTable reopened;
+    ASSERT_TRUE(zelda3::PitDamageTable::LoadFromRom(&rom_, &reopened).ok());
+    EXPECT_EQ(reopened.room_ids(), expected);
+  };
+  ASSERT_NO_FATAL_FAILURE(check(1));
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_NO_FATAL_FAILURE(check(0));
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_NO_FATAL_FAILURE(check(1));
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixAutoWaterBitsFollowZonesThroughSaveUndoAndRedo) {
+  ASSERT_TRUE(zelda3::WriteWaterFillTable(&rom_, {{8, 1, {99}}}).ok());
+  core::FeatureFlags::get().dungeon.kSaveWaterFillZones = true;
+  DungeonRoomTransferTestPeer::ReloadWaterFillZones(*editor_);
+  Source().SetWaterFillTile(3, 2, true);
+  Target().SetWaterFillTile(7, 4, true);
+  const auto original = rom_.vector();
+  std::string summary;
+  auto swap = editor_->PrepareRoomExchange(0, 1, &summary);
+  ASSERT_TRUE(swap.ok()) << swap.status();
+  // A manual edit after review must never be mistaken for allocation.
+  Source().set_water_fill_sram_bit_mask(8);
+  ExpectRejectedWithoutChanges([&] { return (*swap)(); });
+  Source().set_water_fill_sram_bit_mask(0);
+  ASSERT_TRUE((*swap)().ok());
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(Source().water_fill_sram_bit_mask(), 0);
+  EXPECT_EQ(Target().water_fill_sram_bit_mask(), 0);
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_EQ(rom_.vector(), original);
+  auto save = [&](bool swapped) {
+    const auto status = editor_->Save();
+    ASSERT_TRUE(status.ok()) << status;
+    Rom fresh;
+    ASSERT_TRUE(fresh.LoadFromData(rom_.vector()).ok());
+    auto table = zelda3::LoadWaterFillTable(&fresh);
+    ASSERT_TRUE(table.ok()) << table.status();
+    ASSERT_EQ(table->size(), 3u);
+    auto check = [&](int room, uint8_t mask, uint16_t offset) {
+      const auto* zone = zelda3::FindWaterFillZoneForRoom(*table, room);
+      ASSERT_NE(zone, nullptr);
+      EXPECT_EQ(zone->sram_bit_mask, mask);
+      EXPECT_EQ(zone->fill_offsets, (std::vector<uint16_t>{offset}));
+    };
+    check(swapped ? 0 : 1, 2, 263);
+    check(swapped ? 1 : 0, 4, 131);
+    check(8, 1, 99);
+  };
+  ASSERT_NO_FATAL_FAILURE(save(true));
+  // A clean in-memory mask alone is insufficient without table readback.
+  Source().set_water_fill_sram_bit_mask(8);
+  Source().ClearWaterFillDirty();
+  ExpectRejectedWithoutChanges([&] { return editor_->Undo(); });
+  Source().set_water_fill_sram_bit_mask(2);
+  Source().ClearWaterFillDirty();
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_NO_FATAL_FAILURE(save(false));
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_NO_FATAL_FAILURE(save(true));
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixChainedAutoWaterUndoTwiceBeforeSaving) {
+  CheckAutoChain(2, false);
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest, MatrixAutoWaterReturnsViaThirdRoom) {
+  CheckAutoChain(2, true);
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest, MatrixAutoWaterReturnsViaFirstRoom) {
+  CheckAutoChain(0, true);
+}
+
+void DungeonRoomTransferLifecycleTest::CheckAutoChain(int via,
+                                                      bool return_to_middle) {
+  pit_game_ = std::make_unique<zelda3::GameData>(&rom_);
+  ASSERT_TRUE(
+      zelda3::PitDamageTable::LoadFromRom(&rom_, &pit_game_->pit_damage_table)
+          .ok());
+  editor_->SetGameData(pit_game_.get());
+  auto& flags = core::FeatureFlags::get().dungeon;
+  flags.kSavePits = flags.kSaveWaterFillZones = true;
+  // Identical shape in another room must never substitute for ownership.
+  ASSERT_TRUE(zelda3::WriteWaterFillTable(&rom_, {{8, 1, {131}}}).ok());
+  DungeonRoomTransferTestPeer::ReloadWaterFillZones(*editor_);
+  Source().SetWaterFillTile(3, 2, true);
+  auto swap = [&](int a, int b) {
+    std::string review;
+    auto command = editor_->PrepareRoomExchange(a, b, &review);
+    ASSERT_TRUE(command.ok()) << command.status();
+    const auto result = (*command)();
+    ASSERT_TRUE(result.ok()) << result;
+  };
+  ASSERT_NO_FATAL_FAILURE(swap(0, 1));
+  ASSERT_NO_FATAL_FAILURE(swap(1, via));
+  if (return_to_middle) {
+    ASSERT_NO_FATAL_FAILURE(swap(via, 1));
+  }
+  const int last = return_to_middle ? 1 : via;
+  auto persist = [&](int wet) {
+    const auto status = editor_->Save();
+    ASSERT_TRUE(status.ok()) << status;
+    Rom fresh;
+    ASSERT_TRUE(fresh.LoadFromData(rom_.vector()).ok());
+    const auto table = zelda3::LoadWaterFillTable(&fresh);
+    ASSERT_TRUE(table.ok()) << table.status();
+    ASSERT_EQ(table->size(), 2u);
+    auto check = [&](int room, uint8_t mask, uint16_t offset) {
+      const auto* zone = zelda3::FindWaterFillZoneForRoom(*table, room);
+      ASSERT_NE(zone, nullptr);
+      EXPECT_EQ(zone->sram_bit_mask, mask);
+      EXPECT_EQ(zone->fill_offsets, (std::vector<uint16_t>{offset}));
+    };
+    check(wet, 2, 131);
+    check(8, 1, 131);
+  };
+  ASSERT_NO_FATAL_FAILURE(persist(last));
+  ASSERT_TRUE(editor_->Undo().ok());
+  if (return_to_middle) {
+    ASSERT_EQ(editor_->rooms()[via].water_fill_sram_bit_mask(), 2);
+    ASSERT_TRUE(editor_->Undo().ok());
+  }
+  ASSERT_TRUE(Target().water_fill_dirty());
+  ASSERT_EQ(Target().water_fill_sram_bit_mask(), 2);
+  Target().set_water_fill_sram_bit_mask(1);
+  ExpectRejectedWithoutChanges([&] { return editor_->Undo(); });
+  Target().set_water_fill_sram_bit_mask(8);
+  ExpectRejectedWithoutChanges([&] { return editor_->Undo(); });
+  Target().set_water_fill_sram_bit_mask(2);
+  Target().SetWaterFillTile(4, 2, true);
+  ExpectRejectedWithoutChanges([&] { return editor_->Undo(); });
+  Target().SetWaterFillTile(4, 2, false);
+  auto& third = editor_->rooms()[2];
+  ASSERT_FALSE(third.has_water_fill_zone());
+  third.SetWaterFillTile(3, 2, true);
+  third.set_water_fill_sram_bit_mask(2);
+  ExpectRejectedWithoutChanges([&] { return editor_->Undo(); });
+  EXPECT_EQ(third.water_fill_sram_bit_mask(), 2);
+  third.ClearWaterFillZone();
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(UndoDepth(), 0u);
+  ASSERT_NO_FATAL_FAILURE(persist(0));
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_EQ(Target().water_fill_sram_bit_mask(), 2);
+  ASSERT_TRUE(editor_->Redo().ok());
+  if (return_to_middle) {
+    ASSERT_EQ(editor_->rooms()[via].water_fill_sram_bit_mask(), 2);
+    ASSERT_TRUE(editor_->Redo().ok());
+  }
+  EXPECT_EQ(UndoDepth(), return_to_middle ? 3u : 2u);
+  ASSERT_NO_FATAL_FAILURE(persist(last));
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixRejectsExchangedBitsOnIdenticalDisplacedZones) {
+  pit_game_ = std::make_unique<zelda3::GameData>(&rom_);
+  ASSERT_TRUE(
+      zelda3::PitDamageTable::LoadFromRom(&rom_, &pit_game_->pit_damage_table)
+          .ok());
+  editor_->SetGameData(pit_game_.get());
+  auto& flags = core::FeatureFlags::get().dungeon;
+  flags.kSavePits = flags.kSaveWaterFillZones = true;
+  auto& b = Target();
+  auto& c = editor_->rooms()[2];
+  b.SetWaterFillTile(3, 2, true);
+  c.SetWaterFillTile(3, 2, true);
+  auto swap = [&](int a, int other) {
+    std::string review;
+    auto cmd = editor_->PrepareRoomExchange(a, other, &review);
+    ASSERT_TRUE(cmd.ok()) << cmd.status();
+    const auto status = (*cmd)();
+    ASSERT_TRUE(status.ok()) << status;
+  };
+  ASSERT_NO_FATAL_FAILURE(swap(1, 2));
+  ASSERT_NO_FATAL_FAILURE(swap(1, 0));
+  ASSERT_NO_FATAL_FAILURE(swap(2, 1));
+  ASSERT_TRUE(editor_->Save().ok());
+  ASSERT_EQ(Source().water_fill_sram_bit_mask(), 1);
+  ASSERT_EQ(b.water_fill_sram_bit_mask(), 2);
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_EQ(b.water_fill_sram_bit_mask(), 1);
+  ASSERT_EQ(c.water_fill_sram_bit_mask(), 2);
+  b.set_water_fill_sram_bit_mask(2);
+  c.set_water_fill_sram_bit_mask(1);
+  ExpectRejectedWithoutChanges([&] { return editor_->Undo(); });
+  EXPECT_EQ(c.water_fill_sram_bit_mask(), 1);
+  b.set_water_fill_sram_bit_mask(0);
+  c.set_water_fill_sram_bit_mask(2);
+  ExpectRejectedWithoutChanges([&] { return editor_->Undo(); });
+  b.set_water_fill_sram_bit_mask(1);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(b.water_fill_sram_bit_mask(), 2);
+  EXPECT_EQ(c.water_fill_sram_bit_mask(), 1);
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_TRUE(editor_->Save().ok());
+  EXPECT_EQ(Source().water_fill_sram_bit_mask(), 1);
+  EXPECT_EQ(b.water_fill_sram_bit_mask(), 2);
+  EXPECT_FALSE(c.has_water_fill_zone());
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixUndoAfterRevertingWaterPanelEditOnSavedAutoZone) {
+  core::FeatureFlags::get().dungeon.kSaveWaterFillZones = true;
+  Source().SetWaterFillTile(3, 2, true);
+  std::string summary;
+  auto swap = editor_->PrepareRoomExchange(0, 1, &summary);
+  ASSERT_TRUE(swap.ok()) << swap.status();
+  ASSERT_TRUE((*swap)().ok());
+  ASSERT_TRUE(editor_->Save().ok());
+  ASSERT_EQ(Target().water_fill_sram_bit_mask(), 1);
+  const auto saved = rom_.vector();
+  auto* viewer = DungeonRoomTransferTestPeer::Viewer(*editor_, 1);
+  ASSERT_NE(viewer, nullptr);
+  // Use the same interaction and undo hooks as the mask combo.
+  ASSERT_TRUE(
+      viewer->object_interaction().EditRoomWaterFill(1, [](zelda3::Room& room) {
+        room.set_water_fill_sram_bit_mask(4);
+        return true;
+      }));
+  ASSERT_EQ(UndoDepth(), 2u);
+  ASSERT_EQ(Target().water_fill_sram_bit_mask(), 4);
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_EQ(Target().water_fill_sram_bit_mask(), 1);
+  ASSERT_TRUE(Target().water_fill_dirty());
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(Source().water_fill_sram_bit_mask(), 1);
+  EXPECT_FALSE(Target().has_water_fill_zone());
+  EXPECT_EQ(rom_.vector(), saved);
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_EQ(Target().water_fill_sram_bit_mask(), 1);
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_EQ(Target().water_fill_sram_bit_mask(), 4);
+  ASSERT_TRUE(editor_->Save().ok());
+  Rom fresh;
+  ASSERT_TRUE(fresh.LoadFromData(rom_.vector()).ok());
+  const auto zones = zelda3::LoadWaterFillTable(&fresh);
+  ASSERT_TRUE(zones.ok()) << zones.status();
+  ASSERT_EQ(zones->size(), 1u);
+  EXPECT_EQ(zones->front().room_id, 1);
+  EXPECT_EQ(zones->front().sram_bit_mask, 4);
+  EXPECT_EQ(zones->front().fill_offsets, (std::vector<uint16_t>{131}));
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixExchangeCarriesWaterAndLeavesOtherMasks) {
+  ASSERT_TRUE(zelda3::WriteWaterFillTable(
+                  &rom_, {{1, 0x02, {131, 263}}, {8, 0x04, {99}}})
+                  .ok());
+  core::FeatureFlags::get().dungeon.kSaveWaterFillZones = true;
+  DungeonRoomTransferTestPeer::ReloadWaterFillZones(*editor_);
+  ASSERT_TRUE(Target().has_water_fill_zone());
+  std::string summary;
+  auto swap = editor_->PrepareRoomExchange(0, 1, &summary);
+  ASSERT_TRUE(swap.ok()) << swap.status();
+  ASSERT_TRUE((*swap)().ok());
+  EXPECT_FALSE(Target().has_water_fill_zone());
+  EXPECT_EQ(Source().water_fill_sram_bit_mask(), 0x02);
+  ASSERT_TRUE(editor_->Save().ok());
+  auto check = [&](int wet_room) {
+    auto zones = zelda3::LoadWaterFillTable(&rom_);
+    ASSERT_TRUE(zones.ok()) << zones.status();
+    ASSERT_EQ(zones->size(), 2u);
+    bool wet = false, control = false;
+    for (const auto& zone : *zones) {
+      if (zone.room_id == wet_room) {
+        wet = true;
+        EXPECT_EQ(zone.sram_bit_mask, 2);
+        EXPECT_EQ(zone.fill_offsets, (std::vector<uint16_t>{131, 263}));
+      } else {
+        control = true;
+        EXPECT_EQ(zone.room_id, 8);
+        EXPECT_EQ(zone.sram_bit_mask, 4);
+        EXPECT_EQ(zone.fill_offsets, (std::vector<uint16_t>{99}));
+      }
+    }
+    EXPECT_TRUE(wet && control);
+  };
+  ASSERT_NO_FATAL_FAILURE(check(0));
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_TRUE(Target().has_water_fill_zone());
+  EXPECT_FALSE(Source().has_water_fill_zone());
+  ASSERT_TRUE(editor_->Save().ok());
+  ASSERT_NO_FATAL_FAILURE(check(1));
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_TRUE(editor_->Save().ok());
+  ASSERT_NO_FATAL_FAILURE(check(0));
 }
 
 TEST_P(DungeonRoomTransferLifecycleTest,

@@ -91,6 +91,14 @@ class RoomMatrixContent : public WindowContent {
   std::string GetWorkflowGroup() const override { return "Core"; }
   float GetPreferredWidth() const override { return 440.0f; }
 
+  using ExchangeCommand = std::function<absl::Status()>;
+  using ExchangeCallback =
+      std::function<absl::StatusOr<ExchangeCommand>(int, int, std::string*)>;
+  using ArrivalMenu = std::function<std::vector<gui::MenuItemSpec>(int)>;
+  void SetArrivalMenu(ArrivalMenu menu) { arrivals_ = std::move(menu); }
+  void SetExchangeCallback(ExchangeCallback callback) {
+    on_exchange_ = std::move(callback);
+  }
   void SetRoomIntentCallback(
       std::function<void(int, RoomSelectionIntent)> callback) {
     on_room_intent_ = std::move(callback);
@@ -109,7 +117,14 @@ class RoomMatrixContent : public WindowContent {
       std::function<uint8_t(int)> resolver) {
     preview_entrance_blockset_resolver_ = std::move(resolver);
   }
-  void SetProject(const project::YazeProject* project) { project_ = project; }
+  void SetProject(const project::YazeProject* project) {
+    if (project_ != project) {
+      exchange_ = {};
+      request_exchange_ = false;
+      exchange_review_.clear();
+    }
+    project_ = project;
+  }
 
   // The parent owns this region's size. Short regions scroll the matrix while
   // the retained hover preview stays in a separate, bounded child below it.
@@ -150,6 +165,10 @@ class RoomMatrixContent : public WindowContent {
     on_expanded_creation_ = {};
     edit_error_.clear();
     on_room_swap_ = {};
+    arrivals_ = {};
+    on_exchange_ = {};
+    exchange_ = {};
+    request_exchange_ = false;
     on_room_intent_ = {};
     preview_entrance_blockset_resolver_ = {};
     preview_room_id_ = -1;
@@ -506,12 +525,20 @@ class RoomMatrixContent : public WindowContent {
               items.back().separator_after = true;
 
               items.push_back(gui::MenuItemSpec::Conditional(
-                  tr("Swap With Current Room"),
+                  tr("Open in Current Panel"),
                   [this, room_id]() {
                     on_room_swap_(*current_room_id_, room_id);
                   },
                   [can_swap]() { return can_swap; }));
-              items.back().icon = ICON_MD_SWAP_HORIZ;
+              items.back().icon = ICON_MD_ARROW_FORWARD;
+              AppendArrivals(room_id, items);
+              if (on_exchange_) {
+                items.push_back(gui::MenuItemSpec::Conditional(
+                    tr("Swap Room Data..."),
+                    [this, room_id]() { RequestExchange(room_id); },
+                    [can_swap]() { return can_swap; }));
+                items.back().icon = ICON_MD_SWAP_HORIZ;
+              }
               return items;
             });
 
@@ -601,6 +628,87 @@ class RoomMatrixContent : public WindowContent {
       ImGui::EndChild();
       DrawFixedPreview(preview_height);
     }
+    DrawExchange();
+  }
+
+  void AppendArrivals(int id, std::vector<gui::MenuItemSpec>& items) {
+    if (!arrivals_)
+      return;
+    auto choices = arrivals_(id);
+    if (choices.empty())
+      return;
+    if (choices.size() == 1) {
+      items.push_back(std::move(choices.front()));
+      return;
+    }
+    gui::MenuItemSpec group;
+    group.label = tr("Entrance cameras");
+    group.subitems = std::move(choices);
+    items.push_back(std::move(group));
+  }
+
+  void RequestExchange(int other) {
+    if (!on_exchange_ || !current_room_id_ || *current_room_id_ < 0 ||
+        other == *current_room_id_)
+      return;
+    exchange_from_ = *current_room_id_;
+    exchange_to_ = other;
+    request_exchange_ = true;
+  }
+
+  void DrawExchange() {
+    const char* title = tr("Swap room data##MatrixExchange");
+    if (request_exchange_ && on_exchange_) {
+      request_exchange_ = false;
+      exchange_ = {};
+      exchange_review_.clear();
+      auto prepared =
+          on_exchange_(exchange_from_, exchange_to_, &exchange_review_);
+      if (prepared.ok()) {
+        exchange_ = std::move(*prepared);
+      } else {
+        exchange_review_ = std::string(prepared.status().message());
+      }
+      ImGui::OpenPopup(title);
+    }
+    if (!ImGui::BeginPopupModal(title, nullptr,
+                                ImGuiWindowFlags_AlwaysAutoResize))
+      return;
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 28);
+    for (int id : {exchange_from_, exchange_to_})
+      ImGui::Text("$%03X  %s", id,
+                  dungeon_project_labels::GetRoomLabel(project_, id).c_str());
+    ImGui::Separator();
+    ImGui::TextUnformatted(exchange_review_.c_str());
+    if (exchange_) {
+      ImGui::Separator();
+      ImGui::TextUnformatted(tr(
+          "Moves the room contents, graphics settings, tags, stairs, pit "
+          "destinations, collision and water. One undo restores both rooms."));
+      ImGui::TextUnformatted(
+          tr("Room numbers, incoming links, neighbors and game code stay put. "
+             "Check arrivals and room-specific events. Use File > Save for "
+             "both rooms."));
+      if (ImGui::Button(tr("Swap both rooms"))) {
+        const auto status = exchange_();
+        exchange_ = {};
+        if (status.ok()) {
+          InvalidatePreviewCache();
+          ImGui::CloseCurrentPopup();
+        } else {
+          exchange_review_ = std::string(status.message());
+        }
+      }
+      gui::AutoRegisterLastItem("button", "MatrixSwapBoth");
+      ImGui::SameLine();
+    }
+    if (ImGui::Button(exchange_ ? tr("Cancel") : tr("Close")) ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+      exchange_ = {};
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::EndPopup();
   }
 
   void DrawSplitRoomInspector(Rom& rom,
@@ -609,6 +717,16 @@ class RoomMatrixContent : public WindowContent {
                           zelda3::HasStagedSplitRoomLoaders(rom);
     ImGui::TextDisabled("%s", editable ? "OOSR v2   $128–$14F"
                                        : "OOSR v2   $128–$14F   Read-only");
+    std::vector<gui::MenuItemSpec> arrivals;
+    AppendArrivals(inspected_room_, arrivals);
+    gui::RenderMenuItems(arrivals);
+    if (on_exchange_ && current_room_id_ && *current_room_id_ >= 0 &&
+        *current_room_id_ != inspected_room_ &&
+        ImGui::MenuItem(tr("Swap Room Data..."))) {
+      RequestExchange(inspected_room_);
+      ImGui::CloseCurrentPopup();
+      return;
+    }
     const auto info = view.Read(inspected_room_);
     ImGui::Text("$%03X  %s", inspected_room_,
                 zelda3::GetRoomLabel(inspected_room_).c_str());
@@ -658,6 +776,9 @@ class RoomMatrixContent : public WindowContent {
  public:
   void SetRooms(DungeonRoomStore* rooms) {
     if (rooms_ != rooms) {
+      exchange_ = {};
+      request_exchange_ = false;
+      exchange_review_.clear();
       rooms_ = rooms;
       census_.Invalidate();
       InvalidatePreviewCache();
@@ -1016,6 +1137,13 @@ class RoomMatrixContent : public WindowContent {
   ImVector<int>* active_rooms_ = nullptr;
   DungeonRoomStore* rooms_ = nullptr;
   std::function<void(int)> on_room_selected_;
+  ArrivalMenu arrivals_;
+  ExchangeCallback on_exchange_;
+  ExchangeCommand exchange_;
+  std::string exchange_review_;
+  int exchange_from_ = -1;
+  int exchange_to_ = -1;
+  bool request_exchange_ = false;
   std::function<void(int, int)> on_room_swap_;
   std::function<void(int, RoomSelectionIntent)> on_room_intent_;
   RoomCompositeOutput tooltip_composite_output_;

@@ -45,6 +45,8 @@
 #include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/overworld/overworld_map.h"
 #include "zelda3/overworld/overworld_version_helper.h"
+#include "zelda3/sprite/sprite_oam_tables.h"
+#include "zelda3/sprite/sprite_sheet_slots.h"
 
 namespace yaze::editor {
 namespace {
@@ -132,12 +134,15 @@ OverworldSheetPreviewCache& SheetPreviewCache() {
   return cache;
 }
 
-gfx::Bitmap* SyncSlotSheetPreview(zelda3::GameData* data, uint16_t sheet,
-                                  const gfx::SnesPalette& slot_palette) {
+gfx::Bitmap* SyncSlotSheetPreview(
+    zelda3::GameData* data, uint16_t sheet,
+    const gfx::SnesPalette& slot_palette,
+    std::optional<zelda3::GfxSheetWindowWorld> world = std::nullopt) {
   if (!data || !data->sheet_store.HasSheet(sheet) || slot_palette.empty()) {
     return nullptr;
   }
-  const auto pixels = data->sheet_store.Sheet(sheet);
+  const auto pixels = world ? data->GraphicsSheetPixels(sheet, world)
+                            : data->sheet_store.Sheet(sheet);
   const auto key = MakeOverworldSheetPreviewKey(
       sheet, data->sheet_store.Revision(sheet), slot_palette);
   return SheetPreviewCache().Sync(key, pixels, slot_palette);
@@ -159,6 +164,7 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
                           bool allow_default_ff, bool allow_inherit_00,
                           zelda3::GameData* data,
                           const gfx::SnesPalette& slot_palette,
+                          std::optional<zelda3::GfxSheetWindowWorld> world,
                           const std::function<void(uint8_t)>& on_select) {
   if (!ImGui::BeginPopup(popup_id)) {
     return;
@@ -224,7 +230,7 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
       ++col_index;
       gui::IdScope sheet_id(id);
       if (auto* preview = SyncSlotSheetPreview(data, static_cast<uint16_t>(id),
-                                               slot_palette)) {
+                                               slot_palette, world)) {
         if (auto* tex = preview->texture()) {
           const float thumb_w =
               std::min(gui::ScaledPx(160.0f),
@@ -529,7 +535,10 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
 
   const int selected_map = editor->current_map_;
   const auto* selected = editor->overworld_.overworld_map(selected_map);
-  const int property_map = selected ? selected->parent() : selected_map;
+  const int property_map =
+      selected && !selected->uses_native_screen_appearance()
+          ? selected->parent()
+          : selected_map;
   const auto* map = editor->overworld_.overworld_map(property_map);
   if (!map) {
     ImGui::TextDisabled("%s", tr("Current overworld map not loaded."));
@@ -574,7 +583,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
   uint8_t area_gfx = map->area_graphics();
   const bool group_editable =
       shared_group && area_gfx < editor->game_data_->room_blockset_ids.size();
-  const gfx::SnesPalette& map_palette = map->current_palette();
+  const auto* visible = selected ? selected : map;
+  const gfx::SnesPalette& map_palette = visible->current_palette();
 
   // Crisp 1-line header with compact '...' overflow actions menu.
   const std::string mode_badge =
@@ -642,7 +652,13 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
 
   if (ImGui::BeginTabBar("##OverworldAreaGraphicsTabs")) {
     if (ImGui::BeginTabItem(tr("Sheets & Palettes"))) {
-      const auto* display_map = selected ? selected : map;
+      const auto* display_map = visible;
+      const auto rows =
+          OverworldPagePaletteRows(editor->overworld_, selected_map);
+      const auto world =
+          editor->game_data_
+              ? editor->game_data_->OverworldMapWindowWorld(selected_map)
+              : zelda3::WindowWorldForOverworldMap(selected_map);
       const bool native_layout = rom::IsNativeSpecialOverworldLayout(
           editor->overworld_.resolved_layout().lyra_layout);
       if (custom_tile_gfx && native_layout && editor->game_data_ &&
@@ -682,7 +698,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           std::max(gui::ScaledPx(52.0f), ImGui::CalcTextSize("FF").x +
                                              style.FramePadding.x * 2.0f +
                                              gui::ScaledPx(8.0f));
-      if (custom_tile_gfx && !native_descriptor) {
+      if (custom_tile_gfx && (!native_descriptor || native_layout)) {
         uint8_t anim = map->animated_gfx();
         const bool can_anim =
             can_edit(OverworldPropertyField::kAnimatedGraphics);
@@ -751,9 +767,46 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
         }
       }
 
-      const float grid_width = ImGui::GetContentRegionAvail().x;
-      const int columns = std::clamp(
-          static_cast<int>(grid_width / gui::ScaledPx(280.0f)), 1, 4);
+      // Store a preferred size per dock. Resizing the window may shrink a
+      // preview, but should never overwrite the user's preferred size.
+      auto* storage = ImGui::GetStateStorage();
+      const auto size_key = ImGui::GetID("##OwPreferredSheetWidth");
+      int sheet_width = storage->GetInt(size_key, 112);
+      ImGui::SetNextItemWidth(
+          std::min(gui::ScaledPx(320.0f), ImGui::GetContentRegionAvail().x));
+      if (ImGui::SliderInt("##OwSheetSize", &sheet_width, 96, 384,
+                           tr("Sheet size  %d px"),
+                           ImGuiSliderFlags_AlwaysClamp)) {
+        storage->SetInt(size_key, sheet_width);
+      }
+      const float target_w = gui::ScaledPx(static_cast<float>(sheet_width));
+      const float step_w = 2.0f * (icon_btn_size + style.ItemInnerSpacing.x);
+      const float hex_w =
+          std::max(gui::ScaledPx(36.0f),
+                   ImGui::CalcTextSize("FF").x + 2.0f * style.FramePadding.x);
+      const float edit_w = ImGui::CalcTextSize(ICON_MD_EDIT " Edit").x +
+                           2.0f * style.FramePadding.x;
+      const float actions_w = icon_btn_size + style.ItemSpacing.x + edit_w;
+      const float badge_w = ImGui::CalcTextSize("Shared · 888m").x;
+      const float cell_w =
+          std::max({target_w, hex_w + step_w, actions_w, badge_w}) +
+          2.0f * style.CellPadding.x + 1.0f;
+      const auto sheet_columns = [cell_w](int slots) {
+        return std::clamp(
+            static_cast<int>(ImGui::GetContentRegionAvail().x / cell_w), 1,
+            slots);
+      };
+      const auto position_preview = [target_w]() {
+        const float available = ImGui::GetContentRegionAvail().x;
+        const float width =
+            std::max(1.0f, std::floor(std::min(available, target_w)));
+        if (available > width) {
+          ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                               std::floor((available - width) * 0.5f));
+        }
+        return width;
+      };
+      const int columns = sheet_columns(8);
       if (ImGui::BeginTable("##OwSheetSlotGrid", columns,
                             ImGuiTableFlags_SizingStretchSame |
                                 ImGuiTableFlags_BordersInnerV |
@@ -764,19 +817,22 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           }
           ImGui::TableNextColumn();
           gui::IdScope slot_id(slot);
-          const uint16_t resolved = map->static_graphics(slot);
+          const uint16_t resolved = visible->static_graphics(slot);
+          const int preview_row = rows[slot];
           const gfx::SnesPalette slot_palette =
-              OverworldSlotPreviewPalette(map_palette, slot);
+              OverworldSlotPreviewPalette(map_palette, slot, preview_row);
 
-          auto open_slot_in_graphics = [editor, map, slot](uint16_t sheet_id) {
+          auto open_slot_in_graphics = [editor, map = visible, slot,
+                                        preview_row, world](uint16_t sheet_id) {
             if (sheet_id == 0xFF || sheet_id >= zelda3::kNumGfxSheets) {
               return;
             }
             const zelda3::GameData* owner = editor->game_data_;
             const int source_map_id = map->index();
-            auto pal = MakeOverworldSlotPaletteSelection(*map, slot);
-            auto ctx_or =
-                MakeOverworldSlotGraphicsEditContext(*map, slot, owner);
+            auto pal =
+                MakeOverworldSlotPaletteSelection(*map, slot, preview_row);
+            auto ctx_or = MakeOverworldSlotGraphicsEditContext(
+                *map, slot, owner, preview_row);
             if (ctx_or.ok()) {
               auto preview_map = std::make_shared<zelda3::OverworldMap>(*map);
               ctx_or->refresh_palettes =
@@ -794,7 +850,9 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                       "Overworld source map is unavailable");
                 }
                 auto refreshed = MakeOverworldSlotGraphicsEditContext(
-                    *live_map, slot, owner);
+                    *live_map, slot, owner,
+                    OverworldPagePaletteRows(editor->overworld_,
+                                             source_map_id)[slot]);
                 if (!refreshed.ok()) {
                   return refreshed.status();
                 }
@@ -914,7 +972,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             if (ctx_or.ok()) {
               req.source_context = std::move(*ctx_or);
             }
-            req.oosg_world = zelda3::WindowWorldForOverworldMap(source_map_id);
+            req.oosg_world = world;
             req.switch_to_graphics = true;
             req.open_pixel_editor = true;
 
@@ -964,10 +1022,19 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                   ? core::GetGraphicsSheetLabel(*editor->dependencies_.project,
                                                 resolved)
                   : std::string{};
-          ImGui::TextDisabled("%s", tr(kSlotHeaders[slot]));
-          ImGui::SameLine();
+          const float slot_w = ImGui::GetContentRegionAvail().x;
+          const char* header = tr(kSlotHeaders[slot]);
+          const float title_w = ImGui::CalcTextSize(header).x +
+                                style.ItemSpacing.x +
+                                ImGui::CalcTextSize("$FF").x;
+          ImGui::TextDisabled("%s", header);
+          if (title_w <= slot_w) {
+            ImGui::SameLine();
+          }
           ImGui::Text("$%02X", resolved);
-          ImGui::SameLine();
+          if (title_w + style.ItemSpacing.x + badge_w <= slot_w) {
+            ImGui::SameLine();
+          }
           if (is_unused) {
             ImGui::TextDisabled("%s", tr("Empty"));
           } else if (is_source_backed) {
@@ -1008,14 +1075,16 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           }
           if (!sheet_label.empty()) {
             ImGui::TextDisabled("%s", sheet_label.c_str());
+            if (ImGui::CalcTextSize(sheet_label.c_str()).x > slot_w &&
+                ImGui::IsItemHovered()) {
+              ImGui::SetTooltip("%s", sheet_label.c_str());
+            }
           }
 
-          const float preview_w =
-              std::max(gui::ScaledPx(80.0f),
-                       std::floor(ImGui::GetContentRegionAvail().x));
+          const float preview_w = position_preview();
           const float preview_h = preview_w * (32.0f / 128.0f);
-          auto* preview =
-              SyncSlotSheetPreview(editor->game_data_, resolved, slot_palette);
+          auto* preview = SyncSlotSheetPreview(editor->game_data_, resolved,
+                                               slot_palette, world);
           if (preview && preview->texture()) {
             ImGui::Image((ImTextureID)(intptr_t)preview->texture(),
                          ImVec2(preview_w, preview_h));
@@ -1026,7 +1095,9 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                 origin, ImVec2(origin.x + preview_w, origin.y + preview_h),
                 ImGui::GetColorU32(ImGuiCol_Border));
           }
-          const bool custom_slot = custom_tile_gfx && !native_descriptor;
+          const bool custom_slot =
+              custom_tile_gfx && (native_layout || !native_descriptor) &&
+              can_edit(OverworldPropertyField::kCustomTileset, slot);
           const bool group_slot = group_editable && slot >= 3 && slot <= 6;
           gui::GfxSheetDragPayload drop{};
           if ((custom_slot || group_slot) && gui::AcceptGfxSheetDrop(&drop) &&
@@ -1050,7 +1121,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                              gui::ScaledSize(256.0f, 64.0f));
               }
               ImGui::Text(tr("Sheet $%02X, palette row %d %s"), resolved,
-                          OverworldSlotPreviewRow(slot),
+                          preview_row,
                           zelda3::OverworldMap::SlotUsesHighPaletteHalf(slot)
                               ? tr("high")
                               : tr("low"));
@@ -1062,13 +1133,14 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             }
           }
 
-          const char* edit_label = ICON_MD_EDIT " Edit";
-          const float edit_btn_w =
-              ImGui::CalcTextSize(edit_label).x + style.FramePadding.x * 2.0f;
-          const float slot_step_w =
-              2.0f * (ImGui::GetFrameHeight() + style.ItemInnerSpacing.x);
-          const float slot_btn_w =
-              icon_btn_size + edit_btn_w + 2.0f * style.ItemSpacing.x;
+          // Keep both hex steppers available at compact sizes. Wrap
+          // the picker and Edit button together below the field.
+          const bool inline_actions =
+              slot_w >= hex_w + step_w + style.ItemSpacing.x + actions_w;
+          const float input_w = std::max(
+              1.0f,
+              slot_w - step_w -
+                  (inline_actions ? style.ItemSpacing.x + actions_w : 0.0f));
           auto draw_edit_slot_tooltip = [&]() {
             if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
               return;
@@ -1093,13 +1165,12 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           };
           if (custom_slot) {
             uint8_t raw_val = map->custom_tileset(slot);
-            const float input_w = std::max(
-                gui::ScaledPx(36.0f),
-                ImGui::GetContentRegionAvail().x - slot_btn_w - slot_step_w);
             if (gui::InputHexByte("##SlotVal", &raw_val, 0xFF, input_w)) {
               apply_prop(OverworldPropertyField::kCustomTileset, slot, raw_val);
             }
-            ImGui::SameLine();
+            if (inline_actions) {
+              ImGui::SameLine();
+            }
             if (gui::CenteredIconButton(ICON_MD_SEARCH "##CustomSlotSearch",
                                         icon_btn_size)) {
               ImGui::OpenPopup("##CustomSlotSheetPicker");
@@ -1109,27 +1180,28 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                                    "world default, now $%02X)"),
                                 slot, resolved);
             }
-            ImGui::SameLine();
+            if (slot_w >= actions_w) {
+              ImGui::SameLine();
+            }
             draw_edit_slot_button("CustomSlotOpen");
             DrawSheetPickerPopup(
                 "##CustomSlotSheetPicker", raw_val, /*allow_default_ff=*/true,
                 /*allow_inherit_00=*/false, editor->game_data_, slot_palette,
-                [&](uint8_t picked) {
+                world, [&](uint8_t picked) {
                   apply_prop(OverworldPropertyField::kCustomTileset, slot,
                              picked);
                 });
           } else if (group_slot) {
             uint8_t group_val =
                 editor->game_data_->room_blockset_ids[area_gfx][slot - 3];
-            const float input_w = std::max(
-                gui::ScaledPx(36.0f),
-                ImGui::GetContentRegionAvail().x - slot_btn_w - slot_step_w);
             if (gui::InputHexByte("##GroupSlotVal", &group_val, 0xFE,
                                   input_w)) {
               editor->status_.Update(editor->EditVanillaAreaGfxGroupSlot(
                   area_gfx, slot - 3, group_val));
             }
-            ImGui::SameLine();
+            if (inline_actions) {
+              ImGui::SameLine();
+            }
             if (gui::CenteredIconButton(ICON_MD_SEARCH "##GroupSlotSearch",
                                         icon_btn_size)) {
               ImGui::OpenPopup("##VanillaSlotSheetPicker");
@@ -1140,26 +1212,19 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                      "main, now $%02X)"),
                   slot, resolved);
             }
-            ImGui::SameLine();
+            if (slot_w >= actions_w) {
+              ImGui::SameLine();
+            }
             draw_edit_slot_button("GroupSlotOpen");
             DrawSheetPickerPopup(
                 "##VanillaSlotSheetPicker", group_val,
                 /*allow_default_ff=*/false, /*allow_inherit_00=*/true,
-                editor->game_data_, slot_palette, [&](uint8_t picked) {
+                editor->game_data_, slot_palette, world, [&](uint8_t picked) {
                   editor->status_.Update(editor->EditVanillaAreaGfxGroupSlot(
                       area_gfx, slot - 3, picked));
                 });
           } else {
-            ImGui::TextDisabled("$%02X", resolved);
-            ImGui::SameLine();
-            gui::DisabledScope disabled(is_unused);
-            const std::string static_label = absl::StrFormat(
-                ICON_MD_EDIT " Edit Sheet $%02X##StaticSlotOpen_%d", resolved,
-                slot);
-            if (ImGui::SmallButton(static_label.c_str())) {
-              open_slot_in_graphics(resolved);
-            }
-            draw_edit_slot_tooltip();
+            draw_edit_slot_button("StaticSlotOpen");
           }
         }
         ImGui::EndTable();
@@ -1189,14 +1254,28 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                          spr_gfx);
             }
           }
-          const int spr_cols =
-              std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x /
-                                          gui::ScaledPx(170.0f)),
-                         1, 4);
-          gfx::SnesPalette spr_pal_preview;
-          if (!editor->game_data_->palette_groups.global_sprites.empty()) {
-            spr_pal_preview =
-                editor->game_data_->palette_groups.global_sprites[0];
+          const int spr_cols = sheet_columns(4);
+          // OBJ palettes belong to OAM entries, not CHR sheets. Prefer the
+          // row covering most tiles of this slot in the selected phase.
+          std::array<std::array<int, 8>, 4> votes{};
+          if (const auto* sprites =
+                  editor->overworld_.mutable_sprites(spr_phase)) {
+            for (const auto& sprite : *sprites) {
+              if (sprite.deleted() || sprite.map_id() != map->parent())
+                continue;
+              const auto* layout =
+                  zelda3::SpriteOamRegistry::GetLayout(sprite.id());
+              if (!layout || layout->graphics_resource ||
+                  layout->graphics_sheet)
+                continue;
+              for (const auto& tile : layout->tiles) {
+                if (tile.tile_id > 0x1FF || tile.palette >= 8)
+                  continue;
+                const int slot = zelda3::SpriteSlotForTile(tile.tile_id) - 4;
+                if (slot >= 0)
+                  votes[slot][tile.palette] += tile.size_16x16 ? 4 : 1;
+              }
+            }
           }
           if (spr_gfx < editor->game_data_->spriteset_ids.size() &&
               ImGui::BeginTable("##OwSpriteSlotGrid", spr_cols,
@@ -1222,23 +1301,51 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                 ImGui::TextDisabled("Empty");
               } else {
                 ImGui::Text("$%02X", resolved_spr);
-                const float pw =
-                    std::max(gui::ScaledPx(64.0f),
-                             std::floor(ImGui::GetContentRegionAvail().x));
-                const float ph = pw * (32.0f / 128.0f);
-                auto* preview = SyncSlotSheetPreview(
-                    editor->game_data_, resolved_spr, spr_pal_preview);
+                const auto& counts = votes[ss];
+                const auto best =
+                    std::max_element(counts.begin(), counts.end());
+                const int obj = *best ? static_cast<int>(best - counts.begin())
+                                      : (ss < 2 ? 5 : 6);
+                GraphicsPaletteSelection selection;
+                selection.row = 8 + obj;
+                selection.custom_palette = map_palette;
+                selection.label = absl::StrFormat("Map %02X P%d OBJ %d",
+                                                  map->index(), spr_phase, obj);
+                gfx::SnesPalette spr_pal_preview;
+                if (map_palette.size() >= (selection.row + 1) * 16) {
+                  for (int c = 0; c < 16; ++c)
+                    spr_pal_preview.AddColor(
+                        map_palette[selection.row * 16 + c]);
+                }
+                const auto* data = editor->game_data_;
+                const auto world = data->OverworldMapWindowWorld(selected_map);
+                const auto pixels =
+                    data->GraphicsSheetPixels(resolved_spr, world);
+                auto key = MakeOverworldSheetPreviewKey(
+                    resolved_spr,
+                    data->GraphicsSheetRevision(resolved_spr, world),
+                    spr_pal_preview);
+                // A shared sheet number can refer to distinct window pages.
+                if (world)
+                  key.palette_hash ^= (1ull + static_cast<uint64_t>(*world))
+                                      << 56;
+                auto* preview = spr_pal_preview.empty() || pixels.empty()
+                                    ? nullptr
+                                    : SheetPreviewCache().Sync(key, pixels,
+                                                               spr_pal_preview);
                 if (preview && preview->texture()) {
+                  const float pw = position_preview();
                   ImGui::Image((ImTextureID)(intptr_t)preview->texture(),
-                               ImVec2(pw, ph));
+                               ImVec2(pw, pw * (32.0f / 128.0f)));
                 }
                 if (ImGui::SmallButton(
                         absl::StrFormat(ICON_MD_EDIT " Edit##OwSprEdit_%d", ss)
                             .c_str())) {
                   OpenGraphicsSheetRequestEvent req;
                   req.sheet_id = static_cast<int>(resolved_spr);
-                  req.oosg_world =
-                      zelda3::WindowWorldForOverworldMap(editor->current_map_);
+                  if (!spr_pal_preview.empty())
+                    req.palette = selection;
+                  req.oosg_world = world;
                   req.switch_to_graphics = true;
                   req.open_pixel_editor = true;
                   if (auto* bus = ContentRegistry::Context::event_bus()) {

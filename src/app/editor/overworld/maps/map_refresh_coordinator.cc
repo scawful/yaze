@@ -540,11 +540,7 @@ absl::Status MapRefreshCoordinator::RefreshPaletteUsers(
       group != "sprites_aux3") {
     return absl::OkStatus();
   }
-  const bool is_sprite_group =
-      (group == "global_sprites" || group == "sprites_aux1" ||
-       group == "sprites_aux2" || group == "sprites_aux3");
   bool refreshed = false;
-  bool queued_sprite_textures = false;
   for (int id = 0; id < ctx_.overworld->materialized_map_count(); ++id) {
     auto* map = ctx_.overworld->mutable_overworld_map(id);
     if (!map || map->current_palette().empty()) {
@@ -574,27 +570,10 @@ absl::Status MapRefreshCoordinator::RefreshPaletteUsers(
     }
     refreshed = true;
   }
-  if (is_sprite_group) {
-    if (ctx_.refresh_sprite_previews) {
-      RETURN_IF_ERROR(ctx_.refresh_sprite_previews());
-    } else if (ctx_.sprite_previews && ctx_.palette) {
-      for (auto& preview : *ctx_.sprite_previews) {
-        if (!preview.is_active() || !preview.surface()) {
-          continue;
-        }
-        preview.SetPalette(*ctx_.palette);
-        gfx::Arena::Get().QueueTextureCommand(
-            preview.texture() ? gfx::Arena::TextureCommandType::UPDATE
-                              : gfx::Arena::TextureCommandType::CREATE,
-            &preview);
-        queued_sprite_textures = true;
-      }
-    }
-  }
   if (ctx_.invalidate_overlay_layers) {
     ctx_.invalidate_overlay_layers();
   }
-  if (ctx_.renderer && (refreshed || queued_sprite_textures)) {
+  if (ctx_.renderer && refreshed) {
     gfx::Arena::Get().ProcessTextureQueue(ctx_.renderer);
   }
   // This path updates display colors only. Do not invalidate/reload sheets or

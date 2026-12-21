@@ -62,6 +62,68 @@ void WriteBgr555PalFile(const std::filesystem::path& path,
   }
 }
 
+TEST(GraphicsUsagePaletteTest, OutdoorSpriteMajorityAndTieUseGlobalBanks) {
+  zelda3::GameData data;
+  PopulateMinimalGameDataPalettes(data);
+  data.palette_groups.global_sprites.AddPalette(MakeTestPalette(60, 0x0600));
+  zelda3::GfxSheetInventory inventory;
+  inventory.sheets.resize(256);
+  auto& maps = inventory.sheets[0x90].usage.ow_areas_sprite;
+  for (int expected : {1, 0}) {
+    maps = {0x01, 0x41, 0x42};
+    if (!expected)
+      maps = {0x01, 0x41};
+    const auto pick =
+        ResolveUsageDefaultPalette(0x90, &data, inventory, nullptr, nullptr);
+    ASSERT_TRUE(pick.has_value());
+    EXPECT_EQ(pick->group, "global_sprites");
+    EXPECT_EQ(pick->palette, expected);
+    EXPECT_EQ(pick->row, 0);
+  }
+}
+
+TEST(GraphicsUsagePaletteTest, CustomEightKeepsTransparentSlotAndLastColor) {
+  zelda3::GameData data;
+  GraphicsPaletteSelection selection;
+  selection.group.clear();
+  selection.row = 0;
+  selection.custom_palette = MakeTestPalette(8, 0x0300);
+  auto preview = ResolveGraphicsPreviewPalette(data, selection);
+  ASSERT_TRUE(preview.ok()) << preview.status();
+  ASSERT_EQ(preview->row_count, 1);
+  for (int index = 1; index < 8; ++index)
+    EXPECT_EQ(preview->colors[index].snes(), 0x0300 + index);
+  selection.custom_palette = MakeTestPalette(7, 0x0200);
+  preview = ResolveGraphicsPreviewPalette(data, selection);
+  ASSERT_TRUE(preview.ok()) << preview.status();
+  for (int index = 1; index < 8; ++index)
+    EXPECT_EQ(preview->colors[index].snes(), 0x0200 + index - 1);
+}
+
+TEST(GraphicsUsagePaletteTest, PackedAndExplicitRowsKeepTheirOwnStride) {
+  zelda3::GameData data;
+  PopulateMinimalGameDataPalettes(data);
+  GraphicsPaletteSelection selection;
+  selection.group = "global_sprites";
+  selection.row = 3;
+  auto low = ResolveGraphicsPreviewPalette(data, selection);
+  ASSERT_TRUE(low.ok()) << low.status();
+  EXPECT_EQ(low->row_count, 4);
+  EXPECT_EQ(low->colors[1].snes(), 0x0400 + 45);
+  selection.half_offset = 8;
+  auto high = ResolveGraphicsPreviewPalette(data, selection);
+  ASSERT_TRUE(high.ok()) << high.status();
+  EXPECT_EQ(high->colors[7].snes(), 0x0400 + 59);
+  selection.group.clear();
+  selection.custom_palette = MakeTestPalette(256, 0x1000);
+  selection.row = 14;
+  auto scene = ResolveGraphicsPreviewPalette(data, selection);
+  ASSERT_TRUE(scene.ok()) << scene.status();
+  EXPECT_EQ(scene->row_count, 16);
+  EXPECT_EQ(scene->colors[1].snes(), 0x10E9);
+  EXPECT_EQ(scene->colors[7].snes(), 0x10EF);
+}
+
 TEST(GraphicsUsagePaletteTest, RoleFallbackUsesSheetIdPartition) {
   // Without inventory or palette groups, resolution returns nullopt.
   EXPECT_FALSE(
@@ -203,7 +265,7 @@ TEST(GraphicsUsagePaletteTest,
   auto sel_75 = ResolveUsageDefaultPalette(0x75, &game_data, inventory,
                                            &*assoc_or, &*cat_or);
   ASSERT_TRUE(sel_75.has_value());
-  EXPECT_EQ(sel_75->group, "sprites_aux1");
+  EXPECT_EQ(sel_75->group, "global_sprites");
 
   std::filesystem::remove_all(root, ec);
 }

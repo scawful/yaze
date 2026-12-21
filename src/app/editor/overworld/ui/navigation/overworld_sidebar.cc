@@ -152,7 +152,6 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
     DrawHeader(current_world, current_map, property_map, current_map_lock,
                game_state);
 
-    ImGui::SeparatorText(tr("Transitions"));
     if (!edit_error_.empty()) {
       gui::StyleColorGuard error_color(ImGuiCol_Text, gui::GetErrorColor());
       ImGui::TextWrapped("%s", edit_error_.c_str());
@@ -239,21 +238,35 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
         }
       }
     };
-    draw_transitions(current_map, property_map);
-    ImGui::SeparatorText(tr("Area"));
-    DrawAreaSection(property_map, game_state);
-    ImGui::SeparatorText(tr("Graphics"));
-    DrawGraphicsSection(appearance_map, game_state);
-    ImGui::SeparatorText(tr("Palettes"));
-    DrawPaletteSection(appearance_map, current_map, game_state,
-                       show_custom_bg_color_editor);
-    ImGui::SeparatorText(tr("Music"));
-    DrawMusicSection(property_map);
-    ImGui::SeparatorText(tr("Subscreen Layers"));
-    DrawEffectsSection(appearance_map, show_overlay_editor);
+    // Keep map identity, errors and pick mode visible independently of folds.
     NotifyTile16ReferenceMapContext(current_world);
-    ImGui::SeparatorText(tr("Tile16 reference"));
-    DrawTile16ReferenceSection();
+    const auto section = [](const char* title, const char* key,
+                            bool expanded = false) {
+      const bool open = ImGui::CollapsingHeader(
+          title, expanded ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+      gui::AutoRegisterLastItem("collapsing", key);
+      return open;
+    };
+    if (section(tr("Area"), "MapArea", true))
+      DrawAreaSection(property_map, game_state);
+    if (section(tr("Graphics"), "MapGraphics"))
+      DrawGraphicsSection(appearance_map, game_state);
+    if (section(tr("Palettes"), "MapPalettes"))
+      DrawPaletteSection(appearance_map, current_map, game_state,
+                         show_custom_bg_color_editor);
+    if (section(tr("Tile16 reference"), "MapTile16Reference")) {
+      DrawTile16ReferenceSection();
+    } else if (tile16_source_pick_mode_) {
+      if (ImGui::Button(tr("Stop picking source")))
+        tile16_source_pick_mode_ = false;
+      gui::AutoRegisterLastItem("button", "StopTile16Pick");
+    }
+    if (section(tr("Transitions"), "MapTransitions"))
+      draw_transitions(current_map, property_map);
+    if (section(tr("Music"), "MapMusic"))
+      DrawMusicSection(property_map);
+    if (section(tr("Subscreen Layers"), "MapLayers"))
+      DrawEffectsSection(appearance_map, show_overlay_editor);
 
     if (draw_project_tools)
       draw_project_tools(current_map, game_state);
@@ -398,7 +411,7 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
   };
 
   ImGui::AlignTextToFramePadding();
-  ImGui::Text("%s 0x%02X", tr("Editing map"), property_map);
+  ImGui::Text("%s $%02X", tr("Area"), property_map);
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         "%s", tr("Properties below edit this map.\n"
@@ -442,7 +455,9 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
   if (property_map != current_map) {
     // Multi-screen areas: values below belong to the parent screen.
     ImGui::TextDisabled("%s", metadata.parent_label.c_str());
-    ImGui::SameLine();
+    same_line_if_fits(ImGui::CalcTextSize(metadata.version_label.c_str()).x +
+                          ImGui::GetFrameHeight(),
+                      ImGui::GetStyle().ItemSpacing.x);
   }
   ImGui::TextDisabled(ICON_MD_INFO " %s", metadata.version_label.c_str());
   if (ImGui::IsItemHovered()) {

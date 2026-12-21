@@ -52,6 +52,9 @@ class DungeonEditorEntrancePropertiesTestPeer {
     return absl::OkStatus();
   }
 
+  static std::vector<int> Arrivals(const DungeonEditorV2& editor, int id) {
+    return editor.RoomArrivalSlots(id);
+  }
   static zelda3::RoomEntrance& Regular(DungeonEditorV2& editor, int id = 0) {
     return editor.entrances_[zelda3::kNumDungeonSpawnPoints + id];
   }
@@ -71,6 +74,10 @@ class DungeonEditorEntrancePropertiesTestPeer {
   static size_t RedoCount(const DungeonEditorV2& editor) {
     return editor.undo_manager_.RedoStackSize();
   }
+  static int ResolvedSlot(const DungeonEditorV2& editor, int id) {
+    return editor.ResolveDungeonRenderContextForRoom(id).entrance_slot;
+  }
+  static void MarkLoaded(DungeonEditorV2& editor) { editor.is_loaded_ = true; }
   static int* RoomId(DungeonEditorV2& editor) {
     return &editor.current_room_id_;
   }
@@ -758,6 +765,101 @@ TEST_P(DungeonEntrancePropertiesUiTest,
   EXPECT_EQ(CaptureDungeonEntranceCamera(Peer::Regular(*editor_)), before);
   ASSERT_TRUE(editor_->Redo().ok());
   EXPECT_EQ(CaptureDungeonEntranceCamera(Peer::Regular(*editor_)), edited);
+}
+
+TEST_P(DungeonEntrancePropertiesUiTest,
+       MatrixCamerasFollowUnsavedEntranceTargets) {
+  constexpr int first = zelda3::kNumDungeonSpawnPoints;
+  EXPECT_EQ(Peer::Arrivals(*editor_, 0x10), std::vector<int>{first});
+  Peer::Regular(*editor_, 1).room_ = 0x10;
+  Peer::Spawn(*editor_).room_id = 0x10;
+  EXPECT_EQ(Peer::Arrivals(*editor_, 0x10),
+            (std::vector<int>{0, first, first + 1}));
+  EXPECT_TRUE(Peer::Arrivals(*editor_, 0x11).empty());
+  EXPECT_TRUE(Peer::Arrivals(*editor_, -1).empty());
+  EXPECT_EQ(Peer::UndoCount(*editor_), 0u);
+}
+
+TEST_P(DungeonEntrancePropertiesUiTest,
+       FitInteriorCameraPreservesSpawnAndIsUndoable) {
+  ASSERT_NO_FATAL_FAILURE(Type("RegularPlayerX", "0088"));
+  const auto moved = CaptureDungeonEntranceCamera(Peer::Regular(*editor_));
+  ASSERT_NO_FATAL_FAILURE(Click("FitInteriorCamera"));
+  const auto fitted = CaptureDungeonEntranceCamera(Peer::Regular(*editor_));
+  EXPECT_EQ(fitted.player_x, moved.player_x);
+  EXPECT_EQ(fitted.player_y, moved.player_y);
+  EXPECT_EQ(fitted.room_id, moved.room_id);
+  EXPECT_EQ(fitted, BuildRepairedDungeonEntranceCamera(moved));
+  EXPECT_EQ(Peer::UndoCount(*editor_), 2u);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(CaptureDungeonEntranceCamera(Peer::Regular(*editor_)), moved);
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_NO_FATAL_FAILURE(SaveToDisposableFile());
+  ASSERT_NO_FATAL_FAILURE(ExpectReopenedCamera(fitted));
+}
+
+TEST_P(DungeonEntrancePropertiesUiTest,
+       RetargetedDoorReleasesLocalGraphicsUntilUndo) {
+  constexpr int first = zelda3::kNumDungeonSpawnPoints;
+  constexpr int room_id = 0x11;
+  auto& room = (*Peer::Rooms(*editor_))[room_id];
+  room.SetLoaded(true);
+  Peer::Regular(*editor_, 1).blockset_ = 5;
+  editor_->SetGraphicsPreviewEntrance(first);
+  Peer::MarkLoaded(*editor_);
+  const auto bytes = rom_.vector();
+  editor_->OpenRegularEntrance(1);
+  DrawFrame();
+  DrawFrame();
+  auto check = [&](bool original) {
+    EXPECT_EQ(editor_->current_graphics_preview_entrance(), first);
+    EXPECT_EQ(*Peer::RoomId(*editor_), room_id);
+    EXPECT_EQ(Peer::ResolvedSlot(*editor_, room_id),
+              original ? first + 1 : first);
+    EXPECT_EQ(room.render_entrance_blockset(), original ? 5 : 4);
+    EXPECT_EQ(Peer::ResolvedSlot(*editor_, 0x10), first);
+    EXPECT_EQ(Peer::Arrivals(*editor_, room_id),
+              original ? std::vector<int>{first + 1} : std::vector<int>{});
+    EXPECT_EQ(rom_.vector(), bytes);
+  };
+  check(true);
+  ASSERT_NO_FATAL_FAILURE(Type("RegularRoomId", "0010"));
+  check(false);
+  ASSERT_EQ(Peer::UndoCount(*editor_), 1u);
+  ASSERT_TRUE(editor_->Undo().ok());
+  check(true);
+  ASSERT_TRUE(editor_->Redo().ok());
+  check(false);
+}
+
+TEST_P(DungeonEntrancePropertiesUiTest,
+       DoorJumpUsesExactDraftCameraWhenTwoEntrancesShareARoom) {
+  constexpr int first = zelda3::kNumDungeonSpawnPoints;
+  Select(first + 1);
+  ASSERT_NO_FATAL_FAILURE(Type("RegularRoomId", "0010"));
+  ASSERT_NO_FATAL_FAILURE(Type("RegularPlayerX", "0090"));
+  auto& room = (*Peer::Rooms(*editor_))[0x10];
+  room.SetLoaded(true);
+  const auto other = CaptureDungeonEntranceCamera(Peer::Regular(*editor_));
+  const auto moved = CaptureDungeonEntranceCamera(Peer::Regular(*editor_, 1));
+  const auto bytes = rom_.vector();
+  Select(first);
+  Peer::MarkLoaded(*editor_);
+  editor_->OpenRegularEntrance(2);  // Unloaded record, same ROM.
+  EXPECT_EQ(editor_->current_graphics_preview_entrance(), first);
+  editor_->OpenRegularEntrance(1);
+  EXPECT_EQ(editor_->current_graphics_preview_entrance(), first + 1);
+  EXPECT_EQ(*Peer::RoomId(*editor_), 0x10);
+  EXPECT_EQ(Peer::UndoCount(*editor_), 2u);
+  DrawFrame();
+  DrawFrame();
+  ASSERT_NO_FATAL_FAILURE(Click("FitInteriorCamera"));
+  EXPECT_EQ(CaptureDungeonEntranceCamera(Peer::Regular(*editor_, 1)),
+            BuildRepairedDungeonEntranceCamera(moved));
+  EXPECT_EQ(CaptureDungeonEntranceCamera(Peer::Regular(*editor_)), other);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(CaptureDungeonEntranceCamera(Peer::Regular(*editor_, 1)), moved);
+  EXPECT_EQ(rom_.vector(), bytes);
 }
 
 TEST_P(DungeonEntrancePropertiesUiTest,

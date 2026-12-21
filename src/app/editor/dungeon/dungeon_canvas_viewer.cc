@@ -200,6 +200,8 @@ void DungeonCanvasViewer::RecordVisitedRoom(int room_id) {
 
 void DungeonCanvasViewer::SetProject(const project::YazeProject* project) {
   if (project_ != project) {
+    mechanic_collision_.Reset();
+    d4_water_preview_ = {};
     crumble_floor_view_.Reset();
     room_state_preview_.Reset();
     preview_composite_output_.Retire();

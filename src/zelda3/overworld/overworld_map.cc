@@ -1,5 +1,7 @@
 #include "overworld_map.h"
 
+#include "zelda3/sprite/sprite_palette_rows.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1383,60 +1385,9 @@ absl::Status SetColorsPalette(Rom& rom, GameData* game_data, int index,
     new_palette[(i * 16) + 8] = bgrcolor;
   }
 
-  // Sprite Palettes
-  k = 0;
-  for (int y = 8; y < 9; y++) {
-    for (int x = 1; x < 8; x++) {
-      new_palette[x + (16 * y)] = game_data->palette_groups.sprites_aux1[1][k];
-      k++;
-    }
-  }
-
-  // Sprite Palettes
-  k = 0;
-  for (int y = 8; y < 9; y++) {
-    for (int x = 9; x < 16; x++) {
-      new_palette[x + (16 * y)] = game_data->palette_groups.sprites_aux3[0][k];
-      k++;
-    }
-  }
-
-  // Sprite Palettes
-  k = 0;
-  for (int y = 9; y < 13; y++) {
-    for (int x = 1; x < 16; x++) {
-      new_palette[x + (16 * y)] =
-          game_data->palette_groups.global_sprites[0][k];
-      k++;
-    }
-  }
-
-  // Sprite Palettes
-  k = 0;
-  for (int y = 13; y < 14; y++) {
-    for (int x = 1; x < 8; x++) {
-      new_palette[x + (16 * y)] = spr[k];
-      k++;
-    }
-  }
-
-  // Sprite Palettes
-  k = 0;
-  for (int y = 14; y < 15; y++) {
-    for (int x = 1; x < 8; x++) {
-      new_palette[x + (16 * y)] = spr2[k];
-      k++;
-    }
-  }
-
-  // Sprite Palettes
-  k = 0;
-  for (int y = 15; y < 16; y++) {
-    for (int x = 1; x < 16; x++) {
-      new_palette[x + (16 * y)] = game_data->palette_groups.armors[0][k];
-      k++;
-    }
-  }
+  const auto objects = OutdoorSpriteColors(game_data->palette_groups,
+                                           (index & 0x40) != 0, spr, spr2);
+  std::copy(objects.begin(), objects.end(), new_palette.begin() + 128);
 
   for (int i = 0; i < 256; i++) {
     current[i] = new_palette[i];
@@ -1485,6 +1436,14 @@ absl::Status OverworldMap::LoadPalette() {
 
   int previous_pal_id = 0;
   int previous_spr_pal_id = 0;
+  // A preview has no transition history. Use the preceding area in the
+  // same progression phase when a selector inherits the previous colors.
+  const auto previous_sprite_index = [this]() {
+    const int prior = std::max(0, static_cast<int>(parent_) - 1);
+    return prior + (prior < kDarkWorldMapIdStart
+                        ? game_state_ * kDarkWorldMapIdStart
+                        : kSpecialWorldMapIdStart);
+  };
 
   if (index_ > 0 && (descriptor_layout_ == nullptr || parent_ > 0)) {
     // Load previous palette ID based on ASM version
@@ -1512,9 +1471,9 @@ absl::Status OverworldMap::LoadPalette() {
         previous_spr_pal_id = (*previous_sprite)[0];
       } else if (rom::IsNativeSpecialOverworldLayout(*descriptor_layout_) &&
                  parent_ <= kSpecialWorldMapIdStart) {
-        ASSIGN_OR_RETURN(
-            previous_spr_pal_id,
-            rom_->ReadByte(kOverworldSpritePaletteIds + parent_ - 1));
+        ASSIGN_OR_RETURN(previous_spr_pal_id,
+                         rom_->ReadByte(kOverworldSpritePaletteIds +
+                                        previous_sprite_index()));
       }
     } else if (OverworldVersionHelper::SupportsAreaEnum(version)) {
       // v3 uses expanded palette table
@@ -1524,7 +1483,8 @@ absl::Status OverworldMap::LoadPalette() {
     }
 
     if (descriptor_layout_ == nullptr) {
-      previous_spr_pal_id = (*rom_)[kOverworldSpritePaletteIds + parent_ - 1];
+      previous_spr_pal_id =
+          (*rom_)[kOverworldSpritePaletteIds + previous_sprite_index()];
     }
   }
 
@@ -1567,10 +1527,17 @@ absl::Status OverworldMap::LoadPalette() {
       (pal1 == 0xFF || pal2 == 0xFF || pal3 == 0xFF)) {
     return absl::OutOfRangeError("Inherited Oracle palette set is unavailable");
   }
-  uint8_t pal4 = (*rom_)[kOverworldSpritePaletteGroup +
-                         (sprite_palette_[game_state_] * 2)];
-  uint8_t pal5 = (*rom_)[kOverworldSpritePaletteGroup +
-                         (sprite_palette_[game_state_] * 2) + 1];
+  // Oracle SafeOverworldSpritePalIndex ($0E:D5C9) maps invalid group
+  // IDs to the standard outdoor group. Never read into following ROM tables.
+  const auto sprite_group = [](int id) {
+    return id < 0x14 ? id : 1;
+  };
+  previous_spr_pal_id = sprite_group(previous_spr_pal_id);
+  const int active_sprite_group = sprite_group(sprite_palette_[game_state_]);
+  uint8_t pal4 =
+      (*rom_)[kOverworldSpritePaletteGroup + (active_sprite_group * 2)];
+  uint8_t pal5 =
+      (*rom_)[kOverworldSpritePaletteGroup + (active_sprite_group * 2) + 1];
 
   auto& grass_pal_group = game_data_->palette_groups.grass;
   auto bgr = grass_pal_group[0][0];

@@ -627,6 +627,7 @@ absl::Status DungeonEditorV2::BeginSaveTransaction() {
   // dirty flags captured before the bytes we are about to publish.
   FinalizePendingUndoActions();
   SaveTransactionSnapshot snapshot;
+  snapshot.exchange_pending = exchange_pending_;
   auto& palette_manager = gfx::PaletteManager::Get();
   if (core::FeatureFlags::get().dungeon.kSavePalettes &&
       palette_manager.HasUnsavedChanges(game_data_)) {
@@ -660,6 +661,7 @@ void DungeonEditorV2::RollbackSaveTransaction() {
     return;
   }
 
+  exchange_pending_ = save_transaction_snapshot_->exchange_pending;
   for (const auto& [room_id, state] : save_transaction_snapshot_->room_states) {
     if (auto* room = rooms_.GetIfMaterialized(room_id); room != nullptr) {
       room->RestoreSaveDirtySnapshot(state);
@@ -978,6 +980,11 @@ absl::Status DungeonEditorV2::ValidateRoomHeaderOwnership(const Rom& rom,
 }
 
 absl::Status DungeonEditorV2::Save() {
+  // File > Save and Apply All already own a transaction. Direct callers
+  // also need both room writes rolled back if a later serializer fails.
+  if (exchange_pending_ && !save_transaction_snapshot_.has_value()) {
+    return RunWithSaveTransaction([this]() { return Save(); });
+  }
   RETURN_IF_ERROR(ValidateSaveScope());
   if (minecart_track_editor_panel_ != nullptr &&
       minecart_track_editor_panel_->HasUnpublishedChanges()) {
@@ -1178,6 +1185,7 @@ absl::Status DungeonEditorV2::Save() {
     }
   }
 
+  exchange_pending_ = false;
   return absl::OkStatus();
 }
 
@@ -1294,6 +1302,9 @@ std::vector<std::pair<uint32_t, uint32_t>> DungeonEditorV2::CollectWriteRanges()
 }
 
 absl::Status DungeonEditorV2::SaveRoom(int room_id) {
+  if (exchange_pending_)
+    return absl::FailedPreconditionError(
+        "Use File > Save to keep both sides of the room swap together.");
   return SaveRoomImpl(room_id, false);
 }
 

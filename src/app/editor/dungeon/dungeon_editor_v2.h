@@ -220,6 +220,9 @@ class DungeonEditorV2 : public Editor {
   absl::StatusOr<DungeonRoomTransferPlan> PreviewRoomTransfer(
       int target_room_id, int source_room_id, const std::string& json,
       const DungeonRoomTransferOptions& options);
+  // The returned command is bound to both reviewed documents and the ROM.
+  absl::StatusOr<std::function<absl::Status()>> PrepareRoomExchange(
+      int first, int second, std::string* summary);
   absl::Status ApplyRoomTransfer(const DungeonRoomTransferPlan& plan);
   absl::Status EditRoomMetadata(int room_id, const RoomMetadataEdit& edit);
   // Shared roomset assignment (background slots 3-6); zero inherits main.
@@ -294,6 +297,11 @@ class DungeonEditorV2 : public Editor {
       current_entrance_id_ = !automatic_entrance_preview_
                                  ? *pending_graphics_preview_entrance_
                                  : zelda3::kNumDungeonSpawnPoints;
+      pinned_entrance_slot_ =
+          automatic_entrance_preview_ ? -1 : current_entrance_id_;
+      // A navigation-local entrance belongs to the previous session.
+      local_entrance_slot_ = -1;
+      local_entrance_room_ = -1;
       room_selector_.set_current_entrance_id(current_entrance_id_);
       rooms_.Clear();
       room_viewers_.Clear();
@@ -335,9 +343,7 @@ class DungeonEditorV2 : public Editor {
   void SetGraphicsPreviewRegularEntrance(int regular_entrance_id);
   // Same, but for an explicit spawn point (0..6).
   void SetGraphicsPreviewSpawnPoint(int spawn_point);
-  int current_graphics_preview_entrance() const {
-    return automatic_entrance_preview_ ? -1 : current_entrance_id_;
-  }
+  int current_graphics_preview_entrance() const { return PinnedEntranceSlot(); }
   absl::Status LoadProposalForReview(const std::string& path);
   std::string proposal_review_path() const;
   // Reveal the preview with its current overlay and review state.
@@ -547,6 +553,7 @@ class DungeonEditorV2 : public Editor {
   std::unique_ptr<ObjectCoveragePanel> CreateObjectCoveragePanel();
   void FocusObjectCoverage(int room_id, const zelda3::RoomObject& object);
   void OnEntranceSelected(int entrance_id);
+  std::vector<int> RoomArrivalSlots(int room_id) const;
   int ResolveEntranceRoomId(int entrance_id) const;
 
   // Sync all sub-panels to the current room configuration
@@ -563,6 +570,38 @@ class DungeonEditorV2 : public Editor {
   const zelda3::RoomCensus* GetDungeonRenderContextCensus() const;
   void InvalidateDungeonRenderContextCensus();
   void ApplyEntranceRenderContext(int room_id);
+  // The globally pinned graphics entrance (SetGraphicsPreviewEntrance), or -1
+  // when automatic. Opening an entrance never changes it.
+  int PinnedEntranceSlot() const {
+    if (automatic_entrance_preview_) {
+      return -1;
+    }
+    return pinned_entrance_slot_ >= 0 ? pinned_entrance_slot_
+                                      : current_entrance_id_;
+  }
+  // Entrance slot that decides graphics for `room_id`: the entrance opened by
+  // navigation for its own target room, otherwise the global pin, otherwise -1
+  // (automatic).
+  int SelectedEntranceSlotForRoom(int room_id) const {
+    // A draft can redirect the arrival without closing the room. Preserve
+    // the navigation choice for Undo, but only use it while it still lands here.
+    if (local_entrance_slot_ >= 0 && local_entrance_room_ == room_id &&
+        ResolveEntranceRoomId(local_entrance_slot_) == room_id) {
+      return local_entrance_slot_;
+    }
+    return PinnedEntranceSlot();
+  }
+  // Forgets the navigation-local entrance and re-resolves the room it covered.
+  void DropLocalEntranceContext();
+  // Re-resolves the render context for every loaded, materialized room. Rooms
+  // that no viewer is currently showing are otherwise only refreshed when they
+  // are selected, so they would keep a stale blockset after a census result,
+  // an entrance selection, or a ROM-backed refresh.
+  void ApplyEntranceRenderContextToLoadedRooms();
+  // Re-applies the render context and palettes after the selected entrance
+  // changes: other open rooms first, then the current room last so the
+  // editor-wide palette state always describes the current room.
+  void RefreshOpenRoomGraphicsContexts();
   void ConfigureViewerRenderContext(DungeonCanvasViewer* viewer, int room_id);
   std::optional<DungeonEntranceCameraState> GetEntranceCameraState(
       int slot_index) const;
@@ -663,12 +702,17 @@ class DungeonEditorV2 : public Editor {
   mutable bool dungeon_render_context_census_attempted_ = false;
   mutable uint64_t dungeon_render_context_census_generation_ = 0;
   mutable uint64_t dungeon_render_context_pending_generation_ = 0;
+  // Bumped whenever a census result is stored. Update() compares it with the
+  // revision already applied to loaded rooms.
+  mutable uint64_t dungeon_render_context_census_revision_ = 0;
+  uint64_t applied_dungeon_render_context_census_revision_ = 0;
   mutable std::string dungeon_render_context_census_error_;
 
   struct SaveTransactionSnapshot {
     std::vector<std::pair<int, zelda3::Room::SaveDirtySnapshot>> room_states;
     std::array<bool, zelda3::kNumDungeonEntranceSlots> entrance_dirty_states{};
     std::array<bool, zelda3::kNumDungeonSpawnPoints> spawn_dirty_states{};
+    bool exchange_pending = false;
     bool has_pit_damage_table = false;
     bool pit_damage_dirty = false;
     bool has_palette_transaction = false;
@@ -682,6 +726,15 @@ class DungeonEditorV2 : public Editor {
   // Combined slots begin with spawn points; regular Entrance 00 follows them.
   int current_entrance_id_ = zelda3::kNumDungeonSpawnPoints;
   bool automatic_entrance_preview_ = true;
+  // Slot pinned by SetGraphicsPreviewEntrance; -1 when automatic or when only
+  // legacy state (automatic_entrance_preview_ == false) is present.
+  int pinned_entrance_slot_ = -1;
+  // The project object can be reused in place for a different bundle.
+  std::string preview_project_path_;
+  // Entrance opened by navigation (OnEntranceSelected). It decides graphics for
+  // its own target room only and never becomes a global pin.
+  int local_entrance_slot_ = -1;
+  int local_entrance_room_ = -1;
   std::optional<int> pending_graphics_preview_entrance_;
 
   // Active room tabs and card tracking for jump-to
@@ -915,7 +968,13 @@ class DungeonEditorV2 : public Editor {
       const std::vector<DungeonSelectionEditPlan>& plans, bool after);
   absl::Status EnsureConnectionRoomLoaded(int room_id);
   absl::Status EnsureRoomTransferLoaded(int room_id);
-  absl::Status PreflightRoomTransfer(const DungeonRoomTransferPlan& plan);
+  bool exchange_pending_ = false;
+  // Only consulted while a swap is pending. Save rollback restores that
+  // flag, so retain the last published assignments until the next chain.
+  std::unordered_map<int, uint8_t> exchanged_water_masks_;
+  absl::Status PreflightRoomTransfer(
+      const DungeonRoomTransferPlan& plan,
+      const DungeonRoomTransferPlan* other = nullptr);
   absl::Status RestoreRoomTransfer(int room_id,
                                    const DungeonRoomDocument& document);
   void RefreshSelectionEditViews(int room_id,

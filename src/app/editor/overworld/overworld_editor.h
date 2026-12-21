@@ -36,6 +36,7 @@
 #include "app/editor/overworld/maps/map_properties.h"
 #include "app/editor/overworld/maps/map_refresh_coordinator.h"
 #include "app/editor/overworld/maps/map_texture_coordinator.h"
+#include "app/editor/overworld/minish_terrain.h"
 #include "app/editor/overworld/overworld_undo_actions.h"
 #include "app/editor/overworld/painting/tile_painting_manager.h"
 #include "app/editor/overworld/project_graphics_import.h"
@@ -266,8 +267,21 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void CommitSaveTransaction() override;
   absl::Status Clear() override;
   bool HasPendingProjectDraftChanges() const {
+    return (minish_ && minish_->dirty()) || HasIndependentProjectDraftChanges();
+  }
+  // Minish pages are inline in the descriptor and join coordinated Save.
+  // Other producers still require their own publication.
+  bool HasIndependentProjectDraftChanges() const {
     return lyra_canvas_.dirty() || scratch_space_dirty_ ||
            (graphics_source_ && graphics_source_->any_dirty());
+  }
+  absl::Status PrepareMinishProjectSave(project::YazeProject* candidate) {
+    if (!minish_ || !minish_->dirty())
+      return absl::OkStatus();
+    auto* owner = TerrainProject();
+    if (!owner || !candidate || owner->filepath != candidate->filepath)
+      return absl::FailedPreconditionError("Minish project is not active");
+    return minish_->Prepare(candidate);
   }
   bool HasPendingNativeSpriteChanges() const {
     return overworld_.HasPendingNativeSpriteChanges();
@@ -293,7 +307,11 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
     project_context_provider_ = std::move(provider);
   }
   absl::Status PrepareProjectSave();
-  void ProjectSaveCommitted() { lyra_canvas_.ProjectSaveCommitted(); }
+  void ProjectSaveCommitted() {
+    lyra_canvas_.ProjectSaveCommitted();
+    if (minish_)
+      minish_->Committed(TerrainProject());
+  }
   void ContributeStatus(StatusBar* status_bar) override;
   bool HasEditorMenu() const override { return true; }
   void DrawEditorMenu() override;
@@ -414,6 +432,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   /// @brief Set the current map for editing (also updates world)
   void set_current_map(int map_id) {
     if (map_id >= 0 && map_id < DisplayedMapCount()) {
+      LeaveMinish();
       // Finalize any pending paint operation before switching maps
       FinalizePaintOperation();
       lyra_canvas_.FinishStroke(undo_manager_);
@@ -485,6 +504,10 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   bool map_pinned() const { return current_map_lock_; }
   int current_map_id() const { return current_map_; }
+  bool IsMinishWorldActive() const { return MinishActive(); }
+  int MinishWorldPage() const {
+    return MinishActive() && minish_ ? static_cast<int>(minish_->map_id()) : -1;
+  }
   int current_world() const { return current_world_; }
   int current_world_id() const { return current_world_; }
   int hovered_map_id() const { return hovered_map_; }
@@ -967,6 +990,25 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void SuspendCanvasInteraction();
   void PersistUnifiedWorldVisibility();
   void FocusLyraTerrain();
+  bool MinishAvailable() const;
+  bool MinishActive() const { return minish_active_ && MinishAvailable(); }
+  void EnterMinish();
+  void LeaveMinish();
+  void ResetMinish();
+  void DrawMinishCanvas();
+  void DrawMinishProperties();
+  absl::Status RefreshMinishAtlas();
+  std::unique_ptr<MinishTerrain> minish_;
+  bool minish_active_ = false;
+  bool minish_grid_ = false;
+  bool minish_painting_ = false;
+  bool minish_fit_ = false;
+  std::string minish_copy_error_;
+  gui::Canvas minish_canvas_{"OwMinish", ImVec2(512, 512),
+                             gui::CanvasGridSize::k16x16};
+  gfx::Bitmap minish_atlas_;
+  std::optional<MinishTerrain::Look> minish_atlas_look_;
+  absl::Status minish_status_;
   project::YazeProject* TerrainProject() const {
     return project_context_provider_ ? project_context_provider_()
                                      : dependencies_.project;
@@ -1120,8 +1162,6 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   // ===========================================================================
   // Texture and Graphics Loading
   // ===========================================================================
-
-  absl::Status LoadSpriteGraphics();
 
   /// @brief Create textures for deferred map bitmaps on demand
   void ProcessDeferredTextures();
@@ -1460,7 +1500,6 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   gfx::Bitmap all_gfx_bmp;
   std::array<gfx::Bitmap, zelda3::kExpandedMapCount> maps_bmp_;
   gfx::BitmapTable current_graphics_set_;
-  std::vector<gfx::Bitmap> sprite_previews_;
 
   // ===========================================================================
   // Overworld Data Layer

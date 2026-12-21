@@ -14,6 +14,7 @@
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_default_entrance.h"
 
 namespace yaze::editor {
 
@@ -72,6 +73,7 @@ const zelda3::RoomCensus* DungeonEditorV2::GetDungeonRenderContextCensus()
       if (census.ok()) {
         dungeon_render_context_census_ = std::move(census).value();
         dungeon_render_context_census_error_.clear();
+        ++dungeon_render_context_census_revision_;
       } else {
         dungeon_render_context_census_.reset();
         dungeon_render_context_census_error_ =
@@ -171,10 +173,48 @@ DungeonRenderContext DungeonEditorV2::ResolveDungeonRenderContextForRoom(
   }
   const auto* dungeon = dungeon_project_labels::FindDungeonForRoom(
       dependencies_.project, room_id);
-  return ResolveDungeonRenderContext(
-      room_id, automatic_entrance_preview_ ? -1 : current_entrance_id_,
-      room_header_blockset, dungeon ? nullptr : GetDungeonRenderContextCensus(),
-      candidates, default_entrance, dungeon);
+  auto context = ResolveDungeonRenderContext(
+      room_id, SelectedEntranceSlotForRoom(room_id), room_header_blockset,
+      dungeon ? nullptr : GetDungeonRenderContextCensus(), candidates,
+      default_entrance, dungeon);
+  // A late census can fall back to the room's secondary group. An
+  // out-of-range main ID still renders using the same fallback as LoadRoomGraphics.
+  // Compare that resolved ID so a metadata refresh alone cannot drop cover.
+  const auto* active = rooms_.GetIfMaterialized(room_id);
+  const auto* data =
+      active && active->game_data() ? active->game_data() : game_data_;
+  if (!context.uses_entrance() && data && !data->main_blockset_ids.empty() &&
+      context.effective_blockset() >= data->main_blockset_ids.size()) {
+    const auto resolved = zelda3::ResolveRoomMainBlockset(
+        room_id, room_header_blockset, context.effective_blockset(), *data);
+    context.default_entrance.main_blockset = resolved.main_blockset;
+  }
+  return context;
+}
+
+void DungeonEditorV2::DropLocalEntranceContext() {
+  const int previous_room = local_entrance_room_;
+  local_entrance_slot_ = -1;
+  local_entrance_room_ = -1;
+  if (previous_room >= 0) {
+    ApplyEntranceRenderContext(previous_room);
+  }
+}
+
+void DungeonEditorV2::ApplyEntranceRenderContextToLoadedRooms() {
+  // Collect first: applying a context must not run inside the room iteration.
+  std::vector<int> loaded_room_ids;
+  rooms_.ForEachMaterialized(
+      [&loaded_room_ids](int room_id, const zelda3::Room& room) {
+        if (room.IsLoaded()) {
+          loaded_room_ids.push_back(room_id);
+        }
+      });
+  for (const int room_id : loaded_room_ids) {
+    // Resolves per room: a room with no entrance or an ambiguous owner keeps
+    // its header fallback; nothing here picks an entrance for it.
+    ApplyEntranceRenderContext(room_id);
+  }
 }
 
 }  // namespace yaze::editor

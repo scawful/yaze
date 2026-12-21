@@ -4,9 +4,11 @@
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/panels/scratch_space_panel.h"
+#include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
 #include "app/editor/overworld/ui/tiles/scratch_space.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/gui/automation/widget_id_registry.h"
+#include "test_utils/overworld_model_test_peer.h"
 
 #include <atomic>
 #include <chrono>
@@ -492,6 +494,92 @@ TEST_F(ScratchWorkspaceUiTest, TwoBrushesAndExplicitPickPreserveLayout) {
   ASSERT_NE(Peer::SelectionBrush(*editor_), nullptr);
   EXPECT_EQ(Peer::SelectionBrush(*editor_)->tile_ids, (std::vector<int>{1, 2}));
   EXPECT_EQ(Peer::State(*editor_), original);
+}
+
+TEST_F(ScratchWorkspaceUiTest, LayoutToolsExpandWithoutEditingThePage) {
+  using Peer = OverworldScratchTestPeer;
+  Peer::Seed(*editor_);
+  const auto saved = Peer::State(*editor_);
+  auto& registry = gui::WidgetIdRegistry::Instance();
+  const auto visible = [&](const char* name) {
+    registry.Clear();
+    Frame({-100, -100});
+    const auto item =
+        registry.GetWidgetInfo(std::string("Overworld/Scratch/button:") + name);
+    return item && item->visible && item->bounds.valid;
+  };
+  width_ = 350;
+  Frame({-100, -100});
+  click("ScratchLayoutToggle");
+  EXPECT_TRUE(visible("UseScratchAsBrush"));
+  EXPECT_TRUE(visible("ZoomFit"));
+  EXPECT_FALSE(visible("ClearScratchPage"));
+  EXPECT_FALSE(visible("Grid8x8"));
+  EXPECT_FALSE(visible("ScratchMapLock"));
+  click("ScratchPreviewOptions");
+  EXPECT_TRUE(visible("ScratchMapLock"));
+  click("ScratchPreviewOptions");
+  click("ScratchViewOptions");
+  EXPECT_TRUE(visible("Grid8x8"));
+  click("ScratchViewOptions");
+  click("ScratchPageTools");
+  EXPECT_TRUE(visible("ClearScratchPage"));
+  click("ScratchPageTools");
+  width_ = 960;
+  Frame({-100, -100});
+  EXPECT_FALSE(visible("ClearScratchPage"));
+  EXPECT_TRUE(visible("SaveScratchPage"));
+  EXPECT_EQ(Peer::State(*editor_), saved);
+}
+
+TEST_F(ScratchWorkspaceUiTest, PropertiesKeepPickEscapeAndRevealGraphics) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  zelda3::Overworld world(&rom);
+  zelda3::OverworldModelTestPeer::InitializeMapSlots(world, 192);
+  zelda3::OverworldModelTestPeer::SetLoaded(world, true);
+  MapPropertiesSystem props(&world, &rom);
+  OverworldSidebar sidebar(&world, &rom, &props);
+  int layer = 0, map = 0, story = 0;
+  bool locked = false, bg = false, overlay = false;
+  auto& registry = gui::WidgetIdRegistry::Instance();
+  auto draw = [&](ImVec2 mouse, bool down) {
+    registry.Clear();
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(mouse.x, mouse.y);
+    io.AddMouseButtonEvent(0, down);
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos({10, 10});
+    ImGui::SetNextWindowSize({330, 940});
+    ImGui::Begin("MapPropertiesHost");
+    sidebar.Draw(layer, map, locked, story, bg, overlay);
+    ImGui::End();
+    ImGui::Render();
+  };
+  auto press = [&](const char* label) {
+    const auto paths = registry.FindWidgets(std::string("*") + label);
+    ASSERT_EQ(paths.size(), 1u) << label;
+    const auto item = registry.GetWidgetInfo(paths.front());
+    ASSERT_TRUE(item && item->visible && item->bounds.valid);
+    const auto& b = item->bounds;
+    const ImVec2 point((b.min_x + b.max_x) / 2, (b.min_y + b.max_y) / 2);
+    draw(point, false);
+    draw(point, true);
+    draw(point, false);
+    draw({-100, -100}, false);
+  };
+  sidebar.SetTile16SourcePickMode(true);
+  draw({-100, -100}, false);
+  draw({-100, -100}, false);
+  EXPECT_FALSE(registry.GetWidgetInfo("OverworldSidebar/field:AreaGfx"));
+  press("StopTile16Pick");
+  EXPECT_FALSE(sidebar.tile16_source_pick_mode());
+  press("MapGraphics");
+  EXPECT_TRUE(registry.GetWidgetInfo("OverworldSidebar/field:AreaGfx"));
+  press("MapGraphics");
+  EXPECT_FALSE(registry.GetWidgetInfo("OverworldSidebar/field:AreaGfx"));
+  EXPECT_EQ(map, 0);
+  EXPECT_FALSE(locked || bg || overlay);
 }
 
 TEST_F(ScratchWorkspaceUiTest, ResizeSidebarPaintPickAndUndo) {
@@ -1039,6 +1127,7 @@ TEST_F(ScratchWorkspaceFileTest,
             EditingMode::DRAW_TILE);
 
   // 3. Click Zoom2x, Grid8x8, DetailsAndSlotSetup, SaveScratchPage, Clear.
+  click_widget("Overworld/Scratch/button:ScratchViewOptions");
   click_widget("Overworld/Scratch/button:Zoom2x");
   click_widget("Overworld/Scratch/button:Grid8x8");
   click_widget("Overworld/Scratch/collapsing:DetailsAndSlotSetup");
@@ -1070,6 +1159,7 @@ TEST_F(ScratchWorkspaceFileTest,
   EXPECT_LE(after_drag_prefs->page_list_width, kMaxScratchPageListWidth);
 
   // 5. Click ClearScratchPage.
+  click_widget("Overworld/Scratch/button:ScratchPageTools");
   click_widget("Overworld/Scratch/button:ClearScratchPage");
   EXPECT_FALSE(OverworldScratchTestPeer::State(*editor).pages[1].in_use);
 

@@ -522,9 +522,7 @@ absl::Status SpriteUsagePreview::Configure(Rom* rom,
     colors_ = zelda3::BuildDungeonSpriteRenderPalette(room, game_data);
   } else {
     const auto& groups = game_data->palette_groups;
-    const auto palettes = internal::DefaultSpritePreviewPalettes(
-        groups.global_sprites, groups.sprites_aux1, groups.sprites_aux2,
-        groups.sprites_aux3);
+    const auto palettes = internal::DefaultSpritePreviewPalettes(groups);
     for (size_t row = 0; row < palettes.size() && row < 8; ++row) {
       const auto& palette = palettes.palette_ref(row);
       for (size_t i = 0; i < palette.size() && i < 16; ++i) {

@@ -19,6 +19,10 @@ namespace yaze::editor {
 // or a context menu.
 
 void OverworldEditor::ZoomIn() {
+  if (MinishActive()) {
+    minish_canvas_.ZoomIn();
+    return;
+  }
   if (IsSplitView()) {
     ZoomInSplitPane(split_view_.active_pane());
     return;
@@ -28,6 +32,10 @@ void OverworldEditor::ZoomIn() {
 }
 
 void OverworldEditor::ZoomOut() {
+  if (MinishActive()) {
+    minish_canvas_.ZoomOut();
+    return;
+  }
   if (IsSplitView()) {
     ZoomOutSplitPane(split_view_.active_pane());
     return;
@@ -37,6 +45,10 @@ void OverworldEditor::ZoomOut() {
 }
 
 void OverworldEditor::ZoomToFit() {
+  if (MinishActive()) {
+    minish_fit_ = true;
+    return;
+  }
   if (IsSplitView()) {
     ZoomFitSplitPane(split_view_.active_pane());
     return;
@@ -46,6 +58,10 @@ void OverworldEditor::ZoomToFit() {
 }
 
 void OverworldEditor::SetZoomScale(float scale) {
+  if (MinishActive()) {
+    minish_canvas_.SetGlobalScale(scale);
+    return;
+  }
   if (IsSplitView()) {
     SetSplitPaneZoomScale(split_view_.active_pane(), scale);
     return;
@@ -55,6 +71,11 @@ void OverworldEditor::SetZoomScale(float scale) {
 }
 
 void OverworldEditor::ResetOverworldView() {
+  if (MinishActive()) {
+    minish_canvas_.set_scrolling(ImVec2(0, 0));
+    minish_canvas_.SetGlobalScale(1.f);
+    return;
+  }
   if (IsSplitView()) {
     ResetSplitPaneView(split_view_.active_pane());
     return;
@@ -64,6 +85,10 @@ void OverworldEditor::ResetOverworldView() {
 }
 
 void OverworldEditor::CenterOverworldView() {
+  if (MinishActive()) {
+    minish_fit_ = true;
+    return;
+  }
   if (IsSplitView()) {
     CenterSplitPane(split_view_.active_pane());
     return;

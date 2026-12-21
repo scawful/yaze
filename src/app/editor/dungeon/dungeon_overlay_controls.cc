@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <stdexcept>
 
+#include "app/editor/dungeon/d4_water_overlay.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
@@ -136,6 +137,7 @@ void DrawDungeonOverlayControls(DungeonCanvasViewer& viewer) {
   bool water_classes = viewer.show_water_class_overlay();
   if (ImGui::Checkbox(tr("Water classes"), &water_classes))
     viewer.set_show_water_class_overlay(water_classes);
+  DrawWaterPreviewControls(viewer);
   ImGui::SeparatorText(tr("Animated Tiles"));
   DrawDungeonAnimationControls(viewer);
 }

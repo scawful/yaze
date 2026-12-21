@@ -214,6 +214,9 @@ ImU32 ColorForPatternRole(const std::string& role, bool selected) {
 // header stays untouched.
 struct OverworldScratchUiState {
   bool edit_layout = false;
+  bool show_preview_options = false;
+  bool show_page_tools = false;
+  bool show_view_options = false;
   OverworldScratchPrefs prefs;
   bool prefs_loaded = false;
   std::filesystem::path bound_scratch_path;
@@ -1359,12 +1362,20 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       } else {
         Text("Tile16  $%03X", current_tile16_);
       }
-      SameLine();
+      SameLineIfFits(SmallButtonWidth("Capture"));
       BeginDisabled(!selection_brush());
       if (SmallButton("Capture"))
         report(SaveCurrentSelectionToScratch());
       gui::AutoRegisterLastItem("button", "CaptureMapToScratch");
       EndDisabled();
+      if (scratch_space_dirty_) {
+        SameLineIfFits(SmallButtonWidth("Save"));
+        if (SmallButton("Save"))
+          save_current_page();
+        gui::AutoRegisterLastItem("button", "SaveScratchPage");
+      }
+      if (!scratch_save_status_.ok())
+        TextWrapped("%s", std::string(scratch_save_status_.message()).c_str());
       if (ui.status_notice_is_error)
         TextWrapped("%s", ui.status_notice.c_str());
       const auto& page = current_page();
@@ -1562,7 +1573,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       }
       Separator();
 
-      // Search box + category filter chips for categorized Scratch Sets.
+      // Keep the page list at a stable height as categories are added.
       SetNextItemWidth(-1.0f);
       InputTextWithHint("##ScratchSetSearch", "Filter sets/tags...",
                         ui.search_filter.data(), ui.search_filter.size());
@@ -1585,21 +1596,24 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         for (const auto& extra : present_cats) {
           categories.push_back(extra);
         }
+        if (!ui.selected_category.empty() &&
+            std::find(categories.begin(), categories.end(),
+                      ui.selected_category) == categories.end())
+          ui.selected_category.clear();
         if (!categories.empty()) {
-          if (DrawCompactActiveButton("All##ScratchCatAll",
-                                      ui.selected_category.empty(),
-                                      "Show all scratch sets")) {
-            ui.selected_category.clear();
-          }
-          for (const auto& cat : categories) {
-            const std::string btn_lbl = cat + "##ScratchCat_" + cat;
-            SameLineIfFits(SmallButtonWidth(cat.c_str()), gui::ScaledPx(3.0f));
-            if (DrawCompactActiveButton(btn_lbl.c_str(),
-                                        ui.selected_category == cat,
-                                        "Filter sets by category")) {
-              ui.selected_category =
-                  (ui.selected_category == cat) ? std::string() : cat;
+          SetNextItemWidth(-1.0f);
+          if (BeginCombo("##ScratchCategory",
+                         ui.selected_category.empty()
+                             ? "All categories"
+                             : ui.selected_category.c_str())) {
+            if (Selectable("All categories", ui.selected_category.empty()))
+              ui.selected_category.clear();
+            for (const auto& cat : categories) {
+              gui::IdScope id(cat.c_str());
+              if (Selectable(cat.c_str(), ui.selected_category == cat))
+                ui.selected_category = cat;
             }
+            EndCombo();
           }
         }
       }
@@ -1946,90 +1960,107 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   // --- 1. Top Context Bar (Name + Palette/Map Lock Pill + Tool Badge) ---
   {
     const auto& bar_page = current_page();
-    AlignTextToFramePadding();
-    TextUnformatted(bar_page.name.c_str());
-
-    const std::string slot_badge = FormatScratchPageSlotSummary(bar_page);
-    SameLineIfFits(CalcTextSize(slot_badge.c_str()).x);
-    TextColored(primary_col, "%s", slot_badge.c_str());
-
-    // Map/Palette lock pill: [Lock $XX | Follow Active Map]
-    const std::string lock_lbl =
-        bar_page.lock_preview_map && bar_page.source_map >= 0
-            ? absl::StrFormat(ICON_MD_LOCK " Lock $%02X##ScratchMapLock",
-                              bar_page.source_map)
-            : absl::StrFormat(ICON_MD_LOCK_OPEN " Follow $%02X##ScratchMapLock",
-                              std::max(0, current_map_));
-    SameLineIfFits(SmallButtonWidth(lock_lbl.c_str()) + gui::ScaledPx(6.0f));
-    if (DrawCompactActiveButton(
-            lock_lbl.c_str(),
-            bar_page.lock_preview_map && bar_page.source_map >= 0,
-            "Lock scratch preview to this set's map palette/sheets instead of "
-            "following the active map")) {
-      BeginScratchEdit();
-      const bool next_lock =
-          !(bar_page.lock_preview_map && bar_page.source_map >= 0);
-      const int next_map = (next_lock && bar_page.source_map < 0)
-                               ? current_map_
-                               : bar_page.source_map;
-      const auto st = scratch_workspace_.SetPagePreviewContext(
-          next_map, next_lock, bar_page.palette_override,
-          bar_page.gfx_slot_overrides);
-      FinishScratchEdit("Toggle scratch preview map lock");
-      ui.synced_ctx_page_id = 0;
-      report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+    // The compact selector already names the page. In a wide workspace
+    // keep its name visible even if a filter hides the selected list row.
+    if (!compact_stacked) {
+      TextWrapped("%s", bar_page.name.c_str());
+      SameLineIfFits(SmallButtonWidth("Preview $FF"));
     }
-    gui::AutoRegisterLastItem("button", "ScratchMapLock");
+    const bool locked = bar_page.lock_preview_map && bar_page.source_map >= 0;
+    const auto context = absl::StrFormat(
+        "%s $%02X", locked ? "Locked" : "Preview",
+        locked ? bar_page.source_map : std::max(0, current_map_));
+    if (DrawCompactActiveButton(context.c_str(), ui.show_preview_options,
+                                "Preview map, palette and slot settings"))
+      ui.show_preview_options = !ui.show_preview_options;
+    gui::AutoRegisterLastItem("button", "ScratchPreviewOptions");
+    if (bar_page.palette_override) {
+      SameLineIfFits(CalcTextSize("Pal $FF").x);
+      TextDisabled("Pal $%02X", *bar_page.palette_override);
+    }
+    if (ui.show_preview_options) {
+      TextWrapped("%s", FormatScratchPageSlotSummary(bar_page).c_str());
+      // Map/Palette lock pill: [Lock $XX | Follow Active Map]
+      const std::string lock_lbl =
+          bar_page.lock_preview_map && bar_page.source_map >= 0
+              ? absl::StrFormat(ICON_MD_LOCK " Lock $%02X##ScratchMapLock",
+                                bar_page.source_map)
+              : absl::StrFormat(ICON_MD_LOCK_OPEN
+                                " Follow $%02X##ScratchMapLock",
+                                std::max(0, current_map_));
+      if (DrawCompactActiveButton(
+              lock_lbl.c_str(),
+              bar_page.lock_preview_map && bar_page.source_map >= 0,
+              "Lock scratch preview to this set's map palette/sheets instead "
+              "of "
+              "following the active map")) {
+        BeginScratchEdit();
+        const bool next_lock =
+            !(bar_page.lock_preview_map && bar_page.source_map >= 0);
+        const int next_map = (next_lock && bar_page.source_map < 0)
+                                 ? current_map_
+                                 : bar_page.source_map;
+        const auto st = scratch_workspace_.SetPagePreviewContext(
+            next_map, next_lock, bar_page.palette_override,
+            bar_page.gfx_slot_overrides);
+        FinishScratchEdit("Toggle scratch preview map lock");
+        ui.synced_ctx_page_id = 0;
+        report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+      }
+      gui::AutoRegisterLastItem("button", "ScratchMapLock");
 
-    SameLineIfFits(gui::ScaledPx(74.0f));
-    TextDisabled("Map$");
-    SameLine(0.0f, gui::ScaledPx(2.0f));
-    SetNextItemWidth(gui::ScaledPx(36.0f));
-    if (InputTextWithHint("##ScratchPreviewMapHex", "--",
-                          ui.preview_map_buf.data(), ui.preview_map_buf.size(),
-                          ImGuiInputTextFlags_EnterReturnsTrue |
-                              ImGuiInputTextFlags_CharsHexadecimal)) {
-      const auto parsed = ParseHexByteInput(ui.preview_map_buf.data(), 0, 0xBF);
-      BeginScratchEdit();
-      const auto& cur = current_page();
-      const auto st = scratch_workspace_.SetPagePreviewContext(
-          parsed.value_or(-1), parsed.has_value(), cur.palette_override,
-          cur.gfx_slot_overrides);
-      FinishScratchEdit("Set scratch preview map");
-      ui.synced_ctx_page_id = 0;
-      report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
-    }
-    if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-      SetTooltip("%s",
-                 "Bind hex map ID ($00..$BF) for palette-accurate scratch "
-                 "preview; press Enter (empty to unbind)");
-    }
+      SameLineIfFits(gui::ScaledPx(74.0f));
+      TextDisabled("Map$");
+      SameLine(0.0f, gui::ScaledPx(2.0f));
+      SetNextItemWidth(gui::ScaledPx(36.0f));
+      if (InputTextWithHint("##ScratchPreviewMapHex", "--",
+                            ui.preview_map_buf.data(),
+                            ui.preview_map_buf.size(),
+                            ImGuiInputTextFlags_EnterReturnsTrue |
+                                ImGuiInputTextFlags_CharsHexadecimal)) {
+        const auto parsed =
+            ParseHexByteInput(ui.preview_map_buf.data(), 0, 0xBF);
+        BeginScratchEdit();
+        const auto& cur = current_page();
+        const auto st = scratch_workspace_.SetPagePreviewContext(
+            parsed.value_or(-1), parsed.has_value(), cur.palette_override,
+            cur.gfx_slot_overrides);
+        FinishScratchEdit("Set scratch preview map");
+        ui.synced_ctx_page_id = 0;
+        report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+      }
+      if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        SetTooltip("%s",
+                   "Bind hex map ID ($00..$BF) for palette-accurate scratch "
+                   "preview; press Enter (empty to unbind)");
+      }
 
-    SameLineIfFits(gui::ScaledPx(68.0f));
-    TextDisabled("Pal$");
-    SameLine(0.0f, gui::ScaledPx(2.0f));
-    SetNextItemWidth(gui::ScaledPx(32.0f));
-    if (InputTextWithHint("##ScratchPaletteOverride", "--",
-                          ui.palette_override_buf.data(),
-                          ui.palette_override_buf.size(),
-                          ImGuiInputTextFlags_EnterReturnsTrue |
-                              ImGuiInputTextFlags_CharsHexadecimal)) {
-      const auto parsed =
-          ParseHexByteInput(ui.palette_override_buf.data(), 0, 0xFF);
-      BeginScratchEdit();
-      const auto& cur = current_page();
-      const auto st = scratch_workspace_.SetPagePreviewContext(
-          cur.source_map, cur.lock_preview_map, parsed, cur.gfx_slot_overrides);
-      FinishScratchEdit("Set scratch palette override");
-      ui.synced_ctx_page_id = 0;
-      report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+      SameLineIfFits(gui::ScaledPx(68.0f));
+      TextDisabled("Pal$");
+      SameLine(0.0f, gui::ScaledPx(2.0f));
+      SetNextItemWidth(gui::ScaledPx(32.0f));
+      if (InputTextWithHint("##ScratchPaletteOverride", "--",
+                            ui.palette_override_buf.data(),
+                            ui.palette_override_buf.size(),
+                            ImGuiInputTextFlags_EnterReturnsTrue |
+                                ImGuiInputTextFlags_CharsHexadecimal)) {
+        const auto parsed =
+            ParseHexByteInput(ui.palette_override_buf.data(), 0, 0xFF);
+        BeginScratchEdit();
+        const auto& cur = current_page();
+        const auto st = scratch_workspace_.SetPagePreviewContext(
+            cur.source_map, cur.lock_preview_map, parsed,
+            cur.gfx_slot_overrides);
+        FinishScratchEdit("Set scratch palette override");
+        ui.synced_ctx_page_id = 0;
+        report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+      }
+      if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        SetTooltip("%s",
+                   "Optional hex Area Palette override ($00..$FF) for preview; "
+                   "press Enter (empty = map default)");
+      }
     }
-    if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-      SetTooltip("%s",
-                 "Optional hex Area Palette override ($00..$FF) for preview; "
-                 "press Enter (empty = map default)");
-    }
-
     const auto* active_brush = selection_brush();
     std::string tool_badge;
     if (scratch_select_active_) {
@@ -2063,10 +2094,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         has_map_selection && pages.size() < ScratchWorkspace::kMaxPages;
     const bool can_push_brush = scratch_select_active_ || current_page().in_use;
 
-    const char* capture_lbl = compact_stacked ? ICON_MD_FILE_DOWNLOAD
-                                  " Capture Map -> Scratch"
-                                              : ICON_MD_FILE_DOWNLOAD
-                                  " Capture Map Selection -> Scratch";
+    const char* capture_lbl = "Capture";
     {
       gui::DisabledScope disabled(!can_capture);
       if (Button(capture_lbl)) {
@@ -2090,28 +2118,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                      : "Right-drag a selection on the Overworld map first"));
     }
 
-    const char* pack_lbl = ICON_MD_ADD_BOX " Pack -> Active";
-    SameLineIfFits(ButtonWidth(pack_lbl));
-    {
-      gui::DisabledScope disabled(!has_map_selection);
-      if (Button(pack_lbl)) {
-        report(SaveCurrentSelectionIntoActiveScratchPage(),
-               "Packed selection into active scratch page");
-      }
-      gui::AutoRegisterLastItem("button", "PackSelectionToActiveScratch");
-    }
-    if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      SetTooltip(
-          "%s",
-          has_map_selection
-              ? "Auto-pack the active Overworld selection into open space on "
-                "this scratch page"
-              : "Right-drag a selection on the Overworld map first");
-    }
-
-    const char* use_brush_lbl = compact_stacked ? ICON_MD_BRUSH " Use as Brush"
-                                                : ICON_MD_BRUSH
-                                    " Use Scratch Selection as Brush";
+    const char* use_brush_lbl = "Use brush";
     SameLineIfFits(ButtonWidth(use_brush_lbl));
     {
       gui::DisabledScope disabled(!can_push_brush);
@@ -2131,17 +2138,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                      : "Draw or right-drag a region in scratch first");
     }
 
-    const char* clear_lbl = ICON_MD_CLEAR " Clear";
-    SameLineIfFits(ButtonWidth(clear_lbl));
-    if (Button(clear_lbl)) {
-      report(ClearScratchSpace(), "Cleared scratch page");
-    }
-    gui::AutoRegisterLastItem("button", "ClearScratchPage");
-    if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-      SetTooltip("%s", "Clear all tiles on this scratch page");
-    }
-
-    const char* save_lbl = ICON_MD_SAVE " Save Page";
+    const char* save_lbl = "Save";
     SameLineIfFits(ButtonWidth(save_lbl));
     if (Button(save_lbl)) {
       save_current_page();
@@ -2149,6 +2146,39 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     gui::AutoRegisterLastItem("button", "SaveScratchPage");
     if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
       SetTooltip("%s", "Save scratch pages and layout state to disk");
+    }
+    SameLineIfFits(ButtonWidth("Page tools"));
+    if (Button("Page tools"))
+      ui.show_page_tools = !ui.show_page_tools;
+    gui::AutoRegisterLastItem("button", "ScratchPageTools");
+    if (ui.show_page_tools) {
+      const char* pack_lbl = "Pack selection";
+      {
+        gui::DisabledScope disabled(!has_map_selection);
+        if (Button(pack_lbl)) {
+          report(SaveCurrentSelectionIntoActiveScratchPage(),
+                 "Packed selection into active scratch page");
+        }
+        gui::AutoRegisterLastItem("button", "PackSelectionToActiveScratch");
+      }
+      if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        SetTooltip(
+            "%s",
+            has_map_selection
+                ? "Auto-pack the active Overworld selection into open space on "
+                  "this scratch page"
+                : "Right-drag a selection on the Overworld map first");
+      }
+
+      const char* clear_lbl = "Clear page";
+      SameLineIfFits(ButtonWidth(clear_lbl));
+      if (Button(clear_lbl)) {
+        report(ClearScratchSpace(), "Cleared scratch page");
+      }
+      gui::AutoRegisterLastItem("button", "ClearScratchPage");
+      if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        SetTooltip("%s", "Clear all tiles on this scratch page");
+      }
     }
   }
 
@@ -2168,38 +2198,48 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     };
     zoom_btn("Fit##ScratchZoom", "ZoomFit", OverworldScratchZoomMode::kFit,
              2.0f);
-    SameLineIfFits(SmallButtonWidth("1x"), gui::ScaledPx(3.0f));
-    zoom_btn("1x##ScratchZoom", "Zoom1x", OverworldScratchZoomMode::k1x, 1.0f);
-    SameLineIfFits(SmallButtonWidth("2x"), gui::ScaledPx(3.0f));
-    zoom_btn("2x##ScratchZoom", "Zoom2x", OverworldScratchZoomMode::k2x, 2.0f);
-    SameLineIfFits(SmallButtonWidth("3x"), gui::ScaledPx(3.0f));
-    zoom_btn("3x##ScratchZoom", "Zoom3x", OverworldScratchZoomMode::k3x, 3.0f);
-    SameLineIfFits(SmallButtonWidth("4x"), gui::ScaledPx(3.0f));
-    zoom_btn("4x##ScratchZoom", "Zoom4x", OverworldScratchZoomMode::k4x, 4.0f);
+    SameLineIfFits(SmallButtonWidth("View"));
+    if (DrawCompactActiveButton("View##ScratchView", ui.show_view_options,
+                                "Zoom levels, grids and labels"))
+      ui.show_view_options = !ui.show_view_options;
+    gui::AutoRegisterLastItem("button", "ScratchViewOptions");
+    if (ui.show_view_options) {
+      SameLineIfFits(SmallButtonWidth("1x"), gui::ScaledPx(3.0f));
+      zoom_btn("1x##ScratchZoom", "Zoom1x", OverworldScratchZoomMode::k1x,
+               1.0f);
+      SameLineIfFits(SmallButtonWidth("2x"), gui::ScaledPx(3.0f));
+      zoom_btn("2x##ScratchZoom", "Zoom2x", OverworldScratchZoomMode::k2x,
+               2.0f);
+      SameLineIfFits(SmallButtonWidth("3x"), gui::ScaledPx(3.0f));
+      zoom_btn("3x##ScratchZoom", "Zoom3x", OverworldScratchZoomMode::k3x,
+               3.0f);
+      SameLineIfFits(SmallButtonWidth("4x"), gui::ScaledPx(3.0f));
+      zoom_btn("4x##ScratchZoom", "Zoom4x", OverworldScratchZoomMode::k4x,
+               4.0f);
 
-    SameLineIfFits(SmallButtonWidth("16x16"), gui::ScaledPx(8.0f));
-    if (DrawCompactActiveButton("16x16##ScratchGrid16",
-                                ui.prefs.show_tile16_grid,
-                                "Toggle Tile16 (16x16) grid overlay")) {
-      ui.prefs.show_tile16_grid = !ui.prefs.show_tile16_grid;
-      PersistPrefsIfBound(ui, scratch_path_);
+      SameLineIfFits(SmallButtonWidth("16x16"), gui::ScaledPx(8.0f));
+      if (DrawCompactActiveButton("16x16##ScratchGrid16",
+                                  ui.prefs.show_tile16_grid,
+                                  "Toggle Tile16 (16x16) grid overlay")) {
+        ui.prefs.show_tile16_grid = !ui.prefs.show_tile16_grid;
+        PersistPrefsIfBound(ui, scratch_path_);
+      }
+      gui::AutoRegisterLastItem("button", "Grid16x16");
+      SameLineIfFits(SmallButtonWidth("8x8"), gui::ScaledPx(3.0f));
+      if (DrawCompactActiveButton("8x8##ScratchGrid8", ui.prefs.show_tile8_grid,
+                                  "Toggle Tile8 (8x8) sub-tile grid overlay")) {
+        ui.prefs.show_tile8_grid = !ui.prefs.show_tile8_grid;
+        PersistPrefsIfBound(ui, scratch_path_);
+      }
+      gui::AutoRegisterLastItem("button", "Grid8x8");
+      SameLineIfFits(SmallButtonWidth(ICON_MD_LABEL " Labels"),
+                     gui::ScaledPx(3.0f));
+      if (DrawCompactActiveButton(
+              ICON_MD_LABEL " Labels##ScratchLabels", ui.show_labels,
+              "Toggle pattern annotations and Tile16 label badges")) {
+        ui.show_labels = !ui.show_labels;
+      }
     }
-    gui::AutoRegisterLastItem("button", "Grid16x16");
-    SameLineIfFits(SmallButtonWidth("8x8"), gui::ScaledPx(3.0f));
-    if (DrawCompactActiveButton("8x8##ScratchGrid8", ui.prefs.show_tile8_grid,
-                                "Toggle Tile8 (8x8) sub-tile grid overlay")) {
-      ui.prefs.show_tile8_grid = !ui.prefs.show_tile8_grid;
-      PersistPrefsIfBound(ui, scratch_path_);
-    }
-    gui::AutoRegisterLastItem("button", "Grid8x8");
-    SameLineIfFits(SmallButtonWidth(ICON_MD_LABEL " Labels"),
-                   gui::ScaledPx(3.0f));
-    if (DrawCompactActiveButton(
-            ICON_MD_LABEL " Labels##ScratchLabels", ui.show_labels,
-            "Toggle pattern annotations and Tile16 label badges")) {
-      ui.show_labels = !ui.show_labels;
-    }
-
     const auto& toolbar_page = current_page();
     const std::string px_info = absl::StrFormat(
         "%dx%d px · %.1fx", toolbar_page.width * 16, toolbar_page.height * 16,

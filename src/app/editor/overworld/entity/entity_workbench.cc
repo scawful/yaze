@@ -1,10 +1,12 @@
 #include "app/editor/overworld/entity/entity_workbench.h"
+#include "app/editor/overworld/entity/exit_door_draw.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "util/i18n/tr.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <tuple>
 #include <type_traits>
@@ -21,6 +23,7 @@
 #include "app/editor/overworld/entity/overworld_entity_renderer.h"
 #include "app/editor/overworld/overworld_undo_actions.h"
 #include "app/editor/overworld/panels/overworld_panel_access.h"
+#include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/item_context_menu.h"
 #include "app/gui/core/popup_id.h"
 #include "app/gui/core/style_guard.h"
@@ -606,9 +609,9 @@ absl::Status OverworldEditor::ApplyExitEdit(
       return absl::FailedPreconditionError(
           "Selected return has no active door overlay");
     }
-    zelda3::OverworldExit after = *real_exit;
-    zelda3::SetExitDoorOverlayFromWorldPos(&after, prev_geom.style, draft.x_,
-                                           draft.y_, &overworld_);
+    ASSIGN_OR_RETURN(auto after,
+                     PlanExitDoorAtPixel(*real_exit, prev_geom.style, draft.x_,
+                                         draft.y_, overworld_));
     ASSIGN_OR_RETURN(auto built, BuildOverworldExitEdit(overworld_, *records,
                                                         proxy_row, after));
     return CommitRecordEdit(
@@ -935,61 +938,178 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
 
     DrawNativeEndpointBinding(*editor, active_entity);
 
+    // A door's entrance ID is exact. A return row only identifies a room,
+    // which can have several entrances with different player positions.
+    if (active_entity->entity_type_ ==
+        zelda3::GameEntity::EntityType::kEntrance) {
+      const auto& door =
+          *static_cast<const zelda3::OverworldEntrance*>(active_entity);
+      if (!door.deleted && !door.is_hole_) {
+        if (ImGui::Button(
+                absl::StrFormat("Interior camera $%02X", door.entrance_id_)
+                    .c_str()))
+          editor->RequestJumpToEntrance(door.entrance_id_);
+        gui::AutoRegisterLastItem("button", "OpenInteriorCamera");
+      }
+    }
+
     if (active_entity->entity_type_ == zelda3::GameEntity::EntityType::kExit) {
       auto* exit_ptr = static_cast<zelda3::OverworldExit*>(active_entity);
       const auto geom =
           zelda3::DecodeExitDoorOverlay(*exit_ptr, &editor->overworld());
+      if (!exit_ptr->deleted_ && exit_ptr->room_id_ != 0xFFFF &&
+          ImGui::Button(
+              absl::StrFormat("Open interior $%03X", exit_ptr->room_id_)
+                  .c_str()))
+        editor->RequestJumpToRoom(exit_ptr->room_id_);
       gui::TextWithSeparators("Door Overlay");
+      int max_x = 63, max_y = 63;
+      zelda3::GetExitAreaTileBounds(geom.parent_map_id, &editor->overworld(),
+                                    &max_x, &max_y);
+      const auto commit_door =
+          [&](const absl::StatusOr<zelda3::OverworldExit>& draft) {
+            const auto status = draft.ok()
+                                    ? editor->ApplyExitEdit(exit_ptr, *draft)
+                                    : draft.status();
+            if (!status.ok())
+              editor->insert_error() = std::string(status.message());
+          };
       int style_idx = static_cast<int>(geom.style);
       const std::array<const char*, 5> kStyleNames = {
           "None", "Wooden", "Bombable", "Sanctuary", "Castle / Palace"};
       ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.0f);
       if (ImGui::Combo("Door Style", &style_idx, kStyleNames.data(),
                        static_cast<int>(kStyleNames.size()))) {
-        zelda3::OverworldExit draft = *exit_ptr;
-        const auto target_style =
-            static_cast<zelda3::ExitDoorOverlayStyle>(style_idx);
-        if (target_style == zelda3::ExitDoorOverlayStyle::kNone) {
-          draft.door_type_1_ = 0;
-          draft.door_type_2_ = 0;
-        } else if (!geom.has_door()) {
-          zelda3::SnapExitDoorOverlayToExit(&draft, target_style,
-                                            &editor->overworld());
-        } else {
-          zelda3::EncodeExitDoorOverlay(target_style, geom.local_tile_x,
-                                        geom.local_tile_y, &draft.door_type_1_,
-                                        &draft.door_type_2_);
-        }
-        const auto status = editor->ApplyExitEdit(exit_ptr, draft);
-        if (!status.ok()) {
-          editor->insert_error() = std::string(status.message());
-        }
+        const auto style = static_cast<zelda3::ExitDoorOverlayStyle>(style_idx);
+        if (geom.has_door() || style == zelda3::ExitDoorOverlayStyle::kNone)
+          commit_door(PlanExitDoorStyle(*exit_ptr, style, geom.local_tile_x,
+                                        geom.local_tile_y, max_x, max_y));
+        else
+          commit_door(PlanExitDoorAtPixel(*exit_ptr, style, exit_ptr->x_,
+                                          exit_ptr->y_, editor->overworld()));
       }
 
       if (geom.has_door()) {
-        int max_x = 63;
-        int max_y = 63;
-        zelda3::GetExitAreaTileBounds(geom.parent_map_id, &editor->overworld(),
-                                      &max_x, &max_y);
-        int tile_x = geom.local_tile_x;
-        int tile_y = geom.local_tile_y;
-        bool moved = false;
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
-        moved |= ImGui::InputInt("Door X", &tile_x);
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
-        moved |= ImGui::InputInt("Door Y", &tile_y);
-        if (moved) {
-          zelda3::OverworldExit draft = *exit_ptr;
-          zelda3::EncodeExitDoorOverlay(
-              geom.style, std::clamp(tile_x, 0, max_x),
-              std::clamp(tile_y, 0, max_y), &draft.door_type_1_,
-              &draft.door_type_2_);
-          const auto status = editor->ApplyExitEdit(exit_ptr, draft);
-          if (!status.ok()) {
-            editor->insert_error() = std::string(status.message());
+        // The return is a player spawn. A palace animation instead starts
+        // on the upper left tile of the physical 2x2 doorway.
+        if (geom.style == zelda3::ExitDoorOverlayStyle::kPalace &&
+            exit_ptr->door_type_1_ == 0 &&
+            (exit_ptr->door_type_2_ & 0x6001) == 0 &&
+            !exit_ptr->authoring_placement_id.has_value()) {
+          const int origin_x = geom.world_x - geom.local_tile_x * 16;
+          const int origin_y = geom.world_y - geom.local_tile_y * 16;
+          for (const auto& door : editor->overworld().entrances()) {
+            if (door.deleted || door.is_hole_ ||
+                door.map_id_ != geom.parent_map_id)
+              continue;
+            const int dx = static_cast<int>(door.x_) - origin_x;
+            const int dy = static_cast<int>(door.y_) - origin_y;
+            if (dx < 0 || dy < 0 || dx % 16 || dy % 16 || dx / 16 >= max_x ||
+                dy / 16 >= max_y ||
+                std::abs(static_cast<int>(door.x_) -
+                         static_cast<int>(exit_ptr->x_)) > 24 ||
+                std::abs(static_cast<int>(door.y_) -
+                         static_cast<int>(exit_ptr->y_)) > 24)
+              continue;
+            const int x = dx / 16, y = dy / 16;
+            if (x == geom.local_tile_x && y == geom.local_tile_y)
+              continue;
+            const auto label = absl::StrFormat(
+                "Align animation to $%02X (%d,%d)", door.entrance_id_, x, y);
+            ImGui::PushID(&door);
+            const bool align = ImGui::SmallButton(label.c_str());
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip(
+                  "Move the 2x2 animation from (%d,%d). Keep the return and "
+                  "camera.",
+                  geom.local_tile_x, geom.local_tile_y);
+            ImGui::PopID();
+            if (align) {
+              commit_door(PlanExitDoorDraw(*exit_ptr, x, y, max_x, max_y));
+              break;
+            }
           }
         }
+        const int world = geom.parent_map_id / 64;
+        const bool in_bank = geom.parent_map_id >= 0 &&
+                             geom.parent_map_id < 0xC0 &&
+                             editor->current_world() == world;
+        ImGui::TextDisabled("Door draw   %d x %d Tile16", geom.width_px / 16,
+                            geom.height_px / 16);
+        if (in_bank) {
+          const int active = editor->current_map_id();
+          const auto* area =
+              active >= 0 &&
+                      active < editor->overworld().materialized_map_count()
+                  ? editor->overworld().overworld_map(active)
+                  : nullptr;
+          const bool same_area = area && (active == geom.parent_map_id ||
+                                          area->parent() == geom.parent_map_id);
+          if (!same_area)
+            ImGui::TextDisabled(tr("Locate Door to pick its graphics."));
+          if (same_area)
+            door_inspector_.DrawOpenDoor(*editor, geom.style);
+          gui::DisabledScope outside_area(!same_area);
+          ImGui::TextDisabled("Ground Tile16");
+          const auto& grid = editor->overworld().GetMapTiles(world);
+          for (int j = 0; j < geom.height_px / 16; ++j) {
+            for (int i = 0; i < geom.width_px / 16; ++i) {
+              if (i)
+                ImGui::SameLine();
+              const int gx = geom.world_x / 16 + i, gy = geom.world_y / 16 + j;
+              const int tile = DoorGroundTile(grid, gx, gy);
+              ImGui::PushID(j * 2 + i);
+              if (tile < 0 || tile >= editor->EditableTile16Count() ||
+                  geom.local_tile_x + i > max_x ||
+                  geom.local_tile_y + j > max_y) {
+                ImGui::TextDisabled("Outside");
+              } else {
+                const auto name = absl::StrFormat("$%03X", tile);
+                if (ImGui::SmallButton(name.c_str()))
+                  editor->RequestTile16Selection(tile);
+                ImGui::SetItemTooltip(
+                    "Pick ground Tile16 at (%d,%d). Door animation is "
+                    "separate.",
+                    geom.local_tile_x + i, geom.local_tile_y + j);
+              }
+              ImGui::PopID();
+            }
+          }
+        }
+        const auto nudge = [&](const char* name, int dx, int dy) {
+          const int x = geom.local_tile_x + dx, y = geom.local_tile_y + dy;
+          const auto next = PlanExitDoorDraw(*exit_ptr, x, y, max_x, max_y);
+          gui::DisabledScope unavailable(!next.ok());
+          if (ImGui::SmallButton(name))
+            commit_door(next);
+          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            if (!next.ok())
+              ImGui::SetTooltip("%s",
+                                std::string(next.status().message()).c_str());
+            else
+              ImGui::SetTooltip("Draw at (%d,%d). Keep the return and camera.",
+                                x, y);
+          }
+        };
+        nudge("Left", -1, 0);
+        ImGui::SameLine();
+        nudge("Right", 1, 0);
+        ImGui::SameLine();
+        nudge("Up", 0, -1);
+        ImGui::SameLine();
+        nudge("Down", 0, 1);
+        int tile_x = geom.local_tile_x;
+        int tile_y = geom.local_tile_y;
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+        bool moved = ImGui::InputInt("Door X", &tile_x, 0, 0,
+                                     ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+        moved |= ImGui::InputInt("Door Y", &tile_y, 0, 0,
+                                 ImGuiInputTextFlags_EnterReturnsTrue);
+        if (moved)
+          commit_door(
+              PlanExitDoorDraw(*exit_ptr, tile_x, tile_y, max_x, max_y));
         ImGui::TextDisabled("World px (%d, %d) · D1 $%04X · D2 $%04X",
                             geom.world_x, geom.world_y, exit_ptr->door_type_1_,
                             exit_ptr->door_type_2_);
@@ -1000,14 +1120,11 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
         ImGui::SameLine();
       }
       if (ImGui::Button(ICON_MD_MY_LOCATION " Snap Door to Exit")) {
-        zelda3::OverworldExit draft = *exit_ptr;
-        zelda3::SnapExitDoorOverlayToExit(&draft,
-                                          zelda3::ExitDoorOverlayStyle::kWooden,
-                                          &editor->overworld());
-        const auto status = editor->ApplyExitEdit(exit_ptr, draft);
-        if (!status.ok()) {
-          editor->insert_error() = std::string(status.message());
-        }
+        const auto style = geom.has_door()
+                               ? geom.style
+                               : zelda3::ExitDoorOverlayStyle::kWooden;
+        commit_door(PlanExitDoorAtPixel(*exit_ptr, style, exit_ptr->x_,
+                                        exit_ptr->y_, editor->overworld()));
       }
       ImGui::Separator();
     }

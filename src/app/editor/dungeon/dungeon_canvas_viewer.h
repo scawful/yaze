@@ -14,8 +14,10 @@
 #include <vector>
 #include "app/editor/sprite/actor_canvas_preview.h"
 
+#include "app/editor/dungeon/d4_water_preview.h"
 #include "app/editor/dungeon/dungeon_abyss_gbc_controls.h"
 #include "app/editor/dungeon/dungeon_entrance_camera.h"
+#include "app/editor/dungeon/dungeon_mechanic_collision.h"
 #include "app/editor/dungeon/dungeon_project_wall_kit_controls.h"
 #include "app/editor/dungeon/dungeon_proposal_markup.h"
 #include "app/editor/dungeon/dungeon_proposal_overlay.h"
@@ -876,6 +878,8 @@ class DungeonCanvasViewer {
   // Refresh external previews without replacing room data or editing state.
   void InvalidateExternalSpriteResources();
   const project::YazeProject* project() const { return project_; }
+  DungeonMechanicCollision& mechanic_collision() { return mechanic_collision_; }
+  d4_water::Preview& water_preview() { return d4_water_preview_; }
 
   // Canvas access
   gui::Canvas& canvas() { return canvas_; }
@@ -1435,6 +1439,8 @@ class DungeonCanvasViewer {
   bool is_pinned_ = false;
   std::function<void(bool)> pin_callback_;
   const project::YazeProject* project_ = nullptr;
+  DungeonMechanicCollision mechanic_collision_;
+  d4_water::Preview d4_water_preview_;
   zelda3::SpritePreviewResourceCache sprite_preview_resources_;
   // Room graphics revisions are globally unique. Retain indexed pixels across
   // connected-room draws; presentation (palette, position, zoom) stays live.

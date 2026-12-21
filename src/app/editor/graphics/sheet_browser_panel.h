@@ -16,6 +16,7 @@
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_save_plan.h"
 #include "app/editor/graphics/graphics_usage_palette.h"
+#include "app/editor/graphics/minish_painter_art.h"
 #include "app/editor/graphics/sheet_png_transfer.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
@@ -346,6 +347,7 @@ class SheetBrowserPanel : public WindowContent {
   absl::StatusOr<zelda3::SheetPalette> PngPalette(int sheet_id = -1);
   void SetPngStatus(std::string message, bool is_error);
   CatalogTileBrowserState catalog_browser_;
+  MinishPainterArt minish_art_;
   UndoManager* undo_manager_ = nullptr;
   int png_palette_mode_ =
       0;  // 0 gray, 1 explicit left, 2 sprite, 3 loaded slot

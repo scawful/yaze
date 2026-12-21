@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_OVERWORLD_UI_TILES_OVERWORLD_SHEET_PREVIEW_H_
 #define YAZE_APP_EDITOR_OVERWORLD_UI_TILES_OVERWORLD_SHEET_PREVIEW_H_
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <unordered_map>
@@ -11,6 +12,7 @@
 #include "app/gfx/types/snes_palette.h"
 
 namespace yaze::zelda3 {
+class Overworld;
 class OverworldMap;
 struct GameData;
 }  // namespace yaze::zelda3
@@ -30,10 +32,18 @@ struct OverworldSheetPreviewKey {
 // CGRAM row the overworld uses as the default colors for a blockset slot.
 int OverworldSlotPreviewRow(int slot);
 
+using SheetPaletteRows = std::array<int, 8>;
+struct SheetPaletteUsage {
+  std::array<std::array<int, 8>, 8> counts{};
+  void Observe(int tile8, int palette);
+  SheetPaletteRows Resolve() const;
+};
+SheetPaletteRows OverworldPagePaletteRows(zelda3::Overworld& ow, int page);
+
 // Eight colors from the map's resolved palette: the low or high half of the
 // slot's CGRAM row. Slots 0, 3, 4, and 5 use the high half.
 gfx::SnesPalette OverworldSlotPreviewPalette(
-    const gfx::SnesPalette& map_palette, int slot);
+    const gfx::SnesPalette& map_palette, int slot, int row = -1);
 
 uint64_t HashOverworldPreviewPalette(const gfx::SnesPalette& palette);
 
@@ -44,7 +54,8 @@ OverworldSheetPreviewKey MakeOverworldSheetPreviewKey(
 // indices matching each slot's OverworldSlotPreviewRow and high/low half.
 // Index 0 (and pre-encoded high-half 0x88) stays 0 (transparent/row-0 bg).
 std::vector<uint8_t> BuildRemappedTile8AreaGraphics(
-    absl::Span<const uint8_t> current_graphics);
+    absl::Span<const uint8_t> current_graphics,
+    const SheetPaletteRows* rows = nullptr);
 
 // Hash pixel bytes, resolved map palette colors, and source sheet revisions
 // so edits to sheets or Area/Main/Sprite palettes refresh the Tile8 Grid.

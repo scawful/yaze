@@ -94,10 +94,6 @@ struct MapRefreshContext {
   /// @brief Callback to invalidate cached overworld overlay layers when maps
   /// or palettes refresh.
   std::function<void()> invalidate_overlay_layers;
-  /// @brief Optional sprite preview bitmaps owned by OverworldEditor.
-  std::vector<gfx::Bitmap>* sprite_previews = nullptr;
-  /// @brief Optional callback to rebuild/refresh sprite preview textures.
-  std::function<absl::Status()> refresh_sprite_previews;
 };
 
 class MapRefreshCoordinator {

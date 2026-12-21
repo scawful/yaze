@@ -414,7 +414,12 @@ EditorContextSnapshot DungeonEditorV2::BuildContextSnapshot() const {
     }
     // Entrance camera: unsafe geometry is an error; a safe camera that differs
     // from the derived values is a warning (repair stays an explicit action).
-    if (const auto camera = GetEntranceCameraState(current_entrance_id_);
+    // The camera belongs to the resolved graphics entrance, the same slot the
+    // viewer overlay uses. current_entrance_id_ is not cleared when automatic
+    // mode lands on a room without an entrance, so it can still name the
+    // previous room's entrance here.
+    if (const auto camera =
+            GetEntranceCameraState(render_context.entrance_slot);
         camera.has_value()) {
       const auto validation = ValidateDungeonEntranceCamera(*camera);
       snapshot.metadata.push_back({

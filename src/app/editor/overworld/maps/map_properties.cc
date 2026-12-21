@@ -114,6 +114,19 @@ absl::Status CheckFieldSupported(const Rom* rom,
   if (rom::IsNativeSpecialOverworldLayout(layout.lyra_layout)) {
     RETURN_IF_ERROR(rom->CheckLayoutSaveable());
 
+    if (edit.field == OverworldPropertyField::kCustomTileset) {
+      if (edit.index < 0 || edit.index >= 8 || edit.value < 0 ||
+          edit.value > 255)
+        return absl::InvalidArgumentError("Invalid graphics slot or sheet ID");
+      const int source = EffectivePropertyMapId(
+          const_cast<zelda3::Overworld*>(overworld), edit.map_id, edit.field);
+      const auto row = rom::LyraLayoutRecord(layout.lyra_layout, rom->data(),
+                                             rom->size(), 6, source);
+      if (!row || row->size() < 8)
+        return absl::FailedPreconditionError(
+            "No native sheet assignments for this map");
+      return absl::OkStatus();
+    }
     if (edit.field == OverworldPropertyField::kMosaic)
       return absl::FailedPreconditionError(
           "Edit native mosaic quadrants instead of the legacy mosaic flag");

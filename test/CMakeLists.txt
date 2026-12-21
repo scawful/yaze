@@ -536,6 +536,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/command_palette_workflow_test.cc
     unit/editor/command_palette_search_test.cc
     unit/editor/dungeon_undo_actions_test.cc
+    unit/editor/d4_water_preview_test.cc
     unit/editor/dungeon_room_edit_test.cc
     unit/editor/dungeon_selection_edit_test.cc
     unit/editor/dungeon_connection_edit_test.cc
@@ -935,6 +936,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/tile8_source_interaction_test.cc
     unit/editor/overworld_item_operations_test.cc
     unit/editor/overworld_editor_state_test.cc
+    unit/editor/minish_terrain_test.cc
     unit/editor/project_management_panel_capabilities_test.cc
     unit/zelda3/overworld_sprite_io_test.cc
     unit/zelda3/overworld_terrain_io_test.cc

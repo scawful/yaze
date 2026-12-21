@@ -244,7 +244,18 @@ absl::Status SheetBrowserPanel::Update() {
   DrawSourceContextBanner();
   DrawPendingSave();
   DrawSharedSheetWarning();
+  if (minish_art_.owner && (!project || project != minish_art_.owner ||
+                            project->filepath != minish_art_.path ||
+                            !IsMinishPainterProject(*project)))
+    minish_art_ = {};
   if (ImGui::BeginTabBar("##SheetBrowserTabs")) {
+    const int requested = project ? TakeMinishPainterRequest(*project) : -1;
+    if (requested >= 0) {
+      minish_art_.owner = project;
+      minish_art_.path = project->filepath;
+      minish_art_.page = requested;
+      minish_art_.open = true;
+    }
     const bool show_sheets = ImGui::BeginTabItem(
         absl::StrFormat("%s###Sheets", tr("ROM Sheets")).c_str());
     gui::AutoRegisterLastItem("tab", "Sheets");
@@ -291,6 +302,15 @@ absl::Status SheetBrowserPanel::Update() {
       }
       // DrawPngTransfer owns its collapsing "PNG export and import" header.
       DrawPngTransfer(state_->current_sheet_id);
+      ImGui::EndChild();
+      ImGui::EndTabItem();
+    }
+    if (minish_art_.open &&
+        ImGui::BeginTabItem("Painter Art###MinishPainterArt", &minish_art_.open,
+                            requested >= 0 ? ImGuiTabItemFlags_SetSelected
+                                           : ImGuiTabItemFlags_None)) {
+      ImGui::BeginChild("##MinishSourceShelf", ImVec2(0, 0));
+      minish_art_.Draw();
       ImGui::EndChild();
       ImGui::EndTabItem();
     }

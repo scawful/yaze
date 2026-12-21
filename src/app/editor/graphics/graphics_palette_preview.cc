@@ -28,32 +28,22 @@ absl::StatusOr<GraphicsPalettePreview> BuildPreviewFromPalette(
         "Preview palette half must be LOW (0) or HIGH (8)");
   }
 
-  // 16-color CGRAM rows (dungeon_main / HUD-like): 3bpp sheets take either the
-  // LOW half (0-7) or HIGH half (8-15). Index 0 stays transparent.
-  const bool cgram16 = layout.colors_per_row >= 15;
+  // Packed ROM rows omit index zero. A resolved CGRAM snapshot includes
+  // it. HIGH displays indices 9..15, which are offsets 8..14 when packed.
+  const size_t stride = layout.colors_per_row;
+  const size_t start = static_cast<size_t>(row) * stride;
+  // A custom eight-color row includes its transparent index. The named
+  // 3D group also has eight entries but stores its colors packed.
+  const bool explicit_zero = layout.has_explicit_transparent ||
+                             (layout_group.empty() && palette.size() == 8);
+  const size_t first =
+      (explicit_zero ? 1u : 0u) + (stride >= 15 ? half_offset : 0);
   std::vector<gfx::SnesColor> colors(8, gfx::SnesColor(uint16_t{0}));
   colors[0].set_transparent(true);
-  if (cgram16) {
-    const size_t base =
-        static_cast<size_t>(row) * 16u + static_cast<size_t>(half_offset);
-    for (size_t i = 1; i < 8; ++i) {
-      const size_t src = base + i;
-      if (src >= palette.size())
-        break;
-      colors[i] = palette[src];
-      colors[i].set_transparent(false);
-    }
-  } else {
-    const size_t offset =
-        row * layout.colors_per_row + (layout.has_explicit_transparent ? 1 : 0);
-    const size_t length = std::min<size_t>(
-        7, std::min<size_t>(layout.colors_per_row -
-                                (layout.has_explicit_transparent ? 1 : 0),
-                            palette.size() - offset));
-    for (size_t i = 0; i < length; ++i) {
-      colors[i + 1] = palette[offset + i];
-      colors[i + 1].set_transparent(false);
-    }
+  for (size_t i = 0;
+       i < 7 && first + i < stride && start + first + i < palette.size(); ++i) {
+    colors[i + 1] = palette[start + first + i];
+    colors[i + 1].set_transparent(false);
   }
   return GraphicsPalettePreview{gfx::SnesPalette(colors), group_size, rows};
 }
@@ -61,6 +51,9 @@ absl::StatusOr<GraphicsPalettePreview> BuildPreviewFromPalette(
 struct ResolvedPaletteRef {
   const gfx::SnesPalette* palette = nullptr;
   gfx::SnesPalette owned_palette;
+  const gfx::SnesPalette& colors() const {
+    return palette ? *palette : owned_palette;
+  }
   std::string layout_group;
   int group_size = 1;
 };
@@ -71,8 +64,8 @@ absl::StatusOr<ResolvedPaletteRef> ResolvePaletteSource(
   if (selection.group.empty()) {
     if (selection.custom_palette.has_value()) {
       ref.palette = &*selection.custom_palette;
-      ref.layout_group =
-          ref.palette->size() >= 15 ? "dungeon_main" : "sprites_aux1";
+      // Empty group selects size-based layout detection (including 256
+      // explicit CGRAM entries from a scene).
       ref.group_size = 1;
       return ref;
     }
@@ -82,9 +75,8 @@ absl::StatusOr<ResolvedPaletteRef> ResolvePaletteSource(
         return pal_or.status();
       }
       ref.owned_palette = std::move(*pal_or);
-      ref.palette = &ref.owned_palette;
-      ref.layout_group =
-          ref.palette->size() >= 15 ? "dungeon_main" : "sprites_aux1";
+      // Access owned data after the StatusOr move, never through a pointer
+      // to the local object's former address.
       ref.group_size = 1;
       return ref;
     }
@@ -123,7 +115,7 @@ absl::StatusOr<GraphicsPalettePreview> ResolveGraphicsPreviewPalette(
   if (!ref_or.ok()) {
     return ref_or.status();
   }
-  return BuildPreviewFromPalette(*ref_or->palette, ref_or->layout_group,
+  return BuildPreviewFromPalette(ref_or->colors(), ref_or->layout_group,
                                  ref_or->group_size, selection.row,
                                  selection.half_offset);
 }
@@ -135,8 +127,8 @@ absl::StatusOr<GraphicsPaletteLayoutInfo> InspectGraphicsPreviewPaletteLayout(
     return ref_or.status();
   }
   const auto layout = internal::GetPaletteRowLayout(ref_or->layout_group,
-                                                    ref_or->palette->size());
-  const int rows = internal::GetPaletteRowCount(ref_or->palette->size(),
+                                                    ref_or->colors().size());
+  const int rows = internal::GetPaletteRowCount(ref_or->colors().size(),
                                                 layout.colors_per_row);
   return GraphicsPaletteLayoutInfo{
       .palette_count = ref_or->group_size,

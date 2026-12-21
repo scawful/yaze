@@ -2392,7 +2392,7 @@ void SpriteEditor::LoadSpritePalettes(bool use_asset_binding) {
   const auto& aux2 = game_data()->palette_groups.sprites_aux2;
   const auto& aux3 = game_data()->palette_groups.sprites_aux3;
   *pipeline.palettes =
-      internal::DefaultSpritePreviewPalettes(global, aux1, aux2, aux3);
+      internal::DefaultSpritePreviewPalettes(game_data()->palette_groups);
 
   *pipeline.palette_status = absl::OkStatus();
   if (global.empty() && aux1.empty() && aux2.empty() && aux3.empty() &&

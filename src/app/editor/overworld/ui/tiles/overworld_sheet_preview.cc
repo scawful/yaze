@@ -7,6 +7,7 @@
 #include "app/gfx/types/sheet_role_palette_table.h"
 #include "zelda3/game_data.h"
 #include "zelda3/gfx_sheet_storage.h"
+#include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_map.h"
 
 namespace yaze::editor {
@@ -34,10 +35,59 @@ int OverworldSlotPreviewRow(int slot) {
   return gfx::DefaultBindingFor(role).cgram_base_row;
 }
 
+void SheetPaletteUsage::Observe(int tile8, int palette) {
+  if (tile8 < 0 || tile8 >= 512 || palette < 0 || palette >= 8)
+    return;
+  // The first half of slot 7 comes from the animation frame.
+  if (tile8 >= 448 && tile8 < 480)
+    return;
+  ++counts[tile8 / 64][palette];
+}
+
+SheetPaletteRows SheetPaletteUsage::Resolve() const {
+  SheetPaletteRows rows{};
+  for (int slot = 0; slot < 8; ++slot) {
+    int& row = rows[slot];
+    row = OverworldSlotPreviewRow(slot);
+    for (int candidate = 0; candidate < 8; ++candidate)
+      if (counts[slot][candidate] > counts[slot][row])
+        row = candidate;
+  }
+  return rows;
+}
+
+SheetPaletteRows OverworldPagePaletteRows(zelda3::Overworld& ow, int page) {
+  SheetPaletteUsage usage;
+  if (page < 0 || page >= 0xc0 || page >= ow.materialized_map_count())
+    return usage.Resolve();
+  const auto& grid = ow.GetMapTiles(zelda3::WorldForOverworldMap(page));
+  const int x0 = page % 8 * 32;
+  const int y0 = page % 64 / 8 * 32;
+  const bool overrides =
+      std::any_of(ow.page_tile16().begin(), ow.page_tile16().end(),
+                  [page](const auto& row) { return row.map_id == page; });
+  std::vector<gfx::Tile16> resolved;
+  if (overrides)
+    resolved = ow.Tiles16ForMap(page);
+  const auto& defs = overrides ? resolved : ow.tiles16_for_map_base(page);
+  for (size_t x = x0; x < x0 + 32 && x < grid.size(); ++x) {
+    for (size_t y = y0; y < y0 + 32 && y < grid[x].size(); ++y) {
+      const size_t id = grid[x][y];
+      if (id >= defs.size())
+        continue;
+      for (const auto& q : defs[id].tiles_info)
+        usage.Observe(q.id_, q.palette_);
+    }
+  }
+  return usage.Resolve();
+}
+
 gfx::SnesPalette OverworldSlotPreviewPalette(
-    const gfx::SnesPalette& map_palette, int slot) {
+    const gfx::SnesPalette& map_palette, int slot, int row) {
+  if (row < 0 || row >= 8)
+    row = OverworldSlotPreviewRow(slot);
   const size_t base =
-      static_cast<size_t>(OverworldSlotPreviewRow(slot)) * 16 +
+      static_cast<size_t>(row) * 16 +
       (zelda3::OverworldMap::SlotUsesHighPaletteHalf(slot) ? 8 : 0);
   gfx::SnesPalette colors;
   for (int i = 0; i < 8; ++i) {
@@ -70,7 +120,7 @@ OverworldSheetPreviewKey MakeOverworldSheetPreviewKey(
 }
 
 std::vector<uint8_t> BuildRemappedTile8AreaGraphics(
-    absl::Span<const uint8_t> current_graphics) {
+    absl::Span<const uint8_t> current_graphics, const SheetPaletteRows* rows) {
   if (current_graphics.empty()) {
     return {};
   }
@@ -82,7 +132,7 @@ std::vector<uint8_t> BuildRemappedTile8AreaGraphics(
     int row = 0;
     int half = 0;
     if (slot < 8) {
-      row = OverworldSlotPreviewRow(slot);
+      row = rows ? (*rows)[slot] : OverworldSlotPreviewRow(slot);
       half = zelda3::OverworldMap::SlotUsesHighPaletteHalf(slot) ? 8 : 0;
     } else if (slot <= 11) {
       // Global sprite sheets (0x73, 0x74, 0x79, 0x7A) map to CGRAM row 9.

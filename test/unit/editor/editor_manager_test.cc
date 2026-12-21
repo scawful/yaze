@@ -13,10 +13,12 @@
 #include <system_error>
 #include <vector>
 
+#include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/layout/layout_coordinator.h"
 #include "app/editor/oracle/panels/story_event_graph_panel.h"
+#include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/sprite/sprite_editor.h"
 #include "app/gfx/backend/irenderer.h"
@@ -42,6 +44,9 @@ namespace editor {
 
 class EditorManagerLayoutTestPeer {
  public:
+  static void UpdateState(EditorManager& manager) {
+    manager.UpdateEditorState();
+  }
   static void SwitchSession(EditorManager* manager, RomSession* session,
                             bool transient) {
     manager->HandleSessionSwitched(session->session_id(), session, transient);
@@ -604,6 +609,85 @@ TEST_F(EditorManagerTest,
   editor_manager_->SwitchToEditor(EditorType::kAssembly, true);
   ImGui::EndFrame();
   EXPECT_TRUE(*descriptor->visibility_flag);
+}
+
+TEST_F(EditorManagerTest, InteriorJumpBelongsToForegroundSessionOnly) {
+  ::yaze::test::InitializeWithIsolatedSettings(*editor_manager_,
+                                               renderer_.get());
+  auto* coordinator = editor_manager_->session_coordinator();
+  editor_manager_->CreateNewSession();
+  auto* background = coordinator->GetActiveRomSession();
+  editor_manager_->CreateNewSession();
+  auto* owner = coordinator->GetActiveRomSession();
+  ASSERT_NE(background, nullptr);
+  ASSERT_NE(owner, nullptr);
+  ASSERT_NE(background, owner);
+  for (auto* session : {background, owner}) {
+    ASSERT_TRUE(
+        session->rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+    // Prepare synthetic rooms only. Skip unrelated asset decoding and canvas
+    // updates while retaining the real activator and transient session visits.
+    session->game_data_loaded = true;
+    const auto index = EditorTypeIndex(EditorType::kDungeon);
+    session->editor_initialized[index] = true;
+    session->editor_assets_loaded[index] = true;
+    auto* world = session->editors.GetOverworldEditor();
+    auto* dungeon = session->editors.GetDungeonEditor();
+    ASSERT_NE(world, nullptr);
+    ASSERT_NE(dungeon, nullptr);
+    ASSERT_EQ(world->rom(), &session->rom);
+    ASSERT_EQ(dungeon->rom(), &session->rom);
+    *dungeon->mutable_current_room_id() = 5;
+    dungeon->rooms()[7].SetLoaded(true);
+    dungeon->rooms()[9].SetLoaded(true);
+    world->set_active(true);
+    dungeon->set_active(false);
+    session->editors.active_editors_ = {dungeon};
+  }
+  auto* foreground_world = owner->editors.GetOverworldEditor();
+  auto* other_world = background->editors.GetOverworldEditor();
+  auto* foreground_dungeon = owner->editors.GetDungeonEditor();
+  auto* other_dungeon = background->editors.GetDungeonEditor();
+  editor_manager_->window_manager().SetActiveCategory("Overworld", false);
+  editor_manager_->SetCurrentEditor(foreground_world);
+  const auto before = owner->rom.vector();
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1512, 982);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+  auto step = [&]() {
+    ImGui::NewFrame();
+    EditorManagerLayoutTestPeer::UpdateState(*editor_manager_);
+    ImGui::EndFrame();
+  };
+  // Two incompatible requests in the same session must not select either.
+  foreground_world->RequestJumpToEntrance(0);
+  foreground_world->RequestJumpToRoom(7);
+  step();
+  EXPECT_EQ(foreground_world->jump_to_tab(), -1);
+  EXPECT_EQ(foreground_world->jump_to_entrance_, -1);
+  EXPECT_EQ(*foreground_dungeon->mutable_current_room_id(), 5);
+  EXPECT_FALSE(*foreground_dungeon->active());
+  // $FF is outside the synthetic legacy table. Do not treat it as room $FF.
+  foreground_world->RequestJumpToEntrance(0xFF);
+  step();
+  EXPECT_EQ(foreground_world->jump_to_entrance_, -1);
+  EXPECT_EQ(*foreground_dungeon->mutable_current_room_id(), 5);
+  EXPECT_FALSE(*foreground_dungeon->active());
+  other_world->RequestJumpToRoom(9);
+  foreground_world->RequestJumpToRoom(7);
+  step();
+  EXPECT_EQ(coordinator->GetActiveRomSession(), owner);
+  EXPECT_EQ(foreground_world->jump_to_tab(), -1);
+  EXPECT_EQ(other_world->jump_to_tab(), -1);
+  EXPECT_EQ(*foreground_dungeon->mutable_current_room_id(), 7);
+  EXPECT_EQ(*other_dungeon->mutable_current_room_id(), 5);
+  EXPECT_TRUE(*foreground_dungeon->active());
+  EXPECT_FALSE(*other_dungeon->active());
+  EXPECT_EQ(editor_manager_->window_manager().GetActiveCategory(), "Dungeon");
+  EXPECT_EQ(owner->rom.vector(), before);
+  EXPECT_EQ(background->rom.vector(), before);
 }
 
 TEST_F(EditorManagerTest, TransientFrameVisitKeepsClosedWindowHidden) {

@@ -319,6 +319,8 @@ absl::Status DungeonEditorV2::RestoreEntranceCameraState(
 }
 
 void DungeonEditorV2::RefreshEntranceCameraOverlays() {
+  if (local_entrance_room_ >= 0)
+    ApplyEntranceRenderContext(local_entrance_room_);
   room_viewers_.ForEach(
       [this](int room_id, std::unique_ptr<DungeonCanvasViewer>& viewer) {
         ConfigureViewerRenderContext(viewer.get(), room_id);
@@ -358,6 +360,9 @@ absl::Status DungeonEditorV2::RepairEntranceCamera(int slot_index) {
   after.dirty = true;
 
   FinalizePendingUndoActions();
+  if (GetEntranceCameraState(slot_index) != before)
+    return absl::FailedPreconditionError(
+        "The entrance changed. Review the current player position.");
   RETURN_IF_ERROR(RestoreEntranceCameraState(slot_index, after));
   undo_manager_.Push(std::make_unique<DungeonEntranceCameraRepairAction>(
       slot_index, *before, after,

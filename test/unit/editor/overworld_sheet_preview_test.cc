@@ -20,6 +20,45 @@ gfx::SnesPalette RampPalette(int count) {
   return gfx::SnesPalette(colors);
 }
 
+TEST(OverworldSheetPreviewTest, AnimationAndBadInputsCannotVoteAcrossSlots) {
+  SheetPaletteUsage usage;
+  const auto defaults = usage.Resolve();
+  const int alternate = (defaults[7] + 1) % 8;
+  for (int id : {-1, 448, 479, 512})
+    usage.Observe(id, alternate);
+  usage.Observe(480, -1);
+  usage.Observe(511, 8);
+  EXPECT_EQ(usage.Resolve(), defaults);
+  usage.Observe(480, alternate);
+  usage.Observe(511, alternate);
+  auto expected = defaults;
+  expected[7] = alternate;
+  EXPECT_EQ(usage.Resolve(), expected);
+  EXPECT_EQ(usage.counts[7][alternate], 2);
+}
+
+TEST(OverworldSheetPreviewTest, PageUsageWinsAndTiesKeepDefault) {
+  SheetPaletteUsage usage;
+  usage.Observe(0x87, 5);
+  usage.Observe(0x87, 5);
+  usage.Observe(0x88, 2);
+  usage.Observe(0x1c0, 3);
+  usage.Observe(512, 1);
+  usage.Observe(0x87, -1);
+  auto rows = usage.Resolve();
+  EXPECT_EQ(rows[2], 5);
+  EXPECT_EQ(rows[7], OverworldSlotPreviewRow(7));
+  usage.Observe(0, 4);
+  usage.Observe(1, 2);
+  EXPECT_EQ(usage.Resolve()[0], 2);
+  const auto colors = RampPalette(128);
+  auto palette = OverworldSlotPreviewPalette(colors, 2, rows[2]);
+  ASSERT_EQ(palette.size(), 8);
+  EXPECT_EQ(palette[1].snes(), colors[81].snes());
+  std::vector<uint8_t> gfx(3 * 4096, 1);
+  EXPECT_EQ(BuildRemappedTile8AreaGraphics(gfx, &rows)[8192], 81);
+}
+
 TEST(OverworldSheetPreviewTest, SlotUsesTheMapRowAndHalf) {
   const auto palette = RampPalette(128);
   EXPECT_EQ(OverworldSlotPreviewRow(0), 2);

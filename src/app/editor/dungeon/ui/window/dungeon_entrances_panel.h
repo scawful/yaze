@@ -335,7 +335,7 @@ class DungeonEntrancesPanel : public WindowContent {
                                                     (*entrances_)[slot].room_);
   }
 
-  void DrawCameraRepairPreview() {
+  void DrawCameraRepairPreview(int current_slot) {
     if (!camera_repair_preview_.has_value()) {
       return;
     }
@@ -407,8 +407,14 @@ class DungeonEntrancesPanel : public WindowContent {
       ImGui::TextWrapped("Repair failed: %s", camera_repair_error_.c_str());
     }
 
+    const bool stale =
+        current_slot != camera_repair_slot_ || !camera_state_provider_ ||
+        camera_state_provider_(current_slot) != camera_repair_preview_;
+    if (stale)
+      ImGui::TextWrapped(
+          "%s", tr("The entrance changed. Close and preview it again."));
     {
-      gui::DisabledScope disable_repair(!validation.can_repair() ||
+      gui::DisabledScope disable_repair(stale || !validation.can_repair() ||
                                         !camera_repair_callback_);
       if (ImGui::Button("Apply Safe Repair")) {
         const absl::Status status =
@@ -447,7 +453,20 @@ class DungeonEntrancesPanel : public WindowContent {
       return;
     }
     const auto validation = ValidateDungeonEntranceCamera(*state);
-    ImGui::SeparatorText("Camera safety");
+    ImGui::SeparatorText(tr("Interior camera"));
+    if (validation.can_repair() && camera_repair_callback_) {
+      if (ImGui::Button(tr("Fit camera to player"), ImVec2(-1, 0))) {
+        const auto status = camera_repair_callback_(slot_index);
+        camera_quick_error_ = status.ok() ? "" : std::string(status.message());
+        camera_quick_slot_ = slot_index;
+      }
+      gui::AutoRegisterLastItem("button", "FitInteriorCamera");
+      ImGui::SetItemTooltip(
+          "%s", tr("Recalculate camera, trigger and bounds. Keep player "
+                   "position. Undo restores the old camera."));
+      if (camera_quick_slot_ == slot_index && !camera_quick_error_.empty())
+        ImGui::TextWrapped("%s", camera_quick_error_.c_str());
+    }
     {
       gui::TextWrapScope wrap(0.0f);
       if (!validation.geometry_valid()) {
@@ -487,7 +506,7 @@ class DungeonEntrancesPanel : public WindowContent {
       }
       gui::AutoRegisterLastItem("button", "PreviewCameraRepair");
     }
-    DrawCameraRepairPreview();
+    DrawCameraRepairPreview(slot_index);
   }
 
   void DrawSelectedProperties() {
@@ -1127,12 +1146,13 @@ class DungeonEntrancesPanel : public WindowContent {
       };
       apply_state(cam);
     }
+    gui::DisabledScope disable_snap(!validation.can_repair());
     const char* snap_btn_label =
         ImGui::GetContentRegionAvail().x < 280.0f
             ? ICON_MD_MY_LOCATION " Snap to Player##SnapCameraToPlayer"
             : ICON_MD_MY_LOCATION " Snap Camera to Player";
     wrap_small_button(snap_btn_label);
-    if (ImGui::SmallButton(snap_btn_label)) {
+    if (ImGui::SmallButton(snap_btn_label) && validation.can_repair()) {
       const auto repaired = BuildRepairedDungeonEntranceCamera(cam);
       apply_state(repaired);
     }
@@ -1194,6 +1214,8 @@ class DungeonEntrancesPanel : public WindowContent {
   std::function<void()> camera_data_changed_callback_;
   std::optional<DungeonEntranceCameraState> camera_repair_preview_;
   int camera_repair_slot_ = -1;
+  int camera_quick_slot_ = -1;
+  std::string camera_quick_error_;
   std::string camera_repair_error_;
   bool navigation_shortcut_focus_ = false;
   int navigation_shortcut_last_draw_frame_ = -1;

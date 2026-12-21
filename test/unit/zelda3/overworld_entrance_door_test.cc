@@ -1,3 +1,4 @@
+#include "app/editor/overworld/entity/exit_door_draw.h"
 #include "zelda3/overworld/overworld_door_catalog.h"
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_exit.h"
@@ -24,6 +25,48 @@
 
 namespace yaze::zelda3 {
 namespace {
+
+TEST(OverworldEntranceDoorTest,
+     DrawNudgeOnlyChangesTheDoorAndFitsTheWholeFootprint) {
+  OverworldExit row;
+  row.map_id_ = 1;
+  row.room_id_ = 73;
+  row.x_camera_ = 88;
+  row.y_camera_ = 134;
+  row.x_player_ = 184;
+  row.y_player_ = 272;
+  row.deleted_ = false;
+  for (const auto style :
+       {ExitDoorOverlayStyle::kWooden, ExitDoorOverlayStyle::kBombable,
+        ExitDoorOverlayStyle::kSanctuary, ExitDoorOverlayStyle::kPalace}) {
+    EncodeExitDoorOverlay(style, 6, 7, &row.door_type_1_, &row.door_type_2_);
+    const int last_y = DecodeExitDoorOverlay(row).height_px == 32 ? 30 : 31;
+    auto next = editor::PlanExitDoorDraw(row, 30, last_y, 31, 31);
+    ASSERT_TRUE(next.ok()) << next.status();
+    EXPECT_EQ(DecodeExitDoorOverlay(*next).style, style);
+    EXPECT_EQ(DecodeExitDoorOverlay(*next).local_tile_x, 30);
+    EXPECT_EQ(DecodeExitDoorOverlay(*next).local_tile_y, last_y);
+    EXPECT_EQ(next->room_id_, row.room_id_);
+    EXPECT_EQ(next->x_camera_, row.x_camera_);
+    EXPECT_EQ(next->y_camera_, row.y_camera_);
+    EXPECT_EQ(next->x_player_, row.x_player_);
+    EXPECT_EQ(next->y_player_, row.y_player_);
+    EXPECT_FALSE(editor::PlanExitDoorDraw(row, 31, last_y, 31, 31).ok());
+    EXPECT_FALSE(editor::PlanExitDoorDraw(row, 30, last_y + 1, 31, 31).ok());
+    EXPECT_TRUE(editor::PlanExitDoorDraw(row, 62, 62, 63, 63).ok());
+  }
+  EncodeExitDoorOverlay(ExitDoorOverlayStyle::kWooden, 6, 7, &row.door_type_1_,
+                        &row.door_type_2_);
+  EXPECT_FALSE(editor::PlanExitDoorDraw(row, 0, 0, 31, 31).ok());
+  row.door_type_2_ = 0x8002;
+  EXPECT_FALSE(editor::PlanExitDoorDraw(row, 3, 8, 31, 31).ok());
+  row.door_type_2_ = 0;
+  row.authoring_placement_id = 42;
+  EXPECT_FALSE(editor::PlanExitDoorDraw(row, 3, 8, 31, 31).ok());
+  const std::vector<std::vector<int>> grid{{1, 2, 3}, {4, 5, 6}};
+  EXPECT_EQ(editor::DoorGroundTile(grid, 1, 2), 6);
+  EXPECT_EQ(editor::DoorGroundTile(grid, 2, 1), -1);
+}
 
 TEST(OverworldEntranceDoorTest, SnesAddressesMatchVanillaPcOffsets) {
   EXPECT_EQ(SnesToPc(kValidDoorTypesLowSnes), 0x0DB8BFu);
@@ -402,9 +445,7 @@ TEST(OverworldEntranceDoorTest,
 
   gui::Canvas canvas("DoorRendererTest", ImVec2(512, 512),
                      gui::CanvasGridSize::k16x16);
-  std::vector<gfx::Bitmap> sprite_previews;
-  editor::OverworldEntityRenderer renderer(&overworld, &canvas,
-                                           &sprite_previews);
+  editor::OverworldEntityRenderer renderer(&overworld, &canvas);
   const editor::OverworldCanvasLayout single(
       editor::OverworldCanvasLayoutMode::kSingleWorld);
 
@@ -435,6 +476,37 @@ TEST(OverworldEntranceDoorTest,
   render_at(
       ImVec2(168.0f, 168.0f));  // Inside Exit spawn box (160..176, 160..176)
   EXPECT_EQ(renderer.hovered_entity(), &exits->at(0));
+
+  // Release the first overlay over a different return. The renderer runs
+  // before ApplyExitEdit, which consumes the proxy and its source row.
+  ASSERT_GE(exits->size(), 2u);
+  auto& other = exits->at(1);
+  other.deleted_ = false;
+  other.map_id_ = 0;
+  other.x_ = other.y_ = 96;
+  EncodeExitDoorOverlay(ExitDoorOverlayStyle::kWooden, 20, 10,
+                        &other.door_type_1_, &other.door_type_2_);
+  canvas.SetUsageMode(gui::CanvasUsage::kEntityManipulation);
+  io.ConfigInputTrickleEventQueue = false;
+  const ImVec2 first(232, 168);
+  const ImVec2 second(328, 168);
+  render_at(first);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  render_at(first);
+  ASSERT_EQ(renderer.hovered_entity(), renderer.door_overlay_proxy());
+  ASSERT_EQ(renderer.door_overlay_exit_index(), 0u);
+  renderer.door_overlay_proxy()->x_ = 304;
+  render_at(second);
+  EXPECT_EQ(renderer.door_overlay_exit_index(), 0u);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  render_at(second);
+  EXPECT_EQ(renderer.door_overlay_exit_index(), 0u);
+  EXPECT_EQ(renderer.door_overlay_proxy()->entity_id_, 0);
+  EXPECT_EQ(renderer.door_overlay_proxy()->x_, 304);
+  render_at(second);
+  EXPECT_EQ(renderer.hovered_entity(), renderer.door_overlay_proxy());
+  EXPECT_EQ(renderer.door_overlay_exit_index(), 1u);
+  EXPECT_EQ(renderer.door_overlay_proxy()->x_, 320);
 
   ImGui::DestroyContext(context);
 }
