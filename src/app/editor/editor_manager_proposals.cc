@@ -13,6 +13,7 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/layout/layout_manager.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/shell/windows/pencil_review_panel.h"
 #include "app/editor/shell/windows/proposal_document.h"
 #include "app/editor/shell/windows/proposal_inbox_panel.h"
 #include "imgui/imgui_internal.h"
@@ -714,6 +715,7 @@ void EditorManager::InitializeProposalWorkspace() {
           return {true, message + ". Review each group in Overworld."};
         return {false, message};
       },
+      .draw_ipad = pencil::MakeInbox(*this),
   });
   proposal_inbox_ = inbox.get();
   window_manager_.RegisterWindowContent(std::move(inbox));

@@ -1474,6 +1474,8 @@ void ProposalInboxPanel::Draw(bool*) {
     gui::TextMutedWrapped("Open a project to see its proposals.");
     return;
   }
+  if (actions_.draw_ipad && actions_.draw_ipad())
+    return;
   const ImGuiStyle& style = ImGui::GetStyle();
   const float clear_width =
       search_.empty() ? 0.0f : ImGui::GetFrameHeight() + style.ItemSpacing.x;

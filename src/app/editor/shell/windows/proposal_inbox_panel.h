@@ -41,6 +41,7 @@ class ProposalInboxPanel : public WindowContent {
     // platform default; tests inject a recorder.
     std::function<bool(const std::string&)> open_url;
     std::function<CellReview(const Entry&)> review_cells;
+    std::function<bool()> draw_ipad;
   };
 
   explicit ProposalInboxPanel(Actions actions) : actions_(std::move(actions)) {}

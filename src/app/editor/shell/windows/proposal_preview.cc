@@ -276,6 +276,21 @@ void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
       s.pages = LoadProposalPreviewPages(entry, directory);
     }
   }
+  DrawLoadedPages();
+}
+
+void ProposalPreview::DrawPage(const std::string& revision,
+                               const ProposalPreviewPage& page) {
+  if (!state_ || state_->revision != revision || !state_->directory.empty()) {
+    state_ = std::make_unique<State>();
+    state_->revision = revision;
+    state_->pages = {page};
+  }
+  DrawLoadedPages();
+}
+
+void ProposalPreview::DrawLoadedPages() {
+  auto& s = *state_;
   if (s.pages.empty()) {
     gui::TextRoleScope caption_role(gui::TextRole::kCaption);
     gui::TextMutedUnformatted("No preview available for this revision.");
@@ -363,6 +378,16 @@ void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
                    bounds.uv1);
       if (nearest)
         dl->AddCallback(io.DrawCallback_SetSamplerLinear, nullptr);
+      for (const auto& mark : page.marks) {
+        if (mark.kind != Page::Mark::kRect || mark.points.size() != 2)
+          continue;
+        const auto at = [&](const auto& p) {
+          return ImVec2{left + p[0] * s.width * scale,
+                        top + p[1] * s.height * scale};
+        };
+        dl->AddRect(at(mark.points[0]), at(mark.points[1]),
+                    Color(mark.color_rgba));
+      }
       dl->AddRect(origin, {origin.x + width, origin.y + height},
                   ImGui::GetColorU32(ImGuiCol_Border), rounding);
       ImGui::Dummy({width, height});

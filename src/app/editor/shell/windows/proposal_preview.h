@@ -3,12 +3,14 @@
 
 #include <filesystem>
 #include <memory>
+#include <string>
 
 struct ImVec2;
 namespace yaze::core {
 struct ProposalQueueEntry;
 }
 namespace yaze::editor {
+struct ProposalPreviewPage;
 
 // Call only for the visible selection. The content and image upload are cached.
 class ProposalPreview {
@@ -22,8 +24,10 @@ class ProposalPreview {
                      const std::filesystem::path& directory, ImVec2 pos,
                      float size);
   void Clear();
+  void DrawPage(const std::string& revision, const ProposalPreviewPage& page);
 
  private:
+  void DrawLoadedPages();
   struct State;
   std::unique_ptr<State> state_;
   struct Thumbnails;
