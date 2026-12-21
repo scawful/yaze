@@ -384,7 +384,7 @@ void PopupManager::DrawRomInfoPopup() {
   const auto& layout = profile.lyra_layout;
   if (layout.presence != rom::LyraLayoutPresence::kAbsent) {
     Separator();
-    TextUnformatted("Overworld Format: Lyra descriptor");
+    TextUnformatted("Overworld Format: Expanded Special World ($A0-$BF)");
     Text("ROM Format Revision: %u", layout.revision);
     Text("Area Capacity: %u", layout.capacity);
     Text("Active Areas: %u", layout.active_count);

@@ -1297,7 +1297,7 @@ void OverworldEditor::DrawSaveShapePresetModal() {
 absl::Status OverworldEditor::DrawShapePresetsPanel() {
   using namespace ImGui;
   if (is_lyra_preview()) {
-    TextDisabled("Lyra preview: pattern brushes unavailable");
+    TextDisabled("Read-only preview: pattern brushes unavailable");
     return absl::OkStatus();
   }
 

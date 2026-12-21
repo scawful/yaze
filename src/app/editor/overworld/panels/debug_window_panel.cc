@@ -11,7 +11,7 @@ void DebugWindowPanel::Draw(bool* p_open) {
   if (!ow_editor)
     return;
   if (ow_editor->is_lyra_preview()) {
-    ImGui::TextDisabled("Lyra preview: debug editing unavailable");
+    ImGui::TextDisabled("Read-only preview: debug editing unavailable");
     return;
   }
 

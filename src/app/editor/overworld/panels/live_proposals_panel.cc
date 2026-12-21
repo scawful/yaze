@@ -2137,7 +2137,7 @@ void LiveProposalsPanel::Draw(bool* /*p_open*/) {
 
 void LiveProposalsPanel::DrawInboxTab(OverworldEditor* editor) {
   if (editor->is_lyra_preview()) {
-    ImGui::TextDisabled("Lyra preview: proposals unavailable");
+    ImGui::TextDisabled("Read-only preview: proposals unavailable");
     return;
   }
   auto& inbox = editor->live_proposals();
