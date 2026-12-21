@@ -220,14 +220,23 @@ void DungeonCanvasViewer::SetProject(const project::YazeProject* project) {
 // project's variant names, including after a catalog refresh.
 const zelda3::SpriteDirectoryEntry* DungeonCanvasViewer::ProjectSpriteEntry(
     int id) const {
-  if (!project_ || project_->code_folder.empty() || id < 0 || id > 255)
+  if (!project_ || project_->code_folder.empty()) {
+    directory_project_file_.clear();
+    directory_code_root_.clear();
+    sprite_directory_.clear();
+    sprite_directory_problem_.clear();
+    return nullptr;
+  }
+  if (id < 0 || id > 255)
     return nullptr;
   if (directory_project_file_ != project_->filepath ||
       directory_code_root_ != project_->code_folder) {
     directory_project_file_ = project_->filepath;
     directory_code_root_ = project_->code_folder;
+    sprite_directory_problem_.clear();
     sprite_directory_ = zelda3::LoadSpriteDirectoryForCodeRoot(
-        project_->GetAbsolutePath(directory_code_root_), nullptr);
+        project_->GetAbsolutePath(directory_code_root_),
+        &sprite_directory_problem_);
   }
   return static_cast<size_t>(id) < sprite_directory_.size()
              ? &sprite_directory_[id]
@@ -235,8 +244,10 @@ const zelda3::SpriteDirectoryEntry* DungeonCanvasViewer::ProjectSpriteEntry(
 }
 
 void DungeonCanvasViewer::InvalidateExternalSpriteResources() {
+  directory_project_file_.clear();
   directory_code_root_.clear();
   sprite_directory_.clear();
+  sprite_directory_problem_.clear();
   guard_view_.Bind(project_);
   auto& handler = object_interaction_.entity_coordinator().sprite_handler();
   handler.SetGuardEditing(guard_view_.tagged());

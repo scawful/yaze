@@ -472,8 +472,8 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
   }
   viewer.guard_view().Inspector(viewer, index);
   const ImGuiID error_id = ImGui::GetID("SpriteEditRejected");
-  bool changed =
-      DungeonSpriteVariants(viewer.ProjectSpriteEntry(id)).DrawPicker(subtype);
+  bool changed = DungeonSpriteVariants(viewer.ProjectSpriteEntry(id))
+                     .DrawPicker(subtype, viewer.current_room_id());
   if (BeginProperties()) {
     changed |=
         IntegerProperty("ID (hex)", "SpriteId", id, 255, 1, identity, true);
@@ -570,8 +570,13 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
       [&]() {
         // Re-read the committed actor after any inspector mutation. A key
         // drop belongs to the original placement and isn't duplicated.
-        const auto& live =
-            (*viewer.rooms())[viewer.current_room_id()].GetSprites();
+        const auto* live_room =
+            viewer.rooms()
+                ? viewer.rooms()->GetIfLoaded(viewer.current_room_id())
+                : nullptr;
+        if (!live_room)
+          return;
+        const auto& live = live_room->GetSprites();
         if (index < live.size()) {
           const auto& placed = live[index];
           viewer.object_interaction().SetSpritePlacementMode(

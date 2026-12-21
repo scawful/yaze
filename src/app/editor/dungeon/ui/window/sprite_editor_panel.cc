@@ -807,6 +807,10 @@ void SpriteEditorPanel::DrawInWorkbench() {
       canvas_viewer_->object_interaction().IsSpritePlacementActive())
     DrawPlacementControls();
   DrawArtworkCheck((*rooms_)[*current_room_id_]);
+  if (canvas_viewer_ && !canvas_viewer_->sprite_directory_problem().empty()) {
+    ImGui::TextColored(gui::GetWarningVec4(), ICON_MD_WARNING " %s",
+                       canvas_viewer_->sprite_directory_problem().c_str());
+  }
   constexpr const char* categories[] = {"All sprites", "Here",
                                         "Custom / Project", "Placeable"};
   workbench::DrawDungeonBrowserControls(browser_state_, categories);
@@ -1086,6 +1090,10 @@ void SpriteEditorPanel::DrawContent(bool show_room_sprites) {
     return;
   }
   DrawPlacementControls();
+  if (canvas_viewer_ && !canvas_viewer_->sprite_directory_problem().empty()) {
+    ImGui::TextColored(gui::GetWarningVec4(), ICON_MD_WARNING " %s",
+                       canvas_viewer_->sprite_directory_problem().c_str());
+  }
   DrawGuardConfirmation();
   // Standalone selection stays above the library and room list. Both hosts
   // share these fields and their validation; Workbench owns its inspector.
@@ -1201,14 +1209,17 @@ void SpriteEditorPanel::DrawPlacementControls() {
     auto& sprite_handler = canvas_viewer_->object_interaction()
                                .entity_coordinator()
                                .sprite_handler();
-    selected_sprite_id_ = sprite_handler.GetSpriteId();
-    const auto& room = (*rooms_)[*current_room_id_];
-    const auto info = ResolveSpriteInfo(selected_sprite_id_, &room);
+    const uint8_t brush_id = sprite_handler.GetSpriteId();
+    const auto* room =
+        rooms_ ? rooms_->GetIfLoaded(*current_room_id_) : nullptr;
+    if (!room)
+      return;
+    const auto info = ResolveSpriteInfo(brush_id, room);
     const std::string header =
-        info.is_custom ? absl::StrFormat("Placing %02X %s (Custom)",
-                                         selected_sprite_id_, info.display_name)
-                       : absl::StrFormat("Placing %02X %s", selected_sprite_id_,
-                                         info.display_name);
+        info.is_custom
+            ? absl::StrFormat("Placing %02X %s (Custom)", brush_id,
+                              info.display_name)
+            : absl::StrFormat("Placing %02X %s", brush_id, info.display_name);
     const float button_w = ImGui::CalcTextSize("Done (Esc)").x +
                            ImGui::GetStyle().FramePadding.x * 2.0f +
                            ImGui::GetStyle().ItemSpacing.x;
@@ -1221,8 +1232,7 @@ void SpriteEditorPanel::DrawPlacementControls() {
       ImGui::TextUnformatted(display_header.c_str());
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s ($%02X)%s", info.display_name.c_str(),
-                        selected_sprite_id_,
+      ImGui::SetTooltip("%s ($%02X)%s", info.display_name.c_str(), brush_id,
                         info.is_custom ? "\nProject custom sprite" : "");
     }
     ImGui::SameLine();
@@ -1235,13 +1245,13 @@ void SpriteEditorPanel::DrawPlacementControls() {
 
     int subtype = sprite_handler.GetPlacementSubtype();
     const DungeonSpriteVariants variants(
-        canvas_viewer_->ProjectSpriteEntry(selected_sprite_id_));
-    if (variants.DrawPicker(subtype)) {
-      sprite_handler.SetSpriteId(selected_sprite_id_, subtype,
+        canvas_viewer_->ProjectSpriteEntry(brush_id));
+    if (variants.DrawPicker(subtype, *current_room_id_)) {
+      sprite_handler.SetSpriteId(brush_id, subtype,
                                  sprite_handler.GetPlacementLayer());
     }
 
-    const size_t sprite_count = room.GetSprites().size();
+    const size_t sprite_count = room->GetSprites().size();
     if (sprite_count >= zelda3::kMaxTotalSprites) {
       ImGui::TextColored(gui::GetWarningVec4(),
                          ICON_MD_WARNING " Room at %zu/%zu sprite limit.",
@@ -1251,8 +1261,7 @@ void SpriteEditorPanel::DrawPlacementControls() {
                          ICON_MD_WARNING " Room has %zu/16 vanilla sprites.",
                          sprite_count);
     }
-    if (const auto load_eval = sprite_handler.EvaluateRoomSpriteLoad(
-            static_cast<uint8_t>(selected_sprite_id_));
+    if (const auto load_eval = sprite_handler.EvaluateRoomSpriteLoad(brush_id);
         load_eval.has_value() &&
         load_eval->status == zelda3::SpriteLoadStatus::kMissingSheet) {
       if (load_eval->expected_primary.has_value() &&
