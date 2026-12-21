@@ -302,7 +302,9 @@ class CatalogTileBrowserTest : public testing::Test {
     io.DisplaySize = ImVec2(1000, 1800);
     io.DeltaTime = 1.f / 60.f;
     io.Fonts->AddFontDefault();
-    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    // Match Metal and SDL3 when several full sheets share a draw list.
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures |
+                       ImGuiBackendFlags_RendererHasVtxOffset;
     data_ = std::make_unique<zelda3::GameData>();
     data_->graphics_buffer.assign(223 * 4096, 1);
     data_->sheet_store.MarkAllSheetsChanged();
@@ -972,8 +974,10 @@ TEST_F(CatalogTileBrowserTest, SheetDragIncludesReleaseAndRetainsSingleClicks) {
   const auto widgets = gui::WidgetIdRegistry::Instance().GetAllWidgets();
   const auto source = std::find_if(
       widgets.begin(), widgets.end(),
-      [](const auto& e) { return e.second.label == "##CatalogSourcePixels"; });
+      [](const auto& e) { return e.second.label == "CatalogSourcePixels"; });
   ASSERT_NE(source, widgets.end());
+  ASSERT_TRUE(source->second.visible && source->second.bounds.valid);
+  EXPECT_TRUE(HasWidget("CatalogDestinationPixels"));
   const auto bounds = source->second.bounds;
   const float size = (bounds.max_x - bounds.min_x) / 16.f;
   const auto gesture = [&](int from, int to, bool intermediate,

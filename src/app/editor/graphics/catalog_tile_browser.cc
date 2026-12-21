@@ -15,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "absl/strings/str_format.h"
@@ -291,7 +292,10 @@ int DrawSheet(const char* id, const std::vector<uint8_t>& pixels,
       std::clamp(ImGui::GetContentRegionAvail().x / 128.f, 1.f, 5.f);
   const ImVec2 origin = ImGui::GetCursorScreenPos();
   ImGui::InvisibleButton(id, ImVec2(128 * scale, 32 * scale));
-  gui::AutoRegisterLastItem("canvas", id);
+  // Hidden ImGui IDs all normalize to an empty automation label. Keep
+  // the actual widget ID and give each physical sheet a distinct path.
+  const auto label = std::string_view(id);
+  gui::AutoRegisterLastItem("canvas", label.starts_with("##") ? id + 2 : id);
   auto* draw = ImGui::GetWindowDrawList();
   const int start_vertices = draw->VtxBuffer.Size;
   const CheckerPair checker = ThemeCheckerColors();
