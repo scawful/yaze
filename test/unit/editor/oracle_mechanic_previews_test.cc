@@ -65,27 +65,45 @@ TEST(OracleMechanicPreviewsTest, GlaciaGateMarkersMatchAsmGeometryAndTags) {
   EXPECT_EQ(dc[1].rect.right, 56 * 8);
 }
 
-TEST(OracleMechanicPreviewsTest, IceSlideStopsAtWallAndBounds) {
+TEST(OracleMechanicPreviewsTest, IceSlideStopsAtWallSwitchBlockerAndBounds) {
   std::array<uint8_t, 4096> map{};
-  // Place solid wall at tile x=20 (blocks sliding east from x=12 after 3 steps:
-  // 12->14->16->18, next 20 blocked).
-  map[10 * 64 + 20] = 0x01;
+  // Solid wall at tile x=19 forces exact 8px-grid flush stop at x=17
+  // (12 -> 17 = 5 Tile8 steps; block covers [17..18]).
+  map[10 * 64 + 19] = 0x01;
+  map[11 * 64 + 19] = 0x01;
   const auto east = TraceIceSlide(map, 12, 10, 1, 0);
-  EXPECT_EQ(east.stop_tx, 18);
+  EXPECT_EQ(east.stop_tx, 17);
   EXPECT_EQ(east.stop_ty, 10);
-  EXPECT_EQ(east.steps, 3);
+  EXPECT_EQ(east.steps, 5);
   EXPECT_FALSE(east.blocked_immediately);
   EXPECT_FALSE(east.hit_bounds);
+  EXPECT_FALSE(east.stopped_on_switch);
+  EXPECT_FALSE(east.stopped_on_blocker);
 
   // Immediately adjacent solid cell stops at origin.
-  const auto blocked = TraceIceSlide(map, 18, 10, 1, 0);
+  const auto blocked = TraceIceSlide(map, 17, 10, 1, 0);
   EXPECT_EQ(blocked.steps, 0);
   EXPECT_TRUE(blocked.blocked_immediately);
 
-  // Open lane stops cleanly at room boundary.
+  // Switch tile $3B stops the block when its center (stop_tx+1, stop_ty+1)
+  // reaches the switch.
+  map[11 * 64 + 15] = 0x3B;
+  const auto sw = TraceIceSlide(map, 12, 10, 1, 0);
+  EXPECT_EQ(sw.stop_tx, 14);
+  EXPECT_EQ(sw.steps, 2);
+  EXPECT_TRUE(sw.stopped_on_switch);
+
+  // Sibling $D5/$1C blocker stops flush before overlap.
+  const std::array<Rect, 1> blockers{{{15 * 8, 10 * 8, 17 * 8, 12 * 8}}};
+  const auto blk = TraceIceSlide(map, 10, 10, 1, 0, blockers);
+  EXPECT_EQ(blk.stop_tx, 13);
+  EXPECT_EQ(blk.steps, 3);
+  EXPECT_TRUE(blk.stopped_on_blocker);
+
+  // Open lane stops cleanly at room boundary (8px steps).
   const auto west = TraceIceSlide(map, 4, 10, -1, 0);
   EXPECT_EQ(west.stop_tx, 0);
-  EXPECT_EQ(west.steps, 2);
+  EXPECT_EQ(west.steps, 4);
   EXPECT_TRUE(west.hit_bounds);
 }
 

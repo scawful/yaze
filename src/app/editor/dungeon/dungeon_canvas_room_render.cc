@@ -405,6 +405,80 @@ void DungeonCanvasViewer::HandleRoomCanvasInput(
   DrawMinecartRideCanvasOverlay(*this, canvas_rt, room, room_id);
   DrawWaterPreviewOverlay(*this, canvas_rt, room, room_id);
   if (project_ && project_->IsOracleCompatible() && canvas_rt.draw_list) {
+    // Automatically preview 4-way slide stops when a $D5 Ice Block is selected.
+    const auto& selected =
+        object_interaction_.entity_coordinator().GetSelectedEntities();
+    const auto& sprites = room.GetSprites();
+    if (selected.size() == 1 && selected.front().type == EntityType::Sprite &&
+        selected.front().index < sprites.size() &&
+        sprites[selected.front().index].id() == 0xD5) {
+      const auto* maps = mechanic_collision_.ForRoom(room);
+      if (maps) {
+        const size_t sel_idx = selected.front().index;
+        const auto& block = sprites[sel_idx];
+        const int start_tx = static_cast<int>(block.x()) * 2;
+        const int start_ty = static_cast<int>(block.y()) * 2;
+        std::vector<oracle_mechanics::Rect> blockers;
+        for (size_t i = 0; i < sprites.size(); ++i) {
+          if (i == sel_idx) {
+            continue;
+          }
+          const uint8_t sid = sprites[i].id();
+          if (sid == 0xD5 || sid == 0x1C) {
+            const int bx = static_cast<int>(sprites[i].x()) * 16;
+            const int by = static_cast<int>(sprites[i].y()) * 16;
+            blockers.push_back({bx, by, bx + 16, by + 16});
+          }
+        }
+        const DungeonCanvasTransform tf(canvas_rt.canvas_p0,
+                                        canvas_rt.scrolling, canvas_rt.scale);
+        const auto at = [&](int x, int y) {
+          return tf.RoomPixelsToScreen(
+              {static_cast<float>(x), static_cast<float>(y)});
+        };
+        auto* list = canvas_rt.draw_list;
+        const ImVec2 max(canvas_rt.canvas_p0.x + canvas_rt.canvas_sz.x,
+                         canvas_rt.canvas_p0.y + canvas_rt.canvas_sz.y);
+        list->PushClipRect(canvas_rt.canvas_p0, max, true);
+        const std::span<const uint8_t> upper(maps->attributes.data(), 4096);
+        constexpr int kDirs[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
+        for (const auto& d : kDirs) {
+          const auto slide = oracle_mechanics::TraceIceSlide(
+              upper, start_tx, start_ty, d[0], d[1], blockers);
+          if (slide.steps == 0) {
+            continue;
+          }
+          const ImU32 col =
+              slide.stopped_on_switch
+                  // yaze-lint: allow-color: Canvas overlay legend.
+                  ? IM_COL32(72, 228, 154, 235)
+                  : (slide.stopped_on_blocker
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         ? IM_COL32(255, 190, 92, 235)
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         : IM_COL32(134, 188, 255, 225));
+          const ImU32 fill =
+              slide.stopped_on_switch
+                  // yaze-lint: allow-color: Canvas overlay legend.
+                  ? IM_COL32(72, 228, 154, 48)
+                  : (slide.stopped_on_blocker
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         ? IM_COL32(255, 190, 92, 48)
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         : IM_COL32(134, 188, 255, 42));
+          list->AddLine(at(start_tx * 8 + 8, start_ty * 8 + 8),
+                        at(slide.stop_tx * 8 + 8, slide.stop_ty * 8 + 8), col,
+                        2.0f);
+          const ImVec2 b0 = at(slide.stop_tx * 8, slide.stop_ty * 8);
+          const ImVec2 b1 = at(slide.stop_tx * 8 + 16, slide.stop_ty * 8 + 16);
+          list->AddRectFilled(b0, b1, fill);
+          list->AddRect(b0, b1, col, 0.0f, 1.5f);
+        }
+        list->PopClipRect();
+      }
+    }
+  }
+  if (project_ && project_->IsOracleCompatible() && canvas_rt.draw_list) {
     const auto& mech = oracle_mechanics::GetSharedOverlayState();
     const bool draw_room = mech.show_room_mechanics &&
                            oracle_mechanics::SupportsRoomOverlay(room_id);
