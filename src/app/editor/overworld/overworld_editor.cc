@@ -249,7 +249,7 @@ AreaPaletteScope OverworldEditor::AreaPaletteScopeFor(int property_map) const {
   if (!overworld_.is_loaded() || map == nullptr) {
     blocked = "Overworld map is not loaded";
   } else if (is_lyra_preview()) {
-    blocked = "Lyra preview is read-only";
+    blocked = "Preview mode is read-only";
   } else if (IsProjectTerrainMap(property_map)) {
     blocked = "Project terrain maps have no area palette set";
   } else if (!map_properties_system_) {
@@ -942,7 +942,8 @@ void OverworldEditor::InitTilePaintingManager() {
   callbacks.read_project_tile = [this](int world, int x,
                                        int y) -> absl::StatusOr<uint16_t> {
     if (!lyra_canvas_.loaded() || world != 2)
-      return absl::FailedPreconditionError("Lyra terrain is unavailable");
+      return absl::FailedPreconditionError(
+          "Special World terrain is unavailable");
     return lyra_canvas_.document()->tile(x, y - 128);
   };
   callbacks.paint_project_pattern = [this](const TileBrush& brush, int x, int y,
@@ -1203,7 +1204,7 @@ absl::Status OverworldEditor::CheckRomReplacement(
     const Rom& replacement) const {
   if (lyra_canvas_.dirty())
     return absl::FailedPreconditionError(
-        "Save the Lyra terrain draft before replacing ROM data");
+        "Save the Special World terrain draft before replacing ROM data");
   const auto layout = replacement.InspectLyraLayout();
   if (!overworld_.is_loaded() ||
       (!is_lyra_preview() &&
@@ -1238,12 +1239,12 @@ absl::Status OverworldEditor::Load() {
   }
   if (lyra_canvas_.dirty()) {
     return absl::FailedPreconditionError(
-        "Save the Lyra terrain draft before reloading overworld data");
+        "Save the Special World terrain draft before reloading overworld data");
   }
   const auto lyra = rom_->InspectLyraLayout();
   if (lyra.presence == rom::LyraLayoutPresence::kInvalid) {
     return absl::FailedPreconditionError(
-        "Invalid Lyra descriptor; overworld loading refused");
+        "Invalid Special World layout; overworld loading refused");
   }
   if (lyra.has_stale_crcs() && dependencies_.toast_manager) {
     dependencies_.toast_manager->Show(
@@ -2454,7 +2455,7 @@ absl::Status OverworldEditor::Paste() {
         "edits.");
   }
   if (is_lyra_preview()) {
-    return absl::FailedPreconditionError("Lyra preview is read-only");
+    return absl::FailedPreconditionError("Preview mode is read-only");
   }
   if (!dependencies_.shared_clipboard) {
     return absl::FailedPreconditionError("Clipboard unavailable");
@@ -2474,7 +2475,7 @@ absl::Status OverworldEditor::Paste() {
 absl::StatusOr<int> OverworldEditor::ApplyTile16Stencil(
     int map_id, const std::vector<GuardedTileCell>& cells) {
   if (is_lyra_preview()) {
-    return absl::FailedPreconditionError("Lyra preview is read-only");
+    return absl::FailedPreconditionError("Preview mode is read-only");
   }
   if (!overworld_.is_loaded() || !tile_painting_) {
     return absl::FailedPreconditionError("Overworld is not loaded");
@@ -2498,7 +2499,7 @@ absl::Status OverworldEditor::CheckForCurrentMap() {
 
 absl::Status OverworldEditor::UpdateGfxGroupEditor() {
   if (is_lyra_preview()) {
-    ImGui::TextDisabled("Lyra preview: graphics editing unavailable");
+    ImGui::TextDisabled("Read-only preview: graphics editing unavailable");
     return absl::OkStatus();
   }
   // Delegate to the existing GfxGroupEditor. Previews follow the selected
@@ -2856,7 +2857,7 @@ void OverworldEditor::RefreshNativeAreaEditState() {
 absl::Status OverworldEditor::ApplyOverworldPropertyEdit(
     const OverworldPropertyEdit& edit, bool record_undo) {
   if (is_lyra_preview()) {
-    return absl::FailedPreconditionError("Lyra preview is read-only");
+    return absl::FailedPreconditionError("Preview mode is read-only");
   }
   if (!map_properties_system_) {
     return absl::FailedPreconditionError("MapPropertiesSystem not initialized");
@@ -2903,7 +2904,7 @@ absl::Status OverworldEditor::ApplyOverworldPropertyEdits(
     const std::vector<OverworldPropertyEdit>& edits,
     const std::string& description, bool record_undo) {
   if (is_lyra_preview()) {
-    return absl::FailedPreconditionError("Lyra preview is read-only");
+    return absl::FailedPreconditionError("Preview mode is read-only");
   }
   if (!map_properties_system_) {
     return absl::FailedPreconditionError("MapPropertiesSystem not initialized");
@@ -3035,7 +3036,7 @@ absl::Status OverworldEditor::ApplyOverworldPropertyEdits(
 absl::Status OverworldEditor::RenameProjectResourceLabelWithUndo(
     const std::string& type, int id, const std::string& label) {
   if (is_lyra_preview()) {
-    return absl::FailedPreconditionError("Lyra preview is read-only");
+    return absl::FailedPreconditionError("Preview mode is read-only");
   }
   project::YazeProject* primary = TerrainProject();
   if (!primary) {
@@ -3078,7 +3079,7 @@ absl::Status OverworldEditor::RenameProjectResourceLabelWithUndo(
 absl::Status OverworldEditor::SetZSCustomTileGfxGroupsEnabled(
     bool enabled, bool record_undo) {
   if (is_lyra_preview()) {
-    return absl::FailedPreconditionError("Lyra preview is read-only");
+    return absl::FailedPreconditionError("Preview mode is read-only");
   }
   if (!rom_ || !rom_->is_loaded() ||
       (!overworld_.is_loaded() && overworld_.overworld_maps().empty())) {
@@ -3129,7 +3130,7 @@ absl::Status OverworldEditor::SetZSCustomTileGfxGroupsEnabled(
 absl::Status OverworldEditor::SetZSCustomMainPaletteEnabled(bool enabled,
                                                             bool record_undo) {
   if (is_lyra_preview()) {
-    return absl::FailedPreconditionError("Lyra preview is read-only");
+    return absl::FailedPreconditionError("Preview mode is read-only");
   }
   if (!rom_ || !rom_->is_loaded() ||
       (!overworld_.is_loaded() && overworld_.overworld_maps().empty())) {
@@ -3190,7 +3191,7 @@ absl::Status OverworldEditor::EditVanillaAreaGfxGroupSlot(int area_gfx_id,
                                                           uint8_t sheet_id,
                                                           bool record_undo) {
   if (is_lyra_preview()) {
-    return absl::FailedPreconditionError("Lyra preview is read-only");
+    return absl::FailedPreconditionError("Preview mode is read-only");
   }
   if (!rom_ || !rom_->is_loaded() ||
       (!overworld_.is_loaded() && overworld_.overworld_maps().empty()) ||
@@ -3277,7 +3278,7 @@ absl::Status OverworldEditor::Undo() {
   FinishScratchEdit("Edit scratch layout");
   lyra_canvas_.FinishStroke(undo_manager_);
   if (is_lyra_preview() && !lyra_a0_terrain_writable()) {
-    return absl::FailedPreconditionError("Lyra preview is read-only");
+    return absl::FailedPreconditionError("Preview mode is read-only");
   }
   // Finalize any pending paint operation first
   FinalizePaintOperation();
@@ -3318,7 +3319,7 @@ absl::Status OverworldEditor::Redo() {
   FinishScratchEdit("Edit scratch layout");
   lyra_canvas_.FinishStroke(undo_manager_);
   if (is_lyra_preview() && !lyra_a0_terrain_writable()) {
-    return absl::FailedPreconditionError("Lyra preview is read-only");
+    return absl::FailedPreconditionError("Preview mode is read-only");
   }
   FinalizePaintOperation();
   RETURN_IF_ERROR(area_palette_preview_.Cancel());
@@ -4523,7 +4524,7 @@ absl::Status OverworldEditor::ApplyFocusedQuadrantPalette(
     FinishScratchEdit("Edit scratch layout");
     lyra_canvas_.FinishStroke(undo_manager_);
     if (is_lyra_preview() && !lyra_a0_terrain_writable()) {
-      return absl::FailedPreconditionError("Lyra preview is read-only");
+      return absl::FailedPreconditionError("Preview mode is read-only");
     }
     FinalizePaintOperation();
     return area_palette_preview_.Cancel();

@@ -175,7 +175,7 @@ LiveProposalHooks OverworldEditor::MakeLiveProposalHooks(bool* switched) {
       [this, switched](
           const std::vector<LiveProposalCell>& cells) -> absl::StatusOr<int> {
     if (is_lyra_preview())
-      return absl::FailedPreconditionError("Lyra preview is read-only");
+      return absl::FailedPreconditionError("Preview mode is read-only");
     if (!overworld_.is_loaded() || !tile_painting_)
       return absl::FailedPreconditionError("Overworld is not loaded");
     if (cells.empty())
@@ -266,7 +266,7 @@ absl::StatusOr<uint16_t> OverworldEditor::ReadLiveMapCell(int map_id, int x,
     return absl::FailedPreconditionError("Overworld is not loaded");
   }
   if (is_lyra_preview()) {
-    return absl::FailedPreconditionError("Lyra preview is read-only");
+    return absl::FailedPreconditionError("Preview mode is read-only");
   }
   if (map_id < 0 || map_id >= overworld_.materialized_map_count() ||
       IsProjectTerrainMap(map_id)) {
@@ -282,7 +282,7 @@ absl::StatusOr<uint16_t> OverworldEditor::ReadLiveMapCell(int map_id, int x,
 absl::StatusOr<LiveProposalClassification> OverworldEditor::OfferLiveProposal(
     LiveProposal proposal) {
   if (is_lyra_preview()) {
-    return absl::FailedPreconditionError("Lyra preview is read-only");
+    return absl::FailedPreconditionError("Preview mode is read-only");
   }
   std::vector<int> maps = LiveProposalMaps(proposal);
   maps.push_back(proposal.map_id);

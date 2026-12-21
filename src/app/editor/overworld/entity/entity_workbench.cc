@@ -916,7 +916,7 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
 
   auto* editor = ctx.editor;
   if (editor->is_lyra_preview()) {
-    ImGui::TextDisabled("Lyra preview: entity editing unavailable");
+    ImGui::TextDisabled("Read-only preview: entity editing unavailable");
     return;
   }
 

@@ -163,7 +163,7 @@ CatalogDropFingerprint MakeFingerprint(const CatalogDropReview& review) {
 std::optional<std::string> CatalogDropDestinationRefusal(
     const CatalogDropDestinationFacts& facts) {
   if (facts.lyra_preview)
-    return "Lyra preview is read-only; catalog art cannot be placed on it.";
+    return "Read-only preview cannot accept catalog art.";
   if (facts.project_terrain)
     return "Project terrain maps are not ROM maps; catalog art drops cover ROM "
            "overworld maps only.";

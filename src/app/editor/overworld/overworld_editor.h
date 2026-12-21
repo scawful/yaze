@@ -995,7 +995,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   absl::Status DrawAreaGraphics() {
     if (is_lyra_preview()) {
-      ImGui::TextDisabled("Lyra preview: area graphics editing unavailable");
+      ImGui::TextDisabled(
+          "Read-only preview: area graphics editing unavailable");
       return absl::OkStatus();
     }
     NormalizeCurrentSelectionState();
@@ -1005,7 +1006,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   }
   absl::Status DrawTile16Selector() {
     if (is_lyra_preview()) {
-      ImGui::TextDisabled("Lyra preview: Tile16 editing unavailable");
+      ImGui::TextDisabled("Read-only preview: Tile16 editing unavailable");
       return absl::OkStatus();
     }
     if (!canvas_renderer_)
@@ -1014,7 +1015,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   }
   void DrawMapProperties() {
     if (is_lyra_preview()) {
-      ImGui::TextDisabled("Lyra preview: map properties editing unavailable");
+      ImGui::TextDisabled(
+          "Read-only preview: map properties editing unavailable");
       return;
     }
     NormalizeCurrentSelectionState();
@@ -1045,7 +1047,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void OpenShapePresetsWindow();
   void DrawTile8Selector() {
     if (is_lyra_preview()) {
-      ImGui::TextDisabled("Lyra preview: Tile8 editing unavailable");
+      ImGui::TextDisabled("Read-only preview: Tile8 editing unavailable");
       return;
     }
     if (canvas_renderer_)
@@ -1054,7 +1056,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   absl::Status UpdateGfxGroupEditor();
   void DrawV3Settings() {
     if (is_lyra_preview()) {
-      ImGui::TextDisabled("Lyra preview: overworld settings unavailable");
+      ImGui::TextDisabled("Read-only preview: overworld settings unavailable");
       return;
     }
     NormalizeCurrentSelectionState();
