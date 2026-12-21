@@ -1008,10 +1008,14 @@ void DungeonRoomSelector::DrawRoomRowContextMenu(
       }
     }
   }
+  std::vector<gui::MenuItemSpec> ownership;
+  ownership_menu_.Append(project_, room_id, ownership);
+  gui::RenderMenuItems(ownership);
   ImGui::EndPopup();
 }
 
 void DungeonRoomSelector::DrawRenamePopups() {
+  ownership_menu_.DrawNewDungeonPopup();
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   if (open_group_rename_popup_) {
     ImGui::OpenPopup("##SelectorRenameGroupModal");

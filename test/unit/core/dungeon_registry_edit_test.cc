@@ -202,6 +202,13 @@ TEST(DungeonRegistryEditTest, RefusesAListItCannotTrust) {
   EXPECT_FALSE(PlanDungeonRoomAssignment(Fixture(), -1, "D1", {}).ok());
 }
 
+TEST(DungeonRegistryEditTest, ListsFeaturesThatNameARoom) {
+  EXPECT_EQ(DungeonFeaturesNamingRoom(Fixture(), 0x0A),
+            std::vector<std::string>{"D1 custom"});
+  EXPECT_TRUE(DungeonFeaturesNamingRoom(Fixture(), 0x09).empty());
+  EXPECT_TRUE(DungeonFeaturesNamingRoom("not json", 0x0A).empty());
+}
+
 TEST(DungeonRegistryEditTest, PublishRefusesAFileThatChanged) {
   const auto dir =
       std::filesystem::temp_directory_path() /

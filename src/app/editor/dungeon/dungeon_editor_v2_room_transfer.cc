@@ -677,7 +677,8 @@ DungeonEditorV2::PrepareRoomExchange(int first, int second,
                pit(id) ? ", pit damage" : "", incoming) +
            reviewed.Incoming(id);
   };
-  *summary = describe(a) + "\n\n" + describe(b) + reviewed.warnings;
+  *summary = describe(a) + "\n\n" + describe(b) + reviewed.warnings +
+             DescribeSwapConnections(first, second);
   const size_t bytes = RoomTransferAction(a, {}).MemoryUsage() +
                        RoomTransferAction(b, {}).MemoryUsage();
   auto pair = std::make_shared<ExchangePair>(
@@ -743,6 +744,7 @@ DungeonEditorV2::PrepareRoomExchange(int first, int second,
         exchanged_water_masks_.erase(side.target_room_id);
     }
     exchange_pending_ = true;
+    TrackRoomSwap(first, second);
     InvalidateConnectedRoomGraphs();
     for (const auto& side : changes) {
       const int id = side.target_room_id;

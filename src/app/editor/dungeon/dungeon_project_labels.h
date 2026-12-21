@@ -372,7 +372,18 @@ inline ImU32 GetDungeonGroupColor(const project::YazeProject* project,
     return *custom;
   }
   const auto& palette = DungeonMatrixGroupPalette();
-  return palette[dungeon_index % palette.size()];
+  const ImU32 hue = palette[dungeon_index % palette.size()];
+  if (dungeon_index < palette.size() || !ImGui::GetCurrentContext())
+    return hue;
+  // More dungeons than hues: lean the second round toward the text color, so
+  // it stays apart from the first on dark and light themes.
+  constexpr float kLean = 0.4f;
+  ImVec4 color = ImGui::ColorConvertU32ToFloat4(hue);
+  const ImVec4& text = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+  color.x += (text.x - color.x) * kLean;
+  color.y += (text.y - color.y) * kLean;
+  color.z += (text.z - color.z) * kLean;
+  return ImGui::ColorConvertFloat4ToU32(color);
 }
 
 inline void SetGroupColorOverride(project::YazeProject* project,
