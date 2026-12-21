@@ -1127,7 +1127,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void CloseSubscreenWorkspace();
   void DrawSubscreenWorkspace();
   absl::Status ResolveSubscreenPlan(plan_art::SurfacePlane& out,
-                                      std::string* assignment = nullptr);
+                                    std::string* assignment = nullptr);
   void SuspendCanvasInteraction();
   void PersistUnifiedWorldVisibility();
   void FocusLyraTerrain();
@@ -1136,13 +1136,15 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void EnterMinish(bool bg = false);
   bool bg_active_ = false;
   int host_preview_ = 0;
+  int bg_host_ = -1;
+  int bg_atlas_host_ = -1;
+  gfx::Bitmap bg_host_bitmap_;
+  void ChooseOverlayHost(int preferred);
   std::unique_ptr<MinishTerrain> overlays_;
   MinishTerrain* Surface() {
     return bg_active_ ? overlays_.get() : minish_.get();
   }
-  gfx::Bitmap& SurfaceAtlas() {
-    return bg_active_ ? tile16_blockset_bmp_ : minish_atlas_;
-  }
+  gfx::Bitmap& SurfaceAtlas() { return minish_atlas_; }
   void LeaveMinish();
   void ResetMinish();
   void DrawMinishCanvas();
@@ -1279,6 +1281,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
       map_refresh_->UpdateBlocksetWithPendingTileChanges();
   }
   void ForceRefreshGraphics(int map_index) {
+    // A draft BG and its host share sheet and palette sources. Never let
+    // their cached composite outlive an editor graphics refresh.
+    bg_atlas_host_ = -1;
     if (map_refresh_ && !IsProjectTerrainMap(map_index))
       map_refresh_->ForceRefreshGraphics(map_index);
   }
@@ -1450,7 +1455,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   // Current Selection State
   // ===========================================================================
 
-  int current_world_ = 0;   // 0=Light, 1=Dark, 2=Special
+  int current_world_ = 0;  // 0=Light, 1=Dark, 2=Special
   // Track committed selections only. Rendering the other split pane
   // temporarily swaps current_map_ without changing the user's selection.
   uint64_t selection_revision_ = 0;
@@ -1475,11 +1480,14 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
     }
   };
   Tile16ReturnCursor GraphicsReturnCursor() const {
-    return {current_map_, current_tile16_, tile16_editor_.current_tile16(),
+    return {current_map_,
+            current_tile16_,
+            tile16_editor_.current_tile16(),
             selection_revision_,
             tile_painting_ ? tile_painting_->selection_id() : 0,
             tile_painting_ ? tile_painting_->last_selection_id() : 0,
-            scratch_select_active_, !MinishActive() && !subscreen_workspace_};
+            scratch_select_active_,
+            !MinishActive() && !subscreen_workspace_};
   }
 
   int current_map_ = 0;     // Current map index (0-159)

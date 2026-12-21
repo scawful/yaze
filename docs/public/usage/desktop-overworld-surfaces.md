@@ -2,7 +2,7 @@
 
 Open an Oracle Dev project and choose Overworld. Select the host on LW, DW or SW first.
 
-* **BG** opens the assigned layout or the first populated one. IDs on the same line share both stream pointers. Changing one changes every alias on that line. Choose **BG alone**, **Above host** or **Below host** to inspect the composition with the current host's art. These are translucent previews. They leave the runtime assignment and layer order unchanged.
+* **BG** opens the assigned layout or the first populated one. IDs on the same line share both stream pointers. Changing one changes every alias on that line. Choose **BG alone**, **Above host** or **Below host** to inspect the composition. The host picker lists assigned maps and loads their actual graphics independently of ordinary map selection. Unassigned layouts use the corresponding special map for a palette preview. They leave the runtime assignment and layer order unchanged.
 * **Minish** opens one of 16 independent project pages. On an unused C0, **New Shrine of Wisdom floor** seeds all 1,024 cells with Tile16 C82. Creating other pages starts at tile zero. Copy native page is available when the ROM supplies a row. A saved draft takes precedence.
 
 Use **Tile16** to choose a brush or right-click a cell to sample it. Drag to paint. Each stroke is one Undo step. **Save Project** records both sets of edits in the descriptor. BG records include the source tiles and alias mask so a different source cannot silently receive them. Keep the descriptor with its ROM.

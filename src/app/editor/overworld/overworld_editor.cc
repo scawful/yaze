@@ -3282,8 +3282,13 @@ absl::Status OverworldEditor::Undo() {
         "Release the stamp or press Esc first.");
   if (is_dragging_entity_ && drag_item_snapshot_)
     return absl::FailedPreconditionError("Finish moving the item before Undo.");
-  if (MinishActive() && Surface())
-    return Surface()->Undo();
+  if (MinishActive() && Surface()) {
+    const int before = Surface()->index();
+    RETURN_IF_ERROR(Surface()->Undo());
+    if (bg_active_ && before != Surface()->index())
+      ChooseOverlayHost(current_map_);
+    return absl::OkStatus();
+  }
   // While the Annotate tool is on, Undo steps through annotation changes.
   // They have their own history and never touch map data.
   if (canvas_renderer_ && canvas_renderer_->annotation_tool().active())
@@ -3326,8 +3331,13 @@ absl::Status OverworldEditor::Redo() {
         "Release the stamp or press Esc first.");
   if (is_dragging_entity_ && drag_item_snapshot_)
     return absl::FailedPreconditionError("Finish moving the item before Redo.");
-  if (MinishActive() && Surface())
-    return Surface()->Redo();
+  if (MinishActive() && Surface()) {
+    const int before = Surface()->index();
+    RETURN_IF_ERROR(Surface()->Redo());
+    if (bg_active_ && before != Surface()->index())
+      ChooseOverlayHost(current_map_);
+    return absl::OkStatus();
+  }
   if (canvas_renderer_ && canvas_renderer_->annotation_tool().active())
     return canvas_renderer_->annotation_tool().Redo();
   FinishScratchEdit("Edit scratch layout");

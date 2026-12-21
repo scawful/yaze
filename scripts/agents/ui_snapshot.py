@@ -155,7 +155,8 @@ def copy_project(live_bundle, scratch_root):
     def ignore(directory, names):
         top = Path(directory) == live_bundle
         # Lock files anywhere stay behind so the copy is never "in use".
-        return {name for name in names if name.endswith(".lock") or
+        return {name for name in names if name in (".context", ".git") or (Path(directory) / name).is_symlink() or
+                name.endswith(".lock") or
                 (top and (name in SKIP_TOP or SKIP_TOP_PATTERN.match(name)))}
 
     for attempt in range(3):
@@ -170,8 +171,10 @@ def copy_project(live_bundle, scratch_root):
         raise SetupError("Project bundle kept changing while it was copied")
     for relative in LAYOUT_FILES:
         source = live_bundle / relative
+        if source.is_symlink():
+            continue
         if source.is_dir():
-            shutil.copytree(source, target / relative)
+            shutil.copytree(source, target / relative, ignore=ignore)
         elif source.is_file():
             (target / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target / relative)
