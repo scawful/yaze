@@ -1173,15 +1173,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     TextDisabled("%s", tr("Read-only preview: scratch editing unavailable"));
     return absl::OkStatus();
   }
-  const bool had_plan = PlanningArt() || ScratchTerrainPausedPlan();
-  if (ScratchTerrainPausedPlan())
-    TextDisabled("Terrain active · Plan Art paused");
-  else if (PlanningArt() && selection_brush())
-    TextDisabled("Plan Art active · Terrain brush paused");
-  if (had_plan)
-    DrawScratchPlan(PlanUi::kScratch);
-  if (DrawScratchCatalog())
-    return absl::OkStatus();
+  if (PlanningArt() && selection_brush())
+    TextDisabled("Plan Art active · Pick a brush to return to terrain");
   const bool blocked = ScratchTerrainBlocked();
   if (blocked)
     TextWrapped(
@@ -2388,13 +2381,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       gui::AutoRegisterLastItem("button", reg_id);
     };
     if (!ui.show_page_tools) {
-      // Keep the group together at widths where Fit and View alone would
-      // consume the last available space and leave no way into the catalog.
-      const float art = !compact_stacked && !had_plan && TerrainProject()
-                            ? GetStyle().ItemSpacing.x + SmallButtonWidth("Art")
-                            : 0.f;
       SameLineIfFits(SmallButtonWidth("Fit") + GetStyle().ItemSpacing.x +
-                     SmallButtonWidth("View") + art);
+                     SmallButtonWidth("View"));
     }
     zoom_btn("Fit##ScratchZoom", "ZoomFit", OverworldScratchZoomMode::kFit,
              2.0f);

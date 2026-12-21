@@ -56,6 +56,7 @@ class OverworldEditorStateTestPeer {
   static bool ScratchCatalog(OverworldEditor& e) {
     return e.DrawScratchCatalog();
   }
+  static void PlanWindow(OverworldEditor& e) { e.DrawPlanArtWindow(nullptr); }
   static void SeedTerrainHistory(OverworldEditor& e) {
     auto& cell = e.overworld_.GetMapTiles(0)[42][3];
     e.CreateUndoPoint(1, 0, 42, 3, cell);
@@ -1926,8 +1927,14 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
     EXPECT_EQ(canvas_origin.y, picker_origin.y);
     ASSERT_TRUE(readback.CheckSaved(13).ok());
     const auto compare = Peer::PlanControl("Original map");
-    const auto browse = Peer::PlanControl("Art Catalog");
-    ASSERT_TRUE(compare.x != browse.x || compare.y != browse.y);
+    const auto menu = Peer::PlanControl("Plan Art");
+    ASSERT_TRUE(compare.x != menu.x || compare.y != menu.y);
+    for (const auto& [key, widget] :
+         gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
+      if (widget.window_name == "Plan tools") {
+        EXPECT_NE(widget.label, "Art Catalog");
+      }
+    }
     const float compare_x = compare.x;
     const float compare_y = compare.y;
     const float before_top = canvas_top;
@@ -2221,7 +2228,6 @@ TEST(OverworldEditorStateTest, PlanArtPhysicalPageRetainsGardenPaletteAndMap) {
     const auto saved_scale = ImGui::GetStyle().FontScaleMain;
     io.DisplaySize = {1920, 768};
     ImGui::GetStyle().FontScaleMain = 1.15f;
-    history_click("Art Catalog");
     project.art_catalog_file = local_name;
     auto& widgets = gui::WidgetIdRegistry::Instance();
     ImVec2 handle;
@@ -3373,14 +3379,10 @@ TEST(OverworldEditorStateTest, PlanArtExteriorStudyTwoMovesAndRebind) {
   EXPECT_EQ(core::ComputeSourceArtifactSha256(ghost),
             "947c76f811948db9128fc5f116830e7dc5a66bee3d02ee65768ca7cfb7fd3fd4");
   EXPECT_FALSE(fs::exists(saved));
-  // Cancel the Graphics drag outside the map. Open the real Scratch child
-  // and require the same source pixels before accepting a single placement.
+  // Cancel the Graphics drag outside the map. Open the real Plan Art catalog
+  // child and require the same source pixels before accepting a single placement.
   drag({20, 20}, false);
   ASSERT_FALSE(fs::exists(saved));
-  frame(false);
-  click_point = Peer::PlanControl("Art Catalog");
-  frame(false);
-  frame(true);
   frame(false);
   scratch_source = true;
   ASSERT_NO_FATAL_FAILURE(preview());
@@ -3502,32 +3504,32 @@ TEST(OverworldEditorStateTest, PlanArtExteriorStudyTwoMovesAndRebind) {
   EXPECT_EQ(editor.undo_manager().UndoStackSize(), 1u);
   EXPECT_EQ(grid, original);
   control.Check(editor, false);
-  // Use the same disposable host for the Scratch pane. This exercises the
-  // actual header and scrolled child without opening any workspace windows.
+  // Use the same disposable host for the independent Plan Art window. This
+  // exercises the pinned return-to-terrain header and scrolled catalog child
+  // without opening any workspace windows.
   const auto previous_scale = ImGui::GetStyle().FontScaleMain;
   ImGui::GetStyle().FontScaleMain = 1.15f;
   io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
   float body_scroll = 0.f;
-  const auto scratch = [&](float width, ImVec2 mouse, bool down, bool scroll) {
+  const auto plan_window = [&](float width, ImVec2 mouse, bool down,
+                               bool scroll) {
     registry.Clear();
     io.AddMousePosEvent(mouse.x, mouse.y);
     io.AddMouseButtonEvent(0, down);
     ImGui::NewFrame();
     ImGui::SetNextWindowPos({0, 0});
-    ImGui::SetNextWindowSize({width, 360});
+    ImGui::SetNextWindowSize({width, 480});
     ImGui::Begin("Plan tools", nullptr, ImGuiWindowFlags_NoDecoration);
-    const bool showing = Peer::ScratchCatalog(editor);
+    Peer::PlanWindow(editor);
     body_scroll = 0.f;
+    auto& children = ImGui::GetCurrentWindow()->DC.ChildWindows;
+    const bool showing = !children.empty();
     if (showing) {
-      auto& children = ImGui::GetCurrentWindow()->DC.ChildWindows;
-      EXPECT_FALSE(children.empty());
-      if (!children.empty()) {
-        auto* body = children.front();
-        body_scroll = body->Scroll.y;
-        if (scroll) {
-          EXPECT_GT(body->ScrollMax.y, 0.f);
-          ImGui::SetScrollY(body, body->ScrollMax.y);
-        }
+      auto* body = children.front();
+      body_scroll = body->Scroll.y;
+      if (scroll) {
+        EXPECT_GT(body->ScrollMax.y, 0.f);
+        ImGui::SetScrollY(body, body->ScrollMax.y);
       }
     }
     ImGui::End();
@@ -3536,18 +3538,28 @@ TEST(OverworldEditorStateTest, PlanArtExteriorStudyTwoMovesAndRebind) {
   };
   for (float width : {320.f, 900.f}) {
     SCOPED_TRACE(width);
-    click("Art Catalog");
-    ASSERT_TRUE(scratch(width, {0, 0}, false, false));
-    ASSERT_TRUE(scratch(width, {0, 0}, false, true));
-    const auto back = Peer::PlanControl("Back to Scratch");
-    ASSERT_TRUE(scratch(width, back, false, false));
+    ASSERT_TRUE(Peer::Planning(editor));
+    ASSERT_TRUE(plan_window(width, {0, 0}, false, false));
+    ASSERT_TRUE(plan_window(width, {0, 0}, false, true));
+    const auto back = Peer::PlanControl("Return to Terrain");
+    ASSERT_TRUE(plan_window(width, back, false, false));
     EXPECT_GT(body_scroll, 0.f);
-    EXPECT_FLOAT_EQ(Peer::PlanControl("Back to Scratch").y, back.y);
-    ASSERT_TRUE(scratch(width, back, true, false));
-    EXPECT_FALSE(scratch(width, back, false, false));
-    EXPECT_TRUE(Peer::Planning(editor));
+    EXPECT_FLOAT_EQ(Peer::PlanControl("Return to Terrain").y, back.y);
+    ASSERT_TRUE(plan_window(width, back, true, false));
+    EXPECT_FALSE(plan_window(width, back, false, false));
+    EXPECT_FALSE(Peer::Planning(editor));
     EXPECT_FALSE(Peer::PlacementOpen(editor));
     EXPECT_TRUE(readback.CheckSaved(readback.revision()).ok());
+    EXPECT_EQ(editor.GetUndoDescription(), terrain);
+    EXPECT_EQ(grid, original);
+    control.Check(editor, false);
+    // Next frame renders the paused header with "Resume Plan Art".
+    EXPECT_FALSE(plan_window(width, {0, 0}, false, false));
+    const auto resume = Peer::PlanControl("Resume Plan Art");
+    EXPECT_FALSE(plan_window(width, resume, false, false));
+    EXPECT_FALSE(plan_window(width, resume, true, false));
+    ASSERT_TRUE(plan_window(width, resume, false, false));
+    EXPECT_TRUE(Peer::Planning(editor));
     EXPECT_EQ(editor.GetUndoDescription(), "sketch edit");
     EXPECT_EQ(editor.undo_manager().UndoStackSize(), 1u);
     EXPECT_EQ(grid, original);

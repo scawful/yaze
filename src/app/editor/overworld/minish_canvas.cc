@@ -281,7 +281,7 @@ void OverworldEditor::DrawMinishCanvas() {
     if (minish_visual_revision_.empty())
       minish_atlas_look_.reset();
     if (PlanningArt()) {
-      ImGui::TextWrapped("Drawing paused. Open Scratch to recover.");
+      ImGui::TextWrapped("Drawing paused. Open Plan Art to recover.");
       ImGui::PopID();
       return;
     }

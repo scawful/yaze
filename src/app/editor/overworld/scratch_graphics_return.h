@@ -2,18 +2,22 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <utility>
 
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "imgui/imgui_internal.h"
 
 namespace yaze::editor {
 
-// A Scratch catalog visit may create floating windows from the Graphics
-// preset. Only those new windows belong to this trip. Never close a panel.
+// A Plan Art / Scratch catalog visit may create floating windows from the
+// Graphics preset. Only those new windows belong to this trip. Never close a
+// panel.
 class ScratchGraphicsReturn {
  public:
-  ScratchGraphicsReturn(WorkspaceWindowManager& wm, size_t session, bool dirty)
-      : session_(session) {
+  ScratchGraphicsReturn(WorkspaceWindowManager& wm, size_t session, bool dirty,
+                        std::string return_panel_id = "overworld.scratch")
+      : session_(session), return_panel_id_(std::move(return_panel_id)) {
     for (auto& panel : panels_) {
       if (dirty || wm.IsWindowPinned(session, panel.id) ||
           wm.IsProjectViewWindow(session, panel.id) ||
@@ -58,11 +62,11 @@ class ScratchGraphicsReturn {
 
   void FocusScratch(WorkspaceWindowManager& wm) const {
     if (!returned_ || wm.GetActiveSessionId() != session_ ||
-        wm.GetActiveCategory() != "Overworld" ||
-        !wm.IsWindowOpen(session_, "overworld.scratch") ||
+        wm.GetActiveCategory() != "Overworld" || return_panel_id_.empty() ||
+        !wm.IsWindowOpen(session_, return_panel_id_) ||
         !ImGui::GetCurrentContext())
       return;
-    const auto name = wm.GetWorkspaceWindowName(session_, "overworld.scratch");
+    const auto name = wm.GetWorkspaceWindowName(session_, return_panel_id_);
     auto* window = name.empty() ? nullptr : ImGui::FindWindowByName(name.c_str());
     if (!window || ImGui::GetTopMostPopupModal())
       return;
@@ -80,6 +84,7 @@ class ScratchGraphicsReturn {
   };
   Panel panels_[2]{{"graphics.pixel_editor"}, {"graphics.sheet_browser_v2"}};
   size_t session_;
+  std::string return_panel_id_;
   bool returned_ = false;
 };
 

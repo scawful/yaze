@@ -32,8 +32,9 @@
 #include "app/editor/overworld/plan_art_review.h"
 #include "app/editor/overworld/plan_art_store.h"
 #include "app/editor/overworld/plan_art_stroke.h"
-#include "app/editor/overworld/ui/navigation/oosv_panel.h"
 #include "app/editor/overworld/scratch_graphics_return.h"
+#include "app/editor/overworld/ui/navigation/oosv_panel.h"
+#include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/ui_helpers.h"
@@ -408,7 +409,6 @@ struct CatalogSketch {
     return repeat && picked_crop ? &*picked_crop : Selected();
   }
   std::string selected, notice;
-  bool show_catalog = false;
   std::shared_ptr<CatalogTileBrowserState> catalog;
   bool paused_for_terrain = false;
   bool enabled = false, visible = true, repeat = false, move = false;
@@ -980,21 +980,46 @@ bool OverworldEditor::ScratchTerrainPausedPlan() const {
   return catalog_drop_.sketch && catalog_drop_.sketch->paused_for_terrain;
 }
 
+void OverworldEditor::LeavePlanArt(bool paused_for_terrain) {
+  if (PlanningArt() && ImGui::GetCurrentContext() &&
+      ImGui::GetDragDropPayload()) {
+    catalog_drop_.drawing_press =
+        ImGui::GetIO().MouseClickedTime[ImGuiMouseButton_Left];
+  }
+  auto& holder = catalog_drop_.sketch;
+  if (!holder)
+    return;
+  // Keep the same document, history, catalog state and recovery copies.
+  // Leaving Plan Art hands canvas input back to terrain only.
+  if (holder->pending_review)
+    catalog_drop_.Clear();
+  holder->enabled = false;
+  holder->paused_for_terrain = paused_for_terrain;
+  holder->brush.reset();
+  holder->picked_crop.reset();
+  holder->repeat = holder->move = false;
+  holder->hover_frame = -1;
+  holder->hover_ghost.reset();
+  holder->hover_study.clear();
+  holder->hover_browser = nullptr;
+}
+
+void OverworldEditor::OnPlanArtWindowOpened() {
+  if (is_lyra_preview() || PlanningArt())
+    return;
+  DrawScratchPlan(PlanUi::kOpenWindow);
+}
+
+void OverworldEditor::OnPlanArtWindowClosed() {
+  LeavePlanArt(/*paused_for_terrain=*/false);
+}
+
 void OverworldEditor::ActivateScratchTerrain() {
   if (!PlanningArt() || subscreen_workspace_ || ScratchTerrainBlocked())
     return;
-  // A Tile16 pick has no selection brush. Keep the draft, history and
-  // recovery copy in place for both individual tiles and Scratch stamps.
-  auto& sketch = *catalog_drop_.sketch;
-  sketch.enabled = false;
-  sketch.paused_for_terrain = true;
-  sketch.show_catalog = false;
-  sketch.repeat = sketch.move = false;
-  sketch.picked_crop.reset();
-  sketch.hover_frame = -1;
-  sketch.hover_ghost.reset();
-  sketch.hover_study.clear();
-  sketch.hover_browser = nullptr;
+  // Keep the same document, history and recovery copy. A successful
+  // terrain pick changes input ownership only. Never re-arm the brush here.
+  LeavePlanArt(/*paused_for_terrain=*/true);
   SetEditingMode(EditingMode::DRAW_TILE);
 }
 
@@ -1259,17 +1284,6 @@ bool OverworldEditor::DrawScratchCatalog() {
                           rom_ ? rom_->filename() : std::string{},
                           s->surface ? s->surface->Key() : std::string{}})
     return false;
-  if (!s->show_catalog)
-    return false;
-  const char* toggle = "Back to Scratch";
-  const bool switch_view = ImGui::SmallButton(toggle);
-  gui::AutoRegisterLastItem("button", toggle);
-  if (s->show_catalog && ImGui::IsItemHovered())
-    ImGui::SetTooltip("Plan Art stays on until you choose a terrain brush.");
-  if (switch_view)
-    s->show_catalog = !s->show_catalog;
-  if (!s->show_catalog)
-    return false;
   const std::string binding =
       project->art_catalog_file.empty()
           ? std::string()
@@ -1278,6 +1292,8 @@ bool OverworldEditor::DrawScratchCatalog() {
     s->catalog = std::make_shared<CatalogTileBrowserState>();
     s->catalog->project_art_catalog_path = binding;
   }
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextUnformatted("Art Catalog");
   auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
   if (manager && s->catalog->asset_preview) {
     const auto session = dependencies_.session_id;
@@ -1304,13 +1320,14 @@ bool OverworldEditor::DrawScratchCatalog() {
                  editors->GetGraphicsEditor() == graphics &&
                  catalog_drop_.sketch == life.lock() &&
                  catalog_drop_.sketch->catalog == from.lock() &&
-                 catalog_drop_.sketch->show_catalog;
+                 catalog_drop_.sketch->enabled;
         };
         if (!current())
           return;
         auto& windows = manager->window_manager();
         auto visit = std::make_shared<ScratchGraphicsReturn>(
-            windows, session, graphics && graphics->HasPendingGraphicsChanges());
+            windows, session, graphics && graphics->HasPendingGraphicsChanges(),
+            OverworldPanelIds::kPlanArt);
         if (!graphics ||
             !manager->EnsureEditorAssetsLoaded(EditorType::kGraphics).ok()) {
           if (auto source = from.lock())
@@ -1334,7 +1351,7 @@ bool OverworldEditor::DrawScratchCatalog() {
             visit->Release(wm, dirty || graphics->HasPendingGraphicsChanges());
             graphics->mutable_state().back_to_overworld = {};
             // EditorActivator queues layout work on the same FIFO. Select
-            // Scratch after that work, without touching the brush or plan.
+            // Plan Art after that work, without touching the brush or plan.
             manager->QueueDeferredAction([manager, current, visit] {
               if (current())
                 visit->FocusScratch(manager->window_manager());
@@ -1354,25 +1371,31 @@ bool OverworldEditor::DrawScratchCatalog() {
       });
     }
   }
-  // Keep Back to Scratch reachable even while the crop is scrolled.
+  // Keep the Plan Art header reachable even while the crop is scrolled.
   if (ImGui::BeginChild("##PlanningCatalogBody", ImVec2(0, 0))) {
     gui::CatalogArtDragPayload pick{};
     const bool paint =
         !s->surface && s->ready && !s->unsaved_stroke && !s->pending_review;
     DrawPlanningCatalog(*s->catalog, paint ? &pick : nullptr);
-    if (pick.browser_state) {
+    if (pick.browser_state || pick.source_id[0] != '\0') {
+      pick.catalog_path[sizeof(pick.catalog_path) - 1] = '\0';
+      pick.source_id[sizeof(pick.source_id) - 1] = '\0';
       s->brush.reset();
       s->repeat = s->move = false;
       s->picked_crop.reset();
       s->selected.clear();
       s->cache.erase("");
       auto arm = [&]() -> absl::Status {
-        if (pick.width <= 0 || pick.height <= 0 || pick.width > 512 ||
-            pick.height > 512)
-          return absl::InvalidArgumentError("Select a crop that fits one map.");
         CatalogSketch::Item p;
         p.asset_id = pick.source_id;
         p.catalog_path = pick.catalog_path;
+        const bool is_study = p.asset_id.starts_with(kStudyPrefix);
+        const int max_size = is_study ? 256 : 512;
+        if (pick.width <= 0 || pick.height <= 0 || pick.width > max_size ||
+            pick.height > max_size)
+          return absl::InvalidArgumentError("Select a crop that fits one map.");
+        if (is_study && pick.bpp != 32)
+          return absl::InvalidArgumentError("Check the reference study depth.");
         p.src_x = pick.x;
         p.src_y = pick.y;
         p.src_w = pick.width;
@@ -1380,14 +1403,18 @@ bool OverworldEditor::DrawScratchCatalog() {
         p.width = (pick.width + 15) / 16;
         p.height = (pick.height + 15) / 16;
         p.bpp = pick.bpp;
-        auto sprite = s->Resolve(p, false, &pick);
+        auto sprite =
+            s->Resolve(p, /*fresh=*/is_study, is_study ? nullptr : &pick);
         if (!sprite.ok())
           return sprite.status();
         std::error_code ec;
         const auto file = std::filesystem::canonical(p.catalog_path, ec);
         if (ec)
           return absl::NotFoundError("Reopen the catalog to paint.");
-        s->trusted_catalogs[file.string()] = true;
+        if (!is_study)
+          s->trusted_catalogs[file.string()] = true;
+        p.bpp = sprite->depth;
+        p.mask = sprite->mask;
         p.asset_sha256 = sprite->digest;
         s->cache[p.id] = std::move(*sprite);
         s->picked_crop = std::move(p);
@@ -1396,8 +1423,10 @@ bool OverworldEditor::DrawScratchCatalog() {
       };
       auto result = arm();
       s->catalog->status = result.ok() ? "" : std::string(result.message());
-      s->notice = result.ok() ? "Click or drag on the map to sketch."
-                              : s->catalog->status;
+      s->notice = result.ok()
+                      ? "Left-click or drag on the map to stamp. Right-click "
+                        "an overlay to pick. Esc clears."
+                      : s->catalog->status;
     }
   }
   ImGui::EndChild();
@@ -1407,22 +1436,100 @@ bool OverworldEditor::DrawScratchCatalog() {
 std::optional<OverworldEditor::PlanUi> OverworldEditor::DrawArtPlanMenu() {
   const bool toggle = ImGui::MenuItem("Plan Art", nullptr, PlanningArt());
   gui::AutoRegisterLastItem("menuitem", "Plan Art");
-  const bool browse = ImGui::MenuItem("Art Catalog");
-  gui::AutoRegisterLastItem("menuitem", "Art Catalog");
-  if (browse)
-    return PlanUi::kOpenCatalog;
   if (toggle)
     return PlanUi::kToggle;
   return std::nullopt;
 }
 
+void OverworldEditor::DrawPlanArtWindow(bool* p_open) {
+  (void)p_open;
+  gui::AutoWidgetScope plan_art_scope("Overworld/PlanArt");
+  if (is_lyra_preview()) {
+    ImGui::TextDisabled("Read-only preview: Plan Art unavailable.");
+    return;
+  }
+  const auto* project = TerrainProject();
+  if (!project || project->filepath.empty()) {
+    ImGui::TextWrapped("Open or save a project before starting Plan Art.");
+    return;
+  }
+  const auto& style = ImGui::GetStyle();
+  const float right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  if (PlanningArt()) {
+    if (ImGui::Button("Return to Terrain")) {
+      LeavePlanArt(/*paused_for_terrain=*/true);
+    }
+    gui::AutoRegisterLastItem("button", "Return to Terrain");
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Return canvas input to terrain editing. Saved sketches, drafts "
+          "and sketch history are preserved.");
+    }
+    const char* status = "Plan Art active";
+    if (ImGui::GetItemRectMax().x + style.ItemSpacing.x +
+            ImGui::CalcTextSize(status).x <=
+        right) {
+      ImGui::SameLine();
+      ImGui::AlignTextToFramePadding();
+    }
+    ImGui::TextDisabled("%s", status);
+  } else {
+    if (ImGui::Button("Resume Plan Art")) {
+      DrawScratchPlan(PlanUi::kToggle);
+    }
+    gui::AutoRegisterLastItem("button", "Resume Plan Art");
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Resume Plan Art on the canvas with your saved plan, drafts and "
+          "sketch history.");
+    }
+    const char* status = ScratchTerrainPausedPlan()
+                             ? "Terrain active · Plan Art paused"
+                             : "Terrain active";
+    if (ImGui::GetItemRectMax().x + style.ItemSpacing.x +
+            ImGui::CalcTextSize(status).x <=
+        right) {
+      ImGui::SameLine();
+      ImGui::AlignTextToFramePadding();
+    }
+    ImGui::TextDisabled("%s", status);
+  }
+  ImGui::Separator();
+
+  DrawScratchPlan(PlanUi::kWindow);
+  const bool surface_blocked =
+      (canvas_renderer_ && canvas_renderer_->player_overlap_enabled()) ||
+      minish_painting_ ||
+      (subscreen_workspace_ && subscreen_workspace_->PaintingTerrain());
+  if (PlanningArt() && !surface_blocked) {
+    ImGui::Separator();
+    (void)DrawScratchCatalog();
+  }
+}
+
 void OverworldEditor::DrawScratchPlan(PlanUi ui) {
-  const bool requested = ui != PlanUi::kScratch;
+  if (ui == PlanUi::kToggle && PlanningArt()) {
+    if (ScratchTerrainBlocked()) {
+      if (dependencies_.toast_manager)
+        dependencies_.toast_manager->Show(
+            "Finish or cancel the gesture or review first.", ToastType::kWarning);
+      return;
+    }
+    LeavePlanArt(/*paused_for_terrain=*/false);
+    if (auto* wm = dependencies_.window_manager) {
+      wm->CloseWindow(wm->GetActiveSessionId(), OverworldPanelIds::kPlanArt);
+    }
+    return;
+  }
+  const bool requested = ui == PlanUi::kToggle || ui == PlanUi::kOpenWindow;
   const auto refuse = [&](const std::string& message) {
-    if (requested && dependencies_.toast_manager)
-      dependencies_.toast_manager->Show(message, ToastType::kWarning);
-    else
+    if (requested) {
+      if (dependencies_.toast_manager)
+        dependencies_.toast_manager->Show(message, ToastType::kWarning);
+    } else {
       ImGui::TextWrapped("%s", message.c_str());
+    }
   };
   if (requested) {
     const auto* project = TerrainProject();
@@ -1431,10 +1538,6 @@ void OverworldEditor::DrawScratchPlan(PlanUi ui) {
       return;
     }
   }
-  // The browser owns Scratch until Back. Never stack two toolbars above it.
-  const auto& active = catalog_drop_.sketch;
-  const bool browsing = active && active->enabled && active->show_catalog &&
-                        active->ready && !active->unsaved_stroke;
   if (MinishActive() || subscreen_workspace_) {
     plan_art::SurfacePlane plane{};
     const auto status =
@@ -1444,30 +1547,28 @@ void OverworldEditor::DrawScratchPlan(PlanUi ui) {
       if (!requested && PlanningArt() && ImGui::Button("Leave Plan Art"))
         ResetSurfaceSketch();
       if (requested || PlanningArt())
-        refuse(status.ok() ? "Finish terrain painting first." : status.ToString());
+        refuse(status.ok() ? "Finish terrain painting first."
+                           : status.ToString());
       return;
     }
-    if (!requested && browsing && active->surface == plane.target)
-      return;
     DrawArtPlanTools(&plane.target, ui);
     return;
   }
   if (canvas_renderer_ && canvas_renderer_->player_overlap_enabled()) {
-    if (requested)
-      refuse("Leave Player Overlap first.");
+    refuse("Leave Player Overlap first.");
     return;
   }
-  if (requested || !browsing || active->surface)
-    DrawArtPlanTools(nullptr, ui);
+  DrawArtPlanTools(nullptr, ui);
 }
 
 void OverworldEditor::DrawArtPlanTools(const plan_art::Surface* target,
                                        PlanUi ui) {
-  const bool controls = ui == PlanUi::kScratch;
+  const bool controls = ui == PlanUi::kWindow;
   auto& holder = catalog_drop_.sketch;
   // Record before resolving the new holder. Switching off Plan Art during
   // this drag must not offer the underlying map as a new destination.
-  if (PlanningArt() && ImGui::GetDragDropPayload())
+  if (PlanningArt() && ImGui::GetCurrentContext() &&
+      ImGui::GetDragDropPayload())
     catalog_drop_.drawing_press =
         ImGui::GetIO().MouseClickedTime[ImGuiMouseButton_Left];
   auto* project = TerrainProject();
@@ -1544,25 +1645,25 @@ void OverworldEditor::DrawArtPlanTools(const plan_art::Surface* target,
       holder->move = holder->repeat = false;
       holder->picked_crop.reset();
     } else {
-      holder->enabled = holder->show_catalog = false;
-      holder->paused_for_terrain = true;
+      LeavePlanArt(/*paused_for_terrain=*/true);
     }
     return;
   }
   bool on = PlanningArt();
   const bool changed = ui == PlanUi::kToggle;
-  const bool browse = ui == PlanUi::kOpenCatalog;
-  if (changed && on && ScratchTerrainBlocked()) {
-    if (dependencies_.toast_manager)
-      dependencies_.toast_manager->Show(
-          "Finish or cancel the gesture or review first.", ToastType::kWarning);
-    return;
-  }
+  const bool open_window = ui == PlanUi::kOpenWindow;
   if (changed)
     on = !on;
-  if (browse)
+  if (open_window)
     on = true;
-  if (changed || (browse && !PlanningArt())) {
+  if (changed && !on) {
+    LeavePlanArt(/*paused_for_terrain=*/false);
+    if (auto* wm = dependencies_.window_manager) {
+      wm->CloseWindow(wm->GetActiveSessionId(), OverworldPanelIds::kPlanArt);
+    }
+    return;
+  }
+  if ((changed || open_window) && on && !PlanningArt()) {
     if (!holder) {
       holder = std::make_shared<CatalogSketch>();
       holder->project_identity = project;
@@ -1574,93 +1675,93 @@ void OverworldEditor::DrawArtPlanTools(const plan_art::Surface* target,
     }
     holder->source_review.reset();
     holder->source_problem.clear();
-    if (on) {
-      if (holder->pending_review) {
-        catalog_drop_.Clear();
-      }
-      holder->trusted_catalogs.clear();
-      holder->catalog_generation = 0;
-      holder->trusted_studies.clear();
-      for (const auto& shelf : LocalPainterCatalogs()) {
-        std::error_code ec;
-        const auto path = std::filesystem::canonical(shelf.path, ec);
-        if (!ec)
-          holder->trusted_catalogs[path.string()] = true;
-        const auto ref = shelf.path.parent_path() / "Garden-study.json";
-        const auto study = std::filesystem::canonical(ref, ec);
-        if (!ec && study.parent_path() == path.parent_path())
-          holder->trusted_studies[study.string()] = true;
-      }
-      if (!project->art_catalog_file.empty()) {
-        std::error_code ec;
-        const auto configured = std::filesystem::canonical(
-            project->GetAbsolutePath(project->art_catalog_file), ec);
-        if (!ec) {
-          holder->trusted_catalogs[configured.string()] = true;
-          if (configured.filename() == "01.catalog.json") {
-            const auto ref = configured.parent_path() / "Garden-study.json";
-            if (std::filesystem::is_regular_file(ref, ec) && !ec &&
-                !std::filesystem::is_symlink(ref, ec) && !ec)
-              holder->trusted_studies[ref.string()] = true;
-          }
+    if (holder->pending_review) {
+      catalog_drop_.Clear();
+    }
+    holder->trusted_catalogs.clear();
+    holder->catalog_generation = 0;
+    holder->trusted_studies.clear();
+    for (const auto& shelf : LocalPainterCatalogs()) {
+      std::error_code ec;
+      const auto path = std::filesystem::canonical(shelf.path, ec);
+      if (!ec)
+        holder->trusted_catalogs[path.string()] = true;
+      const auto ref = shelf.path.parent_path() / "Garden-study.json";
+      const auto study = std::filesystem::canonical(ref, ec);
+      if (!ec && study.parent_path() == path.parent_path())
+        holder->trusted_studies[study.string()] = true;
+    }
+    if (!project->art_catalog_file.empty()) {
+      std::error_code ec;
+      const auto configured = std::filesystem::canonical(
+          project->GetAbsolutePath(project->art_catalog_file), ec);
+      if (!ec) {
+        holder->trusted_catalogs[configured.string()] = true;
+        if (configured.filename() == "01.catalog.json") {
+          const auto ref = configured.parent_path() / "Garden-study.json";
+          if (std::filesystem::is_regular_file(ref, ec) && !ec &&
+              !std::filesystem::is_symlink(ref, ec) && !ec)
+            holder->trusted_studies[ref.string()] = true;
         }
       }
-      const bool had_history =
-          !holder->history.empty() || !holder->redo.empty();
-      auto loaded = holder->ReadSavedPlan(/*resume=*/true);
-      holder->changed_on_open = target && !loaded.ok() &&
-                                loaded.code() == absl::StatusCode::kAborted;
-      holder->ready = loaded.ok();
-      holder->notice = loaded.ok() ? "Drag a crop from Art Catalog onto the "
-                                     "map. Sketches save separately."
-                                   : std::string(loaded.message());
-      if (loaded.ok()) {
-        holder->cache.clear();
-        if (holder->unsaved_stroke)
-          holder->notice = "Local copy kept.";
-        else if (had_history)
-          holder->notice = holder->history.empty() && holder->redo.empty()
-                               ? "Plan reloaded. Sketch history cleared."
-                               : "Plan resumed. Sketch history kept.";
-        holder->selected.clear();
-      }
-      holder->visible = true;
     }
+    const bool had_history = !holder->history.empty() || !holder->redo.empty();
+    auto loaded = holder->ReadSavedPlan(/*resume=*/true);
+    holder->changed_on_open = target && !loaded.ok() &&
+                              loaded.code() == absl::StatusCode::kAborted;
+    holder->ready = loaded.ok();
+    holder->notice = loaded.ok() ? "Right-click to pick. Left-click to stamp. Plans save separately."
+                                 : std::string(loaded.message());
+    if (loaded.ok()) {
+      holder->cache.clear();
+      if (holder->unsaved_stroke)
+        holder->notice = "Local copy kept.";
+      else if (had_history)
+        holder->notice = holder->history.empty() && holder->redo.empty()
+                             ? "Plan reloaded. Sketch history cleared."
+                             : "Plan resumed. Sketch history kept.";
+      holder->selected.clear();
+    }
+    holder->visible = true;
     holder->paused_for_terrain = false;
-    holder->enabled = on;
+    holder->enabled = true;
     holder->brush.reset();
     holder->picked_crop.reset();
     holder->repeat = holder->move = false;
   }
   if (!on) {
     if (controls && catalog_drop_.stroke_copies.contains(draft_key))
-      ImGui::TextWrapped("Open Plan Art to recover an unsaved edit.");
+      ImGui::TextWrapped("Resume Plan Art to recover an unsaved edit.");
     return;
   }
   auto& s = *holder;
+  if (changed) {
+    auto* wm = dependencies_.window_manager;
+    if (!wm || !wm->OpenWindow(wm->GetActiveSessionId(),
+                               OverworldPanelIds::kPlanArt)) {
+      LeavePlanArt(/*paused_for_terrain=*/true);
+      if (dependencies_.toast_manager)
+        dependencies_.toast_manager->Show(
+            "Plan Art could not open. Terrain editing is still active.",
+            ToastType::kWarning);
+      return;
+    }
+    wm->MarkWindowRecentlyUsed(OverworldPanelIds::kPlanArt);
+    const auto title = wm->GetWorkspaceWindowName(
+        wm->GetActiveSessionId(), OverworldPanelIds::kPlanArt);
+    if (!title.empty() && ImGui::GetCurrentContext() &&
+        ImGui::FindWindowByName(title.c_str()))
+      ImGui::SetWindowFocus(title.c_str());
+  }
   if (target && s.changed_on_open && !s.unsaved_stroke) {
     if (controls)
       s.DrawSourceRecovery(*target);
     return;
   }
-  if (changed || browse) {
-    s.show_catalog = browse || (on && !target && s.ready && !s.unsaved_stroke &&
-                                s.store.placements().empty());
-    auto* wm = dependencies_.window_manager;
-    if (wm && wm->OpenWindow("overworld.scratch")) {
-      const auto title = wm->GetWorkspaceWindowName(wm->GetActiveSessionId(),
-                                                    "overworld.scratch");
-      if (!title.empty() && ImGui::FindWindowByName(title.c_str()))
-        ImGui::SetWindowFocus(title.c_str());
-    } else if (dependencies_.toast_manager) {
-      dependencies_.toast_manager->Show("Open Scratch to use the art tools.",
-                                        ToastType::kWarning);
-    }
-  }
   // Reconnect only an exact shelf that was opened in the browser. The plan
   // cannot nominate another path. Recheck saved crops as they come into view.
   if (s.ready && !s.unsaved_stroke && !s.brush &&
-      !ImGui::GetDragDropPayload()) {
+      (!ImGui::GetCurrentContext() || !ImGui::GetDragDropPayload())) {
     for (const auto& [path, canonical] :
          CatalogOpensSince(s.catalog_generation)) {
       bool matched = false;
@@ -2099,12 +2200,54 @@ void OverworldEditor::DrawArtPlanCanvas(const gui::CanvasRuntime& canvas,
         canvas.canvas_p0.x + canvas.scrolling.x + at.x * canvas.scale,
         canvas.canvas_p0.y + canvas.scrolling.y + at.y * canvas.scale);
   };
+  const auto find_overlay_at =
+      [&](const OverworldContextTarget& at) -> const CatalogSketch::Item* {
+    const int px = static_cast<int>(at.world_position.x) % 512;
+    const int py = static_cast<int>(at.world_position.y) % 512;
+    const int x = px / 16, y = py / 16;
+    const CatalogSketch::Item* fallback = nullptr;
+    const auto& layers = s.store.placements();
+    for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
+      const auto& p = *it;
+      if (at.map_id != p.map_id || x < p.x || x >= p.x + p.width || y < p.y ||
+          y >= p.y + p.height ||
+          (!p.mask.empty() && !p.mask[(y - p.y) * p.width + x - p.x]))
+        continue;
+      // Keep the old cell target in empty space. When two stamps overlap,
+      // prefer visible ink. Missing sources retain their recovery target.
+      if (!fallback)
+        fallback = &p;
+      const auto& sprite = s.Preview(p);
+      if (sprite.runs.empty() ||
+          sprite.CoversPixel(px - 16 * p.x, py - 16 * p.y)) {
+        return &p;
+      }
+    }
+    return fallback;
+  };
   if (s.brush && ImGui::GetFrameCount() > s.brush_frame + 1)
     s.brush.reset();
   if (canvas.hovered && !s.brush && s.repeat &&
       ImGui::IsKeyPressed(ImGuiKey_Escape)) {
     s.repeat = false;
     s.picked_crop.reset();
+  }
+  if (s.ready && canvas.hovered && target && !s.brush &&
+      !ImGui::GetDragDropPayload() &&
+      ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+    if (const auto* hit = find_overlay_at(*target)) {
+      s.picked_crop.reset();
+      s.cache.erase("");
+      s.selected = hit->id;
+      s.move = false;
+      const bool resolved = !s.Preview(*hit).runs.empty();
+      s.repeat = resolved;
+      s.notice =
+          resolved
+              ? "Picked overlay as brush. Left-click or drag to stamp."
+              : "Preview unavailable. Restore the matching source before "
+                "drawing.";
+    }
   }
   if (s.ready && canvas.hovered && target && !ImGui::GetDragDropPayload() &&
       ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
@@ -2129,28 +2272,8 @@ void OverworldEditor::DrawArtPlanCanvas(const gui::CanvasRuntime& canvas,
       if (!status.ok())
         s.notice = std::string(status.message());
     } else {
-      const int px = static_cast<int>(target->world_position.x) % 512;
-      const int py = static_cast<int>(target->world_position.y) % 512;
-      const int x = px / 16, y = py / 16;
-      s.selected.clear();
-      const auto& layers = s.store.placements();
-      for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
-        const auto& p = *it;
-        if (target->map_id != p.map_id || x < p.x || x >= p.x + p.width ||
-            y < p.y || y >= p.y + p.height ||
-            (!p.mask.empty() && !p.mask[(y - p.y) * p.width + x - p.x]))
-          continue;
-        // Keep the old cell target in empty space. When two stamps overlap,
-        // prefer visible ink. Missing sources retain their recovery target.
-        if (s.selected.empty())
-          s.selected = p.id;
-        const auto& sprite = s.Preview(p);
-        if (sprite.runs.empty() ||
-            sprite.CoversPixel(px - 16 * p.x, py - 16 * p.y)) {
-          s.selected = p.id;
-          break;
-        }
-      }
+      const auto* hit = find_overlay_at(*target);
+      s.selected = hit ? hit->id : "";
     }
   }
   if (s.brush && s.brush_pane == pane) {
@@ -2227,24 +2350,27 @@ void OverworldEditor::DrawArtPlanCanvas(const gui::CanvasRuntime& canvas,
       draw->AddRect(a, b, IM_COL32(255, 214, 60, 255));
   }
   if (s.brush && s.brush_pane == pane) {
-    auto cached = s.cache.find(s.selected);
-    if (const auto* seed = s.PaintSource(); seed && cached != s.cache.end()) {
-      const auto origin = layout.MapOrigin(s.brush->page());
-      const auto& grid = overworld_.GetMapTiles(s.brush->page() / 64);
-      for (auto [x, y] : s.brush->stamps()) {
-        if (CatalogSketch::RepeatsAnchor(*seed, s.brush->page(), x, y, grid))
-          continue;
-        const ImVec2 at(lo.x + canvas.scrolling.x + (origin.x + 16 * x) * z,
-                        lo.y + canvas.scrolling.y + (origin.y + 16 * y) * z);
-        for (const auto& run : cached->second.runs)
-          draw->AddRectFilled(
-              ImVec2(at.x + run.x * z, at.y + run.y * z),
-              ImVec2(at.x + run.end * z, at.y + (run.y + 1) * z), run.color);
+    if (const auto* seed = s.PaintSource()) {
+      if (auto cached = s.cache.find(seed->id); cached != s.cache.end()) {
+        const auto origin = layout.MapOrigin(s.brush->page());
+        const auto& grid = overworld_.GetMapTiles(s.brush->page() / 64);
+        for (auto [x, y] : s.brush->stamps()) {
+          if (CatalogSketch::RepeatsAnchor(*seed, s.brush->page(), x, y, grid))
+            continue;
+          const ImVec2 at(lo.x + canvas.scrolling.x + (origin.x + 16 * x) * z,
+                          lo.y + canvas.scrolling.y + (origin.y + 16 * y) * z);
+          for (const auto& run : cached->second.runs)
+            draw->AddRectFilled(
+                ImVec2(at.x + run.x * z, at.y + run.y * z),
+                ImVec2(at.x + run.end * z, at.y + (run.y + 1) * z), run.color);
+        }
       }
     }
   } else if (!s.brush && canvas.hovered && target && (s.move || s.repeat) &&
              s.PaintSource() && !ImGui::GetDragDropPayload()) {
     const auto& p = *s.PaintSource();
+    if (!p.id.empty() && s.cache.find(p.id) == s.cache.end())
+      (void)s.Preview(p);
     const auto it = s.cache.find(p.id);
     if (it != s.cache.end()) {
       const auto block = layout.BlockOrigin(target->world);

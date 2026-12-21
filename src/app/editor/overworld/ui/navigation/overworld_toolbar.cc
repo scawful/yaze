@@ -410,6 +410,7 @@ void OverworldToolbar::DrawWindowsMenuItems(
        nullptr);
   item(ICON_MD_AUTO_FIX_HIGH " Scratch", OverworldPanelIds::kScratchSpace,
        nullptr);
+  item(ICON_MD_BRUSH " Plan Art", OverworldPanelIds::kPlanArt, nullptr);
   item(ICON_MD_WIDGETS " Shape Presets", OverworldPanelIds::kShapePresets,
        nullptr);
   item(ICON_MD_ANALYTICS " Usage Statistics", OverworldPanelIds::kUsageStats,

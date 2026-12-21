@@ -238,6 +238,33 @@ TEST_F(WorkspaceWindowPopOutTest, CatalogReturnRestoresScratchTab) {
   ImGui::EndFrame();
 }
 
+TEST_F(WorkspaceWindowPopOutTest, CatalogReturnRestoresPlanArtTab) {
+  const auto core = WindowPresentationPolicy::CoreWorkspace();
+  const auto optional = WindowPresentationPolicy::OptionalPopOut();
+  AddPanel("overworld.scratch", "Scratch", "Overworld", core);
+  AddPanel("overworld.plan_art", "Plan Art", "Overworld", optional);
+  constexpr ImGuiID dock = 0x5510;
+  RunFrame(dock,
+           {"Scratch##overworld.scratch", "Plan Art##overworld.plan_art"});
+  RunFrame(dock);
+  auto* scratch = ImGui::FindWindowByName("Scratch##overworld.scratch");
+  ASSERT_NE(scratch, nullptr);
+  auto* plan_art = ImGui::FindWindowByName("Plan Art##overworld.plan_art");
+  ASSERT_NE(plan_art, nullptr);
+  ASSERT_NE(plan_art->DockNode, nullptr);
+  ASSERT_EQ(plan_art->DockNode, scratch->DockNode);
+  ScratchGraphicsReturn visit(*manager_, 0, false, "overworld.plan_art");
+  manager_->OnEditorSwitch("Overworld", "Graphics");
+  visit.AfterLayout(*manager_);
+  manager_->OnEditorSwitch("Graphics", "Overworld");
+  visit.Release(*manager_, false);
+  ImGui::NewFrame();
+  ImGui::FocusWindow(scratch);
+  visit.FocusScratch(*manager_);
+  EXPECT_EQ(GImGui->NavWindow, plan_art);
+  ImGui::EndFrame();
+}
+
 TEST_F(WorkspaceWindowPopOutTest, CatalogReturnHonorsNewPin) {
   const auto policy = WindowPresentationPolicy::OptionalPopOut();
   AddPanel("graphics.pixel_editor", "Pixel", "Graphics", policy);

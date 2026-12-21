@@ -34,6 +34,7 @@ struct OverworldPanelIds {
   static constexpr const char* kUsageStats = "overworld.usage_stats";
   static constexpr const char* kItemList = "overworld.item_list";
   static constexpr const char* kScratchSpace = "overworld.scratch";
+  static constexpr const char* kPlanArt = "overworld.plan_art";
   static constexpr const char* kShapePresets = "overworld.shape_presets";
   static constexpr const char* kFlightPaths = "overworld.flight_paths";
   static constexpr const char* kMapProperties = "overworld.properties";
