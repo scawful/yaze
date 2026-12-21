@@ -145,12 +145,6 @@ class OverworldToolbar {
   /// "Label (Shortcut)" when the shortcut is bound, else "Label".
   std::string WithHint(const char* text, const char* shortcut_name) const;
 
-  void DrawViewControls(bool in_menu);
-  void DrawEntityVisibilityControls(bool in_menu);
-  void DrawLayoutMenuItems(OverworldCanvasLayoutMode layout_mode);
-  void DrawEntityModeMenuItems(int current_map, bool project_terrain,
-                               EntityEditMode& entity_edit_mode);
-  void DrawWindowsMenuItems(WorkspaceWindowManager* window_manager, Rom* rom);
   void DrawZoomReadoutButton();
   void DrawUnifiedWorldVisibility(bool in_menu);
 };

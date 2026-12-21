@@ -25,6 +25,8 @@ Rules enforced under src/app/editor/:
   5. hardcoded-item-width:
      SetNextItemWidth(<num >= 80>) with raw pixel literals >= 80 not wrapped in
      ScaledPx / ScaledSize / GetFontSize() * ... (honors // yaze-lint: allow-width).
+  6. generic-overflow-button:
+     Keep drawing actions direct and use the existing editor menus for options.
 
 Usage:
   python3 scripts/agents/ui-ux-lint.py --staged [--json]
@@ -50,6 +52,7 @@ RULE_COLOR_LITERAL = "hardcoded-color-literal"
 RULE_HOVER_TOOLTIP = "unguarded-hover-tooltip"
 RULE_UNWIRED_EMBEDDED = "unwired-embedded-tool"
 RULE_ITEM_WIDTH = "hardcoded-item-width"
+RULE_OVERFLOW = "generic-overflow-button"
 
 ALL_RULES = (
     RULE_CLIPPED_ICON,
@@ -57,6 +60,7 @@ ALL_RULES = (
     RULE_HOVER_TOOLTIP,
     RULE_UNWIRED_EMBEDDED,
     RULE_ITEM_WIDTH,
+    RULE_OVERFLOW,
 )
 
 EDITOR_PREFIX = "src/app/editor/"
@@ -556,6 +560,30 @@ def eval_const_numeric(expr: str) -> float | None:
         if op == "-":
             return lhs - rhs
     return None
+
+
+def check_overflow_buttons(
+    path: str, masks: SourceMasks, target_lines: set[int] | None
+) -> list[Violation]:
+    # Detect aliases too, e.g. const char* actions = ICON_MD_MORE_HORIZ.
+    # Keep dialogs ("Open..."), progress text and clipped labels legal.
+    icon = re.compile(r"\bICON_(?:MD_MORE_(?:HORIZ|VERT)|FA_ELLIPSIS(?:_H|_V|_VERTICAL)?)\b")
+    button = re.compile(r'\b(?:\w*Button|BeginMenu|MenuItem)\s*\(\s*(?:tr\(\s*)?"'
+                        r'\s*(?:\.{3}|…|⋯|⋮|More|Customize)\s*(?:##[^"]*)?"')
+    lines = {line_at(masks.code_only, m.start()) for m in icon.finditer(masks.code_only)}
+    for m in button.finditer(masks.code_with_strings):
+        if masks.code_only[m.start()].isspace():
+            continue
+        lines.add(line_at(masks.code_only, m.end() - 1))
+    if target_lines is not None:
+        lines &= target_lines
+    return [
+        Violation(rule=RULE_OVERFLOW, path=path, line=line,
+                  message="Generic overflow button hides editor actions.",
+                  remediation="Expose the action or use its existing editor menu.",
+                  snippet=snippet_at(masks, line))
+        for line in sorted(lines)
+    ]
 
 
 def check_clipped_icon_buttons(
@@ -1355,7 +1383,7 @@ def lint_targets(
     targets: dict[str, tuple[str, set[int] | None]],
     staged_overrides: dict[str, str] | None = None,
 ) -> list[Violation]:
-    """Run all 4 rules over `targets` (`rel_path -> (text, target_lines)`)."""
+    """Run editor checks over the selected files and lines."""
     if not targets:
         return []
 
@@ -1398,6 +1426,7 @@ def lint_targets(
         ):
             continue
         masks = build_source_masks(raw_text)
+        violations.extend(check_overflow_buttons(rel_path, masks, target_lines))
         violations.extend(check_clipped_icon_buttons(rel_path, masks, target_lines))
         violations.extend(check_color_literals(rel_path, masks, target_lines))
         violations.extend(check_hover_tooltips(rel_path, masks, target_lines))

@@ -59,52 +59,51 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     editor_->blockset_selector_->AttachCanvas(&editor_->blockset_canvas_);
     editor_->blockset_canvas_.SetContextMenuOpenCallback(
         [](const ImVec2&) { return false; });
-    editor_->blockset_selector_->SetHoverDetailProvider(
-        [this](int tile_id) -> std::string {
-          if (editor_->MinishActive())
-            return editor_->bg_active_ ? "BG layout brush" : "Minish terrain brush";
-          if (tile_id < 0 ||
-              tile_id >= static_cast<int>(tile16_usage_counts_.size())) {
-            return {};
+    editor_->blockset_selector_->SetHoverDetailProvider([this](int tile_id)
+                                                            -> std::string {
+      if (editor_->MinishActive())
+        return editor_->bg_active_ ? "BG layout brush" : "Minish terrain brush";
+      if (tile_id < 0 ||
+          tile_id >= static_cast<int>(tile16_usage_counts_.size())) {
+        return {};
+      }
+      std::string detail =
+          absl::StrFormat("Placed %d times (%s)", tile16_usage_counts_[tile_id],
+                          Tile16ScopeLabel());
+      if (const auto* catalog = editor_->tile16_catalog()) {
+        if (const auto* entry = catalog->Find(static_cast<uint16_t>(tile_id))) {
+          if (!entry->yaze_label.empty()) {
+            detail += " | " + entry->yaze_label;
           }
-          std::string detail = absl::StrFormat("Placed %d times (%s)",
-                                               tile16_usage_counts_[tile_id],
-                                               Tile16ScopeLabel());
-          if (const auto* catalog = editor_->tile16_catalog()) {
-            if (const auto* entry =
-                    catalog->Find(static_cast<uint16_t>(tile_id))) {
-              if (!entry->yaze_label.empty()) {
-                detail += " | " + entry->yaze_label;
-              }
-              if (!entry->category.empty()) {
-                detail += " [" + entry->category + "]";
-              }
-            }
+          if (!entry->category.empty()) {
+            detail += " [" + entry->category + "]";
           }
-          const auto& defs =
-              editor_->overworld_.tiles16_for_world(editor_->current_world_);
-          if (tile_id < static_cast<int>(defs.size())) {
-            const auto types = editor_->overworld_.all_tiles_types();
-            bool has_64 = false;
-            bool has_65 = false;
-            const std::array<gfx::TileInfo, 4> quads = {
-                defs[tile_id].tile0_, defs[tile_id].tile1_,
-                defs[tile_id].tile2_, defs[tile_id].tile3_};
-            for (const auto& info : quads) {
-              if (info.id_ < types.size()) {
-                if (types[info.id_] == 0x64)
-                  has_64 = true;
-                if (types[info.id_] == 0x65)
-                  has_65 = true;
-              }
-            }
-            if (has_64)
-              detail += " | HAZARD:$64 Portal";
-            if (has_65)
-              detail += " | HAZARD:$65 Minish";
+        }
+      }
+      const auto& defs =
+          editor_->overworld_.tiles16_for_world(editor_->current_world_);
+      if (tile_id < static_cast<int>(defs.size())) {
+        const auto types = editor_->overworld_.all_tiles_types();
+        bool has_64 = false;
+        bool has_65 = false;
+        const std::array<gfx::TileInfo, 4> quads = {
+            defs[tile_id].tile0_, defs[tile_id].tile1_, defs[tile_id].tile2_,
+            defs[tile_id].tile3_};
+        for (const auto& info : quads) {
+          if (info.id_ < types.size()) {
+            if (types[info.id_] == 0x64)
+              has_64 = true;
+            if (types[info.id_] == 0x65)
+              has_65 = true;
           }
-          return detail;
-        });
+        }
+        if (has_64)
+          detail += " | HAZARD:$64 Portal";
+        if (has_65)
+          detail += " | HAZARD:$65 Minish";
+      }
+      return detail;
+    });
   }
 
   if (editor_->MinishActive()) {
@@ -191,8 +190,8 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   const float gap = layout.gap < 0 ? ImGui::GetStyle().ItemSpacing.x
                                    : gui::ScaledPx(layout.gap);
   const float edge = ImGui::GetCursorScreenPos().x + selector_available_width;
-  const char* actions = layout.text ? "Actions###Tile16Actions"
-                                    : ICON_MD_MORE_HORIZ "###Tile16Actions";
+  const char* actions =
+      layout.text ? "Edit###Tile16Actions" : ICON_MD_EDIT "###Tile16Actions";
   for (const auto& control : layout.controls) {
     const char* label = control == "lookup" ? "Find / Filter*"
                         : control == "actions"
@@ -225,9 +224,8 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
         ImGui::OpenPopup("Tile16Actions");
       }
       if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(
-            "%s",
-            tr("Tile actions and Inventory. Right-click a tile to copy."));
+        ImGui::SetTooltip("%s", tr("Edit, clone or replace this tile. "
+                                   "Right-click a tile to copy its ID."));
       }
     }
   }

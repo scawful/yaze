@@ -306,7 +306,7 @@ TEST_F(OverworldUiUxTest, OverworldToolbarScalesCleanlyAcrossUiScales) {
           << "scale=" << scale << " base_width=" << base_width;
     }
 
-    // Fixed 680px dock width even at 1.5x must collapse smoothly into Tools
+    // Fixed 680px dock width even at 1.5x must keep the drawing tools visible
     // without wrapping or overflowing horizontally.
     const FrameResult fixed_res =
         RunHostFrame("ToolbarFixedLaptopHost", 680.0f, 120.0f, scale, [&]() {
@@ -319,15 +319,13 @@ TEST_F(OverworldUiUxTest, OverworldToolbarScalesCleanlyAcrossUiScales) {
         << "fixed 680px at scale=" << scale;
   }
 
-  // Verify 1.0x laptop compatibility contract (680px keeps core icon tools
-  // and the trailing overflow menu inline, while secondary controls stay in
-  // ToolsOverflow instead of crowding the main bar).
+  // Every drawing action remains one click away at the normal dock width.
   RunHostFrame("ToolbarLaptopContract", 680.0f, 120.0f, 1.0f, [&]() {
     toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager, &rom_,
                  &editor_->overworld(), nullptr, 0);
   });
   for (const char* tool :
-       {"Select", "Paint", "Fill", "Insert Item", "Annotate", "Tools"}) {
+       {"Select", "Paint", "Fill", "Insert Item", "Annotate"}) {
     const auto info = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
         std::string("OverworldToolbar/button:") + tool);
     ASSERT_TRUE(info.has_value()) << tool;
@@ -344,8 +342,7 @@ TEST_F(OverworldUiUxTest, OverworldToolbarScalesCleanlyAcrossUiScales) {
         << secondary;
   }
 
-  // Wide docks keep the bar calm: Zoom reset and overflow stay inline while
-  // Stride-Repeat and secondary menus live inside ToolsOverflow.
+  // Spare room goes to the zoom readout.
   RunHostFrame("ToolbarWideContract", 980.0f, 120.0f, 1.0f, [&]() {
     toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager, &rom_,
                  &editor_->overworld(), nullptr, 0);
@@ -353,9 +350,9 @@ TEST_F(OverworldUiUxTest, OverworldToolbarScalesCleanlyAcrossUiScales) {
   EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
                   .GetWidgetInfo("OverworldToolbar/button:ZoomReset")
                   .has_value());
-  EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
-                  .GetWidgetInfo("OverworldToolbar/button:Tools")
-                  .has_value());
+  EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
+                   .GetWidgetInfo("OverworldToolbar/button:Tools")
+                   .has_value());
   EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
                    .GetWidgetInfo("OverworldToolbar/toggle:StrideRepeat")
                    .has_value());
@@ -653,15 +650,14 @@ TEST_F(OverworldUiUxTest,
     }
   }
 
-  // Even on a wide dock, entity visibility/filter controls stay tucked inside
-  // ToolsOverflow rather than cluttering the main toolbar row.
+  // The Overworld menu owns entity visibility and filters.
   RunHostFrame("EntityVisToolbarWideHost", 1280.0f, 120.0f, 1.0f, [&]() {
     toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager, &rom_,
                  &editor_->overworld(), nullptr, 0);
   });
-  EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
-                  .GetWidgetInfo("OverworldToolbar/button:Tools")
-                  .has_value());
+  EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
+                   .GetWidgetInfo("OverworldToolbar/button:Tools")
+                   .has_value());
   EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
                    .GetWidgetInfo("OverworldToolbar/toggle:EntitiesVisibility")
                    .has_value());

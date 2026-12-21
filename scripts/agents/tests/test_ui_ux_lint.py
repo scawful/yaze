@@ -72,6 +72,20 @@ def _run_cli(args: list[str], cwd: Path | None = None) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
+class TestOverflow(unittest.TestCase):
+    def test_control_labels_and_icon_aliases(self):
+        masks = lint.build_source_masks(
+            'const char* action = ICON_MD_MORE_HORIZ "##menu";\n'
+            'ImGui::Button(\n  "...##tools");\n'
+            'gui::ToolButton("…");\nImGui::Button("Customize");\n'
+            'ImGui::BeginMenu("More");\nImGui::MenuItem("Open...");\n'
+            'ImGui::TextDisabled("Loading…");\n// ICON_MD_MORE_VERT\n'
+            'ImGui::Button("Edit###tile");\n')
+        findings = lint.check_overflow_buttons("toolbar.cc", masks, None)
+        self.assertEqual([v.line for v in findings], [1, 3, 4, 5, 6])
+        self.assertEqual(lint.check_overflow_buttons("toolbar.cc", masks, {7}), [])
+
+
 class TestRule1ClippedIconButtons(unittest.TestCase):
     def test_flags_single_icon_variants(self):
         code = "\n".join(

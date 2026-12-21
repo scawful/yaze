@@ -24,24 +24,6 @@ namespace yaze::editor {
 
 namespace {
 
-struct EntityModeButton {
-  EntityEditMode mode;
-  const char* label;
-  const char* tooltip;
-};
-
-constexpr EntityModeButton kEntityModeButtons[] = {
-    {EntityEditMode::ENTRANCES, "Entrances",
-     "Entrances (3)\nOnly entrances respond to hover and drag"},
-    {EntityEditMode::EXITS, "Exits",
-     "Exits (4)\nOnly exits respond to hover and drag"},
-    {EntityEditMode::ITEMS, "Items",
-     "Items (5)\nOnly items respond to hover and drag.\n"
-     "Arrows nudge the selected item (Shift = 16px), Cmd/Ctrl+D duplicates"},
-    {EntityEditMode::SPRITES, "Sprites",
-     "Sprites (6)\nOnly sprites respond to hover and drag"},
-};
-
 bool ToolButton(const char* label, const char* tooltip, bool active,
                 const char* automation_id = nullptr) {
   const bool clicked = gui::ToggleButton(label, active);
@@ -55,16 +37,6 @@ bool ToolButton(const char* label, const char* tooltip, bool active,
   }
   return clicked;
 }
-
-constexpr const char* kUnifiedLayoutTip =
-    "Show the worlds chosen below on one canvas. Two worlds sit side by side. "
-    "All three keep Light World, Dark World below it, and Special World to "
-    "the right.";
-
-constexpr const char* kSplitLayoutTip =
-    "Show two resizable side-by-side overworld panes (OW | SW) with "
-    "independent pan and zoom.\nIncludes quick LW | SW and DW | SW presets "
-    "and optional zoom linking.";
 
 constexpr const char* kUnifiedWorldLabels[] = {"LW", "DW", "SW"};
 constexpr const char* kUnifiedWorldTips[] = {
@@ -275,566 +247,9 @@ void OverworldToolbar::DrawZoomReadoutButton() {
   }
 }
 
-void OverworldToolbar::DrawLayoutMenuItems(
-    OverworldCanvasLayoutMode layout_mode) {
-  if (!on_set_layout_mode) {
-    return;
-  }
-  const bool single_layout =
-      layout_mode == OverworldCanvasLayoutMode::kSingleWorld;
-  const bool unified_layout =
-      layout_mode == OverworldCanvasLayoutMode::kUnified;
-  const bool split_layout =
-      layout_mode == OverworldCanvasLayoutMode::kSplitView;
-  if (ImGui::MenuItem("Single world", nullptr, single_layout)) {
-    on_set_layout_mode(OverworldCanvasLayoutMode::kSingleWorld);
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Show one overworld block at a time (full editing)");
-  }
-  if (ImGui::MenuItem("Unified", nullptr, unified_layout)) {
-    on_set_layout_mode(OverworldCanvasLayoutMode::kUnified);
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", tr(kUnifiedLayoutTip));
-  }
-  if (ImGui::MenuItem("Split View", nullptr, split_layout)) {
-    on_set_layout_mode(OverworldCanvasLayoutMode::kSplitView);
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", tr(kSplitLayoutTip));
-  }
-  if (unified_layout) {
-    DrawUnifiedWorldVisibility(/*in_menu=*/true);
-  }
-  if (split_layout) {
-    if (on_split_preset_lw_sw &&
-        ImGui::MenuItem("Preset: LW | SW", nullptr,
-                        is_split_lw_sw && is_split_lw_sw())) {
-      on_split_preset_lw_sw();
-    }
-    if (on_split_preset_dw_sw &&
-        ImGui::MenuItem("Preset: DW | SW", nullptr,
-                        is_split_dw_sw && is_split_dw_sw())) {
-      on_split_preset_dw_sw();
-    }
-    if (on_toggle_split_link_zoom &&
-        ImGui::MenuItem("Link Zoom", nullptr,
-                        is_split_link_zoom && is_split_link_zoom())) {
-      on_toggle_split_link_zoom();
-    }
-  }
-}
-
-void OverworldToolbar::DrawEntityModeMenuItems(
-    int current_map, bool project_terrain, EntityEditMode& entity_edit_mode) {
-  gui::DisabledScope entity_disabled(project_terrain);
-  const auto choose = [&](EntityEditMode mode) {
-    if (on_set_entity_mode) {
-      on_set_entity_mode(mode);
-    } else {
-      entity_edit_mode = mode;
-    }
-  };
-  if (ImGui::MenuItem("All entities", nullptr,
-                      entity_edit_mode == EntityEditMode::NONE)) {
-    choose(EntityEditMode::NONE);
-  }
-  if (project_terrain &&
-      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip(
-        "%s", DisabledControlReason("Entities", /*project_terrain=*/true,
-                                    /*can_annotate_flag=*/true,
-                                    /*is_tail_map=*/false)
-                  .c_str());
-  }
-  for (const auto& button : kEntityModeButtons) {
-    const bool disabled_for_tail =
-        (current_map >= 0xA0 && current_map < 0xC0) &&
-        button.mode == EntityEditMode::ITEMS;
-    gui::DisabledScope tail_disabled(disabled_for_tail);
-    if (ImGui::MenuItem(button.label, nullptr,
-                        entity_edit_mode == button.mode)) {
-      choose(button.mode);
-    }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      if (disabled_for_tail) {
-        ImGui::SetTooltip("%s",
-                          DisabledControlReason("Items", project_terrain,
-                                                /*can_annotate_flag=*/true,
-                                                /*is_tail_map=*/true)
-                              .c_str());
-      } else {
-        ImGui::SetTooltip("%s", button.tooltip);
-      }
-    }
-  }
-}
-
-void OverworldToolbar::DrawWindowsMenuItems(
-    WorkspaceWindowManager* window_manager, Rom* rom) {
-  const size_t session_id = window_manager->GetActiveSessionId();
-  const auto item = [&](const char* label, const char* panel_id,
-                        const char* shortcut_name) {
-    const std::string keys = shortcuts && shortcut_name
-                                 ? shortcuts->GetDisplayString(shortcut_name)
-                                 : "";
-    if (ImGui::MenuItem(label, keys.empty() ? nullptr : keys.c_str(),
-                        window_manager->IsWindowOpen(panel_id))) {
-      const bool opening = !window_manager->IsWindowOpen(panel_id);
-      window_manager->ToggleWindow(session_id, panel_id);
-      if (opening && panel_id == OverworldPanelIds::kItemList &&
-          on_set_entity_mode) {
-        on_set_entity_mode(EntityEditMode::ITEMS);
-      }
-    }
-  };
-  ImGui::SeparatorText(tr("Map & Entities"));
-  item(ICON_MD_TUNE " Map Properties", OverworldPanelIds::kMapProperties,
-       nullptr);
-  item(ICON_MD_LIST " Item List", OverworldPanelIds::kItemList,
-       "overworld.toggle_item_list");
-  item(ICON_MD_ALT_ROUTE " Flight Paths", OverworldPanelIds::kFlightPaths,
-       nullptr);
-  ImGui::SeparatorText(tr("Tiles & Graphics"));
-  item(ICON_MD_GRID_ON " Tile16", OverworldPanelIds::kTile16Selector, nullptr);
-  item(ICON_MD_EDIT " Tile16 Editor", OverworldPanelIds::kTile16Editor,
-       "overworld.toggle_tile16_editor");
-  item(ICON_MD_INVENTORY_2 " Tile16 Inventory",
-       OverworldPanelIds::kTile16Inventory, nullptr);
-  item(ICON_MD_GRID_VIEW " Tile8", OverworldPanelIds::kTile8Selector, nullptr);
-  item(ICON_MD_IMAGE " Graphics", OverworldPanelIds::kAreaGraphics, nullptr);
-  item(ICON_MD_LAYERS " GFX Groups", OverworldPanelIds::kGfxGroups, nullptr);
-  ImGui::SeparatorText(tr("Workspace & Analysis"));
-  item(ICON_MD_TROUBLESHOOT " Diagnostics", OverworldPanelIds::kDiagnostics,
-       nullptr);
-  item(ICON_MD_AUTO_FIX_HIGH " Scratch", OverworldPanelIds::kScratchSpace,
-       nullptr);
-  item(ICON_MD_BRUSH " Plan Art", OverworldPanelIds::kPlanArt, nullptr);
-  item(ICON_MD_WIDGETS " Shape Presets", OverworldPanelIds::kShapePresets,
-       nullptr);
-  item(ICON_MD_ANALYTICS " Usage Statistics", OverworldPanelIds::kUsageStats,
-       nullptr);
-  const auto rom_version = zelda3::OverworldVersionHelper::GetVersion(*rom);
-  if (rom_version == zelda3::OverworldVersion::kVanilla &&
-      on_upgrade_rom_version) {
-    ImGui::Separator();
-    if (ImGui::MenuItem(ICON_MD_UPGRADE
-                        " Upgrade to ZSCustomOverworld v3...")) {
-      on_upgrade_rom_version(3);
-    }
-  }
-}
-
-void OverworldToolbar::DrawViewControls(bool in_menu) {
-  const auto toggle = [&](const char* icon, const char* label,
-                          const char* shortcut, const std::function<bool()>& on,
-                          const std::function<void()>& flip) {
-    if (!on || !flip) {
-      return;
-    }
-    const std::string tip = WithHint(label, shortcut);
-    if (in_menu) {
-      const std::string keys =
-          shortcuts && shortcut ? shortcuts->GetDisplayString(shortcut) : "";
-      const std::string title =
-          std::string(label).substr(0, std::string(label).find('\n'));
-      const std::string item = absl::StrFormat("%s %s", icon, title);
-      if (ImGui::MenuItem(item.c_str(), keys.empty() ? nullptr : keys.c_str(),
-                          on())) {
-        flip();
-      }
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", tip.c_str());
-      }
-      return;
-    }
-    if (gui::ToolbarIconButton(icon, tip.c_str(), on())) {
-      flip();
-    }
-    ImGui::SameLine(0, gui::ScaledPx(2.0f));
-  };
-  const auto action = [&](const char* icon, const char* label,
-                          const char* shortcut,
-                          const std::function<void()>& run) {
-    if (!run) {
-      return;
-    }
-    if (in_menu) {
-      const std::string keys =
-          shortcuts && shortcut ? shortcuts->GetDisplayString(shortcut) : "";
-      const std::string title =
-          std::string(label).substr(0, std::string(label).find('\n'));
-      const std::string item = absl::StrFormat("%s %s", icon, title);
-      if (ImGui::MenuItem(item.c_str(),
-                          keys.empty() ? nullptr : keys.c_str())) {
-        run();
-      }
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", WithHint(label, shortcut).c_str());
-      }
-      return;
-    }
-    const std::string tip = WithHint(label, shortcut);
-    if (gui::ToolbarIconButton(icon, tip.c_str())) {
-      run();
-    }
-    ImGui::SameLine(0, gui::ScaledPx(2.0f));
-  };
-
-  if (in_menu && on_set_layout_mode) {
-    const OverworldCanvasLayoutMode layout_mode =
-        get_layout_mode ? get_layout_mode()
-                        : OverworldCanvasLayoutMode::kSingleWorld;
-    DrawLayoutMenuItems(layout_mode);
-    ImGui::Separator();
-  }
-
-  toggle(ICON_MD_GRID_4X4, "Grid", "overworld.toggle_grid", is_grid_visible,
-         on_toggle_grid);
-  toggle(ICON_MD_PLACE, "Entities\nShow entrances, exits, items and sprites",
-         "overworld.toggle_entities", are_entities_visible, on_toggle_entities);
-  if (in_menu) {
-    DrawEntityVisibilityControls(/*in_menu=*/true);
-  }
-  toggle(ICON_MD_ALT_ROUTE,
-         "Flight paths\nShow overworld flight trajectories and drag handles",
-         nullptr, is_flight_paths_visible, on_toggle_flight_paths);
-  toggle(ICON_MD_FLIGHT_TAKEOFF,
-         tr("Fly locations\nShow bird and flute destinations"), nullptr,
-         are_fly_locations_visible, on_toggle_fly_locations);
-  if (in_menu) {
-    ImGui::SeparatorText(tr("Event Overlays"));
-  }
-  toggle(ICON_MD_AUTO_FIX_NORMAL,
-         tr("Preview Event Overlays\nDraw per-map Tile16 event changes"),
-         nullptr, is_event_overlay_preview_enabled,
-         on_toggle_event_overlay_preview);
-  toggle(ICON_MD_EDIT,
-         tr("Edit Event Overlay\nPaint or erase Tile16 event changes"), nullptr,
-         is_event_overlay_edit_mode, on_toggle_event_overlay_edit);
-  if (in_menu) {
-    ImGui::SeparatorText(tr("Subscreen Layers"));
-  }
-  toggle(ICON_MD_FLIP_TO_BACK,
-         tr("Background Subscreen\nDraw subscreen layers behind the map"),
-         nullptr, is_bg_subscreen_enabled, on_toggle_bg_subscreen);
-  toggle(ICON_MD_FLIP_TO_FRONT,
-         tr("Foreground Subscreen\nDraw subscreen layers over the map"),
-         nullptr, is_fg_subscreen_enabled, on_toggle_fg_subscreen);
-  if (on_toggle_annotation_notes) {
-    toggle(ICON_MD_COMMENT,
-           "Annotation notes\nShow or hide map review marks and notes", nullptr,
-           are_annotation_notes_visible, on_toggle_annotation_notes);
-  }
-  if (on_toggle_diagnostics_overlay) {
-    toggle(ICON_MD_TROUBLESHOOT,
-           "Diagnostics Overlay\nShow or hide border seam, cliff TileType, "
-           "and GFX markers",
-           nullptr, is_diagnostics_overlay_visible,
-           on_toggle_diagnostics_overlay);
-  }
-  if (in_menu && on_toggle_player_overlap) {
-    const bool enabled =
-        !can_toggle_player_overlap || can_toggle_player_overlap();
-    const bool active =
-        is_player_overlap_enabled && is_player_overlap_enabled();
-    {
-      gui::DisabledScope disabled(!enabled);
-      if (ImGui::MenuItem(ICON_MD_PERSON_SEARCH " Player Overlap", nullptr,
-                          active)) {
-        on_toggle_player_overlap();
-      }
-    }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip(
-          "%s",
-          enabled
-              ? "Inspect Link/Minish terrain coverage and foot collision on "
-                "the canvas"
-              : "Player Overlap is unavailable in Split View, preview mode, "
-                "or while another canvas tool is active.");
-    }
-  }
-  if (in_menu && on_toggle_stride_repeat && is_stride_repeat_mode) {
-    if (ImGui::MenuItem(ICON_MD_REPEAT " Stride-Repeat Brush Drag",
-                        "Shift+drag", is_stride_repeat_mode())) {
-      on_toggle_stride_repeat();
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          "Default is Free 1-tile drag painting.\n"
-          "Enable Stride-Repeat (or hold Shift while dragging a multi-tile "
-          "brush) to lock an axis and stamp at brush width/height intervals.");
-    }
-  }
-  if (in_menu) {
-    ImGui::Separator();
-  }
-  action(ICON_MD_ZOOM_OUT,
-         "Zoom out\nCmd/Ctrl+wheel zooms smoothly through 100% (1:1)",
-         "overworld.zoom_out", on_zoom_out);
-  if (!in_menu && get_zoom) {
-    DrawZoomReadoutButton();
-    ImGui::SameLine(0, gui::ScaledPx(2.0f));
-  }
-  action(ICON_MD_ZOOM_IN,
-         "Zoom in\nCmd/Ctrl+wheel zooms smoothly through 100% (1:1)",
-         "overworld.zoom_in", on_zoom_in);
-  if (in_menu && on_set_zoom) {
-    const float current_zoom = get_zoom ? get_zoom() : kOverworldDefaultZoom;
-    const bool at_100 = std::fabs(current_zoom - kOverworldDefaultZoom) < 1e-3f;
-    const std::string reset_keys =
-        shortcuts ? shortcuts->GetDisplayString("overworld.zoom_reset") : "";
-    if (ImGui::MenuItem(
-            ICON_MD_CENTER_FOCUS_WEAK " Reset to 100% (1:1 true size)",
-            reset_keys.empty() ? nullptr : reset_keys.c_str(), at_100)) {
-      on_set_zoom(kOverworldDefaultZoom);
-    }
-    if (ImGui::BeginMenu(ICON_MD_SEARCH " Zoom Presets")) {
-      gui::ScopedTabularFont tabular_font;
-      for (float stop : kOverworldZoomStops) {
-        const int stop_pct = static_cast<int>(std::lround(stop * 100.0f));
-        const std::string item_label =
-            stop_pct == 100 ? absl::StrFormat("%d%% (1:1)", stop_pct)
-                            : absl::StrFormat("%d%%", stop_pct);
-        const bool selected = std::fabs(current_zoom - stop) < 1e-3f;
-        if (ImGui::MenuItem(item_label.c_str(), nullptr, selected)) {
-          on_set_zoom(stop);
-        }
-      }
-      ImGui::EndMenu();
-    }
-  }
-  action(ICON_MD_FIT_SCREEN, "Zoom to fit world", "overworld.zoom_fit",
-         on_zoom_fit);
-  action(ICON_MD_CENTER_FOCUS_STRONG, "Center on selected map",
-         "overworld.center_map", on_center_map);
-}
-
-void OverworldToolbar::DrawEntityVisibilityControls(bool in_menu) {
-  const bool has_master = static_cast<bool>(on_toggle_entities);
-  const bool has_filters =
-      static_cast<bool>(get_entity_visibility && on_set_entity_visibility);
-  if (!has_master && !has_filters) {
-    return;
-  }
-
-  const bool entities_on = !are_entities_visible || are_entities_visible();
-  const OverworldEntityVisibility vis =
-      has_filters ? get_entity_visibility() : OverworldEntityVisibility::All();
-
-  const auto trigger_show_all = [&]() {
-    if (on_show_all_entities) {
-      on_show_all_entities();
-      return;
-    }
-    if (on_set_entity_visibility) {
-      auto all = OverworldEntityVisibility::All();
-      all.labels = vis.labels;
-      on_set_entity_visibility(all);
-    }
-    if (!entities_on && on_toggle_entities) {
-      on_toggle_entities();
-    }
-  };
-
-  if (in_menu) {
-    if (has_master) {
-      bool master = entities_on;
-      if (ImGui::Checkbox("Show Entities##MasterEntities", &master)) {
-        on_toggle_entities();
-      }
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/checkbox:MasterEntities", "checkbox",
-          ImGui::GetItemID());
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/toggle:EntitiesVisibility", "checkbox",
-          ImGui::GetItemID());
-      if (!entities_on) {
-        ImGui::TextDisabled("Master off (filters preserved)");
-      }
-      ImGui::Separator();
-    }
-    if (!has_filters) {
-      return;
-    }
-    if (ImGui::BeginMenu(ICON_MD_FILTER_LIST " Entity Types")) {
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/button:EntityTypeFilters", "button",
-          ImGui::GetItemID());
-      OverworldEntityVisibility next = vis;
-      bool changed = false;
-      changed |= ImGui::MenuItem(tr("Labels"), nullptr, &next.labels);
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/filter:labels", "checkbox", ImGui::GetItemID());
-      ImGui::Separator();
-      changed |= ImGui::MenuItem(ICON_MD_PEST_CONTROL_RODENT " Sprites",
-                                 nullptr, &next.sprites);
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/filter:sprites", "checkbox", ImGui::GetItemID());
-      changed |= ImGui::MenuItem(ICON_MD_GRASS " Items", nullptr, &next.items);
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/filter:items", "checkbox", ImGui::GetItemID());
-      changed |= ImGui::MenuItem(ICON_MD_DOOR_FRONT " Entrances", nullptr,
-                                 &next.entrances);
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/filter:entrances", "checkbox", ImGui::GetItemID());
-      changed |=
-          ImGui::MenuItem(ICON_MD_CYCLONE " Holes", nullptr, &next.holes);
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/filter:holes", "checkbox", ImGui::GetItemID());
-      changed |=
-          ImGui::MenuItem(ICON_MD_DOOR_BACK " Exits", nullptr, &next.exits);
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/filter:exits", "checkbox", ImGui::GetItemID());
-      changed |= ImGui::MenuItem(ICON_MD_FLIGHT_TAKEOFF " Warps", nullptr,
-                                 &next.warps);
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/filter:warps", "checkbox", ImGui::GetItemID());
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(
-            "Bird/flute fly locations and Special area flight "
-            "points");
-      }
-      if (changed) {
-        on_set_entity_visibility(next);
-      }
-      ImGui::Separator();
-      const bool all_shown = entities_on && vis.AllEnabled();
-      if (ImGui::MenuItem("Show All", nullptr, false, !all_shown)) {
-        trigger_show_all();
-      }
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/button:ShowAllEntities", "button",
-          ImGui::GetItemID());
-      ImGui::EndMenu();
-    } else {
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/button:EntityTypeFilters", "button",
-          ImGui::GetItemID());
-    }
-    return;
-  }
-
-  const float small_gap = gui::ScaledPx(2.0f);
-  if (has_master) {
-    ImGui::SameLine(0, small_gap);
-    const char* eye_label = entities_on ? ICON_MD_VISIBILITY "##EntitiesEye"
-                                        : ICON_MD_VISIBILITY_OFF
-                                "##EntitiesEye";
-    if (gui::ToggleButton(eye_label, entities_on)) {
-      on_toggle_entities();
-    }
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "OverworldToolbar/toggle:EntitiesVisibility", "button",
-        ImGui::GetItemID());
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      std::string tip;
-      if (!entities_on) {
-        tip = WithHint(
-            "Entities: Hidden\nPer-type filters are preserved while hidden",
-            "overworld.toggle_entities");
-      } else if (!has_filters || vis.AllEnabled()) {
-        tip = WithHint("Entities: Visible (all types)",
-                       "overworld.toggle_entities");
-      } else {
-        const std::string base = absl::StrFormat(
-            "Entities: Visible (%d/%d types)", vis.EnabledCount(),
-            OverworldEntityVisibility::kTypeCount);
-        tip = WithHint(base.c_str(), "overworld.toggle_entities");
-      }
-      ImGui::SetTooltip("%s", tip.c_str());
-    }
-  }
-
-  if (!has_filters) {
-    return;
-  }
-
-  ImGui::SameLine(0, small_gap);
-  const bool filtered = !vis.AllEnabled();
-  if (gui::ToggleButton(ICON_MD_FILTER_LIST "##EntityTypeFilters", filtered)) {
-    ImGui::OpenPopup("EntityTypeVisibilityPopup");
-  }
-  gui::WidgetIdRegistry::Instance().RegisterWidget(
-      "OverworldToolbar/button:EntityTypeFilters", "button",
-      ImGui::GetItemID());
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip(
-        "Entity visibility filters (%d/%d shown)\n"
-        "Toggle Sprites, Items, Entrances, Holes, Exits, and Warps "
-        "independently",
-        vis.EnabledCount(), OverworldEntityVisibility::kTypeCount);
-  }
-
-  if (ImGui::BeginPopup("EntityTypeVisibilityPopup")) {
-    ImGui::TextDisabled("Entity Visibility");
-    if (has_master) {
-      bool master = entities_on;
-      if (ImGui::Checkbox("Show Entities##MasterEntities", &master)) {
-        on_toggle_entities();
-      }
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/checkbox:MasterEntities", "checkbox",
-          ImGui::GetItemID());
-      if (!entities_on) {
-        ImGui::TextDisabled("Master off (filters preserved)");
-      }
-      ImGui::Separator();
-    }
-
-    OverworldEntityVisibility next = vis;
-    bool changed = false;
-    const auto filter_row = [&](const char* label, const char* widget_key,
-                                bool* flag, const char* tooltip = nullptr) {
-      if (ImGui::Checkbox(label, flag)) {
-        changed = true;
-      }
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          std::string("OverworldToolbar/filter:") + widget_key, "checkbox",
-          ImGui::GetItemID());
-      if (tooltip && ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", tooltip);
-      }
-    };
-    filter_row("Labels##EntityLabels", "labels", &next.labels,
-               "Show names on the map. Hover details stay available.");
-    ImGui::Separator();
-    filter_row(ICON_MD_PEST_CONTROL_RODENT " Sprites##EntityFilterSprites",
-               "sprites", &next.sprites);
-    filter_row(ICON_MD_GRASS " Items##EntityFilterItems", "items", &next.items);
-    filter_row(ICON_MD_DOOR_FRONT " Entrances##EntityFilterEntrances",
-               "entrances", &next.entrances);
-    filter_row(ICON_MD_CYCLONE " Holes##EntityFilterHoles", "holes",
-               &next.holes);
-    filter_row(ICON_MD_DOOR_BACK " Exits##EntityFilterExits", "exits",
-               &next.exits);
-    filter_row(ICON_MD_FLIGHT_TAKEOFF " Warps##EntityFilterWarps", "warps",
-               &next.warps,
-               "Bird/flute fly locations and Special area flight points");
-    if (changed) {
-      on_set_entity_visibility(next);
-    }
-
-    ImGui::Separator();
-    const bool all_shown = entities_on && vis.AllEnabled();
-    {
-      gui::DisabledScope all_disabled(all_shown);
-      if (ImGui::SmallButton("Show All##EntityFilterShowAll")) {
-        trigger_show_all();
-      }
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          "OverworldToolbar/button:ShowAllEntities", "button",
-          ImGui::GetItemID());
-    }
-    ImGui::EndPopup();
-  }
-}
-
 void OverworldToolbar::Draw(int& current_world, int& current_map,
                             bool& current_map_lock, EditingMode& current_mode,
-                            EntityEditMode& entity_edit_mode,
+                            EntityEditMode& /*entity_edit_mode*/,
                             WorkspaceWindowManager* window_manager, Rom* rom,
                             zelda3::Overworld* overworld,
                             project::YazeProject* project, int game_state,
@@ -1008,7 +423,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     current_map_lock = !current_map_lock;
   }
 
-  // Keep frequent map properties visible even when secondary tools overflow.
+  // Map properties use the same edit callbacks as the sidebar.
   {
     gui::DisabledScope story_disabled(project_terrain);
     ImGui::SameLine(0, gui::ScaledPx(4.0f));
@@ -1052,31 +467,31 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     }
   }
 
-  // Calm primary bar: World | Map / Story / GFX / Pal | core icon tools |
-  // optional Zoom % | trailing `...` overflow for Layout, Entities, View,
-  // Diagnostics, Stride-Repeat and Windows (also in the Overworld top menu).
+  // Secondary actions already live in the Overworld menu. Draw one set of
+  // tools, in the user's order, regardless of available dock width.
   const auto button_width = [](const char* label) {
     return ImGui::CalcTextSize(label, nullptr, true).x +
            ImGui::GetStyle().FramePadding.x * 2.0f;
   };
-  const char* select_label = layout.text ? "Select" : ICON_MD_MOUSE;
-  const char* paint_label = layout.text ? "Paint" : ICON_MD_DRAW;
-  const char* fill_label = layout.text ? "Fill" : ICON_MD_FORMAT_COLOR_FILL;
-  const char* insert_label = layout.text ? "Insert" : ICON_MD_GRASS;
-  const char* annotate_label = layout.text ? "Annotate" : ICON_MD_EDIT_NOTE;
   const float small_gap = gui::ScaledPx(layout.gap);
-  const int tool_count = on_toggle_annotate ? 5 : 4;
-  const float drawing_w =
-      button_width(select_label) + button_width(paint_label) +
-      button_width(fill_label) + button_width(insert_label) +
-      (on_toggle_annotate ? button_width(annotate_label) : 0.0f) +
-      static_cast<float>(tool_count - 1) * small_gap;
-  const float overflow_btn_w = button_width(ICON_MD_MORE_HORIZ);
   const float remaining = right_edge - ImGui::GetItemRectMax().x;
-  const bool tools_inline =
-      !layout.overflow && !tiny &&
-      (2.0f * GroupSeparatorWidth() + drawing_w + overflow_btn_w <= remaining);
-
+  const auto group_width = [&](bool text) {
+    return GroupSeparatorWidth() +
+           button_width(text ? "Select" : ICON_MD_MOUSE) +
+           button_width(text ? "Paint" : ICON_MD_DRAW) +
+           button_width(text ? "Fill" : ICON_MD_FORMAT_COLOR_FILL) +
+           button_width(text ? "Insert" : ICON_MD_GRASS) + 3 * small_gap +
+           (on_toggle_annotate
+                ? small_gap +
+                      button_width(text ? "Annotate" : ICON_MD_EDIT_NOTE)
+                : 0.f);
+  };
+  const bool use_text = layout.text && group_width(true) <= remaining;
+  const char* select_label = use_text ? "Select" : ICON_MD_MOUSE;
+  const char* paint_label = use_text ? "Paint" : ICON_MD_DRAW;
+  const char* fill_label = use_text ? "Fill" : ICON_MD_FORMAT_COLOR_FILL;
+  const char* insert_label = use_text ? "Insert" : ICON_MD_GRASS;
+  const char* annotate_label = use_text ? "Annotate" : ICON_MD_EDIT_NOTE;
   const auto set_mode = [&](EditingMode mode) {
     if (on_set_mode) {
       on_set_mode(mode);
@@ -1117,8 +532,9 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
                  : std::string(
                        "Annotate\nDraw review marks and notes on the map"));
 
-  if (tools_inline) {
-    GroupSeparator();
+  {
+    if (group_width(use_text) <= remaining)
+      GroupSeparator();
     bool first = true;
     for (const auto& tool : layout.tools) {
       if (tool == "annotate" && !on_toggle_annotate)
@@ -1181,159 +597,12 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
         zoom_w = button_width("500%");
       }
       const float post_remaining = right_edge - ImGui::GetItemRectMax().x;
-      if (post_remaining >=
-          2.0f * GroupSeparatorWidth() + zoom_w + overflow_btn_w) {
+      if (post_remaining >= GroupSeparatorWidth() + zoom_w) {
         GroupSeparator();
         DrawZoomReadoutButton();
       }
     }
-    GroupSeparator();
-  } else {
-    ImGui::SameLine(0, gui::ScaledPx(4.0f));
   }
-
-  if (ToolButton(ICON_MD_MORE_HORIZ,
-                 "More tools, layout, entities, view, diagnostics and windows",
-                 false, "Tools")) {
-    ImGui::OpenPopup("ToolsOverflow");
-  }
-  if (!ImGui::BeginPopup("ToolsOverflow")) {
-    return;
-  }
-
-  const auto menu_tool = [&](const char* label, const char* tooltip,
-                             bool active, const char* automation_id,
-                             bool enabled = true) {
-    gui::DisabledScope disabled(!enabled);
-    const bool clicked = ImGui::MenuItem(label, nullptr, active);
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        std::string("OverworldToolbar/button:") + automation_id, "button",
-        ImGui::GetItemID());
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("%s", tooltip);
-    }
-    return clicked;
-  };
-
-  if (tiny) {
-    for (int world = 0; world < 3; ++world) {
-      if (ImGui::MenuItem(kWorldNames[world], nullptr,
-                          current_world == world) &&
-          on_world_changed) {
-        on_world_changed(world);
-      }
-    }
-    if (show_minish && ImGui::MenuItem("Minish World") && on_open_minish) {
-      on_open_minish();
-    }
-    ImGui::Separator();
-  }
-
-  if (!tools_inline) {
-    ImGui::SeparatorText(tr("Tools"));
-    if (menu_tool(ICON_MD_MOUSE " Select", "Select (1)",
-                  current_mode == EditingMode::MOUSE, "Select")) {
-      set_mode(EditingMode::MOUSE);
-    }
-    if (menu_tool(ICON_MD_DRAW " Paint", brush_tip.c_str(),
-                  current_mode == EditingMode::DRAW_TILE, "Paint")) {
-      set_mode(EditingMode::DRAW_TILE);
-    }
-    if (menu_tool(ICON_MD_FORMAT_COLOR_FILL " Fill", fill_tip.c_str(),
-                  current_mode == EditingMode::FILL_TILE, "Fill")) {
-      set_mode(EditingMode::FILL_TILE);
-    }
-    if (menu_tool(ICON_MD_GRASS " Insert Item", insert_tip.c_str(), false,
-                  "Insert Item", !project_terrain) &&
-        on_insert_item) {
-      on_insert_item();
-    }
-    if (on_toggle_annotate &&
-        menu_tool(ICON_MD_EDIT_NOTE " Annotate", annotate_tip.c_str(),
-                  is_annotating && is_annotating(), "Annotate",
-                  annotate_allowed)) {
-      on_toggle_annotate();
-    }
-    ImGui::Separator();
-  }
-
-  if (on_set_layout_mode) {
-    if (ImGui::BeginMenu(ICON_MD_DASHBOARD_CUSTOMIZE " Canvas Layout")) {
-      DrawLayoutMenuItems(layout_mode);
-      ImGui::EndMenu();
-    }
-  }
-  {
-    const bool entities_open = ImGui::BeginMenu(ICON_MD_PLACE " Entities");
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "OverworldToolbar/button:Entities", "button", ImGui::GetItemID());
-    if (entities_open) {
-      DrawEntityModeMenuItems(current_map, project_terrain, entity_edit_mode);
-      ImGui::Separator();
-      DrawEntityVisibilityControls(/*in_menu=*/true);
-      ImGui::EndMenu();
-    }
-  }
-  {
-    const bool view_open = ImGui::BeginMenu(ICON_MD_VISIBILITY " View");
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "OverworldToolbar/button:View", "button", ImGui::GetItemID());
-    if (view_open) {
-      DrawViewControls(/*in_menu=*/true);
-      ImGui::EndMenu();
-    }
-  }
-  {
-    const bool windows_open = ImGui::BeginMenu(ICON_MD_WINDOW " Windows");
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "OverworldToolbar/button:Windows", "button", ImGui::GetItemID());
-    if (windows_open) {
-      DrawWindowsMenuItems(window_manager, rom);
-      ImGui::EndMenu();
-    }
-  }
-
-  if (on_toggle_diagnostics_overlay || on_open_diagnostics_panel ||
-      (on_toggle_stride_repeat && is_stride_repeat_mode)) {
-    ImGui::Separator();
-  }
-  if (on_toggle_diagnostics_overlay) {
-    const bool diag_on =
-        is_diagnostics_overlay_visible && is_diagnostics_overlay_visible();
-    if (ImGui::MenuItem(ICON_MD_TROUBLESHOOT " Diagnostics Overlay", nullptr,
-                        diag_on)) {
-      on_toggle_diagnostics_overlay();
-    }
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "OverworldToolbar/button:Diagnostics", "button", ImGui::GetItemID());
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          "Show or hide border seam, cliff TileType, and GFX markers");
-    }
-  }
-  if (on_open_diagnostics_panel &&
-      ImGui::MenuItem(ICON_MD_MANAGE_SEARCH " Diagnostics Inspector")) {
-    on_open_diagnostics_panel();
-  }
-  if (on_toggle_stride_repeat && is_stride_repeat_mode) {
-    const bool stride_on = is_stride_repeat_mode();
-    if (ImGui::MenuItem(ICON_MD_REPEAT " Stride-Repeat Brush Drag",
-                        "Shift+drag", stride_on)) {
-      on_toggle_stride_repeat();
-    }
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "OverworldToolbar/toggle:StrideRepeat", "button", ImGui::GetItemID());
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          stride_on
-              ? "Multi-tile brushes lock to an axis and repeat at brush "
-                "stride.\nClick to switch back to Free 1-tile drag."
-              : "Default is Free 1-tile drag.\nClick to enable axis-locked "
-                "Stride-Repeat, or hold Shift+drag temporarily.");
-    }
-  }
-  DrawOverworldLayoutStatus();
-  ImGui::EndPopup();
 }
 
 }  // namespace yaze::editor

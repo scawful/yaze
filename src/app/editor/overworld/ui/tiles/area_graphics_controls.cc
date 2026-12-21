@@ -724,7 +724,6 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
   const auto* display_map = selected ? selected : map;
   const gfx::SnesPalette& map_palette = display_map->current_palette();
 
-  // Crisp 1-line header with compact '...' overflow actions menu.
   const std::string mode_badge =
       custom_tile_gfx ? std::string(tr("Custom"))
       : roomset_source == zelda3::OverworldRoomsetSource::kSharedSessionGroup
@@ -744,23 +743,13 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
   const auto& style = ImGui::GetStyle();
   const float icon_btn_size = ImGui::GetFrameHeight();
 
-  const float banner_right =
-      ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextDisabled("%s", banner_text.c_str());
-  const float text_end_x =
-      ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::GetScrollX();
-  if (text_end_x + style.ItemSpacing.x + icon_btn_size <= banner_right) {
-    ImGui::SameLine();
-    ImGui::SetCursorPosX(banner_right - icon_btn_size);
-  }
-  if (gui::CenteredIconButton(ICON_MD_MORE_HORIZ "##AreaGfxActions",
-                              icon_btn_size)) {
-    ImGui::OpenPopup("##AreaGfxOverflowMenu");
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", tr("Area graphics actions"));
-  }
+  // The area heading itself discloses the sheet controls.
+  const bool settings_open = ImGui::TreeNodeEx(
+      "##AreaGfxSettings",
+      ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth |
+          ImGuiTreeNodeFlags_FramePadding,
+      "%s", banner_text.c_str());
+  ImGui::SetItemTooltip("%s", tr("Sheet size, assignments and presets"));
   const bool has_copy_sheet_set =
       slots_allowed && editor->game_data_ && native_layout;
   const bool has_regional_presets =
@@ -784,7 +773,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                                          style.FramePadding.x * 2.0f +
                                          gui::ScaledPx(8.0f));
   int sheet_width = storage->GetInt(size_key, 144);
-  if (ImGui::BeginPopup("##AreaGfxOverflowMenu")) {
+  if (settings_open) {
     if (ImGui::Checkbox(tr("Fit sheets to panel"), &fit))
       storage->SetBool(fit_key, fit);
     if (!fit) {
@@ -1006,7 +995,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
         core::FeatureFlags::get().kSaveGfxGroups = true;
       }
     }
-    ImGui::EndPopup();
+    ImGui::Separator();
   }
 
   const auto& layout = CurrentOverworldLayout().graphics;
