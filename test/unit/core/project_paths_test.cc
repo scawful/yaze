@@ -887,6 +887,25 @@ TEST(ProjectPathsTest, LyraSaveAsRefusesOccupiedAliasedAndStaleSources) {
   EXPECT_EQ(ReadTextFile(destination_terrain), draft);
 }
 
+TEST(ProjectPathsTest, MinishPagesSurviveSaveAndResetOnNextProject) {
+  ScopedTempDir temp(MakeUniqueTempDir("yaze_minish_project"));
+  const auto file = (temp.path() / "Minish.yaze").string();
+  YazeProject project;
+  project.name = "Minish";
+  project.filepath = file;
+  project.minish_terrain =
+      "M1003A3B3CFF534DFF5B00025B02A" + std::string(3069, '0');
+  ASSERT_TRUE(project.Save().ok());
+  YazeProject reopened;
+  ASSERT_TRUE(reopened.Open(file).ok());
+  EXPECT_EQ(reopened.minish_terrain, project.minish_terrain);
+  ASSERT_TRUE(reopened
+                  .LoadFromString("[project]\nname=Other\n",
+                                  (temp.path() / "Other.yaze").string())
+                  .ok());
+  EXPECT_TRUE(reopened.minish_terrain.empty());
+}
+
 TEST(ProjectPathsTest, TerrainCatalogPathSurvivesSaveAndResetsOnNextProject) {
   ScopedTempDir temp(MakeUniqueTempDir("yaze_terrain_project"));
   const auto project_file = temp.path() / "Terrain.yaze";

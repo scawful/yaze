@@ -123,6 +123,11 @@ class PaletteEditor : public Editor {
    * @param palette_index The palette index within the group
    */
   void JumpToPalette(const std::string& group_name, int palette_index);
+  // Reuse the very same palette and color selection without opening a panel.
+  PaletteGroupPanel* TabletPanel(const std::string& group) {
+    RefreshPanelReferences();
+    return GetPanelForGroup(group);
+  }
   void SetSelectedGroup(const std::string& group_name) {
     selected_group_ = group_name;
   }

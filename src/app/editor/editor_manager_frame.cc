@@ -1,6 +1,7 @@
 #include "app/editor/editor_manager.h"
 #include "app/editor/menu/published_beta_panel.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -21,6 +22,13 @@
 #include "app/gui/animation/animator.h"
 #include "app/gui/core/icons.h"
 #include "app/platform/timing.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#include "app/editor/graphics/graphics_editor.h"
+#include "app/platform/ios/ios_platform_state.h"
+#endif
+#endif
 #include "app/testing/test_manager.h"
 #include "imgui/imgui_internal.h"
 #include "zelda3/resource_labels.h"
@@ -575,6 +583,43 @@ void EditorManager::DrawInterface() {
   DrawSecondaryWindows();
   UpdateSystemUIs();
   RunEmulator();
+
+#if defined(__APPLE__) && TARGET_OS_IOS
+  if (TabletCanvasActive() && GetCurrentRom() && GetCurrentRom()->is_loaded()) {
+    const auto safe = platform::ios::GetSafeAreaInsets();
+    const auto* viewport = ImGui::GetMainViewport();
+    const float top = std::max(safe.top, platform::ios::GetOverlayTopInset());
+    ImGui::SetNextWindowPos(
+        {viewport->Pos.x + safe.left, viewport->Pos.y + top});
+    ImGui::SetNextWindowSize(
+        {std::max(1.f, viewport->Size.x - safe.left - safe.right),
+         std::max(1.f, viewport->Size.y - top - safe.bottom)});
+    constexpr auto flags =
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
+        ImGuiWindowFlags_NoScrollWithMouse;
+    if (ImGui::Begin("##iPadEditingCanvas", nullptr, flags)) {
+      ImGui::PushID(static_cast<int>(current_editor_->type()));
+      if (current_editor_->type() == EditorType::kOverworld) {
+        static_cast<OverworldEditor*>(current_editor_)->DrawTabletMap();
+      } else if (current_editor_->type() == EditorType::kDungeon) {
+        static_cast<DungeonEditorV2*>(current_editor_)->DrawTabletRoom();
+      } else if (current_editor_->type() == EditorType::kGraphics) {
+        auto* graphics = static_cast<GraphicsEditor*>(current_editor_);
+        graphics->Update().IgnoreError();
+        if (auto* pixels = graphics->pixel_editor())
+          pixels->DrawTabletSurface();
+      } else if (current_editor_->type() == EditorType::kPalette) {
+        // The native, scrollable palette is presented above this empty host.
+        // Never draw a second interactive panel underneath it.
+      }
+      ImGui::PopID();
+    }
+    ImGui::End();
+    return;
+  }
+  SetTabletCanvas(false);
+#endif
 
   const bool prefer_dashboard_only =
       dashboard_mode_override_ == StartupVisibility::kShow &&

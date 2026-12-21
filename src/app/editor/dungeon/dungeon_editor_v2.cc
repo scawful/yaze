@@ -4537,6 +4537,28 @@ void DungeonEditorV2::DuplicateRoomView(int room_id) {
   FocusRoom(room_id);
 }
 
+void DungeonEditorV2::DrawTabletRoom() {
+  if (!is_loaded_ || !rom_ || zelda3::IsCompiledSplitTableRom(rom_->vector())) {
+    ImGui::TextWrapped("Open an editable dungeon in the full workspace.");
+    return;
+  }
+  const int room = current_room_id();
+  if (!EnsureRoomPreparedForCanvas(room))
+    return;
+  ApplyEntranceRenderContext(room);
+  // Match the object selector's target, including workbench and detached rooms.
+  if (auto* viewer = GetViewerForRoom(room)) {
+    const bool header = viewer->header_visible();
+    const bool hud = viewer->show_header_hidden_metadata_hud();
+    viewer->SetHeaderHiddenMetadataHudVisible(false);
+    viewer->SetHeaderVisible(false);
+    viewer->DrawDungeonCanvas(room);
+    viewer->SetHeaderVisible(header);
+    viewer->SetHeaderHiddenMetadataHudVisible(hud);
+    ConsumeRoomCanvasDeleteShortcut(*viewer);
+  }
+}
+
 void DungeonEditorV2::DrawFocusedRoomTab(
     int room_id, const std::function<void()>& open_workbench) {
   if (!EnsureRoomPreparedForCanvas(room_id)) {

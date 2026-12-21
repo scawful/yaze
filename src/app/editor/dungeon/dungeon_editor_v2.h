@@ -200,6 +200,9 @@ class DungeonEditorV2 : public Editor {
   void RollbackSaveTransaction() override;
   void CommitSaveTransaction() override;
   void ContributeStatus(StatusBar* status_bar) override;
+  DungeonCanvasViewer* ActiveRoomViewer();
+  void DrawTabletRoom();
+  void FinishTabletStroke() { FinalizePendingUndoActions(); }
   bool HasEditorMenu() const override { return true; }
   void DrawEditorMenu() override;
   void DrawFocusedRoomTab(int room_id,

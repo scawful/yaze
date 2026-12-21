@@ -126,6 +126,7 @@ set(
   app/editor/graphics/pixel_editor_annotations.cc
   app/editor/graphics/pixel_editor_panel.cc
   app/editor/graphics/pixel_editor_donor.cc
+  app/editor/graphics/pixel_editor_tablet.cc
   app/editor/graphics/pixel_editor_ux_helpers.cc
   app/editor/graphics/polyhedral_editor_panel.cc
   app/editor/graphics/project_graphics_assets_panel.cc

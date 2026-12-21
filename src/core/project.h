@@ -625,6 +625,10 @@ struct YazeProject {
   // written back on save (see ProjectFilePassthrough).
   ProjectFilePassthrough file_passthrough;
 
+  // Project-owned Minish pages. Preserve even when Expanded is switched off.
+  // No ROM offsets or pointers are persisted in the draft.
+  std::string minish_terrain;
+
   // Bundle resolution
   // Walk up the path hierarchy to find the first ancestor directory whose
   // filename ends with ".yazeproj". If `path` itself is a .yazeproj directory,

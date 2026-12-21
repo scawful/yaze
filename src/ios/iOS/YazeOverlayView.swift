@@ -72,6 +72,7 @@ struct YazeOverlayView: View {
     case projectBrowser
     case oracleTools
     case remoteDesktop
+    case pencilRemote
   }
 
   @ObservedObject var settingsStore: YazeSettingsStore
@@ -88,11 +89,30 @@ struct YazeOverlayView: View {
   @State private var showProjectBrowser = false
   @State private var showOracleTools = false
   @State private var showRemoteDesktop = false
+  @State private var showPencilRemote = false
+  @State private var showWorldEditor = false
+  @State private var didOpenTabletWorld = false
+  @State private var classic = false
+  @State private var initialEditor: String?
+  @AppStorage("Yaze.Tablet.resume") private var resumeLocal = true
+  private var projectHome: Bool {
+    UIDevice.current.userInterfaceIdiom == .pad && !classic && !canSave
+  }
+
+  private func openLocal(_ editor:String?) {
+    initialEditor = editor
+    resumeLocal = true
+    showWorldEditor = true
+  }
   @StateObject private var desktopAPIClient = DesktopAPIClient()
   @State private var exportURL: URL?
   @State private var showMainMenu = false
   @State private var overlayHeight: CGFloat = 0
   @State private var lastPublishedOverlayInset: CGFloat = -1
+  @State private var canvasFocused = false
+  @State private var showInspector = false
+  @State private var canvasContext: [String: NSNumber] = [:]
+  @State private var canvasError: String?
   @State private var showDungeonSidebar = false
   @State private var dungeonRoomFilter = ""
   @State private var dungeonRooms: [OverlayDungeonRoom] = []
@@ -114,8 +134,31 @@ struct YazeOverlayView: View {
 
       ZStack(alignment: .topLeading) {
         Color.clear.allowsHitTesting(false)
+        if projectHome {
+          TabletProjectHome(open:openLocal,projects:openProjectBrowser,projectFile:openProjectPicker,
+            rom:openRomPicker,classic:{ classic = true },remote:openPencilRemote,
+            connection:openRemoteDesktop,settings:openSettings)
+        } else {
         VStack(spacing: 12) {
-          topBar()
+          Group {
+            if canvasFocused { canvasBar }
+            else {
+              ViewThatFits(in: .horizontal) {
+                topBar().fixedSize(horizontal: true, vertical: false)
+                HStack(spacing: 4) {
+                  mainMenuButton(controlSize: 44)
+                  editorPicker(controlSize: 44)
+                  if UIDevice.current.userInterfaceIdiom == .pad {
+                    projectShortcut
+                  }
+                  Spacer(minLength: 0)
+                  if supportsFocus { focusButton }
+                }
+                .padding(.horizontal, 6)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+              }
+            }
+          }
             .background(
               GeometryReader { barProxy in
                 Color.clear.preference(
@@ -124,17 +167,21 @@ struct YazeOverlayView: View {
                 )
               }
             )
-          Spacer()
+          if canvasFocused && currentEditorType == "Palette" {
+            TabletPaletteView()
+          } else {
+            Spacer()
+          }
         }
         .padding(.top, topPadding)
         .padding(.horizontal, 16)
 
-        if isDungeonEditor && showDungeonSidebar {
+        if !canvasFocused && isDungeonEditor && showDungeonSidebar {
           dungeonRoomSidebar(topPadding: topPadding, availableHeight: proxy.size.height)
             .transition(.move(edge: .leading).combined(with: .opacity))
         }
 
-        if shouldShowSyncStatusStrip {
+        if !canvasFocused && shouldShowSyncStatusStrip {
           VStack {
             Spacer()
             syncStatusStrip()
@@ -142,8 +189,21 @@ struct YazeOverlayView: View {
               .padding(.bottom, bottomPadding)
           }
         }
+        }
       }
-      .ignoresSafeArea(edges: .top)
+      .ignoresSafeArea(edges: projectHome ? [] : .top)
+    }
+    .task {
+      guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+      guard TabletWorldPage.installed, !didOpenTabletWorld,
+            resumeLocal, (TabletResume.read() != nil ||
+              UserDefaults.standard.object(forKey:"Yaze.PencilRemote.area") != nil ||
+              ProcessInfo.processInfo.environment["YAZE_OPEN_TABLET_WORLD"] == "1") else { return }
+      didOpenTabletWorld = true
+      do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+      guard projectHome, !showWorldEditor, !showRemoteDesktop, !showMainMenu, !showSettings, !showProjectPicker, !showRomPicker,
+            !showProjectBrowser, !showPencilRemote, !canvasFocused else { return }
+      showWorldEditor = true
     }
     .onPreferenceChange(OverlayTopInsetKey.self) { value in
       overlayHeight = max(0, value.rounded())
@@ -164,11 +224,32 @@ struct YazeOverlayView: View {
       canRedo = (info["canRedo"] as? Bool) ?? false
       canSave = (info["canSave"] as? Bool) ?? false
       isDirty = (info["isDirty"] as? Bool) ?? false
+      if canvasFocused && (!canSave || !YazeIOSBridge.tabletCanvasActive()) {
+        leaveFocus()
+      }
       currentEditorType = (info["editorType"] as? String) ?? ""
       romTitle = (info["romTitle"] as? String) ?? ""
       refreshDungeonRoomsIfNeeded()
     }
+    .sheet(isPresented: $showInspector, onDismiss: {
+      canvasContext = YazeIOSBridge.tabletContext()
+    }) {
+      TabletInspector(dungeon: isDungeonEditor, graphics: currentEditorType == "Graphics",
+                      rooms: dungeonRooms, context: canvasContext)
+        .presentationDetents([.medium, .large])
+    }
+    .alert("Canvas editing", isPresented: Binding(
+      get: { canvasError != nil }, set: { if !$0 { canvasError = nil } }
+    )) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(canvasError ?? "")
+    }
     .onReceive(roomRefreshTicker) { _ in
+      if canvasFocused && !showInspector {
+        if YazeIOSBridge.tabletCanvasActive() { canvasContext = YazeIOSBridge.tabletContext() }
+        else { leaveFocus() }
+      }
       refreshDungeonRoomsIfNeeded()
     }
     .onReceive(NotificationCenter.default.publisher(for: .yazeOverlayCommand)) { notification in
@@ -203,6 +284,7 @@ struct YazeOverlayView: View {
                           openProjectPicker: openProjectPicker,
                           openProjectBrowser: openProjectBrowser,
                           openOracleTools: openOracleTools,
+                          openPencilRemote: openPencilRemote,
                           openAiPanel: openAiPanel,
                           openBuildPanel: openBuildPanel,
                           openFilesPanel: openFilesPanel,
@@ -249,7 +331,7 @@ struct YazeOverlayView: View {
     }
     .sheet(isPresented: $showProjectBrowser) {
       NavigationStack {
-        ProjectBrowserView(documentManager: documentManager, settingsStore: settingsStore)
+        ProjectBrowserView(documentManager: documentManager, settingsStore: settingsStore, desktopClient: desktopAPIClient)
       }
       .presentationDetents([.medium, .large])
       .presentationDragIndicator(.visible)
@@ -259,6 +341,15 @@ struct YazeOverlayView: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
+    .fullScreenCover(isPresented: $showWorldEditor, onDismiss: {
+      resumeLocal = false
+      initialEditor = nil
+    }) {
+      TabletWorldEditor(initialEditor:initialEditor)
+    }
+    .fullScreenCover(isPresented: $showPencilRemote) {
+      YazePencilWorkspace(desktopClient: desktopAPIClient, settingsStore: settingsStore)
+    }
     .sheet(isPresented: $showRemoteDesktop) {
       DesktopConnectionView(apiClient: desktopAPIClient)
         .presentationDetents([.medium, .large])
@@ -266,8 +357,112 @@ struct YazeOverlayView: View {
     }
   }
 
+  private let editingModes = ["Overworld", "Dungeon", "Graphics", "Palette"]
+
+  private var supportsFocus: Bool {
+    UIDevice.current.userInterfaceIdiom == .pad && canSave &&
+      editingModes.contains(currentEditorType)
+  }
+
+  private var focusButton: some View {
+    OverlayGlyphButton(systemImage: "arrow.up.left.and.arrow.down.right",
+                       iconSize: 18, controlSize: 44, action: enterFocus)
+      .accessibilityLabel("Focus " + currentEditorType + " canvas")
+  }
+
+  private func enterFocus() {
+    guard YazeIOSBridge.beginTabletCanvas() else {
+      canvasError = "Open an editable document and wait for assets to load. Finish any floating paste, annotation, popped-out canvas, event edit, or palette audition."
+      return
+    }
+    showDungeonSidebar = false
+    canvasContext = YazeIOSBridge.tabletContext()
+    canvasFocused = true
+    refreshDungeonRoomsIfNeeded(force: true)
+  }
+
+  private func leaveFocus() {
+    YazeIOSBridge.endTabletCanvas()
+    showInspector = false
+    canvasFocused = false
+  }
+
+  private func saveCanvas() {
+    canvasError = YazeIOSBridge.saveTabletSession()
+  }
+
+  private var canvasLabel: String {
+    let target = canvasContext["target"]?.intValue ?? 0
+    let tool = canvasContext["tool"]?.intValue ?? -1
+    if currentEditorType == "Graphics" {
+      if (canvasContext["scratch"]?.uint64Value ?? 0) != 0 {
+        return YazeIOSBridge.tabletSourceLabel() + String(format: " · Ink %X", tool)
+      }
+      return String(format: "Sheet %02X · Ink %X", target, tool)
+    }
+    let place = String(format: isDungeonEditor ? "Room %03X" : "Map %02X", target)
+    if tool < 0 { return place }
+    return place + String(format: isDungeonEditor ? " · Object %03X" : " · Tile %03X", tool)
+  }
+
+  private var canvasBar: some View {
+    HStack(spacing: 4) {
+      Menu {
+        ForEach(editingModes.filter { $0 != currentEditorType }, id: \.self) { destination in
+          Button {
+            leaveFocus()
+            YazeIOSBridge.switchToEditor(destination)
+            if YazeIOSBridge.currentEditorType() == destination {
+              currentEditorType = destination
+              enterFocus()
+            }
+          } label: {
+            Label(destination, systemImage: editorIcon(for: destination))
+          }
+        }
+        Button("Mac Remote", systemImage: "applepencil") { openPencilRemote() }
+        Button("Full workspace", systemImage: "rectangle.expand.vertical") { leaveFocus() }
+      } label: {
+        Image(systemName: editorIcon(for: currentEditorType)).frame(width: 44, height: 44)
+      }
+      .accessibilityLabel("Editing modes and full workspace")
+
+      if currentEditorType == "Palette" {
+        Text("Palette").font(.headline).lineLimit(1)
+      } else {
+        Button {
+          YazeIOSBridge.finishTabletGesture()
+          canvasContext = YazeIOSBridge.tabletContext()
+          if isDungeonEditor { refreshDungeonRoomsIfNeeded(force: true) }
+          showInspector = true
+        } label: {
+          ViewThatFits(in: .horizontal) {
+            Label(canvasLabel, systemImage: "slider.horizontal.3").fixedSize()
+            Image(systemName: "slider.horizontal.3")
+          }
+          .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("Inspect " + canvasLabel)
+      }
+      Spacer(minLength: 0)
+      OverlayGlyphButton(systemImage: "arrow.uturn.backward", iconSize: 18, controlSize: 44) {
+        YazeIOSBridge.undo()
+      }.disabled(!canUndo).accessibilityLabel("Undo")
+      OverlayGlyphButton(systemImage: "arrow.uturn.forward", iconSize: 18, controlSize: 44) {
+        YazeIOSBridge.redo()
+      }.disabled(!canRedo).accessibilityLabel("Redo")
+      OverlayGlyphButton(systemImage: isDirty ? "square.and.arrow.down.fill" : "square.and.arrow.down",
+                         iconSize: 18, controlSize: 44, action: saveCanvas)
+        .disabled(!canSave)
+        .accessibilityLabel("Save session")
+        .accessibilityValue(isDirty ? "Unsaved changes" : "No pending changes")
+    }
+    .padding(.horizontal, 6)
+    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+  }
+
   private func topBar() -> some View {
-    let controlSize: CGFloat = settingsStore.settings.mobile.largeTouchTargets ? 46 : 40
+    let controlSize: CGFloat = settingsStore.settings.mobile.largeTouchTargets ? 46 : 44
 
     return HStack(spacing: 8) {
       mainMenuButton(controlSize: controlSize)
@@ -285,8 +480,13 @@ struct YazeOverlayView: View {
 
       // Center: Editor picker
       editorPicker(controlSize: controlSize)
+      if supportsFocus { focusButton }
 
-      if desktopAPIClient.isConnected {
+      if UIDevice.current.userInterfaceIdiom == .pad {
+        projectShortcut
+      }
+
+      if UIDevice.current.userInterfaceIdiom != .pad && desktopAPIClient.isConnected {
         Button {
           openRemoteDesktop()
         } label: {
@@ -425,6 +625,9 @@ struct YazeOverlayView: View {
       }
 
       Section("Tools") {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+          Button("Mac Remote", systemImage: "applepencil") { openPencilRemote() }
+        }
         Button {
           openOracleTools()
         } label: {
@@ -440,10 +643,8 @@ struct YazeOverlayView: View {
         } label: {
           Label("Remote Build", systemImage: "hammer")
         }
-        Button {
-          openRemoteDesktop()
-        } label: {
-          Label("Desktop Remote", systemImage: "desktopcomputer")
+        if UIDevice.current.userInterfaceIdiom != .pad {
+          Button("Desktop Remote", systemImage: "desktopcomputer") { openRemoteDesktop() }
         }
         Button {
           openFilesPanel()
@@ -625,6 +826,10 @@ struct YazeOverlayView: View {
       : currentEditorType
 
     return Menu {
+      if supportsFocus {
+        Button("Focus canvas", systemImage: "arrow.up.left.and.arrow.down.right") { enterFocus() }
+        Divider()
+      }
       ForEach(editors, id: \.self) { editor in
         Button {
           triggerSelectionHaptic()
@@ -710,6 +915,20 @@ struct YazeOverlayView: View {
     presentSheet(.oracleTools)
   }
 
+  private var projectShortcut: some View {
+    Button {
+      if canSave { openProjectBrowser() }
+      else { classic = false }
+    } label: {
+      Label("Projects",systemImage:"folder").frame(minHeight:44)
+    }
+  }
+
+  private func openPencilRemote() {
+    if canvasFocused { leaveFocus() }
+    presentSheet(.pencilRemote)
+  }
+
   private func openRemoteDesktop() {
     triggerSelectionHaptic()
     presentSheet(.remoteDesktop)
@@ -726,6 +945,7 @@ struct YazeOverlayView: View {
   }
 
   private func refreshDungeonRoomsIfNeeded(force: Bool = false) {
+    if canvasFocused && !force { return }
     guard isDungeonEditor else {
       if force || !dungeonRooms.isEmpty {
         dungeonRooms = []
@@ -783,6 +1003,7 @@ struct YazeOverlayView: View {
     showProjectBrowser = false
     showOracleTools = false
     showRemoteDesktop = false
+    showPencilRemote = false
   }
 
   private func presentSheet(_ target: OverlaySheetTarget) {
@@ -809,6 +1030,8 @@ struct YazeOverlayView: View {
         showProjectBrowser = true
       case .oracleTools:
         showOracleTools = true
+      case .pencilRemote:
+        showPencilRemote = true
       case .remoteDesktop:
         showRemoteDesktop = true
       }
@@ -824,6 +1047,7 @@ struct YazeOverlayView: View {
   }
 
   private func handleOverlayCommand(_ command: OverlayCommand) {
+    if canvasFocused { leaveFocus() }
     switch command {
     case .showMenu:
       presentSheet(.mainMenu)
@@ -856,11 +1080,377 @@ struct YazeOverlayView: View {
     case .showOracleTools:
       presentSheet(.oracleTools)
     case .showRemoteDesktop:
-      presentSheet(.remoteDesktop)
+      if UIDevice.current.userInterfaceIdiom == .pad { openPencilRemote() }
+      else { openRemoteDesktop() }
     case .hideOverlay:
       break  // Toolbar is always visible now
     case .showOverlay:
       break  // Toolbar is always visible now
+    }
+  }
+}
+
+private func tabletInkColor(_ word: Int) -> Color {
+  Color(red: Double(word & 31) / 31, green: Double((word >> 5) & 31) / 31,
+        blue: Double((word >> 10) & 31) / 31)
+}
+
+private struct TabletPaletteView: View {
+  @State private var snapshot = YazeIOSBridge.tabletPalette()
+  @State private var error: String?
+
+  private var bank: String { snapshot["bank"] as? String ?? "" }
+  private var index: Int { snapshot["index"] as? Int ?? 0 }
+  private var capacity: Int { snapshot["count"] as? Int ?? 0 }
+  private var columns: Int { max(1, snapshot["columns"] as? Int ?? 1) }
+  private var selected: Int { snapshot["selected"] as? Int ?? 0 }
+  private var colors: [Int] { snapshot["colors"] as? [Int] ?? [] }
+
+  private func select(_ group: String, _ palette: Int, _ color: Int) {
+    error = YazeIOSBridge.selectTabletBank(group, palette: palette, color: color)
+      ? nil : "That palette is unavailable."
+    snapshot = YazeIOSBridge.tabletPalette()
+  }
+
+  private func channel(_ name: String, shift: Int) -> some View {
+    let component = Binding<Int>(
+      get: { colors.indices.contains(selected) ? (colors[selected] >> shift) & 31 : 0 },
+      set: { value in
+        guard colors.indices.contains(selected) else { return }
+        let word = (colors[selected] & ~(31 << shift)) | (value << shift)
+        error = YazeIOSBridge.changeTabletColor(word, snapshot: snapshot)
+        snapshot = YazeIOSBridge.tabletPalette()
+      })
+    return Stepper("\(name) \(component.wrappedValue)", value: component, in: 0...31)
+      .monospacedDigit().frame(minHeight: 44)
+  }
+
+  private func swatch(_ i: Int) -> some View {
+    Button { select(bank, index, i) } label: {
+      VStack(spacing: 4) {
+        RoundedRectangle(cornerRadius: 6).fill(tabletInkColor(colors[i]))
+          .frame(height: 44)
+          .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary))
+        HStack(spacing: 2) {
+          if selected == i { Image(systemName: "checkmark") }
+          Text("\(i % columns)").monospacedDigit()
+        }
+      }
+    }
+    .accessibilityLabel("Row \(i / columns), color \(i % columns)")
+    .accessibilityValue(String(format: "SNES %04X", colors[i]))
+    .accessibilityAddTraits(selected == i ? .isSelected : [])
+  }
+
+  var body: some View {
+    ScrollView {
+      if colors.indices.contains(selected) {
+        VStack(alignment: .leading, spacing: 12) {
+          Picker("Bank", selection: Binding(get: { bank }, set: { select($0, 0, 0) })) {
+            ForEach(snapshot["banks"] as? [String] ?? [], id: \.self) { key in
+              Text(key.replacingOccurrences(of: "_", with: " ").capitalized).tag(key)
+            }
+          }
+          .pickerStyle(.menu).frame(minHeight: 44)
+          Stepper("Palette \(index)", value: Binding(
+            get: { index }, set: { select(bank, $0, 0) }), in: 0...max(0, capacity - 1))
+            .frame(minHeight: 44)
+          Text("Row \(selected / columns) · Color \(selected % columns)")
+            .font(.headline)
+          RoundedRectangle(cornerRadius: 8).fill(tabletInkColor(colors[selected]))
+            .frame(height: 60)
+          Text(String(format: "SNES $%04X", colors[selected])).monospacedDigit()
+          channel("Red", shift: 0)
+          channel("Green", shift: 5)
+          channel("Blue", shift: 10)
+          if let error { Text(error).foregroundStyle(.primary) }
+          ForEach(0..<((colors.count + columns - 1) / columns), id: \.self) { row in
+            Text("Row \(row)").font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 54))]) {
+              ForEach((row * columns)..<min(colors.count, (row + 1) * columns),
+                      id: \.self) { i in swatch(i) }
+            }
+          }
+        }.frame(maxWidth: 940).padding()
+      } else {
+        ContentUnavailableView("Palette unavailable", systemImage: "paintpalette")
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Color(uiColor: .systemBackground))
+    .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
+      let live = YazeIOSBridge.tabletPalette()
+      if !(live as NSDictionary).isEqual(snapshot as NSDictionary) { snapshot = live }
+    }
+  }
+}
+
+// Derived display data only. Offline callers keep the document revision and
+// source bindings in their own selection callback.
+struct TabletBrowserItem: Identifiable {
+  enum Key: Hashable {
+    case room(Int), object(Int), sheet(Int), ink(Int)
+    case catalog(String) // Opaque page identity, never a ROM destination.
+  }
+  let id: Key
+  let name: String
+  var detail = ""
+  var uses = 0
+  var color: Int?
+  var selected = false
+
+  var number: Int? {
+    switch id {
+    case .room(let n), .object(let n), .sheet(let n), .ink(let n): return n
+    case .catalog: return nil
+    }
+  }
+
+  var canChoose: Bool {
+    if case .ink = id { return color.map { (0...0x7FFF).contains($0) } ?? false }
+    return true
+  }
+
+  func matches(_ query: String) -> Bool {
+    let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    if term.isEmpty { return true }
+    let prefix = term.lowercased().hasPrefix("0x") ? 2 : term.hasPrefix("$") ? 1 : 0
+    let digits = term.dropFirst(prefix)
+    if let value = Int(digits, radix: 16), value >= 0 {
+      if case .ink = id, digits.count == 4 { return value == color }
+      if value == number { return true }
+    }
+    return prefix == 0 && (name.localizedCaseInsensitiveContains(term)
+      || detail.localizedCaseInsensitiveContains(term))
+  }
+
+  static func results(_ items: [Self], query: String, usedOnly: Bool) -> [Self] {
+    items.filter { (!usedOnly || $0.uses > 0) && $0.matches(query) }
+  }
+}
+
+struct TabletAssetBrowser: View {
+  let items: [TabletBrowserItem]
+  let query: String
+  let choose: (TabletBrowserItem.Key) -> Void
+  @State private var usedOnly = false
+
+  var body: some View {
+    let supportsUsage = items.contains { $0.uses > 0 }
+    let results = TabletBrowserItem.results(items, query: query, usedOnly: supportsUsage && usedOnly)
+    if supportsUsage {
+      Toggle("Used in this room", isOn: $usedOnly).padding(.horizontal).frame(minHeight: 44)
+    }
+    if items.isEmpty {
+      ContentUnavailableView("No items loaded", systemImage: "tray")
+    } else if results.isEmpty {
+      ContentUnavailableView.search(text: query)
+    } else {
+      List(results) { item in
+        Button { if item.canChoose { choose(item.id) } } label: {
+          HStack {
+            if let word = item.color, item.canChoose {
+              RoundedRectangle(cornerRadius: 5).fill(tabletInkColor(word))
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(.secondary))
+                .frame(width: 44, height: 44)
+            }
+            if let id = item.number { Text(String(format: "$%03X", id)).monospacedDigit() }
+            VStack(alignment: .leading) {
+              Text(item.name).foregroundStyle(.primary)
+              if !item.detail.isEmpty { Text(item.detail).font(.subheadline).foregroundStyle(.secondary) }
+              if item.uses > 0 { Text("In room × \(item.uses)").font(.caption) }
+            }
+            Spacer()
+            if item.selected { Image(systemName: "checkmark") }
+          }.frame(minHeight: 44)
+        }
+        .disabled(!item.canChoose)
+        .accessibilityAddTraits(item.selected ? .isSelected : [])
+      }
+    }
+  }
+}
+
+private struct TabletInspector: View {
+  let dungeon: Bool
+  let graphics: Bool
+  private let inks = YazeIOSBridge.tabletInk()
+  let rooms: [OverlayDungeonRoom]
+  let context: [String: NSNumber]
+  @Environment(\.dismiss) private var dismiss
+  @State private var query = ""
+  @State private var showTools = true
+  @State private var fingerEditing = YazeIOSBridge.fingerTapEditing()
+  @State private var problem: String?
+
+  @State private var objectCounts: [NSNumber: NSNumber] = [:]
+  @State private var sheetLabels: [NSNumber: String] = [:]
+
+  private var browserItems: [TabletBrowserItem] {
+    (0..<count).compactMap { id -> TabletBrowserItem? in
+      let key = NSNumber(value: id)
+      if dungeon {
+        return TabletBrowserItem(id: showTools ? .object(id) : .room(id), name: title(id),
+          uses: showTools ? objectCounts[key]?.intValue ?? 0 : 0,
+          selected: id == (showTools ? tool : target))
+      }
+      if showTools {
+        let word = inks.indices.contains(id) ? inks[id].intValue : -1
+        return TabletBrowserItem(id: .ink(id), name: word < 0 ? "Reserved" : "Ink",
+          detail: word < 0 ? "" : String(format: "$%04X", word), color: word, selected: id == tool)
+      }
+      guard let label = sheetLabels[key] else { return nil }
+      return TabletBrowserItem(id: .sheet(id), name: label.isEmpty ? "Sheet" : label,
+        selected: id == target && context["isScratch"]?.boolValue == false)
+    }
+  }
+
+  private func selectItem(_ key: TabletBrowserItem.Key) {
+    switch key {
+    case .room(let id) where dungeon && !showTools,
+         .object(let id) where dungeon && showTools,
+         .sheet(let id) where graphics && !showTools,
+         .ink(let id) where graphics && showTools:
+      choose(id)
+    default: break
+    }
+  }
+
+  private var target: Int { context["target"]?.intValue ?? -1 }
+  private var tool: Int { context["tool"]?.intValue ?? -1 }
+  private var count: Int {
+    if !showTools { return context["count"]?.intValue ?? 0 }
+    return dungeon ? 0xF8 : context["limit"]?.intValue ?? 0
+  }
+  private var heading: String {
+    if graphics { return showTools ? "Inks" : "Sheets" }
+    if showTools { return dungeon ? "Objects" : "Tiles" }
+    return dungeon ? "Rooms" : "Maps"
+  }
+
+  private func title(_ id: Int) -> String {
+    if graphics { return showTools ? "Ink" : "Sheet" }
+    if !dungeon { return showTools ? "Tile" : "Map" }
+    if showTools { return YazeIOSBridge.tabletObjectName(id) }
+    return rooms.first { $0.roomID == id }?.name ?? "Room"
+  }
+
+  private var matches: [Int] {
+    let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    if term.isEmpty { return Array(0..<count) }
+    let hex = term.lowercased().replacingOccurrences(of: "0x", with: "")
+    let number = Int(hex, radix: 16)
+    return (0..<count).filter { $0 == number || title($0).localizedCaseInsensitiveContains(term) }
+  }
+
+  private func choose(_ id: Int) {
+    // The window may have changed documents while a sheet was visible.
+    let live = YazeIOSBridge.tabletContext()
+    guard YazeIOSBridge.tabletCanvasActive(),
+          YazeIOSBridge.currentEditorType() == (graphics ? "Graphics" : dungeon ? "Dungeon" : "Overworld"),
+          live["session"] == context["session"],
+          live["isScratch"] == context["isScratch"],
+          live["scratch"] == context["scratch"],
+          !graphics || !showTools || inks == YazeIOSBridge.tabletInk(),
+          live["target"] == context["target"] else {
+      problem = "The canvas changed. Close this inspector and reopen it."
+      return
+    }
+    let accepted = showTools ? YazeIOSBridge.chooseTabletTool(id)
+                             : YazeIOSBridge.chooseTabletTarget(id)
+    if accepted { dismiss() }
+    else {
+      problem = "This selection is unavailable. Check pending changes or custom assets in the full workspace."
+    }
+  }
+
+  var body: some View {
+    NavigationStack {
+      VStack(spacing: 8) {
+        if graphics {
+          Text(YazeIOSBridge.tabletSourceLabel()).font(.headline).padding(.horizontal)
+        }
+        Picker("Inspect", selection: $showTools) {
+          Text(graphics ? "Sheets" : dungeon ? "Rooms" : "Maps").tag(false)
+          Text(graphics ? "Inks" : dungeon ? "Objects" : "Tiles").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal)
+        .onChange(of: showTools) { _, _ in query = "" }
+
+        if let problem {
+          Text(problem).font(.callout).foregroundStyle(.primary).padding(.horizontal)
+        }
+        if showTools && dungeon {
+          Button("Stop placing and select") { choose(-1) }
+            .frame(minHeight: 44)
+        }
+        let choices = dungeon || graphics ? [] : matches
+        if dungeon || graphics {
+          TabletAssetBrowser(items: browserItems, query: query, choose: selectItem)
+            .id(showTools)
+            .task(id: showTools) {
+              if dungeon { objectCounts = YazeIOSBridge.tabletRoomObjectCounts() }
+              if graphics && !showTools { sheetLabels = YazeIOSBridge.tabletLoadedSheetLabels() }
+            }
+        } else if choices.isEmpty {
+          ContentUnavailableView.search(text: query)
+        } else if showTools {
+          ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 80))]) {
+              ForEach(choices, id: \.self) { id in
+                Button { choose(id) } label: {
+                  VStack {
+                    if let data = YazeIOSBridge.tabletTilePixels(id),
+                       data.count == 1024, let provider = CGDataProvider(data: data as CFData),
+                       let image = CGImage(width: 16, height: 16, bitsPerComponent: 8,
+                                           bitsPerPixel: 32, bytesPerRow: 64,
+                                           space: CGColorSpaceCreateDeviceRGB(),
+                                           bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                                           provider: provider, decode: nil, shouldInterpolate: false,
+                                           intent: .defaultIntent) {
+                      Image(decorative: image, scale: 1).interpolation(.none).resizable()
+                        .frame(width: 48, height: 48)
+                    }
+                    Text(String(format: "%03X", id)).font(.body.monospacedDigit())
+                    if id == tool { Image(systemName: "checkmark") }
+                  }
+                  .frame(minWidth: 64, minHeight: 64)
+                }
+                .accessibilityLabel(String(format: "Tile %03X", id))
+                .accessibilityAddTraits(id == tool ? .isSelected : [])
+              }
+            }
+            .padding(.horizontal)
+          }
+        } else {
+          List(choices, id: \.self) { id in
+            Button { choose(id) } label: {
+              HStack {
+                Text(String(format: "%03X", id)).monospacedDigit()
+                Text(title(id)).foregroundStyle(.primary)
+                Spacer()
+                if id == target { Image(systemName: "checkmark") }
+              }.frame(minHeight: 44)
+            }
+            .accessibilityAddTraits(id == target ? .isSelected : [])
+          }
+        }
+        Toggle("Edit with finger taps", isOn: $fingerEditing)
+          .frame(minHeight: 44)
+          .padding(.horizontal)
+          .onChange(of: fingerEditing) { _, enabled in
+            YazeIOSBridge.setFingerTapEditing(enabled)
+          }
+        Text("Drag to pan, pinch to zoom. Use Pencil for precise edits.")
+          .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
+      }
+      .navigationTitle(heading)
+      .navigationBarTitleDisplayMode(.inline)
+      .searchable(text: $query, prompt: "Hex ID or name")
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+      }
     }
   }
 }
@@ -897,6 +1487,7 @@ private struct OverlayMainMenuView: View {
   let openProjectPicker: () -> Void
   let openProjectBrowser: () -> Void
   let openOracleTools: () -> Void
+  let openPencilRemote: () -> Void
   let openAiPanel: () -> Void
   let openBuildPanel: () -> Void
   let openFilesPanel: () -> Void
@@ -932,6 +1523,11 @@ private struct OverlayMainMenuView: View {
         }
 
         Section("Quick Actions") {
+          if UIDevice.current.userInterfaceIdiom == .pad {
+            OverlayMenuRow(title: "Mac Remote", systemImage: "applepencil") {
+              runAndDismiss(openPencilRemote)
+            }
+          }
           OverlayMenuRow(title: "Open ROM", systemImage: "folder") {
             runAndDismiss(openRomPicker)
           }

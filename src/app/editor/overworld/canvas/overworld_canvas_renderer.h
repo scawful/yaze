@@ -70,7 +70,7 @@ class OverworldCanvasRenderer {
 
   /// @brief Draw the main overworld canvas with toolbar, maps, and entities.
   /// This is the primary entry point called from the OverworldCanvasPanel.
-  void DrawOverworldCanvas();
+  void DrawOverworldCanvas(bool show_tools = true);
 
   // =========================================================================
   // Panel Drawing Methods

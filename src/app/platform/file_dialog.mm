@@ -26,7 +26,6 @@
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-#include "app/platform/app_delegate.h"
 
 @interface AppDelegate : UIResponder <UIApplicationDelegate, UIDocumentPickerDelegate>
 @end
