@@ -77,6 +77,16 @@ class Arena {
   void RetireBitmap(Bitmap& bitmap);
 
   /**
+   * @brief Withdraw every deferred command for a bitmap being destroyed.
+   *
+   * Called by ~Bitmap. Safe during static destruction, when the Arena may
+   * already be gone. A texture whose DESTROY was still pending moves to the
+   * retired handles so that request is not lost. Owners that want the surface
+   * and texture reclaimed must still call RetireBitmap().
+   */
+  static void ForgetDestroyedBitmap(Bitmap& bitmap);
+
+  /**
    * @brief Destroy texture handles retired earlier in the frame.
    *
    * Call only after ImGui rendering/Present has completed, or immediately
@@ -406,6 +416,8 @@ class Arena {
   std::vector<TextureHandle> retired_texture_handles_;
   IRenderer* renderer_ = nullptr;
   bool is_shutdown_ = false;
+  // Trivially destructible, so it stays readable after the singleton is gone.
+  static inline bool instance_alive_ = false;
   TextureQueueStats texture_queue_stats_;
 
   // Palette change notification system

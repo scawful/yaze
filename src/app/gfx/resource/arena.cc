@@ -29,17 +29,23 @@ Arena& Arena::Get() {
 Arena::Arena() : bg1_(512, 512), bg2_(512, 512) {
   layer1_buffer_.fill(0);
   layer2_buffer_.fill(0);
+  instance_alive_ = true;
 }
 
 Arena::~Arena() {
   // Use the safe shutdown method that handles cleanup properly
   Shutdown();
+  // The Arena's own bitmaps, and any static ones, are destroyed after this.
+  instance_alive_ = false;
 }
 
 void Arena::QueueTextureCommand(TextureCommandType type, Bitmap* bitmap) {
   // Store generation at queue time for staleness detection
   uint32_t gen = bitmap ? bitmap->generation() : 0;
   texture_command_queue_.push_back({type, bitmap, gen});
+  if (bitmap) {
+    bitmap->arena_may_hold_commands_ = true;
+  }
 }
 
 bool Arena::HasPendingTextureCommand(TextureCommandType type,
@@ -85,6 +91,32 @@ void Arena::RetireBitmap(Bitmap& bitmap) {
   // are destroyed. Do not return a stale pointer to the pool in that case.
   if (surface != nullptr && surfaces_.contains(surface)) {
     FreeSurface(surface);
+  }
+}
+
+void Arena::ForgetDestroyedBitmap(Bitmap& bitmap) {
+  if (!instance_alive_) {
+    return;
+  }
+
+  Arena& arena = Get();
+  bool destroy_pending = false;
+  std::erase_if(arena.texture_command_queue_,
+                [&bitmap, &destroy_pending](const TextureCommand& command) {
+                  if (command.bitmap != &bitmap) {
+                    return false;
+                  }
+                  destroy_pending |=
+                      command.type == TextureCommandType::DESTROY &&
+                      command.generation == bitmap.generation();
+                  return true;
+                });
+
+  const TextureHandle texture = bitmap.texture();
+  auto& retired = arena.retired_texture_handles_;
+  if (destroy_pending && !arena.is_shutdown_ && texture != nullptr &&
+      std::find(retired.begin(), retired.end(), texture) == retired.end()) {
+    retired.push_back(texture);
   }
 }
 

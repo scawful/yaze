@@ -114,9 +114,10 @@ class Bitmap {
   Bitmap& operator=(Bitmap&& other) noexcept;
 
   /**
-   * @brief Destructor
+   * @brief Destructor. Withdraws texture commands the Arena still holds for
+   * this address, so a later queue pass never reads freed memory.
    */
-  ~Bitmap() = default;
+  ~Bitmap();
 
   /**
    * @brief Create a bitmap with the given dimensions and data
@@ -452,6 +453,11 @@ class Bitmap {
   // Incremented on each Create() call to detect reused/reallocated bitmaps
   uint32_t generation_ = 0;
   static inline uint32_t next_generation_ = 1;
+
+  // Set by the Arena once a texture command has been queued for this address.
+  // It describes the address, not the pixels, so copies and moves never carry
+  // it over. Lets the destructor skip the queue for never-queued bitmaps.
+  bool arena_may_hold_commands_ = false;
 
   // Pointer to the texture pixels
   void* texture_pixels = nullptr;
