@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <vector>
 
 #include "hacks/oracle/abyss_gbc_style.h"
@@ -76,6 +77,40 @@ TEST(RoomGraphicsSheetOverrideTest,
   EXPECT_EQ(pixel(), 3);
   room.SetGraphicsSheetOverrides({});
   EXPECT_EQ(pixel(), 1);
+}
+
+// The project's shared copy of a sheet must not hide the Abyss style's version
+// of it. A sheet the wall profile itself asks for still wins, as in game.
+TEST(RoomGraphicsSheetOverrideTest, AbyssStyleDrawsOverSharedBaseSheets) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  GameData data;
+  data.graphics_buffer.assign(16 * kSheetBytes, 1);
+  Room room(0, &rom, &data);
+  CompiledWallProfile profile;
+  profile.profile_id = 4;
+  for (const uint16_t sheet : {4, 5, 6})
+    profile.sheet_overrides[sheet].assign(kSheetBytes, 3);
+  profile.shared_base_sheets = {4, 6};
+  room.SetCustomWallProfilePreview(profile);
+  auto style = std::make_shared<abyss_gbc::StyleView>();
+  style->sheet_overrides[4].assign(kSheetBytes, 2);
+  style->sheet_overrides[5].assign(kSheetBytes, 2);
+  auto pixel = [&](int block) {
+    room.LoadRoomGraphics();
+    for (int i = 0; i < 16; ++i)
+      room.mutable_blocks()[i] = static_cast<uint8_t>(i);
+    room.CopyRoomGraphicsToBuffer();
+    return room.get_gfx_buffer()[block * kSheetBytes];
+  };
+  room.SetAbyssWorldPreview(true);
+  room.SetAbyssStylePreview(style);
+  EXPECT_EQ(pixel(4), 2);  // shared sheet: the style draws over it
+  EXPECT_EQ(pixel(5), 3);  // the profile's own sheet still wins
+  EXPECT_EQ(pixel(6), 3);  // shared sheet the style leaves alone
+  room.SetAbyssWorldPreview(false);
+  room.SetAbyssStylePreview(nullptr);
+  EXPECT_EQ(pixel(4), 3);
 }
 
 TEST(RoomGraphicsSheetOverrideTest, WrongSizedOverrideFallsBackToGameData) {
