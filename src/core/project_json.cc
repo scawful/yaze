@@ -540,14 +540,18 @@ absl::Status YazeProject::SaveToJsonFormat() {
   }
   proj["terrain_catalog_file"] =
       GetRelativePath(GetAbsolutePath(terrain_catalog_file));
-  proj["lyra_terrain_file"] =
-      GetRelativePath(GetAbsolutePath(lyra_terrain_file));
+  if (!lyra_terrain_file.empty()) {
+    proj["lyra_terrain_file"] =
+        GetRelativePath(GetAbsolutePath(lyra_terrain_file));
+  }
   if (!overlay_terrain.empty())
     proj["overlay_terrain"] = overlay_terrain;
   if (!minish_terrain.empty())
     proj["minish_terrain"] = minish_terrain;
-  proj["lyra_build_request_file"] =
-      GetRelativePath(GetAbsolutePath(lyra_build_request_file));
+  if (!lyra_build_request_file.empty()) {
+    proj["lyra_build_request_file"] =
+        GetRelativePath(GetAbsolutePath(lyra_build_request_file));
+  }
   if (!native_save_producer_file.empty()) {
     proj["native_save_producer_file"] =
         GetRelativePath(GetAbsolutePath(native_save_producer_file));

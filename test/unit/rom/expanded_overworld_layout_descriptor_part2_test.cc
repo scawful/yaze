@@ -1343,25 +1343,16 @@ TEST_F(NativeSpecialOverworldEditorTest, SidecarLifecycle) {
   fixture.SeedLoadedLegacyForModelTest(document, editor->overworld());
   Rom replacement;
   ASSERT_TRUE(replacement.LoadFromData(fixture.bytes).ok());
-  ASSERT_TRUE(editor->CreateLyraTerrain().ok());
-  ASSERT_TRUE(editor->lyra_canvas_.dirty());
-  const auto* draft = editor->lyra_canvas_.document();
-  const auto before = document.vector();
-  EXPECT_FALSE(editor->CheckRomReplacement(replacement).ok());
-  EXPECT_FALSE(editor->Load().ok());
-  EXPECT_EQ(editor->lyra_canvas_.document(), draft);
-  EXPECT_TRUE(editor->lyra_canvas_.dirty());
-  EXPECT_EQ(document.vector(), before);
+  // Legacy terrain sidecar authoring is retired even on non-native ROMs.
+  EXPECT_FALSE(editor->CreateLyraTerrain().ok());
+  EXPECT_FALSE(editor->OpenLyraTerrain("legacy.lyra-terrain.json").ok());
+  EXPECT_FALSE(editor->lyra_canvas_.loaded());
 
-  const auto saved = editor->lyra_canvas_.Save(&project, editor->overworld());
-  ASSERT_TRUE(saved.ok()) << saved;
-  const auto project_saved = project.Save();
-  ASSERT_TRUE(project_saved.ok()) << project_saved;
-  editor->ProjectSaveCommitted();
-  ASSERT_FALSE(editor->lyra_canvas_.dirty());
-  const auto sidecar = project.lyra_terrain_file;
+  // A lingering retired key on a native ROM still never loads a sidecar.
+  const auto sidecar = (root / "legacy.lyra-terrain.json").string();
+  WriteBytes(sidecar, std::vector<uint8_t>{'{', '}'});
   const auto sidecar_before = ReadBytes(sidecar);
-  ASSERT_FALSE(sidecar_before.empty());
+  project.lyra_terrain_file = sidecar;
   ASSERT_TRUE(editor->CheckRomReplacement(replacement).ok());
   ASSERT_TRUE(document.LoadFromData(fixture.bytes).ok());
   ASSERT_TRUE(zelda3::LoadGameData(document, data).ok());
@@ -1369,6 +1360,7 @@ TEST_F(NativeSpecialOverworldEditorTest, SidecarLifecycle) {
   ASSERT_TRUE(loaded.ok()) << loaded;
   EXPECT_FALSE(editor->is_lyra_preview());
   EXPECT_FALSE(editor->lyra_canvas_.loaded());
+  EXPECT_FALSE(editor->lyra_canvas_status_.ok());
   EXPECT_FALSE(editor->IsProjectTerrainMap(0xBF));
   EXPECT_EQ(editor->DisplayedMapCount(), 192);
   editor->SelectMapForEditing(0xBF, false);

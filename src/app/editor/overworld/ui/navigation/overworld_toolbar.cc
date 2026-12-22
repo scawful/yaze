@@ -257,10 +257,8 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   if (!overworld || !overworld->is_loaded() || !window_manager || !rom) {
     return;
   }
-  const bool project_terrain = !overworld->is_lyra_preview() && project &&
-                               !project->lyra_terrain_file.empty() &&
-                               current_map >= 0xA0 && current_map < 0xC0;
-  if (!project_terrain && !overworld->overworld_map(current_map)) {
+  const bool project_terrain = false;
+  if (!overworld->overworld_map(current_map)) {
     return;
   }
 

@@ -220,30 +220,13 @@ ProjectManager::PrepareProjectBuildRequest(
                        project, inputs.editing_source_path,
                        inputs.native_save_completion_pending));
 
+  RETURN_IF_ERROR(project.ValidateNoRetiredTerrainSidecar());
   const bool requires_configured_output =
-      !project.lyra_build_request_file.empty() ||
       !project.build_target.empty() ||
       (project.hack_manifest.loaded() &&
        !project.hack_manifest.build_pipeline().patched_rom.empty());
   std::string resolved_output;
-  if (!project.lyra_build_request_file.empty()) {
-    if (project.build_target.empty()) {
-      return absl::FailedPreconditionError(
-          "Expanded Build requires a configured build target");
-    }
-    // Capture intent before the child exists. Completed expanded proof belongs
-    // to completion/Run and can legitimately be absent for this generation.
-    std::error_code error;
-    const auto target = std::filesystem::weakly_canonical(
-        std::filesystem::u8path(project.GetAbsolutePath(project.build_target)),
-        error);
-    if (error) {
-      return absl::FailedPreconditionError(
-          "Cannot resolve expanded build target");
-    }
-    const auto utf8 = target.generic_u8string();
-    resolved_output.assign(utf8.begin(), utf8.end());
-  } else if (requires_configured_output) {
+  if (requires_configured_output) {
     ASSIGN_OR_RETURN(resolved_output, ResolveConfiguredProjectRunTargetPath(
                                           project, inputs.editing_source_path));
   }
@@ -482,27 +465,13 @@ absl::StatusOr<ProjectBuildAttemptResult> ProjectManager::CompleteBuildAttempt(
     result.process_status = load_status;
     return result;
   }
-  if (!live_project.lyra_build_request_file.empty()) {
-    ASSIGN_OR_RETURN(const auto expanded,
-                     live_project.ResolveExpandedBuildRunTarget(
-                         request.origin.editing_source_path));
-    if (!expanded || *expanded != request.resolved_output_path) {
-      result.terminal_state = ProjectBuildTerminalState::kFailed;
-      result.process_status = absl::FailedPreconditionError(
-          "Build output does not match the expanded run target contract");
-      return result;
-    }
-  }
-
   result.terminal_state = ProjectBuildTerminalState::kSucceeded;
   result.run_eligible = true;
-  if (live_project.lyra_build_request_file.empty()) {
-    // Without the record a later process must build again before Run.
-    (void)WriteProjectBuildRecord(
-        request.origin.project_descriptor_path,
-        {request.origin.editing_source_path, result.output_path,
-         result.output_sha256, result.output_size, result.saved_input});
-  }
+  // Without the record a later process must build again before Run.
+  (void)WriteProjectBuildRecord(
+      request.origin.project_descriptor_path,
+      {request.origin.editing_source_path, result.output_path,
+       result.output_sha256, result.output_size, result.saved_input});
   verified_build_provenance_[ProjectBuildResultKey(
       request.origin.session_id, request.origin.project_descriptor_path)] =
       result;
@@ -749,14 +718,7 @@ ProjectManager::ValidateProjectRunSelection(
     }
   }
 
-  if (!last_result.has_value() && !project.lyra_build_request_file.empty()) {
-    // The resolver above has authenticated the existing expanded receipt and
-    // its current saved generation. A local failed/cancelled attempt prevents
-    // this external-adoption path until a new successful build.
-    authorized = true;
-  }
-
-  if (!last_result.has_value() && project.lyra_build_request_file.empty()) {
+  if (!last_result.has_value()) {
     if (const auto record = ReadProjectBuildRecord(project.filepath,
                                                    inputs.editing_source_path);
         record.has_value() && record->output_path == run_target &&

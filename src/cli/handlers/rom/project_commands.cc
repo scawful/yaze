@@ -74,7 +74,7 @@ absl::Status ProjectAdoptNativeOverworldCommandHandler::Execute(
     Rom*, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
   project::YazeProject project;
-  RETURN_IF_ERROR(project.Open(*parser.GetString("project")));
+  RETURN_IF_ERROR(project.OpenForLegacyImport(*parser.GetString("project")));
   project::NativeOverworldImportBuildSettings build;
   build.code_folder = parser.GetString("code-folder").value_or("");
   build.build_script = parser.GetString("build-command").value_or("");

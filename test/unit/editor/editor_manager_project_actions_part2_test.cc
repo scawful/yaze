@@ -402,135 +402,43 @@ TEST(EditorManagerProjectActionsTest,
 #endif
 
 TEST(EditorManagerProjectActionsTest,
-     ExpandedPreviewTracksVerifiedFilesAndClearsRejectedEvidence) {
+     RetiredExpandedRequestAndSidecarFailClosed) {
   ScopedImGuiContext imgui;
   auto renderer = std::make_unique<gfx::NullRenderer>();
   auto manager = std::make_unique<EditorManager>();
   test::InitializeWithIsolatedSettings(*manager, renderer.get());
   manager->SetAssetLoadMode(AssetLoadMode::kLazy);
-  ScopedTempDir temp(MakeTempDir("yaze_preview_evidence"));
-  ExpandedRunFixture fixture(*manager, temp.path);
-  fixture.Initialize();
-  ASSERT_FALSE(::testing::Test::HasFatalFailure());
-  ASSERT_OK(manager->BuildCurrentProject());
-  auto* project = manager->GetCurrentProject();
-  ASSERT_NE(project, nullptr);
+  ScopedTempDir temp(MakeTempDir("yaze_retired_expanded_request"));
+  const auto rom = temp.path / "rom";
+  const auto project_path = temp.path / "project.yaze";
+  WriteRomFile(rom, "RETIRED SIDECAR FIXTURE");
+  ExpandedRunFixture::Write(
+      project_path,
+      "[project]\nname=Retired Expanded\n\n[files]\nrom_filename=rom\n"
+      "lyra_terrain_file=terrain.json\n"
+      "lyra_build_request_file=request.json\n");
+
+  project::YazeProject blocked;
+  const auto open_status = blocked.Open(project_path.string());
+  EXPECT_TRUE(absl::IsFailedPrecondition(open_status)) << open_status;
+  EXPECT_NE(open_status.message().find("retired"), std::string::npos);
+
+  const auto manager_open = manager->OpenRomOrProject(project_path.string());
+  EXPECT_FALSE(manager_open.ok());
+  EXPECT_NE(manager_open.message().find("retired"), std::string::npos);
+
+  project::YazeProject legacy;
+  ASSERT_OK(legacy.OpenForLegacyImport(project_path.string()));
   std::vector<std::string> paths;
-  auto resolve = [&] {
-    return project->ResolveExpandedBuildWithEvidence(fixture.source.string(),
-                                                     &paths);
-  };
-  const auto selected = resolve();
-  ASSERT_TRUE(selected.ok()) << selected.status();
-  ASSERT_TRUE(selected->has_value());
-  EXPECT_EQ(**selected, fixture.target.string());
-  for (const auto& path :
-       {fixture.request, fixture.prepare, fixture.verification, fixture.context,
-        fixture.build_receipt, fixture.target}) {
-    EXPECT_NE(std::find(paths.begin(), paths.end(), path.string()), paths.end())
-        << path;
-  }
-#if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
-  SavedBuildPreview worker;
-  for (const auto& path : paths) {
-    ASSERT_TRUE(worker.Watch(path)) << path;
-  }
-  SavedBuildPreview panel;
-  const auto evidence = worker.EncodeDependencies();
-  ASSERT_TRUE(panel.AcceptDependencies(evidence));
-  EXPECT_TRUE(panel.Unchanged());
-#endif
-  ExpandedRunFixture::Write(fixture.verification, "{}");
-#if defined(MACOS) && defined(YAZE_WITH_JSON) && defined(YAZE_HTTP_API_ENABLED)
-  EXPECT_FALSE(panel.Unchanged());
-  EXPECT_FALSE(panel.AcceptDependencies(evidence));
-#endif
-  EXPECT_FALSE(resolve().ok());
+  const auto resolved =
+      legacy.ResolveExpandedBuildWithEvidence(rom.string(), &paths);
+  EXPECT_TRUE(absl::IsFailedPrecondition(resolved.status()))
+      << resolved.status();
+  EXPECT_NE(resolved.status().message().find("retired"), std::string::npos);
   EXPECT_TRUE(paths.empty());
-}
-
-TEST(EditorManagerProjectActionsTest,
-     ExpandedExternalGenerationCannotOverrideFailedLocalBuild) {
-  ScopedImGuiContext imgui;
-  for (const bool fail_local : {false, true}) {
-    SCOPED_TRACE(fail_local);
-    auto renderer = std::make_unique<gfx::NullRenderer>();
-    auto manager = std::make_unique<EditorManager>();
-    test::InitializeWithIsolatedSettings(*manager, renderer.get());
-    manager->SetAssetLoadMode(AssetLoadMode::kLazy);
-    ScopedTempDir temp(MakeTempDir("yaze_external_generation"));
-    ExpandedRunFixture fixture(*manager, temp.path);
-    fixture.Initialize();
-    ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    // Publish the same complete generation outside the editor in both cases.
-    for (const auto& path : {fixture.target, fixture.symbols,
-                             fixture.verification, fixture.build_receipt}) {
-      ASSERT_TRUE(
-          std::filesystem::copy_file(fixture.staged / path.filename(), path));
-    }
-    if (fail_local) {
-#ifdef _WIN32
-      ExpandedRunFixture::Write(fixture.root / "build-fixture.cmd",
-                                "@exit /b 17\r\n");
-#else
-      ExpandedRunFixture::Write(fixture.root / "build-fixture.sh", "exit 17\n");
-#endif
-      ASSERT_FALSE(manager->BuildCurrentProject().ok());
-    }
-    // Prove that any refusal comes from the local attempt, not stale files.
-    const auto selected =
-        manager->GetCurrentProject()->ResolveExpandedBuildWithEvidence(
-            fixture.source.string(), nullptr);
-    ASSERT_TRUE(selected.ok()) << selected.status();
-    ASSERT_TRUE(selected->has_value());
-    ASSERT_EQ(**selected, fixture.target.string());
-    const auto run = manager->RunCurrentProject();
-    if (fail_local) {
-      EXPECT_EQ(run.code(), absl::StatusCode::kFailedPrecondition);
-      EXPECT_EQ(run.message(), "Build the project before running its output");
-    } else {
-      ASSERT_OK(run);
-      EXPECT_EQ(
-          LoadedLoRomSha256(*manager, 0x400000),
-          fixture.verification_json["compiled_rom_sha256"].get<std::string>());
-    }
-    EXPECT_EQ(std::filesystem::path(manager->GetCurrentRom()->filename()),
-              fixture.source);
-  }
-}
-
-TEST(EditorManagerProjectActionsTest,
-     ExpandedBuildThenRunLoadsSameGenerationPathAndHash) {
-  ScopedImGuiContext imgui;
-  auto renderer = std::make_unique<gfx::NullRenderer>();
-  auto manager = std::make_unique<EditorManager>();
-  test::InitializeWithIsolatedSettings(*manager, renderer.get());
-  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
-  ScopedTempDir temp(MakeTempDir("yaze_build_then_run_generation"));
-  ExpandedRunFixture fixture(*manager, temp.path);
-  fixture.Initialize();
-  ASSERT_FALSE(::testing::Test::HasFatalFailure());
-  ASSERT_FALSE(std::filesystem::exists(fixture.target));
-  ASSERT_OK(manager->BuildCurrentProject());
-  EXPECT_EQ(ContentRegistry::Context::build_workflow_status().state,
-            ProjectWorkflowState::kSuccess);
-  const auto built_hash = core::ComputeSourceArtifactFileSha256(fixture.target);
-  ASSERT_TRUE(built_hash.ok()) << built_hash.status();
-  const auto source_hash =
-      core::ComputeSourceArtifactFileSha256(fixture.source);
-  ASSERT_TRUE(source_hash.ok()) << source_hash.status();
-  ASSERT_OK(manager->RunCurrentProject());
-  const auto status = ContentRegistry::Context::run_workflow_status();
-  EXPECT_EQ(status.state, ProjectWorkflowState::kSuccess);
-  EXPECT_EQ(std::filesystem::path(status.detail), fixture.target);
-  EXPECT_EQ(
-      *built_hash,
-      fixture.verification_json["compiled_rom_sha256"].get<std::string>());
-  EXPECT_EQ(LoadedLoRomSha256(*manager, 0x400000), *built_hash);
-  EXPECT_NE(*built_hash, *source_hash);
-  EXPECT_EQ(std::filesystem::path(manager->GetCurrentRom()->filename()),
-            fixture.source);
-  EXPECT_FALSE(std::filesystem::exists(fixture.proof.parent_path()));
+  const auto env = BuildProjectCommandEnvironment(legacy, rom.string());
+  EXPECT_TRUE(absl::IsFailedPrecondition(env.status())) << env.status();
+  EXPECT_NE(env.status().message().find("retired"), std::string::npos);
 }
 
 void PublishProjectFixtureNativeSave(const project::YazeProject& project,
@@ -555,7 +463,6 @@ void PublishProjectFixtureNativeSave(const project::YazeProject& project,
   }
   for (const auto& [role, reference] :
        std::vector<std::pair<std::string, std::string>>{
-           {"sidecar", project.lyra_terrain_file},
            {"producer_identity", project.native_save_producer_file},
            {"transfer_proof", project.native_save_transfer_proof_file}}) {
     if (reference.empty()) {
@@ -568,40 +475,6 @@ void PublishProjectFixtureNativeSave(const project::YazeProject& project,
   }
   const auto receipt = core::PublishNativeSaveReceipt(request);
   ASSERT_TRUE(receipt.ok()) << receipt.status();
-}
-
-TEST(EditorManagerProjectActionsTest,
-     RunWithoutExpandedAdmissionRetainsManifestTarget) {
-  ScopedImGuiContext imgui;
-  auto renderer = std::make_unique<gfx::NullRenderer>();
-  auto manager = std::make_unique<EditorManager>();
-  test::InitializeWithIsolatedSettings(*manager, renderer.get());
-  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
-  ScopedTempDir temp(MakeTempDir("yaze_run_unadmitted_manifest"));
-  ExpandedRunFixture fixture(*manager, temp.path);
-  fixture.Initialize();
-  ASSERT_FALSE(::testing::Test::HasFatalFailure());
-  // A Lyra document or legacy receipt reference alone is not expanded admission.
-  auto* project = manager->GetCurrentProject();
-  project->native_save_producer_file.clear();
-  project->native_save_transfer_proof_file.clear();
-  project->lyra_build_request_file.clear();
-  ASSERT_FALSE(project->lyra_terrain_file.empty());
-  ASSERT_FALSE(std::filesystem::exists(fixture.target));
-  project->build_script = CopyCommand(fixture.seed, fixture.stale);
-  ASSERT_OK(SaveProjectFixture(*project));
-  PublishProjectFixtureNativeSave(*project, fixture.source, fixture.editor);
-  ASSERT_FALSE(::testing::Test::HasFatalFailure());
-  ASSERT_OK(manager->BuildCurrentProject());
-  ASSERT_OK(manager->RunCurrentProject());
-  EXPECT_EQ(std::filesystem::path(
-                ContentRegistry::Context::run_workflow_status().detail),
-            fixture.stale);
-  const auto expected = core::ComputeSourceArtifactFileSha256(fixture.stale);
-  ASSERT_TRUE(expected.ok()) << expected.status();
-  EXPECT_EQ(
-      LoadedLoRomSha256(*manager, std::filesystem::file_size(fixture.stale)),
-      *expected);
 }
 
 TEST(EditorManagerProjectActionsTest,
@@ -631,8 +504,6 @@ TEST(EditorManagerProjectActionsTest,
         "[project]\nname=" + std::string(name) +
             "\nproject_id=yaze_daily_manifest_fixture\n\n"
             "[files]\nrom_filename=rom\ncode_folder=project\n"
-            "lyra_terrain_file=assets/project/lyra_terrain_file/"
-            "unified.lyra-terrain.json\nlyra_build_request_file=\n"
             "hack_manifest_file=project/Roms/hack_manifest.json\n"
             "native_save_producer_file=transfer/producer-identity.json\n"
             "native_save_transfer_proof_file=transfer/transfer-proof.json\n\n"
@@ -663,8 +534,7 @@ TEST(EditorManagerProjectActionsTest,
     ExpandedRunFixture::Write(producer, "selected generic producer fixture");
     // These capability documents are bound inputs, not expanded admission.
     for (const auto& reference :
-         {saved_project.lyra_terrain_file,
-          saved_project.native_save_producer_file,
+         {saved_project.native_save_producer_file,
           saved_project.native_save_transfer_proof_file}) {
       ExpandedRunFixture::Write(saved_project.GetAbsolutePath(reference),
                                 "{}\n");
@@ -678,7 +548,6 @@ TEST(EditorManagerProjectActionsTest,
     std::vector<std::pair<std::filesystem::path, std::string>> native_before;
     for (const std::filesystem::path& path : std::vector<std::filesystem::path>{
              descriptor.string() + ".native-save.json", context->path,
-             saved_project.GetAbsolutePath(saved_project.lyra_terrain_file),
              saved_project.GetAbsolutePath(
                  saved_project.native_save_producer_file),
              saved_project.GetAbsolutePath(
@@ -714,150 +583,6 @@ TEST(EditorManagerProjectActionsTest,
     for (const auto& [path, before] : native_before) {
       EXPECT_EQ(ReadFile(path), before) << path;
     }
-  }
-}
-
-TEST(EditorManagerProjectActionsTest,
-     ExpandedRunRejectsChangedOrUnadmittedGenerationWithoutManifestFallback) {
-  using Fixture = ExpandedRunFixture;
-  using Json = Fixture::Json;
-  const std::vector<std::pair<std::string, std::function<void(Fixture&)>>>
-      cases{{"missing build receipt",
-             [](auto& f) { std::filesystem::remove(f.build_receipt); }},
-            {"malformed build receipt",
-             [](auto& f) { Fixture::Write(f.build_receipt, "{"); }},
-            {"in-progress build",
-             [](auto& f) {
-               f.build_json["state"] = "in_progress";
-               Fixture::WriteJson(f.build_receipt, f.build_json);
-             }},
-            {"failed build",
-             [](auto& f) {
-               f.build_json["finish"]["exit_code"] = 7;
-               Fixture::WriteJson(f.build_receipt, f.build_json);
-             }},
-            {"required build gap",
-             [](auto& f) {
-               f.build_json["finish"]["required_gaps"] =
-                   Json::array({"lyra_verify"});
-               Fixture::WriteJson(f.build_receipt, f.build_json);
-             }},
-            {"changed compiled ROM",
-             [](auto& f) {
-               std::fstream rom(
-                   f.target, std::ios::in | std::ios::out | std::ios::binary);
-               rom.seekp(0x7FC0);
-               rom.put('X');
-             }},
-            {"missing verification",
-             [](auto& f) { std::filesystem::remove(f.verification); }},
-            {"legacy verification",
-             [](auto& f) {
-               f.verification_json["kind"] =
-                   "lyra.ordinary_build_verification.v1";
-               Fixture::WriteJson(f.verification, f.verification_json);
-               f.build_json["artifacts"]["lyra_verification"] =
-                   Fixture::Artifact(f.verification);
-               Fixture::WriteJson(f.build_receipt, f.build_json);
-             }},
-            {"preview-only admission",
-             [](auto& f) {
-               f.prepare_json["ordinary_build_ready"] = false;
-               f.prepare_json["runtime_scope"] = "seeded_checkpoint_preview";
-               Fixture::WriteJson(f.prepare, f.prepare_json);
-               f.verification_json["prepared_sha256"] =
-                   Fixture::Binding(f.prepare)["sha256"];
-               Fixture::WriteJson(f.verification, f.verification_json);
-               f.build_json["artifacts"]["lyra_prepare"] =
-                   Fixture::Artifact(f.prepare);
-               f.build_json["artifacts"]["lyra_verification"] =
-                   Fixture::Artifact(f.verification);
-               Fixture::WriteJson(f.build_receipt, f.build_json);
-             }},
-            {"next native Save",
-             [](auto& f) {
-               auto receipt = Json::parse(ReadFile(f.save_receipt));
-               receipt["generation"] = Fixture::kGeneration + 1;
-               receipt["operation_id"] = "next-native-save";
-               Fixture::WriteJson(f.save_receipt, receipt);
-             }},
-            {"legacy receipt cannot replace canonical completion",
-             [](auto& f) {
-               std::filesystem::copy_file(f.save_receipt,
-                                          f.root / "legacy-receipt.json");
-               std::filesystem::remove(f.save_receipt);
-             }},
-            {"rebound native context",
-             [](auto& f) {
-               auto context = Json::parse(ReadFile(f.context));
-               context["state"] = "rebound";
-               context["native_commit"] = nullptr;
-               Fixture::WriteJson(f.context, context);
-             }},
-            {"changed selected editor",
-             [](auto& f) { Fixture::Write(f.editor, "new editor\n"); }},
-            {"changed terrain",
-             [](auto& f) {
-               Fixture::Write(f.root / "terrain.json", "{\"changed\":true}\n");
-             }},
-            {"changed transfer target",
-             [](auto& f) {
-               f.request_json["target"]["path"] = Fixture::Text(f.stale);
-               Fixture::WriteJson(f.request, f.request_json);
-             }},
-            {"changed active target",
-             [](auto& f) {
-               f.manager.GetCurrentProject()->build_target = f.stale.string();
-             }},
-            {"missing selected request file",
-             [](auto& f) { std::filesystem::remove(f.request); }},
-            {"malformed selected request file",
-             [](auto& f) { Fixture::Write(f.request, "{"); }},
-            {"selected request without producer",
-             [](auto& f) {
-               f.manager.GetCurrentProject()->native_save_producer_file.clear();
-             }},
-            {"selected request without proof",
-             [](auto& f) {
-               f.manager.GetCurrentProject()
-                   ->native_save_transfer_proof_file.clear();
-             }},
-            {"selected request without native-save capabilities",
-             [](auto& f) {
-               auto* project = f.manager.GetCurrentProject();
-               project->native_save_producer_file.clear();
-               project->native_save_transfer_proof_file.clear();
-             }},
-            {"selected request without terrain", [](auto& f) {
-               f.manager.GetCurrentProject()->lyra_terrain_file.clear();
-             }}};
-  for (const auto& [name, mutate] : cases) {
-    SCOPED_TRACE(name);
-    ScopedImGuiContext imgui;
-    auto renderer = std::make_unique<gfx::NullRenderer>();
-    auto manager = std::make_unique<EditorManager>();
-    test::InitializeWithIsolatedSettings(*manager, renderer.get());
-    manager->SetAssetLoadMode(AssetLoadMode::kLazy);
-    ScopedTempDir temp(MakeTempDir("yaze_rejected_run_generation"));
-    Fixture fixture(*manager, temp.path);
-    fixture.Initialize();
-    ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    ASSERT_OK(manager->BuildCurrentProject());
-    ASSERT_OK(manager->RunCurrentProject());
-    const auto runtime_before = LoadedLoRomSha256(*manager, 0x400000);
-    const auto source_before =
-        core::ComputeSourceArtifactFileSha256(fixture.source);
-    ASSERT_TRUE(source_before.ok()) << source_before.status();
-    mutate(fixture);
-    const auto result = manager->RunCurrentProject();
-    EXPECT_FALSE(result.ok()) << name;
-    EXPECT_EQ(ContentRegistry::Context::run_workflow_status().state,
-              ProjectWorkflowState::kFailure);
-    EXPECT_EQ(LoadedLoRomSha256(*manager, 0x400000), runtime_before);
-    const auto source_after =
-        core::ComputeSourceArtifactFileSha256(fixture.source);
-    ASSERT_TRUE(source_after.ok()) << source_after.status();
-    EXPECT_EQ(*source_after, *source_before);
   }
 }
 

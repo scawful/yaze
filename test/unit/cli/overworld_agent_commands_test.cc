@@ -106,11 +106,11 @@ TEST(LyraVerifyProjectCommandTest,
   command.SetProjectContext(&project);
   auto status = command.Execute(&rom, args, out);
   EXPECT_TRUE(absl::IsFailedPrecondition(status));
-  EXPECT_NE(status.message().find("before building"), std::string::npos);
+  EXPECT_NE(status.message().find("retired"), std::string::npos);
   project.lyra_terrain_file = "Game.lyra-terrain.json";
   status = command.Execute(&rom, args, out);
   EXPECT_TRUE(absl::IsFailedPrecondition(status));
-  EXPECT_NE(status.message().find("missing"), std::string::npos);
+  EXPECT_NE(status.message().find("retired"), std::string::npos);
   EXPECT_EQ(rom.vector(), before);
 }
 

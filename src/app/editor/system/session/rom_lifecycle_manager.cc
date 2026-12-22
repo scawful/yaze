@@ -850,8 +850,7 @@ namespace {
 
 bool ProjectRequiresNativeSaveIdentity(const project::YazeProject& project) {
   return !project.native_save_producer_file.empty() ||
-         !project.native_save_transfer_proof_file.empty() ||
-         !project.lyra_build_request_file.empty();
+         !project.native_save_transfer_proof_file.empty();
 }
 
 #if defined(YAZE_WITH_JSON) && !defined(__EMSCRIPTEN__)
@@ -940,8 +939,6 @@ absl::StatusOr<ProjectSavedInputIdentity> CaptureGenericSavedBuildInputIdentity(
                      core::ComputeSourceArtifactFileSha256(rom_path));
     canonical += "|" + rom_hash;
   }
-  RETURN_IF_ERROR(AppendConfiguredInputHash(canonical, project,
-                                            project.lyra_build_request_file));
   if (project.hack_manifest.loaded()) {
     RETURN_IF_ERROR(AppendConfiguredInputHash(
         canonical, project, project.hack_manifest.build_pipeline().dev_rom));

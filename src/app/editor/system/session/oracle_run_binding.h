@@ -18,8 +18,7 @@ inline bool Enabled(const project::YazeProject& project) {
          root / ".workspace/yaze/oracle-beta-context.json" == context &&
          project.build_script.find("dev_project_build.py") !=
              std::string::npos &&
-         project.run_script.empty() &&
-         project.lyra_build_request_file.empty() &&
+         project.run_script.empty() && !project.HasRetiredTerrainSidecar() &&
          project.GetAbsolutePath(project.rom_filename) == root / "rom" &&
          project.GetAbsolutePath(project.code_folder) ==
              root / "compiler-source" &&

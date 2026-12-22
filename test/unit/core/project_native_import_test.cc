@@ -211,6 +211,14 @@ TEST_F(NativeOverworldProjectImportTest,
   project_.lyra_build_request_file = "request.json";
   ASSERT_TRUE(project_.Save().ok());
   descriptor_ = Read(root_ / "project.yaze");
+  YazeProject blocked;
+  const auto open_status = blocked.Open((root_ / "project.yaze").string());
+  EXPECT_FALSE(open_status.ok());
+  EXPECT_NE(open_status.message().find("retired"), std::string::npos);
+  YazeProject legacy;
+  ASSERT_TRUE(
+      legacy.OpenForLegacyImport((root_ / "project.yaze").string()).ok());
+  EXPECT_EQ(legacy.lyra_build_request_file, (root_ / "request.json").string());
   EXPECT_FALSE(Prepare().ok());
   EXPECT_EQ(Read(root_ / "rom").size(), 0x200000);
 }

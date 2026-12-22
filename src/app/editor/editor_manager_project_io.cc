@@ -159,7 +159,6 @@ std::map<std::string, std::string> ProjectSaveSources(
   for (size_t i = 0; i < project.additional_roms.size(); ++i)
     add("dependency.additional_roms." + std::to_string(i),
         project.additional_roms[i]);
-  add("sidecar", project.lyra_terrain_file);
   add("dependency.labels_filename", project.labels_filename);
   add_unless_build_output("dependency.symbols_filename",
                           project.symbols_filename);
@@ -1725,27 +1724,9 @@ absl::Status EditorManager::RecordCompletedNativeSave(
         request.binding_errors.push_back(
             "Graphics preview dependency binding requires JSON support");
 #endif
-      if (!project.lyra_terrain_file.empty()) {
-        auto* overworld = static_cast<OverworldEditor*>(
-            GetCurrentEditorSet()->GetExistingEditor(EditorType::kOverworld));
-        if (!overworld || !overworld->lyra_canvas_.loaded()) {
-          request.binding_errors.push_back("Terrain document is not loaded");
-        } else {
-          auto context = project;
-          const auto valid = overworld->lyra_canvas_.ValidateSave(
-              &context, overworld->overworld());
-          if (!valid.ok())
-            request.binding_errors.push_back(std::string(valid.message()));
-          std::ifstream input(
-              project.GetAbsolutePath(project.lyra_terrain_file));
-          const std::string bytes{std::istreambuf_iterator<char>(input), {}};
-          const auto* live = overworld->lyra_canvas_.document();
-          const auto saved =
-              core::LyraTerrainDocument::Parse(bytes, live->profile());
-          if (!saved.ok() || saved->Serialize() != live->Serialize())
-            request.binding_errors.push_back(
-                "Saved terrain differs from the live document");
-        }
+      if (project.HasRetiredTerrainSidecar()) {
+        request.binding_errors.push_back(
+            std::string(project.ValidateNoRetiredTerrainSidecar().message()));
       }
     }
     // Keep completion recordable when a large or malformed project has many
