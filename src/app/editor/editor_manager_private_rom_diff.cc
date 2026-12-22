@@ -356,7 +356,7 @@ void EditorManager::DrawPrivateRomDiffForReview() {
     const auto* viewport = ImGui::GetMainViewport();
     const float margin = gui::ScaledPx(12.0f);
     const ImVec2 size(
-        std::min(gui::ScaledPx(530.0f), viewport->WorkSize.x - 2 * margin),
+        std::min(gui::ScaledPx(440.0f), viewport->WorkSize.x - 2 * margin),
         std::min(gui::ScaledPx(520.0f), viewport->WorkSize.y - 2 * margin));
     ImGui::SetNextWindowSize(size, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(

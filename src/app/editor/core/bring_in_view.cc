@@ -175,6 +175,7 @@ void BringInView::DrawList(BringInModel& model, float height) {
         if (model.can_edit())
           model.Show(id);
       }
+      Tooltip(model.name(id));
       ImGui::TableNextColumn();
       const auto changed = Names(model.parts(id));
       ImGui::TextUnformatted(changed.c_str());
