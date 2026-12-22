@@ -172,6 +172,87 @@ std::string DoorEdgeTypeName(int direction) {
   }
 }
 
+// Walk the verified, directed links backwards from the requested room once.
+// This yields the fewest room changes for every entrance and nearby save.
+// Reversing an ordinary forward route would invent return paths through pits.
+absl::Status DiscoverApproaches(Rom& rom, int target, int max_depth,
+                                const std::set<uint8_t>& warp_tags,
+                                resources::OutputFormatter& formatter) {
+  ASSIGN_OR_RETURN(int count, ActiveRegularEntranceLimit(rom));
+  zelda3::RoomLinkFactsCache cache(&rom);
+  const int rooms = cache.room_count();
+  const auto lookup = cache.AsLookup();
+  std::vector<std::vector<zelda3::RoomLink>> incoming(rooms);
+  for (int room = 0; room < rooms; ++room) {
+    for (auto& link :
+         zelda3::CollectRoomLinks(room, lookup, warp_tags, rooms)) {
+      if (link.strong && link.to >= 0 && link.to < rooms)
+        incoming[link.to].push_back(std::move(link));
+    }
+  }
+  RETURN_IF_ERROR(cache.status());
+  std::vector<int> distance(rooms, -1);
+  std::vector<const zelda3::RoomLink*> next(rooms, nullptr);
+  std::vector<int> queue{target};
+  distance[target] = 0;
+  for (size_t i = 0; i < queue.size(); ++i) {
+    const int here = queue[i];
+    if (distance[here] == max_depth)
+      continue;
+    for (const auto& edge : incoming[here]) {
+      if (distance[edge.from] >= 0)
+        continue;
+      distance[edge.from] = distance[here] + 1;
+      next[edge.from] = &edge;
+      queue.push_back(edge.from);
+    }
+  }
+
+  // Use the active entrance table, including expanded IDs. A record in
+  // this table alone says nothing about outdoor access or the player's kit.
+  std::vector<std::vector<int>> starts(rooms);
+  int skipped = 0;
+  for (int id = 0; id < count; ++id) {
+    const auto entry = zelda3::ReadDungeonEntranceTarget(rom, id);
+    if (!entry || entry->room_id < 0 || entry->room_id >= rooms) {
+      ++skipped;
+      continue;
+    }
+    if (distance[entry->room_id] >= 0)
+      starts[entry->room_id].push_back(id);
+  }
+  formatter.BeginObject("approach");
+  formatter.AddField("target_room", RoomHex(target));
+  formatter.AddField("max_depth", max_depth);
+  formatter.AddField("unresolved_entrances", skipped);
+  formatter.AddField("basis",
+                     "Directed room connections only. Check doors, floor and "
+                     "equipment at the approach.");
+  formatter.BeginArray("starts");
+  for (const int room : queue) {
+    if (starts[room].empty())
+      continue;
+    formatter.BeginObject();
+    formatter.AddField("room_id", RoomHex(room));
+    formatter.AddField("changes", distance[room]);
+    formatter.BeginArray("entrances");
+    for (int id : starts[room])
+      formatter.AddArrayItem(absl::StrFormat("0x%02X", id));
+    formatter.EndArray();
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+  // One next step per reachable room, including non-entrance rooms where a
+  // save can start. Shared suffixes are emitted only once.
+  formatter.BeginArray("toward_target");
+  for (int room : queue)
+    if (next[room])
+      AddLinkObject(formatter, *next[room]);
+  formatter.EndArray();
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
 }  // namespace
 
 absl::Status DungeonGraphCommandHandler::Execute(
@@ -433,6 +514,9 @@ absl::Status DungeonDiscoverCommandHandler::ValidateArgs(
   const auto room_opt = parser.GetString("room");
   const bool has_entrance_flag = parser.HasFlag("entrance");
   const bool has_room_flag = parser.HasFlag("room");
+  if (parser.HasFlag("approach") && !room_opt.has_value())
+    return absl::InvalidArgumentError(
+        "--approach requires --room as its destination");
   if (!has_entrance_flag && !entrance_opt.has_value() && !has_room_flag &&
       !room_opt.has_value()) {
     return absl::InvalidArgumentError(
@@ -504,6 +588,10 @@ absl::Status DungeonDiscoverCommandHandler::Execute(
                           start_room, room_count - 1));
     }
   }
+
+  if (parser.HasFlag("approach"))
+    return DiscoverApproaches(*rom, start_room, max_depth, *warp_tags,
+                              formatter);
 
   // BFS over mutual neighbor doors, stairs, warp tags, holes, and teleport
   // doors. Only strong links the game can take are followed; weak one-sided
