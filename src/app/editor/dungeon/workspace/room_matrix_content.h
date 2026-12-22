@@ -123,6 +123,11 @@ class RoomMatrixContent : public WindowContent {
       std::function<uint8_t(int)> resolver) {
     preview_entrance_blockset_resolver_ = std::move(resolver);
   }
+  // Give the private preview room the project settings the canvas applies
+  // before it draws. Runs for every preview, so it must only set state.
+  void SetPreviewRoomPreparer(std::function<void(zelda3::Room&)> prepare) {
+    prepare_preview_room_ = std::move(prepare);
+  }
   void SetProject(const project::YazeProject* project) {
     if (project_ != project) {
       exchange_ = {};
@@ -180,6 +185,7 @@ class RoomMatrixContent : public WindowContent {
     request_exchange_ = false;
     on_room_intent_ = {};
     preview_entrance_blockset_resolver_ = {};
+    prepare_preview_room_ = {};
     preview_room_id_ = -1;
     navigation_shortcut_focus_ = false;
   }
@@ -942,6 +948,10 @@ class RoomMatrixContent : public WindowContent {
       hover_preview_room_->SetGameData(rooms_->game_data());
       if (document)
         ApplyDungeonRoomDocument(*hover_preview_room_, *document);
+      // LoadRoomFromRom leaves sprites out, and an open room may not have read
+      // its own yet.
+      if (!document || !source->AreSpritesLoaded())
+        hover_preview_room_->LoadSprites();
       hover_preview_document_ = std::move(document);
     }
     if (hover_preview_room_->game_data() != rooms_->game_data()) {
@@ -971,11 +981,14 @@ class RoomMatrixContent : public WindowContent {
                              : source ? source->render_entrance_blockset()
                                       : 0xFF;
     hover_preview_room_->SetRenderEntranceBlockset(blockset);
+    if (prepare_preview_room_)
+      prepare_preview_room_(*hover_preview_room_);
     return hover_preview_room_.get();
   }
 
   const project::YazeProject* project_ = nullptr;
   std::function<uint8_t(int)> preview_entrance_blockset_resolver_;
+  std::function<void(zelda3::Room&)> prepare_preview_room_;
   std::unique_ptr<zelda3::Room> hover_preview_room_;
   std::optional<DungeonRoomDocument> hover_preview_document_;
   int preview_room_id_ = -1;

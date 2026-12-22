@@ -599,6 +599,11 @@ class DungeonEditorV2 : public Editor {
   void DetachExpandedEntityCatalog();
   void ApplyExpandedEntityCatalog(const zelda3::ExpandedEntityCatalog* catalog);
   void ApplyExpandedEntityCatalogToRoom(int room_id);
+  const zelda3::ExpandedEntityCatalog* ExpandedEntityCatalogForRoom(
+      int room_id);
+  // Give a matrix preview's private room the settings the canvas gives an open
+  // one. Without them, wall-kit rooms preview in their unmodified colors.
+  void PrepareMatrixPreviewRoom(zelda3::Room& preview);
   void ApplyExpandedEntityCatalogToViewer(
       DungeonCanvasViewer* viewer,
       const zelda3::ExpandedEntityCatalog* catalog);

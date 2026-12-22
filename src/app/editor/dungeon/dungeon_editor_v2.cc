@@ -679,14 +679,46 @@ void DungeonEditorV2::ApplyExpandedEntityCatalog(
 }
 
 void DungeonEditorV2::ApplyExpandedEntityCatalogToRoom(int room_id) {
-  EnsureExpandedEntityCatalog();
-  const auto* catalog = expanded_entity_catalog();
-  if (wall_kit_studio_panel_ &&
-      wall_kit_studio_panel_->ExpandedPreviewForRoom(room_id))
-    catalog = wall_kit_studio_panel_->ExpandedPreviewForRoom(room_id);
+  const auto* catalog = ExpandedEntityCatalogForRoom(room_id);
   auto* room = rooms_.GetIfMaterialized(room_id);
   if (room != nullptr && room->expanded_catalog() != catalog) {
     room->SetExpandedEntityCatalog(catalog);
+  }
+}
+
+const zelda3::ExpandedEntityCatalog*
+DungeonEditorV2::ExpandedEntityCatalogForRoom(int room_id) {
+  EnsureExpandedEntityCatalog();
+  if (wall_kit_studio_panel_ &&
+      wall_kit_studio_panel_->ExpandedPreviewForRoom(room_id))
+    return wall_kit_studio_panel_->ExpandedPreviewForRoom(room_id);
+  return expanded_entity_catalog();
+}
+
+void DungeonEditorV2::PrepareMatrixPreviewRoom(zelda3::Room& preview) {
+  const auto* catalog = ExpandedEntityCatalogForRoom(preview.id());
+  if (preview.expanded_catalog() != catalog) {
+    preview.SetExpandedEntityCatalog(catalog);
+    preview.MarkGraphicsDirty();
+  }
+  // Wall kit and world, as the canvas applies them before it draws.
+  project_wall_kits_.ApplyToRoom(preview);
+
+  // An open room may be trying out another wall kit. Show the same one.
+  using Mode = zelda3::Room::WallKitPreviewMode;
+  const auto* source = rooms_.GetIfMaterialized(preview.id());
+  if (source != nullptr &&
+      source->wall_kit_preview_mode() == Mode::kCustomProfile &&
+      source->custom_wall_profile_override().has_value()) {
+    if (preview.custom_wall_profile_override() !=
+        source->custom_wall_profile_override()) {
+      preview.SetCustomWallProfilePreview(
+          *source->custom_wall_profile_override());
+    }
+  } else {
+    preview.SetWallKitPreviewMode(
+        source ? source->wall_kit_preview_mode() : Mode::kAuto,
+        source ? source->forced_wall_kit_profile_id() : 0);
   }
 }
 
@@ -1311,6 +1343,8 @@ void DungeonEditorV2::Initialize() {
     matrix_panel->SetPreviewEntranceBlocksetResolver([this](int room_id) {
       return ResolveSelectedEntranceBlocksetForRoom(room_id);
     });
+    matrix_panel->SetPreviewRoomPreparer(
+        [this](zelda3::Room& preview) { PrepareMatrixPreviewRoom(preview); });
     matrix_panel->SetProject(dependencies_.project);
     return matrix_panel;
   };

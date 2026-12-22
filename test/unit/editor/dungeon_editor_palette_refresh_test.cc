@@ -217,6 +217,15 @@ class DungeonEditorPaletteRefreshTestPeer {
   static DungeonRoomStore* Rooms(DungeonEditorV2* editor) {
     return &editor->rooms_;
   }
+
+  static DungeonProjectWallKitController& WallKits(DungeonEditorV2* editor) {
+    return editor->project_wall_kits_;
+  }
+
+  static void PrepareMatrixPreviewRoom(DungeonEditorV2* editor,
+                                       zelda3::Room& preview) {
+    editor->PrepareMatrixPreviewRoom(preview);
+  }
 };
 
 class DungeonEditorPaletteRefreshTest : public ::testing::Test {
@@ -1057,6 +1066,53 @@ TEST_F(DungeonEditorPaletteRefreshTest,
     EXPECT_GT(calls, before);
     EXPECT_EQ(room.blocks()[0], 9);  // Hover renders a private room.
   }
+}
+
+TEST_F(DungeonEditorPaletteRefreshTest,
+       MatrixPreviewUsesTheSameWallKitColorsAsTheOpenRoom) {
+  using Peer = DungeonEditorPaletteRefreshTestPeer;
+  using Mode = zelda3::Room::WallKitPreviewMode;
+  auto& kits = Peer::WallKits(editor_.get());
+  const std::vector<uint16_t> colors(
+      zelda3::DungeonWallKitMetadata::kExpandedPaletteWordCount, 0x1357);
+  kits.SetLivePaletteOverride(1, colors);
+  auto& open = (*Peer::Rooms(editor_.get()))[1];
+  open.SetTileObjects({});
+  open.SetLoaded(true);
+  kits.ApplyToRoom(open);
+
+  auto preview = std::make_unique<zelda3::Room>(1, &rom_, &game_data_);
+  const auto plain = preview->ResolveActiveDungeonPalette();
+  Peer::PrepareMatrixPreviewRoom(editor_.get(), *preview);
+  const auto shown = preview->ResolveActiveDungeonPalette();
+  const auto expected = open.ResolveActiveDungeonPalette();
+  ASSERT_FALSE(expected.empty());
+  ASSERT_EQ(shown.size(), expected.size());
+  EXPECT_NE(shown[1].snes(), plain[1].snes());
+  for (size_t i = 0; i < expected.size(); ++i)
+    EXPECT_EQ(shown[i].snes(), expected[i].snes()) << i;
+
+  // Repeating the step with nothing changed must not redraw every frame.
+  const auto revision = preview->composite_source_revision();
+  Peer::PrepareMatrixPreviewRoom(editor_.get(), *preview);
+  EXPECT_EQ(preview->composite_source_revision(), revision);
+
+  // An open room's trial wall kit shows in its preview, then clears with it.
+  zelda3::CompiledWallProfile trial;
+  trial.profile_id = 9;
+  open.SetCustomWallProfilePreview(trial);
+  Peer::PrepareMatrixPreviewRoom(editor_.get(), *preview);
+  EXPECT_EQ(preview->custom_wall_profile_override(),
+            open.custom_wall_profile_override());
+  open.SetWallKitPreviewMode(Mode::kDisabled);
+  Peer::PrepareMatrixPreviewRoom(editor_.get(), *preview);
+  EXPECT_EQ(preview->wall_kit_preview_mode(), Mode::kDisabled);
+
+  // Unopened rooms stay unopened.
+  auto other = std::make_unique<zelda3::Room>(2, &rom_, &game_data_);
+  Peer::PrepareMatrixPreviewRoom(editor_.get(), *other);
+  EXPECT_EQ(other->wall_kit_preview_mode(), Mode::kAuto);
+  EXPECT_EQ(Peer::Rooms(editor_.get())->GetIfMaterialized(2), nullptr);
 }
 
 TEST_F(DungeonEditorPaletteRefreshTest,

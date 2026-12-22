@@ -372,6 +372,79 @@ TEST(RoomMatrixPreviewIsolationTest,
 }
 
 TEST(RoomMatrixPreviewIsolationTest,
+     UnopenedRoomReadsItsSpritesAndTakesProjectSettings) {
+  gfx::Arena::Get().ClearTextureQueue();
+  gfx::Arena::Get().Initialize(nullptr);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  const auto pointer = [&rom](int address, int target) {
+    const uint32_t snes = PcToSnes(target);
+    for (int i = 0; i < 3; ++i)
+      rom.mutable_data()[address + i] = (snes >> (8 * i)) & 0xFF;
+  };
+  pointer(zelda3::kRoomObjectPointer, 0x0F8000);
+  for (int id = 0; id < zelda3::kNumberOfRooms; ++id)
+    pointer(0x0F8000 + id * 3, 0x100000);
+  ASSERT_TRUE(rom.WriteVector(0x100000, {0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0,
+                                         0xFF, 0xFF, 0xFF})
+                  .ok());
+  ASSERT_TRUE(
+      rom.WriteWord(SnesToPc(zelda3::kRoomLayoutPointers.front()), 0xFFFF)
+          .ok());
+  // Every room holds two sprites: ids 0x10 and 0x11.
+  ASSERT_TRUE(rom.WriteWord(zelda3::kRoomsSpritePointer, 0xD62E).ok());
+  for (int id = 0; id < zelda3::kNumberOfRooms; ++id)
+    ASSERT_TRUE(rom.WriteWord(0x4D62E + id * 2, 0xCE00).ok());
+  ASSERT_TRUE(rom.WriteVector(0x4CE00, {0, 5, 7, 0x10, 6, 8, 0x11, 0xFF}).ok());
+  zelda3::GameData data;
+  data.graphics_buffer.assign(zelda3::kNumGfxSheets * 4096, 0);
+  data.palette_groups.dungeon_main.AddPalette(gfx::SnesPalette(
+      std::vector<gfx::SnesColor>(90, gfx::SnesColor(64, 96, 128))));
+  data.palette_groups.hud.AddPalette(gfx::SnesPalette(
+      std::vector<gfx::SnesColor>(32, gfx::SnesColor(0, 0, 0))));
+  DungeonRoomStore rooms(&rom, &data);
+  int current = 0;
+  ImVector<int> active;
+  RoomMatrixContent matrix(&current, &active, [](int) {}, nullptr, &rooms);
+  zelda3::Room* prepared = nullptr;
+  int calls = 0;
+  matrix.SetPreviewRoomPreparer([&](zelda3::Room& room) {
+    prepared = &room;
+    ++calls;
+  });
+  auto* preview = RoomMatrixContentTestPeer::Preview(matrix, 2);
+  ASSERT_NE(preview, nullptr);
+  EXPECT_EQ(prepared, preview);
+  ASSERT_EQ(preview->GetSprites().size(), 2);
+  EXPECT_EQ(preview->GetSprites()[0].id(), 0x10);
+  EXPECT_EQ(rooms.GetIfMaterialized(2), nullptr);
+  // Project settings can change while the same room stays under the pointer.
+  RoomMatrixContentTestPeer::Preview(matrix, 2);
+  EXPECT_EQ(calls, 2);
+
+  // Once a room's sprites are open, its unsaved list is the one that counts.
+  auto& open = rooms[3];
+  open.SetTileObjects({});
+  open.SetLoaded(true);
+  preview = RoomMatrixContentTestPeer::Preview(matrix, 3);
+  ASSERT_NE(preview, nullptr);
+  EXPECT_EQ(preview->GetSprites().size(), 2);
+  EXPECT_FALSE(open.AreSpritesLoaded());
+  open.LoadSprites();
+  open.GetSprites().pop_back();
+  preview = RoomMatrixContentTestPeer::Preview(matrix, 3);
+  ASSERT_NE(preview, nullptr);
+  EXPECT_EQ(preview->GetSprites().size(), 1);
+
+  matrix.DetachRuntimeContext();
+  matrix.SetRooms(&rooms);
+  const int before = calls;
+  RoomMatrixContentTestPeer::Preview(matrix, 2);
+  EXPECT_EQ(calls, before);
+  gfx::Arena::Get().ClearTextureQueue();
+}
+
+TEST(RoomMatrixPreviewIsolationTest,
      ResetSamePointerDocumentAndChangedRomRebuildPrivatePixels) {
   gfx::Arena::Get().ClearTextureQueue();
   gfx::Arena::Get().Initialize(nullptr);
