@@ -92,15 +92,62 @@ inline bool MatchesBlock(const Rom& rom, Payload block,
   return core::ComputeSourceArtifactSha256(normalized) == block.sha256;
 }
 
-inline std::optional<size_t> VerifiedPayload(const Rom& rom,
-                                             uint32_t snes_address) {
-  for (const auto& payload : {kPair, kGhost, kKnightDonor}) {
-    if (payload.address == snes_address && MatchesBlock(rom, payload))
-      return payload.size;
+// Restoring the two forest sword tiles shortens the compressed $8E
+// by 13 bytes. Authenticate the full loader and its pointers as one unit,
+// then resolve the catalog's logical sheets against that exact layout.
+struct AbyssLayout {
+  Payload ghost;
+  Payload knight;
+  uint32_t sheet_9b;
+  Payload Resolve(Payload catalog) const {
+    if (catalog.address == kGhost.address)
+      return ghost;
+    if (catalog.address == kKnightDonor.address)
+      return knight;
+    if (catalog.address == 0x709F19)
+      catalog.address = sheet_9b;
+    return catalog;
   }
-  for (const auto& [sheet, name, payload] : kResidents) {
-    if (payload.address == snes_address && MatchesBlock(rom, payload))
-      return payload.size;
+};
+
+inline std::optional<AbyssLayout> ReadAbyssLayout(const Rom& rom) {
+  if (MatchesBlock(
+          rom,
+          {0x708000, 0x9E,
+           "c603b1fb820e9d4bca8940d23c8f6ddf5379abe6a3dc6cee8b8c1a6e8c725f98"}))
+    return AbyssLayout{
+        {0x70A959, kGhost.size, kGhost.sha256},
+        {0x709A0E, 1278,
+         "599cc5d742817d180800dacae101458b1dbc363784468dba737ba241e36ce989"},
+        0x709F0C};
+  if (MatchesBlock(
+          rom,
+          {0x708000, 0x9E,
+           "1bae2aed2f23d571c51b6d86e96822143db9b3e08a0e4d171ec6ffde17400c61"}))
+    return AbyssLayout{kGhost, kKnightDonor, 0x709F19};
+  return std::nullopt;
+}
+
+inline std::optional<Payload> VerifiedPayload(const Rom& rom,
+                                              uint32_t catalog_address) {
+  const auto layout = ReadAbyssLayout(rom);
+  if (!layout)
+    return std::nullopt;
+  for (const auto& item : {kPair, kGhost, kKnightDonor}) {
+    if (item.address == catalog_address) {
+      const auto payload = layout->Resolve(item);
+      if (MatchesBlock(rom, payload))
+        return payload;
+      return std::nullopt;
+    }
+  }
+  for (const auto& [sheet, name, item] : kResidents) {
+    if (item.address == catalog_address) {
+      const auto payload = layout->Resolve(item);
+      if (MatchesBlock(rom, payload))
+        return payload;
+      return std::nullopt;
+    }
   }
   return std::nullopt;
 }

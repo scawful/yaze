@@ -122,18 +122,21 @@ absl::StatusOr<std::vector<ComparisonImage>> ImagesForCell(const Json& cell,
 }
 
 absl::StatusOr<std::vector<uint8_t>> ReadPackedSheet(const Rom& rom,
-                                                     uint32_t address) {
-  const auto size = zelda3::fortress::VerifiedPayload(rom, address);
-  if (!size)
+                                                     uint32_t address,
+                                                     uint32_t& resolved) {
+  const auto payload = zelda3::fortress::VerifiedPayload(rom, address);
+  if (!payload)
     return absl::FailedPreconditionError(
         StrFormat("Unverified sprite graphics at $%06X", address));
-  ASSIGN_OR_RETURN(auto decoded, gfx::lc_lz2::DecompressExact(
-                                     rom.data() + SnesToPc(address), *size, 0,
-                                     zelda3::kGfxSheet3bppBytes,
-                                     /*big_endian_copy=*/false));
-  if (decoded.compressed_size != *size ||
+  ASSIGN_OR_RETURN(
+      auto decoded,
+      gfx::lc_lz2::DecompressExact(rom.data() + SnesToPc(payload->address),
+                                   payload->size, 0, zelda3::kGfxSheet3bppBytes,
+                                   /*big_endian_copy=*/false));
+  if (decoded.compressed_size != payload->size ||
       decoded.data.size() != zelda3::kGfxSheet3bppBytes)
     return absl::DataLossError("Invalid packed 3bpp sheet length");
+  resolved = payload->address;
   return std::move(decoded.data);
 }
 
@@ -198,6 +201,7 @@ absl::Status ExportSpriteFrameComparison(const Rom& rom,
   ASSIGN_OR_RETURN(const auto rows, ComparisonRows(report.data));
   ASSIGN_OR_RETURN(const auto window, ResolveGfxSheetWindowLayout(rom));
   std::map<std::pair<uint32_t, int>, std::vector<uint8_t>> pixels;
+  std::map<uint32_t, uint32_t> resolved_addresses;
   int columns = 0;
   for (const auto& row : rows) {
     columns = std::max(columns, static_cast<int>(row.images.size()));
@@ -205,7 +209,9 @@ absl::Status ExportSpriteFrameComparison(const Rom& rom,
       if (pixels.contains(image.key()))
         continue;
       if (image.address) {
-        ASSIGN_OR_RETURN(auto planar, ReadPackedSheet(rom, image.address));
+        ASSIGN_OR_RETURN(auto planar,
+                         ReadPackedSheet(rom, image.address,
+                                         resolved_addresses[image.address]));
         pixels.emplace(image.key(), gfx::SnesTo8bppSheet(planar, 3));
         continue;
       }
@@ -256,7 +262,7 @@ absl::Status ExportSpriteFrameComparison(const Rom& rom,
         for (const auto& resident : fortress::kResidents)
           if (first.address == resident.payload.address)
             group["packed_source"] = resident.name;
-      group["packed_address"] = first.address;
+      group["packed_address"] = resolved_addresses.at(first.address);
     }
     const int side = row.tiles.size() == 4 ? 16 : 8;
     const int inset = (16 - side) * kScale / 2;
@@ -278,7 +284,7 @@ absl::Status ExportSpriteFrameComparison(const Rom& rom,
       } else if (first.address) {
         group["donor_tile"] = base;
         if (image.address)
-          group["donor_address"] = image.address;
+          group["donor_address"] = resolved_addresses.at(image.address);
         label = StrFormat("DONOR %02X  TILE %02X", image.sheet, base);
       }
       draw.DrawLabel(left, top + 18, label, loaded ? 255 : 147,

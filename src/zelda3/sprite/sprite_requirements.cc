@@ -42,6 +42,14 @@ class RoomSheetReader {
          0x68, 0xa9, 0x1f, 0x80, 0x01, 0x68, 0x8f, 0xfe, 0xc2, 0x7e, 0x6b});
   }
 
+  // The ship revision keeps the Spark branch and selects the rat/Keese
+  // sheet only for the shared hold and cabin group. It has no $00B cannon.
+  bool HasShipSheet() const {
+    return Block(
+        Loader(0x00E1DE, 0x00D757, 0x49), 0x4C,
+        "be49ad31fcf257f944b16cfb2f71c0ff27b4135f9c8c7d1fc20a92c205d56c4d");
+  }
+
   bool HasSparkDraw() const {
     const auto sheet = Loader(0x00E1DE, 0x00D757, 0x49);
     const auto draw = Target(0x05933F, 0x22);
@@ -50,7 +58,7 @@ class RoomSheetReader {
                 0x16, 0xa5, 0xa1, 0xd0, 0x12, 0xa5, 0xa0, 0xc9, 0x0c, 0xd0,
                 0x0c, 0xad, 0xa3, 0x0a, 0xc9, 0x7a, 0xd0, 0x05, 0x68, 0xa9,
                 0x1f, 0x80, 0x01, 0x68, 0x8f, 0xfe, 0xc2, 0x7e, 0x6b});
-    return (original || HasCannonSheet()) &&
+    return (original || HasCannonSheet() || HasShipSheet()) &&
            Matches(draw, {0xbd, 0x20, 0x0e, 0xc9, 0x5c, 0xd0, 0x31, 0xa5, 0x1b,
                           0xc9, 0x01, 0xd0, 0x2b, 0xa5, 0xa1, 0xd0, 0x27, 0xa5,
                           0xa0, 0xc9, 0x0c, 0xd0, 0x21, 0xad, 0xa3, 0x0a, 0xc9,
@@ -62,7 +70,13 @@ class RoomSheetReader {
   }
 
   bool HasSlot3Loader() const {
-    const auto sheet = Loader(0x00E1ED, 0x00D775, 0x37);
+    auto sheet = Loader(0x00E1ED, 0x00D775, 0x37);
+    // The Prison Blade Armos branch moves the common tail by 20 bytes.
+    if (!sheet &&
+        Block(
+            Target(0x00E1ED, 0x22), 0x4B,
+            "127648616a94214bdb9a8f9df319422ffe2f0db89e63b162542a378868a23da4"))
+      sheet = Loader(0x00E1ED, 0x00D775, 0x4B);
     constexpr uint8_t dispatch[] = {
         0x48, 0xa5, 0x1b, 0xc9, 0x01, 0xd0, 0x34, 0xa5, 0xa1, 0xf0, 0x1a, 0xc9,
         0x01, 0xd0, 0x2c, 0xa5, 0xa0, 0xc9, 0x3d, 0xd0, 0x26, 0xad, 0xa3, 0x0a,
@@ -82,11 +96,16 @@ class RoomSheetReader {
     for (const auto site : {0x028A97, 0x028D10, 0x0294E6})
       if (Target(site, 0x22) != 0x3A988A)
         return false;
-    for (const auto site : {0x028286, 0x029BA7, 0x0AEF48})
-      if (Target(site, 0x22) != 0x3A9924)
-        return false;
+    const auto reload = Target(0x028286, 0x22);
+    // The Farore overlay lost one byte. All three reload sites must agree.
+    if ((reload != 0x3A9924 && reload != 0x3A9923) ||
+        Target(0x029BA7, 0x22) != reload || Target(0x0AEF48, 0x22) != reload)
+      return false;
+    const auto layout = fortress::ReadAbyssLayout(rom_);
+    if (!layout)
+      return false;
     return Target(0x3A988A, 0x22) == 0x00E031 &&
-           Target(0x3A9924, 0x22) == 0x00E19B &&
+           Target(reload, 0x22) == 0x00E19B &&
            Target(0x00DA6F, 0x22) == 0x23FC00 &&
            Target(0x00E772, 0x22) == 0xA3FC16 &&
            Block(0x23FC00, 0x3D,
@@ -99,8 +118,8 @@ class RoomSheetReader {
                  "bab1141b643a3fa1a2f1c6c5e78b76b27ee9e847de37735794d0c40479628"
                  "3eb") &&
            fortress::MatchesBlock(rom_, fortress::kPair) &&
-           Matches(0x708030, {0x09}) && Matches(0x708098, {0x66, 0xA9, 0x70}) &&
-           fortress::MatchesBlock(rom_, fortress::kGhost) &&
+           fortress::MatchesBlock(rom_, layout->ghost) &&
+           fortress::MatchesBlock(rom_, layout->knight) &&
            Target(0x6F988F, 0x5C) == 0x6BF000 &&
            Block(0x6BF000, 0x68,
                  "ba7393550578e109ae2d0576e1110ce8799bfa77ae9e610e58ed1866357dc"
@@ -108,9 +127,6 @@ class RoomSheetReader {
            Block(0x6BF0B0, 0xA4,
                  "8ba3537efec5f151f53cfa556a21b0ea7cf163add5f4926f87f2ca9548984"
                  "1a6") &&
-           Block(0x708000, 0x9E,
-                 "1bae2aed2f23d571c51b6d86e96822143db9b3e08a0e4d171ec6ffde17400"
-                 "c61") &&
            KnightReader() && GoriyaReader() && GhostReader();
   }
 
@@ -172,6 +188,16 @@ class RoomSheetReader {
                           0x15, 0xbd, 0x30, 0x0e, 0xc9, 0x01, 0xf0, 0x0b}))
       return false;
     const auto body = LocalTarget(*actor + 0x18, 0x20);
+    const auto selector = LocalTarget(body + 0x45, 0x20);
+    if (selector != 0 && body == selector + 0x4F &&
+        Block(selector, 0x4F,
+              "2bc2e918d67277af2fa408d67a84a59116d85feeea21090ab9127ce74b3f47a"
+              "b") &&
+        Block(
+            body, 0xDF,
+            "dd957fde073bbc37bfe405d231a788159633130d524acd99e08d6f83f091e325",
+            {0x46, 0x71, 0x87, 0x90}))
+      return true;
     if (body == 0xB0DCBA &&
         Block(body, 0xDF,
               "e19afc4f0d1f301871c88ddbeb6cca0bca7ce20c19cbad1d4334abfc02d3ec3"
@@ -190,22 +216,44 @@ class RoomSheetReader {
   }
 
   bool GhostReader() const {
-    // Prep caches slot 0. Both emitters must use it.
-    return Matches(0x06865B + 2 * 0xCD, {0xb9, 0x8e}) &&
-           Matches(0x068EB9, {0x22, 0x37, 0x80, 0x30, 0x60}) &&
-           Matches(0x30836B + 3 * 0xCD, {0x21, 0x97, 0x31}) &&
-           Matches(0x069283 + 2 * 0xCD, {0xf8, 0xff}) &&
-           Matches(0x30806E + 3 * 0xCD, {0xce, 0x96, 0x31}) &&
-           Target(0x3196CE, 0x5c) == 0xB3FB60 &&
-           Block(0x319721, 0x48,
-                 "a5b78f4c17b1400483fb6fe3953ada98aa52a178a7218ac19200deb680b55"
-                 "551") &&
-           Block(0x35F800, 0x51,
-                 "a9652a96285da79f1792b159c3749e0bbc41f02b08a58d64102e2807ec557"
-                 "c79") &&
-           Block(0x33FB60, 0x4A0,
-                 "243d881acde9c980fd952c2c296f9179e62f22f41b23646b2a09604c115fa"
-                 "dbf");
+    // Verify prep, its slot helper and both draw sites together. Relocating
+    // the bank-$31 routines also moves four long calls in the fast kernel.
+    if (!Matches(0x06865B + 2 * 0xCD, {0xb9, 0x8e}) ||
+        !Matches(0x068EB9, {0x22, 0x37, 0x80, 0x30, 0x60}) ||
+        !Matches(0x069283 + 2 * 0xCD, {0xf8, 0xff}))
+      return false;
+    const auto prep = rom_.ReadLong(SnesToPc(0x30836B + 3 * 0xCD));
+    const auto main = rom_.ReadLong(SnesToPc(0x30806E + 3 * 0xCD));
+    if (!prep.ok() || !main.ok() || *prep != *main + 0x53 ||
+        Target(*main, 0x5c) != 0xB3FB60)
+      return false;
+    if (*prep == 0x319721)
+      return Block(*prep, 0x48,
+                   "a5b78f4c17b1400483fb6fe3953ada98aa52a178a7218ac19200deb680b"
+                   "55551") &&
+             Block(0x35F800, 0x51,
+                   "a9652a96285da79f1792b159c3749e0bbc41f02b08a58d64102e2807ec5"
+                   "57c79") &&
+             Block(0x33FB60, 0x4A0,
+                   "243d881acde9c980fd952c2c296f9179e62f22f41b23646b2a09604c115"
+                   "fadbf");
+    if (*prep != 0x3195FB ||
+        !Block(
+            0x33FB60, 0x4A0,
+            "b5d54b751ed44657e35c845f051096d3f210275c54ea896a4efa9454bc75a389"))
+      return false;
+    return (Block(*prep, 0x48,
+                  "d968555b75ed05aa709f2f8eb3fe8cf6557b6f1a44cca5fb80e2a6c1f776"
+                  "9199") &&
+            Block(0x35F800, 0x51,
+                  "a9652a96285da79f1792b159c3749e0bbc41f02b08a58d64102e2807ec55"
+                  "7c79")) ||
+           (Block(*prep, 0x48,
+                  "20738ed317bea3b8f9b4e7717f43917ed798e7770f1879b2ad498200432c"
+                  "99a6") &&
+            Block(0x35F844, 0x58,
+                  "4aab61eb4c33853d3316e44c3ca79b83f624613b2de61c5c1afcc4fb931c"
+                  "dd60"));
   }
   template <size_t N>
   bool Matches(uint32_t address, const uint8_t (&bytes)[N]) const {
@@ -249,6 +297,9 @@ bool ApplyCompiledRoomSheets(const Rom& rom, int room, uint8_t group,
   if (room == 0x00B && group == 0x75 && sheets[2] == 0x98 &&
       reader.HasCannonSheet())
     sheets[2] = 0xA1;
+  if ((room == 0x0AB || room == 0x0E9) && group == 0x59 && sheets[2] == 0x9A &&
+      reader.HasShipSheet())
+    sheets[2] = 0x8F;
   if (room == 0x13D && group == 0x77 && sheets[3] == 0xAB &&
       reader.HasSlot3Loader())
     sheets[3] = 0xC5;
@@ -1386,9 +1437,12 @@ std::optional<uint8_t> fortress::VerifiedPairSlot(
   const auto slot = PairSlot(rom, room, group, sheets, placements);
   if (!slot || !RoomSheetReader(rom).HasFortressGraphics())
     return std::nullopt;
+  const auto layout = ReadAbyssLayout(rom);
+  if (!layout)
+    return std::nullopt;
   for (const auto& item : kResidents)
     if (std::ranges::contains(sheets, item.sheet) &&
-        !MatchesBlock(rom, item.payload))
+        !MatchesBlock(rom, layout->Resolve(item.payload)))
       return std::nullopt;
   return slot;
 }

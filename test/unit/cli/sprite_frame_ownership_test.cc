@@ -176,6 +176,22 @@ TEST(SpriteFrameOwnershipTest, BothLoadPathsAndDrawMustMatchOnOracle) {
   EXPECT_EQ(source(0x13D, 0x37)->effective_sheets[3], 0xC5);
   EXPECT_EQ(source(0x0F6, 0x37)->effective_sheets[3], 0xAB);
   EXPECT_EQ(source(0x00D, 0x3A)->effective_sheets[2], 0x98);
+  const auto slot2 = rom.ReadLong(SnesToPc(0x00E1DF));
+  ASSERT_TRUE(slot2.ok());
+  const auto dispatch = rom.ReadLong(SnesToPc(*slot2 + 0x4A));
+  ASSERT_TRUE(dispatch.ok());
+  if (rom.vector().at(SnesToPc(*dispatch + 3)) == 0x23) {
+    ASSERT_EQ(source(0x0AB, 0x19)->effective_sheets[2], 0x8F);
+    EXPECT_EQ(source(0x0E9, 0x19)->effective_sheets[2], 0x8F);
+    EXPECT_EQ(source(0x1AB, 0x19)->effective_sheets[2], 0x9A);
+    EXPECT_EQ(source(0x00B, 0x35)->effective_sheets[2], 0x98);
+    // A damaged ship-only branch invalidates the extended Spark proof too.
+    auto& op = rom.mutable_vector().at(SnesToPc(*dispatch + 0x41));
+    op ^= 1;
+    EXPECT_EQ(source(0x0AB, 0x19)->effective_sheets[2], 0x9A);
+    EXPECT_FALSE(source(0x00C, 0x3A)->spark_slot2_draw);
+    op ^= 1;
+  }
   EXPECT_EQ(BuildDungeonSpriteLocationContext(rom, 12, 0x3A, {}, false)
                 ->effective_sheets,
             spark->raw_sheets);
@@ -469,11 +485,40 @@ TEST(SpriteFrameOwnershipTest, FortressRequiresBothLoadsRosterAndActualPack) {
   auto changed = row->raw_sheets;
   changed[3] = 0x8E;
   EXPECT_FALSE(fortress::VerifiedPairSlot(rom, 0x7C, 0x53, changed, roster));
-  for (uint32_t addr :
-       {0x028A97, 0x028D10, 0x0294E6, 0x028286, 0x029BA7, 0x0AEF48,
-        0x3A988A, 0x3A9924, 0x00DA6F, 0x00E772, 0x23FC00, 0x6F9700,
-        0x6F9800, 0x698400, 0x6987EF, 0x708098, 0x70A966, 0x3080C5,
-        0x6F9AE7, 0x6F995C, 0x3080F2, 0x319721, 0x35F800, 0x33FB60}) {
+  const auto prep = rom.ReadLong(SnesToPc(0x30836B + 3 * 0xCD));
+  ASSERT_TRUE(prep.ok());
+  const auto helper = rom.ReadLong(SnesToPc(*prep + 0x3C));
+  ASSERT_TRUE(helper.ok());
+  const auto reload = rom.ReadLong(SnesToPc(0x028287));
+  ASSERT_TRUE(reload.ok());
+  const auto ghost = rom.ReadLong(SnesToPc(0x708098));
+  ASSERT_TRUE(ghost.ok());
+  for (uint32_t addr : std::initializer_list<uint32_t>{0x028A97,
+                                                       0x028D10,
+                                                       0x0294E6,
+                                                       0x028286,
+                                                       0x029BA7,
+                                                       0x0AEF48,
+                                                       0x3A988A,
+                                                       *reload,
+                                                       0x00DA6F,
+                                                       0x00E772,
+                                                       0x23FC00,
+                                                       0x6F9700,
+                                                       0x6F9800,
+                                                       0x698400,
+                                                       0x6987EF,
+                                                       0x708098,
+                                                       *ghost,
+                                                       0x3080C5,
+                                                       0x6F9AE7,
+                                                       0x6F995C,
+                                                       0x3080F2,
+                                                       *prep,
+                                                       (*helper & 0x7FFFFF),
+                                                       0x33FB60,
+                                                       0x709A0E,
+                                                       0x708092}) {
     SCOPED_TRACE(addr);
     auto& byte = rom.mutable_vector().at(SnesToPc(addr));
     byte ^= 1;
@@ -662,11 +707,15 @@ TEST(SpriteFrameOwnershipTest, ExportsActualFortressPackAndOffsetDonor) {
   };
   check(0x186, 0x8E, 0x698400, 32, 7);
   check(0x180, 0xAB, 0x698400, 0, 5);
-  check(0x120, 0xB0, 0x70A966, -1, 4);
+  const auto ghost = rom.ReadLong(SnesToPc(0x708098));
+  ASSERT_TRUE(ghost.ok());
+  ASSERT_TRUE(*ghost == 0x70A966 || *ghost == 0x70A959);
+  check(0x120, 0xB0, *ghost, -1, 4);
   check(0x1A8, 0, 0x698400, -1, 0);
-  for (uint32_t address : {0x698400, 0x709A0E, 0x70A966}) {
-    auto report = address == 0x70A966 ? PackedPose(0x120, 0xB0, -1)
-                                      : PackedPose(0x186, 0x8E, 32);
+  for (uint32_t address :
+       std::initializer_list<uint32_t>{0x698400, 0x709A0E, *ghost, 0x708098}) {
+    auto report = address == *ghost ? PackedPose(0x120, 0xB0, -1)
+                                    : PackedPose(0x186, 0x8E, 32);
     auto& byte = rom.mutable_vector().at(SnesToPc(address));
     byte ^= 1;
     EXPECT_FALSE(ExportSpriteFrameComparison(rom, png.string(), report).ok());
