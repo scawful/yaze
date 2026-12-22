@@ -69,7 +69,7 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>911</string>
+	<string>914</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -112,7 +112,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>YAZE uses the camera to scan pairing QR codes from your Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Yaze uses the local network to discover your Mac, show its project status, and send Pencil edits to its Overworld canvas. It also connects to your configured build, test, and AI servers.</string>
+	<string>Yaze connects to your Mac to sync project previews, send drafts for review, open rooms and sheets, and draw on the live Overworld canvas. It also connects to your configured build, test, and AI servers.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

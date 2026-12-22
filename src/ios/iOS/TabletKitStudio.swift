@@ -470,10 +470,12 @@ struct TabletKitStudio: View {
             .disabled(graphics.resolved == nil || !enabled || busy || changed)
         }
       }
-      .confirmationDialog("Discard unsaved proposal changes?",isPresented:$confirmClose) {
-        Button("Discard",role:.destructive) { dismiss() }
-        Button("Keep editing",role:.cancel) {}
+      .safeAreaInset(edge:.top) {
+        if changed && confirmClose {
+          StudioExitBar(save: nil, discard: { dismiss() }, cancel: { confirmClose = false })
+        }
       }
+      .onChange(of:changed) { _, value in if !value { confirmClose = false } }
       .task { if catalog == nil { await load(refresh:false) } }
   }
 }

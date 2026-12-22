@@ -1138,11 +1138,8 @@ private final class PencilGrid: UIView, UIGestureRecognizerDelegate {
 
 struct YazePencilCanvas: View {
 
-  @State private var resumed = false
-  @State private var restoreKey:TabletLibraryKey?
   @State private var projectStatus = false
   @ObservedObject var apiClient: YazePencilClient
-  var initialEditor:String? = nil
   var restoreLocal = false
   @Environment(\.dismiss) private var dismiss
   @Environment(\.scenePhase) private var scenePhase
@@ -1308,7 +1305,7 @@ struct YazePencilCanvas: View {
       }
       .searchable(text:$search, prompt:"Name, type or $ID")
       .navigationTitle("Entities")
-      .sheet(item:$spriteSelection) { item in
+      .fullScreenCover(item:$spriteSelection) { item in
         if let region, let page = frame?.map.map {
           TabletSpritePanel(area:region,source:item.draft) {
             reloadSprites(page)
@@ -1440,6 +1437,7 @@ struct YazePencilCanvas: View {
         }
         Text("Review drafts on the Mac before applying them.").foregroundStyle(.secondary)
         Button {
+          syncDetails = false
           refreshedArea = ""
           syncMessage = "Waiting for an idle canvas"
           syncIcon = "arrow.triangle.2.circlepath"
@@ -1448,7 +1446,7 @@ struct YazePencilCanvas: View {
           Label("Sync now",systemImage:"arrow.triangle.2.circlepath").frame(maxWidth:.infinity)
         }.buttonStyle(.borderedProminent).disabled(!syncEnabled)
       }.padding()
-    }.frame(idealWidth:360,idealHeight:490)
+    }.frame(maxWidth:.infinity,maxHeight:.infinity)
   }
   @AppStorage("Yaze.World.sync") private var syncEnabled = true
   @State private var past: [[YazePencilChange.Cell]] = []
@@ -1803,20 +1801,7 @@ struct YazePencilCanvas: View {
           if apiClient.live { try acceptLive(result, forceView: true) }
           else { frame = try PencilFrame(result); brush = result.brush }
           if apiClient.offline {
-            if restoreLocal {
-              let saved = TabletResume.read()
-              let route = resumed ? "Overworld" : initialEditor ?? saved?.editor ?? "Overworld"
-              let key = (!resumed && initialEditor == nil) ? saved?.selection : nil
-              resumed = true
-              if let (domain,intent) = TabletLibraryIntent.route(route) {
-                restoreKey = key
-                libraryIntent = intent
-                library = domain
-                TabletResume.record(result.map,route,key)
-              } else {
-                TabletResume.record(result.map,"Overworld")
-              }
-            }
+            if restoreLocal { TabletResume.record(result.map, "Overworld") }
             past = []; future = []; replay = 0
             region = try TabletWorldPage.source(result.map).cachedArea(result.map)
             reloadSprites(result.map)
@@ -2346,7 +2331,21 @@ struct YazePencilCanvas: View {
           Image(systemName:syncEnabled ? syncIcon : "ipad").frame(width:44,height:44)
         }
         .accessibilityLabel(syncEnabled ? "Mac sync, " + syncMessage : "Mac sync paused")
-        .popover(isPresented:$syncDetails) { syncPanel(frame.map) }
+        .fullScreenCover(isPresented:$syncDetails) {
+          NavigationStack {
+            syncPanel(frame.map)
+              .navigationTitle("Map sync")
+              .navigationBarTitleDisplayMode(.inline)
+              .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("Done") { syncDetails = false } }
+                ToolbarItem(placement:.primaryAction) {
+                  NavigationLink { StudioMac(page:frame.map.map) } label: {
+                    Label("Mac & Sync",systemImage:"desktopcomputer")
+                  }
+                }
+              }
+          }
+        }
       }
       if !compact { Circle().fill(request != nil || debounce != nil || moving ? Color.orange : Color.teal)
         .frame(width:10,height:10)
@@ -2408,7 +2407,7 @@ struct YazePencilCanvas: View {
           Button("Back to Yaze") { dismiss() }.frame(minHeight:44)
         }
     }
-    .sheet(isPresented:Binding(get:{ palettePage != nil },set:{ if !$0 { palettePage = nil } })) {
+    .fullScreenCover(isPresented:Binding(get:{ palettePage != nil },set:{ if !$0 { palettePage = nil } })) {
       if let page = palettePage {
         NavigationStack {
           TabletPaletteBrowser(client:apiClient,area:page,enabled:syncEnabled,query:.playable(page))
@@ -2416,25 +2415,23 @@ struct YazePencilCanvas: View {
         }
       }
     }
-    .sheet(isPresented:$projectStatus) {
+    .fullScreenCover(isPresented:$projectStatus) {
       if let frame { TabletProjectStatus(area:frame.map.map) }
     }
-    .sheet(item:$library,onDismiss:{
-      restoreKey = nil
+    .fullScreenCover(item:$library,onDismiss:{
       if restoreLocal, let frame { TabletResume.record(frame.map.map,"Overworld") }
     }) { domain in
       if let frame {
-        TabletProjectLibrary(client:apiClient,page:frame.map.map,enabled:syncEnabled,domain:domain,intent:libraryIntent,resumeKey:restoreKey)
+        TabletProjectLibrary(client:apiClient,page:frame.map.map,domain:domain,intent:libraryIntent)
       }
     }
-    .sheet(isPresented:$worldToolsOpen) { worldToolsPanel }
+    .fullScreenCover(isPresented:$worldToolsOpen) { worldToolsPanel }
     .fullScreenCover(item:$surfaceKind) { kind in
       if let frame {
         TabletExtraMaps(kind:kind,host:frame.map.map,version:region?.version)
-          .presentationDetents([.large])
       }
     }
-    .sheet(isPresented:$propertiesOpen) {
+    .fullScreenCover(isPresented:$propertiesOpen) {
       if let frame {
         TabletPropertiesPanel(clipboard:$clipboard,page:frame.map.map,area:region) {
           status = "Property draft saved on iPad"
@@ -2442,7 +2439,7 @@ struct YazePencilCanvas: View {
         }
       }
     }
-    .sheet(isPresented:$stampsOpen) {
+    .fullScreenCover(isPresented:$stampsOpen) {
       if let frame {
         TerrainLibrary(frame:frame,selection:stamp) { block in
           stamp = block
@@ -2452,22 +2449,25 @@ struct YazePencilCanvas: View {
         }
       }
     }
-    .sheet(isPresented:$inspecting) { entityBrowser }
-    .sheet(isPresented: $navigateWorld,onDismiss:{ surfaceKind = queuedExtra; queuedExtra = nil }) {
+    .fullScreenCover(isPresented:$inspecting) { entityBrowser }
+    .fullScreenCover(isPresented: $navigateWorld,onDismiss:{ surfaceKind = queuedExtra; queuedExtra = nil }) {
       if let frame {
-        WorldNavigator(area:frame.map.map, region:region, extra:{ kind in
-          queuedExtra = kind
-          navigateWorld = false
-        }) { page in
-          navigateWorld = false
-          if page != frame.map.map {
-            switchMap(page)
-            fitAfterLoad = true
-          }
-        }.padding(18).presentationDetents([.large])
+        NavigationStack {
+          WorldNavigator(area:frame.map.map, region:region, extra:{ kind in
+            queuedExtra = kind
+            navigateWorld = false
+          }) { page in
+            navigateWorld = false
+            if page != frame.map.map {
+              switchMap(page)
+              fitAfterLoad = true
+            }
+          }.padding(18).navigationTitle("Overworld")
+            .toolbar { Button("Cancel") { navigateWorld = false } }
+        }
       }
     }
-    .sheet(isPresented: $choosingTile) {
+    .fullScreenCover(isPresented: $choosingTile) {
       if let frame {
         if let atlas = frame.atlas {
           PencilTileWorkbench(atlas:UIImage(cgImage:atlas), count:frame.allTiles.count,
@@ -2479,12 +2479,20 @@ struct YazePencilCanvas: View {
       if !apiClient.live && apiClient.initialMatch && apiClient.draft {
         apiClient.initialMatch = false
         matchMac()
-      } else { refresh() }
+      } else if frame == nil { refresh() }
     }
     .task(id: "\(syncEnabled)-\(frame?.map.map ?? -1)-\(syncAttempt)") { await syncWhenIdle() }
     .task(id: apiClient.live) { await trackMac() }
     .onChange(of: apiClient.live) { _, _ in halt("Mode changed. Refresh before painting.") }
-    .onDisappear { halt("Remote closed.") }
+    .onDisappear {
+      // A full-screen tool temporarily hides the canvas. Preserve the session
+      // until its owner leaves, including its pending stamp and undo stack.
+      if !apiClient.offline && !choosingTile && !navigateWorld && !inspecting && !stampsOpen &&
+          !propertiesOpen && !worldToolsOpen && library == nil && surfaceKind == nil &&
+          !projectStatus && palettePage == nil && !inspectingSheet {
+        halt("Remote closed.")
+      }
+    }
     .onChange(of: apiClient.practice) { _, _ in halt("Mode changed. Refresh before painting.") }
     .onChange(of: apiClient.draft) { _, _ in halt("Mode changed. Refresh before painting.") }
     .onChange(of: pair) { _, _ in halt("Pairing changed. Refresh before painting.") }
@@ -2650,10 +2658,11 @@ private struct TabletMapGraphics: View {
       }
     }
     .task(id:"\(enabled)-\(attempt)") { await load() }
-    .sheet(item:$selection,onDismiss:{ inspectingSheet = false }) { item in
+    .fullScreenCover(item:$selection,onDismiss:{ inspectingSheet = false }) { item in
       NavigationStack {
-        TabletLibraryPreview(client:client,page:slots.page,enabled:enabled,key:item.key,tile:item.tile)
-          .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Done") { selection = nil } } }
+        TabletLibraryPreview(client:client,page:slots.page,enabled:enabled,key:item.key,tile:item.tile,
+                             closeSheet: { selection = nil })
+          .environment(\.studioPage, slots.page)
       }
     }
   }

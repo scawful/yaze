@@ -1190,13 +1190,9 @@ yaze::ios::IOSHost g_ios_host;
                 }
               }];
 
-  // iPad opens directly into the full ImGui canvas (with a 1-tap Hub switcher),
-  // while iPhone launches into the SwiftUI Workspace (with a 1-tap ImGui switcher).
-  if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
-    [self showImGuiWorkspaceWithEditor:nil roomID:-1];
-  } else {
-    [self showCompanionWorkspace];
-  }
+  // Both idioms use the same project home. Keep the Metal controller alive
+  // after its first use so switching back never replaces an open document.
+  [self showCompanionWorkspace];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -1247,6 +1243,7 @@ yaze::ios::IOSHost g_ios_host;
 - (void)showCompanionWorkspace {
   [self ensureCompanionController];
   if (self.imguiController) {
+    [YazeIOSBridge finishTabletGesture];
     self.imguiController.mtkView.paused = YES;
     if ([self.imguiController isFirstResponder]) {
       [self.imguiController resignFirstResponder];
@@ -1272,6 +1269,7 @@ yaze::ios::IOSHost g_ios_host;
     self.imguiController.view.hidden = NO;
     [self.view bringSubviewToFront:self.imguiController.view];
     self.imguiController.mtkView.paused = NO;
+    [self.imguiController becomeFirstResponder];
   }
   self.showingImGui = YES;
 

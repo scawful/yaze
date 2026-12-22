@@ -18,29 +18,54 @@ final class YazeSharedServices: ObservableObject {
   let apiClient = DesktopAPIClient()
   let autoConnector = GatewayAutoConnector()
 
+  #if !YAZE_COMPANION_STANDALONE
+  // The ImGui controller and its overlay are created lazily. A file action
+  // requested from Home must survive that first presentation.
+  @Published var fileAction: YazeFileAction?
+  #endif
   @Published var requestedAnnotateTarget: CanvasTarget?
   @Published private(set) var didApplyLaunchBootstrap = false
   private var didStart = false
 
   private init() {}
 
-  func startIfNeeded() {
-    guard !didStart else { return }
+  private var offlineFixture: Bool {
+    #if targetEnvironment(simulator)
+    return ProcessInfo.processInfo.environment["YAZE_STUDIO_OFFLINE_TEST"] == "1"
+    #else
+    return false
+    #endif
+  }
+
+  func startIfNeeded(discover: Bool = false) {
+    guard !didStart, !offlineFixture else { return }
+    if !didApplyLaunchBootstrap {
+      apiClient.reloadAuthTokenFromKeychain()
+      applyLaunchBootstrapIfNeeded()
+    }
+    #if !YAZE_COMPANION_STANDALONE
+    // Drawing or opening a local ROM must not trigger a Local Network prompt.
+    // Keep automatic reconnect for configured desktop users.
+    let remote = settingsStore.settings.remote
+    let configured = !remote.manualHosts.isEmpty || !remote.activeDesktopHostId.isEmpty ||
+      !apiClient.authToken.isEmpty
+    guard discover || apiClient.isConnected || (remote.autoConnect && configured) else { return }
+    #endif
     didStart = true
-    apiClient.reloadAuthTokenFromKeychain()
-    applyLaunchBootstrapIfNeeded()
     discovery.startBrowsing()
     autoConnector.startMonitoring(
       settingsStore: settingsStore,
       discovery: discovery,
       apiClient: apiClient
     )
-    autoConnector.connectBestAvailable(
-      settingsStore: settingsStore,
-      discovery: discovery,
-      apiClient: apiClient,
-      force: false
-    )
+    if settingsStore.settings.remote.autoConnect {
+      autoConnector.connectBestAvailable(
+        settingsStore: settingsStore,
+        discovery: discovery,
+        apiClient: apiClient,
+        force: false
+      )
+    }
   }
 
   func applyLaunchBootstrapIfNeeded() {
@@ -57,6 +82,8 @@ final class YazeSharedServices: ObservableObject {
   }
 
   func reconnectNow() {
+    guard !offlineFixture else { return }
+    startIfNeeded(discover:true)
     discovery.startBrowsing()
     autoConnector.connectBestAvailable(
       settingsStore: settingsStore,
@@ -67,6 +94,8 @@ final class YazeSharedServices: ObservableObject {
   }
 
   func verifyOrFailover() {
+    guard didStart, !offlineFixture,
+          settingsStore.settings.remote.autoConnect || apiClient.isConnected else { return }
     discovery.startBrowsing()
     autoConnector.verifyOrFailover(
       settingsStore: settingsStore,
@@ -106,6 +135,10 @@ final class YazeSharedServices: ObservableObject {
   }
 }
 
+#if !YAZE_COMPANION_STANDALONE
+enum YazeFileAction { case openRom, openProject, projects }
+#endif
+
 /// Switches between the native SwiftUI Workspace and the live SDL2 + ImGui editor canvas.
 enum YazeWorkspaceSwitcher {
   static var isImGuiAvailable: Bool {
@@ -122,6 +155,14 @@ enum YazeWorkspaceSwitcher {
     YazeIOSBridge.switchToImGui(editor: editor, roomID: roomID ?? -1)
     #endif
   }
+
+  #if !YAZE_COMPANION_STANDALONE
+  @MainActor
+  static func openFiles(_ action: YazeFileAction) {
+    openImGui()
+    DispatchQueue.main.async { YazeSharedServices.shared.fileAction = action }
+  }
+  #endif
 
   @MainActor
   static func openCompanion() {

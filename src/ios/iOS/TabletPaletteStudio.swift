@@ -218,13 +218,11 @@ struct TabletPaletteStudio: View {
         Text("Draft A").tag(0)
         Text("Draft B").tag(1)
       }.pickerStyle(.segmented)
-      Picker("Palette row",selection:Binding(get:{ slot.row },set:{
+      StudioChoices(title:"Palette row",values:rows.keys.sorted(),selected:Binding(get:{ slot.row },set:{
         pending = nil
         inspected = nil
         slot = .init(row:$0,ink:slot.ink)
-      })) {
-        ForEach(rows.keys.sorted(),id:\.self) { row in Text("Row \(row)").tag(row) }
-      }.pickerStyle(.menu)
+      })) { "Row \($0)" }
       LazyVGrid(columns:[GridItem(.adaptive(minimum:48))]) {
         ForEach(0..<16,id:\.self) { ink in
           let value = rows[slot.row]![ink]
@@ -250,10 +248,7 @@ struct TabletPaletteStudio: View {
       Text(String(format:"Ink $%X · $%04X → $%04X · R%d G%d B%d",slot.ink,original,word,
                   word&31,(word>>5)&31,(word>>10)&31)).font(.callout.monospacedDigit())
       if alternative >= 0 {
-        ColorPicker("Preview a color",selection:Binding(get:{ color(word) },set:{ selected in
-          let rgb = selected.resolve(in:EnvironmentValues())
-          pending = TabletPalette.word(Double(rgb.red),Double(rgb.green),Double(rgb.blue))
-        }),supportsOpacity:false)
+        StudioSNESColor(word:Binding(get:{ word },set:{ pending = $0 }))
         HStack {
           Button("Keep in \(alternative == 0 ? "A" : "B")") {
             edit { try $0.change(slot,to:word,in:alternative) }
@@ -267,7 +262,7 @@ struct TabletPaletteStudio: View {
           Button("Redo",systemImage:"arrow.uturn.forward") { edit { try $0.redo() } }
             .disabled(!palette.canRedo)
         }.disabled(pending != nil).frame(minHeight:44)
-        Text("Keep saves on this iPad. Switching inks, rows or drafts clears unkept colors. Undo spans both drafts.")
+        Text("Keep saves on this device. Switching inks, rows or drafts clears unkept colors. Undo spans both drafts.")
           .font(.footnote).foregroundStyle(.secondary)
       }
     }
@@ -633,18 +628,14 @@ struct TabletPaletteReferenceView: View {
     let address = model.row(assigned)?.addresses[ink] ?? ""
     let inks = Set((1...15).filter { $0 == ink || (matching && preview[$0] == preview[ink]) })
     return Section {
-      Picker("Display row",selection:Binding(get:{ row },set:{ next in
+      StudioChoices(title:"Display row",values:reference.rows.map(\.id),selected:Binding(get:{ row },set:{ next in
         row = next
         word = model.preview(next)?[ink] ?? 0
         matching = false
-      })) {
-        ForEach(reference.rows) { item in Text("Row \(item.id)").tag(item.id) }
-      }
-      Picker("Use colors from",selection:Binding(get:{ assigned },set:{ next in
+      })) { "Row \($0)" }
+      StudioChoices(title:"Use colors from",values:reference.rows.map(\.id),selected:Binding(get:{ assigned },set:{ next in
         apply { try $0.assign(row,to:next) }
-      })) {
-        ForEach(reference.rows) { item in Text("Row \(item.id)").tag(item.id) }
-      }.disabled(compare)
+      })) { "Row \($0)" }.disabled(compare)
       Toggle("Compare original",isOn:$compare)
       LazyVGrid(columns:[GridItem(.adaptive(minimum:48))]) {
         ForEach(1..<16,id:\.self) { n in
@@ -671,10 +662,8 @@ struct TabletPaletteReferenceView: View {
       Text(compare ? "Source row \(row)" : (address.isEmpty ? "Unmapped display color · preview only" : "Model reference · \(address)"))
       if assigned != row { Text("Row assignment is a local preview. Select the source row to edit it.") }
       if !compare && assigned == row {
-        ColorPicker(String(format:"$%04X → $%04X",preview[ink],word),selection:Binding(get:{ color(word) },set:{
-          let rgb = $0.resolve(in:EnvironmentValues())
-          word = TabletPalette.word(Double(rgb.red),Double(rgb.green),Double(rgb.blue))
-        }),supportsOpacity:false)
+        Text(String(format:"$%04X → $%04X",preview[ink],word)).font(.callout.monospaced())
+        StudioSNESColor(word:$word)
         if let draft, (0...1).contains(alternative), let value = draft.rows(alternative)[row]?[ink] {
           Button(String(format:"Use draft %@ · $%04X",alternative == 0 ? "A" : "B",value)) { word = value }
         }
@@ -688,9 +677,12 @@ struct TabletPaletteReferenceView: View {
         Button("Redo") { apply { try $0.redo() } }.disabled(!model.canRedo)
       }.buttonStyle(.borderless)
       if let change = model.proposal(row,ink:ink), let stage, !compare {
-        Button("Review selected ink on Mac") { confirm = true }
-          .confirmationDialog("Stage this shared color for Mac review?",isPresented:$confirm) {
+        if confirm {
+          VStack(alignment:.leading,spacing:8) {
+            Text("Send this shared color for review? Other changes stay local.")
+            HStack {
             Button(String(format:"Row %d · ink %X · $%04X → $%04X",row,ink,change.before,change.after)) {
+              confirm = false
               busy = true
               Task {
                 defer { busy = false }
@@ -700,7 +692,12 @@ struct TabletPaletteReferenceView: View {
                 } catch { message = "Review unconfirmed. Refresh the source before retrying." }
               }
             }
-          } message: { Text("Only the selected original slot is proposed. Other edits remain local.") }
+              Button("Cancel",role:.cancel) { confirm = false }
+            }.buttonStyle(.bordered)
+          }
+        } else {
+          Button("Review selected ink on Mac") { confirm = true }
+        }
       }
     }
   }

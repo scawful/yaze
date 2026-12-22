@@ -42,7 +42,7 @@ struct YazePencilViewport: Codable, Equatable {
   let x,y,width,height: CGFloat
 }
 struct YazePencilSession: Equatable { let id = UUID() }
-struct YazePencilPairing: Codable { let host, token: String; let cert: Data }
+struct YazePencilPairing: Codable, Equatable { let host, token: String; let cert: Data }
 final class YazePencilTrust: NSObject, URLSessionTaskDelegate {
   let link: YazePencilPairing
   init(_ link: YazePencilPairing) { self.link = link }
@@ -76,14 +76,23 @@ final class YazePencilTrust: NSObject, URLSessionTaskDelegate {
     atlas = nil
     atlasKey = nil
   }
-  func call(_ path: String, body: Data?, pageID: Int? = nil) async throws -> Data {
-    let world = path == "world"
-    let url = YazePencilStorage.directory.appendingPathComponent(world ? "World.json" : "Mac.json")
-    let link = try JSONDecoder().decode(YazePencilPairing.self, from: Data(contentsOf: url))
+  func call(_ path: String, body: Data?, pageID: Int? = nil, invitation: YazePencilPairing? = nil,
+            timeout: TimeInterval? = nil) async throws -> Data {
+    let world = path == "world" || path == "studio-pair"
+    let link: YazePencilPairing
+    if let invitation {
+      guard path == "studio-pair", pageID == 97, body?.isEmpty == true else { throw YazePencilError.invalid }
+      link = invitation
+    } else {
+      guard path != "studio-pair" else { throw YazePencilError.invalid }
+      let url = world ? StudioPair.linkFile : YazePencilStorage.directory.appendingPathComponent("Mac.json")
+      link = try JSONDecoder().decode(YazePencilPairing.self, from: Data(contentsOf: url))
+    }
     guard let target = URL(string:"https://\(link.host):\(world ? 49719 : 49718)/v1/\(pageID ?? area)/\(path)"), target.host == link.host else { throw YazePencilError.unpaired }
-    var r = URLRequest(url:target,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:world ? 50 : 15)
+    var r = URLRequest(url:target,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval: timeout ?? (world ? 50 : 15))
     r.httpMethod = body == nil ? "GET" : "POST"
     r.httpBody = body
+    if invitation != nil { r.setValue("0", forHTTPHeaderField: "Content-Length") }
     r.setValue("Bearer " + link.token,forHTTPHeaderField:"Authorization")
     r.setValue("application/json",forHTTPHeaderField:"Content-Type")
     let config = URLSessionConfiguration.ephemeral
@@ -91,6 +100,11 @@ final class YazePencilTrust: NSObject, URLSessionTaskDelegate {
     let session = URLSession(configuration:config,delegate:YazePencilTrust(link),delegateQueue:nil)
     defer { session.invalidateAndCancel() }
     let (data,response) = try await session.data(for:r)
+    try Task.checkCancellation()
+    if world && invitation == nil {
+      let current = try? JSONDecoder().decode(YazePencilPairing.self, from: Data(contentsOf: StudioPair.linkFile))
+      guard current == link else { throw YazePencilError.stale }
+    }
     guard let http = response as? HTTPURLResponse else { throw YazePencilError.invalid }
     if path == "project" && http.statusCode == 422 { throw YazePencilError.desktopUnavailable }
     if http.statusCode == 409 { throw YazePencilError.stale }
@@ -225,8 +239,14 @@ struct TabletWorldPage: Codable {
 
   static func source(_ area: Int) throws -> TabletWorldPage {
     guard (0..<192).contains(area) else { throw YazePencilError.invalid }
-    let page = try JSONDecoder().decode(Self.self, from: Data(contentsOf:
-      root.appendingPathComponent("\(area).json")))
+    let page: Self
+    do {
+      page = try JSONDecoder().decode(Self.self, from: Data(contentsOf: root.appendingPathComponent("\(area).json")))
+    } catch CocoaError.fileReadNoSuchFile where area == 0x61 && !installed {
+      struct StudioPage: Decodable { let source: TabletWorldPage }
+      let data = try Data(contentsOf: YazePencilStorage.directory.appendingPathComponent("Studio.json"))
+      page = try JSONDecoder().decode(StudioPage.self, from: data).source
+    }
     guard page.count == 4096, page.tiles.count == 1024,
           page.tiles.allSatisfy({ (0..<page.count).contains($0) }),
           page.base.count == 64, page.base.allSatisfy({ $0.isHexDigit }) else {

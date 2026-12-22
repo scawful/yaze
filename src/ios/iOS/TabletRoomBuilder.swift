@@ -182,6 +182,11 @@ struct TabletConstruction {
   var canUndo: Bool { !past.isEmpty }
   var canRedo: Bool { !future.isEmpty }
 
+  static var folder: URL { URL.applicationSupportDirectory.appendingPathComponent("Yaze/Construction") }
+  static func file(_ key: TabletLibraryKey, in folder: URL) -> URL {
+    folder.appendingPathComponent(key.version+"-"+key.filename)
+  }
+
   init(room: TabletLibraryData, key: TabletLibraryKey, folder: URL) throws {
     guard key.kind == "room", room.matches(key), let objects = room.objects,
           let assembly = room.art?.assembly, assembly.count == objects.count
@@ -206,7 +211,7 @@ struct TabletConstruction {
     self.key = key
     original = start
     editable = allowed
-    file = folder.appendingPathComponent(key.version+"-"+key.filename)
+    file = Self.file(key,in:folder)
     baseline = try Self.read(file)
     rows = start
     saved = start
@@ -305,6 +310,9 @@ struct TabletRoomBuilder: View {
   let room: TabletLibraryData
   let key: TabletLibraryKey
   var focus: Int? = nil
+  var close: (() -> Void)? = nil
+  var local: CGImage? = nil
+  @State private var savedRoom: UIImage?
   @State private var model: TabletConstruction?
   @State private var stamps = [Int:CGImage]()
   @State private var failed = false
@@ -312,20 +320,26 @@ struct TabletRoomBuilder: View {
   var body: some View {
     Group {
       if let binding = Binding($model) {
-        ConstructionCanvas(room:room,stamps:stamps,model:binding,selected:focus)
+        ConstructionCanvas(room:room,stamps:stamps,model:binding,selected:focus,close:close,
+                           savedRoom:savedRoom,local:local)
       } else if failed {
         ContentUnavailableView("Construction unavailable",systemImage:"square.grid.3x3",
           description:Text("Check this room’s traces and local drafts. Existing files were kept."))
       } else { ProgressView("Preparing construction tiles") }
     }
-    .navigationTitle("Room construction")
+    .navigationTitle(String(format:"Build $%03X",key.id))
+    .toolbar {
+      if model == nil, let close {
+        ToolbarItem(placement:.topBarLeading) { Button("Done",action:close) }
+      }
+    }
     .task(id:key) {
       guard model?.key != key else { return }
       model = nil
       failed = false
       do {
-        let folder = URL.applicationSupportDirectory.appendingPathComponent("Yaze/Construction")
-        let plan = try TabletConstruction(room:room,key:key,folder:folder)
+        let plan = try TabletConstruction(room:room,key:key,folder:TabletConstruction.folder)
+        savedRoom = room.image.flatMap { UIImage(data:$0) }
         var images = [Int:CGImage]()
         for object in room.objects ?? [] where plan.editable.contains(object.index) {
           try Task.checkCancellation()
@@ -347,11 +361,15 @@ struct TabletRoomBuilder: View {
 }
 
 private struct ConstructionCanvas: View {
+  @Environment(\.studioPage) private var studioPage
   typealias Row = TabletConstruction.Placement
   let room: TabletLibraryData
   let stamps: [Int:CGImage]
   @Binding var model: TabletConstruction
   @State var selected: Int?
+  let close: (() -> Void)?
+  let savedRoom: UIImage?
+  let local: CGImage?
   @State private var pending: Row?
   @State private var group = Set<Int>()
   @State private var shelf = [TabletConstruction.Stamp]()
@@ -360,7 +378,11 @@ private struct ConstructionCanvas: View {
   @State private var reference = false
   @Environment(\.dismiss) private var dismiss
   @State private var confirmExit = false
-  @GestureState private var drag: DragGesture.Value?
+  @State private var drag: StudioTouch?
+  @State private var camera = StudioCamera()
+  @State private var pan = false
+  @State private var focused = false
+  @State private var grid = true
   private func reviewRows(_ rows: [Row]) -> [[Int]] {
     rows.map { [$0.id, $0.source, $0.kind, $0.x, $0.y, $0.size ?? -1] }
   }
@@ -377,7 +399,7 @@ private struct ConstructionCanvas: View {
            width:CGFloat(row.width)*step,height:CGFloat(row.height)*step)
   }
 
-  private func target(_ value: DragGesture.Value, _ step: CGFloat) -> Row? {
+  private func target(_ value: StudioTouch, _ step: CGFloat) -> Row? {
     if var p = pending {
       p.x = Int(floor(value.location.x/step))
       p.y = Int(floor(value.location.y/step))
@@ -390,7 +412,7 @@ private struct ConstructionCanvas: View {
     return p
   }
 
-  private func finish(_ value: DragGesture.Value, _ step: CGFloat) {
+  private func finish(_ value: StudioTouch, _ step: CGFloat) {
     notice = ""
     if let placing {
       let x = Int(floor(value.location.x/step)), y = Int(floor(value.location.y/step))
@@ -403,7 +425,7 @@ private struct ConstructionCanvas: View {
       self.placing = nil
       return
     }
-    if pending == nil && max(abs(value.translation.width),abs(value.translation.height)) < step/2 {
+    if pending == nil && max(abs(value.translation.width),abs(value.translation.height)) < max(step/2, 5 / value.step) {
       let choices = hits(value.startLocation,step)
       if let i = choices.firstIndex(where:{ $0.id == selected }) {
         selected = choices[(i+1) % choices.count].id
@@ -417,7 +439,7 @@ private struct ConstructionCanvas: View {
       self.pending = nil
     } else {
       selected = p.id
-      if group.contains(p.id), let old = active {
+      if group.contains(p.id), let old = model.rows.first(where: { $0.id == p.id }) {
         if !model.shift(group,dx:p.x-old.x,dy:p.y-old.y) { notice = "Group stays inside the room." }
       } else {
         _ = model.move(p.id,x:p.x,y:p.y)
@@ -425,32 +447,71 @@ private struct ConstructionCanvas: View {
     }
   }
 
-  private func board(_ side: CGFloat) -> some View {
-    let step = side/64
-    let ghost = drag.flatMap { target($0,step) }
-    return Canvas { context, size in
-      let bounds = CGRect(origin:.zero,size:size)
-      context.fill(Path(bounds),with:.color(.black))
-      if reference, let data = room.image, let image = UIImage(data:data) {
-        context.draw(Image(uiImage:image).interpolation(.none),in:bounds)
-        return
+  private func drawPiece(_ p: Row, step: CGFloat, in context: inout GraphicsContext) {
+    guard let stamp = stamps[p.source] else { return }
+    let image = Image(decorative:stamp,scale:1).interpolation(.none)
+    var rect = frame(p,step)
+    rect.size = CGSize(width:CGFloat(stamp.width)*step/8,height:CGFloat(stamp.height)*step/8)
+    for _ in 0..<(p.size == nil ? 1 : p.repeats) {
+      context.draw(image,in:rect)
+      rect = rect.offsetBy(dx:p.vertical ? 0 : rect.width,dy:p.vertical ? rect.height : 0)
+    }
+  }
+
+  // Only the saved composite is known beneath a moved object. Keep the actual
+  // room visible, and mark the old rectangle instead of inventing floor pixels.
+  private func vacated(_ box: CGRect, in context: inout GraphicsContext) {
+    let path = Path(box)
+    context.fill(path,with:.color(.black.opacity(0.75)))
+    var stripes = Path()
+    for i in stride(from:CGFloat.zero, to:box.width+box.height, by:7) {
+      stripes.move(to:CGPoint(x:box.minX + max(0,i-box.height),y:box.minY + min(i,box.height)))
+      stripes.addLine(to:CGPoint(x:box.minX + min(i,box.width),y:box.minY + max(0,i-box.width)))
+    }
+    context.stroke(stripes,with:.color(.orange.opacity(0.75)),lineWidth:1)
+  }
+
+  private var board: some View {
+    StudioViewport(camera: $camera, size: CGSize(width:64,height:64), label: "Room construction canvas",
+                   panOnly: pan || reference, pencilTap: { pan.toggle() }, touch: { value in
+      switch value.phase {
+      case .began, .moved: drag = value
+      case .cancelled: drag = nil
+      case .ended:
+        drag = nil
+        if !reference && !pan { finish(value,1) }
       }
-      for i in 0...64 {
+    }) { context, view in
+      let bounds = view.bounds, step = view.step, side = bounds.width
+      let ghost = drag.flatMap { target($0,1) }
+      context.fill(Path(bounds),with:.color(.black))
+      if let local, !reference {
+        context.draw(Image(decorative:local,scale:1).interpolation(.none),in:bounds)
+      } else if let savedRoom {
+        context.draw(Image(uiImage:savedRoom).interpolation(.none),in:bounds)
+      }
+      if reference { return }
+
+      let rows = model.stream
+      let current = Dictionary(uniqueKeysWithValues:rows.map { ($0.id,$0) })
+      let holes = model.original.filter { current[$0.id] != $0 }.map { frame($0,step) }
+      for box in holes { vacated(box,in:&context) }
+      for p in rows where stamps[p.source] != nil {
+        let box = frame(p,step)
+        if savedRoom == nil || !model.original.indices.contains(p.id) || model.original[p.id] != p ||
+            holes.contains(where:{ box.intersects($0) }) {
+          drawPiece(p,step:step,in:&context)
+        }
+        if grid {
+          context.stroke(Path(box),with:.color(.cyan.opacity(0.65)),lineWidth:1)
+        }
+      }
+      for i in 0...64 where grid && (step >= 9 || i%8 == 0) {
         let t = CGFloat(i)*step
         var lines = Path()
         lines.move(to:CGPoint(x:t,y:0)); lines.addLine(to:CGPoint(x:t,y:side))
         lines.move(to:CGPoint(x:0,y:t)); lines.addLine(to:CGPoint(x:side,y:t))
-        context.stroke(lines,with:.color(.white.opacity(i%8 == 0 ? 0.35 : 0.1)),lineWidth:1)
-      }
-      for p in model.stream {
-        guard let stamp = stamps[p.source] else { continue }
-        let image = Image(decorative:stamp,scale:1).interpolation(.none)
-        var rect = frame(p,step)
-        rect.size = CGSize(width:CGFloat(stamp.width)*step/8,height:CGFloat(stamp.height)*step/8)
-        for _ in 0..<(p.size == nil ? 1 : p.repeats) {
-          context.draw(image,in:rect)
-          rect = rect.offsetBy(dx:p.vertical ? 0 : rect.width,dy:p.vertical ? rect.height : 0)
-        }
+        context.stroke(lines,with:.color(.white.opacity(i%8 == 0 ? 0.25 : 0.1)),lineWidth:0.75)
       }
       for member in model.rows where group.contains(member.id) {
         context.fill(Path(frame(member,step)),with:.color(.cyan.opacity(0.25)))
@@ -458,20 +519,49 @@ private struct ConstructionCanvas: View {
       }
       if let active { context.stroke(Path(frame(active,step)),with:.color(.yellow),lineWidth:2) }
       if let placing, let drag {
-        let x = Int(floor(drag.location.x/step)), y = Int(floor(drag.location.y/step))
+        let x = Int(floor(drag.location.x)), y = Int(floor(drag.location.y))
         for p in model.resolve(placing,x:x,y:y) ?? [] {
+          drawPiece(p,step:step,in:&context)
           context.stroke(Path(frame(p,step)),with:.color(.green),lineWidth:3)
         }
       } else if let ghost {
-        let color: Color = ghost.fits ? .cyan : .red
-        context.fill(Path(frame(ghost,step)),with:.color(color.opacity(0.4)))
-        context.stroke(Path(frame(ghost,step)),with:.color(color),lineWidth:2)
+        let moving = previewGroup(ghost)
+        let color: Color = moving.allSatisfy(\.fits) ? .cyan : .red
+        for row in moving {
+          drawPiece(row,step:step,in:&context)
+          context.fill(Path(frame(row,step)),with:.color(color.opacity(0.22)))
+          context.stroke(Path(frame(row,step)),with:.color(color),lineWidth:2)
+        }
       }
     }
-    .frame(width:side,height:side).contentShape(Rectangle())
-    .gesture(DragGesture(minimumDistance:0).updating($drag) { value,state,_ in state = value }
-      .onEnded { finish($0,step) })
-    .allowsHitTesting(!reference)
+  }
+
+  private func previewGroup(_ ghost: Row) -> [Row] {
+    guard pending == nil, group.contains(ghost.id),
+          let origin = model.rows.first(where: { $0.id == ghost.id }) else { return [ghost] }
+    return model.rows.filter { group.contains($0.id) }.map { row in
+      var copy = row
+      copy.x += ghost.x - origin.x
+      copy.y += ghost.y - origin.y
+      return copy
+    }
+  }
+
+  private func nudge(_ p: Row, _ dx: Int, _ dy: Int) {
+    let ids = group.contains(p.id) ? group : [p.id]
+    notice = model.shift(ids, dx:dx, dy:dy) ? "" : "Keep the whole selection inside the room."
+  }
+
+  @discardableResult private func save() -> Bool {
+    do {
+      try model.save()
+      notice = "Draft saved on this device."
+      confirmExit = false
+      return true
+    } catch {
+      notice = "Save failed. Check for a newer draft."
+      return false
+    }
   }
 
   private func resetTools() {
@@ -483,7 +573,8 @@ private struct ConstructionCanvas: View {
 
   @ViewBuilder private var selectionTools: some View {
     if let native = model.manifest {
-      Text(native.kitName ?? native.profile).font(.caption)
+      Text(native.kitName ?? native.profile.replacingOccurrences(of:"_",with:" ").capitalized)
+        .font(.caption).foregroundStyle(.secondary)
       if let p = active {
         let record = native.rows[p.source]
         Text("Source #\(record.index) · List \(record.layer) · Raw \(record.size)").font(.caption)
@@ -507,11 +598,14 @@ private struct ConstructionCanvas: View {
         Text("Tap the top left to paste " + placing.title)
         Button("Cancel paste") { self.placing = nil }
       } else if !shelf.isEmpty {
-        Menu {
+        DisclosureGroup {
           ForEach(shelf) { item in
-            Button(item.title + " · " + String(item.id.uuidString.prefix(4))) {
+            Button {
               resetTools()
               placing = item
+            } label: {
+              Text(item.title + " · " + String(item.id.uuidString.prefix(4)))
+                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
             }.disabled(model.resolve(item,x:0,y:0) == nil)
           }
         } label: { Label("Paste stamp",systemImage:"doc.on.clipboard").frame(minHeight:44) }
@@ -561,27 +655,19 @@ private struct ConstructionCanvas: View {
   private var controls: some View {
     ScrollView {
       VStack(alignment:.leading,spacing:12) {
-        NavigationLink {
-          TabletRoomShapes(room:room,key:model.key,placements:model.rows)
-        } label: {
-          Label("Room shapes",systemImage:"square.on.circle").frame(minHeight:44)
-        }.disabled(room.art?.assembly == nil || !room.matches(model.key))
-        Toggle("Original room",isOn:$reference)
-        Text("The grid shows editable architecture only. Other objects stay locked.").font(.caption)
-        HStack {
-          Button("Undo") { model.undo(); resetTools() }.disabled(!model.canUndo)
-          Button("Redo") { model.redo(); resetTools() }.disabled(!model.canRedo)
-        }.disabled(reference)
-        Button(model.dirty ? "Save draft *" : "Save draft") {
-          do { try model.save(); notice = "Saved on iPad." }
-          catch { notice = "Save failed. Check for a newer draft." }
-        }.disabled(!model.dirty)
+        if !notice.isEmpty { Text(notice).font(.callout).accessibilityIdentifier("studio.message").id("notice") }
         if !model.dirty && model.rows != model.original {
-          TabletMacReview(key:model.key, original:reviewRows(model.original),
-                          rows:reviewRows(model.rows), message:$notice)
+          HStack {
+            TabletMacReview(key:model.key,original:reviewRows(model.original),rows:reviewRows(model.rows),message:$notice)
+            Spacer(minLength:4)
+            if let studioPage {
+              StudioMacButton(page:studioPage,target:model.key).labelStyle(StudioMacLabel(compact:true))
+            }
+          }
+        } else if let studioPage { StudioMacButton(page:studioPage,target:model.key) }
+        if reference {
+          Label("Original room · Editing paused", systemImage:"lock").font(.callout)
         }
-        if !notice.isEmpty { Text(notice) }
-        selectionTools.disabled(reference || pending != nil)
         if placing != nil {
           EmptyView()
         } else if let pending {
@@ -590,18 +676,29 @@ private struct ConstructionCanvas: View {
         } else if let p = active {
           Text("\(room.objects?[p.source].name ?? "Piece") · #\(p.id)")
           Text("Tile (\(p.x), \(p.y)) · \(p.width) × \(p.height)").monospacedDigit()
+          HStack {
+            Stepper("X \(p.x)", onIncrement: { nudge(p,1,0) }, onDecrement: { nudge(p,-1,0) })
+            Stepper("Y \(p.y)", onIncrement: { nudge(p,0,1) }, onDecrement: { nudge(p,0,-1) })
+          }.disabled(reference)
           if p.size != nil {
-            Picker("Repeats",selection:Binding(get:{ p.repeats },set:{ n in
+            StudioChoices(title:"Repeats",values:TabletConstruction.counts,
+                          selected:Binding(get:{ p.repeats },set:{ n in
               notice = model.resize(p.id,count:n) ? "" : "That length won’t fit here."
-            })) {
-              ForEach(TabletConstruction.counts,id:\.self) { Text("\($0)").tag($0) }
-            }.disabled(reference)
+            })) { String($0) }.disabled(reference)
           }
           HStack {
             Button("Duplicate") { pending = p; notice = "" }
             Button("Remove",role:.destructive) { _ = model.remove(p.id); group.remove(p.id); selected = nil; notice = "" }
           }.disabled(reference)
         } else { Text("Tap to select or cycle overlaps. Drag to move.") }
+        selectionTools.disabled(reference || pending != nil)
+        NavigationLink {
+          TabletRoomShapes(room:room,key:model.key,placements:model.rows)
+        } label: {
+          Label("Room shapes",systemImage:"square.on.circle").frame(minHeight:44)
+        }.disabled(room.art?.assembly == nil || !room.matches(model.key))
+        Text("Cyan outlines mark movable pieces. Stripes mark previous positions until the Mac renders the room.")
+          .font(.caption).foregroundStyle(.secondary)
         Divider()
         catalog
         Text("Room pieces").font(.headline)
@@ -619,39 +716,59 @@ private struct ConstructionCanvas: View {
             }
           }.disabled(reference)
         }
-      }.buttonStyle(.bordered).frame(maxWidth:.infinity,alignment:.leading)
+      }.buttonStyle(.bordered).frame(maxWidth:.infinity,alignment:.leading).padding(12)
     }
   }
 
+  private func leave() {
+    if let close { close() } else { dismiss() }
+  }
+
   var body: some View {
-    GeometryReader { proxy in
-      if proxy.size.width < 620 {
-        VStack(spacing:12) {
-          board(min(proxy.size.width,proxy.size.height*0.62))
-          controls
+    VStack(spacing:0) {
+      if confirmExit {
+        StudioExitBar(save: { if save() { leave() } }, discard: leave, cancel: { confirmExit = false })
+      }
+      StudioLayout(focused:focused) {
+        board
+      } tools: {
+        StudioToolStrip {
+          Button(pan ? "Move" : "Pan", systemImage:pan ? "arrow.up.and.down.and.arrow.left.and.right" : "hand.draw") {
+            pan.toggle()
+          }.disabled(reference).labelStyle(.iconOnly)
+            .foregroundStyle(pan ? Color.studioAccent : .primary)
+          StudioZoomTools(camera:$camera,focused:$focused,grid:$grid)
+          Button(reference ? "Edit" : "Original", systemImage:"rectangle.on.rectangle") { reference.toggle() }
+            .labelStyle(.iconOnly).foregroundStyle(reference ? Color.studioAccent : .primary)
         }
-      } else {
-        HStack(spacing:12) {
-          board(min(proxy.size.height,proxy.size.width-272))
-          controls
+      } inspector: {
+        ScrollViewReader { reader in
+          controls.onChange(of:model.dirty) { _, changed in
+            if !changed && !notice.isEmpty { reader.scrollTo("notice",anchor:.top) }
+          }
         }
       }
-    }.padding()
+    }
     .onAppear {
       do { shelf = try model.stamps() }
       catch { notice = "Saved stamps could not be read. Files kept." }
     }
+    .onChange(of:pending?.id) { _, value in if value != nil { pan = false } }
+    .onChange(of:placing?.id) { _, value in if value != nil { pan = false } }
+    .onChange(of:model.dirty) { _, dirty in if !dirty { confirmExit = false } }
+    .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden(model.dirty)
+    .interactiveDismissDisabled(model.dirty)
     .toolbar {
-      if model.dirty {
+      if model.dirty || close != nil {
         ToolbarItem(placement:.topBarLeading) {
-          Button("Back") { confirmExit = true }
-            .confirmationDialog("Leave without saving this draft?",isPresented:$confirmExit) {
-              Button("Discard unsaved changes",role:.destructive) { dismiss() }
-              Button("Keep editing",role:.cancel) {}
-            }
+          Button("Back",systemImage:"chevron.backward") {
+            if model.dirty { confirmExit = true } else { leave() }
+          }
         }
       }
+      StudioHistory(dirty:model.dirty,canUndo:model.canUndo && !reference,canRedo:model.canRedo && !reference,
+                    undo:{ model.undo(); resetTools() },redo:{ model.redo(); resetTools() },save:{ save() })
     }
   }
 }

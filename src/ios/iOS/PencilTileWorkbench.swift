@@ -202,7 +202,7 @@ struct PencilTileWorkbench: View {
       )) { Button("OK") {} } message: { Text(problem ?? "") }
     }
     // Keep presentation attached to the stack when Drafts is pushed.
-    .sheet(item: $editing, onDismiss: reloadDrafts) { draft in
+    .fullScreenCover(item: $editing, onDismiss: reloadDrafts) { draft in
       if let atlas {
         TileComposer(atlas: atlas, used: used, draft: draft, saved: remember)
       }
@@ -522,7 +522,7 @@ private struct TileComposer: View {
             .disabled(redo.isEmpty)
         }
       }
-      .sheet(isPresented: $pickingSource) {
+      .fullScreenCover(isPresented: $pickingSource) {
         DonorPicker(atlas: atlas, used: used, source: source) { source = $0 }
       }
       .alert("Draft unchanged", isPresented: Binding(

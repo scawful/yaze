@@ -105,6 +105,9 @@ class GraphicsScratchView : public WindowContent {
   absl::StatusOr<uint64_t> CreateCharacterDraft(GraphicsScratchAsset asset);
   absl::StatusOr<uint64_t> CreateDetachedDraft(GraphicsScratchAsset asset,
                                                std::string source);
+  // One history entry and one library write for the entire drawing.
+  absl::StatusOr<uint64_t> CreateDetachedDrafts(
+      std::vector<GraphicsScratchAsset> pages, const std::string& source);
   absl::Status ReplaceCharacterDraft(uint64_t id, std::vector<uint8_t> pixels);
   absl::Status SaveProjectPages(
       const std::function<absl::Status()>& save_project = {});

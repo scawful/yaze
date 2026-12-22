@@ -1,25 +1,55 @@
 import SwiftUI
 
-/// Local project lifecycle. Opening a world never waits for a desktop session.
+/// A room or sheet opens independently of the last Overworld image, its network
+/// requests and its undo stack. Both paths use the same paired project's page anchor.
 struct TabletWorldEditor: View {
-  var initialEditor:String? = nil
+  private let route: String
+  private let selection: TabletLibraryKey?
   @StateObject private var document = YazePencilClient()
+  @State private var world = false
+  @State private var ready = false
+  @State private var matching = false
+  @Environment(\.dismiss) private var dismiss
+  @AppStorage("Yaze.World.sync") private var sync = true
+
+  init(initialEditor: String? = nil, selection key: TabletLibraryKey? = nil) {
+    let last = TabletResume.read()
+    route = initialEditor ?? last?.editor ?? (TabletWorldPage.installed ? "Overworld" : "Dungeon")
+    selection = key ?? (initialEditor == nil ? last?.selection : nil)
+  }
 
   var body: some View {
     Group {
-      if document.offline {
-        YazePencilCanvas(apiClient: document, initialEditor:initialEditor, restoreLocal:true)
+      if !ready {
+        ProgressView("Opening project…")
+      } else if selection != nil, !matching {
+        StudioPage {
+          ContentUnavailableView("Project changed",systemImage:"arrow.triangle.2.circlepath",
+            description:Text("Return to Home and choose the item again. Your drafts are still on this device."))
+        }
+      } else if let selection, selection.kind == "room" || selection.kind == "sheet" {
+        NavigationStack {
+          TabletLibraryPreview(client:document,page:document.area,enabled:sync,key:selection,
+                               remember:true,closeSheet:{ dismiss() })
+        }.environment(\.studioPage,document.area)
+      } else if !world, let (domain, intent) = TabletLibraryIntent.route(route) {
+        TabletProjectLibrary(client: document, page: document.area, domain: domain, intent: intent,
+                             resumeKey: selection, openWorld: { world = true })
       } else {
-        ProgressView("Opening Oracle of Secrets…")
+        YazePencilCanvas(apiClient: document, restoreLocal: true)
       }
     }
     .task {
-      guard !document.offline else { return }
-      let saved = TabletResume.lastArea
+      guard !ready else { return }
       document.offline = true
       document.initialMatch = false
-      document.start((0..<192).contains(saved) ? saved : 0x61, practice: false)
+      document.start(TabletResume.lastArea, practice: false)
+      if let selection {
+        matching = (try? document.cachedLibrary(.catalog,page:document.area).version) == selection.version
+      }
+      ready = true
     }
+    .tint(.studioAccent)
   }
 }
 
@@ -150,7 +180,7 @@ struct YazePencilWorkspace: View {
       VStack(spacing: 12) {
         HStack {
           if TabletWorldPage.installed {
-            Button("Edit on iPad") { start(false, offline: true) }
+            Button("Edit locally") { start(false, offline: true) }
               .buttonStyle(.borderedProminent)
           }
           Button("Join live canvas") { start(false, live: true) }
@@ -187,16 +217,19 @@ struct YazePencilWorkspace: View {
       .padding().disabled(reviewing)
       .navigationTitle(TabletWorldPage.installed ? "Oracle of Secrets" : "Overworld")
       .navigationBarTitleDisplayMode(.inline)
-      .sheet(item: $surface) { kind in
+      .fullScreenCover(item: $surface) { kind in
         TabletExtraMaps(kind: kind, host: area, version: nil)
       }
-      .sheet(isPresented: $showConnection) {
+      .navigationDestination(isPresented: $showConnection) {
         ScrollView {
           projectCard
           Text("To work live, open Overworld on your Mac and enable Live Pencil. Use Unified with Light and Special visible.")
         }.padding()
-        .sheet(isPresented: $showDesktop) {
-          DesktopConnectionView(apiClient: desktopClient, settingsStore: settingsStore)
+        .navigationTitle("Live connection")
+        .navigationDestination(isPresented: $showDesktop) {
+          DesktopConnectionView(apiClient: desktopClient, discovery: YazeSharedServices.shared.discovery,
+                                settingsStore: settingsStore, autoConnector: YazeSharedServices.shared.autoConnector,
+                                embedded: true)
         }
       }
       .toolbar {
@@ -219,7 +252,7 @@ struct YazePencilWorkspace: View {
         }
       }
     }
-    .tint(.teal)
+    .tint(.studioAccent)
   }
 }
 
@@ -375,105 +408,43 @@ struct TabletResume: Codable {
     return value
   }
 
+  /// Keep the most recently opened rooms, windows and sprite subtypes distinct.
+  /// Home additionally checks the current catalog version before showing these.
+  static func recent(_ area: Int, version: String) -> [TabletLibraryKey] {
+    guard let page = try? TabletWorldPage.source(area),
+          let bytes = UserDefaults.standard.data(forKey:storage + ".recent"),
+          let rows = try? JSONDecoder().decode([Self].self,from:bytes) else { return [] }
+    return rows.compactMap { row in
+      guard row.anchor == page.base, row.selection?.version == version else { return nil }
+      return row.selection
+    }
+  }
+
   static func record(_ area:Int, _ editor:String, _ selection:TabletLibraryKey? = nil) {
     guard let page = try? TabletWorldPage.source(area),
           let data = try? JSONEncoder().encode(Self(anchor:page.base,area:area,editor:editor,selection:selection)) else { return }
     UserDefaults.standard.set(data,forKey:storage)
+    guard let selection, selection.kind == "sprite" || selection.variant != -2 else { return }
+    var rows = recent(area,version:selection.version).filter { $0 != selection }
+    rows.insert(selection, at:0)
+    let values = rows.prefix(18).map { Self(anchor:page.base, area:area, editor:editor, selection:$0) }
+    if let bytes = try? JSONEncoder().encode(values) {
+      UserDefaults.standard.set(bytes,forKey:storage + ".recent")
+    }
   }
 
   static var lastArea: Int {
     if let saved = read() { return saved.area }
     let old = UserDefaults.standard.object(forKey:"Yaze.PencilRemote.area") as? Int ?? 0x61
-    return (0..<192).contains(old) ? old : 0x61
+    return TabletWorldPage.installed && (0..<192).contains(old) ? old : 0x61
   }
 
   var title: String {
     if let key = selection {
+      if key.kind == "sprite" { return String(format:"Sprite $%02X",key.id) }
       return String(format:key.kind == "room" ? "Room $%03X" : "Sheet $%02X",key.id)
     }
     return editor == "Overworld" ? String(format:"Overworld · $%02X",area) : editor
-  }
-}
-
-struct TabletProjectHome: View {
-  let open: (String?) -> Void
-  let projects, projectFile, rom, classic, remote, connection, settings: () -> Void
-  @State private var details = false
-  @State private var preview: UIImage?
-  private let installed = TabletWorldPage.installed
-  private let recent = TabletResume.read()
-
-  private var actions: some View {
-    VStack(alignment:.leading, spacing:14) {
-      Text("On this iPad").foregroundStyle(.secondary)
-      Text("Oracle of Secrets").font(.largeTitle.bold())
-      Text(recent?.title ?? String(format:"Overworld · $%02X",TabletResume.lastArea))
-      HStack { continueButton; editors }
-      LazyVGrid(columns:[GridItem(.adaptive(minimum:134))],spacing:8) {
-        ForEach(["Overworld","Dungeon","Graphics"],id:\.self) { item in
-          Button { open(item) } label: {
-            Text(item).frame(maxWidth:.infinity,minHeight:34)
-          }
-        }
-      }.buttonStyle(.bordered)
-    }.padding(26).frame(maxWidth:.infinity,alignment:.leading)
-  }
-
-  private var continueButton: some View {
-    Button("Continue") { open(nil) }.buttonStyle(.borderedProminent).controlSize(.large)
-  }
-
-  private var editors: some View {
-    Menu("More") {
-      ForEach(["Room palette","Sprites","Dialogue","Plan Art","Map squares"],id:\.self) { item in
-        Button(item) { open(item) }
-      }
-    }.controlSize(.large).buttonStyle(.bordered)
-  }
-
-  var body: some View {
-    GeometryReader { geo in
-      ScrollView {
-        VStack(alignment:.leading,spacing:20) {
-          Text("Yaze").font(.title.bold())
-          if installed {
-            HStack(spacing:0) {
-              actions
-              if geo.size.width > 680, let preview {
-                Image(uiImage:preview).interpolation(.none).resizable().scaledToFill()
-                  .frame(width:min(390,geo.size.width * 0.39),height:300).clipped().accessibilityHidden(true)
-              }
-            }.background(.regularMaterial,in:RoundedRectangle(cornerRadius:24))
-              .clipShape(RoundedRectangle(cornerRadius:24))
-          }
-          LazyVGrid(columns:[GridItem(.adaptive(minimum:154))],spacing:12) {
-            Menu("Open…",systemImage:"folder") {
-              Button("Manage projects",action:projects)
-              Button("Project file…",action:projectFile)
-              Button("ROM…",action:rom)
-              Button("Classic editor",action:classic)
-            }
-            if installed {
-              Button("Project status",systemImage:"arrow.triangle.2.circlepath") { details = true }
-            }
-            Menu("Mac",systemImage:"desktopcomputer") {
-              Button("Manage connection",action:connection)
-              Button("Remote workspace",action:remote)
-            }
-            Button("Settings",systemImage:"gearshape",action:settings)
-          }.controlSize(.large).buttonStyle(.bordered)
-        }.frame(maxWidth:850).padding(24)
-          .frame(maxWidth:.infinity,minHeight:geo.size.height)
-      }
-      .background(Color(uiColor:.systemGroupedBackground).ignoresSafeArea())
-    }
-    .task {
-      if let key = recent?.selection,
-         let bytes = try? YazePencilClient().cachedLibrary(key,page:TabletResume.lastArea).image {
-        preview = UIImage(data:bytes)
-      } else { preview = TabletWorldPage.preview(TabletResume.lastArea) }
-    }
-    .sheet(isPresented:$details) { TabletProjectStatus(area:TabletResume.lastArea) }
   }
 }
 
@@ -490,7 +461,7 @@ struct TabletProjectStatus: View {
   @State private var scanned = false
   @State private var unreadable = 0
   @State private var attempt = 0
-  private var paired:Bool { FileManager.default.fileExists(atPath:YazePencilStorage.directory.appendingPathComponent("World.json").path) }
+  private var paired:Bool { FileManager.default.fileExists(atPath:StudioPair.linkFile.path) }
 
   private func compare() async {
     checking = true

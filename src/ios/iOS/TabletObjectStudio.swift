@@ -5,6 +5,7 @@ import SwiftUI
 // A revision's sheet raster is shared by every occurrence and palette row.
 // Room overrides remain scoped to their original room and entrance.
 struct TabletPainting {
+  static var folder:URL { URL.applicationSupportDirectory.appendingPathComponent("Yaze/ObjectArt") }
   typealias Cell = TabletLibraryData.Art.Cell
   typealias Page = TabletLibraryData.Art.Page
   typealias Sheets = [String:Data]
@@ -118,6 +119,27 @@ struct TabletPainting {
     try restoreSheets()
   }
 
+  // Indexed PNGs never enter a ROM sheet window. This binding provides the
+  // same canvas and selection tools, and permits detached studies only.
+  init(spriteArt: Data, digest: String, version: String, colors: [Int], folder: URL) throws {
+    guard [4096, 8192, 12288].contains(spriteArt.count), spriteArt.allSatisfy({ $0 < 16 }),
+          colors.count == 16, colors.allSatisfy({ (0...0xffffff).contains($0) }),
+          [digest,version].allSatisfy({ $0.count == 64 && $0.allSatisfy(\.isHexDigit) })
+    else { throw SheetFailure.ambiguous }
+    room = .init(kind:"spriteDrawing", id:-1, variant:0, version:version)
+    occurrence = -1
+    cells = []
+    let key = "npc-" + digest
+    let page = Page(reserved:true,clearance:nil,owner:"Indexed artwork",backing:0,upper:nil,
+                    slot:0,sheet:-1,row:0,frame:nil,window:"Sprite artwork",
+                    colors:colors,image:Data())
+    bindings = [Binding(page:page,key:key,limit:15,digest:digest)]
+    left=0; top=0; width=128; height=spriteArt.count / 128
+    original=[key:spriteArt]
+    file=folder.appendingPathComponent(version+".json")
+    draft=Draft(); pixels=original; saved=original
+  }
+
   private mutating func restoreSheets() throws {
     let raw=original, map=bindings
     baseline=try Self.read(file)
@@ -175,6 +197,12 @@ struct TabletPainting {
     pixels[bindings[page].key] = update
     endStroke()
   }
+  mutating func breakStroke() { last = nil }
+  mutating func cancelStroke() {
+    if let before { pixels = before }
+    before = nil
+    last = nil
+  }
   mutating func endStroke() {
     if let before, before != pixels {
       history.append(before)
@@ -194,6 +222,7 @@ struct TabletPainting {
 
   // Atomically commit all touched sheets together, or keep the edit in memory.
   mutating func save(idea:Idea? = nil) throws {
+    guard room.kind != "spriteDrawing" else { throw SheetFailure.protectedSource }
     endStroke()
     guard try Self.read(file) == baseline else { throw CocoaError(.fileWriteFileExists) }
     var next=draft
@@ -281,9 +310,9 @@ func studioImage(_ pixels:[UInt32], _ width:Int,_ height:Int) -> CGImage? {
 
 extension TabletPainting {
   var image:CGImage? { studioImage(raster(),width,height) }
-  static var folder:URL { URL.applicationSupportDirectory.appendingPathComponent("Yaze/ObjectArt") }
-  func sheetImage(_ b:Binding, assembled:Bool=false) -> CGImage? {
-    guard let source=pixels[b.key] else { return nil }
+  func sheetImage(_ b:Binding, assembled:Bool=false, source bytes:Data?=nil) -> CGImage? {
+    guard let source=bytes ?? pixels[b.key], source.count == 4096,
+          bytes == nil || source.allSatisfy({ Int($0) <= b.limit }) else { return nil }
     let result=source.enumerated().map { i, value -> UInt32 in
       let tile=i/1024*16 + i%128/8
       if assembled && b.page.frame == nil && ((b.page.slot==6 && tile>=48) || (b.page.slot==7 && tile<16)) { return 0 }
@@ -295,6 +324,10 @@ extension TabletPainting {
 
 // Resolve only final tilemap entries that reproduce the saved native image.
 struct StudioRoom {
+  static func priorityFile(_ key: TabletLibraryKey) -> URL {
+    TabletPainting.folder.appendingPathComponent("Priority/\(key.version)-\(key.id)-\(key.variant).json")
+  }
+
   struct Layer {
     let cell:TabletPainting.Cell
     let key:String
@@ -405,87 +438,53 @@ private struct ObjectSurface: View {
   @Binding var selected: TabletPainting.Hit?
   @Binding var ink: Int
   @Binding var tool: String
-  @State private var zoom: CGFloat = 1
-  @State private var pan=CGSize.zero
-  @GestureState private var scaling:CGFloat=1
-  @GestureState private var moving=CGSize.zero
-  @State private var grid=false
+  @Binding var camera: StudioCamera
+  @Binding var grid: Bool
+  @AppStorage("Yaze.Studio.pencilOnly") private var pencilOnly = false
+
+  private func touch(_ value: StudioTouch) {
+    if value.phase == .cancelled { model.cancelStroke(); return }
+    let x = Int(floor(value.location.x)), y = Int(floor(value.location.y))
+    if let hit = model.hit(x,y) {
+      if tool == "Paint" {
+        selected = hit
+        model.draw(x,y,ink:ink)
+      } else if tool == "Pick", value.phase == .ended {
+        selected = hit
+        ink = Int(model.pixels[hit.binding.key]![hit.offset])
+      }
+    } else { model.breakStroke() }
+    if value.phase == .ended { model.endStroke() }
+  }
 
   var body: some View {
-    VStack(spacing:4) {
-      GeometryReader { geo in
-        let w=CGFloat(model.width), h=CGFloat(model.height)
-        let fit=min((geo.size.width-16)/w,(geo.size.height-16)/h)
-        let step=max(0.25,fit * zoom * scaling)
-        let size=CGSize(width:w*step,height:h*step)
-        let dx=max(0,(size.width-geo.size.width)/2+8)
-        let dy=max(0,(size.height-geo.size.height)/2+8)
-        let mid=CGPoint(x:geo.size.width/2 + min(dx,max(-dx,pan.width+moving.width)),
-                        y:geo.size.height/2 + min(dy,max(-dy,pan.height+moving.height)))
-        ZStack {
-          Color.secondary.opacity(0.09)
-          if let image=model.image {
-            Image(decorative:image,scale:1).resizable().interpolation(.none)
-              .background(.background)
-              .overlay {
-                Canvas { context, _ in
-                  if grid && step>=4 {
-                    var lines=Path()
-                    for i in 0...model.width {
-                      let x=CGFloat(i)*step
-                      lines.move(to:CGPoint(x:x,y:0)); lines.addLine(to:CGPoint(x:x,y:size.height))
-                    }
-                    for i in 0...model.height {
-                      let y=CGFloat(i)*step
-                      lines.move(to:CGPoint(x:0,y:y)); lines.addLine(to:CGPoint(x:size.width,y:y))
-                    }
-                    context.stroke(lines,with:.color(.secondary.opacity(0.4)),lineWidth:0.5)
-                  }
-                  if let selected {
-                    for cell in model.cells where cell.tile == selected.cell.tile &&
-                        model.bindings[cell.page].key == selected.binding.key {
-                      let rect=CGRect(x:CGFloat(cell.x-model.left)*8*step,
-                                      y:CGFloat(cell.y-model.top)*8*step,width:8*step,height:8*step)
-                      context.stroke(Path(rect),with:.color(.cyan),lineWidth:1.5)
-                    }
-                  }
-                }
-              }
-              .frame(width:size.width,height:size.height).position(mid)
-          }
+    let image = model.image
+    StudioViewport(camera:$camera, size:CGSize(width:model.width,height:model.height), label:"Object pixel canvas",
+                   panOnly:tool == "Pan",pencilOnly:pencilOnly && tool == "Paint",
+                   pencilTap:{ tool = tool == "Paint" ? "Pick" : "Paint" },touch:touch) { context, view in
+      let step = view.step
+      context.fill(Path(view.bounds),with:.color(Color(uiColor:.systemBackground)))
+      if let image { context.draw(Image(decorative:image,scale:1).interpolation(.none),in:view.bounds) }
+      if grid && step >= 4 {
+        var lines = Path()
+        for i in 0...model.width {
+          let x = CGFloat(i)*step
+          lines.move(to:CGPoint(x:x,y:0)); lines.addLine(to:CGPoint(x:x,y:view.bounds.height))
         }
-        .clipped().contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance:0)
-          .updating($moving) { event,delta,_ in if tool=="Pan" { delta=event.translation } }
-          .onChanged { event in
-            guard tool != "Pan" else { return }
-            let x=Int(floor((event.location.x-mid.x+size.width/2)/step))
-            let y=Int(floor((event.location.y-mid.y+size.height/2)/step))
-            guard let hit=model.hit(x,y) else { model.endStroke(); return }
-            selected=hit
-            if tool=="Pick" { ink=Int(model.pixels[hit.binding.key]![hit.offset]) }
-            else { model.draw(x,y,ink:ink) }
-          }.onEnded { event in
-            if tool=="Pan" {
-              pan=CGSize(width:min(dx,max(-dx,pan.width+event.translation.width)),
-                         height:min(dy,max(-dy,pan.height+event.translation.height)))
-            } else { model.endStroke() }
-          })
-        .simultaneousGesture(MagnifyGesture().updating($scaling) { value,scale,_ in
-          if tool=="Pan" { scale=value.magnification }
-        }.onEnded { value in
-          if tool=="Pan" { zoom=min(32,max(1,zoom*value.magnification)) }
-        })
-        .accessibilityLabel("Object pixel canvas")
+        for i in 0...model.height {
+          let y = CGFloat(i)*step
+          lines.move(to:CGPoint(x:0,y:y)); lines.addLine(to:CGPoint(x:view.bounds.width,y:y))
+        }
+        context.stroke(lines,with:.color(.secondary.opacity(0.4)),lineWidth:0.5)
       }
-      HStack {
-        Button("Fit") { pan = .zero; zoom=1 }
-        Button("Zoom out",systemImage:"minus.magnifyingglass") { zoom=max(1,zoom/2) }.labelStyle(.iconOnly)
-        Button("Zoom in",systemImage:"plus.magnifyingglass") { zoom=min(32,zoom*2) }.labelStyle(.iconOnly)
-        Button(grid ? "Hide grid" : "Grid") { grid.toggle() }
-        Spacer()
-        Text("\(model.width) × \(model.height)").monospacedDigit()
-      }.buttonStyle(.bordered).frame(minHeight:44)
+      if let selected {
+        for cell in model.cells where cell.tile == selected.cell.tile &&
+            model.bindings[cell.page].key == selected.binding.key {
+          let rect = CGRect(x:CGFloat(cell.x-model.left)*8*step,
+                            y:CGFloat(cell.y-model.top)*8*step,width:8*step,height:8*step)
+          context.stroke(Path(rect),with:.color(.cyan),lineWidth:1.5)
+        }
+      }
     }
   }
 }
@@ -497,17 +496,22 @@ struct TabletObjectStudio: View {
   let key:TabletLibraryKey
   let room:TabletLibraryData
   let object:TabletLibraryData.Object
+  var close:(() -> Void)? = nil
   @State private var model:TabletPainting?
   @State private var error:String?
 
   var body: some View {
     Group {
       if let value=Binding($model) {
-        StudioEditor(client:client,area:area,enabled:enabled,room:room,object:object,model:value)
+        StudioEditor(client:client,area:area,enabled:enabled,room:room,object:object,model:value,close:close)
       } else if let error {
         ContentUnavailableView("Artwork unavailable",systemImage:"exclamationmark.triangle",
           description:Text(error))
       } else { ProgressView() }
+    }.toolbar {
+      if model == nil, let close {
+        ToolbarItem(placement:.topBarLeading) { Button("Done",action:close) }
+      }
     }.task {
       guard model == nil else { return }
       do {
@@ -525,8 +529,12 @@ private struct StudioEditor: View {
   let room:TabletLibraryData
   let object:TabletLibraryData.Object
   @Binding var model:TabletPainting
+  let close:(() -> Void)?
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.scenePhase) private var phase
+  @State private var camera = StudioCamera()
+  @State private var grid = true
+  @State private var focused = false
   @State private var selected:TabletPainting.Hit?
   @State private var ink=1
   @State private var tool="Pick"
@@ -535,31 +543,54 @@ private struct StudioEditor: View {
   @State private var planning=false
   @State private var discard=false
 
-  private func save() {
+  @discardableResult private func save() -> Bool {
     do {
       try model.save()
-      message="Saved to iPad sheets. Mac project unchanged."
-    } catch { message="Save failed. Check storage or reopen after another edit. Your changes are still here." }
+      message="Saved to this device. Mac project unchanged."
+      discard = false
+      return true
+    } catch {
+      message="Save failed. Check storage or reopen after another edit. Your changes are still here."
+      return false
+    }
   }
 
   private func stage() async {
     struct Request: Encodable { let anchor:String; let objectArtV2:TabletPainting.Proposal }
-    struct Receipt: Decodable { let staged:Int; let outcome:String; let reviewOnly:Int? }
-    guard enabled,client.offline,client.area == area,!model.dirty else { return }
+    struct Receipt: Decodable {
+      let area, staged: Int
+      let outcome: String
+      let reviewOnly: Int?
+      let receipt: String?
+      let room: TabletLibraryKey?
+      let occurrence: Int?
+    }
+    guard enabled,!staging,client.offline,client.area == area,!model.dirty else { return }
     staging=true
     defer { staging=false }
     do {
       let request=Request(anchor:try TabletWorldPage.source(area).base,objectArtV2:model.proposal())
       let body=try JSONEncoder().encode(request)
-      guard body.count<=32768 else { message="Too many changed tiles for one review. Your iPad sheets are saved."; return }
+      guard body.count<=32768 else { message="Too many changed tiles for one review. Your local sheets are saved."; return }
       let result=try await client.call("world",body:body,pageID:area)
       let receipt=try JSONDecoder().decode(Receipt.self,from:result)
-      guard receipt.outcome == "review",receipt.staged>0 else { throw YazePencilError.invalid }
+      guard receipt.area == area, receipt.outcome == "review", receipt.staged > 0,
+            try TabletWorldPage.source(area).base == request.anchor else { throw YazePencilError.invalid }
+      if let id = receipt.receipt {
+        guard receipt.room == model.room, receipt.occurrence == model.occurrence,
+              id.count == 64, id.allSatisfy(\.isHexDigit) else { throw YazePencilError.invalid }
+        let title = String(format:"Object art · $%03X · #%d",model.room.id,model.occurrence)
+        do { try StudioDelivery(id:id,title:title,date:Date(),objectArt:true).record(area:area) }
+        catch { message="Mac received the tiles. Couldn’t save the local receipt."; return }
+        message = "Mac received the tiles · \(id.prefix(10)) · Review only"
+        return
+      }
+      // Earlier helpers acknowledge delivery without a persistent receipt.
       message=(receipt.reviewOnly ?? 0)>0
         ? "Staged for review only. Reserved or source-owned sheets need their Mac owner."
         : "Staged for Mac review. The project has not changed."
-    } catch YazePencilError.stale { message="The Mac source changed. Saved iPad artwork kept." }
-    catch { message="Could not confirm Mac review. Your iPad sheets are saved." }
+    } catch YazePencilError.stale { message="The Mac source changed. Saved local artwork kept." }
+    catch { message="Could not confirm Mac review. Your local sheets are saved." }
   }
 
   private func palette(_ h:TabletPainting.Hit) -> some View {
@@ -580,21 +611,6 @@ private struct StudioEditor: View {
             }
           }
       }
-      LazyVGrid(columns:[GridItem(.adaptive(minimum:44))]) {
-        ForEach(0...b.limit,id:\.self) { n in
-          let index=b.color(n,tile:h.cell.tile),word=b.page.colors[index]
-          let color=Color(red:Double(word&31)/31,green:Double((word>>5)&31)/31,blue:Double((word>>10)&31)/31)
-          Button { ink=n; tool="Paint" } label: {
-            RoundedRectangle(cornerRadius:6).fill(n==0 ? Color.clear : color)
-              .frame(height:44)
-              .overlay { if n==0 { Image(systemName:"eraser") } }
-              .overlay(RoundedRectangle(cornerRadius:6).strokeBorder(ink==n ? Color.accentColor : .secondary,lineWidth:ink==n ? 4:1))
-          }.accessibilityLabel(n==0 ? "Erase" : String(format:"Ink %X, $%04X",index,word))
-            .accessibilityAddTraits(ink==n ? .isSelected : [])
-        }
-      }
-      Text("Ink \(ink) · Select a color to paint. Cyan outlines mark shared tiles.")
-        .font(.caption).foregroundStyle(.secondary)
     }
   }
 
@@ -603,9 +619,7 @@ private struct StudioEditor: View {
   @State private var compare=false
   @State private var largeRoom=false
   @State private var priorityError=false
-  private var priorityFile:URL {
-    TabletPainting.folder.appendingPathComponent("Priority/\(room.version)-\(room.id)-\(room.variant).json")
-  }
+  private var priorityFile:URL { StudioRoom.priorityFile(model.room) }
 
   private func setPriority(_ id:String,_ value:Bool?) {
     var draft=priorities
@@ -657,65 +671,92 @@ private struct StudioEditor: View {
     }
   }
 
+  private var objectTools: some View {
+    VStack(spacing:0) {
+      if let hit = selected ?? model.hit(0,0) {
+        let b = hit.binding
+        let inks = (0...b.limit).map { TabletPainting.rgba(b.page.colors[b.color($0,tile:hit.cell.tile)]) }
+        StudioSwatches(palette:inks,selected:ink) { value in ink = value; tool = "Paint" }
+      }
+      HStack(spacing:4) {
+        Picker("Canvas tool",selection:$tool) {
+          ForEach(["Pick","Paint","Pan"],id:\.self) { Text($0) }
+        }.pickerStyle(.segmented).frame(minWidth:154,maxWidth:240)
+        ViewThatFits(in:.horizontal) {
+          StudioZoomTools(camera:$camera,focused:$focused,grid:$grid).fixedSize()
+          StudioZoomTools(camera:$camera,focused:$focused,grid:$grid,scales:false)
+        }
+      }.padding(.horizontal,8)
+    }
+  }
+
   private var controls: some View {
     ScrollView {
       VStack(alignment:.leading,spacing:12) {
-        if let scene,!largeRoom { contextView(scene) }
+        if !message.isEmpty { Text(message).font(.callout).accessibilityIdentifier("studio.message") }
+        if !model.dirty && !model.proposal().changes.isEmpty {
+          HStack {
+            Button(staging ? "Sending…" : "Send tiles for review",systemImage:"desktopcomputer") {
+              Task { await stage() }
+            }.frame(minHeight:44).disabled(!enabled || staging)
+            Spacer()
+            StudioMacButton(page:area,target:model.room).labelStyle(.iconOnly).frame(width:44)
+          }
+          if !enabled { Text("Sync is paused in Mac & Sync.").font(.caption) }
+        }
         if let h=selected ?? model.hit(0,0) {
+          NavigationLink {
+            TabletSheetStudio(model:$model,initialPage:h.cell.page,initialTile:h.cell.tile)
+          } label: { Label("Edit this sheet", systemImage:"square.grid.3x3").frame(minHeight:44) }
+            .buttonStyle(.bordered).disabled(staging)
           palette(h)
-          if let scene { priority(scene,h) }
+          if let scene {
+            if !largeRoom { contextView(scene) }
+            priority(scene,h)
+          }
         }
         else { Text("Pick a tile on the object to show its sheet and inks.") }
-        if !message.isEmpty { Text(message).font(.callout) }
         Button("Plan an idea",systemImage:"square.on.square") { planning=true }.buttonStyle(.bordered)
-        if !model.dirty && !model.proposal().changes.isEmpty {
-          Button("Stage tiles for Mac review",systemImage:"desktopcomputer") {
-            Task { await stage() }
-          }.buttonStyle(.bordered).disabled(!enabled || staging)
-        }
       }.padding(4)
     }
   }
 
-  private var surface:some View {
-    VStack {
-      if largeRoom,let scene { contextView(scene).frame(maxHeight:400) }
-      ObjectSurface(model:$model,selected:$selected,ink:$ink,tool:$tool)
-    }
+  private func leave() {
+    if let close { close() } else { dismiss() }
   }
+
   var body: some View {
-    VStack(spacing:10) {
-      Picker("Canvas tool",selection:$tool) {
-        ForEach(["Pick","Paint","Pan"],id:\.self) { Text($0) }
-      }.pickerStyle(.segmented)
-      if sizeClass == .regular {
-        HStack(alignment:.top) { surface; controls.frame(width:252) }
-      } else {
-        surface
-        controls.frame(maxHeight:254)
+    VStack(spacing:0) {
+      if discard {
+        StudioExitBar(save:{ if save() { leave() } },discard:leave,cancel:{ discard = false })
       }
-    }.padding()
+      StudioLayout(focused:focused) {
+        if largeRoom, let scene { contextView(scene) }
+        else { ObjectSurface(model:$model,selected:$selected,ink:$ink,tool:$tool,camera:$camera,grid:$grid) }
+      } tools: {
+        if largeRoom {
+          Button("Back to pixels",systemImage:"pencil.tip") { largeRoom = false }.frame(minHeight:44)
+        } else {
+          objectTools
+        }
+      } inspector: { controls.padding(8) }
+    }
       .navigationTitle(object.name).navigationBarTitleDisplayMode(.inline)
       .navigationBarBackButtonHidden(model.dirty)
       .interactiveDismissDisabled(model.dirty)
       .toolbar {
-        if model.dirty {
-          ToolbarItem(placement:.cancellationAction) { Button("Close") { discard=true } }
+        if model.dirty || close != nil {
+          ToolbarItem(placement:.topBarLeading) {
+            Button("Back",systemImage:"chevron.backward") {
+              if model.dirty { discard = true } else { leave() }
+            }
+          }
         }
-        ToolbarItemGroup(placement:.primaryAction) {
-          Button("Undo",systemImage:"arrow.uturn.backward") { model.undo(); message="" }.disabled(!model.canUndo)
-          Button("Redo",systemImage:"arrow.uturn.forward") { model.redo(); message="" }.disabled(!model.canRedo)
-          NavigationLink {
-            TabletSheetStudio(model: $model)
-          } label: { Label("Sheets", systemImage: "square.grid.3x3") }.disabled(staging)
-          Button("Save") { save() }.disabled(!model.dirty || staging)
-        }
+        StudioHistory(dirty:model.dirty && !staging,canUndo:model.canUndo,canRedo:model.canRedo,
+                      undo:{ model.undo(); message="" },redo:{ model.redo(); message="" },save:{ save() })
       }
-      .confirmationDialog("Discard unsaved sheet edits?",isPresented:$discard) {
-        Button("Discard",role:.destructive) { dismiss() }
-        Button("Keep editing",role:.cancel) {}
-      }
-      .sheet(isPresented:$planning) { StudioIdea(model:$model,room:room,object:object) }
+      .navigationDestination(isPresented:$planning) { StudioIdea(model:$model,room:room,object:object) }
+      .onChange(of:phase) { _, phase in if phase != .active { model.cancelStroke() } }
       .onAppear {
         if scene==nil { scene=StudioRoom(room,model) }
         if FileManager.default.fileExists(atPath:priorityFile.path) {
@@ -724,7 +765,7 @@ private struct StudioEditor: View {
         }
         if selected==nil, let c=model.cells.first { selected=model.hit((c.x-model.left)*8,(c.y-model.top)*8) }
       }
-      .onChange(of:model.dirty) { _,dirty in if dirty { message="" } }
+      .onChange(of:model.dirty) { _,dirty in if dirty { message="" } else { discard=false } }
   }
 }
 
@@ -744,7 +785,7 @@ private struct StudioIdea:View {
   }
 
   var body:some View {
-    NavigationStack {
+    Group {
       ScrollView {
         VStack(alignment:.leading,spacing:12) {
           Text("Dungeon idea · Room " + String(format:"$%03X",room.id)).font(.headline)
@@ -771,7 +812,7 @@ private struct StudioIdea:View {
           Stepper("Tile X \(x)",value:$x,in:0...(64-model.width/8))
           Stepper("Tile Y \(y)",value:$y,in:0...(64-model.height/8))
           TextField("Idea or placement notes",text:$note,axis:.vertical).textFieldStyle(.roundedBorder)
-          Text("Saved on this iPad only. Leaves sheets and the project layout unchanged.").font(.caption)
+          Text("Saved on this device only. Leaves sheets and the project layout unchanged.").font(.caption)
           Text(status)
           ForEach(ideas) { item in
             Button {
@@ -788,7 +829,6 @@ private struct StudioIdea:View {
         }.padding()
       }.navigationTitle("Plan an idea").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-          ToolbarItem(placement:.cancellationAction) { Button("Done") { dismiss() } }
           ToolbarItem(placement:.primaryAction) {
             Button("Save idea") {
               guard let snapshot else { return }

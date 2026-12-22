@@ -6,6 +6,9 @@ struct TabletLibraryKey: Codable, Hashable {
   let kind: String
   let id, variant: Int
   let version: String
+  // Local navigation only. The directory can contain multiple characters
+  // at one sprite/subtype. Network keys never carry a roster discriminator.
+  var rosterEntry: String? = nil
   static let catalog = Self(kind:"catalog",id:0,variant:0,version:"")
   var filename: String { "\(kind)-\(id)-\(variant).json" }
 }
@@ -329,12 +332,20 @@ enum TabletLibraryIntent: String, CaseIterable {
 struct TabletProjectLibrary: View {
   let client: YazePencilClient
   let page: Int
-  let enabled: Bool
+  @AppStorage("Yaze.World.sync") private var enabled = true
   @State var domain: TabletDomain
   var intent: TabletLibraryIntent = .browse
   var resumeKey:TabletLibraryKey? = nil
+  var openWorld: (() -> Void)? = nil
   var startMinish = false
-  @State private var presentDialogue = false
+  @State private var sheetScope = 0
+  @State private var filtersVisible = false
+  @Environment(\.horizontalSizeClass) private var sizeClass
+  @State private var selecting = false
+  @State private var batch = Set<TabletLibraryKey>()
+  @State private var downloading = false
+  @State private var downloadID = 0
+  @State private var status = ""
   @State private var openedIntent = false
   @Environment(\.dismiss) private var dismiss
   @State private var catalog: TabletLibraryData?
@@ -355,124 +366,295 @@ struct TabletProjectLibrary: View {
       let windowed = (0xDF...0xFE).contains(entry.id)
       let request = TabletLibraryKey(kind:room ? "room" : "sheet",id:entry.id,
                                      variant:room ? -1 : (windowed ? window : 0),version:list.version)
+      if !room && sheetScope == 1 && !(115..<223).contains(entry.id) { return nil }
+      if !room && sheetScope == 2 && !windowed { return nil }
       let available = saved.contains(request.filename)
       if savedOnly && !available { return nil }
-      var detail = room ? entry.detail : (windowed ? "Windowed sheet" : "Global sheet")
-      if available { detail = detail.isEmpty ? "On iPad" : detail + " · On iPad" }
+      let detail = room ? entry.detail : (windowed ? "Windowed sheet" : "Global sheet")
+
       return TabletBrowserItem(id:room ? .room(entry.id) : .sheet(entry.id),name:name,detail:detail)
     }
   }
 
   private func choose(_ key: TabletBrowserItem.Key, from list: TabletLibraryData) {
     guard list.version == catalog?.version else { return }
+    guard let target = request(key, version: list.version) else { return }
+    if selecting {
+      if !batch.insert(target).inserted { batch.remove(target) }
+    } else { selection = target }
+  }
+
+  private func request(_ key: TabletBrowserItem.Key, version: String) -> TabletLibraryKey? {
     switch key {
     case .room(let id) where domain == .room:
-      selection = TabletLibraryKey(kind:"room",id:id,variant:-1,version:list.version)
+      return TabletLibraryKey(kind:"room", id:id, variant:-1, version:version)
     case .sheet(let id) where domain == .sheet:
-      let variant = (0xDF...0xFE).contains(id) ? window : 0
-      selection = TabletLibraryKey(kind:"sheet",id:id,variant:variant,version:list.version)
-    default: break
+      return TabletLibraryKey(kind:"sheet", id:id, variant:(0xDF...0xFE).contains(id) ? window : 0, version:version)
+    default: return nil
     }
   }
 
+  private func download() async {
+    guard downloading, catalog != nil else { return }
+    let generation = downloadID
+    defer { if generation == downloadID { downloading = false } }
+    let todo = batch.sorted { $0.filename < $1.filename }
+    var failed = 0
+    for (i, key) in todo.enumerated() {
+      guard enabled, downloading, generation == downloadID, key.version == self.catalog?.version,
+            !Task.isCancelled else { return }
+      status = "Downloading \(i+1) of \(todo.count)…"
+      do {
+        _ = try await client.fetchLibrary(key, page:page)
+        guard generation == downloadID, enabled, !Task.isCancelled else { return }
+        batch.remove(key)
+        saved.insert(key.filename)
+      } catch YazePencilError.stale {
+        guard generation == downloadID, !Task.isCancelled else { return }
+        status = "The Mac save changed. Refresh before downloading more."
+        return
+      } catch {
+        if Task.isCancelled { return }
+        failed += 1
+      }
+    }
+    status = failed == 0 ? "\(todo.count) ready offline" : "\(failed) unavailable. Retry the remaining selection."
+    selecting = !batch.isEmpty
+  }
+
   private func refresh() async {
+    let generation = attempt
     loading = true
     defer {
-      loading = false
-      if let catalog { saved = client.downloaded(page:page,version:catalog.version) }
+      if generation == attempt {
+        loading = false
+        if let catalog { saved = client.downloaded(page:page,version:catalog.version) }
+      }
     }
-    catalog = try? client.cachedLibrary(.catalog,page:page)
+    if catalog == nil { catalog = try? client.cachedLibrary(.catalog,page:page) }
     if let catalog { saved = client.downloaded(page:page,version:catalog.version) }
-    guard enabled else { notice = "Sync is off. Previously viewed previews are available."; return }
+    guard enabled else { notice = "Sync paused · Downloaded items are available."; return }
     do {
       let refreshed = try await client.fetchLibrary(.catalog,page:page)
-      guard selection == nil else { return }
+      guard selection == nil, generation == attempt, !Task.isCancelled else { return }
+      if catalog?.version != refreshed.version { batch.removeAll() }
       catalog = refreshed
-      notice = "Last Mac save · Previews are saved on this iPad as you open them."
+      notice = "Mac save · Open an item to keep it offline"
     } catch {
       if !Task.isCancelled { notice = "Mac unavailable. Showing the last downloaded library." }
     }
   }
 
-  var body: some View {
-    NavigationStack {
-      VStack(spacing:8) {
-        Picker("Editor",selection:$domain) {
-          ForEach(TabletDomain.allCases) { Text($0.rawValue).tag($0) }
-        }.pickerStyle(.segmented).padding(.horizontal)
-        if domain == .room && (intent == .palette || intent == .plan) {
-          Text(intent == .palette
-               ? "Choose a room and tap an object. Inspect its graphics to edit the palette."
-               : "Choose a room and tap an object. Open its artwork and choose Plan an idea.")
-            .font(.callout).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal)
-        }
-        if domain == .sheet {
-          Picker("Graphics window",selection:$window) {
-            Text("LW").accessibilityLabel("Light World").tag(0)
-            Text("DW").accessibilityLabel("Dark World").tag(1)
-            Text("SW").accessibilityLabel("Special World").tag(2)
-            Text("Dungeon").tag(3)
-            Text("Minish").tag(4)
-          }.pickerStyle(.segmented).padding(.horizontal)
-        }
-        if loading { ProgressView() }
-        else if !notice.isEmpty { Text(notice).font(.caption).foregroundStyle(.secondary).padding(.horizontal) }
-        if let catalog {
-          NavigationLink {
-            TabletSpriteStudio(client:client,page:page,enabled:enabled,version:catalog.version)
-          } label: { Label("Sprites & Animation",systemImage:"figure.walk.motion").frame(minHeight:44) }
-          NavigationLink("Dialogue · Sprites, items and chests") {
-            TabletDialogue(client:client,page:page,enabled:enabled,version:catalog.version,room:nil)
+  private var filters: some View {
+    VStack(alignment:.leading, spacing:10) {
+      Toggle("Downloaded only", isOn:$savedOnly)
+      if domain == .sheet {
+        Picker("Show", selection:$sheetScope) {
+          Text("All sheets").tag(0)
+          Text("Sprites").tag(1)
+          Text("World").tag(2)
+        }.pickerStyle(.segmented)
+        Text("Graphics window").font(.caption).foregroundStyle(.secondary)
+        StudioToolStrip {
+          ForEach(Array(["Light","Dark","Special","Dungeon","Minish"].enumerated()), id:\.offset) { i,name in
+            Button { window = i } label: {
+              Text(name).font(.subheadline.weight(.medium)).padding(.horizontal,7)
+                .frame(minHeight:40).background(window == i ? Color.studioAccent.opacity(0.15) : .clear,
+                                              in:RoundedRectangle(cornerRadius:9))
+            }.accessibilityAddTraits(window == i ? .isSelected : [])
           }
-          if domain == .room {
-            NavigationLink("Draw dungeon map squares") {
-              TabletSquares(client:client,page:page,enabled:enabled,
-                key:.init(kind:"squares",id:0,variant:0,version:catalog.version))
-            }
-          }
-          Toggle("On this iPad only",isOn:$savedOnly).padding(.horizontal)
-          TabletAssetBrowser(items:items(catalog),query:query) { key in choose(key,from:catalog) }
-            .id("\(catalog.version)-\(domain.id)-\(window)")
-        } else if !loading {
-          ContentUnavailableView("Library unavailable",systemImage:"externaldrive.badge.questionmark",
-            description:Text("Connect to the updated Mac helper with Sync enabled to download the index."))
         }
       }
-      .navigationTitle("Project library")
+    }.disabled(downloading).padding(.horizontal,14).padding(.vertical,8)
+  }
+
+  private var filter: some View {
+    Button { filtersVisible.toggle() } label: {
+      Label(savedOnly ? "Offline" : "Filters",
+            systemImage:filtersVisible || savedOnly || domain == .sheet && sheetScope != 0
+              ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+    }.accessibilityValue(filtersVisible ? "Expanded" : "Collapsed").disabled(downloading)
+  }
+
+  private func browser(_ catalog: TabletLibraryData) -> some View {
+    let choices = items(catalog).filter { $0.matches(query) }
+    return ScrollView {
+      if filtersVisible { filters }
+      if choices.isEmpty {
+        ContentUnavailableView("No matches", systemImage: "magnifyingglass",
+          description: Text("Try another name, $ID or filter."))
+      } else {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: domain == .room ? 146 : 162), spacing: 12)],
+                  alignment: .leading, spacing: 12) {
+          ForEach(choices) { item in
+            if let target = request(item.id, version: catalog.version) {
+              Button { choose(item.id, from: catalog) } label: {
+                StudioLibraryCell(client:client, page:page, item:item, key:target, downloaded:saved.contains(target.filename),
+                                  selecting:selecting, selected:batch.contains(target))
+              }.buttonStyle(.plain).disabled(downloading)
+            }
+          }
+        }.padding(12)
+      }
+    }.scrollDismissesKeyboard(.immediately)
+     .id("\(domain)-\(window)-\(catalog.version)-\(sheetScope)")
+  }
+
+  @ViewBuilder private func shortcuts(_ catalog: TabletLibraryData) -> some View {
+    StudioToolStrip(spacing: sizeClass == .compact ? 8 : 18) {
+      filter.labelStyle(.titleAndIcon)
+      if !selecting {
+        Button("Select", systemImage:"checkmark.circle") { selecting = true }
+          .disabled(!enabled || loading)
+        Divider().frame(height: 20)
+        NavigationLink {
+          TabletSpriteStudio(client:client,page:page,enabled:enabled,version:catalog.version)
+        } label: { Label("Sprites", systemImage:"figure.walk.motion") }
+        if domain == .sheet {
+          NavigationLink { StudioGallery() } label: { Label("My drawings",systemImage:"pencil.and.scribble") }
+        } else {
+          NavigationLink {
+            TabletSquares(client:client,page:page,enabled:enabled,
+              key:.init(kind:"squares",id:0,variant:0,version:catalog.version))
+          } label: { Label("Floor map", systemImage:"square.grid.3x3") }
+          NavigationLink {
+            TabletDialogue(client:client,page:page,enabled:enabled,version:catalog.version,room:nil)
+          } label: { Label("Dialogue", systemImage:"text.bubble") }
+        }
+        if let openWorld, TabletWorldPage.installed {
+          Button("Overworld",systemImage:"globe.americas", action:openWorld)
+        }
+      } else {
+        Button(downloading ? "Stop" : "Download \(batch.count)", systemImage:"arrow.down.to.line") {
+          downloading.toggle()
+          if !downloading { status = "Stopped. Downloaded items kept." }
+          downloadID += 1
+        }.disabled(!downloading && (batch.isEmpty || !enabled))
+        Button("Cancel") { batch.removeAll(); selecting = false; status = "" }.disabled(downloading)
+      }
+    }.font(.subheadline.weight(.medium))
+      .labelStyle(StudioMacLabel(compact:sizeClass == .compact && !selecting))
+      .padding(.horizontal, 6)
+      .foregroundStyle(Color.studioAccent)
+  }
+
+  // Resolve the requested tool as the root. Pushing a second searchable
+  // browser during presentation causes a layout cycle on compact screens.
+  @ViewBuilder private func standalone(_ catalog: TabletLibraryData) -> some View {
+    switch intent {
+    case .sprites: TabletSpriteStudio(client:client,page:page,enabled:enabled,version:catalog.version,
+                                      initialEntry:resumeKey)
+    case .squares: TabletSquares(client:client,page:page,enabled:enabled,
+      key:.init(kind:"squares",id:0,variant:0,version:catalog.version))
+    default: TabletDialogue(client:client,page:page,enabled:enabled,version:catalog.version,room:nil)
+    }
+  }
+
+  private var searchBox: some View {
+    HStack(spacing:8) {
+      Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+      TextField(domain == .room ? "Room, group or $ID" : "Sheet name or $ID", text:$query)
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
+      if !query.isEmpty {
+        Button("Clear search",systemImage:"xmark.circle.fill") { query = "" }.labelStyle(.iconOnly)
+          .frame(width:44,height:44)
+      }
+    }.padding(.horizontal,12).frame(minHeight:44)
+      .background(Color(uiColor:.tertiarySystemFill),in:RoundedRectangle(cornerRadius:12))
+      .padding(.horizontal,12).padding(.bottom,8)
+  }
+
+  private var library: some View {
+      VStack(spacing: 0) {
+        searchBox
+        Picker("Editor",selection:$domain) {
+          ForEach(TabletDomain.allCases) { Text($0.rawValue).tag($0) }
+        }.pickerStyle(.segmented).padding(.horizontal,12).disabled(downloading)
+        if domain == .room && (intent == .palette || intent == .plan) {
+          Text(intent == .palette ? "Choose a room, tap an object and open Palette."
+                                  : "Choose a room, tap an object and open Paint → Plan an idea.")
+            .font(.callout).padding(.horizontal)
+        }
+        if let catalog {
+          shortcuts(catalog)
+          if !status.isEmpty || !notice.isEmpty {
+            Text(status.isEmpty ? notice : status).font(.caption).foregroundStyle(.secondary)
+              .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal, 14).padding(.bottom, 6)
+          }
+          if loading { ProgressView().progressViewStyle(.linear) }
+          browser(catalog)
+        } else if loading {
+          Spacer(); ProgressView("Reading Mac library…"); Spacer()
+        } else {
+          ContentUnavailableView {
+            Label("Library unavailable",systemImage:"externaldrive.badge.questionmark")
+          } description: {
+            Text(enabled ? "Connect to the paired Mac and refresh. Local drawings are kept." :
+                           "Enable sync to download the project library.")
+          } actions: {
+            if !enabled { Button("Enable sync") { enabled = true } }
+            else { Button("Try again") { attempt += 1 } }
+          }
+        }
+      }
+      .background(Color(uiColor:.systemGroupedBackground))
+      .navigationTitle(domain.rawValue)
       .navigationBarTitleDisplayMode(.inline)
-      .searchable(text:$query,prompt:domain == .room ? "Room, group or $ID" : "Sheet name or $ID")
       .onChange(of:selection) { _,next in
-        if next == nil, let catalog { TabletResume.record(page,domain.rawValue); saved = client.downloaded(page:page,version:catalog.version) }
+        if next == nil, let catalog { saved = client.downloaded(page:page,version:catalog.version) }
       }
       .onChange(of:domain) { _,next in
         query = ""
         TabletResume.record(page,next.rawValue)
       }
+      .onChange(of:enabled) { _, _ in
+        downloading = false
+        downloadID += 1
+        attempt += 1
+        status = ""
+      }
+      .task(id:downloadID) { await download() }
       .toolbar {
-        ToolbarItem(placement:.cancellationAction) { Button("Done") { dismiss() } }
-        ToolbarItem(placement:.primaryAction) {
-          Button("Refresh",systemImage:"arrow.clockwise") { attempt += 1 }.disabled(!enabled || loading)
+        ToolbarItem(placement:.topBarLeading) {
+          Button(openWorld == nil ? "Map" : "Home",systemImage:openWorld == nil ? "map" : "house") { dismiss() }
+        }
+        ToolbarItemGroup(placement:.topBarTrailing) {
+          StudioMacButton(page:page).labelStyle(.iconOnly)
+            .disabled(downloading)
+          Button("Refresh",systemImage:"arrow.clockwise") { status = ""; attempt += 1 }
+            .disabled(!enabled || loading || downloading)
         }
       }
       .navigationDestination(item:$selection) { key in
         TabletLibraryPreview(client:client,page:page,enabled:enabled,key:key,remember:true)
       }
-      .navigationDestination(isPresented:$presentDialogue) {
-        if let catalog {
-          switch intent {
-          case .sprites: TabletSpriteStudio(client:client,page:page,enabled:enabled,version:catalog.version)
-          case .squares: TabletSquares(client:client,page:page,enabled:enabled,
-            key:.init(kind:"squares",id:0,variant:0,version:catalog.version))
-          default: TabletDialogue(client:client,page:page,enabled:enabled,version:catalog.version,room:nil)
-          }
-        }
-      }
-      .onChange(of:presentDialogue) { _,shown in
-        if !shown { TabletResume.record(page,domain.rawValue) }
+  }
+
+  var body: some View {
+    NavigationStack {
+      Group {
+        if [.sprites, .dialogue, .squares].contains(intent), let catalog {
+          standalone(catalog)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+              ToolbarItem(placement:.topBarLeading) {
+                Button("Home",systemImage:"house") { dismiss() }
+              }
+              ToolbarItem(placement:.topBarTrailing) { StudioMacButton(page:page).labelStyle(.iconOnly) }
+            }
+        } else { library }
       }
       .task(id:attempt) {
+        if openedIntent && catalog != nil && attempt == 0 { return }
         if !openedIntent && startMinish { window = 4 }
-        if !openedIntent, let key = resumeKey,
+        if !openedIntent, attempt == 0, [.sprites, .dialogue, .squares].contains(intent),
+           let list = try? client.cachedLibrary(.catalog, page:page) {
+          catalog = list
+          saved = client.downloaded(page:page, version:list.version)
+          openedIntent = true
+          return
+        }
+        if !openedIntent, let key = resumeKey, key.kind != "sprite",
            let list = try? client.cachedLibrary(.catalog,page:page),
            list.version == key.version, (try? client.cachedLibrary(key,page:page)) != nil {
           catalog = list
@@ -484,20 +666,36 @@ struct TabletProjectLibrary: View {
         await refresh()
         guard !Task.isCancelled, !openedIntent, let catalog else { return }
         openedIntent = true
-        if let key = resumeKey {
+        if let key = resumeKey, key.kind != "sprite" {
           if key.version == catalog.version { selection = key }
           else { notice = "Mac revision changed. Select a preview again. Local drafts are retained." }
-        } else if [.dialogue,.sprites,.squares].contains(intent) {
-          presentDialogue = true
         }
       }
     }
+    .environment(\.studioPage, page)
   }
 }
 
-// The Mac supplies Tile8 origins, not object footprints. The stream index
-// identifies a placement even when several objects share one origin.
-private enum TabletRoomPicking {
+// A traced tile can be far from an object's origin. Cycle entries by stream
+// identity, falling back to proximity only when no placement covers the tile.
+enum TabletRoomPicking {
+  static func pick(_ objects: [Object], assembly: [[TabletLibraryData.Art.Cell]]?,
+                   point: CGPoint, step: CGFloat, current: Int?) -> Int? {
+    guard step.isFinite, step > 0, (0..<64).contains(point.x), (0..<64).contains(point.y) else { return nil }
+    if let assembly, assembly.count == objects.count {
+      let x = Int(point.x), y = Int(point.y)
+      let matches = objects.reversed().filter { item in
+        assembly.indices.contains(item.index) &&
+          assembly[item.index].contains { $0.x == x && $0.y == y }
+      }
+      if let i = matches.firstIndex(where: { $0.index == current }) {
+        return matches[(i+1) % matches.count].index
+      }
+      if let top = matches.first { return top.index }
+    }
+    return pick(objects, at: CGPoint(x: point.x*step, y: point.y*step), side: 64*step, current: current)
+  }
+
   typealias Object = TabletLibraryData.Object
 
   static func center(_ item: Object, side: CGFloat) -> CGPoint {
@@ -529,7 +727,7 @@ private enum TabletRoomPicking {
   }
 }
 
-private struct TabletPlacementArt: View {
+struct TabletPlacementArt: View {
   let client: YazePencilClient
   let area: Int
   let enabled: Bool
@@ -537,7 +735,6 @@ private struct TabletPlacementArt: View {
   let object: TabletLibraryData.Object
   let room: TabletLibraryData
   let entries: [(TabletLibraryData.Art.Page, [Int])]
-  @Environment(\.dismiss) private var dismiss
   @State private var group = 0
   @State private var local:TabletPainting?
   @State private var ink: Int?
@@ -625,7 +822,7 @@ private struct TabletPlacementArt: View {
   }
 
   var body: some View {
-    NavigationStack {
+    Group {
       ScrollView {
         VStack(alignment:.leading,spacing:14) {
           Text(String(format:"Room $%03X · %@ · Placement #%d",room.id,entrance,object.index))
@@ -654,13 +851,11 @@ private struct TabletPlacementArt: View {
             }.buttonStyle(.borderedProminent)
           }
           if entries.count > 1 {
-            Picker("Sheet and row",selection:$group) {
-              ForEach(entries.indices,id:\.self) { i in
-                let page = entries[i].0
-                Text(String(format:"Slot %d · $%02X · Row %d%@",page.slot,page.sheet,page.row,
-                            page.frame == nil ? "" : " · Animated")).tag(i)
-              }
-            }.pickerStyle(.menu).onChange(of:group) { _,_ in ink = nil }
+            StudioChoices(title:"Sheet and row",values:Array(entries.indices),selected:$group) { i in
+              let page = entries[i].0
+              return String(format:"Slot %d · $%02X · Row %d%@",page.slot,page.sheet,page.row,
+                            page.frame == nil ? "" : " · Animated")
+            }.onChange(of:group) { _,_ in ink = nil }
           }
           pagePreview(entries[group].0,tiles:entries[group].1)
           Text("The sheet uses the selected row. Later objects can cover these tiles in the room.")
@@ -672,9 +867,6 @@ private struct TabletPlacementArt: View {
       }
       .navigationTitle(object.name)
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement:.confirmationAction) { Button("Back to room") { dismiss() } }
-      }
     }
   }
 }
@@ -688,36 +880,44 @@ struct TabletLibraryPreview: View {
   var spriteDigest: String? = nil
   var remember = false
   @State private var preview: TabletLibraryData?
+  @State private var previewImage: UIImage?
   @State private var problem: String?
-  @State private var showArt = false
-  @State private var occurrence: Int?
+  var pose: StudioPose? = nil
   @State var tile = 0
-  @State private var query = ""
+  var closeSheet: (() -> Void)? = nil
   @State private var attempt = 0
   private var isRoom: Bool { key.kind == "room" }
 
-  private func load(_ request: TabletLibraryKey) async {
-    // Returning from the inspection sheet must not restart this selection.
-    if preview?.matches(request) == true { return }
-    showArt = false
-    preview = nil
-    problem = nil
-    occurrence = focus
-    let cached = request.variant == -2 ? nil : try? client.cachedLibrary(request,page:page)
-    if let cached, !enabled || (request.kind == "room" ? cached.art?.finalWords != nil && cached.construction != nil && cached.mechanics != nil && cached.entranceSource != nil && cached.systems != nil && cached.shapeCheck != nil && cached.routePackets != nil
-                                      : request.kind != "sheet" || cached.sheetChecked == true) {
-      preview = cached
+  private func show(_ data: TabletLibraryData) {
+    guard let png = data.image, let image = UIImage(data: png) else {
+      problem = "The preview is missing its image. Reconnect to refresh this item."
       return
     }
-    guard enabled else { problem = "Open this preview with Sync enabled to save it on iPad."; return }
+    // Give destinations a stable identity throughout push and pop animations.
+    previewImage = image
+    preview = data
+  }
+
+  private func load(_ request: TabletLibraryKey) async {
+    // Returning from a tool keeps the document and its camera.
+    if preview?.matches(request) == true { return }
+    preview = nil
+    problem = nil
+    let cached = request.variant == -2 ? nil : try? client.cachedLibrary(request,page:page)
+    if let cached, !enabled || (attempt == 0 && (request.kind == "room" ? cached.art?.finalWords != nil && cached.construction != nil && cached.mechanics != nil && cached.entranceSource != nil && cached.systems != nil && cached.shapeCheck != nil && cached.routePackets != nil
+                                      : request.kind != "sheet" || cached.sheetChecked == true)) {
+      show(cached)
+      return
+    }
+    guard enabled else { problem = "Open this preview with Sync enabled to save it on this device."; return }
     do {
       let result = try await client.fetchLibrary(request,page:page)
       guard key == request, !Task.isCancelled else { return }
-      preview = result
+      show(result)
     } catch {
       guard key == request, !Task.isCancelled else { return }
       if let cached, (error is URLError || (error as? YazePencilError) == .unavailable) {
-        preview = cached
+        show(cached)
         return
       }
       if request.variant == -2 {
@@ -732,238 +932,66 @@ struct TabletLibraryPreview: View {
     }
   }
 
-  private func roomDetails(_ data: TabletLibraryData, image: UIImage) -> some View {
-    VStack(spacing:8) {
-      if !data.canInspectRoomArt {
-        Label("Artwork preview only", systemImage:"eye").font(.caption)
-        if enabled {
-          Button("Refresh from Mac") {
-            preview = nil
-            attempt += 1
-          }.frame(minHeight:44)
-        }
+  @ViewBuilder private func detail(_ data: TabletLibraryData, image: UIImage) -> some View {
+    if isRoom, let style = data.abyssStyle {
+      VStack {
+        Text("Eon Abyss · " + style + " · Preview").font(.headline)
+        Image(uiImage:image).resizable().interpolation(.none).aspectRatio(1,contentMode:.fit)
+        if data.incomplete == true { Text("Some project objects lack render data.").foregroundStyle(.orange) }
+        Button("Return to room default") {
+          key = TabletLibraryKey(kind:"room",id:key.id,variant:-1,version:key.version)
+        }.frame(minHeight:44)
       }
-      if let entries = data.entrances {
-        Picker("Graphics entrance",selection:Binding(get:{ key.variant },set:{ variant in
-          key = TabletLibraryKey(kind:"room",id:key.id,variant:variant,version:key.version)
-        })) {
-          Text("Room default").tag(-1)
-          Text("Eon Abyss · GBC preview").tag(-2)
-          ForEach(entries,id:\.self) { Text(String(format:"Graphics from $%02X",$0)).tag($0) }
-        }.pickerStyle(.menu)
-      }
-      if key.variant >= 0 {
-        Text("Comparing entrance graphics for this room only").font(.caption)
-      } else if let entrance = data.defaultEntrance, entrance >= 0 {
-        Text(String(format:"Room default · $%02X · %@",entrance,data.entranceSource ?? "unknown")).font(.caption)
-      } else {
-        Text("No resolved entrance · verify graphics").foregroundStyle(.orange)
-      }
-      let objects = data.objects ?? []
-      let groups = Dictionary(grouping:objects,by:\.id)
-      let active = objects.first { $0.index == occurrence }
-      NavigationLink {
-        TabletObjectVariants(client:client,page:page,enabled:enabled,room:data,key:key,focus:active?.index)
-          .id(key)
-      } label: {
-        Label("Object variants",systemImage:"square.stack.3d.up")
-          .frame(maxWidth:.infinity,minHeight:44)
-      }.buttonStyle(.bordered).disabled(!enabled || !data.matches(key) || !data.canInspectRoomArt)
-      let matches = active.flatMap { groups[$0.id] } ?? []
-      Image(uiImage:image).resizable().interpolation(.none).aspectRatio(1,contentMode:.fit)
-        .overlay {
-          GeometryReader { proxy in
-            let side = proxy.size.width
-            ForEach(matches,id:\.index) { item in
-              let focused = item.index == occurrence
-              let diameter = max(12,side/32) + (focused ? 8 : 0)
-              Circle().stroke(.black,lineWidth:4)
-                .overlay(Circle().stroke(focused ? Color.white : .mint,lineWidth:2))
-                .overlay { if focused { Circle().fill(.white).frame(width:5,height:5) } }
-                .frame(width:diameter,height:diameter)
-                .position(TabletRoomPicking.center(item,side:side))
-            }
-            Color.clear.contentShape(Rectangle()).onTapGesture { point in
-              guard data.matches(key) else { return }
-              occurrence = TabletRoomPicking.pick(objects,at:point,side:proxy.size.width,current:occurrence)
-            }
-          }
-        }
-        .accessibilityLabel("Room preview")
-        .frame(maxHeight:480)
-      if let active, let position = matches.firstIndex(where: { $0.index == active.index }) {
-        VStack(spacing:2) {
-          Text(active.name + String(format:" · $%03X",active.id)).font(.headline)
-          Text("Tile (\(active.x), \(active.y)) · Stream #\(active.index)").font(.caption.monospacedDigit())
-          HStack {
-            Button {
-              guard data.matches(key) else { return }
-              occurrence = matches[(position + matches.count - 1) % matches.count].index
-            } label: {
-              Image(systemName:"chevron.left").frame(width:44,height:44).contentShape(Rectangle())
-            }.accessibilityLabel("Previous occurrence").disabled(matches.count < 2)
-            Text("\(position + 1) of \(matches.count)").monospacedDigit()
-            Button {
-              guard data.matches(key) else { return }
-              occurrence = matches[(position + 1) % matches.count].index
-            } label: {
-              Image(systemName:"chevron.right").frame(width:44,height:44).contentShape(Rectangle())
-            }.accessibilityLabel("Next occurrence").disabled(matches.count < 2)
-            Button { occurrence = nil } label: { Text("Clear").frame(minHeight:44) }
-          }
-        }
-        let entries = data.artwork(for:active,key:key)
-        if !entries.isEmpty {
-          Button("Inspect graphics and palette",systemImage:"square.grid.3x3") { showArt = true }
-            .buttonStyle(.bordered).controlSize(.large)
-            .sheet(isPresented:$showArt) {
-              TabletPlacementArt(client:client,area:page,enabled:enabled,binding:key,object:active,room:data,entries:entries)
-            }
-        } else {
-          Text(data.art == nil ? "Open with the updated Mac helper to download object artwork." :
-                 "This placement has no traced background tiles.").font(.caption).foregroundStyle(.secondary)
-        }
-        if objects.contains(where: { $0.x == active.x && $0.y == active.y && $0.index != active.index }) {
-          Text("Tap the same point to cycle overlapping objects.").font(.caption)
-        }
-      } else if !objects.isEmpty {
-        Text("Tap near an object’s start tile or choose a type below.").font(.caption)
-      }
-      Text(String(format:"Blockset $%02X · Palette $%02X · %d sprites · %d doors",
-                  data.blockset ?? 0,data.palette ?? 0,data.sprites ?? 0,data.doors ?? 0))
-        .font(.caption.monospacedDigit())
-      HStack {
-        NavigationLink {
-          TabletRoomBuilder(room:data,key:key,focus:occurrence).id(key)
-        } label: {
-          Label("Build room", systemImage:"square.grid.3x3")
-            .frame(minHeight:44)
-        }.disabled(!data.matches(key) || data.art?.assembly == nil)
-        NavigationLink("Sprites") {
-          TabletSpriteStudio(client:client,page:page,enabled:enabled,version:data.version,room:data)
-        }
-        NavigationLink {
-          TabletRoomMechanics(client:client,page:page,enabled:enabled,room:data)
-            .id("\(page)-\(data.version)-\(data.id)-\(data.variant)")
-        } label: { Label("Room mechanics",systemImage:"slider.horizontal.3") }
-      }.buttonStyle(.bordered)
-      HStack {
-        NavigationLink("Doors") { TabletDoors(room:data) }.disabled(data.doorRows==nil)
-        NavigationLink {
-          TabletKitStudio(client:client,page:page,enabled:enabled,room:data,key:key).id(key)
-        } label: { Label("Wall kits & doors",systemImage:"door.left.hand.open").frame(minHeight:44) }
-          .disabled(KitGraphicsSource(key,data:data).resolved == nil)
-        NavigationLink("Dialogue and chests") {
-          TabletDialogue(client:client,page:page,enabled:enabled,version:data.version,room:data)
-        }
-      }.buttonStyle(.bordered)
-      Text("Wall kits · " + KitGraphicsSource(key,data:data).label).font(.caption)
-      if data.art?.assembly == nil || data.doorRows == nil {
-        Text("Sync with the updated Mac helper for missing room construction or door data.")
-          .font(.caption).foregroundStyle(.secondary)
-      }
-      if let packets = data.routePackets, !packets.isEmpty {
-        ForEach(packets.indices,id:\.self) { i in
-          let packet = packets[i]
-          NavigationLink {
-            TabletRouteStudio(packet:packet,version:data.version,image:image)
-              .id("\(data.version)-\(data.id)-\(data.variant)-\(packet.kind.rawValue)-\(packet.layer)")
-          } label: {
-            Label(packet.kind == .pipeA6 ? "Sky pipe and camera" :
-              packet.kind == .camera ? "Entrance camera" : "Rails and camera · layer \(packet.layer)",
-              systemImage:"point.topleft.down.to.point.bottomright.curvepath")
-              .frame(minHeight:44)
-          }.disabled(!packet.valid || packet.room != data.id || packet.entrance != data.variant)
-        }
-      } else {
-        Text("Routes and camera require track data or an entrance into this room.").font(.caption)
-      }
-      if data.incomplete == true { Text("Some project objects lack render data.").foregroundStyle(.orange) }
-      Text("Sheets  " + (data.slots ?? []).map { String(format:"%02X",$0) }.joined(separator:"  "))
-        .font(.caption.monospaced())
-      let items = groups.keys.sorted().map { id in
-        TabletBrowserItem(id:.object(id),name:groups[id]?.first?.name ?? "Object",
-                          uses:groups[id]?.count ?? 0,selected:active?.id == id)
-      }
-      TextField("Find a room object",text:$query).textFieldStyle(.roundedBorder)
-      TabletAssetBrowser(items:items,query:query) { choice in
-        if case .object(let id) = choice, data.matches(key) {
-          occurrence = active?.id == id ? nil : groups[id]?.first?.index
-        }
-      }.frame(height:300)
-    }
-  }
-
-  private func sheetDetails(_ data: TabletLibraryData, image: UIImage) -> some View {
-    VStack(spacing:18) {
-      Text("Window · " + (data.window ?? "").capitalized)
-      NavigationLink {
-        TabletSheetDestination(packet: data, tile: tile)
-      } label: { Label("Sheet Studio", systemImage: "square.grid.3x3") }
-        .disabled(data.art?.sheets == nil)
-      if data.art?.sheets == nil { Text("Refresh to load indexed graphics.") }
-      Image(uiImage:image).resizable().interpolation(.none).aspectRatio(4,contentMode:.fit)
-        .overlay {
-          GeometryReader { proxy in
-            let step = proxy.size.width / 16
-            Rectangle().strokeBorder(.mint,lineWidth:2).frame(width:step,height:step)
-              .position(x:(CGFloat(tile%16)+0.5)*step,y:(CGFloat(tile/16)+0.5)*step)
-            Color.clear.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged { event in
-              guard step > 0 else { return }
-              tile = min(15,max(0,Int(event.location.x/step))) + min(3,max(0,Int(event.location.y/step)))*16
-            })
-          }
-        }
-      if let cg = image.cgImage?.cropping(to:CGRect(x:tile%16*8,y:tile/16*8,width:8,height:8)) {
-        Image(uiImage:UIImage(cgImage:cg)).resizable().interpolation(.none).frame(width:144,height:144)
-      }
-      Stepper(String(format:"Tile8 $%02X",tile),value:$tile,in:0...63).frame(maxWidth:280)
-      NavigationLink {
-        TabletWhereUsed(client:client,area:page,enabled:enabled,sheet:data,tile:tile)
-      } label: {
-        Label("Where used",systemImage:"list.magnifyingglass").frame(minHeight:44)
-      }.buttonStyle(.bordered)
-      Text("Grayscale preview without room or overworld palettes. Project artwork can differ from the saved room render.")
-        .font(.caption).foregroundStyle(.secondary)
+    } else if isRoom {
+      StudioRoomWorkspace(client: client, page: page, room: data, image: image, key: $key, selection: focus,
+                          refresh: { preview = nil; attempt += 1 }).id(key)
+    } else if let spriteDigest, data.sheetDigest != spriteDigest || data.window != "global" {
+      Text("The sprite source changed. Reopen Sprites before editing this tile.")
+    } else if data.art?.sheets != nil {
+      TabletSheetDestination(packet: data, tile: tile, sprite: pose, closeSheet: closeSheet) { current in
+        TabletWhereUsed(client:client,area:page,enabled:enabled,sheet:data,tile:current)
+      }.id(key)
+    } else {
+      VStack {
+        Image(uiImage:image).resizable().interpolation(.none).aspectRatio(4,contentMode:.fit)
+        Text("Preview only. Reconnect to load indexed artwork.").font(.callout)
+        if enabled { Button("Refresh") { preview = nil; attempt += 1 } }
+      }.padding()
     }
   }
 
   var body: some View {
-    ScrollView {
-      if let data = preview, data.matches(key), let png = data.image, let image = UIImage(data:png) {
-        if isRoom, [0x4A,0x4B,0x3B,0x5B,0x14D].contains(key.id) {
-          Label("Saved room preview. Extra assembly placements and collision are unverified without a matching Mac build.",systemImage:"exclamationmark.triangle")
-            .font(.callout).foregroundStyle(.orange).frame(maxWidth:.infinity,alignment:.leading)
-        }
-        if isRoom, let style = data.abyssStyle {
-          Text("Eon Abyss · " + style + " · Preview").font(.headline)
-          Image(uiImage:image).resizable().interpolation(.none).aspectRatio(1,contentMode:.fit)
-          if data.incomplete == true { Text("Some project objects lack render data.").foregroundStyle(.orange) }
-          Button("Return to room default") {
-            key = TabletLibraryKey(kind:"room",id:key.id,variant:-1,version:key.version)
-          }.frame(minHeight:44)
-        } else if isRoom { roomDetails(data,image:image) }
-        else if let spriteDigest, data.sheetDigest != spriteDigest || data.window != "global" {
-          Text("The sprite source has changed. Reopen Sprites before inspecting this tile.")
-        } else { sheetDetails(data,image:image) }
+    Group {
+      if let data = preview, data.matches(key), let image = previewImage {
+        detail(data, image: image)
       } else if let problem {
-        Text(problem)
-        if enabled { Button("Retry") { attempt += 1 } }
-        if key.variant != -1 && isRoom {
-          Button("Use automatic entrance") {
-            key = TabletLibraryKey(kind:"room",id:key.id,variant:-1,version:key.version)
+        ContentUnavailableView {
+          Label("Preview unavailable", systemImage: "exclamationmark.triangle")
+        } description: { Text(problem) } actions: {
+          if enabled { Button("Retry") { attempt += 1 } }
+          if key.variant != -1 && isRoom {
+            Button("Use automatic entrance") {
+              key = TabletLibraryKey(kind:"room",id:key.id,variant:-1,version:key.version)
+            }
           }
+          StudioMacButton(page:page,target:key)
         }
       } else { ProgressView("Preparing preview…") }
-    }.padding()
-      .navigationTitle(String(format:isRoom ? "Room $%03X" : "Sheet $%02X",key.id))
-      .task(id:"\(key.filename)-\(attempt)") {
-        let requested = key
-        await load(requested)
-        if remember, !Task.isCancelled, key == requested, preview?.matches(requested) == true {
-          TabletResume.record(page,isRoom ? "Dungeon" : "Graphics",requested)
-        }
+    }
+    .navigationTitle(String(format:isRoom ? "Room $%03X" : "Sheet $%02X",key.id))
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if let closeSheet, isRoom || preview?.art?.sheets == nil {
+        ToolbarItem(placement: .cancellationAction) { Button("Done", action: closeSheet) }
       }
+    }
+    .task(id:"\(key.filename)-\(key.version)-\(attempt)") {
+      let requested = key
+      await load(requested)
+      if remember, !Task.isCancelled, key == requested, preview?.matches(requested) == true {
+        TabletResume.record(page,isRoom ? "Dungeon" : "Graphics",requested)
+      }
+    }
   }
 }
 
@@ -1342,6 +1370,7 @@ struct TabletMacReview: View {
   var fingerprint: String? = nil
   var pixels: Data? = nil
   @Binding var message: String
+  @Environment(\.studioPage) private var studioPage
   @State private var sending = false
   @AppStorage("Yaze.World.sync") private var sync = true
 
@@ -1357,6 +1386,7 @@ struct TabletMacReview: View {
   }
   private struct Reply: Decodable {
     let key: TabletLibraryKey
+    let area: Int
     let receipt: String
     let staged: Int
   }
@@ -1367,23 +1397,30 @@ struct TabletMacReview: View {
       Task { @MainActor in
         defer { sending = false }
         do {
-          let area = TabletResume.lastArea
+          let area = studioPage ?? TabletResume.lastArea
           let draft = Draft(key:key,original:original,rows:rows,study:study,fingerprint:fingerprint,pixels:pixels)
-          let body = try JSONEncoder().encode(Request(anchor:TabletWorldPage.source(area).base,editorReview:draft))
+          let anchor = try TabletWorldPage.source(area).base
+          let body = try JSONEncoder().encode(Request(anchor:anchor,editorReview:draft))
           guard body.count <= 32768 else {
-            message = "Too large for one review. Saved on iPad."
+            message = "Too large for one review. Saved on this device."
             return
           }
           let result = try await YazePencilClient().call("world",body:body,pageID:area)
           let reply = try JSONDecoder().decode(Reply.self,from:result)
-          guard reply.key == key, reply.staged == 1 else { throw YazePencilError.invalid }
+          guard reply.key == key, reply.staged == 1, reply.area == area,
+                try TabletWorldPage.source(area).base == anchor,
+                reply.receipt.count == 64, reply.receipt.allSatisfy(\.isHexDigit) else { throw YazePencilError.invalid }
+          let title = String(format: key.kind == "room" ? "Room $%03X" : "Sheet $%02X", key.id) +
+            (study.map { " · " + $0 } ?? "")
+          do { try StudioDelivery(id: reply.receipt, title: title, date: Date()).record(area: area) }
+          catch { message = "Mac received this review. Couldn’t save a local receipt."; return }
           message = "Mac review \(reply.receipt.prefix(10)) saved. Project unchanged."
         } catch YazePencilError.stale {
-          message = "Mac source changed. Refresh the library. Saved iPad draft kept."
+          message = "Mac source changed. Refresh the library. Local draft kept."
         } catch {
-          message = "Review unconfirmed. Check Wi-Fi and the updated Mac helper. Saved iPad draft kept."
+          message = "Review unconfirmed. Check Wi-Fi and the updated Mac helper. Local draft kept."
         }
       }
-    }.disabled(sending || !sync)
+    }.disabled(sending || !sync).frame(minHeight:44)
   }
 }
