@@ -221,7 +221,7 @@ class AssembledPaintTest : public ::testing::Test {
         << std::string(4096, '\0');
 
     info_.manifest.code_root = directory_.string();
-    info_.manifest.default_sync_command = "true";
+    info_.manifest.default_sync_command = "exit 0";
     auto& asset = info_.asset;
     asset.id = "npc";
     asset.label = "NPC";
