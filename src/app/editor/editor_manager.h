@@ -84,6 +84,7 @@ struct ProposalWorkspace;
 }  // namespace yaze::core
 
 namespace yaze::editor {
+struct BeforeSavedFile;
 struct BringInPage;
 struct ItemHistory;
 struct PrivateRomDiffView;
@@ -1364,7 +1365,13 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   // unsaved rooms on top, so a save overwrites nothing of theirs. Undo then
   // steps back one kept room at a time, to their version. A failure leaves the
   // project as it was. Does nothing without SavedFileChangesPage().
-  absl::Status MoveOntoSavedFile();
+  // `retry` runs if the user has to confirm a project lock first.
+  absl::Status MoveOntoSavedFile(std::function<absl::Status()> retry);
+  absl::Status ReturnToBeforeSavedFile(BeforeSavedFile& before);
+  // Ends MoveOntoSavedFile once its save has: a save that failed or was
+  // cancelled puts the open project and its Undo history back.
+  absl::Status SettleSavedFile(const absl::Status& save_status);
+  std::shared_ptr<BeforeSavedFile> before_saved_file_;
   void ClosePrivateRomDiff();
   void CloseSavedFileChanges();
   ProposalInboxPanel* proposal_inbox_ = nullptr;  // Owned by window_manager_.

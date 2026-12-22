@@ -158,6 +158,23 @@ TEST(UndoManagerTest, GroupIsOneStepBothWays) {
   EXPECT_EQ(value, 3);
 }
 
+TEST(UndoManagerTest, DroppedStepsAreUndoneAndCannotComeBack) {
+  int value = 0;
+  UndoManager mgr;
+  for (int i = 0; i < 3; ++i) {
+    mgr.Push(std::make_unique<IntAction>(&value, i, i + 1, "step"));
+    value = i + 1;
+  }
+  ASSERT_TRUE(mgr.DropBackTo(1).ok());
+  EXPECT_EQ(value, 1);
+  EXPECT_EQ(mgr.UndoStackSize(), 1u);
+  EXPECT_FALSE(mgr.CanRedo());
+  ASSERT_TRUE(mgr.DropBackTo(4).ok());
+  EXPECT_EQ(value, 1);
+  mgr.BeginGroup();
+  EXPECT_FALSE(mgr.DropBackTo(0).ok());
+}
+
 TEST(UndoManagerTest, EmptyGroupAddsNoStep) {
   UndoManager mgr;
   mgr.BeginGroup();

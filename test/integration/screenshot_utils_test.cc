@@ -20,6 +20,8 @@
 #endif
 #ifdef YAZE_SCREENSHOT_TEST_HAS_PNG
 #include <png.h>
+#else
+#include "util/indexed_png.h"
 #endif
 
 namespace yaze::test {
@@ -195,8 +197,7 @@ class ScreenshotUtilsTest : public ::testing::Test {
   bool backend_initialized_ = false;
 };
 
-TEST_F(ScreenshotUtilsTest,
-       PngExtensionProducesPngPixelsOrExplicitUnsupported) {
+TEST_F(ScreenshotUtilsTest, PngExtensionProducesPngPixels) {
   const auto path = Path("frame.png");
   const auto captured = CaptureHarnessScreenshot(path, false);
 #ifdef YAZE_SCREENSHOT_TEST_HAS_PNG
@@ -221,8 +222,17 @@ TEST_F(ScreenshotUtilsTest,
   }
   png_image_free(&decoded);
 #else
-  EXPECT_EQ(captured.status().code(), absl::StatusCode::kUnimplemented);
-  EXPECT_FALSE(std::filesystem::exists(path));
+  // Without libpng the bundled encoder writes the file.
+  ASSERT_TRUE(captured.ok()) << captured.status();
+  EXPECT_EQ(captured->file_path, path);
+  ExpectMetadata(*captured, kWidth, kHeight);
+  std::ifstream file(path, std::ios::binary);
+  const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(file), {}};
+  const auto decoded = util::DecodePng(bytes);
+  ASSERT_TRUE(decoded.ok()) << decoded.status();
+  ASSERT_EQ(decoded->width, kWidth);
+  ASSERT_EQ(decoded->height, kHeight);
+  ExpectPixels(decoded->rgba.data(), kWidth * 4, kWidth, kHeight);
 #endif
 }
 

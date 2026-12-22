@@ -352,7 +352,17 @@ void EditorManager::DrawPrivateRomDiffForReview() {
   if (!view || !view->shown)
     return;
   if (view->focus) {
-    ImGui::SetNextWindowSize(ImVec2(660, 520), ImGuiCond_FirstUseEver);
+    // Lower right, clear of the canvas and of the inbox entry that opened it.
+    const auto* viewport = ImGui::GetMainViewport();
+    const float margin = gui::ScaledPx(12.0f);
+    const ImVec2 size(
+        std::min(gui::ScaledPx(530.0f), viewport->WorkSize.x - 2 * margin),
+        std::min(gui::ScaledPx(520.0f), viewport->WorkSize.y - 2 * margin));
+    ImGui::SetNextWindowSize(size, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(
+        ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - margin,
+               viewport->WorkPos.y + viewport->WorkSize.y - margin),
+        ImGuiCond_FirstUseEver, ImVec2(1.0f, 1.0f));
     ImGui::SetNextWindowFocus();
     view->focus = false;
   }
@@ -425,6 +435,11 @@ void EditorManager::DrawPrivateRomDiffForReview() {
           QueueDeferredAction([this, view]() {
             if (private_rom_diff_view_ != view)
               return;
+            // Another project may have come to the front since this frame.
+            if (GetCurrentSessionId() != view->session_id) {
+              view->reading_maps = false;
+              return;
+            }
             LoadBringInMaps(&view->diff.baseline, view->diff.candidate,
                             view->bring_in);
           });

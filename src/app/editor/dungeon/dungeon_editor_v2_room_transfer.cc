@@ -1,4 +1,5 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
+#include "app/editor/shell/feedback/toast_manager.h"
 
 #include <array>
 #include <map>
@@ -73,7 +74,8 @@ absl::Status CheckTransferSaveFlags(const zelda3::Room& changed) {
 }
 
 absl::Status AssignTransferredWaterMask(Rom& rom, const DungeonRoomStore& rooms,
-                                        DungeonRoomTransferPlan& plan) {
+                                        DungeonRoomTransferPlan& plan,
+                                        bool keep_theirs = false) {
   if (!(plan.options.domains & kTransferWater) || !plan.after.water.has_data)
     return absl::OkStatus();
   ASSIGN_OR_RETURN(const auto saved, zelda3::LoadWaterFillTable(&rom));
@@ -91,8 +93,13 @@ absl::Status AssignTransferredWaterMask(Rom& rom, const DungeonRoomStore& rooms,
     if (id != plan.target_room_id)
       used |= mask;
   }
+  const auto free = [used](uint8_t bit) {
+    return bit && !(bit & (bit - 1)) && !(used & bit);
+  };
+  if (keep_theirs && free(plan.after.water.sram_bit_mask))
+    return absl::OkStatus();
   const auto prior = plan.before.water.sram_bit_mask;
-  if (prior && !(prior & (prior - 1)) && !(used & prior)) {
+  if (free(prior)) {
     plan.after.water.sram_bit_mask = prior;
     return absl::OkStatus();
   }
@@ -104,6 +111,27 @@ absl::Status AssignTransferredWaterMask(Rom& rom, const DungeonRoomStore& rooms,
   }
   return absl::ResourceExhaustedError(
       "No free water-fill save-state bit remains");
+}
+
+// A document from another copy keeps its save-state bit unless a room here
+// already uses it. Returns what to tell the user when it had to change.
+absl::StatusOr<std::string> AssignBroughtInWaterMask(
+    Rom& rom, const DungeonRoomStore& rooms, DungeonRoomTransferPlan& plan) {
+  const uint8_t wanted = plan.after.water.sram_bit_mask;
+  RETURN_IF_ERROR(
+      AssignTransferredWaterMask(rom, rooms, plan, /*keep_theirs=*/true));
+  if (plan.after.water.sram_bit_mask == wanted)
+    return std::string();
+  if (!plan.changed()) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Another room here already uses water save-state bit $%02X. Keep your "
+        "collision and water for this room, or free that bit first",
+        wanted));
+  }
+  return absl::StrFormat(
+      "Room $%03X's water uses save-state bit $%02X here. Another room already "
+      "uses $%02X.",
+      plan.target_room_id, plan.after.water.sram_bit_mask, wanted);
 }
 
 }  // namespace
@@ -216,10 +244,14 @@ absl::Status DungeonEditorV2::BringInRoom(int room_id,
   if (!plan.changed())
     return absl::OkStatus();
   CaptureTransferSelection(plan);
-  RETURN_IF_ERROR(AssignTransferredWaterMask(*rom_, rooms_, plan));
+  ASSIGN_OR_RETURN(const std::string water_note,
+                   AssignBroughtInWaterMask(*rom_, rooms_, plan));
   plan.with_pending_rooms = true;
   plan.history_label = absl::StrFormat("Bring in room $%03X", room_id);
-  return ApplyRoomTransfer(plan);
+  RETURN_IF_ERROR(ApplyRoomTransfer(plan));
+  if (!water_note.empty() && dependencies_.toast_manager)
+    dependencies_.toast_manager->Show(water_note, ToastType::kInfo);
+  return absl::OkStatus();
 }
 
 absl::Status DungeonEditorV2::ReapplyRoom(int room_id,
@@ -232,9 +264,13 @@ absl::Status DungeonEditorV2::ReapplyRoom(int room_id,
                               {.domains = domains, .copy_destinations = true}));
   if (!plan.changed())
     return absl::OkStatus();
-  RETURN_IF_ERROR(AssignTransferredWaterMask(*rom_, rooms_, plan));
+  ASSIGN_OR_RETURN(const std::string water_note,
+                   AssignBroughtInWaterMask(*rom_, rooms_, plan));
   plan.history_label = absl::StrFormat("Your edits to room $%03X", room_id);
-  return PublishRoomTransfer(plan);
+  RETURN_IF_ERROR(PublishRoomTransfer(plan));
+  if (!water_note.empty() && dependencies_.toast_manager)
+    dependencies_.toast_manager->Show(water_note, ToastType::kInfo);
+  return absl::OkStatus();
 }
 
 void DungeonEditorV2::CaptureTransferSelection(DungeonRoomTransferPlan& plan) {

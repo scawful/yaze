@@ -1,8 +1,11 @@
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
 #include <vector>
 
+#include "absl/cleanup/cleanup.h"
+#include "absl/strings/str_format.h"
 #include "app/editor/editor_manager_bring_in.h"
 #include "app/editor/overworld/overworld_bring_in.h"
 #include "app/editor/overworld/overworld_editor.h"
@@ -26,10 +29,10 @@ class BringInMapsTest : public AuthoringSaveWorkflowTest {
     ASSERT_NO_FATAL_FAILURE(AuthoringSaveWorkflowTest::SetUp());
     if (IsSkipped())
       return;
-    // The agent works in its own copy of the project and saves there.
-    const auto agent = CopyProject("yaze_bring_in_maps_agent");
-    ASSERT_NO_FATAL_FAILURE(OpenMaps(agent));
-    before_ = ReadFile(agent.rom);
+    fixture_ = CopyProject("yaze_bring_in_maps");
+    ASSERT_NO_FATAL_FAILURE(AdmitPageTile16(fixture_));
+    ASSERT_NO_FATAL_FAILURE(OpenMaps(fixture_));
+    before_ = ReadFile(fixture_.rom);
     before_maps_ = Read();
     // Maps with sprites to move and a cell that can take a neighbour's tile.
     for (const auto& [id, map] : before_maps_) {
@@ -38,20 +41,35 @@ class BringInMapsTest : public AuthoringSaveWorkflowTest {
         maps_.push_back(id);
     }
     ASSERT_EQ(maps_.size(), 3u);
-    for (const int id : {maps_[0], maps_[1]}) {
-      auto target = before_maps_.at(id);
-      Repaint(target, DifferentCell(target));
-      target.sprites[0].x += target.sprites[0].x > 0 ? -1 : 1;
-      ASSERT_NO_FATAL_FAILURE(Put(target));
-    }
+    ASSERT_NO_FATAL_FAILURE(AgentSaves([this] {
+      for (const int id : {maps_[0], maps_[1]}) {
+        auto target = before_maps_.at(id);
+        Repaint(target, DifferentCell(target));
+        MoveSprite(target);
+        ASSERT_NO_FATAL_FAILURE(Put(target));
+      }
+    }));
+    ASSERT_EQ(Changed(before_maps_, theirs_maps_),
+              (std::vector<int>{maps_[0], maps_[1]}));
+  }
+
+  // An agent works in its own copy of the project and saves there.
+  void AgentSaves(const std::function<void()>& edit) {
+    manager_.reset();
+    const auto agent = CopyProject("yaze_bring_in_maps_agent");
+    absl::Cleanup remove = [this, agent] {
+      manager_.reset();
+      std::error_code ignored;
+      std::filesystem::remove_all(agent.root, ignored);
+      root_ = fixture_.root;
+    };
+    ASSERT_NO_FATAL_FAILURE(AdmitPageTile16(agent));
+    ASSERT_NO_FATAL_FAILURE(OpenMaps(agent));
+    ASSERT_NO_FATAL_FAILURE(edit());
     ASSERT_OK(manager_->SaveRom());
     theirs_ = ReadFile(agent.rom);
     theirs_maps_ = Read();
-    ASSERT_EQ(Changed(before_maps_, theirs_maps_),
-              (std::vector<int>{maps_[0], maps_[1]}));
-    manager_.reset();
-
-    fixture_ = CopyProject("yaze_bring_in_maps");
+    std::move(remove).Invoke();
     ASSERT_NO_FATAL_FAILURE(OpenMaps(fixture_));
     ASSERT_EQ(ReadFile(fixture_.rom), before_);
   }
@@ -90,11 +108,32 @@ class BringInMapsTest : public AuthoringSaveWorkflowTest {
   static void Repaint(OverworldMapDocument& map, int cell) {
     map.cells[cell] = map.cells[cell - 1];
   }
+  static void MoveSprite(OverworldMapDocument& map) {
+    map.sprites[0].x += map.sprites[0].x > 0 ? -1 : 1;
+  }
+  // Draws `tile` differently wherever the map shows it.
+  static void Redraw(OverworldMapDocument& map, uint16_t tile) {
+    for (auto& cell : map.cells) {
+      if (cell.tile == tile)
+        cell.words[0] ^= 1;
+    }
+  }
+  // Light World tiles by the maps that show them.
+  std::map<uint16_t, std::set<int>> TileUsers() const {
+    std::map<uint16_t, std::set<int>> users;
+    for (const auto& [id, map] : before_maps_) {
+      for (const auto& cell : map.cells) {
+        if (id < 0x40)
+          users[cell.tile].insert(id);
+      }
+    }
+    return users;
+  }
   void Put(const OverworldMapDocument& target) {
     ASSERT_OK(
         editor_->BringInMap(target, {.exits = *editor_->overworld().exits(),
                                      .base = nullptr,
-                                     .together = {}}));
+                                     .together = nullptr}));
   }
   static bool Same(const OverworldMapDocument& a,
                    const OverworldMapDocument& b) {
@@ -206,6 +245,141 @@ TEST_F(BringInMapsTest, TheComparisonWindowOpensOnMapsWhenNoRoomChanged) {
   EXPECT_TRUE(Same(ReadOne(maps_[0]), theirs_maps_.at(maps_[0])));
   EXPECT_TRUE(Same(ReadOne(maps_[1]), theirs_maps_.at(maps_[1])));
   EXPECT_EQ(ReadFile(fixture_.rom), before_);
+}
+
+// They redrew a tile. I had painted it, as it looked, on a map they changed
+// too, so that map must keep the old drawing.
+TEST_F(BringInMapsTest, ARedrawnTileNeverChangesAMapThatPaintedTheOldOne) {
+  const int painted = maps_[2];
+  int redrawn = -1;
+  OverworldMapCell cell;
+  for (const auto& [tile, users] : TileUsers()) {
+    if (users.size() != 1 || *users.begin() == painted)
+      continue;
+    redrawn = *users.begin();
+    for (const auto& shown : before_maps_.at(redrawn).cells) {
+      if (shown.tile == tile)
+        cell = shown;
+    }
+    break;
+  }
+  ASSERT_GE(redrawn, 0);
+  ASSERT_NO_FATAL_FAILURE(AgentSaves([&] {
+    auto target = before_maps_.at(redrawn);
+    Redraw(target, cell.tile);
+    ASSERT_NO_FATAL_FAILURE(Put(target));
+    target = before_maps_.at(painted);
+    MoveSprite(target);
+    ASSERT_NO_FATAL_FAILURE(Put(target));
+  }));
+  auto mine = before_maps_.at(painted);
+  mine.cells[0] = cell;
+  ASSERT_NO_FATAL_FAILURE(Put(mine));
+
+  auto loaded = OverworldBringIn::Load(&before_, theirs_, *editor_);
+  ASSERT_OK(loaded.status());
+  auto& changes = **loaded;
+  EXPECT_EQ(changes.Count(BringInState::kReady), 2);
+  const auto all = changes.BringInAll(*editor_);
+  EXPECT_EQ(all.brought_in, 1);
+  ASSERT_FALSE(all.status.ok());
+  EXPECT_NE(all.status.message().find(absl::StrFormat("map $%02X", painted)),
+            std::string::npos)
+      << all.status;
+  EXPECT_TRUE(Same(ReadOne(redrawn), before_maps_.at(redrawn)));
+  const auto now = ReadOne(painted);
+  EXPECT_TRUE(SameOverworldMapPart(OverworldMapPart::kTiles, now, mine));
+  EXPECT_TRUE(SameOverworldMapPart(OverworldMapPart::kSprites, now,
+                                   theirs_maps_.at(painted)));
+}
+
+// Two maps share a redrawn tile and one of them is refused for its exit. The
+// tile must not stay redrawn under it.
+TEST_F(BringInMapsTest, ARefusedMapKeepsItsOldTiles) {
+  int first = -1, second = -1;
+  uint16_t tile = 0;
+  for (const auto& [id, users] : TileUsers()) {
+    if (users.size() != 2)
+      continue;
+    tile = id;
+    first = *users.begin();
+    second = *users.rbegin();
+    break;
+  }
+  ASSERT_GE(first, 0);
+  // An exit they move to the second map from one whose exits I also changed.
+  std::map<uint16_t, int> rows;
+  for (const auto& [id, map] : before_maps_) {
+    for (const auto& exit : map.exits)
+      ++rows[exit.record.room_id_];
+  }
+  int from = -1;
+  OverworldMapExit moved;
+  for (const auto& [id, map] : before_maps_) {
+    for (const auto& exit : map.exits) {
+      if (from < 0 && id < 0x40 && id != first && id != second &&
+          rows[exit.record.room_id_] == 1) {
+        from = id;
+        moved = exit;
+      }
+    }
+  }
+  ASSERT_GE(from, 0);
+  const auto is_moved = [&](const OverworldMapExit& exit) {
+    return exit.record.room_id_ == moved.record.room_id_;
+  };
+  ASSERT_NO_FATAL_FAILURE(AgentSaves([&] {
+    auto source = before_maps_.at(from);
+    std::erase_if(source.exits, is_moved);
+    ASSERT_NO_FATAL_FAILURE(Put(source));
+    // Both maps show the tile, so both take it in one go.
+    std::map<int, OverworldMapDocument> together;
+    for (const int id : {first, second}) {
+      together[id] = before_maps_.at(id);
+      Redraw(together[id], tile);
+    }
+    auto exit = moved;
+    // Its position is in world pixels, so it moves with the map.
+    exit.record.x_ = (second % 8) * 512 + 256;
+    exit.record.y_ = (second % 64) / 8 * 512 + 256;
+    exit.record.UpdateMapProperties(static_cast<uint16_t>(second), nullptr);
+    together[second].exits = {exit};
+    for (const auto& [id, target] : together) {
+      ASSERT_OK(
+          editor_->BringInMap(target, {.exits = *editor_->overworld().exits(),
+                                       .base = nullptr,
+                                       .together = &together}));
+    }
+  }));
+  auto mine = before_maps_.at(from);
+  for (auto& exit : mine.exits) {
+    if (is_moved(exit))
+      exit.record.x_player_ += 8;
+  }
+  ASSERT_NO_FATAL_FAILURE(Put(mine));
+
+  auto loaded = OverworldBringIn::Load(&before_, theirs_, *editor_);
+  ASSERT_OK(loaded.status());
+  auto& changes = **loaded;
+  ASSERT_EQ(changes.Count(BringInState::kReady), 2);
+  EXPECT_EQ(changes.Count(BringInState::kConflict), 1);
+  const size_t steps = editor_->undo_manager().UndoStackSize();
+  const auto all = changes.BringInAll(*editor_);
+  EXPECT_FALSE(all.status.ok());
+  EXPECT_EQ(all.brought_in, 0);
+  EXPECT_EQ(editor_->undo_manager().UndoStackSize(), steps);
+  EXPECT_TRUE(Same(ReadOne(first), before_maps_.at(first)));
+  EXPECT_TRUE(Same(ReadOne(second), before_maps_.at(second)));
+  EXPECT_TRUE(Same(ReadOne(from), mine));
+
+  // Once the exit's old map comes in, both follow.
+  changes.Choose(from, OverworldMapPart::kExits, BringInPartChoice::kTheirs);
+  ASSERT_OK(changes.BringIn(*editor_, from));
+  const auto rest = changes.BringInAll(*editor_);
+  ASSERT_OK(rest.status);
+  EXPECT_EQ(rest.brought_in, 2);
+  EXPECT_TRUE(Same(ReadOne(first), theirs_maps_.at(first)));
+  EXPECT_TRUE(Same(ReadOne(second), theirs_maps_.at(second)));
 }
 
 TEST_F(BringInMapsTest, TableOrderIsNotAChange) {

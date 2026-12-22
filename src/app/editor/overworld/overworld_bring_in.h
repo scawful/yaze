@@ -2,9 +2,9 @@
 #define YAZE_APP_EDITOR_OVERWORLD_OVERWORLD_BRING_IN_H_
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -74,7 +74,9 @@ class OverworldBringIn {
       OverworldEditor& mine, std::optional<int> only);
   void RefreshMap(OverworldMapReader& mine, BringInMap& map);
   absl::Status BringIn(OverworldEditor& mine, int map_id,
-                       const std::set<int>& together);
+                       const std::map<int, OverworldMapDocument>* together);
+  // What the open map would hold with the current choices.
+  absl::StatusOr<OverworldMapDocument> Merged(const BringInMap& map) const;
   BringInMap* FindMutable(int map_id);
 
   std::unique_ptr<Copy> base_;

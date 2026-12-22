@@ -94,6 +94,24 @@ std::vector<int> OtherMapsUsing(zelda3::Overworld& overworld,
   return found;
 }
 
+// Whether an area coming in at the same time shows this shared Tile16 only as
+// `words`. A cell painted here with the old drawing says no.
+bool WantsDrawing(const zelda3::Overworld& overworld,
+                  const std::map<int, OverworldMapDocument>& together, int area,
+                  uint16_t tile, const OverworldCellWords& words) {
+  const auto found = together.find(area);
+  if (found == together.end())
+    return false;
+  const auto& map = found->second;
+  for (size_t i = 0; i < map.cells.size(); ++i) {
+    if (map.cells[i].tile == tile && map.cells[i].words != words &&
+        !overworld.HasPageTile16Override(
+            map.pages[i / kOverworldMapCellsPerPage], tile))
+      return false;
+  }
+  return true;
+}
+
 // Finds every cell and Tile16 drawing the merged map needs. A drawing other
 // maps share is never changed under them, and nothing is changed here.
 absl::StatusOr<TilePlan> PlanTiles(
@@ -177,7 +195,9 @@ absl::StatusOr<TilePlan> PlanTiles(
     }
     auto others = OtherMapsUsing(mine, now, bank, tile);
     std::erase_if(others, [&](int map) {
-      return source.together.contains(OverworldAreaOf(mine, map));
+      return source.together &&
+             WantsDrawing(mine, *source.together, OverworldAreaOf(mine, map),
+                          tile, wanted.at(key));
     });
     if (!others.empty()) {
       std::vector<std::string> names;
@@ -188,7 +208,7 @@ absl::StatusOr<TilePlan> PlanTiles(
             absl::StrFormat("%zu more", others.size() - names.size()));
       return absl::FailedPreconditionError(
           absl::StrFormat("Tile $%03X was redrawn there, which also changes "
-                          "map %s. Bring those in together",
+                          "map %s, which isn't taking that change",
                           tile, absl::StrJoin(names, ", ")));
     }
     plan.before.definitions.push_back({tile, (*bank)[tile]});
@@ -380,6 +400,17 @@ absl::Status OverworldEditor::BringInMap(const OverworldMapDocument& target,
     RefreshAreaDisplay(target.map_id);
   RefreshNativeAreaEditState();
   rom_->set_dirty(true);
+  return absl::OkStatus();
+}
+
+absl::Status OverworldEditor::TakeBackBringIns(size_t steps,
+                                               const std::vector<int>& maps,
+                                               bool was_dirty) {
+  RETURN_IF_ERROR(undo_manager_.DropBackTo(steps));
+  for (const int map : maps)
+    RefreshAreaDisplay(map);
+  RefreshNativeAreaEditState();
+  rom_->set_dirty(was_dirty);
   return absl::OkStatus();
 }
 

@@ -76,6 +76,10 @@ class Arena {
    */
   void RetireBitmap(Bitmap& bitmap);
 
+  // Drops queued commands for a Bitmap that is going away, so the queue never
+  // reads freed memory. Safe before the Arena exists and after it is gone.
+  static void DropTextureCommands(const Bitmap& bitmap);
+
   /**
    * @brief Destroy texture handles retired earlier in the frame.
    *
@@ -406,6 +410,7 @@ class Arena {
   std::vector<TextureHandle> retired_texture_handles_;
   IRenderer* renderer_ = nullptr;
   bool is_shutdown_ = false;
+  static inline bool alive_ = false;
   TextureQueueStats texture_queue_stats_;
 
   // Palette change notification system

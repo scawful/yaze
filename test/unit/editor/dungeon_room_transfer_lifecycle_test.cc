@@ -2240,6 +2240,54 @@ TEST_P(DungeonRoomTransferLifecycleTest, BringInWithoutABaseAlwaysAsks) {
   EXPECT_EQ((*loaded)->Find(2)->state(), BringInState::kConflict);
 }
 
+TEST_P(DungeonRoomTransferLifecycleTest, BringInListsARoomItCannotRead) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_.vector()).ok());
+  // Their room 2 points at a sprite list that never ends.
+  const int sprites = (kSpritePc & ~0x7FFF) + 0x7FF0;
+  ASSERT_TRUE(rom.WriteVector(sprites, std::vector<uint8_t>(0x10, 0)).ok());
+  ASSERT_TRUE(
+      rom.WriteWord(kSpriteTablePc + 2 * 2, PcToSnes(sprites) & 0xFFFF).ok());
+  const auto base = rom_.vector();
+  for (const auto* start : {&base, static_cast<decltype(&base)>(nullptr)}) {
+    auto loaded = DungeonBringIn::Load(start, rom.vector(), *editor_);
+    ASSERT_TRUE(loaded.ok()) << loaded.status();
+    const auto* room = (*loaded)->Find(2);
+    ASSERT_NE(room, nullptr);
+    EXPECT_EQ(room->state(), BringInState::kUnsupported);
+    EXPECT_NE(room->reason.find("could not be read"), std::string::npos);
+  }
+}
+
+// A water room's save-state bit is part of the choice. It is never swapped
+// for another one without saying so.
+TEST_P(DungeonRoomTransferLifecycleTest, BringInTakesTheirWaterBitOrRefuses) {
+  core::FeatureFlags::get().dungeon.kSaveWaterFillZones = true;
+  ASSERT_TRUE(zelda3::WriteWaterFillTable(&rom_, {{1, 1, {99}}}).ok());
+  DungeonRoomTransferTestPeer::ReloadWaterFillZones(*editor_);
+  const auto base = rom_.vector();
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(base).ok());
+  ASSERT_TRUE(zelda3::WriteWaterFillTable(&rom, {{1, 4, {99}}}).ok());
+  auto loaded = DungeonBringIn::Load(&base, rom.vector(), *editor_);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  auto& changes = **loaded;
+  ASSERT_EQ(changes.Count(BringInState::kReady), 1);
+  auto status = changes.BringIn(*editor_, 1);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(Target().water_fill_sram_bit_mask(), 4);
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(Target().water_fill_sram_bit_mask(), 1);
+
+  // An unsaved room here already uses that bit.
+  Source().SetWaterFillTile(3, 2, true);
+  Source().set_water_fill_sram_bit_mask(4);
+  ExpectRejectedWithoutChanges(
+      [&] { return status = changes.BringIn(*editor_, 1); });
+  EXPECT_NE(status.message().find("save-state bit $04"), std::string::npos)
+      << status;
+}
+
 TEST_P(DungeonRoomTransferLifecycleTest, ReviewShowsTheirRoomWithoutEditing) {
   const auto base = rom_.vector();
   const auto theirs = SavedCopy(

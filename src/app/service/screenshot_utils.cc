@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -39,6 +40,7 @@
 #include "absl/time/clock.h"
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "util/indexed_png.h"
 #include "util/macro.h"
 #include "util/platform_paths.h"
 
@@ -466,8 +468,30 @@ absl::Status SaveSurface(SDL_Surface* surface,
   }
   return absl::OkStatus();
 #else
-  return absl::UnimplementedError(
-      "PNG screenshot encoding unavailable (libpng missing)");
+  // Builds without libpng, such as Windows, use the bundled encoder.
+  SurfacePtr rgba(
+      platform::ConvertSurfaceFormat(surface, SDL_PIXELFORMAT_RGBA32, 0),
+      platform::DestroySurface);
+  if (!rgba) {
+    return absl::InternalError(absl::StrFormat(
+        "Failed to convert screenshot pixels: %s", SDL_GetError()));
+  }
+  const size_t row_bytes = static_cast<size_t>(rgba->w) * 4;
+  std::vector<uint8_t> pixels(row_bytes * rgba->h);
+  for (int y = 0; y < rgba->h; ++y) {
+    std::memcpy(pixels.data() + y * row_bytes,
+                static_cast<const uint8_t*>(rgba->pixels) +
+                    static_cast<size_t>(y) * rgba->pitch,
+                row_bytes);
+  }
+  ASSIGN_OR_RETURN(const auto png,
+                   util::EncodeRgbaPng(rgba->w, rgba->h, pixels));
+  std::ofstream file(path, std::ios::binary | std::ios::trunc);
+  file.write(reinterpret_cast<const char*>(png.data()),
+             static_cast<std::streamsize>(png.size()));
+  file.close();
+  return file ? absl::OkStatus()
+              : absl::InternalError("Failed to write PNG screenshot file");
 #endif
 }
 
@@ -524,12 +548,6 @@ absl::StatusOr<ScreenshotFormat> ResolveScreenshotFormat(
     return absl::InvalidArgumentError(
         "Screenshot extension does not match requested format");
   }
-#ifndef YAZE_SCREENSHOT_HAS_PNG
-  if (format == ScreenshotFormat::kPng) {
-    return absl::UnimplementedError(
-        "PNG screenshot encoding unavailable (libpng missing)");
-  }
-#endif
   return format;
 }
 
