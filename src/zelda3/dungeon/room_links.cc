@@ -34,12 +34,6 @@ bool IsEncodedStreamObject(const RoomObject& object) {
          (object.options() & ObjectOption::Block) == ObjectOption::Nothing;
 }
 
-bool IsHeaderStairObject(int id) {
-  return id == 0x12D || id == 0x12E || id == 0x12F ||
-         (id >= 0x138 && id <= 0x13B) || (id >= 0xF9E && id <= 0xFA1) ||
-         (id >= 0xFA6 && id <= 0xFA9);
-}
-
 bool IsKeyStairDoor(DoorType type) {
   return type == DoorType::SmallKeyStairsUp ||
          type == DoorType::SmallKeyStairsDown ||
@@ -803,8 +797,15 @@ absl::StatusOr<RoomLinkFacts> CollectRoomLinkFacts(
       if (resolution.object_index < prefix_size) {
         continue;
       }
-      if (!room.has_custom_collision() && resolution.slot.has_value() &&
-          *resolution.slot >= 0 && *resolution.slot < 4) {
+      if (StaircaseTouchesCustomCollision(
+              collision_input.objects[resolution.object_index],
+              room.custom_collision())) {
+        // A real override on this stair cannot be resolved by placement order.
+        ++placement_index;
+        continue;
+      }
+      if (resolution.slot.has_value() && *resolution.slot >= 0 &&
+          *resolution.slot < 4) {
         facts.stair_slot_used[*resolution.slot] = true;
         facts.stair_slot_estimated[*resolution.slot] = false;
       } else if (placement_index < 4 &&

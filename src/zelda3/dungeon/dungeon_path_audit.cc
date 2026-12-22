@@ -2978,7 +2978,9 @@ std::vector<DungeonPathRoomInput> LoadPathInputs(
               res.object_index - prefix >= input.objects.size()) {
             continue;
           }
-          if (res.slot && !input.custom_collision.has_data) {
+          if (res.slot &&
+              !StaircaseTouchesCustomCollision(col_in.objects[res.object_index],
+                                               input.custom_collision)) {
             const int slot = *res.slot;
             input.stair_slots_by_object[res.object_index - prefix] = slot;
             const auto transition = ResolveDungeonTransition(

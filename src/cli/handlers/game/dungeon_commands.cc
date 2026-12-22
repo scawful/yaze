@@ -885,10 +885,13 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
       int destination = -1;
       if (!layout_status.ok())
         status = "layout_unavailable";
-      if (room.has_custom_collision())
+      const bool blocked = zelda3::StaircaseTouchesCustomCollision(
+          object, room.custom_collision());
+      if (detailed)
+        formatter.AddField("custom_collision_overlap", blocked);
+      if (blocked)
         status = "custom_collision";
-      if (resolution.slot && layout_status.ok() &&
-          !room.has_custom_collision()) {
+      if (resolution.slot && layout_status.ok() && !blocked) {
         const int engine_slot = *resolution.slot + 1;
         const auto transition = zelda3::ResolveDungeonTransition(
             *rom, room.id(), engine_slot,
@@ -915,8 +918,7 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
                                : std::string("Unresolved stair"));
       }
       formatter.AddField("status", status);
-      if (resolution.slot && layout_status.ok() &&
-          !room.has_custom_collision()) {
+      if (resolution.slot && layout_status.ok() && !blocked) {
         formatter.AddField("slot", *resolution.slot);
         formatter.AddField("arrival_plane",
                            room.staircase_plane(*resolution.slot));

@@ -1559,6 +1559,34 @@ RoomCollisionMaps ComputeOracleRoomCollisionMaps(
   return maps;
 }
 
+bool IsHeaderStairObject(int id) {
+  return id == 0x12D || id == 0x12E || id == 0x12F ||
+         (id >= 0x138 && id <= 0x13B) || (id >= 0xF9E && id <= 0xFA1) ||
+         (id >= 0xFA6 && id <= 0xFA9);
+}
+
+static int StaircaseTop(const RoomObject& object) {
+  // Spiral stair origins are one row below their leading edge.
+  return object.y() - (object.id_ >= 0x138 && object.id_ <= 0x13B ? 1 : 0);
+}
+
+bool StaircaseTouchesCustomCollision(const RoomObject& object,
+                                     const CustomCollisionMap& custom) {
+  if (!custom.has_data)
+    return false;
+  const int top = StaircaseTop(object);
+  if (!IsHeaderStairObject(object.id_) || object.x() > 60 || top < 0 ||
+      top > 60)
+    return true;
+  for (int y = top; y < top + 4; ++y) {
+    for (int dx = 0; dx < 4; ++dx) {
+      if (custom.HasOverride(y * 64 + object.x() + dx))
+        return true;
+    }
+  }
+  return false;
+}
+
 std::vector<StaircaseSlotResolution> ResolveVanillaStaircaseSlots(
     const Rom& rom, const RoomCollisionInput& input,
     const UnderworldRoomLoadState& state) {
@@ -1573,9 +1601,9 @@ std::vector<StaircaseSlotResolution> ResolveVanillaStaircaseSlots(
     const auto& object = input.objects[i];
     if (!UsesRoomObjectStream(object))
       continue;
-    int edge_row = object.y();
-    int index_row = object.y() + 1;
-    int last_row = object.y() + 3;
+    int edge_row = StaircaseTop(object);
+    int index_row = edge_row + 1;
+    const int last_row = edge_row + 3;
     bool lower = object.GetLayerValue() == 1;
     uint8_t edge_type = 0;
     switch (object.id_) {
@@ -1593,9 +1621,6 @@ std::vector<StaircaseSlotResolution> ResolveVanillaStaircaseSlots(
       case 0x13A:
       case 0x13B:
         edge_type = object.id_ < 0x13A ? 0x5E : 0x5F;
-        --edge_row;
-        --index_row;
-        --last_row;
         break;
       case 0xF9E:
       case 0xF9F:

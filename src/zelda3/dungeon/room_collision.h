@@ -201,6 +201,13 @@ RoomCollisionMaps ComputeOracleRoomCollisionMaps(
     const CustomCollisionMap& custom,
     const UnderworldRoomLoadState& state = {});
 
+bool IsHeaderStairObject(int id);
+
+// The custom map has no layer coordinate. Treat an override anywhere on the
+// selected stair, including an explicit floor zero, as ambiguous on both planes.
+bool StaircaseTouchesCustomCollision(const RoomObject& object,
+                                     const CustomCollisionMap& custom);
+
 enum class StaircaseSlotStatus {
   kResolved,
   kTriggerUnavailable,

@@ -1123,7 +1123,7 @@ TEST_F(DungeonRoomMetadataUiTest, UnterminatedLayoutCannotAssignStairSlot) {
 }
 
 TEST_F(DungeonRoomMetadataUiTest,
-       StairLookupIsDisabledWithoutRomOrWithCustomCollision) {
+       StairLookupRequiresRomAndAvoidsOnlyOverlappingCustomCollision) {
   show_destinations_ = true;
   viewer_.object_interaction().SetSelectedObjects({0});
   DrawFrame();
@@ -1131,14 +1131,32 @@ TEST_F(DungeonRoomMetadataUiTest,
   ASSERT_TRUE(Widget("FindStairSlot"));
   EXPECT_FALSE(Widget("FindStairSlot")->enabled);
   Rom rom;
-  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  ASSERT_TRUE(rom.LoadFromData(RomWithEmptyLayout(rooms_[0].layout_id())).ok());
   rooms_[0].SetRom(&rom);
   viewer_.RefreshRomBackedState(&rom, nullptr, &rooms_, room_id_);
-  rooms_[0].set_has_custom_collision(true);
+  ASSERT_TRUE(rooms_[0].AddObject(zelda3::RoomObject(0x139, 30, 34, 0)).ok());
+  auto& custom = rooms_[0].custom_collision();
+  custom.SetOverride(35 * 64 + 29, 1);
+  rooms_[0].ClearSaveDirtyState();
   viewer_.object_interaction().SetSelectedObjects({0});
   DrawFrame();
+  ASSERT_TRUE(Widget("FindStairSlot")->enabled);
+  Click("FindStairSlot");
+  EXPECT_NE(logged_text_.find("header slot 1"), std::string::npos);
+  custom.SetOverride(35 * 64 + 34, 1);
+  DrawFrame();
+  EXPECT_NE(logged_text_.find("header slot 1"), std::string::npos);
+  custom.SetOverride(33 * 64 + 31, 0);
+  DrawFrame();
   EXPECT_FALSE(Widget("FindStairSlot")->enabled);
+  EXPECT_NE(logged_text_.find("overlaps this stair"), std::string::npos);
+  custom.ClearOverride(33 * 64 + 31);
+  DrawFrame();
+  EXPECT_TRUE(Widget("FindStairSlot")->enabled);
+  EXPECT_NE(logged_text_.find("Selected stair mapping is stale"),
+            std::string::npos);
   EXPECT_TRUE(edits_.empty());
+  EXPECT_FALSE(rooms_[0].HasUnsavedChanges());
 }
 
 TEST_F(DungeonRoomMetadataUiTest, TagPanelUsesCallbackAndShowsRejectedEdit) {

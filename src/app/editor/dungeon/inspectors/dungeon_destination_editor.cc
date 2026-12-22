@@ -33,7 +33,7 @@ enum StairLookupStatus {
 // Fingerprint the authored inputs to the vanilla stair resolver. Rendering,
 // palette refreshes, and destination header writes must not invalidate a
 // selected stair's mapping; object/door/layout changes can.
-uint64_t StairLookupSourceFingerprint(const zelda3::Room& room) {
+uint64_t StairLookupSourceFingerprint(const zelda3::Room& room, bool blocked) {
   uint64_t hash = 1469598103934665603ULL;
   const auto mix = [&](uint64_t value) {
     hash ^= value;
@@ -55,7 +55,9 @@ uint64_t StairLookupSourceFingerprint(const zelda3::Room& room) {
   mix(static_cast<uint8_t>(metadata.effect));
   mix(static_cast<uint8_t>(metadata.tag1));
   mix(static_cast<uint8_t>(metadata.tag2));
-  mix(room.has_custom_collision());
+  // Only the selected footprint matters. Painting a distant override must
+  // neither invalidate the row nor force a scan of all 4096 cells per frame.
+  mix(blocked);
   const auto mix_objects = [&](const std::vector<zelda3::RoomObject>& objects) {
     mix(objects.size());
     for (const auto& object : objects) {
@@ -128,7 +130,14 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer,
   const auto auto_route_key = ImGui::GetID("StaircaseInspectAutoRoute");
   const int selected =
       selection.size() == 1 ? static_cast<int>(selection.front()) : -1;
-  const uint64_t source = StairLookupSourceFingerprint(*room);
+  const auto& objects = room->GetTileObjects();
+  const bool has_selection = selected >= 0 &&
+                             static_cast<size_t>(selected) < objects.size() &&
+                             zelda3::IsHeaderStairObject(objects[selected].id_);
+  const bool blocked =
+      has_selection && zelda3::StaircaseTouchesCustomCollision(
+                           objects[selected], room->custom_collision());
+  const uint64_t source = StairLookupSourceFingerprint(*room, blocked);
   const int revision_low = static_cast<int>(static_cast<uint32_t>(source));
   const int revision_high = static_cast<int>(source >> 32);
   if (storage->GetInt(selected_key, -1) != selected ||
@@ -143,8 +152,8 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer,
   }
   bool inspect = false;
   if (!selected_trigger) {
-    gui::DisabledScope disabled_stair(selection.size() != 1 || !room->rom() ||
-                                      room->has_custom_collision());
+    gui::DisabledScope disabled_stair(!has_selection || !room->rom() ||
+                                      blocked);
     inspect = ImGui::Button("Find selected stair slot", ImVec2(-1, 0));
     gui::AutoRegisterLastItem("button", "FindStairSlot");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -195,8 +204,8 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer,
   const int lookup_status = selected_trigger
                                 ? kNotInspected
                                 : storage->GetInt(inspect_key, kNotInspected);
-  if (!selected_trigger && room->has_custom_collision()) {
-    ImGui::TextWrapped("Stair lookup is unavailable with custom collision.");
+  if (!selected_trigger && blocked) {
+    ImGui::TextWrapped("Custom collision overlaps this stair.");
   } else if (lookup_status == kUnreadableLayout) {
     ImGui::TextWrapped(
         "Stair lookup is unavailable because the room layout could not be "

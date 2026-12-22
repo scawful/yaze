@@ -410,6 +410,29 @@ TEST_F(RoomCollisionTest, StairSlotResolverDetectsCounterOverwrite) {
   EXPECT_EQ(slots[1].slot, 0);
 }
 
+TEST_F(RoomCollisionTest, StairSlotChecksOnlyTheFourByFourFootprint) {
+  // Zora Temple entrance. Overrides flank the spiral, one column away.
+  CustomCollisionMap custom;
+  for (int offset : {349, 354, 413, 418, 2269, 2274, 2333, 2338})
+    custom.SetOverride(offset, 1);
+  const RoomObject spiral(0x139, 30, 34, 0);
+  EXPECT_FALSE(StaircaseTouchesCustomCollision(spiral, custom));
+  for (int y = 33; y <= 36; ++y) {
+    for (int x = 30; x <= 33; ++x) {
+      custom.SetOverride(y * 64 + x, 0);
+      EXPECT_TRUE(StaircaseTouchesCustomCollision(spiral, custom));
+      custom.ClearOverride(y * 64 + x);
+    }
+  }
+  custom.SetOverride(33 * 64 + 31, 1);
+  EXPECT_TRUE(StaircaseTouchesCustomCollision(spiral, custom));
+  // Straight stairs start at their own row, including on the lower plane.
+  const RoomObject straight(0xFA8, 30, 34, 0, 1);
+  EXPECT_FALSE(StaircaseTouchesCustomCollision(straight, custom));
+  custom.SetOverride(37 * 64 + 32, 0);
+  EXPECT_TRUE(StaircaseTouchesCustomCollision(straight, custom));
+}
+
 TEST_F(RoomCollisionTest, StairSlotResolverHandlesEveryVanillaFamily) {
   for (int id : {0x12D, 0x12E, 0x12F, 0x138, 0x139, 0x13A, 0x13B, 0xF9E, 0xF9F,
                  0xFA0, 0xFA1, 0xFA6, 0xFA7, 0xFA8, 0xFA9}) {

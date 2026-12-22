@@ -791,8 +791,7 @@ absl::StatusOr<DungeonDesignRoomInput> LoadDungeonDesignRoomInput(Rom* rom,
         absl::StrContains(name, "wall") || absl::StrContains(name, "peg");
     input.objects.push_back(out);
   }
-  if (std::any_of(input.objects.begin(), input.objects.end(), IsSpiralStair) &&
-      !room.has_custom_collision()) {
+  if (std::any_of(input.objects.begin(), input.objects.end(), IsSpiralStair)) {
     RoomLayout layout(rom);
     const auto status = layout.LoadLayout(room.layout_id());
     if (!status.ok())
@@ -802,7 +801,9 @@ absl::StatusOr<DungeonDesignRoomInput> LoadDungeonDesignRoomInput(Rom* rom,
     collision.objects.insert(collision.objects.begin(), prefix.begin(),
                              prefix.end());
     for (const auto& stair : ResolveVanillaStaircaseSlots(*rom, collision)) {
-      if (stair.object_index >= prefix.size() && stair.slot) {
+      if (stair.object_index >= prefix.size() && stair.slot &&
+          !StaircaseTouchesCustomCollision(
+              collision.objects[stair.object_index], room.custom_collision())) {
         input.objects[stair.object_index - prefix.size()].stair_slot =
             *stair.slot;
       }
