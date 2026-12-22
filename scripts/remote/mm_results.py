@@ -134,29 +134,37 @@ def matching_results(commit, checkout, *, proof=False):
                 if proof and mode == "build":
                     continue
                 found = True
-                target = fields.get("filter") or fields.get("targets", "")
-                info = f"{mode} {target} · wait {fields.get('lock_wait_s', '?')}s"
+                target = fields.get("filter") or fields.get("targets") or mode
+                timing = " · ".join(
+                    f"{fields[key]}s {label}" for key, label in (
+                        ("lock_wait_s", "queued"), ("configure_s", "configuring"),
+                        ("build_s", "building"), ("test_s", "testing"))
+                    if key in fields and (key != "test_s" or mode != "build"))
+                location = f"{timing} · {folder}" if timing else str(folder)
                 if base == shared and fields.get("exit") == "0":
                     seal = folder / ".verified"
                     if (seal.is_symlink() or not seal.is_file()
                             or seal.read_text().strip() != commit):
                         if not proof:
-                            print(f"Unverified · {info} · {folder}")
+                            print(f"Unverified · {target} · {location}")
                         continue
                 if mode == "build":
-                    if fields.get("targets") == "selected-objects" and fields.get("exit") == "0":
+                    ok = fields.get("exit") == "0"
+                    label = "Built" if ok else "Build failed"
+                    if target == "selected-objects" and ok:
                         files, count = object_result(folder, commit, fields.get("config"))
-                        info = f"{info} · {count} objects · {', '.join(files)}"
-                    print(f"Build only · {info} · exit {fields.get('exit', '?')} · {folder}")
+                        label = f"Compiled {count} {'object' if count == 1 else 'objects'}"
+                        target = ", ".join(files)
+                    print(f"{label} · {target} · {location}")
                     continue
                 passed, failures, skipped, code = read_reports(
                     folder, commit, mode, legacy=base == local and folder.parent == local)
                 ok = code == "0" and passed > 0 and not failures
                 if proof and not ok:
                     continue
-                status = "Passed" if ok else "Failed or no tests"
-                print(f"{status} · {info} · {passed} passed, {len(failures)} failed, "
-                      f"{skipped} skipped · {folder}")
+                status = "" if ok else "Failed or no tests · "
+                print(f"{status}{passed} passed, {len(failures)} failed, "
+                      f"{skipped} skipped · {target} · {location}")
                 if proof:
                     return 0
             except (OSError, ValueError, ET.ParseError) as exc:
