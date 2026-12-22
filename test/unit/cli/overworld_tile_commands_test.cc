@@ -10,6 +10,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -672,7 +673,7 @@ TEST_F(OverworldTileRomTest, NativePairKeepsExitPlacementAndHistory) {
 }
 
 TEST_F(OverworldTileRomTest, NativeAddSpriteReportsPlacementSlots) {
-  for (const size_t spare : {size_t{100}, size_t{10}}) {
+  for (const size_t spare : {size_t{100}, size_t{10}, size_t{0}}) {
     SCOPED_TRACE(spare);
     test::native_overworld::NativeDirectoryFixture fixture(192);
     ASSERT_NO_FATAL_FAILURE(SeedValidationFixture(&fixture));
@@ -704,9 +705,9 @@ TEST_F(OverworldTileRomTest, NativeAddSpriteReportsPlacementSlots) {
     ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
     EXPECT_EQ(json.value("placement_slots_total", 0), 255) << json.dump();
     EXPECT_EQ(json.value("placement_slots_available", -1),
-              static_cast<int>(spare) - 1)
+              spare == 0 ? 0 : static_cast<int>(spare) - 1)
         << json.dump();
-    EXPECT_EQ(json.contains("placement_slots_warning"), spare == 10)
+    EXPECT_EQ(json.contains("placement_slots_warning"), spare <= 10)
         << json.dump();
     // Map $B0 stores its lists elsewhere, so this add leaves them alone.
     const auto room = rom::MeasureNativeMainSpriteData(fixture.bytes, {});
@@ -717,6 +718,145 @@ TEST_F(OverworldTileRomTest, NativeAddSpriteReportsPlacementSlots) {
               room->total - room->used)
         << json.dump();
     EXPECT_EQ(native.vector(), fixture.bytes);
+  }
+}
+
+// Runs on a copy of a real expanded project when the fixture ROM is one: fill
+// its placement table, then add, move and remove one more sprite on disk.
+class OverworldFullProjectRomTest : public OverworldTileRomTest {
+ protected:
+  // The shared setup loads the maps before a current project's page Tile16 is
+  // admitted, which fails. Each step here loads its own copy instead.
+  void SetUp() override {
+    rom_path_ = test::FindOracleRomFixture();
+    if (rom_path_.empty())
+      GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to a copy of an Oracle ROM";
+    ASSERT_TRUE(rom_.LoadFromFile(rom_path_).ok());
+  }
+};
+
+TEST_F(OverworldFullProjectRomTest, FullTableStillAddsMovesAndRemoves) {
+  Rom source;
+  ASSERT_TRUE(source.LoadFromData(rom_.vector()).ok());
+  source.EnableExperimentalPageTile16();
+  const auto layout = source.InspectLyraLayout();
+  if (!layout.has_authoring_metadata)
+    GTEST_SKIP() << "Needs an expanded project ROM with a placement table";
+  const auto table = std::find_if(layout.entries.begin(), layout.entries.end(),
+                                  [](const auto& e) { return e.id == 412; });
+  ASSERT_NE(table, layout.entries.end());
+  const auto dir = test::UniqueTempPath("ow_full_project_table");
+  std::filesystem::create_directories(dir);
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  });
+  const auto path = dir / "edit.sfc";
+  {
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(source.vector().data()),
+               source.size());
+  }
+
+  using Row = std::tuple<int, int, int, int, int>;
+  struct State {
+    std::vector<Row> rows;
+    std::vector<uint8_t> table;
+    int main_free = 0;
+  };
+  auto load = [&](Rom& rom) {
+    ASSERT_TRUE(rom.LoadFromFile(path.string()).ok());
+    rom.EnableExperimentalPageTile16();
+  };
+  auto read = [&] {
+    State state;
+    Rom rom;
+    load(rom);
+    zelda3::Overworld world(&rom);
+    EXPECT_TRUE(world.Load(&rom).ok());
+    for (int phase = 0; phase < 3; ++phase)
+      for (const auto& s : *world.mutable_sprites(phase))
+        if (!s.deleted())
+          state.rows.emplace_back(phase, s.map_id(), s.x(), s.y(), s.id());
+    std::sort(state.rows.begin(), state.rows.end());
+    state.table.assign(rom.vector().begin() + table->pc_address,
+                       rom.vector().begin() + table->pc_address +
+                           rom::kNativeAuthoringMetadataSize);
+    if (const auto room = world.native_main_sprite_data())
+      state.main_free = room->total - room->used;
+    return state;
+  };
+  auto run = [&](handlers::OverworldSpriteEditAction action,
+                 std::vector<std::string> args) {
+    Rom rom;
+    load(rom);
+    handlers::OverworldSpriteEditCommandHandler handler(action);
+    args.insert(args.end(),
+                {"--phase=1", "--experimental-page-tile16", "--write"});
+    absl::Status status;
+    auto json = RunJson(handler, args, &rom, &status);
+    EXPECT_TRUE(status.ok()) << status << "\n" << json.dump();
+    EXPECT_EQ(json.value("verified_reload", false), true) << json.dump();
+    return json;
+  };
+  auto add = [&](int map, int x, int y) {
+    return run(
+        handlers::OverworldSpriteEditAction::kAdd,
+        {absl::StrFormat("--screen=0x%02X", map), "--id=0x52",
+         absl::StrFormat("--x=%d", x), absl::StrFormat("--y=%d", y),
+         absl::StrFormat("--allow-placement-at=0x%02X,%d,%d", map, x, y)});
+  };
+
+  // Use up every slot, including the ones deleted sprites gave back.
+  const auto first = read();
+  int slots = -1;
+  for (int n = 0; slots != 0; ++n) {
+    ASSERT_LT(n, 24) << "Fixture has too many free slots for this check";
+    const auto json = add(0xB0, n, 1);
+    ASSERT_FALSE(HasFailure());
+    slots = json.value("placement_slots_available", -1);
+  }
+  const auto full = read();
+  RecordProperty("slots_filled",
+                 static_cast<int>(full.rows.size() - first.rows.size()));
+  RecordProperty("live_sprites", static_cast<int>(first.rows.size()));
+  RecordProperty("main_bytes_free", first.main_free);
+
+  // One sea map and one original map, which store their lists apart.
+  for (const int map : {0xB0, 0x00}) {
+    SCOPED_TRACE(map);
+    const auto added = add(map, 30, 3);
+    EXPECT_EQ(added.value("placement_slots_available", -1), 0);
+    const auto with_added = read();
+    EXPECT_EQ(with_added.table, full.table);
+    EXPECT_EQ(with_added.rows.size(), full.rows.size() + 1);
+    EXPECT_TRUE(std::includes(with_added.rows.begin(), with_added.rows.end(),
+                              full.rows.begin(), full.rows.end()));
+    if (map == 0x00) {
+      EXPECT_LT(with_added.main_free, full.main_free);
+      RecordProperty("main_bytes_for_one",
+                     full.main_free - with_added.main_free);
+    }
+
+    const auto index = absl::StrFormat(
+        "--index=%d", static_cast<int>(added["list_after"].size()) - 1);
+    const auto screen = absl::StrFormat("--screen=0x%02X", map);
+    run(handlers::OverworldSpriteEditAction::kMove,
+        {screen, index, "--expect-id=0x52", "--x=29", "--y=5",
+         absl::StrFormat("--allow-placement-at=0x%02X,29,5", map)});
+    const auto moved = read();
+    EXPECT_EQ(moved.table, full.table);
+    EXPECT_EQ(moved.rows.size(), full.rows.size() + 1);
+    EXPECT_NE(moved.rows, with_added.rows);
+    EXPECT_TRUE(std::includes(moved.rows.begin(), moved.rows.end(),
+                              full.rows.begin(), full.rows.end()));
+
+    run(handlers::OverworldSpriteEditAction::kRemove,
+        {screen, index, "--expect-id=0x52"});
+    const auto removed = read();
+    EXPECT_EQ(removed.table, full.table);
+    EXPECT_EQ(removed.rows, full.rows);
+    EXPECT_EQ(removed.main_free, full.main_free);
   }
 }
 

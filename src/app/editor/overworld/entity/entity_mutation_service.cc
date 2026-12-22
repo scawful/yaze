@@ -315,7 +315,10 @@ EntityMutationService::MutationResult EntityMutationService::InsertSpriteAt(
         result.warning_message += "\n";
       result.warning_message += text;
     };
-    if (const auto capacity = overworld_.native_placement_capacity())
+    // A sprite added after the table filled up needs nothing from the designer,
+    // so the count is only reported while adds still take slots.
+    if (const auto capacity = overworld_.native_placement_capacity();
+        capacity && (*res)->placement_id())
       warn("SPR-SLOT-001", zelda3::NativePlacementCapacityWarning(*capacity));
     if (resolved_map_id < 0xA0) {
       if (const auto room = overworld_.native_main_sprite_data())

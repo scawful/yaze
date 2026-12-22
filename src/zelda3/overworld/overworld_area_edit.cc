@@ -262,7 +262,8 @@ absl::Status Overworld::RestoreNativeAreaSnapshot(
       if (std::find(sprite_rows[phase].begin(), sprite_rows[phase].end(),
                     row) == sprite_rows[phase].end() &&
           (!all_sprites_[phase][row].deleted() ||
-           !all_sprites_[phase][row].placement_id()))
+           (!all_sprites_[phase][row].placement_id() &&
+            !all_sprites_[phase][row].untracked_insert())))
         return absl::FailedPreconditionError(
             "A new live sprite prevents restoring this area snapshot");
     }

@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <tuple>
+#include <vector>
 
 #include "absl/cleanup/cleanup.h"
 #include "app/editor/editor_manager.h"
@@ -402,7 +404,6 @@ TEST_F(NativePlacementSaveTest, FullTableReusesDeletedSlotsAfterReopen) {
   };
 
   ASSERT_NO_FATAL_FAILURE(open());
-  EXPECT_EQ(insert(32).status.code(), absl::StatusCode::kResourceExhausted);
   auto* service = editor->entity_mutation_service();
   for (uint32_t id : {0x5005u, 0x5002u}) {
     ASSERT_TRUE(service->DeleteSprite(FindId(editor->overworld(), id), 1).ok());
@@ -410,9 +411,10 @@ TEST_F(NativePlacementSaveTest, FullTableReusesDeletedSlotsAfterReopen) {
   ASSERT_TRUE(manager->SaveCurrentSession(false).ok());
   // This session's Undo can still restore both sprites, so their slots stay.
   const auto held = insert(32);
-  EXPECT_EQ(held.status.code(), absl::StatusCode::kResourceExhausted);
-  EXPECT_NE(held.status.message().find("reopen"), absl::string_view::npos)
-      << held.status;
+  ASSERT_TRUE(held.ok()) << held.status;
+  EXPECT_FALSE(
+      static_cast<zelda3::Sprite*>(held.entity)->placement_id().has_value());
+  ASSERT_TRUE(editor->Undo().ok());
   ASSERT_TRUE(editor->Undo().ok());
   ASSERT_TRUE(manager->SaveCurrentSession(false).ok());
   EXPECT_EQ(cold().placements[1].state, rom::NativePlacementState::kBound);
@@ -440,7 +442,10 @@ TEST_F(NativePlacementSaveTest, FullTableReusesDeletedSlotsAfterReopen) {
   const auto second_id =
       static_cast<zelda3::Sprite*>(second.entity)->placement_id();
   // Only two slots were deleted; live records are never taken.
-  EXPECT_EQ(insert(96).status.code(), absl::StatusCode::kResourceExhausted);
+  const auto third = insert(96);
+  ASSERT_TRUE(third.ok()) << third.status;
+  EXPECT_FALSE(
+      static_cast<zelda3::Sprite*>(third.entity)->placement_id().has_value());
   ASSERT_TRUE(manager->SaveCurrentSession(false).ok());
 
   const auto after = cold();
@@ -465,7 +470,7 @@ TEST_F(NativePlacementSaveTest, FullTableReusesDeletedSlotsAfterReopen) {
   EXPECT_EQ(FindId(editor->overworld(), 0x5005), nullptr);
 }
 
-TEST_F(NativePlacementSaveTest, CapacityAndAllocatorRefuseBeforeInsertion) {
+TEST_F(NativePlacementSaveTest, ExhaustedIdsRefuseButAFullTableDoesNot) {
   const char* path = std::getenv("YAZE_TEST_ROM_OOS");
   if (!path || !std::filesystem::exists(path))
     GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS";
@@ -503,9 +508,12 @@ TEST_F(NativePlacementSaveTest, CapacityAndAllocatorRefuseBeforeInsertion) {
     editor::EntityMutationService service(world);
     const auto inserted =
         service.InsertEntity("sprite", ImVec2(32, 3104), 0xB0, 1);
-    EXPECT_EQ(inserted.status.code(), absl::StatusCode::kResourceExhausted)
+    EXPECT_EQ(
+        inserted.status.code(),
+        full ? absl::StatusCode::kOk : absl::StatusCode::kResourceExhausted)
         << inserted.status;
-    EXPECT_EQ(world.sprites(1).size(), count);
+    EXPECT_EQ(world.sprites(1).size(), count + (full ? 1 : 0));
+    // Either way the insert leaves the table and the ROM alone.
     const auto after = world.ProposeNativeAuthoringMetadataForSave();
     ASSERT_TRUE(after.ok()) << after.status();
     EXPECT_EQ(*after, metadata);
@@ -514,7 +522,7 @@ TEST_F(NativePlacementSaveTest, CapacityAndAllocatorRefuseBeforeInsertion) {
   }
 }
 
-// The table is a hard limit, so the editor says so while there is still room.
+// The editor says when sprites are about to stop getting placement IDs.
 TEST_F(NativePlacementSaveTest, WarnsWhileTheTableStillHasRoom) {
   const char* path = std::getenv("YAZE_TEST_ROM_OOS");
   if (!path || !std::filesystem::exists(path))
@@ -594,12 +602,216 @@ TEST_F(NativePlacementSaveTest, WarnsWhileTheTableStillHasRoom) {
         EXPECT_TRUE(says(result, "All 255 placement slots are in use"))
             << result.warning_message;
     }
-    // Every slot is live, so only deleting a sprite can make room.
-    const auto refused = insert();
-    EXPECT_EQ(refused.status.code(), absl::StatusCode::kResourceExhausted);
-    EXPECT_NE(refused.status.message().find("All 255"), absl::string_view::npos)
-        << refused.status;
+    // Later sprites go in without an ID, and the editor does not repeat itself.
+    const auto untracked = insert();
+    ASSERT_TRUE(untracked.ok()) << untracked.status;
+    EXPECT_FALSE(static_cast<zelda3::Sprite*>(untracked.entity)
+                     ->placement_id()
+                     .has_value());
+    EXPECT_FALSE(says(untracked, "placement slots"))
+        << untracked.warning_message;
   }
+}
+
+// The table holds authoring identities only, so a full one must not stop a
+// sprite from being added, edited, saved and read back.
+TEST_F(NativePlacementSaveTest, FullTableKeepsTakingSprites) {
+  const char* path = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!path || !std::filesystem::exists(path))
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS";
+  const auto flags = core::FeatureFlags::get();
+  auto restore_flags =
+      absl::MakeCleanup([&] { core::FeatureFlags::get() = flags; });
+  core::FeatureFlags::get().overworld.kSaveOverworldMaps = false;
+  core::FeatureFlags::get().overworld.kSaveOverworldSprites = true;
+  core::FeatureFlags::get().overworld.kSaveOverworldProperties = true;
+  Rom legacy;
+  ASSERT_TRUE(legacy.LoadFromData(ReadBytes(path)).ok());
+  zelda3::Overworld reference(&legacy);
+  ASSERT_TRUE(reference.Load(&legacy).ok());
+  NativeDirectoryFixture fixture;
+  fixture.SeedLoadedLegacyForModelTest(legacy, reference);
+  fixture.UpgradeToRevision4();
+  auto full = fixture.SeedCanonicalPlacementRows();
+  while (full.placements.size() < rom::kNativeAuthoringMetadataSlots) {
+    full.placements.push_back({full.next_placement_id++,
+                               rom::NativePlacementState::kPending,
+                               rom::NativeAuthoringDoorPlacement{
+                                   0xB0, 0, 0, std::nullopt, std::nullopt}});
+  }
+  const auto encoded = rom::EncodeNativeOverworldAuthoringMetadata(full, 192);
+  ASSERT_TRUE(encoded.ok()) << encoded.status();
+  std::copy(encoded->begin(), encoded->end(),
+            fixture.bytes.begin() + fixture.Entry(412).pc_address);
+  GrowActorFixture(fixture);
+  const auto root = test::UniqueTempPath("untracked");
+  std::filesystem::create_directories(root);
+  auto cleanup = absl::MakeCleanup([&] { std::filesystem::remove_all(root); });
+  const auto source = root / "in.sfc";
+  WriteBytes(source, fixture.bytes);
+
+  std::unique_ptr<editor::EditorManager> manager;
+  editor::OverworldEditor* editor = nullptr;
+  auto open = [&] {
+    editor = nullptr;
+    manager = std::make_unique<editor::EditorManager>();
+    test::InitializeWithIsolatedSettings(*manager, renderer_.get());
+    manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+    manager->user_settings().prefs().backup_before_save = false;
+    ASSERT_TRUE(manager->OpenRomOrProject(source.string()).ok());
+    ASSERT_TRUE(
+        manager->EnsureEditorAssetsLoaded(editor::EditorType::kOverworld).ok());
+    editor = manager->GetCurrentEditorSet()->GetOverworldEditor();
+    editor->SetPreviewStoryState(1);
+    ASSERT_TRUE(editor->overworld().LoadSprites().ok());
+  };
+  auto save = [&] {
+    const auto status = manager->SaveCurrentSession(false);
+    ASSERT_TRUE(status.ok()) << status;
+    // No save here may touch the table, whatever happens to the sprite.
+    Rom reopened;
+    ASSERT_TRUE(reopened.LoadFromFile(source.string()).ok());
+    EXPECT_EQ(Metadata(reopened), full);
+  };
+  // Every live sprite in every list, so an edit that spills shows up.
+  using Row = std::tuple<int, int, int, int, int>;
+  auto rows = [&] {
+    std::vector<Row> result;
+    for (int phase = 0; phase < 3; ++phase)
+      for (const auto& s : editor->overworld().sprites(phase))
+        if (!s.deleted())
+          result.emplace_back(phase, s.map_id(), s.x(), s.y(), s.id());
+    std::sort(result.begin(), result.end());
+    return result;
+  };
+  auto plus = [](std::vector<Row> base, Row extra) {
+    base.insert(std::upper_bound(base.begin(), base.end(), extra), extra);
+    return base;
+  };
+  auto at = [&](int x) -> zelda3::Sprite* {
+    for (auto& s : *editor->overworld().mutable_sprites(1))
+      if (!s.deleted() && s.map_id() == 0xB0 && s.x() == x && s.y() == 3104)
+        return &s;
+    return nullptr;
+  };
+
+  // An untouched project saves back byte for byte.
+  ASSERT_NO_FATAL_FAILURE(open());
+  const auto original = rows();
+  ASSERT_NO_FATAL_FAILURE(save());
+  EXPECT_EQ(ReadBytes(source), fixture.bytes);
+
+  // Add, with Undo and Redo, then save and reopen.
+  auto& world = editor->overworld();
+  const auto added = editor->entity_mutation_service()->InsertEntity(
+      "sprite", ImVec2(32, 3104), 0xB0, 1);
+  ASSERT_TRUE(added.ok()) << added.status;
+  const int id = static_cast<zelda3::Sprite*>(added.entity)->id();
+  EXPECT_FALSE(at(32)->placement_id().has_value());
+  EXPECT_TRUE(world.HasPendingNativeSpriteChanges());
+  ASSERT_TRUE(editor->Undo().ok());
+  EXPECT_EQ(rows(), original);
+  ASSERT_TRUE(editor->Redo().ok());
+  const auto with_added = plus(original, {1, 0xB0, 32, 3104, id});
+  EXPECT_EQ(rows(), with_added);
+  ASSERT_NO_FATAL_FAILURE(save());
+  EXPECT_FALSE(world.HasPendingNativeSpriteChanges());
+  ASSERT_NO_FATAL_FAILURE(open());
+  EXPECT_EQ(rows(), with_added);
+  EXPECT_NE(FindId(editor->overworld(), 0x5004), nullptr);
+
+  // Move.
+  ASSERT_NE(at(32), nullptr);
+  auto moved = *at(32);
+  moved.set_x(64);
+  ASSERT_TRUE(editor->ApplySpriteEdit(at(32), moved).ok());
+  ASSERT_NO_FATAL_FAILURE(save());
+  ASSERT_NO_FATAL_FAILURE(open());
+  EXPECT_EQ(rows(), plus(original, {1, 0xB0, 64, 3104, id}));
+
+  // Remove: the ROM's lists are back to where they started.
+  ASSERT_NE(at(64), nullptr);
+  ASSERT_TRUE(editor->entity_mutation_service()->DeleteSprite(at(64), 1).ok());
+  ASSERT_NO_FATAL_FAILURE(save());
+  ASSERT_NO_FATAL_FAILURE(open());
+  EXPECT_EQ(rows(), original);
+
+  // An area resize can still be undone past an insert that was undone.
+  auto& resized = editor->overworld();
+  const auto area = resized.CaptureNativeAreaSnapshot();
+  ASSERT_TRUE(area.ok()) << area.status();
+  ASSERT_TRUE(
+      resized.ConfigureMultiAreaMap(0xB0, zelda3::AreaSizeEnum::SmallArea)
+          .ok());
+  const auto later = editor->entity_mutation_service()->InsertEntity(
+      "sprite", ImVec2(48, 3120), 0xB0, 1);
+  ASSERT_TRUE(later.ok()) << later.status;
+  EXPECT_FALSE(resized.RestoreNativeAreaSnapshot(*area).ok());
+  ASSERT_TRUE(editor->Undo().ok());
+  const auto restored = resized.RestoreNativeAreaSnapshot(*area);
+  ASSERT_TRUE(restored.ok()) << restored;
+  EXPECT_EQ(rows(), original);
+}
+
+// Without a slot to run out of, position and list length still have to hold.
+TEST_F(NativePlacementSaveTest, FullTableStillChecksPositionAndListLength) {
+  const char* path = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!path || !std::filesystem::exists(path))
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS";
+  Rom legacy;
+  ASSERT_TRUE(legacy.LoadFromData(ReadBytes(path)).ok());
+  zelda3::Overworld reference(&legacy);
+  ASSERT_TRUE(reference.Load(&legacy).ok());
+  NativeDirectoryFixture fixture;
+  fixture.SeedLoadedLegacyForModelTest(legacy, reference);
+  fixture.UpgradeToRevision4();
+  auto full = fixture.SeedCanonicalPlacementRows();
+  while (full.placements.size() < rom::kNativeAuthoringMetadataSlots) {
+    full.placements.push_back({full.next_placement_id++,
+                               rom::NativePlacementState::kPending,
+                               rom::NativeAuthoringDoorPlacement{
+                                   0xB0, 0, 0, std::nullopt, std::nullopt}});
+  }
+  const auto encoded = rom::EncodeNativeOverworldAuthoringMetadata(full, 192);
+  ASSERT_TRUE(encoded.ok()) << encoded.status();
+  std::copy(encoded->begin(), encoded->end(),
+            fixture.bytes.begin() + fixture.Entry(412).pc_address);
+  GrowActorFixture(fixture);
+  Rom document;
+  ASSERT_TRUE(document.LoadFromData(fixture.bytes).ok());
+  zelda3::Overworld world(&document);
+  ASSERT_TRUE(world.Load(&document).ok());
+  ASSERT_TRUE(world.LoadSprites().ok());
+  editor::EntityMutationService service(world);
+  int live = 5;  // the fixture's own sprites on this map
+  for (int n = 0; live < 128; ++n, ++live) {
+    const auto result =
+        service.InsertEntity("sprite",
+                             ImVec2(static_cast<float>(n % 32 * 16),
+                                    static_cast<float>(3104 + n / 32 * 16)),
+                             0xB0, 1);
+    ASSERT_TRUE(result.ok()) << live << ": " << result.status;
+  }
+  const auto count = world.sprites(1).size();
+  const auto over = service.InsertEntity("sprite", ImVec2(32, 3200), 0xB0, 1);
+  EXPECT_EQ(over.status.code(), absl::StatusCode::kResourceExhausted);
+  EXPECT_NE(over.status.message().find("list is full"), absl::string_view::npos)
+      << over.status;
+  EXPECT_EQ(world.sprites(1).size(), count);
+
+  auto off_grid = world.sprites(1).back();
+  off_grid.set_x(40);
+  off_grid.set_untracked_insert(false);
+  EXPECT_EQ(
+      world.ReserveNativeAuthoringSpritePlacement(1, 0xB0, &off_grid).code(),
+      absl::StatusCode::kInvalidArgument);
+  auto outside = world.sprites(1).back();
+  outside.set_x(1024);
+  EXPECT_EQ(
+      world.ReserveNativeAuthoringSpritePlacement(1, 0xB0, &outside).code(),
+      absl::StatusCode::kInvalidArgument);
+  EXPECT_FALSE(off_grid.untracked_insert());
+  EXPECT_EQ(*world.ProposeNativeAuthoringMetadataForSave(), full);
 }
 
 // This fixture's list pool for maps $00-$9F is already full. The insert itself

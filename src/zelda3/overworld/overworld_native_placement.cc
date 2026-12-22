@@ -352,10 +352,11 @@ std::string NativePlacementCapacityWarning(
   if (capacity.held > 0)
     absl::StrAppendFormat(&text, " Save and reopen the ROM to free %d more.",
                           capacity.held);
-  else
-    text +=
-        " To free one, delete a sprite, then save and reopen the ROM. Changing "
-        "an existing sprite's type uses no slot.";
+  text += capacity.available > 0
+              ? " After that, new sprites still save and work, without a "
+                "permanent placement ID."
+              : " New sprites still save and work, without a permanent "
+                "placement ID.";
   return text;
 }
 
@@ -440,16 +441,20 @@ absl::Status Overworld::ReserveNativeAuthoringSpritePlacement(int phase,
   }
   draft.schema_version = PlacementSchema(
       draft, native_authoring_metadata_baseline_->schema_version);
+  // The table records identities; the game reads only the sprite lists. When
+  // every slot is taken the sprite is added without one, like the sprites that
+  // came with the ROM, and still has to pass the position and list checks.
+  bool tracked = true;
   size_t slot = draft.placements.size();
   if (slot >= rom::kNativeAuthoringMetadataSlots) {
     const auto reusable = ReusablePlacementSlots(
         *native_authoring_metadata_baseline_, draft, all_sprites_);
-    if (reusable.empty())
-      return absl::ResourceExhaustedError(
-          NativePlacementCapacityWarning(*native_placement_capacity()));
-    slot = reusable.front();
+    tracked = !reusable.empty();
+    if (tracked)
+      slot = reusable.front();
   }
-  if (draft.next_placement_id == std::numeric_limits<uint32_t>::max())
+  if (tracked &&
+      draft.next_placement_id == std::numeric_limits<uint32_t>::max())
     return absl::ResourceExhaustedError(
         "Native placement identity allocation is exhausted");
   const auto size = overworld_maps_[map_id].area_size();
@@ -471,6 +476,10 @@ absl::Status Overworld::ReserveNativeAuthoringSpritePlacement(int phase,
                     });
   if (row >= 128)
     return absl::ResourceExhaustedError("Native sprite list is full");
+  if (!tracked) {
+    sprite->set_untracked_insert(true);
+    return absl::OkStatus();
+  }
   const uint32_t id = draft.next_placement_id++;
   rom::NativeAuthoringPlacement placement{
       id, rom::NativePlacementState::kBound,
