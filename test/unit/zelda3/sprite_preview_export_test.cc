@@ -249,6 +249,54 @@ TEST(SpritePreviewExportTest, OracleArtFollowsSubtypeAndPlace) {
             nullptr);
 }
 
+TEST(SpritePreviewExportTest, DarknutUsesTheArtUploadedForEachPlacement) {
+  constexpr auto dungeon = SpritePreviewScope::kDungeon;
+  constexpr auto overworld = SpritePreviewScope::kOverworld;
+  const auto knight = [](const SpritePreviewPlacement& placement) {
+    return SpriteOamRegistry::ResolvePreviewLayout(0x1D, "Oracle of Secrets",
+                                                   placement);
+  };
+  const auto* field = knight({overworld, std::nullopt, 0x4B});
+  ASSERT_NE(field, nullptr);
+  EXPECT_EQ(knight({dungeon, 0, 0x00C}), field);
+  EXPECT_EQ(knight({overworld, std::nullopt, 0x6D}), field);
+  const auto* wings = knight({dungeon, 0, 0x07C});
+  EXPECT_EQ(knight({dungeon, 0, 0x08C}), wings);
+  const auto check = [](const SpriteOamLayout* pose, int slot, int offset,
+                        const char* file) {
+    ASSERT_NE(pose, nullptr);
+    ASSERT_EQ(pose->tiles.size(), 1u);
+    EXPECT_EQ(pose->tiles[0].tile_id, slot + offset);
+    EXPECT_EQ(pose->tiles[0].palette, 1);
+    ASSERT_EQ(pose->uploads.size(), 1u);
+    EXPECT_EQ(pose->uploads[0].tile, slot);
+    EXPECT_EQ(pose->uploads[0].count, 64);
+    EXPECT_EQ(std::filesystem::path(pose->ArtName()).filename(), file);
+  };
+  check(field, 0x1C0, 0x26, "sheet_8e.lz2");
+  check(knight({dungeon, 0, 0x06D}), 0x1C0, 0x0C, "fortress_pair.lz2");
+  check(wings, 0x180, 0x0C, "fortress_pair.lz2");
+
+  // The Shrine uses a light-world knight with a sword, even where the
+  // general room classifier would have selected the one-tile Abyss pose.
+  const auto* shrine = knight({dungeon, 0, 0x084});
+  ASSERT_NE(shrine, nullptr);
+  for (int room : {0x73, 0x75, 0x76, 0x83, 0x85, 0x86})
+    EXPECT_EQ(knight({dungeon, 0, room}), shrine);
+  ASSERT_EQ(shrine->tiles.size(), 3u);
+  EXPECT_EQ(shrine->tiles[2].palette, 4);
+  EXPECT_EQ(shrine->UploadBytes(), 22 * 32u);
+  const auto* castle = knight({dungeon, 0, 0x057});
+  ASSERT_NE(castle, nullptr);
+  EXPECT_STREQ(castle->name, "Castle Darknut");
+  const std::vector<uint8_t> stale(kGraphicsBufferSize, 1);
+  for (const auto* pose : {field, wings, shrine}) {
+    const auto image =
+        RenderSpritePreview(Sprite(0x1D, 0, 0, 0, 0), stale, pose);
+    EXPECT_EQ(image.status, SpritePreviewStatus::kMissingResource);
+  }
+}
+
 TEST(SpritePreviewExportTest, OracleRoomsChangeSharedActors) {
   constexpr auto kDungeon = SpritePreviewScope::kDungeon;
   const auto name = [](uint8_t id, uint8_t subtype, uint16_t room) {
