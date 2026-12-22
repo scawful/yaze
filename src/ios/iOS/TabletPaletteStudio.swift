@@ -245,7 +245,8 @@ struct TabletPaletteStudio: View {
             .accessibilityAddTraits(slot.ink == ink ? .isSelected : [])
         }
       }
-      Text(String(format:"Ink $%X · $%04X → $%04X · R%d G%d B%d",slot.ink,original,word,
+      Text(String(format:"Ink $%X · $%04X → $%04X (%@) · R%d G%d B%d",slot.ink,original,word,
+                  StudioSNESColor.rgbHex(word),
                   word&31,(word>>5)&31,(word>>10)&31)).font(.callout.monospacedDigit())
       if alternative >= 0 {
         StudioSNESColor(word:Binding(get:{ word },set:{ pending = $0 }))
@@ -662,7 +663,8 @@ struct TabletPaletteReferenceView: View {
       Text(compare ? "Source row \(row)" : (address.isEmpty ? "Unmapped display color · preview only" : "Model reference · \(address)"))
       if assigned != row { Text("Row assignment is a local preview. Select the source row to edit it.") }
       if !compare && assigned == row {
-        Text(String(format:"$%04X → $%04X",preview[ink],word)).font(.callout.monospaced())
+        Text(String(format:"$%04X → $%04X (%@)",preview[ink],word,StudioSNESColor.rgbHex(word)))
+          .font(.callout.monospaced())
         StudioSNESColor(word:$word)
         if let draft, (0...1).contains(alternative), let value = draft.rows(alternative)[row]?[ink] {
           Button(String(format:"Use draft %@ · $%04X",alternative == 0 ? "A" : "B",value)) { word = value }
@@ -725,6 +727,110 @@ struct TabletPaletteReferenceView: View {
         word = loaded.preview(row)?[ink] ?? 0
         plan = loaded
       } catch { plan = nil; message = "Source changed or draft unavailable. Existing draft preserved." }
+    }
+  }
+}
+
+/// Direct palette entry point for Overworld area palettes, Dungeon room
+/// palettes (without having to pick an object first), and on-device drafts.
+struct TabletPaletteHub: View {
+  let client: YazePencilClient
+  let page: Int
+  let enabled: Bool
+  let catalog: TabletLibraryData
+  @State private var query = ""
+  @State private var previewDrafts: [String] = []
+  @State private var referenceDrafts: [String] = []
+
+  private var matchingRooms: [TabletLibraryData.Entry] {
+    let all = catalog.rooms ?? []
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return Array(all.prefix(40)) }
+    return all.filter { entry in
+      TabletBrowserItem(id: .room(entry.id), name: entry.name, detail: entry.detail).matches(trimmed)
+    }
+  }
+
+  private func worldName(_ area: Int) -> String {
+    switch area {
+    case 0..<64: return "Light World"
+    case 64..<128: return "Dark World"
+    case 128..<160: return "Special World"
+    default: return "Expanded"
+    }
+  }
+
+  private func scanDrafts(_ subdir: String) -> [String] {
+    let root = URL.applicationSupportDirectory.appendingPathComponent("Yaze/\(subdir)")
+    guard let en = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return [] }
+    var names: [String] = []
+    for case let url as URL in en where url.pathExtension == "json" {
+      names.append(url.deletingPathExtension().lastPathComponent)
+    }
+    return names.sorted()
+  }
+
+  var body: some View {
+    List {
+      Section("Current overworld area palette") {
+        NavigationLink {
+          TabletPaletteBrowser(client: client, area: page, enabled: enabled,
+                               query: .playable(page))
+        } label: {
+          HStack(spacing: 10) {
+            Text(String(format: "$%02X", page))
+              .font(.headline.monospaced()).foregroundStyle(Color.studioAccent)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(worldName(page)).font(.subheadline.weight(.semibold))
+              Text("Inspect active area palette").font(.caption).foregroundStyle(.secondary)
+            }
+          }
+        }
+        .accessibilityIdentifier("palettes.openOverworld")
+        .disabled(!enabled)
+        Text("To inspect another map's palette, switch to it in Overworld and tap Palette.")
+          .font(.caption).foregroundStyle(.secondary)
+        if !enabled {
+          Text("Enable Sync in Mac & Sync to fetch live palette references.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      if !previewDrafts.isEmpty || !referenceDrafts.isEmpty {
+        Section("Saved palette drafts on this device") {
+          if !previewDrafts.isEmpty {
+            LabeledContent("Room Draft A/B files", value: "\(previewDrafts.count)")
+          }
+          if !referenceDrafts.isEmpty {
+            LabeledContent("Reference edit files", value: "\(referenceDrafts.count)")
+          }
+        }
+      }
+      Section("Dungeon room palettes") {
+        ForEach(matchingRooms) { entry in
+          let key = TabletLibraryKey(kind: "room", id: entry.id, variant: -1, version: catalog.version)
+          NavigationLink {
+            TabletPaletteBrowser(client: client, area: page, enabled: enabled, query: .dungeon(key))
+          } label: {
+            HStack(spacing: 10) {
+              Text(String(format: "$%03X", entry.id))
+                .font(.subheadline.monospaced().weight(.semibold)).foregroundStyle(Color.studioAccent)
+              VStack(alignment: .leading, spacing: 2) {
+                Text(entry.name.isEmpty ? "Room" : entry.name).font(.subheadline)
+                if !entry.detail.isEmpty {
+                  Text(entry.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+              }
+            }
+          }
+          .disabled(!enabled)
+        }
+      }
+    }
+    .navigationTitle("Palettes")
+    .searchable(text: $query, prompt: "Room name or $ID")
+    .onAppear {
+      previewDrafts = scanDrafts("PalettePreviews")
+      referenceDrafts = scanDrafts("PaletteReferences")
     }
   }
 }

@@ -366,6 +366,96 @@ class StudioTests(unittest.TestCase):
         self.assertIsNone(sprites.directory(root)[-1]["drawing"])
         self.assertEqual([folder],list(folder.parent.iterdir()))
 
+    def test_planning_library_and_symlink_guard(self):
+        code = self.home / "compiler-source"
+        data = code / "Data"
+        (data / "planning").mkdir(parents=True)
+        (data / "location_registry.json").write_text(json.dumps(dict(
+            dungeons=dict(D1=dict(name="Mushroom Grotto", entrance_id="0x26",
+                                  entrance_room="0x4A", ow_screen="0x10",
+                                  blockset=7, palette=15, theme="forest",
+                                  boss=dict(name="Manhandla"),
+                                  dungeon_item="Slingshot", big_chest_room="0x2A",
+                                  rooms={"0x4A": dict(name="Entry", floor="F1")})),
+            shrines=dict(S1=dict(name="Shrine", entrance_room="0x86")),
+        )))
+        (data / "planning" / "Story_Event_Graph.md").write_text(
+            "| Event ID | Event Name | Flags Set/Cleared | Locations/Rooms | Scripts/Routines | Text IDs | Evidence | Last Verified | Notes |\n"
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+            "| EV-001 | Intro | IntroState++ | OW 0x33 | intro.asm | 0x10 | code | 2026 | Start |\n"
+            "| not-an-id | Skip | - | - | - | - | - | - | - |\n"
+        )
+        (data / "resource_claims.json").write_text(json.dumps(dict(claims=[
+            dict(id="c1", surface="rom_bank", resource="rom:bank$2A", owner="owner",
+                 label="Bank 2A", mode="exclusive", start="0x150000", end="0x158000"),
+        ])))
+        (data / "room_state.json").write_text(json.dumps(dict(rooms=[
+            dict(room="04B", mode="shutters_stay_open", clear_tags=["AE"]),
+        ])))
+        (data / "dungeon_metadata.json").write_text(json.dumps(dict(
+            D1=dict(name="Mushroom Grotto", entrance_room="0x4A",
+                    expected_blockset=7, expected_palette=15, rooms={"0x4A": {}}),
+        )))
+        reply = self.send(library=dict(kind="planning", id=0, variant=0, version=self.version))
+        self.assertEqual(reply["kind"], "planning")
+        self.assertEqual(len(reply["locations"]), 2)
+        self.assertEqual(reply["locations"][0]["boss"], "Manhandla")
+        self.assertEqual([e["id"] for e in reply["events"]], ["EV-001"])
+        self.assertEqual(len(reply["claims"]), 1)
+        self.assertEqual(reply["roomStates"][0]["clearTags"], ["AE"])
+        self.assertEqual(reply["dungeons"][0]["roomCount"], 1)
+        self.assertEqual(len(reply["planningRevision"]), 64)
+        outside = self.home / "outside.json"
+        outside.write_text("{}")
+        (data / "resource_claims.json").unlink()
+        (data / "resource_claims.json").symlink_to(outside)
+        with self.assertRaises(ws.Conflict):
+            self.send(library=dict(kind="planning", id=0, variant=0, version=self.version))
+
+    def test_dialogue_review_staging_and_conflicts(self):
+        fake = dict(
+            messages=[
+                dict(id=0x12, bank="ROM", text="Old text[2]line two."),
+                dict(id=0x18E, bank="Compiler source", text="Hello[V]world."),
+            ],
+            spriteLinks=[],
+            chestLinks=[],
+            actorScripts=[],
+            dialogueRevision="d" * 64,
+        )
+        orig_rom = (self.home / "rom").read_bytes()
+        orig_proj = (self.home / "project.yaze").read_bytes()
+        with patch.object(ws, "prepare_native", return_value=self.home / "rom"), \
+             patch.object(ws, "dialogue_library", return_value=fake):
+            body = dict(
+                version=self.version,
+                dialogueRevision="d" * 64,
+                drafts=[dict(id=0x12, bank="ROM",
+                             before="Old text[2]line two.",
+                             after="New text[2]line two.")],
+            )
+            first = self.send(dialogueReview=body)
+            second = self.send(dialogueReview=body)
+            self.assertEqual(first, second)
+            self.assertEqual(first["staged"], 1)
+            folder = self.home / "sync/dialogue-review" / first["receipt"]
+            review = json.loads((folder / "review.json").read_bytes())
+            self.assertEqual(review["schema"], "yaze.ipad.dialogue_review.v1")
+            diff_text = (folder / "diff.txt").read_text()
+            self.assertIn("-Old text[2]line two.", diff_text)
+            self.assertIn("+New text[2]line two.", diff_text)
+            for bad in (
+                dict(dialogueRevision="e" * 64),
+                dict(drafts=[dict(id=0x12, bank="ROM", before="Wrong", after="New")]),
+                dict(drafts=[dict(id=0x12, bank="ROM", before="Old text[2]line two.", after="Old text[2]line two.")]),
+                dict(drafts=[dict(id=0x999, bank="ROM", before="x", after="y")]),
+                dict(drafts=[]),
+            ):
+                with self.assertRaises(ws.Conflict):
+                    self.send(dialogueReview=dict(body, **bad))
+        self.assertEqual((self.home / "rom").read_bytes(), orig_rom)
+        self.assertEqual((self.home / "project.yaze").read_bytes(), orig_proj)
+
 
 if __name__ == "__main__":
     unittest.main()

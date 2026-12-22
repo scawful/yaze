@@ -149,6 +149,41 @@ def make_project(home, version=VERSION, link=None):
              paths=[],asset="",messages=[],candidates=dict(slot=0,sheets=[142,143]))])
     save("spriteArt",142,-1,spriteArt=dict(indices=b64(raw),digest=digest,colors=rgb[:8],
                                             project=True,half="low"))
+    d_messages = [
+        dict(id=0x12, bank="ROM", text="Meet me at the cistern[2]before dusk.[K][V]Bring the lantern."),
+        dict(id=0x18E, bank="Compiler source", text="T[D:2C]gle maps [D:50] sea[2]for a small fee.[V]OK!"),
+    ]
+    d_links = [dict(sprite=7, name="glow_moth", message=0x12)]
+    d_chests = [dict(room=75, index=0, item=0x0E, name="Lantern", message=0x12)]
+    d_rev = hashlib.sha256(json.dumps([d_messages, d_links, d_chests], sort_keys=True).encode()).hexdigest()
+    write(lib / "dialogue-0-0.json", version=version, id=0, variant=0, kind="dialogue",
+          messages=d_messages, spriteLinks=d_links, chestLinks=d_chests, dialogueRevision=d_rev)
+    p_locations = [dict(
+        id="D_cistern", kind="dungeon", name="Cistern Test Hall", entrance="0x26",
+        entranceRoom="0x4B", owScreen="0x10", blockset=3, palette=0, theme="stone",
+        boss="Moth Warden", dungeonItem="Lantern", bigChestRoom="0x4B",
+        rooms=[dict(roomId="0x4B", name="Cistern", floor="F1")],
+    )]
+    p_events = [dict(
+        id="EV-001", name="Cistern awakened", flags="Story_Cistern", locations="Room 0x4B",
+        scripts="moth.asm", textIds="0x12", evidence="test", verified="code", notes="Synthetic fixture",
+    )]
+    p_claims = [dict(
+        id="test-bank-claim", surface="rom_bank", resource="rom:bank$2A",
+        owner="test-owner", label="Synthetic claim", mode="exclusive",
+        start="0x150000", end="0x158000",
+    )]
+    p_states = [dict(room="04B", mode="shutters_stay_open", clearTags=["AE"])]
+    p_dungeons = [dict(
+        id="D_cistern", name="Cistern Test Hall", entranceRoom="0x4B",
+        expectedBlockset=3, expectedPalette=0, roomCount=1,
+    )]
+    p_rev = hashlib.sha256(json.dumps(
+        [p_locations, p_events, p_claims, p_states, p_dungeons], sort_keys=True
+    ).encode()).hexdigest()
+    write(lib / "planning-0-0.json", version=version, id=0, variant=0, kind="planning",
+          locations=p_locations, events=p_events, claims=p_claims,
+          roomStates=p_states, dungeons=p_dungeons, planningRevision=p_rev)
     (art/"ready").touch()
 
 
