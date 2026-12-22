@@ -796,5 +796,90 @@ TEST(DungeonSpriteAuditsTest, WorldGateAndDynamicVramSlotOverlap) {
   EXPECT_EQ(reports[2].world_gate_issues[0].room_world, 0x00);
 }
 
+TEST(DungeonSpriteAuditsTest, OverrideDynamicVramExemptsAndChecksConflicts) {
+  constexpr const char* kCatalogJson = R"json({
+    "schema": "oracle.sprite_requirements.v1",
+    "sprites": [
+      {
+        "id": "0xB4",
+        "name": "NightPoe",
+        "kind": "static_sheet",
+        "slot": 3,
+        "allowed_sheets": ["0xEA"],
+        "scope": "both",
+        "overrides": [
+          {
+            "when": { "scope": "dungeon" },
+            "name": "NightPoe",
+            "dynamic_vram": {
+              "reads_slots": [],
+              "vram_slots": [3],
+              "tiles": ["0xEC", "0xED", "0xEE", "0xEF"]
+            }
+          }
+        ]
+      },
+      {
+        "id": "0x1E",
+        "name": "CrystalSwitch",
+        "kind": "static_sheet",
+        "slot": 3,
+        "allowed_sheets": ["0xC5"],
+        "scope": "both"
+      }
+    ]
+  })json";
+
+  auto catalog_or = zelda3::SpriteRequirementsCatalog::ParseJson(kCatalogJson);
+  ASSERT_TRUE(catalog_or.ok()) << catalog_or.status();
+
+  // OW keeps the top-level static_sheet rule (requires 0xEA in slot 3).
+  zelda3::SpriteLocationContext ow_ctx;
+  ow_ctx.scope = zelda3::SpriteRequirementScope::kOverworld;
+  ow_ctx.context_id = 0xA6;
+  ow_ctx.effective_sheets = {0x00, 0x00, 0x00, 0x00};
+  const auto ow_eval =
+      zelda3::EvaluateSpriteLocationLoad(0xB4, ow_ctx, &*catalog_or);
+  EXPECT_EQ(ow_eval.status, zelda3::SpriteLoadStatus::kMissingSheet);
+  ASSERT_TRUE(ow_eval.expected_primary.has_value());
+  EXPECT_EQ(ow_eval.expected_primary->allowed_sheets,
+            (std::vector<uint8_t>{0xEA}));
+
+  // Dungeon room with NightPoe + CrystalSwitch -> no missing 0xEA, but flags
+  // slot-3 dynamic VRAM overlap against CrystalSwitch.
+  RoomSpriteLoadInput conflict_room;
+  conflict_room.room_id = 0x0BE;
+  conflict_room.spriteset = 0x26;
+  conflict_room.effective_spr_gfx = 0x66;
+  conflict_room.spriteset_values = {0x00, 0x00, 0x00, 0x52};  // slot 3 = 0xC5
+  conflict_room.sprite_placements = {
+      EncounterSprite{0xB4, 8, 8, false, 0},
+      EncounterSprite{0x1E, 12, 8, false, 0},
+  };
+
+  // Dungeon room with only NightPoe -> clean (0 missing, 0 conflict).
+  RoomSpriteLoadInput clean_room;
+  clean_room.room_id = 0x0D1;
+  clean_room.spriteset = 0x1D;
+  clean_room.effective_spr_gfx = 0x5D;
+  clean_room.spriteset_values = {0x00, 0x00, 0x00, 0x52};
+  clean_room.sprite_placements = {EncounterSprite{0xB4, 8, 8, false, 0}};
+
+  const auto reports =
+      AuditSpriteLoads({conflict_room, clean_room}, nullptr, {}, &*catalog_or);
+  ASSERT_EQ(reports.size(), 2u);
+
+  EXPECT_EQ(reports[0].room_id, 0x0BE);
+  EXPECT_TRUE(reports[0].placement_issues.empty());
+  ASSERT_EQ(reports[0].dynamic_vram_conflicts.size(), 1u);
+  EXPECT_EQ(reports[0].dynamic_vram_conflicts[0].slot, 3);
+  EXPECT_EQ(reports[0].dynamic_vram_conflicts[0].dynamic_sprite_id, 0xB4);
+  EXPECT_EQ(reports[0].dynamic_vram_conflicts[0].static_sprite_id, 0x1E);
+
+  EXPECT_EQ(reports[1].room_id, 0x0D1);
+  EXPECT_TRUE(reports[1].placement_issues.empty());
+  EXPECT_TRUE(reports[1].dynamic_vram_conflicts.empty());
+}
+
 }  // namespace
 }  // namespace yaze::cli::handlers

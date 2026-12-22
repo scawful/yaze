@@ -282,21 +282,27 @@ void CheckSlotOverwrites(const zelda3::SpriteRequirementsCatalog& catalog,
   std::set<int> slots;
   if (reader.matched_slot >= 0)
     slots.insert(reader.matched_slot);
-  if (reader.status == zelda3::SpriteLoadStatus::kExemptDynamic &&
-      entry->dynamic_vram)
-    slots.insert(entry->dynamic_vram->reads_slots.begin(),
-                 entry->dynamic_vram->reads_slots.end());
+  if (reader.status == zelda3::SpriteLoadStatus::kExemptDynamic) {
+    if (const auto* reader_dyn =
+            zelda3::ResolveEffectiveDynamicVram(entry, context, &catalog)) {
+      slots.insert(reader_dyn->reads_slots.begin(),
+                   reader_dyn->reads_slots.end());
+    }
+  }
   if (slots.empty())
     return;
   for (int id : present) {
     if (id == reader.sprite_id)
       continue;
     const auto* writer = catalog.Find(static_cast<uint8_t>(id));
-    if (!writer || !writer->dynamic_vram ||
-        writer->kind != zelda3::SpriteRequirementKind::kDynamicVram ||
+    if (!writer ||
         (writer->scope != Scope::kBoth && writer->scope != context.scope))
       continue;
-    const auto& full = writer->dynamic_vram->full_slots;
+    const auto* writer_dyn =
+        zelda3::ResolveEffectiveDynamicVram(writer, context, &catalog);
+    if (!writer_dyn)
+      continue;
+    const auto& full = writer_dyn->full_slots;
     for (int slot : slots) {
       if (slot < 4 && std::find(full.begin(), full.end(), slot) != full.end())
         out.push_back({id, reader.sprite_id, slot, index, x, y, writer->name,
