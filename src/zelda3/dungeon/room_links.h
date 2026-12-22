@@ -273,6 +273,8 @@ class RoomLinkFactsCache {
 
   // nullptr when `room_id` is not a room.
   const RoomLinkFacts* Get(int room_id);
+  // Seed a runtime-selected layout before resolving reciprocal links.
+  absl::Status UseRoom(const Room& room);
   RoomLinkFactsLookup AsLookup();
   // First load/scan failure, including a room reached indirectly by AsLookup.
   // Callers must check this before publishing a graph built with the lookup.

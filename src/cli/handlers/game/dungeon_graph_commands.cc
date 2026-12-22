@@ -25,6 +25,7 @@
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_header_destination.h"
 #include "zelda3/dungeon/room_links.h"
+#include "zelda3/dungeon/room_state_manifest.h"
 #include "zelda3/resource_labels.h"
 
 namespace yaze {
@@ -177,6 +178,7 @@ std::string DoorEdgeTypeName(int direction) {
 // Reversing an ordinary forward route would invent return paths through pits.
 absl::Status DiscoverApproaches(Rom& rom, int target, int max_depth,
                                 const std::set<uint8_t>& warp_tags,
+                                std::optional<uint8_t> water,
                                 resources::OutputFormatter& formatter) {
   ASSIGN_OR_RETURN(int count, ActiveRegularEntranceLimit(rom));
   zelda3::RoomLinkFactsCache cache(&rom);
@@ -189,6 +191,19 @@ absl::Status DiscoverApproaches(Rom& rom, int target, int max_depth,
       auto table = zelda3::ResolveRoomObjectTableForInspection(rom, room);
       if (!table.ok())
         unavailable[room] = std::string(table.status().message());
+    }
+  }
+  std::vector<zelda3::WaterRoomObjects> selected;
+  if (water) {
+    ASSIGN_OR_RETURN(selected, zelda3::InspectD4WaterObjects(rom, *water));
+    for (const auto& view : selected) {
+      auto room = zelda3::LoadRoomFromRomWithObjectStream(
+          &rom, view.room_id,
+          absl::MakeConstSpan(rom.vector()).subspan(view.pc, view.size));
+      RETURN_IF_ERROR(room.object_load_status());
+      room.LoadSprites();
+      RETURN_IF_ERROR(cache.UseRoom(room));
+      unavailable[view.room_id].clear();
     }
   }
   const zelda3::RoomLinkFactsLookup lookup =
@@ -240,6 +255,19 @@ absl::Status DiscoverApproaches(Rom& rom, int target, int max_depth,
   formatter.AddField("target_room", RoomHex(target));
   formatter.AddField("max_depth", max_depth);
   formatter.AddField("unresolved_entrances", skipped);
+  if (water) {
+    formatter.AddHexField("water_state", *water, 2);
+    formatter.BeginArray("water_rooms");
+    for (const auto& view : selected) {
+      formatter.BeginObject();
+      formatter.AddField("room_id", RoomHex(view.room_id));
+      formatter.AddField("state", view.state);
+      formatter.AddHexField("object_pc", view.pc, 6);
+      formatter.AddField("object_bytes", static_cast<int>(view.size));
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+  }
   formatter.BeginArray("unresolved_rooms");
   for (int room = 0; room < rooms; ++room) {
     if (unavailable[room].empty())
@@ -539,6 +567,10 @@ absl::Status DungeonDiscoverCommandHandler::ValidateArgs(
   const auto room_opt = parser.GetString("room");
   const bool has_entrance_flag = parser.HasFlag("entrance");
   const bool has_room_flag = parser.HasFlag("room");
+  if ((parser.HasFlag("water-state") || parser.GetString("water-state")) &&
+      !parser.HasFlag("approach"))
+    return absl::InvalidArgumentError(
+        "--water-state requires --room and --approach");
   if (parser.HasFlag("approach") && !room_opt.has_value())
     return absl::InvalidArgumentError(
         "--approach requires --room as its destination");
@@ -614,9 +646,19 @@ absl::Status DungeonDiscoverCommandHandler::Execute(
     }
   }
 
-  if (parser.HasFlag("approach"))
-    return DiscoverApproaches(*rom, start_room, max_depth, *warp_tags,
+  if (parser.HasFlag("approach")) {
+    std::optional<uint8_t> water;
+    auto value = parser.GetString("water-state");
+    if (value || parser.HasFlag("water-state")) {
+      uint8_t byte = 0;
+      if (!value || !ParseHexString(*value, &byte))
+        return absl::InvalidArgumentError(
+            "--water-state expects a hex byte from $7EF411");
+      water = byte;
+    }
+    return DiscoverApproaches(*rom, start_room, max_depth, *warp_tags, water,
                               formatter);
+  }
 
   // BFS over mutual neighbor doors, stairs, warp tags, holes, and teleport
   // doors. Only strong links the game can take are followed; weak one-sided

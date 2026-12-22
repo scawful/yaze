@@ -202,6 +202,91 @@ TEST_F(DungeonGraphLinksTest, ActiveCardinalDoorFollowsTheSelectedWallHalf) {
   }
 }
 
+TEST_F(DungeonGraphLinksTest, ApproachRequiresTheSelectedWaterObjects) {
+  handlers::DungeonDiscoverCommandHandler discover;
+  const std::vector<std::string> request{"--room=0x28", "--approach",
+                                         "--water-state=00"};
+  std::string output;
+  // An editable ROM cannot answer a runtime question.
+  EXPECT_FALSE(discover.Run(request, &rom_, &output).ok());
+
+  auto data = BuildGraphTestRom();
+  data.resize(0x400000);
+  auto write = [&](int pc, const std::vector<uint8_t>& bytes) {
+    std::copy(bytes.begin(), bytes.end(), data.begin() + pc);
+  };
+  // Four branches, relocated fallback table ($0E:8000), test streams in
+  // bank $58 and a relocated one-row plug table in bank $62.
+  write(0x8745,
+        {0x22, 0, 0x80, 0x50, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA});
+  write(0x280000, {0xAF, 0xA0, 0,    0x7E, 0xC9, 0x25, 0,    0xF0,
+                   0x1C, 0xC9, 0x26, 0,    0xF0, 0x3F, 0xC9, 0x37,
+                   0,    0xF0, 0x5E, 0xC9, 0x36, 0,    0xF0, 0x75});
+  const std::vector<uint8_t> native{0xBF, 1,    0x80, 0x0E, 0x85, 0xB8, 0xBF,
+                                    0,    0x80, 0x0E, 0x85, 0xB7, 0x6B};
+  write(0x280018, native);
+  write(0x280025,
+        {0xE2, 0x20, 0x64, 0xAD, 0xAF, 0x11, 0xF4, 0x7E, 0x29, 4, 0xF0, 13});
+  write(0x28003E, {0x64, 0xAD});
+  write(0x28004D, {0xE2, 0x20, 0xAF, 0x11, 0xF4, 0x7E, 0x29, 4, 0xF0, 13});
+  write(0x280071, {0xE2, 0x20, 0xAF, 0x11, 0xF4, 0x7E, 0x29, 0x10, 0xD0, 13});
+  write(0x280088, {0xC2, 0x20, 0x4C, 0x18, 0x80, 0x5C, 9, 0x80, 0x62});
+  write(0x310000,
+        {0x36, 0,    0x20, 0x20, 0,    0x85, 0x58, 0xFF, 0xFF, 0xDA, 0x5A, 0xA2,
+         0,    0,    0xBF, 0,    0x80, 0x62, 0xC9, 0xFF, 0xFF, 0xF0, 0x36, 0xCF,
+         0xA0, 0,    0x7E, 0xD0, 0x16, 0xE2, 0x20, 0xBF, 3,    0x80, 0x62, 0x48,
+         0xAF, 0x11, 0xF4, 0x7E, 0x3F, 2,    0x80, 0x62, 0xC3, 1,    0xF0, 0x0B,
+         0x68, 0xC2, 0x20, 0x8A, 0x18, 0x69, 7,    0,    0xAA, 0x80, 0xD3, 0x68,
+         0xC2, 0x20, 0xBF, 4,    0x80, 0x62, 0x85, 0xB7, 0xBF, 5,    0x80, 0x62,
+         0x85, 0xB8, 0x7A, 0xFA, 0x6B, 0x7A, 0xFA});
+  write(0x31004F, native);
+  uint8_t page = 0x80;
+  for (int pc : {0x280031, 0x280040, 0x280057, 0x280064, 0x28007B}) {
+    write(pc, {0xC2, 0x20, 0xA9, page, 0x58, 0x85, 0xB8, 0xA9, 0, page, 0x85,
+               0xB7, 0x6B});
+    ++page;
+  }
+  for (int i = 0; i < 6; ++i)
+    write(0x2C0000 + 256 * i, TestRoomStream({}));
+  // Only low water has the stair out of $25. No default or high-water
+  // path is allowed to inherit it.
+  write(0x2C0100, TestRoomStream({TestObjectBytes(0x139, 8, 12)}));
+  SetTestRoom(data, 0x25, 0x60600, TestRoomStream({}), 0x9300,
+              Header(0, {0x28, 0, 0, 0}));
+  ASSERT_TRUE(rom_.LoadFromData(data).ok());
+  auto unbound = Run(discover, {"--room=0x28", "--approach"}, "approach");
+  EXPECT_EQ(unbound.at("unresolved_rooms").size(), 4);
+  auto low = Run(discover, request, "approach");
+  auto high = Run(discover, {"--room=0x28", "--approach", "--water-state=34"},
+                  "approach");
+  ASSERT_TRUE(low.contains("water_rooms"));
+  ASSERT_TRUE(high.contains("water_rooms"));
+  EXPECT_TRUE(low.at("unresolved_rooms").empty());
+  EXPECT_EQ(low.at("water_rooms").at(2).at("state"), "full");
+  EXPECT_EQ(high.at("water_rooms").at(2).at("state"), "drained");
+  EXPECT_EQ(low.at("water_rooms").at(3).at("state"), "closed");
+  EXPECT_EQ(high.at("water_rooms").at(3).at("state"), "open");
+  auto from_dam = [](const auto& result) {
+    for (const auto& edge : result.at("toward_target"))
+      if (edge.at("from") == "0x025" && edge.at("to") == "0x028")
+        return true;
+    return false;
+  };
+  EXPECT_FALSE(from_dam(unbound));
+  EXPECT_TRUE(from_dam(low));
+  EXPECT_FALSE(from_dam(high));
+  EXPECT_EQ(rom_.vector(), data);
+  EXPECT_FALSE(discover
+                   .Run({"--room=0x28", "--approach", "--water-state=100"},
+                        &rom_, &output)
+                   .ok());
+  EXPECT_FALSE(
+      discover.Run({"--room=0x28", "--water-state=04"}, &rom_, &output).ok());
+  data[0x310002] = 0x04;
+  ASSERT_TRUE(rom_.LoadFromData(data).ok());
+  EXPECT_FALSE(discover.Run(request, &rom_, &output).ok());
+}
+
 TEST_F(DungeonGraphLinksTest, ApproachesFollowOnlyActiveIncomingLinks) {
   handlers::DungeonDiscoverCommandHandler discover;
   auto find = [&](std::string room) {

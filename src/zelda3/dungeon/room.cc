@@ -46,6 +46,7 @@
 #include "zelda3/dungeon/pit_damage_table.h"
 #include "zelda3/dungeon/room_layer_manager.h"
 #include "zelda3/dungeon/room_object.h"
+#include "zelda3/dungeon/room_state_manifest.h"
 #include "zelda3/dungeon/track_collision_generator.h"
 #include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/sprite/sprite.h"
@@ -433,10 +434,16 @@ PhysicalStreamInfo AnalyzePhysicalStream(const std::vector<int>& room_addresses,
   return info;
 }
 
+struct WaterDispatch {
+  size_t fallback = 0;
+  std::array<size_t, 4> handlers{};
+};
+
 absl::Status GetObjectPointerTablePc(const std::vector<uint8_t>& rom_data,
                                      int* table_pc,
                                      bool allow_compiled_inspection = false,
-                                     int room_id = -1) {
+                                     int room_id = -1,
+                                     WaterDispatch* dispatch = nullptr) {
   if (table_pc == nullptr) {
     return absl::InvalidArgumentError("table_pc pointer is null");
   }
@@ -535,6 +542,8 @@ absl::Status GetObjectPointerTablePc(const std::vector<uint8_t>& rom_data,
       return absl::FailedPreconditionError(
           "Compiled D4 fallback object-table operands disagree");
     }
+    if (dispatch && count == 4)
+      *dispatch = {fallback_pc, branch_targets};
     // Dispatched rooms use runtime water-state-selected streams. The captured
     // ordinary table is not a substitute for selecting that state.
     if (std::find(state_rooms.begin(), state_rooms.begin() + count, room_id) !=
@@ -851,6 +860,106 @@ absl::StatusOr<uint32_t> ResolveRoomObjectTableForInspection(const Rom& rom,
                                           /*allow_compiled_inspection=*/true,
                                           room_id));
   return static_cast<uint32_t>(table_pc);
+}
+
+absl::StatusOr<std::vector<WaterRoomObjects>> InspectD4WaterObjects(
+    const Rom& rom, uint8_t flags) {
+  const auto& data = rom.vector();
+  WaterDispatch dispatch;
+  int table = 0;
+  RETURN_IF_ERROR(GetObjectPointerTablePc(data, &table, true, -1, &dispatch));
+  if (!dispatch.fallback)
+    return absl::FailedPreconditionError(
+        "Water state needs the compiled four-room D4 selector");
+
+  // Match the selector instructions first. Stream addresses and the plug
+  // table are operands in this build, never offsets from a previous one.
+  const auto at = [&](size_t pc, std::initializer_list<uint8_t> bytes) {
+    return pc <= data.size() && bytes.size() <= data.size() - pc &&
+           std::equal(bytes.begin(), bytes.end(), data.begin() + pc);
+  };
+  const auto read24 = [&](size_t pc) -> uint32_t {
+    return data[pc] | (data[pc + 1] << 8) | (data[pc + 2] << 16);
+  };
+  const auto mapped = [&](uint32_t snes) {
+    return (snes & 0x8000) && ((snes >> 16) & 0x7F) < 0x7E &&
+           SnesToPc(snes) < data.size();
+  };
+  const auto [dam, reservoir, spillway, pool] = dispatch.handlers;
+  // BEQ selects low water, BNE selects the open inlet. Each branch skips
+  // one pointer load. The dam clears the inherited current in both paths.
+  const auto gate = [&](size_t pc, uint8_t mask, uint8_t branch) {
+    return at(pc, {0xAF, 0x11, 0xF4, 0x7E, 0x29, mask, branch, 0x0D});
+  };
+  if (!at(dam, {0xE2, 0x20, 0x64, 0xAD}) || !gate(dam + 4, 4, 0xF0) ||
+      !at(dam + 25, {0x64, 0xAD}) || !at(reservoir, {0xE2, 0x20}) ||
+      !gate(reservoir + 2, 4, 0xF0) || !at(spillway, {0xE2, 0x20}) ||
+      !gate(spillway + 2, 0x10, 0xD0) ||
+      !at(spillway + 23,
+          {0xC2, 0x20, 0x4C, static_cast<uint8_t>(dispatch.fallback),
+           static_cast<uint8_t>((dispatch.fallback >> 8) | 0x80)}))
+    return absl::FailedPreconditionError("Unsupported D4 water gate selector");
+  // Two 16-bit immediates write overlapping words at $B8 and $B7.
+  const auto stream = [&](size_t pc) -> absl::StatusOr<uint32_t> {
+    if (!at(pc, {0xC2, 0x20, 0xA9}) || !at(pc + 5, {0x85, 0xB8, 0xA9}) ||
+        !at(pc + 10, {0x85, 0xB7, 0x6B}) || data[pc + 3] != data[pc + 9])
+      return absl::FailedPreconditionError("Invalid D4 object pointer load");
+    return data[pc + 8] | (data[pc + 9] << 8) | (data[pc + 4] << 16);
+  };
+  const bool high = flags & 4;
+  const bool open = flags & 0x10;
+  ASSIGN_OR_RETURN(auto dam_ptr, stream(dam + (high ? 12 : 27)));
+  ASSIGN_OR_RETURN(auto reservoir_ptr, stream(reservoir + (high ? 10 : 23)));
+  uint32_t spill_ptr = read24(table + 3 * 0x37);
+  if (!open) {
+    ASSIGN_OR_RETURN(spill_ptr, stream(spillway + 10));
+  }
+
+  // The Center Pool tail-calls a separate table scan. Verify the single
+  // entry, SRAM test, selected pointer and fallback before trusting it.
+  const size_t select = SnesToPc(read24(pool + 1));
+  if (!at(select, {0xDA, 0x5A, 0xA2, 0, 0, 0xBF}) ||
+      select + 83 > data.size() || !mapped(read24(select + 6)))
+    return absl::FailedPreconditionError("Unsupported D4 Center Pool selector");
+  const uint32_t rows = read24(select + 6);
+  const size_t row = SnesToPc(rows);
+  if (!at(row, {0x36, 0, 0x20, 0x20}) || !at(row + 7, {0xFF, 0xFF}) ||
+      !at(select + 9, {0xC9, 0xFF, 0xFF, 0xF0, 0x36, 0xCF, 0xA0, 0, 0x7E, 0xD0,
+                       0x16, 0xE2, 0x20, 0xBF}) ||
+      read24(select + 23) != rows + 3 ||
+      !at(select + 26, {0x48, 0xAF, 0x11, 0xF4, 0x7E, 0x3F}) ||
+      read24(select + 32) != rows + 2 ||
+      !at(select + 35, {0xC3, 1, 0xF0, 0x0B, 0x68, 0xC2, 0x20, 0x8A, 0x18, 0x69,
+                        7, 0, 0xAA, 0x80, 0xD3, 0x68, 0xC2, 0x20, 0xBF}) ||
+      read24(select + 54) != rows + 4 || !at(select + 57, {0x85, 0xB7, 0xBF}) ||
+      read24(select + 60) != rows + 5 ||
+      !at(select + 63, {0x85, 0xB8, 0x7A, 0xFA, 0x6B, 0x7A, 0xFA}) ||
+      !std::equal(data.begin() + dispatch.fallback,
+                  data.begin() + dispatch.fallback + 13,
+                  data.begin() + select + 70))
+    return absl::FailedPreconditionError("Unsupported D4 Center Pool table");
+  const bool drained = flags & data[row + 2];
+  const uint32_t pool_ptr = read24(drained ? row + 4 : table + 3 * 0x36);
+  std::vector<WaterRoomObjects> rooms;
+  const auto add = [&](int id, const char* state,
+                       uint32_t ptr) -> absl::Status {
+    if (!mapped(ptr))
+      return absl::OutOfRangeError("D4 stream pointer outside ROM");
+    const uint32_t pc = SnesToPc(ptr);
+    const size_t bound =
+        std::min<size_t>(0x8000 - (pc & 0x7FFF), data.size() - pc);
+    ASSIGN_OR_RETURN(auto extent,
+                     InspectDungeonObjectBytes(
+                         std::span<const uint8_t>(data.data() + pc, bound),
+                         RomHasExpandedObjectTable(data)));
+    rooms.push_back({id, state, pc, extent.size});
+    return absl::OkStatus();
+  };
+  RETURN_IF_ERROR(add(0x25, high ? "high" : "low", dam_ptr));
+  RETURN_IF_ERROR(add(0x26, high ? "high" : "low", reservoir_ptr));
+  RETURN_IF_ERROR(add(0x36, drained ? "drained" : "full", pool_ptr));
+  RETURN_IF_ERROR(add(0x37, open ? "open" : "closed", spill_ptr));
+  return rooms;
 }
 
 RoomSize CalculateRoomSize(Rom* rom, int room_id) {

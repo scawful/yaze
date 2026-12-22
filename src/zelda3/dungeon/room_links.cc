@@ -1089,14 +1089,22 @@ const RoomLinkFacts* RoomLinkFactsCache::Get(int room_id) {
   if (!slot.has_value()) {
     Room room = LoadRoomFromRom(rom_, room_id);
     room.LoadSprites();
-    auto collected = CollectRoomLinkFacts(rom_, room, pit_table_.get());
-    if (!collected.ok()) {
-      status_ = collected.status();
+    status_ = UseRoom(room);
+    if (!status_.ok())
       return nullptr;
-    }
-    slot = std::move(*collected);
   }
   return &*slot;
+}
+
+absl::Status RoomLinkFactsCache::UseRoom(const Room& room) {
+  if (!IsDungeonRoomId(room.id(), room_count()) || !rom_ ||
+      room.rom() != rom_ || !rom_->is_loaded())
+    return absl::InvalidArgumentError("Room does not belong to this graph");
+  auto collected = CollectRoomLinkFacts(rom_, room, pit_table_.get());
+  if (!collected.ok())
+    return collected.status();
+  facts_[room.id()] = std::move(*collected);
+  return absl::OkStatus();
 }
 
 RoomLinkFactsLookup RoomLinkFactsCache::AsLookup() {

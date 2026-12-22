@@ -83,7 +83,8 @@ class DungeonDiscoverCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "dungeon-discover --rom <path> "
-           "[--entrance <entrance_id>|--room <room_id> [--approach]] "
+           "[--entrance <entrance_id>|--room <room_id> [--approach "
+           "[--water-state <hex byte from $7EF411>]]] "
            "[--depth <max_depth>] [--project <code folder|.yaze>] "
            "[--format <json|text>]";
   }

@@ -142,6 +142,17 @@ absl::StatusOr<RoomStateManifest> DiscoverRoomStatesFromD4WaterAsm(
     const std::filesystem::path& root,
     const std::filesystem::path& asm_path = {});
 
+// Object streams selected by the compiled game, including the native fallback
+// for the open Spillway and full Center Pool. These are inspection views only.
+struct WaterRoomObjects {
+  int room_id;
+  std::string state;
+  uint32_t pc;
+  uint32_t size;
+};
+absl::StatusOr<std::vector<WaterRoomObjects>> InspectD4WaterObjects(
+    const Rom& rom, uint8_t water_gate_states);
+
 // Identifies a composite ASM data label (incbin slice `:a..b`, multiple
 // incbins, or inline db/dw/dl/dd directives) that references a `.bin` file.
 struct CompositeAsmBinReference {
