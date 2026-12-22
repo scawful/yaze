@@ -119,6 +119,9 @@ struct SurfacePlane;
 
 struct GraphicsEditContext;
 class OosvPanel;
+struct BringInMap;
+struct OverworldMapDocument;
+struct OverworldMapSource;
 struct OverworldItemsSnapshot;
 struct PaletteHistoryLink;
 
@@ -673,6 +676,18 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
     return ApplyOverworldPropertyEdit(edit, /*record_undo=*/true);
   }
   /// @brief Rebuild map properties and palette textures for an area panel
+  /// Makes one area equal `target` as a single Undo step, or changes nothing.
+  absl::Status BringInMap(const OverworldMapDocument& target,
+                          const OverworldMapSource& source);
+  /// Lets the canvas mark what another copy changed on the map under review.
+  using MapReviewProvider = std::function<const struct BringInMap*(int map_id)>;
+  void SetMapReview(MapReviewProvider provider) {
+    map_review_ = std::move(provider);
+    reviewed_map_ = -1;
+  }
+  /// Keeps `map_id` marked for this frame. -1 shows nothing.
+  void ReviewMap(int map_id);
+  void DrawMapReview();
   void RefreshAreaDisplay(int map_id) {
     RefreshMapProperties(map_id);
     (void)RefreshMapPalette(map_id);
@@ -1445,6 +1460,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void PushItemUndoAction(OverworldItemsSnapshot before,
                           std::string description);
   void RefreshNativeAreaEditState();
+  absl::Status ApplyBringInMap(const OverworldMapDocument& now,
+                               const OverworldMapDocument& target,
+                               const OverworldMapSource& source);
   absl::Status ApplyOverworldPropertyEdit(const OverworldPropertyEdit& edit,
                                           bool record_undo = true);
   absl::Status ApplyOverworldPropertyEdits(
@@ -1593,6 +1611,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   std::unique_ptr<CanvasNavigationManager> split_right_nav_;
   std::unique_ptr<TilePaintingManager> tile_painting_;
   LiveProposalInbox live_proposals_;
+  MapReviewProvider map_review_;
+  int reviewed_map_ = -1;
+  int reviewed_frame_ = -1;
   std::unique_ptr<zelda3::OverworldUpgradeSystem> upgrade_system_;
   std::unique_ptr<EntityMutationService> entity_mutation_service_;
   std::unique_ptr<OverworldInteractionCoordinator> interaction_coordinator_;

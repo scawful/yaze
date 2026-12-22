@@ -1824,10 +1824,14 @@ void DungeonWorkbenchContent::DrawCanvasPane(
           ImGui::GetStyle().ItemSpacing.y;
 
       const bool connected_mode = layout_state_.show_connected_canvas_view;
+      DungeonCanvasViewer* review_viewer =
+          get_review_viewer_ && !connected_mode
+              ? get_review_viewer_(*current_room_id_)
+              : nullptr;
       const ImVec2 body_available = ImGui::GetContentRegionAvail();
       const float nearby_height =
           layout_state_.show_nearby_rooms && !connected_mode &&
-                  !split_view_enabled_
+                  !split_view_enabled_ && !review_viewer
               ? ResolveDungeonWorkbenchNearbyHeight(
                     body_available.x - ImGui::GetStyle().WindowPadding.x * 2,
                     body_available.y - status_bar_reserved -
@@ -1864,6 +1868,9 @@ void DungeonWorkbenchContent::DrawCanvasPane(
                   .has_value()) {
             layout_state_.show_connected_canvas_view = false;
           }
+        } else if (review_viewer) {
+          DrawSplitPanes(*primary_viewer, review_viewer, *current_room_id_,
+                         tr("Mine"), review_label_);
         } else if (split_view_enabled_) {
           DrawSplitView(*primary_viewer);
         } else {
@@ -2206,6 +2213,25 @@ void DungeonWorkbenchContent::DrawSplitView(
     return;
   }
 
+  DungeonCanvasViewer* compare_viewer =
+      get_compare_viewer_ ? get_compare_viewer_(compare_room_id_) : nullptr;
+  const auto* active_project = primary_viewer.project();
+  DrawSplitPanes(
+      primary_viewer, compare_viewer, compare_room_id_,
+      absl::StrFormat(ICON_MD_CROP_FREE " Active  [%03X] %s", *current_room_id_,
+                      dungeon_project_labels::GetRoomLabel(active_project,
+                                                           *current_room_id_)),
+      absl::StrFormat(
+          ICON_MD_COMPARE_ARROWS " Compare [%03X] %s", compare_room_id_,
+          dungeon_project_labels::GetRoomLabel(
+              compare_viewer ? compare_viewer->project() : active_project,
+              compare_room_id_)));
+}
+
+void DungeonWorkbenchContent::DrawSplitPanes(
+    DungeonCanvasViewer& primary_viewer, DungeonCanvasViewer* other,
+    int other_room_id, const std::string& active_title,
+    const std::string& other_title) {
   constexpr ImGuiTableFlags kSplitFlags =
       ImGuiTableFlags_Resizable | ImGuiTableFlags_NoPadOuterX |
       ImGuiTableFlags_NoPadInnerX | ImGuiTableFlags_BordersInnerV;
@@ -2219,17 +2245,10 @@ void DungeonWorkbenchContent::DrawSplitView(
   ImGui::TableSetupColumn("Compare", ImGuiTableColumnFlags_WidthStretch);
   ImGui::TableNextRow();
 
-  DungeonCanvasViewer* compare_viewer =
-      get_compare_viewer_ ? get_compare_viewer_(compare_room_id_) : nullptr;
-
   // Active pane (minimum height so canvas never collapses)
   ImGui::TableNextColumn();
   ImGui::AlignTextToFramePadding();
-  const project::YazeProject* active_project = primary_viewer.project();
-  ImGui::TextDisabled(
-      ICON_MD_CROP_FREE " Active  [%03X] %s", *current_room_id_,
-      dungeon_project_labels::GetRoomLabel(active_project, *current_room_id_)
-          .c_str());
+  ImGui::TextDisabled("%s", active_title.c_str());
   ImGui::Separator();
   const bool split_active_open = gui::LayoutHelpers::BeginContentChild(
       "##SplitActive", ImVec2(1.0f, 1.0f), false,
@@ -2242,23 +2261,17 @@ void DungeonWorkbenchContent::DrawSplitView(
   // Compare pane
   ImGui::TableNextColumn();
   ImGui::AlignTextToFramePadding();
-  const project::YazeProject* compare_project =
-      compare_viewer ? compare_viewer->project() : active_project;
-  ImGui::TextDisabled(
-      ICON_MD_COMPARE_ARROWS " Compare [%03X] %s", compare_room_id_,
-      dungeon_project_labels::GetRoomLabel(compare_project, compare_room_id_)
-          .c_str());
+  ImGui::TextDisabled("%s", other_title.c_str());
   ImGui::Separator();
   const bool split_compare_open = gui::LayoutHelpers::BeginContentChild(
       "##SplitCompare", ImVec2(1.0f, 1.0f), false,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   if (split_compare_open) {
-    if (compare_viewer) {
+    if (other) {
       if (layout_state_.sync_split_view) {
-        compare_viewer->canvas().ApplyScaleSnapshot(
-            primary_viewer.canvas().GetConfig());
+        other->canvas().ApplyScaleSnapshot(primary_viewer.canvas().GetConfig());
       }
-      compare_viewer->DrawDungeonCanvas(compare_room_id_);
+      other->DrawDungeonCanvas(other_room_id);
     } else {
       ImGui::TextDisabled(tr("No compare viewer"));
     }

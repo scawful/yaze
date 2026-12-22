@@ -47,6 +47,10 @@ set(
   app/editor/dungeon/dungeon_room_edit.cc
   app/editor/dungeon/dungeon_selection_edit.cc
   app/editor/dungeon/dungeon_connection_edit.cc
+  app/editor/dungeon/dungeon_room_merge.cc
+  app/editor/dungeon/dungeon_bring_in.cc
+  app/editor/core/bring_in_view.cc
+  app/editor/dungeon/dungeon_editor_v2_bring_in.cc
   app/editor/dungeon/dungeon_room_transfer.cc
   app/editor/dungeon/dungeon_room_document_file.cc
   app/editor/dungeon/dungeon_room_transfer_json.cc
@@ -111,6 +115,7 @@ set(
   app/editor/editor_manager_frame.cc
   app/editor/editor_manager_project_build.cc
   app/editor/editor_manager_project_io.cc
+  app/editor/editor_manager_bring_in.cc
   app/editor/editor_manager_private_rom_diff.cc
   app/editor/editor_manager_proposals.cc
   app/editor/editor_manager_project_views.cc
@@ -244,7 +249,11 @@ set(
   app/editor/overworld/overworld_editor.cc
   app/editor/overworld/catalog_drop_editor.cc
   app/editor/overworld/catalog_drop_session.cc
+  app/editor/overworld/overworld_bring_in.cc
+  app/editor/overworld/overworld_editor_bring_in.cc
   app/editor/overworld/overworld_editor_context.cc
+  app/editor/overworld/overworld_map_merge.cc
+  app/editor/overworld/overworld_map_review.cc
   app/editor/overworld/live_proposal_editor.cc
   app/editor/overworld/project_graphics_source.cc
   app/editor/overworld/project_graphics_source_ui.cc

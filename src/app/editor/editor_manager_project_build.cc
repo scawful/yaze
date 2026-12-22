@@ -586,6 +586,8 @@ absl::Status EditorManager::SaveProjectImpl(
   }
   RETURN_IF_ERROR(
       CheckOrPromptProjectSaveLease(allow_dialogs, std::move(retry_action)));
+  if (allow_dialogs)
+    RETURN_IF_ERROR(MoveOntoSavedFile());
   CaptureActiveProjectEditingState();
   if (session_coordinator_) {
     if (auto* session = session_coordinator_->GetActiveRomSession();

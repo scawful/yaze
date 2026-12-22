@@ -2008,14 +2008,19 @@ bool EditorManager::SessionHasPendingUnsavedWork(size_t session_index) const {
 }
 
 bool HasPendingRomModelChanges(const RomSession& session) {
+  const auto* dungeon = static_cast<const DungeonEditorV2*>(
+      session.editors.GetExistingEditor(EditorType::kDungeon));
+  return (dungeon && dungeon->HasPendingDungeonChanges()) ||
+         HasPendingRomModelChangesOutsideDungeon(session);
+}
+
+bool HasPendingRomModelChangesOutsideDungeon(const RomSession& session) {
   const auto* graphics = static_cast<const GraphicsEditor*>(
       session.editors.GetExistingEditor(EditorType::kGraphics));
   const auto* message = static_cast<const MessageEditor*>(
       session.editors.GetExistingEditor(EditorType::kMessage));
   const auto* overworld = static_cast<const OverworldEditor*>(
       session.editors.GetExistingEditor(EditorType::kOverworld));
-  const auto* dungeon = static_cast<const DungeonEditorV2*>(
-      session.editors.GetExistingEditor(EditorType::kDungeon));
   return (graphics && graphics->HasPendingRomGraphicsChanges()) ||
          (message && message->HasPendingMessageChanges()) ||
          session.HasPendingGfxGroupChanges() ||
@@ -2023,7 +2028,6 @@ bool HasPendingRomModelChanges(const RomSession& session) {
          (overworld && (overworld->HasPendingNativeSpriteChanges() ||
                         overworld->HasPendingNativeEndpointChanges() ||
                         overworld->HasPendingNativeItemChanges())) ||
-         (dungeon && dungeon->HasPendingDungeonChanges()) ||
          gfx::PaletteManager::Get().HasUnsavedChanges(&session.game_data);
 }
 

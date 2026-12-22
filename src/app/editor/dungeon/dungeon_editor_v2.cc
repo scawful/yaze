@@ -539,6 +539,7 @@ DungeonEditorV2::~DungeonEditorV2() {
 }
 
 void DungeonEditorV2::PrepareForSessionTeardown() {
+  SetRoomReview({}, {});
   dungeon_render_context_census_shutdown_ = true;
   InvalidateDungeonRenderContextCensus();
   if (workbench_matrix_) {
@@ -704,6 +705,7 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
   if (!rom_ || !rom_->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
+  DropRoomReviewCache();
 
   if (zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
     RETURN_IF_ERROR(zelda3::Oosr2RoomInspection::Open(rom_->vector()).status());
@@ -2288,14 +2290,15 @@ bool DungeonEditorV2::HasUnpublishedMinecartTrackChanges() const {
 }
 
 bool DungeonEditorV2::HasPendingDungeonChanges() const {
+  return HasPendingRoomChanges() || HasPendingChangesOutsideRooms();
+}
+
+bool DungeonEditorV2::HasPendingChangesOutsideRooms() const {
   if (HasUnpublishedMinecartTrackChanges()) {
     return true;
   }
   if (object_tile_editor_panel_ != nullptr &&
       object_tile_editor_panel_->HasUnappliedChanges()) {
-    return true;
-  }
-  if (HasPendingRoomChanges()) {
     return true;
   }
   if (std::any_of(entrances_.begin(), entrances_.end(),
@@ -4493,7 +4496,8 @@ void DungeonEditorV2::ConfigureEditableViewer(DungeonCanvasViewer* viewer) {
 
 void DungeonEditorV2::RefreshViewerRuntimeContext(DungeonCanvasViewer* viewer,
                                                   int room_id,
-                                                  bool rebind_project) {
+                                                  bool rebind_project,
+                                                  DungeonRoomStore* rooms) {
   if (!viewer) {
     return;
   }
@@ -4501,8 +4505,10 @@ void DungeonEditorV2::RefreshViewerRuntimeContext(DungeonCanvasViewer* viewer,
   if (viewer->rom() != rom_) {
     viewer->SetRom(rom_);
   }
-  if (viewer->rooms() != &rooms_) {
-    viewer->SetRooms(&rooms_);
+  if (!rooms)
+    rooms = &rooms_;
+  if (viewer->rooms() != rooms) {
+    viewer->SetRooms(rooms);
   }
   EnsureExpandedEntityCatalog();
   ApplyExpandedEntityCatalogToViewer(viewer, expanded_entity_catalog());
@@ -4511,8 +4517,8 @@ void DungeonEditorV2::RefreshViewerRuntimeContext(DungeonCanvasViewer* viewer,
   // lookups such as Undo's must not rebind a viewer that is showing another
   // room: SetCurrentRoom clears selections and finishes gestures on a change.
   if (IsValidRoomId(room_id) &&
-      (rebind_project || !viewer->object_interaction().IsBoundTo(&rooms_))) {
-    viewer->object_interaction().SetCurrentRoom(&rooms_, room_id);
+      (rebind_project || !viewer->object_interaction().IsBoundTo(rooms))) {
+    viewer->object_interaction().SetCurrentRoom(rooms, room_id);
   }
   if (viewer->game_data() != game_data_) {
     viewer->SetGameData(game_data_);

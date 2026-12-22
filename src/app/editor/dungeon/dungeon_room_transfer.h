@@ -59,6 +59,11 @@ struct DungeonRoomTransferPlan {
   DungeonRoomDocument before;
   DungeonRoomDocument after;
   DungeonRoomTransferOptions options;
+  // Check the replacement beside every other unsaved room, as Save will write
+  // them, instead of on its own.
+  bool with_pending_rooms = false;
+  // Undo label. Empty keeps the clone/import wording.
+  std::string history_label;
   bool changed() const;
 };
 
@@ -66,6 +71,13 @@ DungeonRoomDocument CaptureDungeonRoomDocument(const zelda3::Room& room);
 // Compares authored fields only, ignoring provenance room ID and selection.
 bool SameDungeonRoomDocument(const DungeonRoomDocument& a,
                              const DungeonRoomDocument& b);
+// One authored domain at a time. Objects include their chest rewards, and
+// ignore physical block-table order, which differs between copies of a ROM, and
+// the relative order of separately drawn lists, which is not saved.
+bool SameDungeonRoomObjects(const DungeonRoomDocument& a,
+                            const DungeonRoomDocument& b);
+bool SameDungeonRoomWater(const DungeonRoomDocument& a,
+                          const DungeonRoomDocument& b);
 absl::Status ValidateDungeonRoomDocument(const DungeonRoomDocument& document);
 // Preserve oversized object lists and residual chest records in interchange.
 // Replacement still requires the stricter authoring validation in the planner.

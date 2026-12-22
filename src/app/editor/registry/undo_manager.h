@@ -4,7 +4,9 @@
 #include <cstddef>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "app/editor/registry/undo_action.h"
@@ -41,8 +43,16 @@ class UndoManager {
   /// Redo the top action. Returns error if stack is empty.
   absl::Status Redo();
 
-  bool CanUndo() const { return !undo_stack_.empty(); }
-  bool CanRedo() const { return !redo_stack_.empty(); }
+  /// Everything pushed until EndGroup() becomes one step. The stacks stay
+  /// untouched while a group is open, so Undo and Redo are refused.
+  void BeginGroup();
+  /// Pushes the group as one step. An empty group pushes nothing.
+  void EndGroup(std::string description);
+  /// Undoes what the group did and drops it. Redo history is kept.
+  absl::Status CancelGroup();
+
+  bool CanUndo() const { return !group_ && !undo_stack_.empty(); }
+  bool CanRedo() const { return !group_ && !redo_stack_.empty(); }
 
   /// Description of the action that would be undone (for UI)
   std::string GetUndoDescription() const;
@@ -63,6 +73,7 @@ class UndoManager {
 
   std::deque<std::unique_ptr<UndoAction>> undo_stack_;
   std::deque<std::unique_ptr<UndoAction>> redo_stack_;
+  std::optional<std::vector<std::unique_ptr<UndoAction>>> group_;
   size_t max_stack_size_ = 50;
 };
 

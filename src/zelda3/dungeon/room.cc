@@ -3744,8 +3744,11 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanObjectSave(
       return relocate();
     }
     return absl::ResourceExhaustedError(absl::StrFormat(
-        "Room %d object data too large! Size: %d, Available: %d", room_id_,
-        static_cast<int>(encoded_bytes.size()), available_payload_size));
+        "Not enough ROM space: %d bytes short. Room %d object data too "
+        "large: needs %d, available %d",
+        static_cast<int>(encoded_bytes.size()) - available_payload_size,
+        room_id_, static_cast<int>(encoded_bytes.size()),
+        available_payload_size));
   }
 
   const auto door_status = CheckDungeonObjectWriteDoors(
@@ -4000,8 +4003,9 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanSpriteSave(
       return relocate();
     }
     return absl::ResourceExhaustedError(absl::StrFormat(
-        "Room %d sprite data too large! Size: %d, Available: %d; repacking "
-        "is required",
+        "Not enough ROM space: %d bytes short. Room %d sprite data too "
+        "large: needs %d, available %d; repacking is required",
+        static_cast<int>(encoded_bytes.size()) - available_payload_size,
         room_id_, static_cast<int>(encoded_bytes.size()),
         available_payload_size));
   }
@@ -5872,8 +5876,11 @@ absl::Status SaveAllPotItemsImpl(
     pending.bytes.push_back(0xFF);
     if (static_cast<int>(pending.bytes.size()) > stream_info.capacity()) {
       return absl::ResourceExhaustedError(absl::StrFormat(
-          "Room %d pot item data too large! Size: %d, Available: %d", room_id,
-          static_cast<int>(pending.bytes.size()), stream_info.capacity()));
+          "Not enough ROM space: %d bytes short. Room %d pot item data too "
+          "large: needs %d, available %d",
+          static_cast<int>(pending.bytes.size()) - stream_info.capacity(),
+          room_id, static_cast<int>(pending.bytes.size()),
+          stream_info.capacity()));
     }
     pending_writes.push_back(std::move(pending));
   }

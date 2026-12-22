@@ -1,0 +1,243 @@
+#include "app/editor/overworld/overworld_bring_in.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
+#include "app/editor/overworld/overworld_editor.h"
+#include "rom/rom.h"
+#include "util/macro.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
+#include "zelda3/overworld/overworld.h"
+
+namespace yaze::editor {
+
+// Another version of the project's overworld, readable but never saved.
+class OverworldBringIn::Copy {
+ public:
+  static absl::StatusOr<std::unique_ptr<Copy>> Open(
+      const std::vector<uint8_t>& bytes, const zelda3::Overworld& like) {
+    auto copy = std::make_unique<Copy>();
+    RETURN_IF_ERROR(copy->rom_.LoadFromData(bytes));
+    RETURN_IF_ERROR(
+        copy->overworld_.Load(&copy->rom_, like.layout_inspect_options()));
+    if (copy->overworld_.descriptor_layout().revision !=
+            like.descriptor_layout().revision ||
+        copy->overworld_.materialized_map_count() !=
+            like.materialized_map_count() ||
+        copy->overworld_.holes_merged_with_entrances() !=
+            like.holes_merged_with_entrances()) {
+      return absl::FailedPreconditionError(
+          "That copy stores its overworld in a different format than this "
+          "project");
+    }
+    copy->reader_ = std::make_unique<OverworldMapReader>(copy->overworld_);
+    return copy;
+  }
+
+  zelda3::Overworld& overworld() { return overworld_; }
+  OverworldMapReader& reader() { return *reader_; }
+
+ private:
+  Rom rom_;
+  zelda3::Overworld overworld_{&rom_};
+  std::unique_ptr<OverworldMapReader> reader_;
+};
+
+namespace {
+
+bool SameMap(const OverworldMapDocument& a, const OverworldMapDocument& b) {
+  if (!a.SameArea(b))
+    return false;
+  for (size_t i = 0; i < kOverworldMapPartCount; ++i) {
+    if (!SameOverworldMapPart(static_cast<OverworldMapPart>(i), a, b))
+      return false;
+  }
+  return true;
+}
+
+absl::Status InMap(int map_id, const absl::Status& status) {
+  return absl::Status(status.code(),
+                      absl::StrFormat("$%02X: %s", map_id, status.message()));
+}
+
+}  // namespace
+
+BringInState BringInMap::state() const {
+  return theirs && mine && theirs->SameArea(*mine)
+             ? SummarizeBringIn(parts, choices, {})
+             : BringInState::kUnsupported;
+}
+
+OverworldBringIn::OverworldBringIn() = default;
+OverworldBringIn::~OverworldBringIn() = default;
+
+absl::StatusOr<std::unique_ptr<OverworldBringIn>> OverworldBringIn::Load(
+    const std::vector<uint8_t>* base, const std::vector<uint8_t>& theirs,
+    OverworldEditor& mine) {
+  if (!mine.overworld().is_loaded())
+    return absl::FailedPreconditionError("Open the overworld first");
+  if (zelda3::IsCompiledSplitTableRom(theirs)) {
+    return absl::FailedPreconditionError(
+        "That is a compiled cartridge. Choose the editable ROM it was built "
+        "from.");
+  }
+  auto result = std::unique_ptr<OverworldBringIn>(new OverworldBringIn());
+  ASSIGN_OR_RETURN(result->theirs_, Copy::Open(theirs, mine.overworld()));
+  if (base) {
+    ASSIGN_OR_RETURN(result->base_, Copy::Open(*base, mine.overworld()));
+  }
+
+  OverworldMapReader open(mine.overworld());
+  for (const int id : result->theirs_->reader().Areas()) {
+    BringInMap map;
+    map.map_id = id;
+    auto their_map = result->theirs_->reader().Read(id);
+    if (result->base_) {
+      auto base_map = result->base_->reader().Read(id);
+      // The same unreadable map on both sides is old damage, not a change.
+      if (!their_map.ok() && !base_map.ok())
+        continue;
+      if (their_map.ok() && base_map.ok()) {
+        if (SameMap(*base_map, *their_map))
+          continue;
+        // A resized area has no part to compare against, so it asks.
+        if (base_map->SameArea(*their_map))
+          map.base = *std::move(base_map);
+      }
+    }
+    if (!their_map.ok()) {
+      if (!result->base_)
+        continue;
+      map.reason = absl::StrCat("Their map could not be read: ",
+                                their_map.status().message());
+    } else {
+      map.theirs = *std::move(their_map);
+      result->RefreshMap(open, map);
+      // Without a base, equal maps are simply not changes.
+      if (!result->base_ && map.mine && map.theirs->SameArea(*map.mine) &&
+          std::none_of(map.parts.begin(), map.parts.end(), IsPending))
+        continue;
+    }
+    result->maps_.push_back(std::move(map));
+  }
+  return result;
+}
+
+const BringInMap* OverworldBringIn::Find(int map_id) const {
+  const auto it = std::find_if(
+      maps_.begin(), maps_.end(),
+      [map_id](const BringInMap& map) { return map.map_id == map_id; });
+  return it == maps_.end() ? nullptr : &*it;
+}
+
+BringInMap* OverworldBringIn::FindMutable(int map_id) {
+  return const_cast<BringInMap*>(Find(map_id));
+}
+
+int OverworldBringIn::Count(BringInState state) const {
+  return static_cast<int>(std::count_if(
+      maps_.begin(), maps_.end(),
+      [state](const BringInMap& map) { return map.state() == state; }));
+}
+
+void OverworldBringIn::RefreshMap(OverworldMapReader& mine, BringInMap& map) {
+  if (!map.theirs)
+    return;
+  map.reason.clear();
+  auto document = mine.Read(map.map_id);
+  if (!document.ok()) {
+    map.mine.reset();
+    map.reason = std::string(document.status().message());
+    return;
+  }
+  map.mine = *std::move(document);
+  if (!map.theirs->SameArea(*map.mine)) {
+    map.reason =
+        "The two copies use a different area size here. Change yours to match "
+        "first.";
+    return;
+  }
+  map.parts = CompareOverworldMaps(map.base ? &*map.base : nullptr, *map.theirs,
+                                   *map.mine);
+}
+
+void OverworldBringIn::Refresh(OverworldEditor& mine) {
+  OverworldMapReader reader(mine.overworld());
+  for (auto& map : maps_)
+    RefreshMap(reader, map);
+}
+
+void OverworldBringIn::Choose(int map_id, OverworldMapPart part,
+                              BringInPartChoice choice) {
+  if (auto* map = FindMutable(map_id))
+    map->choices[static_cast<size_t>(part)] = choice;
+}
+
+void OverworldBringIn::ChooseAll(int map_id, BringInPartChoice choice) {
+  if (auto* map = FindMutable(map_id))
+    map->choices.fill(choice);
+}
+
+absl::Status OverworldBringIn::BringIn(OverworldEditor& mine, int map_id) {
+  return BringIn(mine, map_id, {});
+}
+
+absl::Status OverworldBringIn::BringIn(OverworldEditor& mine, int map_id,
+                                       const std::set<int>& together) {
+  auto* map = FindMutable(map_id);
+  if (!map)
+    return absl::NotFoundError("That map has no changes to bring in");
+  {
+    OverworldMapReader reader(mine.overworld());
+    RefreshMap(reader, *map);
+  }
+  if (!map->reason.empty())
+    return absl::FailedPreconditionError(map->reason);
+  ASSIGN_OR_RETURN(const auto merged,
+                   MergeOverworldMap(map->base ? &*map->base : nullptr,
+                                     *map->theirs, *map->mine, map->choices));
+  if (SameMap(merged, *map->mine))
+    return absl::OkStatus();
+  RETURN_IF_ERROR(
+      mine.BringInMap(merged, {.exits = *theirs_->overworld().exits(),
+                               .base = base_ ? &base_->overworld() : nullptr,
+                               .together = together}));
+  OverworldMapReader reader(mine.overworld());
+  RefreshMap(reader, *map);
+  return absl::OkStatus();
+}
+
+BringInAllResult OverworldBringIn::BringInAll(OverworldEditor& mine) {
+  BringInAllResult result;
+  Refresh(mine);
+  result.conflicts = Count(BringInState::kConflict);
+  std::vector<int> waiting;
+  std::set<int> together;
+  for (const auto& map : maps_) {
+    if (map.state() != BringInState::kReady)
+      continue;
+    waiting.push_back(map.map_id);
+    if (map.choices[static_cast<size_t>(OverworldMapPart::kTiles)] !=
+        BringInPartChoice::kMine)
+      together.insert(map.map_id);
+  }
+  // One map can wait for another, for example when an exit moved between them,
+  // so refused maps get another turn while anything still goes in.
+  for (bool progress = true; progress && !waiting.empty();) {
+    result.status = absl::OkStatus();
+    const size_t before = waiting.size();
+    std::erase_if(waiting, [&](int map_id) {
+      const auto status = BringIn(mine, map_id, together);
+      if (!status.ok() && result.status.ok())
+        result.status = InMap(map_id, status);
+      return status.ok();
+    });
+    result.brought_in += static_cast<int>(before - waiting.size());
+    progress = waiting.size() < before;
+  }
+  return result;
+}
+
+}  // namespace yaze::editor

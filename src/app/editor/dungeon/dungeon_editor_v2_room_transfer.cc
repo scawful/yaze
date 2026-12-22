@@ -30,7 +30,10 @@ class RoomTransferAction final : public UndoAction {
   absl::Status Undo() override { return restore_(plan_.before); }
   absl::Status Redo() override { return restore_(plan_.after); }
   std::string Description() const override {
-    return absl::StrFormat("Replace room %03X contents", plan_.target_room_id);
+    return plan_.history_label.empty()
+               ? absl::StrFormat("Replace room %03X contents",
+                                 plan_.target_room_id)
+               : plan_.history_label;
   }
   size_t MemoryUsage() const override {
     size_t bytes = sizeof(plan_);
@@ -194,6 +197,63 @@ absl::StatusOr<std::string> DungeonEditorV2::ExportRoomDocument(int room_id) {
       CaptureDungeonRoomDocument(*rooms_.GetIfLoaded(room_id)));
 }
 
+absl::StatusOr<DungeonRoomDocument> DungeonEditorV2::CaptureRoomDocument(
+    int room_id) {
+  RETURN_IF_ERROR(EnsureRoomTransferLoaded(room_id));
+  return CaptureDungeonRoomDocument(*rooms_.GetIfLoaded(room_id));
+}
+
+absl::Status DungeonEditorV2::BringInRoom(int room_id,
+                                          const DungeonRoomDocument& merged,
+                                          uint16_t domains) {
+  RETURN_IF_ERROR(EnsureRoomTransferLoaded(room_id));
+  // A pending drag or property edit belongs to its own Undo step.
+  FinalizePendingUndoActions();
+  ASSIGN_OR_RETURN(
+      auto plan,
+      PlanDungeonRoomTransfer(*rooms_.GetIfLoaded(room_id), merged,
+                              {.domains = domains, .copy_destinations = true}));
+  if (!plan.changed())
+    return absl::OkStatus();
+  CaptureTransferSelection(plan);
+  RETURN_IF_ERROR(AssignTransferredWaterMask(*rom_, rooms_, plan));
+  plan.with_pending_rooms = true;
+  plan.history_label = absl::StrFormat("Bring in room $%03X", room_id);
+  return ApplyRoomTransfer(plan);
+}
+
+absl::Status DungeonEditorV2::ReapplyRoom(int room_id,
+                                          const DungeonRoomDocument& document,
+                                          uint16_t domains) {
+  RETURN_IF_ERROR(EnsureRoomTransferLoaded(room_id));
+  ASSIGN_OR_RETURN(
+      auto plan,
+      PlanDungeonRoomTransfer(*rooms_.GetIfLoaded(room_id), document,
+                              {.domains = domains, .copy_destinations = true}));
+  if (!plan.changed())
+    return absl::OkStatus();
+  RETURN_IF_ERROR(AssignTransferredWaterMask(*rom_, rooms_, plan));
+  plan.history_label = absl::StrFormat("Your edits to room $%03X", room_id);
+  return PublishRoomTransfer(plan);
+}
+
+void DungeonEditorV2::CaptureTransferSelection(DungeonRoomTransferPlan& plan) {
+  auto capture_selection = [&](DungeonCanvasViewer* viewer) {
+    if (!viewer || viewer->current_room_id() != plan.target_room_id)
+      return;
+    plan.before.contents.selected_objects =
+        viewer->object_interaction().GetSelectedObjectIndices();
+    plan.before.contents.selected_entities = viewer->object_interaction()
+                                                 .entity_coordinator()
+                                                 .SelectedEntitiesForEdit();
+  };
+  room_viewers_.ForEach([&](int, std::unique_ptr<DungeonCanvasViewer>& viewer) {
+    capture_selection(viewer.get());
+  });
+  capture_selection(workbench_compare_viewer_.get());
+  capture_selection(workbench_viewer_.get());
+}
+
 absl::StatusOr<DungeonRoomTransferPlan> DungeonEditorV2::PreviewRoomTransfer(
     int target_room_id, int source_room_id, const std::string& json,
     const DungeonRoomTransferOptions& options) {
@@ -218,20 +278,7 @@ absl::StatusOr<DungeonRoomTransferPlan> DungeonEditorV2::PreviewRoomTransfer(
     plan.clone_source_room_id = source_room_id;
     plan.clone_source_before = std::move(source);
   }
-  auto capture_selection = [&](DungeonCanvasViewer* viewer) {
-    if (!viewer || viewer->current_room_id() != target_room_id)
-      return;
-    plan.before.contents.selected_objects =
-        viewer->object_interaction().GetSelectedObjectIndices();
-    plan.before.contents.selected_entities = viewer->object_interaction()
-                                                 .entity_coordinator()
-                                                 .SelectedEntitiesForEdit();
-  };
-  room_viewers_.ForEach([&](int, std::unique_ptr<DungeonCanvasViewer>& viewer) {
-    capture_selection(viewer.get());
-  });
-  capture_selection(workbench_compare_viewer_.get());
-  capture_selection(workbench_viewer_.get());
+  CaptureTransferSelection(plan);
   RETURN_IF_ERROR(AssignTransferredWaterMask(*rom_, rooms_, plan));
   if (plan.changed())
     RETURN_IF_ERROR(PreflightRoomTransfer(plan));
@@ -352,7 +399,7 @@ absl::Status DungeonEditorV2::PreflightRoomTransfer(
       }
     }
   }
-  if (other) {
+  if (other || plan.with_pending_rooms) {
     // A second swap can overlap the first before File > Save. Account for
     // every pending stream in native save order, including rooms outside
     // this pair, without invoking palette or entrance writers.
@@ -364,18 +411,19 @@ absl::Status DungeonEditorV2::PreflightRoomTransfer(
       RETURN_IF_ERROR(ValidateHackManifestSaveConflicts(
           dependencies_.project->hack_manifest,
           dependencies_.project->rom_metadata.write_policy, stream_ranges,
-          "matrix room swaps", "DungeonEditorV2", nullptr));
+          other ? "matrix room swaps" : "bring in room", "DungeonEditorV2",
+          nullptr));
     }
     // Write each pending room in ascending order, then write shared tables
     // once through the final room-only save. Never commit scratch bytes.
     std::vector<int> pending;
     shadow->rooms_.ForEachLoaded([&](int id, const zelda3::Room& room) {
-      if (id == plan.target_room_id || id == other->target_room_id ||
+      if (id == plan.target_room_id || (other && id == other->target_room_id) ||
           room.object_stream_dirty() || room.object_stream_header_dirty() ||
           room.sprites_dirty() || room.header_dirty())
         pending.push_back(id);
     });
-    if (pending.size() < 2)
+    if (other && pending.size() < 2)
       return absl::FailedPreconditionError("Both rooms must remain loaded.");
     RETURN_IF_ERROR(shadow->ExchangePendingObjectSlots());
     for (size_t i = 0; i + 1 < pending.size(); ++i) {
@@ -478,6 +526,11 @@ absl::Status DungeonEditorV2::ApplyRoomTransfer(
   RETURN_IF_ERROR(validate());
   // Gesture finalization can alter shared-table occupancy in another room.
   RETURN_IF_ERROR(PreflightRoomTransfer(plan));
+  return PublishRoomTransfer(plan);
+}
+
+absl::Status DungeonEditorV2::PublishRoomTransfer(
+    const DungeonRoomTransferPlan& plan) {
   RETURN_IF_ERROR(RestoreRoomTransfer(plan.target_room_id, plan.after));
   auto history = plan;
   history.clone_source_before.reset();

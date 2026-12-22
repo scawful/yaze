@@ -941,7 +941,7 @@ TEST(EditorManagerProjectActionsTest,
 }
 
 TEST_F(EditorControlRomSwapTest,
-       PrivateRomComparisonRequiresPendingDungeonRoomSave) {
+       PrivateRomComparisonOpensOverUnsavedRoomsButWillNotExport) {
   const auto offer = core::OfferPrivateRomToQueue(temp_dir_.path / "proposals",
                                                   rom_path_, candidate_path_);
   ASSERT_TRUE(offer.ok()) << offer.status();
@@ -951,9 +951,31 @@ TEST_F(EditorControlRomSwapTest,
   dungeon->rooms()[0].SetPalette(0x2A);
   ASSERT_TRUE(dungeon->HasPendingDungeonChanges());
   ASSERT_EQ(manager_->GetCurrentRom()->vector(), rom_before_);
-  const auto status = manager_->OpenPrivateRomDiffForReview(*offer);
-  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
-  EXPECT_NE(status.message().find("Save"), std::string_view::npos);
+  // Looking is always allowed. A byte export would leave out the unsaved room,
+  // so that alone still asks for a save.
+  ASSERT_OK(manager_->OpenPrivateRomDiffForReview(*offer));
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280, 900);
+  io.DeltaTime = 1.0f / 60.0f;
+  const auto draw = [&]() {
+    ImGui::NewFrame();
+    manager_->DrawPrivateRomDiffForReview();
+    ImGui::Render();
+  };
+  draw();
+  auto* view = ImGui::FindWindowByName("###PrivateRomComparison");
+  ASSERT_NE(view, nullptr);
+  ImGui::ActivateItemByID(view->GetID("Select applicable"));
+  draw();
+  const auto copy = temp_dir_.path / "without_room.sfc";
+  {
+    util::ScopedSaveFileDialogResultForTesting dialog(copy.string());
+    ImGui::ActivateItemByID(view->GetID("Save merged copy…"));
+    draw();
+    EXPECT_FALSE(dialog.consumed());
+  }
+  EXPECT_FALSE(std::filesystem::exists(copy));
+  EXPECT_TRUE(dungeon->HasPendingDungeonChanges());
   EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_before_);
   manager_->Quit();
   EXPECT_TRUE(manager_->HasPendingUnsavedSessionAction());

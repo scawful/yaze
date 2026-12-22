@@ -97,6 +97,11 @@ enum class DungeonRoomNavigationDirection {
   kRight,
 };
 
+struct DungeonRoomReview;
+// Another version of a room, or null when there is none to show.
+using DungeonRoomReviewProvider =
+    std::function<const DungeonRoomDocument*(int room_id)>;
+
 /**
  * @brief DungeonEditorV2 - Simplified dungeon editor using component delegation
  *
@@ -229,6 +234,25 @@ class DungeonEditorV2 : public Editor {
   absl::StatusOr<std::function<absl::Status()>> PrepareRoomExchange(
       int first, int second, std::string* summary);
   absl::Status ApplyRoomTransfer(const DungeonRoomTransferPlan& plan);
+  // Authored content of one room, loading it when needed. Reads only.
+  absl::StatusOr<DungeonRoomDocument> CaptureRoomDocument(int room_id);
+  // Replaces the selected domains of one room with content merged from another
+  // copy of the project, as one Undo step. The room must still fit beside every
+  // other unsaved room; otherwise nothing changes. An identical room succeeds
+  // without adding history.
+  absl::Status BringInRoom(int room_id, const DungeonRoomDocument& merged,
+                           uint16_t domains);
+  // Puts an unsaved room back after the ROM under it was replaced, as one Undo
+  // step. The caller has already checked that it fits, or is restoring a state
+  // that must not be lost.
+  absl::Status ReapplyRoom(int room_id, const DungeonRoomDocument& document,
+                           uint16_t domains);
+  // Replacing the ROM clears history. A caller that backs the replacement out
+  // carries the steps across it with these two.
+  UndoManager TakeUndoHistory();
+  void RestoreUndoHistory(UndoManager history);
+  // Unsaved dungeon work that no room document holds.
+  bool HasPendingChangesOutsideRooms() const;
   absl::Status EditRoomMetadata(int room_id, const RoomMetadataEdit& edit);
   // Shared roomset assignment (background slots 3-6); zero inherits main.
   absl::Status EditRoomGraphicsSheet(int room_id, int slot, int sheet_id);
@@ -343,6 +367,15 @@ class DungeonEditorV2 : public Editor {
   // Reloads same-address ROM state in place so rooms, viewers, and workspace
   // panel bindings retain stable addresses.
   absl::Status RefreshRomBackedState();
+
+  // Gives a scratch editor over another ROM the overlays `like` reads with, so
+  // CaptureRoomDocument compares the same content. For reading only.
+  void PrepareForReading(const DungeonEditorV2& like);
+  // While set, the Workbench shows the provided version beside the open room,
+  // read-only and drawn with this project's graphics. An empty provider ends
+  // it. Provided documents must stay put until then.
+  void SetRoomReview(DungeonRoomReviewProvider provider, std::string label);
+  DungeonCanvasViewer* GetRoomReviewViewer(int room_id);
   Rom* rom() const { return rom_; }
   // Expanded ($F7 object / $80..$FE door) catalog cached for the loaded ROM,
   // or null before Load() or when the ROM carries no OOSO/OOSD tables.
@@ -556,6 +589,7 @@ class DungeonEditorV2 : public Editor {
   // Texture processing (critical for rendering)
   void ProcessDeferredTextures();
   void ReloadWaterFillZones();
+  void DropRoomReviewCache();
   // Expanded catalog lifecycle. Reload decodes OOSO/OOSD (plus the project's
   // hack manifest JSON overlay when one is loaded) and rebinds every consumer;
   // Ensure loads once per ROM; Detach nulls every consumer pointer first and
@@ -693,8 +727,10 @@ class DungeonEditorV2 : public Editor {
   // Helper to get or create the workbench viewers for the active/compare room
   DungeonCanvasViewer* GetWorkbenchViewer();
   DungeonCanvasViewer* GetWorkbenchCompareViewer(int room_id);
+  // `rooms` is what the viewer shows; null means the open rooms.
   void RefreshViewerRuntimeContext(DungeonCanvasViewer* viewer, int room_id,
-                                   bool rebind_project = false);
+                                   bool rebind_project = false,
+                                   DungeonRoomStore* rooms = nullptr);
   void ConfigureEditableViewer(DungeonCanvasViewer* viewer);
   bool ConsumeRoomCanvasDeleteShortcut(DungeonCanvasViewer& viewer);
   void ExpireStaleRoomCanvasDeleteShortcut();
@@ -805,6 +841,8 @@ class DungeonEditorV2 : public Editor {
       kMaxCachedViewers};
   std::unique_ptr<DungeonCanvasViewer> workbench_viewer_;
   std::unique_ptr<DungeonCanvasViewer> workbench_compare_viewer_;
+  // Shared only so the type can stay in dungeon_editor_v2_bring_in.cc.
+  std::shared_ptr<DungeonRoomReview> room_review_;
 
   gui::PaletteEditorWidget palette_editor_;
   // Panel pointers. WorkspaceWindowManager owns these when available; fallback
@@ -1018,6 +1056,8 @@ class DungeonEditorV2 : public Editor {
   absl::Status PreflightRoomTransfer(
       const DungeonRoomTransferPlan& plan,
       const DungeonRoomTransferPlan* other = nullptr);
+  void CaptureTransferSelection(DungeonRoomTransferPlan& plan);
+  absl::Status PublishRoomTransfer(const DungeonRoomTransferPlan& plan);
   absl::Status RestoreRoomTransfer(int room_id,
                                    const DungeonRoomDocument& document);
   void RefreshSelectionEditViews(int room_id,
