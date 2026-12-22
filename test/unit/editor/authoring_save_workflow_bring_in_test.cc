@@ -130,6 +130,7 @@ class BringInWorkflowTest : public AuthoringSaveWorkflowTest {
     auto& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(1280, 900);
     io.DeltaTime = 1.0f;  // Past the view's refresh interval.
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     if (press)
       ImGui::ActivateItemByID(press);
     for (int frame = 0; frame < 2; ++frame) {
@@ -364,10 +365,9 @@ TEST_F(BringInWorkflowTest, OtherUnsavedWorkStillStopsTheSave) {
   ASSERT_NO_FATAL_FAILURE(OthersSave(
       others_, [](DungeonEditorV2&, zelda3::Room& room) { MoveObject(room); }));
   ASSERT_OK(manager_->OpenSavedFileChanges());
-  // A buffered byte edit belongs to no room.
+  // Buffered work that belongs to no room.
   auto* rom = manager_->GetCurrentRom();
-  constexpr int kTitlePc = 0x7FC0;
-  ASSERT_OK(rom->WriteByte(kTitlePc, rom->vector()[kTitlePc] ^ 1));
+  rom->set_dirty(true);
   const auto mine = Room(mine_);
   const auto bytes = rom->vector();
   EXPECT_FALSE(manager_->SaveRom().ok());

@@ -753,6 +753,14 @@ absl::Status EditorManager::ReloadProjectRomImpl(RomReloadMode mode) {
     if (!record.empty() && record != candidate.rom_metadata.expected_hash) {
       adopted_rom_hash = record;
       candidate.rom_metadata.expected_hash = record;
+      // The hash on record kept the new file from being admitted above. Try
+      // again with the one this reload is about to record.
+      if (!replacement_rom.experimental_page_tile16() &&
+          active_project_context_session_id_ == session->session_id() &&
+          session->project_context.has_value()) {
+        RomLifecycleManager::AdmitProjectPageTile16(candidate,
+                                                    &replacement_rom);
+      }
     }
     if (!hashes.sha1.empty()) {
       adopted_rom_sha1 = hashes.sha1;

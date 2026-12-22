@@ -670,6 +670,7 @@ class AuthoringSaveWorkflowTest : public ::testing::Test {
     ASSERT_OK(copy.Open(fixture.project.string()));
     copy.experimental_page_tile16 = true;
     copy.rom_metadata.expected_hash = fixture.source_hash;
+    copy.rom_metadata.adopt_hash_on_open = true;
     ASSERT_OK(copy.Save());
   }
 

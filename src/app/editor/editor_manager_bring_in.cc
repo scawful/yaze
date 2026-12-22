@@ -151,6 +151,12 @@ absl::Status EditorManager::MoveOntoSavedFile(
   if (!status.ok()) {
     // The session still holds the open ROM; only its rooms were rebuilt.
     before->rom = Rom();
+  } else if (before->rom.experimental_page_tile16() &&
+             !session_coordinator_->GetActiveRomSession()
+                  ->rom.experimental_page_tile16()) {
+    status = absl::FailedPreconditionError(
+        "the project file names a different ROM than the one now on disk. "
+        "Update the ROM hash in Project settings, then save again");
   } else {
     for (const auto& room : *keep) {
       status.Update(

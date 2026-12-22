@@ -340,7 +340,7 @@ TEST_F(BringInMapsTest, ARefusedMapKeepsItsOldTiles) {
     }
     auto exit = moved;
     exit.record.map_id_ = static_cast<uint16_t>(second);
-    together[second].exits.push_back(exit);
+    together[second].exits = {exit};
     for (const auto& [id, target] : together) {
       ASSERT_OK(
           editor_->BringInMap(target, {.exits = *editor_->overworld().exits(),
