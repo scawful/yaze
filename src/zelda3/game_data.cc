@@ -651,8 +651,9 @@ bool IsUsableSpriteSheet(const GameData& data, int sheet,
                                               [](uint8_t v) { return v < 8; });
 }
 
-absl::Status WriteNativeSpritesetChanges(Rom& rom, GameData& data,
-                                         const SpriteBuildAssignments& source) {
+absl::Status WriteNativeSpritesetChanges(
+    Rom& rom, GameData& data, const SpriteBuildAssignments& source,
+    std::optional<UnusedSpritesetWorld> unused_row) {
   const auto lyra_layout = rom.InspectLyraLayout();
   if (!rom::IsNativeSpecialOverworldLayout(lyra_layout)) {
     return absl::FailedPreconditionError(
@@ -682,6 +683,17 @@ absl::Status WriteNativeSpritesetChanges(Rom& rom, GameData& data,
   }
   for (const auto& [room, info] : CollectRoomGfx(rom, source.direct_c9_row))
     users[info.SpriteRow()].insert(data.RoomWindowWorld(room));
+  if (unused_row) {
+    if (unused_row->row < 0 || unused_row->row >= kSpriteBlocksetTableCount ||
+        unused_row->world > GfxSheetWindowWorld::kMinish)
+      return absl::InvalidArgumentError(
+          "Invalid unused spriteset row or world");
+    auto& actual = users[unused_row->row];
+    if (!actual.empty())
+      return absl::FailedPreconditionError(
+          "A room or map already uses this spriteset row");
+    actual.insert(unused_row->world);
+  }
   std::vector<rom::PlannedWrite> writes;
   for (int row = 0; row < kSpriteBlocksetTableCount; ++row) {
     const auto& values = data.spriteset_ids[row];

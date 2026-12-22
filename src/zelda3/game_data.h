@@ -444,10 +444,17 @@ absl::StatusOr<GfxGroupDiff> DiffGfxGroups(const Rom& rom,
 absl::Status SaveGfxGroups(Rom& rom, const GameData& data);
 
 struct SpriteBuildAssignments;
+// An unreferenced row has no map or room to identify the intended graphics
+// window. A staging command can supply one for that row only.
+struct UnusedSpritesetWorld {
+  int row;
+  GfxSheetWindowWorld world;
+};
 // Within an enclosing ROM transaction, admit only known sprite-table edits.
 // The regular group saver still checks every other table afterwards.
-absl::Status WriteNativeSpritesetChanges(Rom& rom, GameData& data,
-                                         const SpriteBuildAssignments& source);
+absl::Status WriteNativeSpritesetChanges(
+    Rom& rom, GameData& data, const SpriteBuildAssignments& source,
+    std::optional<UnusedSpritesetWorld> unused_row = std::nullopt);
 bool IsUsableSpriteSheet(const GameData& data, int sheet,
                          GfxSheetWindowWorld world);
 

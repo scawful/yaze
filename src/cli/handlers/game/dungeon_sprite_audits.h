@@ -306,7 +306,7 @@ class SpritesetSlotCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "gfx-spriteset-slot --row <hex> --slot <0..3> --expect-raw <hex> "
            "--sheet <global hex> --project-context <project.yaze> "
-           "[--write --out <new temporary .sfc>]";
+           "[--world <0..4>] [--write --out <new temporary .sfc>]";
   }
   Descriptor Describe() const override;
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {

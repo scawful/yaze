@@ -3,6 +3,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -943,6 +945,53 @@ TEST(DungeonSpriteAuditsTest, InvalidUploadSlotsAreNeverAnExemption) {
         slots + "}}]}]}");
     EXPECT_FALSE(catalog.ok()) << slots;
   }
+}
+
+TEST(DungeonSpriteAuditsTest, SpriteSlotRequiresAnUnusedRowForExplicitWorld) {
+  const char* file = std::getenv("YAZE_TEST_UNUSED_SPRITE_PROJECT");
+  if (!file || !*file)
+    GTEST_SKIP() << "Set YAZE_TEST_UNUSED_SPRITE_PROJECT to a disposable "
+                    "Oracle project with row $37 free";
+  project::YazeProject project;
+  ASSERT_TRUE(project.Open(file).ok());
+  Rom rom;
+  ASSERT_TRUE(
+      rom.LoadFromFile(project.GetAbsolutePath(project.rom_filename)).ok());
+  rom.EnableExperimentalPageTile16();
+  const auto before = rom.vector();
+  auto inspect = [&](std::string row, std::string expected, std::string world,
+                     std::string& report) {
+    SpritesetSlotCommandHandler handler;
+    std::vector<std::string> args = {"--format=json",
+                                     "--project-context",
+                                     file,
+                                     "--row",
+                                     row,
+                                     "--slot",
+                                     "0",
+                                     "--expect-raw",
+                                     expected,
+                                     "--sheet",
+                                     "0xB0"};
+    if (!world.empty())
+      args.push_back("--world=" + world);
+    report.clear();
+    return handler.Run(args, &rom, &report);
+  };
+  std::string report;
+  EXPECT_FALSE(inspect("0x37", "0x00", "", report).ok());
+  EXPECT_FALSE(inspect("0x37", "0x00", "9", report).ok());
+  EXPECT_FALSE(inspect("0x37", "0x01", "0", report).ok());
+  // $40 has two room consumers, even though neither appears in the audit roster.
+  EXPECT_FALSE(inspect("0x40", "0x47", "0", report).ok());
+  const auto ready = inspect("0x37", "0x00", "0", report);
+  ASSERT_TRUE(ready.ok()) << ready;
+  const auto parsed = nlohmann::json::parse(report);
+  EXPECT_EQ(parsed.at("unused_row_world"), 0);
+  EXPECT_TRUE(parsed.at("shared_users").empty());
+  EXPECT_EQ(parsed.at("changed_bytes"), 1);
+  EXPECT_EQ(parsed.at("dry_run"), true);
+  EXPECT_TRUE(before == rom.vector());
 }
 
 }  // namespace

@@ -1228,6 +1228,10 @@ resources::CommandHandler::Descriptor SpritesetSlotCommandHandler::Describe()
                {"--slot", "Slot 0 through 3.", ""},
                {"--expect-raw", "Current encoded table byte (hex).", ""},
                {"--sheet", "Global sheet ID, e.g. 0xFD for raw 0x8A.", ""},
+               {"--world",
+                "Only for rows with no users. Light 0, Dark 1, Special 2, "
+                "Dungeon 3, Minish 4.",
+                ""},
                {"--project-context", "Matching authoring project.", ""},
                {"--write", "Publish a new temporary copy only.", ""},
                {"--out", "New .sfc below the system temporary directory.", ""}};
@@ -1256,6 +1260,15 @@ absl::Status SpritesetSlotCommandHandler::Execute(
     return absl::InvalidArgumentError(
         "Specify row, slot, expected byte and a 3bpp sprite sheet above $73");
   const int row = *row_arg, slot = *slot_arg, sheet = *sheet_arg;
+  std::optional<zelda3::UnusedSpritesetWorld> unused_row;
+  const auto world_args = parser.GetStrings("world");
+  if (parser.HasFlag("world") || !world_args.empty()) {
+    if (world_args.size() != 1)
+      return absl::InvalidArgumentError("Specify one world for an unused row");
+    ASSIGN_OR_RETURN(auto world,
+                     zelda3::ParseGfxSheetWindowWorld(world_args.front()));
+    unused_row = zelda3::UnusedSpritesetWorld{row, world};
+  }
   const int encoded = sheet - zelda3::kSpriteBlocksetGlobalSheetBase;
   const auto out = parser.GetString("out");
   if (parser.HasFlag("write") != out.has_value())
@@ -1333,9 +1346,17 @@ absl::Status SpritesetSlotCommandHandler::Execute(
     }
   }
   formatter.EndArray();
+  if (unused_row) {
+    if (!worlds.empty())
+      return absl::FailedPreconditionError(
+          "A room or map uses this row. Omit --world to check all its users");
+    worlds.insert(unused_row->world);
+    formatter.AddField("unused_row_world", static_cast<int>(unused_row->world));
+  }
   if (worlds.empty())
     return absl::FailedPreconditionError(
-        "No known users to resolve sheet world");
+        "No known users to resolve sheet world. Specify --world for an unused "
+        "row");
   for (World world : worlds) {
     if (!zelda3::IsUsableSpriteSheet(*data, sheet, world))
       return absl::FailedPreconditionError(
@@ -1353,8 +1374,8 @@ absl::Status SpritesetSlotCommandHandler::Execute(
       diff.main_blocksets || diff.room_blocksets || diff.palettesets)
     return absl::FailedPreconditionError("Unrelated group changes detected");
   if (rom::IsNativeSpecialOverworldLayout(layout.lyra_layout)) {
-    RETURN_IF_ERROR(
-        zelda3::WriteNativeSpritesetChanges(staged, *data, assignments));
+    RETURN_IF_ERROR(zelda3::WriteNativeSpritesetChanges(
+        staged, *data, assignments, unused_row));
   } else {
     RETURN_IF_ERROR(zelda3::SaveGfxGroups(staged, *data));
   }
