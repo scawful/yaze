@@ -3150,5 +3150,122 @@ TEST(DungeonEditCommandsTest, MoveTorchDryRunWriteAndNotFound) {
   }
 }
 
+class DungeonPlaceTorchTest : public ::testing::Test {
+ protected:
+  // The table holds one torch in room 0x24, then nothing for room 0xCB.
+  void Load(std::vector<uint8_t> table = {0x24, 0x00, 0x66, 0x17, 0xFF, 0xFF}) {
+    std::vector<uint8_t> bytes(0x200000, 0x00);
+    bytes[zelda3::kTorchesLengthPointer] = table.size() & 0xFF;
+    bytes[zelda3::kTorchesLengthPointer + 1] = table.size() >> 8;
+    std::copy(table.begin(), table.end(), bytes.begin() + zelda3::kTorchData);
+    ASSERT_TRUE(rom_.LoadFromData(bytes).ok());
+    rom_.set_filename(cleanup_.rom_path.string());
+    rom_.set_dirty(false);
+    WriteRomFile(rom_, cleanup_.rom_path);
+  }
+
+  absl::Status Place(int x, int y, std::vector<std::string> extra = {}) {
+    std::vector<std::string> args = {
+        "--room=0xCB", absl::StrFormat("--x=%d", x),
+        absl::StrFormat("--y=%d", y), "--format=json"};
+    args.insert(args.end(), extra.begin(), extra.end());
+    output_.clear();
+    return handler_.Run(args, &rom_, &output_);
+  }
+
+  std::vector<uint8_t> Table() const {
+    const int length = rom_.data()[zelda3::kTorchesLengthPointer] |
+                       rom_.data()[zelda3::kTorchesLengthPointer + 1] << 8;
+    const auto begin = rom_.vector().begin() + zelda3::kTorchData;
+    return {begin, begin + length};
+  }
+
+  Rom rom_;
+  ScopedRomArtifactsCleanup cleanup_{MakeUniqueTempRomPath()};
+  handlers::DungeonPlaceTorchCommandHandler handler_;
+  std::string output_;
+};
+
+TEST_F(DungeonPlaceTorchTest, DryRunLeavesMemoryAndDiskUntouched) {
+  Load();
+  const auto baseline = CaptureRomFailClosedBaseline(rom_, cleanup_.rom_path);
+  ASSERT_TRUE(Place(44, 8).ok()) << output_;
+  const auto json = nlohmann::json::parse(output_).at("Place Torch");
+  EXPECT_EQ(json.at("mode"), "dry-run");
+  EXPECT_EQ(json.at("room_torch_count"), 1);
+  EXPECT_FALSE(json.at("write_ranges").empty());
+  EXPECT_EQ(rom_.vector(), baseline.bytes);
+  EXPECT_EQ(ReadFile(cleanup_.rom_path), baseline.disk_bytes);
+}
+
+TEST_F(DungeonPlaceTorchTest, WritesNewRoomSegmentAndKeepsOtherRooms) {
+  Load();
+  auto expected = rom_.vector();
+  for (const auto& [x, y] :
+       std::vector<std::pair<int, int>>{{44, 8}, {50, 8}, {38, 22}, {56, 22}}) {
+    ASSERT_TRUE(Place(x, y, {"--write"}).ok()) << output_;
+    const auto json = nlohmann::json::parse(output_).at("Place Torch");
+    EXPECT_EQ(json.at("write_status"), "success");
+    EXPECT_EQ(json.at("verified_reload"), true);
+  }
+  const std::vector<uint8_t> table = {0x24, 0x00, 0x66, 0x17, 0xFF, 0xFF,
+                                      0xCB, 0x00, 0x58, 0x04, 0x64, 0x04,
+                                      0x4C, 0x0B, 0x70, 0x0B, 0xFF, 0xFF};
+  EXPECT_EQ(Table(), table);
+  std::copy(table.begin(), table.end(), expected.begin() + zelda3::kTorchData);
+  expected[zelda3::kTorchesLengthPointer] = table.size();
+  EXPECT_EQ(rom_.vector(), expected);
+  EXPECT_EQ(ReadFile(cleanup_.rom_path), expected);
+}
+
+TEST_F(DungeonPlaceTorchTest, LitLowerLayerTorchSetsItsBits) {
+  Load({});
+  ASSERT_TRUE(Place(44, 8, {"--layer=1", "--lit", "--write"}).ok()) << output_;
+  EXPECT_EQ(Table(),
+            (std::vector<uint8_t>{0xCB, 0x00, 0x58, 0xA4, 0xFF, 0xFF}));
+}
+
+TEST_F(DungeonPlaceTorchTest, RefusesDuplicateBadArgsAndFullTables) {
+  Load({0xCB, 0x00, 0x58, 0x04, 0xFF, 0xFF});
+  auto baseline = CaptureRomFailClosedBaseline(rom_, cleanup_.rom_path);
+  EXPECT_TRUE(absl::IsAlreadyExists(Place(44, 8, {"--write"})));
+  EXPECT_TRUE(absl::IsInvalidArgument(Place(63, 8, {"--write"})));
+  EXPECT_TRUE(absl::IsInvalidArgument(Place(44, -1, {"--write"})));
+  EXPECT_TRUE(absl::IsInvalidArgument(Place(4, 8, {"--layer=2", "--write"})));
+  EXPECT_EQ(rom_.vector(), baseline.bytes);
+  EXPECT_EQ(ReadFile(cleanup_.rom_path), baseline.disk_bytes);
+
+  // 0x120 bytes used by other rooms: no space for another segment.
+  std::vector<uint8_t> full;
+  for (int room = 0; room < 0x30; ++room) {
+    full.insert(full.end(),
+                {static_cast<uint8_t>(room), 0x00, 0x58, 0x04, 0xFF, 0xFF});
+  }
+  ASSERT_EQ(full.size(), 0x120u);
+  Load(full);
+  baseline = CaptureRomFailClosedBaseline(rom_, cleanup_.rom_path);
+  const auto status = Place(44, 8, {"--write"});
+  EXPECT_TRUE(absl::IsResourceExhausted(status)) << status;
+  EXPECT_EQ(rom_.vector(), baseline.bytes);
+  EXPECT_EQ(ReadFile(cleanup_.rom_path), baseline.disk_bytes);
+}
+
+TEST_F(DungeonPlaceTorchTest, RefusesTorchPastTheSixteenObjectSlots) {
+  std::vector<uint8_t> table = {0xCB, 0x00};
+  for (int i = 0; i < 15; ++i) {
+    const uint16_t word = (4 * 64 + 2 + 2 * i) << 1;
+    table.push_back(word & 0xFF);
+    table.push_back(word >> 8);
+  }
+  table.insert(table.end(), {0xFF, 0xFF});
+  Load(table);
+  ASSERT_TRUE(Place(44, 8, {"--write"}).ok()) << output_;
+  const auto baseline = CaptureRomFailClosedBaseline(rom_, cleanup_.rom_path);
+  const auto status = Place(50, 8, {"--write"});
+  EXPECT_TRUE(absl::IsResourceExhausted(status)) << status;
+  EXPECT_THAT(std::string(status.message()), HasSubstr("17 of 16"));
+  EXPECT_EQ(rom_.vector(), baseline.bytes);
+}
+
 }  // namespace
 }  // namespace yaze::cli

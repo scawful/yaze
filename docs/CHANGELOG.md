@@ -13,6 +13,8 @@ Stabilization release line after v0.9.0. See `docs/public/release-notes.md`
   calculations.
 - Content-bound compiled build receipts that reject superseded cartridges and
   cap recorded ROM sizes, plus safer room-state and proposal draft checks.
+- `dungeon-place-torch` adds a lightable torch to a room and refuses one past
+  the 16 slots torches share with pots, pegs, rocks and blocks.
 - Expanded `z3ed` dungeon and overworld authoring support (`dungeon-move-torch`,
   named dungeon objects in `list-objects`/`describe-room`/`room-diff`,
   staircase property aliases, and multi-world graphics source imports).

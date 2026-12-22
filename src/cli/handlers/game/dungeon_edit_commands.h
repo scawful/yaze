@@ -864,6 +864,43 @@ class DungeonMoveTorchCommandHandler : public resources::CommandHandler {
                        resources::OutputFormatter& formatter) override;
 };
 
+/**
+ * @brief Add a lightable torch to a room in the dungeon torch table
+ * (kTorchData / SaveAllTorches). Appends a table segment when the room has
+ * none; other rooms' segments keep their bytes.
+ */
+class DungeonPlaceTorchCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "dungeon-place-torch"; }
+  std::string GetDescription() const {
+    return "Add a lightable torch to a dungeon room's torch table (dry-run by "
+           "default; --write persists with backup and readback)";
+  }
+  std::string GetUsage() const override {
+    return "dungeon-place-torch --room <room_id> --x <0..62> --y <0..62> "
+           "[--layer <0|1>] [--lit] [--write] [--format <json|text>]";
+  }
+  Descriptor Describe() const override {
+    auto descriptor = resources::CommandHandler::Describe();
+    descriptor.summary = GetDescription();
+    descriptor.entries = {
+        {"room", "Dungeon room ID in hex (e.g. 0xCB)", ""},
+        {"x", "Torch X tile coordinate (0..62)", ""},
+        {"y", "Torch Y tile coordinate (0..62)", ""},
+        {"layer", "Draw layer (0 = BG1/upper, 1 = BG2/lower); default 0", ""},
+        {"lit", "Start the torch lit; default is unlit", ""},
+        {"write",
+         "Persist once with backup and verified disk reload; default is "
+         "dry-run",
+         ""}};
+    return descriptor;
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze

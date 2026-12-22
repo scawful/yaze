@@ -9,6 +9,7 @@
 #include "absl/strings/match.h"
 #include "cli/handlers/game/dungeon_room_states_commands.h"
 #include "zelda3/dungeon/dungeon_torch_codec.h"
+#include "zelda3/dungeon/room_collision.h"
 #include "zelda3/dungeon/room_state_manifest.h"
 
 namespace yaze {
@@ -2009,6 +2010,157 @@ absl::Status DungeonMoveTorchCommandHandler::Execute(
       formatter.EndObject();
       return absl::InternalError(
           "Disk readback failed to verify moved torch coordinates");
+    }
+  }
+
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
+// ============================================================================
+// dungeon-place-torch
+// ============================================================================
+
+absl::Status DungeonPlaceTorchCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  RETURN_IF_ERROR(parser.RequireArgs({"room", "x", "y"}));
+  for (const char* name : {"x", "y"}) {
+    ASSIGN_OR_RETURN(const int coord, GetRequiredInt(parser, name));
+    if (coord < 0 || coord > 62) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("--%s must be in range 0..62 (got %d)", name, coord));
+    }
+  }
+  if (parser.GetString("layer").has_value()) {
+    ASSIGN_OR_RETURN(const int layer, GetRequiredInt(parser, "layer"));
+    if (layer != 0 && layer != 1) {
+      return absl::InvalidArgumentError("--layer must be 0 or 1");
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status DungeonPlaceTorchCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  // $0520/$0540 hold 16 words. Pots, pegs, rocks and blocks fill them first,
+  // then torches; RoomTag_TorchPuzzleDoor ($01:C629) reads only those 16.
+  constexpr int kRoomObjectSlots = 16;
+
+  ASSIGN_OR_RETURN(const std::string room_str,
+                   GetRequiredString(parser, "room"));
+  int room_id = 0;
+  if (!ParseHexString(room_str, &room_id)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid room ID: %s", room_str));
+  }
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
+  ASSIGN_OR_RETURN(const int x, GetRequiredInt(parser, "x"));
+  ASSIGN_OR_RETURN(const int y, GetRequiredInt(parser, "y"));
+  int layer = 0;
+  if (parser.GetString("layer").has_value()) {
+    ASSIGN_OR_RETURN(layer, GetRequiredInt(parser, "layer"));
+  }
+  const bool lit = parser.HasFlag("lit");
+  const bool do_write = parser.HasFlag("write");
+
+  RETURN_IF_ERROR(zelda3::ValidateDungeonTorchTable(*rom, room_id));
+
+  zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
+  room.LoadTorches();
+
+  const auto is_torch = [](const zelda3::RoomObject& obj) {
+    return (obj.options() & zelda3::ObjectOption::Torch) !=
+           zelda3::ObjectOption::Nothing;
+  };
+  int torch_count = 0;
+  for (const auto& obj : room.GetTileObjects()) {
+    if (!is_torch(obj)) {
+      continue;
+    }
+    ++torch_count;
+    if (obj.x() == x && obj.y() == y) {
+      return absl::AlreadyExistsError(absl::StrFormat(
+          "Room 0x%02X already has a lightable torch at (%d,%d)", room_id, x,
+          y));
+    }
+  }
+  const int other_slots = static_cast<int>(
+      zelda3::ResolveVanillaManipulables(
+          *rom, zelda3::MakeRoomCollisionInput(room, zelda3::RoomTilemaps{}))
+          .size());
+  const int slots_used = other_slots + torch_count + 1;
+  if (slots_used > kRoomObjectSlots) {
+    return absl::ResourceExhaustedError(absl::StrFormat(
+        "Room 0x%02X would use %d of %d object slots (%d torches, %d pots, "
+        "pegs, rocks or blocks)",
+        room_id, slots_used, kRoomObjectSlots, torch_count + 1, other_slots));
+  }
+
+  zelda3::RoomObject torch(0x150, static_cast<uint8_t>(x),
+                           static_cast<uint8_t>(y), 0,
+                           static_cast<uint8_t>(layer));
+  torch.SetRom(rom);
+  torch.set_options(zelda3::ObjectOption::Torch);
+  torch.set_torch_reserved_bit(0);
+  torch.lit_ = lit;
+  room.GetTileObjects().push_back(torch);
+  room.MarkTorchesDirty();
+
+  const int room_count = zelda3::ResolveRoomCount(rom);
+  auto lookup = [&](int id) -> const zelda3::Room* {
+    return id == room_id ? &room : nullptr;
+  };
+  ASSIGN_OR_RETURN(const auto write_ranges,
+                   zelda3::GetTorchSaveWriteRanges(rom, room_count, lookup));
+
+  formatter.BeginObject("Place Torch");
+  formatter.AddHexField("room_id", room_id, 2);
+  formatter.AddField("x", x);
+  formatter.AddField("y", y);
+  formatter.AddField("draw_layer", layer);
+  formatter.AddField("lit", lit);
+  formatter.AddField("room_torch_count", torch_count + 1);
+  formatter.AddField("object_slots_used", slots_used);
+  formatter.AddField("object_slots_max", kRoomObjectSlots);
+  formatter.AddField("mode", do_write ? "write" : "dry-run");
+  formatter.BeginArray("write_ranges");
+  for (const auto& [begin, end] : write_ranges) {
+    formatter.BeginObject();
+    formatter.AddHexField("begin", begin, 6);
+    formatter.AddHexField("end", end, 6);
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+
+  if (do_write) {
+    auto save_status = MutateAndSaveRomWithBackup(rom, formatter, [&]() {
+      return zelda3::SaveAllTorches(rom, room_count, lookup);
+    });
+    if (!save_status.ok()) {
+      formatter.EndObject();
+      return save_status;
+    }
+    Rom verify_rom;
+    RETURN_IF_ERROR(verify_rom.LoadFromFile(rom->filename()));
+    zelda3::Room verify_room = zelda3::LoadRoomFromRom(&verify_rom, room_id);
+    verify_room.LoadTorches();
+    int reloaded = 0;
+    bool found = false;
+    for (const auto& obj : verify_room.GetTileObjects()) {
+      if (!is_torch(obj)) {
+        continue;
+      }
+      ++reloaded;
+      found |= obj.x() == x && obj.y() == y && obj.lit_ == lit &&
+               (static_cast<int>(obj.GetLayerValue()) & 0x01) == layer;
+    }
+    const bool verified = found && reloaded == torch_count + 1;
+    formatter.AddField("verified_reload", verified);
+    if (!verified) {
+      formatter.EndObject();
+      return absl::InternalError(
+          "Disk readback failed to verify the placed torch");
     }
   }
 
