@@ -114,6 +114,8 @@ struct SpriteBuildAssignments {
   bool direct_c9_row = false;
   // Rows written by Overworld/custom_gfx.asm into an empty editable table.
   std::array<std::optional<std::array<uint8_t, 4>>, 4> sea_rows{};
+  // SpecialOverworld_SkyGateSet swaps OW $87 ss=0x10 -> 0x09 (loads Farore $C8).
+  bool sky_gate_swaps_87_to_09 = false;
   std::optional<uint8_t> RawByte(int row, int slot) const;
   // Mushroom_FindSheet takes the first matching table byte. Check the
   // actual window so a Glacia cave or Power Shrine sheet remains independent.

@@ -1297,6 +1297,13 @@ absl::StatusOr<std::array<uint8_t, 4>> ResolveEffectiveSpriteSheets(
   auto effective =
       ApplyLoadTimeSheetOverrides(global, scope, context_id, effective_spr_gfx,
                                   present_sprite_ids, contracts);
+  if (scope == SpriteRequirementScope::kOverworld && context_id == 0x87 &&
+      effective_spr_gfx == 0x10 && contracts != nullptr &&
+      contracts->assignments.sky_gate_swaps_87_to_09) {
+    if (auto swapped = ReadSpriteBlocksetRaw(rom, 0x09); swapped.ok()) {
+      effective = RawSpritesetToGlobalSheets(*swapped);
+    }
+  }
   if (scope == SpriteRequirementScope::kDungeon)
     ApplyCompiledRoomSheets(rom, context_id, effective_spr_gfx, effective);
   return effective;
@@ -1355,6 +1362,13 @@ absl::StatusOr<SpriteLocationContext> BuildOverworldSpriteLocationContext(
                                         ctx.context_id, ctx.effective_spr_gfx,
                                         present_sprite_ids, contracts)
           : ctx.raw_sheets;
+  if (apply_oracle_load_overrides && ctx.context_id == 0x87 &&
+      ctx.effective_spr_gfx == 0x10 && contracts != nullptr &&
+      contracts->assignments.sky_gate_swaps_87_to_09) {
+    if (auto swapped = ReadSpriteBlocksetRaw(rom, 0x09); swapped.ok()) {
+      ctx.effective_sheets = RawSpritesetToGlobalSheets(*swapped);
+    }
+  }
   return ctx;
 }
 
@@ -1738,6 +1752,17 @@ SpriteBuildAssignments ReadSpriteBuildAssignments(
       std::regex_search(ReadTextFileIfExists(enemies / "booki.asm"),
                         row_pair_patch),
       rule, ProjectDeclaresDirectC9Row(code_root)};
+  const auto ow_quality = ReadTextFileIfExists(code_root / "Overworld" /
+                                               "special_overworld_quality.asm");
+  if (const auto gate = ow_quality.find("SpecialOverworld_SkyGateSet:");
+      gate != std::string::npos &&
+      ow_quality.find("CPX.b #$87 : BEQ SpecialOverworld_SkyGateSet") !=
+          std::string::npos &&
+      ow_quality.find("CMP.b #$10 : BNE SpecialOverworld_CheckSet", gate) !=
+          std::string::npos &&
+      ow_quality.find("LDA.b #$09", gate) != std::string::npos) {
+    assignments.sky_gate_swaps_87_to_09 = true;
+  }
   const auto flags =
       ReadTextFileIfExists(code_root / "Config/module_flags.asm");
   static const std::regex sprites_enabled(
