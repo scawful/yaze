@@ -74,6 +74,7 @@ class BringInView {
   int selected_ = -1;
   double next_refresh_ = 0.0;
   std::string message_;
+  int message_count_ = 0;  // Entries already in when it was written.
   bool failed_ = false;
 };
 
