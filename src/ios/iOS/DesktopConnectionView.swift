@@ -9,6 +9,7 @@ struct DesktopConnectionView: View {
   private let externalAutoConnector: GatewayAutoConnector?
   private let onScanQR: (() -> Void)?
   private let onOpenImGui: (() -> Void)?
+  private let embedded: Bool
 
   @StateObject private var fallbackDiscovery = DesktopDiscoveryService()
   @StateObject private var fallbackSettingsStore = YazeSettingsStore()
@@ -20,8 +21,10 @@ struct DesktopConnectionView: View {
     settingsStore: YazeSettingsStore? = nil,
     autoConnector: GatewayAutoConnector? = nil,
     onScanQR: (() -> Void)? = nil,
-    onOpenImGui: (() -> Void)? = nil
+    onOpenImGui: (() -> Void)? = nil,
+    embedded: Bool = false
   ) {
+    self.embedded = embedded
     self.apiClient = apiClient
     self.externalDiscovery = discovery
     self.externalSettingsStore = settingsStore
@@ -37,6 +40,7 @@ struct DesktopConnectionView: View {
       settingsStore: externalSettingsStore ?? fallbackSettingsStore,
       autoConnector: externalAutoConnector ?? fallbackAutoConnector,
       externalScanQR: onScanQR,
+      embedded: embedded,
       onOpenImGui: onOpenImGui
     )
   }
@@ -48,6 +52,7 @@ private struct DesktopConnectionContent: View {
   @ObservedObject var settingsStore: YazeSettingsStore
   @ObservedObject var autoConnector: GatewayAutoConnector
   let externalScanQR: (() -> Void)?
+  let embedded: Bool
   let onOpenImGui: (() -> Void)?
 
   @State private var manualLabel = ""
@@ -74,7 +79,10 @@ private struct DesktopConnectionContent: View {
   }
 
   var body: some View {
-    NavigationStack {
+    if embedded { content } else { NavigationStack { content } }
+  }
+
+  private var content: some View {
       List {
         connectionStatusSection
         if let onOpenImGui {
@@ -93,7 +101,7 @@ private struct DesktopConnectionContent: View {
       }
       .navigationTitle("Desktop Connection")
       .navigationBarTitleDisplayMode(.inline)
-      .sheet(isPresented: $showInternalQRScanner) {
+      .fullScreenCover(isPresented: $showInternalQRScanner) {
         QRPairingScannerView { code in
           applyClipboardOrQR(code)
         }
@@ -108,14 +116,17 @@ private struct DesktopConnectionContent: View {
           manualPort = "\(active.port)"
           manualUseTLS = active.useTLS
         }
-        discovery.startBrowsing()
+        if discovery === YazeSharedServices.shared.discovery {
+          YazeSharedServices.shared.startIfNeeded(discover:true)
+        } else {
+          discovery.startBrowsing()
+        }
       }
       .onChange(of: apiClient.authToken) { _, newValue in
         if !newValue.isEmpty {
           bearerTokenDraft = newValue
         }
       }
-    }
   }
 
   private func applyClipboardOrQR(_ raw: String) {

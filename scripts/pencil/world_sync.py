@@ -816,8 +816,8 @@ def object_sheet_review(room, proposal):
                 or len(after) != 64 or max(after) > source["limit"]):
             raise Conflict()
         identity = page["window"], page["sheet"]
-        entry = sheets.setdefault(identity, dict(before=digest(raw), raster=bytearray(raw),
-                                                 tiles=set(), colors=page["colors"],
+        entry = sheets.setdefault(identity, dict(before=digest(raw), original=raw, raster=bytearray(raw),
+                                                 tiles=set(), colors=page["colors"], upper=set(page.get("upper", [])),
                                                  limit=source["limit"], row=page["row"]))
         if tile in entry["tiles"] or entry["before"] != digest(raw):
             raise Conflict()
@@ -838,9 +838,20 @@ def object_sheet_review(room, proposal):
         with Image.open(io.BytesIO(png)) as check:
             if check.mode != "P" or check.tobytes() != data:
                 raise Conflict()
+        # The comparison uses the room palette half, including high inks.
+        # The individual indexed file preserves every original index.
+        comparison = Image.new("RGB", (256, 32))
+        for n, raw in enumerate((entry["original"], data)):
+            shown = bytearray(raw)
+            for i, ink in enumerate(raw):
+                if 0 < ink < 8 and (i // 1024 * 16 + i % 128 // 8) in entry["upper"]:
+                    shown[i] += 8
+            page = Image.frombytes("P", (128, 32), bytes(shown))
+            page.putpalette(img.getpalette())
+            comparison.paste(page.convert("RGB"), (n * 128, 0))
         results.append(dict(sheet=sheet, window=window, before=entry["before"], after=digest(data),
                             tiles=sorted(entry["tiles"]), limit=entry["limit"], row=entry["row"],
-                            png=png))
+                            png=png, pngDigest=digest(png), comparison=comparison))
     return results
 
 
@@ -860,7 +871,11 @@ def stage_object_art(home, root, project, rom, area, version, proposal, config):
             raise Conflict()
         package = Path(tmp) / "review"
         package.mkdir()
+        if not 1 <= len(sheets) <= 80:
+            raise Conflict()
+        comparison = Image.new("RGB", (256, 32 * len(sheets)))
         for n, item in enumerate(sheets):
+            comparison.paste(item.pop("comparison"), (0, n * 32))
             item["file"] = f"{n}-sheet-{item['sheet']:02X}.png"
             target = package / item["file"]
             target.write_bytes(item.pop("png"))
@@ -877,8 +892,10 @@ def stage_object_art(home, root, project, rom, area, version, proposal, config):
                         item["status"] = "reserved"
         if source.read_bytes() != rom:
             raise Conflict()
+        preview = image_data(comparison)
+        (package / "preview.png").write_bytes(preview)
         record = dict(schema="yaze.ipad.object_art_review.v1", version=version,
-                      target="dungeon", room=ident, entrance=variant,
+                      target="dungeon", room=ident, entrance=variant, previewDigest=digest(preview),
                       object=room["objects"][proposal["occurrence"]], sheets=sheets)
         manifest = json.dumps(record, sort_keys=True).encode()
         (package / "review.json").write_bytes(manifest)
@@ -891,7 +908,8 @@ def stage_object_art(home, root, project, rom, area, version, proposal, config):
         for path in package.iterdir() if package.exists() else ():
             if (dest / path.name).read_bytes() != path.read_bytes():
                 raise Conflict()
-    return dict(area=area, staged=len(sheets), outcome="review",
+    return dict(area=area, staged=len(sheets), outcome="review", receipt=digest(manifest),
+                room=key, occurrence=proposal["occurrence"],
                 reviewOnly=sum(item["status"] != "preview_verified" for item in sheets))
 
 
@@ -1177,6 +1195,27 @@ def sync(home, area, message):
     if original["base"] != message["anchor"]:
         raise Conflict()
     version = digest(project + rom)
+    if "desktop" in message:
+        if set(message) != {"anchor", "desktop"}:
+            raise Conflict()
+        from studio_link import desktop
+        return desktop(root, project, rom, version, area, message["desktop"], Conflict)
+    if "spriteStudy" in message:
+        if set(message) != {"anchor", "spriteStudy"} or config.get("code_folder") != "compiler-source":
+            raise Conflict()
+        try:
+            review, image = tablet_sprite_studio.review_drawing(
+                root / "compiler-source", version, message["spriteStudy"])
+        except (KeyError, ValueError, TypeError) as exc:
+            raise Conflict() from exc
+        if (root / "project.yaze").read_bytes() != project or (root / "rom").read_bytes() != rom:
+            raise Conflict()
+        data = json.dumps(dict(review, area=area), sort_keys=True).encode()
+        receipt = digest(data)
+        folder = home / "sync/sprite-review" / receipt
+        publish(folder / "editable.png", image_data(image))
+        publish(folder / "review.json", data)
+        return dict(area=area, version=version, digest=review["digest"], receipt=receipt, staged=1)
     if "editorReview" in message:
         return stage_editor_review(home, root, project, rom, config, version, area, message["editorReview"])
     if "surfaceV1" in message:

@@ -1,11 +1,112 @@
-# Yaze Mac Remote for iPad
+# Yaze on iPhone and iPad
 
-Open **Mac Remote** in the iPad Yaze toolbar or the main menu. The project
-card reads the active desktop project and open sessions. It does not switch
-sessions, run a build, or save. Desktop Connection opens the existing
-desktop workflow settings, which use their own service.
+Home opens directly. Tap a room, sheet or character to continue working,
+or tap a section title to browse its library. Search by name or hex ID.
+Pull down to refresh the project index. The room entrance and graphics
+window stay with each preview. Local art appears on the shelf. A saved
+layout opens in **Build room**.
 
-## Private setup
+**ImGui** in the header opens the ROM-backed editors. Open a ROM or a
+portable project under **Projects**. For Oracle use the project bundle
+with its graphics, manifest and bound ROM. The editor picker switches
+between Dungeon, Graphics and the other ImGui editors. **Home** leaves
+the loaded editor in memory while you work with mobile documents.
+The project library and ImGui each keep their own changes.
+
+## Draw without a project
+
+On a clean install, draw on the 16 × 16 canvas on Home. Choose an ink
+and drag to draw. Ink zero erases. Undo and redo work directly on Home.
+**Edit full sheet** copies the sketch into the first frame of an indexed
+drawing. The sketch remains available until you clear it.
+
+Use **New drawing** to start a blank sheet. Change the nontransparent
+inks in the inspector. **Save** writes to this device. Tap the drawing
+under **My drawings** to reopen it.
+
+**Import PNG** keeps palette indices, including repeated colors. Choose a
+noninterlaced 1, 2, 4 or 8 bit indexed PNG using indices 0–15. Images up
+to 128 × 32 sit at the top left of one page. A 128-wide pack can hold
+two or three stacked pages, 64 or 96 pixels high. Packs with a standard
+eight-row palette strip are 40, 72 or 104 pixels high. If the file has
+transparency, only ink zero may be transparent. Export all pages together
+with or without the strip. The original file stays separate.
+
+## Pair a saved project
+
+1. Start the updated WorldSync helper for the project on a trusted local
+   network. Its private folder must already contain the bound project,
+   Mac.json, world-link.json and original page 97. The existing private
+   World.json installation still works.
+2. On the Mac, open **Pair Yaze.command** in the release folder. For a
+   custom location, set `YAZE_PENCIL_HOME` before running it. Keep the code
+   private. Closing the window cancels the invitation.
+3. On Home choose **Mac → Pair project**. Scan the invitation,
+   check the Mac name and confirm. The code is valid for one use within
+   two minutes. A different project cannot replace an existing binding.
+4. Return to Home. The first connection downloads the project index.
+   Open a document to cache it, or use **Select → Download** for a batch.
+   **Downloaded only** lists items available offline. Pausing **Sync** keeps
+   downloaded artwork and local drafts available. The full offline
+   Overworld still requires the separately installed map data.
+
+In a room or a global graphics sheet, open **Mac & Sync**. With the same
+saved project open in desktop Yaze, **Check desktop session** verifies the
+project, revision and running session. **Show … on Mac** selects the room
+or sheet there. Only default room views and global sheets are supported.
+The helper refuses a changed session or a mismatched save. This action
+leaves unsaved edits in place and never requests Save or Build.
+
+To go the other direction, choose **Mac & Sync** on Home, then **Check
+desktop session**. Under **Open from Mac**, tap a room or sheet. Yaze
+checks the session again and opens that saved document with any drafts
+on this device. Unsaved desktop changes stay on the Mac.
+
+**Connect desktop previews** uses the separate desktop API connection
+and its own pairing code. The room viewer, sheet preview and commands
+depend on that connection. **Live Pencil & Overworld** uses the separate
+Mac Remote service described below. Neither service is required to draw
+locally or send a project review.
+
+## Work on the canvas
+
+- Pinch to zoom and use two fingers to pan. In **Pan**, drag one finger
+  or double-tap to zoom and fit. The focus button hides the inspector.
+  Rotate the device for a side-by-side layout. On small screens the
+  sliders button switches between drawing tools and canvas controls.
+- Choose **Dungeon** and open a room. Tap a piece, tap again to cycle
+  overlaps, then choose **Paint object** or **Edit this sheet** from its
+  artwork. **Build room** opens construction. Drag a verified piece,
+  adjust its position, duplicate it or save a group as a stamp. **Original**
+  shows the saved room, including pieces that cannot be reconstructed.
+- In **Graphics**, draw, erase, sample an ink, fill, make a straight line,
+  or select a rectangle. Copy, paste, flip or rotate a square selection.
+  The sheet and frame editor share history. The eye compares against the
+  source or last saved local drawing. On iPad enable Pencil-only drawing
+  for one-finger panning. A Pencil double-tap switches the eraser.
+- In **Frame**, choose 8 × 8, 16 × 16, 16 × 24 or 32 × 32. To use a
+  custom size, select a rectangle and choose **Use selection as frame
+  size**. Tap thumbnails to edit frames,
+  set the start and end of a loop, adjust playback speed or enable onion
+  skinning. Pause playback to paint. **Sprites** opens project poses or
+  indexed artwork when available. Pose edits follow the source tiles,
+  including mirrored and repeated uses. Unverified poses stay read-only.
+  If the directory lists candidate source sheets, choose a sheet to edit
+  it directly. This leaves the character’s sheet assignment intact.
+- **Shared draft** changes local uses of the same verified source.
+  Variation A, Variation B and Scratch are separate drawings. A protected
+  source opens in preview until you choose a variation. A sprite review
+  sends an indexed PNG and its palette to the Mac. Open **View → Proposals
+  → iPad** in desktop Yaze. Check the image and choose **Copy to Scratch**.
+  Each 128 × 32 page becomes a separate 4bpp drawing. One undo removes
+  the whole import. Scratch uses SNES palette precision. The full indexed
+  PNG remains in the helper’s private sync/sprite-review directory.
+- Use **Undo**, **Redo** and **Save**, or Command-Z, Shift-Command-Z and
+  Command-S with a keyboard. Each stroke counts as one edit. Back offers
+  inline options when leaving a changed document. Local saves and Mac
+  review submissions are separate actions.
+
+## Live Pencil setup
 
 Run the helper on the same Mac as Yaze, on a trusted LAN. Its dependencies
 are Python 3, Pillow and cryptography. Set YAZE_PENCIL_HOME to a private
@@ -50,7 +151,7 @@ a disposable map for paint and undo.
 
 ## Offline project editing
 
-The main app's Open Oracle and On this iPad routes open TabletWorldEditor.
+The main app opens each project editor full screen.
 Mac Remote is optional. Existing app support data supplies the local page
 and artwork. Local drafts remain in Application Support/Yaze/Overworld,
 separate from the paired artwork and from the Mac document.
@@ -58,7 +159,8 @@ separate from the paired artwork and from the Mac document.
 The optional world_host.py login job uses its own private YAZE_PENCIL_HOME,
 local DNS name, TLS identity and port 49719. World.json on the device is
 a private pairing file. Never put that file, a key, or project data in Git.
-The job serves only POST /v1/<page>/world. It needs a paired project binding,
+The job serves authenticated POST requests at `/v1/<page>/world` and
+one-use, empty POST requests at `/v1/97/studio-pair`. It needs a project binding,
 the local decoder, the original page metadata, a private project context
 template and installed z3ed. It checks the saved ROM and reads a private copy.
 The tablet receives page cells, derived art, native area membership, entity markers and selected map properties. Offline terrain changes stage
@@ -77,6 +179,17 @@ Open Dungeon or Graphics directly from Home. Save the construction draft or
 the standalone sheet on iPad, then choose **Send to Mac for review** with
 Sync enabled. For a protected sheet, **Edit Variation A** opens a separate
 drawing. A study stays separate from the source even after sending.
+**Mac & Sync** lists delivery receipts.
+
+For a sprite with an indexed artwork file, **Edit artwork** opens a
+separate drawing. Save it and send the drawing for review. The helper
+checks the saved project, sprite, subtype, source indices and palette.
+It stores `editable.png` and `review.json` in
+`sync/sprite-review/<receipt>/`. Review the image in **View →
+Proposals → iPad** and choose **Copy to Scratch** to work on an independent
+copy. Retrying the same
+drawing returns the original receipt. The helper leaves the source PNG
+untouched.
 
 On the paired Mac, open the same saved project and choose **View → Proposals → iPad**.
 Use the arrows to review each submission, newest first. **Apply** adds
@@ -153,24 +266,24 @@ validated set of proposals still needs combined review before application.
 
 ### Open Oracle project library
 
-The map menu switches between Overworld, Dungeon and Graphics. The paired
+Home links directly to Dungeon, Graphics and Sprites. The paired
 helper supplies a searchable index of saved dungeon headers and graphics
 sheets. The index refreshes with the saved project revision. Previews are
-fetched when opened and cached locally. Use **On this iPad only** to find
+fetched when opened and cached locally. Use **Downloaded only** to find
 previously viewed rooms and sheets in the current revision and window.
 An uncached preview needs a connection. The library never sends raw ROM
 bytes, project files, export paths or native diagnostic logs.
 
-Dungeon uses the native room renderer. The entrance menu requests a new
-render for that entrance. Tap near a Tile8 origin, repeat to cycle stacked
+Dungeon uses the native room renderer. The entrance picker requests a new
+render for that entrance. Tap within a traced piece, repeat to cycle stacked
 objects or use the arrows for other occurrences of the selected type.
-Markers identify origins, not complete object footprints. Expanded room
+A room with no verified trace falls back to origin markers. Expanded room
 headers may exist without a layout. A sheet number in a room is a reference
 and does not establish the graphics window or its palette.
 
-Graphics uses the grayscale export for a global or explicitly windowed
-sheet. Select Light, Dark, Special or Dungeon for windowed sheets. Tap or
-drag to inspect any of the 64 Tile8 cells. This browser is read only.
+Graphics opens a global or explicitly windowed sheet. Select Light, Dark,
+Special, Dungeon or Minish for windowed sheets. Only verified indexed data opens
+for pixel editing. The cached image alone supports inspection.
 The separate ROM-backed workspace still uses native tool selection.
 The graphics sheet inventory is distinct from detached art catalogs.
 
@@ -181,6 +294,48 @@ Run the following focused checks from the Yaze tree.
     quiet-build bash scripts/pencil/test_room_picking.sh
     quiet-build bash scripts/pencil/test_tablet_library.sh
     quiet-build bash scripts/pencil/test_canvas.sh
+
+### Mobile editor qualification
+
+Run `bash scripts/dev/check-editor-workflows.sh tablet "$PWD"` from the Yaze
+root. The indexed drawing, gesture math, sprite mapping and link controls
+also run independently.
+
+    quiet-build -- bash scripts/pencil/test_studio_pixels.sh
+    quiet-build -- bash scripts/pencil/test_studio_png.sh
+    quiet-build -- python3 -B scripts/pencil/test_studio_link.py
+
+For UI tests use a Mac with Xcode, XcodeGen, Pillow, an installed iOS
+Simulator runtime and the matching `ios-sim-debug` native bundle. Follow
+the normal build lane and run preflight before building. Generate the
+project from `src/ios/project.yml`. Use a separate simulator identifier so
+these tests cannot run against the regular app.
+
+    scripts/agent_build.sh --preset ios-sim-debug --preflight yaze_ios_bundle
+    scripts/agent_build.sh --preset ios-sim-debug yaze_ios_bundle
+    (cd src/ios && xcodegen generate)
+    derived="$PWD/build/StudioTests"
+    quiet-build -- xcodebuild -project src/ios/yaze_ios.xcodeproj \
+      -scheme YazeStudioUITests -configuration Debug -derivedDataPath "$derived" \
+      -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+      YAZE_IOS_BUNDLE_ID=org.halext.yaze-ios.studio-test build-for-testing
+    quiet-build -- bash scripts/pencil/test_studio_ui.sh "$derived" iPhone-SE-3rd-generation unpaired
+    quiet-build -- bash scripts/pencil/test_studio_ui.sh "$derived" iPhone-SE-3rd-generation
+    quiet-build -- bash scripts/pencil/test_studio_ui.sh "$derived" iPad-Pro-11-inch-M4-8GB
+
+Each run creates and removes its own simulator, checks persisted files and
+keeps screenshots and the result bundle under the printed report directory.
+For a ROM-backed ImGui check, set YAZE_STUDIO_FIXTURE to a disposable
+ROM or self-contained .yazeproj with relative paths, then run the same
+script with the final argument imgui. It checks both editor selections,
+returns through Home and compares the sandbox files against the originals.
+
+Use `test_studio_pair.sh <disposable-simulator-UDID>` with a booted, private
+simulator to exercise QR decoding and pinned TLS on loopback. Its optional
+second and third arguments are a test Mac Yaze executable and a disposable
+fixture ROM. This also checks desktop selection and sprite PNG delivery.
+Actual camera scanning, Pencil input, Wi-Fi, desktop window focus and
+review acceptance through Save, reopen and Build require separate checks.
 
 ### Dungeon object artwork
 
@@ -194,7 +349,11 @@ missing default views. A tile may be covered by later objects in the final room.
 Planning saves an image and a proposed room position separately. Staging sends
 saved tile differences from the selected object for review. The Mac helper
 rerenders the source and checks its pixel digest before writing review.json
-and indexed PNGs under sync/object-art in its private store. An import dry run
+and indexed PNGs under sync/object-art in its private store. **View →
+Proposals → iPad** shows the saved sources on the left and the edited sheets
+on the right. Check the entrance and object number. **Copy to Scratch**
+creates detached drawings with the original indices. Tiles edited in both
+palette halves produce two palette views of the same indices. An import dry run
 can flag reserved or unsupported sheets. Recheck the current source and preview
 in native Yaze before any separately authorized import or project save.
 

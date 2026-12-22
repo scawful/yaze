@@ -1,0 +1,508 @@
+import XCTest
+
+// Use scripts/pencil/test_studio_ui.sh to install the synthetic, isolated project.
+final class StudioUITests: XCTestCase {
+  private let app = XCUIApplication(bundleIdentifier: "org.halext.yaze-ios.studio-test")
+  private var canvasLabel = ""
+  private var canvas: XCUIElement {
+    app.descendants(matching:.any).matching(
+      NSPredicate(format:"identifier == %@ AND label == %@", "studio.canvas", canvasLabel)
+    ).firstMatch
+  }
+
+  override func setUpWithError() throws {
+    #if !targetEnvironment(simulator)
+    throw XCTSkip("Studio tests require a disposable Simulator.")
+    #endif
+    continueAfterFailure = false
+    let linked = name.contains("testLinked")
+    app.launchArguments = ["-Yaze.World.sync", linked ? "YES" : "NO", "-Yaze.Tablet.resume", "NO", "-AppleLanguages", "(en)"]
+    if name.contains("testImGuiDocument") {
+      let path = try XCTUnwrap(ProcessInfo.processInfo.environment["YAZE_IMGUI_DOCUMENT"])
+      XCTAssertTrue(path.contains("/CoreSimulator/") &&
+        (path.hasSuffix("/Documents/Fixture.sfc") || path.hasSuffix("/Documents/Fixture.yazeproj")))
+      app.launchArguments.append(path)
+    }
+    app.launchEnvironment["YAZE_STUDIO_OFFLINE_TEST"] = "1"
+    app.launch()
+  }
+
+  private func capture(_ name: String) {
+    let attachment = XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+    attachment.name = name
+    attachment.lifetime = .keepAlways
+    add(attachment)
+  }
+
+  private func tap(_ id: String) {
+    let button = app.buttons[id].firstMatch
+    if !button.exists && !button.waitForExistence(timeout:8) {
+      capture("Missing \(id)")
+      XCTFail("Missing control \(id)\n\(app.debugDescription)")
+      return
+    }
+    button.tap()
+  }
+
+  private func verifyCanvas(_ label: String, timeout: TimeInterval = 8) {
+    canvasLabel = label
+    if !canvas.waitForExistence(timeout:timeout) {
+      capture("Missing " + label)
+      XCTFail("Missing " + label + "\n" + app.debugDescription)
+      return
+    }
+    XCTAssertEqual(canvas.label,label)
+    XCTAssertTrue(canvas.isHittable)
+    XCTAssertTrue(app.sheets.allElementsBoundByIndex.isEmpty)
+    XCTAssertTrue(app.popovers.allElementsBoundByIndex.isEmpty)
+    capture(label)
+  }
+
+  private func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+    canvas.coordinate(withNormalizedOffset:CGVector(dx:x,dy:y))
+  }
+
+  private func editAndSave() {
+    tap("Ink 3")
+    point(0.43,0.5).press(forDuration:0.08,thenDragTo:point(0.53,0.5))
+    capture("First stroke")
+    XCTAssertTrue(app.buttons["Save"].isEnabled, "First stroke must survive a rightward drag")
+    tap("Ink 6")
+    point(0.5,0.5).tap()
+    XCTAssertTrue(app.buttons["Save"].isEnabled)
+    tap("Undo")
+    XCTAssertTrue(app.buttons["Save"].isEnabled)
+    XCTAssertTrue(app.buttons["Redo"].isEnabled)
+    tap("Redo")
+    tap("Save")
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+    capture("Saved drawing")
+  }
+
+  func testLocalDrawing() {
+    XCTAssertTrue(app.buttons["My drawings"].waitForExistence(timeout:12))
+    if !app.buttons["Dungeon"].exists {
+      verifyCanvas("Home sprite canvas")
+      tap("Ink 5")
+      point(0.45,0.45).tap()
+      XCTAssertTrue(app.buttons["Undo"].isEnabled)
+      tap("Undo")
+      tap("Redo")
+      capture("Home with loose frame")
+      app.terminate()
+      app.launch()
+      XCTAssertTrue(app.buttons["Clear"].waitForExistence(timeout:8))
+      XCTAssertTrue(app.buttons["Clear"].isEnabled)
+      tap("Edit full sheet")
+    } else {
+      tap("My drawings")
+      tap("New sprite sheet")
+    }
+    verifyCanvas("Sheet pixel canvas")
+    canvas.pinch(withScale:2.5,velocity:2)
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+    XCTAssertNotEqual(canvas.value as? String,"100 percent")
+    editAndSave()
+    app.terminate()
+    app.launch()
+    let fresh = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "home.drawing.")).firstMatch
+    XCTAssertTrue(fresh.waitForExistence(timeout:8))
+    XCTAssertEqual(fresh.label,"Drawing 1")
+    fresh.tap()
+    verifyCanvas("Sheet pixel canvas")
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+  }
+
+  func testSheetEditing() {
+    XCTAssertTrue(app.buttons["Graphics"].waitForExistence(timeout:12),app.debugDescription)
+    capture("Home")
+    tap("Graphics")
+    XCTAssertTrue(app.buttons["studio.sheet.142"].waitForExistence(timeout:10))
+    capture("Graphics library")
+    tap("studio.sheet.142")
+    verifyCanvas("Sheet pixel canvas")
+    editAndSave()
+    tap("Frame")
+    verifyCanvas("Sprite pixel canvas")
+    if app.buttons["studio.tools"].exists { tap("studio.tools") }
+    tap("Zoom in")
+    XCTAssertNotEqual(canvas.value as? String,"100 percent")
+    tap("Fit canvas")
+    XCTAssertEqual(canvas.value as? String,"100 percent")
+    app.terminate()
+    app.launch()
+    tap("Graphics")
+    tap("studio.sheet.142")
+    verifyCanvas("Sheet pixel canvas")
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+  }
+
+  func testHomeDocuments() {
+    XCTAssertTrue(app.buttons["home.room.75.-1"].waitForExistence(timeout:12))
+    XCTAssertTrue(app.buttons["home.imgui"].isHittable)
+    XCTAssertTrue(app.buttons["studio.mac"].isHittable)
+    XCTAssertTrue(app.tabBars.allElementsBoundByIndex.isEmpty)
+    capture("Project Home")
+    tap("home.room.75.-1")
+    verifyCanvas("Dungeon room")
+    tap("Done")
+    tap("home.sheet.142.0")
+    verifyCanvas("Sheet pixel canvas")
+    tap("Done")
+    tap("home.sprite.48.2")
+    tap("Edit artwork")
+    verifyCanvas("Sheet pixel canvas")
+  }
+
+  func testSearch() {
+    let search = app.textFields["home.search"]
+    XCTAssertTrue(search.waitForExistence(timeout:12))
+    search.tap()
+    search.typeText("$8E")
+    XCTAssertTrue(app.buttons["find.sheet.142.0"].waitForExistence(timeout:5))
+    XCTAssertFalse(app.buttons["find.room.75.-1"].exists)
+    capture("Find sheet")
+    tap("find.sheet.142.0")
+    verifyCanvas("Sheet pixel canvas")
+  }
+
+  func testRosterAlias() {
+    let search = app.textFields["home.search"]
+    XCTAssertTrue(search.waitForExistence(timeout:12))
+    search.tap()
+    search.typeText("Bookbinder")
+    tap("find.sprite.50.0")
+    tap("Edit artwork")
+    verifyCanvas("Sheet pixel canvas")
+    XCTAssertTrue(app.buttons["Page 3"].exists)
+    XCTAssertTrue(app.navigationBars["Bookbinder"].exists)
+    app.terminate()
+    app.launch()
+    let recent = app.buttons.matching(NSPredicate(format:"identifier == %@ AND label CONTAINS %@",
+                                                  "home.sprite.50.0", "Bookbinder")).firstMatch
+    XCTAssertTrue(recent.waitForExistence(timeout:8))
+    recent.tap()
+    tap("Edit artwork")
+    XCTAssertTrue(app.navigationBars["Bookbinder"].waitForExistence(timeout:8))
+  }
+
+  func testSpriteSheetCandidates() {
+    let search = app.textFields["home.search"]
+    XCTAssertTrue(search.waitForExistence(timeout:12))
+    search.tap()
+    search.typeText("Night moth")
+    tap("find.sprite.52.-1")
+    XCTAssertTrue(app.buttons["sprite.sheet.142"].waitForExistence(timeout:10))
+    XCTAssertTrue(app.buttons["sprite.sheet.143"].exists)
+    XCTAssertFalse(app.buttons["Edit pose"].exists)
+    tap("sprite.sheet.142")
+    verifyCanvas("Sheet pixel canvas")
+  }
+
+  func testImGuiAccess() {
+    tap("home.imgui")
+    XCTAssertTrue(app.buttons["imgui.home"].waitForExistence(timeout:16))
+    XCTAssertTrue(app.buttons["imgui.editors"].waitForExistence(timeout:8))
+    capture("ImGui workspace")
+    tap("imgui.home")
+    XCTAssertTrue(app.buttons["home.imgui"].waitForExistence(timeout:6))
+    XCTAssertFalse(app.buttons["imgui.home"].exists)
+    tap("home.imgui")
+    tap("imgui.home")
+    tap("home.room.75.-1")
+    verifyCanvas("Dungeon room")
+  }
+
+  func testImGuiDocument() {
+    tap("home.imgui")
+    let picker = app.buttons["imgui.editors"].firstMatch
+    XCTAssertTrue(picker.waitForExistence(timeout:40))
+    for name in ["Dungeon","Graphics"] {
+      if picker.value as? String != name {
+        picker.tap()
+        tap(name)
+      }
+      let active = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@",name),object:picker)
+      XCTAssertEqual(XCTWaiter.wait(for:[active],timeout:15),.completed)
+      capture("ImGui " + name)
+      tap("imgui.home")
+      XCTAssertTrue(app.buttons["home.imgui"].waitForExistence(timeout:8))
+      XCTAssertEqual(app.buttons["home.imgui"].value as? String,name)
+      tap("home.imgui")
+      XCTAssertTrue(picker.waitForExistence(timeout:8))
+      XCTAssertEqual(picker.value as? String,name)
+    }
+    tap("imgui.home")
+  }
+
+  func testRoomToPaint() {
+    tap("Dungeon")
+    tap("studio.room.75")
+    verifyCanvas("Dungeon room")
+    point(0.5,0.5).tap()
+    tap("Paint object")
+    verifyCanvas("Object pixel canvas")
+    editAndSave()
+    tap("Edit this sheet")
+    verifyCanvas("Sheet pixel canvas")
+  }
+
+  func testConstruction() {
+    tap("Dungeon")
+    tap("studio.room.75")
+    verifyCanvas("Dungeon room")
+    tap("studio.construct")
+    verifyCanvas("Room construction canvas")
+    point(0.5,0.5).press(forDuration:0.12,thenDragTo:point(0.6,0.5))
+    tap("Undo")
+    tap("Redo")
+    tap("Save")
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+  }
+
+  func testSpriteEditing() {
+    tap("Sprites")
+    XCTAssertTrue(app.buttons["studio.sprite.48.2"].waitForExistence(timeout:10))
+    capture("Sprites")
+    tap("studio.sprite.48.2")
+    tap("Edit artwork")
+    verifyCanvas("Sheet pixel canvas")
+    editAndSave()
+    tap("Frame")
+    verifyCanvas("Sprite pixel canvas")
+  }
+
+  func testMultiPageSprite() {
+    tap("Sprites")
+    tap("Artwork")
+    tap("studio.sprite.49.0")
+    tap("Edit artwork")
+    verifyCanvas("Sheet pixel canvas")
+    tap("Page 2")
+    tap("Ink 3")
+    point(0.44,0.5).tap()
+    XCTAssertTrue(app.buttons["Save"].isEnabled)
+    tap("Page 3")
+    tap("Ink 6")
+    point(0.57,0.5).tap()
+    tap("Undo")
+    XCTAssertTrue(app.buttons["Save"].isEnabled)
+    tap("Redo")
+    tap("Save")
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+    capture("Multi-page drawing")
+    app.terminate()
+    app.launch()
+    tap("Sprites")
+    tap("studio.sprite.49.0")
+    tap("Edit artwork")
+    tap("Page 3")
+    verifyCanvas("Sheet pixel canvas")
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+  }
+
+  func testLibraryFilters() {
+    tap("Graphics")
+    tap("Filters")
+    let offline = app.switches["Downloaded only"].firstMatch
+    XCTAssertTrue(offline.waitForExistence(timeout:8))
+    offline.coordinate(withNormalizedOffset:CGVector(dx:0.93,dy:0.5)).tap()
+    XCTAssertTrue(app.buttons["studio.sheet.142"].waitForExistence(timeout:8))
+    XCTAssertFalse(app.buttons["studio.sheet.143"].exists)
+    XCTAssertTrue(app.popovers.allElementsBoundByIndex.isEmpty)
+    capture("Downloaded sheets")
+    tap("Offline")
+    tap("studio.sheet.142")
+    verifyCanvas("Sheet pixel canvas")
+  }
+
+  func testPoseEditing() {
+    tap("Sprites")
+    tap("studio.sprite.7.-1")
+    tap("Edit pose")
+    verifyCanvas("Sprite pixel canvas")
+    tap("Next frame")
+    tap("Ink 3")
+    point(0.45,0.45).tap()
+    XCTAssertTrue(app.buttons["Save"].isEnabled)
+    tap("Ink 6")
+    point(0.55,0.55).tap()
+    tap("Undo")
+    XCTAssertTrue(app.buttons["Save"].isEnabled)
+    tap("Redo")
+    tap("Save")
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+    capture("Painted pose")
+    tap("Play preview")
+    tap("Pause")
+    tap("Sheet")
+    verifyCanvas("Sheet pixel canvas")
+  }
+
+  func testLandscapeAndBack() {
+    tap("Graphics")
+    tap("studio.sheet.142")
+    verifyCanvas("Sheet pixel canvas")
+    XCUIDevice.shared.orientation = .landscapeLeft
+    defer { XCUIDevice.shared.orientation = .portrait }
+    tap("Focus canvas")
+    capture("Landscape focus")
+    tap("Ink 2")
+    point(0.38,0.5).tap()
+    XCTAssertTrue(app.buttons["Save"].isEnabled)
+    tap("Back")
+    tap("Keep editing")
+    XCTAssertTrue(app.buttons["Save"].isEnabled)
+    tap("Back")
+    tap("Discard")
+    XCTAssertTrue(app.buttons["studio.sheet.142"].waitForExistence(timeout:8))
+    tap("studio.sheet.142")
+    verifyCanvas("Sheet pixel canvas")
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+  }
+
+  func testCachedEntrancePairs() {
+    // The optional rooms harness supplies a default and one captured entrance
+    // per room. Traverse both so a neighboring room cannot inherit the first.
+    for n in 0..<2 {
+      if n != 0 { app.terminate(); app.launch() }
+      tap("Dungeon")
+      let rooms = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "studio.room."))
+      XCTAssertTrue(rooms.element(boundBy:n).waitForExistence(timeout:8))
+      rooms.element(boundBy:n).tap()
+      verifyCanvas("Dungeon room")
+      tap("studio.entrance")
+      let entry = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "studio.entrance.saved.")).firstMatch
+      XCTAssertTrue(entry.waitForExistence(timeout:8))
+      let label = entry.label
+      entry.tap()
+      XCTAssertTrue(app.buttons["studio.entrance"].waitForExistence(timeout:10))
+      XCTAssertEqual(app.buttons["studio.entrance"].label,label)
+      verifyCanvas("Dungeon room")
+      tap("studio.construct")
+      verifyCanvas("Room construction canvas")
+      tap("Back")
+      verifyCanvas("Dungeon room")
+    }
+  }
+
+  // Optional bound-project control. The harness verifies both the original
+  // stream and the modified rows on the Mac, without accepting a proposal.
+  func testLinkedProject() {
+    let search = app.textFields["home.search"]
+    XCTAssertTrue(search.waitForExistence(timeout:50))
+    search.tap()
+    search.typeText("$065")
+    tap("find.room.101.-1")
+    verifyCanvas("Dungeon room",timeout:50)
+    tap("studio.document.mac")
+    tap("studio.showOnMac")
+    XCTAssertTrue(app.staticTexts["Selected in Yaze on Mac. No edits were sent."].waitForExistence(timeout:18))
+    tap("Done")
+    tap("studio.construct")
+    verifyCanvas("Room construction canvas",timeout:25)
+    // $065, placement 96. Use document coordinates on both idioms.
+    let size = canvas.frame.size
+    let step = (min(size.width,size.height) - 12) / 64
+    let y = 0.5 - 4*step/size.height
+    let dx = 3*step/size.width
+    point(0.5,y).press(forDuration:0.12,thenDragTo:point(0.5+dx,y))
+    point(0.5+dx,y).press(forDuration:0.12,thenDragTo:point(0.5+dx*2,y))
+    tap("Undo")
+    XCTAssertTrue(app.buttons["Save"].isEnabled)
+    tap("Redo")
+    tap("Save")
+    tap("Send to Mac for review")
+    let receipt = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@", "Mac review ")).firstMatch
+    XCTAssertTrue(receipt.waitForExistence(timeout:50))
+    capture("Placement review")
+    app.terminate()
+    app.launch()
+    XCTAssertTrue(app.buttons["home.room.101.-1"].waitForExistence(timeout:12))
+    search.tap()
+    search.typeText("$8E")
+    tap("find.sheet.142.0")
+    verifyCanvas("Sheet pixel canvas",timeout:50)
+    tap("studio.document.mac")
+    tap("studio.showOnMac")
+    XCTAssertTrue(app.staticTexts["Selected in Yaze on Mac. No edits were sent."].waitForExistence(timeout:18))
+    tap("Done")
+    editAndSave()
+    tap("Send to Mac for review")
+    XCTAssertTrue(receipt.waitForExistence(timeout:50))
+    capture("Indexed review")
+    app.terminate()
+    app.launch()
+    XCTAssertTrue(app.buttons["home.sheet.142.0"].waitForExistence(timeout:10))
+    capture("Bound project Home")
+    tap("home.sheet.142.0")
+    verifyCanvas("Sheet pixel canvas")
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+    tap("Done")
+    tap("home.room.101.-1")
+    verifyCanvas("Dungeon room")
+    tap("studio.construct")
+    verifyCanvas("Room construction canvas",timeout:25)
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+    capture("Reopened placement")
+  }
+
+  func testLinkedDesktop() {
+    // Full app, a dedicated loopback server and a private headless desktop.
+    XCTAssertTrue(app.buttons["index.room.75"].waitForExistence(timeout:18))
+    XCTAssertTrue(app.buttons["index.sheet.142"].exists)
+    capture("Newly paired Home")
+    for (library, item, label) in [("Dungeon","index.room.75","Dungeon room"),
+                                   ("Graphics","index.sheet.142","Sheet pixel canvas")] {
+      tap(item)
+      verifyCanvas(label)
+      tap("studio.document.mac")
+      tap("studio.showOnMac")
+      XCTAssertTrue(app.staticTexts["Selected in Yaze on Mac. No edits were sent."].waitForExistence(timeout:18))
+      capture("Desktop " + library)
+      tap("Done")
+      verifyCanvas(label)
+      if library == "Dungeon" {
+        tap("studio.construct")
+        verifyCanvas("Room construction canvas")
+        point(0.5,0.5).press(forDuration:0.12,thenDragTo:point(0.6,0.5))
+        tap("Undo")
+        tap("Redo")
+        tap("Save")
+      } else { editAndSave() }
+      tap("Send to Mac for review")
+      let review = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@", "Mac review ")).firstMatch
+      XCTAssertTrue(review.waitForExistence(timeout:16))
+      capture(library + " receipt")
+      app.terminate()
+      app.launch()
+    }
+    tap("studio.mac")
+    XCTAssertTrue(app.buttons["mac.open.sheet.142"].waitForExistence(timeout:15))
+    capture("Open from Mac")
+    tap("mac.open.room.75")
+    verifyCanvas("Dungeon room")
+    tap("Done")
+    tap("mac.open.sheet.142")
+    verifyCanvas("Sheet pixel canvas")
+    app.terminate()
+    app.launch()
+    tap("Sprites")
+    tap("studio.sprite.48.2")
+    tap("Edit artwork")
+    verifyCanvas("Sheet pixel canvas")
+    editAndSave()
+    tap("Send PNG to Mac")
+    let delivered = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@", "Mac received the indexed PNG")).firstMatch
+    XCTAssertTrue(delivered.waitForExistence(timeout:15))
+    tap("studio.document.mac")
+    XCTAssertTrue(app.staticTexts["PNG · Lamp keeper · Variation A"].waitForExistence(timeout:10))
+    capture("Delivery receipt")
+  }
+
+  func testMacAndSync() {
+    tap("studio.mac")
+    XCTAssertTrue(app.navigationBars["Mac & Sync"].waitForExistence(timeout:8))
+    capture("Mac and Sync")
+  }
+}

@@ -67,6 +67,15 @@ targets:
       - path: iOS/YazeOverlayView.swift
       - path: iOS/YazePencilWorkspace.swift
       - path: iOS/YazePencilClient.swift
+      - path: iOS/StudioCanvas.swift
+      - path: iOS/StudioPixels.swift
+      - path: iOS/YazeHome.swift
+      - path: iOS/StudioLibrary.swift
+      - path: iOS/StudioRoom.swift
+      - path: iOS/StudioMac.swift
+      - path: iOS/StudioSpriteArt.swift
+      - path: iOS/StudioNPC.swift
+      - path: iOS/StudioDrawing.swift
       - path: iOS/TabletProjectLibrary.swift
       - path: iOS/TabletRoomMechanics.swift
       - path: iOS/TabletRoomSystems.swift
@@ -256,3 +265,38 @@ targets:
       - sdk: CoreGraphics.framework
       - sdk: QuartzCore.framework
       - sdk: AVFoundation.framework
+
+  yaze_studio_ui:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: StudioUITests
+    dependencies:
+      - target: yaze_ios
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: ""
+        PRODUCT_NAME: yaze_studio_ui
+        PRODUCT_BUNDLE_IDENTIFIER: "$(YAZE_IOS_BUNDLE_ID).studio-ui"
+        TEST_TARGET_NAME: yaze_ios
+        SWIFT_OBJC_BRIDGING_HEADER: ""
+        HEADER_SEARCH_PATHS: []
+        SYSTEM_HEADER_SEARCH_PATHS: []
+        LIBRARY_SEARCH_PATHS: []
+        OTHER_LDFLAGS: []
+schemes:
+  yaze_ios:
+    build:
+      targets:
+        yaze_ios: all
+  YazeStudioUITests:
+    build:
+      targets:
+        yaze_ios: all
+        yaze_studio_ui: [test]
+    test:
+      gatherCoverageData: false
+      targets:
+        - yaze_studio_ui

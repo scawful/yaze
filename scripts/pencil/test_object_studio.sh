@@ -27,6 +27,8 @@ func load() throws -> TabletPainting {
 var m=try load(), stale=try load()
 let points=[(1,2),(14,2),(17,5),(30,5)]
 for (x,y) in points { precondition(m.hit(x,y)?.offset == 257) }
+m.draw(0,0,ink:2);m.breakStroke();m.draw(31,6,ink:2);m.cancelStroke()
+precondition(!m.dirty && !m.canUndo && m.pixels == m.original)
 m.draw(30,5,ink:3);m.endStroke()
 for (x,y) in points { precondition(m.raster()[y*32+x]==TabletPainting.rgba(11)) }
 precondition(m.raster().filter{$0 != 0}.count==4)

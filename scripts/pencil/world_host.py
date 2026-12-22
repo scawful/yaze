@@ -1,4 +1,4 @@
-"""Login helper. Only the pinned project's derived page endpoint is available."""
+"""Login helper. Serve paired project requests and one-use Studio invitations over TLS."""
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import ipaddress
@@ -32,6 +32,17 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        if self.path == "/v1/97/studio-pair":
+            from studio_link import redeem
+            if ("Origin" in self.headers or "Transfer-Encoding" in self.headers
+                    or self.headers.get_all("Content-Length") != ["0"]
+                    or len(self.headers.get_all("Authorization", [])) != 1):
+                return self.send_error(403)
+            reply = redeem(private, self.headers.get("Authorization", ""), pair)
+            if not reply:
+                return self.send_error(403)
+            self.reply(json.dumps(reply).encode())
+            return
         route = re.fullmatch(r"/v1/([0-9]{1,3})/world", self.path)
         if (not route or int(route[1]) >= 192 or "Origin" in self.headers or
                 not hmac.compare_digest(self.headers.get("Authorization", ""),
@@ -48,13 +59,16 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             print(type(exc).__name__, flush=True)
             return self.send_error(422)
+        self.reply(body)
+        print(time.strftime("%H%M%S"), "page", result["area"], "staged", result["staged"], flush=True)
+
+    def reply(self, body):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-        print(time.strftime("%H%M%S"), "page", result["area"], "staged", result["staged"], flush=True)
 
 
 class Server(HTTPServer):

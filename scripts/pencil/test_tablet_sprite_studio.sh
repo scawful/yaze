@@ -8,7 +8,7 @@ PYTHONPATH="${SPRITE_HOST_DIR:-scripts/pencil}:scripts/pencil" python3 -B - "$tm
 import json, sys
 from pathlib import Path
 from PIL import Image
-from tablet_sprite_studio import art, directory, poses
+from tablet_sprite_studio import art, directory, poses, sheet_choices
 root=Path(sys.argv[1])
 def write(path, value):
     file=root/path
@@ -44,7 +44,14 @@ write('Data/sprite_catalog.json',dict(format='oracle_sprite_catalog_v1',sprites=
     f'${i:02X}':dict(primary_name='Example',group=g) for i,g in enumerate(['Followers','Items','Bosses','Custom'])}))
 write('Data/npcs/npc_roster.json',dict(format='oracle_npc_roster_v1',schema_version=1,
     npcs=[dict(sprite_id='$30',subtype=3,npc_id='Town',message_ids=['0x0210'])]))
+assert sheet_choices(rule)==dict(slot=0,sheets=[142])
+assert sheet_choices(dict(rule,allowed_sheets=[142,143]))==dict(slot=0,sheets=[142,143])
+assert sheet_choices(dict(rule,allowed_sheets=[247]))==dict(slot=0,sheets=[247])
+for changed in [dict(alt_slot=0),dict(overrides=[{}]),dict(kind="dynamic_vram"),dict(slot=4),
+                dict(allowed_sheets=[142,142]),dict(allowed_sheets=[None]),dict(allowed_sheets=[255])]:
+    assert sheet_choices(dict(rule,**changed)) is None
 rows=directory(root)
+assert next(r for r in rows if r["sprite"]==7)["candidates"]==dict(slot=0,sheets=[142])
 assert {r['category'] for r in rows}=={'Enemies','NPCs','Items','Bosses','Followers','Custom'}
 assert rows[-1]['messages']==[528] and rows[-1]['pose'] is None
 for bad in [dict(overrides=[{}]),dict(allowed_sheets=[142,143]),dict(allowed_sheets=[223]),dict(slot=1)]:

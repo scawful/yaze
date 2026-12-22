@@ -524,6 +524,54 @@ TEST_F(GraphicsEditorSafetyTest, WorldPaintSwitchAndSavePreservesBothPlanes) {
   }
 }
 
+TEST_F(GraphicsEditorSafetyTest, DetachedSpritePagesAreOneScratchEdit) {
+  const auto root = MakeTempDir("yaze_scratch_sprite_");
+  temp_dirs_.push_back(root);
+  const auto path = (root / "scratch.json").string();
+  Rom rom;
+  auto data = MakeGameDataWithSheets(&rom, 0);
+  GraphicsEditor editor(&rom);
+  editor.SetGameData(data.get());
+  auto& scratch =
+      GraphicsEditorUnitTestPeer::InstallPreviewScratch(editor, path);
+  auto& history = GraphicsEditorUnitTestPeer::PreviewHistory(editor);
+  std::vector<GraphicsScratchAsset> pages(3);
+  for (int i = 0; i < 3; ++i) {
+    pages[i].name = "Study " + std::to_string(i + 1);
+    pages[i].pixels[3] = i + 1;
+    pages[i].palette[i + 1] = 0x7c00;
+  }
+  auto invalid = pages;
+  invalid.back().pixels[3] = 16;
+  EXPECT_FALSE(scratch.CreateDetachedDrafts(invalid, "test").ok());
+  EXPECT_TRUE(scratch.library().assets.empty());
+  EXPECT_FALSE(history.CanUndo());
+  auto first = scratch.CreateDetachedDrafts(pages, "iPad test");
+  ASSERT_TRUE(first.ok()) << first.status();
+  ASSERT_EQ(scratch.library().assets.size(), 3u);
+  EXPECT_EQ(scratch.selected_id(), *first);
+  ASSERT_TRUE(history.Undo().ok());
+  EXPECT_TRUE(scratch.library().assets.empty());
+  ASSERT_TRUE(history.Redo().ok());
+  GraphicsEditor reopened_editor(&rom);
+  reopened_editor.SetGameData(data.get());
+  auto& reopened =
+      GraphicsEditorUnitTestPeer::InstallPreviewScratch(reopened_editor, path);
+  const auto& saved = reopened.library();
+  ASSERT_EQ(saved.assets.size(), 3u);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(saved.assets[i].pixels[3], i + 1);
+    EXPECT_EQ(saved.assets[i].palette[i + 1], 0x7c00);
+    EXPECT_EQ(saved.assets[i].source, "iPad test");
+  }
+  std::vector<GraphicsScratchAsset> full(GraphicsScratchLibrary::kMaxAssets - 4,
+                                         pages.front());
+  ASSERT_TRUE(reopened.CreateDetachedDrafts(std::move(full), "Other").ok());
+  const auto before = reopened.library().Serialize();
+  EXPECT_FALSE(reopened.CreateDetachedDrafts(pages, "No space").ok());
+  EXPECT_EQ(reopened.library().Serialize(), before);
+}
+
 TEST_F(GraphicsEditorSafetyTest, PreviewUndoStaysWithItsSourceAcrossAreas) {
   const auto root = MakeTempDir("yaze_preview_history_");
   temp_dirs_.push_back(root);

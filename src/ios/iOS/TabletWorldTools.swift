@@ -287,7 +287,11 @@ struct TabletWorldMenu: View {
         if let open = editors[studio] { request = Request(view:open(context)) }
       }
     }
-    .sheet(item:$request) { $0.view }
+    .fullScreenCover(item:$request) { item in
+      NavigationStack {
+        item.view.toolbar { ToolbarItem(placement:.cancellationAction) { Button("Done") { request = nil } } }
+      }
+    }
     .alert("Map unavailable in this project",isPresented:$warning) { Button("OK") {} }
   }
 }
@@ -431,7 +435,7 @@ struct TabletWorldTools: View {
         Stepper(value:$tile,in:0...(source.count-1)) { sample(tile) }
         if atlas != nil {
           Button("Browse Tile16 catalog") { showCatalog = true }
-            .sheet(isPresented:$showCatalog) {
+            .fullScreenCover(isPresented:$showCatalog) {
               NavigationStack {
                 ScrollView {
                   LazyVGrid(columns:[GridItem(.adaptive(minimum:124))]) {

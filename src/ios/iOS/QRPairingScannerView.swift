@@ -5,6 +5,7 @@ import UIKit
 /// Native camera QR code scanner for `yaze://pair?...` links.
 struct QRPairingScannerView: View {
   @Environment(\.dismiss) private var dismiss
+  var project = false
   let onScan: (String) -> Void
 
   @State private var authorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
@@ -49,7 +50,7 @@ struct QRPairingScannerView: View {
             Label("Camera Access Needed", systemImage: "camera.fill")
               .foregroundStyle(.white)
           } description: {
-            Text("Allow camera access in Settings, or paste a yaze://pair link in the Connect tab.")
+            Text(project ? "Allow camera access in Settings to scan a project code." : "Allow camera access in Settings, or paste a yaze://pair link in Desktop connection.")
               .foregroundStyle(.white.opacity(0.8))
           } actions: {
             Button("Open Settings") {
@@ -73,7 +74,7 @@ struct QRPairingScannerView: View {
           }
         }
       }
-      .navigationTitle("Scan Pairing QR")
+      .navigationTitle(project ? "Scan project code" : "Scan desktop code")
       .navigationBarTitleDisplayMode(.inline)
       .toolbarBackground(.visible, for: .navigationBar)
       .toolbar {
@@ -94,7 +95,7 @@ struct QRPairingScannerView: View {
         .frame(width: 240, height: 240)
         .background(Color.white.opacity(0.03).clipShape(RoundedRectangle(cornerRadius: 20)))
 
-      Text("Run ~/.yaze/gateway/yaze-gateway pair-qr --open on your Mac")
+      Text(project ? "Open Pair Yaze on the Mac with your saved project." : "Run ~/.yaze/gateway/yaze-gateway pair-qr --open on your Mac")
         .font(.caption.weight(.medium))
         .multilineTextAlignment(.center)
         .foregroundStyle(.white)

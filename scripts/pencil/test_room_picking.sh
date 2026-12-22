@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 {
   echo 'import Foundation; import CoreGraphics'
-  sed -n '/^struct TabletLibraryKey:/,/^}/p; /^struct TabletLibraryData:/,/^}/p; /^private enum TabletRoomPicking {/,/^}/p' src/ios/iOS/TabletProjectLibrary.swift
+  sed -n '/^struct TabletLibraryKey:/,/^}/p; /^struct TabletLibraryData:/,/^}/p; /^enum TabletRoomPicking {/,/^}/p' src/ios/iOS/TabletProjectLibrary.swift
   cat <<'SWIFT'
 typealias Object = TabletLibraryData.Object
 let first = Object(id: 3, index: 4, x: 0, y: 0, name: "Edge")
@@ -33,6 +33,16 @@ for side: CGFloat in [240, 375.5, 480, 512] {
   }
 }
 precondition(TabletRoomPicking.pick(objects,at:.zero,side:0,current:4) == nil)
+let tile = TabletLibraryData.Art.Cell(x: 18, y: 49, page: 0, tile: 16, flip: 2, layer: 1)
+let base = Object(id: 1, index: 0, x: 10, y: 48, name: "Long wall")
+let trim = Object(id: 2, index: 1, x: 4, y: 43, name: "Trim")
+for step: CGFloat in [3, 9, 24, 100] {
+  func trace(_ current: Int?) -> Int? {
+    TabletRoomPicking.pick([base, trim], assembly: [[tile],[tile]], point: CGPoint(x:18.7,y:49.2), step:step, current:current)
+  }
+  precondition(trace(nil) == 1 && trace(1) == 0 && trace(0) == 1)
+}
+print("Long traces and cycling overlapping placements passed")
 print("16,384 origins plus overlaps, nearby objects, bounds and empty taps passed")
 SWIFT
 } | xcrun swift -

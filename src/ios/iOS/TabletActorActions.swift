@@ -419,10 +419,13 @@ struct TabletActorActions: View {
           }.disabled(redo.isEmpty)
         }
       }
-      .confirmationDialog("Leave unsaved changes?",isPresented:$leave) {
-        Button("Discard unsaved changes",role:.destructive) { dismiss() }
-        Button("Keep editing",role:.cancel) {}
+      .safeAreaInset(edge:.top) {
+        if draft != saved && leave {
+          StudioExitBar(save: { save(); if draft == saved { dismiss() } },
+                        discard: { dismiss() }, cancel: { leave = false })
+        }
       }
+      .onChange(of:draft == saved) { _, value in if value { leave = false } }
   }
 }
 #endif

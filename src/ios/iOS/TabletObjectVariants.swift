@@ -3,7 +3,7 @@ import CryptoKit
 import SwiftUI
 
 struct VariantCatalog: Decodable {
-  struct Entry: Codable, Equatable, Identifiable {
+  struct Entry: Codable, Hashable, Identifiable {
     let index, object, x, y, size: Int
     let name, origin: String
     let expanded: Bool
@@ -398,11 +398,8 @@ struct TabletObjectVariants: View {
         VStack { Text(error); Button("Retry") { Task { await load() } } }
       } else { ProgressView("Reading dungeon objects…") }
     }.navigationTitle("Object variants").task { if catalog == nil { await load() } }
-      .sheet(item:$selected) { entry in
-        NavigationStack {
-          VariantDetail(entry:entry,room:room,load:{ try await plan(entry) })
-            .toolbar { Button("Done") { selected = nil } }
-        }
+      .navigationDestination(item:$selected) { entry in
+        VariantDetail(entry:entry,room:room,load:{ try await plan(entry) })
       }
   }
 }

@@ -8,7 +8,12 @@ struct RemoteRoomViewerView: View {
   @ScaledMetric(relativeTo: .body) private var scalePickerMinWidth: CGFloat = 180
   @ScaledMetric(relativeTo: .body) private var scalePickerMaxWidth: CGFloat = 260
 
-  @State private var selectedRoomId: Int = 0
+  init(apiClient: DesktopAPIClient, room: Int = 0) {
+    self.apiClient = apiClient
+    _selectedRoomId = State(initialValue: min(RoomCatalog.totalRooms - 1, max(0, room)))
+  }
+
+  @State private var selectedRoomId: Int
   @State private var loadedRoom: LoadedRoom?
   @State private var isLoading = false
   @State private var errorMessage = ""
@@ -112,10 +117,10 @@ struct RemoteRoomViewerView: View {
         .accessibilityLabel("Browse rooms")
       }
     }
-    .sheet(isPresented: $showMetadata) {
+    .navigationDestination(isPresented: $showMetadata) {
       metadataSheet
     }
-    .sheet(isPresented: $showRoomBrowser) {
+    .navigationDestination(isPresented: $showRoomBrowser) {
       roomBrowserSheet
     }
     .onChange(of: scale) { _, _ in
@@ -129,7 +134,7 @@ struct RemoteRoomViewerView: View {
       }
     }
     .task(id: request) {
-      await loadRoom(request)
+      if currentRoom == nil { await loadRoom(request) }
     }
   }
 
@@ -269,7 +274,6 @@ struct RemoteRoomViewerView: View {
   }
 
   private var metadataSheet: some View {
-    NavigationStack {
       List {
         if let meta = currentRoom?.metadata {
           Section("Room Properties") {
@@ -301,8 +305,6 @@ struct RemoteRoomViewerView: View {
       .toolbar { ToolbarItem(placement: .confirmationAction) {
         Button("Done") { showMetadata = false }
       } }
-    }
-    .presentationDetents([.medium, .large])
   }
 
   private func metadataRow(_ label: String, _ value: String) -> some View {
@@ -316,7 +318,6 @@ struct RemoteRoomViewerView: View {
   }
 
   private var roomBrowserSheet: some View {
-    NavigationStack {
       List {
         ForEach(allRooms) { room in
           Button {
@@ -350,8 +351,6 @@ struct RemoteRoomViewerView: View {
       } }
       .navigationTitle("Room Browser")
       .navigationBarTitleDisplayMode(.inline)
-    }
-    .presentationDetents([.medium, .large])
   }
 
   // MARK: - Data loading

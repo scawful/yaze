@@ -7,6 +7,7 @@
 
 #include "absl/status/statusor.h"
 #include "app/editor/dungeon/dungeon_room_transfer.h"
+#include "app/editor/graphics/graphics_scratch_asset.h"
 #include "app/editor/overworld/live_proposal.h"
 #include "core/actor_proposal.h"
 
@@ -30,7 +31,7 @@ struct Binding {
   bool both, editable;
 };
 
-enum class Kind { kTerrain, kRoom, kSheet, kStudy };
+enum class Kind { kTerrain, kRoom, kSheet, kStudy, kSprite, kObjectArt };
 struct Review {
   Kind kind;
   int id = 0, variant = 0;
@@ -42,6 +43,12 @@ struct Review {
   std::string pixels, study;
   int bpp = 0;
   std::vector<core::ActorPixel> edits;
+  // Sprite packs and room-bound tiles can only become independent drawings.
+  std::vector<GraphicsScratchAsset> draft_pages;
+  bool detached() const {
+    return kind == Kind::kStudy || kind == Kind::kSprite ||
+           kind == Kind::kObjectArt;
+  }
 };
 
 std::filesystem::path Home();

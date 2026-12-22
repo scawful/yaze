@@ -37,6 +37,7 @@ struct CompanionTabView: View {
   @ObservedObject private var autoConnector = YazeSharedServices.shared.autoConnector
 
   @State private var selectedTab: Tab = .proposals
+  @State private var reviewing = false
   @State private var waitingProposalsCount: Int = 0
   @State private var waitingReviewsCount: Int = 0
   @State private var showQRScanner = false
@@ -50,17 +51,22 @@ struct CompanionTabView: View {
     selectedTab = .annotate
   }
 
+  private func showConnection() {
+    selectedTab = .connect
+    reviewing = true
+  }
+
   private func reconnectNow() {
     sharedServices.reconnectNow()
   }
 
   private func handlePairingCode(_ raw: String) {
     if !sharedServices.handlePairingCode(raw) {
-      selectedTab = .connect
+      showConnection()
     }
   }
 
-  var body: some View {
+  private var reviewTabs: some View {
     TabView(selection: $selectedTab) {
       UnifiedReviewDeckView(
         apiClient: apiClient,
@@ -69,7 +75,7 @@ struct CompanionTabView: View {
         isProbing: autoConnector.isProbing,
         onReconnect: reconnectNow,
         onScanQR: { showQRScanner = true },
-        onOpenConnect: { selectedTab = .connect },
+        onOpenConnect: showConnection,
         onOpenAnnotate: openInAnnotate,
         onOpenImGui: openImGuiHandler
       )
@@ -86,7 +92,7 @@ struct CompanionTabView: View {
         isProbing: autoConnector.isProbing,
         onReconnect: reconnectNow,
         onScanQR: { showQRScanner = true },
-        onOpenConnect: { selectedTab = .connect },
+        onOpenConnect: showConnection,
         onOpenImGui: openImGuiHandler
       )
       .tabItem {
@@ -101,7 +107,7 @@ struct CompanionTabView: View {
         isProbing: autoConnector.isProbing,
         onReconnect: reconnectNow,
         onScanQR: { showQRScanner = true },
-        onOpenConnect: { selectedTab = .connect }
+        onOpenConnect: showConnection
       )
       .tabItem {
         Label("Annotate", systemImage: "pencil.and.outline")
@@ -115,7 +121,7 @@ struct CompanionTabView: View {
           isProbing: autoConnector.isProbing,
           onReconnect: reconnectNow,
           onScanQR: { showQRScanner = true },
-          onOpenConnect: { selectedTab = .connect },
+          onOpenConnect: showConnection,
           onOpenAnnotate: openInAnnotate,
           onOpenImGui: openImGuiHandler
         )
@@ -138,7 +144,36 @@ struct CompanionTabView: View {
       }
       .tag(Tab.connect)
     }
-    .sheet(isPresented: $showQRScanner) {
+  }
+
+  var body: some View {
+    Group {
+      #if YAZE_COMPANION_STANDALONE
+      reviewTabs
+      #else
+      if reviewing {
+        reviewTabs.onAppear { sharedServices.startIfNeeded(discover:true) }
+          .safeAreaInset(edge: .top, spacing: 0) {
+          HStack {
+            Button("Home", systemImage:"house") { reviewing = false }
+              .frame(minHeight:44).accessibilityIdentifier("review.home")
+            Spacer()
+            Button("ImGui editors", systemImage:"macwindow") { YazeWorkspaceSwitcher.openImGui() }
+              .frame(minHeight:44)
+          }.padding(.horizontal).background(.bar)
+        }
+      } else {
+        YazeHome {
+          selectedTab = .proposals
+          reviewing = true
+        }
+      }
+      #endif
+    }
+    .onReceive(NotificationCenter.default.publisher(for:.yazeWorkspaceSwitchMode)) { note in
+      if note.userInfo?["mode"] as? String == "companion" { reviewing = false }
+    }
+    .fullScreenCover(isPresented: $showQRScanner) {
       QRPairingScannerView { code in
         handlePairingCode(code)
       }
@@ -169,7 +204,7 @@ struct CompanionTabView: View {
       _ = sharedServices.handleIncomingURL(url)
     }
     .onChange(of: discovery.discoveredHosts) { _, hosts in
-      if !apiClient.isConnected && hosts.contains(where: { !$0.host.isEmpty }) {
+      if settingsStore.settings.remote.autoConnect && !apiClient.isConnected && hosts.contains(where: { !$0.host.isEmpty }) {
         autoConnector.connectBestAvailable(
           settingsStore: settingsStore,
           discovery: discovery,

@@ -8,7 +8,6 @@ struct ProjectBrowserView: View {
   @ObservedObject var desktopClient: DesktopAPIClient
   @StateObject private var remote = YazePencilClient()
   @State private var macProject: YazePencilProject?
-  @State private var showWorldEditor = false
   @State private var showRemote = false
   @State private var macRefresh = 0
   @State private var showCreateSheet = false
@@ -19,13 +18,6 @@ struct ProjectBrowserView: View {
   var body: some View {
     List {
       if UIDevice.current.userInterfaceIdiom == .pad {
-        if TabletWorldPage.installed {
-          Section("On this iPad") {
-            Button { showWorldEditor = true } label: {
-              Label("Oracle of Secrets · Overworld", systemImage: "map").frame(minHeight: 44)
-            }
-          }
-        }
         Section("On your Mac") {
           Button { showRemote = true } label: {
             HStack(spacing: 12) {
@@ -120,9 +112,6 @@ struct ProjectBrowserView: View {
       }
     }
     .navigationTitle("Projects")
-    .fullScreenCover(isPresented: $showWorldEditor) {
-      TabletWorldEditor()
-    }
     .fullScreenCover(isPresented: $showRemote, onDismiss: { macRefresh += 1 }) {
       YazePencilWorkspace(desktopClient: desktopClient, settingsStore: settingsStore)
     }
@@ -131,7 +120,7 @@ struct ProjectBrowserView: View {
         Button {
           showCreateSheet = true
         } label: {
-          Image(systemName: "plus")
+          Image(systemName: "plus").accessibilityLabel("New project")
         }
       }
       ToolbarItem(placement: .topBarLeading) {
@@ -139,11 +128,11 @@ struct ProjectBrowserView: View {
           documentManager.startMonitoring()
           macRefresh += 1
         } label: {
-          Image(systemName: "arrow.clockwise")
+          Image(systemName: "arrow.clockwise").accessibilityLabel("Refresh projects")
         }
       }
     }
-    .sheet(isPresented: $showCreateSheet) {
+    .fullScreenCover(isPresented: $showCreateSheet) {
       createProjectSheet
     }
     .onAppear {

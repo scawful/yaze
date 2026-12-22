@@ -221,6 +221,171 @@ TEST_F(PencilReviewTest,
   EXPECT_FALSE(publish());
 }
 
+TEST_F(PencilReviewTest,
+       ObjectDrawingRequiresItsEntranceOccurrenceAndExactTiles) {
+  const std::string before(4096, 0);
+  const auto hash = ComputeSourceArtifactSha256(before);
+  std::vector<std::array<uint8_t, 4>> palette;
+  std::vector<int> colors;
+  for (int i = 0; i < 16; ++i) {
+    colors.push_back(i);
+    palette.push_back({uint8_t(i * 8), 0, 0, 255});
+  }
+  const Json object = {{"index", 0}, {"id", 1}, {"x", 1}, {"y", 2}};
+  const Json page = {
+      {"sheet", 8},       {"row", 2},      {"window", "Room override"},
+      {"colors", colors}, {"upper", {33}}, {"backing", 0}};
+  const Json source_page = {{"indices", absl::Base64Escape(before)},
+                            {"fingerprint", hash},
+                            {"limit", 7}};
+  library = {{"roomBinding", 2},
+             {"version", version},
+             {"incomplete", false},
+             {"id", 101},
+             {"kind", "room"},
+             {"variant", 50},
+             {"objects", Json::array({object})}};
+  auto& art = library["art"];
+  art["sheets"] = Json::array({source_page});
+  art["pages"] = Json::array({page});
+  art["assembly"] =
+      Json::parse(R"([[{"page":0,"tile":33},{"page":0,"tile":34}]])");
+  const auto binding = home / "sync" / "library" / "room-101-50.json";
+  Write(binding, library.dump());
+
+  auto publish = [&](const std::vector<int>& tiles) {
+    std::string after = before;
+    for (int tile : tiles)
+      after[(tile / 16) * 1024 + (tile % 16) * 8] = 3;
+    auto image =
+        util::EncodeIndexedPng(
+            128, 32, std::vector<uint8_t>(after.begin(), after.end()), palette)
+            .value();
+    std::string bytes(image.begin(), image.end());
+    Json sheet = {{"sheet", 8},
+                  {"window", "Room override"},
+                  {"row", 2},
+                  {"limit", 7},
+                  {"tiles", tiles},
+                  {"before", hash},
+                  {"after", ComputeSourceArtifactSha256(after)},
+                  {"file", "0-sheet-08.png"},
+                  {"pngDigest", ComputeSourceArtifactSha256(bytes)}};
+    packet = {{"schema", "yaze.ipad.object_art_review.v1"},
+              {"target", "dungeon"},
+              {"version", version},
+              {"room", 101},
+              {"entrance", 50},
+              {"object", object},
+              {"sheets", Json::array({sheet})},
+              {"previewDigest", ComputeSourceArtifactSha256(png)}};
+    auto folder = home / "sync" / "object-art" /
+                  ComputeSourceArtifactSha256(packet.dump());
+    Write(folder / "preview.png", png);
+    Write(folder / "0-sheet-08.png", bytes);
+    Write(folder / "review.json", packet.dump());
+    return folder / "review.json";
+  };
+  const auto path = publish({33});
+  EXPECT_EQ(List(home), std::vector<fs::path>{path});
+  auto single = Read(source, version, path);
+  ASSERT_TRUE(single.ok()) << single.status();
+  EXPECT_TRUE(single->detached());
+  ASSERT_EQ(single->draft_pages.size(), 1);
+  EXPECT_EQ(single->draft_pages[0].pixels[2056], 3);
+  EXPECT_EQ(single->draft_pages[0].palette[3], 11);
+  auto mixed = Read(source, version, publish({33, 34}));
+  ASSERT_TRUE(mixed.ok()) << mixed.status();
+  ASSERT_EQ(mixed->draft_pages.size(), 2);
+  EXPECT_EQ(mixed->draft_pages[0].pixels, mixed->draft_pages[1].pixels);
+  EXPECT_EQ(mixed->draft_pages[0].palette[3], 3);
+  EXPECT_EQ(mixed->draft_pages[1].palette[3], 11);
+  EXPECT_FALSE(Read(source, version, publish({32})).ok());
+  library["variant"] = 37;
+  Write(binding, library.dump());
+  EXPECT_FALSE(Read(source, version, path).ok());
+  library["variant"] = 50;
+  library["objects"][0]["x"] = 3;
+  Write(binding, library.dump());
+  EXPECT_FALSE(Read(source, version, path).ok());
+  library["objects"][0] = object;
+  Write(binding, library.dump());
+  Write(path.parent_path() / "0-sheet-08.png", "changed");
+  EXPECT_FALSE(Read(source, version, path).ok());
+}
+
+TEST_F(PencilReviewTest, SpritePacksKeepIndicesPaletteAndPageOrder) {
+  const std::string asset = "Data/graphics/npcs/moth.png";
+  std::string palette;
+  std::vector<std::array<uint8_t, 4>> rgba;
+  Json colors = Json::array();
+  for (int i = 0; i < 16; ++i) {
+    // Repeated RGB values must not merge indices.
+    const uint8_t red = i == 2 ? 8 : i * 8;
+    palette.append({char(red), char(64), char(96)});
+    rgba.push_back({red, 64, 96, uint8_t(i ? 255 : 0)});
+    colors.push_back((red << 16) | 0x4060);
+  }
+  auto publish = [&]() {
+    auto json = packet.dump();
+    auto folder =
+        home / "sync" / "sprite-review" / ComputeSourceArtifactSha256(json);
+    Write(folder / "editable.png", png);
+    Write(folder / "review.json", json);
+    return folder / "review.json";
+  };
+  for (int n : {1, 2, 3}) {
+    std::string before(4096 * n, 0), after = before;
+    for (int i = 0; i < n; ++i)
+      after[i * 4096 + 129] = char(i + 1);
+    std::vector<uint8_t> data(after.begin(), after.end());
+    for (int i = 0; i < 1024; ++i)
+      data.push_back((i % 128) / 8);
+    auto encoded = util::EncodeIndexedPng(128, n * 32 + 8, data, rgba);
+    ASSERT_TRUE(encoded.ok()) << encoded.status();
+    png.assign(encoded->begin(), encoded->end());
+    packet = {{"schema", "yaze.ios.sprite_art_review.v1"},
+              {"name", "Moth"},
+              {"study", "Variation A"},
+              {"asset", asset},
+              {"version", version},
+              {"colors", colors},
+              {"sprite", 48},
+              {"subtype", -1},
+              {"digest",
+               ComputeSourceArtifactSha256(asset + '\0' + before + palette)},
+              {"original", absl::Base64Escape(before)},
+              {"pixels", absl::Base64Escape(after)}};
+    const auto path = publish();
+    auto review = Read(source, version, path);
+    ASSERT_TRUE(review.ok()) << review.status();
+    EXPECT_TRUE(review->detached());
+    ASSERT_EQ(review->draft_pages.size(), n);
+    EXPECT_EQ(List(home).size(), n);
+    for (int i = 0; i < n; ++i) {
+      const auto& page = review->draft_pages[i];
+      ASSERT_TRUE(page.Validate().ok());
+      EXPECT_EQ(page.bpp, 4);
+      EXPECT_EQ(page.pixels[129], i + 1);
+      EXPECT_EQ(page.palette[1], (12 << 10) | (8 << 5) | 1);
+      EXPECT_EQ(page.palette[1], page.palette[2]);
+      EXPECT_TRUE(page.source_path.empty());
+    }
+    EXPECT_FALSE(Read(source, std::string(64, 'b'), path).ok());
+    Write(path.parent_path() / "editable.png", "replaced");
+    EXPECT_FALSE(Read(source, version, path).ok());
+  }
+  auto valid = packet;
+  packet["colors"][1] = 0;
+  EXPECT_FALSE(Read(source, version, publish()).ok());
+  packet = valid;
+  packet["asset"] = "different.png";
+  EXPECT_FALSE(Read(source, version, publish()).ok());
+  packet = valid;
+  packet["pixels"] = absl::Base64Escape(std::string(12288, 5));
+  EXPECT_FALSE(Read(source, version, publish()).ok());
+}
+
 TEST_F(PencilReviewTest, OnlyClearedSheetsForTheExactWindowMayBeApplied) {
   Sheet();
   auto path = Publish("sheet-225-4.json");

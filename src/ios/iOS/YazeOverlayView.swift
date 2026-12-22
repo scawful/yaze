@@ -95,20 +95,6 @@ struct YazeOverlayView: View {
   @State private var showOracleTools = false
   @State private var showRemoteDesktop = false
   @State private var showPencilRemote = false
-  @State private var showWorldEditor = false
-  @State private var didOpenTabletWorld = false
-  @State private var classic = false
-  @State private var initialEditor: String?
-  @AppStorage("Yaze.Tablet.resume") private var resumeLocal = true
-  private var projectHome: Bool {
-    UIDevice.current.userInterfaceIdiom == .pad && !classic && !canSave
-  }
-
-  private func openLocal(_ editor:String?) {
-    initialEditor = editor
-    resumeLocal = true
-    showWorldEditor = true
-  }
   @State private var showProposals = false
   @State private var showReviews = false
   @State private var showWorldAtlas = false
@@ -143,11 +129,6 @@ struct YazeOverlayView: View {
 
       ZStack(alignment: .topLeading) {
         Color.clear.allowsHitTesting(false)
-        if projectHome {
-          TabletProjectHome(open:openLocal,projects:openProjectBrowser,projectFile:openProjectPicker,
-            rom:openRomPicker,classic:{ classic = true },remote:openPencilRemote,
-            connection:openRemoteDesktop,settings:openSettings)
-        } else {
         VStack(spacing: 12) {
           Group {
             if canvasFocused { canvasBar }
@@ -157,9 +138,7 @@ struct YazeOverlayView: View {
                 HStack(spacing: 4) {
                   mainMenuButton(controlSize: 44)
                   editorPicker(controlSize: 44)
-                  if UIDevice.current.userInterfaceIdiom == .pad {
-                    projectShortcut
-                  }
+                  homeButton
                   Spacer(minLength: 0)
                   if supportsFocus { focusButton }
                 }
@@ -198,21 +177,18 @@ struct YazeOverlayView: View {
               .padding(.bottom, bottomPadding)
           }
         }
-        }
       }
-      .ignoresSafeArea(edges: projectHome ? [] : .top)
+      .ignoresSafeArea(edges: .top)
     }
-    .task {
-      guard UIDevice.current.userInterfaceIdiom == .pad else { return }
-      guard TabletWorldPage.installed, !didOpenTabletWorld,
-            resumeLocal, (TabletResume.read() != nil ||
-              UserDefaults.standard.object(forKey:"Yaze.PencilRemote.area") != nil ||
-              ProcessInfo.processInfo.environment["YAZE_OPEN_TABLET_WORLD"] == "1") else { return }
-      didOpenTabletWorld = true
-      do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-      guard projectHome, !showWorldEditor, !showRemoteDesktop, !showMainMenu, !showSettings, !showProjectPicker, !showRomPicker,
-            !showProjectBrowser, !showPencilRemote, !canvasFocused else { return }
-      showWorldEditor = true
+    .task(id: sharedServices.fileAction) {
+      guard let action = sharedServices.fileAction else { return }
+      sharedServices.fileAction = nil
+      if canvasFocused { leaveFocus() }
+      switch action {
+      case .openRom: openRomPicker()
+      case .openProject: openProjectPicker()
+      case .projects: openProjectBrowser()
+      }
     }
     .onPreferenceChange(OverlayTopInsetKey.self) { value in
       overlayHeight = max(0, value.rounded())
@@ -241,12 +217,11 @@ struct YazeOverlayView: View {
       romTitle = (info["romTitle"] as? String) ?? ""
       refreshDungeonRoomsIfNeeded()
     }
-    .sheet(isPresented: $showInspector, onDismiss: {
+    .fullScreenCover(isPresented: $showInspector, onDismiss: {
       canvasContext = YazeIOSBridge.tabletContext()
     }) {
       TabletInspector(dungeon: isDungeonEditor, graphics: currentEditorType == "Graphics",
                       rooms: dungeonRooms, context: canvasContext)
-        .presentationDetents([.medium, .large])
     }
     .alert("Canvas editing", isPresented: Binding(
       get: { canvasError != nil }, set: { if !$0 { canvasError = nil } }
@@ -269,7 +244,7 @@ struct YazeOverlayView: View {
       }
       handleOverlayCommand(command)
     }
-    .sheet(isPresented: $showSettings) {
+    .fullScreenCover(isPresented: $showSettings) {
       SettingsView(settingsStore: settingsStore)
     }
     .sheet(isPresented: $showAiPanel) {
@@ -287,7 +262,7 @@ struct YazeOverlayView: View {
                                presentSheet(.exportPicker)
                              })
     }
-    .sheet(isPresented: $showMainMenu) {
+    .fullScreenCover(isPresented: $showMainMenu) {
       OverlayMainMenuView(settingsStore: settingsStore,
                           buildStore: buildStore,
                           openRomPicker: openRomPicker,
@@ -303,8 +278,6 @@ struct YazeOverlayView: View {
                           openCommandPalette: { YazeIOSBridge.showCommandPalette() },
                           openProjectManager: { YazeIOSBridge.showProjectManagement() },
                           openProjectFile: { YazeIOSBridge.showProjectFileEditor() })
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
     }
     .sheet(isPresented: $showRomPicker) {
       DocumentPicker(contentTypes: [UTType(filenameExtension: "sfc") ?? .data,
@@ -339,36 +312,27 @@ struct YazeOverlayView: View {
           .padding()
       }
     }
-    .sheet(isPresented: $showProjectBrowser) {
+    .fullScreenCover(isPresented: $showProjectBrowser) {
       NavigationStack {
         ProjectBrowserView(documentManager: documentManager, settingsStore: settingsStore, desktopClient: desktopAPIClient)
-      }
-      .presentationDetents([.medium, .large])
-      .presentationDragIndicator(.visible)
+          .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Done") { showProjectBrowser = false } }
+          }
+      }.tint(.studioAccent)
     }
     .sheet(isPresented: $showOracleTools) {
       OracleToolsTab(settingsStore: settingsStore, apiClient: desktopAPIClient)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
-    .fullScreenCover(isPresented: $showWorldEditor, onDismiss: {
-      resumeLocal = false
-      initialEditor = nil
-    }) {
-      TabletWorldEditor(initialEditor:initialEditor)
-    }
     .fullScreenCover(isPresented: $showPencilRemote) {
       YazePencilWorkspace(desktopClient: desktopAPIClient, settingsStore: settingsStore)
     }
-    .sheet(isPresented: $showRemoteDesktop) {
-      DesktopConnectionView(
-        apiClient: desktopAPIClient,
-        discovery: sharedServices.discovery,
-        settingsStore: settingsStore,
-        autoConnector: sharedServices.autoConnector
-      )
-      .presentationDetents([.medium, .large])
-      .presentationDragIndicator(.visible)
+    .fullScreenCover(isPresented: $showRemoteDesktop) {
+      NavigationStack {
+        StudioMac(page: TabletResume.lastArea)
+          .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Done") { showRemoteDesktop = false } } }
+      }
     }
     .sheet(isPresented: $showProposals) {
       UnifiedReviewDeckView(
@@ -473,6 +437,7 @@ struct YazeOverlayView: View {
 
   private var canvasBar: some View {
     HStack(spacing: 4) {
+      homeButton
       Menu {
         ForEach(editingModes.filter { $0 != currentEditorType }, id: \.self) { destination in
           Button {
@@ -534,25 +499,7 @@ struct YazeOverlayView: View {
     return HStack(spacing: isCompact ? 6 : 8) {
       mainMenuButton(controlSize: controlSize)
 
-      Button {
-        triggerSelectionHaptic()
-        YazeWorkspaceSwitcher.openCompanion()
-      } label: {
-        HStack(spacing: 4) {
-          Image(systemName: "square.grid.2x2")
-            .font(.system(size: 14, weight: .semibold))
-          if !isCompact {
-            Text("Hub")
-              .font(.caption.weight(.semibold))
-          }
-        }
-        .padding(.horizontal, isCompact ? 7 : 9)
-        .frame(height: max(30, controlSize - 6))
-        .background(Color.accentColor.opacity(0.18))
-        .clipShape(Capsule())
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Switch to SwiftUI Workspace")
+      homeButton
 
       if isDungeonEditor || !isCompact {
         OverlayGlyphButton(systemImage: "sidebar.left", iconSize: 18, controlSize: controlSize) {
@@ -571,9 +518,6 @@ struct YazeOverlayView: View {
       editorPicker(controlSize: controlSize)
       if supportsFocus { focusButton }
 
-      if UIDevice.current.userInterfaceIdiom == .pad {
-        projectShortcut
-      }
 
       if UIDevice.current.userInterfaceIdiom != .pad && desktopAPIClient.isConnected {
         Button {
@@ -717,12 +661,12 @@ struct YazeOverlayView: View {
         }
       }
 
-      Section("SwiftUI Workspace") {
+      Section("Yaze") {
         Button {
           triggerSelectionHaptic()
           YazeWorkspaceSwitcher.openCompanion()
         } label: {
-          Label("Switch to SwiftUI Hub", systemImage: "square.grid.2x2")
+          Label("Home", systemImage: "house")
         }
         Button {
           presentSheet(.proposals)
@@ -986,6 +930,8 @@ struct YazeOverlayView: View {
       .frame(height: controlSize)
       .padding(.horizontal, 8)
     }
+    .accessibilityIdentifier("imgui.editors")
+    .accessibilityValue(label)
   }
 
   private func editorIcon(for name: String) -> String {
@@ -1044,13 +990,19 @@ struct YazeOverlayView: View {
     presentSheet(.oracleTools)
   }
 
-  private var projectShortcut: some View {
+  private var homeButton: some View {
     Button {
-      if canSave { openProjectBrowser() }
-      else { classic = false }
+      triggerSelectionHaptic()
+      YazeWorkspaceSwitcher.openCompanion()
     } label: {
-      Label("Projects",systemImage:"folder").frame(minHeight:44)
+      HStack(spacing: 5) {
+        Image(systemName: "house")
+        if horizontalSizeClass == .regular && !canvasFocused { Text("Home").font(.subheadline.weight(.medium)) }
+      }.frame(minWidth:44, minHeight:44).contentShape(Rectangle())
     }
+    .buttonStyle(.plain)
+    .accessibilityLabel("Home")
+    .accessibilityIdentifier("imgui.home")
   }
 
   private func openPencilRemote() {
@@ -1661,7 +1613,7 @@ private struct OverlayMainMenuView: View {
 
         Section("Quick Actions") {
           if UIDevice.current.userInterfaceIdiom == .pad {
-            OverlayMenuRow(title: "Mac Remote", systemImage: "applepencil") {
+            OverlayMenuRow(title: "Live Pencil & Overworld", systemImage: "applepencil") {
               runAndDismiss(openPencilRemote)
             }
           }
@@ -1767,6 +1719,7 @@ private struct OverlayMenuRow: View {
 }
 
 struct SettingsView: View {
+  @Environment(\.dismiss) private var dismiss
   @ObservedObject var settingsStore: YazeSettingsStore
 
   var body: some View {
@@ -1806,6 +1759,7 @@ struct SettingsView: View {
       }
       .navigationTitle("Settings")
       .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
         ToolbarItem(placement: .confirmationAction) {
           Button("Save") { settingsStore.saveAndReport() }
         }

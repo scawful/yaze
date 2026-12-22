@@ -91,18 +91,28 @@ def frames(body, sheet, slot):
     return result
 
 
+def sheet_choices(rule):
+    """Offer the project's explicit source candidates, never a runtime guess."""
+    if (rule.get("kind") != "static_sheet" or rule.get("overrides")
+            or rule.get("alt_slot") is not None or not isinstance(rule.get("allowed_sheets"), list)):
+        return None
+    try:
+        slot = number(rule["slot"])
+        allowed = [number(n) for n in rule["allowed_sheets"]]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    if (slot not in range(4) or not allowed or len(allowed) != len(set(allowed))
+            or not all(0x73 <= n < 0xFF for n in allowed)):
+        return None
+    return dict(slot=slot, sheets=allowed)
+
+
 def poses(text, rule):
     text = re.sub(r";[^\n]*", "", text)
     sheet, slot = None, -1
-    if (
-        rule.get("kind") == "static_sheet"
-        and not rule.get("overrides")
-        and not rule.get("alt_slot")
-        and len(rule.get("allowed_sheets", [])) == 1
-    ):
-        candidate = number(rule["allowed_sheets"][0])
-        if 0x73 <= candidate < 0xDF and number(rule["slot"]) in range(4):
-            sheet, slot = candidate, number(rule["slot"])
+    choices = sheet_choices(rule)
+    if choices and len(choices["sheets"]) == 1 and choices["sheets"][0] < 0xDF:
+        sheet, slot = choices["sheets"][0], choices["slot"]
     scopes = re.split(r"(?m)^\s*([a-zA-Z_]\w*):\s*$", text)
     draws = []
     for label, body in zip(scopes[1::2], scopes[2::2]):
@@ -134,33 +144,91 @@ def poses(text, rule):
     return dict(label=label, frames=table, clips=clips)
 
 
+SWATCHES = bytes((i % 128) // 8 for i in range(128 * 8))
+
+
+def read_portrait(code, rel):
+    path = code / rel
+    packed = rel.startswith(("Data/graphics/sprites/", "Data/graphics/editable/")) and rel.endswith("_editable.png")
+    if (
+        not (packed or rel.startswith("Data/graphics/npcs/") and rel.endswith(".png"))
+        or ".." in Path(rel).parts or path.resolve() != path
+        or path.is_symlink()
+        or not path.is_file()
+        or not path.resolve().is_relative_to(code)
+    ):
+        return None, None
+    try:
+        with Image.open(path, formats=["PNG"]) as image:
+            if image.width > 256 or image.height > 256 or image.mode != "P":
+                return None, None
+            drawing = None
+            if image.width == 128 and image.height in (40, 72, 104) and image.info.get("transparency") == 0:
+                pixels = image.tobytes()
+                palette = bytes((image.getpalette() or [])[:48])
+                if (len(palette) == 48 and max(pixels) < 16
+                        and pixels[-1024:] == SWATCHES):
+                    pixels = pixels[:-1024]
+                    drawing = dict(
+                        indices=base64.b64encode(pixels).decode(),
+                        colors=[int.from_bytes(palette[i:i+3], "big") for i in range(0, 48, 3)],
+                        digest=hashlib.sha256(rel.encode() + b"\0" + pixels + palette).hexdigest(),
+                    )
+                    image = image.crop((0, 0, 128, image.height - 8))
+            image.thumbnail((64, 64), Image.Resampling.NEAREST)
+            png = io.BytesIO()
+            image.convert("RGBA").save(png, format="PNG")
+            return base64.b64encode(png.getvalue()).decode(), drawing
+    except (OSError, ValueError):
+        return None, None
+
+
+def review_drawing(code, version, draft):
+    """Rebind to a trusted roster entry. A client can send indices, never a path."""
+    if (not isinstance(draft, dict)
+            or set(draft) != {"sprite", "subtype", "version", "digest", "pixels", "study"}
+            or draft["version"] != version
+            or type(draft["sprite"]) is not int or type(draft["subtype"]) is not int
+            or not 0 <= draft["sprite"] <= 255 or not -1 <= draft["subtype"] <= 255
+            or draft["study"] not in ("Variation A", "Variation B", "Scratch")
+            or not isinstance(draft["pixels"], str) or len(draft["pixels"]) not in (5464, 10924, 16384)):
+        raise ValueError()
+    pixels = base64.b64decode(draft["pixels"], validate=True)
+    if len(pixels) not in (4096, 8192, 12288) or max(pixels) > 15:
+        raise ValueError()
+    # A generic sprite may have many unassigned catalog entries. Bind to
+    # the server's path + palette + indices digest as well as the actor.
+    candidates = [r for r in directory(code) if r["sprite"] == draft["sprite"]
+                  and r["subtype"] == draft["subtype"] and r["drawing"]
+                  and r["drawing"]["digest"] == draft["digest"]]
+    if len({r["asset"] for r in candidates}) != 1:
+        raise ValueError()
+    row = candidates[0]
+    source = row["drawing"]
+    original = base64.b64decode(source["indices"])
+    if len(pixels) != len(original) or pixels == original:
+        raise ValueError()
+    image = Image.frombytes("P", (128, len(pixels) // 128 + 8), pixels + SWATCHES)
+    image.putpalette(b"".join(c.to_bytes(3, "big") for c in source["colors"]))
+    image.info["transparency"] = 0
+    names = sorted({r["name"] for r in candidates})
+    return dict(schema="yaze.ios.sprite_art_review.v1", asset=row["asset"], name=" / ".join(names),
+                colors=source["colors"], original=source["indices"], **draft), image
+
+
 def directory(code):
     if Path(code).is_symlink():
         raise ValueError("Unbound compiler source")
     code = Path(code).resolve()
 
+    portraits = {}
+
     def portrait(rel):
-        # This is an asset thumbnail, never an inferred pose or a playback frame.
-        path = code / rel
-        if (
-            not rel.startswith("Data/graphics/npcs/")
-            or not rel.endswith(".png")
-            or ".." in Path(rel).parts
-            or path.is_symlink()
-            or not path.is_file()
-            or not path.resolve().is_relative_to(code)
-        ):
-            return None
-        try:
-            with Image.open(path, formats=["PNG"]) as image:
-                if image.width > 256 or image.height > 256 or image.mode != "P":
-                    return None
-                image.thumbnail((64, 64), Image.Resampling.NEAREST)
-                png = io.BytesIO()
-                image.convert("RGBA").save(png, format="PNG")
-                return base64.b64encode(png.getvalue()).decode()
-        except OSError:
-            return None
+        # A roster entry names a packed sheet. Never guess an animation or
+        # infer an individual character's bounds from its pack.
+        if rel not in portraits:
+            portraits[rel] = read_portrait(code, rel)
+        return portraits[rel]
 
     def read(rel):
         path = code / rel
@@ -236,7 +304,10 @@ def directory(code):
                 pose = poses(read(paths[0]), requirements.get(ident, {}))
             except (TypeError, ValueError, KeyError):
                 pass
-        variants = {v["subtype"]: v["display_label"] for v in row.get("variants", [])}
+        # The catalog also contains descriptive entries with no numeric
+        # subtype. Those already have the base row above the variants.
+        variants = {v["subtype"]: v["display_label"] for v in row.get("variants", [])
+                    if type(v.get("subtype")) is int and 0 <= v["subtype"] <= 255}
         people = [
             n
             for n in npcs
@@ -267,6 +338,7 @@ def directory(code):
                 ),
                 "Custom",
             )
+            thumbnail, drawing = portrait(n.get("editable_png") or "")
             rows.append(
                 dict(
                     sprite=ident,
@@ -277,8 +349,10 @@ def directory(code):
                     paths=paths,
                     asset=n.get("editable_png") or "",
                     messages=[number(m) for m in n.get("message_ids", [])],
-                    thumbnail=portrait(n.get("editable_png") or ""),
+                    thumbnail=thumbnail,
+                    drawing=drawing,
                     pose=None if n else pose,
+                    candidates=None if n else sheet_choices(requirements.get(ident, {})),
                 )
             )
     return rows

@@ -33,6 +33,15 @@ absl::Status Hold(const std::string& why) {
 std::string Title(const Review& r) {
   if (r.terrain)
     return absl::StrFormat("Overworld $%02X", r.id);
+  if (r.kind == Kind::kObjectArt)
+    return absl::StrFormat("Room $%03X · %s", r.id,
+                           r.variant < 0
+                               ? "default"
+                               : absl::StrFormat("entrance $%02X", r.variant));
+  if (r.kind == Kind::kSprite)
+    return r.variant < 0 ? absl::StrFormat("Sprite $%02X", r.id)
+                         : absl::StrFormat("Sprite $%02X · subtype $%02X", r.id,
+                                           r.variant);
   if (r.kind == Kind::kRoom)
     return absl::StrFormat("Room $%03X", r.id);
   return absl::StrFormat("Sheet $%02X", r.id);
@@ -51,6 +60,12 @@ ProposalPreviewPage Page(const Review& r) {
            {{c.x / 32.f, c.y / 32.f}, {(c.x + 1) / 32.f, (c.y + 1) / 32.f}}});
   } else if (r.kind == Kind::kRoom) {
     page.label = "Placement · red before, cyan after";
+  } else if (r.kind == Kind::kObjectArt) {
+    page.label = "Object artwork · saved on left, mobile on right";
+  } else if (r.kind == Kind::kSprite) {
+    page.label = absl::StrFormat("Indexed PNG · %d %s · palette below",
+                                 r.draft_pages.size(),
+                                 r.draft_pages.size() == 1 ? "page" : "pages");
   } else {
     page.label = "Index values · saved above, iPad below";
   }
@@ -108,7 +123,7 @@ absl::Status Check(EditorManager& manager, const Review& r, bool apply) {
   const auto& state = graphics->state();
   if (state.selection.is_floating)
     return Hold("Finish the floating selection in Graphics first.");
-  if (r.kind == Kind::kStudy) {
+  if (r.detached()) {
     auto* scratch = graphics->scratch_view();
     if (!scratch)
       return Hold("Open Graphics first.");
@@ -117,8 +132,14 @@ absl::Status Check(EditorManager& manager, const Review& r, bool apply) {
     for (const auto& asset : scratch->library().assets)
       if (asset.source == origin)
         return Hold("Already in Graphics Scratch as " + asset.name + ".");
+    const size_t count = r.kind == Kind::kStudy ? 1 : r.draft_pages.size();
+    if (count == 0 || count + scratch->library().assets.size() >
+                          GraphicsScratchLibrary::kMaxAssets)
+      return Hold("Make room in Graphics Scratch for this drawing.");
     if (!apply)
       return absl::OkStatus();
+    if (!r.draft_pages.empty())
+      return scratch->CreateDetachedDrafts(r.draft_pages, origin).status();
     GraphicsScratchAsset asset;
     asset.name = Title(r) + " · " + r.study;
     asset.bpp = r.bpp;
@@ -228,14 +249,13 @@ class Inbox {
       }
       if (!applied_) {
         gui::DisabledScope disabled(!status_.ok());
-        if (ImGui::Button(r.kind == Kind::kStudy ? "Copy to Scratch"
-                                                 : "Apply")) {
+        if (ImGui::Button(r.detached() ? "Copy to Scratch" : "Apply")) {
           status_ = Apply(manager);
           applied_ = status_.ok();
         }
         ImGui::SetItemTooltip(
             "%s",
-            r.kind == Kind::kStudy
+            r.detached()
                 ? "Create an independent Graphics drawing. The shared sheet "
                   "stays unchanged."
                 : "Apply to the open draft as one undo step. Save separately.");
@@ -246,7 +266,7 @@ class Inbox {
     if (applied_)
       ImGui::TextWrapped(
           "%s",
-          selected_->kind == Kind::kStudy
+          selected_->detached()
               ? "Saved in Graphics Scratch. The shared sheet is unchanged."
               : "Applied to draft. Save to keep it.");
     return true;

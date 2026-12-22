@@ -5,12 +5,15 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 
 #include "absl/strings/escaping.h"
 #include "absl/strings/str_format.h"
+#include "app/gfx/types/snes_color.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
+#include "util/indexed_png.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
@@ -181,6 +184,227 @@ absl::Status LoadPixels(Review& review, const Json& packet, const Json& library,
   return absl::OkStatus();
 }
 
+// Match the receipt, original indexed source and the exact PNG being shown.
+// The asset string is part of the source identity, never a path to follow.
+absl::Status LoadSprite(Review& review, const Json& packet,
+                        const std::string& version, const std::string& png) {
+  const auto& colors = packet.at("colors");
+  const auto study = packet.at("study").get<std::string>();
+  const auto asset = packet.at("asset").get<std::string>();
+  if (packet.at("schema") != "yaze.ios.sprite_art_review.v1" ||
+      packet.at("version") != version || !Range(packet.at("sprite"), 0, 255) ||
+      !Range(packet.at("subtype"), -1, 255) || !colors.is_array() ||
+      colors.size() != 16 || asset.empty() || asset.size() > 1024 ||
+      asset.find('\0') != std::string::npos ||
+      (study != "Scratch" && study != "Variation A" && study != "Variation B"))
+    return Refuse("Invalid sprite study or saved project version.");
+
+  std::string before, pixels;
+  if (!absl::Base64Unescape(packet.at("original").get<std::string>(),
+                            &before) ||
+      !absl::Base64Unescape(packet.at("pixels").get<std::string>(), &pixels) ||
+      pixels.empty() || pixels.size() % 4096 || pixels.size() > 3 * 4096 ||
+      pixels.size() != before.size() || before == pixels)
+    return Refuse("Expected one to three changed sprite pages.");
+
+  const std::vector<uint8_t> bytes(png.begin(), png.end());
+  int w, h;
+  if (!util::ReadPngHeaderSize(bytes, w, h) || w != 128 ||
+      h != int(pixels.size() / 128) + 8)
+    return Refuse("Wrong dimensions for the indexed sprite PNG.");
+  ASSIGN_OR_RETURN(auto image, util::DecodePng(bytes));
+  if (!image.indexed || image.indices.size() != pixels.size() + 1024 ||
+      image.palette.size() < 16)
+    return Refuse("Missing sprite palette or indices.");
+
+  std::string identity = asset + '\0' + before;
+  std::array<uint16_t, 16> palette{};
+  for (int i = 0; i < 16; ++i) {
+    const auto& rgba = image.palette[i];
+    const int rgb = (rgba[0] << 16) | (rgba[1] << 8) | rgba[2];
+    if (!Range(colors[i], 0, 0xffffff) || rgb != colors[i] ||
+        rgba[3] != (i ? 255 : 0))
+      return Refuse("The sprite palette or transparency changed.");
+    for (int c = 0; c < 3; ++c)
+      identity.push_back(static_cast<char>(rgba[c]));
+    palette[i] = gfx::ConvertRgbToSnes(snes_color{rgba[0], rgba[1], rgba[2]});
+  }
+  if (packet.at("digest") != ComputeSourceArtifactSha256(identity))
+    return Refuse("The original sprite artwork does not match this study.");
+  int changed = 0;
+  for (size_t i = 0; i < pixels.size(); ++i) {
+    if (static_cast<uint8_t>(before[i]) > 15 || image.indices[i] > 15 ||
+        image.indices[i] != static_cast<uint8_t>(pixels[i]))
+      return Refuse("Sprite indices differ from the review PNG.");
+    changed += pixels[i] != before[i];
+  }
+  for (size_t i = pixels.size(); i < image.indices.size(); ++i) {
+    if (image.indices[i] != (i % 128) / 8)
+      return Refuse("Sprite palette strip changed.");
+  }
+
+  review.kind = Kind::kSprite;
+  review.id = packet.at("sprite");
+  review.variant = packet.at("subtype");
+  review.study = study;
+  auto name = packet.at("name").get<std::string>();
+  if (name.empty() || name.size() > 160 ||
+      std::any_of(name.begin(), name.end(),
+                  [](unsigned char c) { return c < 32 || c == 127; }))
+    name = absl::StrFormat("Sprite $%02X", review.id);
+  const int pages = pixels.size() / 4096;
+  review.summary =
+      absl::StrFormat("%s · %s · %d changed pixels", name, study, changed);
+  for (int i = 0; i < pages; ++i) {
+    GraphicsScratchAsset page;
+    page.name = name + " · " + study;
+    if (pages > 1)
+      page.name += absl::StrFormat(" · %d/%d", i + 1, pages);
+    page.palette = palette;
+    const auto start = image.indices.begin() + 4096 * i;
+    page.pixels.assign(start, start + 4096);
+    RETURN_IF_ERROR(page.Validate());
+    review.draft_pages.emplace_back(std::move(page));
+  }
+  return absl::OkStatus();
+}
+
+// Only the exact room packet can describe which indexed tiles belong to
+// an occurrence. Never open a client-supplied file or infer a global sheet.
+absl::Status LoadObjectArt(Review& review, const Json& packet,
+                           const std::string& version, const fs::path& root) {
+  const auto& sheets = packet.at("sheets");
+  const auto& object = packet.at("object");
+  if (packet.at("schema") != "yaze.ipad.object_art_review.v1" ||
+      packet.at("target") != "dungeon" || packet.at("version") != version ||
+      !Range(packet.at("room"), 0, 335) ||
+      !Range(packet.at("entrance"), -1, 255) ||
+      !Range(object.at("index"), 0, kMaxDungeonRoomDocumentObjects - 1) ||
+      !sheets.is_array() || sheets.empty() || sheets.size() > 80)
+    return Refuse("Invalid dungeon artwork or saved project version.");
+  review.kind = Kind::kObjectArt;
+  review.id = packet.at("room");
+  review.variant = packet.at("entrance");
+  review.image_sha = packet.at("previewDigest").get<std::string>();
+  const int index = object.at("index");
+  const auto filename =
+      absl::StrFormat("room-%d-%d.json", review.id, review.variant);
+  ASSIGN_OR_RETURN(auto data, ReadFile(root / "library" / filename, 32 * kMB));
+  auto room = Json::parse(data);
+  if (room.at("kind") != "room" || room.at("id") != review.id ||
+      room.at("variant") != review.variant || room.at("version") != version ||
+      room.at("roomBinding") != 2 || room.at("incomplete") != false ||
+      room.at("objects").at(index) != object)
+    return Refuse("Sync this room and entrance again to verify its artwork.");
+  const auto& art = room.at("art");
+  const auto& cells = art.at("assembly").at(index);
+  std::set<std::pair<std::string, int>> seen;
+  size_t changes = 0;
+  for (const auto& sheet : sheets) {
+    const std::string window = sheet.at("window").get<std::string>();
+    if (!Range(sheet.at("sheet"), 0, 255) || !Range(sheet.at("row"), 0, 7) ||
+        window.empty() || window.size() > 64)
+      return Refuse("Invalid room graphics window.");
+    const int id = sheet.at("sheet");
+    const int row = sheet.at("row");
+    const std::string name =
+        absl::StrFormat("%d-sheet-%02X.png", review.draft_pages.size(), id);
+    if (!seen.emplace(window, id).second || sheet.at("file") != name)
+      return Refuse("Unexpected sheet in the object review.");
+    ASSIGN_OR_RETURN(auto png, ReadFile(review.path.parent_path() / name, kMB));
+    if (ComputeSourceArtifactSha256(png) !=
+        sheet.at("pngDigest").get<std::string>())
+      return Refuse("Object PNG changed since delivery.");
+    std::vector<uint8_t> bytes(png.begin(), png.end());
+    int width, height;
+    if (!util::ReadPngHeaderSize(bytes, width, height) || width != 128 ||
+        height != 32)
+      return Refuse("Expected an indexed 128 × 32 sheet.");
+    ASSIGN_OR_RETURN(auto image, util::DecodePng(bytes));
+    if (!image.indexed || image.indices.size() != 4096 ||
+        image.palette.size() < 16 ||
+        ComputeSourceArtifactSha256(
+            std::string(image.indices.begin(), image.indices.end())) !=
+            sheet.at("after").get<std::string>())
+      return Refuse("Invalid room sheet indices.");
+
+    std::set<int> allowed;
+    const Json* binding = nullptr;
+    for (const auto& cell : cells) {
+      const auto& page = art.at("pages").at(cell.at("page").get<size_t>());
+      if (page.at("sheet") != id || page.at("window") != window)
+        continue;
+      const auto& src = art.at("sheets").at(page.at("backing").get<size_t>());
+      if (src.at("fingerprint") != sheet.at("before").get<std::string>())
+        return Refuse("Room sheet source has changed.");
+      if (page.at("row") == row)
+        binding = &page;
+      allowed.insert(cell.at("tile").get<int>());
+    }
+    if (!binding || binding->at("colors").size() != 16)
+      return Refuse("The object no longer uses this palette row.");
+    const auto& src = art.at("sheets").at(binding->at("backing").get<size_t>());
+    const int limit = src.at("limit");
+    std::string before;
+    if ((limit != 3 && limit != 7 && limit != 15) ||
+        sheet.at("limit") != limit ||
+        !absl::Base64Unescape(src.at("indices").get<std::string>(), &before) ||
+        before.size() != 4096 ||
+        ComputeSourceArtifactSha256(before) !=
+            sheet.at("before").get<std::string>())
+      return Refuse("Object source pixels changed. Sync again.");
+    std::set<int> tiles;
+    for (int i = 0; i < 4096; ++i) {
+      if (image.indices[i] != static_cast<uint8_t>(before[i])) {
+        const int tile = (i / 1024) * 16 + (i % 128) / 8;
+        if (!allowed.contains(tile))
+          return Refuse("An edited tile is outside the selected object.");
+        tiles.insert(tile);
+      }
+    }
+    if (tiles.empty() || sheet.at("tiles") != Json(tiles))
+      return Refuse("Unexpected object tile list.");
+    changes += tiles.size();
+    GraphicsScratchAsset page;
+    page.name = absl::StrFormat("Room $%03X · #%d · %s $%02X · row %d",
+                                review.id, index, window, id, row);
+    page.bpp = limit == 3 ? 2 : limit == 7 ? 3 : 4;
+    page.pixels = std::move(image.indices);
+    for (size_t i = 0; i < page.palette.size(); ++i) {
+      const auto& rgba = image.palette[i];
+      page.palette[i] =
+          gfx::ConvertRgbToSnes(snes_color{rgba[0], rgba[1], rgba[2]});
+      if (binding->at("colors").at(i) != page.palette[i])
+        return Refuse("Object palette changed.");
+    }
+    RETURN_IF_ERROR(page.Validate());
+    // Scratch has one palette per drawing. Keep the raw indices and use the
+    // matching row half for the edited tiles. A mixed edit gets both views.
+    std::set<int> upper;
+    for (const auto& n : binding->at("upper")) {
+      if (!Range(n, 0, 63))
+        return Refuse("Invalid palette half in the room packet.");
+      upper.insert(n.get<int>());
+    }
+    const auto high = std::count_if(tiles.begin(), tiles.end(),
+                                    [&](int t) { return upper.contains(t); });
+    if (high < int(tiles.size())) {
+      auto lower = page;
+      if (high)
+        lower.name += " · lower inks";
+      review.draft_pages.emplace_back(std::move(lower));
+    }
+    if (high) {
+      page.name += " · upper inks";
+      std::copy_n(page.palette.begin() + 9, 7, page.palette.begin() + 1);
+      review.draft_pages.emplace_back(std::move(page));
+    }
+  }
+  review.summary = absl::StrFormat("Object #%d · %d edited %s", index, changes,
+                                   changes == 1 ? "tile" : "tiles");
+  return absl::OkStatus();
+}
+
 absl::Status LoadTerrain(Review& review, const Source& source,
                          const std::string& version, const std::string& bytes) {
   ASSIGN_OR_RETURN(auto p, ParseLiveProposal(bytes, 192, 4096));
@@ -289,8 +513,10 @@ std::vector<fs::path> List(const fs::path& home) {
   };
   for (int i = 0; i < 192; ++i)
     add(root / std::to_string(i) / "review" / "terrain.json");
-  auto folder = root / "editor-review";
-  if (fs::canonical(folder, ec) == folder && !ec) {
+  for (const auto& folder :
+       {root / "editor-review", root / "sprite-review", root / "object-art"}) {
+    if (fs::canonical(folder, ec) != folder || ec)
+      continue;
     size_t count = 0;
     for (fs::directory_iterator it(folder, ec), end;
          !ec && it != end && count++ < 4096; it.increment(ec)) {
@@ -312,14 +538,17 @@ absl::StatusOr<Review> Read(const Source& source, const std::string& version,
   const bool terrain = path.filename() == "terrain.json" &&
                        parent.filename() == "review" &&
                        parent.parent_path().parent_path() == root;
+  const bool sprite = parent.parent_path() == root / "sprite-review";
+  const bool object = parent.parent_path() == root / "object-art";
   auto key = terrain ? parent.parent_path().filename().string()
                      : parent.filename().string();
   if (!Digest(version) ||
-      (terrain
-           ? (key.empty() || key.size() > 3 ||
-              key.find_first_not_of("0123456789") != std::string::npos)
-           : (path.filename() != "review.json" ||
-              parent.parent_path() != root / "editor-review" || !Digest(key))))
+      (terrain ? (key.empty() || key.size() > 3 ||
+                  key.find_first_not_of("0123456789") != std::string::npos)
+               : (path.filename() != "review.json" ||
+                  (!sprite && !object &&
+                   parent.parent_path() != root / "editor-review") ||
+                  !Digest(key))))
     return Refuse("Unknown iPad review path");
   ASSIGN_OR_RETURN(auto bytes, ReadFile(path, 2 * kMB));
   auto receipt = ComputeSourceArtifactSha256(bytes);
@@ -330,6 +559,18 @@ absl::StatusOr<Review> Read(const Source& source, const std::string& version,
       review.kind = Kind::kTerrain;
       RETURN_IF_ERROR(LoadTerrain(review, source, version, bytes));
       review.image = parent.parent_path() / "sheet.png";
+    } else if (object) {
+      if (key != receipt)
+        return Refuse("The object review changed since sync.");
+      review.image = parent / "preview.png";
+      RETURN_IF_ERROR(LoadObjectArt(review, Json::parse(bytes), version, root));
+    } else if (sprite) {
+      if (key != receipt)
+        return Refuse("The sprite review changed since sync.");
+      review.image = parent / "editable.png";
+      ASSIGN_OR_RETURN(auto image, ReadFile(review.image, kMB));
+      RETURN_IF_ERROR(LoadSprite(review, Json::parse(bytes), version, image));
+      review.image_sha = ComputeSourceArtifactSha256(image);
     } else {
       if (key != receipt)
         return Refuse("The review changed since sync.");
@@ -373,8 +614,8 @@ absl::StatusOr<Review> Read(const Source& source, const std::string& version,
     }
     ASSIGN_OR_RETURN(auto png, ReadFile(review.image, 8 * kMB));
     const auto image_sha = ComputeSourceArtifactSha256(png);
-    if (terrain && review.image_sha != image_sha)
-      return Refuse("The terrain preview changed. Sync again.");
+    if ((terrain || sprite || object) && review.image_sha != image_sha)
+      return Refuse("The preview changed. Sync again.");
     review.image_sha = image_sha;
     review.revision = ComputeSourceArtifactSha256(version + receipt +
                                                   review.revision + image_sha);

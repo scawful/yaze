@@ -629,16 +629,30 @@ absl::StatusOr<uint64_t> GraphicsScratchView::CreateCharacterDraft(
 
 absl::StatusOr<uint64_t> GraphicsScratchView::CreateDetachedDraft(
     GraphicsScratchAsset asset, std::string source) {
+  std::vector<GraphicsScratchAsset> pages;
+  pages.emplace_back(std::move(asset));
+  return CreateDetachedDrafts(std::move(pages), source);
+}
+
+absl::StatusOr<uint64_t> GraphicsScratchView::CreateDetachedDrafts(
+    std::vector<GraphicsScratchAsset> pages, const std::string& source) {
+  if (pages.empty())
+    return absl::InvalidArgumentError("Missing Scratch drawing");
   RETURN_IF_ERROR(PrepareCommand());
   if (!load_ok_)
     return absl::FailedPreconditionError("Scratch library could not be loaded");
-  asset.source_path.clear();
-  asset.source_offset = 0;
-  asset.original_chunk.clear();
-  asset.source = std::move(source);
-  auto before = library_;
-  RETURN_IF_ERROR(library_.Add(std::move(asset)));
-  selected_id_ = library_.assets.back().id;
+  // Validate capacity, colors and IDs on a copy before adopting any page.
+  auto next = library_;
+  for (auto& asset : pages) {
+    asset.source_path.clear();
+    asset.source_offset = 0;
+    asset.original_chunk.clear();
+    asset.source = source;
+    RETURN_IF_ERROR(next.Add(std::move(asset)));
+  }
+  auto before = std::move(library_);
+  library_ = std::move(next);
+  selected_id_ = library_.assets[before.assets.size()].id;
   SyncRenameBuffer();
   RETURN_IF_ERROR(Record(std::move(before), selected_id_));
   return selected_id_;

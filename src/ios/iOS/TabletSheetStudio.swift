@@ -36,6 +36,15 @@ struct SheetClip: Codable {
     bytes = Array(repeating: ink, count: width * height)
   }
 
+  func rotated() -> Self {
+    guard width == height else { return self }
+    var result = self
+    for y in 0..<height {
+      for x in 0..<width { result.bytes[x*width + width-1-y] = bytes[y*width+x] }
+    }
+    return result
+  }
+
   func flipped(horizontal: Bool) -> Self {
     var result = self
     for y in 0..<height {
@@ -62,6 +71,7 @@ enum SheetFailure: LocalizedError {
 
 extension TabletPainting {
   func checkSheet(_ page: Int) throws {
+    guard room.kind != "spriteDrawing" else { throw SheetFailure.protectedSource }
     guard bindings.indices.contains(page) else { throw SheetFailure.ambiguous }
     let target = bindings[page]
     let source = target.page
@@ -77,6 +87,13 @@ extension TabletPainting {
         guard b.page.permits(revision: room.version, digest: b.digest, limit: b.limit) else { throw SheetFailure.protectedSource }
       }
     }
+  }
+
+  mutating func replaceSheet(page: Int, data: Data) throws {
+    try checkSheet(page)
+    guard data.count == 4096, data.allSatisfy({ $0 <= bindings[page].limit }) else { throw SheetFailure.ink }
+    let full = SheetRect(0, 0, 127, 31)!
+    try editSheet(page: page, selection: full, clip: SheetClip(full, in: data), transparent: false)
   }
 
   // The caller installs the validated raster in one TabletPainting stroke.
@@ -172,8 +189,8 @@ extension SheetClip {
   }
 }
 
-// A study holds only an independent drawing. It never enters the painting draft
-// or a review proposal. Moving art back requires an explicit validated paste.
+// A detached drawing can be shared for review, but it never enters the source
+// painting draft. Transferring pixels requires a validated paste.
 struct SheetStudy {
   enum Kind: String, CaseIterable { case scratch = "Scratch", a = "Variation A", b = "Variation B" }
   private let file: URL
@@ -181,21 +198,40 @@ struct SheetStudy {
   private(set) var raster: Data
   private var history = [Data]()
   private var future = [Data]()
-  var dirty: Bool { saved != raster }
+  private let seed: Data
+  var dirty: Bool { (saved ?? seed) != raster }
+  var hasSaved: Bool { saved != nil }
   var canUndo: Bool { !history.isEmpty }
   var canRedo: Bool { !future.isEmpty }
 
   init(_ kind: Kind, source: TabletSelectedSheet, folder: URL, context: String = "") throws {
     let scope = [source.revision, source.key, String(source.limit), kind.rawValue, context].joined(separator: "/")
+    try self.init(scope: scope, source: source.indices, limit: source.limit, folder: folder, blank: kind == .scratch)
+  }
+
+  init(scope: String, source: Data, limit: Int, folder: URL, blank: Bool = false) throws {
+    guard !source.isEmpty, source.count <= 65536, source.allSatisfy({ $0 <= limit }) else { throw SheetFailure.ink }
     let id = SHA256.hash(data: Data(scope.utf8)).map { String(format:"%02x",$0) }.joined()
     file = folder.appendingPathComponent(id + ".indices")
     do { saved = try Data(contentsOf: file) } catch CocoaError.fileReadNoSuchFile { saved = nil }
-    raster = saved ?? (kind == .scratch ? Data(repeating: 0, count: 4096) : source.indices)
-    guard raster.count == 4096, raster.allSatisfy({ $0 <= source.limit }) else { throw SheetFailure.ink }
+    seed = blank ? Data(repeating: 0, count: source.count) : source
+    raster = saved ?? seed
+    guard raster.count == source.count, raster.allSatisfy({ $0 <= limit }) else { throw SheetFailure.ink }
+  }
+
+  // A taller indexed PNG is one drawing, one history and one file. Apply
+  // each 128 × 32 edit to the selected page and keep the rest byte-for-byte.
+  mutating func replacePage(_ data: Data, index: Int, limit: Int) throws {
+    guard data.count == 4096, (0..<(raster.count / 4096)).contains(index) else {
+      throw SheetFailure.ambiguous
+    }
+    var next = raster
+    next.replaceSubrange(index*4096..<(index+1)*4096, with: data)
+    try replace(next, limit: limit)
   }
 
   mutating func replace(_ data: Data, limit: Int) throws {
-    guard data.count == 4096, data.allSatisfy({ $0 <= limit }) else { throw SheetFailure.ink }
+    guard data.count == seed.count, data.allSatisfy({ $0 <= limit }) else { throw SheetFailure.ink }
     guard data != raster else { return }
     history.append(raster)
     if history.count > 64 { history.removeFirst() }
@@ -224,8 +260,15 @@ struct TabletSheetDestination: View {
   let packet: TabletLibraryData
   let tile: Int
   let context: String
+  var sprite: StudioPose?
+  var closeSheet: (() -> Void)?
+  var usage: ((Int) -> TabletWhereUsed)?
 
-  init(packet: TabletLibraryData, tile: Int) {
+  init(packet: TabletLibraryData, tile: Int, sprite: StudioPose? = nil,
+       closeSheet: (() -> Void)? = nil, usage: ((Int) -> TabletWhereUsed)? = nil) {
+    self.closeSheet = closeSheet
+    self.sprite = sprite
+    self.usage = usage
     self.packet = packet
     self.tile = tile
     context = ""
@@ -253,13 +296,21 @@ struct TabletSheetDestination: View {
       if !(0..<64).contains(tile) {
         Text("Selected Tile8 unavailable.")
       } else if let value = Binding($painting) {
-        TabletSheetStudio(model: value, initialTile: tile, context: context)
+        TabletSheetStudio(model: value, initialTile: tile, context: context, sprite: sprite,
+                          closeSheet: closeSheet, usage: usage)
       } else if error {
         Text("Cannot match this sheet to its saved revision. Refresh the library.")
       } else { ProgressView() }
+    }.toolbar {
+      if let closeSheet, painting == nil || !(0..<64).contains(tile) {
+        ToolbarItem(placement: .cancellationAction) { Button("Done", action: closeSheet) }
+      }
     }.task {
       guard painting == nil else { return }
-      do { painting = try TabletPainting(sheet: packet, folder: TabletPainting.folder) }
+      do {
+        if let sprite, !sprite.matches(packet) { throw SheetFailure.ambiguous }
+        painting = try TabletPainting(sheet: packet, folder: TabletPainting.folder)
+      }
       catch { self.error = true }
     }
   }
@@ -267,257 +318,546 @@ struct TabletSheetDestination: View {
 
 struct TabletSheetStudio: View {
   @Binding var model: TabletPainting
-  @State private var page = 0
-  @State private var selection = SheetRect(0, 0, 0, 0)!
+  @State private var page: Int
+  @State private var packPage = 0
+  @State private var selection: SheetRect
   @State private var clipboard: SheetClip?
   @State private var transparent = true
-  @State private var ink: UInt8 = 1
-  @State private var zoom = 1
-  @State private var tool = "Select"
+  @State private var brush = StudioBrush()
+  @State private var playback: StudioPlayback
   @State private var message = ""
-
   @State private var study: SheetStudy?
+  @State private var document: StudioDrawing.Document?
   @State private var mode: SheetStudy.Kind?
-  @State private var discard = false
+  @State private var leaving = false
+  @State private var opened = false
+  @AppStorage("Yaze.World.sync") private var sync = true
+  @Environment(\.studioPage) private var studioPage
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.scenePhase) private var phase
 
   private let context: String
-  init(model: Binding<TabletPainting>, initialPage: Int = 0, initialTile: Int? = nil, context: String = "") {
+  private let sprite: StudioPose?
+  private let artwork: StudioNPC?
+  private let closeSheet: (() -> Void)?
+  private let usage: ((Int) -> TabletWhereUsed)?
+
+  init(model: Binding<TabletPainting>, initialPage: Int = 0, initialTile: Int? = nil,
+       context: String = "", sprite: StudioPose? = nil, artwork: StudioNPC? = nil,
+       document: StudioDrawing.Document? = nil, closeSheet: (() -> Void)? = nil, usage: ((Int) -> TabletWhereUsed)? = nil) {
+    self.closeSheet = closeSheet
+    _document = State(initialValue:document)
     self.context = context
+    self.sprite = sprite
+    self.artwork = artwork
+    self.usage = usage
     _model = model
     _page = State(initialValue: initialPage)
-    if let tile = initialTile, (0..<64).contains(tile) {
-      let x = tile % 16 * 8, y = tile / 16 * 8
-      _selection = State(initialValue: SheetRect(x, y, x+7, y+7)!)
-    }
+    let tile = min(63, max(0, initialTile ?? 0))
+    let x = tile%16*8, y = tile/16*8
+    _selection = State(initialValue: SheetRect(x, y, x+7, y+7)!)
+    _playback = State(initialValue: StudioPlayback(frame: sprite?.initialFrame ?? 0,
+                                                 clip: sprite?.initialClip ?? -1, frames: sprite != nil))
   }
 
   private var folder: URL { TabletPainting.folder.appendingPathComponent("Studies") }
   private var clipboardFile: URL { folder.appendingPathComponent("Clipboard.json") }
-  private var dirty: Bool { study?.dirty ?? model.dirty }
-  private var needsClose: Bool {
-    study?.dirty == true || (model.room.kind == "sheet" && model.dirty)
+  private var binding: TabletPainting.Binding { model.bindings[page] }
+  private var raster: Data { document?.drawing.pixels ?? study?.raster ?? model.pixels[binding.key]! }
+  private var original: Data { document?.saved.pixels ?? model.original[binding.key]! }
+  private func visibleSheet(_ data: Data) -> Data {
+    data.count == 4096 ? data : data.subdata(in: packPage*4096..<(packPage+1)*4096)
+  }
+  private var bytes: Data { visibleSheet(raster) }
+  private var base: Data { visibleSheet(original) }
+  private var dirty: Bool { document?.dirty ?? study?.dirty ?? model.dirty }
+  private var needsClose: Bool { document?.dirty == true || study?.dirty == true || (model.room.kind == "sheet" && model.dirty) }
+  private var restriction: String? {
+    if study != nil || document != nil { return nil }
+    do { try model.checkSheet(page); return nil }
+    catch { return error.localizedDescription }
+  }
+  private var tile: Int { brush.cursor / 1024 * 16 + brush.cursor % 128 / 8 }
+  private var grid: StudioFrameGrid { playback.grid }
+  private var previewKey: String { "Yaze.Studio.Preview.\(model.room.version).\(binding.key)" }
+
+  private func storePreview() {
+    guard sprite == nil, let settings = try? JSONEncoder().encode(playback.preview) else { return }
+    UserDefaults.standard.set(settings, forKey:previewKey)
+  }
+  private var count: Int { sprite?.pose.frames.count ?? grid.count }
+
+  private func label(_ index: Int) -> String {
+    let p = model.bindings[index].page
+    let code = String(format: "$%02X", p.sheet) + " · " + p.window
+    return model.room.kind == "sheet" ? code : code + " · Slot \(p.slot) · Row \(p.row)"
   }
 
   private func switchTo(_ next: SheetStudy.Kind?) {
+    guard next != mode else { return }
     do {
-      if study?.dirty == true { try study?.save() }
+      if study?.dirty == true && !save() { return }
+      if next != nil && model.dirty {
+        message = "Save shared edits before starting a separate drawing."
+        return
+      }
       if let next {
         let source = try TabletSelectedSheet(model: model, page: page)
         study = try SheetStudy(next, source: source, folder: folder, context: context)
       } else { study = nil }
       mode = next
-      message = ""
-      tool = "Select"
-    } catch { message = "Could not switch drawings. Check for a newer save." }
-  }
-
-  private var binding: TabletPainting.Binding { model.bindings[page] }
-  private var bytes: Data { study?.raster ?? model.pixels[binding.key]! }
-  private var restriction: String? {
-    if study != nil { return nil }
-    do { try model.checkSheet(page); return nil }
-    catch { return error.localizedDescription }
-  }
-
-  private func label(_ index: Int) -> String {
-    let p = model.bindings[index].page
-    if model.room.kind == "sheet" { return String(format: "$%02X", p.sheet) + " · " + p.window }
-    return String(format: "$%02X", p.sheet) + " · \(p.window) · Slot \(p.slot) · Row \(p.row)"
-  }
-
-  private func apply(_ clip: SheetClip, skipZero: Bool = false) {
-    do {
-      if study != nil {
-        let updated = try clip.pasted(into: bytes, at: selection, limit: binding.limit, transparent: skipZero)
-        try study?.replace(updated, limit: binding.limit)
-      } else {
-        try model.editSheet(page: page, selection: selection, clip: clip, transparent: skipZero)
+      if sprite != nil || artwork != nil || (model.room.kind == "sheet" && context.isEmpty) {
+        StudioDrawingChoice.store(next, source: binding, version: model.room.version)
       }
-      selection = SheetRect(selection.x, selection.y, selection.x + clip.width - 1,
-                            selection.y + clip.height - 1)!
+      message = ""
+      brush.choose(restriction == nil ? .brush : .pan)
+    } catch { message = "Could not load this drawing. Check storage or a newer save." }
+  }
+
+  @discardableResult private func save() -> Bool {
+    do {
+      if document != nil { try document?.save() }
+      else if study != nil { try study?.save() } else { try model.save() }
+      message = "Saved on this device."
+      leaving = false
+      return true
+    } catch {
+      message = "Save failed. Your edits remain open. Check storage or a newer draft."
+      return false
+    }
+  }
+
+  private func replace(_ data: Data) {
+    do {
+      if document != nil {
+        try document?.paint(data, page:packPage)
+      } else if study != nil { try study?.replacePage(data, index: packPage, limit: binding.limit) }
+      else { try model.replaceSheet(page: page, data: data) }
       message = ""
     } catch { message = error.localizedDescription }
   }
 
-  private func color(_ index: Int, tile: Int) -> Color {
-    let word = binding.page.colors[binding.color(index, tile: tile)]
-    return Color(red: Double(word & 31)/31, green: Double((word >> 5) & 31)/31,
-                 blue: Double((word >> 10) & 31)/31)
+  private func copy(_ rect: SheetRect) {
+    let copy = SheetClip(rect, in: bytes)
+    do { try copy.copy(to: clipboardFile); clipboard = copy; message = "Copied indices." }
+    catch { message = "Clipboard unavailable. Previous copy kept." }
   }
 
-  private func canvas(_ scale: CGFloat) -> some View {
-    let raster = bytes
-    let palette = (0..<64).map { tile in (0...binding.limit).map { color($0, tile: tile) } }
-    return Canvas { context, _ in
-      for (offset, value) in raster.enumerated() {
-        let x = offset % 128, y = offset / 128
-        let tile = y / 8 * 16 + x / 8
-        let shade = palette[tile][Int(value)]
-        let fill = value == 0 ? Color.gray.opacity((x+y).isMultiple(of: 2) ? 0.25 : 0.45) : shade
-        let box = CGRect(x: CGFloat(x)*scale, y: CGFloat(y)*scale, width: scale, height: scale)
-        context.fill(Path(box), with: .color(fill))
-      }
-      for tile in 0..<64 {
-        let box = CGRect(x: CGFloat(tile%16)*8*scale, y: CGFloat(tile/16)*8*scale,
-                         width: scale*8, height: scale*8)
-        context.stroke(Path(box), with: .color(.gray.opacity(0.6)), lineWidth: 1)
-      }
-      let outline = Path(CGRect(x: CGFloat(selection.x)*scale, y: CGFloat(selection.y)*scale,
-                                width: CGFloat(selection.width)*scale, height: CGFloat(selection.height)*scale))
-      context.stroke(outline, with: .color(.black), lineWidth: 4)
-      context.stroke(outline, with: .color(.white), lineWidth: 2)
+  private func apply(_ clip: SheetClip, at target: SheetRect? = nil, skipZero: Bool = false) {
+    let rect = target ?? selection
+    do {
+      let result = try clip.pasted(into: bytes, at: rect, limit: binding.limit, transparent: skipZero)
+      replace(result)
+      selection = SheetRect(rect.x, rect.y, rect.x+clip.width-1, rect.y+clip.height-1)!
+    } catch { message = error.localizedDescription }
+  }
+
+  private func undo() {
+    if document != nil { document?.undo() }
+    else if study != nil { study?.undo() } else { model.undo() }
+    brush.compare = false
+    message = ""
+  }
+
+  private func redo() {
+    if document != nil { document?.redo() }
+    else if study != nil { study?.redo() } else { model.redo() }
+    brush.compare = false
+    message = ""
+  }
+
+  private var colors: [[UInt32]] {
+    if let document {
+      return [(brush.compare ? document.saved : document.drawing).colors.map(StudioPose.rgba)]
     }
-    .frame(width: scale*128, height: scale*32)
-    .contentShape(Rectangle())
-    .accessibilityLabel("Indexed sheet. Selection at \(selection.x), \(selection.y)")
-    .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-      let a = value.startLocation, b = value.location
-      guard let rect = SheetRect(Int(floor(a.x/scale)), Int(floor(a.y/scale)),
-                                 Int(floor(b.x/scale)), Int(floor(b.y/scale))) else { return }
-      selection = rect
-      message = ""
-    }.onEnded { value in
-      let a = value.startLocation, b = value.location
-      guard tool == "Fill",
-            let rect = SheetRect(Int(floor(a.x/scale)), Int(floor(a.y/scale)),
-                                 Int(floor(b.x/scale)), Int(floor(b.y/scale))) else { return }
-      selection = rect
-      apply(SheetClip(ink: ink, filling: rect))
-    }, including: tool == "Pan" ? .none : .all)
+    if let artwork { return [artwork.drawing.colors.map(StudioPose.rgba)] }
+    return (0...1).map { half in
+      (0...binding.limit).map { n in
+        let index = half == 1 && n > 0 && n < 8 ? n+8 : n
+        return TabletPainting.rgba(binding.page.colors[index])
+      }
+    }
+  }
+  private var rawMap: StudioPixelMap {
+    let high = Set(binding.page.upper ?? [])
+    return StudioPixelMap(width: 128, height: 32, paletteRows: high.isEmpty ? nil :
+      (0..<4096).map { high.contains($0/1024*16 + $0%128/8) ? 1 : 0 })
+  }
+  private var currentPalette: [UInt32] {
+    if let sprite, playback.frames, sprite.pose.frames.indices.contains(playback.frame),
+       let cell = sprite.pose.frames[playback.frame].first(where: { $0.tile == tile && $0.sheet == sprite.sheet })
+         ?? sprite.pose.frames[playback.frame].first(where: { $0.sheet == sprite.sheet }) {
+      return sprite.palettes[cell.row]
+    }
+    return colors[binding.page.upper?.contains(tile) == true ? 1 : 0]
+  }
+  private var frameColors: [[UInt32]] { sprite?.palettes ?? colors }
+
+  private func frameMap(_ n: Int) -> StudioPixelMap? {
+    if let sprite { return sprite.map(frame: n, bytes: brush.compare ? base : bytes) }
+    guard var map = grid.map(n) else { return nil }
+    if let values = map.offsets, let high = rawMap.paletteRows {
+      map = StudioPixelMap(width: map.width, height: map.height, offsets: values, paletteRows: values.map { high[$0] })
+    }
+    return map
+  }
+  private var previous: CGImage? {
+    let range = playback.range(for: sprite, count: count)
+    guard playback.frames, playback.onion, !brush.compare, range.count > 1, range.contains(playback.frame),
+          let map = frameMap(playback.frame == range.lowerBound ? range.upperBound : playback.frame-1) else { return nil }
+    return StudioPixelBoard.image(bytes, map: map, palettes: frameColors)
   }
 
-  private var controls: some View {
-    VStack(alignment: .leading) {
-      Picker("Sheet and palette row", selection: $page) {
-        ForEach(model.bindings.indices, id: \.self) { i in Text(label(i)).tag(i) }
-      }.disabled(study != nil).onChange(of: page) { _, _ in
-        ink = 1
-        tool = "Select"
-        message = ""
-      }
-      HStack {
-        Menu {
-          Button("Shared sheet") { switchTo(nil) }
-          ForEach(SheetStudy.Kind.allCases, id: \.self) { kind in
-            Button(kind.rawValue) { switchTo(kind) }
-          }
-        } label: {
-          Label(mode?.rawValue ?? "Shared sheet", systemImage: "square.stack").frame(minHeight: 44)
+  @ViewBuilder private var canvas: some View {
+    if let map = playback.frames ? frameMap(playback.frame) : rawMap {
+      StudioPixelBoard(brush: $brush, map: map, bytes: brush.compare ? base : bytes,
+                       palettes: playback.frames ? frameColors : colors,
+                       writable: restriction == nil && !playback.playing,
+                       selection: brush.tool == .select && !playback.frames ? selection : nil,
+                       select: { selection = $0 }, underlay: previous,
+                       label: playback.frames ? "Sprite pixel canvas" : "Sheet pixel canvas", commit: replace)
+    } else {
+      ContentUnavailableView("Frame has unresolved tiles", systemImage: "square.dashed",
+        description: Text("Choose another frame or switch to the source sheet."))
+    }
+  }
+
+  @ViewBuilder private var drawing: some View {
+    if (raster.count/4096) > 1 {
+      Picker("Artwork page", selection: $packPage) {
+        ForEach(0..<(raster.count/4096), id: \.self) { i in
+          Text("Page \(i+1)").tag(i)
         }
-        Text(dirty ? "Unsaved" : "Saved").font(.caption)
-      }
-      Text((binding.page.owner ?? "Unverified") + " · " + model.room.version.prefix(8))
-        .font(.caption.monospaced())
-      if !context.isEmpty { Text(context).font(.caption.monospaced()).lineLimit(2) }
-      if let restriction {
-        Label(restriction, systemImage: "lock")
-        Button("Edit Variation A", systemImage:"pencil") { switchTo(.a) }
-      }
-      if model.room.kind == "sheet", !dirty, bytes != model.original[binding.key],
-         study != nil || restriction == nil {
-        TabletMacReview(key:model.room, study:mode?.rawValue, fingerprint:binding.digest,
-                        pixels:bytes, message:$message)
-      }
-      if study != nil && model.dirty { Text("Shared edits remain unsaved. Return to Shared sheet to save them.") }
-      Picker("Tool", selection: $tool) {
-        Text("Select").tag("Select")
-        if restriction == nil { Text("Fill").tag("Fill") }
-        Text("Pan").tag("Pan")
       }.pickerStyle(.segmented)
-      Stepper("Zoom ×\(zoom)", value: $zoom, in: 1...6)
-      Text("X \(selection.x)  Y \(selection.y)  ·  \(selection.width) × \(selection.height)  ·  Index \(bytes[selection.y * 128 + selection.x])")
-        .monospacedDigit()
-      ScrollView(.horizontal) {
-        HStack {
-          ForEach(0...binding.limit, id: \.self) { i in
-            let tile = selection.y / 8 * 16 + selection.x / 8
-            Button { ink = UInt8(i) } label: {
-              Text(i == 0 ? "∅" : String(i))
-                .foregroundStyle(.white).padding(4).background(.black.opacity(0.75), in: Circle())
-                .frame(width: 44, height: 44)
-                .background(i == 0 ? Color.gray : color(i, tile: tile), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(ink == i ? Color.accentColor : .clear, lineWidth: 3))
-            }.accessibilityLabel(i == 0 ? "Transparent index zero" : "Index \(i)")
-              .accessibilityAddTraits(ink == i ? .isSelected : [])
-          }
-        }.padding(2)
+      Text(mode == .scratch ? "Scratch starts blank on every page." : "Save and export include all pages.")
+        .font(.caption)
+    }
+    if let document {
+      StudioInkEditor(document: document, ink: Int(brush.ink), rename: { value in
+        self.document?.rename(value)
+        message = ""
+      }, endRename: { self.document?.endRename() }) { next in
+        self.document?.update(next)
+        brush.compare = false
+        message = ""
+      }.disabled(brush.compare)
+      if !message.isEmpty { Text(message).font(.callout).accessibilityIdentifier("studio.message") }
+    } else { projectDrawing }
+  }
+
+  private var projectDrawing: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      if let artwork {
+        Text(artwork.filename).font(.subheadline.weight(.semibold))
+        Text(artwork.sharing).font(.caption).foregroundStyle(.secondary)
+      } else if model.bindings.count > 1 {
+        StudioChoices(title:"Source",values:Array(model.bindings.indices),selected:$page,label:label)
+          .disabled(study != nil)
+      } else {
+        Text(label(page)).font(.subheadline.weight(.semibold))
       }
-      ScrollView(.horizontal) {
+      Picker("Drawing", selection: Binding(get: { mode }, set: switchTo)) {
+        Text("Source").tag(SheetStudy.Kind?.none)
+        ForEach(SheetStudy.Kind.allCases, id: \.self) { item in
+          Text(item == .scratch ? "Scratch" : item == .a ? "A" : "B").tag(Optional(item))
+        }
+      }.pickerStyle(.segmented)
+      if let restriction {
+        Button("Edit Variation A", systemImage: "pencil") { switchTo(.a) }
+          .buttonStyle(.borderedProminent).frame(minHeight: 44)
+        Label(artwork == nil ? restriction : "Choose A, B or Scratch to draw on a separate copy.",
+              systemImage: "lock").font(.caption)
+      } else {
+        Label(mode == nil ? "Shared draft" : "\(mode!.rawValue) · Separate drawing",
+              systemImage: mode == nil ? "square.stack" : "square.on.square").font(.caption)
+      }
+      if let sprite { Text(sprite.paletteNote).font(.caption) }
+      if !context.isEmpty { Text(context).font(.caption.monospaced()).lineLimit(2) }
+    }
+  }
+
+  private var canSendSheet: Bool {
+    model.room.kind == "sheet" && !dirty && bytes != base && (study?.hasSaved ?? (restriction == nil))
+  }
+  private var canSendPNG: Bool {
+    artwork != nil && mode != nil && study?.hasSaved == true && !dirty && raster != original && studioPage != nil
+  }
+
+  @ViewBuilder private var delivery: some View {
+    if document == nil {
+      VStack(alignment:.leading,spacing:4) {
+        if !message.isEmpty { Text(message).font(.callout).accessibilityIdentifier("studio.message") }
         HStack {
-          Button("Copy") {
-            let copy = SheetClip(selection, in: bytes)
-            do { try copy.copy(to: clipboardFile); clipboard = copy; message = "Copied indices." }
-            catch { message = "Clipboard unavailable. Previous copy kept." }
+          if canSendSheet {
+            TabletMacReview(key:model.room,study:mode?.rawValue,fingerprint:binding.digest,pixels:bytes,message:$message)
+          } else if canSendPNG, let artwork, let mode, let studioPage {
+            StudioSpriteReview(artwork:artwork,page:studioPage,pixels:raster,study:mode.rawValue,message:$message)
           }
-          Group {
-            Button("Paste") { if let clipboard { apply(clipboard, skipZero: transparent) } }
-              .disabled(clipboard == nil)
-            Button("Fill selection") { apply(SheetClip(ink: ink, filling: selection)) }
-            Button("Flip H") { apply(SheetClip(selection, in: bytes).flipped(horizontal: true)) }
-            Button("Flip V") { apply(SheetClip(selection, in: bytes).flipped(horizontal: false)) }
-          }.disabled(restriction != nil)
+          if let studioPage {
+            if canSendSheet || canSendPNG { Spacer(minLength:4) }
+            StudioMacButton(page:studioPage,target:artwork == nil ? model.room : nil)
+              .labelStyle(StudioMacLabel(compact:canSendSheet || canSendPNG))
+          }
+        }
+        if canSendSheet || canSendPNG {
+          if !sync { Text("Sync is paused. Turn it on in Mac & Sync.").font(.caption) }
+          else if canSendPNG { Text("Sends a separate indexed PNG with its palette.").font(.caption) }
+        }
+      }.id("delivery")
+    }
+  }
+
+  private var selectionTools: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Selection · \(selection.width) × \(selection.height)").font(.headline)
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 96))], spacing: 6) {
+        Button("Copy") { copy(selection) }
+        Group {
+          Button("Paste") { if let clipboard { apply(clipboard, skipZero: transparent) } }.disabled(clipboard == nil)
+          Button("Fill area") { apply(SheetClip(ink: brush.ink, filling: selection)) }
+          Button("Clear") { apply(SheetClip(ink: 0, filling: selection)) }
+          Button("Flip H") { apply(SheetClip(selection, in: bytes).flipped(horizontal: true)) }
+          Button("Flip V") { apply(SheetClip(selection, in: bytes).flipped(horizontal: false)) }
+          Button("Rotate") { apply(SheetClip(selection, in: bytes).rotated()) }.disabled(selection.width != selection.height)
+        }.disabled(restriction != nil)
+      }.buttonStyle(.bordered).controlSize(.large)
+      if sprite == nil, let custom = StudioFrameGrid.fromSelection(selection) {
+        Button("Use selection as frame size", systemImage:"rectangle.on.rectangle") {
+          let start = selection.y * 128 + selection.x
+          playback.use(custom, at:start)
+          playback.frames = true
         }.buttonStyle(.bordered).controlSize(.large)
       }
       if let clipboard {
-        Toggle("Skip index zero on paste · \(clipboard.width) × \(clipboard.height)", isOn: $transparent)
+        Toggle("Skip zero · \(clipboard.width) × \(clipboard.height)", isOn: $transparent)
       }
-      if !message.isEmpty { Text(message) }
-      Text(model.room.kind == "sheet" ? "Save on iPad first. Send a review copy to Mac without changing the project." :
-        study != nil ? "Local drawing. Switching drawings saves it. Copy and paste to transfer pixels." :
-        "Shared iPad draft. Undo and Save include object edits. Mac review only includes tiles used by the object.")
-        .font(.footnote).foregroundStyle(.secondary)
+    }
+  }
+
+  @ViewBuilder private var preview: some View {
+    let live = brush.compare ? base : (brush.stroke?.bytes ?? bytes)
+    let map = playback.frames && sprite == nil ? rawMap : frameMap(playback.frame)
+    if let map, let image = StudioPixelBoard.image(live, map: map, palettes: frameColors) {
+      Image(decorative: image, scale: 1).interpolation(.none).resizable().scaledToFit()
+        .frame(maxWidth: .infinity, minHeight: 72, maxHeight: 150)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityLabel("Draft preview")
+    }
+  }
+
+  private func thumbnail(_ index: Int) -> CGImage? {
+    guard let map = frameMap(index) else { return nil }
+    let live = brush.compare ? base : (brush.stroke?.bytes ?? bytes)
+    return StudioPixelBoard.image(live, map: map, palettes: frameColors)
+  }
+
+  private var timeline: some View {
+    StudioTimeline(playback: $playback, pose: sprite, count: count, cursor:brush.cursor, thumbnail: thumbnail)
+  }
+
+  @ViewBuilder private var frameTools: some View {
+    if sprite == nil, !brush.compare, let offset = grid.map(playback.frame)?.offsets?.first,
+       let rect = SheetRect(offset%128, offset/128, offset%128+grid.width-1, offset/128+grid.height-1) {
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 102))]) {
+        Button("Copy frame") { copy(rect) }
+        Group {
+          Button("Paste frame") { if let clipboard { apply(clipboard, at: rect) } }
+            .disabled(clipboard?.width != rect.width || clipboard?.height != rect.height)
+          Button("Flip H") { apply(SheetClip(rect, in: bytes).flipped(horizontal: true), at: rect) }
+          Button("Flip V") { apply(SheetClip(rect, in: bytes).flipped(horizontal: false), at: rect) }
+          Button("Rotate") { apply(SheetClip(rect, in: bytes).rotated(), at: rect) }
+            .disabled(rect.width != rect.height)
+        }.disabled(restriction != nil)
+      }.buttonStyle(.bordered).controlSize(.large).disabled(playback.playing)
+    }
+  }
+
+  private var inspector: some View {
+    ScrollViewReader { reader in
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          if canSendSheet || canSendPNG { delivery }
+          if playback.frames { timeline.id("head"); frameTools }
+          if brush.tool == .select && !playback.frames && !brush.compare {
+            selectionTools.id("head").disabled(playback.playing)
+          }
+          drawing.id(!playback.frames && (brush.tool != .select || brush.compare) ? "head" : "drawing")
+          if !canSendSheet && !canSendPNG { delivery }
+          Divider()
+          preview
+          if !playback.frames { timeline }
+        if let usage {
+          NavigationLink { usage(tile) } label: {
+            Label(String(format: "Find uses of tile $%02X", tile), systemImage: "list.magnifyingglass")
+              .frame(minHeight: 44)
+          }.disabled(dirty)
+        }
+        Text("Pinch to zoom. Drag two fingers to pan. Double-tap in Pan to zoom or fit. Pencil double-tap switches the eraser.")
+          .font(.footnote).foregroundStyle(.secondary)
+        if let document {
+          StudioExport(pixels:raster,colors:document.drawing.colors,title:document.drawing.name)
+        } else if let artwork {
+          StudioExport(pixels:raster,colors:artwork.drawing.colors,title:artwork.entry.name)
+        } else {
+          Text((binding.page.owner ?? "Unverified") + " · " + model.room.version.prefix(8))
+            .font(.caption.monospaced())
+        }
+        }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .scrollDismissesKeyboard(.immediately)
+      .onChange(of: dirty) { _, changed in
+        if !changed && (canSendSheet || canSendPNG) { reader.scrollTo("delivery",anchor:.top) }
+      }
+      .onChange(of: playback.frames) { _, _ in reader.scrollTo("head", anchor: .top) }
+      .onChange(of: brush.tool == .select) { _, _ in reader.scrollTo("head", anchor: .top) }
+    }
+  }
+
+  private var header: some View {
+    HStack(spacing: 6) {
+      Picker("View", selection: $playback.frames) {
+        Text("Sheet").tag(false)
+        Text(sprite == nil ? "Frame" : "Pose").tag(true)
+      }.pickerStyle(.segmented).frame(minWidth: 140, maxWidth: 180)
+      Spacer(minLength: 0)
+      if brush.focused && playback.frames {
+        Button(playback.playing ? "Pause" : "Play preview",
+               systemImage: playback.playing ? "pause.fill" : "play.fill") {
+          playback.playPause(in: playback.range(for: sprite, count: count))
+        }.labelStyle(.iconOnly).buttonStyle(StudioButtonStyle())
+      } else if !brush.focused {
+        ViewThatFits {
+          Text(String(format: "Tile $%02X · %d, %d", tile, brush.cursor%128, brush.cursor/128))
+            .font(.caption.monospacedDigit()).fixedSize()
+          EmptyView()
+        }
+      }
+      Button(brush.focused ? "Show inspector" : "Focus canvas",
+             systemImage: brush.focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+        brush.focused.toggle()
+      }.labelStyle(.iconOnly).buttonStyle(StudioButtonStyle())
+      Button(brush.compare ? "Show edits" : "Compare with source",
+             systemImage: brush.compare ? "eye.slash" : "eye") {
+        brush.compare.toggle()
+      }.labelStyle(.iconOnly).buttonStyle(StudioButtonStyle())
+        .accessibilityAddTraits(brush.compare ? .isSelected : [])
+    }.padding(.horizontal, 10)
+  }
+
+  private var title: String {
+    if let document { return document.drawing.name }
+    return artwork?.entry.name ?? sprite?.title ?? String(format: "Sheet $%02X", binding.page.sheet)
+  }
+
+  private func leave() {
+    if let closeSheet { closeSheet() } else { dismiss() }
+  }
+
+  private var editor: some View {
+    VStack(spacing: 0) {
+      if leaving {
+        StudioExitBar(save: { if save() { leave() } }, discard: leave, cancel: { leaving = false })
+      }
+      if (leaving || brush.focused) && !message.isEmpty {
+        Text(message).font(.callout).accessibilityIdentifier("studio.saveStatus")
+      }
+      header
+      if brush.compare {
+        Text(document == nil ? "Source preview · Editing paused" : "Last save · Editing paused").font(.caption).foregroundStyle(.secondary)
+      }
+      StudioLayout(focused: brush.focused) {
+        canvas
+      } tools: {
+        StudioPixelTools(brush: $brush, palette: currentPalette, writable: restriction == nil && !playback.playing,
+                         canSelect: !playback.frames)
+      } inspector: { inspector }
+    }
+    .navigationTitle(title + (dirty ? " •" : ""))
+    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarBackButtonHidden(needsClose)
+    .interactiveDismissDisabled(needsClose)
+    .toolbar {
+      if let closeSheet {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Done") { if needsClose { leaving = true } else { closeSheet() } }
+        }
+      } else if needsClose {
+        ToolbarItem(placement: .topBarLeading) {
+          Button("Back", systemImage: "chevron.backward") { leaving = true }
+        }
+      }
+      StudioHistory(dirty: dirty, canUndo: document?.canUndo ?? study?.canUndo ?? model.canUndo,
+                    canRedo: document?.canRedo ?? study?.canRedo ?? model.canRedo,
+                    undo: undo, redo: redo, save: { save() })
+    }
+    .onChange(of: dirty) { _, value in if !value { leaving = false } }
+    .onChange(of: packPage) { _, _ in
+      brush.stroke = nil
+      playback.playing = false
+      message = ""
+    }
+    .onChange(of: page) { _, _ in
+      brush = StudioBrush()
+      if restriction != nil { brush.choose(.pan) }
+      message = ""
+    }
+    .onChange(of: playback.frames) { _, _ in
+      brush.camera = StudioCamera()
+      brush.choose(restriction == nil ? .brush : .pan)
+      playback.playing = false
+    }
+    .onChange(of: playback.grid) { _, _ in
+      brush.stroke = nil
+      brush.camera = StudioCamera()
+    }
+    .onChange(of: brush.cursor) { _, offset in
+      if !playback.frames, sprite == nil, !playback.playing, let n = grid.frame(containing: offset) {
+        playback.frame = n
+      }
+    }
+    .onChange(of: playback.frame) { _, _ in
+      if playback.frames { brush.stroke = nil }
+    }
+    .task(id: "\(playback.playing)-\(playback.fps)-\(phase == .active)") {
+      while playback.playing && phase == .active && !Task.isCancelled {
+        do { try await Task.sleep(for: .milliseconds(1000 / playback.fps)) } catch { return }
+        guard !Task.isCancelled else { return }
+        playback.step(1, in: playback.range(for: sprite, count: count))
+      }
+    }
+    .onDisappear { playback.playing = false; storePreview() }
+    .onChange(of: phase) { _, next in
+      if next != .active { playback.playing = false; brush.stroke = nil }
+      if next == .background {
+        storePreview()
+        if needsClose { save() }
+      }
+    }
+    .onAppear {
+      clipboard = try? SheetClip.readClipboard(clipboardFile)
+      guard !opened else { return }
+      opened = true
+      brush.cursor = selection.y * 128 + selection.x
+      if sprite == nil {
+        if let settings = UserDefaults.standard.data(forKey:previewKey),
+           let saved = try? JSONDecoder().decode(StudioPlayback.Preview.self, from:settings) {
+          playback.restore(saved, at:brush.cursor)
+        } else { playback.frame = grid.frame(containing: brush.cursor) ?? 0 }
+      }
+      if (sprite != nil || artwork != nil || (model.room.kind == "sheet" && context.isEmpty)),
+         let choice = StudioDrawingChoice.load(source: binding, version: model.room.version) {
+        if let next = choice.kind { switchTo(next) }
+        else if restriction != nil { brush.choose(.pan) }
+      } else if restriction != nil {
+        // The source stays locked. Reopen the existing independent drawing, or
+        // start from the current pixels without saving until an edit is made.
+        switchTo(.a)
+      }
     }
   }
 
   var body: some View {
-    if !model.bindings.indices.contains(page) {
-      Text("Selected sheet unavailable. Reselect the source.")
-    } else {
-      GeometryReader { proxy in
-        VStack {
-          ScrollView([.horizontal, .vertical]) {
-            canvas(max(1, floor(proxy.size.width / 128)) * CGFloat(zoom))
-          }.frame(height: min(proxy.size.height * 0.48, proxy.size.width * CGFloat(zoom) / 4))
-          ScrollView { controls }
-        }
-      }.padding()
-        .navigationTitle("Sheet Studio")
-        .onAppear { clipboard = try? SheetClip.readClipboard(clipboardFile) }
-        .interactiveDismissDisabled(model.dirty || dirty)
-        .navigationBarBackButtonHidden(needsClose)
-        .confirmationDialog("Discard unsaved drawing?", isPresented: $discard) {
-          Button("Discard", role: .destructive) {
-            if study != nil { study = nil; mode = nil; tool = "Select" }
-            else { dismiss() }
-          }
-          Button("Keep editing", role: .cancel) {}
-        }
-        .toolbar {
-          if needsClose {
-            ToolbarItem(placement: .cancellationAction) { Button(study != nil ? "Return" : "Close") {
-              if study != nil && study?.dirty == false { switchTo(nil) }
-              else { discard = true }
-            } }
-          }
-          ToolbarItemGroup(placement: .primaryAction) {
-            Button("Undo") {
-              if study != nil { study?.undo() } else { model.undo() }
-              message = ""
-            }.disabled(!(study?.canUndo ?? model.canUndo))
-            Button("Redo") {
-              if study != nil { study?.redo() } else { model.redo() }
-              message = ""
-            }.disabled(!(study?.canRedo ?? model.canRedo))
-            Button("Save") {
-              do {
-                if study != nil { try study?.save() } else { try model.save() }
-                message = "Saved to iPad."
-              }
-              catch { message = "Save failed. Your edits remain open. Check storage or another draft revision." }
-            }.disabled(!dirty)
-          }
-        }
-    }
+    if model.bindings.indices.contains(page) { editor }
+    else { Text("Selected sheet unavailable. Reselect the source.") }
   }
 }
