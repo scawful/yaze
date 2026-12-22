@@ -708,6 +708,14 @@ TEST_F(OverworldTileRomTest, NativeAddSpriteReportsPlacementSlots) {
         << json.dump();
     EXPECT_EQ(json.contains("placement_slots_warning"), spare == 10)
         << json.dump();
+    // Map $B0 stores its lists elsewhere, so this add leaves them alone.
+    const auto room = rom::MeasureNativeMainSpriteData(fixture.bytes, {});
+    ASSERT_TRUE(room.ok()) << room.status();
+    EXPECT_EQ(json.value("main_sprite_bytes_total", 0), room->total)
+        << json.dump();
+    EXPECT_EQ(json.value("main_sprite_bytes_available", -1),
+              room->total - room->used)
+        << json.dump();
     EXPECT_EQ(native.vector(), fixture.bytes);
   }
 }

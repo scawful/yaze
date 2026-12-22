@@ -1155,6 +1155,51 @@ TEST(LyraLayoutDescriptorTest,
   }
 }
 
+// The measured size must be the size Save writes, up to the last byte.
+TEST(LyraLayoutDescriptorTest, MainSpriteDataMeasureMatchesTheSavePlan) {
+  NativeDirectoryFixture fixture;
+  fixture.SeedNativeSpritePrefix();
+  const auto empty = rom::MeasureNativeMainSpriteData(fixture.bytes, {});
+  ASSERT_TRUE(empty.ok()) << empty.status();
+  EXPECT_EQ(empty->total, 0x4D62E - 0x4C881);
+  EXPECT_EQ(empty->used, 1);
+
+  std::vector<rom::NativeOverworldSpriteEdit> edits;
+  auto list = [](uint8_t code, int rows) {
+    std::vector<uint8_t> bytes;
+    for (int i = 0; i < rows; ++i)
+      bytes.insert(bytes.end(), {1, static_cast<uint8_t>(i % 32), code});
+    bytes.push_back(0xFF);
+    return bytes;
+  };
+  auto used = [&] {
+    const auto room = rom::MeasureNativeMainSpriteData(fixture.bytes, edits);
+    EXPECT_TRUE(room.ok()) << room.status();
+    return room.ok() ? room->used : -1;
+  };
+  // Shared lists are stored once until one phase differs.
+  edits = {{1, 0, list(0x52, 20)}, {2, 0, list(0x52, 20)}};
+  EXPECT_EQ(used(), 1 + 61);
+  edits[1].value = list(0x52, 21);
+  EXPECT_EQ(used(), 1 + 61 + 64);
+
+  // 1 empty list + 9 of 385 bytes + 16 + 19 is exactly the 3501-byte pool.
+  edits.clear();
+  for (uint16_t map = 0; map < 9; ++map)
+    edits.push_back({1, map, list(static_cast<uint8_t>(map + 1), 128)});
+  edits.push_back({1, 9, list(0x20, 5)});
+  edits.push_back({2, 9, list(0x21, 6)});
+  EXPECT_EQ(used(), empty->total);
+  const auto full = rom::PlanNativeOverworldSpriteSave(fixture.bytes, edits);
+  ASSERT_TRUE(full.ok()) << full.status();
+  EXPECT_EQ(static_cast<int>(full->back().bytes.size()), empty->total);
+  edits.back().value = list(0x21, 7);
+  EXPECT_EQ(used(), empty->total + 3);
+  EXPECT_EQ(
+      rom::PlanNativeOverworldSpriteSave(fixture.bytes, edits).status().code(),
+      absl::StatusCode::kResourceExhausted);
+}
+
 TEST(LyraLayoutDescriptorTest,
      Revision4AuthoringCapabilityRefusesMismatchedAndMalformedRecords) {
   NativeDirectoryFixture fixture;

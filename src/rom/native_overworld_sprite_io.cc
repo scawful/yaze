@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -98,7 +99,130 @@ absl::Status ValidateSpritePlacementWitnessForPartition(
   }
   return absl::OkStatus();
 }
+
+using SpriteEditMap =
+    std::map<std::pair<uint16_t, uint16_t>, const std::vector<uint8_t>*>;
+constexpr std::array<size_t, 3> kSpritePointerMirrors = {0x141438, 0x141578,
+                                                         0x1416B8};
+
+absl::StatusOr<SpriteEditMap> IndexSpriteEdits(
+    std::span<const NativeOverworldSpriteEdit> edits, uint16_t capacity) {
+  SpriteEditMap changed;
+  for (const auto& edit : edits) {
+    if (edit.phase >= 3 || edit.map_id >= capacity || edit.value.empty() ||
+        edit.value.size() > 128 * 3 + 1 || edit.value.size() % 3 != 1 ||
+        edit.value.back() != 0xFF ||
+        !changed.emplace(std::pair{edit.phase, edit.map_id}, &edit.value)
+             .second)
+      return absl::InvalidArgumentError(
+          "Invalid or duplicate native sprite edit");
+    for (size_t i = 0; i + 1 < edit.value.size(); i += 3)
+      if (edit.value[i] == 0xFF)
+        return absl::InvalidArgumentError(
+            "Native sprite Y byte collides with terminator");
+  }
+  return changed;
+}
+
+// Partition 0 is the original bank09 pool for maps $00-$9F; partition 1 is the
+// tail pool. `lists` holds each map's stream with the edits applied.
+struct SpritePartition {
+  size_t first = 0;
+  size_t count = 0;
+  size_t begin = 0;
+  size_t end = 0;
+  int bank_base = 0;
+  std::array<std::vector<std::vector<uint8_t>>, 3> lists;
+  bool any_change = false;
+};
+
+absl::StatusOr<SpritePartition> ReadSpritePartition(
+    const std::vector<uint8_t>& baseline, const LyraLayoutInspection& layout,
+    const SpriteEditMap& changed, int partition) {
+  const auto& actors = Entry(layout, 100);
+  SpritePartition result;
+  const size_t first = result.first = partition == 0 ? 0 : 160;
+  const size_t count = result.count =
+      partition == 0 ? 160 : layout.capacity - 160;
+  const size_t begin = result.begin =
+      partition == 0 ? 0x4C881 : actors.pc_address;
+  size_t end = partition == 0 ? 0x4D62E : begin + actors.count;
+  const int bank_base = result.bank_base =
+      partition == 0 ? 0x40000
+                     : (layout.tail_actor_bank & 0x7F) * 0x8000 - 0x8000;
+  if (partition == 0) {
+    const auto room_table = Word(baseline, 0x4C298);
+    if (room_table >= 0x8000 && 0x40000 + room_table >= begin &&
+        0x40000 + room_table < end)
+      end = 0x40000 + room_table;
+  }
+  if (end <= begin || end > baseline.size())
+    return absl::FailedPreconditionError(
+        "Native sprite storage is empty or truncated");
+  result.end = end;
+  for (int phase = 0; phase < 3; ++phase) {
+    const auto& pointers = Entry(layout, 16 + phase);
+    if (partition == 0 &&
+        !std::equal(baseline.begin() + pointers.pc_address,
+                    baseline.begin() + pointers.pc_address + 160 * 2,
+                    baseline.begin() + kSpritePointerMirrors[phase]))
+      return absl::FailedPreconditionError(
+          "Native sprite pointer mirrors disagree before Save");
+    for (size_t map = first; map < first + count; ++map) {
+      const auto pointer = Word(baseline, pointers.pc_address + map * 2);
+      size_t at = bank_base + pointer;
+      if (pointer < 0x8000 || at < begin || at >= end)
+        return absl::FailedPreconditionError(
+            "Native sprite pointer outside its declared storage");
+      const size_t start = at;
+      while (at < end && baseline[at] != 0xFF) {
+        if (end - at < 3)
+          return absl::FailedPreconditionError(
+              "Native sprite stream is truncated");
+        at += 3;
+      }
+      if (at >= end)
+        return absl::FailedPreconditionError(
+            "Native sprite stream is unterminated");
+      std::vector<uint8_t> bytes(baseline.begin() + start,
+                                 baseline.begin() + at + 1);
+      const auto edit = changed.find({phase, static_cast<uint16_t>(map)});
+      if (edit != changed.end()) {
+        result.any_change |= bytes != *edit->second;
+        bytes = *edit->second;
+      }
+      result.lists[phase].push_back(std::move(bytes));
+    }
+  }
+  return result;
+}
 }  // namespace
+
+absl::StatusOr<NativeSpriteDataRoom> MeasureNativeMainSpriteData(
+    const std::vector<uint8_t>& baseline,
+    std::span<const NativeOverworldSpriteEdit> edits) {
+  const auto layout = InspectLyraLayout(baseline.data(), baseline.size());
+  if (layout.presence != LyraLayoutPresence::kValid ||
+      !IsNativeSpecialOverworldLayout(layout))
+    return absl::FailedPreconditionError(
+        "Native sprite data requires a valid native special-overworld "
+        "directory");
+  const auto changed = IndexSpriteEdits(edits, layout.capacity);
+  if (!changed.ok())
+    return changed.status();
+  const auto pool = ReadSpritePartition(baseline, layout, *changed, 0);
+  if (!pool.ok())
+    return pool.status();
+  // Save stores identical lists once.
+  std::set<std::vector<uint8_t>> unique;
+  for (const auto& phase : pool->lists)
+    unique.insert(phase.begin(), phase.end());
+  NativeSpriteDataRoom room;
+  room.total = static_cast<int>(pool->end - pool->begin);
+  for (const auto& bytes : unique)
+    room.used += static_cast<int>(bytes.size());
+  return room;
+}
 
 absl::StatusOr<std::vector<NativeOverworldSpriteWrite>>
 PlanNativeOverworldSpriteSave(
@@ -136,41 +260,18 @@ PlanNativeOverworldSpriteSave(
     if (!storage.ok())
       return storage;
   }
-  std::map<std::pair<uint16_t, uint16_t>, const std::vector<uint8_t>*> changed;
-  for (const auto& edit : edits) {
-    if (edit.phase >= 3 || edit.map_id >= layout.capacity ||
-        edit.value.empty() || edit.value.size() > 128 * 3 + 1 ||
-        edit.value.size() % 3 != 1 || edit.value.back() != 0xFF ||
-        !changed.emplace(std::pair{edit.phase, edit.map_id}, &edit.value)
-             .second)
-      return absl::InvalidArgumentError(
-          "Invalid or duplicate native sprite edit");
-    for (size_t i = 0; i + 1 < edit.value.size(); i += 3)
-      if (edit.value[i] == 0xFF)
-        return absl::InvalidArgumentError(
-            "Native sprite Y byte collides with terminator");
-  }
-  constexpr std::array<size_t, 3> mirrors = {0x141438, 0x141578, 0x1416B8};
-  const size_t original_end = 0x4D62E;
+  const auto indexed = IndexSpriteEdits(edits, layout.capacity);
+  if (!indexed.ok())
+    return indexed.status();
+  const auto& changed = *indexed;
   const auto& actors = Entry(layout, 100);
   for (int partition = 0; partition < (layout.capacity == 192 ? 2 : 1);
        ++partition) {
-    const size_t first = partition == 0 ? 0 : 160;
-    const size_t count = partition == 0 ? 160 : layout.capacity - 160;
-    const size_t begin = partition == 0 ? 0x4C881 : actors.pc_address;
-    size_t end = partition == 0 ? original_end : begin + actors.count;
-    const int bank_base =
-        partition == 0 ? 0x40000
-                       : (layout.tail_actor_bank & 0x7F) * 0x8000 - 0x8000;
-    if (partition == 0) {
-      const auto room_table = Word(baseline, 0x4C298);
-      if (room_table >= 0x8000 && 0x40000 + room_table >= begin &&
-          0x40000 + room_table < end)
-        end = 0x40000 + room_table;
-    }
-    if (end <= begin || end > baseline.size())
-      return absl::FailedPreconditionError(
-          "Native sprite storage is empty or truncated");
+    const auto pool = ReadSpritePartition(baseline, layout, changed, partition);
+    if (!pool.ok())
+      return pool.status();
+    const auto& [first, count, begin, end, bank_base, lists, any_change] =
+        *pool;
     // Tail lists may grow table 100 into the free (00/FF) bytes that follow
     // it, up to the next directory allocation, the end of its bank, or 32 KiB.
     // This is the rule Oracle's tail_sprite_append.py applies.
@@ -184,42 +285,6 @@ PlanNativeOverworldSpriteSave(
       while (limit < stop &&
              (baseline[limit] == 0x00 || baseline[limit] == 0xFF))
         ++limit;
-    }
-    std::array<std::vector<std::vector<uint8_t>>, 3> lists;
-    bool any_change = false;
-    for (int phase = 0; phase < 3; ++phase) {
-      const auto& pointers = Entry(layout, 16 + phase);
-      if (partition == 0 &&
-          !std::equal(baseline.begin() + pointers.pc_address,
-                      baseline.begin() + pointers.pc_address + 160 * 2,
-                      baseline.begin() + mirrors[phase]))
-        return absl::FailedPreconditionError(
-            "Native sprite pointer mirrors disagree before Save");
-      for (size_t map = first; map < first + count; ++map) {
-        const auto pointer = Word(baseline, pointers.pc_address + map * 2);
-        size_t at = bank_base + pointer;
-        if (pointer < 0x8000 || at < begin || at >= end)
-          return absl::FailedPreconditionError(
-              "Native sprite pointer outside its declared storage");
-        const size_t start = at;
-        while (at < end && baseline[at] != 0xFF) {
-          if (end - at < 3)
-            return absl::FailedPreconditionError(
-                "Native sprite stream is truncated");
-          at += 3;
-        }
-        if (at >= end)
-          return absl::FailedPreconditionError(
-              "Native sprite stream is unterminated");
-        std::vector<uint8_t> bytes(baseline.begin() + start,
-                                   baseline.begin() + at + 1);
-        const auto edit = changed.find({phase, static_cast<uint16_t>(map)});
-        if (edit != changed.end()) {
-          any_change |= bytes != *edit->second;
-          bytes = *edit->second;
-        }
-        lists[phase].push_back(std::move(bytes));
-      }
     }
     if (placement_witness) {
       auto status = ValidateSpritePlacementWitnessForPartition(
@@ -272,11 +337,12 @@ PlanNativeOverworldSpriteSave(
         pointers.push_back(static_cast<uint8_t>(found->second >> 8));
       }
       if (partition == 0) {
-        const auto mirror_status =
-            CheckStorage(layout, mirrors[phase], 320, table.id, true);
+        const auto mirror_status = CheckStorage(
+            layout, kSpritePointerMirrors[phase], 320, table.id, true);
         if (!mirror_status.ok())
           return mirror_status;
-        plan.push_back({static_cast<int>(mirrors[phase]), pointers});
+        plan.push_back(
+            {static_cast<int>(kSpritePointerMirrors[phase]), pointers});
       }
       plan.push_back({static_cast<int>(at), std::move(pointers)});
     }

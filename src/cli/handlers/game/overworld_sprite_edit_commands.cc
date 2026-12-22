@@ -781,6 +781,14 @@ absl::Status OverworldSpriteEditCommandHandler::ExecuteWithContext(
       if (!low.empty())
         formatter.AddField("placement_slots_warning", low);
     }
+    if (const auto room = reloaded.native_main_sprite_data()) {
+      formatter.AddField("main_sprite_bytes_total", room->total);
+      formatter.AddField("main_sprite_bytes_available",
+                         room->total - room->used);
+      const auto low = zelda3::NativeSpriteDataWarning(*room);
+      if (!low.empty())
+        formatter.AddField("main_sprite_bytes_warning", low);
+    }
 
     if (!do_write) {
       formatter.AddField("write_status", "dry-run");
