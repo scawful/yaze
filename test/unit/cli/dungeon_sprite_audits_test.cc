@@ -1286,6 +1286,34 @@ TEST(DungeonSpriteAuditsTest, SpriteSlotRequiresAnUnusedRowForExplicitWorld) {
   invalid = edits;
   invalid.push_back(edits[0]);
   reject(invalid);
+  auto full = edits;
+  full[1] = {{"row", "78"},
+             {"before", "0E0F1850"},
+             {"sheets", {"B0", "82", "95", "C3"}},
+             {"users", {"room:123"}}};
+  invalid = full;
+  invalid[1]["sheets"][3] = "73";
+  reject(invalid);
+  invalid = full;
+  invalid[1]["sheets"][2] = nullptr;
+  reject(invalid);
+  invalid = full;
+  invalid[1]["sheets"].erase(2);
+  reject(invalid);
+  invalid = full;
+  invalid[1]["slot"] = 0;
+  reject(invalid);
+  invalid = full;
+  invalid[1]["users"] = {"room:123", "room:124"};
+  reject(invalid);
+  invalid = full;
+  invalid[1]["before"] = "0E0F1851";
+  reject(invalid);
+  invalid = full;
+  invalid[0].erase("slot");
+  invalid[0].erase("sheet");
+  invalid[0]["sheets"] = full[1]["sheets"];
+  reject(invalid);
   const auto wrote = check_plan(edits);
   ASSERT_TRUE(wrote.ok()) << wrote;
   EXPECT_TRUE(before == rom.vector());
@@ -1301,6 +1329,17 @@ TEST(DungeonSpriteAuditsTest, SpriteSlotRequiresAnUnusedRowForExplicitWorld) {
   ASSERT_TRUE(reopened.LoadFromFile(output.string()).ok());
   EXPECT_TRUE(reopened.vector() == expected);
   EXPECT_FALSE(check_plan(edits).ok());
+  EXPECT_TRUE(rom.vector() == before);
+  ASSERT_TRUE(fs::remove(output));
+  const auto wrote_full = check_plan(full);
+  ASSERT_TRUE(wrote_full.ok()) << wrote_full;
+  const auto changed = nlohmann::json::parse(report);
+  EXPECT_EQ(changed.at("changed_bytes"), 6);
+  EXPECT_EQ(changed.at("edits")[1].at("after"), "3D0F2250");
+  expected[zelda3::kSpriteBlocksetTablePc + 0x78 * 4 + 2] = 0x22;
+  Rom full_reopened;
+  ASSERT_TRUE(full_reopened.LoadFromFile(output.string()).ok());
+  EXPECT_TRUE(full_reopened.vector() == expected);
   EXPECT_TRUE(rom.vector() == before);
   fs::remove_all(root);
 }
