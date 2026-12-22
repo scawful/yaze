@@ -10,6 +10,7 @@
 #include "app/editor/editor.h"
 #include "app/editor/graphics/catalog_tile_transfer.h"
 #include "app/editor/oracle/planning_rom_change_tracker.h"
+#include "app/editor/planning/plan_work_list.h"
 #include "app/gfx/core/bitmap.h"
 #include "core/custom_gfx_manifest.h"
 #include "core/planning_ops_index.h"
@@ -204,6 +205,7 @@ class PlanningEditor : public Editor {
   void CommitStepIdEdit(std::string step_id);
 
   std::string plan_path_;
+  PlanWorkList work_list_;
   std::string reference_path_;
   std::string reference_text_;
   std::unique_ptr<gfx::Bitmap> reference_image_;

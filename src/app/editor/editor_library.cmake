@@ -209,6 +209,7 @@ set(
   app/editor/oracle/oracle_hack_workflow_backend.cc
   app/editor/oracle/planning_board_data.cc
   app/editor/planning/planning_editor.cc
+  app/editor/planning/plan_work_list.cc
   app/editor/oracle/panels/annotation_overlay_panel.cc
   app/editor/oracle/panels/apothecary_panel.cc
   app/editor/oracle/panels/item_progression_panel.cc
