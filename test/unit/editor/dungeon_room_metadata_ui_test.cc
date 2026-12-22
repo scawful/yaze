@@ -28,6 +28,8 @@
 #include "zelda3/dungeon/pit_damage_table.h"
 #include "zelda3/resource_labels.h"
 
+#include "test_utils/ooss_transition_fixture.h"
+
 namespace yaze::editor {
 namespace {
 
@@ -732,13 +734,15 @@ TEST_F(DungeonRoomMetadataUiTest,
 }
 
 TEST_F(DungeonRoomMetadataUiTest, SelectedTriggerSharesOnlyPitArrival) {
-  ASSERT_TRUE(project_.hack_manifest.LoadFromString(R"json({
+  ASSERT_TRUE(project_.hack_manifest
+                  .LoadFromString(R"json({
     "version":1,"hack_name":"Fixture",
     "room_tags":{"tags":[
       {"tag_id":"0x34","name":"WarpTag"},
       {"tag_id":"0x37","name":"warp_tag"},
       {"tag_id":"0x38","name":"WarpTag","enabled":false}]}
-  })json").ok());
+  })json")
+                  .ok());
   viewer_.SetProject(&project_);
   show_destinations_ = true;
   destination_view_ = DestinationView::kSelectedWarpTile;
@@ -914,10 +918,7 @@ TEST_F(DungeonRoomMetadataUiTest,
     std::copy(data.begin(), data.end(), bytes.begin() + offset);
   };
   put(0xC3D0, {0x22, 0x0c, 0x9e, 0x6c, 0xea, 0xea});
-  put(0x361E00, {'O', 'O', 'S', 'S', 1, 0, 1, 0, 0xca, 0x9e, 0x6c, 0});
-  put(0x361E56, {0xbf, 0xca, 0x9e, 0x6c});
-  put(0x361E66, {0xdf, 0xcc, 0x9e, 0x6c});
-  put(0x361E6E, {0xbf, 0xcd, 0x9e, 0x6c});
+  ::yaze::test::PutOossResolver(bytes, 1);
   put(0x361ECA, {0, 0, 2, 1, 0, 0xff, 0xff});
   ASSERT_TRUE(rom.LoadFromData(bytes).ok());
   rooms_[0].SetRom(&rom);

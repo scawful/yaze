@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <initializer_list>
 #include <utility>
 
 #include "absl/strings/str_format.h"
@@ -202,6 +203,56 @@ absl::StatusOr<DrawnTiles> ScanDrawnTiles(
   return result;
 }
 
+// OOSS v1 keeps the public entry points fixed but not the shared resolver.
+// The cabin pit return adjusts Link's X after the call and moved the scan.
+// Follow only the wrapper selected by this hook. Stale table references in
+// other code must not make an unknown route traversable.
+bool OossReadsTable(const std::vector<uint8_t>& bytes, uint32_t wrapper,
+                    uint32_t table) {
+  uint32_t entry = 0;
+  if (!internal::TryResolveRoomLayoutLoRomSpan(bytes, wrapper, 14, &entry))
+    return false;
+  auto match = [&](size_t pc, std::initializer_list<uint8_t> code) {
+    return pc <= bytes.size() && code.size() <= bytes.size() - pc &&
+           std::equal(code.begin(), code.end(), bytes.begin() + pc);
+  };
+  if (!match(entry, {0x08, 0xc2, 0x30, 0xda, 0x5a}))
+    return false;  // PHP REP PHX PHY
+  uint32_t call = entry + 5;
+  if (wrapper == 0x6c9e0c) {
+    // Spiral: (X & 3) + 1.
+    if (!match(call, {0x8a, 0x29, 3, 0, 0x1a}))
+      return false;
+    call += 5;
+  } else {
+    // The newer hole loader saves the source room before selecting slot 0.
+    if (wrapper == 0x6c9e41 && match(call, {0xa5, 0xa0, 0x48}))
+      call += 3;
+    const uint8_t slot = wrapper == 0x6c9e1f ? 4 : wrapper == 0x6c9e30 ? 3 : 0;
+    if (!match(call, {0xa9, slot, 0}))
+      return false;
+    call += 3;
+  }
+  if (bytes[call] != 0x20)
+    return false;  // JSR in the wrapper bank
+  const uint32_t target =
+      (wrapper & 0xff0000) | internal::ReadRoomLayoutLe16(bytes, call + 1);
+  uint32_t pc = 0;
+  if (!internal::TryResolveRoomLayoutLoRomSpan(bytes, target, 32, &pc))
+    return false;
+  // TAY, LDX #0, then the source room, slot and target loads in the scan.
+  return match(pc, {0xa8, 0xa2, 0, 0}) &&
+         internal::ReadRoomLayoutLe32(bytes, pc + 4) == ((table << 8) | 0xbf) &&
+         match(pc + 8, {0xc9, 0xff, 0xff, 0xf0}) &&
+         match(pc + 13, {0xc5, 0xa0, 0xd0}) &&
+         match(pc + 17, {0xe2, 0x20, 0x98}) &&
+         internal::ReadRoomLayoutLe32(bytes, pc + 20) ==
+             (((table + 2) << 8) | 0xdf) &&
+         match(pc + 24, {0xc2, 0x20, 0xd0}) &&
+         internal::ReadRoomLayoutLe32(bytes, pc + 28) ==
+             (((table + 3) << 8) | 0xbf);
+}
+
 }  // namespace
 
 const char* RoomReferenceKindName(RoomReferenceKind kind) {
@@ -393,17 +444,8 @@ DungeonTransitionResolution ResolveDungeonTransition(
                            bytes, table, capacity * 5 + 2, &pc)) {
     return result;
   }
-  // The compiled resolver uses long-indexed loads, not the metadata pointer
-  // itself. A stale descriptor must never supply a traversable edge.
-  if (bytes.size() < header + 0x72 ||
-      internal::ReadRoomLayoutLe32(bytes, header + 0x56) !=
-          ((table << 8) | 0xbf) ||
-      internal::ReadRoomLayoutLe32(bytes, header + 0x66) !=
-          (((table + 2) << 8) | 0xdf) ||
-      internal::ReadRoomLayoutLe32(bytes, header + 0x6e) !=
-          (((table + 3) << 8) | 0xbf)) {
+  if (!OossReadsTable(bytes, hook.target, table))
     return result;
-  }
   int match = -1;
   bool terminated = false;
   for (int i = 0; i <= capacity; ++i) {
