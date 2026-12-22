@@ -701,8 +701,9 @@ void DungeonEditorV2::PrepareMatrixPreviewRoom(zelda3::Room& preview) {
     preview.SetExpandedEntityCatalog(catalog);
     preview.MarkGraphicsDirty();
   }
-  // Wall kit and world, as the canvas applies them before it draws.
+  // Wall kit, then Abyss style: the canvas applies both, in this order.
   project_wall_kits_.ApplyToRoom(preview);
+  abyss_gbc_.ApplyToRoom(preview);
 
   // An open room may be trying out another wall kit. Show the same one.
   using Mode = zelda3::Room::WallKitPreviewMode;

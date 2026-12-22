@@ -1,6 +1,8 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -24,6 +26,7 @@
 #include "gtest/gtest.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
+#include "unique_temp_path.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/palette_debug.h"
 #include "zelda3/dungeon/room_layer_manager.h"
@@ -220,6 +223,10 @@ class DungeonEditorPaletteRefreshTestPeer {
 
   static DungeonProjectWallKitController& WallKits(DungeonEditorV2* editor) {
     return editor->project_wall_kits_;
+  }
+
+  static DungeonAbyssGbcController& AbyssStyles(DungeonEditorV2* editor) {
+    return editor->abyss_gbc_;
   }
 
   static void PrepareMatrixPreviewRoom(DungeonEditorV2* editor,
@@ -1113,6 +1120,55 @@ TEST_F(DungeonEditorPaletteRefreshTest,
   Peer::PrepareMatrixPreviewRoom(editor_.get(), *other);
   EXPECT_EQ(other->wall_kit_preview_mode(), Mode::kAuto);
   EXPECT_EQ(Peer::Rooms(editor_.get())->GetIfMaterialized(2), nullptr);
+}
+
+TEST_F(DungeonEditorPaletteRefreshTest,
+       MatrixPreviewUsesTheSameAbyssStyleAsTheOpenRoom) {
+  using Peer = DungeonEditorPaletteRefreshTestPeer;
+  const auto root = test::UniqueTempPath("matrix_abyss_preview");
+  const absl::Cleanup cleanup = [&] {
+    std::filesystem::remove_all(root);
+  };
+  const auto dir = root / zelda3::abyss_gbc::kDataDirRelative;
+  std::filesystem::create_directories(dir);
+  std::ofstream(dir / zelda3::abyss_gbc::kStylesFileName) << R"({
+    "schema_version":1,"styles":[{"name":"cave","rooms":["0x001"]}]})";
+  {
+    std::ofstream out(dir / "coverage.json");
+    out << R"({"styles":{"cave":{"rooms":["01"],"palette_words":[)";
+    for (int i = 0; i < 90; ++i)
+      out << (i ? "," : "") << "\"1234\"";
+    out << "]}}}";
+  }
+  project::YazeProject project;
+  project.code_folder = root.string();
+  auto& styles = Peer::AbyssStyles(editor_.get());
+  auto& kits = Peer::WallKits(editor_.get());
+  styles.SetProject(&project);
+  kits.SetProject(&project, &styles);
+  const absl::Cleanup detach = [&] {
+    kits.SetProject(nullptr, nullptr);
+    styles.SetProject(nullptr);
+  };
+
+  auto& open = (*Peer::Rooms(editor_.get()))[1];
+  open.SetTileObjects({});
+  open.SetLoaded(true);
+  kits.ApplyToRoom(open);
+  styles.ApplyToRoom(open);
+  ASSERT_NE(open.abyss_style_preview(), nullptr);
+
+  auto preview = std::make_unique<zelda3::Room>(1, &rom_, &game_data_);
+  Peer::PrepareMatrixPreviewRoom(editor_.get(), *preview);
+  EXPECT_EQ(preview->abyss_style_preview(), open.abyss_style_preview());
+  const auto shown = preview->ResolveActiveDungeonPalette();
+  ASSERT_GT(shown.size(), 1u);
+  EXPECT_EQ(shown[1].snes(), 0x1234);
+
+  // A room with no Abyss style keeps its own colors.
+  auto plain = std::make_unique<zelda3::Room>(2, &rom_, &game_data_);
+  Peer::PrepareMatrixPreviewRoom(editor_.get(), *plain);
+  EXPECT_EQ(plain->abyss_style_preview(), nullptr);
 }
 
 TEST_F(DungeonEditorPaletteRefreshTest,
