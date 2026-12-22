@@ -84,7 +84,10 @@ bool SameFileBytes(const std::string& a, const std::string& b) {
 
 bool NewestFirst(const RomFileManager::BackupEntry& a,
                  const RomFileManager::BackupEntry& b) {
-  return a.timestamp > b.timestamp;
+  if (a.timestamp != b.timestamp)
+    return a.timestamp > b.timestamp;
+  // File times are whole seconds here. The names carry the milliseconds.
+  return a.filename > b.filename;
 }
 
 RomFileManager::BackupEntry DescribeBackup(
