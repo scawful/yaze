@@ -462,9 +462,18 @@ absl::Status SpritesetSlotCommandHandler::Execute(
   auto parent = fs::canonical(target.parent_path(), ec);
   if (ec || target.extension() != ".sfc")
     return absl::InvalidArgumentError("Choose a new temporary .sfc");
-  const auto relative = fs::relative(parent, temp, ec);
-  if (ec || relative.empty() || relative.is_absolute() ||
-      *relative.begin() == "..")
+  auto is_under = [](const fs::path& child, const fs::path& root) {
+    std::error_code rel_ec;
+    const auto canon_root = fs::canonical(root, rel_ec);
+    if (rel_ec) {
+      return false;
+    }
+    const auto rel = fs::relative(child, canon_root, rel_ec);
+    return !rel_ec && !rel.empty() && !rel.is_absolute() &&
+           *rel.begin() != "..";
+  };
+  const bool in_temp = is_under(parent, temp) || is_under(parent, "/tmp");
+  if (!in_temp)
     return absl::InvalidArgumentError(
         "Output must be inside the temporary folder");
   const auto path = (parent / target.filename()).string();

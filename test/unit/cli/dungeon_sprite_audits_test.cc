@@ -1432,5 +1432,49 @@ TEST(DungeonSpriteAuditTest,
   EXPECT_EQ(other_map->effective_sheets[2], 0x7F);
 }
 
+TEST(DungeonSpriteAuditTest,
+     RequirementsPathCanonicalizesAndCompareReportsDeltas) {
+  namespace fs = std::filesystem;
+  const auto root = fs::temp_directory_path() / "yaze-audit-compare-verify";
+  fs::remove_all(root);
+  ASSERT_TRUE(fs::create_directories(root));
+  const auto baseline = root / "baseline.json";
+  std::ofstream(baseline) << R"json({"findings":[
+    {"id":"old_issue","location":"room 0x001","message":"stale warning"}
+  ]})json";
+
+  std::vector<uint8_t> data(0x200000, 0);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+
+  DungeonSpriteLoadAuditCommandHandler handler;
+  std::string out;
+  const auto missing_req = handler.Run(
+      {"--room=0x000", "--requirements=" + (root / "missing.json").string(),
+       "--format=json"},
+      &rom, &out);
+  EXPECT_TRUE(absl::IsNotFound(missing_req)) << missing_req;
+
+  const auto bad_cmp = handler.Run(
+      {"--room=0x000", "--compare=" + (root / "no_cmp.json").string(),
+       "--format=json"},
+      &rom, &out);
+  EXPECT_TRUE(absl::IsNotFound(bad_cmp)) << bad_cmp;
+
+  out.clear();
+  const auto compared = handler.Run(
+      {"--room=0x000", "--compare=" + baseline.string(), "--format=json"}, &rom,
+      &out);
+  ASSERT_TRUE(compared.ok()) << compared;
+  const auto parsed = nlohmann::json::parse(out, nullptr, false);
+  ASSERT_FALSE(parsed.is_discarded()) << out;
+  ASSERT_TRUE(parsed.contains("comparison"));
+  EXPECT_EQ(parsed["comparison"]["baseline_count"], 1);
+  EXPECT_EQ(parsed["comparison"]["removed_count"], 1);
+  EXPECT_EQ(parsed["comparison"]["removed"][0]["id"], "old_issue");
+
+  fs::remove_all(root);
+}
+
 }  // namespace
 }  // namespace yaze::cli::handlers

@@ -3043,6 +3043,17 @@ absl::Status OverworldListSpritesCommandHandler::Execute(
     query.phase = phase;
     phase_filter = *phase_str;
   }
+  std::optional<int> sprite_filter;
+  if (auto sprite_str = parser.GetString("sprite");
+      sprite_str.has_value() && !sprite_str->empty()) {
+    int sprite_id = -1;
+    if (!ParseHexString(*sprite_str, &sprite_id) || sprite_id < 0 ||
+        sprite_id > 0xFF) {
+      return absl::InvalidArgumentError(
+          "--sprite must be a hex ID in 0x00..0xFF");
+    }
+    sprite_filter = sprite_id;
+  }
 
   // Load the Overworld from ROM
   zelda3::Overworld overworld(rom);
@@ -3072,7 +3083,16 @@ absl::Status OverworldListSpritesCommandHandler::Execute(
   if (!sprites_or.ok()) {
     return sprites_or.status();
   }
-  const auto& sprites = sprites_or.value();
+  const auto& all_sprites = sprites_or.value();
+  std::vector<overworld::OverworldSprite> sprites;
+  sprites.reserve(all_sprites.size());
+  for (const auto& sprite : all_sprites) {
+    if (sprite_filter.has_value() &&
+        static_cast<int>(sprite.sprite_id) != *sprite_filter) {
+      continue;
+    }
+    sprites.push_back(sprite);
+  }
 
   formatter.BeginObject("Overworld Sprites");
   formatter.AddField("screen_filter", screen_id_str);
@@ -3080,6 +3100,10 @@ absl::Status OverworldListSpritesCommandHandler::Execute(
     formatter.AddField("parent_area", absl::StrFormat("0x%02X", *query.map_id));
   }
   formatter.AddField("phase_filter", phase_filter);
+  if (sprite_filter.has_value()) {
+    formatter.AddField("sprite_filter",
+                       absl::StrFormat("0x%02X", *sprite_filter));
+  }
   formatter.AddField(
       "phase_legend",
       "0=beginning, 1=first_part, 2=second_part (vanilla: game state "
