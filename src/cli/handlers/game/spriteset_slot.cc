@@ -368,7 +368,8 @@ resources::CommandHandler::Descriptor SpritesetSlotCommandHandler::Describe()
        ""},
       {"--plan",
        "JSON array of pinned row edits. See the spriteset slot guide.", ""},
-      {"--row", "Effective spriteset table row (hex).", ""},
+      {"--row",
+       "Effective row (hex). With --inspect use all for the full table.", ""},
       {"--slot", "Slot 0 through 3.", ""},
       {"--expect-raw", "Current encoded table byte (hex).", ""},
       {"--sheet", "Global sheet ID, e.g. 0xFD for raw 0x8A.", ""},
@@ -391,6 +392,7 @@ absl::Status SpritesetSlotCommandHandler::Execute(
 
   const bool inspect = parser.HasFlag("inspect");
   std::optional<int> row_to_inspect;
+  bool assigned_only = true;
   std::vector<Edit> edits;
   if (parser.HasExplicitValue("inspect"))
     return absl::InvalidArgumentError("Use --inspect without a value");
@@ -405,8 +407,11 @@ absl::Status SpritesetSlotCommandHandler::Execute(
     if (!rows.empty() || parser.HasFlag("row")) {
       if (rows.size() != 1)
         return absl::InvalidArgumentError("Specify one --row");
-      ASSIGN_OR_RETURN(row_to_inspect,
-                       ParseValue(rows.front(), zelda3::kNumSpritesets - 1));
+      assigned_only = false;
+      if (rows.front() != "all") {
+        ASSIGN_OR_RETURN(row_to_inspect,
+                         ParseValue(rows.front(), zelda3::kNumSpritesets - 1));
+      }
     }
   } else {
     ASSIGN_OR_RETURN(edits, ReadEdits(parser));
@@ -450,7 +455,7 @@ absl::Status SpritesetSlotCommandHandler::Execute(
       if (row_to_inspect && row != *row_to_inspect)
         continue;
       InspectRow(row, data->spriteset_ids[row], assignments, users[row],
-                 !row_to_inspect, formatter);
+                 assigned_only, formatter);
     }
     formatter.EndArray();
     formatter.AddField("changed_bytes", 0);
