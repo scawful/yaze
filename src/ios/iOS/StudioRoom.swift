@@ -49,9 +49,10 @@ struct StudioRoomWorkspace: View {
   @State private var missed = 0
   @State private var warning = ""
   @State private var currentActor: Int?
+  @State private var spriteThumbs: [Int: UIImage] = [:]
   private enum Tool: Hashable, Identifiable {
     var id: Self { self }
-    case build, paint(Int), palette(Int), sources(Int)
+    case build, paint(Int), palette(Int), sources(Int), roomPalette, sheetPreview(TabletLibraryKey)
   }
   @State private var tool: Tool?
   @Environment(\.horizontalSizeClass) private var widthClass
@@ -108,13 +109,17 @@ struct StudioRoomWorkspace: View {
       }
     }
     if panel == .sprites {
-      for (i, actor) in actors.enumerated() {
-        let center = CGPoint(x: CGFloat(actor.x*2+1)*step, y: CGFloat(actor.y*2+1)*step)
-        let r = max(12, step)
-        let box = CGRect(x:center.x-r,y:center.y-r,width:2*r,height:2*r)
-        context.fill(Path(ellipseIn:box),with:.color(i == currentActor ? .mint : .black.opacity(0.78)))
-        context.stroke(Path(ellipseIn:box),with:.color(.white),lineWidth:1)
-        context.draw(Text("\(i+1)").font(.caption.bold()).foregroundColor(i == currentActor ? .black : .white),at:center)
+      context.withCGContext { cg in
+        UIGraphicsPushContext(cg)
+        defer { UIGraphicsPopContext() }
+        for (i, actor) in actors.enumerated() {
+          let center = CGPoint(x: CGFloat(actor.x*2+1)*step, y: CGFloat(actor.y*2+1)*step)
+          TabletEntityVisuals.drawMarker(
+            in: cg, at: center, tileSide: max(18, step * 2),
+            kind: "Sprite", code: actor.sprite, name: actor.name,
+            thumbnail: spriteThumbs[actor.sprite],
+            showLabel: step >= 9, proposed: i == currentActor, bounds: view.bounds)
+        }
       }
     } else if let selected {
       if let assembly = room.art?.assembly, assembly.indices.contains(selected.index) {
@@ -223,10 +228,14 @@ struct StudioRoomWorkspace: View {
         currentActor = i
         camera.center = CGPoint(x:CGFloat(actor.x*2+1)/64,y:CGFloat(actor.y*2+1)/64)
       } label: {
-        HStack {
-          Text("\(i+1) · \(actor.name)").multilineTextAlignment(.leading)
+        HStack(spacing:10) {
+          TabletEntityBadge(kind:"Sprite", thumbnail:spriteThumbs[actor.sprite], size:30)
+          VStack(alignment:.leading, spacing:1) {
+            Text("\(i+1) · \(actor.name)").multilineTextAlignment(.leading)
+            Text(String(format:"$%02X · (%d, %d)",actor.sprite,actor.x,actor.y))
+              .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+          }
           Spacer()
-          Text("(\(actor.x), \(actor.y))").font(.caption.monospacedDigit())
           if currentActor == i { Image(systemName:"checkmark") }
         }.frame(minHeight:44)
       }
@@ -237,6 +246,17 @@ struct StudioRoomWorkspace: View {
     switch route {
     case .build:
       NavigationStack { TabletRoomBuilder(room:room, key:key, focus:selection, close:{ tool = nil }, local:local) }
+    case .roomPalette:
+      NavigationStack {
+        TabletPaletteBrowser(client:client, area:page, enabled:enabled, query:.dungeon(key))
+          .toolbar {
+            ToolbarItem(placement:.cancellationAction) { Button("Done") { tool = nil } }
+          }
+      }
+    case .sheetPreview(let sheetKey):
+      NavigationStack {
+        TabletLibraryPreview(client:client, page:page, enabled:enabled, key:sheetKey, closeSheet:{ tool = nil })
+      }
     case .paint(let index), .palette(let index), .sources(let index):
       if let object = objects.first(where: { $0.index == index }) {
         switch route {
@@ -289,9 +309,43 @@ struct StudioRoomWorkspace: View {
       }
     }
     Divider()
+    Button {
+      tool = .roomPalette
+    } label: {
+      Label("Room palette", systemImage: "paintpalette").frame(maxWidth: .infinity)
+    }
+    .buttonStyle(.borderedProminent)
+    .disabled(!enabled)
+    .accessibilityIdentifier("studio.room.palette")
     Text(String(format:"Blockset $%02X · Palette $%02X",room.blockset ?? 0,room.palette ?? 0))
-    Text("Sheets  " + (room.slots ?? []).map { String(format:"%02X",$0) }.joined(separator:"  "))
-      .font(.caption.monospaced())
+    Text("Graphics sheets").font(.subheadline.weight(.semibold))
+    LazyVGrid(columns:[GridItem(.adaptive(minimum:74),spacing:6)],spacing:6) {
+      ForEach(Array((room.slots ?? []).enumerated()),id:\.offset) { slot, sheetID in
+        let artPage = room.art?.pages.first(where:{ $0.slot == slot && $0.sheet == sheetID })
+        let validSheet = (1...254).contains(sheetID)
+        Button {
+          tool = .sheetPreview(TabletLibraryKey(kind:"sheet",id:sheetID,variant:0,version:key.version))
+        } label: {
+          VStack(spacing:3) {
+            if let png = artPage?.image, let img = UIImage(data:png) {
+              Image(uiImage:img).resizable().interpolation(.none).aspectRatio(4,contentMode:.fit)
+                .frame(height:22).background(Color.black.opacity(0.25))
+            } else {
+              RoundedRectangle(cornerRadius:4).fill(Color.secondary.opacity(0.18))
+                .frame(height:22)
+                .overlay { Image(systemName:"square.grid.3x3").font(.caption2).foregroundStyle(.secondary) }
+            }
+            Text(String(format:"%d · $%02X",slot,sheetID)).font(.caption2.monospacedDigit())
+          }
+          .padding(5)
+          .frame(maxWidth:.infinity)
+          .background(Color.studioAccent.opacity(validSheet ? 0.12 : 0.04), in:RoundedRectangle(cornerRadius:8))
+        }
+        .buttonStyle(.plain)
+        .disabled(!validSheet)
+        .accessibilityLabel(String(format:"Open sheet slot %d, sheet $%02X",slot,sheetID))
+      }
+    }
     Text("\(objects.count) objects · \(actors.count) sprites · \(room.doors ?? 0) doors").font(.callout)
     Button("Refresh from Mac",systemImage:"arrow.clockwise",action:refresh).disabled(!enabled)
   }
@@ -419,6 +473,21 @@ struct StudioRoomWorkspace: View {
           else { Label("Build room", systemImage:"square.grid.3x3").padding(.horizontal,6) }
         }.disabled(!canBuild).accessibilityLabel("Build room").accessibilityIdentifier("studio.construct")
          .foregroundStyle(Color.studioAccent)
+        Button("Graphics", systemImage:"photo.on.rectangle.angled") {
+          panel = .room
+          entrancesOpen = false
+          focused = false
+        }
+        .labelStyle(.iconOnly)
+        .foregroundStyle(panel == .room && !focused ? Color.studioAccent : .primary)
+        .accessibilityLabel("Room graphics and sheets")
+        .accessibilityIdentifier("studio.room.graphics")
+        Button("Palette", systemImage:"paintpalette") {
+          tool = .roomPalette
+        }
+        .labelStyle(.iconOnly)
+        .disabled(!enabled)
+        .accessibilityLabel("Room palette")
         StudioZoomTools(camera:$camera,focused:$focused,grid:$grid)
       }
     } inspector: {
@@ -435,5 +504,12 @@ struct StudioRoomWorkspace: View {
       destination(route).tint(.studioAccent).environment(\.studioPage,page)
     }
     .onAppear(perform: loadDrawing)
+    .task(id: key.version) {
+      let loaded = await Task.detached(priority: .utility) {
+        TabletEntityVisuals.loadSpriteThumbnails(page: page, version: key.version)
+      }.value
+      guard !Task.isCancelled else { return }
+      spriteThumbs = loaded
+    }
   }
 }

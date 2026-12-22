@@ -91,6 +91,7 @@ targets:
       - path: iOS/TabletRouteStudio.swift
       - path: iOS/TabletObjectVariants.swift
       - path: iOS/TabletWorldTools.swift
+      - path: iOS/TabletEntityIcons.swift
       - path: iOS/YazePencilCanvas.swift
       - path: iOS/PencilTileWorkbench.swift
       - path: iOS/YazeSettingsStore.swift

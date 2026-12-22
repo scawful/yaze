@@ -738,9 +738,18 @@ struct TabletPaletteHub: View {
   let page: Int
   let enabled: Bool
   let catalog: TabletLibraryData
+  @State private var overworldArea: Int
   @State private var query = ""
   @State private var previewDrafts: [String] = []
   @State private var referenceDrafts: [String] = []
+
+  init(client: YazePencilClient, page: Int, enabled: Bool, catalog: TabletLibraryData) {
+    self.client = client
+    self.page = page
+    self.enabled = enabled
+    self.catalog = catalog
+    _overworldArea = State(initialValue: min(max(page, 0), 191))
+  }
 
   private var matchingRooms: [TabletLibraryData.Entry] {
     let all = catalog.rooms ?? []
@@ -772,26 +781,27 @@ struct TabletPaletteHub: View {
 
   var body: some View {
     List {
-      Section("Current overworld area palette") {
+      Section("Overworld map palette") {
+        Stepper(value: $overworldArea, in: 0...191) {
+          HStack(spacing: 8) {
+            Text(String(format: "$%02X", overworldArea))
+              .font(.headline.monospaced()).foregroundStyle(Color.studioAccent)
+            Text(worldName(overworldArea)).font(.subheadline).foregroundStyle(.secondary)
+          }
+        }
         NavigationLink {
           TabletPaletteBrowser(client: client, area: page, enabled: enabled,
-                               query: .playable(page))
+                               query: .playable(overworldArea))
         } label: {
-          HStack(spacing: 10) {
-            Text(String(format: "$%02X", page))
-              .font(.headline.monospaced()).foregroundStyle(Color.studioAccent)
-            VStack(alignment: .leading, spacing: 2) {
-              Text(worldName(page)).font(.subheadline.weight(.semibold))
-              Text("Inspect active area palette").font(.caption).foregroundStyle(.secondary)
-            }
-          }
+          Label(String(format: "Inspect map $%02X palette", overworldArea), systemImage: "paintpalette")
         }
         .accessibilityIdentifier("palettes.openOverworld")
         .disabled(!enabled)
-        Text("To inspect another map's palette, switch to it in Overworld and tap Palette.")
-          .font(.caption).foregroundStyle(.secondary)
         if !enabled {
           Text("Enable Sync in Mac & Sync to fetch live palette references.")
+            .font(.caption).foregroundStyle(.secondary)
+        } else {
+          Text("Uses helper-916+ to inspect any Overworld map $00–$BF without switching anchor.")
             .font(.caption).foregroundStyle(.secondary)
         }
       }

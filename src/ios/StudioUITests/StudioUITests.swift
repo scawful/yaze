@@ -593,4 +593,49 @@ final class StudioUITests: XCTestCase {
     XCTAssertTrue(app.staticTexts["Draft"].waitForExistence(timeout:8))
     capture("Dialogue drafts persisted")
   }
+
+  func testOverworldAndDungeonGraphics916() {
+    XCTAssertTrue(app.buttons["home.overworld"].waitForExistence(timeout:12), app.debugDescription)
+    XCUIDevice.shared.orientation = .landscapeLeft
+    defer { XCUIDevice.shared.orientation = .portrait }
+    let deadline = Date().addingTimeInterval(5)
+    while app.frame.width < app.frame.height && Date() < deadline {
+      RunLoop.current.run(until:Date().addingTimeInterval(0.2))
+    }
+    Thread.sleep(forTimeInterval:0.6)
+
+    tap("Dungeon")
+    if !app.buttons["studio.room.75"].waitForExistence(timeout:5) {
+      tap("Dungeon")
+    }
+    tap("studio.room.75")
+    verifyCanvas("Dungeon room")
+    tap("studio.room.graphics")
+    XCTAssertTrue(app.buttons["studio.room.palette"].waitForExistence(timeout:8))
+    let slot0 = app.buttons["Open sheet slot 0, sheet $8E"].firstMatch
+    XCTAssertTrue(slot0.waitForExistence(timeout:8))
+    capture("Dungeon room graphics panel")
+    slot0.tap()
+    verifyCanvas("Sheet pixel canvas")
+    tap("Done")
+    verifyCanvas("Dungeon room")
+    tap("Sprites")
+    XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Glow moth")).firstMatch.waitForExistence(timeout:8))
+    capture("Dungeon sprites icons")
+    tap("BackButton")
+    if !app.buttons["home.overworld"].waitForExistence(timeout:4) {
+      tap("Home")
+    }
+
+    tap("home.overworld")
+    XCTAssertTrue(app.buttons["Graphics shelf"].waitForExistence(timeout:12), app.debugDescription)
+    XCTAssertTrue(app.buttons["Map palette"].exists)
+    XCTAssertTrue(app.buttons["Shelf layout"].exists)
+    capture("Overworld full toolbar")
+    tap("Graphics shelf")
+    capture("Overworld graphics shelf")
+    tap("Shelf layout")
+    tap("Bottom")
+    capture("Overworld bottom shelf")
+  }
 }

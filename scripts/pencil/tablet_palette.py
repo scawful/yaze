@@ -172,7 +172,7 @@ def route(sync, home, root, project, rom, config, version, area, request):
                 return sync.run_native(tmp, src, *args)
 
             if kind == "playable":
-                require(page == area)
+                require(0 <= page < 192)
                 doc = inspect("overworld-tile16-catalog", f"--map=0x{page:X}", "--limit=1")
                 ref = playable(version, page, doc)
             elif kind == "dungeon":
