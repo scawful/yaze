@@ -27,6 +27,7 @@
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/object_parser.h"
 #include "zelda3/dungeon/pot_item_icon.h"
+#include "zelda3/dungeon/room.h"
 
 namespace yaze {
 namespace zelda3 {
@@ -184,6 +185,11 @@ ObjectDrawer::ObjectDrawer(Rom* rom, int room_id,
       room_id_(room_id),
       room_gfx_buffer_(room_gfx_buffer) {
   InitializeDrawRoutines();
+}
+
+void ObjectDrawer::SetRoomGraphics(const Room& room) {
+  SetRoomFloorGraphics(room.floor1(), room.floor2());
+  SetAbyssWorldPreview(room.abyss_world_preview());
 }
 
 void ObjectDrawer::SetTraceCollector(std::vector<TileTrace>* collector,

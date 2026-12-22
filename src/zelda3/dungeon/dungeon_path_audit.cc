@@ -2374,7 +2374,7 @@ RoomTilemaps BuildTraceOnlyTilemaps(Rom* rom, const Room& room) {
   }
 
   ObjectDrawer drawer(rom, room.id(), nullptr, nullptr);
-  drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
+  drawer.SetRoomGraphics(room);
   drawer.SetRoomTag2(static_cast<int>(room.tag2()));
   std::vector<ObjectDrawer::TileTrace> trace;
   drawer.SetTraceCollector(&trace, /*trace_only=*/true);

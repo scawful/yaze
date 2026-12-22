@@ -399,7 +399,7 @@ absl::StatusOr<ObjectTileLayout> ObjectTileEditor::CaptureObjectLayout(
   if (has_wall_override) {
     drawer.SetCompiledWallProfileOverride(std::move(wall_override));
   }
-  drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
+  drawer.SetRoomGraphics(room);
 
   std::vector<ObjectDrawer::TileTrace> traces;
   traces.reserve(256);

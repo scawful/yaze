@@ -216,7 +216,7 @@ class RoomObjectTracer {
                    const std::optional<CompiledWallProfile>& profile)
       : room_(room), drawer_(&rom, room.id()) {
     drawer_.SetCompiledWallProfileOverride(profile);
-    drawer_.SetRoomFloorGraphics(room.floor1(), room.floor2());
+    drawer_.SetRoomGraphics(room);
     drawer_.SetRoomTag2(static_cast<int>(room.tag2()));
     drawer_.SetTraceCollector(&writes_, /*trace_only=*/true);
   }

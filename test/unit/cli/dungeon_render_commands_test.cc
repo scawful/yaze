@@ -3,6 +3,7 @@
 #include "cli/handlers/game/dungeon_edit_commands.h"
 #include "cli/handlers/game/dungeon_render_object_plan.h"
 #include "cli/handlers/game/dungeon_room_states_commands.h"
+#include "cli/handlers/game/dungeon_tile8_trace.h"
 #include "cli/handlers/game/dungeon_tile_type_commands.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/game/overworld_tile16_catalog_commands.h"
@@ -55,6 +56,7 @@
 #include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/object_drawer.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/object_tile_editor.h"
 #include "zelda3/dungeon/oosr2_room_inspection.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_entrance.h"
@@ -1778,6 +1780,8 @@ TEST_F(DungeonRenderCommandsTest, AbyssPotsUseTheGamesOtherWorldTiles) {
   ASSERT_TRUE(rom_.WriteVector(0xB3D5, {0xAF, 0xCA, 0xF3, 0x7E, 0xF0, 0x03,
                                         0xA2, 0x92, 0x0E})
                   .ok());
+  ASSERT_TRUE(
+      rom_.WriteShort(SnesToPc(zelda3::kRoomLayoutPointers[0]), 0xFFFF).ok());
   const auto original = rom_.vector();
   gfx::BackgroundBuffer bg1(512, 512), bg2(512, 512);
   const auto draw = [&](int id, bool abyss,
@@ -1811,6 +1815,30 @@ TEST_F(DungeonRenderCommandsTest, AbyssPotsUseTheGamesOtherWorldTiles) {
   edited[0] = 0x0D12;
   EXPECT_EQ(draw(0xFAF, true, &staged), edited);
   EXPECT_EQ(draw(0xFAF, false, &staged), light);
+  // Switching the same room back must restore the light-world reference.
+  zelda3::Room room(0x0C, &rom_);
+  room.SetLayoutId(0);
+  room.AddTileObject(zelda3::RoomObject(0xFAF, 8, 12, 0));
+  zelda3::ObjectTileEditor editor(&rom_);
+  for (bool abyss : {true, false}) {
+    room.SetAbyssWorldPreview(abyss);
+    auto preview = editor.CaptureObjectLayout(0xFAF, room, gfx::PaletteGroup{});
+    ASSERT_TRUE(preview.ok()) << preview.status();
+    ASSERT_NE(preview->FindCell(0, 0), nullptr);
+    EXPECT_EQ(preview->FindCell(0, 0)->original_word,
+              (abyss ? dark : light)[0]);
+    auto trace = handlers::TraceDungeonTile8Room(rom_, room, false);
+    ASSERT_TRUE(trace.ok()) << trace.status();
+    const auto uses = [&](int tile) {
+      return std::any_of(trace->references.begin(), trace->references.end(),
+                         [&](const auto& ref) {
+                           return ref.object_id == 0xFAF &&
+                                  ref.character == tile;
+                         });
+    };
+    EXPECT_EQ(uses(dark[0] & 0x3FF), abyss);
+    EXPECT_EQ(uses(light[0] & 0x3FF), !abyss);
+  }
   EXPECT_EQ(rom_.vector(), original);
   // A rewritten pot routine keeps the object table's art.
   rom_.mutable_data()[0xB3D5] ^= 1;

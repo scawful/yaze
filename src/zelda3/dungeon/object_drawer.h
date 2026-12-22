@@ -23,6 +23,7 @@
 
 namespace yaze {
 namespace zelda3 {
+class Room;
 struct RoomArtTrace;
 
 /**
@@ -141,6 +142,9 @@ class ObjectDrawer {
   const std::vector<Dfr1StampedCell>& dfr1_stamped_cells() const {
     return dfr1_stamped_cells_;
   }
+
+  // Room-backed callers use the same floor and world for draws and traces.
+  void SetRoomGraphics(const Room& room);
 
   // RoomDraw_SinglePot ($01:B395) draws a second pot whenever $7EF3CA is set,
   // so rooms entered from the Abyss never show the object table's own pot.
