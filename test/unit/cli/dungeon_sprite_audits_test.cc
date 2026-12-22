@@ -23,6 +23,7 @@
 #include "rom/snes.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room_links.h"
+#include "zelda3/game_data.h"
 #include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_map.h"
@@ -1351,6 +1352,37 @@ TEST(DungeonSpriteAuditsTest, SpriteSlotRequiresAnUnusedRowForExplicitWorld) {
     EXPECT_EQ(it->at("source_slots"), nlohmann::json::array({1}));
     EXPECT_FALSE(it->at("shared_users").empty());
     EXPECT_EQ(it->at("build_row").get<std::string>().substr(2, 2), "3D");
+    ASSERT_TRUE(review({"--row=all"}).ok()) << report;
+    const auto full = nlohmann::json::parse(report);
+    const auto& all_rows = full.at("rows");
+    ASSERT_EQ(all_rows.size(), zelda3::kNumSpritesets);
+    EXPECT_EQ(all_rows.front().at("row"), "0x00");
+    EXPECT_EQ(all_rows.back().at("row"), "0x8F");
+    EXPECT_EQ(all_rows[0x78], rows.front());
+    EXPECT_EQ(all_rows[0x6B], *it);
+    EXPECT_TRUE(all_rows[0x37].at("shared_users").empty());
+    EXPECT_EQ(all_rows[0x40].at("shared_users").size(), 2);
+    const auto layout = zelda3::ResolveDungeonRoomLayout(rom.vector());
+    ASSERT_TRUE(layout.ok());
+    EXPECT_EQ(full.at("room_count"), layout->room_count);
+    size_t room_count = full.at("unresolved_rooms").size();
+    size_t phase_count = full.at("unresolved_phases").size();
+    for (const auto& row : all_rows) {
+      for (const auto& user : row.at("shared_users")) {
+        if (user.contains("room"))
+          ++room_count;
+        else
+          ++phase_count;
+      }
+    }
+    EXPECT_EQ(room_count, static_cast<size_t>(layout->room_count));
+    EXPECT_EQ(phase_count, 192u * 3u);
+    EXPECT_EQ(full.at("changed_bytes"), 0);
+    EXPECT_EQ(full.at("dry_run"), true);
+    EXPECT_FALSE(
+        review({"--row", "all", "--write", "--out", output.string()}).ok());
+    EXPECT_FALSE(review({"--row", "all", "--row", "73"}).ok());
+    EXPECT_FALSE(inspect("all", "0x00", "0", report).ok());
     EXPECT_FALSE(review({"--write", "--out", output.string()}).ok());
     EXPECT_FALSE(review({"--row", "6B", "--slot", "1"}).ok());
     EXPECT_FALSE(review({"--row", "6B", "--row", "73"}).ok());

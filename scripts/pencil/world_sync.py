@@ -1058,6 +1058,188 @@ def dialogue_library(inspect, work, root, rom, config):
                 dialogueRevision=digest(json.dumps([rows, links, chests], sort_keys=True).encode()))
 
 
+def _read_local_source(root, config, path):
+    if config.get("code_folder") != "compiler-source":
+        raise Conflict()
+    if path.is_symlink() or not path.resolve().is_relative_to(root):
+        raise Conflict()
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _parse_story_events(markdown):
+    events = []
+    for line in markdown.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) < 9 or not re.fullmatch(r"EV-\d+", cells[0]):
+            continue
+        events.append(dict(
+            id=cells[0], name=cells[1], flags=cells[2], locations=cells[3],
+            scripts=cells[4], textIds=cells[5], evidence=cells[6],
+            verified=cells[7], notes=cells[8],
+        ))
+    return events
+
+
+def planning_library(root, config):
+    """Read-only Oracle planning data from the paired compiler-source tree."""
+    locations = []
+    events = []
+    claims = []
+    room_states = []
+    dungeons = []
+    if config.get("code_folder") == "compiler-source":
+        code = root / "compiler-source"
+        data_dir = code / "Data"
+        registry = data_dir / "location_registry.json"
+        if registry.is_file():
+            raw = json.loads(_read_local_source(root, config, registry))
+            for section, kind in (
+                ("dungeons", "dungeon"), ("shrines", "shrine"),
+                ("fortress", "fortress"), ("caves", "cave"),
+                ("special", "special"), ("houses", "house"),
+                ("fairy_fountains", "fairy"),
+            ):
+                entries = raw.get(section)
+                if not isinstance(entries, dict):
+                    continue
+                for key, value in sorted(entries.items()):
+                    if not isinstance(value, dict):
+                        continue
+                    boss_info = value.get("boss")
+                    boss = boss_info.get("name", "") if isinstance(boss_info, dict) else str(boss_info or "")
+                    rooms = []
+                    if isinstance(value.get("rooms"), dict):
+                        for room_hex, room_val in sorted(value["rooms"].items()):
+                            rname = room_val.get("name", "") if isinstance(room_val, dict) else str(room_val or "")
+                            rfloor = room_val.get("floor", "") if isinstance(room_val, dict) else ""
+                            rooms.append(dict(roomId=str(room_hex), name=str(rname), floor=str(rfloor)))
+                    locations.append(dict(
+                        id=str(key), kind=kind, name=str(value.get("name") or key),
+                        entrance=str(value.get("entrance_id") or value.get("entrance") or ""),
+                        entranceRoom=str(value.get("entrance_room") or ""),
+                        owScreen=str(value.get("ow_screen") or ""),
+                        blockset=value.get("blockset") if type(value.get("blockset")) is int else None,
+                        palette=value.get("palette") if type(value.get("palette")) is int else None,
+                        theme=str(value.get("theme") or ""),
+                        boss=boss,
+                        dungeonItem=str(value.get("dungeon_item") or ""),
+                        bigChestRoom=str(value.get("big_chest_room") or ""),
+                        rooms=rooms,
+                    ))
+        story = data_dir / "planning" / "Story_Event_Graph.md"
+        if story.is_file():
+            events = _parse_story_events(_read_local_source(root, config, story))
+        claims_file = data_dir / "resource_claims.json"
+        if claims_file.is_file():
+            raw = json.loads(_read_local_source(root, config, claims_file))
+            for item in raw.get("claims", []) if isinstance(raw, dict) else []:
+                if not isinstance(item, dict):
+                    continue
+                claims.append(dict(
+                    id=str(item.get("id") or ""),
+                    surface=str(item.get("surface") or ""),
+                    resource=str(item.get("resource") or ""),
+                    owner=str(item.get("owner") or ""),
+                    label=str(item.get("label") or ""),
+                    mode=str(item.get("mode") or ""),
+                    start=str(item.get("start") or ""),
+                    end=str(item.get("end") or ""),
+                ))
+        state_file = data_dir / "room_state.json"
+        if state_file.is_file():
+            raw = json.loads(_read_local_source(root, config, state_file))
+            for item in raw.get("rooms", []) if isinstance(raw, dict) else []:
+                if not isinstance(item, dict):
+                    continue
+                room_states.append(dict(
+                    room=str(item.get("room") or ""),
+                    mode=str(item.get("mode") or ""),
+                    clearTags=[str(t) for t in (item.get("clear_tags") or [])],
+                ))
+        meta_file = data_dir / "dungeon_metadata.json"
+        if meta_file.is_file():
+            raw = json.loads(_read_local_source(root, config, meta_file))
+            if isinstance(raw, dict):
+                for key, value in sorted(raw.items()):
+                    if not isinstance(value, dict):
+                        continue
+                    rooms_map = value.get("rooms")
+                    dungeons.append(dict(
+                        id=str(key),
+                        name=str(value.get("name") or key),
+                        entranceRoom=str(value.get("entrance_room") or ""),
+                        expectedBlockset=value.get("expected_blockset") if type(value.get("expected_blockset")) is int else None,
+                        expectedPalette=value.get("expected_palette") if type(value.get("expected_palette")) is int else None,
+                        roomCount=len(rooms_map) if isinstance(rooms_map, dict) else 0,
+                    ))
+    payload = [locations, events, claims, room_states, dungeons]
+    return dict(
+        locations=locations, events=events, claims=claims,
+        roomStates=room_states, dungeons=dungeons,
+        planningRevision=digest(json.dumps(payload, sort_keys=True).encode()),
+    )
+
+
+def stage_dialogue_review(home, root, project, rom, config, version, area, draft):
+    """Stage dialogue edits as a review packet without modifying ROM or source JSON."""
+    import difflib
+    if not isinstance(draft, dict) or draft.get("version") != version:
+        raise Conflict()
+    revision = draft.get("dialogueRevision")
+    entries = draft.get("drafts")
+    if (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)
+            or not isinstance(entries, list) or not 1 <= len(entries) <= 64):
+        raise Conflict()
+    with tempfile.TemporaryDirectory(dir=home) as tmp:
+        src = prepare_native(tmp, home, root, rom, config, None)
+        current = dialogue_library(lambda *args: run_native(tmp, src, *args), Path(tmp), root, rom, config)
+        if src.read_bytes() != rom:
+            raise Conflict()
+    if current["dialogueRevision"] != revision:
+        raise Conflict()
+    by_id = {m["id"]: m for m in current["messages"]}
+    seen = set()
+    normalized = []
+    diff_lines = []
+    for item in entries:
+        if not isinstance(item, dict):
+            raise Conflict()
+        ident = item.get("id")
+        bank = item.get("bank")
+        before = item.get("before")
+        after = item.get("after")
+        if (type(ident) is not int or not 0 <= ident <= 65535 or ident in seen
+                or not isinstance(bank, str) or not isinstance(before, str) or not isinstance(after, str)
+                or before == after or len(after) > 4096):
+            raise Conflict()
+        existing = by_id.get(ident)
+        if not existing or existing["text"] != before or existing["bank"] != bank:
+            raise Conflict()
+        seen.add(ident)
+        normalized.append(dict(id=ident, bank=bank, before=before, after=after))
+        diff_lines.extend(difflib.unified_diff(
+            before.splitlines(), after.splitlines(),
+            fromfile=f"${ident:03X} ({bank}) before",
+            tofile=f"${ident:03X} ({bank}) proposed",
+            lineterm="",
+        ))
+    normalized.sort(key=lambda row: row["id"])
+    packet = dict(schema="yaze.ipad.dialogue_review.v1", version=version,
+                  dialogueRevision=revision, area=area, drafts=normalized)
+    data = json.dumps(packet, sort_keys=True).encode()
+    receipt = digest(data)
+    directory = home / "sync/dialogue-review" / receipt
+    if (root / "project.yaze").read_bytes() != project or (root / "rom").read_bytes() != rom:
+        raise Conflict()
+    publish(directory / "diff.txt", ("\n".join(diff_lines) + "\n").encode("utf-8"))
+    publish(directory / "review.json", data)
+    if (directory / "review.json").read_bytes() != data:
+        raise Conflict()
+    return dict(area=area, version=version, receipt=receipt, staged=len(normalized))
+
+
 def stage_editor_review(home, root, project, rom, config, version, area, draft):
     """Keep a review copy only. Rebind the exact saved source on this Mac."""
     key = draft["key"]
@@ -1140,7 +1322,7 @@ def library_reply(home, root, project, rom, config, version, area, request):
     variant = request.get("variant")
     if (type(ident) is not int or type(variant) is not int or not (
             (kind == "spriteArt" and 0x73 <= ident < 0xdf and -1 <= variant < 336*8) or
-            (kind in ("catalog", "squares", "dialogue", "sprites") and ident == 0 and variant == 0) or
+            (kind in ("catalog", "squares", "dialogue", "sprites", "planning") and ident == 0 and variant == 0) or
             (kind == "room" and 0 <= ident < 336 and -2 <= variant <= 255) or
             (kind == "sheet" and 0 <= ident < 255 and 0 <= variant < 5))):
         raise ValueError()
@@ -1152,6 +1334,13 @@ def library_reply(home, root, project, rom, config, version, area, request):
     refresh_room = kind == "room" and (variant == -2 or data.get("roomBinding") != 2 or (not data.get("unavailable") and (
         not art.get("finalWords") or "mechanics" not in data or not data.get("construction")
         or "shapeCheck" not in data or "systems" not in data or "routePackets" not in data or "entranceSource" not in data)))
+    if kind == "planning":
+        payload = planning_library(root, config)
+        if (root / "project.yaze").read_bytes() != project or (root / "rom").read_bytes() != rom:
+            raise Conflict()
+        data = dict(version=version, kind=kind, id=ident, variant=variant, **payload)
+        publish(cache, json.dumps(data).encode())
+        return dict(data, area=area, staged=0)
     if (kind in ("sprites", "spriteArt", "dialogue") or data.get("version") != version
             or (kind in ("room", "sheet") and art.get("sheets"))
             or (kind == "sheet" and not data.get("sheetChecked")) or refresh_room):
@@ -1233,6 +1422,10 @@ def sync(home, area, message):
         return dict(area=area, version=version, digest=review["digest"], receipt=receipt, staged=1)
     if "editorReview" in message:
         return stage_editor_review(home, root, project, rom, config, version, area, message["editorReview"])
+    if "dialogueReview" in message:
+        if set(message) != {"anchor", "dialogueReview"}:
+            raise Conflict()
+        return stage_dialogue_review(home, root, project, rom, config, version, area, message["dialogueReview"])
     if "surfaceV1" in message:
         from tablet_surface_sync import route
         pack = json.loads(Path(__file__).with_name("surfaces.json").read_bytes())

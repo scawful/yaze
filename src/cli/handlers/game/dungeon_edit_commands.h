@@ -778,6 +778,7 @@ class DungeonSetEntranceCommandHandler : public resources::CommandHandler {
            "[--scroll-quadrant <hex>] [--music <hex>] [--x <hex>] [--y <hex>] "
            "[--camera-x <hex>] [--camera-y <hex>] "
            "[--camera-trigger-x <hex>] [--camera-trigger-y <hex>] "
+           "[--camera-boundaries <qn,fn,qs,fs,qw,fw,qe,fe>] "
            "[--faces-down <0|1>] [--expect-dungeon-id <hex>] "
            "[--expect-exit <hex>] [--expect-room <hex>] "
            "[--no-sync-legacy] [--manifest <path>] [--write] "
@@ -797,6 +798,10 @@ class DungeonSetEntranceCommandHandler : public resources::CommandHandler {
         {"exit", "Overworld door tilemap word kEntranceExit (0x0000-0xFFFF)",
          ""},
         {"room", "Destination room ID in hex", ""},
+        {"camera-boundaries",
+         "Eight comma-separated hex bytes in stored order: "
+         "qn,fn,qs,fs,qw,fw,qe,fe",
+         ""},
         {"expect-dungeon-id", "Optional CAS guard for current dungeon_id byte",
          ""},
         {"expect-exit", "Optional CAS guard for current kEntranceExit word",
@@ -847,6 +852,43 @@ class DungeonMoveTorchCommandHandler : public resources::CommandHandler {
         {"to-y", "Destination torch Y tile coordinate (0..62)", ""},
         {"layer", "Optional draw layer filter (0 = BG1/upper, 1 = BG2/lower)",
          ""},
+        {"write",
+         "Persist once with backup and verified disk reload; default is "
+         "dry-run",
+         ""}};
+    return descriptor;
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+/**
+ * @brief Add a lightable torch to a room in the dungeon torch table
+ * (kTorchData / SaveAllTorches). Appends a table segment when the room has
+ * none; other rooms' segments keep their bytes.
+ */
+class DungeonPlaceTorchCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "dungeon-place-torch"; }
+  std::string GetDescription() const {
+    return "Add a lightable torch to a dungeon room's torch table (dry-run by "
+           "default; --write persists with backup and readback)";
+  }
+  std::string GetUsage() const override {
+    return "dungeon-place-torch --room <room_id> --x <0..62> --y <0..62> "
+           "[--layer <0|1>] [--lit] [--write] [--format <json|text>]";
+  }
+  Descriptor Describe() const override {
+    auto descriptor = resources::CommandHandler::Describe();
+    descriptor.summary = GetDescription();
+    descriptor.entries = {
+        {"room", "Dungeon room ID in hex (e.g. 0xCB)", ""},
+        {"x", "Torch X tile coordinate (0..62)", ""},
+        {"y", "Torch Y tile coordinate (0..62)", ""},
+        {"layer", "Draw layer (0 = BG1/upper, 1 = BG2/lower); default 0", ""},
+        {"lit", "Start the torch lit; default is unlit", ""},
         {"write",
          "Persist once with backup and verified disk reload; default is "
          "dry-run",

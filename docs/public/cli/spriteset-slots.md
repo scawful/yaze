@@ -9,6 +9,24 @@ z3ed gfx-spriteset-slot --rom="$bundle/rom" --project-context="$bundle/project.y
 
 Use the effective table index and a slot from 0 through 3. A raw byte of zero is empty. Other bytes encode the global sheet ID minus `0x73`. Supply `--world` only for unused rows. World 0 is Light, 1 Dark, 2 Special, 3 Dungeon and 4 Minish. Change compiler-owned rows at their source.
 
+## See the full table before choosing a slot
+
+Read the project once to see all 144 rows, including rows referenced only
+by rooms with empty sprite lists. Each row shows the four saved bytes,
+what Build will write, the slots owned by the compiler, and every room or
+overworld map phase using the row.
+
+```sh
+z3ed gfx-spriteset-slot --rom="$bundle/rom" --project-context="$bundle/project.yaze" \
+  --inspect --row all --format=json
+```
+
+Use `--inspect --row 0x6B` for one row. Omit `--row` to see just compiler
+assignments. Inspection rejects edits and output files. An empty user list
+does not guarantee a free row. Check `unresolved_rooms` and `unresolved_phases`
+for missing headers or out-of-range references. Resolve any gaps and check
+runtime overrides and event uses before assigning a row.
+
 ## Share a change with another editor
 
 When a single-slot preview changes a used row in a native project with a code folder, its JSON includes `review_plan`. Save that array with the proposal. It contains all four original bytes and every consumer, including child maps and rooms with empty sprite lists. The next editor can check the plan against a newer save without copying IDs by hand.

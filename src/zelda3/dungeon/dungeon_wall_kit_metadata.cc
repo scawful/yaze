@@ -77,6 +77,54 @@ bool HasValidTableBounds(const std::vector<uint8_t>& bytes,
 
 }  // namespace
 
+std::optional<uint32_t> room_preview_rules::CompiledSpillwaySheet(
+    const std::vector<uint8_t>& rom) {
+  if (MatchesLegacyCompiledSelector(rom))
+    return detail::ReadLe24(rom, kSheetEntryPc + 3);
+
+  // Reconstruct the actual call graph. JSR and JMP use their caller's bank.
+  // Only relocation operands followed here are excluded from the digest.
+  if (rom.size() < 0xDEE79 || rom[0x8979] != 0x22 || rom[0xDEE74] != 0x5C ||
+      rom[0xDEE78] != 0xEA)
+    return std::nullopt;
+  const uint32_t sub1 = detail::ReadLe24(rom, 0x897A);
+  const uint32_t wrap = detail::ReadLe24(rom, 0xDEE75);
+  size_t sub, carpet, pal, get_style, style, expanded;
+  if (!detail::TryLoRomSpan(rom, sub1, 11, &sub) ||
+      !detail::TryLoRomSpan(rom,
+                            (sub1 & 0xff0000) | detail::ReadLe16(rom, sub + 9),
+                            58, &carpet) ||
+      !detail::TryLoRomSpan(rom, wrap, 58, &pal) ||
+      !detail::TryLoRomSpan(rom,
+                            (wrap & 0xff0000) | detail::ReadLe16(rom, pal + 17),
+                            98, &get_style) ||
+      !detail::TryLoRomSpan(rom, detail::ReadLe24(rom, pal + 20), 24, &style) ||
+      !detail::TryLoRomSpan(rom, detail::ReadLe24(rom, pal + 53), 45,
+                            &expanded))
+    return std::nullopt;
+
+  const std::pair<size_t, size_t> spans[] = {
+      {sub, 9},        {carpet, 58},  // Sub1 and D4SpillwayCarpet
+      {pal, 17},       {pal + 19, 1}, {pal + 23, 30}, {pal + 56, 2},  // PalWrap
+      {get_style, 98}, {style, 24},   {expanded, 45}};
+  std::string code;
+  for (const auto& [pc, count] : spans)
+    code.append(reinterpret_cast<const char*>(rom.data() + pc), count);
+  if (core::ComputeSourceArtifactSha256(code) !=
+      "86d5be511043e296352233bdd2138eae3ab308cc33717aad4fe5731373e8d3ed")
+    return std::nullopt;
+
+  std::optional<uint32_t> stream;
+  for (const auto& entry : CompiledRoomSheetTableEntries(rom, 0x37)) {
+    if (entry.remap_from != 0x22)
+      continue;
+    if (stream || !detail::TryLoRomSpan(rom, entry.stream_snes, 1, nullptr))
+      return std::nullopt;
+    stream = entry.stream_snes;
+  }
+  return stream;
+}
+
 absl::StatusOr<std::optional<DungeonWallKitMetadata>> LoadWallKitMetadata(
     const Rom& rom) {
   const auto& bytes = rom.vector();
@@ -824,11 +872,12 @@ DungeonWallKitMetadata::ResolveProfile(const Rom& rom, uint8_t profile_id,
   }
 
   if (room_id && metadata_version == 3 &&
-      room_preview_rules::MatchesProfile(*room_id, result) &&
-      room_preview_rules::MatchesCompiledSelector(bytes)) {
+      room_preview_rules::MatchesProfile(*room_id, result)) {
+    const auto stream = room_preview_rules::CompiledSpillwaySheet(bytes);
+    if (!stream)
+      return result;
     std::vector<uint8_t> pixels;
-    const auto status = decode_lz2_sheet_stream(
-        ReadLe24(bytes, room_preview_rules::kSheetEntryPc + 3), &pixels);
+    const auto status = decode_lz2_sheet_stream(*stream, &pixels);
     if (!status.ok())
       return status;
     room_preview_rules::AttachVerifiedSheet(std::move(pixels), result);

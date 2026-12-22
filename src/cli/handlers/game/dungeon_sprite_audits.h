@@ -309,7 +309,7 @@ class SpritesetSlotCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "gfx-spriteset-slot --project-context <project.yaze> "
-           "(--inspect [--row <hex>] | --plan <edits.json> | --row <hex> "
+           "(--inspect [--row <hex|all>] | --plan <edits.json> | --row <hex> "
            "--slot <0..3> --expect-raw "
            "<hex> "
            "--sheet <global hex> [--world <0..4>]) [--write --out <new "

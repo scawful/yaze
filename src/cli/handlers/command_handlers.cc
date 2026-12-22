@@ -302,6 +302,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonSetCollisionTileCommandHandler>());
   handlers.push_back(std::make_unique<DungeonSetEntranceCommandHandler>());
   handlers.push_back(std::make_unique<DungeonMoveTorchCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonPlaceTorchCommandHandler>());
 
   handlers.push_back(std::make_unique<OverworldTerrainCatalogCommandHandler>());
 
@@ -389,6 +390,8 @@ CreateCliCommandHandlers() {
       std::make_unique<OverworldPreviewPackExportCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldPreviewPackEditCommandHandler>());
+  handlers.push_back(
+      std::make_unique<OverworldPreviewPackImportFormationCommandHandler>());
   handlers.push_back(std::make_unique<KitPageImportCommandHandler>());
   handlers.push_back(std::make_unique<GfxSourceImportCommandHandler>());
 

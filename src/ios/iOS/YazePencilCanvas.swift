@@ -613,6 +613,7 @@ private struct PencilSurface: UIViewRepresentable {
 
   var extraImages: [UIImage] = []
   var extraLabels: [String] = []
+  var spriteThumbs: [Int: UIImage] = [:]
 
   func makeUIView(context: Context) -> PencilGrid { PencilGrid(frame: .zero) }
   func updateUIView(_ uiView: PencilGrid, context: Context) { uiView.configure(self) }
@@ -992,29 +993,19 @@ private final class PencilGrid: UIView, UIGestureRecognizerDelegate {
       }
       for pin in surface.proposals where side >= 180 {
         let pt = marker(pin)
-        let ring = CGRect(x:pt.x-13,y:pt.y-13,width:26,height:26)
-        context.setStrokeColor(UIColor.black.cgColor)
-        context.saveGState(); context.setLineWidth(5); context.strokeEllipse(in:ring)
-        context.setStrokeColor(UIColor.systemMint.cgColor)
-        context.setLineWidth(3); context.strokeEllipse(in:ring); context.restoreGState()
+        TabletEntityVisuals.drawMarker(
+          in: context, at: pt, tileSide: side / 32,
+          kind: pin.kind, code: pin.code, name: pin.name,
+          thumbnail: surface.spriteThumbs[pin.code],
+          showLabel: side >= 340, proposed: true, bounds: bounds)
       }
       for pin in surface.pins where side >= 180 {
         let pt = marker(pin)
-        let box = CGRect(x:pt.x-10,y:pt.y-10,width:20,height:20)
-        guard bounds.intersects(box) else { continue }
-        let color: UIColor
-        switch pin.kind {
-        case "Sprite": color = .systemIndigo
-        case "Item": color = .systemOrange
-        case "Hole": color = .darkGray
-        case "Exit": color = .systemPink
-        default: color = .systemTeal
-        }
-        context.setFillColor(color.withAlphaComponent(0.76).cgColor)
-        context.fillEllipse(in:box)
-        let letter = (pin.kind == "Exit" ? "X" : String(pin.kind.prefix(1))) as NSString
-        letter.draw(at:CGPoint(x:pt.x-4,y:pt.y-7),withAttributes:[
-          .foregroundColor:UIColor.white,.font:UIFont.boldSystemFont(ofSize:12)])
+        TabletEntityVisuals.drawMarker(
+          in: context, at: pt, tileSide: side / 32,
+          kind: pin.kind, code: pin.code, name: pin.name,
+          thumbnail: surface.spriteThumbs[pin.code],
+          showLabel: side >= 340, proposed: false, bounds: bounds)
       }
     }
     func preview(_ i: Int, image: UIImage?) {
@@ -1162,6 +1153,8 @@ struct YazePencilCanvas: View {
   @State private var spriteSelection: SpriteSelection?
   @State private var spriteDrafts: [TabletReviewDraft] = []
   @State private var spriteError = false
+  @State private var spriteThumbs: [Int: UIImage] = [:]
+  @State private var spriteThumbsVersion = ""
 
   private func reloadSprites(_ page: Int) {
     do {
@@ -1286,12 +1279,15 @@ struct YazePencilCanvas: View {
           }
           Section("\(rows.count) records") {
             ForEach(Array(rows.enumerated()), id:\.offset) { _, pin in
-              HStack {
+              HStack(spacing:10) {
                 Button { locatePin(pin) } label: {
-                  VStack(alignment:.leading) {
-                    Text(pin.title + "  " + pin.name)
-                    Text(String(format:"Page $%02X · Tile %d, %d",pin.page,pin.x/16,pin.y/16))
-                      .font(.caption).foregroundStyle(.secondary)
+                  HStack(spacing:10) {
+                    TabletEntityBadge(kind:pin.kind, thumbnail:spriteThumbs[pin.code], size:32)
+                    VStack(alignment:.leading) {
+                      Text(pin.title + "  " + pin.name)
+                      Text(String(format:"Page $%02X · Tile %d, %d",pin.page,pin.x/16,pin.y/16))
+                        .font(.caption).foregroundStyle(.secondary)
+                    }
                   }
                 }
                 Spacer()
@@ -1371,6 +1367,20 @@ struct YazePencilCanvas: View {
         }.disabled(!inputReady || drawing || region == nil)
         Button("Map palette",systemImage:"paintpalette") { palettePage = frame.map.map }
           .disabled(!syncEnabled || !(0..<192).contains(frame.map.map))
+        Button("Graphics shelf",systemImage:"square.grid.3x3") {
+          graphicsShelf = true
+          if shelfMode == .hidden { shelfMode = .auto }
+        }
+        Button("Sprites library",systemImage:"figure.walk") { openLibrary(.room,.sprites) }
+        Menu("Shelf layout") {
+          ForEach(ShelfMode.allCases, id: \.self) { option in
+            Button {
+              shelfMode = option
+            } label: {
+              Label(option.rawValue, systemImage: shelfMode == option ? "checkmark" : "rectangle")
+            }
+          }
+        }
       }
       Button("Map properties",systemImage:"slider.horizontal.3") { propertiesOpen = true }
       Button("Sprites and entities",systemImage:"person.2") { inspect([]) }
@@ -1798,11 +1808,16 @@ struct YazePencilCanvas: View {
           }
           UISelectionFeedbackGenerator().selectionChanged()
         } else {
+          let previousMap = frame?.map
+          let sameArea = apiClient.offline && region != nil &&
+            previousMap != nil &&
+            region?.parents[result.map] == region?.parents[previousMap!.map]
           if apiClient.live { try acceptLive(result, forceView: true) }
-          else { frame = try PencilFrame(result); brush = result.brush }
+          else { frame = try PencilFrame(result); if !sameArea { brush = result.brush } }
           if apiClient.offline {
             if restoreLocal { TabletResume.record(result.map, "Overworld") }
             past = []; future = []; replay = 0
+            if !sameArea || previousMap?.atlas != result.atlas { stamp = nil }
             region = try TabletWorldPage.source(result.map).cachedArea(result.map)
             reloadSprites(result.map)
             neighborRevision += 1
@@ -1812,7 +1827,8 @@ struct YazePencilCanvas: View {
             if let (page, cell) = revealAfterLoad, page == result.map { locate(cell) }
             revealAfterLoad = nil
           }
-          status = apiClient.offline ? "Pan · Choose Brush to paint" : "Pan with Pencil or fingers. Choose Brush to paint."
+          status = sameArea ? String(format:"Page $%02X · camera & tool kept", result.map)
+            : (apiClient.offline ? "Pan · Choose Brush to paint" : "Pan with Pencil or fingers. Choose Brush to paint.")
         }
         pending = nil
         request = nil
@@ -2062,36 +2078,143 @@ struct YazePencilCanvas: View {
   private func switchMap(_ next: Int) {
     guard inputReady, !drawing, apiClient.offline || apiClient.draft || apiClient.live, let pair, let current = frame else { return }
     guard (apiClient.offline || (next/64 == 1) == (current.map.map/64 == 1)) && next != current.map.map else { return }
-    armed = false
+    let sameArea = apiClient.offline && region != nil &&
+      region?.parents[next] == region?.parents[current.map.map]
     cursorMode = false
-    mode = .pan; stamp = nil; sampleNext = false
+    if !sameArea {
+      armed = false
+      mode = .pan; stamp = nil; sampleNext = false
+    } else if mode == .select {
+      mode = .pan; armed = false; sampleNext = false
+    }
     if apiClient.live { pendingMap = next; synchronize(.select(next, nil)); return }
     apiClient.area = next
     send(pair, change:nil, reverting:false)
   }
 
+  private enum ShelfMode: String, CaseIterable {
+    case auto = "Auto"
+    case side = "Side"
+    case bottom = "Bottom"
+    case hidden = "Hidden"
+  }
+
   @State private var fullSet = false
   @AppStorage("Yaze.Tablet.graphicsShelf") private var graphicsShelf = false
+  @AppStorage("Yaze.Tablet.shelfMode") private var shelfModeRaw = ShelfMode.auto.rawValue
   @State private var inspectingSheet = false
+
+  private var shelfMode: ShelfMode {
+    get { ShelfMode(rawValue: shelfModeRaw) ?? .auto }
+    nonmutating set { shelfModeRaw = newValue.rawValue }
+  }
+
+  private func effectiveShelf(for frame: PencilFrame, width: CGFloat) -> ShelfMode {
+    let chosen = shelfMode
+    if chosen == .hidden { return .hidden }
+    if width < 670 { return .bottom }
+    if chosen == .auto {
+      return region?.shape(frame.map.map) == "Wide" ? .bottom : .side
+    }
+    return chosen
+  }
+
+  @ViewBuilder private func areaSwitcherPill(_ frame: PencilFrame) -> some View {
+    if apiClient.offline, let region {
+      let members = region.members(frame.map.map)
+      if members.count > 1, let first = members.first {
+        let shape = region.shape(frame.map.map)
+        let label = shape == "Wide" ? "Wide 2×1" : shape == "Tall" ? "Tall 1×2" : "Large 2×2"
+        HStack(spacing: 4) {
+          Text(label).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+            .padding(.trailing, 2)
+          ForEach(members, id: \.self) { id in
+            let dx = id % 8 - first % 8
+            let dy = id / 8 - first / 8
+            let corner = shape == "Wide" ? (dx == 0 ? "W" : "E")
+              : shape == "Tall" ? (dy == 0 ? "N" : "S")
+              : (dy == 0 ? (dx == 0 ? "NW" : "NE") : (dx == 0 ? "SW" : "SE"))
+            let active = id == frame.map.map
+            Button {
+              if !active { switchMap(id) }
+            } label: {
+              Text(String(format: "%@ $%02X", corner, id))
+                .font(.caption.monospacedDigit().weight(active ? .bold : .medium))
+                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 32)
+                .background(active ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
+                            in: Capsule())
+                .foregroundStyle(active ? Color.white : Color.primary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(String(format: "Switch to %@ page $%02X", corner, id))
+            .accessibilityAddTraits(active ? .isSelected : [])
+          }
+          Button { navigate(.fit) } label: {
+            Image(systemName: "arrow.down.right.and.arrow.up.left")
+              .font(.caption.weight(.semibold))
+              .frame(width: 32, height: 32)
+              .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Fit whole area")
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(.regularMaterial, in: Capsule())
+        .padding(8)
+        .disabled(!inputReady || drawing)
+      }
+    }
+  }
+
+  private func openGraphicsShelf(for frame: PencilFrame, width: CGFloat) {
+    if effectiveShelf(for: frame, width: width) == .hidden {
+      shelfMode = .auto
+      graphicsShelf = true
+    } else {
+      graphicsShelf.toggle()
+    }
+  }
 
   @ViewBuilder private func shelf(_ frame:PencilFrame,compact:Bool) -> some View {
     if apiClient.offline {
       VStack(spacing:5) {
-        Picker("Sidebar",selection:$graphicsShelf) {
-          Text("Tile16").tag(false)
-          Text("Graphics").tag(true)
-        }.pickerStyle(.segmented).frame(maxWidth:270)
+        HStack(spacing:6) {
+          Picker("Sidebar",selection:$graphicsShelf) {
+            Text("Tile16").tag(false)
+            Text("Graphics").tag(true)
+          }.pickerStyle(.segmented).frame(maxWidth:220)
+          if compact {
+            Button { palettePage = frame.map.map } label: {
+              Label("Palette", systemImage: "paintpalette").labelStyle(.iconOnly)
+                .frame(width: 36, height: 32)
+            }
+            .buttonStyle(.bordered)
+            .disabled(!syncEnabled || !(0..<192).contains(frame.map.map))
+          }
+        }.padding(.horizontal, 4)
         if graphicsShelf {
           if let slots = TabletMapSlots(page:frame.map.map,region:region) {
             TabletMapGraphics(client:apiClient,slots:slots,enabled:syncEnabled,
-              compact:compact,inspectingSheet:$inspectingSheet)
+              compact:compact,inspectingSheet:$inspectingSheet,
+              openPalette: { palettePage = frame.map.map })
               .id("\(slots.page)-\(slots.version)")
+          } else if compact {
+            HStack(spacing: 12) {
+              Button("Load map graphics") { syncDetails = true }.buttonStyle(.bordered).frame(minHeight:44)
+              Button("Graphics library") { openLibrary(.sheet) }.buttonStyle(.bordered).frame(minHeight:44)
+            }
           } else {
-            Button("Load map graphics") { syncDetails = true }
-              .frame(minHeight:44)
+            VStack(spacing: 8) {
+              Button("Load map graphics") { syncDetails = true }.buttonStyle(.bordered).frame(maxWidth:.infinity, minHeight:44)
+              Button("Graphics library") { openLibrary(.sheet) }.buttonStyle(.bordered).frame(maxWidth:.infinity, minHeight:44)
+            }.padding(.horizontal, 8)
           }
         } else { tileShelf(frame,compact:compact) }
-      }.frame(width:compact ? nil : graphicsShelf ? 268 : 210,height:compact ? 172 : nil)
+      }.frame(width:compact ? nil : graphicsShelf ? 256 : 184,
+              height:compact ? (graphicsShelf ? 176 : 144) : nil)
     } else { tileShelf(frame,compact:compact) }
   }
 
@@ -2122,7 +2245,7 @@ struct YazePencilCanvas: View {
           }
         }.padding(3)
       }
-    }.frame(width:compact ? nil : 210,height:compact ? 134 : nil)
+    }.frame(width:compact ? nil : 184,height:compact ? 104 : nil)
       .disabled(!inputReady || drawing)
   }
 
@@ -2146,7 +2269,8 @@ struct YazePencilCanvas: View {
                   sampled: sample, stroke: paint, drawing: { active in
                     if active { interaction = UUID() }
                     drawing = active
-                  })
+                  },
+                  spriteThumbs: spriteThumbs)
       .accessibilityElement()
       .accessibilityLabel("Overworld map, 32 columns by 32 rows")
       .accessibilityHint("Use Tile controls for single tile editing without a Pencil.")
@@ -2177,6 +2301,20 @@ struct YazePencilCanvas: View {
         }.disabled(!inputReady || drawing || region == nil)
         Button("Map palette",systemImage:"paintpalette") { palettePage = frame.map.map }
           .disabled(!syncEnabled || !(0..<192).contains(frame.map.map))
+        Button("Graphics shelf",systemImage:"square.grid.3x3") {
+          graphicsShelf = true
+          if shelfMode == .hidden { shelfMode = .auto }
+        }
+        Button("Sprites library",systemImage:"figure.walk") { openLibrary(.room,.sprites) }
+        Menu("Shelf layout") {
+          ForEach(ShelfMode.allCases, id: \.self) { option in
+            Button {
+              shelfMode = option
+            } label: {
+              Label(option.rawValue, systemImage: shelfMode == option ? "checkmark" : "rectangle")
+            }
+          }
+        }
       }
       Button("Map properties") { propertiesOpen = true }
           Button("Terrain stamps") { stampsOpen = true }
@@ -2327,6 +2465,40 @@ struct YazePencilCanvas: View {
       }
       }
       if apiClient.offline {
+        Button {
+          graphicsShelf = true
+          if shelfMode == .hidden { shelfMode = .auto }
+        } label: {
+          Image(systemName: graphicsShelf && shelfMode != .hidden ? "square.grid.3x3.fill" : "square.grid.3x3")
+            .frame(width:44,height:44)
+        }
+        .accessibilityLabel("Graphics shelf")
+        .disabled(!inputReady || drawing)
+        Button { palettePage = frame.map.map } label: {
+          Image(systemName:"paintpalette").frame(width:44,height:44)
+        }
+        .accessibilityLabel("Map palette")
+        .disabled(!syncEnabled || !(0..<192).contains(frame.map.map))
+        Menu {
+          ForEach(ShelfMode.allCases, id: \.self) { option in
+            Button {
+              shelfMode = option
+            } label: {
+              Label(option == .auto ? "Auto (Wide → Bottom)" : option.rawValue,
+                    systemImage: shelfMode == option ? "checkmark" :
+                      (option == .side ? "sidebar.left" : option == .bottom ? "rectangle.bottomthird.inset.filled" : option == .hidden ? "eye.slash" : "sparkles.rectangle.stack"))
+            }
+          }
+          Divider()
+          Button("Open Graphics library", systemImage: "square.grid.3x3") { openLibrary(.sheet) }
+          Button("Open Sprites library", systemImage: "figure.walk") { openLibrary(.room, .sprites) }
+        } label: {
+          Image(systemName: shelfMode == .hidden ? "rectangle.badge.plus" :
+            shelfMode == .bottom ? "rectangle.bottomthird.inset.filled" : "sidebar.left")
+            .frame(width:44,height:44)
+        }
+        .accessibilityLabel("Shelf layout")
+        .disabled(!inputReady || drawing)
         Button { syncDetails = true } label: {
           Image(systemName:syncEnabled ? syncIcon : "ipad").frame(width:44,height:44)
         }
@@ -2366,20 +2538,50 @@ struct YazePencilCanvas: View {
     VStack(spacing: 2) {
         if let frame {
           ViewThatFits(in: .horizontal) {
-            toolbar(frame,compact:false).frame(minWidth:apiClient.offline ? 1210 : 1010).frame(height:48)
+            toolbar(frame,compact:false).frame(minWidth:apiClient.offline ? 940 : 880).frame(height:48)
             toolbar(frame,compact:true).frame(height:44)
           }
           GeometryReader { geometry in
+            let layout = effectiveShelf(for: frame, width: geometry.size.width)
             if geometry.size.width >= 670 {
-              HStack(spacing: 8) {
-                if !leftControls { shelf(frame,compact:false) }
-                board(frame).overlay(alignment:leftControls ? .topLeading : .topTrailing) { rail }
-                if leftControls { shelf(frame,compact:false) }
+              switch layout {
+              case .side, .auto:
+                HStack(spacing: 8) {
+                  if !leftControls { shelf(frame,compact:false) }
+                  board(frame)
+                    .overlay(alignment:leftControls ? .topLeading : .topTrailing) { rail }
+                    .overlay(alignment:.bottomLeading) { areaSwitcherPill(frame) }
+                  if leftControls { shelf(frame,compact:false) }
+                }
+              case .bottom:
+                VStack(spacing: 6) {
+                  board(frame)
+                    .overlay(alignment:leftControls ? .topLeading : .topTrailing) { rail }
+                    .overlay(alignment:.bottomLeading) { areaSwitcherPill(frame) }
+                  shelf(frame,compact:true)
+                }
+              case .hidden:
+                board(frame)
+                  .overlay(alignment:leftControls ? .topLeading : .topTrailing) { rail }
+                  .overlay(alignment:.bottomLeading) { areaSwitcherPill(frame) }
+                  .overlay(alignment:.bottomTrailing) {
+                    Button {
+                      shelfMode = .auto
+                    } label: {
+                      Label("Show shelf", systemImage: "sidebar.squares.left")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12).frame(minHeight: 38)
+                        .background(.regularMaterial, in: Capsule())
+                    }
+                    .padding(10)
+                    .accessibilityLabel("Show Tile16 and Graphics shelf")
+                  }
               }
             } else {
               VStack(spacing: 8) {
                 board(frame)
-                shelf(frame,compact:true)
+                  .overlay(alignment:.bottomLeading) { areaSwitcherPill(frame) }
+                if layout != .hidden { shelf(frame,compact:true) }
                 ViewThatFits(in:.horizontal) {
                   HStack(spacing:4) { tools }.fixedSize()
                   compactTools
@@ -2410,7 +2612,7 @@ struct YazePencilCanvas: View {
     .fullScreenCover(isPresented:Binding(get:{ palettePage != nil },set:{ if !$0 { palettePage = nil } })) {
       if let page = palettePage {
         NavigationStack {
-          TabletPaletteBrowser(client:apiClient,area:page,enabled:syncEnabled,query:.playable(page))
+          TabletPaletteBrowser(client:apiClient,area:apiClient.area,enabled:syncEnabled,query:.playable(page))
             .toolbar { Button("Done") { palettePage = nil } }
         }
       }
@@ -2482,6 +2684,17 @@ struct YazePencilCanvas: View {
       } else if frame == nil { refresh() }
     }
     .task(id: "\(syncEnabled)-\(frame?.map.map ?? -1)-\(syncAttempt)") { await syncWhenIdle() }
+    .task(id: "\(frame?.map.map ?? -1)-\(region?.version ?? "")") {
+      guard apiClient.offline, let page = frame?.map.map,
+            let version = region?.version, !version.isEmpty,
+            version != spriteThumbsVersion else { return }
+      let loaded = await Task.detached(priority: .utility) {
+        TabletEntityVisuals.loadSpriteThumbnails(page: page, version: version)
+      }.value
+      guard !Task.isCancelled else { return }
+      spriteThumbs = loaded
+      spriteThumbsVersion = version
+    }
     .task(id: apiClient.live) { await trackMac() }
     .onChange(of: apiClient.live) { _, _ in halt("Mode changed. Refresh before painting.") }
     .onDisappear {
@@ -2550,6 +2763,7 @@ private struct TabletMapGraphics: View {
   let enabled:Bool
   let compact:Bool
   @Binding var inspectingSheet:Bool
+  var openPalette: (() -> Void)? = nil
   @State private var images = [Int:UIImage]()
   @State private var loading = false
   @State private var failed = false
@@ -2642,9 +2856,16 @@ private struct TabletMapGraphics: View {
 
   var body: some View {
     VStack(spacing:4) {
-      HStack {
+      HStack(spacing:6) {
         Text("Sheet slots · Gray").font(.caption)
         Spacer()
+        if let openPalette {
+          Button("Palette", systemImage: "paintpalette", action: openPalette)
+            .font(.caption.weight(.semibold))
+            .labelStyle(.iconOnly)
+            .accessibilityLabel("Map palette")
+            .disabled(!enabled)
+        }
         if loading { ProgressView().controlSize(.small) }
         else if failed && enabled { Button("Retry") { attempt += 1 } }
         else if !enabled { Text("Offline").font(.caption) }

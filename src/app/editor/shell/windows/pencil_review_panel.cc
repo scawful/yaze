@@ -8,9 +8,11 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/events/core_events.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/graphics/graphics_plane_check.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/windows/pencil_review.h"
 #include "app/editor/shell/windows/proposal_preview.h"
 #include "app/editor/shell/windows/proposal_preview_data.h"
@@ -42,9 +44,51 @@ std::string Title(const Review& r) {
     return r.variant < 0 ? absl::StrFormat("Sprite $%02X", r.id)
                          : absl::StrFormat("Sprite $%02X · subtype $%02X", r.id,
                                            r.variant);
+  if (r.kind == Kind::kDialogue)
+    return "Dialogue";
   if (r.kind == Kind::kRoom)
     return absl::StrFormat("Room $%03X", r.id);
   return absl::StrFormat("Sheet $%02X", r.id);
+}
+
+void DrawDialogue(const Review& r, size_t session_id) {
+  const bool many = r.dialogue_drafts.size() > 1;
+  for (const auto& entry : r.dialogue_drafts) {
+    gui::IdScope item(entry.id);
+    const auto label = absl::StrFormat("$%03X · %s", entry.id, entry.bank);
+    if (many) {
+      ImGui::SetNextItemOpen(&entry == &r.dialogue_drafts.front(),
+                             ImGuiCond_Once);
+      if (!ImGui::CollapsingHeader(label.c_str()))
+        continue;
+    }
+    auto* bus = ContentRegistry::Context::event_bus();
+    {
+      gui::DisabledScope disabled(bus == nullptr);
+      if (gui::SmallIconButton(ICON_MD_OPEN_IN_NEW) && bus)
+        bus->Publish(JumpToMessageRequestEvent::Create(entry.id, session_id));
+    }
+    ImGui::SetItemTooltip("Open $%03X in Message Editor", entry.id);
+    ImGui::SameLine();
+    if (gui::SmallIconButton(ICON_MD_CONTENT_COPY))
+      ImGui::SetClipboardText(entry.after.c_str());
+    ImGui::SetItemTooltip("Copy proposed text");
+    if (!many) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", label.c_str());
+    }
+    const auto line = [](const char* mark, const char* hint,
+                         const std::string& text) {
+      ImGui::TextDisabled("%s", mark);
+      ImGui::SetItemTooltip("%s", hint);
+      ImGui::SameLine();
+      ImGui::PushTextWrapPos(0.0f);
+      ImGui::TextUnformatted(text.empty() ? "(empty)" : text.c_str());
+      ImGui::PopTextWrapPos();
+    };
+    line("-", "Saved text at sync", entry.before);
+    line("+", "Proposed text", entry.after);
+  }
 }
 
 ProposalPreviewPage Page(const Review& r) {
@@ -78,6 +122,9 @@ absl::Status Check(EditorManager& manager, const Review& r, bool apply) {
   auto* editors = manager.GetCurrentEditorSet();
   if (!editors)
     return Hold("Open the paired project first.");
+  if (r.read_only())
+    return apply ? Hold("Use Message Editor to change the text.")
+                 : absl::OkStatus();
   if (r.terrain) {
     RETURN_IF_ERROR(manager.EnsureEditorAssetsLoaded(EditorType::kOverworld));
     auto* world = editors->GetEditorAs<OverworldEditor>(EditorType::kOverworld);
@@ -239,15 +286,19 @@ class Inbox {
     }
     if (selected_) {
       const auto& r = *selected_;
-      ImGui::TextWrapped("%s · %s", Title(r).c_str(), r.summary.c_str());
-      preview_.DrawPage(r.revision, page_);
+      if (r.kind == Kind::kDialogue) {
+        DrawDialogue(r, session_);
+      } else {
+        ImGui::TextWrapped("%s · %s", Title(r).c_str(), r.summary.c_str());
+        preview_.DrawPage(r.revision, page_);
+      }
       if (r.terrain && ImGui::TreeNode("Tile changes")) {
         for (auto& c : r.terrain->cells)
           ImGui::Text("(%d, %d)  $%03X → $%03X", c.x, c.y, c.expected,
                       c.proposed);
         ImGui::TreePop();
       }
-      if (!applied_) {
+      if (!applied_ && !r.read_only()) {
         gui::DisabledScope disabled(!status_.ok());
         if (ImGui::Button(r.detached() ? "Copy to Scratch" : "Apply")) {
           status_ = Apply(manager);
@@ -299,8 +350,10 @@ class Inbox {
   absl::Status Load(EditorManager& manager) {
     ASSIGN_OR_RETURN(auto version, SavedVersion(source_));
     ASSIGN_OR_RETURN(auto r, Read(source_, version, paths_[index_]));
-    page_ = Page(r);
-    RETURN_IF_ERROR(ReadProposalPreviewImage(page_).status());
+    if (r.kind != Kind::kDialogue) {
+      page_ = Page(r);
+      RETURN_IF_ERROR(ReadProposalPreviewImage(page_).status());
+    }
     selected_ = std::move(r);
     return Check(manager, *selected_, false);
   }

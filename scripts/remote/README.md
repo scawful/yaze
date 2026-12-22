@@ -23,17 +23,18 @@ scripts/remote/mm-test.sh --help
 
 Run it from any yaze checkout on the Mac. The branch can be local-only: the
 script asks the PC which commits it already has and sends the rest as a
-`git bundle`. Results land in `build/remote-mm/<slug>/` (`summary.txt`,
-`build.log`, `test.log`, `junit.xml`, `git.log`); the script prints a short
-pass/fail summary with failing test names.
+`git bundle`. Each job gets its own directory in `build/remote-mm/<slug>/<job>/`.
+Use a new path for `--out`. Each result records the checkout, slot, queue wait,
+build time, test time and, when built, the identity reported by z3ed. The Mac
+checks the commit and every expected JUnit file before reporting success.
 
-Two boxes are configured: `mm` (16 cores) and `eva-02` (8 cores). Each has
-its own lock, clone, caches and worktrees, so two jobs run in parallel. The
-script prints which box it picked; the result paths are the same either way.
+For Medical Mechanica on the LAN, set `MM_HOSTS=mm-lan`. Each host has
+its own lock, clone, cache and worktrees. The script prints which host
+accepted the job.
 
 Exit codes: `0` pass, `1` test failures (or every test skipped), `2` configure
-or build failure, `3` setup/usage/SSH error or build-lock timeout. A cold first build of a new branch takes several
-minutes; run it in the background rather than inside a short tool timeout.
+or build failure, `3` setup/usage/SSH error or build-lock timeout. A cold first build of a preset can take several minutes.
+Allow for this when setting the command timeout.
 
 `--oos-rom` copies the selected ROM directly to the private remote job directory
 as `test-rom.sfc`, sets `YAZE_TEST_ROM_OOS` for that job, and records its SHA-256
@@ -47,29 +48,32 @@ existing protected-data policy.
 1. `ssh` lists the PC's refs; the Mac bundles only the missing commits.
 2. `scp` uploads `mm-build.ps1`, `job.txt` and the bundle to
    `%USERPROFILE%\src\yaze-remote\jobs\<id>\`.
-3. `mm-build.ps1` (PowerShell 7) takes the build lock, fetches the bundle into
-   `%USERPROFILE%\src\yaze` as `refs/mm/<slug>`, checks out a clean worktree at
-   `%USERPROFILE%\src\yw\<slug>` (one per branch, reused, so rebuilds are
-   incremental), updates submodules from local mirrors, then configures (only
-   when the build dir is new), builds, and runs the tests.
-4. `scp` copies `out\` back; the Mac parses `junit.xml`.
+3. PowerShell takes the build lock, fetches the commit as
+   `refs/mm/commits/<sha>` and reuses a detached checkout under
+   `%USERPROFILE%\src\yw` for the preset and configuration. The worker verifies
+   its owning repository, recorded HEAD, submodules and untracked files. If
+   these checks fail the checkout stays in place for inspection. Otherwise it
+   updates from local mirrors and builds incrementally. A changed revision
+   refreshes the CMake version stamp.
+4. `scp` copies the results back. The Mac counts editor, core and CLI results
+   together. An unexpected checkout or missing report fails the job.
 
 Details:
 
-- **Lock.** `yaze-remote\build.lock` is held with an exclusive file handle for
-  the whole sync/build/test step; Windows releases it when the process exits.
-  A second caller prints `waiting for build lock (held by: ...)` and waits up
-  to `MM_LOCK_WAIT_MIN` minutes (default 120).
+- **Queue.** New clients take turns in ticket order per machine. The first
+  waiter grabs `build.lock` when the previous sync, build and tests finish.
+  Earlier waiters and the current owner appear while a job waits. Windows
+  releases ticket and lock handles on process exit. A lock timeout writes
+  `failure.txt` before checkout. Use `MM_LOCK_WAIT_MIN=0` to try once, or leave
+  the default 120 minutes for a busy host. Older clients still share the lock
+  but cannot see queued tickets. Use the shared launcher across checkouts.
 - **Caches.** ccache (`yaze-remote\ccache`, base dir `%USERPROFILE%\src\yw`,
   `hash_dir` off) is shared by all worktrees, and CPM sources (gRPC etc.) are
   shared in `yaze-remote\cpm`, so a new branch recompiles mostly from cache.
-  The CPM cache stays outside base_dir: relativized CPM include paths overflow
-  MAX_PATH in ninja's `/showIncludes` handling. Only third-party objects are
-  cacheable: CMake passes `-clang:-std=c++23` to clang-cl for C++23, and ccache
-  rejects that option, so yaze's own sources always compile (a new branch
-  takes a few minutes; an edit in an existing worktree takes seconds). RelWithDebInfo
-  uses `/Z7` (`CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded`) because ccache
-  cannot cache `/Zi`.
+  The CPM cache stays outside base_dir to keep Ninja's include paths short.
+  CMake uses `/std:c++latest`, embedded debug information and no precompiled
+  headers for compatibility with clang-cl and ccache. Check the measured
+  cache hits and misses in the receipt.
 - **Load.** The build runs at BelowNormal priority. Parallelism defaults to the
   core count capped by free RAM (about 1.2 GB per job); override with `--jobs`.
 - **Test isolation.** Tests run with `YAZE_USER_DOCUMENTS_DIR`,
@@ -81,8 +85,8 @@ Details:
   contain sources, ROMs, profiles or pending test evidence, so age and a cache
   limit cannot authorize removal. Cleanup needs a separate owner review and
   the inventory/capture/restore/freshness preservation gate. The runner removes
-  only its own lock-owner marker on completion. `--clean` still explicitly
-  deletes the selected branch's build directory; inspect its contents first.
+  its own lock-owner marker on exit. `--clean` reconfigures the preset and
+  uses CMake's `--clean-first` for registered build outputs.
 
 ## Configuration
 
@@ -114,7 +118,7 @@ dirs older than two days after each build, and stale checkouts still upload
 them. They look for tools only in `%USERPROFILE%\tools`, so without it they
 stop with exit 3 before syncing. Current runners fall back to the old location
 with a warning until the tools are moved. Run `mm-test.sh` from a checkout
-that has this change; older helpers report the box as unprepared.
+that includes the current runner; older helpers report the box as unprepared.
 
 The yaze clone is created on first use from the Mac checkout's `origin` URL
 (HTTPS only). Submodule mirrors (`yaze-remote\mods`) are created on first use.
@@ -131,4 +135,12 @@ The yaze clone is created on first use from the Mac checkout's `origin` URL
   reproduce a failure that only shows up when other tests share the process
   (e.g. `--gtest_shuffle --gtest_random_seed=N`), since ctest's per-fixture
   shards never do that.
-- Worktree slugs come from the branch name; `rev-<sha>` for a bare commit.
+- The branch name or `rev-<sha>` identifies local evidence. Remote jobs
+  share `mm-<preset>-<config>` in lowercase. To reuse a previously verified
+  worker, put its existing slot name in
+  `yaze-remote\slots\<preset>-<config>.txt`. The name must match its stamp
+  under `yaze-remote\stamps`. A stale or missing stamp stops reuse.
+- Keep a single owner for a submitted revision and target set. Report the
+  commit, selected suites, failures and fixture skips. Windows results are
+  portable test evidence. The Mac owner verifies the signed app, native
+  window behavior and deployment separately.

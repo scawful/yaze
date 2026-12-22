@@ -146,16 +146,20 @@ private struct HomeLibrary {
 /// Editors own their whole screen until the document is closed.
 struct YazeHome: View {
   let reviews: () -> Void
+  var openTab: ((CompanionTabView.Tab) -> Void)? = nil
 
   private enum Destination {
     case project(String, TabletLibraryKey? = nil)
     case gallery(StudioGallery.Start)
+    case extra(TabletExtraKind)
     case mac, settings, tools, status
+    case atlas, showcase, agents, oracleTools
   }
   private struct Launch: Identifiable {
     let id = UUID()
     let destination: Destination
   }
+  @ObservedObject private var apiClient = YazeSharedServices.shared.apiClient
   @State private var launch: Launch?
   @State private var library: HomeLibrary?
   @State private var drawings = [StudioDrawing]()
@@ -493,6 +497,86 @@ struct YazeHome: View {
       .background(Color(uiColor:.tertiarySystemFill),in:RoundedRectangle(cornerRadius:12))
   }
 
+  private func overworldCard(_ wide: Bool) -> some View {
+    let area = TabletResume.lastArea
+    return VStack(alignment: .leading, spacing: 8) {
+      Button { open(.project("Overworld")) } label: {
+        HStack(spacing: 14) {
+          if let image = worldPreview {
+            Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
+              .frame(width: wide ? 88 : 72, height: wide ? 88 : 72)
+              .clipShape(RoundedRectangle(cornerRadius: 8))
+          } else {
+            RoundedRectangle(cornerRadius: 8).fill(Color(uiColor: .secondarySystemFill))
+              .frame(width: wide ? 88 : 72, height: wide ? 88 : 72)
+              .overlay { Image(systemName: "map").font(.title2).foregroundStyle(.secondary) }
+          }
+          VStack(alignment: .leading, spacing: 4) {
+            Text("Overworld").font(.headline)
+            Text(String(format: "Area $%02X · Terrain, sprites & properties", area))
+              .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+          }.multilineTextAlignment(.leading)
+          Spacer()
+          Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+        }.contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityIdentifier("home.overworld")
+      if library != nil {
+        ScrollView(.horizontal) {
+          HStack(spacing: 8) {
+            quickChip("Palettes", icon: "paintpalette", id: "home.quick.palettes") { open(.project("Palettes")) }
+            quickChip("Dialogue", icon: "text.bubble", id: "home.quick.dialogue") { open(.project("Dialogue")) }
+            quickChip("Reference", icon: "book.pages", id: "home.quick.reference") { open(.project("Reference")) }
+            quickChip("Overlays", icon: "square.3.layers.3d", id: "home.quick.overlays") { open(.extra(.overlays)) }
+            quickChip("Minish", icon: "leaf", id: "home.quick.minish") { open(.extra(.minish)) }
+          }
+        }.scrollIndicators(.hidden)
+      }
+    }
+  }
+
+  private func quickChip(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Label(title, systemImage: icon)
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 12).frame(minHeight: 40)
+        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+    }.buttonStyle(.plain).foregroundStyle(.primary).accessibilityIdentifier(id)
+  }
+
+  private func planningSection(_ wide: Bool) -> some View {
+    let connected = apiClient.isConnected
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text("Planning & Reviews").font(.title3.bold())
+        Spacer()
+        if connected {
+          Label("Live", systemImage: "dot.radiowaves.left.and.right")
+            .font(.caption.weight(.medium)).foregroundStyle(.green)
+        }
+      }
+      ScrollView(.horizontal) {
+        HStack(spacing: 8) {
+          quickChip("Inbox", icon: "tray.full", id: "home.planning.inbox") {
+            if let openTab { openTab(.proposals) } else { reviews() }
+          }
+          quickChip("Reviews", icon: "checklist.checked", id: "home.planning.reviews") {
+            if let openTab { openTab(.reviews) } else { reviews() }
+          }
+          quickChip("Board", icon: "diamond.fill", id: "home.planning.board") {
+            if let openTab { openTab(.board) } else { reviews() }
+          }
+          quickChip("Atlas", icon: "map", id: "home.planning.atlas") { open(.atlas) }
+          quickChip("Showcase", icon: "photo.on.rectangle.angled", id: "home.planning.showcase") { open(.showcase) }
+          quickChip("Agents", icon: "person.2", id: "home.planning.agents") { open(.agents) }
+          quickChip("Oracle tools", icon: "point.3.connected.trianglepath.dotted", id: "home.planning.tools") { open(.oracleTools) }
+          if installed {
+            quickChip("Reference", icon: "book.pages", id: "home.planning.reference") { open(.project("Reference")) }
+          }
+        }
+      }.scrollIndicators(.hidden)
+    }
+  }
+
   private func project(_ wide: Bool) -> some View {
     VStack(alignment:.leading,spacing:10) {
       HStack {
@@ -504,20 +588,9 @@ struct YazeHome: View {
         }
       }
       if !syncHint.isEmpty { Text(syncHint).font(.footnote).foregroundStyle(.secondary) }
-      if library == nil, let image = worldPreview {
-        Button { open(.project("Overworld")) } label: {
-          HStack(spacing:16) {
-            Image(uiImage:image).resizable().interpolation(.none).scaledToFit()
-              .frame(height:wide ? 210 : 115).clipShape(RoundedRectangle(cornerRadius:8))
-            VStack(alignment:.leading,spacing:5) {
-              Text("Overworld").font(.headline)
-              Text(String(format:"Area $%02X",TabletResume.lastArea)).font(.callout.monospaced())
-                .foregroundStyle(Color.studioAccent)
-            }
-            Spacer()
-            Image(systemName:"chevron.forward").foregroundStyle(.secondary)
-          }.contentShape(Rectangle())
-        }.buttonStyle(.plain)
+      if TabletWorldPage.installed {
+        overworldCard(wide)
+        Divider()
       }
       if library != nil { search }
       if !query.isEmpty && library != nil {
@@ -561,20 +634,8 @@ struct YazeHome: View {
 
   private var tools: some View {
     VStack(alignment:.leading,spacing:4) {
-      if TabletWorldPage.installed && (library != nil || worldPreview == nil) {
-        Button { open(.project("Overworld")) } label: {
-          HStack {
-            if let image = worldPreview {
-              Image(uiImage:image).resizable().interpolation(.none).scaledToFit()
-                .frame(width:64,height:64).clipShape(RoundedRectangle(cornerRadius:6))
-            }
-            Text("Overworld").font(.headline)
-            Spacer()
-            Image(systemName:"chevron.forward").font(.caption)
-          }.frame(minHeight:44).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-      }
-      Button("Project tools",systemImage:"wrench.and.screwdriver") { open(.tools) }.frame(minHeight:44)
+      Button("Project tools",systemImage:"wrench.and.screwdriver") { open(.tools) }
+        .frame(minHeight:44).accessibilityIdentifier("home.tools")
     }
   }
 
@@ -586,6 +647,10 @@ struct YazeHome: View {
           Divider()
         }
         if query.isEmpty || library == nil {
+          if installed {
+            planningSection(wide)
+            Divider()
+          }
           if wide {
             HStack(alignment:.top,spacing:24) {
               VStack(alignment:.leading,spacing:8) { drawingArea(true) }
@@ -602,6 +667,8 @@ struct YazeHome: View {
             files
           }
           if !installed {
+            Divider()
+            planningSection(wide)
             Divider()
             Button { open(.mac) } label: {
               VStack(alignment:.leading,spacing:6) {
@@ -630,24 +697,64 @@ struct YazeHome: View {
           }
         }
       }
+    case let .extra(kind):
+      TabletExtraMaps(kind: kind, host: TabletResume.lastArea, version: library?.catalog.version)
     case .mac:
       StudioPage { StudioMac(page:TabletResume.lastArea,openReviews:showReviews) }
     case .settings:
       SettingsView(settingsStore:YazeSharedServices.shared.settingsStore)
     case .status:
       TabletProjectStatus(area:TabletResume.lastArea)
+    case .atlas:
+      StudioPage {
+        WorldAtlasBrowserView(apiClient: YazeSharedServices.shared.apiClient)
+      }
+    case .showcase:
+      StudioPage {
+        ShowcaseBrowserView(apiClient: YazeSharedServices.shared.apiClient)
+      }
+    case .agents:
+      StudioPage {
+        AgentsStatusView(apiClient: YazeSharedServices.shared.apiClient)
+      }
+    case .oracleTools:
+      VStack(spacing: 0) {
+        HStack {
+          Button("Home", systemImage: "house") { launch = nil }
+            .frame(minHeight: 44).accessibilityIdentifier("oracleTools.home")
+          Spacer()
+          Button("ImGui editors", systemImage: "macwindow") { YazeWorkspaceSwitcher.openImGui() }
+            .frame(minHeight: 44)
+        }.padding(.horizontal).background(.bar).overlay(alignment: .bottom) { Divider() }
+        OracleToolsTab(settingsStore: YazeSharedServices.shared.settingsStore,
+                       apiClient: YazeSharedServices.shared.apiClient)
+      }
     case .tools:
       StudioPage {
         List {
-          Section("Room tools") {
-            ForEach(["Room palette","Plan Art","Map squares","Dialogue"],id:\.self) { name in
-              Button(name) { launch = Launch(destination:.project(name)) }.frame(minHeight:44)
+          Section("Editing tools") {
+            ForEach(["Palettes", "Dialogue", "Reference", "Room palette", "Plan Art", "Map squares"], id: \.self) { name in
+              Button(name) { launch = Launch(destination: .project(name)) }
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("home.tools.\(name.lowercased().replacingOccurrences(of: " ", with: "-"))")
             }
           }
+          Section("Planning & Oracle") {
+            Button("Oracle tools (Story & Annotations)", systemImage: "point.3.connected.trianglepath.dotted") {
+              launch = Launch(destination: .oracleTools)
+            }.frame(minHeight: 44)
+            Button("World Atlas", systemImage: "map") { launch = Launch(destination: .atlas) }.frame(minHeight: 44)
+            Button("Showcase", systemImage: "photo.on.rectangle.angled") { launch = Launch(destination: .showcase) }.frame(minHeight: 44)
+            Button("Agents & Locks", systemImage: "person.2") { launch = Launch(destination: .agents) }.frame(minHeight: 44)
+          }
           if TabletWorldPage.installed {
-            Button("Project status",systemImage:"arrow.triangle.2.circlepath") {
-              launch = Launch(destination:.status)
-            }.frame(minHeight:44)
+            Section("Overworld surfaces") {
+              Button("Overlays (BG)", systemImage: "square.3.layers.3d") { launch = Launch(destination: .extra(.overlays)) }.frame(minHeight: 44)
+              Button("Minish pages", systemImage: "leaf") { launch = Launch(destination: .extra(.minish)) }.frame(minHeight: 44)
+              Button("Project status", systemImage: "arrow.triangle.2.circlepath") {
+                launch = Launch(destination: .status)
+              }.frame(minHeight: 44)
+            }
           }
         }.navigationTitle("Project tools")
       }
@@ -665,6 +772,7 @@ struct YazeHome: View {
         content(wide)
       }
     }
+    .accessibilityHidden(launch != nil)
     .background(Color(uiColor:.systemBackground).ignoresSafeArea())
     .tint(.studioAccent)
     .task(id:refresh) {

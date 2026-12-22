@@ -405,6 +405,49 @@ absl::Status LoadObjectArt(Review& review, const Json& packet,
   return absl::OkStatus();
 }
 
+absl::Status LoadDialogue(Review& review, const Json& packet,
+                          const std::string& version) {
+  if (packet.at("schema") != "yaze.ipad.dialogue_review.v1" ||
+      packet.at("version") != version)
+    return Refuse(
+        "This dialogue review needs a fresh sync with the saved project.");
+  const auto rev = packet.at("dialogueRevision").get<std::string>();
+  if (!Digest(rev))
+    return Refuse("Invalid dialogue revision.");
+  const auto& drafts = packet.at("drafts");
+  if (!drafts.is_array() || drafts.empty() || drafts.size() > 64)
+    return Refuse("Invalid dialogue review entries.");
+  review.kind = Kind::kDialogue;
+  review.dialogue_drafts.clear();
+  std::vector<int> seen;
+  for (const auto& item : drafts) {
+    if (!item.is_object() || !Range(item.at("id"), 0, 65535))
+      return Refuse("Invalid dialogue message ID.");
+    const int msg_id = item.at("id").get<int>();
+    if (std::find(seen.begin(), seen.end(), msg_id) != seen.end())
+      return Refuse("Duplicate message ID in dialogue review.");
+    seen.push_back(msg_id);
+    auto bank = item.at("bank").get<std::string>();
+    auto before = item.at("before").get<std::string>();
+    auto after = item.at("after").get<std::string>();
+    if (bank.size() > 128 || bank.find_first_of("\r\n") != std::string::npos ||
+        bank.find('\0') != std::string::npos ||
+        before.find('\0') != std::string::npos ||
+        after.find('\0') != std::string::npos || before == after ||
+        after.size() > 4096)
+      return Refuse("Invalid dialogue diff entry.");
+    review.dialogue_drafts.push_back(
+        {msg_id, std::move(bank), std::move(before), std::move(after)});
+  }
+  review.id = review.dialogue_drafts.front().id;
+  review.summary =
+      review.dialogue_drafts.size() == 1
+          ? absl::StrFormat("Message $%03X", review.id)
+          : absl::StrFormat("%zu messages (first $%03X)",
+                            review.dialogue_drafts.size(), review.id);
+  return absl::OkStatus();
+}
+
 absl::Status LoadTerrain(Review& review, const Source& source,
                          const std::string& version, const std::string& bytes) {
   ASSIGN_OR_RETURN(auto p, ParseLiveProposal(bytes, 192, 4096));
@@ -513,8 +556,8 @@ std::vector<fs::path> List(const fs::path& home) {
   };
   for (int i = 0; i < 192; ++i)
     add(root / std::to_string(i) / "review" / "terrain.json");
-  for (const auto& folder :
-       {root / "editor-review", root / "sprite-review", root / "object-art"}) {
+  for (const auto& folder : {root / "editor-review", root / "sprite-review",
+                             root / "object-art", root / "dialogue-review"}) {
     if (fs::canonical(folder, ec) != folder || ec)
       continue;
     size_t count = 0;
@@ -540,13 +583,14 @@ absl::StatusOr<Review> Read(const Source& source, const std::string& version,
                        parent.parent_path().parent_path() == root;
   const bool sprite = parent.parent_path() == root / "sprite-review";
   const bool object = parent.parent_path() == root / "object-art";
+  const bool dialogue = parent.parent_path() == root / "dialogue-review";
   auto key = terrain ? parent.parent_path().filename().string()
                      : parent.filename().string();
   if (!Digest(version) ||
       (terrain ? (key.empty() || key.size() > 3 ||
                   key.find_first_not_of("0123456789") != std::string::npos)
                : (path.filename() != "review.json" ||
-                  (!sprite && !object &&
+                  (!sprite && !object && !dialogue &&
                    parent.parent_path() != root / "editor-review") ||
                   !Digest(key))))
     return Refuse("Unknown iPad review path");
@@ -559,6 +603,14 @@ absl::StatusOr<Review> Read(const Source& source, const std::string& version,
       review.kind = Kind::kTerrain;
       RETURN_IF_ERROR(LoadTerrain(review, source, version, bytes));
       review.image = parent.parent_path() / "sheet.png";
+    } else if (dialogue) {
+      if (key != receipt)
+        return Refuse("The dialogue review changed since sync.");
+      // The versioned receipt covers the message records. diff.txt is a
+      // separate export for readers outside the editor and may be stale.
+      RETURN_IF_ERROR(LoadDialogue(review, Json::parse(bytes), version));
+      review.revision = receipt;
+      return review;
     } else if (object) {
       if (key != receipt)
         return Refuse("The object review changed since sync.");

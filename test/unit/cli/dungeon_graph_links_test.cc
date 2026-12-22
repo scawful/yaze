@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <set>
 #include <string>
 #include <vector>
@@ -120,6 +121,94 @@ class DungeonGraphLinksTest : public ::testing::Test {
 
   Rom rom_;
 };
+
+TEST_F(DungeonGraphLinksTest, ActiveCardinalDoorFollowsTheSelectedWallHalf) {
+  auto data = BuildGraphTestRom();
+  // A relocated west hook in bank $1E. Only the upper exit of $38 changes.
+  auto write = [&](int pc, std::initializer_list<uint8_t> bytes) {
+    std::copy(bytes.begin(), bytes.end(), data.begin() + pc);
+  };
+  write(0x1371f, {0xa9, 0x01, 0x22, 0x00, 0xb0, 0x1e});
+  write(0xf3000, {0x08, 0x8b, 0x4b, 0xab});
+  constexpr int scan = 0xf3010;
+  write(scan, {0xbd, 0x00, 0xa0, 0xc9, 0xff, 0xff, 0xf0});
+  write(scan + 12, {0xbd, 0x02, 0xa0});
+  write(scan + 29, {0x69, 0x07, 0x00, 0xaa});
+  write(scan + 42, {0xbd, 0x03, 0xa0});
+  write(0xf2000, {0x38, 0, 1, 0x54, 0, 0, 0, 0xff, 0xff});
+  SetTestRoom(data, 0x38, kStreamPc + 0x800,
+              TestRoomStream(
+                  {}, {TestDoorBytes(0, kWest, 0), TestDoorBytes(2, kWest, 0)}),
+              0x9400, Header(0));
+  SetTestRoom(data, 0x54, kStreamPc + 0x880,
+              TestRoomStream({}, {TestDoorBytes(6, kEast, 0)}), 0x9420,
+              Header(0));
+  Rom test_rom;
+  ASSERT_TRUE(test_rom.LoadFromData(data).ok());
+  zelda3::RoomLinkFactsCache cache(&test_rom);
+  auto facts = cache.Get(0x38);
+  ASSERT_NE(facts, nullptr);
+  ASSERT_EQ(facts->doors.size(), 2u);
+  ASSERT_TRUE(facts->doors[0].cardinal.has_value());
+  EXPECT_EQ(facts->doors[0].cardinal->destination, 0x54);
+  EXPECT_FALSE(facts->doors[1].cardinal.has_value());
+  bool found = false;
+  for (const auto& edge : zelda3::CollectRoomLinks(0x38, cache.AsLookup(), {},
+                                                   cache.room_count())) {
+    if (edge.kind == zelda3::RoomReferenceKind::kDoor && edge.door == 0) {
+      EXPECT_EQ(edge.to, 0x54);
+      EXPECT_TRUE(edge.strong);
+      found = true;
+    }
+  }
+  EXPECT_TRUE(found);
+
+  // Both halves match the wildcard, but $149 is still empty in Bank $22.
+  write(0xf2000, {0x38, 0, 0x81, 0x49, 1, 0, 0, 0xff, 0xff});
+  Rom unstaged;
+  ASSERT_TRUE(unstaged.LoadFromData(data).ok());
+  zelda3::RoomLinkFactsCache second(&unstaged);
+  auto fallback = second.Get(0x38);
+  ASSERT_NE(fallback, nullptr);
+  ASSERT_EQ(fallback->doors.size(), 2u);
+  for (const auto& door : fallback->doors) {
+    ASSERT_TRUE(door.cardinal.has_value());
+    EXPECT_EQ(door.cardinal->method,
+              zelda3::DungeonTransitionMethod::kOosrCardinalUnstaged);
+    EXPECT_EQ(door.cardinal->destination, 0x37);
+  }
+}
+
+TEST_F(DungeonGraphLinksTest, ApproachesFollowOnlyActiveIncomingLinks) {
+  handlers::DungeonDiscoverCommandHandler discover;
+  auto find = [&](std::string room) {
+    return Run(discover, {"--room=" + room, "--approach", "--depth=1"},
+               "approach");
+  };
+  // $05 points at $20 in the expanded table. Its east door teleports to $33.
+  auto result = find("0x33");
+  bool seen = false;
+  for (const auto& row : result.at("starts")) {
+    if (row.at("room_id") != "0x020")
+      continue;
+    EXPECT_EQ(row.at("changes"), 1);
+    EXPECT_NE(row.at("entrances").dump().find("0x05"), std::string::npos);
+    seen = true;
+  }
+  EXPECT_TRUE(seen);
+  for (const auto& edge : result.at("toward_target")) {
+    EXPECT_TRUE(edge.at("strong").get<bool>());
+    EXPECT_EQ(edge.at("to"), "0x033");
+  }
+  // A room number crossing a row boundary and an unused stair byte are
+  // both bad shortcuts.
+  for (auto [target, wrong] :
+       {std::pair{"0x30", "0x02F"}, std::pair{"0x11D", "0x119"}}) {
+    auto other = find(target);
+    for (const auto& row : other.at("starts"))
+      EXPECT_NE(row.at("room_id"), wrong);
+  }
+}
 
 TEST_F(DungeonGraphLinksTest, EntranceTablesMatchTheGame) {
   const auto target = zelda3::ReadDungeonEntranceTarget(rom_, 0x05);

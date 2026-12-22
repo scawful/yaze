@@ -592,7 +592,9 @@ TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
   project::YazeProject project;
   project.filepath = (directory_ / "fixture.yaze").string();
   editor_->SetProjectContextProvider([&] { return &project; });
-  absl::Cleanup detach = [&] { editor_->SetProjectContextProvider({}); };
+  absl::Cleanup detach = [&] {
+    editor_->SetProjectContextProvider({});
+  };
   ImGui::GetStyle().FontScaleMain = 1.15f;
   ImGui::GetIO().DisplaySize = ImVec2(1800, 1000);
   const auto draw = [&](ImVec2 mouse, bool down = false) {
@@ -633,11 +635,14 @@ TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
     draw(hits.front());
     draw({-100, -100});
   };
+  WorkspaceWindowManager wm;
   ToastManager notices;
   EditorDependencies deps;
   deps.toast_manager = &notices;
   editor_->SetDependencies(deps);
-  absl::Cleanup reset = [&] { editor_->SetDependencies({}); };
+  absl::Cleanup reset = [&] {
+    editor_->SetDependencies({});
+  };
   const auto saved_path = project.filepath;
   project.filepath.clear();
   width_ = 375.f;
@@ -649,6 +654,21 @@ TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
   EXPECT_EQ(notices.GetPendingToast(0)->message,
             "Open or save a project before starting Plan Art.");
   project.filepath = saved_path;
+  // A failed pop-out must not steal canvas input or change the brush book.
+  ASSERT_NO_FATAL_FAILURE(press("Plan Art", "Overworld menu"));
+  ASSERT_FALSE(editor_->PlanningArt());
+  EXPECT_EQ(Peer::State(*editor_), original);
+  ASSERT_EQ(notices.pending_count(), 2u);
+  EXPECT_EQ(notices.GetPendingToast(1)->message,
+            "Plan Art could not open. Terrain editing is still active.");
+
+  wm.RegisterSession(0);
+  wm.SetActiveSession(0);
+  wm.SetActiveCategory("Overworld", false);
+  wm.RegisterWindowContent(std::make_unique<PlanArtPanel>());
+  ContentRegistry::Context::SetEditorWindowContext("Overworld", editor_.get());
+  deps.window_manager = &wm;
+  editor_->SetDependencies(deps);
   for (float width : {320.f, 900.f}) {
     SCOPED_TRACE(width);
     // Arm a different brush before each trip. A preserved book alone
@@ -658,10 +678,10 @@ TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
     draw({-100, -100});
     draw({-100, -100});
     const bool first = width == 320.f;
-    ASSERT_NO_FATAL_FAILURE(click(first ? "ScratchBrush Willow"
-                                        : "ScratchBrush Salmon"));
-    const std::vector<int> expected = first ? std::vector<int>{1, 2}
-                                            : std::vector<int>{3, 4};
+    ASSERT_NO_FATAL_FAILURE(
+        click(first ? "ScratchBrush Willow" : "ScratchBrush Salmon"));
+    const std::vector<int> expected =
+        first ? std::vector<int>{1, 2} : std::vector<int>{3, 4};
     const auto check_brush = [&]() {
       const auto* brush = Peer::SelectionBrush(*editor_);
       ASSERT_NE(brush, nullptr);
@@ -674,6 +694,7 @@ TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
     ASSERT_FALSE(editor_->PlanningArt());
     ASSERT_NO_FATAL_FAILURE(press("Plan Art", "Overworld menu"));
     ASSERT_TRUE(editor_->PlanningArt());
+    ASSERT_TRUE(wm.IsWindowOpen(0, "overworld.plan_art"));
     // Independent Plan Art window offers an explicit Return to Terrain without
     // taking over Scratch or discarding the brush book.
     ASSERT_NO_FATAL_FAILURE(press("Return to Terrain", "PlanArtHost"));
@@ -690,8 +711,8 @@ TEST_F(ScratchWorkspaceUiTest, ArtCatalogRoundTripPreservesBrushBook) {
     draw({-100, -100});
     ASSERT_TRUE(editor_->PlanningArt());
     editor_->SetEditingMode(EditingMode::MOUSE);
-    ASSERT_NO_FATAL_FAILURE(click(first ? "ScratchBrush Willow"
-                                        : "ScratchBrush Salmon"));
+    ASSERT_NO_FATAL_FAILURE(
+        click(first ? "ScratchBrush Willow" : "ScratchBrush Salmon"));
     ASSERT_FALSE(editor_->PlanningArt());
     EXPECT_EQ(Peer::CurrentMode(*editor_), EditingMode::DRAW_TILE);
     ASSERT_NO_FATAL_FAILURE(check_brush());
@@ -716,7 +737,9 @@ TEST_F(ScratchWorkspaceUiTest,
   project::YazeProject project;
   project.filepath = (directory_ / "fixture.yaze").string();
   editor_->SetProjectContextProvider([&] { return &project; });
-  absl::Cleanup detach = [&] { editor_->SetProjectContextProvider({}); };
+  absl::Cleanup detach = [&] {
+    editor_->SetProjectContextProvider({});
+  };
 
   WorkspaceWindowManager wm;
   wm.RegisterSession(0);
@@ -736,7 +759,9 @@ TEST_F(ScratchWorkspaceUiTest,
   EditorDependencies deps;
   deps.window_manager = &wm;
   editor_->SetDependencies(deps);
-  absl::Cleanup reset = [&] { editor_->SetDependencies({}); };
+  absl::Cleanup reset = [&] {
+    editor_->SetDependencies({});
+  };
 
   ASSERT_FALSE(wm.IsWindowOpen(0, "overworld.plan_art"));
   ASSERT_FALSE(wm.IsWindowOpen(0, "overworld.scratch"));
@@ -2490,7 +2515,7 @@ TEST(LyraShorelineKitTest,
           {"minish $65", {0x08, 0x08, 0x65, 0x00}},
           {"pit $20", {0x08, 0x08, 0x20, 0x00}},
           {"interactive $50", {0x08, 0x08, 0x50, 0x00}},
-  };
+      };
   for (const auto& [name, haz_col] : hazard_cases) {
     expect_blocked_no_raw_fallback(
         MakePageSnapshot(

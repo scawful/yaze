@@ -49,24 +49,47 @@ struct User {
 };
 using Users = std::map<int, std::vector<User>>;
 
-absl::StatusOr<Users> CollectUsers(
+struct UserScan {
+  Users rows;
+  int room_count = 0;
+  Json unresolved_rooms = Json::array();
+  Json unresolved_phases = Json::array();
+};
+
+absl::StatusOr<UserScan> CollectUsers(
     Rom& rom, zelda3::GameData& data,
     const zelda3::SpriteBuildAssignments& source) {
-  RETURN_IF_ERROR(zelda3::ResolveDungeonRoomLayout(rom.vector()).status());
-  Users users;
-  for (const auto& [room, info] :
-       zelda3::CollectRoomGfx(rom, source.direct_c9_row))
-    users[info.SpriteRow()].push_back({room, -1, data.RoomWindowWorld(room)});
+  ASSIGN_OR_RETURN(const auto layout,
+                   zelda3::ResolveDungeonRoomLayout(rom.vector()));
+  const auto rooms = zelda3::CollectRoomGfx(rom, source.direct_c9_row);
+  UserScan scan;
+  scan.room_count = layout.room_count;
+  for (int room = 0; room < layout.room_count; ++room) {
+    const auto it = rooms.find(room);
+    if (it == rooms.end() ||
+        it->second.SpriteRow() >= static_cast<int>(zelda3::kNumSpritesets)) {
+      scan.unresolved_rooms.push_back(absl::StrFormat("0x%03X", room));
+      continue;
+    }
+    scan.rows[it->second.SpriteRow()].push_back(
+        {room, -1, data.RoomWindowWorld(room)});
+  }
   ASSIGN_OR_RETURN(const auto areas,
                    zelda3::CollectOverworldAreaGfxChecked(rom, &data));
   for (const auto& [map, info] : areas) {
     auto world = data.OverworldMapWindowWorld(map);
     if (!world)
       return absl::FailedPreconditionError("Unknown map window world");
-    for (int phase = 0; phase < 3; ++phase)
-      users[info.sprite_graphics[phase]].push_back({map, phase, *world});
+    for (int phase = 0; phase < 3; ++phase) {
+      const auto row = info.sprite_graphics[phase];
+      if (row >= zelda3::kNumSpritesets)
+        scan.unresolved_phases.push_back(
+            {{"map", Hex2(map)}, {"phase", phase}});
+      else
+        scan.rows[row].push_back({map, phase, *world});
+    }
   }
-  return users;
+  return scan;
 }
 
 struct Edit {
@@ -368,7 +391,8 @@ resources::CommandHandler::Descriptor SpritesetSlotCommandHandler::Describe()
        ""},
       {"--plan",
        "JSON array of pinned row edits. See the spriteset slot guide.", ""},
-      {"--row", "Effective spriteset table row (hex).", ""},
+      {"--row",
+       "Effective row (hex). With --inspect use all for the full table.", ""},
       {"--slot", "Slot 0 through 3.", ""},
       {"--expect-raw", "Current encoded table byte (hex).", ""},
       {"--sheet", "Global sheet ID, e.g. 0xFD for raw 0x8A.", ""},
@@ -391,6 +415,7 @@ absl::Status SpritesetSlotCommandHandler::Execute(
 
   const bool inspect = parser.HasFlag("inspect");
   std::optional<int> row_to_inspect;
+  bool assigned_only = true;
   std::vector<Edit> edits;
   if (parser.HasExplicitValue("inspect"))
     return absl::InvalidArgumentError("Use --inspect without a value");
@@ -405,8 +430,11 @@ absl::Status SpritesetSlotCommandHandler::Execute(
     if (!rows.empty() || parser.HasFlag("row")) {
       if (rows.size() != 1)
         return absl::InvalidArgumentError("Specify one --row");
-      ASSIGN_OR_RETURN(row_to_inspect,
-                       ParseValue(rows.front(), zelda3::kNumSpritesets - 1));
+      assigned_only = false;
+      if (rows.front() != "all") {
+        ASSIGN_OR_RETURN(row_to_inspect,
+                         ParseValue(rows.front(), zelda3::kNumSpritesets - 1));
+      }
     }
   } else {
     ASSIGN_OR_RETURN(edits, ReadEdits(parser));
@@ -442,15 +470,20 @@ absl::Status SpritesetSlotCommandHandler::Execute(
   if (!project.code_folder.empty())
     assignments = zelda3::ReadSpriteBuildAssignments(
         project.GetAbsolutePath(project.code_folder));
-  ASSIGN_OR_RETURN(auto users, CollectUsers(*rom, *data, assignments));
+  ASSIGN_OR_RETURN(auto scan, CollectUsers(*rom, *data, assignments));
+  auto& users = scan.rows;
   formatter.AddField("dry_run", !out.has_value());
   if (inspect) {
+    formatter.AddField("room_count", scan.room_count);
+    formatter.AddRawJsonField("unresolved_rooms", scan.unresolved_rooms.dump());
+    formatter.AddRawJsonField("unresolved_phases",
+                              scan.unresolved_phases.dump());
     formatter.BeginArray("rows");
     for (int row = 0; row < zelda3::kNumSpritesets; ++row) {
       if (row_to_inspect && row != *row_to_inspect)
         continue;
       InspectRow(row, data->spriteset_ids[row], assignments, users[row],
-                 !row_to_inspect, formatter);
+                 assigned_only, formatter);
     }
     formatter.EndArray();
     formatter.AddField("changed_bytes", 0);

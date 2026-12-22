@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <initializer_list>
 #include <utility>
 
 #include "absl/strings/str_format.h"
@@ -202,6 +203,147 @@ absl::StatusOr<DrawnTiles> ScanDrawnTiles(
   return result;
 }
 
+// OOSS v1 keeps the public entry points fixed but not the shared resolver.
+// The cabin pit return adjusts Link's X after the call and moved the scan.
+// Follow only the wrapper selected by this hook. Stale table references in
+// other code must not make an unknown route traversable.
+bool OossReadsTable(const std::vector<uint8_t>& bytes, uint32_t wrapper,
+                    uint32_t table) {
+  uint32_t entry = 0;
+  if (!internal::TryResolveRoomLayoutLoRomSpan(bytes, wrapper, 14, &entry))
+    return false;
+  auto match = [&](size_t pc, std::initializer_list<uint8_t> code) {
+    return pc <= bytes.size() && code.size() <= bytes.size() - pc &&
+           std::equal(code.begin(), code.end(), bytes.begin() + pc);
+  };
+  if (!match(entry, {0x08, 0xc2, 0x30, 0xda, 0x5a}))
+    return false;  // PHP REP PHX PHY
+  uint32_t call = entry + 5;
+  if (wrapper == 0x6c9e0c) {
+    // Spiral: (X & 3) + 1.
+    if (!match(call, {0x8a, 0x29, 3, 0, 0x1a}))
+      return false;
+    call += 5;
+  } else {
+    // The newer hole loader saves the source room before selecting slot 0.
+    if (wrapper == 0x6c9e41 && match(call, {0xa5, 0xa0, 0x48}))
+      call += 3;
+    const uint8_t slot = wrapper == 0x6c9e1f ? 4 : wrapper == 0x6c9e30 ? 3 : 0;
+    if (!match(call, {0xa9, slot, 0}))
+      return false;
+    call += 3;
+  }
+  if (bytes[call] != 0x20)
+    return false;  // JSR in the wrapper bank
+  const uint32_t target =
+      (wrapper & 0xff0000) | internal::ReadRoomLayoutLe16(bytes, call + 1);
+  uint32_t pc = 0;
+  if (!internal::TryResolveRoomLayoutLoRomSpan(bytes, target, 32, &pc))
+    return false;
+  // TAY, LDX #0, then the source room, slot and target loads in the scan.
+  return match(pc, {0xa8, 0xa2, 0, 0}) &&
+         internal::ReadRoomLayoutLe32(bytes, pc + 4) == ((table << 8) | 0xbf) &&
+         match(pc + 8, {0xc9, 0xff, 0xff, 0xf0}) &&
+         match(pc + 13, {0xc5, 0xa0, 0xd0}) &&
+         match(pc + 17, {0xe2, 0x20, 0x98}) &&
+         internal::ReadRoomLayoutLe32(bytes, pc + 20) ==
+             (((table + 2) << 8) | 0xdf) &&
+         match(pc + 24, {0xc2, 0x20, 0xd0}) &&
+         internal::ReadRoomLayoutLe32(bytes, pc + 28) ==
+             (((table + 3) << 8) | 0xbf);
+}
+
+// Both compiled transition handlers use the actual Bank $22 header word
+// before entering an expanded room. The split starts at $140.
+std::optional<bool> RoomIsStaged(std::span<const uint8_t> data, int room) {
+  if (room < 0 || room >= kMaxDungeonRoomCount)
+    return std::nullopt;
+  if (room < kLegacyDungeonRoomCount)
+    return true;
+  const uint32_t slot =
+      room >= kOosrV2RoomBase
+          ? kOosrV2HeaderPointersSnes + (room - kOosrV2RoomBase) * 2
+          : 0x228000 + room * 2;
+  uint32_t pc = 0;
+  if (!internal::TryResolveRoomLayoutLoRomSpan(data, slot, 2, &pc))
+    return std::nullopt;
+  return internal::ReadRoomLayoutLe16(data, pc) >= 0x8000;
+}
+
+// The four scroll sites pass E/W/S/N as 0/1/2/3. Follow this wall's
+// installed JSL, since the table moves when the room loader changes.
+std::optional<DungeonTransitionResolution> ReadCardinalDoor(
+    const Rom& rom, int room, const RoomLinkFacts::Door& door) {
+  constexpr std::array<size_t, 4> hooks = {0x1367E, 0x1371F, 0x137C8, 0x13869};
+  if (!door.outer || door.role != RoomDoorRole::kNeighbor ||
+      door.direction < 0 || door.direction > 3)
+    return std::nullopt;
+  const int side = 3 - door.direction;
+  const size_t hook = hooks[side];
+  const auto& data = rom.vector();
+  if (data.size() < hook + 6 || data[hook] != 0xa9 || data[hook + 1] != side ||
+      data[hook + 2] != 0x22)
+    return std::nullopt;
+
+  DungeonTransitionResolution result;
+  result.vanilla_destination =
+      DungeonNeighborRoom(room, door.direction, ResolveRoomCount(&rom));
+  const uint32_t handler = internal::ReadRoomLayoutLe32(data, hook + 2) >> 8;
+  uint32_t pc = 0;
+  if (!internal::TryResolveRoomLayoutLoRomSpan(data, handler, 96, &pc))
+    return result;
+  // PHK / PLB selects the routine's own bank. Check all three indexed
+  // loads (room, direction with quadrant, destination) and the row stride.
+  if (internal::ReadRoomLayoutLe32(data, pc) != 0xab4b8b08)
+    return result;
+  uint32_t table = 0;
+  for (size_t i = pc + 4; i + 45 <= pc + 96; ++i) {
+    if (data[i] != 0xbd ||
+        internal::ReadRoomLayoutLe32(data, i + 3) != 0xf0ffffc9)
+      continue;
+    const uint32_t base = internal::ReadRoomLayoutLe16(data, i + 1);
+    if (data[i + 12] == 0xbd &&
+        internal::ReadRoomLayoutLe16(data, i + 13) == base + 2 &&
+        internal::ReadRoomLayoutLe32(data, i + 29) == 0xaa000769 &&
+        data[i + 42] == 0xbd &&
+        internal::ReadRoomLayoutLe16(data, i + 43) == base + 3) {
+      table = (handler & 0xff0000) | base;
+      break;
+    }
+  }
+  if (!table)
+    return result;
+
+  const int key = side | (door.along >= 32 ? 4 : 0);
+  int destination = -1;
+  for (size_t i = 0; i <= 128; ++i) {
+    uint32_t row = 0;
+    if (!internal::TryResolveRoomLayoutLoRomSpan(data, table, i * 7 + 2, &row))
+      return result;
+    row += i * 7;
+    const int from = internal::ReadRoomLayoutLe16(data, row);
+    if (from == 0xffff) {
+      if (destination < 0)
+        return std::nullopt;
+      const auto staged = RoomIsStaged(data, destination);
+      if (!staged.has_value())
+        return result;
+      result.override_destination = destination;
+      result.destination = *staged ? destination : result.vanilla_destination;
+      result.method = *staged ? DungeonTransitionMethod::kOosrCardinal
+                              : DungeonTransitionMethod::kOosrCardinalUnstaged;
+      return result;
+    }
+    if (row + 7 > data.size())
+      return result;
+    const int flags = data[row + 2];
+    const bool matches = (flags & 0x80) ? (flags & 3) == side : flags == key;
+    if (from == room && matches && destination < 0)
+      destination = internal::ReadRoomLayoutLe16(data, row + 3);
+  }
+  return result;  // No terminator in the supported range.
+}
+
 }  // namespace
 
 const char* RoomReferenceKindName(RoomReferenceKind kind) {
@@ -304,6 +446,10 @@ const char* DungeonTransitionMethodName(DungeonTransitionMethod method) {
       return "ooss_fallback";
     case DungeonTransitionMethod::kOossUnstagedFallback:
       return "ooss_unstaged_fallback";
+    case DungeonTransitionMethod::kOosrCardinal:
+      return "oosr_cardinal";
+    case DungeonTransitionMethod::kOosrCardinalUnstaged:
+      return "oosr_cardinal_unstaged_fallback";
     case DungeonTransitionMethod::kUnsupported:
       return "unsupported_dispatch";
   }
@@ -393,17 +539,8 @@ DungeonTransitionResolution ResolveDungeonTransition(
                            bytes, table, capacity * 5 + 2, &pc)) {
     return result;
   }
-  // The compiled resolver uses long-indexed loads, not the metadata pointer
-  // itself. A stale descriptor must never supply a traversable edge.
-  if (bytes.size() < header + 0x72 ||
-      internal::ReadRoomLayoutLe32(bytes, header + 0x56) !=
-          ((table << 8) | 0xbf) ||
-      internal::ReadRoomLayoutLe32(bytes, header + 0x66) !=
-          (((table + 2) << 8) | 0xdf) ||
-      internal::ReadRoomLayoutLe32(bytes, header + 0x6e) !=
-          (((table + 3) << 8) | 0xbf)) {
+  if (!OossReadsTable(bytes, hook.target, table))
     return result;
-  }
   int match = -1;
   bool terminated = false;
   for (int i = 0; i <= capacity; ++i) {
@@ -432,24 +569,15 @@ DungeonTransitionResolution ResolveDungeonTransition(
                            : result.vanilla_destination;
   if (match < 0)
     return result;
-  if (match >= kLegacyDungeonRoomCount) {
-    // OOSR_ResolveStairSlot reads the actual Bank-$22 pointer, including the
-    // split v2 range. A pointer below $8000 takes the unmatched path.
-    const uint32_t slot_snes =
-        match >= kOosrV2RoomBase
-            ? kOosrV2HeaderPointersSnes + (match - kOosrV2RoomBase) * 2
-            : 0x228000 + match * 2;
-    uint32_t slot_pc = 0;
-    if (!internal::TryResolveRoomLayoutLoRomSpan(bytes, slot_snes, 2,
-                                                 &slot_pc)) {
-      result.destination = -1;
-      result.method = DungeonTransitionMethod::kUnsupported;
-      return result;
-    }
-    if (internal::ReadRoomLayoutLe16(bytes, slot_pc) < 0x8000) {
-      result.method = DungeonTransitionMethod::kOossUnstagedFallback;
-      return result;
-    }
+  const auto staged = RoomIsStaged(bytes, match);
+  if (!staged.has_value()) {
+    result.destination = -1;
+    result.method = DungeonTransitionMethod::kUnsupported;
+    return result;
+  }
+  if (!*staged) {
+    result.method = DungeonTransitionMethod::kOossUnstagedFallback;
+    return result;
   }
   result.method = DungeonTransitionMethod::kOossOverride;
   result.destination = match;
@@ -586,8 +714,10 @@ RoomLinkFacts CollectLoadedRoomLinkFacts(const Room& room,
     }
   }
 
+  int source_index = 0;
   for (const auto& door : room.GetDoors()) {
     RoomLinkFacts::Door fact;
+    fact.source_index = source_index++;
     fact.direction = static_cast<int>(door.direction);
     const auto [tile_x, tile_y] = door.GetTileCoords();
     fact.tile_x = tile_x;
@@ -606,6 +736,8 @@ RoomLinkFacts CollectLoadedRoomLinkFacts(const Room& room,
                 fact.direction == kDirectionEast)) {
       fact.role = RoomDoorRole::kTeleport;
     }
+    if (facts.transitions)
+      fact.cardinal = ReadCardinalDoor(*room.rom(), room.id(), fact);
     facts.doors.push_back(fact);
   }
   return facts;
@@ -766,7 +898,9 @@ std::vector<RoomLink> CollectRoomLinks(int room_id,
       continue;
     }
     const int neighbor =
-        DungeonNeighborRoom(room_id, door.direction, room_count);
+        door.cardinal
+            ? door.cardinal->destination
+            : DungeonNeighborRoom(room_id, door.direction, room_count);
     if (neighbor < 0) {
       continue;
     }
@@ -777,6 +911,7 @@ std::vector<RoomLink> CollectRoomLinks(int room_id,
             (back.role == RoomDoorRole::kNeighbor ||
              back.role == RoomDoorRole::kTeleport) &&
             back.direction == OppositeDirection(door.direction) &&
+            (!back.cardinal || back.cardinal->destination == room_id) &&
             std::abs(back.along - door.along) <= 3) {
           mutual = true;
           break;
@@ -788,6 +923,7 @@ std::vector<RoomLink> CollectRoomLinks(int room_id,
     link.door = static_cast<int>(index);
     link.strong = mutual;
     link.owner_ok = mutual;
+    link.transition = door.cardinal;
     link.detail =
         mutual
             ? absl::StrFormat("door from %s (%s wall)", RoomHex(room_id),

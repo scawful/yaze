@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -14,6 +15,7 @@
 #include <gtest/gtest.h>
 #include "nlohmann/json.hpp"
 
+#include "app/gfx/util/compression.h"
 #include "core/source_artifact_publisher.h"
 #include "hacks/oracle/room_preview_rules.h"
 #include "rom/rom.h"
@@ -64,6 +66,68 @@ std::string MakeUniformTextGrid(char ch) {
     out.push_back('\n');
   }
   return out;
+}
+
+// The two routines the $AC preview reproduces, with an unrelated branch before
+// each and a routine after them.
+constexpr std::string_view kSelectorSource = R"(
+WallSel_Sub1:
+  JSR.w WallSel_Common
+  RTL
+
+WallSel_Common:
+{
+  LDA.b $A0
+  CMP.w #!WallSel_RoomCount : BCC .in_range
+  JMP .fallback_pop
+.in_range
+  ; Eon Abyss volcanic room
+  CMP.w #$00AC : BNE .not_abyss_ac
+  LDA.l $7EF3CA : AND.w #$00FF : CMP.w #$0040 : BNE .not_abyss_ac
+  LDA.w #$0004
+  BRA .have_profile
+.not_abyss_ac
+  LDA.b $A0
+  CMP.w #$0000 : BEQ .check_abyss_sanctuary
+  CMP.w #$0010 : BNE .not_abyss_sanctuary
+.check_abyss_sanctuary
+  LDA.l $7EF3CA : AND.w #$00FF : CMP.w #$0040 : BEQ .fallback_pop
+.not_abyss_sanctuary
+  RTS
+}
+
+WallSel_HeaderGfx:
+{
+  REP #$20
+  LDA.b $A0
+  CMP.w #$00AC : BNE .check_profile
+  SEP #$20
+  LDA.b #$00 : STA.l $7FF397
+  LDA.l $7EF37A : AND.b #$04 : BNE .check_profile16
+  LDA.l $7EF159 : BIT.b #$02 : BEQ .check_ac_world
+  LDA.b #$40 : STA.l $7EF3CA
+.check_ac_world
+  LDA.l $7EF3CA : CMP.b #$40 : BNE .check_profile16
+  LDA.b #$0D : STA.l $7E0AA1 : STA.l $7E0AA2
+  LDA.b #$18 : STA.l $7E0AB6
+  BRA .done
+.check_profile16
+  REP #$20
+.done
+  RTL
+}
+
+WallSel_Other:
+  RTL
+)";
+
+std::string Replaced(std::string text, std::string_view from,
+                     std::string_view to) {
+  const size_t at = text.find(from);
+  EXPECT_NE(at, std::string::npos) << from;
+  if (at != std::string::npos)
+    text.replace(at, from.size(), to);
+  return text;
 }
 
 TEST(ProjectWallKitResolverTest, ReturnsNulloptWhenManifestAbsent) {
@@ -134,6 +198,168 @@ WallSel_NotOracle:
       ProjectWallKitResolver::LoadFromCodeFolder(folder.path(), true);
   ASSERT_TRUE(abyss.ok() && abyss->has_value());
   EXPECT_EQ((*abyss)->ProfileNameForRoom(0xAC), "ordinary");
+}
+
+// Editing another part of the selector must not switch the $AC preview off;
+// editing the branch it reproduces must.
+TEST(ProjectWallKitResolverTest, AbyssSelectorFollowsItsBranchesNotTheFile) {
+  TempCodeFolder folder;
+  folder.WriteFile("Dungeons/Data/wall_profiles/wall_profiles.json", R"({
+    "profiles": [
+      {"id": 1, "name": "ordinary", "words": "normal.json", "kit": "light"},
+      {"id": 4, "name": "alternate", "words": "other.json"}
+    ],
+    "groups": [{"profile": "ordinary", "rooms": ["0AC", "010"]}]
+  })");
+  const std::string source(kSelectorSource);
+  auto accepts = [&](const std::string& text) {
+    folder.WriteFile("Dungeons/wall_profile_selector.asm", text);
+    const bool matched =
+        room_preview_rules::MatchesProjectWallSelector(folder.path());
+    const auto header = room_preview_rules::AbyssHeader(
+        0xAC, std::vector<uint8_t>{}, std::nullopt, folder.path());
+    EXPECT_EQ(header.has_value(), matched);
+    const auto abyss =
+        ProjectWallKitResolver::LoadFromCodeFolder(folder.path(), true);
+    EXPECT_TRUE(abyss.ok() && abyss->has_value());
+    if (abyss.ok() && abyss->has_value()) {
+      EXPECT_EQ((*abyss)->ProfileNameForRoom(0xAC),
+                matched ? "alternate" : "ordinary");
+      EXPECT_EQ((*abyss)->HasRoom(0x10), !matched);
+    }
+    return matched;
+  };
+
+  EXPECT_TRUE(accepts(source));
+  EXPECT_TRUE(accepts(source + "\n; a later note\nWallSel_New:\n  RTL\n"));
+  EXPECT_TRUE(accepts(Replaced(source, "WallSel_Other:\n  RTL",
+                               "WallSel_Other:\n  LDA.b $1B\n  RTL")));
+  EXPECT_TRUE(accepts(Replaced(source, "  LDA.w #$0004\n",
+                               "\n    LDA.w  #$0004   ; volcanic\n")));
+  std::string crlf;
+  for (const char c : source)
+    crlf += c == '\n' ? std::string("\r\n") : std::string(1, c);
+  EXPECT_TRUE(accepts(crlf));
+
+  // Controls: the same branches, changed, disabled or in another routine.
+  EXPECT_FALSE(accepts(Replaced(source, "LDA.w #$0004", "LDA.w #$0005")));
+  EXPECT_FALSE(accepts(Replaced(source, "LDA.w #$0004", "; LDA.w #$0004")));
+  EXPECT_FALSE(accepts(Replaced(source, "  BRA .have_profile\n",
+                                "  INC A\n  BRA .have_profile\n")));
+  EXPECT_FALSE(accepts(Replaced(source, "CMP.w #$0010", "CMP.w #$0011")));
+  EXPECT_FALSE(accepts(Replaced(source, "LDA.b #$18", "LDA.b #$19")));
+  EXPECT_FALSE(
+      accepts(Replaced(source, "WallSel_Common:\n{", "WallSel_Unused:\n{")));
+  EXPECT_FALSE(
+      accepts(Replaced(source, "WallSel_HeaderGfx:\n{", "WallSel_Unused:\n{")));
+}
+
+// The same rule for a compiled cartridge: the routine may move and grow, but
+// the instructions of the branch have to be the ones the preview reproduces.
+TEST(ProjectWallKitResolverTest, CompiledAbyssSelectorIsFoundThroughItsHooks) {
+  DungeonWallKitMetadata meta;
+  meta.room_count = 0x150;
+  meta.profile_count = 8;
+  // clang-format off
+  const std::vector<uint8_t> dispatch = {
+      0xA5, 0xA0, 0xC9, 0x50, 0x01, 0x90, 0x03, 0x4C, 0x34, 0xF2,
+      0xC9, 0xAC, 0x00, 0xD0, 0x11, 0xAF, 0xCA, 0xF3, 0x7E, 0x29, 0xFF, 0x00,
+      0xC9, 0x40, 0x00, 0xD0, 0x05, 0xA9, 0x04, 0x00, 0x80, 0x6D,
+      0xA5, 0xA0, 0xC9, 0x00, 0x00, 0xF0, 0x05, 0xC9, 0x10, 0x00, 0xD0, 0x0E,
+      0xAF, 0xCA, 0xF3, 0x7E, 0x29, 0xFF, 0x00, 0xC9, 0x40, 0x00, 0xF0, 0x71,
+      0xA5, 0xA0, 0xAF, 0xCA, 0xF3, 0x7E, 0x29, 0xFF, 0x00,
+      0xC9, 0x40, 0x00, 0xD0, 0x22, 0xA2, 0x00, 0x00,
+      0xBF, 0x00, 0xA0, 0x04, 0xC9, 0xFF, 0xFF, 0xF0, 0x11,
+      0xC5, 0xA0, 0xF0, 0x05, 0xE8, 0xE8, 0xE8, 0x80, 0xEF,
+      0xBF, 0x02, 0xA0, 0x04, 0x29, 0xFF, 0x00};
+  const std::vector<uint8_t> header = {
+      0xC9, 0xAC, 0x00, 0xD0, 0x3C, 0xE2, 0x20, 0xA9, 0x00, 0x8F, 0x97, 0xF3,
+      0x7F, 0xAF, 0x7A, 0xF3, 0x7E, 0x29, 0x04, 0xD0, 0x28, 0xAF, 0x59, 0xF1,
+      0x7E, 0x89, 0x02, 0xF0, 0x06, 0xA9, 0x40, 0x8F, 0xCA, 0xF3, 0x7E, 0xAF,
+      0xCA, 0xF3, 0x7E, 0xC9, 0x40, 0xD0, 0x12, 0xA9, 0x0D, 0x8F, 0xA1, 0x0A,
+      0x7E, 0x8F, 0xA2, 0x0A, 0x7E, 0xA9, 0x18, 0x8F, 0xB6, 0x0A, 0x7E, 0x80,
+      0x20};
+  // clang-format on
+  // Bank $04 maps $8000 to PC $20000.
+  auto build = [&](size_t code, size_t header_code) {
+    std::vector<uint8_t> rom(0x28000, 0xEA);
+    auto put = [&](size_t pc, const std::vector<uint8_t>& bytes) {
+      std::copy(bytes.begin(), bytes.end(), rom.begin() + pc);
+    };
+    put(0x8979, {0x22, 0x00, 0x90, 0x04});
+    put(0x89AE, {0x22, 0x20, 0x90, 0x04});
+    put(0xB641, {0x22, 0x00, 0x94, 0x04});
+    put(code, dispatch);
+    put(header_code, header);
+    put(0x22000, {0x14, 0x01, 0x04, 0x32, 0x01, 0x03, 0xFF, 0xFF});
+    return rom;
+  };
+  auto profile = [&](const std::vector<uint8_t>& rom, int room) {
+    return room_preview_rules::CompiledAbyssProfile(rom, meta, room);
+  };
+
+  for (const size_t shift : {0x40, 0x5B}) {
+    const auto rom = build(0x21000 + shift, 0x21400 + shift - 0x30);
+    EXPECT_EQ(profile(rom, 0xAC), std::optional<uint8_t>(4));
+    EXPECT_EQ(profile(rom, 0x114), std::optional<uint8_t>(4));
+    EXPECT_EQ(profile(rom, 0x132), std::optional<uint8_t>(3));
+    EXPECT_EQ(profile(rom, 0x10), std::optional<uint8_t>(0));
+    EXPECT_EQ(profile(rom, 0x05), std::nullopt);
+    EXPECT_TRUE(room_preview_rules::MatchesAbyssHeader(rom));
+    EXPECT_TRUE(
+        room_preview_rules::AbyssHeader(0xAC, rom, meta, "").has_value());
+  }
+
+  // Controls: one changed instruction, a missing hook, a bad table.
+  const auto good = build(0x21040, 0x21410);
+  auto changed = [&](size_t pc, uint8_t value) {
+    auto rom = good;
+    rom[pc] = value;
+    return rom;
+  };
+  EXPECT_EQ(profile(changed(0x21040 + 28, 5), 0xAC), std::nullopt);
+  EXPECT_EQ(profile(changed(0x21040 + 92, 3), 0xAC), std::nullopt);
+  EXPECT_EQ(profile(changed(0x8979, 0x20), 0xAC), std::nullopt);
+  EXPECT_EQ(profile(changed(0x89AE, 0x20), 0xAC), std::nullopt);
+  EXPECT_EQ(profile(changed(0x22002, 9), 0x132), std::nullopt);
+  EXPECT_FALSE(
+      room_preview_rules::MatchesAbyssHeader(changed(0x21410 + 44, 0x0E)));
+  auto other_count = meta;
+  other_count.room_count = 0x140;
+  EXPECT_EQ(room_preview_rules::CompiledAbyssProfile(good, other_count, 0xAC),
+            std::nullopt);
+  EXPECT_EQ(profile({}, 0xAC), std::nullopt);
+}
+
+// The project's shared BG sheets replace a sheet's own data. They are not a
+// request by the profile, so a room style may still draw over them.
+TEST(ProjectWallKitResolverTest, MarksSharedBaseSheetsApartFromProfileSheets) {
+  TempCodeFolder folder;
+  folder.WriteFile("Dungeons/Data/wall_profiles/wall_profiles.json", R"({
+    "profiles": [{"id": 4, "name": "plain", "words": "words.json"}],
+    "groups": [{"profile": "plain", "rooms": ["005"]}]
+  })");
+  folder.WriteFile("Dungeons/Data/wall_profiles/words.json",
+                   R"({"profile": "plain", "classes": {"001": [
+    "$1450", "$1451", "$1452", "$1453", "$1454", "$1455", "$1456", "$1457"]}})");
+  folder.WriteFile("Data/graphics/dungeon_bg_sheets.json",
+                   R"({"sheets": [{"global_sheet": "0x0E"}]})");
+  const std::vector<uint8_t> raw(0x600, 0x33);
+  int packed_size = 0;
+  const auto packed = gfx::HyruleMagicCompress(
+      raw.data(), static_cast<int>(raw.size()), &packed_size, 0);
+  ASSERT_GT(packed_size, 0);
+  folder.WriteFile("Core/Generated/dungeon_bg_sheets/sheets/bg0E.bin",
+                   std::string(packed.begin(), packed.begin() + packed_size));
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  const auto resolver =
+      ProjectWallKitResolver::LoadFromCodeFolder(folder.path(), true);
+  ASSERT_TRUE(resolver.ok() && resolver->has_value()) << resolver.status();
+  const auto profile = (*resolver)->ResolveForRoom(0x05, rom);
+  ASSERT_TRUE(profile.ok() && profile->has_value()) << profile.status();
+  EXPECT_TRUE((*profile)->sheet_overrides.contains(0x0E));
+  EXPECT_TRUE((*profile)->shared_base_sheets.contains(0x0E));
 }
 
 TEST(ProjectWallKitResolverTest,
@@ -213,29 +439,14 @@ TEST(ProjectWallKitResolverTest,
       folder.path()));
 }
 
-// Exercises file-backed kWallSelectorCurrent and spillway $037 resolution
-// against an actual Oracle source tree when YAZE_ORACLE_ROOT is set:
+// Exercise an actual Oracle source tree when YAZE_ORACLE_ROOT is set:
 //   YAZE_ORACLE_ROOT=~/src/hobby/oracle-of-secrets
-TEST(ProjectWallKitResolverTest,
-     OracleSourceTreeMatchesCurrentWallSelectorAndSpillway) {
+TEST(ProjectWallKitResolverTest, OracleSourceTreeMatchesAbyssVolcanicRoom) {
   const char* oracle_env = std::getenv("YAZE_ORACLE_ROOT");
   if (!oracle_env || *oracle_env == '\0') {
     GTEST_SKIP() << "Set YAZE_ORACLE_ROOT to run against an Oracle source tree";
   }
   const std::filesystem::path oracle_root(oracle_env);
-  const auto selector_path =
-      oracle_root / "Dungeons" / "wall_profile_selector.asm";
-  const auto kit_path =
-      oracle_root / "Dungeons" / "Data" / "kits" / "zora_dark_v10.kit.json";
-  const auto wrapper_path =
-      oracle_root / "Dungeons" / "abyss_gbc_interiors.asm";
-  const auto selector_hash =
-      core::ComputeSourceArtifactFileSha256(selector_path);
-  ASSERT_TRUE(selector_hash.ok()) << selector_hash.status();
-  ASSERT_TRUE(room_preview_rules::MatchesWallSelectorHash(*selector_hash))
-      << "Unrecognized wall_profile_selector.asm in YAZE_ORACLE_ROOT: "
-      << *selector_hash;
-
   EXPECT_TRUE(room_preview_rules::MatchesProjectWallSelector(oracle_root));
   const auto header = room_preview_rules::AbyssHeader(
       0xAC, std::vector<uint8_t>{}, std::nullopt, oracle_root);
@@ -249,6 +460,29 @@ TEST(ProjectWallKitResolverTest,
   ASSERT_TRUE(abyss.ok() && abyss->has_value()) << abyss.status();
   EXPECT_EQ((*abyss)->ProfileNameForRoom(0xAC), "abyss_gbc_ee_p5");
 
+  // Control: the real selector with another profile in the $AC branch.
+  std::ifstream in(oracle_root / "Dungeons" / "wall_profile_selector.asm",
+                   std::ios::binary);
+  const std::string source((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+  TempCodeFolder mutated;
+  mutated.WriteFile("Dungeons/wall_profile_selector.asm",
+                    Replaced(source, "LDA.w #$0004", "LDA.w #$0005"));
+  EXPECT_FALSE(room_preview_rules::MatchesProjectWallSelector(mutated.path()));
+}
+
+TEST(ProjectWallKitResolverTest, OracleSourceTreeMatchesSpillway) {
+  const char* oracle_env = std::getenv("YAZE_ORACLE_ROOT");
+  if (!oracle_env || *oracle_env == '\0') {
+    GTEST_SKIP() << "Set YAZE_ORACLE_ROOT to run against an Oracle source tree";
+  }
+  const std::filesystem::path oracle_root(oracle_env);
+  const auto selector_path =
+      oracle_root / "Dungeons" / "wall_profile_selector.asm";
+  const auto kit_path =
+      oracle_root / "Dungeons" / "Data" / "kits" / "zora_dark_v10.kit.json";
+  const auto wrapper_path =
+      oracle_root / "Dungeons" / "abyss_gbc_interiors.asm";
   EXPECT_TRUE(room_preview_rules::MatchesProjectSelector(
       "d4_zora_dark", "zora_dark_v10", kit_path, oracle_root));
   const auto light_world =
@@ -263,7 +497,7 @@ TEST(ProjectWallKitResolverTest,
   EXPECT_EQ((*spillway)->primary_world_override->room_id, 0x37);
   EXPECT_TRUE((*spillway)->primary_world_override->sheets.contains(0x22));
 
-  // Control: real kit + real wrapper with a 1-line-mutated selector is refused.
+  // Allow comments, refuse a stale binding or a changed palette operation.
   TempCodeFolder mutated;
   std::error_code ec;
   const auto copied_kit =
@@ -282,12 +516,67 @@ TEST(ProjectWallKitResolverTest,
     out << in.rdbuf() << "\n; unknown pin control\n";
     ASSERT_TRUE(out.good());
   }
-  EXPECT_FALSE(room_preview_rules::MatchesProjectWallSelector(mutated.path()));
-  EXPECT_FALSE(room_preview_rules::AbyssHeader(0xAC, std::vector<uint8_t>{},
-                                               std::nullopt, mutated.path())
-                   .has_value());
+  EXPECT_TRUE(room_preview_rules::MatchesProjectSelector(
+      "d4_zora_dark", "zora_dark_v10", copied_kit, mutated.path()));
+
+  std::ifstream input(kit_path);
+  auto spec = nlohmann::json::parse(input);
+  ASSERT_TRUE(spec["room_sheets"].is_array() && !spec["room_sheets"].empty());
+  spec["room_sheets"][0]["source"] = "wrong.txt";
+  std::ofstream(copied_kit) << spec.dump();
   EXPECT_FALSE(room_preview_rules::MatchesProjectSelector(
       "d4_zora_dark", "zora_dark_v10", copied_kit, mutated.path()));
+  ASSERT_TRUE(std::filesystem::copy_file(
+      kit_path, copied_kit, std::filesystem::copy_options::overwrite_existing,
+      ec));
+  std::ifstream selector(selector_path);
+  std::string code((std::istreambuf_iterator<char>(selector)), {});
+  auto pos = code.find("LDA.w #$1CEE");
+  ASSERT_NE(pos, std::string::npos);
+  code.replace(pos, 12, "LDA.w #$1CEF");
+  mutated.WriteFile("Dungeons/wall_profile_selector.asm", code);
+  EXPECT_FALSE(room_preview_rules::MatchesProjectSelector(
+      "d4_zora_dark", "zora_dark_v10", copied_kit, mutated.path()));
+}
+
+TEST(ProjectWallKitResolverTest, SpillwayFollowsTheActiveCompiledHooks) {
+  const char* fixture = std::getenv("YAZE_TEST_SPILLWAY_ROM");
+  if (!fixture || !*fixture)
+    GTEST_SKIP() << "Set YAZE_TEST_SPILLWAY_ROM to a compiled Oracle cartridge";
+  std::ifstream input(fixture, std::ios::binary);
+  ASSERT_TRUE(input.good());
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), {});
+  const auto stream = room_preview_rules::CompiledSpillwaySheet(bytes);
+  ASSERT_TRUE(stream.has_value());
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  const auto meta = LoadWallKitMetadata(rom);
+  ASSERT_TRUE(meta.ok() && meta->has_value()) << meta.status();
+  const auto room = (**meta).ResolveRoom(rom, 0x37);
+  ASSERT_TRUE(room.ok() && room->has_value()) << room.status();
+  ASSERT_TRUE((*room)->primary_world_override.has_value());
+  EXPECT_TRUE((*room)->primary_world_override->sheets.contains(0x22));
+  // A stale, unreferenced copy must never substitute for any damaged hook.
+  for (const auto pc : {0x8979, 0xDEE74, 0x678F}) {
+    bytes[pc] ^= 1;
+    EXPECT_FALSE(room_preview_rules::MatchesCompiledSelector(bytes));
+    bytes[pc] ^= 1;
+  }
+  size_t sub, carpet;
+  const auto target = room_preview_rules::detail::ReadLe24(bytes, 0x897a);
+  ASSERT_TRUE(
+      room_preview_rules::detail::TryLoRomSpan(bytes, target, 11, &sub));
+  ASSERT_TRUE(room_preview_rules::detail::TryLoRomSpan(
+      bytes,
+      (target & 0xff0000) |
+          room_preview_rules::detail::ReadLe16(bytes, sub + 9),
+      58, &carpet));
+  bytes[carpet + 33] ^= 1;
+  EXPECT_FALSE(room_preview_rules::MatchesCompiledSelector(bytes));
+  bytes[carpet + 33] ^= 1;
+  ASSERT_TRUE(room_preview_rules::MatchesCompiledSelector(bytes));
+  bytes.resize(0xDEE78);
+  EXPECT_FALSE(room_preview_rules::MatchesCompiledSelector(bytes));
 }
 
 TEST(ProjectWallKitResolverTest, BlankColumnCapsPrecedeKitCharacterMapping) {

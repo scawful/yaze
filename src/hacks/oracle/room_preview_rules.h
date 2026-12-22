@@ -4,12 +4,18 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "absl/strings/ascii.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_split.h"
+#include "absl/strings/string_view.h"
 #include "core/source_artifact_publisher.h"
 #include "hacks/oracle/abyss_gbc_style.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
@@ -29,92 +35,6 @@ inline bool MatchesWallSelectorHash(std::string_view sha256) {
   return sha256 == kWallSelector || sha256 == kWallSelectorPowerStair ||
          sha256 == kWallSelectorCurrent;
 }
-
-// WKPM describes the ordinary room table, but not WallSel_Common's
-// world-specific branches. Only interpret the extra table when both hooks,
-// the dispatcher and its WKPM table addresses match the verified revision.
-// Read the bindings from the image, not a second list of shared rooms.
-inline std::optional<uint8_t> CompiledAbyssProfile(
-    const std::vector<uint8_t>& bytes, const DungeonWallKitMetadata& meta,
-    int room) {
-  constexpr size_t kSub1 = 0x226EDD;
-  constexpr size_t kDispatchEnd = 0x226FB6;
-  constexpr size_t kTable = 0x226288;
-  constexpr size_t kEnd = 0x22629F;
-  if (bytes.size() < kDispatchEnd || room < 0 || room >= meta.room_count ||
-      meta.room_profile.pc != 0x226138 || meta.room_count != 0x150 ||
-      meta.profile_base.pc != kEnd || meta.sub1_class.pc != 0x226000 ||
-      meta.sub2_class.pc != 0x2260F8 || meta.slot_src.pc != 0x344000 ||
-      meta.slot_len.pc != 0x3457B8 || meta.data.pc != 0x31B000 ||
-      meta.profile_count != 46) {
-    return std::nullopt;
-  }
-  const auto* data = reinterpret_cast<const char*>(bytes.data());
-  std::string dispatch(data + 0x8979, 4);
-  dispatch.append(data + 0x89AE, 4);
-  dispatch.append(data + kSub1, kDispatchEnd - kSub1);
-  if (core::ComputeSourceArtifactSha256(dispatch) !=
-      "ca6553a8d37dca10e193a875d175a957a0654fb63ccec6bd47cd98eeb69e98af")
-    return std::nullopt;
-
-  // The verified code branches before the scan for the finale and $AC.
-  if (room == 0 || room == 0x10)
-    return 0;
-  if (room == 0xAC)
-    return 4;
-  std::optional<uint8_t> selected;
-  for (size_t pos = kTable; pos + 1 < kEnd; pos += 3) {
-    const int id = bytes[pos] | (bytes[pos + 1] << 8);
-    if (id == 0xFFFF)
-      return selected;
-    if (pos + 2 >= kEnd || id >= meta.room_count || bytes[pos + 2] == 0 ||
-        bytes[pos + 2] > meta.profile_count)
-      return std::nullopt;
-    if (id == room && !selected)
-      selected = bytes[pos + 2];
-  }
-  return std::nullopt;
-}
-
-// Verify HeaderGfx independently. The raw entrance rows alone cannot
-// describe the volcanic reload in the alternate world.
-inline bool MatchesAbyssHeader(const std::vector<uint8_t>& bytes) {
-  if (bytes.size() < 0x2271FA)
-    return false;
-  const auto* data = reinterpret_cast<const char*>(bytes.data());
-  std::string header(data + 0xB641, 4);
-  header.append(data + 0x227139, 0x2271FA - 0x227139);
-  return core::ComputeSourceArtifactSha256(header) ==
-         "97215558dc7c954d4bb12c8ef708620d2b74c4d428eed95f6202d86f81f75976";
-}
-
-inline bool MatchesProjectWallSelector(const std::filesystem::path& code) {
-  const auto selector = core::ComputeSourceArtifactFileSha256(
-      code / "Dungeons" / "wall_profile_selector.asm");
-  return selector.ok() && MatchesWallSelectorHash(*selector);
-}
-
-// The caller selects the alternate world. Require the matching pre-crystal
-// graphics branch independently of any user-selected style or palette.
-inline std::optional<abyss_gbc::StyleView::Header> AbyssHeader(
-    int room, const std::vector<uint8_t>& bytes,
-    const std::optional<DungeonWallKitMetadata>& metadata,
-    const std::filesystem::path& code) {
-  if (room != 0xAC)
-    return std::nullopt;
-  const bool verified =
-      metadata ? CompiledAbyssProfile(bytes, *metadata, room) == 4 &&
-                     MatchesAbyssHeader(bytes)
-               : !code.empty() && MatchesProjectWallSelector(code);
-  if (!verified)
-    return std::nullopt;
-  return abyss_gbc::StyleView::Header{0x0D, 0x0D, 0x18};
-}
-
-struct CompiledRoomSheetEntry {
-  uint8_t remap_from = 0;
-  uint32_t stream_snes = 0;
-};
 
 namespace detail {
 
@@ -146,7 +66,231 @@ inline bool TryLoRomSpan(const std::vector<uint8_t>& bytes, uint32_t snes,
   return true;
 }
 
+// Matches an instruction sequence. -1 stands for an operand that moves when
+// unrelated code is added, such as a branch distance or a table address.
+template <size_t N>
+bool MatchesCode(const std::vector<uint8_t>& bytes, size_t pc,
+                 const int16_t (&code)[N]) {
+  if (pc > bytes.size() || N > bytes.size() - pc)
+    return false;
+  for (size_t i = 0; i < N; ++i) {
+    if (code[i] >= 0 && bytes[pc + i] != code[i])
+      return false;
+  }
+  return true;
+}
+
+// Follows the JSL at `hook_pc` and finds `code` in the routine it calls.
+template <size_t N>
+std::optional<size_t> FindHookedCode(const std::vector<uint8_t>& bytes,
+                                     size_t hook_pc, size_t window,
+                                     const int16_t (&code)[N]) {
+  size_t target = 0;
+  if (bytes.size() < 4 || hook_pc > bytes.size() - 4 ||
+      bytes[hook_pc] != 0x22 ||
+      !TryLoRomSpan(bytes, ReadLe24(bytes, hook_pc + 1), 1, &target)) {
+    return std::nullopt;
+  }
+  for (size_t pc = target; pc < target + window; ++pc) {
+    if (MatchesCode(bytes, pc, code))
+      return pc;
+  }
+  return std::nullopt;
+}
+
 }  // namespace detail
+
+// WKPM describes the ordinary room table, but not WallSel_Common's
+// world-specific branches. Follow both draw hooks and require the exact
+// instructions for those branches. Read the table address and the bindings
+// from the image, so a selector that only moved still resolves.
+inline std::optional<uint8_t> CompiledAbyssProfile(
+    const std::vector<uint8_t>& bytes, const DungeonWallKitMetadata& meta,
+    int room) {
+  // clang-format off
+  static constexpr int16_t kDispatch[] = {
+      0xA5, 0xA0, 0xC9, -1, -1, 0x90, 0x03, 0x4C, -1, -1,  // room < count
+      0xC9, 0xAC, 0x00, 0xD0, 0x11,                        // CMP #$00AC
+      0xAF, 0xCA, 0xF3, 0x7E, 0x29, 0xFF, 0x00,            // LDA $7EF3CA
+      0xC9, 0x40, 0x00, 0xD0, 0x05,                        // CMP #$0040
+      0xA9, 0x04, 0x00, 0x80, -1,                          // LDA #$0004
+      0xA5, 0xA0, 0xC9, 0x00, 0x00, 0xF0, 0x05,            // finale $0000
+      0xC9, 0x10, 0x00, 0xD0, 0x0E,                        // finale $0010
+      0xAF, 0xCA, 0xF3, 0x7E, 0x29, 0xFF, 0x00,
+      0xC9, 0x40, 0x00, 0xF0, -1, 0xA5, 0xA0,
+      0xAF, 0xCA, 0xF3, 0x7E, 0x29, 0xFF, 0x00,            // table scan
+      0xC9, 0x40, 0x00, 0xD0, -1, 0xA2, 0x00, 0x00,
+      0xBF, -1, -1, -1, 0xC9, 0xFF, 0xFF, 0xF0, -1,
+      0xC5, 0xA0, 0xF0, 0x05, 0xE8, 0xE8, 0xE8, 0x80, -1,
+      0xBF, -1, -1, -1, 0x29, 0xFF, 0x00};
+  // clang-format on
+  constexpr size_t kScanTable = 74;  // operand of the first table LDA
+  constexpr size_t kScanValue = 92;  // operand of the profile LDA
+  constexpr size_t kWindow = 0x100;
+  constexpr size_t kMaxEntries = 0x150;
+  if (room < 0 || room >= meta.room_count)
+    return std::nullopt;
+  const auto code = detail::FindHookedCode(bytes, 0x8979, kWindow, kDispatch);
+  if (!code ||
+      detail::FindHookedCode(bytes, 0x89AE, kWindow, kDispatch) != code ||
+      detail::ReadLe16(bytes, *code + 3) != meta.room_count) {
+    return std::nullopt;
+  }
+  const uint32_t table = detail::ReadLe24(bytes, *code + kScanTable);
+  if (detail::ReadLe24(bytes, *code + kScanValue) != table + 2)
+    return std::nullopt;
+
+  // The verified code branches before the scan for the finale and $AC.
+  if (room == 0 || room == 0x10)
+    return 0;
+  if (room == 0xAC)
+    return 4;
+  std::optional<uint8_t> selected;
+  for (size_t entry = 0; entry < kMaxEntries; ++entry) {
+    size_t pos = 0;
+    if (!detail::TryLoRomSpan(bytes, table + static_cast<uint32_t>(entry * 3),
+                              2, &pos))
+      return std::nullopt;
+    const int id = detail::ReadLe16(bytes, pos);
+    if (id == 0xFFFF)
+      return selected;
+    if (pos + 2 >= bytes.size() || id >= meta.room_count ||
+        bytes[pos + 2] == 0 || bytes[pos + 2] > meta.profile_count)
+      return std::nullopt;
+    if (id == room && !selected)
+      selected = bytes[pos + 2];
+  }
+  return std::nullopt;
+}
+
+// Verify HeaderGfx independently. The raw entrance rows alone cannot
+// describe the volcanic reload in the alternate world.
+inline bool MatchesAbyssHeader(const std::vector<uint8_t>& bytes) {
+  // clang-format off
+  static constexpr int16_t kHeader[] = {
+      0xC9, 0xAC, 0x00, 0xD0, -1, 0xE2, 0x20,              // CMP #$00AC
+      0xA9, 0x00, 0x8F, 0x97, 0xF3, 0x7F,
+      0xAF, 0x7A, 0xF3, 0x7E, 0x29, 0x04, 0xD0, -1,        // crystal
+      0xAF, 0x59, 0xF1, 0x7E, 0x89, 0x02, 0xF0, 0x06,      // retry
+      0xA9, 0x40, 0x8F, 0xCA, 0xF3, 0x7E,
+      0xAF, 0xCA, 0xF3, 0x7E, 0xC9, 0x40, 0xD0, -1,        // world
+      0xA9, 0x0D, 0x8F, 0xA1, 0x0A, 0x7E, 0x8F, 0xA2, 0x0A, 0x7E,
+      0xA9, 0x18, 0x8F, 0xB6, 0x0A, 0x7E, 0x80, -1};
+  // clang-format on
+  return detail::FindHookedCode(bytes, 0xB641, 0x60, kHeader).has_value();
+}
+
+namespace detail {
+
+// Instructions of one top-level routine: comments, blank lines and spacing
+// removed, one line each.
+inline std::string AsmRoutine(std::string_view source, std::string_view label) {
+  std::string routine;
+  bool inside = false;
+  for (absl::string_view raw :
+       absl::StrSplit(absl::string_view(source.data(), source.size()), '\n')) {
+    std::string line(raw.substr(0, raw.find(';')));
+    absl::RemoveExtraAsciiWhitespace(&line);
+    if (line.empty())
+      continue;
+    const char first = line.front();
+    if (line.back() == ':' && first != '.' && first != '+' && first != '-') {
+      inside = std::string_view(line).substr(0, line.size() - 1) == label;
+      continue;
+    }
+    if (inside)
+      absl::StrAppend(&routine, line, "\n");
+  }
+  return routine;
+}
+
+}  // namespace detail
+
+// True when the project's selector still sends room $AC and the finale rooms
+// through the branches this preview reproduces. Edits elsewhere in the file
+// do not change those branches, so the file as a whole is not pinned.
+inline bool MatchesProjectWallSelector(const std::filesystem::path& code) {
+  std::ifstream in(code / "Dungeons" / "wall_profile_selector.asm",
+                   std::ios::binary);
+  if (!in.good())
+    return false;
+  const std::string source((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+  constexpr std::string_view kDispatch =
+      "CMP.w #$00AC : BNE .not_abyss_ac\n"
+      "LDA.l $7EF3CA : AND.w #$00FF : CMP.w #$0040 : BNE .not_abyss_ac\n"
+      "LDA.w #$0004\n"
+      "BRA .have_profile\n"
+      ".not_abyss_ac\n"
+      "LDA.b $A0\n"
+      "CMP.w #$0000 : BEQ .check_abyss_sanctuary\n"
+      "CMP.w #$0010 : BNE .not_abyss_sanctuary\n"
+      ".check_abyss_sanctuary\n"
+      "LDA.l $7EF3CA : AND.w #$00FF : CMP.w #$0040 : BEQ .fallback_pop\n";
+  constexpr std::string_view kHeader =
+      "CMP.w #$00AC : BNE .check_profile\n"
+      "SEP #$20\n"
+      "LDA.b #$00 : STA.l $7FF397\n"
+      "LDA.l $7EF37A : AND.b #$04 : BNE .check_profile16\n"
+      "LDA.l $7EF159 : BIT.b #$02 : BEQ .check_ac_world\n"
+      "LDA.b #$40 : STA.l $7EF3CA\n"
+      ".check_ac_world\n"
+      "LDA.l $7EF3CA : CMP.b #$40 : BNE .check_profile16\n"
+      "LDA.b #$0D : STA.l $7E0AA1 : STA.l $7E0AA2\n"
+      "LDA.b #$18 : STA.l $7E0AB6\n"
+      "BRA .done\n";
+  return detail::AsmRoutine(source, "WallSel_Common").find(kDispatch) !=
+             std::string::npos &&
+         detail::AsmRoutine(source, "WallSel_HeaderGfx").find(kHeader) !=
+             std::string::npos;
+}
+
+// The caller selects the alternate world. Require the matching pre-crystal
+// graphics branch independently of any user-selected style or palette.
+inline std::optional<abyss_gbc::StyleView::Header> AbyssHeader(
+    int room, const std::vector<uint8_t>& bytes,
+    const std::optional<DungeonWallKitMetadata>& metadata,
+    const std::filesystem::path& code) {
+  if (room != 0xAC)
+    return std::nullopt;
+  const bool verified =
+      metadata ? CompiledAbyssProfile(bytes, *metadata, room) == 4 &&
+                     MatchesAbyssHeader(bytes)
+               : !code.empty() && MatchesProjectWallSelector(code);
+  if (!verified)
+    return std::nullopt;
+  return abyss_gbc::StyleView::Header{0x0D, 0x0D, 0x18};
+}
+
+struct CompiledRoomSheetEntry {
+  uint8_t remap_from = 0;
+  uint32_t stream_snes = 0;
+};
+
+// In current builds Kalyxo intercepts a subset of sheets before the ordinary
+// remapper. Require both early JMLs and the CPX #$16 pass-through to reach
+// the same table. Never scan for an orphaned table elsewhere in the ROM.
+inline bool FollowKalyxoRemap(const std::vector<uint8_t>& bytes, size_t& pc) {
+  // clang-format off
+  static constexpr int16_t kKalyxo[] = {
+      0xAF,0x1B,0,0x7E,0xD0,4,0x5C,-1,-1,-1,  // outside
+      0xAF,0xCA,0xF3,0x7E,0xC9,0x40,0xD0,4,0x5C,-1,-1,-1,  // Abyss
+      0x5A,0xE0,0x0E,0,0xF0,-1,0xE0,0,0,0xF0,-1,0xE0,2,0,0xF0,-1,
+      0xE0,0x0A,0,0xF0,-1,0xE0,0x61,0,0xF0,-1,0xE0,1,0,0xF0,-1,
+      0xE0,3,0,0xF0,-1,0xE0,0x10,0,0x90,-1,0xE0,0x16,0,0xB0,-1};
+  // clang-format on
+  static constexpr int16_t kPass[] = {0x7a, 0x5c, -1, -1, -1};
+  if (!detail::MatchesCode(bytes, pc, kKalyxo))
+    return false;
+  const size_t pass =
+      pc + sizeof(kKalyxo) / sizeof(kKalyxo[0]) + bytes[pc + 67];
+  const uint32_t target = detail::ReadLe24(bytes, pc + 7);
+  return bytes[pc + 67] < 0x80 && pc / 0x8000 == (pass + 4) / 0x8000 &&
+         detail::MatchesCode(bytes, pass, kPass) &&
+         detail::ReadLe24(bytes, pc + 19) == target &&
+         detail::ReadLe24(bytes, pass + 2) == target &&
+         detail::TryLoRomSpan(bytes, target, 71, &pc);
+}
 
 // Decode the unguarded WallSel_RoomSheetTable scan inside WallSel_RemapBg
 // (reached via $00:E78F -> GfxSheet_GetPtr_BgCA -> JSL WallSel_RemapBg).
@@ -174,6 +318,8 @@ inline std::vector<CompiledRoomSheetEntry> CompiledRoomSheetTableEntries(
     }
   }
   if (remap_pc == 0)
+    return entries;
+  if (bytes[remap_pc + 5] == 4 && !FollowKalyxoRemap(bytes, remap_pc))
     return entries;
   if (bytes[remap_pc] != 0xAF || bytes[remap_pc + 1] != 0x1B ||
       bytes[remap_pc + 2] != 0x00 || bytes[remap_pc + 3] != 0x7E ||
@@ -265,26 +411,18 @@ inline bool MatchesProjectSelectorHashes(std::string_view name,
          wrapper_sha256 == kSpillwayWrapperAlternate;
 }
 
-// The kit declares the room stream but the words and palette are code
-// overrides. Both verified wrappers have identical dispatch. Only Glacia's
-// unrelated room $DC style row and its comment differ.
-inline bool MatchesProjectSelector(std::string_view name, std::string_view kit,
-                                   const std::filesystem::path& kit_path,
-                                   const std::filesystem::path& code_folder) {
-  if (name != "d4_zora_dark" || kit != "zora_dark_v10")
-    return false;
-  const auto dungeons = code_folder / "Dungeons";
-  const auto definition = core::ComputeSourceArtifactFileSha256(kit_path);
-  const auto selector = core::ComputeSourceArtifactFileSha256(
-      dungeons / "wall_profile_selector.asm");
-  const auto wrapper = core::ComputeSourceArtifactFileSha256(
-      dungeons / "abyss_gbc_interiors.asm");
-  return definition.ok() && selector.ok() && wrapper.ok() &&
-         MatchesProjectSelectorHashes(name, kit, *definition, *selector,
-                                      *wrapper);
-}
+// Verify the compiled and source overrides independently. A successful
+// compiled check returns the stream reached by the active remapper.
+bool MatchesProjectSelector(std::string_view name, std::string_view kit,
+                            const std::filesystem::path& kit_path,
+                            const std::filesystem::path& code_folder);
+std::optional<uint32_t> CompiledSpillwaySheet(const std::vector<uint8_t>& rom);
 
 inline bool MatchesCompiledSelector(const std::vector<uint8_t>& rom) {
+  return CompiledSpillwaySheet(rom).has_value();
+}
+
+inline bool MatchesLegacyCompiledSelector(const std::vector<uint8_t>& rom) {
   // Headerless PC spans, in dispatch order. Include both the entry points
   // and their callees so stale, unreferenced assembled data cannot opt in.
   constexpr std::pair<size_t, size_t> spans[] = {

@@ -13,10 +13,10 @@
 #   --target <cmake target>  build this target instead (repeatable); without
 #                            --filter/--full this is a build-only run
 #   --jobs <n>               build/test parallelism (default: sized to free RAM)
-#   --clean                  delete the remote build dir first (fresh configure)
+#   --clean                 reconfigure and clean registered build outputs first
 #   --no-ccache              compile without ccache (cold timings, cache debugging)
 #   --preset <name>          CMake configure preset (default: ci-windows)
-#   --out <dir>              local results dir (default: build/remote-mm/<slug>)
+#   --out <dir>              local results dir (default: build/remote-mm/<slug>/<job>)
 #   --oos-rom <path>         copy a SHA-256-bound private Oracle test fixture
 # Default (no options): build yaze_test_unit and run ctest label "unit".
 #
@@ -56,6 +56,23 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ -n "$ref" ]] || usage 3
+[[ "$remote_root" =~ ^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$ ]] || die "unsafe MM_REMOTE_ROOT"
+[[ "$preset" =~ ^[A-Za-z0-9_-]+$ && "${MM_CONFIG:-RelWithDebInfo}" =~ ^[A-Za-z]+$ ]] || die "invalid preset or config"
+[[ "$ref" != *$'\n'* && "$ref" != *$'\r'* ]] || die "invalid ref"
+for target in ${targets[@]+"${targets[@]}"}; do
+  [[ "$target" =~ ^[A-Za-z0-9_][A-Za-z0-9_.+-]*$ ]] || die "invalid target"
+done
+repo_root="$(git rev-parse --show-toplevel)" || die "run inside a yaze checkout"
+sha="$(git rev-parse --verify --quiet --end-of-options "${ref}^{commit}")" || die "unknown ref: $ref"
+git cat-file -e "$sha:src/cli" 2>/dev/null || die "expected a yaze commit"
+job_id="$(date +%Y%m%d-%H%M%S)-$$-${RANDOM}"
+if git show-ref --verify --quiet "refs/heads/$ref"; then name="$ref"
+elif git show-ref --verify --quiet "refs/remotes/$ref"; then name="${ref#*/}"
+else name="rev-${sha:0:12}"; fi
+slug="$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-48)"
+[[ "$slug" != . && "$slug" != .. ]] || die "invalid slug"
+out_dir="${out_dir:-$repo_root/build/remote-mm/$slug/$job_id}"
+[[ ! -e "$out_dir" && ! -L "$out_dir" ]] || die "choose a new --out directory: $out_dir"
 [[ "$filter" =~ ^[A-Za-z0-9_*?:./-]*$ ]] || die "filter may only use [A-Za-z0-9_*?:./-]"
 gtest_args_re='^[A-Za-z0-9_=,.:/ -]*$'
 [[ "$gtest_args" =~ $gtest_args_re ]] || die "gtest-args may only use [A-Za-z0-9_=,.:/ -]"
@@ -96,13 +113,6 @@ if [[ -z "$host" ]]; then
   [[ -n "$host" ]] || die "no ready build box reachable (${MM_HOSTS:-mm})"
 fi
 
-repo_root="$(git rev-parse --show-toplevel)" || die "run inside a yaze checkout"
-sha="$(git rev-parse --verify --quiet "${ref}^{commit}")" || die "unknown ref: $ref"
-if git show-ref --verify --quiet "refs/heads/$ref"; then name="$ref"
-elif git show-ref --verify --quiet "refs/remotes/$ref"; then name="${ref#*/}"
-else name="rev-${sha:0:12}"; fi
-slug="$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-48)"
-
 mode=unit
 if [[ -n "$filter" || -n "$gtest_args" ]]; then mode=filter
 elif [[ $full -eq 1 ]]; then mode=stable
@@ -112,12 +122,15 @@ case "$mode" in
   stable) targets+=(yaze_test_unit yaze_test_integration) ;;
 esac
 
-job_id="$(date +%Y%m%d-%H%M%S)-$$"
+# Reserve this destination atomically. Never reuse another run's evidence.
+mkdir -p -- "$(dirname "$out_dir")"
+mkdir -m 700 -- "$out_dir" || die "could not reserve $out_dir"
 remote_job="$remote_root/jobs/$job_id"
 remote_job_win="${remote_job//\//\\}"
 tmp="$(mktemp -d)"
 tmp_ref="refs/mm-test/$job_id"
-cleanup() { git update-ref -d "$tmp_ref" 2>/dev/null || true; rm -rf "$tmp"; }
+# shellcheck disable=SC2329
+cleanup() { git update-ref -d "$tmp_ref" "$sha" 2>/dev/null || true; rm -rf -- "$tmp"; }
 trap cleanup EXIT
 
 # Windows OpenSSH + cmd.exe: strip CR/NUL, keep output streaming.
@@ -163,7 +176,7 @@ lock_wait_min=${MM_LOCK_WAIT_MIN:-120}
 oos_rom_sha=$oos_rom_sha256
 who=$(whoami)@$(hostname -s)
 EOF
-files=("$(dirname "$0")/mm-build.ps1" "$tmp/job.txt")
+files=("$(dirname "$0")/mm-build.ps1" "$(dirname "$0")/mm-queue.ps1" "$tmp/job.txt")
 [[ -n "$bundle" ]] && files+=("$tmp/mm.bundle")
 scp -q -o BatchMode=yes -o LogLevel=ERROR "${files[@]}" "$host:$remote_job/" || die "scp to $host failed"
 if [[ -n "$oos_rom" ]]; then
@@ -181,47 +194,19 @@ set -e
 [[ $rc -eq 255 ]] && die "ssh $host dropped (exit 255)"
 
 # 3. Copy results back and summarize.
-out_dir="${out_dir:-$repo_root/build/remote-mm/$slug}"
-rm -rf "$out_dir"; mkdir -p "$out_dir"
-scp -q -r -o BatchMode=yes -o LogLevel=ERROR "$host:$remote_job/out/*" "$out_dir/" 2>/dev/null || true
-if [[ -s "$out_dir/junit.xml" ]]; then
-  set +e
-  python3 - "$out_dir/junit.xml" <<'PY'
-import sys
-import xml.etree.ElementTree as ET
-
-root = ET.parse(sys.argv[1]).getroot()
-total = failed = skipped = 0
-failures = []
-for case in root.iter("testcase"):
-    total += 1
-    name, cls = case.get("name", ""), case.get("classname", "")
-    full = name if not cls or cls == name or name.startswith(cls) else f"{cls}.{name}"
-    if case.find("failure") is not None or case.find("error") is not None or case.get("status") == "fail":
-        failed += 1
-        failures.append(full)
-    elif case.find("skipped") is not None or case.get("status") in ("notrun", "disabled") \
-            or case.get("result") == "skipped":
-        skipped += 1
-print(f"[mac] tests: {total - failed - skipped} passed, {failed} failed, {skipped} skipped (of {total})")
-for f in failures[:40]:
-    print(f"[mac]   FAILED {f}")
-if len(failures) > 40:
-    print(f"[mac]   ... {len(failures) - 40} more")
-passed = total - failed - skipped
-if failed or passed == 0:
-    print("[mac] ERROR: test selection failed or no test passed; see test.log")
-    sys.exit(1)
-if skipped * 4 > total:
-    print(f"[mac] WARNING: {skipped} of {total} tests skipped; see test.log")
-PY
-  py_rc=$?
-  set -e
-  [[ $rc -eq 0 && $py_rc -ne 0 ]] && rc=1
-elif [[ "$mode" != build && $rc -eq 0 ]]; then
-  echo "[mac] ERROR: test run has no junit.xml evidence"
-  rc=1
+if ! scp -q -r -o BatchMode=yes -o LogLevel=ERROR "$host:$remote_job/out/*" "$out_dir/"; then
+  echo "[mac] receipt transfer failed for $remote_job" >&2
+  if [[ $rc -eq 0 ]]; then rc=3; fi
 fi
-echo "[mac] results: $out_dir (summary.txt, build.log, test.log, junit.xml)"
+if [[ "$rc" -lt 2 ]]; then
+  if ! python3 -I "$(dirname "$0")/mm_results.py" "$out_dir" "$sha" "$mode"; then
+    rc=1
+  fi
+fi
+if [[ -f "$out_dir/failure.txt" ]]; then
+  echo "[mac] failure receipt: $out_dir/failure.txt"
+else
+  echo "[mac] results: $out_dir"
+fi
 echo "[mac] $( [[ $rc -eq 0 ]] && echo PASS || echo "FAIL (exit $rc)" ) in $((SECONDS - start))s"
 exit "$rc"

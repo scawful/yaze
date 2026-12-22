@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <vector>
 
 #include "absl/status/statusor.h"
@@ -60,6 +61,10 @@ struct WallKitRoomProfile {
   std::map<uint16_t, std::vector<uint16_t>> class_words;
   std::map<uint16_t, std::vector<uint8_t>> sheet_overrides;
   std::map<uint16_t, SheetWindowRemap> sheet_window_remaps;
+  // Entries of sheet_overrides that are the project's shared BG sheets, not
+  // sheets this profile asked for. In game those only replace the sheet's own
+  // data, so an Abyss GBC style still draws over them.
+  std::set<uint16_t> shared_base_sheets;
   std::vector<uint16_t> expanded_palette_words;
   std::optional<DoorFramePatternSet> door_frames;
 

@@ -425,5 +425,47 @@ TEST_F(PencilReviewTest,
   Write(path, "{}");
   EXPECT_FALSE(Read(source, version, path).ok());
 }
+
+TEST_F(PencilReviewTest, DialogueReviewUsesOnlyReceiptedText) {
+  const std::string dialogue_rev(64, 'd');
+  Json doc = {
+      {"schema", "yaze.ipad.dialogue_review.v1"},
+      {"version", version},
+      {"dialogueRevision", dialogue_rev},
+      {"area", 97},
+      {"drafts", Json::array({{{"id", 0x12},
+                               {"bank", "ROM"},
+                               {"before", "Old line."},
+                               {"after", "New line."}}})},
+  };
+  auto data = doc.dump();
+  auto receipt = ComputeSourceArtifactSha256(data);
+  auto dir = home / "sync" / "dialogue-review" / receipt;
+  Write(dir / "review.json", data);
+  Write(dir / "diff.txt", "-Old line.\n+New line.\n");
+  EXPECT_EQ(List(home), std::vector<fs::path>{dir / "review.json"});
+  auto r = Read(source, version, dir / "review.json");
+  ASSERT_TRUE(r.ok()) << r.status();
+  EXPECT_EQ(r->kind, Kind::kDialogue);
+  EXPECT_TRUE(r->read_only());
+  EXPECT_EQ(r->id, 0x12);
+  EXPECT_EQ(r->dialogue_drafts.size(), 1u);
+  EXPECT_EQ(r->dialogue_drafts[0].after, "New line.");
+  EXPECT_EQ(r->dialogue_drafts[0].before, "Old line.");
+  Write(dir / "diff.txt", "+A stale unverified export.\n");
+  auto stale = Read(source, version, dir / "review.json");
+  ASSERT_TRUE(stale.ok()) << stale.status();
+  EXPECT_EQ(stale->revision, r->revision);
+  EXPECT_EQ(stale->dialogue_drafts.front().after, "New line.");
+  EXPECT_FALSE(Read(source, std::string(64, 'a'), dir / "review.json").ok());
+  Write(dir / "review.json", "{}");
+  EXPECT_FALSE(Read(source, version, dir / "review.json").ok());
+  Write(dir / "review.json", data);
+  fs::remove(dir / "diff.txt");
+  EXPECT_TRUE(Read(source, version, dir / "review.json").ok());
+  doc["drafts"][0]["after"] = "Unapproved change.";
+  Write(dir / "review.json", doc.dump());
+  EXPECT_FALSE(Read(source, version, dir / "review.json").ok());
+}
 }  // namespace
 }  // namespace yaze::editor::pencil
