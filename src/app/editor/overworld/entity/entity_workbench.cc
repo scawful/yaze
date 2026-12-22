@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <filesystem>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -1185,12 +1187,23 @@ std::string ActiveDescriptor() {
   return project ? project->filepath : std::string{};
 }
 
-std::string ChoiceLabel(const EntityChoice& hit) {
+std::string ChoiceLabel(
+    const EntityChoice& hit,
+    const std::map<int, zelda3::SpriteDirectoryEntry>* catalog = nullptr) {
   using Pool = EntityChoice::Pool;
   switch (hit.pool) {
-    case Pool::kSprites:
-      return absl::StrFormat("Sprite $%02X  %s  ·  subtype %d", hit.id,
-                             zelda3::GetSpriteLabel(hit.id), hit.detail);
+    case Pool::kSprites: {
+      const zelda3::SpriteDirectoryEntry* entry = nullptr;
+      if (catalog != nullptr) {
+        const auto it = catalog->find(hit.id);
+        if (it != catalog->end()) {
+          entry = &it->second;
+        }
+      }
+      return absl::StrFormat("Sprite $%02X  %s  ·  %s", hit.id,
+                             zelda3::GetSpriteLabel(hit.id),
+                             FormatSpriteSubtypeLabel(entry, hit.detail));
+    }
     case Pool::kItems:
       return absl::StrFormat("Item $%02X  %s", hit.id,
                              hit.id < zelda3::kSecretItemNames.size()
@@ -1209,6 +1222,38 @@ std::string ChoiceLabel(const EntityChoice& hit) {
   return {};
 }
 }  // namespace
+
+const std::map<int, zelda3::SpriteDirectoryEntry>*
+OverworldEntityWorkbench::EnsureSpriteCatalog() {
+  const auto* project = ContentRegistry::Context::current_project();
+  std::filesystem::path code_root;
+  if (project != nullptr && !project->code_folder.empty()) {
+    code_root = project->GetAbsolutePath(project->code_folder);
+  }
+  const std::string key = code_root.string();
+  if (key != sprite_catalog_code_root_) {
+    sprite_catalog_code_root_ = key;
+    sprite_catalog_.clear();
+    if (!code_root.empty()) {
+      auto loaded = zelda3::LoadProjectSpriteCatalog(
+          code_root / zelda3::kProjectSpriteCatalogPath);
+      if (loaded.ok()) {
+        sprite_catalog_ = std::move(*loaded);
+      }
+    }
+  }
+  return sprite_catalog_.empty() ? nullptr : &sprite_catalog_;
+}
+
+const zelda3::SpriteDirectoryEntry*
+OverworldEntityWorkbench::LookupSpriteCatalogEntry(int sprite_id) {
+  const auto* catalog = EnsureSpriteCatalog();
+  if (!catalog) {
+    return nullptr;
+  }
+  const auto it = catalog->find(sprite_id);
+  return it != catalog->end() ? &it->second : nullptr;
+}
 
 void OverworldEntityWorkbench::BindChoiceContext(
     const OverworldEditor& editor) {
@@ -1527,6 +1572,7 @@ void OverworldEntityWorkbench::DrawSpritePickerPanel(
   }
   RefreshSpritePicker(editor, *mutator, map_id, selected, panel_picker_,
                       panel_table_, panel_picker_slot_);
+  panel_table_.sprite_catalog = EnsureSpriteCatalog();
   panel_table_.picker = panel_picker_.valid ? &panel_picker_ : nullptr;
   if (!panel_table_.picker) {
     ImGui::TextDisabled("Sprite roster unavailable for this map");
@@ -1534,7 +1580,12 @@ void OverworldEntityWorkbench::DrawSpritePickerPanel(
   }
   if (selected) {
     panel_selected_id_ = selected->id();
+    const auto* entry = LookupSpriteCatalogEntry(selected->id());
     ImGui::Text("Replace %s", selected->name().c_str());
+    if (entry != nullptr && !entry->variants.empty()) {
+      ImGui::TextDisabled(
+          "%s", FormatSpriteSubtypeLabel(entry, selected->subtype()).c_str());
+    }
     const auto warning = mutator->FormatSpritePlacementWarning(
         selected->map_id(), editor.game_state(), selected->id(), selected);
     if (!warning.empty()) {
@@ -1622,8 +1673,8 @@ void OverworldEntityWorkbench::DrawPopups() {
       for (size_t i = 0; i < choices_.size(); ++i) {
         const auto& hit = choices_[i];
         ImGui::PushID(static_cast<int>(i));
-        const auto label =
-            absl::StrFormat("%s  ·  #%d", ChoiceLabel(hit), hit.row);
+        const auto label = absl::StrFormat(
+            "%s  ·  #%d", ChoiceLabel(hit, EnsureSpriteCatalog()), hit.row);
         if (ImGui::Selectable(label.c_str(), false,
                               ImGuiSelectableFlags_NoAutoClosePopups))
           context_choice_ = hit;
@@ -1633,7 +1684,8 @@ void OverworldEntityWorkbench::DrawPopups() {
       auto* target = context_choice_->Resolve(world, choice_phase_);
       if (editor->current_entity() != target)
         editor->SetCurrentEntity(target);
-      ImGui::TextUnformatted(ChoiceLabel(*context_choice_).c_str());
+      ImGui::TextUnformatted(
+          ChoiceLabel(*context_choice_, EnsureSpriteCatalog()).c_str());
       ImGui::Separator();
       entity_to_edit = DrawEntityContextMenu();
       editing_entity = editing_entity_;
@@ -1748,6 +1800,9 @@ void OverworldEntityWorkbench::DrawPopups() {
     sprite_popup_state_.picker = SpritePickerModel{};
     popup_picker_slot_ = {};
   }
+  const auto* sprite_catalog = EnsureSpriteCatalog();
+  sprite_popup_state_.sprite_catalog = sprite_catalog;
+  sprite_popup_state_.table.sprite_catalog = sprite_catalog;
   if (DrawSpriteEditorPopup(editor->edit_sprite(), &sprite_popup_state_)) {
     if (editing_entity && editing_entity->entity_type_ ==
                               zelda3::GameEntity::EntityType::kSprite) {

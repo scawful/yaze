@@ -587,6 +587,66 @@ int PickerViewCount(const SpritePickerModel& model, SpritePickerView view) {
 
 }  // namespace
 
+namespace {
+
+const zelda3::SpriteDirectoryEntry* FindCatalogEntry(
+    const std::map<int, zelda3::SpriteDirectoryEntry>* catalog, int sprite_id) {
+  if (!catalog) {
+    return nullptr;
+  }
+  const auto it = catalog->find(sprite_id);
+  return it != catalog->end() ? &it->second : nullptr;
+}
+
+}  // namespace
+
+std::string FormatSpriteSubtypeLabel(const zelda3::SpriteDirectoryEntry* entry,
+                                     int subtype) {
+  if (entry != nullptr && !entry->variants.empty()) {
+    std::vector<std::string> labels;
+    for (const auto& variant : entry->variants) {
+      if (variant.subtype != subtype || variant.label.empty()) {
+        continue;
+      }
+      if (std::find(labels.begin(), labels.end(), variant.label) ==
+          labels.end()) {
+        labels.push_back(variant.label);
+      }
+    }
+    if (!labels.empty()) {
+      std::string joined = labels[0];
+      if (labels.size() > 1) {
+        absl::StrAppend(&joined, " / ", labels[1]);
+      }
+      if (labels.size() > 2) {
+        absl::StrAppend(&joined, " (+", labels.size() - 2, ")");
+      }
+      return absl::StrFormat("Subtype $%02X  %s", subtype, joined);
+    }
+  }
+  return absl::StrFormat("Subtype %d ($%02X)", subtype, subtype);
+}
+
+std::string FormatSpriteSubtypeTooltipSummary(
+    const zelda3::SpriteDirectoryEntry* entry, size_t max_shown) {
+  if (entry == nullptr || entry->variants.empty()) {
+    return {};
+  }
+  const size_t total = entry->variants.size();
+  const size_t shown = std::min(total, max_shown);
+  std::string out =
+      absl::StrFormat("%zu subtype%s:", total, total == 1 ? "" : "s");
+  for (size_t i = 0; i < shown; ++i) {
+    const auto& v = entry->variants[i];
+    absl::StrAppend(&out, absl::StrFormat("\n  $%02X  %s", v.subtype, v.label));
+  }
+  if (total > shown) {
+    absl::StrAppend(&out,
+                    absl::StrFormat("\n  ... (+%zu more)", total - shown));
+  }
+  return out;
+}
+
 void DrawSpriteTable(std::function<void(int)> onSpriteSelect, int& selected_id,
                      SpriteTableState* state) {
   if (!state) {
@@ -767,8 +827,22 @@ void DrawSpriteTable(std::function<void(int)> onSpriteSelect, int& selected_id,
       }
       tint.reset();
       if (ImGui::IsItemHovered() && !pointer_on_thumbnail) {
+        const std::string sub_summary = FormatSpriteSubtypeTooltipSummary(
+            FindCatalogEntry(state->sprite_catalog, item.id));
         if (assessment != nullptr && !assessment->reason.empty()) {
-          ImGui::SetTooltip("%s", assessment->reason.c_str());
+          if (!sub_summary.empty()) {
+            ImGui::SetTooltip("%s\n\n%s", assessment->reason.c_str(),
+                              sub_summary.c_str());
+          } else {
+            ImGui::SetTooltip("%s", assessment->reason.c_str());
+          }
+        } else if (!sub_summary.empty()) {
+          if (locating) {
+            ImGui::SetTooltip("Click to find it on the map\n\n%s",
+                              sub_summary.c_str());
+          } else {
+            ImGui::SetTooltip("%s", sub_summary.c_str());
+          }
         } else if (locating) {
           ImGui::SetTooltip("%s", "Click to find it on the map");
         }
@@ -810,10 +884,40 @@ bool DrawSpriteEditorPopup(zelda3::Sprite& sprite,
                           zelda3::ResourceType::kSprite, sprite.id()))
             .c_str(),
         static_cast<int>(sprite.id()), 2);
-    DrawDetailLine("Subtype %d  |  area $%02X  |  pixel (%d, %d)",
-                   static_cast<int>(sprite.subtype()),
-                   static_cast<int>(sprite.map_id()),
+    const auto* catalog_entry =
+        FindCatalogEntry(state->sprite_catalog, sprite.id());
+    const std::string subtype_label =
+        FormatSpriteSubtypeLabel(catalog_entry, sprite.subtype());
+    DrawDetailLine("%s  |  area $%02X  |  pixel (%d, %d)",
+                   subtype_label.c_str(), static_cast<int>(sprite.map_id()),
                    static_cast<int>(sprite.x_), static_cast<int>(sprite.y_));
+    if (catalog_entry != nullptr && !catalog_entry->variants.empty()) {
+      const std::string header = absl::StrFormat(
+          "Subtypes (%zu)##SpriteSubtypes", catalog_entry->variants.size());
+      if (ImGui::CollapsingHeader(header.c_str())) {
+        ImGui::TextDisabled(
+            "Reference only: overworld sprite records have no subtype byte; "
+            "runtime tables choose by area/coords.");
+        if (BeginChild("##SpriteSubtypeList", ImVec2(0, 120.0f),
+                       ImGuiChildFlags_Borders)) {
+          for (const auto& v : catalog_entry->variants) {
+            ImGui::Text("$%02X  %s", v.subtype, v.label.c_str());
+            if (!v.room_scope.empty() && v.room_scope != "Any") {
+              ImGui::SameLine();
+              ImGui::TextDisabled("[%s]", v.room_scope.c_str());
+            }
+            if (ImGui::IsItemHovered() &&
+                (!v.placement_notes.empty() || !v.notes.empty())) {
+              ImGui::SetTooltip(
+                  "%s",
+                  (v.placement_notes.empty() ? v.notes : v.placement_notes)
+                      .c_str());
+            }
+          }
+        }
+        EndChild();
+      }
+    }
 
     // The host fills `picker` for this map/phase; an invalid model keeps the
     // plain table.

@@ -1682,6 +1682,22 @@ void SpriteEditorPanel::DrawSpriteLibrary(bool split_for_room_list,
               metadata += " · ";
             metadata += absl::StrFormat("%d subtype%s", info.variant_count,
                                         info.variant_count == 1 ? "" : "s");
+            if (const auto* entry = canvas_viewer_->ProjectSpriteEntry(id);
+                entry != nullptr && !entry->variants.empty()) {
+              std::string names;
+              const size_t shown = std::min<size_t>(4, entry->variants.size());
+              for (size_t v = 0; v < shown; ++v) {
+                if (v > 0)
+                  names += ", ";
+                names += absl::StrFormat("$%02X %s", entry->variants[v].subtype,
+                                         entry->variants[v].label);
+              }
+              if (entry->variants.size() > shown) {
+                names +=
+                    absl::StrFormat(" (+%zu)", entry->variants.size() - shown);
+              }
+              metadata += "\nSubtypes: " + names;
+            }
           }
           const char* instruction = nullptr;
           if (show_click_instruction) {

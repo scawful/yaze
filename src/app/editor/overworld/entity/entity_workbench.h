@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -21,6 +22,7 @@
 #include "zelda3/overworld/overworld_item.h"
 #include "zelda3/overworld/special_entrance_inspector.h"
 #include "zelda3/sprite/sprite.h"
+#include "zelda3/sprite/sprite_directory.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
 #include "zelda3/sprite/sprite_preview_export.h"
 
@@ -134,7 +136,12 @@ class OverworldEntityWorkbench : public WindowContent {
   int choice_phase_ = -1;
   bool ChoiceContextCurrent(const OverworldEditor& editor) const;
   void BindChoiceContext(const OverworldEditor& editor);
+  const std::map<int, zelda3::SpriteDirectoryEntry>* EnsureSpriteCatalog();
+  const zelda3::SpriteDirectoryEntry* LookupSpriteCatalogEntry(int sprite_id);
   zelda3::GameEntity* editing_entity_ = nullptr;
+
+  std::map<int, zelda3::SpriteDirectoryEntry> sprite_catalog_;
+  std::string sprite_catalog_code_root_;
 
   zelda3::GameEntity* pending_open_editor_entity_ = nullptr;
   ExitEditorPopupState exit_popup_state_;

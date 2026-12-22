@@ -83,6 +83,7 @@ struct SpriteRequirementOverride {
   std::optional<SpriteSlotRequirement> primary;
   std::optional<SpriteSlotRequirement> alt_slot;
   std::optional<SpriteDynamicVramInfo> dynamic_vram;
+  std::vector<SpriteSpecificTiles> specific_tiles;
   std::string note;
 };
 

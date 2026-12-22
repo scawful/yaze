@@ -821,6 +821,37 @@ bool ContainsByte(const std::vector<uint8_t>& vec, uint8_t value) {
   return std::find(vec.begin(), vec.end(), value) != vec.end();
 }
 
+absl::Status ParseSpecificTilesArray(
+    const json& arr, bool is_static_sheet,
+    const std::optional<SpriteSlotRequirement>& primary,
+    const std::optional<SpriteSlotRequirement>& alt_slot,
+    std::vector<SpriteSpecificTiles>* out) {
+  for (const auto& st : arr) {
+    if (!st.is_object() || !st.contains("slot") || !st.contains("tiles")) {
+      return absl::InvalidArgumentError(
+          "sprite_requirements: invalid specific_tiles entry");
+    }
+    auto slot = ParseByte(st["slot"], "specific_tiles[].slot");
+    if (!slot.ok())
+      return slot.status();
+    auto tiles = ParseByteArray(st["tiles"], "specific_tiles[].tiles");
+    if (!tiles.ok())
+      return tiles.status();
+    if (st.contains("additional_read") && !st["additional_read"].is_boolean()) {
+      return absl::InvalidArgumentError("Expected a boolean additional_read");
+    }
+    const bool extra = st.value("additional_read", false);
+    if (extra && (!is_static_sheet || !primary || primary->slot == *slot ||
+                  alt_slot || tiles->empty() ||
+                  std::ranges::any_of(
+                      *tiles, [&](auto tile) { return tile / 64 != *slot; }))) {
+      return absl::InvalidArgumentError("Invalid additional sprite read");
+    }
+    out->push_back(SpriteSpecificTiles{*slot, std::move(*tiles), extra});
+  }
+  return absl::OkStatus();
+}
+
 }  // namespace
 
 absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
@@ -934,32 +965,12 @@ absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
     }
 
     if (item.contains("specific_tiles") && item["specific_tiles"].is_array()) {
-      for (const auto& st : item["specific_tiles"]) {
-        if (!st.is_object() || !st.contains("slot") || !st.contains("tiles")) {
-          return absl::InvalidArgumentError(
-              "sprite_requirements: invalid specific_tiles entry");
-        }
-        auto slot = ParseByte(st["slot"], "specific_tiles[].slot");
-        if (!slot.ok())
-          return slot.status();
-        auto tiles = ParseByteArray(st["tiles"], "specific_tiles[].tiles");
-        if (!tiles.ok())
-          return tiles.status();
-        if (st.contains("additional_read") &&
-            !st["additional_read"].is_boolean())
-          return absl::InvalidArgumentError(
-              "Expected a boolean additional_read");
-        const bool extra = st.value("additional_read", false);
-        if (extra &&
-            (entry.kind != SpriteRequirementKind::kStaticSheet ||
-             !entry.primary || entry.primary->slot == *slot || entry.alt_slot ||
-             tiles->empty() || std::ranges::any_of(*tiles, [&](auto tile) {
-               return tile / 64 != *slot;
-             })))
-          return absl::InvalidArgumentError("Invalid additional sprite read");
-        entry.specific_tiles.push_back(
-            SpriteSpecificTiles{*slot, std::move(*tiles), extra});
-      }
+      const auto st_status = ParseSpecificTilesArray(
+          item["specific_tiles"],
+          entry.kind == SpriteRequirementKind::kStaticSheet, entry.primary,
+          entry.alt_slot, &entry.specific_tiles);
+      if (!st_status.ok())
+        return st_status;
     }
 
     for (const std::string_view field : {"overrides", "castle_uploads"}) {
@@ -1080,6 +1091,15 @@ absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
             if (!parsed_alt.ok())
               return parsed_alt.status();
             parsed_ov.alt_slot = std::move(*parsed_alt);
+          }
+          if (ov.contains("specific_tiles") &&
+              ov["specific_tiles"].is_array()) {
+            const auto ov_st = ParseSpecificTilesArray(
+                ov["specific_tiles"], parsed_ov.primary.has_value(),
+                parsed_ov.primary, parsed_ov.alt_slot,
+                &parsed_ov.specific_tiles);
+            if (!ov_st.ok())
+              return ov_st;
           }
         }
         // Exemptions waive a static sheet check. The sprite can still write
@@ -1846,7 +1866,13 @@ SpriteSheetFootprint DescribeSpriteSheetFootprint(
         "Multiple $%02X slots. Drawing selects the first.", mushroom_sheet);
     return out;
   }
+  const auto* matched_ov = out.load.matched_override
+                               ? FindOverride(*entry, context, catalog)
+                               : nullptr;
+  const bool has_override_tiles =
+      matched_ov != nullptr && !matched_ov->specific_tiles.empty();
   if ((out.load.matched_override || !out.load.note.empty()) &&
+      !has_override_tiles &&
       !(mushroom && slot >= 0 && context.raw_sheets[slot] == mushroom_sheet &&
         context.effective_sheets[slot] == mushroom_sheet)) {
     out.limitation = out.load.note.empty() ? "Scene-specific tiles unresolved"
@@ -1861,9 +1887,12 @@ SpriteSheetFootprint DescribeSpriteSheetFootprint(
     out.limitation = "Fixed page rule. Special poses unresolved";
     return out;
   }
-  for (const auto& group : entry->specific_tiles) {
+  const auto& specific_tiles =
+      has_override_tiles ? matched_ov->specific_tiles : entry->specific_tiles;
+  for (const auto& group : specific_tiles) {
     if (out.load.matched_slot >= 0 && group.slot != out.load.matched_slot &&
-        (!group.additional_read || out.load.matched_override))
+        (!group.additional_read ||
+         (out.load.matched_override && !has_override_tiles)))
       continue;
     for (auto tile : group.tiles) {
       if (tile / 64 != group.slot) {
