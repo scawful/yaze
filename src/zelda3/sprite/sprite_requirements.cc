@@ -1,6 +1,7 @@
 #include "zelda3/sprite/sprite_requirements.h"
 
 #include <algorithm>
+#include <bitset>
 #include <cctype>
 #include <fstream>
 #include <regex>
@@ -93,6 +94,84 @@ class RoomSheetReader {
 
   // These checks pair the full room load with its scrolling counterpart.
   // Follow actor pointers instead of recognizing a particular cartridge.
+  bool HasCastleGraphics() const {
+    // Room identity alone is insufficient. Follow the actor's actual
+    // dispatcher, then check the three transfers, pose tables and art.
+    const auto actor = rom_.ReadLong(SnesToPc(0x30806E + 3 * 0x1D));
+    if (!actor.ok() || !KnightReader() ||
+        !Matches(*actor + 0x18, {0xb0, 0x08, 0xc0, 0xff, 0xf0, 0x0d}))
+      return false;
+    const auto draw = LocalTarget(*actor + 0x15, 0x20);
+    const auto layout = LocalTarget(draw + 0x5b, 0x4c);
+    const auto body = Target(layout, 0x22);
+    const auto base = Target(body, 0x22);
+    if (base >> 16 != 0x79 || body != base + 0x2EC ||
+        !Matches(layout + 4, {0x90, 0x02, 0x18, 0x60}) ||
+        Target(0x00805D, 0x5c) != 0xECB800 ||
+        Target(0x008B25, 0x5c) != 0xE98000)
+      return false;
+    uint32_t ready = 0x6CB800;
+    if (Matches(ready, {0xaf, 0x80, 0xf7, 0x7f, 0x0f, 0x9a, 0xf7, 0x7f, 0xf0,
+                        0x04, 0x22}) &&
+        Matches(ready + 14, {0x22}))
+      ready += 18;
+    if (!Matches(ready, {0xaf, 0xd5, 0x5a, 0x7f, 0xc9, 0xfc, 0xd0, 0x04}) ||
+        Target(ready + 8, 0x22) != ((base + 0x470) | 0x800000) ||
+        Target(0x008BAA, 0x22) != ((base + 0x6EE) | 0x800000))
+      return false;
+    // The first upload gate and the two animal callbacks changed across
+    // releases. The table covers complete dispatch prefixes, not offsets
+    // found by searching for a JSL anywhere in the bank.
+    constexpr fortress::Payload prefixes[] = {
+        {0x698000, 0x144,
+         "d0f3d1223f1d18d5073a047f03b19c4adcd5af157d15c97a9addc4c30fc2dfe2"},
+        {0x698000, 0x144,
+         "c0b98927f65106b37186210cd412ee62bc6f7a2ef7013f437a919c2901f3a7e9"},
+        {0x698000, 0x13E,
+         "1b76fbe1a58703acd26e216b4d179666ef129c1245fca95e3b687bccea21a590"},
+        {0x698000, 0xBA,
+         "bc7fcde4441dd549d18783fac1fcc9ba36f72a8aba4a7aa629c41199f26fb445"},
+        {0x698000, 0xBA,
+         "1ee389d54f9e87a9872d97ad807b3057d31a145653e04718d62df872a970f6ab"}};
+    if (!std::ranges::any_of(prefixes, [&](const auto& prefix) {
+          return Target(prefix.address + prefix.size, 0x22) ==
+                     ((base + 0x89) | 0x800000) &&
+                 fortress::MatchesBlock(rom_, prefix);
+        }))
+      return false;
+    const auto valid_draw = [&](std::string_view digest) {
+      return Block(
+          base, 0x775, digest,
+          {0x0A4, 0x0F8, 0x115, 0x131, 0x162, 0x167, 0x188, 0x1A9, 0x1CE,
+           0x1EE, 0x231, 0x237, 0x275, 0x282, 0x289, 0x29E, 0x2A7, 0x2ED,
+           0x311, 0x33D, 0x3A6, 0x3BF, 0x3C7, 0x3D6, 0x3F7, 0x3FD, 0x416,
+           0x41D, 0x424, 0x434, 0x483, 0x4EB, 0x4F9, 0x52F, 0x53D, 0x573,
+           0x581, 0x5B7, 0x5C5, 0x721, 0x736, 0x741});
+    };
+    if (!valid_draw("90fe8c0405296ddf75d1fec0f9c156b0c6b05dde154a3cf14fe4cca19c"
+                    "f63146") &&
+        !valid_draw("16058b885180a75643933a859228f399333eee874d20f39a70403bbb0e"
+                    "9f86ad") &&
+        !valid_draw(
+            "2f285dac41666406a00ec364473d6270cd179ea26a5491fd8382b1ec2191bfcf"))
+      return false;
+    const auto art = base + 0xCDF;
+    for (int pose = 0; pose < 14; ++pose) {
+      const auto ptr = rom_.ReadWord(SnesToPc(base + 0xBE3 + pose * 2));
+      if (!ptr.ok() || *ptr != ((art + pose * 896) & 0xffff))
+        return false;
+    }
+    return Block(base + 0x775, 0x46E,
+                 "eb9d20e67fed31f83cfa7af71f912b8240955a1ac0c15af432dd6a40c4dc7"
+                 "f5b") &&
+           Block(base + 0xBFF, 0xE0,
+                 "dc9305beb64ada2bc2a0b16e1a58ee697df109c759128a55b2ed41d68411e"
+                 "b48") &&
+           Block(art, 14 * 896,
+                 "58e8ce903d685f833d0abeb32826afb0eb5848d66e08869f4853f12689e15"
+                 "7e9");
+  }
+
   bool HasFortressGraphics() const {
     for (const auto site : {0x028A97, 0x028D10, 0x0294E6})
       if (Target(site, 0x22) != 0x3A988A)
@@ -291,6 +370,58 @@ class RoomSheetReader {
   }
   const Rom& rom_;
 };
+
+// Order picks the guard window. The two layouts are kept separately so
+// changing a single guard into another sprite cannot pass a count check.
+bool MatchesCastleRoom(const Rom& rom, int room,
+                       std::span<const uint8_t> placements) {
+  switch (room) {
+    case 0x57:
+      return fortress::RosterMatches(
+                 rom, room, placements,
+                 {0x1D, 0x1D, 0x43, 0x43, 0x43, 0x6F, 0x6F}) ||
+             fortress::RosterMatches(rom, room, placements,
+                                     {0x1D, 0x43, 0x43, 0x6F, 0x6F});
+    case 0x58:
+      return fortress::RosterMatches(
+                 rom, room, placements,
+                 {0x1D, 0x1D, 0x44, 0x44, 0x43, 0x6F, 0x6F}) ||
+             fortress::RosterMatches(rom, room, placements,
+                                     {0x1D, 0x44, 0x43, 0x6F, 0x6F});
+    case 0x70:
+      return fortress::RosterMatches(
+                 rom, room, placements,
+                 {0x1D, 0x1D, 0x43, 0x43, 0x6F, 0x6F, 0x6D}) ||
+             fortress::RosterMatches(rom, room, placements,
+                                     {0x1D, 0x43, 0x43, 0x6F, 0x6F, 0x6D});
+    case 0x71:
+      return fortress::RosterMatches(
+                 rom, room, placements,
+                 {0x1E, 0x1D, 0x1D, 0x6A, 0x43, 0x43, 0x6F}) ||
+             fortress::RosterMatches(rom, room, placements,
+                                     {0x1E, 0x1D, 0x6A, 0x43, 0x6F});
+    case 0x72:
+      return fortress::RosterMatches(rom, room, placements,
+                                     {0x48, 0x43, 0xE4, 0x1D, 0x1D, 0x6F, 0x6E},
+                                     true) ||
+             fortress::RosterMatches(rom, room, placements,
+                                     {0x48, 0x43, 0xE4, 0x1D, 0x6F, 0x6E},
+                                     true);
+    case 0x81:
+      return fortress::RosterMatches(
+                 rom, room, placements,
+                 {0x1D, 0x1D, 0x43, 0x43, 0x43, 0x6A, 0x6A}) ||
+             fortress::RosterMatches(rom, room, placements, {0x1D, 0x43, 0x6A});
+    case 0x82:
+      return fortress::RosterMatches(
+                 rom, room, placements,
+                 {0x1D, 0x1D, 0x43, 0x43, 0x43, 0x6F, 0x6F}) ||
+             fortress::RosterMatches(rom, room, placements,
+                                     {0x1D, 0x43, 0x43, 0x6F, 0x6F});
+    default:
+      return false;
+  }
+}
 
 bool ApplyCompiledRoomSheets(const Rom& rom, int room, uint8_t group,
                              std::array<uint8_t, 4>& sheets) {
@@ -669,6 +800,10 @@ const SpriteRequirementOverride* FindOverride(
     const SpriteRequirementEntry& entry, const SpriteLocationContext& ctx,
     const SpriteRequirementsCatalog& catalog) {
   for (const auto& ov : entry.overrides) {
+    if ((ov.when.needs_castle_upload ||
+         (entry.id == 0x1D && ov.name.starts_with("Darknut_CastleGuards"))) &&
+        (!ctx.castle_upload || (ctx.actor_subtype && *ctx.actor_subtype != 0)))
+      continue;
     // MinecartGate_Dispatch shares $B7 with the web and keeps the original
     // Blind Maiden in $0BB, even for subtypes 5 and 6.
     if (entry.id == 0xB7 && ov.name == "MinecartGate" &&
@@ -685,6 +820,37 @@ const SpriteRequirementOverride* FindOverride(
 
 bool ContainsByte(const std::vector<uint8_t>& vec, uint8_t value) {
   return std::find(vec.begin(), vec.end(), value) != vec.end();
+}
+
+absl::Status ParseSpecificTilesArray(
+    const json& arr, bool is_static_sheet,
+    const std::optional<SpriteSlotRequirement>& primary,
+    const std::optional<SpriteSlotRequirement>& alt_slot,
+    std::vector<SpriteSpecificTiles>* out) {
+  for (const auto& st : arr) {
+    if (!st.is_object() || !st.contains("slot") || !st.contains("tiles")) {
+      return absl::InvalidArgumentError(
+          "sprite_requirements: invalid specific_tiles entry");
+    }
+    auto slot = ParseByte(st["slot"], "specific_tiles[].slot");
+    if (!slot.ok())
+      return slot.status();
+    auto tiles = ParseByteArray(st["tiles"], "specific_tiles[].tiles");
+    if (!tiles.ok())
+      return tiles.status();
+    if (st.contains("additional_read") && !st["additional_read"].is_boolean()) {
+      return absl::InvalidArgumentError("Expected a boolean additional_read");
+    }
+    const bool extra = st.value("additional_read", false);
+    if (extra && (!is_static_sheet || !primary || primary->slot == *slot ||
+                  alt_slot || tiles->empty() ||
+                  std::ranges::any_of(
+                      *tiles, [&](auto tile) { return tile / 64 != *slot; }))) {
+      return absl::InvalidArgumentError("Invalid additional sprite read");
+    }
+    out->push_back(SpriteSpecificTiles{*slot, std::move(*tiles), extra});
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace
@@ -800,24 +966,22 @@ absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
     }
 
     if (item.contains("specific_tiles") && item["specific_tiles"].is_array()) {
-      for (const auto& st : item["specific_tiles"]) {
-        if (!st.is_object() || !st.contains("slot") || !st.contains("tiles")) {
-          return absl::InvalidArgumentError(
-              "sprite_requirements: invalid specific_tiles entry");
-        }
-        auto slot = ParseByte(st["slot"], "specific_tiles[].slot");
-        if (!slot.ok())
-          return slot.status();
-        auto tiles = ParseByteArray(st["tiles"], "specific_tiles[].tiles");
-        if (!tiles.ok())
-          return tiles.status();
-        entry.specific_tiles.push_back(
-            SpriteSpecificTiles{*slot, std::move(*tiles)});
-      }
+      const auto st_status = ParseSpecificTilesArray(
+          item["specific_tiles"],
+          entry.kind == SpriteRequirementKind::kStaticSheet, entry.primary,
+          entry.alt_slot, &entry.specific_tiles);
+      if (!st_status.ok())
+        return st_status;
     }
 
-    if (item.contains("overrides") && item["overrides"].is_array()) {
-      for (const auto& ov : item["overrides"]) {
+    for (const std::string_view field : {"overrides", "castle_uploads"}) {
+      if (!item.contains(field))
+        continue;
+      const bool needs_castle = field == "castle_uploads";
+      if (!item[field].is_array() ||
+          (needs_castle && (entry.id != 0x1D || item[field].empty())))
+        return absl::InvalidArgumentError("Invalid sprite upload declarations");
+      for (const auto& ov : item[field]) {
         if (!ov.is_object() || !ov.contains("when") ||
             !ov["when"].is_object()) {
           return absl::InvalidArgumentError(absl::StrFormat(
@@ -825,6 +989,7 @@ absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
               entry.id));
         }
         SpriteRequirementOverride parsed_ov;
+        parsed_ov.when.needs_castle_upload = needs_castle;
         const auto& when = ov["when"];
         if (when.contains("scope") && !when["scope"].is_null()) {
           auto scope = ParseScope(when["scope"], "overrides[].when.scope");
@@ -928,6 +1093,37 @@ absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
               return parsed_alt.status();
             parsed_ov.alt_slot = std::move(*parsed_alt);
           }
+          if (ov.contains("specific_tiles")) {
+            if (!parsed_ov.primary || !ov["specific_tiles"].is_array() ||
+                ov["specific_tiles"].empty())
+              return absl::InvalidArgumentError(
+                  "Override tile masks require a sprite slot and a nonempty "
+                  "list");
+            const auto ov_st = ParseSpecificTilesArray(
+                ov["specific_tiles"], parsed_ov.primary.has_value(),
+                parsed_ov.primary, parsed_ov.alt_slot,
+                &parsed_ov.specific_tiles);
+            if (!ov_st.ok())
+              return ov_st;
+            std::bitset<4> slots;
+            for (const auto& mask : parsed_ov.specific_tiles) {
+              if (mask.slot >= slots.size() || slots.test(mask.slot) ||
+                  (!mask.additional_read &&
+                   mask.slot != parsed_ov.primary->slot &&
+                   (!parsed_ov.alt_slot ||
+                    mask.slot != parsed_ov.alt_slot->slot)) ||
+                  mask.tiles.empty() ||
+                  std::ranges::any_of(
+                      mask.tiles, [&](auto t) { return t / 64 != mask.slot; }))
+                return absl::InvalidArgumentError(
+                    "Invalid or duplicate override tile mask");
+              slots.set(mask.slot);
+            }
+            if (parsed_ov.primary->slot >= slots.size() ||
+                !slots.test(parsed_ov.primary->slot))
+              return absl::InvalidArgumentError(
+                  "Missing primary override tile mask");
+          }
         }
         // Exemptions waive a static sheet check. The sprite can still write
         // tiles, including the D4 Sea Urchin's eight slot-3 tiles.
@@ -938,6 +1134,13 @@ absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
             return info.status();
           parsed_ov.dynamic_vram = std::move(*info);
         }
+        if (needs_castle &&
+            (parsed_ov.when.scope != SpriteRequirementScope::kDungeon ||
+             !parsed_ov.dynamic_vram.has_value() ||
+             parsed_ov.dynamic_vram->tiles.size() != 84 ||
+             parsed_ov.dynamic_vram->vram_slots != std::vector<uint8_t>{2, 3} ||
+             !parsed_ov.dynamic_vram->full_slots.empty()))
+          return absl::InvalidArgumentError("Invalid Castle upload footprint");
         entry.overrides.push_back(std::move(parsed_ov));
       }
     }
@@ -1117,6 +1320,14 @@ absl::StatusOr<std::array<uint8_t, 4>> ResolveEffectiveSpriteSheets(
   auto effective =
       ApplyLoadTimeSheetOverrides(global, scope, context_id, effective_spr_gfx,
                                   present_sprite_ids, contracts);
+  if (scope == SpriteRequirementScope::kOverworld && context_id == 0x87 &&
+      effective_spr_gfx == 0x10 && contracts != nullptr &&
+      contracts->assignments.sky_gate_swaps_87_to_09) {
+    auto swapped = ReadSpriteBlocksetRaw(rom, 0x09);
+    if (!swapped.ok())
+      return swapped.status();
+    effective = RawSpritesetToGlobalSheets(*swapped);
+  }
   if (scope == SpriteRequirementScope::kDungeon)
     ApplyCompiledRoomSheets(rom, context_id, effective_spr_gfx, effective);
   return effective;
@@ -1142,9 +1353,16 @@ absl::StatusOr<SpriteLocationContext> BuildDungeonSpriteLocationContext(
                                         ctx.context_id, ctx.effective_spr_gfx,
                                         present_sprite_ids, contracts)
           : ctx.raw_sheets;
-  if (apply_oracle_load_overrides)
+  if (apply_oracle_load_overrides) {
     ctx.spark_slot2_draw = ApplyCompiledRoomSheets(
         rom, room_id, ctx.effective_spr_gfx, ctx.effective_sheets);
+    ctx.castle_upload =
+        ctx.effective_spr_gfx == (room_id == 0x70 ? 0x41 : 0x61) &&
+        ctx.raw_sheets == std::array<uint8_t, 4>{0xB9, 0xBC, 0x8F, 0xC5} &&
+        ctx.raw_sheets == ctx.effective_sheets &&
+        MatchesCastleRoom(rom, room_id, present_sprite_ids) &&
+        RoomSheetReader(rom).HasCastleGraphics();
+  }
   return ctx;
 }
 
@@ -1162,12 +1380,12 @@ absl::StatusOr<SpriteLocationContext> BuildOverworldSpriteLocationContext(
   if (!raw.ok())
     return raw.status();
   ctx.raw_sheets = RawSpritesetToGlobalSheets(*raw);
-  ctx.effective_sheets =
-      apply_oracle_load_overrides
-          ? ApplyLoadTimeSheetOverrides(ctx.raw_sheets, ctx.scope,
-                                        ctx.context_id, ctx.effective_spr_gfx,
-                                        present_sprite_ids, contracts)
-          : ctx.raw_sheets;
+  auto effective = ResolveEffectiveSpriteSheets(
+      rom, ctx.scope, ctx.context_id, ctx.effective_spr_gfx, present_sprite_ids,
+      apply_oracle_load_overrides, contracts);
+  if (!effective.ok())
+    return effective.status();
+  ctx.effective_sheets = *effective;
   return ctx;
 }
 
@@ -1362,6 +1580,11 @@ bool SpriteUsesStaticSlot(const SpriteRequirementEntry* entry,
       eval.status == SpriteLoadStatus::kUnmapped) {
     return false;
   }
+  if (!eval.matched_override &&
+      std::ranges::any_of(entry->specific_tiles, [slot](const auto& group) {
+        return group.additional_read && slot == group.slot;
+      }))
+    return true;
   if (eval.matched_slot >= 0) {
     return eval.matched_slot == slot;
   }
@@ -1432,7 +1655,7 @@ std::vector<DynamicVramSlotConflict> FindDynamicVramPlacementConflicts(
         // slot. Retain the warning whenever either footprint is unknown.
         std::vector<uint8_t> overlap;
         const bool full = ContainsByte(dyn_info->full_slots, slot);
-        if (!dyn_info->boss_dma && !full && evals[j].matched_slot == slot) {
+        if (!dyn_info->boss_dma && !full && evals[j].matched_slot >= 0) {
           const auto footprint = DescribeSpriteSheetFootprint(
               unique_ids[j].id, placements[j], *catalog);
           if (footprint.limitation.empty() && footprint.reads.any() &&
@@ -1493,11 +1716,8 @@ std::optional<uint8_t> fortress::VerifiedPairSlot(
   return slot;
 }
 
-bool ProjectDeclaresDirectC9Row(const std::filesystem::path& code_root) {
-  if (code_root.empty())
-    return false;
-  std::istringstream source(ReadTextFileIfExists(code_root / "Sprites" /
-                                                 "NPCs" / "windmill_guy.asm"));
+static std::string ProjectInstructions(const std::filesystem::path& file) {
+  std::istringstream source(ReadTextFileIfExists(file));
   std::string instructions;
   for (std::string line; std::getline(source, line);) {
     line.resize(std::min(line.size(), line.find(';')));
@@ -1508,6 +1728,14 @@ bool ProjectDeclaresDirectC9Row(const std::filesystem::path& code_root) {
       instructions += '\n';
     }
   }
+  return instructions;
+}
+
+bool ProjectDeclaresDirectC9Row(const std::filesystem::path& code_root) {
+  if (code_root.empty())
+    return false;
+  const auto instructions =
+      ProjectInstructions(code_root / "Sprites" / "NPCs" / "windmill_guy.asm");
   return instructions.find(
              "\norg $01B647\nJSL WindmillGuy_HeaderSpriteset\nNOP #5\n"
              "assert pc() == $01B650\npullpc\nWindmillGuy_HeaderSpriteset:\n"
@@ -1546,6 +1774,24 @@ SpriteBuildAssignments ReadSpriteBuildAssignments(
       std::regex_search(ReadTextFileIfExists(enemies / "booki.asm"),
                         row_pair_patch),
       rule, ProjectDeclaresDirectC9Row(code_root)};
+  const auto ow_quality = ProjectInstructions(code_root / "Overworld" /
+                                              "special_overworld_quality.asm");
+  // Match only the gate's own return, never a commented-out instruction or
+  // an unrelated LDA #$09 later in the source.
+  const auto gate = ow_quality.find(
+      "SpecialOverworld_SkyGateSet:\n"
+      "CMP.b #$10 : BNE SpecialOverworld_CheckSet\n");
+  if (gate != std::string::npos &&
+      ow_quality.find("CPX.b #$87 : BEQ SpecialOverworld_SkyGateSet\n") <
+          gate) {
+    const auto end = ow_quality.find("\nRTL\n", gate);
+    if (end != std::string::npos) {
+      const auto body = std::string_view(ow_quality).substr(gate, end - gate);
+      assignments.sky_gate_swaps_87_to_09 =
+          body.ends_with("\nLDA.b #$09") &&
+          body.find(":\n", body.find('\n')) == std::string_view::npos;
+    }
+  }
   const auto flags =
       ReadTextFileIfExists(code_root / "Config/module_flags.asm");
   static const std::regex sprites_enabled(
@@ -1674,7 +1920,13 @@ SpriteSheetFootprint DescribeSpriteSheetFootprint(
         "Multiple $%02X slots. Drawing selects the first.", mushroom_sheet);
     return out;
   }
+  const auto* matched_ov = out.load.matched_override
+                               ? FindOverride(*entry, context, catalog)
+                               : nullptr;
+  const bool has_override_tiles =
+      matched_ov != nullptr && !matched_ov->specific_tiles.empty();
   if ((out.load.matched_override || !out.load.note.empty()) &&
+      !has_override_tiles &&
       !(mushroom && slot >= 0 && context.raw_sheets[slot] == mushroom_sheet &&
         context.effective_sheets[slot] == mushroom_sheet)) {
     out.limitation = out.load.note.empty() ? "Scene-specific tiles unresolved"
@@ -1689,8 +1941,12 @@ SpriteSheetFootprint DescribeSpriteSheetFootprint(
     out.limitation = "Fixed page rule. Special poses unresolved";
     return out;
   }
-  for (const auto& group : entry->specific_tiles) {
-    if (out.load.matched_slot >= 0 && group.slot != out.load.matched_slot)
+  const auto& specific_tiles =
+      has_override_tiles ? matched_ov->specific_tiles : entry->specific_tiles;
+  for (const auto& group : specific_tiles) {
+    if (out.load.matched_slot >= 0 && group.slot != out.load.matched_slot &&
+        (!group.additional_read ||
+         (out.load.matched_override && !has_override_tiles)))
       continue;
     for (auto tile : group.tiles) {
       if (tile / 64 != group.slot) {

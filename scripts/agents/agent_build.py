@@ -347,7 +347,10 @@ def plan(root, args, env, platform):
                 cache_values[match[1]] = match[2]
         home = cache_values.get("CMAKE_HOME_DIRECTORY")
         if not home or Path(home).resolve() != root:
-            raise BuildError(f"Build cache belongs to another or unknown source: {cache}")
+            raise BuildError(f"Build cache belongs to another or unknown source: {cache}. "
+                             f"Recorded source: {home or '<missing>'}. Requested: {root}. "
+                             "Use this checkout's own cache or --reuse-from a clean "
+                             "checkout at the same commit.")
         recorded_dir = cache_values.get("CMAKE_CACHEFILE_DIR")
         if recorded_dir and Path(recorded_dir).resolve() != directory:
             raise BuildError(f"Build cache was moved from another directory: {cache}")
@@ -476,7 +479,7 @@ def host_build_command(argv, env, platform):
             "--wait", "1800", "--poll", "5", "--", sys.executable, str(Path(__file__).resolve()), *argv]
 
 
-def main(argv=None, *, root=ROOT, platform=None):
+def main(argv=None, *, root=ROOT, platform=None, route_host=False):
     platform = platform or host_platform.system()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("targets", nargs="*", default=["yaze"])
@@ -494,6 +497,7 @@ def main(argv=None, *, root=ROOT, platform=None):
                         help="reuse a clean same-commit checkout's configured build in place")
     parser.add_argument("--source-checkout", type=Path,
                         help="build this explicit owned source with the maintained helper")
+    argv = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(argv)
     try:
         args.mode = build_mode(os.environ)
@@ -527,6 +531,13 @@ def main(argv=None, *, root=ROOT, platform=None):
             return 0
         if platform == "Darwin":
             mac_pressure_check(root, len(commands) > 1, env)
+        # Reject invalid targets, missing dependencies, stale caches and
+        # unrequested cold builds before waiting behind other checkouts. The
+        # gate re-enters this script and repeats admission with the lane held.
+        if route_host:
+            command = host_build_command(argv, env, platform)
+            if command:
+                os.execv(command[0], command)
         # Lock before configure and hold through build/owned-child cleanup.
         # The sibling lock does not make a cold cache nonempty. Replan after
         # acquiring it, since another writer may have completed meanwhile.
@@ -549,7 +560,4 @@ def main(argv=None, *, root=ROOT, platform=None):
 
 
 if __name__ == "__main__":
-    command = host_build_command(sys.argv[1:], os.environ, host_platform.system())
-    if command:
-        os.execv(command[0], command)
-    sys.exit(main())
+    sys.exit(main(route_host=True))

@@ -902,11 +902,8 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
     // The caller holds the unsaved rooms and puts them back afterwards.
     kUnsavedRoomsHeld,
   };
-  absl::Status ReloadProjectRomImpl(RomReloadMode mode,
-                                    const std::string& expected_sha256 = "");
-  // `expected_sha256` refuses a file that changed since it was checked.
-  absl::Status ReloadExternalRomNowImpl(
-      RomReloadMode mode, const std::string& expected_sha256 = "");
+  absl::Status ReloadProjectRomImpl(RomReloadMode mode);
+  absl::Status ReloadExternalRomNowImpl(RomReloadMode mode);
   bool HasUnsavedWorkForExternalReload() const;
   bool ShouldPromptBeforeExternalRomOverwrite() const;
   bool IsExternalRomOverwriteApprovedForDisk(const std::string& path) const;

@@ -940,6 +940,42 @@ TEST(EditorManagerProjectActionsTest,
   }
 }
 
+TEST_F(EditorControlRomSwapTest, OpensAQueuedPrivateRomById) {
+  ASSERT_NE(manager_->GetCurrentProject(), nullptr);
+  const auto queue =
+      core::ProposalQueueDirectory(*manager_->GetCurrentProject());
+  const auto offer = core::OfferPrivateRomToQueue(
+      queue, rom_path_, candidate_path_, {.id = "picture-review"});
+  ASSERT_TRUE(offer.ok()) << offer.status();
+  const nlohmann::json request = {{"command", "proposal.open_queued"},
+                                  {"id", "picture-review"},
+                                  {"kind", "private_rom"},
+                                  {"project", project_path_.string()}};
+
+  auto wrong_id = request;
+  wrong_id["id"] = "other";
+  EXPECT_NE(Execute(wrong_id).value("status", ""), "ok");
+  auto wrong_project = request;
+  wrong_project["project"] = (temp_dir_.path / "elsewhere.yaze").string();
+  EXPECT_NE(Execute(wrong_project).value("status", ""), "ok");
+
+  const auto response = Execute(request);
+  EXPECT_EQ(response.value("status", ""), "ok") << response.dump(2);
+  EXPECT_EQ(response.value("id", ""), "picture-review");
+  EXPECT_EQ(response.value("kind", ""), "private_rom");
+
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280, 900);
+  io.DeltaTime = 1.0f / 60.0f;
+  ImGui::NewFrame();
+  manager_->DrawPrivateRomDiffForReview();
+  ImGui::Render();
+  EXPECT_NE(
+      ImGui::FindWindowByName("Private ROM comparison###PrivateRomComparison"),
+      nullptr);
+  ExpectUnchanged();
+}
+
 TEST_F(EditorControlRomSwapTest,
        PrivateRomComparisonOpensOverUnsavedRoomsButWillNotExport) {
   const auto offer = core::OfferPrivateRomToQueue(temp_dir_.path / "proposals",

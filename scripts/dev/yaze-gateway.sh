@@ -54,12 +54,16 @@ is_loaded() {
   launchctl print "${SERVICE}" >/dev/null 2>&1
 }
 
+gateway_health() {
+  python3 -B "$(dirname "${BASH_SOURCE[0]}")/yaze_gateway_health.py" \
+    "$SERVICE" "$YAZE_GATEWAY_HOST" "$YAZE_GATEWAY_PORT" "$YAZE_GATEWAY_PROJECT" "$@"
+}
+
 wait_for_health() {
   local attempts="${1:-30}"
-  local url="http://127.0.0.1:${YAZE_GATEWAY_PORT}/api/v1/health"
   local i=0
   while (( i < attempts )); do
-    if curl -fsS --max-time 2 "${url}" >/dev/null 2>&1; then
+    if gateway_health >/dev/null 2>&1; then
       return 0
     fi
     sleep 0.5
@@ -85,12 +89,11 @@ cmd_status() {
     echo "  launchd: not loaded (${PLIST})"
   fi
 
-  local health_url="http://127.0.0.1:${YAZE_GATEWAY_PORT}/api/v1/health"
   local health_json=""
-  if health_json="$(curl -fsS --max-time 2 "${health_url}" 2>/dev/null)"; then
-    echo "  gateway (${health_url}): UP ${health_json}"
+  if health_json="$(gateway_health)"; then
+    echo "  gateway (port ${YAZE_GATEWAY_PORT}): UP ${health_json}"
   else
-    echo "  gateway (${health_url}): DOWN"
+    echo "  gateway (port ${YAZE_GATEWAY_PORT}): UNVERIFIED"
   fi
 
   local board_url="${YAZE_GATEWAY_BOARD_PROXY%/}/api/agents"
@@ -266,13 +269,7 @@ cmd_upgrade() {
 }
 
 daily_is_serving() {
-  local release="$1"
-  curl -fsS --max-time 2 "http://127.0.0.1:${YAZE_GATEWAY_PORT}/api/v1/health" |
-    python3 -c 'import json,sys
-h=json.load(sys.stdin)
-info=dict(line.rstrip().split("=",1) for line in open(sys.argv[1]) if "=" in line)
-sys.exit(0 if h.get("git_sha") and info["commit"].startswith(h["git_sha"]) and
-    h.get("build_channel")=="daily" and h.get("status")=="ok" and not h.get("stale") else 1)' "$release/BUILD_INFO.txt"
+  gateway_health "$1" >/dev/null
 }
 
 cmd_sync_daily() {
@@ -291,9 +288,11 @@ cmd_sync_daily() {
   expected=$(sed -n 's/^cli_sha256=//p' "$release/BUILD_INFO.txt")
   if [[ -f "$GATEWAY_DIR/z3ed" && -n "$expected" &&
         "$(shasum -a 256 "$GATEWAY_DIR/z3ed" | awk '{print $1}')" == "$expected" ]] &&
-     [[ -d "$GATEWAY_DIR/assets" ]] && diff -qr "$release/assets" "$GATEWAY_DIR/assets" >/dev/null &&
-     { [[ "$mode" == stage ]] || daily_is_serving "$release"; }; then
-    return 0
+     [[ -d "$GATEWAY_DIR/assets" ]] && diff -qr "$release/assets" "$GATEWAY_DIR/assets" >/dev/null; then
+    # A busy port or inconsistent project is not a reason to reinstall the
+    # identical deployment or disconnect an active client.
+    [[ "$mode" == stage ]] || daily_is_serving "$release"
+    return $?
   fi
   cmd_upgrade "$release/z3ed" "$mode"
   [[ "$mode" == restart ]] || return 0

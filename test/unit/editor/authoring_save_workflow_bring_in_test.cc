@@ -22,11 +22,12 @@ class EditorManagerBringInTestPeer {
   static std::shared_ptr<BringInPage> Page(const EditorManager& manager) {
     return manager.SavedFileChangesPage();
   }
-  static absl::Status Reload(EditorManager& manager,
-                             const std::string& sha256) {
+
+  static absl::Status ReloadReviewedRooms(EditorManager& manager) {
     return manager.ReloadExternalRomNowImpl(
-        EditorManager::RomReloadMode::kUnsavedRoomsHeld, sha256);
+        EditorManager::RomReloadMode::kUnsavedRoomsHeld);
   }
+
   // Every older version of one room, without waiting for frames.
   static std::shared_ptr<ItemHistory> ReadHistory(EditorManager& manager) {
     auto history = manager.OpenedItemHistory();
@@ -187,6 +188,37 @@ class BringInWorkflowTest : public AuthoringSaveWorkflowTest {
   int mine_ = -1;
   int conflict_ = -1;
 };
+
+TEST_F(BringInWorkflowTest, ChangedBetweenMergePlanAndReloadKeepsMyRoom) {
+  MoveObject(editor_->rooms()[mine_]);
+  const auto mine = Room(mine_);
+  ASSERT_NO_FATAL_FAILURE(OthersSave(
+      {others_[0]},
+      [](DungeonEditorV2&, zelda3::Room& room) { MoveObject(room); }));
+  ASSERT_OK(manager_->OpenSavedFileChanges());
+  const auto page = EditorManagerBringInTestPeer::Page(*manager_);
+  ASSERT_NE(page, nullptr);
+  ASSERT_NE(page->rooms, nullptr) << page->unavailable;
+  ASSERT_OK(page->rooms->PlanMoveOnto(theirs_, *editor_).status());
+  const auto open = manager_->GetCurrentRom()->vector();
+  const auto identity = manager_->GetCurrentRomHash();
+  // Simulate a second writer between the two file reads, without an event
+  // loop tick or a filesystem watcher updating the review.
+  std::vector<uint8_t> newer;
+  ASSERT_NO_FATAL_FAILURE(Edit(
+      {others_[0], mine_},
+      [](DungeonEditorV2&, zelda3::Room& room) { MoveObject(room); }, &newer));
+  ASSERT_NE(newer, theirs_);
+  ASSERT_NO_FATAL_FAILURE(WriteFile(fixture_.rom, newer));
+  const auto refused =
+      EditorManagerBringInTestPeer::ReloadReviewedRooms(*manager_);
+  EXPECT_TRUE(absl::IsAborted(refused)) << refused;
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), open);
+  EXPECT_EQ(manager_->GetCurrentRomHash(), identity);
+  EXPECT_TRUE(Same(Room(mine_), mine));
+  EXPECT_TRUE(editor_->HasPendingDungeonChanges());
+  EXPECT_EQ(ReadFile(fixture_.rom), newer);
+}
 
 TEST_F(BringInWorkflowTest, SaveKeepsTheirRoomsAndMyUnsavedRoom) {
   MoveObject(editor_->rooms()[mine_]);
@@ -351,11 +383,6 @@ TEST_F(BringInWorkflowTest, AFileThatChangesAgainIsNeverJoined) {
   const auto mine = Room(mine_);
   ASSERT_NO_FATAL_FAILURE(OthersSave(
       others_, [](DungeonEditorV2&, zelda3::Room& room) { MoveObject(room); }));
-  const auto refused =
-      EditorManagerBringInTestPeer::Reload(*manager_, std::string(64, '0'));
-  EXPECT_EQ(refused.code(), absl::StatusCode::kAborted) << refused;
-  EXPECT_EQ(manager_->GetCurrentRom()->vector(), before_);
-
   ASSERT_OK(manager_->OpenSavedFileChanges());
   const auto listed = theirs_;
   ASSERT_NO_FATAL_FAILURE(OthersSave(

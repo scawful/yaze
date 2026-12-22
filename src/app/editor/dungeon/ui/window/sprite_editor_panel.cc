@@ -1682,6 +1682,13 @@ void SpriteEditorPanel::DrawSpriteLibrary(bool split_for_room_list,
               metadata += " · ";
             metadata += absl::StrFormat("%d subtype%s", info.variant_count,
                                         info.variant_count == 1 ? "" : "s");
+            if (const auto* entry = canvas_viewer_
+                                        ? canvas_viewer_->ProjectSpriteEntry(id)
+                                        : nullptr) {
+              const auto roles = entry->VariantSummary(true);
+              if (!roles.empty())
+                metadata += "\n" + roles;
+            }
           }
           const char* instruction = nullptr;
           if (show_click_instruction) {

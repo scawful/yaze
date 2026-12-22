@@ -587,6 +587,28 @@ int PickerViewCount(const SpritePickerModel& model, SpritePickerView view) {
 
 }  // namespace
 
+namespace {
+
+const zelda3::SpriteDirectoryEntry* FindCatalogEntry(
+    const std::map<int, zelda3::SpriteDirectoryEntry>* catalog, int sprite_id) {
+  if (!catalog) {
+    return nullptr;
+  }
+  const auto it = catalog->find(sprite_id);
+  return it != catalog->end() ? &it->second : nullptr;
+}
+
+}  // namespace
+
+std::string OverworldSpriteRole(const zelda3::SpriteDirectoryEntry* entry,
+                                int area, int pixel_x, int pixel_y) {
+  if (!entry || pixel_x < 0 || pixel_y < 0)
+    return {};
+  const auto* role =
+      entry->OverworldVariant(area, (pixel_x / 16) % 32, (pixel_y / 16) % 32);
+  return role ? absl::StrFormat("%s  ($%02X)", role->label, role->subtype) : "";
+}
+
 void DrawSpriteTable(std::function<void(int)> onSpriteSelect, int& selected_id,
                      SpriteTableState* state) {
   if (!state) {
@@ -767,8 +789,23 @@ void DrawSpriteTable(std::function<void(int)> onSpriteSelect, int& selected_id,
       }
       tint.reset();
       if (ImGui::IsItemHovered() && !pointer_on_thumbnail) {
+        const auto* entry = FindCatalogEntry(state->sprite_catalog, item.id);
+        const auto sub_summary =
+            entry ? entry->VariantSummary(false) : std::string();
         if (assessment != nullptr && !assessment->reason.empty()) {
-          ImGui::SetTooltip("%s", assessment->reason.c_str());
+          if (!sub_summary.empty()) {
+            ImGui::SetTooltip("%s\n\n%s", assessment->reason.c_str(),
+                              sub_summary.c_str());
+          } else {
+            ImGui::SetTooltip("%s", assessment->reason.c_str());
+          }
+        } else if (!sub_summary.empty()) {
+          if (locating) {
+            ImGui::SetTooltip("Click to find it on the map\n\n%s",
+                              sub_summary.c_str());
+          } else {
+            ImGui::SetTooltip("%s", sub_summary.c_str());
+          }
         } else if (locating) {
           ImGui::SetTooltip("%s", "Click to find it on the map");
         }
@@ -810,10 +847,26 @@ bool DrawSpriteEditorPopup(zelda3::Sprite& sprite,
                           zelda3::ResourceType::kSprite, sprite.id()))
             .c_str(),
         static_cast<int>(sprite.id()), 2);
-    DrawDetailLine("Subtype %d  |  area $%02X  |  pixel (%d, %d)",
-                   static_cast<int>(sprite.subtype()),
-                   static_cast<int>(sprite.map_id()),
-                   static_cast<int>(sprite.x_), static_cast<int>(sprite.y_));
+    const auto* catalog_entry =
+        FindCatalogEntry(state->sprite_catalog, sprite.id());
+    const auto role = OverworldSpriteRole(catalog_entry, sprite.map_id(),
+                                          sprite.x_, sprite.y_);
+    if (!role.empty()) {
+      ImGui::TextWrapped("%s", role.c_str());
+    }
+    DrawDetailLine("Area $%02X  |  tile (%d, %d)  |  pixel (%d, %d)",
+                   static_cast<int>(sprite.map_id()), (sprite.x_ / 16) % 32,
+                   (sprite.y_ / 16) % 32, static_cast<int>(sprite.x_),
+                   static_cast<int>(sprite.y_));
+    if (catalog_entry && !catalog_entry->variants.empty()) {
+      const auto roles = catalog_entry->VariantSummary(false);
+      if (!roles.empty()) {
+        ImGui::SetItemTooltip("%s\n\n%s",
+                              "The game chooses the role. Overworld records "
+                              "have no subtype field.",
+                              roles.c_str());
+      }
+    }
 
     // The host fills `picker` for this map/phase; an invalid model keeps the
     // plain table.

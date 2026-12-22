@@ -74,6 +74,7 @@ struct Edit {
   int expected = -1;
   std::optional<World> world;
   std::optional<Bytes> before;
+  std::optional<Bytes> sheets;
   std::optional<int> donor;
   std::optional<Bytes> donor_before;
   std::set<std::string> users;
@@ -119,21 +120,39 @@ absl::StatusOr<std::vector<Edit>> ReadPlan(const std::string& filename) {
   std::set<int> destinations;
   for (const auto& entry : json) {
     if (!entry.is_object() || !entry.contains("row") ||
-        !entry.at("row").is_string() || !entry.contains("slot") ||
-        !entry.at("slot").is_number_integer() || entry.at("slot") < 0 ||
-        entry.at("slot") > 3 || !entry.contains("before") ||
-        !entry.contains("sheet") || !entry.at("sheet").is_string())
+        !entry.at("row").is_string() || !entry.contains("before"))
+      return absl::InvalidArgumentError("Pin a row and its four current bytes");
+    const bool complete = entry.contains("sheets");
+    if (!complete &&
+        (!entry.contains("slot") || !entry.at("slot").is_number_integer() ||
+         entry.at("slot") < 0 || entry.at("slot") > 3 ||
+         !entry.contains("sheet") || !entry.at("sheet").is_string()))
       return absl::InvalidArgumentError(
-          "Each edit requires hex row, before, numeric slot and hex sheet");
+          "Choose a slot and sheet or four sheets for an existing row");
     Edit edit{};
     ASSIGN_OR_RETURN(edit.row, ParseValue(entry.at("row").get<std::string>(),
                                           zelda3::kNumSpritesets - 1));
     if (!destinations.insert(edit.row).second)
       return absl::InvalidArgumentError("Duplicate target row " +
                                         Hex2(edit.row));
-    edit.slot = entry.at("slot").get<int>();
-    ASSIGN_OR_RETURN(edit.sheet,
-                     ParseValue(entry.at("sheet").get<std::string>(), 0xFE));
+    if (complete) {
+      const auto& ids = entry.at("sheets");
+      if (entry.contains("world") || !ids.is_array() || ids.size() != 4)
+        return absl::InvalidArgumentError(
+            "Expected four sheets for an existing row");
+      auto& sheets = edit.sheets.emplace();
+      for (int i = 0; i < 4; ++i) {
+        if (!ids[i].is_string())
+          return absl::InvalidArgumentError("Use a hex sheet ID in every slot");
+        ASSIGN_OR_RETURN(const int id,
+                         ParseValue(ids[i].get<std::string>(), 0xFE));
+        sheets[i] = static_cast<uint8_t>(id);
+      }
+    } else {
+      edit.slot = entry.at("slot").get<int>();
+      ASSIGN_OR_RETURN(edit.sheet,
+                       ParseValue(entry.at("sheet").get<std::string>(), 0xFE));
+    }
     ASSIGN_OR_RETURN(edit.before, ParseRow(entry.at("before")));
     edit.expected = (*edit.before)[edit.slot];
     if (entry.contains("world")) {
@@ -150,7 +169,7 @@ absl::StatusOr<std::vector<Edit>> ReadPlan(const std::string& filename) {
                                   zelda3::kNumSpritesets - 1));
       ASSIGN_OR_RETURN(edit.donor_before, ParseRow(entry.at("source_before")));
     } else {
-      if (entry.size() != 5 || !entry.contains("users") ||
+      if (entry.size() != (complete ? 4 : 5) || !entry.contains("users") ||
           !entry.at("users").is_array() || entry.at("users").empty())
         return absl::InvalidArgumentError(
             "Pin all users, e.g. room:123 or map:22:1");
@@ -210,16 +229,7 @@ absl::StatusOr<Bytes> CheckEdit(
       (edit.before && *edit.before != before))
     return absl::FailedPreconditionError("Target row changed: " +
                                          Hex2(edit.row));
-  if (edit.sheet <= zelda3::kSpriteBlocksetGlobalSheetBase ||
-      zelda3::GetGfxSheetStorageKind(edit.sheet) ==
-          zelda3::GfxSheetStorageKind::kCompressed2bpp)
-    return absl::InvalidArgumentError("Expected a 3bpp sprite sheet above $73");
-  const int encoded = edit.sheet - zelda3::kSpriteBlocksetGlobalSheetBase;
   formatter.AddField("row", Hex2(edit.row));
-  formatter.AddField("slot", edit.slot);
-  formatter.AddField("old_raw", Hex2(edit.expected));
-  formatter.AddField("new_raw", Hex2(encoded));
-  formatter.AddField("sheet", Hex2(edit.sheet));
   formatter.AddField("before", RowHex(before));
   std::set<std::string> actual;
   std::set<World> worlds;
@@ -269,10 +279,33 @@ absl::StatusOr<Bytes> CheckEdit(
     after = *edit.donor_before;
     formatter.AddField("clone_from", Hex2(*edit.donor));
   }
-  after[edit.slot] = static_cast<uint8_t>(encoded);
+  for (int slot = 0; slot < 4; ++slot) {
+    if (!edit.sheets && slot != edit.slot)
+      continue;
+    if (assignments.RawByte(edit.row, slot))
+      return absl::FailedPreconditionError(
+          "Build assigns this sprite slot. Edit its source assignment "
+          "instead.");
+    const int sheet = edit.sheets ? (*edit.sheets)[slot] : edit.sheet;
+    if (sheet <= zelda3::kSpriteBlocksetGlobalSheetBase ||
+        zelda3::GetGfxSheetStorageKind(sheet) ==
+            zelda3::GfxSheetStorageKind::kCompressed2bpp)
+      return absl::InvalidArgumentError(
+          "Expected a 3bpp sprite sheet above $73");
+    after[slot] =
+        static_cast<uint8_t>(sheet - zelda3::kSpriteBlocksetGlobalSheetBase);
+  }
+  if (edit.sheets) {
+    formatter.AddField("sheets", RowHex(*edit.sheets));
+  } else {
+    formatter.AddField("slot", edit.slot);
+    formatter.AddField("old_raw", Hex2(edit.expected));
+    formatter.AddField("new_raw", Hex2(after[edit.slot]));
+    formatter.AddField("sheet", Hex2(edit.sheet));
+  }
   for (auto world : worlds) {
     for (int slot = 0; slot < 4; ++slot) {
-      if (!edit.donor && slot != edit.slot)
+      if (!edit.donor && !edit.sheets && slot != edit.slot)
         continue;
       if (after[slot] &&
           !zelda3::IsUsableSpriteSheet(
@@ -429,9 +462,18 @@ absl::Status SpritesetSlotCommandHandler::Execute(
   auto parent = fs::canonical(target.parent_path(), ec);
   if (ec || target.extension() != ".sfc")
     return absl::InvalidArgumentError("Choose a new temporary .sfc");
-  const auto relative = fs::relative(parent, temp, ec);
-  if (ec || relative.empty() || relative.is_absolute() ||
-      *relative.begin() == "..")
+  auto is_under = [](const fs::path& child, const fs::path& root) {
+    std::error_code rel_ec;
+    const auto canon_root = fs::canonical(root, rel_ec);
+    if (rel_ec) {
+      return false;
+    }
+    const auto rel = fs::relative(child, canon_root, rel_ec);
+    return !rel_ec && !rel.empty() && !rel.is_absolute() &&
+           *rel.begin() != "..";
+  };
+  const bool in_temp = is_under(parent, temp) || is_under(parent, "/tmp");
+  if (!in_temp)
     return absl::InvalidArgumentError(
         "Output must be inside the temporary folder");
   const auto path = (parent / target.filename()).string();

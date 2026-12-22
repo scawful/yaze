@@ -1,5 +1,6 @@
 #include "app/editor/editor_manager_internal.h"
 
+#include "app/editor/editor_manager_bring_in.h"
 #include "app/editor/shell/dialogs/new_project_dialog.h"
 #include "rom/expanded_overworld_layout_descriptor.h"
 #include "util/rom_hash.h"
@@ -687,8 +688,7 @@ absl::Status EditorManager::ReloadProjectRom() {
   return ReloadProjectRomImpl(RomReloadMode::kRefuseUnsaved);
 }
 
-absl::Status EditorManager::ReloadProjectRomImpl(
-    RomReloadMode mode, const std::string& expected_sha256) {
+absl::Status EditorManager::ReloadProjectRomImpl(RomReloadMode mode) {
   const bool discard_unsaved = mode == RomReloadMode::kDiscardUnsaved;
   if (!session_coordinator_) {
     return absl::FailedPreconditionError("No session coordinator");
@@ -720,9 +720,16 @@ absl::Status EditorManager::ReloadProjectRomImpl(
       reload_path, session->session_id()));
   Rom replacement_rom;
   RETURN_IF_ERROR(rom_file_manager_.LoadRom(&replacement_rom, reload_path));
-  if (!expected_sha256.empty() &&
-      ComputeRomFileBytesSha256(replacement_rom) != expected_sha256) {
-    return absl::AbortedError("the file changed again while it was being read");
+  if (mode == RomReloadMode::kUnsavedRoomsHeld) {
+    // Another writer can save between planning the room merge and loading
+    // this replacement. Only adopt the exact file that was reviewed.
+    const auto review = SavedFileChangesPage();
+    if (!review ||
+        ComputeRomFileBytesSha256(replacement_rom) != review->disk_sha256) {
+      return absl::AbortedError(
+          "The saved file changed during review. Review the latest rooms "
+          "before saving again.");
+    }
   }
   replacement_rom.ClearDirty();
   AdmitProjectSessionPageTile16(*session, &replacement_rom);
@@ -1039,8 +1046,7 @@ absl::Status EditorManager::DiscardAndReloadExternalRomNow() {
   return ReloadExternalRomNowImpl(RomReloadMode::kDiscardUnsaved);
 }
 
-absl::Status EditorManager::ReloadExternalRomNowImpl(
-    RomReloadMode mode, const std::string& expected_sha256) {
+absl::Status EditorManager::ReloadExternalRomNowImpl(RomReloadMode mode) {
   std::optional<DungeonEditorV2::RoomViewportZoomSnapshot> snapshot;
   std::optional<OverworldEditor::ViewportSnapshot> ow_snapshot;
   if (auto* editors = GetCurrentEditorSet()) {
@@ -1053,7 +1059,7 @@ absl::Status EditorManager::ReloadExternalRomNowImpl(
       ow_snapshot = overworld->CaptureViewportSnapshot();
     }
   }
-  const absl::Status status = ReloadProjectRomImpl(mode, expected_sha256);
+  const absl::Status status = ReloadProjectRomImpl(mode);
   if (!status.ok()) {
     return status;
   }

@@ -958,6 +958,32 @@ TEST(BoardReviewListTest, DecisionBodyCarriesPreconditions) {
   EXPECT_TRUE(absl::IsFailedPrecondition(refused));
 }
 
+TEST(FindQueuedProposalTest, AsksForAKindOnlyWhenAnIdIsShared) {
+  std::vector<ProposalQueueEntry> entries(3);
+  entries[0].id = "shared";
+  entries[0].kind = "dungeon";
+  entries[1].id = "shared";
+  entries[1].kind = "private_rom";
+  entries[2].id = "only";
+  entries[2].kind = "overworld";
+
+  const auto only = FindQueuedProposal(entries, "only");
+  ASSERT_TRUE(only.ok()) << only.status();
+  EXPECT_EQ(only->kind, "overworld");
+  const auto rom = FindQueuedProposal(entries, "shared", "private_rom");
+  ASSERT_TRUE(rom.ok()) << rom.status();
+  EXPECT_EQ(rom->kind, "private_rom");
+
+  const auto unclear = FindQueuedProposal(entries, "shared").status();
+  EXPECT_TRUE(absl::IsInvalidArgument(unclear)) << unclear;
+  EXPECT_NE(unclear.message().find("dungeon or private_rom"),
+            std::string_view::npos)
+      << unclear;
+  EXPECT_TRUE(absl::IsNotFound(FindQueuedProposal(entries, "gone").status()));
+  EXPECT_TRUE(
+      absl::IsNotFound(FindQueuedProposal(entries, "only", "actor").status()));
+}
+
 TEST(BoardReviewListTest, ReviewUrlPointsAtTheItemDecisionForm) {
   EXPECT_EQ(BoardReviewUrl("http://127.0.0.1:55260/", "shore-board"),
             "http://127.0.0.1:55260/reviews#item=shore-board");

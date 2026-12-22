@@ -234,11 +234,14 @@ std::vector<ProposalPreviewPage> LoadProposalPreviewPages(
 
 absl::StatusOr<util::PngImage> ReadProposalPreviewImage(
     const ProposalPreviewPage& page) {
-  auto raw = Read(page.image, kImageLimit);
-  if (!raw || core::ComputeSourceArtifactSha256(*raw) != page.sha256)
-    return absl::FailedPreconditionError(
-        "Preview artwork changed or is missing");
-  std::vector<uint8_t> bytes(raw->begin(), raw->end());
+  std::vector<uint8_t> bytes = page.image_png;
+  if (bytes.empty()) {
+    auto raw = Read(page.image, kImageLimit);
+    if (!raw || core::ComputeSourceArtifactSha256(*raw) != page.sha256)
+      return absl::FailedPreconditionError(
+          "Preview artwork changed or is missing");
+    bytes.assign(raw->begin(), raw->end());
+  }
   int w, h;
   if (!util::ReadPngHeaderSize(bytes, w, h) || w <= 0 || h <= 0 || w > 4096 ||
       h > 4096 || static_cast<int64_t>(w) * h > (12 << 20))

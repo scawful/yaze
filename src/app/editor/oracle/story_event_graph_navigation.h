@@ -36,7 +36,9 @@ inline std::optional<int> ParseStoryEventIntLoose(const std::string& input) {
 }
 
 inline bool IsValidOverworldMapJumpTarget(int map_id) {
-  return map_id >= 0 && map_id < zelda3::kNumOverworldMaps;
+  // This checks the address format. EditorActivator checks DisplayedMapCount()
+  // after loading the current project's assets, including expanded worlds.
+  return map_id >= 0 && map_id < zelda3::kExpandedMapCount;
 }
 
 inline std::optional<int> ResolveStoryLocationMapJumpTarget(

@@ -49,6 +49,8 @@ struct SpriteSlotRequirement {
 struct SpriteSpecificTiles {
   uint8_t slot = 0;
   std::vector<uint8_t> tiles;
+  // A weapon or projectile read that coexists with the primary binding.
+  bool additional_read = false;
 };
 
 struct SpriteDynamicVramInfo {
@@ -70,6 +72,7 @@ struct SpriteOverrideCondition {
   std::optional<SpriteSlotRequirement> loaded_slot_not_in;
   std::string contract_area;
   std::string contract_area_set;
+  bool needs_castle_upload = false;
 };
 
 struct SpriteRequirementOverride {
@@ -80,6 +83,7 @@ struct SpriteRequirementOverride {
   std::optional<SpriteSlotRequirement> primary;
   std::optional<SpriteSlotRequirement> alt_slot;
   std::optional<SpriteDynamicVramInfo> dynamic_vram;
+  std::vector<SpriteSpecificTiles> specific_tiles;
   std::string note;
 };
 
@@ -110,6 +114,8 @@ struct SpriteBuildAssignments {
   bool direct_c9_row = false;
   // Rows written by Overworld/custom_gfx.asm into an empty editable table.
   std::array<std::optional<std::array<uint8_t, 4>>, 4> sea_rows{};
+  // SpecialOverworld_SkyGateSet swaps OW $87 ss=0x10 -> 0x09 (loads Farore $C8).
+  bool sky_gate_swaps_87_to_09 = false;
   std::optional<uint8_t> RawByte(int row, int slot) const;
   // Mushroom_FindSheet takes the first matching table byte. Check the
   // actual window so a Glacia cave or Power Shrine sheet remains independent.
@@ -184,6 +190,8 @@ struct SpriteLocationContext {
   std::optional<uint8_t> saved_world;
   // Only known for a specific placement. Unknown variants remain conservative.
   std::optional<uint8_t> actor_subtype;
+  // The room identity alone does not prove that a compiled guard can draw.
+  bool castle_upload = false;
 };
 
 enum class SpriteLoadStatus : uint8_t {

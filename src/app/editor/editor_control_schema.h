@@ -36,6 +36,7 @@ inline constexpr std::string_view kEditorControlCommands[] = {
     "message.read",
     "proposal.load",
     "proposal.open_draft",
+    "proposal.open_queued",
     "panel.hide",
     "panel.open",
     "editor.switch",

@@ -980,6 +980,57 @@ does not read back or any byte outside the plan changed. `--write` refuses a ROM
 inside an Oracle of Secrets checkout (`Roms/` next to `Oracle_main.asm`) unless
 `--allow-project-rom` is given.
 
+On a native overworld ROM, every tracked sprite, entrance and return uses one of
+255 placement slots. A deleted sprite keeps its slot until the ROM is saved and
+reopened, so Undo can restore it. `placement_slots_total` and
+`placement_slots_available` report the table after the edit, and
+`placement_slots_warning` appears when 16 or fewer slots are left. With no slot
+left, adding fails with `RESOURCE_EXHAUSTED`; `overworld-move-sprite --id`
+changes an existing sprite without using a slot.
+
+Sprite lists for maps `$00-$9F` also share one fixed block of ROM.
+`main_sprite_bytes_total` and `main_sprite_bytes_available` report it, with
+`main_sprite_bytes_warning` at 64 bytes or fewer. A sprite takes 3 bytes, and
+identical lists are stored once, so making the day and night lists of a map
+differ stores that whole list again.
+
+### Review a queued proposal
+
+`proposal-preview` shows a queued private ROM as pictures. It needs no open
+editor and reads the project, the queue and the ROMs without changing them.
+
+```bash
+z3ed proposal-list --project MyProject.yaze --queue --format json
+z3ed proposal-preview --project MyProject.yaze --id rom-1234 --out /tmp/rom-1234
+```
+
+`--out` must be a new or empty folder outside the proposal queue. The command
+writes the following files.
+
+- `map-XX.png` for each changed overworld area, with the baseline on the left
+  and the private ROM on the right. A large area gets one picture, named after
+  its parent map.
+- `preview.json`, which lists the changed maps, what changed on each one, the
+  picture files and any render warnings.
+
+It stops when either ROM is missing or no longer matches the SHA-256 recorded
+with the offer. `live_rom.status` in `preview.json` says whether the project
+ROM is still the baseline: `same_as_baseline`, `same_as_private`,
+`changed_since_baseline`, `missing` or `unreadable`.
+
+Only overworld maps are drawn. `not_compared` lists what the pictures do not
+cover, so a private ROM with only dungeon or code changes has no pictures.
+
+`proposal-open --id` opens a queued entry of any kind in the project that is
+already open in yaze. The active project stays open. Choose **Pictures** beside
+**Maps** for a side-by-side preview, then return to **Maps** to review edits.
+
+```bash
+z3ed proposal-open --project MyProject.yaze --id rom-1234
+```
+
+Add `--kind` to either command when two kinds of proposal share an ID.
+
 ### Graphics Sheet Commands
 - `gfx-catalog-search --catalog <catalog.json> --query "minish pillar" [--limit 1..100] [--format json|text]`
   searches the metadata of one v1 Yaze references or MCGFX objects catalog

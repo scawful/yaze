@@ -146,8 +146,8 @@ absl::Status EditorManager::MoveOntoSavedFile(
   ASSIGN_OR_RETURN(before->unsaved, CaptureUnsavedRooms(*editor));
   before->rom = session->rom;
   before->history = editor->TakeUndoHistory();
-  absl::Status status = ReloadExternalRomNowImpl(
-      RomReloadMode::kUnsavedRoomsHeld, page->disk_sha256);
+  absl::Status status =
+      ReloadExternalRomNowImpl(RomReloadMode::kUnsavedRoomsHeld);
   if (!status.ok()) {
     // The session still holds the open ROM; only its rooms were rebuilt.
     before->rom = Rom();

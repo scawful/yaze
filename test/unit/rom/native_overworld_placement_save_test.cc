@@ -514,5 +514,139 @@ TEST_F(NativePlacementSaveTest, CapacityAndAllocatorRefuseBeforeInsertion) {
   }
 }
 
+// The table is a hard limit, so the editor says so while there is still room.
+TEST_F(NativePlacementSaveTest, WarnsWhileTheTableStillHasRoom) {
+  const char* path = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!path || !std::filesystem::exists(path))
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS";
+  Rom legacy;
+  ASSERT_TRUE(legacy.LoadFromData(ReadBytes(path)).ok());
+  zelda3::Overworld reference(&legacy);
+  ASSERT_TRUE(reference.Load(&legacy).ok());
+  // `spare` slots are free: never used, or held by saved deleted sprites.
+  for (const bool tombstones : {false, true}) {
+    SCOPED_TRACE(tombstones);
+    constexpr size_t kSpare = 18;
+    NativeDirectoryFixture fixture;
+    fixture.SeedLoadedLegacyForModelTest(legacy, reference);
+    fixture.UpgradeToRevision4();
+    auto metadata = fixture.SeedCanonicalPlacementRows();
+    while (metadata.placements.size() <
+           rom::kNativeAuthoringMetadataSlots - kSpare) {
+      metadata.placements.push_back(
+          {metadata.next_placement_id++, rom::NativePlacementState::kPending,
+           rom::NativeAuthoringDoorPlacement{0xB0, 0, 0, std::nullopt,
+                                             std::nullopt}});
+    }
+    for (size_t i = 0; tombstones && i < kSpare; ++i) {
+      metadata.placements.push_back(
+          {metadata.next_placement_id++, rom::NativePlacementState::kDeleted,
+           rom::NativeAuthoringSpritePlacement{1, 0xB0, 0, {14, 23, 0x52}}});
+    }
+    const auto encoded =
+        rom::EncodeNativeOverworldAuthoringMetadata(metadata, 192);
+    ASSERT_TRUE(encoded.ok()) << encoded.status();
+    std::copy(encoded->begin(), encoded->end(),
+              fixture.bytes.begin() + fixture.Entry(412).pc_address);
+    fixture.Seal();
+    Rom document;
+    ASSERT_TRUE(document.LoadFromData(fixture.bytes).ok());
+    zelda3::Overworld world(&document);
+    ASSERT_TRUE(world.Load(&document).ok());
+    ASSERT_TRUE(world.LoadSprites().ok());
+    editor::EntityMutationService service(world);
+    int column = 0;
+    auto insert = [&] {
+      return service.InsertEntity(
+          "sprite", ImVec2(static_cast<float>(16 * column++), 3104), 0xB0, 1);
+    };
+    auto says = [](const auto& result, const char* text) {
+      return result.warning_message.find(text) != std::string::npos;
+    };
+
+    // Control: 17 slots remain after this one, so nothing is said.
+    const auto roomy = insert();
+    ASSERT_TRUE(roomy.ok()) << roomy.status;
+    EXPECT_FALSE(says(roomy, "placement slots")) << roomy.warning_message;
+    const auto near_full = insert();
+    ASSERT_TRUE(near_full.ok()) << near_full.status;
+    EXPECT_TRUE(says(near_full, "16 of 255 placement slots left"))
+        << near_full.warning_message;
+    EXPECT_FALSE(says(near_full, "reopen the ROM to free"))
+        << near_full.warning_message;
+
+    // A sprite deleted now keeps its slot for Undo until the ROM is reopened.
+    ASSERT_TRUE(service.DeleteSprite(FindId(world, 0x5002), 1).ok());
+    const auto held = insert();
+    ASSERT_TRUE(held.ok()) << held.status;
+    EXPECT_TRUE(says(held, "15 of 255 placement slots left"))
+        << held.warning_message;
+    EXPECT_TRUE(says(held, "reopen the ROM to free 1 more"))
+        << held.warning_message;
+    FindId(world, 0x5002)->set_deleted(false);
+
+    for (int left = 14; left >= 0; --left) {
+      SCOPED_TRACE(left);
+      const auto result = insert();
+      ASSERT_TRUE(result.ok()) << result.status;
+      EXPECT_TRUE(says(result, "placement slots")) << result.warning_message;
+      if (left == 0)
+        EXPECT_TRUE(says(result, "All 255 placement slots are in use"))
+            << result.warning_message;
+    }
+    // Every slot is live, so only deleting a sprite can make room.
+    const auto refused = insert();
+    EXPECT_EQ(refused.status.code(), absl::StatusCode::kResourceExhausted);
+    EXPECT_NE(refused.status.message().find("All 255"), absl::string_view::npos)
+        << refused.status;
+  }
+}
+
+// This fixture's list pool for maps $00-$9F is already full. The insert itself
+// succeeds and only Save would refuse, so the insert has to say so.
+TEST_F(NativePlacementSaveTest, WarnsWhenMainSpriteListsWillNotFit) {
+  const char* path = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!path || !std::filesystem::exists(path))
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS";
+  Rom legacy;
+  ASSERT_TRUE(legacy.LoadFromData(ReadBytes(path)).ok());
+  zelda3::Overworld reference(&legacy);
+  ASSERT_TRUE(reference.Load(&legacy).ok());
+  NativeDirectoryFixture fixture;
+  fixture.SeedLoadedLegacyForModelTest(legacy, reference);
+  Rom document;
+  ASSERT_TRUE(document.LoadFromData(fixture.bytes).ok());
+  zelda3::Overworld world(&document);
+  ASSERT_TRUE(world.Load(&document).ok());
+  ASSERT_TRUE(world.LoadSprites().ok());
+  const auto before = world.native_main_sprite_data();
+  ASSERT_TRUE(before.has_value());
+  EXPECT_LE(before->used, before->total);
+  auto save_status = [&] {
+    const auto edits = world.PrepareNativeSpriteSave();
+    return edits.ok()
+               ? rom::PlanNativeOverworldSpriteSave(document.vector(), *edits)
+                     .status()
+               : edits.status();
+  };
+  editor::EntityMutationService service(world);
+  // Control: the Lyra Sea maps use another pool.
+  const auto sea = service.InsertEntity("sprite", ImVec2(16, 3104), 0xB0, 1);
+  ASSERT_TRUE(sea.ok()) << sea.status;
+  EXPECT_EQ(sea.warning_message.find("maps $00-$9F"), std::string::npos)
+      << sea.warning_message;
+  EXPECT_EQ(world.native_main_sprite_data()->used, before->used);
+
+  const auto main = service.InsertEntity("sprite", ImVec2(1040, 16), 2, 1);
+  ASSERT_TRUE(main.ok()) << main.status;
+  EXPECT_NE(main.warning_message.find("Save will be refused"),
+            std::string::npos)
+      << main.warning_message;
+  EXPECT_GT(world.native_main_sprite_data()->used, before->total);
+  EXPECT_EQ(save_status().code(), absl::StatusCode::kResourceExhausted);
+  world.mutable_sprites(1)->back().set_deleted(true);
+  EXPECT_EQ(world.native_main_sprite_data()->used, before->used);
+}
+
 }  // namespace
 }  // namespace yaze

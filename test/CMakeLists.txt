@@ -862,6 +862,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/project_bundle_verify_test.cc
     unit/cli/project_plan_commands_test.cc
     unit/cli/planning_review_commands_test.cc
+    unit/cli/proposal_preview_commands_test.cc
     unit/cli/project_bundle_archive_test.cc
     unit/rom/rom_test.cc
     unit/rom/rom_copier_header_test.cc

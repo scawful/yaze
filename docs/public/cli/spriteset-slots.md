@@ -11,6 +11,8 @@ Use the effective table index and a slot from 0 through 3. A raw byte of zero is
 
 ## Stage multiple rows together
 
+For a shared row where several slots must change together, supply four global sheet IDs in slot order. For example, `{"row":"78","before":"0E0F1850","sheets":["B0","82","95","C3"],"users":["room:123"]}` changes slots 0 and 2. The tool checks the full old row, every consumer and all four sheets in each affected world. A compiler assignment in any slot blocks a full row change. Use the single slot form to preserve empty slots.
+
 For a native layout, pass `--plan edits.json` in place of the single row flags. Check the current values before using this example.
 
 ```json

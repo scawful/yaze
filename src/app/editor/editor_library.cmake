@@ -325,6 +325,7 @@ set(
   app/editor/shell/windows/proposal_inbox_panel.cc
   app/editor/shell/windows/pencil_review.cc
   app/editor/shell/windows/pencil_review_panel.cc
+  app/editor/shell/windows/private_rom_pictures.cc
   app/editor/shell/windows/proposal_preview.cc
   app/editor/shell/windows/proposal_preview_data.cc
   app/editor/shell/windows/proposal_workspace_panel.cc

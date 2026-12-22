@@ -9,6 +9,7 @@
 
 #include "absl/strings/str_format.h"
 #include "nlohmann/json.hpp"
+#include "zelda3/common.h"
 #include "zelda3/sprite/sprite.h"
 
 namespace yaze::zelda3 {
@@ -111,6 +112,48 @@ std::string SpriteDirectoryEntry::DisplayName() const {
   return "Unused";
 }
 
+std::string SpriteDirectoryEntry::VariantSummary(bool dungeon) const {
+  std::string text;
+  int count = 0;
+  for (const auto& v : variants) {
+    if (!v.concrete_subtype || v.label.empty() ||
+        (dungeon ? (v.world_scope == "OW" || v.world_scope == "SpecialOW" ||
+                    v.world_scope == "LW")
+                 : v.world_scope == "UW"))
+      continue;
+    if (++count > 4)
+      continue;
+    if (!text.empty())
+      text += "\n";
+    text += absl::StrFormat("$%02X  %s", v.subtype, v.label);
+  }
+  if (count > 4)
+    text += absl::StrFormat("\n+%d more", count - 4);
+  return text;
+}
+
+const SpriteDirectoryVariant* SpriteDirectoryEntry::OverworldVariant(
+    int map, int x, int y) const {
+  if (map < 0 || map >= kExpandedMapCount || x < 0 || x >= 32 || y < 0 ||
+      y >= 32)
+    return nullptr;
+  for (const auto& role : overworld_roles) {
+    if (role.map != map || (role.x >= 0 && (role.x != x || role.y != y)))
+      continue;
+    const SpriteDirectoryVariant* selected = nullptr;
+    for (const auto& v : variants) {
+      if (!v.concrete_subtype || v.subtype != role.subtype ||
+          v.world_scope == "UW" || v.label.empty())
+        continue;
+      if (selected)
+        return nullptr;
+      selected = &v;
+    }
+    return selected;
+  }
+  return nullptr;
+}
+
 absl::StatusOr<std::map<int, SpriteDirectoryEntry>> ParseProjectSpriteCatalog(
     std::string_view json_text) {
   nlohmann::json json =
@@ -164,10 +207,11 @@ absl::StatusOr<std::map<int, SpriteDirectoryEntry>> ParseProjectSpriteCatalog(
         if (!variant.is_object())
           continue;
         SpriteDirectoryVariant out;
-        out.subtype = variant.contains("subtype") &&
-                              variant["subtype"].is_number_integer()
-                          ? variant["subtype"].get<int>()
-                          : 0;
+        out.concrete_subtype = variant.contains("subtype") &&
+                               variant["subtype"].is_number_integer() &&
+                               variant["subtype"] >= 0 &&
+                               variant["subtype"] <= 255;
+        out.subtype = out.concrete_subtype ? variant["subtype"].get<int>() : 0;
         out.label = StringField(variant, "display_label");
         if (out.label.empty())
           out.label = StringField(variant, "name");
@@ -177,6 +221,38 @@ absl::StatusOr<std::map<int, SpriteDirectoryEntry>> ParseProjectSpriteCatalog(
         out.notes = StringField(variant, "notes");
         out.placement_notes = StringField(variant, "placement_notes");
         entry.variants.push_back(std::move(out));
+      }
+    }
+    if (sprite.contains("overworld_roles")) {
+      const auto& roles = sprite.at("overworld_roles");
+      if (!roles.is_array() || roles.size() > 1024)
+        return absl::InvalidArgumentError(
+            "Expected an array of overworld roles");
+      for (const auto& rule : roles) {
+        auto valid = [&](const char* field, int limit) {
+          return rule.contains(field) && rule[field].is_number_integer() &&
+                 rule[field] >= 0 && rule[field] < limit;
+        };
+        bool located = rule.contains("x") || rule.contains("y");
+        if (!rule.is_object() || !valid("map", kExpandedMapCount) ||
+            !valid("subtype", 256) ||
+            (located && (!valid("x", 32) || !valid("y", 32))) ||
+            rule.size() != (located ? 4u : 2u))
+          return absl::InvalidArgumentError(
+              "Invalid map, tile or subtype in overworld role");
+        const int map = rule.at("map").get<int>();
+        const int x = rule.value("x", -1), y = rule.value("y", -1);
+        for (const auto& old : entry.overworld_roles) {
+          if (old.map == map &&
+              (old.x < 0 || x < 0 || (old.x == x && old.y == y)))
+            return absl::InvalidArgumentError(
+                "Conflicting overworld sprite roles");
+        }
+        entry.overworld_roles.push_back(
+            {map, x, y, rule.at("subtype").get<int>()});
+        if (!entry.OverworldVariant(map, std::max(x, 0), std::max(y, 0)))
+          return absl::InvalidArgumentError(
+              "Unknown or ambiguous overworld subtype");
       }
     }
     entries[id] = std::move(entry);

@@ -741,22 +741,36 @@ class AuthoringSaveWorkflowTest : public ::testing::Test {
               project::RomWritePolicy::kBlock);
   }
 
-  void OpenSavedCopyForInspection(const DisposableOracleProject& fixture,
-                                  const std::filesystem::path& destination) {
-    // Save As does not rebind the source project. Inspect the saved bytes with
-    // a separate temporary descriptor in the same directory so relative custom
-    // assets and wall patterns retain their context. The original descriptor,
-    // development ROM, manifest, and strict write policy remain unchanged.
+  void WriteInspectionProject(const DisposableOracleProject& fixture,
+                              const std::filesystem::path& destination,
+                              DisposableOracleProject* inspection) {
+    // A raw ROM lacks the project's revision-5 admission and asset context.
+    // Keep both while leaving the original descriptor and policy intact.
     const auto source_project = ReadFile(fixture.project);
     std::string text(source_project.begin(), source_project.end());
     ReplaceAssignment(&text, "rom_filename", destination.string());
-    auto inspection = fixture;
-    inspection.project = fixture.root / "saved-copy-inspection.yaze";
+    *inspection = fixture;
+    inspection->rom = destination;
+    inspection->source_hash = util::ComputeFileSha1Hex(destination.string());
+    ASSERT_FALSE(inspection->source_hash.empty());
+    if (text.find("expected_hash=") != std::string::npos) {
+      ReplaceAssignment(&text, "expected_hash", inspection->source_hash);
+    }
+    inspection->project = fixture.root / "saved-copy-inspection.yaze";
     {
-      std::ofstream output(inspection.project);
+      std::ofstream output(inspection->project);
       output << text;
       ASSERT_TRUE(output.good());
     }
+    EXPECT_EQ(ReadFile(fixture.project), source_project);
+  }
+
+  void OpenSavedCopyForInspection(const DisposableOracleProject& fixture,
+                                  const std::filesystem::path& destination) {
+    const auto source_project = ReadFile(fixture.project);
+    DisposableOracleProject inspection;
+    ASSERT_NO_FATAL_FAILURE(
+        WriteInspectionProject(fixture, destination, &inspection));
     manager_.reset();
     Open(inspection);
     ASSERT_NE(manager_, nullptr);

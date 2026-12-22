@@ -156,6 +156,52 @@ TEST(SpriteFrameOwnershipTest, CannonSheetNeedsMatchingLoadersRoomAndGroup) {
   EXPECT_EQ(source(0x00B, 0x35)->effective_sheets[2], 0x92);
 }
 
+TEST(SpriteFrameOwnershipTest,
+     CastleReaderRequiresExactDrawTransferAndKeyOrder) {
+  const char* path = std::getenv("YAZE_CASTLE_GUARD_ROM");
+  const char* rules_path = std::getenv("YAZE_CASTLE_GUARD_RULES");
+  if (!path || !rules_path)
+    GTEST_SKIP() << "Set YAZE_CASTLE_GUARD_ROM and YAZE_CASTLE_GUARD_RULES";
+  Rom rom;
+  auto bytes = util::ReadBinaryFile(path);
+  ASSERT_TRUE(bytes.ok()) << bytes.status();
+  ASSERT_TRUE(rom.LoadFromData({bytes->begin(), bytes->end()}).ok());
+  const auto rules = LoadSpriteRequirementsFromFile(rules_path);
+  ASSERT_TRUE(rules.ok()) << rules.status();
+  const std::array<uint8_t, 6> west{0x1D, 0x43, 0x43, 0x6F, 0x6F, 0x6D};
+  const std::array<uint8_t, 5> key{0x48, 0x43, 0x1D, 0x6F, 0x6E};
+  const auto check = [&](int room, std::span<const uint8_t> roster,
+                         bool allowed) {
+    const auto ctx = BuildDungeonSpriteLocationContext(
+        rom, room, room == 0x70 ? 0x01 : 0x21, roster);
+    ASSERT_TRUE(ctx.ok()) << ctx.status();
+    EXPECT_EQ(ctx->castle_upload, allowed);
+    const auto eval = EvaluateSpriteLocationLoad(0x1d, *ctx, &*rules);
+    EXPECT_EQ(eval.ok(), allowed);
+    if (allowed) {
+      const auto conflicts =
+          FindDynamicVramSlotConflicts(roster, *ctx, &*rules);
+      EXPECT_TRUE(conflicts.empty())
+          << "Unexpected shared tiles in room " << room;
+    }
+  };
+  check(0x70, west, true);
+  check(0x72, key, true);
+  auto reordered = key;
+  std::swap(reordered[0], reordered[1]);
+  check(0x72, reordered, false);
+  const auto draw = rom.ReadLong(SnesToPc(0x30806E + 3 * 0x1D));
+  ASSERT_TRUE(draw.ok());
+  for (auto address : std::array<uint32_t, 5>{0x698005, 0x008BAA, *draw + 0x18,
+                                              0x6CB800, 0x79BD00}) {
+    auto& value = rom.mutable_vector().at(SnesToPc(address));
+    value ^= 1;
+    check(0x70, west, false);
+    value ^= 1;
+  }
+  check(0x70, west, true);
+}
+
 TEST(SpriteFrameOwnershipTest, BothLoadPathsAndDrawMustMatchOnOracle) {
   const char* path = std::getenv("YAZE_ORACLE_HAZARD_ROM");
   if (!path || !*path)

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -1063,6 +1064,39 @@ TEST(DungeonSpriteAuditsTest, SubtypeRulesArePerPlacementIncludingSharedIds) {
   EXPECT_FALSE(audit().missing_gfx);
 }
 
+TEST(DungeonSpriteAuditsTest, BeamUsesAnotherSlotWhileAlternateDoesNot) {
+  const auto rules = R"json({
+    "schema":"oracle.sprite_requirements.v1","sprites":[
+     {"id":"0xB4","name":"Transfer","kind":"dynamic_vram","scope":"both",
+      "dynamic_vram":{"vram_slots":[3],"tiles":["0xC5"]}},
+     {"id":"0x9B","name":"Wizard","kind":"static_sheet","scope":"both",
+      "slot":2,"allowed_sheets":["0x98"],"specific_tiles":[
+      {"slot":2,"tiles":["0x86"]},{"slot":3,"tiles":["0xC5","0xD2"],"additional_read":true}]},
+     {"id":"0x2C","name":"Alternate","kind":"static_sheet","scope":"both",
+      "slot":3,"allowed_sheets":["0xAB"],"alt_slot":{"slot":1,"allowed_sheets":["0xAB"]},
+      "specific_tiles":[{"slot":1,"tiles":["0x45"]},{"slot":3,"tiles":["0xC5"]}]}]})json";
+  const auto check = [&](const std::string& doc, size_t count) {
+    auto catalog = zelda3::SpriteRequirementsCatalog::ParseJson(doc);
+    ASSERT_TRUE(catalog.ok()) << catalog.status();
+    zelda3::SpriteLocationContext ctx;
+    ctx.effective_sheets = {0, 0xAB, 0x98, 0xC5};
+    const std::array<uint8_t, 3> ids = {0xB4, 0x9B, 0x2C};
+    const auto rows = zelda3::FindDynamicVramSlotConflicts(ids, ctx, &*catalog);
+    ASSERT_EQ(rows.size(), count);
+    if (!count)
+      return;
+    EXPECT_EQ(rows.front().static_sprite_id, 0x9B);
+    EXPECT_EQ(rows.front().slot, 3);
+    EXPECT_EQ(rows.front().overlapping_tiles, std::vector<uint8_t>{0xC5});
+  };
+  check(rules, 1);
+  std::string other(rules);
+  other.replace(other.find("0xC5"), 4, "0xF6");
+  check(other, 0);
+  other.replace(other.find("0xD2"), 4, "0x42");
+  EXPECT_FALSE(zelda3::SpriteRequirementsCatalog::ParseJson(other).ok());
+}
+
 TEST(DungeonSpriteAuditsTest, SparseUploadSkipsOnlyProvenDisjointStaticReads) {
   auto catalog = zelda3::SpriteRequirementsCatalog::ParseJson(R"json({
     "schema":"oracle.sprite_requirements.v1","sprites":[
@@ -1253,6 +1287,34 @@ TEST(DungeonSpriteAuditsTest, SpriteSlotRequiresAnUnusedRowForExplicitWorld) {
   invalid = edits;
   invalid.push_back(edits[0]);
   reject(invalid);
+  auto full = edits;
+  full[1] = {{"row", "78"},
+             {"before", "0E0F1850"},
+             {"sheets", {"B0", "82", "95", "C3"}},
+             {"users", {"room:123"}}};
+  invalid = full;
+  invalid[1]["sheets"][3] = "73";
+  reject(invalid);
+  invalid = full;
+  invalid[1]["sheets"][2] = nullptr;
+  reject(invalid);
+  invalid = full;
+  invalid[1]["sheets"].erase(2);
+  reject(invalid);
+  invalid = full;
+  invalid[1]["slot"] = 0;
+  reject(invalid);
+  invalid = full;
+  invalid[1]["users"] = {"room:123", "room:124"};
+  reject(invalid);
+  invalid = full;
+  invalid[1]["before"] = "0E0F1851";
+  reject(invalid);
+  invalid = full;
+  invalid[0].erase("slot");
+  invalid[0].erase("sheet");
+  invalid[0]["sheets"] = full[1]["sheets"];
+  reject(invalid);
   const auto wrote = check_plan(edits);
   ASSERT_TRUE(wrote.ok()) << wrote;
   EXPECT_TRUE(before == rom.vector());
@@ -1269,6 +1331,198 @@ TEST(DungeonSpriteAuditsTest, SpriteSlotRequiresAnUnusedRowForExplicitWorld) {
   EXPECT_TRUE(reopened.vector() == expected);
   EXPECT_FALSE(check_plan(edits).ok());
   EXPECT_TRUE(rom.vector() == before);
+  ASSERT_TRUE(fs::remove(output));
+  const auto wrote_full = check_plan(full);
+  ASSERT_TRUE(wrote_full.ok()) << wrote_full;
+  const auto changed = nlohmann::json::parse(report);
+  EXPECT_EQ(changed.at("changed_bytes"), 6);
+  EXPECT_EQ(changed.at("edits")[1].at("after"), "3D0F2250");
+  expected[zelda3::kSpriteBlocksetTablePc + 0x78 * 4 + 2] = 0x22;
+  Rom full_reopened;
+  ASSERT_TRUE(full_reopened.LoadFromFile(output.string()).ok());
+  EXPECT_TRUE(full_reopened.vector() == expected);
+  EXPECT_TRUE(rom.vector() == before);
+  fs::remove_all(root);
+}
+
+TEST(DungeonSpriteAuditTest,
+     OverrideSpecificTilesClearDisjointOverlapAndKeepRealOverlap) {
+  auto make_catalog = [](const std::string& ov_specific_json) {
+    const std::string doc =
+        R"json({"schema":"oracle.sprite_requirements.v1","sprites":[
+          {"id":"0x77","name":"DekuLeaf","kind":"dynamic_vram","scope":"both",
+           "dynamic_vram":{"reads_slots":[],"vram_slots":[2],
+             "tiles":["0x80","0x81","0x82","0x83","0x90","0x91","0x92","0x93"]}},
+          {"id":"0xA0","name":"DekuScrubNPC","kind":"static_sheet","slot":0,
+           "allowed_sheets":["0xA6"],"scope":"both",
+           "overrides":[{"when":{"scope":"ow","context_ids":["0xA8"]},
+             "name":"DekuVillageCast","slot":2,"allowed_sheets":["0xB8"],
+             "note":"OW A8 cast")json" +
+        ov_specific_json + R"json(}]}]})json";
+    return zelda3::LoadSpriteRequirementsFromJson(doc);
+  };
+
+  zelda3::SpriteLocationContext ctx;
+  ctx.scope = zelda3::SpriteRequirementScope::kOverworld;
+  ctx.context_id = 0xA8;
+  ctx.parent_id = 0xA8;
+  ctx.phase = 1;
+  ctx.raw_sheets = {0x96, 0x97, 0xB8, 0x98};
+  ctx.effective_sheets = ctx.raw_sheets;
+  const std::vector<uint8_t> actors = {0x77, 0xA0};
+
+  // Disjoint override tiles clear the false conflict.
+  auto disjoint = make_catalog(
+      R"json(,"specific_tiles":[{"slot":2,"tiles":["0x84","0x85","0xB4","0xB5"]}])json");
+  ASSERT_TRUE(disjoint.ok()) << disjoint.status();
+  EXPECT_TRUE(
+      zelda3::FindDynamicVramSlotConflicts(actors, ctx, &*disjoint).empty());
+
+  // A real overlapping tile still raises SPR-VRAM-001.
+  auto overlap = make_catalog(
+      R"json(,"specific_tiles":[{"slot":2,"tiles":["0x80","0x84"]}])json");
+  ASSERT_TRUE(overlap.ok()) << overlap.status();
+  const auto real_conflicts =
+      zelda3::FindDynamicVramSlotConflicts(actors, ctx, &*overlap);
+  ASSERT_EQ(real_conflicts.size(), 1u);
+  EXPECT_EQ(real_conflicts[0].slot, 2);
+
+  // Without override specific_tiles, the warning stays conservatively active.
+  auto unknown = make_catalog("");
+  ASSERT_TRUE(unknown.ok()) << unknown.status();
+  EXPECT_EQ(zelda3::FindDynamicVramSlotConflicts(actors, ctx, &*unknown).size(),
+            1u);
+  for (const auto* invalid :
+       {"null", "[]", R"([{"slot":2,"tiles":["0x44"]}])",
+        R"([{"slot":1,"tiles":["0x44"]}])",
+        R"([{"slot":1,"tiles":["0x44"],"additional_read":true}])",
+        R"([{"slot":2,"tiles":["0x84"]},{"slot":2,"tiles":["0x88"]}])"}) {
+    EXPECT_FALSE(
+        make_catalog(std::string(",\"specific_tiles\":") + invalid).ok())
+        << invalid;
+  }
+}
+
+TEST(DungeonSpriteAuditTest,
+     SkyGateSetSwapsOw87Spriteset10To09OnlyWhenDeclared) {
+  std::vector<uint8_t> data(0x200000, 0);
+  // ss=0x10 lacks 0xC8; ss=0x09 puts raw 0x55 (global 0xC8) in Slot 2.
+  const size_t ss10 = zelda3::kSpriteBlocksetTablePc + 0x10 * 4;
+  data[ss10 + 0] = 0x3D;
+  data[ss10 + 1] = 0x0D;
+  data[ss10 + 2] = 0x0C;
+  data[ss10 + 3] = 0x10;
+  const size_t ss09 = zelda3::kSpriteBlocksetTablePc + 0x09 * 4;
+  data[ss09 + 0] = 0x1F;
+  data[ss09 + 1] = 0x49;
+  data[ss09 + 2] = 0x55;
+  data[ss09 + 3] = 0x42;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+
+  zelda3::SpriteRuntimeContracts active;
+  active.assignments.sky_gate_swaps_87_to_09 = true;
+  const std::vector<uint8_t> actors = {0x73};
+
+  auto swapped = zelda3::BuildOverworldSpriteLocationContext(
+      rom, 0x87, 0x87, 1, 0x10, actors, true, &active);
+  ASSERT_TRUE(swapped.ok()) << swapped.status();
+  EXPECT_EQ(swapped->effective_sheets[2], 0xC8);
+
+  // Disabled contract or any other map/spriteset preserves raw ss=0x10.
+  zelda3::SpriteRuntimeContracts inactive;
+  auto raw_87 = zelda3::BuildOverworldSpriteLocationContext(
+      rom, 0x87, 0x87, 1, 0x10, actors, true, &inactive);
+  ASSERT_TRUE(raw_87.ok()) << raw_87.status();
+  EXPECT_EQ(raw_87->effective_sheets[2], 0x7F);
+
+  auto other_map = zelda3::BuildOverworldSpriteLocationContext(
+      rom, 0x88, 0x88, 1, 0x10, actors, true, &active);
+  ASSERT_TRUE(other_map.ok()) << other_map.status();
+  EXPECT_EQ(other_map->effective_sheets[2], 0x7F);
+}
+
+TEST(DungeonSpriteAuditTest,
+     RequirementsPathCanonicalizesAndCompareReportsDeltas) {
+  namespace fs = std::filesystem;
+  const auto root =
+      fs::temp_directory_path() /
+      ("yaze-audit-compare-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  ASSERT_TRUE(fs::create_directories(root));
+  const auto baseline = root / "baseline.json";
+  std::ofstream(baseline) << R"json({"findings":[
+    {"id":"old_issue","location":"room 0x001","message":"stale warning"}
+  ]})json";
+
+  std::vector<uint8_t> data(0x200000, 0);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+
+  DungeonSpriteLoadAuditCommandHandler handler;
+  std::string out;
+  const auto missing_req = handler.Run(
+      {"--room=0x000", "--requirements=" + (root / "missing.json").string(),
+       "--format=json"},
+      &rom, &out);
+  EXPECT_TRUE(absl::IsNotFound(missing_req)) << missing_req;
+
+  const auto bad_cmp = handler.Run(
+      {"--room=0x000", "--compare=" + (root / "no_cmp.json").string(),
+       "--format=json"},
+      &rom, &out);
+  EXPECT_TRUE(absl::IsNotFound(bad_cmp)) << bad_cmp;
+
+  out.clear();
+  const auto compared = handler.Run(
+      {"--room=0x000", "--compare=" + baseline.string(), "--format=json"}, &rom,
+      &out);
+  ASSERT_TRUE(compared.ok()) << compared;
+  const auto parsed = nlohmann::json::parse(out, nullptr, false);
+  ASSERT_FALSE(parsed.is_discarded()) << out;
+  ASSERT_TRUE(parsed.contains("comparison"));
+  EXPECT_EQ(parsed["comparison"]["baseline_count"], 1);
+  EXPECT_EQ(parsed["comparison"]["removed_count"], 1);
+  EXPECT_EQ(parsed["comparison"]["removed"][0]["id"], "old_issue");
+
+  const auto compare = [&]() {
+    out.clear();
+    return handler.Run(
+        {"--room=0x000", "--compare=" + baseline.string(), "--format=json"},
+        &rom, &out);
+  };
+  for (const auto* invalid :
+       {R"({"findings":[17]})", R"({"findings":[{"id":42}]})",
+        R"({"findings":[{"id":"foo","location":[],"message":"bar"}]})",
+        R"({"command":"overworld-sprite-load-audit","findings":[]})"}) {
+    std::ofstream(baseline) << invalid;
+    EXPECT_TRUE(absl::IsInvalidArgument(compare())) << invalid;
+  }
+  auto two = parsed;
+  for (int n = 0; n < 2; ++n)
+    two["findings"].push_back(parsed["comparison"]["removed"][0]);
+  std::ofstream(baseline) << two.dump();
+  ASSERT_TRUE(compare().ok());
+  const auto delta = nlohmann::json::parse(out).at("comparison");
+  EXPECT_EQ(delta.at("removed_count"), 2);
+  EXPECT_EQ(delta.at("removed").size(), 2);
+  EXPECT_EQ(delta.at("added_count"), 0);
+
+  ASSERT_TRUE(fs::create_directories(root / "Overworld"));
+  const auto gate = root / "Overworld/special_overworld_quality.asm";
+  const std::string start =
+      "CPX.b #$87 : BEQ SpecialOverworld_SkyGateSet\n"
+      "SpecialOverworld_SkyGateSet:\n"
+      "CMP.b #$10 : BNE SpecialOverworld_CheckSet\n";
+  const auto declared = [&](const std::string& body) {
+    std::ofstream(gate) << start << body;
+    return zelda3::ReadSpriteBuildAssignments(root).sky_gate_swaps_87_to_09;
+  };
+  EXPECT_TRUE(declared("  ; comment\n  LDA.b #$09 ; outdoor\n RTL\n"));
+  EXPECT_FALSE(declared("; LDA.b #$09\nRTL\n"));
+  EXPECT_FALSE(declared("LDA.b #$08\nRTL\nLater:\nLDA.b #$09\nRTL\n"));
+  EXPECT_FALSE(declared("Later:\nLDA.b #$09\nRTL\n"));
   fs::remove_all(root);
 }
 
