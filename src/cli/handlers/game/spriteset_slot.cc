@@ -220,6 +220,48 @@ absl::StatusOr<std::vector<Edit>> ReadEdits(
   return std::vector<Edit>{edit};
 }
 
+void AddSharedUsers(const std::vector<User>& users,
+                    resources::OutputFormatter& formatter) {
+  formatter.BeginArray("shared_users");
+  for (const auto& u : users) {
+    formatter.BeginObject();
+    if (u.phase < 0)
+      formatter.AddField("room", absl::StrFormat("0x%03X", u.id));
+    else {
+      formatter.AddField("map", Hex2(u.id));
+      formatter.AddField("phase", u.phase);
+    }
+    formatter.AddField("world", static_cast<int>(u.world));
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+}
+
+// The assignment belongs to the compiler even when Saved and Build happen
+// to agree today. Include all of its users, including rooms with no sprites.
+void InspectRow(int row, const Bytes& saved,
+                const zelda3::SpriteBuildAssignments& assignments,
+                const std::vector<User>& users, bool only_assigned,
+                resources::OutputFormatter& formatter) {
+  Bytes built = saved;
+  Json slots = Json::array();
+  for (int slot = 0; slot < 4; ++slot) {
+    if (const auto forced = assignments.RawByte(row, slot)) {
+      built[slot] = *forced;
+      slots.push_back(slot);
+    }
+  }
+  if (only_assigned && slots.empty())
+    return;
+  formatter.BeginObject();
+  formatter.AddField("row", Hex2(row));
+  formatter.AddField("saved_row", RowHex(saved));
+  formatter.AddField("build_row", RowHex(built));
+  formatter.AddRawJsonField("source_slots", slots.dump());
+  AddSharedUsers(users, formatter);
+  formatter.EndObject();
+}
+
 absl::StatusOr<Bytes> CheckEdit(
     const Edit& edit, const zelda3::GameData& data,
     const zelda3::SpriteBuildAssignments& assignments, Users& users,
@@ -233,21 +275,11 @@ absl::StatusOr<Bytes> CheckEdit(
   formatter.AddField("before", RowHex(before));
   std::set<std::string> actual;
   std::set<World> worlds;
-  formatter.BeginArray("shared_users");
+  AddSharedUsers(users[edit.row], formatter);
   for (const auto& u : users[edit.row]) {
     worlds.insert(u.world);
     actual.insert(u.Key());
-    formatter.BeginObject();
-    if (u.phase < 0)
-      formatter.AddField("room", absl::StrFormat("0x%03X", u.id));
-    else {
-      formatter.AddField("map", Hex2(u.id));
-      formatter.AddField("phase", u.phase);
-    }
-    formatter.AddField("world", static_cast<int>(u.world));
-    formatter.EndObject();
   }
-  formatter.EndArray();
   if (edit.world) {
     if (!actual.empty())
       return absl::FailedPreconditionError(
@@ -330,6 +362,10 @@ resources::CommandHandler::Descriptor SpritesetSlotCommandHandler::Describe()
       "Inspect every shared room and map phase before staging 3bpp "
       "spriteset rows in a detached copy.";
   d.entries = {
+      {"--inspect",
+       "List Saved, Build and all room or map users. Omit --row to inspect "
+       "every compiler-assigned row.",
+       ""},
       {"--plan",
        "JSON array of pinned row edits. See the spriteset slot guide.", ""},
       {"--row", "Effective spriteset table row (hex).", ""},
@@ -353,7 +389,28 @@ absl::Status SpritesetSlotCommandHandler::Execute(
   if (!rom || !rom->is_loaded())
     return absl::FailedPreconditionError("Load a ROM");
 
-  ASSIGN_OR_RETURN(const auto edits, ReadEdits(parser));
+  const bool inspect = parser.HasFlag("inspect");
+  std::optional<int> row_to_inspect;
+  std::vector<Edit> edits;
+  if (parser.HasExplicitValue("inspect"))
+    return absl::InvalidArgumentError("Use --inspect without a value");
+  if (inspect) {
+    for (const auto* key :
+         {"slot", "sheet", "expect-raw", "world", "plan", "write", "out"}) {
+      if (parser.HasFlag(key) || !parser.GetStrings(key).empty())
+        return absl::InvalidArgumentError(
+            "Inspection accepts no edit or output arguments");
+    }
+    const auto rows = parser.GetStrings("row");
+    if (!rows.empty() || parser.HasFlag("row")) {
+      if (rows.size() != 1)
+        return absl::InvalidArgumentError("Specify one --row");
+      ASSIGN_OR_RETURN(row_to_inspect,
+                       ParseValue(rows.front(), zelda3::kNumSpritesets - 1));
+    }
+  } else {
+    ASSIGN_OR_RETURN(edits, ReadEdits(parser));
+  }
   const auto context = parser.GetString("project-context");
   const auto out = parser.GetString("out");
   const bool plan = parser.GetString("plan").has_value();
@@ -370,6 +427,9 @@ absl::Status SpritesetSlotCommandHandler::Execute(
     return absl::FailedPreconditionError("Project and input ROM do not match");
   const bool native =
       rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout());
+  if (inspect && project.code_folder.empty())
+    return absl::FailedPreconditionError(
+        "Inspection needs a project code folder");
   if (plan && (!native || project.code_folder.empty()))
     return absl::FailedPreconditionError(
         "Plans require a native layout and project code folder");
@@ -384,6 +444,18 @@ absl::Status SpritesetSlotCommandHandler::Execute(
         project.GetAbsolutePath(project.code_folder));
   ASSIGN_OR_RETURN(auto users, CollectUsers(*rom, *data, assignments));
   formatter.AddField("dry_run", !out.has_value());
+  if (inspect) {
+    formatter.BeginArray("rows");
+    for (int row = 0; row < zelda3::kNumSpritesets; ++row) {
+      if (row_to_inspect && row != *row_to_inspect)
+        continue;
+      InspectRow(row, data->spriteset_ids[row], assignments, users[row],
+                 !row_to_inspect, formatter);
+    }
+    formatter.EndArray();
+    formatter.AddField("changed_bytes", 0);
+    return absl::OkStatus();
+  }
   // Apply each operation to the same detached copy. A late rejection never
   // publishes earlier changes. No project header or map selector is edited.
   Rom staged;
@@ -408,6 +480,7 @@ absl::Status SpritesetSlotCommandHandler::Execute(
       formatter.AddField("build_raw", Hex2(*forced));
       formatter.AddField("source_owned", true);
       formatter.AddField("editable", false);
+      AddSharedUsers(users[edit.row], formatter);
       formatter.AddField("changed_bytes", 0);
       return absl::OkStatus();
     }

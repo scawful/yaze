@@ -866,8 +866,18 @@ void GfxGroupEditor::DrawSpritesetViewer(bool sheet_only) {
                 build_assignments_.RawByte(ws.selected_spriteset, idx)) {
           const int stored =
               game_data_->spriteset_ids[ws.selected_spriteset][idx];
-          ImGui::Text("Slot %d  raw $%02X", idx, stored);
-          ImGui::Text("Build assigns $%02X", *forced + 0x73);
+          // Compare like for like. Zero means no sheet, never sheet $73.
+          const auto sheet_name = [](int raw) {
+            return raw ? absl::StrFormat(
+                             "$%02X",
+                             raw + zelda3::kSpriteBlocksetGlobalSheetBase)
+                       : std::string("empty");
+          };
+          ImGui::Text("Slot %d   Saved %s   Build %s", idx,
+                      sheet_name(stored).c_str(), sheet_name(*forced).c_str());
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Build sets this slot. Raw bytes $%02X to $%02X.",
+                              stored, *forced);
           continue;
         }
         const bool slot_mod =

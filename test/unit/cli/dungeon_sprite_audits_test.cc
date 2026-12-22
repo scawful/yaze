@@ -1323,6 +1323,41 @@ TEST(DungeonSpriteAuditsTest, SpriteSlotRequiresAnUnusedRowForExplicitWorld) {
   const auto root = fs::temp_directory_path() / "yaze-sprite-plan-verify";
   ASSERT_TRUE(fs::create_directory(root));
   const auto plan = root / "plan.json", output = root / "private.sfc";
+  {
+    SpritesetSlotCommandHandler handler;
+    auto review = [&](std::vector<std::string> extra) {
+      std::vector<std::string> args = {"--format=json", "--inspect",
+                                       "--project-context", file};
+      args.insert(args.end(), extra.begin(), extra.end());
+      report.clear();
+      return handler.Run(args, &rom, &report);
+    };
+    ASSERT_TRUE(review({"--row", "0x78"}).ok()) << report;
+    const auto rows = nlohmann::json::parse(report).at("rows");
+    ASSERT_EQ(rows.size(), 1);
+    EXPECT_EQ(rows[0].at("saved_row"), "0E0F1850");
+    EXPECT_EQ(rows[0].at("build_row"), rows[0].at("saved_row"));
+    EXPECT_TRUE(rows[0].at("source_slots").empty());
+    ASSERT_EQ(rows[0].at("shared_users").size(), 1);
+    EXPECT_EQ(rows[0].at("shared_users")[0].at("room"), "0x123");
+    ASSERT_TRUE(review({}).ok()) << report;
+    const auto assigned = nlohmann::json::parse(report);
+    EXPECT_EQ(assigned.at("changed_bytes"), 0);
+    const auto& overrides = assigned.at("rows");
+    const auto it =
+        std::find_if(overrides.begin(), overrides.end(),
+                     [](const auto& row) { return row.at("row") == "0x6B"; });
+    ASSERT_NE(it, overrides.end());
+    EXPECT_EQ(it->at("source_slots"), nlohmann::json::array({1}));
+    EXPECT_FALSE(it->at("shared_users").empty());
+    EXPECT_EQ(it->at("build_row").get<std::string>().substr(2, 2), "3D");
+    EXPECT_FALSE(review({"--write", "--out", output.string()}).ok());
+    EXPECT_FALSE(review({"--row", "6B", "--slot", "1"}).ok());
+    EXPECT_FALSE(review({"--row", "6B", "--row", "73"}).ok());
+    EXPECT_FALSE(review({"--row", "FFFF"}).ok());
+    EXPECT_FALSE(fs::exists(output));
+    EXPECT_TRUE(rom.vector() == before);
+  }
   auto edits = nlohmann::json::parse(R"json([
     {"row":"37","before":"00000000","slot":0,"sheet":"B0","world":0,
      "clone_from":"0F","source_before":"33494E3B"},
