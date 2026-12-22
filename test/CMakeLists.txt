@@ -670,6 +670,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/graphics_scratch_asset_test.cc
     unit/editor/scratch_bin_roundtrip_test.cc
     unit/editor/scratch_sprite_preview_test.cc
+    unit/editor/assembled_paint_test.cc
     unit/editor/scratch_workspace_test.cc
     unit/editor/plan_art_store_test.cc
     unit/editor/shape_presets_test.cc

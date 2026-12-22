@@ -226,11 +226,13 @@ void DrawClippedEllipsisText(ImDrawList* draw, const ImVec2& pos, float max_w,
 class GraphicsScratchView::LibraryEdit : public UndoAction {
  public:
   LibraryEdit(GraphicsScratchView* owner, GraphicsScratchLibrary before,
-              GraphicsScratchLibrary after, uint64_t modified_asset_id)
+              GraphicsScratchLibrary after, uint64_t modified_asset_id,
+              std::vector<uint64_t> also_modified)
       : owner_(owner),
         before_(std::move(before)),
         after_(std::move(after)),
-        modified_asset_id_(modified_asset_id) {}
+        modified_asset_id_(modified_asset_id),
+        also_modified_(std::move(also_modified)) {}
   absl::Status Undo() override { return Restore(before_); }
   absl::Status Redo() override { return Restore(after_); }
   std::string Description() const override {
@@ -320,10 +322,16 @@ class GraphicsScratchView::LibraryEdit : public UndoAction {
     owner_->dirty_ = true;
     if (modified_asset_id_ != 0)
       owner_->dirty_asset_ids_.insert(modified_asset_id_);
+    owner_->dirty_asset_ids_.insert(also_modified_.begin(),
+                                    also_modified_.end());
     ++owner_->revision_;
     owner_->rename_asset_id_ = 0;
     if (modified_asset_id_ != 0 && owner_->on_asset_mutated_) {
       owner_->on_asset_mutated_(modified_asset_id_);
+    }
+    for (const uint64_t id : also_modified_) {
+      if (owner_->on_asset_mutated_)
+        owner_->on_asset_mutated_(id);
     }
     return absl::OkStatus();
   }
@@ -331,6 +339,7 @@ class GraphicsScratchView::LibraryEdit : public UndoAction {
   GraphicsScratchLibrary before_;
   GraphicsScratchLibrary after_;
   uint64_t modified_asset_id_ = 0;
+  std::vector<uint64_t> also_modified_;
 };
 
 GraphicsScratchView::GraphicsScratchView(GraphicsEditorState* state,
@@ -847,7 +856,38 @@ absl::Status GraphicsScratchView::BeginExternalStroke(uint64_t asset_id) {
   stroke_ = library_;
   stroke_asset_id_ = asset_id;
   stroke_had_dirty_asset_ = dirty_asset_ids_.contains(asset_id);
+  stroke_extra_assets_.clear();
   external_stroke_active_ = true;
+  return absl::OkStatus();
+}
+
+absl::Status GraphicsScratchView::WriteExternalStrokePixel(uint64_t asset_id,
+                                                           int x, int y,
+                                                           int color_index) {
+  if (!stroke_ || !external_stroke_active_)
+    return absl::FailedPreconditionError("No scratch stroke is open");
+  auto* asset = AssetById(asset_id);
+  if (!asset)
+    return absl::NotFoundError("Scratch asset is no longer available");
+  if (!CanEditPixel(asset_id, x, y))
+    return absl::OutOfRangeError("Pixel is outside the editable source tiles");
+  if (color_index < 0 || color_index >= (1 << asset->bpp))
+    return absl::InvalidArgumentError("Color index exceeds asset bit depth");
+  if (!IsColorAllowedForAsset(asset_id, color_index)) {
+    return absl::FailedPreconditionError(
+        absl::StrFormat("Palette index %d is forbidden by this asset's "
+                        "palette guardrail",
+                        color_index));
+  }
+  auto& pixel = asset->pixels[static_cast<size_t>(y) * 128 + x];
+  if (pixel == static_cast<uint8_t>(color_index))
+    return absl::OkStatus();
+  if (asset_id != stroke_asset_id_) {
+    stroke_extra_assets_.try_emplace(asset_id,
+                                     dirty_asset_ids_.contains(asset_id));
+  }
+  pixel = static_cast<uint8_t>(color_index);
+  NotifyAssetPixelsMutated(asset_id);
   return absl::OkStatus();
 }
 
@@ -868,22 +908,34 @@ void GraphicsScratchView::EndExternalStroke() {
   stroke_asset_id_ = 0;
   external_stroke_active_ = false;
   stroke_had_dirty_asset_ = false;
-  const auto* prev = [&]() -> const GraphicsScratchAsset* {
+  const auto extra_assets = std::move(stroke_extra_assets_);
+  stroke_extra_assets_.clear();
+  const auto unchanged = [&](uint64_t id) {
+    const GraphicsScratchAsset* prev = nullptr;
     for (const auto& entry : before.assets)
-      if (entry.id == asset_id)
-        return &entry;
-    return nullptr;
-  }();
-  const auto* curr = AssetById(asset_id);
-  if (prev && curr && prev->pixels == curr->pixels &&
-      prev->palette == curr->palette) {
-    return;
+      if (entry.id == id)
+        prev = &entry;
+    const auto* curr = AssetById(id);
+    return prev && curr && prev->pixels == curr->pixels &&
+           prev->palette == curr->palette;
+  };
+  std::vector<uint64_t> changed;
+  if (!unchanged(asset_id))
+    changed.push_back(asset_id);
+  for (const auto& [id, was_dirty] : extra_assets) {
+    if (!unchanged(id))
+      changed.push_back(id);
   }
-  Record(std::move(before), asset_id).IgnoreError();
+  if (changed.empty())
+    return;
+  const uint64_t first = changed.front();
+  changed.erase(changed.begin());
+  Record(std::move(before), first, std::move(changed)).IgnoreError();
 }
 
 absl::Status GraphicsScratchView::Record(GraphicsScratchLibrary before,
-                                         uint64_t modified_asset_id) {
+                                         uint64_t modified_asset_id,
+                                         std::vector<uint64_t> also_modified) {
   const bool transient_preview =
       modified_asset_id != 0 &&
       preview_bridge_assets_.contains(modified_asset_id);
@@ -892,11 +944,16 @@ absl::Status GraphicsScratchView::Record(GraphicsScratchLibrary before,
   }
   if (modified_asset_id != 0)
     dirty_asset_ids_.insert(modified_asset_id);
+  dirty_asset_ids_.insert(also_modified.begin(), also_modified.end());
   ++revision_;
-  history_->Push(std::make_unique<LibraryEdit>(this, std::move(before),
-                                               library_, modified_asset_id));
+  history_->Push(std::make_unique<LibraryEdit>(
+      this, std::move(before), library_, modified_asset_id, also_modified));
   if (modified_asset_id != 0 && on_asset_mutated_) {
     on_asset_mutated_(modified_asset_id);
+  }
+  for (const uint64_t id : also_modified) {
+    if (on_asset_mutated_)
+      on_asset_mutated_(id);
   }
   if (transient_preview) {
     return absl::OkStatus();

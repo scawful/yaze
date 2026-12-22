@@ -161,6 +161,7 @@ set(
   app/editor/sprite/actor_review.cc
   app/editor/sprite/actor_canvas_preview.cc
   app/editor/sprite/sprite_graphics_context.cc
+  app/editor/graphics/assembled_paint.cc
   app/editor/graphics/usage_preview.cc
   app/editor/graphics/ui/usage/usage_preview_view.cc
   app/editor/hack/workflow/hack_workflow_backend_factory.cc
