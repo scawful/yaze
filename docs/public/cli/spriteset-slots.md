@@ -23,7 +23,9 @@ z3ed gfx-spriteset-slot --rom="$bundle/rom" --project-context="$bundle/project.y
 
 Use `--inspect --row 0x6B` for one row. Omit `--row` to see just compiler
 assignments. Inspection rejects edits and output files. An empty user list
-does not guarantee a free row. Check runtime overrides and event uses.
+does not guarantee a free row. Check `unresolved_rooms` and `unresolved_phases`
+for missing headers or out-of-range references. Resolve any gaps and check
+runtime overrides and event uses before assigning a row.
 
 ## Share a change with another editor
 

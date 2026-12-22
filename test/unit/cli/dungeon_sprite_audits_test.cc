@@ -1362,6 +1362,21 @@ TEST(DungeonSpriteAuditsTest, SpriteSlotRequiresAnUnusedRowForExplicitWorld) {
     EXPECT_EQ(all_rows[0x6B], *it);
     EXPECT_TRUE(all_rows[0x37].at("shared_users").empty());
     EXPECT_EQ(all_rows[0x40].at("shared_users").size(), 2);
+    const auto layout = zelda3::ResolveDungeonRoomLayout(rom.vector());
+    ASSERT_TRUE(layout.ok());
+    EXPECT_EQ(full.at("room_count"), layout->room_count);
+    size_t room_count = full.at("unresolved_rooms").size();
+    size_t phase_count = full.at("unresolved_phases").size();
+    for (const auto& row : all_rows) {
+      for (const auto& user : row.at("shared_users")) {
+        if (user.contains("room"))
+          ++room_count;
+        else
+          ++phase_count;
+      }
+    }
+    EXPECT_EQ(room_count, static_cast<size_t>(layout->room_count));
+    EXPECT_EQ(phase_count, 192u * 3u);
     EXPECT_EQ(full.at("changed_bytes"), 0);
     EXPECT_EQ(full.at("dry_run"), true);
     EXPECT_FALSE(
