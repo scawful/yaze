@@ -66,7 +66,13 @@ class BringInMapsTest : public AuthoringSaveWorkflowTest {
     ASSERT_NO_FATAL_FAILURE(AdmitPageTile16(agent));
     ASSERT_NO_FATAL_FAILURE(OpenMaps(agent));
     ASSERT_NO_FATAL_FAILURE(edit());
-    ASSERT_OK(manager_->SaveRom());
+    absl::Status saved = manager_->SaveRom();
+    if (!saved.ok() && !manager_->pending_write_conflicts().empty()) {
+      // The save asks first when the hack's own code also writes there.
+      manager_->BypassWriteConflictOnce();
+      saved = manager_->SaveRom();
+    }
+    ASSERT_OK(saved);
     theirs_ = ReadFile(agent.rom);
     theirs_maps_ = Read();
     std::move(remove).Invoke();
@@ -228,6 +234,7 @@ TEST_F(BringInMapsTest, TheComparisonWindowOpensOnMapsWhenNoRoomChanged) {
   ASSERT_OK(manager_->OpenPrivateRomDiffForReview(*offer));
   const auto draw = [this](ImGuiID press) {
     auto& io = ImGui::GetIO();
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     io.DisplaySize = ImVec2(1280, 900);
     io.DeltaTime = 1.0f;
     if (press)

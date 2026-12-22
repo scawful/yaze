@@ -81,6 +81,9 @@ void BringInView::Draw(BringInModel& model) {
   if (model.can_edit() && ImGui::GetTime() >= next_refresh_) {
     model.Refresh();
     next_refresh_ = ImGui::GetTime() + kRefreshSeconds;
+    // Undo took some of it back, so the message no longer holds.
+    if (!failed_ && model.count(BringInState::kBroughtIn) != message_count_)
+      message_.clear();
   }
   if (model.count() == 0) {
     const auto words = model.words();
@@ -123,6 +126,7 @@ void BringInView::DrawActions(BringInModel& model) {
                                  tr("Undo takes them back one at a time."));
       if (failed_)
         message_ += " " + std::string(result.status.message());
+      message_count_ = model.count(BringInState::kBroughtIn);
     }
   }
   Tooltip(!model.can_edit() ? tr("Return to the project this was opened from.")
@@ -175,6 +179,7 @@ void BringInView::DrawList(BringInModel& model, float height) {
         if (model.can_edit())
           model.Show(id);
       }
+      Tooltip(model.name(id));
       ImGui::TableNextColumn();
       const auto changed = Names(model.parts(id));
       ImGui::TextUnformatted(changed.c_str());
@@ -265,6 +270,7 @@ void BringInView::DrawParts(BringInModel& model,
                         "%s: %s", model.name(selected_),
                         words.versions ? tr("Restored. Undo takes it back.")
                                        : tr("Brought in. Undo takes it back."));
+      message_count_ = model.count(BringInState::kBroughtIn);
     }
     Tooltip(state == BringInState::kConflict
                 ? tr("Pick Mine or Theirs for each marked part first.")

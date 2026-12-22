@@ -416,8 +416,13 @@ TEST_F(BringInWorkflowTest, AFailedSaveGivesBackTheProjectAndItsUndo) {
       others_, [](DungeonEditorV2&, zelda3::Room& room) { MoveObject(room); }));
   ASSERT_OK(manager_->OpenSavedFileChanges());
   {
+    // Collision that differs from its source file saves by another route, which
+    // the simulated full disk does not reach. Save the ROM alone.
+    auto& collision = manager_->GetCurrentProject()->custom_collision_json;
+    const std::string source = std::exchange(collision, "");
     test::ScopedRomStagingFailure disk_full;
     EXPECT_FALSE(manager_->SaveRom().ok());
+    collision = source;
   }
   EXPECT_EQ(ReadFile(fixture_.rom), theirs_);
   EXPECT_EQ(manager_->GetCurrentRom()->vector(), before_);
@@ -439,9 +444,6 @@ TEST_F(BringInWorkflowTest, AFailedSaveGivesBackTheProjectAndItsUndo) {
 
 // Rooms $140 and up have fixed homes that nothing can repack yet.
 TEST_F(BringInWorkflowTest, ExpandedRoomsBringInSettingsOnlyAndSayWhy) {
-  constexpr int kExpanded = 0x140;
-  if (zelda3::ResolveRoomCount(*manager_->GetCurrentRom()) <= kExpanded)
-    GTEST_SKIP() << "This project has no rooms from $140.";
   Rom rom;
   ASSERT_OK(rom.LoadFromData(before_));
   Admit(rom);
@@ -449,19 +451,31 @@ TEST_F(BringInWorkflowTest, ExpandedRoomsBringInSettingsOnlyAndSayWhy) {
   DungeonEditorV2 editor(&rom);
   editor.SetGameData(&game_data);
   editor.PrepareForReading(*editor_);
-  ASSERT_OK(editor.CaptureRoomDocument(kExpanded).status());
-  auto& room = editor.rooms()[kExpanded];
-  room.SetPalette((room.palette() + 1) % 8);
-  ASSERT_OK(editor.SaveRoom(kExpanded));
+  // Some of these rooms are empty slots, and the hack's own code owns the
+  // settings of others. Use the first one that can be edited.
+  const int room_count = zelda3::ResolveRoomCount(rom);
+  int expanded = 0x140;
+  for (; expanded < room_count; ++expanded) {
+    if (!editor.CaptureRoomDocument(expanded).ok())
+      continue;
+    auto& room = editor.rooms()[expanded];
+    room.SetPalette((room.palette() + 1) % 8);
+    const absl::Status saved = editor.SaveRoom(expanded);
+    if (saved.ok())
+      break;
+    ASSERT_TRUE(absl::IsPermissionDenied(saved)) << saved;
+  }
+  if (expanded >= room_count)
+    GTEST_SKIP() << "This project has no editable rooms from $140.";
   auto changes = DungeonBringIn::Load(&before_, rom.vector(), *editor_);
   ASSERT_OK(changes.status());
-  const auto* found = (*changes)->Find(kExpanded);
+  const auto* found = (*changes)->Find(expanded);
   ASSERT_NE(found, nullptr);
   EXPECT_NE(found->reason.find("$140"), std::string::npos);
   EXPECT_TRUE(found->blocked[static_cast<size_t>(DungeonRoomPart::kObjects)]);
   EXPECT_FALSE(found->blocked[static_cast<size_t>(DungeonRoomPart::kSettings)]);
-  ASSERT_OK((*changes)->BringIn(*editor_, kExpanded));
-  EXPECT_TRUE(SameDungeonRoomPart(DungeonRoomPart::kSettings, Room(kExpanded),
+  ASSERT_OK((*changes)->BringIn(*editor_, expanded));
+  EXPECT_TRUE(SameDungeonRoomPart(DungeonRoomPart::kSettings, Room(expanded),
                                   *found->theirs));
 }
 
