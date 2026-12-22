@@ -1323,9 +1323,10 @@ absl::StatusOr<std::array<uint8_t, 4>> ResolveEffectiveSpriteSheets(
   if (scope == SpriteRequirementScope::kOverworld && context_id == 0x87 &&
       effective_spr_gfx == 0x10 && contracts != nullptr &&
       contracts->assignments.sky_gate_swaps_87_to_09) {
-    if (auto swapped = ReadSpriteBlocksetRaw(rom, 0x09); swapped.ok()) {
-      effective = RawSpritesetToGlobalSheets(*swapped);
-    }
+    auto swapped = ReadSpriteBlocksetRaw(rom, 0x09);
+    if (!swapped.ok())
+      return swapped.status();
+    effective = RawSpritesetToGlobalSheets(*swapped);
   }
   if (scope == SpriteRequirementScope::kDungeon)
     ApplyCompiledRoomSheets(rom, context_id, effective_spr_gfx, effective);
@@ -1379,19 +1380,12 @@ absl::StatusOr<SpriteLocationContext> BuildOverworldSpriteLocationContext(
   if (!raw.ok())
     return raw.status();
   ctx.raw_sheets = RawSpritesetToGlobalSheets(*raw);
-  ctx.effective_sheets =
-      apply_oracle_load_overrides
-          ? ApplyLoadTimeSheetOverrides(ctx.raw_sheets, ctx.scope,
-                                        ctx.context_id, ctx.effective_spr_gfx,
-                                        present_sprite_ids, contracts)
-          : ctx.raw_sheets;
-  if (apply_oracle_load_overrides && ctx.context_id == 0x87 &&
-      ctx.effective_spr_gfx == 0x10 && contracts != nullptr &&
-      contracts->assignments.sky_gate_swaps_87_to_09) {
-    if (auto swapped = ReadSpriteBlocksetRaw(rom, 0x09); swapped.ok()) {
-      ctx.effective_sheets = RawSpritesetToGlobalSheets(*swapped);
-    }
-  }
+  auto effective = ResolveEffectiveSpriteSheets(
+      rom, ctx.scope, ctx.context_id, ctx.effective_spr_gfx, present_sprite_ids,
+      apply_oracle_load_overrides, contracts);
+  if (!effective.ok())
+    return effective.status();
+  ctx.effective_sheets = *effective;
   return ctx;
 }
 
@@ -1722,11 +1716,8 @@ std::optional<uint8_t> fortress::VerifiedPairSlot(
   return slot;
 }
 
-bool ProjectDeclaresDirectC9Row(const std::filesystem::path& code_root) {
-  if (code_root.empty())
-    return false;
-  std::istringstream source(ReadTextFileIfExists(code_root / "Sprites" /
-                                                 "NPCs" / "windmill_guy.asm"));
+static std::string ProjectInstructions(const std::filesystem::path& file) {
+  std::istringstream source(ReadTextFileIfExists(file));
   std::string instructions;
   for (std::string line; std::getline(source, line);) {
     line.resize(std::min(line.size(), line.find(';')));
@@ -1737,6 +1728,14 @@ bool ProjectDeclaresDirectC9Row(const std::filesystem::path& code_root) {
       instructions += '\n';
     }
   }
+  return instructions;
+}
+
+bool ProjectDeclaresDirectC9Row(const std::filesystem::path& code_root) {
+  if (code_root.empty())
+    return false;
+  const auto instructions =
+      ProjectInstructions(code_root / "Sprites" / "NPCs" / "windmill_guy.asm");
   return instructions.find(
              "\norg $01B647\nJSL WindmillGuy_HeaderSpriteset\nNOP #5\n"
              "assert pc() == $01B650\npullpc\nWindmillGuy_HeaderSpriteset:\n"
@@ -1775,16 +1774,23 @@ SpriteBuildAssignments ReadSpriteBuildAssignments(
       std::regex_search(ReadTextFileIfExists(enemies / "booki.asm"),
                         row_pair_patch),
       rule, ProjectDeclaresDirectC9Row(code_root)};
-  const auto ow_quality = ReadTextFileIfExists(code_root / "Overworld" /
-                                               "special_overworld_quality.asm");
-  if (const auto gate = ow_quality.find("SpecialOverworld_SkyGateSet:");
-      gate != std::string::npos &&
-      ow_quality.find("CPX.b #$87 : BEQ SpecialOverworld_SkyGateSet") !=
-          std::string::npos &&
-      ow_quality.find("CMP.b #$10 : BNE SpecialOverworld_CheckSet", gate) !=
-          std::string::npos &&
-      ow_quality.find("LDA.b #$09", gate) != std::string::npos) {
-    assignments.sky_gate_swaps_87_to_09 = true;
+  const auto ow_quality = ProjectInstructions(code_root / "Overworld" /
+                                              "special_overworld_quality.asm");
+  // Match only the gate's own return, never a commented-out instruction or
+  // an unrelated LDA #$09 later in the source.
+  const auto gate = ow_quality.find(
+      "SpecialOverworld_SkyGateSet:\n"
+      "CMP.b #$10 : BNE SpecialOverworld_CheckSet\n");
+  if (gate != std::string::npos &&
+      ow_quality.find("CPX.b #$87 : BEQ SpecialOverworld_SkyGateSet\n") <
+          gate) {
+    const auto end = ow_quality.find("\nRTL\n", gate);
+    if (end != std::string::npos) {
+      const auto body = std::string_view(ow_quality).substr(gate, end - gate);
+      assignments.sky_gate_swaps_87_to_09 =
+          body.ends_with("\nLDA.b #$09") &&
+          body.find(":\n", body.find('\n')) == std::string_view::npos;
+    }
   }
   const auto flags =
       ReadTextFileIfExists(code_root / "Config/module_flags.asm");

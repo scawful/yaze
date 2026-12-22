@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1293,7 +1294,7 @@ absl::Status DungeonEncounterCensusCommandHandler::Execute(
 namespace {
 
 absl::Status EmitAuditComparison(
-    const resources::ArgumentParser& parser,
+    const std::string& command, const resources::ArgumentParser& parser,
     const std::vector<DiagnosticFinding>& current_findings,
     resources::OutputFormatter& formatter) {
   auto compare_arg = parser.GetString("compare");
@@ -1314,26 +1315,43 @@ absl::Status EmitAuditComparison(
         *compare_arg));
   }
 
-  using FindingKey = std::tuple<std::string, std::string, std::string>;
-  std::set<FindingKey> base_set;
-  for (const auto& f : doc["findings"]) {
-    if (!f.is_object()) {
-      continue;
-    }
-    base_set.emplace(f.value("id", ""), f.value("location", ""),
-                     f.value("message", ""));
+  if (doc.contains("command") && doc["command"] != command) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("--compare expects a %s report", command));
   }
-  std::set<FindingKey> cur_set;
+
+  // Two placements may report the same warning at one location. Keep the
+  // multiplicity so removing one of those placements still produces a delta.
+  using FindingKey = std::tuple<std::string, std::string, std::string>;
+  std::multiset<FindingKey> base_set;
+  for (const auto& f : doc["findings"]) {
+    if (!f.is_object() || !f.contains("id") || !f["id"].is_string() ||
+        !f.contains("location") || !f["location"].is_string() ||
+        !f.contains("message") || !f["message"].is_string()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "--compare finding %d requires text id, location and message",
+          base_set.size() + 1));
+    }
+    base_set.emplace(f["id"].get<std::string>(),
+                     f["location"].get<std::string>(),
+                     f["message"].get<std::string>());
+  }
+  std::multiset<FindingKey> cur_set;
   for (const auto& f : current_findings) {
     cur_set.emplace(f.id, f.location, f.message);
   }
-  auto emit_diff_list = [&](const char* field, const std::set<FindingKey>& lhs,
-                            const std::set<FindingKey>& rhs) {
+  const auto difference = [](const auto& lhs, const auto& rhs) {
+    std::vector<FindingKey> result;
+    std::set_difference(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(),
+                        std::back_inserter(result));
+    return result;
+  };
+  const auto added = difference(cur_set, base_set);
+  const auto removed = difference(base_set, cur_set);
+  auto emit_diff_list = [&](const char* field,
+                            const std::vector<FindingKey>& delta) {
     formatter.BeginArray(field);
-    for (const auto& k : lhs) {
-      if (rhs.contains(k)) {
-        continue;
-      }
+    for (const auto& k : delta) {
       formatter.BeginObject();
       formatter.AddField("id", std::get<0>(k));
       formatter.AddField("location", std::get<1>(k));
@@ -1342,22 +1360,14 @@ absl::Status EmitAuditComparison(
     }
     formatter.EndArray();
   };
-  int added_count = 0;
-  for (const auto& k : cur_set) {
-    added_count += !base_set.contains(k);
-  }
-  int removed_count = 0;
-  for (const auto& k : base_set) {
-    removed_count += !cur_set.contains(k);
-  }
   formatter.BeginObject("comparison");
   formatter.AddField("baseline_path", *compare_arg);
   formatter.AddField("baseline_count", static_cast<int>(base_set.size()));
   formatter.AddField("current_count", static_cast<int>(cur_set.size()));
-  formatter.AddField("added_count", added_count);
-  formatter.AddField("removed_count", removed_count);
-  emit_diff_list("added", cur_set, base_set);
-  emit_diff_list("removed", base_set, cur_set);
+  formatter.AddField("added_count", static_cast<int>(added.size()));
+  formatter.AddField("removed_count", static_cast<int>(removed.size()));
+  emit_diff_list("added", added);
+  emit_diff_list("removed", removed);
   formatter.EndObject();
   return absl::OkStatus();
 }
@@ -1726,7 +1736,7 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
     EmitFindingObject(formatter, f);
   }
   formatter.EndArray();
-  return EmitAuditComparison(parser, findings, formatter);
+  return EmitAuditComparison(GetName(), parser, findings, formatter);
 }
 
 resources::CommandHandler::Descriptor
@@ -1948,7 +1958,7 @@ absl::Status OverworldSpriteLoadAuditCommandHandler::Execute(
     EmitFindingObject(formatter, f);
   }
   formatter.EndArray();
-  return EmitAuditComparison(parser, findings, formatter);
+  return EmitAuditComparison(GetName(), parser, findings, formatter);
 }
 
 }  // namespace yaze::cli::handlers

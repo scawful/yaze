@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -1444,8 +1445,11 @@ TEST(DungeonSpriteAuditTest,
 TEST(DungeonSpriteAuditTest,
      RequirementsPathCanonicalizesAndCompareReportsDeltas) {
   namespace fs = std::filesystem;
-  const auto root = fs::temp_directory_path() / "yaze-audit-compare-verify";
-  fs::remove_all(root);
+  const auto root =
+      fs::temp_directory_path() /
+      ("yaze-audit-compare-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
   ASSERT_TRUE(fs::create_directories(root));
   const auto baseline = root / "baseline.json";
   std::ofstream(baseline) << R"json({"findings":[
@@ -1482,6 +1486,43 @@ TEST(DungeonSpriteAuditTest,
   EXPECT_EQ(parsed["comparison"]["removed_count"], 1);
   EXPECT_EQ(parsed["comparison"]["removed"][0]["id"], "old_issue");
 
+  const auto compare = [&]() {
+    out.clear();
+    return handler.Run(
+        {"--room=0x000", "--compare=" + baseline.string(), "--format=json"},
+        &rom, &out);
+  };
+  for (const auto* invalid :
+       {R"({"findings":[17]})", R"({"findings":[{"id":42}]})",
+        R"({"findings":[{"id":"foo","location":[],"message":"bar"}]})",
+        R"({"command":"overworld-sprite-load-audit","findings":[]})"}) {
+    std::ofstream(baseline) << invalid;
+    EXPECT_TRUE(absl::IsInvalidArgument(compare())) << invalid;
+  }
+  auto two = parsed;
+  for (int n = 0; n < 2; ++n)
+    two["findings"].push_back(parsed["comparison"]["removed"][0]);
+  std::ofstream(baseline) << two.dump();
+  ASSERT_TRUE(compare().ok());
+  const auto delta = nlohmann::json::parse(out).at("comparison");
+  EXPECT_EQ(delta.at("removed_count"), 2);
+  EXPECT_EQ(delta.at("removed").size(), 2);
+  EXPECT_EQ(delta.at("added_count"), 0);
+
+  ASSERT_TRUE(fs::create_directories(root / "Overworld"));
+  const auto gate = root / "Overworld/special_overworld_quality.asm";
+  const std::string start =
+      "CPX.b #$87 : BEQ SpecialOverworld_SkyGateSet\n"
+      "SpecialOverworld_SkyGateSet:\n"
+      "CMP.b #$10 : BNE SpecialOverworld_CheckSet\n";
+  const auto declared = [&](const std::string& body) {
+    std::ofstream(gate) << start << body;
+    return zelda3::ReadSpriteBuildAssignments(root).sky_gate_swaps_87_to_09;
+  };
+  EXPECT_TRUE(declared("  ; comment\n  LDA.b #$09 ; outdoor\n RTL\n"));
+  EXPECT_FALSE(declared("; LDA.b #$09\nRTL\n"));
+  EXPECT_FALSE(declared("LDA.b #$08\nRTL\nLater:\nLDA.b #$09\nRTL\n"));
+  EXPECT_FALSE(declared("Later:\nLDA.b #$09\nRTL\n"));
   fs::remove_all(root);
 }
 
