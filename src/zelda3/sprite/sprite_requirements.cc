@@ -4,6 +4,7 @@
 #include <cctype>
 #include <fstream>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -621,6 +622,10 @@ bool MatchesOverrideCondition(const SpriteOverrideCondition& when,
                                         ctx.phase) == when.phases.end()) {
     return false;
   }
+  if (!when.subtypes.empty() &&
+      (!ctx.actor_subtype ||
+       !std::ranges::contains(when.subtypes, *ctx.actor_subtype)))
+    return false;
   if (!when.spr_gfx.empty() &&
       std::find(when.spr_gfx.begin(), when.spr_gfx.end(),
                 ctx.effective_spr_gfx) == when.spr_gfx.end()) {
@@ -669,8 +674,8 @@ const SpriteRequirementOverride* FindOverride(
     if (entry.id == 0xB7 && ov.name == "MinecartGate" &&
         (ctx.scope != SpriteRequirementScope::kDungeon ||
          ctx.context_id == 0xBB ||
-         (ctx.actor_subtype && *ctx.actor_subtype != 5 &&
-          *ctx.actor_subtype != 6)))
+         (ov.when.subtypes.empty() && ctx.actor_subtype &&
+          *ctx.actor_subtype != 5 && *ctx.actor_subtype != 6)))
       continue;
     if (MatchesOverrideCondition(ov.when, ctx, catalog.contracts()))
       return &ov;
@@ -853,6 +858,18 @@ absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
           if (!ph.ok())
             return ph.status();
           parsed_ov.when.phases = std::move(*ph);
+        }
+        if (when.contains("subtypes")) {
+          auto values =
+              ParseByteArray(when["subtypes"], "overrides[].when.subtypes");
+          if (!values.ok())
+            return values.status();
+          if (values->empty() ||
+              std::ranges::any_of(*values, [](uint8_t id) { return id > 31; }))
+            return absl::InvalidArgumentError(
+                "sprite_requirements: overrides[].when.subtypes requires "
+                "values in 0..31");
+          parsed_ov.when.subtypes = std::move(*values);
         }
         if (when.contains("spr_gfx")) {
           auto sg = ParseByteArray(when["spr_gfx"], "overrides[].when.spr_gfx");
@@ -1355,28 +1372,51 @@ bool SpriteUsesStaticSlot(const SpriteRequirementEntry* entry,
 std::vector<DynamicVramSlotConflict> FindDynamicVramSlotConflicts(
     std::span<const uint8_t> sprite_ids, const SpriteLocationContext& ctx,
     const SpriteRequirementsCatalog* catalog) {
+  std::vector<SpriteActorRef> actors;
+  actors.reserve(sprite_ids.size());
+  for (uint8_t id : sprite_ids)
+    actors.push_back({id, ctx.actor_subtype});
+  return FindDynamicVramPlacementConflicts(actors, ctx, catalog);
+}
+
+std::vector<DynamicVramSlotConflict> FindDynamicVramPlacementConflicts(
+    std::span<const SpriteActorRef> actors, const SpriteLocationContext& ctx,
+    const SpriteRequirementsCatalog* catalog) {
   std::vector<DynamicVramSlotConflict> conflicts;
   if (catalog == nullptr || !catalog->is_project_catalog()) {
     return conflicts;
   }
-  std::vector<uint8_t> unique_ids(sprite_ids.begin(), sprite_ids.end());
+  std::vector<SpriteActorRef> unique_ids(actors.begin(), actors.end());
   std::sort(unique_ids.begin(), unique_ids.end());
-  unique_ids.erase(std::unique(unique_ids.begin(), unique_ids.end()),
-                   unique_ids.end());
+  // Collapse actors selecting the same rule, while retaining both draw
+  // paths if two subtypes of one id appear in the same room.
+  std::set<std::pair<uint8_t, const SpriteRequirementOverride*>> seen;
+  std::erase_if(unique_ids, [&](const SpriteActorRef& actor) {
+    const auto* entry = catalog->Find(actor.id);
+    auto location = ctx;
+    location.actor_subtype = actor.subtype;
+    const auto* rule =
+        entry ? FindOverride(*entry, location, *catalog) : nullptr;
+    return !seen.emplace(actor.id, rule).second;
+  });
 
   std::vector<const SpriteRequirementEntry*> entries;
   std::vector<SpriteLoadEvaluation> evals;
   entries.reserve(unique_ids.size());
   evals.reserve(unique_ids.size());
-  for (uint8_t id : unique_ids) {
+  std::vector<SpriteLocationContext> placements;
+  placements.reserve(unique_ids.size());
+  for (const auto& [id, subtype] : unique_ids) {
+    auto& location = placements.emplace_back(ctx);
+    location.actor_subtype = subtype;
     entries.push_back(catalog->Find(id));
-    evals.push_back(EvaluateSpriteLocationLoad(id, ctx, catalog));
+    evals.push_back(EvaluateSpriteLocationLoad(id, location, catalog));
   }
 
   for (size_t i = 0; i < unique_ids.size(); ++i) {
     const SpriteRequirementEntry* dyn_entry = entries[i];
     const SpriteDynamicVramInfo* dyn_info =
-        ResolveEffectiveDynamicVram(dyn_entry, ctx, catalog);
+        ResolveEffectiveDynamicVram(dyn_entry, placements[i], catalog);
     if (dyn_info == nullptr) {
       continue;
     }
@@ -1392,8 +1432,8 @@ std::vector<DynamicVramSlotConflict> FindDynamicVramSlotConflicts(
         // slot. Retain the warning whenever either footprint is unknown.
         if (!dyn_info->boss_dma && !ContainsByte(dyn_info->full_slots, slot) &&
             evals[j].matched_slot == slot) {
-          const auto footprint =
-              DescribeSpriteSheetFootprint(unique_ids[j], ctx, *catalog);
+          const auto footprint = DescribeSpriteSheetFootprint(
+              unique_ids[j].id, placements[j], *catalog);
           bool has_tiles = false, touches = false;
           for (const auto tile : dyn_info->tiles) {
             if (tile / 64 != slot)
@@ -1418,9 +1458,9 @@ std::vector<DynamicVramSlotConflict> FindDynamicVramSlotConflicts(
                          evals[j].expected_alt->allowed_sheets.end());
         }
         conflicts.push_back(DynamicVramSlotConflict{
-            .dynamic_sprite_id = unique_ids[i],
+            .dynamic_sprite_id = unique_ids[i].id,
             .dynamic_sprite_name = evals[i].resolved_name,
-            .static_sprite_id = unique_ids[j],
+            .static_sprite_id = unique_ids[j].id,
             .static_sprite_name = evals[j].resolved_name,
             .slot = static_cast<uint8_t>(slot),
             .static_allowed_sheets = std::move(allowed),

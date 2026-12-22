@@ -3,6 +3,7 @@
 
 #include <array>
 #include <bitset>
+#include <compare>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -65,6 +66,7 @@ struct SpriteOverrideCondition {
   std::optional<int> context_min;
   std::optional<int> context_max;
   std::vector<int> phases;
+  std::vector<uint8_t> subtypes;
   std::vector<uint8_t> spr_gfx;
   std::optional<SpriteSlotRequirement> loaded_slot_not_in;
   std::string contract_area;
@@ -287,6 +289,16 @@ struct DynamicVramSlotConflict {
   uint8_t slot = 0;
   std::vector<uint8_t> static_allowed_sheets;
 };
+
+struct SpriteActorRef {
+  uint8_t id;
+  std::optional<uint8_t> subtype;
+  auto operator<= > (const SpriteActorRef&) const = default;
+};
+
+std::vector<DynamicVramSlotConflict> FindDynamicVramPlacementConflicts(
+    std::span<const SpriteActorRef> actors, const SpriteLocationContext& ctx,
+    const SpriteRequirementsCatalog* catalog);
 
 // Detects collisions where one actor's `dynamic_vram` writes (`vram_slots` /
 // `full_slots`) intersect a distinct peer's static Page-1 slot.

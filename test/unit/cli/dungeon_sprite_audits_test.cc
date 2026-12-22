@@ -975,6 +975,54 @@ TEST(DungeonSpriteAuditsTest, DungeonWebDispatchKeepsRealGateChecks) {
   EXPECT_FALSE(AuditSpriteLoads({room}, nullptr, {}, &*catalog)[0].missing_gfx);
 }
 
+TEST(DungeonSpriteAuditsTest, SubtypeRulesArePerPlacementIncludingSharedIds) {
+  const auto parse = [](std::string_view values) {
+    return zelda3::SpriteRequirementsCatalog::ParseJson(
+        std::string(R"json({"schema":"oracle.sprite_requirements.v1","sprites":[
+       {"id":"0xB7","name":"DungeonWeb","kind":"page0","scope":"both",
+        "overrides":[{"when":{"scope":"dungeon","subtypes":)json") +
+        std::string(values) +
+        R"json(},"name":"MinecartGate","slot":1,"allowed_sheets":["0x82"]}]},
+       {"id":"0x44","name":"Fixed","kind":"page0","scope":"both",
+        "overrides":[{"when":{"scope":"dungeon","subtypes":[1]},"name":"Marker","slot":2,"allowed_sheets":["0x87"]}]},
+       {"id":"0x45","name":"Upload","kind":"dynamic_vram","scope":"both",
+        "dynamic_vram":{"vram_slots":[1,2],"full_slots":[1,2]}}]})json");
+  };
+  for (const auto* values : {"null", "[]", "32", "[-1]", "[32]", "[true]"}) {
+    EXPECT_FALSE(parse(values).ok()) << values;
+  }
+  auto rules = parse(R"([5,"0x06"])");
+  ASSERT_TRUE(rules.ok()) << rules.status();
+  RoomSpriteLoadInput room;
+  room.room_id = 0xCE;
+  room.spriteset_ok = true;
+  room.spriteset_values = {0, 0x20, 0x20, 0};
+  room.sprite_placements = {
+      {0xB7, 2, 5, false, 0, 0}, {0x44, 3, 5, false, 0, 1},
+      {0x45, 4, 5, false, 0, 0}, {0xB7, 6, 5, false, 0, 6},
+      {0xB7, 7, 5, false, 0, 5}, {0x44, 8, 5, false, 0, 0}};
+  const auto audit = [&]() {
+    return AuditSpriteLoads({room}, nullptr, {}, &*rules).at(0);
+  };
+  auto mixed = audit();
+  ASSERT_EQ(mixed.placement_issues.size(), 3u);
+  EXPECT_EQ(mixed.placement_issues[0].sprite_name, "Marker");
+  EXPECT_EQ(mixed.placement_issues[1].x, 6);
+  EXPECT_EQ(mixed.placement_issues[2].x, 7);
+  room.spriteset_values = {0, 0x0F, 0x14, 0};
+  auto loaded = audit();
+  EXPECT_FALSE(loaded.missing_gfx);
+  EXPECT_EQ(loaded.slot_overwrites.size(), 3u);
+  EXPECT_EQ(loaded.dynamic_vram_conflicts.size(), 2u);
+  room.room_id = 0xBB;
+  EXPECT_EQ(audit().slot_overwrites.size(), 1u);
+  room.room_id = 0xCE;
+  room.sprite_placements.erase(room.sprite_placements.begin() + 1,
+                               room.sprite_placements.end() - 1);
+  room.spriteset_values = {0, 0x20, 0x20, 0};
+  EXPECT_FALSE(audit().missing_gfx);
+}
+
 TEST(DungeonSpriteAuditsTest, SparseUploadSkipsOnlyProvenDisjointStaticReads) {
   auto catalog = zelda3::SpriteRequirementsCatalog::ParseJson(R"json({
     "schema":"oracle.sprite_requirements.v1","sprites":[

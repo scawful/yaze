@@ -272,7 +272,7 @@ void EmitFindingObject(resources::OutputFormatter& formatter,
 // still lose its entire slot. Sparse writes require tile-level evidence.
 void CheckSlotOverwrites(const zelda3::SpriteRequirementsCatalog& catalog,
                          const zelda3::SpriteLocationContext& context,
-                         const std::set<int>& present,
+                         const std::set<zelda3::SpriteActorRef>& present,
                          const zelda3::SpriteLoadEvaluation& reader, int index,
                          int x, int y, std::vector<SpriteSlotOverwrite>& out) {
   using Scope = zelda3::SpriteRequirementScope;
@@ -292,22 +292,26 @@ void CheckSlotOverwrites(const zelda3::SpriteRequirementsCatalog& catalog,
   }
   if (slots.empty())
     return;
-  for (int id : present) {
-    if (id == reader.sprite_id)
+  std::set<std::pair<uint8_t, int>> reported;
+  for (const auto& [id, subtype] : present) {
+    if (id == reader.sprite_id && subtype == context.actor_subtype)
       continue;
-    const auto* writer = catalog.Find(static_cast<uint8_t>(id));
+    auto writer_context = context;
+    writer_context.actor_subtype = subtype;
+    const auto* writer = catalog.Find(id);
     const auto* writer_dyn =
-        zelda3::ResolveEffectiveDynamicVram(writer, context, &catalog);
+        zelda3::ResolveEffectiveDynamicVram(writer, writer_context, &catalog);
     if (!writer_dyn)
       continue;
     const auto& full = writer_dyn->full_slots;
     for (int slot : slots) {
-      if (slot < 4 && std::find(full.begin(), full.end(), slot) != full.end())
-        out.push_back({id, reader.sprite_id, slot, index, x, y,
-                       zelda3::EvaluateSpriteLocationLoad(
-                           static_cast<uint8_t>(id), context, &catalog)
-                           .resolved_name,
-                       reader.resolved_name});
+      if (slot < 4 && std::find(full.begin(), full.end(), slot) != full.end() &&
+          reported.emplace(id, slot).second)
+        out.push_back(
+            {id, reader.sprite_id, slot, index, x, y,
+             zelda3::EvaluateSpriteLocationLoad(id, writer_context, &catalog)
+                 .resolved_name,
+             reader.resolved_name});
     }
   }
 }
@@ -687,10 +691,12 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
     report.sheets = room.sheets;
 
     std::map<int, int> counts;
+    std::set<zelda3::SpriteActorRef> present;
     if (has_placements) {
       for (const auto& sp : room.sprite_placements) {
         if (sp.overlord || sp.id < 0 || sp.id > 255)
           continue;
+        present.insert({static_cast<uint8_t>(sp.id), sp.subtype});
         ++counts[sp.id];
         ++report.sprite_count;
       }
@@ -698,6 +704,7 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
       for (int id : room.sprite_ids) {
         if (id < 0 || id > 255)
           continue;
+        present.insert({static_cast<uint8_t>(id), std::nullopt});
         ++counts[id];
         ++report.sprite_count;
       }
@@ -720,19 +727,21 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
     report.saved_world = room.saved_world;
     report.reaching_worlds = room.reaching_worlds;
 
-    std::vector<uint8_t> present_ids;
-    std::set<int> present;
-    for (const auto& pair : counts)
-      present.insert(pair.first);
+    std::map<int, zelda3::SpriteLoadEvaluation> by_type;
     if (use_project_catalog) {
       int actor_index = 0;
       auto eval_one = [&](int id, int x, int y,
                           std::optional<uint8_t> subtype) {
-        present_ids.push_back(static_cast<uint8_t>(id));
         auto placement = loc_ctx;
         placement.actor_subtype = subtype;
         const auto eval = zelda3::EvaluateSpriteLocationLoad(
             static_cast<uint8_t>(id), placement, requirements);
+        // A shared sprite id may have multiple draw paths in one room.
+        // Prefer a failed placement, then an explicit override for the summary.
+        auto [it, inserted] = by_type.try_emplace(id, eval);
+        if (!inserted && it->second.ok() &&
+            (!eval.ok() || eval.matched_override))
+          it->second = eval;
         if (eval.world_gate_mismatch && room.saved_world.has_value() &&
             eval.world_gate.has_value()) {
           report.world_gate_issues.push_back(SpriteWorldGateIssue{
@@ -779,10 +788,6 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
           if (sp.overlord || sp.id < 0 || sp.id > 255)
             continue;
           eval_one(sp.id, sp.x, sp.y, sp.subtype);
-          // Keep a real gate in the room summary if a web is present too.
-          if (sp.id == 0xB7 &&
-              (!loc_ctx.actor_subtype || sp.subtype == 5 || sp.subtype == 6))
-            loc_ctx.actor_subtype = sp.subtype;
         }
       } else {
         for (int id : room.sprite_ids) {
@@ -791,8 +796,10 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
           eval_one(id, 0, 0, std::nullopt);
         }
       }
-      report.dynamic_vram_conflicts = zelda3::FindDynamicVramSlotConflicts(
-          present_ids, loc_ctx, requirements);
+      const std::vector<zelda3::SpriteActorRef> variants(present.begin(),
+                                                         present.end());
+      report.dynamic_vram_conflicts = zelda3::FindDynamicVramPlacementConflicts(
+          variants, loc_ctx, requirements);
     }
 
     for (const auto& [id, count] : counts) {
@@ -815,8 +822,7 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
         for (uint8_t sheet : type.missing_sheets)
           missing_union.insert(sheet);
       } else if (use_project_catalog) {
-        const auto eval = zelda3::EvaluateSpriteLocationLoad(
-            static_cast<uint8_t>(id), loc_ctx, requirements);
+        const auto& eval = by_type.at(id);
         type.resolved_name = eval.resolved_name;
         if (!eval.ok() && eval.expected_primary.has_value()) {
           type.missing_sheets = eval.expected_primary->allowed_sheets;
@@ -957,7 +963,9 @@ absl::StatusOr<OverworldSpriteLoadAuditResult> AuditOverworldSpriteLoads(
       }
       const auto& loc = *loc_or;
       audit.effective_sheets = loc.effective_sheets;
-      const std::set<int> present(present_ids.begin(), present_ids.end());
+      std::set<zelda3::SpriteActorRef> present;
+      for (auto id : present_ids)
+        present.insert({id, std::nullopt});
 
       for (size_t idx = 0; idx < actors.size(); ++idx) {
         const auto& actor = actors[idx];
