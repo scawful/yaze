@@ -306,6 +306,16 @@ EntityMutationService::MutationResult EntityMutationService::InsertSpriteAt(
       result.warning_code = "SPR-GFX-001";
       result.warning_message = warning;
     }
+    if (const auto capacity = overworld_.native_placement_capacity()) {
+      const auto low = zelda3::NativePlacementCapacityWarning(*capacity);
+      if (!low.empty()) {
+        if (result.warning_message.empty())
+          result.warning_code = "SPR-SLOT-001";
+        else
+          result.warning_message += "\n";
+        result.warning_message += low;
+      }
+    }
   } else {
     result.status = res.status();
     result.error_message =

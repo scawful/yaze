@@ -980,6 +980,14 @@ does not read back or any byte outside the plan changed. `--write` refuses a ROM
 inside an Oracle of Secrets checkout (`Roms/` next to `Oracle_main.asm`) unless
 `--allow-project-rom` is given.
 
+On a native overworld ROM, every tracked sprite, entrance and return uses one of
+255 placement slots. A deleted sprite keeps its slot until the ROM is saved and
+reopened, so Undo can restore it. `placement_slots_total` and
+`placement_slots_available` report the table after the edit, and
+`placement_slots_warning` appears when 16 or fewer slots are left. With no slot
+left, adding fails with `RESOURCE_EXHAUSTED`; `overworld-move-sprite --id`
+changes an existing sprite without using a slot.
+
 ### Graphics Sheet Commands
 - `gfx-catalog-search --catalog <catalog.json> --query "minish pillar" [--limit 1..100] [--format json|text]`
   searches the metadata of one v1 Yaze references or MCGFX objects catalog
