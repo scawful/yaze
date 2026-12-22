@@ -955,6 +955,8 @@ bool TilePaintingManager::CancelActiveGesture() {
     callbacks_.cancel_paint_operation();
   }
   single_paint_pending_ = false;
+  if (project_paint_pending_ && callbacks_.cancel_project_paint)
+    callbacks_.cancel_project_paint();
   project_paint_pending_ = false;
   event_overlay_paint_pending_ = false;
   paint_gesture_owned_ = false;

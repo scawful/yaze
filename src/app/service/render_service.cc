@@ -1,4 +1,5 @@
 #include "app/service/render_service.h"
+#include "zelda3/overworld/quest_actor_preview.h"
 
 #include <algorithm>
 #include <cmath>
@@ -691,6 +692,12 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
 
 absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
     const OverworldRenderRequest& req) {
+  return RenderOverworldAreaWithQuests(req, {}, {});
+}
+absl::StatusOr<OverworldRenderResult>
+RenderService::RenderOverworldAreaWithQuests(const OverworldRenderRequest& req,
+                                             const std::string& placements,
+                                             const std::string& art) {
   if (const auto status = ValidateRenderScale(req.scale); !status.ok()) {
     return status;
   }
@@ -1143,6 +1150,42 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
     }
   }
 
+  if (flags & OverworldOverlay::kQuests) {
+    zelda3::QuestPlacements doc;
+    if (!doc.Parse(placements))
+      return absl::FailedPreconditionError(
+          "Missing or invalid Lyra placements");
+    for (const auto& group : doc.groups) {
+      if (!owned(group.area))
+        continue;
+      for (const auto& point : group.points) {
+        const int x = point.x - origin_x, y = point.y - origin_y;
+        if (!in_area(x, y))
+          return absl::OutOfRangeError("Quest placement outside area");
+        result.markers.push_back({"quest", group.area, -1, -1, x, y});
+        if (point.chr < 0) {
+          draw.DrawRect(x + std::min(0, point.w), y + std::min(0, point.h),
+                        point.w < 0 ? -2 * point.w : point.w,
+                        point.h < 0 ? -2 * point.h : point.h, 255, 218, 88,
+                        220);
+          continue;
+        }
+        const auto image = zelda3::PreviewQuestActor(
+            point, art, *overworld.overworld_map(group.area));
+        if (image.pixels.empty())
+          return absl::FailedPreconditionError(
+              "Missing or invalid choir sheet");
+        for (int v = 0; v < 16; ++v)
+          for (int u = 0; u < 16; ++u) {
+            auto index = image.pixels[v * 16 + u];
+            if (!index)
+              continue;
+            auto c = image.colors[index];
+            draw.DrawFilledRect(x + u, y + v, 1, 1, c.r, c.g, c.b, 255);
+          }
+      }
+    }
+  }
   ASSIGN_OR_RETURN(result.png_data, EncodePng(rgba, out_w, out_h));
   result.width = out_w;
   result.height = out_h;

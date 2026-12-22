@@ -1,5 +1,6 @@
 #include "zelda3/sprite/sprite_directory.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 
@@ -37,6 +38,72 @@ std::array<std::string, 256> Names() {
   names[0x0B] = "0B Chicken";
   names[0xF5] = "F5";
   return names;
+}
+
+TEST(SpriteDirectoryTest, AreaRolesNeedExactTilesOrAnExplicitWholeMapRule) {
+  auto parsed = ParseProjectSpriteCatalog(R"json({
+    "format":"oracle_sprite_catalog_v1","sprites":{"$2F":{
+      "variants":[{"display_label":"Ground","subtype":0},
+                  {"display_label":"Cloud","subtype":4},
+                  {"display_label":"Inside","subtype":5,"world_scope":"UW"},
+                  {"display_label":"Outside","subtype":6,"world_scope":"OW"}],
+      "overworld_roles":[{"map":134,"x":29,"y":15,"subtype":4},
+                          {"map":141,"subtype":6}]}}})json");
+  ASSERT_TRUE(parsed.ok()) << parsed.status();
+  const auto& actor = parsed->at(0x2F);
+  ASSERT_NE(actor.OverworldVariant(0x86, 29, 15), nullptr);
+  EXPECT_EQ(actor.OverworldVariant(0x86, 29, 15)->label, "Cloud");
+  EXPECT_EQ(actor.OverworldVariant(0x86, 28, 15), nullptr);
+  EXPECT_EQ(actor.OverworldVariant(0x85, 29, 15), nullptr);
+  ASSERT_NE(actor.OverworldVariant(0x8D, 1, 2), nullptr);
+  EXPECT_EQ(actor.OverworldVariant(0x8D, 1, 2)->label, "Outside");
+  EXPECT_EQ(actor.OverworldVariant(0x8D, -1, 2), nullptr);
+  EXPECT_EQ(actor.VariantSummary(true).find("Outside"), std::string::npos);
+  EXPECT_EQ(actor.VariantSummary(false).find("Inside"), std::string::npos);
+  EXPECT_NE(actor.VariantSummary(false).find("Ground"), std::string::npos);
+}
+
+TEST(SpriteDirectoryTest, RejectsAmbiguousIncompleteAndMissingRoles) {
+  for (const auto* role :
+       {R"({"map":0,"x":2,"subtype":0})",
+        R"({"map":0,"x":32,"y":2,"subtype":0})", R"({"map":192,"subtype":0})",
+        R"({"map":0,"subtype":1})", R"({"map":0,"subtype":2})",
+        R"({"map":0,"subtype":0},{"map":0,"x":1,"y":1,"subtype":0})",
+        R"({"map":0,"subtype":0,"state":1})"}) {
+    const std::string doc =
+        std::string(R"({"format":"oracle_sprite_catalog_v1","sprites":{"$12":{
+      "variants":[{"display_label":"Ground","subtype":0},
+                  {"display_label":"Inside","subtype":1,"world_scope":"UW"}],
+      "overworld_roles":[)") +
+        role + "]}}}";
+    EXPECT_FALSE(ParseProjectSpriteCatalog(doc).ok()) << role;
+  }
+  auto plain = ParseProjectSpriteCatalog(kCatalog);
+  ASSERT_TRUE(plain.ok());
+  EXPECT_EQ(plain->at(3).OverworldVariant(0, 0, 0), nullptr);
+}
+
+TEST(SpriteDirectoryTest, RealProjectLoomiRidersAndVillagers) {
+  const char* file = std::getenv("YAZE_TEST_ROLE_CATALOG");
+  if (!file || !*file)
+    GTEST_SKIP()
+        << "Set YAZE_TEST_ROLE_CATALOG to the generated Oracle catalog";
+  auto loaded = LoadProjectSpriteCatalog(file);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  ASSERT_TRUE(loaded->contains(0x2F));
+  const auto& actor = loaded->at(0x2F);
+  ASSERT_EQ(actor.overworld_roles.size(), 10u);
+  for (const auto& role : actor.overworld_roles) {
+    auto* v = actor.OverworldVariant(role.map, role.x < 0 ? 0 : role.x,
+                                     role.y < 0 ? 0 : role.y);
+    ASSERT_NE(v, nullptr);
+    EXPECT_EQ(v->subtype, role.subtype);
+  }
+  ASSERT_NE(actor.OverworldVariant(0x86, 3, 21), nullptr);
+  EXPECT_EQ(actor.OverworldVariant(0x86, 3, 21)->subtype, 5);
+  ASSERT_NE(actor.OverworldVariant(0x86, 15, 18), nullptr);
+  EXPECT_EQ(actor.OverworldVariant(0x86, 15, 18)->subtype, 3);
+  EXPECT_EQ(actor.OverworldVariant(0x86, 3, 20), nullptr);
 }
 
 TEST(SpriteDirectoryTest, CleansVanillaNames) {

@@ -1,8 +1,10 @@
 #include "cli/handlers/game/dungeon_sprite_audits.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <utility>
@@ -11,6 +13,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
+#include "app/service/project_render_data.h"
 #include "cli/handlers/tools/diagnostic_types.h"
 #include "cli/util/hex_util.h"
 #include "core/project.h"
@@ -22,6 +25,9 @@
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_census.h"
 #include "zelda3/dungeon/room_default_entrance.h"
+#include "zelda3/game_data.h"
+#include "zelda3/gfx_sheet_inventory.h"
+#include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_layout.h"
 #include "zelda3/overworld/overworld_map.h"
@@ -262,6 +268,121 @@ void EmitFindingObject(resources::OutputFormatter& formatter,
   formatter.EndObject();
 }
 
+// Sheet selection happens before dynamic uploads. A satisfied reader may
+// still lose its entire slot. Sparse writes require tile-level evidence.
+void CheckSlotOverwrites(const zelda3::SpriteRequirementsCatalog& catalog,
+                         const zelda3::SpriteLocationContext& context,
+                         const std::set<zelda3::SpriteActorRef>& present,
+                         const zelda3::SpriteLoadEvaluation& reader, int index,
+                         int x, int y, std::vector<SpriteSlotOverwrite>& out) {
+  using Scope = zelda3::SpriteRequirementScope;
+  const auto* entry = catalog.Find(reader.sprite_id);
+  if (!entry || (entry->scope != Scope::kBoth &&
+                 entry->scope != context.scope && !reader.matched_override))
+    return;
+  std::set<int> slots;
+  if (reader.matched_slot >= 0)
+    slots.insert(reader.matched_slot);
+  if (reader.status == zelda3::SpriteLoadStatus::kExemptDynamic) {
+    if (const auto* reader_dyn =
+            zelda3::ResolveEffectiveDynamicVram(entry, context, &catalog)) {
+      slots.insert(reader_dyn->reads_slots.begin(),
+                   reader_dyn->reads_slots.end());
+    }
+  }
+  if (slots.empty())
+    return;
+  std::set<std::pair<uint8_t, int>> reported;
+  for (const auto& [id, subtype] : present) {
+    if (id == reader.sprite_id && subtype == context.actor_subtype)
+      continue;
+    auto writer_context = context;
+    writer_context.actor_subtype = subtype;
+    const auto* writer = catalog.Find(id);
+    const auto* writer_dyn =
+        zelda3::ResolveEffectiveDynamicVram(writer, writer_context, &catalog);
+    if (!writer_dyn)
+      continue;
+    const auto& full = writer_dyn->full_slots;
+    for (int slot : slots) {
+      if (slot < 4 && std::find(full.begin(), full.end(), slot) != full.end() &&
+          reported.emplace(id, slot).second)
+        out.push_back(
+            {id, reader.sprite_id, slot, index, x, y,
+             zelda3::EvaluateSpriteLocationLoad(id, writer_context, &catalog)
+                 .resolved_name,
+             reader.resolved_name});
+    }
+  }
+}
+
+void EmitVramConflicts(
+    resources::OutputFormatter& formatter,
+    const std::vector<zelda3::DynamicVramSlotConflict>& rows) {
+  formatter.BeginArray("dynamic_vram_conflicts");
+  for (const auto& vc : rows) {
+    formatter.BeginObject();
+    formatter.AddField("slot", static_cast<int>(vc.slot));
+    formatter.AddField("dynamic_sprite_id", Hex2(vc.dynamic_sprite_id));
+    formatter.AddField("dynamic_sprite_name", vc.dynamic_sprite_name);
+    formatter.AddField("static_sprite_id", Hex2(vc.static_sprite_id));
+    formatter.AddField("static_sprite_name", vc.static_sprite_name);
+    formatter.BeginArray("static_allowed_sheets");
+    for (uint8_t s : vc.static_allowed_sheets) {
+      formatter.AddArrayItem(Hex2(s));
+    }
+    formatter.EndArray();
+    formatter.AddField("basis", std::string(vc.full_slot ? "full_slot"
+                                            : vc.overlapping_tiles.empty()
+                                                ? "unknown_tiles"
+                                                : "tile_intersection"));
+    formatter.BeginArray("overlapping_tiles");
+    for (uint8_t tile : vc.overlapping_tiles)
+      formatter.AddArrayItem(Hex2(tile));
+    formatter.EndArray();
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+}
+
+void EmitOverwrites(resources::OutputFormatter& formatter,
+                    const std::vector<SpriteSlotOverwrite>& rows) {
+  formatter.BeginArray("slot_overwrites");
+  for (const auto& row : rows) {
+    formatter.BeginObject();
+    formatter.AddField("writer_id", Hex2(row.writer_id));
+    formatter.AddField("writer_name", row.writer_name);
+    formatter.AddField("reader_id", Hex2(row.reader_id));
+    formatter.AddField("reader_name", row.reader_name);
+    formatter.AddField("slot", row.slot);
+    formatter.AddField("actor_index", row.actor_index);
+    formatter.AddField("x", row.x);
+    formatter.AddField("y", row.y);
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+}
+
+DiagnosticFinding OverwriteFinding(const SpriteSlotOverwrite& row, int id,
+                                   int phase) {
+  DiagnosticFinding f;
+  const std::string kind = phase < 0 ? "dungeon" : "overworld";
+  f.id = kind + "_sprite_slot_overwrite";
+  f.severity = DiagnosticSeverity::kError;
+  f.location = phase < 0 ? HexRoom(id)
+                         : absl::StrFormat("map %s phase %d", Hex2(id), phase);
+  f.finding_key = absl::StrFormat("%s.%d.p%d.i%d.w%02X.s%d", f.id, id, phase,
+                                  row.actor_index, row.writer_id, row.slot);
+  f.message = absl::StrFormat("%s (%s) writes all of slot %d used by %s (%s)",
+                              row.writer_name, Hex2(row.writer_id), row.slot,
+                              row.reader_name, Hex2(row.reader_id));
+  f.suggested_action =
+      "Check simultaneous use and move the upload or reader to a compatible "
+      "slot.";
+  f.jump_target = JumpTarget{kind, id, row.x, row.y};
+  return f;
+}
+
 void EmitPlacementIssue(resources::OutputFormatter& formatter,
                         const SpriteAuditPlacementIssue& issue) {
   formatter.BeginObject();
@@ -319,9 +440,12 @@ absl::StatusOr<ResolvedRequirements> ResolveRequirementsCatalog(
     return ResolvedRequirements{std::move(catalog), "project_json", *req_arg};
   }
 
-  // 2. Explicit --project <path.yaze|.yazeproj>.
-  if (auto proj_arg = parser.GetString("project");
-      proj_arg.has_value() && !proj_arg->empty()) {
+  // 2. Explicit --project or --project-context <path.yaze|.yazeproj>.
+  auto proj_arg = parser.GetString("project");
+  if (!proj_arg.has_value() || proj_arg->empty()) {
+    proj_arg = parser.GetString("project-context");
+  }
+  if (proj_arg.has_value() && !proj_arg->empty()) {
     project::YazeProject project;
     RETURN_IF_ERROR(project.Open(*proj_arg));
     if (code_root.empty() && !project.code_folder.empty()) {
@@ -334,6 +458,10 @@ absl::StatusOr<ResolvedRequirements> ResolveRequirementsCatalog(
                            fs::path(req_path), code_root));
       return ResolvedRequirements{std::move(catalog), "project_json", req_path};
     }
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Project '%s' does not provide %s (pass --requirements <json> "
+        "explicitly)",
+        *proj_arg, zelda3::kProjectSpriteRequirementsPath));
   }
 
   // 3. Explicit --code-folder <dir>.
@@ -592,10 +720,12 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
     report.sheets = room.sheets;
 
     std::map<int, int> counts;
+    std::set<zelda3::SpriteActorRef> present;
     if (has_placements) {
       for (const auto& sp : room.sprite_placements) {
         if (sp.overlord || sp.id < 0 || sp.id > 255)
           continue;
+        present.insert({static_cast<uint8_t>(sp.id), sp.subtype});
         ++counts[sp.id];
         ++report.sprite_count;
       }
@@ -603,6 +733,7 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
       for (int id : room.sprite_ids) {
         if (id < 0 || id > 255)
           continue;
+        present.insert({static_cast<uint8_t>(id), std::nullopt});
         ++counts[id];
         ++report.sprite_count;
       }
@@ -621,17 +752,27 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
     loc_ctx.raw_sheets =
         zelda3::RawSpritesetToGlobalSheets(room.spriteset_values);
     loc_ctx.effective_sheets = report.effective_sheets;
+    loc_ctx.spark_slot2_draw = room.spark_slot2_draw;
+    loc_ctx.castle_upload = room.castle_upload;
     loc_ctx.saved_world = room.saved_world;
     report.saved_world = room.saved_world;
     report.reaching_worlds = room.reaching_worlds;
 
-    std::vector<uint8_t> present_ids;
+    std::map<int, zelda3::SpriteLoadEvaluation> by_type;
     if (use_project_catalog) {
       int actor_index = 0;
-      auto eval_one = [&](int id, int x, int y) {
-        present_ids.push_back(static_cast<uint8_t>(id));
+      auto eval_one = [&](int id, int x, int y,
+                          std::optional<uint8_t> subtype) {
+        auto placement = loc_ctx;
+        placement.actor_subtype = subtype;
         const auto eval = zelda3::EvaluateSpriteLocationLoad(
-            static_cast<uint8_t>(id), loc_ctx, requirements);
+            static_cast<uint8_t>(id), placement, requirements);
+        // A shared sprite id may have multiple draw paths in one room.
+        // Prefer a failed placement, then an explicit override for the summary.
+        auto [it, inserted] = by_type.try_emplace(id, eval);
+        if (!inserted && it->second.ok() &&
+            (!eval.ok() || eval.matched_override))
+          it->second = eval;
         if (eval.world_gate_mismatch && room.saved_world.has_value() &&
             eval.world_gate.has_value()) {
           report.world_gate_issues.push_back(SpriteWorldGateIssue{
@@ -643,6 +784,10 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
               .required_world = *eval.world_gate,
               .room_world = *room.saved_world,
           });
+        }
+        if (room.spriteset_ok) {
+          CheckSlotOverwrites(*requirements, placement, present, eval,
+                              actor_index, x, y, report.slot_overwrites);
         }
         if (room.spriteset_ok && !eval.ok()) {
           SpriteAuditPlacementIssue issue;
@@ -673,17 +818,19 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
         for (const auto& sp : room.sprite_placements) {
           if (sp.overlord || sp.id < 0 || sp.id > 255)
             continue;
-          eval_one(sp.id, sp.x, sp.y);
+          eval_one(sp.id, sp.x, sp.y, sp.subtype);
         }
       } else {
         for (int id : room.sprite_ids) {
           if (id < 0 || id > 255)
             continue;
-          eval_one(id, 0, 0);
+          eval_one(id, 0, 0, std::nullopt);
         }
       }
-      report.dynamic_vram_conflicts = zelda3::FindDynamicVramSlotConflicts(
-          present_ids, loc_ctx, requirements);
+      const std::vector<zelda3::SpriteActorRef> variants(present.begin(),
+                                                         present.end());
+      report.dynamic_vram_conflicts = zelda3::FindDynamicVramPlacementConflicts(
+          variants, loc_ctx, requirements);
     }
 
     for (const auto& [id, count] : counts) {
@@ -706,8 +853,8 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
         for (uint8_t sheet : type.missing_sheets)
           missing_union.insert(sheet);
       } else if (use_project_catalog) {
-        const auto eval = zelda3::EvaluateSpriteLocationLoad(
-            static_cast<uint8_t>(id), loc_ctx, requirements);
+        const auto& eval = by_type.at(id);
+        type.resolved_name = eval.resolved_name;
         if (!eval.ok() && eval.expected_primary.has_value()) {
           type.missing_sheets = eval.expected_primary->allowed_sheets;
         }
@@ -847,12 +994,19 @@ absl::StatusOr<OverworldSpriteLoadAuditResult> AuditOverworldSpriteLoads(
       }
       const auto& loc = *loc_or;
       audit.effective_sheets = loc.effective_sheets;
+      std::set<zelda3::SpriteActorRef> present;
+      for (auto id : present_ids)
+        present.insert({id, std::nullopt});
 
       for (size_t idx = 0; idx < actors.size(); ++idx) {
         const auto& actor = actors[idx];
         const auto eval =
             zelda3::EvaluateSpriteLocationLoad(actor.id, loc, requirements);
         audit.estimated_oam_tiles += EstimateOverworldSpriteOam(actor.id, eval);
+        if (use_project_catalog)
+          CheckSlotOverwrites(*requirements, loc, present, eval,
+                              static_cast<int>(idx), actor.x, actor.y,
+                              audit.slot_overwrites);
         if (!eval.ok()) {
           SpriteAuditPlacementIssue issue;
           issue.actor_index = static_cast<int>(idx);
@@ -879,7 +1033,16 @@ absl::StatusOr<OverworldSpriteLoadAuditResult> AuditOverworldSpriteLoads(
           audit.sprite_count >= options.slow_sprite_threshold ||
           audit.estimated_oam_tiles >= options.slow_tile_threshold;
 
-      const bool has_issue = !audit.missing_gfx.empty() ||
+      if (use_project_catalog && audit.spriteset_ok) {
+        audit.dynamic_vram_conflicts = zelda3::FindDynamicVramSlotConflicts(
+            present_ids, loc, requirements);
+        // Full-slot overwrites already have precise actor coordinates.
+        std::erase_if(audit.dynamic_vram_conflicts,
+                      [](const auto& hit) { return hit.full_slot; });
+      }
+      const bool has_issue = !audit.dynamic_vram_conflicts.empty() ||
+                             !audit.slot_overwrites.empty() ||
+                             !audit.missing_gfx.empty() ||
                              !audit.stream_error.empty() || !audit.spriteset_ok;
       if (!options.only_issues || has_issue) {
         result.areas.push_back(std::move(audit));
@@ -1203,14 +1366,8 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
         values.ok()) {
       input.spriteset_values = *values;
       input.sheets = zelda3::SpriteSheetSlots(input.spriteset_values, true);
-      const auto raw_global =
-          zelda3::RawSpritesetToGlobalSheets(input.spriteset_values);
       input.effective_sheets =
-          req_ptr != nullptr
-              ? zelda3::ApplyLoadTimeSheetOverrides(
-                    raw_global, zelda3::SpriteRequirementScope::kDungeon,
-                    room_id, input.effective_spr_gfx, {}, &req_ptr->contracts())
-              : raw_global;
+          zelda3::RawSpritesetToGlobalSheets(input.spriteset_values);
     } else {
       input.spriteset_ok = false;
     }
@@ -1225,7 +1382,21 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
       }
       input.sprite_ids.push_back(sprite.id());
       input.sprite_placements.push_back(EncounterSprite{
-          sprite.id(), sprite.nx(), sprite.ny(), false, sprite.key_drop()});
+          sprite.id(), sprite.nx(), sprite.ny(), false, sprite.key_drop(),
+          static_cast<uint8_t>(sprite.subtype())});
+    }
+    if (req_ptr && input.spriteset_ok) {
+      // Resolve the same cartridge-backed readers as the in-editor inspector.
+      const std::vector<uint8_t> placement_ids(input.sprite_ids.begin(),
+                                               input.sprite_ids.end());
+      auto loc = zelda3::BuildDungeonSpriteLocationContext(
+          *rom, room_id, static_cast<uint8_t>(input.spriteset), placement_ids,
+          true, &req_ptr->contracts());
+      if (!loc.ok())
+        return loc.status();
+      input.effective_sheets = loc->effective_sheets;
+      input.spark_slot2_draw = loc->spark_slot2_draw;
+      input.castle_upload = loc->castle_upload;
     }
     inputs.push_back(std::move(input));
   }
@@ -1238,6 +1409,7 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
       thresholds, req_ptr);
 
   int missing_rooms = 0;
+  int overwrites = 0;
   int missing_placements = 0;
   int unmapped_placements = 0;
   int world_gate_mismatch_placements = 0;
@@ -1246,6 +1418,10 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
   std::vector<DiagnosticFinding> findings;
   std::vector<const RoomSpriteLoadReport*> emitted_reports;
   for (const auto& report : all_reports) {
+    for (const auto& row : report.slot_overwrites) {
+      ++overwrites;
+      findings.push_back(OverwriteFinding(row, report.room_id, -1));
+    }
     if (report.missing_gfx)
       ++missing_rooms;
     if (report.slow_risk)
@@ -1344,7 +1520,8 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
     }
     const bool has_issue = report.missing_gfx ||
                            !report.world_gate_issues.empty() ||
-                           !report.dynamic_vram_conflicts.empty();
+                           !report.dynamic_vram_conflicts.empty() ||
+                           !report.slot_overwrites.empty();
     if (!only_issues || has_issue) {
       emitted_reports.push_back(&report);
     }
@@ -1355,6 +1532,7 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
   formatter.AddField("requirements_path", resolved_req.path);
   formatter.AddField("room_count", static_cast<int>(emitted_reports.size()));
   formatter.AddField("missing_gfx_rooms", missing_rooms);
+  formatter.AddField("slot_overwrite_count", overwrites);
   formatter.AddField("missing_gfx_placements", missing_placements);
   formatter.AddField("unmapped_placements", unmapped_placements);
   formatter.AddField("world_gate_mismatch_placements",
@@ -1390,6 +1568,7 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
     formatter.AddField("oam_estimate", report.oam_estimate);
     formatter.AddField("cost_weight", report.cost_weight);
     formatter.AddField("missing_gfx", report.missing_gfx);
+    EmitOverwrites(formatter, report.slot_overwrites);
     formatter.AddField("slow_risk", report.slow_risk);
     formatter.BeginArray("missing_sheets");
     for (uint8_t sheet : report.missing_sheets) {
@@ -1422,28 +1601,16 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
       formatter.EndObject();
     }
     formatter.EndArray();
-    formatter.BeginArray("dynamic_vram_conflicts");
-    for (const auto& vc : report.dynamic_vram_conflicts) {
-      formatter.BeginObject();
-      formatter.AddField("slot", static_cast<int>(vc.slot));
-      formatter.AddField("dynamic_sprite_id", Hex2(vc.dynamic_sprite_id));
-      formatter.AddField("dynamic_sprite_name", vc.dynamic_sprite_name);
-      formatter.AddField("static_sprite_id", Hex2(vc.static_sprite_id));
-      formatter.AddField("static_sprite_name", vc.static_sprite_name);
-      formatter.BeginArray("static_allowed_sheets");
-      for (uint8_t s : vc.static_allowed_sheets) {
-        formatter.AddArrayItem(Hex2(s));
-      }
-      formatter.EndArray();
-      formatter.EndObject();
-    }
-    formatter.EndArray();
+    EmitVramConflicts(formatter, report.dynamic_vram_conflicts);
     formatter.BeginArray("sprites");
     for (const SpriteTypeLoad& type : report.types) {
       formatter.BeginObject();
       formatter.AddField("sprite_id", Hex2(type.sprite_id));
-      formatter.AddField("name", std::string(zelda3::ResolveSpriteName(
-                                     static_cast<uint16_t>(type.sprite_id))));
+      formatter.AddField("name",
+                         type.resolved_name.empty()
+                             ? std::string(zelda3::ResolveSpriteName(
+                                   static_cast<uint16_t>(type.sprite_id)))
+                             : type.resolved_name);
       formatter.AddField("count", type.count);
       formatter.AddField("oam_each", type.oam_each);
       formatter.AddField("cost_each", type.cost_each);
@@ -1536,6 +1703,8 @@ absl::Status OverworldSpriteLoadAuditCommandHandler::Execute(
                    AuditOverworldSpriteLoads(*rom, options, req_ptr));
 
   int missing_area_phases = 0;
+  int partial_conflicts = 0;
+  int overwrites = 0;
   int missing_placements = 0;
   int unmapped_placements = 0;
   int stream_error_count = 0;
@@ -1543,6 +1712,33 @@ absl::Status OverworldSpriteLoadAuditCommandHandler::Execute(
   std::vector<DiagnosticFinding> findings;
 
   for (const auto& area : audit_result.areas) {
+    for (const auto& row : area.slot_overwrites) {
+      ++overwrites;
+      findings.push_back(OverwriteFinding(row, area.map_id, area.game_state));
+    }
+    for (const auto& vc : area.dynamic_vram_conflicts) {
+      ++partial_conflicts;
+      DiagnosticFinding f;
+      f.id = "overworld_sprite_dynamic_vram_overlap";
+      f.severity = DiagnosticSeverity::kWarning;
+      f.location = absl::StrFormat("map %s phase %d slot %d", Hex2(area.map_id),
+                                   area.game_state, vc.slot);
+      f.finding_key = absl::StrFormat(
+          "overworld_sprite_load_audit.dynamic_vram.m%02X.p%d.slot%d.d%02X.s%"
+          "02X",
+          area.map_id, area.game_state, vc.slot, vc.dynamic_sprite_id,
+          vc.static_sprite_id);
+      f.message =
+          vc.overlapping_tiles.empty()
+              ? absl::StrFormat(
+                    "%s and %s share slot %d. Check the draw tiles.",
+                    vc.dynamic_sprite_name, vc.static_sprite_name, vc.slot)
+              : absl::StrFormat("%s writes %s tiles %s", vc.dynamic_sprite_name,
+                                vc.static_sprite_name,
+                                FormatHexList(vc.overlapping_tiles));
+      f.jump_target = JumpTarget{"overworld", area.map_id};
+      findings.push_back(std::move(f));
+    }
     if (!area.missing_gfx.empty())
       ++missing_area_phases;
     if (!area.stream_error.empty() || !area.spriteset_ok)
@@ -1612,6 +1808,8 @@ absl::Status OverworldSpriteLoadAuditCommandHandler::Execute(
   formatter.AddField("area_phase_count",
                      static_cast<int>(audit_result.areas.size()));
   formatter.AddField("missing_gfx_area_phases", missing_area_phases);
+  formatter.AddField("dynamic_vram_conflicts", partial_conflicts);
+  formatter.AddField("slot_overwrite_count", overwrites);
   formatter.AddField("missing_gfx_placements", missing_placements);
   formatter.AddField("unmapped_placements", unmapped_placements);
   formatter.AddField("stream_error_count", stream_error_count);
@@ -1637,6 +1835,8 @@ absl::Status OverworldSpriteLoadAuditCommandHandler::Execute(
     if (!area.stream_error.empty()) {
       formatter.AddField("stream_error", area.stream_error);
     }
+    EmitOverwrites(formatter, area.slot_overwrites);
+    EmitVramConflicts(formatter, area.dynamic_vram_conflicts);
     formatter.BeginArray("missing_gfx");
     for (const auto& issue : area.missing_gfx) {
       EmitPlacementIssue(formatter, issue);

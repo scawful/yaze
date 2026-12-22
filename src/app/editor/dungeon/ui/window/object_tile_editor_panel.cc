@@ -1,6 +1,4 @@
 #include "app/editor/dungeon/ui/window/object_tile_editor_panel.h"
-#include "app/editor/dungeon/ui/window/object_art_fit.h"
-#include "util/i18n/tr.h"
 
 #include <algorithm>
 #include <array>
@@ -10,6 +8,8 @@
 #include <set>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/dungeon/ui/window/bg_sheet_patch_proposal.h"
+#include "app/editor/dungeon/ui/window/object_art_fit.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/graphics/catalog_tile_browser.h"
 #include "app/editor/graphics/graphics_plane_check.h"
@@ -28,6 +28,7 @@
 #include "core/project.h"
 #include "hacks/oracle/dungeon_object_label.h"
 #include "imgui/imgui.h"
+#include "util/i18n/tr.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/room_object.h"
 #include "zelda3/game_data.h"
@@ -1815,7 +1816,7 @@ void ObjectTileEditorPanel::DrawCopyLayoutButton() {
           current_object_id_);
   {
     gui::DisabledScope disabled(candidates.empty());
-    if (ImGui::Button(ICON_MD_CONTENT_COPY " Copy layout from...")) {
+    if (ImGui::Button(ICON_MD_CONTENT_COPY " Use layout")) {
       ImGui::OpenPopup("##CopyLayoutFrom");
     }
   }
@@ -1824,7 +1825,7 @@ void ObjectTileEditorPanel::DrawCopyLayoutButton() {
         "%s", candidates.empty()
                   ? tr("No other object has this tile shape.")
                   : tr("Copy every tile from another object of the same "
-                       "shape. Apply writes the copy; Revert discards it."));
+                       "shape. Apply writes the copy. Revert discards it."));
   }
   if (!ImGui::BeginPopup("##CopyLayoutFrom")) {
     return;
@@ -1867,7 +1868,11 @@ void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
       ++modified_count;
   }
 
-  bool has_mods = modified_count > 0;
+  const bool has_mods = modified_count > 0;
+  // A pixel proposal cannot be applied with the ROM tile layout controls.
+  // Keep those controls reachable when an earlier layout edit is pending.
+  const bool show_layout_actions =
+      edit_mode_ == EditMode::kTileComposition || has_mods;
 
   if (has_mods) {
     ImGui::Text(tr("%d tile(s) modified"), modified_count);
@@ -1935,33 +1940,35 @@ void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
       ImGui::SameLine();
     }
 
-    // Apply button
-    {
-      gui::DisabledScope disabled(!has_mods);
-      const char* primary_action_label =
-          (current_layout_.is_custom || current_layout_.pattern_source)
-              ? ICON_MD_SAVE " Publish Asset"
-              : ICON_MD_SAVE " Apply";
-      if (ImGui::Button(primary_action_label)) {
-        ApplyChanges();
+    if (show_layout_actions) {
+      {
+        gui::DisabledScope disabled(!has_mods);
+        const char* primary_action_label =
+            (current_layout_.is_custom || current_layout_.pattern_source)
+                ? ICON_MD_SAVE " Publish Asset"
+                : ICON_MD_SAVE " Apply";
+        if (ImGui::Button(primary_action_label)) {
+          ApplyChanges();
+        }
       }
-    }
 
-    ImGui::SameLine();
-
-    // Revert button
-    {
-      gui::DisabledScope disabled(!has_mods);
-      if (ImGui::Button(ICON_MD_UNDO " Revert")) {
-        RevertCurrentLayout();
-      }
-    }
-
-    ImGui::SameLine();
-
-    if (!current_layout_.is_custom) {
-      DrawCopyLayoutButton();
       ImGui::SameLine();
+
+      // Revert button
+      {
+        gui::DisabledScope disabled(!has_mods);
+        if (ImGui::Button(ICON_MD_UNDO " Revert")) {
+          RevertCurrentLayout();
+        }
+      }
+
+      ImGui::SameLine();
+
+      if (edit_mode_ == EditMode::kTileComposition &&
+          !current_layout_.is_custom) {
+        DrawCopyLayoutButton();
+        ImGui::SameLine();
+      }
     }
   }
 
@@ -1988,11 +1995,14 @@ void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s", path.c_str());
   }
-  ImGui::TextDisabled(
-      "%s", (current_layout_.is_custom || current_layout_.pattern_source)
-                ? ICON_MD_INFO
-                " Project source-asset edit; not covered by Ctrl+Z."
-                : ICON_MD_INFO " Global ROM tile edit; not covered by Ctrl+Z.");
+  if (show_layout_actions && !is_door_session_ &&
+      !current_layout_.is_wall_profile_override) {
+    ImGui::TextDisabled(
+        "%s", (current_layout_.is_custom || current_layout_.pattern_source)
+                  ? ICON_MD_INFO " Project source edit. Ctrl+Z cannot undo it."
+                  : ICON_MD_INFO
+                  " Global ROM tile edit. Ctrl+Z cannot undo it.");
+  }
 
   if (action_status_tone_ != ActionStatusTone::kNone &&
       !action_status_message_.empty()) {
@@ -3542,10 +3552,52 @@ void ObjectTileEditorPanel::DrawPixelProposal(const GraphicsEditContext& ctx,
     }
     ImGui::SetClipboardText(note.c_str());
   }
+  const auto bg_patch = BuildBgSheetPatchProposal(
+      ctx, a.proposal, GetActiveRoom()->get_gfx_buffer().data(),
+      GetActiveRoom()->blocks(), current_room_id_, current_object_id_);
+  ImGui::SameLine();
+  {
+    gui::DisabledScope disable_json(bg_patch.changed_tile_count == 0);
+    if (ImGui::Button("Copy bg_sheets JSON")) {
+      ImGui::SetClipboardText(bg_patch.json_text.c_str());
+      SetActionStatus(
+          bg_patch.conflicts.empty() ? ActionStatusTone::kSuccess
+                                     : ActionStatusTone::kWarning,
+          bg_patch.conflicts.empty()
+              ? absl::StrFormat("Copied %d tile_8x8 patch(es) for "
+                                "Data/graphics/dungeon_bg_sheets.json",
+                                bg_patch.changed_tile_count)
+              : absl::StrFormat("Copied %d tile_8x8 patch(es) with %zu mirror "
+                                "conflict(s) — review before applying",
+                                bg_patch.changed_tile_count,
+                                bg_patch.conflicts.size()));
+    }
+  }
   ImGui::SameLine();
   if (ImGui::Button("Discard proposal")) {
     a.ClearProposal();
     return;
+  }
+  if (bg_patch.changed_tile_count > 0 || !bg_patch.conflicts.empty()) {
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    if (!bg_patch.conflicts.empty()) {
+      std::string detail = bg_patch.conflicts[0];
+      if (bg_patch.conflicts.size() > 1) {
+        detail += ", " + bg_patch.conflicts[1];
+      }
+      if (bg_patch.conflicts.size() > 2) {
+        detail +=
+            absl::StrFormat(" (+%zu more)", bg_patch.conflicts.size() - 2);
+      }
+      gui::StyleColorGuard warn_guard(ImGuiCol_Text,
+                                      gui::ConvertColorToImVec4(theme.warning));
+      ImGui::TextWrapped("%d changed tile(s) · %zu mirror conflict(s): %s",
+                         bg_patch.changed_tile_count, bg_patch.conflicts.size(),
+                         detail.c_str());
+    } else {
+      ImGui::TextDisabled("%d changed tile(s) ready for dungeon_bg_sheets.json",
+                          bg_patch.changed_tile_count);
+    }
   }
   DrawReferenceOverlayControls();
   const float zoom = std::clamp(

@@ -220,6 +220,60 @@ bool HasKnownRecallSource(const project::YazeProject& project) {
   return stamp.known;
 }
 
+void DrawNetworkFindingsSection(DungeonCanvasViewer& viewer,
+                                const zelda3::MinecartNetworkModel& network,
+                                int room_id) {
+  if (network.network_findings.empty()) {
+    return;
+  }
+  int room_count = 0;
+  for (const auto& f : network.network_findings) {
+    if (f.room_id == room_id) {
+      ++room_count;
+    }
+  }
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const std::string header = absl::StrFormat(
+      "Route findings (%d here / %zu total)###MinecartNetworkFindings",
+      room_count, network.network_findings.size());
+  const ImGuiTreeNodeFlags flags =
+      room_count > 0 ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None;
+  if (!ImGui::CollapsingHeader(header.c_str(), flags)) {
+    return;
+  }
+  const auto key = ImGui::GetID("MinecartFindingsAll");
+  auto* storage = ImGui::GetStateStorage();
+  bool show_all_rooms = storage->GetBool(key, room_count == 0);
+  if (ImGui::Checkbox("Show all rooms##MinecartFindingsAll", &show_all_rooms))
+    storage->SetBool(key, show_all_rooms);
+  int shown = 0;
+  for (size_t i = 0; i < network.network_findings.size(); ++i) {
+    const auto& f = network.network_findings[i];
+    if (!show_all_rooms && f.room_id != room_id) {
+      continue;
+    }
+    ++shown;
+    ImGui::PushID(static_cast<int>(i));
+    const bool is_error = f.severity == zelda3::MinecartAuditSeverity::kError;
+    {
+      gui::StyleColorGuard guard(
+          ImGuiCol_Text,
+          ThemeColorVec4(is_error ? theme.error : theme.warning));
+      ImGui::TextWrapped("%s  $%03X (%d,%d): %s", is_error ? "[err]" : "[warn]",
+                         f.room_id, f.x, f.y, f.message.c_str());
+    }
+    if (ImGui::SmallButton("Focus")) {
+      FocusRideTile(viewer, f.room_id, f.x, f.y);
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", f.code.c_str());
+    ImGui::PopID();
+  }
+  if (shown == 0) {
+    ImGui::TextDisabled("No findings in room $%03X.", room_id);
+  }
+}
+
 void DrawRecallReview(DungeonCanvasViewer& viewer,
                       const zelda3::MinecartRoomRouteView& room) {
   if (room.room_id != 0xd7 && room.room_id != 0xd8)
@@ -658,6 +712,7 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
   DrawStatusBanner(state);
   if (room_view)
     DrawRecallReview(viewer, *room_view);
+  DrawNetworkFindingsSection(viewer, *network, room_id);
 
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 

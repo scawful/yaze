@@ -63,4 +63,21 @@ if "${INSTALLER}" --verify-release "${rel_ok}" "${sha1_full}" "${repo}" 2>/dev/n
   fail "expected drifted repo HEAD vs pre_commit to fail"
 fi
 
-echo "install_nightly_local_test: PASS (3 assertions)"
+# A user can keep editing across more than one promotion. A release that is
+# neither current nor previous stays available until the editor exits.
+prefix="${WORK_DIR}/test channel"
+mkdir -p "$prefix/releases/"{001,002,003,004}
+ln -s "$prefix/releases/004" "$prefix/current"
+ln -s "$prefix/releases/003" "$prefix/previous"
+cp /bin/sleep "$prefix/releases/001/editor"
+"$prefix/releases/001/editor" 3 &
+fixture_pid=$!
+YAZE_NIGHTLY_PREFIX="$prefix" "$INSTALLER" --prune 1
+[[ -x "$prefix/releases/001/editor" ]] || fail "pruned an open editor"
+[[ ! -d "$prefix/releases/002" ]] || fail "kept an unused release"
+[[ -d "$prefix/current" && -d "$prefix/previous" ]] || fail "lost rollback"
+wait "$fixture_pid"
+YAZE_NIGHTLY_PREFIX="$prefix" "$INSTALLER" --prune 1
+[[ ! -d "$prefix/releases/001" ]] || fail "release still pinned after exit"
+
+echo "install_nightly_local_test: PASS (7 assertions)"

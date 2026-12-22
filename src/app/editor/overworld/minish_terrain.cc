@@ -174,6 +174,12 @@ absl::Status MinishTerrain::LoadOverlays(const Rom& rom,
     return status;
   overlay_ = true;
   aliases_ = masks;
+  for (int i = 0; i < kCount; ++i)
+    if (original[i])
+      grid_.slots[grid_.count++] = i;
+  while (grid_.columns * grid_.columns < grid_.count)
+    ++grid_.columns;
+  grid_.rows = (grid_.count + grid_.columns - 1) / grid_.columns;
   originals_ = original;
   pages_ = saved_ = parsed;
   baseline_ = draft;
@@ -217,7 +223,9 @@ absl::Status MinishTerrain::Load(const std::string& bytes) {
   }
   history_.Clear();
   last_x_ = last_y_ = -1;
-  stroke_.reset();
+  stroke_.clear();
+  grid_ = {};
+  aliases_ = {};
   prepared_.reset();
   overlay_ = false;
   pages_ = saved_ = parsed;
@@ -267,7 +275,8 @@ void MinishTerrain::AddTile16References(std::unordered_set<int>& ids) const {
     collect(page);
   for (const auto& page : saved_)
     collect(page);
-  collect(stroke_);
+  for (const auto& [index, slot] : stroke_)
+    collect(slot);
   for (const auto* slot : history_slots_)
     collect(*slot);
 }
@@ -286,36 +295,43 @@ absl::Status MinishTerrain::AddProjectTile16References(
 
 class MinishTerrain::Change : public UndoAction {
  public:
-  Change(MinishTerrain& d, Slot before, std::string label)
+  Change(MinishTerrain& d, Snapshots before, std::string label)
       : doc(d),
         index(d.index_),
         other(std::move(before)),
         name(std::move(label)) {
-    doc.history_slots_.insert(&other);
+    for (const auto& [i, slot] : other)
+      doc.history_slots_.insert(&slot);
   }
-  ~Change() override { doc.history_slots_.erase(&other); }
+  ~Change() override {
+    for (const auto& [i, slot] : other)
+      doc.history_slots_.erase(&slot);
+  }
   Change(const Change&) = delete;
   Change& operator=(const Change&) = delete;
   absl::Status Undo() override {
     doc.index_ = index;
-    doc.pages_[index].swap(other);
+    for (auto& [i, slot] : other)
+      doc.pages_[i].swap(slot);
     return absl::OkStatus();
   }
   absl::Status Redo() override { return Undo(); }
   std::string Description() const override { return name; }
-  size_t MemoryUsage() const override { return sizeof(*this); }
+  size_t MemoryUsage() const override {
+    return sizeof(*this) + other.size() * sizeof(Snapshots::value_type);
+  }
 
  private:
   MinishTerrain& doc;
   int index;
-  Slot other;
+  Snapshots other;
   std::string name;
 };
 
 void MinishTerrain::Record(Slot before, std::string label) {
   if (before != pages_[index_])
-    history_.Push(
-        std::make_unique<Change>(*this, std::move(before), std::move(label)));
+    history_.Push(std::make_unique<Change>(
+        *this, Snapshots{{index_, std::move(before)}}, std::move(label)));
 }
 void MinishTerrain::Select(int i) {
   Finish();
@@ -348,8 +364,7 @@ void MinishTerrain::Paint(int x, int y, const zelda3::TileBrush& brush) {
       auto& cell = p.tiles[(y + dy) * kSide + x + dx];
       if (brush.IsTransparent(id) || cell == id)
         continue;
-      if (!stroke_)
-        stroke_ = p;
+      stroke_.try_emplace(index_, p);
       cell = id;
     }
 }
@@ -374,9 +389,55 @@ void MinishTerrain::Drag(int x, int y, const zelda3::TileBrush& brush) {
 }
 void MinishTerrain::Finish() {
   last_x_ = last_y_ = -1;
-  if (stroke_)
-    Record(std::exchange(stroke_, {}),
-           overlay_ ? "Paint BG layout" : "Paint Minish terrain");
+  std::erase_if(stroke_, [this](const auto& prior) {
+    return pages_[prior.first] == prior.second;
+  });
+  if (!stroke_.empty())
+    history_.Push(std::make_unique<Change>(
+        *this, std::exchange(stroke_, {}),
+        overlay_ ? "Paint BG layout" : "Paint Minish terrain"));
+}
+
+void MinishTerrain::CancelStroke() {
+  for (auto& [i, prior] : stroke_)
+    pages_[i].swap(prior);
+  stroke_.clear();
+  last_x_ = last_y_ = -1;
+}
+
+absl::StatusOr<uint16_t> MinishTerrain::ReadOverlayTile(int x, int y) const {
+  auto* page = PageAt(grid_.AtTile(x, y));
+  if (!page)
+    return absl::OutOfRangeError("Outside the subscreen maps");
+  return page->tiles[(y % kSide) * kSide + x % kSide];
+}
+
+absl::Status MinishTerrain::PaintOverlay(const zelda3::TileBrush& brush, int x,
+                                         int y, int width, int height,
+                                         bool finalize) {
+  if (!overlay_ || grid_.AtTile(x, y) < 0 || !brush.valid() || width < 1 ||
+      height < 1 || width > 256 || height > 256 ||
+      std::ranges::any_of(brush.tile_ids, [&](int id) {
+        return !brush.IsTransparent(id) && (id < 0 || id > 0xfff);
+      }))
+    return absl::InvalidArgumentError("Invalid subscreen stamp");
+  index_ = grid_.AtTile(x, y);
+  for (int dy = 0; dy < height; ++dy)
+    for (int dx = 0; dx < width; ++dx) {
+      const int slot = grid_.AtTile(x + dx, y + dy);
+      const int tile = brush.at(dx % brush.width, dy % brush.height);
+      if (slot < 0 || brush.IsTransparent(tile))
+        continue;
+      auto& page = *pages_[slot];
+      auto& cell = page.tiles[((y + dy) % kSide) * kSide + (x + dx) % kSide];
+      if (cell == tile)
+        continue;
+      stroke_.try_emplace(slot, page);
+      cell = tile;
+    }
+  if (finalize)
+    Finish();
+  return absl::OkStatus();
 }
 absl::Status MinishTerrain::Undo() {
   Finish();

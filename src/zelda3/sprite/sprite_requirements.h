@@ -2,6 +2,7 @@
 #define YAZE_ZELDA3_SPRITE_SPRITE_REQUIREMENTS_H_
 
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -15,6 +16,8 @@
 #include "rom/rom.h"
 
 namespace yaze::zelda3 {
+
+enum class GfxSheetWindowWorld : uint8_t;
 
 inline constexpr char kProjectSpriteRequirementsPath[] =
     "Data/qa/sprite_requirements.json";
@@ -46,6 +49,8 @@ struct SpriteSlotRequirement {
 struct SpriteSpecificTiles {
   uint8_t slot = 0;
   std::vector<uint8_t> tiles;
+  // A weapon or projectile read that coexists with the primary binding.
+  bool additional_read = false;
 };
 
 struct SpriteDynamicVramInfo {
@@ -62,10 +67,12 @@ struct SpriteOverrideCondition {
   std::optional<int> context_min;
   std::optional<int> context_max;
   std::vector<int> phases;
+  std::vector<uint8_t> subtypes;
   std::vector<uint8_t> spr_gfx;
   std::optional<SpriteSlotRequirement> loaded_slot_not_in;
   std::string contract_area;
   std::string contract_area_set;
+  bool needs_castle_upload = false;
 };
 
 struct SpriteRequirementOverride {
@@ -75,6 +82,8 @@ struct SpriteRequirementOverride {
   std::string name;
   std::optional<SpriteSlotRequirement> primary;
   std::optional<SpriteSlotRequirement> alt_slot;
+  std::optional<SpriteDynamicVramInfo> dynamic_vram;
+  std::vector<SpriteSpecificTiles> specific_tiles;
   std::string note;
 };
 
@@ -97,7 +106,28 @@ struct SpriteRequirementEntry {
 
 // Runtime ASM contracts parsed from a project's code_root (or safe Oracle
 // defaults when code_root is absent).
+struct SpriteBuildAssignments {
+  bool assigns_6b_slot1 = false;
+  bool assigns_72_73 = false;
+  enum class MushroomSheets { kNone, kLegacyFd, kWorldSplit };
+  MushroomSheets mushrooms = MushroomSheets::kNone;
+  bool direct_c9_row = false;
+  // Rows written by Overworld/custom_gfx.asm into an empty editable table.
+  std::array<std::optional<std::array<uint8_t, 4>>, 4> sea_rows{};
+  std::optional<uint8_t> RawByte(int row, int slot) const;
+  // Mushroom_FindSheet takes the first matching table byte. Check the
+  // actual window so a Glacia cave or Power Shrine sheet remains independent.
+  std::optional<uint8_t> DuplicateMushroomSheet(
+      const std::array<uint8_t, 4>& bytes, GfxSheetWindowWorld world) const;
+};
+
+bool ProjectDeclaresDirectC9Row(const std::filesystem::path& code_root);
+SpriteBuildAssignments ReadSpriteBuildAssignments(
+    const std::filesystem::path& code_root);
+
 struct SpriteRuntimeContracts {
+  SpriteBuildAssignments assignments;
+  std::bitset<256> first_b0_readers;
   int girl_maku_area = 0x5A;
   std::vector<int> sea_zora_cast_ow_areas = {0xA6};
   int eon_owl_area = 0x40;
@@ -156,6 +186,10 @@ struct SpriteLocationContext {
   bool spark_slot2_draw = false;
   // Optional known world flag ($7EF3CA) for world-gated Prep checks.
   std::optional<uint8_t> saved_world;
+  // Only known for a specific placement. Unknown variants remain conservative.
+  std::optional<uint8_t> actor_subtype;
+  // The room identity alone does not prove that a compiled guard can draw.
+  bool castle_upload = false;
 };
 
 enum class SpriteLoadStatus : uint8_t {
@@ -235,6 +269,13 @@ SpriteLoadEvaluation EvaluateSpriteLocationLoad(
     uint8_t sprite_id, const SpriteLocationContext& ctx,
     const SpriteRequirementsCatalog* catalog = nullptr);
 
+// Returns the active dynamic VRAM descriptor for `entry` in `ctx` (a matching
+// override's `dynamic_vram` takes precedence over the top-level field; an
+// exempt/unmapped/static override suppresses the top-level field).
+const SpriteDynamicVramInfo* ResolveEffectiveDynamicVram(
+    const SpriteRequirementEntry* entry, const SpriteLocationContext& ctx,
+    const SpriteRequirementsCatalog* catalog);
+
 // True when `info` dynamically writes Page-1 VRAM `slot` (0..3) via
 // `vram_slots` or `full_slots`. Read-only `reads_slots` do not count as writes.
 bool DynamicVramWritesSlot(const SpriteDynamicVramInfo& info, int slot);
@@ -252,13 +293,57 @@ struct DynamicVramSlotConflict {
   std::string static_sprite_name;
   uint8_t slot = 0;
   std::vector<uint8_t> static_allowed_sheets;
+  // Empty on conservative reports. These are absolute Page 1 tile numbers.
+  std::vector<uint8_t> overlapping_tiles;
+  bool full_slot = false;
 };
+
+struct SpriteActorRef {
+  uint8_t id;
+  std::optional<uint8_t> subtype;
+  bool operator<(const SpriteActorRef& other) const {
+    return id != other.id ? id < other.id : subtype < other.subtype;
+  }
+};
+
+std::vector<DynamicVramSlotConflict> FindDynamicVramPlacementConflicts(
+    std::span<const SpriteActorRef> actors, const SpriteLocationContext& ctx,
+    const SpriteRequirementsCatalog* catalog);
 
 // Detects collisions where one actor's `dynamic_vram` writes (`vram_slots` /
 // `full_slots`) intersect a distinct peer's static Page-1 slot.
 std::vector<DynamicVramSlotConflict> FindDynamicVramSlotConflicts(
     std::span<const uint8_t> sprite_ids, const SpriteLocationContext& ctx,
     const SpriteRequirementsCatalog* catalog);
+
+// Page 1 only. Unmarked tiles have no recorded claim in this selection.
+struct SpriteSheetFootprint {
+  SpriteLoadEvaluation load;
+  std::bitset<256> reads;
+  std::bitset<256> writes;
+  std::string limitation;
+};
+
+SpriteSheetFootprint DescribeSpriteSheetFootprint(
+    uint8_t id, const SpriteLocationContext& context,
+    const SpriteRequirementsCatalog& catalog);
+
+struct SpriteGroupComparison {
+  std::vector<SpriteSheetFootprint> actors;
+  std::bitset<256> reads, writes, overlaps;
+  bool missing_sheet = false;
+  bool incomplete = false;
+};
+
+struct SpritePoseReads {
+  uint8_t actor;
+  std::bitset<256> tiles;
+};
+
+SpriteGroupComparison CompareSpriteGroup(
+    std::span<const uint8_t> actors, const SpriteLocationContext& context,
+    const SpriteRequirementsCatalog& catalog,
+    std::span<const SpritePoseReads> poses = {});
 
 }  // namespace yaze::zelda3
 

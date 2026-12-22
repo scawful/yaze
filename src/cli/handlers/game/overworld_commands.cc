@@ -5247,10 +5247,13 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
       target_map->sprite_palette(0), target_map->sprite_palette(1),
       target_map->sprite_palette(2)};
 
-  // DW/Special maps only store a single sprite_graphics/sprite_palette slot
-  // (phase 0) on ROM; reject explicit phase 1/2 requests on non-LW maps.
-  // Mirror phases 0..2 in memory so Lyra-native SaveNativeTerrain stays happy.
-  if (target_map_id >= 0x40 &&
+  // Revision 5 Special World pages have independent records for all three phases.
+  const bool shared_sprite_phase =
+      target_map_id >= 0x40 &&
+      !(is_lyra_native &&
+        (target_map_id >= 0xA0 ||
+         (target_map_id >= 0x80 && lyra_layout.revision == 5)));
+  if (shared_sprite_phase &&
       (sprite_graphics_opt.has_value() || sprite_palette_opt.has_value())) {
     if (const auto phase_raw = parser.GetString("phase");
         phase_raw.has_value() && absl::AsciiStrToLower(*phase_raw) != "all" &&
@@ -5263,12 +5266,12 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
     sprite_phases = {0};
   }
   if (is_lyra_native && target_map_id < 0x80 &&
-      (sprite_graphics_opt.has_value() || sprite_palette_opt.has_value())) {
+      (sprite_palette_opt.has_value() ||
+       (sprite_graphics_opt.has_value() &&
+        (target_map_id >= 0x40 || lyra_layout.revision != 5)))) {
     return absl::FailedPreconditionError(absl::StrFormat(
-        "Map 0x%02X: Lyra-native SaveNativeTerrain currently supports "
-        "--sprite-graphics / --sprite-palette on Special maps ($80-$BF) only "
-        "(LW/DW $00-$7F sprite selector tables are not published by "
-        "SaveNativeTerrain yet)",
+        "Map 0x%02X: native LW/DW selectors support only revision 5 "
+        "Light World --sprite-graphics",
         target_map_id));
   }
 
@@ -5301,7 +5304,7 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
           static_cast<uint16_t>(*area_specific_bg_color_opt));
     }
     const std::vector<int> write_phases =
-        (target_map_id >= 0x40) ? std::vector<int>{0, 1, 2} : sprite_phases;
+        shared_sprite_phase ? std::vector<int>{0, 1, 2} : sprite_phases;
     if (sprite_graphics_opt.has_value()) {
       const auto val = static_cast<uint8_t>(*sprite_graphics_opt);
       for (int p : write_phases) {

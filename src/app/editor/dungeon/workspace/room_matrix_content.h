@@ -11,7 +11,9 @@
 #include <vector>
 #include "util/i18n/tr.h"
 
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
+#include "app/editor/dungeon/dungeon_exchange_routes.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_room_composite.h"
 #include "app/editor/dungeon/dungeon_room_selector.h"
@@ -19,6 +21,7 @@
 #include "app/editor/dungeon/dungeon_room_transfer.h"
 #include "app/editor/dungeon/workspace/room_matrix_census.h"
 #include "app/editor/dungeon/workspace/room_matrix_playtest.h"
+#include "app/editor/dungeon/workspace/room_ownership_menu.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/resource/bitmap_texture_queue.h"
@@ -99,6 +102,9 @@ class RoomMatrixContent : public WindowContent {
   void SetExchangeCallback(ExchangeCallback callback) {
     on_exchange_ = std::move(callback);
   }
+  void SetRoomAssignCallback(RoomOwnershipMenu::AssignCallback callback) {
+    ownership_menu_.SetCallback(std::move(callback));
+  }
   void SetRoomIntentCallback(
       std::function<void(int, RoomSelectionIntent)> callback) {
     on_room_intent_ = std::move(callback);
@@ -122,6 +128,7 @@ class RoomMatrixContent : public WindowContent {
       exchange_ = {};
       request_exchange_ = false;
       exchange_review_.clear();
+      ownership_menu_.Reset();
     }
     project_ = project;
   }
@@ -167,6 +174,8 @@ class RoomMatrixContent : public WindowContent {
     on_room_swap_ = {};
     arrivals_ = {};
     on_exchange_ = {};
+    ownership_menu_.SetCallback({});
+    ownership_menu_.Reset();
     exchange_ = {};
     request_exchange_ = false;
     on_room_intent_ = {};
@@ -532,12 +541,11 @@ class RoomMatrixContent : public WindowContent {
                   [can_swap]() { return can_swap; }));
               items.back().icon = ICON_MD_ARROW_FORWARD;
               AppendArrivals(room_id, items);
+              ownership_menu_.Append(project_, room_id, items);
               if (on_exchange_) {
-                items.push_back(gui::MenuItemSpec::Conditional(
-                    tr("Swap Room Data..."),
-                    [this, room_id]() { RequestExchange(room_id); },
-                    [can_swap]() { return can_swap; }));
-                items.back().icon = ICON_MD_SWAP_HORIZ;
+                items.emplace_back(
+                    tr("Swap Room Data..."), ICON_MD_SWAP_HORIZ,
+                    [this, room_id]() { RequestExchange(room_id); });
               }
               return items;
             });
@@ -629,6 +637,7 @@ class RoomMatrixContent : public WindowContent {
       DrawFixedPreview(preview_height);
     }
     DrawExchange();
+    ownership_menu_.DrawNewDungeonPopup();
   }
 
   void AppendArrivals(int id, std::vector<gui::MenuItemSpec>& items) {
@@ -648,43 +657,124 @@ class RoomMatrixContent : public WindowContent {
   }
 
   void RequestExchange(int other) {
-    if (!on_exchange_ || !current_room_id_ || *current_room_id_ < 0 ||
-        other == *current_room_id_)
+    if (!on_exchange_)
       return;
-    exchange_from_ = *current_room_id_;
-    exchange_to_ = other;
+    // The open room swaps with the clicked one. Clicking the open room itself
+    // leaves the partner to pick in the dialog.
+    const bool pair = current_room_id_ && IsExchangeRoom(*current_room_id_) &&
+                      *current_room_id_ != other;
+    exchange_from_ = pair ? *current_room_id_ : other;
+    exchange_to_ = pair ? other : -1;
+    exchange_input_[0] = '\0';
+    if (pair)
+      absl::SNPrintF(exchange_input_, sizeof(exchange_input_), "%03X", other);
     request_exchange_ = true;
+  }
+
+  bool IsExchangeRoom(int id) const {
+    return id >= 0 &&
+           id < static_cast<int>(rooms_ ? rooms_->size()
+                                        : DungeonRoomStore::kRoomCount);
+  }
+
+  void PrepareExchange() {
+    exchange_ = {};
+    exchange_review_.clear();
+    if (!IsExchangeRoom(exchange_to_) || exchange_to_ == exchange_from_) {
+      exchange_review_ = tr("Choose the room to swap with.");
+      return;
+    }
+    auto prepared =
+        on_exchange_(exchange_from_, exchange_to_, &exchange_review_);
+    if (prepared.ok())
+      exchange_ = std::move(*prepared);
+    else
+      exchange_review_ = std::string(prepared.status().message());
+  }
+
+  void DrawExchangeRoom(int id) {
+    ImGui::Text("$%03X  %s", id,
+                dungeon_project_labels::GetRoomLabel(project_, id).c_str());
+    if (const auto dungeon =
+            dungeon_project_labels::GetDungeonNameForRoom(project_, id);
+        !dungeon.empty()) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", dungeon.c_str());
+    }
+  }
+
+  void DrawExchangePartnerPicker() {
+    int chosen = exchange_to_;
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+    if (ImGui::InputTextWithHint(tr("Swap with"), tr("Room"), exchange_input_,
+                                 sizeof(exchange_input_),
+                                 ImGuiInputTextFlags_CharsHexadecimal |
+                                     ImGuiInputTextFlags_CharsUppercase |
+                                     ImGuiInputTextFlags_AutoSelectAll)) {
+      if (!absl::SimpleHexAtoi(exchange_input_, &chosen))
+        chosen = -1;
+    }
+    gui::AutoRegisterLastItem("input", "MatrixSwapPartner");
+    ImGui::SameLine();
+    if (const auto* census = census_.data()) {
+      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+      if (ImGui::BeginCombo("##FreeRooms", tr("Free rooms"))) {
+        for (const auto& entry : census->rooms) {
+          if (entry.status == zelda3::RoomCensusStatus::kInUse ||
+              entry.room_id == exchange_from_ ||
+              !IsExchangeRoom(entry.room_id) ||
+              !exchange_routes::CheckRoom(*rooms_->rom(), entry.room_id).ok())
+            continue;
+          const auto label =
+              absl::StrFormat("$%03X  %s", entry.room_id,
+                              entry.status == zelda3::RoomCensusStatus::kFree
+                                  ? tr("free")
+                                  : tr("reclaimable"));
+          if (ImGui::Selectable(label.c_str(), entry.room_id == exchange_to_)) {
+            chosen = entry.room_id;
+            absl::SNPrintF(exchange_input_, sizeof(exchange_input_), "%03X",
+                           chosen);
+          }
+        }
+        ImGui::EndCombo();
+      }
+      gui::AutoRegisterLastItem("combo", "MatrixSwapFreeRooms");
+    } else {
+      ImGui::TextDisabled("%s", census_.error().empty()
+                                    ? tr("Finding free rooms...")
+                                    : tr("Free rooms unavailable"));
+    }
+    if (chosen != exchange_to_) {
+      exchange_to_ = chosen;
+      PrepareExchange();
+    }
   }
 
   void DrawExchange() {
     const char* title = tr("Swap room data##MatrixExchange");
     if (request_exchange_ && on_exchange_) {
       request_exchange_ = false;
-      exchange_ = {};
-      exchange_review_.clear();
-      auto prepared =
-          on_exchange_(exchange_from_, exchange_to_, &exchange_review_);
-      if (prepared.ok()) {
-        exchange_ = std::move(*prepared);
-      } else {
-        exchange_review_ = std::string(prepared.status().message());
-      }
+      PrepareExchange();
       ImGui::OpenPopup(title);
     }
-    if (!ImGui::BeginPopupModal(title, nullptr,
-                                ImGuiWindowFlags_AlwaysAutoResize))
+    const bool open = ImGui::BeginPopupModal(title, nullptr,
+                                             ImGuiWindowFlags_AlwaysAutoResize);
+    census_.SetNeeded(open);
+    if (!open)
       return;
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 28);
-    for (int id : {exchange_from_, exchange_to_})
-      ImGui::Text("$%03X  %s", id,
-                  dungeon_project_labels::GetRoomLabel(project_, id).c_str());
+    DrawExchangeRoom(exchange_from_);
+    if (IsExchangeRoom(exchange_to_))
+      DrawExchangeRoom(exchange_to_);
+    DrawExchangePartnerPicker();
     ImGui::Separator();
     ImGui::TextUnformatted(exchange_review_.c_str());
     if (exchange_) {
       ImGui::Separator();
       ImGui::TextUnformatted(tr(
           "Moves the room contents, graphics settings, tags, stairs, pit "
-          "destinations, collision and water. One undo restores both rooms."));
+          "destinations, collision and water. Names and dungeons follow when "
+          "you save. One undo restores both rooms."));
       ImGui::TextUnformatted(
           tr("Room numbers, incoming links, neighbors and game code stay put. "
              "Check arrivals and room-specific events. Use File > Save for "
@@ -719,10 +809,9 @@ class RoomMatrixContent : public WindowContent {
                                        : "OOSR v2   $128–$14F   Read-only");
     std::vector<gui::MenuItemSpec> arrivals;
     AppendArrivals(inspected_room_, arrivals);
+    ownership_menu_.Append(project_, inspected_room_, arrivals);
     gui::RenderMenuItems(arrivals);
-    if (on_exchange_ && current_room_id_ && *current_room_id_ >= 0 &&
-        *current_room_id_ != inspected_room_ &&
-        ImGui::MenuItem(tr("Swap Room Data..."))) {
+    if (on_exchange_ && ImGui::MenuItem(tr("Swap Room Data..."))) {
       RequestExchange(inspected_room_);
       ImGui::CloseCurrentPopup();
       return;
@@ -1005,10 +1094,13 @@ class RoomMatrixContent : public WindowContent {
 
     const std::string room_label = NormalizeForSearch(
         dungeon_project_labels::GetRoomLabel(project_, room_id));
+    const std::string dungeon = NormalizeForSearch(
+        dungeon_project_labels::GetDungeonNameForRoom(project_, room_id));
     const std::string id_text = NormalizeForSearch(id_buf);
     const std::string hex_text = NormalizeForSearch(hex_buf);
     const std::string compact_hex_text = NormalizeForSearch(compact_hex_buf);
     return room_label.find(filter) != std::string::npos ||
+           dungeon.find(filter) != std::string::npos ||
            id_text.find(filter) != std::string::npos ||
            hex_text.find(filter) != std::string::npos ||
            compact_hex_text.find(filter) != std::string::npos;
@@ -1143,6 +1235,8 @@ class RoomMatrixContent : public WindowContent {
   std::string exchange_review_;
   int exchange_from_ = -1;
   int exchange_to_ = -1;
+  char exchange_input_[4] = {};
+  RoomOwnershipMenu ownership_menu_;
   bool request_exchange_ = false;
   std::function<void(int, int)> on_room_swap_;
   std::function<void(int, RoomSelectionIntent)> on_room_intent_;

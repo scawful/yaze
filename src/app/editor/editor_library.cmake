@@ -42,6 +42,7 @@ set(
   app/editor/dungeon/dungeon_editor_v2_render_context.cc
   app/editor/dungeon/dungeon_editor_v2_context.cc
   app/editor/dungeon/dungeon_editor_v2_graphics_preview.cc
+  app/editor/dungeon/dungeon_editor_v2_ownership.cc
   app/editor/dungeon/dungeon_editor_v2_room_transfer.cc
   app/editor/dungeon/dungeon_room_edit.cc
   app/editor/dungeon/dungeon_selection_edit.cc
@@ -120,6 +121,7 @@ set(
   app/editor/graphics/gfx_group_editor_main.cc
   app/editor/graphics/graphics_editor.cc
   app/editor/graphics/graphics_slot_palette_selection.cc
+  app/editor/graphics/ui/scratch/graphics_scratch_stroke.cc
   app/editor/graphics/ui/scratch/graphics_scratch_view.cc
   app/editor/graphics/graphics_scratch_storage.cc
   app/editor/overworld/shape_presets.cc
@@ -161,6 +163,7 @@ set(
   app/editor/sprite/actor_review.cc
   app/editor/sprite/actor_canvas_preview.cc
   app/editor/sprite/sprite_graphics_context.cc
+  app/editor/graphics/assembled_paint.cc
   app/editor/graphics/usage_preview.cc
   app/editor/graphics/ui/usage/usage_preview_view.cc
   app/editor/hack/workflow/hack_workflow_backend_factory.cc
@@ -206,6 +209,7 @@ set(
   app/editor/oracle/oracle_hack_workflow_backend.cc
   app/editor/oracle/planning_board_data.cc
   app/editor/planning/planning_editor.cc
+  app/editor/planning/plan_work_list.cc
   app/editor/oracle/panels/annotation_overlay_panel.cc
   app/editor/oracle/panels/apothecary_panel.cc
   app/editor/oracle/panels/item_progression_panel.cc

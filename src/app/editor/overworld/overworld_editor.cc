@@ -721,7 +721,8 @@ void OverworldEditor::Initialize() {
     CenterOverworldView();
   };
   toolbar_->get_zoom = [this]() {
-    return ActiveOverworldCanvas().global_scale();
+    return bg_active_ ? minish_canvas_.global_scale()
+                      : ActiveOverworldCanvas().global_scale();
   };
   toolbar_->is_stride_repeat_mode = [this]() {
     return tile_painting_ && tile_painting_->is_stride_repeat_mode();
@@ -938,6 +939,10 @@ void OverworldEditor::InitTilePaintingManager() {
     this->RequestTile16Selection(tile_id);
   };
   callbacks.select_map_for_editing = [this](int map_id) {
+    if (bg_active_) {
+      bg_map_ = map_id;
+      return;
+    }
     if (map_id == current_map_) {
       return;
     }
@@ -946,11 +951,17 @@ void OverworldEditor::InitTilePaintingManager() {
     SelectMapForEditing(map_id, true);
   };
   callbacks.is_project_tile = [this](int world, int x, int y) {
+    // The entire plane, including holes and out-of-bounds coordinates, is
+    // project-owned. An invalid BG read can never fall back to ROM terrain.
+    if (bg_active_)
+      return true;
     return lyra_canvas_.loaded() && world == 2 && x >= 0 && x < 256 &&
            y >= 128 && y < 256;
   };
   callbacks.read_project_tile = [this](int world, int x,
                                        int y) -> absl::StatusOr<uint16_t> {
+    if (bg_active_)
+      return overlays_->ReadOverlayTile(x, y);
     if (!lyra_canvas_.loaded() || world != 2)
       return absl::FailedPreconditionError(
           "Special World terrain is unavailable");
@@ -959,17 +970,33 @@ void OverworldEditor::InitTilePaintingManager() {
   callbacks.paint_project_pattern = [this](const TileBrush& brush, int x, int y,
                                            int width, int height,
                                            bool finalize) {
+    if (bg_active_)
+      return overlays_->PaintOverlay(brush, x, y, width, height, finalize);
     status_ = lyra_canvas_.PaintPattern(brush, x, y - 128, width, height,
                                         finalize, undo_manager_);
     return status_;
   };
+  callbacks.cancel_project_paint = [this]() {
+    if (bg_active_)
+      overlays_->CancelStroke();
+  };
   callbacks.finalize_project_paint = [this]() {
+    if (bg_active_)
+      return overlays_->Finish();
     lyra_canvas_.FinishStroke(undo_manager_);
   };
   callbacks.project_tile_atlas = [this](int map_id) -> const gfx::Bitmap* {
+    if (bg_active_) {
+      const int slot =
+          overlays_->grid().Slot(OverworldCanvasLayout::GridX(map_id),
+                                 OverworldCanvasLayout::GridY(map_id));
+      return slot >= 0 ? &overlay_atlases_[slot].tiles : nullptr;
+    }
     return lyra_canvas_.loaded() ? &lyra_canvas_.MapAtlas(map_id) : nullptr;
   };
   callbacks.allocated_rows = [this](int world) {
+    if (bg_active_)
+      return overlays_->grid().rows;
     if (world == 2 && lyra_canvas_.loaded())
       return 8;
     return (std::clamp(overworld_.materialized_map_count() -
@@ -979,7 +1006,7 @@ void OverworldEditor::InitTilePaintingManager() {
            8;
   };
   callbacks.canvas_layout = [this]() {
-    return GetCanvasLayout();
+    return bg_active_ ? OverworldCanvasLayout() : GetCanvasLayout();
   };
   callbacks.show_toast = [this](const std::string& message, ToastType type) {
     if (dependencies_.toast_manager) {
@@ -1013,10 +1040,10 @@ void OverworldEditor::InitTilePaintingManager() {
     SyncSplitCanvasSettings();
   };
   callbacks.is_event_overlay_edit_mode = [this]() {
-    return event_overlay_edit_mode_;
+    return !bg_active_ && event_overlay_edit_mode_;
   };
   callbacks.is_event_overlay_preview_enabled = [this]() {
-    return show_event_overlay_preview_;
+    return !bg_active_ && show_event_overlay_preview_;
   };
   callbacks.is_event_overlay_erase_tool = [this]() {
     return event_overlay_erase_tool_;
@@ -1246,6 +1273,8 @@ absl::Status OverworldEditor::Load() {
   }
   if (entity_renderer_) {
     entity_renderer_->ReloadFlyLocations(*rom_, dependencies_.project);
+    entity_renderer_->LoadQuests(TerrainProject() ? TerrainProject()
+                                                  : dependencies_.project);
   }
   if (lyra_canvas_.dirty()) {
     return absl::FailedPreconditionError(
@@ -2432,7 +2461,7 @@ bool OverworldEditor::PickTile16FromHoveredCanvas() {
 }
 
 absl::Status OverworldEditor::Copy() {
-  if (MinishActive()) {
+  if (MinishActive() && !bg_active_) {
     return absl::FailedPreconditionError(
         "Use the terrain brush here. Return to the overworld for map clipboard "
         "edits.");
@@ -2461,7 +2490,7 @@ absl::Status OverworldEditor::Copy() {
 }
 
 absl::Status OverworldEditor::Paste() {
-  if (MinishActive()) {
+  if (MinishActive() && !bg_active_) {
     return absl::FailedPreconditionError(
         "Use the terrain brush here. Return to the overworld for map clipboard "
         "edits.");
@@ -3286,7 +3315,7 @@ absl::Status OverworldEditor::Undo() {
     const int before = Surface()->index();
     RETURN_IF_ERROR(Surface()->Undo());
     if (bg_active_ && before != Surface()->index())
-      ChooseOverlayHost(current_map_);
+      ++selection_revision_;
     return absl::OkStatus();
   }
   // While the Annotate tool is on, Undo steps through annotation changes.
@@ -3335,7 +3364,7 @@ absl::Status OverworldEditor::Redo() {
     const int before = Surface()->index();
     RETURN_IF_ERROR(Surface()->Redo());
     if (bg_active_ && before != Surface()->index())
-      ChooseOverlayHost(current_map_);
+      ++selection_revision_;
     return absl::OkStatus();
   }
   if (canvas_renderer_ && canvas_renderer_->annotation_tool().active())
@@ -4133,8 +4162,11 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     int tile16_id, int quadrant, bool stay_in_overworld) {
   if (MinishActive() && !bg_active_)
     return OpenMinishGraphics(tile16_id, quadrant);
-  return OpenGraphicsForTile16QuadrantOnMap(current_map_, tile16_id, quadrant,
-                                            stay_in_overworld,
+  if (bg_active_ && bg_graphics_ < 0)
+    return absl::FailedPreconditionError(
+        "Select a subscreen with loaded graphics");
+  return OpenGraphicsForTile16QuadrantOnMap(Tile16SourceMap(), tile16_id,
+                                            quadrant, stay_in_overworld,
                                             /*navigating=*/false);
 }
 
@@ -4346,7 +4378,7 @@ absl::Status OverworldEditor::OpenGraphicsForTile16QuadrantOnMap(
       return;
     }
     manager->SwitchToEditor(EditorType::kOverworld, true);
-    if (current_map_ != source_map_id)
+    if (!bg_active_ && current_map_ != source_map_id)
       SelectMapForEditing(source_map_id, false);
     if (current_tile16_ != tile16_id ||
         tile16_editor_.current_tile16() != tile16_id)
@@ -4934,6 +4966,18 @@ bool OverworldEditor::IsSpritePlacementInvalid(const zelda3::Sprite& sprite,
 }
 
 void OverworldEditor::SetEditingMode(EditingMode mode) {
+  if (bg_active_) {
+    if (mode == EditingMode::MOUSE || mode == EditingMode::DRAW_TILE ||
+        mode == EditingMode::FILL_TILE) {
+      if (mode != current_mode && tile_painting_)
+        tile_painting_->SuspendCanvasGestures();
+      current_mode = mode;
+      minish_canvas_.SetUsageMode(mode == EditingMode::MOUSE
+                                      ? gui::CanvasUsage::kEntityManipulation
+                                      : gui::CanvasUsage::kTilePainting);
+    }
+    return;
+  }
   if (is_lyra_preview()) {
     return;
   }
@@ -5236,8 +5280,8 @@ void OverworldEditor::DrawOverworldMenu(const MenuHostActions& host_actions) {
     }
     if (MinishAvailable()) {
       if (overworld_.oosv_header_ptr() &&
-          ImGui::MenuItem("BG layouts", nullptr, editing_minish && bg_active_,
-                          ow_loaded)) {
+          ImGui::MenuItem("Subscreen maps", nullptr,
+                          editing_minish && bg_active_, ow_loaded)) {
         if (editing_minish && bg_active_)
           LeaveMinish();
         else
@@ -5625,8 +5669,11 @@ void OverworldEditor::DrawOverworldMenu(const MenuHostActions& host_actions) {
     if (ImGui::BeginMenu(ICON_MD_HISTORY " Story Preview",
                          ow_loaded && !project_terrain)) {
       for (int state = 0; state < 3; ++state) {
-        const std::string label =
-            absl::StrFormat("%d — %s", state, kGameStateNames[state]);
+        const std::string label = absl::StrFormat(
+            "%d — %s", state,
+            overworld_.resolved_layout().lyra_layout.revision == 5
+                ? kOracleSpritePhases[state]
+                : kGameStateNames[state]);
         if (ImGui::MenuItem(label.c_str(), nullptr, game_state_ == state)) {
           SetPreviewStoryState(state);
         }
@@ -5887,10 +5934,12 @@ void OverworldEditor::ContributeStatus(StatusBar* status_bar) {
                                Surface()->map_id()));
     status_bar->SetCustomSegment("Tile16",
                                  absl::StrFormat("0x%03X", current_tile16_));
-    status_bar->SetEditorMode(bg_active_ ? "BG layout" : "Minish terrain");
+    status_bar->SetEditorMode(
+        bg_active_ ? (Surface()->dirty() ? "BG draft *" : "BG draft")
+                   : "Minish terrain");
     StatusBarSegmentOptions options;
     options.on_click = [this] {
-      minish_canvas_.SetGlobalScale(1.f);
+      SetZoomScale(1.f);
     };
     status_bar->SetZoom(minish_canvas_.global_scale(), std::move(options));
     return;
@@ -7613,18 +7662,19 @@ void OverworldEditor::SyncTile16EditorWorldBinding() {
   if (!overworld_.is_loaded() || overworld_.is_lyra_preview()) {
     return;
   }
-  const int target_bank =
-      overworld_.HasDedicatedWorldTile16(current_world_) ? current_world_ : 0;
+  const int world = bg_active_ && bg_graphics_ >= 0
+                        ? OverworldCanvasLayout::WorldForMap(bg_graphics_)
+                        : current_world_;
+  const int target_bank = overworld_.HasDedicatedWorldTile16(world) ? world : 0;
   if (target_bank == tile16_bound_world_bank_) {
     return;
   }
-  tile16_editor_.BindDocument(
-      overworld_.mutable_tiles16_for_world(current_world_), &undo_manager_,
-      [this]() {
-        FinishScratchEdit("Edit scratch layout");
-        lyra_canvas_.FinishStroke(undo_manager_);
-        FinalizePaintOperation();
-      });
+  tile16_editor_.BindDocument(overworld_.mutable_tiles16_for_world(world),
+                              &undo_manager_, [this]() {
+                                FinishScratchEdit("Edit scratch layout");
+                                lyra_canvas_.FinishStroke(undo_manager_);
+                                FinalizePaintOperation();
+                              });
   tile16_bound_world_bank_ = target_bank;
   if (target_bank == 1)
     tile16_usage_asm_dirty_ = true;

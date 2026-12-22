@@ -326,6 +326,7 @@ absl::Status EditorManager::EnsureGameDataLoaded() {
   }
 
   zelda3::LoadOptions graphics_options;
+  graphics_options.project_direct_c9_row = session->ProjectUsesDirectC9Row();
   graphics_options.expand_rom =
       false;  // Opening an editor must preserve ROM size.
   ASSIGN_OR_RETURN(graphics_options.overworld_palette_layout,
@@ -502,6 +503,8 @@ absl::Status EditorManager::LoadAssets(uint64_t passed_handle) {
     return absl::FailedPreconditionError("No active ROM session");
   }
   zelda3::LoadOptions graphics_options;
+  graphics_options.project_direct_c9_row =
+      current_session->ProjectUsesDirectC9Row();
   graphics_options.expand_rom =
       false;  // Opening an editor must preserve ROM size.
   ASSIGN_OR_RETURN(graphics_options.overworld_palette_layout,
@@ -717,6 +720,8 @@ absl::Status EditorManager::LoadAssetsLazy(uint64_t passed_handle) {
     return absl::FailedPreconditionError("No active ROM session");
   }
   zelda3::LoadOptions graphics_options;
+  graphics_options.project_direct_c9_row =
+      current_session->ProjectUsesDirectC9Row();
   graphics_options.expand_rom =
       false;  // Opening an editor must preserve ROM size.
   ASSIGN_OR_RETURN(graphics_options.overworld_palette_layout,

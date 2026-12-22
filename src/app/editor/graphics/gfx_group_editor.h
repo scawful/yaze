@@ -7,6 +7,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "app/editor/graphics/gfx_group_workspace_state.h"
@@ -17,6 +19,7 @@
 #include "rom/rom.h"
 #include "zelda3/game_data.h"
 #include "zelda3/gfx_sheet_inventory.h"
+#include "zelda3/sprite/sprite_requirements.h"
 
 namespace yaze {
 namespace editor {
@@ -85,6 +88,16 @@ class GfxGroupEditor {
 
   using RoomsetUsageCallback =
       std::function<absl::StatusOr<zelda3::RoomsetUsageReport>(int)>;
+  struct SpriteAssignments {
+    std::vector<std::pair<int, uint8_t>> rooms;
+    std::vector<std::pair<int, std::array<uint8_t, 3>>> areas;
+    bool operator==(const SpriteAssignments&) const = default;
+  };
+  using SpriteUsageCallback = std::function<SpriteAssignments()>;
+  void SetSpriteUsageCallback(SpriteUsageCallback callback) {
+    sprite_usage_ = std::move(callback);
+    usage_rom_ = nullptr;
+  }
   void SetRoomsetUsageCallback(RoomsetUsageCallback callback) {
     roomset_usage_ = std::move(callback);
   }
@@ -177,8 +190,9 @@ class GfxGroupEditor {
   GroupKind pending_reset_kind_ = GroupKind::kMain;
   int pending_reset_group_ = -1;
   std::map<int, gfx::Bitmap> picker_previews_;
-  gfx::Bitmap* PrepareSheetPreview(int sheet_id, gfx::SheetRole role,
-                                   gfx::Bitmap& preview, int slot = -1);
+  gfx::Bitmap* PrepareSheetPreview(
+      int sheet_id, gfx::SheetRole role, gfx::Bitmap& preview, int slot = -1,
+      std::optional<zelda3::GfxSheetWindowWorld> world = std::nullopt);
   SheetPaletteProvider sheet_palette_provider_;
   AssignmentChangedCallback assignment_changed_;
 
@@ -198,13 +212,22 @@ class GfxGroupEditor {
   std::array<gfx::Bitmap, 8> blockset_previews_;
   std::array<gfx::Bitmap, 4> roomset_previews_;
   std::array<gfx::Bitmap, 4> spriteset_previews_;
+  std::array<gfx::Bitmap, 4> actor_previews_;
 
   Rom* rom_ = nullptr;
   zelda3::GameData* game_data_ = nullptr;
 
-  // "Used by" for the selected spriteset. Area and room data are read
-  // from the ROM buffer on first use and on Refresh.
+  // Cache the ROM census only while the session's assignments stay unchanged.
+  SpriteUsageCallback sprite_usage_;
+  SpriteAssignments last_assignments_;
+  bool pending_assignments_ = false;
+  void RefreshSpriteUsage(bool force);
   void DrawSpritesetUsage(int id);
+  void DrawActorComparison(int id);
+  zelda3::SpriteBuildAssignments build_assignments_;
+  std::optional<zelda3::SpriteRequirementsCatalog> actor_catalog_;
+  std::string requirements_path_, source_root_, catalog_error_;
+  int scene_index_ = 0;
   std::optional<std::map<int, zelda3::OverworldAreaGfxInfo>> usage_areas_;
   std::optional<std::map<int, zelda3::RoomGfxInfo>> usage_rooms_;
   const Rom* usage_rom_ = nullptr;

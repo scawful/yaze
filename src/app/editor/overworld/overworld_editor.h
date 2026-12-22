@@ -192,6 +192,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
       GfxGroupEditor::MainUsageCallback callback) {
     gfx_group_editor_.SetMainUsageCallback(std::move(callback));
   }
+  void SetSpriteUsageCallback(GfxGroupEditor::SpriteUsageCallback callback) {
+    gfx_group_editor_.SetSpriteUsageCallback(std::move(callback));
+  }
   void SetRoomsetGraphicsUsageCallback(
       GfxGroupEditor::RoomsetUsageCallback callback) {
     gfx_group_editor_.SetRoomsetUsageCallback(std::move(callback));
@@ -638,6 +641,11 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   }
   const FlightPathOverlay* flight_path_overlay() const {
     return flight_path_overlay_.get();
+  }
+  void DrawQuestControls(int map_id) {
+    if (entity_renderer_)
+      entity_renderer_->DrawQuestControls(
+          map_id, TerrainProject() ? TerrainProject() : dependencies_.project);
   }
   /// @brief Access the toggleable collision, record413 & seam audit overlay
   OverworldCollisionOverlay* collision_overlay() {
@@ -1135,21 +1143,33 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   bool MinishActive() const { return minish_active_ && MinishAvailable(); }
   void EnterMinish(bool bg = false);
   bool bg_active_ = false;
-  int host_preview_ = 0;
-  int bg_host_ = -1;
-  int bg_atlas_host_ = -1;
-  gfx::Bitmap bg_host_bitmap_;
-  gfx::Bitmap bg_light_bitmap_;
-  uint64_t bg_host_serial_ = 0;
-  uint64_t bg_source_serial_ = 0;
-  int bg_atlas_source_ = -1;
-  std::optional<std::array<uint16_t, 32 * 32>> bg_light_tiles_;
-  void ChooseOverlayHost(int preferred);
+  // Coordinates on this plane are independent of the selected playable map.
+  int bg_world_ = 0, bg_map_ = 0;
+  EditingMode before_bg_mode_ = EditingMode::DRAW_TILE;
+  CanvasNavigationManager bg_navigation_;
+  int bg_graphics_ = -1;
+  uint64_t bg_serial_ = 0;
+  int Tile16SourceMap() const {
+    return bg_active_ && bg_graphics_ >= 0 ? bg_graphics_ : current_map_;
+  }
+  struct OverlayAtlas {
+    gfx::Bitmap tiles;
+    int host = -1;
+    int source = -1;
+    uint64_t serial = 0;
+  };
+  std::array<OverlayAtlas, MinishTerrain::kCount> overlay_atlases_;
+  int OverlayHostFor(int slot, int preferred) const;
+  absl::Status RefreshOverlayAtlas(int slot);
+  void DrawOverlayCanvas();
   std::unique_ptr<MinishTerrain> overlays_;
   MinishTerrain* Surface() {
     return bg_active_ ? overlays_.get() : minish_.get();
   }
-  gfx::Bitmap& SurfaceAtlas() { return minish_atlas_; }
+  gfx::Bitmap& SurfaceAtlas() {
+    return bg_active_ ? overlay_atlases_[overlays_->index()].tiles
+                      : minish_atlas_;
+  }
   void LeaveMinish();
   void ResetMinish();
   void DrawMinishCanvas();
@@ -1274,6 +1294,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
       map_refresh_->RefreshMapProperties(map_id);
   }
   absl::Status RefreshTile16Blockset() {
+    if (bg_active_ && bg_graphics_ >= 0 && map_refresh_)
+      return map_refresh_->RefreshTile16Blockset(bg_graphics_);
     if (IsProjectTerrainMap(current_map_))
       return absl::OkStatus();
     if (map_refresh_)
@@ -1286,9 +1308,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
       map_refresh_->UpdateBlocksetWithPendingTileChanges();
   }
   void ForceRefreshGraphics(int map_index) {
-    // A draft BG and its host share sheet and palette sources. Never let
-    // their cached composite outlive an editor graphics refresh.
-    bg_atlas_host_ = -1;
+    for (auto& atlas : overlay_atlases_)
+      if (atlas.source == map_index || atlas.host == map_index)
+        atlas.source = -1;
     if (map_refresh_ && !IsProjectTerrainMap(map_index))
       map_refresh_->ForceRefreshGraphics(map_index);
   }
@@ -1485,14 +1507,14 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
     }
   };
   Tile16ReturnCursor GraphicsReturnCursor() const {
-    return {current_map_,
+    return {Tile16SourceMap(),
             current_tile16_,
             tile16_editor_.current_tile16(),
             selection_revision_,
             tile_painting_ ? tile_painting_->selection_id() : 0,
             tile_painting_ ? tile_painting_->last_selection_id() : 0,
             scratch_select_active_,
-            !MinishActive() && !subscreen_workspace_};
+            (!MinishActive() || bg_active_) && !subscreen_workspace_};
   }
 
   int current_map_ = 0;     // Current map index (0-159)

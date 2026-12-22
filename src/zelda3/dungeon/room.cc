@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -46,10 +47,19 @@
 #include "zelda3/dungeon/room_layer_manager.h"
 #include "zelda3/dungeon/room_object.h"
 #include "zelda3/dungeon/track_collision_generator.h"
+#include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/sprite/sprite.h"
 
 namespace yaze {
 namespace zelda3 {
+
+int Room::sprite_graphics_row() const {
+  const bool source = game_data_ && game_data_->project_direct_c9_row;
+  const bool direct = rom_ &&
+                      RoomGfxInfo::IsWindmillHeader(room_id_, spriteset_) &&
+                      HasDirectC9Row(*rom_, source);
+  return RoomGfxInfo{blockset_, spriteset_, direct}.SpriteRow();
+}
 
 namespace {
 
@@ -1464,7 +1474,7 @@ void Room::LoadRoomGraphics(std::optional<uint8_t> entrance_blockset) {
   blocks_[9] = 115 + 10;
   blocks_[10] = 115 + 6;
   blocks_[11] = 115 + 7;
-  const size_t sprite_gfx_index = static_cast<size_t>(spriteset_) + 64;
+  const size_t sprite_gfx_index = sprite_graphics_row();
   if (sprite_gfx_index < sprite_gfx.size()) {
     for (int i = 0; i < 4; i++) {
       blocks_[12 + i] =
@@ -1852,12 +1862,13 @@ absl::Status Room::RenderRoomGraphicsChecked(RoomArtTrace* art) {
   bool properties_changed = false;
 
   // Check if graphics properties changed
-  if (cached_blockset_ != blockset_ || cached_spriteset_ != spriteset_ ||
+  const int sprite_row = sprite_graphics_row();
+  if (cached_blockset_ != blockset_ || cached_sprite_row_ != sprite_row ||
       cached_palette_ != palette_ || cached_layout_ != layout_id_ ||
       cached_floor1_graphics_ != floor1_graphics_ ||
       cached_floor2_graphics_ != floor2_graphics_) {
     cached_blockset_ = blockset_;
-    cached_spriteset_ = spriteset_;
+    cached_sprite_row_ = sprite_row;
     cached_palette_ = palette_;
     cached_layout_ = layout_id_;
     cached_floor1_graphics_ = floor1_graphics_;
@@ -3453,6 +3464,158 @@ absl::StatusOr<Room::StagedRanges> Room::StageRoomHeaderSave(
   return StageStreamSavePlan(plan, image);
 }
 
+absl::StatusOr<std::vector<std::pair<uint32_t, uint32_t>>>
+ExchangeRoomObjectSlots(Rom* rom,
+                        const std::vector<RoomObjectSlotRequest>& requests,
+                        const DungeonStreamLayout* layout) {
+  struct Slot {
+    int room_id = 0;
+    size_t need = 0;
+    size_t capacity = 0;
+    uint32_t address = 0;
+    uint32_t door_offset = 0;
+    bool movable = false;
+    bool overflows() const { return movable && need > capacity; }
+  };
+  std::vector<std::pair<uint32_t, uint32_t>> ranges;
+  if (rom == nullptr)
+    return absl::InvalidArgumentError("ROM pointer is null");
+  if (requests.size() < 2)
+    return ranges;
+
+  const auto baseline = rom->vector();
+  std::vector<Slot> slots;
+  for (const auto& request : requests) {
+    Slot slot{.room_id = request.room_id, .need = request.bytes};
+    if (request.room_id >= 0 && request.room_id < kMaxOosrV1DungeonRooms) {
+      const auto info = GetObjectStreamInfo(baseline, request.room_id);
+      if (info.ok() && !info->shared && info->capacity() > 2) {
+        slot.address = info->address;
+        slot.capacity = info->capacity();
+        slot.movable = true;
+      }
+    }
+    slots.push_back(slot);
+  }
+  if (std::none_of(slots.begin(), slots.end(),
+                   [](const Slot& slot) { return slot.overflows(); }))
+    return ranges;
+
+  for (auto& slot : slots) {
+    if (!slot.movable)
+      continue;
+    slot.movable = false;
+    const auto source = ReadDungeonObjectStream(*rom, slot.room_id);
+    const auto door_pointer = rom->ReadLong(kDoorPointers + slot.room_id * 3);
+    if (!source.ok() || source->data_pc != slot.address || !door_pointer.ok() ||
+        *door_pointer == 0)
+      continue;
+    const auto offset = DungeonObjectDoorListOffset(source->encoded_stream);
+    if (!offset.ok())
+      continue;
+    // A separate door list stays with its room. One pointing just before its
+    // own list is a known stale pointer, corrected by the save that follows.
+    const uint32_t doors = SnesToPc(*door_pointer);
+    if (doors != slot.address + *offset && doors + 2 != slot.address + *offset)
+      continue;
+    slot.door_offset = *offset;
+    slot.movable = true;
+  }
+
+  const auto fits = [&](const Slot& room,
+                        const Slot& slot) -> absl::StatusOr<bool> {
+    if (!room.movable || !slot.movable || room.need > slot.capacity)
+      return false;
+    if (!layout)
+      return true;
+    ASSIGN_OR_RETURN(const bool blocked,
+                     DungeonStreamRequiresCopyOnWrite(
+                         *rom, slot.room_id, DungeonStreamKind::kObject,
+                         *layout, room.need));
+    return !blocked;
+  };
+
+  // owner[slot] is the request that will use that slot. Each pass finds the
+  // shortest cycle that gives one overflowing room a slot and still fits every
+  // room it displaces, so a chain of swaps resolves as well as a single pair.
+  std::vector<size_t> owner(slots.size());
+  std::iota(owner.begin(), owner.end(), size_t{0});
+  for (size_t start = 0; start < slots.size(); ++start) {
+    if (!slots[owner[start]].movable ||
+        slots[owner[start]].need <= slots[start].capacity)
+      continue;
+    constexpr size_t kUnseen = std::numeric_limits<size_t>::max();
+    std::vector<size_t> previous(slots.size(), kUnseen);
+    std::vector<size_t> queue{start};
+    std::optional<size_t> last;
+    for (size_t head = 0; head < queue.size() && !last; ++head) {
+      const size_t from = queue[head];
+      for (size_t to = 0; to < slots.size(); ++to) {
+        if (to == from || (to != start && previous[to] != kUnseen))
+          continue;
+        ASSIGN_OR_RETURN(const bool ok, fits(slots[owner[from]], slots[to]));
+        if (!ok)
+          continue;
+        if (to == start) {
+          last = from;
+          break;
+        }
+        previous[to] = from;
+        queue.push_back(to);
+      }
+    }
+    if (!last)
+      continue;
+    const size_t displaced = owner[*last];
+    for (size_t at = *last; at != start; at = previous[at])
+      owner[at] = owner[previous[at]];
+    owner[start] = displaced;
+  }
+
+  int table_pc = 0;
+  RETURN_IF_ERROR(GetObjectPointerTablePc(baseline, &table_pc));
+  std::vector<std::pair<uint32_t, std::vector<uint8_t>>> writes;
+  for (size_t i = 0; i < slots.size(); ++i) {
+    if (owner[i] == i)
+      continue;
+    const Slot& slot = slots[i];
+    const Slot& room = slots[owner[i]];
+    const auto pointer = [&](uint32_t entry_pc, uint32_t destination) {
+      // Keep the room's own slow or fast bank mirror.
+      const uint32_t snes =
+          PcToSnes(destination) | ((baseline[entry_pc + 2] & 0x80u) << 16);
+      writes.emplace_back(
+          entry_pc, std::vector<uint8_t>{static_cast<uint8_t>(snes),
+                                         static_cast<uint8_t>(snes >> 8),
+                                         static_cast<uint8_t>(snes >> 16)});
+    };
+    pointer(table_pc + room.room_id * 3, slot.address);
+    pointer(kDoorPointers + room.room_id * 3, slot.address + slot.door_offset);
+    // Floors and layout belong to the room. The header save that may follow
+    // only changes the fields that were edited.
+    std::vector<uint8_t> header(baseline.begin() + room.address,
+                                baseline.begin() + room.address + 2);
+    RETURN_IF_ERROR(CheckDungeonObjectWriteDoors(*rom, slot.room_id,
+                                                 slot.address, header, true));
+    writes.emplace_back(slot.address, std::move(header));
+  }
+  for (const auto& [address, bytes] : writes)
+    ranges.emplace_back(address, address + bytes.size());
+  if (writes.empty())
+    return ranges;
+  if (rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
+    auto candidate = baseline;
+    for (const auto& [address, bytes] : writes)
+      std::copy(bytes.begin(), bytes.end(), candidate.begin() + address);
+    RETURN_IF_ERROR(rom->CommitNativeNonOverworldImage(
+        baseline, std::move(candidate), ranges));
+  } else {
+    for (const auto& [address, bytes] : writes)
+      RETURN_IF_ERROR(rom->WriteVector(address, bytes));
+  }
+  return ranges;
+}
+
 absl::StatusOr<Room::StreamSavePlan> Room::PlanObjectSave(
     const DungeonStreamLayout* layout) const {
   StreamSavePlan plan;
@@ -4695,9 +4858,7 @@ GetTorchSaveWriteRanges(const Rom* rom, int room_count,
       {kTorchData, kTorchData + static_cast<uint32_t>(plan.bytes.size())}};
 }
 
-// Region preservation for `RoomsWithPitDamage` when no edited table is supplied.
-// When `pit_damage_table` is non-null and dirty, encode the in-memory membership
-// list through `PitDamageTable::SaveToRom` instead of blind preservation.
+// Save only an explicit membership edit. Room destinations are saved in headers.
 absl::Status SaveAllPits(Rom* rom) {
   return SaveAllPits(rom, nullptr);
 }
@@ -4711,30 +4872,9 @@ absl::Status SaveAllPits(Rom* rom, PitDamageTable* pit_damage_table) {
   if (!rom || !rom->is_loaded()) {
     return absl::InvalidArgumentError("ROM not loaded");
   }
-  const auto& rom_data = rom->vector();
-  if (kPitCount < 0 || kPitCount >= static_cast<int>(rom_data.size()) ||
-      kPitPointer + 2 >= static_cast<int>(rom_data.size())) {
-    return absl::OutOfRangeError("Pit count/pointer out of range");
-  }
-  int max_offset = rom_data[kPitCount];
-  // Total bytes = max_offset + 2 (covers offsets 0..max_offset
-  // inclusive, with each entry being a 2-byte word). When max_offset
-  // is 0, there's still 1 word to preserve (the entry at offset 0).
-  int data_len = max_offset + 2;
-  int pit_ptr_snes = (rom_data[kPitPointer + 2] << 16) |
-                     (rom_data[kPitPointer + 1] << 8) | rom_data[kPitPointer];
-  int pit_data_pc = SnesToPc(pit_ptr_snes);
-  if (pit_data_pc < 0 ||
-      pit_data_pc + data_len > static_cast<int>(rom_data.size())) {
-    return absl::OutOfRangeError("Pit data region out of range");
-  }
-  std::vector<uint8_t> data(rom_data.begin() + pit_data_pc,
-                            rom_data.begin() + pit_data_pc + data_len);
-  RETURN_IF_ERROR(rom->WriteByte(kPitCount, max_offset));
-  RETURN_IF_ERROR(rom->WriteByte(kPitPointer, pit_ptr_snes & 0xFF));
-  RETURN_IF_ERROR(rom->WriteByte(kPitPointer + 1, (pit_ptr_snes >> 8) & 0xFF));
-  RETURN_IF_ERROR(rom->WriteByte(kPitPointer + 2, (pit_ptr_snes >> 16) & 0xFF));
-  return rom->WriteVector(pit_data_pc, data);
+  // No pending edit means no writes. Re-encoding the "preserved" opcode
+  // operands would treat arbitrary bytes in a custom handler as a table.
+  return absl::OkStatus();
 }
 
 namespace {
@@ -5955,31 +6095,9 @@ void Room::LoadPotItems() {
 }
 
 void Room::LoadPits() {
-  auto rom_data = rom()->vector();
-
-  // The legacy symbol `kPitCount` is the LDX.w immediate at PC 0x394A6
-  // — the **maximum X offset** in the runtime CMP loop, not an entry
-  // count. Total entries = `(max_offset / 2) + 1`. This function does
-  // not actually consume the table contents (yaze has no editable
-  // surface for pit-damage gating); it just resolves the dereferenced
-  // address for diagnostic logging. See
-  // `test/integration/zelda3/dungeon_save_region_test.cc` for the
-  // format-pinning tests and `memory/project_dungeon_pit_audit.md`
-  // for the audit conclusion.
-  const int max_offset = rom_data[kPitCount];
-  const int pit_entries = max_offset / 2 + 1;
-
-  const int pit_ptr = (rom_data[kPitPointer + 2] << 16) |
-                      (rom_data[kPitPointer + 1] << 8) | rom_data[kPitPointer];
-
-  LOG_DEBUG("Room",
-            "LoadPits: room_id=%d, RoomsWithPitDamage entries=%d, "
-            "table_snes=0x%06X",
-            room_id_, pit_entries, pit_ptr);
-
   // The per-room pit DESTINATION (where Link goes when falling through
   // a non-damaging pit) is unrelated to the global RoomsWithPitDamage
-  // table read above. It lives in the room header and was loaded into
+  // table. It lives in the room header and was loaded into
   // `pits_` (target room + target_layer) by `LoadRoomFromRom`. The
   // round-trip for that state goes through the room header save path,
   // not `SaveAllPits`.

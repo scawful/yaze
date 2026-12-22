@@ -662,6 +662,13 @@ TEST_F(OverworldTileRomTest, NativePairKeepsExitPlacementAndHistory) {
   EXPECT_EQ(world.CaptureNativeAreaSnapshot()->exits.back(),
             after->exits.back());
   EXPECT_FALSE(exit.is_automatic_);
+  const auto split =
+      world.ConfigureMultiAreaMap(0xA0, zelda3::AreaSizeEnum::SmallArea);
+  ASSERT_TRUE(split.ok()) << split;
+  EXPECT_EQ(world.CaptureNativeAreaSnapshot()->exits.back(), expected);
+  ASSERT_TRUE(world.RestoreNativeAreaSnapshot(*after).ok());
+  EXPECT_EQ(world.CaptureNativeAreaSnapshot()->exits.back(),
+            after->exits.back());
 }
 
 TEST_F(OverworldTileRomTest, LegacyValidationDoesNotInventTailPointerRows) {

@@ -372,6 +372,9 @@ struct ProjectRegistry {
   // opened project file can serialize the current registry names.
   std::unordered_map<std::string, std::unordered_map<std::string, std::string>>
       all_resource_labels;
+  // Room names from the label files alone, before dungeons.json names replace
+  // them. A room outside every dungeon shows these.
+  std::unordered_map<std::string, std::string> unlisted_room_labels;
 
   // Backward-compat accessor for room labels only
   const std::unordered_map<std::string, std::string>& room_labels() const {

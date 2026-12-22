@@ -404,6 +404,17 @@ void CommandRegistry::RegisterHandlers(
             "--project=Oracle-of-Secrets.yaze --only-issues --format=json",
             "z3ed overworld-sprite-load-audit --rom=oos168x.sfc "
             "--map=0x40 --state=0 --format=json"};
+      } else if (name == "overworld-split-large-area") {
+        metadata.description =
+            "Split a large area into a north and a south wide area through "
+            "the native model; dry-run unless --write names a new --output. "
+            "--accept-south-sprite-sets admits moved sprites that draw with "
+            "the south owner's stored sprite set";
+        metadata.examples = {
+            "z3ed overworld-split-large-area --rom=private.sfc --map=0x76 "
+            "--allow-lyra-layout-writes --format=json",
+            "z3ed overworld-split-large-area --rom=private.sfc --map=0x76 "
+            "--allow-lyra-layout-writes --output=private-split.sfc --write"};
       } else if (name == "overworld-grouping-preflight") {
         metadata.description =
             "Read-only tall/wide/large grouping preflight before Save";

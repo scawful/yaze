@@ -71,7 +71,8 @@ constexpr uint32_t kPriority = 1 << 6;
 // yellow, doorway/entrance/warp bright green, pit/hazard magenta, interactive
 // orange, stairs mint). Opt-in (excluded from kAll) for backward compatibility.
 constexpr uint32_t kCollision = 1 << 7;
-constexpr uint32_t kAll = ~0u & ~kPriority & ~kCollision;
+constexpr uint32_t kQuests = 1 << 8;  // Source-only, explicit opt-in
+constexpr uint32_t kAll = ~0u & ~kPriority & ~kCollision & ~kQuests;
 }  // namespace OverworldOverlay
 
 struct OverworldRenderRequest {
@@ -277,6 +278,9 @@ class RenderService {
   // large/wide/tall aware) from current ROM data, with optional overlays.
   absl::StatusOr<OverworldRenderResult> RenderOverworldArea(
       const OverworldRenderRequest& req);
+  absl::StatusOr<OverworldRenderResult> RenderOverworldAreaWithQuests(
+      const OverworldRenderRequest& req, const std::string& placements,
+      const std::string& art);
 
   // Return metadata for a room without rendering.
   absl::StatusOr<RoomMetadata> GetDungeonRoomMetadata(int room_id);

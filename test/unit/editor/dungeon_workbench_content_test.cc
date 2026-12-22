@@ -51,6 +51,7 @@
 #include "rom/snes.h"
 #include "test_utils/expanded_entrance_fixture.h"
 #include "test_utils/vanilla_transition_loaders.h"
+#include "unit/editor/room_matrix_content_test_peer.h"
 #include "util/file_util.h"
 #include "util/platform_paths.h"
 #include "yaze_test_paths.h"
@@ -937,6 +938,8 @@ TEST(DungeonWorkbenchNavigatorUiTest,
   int current = 0;
   ImVector<int> active;
   RoomMatrixContent matrix(&current, &active, [](int) {}, nullptr, &rooms);
+  // This test compares exact palette colors, including unsaved edits.
+  RoomMatrixContentTestPeer::UseFullPalette(matrix);
   const auto frame = [&] {
     gui::WidgetIdRegistry::Instance().Clear();
     ImGui::NewFrame();
@@ -3353,11 +3356,13 @@ TEST_F(DungeonWorkbenchResetUiTest, OracleGateFillUsesCollisionBrushOnlyIn27) {
   };
   select_room(0x27);
   EXPECT_FALSE(Find("quick_collision_gate_fill").has_value());
-  ASSERT_TRUE(project_.hack_manifest.LoadFromString(R"json({
+  ASSERT_TRUE(project_.hack_manifest
+                  .LoadFromString(R"json({
     "manifest_version":1, "hack_name":"Oracle of Secrets",
     "feature_flags":{"flags":[{"name":"!ENABLE_D4_LIVING_WATER_ROOMS",
                                 "value":1,"enabled":true}]}
-  })json").ok());
+  })json")
+                  .ok());
   select_room(0x25);
   EXPECT_FALSE(Find("quick_collision_gate_fill").has_value());
   select_room(0x27);

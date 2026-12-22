@@ -35,6 +35,7 @@ struct EncounterSprite {
   int y = 0;
   bool overlord = false;
   int key_drop = 0;
+  std::optional<uint8_t> subtype = std::nullopt;
 };
 
 struct EncounterRoom {
@@ -175,6 +176,8 @@ struct RoomSpriteLoadInput {
   std::vector<EncounterSprite> sprite_placements;
   std::optional<uint8_t> saved_world;
   std::vector<uint8_t> reaching_worlds;
+  bool castle_upload = false;
+  bool spark_slot2_draw = false;
 };
 
 struct SpriteTypeLoad {
@@ -183,6 +186,12 @@ struct SpriteTypeLoad {
   int oam_each = 0;
   int cost_each = 0;
   std::vector<uint8_t> missing_sheets;
+  std::string resolved_name;
+};
+
+struct SpriteSlotOverwrite {
+  int writer_id, reader_id, slot, actor_index, x, y;
+  std::string writer_name, reader_name;
 };
 
 struct RoomSpriteLoadReport {
@@ -205,6 +214,7 @@ struct RoomSpriteLoadReport {
   std::vector<uint8_t> reaching_worlds;
   std::vector<SpriteWorldGateIssue> world_gate_issues;
   std::vector<zelda3::DynamicVramSlotConflict> dynamic_vram_conflicts;
+  std::vector<SpriteSlotOverwrite> slot_overwrites;
 };
 
 struct SpriteLoadThresholds {
@@ -236,6 +246,8 @@ struct OverworldAreaPhaseSpriteAudit {
   bool likely_lag = false;
   std::string stream_error;
   std::vector<SpriteAuditPlacementIssue> missing_gfx;
+  std::vector<zelda3::DynamicVramSlotConflict> dynamic_vram_conflicts;
+  std::vector<SpriteSlotOverwrite> slot_overwrites;
 };
 
 struct OverworldSpriteLoadAuditOptions {
@@ -289,6 +301,30 @@ class SpriteSheetCatalogCommandHandler : public resources::CommandHandler {
                        resources::OutputFormatter& formatter) override;
 };
 
+class SpritesetSlotCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "gfx-spriteset-slot"; }
+  std::string GetOutputTitle() const override {
+    return "Shared spriteset slot";
+  }
+  std::string GetUsage() const override {
+    return "gfx-spriteset-slot --project-context <project.yaze> "
+           "(--plan <edits.json> | --row <hex> --slot <0..3> --expect-raw "
+           "<hex> "
+           "--sheet <global hex> [--world <0..4>]) [--write --out <new "
+           "temporary .sfc>]";
+  }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    if (parser.HasFlag("plan") || parser.GetString("plan"))
+      return parser.RequireArgs({"plan", "project-context"});
+    return parser.RequireArgs(
+        {"row", "slot", "expect-raw", "sheet", "project-context"});
+  }
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 class DungeonSpriteLoadAuditCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "dungeon-sprite-load-audit"; }
@@ -296,7 +332,8 @@ class DungeonSpriteLoadAuditCommandHandler : public resources::CommandHandler {
     return "Dungeon Sprite Load Audit";
   }
   std::string GetUsage() const override {
-    return "dungeon-sprite-load-audit [--room <hex>] [--project <path>] "
+    return "dungeon-sprite-load-audit [--room <hex>] "
+           "[--project|--project-context <path>] "
            "[--code-folder <dir>] [--requirements <json>] [--only-issues] "
            "[--slow-sprites <n>] [--slow-oam <n>] [--slow-cost <n>] "
            "[--format <json|text>]";
@@ -317,7 +354,8 @@ class OverworldSpriteLoadAuditCommandHandler
   }
   std::string GetUsage() const override {
     return "overworld-sprite-load-audit [--map <hex>] [--state <0|1|2>] "
-           "[--project <path>] [--code-folder <dir>] [--requirements <json>] "
+           "[--project|--project-context <path>] [--code-folder <dir>] "
+           "[--requirements <json>] "
            "[--no-tail] [--roots-only] [--slow-sprites <n>] [--slow-tiles <n>] "
            "[--only-issues] [--format <json|text>]";
   }

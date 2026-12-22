@@ -330,6 +330,50 @@ TEST(NativeOverworldAuthoringMetadataTest, FullCapacityIncludesTombstones) {
 }
 
 TEST(NativeOverworldAuthoringMetadataTest,
+     SpriteTransitionMayReuseOnlyASavedSpriteTombstoneSlot) {
+  auto saved = Placements();
+  saved.placements[1].state = NativePlacementState::kDeleted;
+  const NativeAuthoringPlacement fresh{
+      saved.next_placement_id, NativePlacementState::kBound,
+      NativeAuthoringSpritePlacement{0, 0x91, 0, {5, 13, 0xAD}}};
+  auto proposed = saved;
+  proposed.placements[1] = fresh;
+  ++proposed.next_placement_id;
+  const auto check = [&](const NativeOverworldAuthoringMetadata& expected,
+                         const NativeOverworldAuthoringMetadata& value) {
+    return ValidateNativeAuthoringSpriteTransition(expected, value, 192);
+  };
+  EXPECT_TRUE(check(saved, proposed).ok()) << check(saved, proposed);
+  // An insertion undone before its first Save publishes its own tombstone.
+  auto undone = proposed;
+  undone.placements[1].state = NativePlacementState::kDeleted;
+  EXPECT_TRUE(check(saved, undone).ok()) << check(saved, undone);
+
+  // The saved record must already be a tombstone.
+  EXPECT_FALSE(check(Placements(), proposed).ok());
+  // The replacement needs an identity from the unused allocator range.
+  auto reused = proposed;
+  reused.placements[1].id = 0x5006;
+  EXPECT_FALSE(check(saved, reused).ok());
+  // Sprite slots stay sprite slots.
+  auto endpoint = proposed;
+  endpoint.placements[1] = {fresh.id, NativePlacementState::kPending,
+                            NativeAuthoringDoorPlacement{0xB0, 1, 1}};
+  EXPECT_FALSE(check(saved, endpoint).ok());
+  // Endpoint tombstones keep their slot and identity.
+  auto door = saved;
+  door.placements[5].state = NativePlacementState::kDeleted;
+  auto over_door = door;
+  over_door.placements[5] = fresh;
+  ++over_door.next_placement_id;
+  EXPECT_FALSE(check(door, over_door).ok());
+  // Tombstones are replaced in place, never compacted.
+  auto compacted = saved;
+  compacted.placements.erase(compacted.placements.begin() + 1);
+  EXPECT_FALSE(check(saved, compacted).ok());
+}
+
+TEST(NativeOverworldAuthoringMetadataTest,
      RejectsInvalidHeaderAndReservedBytes) {
   const auto encoded =
       EncodeNativeOverworldAuthoringMetadata(Placements(), 192);

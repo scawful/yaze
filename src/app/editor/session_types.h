@@ -221,6 +221,7 @@ struct RomSession {
   // Full project/save policy snapshot for this ROM. An empty optional means
   // the session has not yet been bound to a project context and must not save.
   std::optional<project::YazeProject> project_context;
+  bool ProjectUsesDirectC9Row() const;
   bool project_dirty = false;
   // A build-owned project Save persisted, but its native-save receipt is not
   // yet published. The next Save retries completion without new edits.

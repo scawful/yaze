@@ -564,6 +564,20 @@ absl::Status DungeonEditorV2::ApplyRoomLabelEdit(
       });
 }
 
+absl::Status DungeonEditorV2::ApplyRoomNameOverrides(
+    const std::map<int, std::string>& names) {
+  if (std::all_of(names.begin(), names.end(), [&](const auto& entry) {
+        return dungeon_project_labels::FindRoomOverride(
+                   dependencies_.project, entry.first) == entry.second;
+      }))
+    return absl::OkStatus();
+  return ModifyAuthoritativeProjectLabels(
+      dependencies_, "Activate this dungeon project before renaming rooms",
+      [&](project::YazeProject* project) {
+        dungeon_project_labels::ApplyRoomNames(project, names);
+      });
+}
+
 absl::Status DungeonEditorV2::ApplyDungeonGroupLabelEdit(
     const std::string& group_key, std::optional<std::string> label) {
   return ModifyAuthoritativeProjectLabels(
@@ -950,11 +964,10 @@ absl::Status DungeonEditorV2::ValidateSaveScope(int only_room,
 absl::Status DungeonEditorV2::ValidateRoomHeaderOwnership(const Rom& rom,
                                                           int room_id) {
   // A compiled split-table loader contains a dispatch target at the legacy
-  // operand. It cannot establish ownership of any writable header.
+  // operand. It cannot establish ownership of any writable header. A staged
+  // authoring ROM keeps the original loaders and resolves headers below.
   if (zelda3::Oosr2RoomInspection::HasDescriptor(rom.vector())) {
     RETURN_IF_ERROR(zelda3::CheckSplitRoomAuthoringRom(rom));
-    return absl::FailedPreconditionError(
-        "Split-table room Save cannot serialize pending room header edits");
   }
   const int room_count = zelda3::ResolveRoomCount(rom.vector());
   if (room_id < 0 || room_id >= room_count) {
@@ -1053,6 +1066,15 @@ absl::Status DungeonEditorV2::Save() {
   // A sprite/item drag can first become dirty when the gesture is released.
   // Direct Save callers need the same post-finalization check as File > Save.
   RETURN_IF_ERROR(ValidateSaveScope());
+  // Several changed rooms may trade object slots before they are written, so a
+  // later failure must not leave the pointers moved.
+  int changed_objects = 0;
+  rooms_.ForEachLoaded([&](int, const zelda3::Room& room) {
+    changed_objects += room.object_stream_dirty();
+  });
+  if (changed_objects > 1 && !save_transaction_snapshot_.has_value()) {
+    return RunWithSaveTransaction([this]() { return Save(); });
+  }
   // Compiled split-table ROMs route their loaders through JSL dispatchers
   // that the legacy serializers cannot address. Staged authoring ROMs keep
   // the vanilla loader operands and save through the normal path below.
@@ -1131,6 +1153,7 @@ absl::Status DungeonEditorV2::Save() {
   }
 
   if (flags.kSaveObjects || flags.kSaveSprites || flags.kSaveRoomHeaders) {
+    RETURN_IF_ERROR(ExchangePendingObjectSlots());
     absl::Status save_status = absl::OkStatus();
     rooms_.ForEachLoaded([&](int room_id, zelda3::Room&) {
       if (!save_status.ok()) {
@@ -1484,6 +1507,33 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
   // Scratch state is discarded after either outcome; no live palette/history
   // transaction should be started by a preview.
   return room_data_only ? operation() : RunWithSaveTransaction(operation);
+}
+
+absl::Status DungeonEditorV2::ExchangePendingObjectSlots() {
+  if (!core::FeatureFlags::get().dungeon.kSaveObjects)
+    return absl::OkStatus();
+  std::vector<zelda3::RoomObjectSlotRequest> requests;
+  rooms_.ForEachLoaded([&](int id, const zelda3::Room& room) {
+    if (room.object_stream_dirty())
+      requests.push_back({id, room.EncodeObjects().size() + 2});
+  });
+  if (requests.size() < 2)
+    return absl::OkStatus();
+  std::optional<zelda3::DungeonStreamLayout> layout;
+  const auto* project = dependencies_.project;
+  if (project && project->hack_manifest.loaded()) {
+    constexpr auto kObjects = core::DungeonStreamType::kObjects;
+    const auto* declared =
+        project->hack_manifest.GetDungeonStreamLayout(kObjects);
+    if (declared &&
+        declared->strategy == core::DungeonWriteStrategy::kCopyOnWrite) {
+      ASSIGN_OR_RETURN(
+          layout, core::ToDungeonStreamAllocatorLayout(kObjects, *declared));
+    }
+  }
+  return zelda3::ExchangeRoomObjectSlots(rom_, requests,
+                                         layout ? &*layout : nullptr)
+      .status();
 }
 
 absl::Status DungeonEditorV2::SaveRoomData(int room_id) {

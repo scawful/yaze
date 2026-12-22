@@ -366,5 +366,46 @@ TEST_F(WaterPreviewTest, CalmingUndertowLeavesTheSameCoveredPassage) {
   EXPECT_FALSE(Sample(0x38, 90, 300, state, map).in_undertow);
 }
 
+TEST_F(WaterPreviewTest, Room36ControlsMatchHardCodedAsmRectsAndStates) {
+  const auto controls = Room36Controls();
+  ASSERT_EQ(controls.size(), 2u);
+  EXPECT_EQ(controls[0].rect.left, 0x00D8);
+  EXPECT_EQ(controls[0].rect.top, 0x0138);
+  EXPECT_EQ(controls[0].rect.right, 0x0118);
+  EXPECT_EQ(controls[0].rect.bottom, 0x0170);
+  EXPECT_EQ(controls[1].rect.left, 0x00A0);
+  EXPECT_EQ(controls[1].rect.top, 0x009C);
+  EXPECT_EQ(controls[1].rect.right, 0x00D0);
+  EXPECT_EQ(controls[1].rect.bottom, 0x00CC);
+
+  // Flooded surface: drain plug inactive (needs dive), rim valve inactive.
+  state.drained = false;
+  state.diving = false;
+  auto plug = CheckRoom36Control(state, 0x00D8, 0x0138);
+  EXPECT_EQ(plug.kind, Room36ControlKind::kDrainPlug);
+  EXPECT_FALSE(plug.active);
+  EXPECT_EQ(CheckRoom36Control(state, 0x0118, 0x0138).kind,
+            Room36ControlKind::kNone);
+  EXPECT_FALSE(CheckRoom36Control(state, 0x00A0, 0x009C).active);
+
+  // Flooded diving: drain plug becomes active.
+  state.diving = true;
+  EXPECT_TRUE(CheckRoom36Control(state, 0x0117, 0x016F).active);
+  EXPECT_FALSE(CheckRoom36Control(state, 0x00A0, 0x009C).active);
+
+  // Drained diving: neither active; rim valve requires surfacing.
+  state.drained = true;
+  EXPECT_FALSE(CheckRoom36Control(state, 0x00E0, 0x0140).active);
+  EXPECT_FALSE(CheckRoom36Control(state, 0x00A0, 0x009C).active);
+
+  // Drained surface: rim valve becomes active (exclusive right/bottom).
+  state.diving = false;
+  auto valve = CheckRoom36Control(state, 0x00CF, 0x00CB);
+  EXPECT_EQ(valve.kind, Room36ControlKind::kRimValve);
+  EXPECT_TRUE(valve.active);
+  EXPECT_EQ(CheckRoom36Control(state, 0x00D0, 0x009C).kind,
+            Room36ControlKind::kNone);
+}
+
 }  // namespace
 }  // namespace yaze::editor::d4_water

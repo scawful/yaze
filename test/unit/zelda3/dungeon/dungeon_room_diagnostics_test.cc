@@ -22,6 +22,7 @@
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_links.h"
 #include "zelda3/dungeon/room_object.h"
+#include "zelda3/game_data.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -955,6 +956,18 @@ TEST(DungeonRoomDiagnosticsTest,
   EXPECT_EQ(table.table_snes_address(), 0x33F860u);
   EXPECT_TRUE(absl::IsFailedPrecondition(table.SaveToRom(&rom)));
 
+  const auto original = rom.vector();
+  rom.ClearDirty();
+  ASSERT_TRUE(SaveAllPits(&rom).ok());
+  ASSERT_TRUE(SaveAllPits(&rom, &table).ok());
+  EXPECT_FALSE(rom.dirty());
+  EXPECT_EQ(rom.vector(), original);
+  table.MarkDirty();
+  EXPECT_TRUE(absl::IsFailedPrecondition(SaveAllPits(&rom, &table)));
+  EXPECT_TRUE(table.dirty());
+  EXPECT_FALSE(rom.dirty());
+  EXPECT_EQ(rom.vector(), original);
+
   Room pit_room(0x090, &rom);
   pit_room.SetTileObjects({RoomObject(0x0A4, 10, 10, 0, 0)});
   const auto report = AuditRoomPits(&rom, pit_room);
@@ -968,6 +981,19 @@ TEST(DungeonRoomDiagnosticsTest,
             PitDamageTableFormat::kUnknown);
   EXPECT_TRUE(
       absl::IsFailedPrecondition(PitDamageTable::LoadFromRom(&rom, &table)));
+  GameData data(&rom);
+  LoadOptions options;
+  options.load_graphics = options.load_palettes = options.load_gfx_groups =
+      false;
+  options.expand_rom = options.populate_metadata = false;
+  const auto result = LoadGameData(rom, data, options);
+  ASSERT_TRUE(result.ok()) << result;
+  EXPECT_EQ(data.pit_damage_table.source_format(),
+            PitDamageTableFormat::kUnknown);
+  EXPECT_TRUE(data.pit_damage_table.room_ids().empty());
+  EXPECT_TRUE(
+      absl::IsFailedPrecondition(data.pit_damage_table.SaveToRom(&rom)));
+  EXPECT_EQ(rom.vector(), rom_bytes);
 }
 
 TEST(DungeonRoomDiagnosticsTest, StyleManifestParsesAssignsAndPreservesJson) {

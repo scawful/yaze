@@ -156,7 +156,8 @@ class OverworldRenderCommandHandler : public resources::CommandHandler {
            "[--project-context=<project.yaze> "
            "[--compiled-build-receipt=<build.json> [--preview-out=<new-dir>]]] "
            "[--source-root=<dir>] "
-           "[--overlays=sprites,entrances,exits,holes,items,grid,priority,"
+           "[--overlays=sprites,quests,entrances,exits,holes,items,grid,"
+           "priority,"
            "collision,all] "
            "[--phase=0|1|2] [--scale=<float>] [--area-overlay=on|off] "
            "[--graphics-preview=on|off|<manifest.json>]";

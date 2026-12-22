@@ -1565,6 +1565,39 @@ TEST(HackManifestTest, LoadsReceiptLabelsSeparatelyFromGenericItemLabels) {
   EXPECT_EQ(labels.at("item_receipt").at("240"), "Other Receipt");
 }
 
+TEST(HackManifestTest, ExtendedReceiptsOverrideStaleExportAsAUnit) {
+  ScopedTempDir temp(MakeUniqueTempDir("yaze_extended_receipt_registry"));
+  WriteTextFile(temp.path() / "Docs/Dev/Planning/oracle_resource_labels.json",
+                R"json({
+    "item":{"0x4D":"Inventory entry"},
+    "item_receipt":{"0x25":"Big key","0x4D":"Switch Hook"}
+  })json");
+  const auto registry = temp.path() / "Data/items/extended_receipts.json";
+  WriteTextFile(registry, R"json({
+    "schema_version":1,"base_id":"0x4C","max_id":"0x7F","receipts":[
+      {"id":"0x4C","name":"Bombchu"},{"id":"0x4D","name":"Gust Jar"},
+      {"id":"0x4E","name":"Slingshot"},{"id":"0x4F","name":"Clockwork Beetle"},
+      {"id":"0x50","name":"Switch Hook"}]
+  })json");
+  HackManifest manifest;
+  ASSERT_TRUE(manifest.LoadProjectRegistry(temp.path().string()).ok());
+  const auto& labels = manifest.project_registry().all_resource_labels;
+  EXPECT_EQ(labels.at("item_receipt").at("77"), "Gust Jar");
+  EXPECT_EQ(labels.at("item_receipt").at("80"), "Switch Hook");
+  EXPECT_EQ(labels.at("item_receipt").at("37"), "Big key");
+  EXPECT_EQ(labels.at("item").at("77"), "Inventory entry");
+  // Repeated IDs must not partially replace the existing project registry.
+  WriteTextFile(registry, R"json({
+    "schema_version":1,"base_id":"0x4C","max_id":"0x7F","receipts":[
+      {"id":"0x4C","name":"Bad first"},{"id":"0x4C","name":"Duplicate"}]
+  })json");
+  ASSERT_TRUE(manifest.LoadProjectRegistry(temp.path().string()).ok());
+  const auto& fallback =
+      manifest.project_registry().all_resource_labels.at("item_receipt");
+  EXPECT_FALSE(fallback.contains("76"));
+  EXPECT_EQ(fallback.at("77"), "Switch Hook");
+}
+
 TEST(HackManifestTest, MirrorsDungeonRoomNamesIntoResourceLabels) {
   namespace fs = std::filesystem;
 

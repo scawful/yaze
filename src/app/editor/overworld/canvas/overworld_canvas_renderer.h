@@ -78,6 +78,7 @@ class OverworldCanvasRenderer {
 
   /// @brief Draw the tile16 selector panel
   absl::Status DrawTile16Selector();
+  void DrawSubscreenTileHighlights();
 
   /// @brief Draw the tile8 selector panel (graphics bin)
   void DrawTile8Selector();

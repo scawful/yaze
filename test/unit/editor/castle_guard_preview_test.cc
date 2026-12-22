@@ -1,8 +1,10 @@
-#include "app/editor/dungeon/castle_guard_sight_proposal.h"
 #include "app/editor/dungeon/castle_guard_preview.h"
 #include "app/editor/dungeon/castle_guard_first_sight.h"
+#include "app/editor/dungeon/castle_guard_sight_proposal.h"
 
 #include <array>
+#include <chrono>
+#include <filesystem>
 
 #include "gtest/gtest.h"
 
@@ -55,9 +57,22 @@ TEST(GuardSightProposalTest, DraftDoesNotChangeLiveDetection) {
 }
 
 TEST(GuardSightProposalTest, ColdReopenPreservesOtherNotesAndDeduplicates) {
-  const auto path = std::filesystem::path(testing::TempDir()) /
-                    "guard-sight-test" / "annotations.json";
-  std::filesystem::create_directories(path.parent_path());
+  // A previous run's saved proposal would deduplicate the first stroke
+  // and turn Undo into a removal of the unrelated note.
+  const auto root =
+      std::filesystem::path(testing::TempDir()) /
+      ("guard-sight-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  ASSERT_TRUE(std::filesystem::create_directory(root));
+  struct DirectoryGuard {
+    std::filesystem::path path;
+    ~DirectoryGuard() {
+      std::error_code ec;
+      std::filesystem::remove_all(path, ec);
+    }
+  } cleanup{root};
+  const auto path = root / "annotations.json";
   core::CanvasAnnotationStore store(path);
   ASSERT_TRUE(store.Load().ok());
   core::CanvasAnnotation other;

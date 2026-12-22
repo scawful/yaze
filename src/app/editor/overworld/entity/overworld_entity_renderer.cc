@@ -1,8 +1,12 @@
 #include "overworld_entity_renderer.h"
+#include "zelda3/overworld/quest_actor_preview.h"
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <string>
+#include "core/project.h"
+#include "core/source_artifact_publisher.h"
 
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_rendering_helpers.h"
@@ -398,6 +402,128 @@ void DrawPlacement(ImDrawList* draw, ImVec2 origin, float scale,
 }
 }  // namespace
 
+namespace {
+std::filesystem::path QuestSource(const project::YazeProject* project) {
+  if (!project || project->code_folder.empty())
+    return {};
+  return std::filesystem::path(project->GetAbsolutePath(project->code_folder)) /
+         "Overworld" / "lyra_placements.asm";
+}
+std::string ReadQuestFile(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), {}};
+}
+void DrawQuestActor(const gui::CanvasRuntime& rt, ImVec2 origin, int x, int y,
+                    const zelda3::QuestPlacements::Point& p,
+                    const std::string& art, const zelda3::OverworldMap& map) {
+  const auto [pixels, colors] = zelda3::PreviewQuestActor(p, art, map);
+  if (pixels.empty())
+    return;
+  DungeonRenderingHelpers::DrawSpritePreview(
+      rt.draw_list, pixels, {0, 0, 16, 16},
+      {origin.x + x * rt.scale, origin.y + y * rt.scale},
+      {origin.x + (x + 16) * rt.scale, origin.y + (y + 16) * rt.scale}, colors);
+}
+}  // namespace
+void OverworldEntityRenderer::LoadQuests(const project::YazeProject* project) {
+  quests = {};
+  quest_message.clear();
+  quest_art.clear();
+  quest_path = QuestSource(project);
+  if (quest_path.empty())
+    return;
+  auto bytes = ReadQuestFile(quest_path);
+  if (bytes.empty())
+    return;
+  if (ReadQuestFile(quest_path.parent_path() / "lyra_sea_quests.asm")
+          .find("incsrc \"lyra_placements.asm\"") == std::string::npos)
+    return;
+  if (!quests.Parse(bytes)) {
+    quests = {};
+    quest_message =
+        "Invalid Lyra quest data. Reload after correcting the source.";
+    return;
+  }
+  quest_art = ReadQuestFile(quest_path.parent_path().parent_path() /
+                            "Data/graphics/npcs/lyra_frog_choir.4bpp");
+}
+void OverworldEntityRenderer::DrawQuestControls(
+    int map_id, const project::YazeProject* project) {
+  if (map_id < 128)
+    return;
+  if (QuestSource(project) != quest_path)
+    LoadQuests(project);
+  if (!quest_message.empty())
+    ImGui::TextWrapped("%s", quest_message.c_str());
+  for (auto& g : quests.groups) {
+    if (g.area != map_id)
+      continue;
+    ImGui::PushID(g.name.c_str());
+    if (ImGui::CollapsingHeader(g.name.c_str())) {
+      ImGui::TextWrapped(
+          "Shift quest positions in tiles. Terrain and normal sprites stay in "
+          "place. Save terrain separately and Build to play.");
+      if (!entity_visibility_.sprites)
+        ImGui::Checkbox("Show sprites", &entity_visibility_.sprites);
+      ImGui::InputInt("Right", &g.dx);
+      ImGui::InputInt("Down", &g.dy);
+      g.dx = std::clamp(g.dx, -31, 31);
+      g.dy = std::clamp(g.dy, -31, 31);
+      for (auto& p : g.points) {
+        if (p.chr < 0)
+          continue;
+        constexpr const char* labels[] = {"Grey", "Gold", "Red", "Teal",
+                                          "Purple"};
+        const int n = (p.chr - 64) / 2;
+        ImGui::PushID(p.key.c_str());
+        ImGui::DragInt2(n >= 0 && n < 5 ? labels[n] : "Actor", p.adjustment, 1,
+                        -511, 511, "%d px");
+        ImGui::PopID();
+      }
+      bool fits = quests.Fits(g);
+      if (!fits)
+        ImGui::TextUnformatted("Outside this map");
+      if (ImGui::Button("Reset preview"))
+        g.Reset();
+      ImGui::SameLine();
+      ImGui::BeginDisabled(!fits || !g.changed());
+      bool save = ImGui::Button("Save quest position");
+      ImGui::EndDisabled();
+      if (save) {
+        auto pending = quests;
+        for (auto& other : pending.groups)
+          if (other.name != g.name)
+            other.Reset();
+        auto next = pending.Moved();
+        auto status = [&]() -> absl::Status {
+          if (!pending.Parse(next))
+            return absl::InvalidArgumentError("Check quest offsets");
+          auto lock = core::AcquireSourceArtifactPublicationLock({quest_path});
+          if (!lock.ok())
+            return lock.status();
+          return core::PublishSourceArtifacts(
+              **lock, {{quest_path, quests.source, next}},
+              core::ComputeSourceArtifactSha256(quests.source));
+        }();
+        if (status.ok()) {
+          for (auto& other : quests.groups)
+            if (&other != &g)
+              for (auto& group : pending.groups)
+                if (group.name == other.name) {
+                  group = other;
+                }
+          quests = std::move(pending);
+          quest_message = "Quest position saved. Build to update the game.";
+          ImGui::PopID();
+          return;
+        }
+        quest_message = status.ToString();
+      }
+    }
+    ImGui::PopID();
+  }
+}
+
 void OverworldEntityRenderer::DrawSpritesForWorld(const gui::CanvasRuntime& rt,
                                                   int world, int game_state) {
   const ImVec2 origin(rt.canvas_p0.x + rt.scrolling.x,
@@ -407,6 +533,26 @@ void OverworldEntityRenderer::DrawSpritesForWorld(const gui::CanvasRuntime& rt,
   }
   const bool draw_labels =
       entity_visibility_.labels && ShouldRenderEntityLabels(rt.scale);
+  for (const auto& g : quests.groups) {
+    if (OverworldCanvasLayout::WorldForMap(g.area) != world || !quests.Fits(g))
+      continue;
+    const auto* map = overworld_->overworld_map(g.area);
+    if (!map)
+      continue;
+    for (const auto& p : g.points) {
+      const int x = p.x + 16 * g.dx + p.adjustment[0] + std::min(0, p.w),
+                y = p.y + 16 * g.dy + p.adjustment[1] + std::min(0, p.h);
+      if (p.chr >= 0 && quest_art.size() == 2048)
+        DrawQuestActor(rt, origin, x, y, p, quest_art, *map);
+      else
+        gui::DrawOutline(
+            rt, x, y, p.w < 0 ? -2 * p.w : p.w, p.h < 0 ? -2 * p.h : p.h,
+            ImGui::ColorConvertFloat4ToU32(
+                gui::ThemeManager::Get().GetCurrentTheme().accent));
+      if (draw_labels && &p == &g.points.front())
+        gui::DrawText(rt, g.name, x, y - 14);
+    }
+  }
   auto& records = *overworld_->mutable_sprites(game_state);
   auto ghost = character_preview.lock();
   const bool preview =

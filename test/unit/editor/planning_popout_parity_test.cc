@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "absl/strings/str_format.h"
+#include "app/editor/oracle/oracle_workflow_navigation.h"
 #include "app/editor/oracle/panels/item_progression_panel.h"
 #include "app/editor/oracle/panels/world_atlas_panel.h"
 #include "app/editor/oracle/planning_board_data.h"
@@ -61,6 +63,138 @@ void WriteTextFile(const fs::path& p, const std::string& content) {
   fs::create_directories(p.parent_path(), ec);
   std::ofstream out(p, std::ios::binary | std::ios::trunc);
   out << content;
+}
+
+json ExampleLevelWork() {
+  const json record = {
+      {"id", "shrine"},
+      {"title", "Shrine of Courage"},
+      {"state", "Draft"},
+      {"owner", "Island team"},
+      {"change", "The crystal switch stays readable."},
+      {"edit", "Move the switch in Sprites."},
+      {"proof", "Checked the four tiles."},
+      {"next", "Check the approach."},
+      {"check", "Repeat the move after reopening."},
+      {"cleanup", "Keep the readback before removing the scratch copy."},
+      {"targets", json::array({"room:0x017", "map:0x03", "sprite:0xA9"})}};
+  return {{"schema", "yaze.plan-work.v1"},
+          {"as_of", "2026-12-22 01:36 UTC"},
+          {"saved_sha1", std::string(40, 'a')},
+          {"items", json::array({record})}};
+}
+
+TEST(PlanWorkListTest, LinksSearchAndBriefKeepTheReviewedRevision) {
+  const auto work = PlanWorkSnapshot::Parse(ExampleLevelWork().dump());
+  ASSERT_TRUE(work.ok()) << work.status();
+  ASSERT_EQ(work->items.size(), 1u);
+  const auto& first = work->items[0];
+  EXPECT_TRUE(first.Matches("Courage team"));
+  EXPECT_TRUE(first.Matches("$017 switch"));
+  EXPECT_TRUE(first.Matches("sprite:0xA9"));
+  EXPECT_FALSE(first.Matches("Courage castle"));
+  EXPECT_TRUE(work->MatchesSave(std::string(40, 'A')));
+  EXPECT_FALSE(work->MatchesSave(std::string(40, 'b')));
+  EXPECT_FALSE(work->MatchesSave(""));
+  const auto brief = work->Brief(first);
+  for (const auto& part : {first.next, first.owner, first.cleanup, first.proof,
+                           first.check, first.targets[0], work->saved_sha1})
+    EXPECT_NE(brief.find(part), std::string::npos);
+}
+
+TEST(PlanWorkListTest, RejectsOutOfRangeAndUntrustedNavigation) {
+  for (const auto* invalid :
+       {"room:0x150", "map:0xC0", "map:0x00tail", "sprite:0x100",
+        "file:///tmp/test", "room:0x-1", "shell:0x00"}) {
+    auto doc = ExampleLevelWork();
+    doc["items"][0]["targets"][1] = invalid;
+    EXPECT_FALSE(PlanWorkSnapshot::Parse(doc.dump()).ok()) << invalid;
+  }
+  auto expanded = ExampleLevelWork();
+  expanded["items"][0]["targets"][0] = "room:0x14F";
+  EXPECT_TRUE(PlanWorkSnapshot::Parse(expanded.dump()).ok());
+  auto bad = ExampleLevelWork();
+  bad["items"].push_back(bad["items"][0]);
+  EXPECT_FALSE(PlanWorkSnapshot::Parse(bad.dump()).ok());
+  bad = ExampleLevelWork();
+  bad["items"][0]["title"] = "Fake##work";
+  EXPECT_FALSE(PlanWorkSnapshot::Parse(bad.dump()).ok());
+  bad = ExampleLevelWork();
+  bad["items"][0]["state"] = "Approved";
+  EXPECT_FALSE(PlanWorkSnapshot::Parse(bad.dump()).ok());
+  EXPECT_FALSE(PlanWorkSnapshot::Parse(std::string(524289, ' ')).ok());
+}
+
+TEST(PlanWorkListTest, SwitchingPlanOrPartialRefreshCannotReuseOldJumps) {
+  ScopedTempDir tmp;
+  auto plan = tmp.path() / "test.plan.json";
+  auto work = tmp.path() / "test.plan.work.json";
+  WriteTextFile(plan, "private draft remains");
+  PlanWorkList list;
+  list.Refresh(plan.string(), 0);
+  EXPECT_TRUE(list.snapshot().items.empty());
+  WriteTextFile(work, ExampleLevelWork().dump());
+  list.Refresh(plan.string(), 4);
+  ASSERT_EQ(list.snapshot().items.size(), 1u);
+  list.Refresh((tmp.path() / "other.json").string(), 4.5);
+  EXPECT_TRUE(list.snapshot().items.empty());
+  list.Refresh(plan.string(), 4.7);
+  ASSERT_EQ(list.snapshot().items.size(), 1u);
+  WriteTextFile(work, "{");
+  list.Refresh(plan.string(), 5, true);
+  EXPECT_TRUE(list.snapshot().items.empty());
+  EXPECT_FALSE(list.error().empty());
+  WriteTextFile(work, ExampleLevelWork().dump());
+  list.Refresh(plan.string(), 8.1);
+  EXPECT_TRUE(list.error().empty());
+  ASSERT_EQ(list.snapshot().items.size(), 1u);
+  std::ifstream input(plan);
+  std::string line;
+  std::getline(input, line);
+  EXPECT_EQ(line, "private draft remains");
+}
+
+TEST(PlanWorkListTest, ExpandedMapsReachTheSameOverworldNavigationBus) {
+  EventBus bus;
+  int map = -1;
+  bus.Subscribe<JumpToMapRequestEvent>(
+      [&](const JumpToMapRequestEvent& e) { map = e.map_id; });
+  for (const int id : {0x00, 0x9F, 0xA0, 0xAA, 0xBF}) {
+    const auto key = absl::StrFormat("map:0x%02X", id);
+    auto entry = ExampleLevelWork();
+    entry["items"][0]["targets"][0] = key;
+    ASSERT_TRUE(PlanWorkSnapshot::Parse(entry.dump()).ok());
+    EXPECT_TRUE(DispatchWorkflowTargetJump(key, &bus).dispatched);
+    EXPECT_EQ(map, id);
+  }
+  EXPECT_FALSE(DispatchWorkflowTargetJump("map:0xC0", &bus).dispatched);
+  EXPECT_FALSE(DispatchWorkflowTargetJump("map:-1", &bus).dispatched);
+  EXPECT_EQ(map, 0xBF);
+}
+
+TEST(PlanWorkListTest, OpensProjectReportAndKeepsVersionWithEveryRequest) {
+  const char* source = std::getenv("YAZE_PLAN_WORK_FIXTURE");
+  if (!source || !*source)
+    GTEST_SKIP()
+        << "Set YAZE_PLAN_WORK_FIXTURE to a project plan with a report";
+  PlanWorkList list;
+  list.Refresh(source, 0, true);
+  ASSERT_TRUE(list.error().empty()) << list.error();
+  const auto& report = list.snapshot();
+  ASSERT_FALSE(report.items.empty());
+  EXPECT_TRUE(report.MatchesSave(report.saved_sha1));
+  EventBus bus;
+  for (const auto& item : report.items) {
+    for (const auto& target : item.targets)
+      EXPECT_TRUE(DispatchWorkflowTargetJump(target, &bus).dispatched)
+          << target;
+    const auto text = report.Brief(item);
+    for (const auto& field :
+         {item.next, item.check, item.cleanup, report.saved_sha1})
+      EXPECT_NE(text.find(field), std::string::npos);
+    for (const auto& target : item.targets)
+      EXPECT_TRUE(item.Matches(target));
+  }
 }
 
 class PopoutTestContent final : public WindowContent {

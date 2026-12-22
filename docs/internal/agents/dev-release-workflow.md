@@ -60,17 +60,16 @@ Key defaults:
 Use the build-only entrypoint for local agent iteration:
 
 ```bash
-scripts/agent_build.sh yaze
+scripts/agent_build.sh --preflight yaze z3ed
 scripts/agent_build.sh yaze z3ed --jobs 4
 scripts/agent_build.sh yaze_test_unit --dry-run
 ```
 
-Its worker count follows the host build mode in `~/.config/oos/build_mode`
-(`OOS_BUILD_MODE_FILE` overrides), matching `quiet-build`: desk mode defaults to
-and allows all host cores; laptop mode, a missing file or any other value
-defaults to two and allows up to four. `--jobs` overrides the task-specific
-`YAZE_BUILD_JOBS`, which overrides the mode default. It intentionally ignores an
-inherited `CMAKE_BUILD_PARALLEL_LEVEL` and sets the selected count for its children.
+Desk is the default, including when the mode file is missing or unrecognized.
+It allows all host cores, following `quiet-build`. The optional host override
+is read from `~/.config/oos/build_mode` or `OOS_BUILD_MODE_FILE`.
+`--jobs` overrides `YAZE_BUILD_JOBS`, which overrides the mode default.
+The helper sets `CMAKE_BUILD_PARALLEL_LEVEL` for its children.
 It resolves the preset's
 build directory, checks an existing cache's source/configuration, and configures
 only when the cache is absent and `--allow-new-build` was explicitly chosen.
@@ -79,10 +78,10 @@ without configuring or building. `YAZE_BUILD_DIR` overrides both configure and b
 paths. `--fresh` explicitly requests a fresh configure after the same identity
 checks. No test execution, installation or runtime sync is included.
 
-On macOS desk mode uses normal inherited priority and all host cores. Laptop
-mode uses `nice -n 10` and `taskpolicy -b` (background, E-cores only).
-Builds never take the native heavy lock `/tmp/oos-heavy.lock`;
-that lane is reserved for emulator and native GUI work. SIGINT/SIGTERM cancel
+On macOS the helper validates real requests before joining the installed
+Yaze build lane. It checks the cache, dependencies and pressure again after
+waiting. Dry runs and preflight skip that queue. The separate native heavy
+lock `/tmp/oos-heavy.lock` is reserved for emulator and native GUI work. SIGINT/SIGTERM cancel
 only its child process group, and it waits for that group to exit before
 returning. `--dry-run` prints the commands without configuring or building.
 

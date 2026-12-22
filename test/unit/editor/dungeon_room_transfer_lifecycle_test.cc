@@ -27,6 +27,7 @@
 #include "unit/editor/room_matrix_content_test_peer.h"
 #include "zelda3/dungeon/dungeon_block_codec.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/object_dimensions.h"
 #include "zelda3/dungeon/pit_damage_table.h"
 #include "zelda3/dungeon/water_fill_zone.h"
@@ -1206,6 +1207,153 @@ TEST_P(DungeonRoomTransferLifecycleTest,
   ASSERT_NO_FATAL_FAILURE(persist({1, 2, 0}, 1));
 }
 
+// Pack the first rooms' object streams end to end, so no room has spare space
+// behind it, and grow room 0 well past any other slot. Mirrors a full ROM.
+class DungeonRoomTightSwapTest : public DungeonRoomTransferLifecycleTest {
+ protected:
+  void SetUp() override {
+    DungeonRoomTransferLifecycleTest::SetUp();
+    auto& big = Source();
+    for (int i = 0; i < 24; ++i)
+      big.AddTileObject(zelda3::RoomObject(0x10, 4 + i, 40, 1, 0));
+    big.MarkObjectStreamDirty();
+    ASSERT_TRUE(editor_->SaveRoom(0).ok());
+    std::vector<std::vector<uint8_t>> streams;
+    for (int id = 0; id < 4; ++id) {
+      const auto stream = zelda3::ReadDungeonObjectStream(rom_, id);
+      ASSERT_TRUE(stream.ok()) << stream.status();
+      streams.push_back(stream->encoded_stream);
+    }
+    int pc = kObjectPc;
+    for (int id = 0; id < 4; ++id) {
+      ASSERT_TRUE(rom_.WriteVector(pc, streams[id]).ok());
+      const auto doors = zelda3::DungeonObjectDoorListOffset(streams[id]);
+      ASSERT_TRUE(doors.ok());
+      for (int room = id; room < (id == 3 ? zelda3::kNumberOfRooms : id + 1);
+           ++room) {
+        WritePointer(rom_, kObjectTablePc + room * 3, pc);
+        WritePointer(rom_, zelda3::kDoorPointers + room * 3, pc + *doors);
+      }
+      pc += static_cast<int>(streams[id].size());
+    }
+    // Distinct floors prove that each stream header stays with its room.
+    for (int id = 0; id < 3; ++id) {
+      auto& room = editor_->rooms()[id];
+      room = zelda3::LoadRoomFromRom(&rom_, id);
+      room.LoadSprites();
+      room.ClearSaveDirtyState();
+    }
+  }
+  uint32_t Slot(int id) const {
+    return SnesToPc(*rom_.ReadLong(kObjectTablePc + id * 3));
+  }
+  void SaveAndCheck(const std::vector<DungeonRoomDocument>& expected) {
+    const auto status = editor_->Save();
+    ASSERT_TRUE(status.ok()) << status;
+    for (int id = 0; id < static_cast<int>(expected.size()); ++id) {
+      SCOPED_TRACE(id);
+      auto fresh = zelda3::LoadRoomFromRom(&rom_, id);
+      fresh.LoadSprites();
+      ExpectDocument(fresh, expected[id], true);
+      const auto stream = zelda3::ReadDungeonObjectStream(rom_, id);
+      ASSERT_TRUE(stream.ok()) << stream.status();
+      const auto doors =
+          zelda3::DungeonObjectDoorListOffset(stream->encoded_stream);
+      ASSERT_TRUE(doors.ok());
+      EXPECT_EQ(SnesToPc(*rom_.ReadLong(zelda3::kDoorPointers + id * 3)),
+                stream->data_pc + *doors);
+    }
+  }
+};
+
+TEST_P(DungeonRoomTightSwapTest, DifferentSizesTradeSlotsAndUndo) {
+  const auto a = CaptureDungeonRoomDocument(Source());
+  const auto b = CaptureDungeonRoomDocument(Target());
+  const auto c = CaptureDungeonRoomDocument(editor_->rooms()[2]);
+  const auto slot_a = Slot(0), slot_b = Slot(1), slot_c = Slot(2);
+  const auto bytes = rom_.vector();
+  std::string review;
+  auto command = editor_->PrepareRoomExchange(0, 1, &review);
+  ASSERT_TRUE(command.ok()) << command.status();
+  EXPECT_EQ(rom_.vector(), bytes);
+  ASSERT_TRUE((*command)().ok());
+  // Every byte Save changes in the object data must have been announced.
+  const auto ranges = editor_->CollectWriteRanges();
+  SaveAndCheck({b, a, c});
+  EXPECT_EQ(Slot(0), slot_b);
+  EXPECT_EQ(Slot(1), slot_a);
+  EXPECT_EQ(Slot(2), slot_c);
+  for (uint32_t pc = kObjectPc; pc < slot_c + 0x100u; ++pc) {
+    if (rom_.vector()[pc] == bytes[pc])
+      continue;
+    EXPECT_TRUE(std::any_of(ranges.begin(), ranges.end(), [&](const auto& r) {
+      return pc >= r.first && pc < r.second;
+    })) << pc;
+  }
+  ASSERT_TRUE(editor_->Undo().ok());
+  SaveAndCheck({a, b, c});
+  EXPECT_EQ(Slot(0), slot_a);
+  EXPECT_EQ(Slot(1), slot_b);
+  ASSERT_TRUE(editor_->Redo().ok());
+  SaveAndCheck({b, a, c});
+}
+
+TEST_P(DungeonRoomTightSwapTest, OverlappingSwapsSaveTogether) {
+  // The fixture lists room 2 for pit damage, which needs loaded game data.
+  ASSERT_TRUE(rom_.WriteWord(kPitPc, 9).ok());
+  const auto a = CaptureDungeonRoomDocument(Source());
+  const auto b = CaptureDungeonRoomDocument(Target());
+  const auto c = CaptureDungeonRoomDocument(editor_->rooms()[2]);
+  for (const auto& [left, right] : {std::pair{0, 1}, std::pair{1, 2}}) {
+    std::string review;
+    auto command = editor_->PrepareRoomExchange(left, right, &review);
+    ASSERT_TRUE(command.ok()) << command.status();
+    ASSERT_TRUE((*command)().ok());
+  }
+  SaveAndCheck({b, c, a});
+}
+
+TEST_P(DungeonRoomTightSwapTest, SharedSlotIsNeverTraded) {
+  // Room 3's stream is shared by every later room.
+  auto& shared = editor_->rooms()[3];
+  shared = zelda3::LoadRoomFromRom(&rom_, 3);
+  const auto bytes = rom_.vector();
+  const size_t big = Source().EncodeObjects().size() + 2;
+  const auto ranges = zelda3::ExchangeRoomObjectSlots(
+      &rom_, {{0, shared.EncodeObjects().size() + 2}, {3, big}});
+  ASSERT_TRUE(ranges.ok()) << ranges.status();
+  EXPECT_TRUE(ranges->empty());
+  EXPECT_EQ(rom_.vector(), bytes);
+}
+
+TEST_P(DungeonRoomTightSwapTest, RoomsThatAlreadyFitStayInPlace) {
+  const auto bytes = rom_.vector();
+  const auto ranges = zelda3::ExchangeRoomObjectSlots(
+      &rom_, {{0, Source().EncodeObjects().size() + 2},
+              {1, Target().EncodeObjects().size() + 2}});
+  ASSERT_TRUE(ranges.ok()) << ranges.status();
+  EXPECT_TRUE(ranges->empty());
+  EXPECT_EQ(rom_.vector(), bytes);
+}
+
+TEST_P(DungeonRoomTightSwapTest, FailedSaveRestoresTradedSlots) {
+  std::string review;
+  auto command = editor_->PrepareRoomExchange(0, 1, &review);
+  ASSERT_TRUE(command.ok()) << command.status();
+  ASSERT_TRUE((*command)().ok());
+  // Room 2 outgrows its packed slot and has nowhere to move.
+  auto& third = editor_->rooms()[2];
+  for (int i = 0; i < 40; ++i)
+    third.AddTileObject(zelda3::RoomObject(0x10, 4 + i, 44, 1, 0));
+  third.MarkObjectStreamDirty();
+  const auto bytes = rom_.vector();
+  EXPECT_FALSE(editor_->Save().ok());
+  EXPECT_EQ(rom_.vector(), bytes);
+}
+
+INSTANTIATE_TEST_SUITE_P(ViewerModes, DungeonRoomTightSwapTest,
+                         ::testing::Bool());
+
 TEST_P(DungeonRoomTransferLifecycleTest, MatrixExchangeRoundTripAndOneUndo) {
   const auto a = CaptureDungeonRoomDocument(Source());
   const auto b = CaptureDungeonRoomDocument(Target());
@@ -1305,6 +1453,23 @@ TEST_P(DungeonRoomTransferLifecycleTest,
   core::FeatureFlags::get().dungeon.kSaveSprites = false;
   ExpectRejectedWithoutChanges(
       [&] { return editor_->PrepareRoomExchange(0, 1, &summary).status(); });
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       MatrixExchangeNamesRoomsThatCannotSwap) {
+  EXPECT_TRUE(exchange_routes::CheckRoom(rom_, 0).ok());
+  EXPECT_NE(std::string(
+                exchange_routes::CheckRoom(rom_, zelda3::kMaxOosrV1DungeonRooms)
+                    .message())
+                .find("can't be swapped yet"),
+            std::string::npos);
+  rom_.mutable_data()[kHeaderTablePc + 2] = 0;
+  rom_.mutable_data()[kHeaderTablePc + 3] = 0;
+  std::string summary;
+  const auto refused = editor_->PrepareRoomExchange(0, 1, &summary).status();
+  EXPECT_NE(std::string(refused.message()).find("$001 has no header yet"),
+            std::string::npos)
+      << refused;
 }
 
 TEST_P(DungeonRoomTransferLifecycleTest,

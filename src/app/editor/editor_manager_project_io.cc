@@ -79,6 +79,7 @@
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_version_helper.h"
 #include "zelda3/screen/dungeon_map.h"
+#include "zelda3/sprite/sprite_requirements.h"
 
 #ifdef YAZE_ENABLE_TESTING
 #include "app/testing/test_manager.h"
@@ -871,6 +872,8 @@ struct EditorManager::PreparedRomSave::Transactions {
   ProjectContext context;
   ScopedRomTransaction rom;
   ScopedEditorSaveTransactions editors;
+  zelda3::GameData* sprite_data = nullptr;
+  decltype(zelda3::GameData::spriteset_ids) prepared_spritesets{};
 };
 
 EditorManager::PreparedRomSave::PreparedRomSave(
@@ -888,6 +891,9 @@ EditorManager::PreparedRomSave::~PreparedRomSave() = default;
 void EditorManager::PreparedRomSave::Commit() {
   transactions->editors.Commit();
   transactions->rom.Commit();
+  if (transactions->sprite_data)
+    transactions->sprite_data->saved_spriteset_ids =
+        transactions->prepared_spritesets;
 }
 
 absl::StatusOr<std::unique_ptr<EditorManager::PreparedRomSave>>
@@ -1221,6 +1227,21 @@ EditorManager::PrepareRomSave(
   // Gfx group tables are written byte-for-byte where they differ, then read
   // back. The ROM transaction restores them if a later step fails.
   if (pending_gfx_groups && core::FeatureFlags::get().kSaveGfxGroups) {
+    if (native_terrain_save) {
+      auto& data = save_session->game_data;
+      ASSIGN_OR_RETURN(const auto diff,
+                       zelda3::DiffGfxGroups(*current_rom, data));
+      if (diff.spritesets) {
+        const auto root =
+            save_project->code_folder.empty()
+                ? std::string()
+                : save_project->GetAbsolutePath(save_project->code_folder);
+        RETURN_IF_ERROR(zelda3::WriteNativeSpritesetChanges(
+            *current_rom, data, zelda3::ReadSpriteBuildAssignments(root)));
+        prepared->transactions->sprite_data = &data;
+        prepared->transactions->prepared_spritesets = data.spriteset_ids;
+      }
+    }
     RETURN_IF_ERROR(
         zelda3::SaveGfxGroups(*current_rom, save_session->game_data));
   }
@@ -1533,6 +1554,7 @@ absl::Status EditorManager::SaveRomInternal(
         prepared->project.rom_metadata.expected_hash =
             current_project_.rom_metadata.expected_hash;
       }
+      PublishSavedRoomSwaps(*current_rom);
       project_asset_watcher_.RefreshBaseline();
     }
     return RecordCompletedNativeSave(
@@ -1540,6 +1562,35 @@ absl::Status EditorManager::SaveRomInternal(
         save_as_filename.has_value());
   }
   return save_status;
+}
+
+void EditorManager::PublishSavedRoomSwaps(const Rom& rom) {
+  auto* editor_set = GetCurrentEditorSet();
+  auto* dungeon = editor_set
+                      ? static_cast<DungeonEditorV2*>(
+                            editor_set->GetExistingEditor(EditorType::kDungeon))
+                      : nullptr;
+  if (!dungeon)
+    return;
+  // Practice copies opened under the project leave its dungeon list alone.
+  std::error_code error;
+  const bool project_rom =
+      !current_project_.rom_filename.empty() &&
+      std::filesystem::equivalent(
+          current_project_.GetAbsolutePath(current_project_.rom_filename),
+          rom.filename(), error);
+  if (!project_rom) {
+    dungeon->DropRoomSwapOwnership();
+    return;
+  }
+  // The ROM is already on disk, so this can't fail the save. The swaps stay
+  // queued and the next save tries again.
+  if (const auto status = dungeon->PublishRoomSwapOwnership(); !status.ok())
+    toast_manager_.Show(
+        absl::StrFormat("Rooms saved, but their names and dungeons didn't "
+                        "move: %s",
+                        status.message()),
+        ToastType::kWarning, 8.0f);
 }
 
 absl::Status EditorManager::RecordCompletedNativeSave(

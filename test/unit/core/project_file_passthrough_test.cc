@@ -110,7 +110,7 @@ bool IsTimestampLine(const std::string& line) {
          line == "# End of YAZE Project File";
 }
 
-// Loads `original` as <dir>/<name>, saves it to a second file and checks the
+// Loads `original` in a private directory, saves it twice and checks the
 // diff: nothing removed except the save timestamp, and nothing added except
 // the timestamp, keys the file did not have (serializer defaults) and
 // sections the serializer always writes. Then a second load + save must not
@@ -119,12 +119,28 @@ void ExpectOnlyIntendedChanges(const std::string& original,
                                const std::string& name) {
   ScopedDir dir(yaze::test::UniqueTempPath("project_passthrough"));
   const fs::path source = dir.path() / name;
-  const fs::path saved_path = dir.path() / ("saved_" + name);
+  const fs::path other_path = dir.path() / ("saved_" + name);
   WriteFile(source, original);
 
   YazeProject project;
   ASSERT_TRUE(project.Open(source.string()).ok());
-  ASSERT_TRUE(project.SaveAs(saved_path.string()).ok());
+  // A descriptor that owns a graphics source cannot share it through Save As.
+  // Verify that protection and exercise the editor's normal Save on our copy.
+  const bool owns_graphics = !project.graphics_sheets.source_spec.empty() ||
+                             !project.graphics_sheets.source_spec_sha1.empty();
+  const fs::path saved_path = owns_graphics ? source : other_path;
+  if (owns_graphics) {
+    const auto rejected = project.SaveAs(other_path.string());
+    ASSERT_EQ(rejected.code(), absl::StatusCode::kFailedPrecondition)
+        << rejected;
+    EXPECT_THAT(std::string(rejected.message()),
+                HasSubstr("independent source owner"));
+    ASSERT_FALSE(fs::exists(other_path));
+    ASSERT_EQ(ReadFile(source), original);
+  }
+  const auto status =
+      owns_graphics ? project.Save() : project.SaveAs(saved_path.string());
+  ASSERT_TRUE(status.ok()) << status;
   const std::string saved = ReadFile(saved_path);
 
   const auto before = BySection(original);
@@ -168,8 +184,11 @@ void ExpectOnlyIntendedChanges(const std::string& original,
   // Idempotent: a second round trip changes nothing but the timestamp.
   YazeProject reopened;
   ASSERT_TRUE(reopened.Open(saved_path.string()).ok());
-  const fs::path resaved_path = dir.path() / ("resaved_" + name);
-  ASSERT_TRUE(reopened.SaveAs(resaved_path.string()).ok());
+  const fs::path resaved_path =
+      owns_graphics ? saved_path : dir.path() / ("resaved_" + name);
+  const auto second_save =
+      owns_graphics ? reopened.Save() : reopened.SaveAs(resaved_path.string());
+  ASSERT_TRUE(second_save.ok()) << second_save;
   std::vector<std::string> first;
   std::vector<std::string> second;
   for (const auto& line : Lines(saved)) {
@@ -182,7 +201,21 @@ void ExpectOnlyIntendedChanges(const std::string& original,
       second.push_back(line);
     }
   }
-  EXPECT_EQ(first, second);
+  ASSERT_EQ(first.size(), second.size());
+  for (size_t i = 0; i < first.size(); ++i) {
+    ASSERT_EQ(first[i], second[i])
+        << "First change after reopening, line " << i + 1;
+  }
+}
+
+TEST(ProjectFilePassthroughTest, StableLabelsAndAddressesWithGraphicsOwner) {
+  ExpectOnlyIntendedChanges(
+      "[project]\nname=Stable\nversion=1\n"
+      "[graphics_sheets]\nsource_spec=Data/graphics/source_sprite_sheets.json\n"
+      "[rom_addresses]\nwater_pc=0x000030\nland_pc=0x000010\nsky_pc=0x000020\n"
+      "[labels_item_receipt]\n80=Switch Hook\n77=Gust Jar\n"
+      "[labels_room]\n5=Entry\n2=Garden\n",
+      "bound.yaze");
 }
 
 TEST(ProjectFilePassthroughTest, OracleProjectFileKeepsEverythingOnSave) {

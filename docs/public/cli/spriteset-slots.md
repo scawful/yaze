@@ -1,0 +1,33 @@
+# Inspect and stage sprite graphics rows
+
+Use `gfx-spriteset-slot` to see which rooms and overworld phases share a row. A check without `--write` uses a detached image in memory. A write creates a new file under the system temporary directory. The command leaves the project, room headers and map selectors unchanged.
+
+```sh
+z3ed gfx-spriteset-slot --rom="$bundle/rom" --project-context="$bundle/project.yaze" \
+  --row=0x78 --slot=0 --expect-raw=0x0E --sheet=0xB0 --format=json
+```
+
+Use the effective table index and a slot from 0 through 3. A raw byte of zero is empty. Other bytes encode the global sheet ID minus `0x73`. Supply `--world` only for unused rows. World 0 is Light, 1 Dark, 2 Special, 3 Dungeon and 4 Minish. Change compiler-owned rows at their source.
+
+## Stage multiple rows together
+
+For a shared row where several slots must change together, supply four global sheet IDs in slot order. For example, `{"row":"78","before":"0E0F1850","sheets":["B0","82","95","C3"],"users":["room:123"]}` changes slots 0 and 2. The tool checks the full old row, every consumer and all four sheets in each affected world. A compiler assignment in any slot blocks a full row change. Use the single slot form to preserve empty slots.
+
+For a native layout, pass `--plan edits.json` in place of the single row flags. Check the current values before using this example.
+
+```json
+[
+  {"row":"37","before":"00000000","slot":0,"sheet":"FD","world":0,
+   "clone_from":"0F","source_before":"33494E3B"},
+  {"row":"78","before":"0E0F1850","slot":0,"sheet":"F9","users":["room:123"]}
+]
+```
+
+An unused destination takes all four bytes from the donor, then replaces the indicated slot. The donor must have a consumer in that world. For an existing row, list all current consumers as `room:123` or `map:22:1`, using uppercase hex and a decimal phase. Each row may appear once as a destination. A destination cannot be a donor.
+
+```sh
+z3ed gfx-spriteset-slot --rom="$bundle/rom" --project-context="$bundle/project.yaze" \
+  --plan=edits.json --format=json
+```
+
+Review each `before`, `after` and `shared_users` result. To create a temporary copy, repeat with `--write --out="$TMPDIR/slot-review.sfc"`. A changed byte, changed consumer list, invalid sheet, existing output or failed readback stops publication. Cloned rows remain unused until assigned separately.

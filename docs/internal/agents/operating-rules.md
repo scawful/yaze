@@ -30,10 +30,9 @@ disagrees, this page wins; fix the older page or link here.
    checkouts can use `--reuse-from`; cold builds require `--allow-new-build`
    and a recorded reason. Keep one writer per source/cache. Never repoint a
    cache to a different source directory or alter an active/frozen build.
-7. The persistent worktree `~/src/hobby/yaze-worktrees/ui-dev` (branch `ui-dev`,
-   preset `mac-ai`) is reserved for rapid local UI iteration. Its build tree
-   and ccache state are protected from automated cleanup to keep incremental UI
-   rebuilds (~7s) warm.
+7. Keep the current paired editor cache and any active UI checkout warm.
+   Check the registered worktrees and their CMake source paths before reuse.
+   A historical checkout name cannot establish ownership or availability.
 
 ## 2. Agent coordination
 
@@ -146,12 +145,18 @@ the generic core names.
 
 ## 8. Shared build hygiene
 
-1. Warm builds use two shared slots, not a new tree per task:
-   `YAZE_BUILD_DIR=~/src/hobby/yaze-builds/slot-1` or `slot-2`.
-   Pass that variable to `scripts/agent_build.sh`. One writer per slot.
-2. The shared compiler cache budget is ccache at 30 GiB. Do not point a slot
-   at another checkout's CMake cache, and do not shrink or retarget ccache
-   as part of a task.
+1. Run `scripts/agent_build.sh --preflight yaze z3ed` in the selected checkout.
+   Look for `Cache: REUSE` and check the resolved source and preset. If a
+   matching clean checkout at this commit has a warm build, repeat with
+   `--reuse-from /path/to/checkout`. Use `YAZE_BUILD_DIR` only for its own
+   matching source. A directory called slot-1 or slot-2 can still point at a
+   retired checkout. A cold plan needs an explicit choice under section 1.
+2. Keep the shared ccache budget at 30 GiB. After integration, retain the
+   paired cache. For a closed, merged build with no callers, preview
+   `~/src/scripts/agent-storage-reaper retire-build --reason "merged in <sha>" /path/to/build`
+   where the host provides it. Check the listed generated files, run the
+   same command with `--apply`, and record free space before and after.
+   Preserve recovery files, active builds, unique work and test evidence.
 3. Heavy builds and Windows test runs go to the build box:
    `scripts/remote/mm-test.sh <branch>` (SSH alias `mm`). Exit codes: 0 pass,
    1 tests, 2 build, 3 setup. Run it in the background. Local macOS builds

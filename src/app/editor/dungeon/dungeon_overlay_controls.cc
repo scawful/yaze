@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "app/editor/dungeon/d4_water_overlay.h"
+#include "app/editor/dungeon/oracle_mechanic_previews.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
@@ -139,6 +140,35 @@ void DrawDungeonOverlayControls(DungeonCanvasViewer& viewer) {
   if (ImGui::Checkbox(tr("Water classes"), &water_classes))
     viewer.set_show_water_class_overlay(water_classes);
   DrawWaterPreviewControls(viewer);
+  if (viewer.project() && viewer.project()->IsOracleCompatible()) {
+    const int room_id = viewer.current_room_id();
+    auto& mech = oracle_mechanics::GetSharedOverlayState();
+    ImGui::SeparatorText(tr("Oracle mechanic guides"));
+    if (oracle_mechanics::SupportsRoomOverlay(room_id)) {
+      ImGui::Checkbox(tr("Show room gates / plates"),
+                      &mech.show_room_mechanics);
+      ImGui::SetItemTooltip(
+          "%s", tr("Preview hard-coded D5 Glacia gates ($BB/$CC/$DC/$12F) or "
+                   "D7 Ship Somaria plate ($C3). Preview only."));
+    }
+    ImGui::Checkbox(tr("Gust Jar reach guide"), &mech.show_gust_guide);
+    if (mech.show_gust_guide) {
+      int tier_idx = std::clamp(mech.gust_tier - 1, 0, 2);
+      const char* tiers[] = {"Tier 1 (40 px)", "Tier 2 (60 px)",
+                             "Tier 3 (80 px)"};
+      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.5f);
+      if (ImGui::Combo(tr("Tier##GustGuide"), &tier_idx, tiers, 3)) {
+        mech.gust_tier = tier_idx + 1;
+      }
+      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.5f);
+      const char* dirs[] = {"North", "South", "West", "East"};
+      ImGui::Combo(tr("Facing##GustGuide"), &mech.gust_dir, dirs, 4);
+      ImGui::TextDisabled(tr("Roc's Cape: %df flip · %df glide · %df boost"),
+                          oracle_mechanics::kRocsCapeFlipFrames,
+                          oracle_mechanics::kRocsCapeBaseFrames,
+                          oracle_mechanics::kRocsCapeBoostFrames);
+    }
+  }
   ImGui::SeparatorText(tr("Animated Tiles"));
   DrawDungeonAnimationControls(viewer);
 }

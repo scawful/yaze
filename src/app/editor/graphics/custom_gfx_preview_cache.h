@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -57,6 +58,12 @@ class CustomGfxPreviewCache {
   const CustomGfxPagePreview* Find(const std::string& asset_id,
                                    size_t page_index) const;
 
+  // Colors for "primary" or a companion_pals key. Returns nullptr when the
+  // palette file cannot be read. Kept until the asset or a page is invalidated.
+  const std::array<uint16_t, 16>* GetOrLoadPalette(
+      const core::CustomGfxManifest& manifest,
+      const core::CustomGfxAsset& asset, const std::string& palette_key);
+
   void InvalidateAsset(const std::string& asset_id);
   void InvalidatePage(const std::string& asset_id, size_t page_index);
   void Clear();
@@ -74,6 +81,9 @@ class CustomGfxPreviewCache {
   // std::map guarantees reference/address stability for gfx::Bitmap entries
   // queued with gfx::Arena::QueueTextureCommand.
   std::map<CacheKey, CustomGfxPagePreview> entries_;
+  std::map<std::pair<std::string, std::string>,
+           std::optional<std::array<uint16_t, 16>>>
+      palettes_;
   int decodes_remaining_ = 8;
   bool deferred_loads_ = false;
 };

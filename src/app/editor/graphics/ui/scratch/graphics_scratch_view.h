@@ -227,6 +227,19 @@ class GraphicsScratchView : public WindowContent {
   const std::string& last_error() const { return error_; }
   void CancelSync() { sync_task_.Cancel(); }
   absl::Status WaitForSync();
+  // The open document for a custom manifest page, or null when that page has
+  // not been opened in this session.
+  const GraphicsScratchAsset* FindCustomSheetPage(const std::string& asset_id,
+                                                  size_t page_index) const {
+    for (auto it = library_.assets.rbegin(); it != library_.assets.rend();
+         ++it) {
+      const auto* binding = BindingFor(it->id);
+      if (binding && binding->asset_id == asset_id &&
+          binding->page_index == page_index)
+        return &*it;
+    }
+    return nullptr;
+  }
   const CustomSheetBinding* SelectedBinding() const {
     const auto* asset = Selected();
     return asset ? BindingFor(asset->id) : nullptr;
@@ -288,6 +301,8 @@ class GraphicsScratchView : public WindowContent {
       return false;
     const uint64_t canceled_id = stroke_asset_id_;
     const bool was_dirty = stroke_had_dirty_asset_;
+    const auto extra_assets = std::move(stroke_extra_assets_);
+    stroke_extra_assets_.clear();
     library_ = std::move(*stroke_);
     stroke_.reset();
     stroke_asset_id_ = 0;
@@ -296,9 +311,17 @@ class GraphicsScratchView : public WindowContent {
     if (canceled_id != 0 && !was_dirty) {
       dirty_asset_ids_.erase(canceled_id);
     }
+    for (const auto& [id, extra_was_dirty] : extra_assets) {
+      if (!extra_was_dirty)
+        dirty_asset_ids_.erase(id);
+    }
     ++revision_;
     if (canceled_id != 0 && on_asset_mutated_) {
       on_asset_mutated_(canceled_id);
+    }
+    for (const auto& [id, extra_was_dirty] : extra_assets) {
+      if (on_asset_mutated_)
+        on_asset_mutated_(id);
     }
     viewer_status_ = "Stroke canceled; pixels restored.";
     viewer_status_is_error_ = false;
@@ -319,6 +342,11 @@ class GraphicsScratchView : public WindowContent {
   // scratch and custom manifest assets (single undo step per gesture).
   absl::Status BeginExternalStroke(uint64_t asset_id);
   void NotifyAssetPixelsMutated(uint64_t asset_id);
+  // Writes one pixel inside the open external stroke, with the same editable
+  // tile and allowed-index checks as sheet painting. The asset may be another
+  // page than the one the stroke began on; the whole stroke stays one Undo.
+  absl::Status WriteExternalStrokePixel(uint64_t asset_id, int x, int y,
+                                        int color_index);
   void EndExternalStroke();
   absl::Status ApplyToSheet();
   absl::Status ApplyAssetToSheet(uint64_t asset_id);
@@ -386,7 +414,8 @@ class GraphicsScratchView : public WindowContent {
   class LibraryEdit;
   void Load();
   absl::Status Record(GraphicsScratchLibrary before,
-                      uint64_t modified_asset_id = 0);
+                      uint64_t modified_asset_id = 0,
+                      std::vector<uint64_t> also_modified = {});
   absl::Status PrepareCommand();
   void RefreshPublishedBaselines();
   bool HasUnsyncedCustomChanges(uint64_t asset_id) const;
@@ -451,6 +480,8 @@ class GraphicsScratchView : public WindowContent {
   uint64_t stroke_asset_id_ = 0;
   bool external_stroke_active_ = false;
   bool stroke_had_dirty_asset_ = false;
+  // Other pages written by the same external stroke -> dirty before it.
+  std::map<uint64_t, bool> stroke_extra_assets_;
   bool suppress_paint_until_release_ = false;
   uint64_t selected_id_ = 0;
   uint64_t rename_asset_id_ = 0;

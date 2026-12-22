@@ -704,14 +704,10 @@ class DungeonCanvasWheelRoutingTest : public ::testing::Test {
     EXPECT_GE(frame.bitmap.Min.y, frame.viewport.Min.y - 1);
     EXPECT_LE(frame.bitmap.Max.x, frame.viewport.Max.x + 1);
     EXPECT_LE(frame.bitmap.Max.y, frame.viewport.Max.y + 1);
-    const auto scale = ImGui::GetIO().DisplayFramebufferScale;
-    const float backing = std::max(1.f, std::min(scale.x, scale.y));
     const float span = std::min(frame.canvas_bounds.GetWidth(),
                                 frame.canvas_bounds.GetHeight());
-    const float step = 512.f / backing;
-    const float expected = span < step ? span : std::floor(span / step) * step;
-    EXPECT_NEAR(frame.bitmap.GetWidth(), expected, 1);
-    EXPECT_NEAR(frame.bitmap.GetHeight(), expected, 1);
+    EXPECT_NEAR(frame.bitmap.GetWidth(), span, 1);
+    EXPECT_NEAR(frame.bitmap.GetHeight(), span, 1);
   }
 
   void ExpectAttached(const Snapshot& frame) {
@@ -997,7 +993,7 @@ TEST_F(DungeonCanvasWheelRoutingTest, ShortProductCompareUsesVisibleViewport) {
   }
 }
 
-TEST_F(DungeonCanvasWheelRoutingTest, RoomFitAndStepsUseDevicePixels) {
+TEST_F(DungeonCanvasWheelRoutingTest, RoomFitFillsViewportAndStepsSmoothly) {
   auto& io = ImGui::GetIO();
   auto& style = ImGui::GetStyle();
   const auto old_backing = io.DisplayFramebufferScale;
@@ -1009,18 +1005,23 @@ TEST_F(DungeonCanvasWheelRoutingTest, RoomFitAndStepsUseDevicePixels) {
     DungeonCanvasViewerTestPeer::MeasureRoom(viewer, ImVec2(930, height));
     return viewer.canvas().global_scale();
   };
-  EXPECT_FLOAT_EQ(fit(767), 1.0f);
+  EXPECT_FLOAT_EQ(fit(510), 510.0f / 512.0f);
+  EXPECT_FLOAT_EQ(fit(767), 767.0f / 512.0f);
   EXPECT_FLOAT_EQ(fit(768), 1.5f);
-  EXPECT_FLOAT_EQ(fit(886), 1.5f);
-  EXPECT_FLOAT_EQ(viewer.canvas().scrolling().x, 81.0f);
-  EXPECT_FLOAT_EQ(viewer.canvas().scrolling().y, 59.0f);
+  EXPECT_FLOAT_EQ(fit(886), 886.0f / 512.0f);
+  EXPECT_FLOAT_EQ(viewer.canvas().scrolling().x, 22.0f);
+  EXPECT_FLOAT_EQ(viewer.canvas().scrolling().y, 0.0f);
+  viewer.ZoomInRoom();
+  EXPECT_FLOAT_EQ(fit(886), 1.8f);
   viewer.ZoomInRoom();
   EXPECT_FLOAT_EQ(fit(886), 2.0f);
   viewer.ZoomInRoom();
-  EXPECT_FLOAT_EQ(fit(886), 2.5f);
+  EXPECT_FLOAT_EQ(fit(886), 2.25f);
+  viewer.ZoomOutRoom();
+  EXPECT_FLOAT_EQ(fit(886), 2.0f);
   io.DisplayFramebufferScale = ImVec2(1, 1);
   DungeonCanvasViewerTestPeer::MeasureRoom(*compare_, ImVec2(930, 886));
-  EXPECT_FLOAT_EQ(compare_->canvas().global_scale(), 1.0f);
+  EXPECT_FLOAT_EQ(compare_->canvas().global_scale(), 886.0f / 512.0f);
   io.DisplayFramebufferScale = old_backing;
   style.FontScaleMain = old_font;
 }

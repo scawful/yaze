@@ -14,6 +14,7 @@
 
 #include "app/editor/dungeon/dungeon_room_composite.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
+#include "app/editor/dungeon/workspace/room_ownership_menu.h"
 #include "app/editor/editor.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
@@ -159,6 +160,10 @@ class DungeonRoomSelector {
     group_color_edit_callback_ = std::move(callback);
   }
 
+  void SetRoomAssignCallback(RoomOwnershipMenu::AssignCallback callback) {
+    ownership_menu_.SetCallback(std::move(callback));
+  }
+
   // Get dungeon name from blockset value (public utility)
   static const char* GetBlocksetGroupName(uint8_t blockset);
 
@@ -200,6 +205,7 @@ class DungeonRoomSelector {
   Rom* rom_ = nullptr;
   zelda3::GameData* game_data_ = nullptr;
   const project::YazeProject* project_ = nullptr;
+  RoomOwnershipMenu ownership_menu_;
   uint16_t current_room_id_ = 0;
   int pending_scroll_room_id_ = -1;
   int current_entrance_id_ = 0;

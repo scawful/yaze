@@ -2411,11 +2411,58 @@ absl::Status HackManifest::LoadProjectRegistry(const std::string& code_folder) {
     }
   }
 
+  // The same OOSI table produces the game's extended chest receipts. A
+  // generated label export can predate a reassignment. Validate the entire
+  // v1 range before replacing any labels. Never touch inventory item IDs.
+  const fs::path receipts_path =
+      base / "Data" / "items" / "extended_receipts.json";
+  if (std::ifstream receipts_file{receipts_path}; receipts_file) {
+    try {
+      const auto registry = Json::parse(receipts_file);
+      const auto& entries = registry.at("receipts");
+      const auto label_id = [&](const Json& entry) {
+        return normalize_label_id(entry.get<std::string>());
+      };
+      constexpr int kFirst = 0x4c, kLast = 0x7f;
+      bool valid = registry.at("schema_version") == 1 &&
+                   label_id(registry.at("base_id")) == std::to_string(kFirst) &&
+                   label_id(registry.at("max_id")) == std::to_string(kLast) &&
+                   entries.is_array() && !entries.empty() &&
+                   entries.size() <= kLast - kFirst + 1;
+      std::vector<std::string> names;
+      if (valid) {
+        for (const auto& entry : entries) {
+          const auto name = entry.at("name").get<std::string>();
+          if (label_id(entry.at("id")) !=
+                  std::to_string(kFirst + names.size()) ||
+              name.empty() || name.find_first_of("\r\n") != std::string::npos ||
+              name.find('\0') != std::string::npos) {
+            valid = false;
+            break;
+          }
+          names.push_back(name);
+        }
+      }
+      if (valid) {
+        auto& labels = project_registry_.all_resource_labels["item_receipt"];
+        for (size_t i = 0; i < names.size(); ++i)
+          labels[std::to_string(kFirst + i)] = names[i];
+      } else {
+        LOG_WARN("HackManifest", "Ignoring invalid extended receipt range");
+      }
+    } catch (const std::exception& exc) {
+      LOG_WARN("HackManifest", "Could not read extended receipts: %s",
+               exc.what());
+    }
+  }
+
   // `dungeons.json` is the canonical Oracle room/dungeon structure. Mirror its
   // room names into the generic resource-label registry so opening an Oracle
   // project can populate YazeProject::resource_labels and serialize those names
   // into the project file. This intentionally runs after oracle_*_labels.json
   // so stale generated label bundles cannot mask the current dungeon registry.
+  project_registry_.unlisted_room_labels =
+      project_registry_.all_resource_labels["room"];
   size_t dungeon_room_labels = 0;
   for (const auto& dungeon : project_registry_.dungeons) {
     for (const auto& room : dungeon.rooms) {

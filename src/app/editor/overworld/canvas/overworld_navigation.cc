@@ -19,6 +19,8 @@ namespace yaze::editor {
 // or a context menu.
 
 void OverworldEditor::ZoomIn() {
+  if (bg_active_)
+    return bg_navigation_.ZoomIn();
   if (MinishActive()) {
     minish_canvas_.ZoomIn();
     return;
@@ -32,6 +34,8 @@ void OverworldEditor::ZoomIn() {
 }
 
 void OverworldEditor::ZoomOut() {
+  if (bg_active_)
+    return bg_navigation_.ZoomOut();
   if (MinishActive()) {
     minish_canvas_.ZoomOut();
     return;
@@ -58,6 +62,8 @@ void OverworldEditor::ZoomToFit() {
 }
 
 void OverworldEditor::SetZoomScale(float scale) {
+  if (bg_active_)
+    return bg_navigation_.SetZoomScale(scale);
   if (MinishActive()) {
     minish_canvas_.SetGlobalScale(scale);
     return;
@@ -71,6 +77,8 @@ void OverworldEditor::SetZoomScale(float scale) {
 }
 
 void OverworldEditor::ResetOverworldView() {
+  if (bg_active_)
+    return bg_navigation_.ResetOverworldView();
   if (MinishActive()) {
     minish_canvas_.set_scrolling(ImVec2(0, 0));
     minish_canvas_.SetGlobalScale(1.f);

@@ -11,6 +11,8 @@ namespace yaze {
 namespace editor {
 
 // Game State Labels
+inline constexpr const char* kOracleSpritePhases[] = {"Early / peaceful", "Day",
+                                                      "Night"};
 inline constexpr const char* kGameStateNames[] = {"Rain & Rescue Zelda",
                                                   "Pendants", "Crystals"};
 

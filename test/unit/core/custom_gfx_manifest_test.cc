@@ -346,6 +346,65 @@ TEST_F(CustomGfxManifestTest,
           .ok());
 }
 
+TEST_F(CustomGfxManifestTest, ParsesPreviewPosePieces) {
+  const auto parse = [&](const std::string& frame) {
+    return CustomGfxManifest::Parse(
+        R"json({"schema_version": 2, "assets": [{
+          "id": "peddler", "bpp": 4,
+          "yaze_4bpp_bin": "Data/graphics/custom/peddler.bin",
+          "companion_pals": {"sp2": "Data/graphics/custom/sp2.pal"},
+          "preview_poses": [{"name": "Idle", "width_tiles": 4,
+                             "height_tiles": 6, "frames": [)json" +
+            frame + "]}]}]}",
+        root_ / "m.json", root_);
+  };
+  const auto parsed = parse(R"json({"frame_ms": 200, "pieces": [
+      {"tile": 2, "x": 8, "y": 9, "size": 16, "palette": "sp2"},
+      {"tile": 46, "x": 16, "y": 32, "size": 16, "h_flip": true,
+       "v_flip": true, "palette": "primary", "page": 0},
+      {"tile": 63, "x": 24, "y": 40, "size": 8}]})json");
+  ASSERT_TRUE(parsed.ok()) << parsed.status();
+  const auto& frame = parsed->assets[0].preview_poses[0].frames[0];
+  EXPECT_EQ(frame.frame_ms, 200);
+  EXPECT_TRUE(frame.tiles.empty());
+  ASSERT_EQ(frame.pieces.size(), 3u);
+  EXPECT_EQ(frame.pieces[0].tile, 2);
+  EXPECT_EQ(frame.pieces[0].x, 8);
+  EXPECT_EQ(frame.pieces[0].y, 9);
+  EXPECT_EQ(frame.pieces[0].size, 16);
+  EXPECT_FALSE(frame.pieces[0].h_flip);
+  EXPECT_EQ(frame.pieces[0].page, -1);
+  EXPECT_EQ(frame.pieces[0].palette, "sp2");
+  EXPECT_TRUE(frame.pieces[1].h_flip);
+  EXPECT_TRUE(frame.pieces[1].v_flip);
+  EXPECT_EQ(frame.pieces[1].page, 0);
+  EXPECT_EQ(frame.pieces[2].palette, "");
+
+  // `tiles` may stay beside `pieces` for builds that only know the grid.
+  const auto both = parse(
+      R"json({"tiles": [0, 1],
+              "pieces": [{"tile": 0, "x": 0, "y": 0, "size": 8}]})json");
+  ASSERT_TRUE(both.ok()) << both.status();
+  const auto& both_frame = both->assets[0].preview_poses[0].frames[0];
+  EXPECT_EQ(both_frame.tiles.size(), 24u);
+  EXPECT_EQ(both_frame.pieces.size(), 1u);
+
+  for (const std::string bad : {
+           R"({"pieces": []})",
+           R"({"pieces": [{"tile": 0, "x": 0, "y": 0}]})",
+           R"({"pieces": [{"tile": 0, "x": 0, "y": 0, "size": 24}]})",
+           R"({"pieces": [{"tile": -1, "x": 0, "y": 0, "size": 8}]})",
+           R"({"pieces": [{"tile": 15, "x": 0, "y": 0, "size": 16}]})",
+           R"({"pieces": [{"tile": 48, "x": 0, "y": 0, "size": 16}]})",
+           R"({"pieces": [{"tile": 0, "x": 17, "y": 0, "size": 16}]})",
+           R"({"pieces": [{"tile": 0, "x": 0, "y": -1, "size": 8}]})",
+           R"({"pieces": [{"tile": 0, "x": 0, "y": 0, "size": 8,
+                           "palette": "sp9"}]})",
+       }) {
+    EXPECT_FALSE(parse(bad).ok()) << bad;
+  }
+}
+
 TEST_F(CustomGfxManifestTest, ParsesOptionalAssociationsBlock) {
   WriteBytes(root_ / "Data/graphics/custom/linked_tiles.bin",
              std::string(2048, '\0'));

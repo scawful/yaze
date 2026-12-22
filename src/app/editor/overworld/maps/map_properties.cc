@@ -132,15 +132,19 @@ absl::Status CheckFieldSupported(const Rom* rom,
           "Edit native mosaic quadrants instead of the legacy mosaic flag");
     const int owner = EffectivePropertyMapId(
         const_cast<zelda3::Overworld*>(overworld), edit.map_id, edit.field);
-    if (owner < 128 && (edit.field == OverworldPropertyField::kSpriteGraphics ||
-                        edit.field == OverworldPropertyField::kSpritePalette))
+    const bool phased = layout.lyra_layout.revision == 5;
+    if (owner < 128 &&
+        (owner >= 64 || !phased ||
+         edit.field == OverworldPropertyField::kSpritePalette) &&
+        (edit.field == OverworldPropertyField::kSpriteGraphics ||
+         edit.field == OverworldPropertyField::kSpritePalette))
       return absl::FailedPreconditionError(
           "Native light/dark world sprite selector editing is not available");
     if (owner >= 64 && owner < 160 &&
         edit.field == OverworldPropertyField::kMusic && edit.index != 0)
       return absl::FailedPreconditionError(
           "This map shares one music setting; edit phase 0");
-    if (owner >= 128 && owner < 160 &&
+    if (!phased && owner >= 128 && owner < 160 &&
         (edit.field == OverworldPropertyField::kSpriteGraphics ||
          edit.field == OverworldPropertyField::kSpritePalette) &&
         edit.index != 0)
@@ -152,10 +156,10 @@ absl::Status CheckFieldSupported(const Rom* rom,
       for (int phase = 1; phase < phases; ++phase) {
         if ((edit.field == OverworldPropertyField::kMusic && owner >= 64 &&
              map->area_music(phase) != map->area_music(0)) ||
-            (edit.field == OverworldPropertyField::kSpriteGraphics &&
+            (edit.field == OverworldPropertyField::kSpriteGraphics && !phased &&
              owner >= 128 &&
              map->sprite_graphics(phase) != map->sprite_graphics(0)) ||
-            (edit.field == OverworldPropertyField::kSpritePalette &&
+            (edit.field == OverworldPropertyField::kSpritePalette && !phased &&
              owner >= 128 &&
              map->sprite_palette(phase) != map->sprite_palette(0)))
           return absl::FailedPreconditionError(
@@ -1258,14 +1262,16 @@ absl::Status MapPropertiesSystem::ApplyPropertyEditDirect(
       break;
     case OverworldPropertyField::kSpriteGraphics:
       map->set_sprite_graphics(game_state, static_cast<uint8_t>(edit.value));
-      if (native && map_id < 160)
+      if (native && map_id < 160 &&
+          overworld_->resolved_layout().lyra_layout.revision != 5)
         for (int phase = 0; phase < 3; ++phase)
           map->set_sprite_graphics(phase, static_cast<uint8_t>(edit.value));
       RETURN_IF_ERROR(RefreshPaletteOrGraphics(map_id, edit.field));
       break;
     case OverworldPropertyField::kSpritePalette:
       map->set_sprite_palette(game_state, static_cast<uint8_t>(edit.value));
-      if (native && map_id < 160)
+      if (native && map_id < 160 &&
+          overworld_->resolved_layout().lyra_layout.revision != 5)
         for (int phase = 0; phase < 3; ++phase)
           map->set_sprite_palette(phase, static_cast<uint8_t>(edit.value));
       RETURN_IF_ERROR(RefreshPaletteOrGraphics(map_id, edit.field));

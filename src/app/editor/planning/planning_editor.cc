@@ -913,6 +913,10 @@ void PlanningEditor::DrawOverview() {
                                            ? ImGuiTabItemFlags_SetSelected
                                            : ImGuiTabItemFlags_None;
   if (ImGui::BeginTabItem("Activity", nullptr, work_flags)) {
+    const auto target = work_list_.Draw(
+        plan_path_, project() ? project()->rom_metadata.expected_hash : "");
+    if (!target.empty())
+      OpenTarget(target);
     DrawPendingMapsAndRoomsHub();
     DrawAgentStatus();
     ImGui::EndTabItem();

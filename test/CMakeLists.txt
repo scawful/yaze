@@ -456,6 +456,7 @@ if(YAZE_BUILD_TESTS)
   # Keep the conditional Asar extension beside the quick registrations below;
   # stable owns its Asar sources through its existing conditional block.
   set(QUICK_UNIT_CORE_TEST_SOURCES
+    unit/core/dungeon_registry_edit_test.cc
     unit/core/hack_manifest_test.cc
     unit/core/manifest_write_policy_test.cc
     unit/core/compiled_build_receipt_test.cc
@@ -541,6 +542,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/castle_guard_preview_test.cc
     unit/editor/castle_guard_build_test.cc
     unit/editor/d4_water_preview_test.cc
+    unit/editor/oracle_mechanic_previews_test.cc
     unit/editor/dungeon_room_edit_test.cc
     unit/editor/dungeon_selection_edit_test.cc
     unit/editor/dungeon_connection_edit_test.cc
@@ -548,6 +550,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_selection_edits_lifecycle_test.cc
     unit/editor/dungeon_connection_edits_lifecycle_test.cc
     unit/editor/dungeon_room_transfer_lifecycle_test.cc
+    unit/editor/dungeon_room_ownership_test.cc
     unit/editor/dungeon_room_metadata_ui_test.cc
     unit/editor/dungeon_room_edits_lifecycle_test.cc
     unit/editor/dungeon_chest_editor_test.cc
@@ -606,6 +609,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_editor_palette_refresh_test.cc
     unit/editor/dungeon_palette_source_test.cc
     unit/editor/dungeon_art_plan_test.cc
+    unit/editor/bg_sheet_patch_proposal_test.cc
     unit/editor/dungeon_object_selector_palette_test.cc
     unit/editor/dungeon_pot_item_preview_test.cc
     unit/editor/dungeon_movable_block_overlay_test.cc
@@ -621,6 +625,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_proposal_markup_test.cc
     unit/editor/room_state_preview_test.cc
     unit/editor/minecart_track_source_test.cc
+    unit/editor/minecart_rubble_preview_test.cc
     unit/editor/minecart_track_editor_panel_test.cc
     unit/editor/minecart_collision_tool_test.cc
     unit/editor/minecart_node_placement_test.cc
@@ -670,6 +675,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/graphics_scratch_asset_test.cc
     unit/editor/scratch_bin_roundtrip_test.cc
     unit/editor/scratch_sprite_preview_test.cc
+    unit/editor/assembled_paint_test.cc
     unit/editor/scratch_workspace_test.cc
     unit/editor/plan_art_store_test.cc
     unit/editor/shape_presets_test.cc
@@ -809,6 +815,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/overworld_allocation_commands_test.cc
     unit/cli/overworld_exit_camera_audit_test.cc
     unit/cli/overworld_grouping_preflight_commands_test.cc
+    unit/cli/overworld_area_split_commands_test.cc
     unit/cli/graphics_doctor_test.cc
     unit/cli/rom_header_size_test.cc
     unit/cli/overworld_agent_commands_test.cc
@@ -985,6 +992,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/overworld_allocation_test.cc
     unit/zelda3/oosv_overlay_table_test.cc
     unit/zelda3/overworld_grouping_preflight_test.cc
+    unit/zelda3/overworld_area_split_test.cc
     unit/zelda3/special_entrance_inspector_test.cc
     unit/zelda3/zelda3_version_test.cc
     unit/zelda3/overworld_tile16_bank_and_inventory_test.cc

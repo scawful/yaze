@@ -192,6 +192,8 @@ absl::Status GraphicsEditor::BeginSaveTransaction() {
     return absl::FailedPreconditionError(
         "Commit or cancel the floating paste in Graphics before saving "
         "(Enter to commit, Esc to cancel)");
+  if (usage_preview_view_)
+    usage_preview_view_->FinishReleasedPaint();
   if (pixel_editor_panel_) {
     pixel_editor_panel_->FinishReleasedGesture();
     if (pixel_editor_panel_->HasActiveStroke())
@@ -396,6 +398,7 @@ void GraphicsEditor::EnsureScratchView() {
     image_import_view_->SetScratchView(scratch_view_.get());
   }
   if (usage_preview_view_) {
+    usage_preview_view_->SetScratchView(scratch_view_.get());
     if (custom_preview_cache_) {
       usage_preview_view_->SetCustomPreviewCache(custom_preview_cache_.get());
     }
@@ -800,6 +803,7 @@ void GraphicsEditor::Initialize() {
   gfx_group_panel_->SetUndoManager(&undo_manager_);
   gfx_group_panel_->SetMainUsageCallback(main_graphics_usage_);
   gfx_group_panel_->SetRoomsetUsageCallback(roomset_graphics_usage_);
+  gfx_group_panel_->SetSpriteUsageCallback(sprite_usage_);
   gfx_group_panel_->SetHostSurfaceHint(
       "Gfx Groups: blockset/roomset/spriteset selection syncs with the "
       "Overworld "
@@ -2421,6 +2425,8 @@ absl::Status GraphicsEditor::Update() {
   // Panels are now drawn via WorkspaceWindowManager::DrawAllVisiblePanels()
   // This Update() only handles editor-level state and keyboard shortcuts
 
+  if (usage_preview_view_)
+    usage_preview_view_->FinishReleasedPaint();
   // Show store changes (undo, redo, imports) in the Arena's display copies.
   if (scratch_view_) {
     scratch_view_->PollSync().IgnoreError();
@@ -2441,6 +2447,8 @@ absl::Status GraphicsEditor::Undo() {
   // They have their own history and never touch sheet data.
   if (pixel_editor_panel_ && pixel_editor_panel_->annotation_tool().active())
     return pixel_editor_panel_->annotation_tool().Undo();
+  if (usage_preview_view_)
+    usage_preview_view_->FinishReleasedPaint();
   if (pixel_editor_panel_)
     pixel_editor_panel_->FinishReleasedGesture();
   if (pixel_editor_panel_ && pixel_editor_panel_->HasActiveStroke())
@@ -2457,6 +2465,8 @@ absl::Status GraphicsEditor::Undo() {
 absl::Status GraphicsEditor::Redo() {
   if (pixel_editor_panel_ && pixel_editor_panel_->annotation_tool().active())
     return pixel_editor_panel_->annotation_tool().Redo();
+  if (usage_preview_view_)
+    usage_preview_view_->FinishReleasedPaint();
   if (pixel_editor_panel_)
     pixel_editor_panel_->FinishReleasedGesture();
   if (pixel_editor_panel_ && pixel_editor_panel_->HasActiveStroke())
@@ -3310,6 +3320,8 @@ bool GraphicsEditor::IsWorkbenchWindowOpen() const {
 
 void GraphicsEditor::DrawWorkbench() {
   EnsureWorkbenchFrameStateLoaded();
+  if (usage_preview_view_)
+    usage_preview_view_->FinishReleasedPaint();
   if (scratch_view_) {
     scratch_view_->PollSync().IgnoreError();
     scratch_view_->FinishGesture();
@@ -3522,7 +3534,8 @@ absl::Status GraphicsEditor::OpenWorldContext(
     GraphicsEditContext context, zelda3::GfxSheetWindowWorld world) {
   if (!state_.game_data || context.owner != state_.game_data ||
       context.targets.size() != 1 || context.targets.front().is_4bpp_preview)
-    return absl::InvalidArgumentError("Expected one physical source in this session");
+    return absl::InvalidArgumentError(
+        "Expected one physical source in this session");
   const auto& target = context.targets.front();
   const auto sheet = target.sheet_id;
   const auto& data = *state_.game_data;
@@ -3533,21 +3546,24 @@ absl::Status GraphicsEditor::OpenWorldContext(
     return absl::InvalidArgumentError("Expected a loaded 3bpp source");
   if (state_.selection.is_floating ||
       (pixel_editor_panel_ && pixel_editor_panel_->HasActiveStroke()))
-    return absl::FailedPreconditionError("Finish the current stroke or paste first");
+    return absl::FailedPreconditionError(
+        "Finish the current stroke or paste first");
   context.plane_pinned = true;
   context.bound_world.reset();
   if (CanEditOosgWorldSheet(state_, sheet)) {
     const auto w = static_cast<size_t>(world);
     const auto& rows = data.source_world_sheet_pixels;
-    const bool available = data.gfx_sheet_window
-        ? data.gfx_sheet_window->ContainsSheet(sheet) &&
-              w < data.gfx_sheet_window->world_count &&
-              data.HasGraphicsSheetForWorld(sheet, world) &&
-              !data.IsUnclaimedGraphicsSheetForWorld(sheet, world)
-        : w < rows.size() && rows[w].contains(sheet) &&
-              rows[w].at(sheet).size() == 0x1000u;
+    const bool available =
+        data.gfx_sheet_window
+            ? data.gfx_sheet_window->ContainsSheet(sheet) &&
+                  w < data.gfx_sheet_window->world_count &&
+                  data.HasGraphicsSheetForWorld(sheet, world) &&
+                  !data.IsUnclaimedGraphicsSheetForWorld(sheet, world)
+            : w < rows.size() && rows[w].contains(sheet) &&
+                  rows[w].at(sheet).size() == 0x1000u;
     if (!available)
-      return absl::FailedPreconditionError("The selected world has no backing sheet");
+      return absl::FailedPreconditionError(
+          "The selected world has no backing sheet");
     FinishPixelGesture();
     RETURN_IF_ERROR(LoadOosgWorldIntoEditor(state_, sheet, world));
     context.bound_world = world;

@@ -1,6 +1,3 @@
-#include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
-#include "dungeon_canvas_viewer.h"
-
 #include <algorithm>
 #include <cstdio>
 
@@ -9,11 +6,14 @@
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/inspectors/minecart_ride_inspector.h"
+#include "app/editor/dungeon/oracle_mechanic_previews.h"
+#include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/widgets/themed_widgets.h"
+#include "dungeon_canvas_viewer.h"
 #include "imgui/imgui.h"
 
 namespace yaze::editor {
@@ -404,6 +404,172 @@ void DungeonCanvasViewer::HandleRoomCanvasInput(
 
   DrawMinecartRideCanvasOverlay(*this, canvas_rt, room, room_id);
   DrawWaterPreviewOverlay(*this, canvas_rt, room, room_id);
+  if (project_ && project_->IsOracleCompatible() && canvas_rt.draw_list) {
+    // Automatically preview 4-way slide stops when a $D5 Ice Block is selected.
+    const auto& selected =
+        object_interaction_.entity_coordinator().GetSelectedEntities();
+    const auto& sprites = room.GetSprites();
+    if (selected.size() == 1 && selected.front().type == EntityType::Sprite &&
+        selected.front().index < sprites.size() &&
+        sprites[selected.front().index].id() == 0xD5) {
+      const auto* maps = mechanic_collision_.ForRoom(room);
+      if (maps) {
+        const size_t sel_idx = selected.front().index;
+        const auto& block = sprites[sel_idx];
+        const int start_tx = static_cast<int>(block.x()) * 2;
+        const int start_ty = static_cast<int>(block.y()) * 2;
+        std::vector<oracle_mechanics::Rect> blockers;
+        for (size_t i = 0; i < sprites.size(); ++i) {
+          if (i == sel_idx) {
+            continue;
+          }
+          const uint8_t sid = sprites[i].id();
+          if (sid == 0xD5 || sid == 0x1C) {
+            const int bx = static_cast<int>(sprites[i].x()) * 16;
+            const int by = static_cast<int>(sprites[i].y()) * 16;
+            blockers.push_back({bx, by, bx + 16, by + 16});
+          }
+        }
+        const DungeonCanvasTransform tf(canvas_rt.canvas_p0,
+                                        canvas_rt.scrolling, canvas_rt.scale);
+        const auto at = [&](int x, int y) {
+          return tf.RoomPixelsToScreen(
+              {static_cast<float>(x), static_cast<float>(y)});
+        };
+        auto* list = canvas_rt.draw_list;
+        const ImVec2 max(canvas_rt.canvas_p0.x + canvas_rt.canvas_sz.x,
+                         canvas_rt.canvas_p0.y + canvas_rt.canvas_sz.y);
+        list->PushClipRect(canvas_rt.canvas_p0, max, true);
+        const std::span<const uint8_t> upper(maps->attributes.data(), 4096);
+        constexpr int kDirs[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
+        for (const auto& d : kDirs) {
+          const auto slide = oracle_mechanics::TraceIceSlide(
+              upper, start_tx, start_ty, d[0], d[1], blockers);
+          if (slide.steps == 0) {
+            continue;
+          }
+          const ImU32 col =
+              slide.stopped_on_switch
+                  // yaze-lint: allow-color: Canvas overlay legend.
+                  ? IM_COL32(72, 228, 154, 235)
+                  : (slide.stopped_on_blocker
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         ? IM_COL32(255, 190, 92, 235)
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         : IM_COL32(134, 188, 255, 225));
+          const ImU32 fill =
+              slide.stopped_on_switch
+                  // yaze-lint: allow-color: Canvas overlay legend.
+                  ? IM_COL32(72, 228, 154, 48)
+                  : (slide.stopped_on_blocker
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         ? IM_COL32(255, 190, 92, 48)
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         : IM_COL32(134, 188, 255, 42));
+          list->AddLine(at(start_tx * 8 + 8, start_ty * 8 + 8),
+                        at(slide.stop_tx * 8 + 8, slide.stop_ty * 8 + 8), col,
+                        2.0f);
+          const ImVec2 b0 = at(slide.stop_tx * 8, slide.stop_ty * 8);
+          const ImVec2 b1 = at(slide.stop_tx * 8 + 16, slide.stop_ty * 8 + 16);
+          list->AddRectFilled(b0, b1, fill);
+          list->AddRect(b0, b1, col, 0.0f, 1.5f);
+        }
+        list->PopClipRect();
+      }
+    }
+  }
+  if (project_ && project_->IsOracleCompatible() && canvas_rt.draw_list) {
+    const auto& mech = oracle_mechanics::GetSharedOverlayState();
+    const bool draw_room = mech.show_room_mechanics &&
+                           oracle_mechanics::SupportsRoomOverlay(room_id);
+    if (draw_room || mech.show_gust_guide) {
+      const DungeonCanvasTransform tf(canvas_rt.canvas_p0, canvas_rt.scrolling,
+                                      canvas_rt.scale);
+      const auto at = [&](int x, int y) {
+        return tf.RoomPixelsToScreen(
+            {static_cast<float>(x), static_cast<float>(y)});
+      };
+      auto* list = canvas_rt.draw_list;
+      const ImVec2 max(canvas_rt.canvas_p0.x + canvas_rt.canvas_sz.x,
+                       canvas_rt.canvas_p0.y + canvas_rt.canvas_sz.y);
+      list->PushClipRect(canvas_rt.canvas_p0, max, true);
+      if (draw_room) {
+        std::vector<oracle_mechanics::MechanicMarker> markers;
+        if (oracle_mechanics::IsShipSomariaRoom(room_id)) {
+          const auto* maps = mechanic_collision_.ForRoom(room);
+          const std::span<const uint8_t> upper =
+              maps ? std::span<const uint8_t>(maps->attributes.data(), 4096)
+                   : std::span<const uint8_t>{};
+          const auto st = oracle_mechanics::InspectShipC3Plate(
+              upper, static_cast<int>(room.tag1()),
+              static_cast<int>(room.tag2()));
+          markers =
+              oracle_mechanics::ShipC3Markers(st.plate_cells_ok, st.tags_ok);
+        } else {
+          markers = oracle_mechanics::GlaciaGateMarkers(
+              room_id, static_cast<int>(room.tag1()),
+              static_cast<int>(room.tag2()));
+        }
+        for (const auto& m : markers) {
+          const ImU32 col =
+              m.is_warning
+                  // yaze-lint: allow-color: Canvas overlay legend.
+                  ? IM_COL32(255, 190, 92, 235)
+                  : (m.is_trigger
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         ? IM_COL32(72, 228, 154, 235)
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         : IM_COL32(134, 188, 255, 220));
+          const ImU32 fill =
+              m.is_warning
+                  // yaze-lint: allow-color: Canvas overlay legend.
+                  ? IM_COL32(255, 190, 92, 48)
+                  : (m.is_trigger
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         ? IM_COL32(72, 228, 154, 52)
+                         // yaze-lint: allow-color: Canvas overlay legend.
+                         : IM_COL32(134, 188, 255, 42));
+          const ImVec2 p0 = at(m.rect.left, m.rect.top);
+          const ImVec2 p1 = at(m.rect.right, m.rect.bottom);
+          list->AddRectFilled(p0, p1, fill);
+          list->AddRect(p0, p1, col, 0.0f, 1.5f);
+          const ImVec2 sz = ImGui::CalcTextSize(m.label.c_str());
+          const ImVec2 lp(
+              p0.x, std::max(canvas_rt.canvas_p0.y + 2.0f, p0.y - sz.y - 3.0f));
+          list->AddRectFilled({lp.x - 2.0f, lp.y - 1.0f},
+                              {lp.x + sz.x + 2.0f, lp.y + sz.y + 1.0f},
+                              ImGui::GetColorU32(ImGuiCol_PopupBg), 2.0f);
+          list->AddText(lp, col, m.label.c_str());
+        }
+      }
+      if (mech.show_gust_guide && canvas_rt.hovered) {
+        const auto [px, py] =
+            tf.ScreenToRoomPixelCoordinates(ImGui::GetMousePos());
+        if (px >= 0 && py >= 0 && px < 512 && py < 512) {
+          const auto cone = oracle_mechanics::GustJarReachRect(
+              px - 8, py - 8, mech.gust_tier, mech.gust_dir);
+          const ImVec2 c0 = at(std::max(0, cone.left), std::max(0, cone.top));
+          const ImVec2 c1 =
+              at(std::min(512, cone.right), std::min(512, cone.bottom));
+          // yaze-lint: allow-color: Canvas overlay legend.
+          list->AddRectFilled(c0, c1, IM_COL32(140, 232, 255, 42));
+          // yaze-lint: allow-color: Canvas overlay legend.
+          list->AddRect(c0, c1, IM_COL32(140, 232, 255, 220), 0.0f, 1.5f);
+          const std::string tag =
+              absl::StrFormat("Gust T%d: %dpx", mech.gust_tier,
+                              oracle_mechanics::GustJarReachPx(mech.gust_tier));
+          const ImVec2 tsz = ImGui::CalcTextSize(tag.c_str());
+          list->AddRectFilled({c0.x, c0.y - tsz.y - 3.0f},
+                              {c0.x + tsz.x + 4.0f, c0.y - 1.0f},
+                              ImGui::GetColorU32(ImGuiCol_PopupBg), 2.0f);
+          list->AddText({c0.x + 2.0f, c0.y - tsz.y - 2.0f},
+                        // yaze-lint: allow-color: Canvas overlay legend.
+                        IM_COL32(180, 244, 255, 255), tag.c_str());
+        }
+      }
+      list->PopClipRect();
+    }
+  }
 
   if (object_interaction_enabled_ && !tool_owns_input) {
     HandleRoomCanvasDropTargets(room, room_id);

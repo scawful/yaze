@@ -1,9 +1,18 @@
 #ifndef YAZE_APP_EDITOR_GRAPHICS_GFX_GROUP_WORKSPACE_STATE_H_
 #define YAZE_APP_EDITOR_GRAPHICS_GFX_GROUP_WORKSPACE_STATE_H_
 
+#include <bitset>
 #include <cstdint>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
 
 #include "app/gfx/types/snes_palette.h"
+
+namespace yaze::project {
+struct YazeProject;
+}
 
 namespace yaze::editor {
 
@@ -26,6 +35,14 @@ struct GfxGroupWorkspaceState {
   // sheet. When false, each sheet renders against its slot's role-default
   // palette derived from sheet_role_palette_table.
   bool override_palette = false;
+  struct PoseSnapshot {
+    std::string name;
+    std::vector<std::bitset<256>> page_one;
+    int choice = 0;  // 0 catalog, 1 union of captured frames, 2+ one frame
+  };
+  std::map<uint8_t, PoseSnapshot> poses;
+  std::vector<uint8_t> compare_actors;
+  std::function<project::YazeProject*()> project_provider;
 };
 
 }  // namespace yaze::editor

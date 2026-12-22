@@ -30,6 +30,7 @@ set(YAZE_CLI_EDITOR_SHARED_SOURCES
   cli/handlers/game/dungeon_room_states_commands.cc
   cli/handlers/game/sprite_sheet_catalog.cc
   cli/handlers/game/dungeon_sprite_audits.cc
+  cli/handlers/game/spriteset_slot.cc
   cli/handlers/game/oracle_doctor_commands.cc
   cli/handlers/game/overworld_inspect.cc
   cli/handlers/game/overworld_tile16_refs.cc
@@ -166,6 +167,7 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/tools/gui_commands.cc
   cli/handlers/tools/hex_inspector_commands.cc
   cli/handlers/game/oracle_alloc_commands.cc
+  cli/handlers/game/overworld_area_split_commands.cc
   cli/handlers/tools/overworld_allocation_commands.cc
   cli/handlers/tools/overworld_exit_camera_audit_commands.cc
   cli/handlers/tools/overworld_grouping_preflight_commands.cc

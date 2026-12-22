@@ -89,8 +89,18 @@ absl::StatusOr<std::vector<int>> ProposedGroupingFootprint(int parent,
 
 absl::StatusOr<GroupingPreflightReport> BuildGroupingPreflightReport(
     const GroupingPreflightRequest& request) {
+  auto footprint_size = request.size;
+  if (request.size == AreaSizeEnum::SmallArea) {
+    const auto* root = FindSnapshot(request.current, request.parent);
+    if (!root || root->parent != request.parent ||
+        (root->size != AreaSizeEnum::WideArea &&
+         root->size != AreaSizeEnum::TallArea))
+      return absl::InvalidArgumentError(
+          "A split requires the current root of a wide or tall pair");
+    footprint_size = root->size;
+  }
   ASSIGN_OR_RETURN(auto footprint,
-                   ProposedGroupingFootprint(request.parent, request.size));
+                   ProposedGroupingFootprint(request.parent, footprint_size));
 
   GroupingPreflightReport report;
   report.parent = request.parent;
@@ -145,9 +155,12 @@ absl::StatusOr<GroupingPreflightReport> BuildGroupingPreflightReport(
     member.animated_gfx = snap->animated_gfx;
     member.subscreen_overlay = snap->subscreen_overlay;
 
+    // Children inherit their owner's size. Only the owner starts a footprint.
     touched_parents.insert(snap->parent);
-    if (snap->size != AreaSizeEnum::SmallArea)
-      touched_parents.insert(map_id);
+    if (request.size == AreaSizeEnum::SmallArea &&
+        (snap->parent != request.parent || snap->size != footprint_size))
+      report.blocking.push_back(absl::StrFormat(
+          "Map $%02X is not in the current two-page group", map_id));
 
     // Foreign = owned by a different multi-area parent (not self, not proposed).
     if (snap->parent != map_id && snap->parent != request.parent) {

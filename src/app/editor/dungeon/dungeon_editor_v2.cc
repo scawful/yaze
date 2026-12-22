@@ -816,6 +816,7 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
   pending_selection_undo_ = {};
   pending_swap_ = {};
   exchange_pending_ = false;
+  pending_room_swaps_.clear();
   pending_workflow_mode_ = {};
   pending_standalone_tool_window_ = {};
   undo_restore_triggered_ping_ = false;
@@ -1229,6 +1230,18 @@ void DungeonEditorV2::Initialize() {
       [this](const std::string& group_key, std::optional<ImU32> color) {
         return ApplyDungeonGroupColorEdit(group_key, color);
       });
+  // Menu picks close the menu, so failures need a toast. The New Dungeon
+  // popup stays open and shows its own.
+  const auto assign_room = [this](
+                               int room_id, const std::string& dungeon_id,
+                               const std::optional<core::NewDungeon>& create) {
+    const auto status = AssignRoomToDungeon(room_id, dungeon_id, create);
+    if (!status.ok() && !create && dependencies_.toast_manager)
+      dependencies_.toast_manager->Show(std::string(status.message()),
+                                        ToastType::kError);
+    return status;
+  };
+  room_selector_.SetRoomAssignCallback(assign_room);
 
   // Register WindowContent instances
   window_manager->RegisterWindowContent(std::make_unique<RoomBrowserContent>(
@@ -1239,7 +1252,7 @@ void DungeonEditorV2::Initialize() {
           [this]() { return GetViewerForRoom(current_room_id_); },
           [this]() { return rom_ != nullptr && rom_->is_loaded(); }));
 
-  auto make_matrix = [this]() {
+  auto make_matrix = [this, assign_room]() {
     auto matrix_panel = std::make_unique<RoomMatrixContent>(
         &current_room_id_, &active_rooms_,
         [this](int room_id) { OnRoomSelected(room_id); },
@@ -1251,6 +1264,7 @@ void DungeonEditorV2::Initialize() {
         [this](int a, int b, std::string* review) {
           return PrepareRoomExchange(a, b, review);
         });
+    matrix_panel->SetRoomAssignCallback(assign_room);
     matrix_panel->SetArrivalMenu([this](int id) {
       std::vector<gui::MenuItemSpec> items;
       for (int slot : RoomArrivalSlots(id)) {

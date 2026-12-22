@@ -1331,6 +1331,31 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
   // Validate the whole batch before publishing anything to the caller.
   std::vector<std::pair<uint16_t, uint16_t>> edited_slots;
   for (const auto& edit : properties) {
+    // The original Light World selectors occupy three 64-byte phases.
+    // Table 500 is fixed storage, with no directory entry or CRC mirror.
+    if (edit.table_id == 500) {
+      const auto fixed =
+          std::find_if(kOtherNativeStorage.begin(), kOtherNativeStorage.end(),
+                       [](const auto& s) { return s.id == 500; });
+      const auto key = std::pair{edit.table_id, edit.map_id};
+      if (layout.revision != 5 || edit.map_id >= 192 ||
+          fixed == kOtherNativeStorage.end() || edit.value.size() != 1 ||
+          std::find(edited_slots.begin(), edited_slots.end(), key) !=
+              edited_slots.end())
+        return absl::InvalidArgumentError("Invalid native LW sprite selector");
+      const size_t at = fixed->native_pc + edit.map_id;
+      if (at >= baseline.size() || candidate[at] != baseline[at])
+        return absl::FailedPreconditionError(
+            "LW sprite selector source changed");
+      for (const auto& table : layout.entries)
+        if (at >= table.pc_address &&
+            at - table.pc_address < table.count * table.stride)
+          return absl::PermissionDeniedError(
+              "LW sprite selector aliases a directory table");
+      edited_slots.push_back(key);
+      candidate[at] = edit.value[0];
+      continue;
+    }
     const auto storage =
         std::find_if(kProperties.begin(), kProperties.end(),
                      [&](const auto& p) { return p.id == edit.table_id; });
@@ -1415,6 +1440,8 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
     }
   }
   for (const auto& edit : properties) {
+    if (edit.table_id == 500)
+      continue;
     const auto& entry = *FindEntry(layout, edit.table_id);
     const size_t row = edit.table_id == 411 ? edit.map_id - 0x80 : edit.map_id;
     const size_t at = entry.pc_address + row * entry.stride;
@@ -1436,7 +1463,11 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
       aliases = {28, 32, 33, 34, 35};
       alias_count = 5;
       storage = {28, 0x14403, 64, 96};
-    } else if (edit.map_id < 160) {
+    } else if (layout.revision == 5 && edit.map_id >= 128 &&
+               edit.table_id >= 36 && edit.table_id <= 39) {
+      // Only phase zero owns the original single-phase compatibility mirror.
+      continue;
+    } else if (edit.map_id < 160 && layout.revision != 5) {
       if (edit.table_id == 24 || edit.table_id == 36 || edit.table_id == 39) {
         aliases = {24, 36, 39, 0};
         alias_count = 3;

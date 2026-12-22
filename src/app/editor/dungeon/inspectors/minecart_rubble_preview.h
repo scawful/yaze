@@ -13,20 +13,29 @@ namespace yaze::editor {
 inline const char* GoronRubbleReturnHint(
     bool oracle, int route, const zelda3::MinecartNetworkModel& network,
     const zelda3::MinecartRideTraceResult& ride) {
-  if (!oracle || route != 10 || ride.end_room_id != 0x99 ||
+  if (!oracle ||
       ride.outcome != zelda3::MinecartRideOutcome::kBlockedByRubble ||
-      !ride.blocking_rubble || ride.blocking_rubble->room_id != 0x99 ||
-      !ride.blocking_rubble->is_registered_rubble)
+      !ride.blocking_rubble || !ride.blocking_rubble->is_registered_rubble ||
+      ride.blocking_rubble->room_id != ride.end_room_id)
     return nullptr;
-  const auto* room = network.FindRoom(0x99);
+  const auto* room = network.FindRoom(ride.end_room_id);
   if (!room)
     return nullptr;
+  const bool route10_r99 = (route == 10 && ride.end_room_id == 0x99);
   for (const auto& dock : room->docks) {
-    if (dock.route_id == route)
-      return "On reload, the Route 10 cart can return where it stopped, "
-             "facing the same way. A nearby cart on that floor can block it.";
+    if (dock.route_id == route) {
+      return route10_r99
+                 ? "On reload, the Route 10 cart can return where it stopped, "
+                   "facing the same way. A nearby cart on that floor can block "
+                   "it."
+                 : "A matching cart placement exists in this room to restore "
+                   "the rubble stop on reload.";
+    }
   }
-  return "No Route 10 cart placed here to restore the rubble stop.";
+  return route10_r99
+             ? "No Route 10 cart placed here to restore the rubble stop."
+             : "No matching cart placement for this route here — abandoning "
+               "at this rubble stop may lose cart custody on re-entry.";
 }
 
 inline void InvalidateRidePreview(MinecartRideInspectorState& state) {

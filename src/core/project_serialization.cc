@@ -1,11 +1,29 @@
 #include "core/project_internal.h"
 
+#include <algorithm>
+#include <vector>
+
 namespace yaze {
 namespace project {
 
 using namespace project_internal;
 
 namespace {
+
+// Reopening can reorder hash tables. Sort references so an unchanged Save
+// produces the same descriptor without copying label tables or asset lists.
+template <typename Map>
+auto EntriesByKey(const Map& map) {
+  std::vector<const typename Map::value_type*> entries;
+  entries.reserve(map.size());
+  for (const auto& entry : map)
+    entries.push_back(&entry);
+  std::sort(entries.begin(), entries.end(),
+            [](const auto* left, const auto* right) {
+              return left->first < right->first;
+            });
+  return entries;
+}
 
 absl::Status ParseProjectInteger(const std::string& value,
                                  const std::string& section,
@@ -729,7 +747,8 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
 
   if (!rom_address_overrides.addresses.empty()) {
     file << "[rom_addresses]\n";
-    for (const auto& [key, value] : rom_address_overrides.addresses) {
+    for (const auto* address : EntriesByKey(rom_address_overrides.addresses)) {
+      const auto& [key, value] = *address;
       file << key << "=" << FormatHexUint32(value) << "\n";
     }
     file << "\n";
@@ -737,7 +756,8 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
 
   if (!custom_object_files.empty()) {
     file << "[custom_objects]\n";
-    for (const auto& [object_id, files] : custom_object_files) {
+    for (const auto* object : EntriesByKey(custom_object_files)) {
+      const auto& [object_id, files] = *object;
       file << absl::StrFormat("object_0x%X", object_id) << "="
            << absl::StrJoin(files, ",") << "\n";
     }
@@ -746,7 +766,8 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
 
   if (!custom_object_asset_sha256.empty()) {
     file << "[custom_object_asset_sha256]\n";
-    for (const auto& [filename, digest] : custom_object_asset_sha256) {
+    for (const auto* asset : EntriesByKey(custom_object_asset_sha256)) {
+      const auto& [filename, digest] = *asset;
       file << filename << "=" << digest << "\n";
     }
     file << "\n";
@@ -821,10 +842,12 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
   }
 
   // Resource labels sections
-  for (const auto& [type, labels] : resource_labels) {
+  for (const auto* group : EntriesByKey(resource_labels)) {
+    const auto& [type, labels] = *group;
     if (!labels.empty()) {
       file << "[labels_" << type << "]\n";
-      for (const auto& [key, value] : labels) {
+      for (const auto* label : EntriesByKey(labels)) {
+        const auto& [key, value] = *label;
         file << key << "=" << value << "\n";
       }
       file << "\n";

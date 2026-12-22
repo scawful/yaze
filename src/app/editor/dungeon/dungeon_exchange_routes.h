@@ -4,13 +4,28 @@
 #include <string>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/d4_water_preview.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room_header_destination.h"
 #include "zelda3/dungeon/room_links.h"
 
 namespace yaze::editor::exchange_routes {
+
+// Whether a room's data can trade places with another room's. Save can't write
+// objects, sprites or chests for split-table rooms, and a room without a
+// header has nowhere to keep its settings.
+inline absl::Status CheckRoom(const Rom& rom, int room) {
+  if (room >= zelda3::kMaxOosrV1DungeonRooms)
+    return absl::FailedPreconditionError(
+        "Rooms $140-$14F can't be swapped yet.");
+  if (!zelda3::ResolveRoomHeaderPc(rom.vector(), room).ok())
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Room $%03X has no header yet, so it can't be swapped.", room));
+  return absl::OkStatus();
+}
 
 // Header references are potential arrivals. The room stream decides which
 // slots actually fire. Never load or draw every room for a matrix popup.

@@ -50,6 +50,68 @@ struct Rect {
   }
 };
 
+// Hard-coded A-button control rectangles from Oracle
+// Dungeons/d4_living_water.asm
+// (.room36_controls lines 566-567 and 596-597). Moving visual art alone does
+// not relocate these hitboxes.
+enum class Room36ControlKind { kNone, kDrainPlug, kRimValve };
+
+struct Room36Control {
+  Room36ControlKind kind = Room36ControlKind::kNone;
+  const char* label = "";
+  Rect rect{};
+  bool requires_dive = false;
+  bool requires_drained = false;
+};
+
+inline constexpr std::array<Room36Control, 2> Room36Controls() {
+  return {{
+      {Room36ControlKind::kDrainPlug,
+       "Drain plug [A] (dive)",
+       {0x00D8, 0x0138, 0x0118, 0x0170},
+       true,
+       false},
+      {Room36ControlKind::kRimValve,
+       "Rim valve [A] (surface)",
+       {0x00A0, 0x009C, 0x00D0, 0x00CC},
+       false,
+       true},
+  }};
+}
+
+struct Room36ControlHit {
+  Room36ControlKind kind = Room36ControlKind::kNone;
+  bool active = false;
+  const char* hint = "";
+};
+
+inline Room36ControlHit CheckRoom36Control(const Preview& state, int x, int y) {
+  for (const auto& control : Room36Controls()) {
+    if (!control.rect.Contains(x, y)) {
+      continue;
+    }
+    if (control.kind == Room36ControlKind::kDrainPlug) {
+      if (state.drained) {
+        return {control.kind, false, "Drain already open"};
+      }
+      return state.diving ? Room36ControlHit{control.kind, true,
+                                             "Drain plug [A] ready (drains)"}
+                          : Room36ControlHit{control.kind, false,
+                                             "Dive to pull drain plug [A]"};
+    }
+    if (control.kind == Room36ControlKind::kRimValve) {
+      if (!state.drained) {
+        return {control.kind, false, "Pull drain plug first"};
+      }
+      return state.diving ? Room36ControlHit{control.kind, false,
+                                             "Surface to turn rim valve [A]"}
+                          : Room36ControlHit{control.kind, true,
+                                             "Rim valve [A] ready (refloods)"};
+    }
+  }
+  return {};
+}
+
 enum class Binding { kMissing, kAmbiguous, kLower, kOutside, kReady };
 struct Sluice {
   Binding binding = Binding::kMissing;

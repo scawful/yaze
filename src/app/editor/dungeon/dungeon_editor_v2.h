@@ -1,13 +1,16 @@
 #ifndef YAZE_APP_EDITOR_DUNGEON_EDITOR_V2_H
 #define YAZE_APP_EDITOR_DUNGEON_EDITOR_V2_H
 
+#include "core/dungeon_registry_edit.h"
 #include "core/source_artifact_publisher.h"
 
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -266,6 +269,28 @@ class DungeonEditorV2 : public Editor {
   // Set/reset a custom matrix-matched group color in the active project.
   absl::Status ApplyDungeonGroupColorEdit(const std::string& group_key,
                                           std::optional<ImU32> color);
+  // Moves a room to a dungeon in the project's dungeon list, or to none when
+  // `dungeon_id` is empty. `create` adds that dungeon first. Writes the list
+  // right away and can be undone; refused while a room swap is unsaved.
+  absl::Status AssignRoomToDungeon(
+      int room_id, const std::string& dungeon_id,
+      const std::optional<core::NewDungeon>& create);
+  // Names and dungeons follow swapped contents once the ROM holding the swap
+  // is saved. A failure keeps the swaps pending for the next save.
+  absl::Status PublishRoomSwapOwnership();
+  // The same change for a Save that writes the ROM, project and sources as
+  // one transaction: swaps the names in `project` and returns the dungeon
+  // list to write with it, if the list changes. Leaves the editor alone until
+  // AcceptRoomSwapOwnership confirms the files were written.
+  absl::StatusOr<std::optional<core::SourceArtifactUpdate>>
+  PlanRoomSwapOwnership(project::YazeProject* project) const;
+  void AcceptRoomSwapOwnership();
+  bool HasPendingRoomSwapOwnership() const {
+    return !pending_room_swaps_.empty();
+  }
+  void DropRoomSwapOwnership() { pending_room_swaps_.clear(); }
+  // Queues a finished swap (or its undo) for the next publish.
+  void TrackRoomSwap(int first, int second);
   bool CurrentRoomHasPendingChanges() const;
   int TotalRoomCount() const { return static_cast<int>(rooms_.size()); }
 
@@ -677,6 +702,9 @@ class DungeonEditorV2 : public Editor {
   void RemoveViewerFromLru(int room_id);
 
   absl::Status SaveRoomData(int room_id);
+  // Before every pending room is saved, let changed rooms trade object slots
+  // when one has outgrown its own. PlanPendingRoomStreamRanges simulates it.
+  absl::Status ExchangePendingObjectSlots();
   absl::Status SaveRoomImpl(int room_id, bool room_data_only);
   // Fixed 14-byte room headers have no copy-on-write allocator. Refuse an
   // in-place header write that would also change another room's header.
@@ -971,6 +999,19 @@ class DungeonEditorV2 : public Editor {
   absl::Status EnsureConnectionRoomLoaded(int room_id);
   absl::Status EnsureRoomTransferLoaded(int room_id);
   bool exchange_pending_ = false;
+  // Swaps the saved dungeon list doesn't have yet, in order.
+  std::vector<std::pair<int, int>> pending_room_swaps_;
+  absl::StatusOr<std::filesystem::path> DungeonRegistryPath() const;
+  // The list with every pending swap applied; nullopt without a list.
+  absl::StatusOr<std::optional<core::DungeonRegistryEdit>>
+  PlanSwappedDungeonList() const;
+  absl::Status PublishDungeonList(const std::string& expected,
+                                  const std::string& replacement);
+  void RefreshDungeonListViews();
+  absl::Status ApplyRoomNameOverrides(const std::map<int, std::string>& names);
+  std::string DescribeSwapConnections(int first, int second);
+  // `full_scan_room` also gets its stairs resolved; -1 for doors only.
+  zelda3::RoomLinkFactsLookup MakeRoomFactsLookup(int full_scan_room);
   // Only consulted while a swap is pending. Save rollback restores that
   // flag, so retain the last published assignments until the next chain.
   std::unordered_map<int, uint8_t> exchanged_water_masks_;

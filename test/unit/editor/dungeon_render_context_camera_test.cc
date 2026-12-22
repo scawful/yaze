@@ -683,6 +683,22 @@ TEST(DungeonRenderContextTest, ReloadedAssetsInvalidateCachedCensus) {
   EXPECT_FALSE(DungeonEditorV2EntranceCameraTestPeer::HasCachedCensus(editor));
 }
 
+TEST(RoomMatrixCensusTest, NeededRoomsAreFoundWithoutShowingTheOverlay) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(zelda3::test::BuildRoomCensusTestRom()).ok());
+  RoomMatrixCensusOverlay overlay;
+  overlay.Update(&rom);
+  EXPECT_FALSE(overlay.computing());
+
+  overlay.SetNeeded(true);
+  overlay.Update(&rom);
+  ASSERT_TRUE(RoomMatrixCensusTestPeer::WaitForPending(overlay));
+  overlay.Update(&rom);
+  ASSERT_NE(overlay.data(), nullptr) << overlay.error();
+  EXPECT_FALSE(overlay.enabled());
+  EXPECT_EQ(overlay.census(), nullptr) << "The matrix must stay uncolored";
+}
+
 TEST(RoomMatrixCensusTest, ReplacedRomDiscardsPendingResult) {
   auto original = std::make_unique<Rom>();
   auto data = zelda3::test::BuildRoomCensusTestRom();

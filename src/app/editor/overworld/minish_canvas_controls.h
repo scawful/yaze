@@ -75,6 +75,41 @@ inline void DrawEmptyPage(MinishTerrain& d, const Rom& rom,
     ImGui::TextWrapped("%s", copy_error.c_str());
 }
 
+// View and input share the document's canonical slots. There is no padding
+// between pages, even at fractional zoom.
+struct OverlayBoard : MinishTerrain::OverlayGrid {
+  static constexpr float kPage = 512.f;
+
+  explicit OverlayBoard(const MinishTerrain& doc) : OverlayGrid(doc.grid()) {}
+
+  ImVec2 Size(float scale) const {
+    return {columns * kPage * scale, rows * kPage * scale};
+  }
+  float Fit(ImVec2 space) const {
+    return std::clamp(
+        std::min(space.x / (kPage * columns), space.y / (kPage * rows)),
+        0.0625f, 2.f);
+  }
+  ImVec2 Origin(int i, ImVec2 start, float scale) const {
+    return {start.x + (i % columns) * kPage * scale,
+            start.y + (i / columns) * kPage * scale};
+  }
+  int At(ImVec2 mouse, ImVec2 start, float scale) const {
+    if (scale <= 0 || mouse.x < start.x || mouse.y < start.y)
+      return -1;
+    return Slot(int((mouse.x - start.x) / (scale * kPage)),
+                int((mouse.y - start.y) / (scale * kPage)));
+  }
+};
+
+inline std::string OverlayLabel(const MinishTerrain& doc, int slot) {
+  std::string label;
+  for (int i = 0; i < MinishTerrain::kCount; ++i)
+    if (doc.Canonical(i) == slot)
+      label += absl::StrFormat("%s$%02X", label.empty() ? "" : " / ", i + 0x90);
+  return label;
+}
+
 struct TileView {
   ImDrawList* draw_list;
   ImTextureID texture;
@@ -85,26 +120,43 @@ struct TileView {
   bool hovered;
   bool grid;
   float opacity = 1.f;
+
+  ImVec2 Point(int x, int y) const {
+    const float step = 16 * scale;
+    return ImVec2(origin.x + x * step, origin.y + y * step);
+  }
+  void Tile(int x, int y, int id, ImU32 tint) const {
+    if (id < 0 || id >= tile_count)
+      return;
+    const float h = 16.f / atlas_height;
+    const ImVec2 uv((id % 8) / 8.f, (id / 8) * h);
+    draw_list->AddImage(texture, Point(x, y), Point(x + 1, y + 1), uv,
+                        ImVec2(uv.x + 0.125f, uv.y + h), tint);
+  }
+  void Draw(const MinishTerrain::Page& page) const {
+    if (opacity > 0.f)
+      for (int j = 0; j < 32; ++j)
+        for (int i = 0; i < 32; ++i)
+          Tile(i, j, page.tiles[j * 32 + i],
+               ImGui::GetColorU32(IM_COL32_WHITE, opacity));
+    if (grid) {
+      const auto line = ImGui::GetColorU32(ImGuiCol_Border);
+      for (int i = 0; i <= 32; ++i) {
+        draw_list->AddLine(Point(i, 0), Point(i, 32), line);
+        draw_list->AddLine(Point(0, i), Point(32, i), line);
+      }
+    }
+  }
 };
 
 // Return a picked Tile16 so the owner can clear its multi-tile selection.
-inline std::optional<int> DrawTiles(MinishTerrain& d, const TileView& view,
-                                    bool& painting, int tile_id,
-                                    const zelda3::TileBrush* selection) {
+inline std::optional<int> DrawTiles(
+    MinishTerrain& d, const TileView& view, bool& painting, int tile_id,
+    const zelda3::TileBrush* selection,
+    bool pick = ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
   std::optional<int> picked;
   const auto origin = view.origin;
   const float step = 16 * view.scale;
-  auto point = [&](int x, int y) {
-    return ImVec2(origin.x + x * step, origin.y + y * step);
-  };
-  auto tile = [&](int x, int y, int id, ImU32 tint) {
-    if (id < 0 || id >= view.tile_count)
-      return;
-    const float h = 16.f / view.atlas_height;
-    const ImVec2 uv((id % 8) / 8.f, (id / 8) * h);
-    view.draw_list->AddImage(view.texture, point(x, y), point(x + 1, y + 1), uv,
-                             ImVec2(uv.x + 0.125f, uv.y + h), tint);
-  };
   const auto mouse = ImGui::GetMousePos();
   // Canvas::Begin already checks IsItemHovered on its invisible button.
   // IsWindowHovered would reject that very button while it owns the press.
@@ -113,7 +165,7 @@ inline std::optional<int> DrawTiles(MinishTerrain& d, const TileView& view,
                      mouse.y < origin.y + 32 * step;
   const int x = hover ? int((mouse.x - origin.x) / step) : 0;
   const int y = hover ? int((mouse.y - origin.y) / step) : 0;
-  if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+  if (hover && pick) {
     picked = d.page()->tiles[y * 32 + x];
     selection = nullptr;
   }
@@ -127,26 +179,15 @@ inline std::optional<int> DrawTiles(MinishTerrain& d, const TileView& view,
   const auto& brush = selection ? *selection : single;
   if (painting)
     d.Drag(hover ? x : -1, hover ? y : -1, brush);
-  if (view.opacity > 0.f)
-    for (int j = 0; j < 32; ++j)
-      for (int i = 0; i < 32; ++i)
-        tile(i, j, d.page()->tiles[j * 32 + i],
-             ImGui::GetColorU32(IM_COL32_WHITE, view.opacity));
-  if (view.grid) {
-    const auto line = ImGui::GetColorU32(ImGuiCol_Border);
-    for (int i = 0; i <= 32; ++i) {
-      view.draw_list->AddLine(point(i, 0), point(i, 32), line);
-      view.draw_list->AddLine(point(0, i), point(32, i), line);
-    }
-  }
+  view.Draw(*d.page());
   if (hover && brush.valid()) {
     const auto preview = ImGui::GetColorU32(IM_COL32_WHITE, 0.6f);
     const int w = std::min(32 - x, brush.width),
               h = std::min(32 - y, brush.height);
     for (int j = 0; j < h; ++j)
       for (int i = 0; i < w; ++i)
-        tile(x + i, y + j, brush.at(i, j), preview);
-    view.draw_list->AddRect(point(x, y), point(x + w, y + h),
+        view.Tile(x + i, y + j, brush.at(i, j), preview);
+    view.draw_list->AddRect(view.Point(x, y), view.Point(x + w, y + h),
                             ImGui::GetColorU32(ImGuiCol_CheckMark), 0.f, 2.f);
   }
   return picked;

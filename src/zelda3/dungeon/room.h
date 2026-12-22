@@ -1167,6 +1167,7 @@ class Room {
   }
   int animated_frame() const { return animated_frame_; }
   uint8_t spriteset() const { return spriteset_; }
+  int sprite_graphics_row() const;
   uint8_t palette() const { return palette_; }
 
   // Resolves the room's palette-set ID to the concrete dungeon_main palette
@@ -1555,7 +1556,7 @@ class Room {
   // Performance optimization: Cache room properties to avoid unnecessary
   // re-renders
   uint8_t cached_blockset_ = 0xFF;
-  uint8_t cached_spriteset_ = 0xFF;
+  int cached_sprite_row_ = -1;
   uint8_t cached_palette_ = 0xFF;
   std::optional<uint8_t> palette_preview_;
   uint8_t cached_layout_ = 0xFF;
@@ -2202,6 +2203,23 @@ constexpr std::array<std::string_view, 297> kRoomNames = {
 
 // RoomTag names defined in room.cc to avoid static initialization order issues
 extern const std::string RoomTag[65];
+
+// Bytes a room's changed object stream needs, including its two-byte header.
+struct RoomObjectSlotRequest {
+  int room_id = 0;
+  size_t bytes = 0;
+};
+
+// Rooms about to be saved together can trade object slots when one of them has
+// outgrown its own. Two swapped rooms of different sizes then save in the space
+// they already use, without needing a new allocation. Only pointers and each
+// room's own stream header move; the caller must then save every listed room,
+// in one transaction. Shared, detached-door and split-table rooms never trade.
+// Returns the written PC ranges, empty when nothing had to move.
+absl::StatusOr<std::vector<std::pair<uint32_t, uint32_t>>>
+ExchangeRoomObjectSlots(Rom* rom,
+                        const std::vector<RoomObjectSlotRequest>& requests,
+                        const DungeonStreamLayout* layout = nullptr);
 
 }  // namespace zelda3
 }  // namespace yaze

@@ -40,6 +40,21 @@ struct OverworldItemArea {
   uint8_t y = 0;
   bool operator==(const OverworldItemArea&) const = default;
 };
+// Splitting a parent-keyed entrance changes both the owner and its local
+// position. The destination and world position identify the original row.
+struct OverworldEntranceArea {
+  uint16_t owner;
+  uint16_t position;
+  int local_x;
+  int local_y;
+  int x;
+  int y;
+  uint8_t target;
+  bool deleted;
+  bool hole;
+  std::optional<uint32_t> placement_id;
+  bool operator==(const OverworldEntranceArea&) const = default;
+};
 // Return-exit ownership and derived camera values (player position is never
 // rewritten by area grouping, so it is not part of the snapshot).
 struct OverworldExitArea {
@@ -57,6 +72,7 @@ struct OverworldExitArea {
   uint16_t player_y = 0;
   bool deleted = false;
   std::optional<uint32_t> placement;
+  bool automatic = true;
   bool operator==(const OverworldExitArea&) const = default;
 };
 struct OverworldPageProperties {
@@ -81,6 +97,7 @@ struct OverworldAreaSnapshot {
   std::vector<OverworldItemArea> items;
   // Empty means "do not touch exits" (older callers); otherwise one per row.
   std::vector<OverworldExitArea> exits;
+  std::vector<OverworldEntranceArea> entrances;
   bool operator==(const OverworldAreaSnapshot&) const = default;
 };
 
@@ -100,6 +117,12 @@ absl::StatusOr<std::vector<OverworldGeometryRow>> PlanExpandedOverworldGeometry(
     std::span<const OverworldMap> maps);
 absl::StatusOr<std::vector<OverworldGeometryRow>> PlanExpandedOverworldGeometry(
     std::span<const OverworldAreaGeometry> maps);
+
+// Regroups the complete large area owned by `parent` into a north wide area
+// (parent, parent + 1) and a south wide area (parent + 8, parent + 9). Every
+// other screen keeps its grouping. Refuses an incomplete or foreign footprint.
+absl::StatusOr<std::vector<OverworldAreaGeometry>> SplitLargeAreaIntoWides(
+    std::span<const OverworldAreaGeometry> maps, int parent);
 
 }  // namespace yaze::zelda3
 #endif
