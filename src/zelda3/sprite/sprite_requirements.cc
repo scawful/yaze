@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "absl/status/status.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "hacks/oracle/fortress_sprite_graphics.h"
 #include "nlohmann/json.hpp"
@@ -324,36 +325,6 @@ absl::StatusOr<uint8_t> ParseByte(const json& value, std::string_view field) {
   return static_cast<uint8_t>(*parsed);
 }
 
-absl::StatusOr<SpriteDynamicVramInfo> ParseDynamicVramInfo(const json& dyn) {
-  SpriteDynamicVramInfo info;
-  if (dyn.contains("reads_slots") && dyn["reads_slots"].is_array()) {
-    auto v = ParseByteArray(dyn["reads_slots"], "dynamic_vram.reads_slots");
-    if (!v.ok())
-      return v.status();
-    info.reads_slots = std::move(*v);
-  }
-  if (dyn.contains("vram_slots") && dyn["vram_slots"].is_array()) {
-    auto v = ParseByteArray(dyn["vram_slots"], "dynamic_vram.vram_slots");
-    if (!v.ok())
-      return v.status();
-    info.vram_slots = std::move(*v);
-  }
-  if (dyn.contains("full_slots") && dyn["full_slots"].is_array()) {
-    auto v = ParseByteArray(dyn["full_slots"], "dynamic_vram.full_slots");
-    if (!v.ok())
-      return v.status();
-    info.full_slots = std::move(*v);
-  }
-  if (dyn.contains("tiles") && dyn["tiles"].is_array()) {
-    auto v = ParseByteArray(dyn["tiles"], "dynamic_vram.tiles");
-    if (!v.ok())
-      return v.status();
-    info.tiles = std::move(*v);
-  }
-  info.boss_dma = dyn.value("boss_dma", false);
-  return info;
-}
-
 absl::StatusOr<SpriteRequirementScope> ParseScope(const json& value,
                                                   std::string_view field) {
   if (!value.is_string()) {
@@ -402,6 +373,37 @@ absl::StatusOr<std::vector<uint8_t>> ParseByteArray(const json& arr,
     out.push_back(*b);
   }
   return out;
+}
+
+absl::StatusOr<SpriteDynamicVramInfo> ParseDynamicVramInfo(const json& dyn) {
+  if (!dyn.is_object())
+    return absl::InvalidArgumentError("dynamic_vram must be an object");
+  SpriteDynamicVramInfo info;
+  for (auto [field, slots] : {std::pair{"reads_slots", &info.reads_slots},
+                              std::pair{"vram_slots", &info.vram_slots},
+                              std::pair{"full_slots", &info.full_slots}}) {
+    if (!dyn.contains(field))
+      continue;
+    auto values =
+        ParseByteArray(dyn[field], absl::StrCat("dynamic_vram.", field));
+    if (!values.ok())
+      return values.status();
+    if (std::any_of(values->begin(), values->end(),
+                    [](auto slot) { return slot > 3; }))
+      return absl::InvalidArgumentError(
+          absl::StrCat("dynamic_vram.", field, " expects slots 0 to 3"));
+    *slots = std::move(*values);
+  }
+  if (dyn.contains("tiles")) {
+    auto tiles = ParseByteArray(dyn["tiles"], "dynamic_vram.tiles");
+    if (!tiles.ok())
+      return tiles.status();
+    info.tiles = std::move(*tiles);
+  }
+  if (dyn.contains("boss_dma") && !dyn["boss_dma"].is_boolean())
+    return absl::InvalidArgumentError("dynamic_vram.boss_dma must be boolean");
+  info.boss_dma = dyn.value("boss_dma", false);
+  return info;
 }
 
 absl::StatusOr<std::vector<int>> ParseIntArray(const json& arr,
@@ -599,6 +601,16 @@ bool MatchesOverrideCondition(const SpriteOverrideCondition& when,
   return true;
 }
 
+const SpriteRequirementOverride* FindOverride(
+    const SpriteRequirementEntry& entry, const SpriteLocationContext& ctx,
+    const SpriteRequirementsCatalog& catalog) {
+  for (const auto& ov : entry.overrides) {
+    if (MatchesOverrideCondition(ov.when, ctx, catalog.contracts()))
+      return &ov;
+  }
+  return nullptr;
+}
+
 bool ContainsByte(const std::vector<uint8_t>& vec, uint8_t value) {
   return std::find(vec.begin(), vec.end(), value) != vec.end();
 }
@@ -708,7 +720,7 @@ absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
       entry.world_gate = *wg;
     }
 
-    if (item.contains("dynamic_vram") && item["dynamic_vram"].is_object()) {
+    if (item.contains("dynamic_vram") && !item["dynamic_vram"].is_null()) {
       auto info = ParseDynamicVramInfo(item["dynamic_vram"]);
       if (!info.ok())
         return info.status();
@@ -832,12 +844,15 @@ absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
               return parsed_alt.status();
             parsed_ov.alt_slot = std::move(*parsed_alt);
           }
-          if (ov.contains("dynamic_vram") && ov["dynamic_vram"].is_object()) {
-            auto info = ParseDynamicVramInfo(ov["dynamic_vram"]);
-            if (!info.ok())
-              return info.status();
-            parsed_ov.dynamic_vram = std::move(*info);
-          }
+        }
+        // Exemptions waive a static sheet check. The sprite can still write
+        // tiles, including the D4 Sea Urchin's eight slot-3 tiles.
+        if (!parsed_ov.unmapped && ov.contains("dynamic_vram") &&
+            !ov["dynamic_vram"].is_null()) {
+          auto info = ParseDynamicVramInfo(ov["dynamic_vram"]);
+          if (!info.ok())
+            return info.status();
+          parsed_ov.dynamic_vram = std::move(*info);
         }
         entry.overrides.push_back(std::move(parsed_ov));
       }
@@ -1127,43 +1142,39 @@ SpriteLoadEvaluation EvaluateSpriteLocationLoad(
     eval.world_gate_mismatch = true;
   }
 
-  if (entry->kind == SpriteRequirementKind::kPage0) {
-    eval.status = SpriteLoadStatus::kExemptPage0;
-    return eval;
-  }
-  if (entry->kind == SpriteRequirementKind::kDynamicVram) {
-    eval.status = SpriteLoadStatus::kExemptDynamic;
-    return eval;
-  }
-
-  // Evaluate contextual overrides in order before falling back to base rule.
   std::optional<SpriteSlotRequirement> primary = entry->primary;
   std::optional<SpriteSlotRequirement> alt_slot = entry->alt_slot;
-  for (const auto& ov : entry->overrides) {
-    if (MatchesOverrideCondition(ov.when, ctx, catalog->contracts())) {
-      eval.matched_override = true;
-      eval.note = ov.note;
-      if (!ov.name.empty()) {
-        eval.resolved_name = ov.name;
-      }
-      if (ov.exempt) {
-        eval.status = SpriteLoadStatus::kExemptOverride;
-        return eval;
-      }
-      if (ov.unmapped) {
-        eval.status = SpriteLoadStatus::kUnmapped;
-        eval.diagnostic_code = "SPR-GFX-002";
-        return eval;
-      }
-      if (ov.dynamic_vram.has_value()) {
-        eval.status = SpriteLoadStatus::kExemptDynamic;
-        return eval;
-      }
-      if (ov.primary.has_value()) {
-        primary = ov.primary;
-      }
-      alt_slot = ov.alt_slot;
-      break;
+  const auto* ov = FindOverride(*entry, ctx, *catalog);
+  if (ov) {
+    eval.matched_override = true;
+    eval.note = ov->note;
+    if (!ov->name.empty())
+      eval.resolved_name = ov->name;
+    if (ov->unmapped) {
+      eval.status = SpriteLoadStatus::kUnmapped;
+      eval.diagnostic_code = "SPR-GFX-002";
+      return eval;
+    }
+    if (ov->dynamic_vram) {
+      eval.status = SpriteLoadStatus::kExemptDynamic;
+      return eval;
+    }
+    if (ov->exempt) {
+      eval.status = SpriteLoadStatus::kExemptOverride;
+      return eval;
+    }
+    if (ov->primary)
+      primary = ov->primary;
+    alt_slot = ov->alt_slot;
+  }
+  if (!ov || !ov->primary) {
+    if (entry->kind == SpriteRequirementKind::kPage0) {
+      eval.status = SpriteLoadStatus::kExemptPage0;
+      return eval;
+    }
+    if (entry->kind == SpriteRequirementKind::kDynamicVram) {
+      eval.status = SpriteLoadStatus::kExemptDynamic;
+      return eval;
     }
   }
 
@@ -1223,18 +1234,15 @@ const SpriteDynamicVramInfo* ResolveEffectiveDynamicVram(
   if (entry == nullptr || catalog == nullptr) {
     return nullptr;
   }
-  for (const auto& ov : entry->overrides) {
-    if (!MatchesOverrideCondition(ov.when, ctx, catalog->contracts())) {
-      continue;
-    }
-    if (ov.dynamic_vram.has_value()) {
-      return &*ov.dynamic_vram;
-    }
-    if (ov.exempt || ov.unmapped || ov.primary.has_value()) {
+  if (const auto* ov = FindOverride(*entry, ctx, *catalog)) {
+    if (ov->dynamic_vram)
+      return &*ov->dynamic_vram;
+    if (ov->exempt || ov->unmapped || ov->primary)
       return nullptr;
-    }
-    break;
   }
+  if (entry->scope != SpriteRequirementScope::kBoth &&
+      entry->scope != ctx.scope)
+    return nullptr;
   return entry->dynamic_vram.has_value() ? &*entry->dynamic_vram : nullptr;
 }
 
@@ -1249,7 +1257,9 @@ bool DynamicVramWritesSlot(const SpriteDynamicVramInfo& info, int slot) {
 
 bool SpriteUsesStaticSlot(const SpriteRequirementEntry* entry,
                           const SpriteLoadEvaluation& eval, int slot) {
-  if (entry == nullptr || entry->kind != SpriteRequirementKind::kStaticSheet ||
+  if (entry == nullptr ||
+      (!eval.matched_override &&
+       entry->kind != SpriteRequirementKind::kStaticSheet) ||
       slot < 0 || slot > 3) {
     return false;
   }
@@ -1316,7 +1326,7 @@ std::vector<DynamicVramSlotConflict> FindDynamicVramSlotConflicts(
         }
         conflicts.push_back(DynamicVramSlotConflict{
             .dynamic_sprite_id = unique_ids[i],
-            .dynamic_sprite_name = dyn_entry->name,
+            .dynamic_sprite_name = evals[i].resolved_name,
             .static_sprite_id = unique_ids[j],
             .static_sprite_name = evals[j].resolved_name,
             .slot = static_cast<uint8_t>(slot),
@@ -1410,17 +1420,31 @@ SpriteSheetFootprint DescribeSpriteSheetFootprint(
     out.limitation = "No rule for this scene";
     return out;
   }
-  // The placement checker exempts dynamic uploads before checking overrides.
-  // Do not attribute e.g. the mushroom upload to a pipe in a D8 room.
-  if (entry->kind != SpriteRequirementKind::kStaticSheet) {
-    for (const auto& change : entry->overrides) {
-      if (!MatchesOverrideCondition(change.when, context, catalog.contracts()))
-        continue;
-      out.load.status = SpriteLoadStatus::kUnmapped;
-      out.limitation =
-          change.note.empty() ? "Scene-specific graphics" : change.note;
+  if (out.load.status == SpriteLoadStatus::kExemptDynamic) {
+    out.limitation = "Upload extent unknown";
+    const auto* dynamic = ResolveEffectiveDynamicVram(entry, context, &catalog);
+    if (!dynamic)
       return out;
+    const auto& dma = *dynamic;
+    for (auto slot : dma.full_slots) {
+      if (slot >= 4)
+        continue;
+      for (int i = 0; i < 64; ++i)
+        out.writes.set(slot * 64 + i);
     }
+    for (auto tile : dma.tiles)
+      out.writes.set(tile);
+    if (out.writes.any())
+      out.limitation = "Known writes only. Other tiles unresolved";
+    return out;
+  }
+  // A scene-only exemption (for example a Sky pipe) must never fall
+  // back to the base actor's tile list or upload.
+  if (out.load.matched_override && !out.load.expected_primary &&
+      entry->kind != SpriteRequirementKind::kStaticSheet) {
+    out.limitation =
+        out.load.note.empty() ? "Scene-specific graphics" : out.load.note;
+    return out;
   }
   const int slot = out.load.matched_slot;
   const bool reads_fd =
@@ -1443,23 +1467,6 @@ SpriteSheetFootprint DescribeSpriteSheetFootprint(
   }
   if (entry->kind == SpriteRequirementKind::kStaticSheet && slot < 0) {
     out.limitation = "No matching loaded slot for these tiles";
-    return out;
-  }
-  if (out.load.status == SpriteLoadStatus::kExemptDynamic) {
-    out.limitation = "Upload extent unknown";
-    if (!entry->dynamic_vram)
-      return out;
-    const auto& dma = *entry->dynamic_vram;
-    for (auto slot : dma.full_slots) {
-      if (slot >= 4)
-        continue;
-      for (int i = 0; i < 64; ++i)
-        out.writes.set(slot * 64 + i);
-    }
-    for (auto tile : dma.tiles)
-      out.writes.set(tile);
-    if (out.writes.any())
-      out.limitation = "Known writes only. Other tiles unresolved";
     return out;
   }
   if (out.load.status == SpriteLoadStatus::kExemptPage0) {

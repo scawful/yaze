@@ -405,12 +405,14 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
         *eval.world_gate);
   }
   std::set<int> slots;
-  if (catalog && entry && entry->dynamic_vram) {
-    for (int slot : entry->dynamic_vram->vram_slots)
+  const auto* dynamic_rule =
+      ResolveEffectiveDynamicVram(entry, context, catalog);
+  if (dynamic_rule) {
+    for (int slot : dynamic_rule->vram_slots)
       slots.insert(slot);
-    for (int slot : entry->dynamic_vram->full_slots)
+    for (int slot : dynamic_rule->full_slots)
       slots.insert(slot);
-    for (int slot : entry->dynamic_vram->reads_slots)
+    for (int slot : dynamic_rule->reads_slots)
       slots.insert(slot);
   }
   if (catalog && eval.expected_primary) {
@@ -596,15 +598,14 @@ absl::StatusOr<FrameOwnershipReport> AnalyzeSpriteFrame(
                   {"shared_slots", Json::array()}};
     text += StrFormat("$%02X %s x%d", id, peer.resolved_name, count);
     bool known = false;
+    const auto* peer_rule = ResolveEffectiveDynamicVram(rule, context, catalog);
     for (int slot : slots) {
       auto allowed = catalog ? Expected(peer, slot) : std::vector<uint8_t>{};
-      const bool dynamic =
-          rule && rule->dynamic_vram && Claims(*rule->dynamic_vram, slot);
+      const bool dynamic = peer_rule && Claims(*peer_rule, slot);
       const bool subject_writes =
-          entry && entry->dynamic_vram &&
-          DynamicVramWritesSlot(*entry->dynamic_vram, slot);
-      const bool peer_writes = rule && rule->dynamic_vram &&
-                               DynamicVramWritesSlot(*rule->dynamic_vram, slot);
+          dynamic_rule && DynamicVramWritesSlot(*dynamic_rule, slot);
+      const bool peer_writes =
+          peer_rule && DynamicVramWritesSlot(*peer_rule, slot);
       const bool dynamic_vram_conflict =
           (subject_writes && SpriteUsesStaticSlot(rule, peer, slot)) ||
           (peer_writes && SpriteUsesStaticSlot(entry, eval, slot));

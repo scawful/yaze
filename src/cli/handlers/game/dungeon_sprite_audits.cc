@@ -277,7 +277,8 @@ void CheckSlotOverwrites(const zelda3::SpriteRequirementsCatalog& catalog,
                          int x, int y, std::vector<SpriteSlotOverwrite>& out) {
   using Scope = zelda3::SpriteRequirementScope;
   const auto* entry = catalog.Find(reader.sprite_id);
-  if (!entry || (entry->scope != Scope::kBoth && entry->scope != context.scope))
+  if (!entry || (entry->scope != Scope::kBoth &&
+                 entry->scope != context.scope && !reader.matched_override))
     return;
   std::set<int> slots;
   if (reader.matched_slot >= 0)
@@ -295,9 +296,6 @@ void CheckSlotOverwrites(const zelda3::SpriteRequirementsCatalog& catalog,
     if (id == reader.sprite_id)
       continue;
     const auto* writer = catalog.Find(static_cast<uint8_t>(id));
-    if (!writer ||
-        (writer->scope != Scope::kBoth && writer->scope != context.scope))
-      continue;
     const auto* writer_dyn =
         zelda3::ResolveEffectiveDynamicVram(writer, context, &catalog);
     if (!writer_dyn)
@@ -305,7 +303,10 @@ void CheckSlotOverwrites(const zelda3::SpriteRequirementsCatalog& catalog,
     const auto& full = writer_dyn->full_slots;
     for (int slot : slots) {
       if (slot < 4 && std::find(full.begin(), full.end(), slot) != full.end())
-        out.push_back({id, reader.sprite_id, slot, index, x, y, writer->name,
+        out.push_back({id, reader.sprite_id, slot, index, x, y,
+                       zelda3::EvaluateSpriteLocationLoad(
+                           static_cast<uint8_t>(id), context, &catalog)
+                           .resolved_name,
                        reader.resolved_name});
     }
   }

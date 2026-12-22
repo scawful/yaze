@@ -881,5 +881,69 @@ TEST(DungeonSpriteAuditsTest, OverrideDynamicVramExemptsAndChecksConflicts) {
   EXPECT_TRUE(reports[1].dynamic_vram_conflicts.empty());
 }
 
+TEST(DungeonSpriteAuditsTest, ExemptOverrideStillWritesOnlyItsDeclaredTiles) {
+  const auto catalog = zelda3::SpriteRequirementsCatalog::ParseJson(R"json({
+    "schema":"oracle.sprite_requirements.v1", "sprites":[
+      {"id":"0xAE","name":"SeaUrchin","scope":"ow","kind":"static_sheet",
+       "slot":3,"allowed_sheets":["0x8C"],"overrides":[
+         {"when":{"scope":"dungeon","context_ids":["0x34","0x35"]},
+          "name":"SeaUrchin_D4","exempt":true,
+          "dynamic_vram":{"reads_slots":[],"vram_slots":[3],
+                          "tiles":["0xCC","0xCD","0xCE","0xCF","0xDC","0xDD","0xDE","0xDF"]}}]},
+      {"id":"0x1E","name":"Switch","scope":"both","kind":"static_sheet","slot":3,"allowed_sheets":["0xC6"]},
+      {"id":"0xB1","name":"Puffstool","scope":"both","kind":"dynamic_vram",
+       "dynamic_vram":{"full_slots":[3]},"overrides":[
+         {"when":{"scope":"dungeon","context_ids":["0x91"]},"exempt":true,"name":"Pipe"}]}
+    ]})json");
+  ASSERT_TRUE(catalog.ok()) << catalog.status();
+  zelda3::SpriteLocationContext ctx;
+  ctx.scope = zelda3::SpriteRequirementScope::kDungeon;
+  ctx.context_id = 0x34;
+  ctx.effective_sheets = {0, 0, 0, 0xC6};
+  const auto footprint =
+      zelda3::DescribeSpriteSheetFootprint(0xAE, ctx, *catalog);
+  EXPECT_EQ(footprint.load.status, zelda3::SpriteLoadStatus::kExemptDynamic);
+  EXPECT_EQ(footprint.load.resolved_name, "SeaUrchin_D4");
+  EXPECT_EQ(footprint.writes.count(), 8u);
+  EXPECT_TRUE(footprint.writes[0xCC] && footprint.writes[0xDF]);
+  EXPECT_FALSE(footprint.writes[0xE4]);
+  const std::array<uint8_t, 2> actors = {0xAE, 0x1E};
+  auto conflicts = zelda3::FindDynamicVramSlotConflicts(actors, ctx, &*catalog);
+  ASSERT_EQ(conflicts.size(), 1u);
+  EXPECT_EQ(conflicts[0].dynamic_sprite_name, "SeaUrchin_D4");
+  ctx.context_id = 0x36;
+  EXPECT_TRUE(
+      zelda3::FindDynamicVramSlotConflicts(actors, ctx, &*catalog).empty());
+  EXPECT_FALSE(
+      zelda3::DescribeSpriteSheetFootprint(0xAE, ctx, *catalog).writes.any());
+  ctx.scope = zelda3::SpriteRequirementScope::kOverworld;
+  ctx.context_id = 0x34;
+  EXPECT_FALSE(zelda3::EvaluateSpriteLocationLoad(0xAE, ctx, &*catalog).ok());
+  EXPECT_FALSE(
+      zelda3::DescribeSpriteSheetFootprint(0xAE, ctx, *catalog).writes.any());
+  ctx.scope = zelda3::SpriteRequirementScope::kDungeon;
+  const std::array<uint8_t, 2> mushroom = {0xB1, 0x1E};
+  EXPECT_EQ(
+      zelda3::FindDynamicVramSlotConflicts(mushroom, ctx, &*catalog).size(),
+      1u);
+  ctx.context_id = 0x91;
+  EXPECT_TRUE(
+      zelda3::FindDynamicVramSlotConflicts(mushroom, ctx, &*catalog).empty());
+  EXPECT_FALSE(
+      zelda3::DescribeSpriteSheetFootprint(0xB1, ctx, *catalog).writes.any());
+}
+
+TEST(DungeonSpriteAuditsTest, InvalidUploadSlotsAreNeverAnExemption) {
+  for (const std::string slots : {"[4]", "\"3\"", "[256]"}) {
+    const auto catalog = zelda3::SpriteRequirementsCatalog::ParseJson(
+        R"json({"schema":"oracle.sprite_requirements.v1","sprites":[
+      {"id":"0xAE","name":"SeaUrchin","scope":"both","kind":"static_sheet",
+       "slot":3,"allowed_sheets":["0x8C"],"overrides":[
+          {"when":{"scope":"dungeon"},"exempt":true,"dynamic_vram":{"vram_slots":)json" +
+        slots + "}}]}]}");
+    EXPECT_FALSE(catalog.ok()) << slots;
+  }
+}
+
 }  // namespace
 }  // namespace yaze::cli::handlers
