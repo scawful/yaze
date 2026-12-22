@@ -787,8 +787,8 @@ TEST_F(NativePlacementSaveTest, FullTableStillChecksPositionAndListLength) {
   for (int n = 0; live < 128; ++n, ++live) {
     const auto result =
         service.InsertEntity("sprite",
-                             ImVec2(static_cast<float>(n % 64 * 16),
-                                    static_cast<float>(3104 + n / 64 * 16)),
+                             ImVec2(static_cast<float>(n % 32 * 16),
+                                    static_cast<float>(3104 + n / 32 * 16)),
                              0xB0, 1);
     ASSERT_TRUE(result.ok()) << live << ": " << result.status;
   }
