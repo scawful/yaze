@@ -1896,6 +1896,11 @@ std::vector<ProjectSpritePreview> BuildOracleLayouts() {
                          0, 0x180, 64}}}},
       {.layout =
            Unavailable(0x66, "Stretch-Mushroom (Red 4-Way)", kUnknownLook)},
+      // Map $07 loads another sheet in the Tektite slot during phase 1.
+      {.layout = {.sprite_id = 0xC9,
+                  .name = "Tektite",
+                  .tiles = {Big(-8, 0, 0x08, 3), Big(8, 0, 0x08, 3, true)},
+                  .graphics_sheet = 0x83}},
       // Sprites/Enemies/leever.asm:120 frame 0 (surfaced)
       {.layout = {.sprite_id = 0x71,
                   .name = "Leever",

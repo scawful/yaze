@@ -303,6 +303,7 @@ TEST(SpritePreviewExportTest, OracleActorsKeepTheirSheetInEveryRoom) {
       {0x8A, {kDungeon, 0, 0x13D}, 0xC5},  {0x8F, {kDungeon, 0, 0x0B1}, 0x93},
       {0xA4, {kDungeon, 0, 0x08A}, 0x82},  {0xAE, {kOverworld, 0, 0x35}, 0x84},
       {0xAE, {kOverworld, 0, 0x75}, 0x8C}, {0xAF, {kDungeon, 0, 0x095}, 0x82},
+      {0xC9, {kOverworld, 0, 0x07}, 0x83},
   };
   for (const auto& test : cases) {
     SCOPED_TRACE(::testing::Message() << "sprite " << int{test.id} << " place "
