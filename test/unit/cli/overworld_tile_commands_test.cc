@@ -723,7 +723,19 @@ TEST_F(OverworldTileRomTest, NativeAddSpriteReportsPlacementSlots) {
 
 // Runs on a copy of a real expanded project when the fixture ROM is one: fill
 // its placement table, then add, move and remove one more sprite on disk.
-TEST_F(OverworldTileRomTest, FullProjectTableStillAddsMovesAndRemoves) {
+class OverworldFullProjectRomTest : public OverworldTileRomTest {
+ protected:
+  // The shared setup loads the maps before a current project's page Tile16 is
+  // admitted, which fails. Each step here loads its own copy instead.
+  void SetUp() override {
+    rom_path_ = test::FindOracleRomFixture();
+    if (rom_path_.empty())
+      GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to a copy of an Oracle ROM";
+    ASSERT_TRUE(rom_.LoadFromFile(rom_path_).ok());
+  }
+};
+
+TEST_F(OverworldFullProjectRomTest, FullTableStillAddsMovesAndRemoves) {
   Rom source;
   ASSERT_TRUE(source.LoadFromData(rom_.vector()).ok());
   source.EnableExperimentalPageTile16();
