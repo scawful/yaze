@@ -878,8 +878,13 @@ absl::StatusOr<uint32_t> FindFirstFit(
       candidate = bank_end;
     }
   }
-  return absl::ResourceExhaustedError(
-      absl::StrFormat("No declared free interval fits %u bytes", size));
+  uint32_t largest = 0;
+  for (const auto& interval : free_intervals)
+    largest = std::max(largest, interval.end - interval.begin);
+  return absl::ResourceExhaustedError(absl::StrFormat(
+      "Not enough ROM space: this room needs %u bytes in one piece, but the "
+      "largest free gap is %u bytes",
+      size, largest));
 }
 
 void ConsumeInterval(std::vector<DungeonStreamPcRange>* free_intervals,

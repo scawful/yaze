@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "app/editor/dungeon/dungeon_project_labels.h"
 #include "rom/expanded_overworld_layout_descriptor.h"
 
 namespace yaze::editor {
@@ -1310,6 +1311,90 @@ void authoring_save_workflow_test_support::AuthoringSaveWorkflowTest::
 }
 
 TEST_F(AuthoringSaveWorkflowTest,
+       SourceProjectSaveMovesSwappedRoomNamesAndDungeons) {
+  const auto fixture = CopyProject("source-room-swap-save");
+  ASSERT_NO_FATAL_FAILURE(BindGraphicsSources(fixture));
+  const auto planning = fixture.root / "Docs/Dev/Planning";
+  std::filesystem::create_directories(planning);
+  const auto list = planning / "dungeons.json";
+  std::ofstream(list, std::ios::binary) << R"json({
+  "dungeons": [
+    {"id": "D1", "name": "Grotto", "vanilla_name": "", "rooms": [
+      {"id": "0x25", "name": "Grotto - Hall", "grid_row": 2, "grid_col": 5,
+       "type": "normal", "palette": 0, "blockset": 0, "spriteset": 0,
+       "tag1": 0, "tag2": 0}],
+     "stairs": [], "holewarps": [], "doors": []},
+    {"id": "D2", "name": "Castle", "vanilla_name": "", "rooms": [
+      {"id": "0x30", "name": "Castle - Gate", "grid_row": 3, "grid_col": 0,
+       "type": "normal", "palette": 0, "blockset": 0, "spriteset": 0,
+       "tag1": 0, "tag2": 0}],
+     "stairs": [], "holewarps": [], "doors": []}]
+})json";
+  {
+    project::YazeProject project;
+    ASSERT_OK(project.Open(fixture.project.string()));
+    dungeon_project_labels::ClearRoomLabel(&project, 0x25);
+    dungeon_project_labels::ClearRoomLabel(&project, 0x30);
+    dungeon_project_labels::SetRoomLabel(&project, 0x25, "My Hall");
+    ASSERT_OK(project.Save());
+  }
+  const auto list_before = ReadFile(list);
+  ASSERT_NO_FATAL_FAILURE(Open(fixture));
+  ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kDungeon));
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetDungeonEditor();
+  ASSERT_NE(dungeon, nullptr);
+  const auto owner = [&](int room) {
+    return dungeon_project_labels::GetDungeonNameForRoom(
+        manager_->GetCurrentProject(), room);
+  };
+  const auto grotto = owner(0x25);
+  const auto castle = owner(0x30);
+  ASSERT_FALSE(grotto.empty());
+  ASSERT_NE(grotto, castle);
+
+  const auto edit_and_save = [&] {
+    auto& room = dungeon->rooms()[0x25];
+    const uint8_t holewarp = room.holewarp() == 0x26 ? 0x27 : 0x26;
+    ASSERT_OK(dungeon->EditRoomMetadataBatch(
+        {{0x25, {RoomMetadataField::kHolewarp, holewarp}}}));
+    ASSERT_OK(manager_->SaveCurrentSession());
+    EXPECT_FALSE(manager_->IsCurrentProjectDirty());
+  };
+  dungeon->TrackRoomSwap(0x25, 0x30);
+  EXPECT_EQ(ReadFile(list), list_before);
+  ASSERT_NO_FATAL_FAILURE(edit_and_save());
+  EXPECT_FALSE(dungeon->HasPendingRoomSwapOwnership());
+  EXPECT_NE(ReadFile(list), list_before);
+  EXPECT_EQ(owner(0x25), castle);
+  EXPECT_EQ(owner(0x30), grotto);
+  const auto expect_names = [](const project::YazeProject* project) {
+    EXPECT_EQ(dungeon_project_labels::FindRoomOverride(project, 0x30),
+              "My Hall");
+    EXPECT_TRUE(
+        dungeon_project_labels::FindRoomOverride(project, 0x25).empty());
+  };
+  expect_names(manager_->GetCurrentProject());
+  project::YazeProject saved;
+  ASSERT_OK(saved.Open(fixture.project.string()));
+  expect_names(&saved);
+
+  // The next Save has no swap left to apply.
+  const auto list_after = ReadFile(list);
+  ASSERT_NO_FATAL_FAILURE(edit_and_save());
+  EXPECT_EQ(ReadFile(list), list_after);
+  expect_names(manager_->GetCurrentProject());
+
+  // An unreadable list never blocks the rooms, and the swap waits for it.
+  dungeon->TrackRoomSwap(0x25, 0x30);
+  std::ofstream(list, std::ios::binary) << "{";
+  const auto rom_before = ReadFile(fixture.rom);
+  ASSERT_NO_FATAL_FAILURE(edit_and_save());
+  EXPECT_NE(ReadFile(fixture.rom), rom_before);
+  EXPECT_TRUE(dungeon->HasPendingRoomSwapOwnership());
+  expect_names(manager_->GetCurrentProject());
+}
+
+TEST_F(AuthoringSaveWorkflowTest,
        SourceDfNormalSaveUndoAndFreshReopenKeepLegacyRom) {
   const auto fixture = CopyProject("source-df-normal-save");
   ASSERT_NO_FATAL_FAILURE(BindGraphicsSources(fixture));
@@ -1723,8 +1808,8 @@ TEST_F(AuthoringSaveWorkflowTest,
   toolbar.on_toggle_annotation_notes();
   EXPECT_EQ(toolbar.are_annotation_notes_visible(), initial_notes_visible);
 
-  auto render_area_gfx = [&](int focus_tab_index, float width = 640.0f)
-      -> std::string {
+  auto render_area_gfx = [&](int focus_tab_index,
+                             float width = 640.0f) -> std::string {
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImVec2(width, 720));
@@ -1835,8 +1920,9 @@ TEST_F(AuthoringSaveWorkflowTest,
                               : static_cast<int>(winner - counts);
   }
   EXPECT_EQ(OverworldPagePaletteRows(page_model, 0), expected_rows);
-  EXPECT_EQ(area_gfx->vector(), BuildRemappedTile8AreaGraphics(
-                                   ow_map->current_graphics(), &expected_rows));
+  EXPECT_EQ(area_gfx->vector(),
+            BuildRemappedTile8AreaGraphics(ow_map->current_graphics(),
+                                           &expected_rows));
   EXPECT_EQ(util::ComputeFileSha1Hex(fixture.rom.string()),
             fixture.source_hash);
 }

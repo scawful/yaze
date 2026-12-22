@@ -182,7 +182,7 @@ void RoomMatrixCensusOverlay::Update(Rom* rom) {
       error_ = std::string(result.status().message());
     }
   }
-  if (!enabled_) {
+  if (!enabled_ && !needed_) {
     return;
   }
   if (rom == nullptr || !rom->is_loaded()) {

@@ -377,6 +377,7 @@ absl::Status DungeonEditorV2::PreflightRoomTransfer(
     });
     if (pending.size() < 2)
       return absl::FailedPreconditionError("Both rooms must remain loaded.");
+    RETURN_IF_ERROR(shadow->ExchangePendingObjectSlots());
     for (size_t i = 0; i + 1 < pending.size(); ++i) {
       RETURN_IF_ERROR(shadow->SaveRoomData(pending[i]));
     }
@@ -601,6 +602,10 @@ DungeonEditorV2::PrepareRoomExchange(int first, int second,
                                      std::string* summary) {
   if (first == second || !summary)
     return absl::InvalidArgumentError("Choose two different rooms.");
+  for (const int id : {first, second}) {
+    if (rom_ && rom_->is_loaded() && IsValidRoomId(id))
+      RETURN_IF_ERROR(exchange_routes::CheckRoom(*rom_, id));
+  }
   RETURN_IF_ERROR(EnsureRoomTransferLoaded(first));
   RETURN_IF_ERROR(EnsureRoomTransferLoaded(second));
   if (zelda3::IsCompiledSplitTableRom(rom_->vector()))

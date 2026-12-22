@@ -69,8 +69,13 @@ absl::Status DungeonEditorV2::PublishDungeonList(
     const std::string& expected, const std::string& replacement) {
   ASSIGN_OR_RETURN(const auto path, DungeonRegistryPath());
   RETURN_IF_ERROR(core::PublishDungeonRegistry(path, expected, replacement));
-  static_cast<EditorManager*>(dependencies_.custom_data)
-      ->ReloadProjectRegistryIfChanged();
+  RefreshDungeonListViews();
+  return absl::OkStatus();
+}
+
+void DungeonEditorV2::RefreshDungeonListViews() {
+  if (auto* manager = static_cast<EditorManager*>(dependencies_.custom_data))
+    manager->ReloadProjectRegistryIfChanged();
   InvalidateDungeonRenderContextCensus();
   InvalidateConnectedRoomGraphs();
   room_selector_.InvalidateRoomLabelCache();
@@ -78,7 +83,6 @@ absl::Status DungeonEditorV2::PublishDungeonList(
     room_matrix_panel_->census_overlay().Invalidate();
   if (workbench_matrix_)
     workbench_matrix_->census_overlay().Invalidate();
-  return absl::OkStatus();
 }
 
 zelda3::RoomLinkFactsLookup DungeonEditorV2::MakeRoomFactsLookup(
@@ -208,24 +212,56 @@ void DungeonEditorV2::TrackRoomSwap(int first, int second) {
     pending_room_swaps_.push_back(swap);
 }
 
+absl::StatusOr<std::optional<core::DungeonRegistryEdit>>
+DungeonEditorV2::PlanSwappedDungeonList() const {
+  const auto path = DungeonRegistryPath();
+  if (!path.ok()) {
+    if (absl::IsNotFound(path.status()) || !dependencies_.project ||
+        !dependencies_.project->project_opened())
+      return std::nullopt;
+    return path.status();
+  }
+  std::error_code error;
+  if (!std::filesystem::exists(*path, error))
+    return std::nullopt;
+  core::DungeonRegistryEdit list;
+  ASSIGN_OR_RETURN(list.before, core::ReadDungeonRegistry(*path));
+  list.after = list.before;
+  for (const auto& [first, second] : pending_room_swaps_) {
+    ASSIGN_OR_RETURN(auto edit,
+                     core::PlanDungeonRoomSwap(list.after, first, second));
+    list.after = std::move(edit.after);
+  }
+  return list;
+}
+
+absl::StatusOr<std::optional<core::SourceArtifactUpdate>>
+DungeonEditorV2::PlanRoomSwapOwnership(project::YazeProject* project) const {
+  ASSIGN_OR_RETURN(auto list, PlanSwappedDungeonList());
+  for (const auto& [first, second] : pending_room_swaps_)
+    dungeon_project_labels::SwapRoomOverrides(project, first, second);
+  if (!list || !list->changed())
+    return std::nullopt;
+  ASSIGN_OR_RETURN(auto path, DungeonRegistryPath());
+  return core::SourceArtifactUpdate{std::move(path), std::move(list->before),
+                                    std::move(list->after)};
+}
+
+void DungeonEditorV2::AcceptRoomSwapOwnership() {
+  if (pending_room_swaps_.empty())
+    return;
+  pending_room_swaps_.clear();
+  RefreshDungeonListViews();
+  if (auto* manager = static_cast<EditorManager*>(dependencies_.custom_data))
+    manager->RefreshResourceLabelProvider();
+}
+
 absl::Status DungeonEditorV2::PublishRoomSwapOwnership() {
   if (pending_room_swaps_.empty())
     return absl::OkStatus();
-  const auto path = DungeonRegistryPath();
-  std::error_code error;
-  if (path.ok() && std::filesystem::exists(*path, error)) {
-    ASSIGN_OR_RETURN(const auto before, core::ReadDungeonRegistry(*path));
-    std::string after = before;
-    for (const auto& [first, second] : pending_room_swaps_) {
-      ASSIGN_OR_RETURN(auto edit,
-                       core::PlanDungeonRoomSwap(after, first, second));
-      after = std::move(edit.after);
-    }
-    RETURN_IF_ERROR(PublishDungeonList(before, after));
-  } else if (!path.ok() && !absl::IsNotFound(path.status()) &&
-             dependencies_.project && dependencies_.project->project_opened()) {
-    return path.status();
-  }
+  ASSIGN_OR_RETURN(const auto list, PlanSwappedDungeonList());
+  if (list)
+    RETURN_IF_ERROR(PublishDungeonList(list->before, list->after));
   const auto swaps = std::exchange(pending_room_swaps_, {});
   for (const auto& [first, second] : swaps)
     RETURN_IF_ERROR(SwapRoomLabelOverrides(first, second));

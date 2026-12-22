@@ -2204,6 +2204,23 @@ constexpr std::array<std::string_view, 297> kRoomNames = {
 // RoomTag names defined in room.cc to avoid static initialization order issues
 extern const std::string RoomTag[65];
 
+// Bytes a room's changed object stream needs, including its two-byte header.
+struct RoomObjectSlotRequest {
+  int room_id = 0;
+  size_t bytes = 0;
+};
+
+// Rooms about to be saved together can trade object slots when one of them has
+// outgrown its own. Two swapped rooms of different sizes then save in the space
+// they already use, without needing a new allocation. Only pointers and each
+// room's own stream header move; the caller must then save every listed room,
+// in one transaction. Shared, detached-door and split-table rooms never trade.
+// Returns the written PC ranges, empty when nothing had to move.
+absl::StatusOr<std::vector<std::pair<uint32_t, uint32_t>>>
+ExchangeRoomObjectSlots(Rom* rom,
+                        const std::vector<RoomObjectSlotRequest>& requests,
+                        const DungeonStreamLayout* layout = nullptr);
+
 }  // namespace zelda3
 }  // namespace yaze
 

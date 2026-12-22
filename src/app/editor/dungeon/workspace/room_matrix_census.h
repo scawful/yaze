@@ -49,8 +49,12 @@ class RoomMatrixCensusOverlay {
     }
   }
 
-  // Starts a computation when enabled and the ROM changed; polls a running
-  // one. Call once per frame before drawing.
+  // Computes without coloring the matrix, for callers that only need the free
+  // and reclaimable rooms.
+  void SetNeeded(bool needed) { needed_ = needed; }
+
+  // Starts a computation when enabled or needed and the ROM changed; polls a
+  // running one. Call once per frame before drawing.
   void Update(Rom* rom);
   void Invalidate() {
     stop_source_.request_stop();
@@ -66,6 +70,11 @@ class RoomMatrixCensusOverlay {
   const zelda3::RoomCensus* census() const {
     return enabled_ && census_.has_value() ? &*census_ : nullptr;
   }
+  // The last result, whether or not the overlay is showing.
+  const zelda3::RoomCensus* data() const {
+    return census_.has_value() ? &*census_ : nullptr;
+  }
+  const std::string& error() const { return error_; }
   bool computing() const { return pending_.valid(); }
 
   // Cell styling. Only meaningful when census() is non-null.
@@ -102,6 +111,7 @@ class RoomMatrixCensusOverlay {
 
   ManifestProvider manifest_provider_;
   bool enabled_ = false;
+  bool needed_ = false;
   bool stale_ = true;
   const Rom* computed_for_ = nullptr;
   uint64_t observed_asset_generation_ = 0;
