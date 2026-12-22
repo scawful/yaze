@@ -11,6 +11,10 @@
 # Idempotent: re-running for a commit that is already promoted verifies it and exits 0.
 set -euo pipefail
 
+# The editor and z3ed honor this runtime override before BUILD_INFO.txt.
+# Qualify the staged files even when the calling shell just built Dev.
+unset YAZE_BUILD_CHANNEL
+
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 installer="$script_dir/install-nightly-local.sh"
 channel_root="${YAZE_CHANNEL_ROOT:-$HOME/.local/yaze}"

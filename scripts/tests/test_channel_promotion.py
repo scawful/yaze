@@ -33,6 +33,7 @@ if [[ -n "$info" ]]; then
   value="$(sed -n 's/^channel=//p' "$info" | head -n 1)"
   [[ -z "$value" ]] || channel="$value"
 fi
+channel="${YAZE_BUILD_CHANNEL:-$channel}"
 echo "0.8.0+gfixture · $channel · 2026-01-01T00:00:00Z"
 """
 
@@ -209,14 +210,14 @@ class PromoteChannelTest(unittest.TestCase):
             "YAZE_PROMOTE_CODESIGN": "true",
         }
 
-    def make_dev_release(self, build_type="RelWithDebInfo", dirty="false"):
+    def make_dev_release(self, build_type="RelWithDebInfo", dirty="false", binary=FAKE_BINARY):
         commit = self.commits[-1]
         release = self.channels / "dev" / "releases" / "20260101-000000.fixture"
         macos = release / "yaze.app" / "Contents" / "MacOS"
         macos.mkdir(parents=True)
-        (macos / "yaze").write_text(FAKE_BINARY)
+        (macos / "yaze").write_text(binary)
         (macos / "yaze").chmod(0o755)
-        (release / "z3ed").write_text(FAKE_BINARY)
+        (release / "z3ed").write_text(binary)
         (release / "z3ed").chmod(0o755)
         os.symlink(macos / "yaze", release / "yaze")
         (release / "BUILD_INFO.txt").write_text(
@@ -232,6 +233,22 @@ class PromoteChannelTest(unittest.TestCase):
         )
         os.symlink(release, self.channels / "dev" / "current")
         return release
+
+    def test_build_override_cannot_veto_a_valid_daily_release(self):
+        self.make_dev_release()
+        self.env["YAZE_BUILD_CHANNEL"] = "dev"
+        result = self.promote("--defer-gateway")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cli = self.channels / "daily/current/z3ed"
+        self.assertIn("· daily ·", run([str(cli), "--version"]).stdout)
+
+    def test_build_override_cannot_mask_a_mislabeled_release(self):
+        self.make_dev_release(binary=FAKE_BINARY.replace('channel="$value"', 'channel=dev'))
+        self.env["YAZE_BUILD_CHANNEL"] = "daily"
+        result = self.promote("--defer-gateway")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not report channel 'daily'", result.stderr)
+        self.assertFalse((self.channels / "daily/current").exists())
 
     def test_refuses_changed_source_cli_before_activation(self):
         release = self.make_dev_release()
