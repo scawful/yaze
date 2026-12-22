@@ -1,5 +1,6 @@
 #include "cli/handlers/game/dungeon_edit_commands.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -275,6 +276,65 @@ TEST(DungeonEntranceEditCommandsTest,
   for (int pc = 0x14813; pc < 0x158B3; ++pc) {
     ASSERT_EQ(fixture.rom.vector()[pc], 0xA5) << "pc=0x" << std::hex << pc;
   }
+}
+
+TEST(DungeonEntranceEditCommandsTest,
+     CameraBoundariesWriteInStoredOrderAndSyncLegacy) {
+  std::vector<uint8_t> image(0x200000, 0x00);
+  yaze::test::InstallExpandedEntranceLoader(image);
+  TempFileRomFixture fixture(image);
+  ASSERT_TRUE(fixture.rom.is_loaded());
+  const auto layout = zelda3::ResolveEntranceLayout(fixture.rom.vector());
+  ASSERT_TRUE(layout.ok()) << layout.status();
+
+  handlers::DungeonSetEntranceCommandHandler setter;
+  const std::string bounds = "--camera-boundaries=0x23,22,21,24,10,0F,11,12";
+  const std::vector<uint8_t> stored = {0x23, 0x22, 0x21, 0x24,
+                                       0x10, 0x0F, 0x11, 0x12};
+  // 0x18 also has a legacy row; 0x8F exists only in the expanded tables.
+  for (const int id : {0x18, 0x8F}) {
+    const auto before = fixture.rom.vector();
+    std::vector<int> expected;
+    const int primary = static_cast<int>(
+        layout->address(zelda3::EntranceField::kScrollEdge, id));
+    const int legacy = static_cast<int>(zelda3::kLegacyEntranceLayout.address(
+        zelda3::EntranceField::kScrollEdge, id));
+    for (int i = 0; i < 8; ++i) {
+      expected.push_back(primary + i);
+      if (id == 0x18) {
+        expected.push_back(legacy + i);
+      }
+    }
+    std::sort(expected.begin(), expected.end());
+
+    std::string output;
+    const auto status =
+        setter.Run({id == 0x18 ? "--entrance=0x18" : "--entrance=0x8F", bounds,
+                    "--write", "--format=json"},
+                   &fixture.rom, &output);
+    ASSERT_TRUE(status.ok()) << status << "\n" << output;
+    const auto after = fixture.rom.vector();
+    EXPECT_EQ(ChangedPcs(before, after), expected);
+    EXPECT_EQ(std::vector<uint8_t>(after.begin() + primary,
+                                   after.begin() + primary + 8),
+              stored);
+    EXPECT_EQ(ReadFileBytes(fixture.rom_path()), after);
+  }
+
+  const auto saved = fixture.rom.vector();
+  for (const char* bad : {"--camera-boundaries=23,22,23,23,10,10,10",
+                          "--camera-boundaries=23,22,23,23,10,10,10,11,12",
+                          "--camera-boundaries=23,22,23,23,10,10,10,100",
+                          "--camera-boundaries=23,22,23,23,10,10,10,zz"}) {
+    std::string output;
+    EXPECT_EQ(setter
+                  .Run({"--entrance=0x8F", bad, "--write", "--format=json"},
+                       &fixture.rom, &output)
+                  .code(),
+              absl::StatusCode::kInvalidArgument)
+        << bad;
+  }
+  EXPECT_EQ(fixture.rom.vector(), saved);
 }
 
 TEST(DungeonEntranceEditCommandsTest,
