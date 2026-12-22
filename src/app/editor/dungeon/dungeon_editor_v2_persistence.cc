@@ -564,16 +564,17 @@ absl::Status DungeonEditorV2::ApplyRoomLabelEdit(
       });
 }
 
-absl::Status DungeonEditorV2::SwapRoomLabelOverrides(int first, int second) {
-  if (!dungeon_project_labels::HasCustomRoomLabel(dependencies_.project,
-                                                  first) &&
-      !dungeon_project_labels::HasCustomRoomLabel(dependencies_.project,
-                                                  second))
+absl::Status DungeonEditorV2::ApplyRoomNameOverrides(
+    const std::map<int, std::string>& names) {
+  if (std::all_of(names.begin(), names.end(), [&](const auto& entry) {
+        return dungeon_project_labels::FindRoomOverride(
+                   dependencies_.project, entry.first) == entry.second;
+      }))
     return absl::OkStatus();
   return ModifyAuthoritativeProjectLabels(
       dependencies_, "Activate this dungeon project before renaming rooms",
       [&](project::YazeProject* project) {
-        dungeon_project_labels::SwapRoomOverrides(project, first, second);
+        dungeon_project_labels::ApplyRoomNames(project, names);
       });
 }
 

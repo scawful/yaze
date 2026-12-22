@@ -5,9 +5,13 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/theme_manager.h"
@@ -170,15 +174,72 @@ inline void ClearRoomLabel(project::YazeProject* project, int room_id) {
   }
 }
 
-// Names typed for two rooms trade places; a room without one stays unnamed.
-inline void SwapRoomOverrides(project::YazeProject* project, int first,
-                              int second) {
-  const auto a = FindRoomOverride(project, first);
-  const auto b = FindRoomOverride(project, second);
-  ClearRoomLabel(project, first);
-  ClearRoomLabel(project, second);
-  SetRoomLabel(project, first, b);
-  SetRoomLabel(project, second, a);
+// Names follow room contents through a set of swaps. Returns the override each
+// swapped room needs afterwards (empty: none). dungeons.json moves the names of
+// rooms it lists, so only typed names and the names of unlisted rooms are
+// carried here. Call before the dungeon list changes.
+inline std::map<int, std::string> PlanSwappedRoomNames(
+    const project::YazeProject& project,
+    const std::vector<std::pair<int, int>>& swaps) {
+  struct Name {
+    std::string text;
+    bool listed = false;
+  };
+  const auto plain = [](int room) {
+    return absl::StrFormat("Room $%03X", room);
+  };
+  const auto file_label = [&](int room) {
+    const auto& labels =
+        project.hack_manifest.project_registry().unlisted_room_labels;
+    const auto it = labels.find(std::to_string(room));
+    return it != labels.end() && it->second != plain(room) ? it->second
+                                                           : std::string();
+  };
+  std::map<int, Name> names;
+  for (const auto& [first, second] : swaps) {
+    for (const int room : {first, second}) {
+      if (names.contains(room))
+        continue;
+      Name name{FindRoomOverride(&project, room),
+                FindDungeonRoom(&project, room) != nullptr};
+      if (name.text.empty() && !name.listed)
+        name.text = file_label(room);
+      if (name.text == plain(room))
+        name.text.clear();
+      names[room] = std::move(name);
+    }
+    // "Fairy Fountain — Room $008" takes the number of its new room.
+    const auto renumber = [&](Name& name, int from, int to) {
+      if (absl::EndsWith(name.text, plain(from))) {
+        name.text.resize(name.text.size() - plain(from).size());
+        name.text += plain(to);
+      }
+    };
+    renumber(names[first], first, second);
+    renumber(names[second], second, first);
+    std::swap(names[first], names[second]);
+  }
+  std::map<int, std::string> overrides;
+  for (const auto& [room, name] : names) {
+    std::string text = name.text;
+    if (!name.listed) {
+      const auto shown = file_label(room);
+      if (text == shown)
+        text.clear();
+      else if (text.empty())
+        text = plain(room);  // Hides the name that left.
+    }
+    overrides[room] = std::move(text);
+  }
+  return overrides;
+}
+
+inline void ApplyRoomNames(project::YazeProject* project,
+                           const std::map<int, std::string>& overrides) {
+  for (const auto& [room, name] : overrides) {
+    ClearRoomLabel(project, room);
+    SetRoomLabel(project, room, name);
+  }
 }
 
 inline std::string GetRoomLabel(const project::YazeProject* project,

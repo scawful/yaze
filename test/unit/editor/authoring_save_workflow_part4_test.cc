@@ -1384,6 +1384,20 @@ TEST_F(AuthoringSaveWorkflowTest,
   EXPECT_EQ(ReadFile(list), list_after);
   expect_names(manager_->GetCurrentProject());
 
+  // A dungeon room that trades with an unlisted one leaves no name behind.
+  dungeon->TrackRoomSwap(0x25, 0x60);
+  ASSERT_NO_FATAL_FAILURE(edit_and_save());
+  project::YazeProject reopened;
+  ASSERT_OK(reopened.Open(fixture.project.string()));
+  for (const auto* project :
+       {static_cast<const project::YazeProject*>(manager_->GetCurrentProject()),
+        static_cast<const project::YazeProject*>(&reopened)}) {
+    EXPECT_EQ(dungeon_project_labels::GetRoomLabel(project, 0x60),
+              "Castle - Gate");
+    EXPECT_EQ(dungeon_project_labels::GetRoomLabel(project, 0x25).find("Gate"),
+              std::string::npos);
+  }
+
   // An unreadable list never blocks the rooms, and the swap waits for it.
   dungeon->TrackRoomSwap(0x25, 0x30);
   std::ofstream(list, std::ios::binary) << "{";

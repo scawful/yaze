@@ -2461,6 +2461,8 @@ absl::Status HackManifest::LoadProjectRegistry(const std::string& code_folder) {
   // project can populate YazeProject::resource_labels and serialize those names
   // into the project file. This intentionally runs after oracle_*_labels.json
   // so stale generated label bundles cannot mask the current dungeon registry.
+  project_registry_.unlisted_room_labels =
+      project_registry_.all_resource_labels["room"];
   size_t dungeon_room_labels = 0;
   for (const auto& dungeon : project_registry_.dungeons) {
     for (const auto& room : dungeon.rooms) {
