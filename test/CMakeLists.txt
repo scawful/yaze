@@ -547,6 +547,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_selection_edit_test.cc
     unit/editor/dungeon_connection_edit_test.cc
     unit/editor/dungeon_room_merge_test.cc
+    unit/editor/overworld_map_merge_test.cc
     unit/editor/dungeon_room_transfer_test.cc
     unit/editor/dungeon_selection_edits_lifecycle_test.cc
     unit/editor/dungeon_connection_edits_lifecycle_test.cc
@@ -922,6 +923,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/authoring_save_workflow_part3_test.cc
     unit/editor/authoring_save_workflow_part4_test.cc
     unit/editor/authoring_save_workflow_bring_in_test.cc
+    unit/editor/authoring_save_workflow_bring_in_maps_test.cc
     unit/editor/oracle_chest_recovery_save_test.cc
     unit/editor/oracle_hack_workflow_backend_test.cc
     unit/editor/dungeon_canvas_transform_test.cc

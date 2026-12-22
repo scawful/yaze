@@ -1333,6 +1333,9 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
                         const std::vector<uint8_t>& theirs,
                         const std::string& label, BringInPage& page);
   void DrawBringInRooms(BringInPage& page, bool same_session);
+  void LoadBringInMaps(const std::vector<uint8_t>* base,
+                       const std::vector<uint8_t>& theirs, BringInPage& page);
+  void DrawBringInMaps(BringInPage& page, bool same_session);
   void ShowTheirRooms(const std::string& label, BringInPage& page);
   void EndBringIn(size_t session_id);
   // The comparison with the project's changed file, or null. It stays in force

@@ -17,14 +17,6 @@ namespace yaze::editor {
 
 class DungeonEditorV2;
 
-enum class BringInRoomState : uint8_t {
-  kReady,        // Only theirs changed it, or every conflict has a choice.
-  kConflict,     // Both changed the same part and nobody chose yet.
-  kBroughtIn,    // The open room already has everything it can take.
-  kKeptMine,     // The user turned the rest down.
-  kUnsupported,  // Nothing here can be brought in; `reason` says why.
-};
-
 // One room the other copy changed.
 struct BringInRoom {
   int room_id = -1;
@@ -32,13 +24,13 @@ struct BringInRoom {
   std::optional<DungeonRoomDocument> theirs;
   std::optional<DungeonRoomDocument> mine;
   DungeonRoomMergeStatus status;
-  RoomPartChoices choices{};
+  DungeonRoomPartChoices choices{};
   // Parts this project cannot save for this room yet. Never brought in.
   std::array<bool, kDungeonRoomPartCount> blocked{};
   std::string reason;
 
   bool pending(DungeonRoomPart part) const;
-  BringInRoomState state() const;
+  BringInState state() const;
 };
 
 // One room of the open project to put back on top of the other copy.
@@ -51,12 +43,6 @@ struct RoomToKeep {
 // Every room with unsaved changes, whole. Reads only.
 absl::StatusOr<std::vector<RoomToKeep>> CaptureUnsavedRooms(
     DungeonEditorV2& mine);
-
-struct BringInAllResult {
-  int brought_in = 0;
-  int conflicts = 0;    // Left alone: they need a choice.
-  absl::Status status;  // First refusal, if any. Earlier rooms stay in.
-};
 
 // Rooms another copy of the project changed since the common base, compared
 // with the open editor by decoded content. It owns copies of the other
@@ -72,13 +58,13 @@ class DungeonBringIn {
 
   const std::vector<BringInRoom>& rooms() const { return rooms_; }
   const BringInRoom* Find(int room_id) const;
-  int Count(BringInRoomState state) const;
+  int Count(BringInState state) const;
   bool has_base() const { return has_base_; }
 
   // Re-reads the open rooms, so an edit or Undo there shows up here.
   void Refresh(DungeonEditorV2& mine);
-  void Choose(int room_id, DungeonRoomPart part, RoomPartChoice choice);
-  void ChooseAll(int room_id, RoomPartChoice choice);
+  void Choose(int room_id, DungeonRoomPart part, BringInPartChoice choice);
+  void ChooseAll(int room_id, BringInPartChoice choice);
 
   // One Undo step. Refused without changing anything on an undecided conflict
   // or when the result cannot be saved, for example when it does not fit.

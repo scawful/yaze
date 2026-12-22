@@ -451,6 +451,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas(bool show_tools) {
       editor_->tile_painting_->SuspendCanvasGestures();
     // Live proposal ghost: drawn under entities, only while the inbox is open.
     editor_->DrawLiveProposalGhost();
+    editor_->DrawMapReview();
     editor_->DrawCatalogDropFootprint(canvas_rt, layout,
                                       editor_->current_world_);
 
@@ -1562,6 +1563,7 @@ void OverworldCanvasRenderer::DrawSplitPane(
       }
       if (is_active) {
         editor_->DrawLiveProposalGhost();
+        editor_->DrawMapReview();
       }
       editor_->DrawCatalogDropFootprint(canvas_rt, single_layout,
                                         pane_state.world);

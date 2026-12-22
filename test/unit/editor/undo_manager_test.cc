@@ -127,11 +127,11 @@ TEST(UndoManagerTest, MergeReplacesPreviousUndoAction) {
   UndoManager mgr;
 
   value = 1;
-  mgr.Push(std::make_unique<MergeableIntAction>(&value, /*before=*/0, /*after=*/1,
-                                                "A"));
+  mgr.Push(std::make_unique<MergeableIntAction>(&value, /*before=*/0,
+                                                /*after=*/1, "A"));
   value = 2;
-  mgr.Push(std::make_unique<MergeableIntAction>(&value, /*before=*/1, /*after=*/2,
-                                                "B"));
+  mgr.Push(std::make_unique<MergeableIntAction>(&value, /*before=*/1,
+                                                /*after=*/2, "B"));
 
   EXPECT_EQ(mgr.UndoStackSize(), 1u);
 
@@ -139,6 +139,44 @@ TEST(UndoManagerTest, MergeReplacesPreviousUndoAction) {
   EXPECT_EQ(value, 0);
   ASSERT_TRUE(mgr.Redo().ok());
   EXPECT_EQ(value, 2);
+}
+
+TEST(UndoManagerTest, GroupIsOneStepBothWays) {
+  int value = 0;
+  UndoManager mgr;
+  mgr.Push(std::make_unique<MergeableIntAction>(&value, 0, 1, "before"));
+  mgr.BeginGroup();
+  mgr.Push(std::make_unique<MergeableIntAction>(&value, 1, 2, "a"));
+  mgr.Push(std::make_unique<IntAction>(&value, 2, 3, "b"));
+  value = 3;
+  mgr.EndGroup("Both");
+  EXPECT_EQ(mgr.UndoStackSize(), 2u);
+  EXPECT_EQ(mgr.GetUndoDescription(), "Both");
+  ASSERT_TRUE(mgr.Undo().ok());
+  EXPECT_EQ(value, 1);
+  ASSERT_TRUE(mgr.Redo().ok());
+  EXPECT_EQ(value, 3);
+}
+
+TEST(UndoManagerTest, EmptyGroupAddsNoStep) {
+  UndoManager mgr;
+  mgr.BeginGroup();
+  mgr.EndGroup("Nothing");
+  EXPECT_FALSE(mgr.CanUndo());
+}
+
+TEST(UndoManagerTest, CancelledGroupPutsEverythingBack) {
+  int value = 0;
+  UndoManager mgr;
+  mgr.Push(std::make_unique<IntAction>(&value, 0, 1, "before"));
+  mgr.BeginGroup();
+  mgr.Push(std::make_unique<IntAction>(&value, 1, 2, "a"));
+  mgr.Push(std::make_unique<IntAction>(&value, 2, 3, "b"));
+  value = 3;
+  ASSERT_TRUE(mgr.CancelGroup().ok());
+  EXPECT_EQ(value, 1);
+  EXPECT_EQ(mgr.UndoStackSize(), 1u);
+  EXPECT_FALSE(mgr.CanRedo());
 }
 
 }  // namespace yaze::editor

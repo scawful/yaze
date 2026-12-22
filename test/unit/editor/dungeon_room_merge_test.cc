@@ -8,7 +8,7 @@ namespace yaze::editor {
 namespace {
 
 using Part = DungeonRoomPart;
-using State = RoomPartState;
+using State = BringInPartState;
 
 DungeonRoomDocument Base() {
   DungeonRoomDocument document;
@@ -21,8 +21,8 @@ DungeonRoomDocument Base() {
   return document;
 }
 
-RoomPartChoices Choose(Part part, RoomPartChoice choice) {
-  RoomPartChoices choices{};
+DungeonRoomPartChoices Choose(Part part, BringInPartChoice choice) {
+  DungeonRoomPartChoices choices{};
   choices[static_cast<size_t>(part)] = choice;
   return choices;
 }
@@ -55,7 +55,7 @@ TEST(DungeonRoomMergeTest, SeparatesTheirsMineAndConflictsByPart) {
   EXPECT_NE(undecided.status().message().find("Doors"), std::string::npos);
 
   const auto merged = MergeDungeonRoom(
-      status, theirs, mine, Choose(Part::kDoors, RoomPartChoice::kMine));
+      status, theirs, mine, Choose(Part::kDoors, BringInPartChoice::kMine));
   ASSERT_TRUE(merged.ok()) << merged.status();
   EXPECT_EQ(merged->domains, kTransferObjects | kTransferMetadata);
   EXPECT_EQ(merged->document.contents.objects[0].x_, 20);
@@ -76,7 +76,7 @@ TEST(DungeonRoomMergeTest, RejectedPartKeepsMine) {
   theirs.contents.sprites.clear();
   const auto status = CompareDungeonRooms(&base, theirs, base);
   const auto merged = MergeDungeonRoom(
-      status, theirs, base, Choose(Part::kObjects, RoomPartChoice::kMine));
+      status, theirs, base, Choose(Part::kObjects, BringInPartChoice::kMine));
   ASSERT_TRUE(merged.ok()) << merged.status();
   EXPECT_EQ(merged->domains, kTransferSprites);
   EXPECT_EQ(merged->document.contents.objects.size(), 1u);

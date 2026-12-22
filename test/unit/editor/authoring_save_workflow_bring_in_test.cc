@@ -5,6 +5,7 @@
 
 #include "app/editor/dungeon/dungeon_bring_in.h"
 #include "app/editor/editor_manager_bring_in.h"
+#include "core/proposal_queue.h"
 #include "unit/editor/authoring_save_workflow_test_support.h"
 
 // File > Save after another writer changed the project's ROM, on a disposable
@@ -67,11 +68,10 @@ class BringInWorkflowTest : public AuthoringSaveWorkflowTest {
     room.MarkSpritesDirty();
   }
 
-  // Another writer finishes `rooms` from the version opened here, and the
-  // project's file becomes theirs.
-  void OthersSave(
-      const std::vector<int>& rooms,
-      const std::function<void(DungeonEditorV2&, zelda3::Room&)>& edit) {
+  using EditRoom = std::function<void(DungeonEditorV2&, zelda3::Room&)>;
+  // The version opened here with `rooms` finished by another writer.
+  void Edit(const std::vector<int>& rooms, const EditRoom& edit,
+            std::vector<uint8_t>* result) {
     Rom rom;
     ASSERT_OK(rom.LoadFromData(before_));
     zelda3::GameData game_data;
@@ -83,13 +83,35 @@ class BringInWorkflowTest : public AuthoringSaveWorkflowTest {
       ASSERT_NO_FATAL_FAILURE(edit(editor, editor.rooms()[id]));
       ASSERT_OK(editor.SaveRoom(id));
     }
-    theirs_ = rom.vector();
-    ASSERT_NE(theirs_, before_);
-    std::ofstream out(fixture_.rom, std::ios::binary | std::ios::trunc);
-    out.write(reinterpret_cast<const char*>(theirs_.data()), theirs_.size());
+    *result = rom.vector();
+    ASSERT_NE(*result, before_);
+  }
+  static void WriteFile(const std::filesystem::path& path,
+                        const std::vector<uint8_t>& bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     ASSERT_TRUE(out.good());
-    out.close();
+  }
+
+  // The project's own file becomes theirs.
+  void OthersSave(const std::vector<int>& rooms, const EditRoom& edit) {
+    ASSERT_NO_FATAL_FAILURE(Edit(rooms, edit, &theirs_));
+    ASSERT_NO_FATAL_FAILURE(WriteFile(fixture_.rom, theirs_));
     manager_->PollExternalRomChangeForTest();
+  }
+
+  // Draws only the comparison window, optionally pressing one of its controls.
+  void Draw(ImGuiID press = 0) {
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1280, 900);
+    io.DeltaTime = 1.0f;  // Past the view's refresh interval.
+    if (press)
+      ImGui::ActivateItemByID(press);
+    for (int frame = 0; frame < 2; ++frame) {
+      ImGui::NewFrame();
+      manager_->DrawPrivateRomDiffForReview();
+      ImGui::Render();
+    }
   }
 
   std::map<int, DungeonRoomDocument> ReadRooms(
@@ -157,7 +179,7 @@ TEST_F(BringInWorkflowTest, SaveKeepsTheirRoomsAndMyUnsavedRoom) {
   ASSERT_NE(page, nullptr);
   ASSERT_NE(page->rooms, nullptr) << page->unavailable;
   auto& changes = *page->rooms;
-  EXPECT_EQ(changes.Count(BringInRoomState::kReady), 2);
+  EXPECT_EQ(changes.Count(BringInState::kReady), 2);
   for (const int id : others_)
     ASSERT_OK(changes.BringIn(*editor_, id));
   EXPECT_TRUE(Same(Room(others_[0]), *changes.Find(others_[0])->theirs));
@@ -165,8 +187,8 @@ TEST_F(BringInWorkflowTest, SaveKeepsTheirRoomsAndMyUnsavedRoom) {
   // One step takes back the second room only.
   ASSERT_OK(editor_->Undo());
   changes.Refresh(*editor_);
-  EXPECT_EQ(changes.Find(others_[0])->state(), BringInRoomState::kBroughtIn);
-  EXPECT_EQ(changes.Find(others_[1])->state(), BringInRoomState::kReady);
+  EXPECT_EQ(changes.Find(others_[0])->state(), BringInState::kBroughtIn);
+  EXPECT_EQ(changes.Find(others_[1])->state(), BringInState::kReady);
   ASSERT_OK(editor_->Redo());
   EXPECT_EQ(ReadFile(fixture_.rom), theirs_);
 
@@ -193,6 +215,55 @@ TEST_F(BringInWorkflowTest, SaveKeepsTheirRoomsAndMyUnsavedRoom) {
   EXPECT_TRUE(Same(Room(others_[1]), rooms.at(others_[1])));
 }
 
+// The whole trip through the comparison window: an agent's finished copy, one
+// unsaved room here, and one room the agent and I both changed.
+TEST_F(BringInWorkflowTest, RoomsComeInFromAnAgentsCopyInTheWindow) {
+  const int conflict = others_[1] + 1;
+  if (Room(conflict).contents.objects.empty())
+    GTEST_SKIP() << "The next room has no objects to disagree about.";
+  ASSERT_NO_FATAL_FAILURE(Edit(
+      {others_[0], others_[1], conflict},
+      [](DungeonEditorV2&, zelda3::Room& room) { MoveObject(room); },
+      &theirs_));
+  const auto root = fixture_.rom.parent_path();
+  ASSERT_NO_FATAL_FAILURE(WriteFile(root / "agent.sfc", theirs_));
+  const auto offer = core::OfferPrivateRomToQueue(
+      root / "proposals", fixture_.rom, root / "agent.sfc");
+  ASSERT_OK(offer.status());
+
+  MoveObject(editor_->rooms()[kMine]);
+  auto& shared = editor_->rooms()[conflict];
+  MoveObject(shared);
+  MoveObject(shared);
+  const auto mine = Room(kMine);
+  const auto mine_shared = Room(conflict);
+
+  ASSERT_OK(manager_->OpenPrivateRomDiffForReview(*offer));
+  Draw();
+  auto* window = ImGui::FindWindowByName("###PrivateRomComparison");
+  ASSERT_NE(window, nullptr);
+  const size_t undo_before = editor_->undo_manager().UndoStackSize();
+  // Two rooms are ready. The disputed one waits for a choice.
+  Draw(window->GetID("###BringInReady"));
+  EXPECT_EQ(editor_->undo_manager().UndoStackSize(), undo_before + 2);
+  EXPECT_TRUE(Same(Room(kMine), mine));
+  EXPECT_TRUE(Same(Room(conflict), mine_shared));
+  const auto theirs = ReadRooms(theirs_);
+  EXPECT_TRUE(Same(Room(others_[0]), theirs.at(others_[0])));
+  EXPECT_TRUE(Same(Room(others_[1]), theirs.at(others_[1])));
+  EXPECT_EQ(ReadFile(fixture_.rom), before_);
+
+  ASSERT_OK(editor_->Undo());
+  Draw();
+  ASSERT_OK(manager_->SaveRom());
+  const auto rooms = ReadRooms(ReadFile(fixture_.rom));
+  EXPECT_EQ(Changed(ReadRooms(before_), rooms),
+            (std::vector<int>{kMine, others_[0], conflict}));
+  EXPECT_TRUE(Same(rooms.at(kMine), mine));
+  EXPECT_TRUE(Same(rooms.at(conflict), mine_shared));
+  EXPECT_TRUE(Same(rooms.at(others_[0]), theirs.at(others_[0])));
+}
+
 TEST_F(BringInWorkflowTest, SaveAsksWhenBothChangedTheRoom) {
   MoveObject(editor_->rooms()[kMine]);
   ASSERT_NO_FATAL_FAILURE(
@@ -208,14 +279,15 @@ TEST_F(BringInWorkflowTest, SaveAsksWhenBothChangedTheRoom) {
   ASSERT_NE(page->rooms, nullptr) << page->unavailable;
   const auto* room = page->rooms->Find(kMine);
   ASSERT_NE(room, nullptr);
-  EXPECT_EQ(room->state(), BringInRoomState::kConflict);
+  EXPECT_EQ(room->state(), BringInState::kConflict);
   EXPECT_FALSE(manager_->SaveRom().ok());
   EXPECT_EQ(ReadFile(fixture_.rom), theirs_);
   EXPECT_TRUE(Same(Room(kMine), mine));
   EXPECT_TRUE(editor_->HasPendingDungeonChanges());
 
   // My layout, their sprites.
-  page->rooms->Choose(kMine, DungeonRoomPart::kObjects, RoomPartChoice::kMine);
+  page->rooms->Choose(kMine, DungeonRoomPart::kObjects,
+                      BringInPartChoice::kMine);
   const auto theirs = ReadRooms(theirs_);
   ASSERT_OK(manager_->SaveRom());
   const auto rooms = ReadRooms(ReadFile(fixture_.rom));

@@ -338,6 +338,8 @@ class TilePaintingManager {
 
   // World-grid Tile16 under the canvas cursor (may be outside a valid map).
   TilePosition HoveredTile() const;
+  // Drawn by project code, so painting there would not reach the game.
+  bool IsProjectTileForWorld(int world, TilePosition position) const;
 
  private:
   using ChangedMaps = std::array<bool, zelda3::kExpandedMapCount>;
@@ -352,7 +354,6 @@ class TilePaintingManager {
   std::optional<ResolvedCanvasTile> ResolveHoveredCanvasTile() const;
   int AllocatedRowsForWorld(int world) const;
   bool IsValidMapGridPosition(int world, int map_x, int map_y) const;
-  bool IsProjectTileForWorld(int world, TilePosition position) const;
   bool IsProjectTile(TilePosition position) const;
   absl::StatusOr<uint16_t> ReadWorldTile(int world,
                                          TilePosition position) const;

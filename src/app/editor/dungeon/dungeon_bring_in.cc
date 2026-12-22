@@ -71,37 +71,12 @@ absl::Status InRoom(int room_id, const absl::Status& status) {
 }  // namespace
 
 bool BringInRoom::pending(DungeonRoomPart part) const {
-  const auto state = status.at(part);
-  return state == RoomPartState::kTheirs || state == RoomPartState::kConflict;
+  return IsPending(status.at(part));
 }
 
-BringInRoomState BringInRoom::state() const {
-  if (!theirs || !mine)
-    return BringInRoomState::kUnsupported;
-  bool ready = false, kept = false, blocked_change = false, brought = false;
-  for (size_t i = 0; i < kDungeonRoomPartCount; ++i) {
-    const auto part = static_cast<DungeonRoomPart>(i);
-    brought |= status.parts[i] == RoomPartState::kBroughtIn;
-    if (!pending(part))
-      continue;
-    if (blocked[i]) {
-      blocked_change = true;
-    } else if (choices[i] == RoomPartChoice::kMine) {
-      kept = true;
-    } else if (status.parts[i] == RoomPartState::kConflict &&
-               choices[i] == RoomPartChoice::kDefault) {
-      return BringInRoomState::kConflict;
-    } else {
-      ready = true;
-    }
-  }
-  if (ready)
-    return BringInRoomState::kReady;
-  if (kept)
-    return BringInRoomState::kKeptMine;
-  if (blocked_change && !brought)
-    return BringInRoomState::kUnsupported;
-  return BringInRoomState::kBroughtIn;
+BringInState BringInRoom::state() const {
+  return theirs && mine ? SummarizeBringIn(status.parts, choices, blocked)
+                        : BringInState::kUnsupported;
 }
 
 absl::StatusOr<std::unique_ptr<DungeonBringIn>> DungeonBringIn::Load(
@@ -180,7 +155,7 @@ BringInRoom* DungeonBringIn::FindMutable(int room_id) {
   return it == rooms_.end() ? nullptr : &*it;
 }
 
-int DungeonBringIn::Count(BringInRoomState state) const {
+int DungeonBringIn::Count(BringInState state) const {
   return static_cast<int>(std::count_if(
       rooms_.begin(), rooms_.end(),
       [state](const BringInRoom& room) { return room.state() == state; }));
@@ -210,12 +185,12 @@ void DungeonBringIn::Refresh(DungeonEditorV2& mine) {
 }
 
 void DungeonBringIn::Choose(int room_id, DungeonRoomPart part,
-                            RoomPartChoice choice) {
+                            BringInPartChoice choice) {
   if (auto* room = FindMutable(room_id))
     room->choices[static_cast<size_t>(part)] = choice;
 }
 
-void DungeonBringIn::ChooseAll(int room_id, RoomPartChoice choice) {
+void DungeonBringIn::ChooseAll(int room_id, BringInPartChoice choice) {
   if (auto* room = FindMutable(room_id))
     room->choices.fill(choice);
 }
@@ -230,13 +205,13 @@ absl::Status DungeonBringIn::BringIn(DungeonEditorV2& mine, int room_id) {
   auto choices = room->choices;
   for (size_t i = 0; i < kDungeonRoomPartCount; ++i) {
     if (room->blocked[i])
-      choices[i] = RoomPartChoice::kMine;
+      choices[i] = BringInPartChoice::kMine;
   }
   ASSIGN_OR_RETURN(
       const auto merged,
       MergeDungeonRoom(room->status, *room->theirs, *room->mine, choices));
   if (merged.domains == 0) {
-    return room->state() == BringInRoomState::kUnsupported
+    return room->state() == BringInState::kUnsupported
                ? absl::FailedPreconditionError(room->reason)
                : absl::OkStatus();
   }
@@ -250,9 +225,9 @@ BringInAllResult DungeonBringIn::BringInAll(DungeonEditorV2& mine) {
   Refresh(mine);
   for (size_t i = 0; i < rooms_.size(); ++i) {
     const auto state = rooms_[i].state();
-    if (state == BringInRoomState::kConflict)
+    if (state == BringInState::kConflict)
       ++result.conflicts;
-    if (state != BringInRoomState::kReady)
+    if (state != BringInState::kReady)
       continue;
     const auto status = BringIn(mine, rooms_[i].room_id);
     if (status.ok()) {
@@ -289,7 +264,7 @@ absl::StatusOr<std::vector<RoomToKeep>> DungeonBringIn::PlanMoveOnto(
   Refresh(mine);
   std::vector<std::string> undecided;
   for (const auto& room : rooms_) {
-    if (room.state() == BringInRoomState::kConflict)
+    if (room.state() == BringInState::kConflict)
       undecided.push_back(absl::StrFormat("$%03X", room.room_id));
   }
   if (!undecided.empty()) {

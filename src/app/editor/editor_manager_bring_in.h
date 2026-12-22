@@ -4,17 +4,21 @@
 #include <memory>
 #include <string>
 
+#include "app/editor/core/bring_in_view.h"
 #include "app/editor/dungeon/dungeon_bring_in.h"
-#include "app/editor/dungeon/dungeon_bring_in_view.h"
+#include "app/editor/overworld/overworld_bring_in.h"
 
 namespace yaze::editor {
 
-// Room changes from another copy of the project, shown inside the private ROM
+// Room and map changes from another copy of the project, shown inside the private ROM
 // comparison window.
 struct BringInPage {
   std::shared_ptr<DungeonBringIn> rooms;
-  DungeonBringInView rooms_view;
+  BringInView rooms_view;
   std::string unavailable;  // Why `rooms` is null.
+  std::shared_ptr<OverworldBringIn> maps;
+  BringInView maps_view;
+  std::string maps_unavailable;  // Why `maps` is null.
   // Set when the other copy is the project's own file, changed on disk.
   std::string disk_path;
   std::string disk_sha256;

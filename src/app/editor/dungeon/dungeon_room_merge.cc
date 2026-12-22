@@ -77,7 +77,7 @@ void AddHex(std::vector<std::string>* out, const char* name, unsigned from,
 
 }  // namespace
 
-bool DungeonRoomMergeStatus::Any(RoomPartState state) const {
+bool DungeonRoomMergeStatus::Any(BringInPartState state) const {
   return std::find(parts.begin(), parts.end(), state) != parts.end();
 }
 
@@ -159,19 +159,20 @@ DungeonRoomMergeStatus CompareDungeonRooms(const DungeonRoomDocument* base,
     const auto part = static_cast<DungeonRoomPart>(i);
     const bool agree = SameDungeonRoomPart(part, theirs, mine);
     if (!base) {
-      status.parts[i] = agree ? RoomPartState::kSame : RoomPartState::kConflict;
+      status.parts[i] =
+          agree ? BringInPartState::kSame : BringInPartState::kConflict;
       continue;
     }
     const bool theirs_changed = !SameDungeonRoomPart(part, *base, theirs);
     if (agree) {
-      status.parts[i] =
-          theirs_changed ? RoomPartState::kBroughtIn : RoomPartState::kSame;
+      status.parts[i] = theirs_changed ? BringInPartState::kBroughtIn
+                                       : BringInPartState::kSame;
     } else if (!theirs_changed) {
-      status.parts[i] = RoomPartState::kMine;
+      status.parts[i] = BringInPartState::kMine;
     } else {
       status.parts[i] = SameDungeonRoomPart(part, *base, mine)
-                            ? RoomPartState::kTheirs
-                            : RoomPartState::kConflict;
+                            ? BringInPartState::kTheirs
+                            : BringInPartState::kConflict;
     }
   }
   return status;
@@ -179,21 +180,22 @@ DungeonRoomMergeStatus CompareDungeonRooms(const DungeonRoomDocument* base,
 
 absl::StatusOr<DungeonRoomMergeResult> MergeDungeonRoom(
     const DungeonRoomMergeStatus& status, const DungeonRoomDocument& theirs,
-    const DungeonRoomDocument& mine, const RoomPartChoices& choices) {
+    const DungeonRoomDocument& mine, const DungeonRoomPartChoices& choices) {
   std::vector<std::string> undecided;
   DungeonRoomMergeResult result;
   result.document = mine;
   for (size_t i = 0; i < kDungeonRoomPartCount; ++i) {
     const auto part = static_cast<DungeonRoomPart>(i);
     const auto state = status.parts[i];
-    if (state != RoomPartState::kTheirs && state != RoomPartState::kConflict)
+    if (state != BringInPartState::kTheirs &&
+        state != BringInPartState::kConflict)
       continue;
-    if (state == RoomPartState::kConflict &&
-        choices[i] == RoomPartChoice::kDefault) {
+    if (state == BringInPartState::kConflict &&
+        choices[i] == BringInPartChoice::kDefault) {
       undecided.emplace_back(DungeonRoomPartName(part));
       continue;
     }
-    if (choices[i] == RoomPartChoice::kMine)
+    if (choices[i] == BringInPartChoice::kMine)
       continue;
     TakePart(part, theirs, &result.document);
     result.domains |= DungeonRoomPartDomain(part);

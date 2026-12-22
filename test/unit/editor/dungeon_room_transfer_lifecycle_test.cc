@@ -2055,7 +2055,7 @@ TEST_P(DungeonRoomTransferLifecycleTest,
   ASSERT_EQ(changes.rooms().size(), 2u);
   EXPECT_EQ(changes.rooms()[0].room_id, 1);
   EXPECT_EQ(changes.rooms()[1].room_id, 2);
-  EXPECT_EQ(changes.Count(BringInRoomState::kReady), 2);
+  EXPECT_EQ(changes.Count(BringInState::kReady), 2);
   EXPECT_EQ(rom_.vector(), base);
   EXPECT_EQ(UndoDepth(), 0u);
 
@@ -2064,7 +2064,7 @@ TEST_P(DungeonRoomTransferLifecycleTest,
   EXPECT_EQ(all.brought_in, 2);
   EXPECT_EQ(all.conflicts, 0);
   EXPECT_EQ(UndoDepth(), 2u);
-  EXPECT_EQ(changes.Count(BringInRoomState::kBroughtIn), 2);
+  EXPECT_EQ(changes.Count(BringInState::kBroughtIn), 2);
   ExpectDocument(Source(), mine_0);
   EXPECT_EQ(rom_.vector(), base);
 
@@ -2072,8 +2072,8 @@ TEST_P(DungeonRoomTransferLifecycleTest,
   ASSERT_TRUE(editor_->Undo().ok());
   ExpectDocument(editor_->rooms()[2], base_2);
   changes.Refresh(*editor_);
-  EXPECT_EQ(changes.Find(2)->state(), BringInRoomState::kReady);
-  EXPECT_EQ(changes.Find(1)->state(), BringInRoomState::kBroughtIn);
+  EXPECT_EQ(changes.Find(2)->state(), BringInState::kReady);
+  EXPECT_EQ(changes.Find(1)->state(), BringInState::kBroughtIn);
 
   const auto saved = editor_->Save();
   ASSERT_TRUE(saved.ok()) << saved;
@@ -2095,7 +2095,7 @@ TEST_P(DungeonRoomTransferLifecycleTest,
                             CaptureDungeonRoomDocument(now));
     for (size_t part = 0; part < kDungeonRoomPartCount; ++part) {
       EXPECT_EQ(status.at(static_cast<DungeonRoomPart>(part)),
-                RoomPartState::kSame)
+                BringInPartState::kSame)
           << part;
     }
   }
@@ -2115,9 +2115,9 @@ TEST_P(DungeonRoomTransferLifecycleTest, BringInAsksWhenBothChangedAPart) {
   ASSERT_TRUE(loaded.ok()) << loaded.status();
   auto& changes = **loaded;
   ASSERT_NE(changes.Find(1), nullptr);
-  EXPECT_EQ(changes.Find(1)->state(), BringInRoomState::kConflict);
+  EXPECT_EQ(changes.Find(1)->state(), BringInState::kConflict);
   EXPECT_EQ(changes.Find(1)->status.at(DungeonRoomPart::kSprites),
-            RoomPartState::kTheirs);
+            BringInPartState::kTheirs);
   ExpectRejectedWithoutChanges([&] { return changes.BringIn(*editor_, 1); });
   const auto all = changes.BringInAll(*editor_);
   EXPECT_EQ(all.brought_in, 0);
@@ -2125,7 +2125,7 @@ TEST_P(DungeonRoomTransferLifecycleTest, BringInAsksWhenBothChangedAPart) {
   ExpectDocument(Target(), mine);
 
   // Mine keeps the objects. Their sprites do not depend on that choice.
-  changes.Choose(1, DungeonRoomPart::kObjects, RoomPartChoice::kMine);
+  changes.Choose(1, DungeonRoomPart::kObjects, BringInPartChoice::kMine);
   auto status = changes.BringIn(*editor_, 1);
   ASSERT_TRUE(status.ok()) << status;
   EXPECT_EQ(UndoDepth(), 1u);
@@ -2133,13 +2133,13 @@ TEST_P(DungeonRoomTransferLifecycleTest, BringInAsksWhenBothChangedAPart) {
   EXPECT_TRUE(SameDungeonRoomPart(DungeonRoomPart::kObjects, mixed, mine));
   EXPECT_TRUE(SameDungeonRoomPart(DungeonRoomPart::kSprites, mixed,
                                   *changes.Find(1)->theirs));
-  EXPECT_EQ(changes.Find(1)->state(), BringInRoomState::kKeptMine);
+  EXPECT_EQ(changes.Find(1)->state(), BringInState::kKeptMine);
 
   // Theirs replaces them, and Undo returns my version.
-  changes.Choose(1, DungeonRoomPart::kObjects, RoomPartChoice::kTheirs);
+  changes.Choose(1, DungeonRoomPart::kObjects, BringInPartChoice::kTheirs);
   status = changes.BringIn(*editor_, 1);
   ASSERT_TRUE(status.ok()) << status;
-  EXPECT_EQ(changes.Find(1)->state(), BringInRoomState::kBroughtIn);
+  EXPECT_EQ(changes.Find(1)->state(), BringInState::kBroughtIn);
   ASSERT_TRUE(editor_->Undo().ok());
   ASSERT_TRUE(editor_->Undo().ok());
   ExpectDocument(Target(), mine);
@@ -2164,7 +2164,7 @@ TEST_P(DungeonRoomTransferLifecycleTest, MovingOntoTheirFileKeepsUnsavedRooms) {
   // Room 1 is undecided, so nothing is planned.
   EXPECT_EQ(changes.PlanMoveOnto(theirs, *editor_).status().code(),
             absl::StatusCode::kFailedPrecondition);
-  changes.Choose(1, DungeonRoomPart::kObjects, RoomPartChoice::kMine);
+  changes.Choose(1, DungeonRoomPart::kObjects, BringInPartChoice::kMine);
   auto keep = changes.PlanMoveOnto(theirs, *editor_);
   ASSERT_TRUE(keep.ok()) << keep.status();
   ASSERT_EQ(keep->size(), 2u);
@@ -2219,7 +2219,7 @@ TEST_P(DungeonRoomTransferLifecycleTest, UnsavedRoomsSurviveABackedOutMove) {
   ASSERT_TRUE(loaded.ok()) << loaded.status();
   auto status = (*loaded)->BringIn(*editor_, 1);
   EXPECT_FALSE(status.ok());  // No base, so it asks.
-  (*loaded)->ChooseAll(1, RoomPartChoice::kTheirs);
+  (*loaded)->ChooseAll(1, BringInPartChoice::kTheirs);
   status = (*loaded)->BringIn(*editor_, 1);
   ASSERT_TRUE(status.ok()) << status;
   EXPECT_EQ(UndoDepth(), 1u);
@@ -2237,7 +2237,7 @@ TEST_P(DungeonRoomTransferLifecycleTest, BringInWithoutABaseAlwaysAsks) {
   ASSERT_TRUE(loaded.ok()) << loaded.status();
   ASSERT_EQ((*loaded)->rooms().size(), 1u);
   EXPECT_FALSE((*loaded)->has_base());
-  EXPECT_EQ((*loaded)->Find(2)->state(), BringInRoomState::kConflict);
+  EXPECT_EQ((*loaded)->Find(2)->state(), BringInState::kConflict);
 }
 
 TEST_P(DungeonRoomTransferLifecycleTest, ReviewShowsTheirRoomWithoutEditing) {
@@ -2299,7 +2299,7 @@ TEST_P(DungeonRoomTightSwapTest, BringInThatDoesNotFitChangesNothing) {
       [&] { return refused = (*loaded)->BringIn(*editor_, 1); });
   EXPECT_NE(refused.message().find("bytes short"), std::string::npos)
       << refused;
-  EXPECT_EQ((*loaded)->Find(1)->state(), BringInRoomState::kReady);
+  EXPECT_EQ((*loaded)->Find(1)->state(), BringInState::kReady);
 }
 
 INSTANTIATE_TEST_SUITE_P(ViewerModes, DungeonRoomTransferLifecycleTest,

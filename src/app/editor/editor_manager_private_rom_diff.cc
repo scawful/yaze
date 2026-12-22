@@ -49,9 +49,11 @@ std::string HexRow(const std::vector<uint8_t>& bytes, size_t start,
 }  // namespace
 
 struct PrivateRomDiffView {
+  enum class Page { kRooms, kMaps, kBytes };
   BringInPage bring_in;
-  bool rooms_page = false;
-  bool pick_page = true;  // Applies rooms_page to the tabs once.
+  Page page = Page::kBytes;
+  bool pick_page = true;  // Applies `page` to the tabs once.
+  bool reading_maps = false;
   // False for the project's own changed file: its byte list is "Show diff".
   bool has_bytes = true;
   rom::PrivateRomDiff diff;
@@ -199,8 +201,15 @@ absl::Status EditorManager::OpenPrivateRomDiffForReview(
   ClosePrivateRomDiff();
   LoadBringInRooms(&view->diff.baseline, view->diff.candidate,
                    tr("Private copy"), view->bring_in);
-  view->rooms_page =
-      view->bring_in.rooms && !view->bring_in.rooms->rooms().empty();
+  // Maps take a moment to read, so they wait for their tab unless there is
+  // nothing to show under Rooms.
+  if (view->bring_in.rooms && !view->bring_in.rooms->rooms().empty()) {
+    view->page = PrivateRomDiffView::Page::kRooms;
+  } else {
+    LoadBringInMaps(&view->diff.baseline, view->diff.candidate, view->bring_in);
+    if (view->bring_in.maps && !view->bring_in.maps->maps().empty())
+      view->page = PrivateRomDiffView::Page::kMaps;
+  }
   private_rom_diff_view_ = std::move(view);
   return absl::OkStatus();
 }
@@ -224,7 +233,7 @@ absl::Status EditorManager::OpenSavedFileChanges() {
   }
   auto view = std::make_shared<PrivateRomDiffView>();
   view->has_bytes = false;
-  view->rooms_page = true;
+  view->page = PrivateRomDiffView::Page::kRooms;
   view->title = tr("Changes in the saved file");
   view->session_id = session->session_id();
   view->rom_file = session->rom.filename();
@@ -291,22 +300,43 @@ void EditorManager::DrawPrivateRomDiffForReview() {
     // The tabs only pick a page. Each page is drawn after the bar, so its
     // controls keep the window's own IDs.
     if (view->has_bytes && ImGui::BeginTabBar("##bring_in_pages")) {
-      const auto page = [&view](const char* label, bool rooms) {
-        const bool pick = view->pick_page && view->rooms_page == rooms;
+      const auto tab = [&view](const char* label,
+                               PrivateRomDiffView::Page page) {
+        const bool pick = view->pick_page && view->page == page;
         if (ImGui::BeginTabItem(label, nullptr,
                                 pick ? ImGuiTabItemFlags_SetSelected : 0)) {
           if (!view->pick_page)
-            view->rooms_page = rooms;
+            view->page = page;
           ImGui::EndTabItem();
         }
       };
-      page(tr("Rooms"), true);
-      page(tr("ROM bytes"), false);
+      tab(tr("Rooms"), PrivateRomDiffView::Page::kRooms);
+      tab(tr("Maps"), PrivateRomDiffView::Page::kMaps);
+      tab(tr("ROM bytes"), PrivateRomDiffView::Page::kBytes);
       view->pick_page = false;
       ImGui::EndTabBar();
     }
-    if (view->rooms_page) {
-      DrawBringInRooms(view->bring_in, same_session);
+    if (view->page != PrivateRomDiffView::Page::kBytes) {
+      auto& changes = view->bring_in;
+      if (view->page == PrivateRomDiffView::Page::kRooms) {
+        DrawBringInRooms(changes, same_session);
+      } else if (changes.maps || !changes.maps_unavailable.empty()) {
+        DrawBringInMaps(changes, same_session);
+      } else if (!same_session) {
+        ImGui::TextWrapped("%s",
+                           tr("Return to the project this was opened from."));
+      } else {
+        ImGui::TextDisabled("%s", tr("Reading maps..."));
+        if (!view->reading_maps) {
+          view->reading_maps = true;
+          QueueDeferredAction([this, view]() {
+            if (private_rom_diff_view_ != view)
+              return;
+            LoadBringInMaps(&view->diff.baseline, view->diff.candidate,
+                            view->bring_in);
+          });
+        }
+      }
       ImGui::End();
       if (!open) {
         if (view->bring_in.rooms && !view->bring_in.disk_sha256.empty()) {

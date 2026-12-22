@@ -3,13 +3,95 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "absl/status/status.h"
 
 namespace yaze {
 namespace editor {
 
+namespace {
+
+// Several actions as one step: undone last to first, redone first to last.
+class UndoGroupAction final : public UndoAction {
+ public:
+  UndoGroupAction(std::vector<std::unique_ptr<UndoAction>> actions,
+                  std::string description)
+      : actions_(std::move(actions)), description_(std::move(description)) {}
+
+  absl::Status Undo() override {
+    for (size_t i = actions_.size(); i > 0; --i) {
+      const auto status = actions_[i - 1]->Undo();
+      if (status.ok())
+        continue;
+      for (size_t done = i; done < actions_.size(); ++done)
+        actions_[done]->Redo().IgnoreError();
+      return status;
+    }
+    return absl::OkStatus();
+  }
+
+  absl::Status Redo() override {
+    for (size_t i = 0; i < actions_.size(); ++i) {
+      const auto status = actions_[i]->Redo();
+      if (status.ok())
+        continue;
+      for (size_t done = i; done > 0; --done)
+        actions_[done - 1]->Undo().IgnoreError();
+      return status;
+    }
+    return absl::OkStatus();
+  }
+
+  std::string Description() const override { return description_; }
+
+  size_t MemoryUsage() const override {
+    size_t total = sizeof(*this) + description_.capacity();
+    for (const auto& action : actions_)
+      total += action->MemoryUsage();
+    return total;
+  }
+
+ private:
+  std::vector<std::unique_ptr<UndoAction>> actions_;
+  std::string description_;
+};
+
+}  // namespace
+
+void UndoManager::BeginGroup() {
+  if (!group_)
+    group_.emplace();
+}
+
+void UndoManager::EndGroup(std::string description) {
+  if (!group_)
+    return;
+  auto actions = std::move(*group_);
+  group_.reset();
+  if (!actions.empty())
+    Push(std::make_unique<UndoGroupAction>(std::move(actions),
+                                           std::move(description)));
+}
+
+absl::Status UndoManager::CancelGroup() {
+  if (!group_)
+    return absl::OkStatus();
+  auto actions = std::move(*group_);
+  group_.reset();
+  absl::Status result;
+  while (!actions.empty()) {
+    result.Update(actions.back()->Undo());
+    actions.pop_back();
+  }
+  return result;
+}
+
 void UndoManager::Push(std::unique_ptr<UndoAction> action) {
+  if (group_) {
+    group_->push_back(std::move(action));
+    return;
+  }
   // Clear redo stack on new action
   redo_stack_.clear();
 
@@ -24,6 +106,9 @@ void UndoManager::Push(std::unique_ptr<UndoAction> action) {
 }
 
 absl::Status UndoManager::Undo() {
+  if (group_) {
+    return absl::FailedPreconditionError("An edit is still being applied");
+  }
   if (undo_stack_.empty()) {
     return absl::FailedPreconditionError("Nothing to undo");
   }
@@ -40,6 +125,9 @@ absl::Status UndoManager::Undo() {
 }
 
 absl::Status UndoManager::Redo() {
+  if (group_) {
+    return absl::FailedPreconditionError("An edit is still being applied");
+  }
   if (redo_stack_.empty()) {
     return absl::FailedPreconditionError("Nothing to redo");
   }
@@ -68,6 +156,7 @@ std::string UndoManager::GetRedoDescription() const {
 }
 
 void UndoManager::Clear() {
+  group_.reset();
   undo_stack_.clear();
   redo_stack_.clear();
 }
