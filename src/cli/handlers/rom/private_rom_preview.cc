@@ -172,10 +172,14 @@ absl::StatusOr<std::unique_ptr<PrivateRomPreview>> PrivateRomPreview::Create(
 
   const ScopedProjectSettings settings(state->addresses, state->flags);
   for (Rom* rom : {&state->before, &state->after}) {
-    if (project)
-      rom::AdmitProjectExperimentalPageTile16(*project, rom);
-    if (rom::EnvRequestsExperimentalPageTile16())
+    // These are copies in memory, never saved. The saved project's opt-in covers
+    // them, as it does for live proposals: a private ROM has its own path and
+    // hash, so the check that ties the opt-in to the project's own ROM file
+    // would refuse every one.
+    if ((project && project->experimental_page_tile16) ||
+        rom::EnvRequestsExperimentalPageTile16()) {
       rom->EnableExperimentalPageTile16();
+    }
   }
 
   ASSIGN_OR_RETURN(auto comparison,

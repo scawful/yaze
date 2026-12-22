@@ -661,7 +661,8 @@ variable `YAZE_EXPERIMENTAL_PAGE_TILE16=1` (exactly `1`; other values are
 ignored). The variable has the same effect as passing the flag on every command:
 writes still need `--write` (and `--allow-project-rom` for a project ROM), and
 commands that name the flag explicitly, such as `--native-source` imports and
-`overworld-apply-endpoint-plan`, still require it.
+`overworld-apply-endpoint-plan`, still require it. `proposal-preview` reads
+hash-checked private copies, so the project's saved setting is enough there.
 
 - `overworld-describe-map --screen <hex>`
 - `overworld-get-tile --map <hex> --x <area_tile_x> --y <area_tile_y>`

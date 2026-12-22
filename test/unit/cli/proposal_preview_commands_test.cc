@@ -21,9 +21,11 @@
 #include "cli/handlers/rom/review_proposal_commands.h"
 #include "cli/service/command_registry.h"
 #include "core/features.h"
+#include "core/project.h"
 #include "core/proposal_queue.h"
 #include "core/rom_settings.h"
 #include "core/source_artifact_publisher.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "unique_temp_path.h"
@@ -31,6 +33,7 @@
 #include "unit/zelda3/overworld_allocation_test_rom.h"
 #include "util/indexed_png.h"
 #include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_item.h"
 
 namespace yaze::cli {
 namespace {
@@ -60,6 +63,17 @@ std::string DrawableRom() {
                           sheets.begin() + test::GfxSheetTestRom::kFreeStart,
                           [](uint8_t byte) { return byte == 0; }));
   copy(test::GfxSheetTestRom::kSheetDataStart, kSheetLimit);
+  // Every map gets the same empty item list. A zero pointer would read the
+  // whole ROM as items, 160 times.
+  constexpr uint32_t kEmptyItems = 0xDC440;
+  test::TestWriteLong(bytes, zelda3::overworldItemsAddress,
+                      test::TestPcToSnes(zelda3::kOverworldItemsPointers));
+  bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  test::TestWriteWord(bytes, kEmptyItems, 0xFFFF);
+  for (int map = 0; map < 0xA0; ++map) {
+    test::TestWriteWord(bytes, zelda3::kOverworldItemsPointers + 2 * map,
+                        static_cast<uint16_t>(test::TestPcToSnes(kEmptyItems)));
+  }
   return {bytes.begin(), bytes.end()};
 }
 
@@ -258,7 +272,8 @@ TEST_F(ProposalPreviewCommandsTest, OtherKindsPointToProposalOpen) {
                          {"version", 1},
                          {"id", "room-overlay"},
                          {"title", "Room"},
-                         {"rooms", json::array()}}
+                         {"rooms", {258}},
+                         {"layers", json::array()}}
                         .dump());
   const auto offered = core::OfferProposalToQueue(queue_dir_, packet);
   ASSERT_TRUE(offered.ok()) << offered.status();
@@ -298,6 +313,33 @@ TEST_F(ProposalPreviewCommandsTest, RedrawnTile16IsAChangeWithTheSameIds) {
   EXPECT_FALSE(comparison->maps[0x83].HasChanges());
   ASSERT_TRUE(comparison->redrawn_cells.contains(0x83));
   EXPECT_EQ(comparison->redrawn_cells.at(0x83), 32 * 32);
+}
+
+TEST_F(ProposalPreviewCommandsTest, ProjectOptInCoversPrivatePageTile16Roms) {
+  // A private ROM never has the project's ROM path or expected hash, so only
+  // the saved opt-in can let its page Tile16 format load.
+  test::native_overworld::NativeDirectoryFixture fixture(192);
+  fixture.SeedNativeSpritePrefix();
+  fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  fixture.Word(0xD8000, 0xFFFF);
+  for (int map = 0; map < 192; ++map)
+    fixture.Word(fixture.Entry(23).pc_address + map * 2, 0x8000);
+  fixture.UpgradeToRevision4();
+  fixture.AddPageTile16();
+  const std::vector<uint8_t> rom(fixture.bytes.begin(), fixture.bytes.end());
+
+  project::YazeProject project;
+  project.feature_flags = flags_;
+  const auto refused =
+      handlers::PrivateRomPreview::Create(rom, rom, &project).status();
+  EXPECT_EQ(refused.code(), absl::StatusCode::kFailedPrecondition) << refused;
+  EXPECT_THAT(std::string(refused.message()), HasSubstr("Lyra descriptor"));
+
+  project.experimental_page_tile16 = true;
+  const auto preview = handlers::PrivateRomPreview::Create(rom, rom, &project);
+  ASSERT_TRUE(preview.ok()) << preview.status();
+  EXPECT_TRUE((*preview)->areas().empty());
+  EXPECT_EQ((*preview)->compared_maps(), 192);
 }
 
 class ProposalOpenByIdTest : public ProposalPreviewCommandsTest {
