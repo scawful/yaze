@@ -176,7 +176,7 @@ lock_wait_min=${MM_LOCK_WAIT_MIN:-120}
 oos_rom_sha=$oos_rom_sha256
 who=$(whoami)@$(hostname -s)
 EOF
-files=("$(dirname "$0")/mm-build.ps1" "$tmp/job.txt")
+files=("$(dirname "$0")/mm-build.ps1" "$(dirname "$0")/mm-queue.ps1" "$tmp/job.txt")
 [[ -n "$bundle" ]] && files+=("$tmp/mm.bundle")
 scp -q -o BatchMode=yes -o LogLevel=ERROR "${files[@]}" "$host:$remote_job/" || die "scp to $host failed"
 if [[ -n "$oos_rom" ]]; then
@@ -203,6 +203,10 @@ if [[ "$rc" -lt 2 ]]; then
     rc=1
   fi
 fi
-echo "[mac] results: $out_dir (summary.txt, build.log, test.log, junit.xml)"
+if [[ -f "$out_dir/failure.txt" ]]; then
+  echo "[mac] failure receipt: $out_dir/failure.txt"
+else
+  echo "[mac] results: $out_dir"
+fi
 echo "[mac] $( [[ $rc -eq 0 ]] && echo PASS || echo "FAIL (exit $rc)" ) in $((SECONDS - start))s"
 exit "$rc"

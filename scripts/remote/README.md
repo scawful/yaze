@@ -60,10 +60,13 @@ existing protected-data policy.
 
 Details:
 
-- **Lock.** `yaze-remote\build.lock` is held with an exclusive file handle for
-  the whole sync/build/test step; Windows releases it when the process exits.
-  A second caller prints `waiting for build lock (held by: ...)` and waits up
-  to `MM_LOCK_WAIT_MIN` minutes (default 120).
+- **Queue.** New clients take turns in ticket order per machine. The first
+  waiter grabs `build.lock` when the previous sync, build and tests finish.
+  Earlier waiters and the current owner appear while a job waits. Windows
+  releases ticket and lock handles on process exit. A lock timeout writes
+  `failure.txt` before checkout. Use `MM_LOCK_WAIT_MIN=0` to try once, or leave
+  the default 120 minutes for a busy host. Older clients still share the lock
+  but cannot see queued tickets. Use the shared launcher across checkouts.
 - **Caches.** ccache (`yaze-remote\ccache`, base dir `%USERPROFILE%\src\yw`,
   `hash_dir` off) is shared by all worktrees, and CPM sources (gRPC etc.) are
   shared in `yaze-remote\cpm`, so a new branch recompiles mostly from cache.

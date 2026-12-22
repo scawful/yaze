@@ -20,7 +20,11 @@ $PSStyle.OutputRendering = 'PlainText'
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 function Say([string]$m) { [Console]::Out.WriteLine("[mm] $m"); [Console]::Out.Flush() }
-function Fail([int]$code, [string]$m) { Say "ERROR: $m"; exit $code }
+function Fail([int]$code, [string]$m) {
+  Say "ERROR: $m"
+  "exit=$code", "sha=$($job.sha)", "error=$m" | Set-Content -LiteralPath (Join-Path $Out 'failure.txt')
+  exit $code
+}
 
 # Runs a native command, appending stdout+stderr to $Log. Returns the exit code.
 function Run([string]$Log, [string]$Exe, [string[]]$Argv) {
@@ -101,22 +105,11 @@ if ($job.oos_rom_sha) {
 }
 
 # --- lock: one build at a time on this machine ---------------------------------
-# An exclusive file handle; Windows releases it when this process exits.
-$lockPath = Join-Path $Root 'build.lock'
 $ownerPath = Join-Path $Root 'build.lock.owner'
-$deadline = (Get-Date).AddMinutes([int]$job.lock_wait_min)
-$lock = $null; $announced = $false
-while (-not $lock) {
-  try { $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None') }
-  catch {
-    if (-not $announced) {
-      $owner = Get-Content $ownerPath -ErrorAction SilentlyContinue
-      Say "waiting for build lock (held by: $owner)"; $announced = $true
-    }
-    if ((Get-Date) -gt $deadline) { Fail 3 "timed out after $($job.lock_wait_min) min waiting for build lock" }
-    Start-Sleep -Seconds 5
-  }
-}
+try {
+  . (Join-Path $PSScriptRoot 'mm-queue.ps1')
+  $lock = Enter-MmBuildQueue $Root ([TimeSpan]::FromMinutes([int]$job.lock_wait_min)) $job.sha
+} catch { Fail 3 $_.Exception.Message }
 $times.lock_wait_s = [math]::Round($wait.Elapsed.TotalSeconds, 1)
 try {
 "$($job.who) $($job.slug) $($job.sha.Substring(0,12)) since $(Get-Date -Format s) pid=$PID" | Set-Content $ownerPath
