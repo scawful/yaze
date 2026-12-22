@@ -115,7 +115,7 @@ class SheetBrowserPanel : public WindowContent {
   using LabelSetter =
       std::function<absl::Status(uint16_t sheet, const std::string& label)>;
   using LabelImporter =
-      std::function<absl::StatusOr<int>(const std::string& csv_text)>;
+      std::function<absl::StatusOr<int>(const std::string& text)>;
 
   /**
    * @brief Project-label writers. Unset callbacks disable label editing.

@@ -69,6 +69,93 @@ TEST(GraphicsSheetLabelsTest, ImportsSpritesetCsvWithoutOverwriting) {
   EXPECT_EQ(GetGraphicsSheetLabel(project, 0x1F + 0x73), "Stalfos, Miri");
 }
 
+TEST(GraphicsSheetLabelsTest,
+     ImportsAbsoluteSheetIdsWithoutReplacingCustomNames) {
+  const auto path = test::UniqueTempPath("label_set", ".yaze");
+  auto project = LoadProject(
+      "[labels_graphics]\n0xE0=My gate\n"
+      "[labels_graphics_sheet]\n246=My bell\n",
+      path);
+  std::string text =
+      "\xef\xbb\xbf[labels_graphics]\r\n# inventory\r\n; note\r\n";
+  for (int id = 0; id < 255; ++id) {
+    text += std::to_string(id) + "=Sheet " + std::to_string(id) + "\r\n";
+  }
+  const auto labels = ParseGraphicsSheetLabels(text);
+  ASSERT_TRUE(labels.ok()) << labels.status();
+  EXPECT_EQ(labels->size(), 255u);
+  EXPECT_EQ(ImportGraphicsSheetLabels(project, *labels), 253);
+  EXPECT_EQ(ImportGraphicsSheetLabels(project, *labels), 0);
+  EXPECT_EQ(GetGraphicsSheetLabel(project, 0), "Sheet 0");
+  EXPECT_EQ(GetGraphicsSheetLabel(project, 0xE0), "My gate");
+  EXPECT_EQ(GetGraphicsSheetLabel(project, 0xF6), "My bell");
+  EXPECT_EQ(GetGraphicsSheetLabel(project, 0xFE), "Sheet 254");
+  EXPECT_TRUE(GetGraphicsSheetLabel(project, 0xFF).empty());
+  project.filepath = path.string();
+  ASSERT_TRUE(project.Save().ok());
+  project::YazeProject reopened;
+  ASSERT_TRUE(reopened.LoadFromString(ReadFile(path), path.string()).ok());
+  for (int id = 0; id < 255; ++id) {
+    EXPECT_EQ(GetGraphicsSheetLabel(reopened, id),
+              GetGraphicsSheetLabel(project, id));
+  }
+  std::filesystem::remove(path);
+  SetGraphicsSheetLabel(reopened, 246, "");
+  EXPECT_TRUE(GetGraphicsSheetLabel(reopened, 246).empty());
+}
+
+TEST(GraphicsSheetLabelsTest, InvalidSetDoesNotReturnPartialNames) {
+  for (const auto* bad : {"0=Other", "00=Also zero", "255=Default", "-1=A",
+                          "2=", "11=  ", "1oops=A", "0x41=Hex", "[labels_room]",
+                          "[labels_graphics]", "missing equals"}) {
+    EXPECT_FALSE(ParseGraphicsSheetLabels(
+                     std::string("[labels_graphics]\n0=Cave\n") + bad)
+                     .ok())
+        << bad;
+  }
+  EXPECT_FALSE(
+      ParseGraphicsSheetLabels("[project]\nname=Game\n[labels_graphics]\n0=A")
+          .ok());
+  EXPECT_FALSE(ParseGraphicsSheetLabels("[labels_graphics]\n# none").ok());
+  EXPECT_FALSE(ParseGraphicsSheetLabels("not a sheet table").ok());
+  auto csv = ParseGraphicsSheetLabels(
+      "ID,Usage,Slot 1,Slot 2,Slot 3,Slot 4\n"
+      "0x09,,0x1F Stalfos,0x49 Soldiers,0x55 Farore,\n");
+  ASSERT_TRUE(csv.ok()) << csv.status();
+  EXPECT_EQ(csv->at(0xC8), "Farore");
+  EXPECT_EQ(csv->count(0x55), 0u);
+}
+
+TEST(GraphicsSheetLabelsTest, ResolvesBoundWorldAndKeepsUnstructuredNames) {
+  const std::string names = "LW+SW:Docks / DW:Port / UW:Props / W4:Bell";
+  EXPECT_EQ(GraphicsSheetLabelForWorld(names, 0), "Docks");
+  EXPECT_EQ(GraphicsSheetLabelForWorld(names, 1), "Port");
+  EXPECT_EQ(GraphicsSheetLabelForWorld(names, 2), "Docks");
+  EXPECT_EQ(GraphicsSheetLabelForWorld(names, 3), "Props");
+  EXPECT_EQ(GraphicsSheetLabelForWorld(names, 4), "Bell");
+  EXPECT_EQ(GraphicsSheetLabelForWorld(names, -1), names);
+  EXPECT_EQ(GraphicsSheetLabelForWorld("SW:Sky", 0), "");
+  EXPECT_EQ(GraphicsSheetLabelForWorld("SW:Sky / Global:Goron", 1), "Goron");
+  EXPECT_EQ(GraphicsSheetLabelForWorld("SW:Sky / Global:Goron", 2), "Sky");
+  for (const auto* plain : {"Cliffs", "BG: walls / floors", "LW:Sky / custom",
+                            "SW:First / SW:Second", "Unknown:Tiles", "UW:"}) {
+    EXPECT_EQ(GraphicsSheetLabelForWorld(plain, 2), plain);
+  }
+}
+
+TEST(GraphicsSheetLabelsTest, RomFallbackPrefersCanonicalOverLegacyType) {
+  const auto path = test::UniqueTempPath("sheet_names", ".labels");
+  {
+    std::ofstream file(path);
+    file << "[graphics]\n224=Gate\n[graphics_sheet]\n0xE0=Old\n0xF6=Wind\n";
+  }
+  project::ResourceLabelManager labels;
+  ASSERT_TRUE(labels.LoadLabels(path.string()));
+  std::filesystem::remove(path);
+  EXPECT_EQ(GetGraphicsSheetLabel(labels, 0xE0), "Gate");
+  EXPECT_EQ(GetGraphicsSheetLabel(labels, 0xF6), "Wind");
+}
+
 // yaze wrote spriteset 12 as "0x12"; those keys must come back as 12, not 18.
 TEST(GraphicsSheetLabelsTest, MigratesOldGfxGroupLabelKeysInProjects) {
   const auto path = test::UniqueTempPath("label_migration", ".yaze");

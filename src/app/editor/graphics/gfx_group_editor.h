@@ -157,6 +157,8 @@ class GfxGroupEditor {
   void DrawRoomsetUsage();
   void DrawMainUsage();
   void DrawSheetPicker();
+  std::string SheetName(int id) const;
+  bool MatchesSheet(int id, const std::string& filter) const;
   void ResetSheetPicker();
   struct AssignmentSession {
     Rom* rom = nullptr;
@@ -178,6 +180,7 @@ class GfxGroupEditor {
   bool show_sheet_picker_ = false;
   std::string assignment_error_;
   char swap_search_buf_[32] = {};
+  char replacement_search_[64] = {};
   char matrix_filter_[48] = {};
   bool baseline_captured_ = false;
   std::array<std::array<uint8_t, 8>, zelda3::kNumMainBlocksets>

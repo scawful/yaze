@@ -13,6 +13,7 @@
 #include "app/editor/graphics/screen_editor_internal.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/resource/arena.h"
+#include "core/graphics_sheet_labels.h"
 #include "framework/mock_renderer.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -131,6 +132,16 @@ TEST_F(GfxGroupAssignmentTest, DestroyedPanelRefusesOutstandingUndo) {
 }
 
 TEST_F(GfxGroupAssignmentTest, ThumbnailChoiceAppliesAndNavigationCancels) {
+  project::YazeProject project;
+  core::SetGraphicsSheetLabel(project, 1, "My first sheet");
+  GfxGroupWorkspaceState workspace;
+  workspace.project_provider = [&] {
+    return &project;
+  };
+  panel.SetWorkspaceState(&workspace);
+  const absl::Cleanup detach = [&] {
+    panel.SetWorkspaceState(nullptr);
+  };
   ImGuiContext* previous = ImGui::GetCurrentContext();
   ImGuiContext* context = ImGui::CreateContext();
   const absl::Cleanup cleanup = [&] {
@@ -187,6 +198,11 @@ TEST_F(GfxGroupAssignmentTest, ThumbnailChoiceAppliesAndNavigationCancels) {
             std::string::npos);
   click("Main slot 4");
   click("Choose replacement sheet");
+  EXPECT_NE(rendered_text.find("My first sheet"), std::string::npos);
+  core::SetGraphicsSheetLabel(project, 1, "New project name");
+  draw();
+  EXPECT_NE(rendered_text.find("New project name"), std::string::npos);
+  EXPECT_EQ(rendered_text.find("My first sheet"), std::string::npos);
   click("Main sheet 01");
   EXPECT_FALSE(undo.CanUndo());
   click("Apply to shared main group");

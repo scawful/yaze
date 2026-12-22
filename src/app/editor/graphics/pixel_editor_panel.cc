@@ -19,7 +19,6 @@
 #include "app/editor/graphics/catalog_tile_browser.h"
 #include "app/editor/graphics/focused_tile_edit.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
-#include "app/editor/graphics/surface_tile_users.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/graphics_undo_actions.h"
 #include "app/editor/graphics/graphics_usage_palette.h"
@@ -27,6 +26,7 @@
 #include "app/editor/graphics/palette_controls_panel_internal.h"
 #include "app/editor/graphics/pixel_index_command.h"
 #include "app/editor/graphics/sheet_png_transfer.h"
+#include "app/editor/graphics/surface_tile_users.h"
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/sheet_role.h"
@@ -347,8 +347,11 @@ std::string TruncateLabel(std::string text, size_t max_chars) {
   if (text.size() <= max_chars || max_chars <= 3) {
     return text;
   }
-  text.resize(max_chars - 3);
-  text += "...";
+  size_t length = max_chars;
+  while (length > 0 &&
+         (static_cast<unsigned char>(text[length]) & 0xc0) == 0x80)
+    --length;
+  text.resize(length);
   return text;
 }
 
@@ -1060,10 +1063,11 @@ void PixelEditorPanel::DrawFocusedHeader() {
       target && !target->is_4bpp_preview) {
     const bool scoped = CanEditOosgWorldSheet(*state_, target->sheet_id);
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(gui::GetWarningColor(),
-                       "%s sheet $%02X · edits affect every use of these pixels.",
-                       scoped ? OosgWorldDisplayName(state_->oosg_edit_world) : "Shared",
-                       target->sheet_id);
+    ImGui::TextColored(
+        gui::GetWarningColor(),
+        "%s sheet $%02X · edits affect every use of these pixels.",
+        scoped ? OosgWorldDisplayName(state_->oosg_edit_world) : "Shared",
+        target->sheet_id);
     ImGui::PopTextWrapPos();
   }
 }
@@ -2050,6 +2054,7 @@ void PixelEditorPanel::DrawActiveContextBar() {
 
   // 1. Active sheet/asset title + semantic role badge ("Pixel context pill").
   std::string title_text;
+  std::string full_sheet_label;
   if (binding != nullptr && scratch != nullptr) {
     title_text = absl::StrFormat("[%s] %s", role_info.badge,
                                  TruncateLabel(binding->asset_label, 18));
@@ -2068,10 +2073,15 @@ void PixelEditorPanel::DrawActiveContextBar() {
         sheet_label = assoc->label;
       }
     }
+    full_sheet_label = sheet_label;
+    if (CanEditOosgWorldSheet(*state_, state_->current_sheet_id)) {
+      sheet_label = core::GraphicsSheetLabelForWorld(
+          sheet_label, static_cast<int>(state_->oosg_edit_world));
+    }
     if (!sheet_label.empty()) {
       title_text = absl::StrFormat("[%s] $%02X %s", role_info.badge,
                                    state_->current_sheet_id,
-                                   TruncateLabel(sheet_label, 14));
+                                   TruncateLabel(sheet_label, 18));
     } else {
       title_text = absl::StrFormat("[%s] Sheet $%02X", role_info.badge,
                                    state_->current_sheet_id);
@@ -2084,10 +2094,8 @@ void PixelEditorPanel::DrawActiveContextBar() {
     const ImVec4 pill_bg = use_primary_pill
                                ? gui::GetPrimaryVec4()
                                : ImGui::GetStyleColorVec4(ImGuiCol_FrameBg);
-    const ImVec4 pill_fg =
-        use_primary_pill
-            ? ContrastTextForFill(pill_bg)
-            : gui::GetWarningColor();
+    const ImVec4 pill_fg = use_primary_pill ? ContrastTextForFill(pill_bg)
+                                            : gui::GetWarningColor();
     gui::StyleColorGuard bg_guard(ImGuiCol_Button, pill_bg);
     gui::StyleColorGuard text_guard(ImGuiCol_Text, pill_fg);
     if (ImGui::SmallButton((title_text + "##PixelCtxPill").c_str())) {
@@ -2116,15 +2124,17 @@ void PixelEditorPanel::DrawActiveContextBar() {
                  src != nullptr && src->IsHighHalf3bpp()) {
         high_half = true;
       }
-      const bool oosg = CanEditOosgWorldSheet(*state_, state_->current_sheet_id);
+      const bool oosg =
+          CanEditOosgWorldSheet(*state_, state_->current_sheet_id);
       const std::string world_line =
           oosg ? absl::StrFormat("\nEditing world: %s",
                                  OosgWorldDisplayName(state_->oosg_edit_world))
                : std::string();
       ImGui::SetTooltip(
-          "Sheet $%02X · Role: %s\n%s (3BPP 0–7 -> %s half)%s\nClick for "
+          "Sheet $%02X · Role: %s%s\n%s (3BPP 0–7 -> %s half)%s\nClick for "
           "inspector & diagnostics",
           state_->current_sheet_id, role_info.full_name,
+          full_sheet_label.empty() ? "" : ("\n" + full_sheet_label).c_str(),
           oosg ? "World-specific sheet" : "Shared sheet",
           high_half ? "high 8–15" : "low 0–7", world_line.c_str());
     }
@@ -3152,8 +3162,8 @@ void PixelEditorPanel::DrawPixelDiagnosticsSection() {
     }
     if (inventory.has_value() && sheet_id < inventory->sheets.size()) {
       const auto& entry = inventory->sheets[sheet_id];
-      ImGui::TextDisabled("ROM PC: 0x%06X · Empty 16x16 blocks: %zu/16", entry.pc,
-                          entry.FreeBlocks().size());
+      ImGui::TextDisabled("ROM PC: 0x%06X · Empty 16x16 blocks: %zu/16",
+                          entry.pc, entry.FreeBlocks().size());
     }
   }
 

@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <utility>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/sheet_role_palette_table.h"
@@ -80,6 +81,7 @@ GfxGroupEditor::~GfxGroupEditor() {
 
 void GfxGroupEditor::ResetSheetPicker() {
   show_sheet_picker_ = false;
+  replacement_search_[0] = '\0';
   pending_sheet_ = -1;
   picker_group_ = -1;
   for (auto& [id, preview] : picker_previews_)
@@ -658,6 +660,25 @@ void GfxGroupEditor::DrawAssignmentControls(GroupKind kind) {
     ImGui::TextWrapped("%s", assignment_error_.c_str());
 }
 
+std::string GfxGroupEditor::SheetName(int id) const {
+  if (const auto* project =
+          Ws().project_provider ? Ws().project_provider() : nullptr) {
+    auto name = core::GetGraphicsSheetLabel(*project, id);
+    if (!name.empty())
+      return name;
+  }
+  if (rom_ && rom_->resource_label()) {
+    return core::GetGraphicsSheetLabel(*rom_->resource_label(), id);
+  }
+  return {};
+}
+
+bool GfxGroupEditor::MatchesSheet(int id, const std::string& filter) const {
+  return filter.empty() ||
+         absl::StrFormat("%02x", id).find(filter) != std::string::npos ||
+         absl::AsciiStrToLower(SheetName(id)).find(filter) != std::string::npos;
+}
+
 void GfxGroupEditor::DrawSheetPicker() {
   const bool roomset = picker_kind_ == GroupKind::kRoomset;
   const int selected = roomset ? selected_roomset_entry_ : selected_main_slot_;
@@ -695,9 +716,18 @@ void GfxGroupEditor::DrawSheetPicker() {
       ImGui::TextUnformatted("Selected: Inherit");
     } else {
       gui::ScopedTabularFont tabular_font;
-      ImGui::Text("Selected sheet $%02X", pending_sheet_);
+      ImGui::TextWrapped("Selected $%02X  %s", pending_sheet_,
+                         SheetName(pending_sheet_).c_str());
     }
   }
+  gui::SearchBox("##ReplacementFilter", replacement_search_,
+                 sizeof(replacement_search_), "Sheet number or name",
+                 ImGui::GetContentRegionAvail().x);
+  auto filter = absl::AsciiStrToLower(replacement_search_);
+  if (filter.starts_with("0x"))
+    filter.erase(0, 2);
+  else if (filter.starts_with("$"))
+    filter.erase(0, 1);
   if (ImGui::BeginChild("##SheetPicker", ImVec2(0, 220),
                         ImGuiChildFlags_Borders)) {
     std::vector<int> candidates;
@@ -705,11 +735,17 @@ void GfxGroupEditor::DrawSheetPicker() {
          ++id) {
       if (game_data_->sheet_store.HasSheet(id) &&
           zelda3::GetGfxSheetStorageKind(id) !=
-              zelda3::GfxSheetStorageKind::kCompressed2bpp)
+              zelda3::GfxSheetStorageKind::kCompressed2bpp &&
+          MatchesSheet(id, filter))
         candidates.push_back(id);
     }
+    if (candidates.empty())
+      ImGui::TextDisabled("No matching sheets");
     ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int>(candidates.size()), 54.0f);
+    const float image_y = ImGui::GetTextLineHeight() + 2.f;
+    const float row_height = image_y + 30.f;
+    clipper.Begin(static_cast<int>(candidates.size()),
+                  row_height + ImGui::GetStyle().ItemSpacing.y);
     while (clipper.Step()) {
       for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
         const int id = candidates[row];
@@ -720,14 +756,17 @@ void GfxGroupEditor::DrawSheetPicker() {
                                         : gfx::RoleForBlocksetSlot(selected),
                                 picker_previews_[id], preview_slot);
         const auto position = ImGui::GetCursorScreenPos();
-        const auto label = absl::StrFormat("Sheet $%02X##replacement", id);
+        const auto name = SheetName(id);
+        const auto label = absl::StrFormat("$%02X  %s###replacement", id, name);
         gui::IdScope sheet_scope(id);
         bool clicked = false;
         {
           gui::ScopedTabularFont tabular_font;
           clicked = ImGui::Selectable(label.c_str(), pending_sheet_ == id, 0,
-                                      ImVec2(0, 50));
+                                      ImVec2(0, row_height));
         }
+        if (!name.empty() && ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", name.c_str());
         if (clicked)
           pending_sheet_ = id;
         gui::AutoRegisterLastItem(
@@ -736,8 +775,8 @@ void GfxGroupEditor::DrawSheetPicker() {
         if (preview && preview->texture()) {
           ImGui::GetWindowDrawList()->AddImage(
               (ImTextureID)preview->texture(),
-              ImVec2(position.x + 84, position.y + 8),
-              ImVec2(position.x + 212, position.y + 40), ImVec2(0, 0),
+              ImVec2(position.x, position.y + image_y),
+              ImVec2(position.x + 112, position.y + image_y + 28), ImVec2(0, 0),
               ImVec2(1, 1), IM_COL32_WHITE);
         }
       }
@@ -790,7 +829,7 @@ void GfxGroupEditor::DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
       ImGui::SetKeyboardFocusHere();
     }
     gui::SearchBox("##SwapFilter", swap_search_buf_, sizeof(swap_search_buf_),
-                   "Hex ($2A) or label...", gui::ScaledPx(240.0f));
+                   "Sheet number or name", gui::ScaledPx(240.0f));
     if (swap_search_buf_[0] != '\0' &&
         ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
       swap_search_buf_[0] = '\0';
@@ -831,23 +870,8 @@ void GfxGroupEditor::DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
         continue;
       }
       ++total_sheets;
-      if (!filter.empty()) {
-        std::string hex = absl::StrFormat("%02x", id);
-        std::string label;
-        if (rom_->resource_label()) {
-          label = rom_->resource_label()->GetLabel("graphics_sheet",
-                                                   std::to_string(id));
-        }
-        std::string label_low = label;
-        std::transform(
-            label_low.begin(), label_low.end(), label_low.begin(),
-            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (hex.find(filter) == std::string::npos &&
-            label_low.find(filter) == std::string::npos) {
-          continue;
-        }
-      }
-      candidates.push_back(id);
+      if (MatchesSheet(id, filter))
+        candidates.push_back(id);
     }
 
     {
@@ -871,7 +895,10 @@ void GfxGroupEditor::DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
         gui::DrawEmptyState(empty);
       } else {
         ImGuiListClipper clipper;
-        clipper.Begin(static_cast<int>(candidates.size()), 36.0f);
+        const float picture_top = ImGui::GetTextLineHeight() + 2.f;
+        const float height = picture_top + 26.f;
+        clipper.Begin(static_cast<int>(candidates.size()),
+                      height + ImGui::GetStyle().ItemSpacing.y);
         while (clipper.Step()) {
           for (int row = clipper.DisplayStart; row < clipper.DisplayEnd;
                ++row) {
@@ -880,21 +907,17 @@ void GfxGroupEditor::DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
             auto* preview = PrepareSheetPreview(id, role, picker_previews_[id],
                                                 preview_slot);
             const ImVec2 pos = ImGui::GetCursorScreenPos();
-            std::string lbl;
-            if (rom_->resource_label()) {
-              lbl = rom_->resource_label()->GetLabel("graphics_sheet",
-                                                     std::to_string(id));
-            }
-            const std::string item_text =
-                lbl.empty()
-                    ? absl::StrFormat("$%02X##SwapCand", id)
-                    : absl::StrFormat("$%02X  %s##SwapCand", id, lbl.c_str());
+            const auto name = SheetName(id);
+            const auto item_text =
+                absl::StrFormat("$%02X  %s###SwapCand", id, name);
             bool clicked = false;
             {
               gui::ScopedTabularFont tabular_font;
               clicked = ImGui::Selectable(
-                  item_text.c_str(), id == current_sheet, 0, ImVec2(0, 32.0f));
+                  item_text.c_str(), id == current_sheet, 0, ImVec2(0, height));
             }
+            if (!name.empty() && ImGui::IsItemHovered())
+              ImGui::SetTooltip("%s", name.c_str());
             if (clicked) {
               const auto st = EditGraphicsSheet(kind, group, slot, id);
               assignment_error_ = st.ok() ? "" : std::string(st.message());
@@ -903,9 +926,9 @@ void GfxGroupEditor::DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
             if (preview && preview->texture()) {
               ImGui::GetWindowDrawList()->AddImage(
                   (ImTextureID)(intptr_t)preview->texture(),
-                  ImVec2(pos.x + 148.0f, pos.y + 4.0f),
-                  ImVec2(pos.x + 244.0f, pos.y + 28.0f), ImVec2(0, 0),
-                  ImVec2(1, 1), IM_COL32_WHITE);
+                  ImVec2(pos.x, pos.y + picture_top),
+                  ImVec2(pos.x + 96.f, pos.y + picture_top + 24.f),
+                  ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE);
             }
           }
         }

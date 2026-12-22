@@ -640,11 +640,14 @@ void GraphicsEditor::Initialize() {
           core::SetGraphicsSheetLabel(target, sheet, label);
         });
       },
-      [this](const std::string& csv_text) -> absl::StatusOr<int> {
+      [this](const std::string& text) -> absl::StatusOr<int> {
+        auto labels = core::ParseGraphicsSheetLabels(text);
+        if (!labels.ok())
+          return labels.status();
         int written = 0;
         bool counted = false;
         RETURN_IF_ERROR(EditProject([&](project::YazeProject& target) {
-          const int count = core::ImportSpritesetSheetLabels(target, csv_text);
+          const int count = core::ImportGraphicsSheetLabels(target, *labels);
           if (!counted) {
             written = count;
             counted = true;

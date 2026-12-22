@@ -2058,7 +2058,7 @@ void SheetBrowserPanel::DrawSheetLabelEditor(uint16_t sheet_id) {
         ImGuiInputTextFlags_EnterReturnsTrue);
     if ((submitted || ImGui::IsItemDeactivatedAfterEdit()) && can_edit) {
       const absl::Status status = label_setter_(sheet_id, label_buffer_);
-      label_status_ = status.ok() ? "Label set; save the project to keep it"
+      label_status_ = status.ok() ? "Save the project to keep this label"
                                   : std::string(status.message());
     }
     if (label_importer_) {
@@ -2067,26 +2067,35 @@ void SheetBrowserPanel::DrawSheetLabelEditor(uint16_t sheet_id) {
                                   btn_sz)) {
         const std::string path = util::FileDialogWrapper::ShowOpenFileDialog();
         if (!path.empty()) {
-          std::ifstream file(path);
-          std::stringstream text;
-          text << file.rdbuf();
-          auto imported = label_importer_(text.str());
-          label_status_ = imported.ok()
-                              ? absl::StrFormat(
-                                    "Imported %d sheet label(s); existing "
-                                    "labels were kept",
-                                    *imported)
-                              : std::string(imported.status().message());
-          label_edit_sheet_ = -1;  // reload the field
+          std::ifstream file(path, std::ios::binary | std::ios::ate);
+          if (!file || file.tellg() < 0 || file.tellg() > 1024 * 1024) {
+            label_status_ = "Choose a readable INI or CSV up to 1 MiB";
+          } else {
+            file.seekg(0);
+            std::stringstream text;
+            text << file.rdbuf();
+            auto imported = label_importer_(text.str());
+            if (imported.ok()) {
+              label_status_ =
+                  *imported == 0
+                      ? "All sheet names already set"
+                      : absl::StrFormat(
+                            "Added %d names. Save the project to keep them",
+                            *imported);
+              label_edit_sheet_ = -1;
+            } else {
+              label_status_ = std::string(imported.status().message());
+            }
+          }
         }
       }
       HOVER_HINT(
-          "Import Spritesets CSV (e.g. \"0x46 Cannon Soldiers\" names sheet "
-          "0x46 + 0x73)");
+          "Fill unnamed sheets from a [labels_graphics] INI or Spritesets "
+          "CSV.\nExisting names stay in place.");
     }
   }
   if (!label_status_.empty()) {
-    ImGui::TextDisabled("%s", label_status_.c_str());
+    ImGui::TextWrapped("%s", label_status_.c_str());
   }
 }
 

@@ -2,8 +2,10 @@
 #define YAZE_CORE_GRAPHICS_SHEET_LABELS_H_
 
 #include <cstdint>
+#include <map>
 #include <string>
 
+#include "absl/status/statusor.h"
 #include "core/project.h"
 
 namespace yaze::core {
@@ -16,6 +18,21 @@ inline constexpr char kGraphicsSheetLabelType[] = "graphics";
 // legacy "0x%02X" key.
 std::string GetGraphicsSheetLabel(const project::YazeProject& project,
                                   uint16_t sheet);
+std::string GetGraphicsSheetLabel(project::ResourceLabelManager& labels,
+                                  uint16_t sheet);
+
+// Resolve a structured world label for a bound sheet. Keep ordinary names
+// verbatim. An unnamed world must never borrow a different world's name.
+std::string GraphicsSheetLabelForWorld(const std::string& label, int world);
+
+using GraphicsSheetLabels = std::map<uint16_t, std::string>;
+// Validate the complete [labels_graphics] section or Spritesets CSV before
+// changing the active project or its session snapshot.
+absl::StatusOr<GraphicsSheetLabels> ParseGraphicsSheetLabels(
+    const std::string& text);
+int ImportGraphicsSheetLabels(project::YazeProject& project,
+                              const GraphicsSheetLabels& labels,
+                              bool overwrite = false);
 
 // Sets the project's label for `sheet`; an empty label removes it.
 void SetGraphicsSheetLabel(project::YazeProject& project, uint16_t sheet,
