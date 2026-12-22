@@ -2087,11 +2087,17 @@ TEST_P(DungeonRoomTransferLifecycleTest,
     now.LoadSprites();
     auto then = zelda3::LoadRoomFromRom(&before, id);
     then.LoadSprites();
-    ExpectDocument(now,
-                   id == 0   ? mine_0
-                   : id == 1 ? *changes.Find(1)->theirs
-                             : CaptureDungeonRoomDocument(then),
-                   true);
+    const auto status =
+        CompareDungeonRooms(nullptr,
+                            id == 0   ? mine_0
+                            : id == 1 ? *changes.Find(1)->theirs
+                                      : CaptureDungeonRoomDocument(then),
+                            CaptureDungeonRoomDocument(now));
+    for (size_t part = 0; part < kDungeonRoomPartCount; ++part) {
+      EXPECT_EQ(status.at(static_cast<DungeonRoomPart>(part)),
+                RoomPartState::kSame)
+          << part;
+    }
   }
   EXPECT_FALSE(SameDungeonRoomDocument(base_1, *changes.Find(1)->theirs));
 }

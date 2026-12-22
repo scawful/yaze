@@ -42,6 +42,25 @@ bool SamePortableObjectContents(const DungeonSelectionEditState& source,
           kSelectionObjects) == 0;
 }
 
+// The game draws three object lists, then torches, then blocks. Only the order
+// inside each group is saved, so an object just added after a torch reloads
+// before it without being a different room.
+void SortIntoDrawGroups(DungeonSelectionEditState& contents) {
+  const auto group = [](const zelda3::RoomObject& object) {
+    const auto has = [&](zelda3::ObjectOption option) {
+      return (object.options() & option) != zelda3::ObjectOption::Nothing;
+    };
+    if (has(zelda3::ObjectOption::Torch))
+      return 3;
+    if (has(zelda3::ObjectOption::Block))
+      return 4;
+    return static_cast<int>(object.GetLayerValue());
+  };
+  std::stable_sort(
+      contents.objects.begin(), contents.objects.end(),
+      [&](const auto& a, const auto& b) { return group(a) < group(b); });
+}
+
 absl::Status ValidateObjectReplacement(
     const DungeonSelectionEditState& contents, size_t previous_object_count) {
   if (contents.objects.size() > zelda3::kMaxTileObjects &&
@@ -228,7 +247,14 @@ bool SameDungeonRoomDocument(const DungeonRoomDocument& a,
 
 bool SameDungeonRoomObjects(const DungeonRoomDocument& a,
                             const DungeonRoomDocument& b) {
-  return SamePortableObjectContents(a.contents, b.contents);
+  DungeonSelectionEditState left, right;
+  left.objects = a.contents.objects;
+  left.chests = a.contents.chests;
+  right.objects = b.contents.objects;
+  right.chests = b.contents.chests;
+  SortIntoDrawGroups(left);
+  SortIntoDrawGroups(right);
+  return SamePortableObjectContents(left, right);
 }
 
 bool SameDungeonRoomWater(const DungeonRoomDocument& a,

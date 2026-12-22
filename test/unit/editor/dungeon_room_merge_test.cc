@@ -1,5 +1,7 @@
 #include "app/editor/dungeon/dungeon_room_merge.h"
 
+#include <utility>
+
 #include "gtest/gtest.h"
 
 namespace yaze::editor {
@@ -101,6 +103,26 @@ TEST(DungeonRoomMergeTest, BlockTableOrderIsNotAChange) {
   theirs.contents.objects[1].set_block_load_order(40);
   const auto status = CompareDungeonRooms(&base, theirs, base);
   EXPECT_FALSE(status.pending());
+}
+
+TEST(DungeonRoomMergeTest, OnlySavedDrawOrderIsAChange) {
+  zelda3::RoomObject torch(0x150, 20, 20, 0, 1);
+  torch.set_options(zelda3::ObjectOption::Torch);
+  const zelda3::RoomObject added(0x07, 5, 5, 0, 0);
+  const zelda3::RoomObject upper(0x07, 9, 5, 0, 1);
+  auto edited = Base();
+  // Added after the torch and the upper list; a reload puts it before both.
+  edited.contents.objects.insert(edited.contents.objects.end(),
+                                 {torch, upper, added});
+  auto reloaded = Base();
+  reloaded.contents.objects.insert(reloaded.contents.objects.end(),
+                                   {added, upper, torch});
+  EXPECT_TRUE(SameDungeonRoomObjects(edited, reloaded));
+
+  // Inside one list the later object draws on top, so order still counts.
+  auto restacked = reloaded;
+  std::swap(restacked.contents.objects[0], restacked.contents.objects[1]);
+  EXPECT_FALSE(SameDungeonRoomObjects(reloaded, restacked));
 }
 
 TEST(DungeonRoomMergeTest, DescribesChangesForHoverHelp) {

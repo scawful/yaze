@@ -72,7 +72,8 @@ DungeonRoomDocument CaptureDungeonRoomDocument(const zelda3::Room& room);
 bool SameDungeonRoomDocument(const DungeonRoomDocument& a,
                              const DungeonRoomDocument& b);
 // One authored domain at a time. Objects include their chest rewards, and
-// ignore physical block-table order, which differs between copies of a ROM.
+// ignore physical block-table order, which differs between copies of a ROM, and
+// the relative order of separately drawn lists, which is not saved.
 bool SameDungeonRoomObjects(const DungeonRoomDocument& a,
                             const DungeonRoomDocument& b);
 bool SameDungeonRoomWater(const DungeonRoomDocument& a,
