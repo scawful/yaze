@@ -573,17 +573,26 @@ TEST_F(AuthoringSaveWorkflowTest, OracleRoomTagCatalogSelectUndoSaveReopens) {
   ASSERT_NE(panel, nullptr);
   auto* project = manager_->GetCurrentProject();
   const auto& manifest = project->hack_manifest;
-  for (const auto& [id, label] : std::vector<std::pair<int, std::string>>{
-           {0x21, "StarFloorPuzzle"},
-           {0x23, "RoomTag_MinishSwitch"},
-           {0x34, "CrumbleFloor"},
-           {0x36, "RoomTag_MinishShutterDoor"},
-           {0x37, "RoomTag_ShutterDoorRequiresCart"},
-           {0x39, "CustomTag"},
-           {0x3A, "WarpTag"}}) {
-    EXPECT_EQ(zelda3::GetRoomTagLabel(id), label);
+  // The Song of Secrets and cart hooks changed between authoring projects.
+  // Check the labels against the project on disk, independent of the loaded
+  // manifest and the editor's global label provider.
+  const auto disk =
+      nlohmann::json::parse(ReadFile(fixture.root / "Roms/hack_manifest.json"));
+  const auto& tags = disk.at("room_tags").at("tags");
+  ASSERT_TRUE(tags.is_array());
+  ASSERT_EQ(manifest.room_tags().size(), tags.size());
+  for (const auto& tag : tags) {
+    const auto id = std::stoi(tag.at("tag_id").get<std::string>(), nullptr, 0);
+    ASSERT_GE(id, 0);
+    ASSERT_LE(id, 0xFF);
+    const auto entry = manifest.GetRoomTag(id);
+    ASSERT_TRUE(entry.has_value()) << id;
+    EXPECT_EQ(entry->enabled, tag.value("enabled", true)) << id;
+    EXPECT_EQ(zelda3::GetRoomTagLabel(id), tag.at("name").get<std::string>())
+        << id;
   }
-  for (int id : {0x33, 0x35, 0x38}) {
+  EXPECT_EQ(zelda3::GetRoomTagLabel(0x34), "CrumbleFloor");
+  for (int id : {0x33, 0x38}) {
     EXPECT_FALSE(manifest.GetRoomTag(id).has_value());
     EXPECT_EQ(zelda3::GetRoomTagLabel(id),
               zelda3::Zelda3Labels::GetRoomTagNames()[id]);
@@ -702,16 +711,59 @@ TEST_F(AuthoringSaveWorkflowTest,
   DisposableOracleProject fixture;
   fixture.root = path.parent_path();
   fixture.project = path;
-  fixture.rom = fixture.root / "Roms/oos168.sfc";
-  const auto manifest_path = fixture.root / "Roms/hack_manifest.json";
+  const auto bytes = ReadFile(path);
+  const std::string descriptor(bytes.begin(), bytes.end());
+  project::YazeProject disk;
+  ASSERT_OK(disk.LoadDescriptorFromString(descriptor, path.string()));
+  // Use the bound inputs for both repository descriptors and native bundles.
+  // Reject redirects to the shared project before opening the editor.
+  const auto resolve = [&](const std::string& value) {
+    return std::filesystem::weakly_canonical(disk.GetAbsolutePath(value));
+  };
+  fixture.rom = resolve(disk.rom_filename);
+  const auto manifest_path = resolve(disk.hack_manifest_file);
+  const auto target = resolve(disk.build_target);
+  for (const auto& file :
+       {fixture.rom, manifest_path, target, resolve(disk.code_folder)}) {
+    const auto rel = file.lexically_relative(fixture.root);
+    ASSERT_FALSE(rel.empty());
+    ASSERT_NE(*rel.begin(), "..") << file;
+  }
+  ASSERT_TRUE(std::filesystem::is_regular_file(fixture.rom));
+  ASSERT_TRUE(std::filesystem::is_regular_file(manifest_path));
+  ASSERT_FALSE(std::filesystem::exists(target))
+      << "Use a fresh copy without compiled output";
   const auto manifest_before = ReadFile(manifest_path);
   const auto rom_before = ReadFile(fixture.rom);
   Open(fixture);
   EXPECT_EQ(zelda3::GetRoomTagLabel(0x34), "CrumbleFloor");
+  // Legacy descriptors get their missing minecart mapping on open. Confirm
+  // that Build still rejects an unsaved binding, then persist the mapping
+  // using the normal project save on this disposable copy.
+  const auto status =
+      manager_->GetCurrentProject()->ValidateSavedSourceBindings(descriptor);
+  if (!status.ok()) {
+    ASSERT_TRUE(absl::IsFailedPrecondition(status));
+    ASSERT_NE(status.message().find("[custom_objects] object_0x31"),
+              absl::string_view::npos)
+        << status;
+    const auto refused = manager_->BuildCurrentProject();
+    ASSERT_TRUE(absl::IsFailedPrecondition(refused)) << refused;
+    EXPECT_EQ(ReadFile(path), bytes);
+    ASSERT_OK(manager_->SaveProject(false));
+    const auto saved = ReadFile(path);
+    ASSERT_OK(manager_->GetCurrentProject()->ValidateSavedSourceBindings(
+        std::string(saved.begin(), saved.end())));
+  }
+  // A fresh project copy has no native save receipt at its new location.
+  // Establish one through the editor before invoking the product build.
+  ASSERT_OK(manager_->SaveRom());
+  ASSERT_EQ(ReadFile(fixture.rom), rom_before);
+  ASSERT_EQ(ReadFile(manifest_path), manifest_before);
   ASSERT_OK(manager_->BuildCurrentProject());
   EXPECT_EQ(ReadFile(fixture.rom), rom_before);
   EXPECT_EQ(ReadFile(manifest_path), manifest_before);
-  ASSERT_TRUE(std::filesystem::exists(fixture.root / "Roms/oos168x.sfc"));
+  ASSERT_TRUE(std::filesystem::is_regular_file(target));
   manager_.reset();
   Open(fixture);
   EXPECT_EQ(zelda3::GetRoomTagLabel(0x34), "CrumbleFloor");
@@ -719,9 +771,8 @@ TEST_F(AuthoringSaveWorkflowTest,
       manager_->GetCurrentProject()->hack_manifest.GetRoomTag(0x37);
   ASSERT_TRUE(cart);
   EXPECT_FALSE(cart->enabled);
-  RecordProperty(
-      "compiled_rom_sha1",
-      util::ComputeFileSha1Hex((fixture.root / "Roms/oos168x.sfc").string()));
+  RecordProperty("compiled_rom_sha1",
+                 util::ComputeFileSha1Hex(target.string()));
 }
 
 TEST_F(AuthoringSaveWorkflowTest, GoronRouteRedesignSaveAsReopen) {
