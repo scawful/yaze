@@ -1572,13 +1572,15 @@ absl::Status OverworldEditor::Load() {
 
   all_gfx_loaded_ = true;
 
-  if (rom::IsNativeSpecialOverworldLayout(lyra)) {
-    // Native terrain belongs to the ROM document. An old sidecar must not
-    // replace that data during ordinary loading.
+  if (TerrainProject() != nullptr &&
+      TerrainProject()->HasRetiredTerrainSidecar()) {
+    lyra_canvas_.Reset();
+    lyra_canvas_status_ = TerrainProject()->ValidateNoRetiredTerrainSidecar();
+  } else {
+    // Native terrain belongs to the ROM document; legacy terrain sidecars are
+    // retired and are never loaded during overworld initialization.
     lyra_canvas_.Reset();
     lyra_canvas_status_ = absl::OkStatus();
-  } else {
-    lyra_canvas_status_ = lyra_canvas_.Load(TerrainProject(), overworld_);
   }
   if (flight_path_overlay_) {
     flight_path_overlay_->SyncWithProject(dependencies_.project);
@@ -1895,46 +1897,30 @@ absl::Status OverworldEditor::PrepareProjectSave() {
   RETURN_IF_ERROR(SaveShapePresetAssets());
   lyra_canvas_.FinishStroke(undo_manager_);
   RETURN_IF_ERROR(PrepareMinishProjectSave(TerrainProject()));
-  return lyra_canvas_.Save(TerrainProject(), overworld_);
+  if (TerrainProject() != nullptr &&
+      TerrainProject()->HasRetiredTerrainSidecar()) {
+    return TerrainProject()->ValidateNoRetiredTerrainSidecar();
+  }
+  return absl::OkStatus();
 }
 
 absl::Status OverworldEditor::CreateLyraTerrain() {
-  if (rom::IsNativeSpecialOverworldLayout(
-          overworld_.resolved_layout().lyra_layout))
-    return absl::FailedPreconditionError(
-        "Native special-overworld terrain belongs to the ROM document");
-  const auto* previous = lyra_canvas_.document();
-  RETURN_IF_ERROR(lyra_canvas_.Create(TerrainProject(), overworld_));
-  if (previous && previous != lyra_canvas_.document())
-    undo_manager_.Clear();
-  lyra_canvas_status_ = absl::OkStatus();
-  FocusLyraTerrain();
-  return absl::OkStatus();
+  return absl::FailedPreconditionError(
+      "Legacy terrain sidecars are retired; edit native OOSOW192 maps "
+      "($A0-$BF) directly in the ROM");
 }
 
-absl::Status OverworldEditor::OpenLyraTerrain(const std::string& path) {
-  if (rom::IsNativeSpecialOverworldLayout(
-          overworld_.resolved_layout().lyra_layout))
-    return absl::FailedPreconditionError(
-        "Native special overworld requires terrain import, not an active "
-        "sidecar");
-  const auto* previous = lyra_canvas_.document();
-  RETURN_IF_ERROR(lyra_canvas_.Open(TerrainProject(), path, overworld_));
-  if (previous && previous != lyra_canvas_.document())
-    undo_manager_.Clear();
-  lyra_canvas_status_ = absl::OkStatus();
-  FocusLyraTerrain();
-  return absl::OkStatus();
+absl::Status OverworldEditor::OpenLyraTerrain(const std::string& /*path*/) {
+  return absl::FailedPreconditionError(
+      "Legacy terrain sidecars are retired; migrate old projects to native "
+      "OOSOW192 with 'z3ed project-adopt-native-overworld'");
 }
 
 absl::Status OverworldEditor::SaveProjectTerrainAs(
-    project::YazeProject* project, const std::string& project_path) {
-  if (graphics_source_ && graphics_source_->any_dirty())
-    return absl::FailedPreconditionError(
-        "Publish project graphics before Save Project As");
-  lyra_canvas_.FinishStroke(undo_manager_);
-  RETURN_IF_ERROR(PrepareMinishProjectSave(project));
-  return lyra_canvas_.SaveAs(project, project_path, overworld_);
+    project::YazeProject* /*project*/, const std::string& /*project_path*/) {
+  return absl::FailedPreconditionError(
+      "Legacy terrain sidecars are retired; Save Project As saves native ROM "
+      "projects directly");
 }
 
 void OverworldEditor::FocusLyraTerrain() {

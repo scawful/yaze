@@ -511,10 +511,9 @@ struct YazeProject {
   // Optional game-independent terrain labels, stored outside the ROM.
   std::string terrain_catalog_file;
 
-  // Optional editable Lyra terrain document, independent of ROM map storage.
+  // Retired legacy sidecar keys. Retained only so Open() can refuse old
+  // descriptors explicitly and project-adopt-native-overworld can migrate them.
   std::string lyra_terrain_file;
-
-  // Optional producer request; saving does not refresh its source bindings.
   std::string lyra_build_request_file;
 
   // Optional build-transfer control references. Save preserves their paths,
@@ -648,10 +647,18 @@ struct YazeProject {
   // `kAllow`. Returns true when `write_policy` was adjusted.
   bool NormalizePrivateDraftWritePolicy();
 
+  bool HasRetiredTerrainSidecar() const {
+    return !lyra_terrain_file.empty() || !lyra_build_request_file.empty();
+  }
+  absl::Status ValidateNoRetiredTerrainSidecar() const;
+
   // Methods
   absl::Status Create(const std::string& project_name,
                       const std::string& base_path);
   absl::Status Open(const std::string& project_path);
+  // Opens a descriptor even when retired terrain sidecar keys are still set.
+  // Reserved for one-time migration via project-adopt-native-overworld.
+  absl::Status OpenForLegacyImport(const std::string& project_path);
   // Parse an in-memory native project descriptor as if it lived at
   // `project_path`. Used by the raw project editor to validate and adopt a
   // draft before it replaces the active descriptor on disk.
@@ -803,6 +810,8 @@ struct YazeProject {
   std::string GetZ3dkArtifactPath(absl::string_view artifact_name) const;
 
  private:
+  absl::Status OpenImpl(const std::string& project_path,
+                        bool allow_legacy_terrain_sidecar);
   absl::Status ParseFromString(const std::string& content);
   absl::Status LoadFromYazeFormat(const std::string& project_path);
   absl::Status SaveToYazeFormat(

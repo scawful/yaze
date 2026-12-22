@@ -34,6 +34,7 @@ BuildProjectCommandEnvironment(const project::YazeProject& project,
   if (project.filepath.empty()) {
     return absl::FailedPreconditionError("Save the project before building");
   }
+  RETURN_IF_ERROR(project.ValidateNoRetiredTerrainSidecar());
   std::error_code error;
   const auto project_file =
       std::filesystem::absolute(project.filepath, error).lexically_normal();
@@ -65,11 +66,7 @@ BuildProjectCommandEnvironment(const project::YazeProject& project,
       {"YAZE_PROJECT_CODE_FOLDER", absolute(project.code_folder)},
       {"YAZE_PROJECT_ROM", absolute(project.rom_filename)},
       {"YAZE_NATIVE_SAVE_RECEIPT", project_file.string() + ".native-save.json"},
-      {"YAZE_NATIVE_SAVE_CONTEXT", save_context_path},
-      {"YAZE_LYRA_TERRAIN_FILE", absolute(project.lyra_terrain_file)},
-      {"OOS_LYRA_PROJECT",
-       project.lyra_terrain_file.empty() ? "" : project_file.string()},
-      {"OOS_LYRA_REQUEST", absolute(project.lyra_build_request_file)}};
+      {"YAZE_NATIVE_SAVE_CONTEXT", save_context_path}};
   if (!project_output_path.empty()) {
     environment["YAZE_PROJECT_OUTPUT"] = project_output_path;
   }

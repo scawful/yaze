@@ -129,8 +129,12 @@ TEST(ProjectPathsTest, LyraTerrainPathIsDistinctAndSurvivesReopen) {
   EXPECT_NE(
       ReadTextFile(project_file).find("lyra_terrain_file=terrain/lyra.json"),
       std::string::npos);
+  YazeProject blocked;
+  const auto blocked_status = blocked.Open(project_file.string());
+  EXPECT_FALSE(blocked_status.ok());
+  EXPECT_NE(blocked_status.message().find("retired"), std::string::npos);
   YazeProject reopened;
-  ASSERT_TRUE(reopened.Open(project_file.string()).ok());
+  ASSERT_TRUE(reopened.OpenForLegacyImport(project_file.string()).ok());
   EXPECT_EQ(reopened.lyra_terrain_file, terrain_file.string());
   EXPECT_EQ(reopened.terrain_catalog_file, catalog_file.string());
   ASSERT_TRUE(reopened
@@ -138,6 +142,13 @@ TEST(ProjectPathsTest, LyraTerrainPathIsDistinctAndSurvivesReopen) {
                                   (temp.path() / "Other.yaze").string())
                   .ok());
   EXPECT_TRUE(reopened.lyra_terrain_file.empty());
+  const auto clean_file = temp.path() / "Clean.yaze";
+  reopened.filepath = clean_file.string();
+  ASSERT_TRUE(reopened.Save().ok());
+  EXPECT_EQ(ReadTextFile(clean_file).find("lyra_terrain_file="),
+            std::string::npos);
+  EXPECT_EQ(ReadTextFile(clean_file).find("lyra_build_request_file="),
+            std::string::npos);
 }
 
 TEST(ProjectPathsTest, LyraBuildRequestKeepsIdentityThroughSaveAsAndReset) {
@@ -155,8 +166,12 @@ TEST(ProjectPathsTest, LyraBuildRequestKeepsIdentityThroughSaveAsAndReset) {
 
   {
     ScopedCurrentPath current_path(elsewhere.path());
+    YazeProject blocked;
+    const auto blocked_status = blocked.Open(original.string());
+    EXPECT_FALSE(blocked_status.ok());
+    EXPECT_NE(blocked_status.message().find("retired"), std::string::npos);
     YazeProject project;
-    ASSERT_TRUE(project.Open(original.string()).ok());
+    ASSERT_TRUE(project.OpenForLegacyImport(original.string()).ok());
     EXPECT_EQ(project.lyra_build_request_file, request.string());
     ASSERT_TRUE(project.Save().ok());
     EXPECT_NE(ReadTextFile(original).find(
@@ -171,7 +186,7 @@ TEST(ProjectPathsTest, LyraBuildRequestKeepsIdentityThroughSaveAsAndReset) {
           .find("lyra_build_request_file=../original/requests/native.json\n"),
       std::string::npos);
   YazeProject reopened;
-  ASSERT_TRUE(reopened.Open(destination.string()).ok());
+  ASSERT_TRUE(reopened.OpenForLegacyImport(destination.string()).ok());
   EXPECT_EQ(reopened.lyra_build_request_file, request.string());
   EXPECT_EQ(ReadTextFile(request), request_bytes);
   EXPECT_FALSE(std::filesystem::exists(destination.parent_path() / "requests" /
@@ -287,7 +302,7 @@ TEST(ProjectPathsTest, NativeSaveFutureReferencesDoNotCreateControlFiles) {
   ASSERT_TRUE(project.Save().ok());
   ASSERT_TRUE(project.SaveAs(destination.string()).ok());
   YazeProject reopened;
-  ASSERT_TRUE(reopened.Open(destination.string()).ok());
+  ASSERT_TRUE(reopened.OpenForLegacyImport(destination.string()).ok());
   EXPECT_EQ(reopened.native_save_producer_file, producer.string());
   EXPECT_EQ(reopened.native_save_transfer_proof_file, proof.string());
   EXPECT_EQ(reopened.native_save_receipt_file, receipt.string());
@@ -320,7 +335,7 @@ TEST(ProjectPathsTest, LyraSaveAsPreservesFutureNativeSaveReferences) {
   const auto original_bytes = ReadTextFile(original);
   std::filesystem::create_directories(destination.parent_path());
   YazeProject project;
-  ASSERT_TRUE(project.Open(original.string()).ok());
+  ASSERT_TRUE(project.OpenForLegacyImport(original.string()).ok());
   core::LyraTerrainProfile profile;
   profile.tile_count = 4096;
   profile.tile16_definition_fingerprint = "definitions:fixture";
@@ -355,7 +370,7 @@ TEST(ProjectPathsTest, LyraSaveAsPreservesFutureNativeSaveReferences) {
                             "../original/future/generation/receipt.json\n"),
       std::string::npos);
   YazeProject reopened;
-  ASSERT_TRUE(reopened.Open(destination.string()).ok());
+  ASSERT_TRUE(reopened.OpenForLegacyImport(destination.string()).ok());
   EXPECT_EQ(reopened.native_save_producer_file, producer.string());
   EXPECT_EQ(reopened.native_save_transfer_proof_file, proof.string());
   EXPECT_EQ(reopened.native_save_receipt_file, receipt.string());
@@ -423,13 +438,15 @@ TEST(ProjectPathsTest, JsonLyraBuildRequestSurvivesSaveAsAndReopen) {
   std::filesystem::create_directories(destination.parent_path());
 
   YazeProject project;
-  ASSERT_TRUE(project.Open(original.string()).ok());
+  YazeProject blocked;
+  EXPECT_FALSE(blocked.Open(original.string()).ok());
+  ASSERT_TRUE(project.OpenForLegacyImport(original.string()).ok());
   EXPECT_EQ(project.lyra_build_request_file, request.string());
   // The public Save path writes native INI even when Open read JSON.
   ASSERT_TRUE(project.Save().ok());
   ASSERT_TRUE(project.SaveAs(destination.string()).ok());
   YazeProject reopened;
-  ASSERT_TRUE(reopened.Open(destination.string()).ok());
+  ASSERT_TRUE(reopened.OpenForLegacyImport(destination.string()).ok());
   EXPECT_EQ(reopened.lyra_build_request_file, request.string());
   EXPECT_EQ(ReadTextFile(request), request_bytes);
   EXPECT_FALSE(std::filesystem::exists(destination.parent_path() / "requests" /
@@ -557,7 +574,8 @@ TEST(ProjectPathsTest, SpriteBinPathsKeepIdentityThroughSaveAsAndReopen) {
             std::string::npos);
 
   ScopedCurrentPath current_path(elsewhere.path());
-  ASSERT_TRUE(project.Open(original.string()).ok());
+  EXPECT_FALSE(project.Open(original.string()).ok());
+  ASSERT_TRUE(project.OpenForLegacyImport(original.string()).ok());
   ASSERT_EQ(project.sprite_assets.size(), 1u);
   EXPECT_EQ(project.sprite_assets[0].graphics_sources[0].path, bin.string());
   ASSERT_TRUE(project.SaveAs(copy.string()).ok());
@@ -565,7 +583,7 @@ TEST(ProjectPathsTest, SpriteBinPathsKeepIdentityThroughSaveAsAndReopen) {
   EXPECT_NE(ReadTextFile(copy).find("\"path\":\"../original/sprites.bin\""),
             std::string::npos);
   YazeProject reopened;
-  ASSERT_TRUE(reopened.Open(copy.string()).ok());
+  ASSERT_TRUE(reopened.OpenForLegacyImport(copy.string()).ok());
   ASSERT_EQ(reopened.sprite_assets.size(), 1u);
   EXPECT_EQ(reopened.sprite_assets[0].graphics_sources[0].path, bin.string());
   EXPECT_EQ(ReadTextFile(reopened.sprite_assets[0].graphics_sources[0].path),
@@ -587,7 +605,7 @@ TEST(ProjectPathsTest, SpriteBinPathsKeepIdentityThroughSaveAsAndReopen) {
           .SaveAsWithLyraTerrain(lyra_copy.string(), *document, std::nullopt)
           .ok());
   YazeProject lyra_reopened;
-  ASSERT_TRUE(lyra_reopened.Open(lyra_copy.string()).ok());
+  ASSERT_TRUE(lyra_reopened.OpenForLegacyImport(lyra_copy.string()).ok());
   ASSERT_EQ(lyra_reopened.sprite_assets.size(), 1u);
   EXPECT_EQ(lyra_reopened.sprite_assets[0].graphics_sources[0].path,
             bin.string());
@@ -647,7 +665,7 @@ TEST(ProjectPathsTest, LyraSaveAsOwnsUnpublishedTerrainAndPreservesAssetPaths) {
   EXPECT_FALSE(std::filesystem::exists(original_terrain));
   EXPECT_EQ(ReadTextFile(rom), "private ROM");
   YazeProject reopened;
-  ASSERT_TRUE(reopened.Open(destination.string()).ok());
+  ASSERT_TRUE(reopened.OpenForLegacyImport(destination.string()).ok());
   EXPECT_EQ(reopened.lyra_terrain_file, destination_terrain.string());
   EXPECT_EQ(reopened.lyra_build_request_file, request.string());
   EXPECT_EQ(reopened.rom_filename, rom.string());
@@ -817,7 +835,7 @@ TEST(ProjectPathsTest,
   EXPECT_FALSE(std::filesystem::exists(original.parent_path() /
                                        ".yaze-message-source-sync.lock"));
   YazeProject reopened;
-  ASSERT_TRUE(reopened.Open(destination.string()).ok());
+  ASSERT_TRUE(reopened.OpenForLegacyImport(destination.string()).ok());
   EXPECT_EQ(ReadTextFile(reopened.lyra_terrain_file), document->Serialize());
 }
 

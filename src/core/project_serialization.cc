@@ -483,10 +483,14 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
   }
   file << "terrain_catalog_file="
        << GetRelativePath(GetAbsolutePath(terrain_catalog_file)) << "\n";
-  file << "lyra_terrain_file="
-       << GetRelativePath(GetAbsolutePath(lyra_terrain_file)) << "\n";
-  file << "lyra_build_request_file="
-       << GetRelativePath(GetAbsolutePath(lyra_build_request_file)) << "\n";
+  if (!lyra_terrain_file.empty()) {
+    file << "lyra_terrain_file="
+         << GetRelativePath(GetAbsolutePath(lyra_terrain_file)) << "\n";
+  }
+  if (!lyra_build_request_file.empty()) {
+    file << "lyra_build_request_file="
+         << GetRelativePath(GetAbsolutePath(lyra_build_request_file)) << "\n";
+  }
   if (!native_save_producer_file.empty()) {
     file << "native_save_producer_file="
          << GetRelativePath(GetAbsolutePath(native_save_producer_file)) << "\n";

@@ -31,12 +31,12 @@ TEST(EditorManagerProjectActionsTest,
   };
 
   ASSERT_OK(manager->OpenLyraTerrainFromPath(""));
-  expect_refused("Save a Yaze project");
+  expect_refused("retired");
 
   WriteRomFile(rom_path);
   ASSERT_OK(manager->OpenRomOrProject(rom_path.string()));
   ASSERT_FALSE(manager->GetCurrentProject()->project_opened());
-  expect_refused("Save a Yaze project");
+  expect_refused("retired");
   EXPECT_FALSE(manager->GetCurrentRom()->dirty());
   manager->CloseRom();
 
@@ -45,7 +45,7 @@ TEST(EditorManagerProjectActionsTest,
   ASSERT_TRUE(manager->GetCurrentProject()->project_opened());
   manager->GetCurrentRom()->Close();
   ASSERT_FALSE(manager->GetCurrentRom()->is_loaded());
-  expect_refused("Load the project's ROM");
+  expect_refused("retired");
 }
 
 TEST(EditorManagerProjectActionsTest,
@@ -105,7 +105,9 @@ TEST(EditorManagerProjectActionsTest,
       manager->MarkCurrentProjectDirty();
     const auto failed = manager->OpenLyraTerrainFromPath(
         (directory.path / "invalid.txt").string());
-    EXPECT_TRUE(absl::IsInvalidArgument(failed)) << failed;
+    EXPECT_TRUE(absl::IsFailedPrecondition(failed)) << failed;
+    EXPECT_NE(failed.message().find("retired"), absl::string_view::npos)
+        << failed;
     EXPECT_EQ(manager->GetCurrentProject()->lyra_terrain_file, reference);
     EXPECT_EQ(manager->IsCurrentProjectDirty(), dirty);
     EXPECT_FALSE(manager->GetCurrentRom()->dirty());
@@ -168,10 +170,9 @@ TEST(EditorManagerProjectActionsTest,
 
   EXPECT_TRUE(absl::IsFailedPrecondition(create)) << create;
   EXPECT_TRUE(absl::IsFailedPrecondition(open)) << open;
-  EXPECT_NE(create.message().find("project session"), absl::string_view::npos)
+  EXPECT_NE(create.message().find("retired"), absl::string_view::npos)
       << create;
-  EXPECT_NE(open.message().find("project session"), absl::string_view::npos)
-      << open;
+  EXPECT_NE(open.message().find("retired"), absl::string_view::npos) << open;
   EXPECT_EQ(manager->GetCurrentSessionId(), session_a->session_id());
   EXPECT_TRUE(manager->GetCurrentProject()->lyra_terrain_file.empty());
   ASSERT_TRUE(session_b->project_context.has_value());
@@ -1241,35 +1242,43 @@ TEST(EditorManagerProjectActionsTest,
   model.lyra_build_request_file = request.string();
   model.build_script = "./build_context.sh";
   ASSERT_OK(model.Save());
-  ASSERT_OK(model.Open(original_project.string()));
+  const auto blocked_open = model.Open(original_project.string());
+  EXPECT_FALSE(blocked_open.ok());
+  EXPECT_NE(blocked_open.message().find("retired"), std::string::npos);
+  ASSERT_OK(model.OpenForLegacyImport(original_project.string()));
   const auto original_bytes = ReadFile(original_project);
   ASSERT_OK(model.SaveAs(copied_project.string()));
   ASSERT_EQ(model.lyra_build_request_file, request.string());
 
-  // A context canary is deliberately not an admitted expanded build. Exercise
-  // environment construction directly; process/receipt admission has separate
-  // real saved-project controls and must not accept this fake request.
+  // Retired terrain sidecar keys must be refused by build environment setup.
+  const auto rejected_env = BuildProjectCommandEnvironment(model, rom.string());
+  EXPECT_FALSE(rejected_env.ok());
+  EXPECT_NE(rejected_env.status().message().find("retired"), std::string::npos);
+
+  model.lyra_terrain_file.clear();
+  model.lyra_build_request_file.clear();
   const auto environment = BuildProjectCommandEnvironment(model, rom.string());
   ASSERT_TRUE(environment.ok()) << environment.status();
   EXPECT_EQ(environment->at("YAZE_PROJECT_FILE"), copied_project.string());
   EXPECT_EQ(environment->at("YAZE_PROJECT_CODE_FOLDER"),
             (original / "code folder").string());
   EXPECT_EQ(environment->at("YAZE_PROJECT_ROM"), rom.string());
-  EXPECT_EQ(environment->at("YAZE_LYRA_TERRAIN_FILE"), terrain.string());
-  EXPECT_EQ(environment->at("OOS_LYRA_PROJECT"), copied_project.string());
-  EXPECT_EQ(environment->at("OOS_LYRA_REQUEST"), request.string());
+  for (const char* retired_key :
+       {"YAZE_LYRA_TERRAIN_FILE", "OOS_LYRA_PROJECT", "OOS_LYRA_REQUEST"}) {
+    EXPECT_FALSE(environment->contains(retired_key)) << retired_key;
+  }
 
   model.code_folder.clear();
   model.rom_filename.clear();
-  model.lyra_terrain_file.clear();
-  model.lyra_build_request_file.clear();
   const auto empty_bindings =
       BuildProjectCommandEnvironment(model, rom.string());
   ASSERT_TRUE(empty_bindings.ok()) << empty_bindings.status();
-  for (const char* key :
-       {"YAZE_PROJECT_CODE_FOLDER", "YAZE_PROJECT_ROM",
-        "YAZE_LYRA_TERRAIN_FILE", "OOS_LYRA_PROJECT", "OOS_LYRA_REQUEST"}) {
+  for (const char* key : {"YAZE_PROJECT_CODE_FOLDER", "YAZE_PROJECT_ROM"}) {
     EXPECT_EQ(empty_bindings->at(key), "") << key;
+  }
+  for (const char* retired_key :
+       {"YAZE_LYRA_TERRAIN_FILE", "OOS_LYRA_PROJECT", "OOS_LYRA_REQUEST"}) {
+    EXPECT_FALSE(empty_bindings->contains(retired_key)) << retired_key;
   }
   EXPECT_EQ(ReadFile(original_project), original_bytes);
   EXPECT_EQ(ReadFile(request), "request context canary");

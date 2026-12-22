@@ -43,16 +43,7 @@ ProjectManager::CaptureComparisonRequest(const ProjectRunPrepareInputs& inputs,
                                            request.source, request.descriptor));
   ASSIGN_OR_RETURN(request.binding,
                    core::ComputeSourceArtifactFileSha256(context.path));
-  if (!project.lyra_build_request_file.empty()) {
-    // Preserve external expanded-receipt adoption through its existing gate.
-    ASSIGN_OR_RETURN(auto verified, ValidateProjectRunSelection(inputs));
-    request.target = verified.absolute_path;
-    request.sha = verified.sha256;
-    request.attempt = verified.build_attempt_id;
-    request.size = verified.size_bytes;
-    request.fingerprint = verified.saved_input.fingerprint_sha256;
-    return request;
-  }
+  RETURN_IF_ERROR(project.ValidateNoRetiredTerrainSidecar());
   ASSIGN_OR_RETURN(request.target, ResolveConfiguredProjectRunTargetPath(
                                        project, request.source));
   auto last =
@@ -61,7 +52,8 @@ ProjectManager::CaptureComparisonRequest(const ProjectRunPrepareInputs& inputs,
       absl::FailedPreconditionError("Save and Build before comparing");
   // Cheap rejection only. The worker still verifies all saved artifacts.
   std::ifstream stream(context.path);
-  if (!stream) return reject;
+  if (!stream)
+    return reject;
   const auto pointer = nlohmann::json::parse(stream, nullptr, false);
   if (!pointer.is_object() || !pointer.contains("state") ||
       pointer.at("state") != "committed" || !pointer.contains("native_commit"))

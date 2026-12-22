@@ -228,51 +228,24 @@ absl::Status EditorManager::ValidateLyraTerrainProjectContext() const {
 }
 
 absl::Status EditorManager::CreateLyraTerrain() {
-  RETURN_IF_ERROR(ValidateLyraTerrainProjectContext());
-  RETURN_IF_ERROR(EnsureEditorAssetsLoaded(EditorType::kOverworld));
-  auto* overworld = GetCurrentEditorSet()->GetEditorAs<OverworldEditor>(
-      EditorType::kOverworld);
-  if (!overworld) {
-    return absl::NotFoundError("Overworld editor is unavailable");
-  }
-  const auto previous_source = current_project_.lyra_terrain_file;
-  RETURN_IF_ERROR(overworld->CreateLyraTerrain());
-  if (previous_source != current_project_.lyra_terrain_file ||
-      overworld->HasPendingProjectDraftChanges()) {
-    MarkCurrentProjectDirty();
-  }
-  CaptureActiveProjectContext();
-  SwitchToEditor(EditorType::kOverworld, true);
-  return absl::OkStatus();
+  return absl::FailedPreconditionError(
+      "Legacy terrain sidecars are retired; edit native OOSOW192 maps "
+      "($A0-$BF) directly in the ROM");
 }
 
 absl::Status EditorManager::OpenLyraTerrain() {
-  RETURN_IF_ERROR(ValidateLyraTerrainProjectContext());
-  util::FileDialogOptions options;
-  options.filters.push_back({"Special World terrain source", "json"});
-  return OpenLyraTerrainFromPath(
-      util::FileDialogWrapper::ShowOpenFileDialog(options));
+  return absl::FailedPreconditionError(
+      "Legacy terrain sidecars are retired; migrate old projects to native "
+      "OOSOW192 with 'z3ed project-adopt-native-overworld'");
 }
 
 absl::Status EditorManager::OpenLyraTerrainFromPath(const std::string& path) {
   if (path.empty()) {
     return absl::OkStatus();
   }
-  RETURN_IF_ERROR(ValidateLyraTerrainProjectContext());
-  RETURN_IF_ERROR(EnsureEditorAssetsLoaded(EditorType::kOverworld));
-  auto* overworld = GetCurrentEditorSet()->GetEditorAs<OverworldEditor>(
-      EditorType::kOverworld);
-  if (!overworld) {
-    return absl::NotFoundError("Overworld editor is unavailable");
-  }
-  const auto previous_source = current_project_.lyra_terrain_file;
-  RETURN_IF_ERROR(overworld->OpenLyraTerrain(path));
-  if (previous_source != current_project_.lyra_terrain_file) {
-    MarkCurrentProjectDirty();
-  }
-  CaptureActiveProjectContext();
-  SwitchToEditor(EditorType::kOverworld, true);
-  return absl::OkStatus();
+  return absl::FailedPreconditionError(
+      "Legacy terrain sidecars are retired; migrate old projects to native "
+      "OOSOW192 with 'z3ed project-adopt-native-overworld'");
 }
 
 absl::Status EditorManager::AdoptCurrentRomHashForProject() {
@@ -1206,42 +1179,20 @@ absl::Status EditorManager::SaveProjectAs(const std::string& filepath) {
     }
   }
 
-  OverworldEditor* lyra_editor = nullptr;
-  const auto* active_rom = GetCurrentRom();
-  const bool native_terrain =
-      active_rom &&
-      rom::IsNativeSpecialOverworldLayout(active_rom->InspectLyraLayout());
-  if (!current_project_.lyra_terrain_file.empty() ||
-      (current_project_.IsOracleCompatible() && !native_terrain)) {
-    RETURN_IF_ERROR(ValidateLyraTerrainProjectContext());
-    RETURN_IF_ERROR(EnsureEditorAssetsLoaded(EditorType::kOverworld));
-    lyra_editor = GetCurrentEditorSet()->GetEditorAs<OverworldEditor>(
-        EditorType::kOverworld);
-    if (!lyra_editor || !lyra_editor->lyra_canvas_.loaded()) {
-      return lyra_editor && !lyra_editor->lyra_canvas_status_.ok()
-                 ? lyra_editor->lyra_canvas_status_
-                 : absl::FailedPreconditionError(
-                       "Project Special World terrain is unavailable");
-    }
+  if (current_project_.HasRetiredTerrainSidecar()) {
+    return current_project_.ValidateNoRetiredTerrainSidecar();
   }
-  // Dungeon property drafts still join the saved descriptor. Lyra publishes
-  // directly into its new owner instead of flushing into the original source.
-  // Refuse the rebind before writing either owner if the previous native
-  // transfer cannot be durably retired. A failed Save As leaves it retired.
+  // Dungeon property drafts still join the saved descriptor.
+  // Refuse the rebind before writing if the previous native transfer cannot be
+  // durably retired. A failed Save As leaves it retired.
   RETURN_IF_ERROR(RetireNativeSaveTransfer("rebound"));
   RETURN_IF_ERROR(PrepareActiveProjectEditorDraftsForSave(
-      /*publish_lyra=*/lyra_editor == nullptr));
+      /*publish_lyra=*/true));
   CaptureActiveProjectContext();
 
   std::string old_filepath = current_project_.filepath;
-  absl::Status save_status;
-  if (lyra_editor) {
-    save_status =
-        lyra_editor->SaveProjectTerrainAs(&current_project_, file_path);
-  } else {
-    current_project_.filepath = file_path;
-    save_status = current_project_.Save();
-  }
+  current_project_.filepath = file_path;
+  absl::Status save_status = current_project_.Save();
   if (save_status.ok()) {
     if (auto* editors = GetCurrentEditorSet())
       editors->ProjectSaveCommitted();

@@ -215,7 +215,8 @@ ProjectCapabilityReport InspectProjectCapabilities(const YazeProject& project,
     mark_project(&report.custom_overworld, "shape_presets");
   }
   if (!project.lyra_terrain_file.empty()) {
-    mark_project(&report.special_world_expansion, "terrain descriptor file");
+    mark_project(&report.special_world_expansion,
+                 "legacy terrain sidecar (retired)");
   }
   if (project.hack_manifest.graphics_sheet_window().has_value()) {
     mark_project(&report.expanded_graphics_sheets, "hack_manifest OOSG window");
