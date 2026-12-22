@@ -10,6 +10,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/shell/coordinator/ui_coordinator.h"
+#include "app/editor/shell/windows/private_rom_pictures.h"
 #include "app/editor/system/session/pending_rom_model_changes.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_config.h"
@@ -50,7 +51,7 @@ std::string HexRow(const std::vector<uint8_t>& bytes, size_t start,
 }  // namespace
 
 struct PrivateRomDiffView {
-  enum class Page { kRooms, kMaps, kBytes };
+  enum class Page { kRooms, kMaps, kPictures, kBytes };
   BringInPage bring_in;
   Page page = Page::kBytes;
   bool pick_page = true;  // Applies `page` to the tabs once.
@@ -62,6 +63,8 @@ struct PrivateRomDiffView {
   std::shared_ptr<ItemHistory> history;
   rom::PrivateRomDiff diff;
   bool shown = true;
+  bool has_pictures = false;
+  PrivateRomPictures pictures;
   size_t session_id = 0;
   std::string project_file, rom_file, title, status, exported;
   std::string exported_sha256;
@@ -200,6 +203,7 @@ absl::Status EditorManager::OpenPrivateRomDiffForReview(
   view->rom_file = active_rom->filename();
   view->project_file = current_project_.filepath;
   view->title = entry.title;
+  view->has_pictures = true;
   view->bring_in.source = entry.title;
   view->selected.resize(view->diff.ranges.size());
   view->Filter();
@@ -380,6 +384,8 @@ void EditorManager::DrawPrivateRomDiffForReview() {
       };
       tab(tr("Rooms"), PrivateRomDiffView::Page::kRooms);
       tab(tr("Maps"), PrivateRomDiffView::Page::kMaps);
+      if (view->has_pictures)
+        tab(tr("Pictures"), PrivateRomDiffView::Page::kPictures);
       if (view->has_bytes)
         tab(tr("ROM bytes"), PrivateRomDiffView::Page::kBytes);
       view->pick_page = false;
@@ -400,6 +406,13 @@ void EditorManager::DrawPrivateRomDiffForReview() {
         DrawItemHistory(*view->history, same_session);
       } else if (view->page == PrivateRomDiffView::Page::kRooms) {
         DrawBringInRooms(changes, same_session);
+      } else if (view->page == PrivateRomDiffView::Page::kPictures) {
+        if (same_session)
+          view->pictures.Draw(view->diff.baseline, view->diff.candidate,
+                              &current_project_);
+        else
+          ImGui::TextWrapped("%s",
+                             tr("Return to the project this was opened from."));
       } else if (changes.maps || !changes.maps_unavailable.empty()) {
         DrawBringInMaps(changes, same_session);
       } else if (!same_session) {

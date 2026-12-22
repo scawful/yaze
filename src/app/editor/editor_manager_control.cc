@@ -13,6 +13,7 @@
 #include <fstream>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -54,6 +55,7 @@
 #include "core/custom_gfx_wall_kit.h"
 #include "core/project.h"
 #include "core/project_editor_lock.h"
+#include "core/proposal_queue.h"
 #include "core/proposal_workspace.h"
 #include "core/source_artifact_publisher.h"
 #include "imgui/imgui.h"
@@ -1249,6 +1251,50 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           if (const auto* rom = GetCurrentRom(); rom && rom->is_loaded()) {
             response["rom_path"] = rom->filename();
           }
+        }
+      }
+    } else if (command == "proposal.open_queued") {
+      const auto id = RequireNonEmptyStringArg(body, "id");
+      const auto kind = body.value("kind", std::string());
+      const auto project = body.value("project", std::string());
+      std::error_code ec;
+      CaptureActiveProjectEditingState();
+      if (current_project_.filepath.empty()) {
+        fail(409, "Open the project that holds this proposal first");
+      } else if (!project.empty() &&
+                 !std::filesystem::equivalent(project,
+                                              current_project_.filepath, ec)) {
+        fail(409, "Another project is open: " + current_project_.filepath);
+      } else if (HasAnySessionPendingUnsavedWork() ||
+                 HasPendingUnsavedSessionAction()) {
+        fail(409,
+             "Proposal switch blocked: " + DescribeAllPendingUnsavedWork());
+      } else {
+        const auto queue = core::LoadProposalQueue(
+            core::ProposalQueueDirectory(current_project_));
+        absl::Status status = queue.status();
+        core::ProposalQueueEntry entry;
+        if (queue.ok()) {
+          const auto found = core::FindQueuedProposal(*queue, id, kind);
+          status = found.status();
+          if (found.ok())
+            entry = *found;
+        }
+        if (status.ok())
+          status = OpenQueuedProposal(entry);
+        if (!status.ok()) {
+          fail(HttpStatusForAbsl(status), std::string(status.message()));
+        } else {
+          if (auto* controller =
+                  yaze::Application::Instance().GetController()) {
+            controller->ShowWindow();
+            if (SDL_Window* native_window = controller->window())
+              SDL_RaiseWindow(native_window);
+          }
+          response["id"] = entry.id;
+          response["kind"] = entry.kind;
+          response["title"] = entry.title;
+          response["project_path"] = current_project_.filepath;
         }
       }
     } else if (command == "panel.hide") {

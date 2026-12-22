@@ -16,6 +16,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "cli/handlers/rom/private_rom_preview.h"
 #include "core/planning_ops_index.h"
 #include "core/project.h"
 #include "core/proposal_merge_decision.h"
@@ -1682,8 +1683,11 @@ resources::CommandHandler::Descriptor ProposalOpenCommandHandler::Describe()
   desc.summary =
       "Open a proposal packet or workbench draft in a running yaze editor over "
       "HTTP editor control, or launch yaze in the background without stealing "
-      "focus when unreachable.";
+      "focus when unreachable. With --id it opens a queued entry of any kind, "
+      "including private_rom, and never launches yaze.";
   desc.entries = {
+      {"--id", "Queued proposal id; needs --project and a running editor", ""},
+      {"--kind", "Proposal kind, needed only when two kinds share the id", ""},
       {"--packet", "Path to a proposal packet file or directory", ""},
       {"--proposal", "Alias for --packet", ""},
       {"--port", "Loopback editor control HTTP port (default 8080)", ""},
@@ -1699,9 +1703,20 @@ resources::CommandHandler::Descriptor ProposalOpenCommandHandler::Describe()
 
 absl::Status ProposalOpenCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
-  if (ResolveProposalOpenPacketArg(parser).empty()) {
+  const bool has_packet = !ResolveProposalOpenPacketArg(parser).empty();
+  if (const auto id = parser.GetString("id")) {
+    if (id->empty())
+      return absl::InvalidArgumentError("proposal-open: --id is empty");
+    if (has_packet) {
+      return absl::InvalidArgumentError(
+          "proposal-open: use --id or a packet path, not both");
+    }
+    if (parser.GetString("project").value_or("").empty()) {
+      return absl::InvalidArgumentError("proposal-open: --id needs --project");
+    }
+  } else if (!has_packet) {
     return absl::InvalidArgumentError(
-        "proposal-open: --packet (or positional path) is required");
+        "proposal-open: --id or --packet (or positional path) is required");
   }
   if (auto port_arg = parser.GetString("port");
       port_arg.has_value() && !port_arg->empty()) {
@@ -1714,9 +1729,69 @@ absl::Status ProposalOpenCommandHandler::ValidateArgs(
   return absl::OkStatus();
 }
 
+absl::Status ProposalOpenCommandHandler::OpenQueued(
+    const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  project::YazeProject project;
+  RETURN_IF_ERROR(project.Open(*parser.GetString("project")));
+  ASSIGN_OR_RETURN(
+      const auto queue,
+      core::LoadProposalQueue(core::ProposalQueueDirectory(project)));
+  ASSIGN_OR_RETURN(
+      const auto entry,
+      core::FindQueuedProposal(queue, *parser.GetString("id"),
+                               parser.GetString("kind").value_or("")));
+  if (entry.kind == "private_rom")
+    RETURN_IF_ERROR(CheckPrivateRomFiles(entry));
+  int port = 8080;
+  if (!parser.GetString("port").value_or("").empty()) {
+    ASSIGN_OR_RETURN(port, parser.GetInt("port"));
+  }
+  std::error_code ec;
+  const auto project_path = fs::absolute(project.filepath, ec);
+  const json body = {
+      {"command", "proposal.open_queued"},
+      {"id", entry.id},
+      {"kind", entry.kind},
+      {"project", (ec ? fs::path(project.filepath) : project_path).string()},
+  };
+  const std::vector<std::pair<std::string, std::string>> headers = {
+      {"X-Yaze-Control", "1"},
+  };
+  const std::string path = "/api/v1/editor/control";
+  const auto response = http_post_
+                            ? http_post_(port, path, body.dump(), headers)
+                            : DefaultHttpPost(port, path, body.dump(), headers,
+                                              /*opening_workbench=*/true);
+  if (absl::IsUnavailable(response.status())) {
+    return absl::UnavailableError(absl::StrFormat(
+        "%s. Open the project in yaze first%s", response.status().message(),
+        entry.kind == "private_rom"
+            ? ", or use proposal-preview to get pictures without it"
+            : ""));
+  }
+  RETURN_IF_ERROR(response.status());
+  formatter.AddField("opened", true);
+  formatter.AddField("transport", "http_control");
+  formatter.AddField("command", "proposal.open_queued");
+  formatter.AddField("id", entry.id);
+  formatter.AddField("kind", entry.kind);
+  formatter.AddField("title", entry.title);
+  formatter.AddField("port", port);
+  formatter.AddField("launched", false);
+  const json parsed = json::parse(*response, nullptr, false);
+  if (!parsed.is_discarded())
+    formatter.AddRawJsonField("response", parsed.dump());
+  else if (!response->empty())
+    formatter.AddField("response_body", *response);
+  return absl::OkStatus();
+}
+
 absl::Status ProposalOpenCommandHandler::Execute(
     Rom* /*rom*/, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
+  if (parser.GetString("id"))
+    return OpenQueued(parser, formatter);
   const std::string raw_packet = ResolveProposalOpenPacketArg(parser);
   std::error_code ec;
   fs::path packet_path(raw_packet);

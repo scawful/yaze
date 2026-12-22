@@ -165,7 +165,8 @@ class ProposalOpenCommandHandler : public resources::CommandHandler {
   std::string GetName() const override { return "proposal-open"; }
   std::string GetUsage() const override {
     return "proposal-open (--packet <file_or_packet_dir> | "
-           "--proposal <file_or_packet_dir> | <path>) "
+           "--proposal <file_or_packet_dir> | <path> | "
+           "--id <queued_id> [--kind <kind>]) "
            "[--port <port>] [--project <file.yaze>] [--app-path <path>] "
            "[--no-launch] [--format <json|text>]";
   }
@@ -180,6 +181,10 @@ class ProposalOpenCommandHandler : public resources::CommandHandler {
       const std::string& project_path = "");
 
  private:
+  // Asks a running editor to open a queue entry by id. Never launches one.
+  absl::Status OpenQueued(const resources::ArgumentParser& parser,
+                          resources::OutputFormatter& formatter);
+
   HttpPostFn http_post_;
   IsRunningFn is_running_;
   LaunchFn launch_;

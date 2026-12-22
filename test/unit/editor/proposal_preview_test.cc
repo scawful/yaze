@@ -29,6 +29,19 @@ class ProposalPreviewTest : public testing::Test {
   fs::path root;
 };
 
+TEST_F(ProposalPreviewTest, ReadsAPictureHeldInMemory) {
+  const auto data =
+      util::EncodeRgbaPng(2, 1, {12, 34, 56, 255, 78, 90, 123, 255});
+  ASSERT_TRUE(data.ok());
+  ProposalPreviewPage page;
+  page.image_png = *data;
+  const auto image = ReadProposalPreviewImage(page);
+  ASSERT_TRUE(image.ok()) << image.status();
+  EXPECT_EQ(image->width, 2);
+  EXPECT_EQ(image->rgba,
+            (std::vector<uint8_t>{12, 34, 56, 255, 78, 90, 123, 255}));
+}
+
 TEST_F(ProposalPreviewTest,
        RevisionBoundImageKeepsActualPixelsAndRejectsStaleContent) {
   core::ProposalQueueEntry row;

@@ -88,6 +88,11 @@ std::filesystem::path ProposalQueueFile(
 // Reading a project without a queue returns an empty list and creates no files.
 absl::StatusOr<std::vector<ProposalQueueEntry>> LoadProposalQueue(
     const std::filesystem::path& proposals_dir);
+// IDs are unique within a kind. An empty kind matches any, and an ID that is
+// used by several kinds then asks for one.
+absl::StatusOr<ProposalQueueEntry> FindQueuedProposal(
+    const std::vector<ProposalQueueEntry>& entries, const std::string& id,
+    const std::string& kind = "");
 absl::StatusOr<ProposalQueueEntry> OfferProposalToQueue(
     const std::filesystem::path& proposals_dir,
     const std::filesystem::path& packet_path,

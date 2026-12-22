@@ -341,7 +341,7 @@ void ProposalPreview::DrawLoadedPages() {
     gui::TextMutedWrapped("%s", page.label.c_str());
   }
   const float width = std::max(1.f, ImGui::GetContentRegionAvail().x);
-  if (page.image.empty()) {
+  if (page.image.empty() && page.image_png.empty()) {
     DrawDiagram(page,
                 page.byte_map ? width : std::min(gui::ScaledPx(300.f), width));
   } else {
