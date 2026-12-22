@@ -1336,6 +1336,7 @@ TEST_F(AuthoringSaveWorkflowTest,
     dungeon_project_labels::ClearRoomLabel(&project, 0x25);
     dungeon_project_labels::ClearRoomLabel(&project, 0x30);
     dungeon_project_labels::SetRoomLabel(&project, 0x25, "My Hall");
+    project.experimental_page_tile16 = true;
     ASSERT_OK(project.Save());
   }
   const auto list_before = ReadFile(list);
@@ -1353,7 +1354,12 @@ TEST_F(AuthoringSaveWorkflowTest,
   ASSERT_NE(grotto, castle);
 
   const auto edit_and_save = [&] {
-    auto& room = dungeon->rooms()[0x25];
+    if (!dungeon->rooms().GetIfLoaded(0x25)) {
+      dungeon->rooms()[0x25] =
+          zelda3::LoadRoomFromRom(manager_->GetCurrentRom(), 0x25);
+    }
+    const auto& room = dungeon->rooms()[0x25];
+    ASSERT_TRUE(room.IsLoaded());
     const uint8_t holewarp = room.holewarp() == 0x26 ? 0x27 : 0x26;
     ASSERT_OK(dungeon->EditRoomMetadataBatch(
         {{0x25, {RoomMetadataField::kHolewarp, holewarp}}}));
