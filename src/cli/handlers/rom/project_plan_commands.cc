@@ -13,6 +13,8 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
+#include "core/canvas_annotation.h"
+#include "core/plan_work_snapshot.h"
 #include "core/planning_ops_index.h"
 #include "core/project.h"
 #include "core/project_plan.h"
@@ -41,7 +43,8 @@ absl::Status ValidatePlanSource(const resources::ArgumentParser& parser,
 
 // The plan named by --plan, or by the --project file's [planning] section.
 absl::StatusOr<std::string> ResolvePlanPath(
-    const resources::ArgumentParser& parser) {
+    const resources::ArgumentParser& parser,
+    std::string* saved_sha1 = nullptr) {
   if (auto plan = parser.GetString("plan");
       plan.has_value() && !plan->empty()) {
     return *plan;
@@ -53,7 +56,59 @@ absl::StatusOr<std::string> ResolvePlanPath(
     return absl::FailedPreconditionError(
         absl::StrFormat("Project %s has no [planning] file", project.filepath));
   }
+  if (saved_sha1)
+    *saved_sha1 = core::ComputeProjectRomSha1(project);
   return path;
+}
+
+// The same bounded, read-only work report as Project work in Yaze. This path
+// does not need the proposal files, a ROM session, or a checkout per agent.
+absl::Status ReportWork(const resources::ArgumentParser& parser,
+                        resources::OutputFormatter& formatter,
+                        const std::string& query) {
+  if (absl::StripAsciiWhitespace(query).empty()) {
+    return absl::InvalidArgumentError("Pass --work=all or a search term");
+  }
+  std::string saved;
+  ASSIGN_OR_RETURN(const std::string plan, ResolvePlanPath(parser, &saved));
+  ASSIGN_OR_RETURN(auto report, core::PlanWorkSnapshot::Load(plan));
+  const bool index = absl::EqualsIgnoreCase(query, "all");
+  const std::string freshness = saved.empty()               ? "unknown"
+                                : report.MatchesSave(saved) ? "current"
+                                                            : "stale";
+  formatter.AddField("as_of", report.as_of);
+  formatter.AddField("report_saved_sha1", report.saved_sha1);
+  formatter.AddField("saved_sha1", saved);
+  formatter.AddField("save_match", freshness);
+  formatter.AddField("total", static_cast<int>(report.items.size()));
+  int matches = 0;
+  formatter.BeginArray("items");
+  for (const auto& item : report.items) {
+    if (!index && !item.Matches(query))
+      continue;
+    ++matches;
+    formatter.BeginObject();
+    formatter.AddField("id", item.id);
+    formatter.AddField("title", item.title);
+    formatter.AddField("owner", item.owner);
+    formatter.AddField("state", item.state);
+    formatter.BeginArray("targets");
+    for (const auto& target : item.targets)
+      formatter.AddArrayItem(target);
+    formatter.EndArray();
+    formatter.AddField("next", item.next);
+    if (!index) {
+      formatter.AddField("change", item.change);
+      formatter.AddField("edit", item.edit);
+      formatter.AddField("proof", item.proof);
+      formatter.AddField("check", item.check);
+      formatter.AddField("cleanup", item.cleanup);
+    }
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+  formatter.AddField("matched", matches);
+  return absl::OkStatus();
 }
 
 absl::StatusOr<std::string> ReadText(const std::string& path) {
@@ -243,10 +298,14 @@ resources::CommandHandler::Descriptor PlanStatusCommandHandler::Describe()
   desc.summary =
       "Report a complete operational planning snapshot: goal, active "
       "milestone, step/item/decision counts, queue breakdown, active locks, "
-      "waiting review boards, pending proposals, and validation status.";
+      "waiting review boards, pending proposals, and validation status. "
+      "Use --work to search the editor's Project work report instead.";
   desc.entries = {
       {"--project", "Path to a .yaze project descriptor", ""},
       {"--plan", "Path to a standalone yaze.plan/1 JSON file", ""},
+      {"--work",
+       "Show a compact index with all, or search by owner, ID or editor target",
+       ""},
   };
   return desc;
 }
@@ -259,6 +318,12 @@ absl::Status PlanStatusCommandHandler::ValidateArgs(
 absl::Status PlanStatusCommandHandler::Execute(
     Rom* /*rom*/, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
+  if (auto query = parser.GetString("work")) {
+    return ReportWork(parser, formatter, *query);
+  }
+  if (parser.HasFlag("work")) {
+    return absl::InvalidArgumentError("Pass --work=all or a search term");
+  }
   core::PlanningOpsSnapshot snap;
   if (auto project_path = parser.GetString("project");
       project_path.has_value() && !project_path->empty()) {

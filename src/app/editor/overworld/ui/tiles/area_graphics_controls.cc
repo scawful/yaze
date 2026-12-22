@@ -1356,8 +1356,13 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                     if (!ImGui::BeginItemTooltip())
                       return;
                     ImGui::Text("%s · %s", title.c_str(), bank.c_str());
-                    if (!sheet_label.empty())
-                      ImGui::TextUnformatted(sheet_label.c_str());
+                    const auto active_name =
+                        plane && world_sheet(resolved, plane)
+                            ? core::GraphicsSheetLabelForWorld(
+                                  sheet_label, static_cast<int>(*plane))
+                            : sheet_label;
+                    if (!active_name.empty())
+                      ImGui::TextUnformatted(active_name.c_str());
                     if (custom_tile_gfx)
                       ImGui::TextUnformatted(
                           render_props.custom_gfx_ids[slot] == 0xFF
