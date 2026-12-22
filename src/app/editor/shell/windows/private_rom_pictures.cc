@@ -51,8 +51,6 @@ void PrivateRomPictures::Draw(const std::vector<uint8_t>& baseline,
                               const std::vector<uint8_t>& candidate,
                               const project::YazeProject* project) {
   auto& s = *state_;
-  if (!ImGui::CollapsingHeader("Map pictures", ImGuiTreeNodeFlags_DefaultOpen))
-    return;
   if (!s.error.empty()) {
     gui::TextMutedWrapped("%s", s.error.c_str());
     return;
@@ -62,7 +60,7 @@ void PrivateRomPictures::Draw(const std::vector<uint8_t>& baseline,
       return;
     if (!s.announced) {
       s.announced = true;
-      gui::TextMutedUnformatted("Comparing overworld maps...");
+      gui::TextMutedUnformatted("Comparing overworld maps");
       return;
     }
     s.announced = false;
@@ -101,15 +99,13 @@ void PrivateRomPictures::Draw(const std::vector<uint8_t>& baseline,
   }
   const auto& area = areas[s.selected];
   ImGui::TextWrapped("%s", area.Label().c_str());
-  for (const auto& map : area.maps) {
-    for (const auto& sentence : map.Sentences())
-      ImGui::TextWrapped("%02X: %s", map.diff.map_id, sentence.c_str());
-  }
+  for (const auto& map : area.maps)
+    ImGui::TextWrapped("$%02X  %s", map.diff.map_id, map.Summary().c_str());
   auto& picture = s.pictures[s.selected];
   if (!picture) {
     if (!s.announced) {
       s.announced = true;
-      gui::TextMutedUnformatted("Drawing maps...");
+      gui::TextMutedUnformatted("Drawing maps");
       return;
     }
     s.announced = false;
@@ -132,6 +128,15 @@ void PrivateRomPictures::Draw(const std::vector<uint8_t>& baseline,
   }
   for (const auto& warning : (**picture).warnings)
     gui::TextMutedWrapped("%s", warning.c_str());
+  // A redrawn screen lists hundreds of cells, so the list stays closed and
+  // below the pictures.
+  if (ImGui::TreeNode("Every change")) {
+    for (const auto& map : area.maps) {
+      for (const auto& sentence : map.Sentences())
+        ImGui::TextWrapped("$%02X  %s", map.diff.map_id, sentence.c_str());
+    }
+    ImGui::TreePop();
+  }
 }
 
 }  // namespace yaze::editor

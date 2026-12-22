@@ -168,6 +168,7 @@ absl::Status ProposalPreviewCommandHandler::Execute(
       maps.push_back({{"map", id},
                       {"picture", name},
                       {"categories", map.Categories()},
+                      {"summary", map.Summary()},
                       {"changes", map.Sentences()}});
     }
     pictures.push_back({{"file", name},
