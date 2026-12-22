@@ -1,10 +1,10 @@
-"""Build changed Windows objects and direct header consumers from the PR merge."""
+"""Build changed Windows objects for a PR or a named set of project files."""
 
+import argparse
 import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 
 
 def changed_files():
@@ -15,7 +15,7 @@ def changed_files():
     return {Path(p).resolve() for p in raw.decode().split("\0") if p}
 
 
-def select(root, database, config, changed):
+def select(root, database, config, changed, *, require_each=False):
     headers = {
         p
         for p in changed
@@ -23,6 +23,7 @@ def select(root, database, config, changed):
     }
     names = {p.name for p in headers}
     objects = set()
+    matched = set()
     candidates = 0
     for row in database:
         base = Path(row["directory"])
@@ -33,28 +34,61 @@ def select(root, database, config, changed):
         if config not in output.parts:
             continue
         candidates += 1
-        if source not in changed:
-            if not names or not source.is_file():
-                continue
+        selected = source in changed
+        if selected:
+            matched.add(source)
+        # The PR check conservatively includes any matching basename. For a
+        # named request, require an actual include from the same folder or a
+        # project include root before crediting that header.
+        if names and (require_each or not selected) and source.is_file():
             includes = re.findall(
                 r'^\s*#\s*include\s*[<"]([^">]+)',
                 source.read_text(errors="replace"),
                 re.M,
             )
-            if not any(Path(i).name in names for i in includes):
-                continue
-        objects.add(output.as_posix())
+            for include in includes:
+                if Path(include).name not in names:
+                    continue
+                if not require_each:
+                    selected = True
+                    break
+                for folder in (source.parent, root / "src", root / "test", root):
+                    path = (folder / include).resolve()
+                    if path.is_file():
+                        if path in headers:
+                            matched.add(path)
+                            selected = True
+                        break
+        if selected:
+            objects.add(output.as_posix())
     if not candidates:
         raise ValueError(f"No {config} project objects in compile_commands.json")
+    if require_each and changed - matched:
+        missing = ", ".join(str(p) for p in sorted(changed - matched))
+        raise ValueError(f"No {config} source or direct header consumer for {missing}")
     return sorted(objects)
 
 
-if __name__ == "__main__":
-    build = Path(sys.argv[1])
-    config = sys.argv[2]
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("build", type=Path)
+    parser.add_argument("config")
+    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--receipt", type=Path)
+    parser.add_argument("--only", nargs="+")
+    args = parser.parse_args()
+    build, config = args.build, args.config
     database = json.loads((build / "compile_commands.json").read_bytes())
     # Match the resolved sources: Windows temp paths can use short 8.3 names.
-    objects = select(Path.cwd().resolve(), database, config, changed_files())
+    root = Path.cwd().resolve()
+    changed = {Path(p).resolve() for p in args.only} if args.only else changed_files()
+    if args.only:
+        for path in changed:
+            if not path.is_file() or not any(
+                path.is_relative_to(root / d) for d in ("src", "test")
+            ):
+                parser.error(f"Not a project source: {path}")
+    objects = select(root, database, config, changed, require_each=bool(args.only))
     print(
         f"Selected {len(objects)} Windows objects. Configuration checked.", flush=True
     )
@@ -68,9 +102,21 @@ if __name__ == "__main__":
                 "--config",
                 config,
                 "--parallel",
-                "4",
+                str(args.jobs),
                 "--target",
                 *objects[start : start + 32],
             ],
             check=True,
         )
+    if args.receipt:
+        if not objects or not all((build / obj).is_file() for obj in objects):
+            raise ValueError("Missing selected object after build")
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        details = {
+            "sha": commit, "config": config, "files": args.only, "objects": objects
+        }
+        args.receipt.write_text(json.dumps(details), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

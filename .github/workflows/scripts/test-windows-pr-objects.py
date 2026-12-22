@@ -1,5 +1,6 @@
 """Exercise real CMake object names without a Yaze build or ROM."""
 
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -63,6 +64,17 @@ class WindowsSelection(unittest.TestCase):
                 self.assertTrue(
                     any((root / "build").glob(f"**/RelWithDebInfo/**/{name}.*"))
                 )
+            command = [sys.executable, str(SCRIPT), "build", "RelWithDebInfo",
+                       "--receipt", "picked.json", "--only", "src/direct.cc"]
+            run(*command, "src/used.h", "src/changed.cc")
+            receipt = json.loads((root / "picked.json").read_text())
+            self.assertEqual(len(receipt["objects"]), 2)
+            self.assertEqual(receipt["sha"], run("git", "rev-parse", "HEAD").strip())
+            (src / "other").mkdir()
+            (src / "other" / "used.h").write_text("// no users\n")
+            with self.assertRaises(subprocess.CalledProcessError):
+                subprocess.run([*command, "src/other/used.h"], cwd=root,
+                               capture_output=True, check=True)
 
 
 if __name__ == "__main__":

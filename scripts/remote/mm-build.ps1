@@ -52,6 +52,7 @@ $checks = @{
   preset = '^[A-Za-z0-9_-]+$'; config = '^[A-Za-z]+$'; targets = '^[A-Za-z0-9_.+ -]+$'
   filter = '^[A-Za-z0-9_*?:./-]*$'; gtest_args = '^[A-Za-z0-9_=,.:/ -]*$'
   jobs = '^[0-9]*$'; clean = '^[01]$'; ccache = '^[01]?$'
+  objects = '^[A-Za-z0-9_./+ -]*$'
   bundle = '^[A-Za-z0-9._-]*$'; bundle_ref = '^(refs/[A-Za-z0-9._/-]+)?$'
   origin = '^(https://[A-Za-z0-9._/-]+)?$'; max_worktrees = '^[0-9]+$'; lock_wait_min = '^[0-9]+$'
   oos_rom_sha = '^([0-9a-f]{64})?$'
@@ -61,6 +62,15 @@ foreach ($k in $checks.Keys) {
   if ($job[$k] -notmatch $checks[$k]) { Fail 3 "job.txt: invalid $k='$($job[$k])'" }
 }
 $Home_ = $env:USERPROFILE
+$objectFiles = @($job.objects -split ' ' | Where-Object { $_ })
+if ($objectFiles.Count -or $job.targets -eq 'selected-objects') {
+  if ($job.mode -ne 'build' -or $job.targets -ne 'selected-objects' -or $job.clean -eq '1' -or
+      -not $objectFiles.Count -or $objectFiles.Count -gt 32) { Fail 3 'invalid object-only request' }
+  foreach ($file in $objectFiles) {
+    if ($file -notmatch '^(src|test)/([a-z0-9_+.-]+/)*[a-z0-9_+.-]+\.(cc|c|cpp|cxx|h|hh|hpp|hxx|inc|inl)$' -or
+        $file -match '/\.{1,2}/' -or $file.Length -gt 220) { Fail 3 'invalid project source' }
+  }
+}
 if ($Home_ -match '\s') { Fail 3 "USERPROFILE contains whitespace: $Home_" }
 $Root = Split-Path (Split-Path $JobDir)           # ...\yaze-remote
 $Repo = Join-Path $Home_ 'src\yaze'
@@ -254,8 +264,26 @@ if ($job.clean -eq '1') { $buildFlags += '--clean-first' }
 $configurationStamp = Join-Path $Root "stamps/$slot.configured"
 $configured = Get-Content -LiteralPath $configurationStamp -ErrorAction SilentlyContinue
 $buildLog = Join-Path $Out 'build.log'
+# CMake's clang-cl module overwrites -D...STANDARD_COMPILE_OPTION. Apply
+# the equivalent spelling after project() selects the compiler. Keep it at
+# a stable path so Ninja never depends on a job that has already finished.
+$rules = @'
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  foreach(flag CMAKE_CXX23_STANDARD_COMPILE_OPTION CMAKE_CXX23_EXTENSION_COMPILE_OPTION)
+    if(DEFINED ${flag})
+      string(REGEX REPLACE "^-clang:-std=" "-Xclang=-std=" ${flag} "${${flag}}")
+    endif()
+  endforeach()
+endif()
+'@
+$ruleFile = Join-Path $Root 'stamps/clang-cl-ccache-v1.cmake'
+if (-not (Test-Path -LiteralPath $ruleFile)) {
+  Set-Content -LiteralPath $ruleFile -Value $rules -NoNewline -Encoding ascii -ErrorAction Stop
+}
+if ((Get-Content -Raw -LiteralPath $ruleFile) -cne $rules) { Fail 3 "unexpected compiler rules at $ruleFile" }
+$configuration = "$($job.sha) clang-cl-ccache-v1"
 & ccache -z *> $null
-if ($job.clean -eq '1' -or $configured -ne $job.sha -or -not (Test-Path (Join-Path $BuildDir 'build.ninja'))) {
+if ($job.clean -eq '1' -or $configured -ne $configuration -or -not (Test-Path (Join-Path $BuildDir 'build.ninja'))) {
   $sw.Restart()
   Push-Location $Wt
   # /Z7 (embedded debug info) instead of /Zi so ccache can cache RelWithDebInfo objects.
@@ -263,8 +291,8 @@ if ($job.clean -eq '1' -or $configured -ne $job.sha -or -not (Test-Path (Join-Pa
   # OPENSSL_NO_ASM: gRPC's BoringSSL would need NASM (CI installs it with choco).
   $rc = Run $buildLog 'cmake' @('--preset', $job.preset, '-DCMAKE_POLICY_DEFAULT_CMP0141=NEW',
     '-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded',
-    '-DCMAKE_CXX23_STANDARD_COMPILE_OPTION=/std:c++latest',
-    '-DCMAKE_CXX23_EXTENSION_COMPILE_OPTION=/std:c++latest',
+    '-UCMAKE_CXX23_STANDARD_COMPILE_OPTION', '-UCMAKE_CXX23_EXTENSION_COMPILE_OPTION',
+    "-DCMAKE_PROJECT_yaze_INCLUDE:FILEPATH=$ruleFile",
     '-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON',
     '-DOPENSSL_NO_ASM=ON')
   Pop-Location
@@ -273,19 +301,30 @@ if ($job.clean -eq '1' -or $configured -ne $job.sha -or -not (Test-Path (Join-Pa
     Select-String -Path $buildLog -Pattern 'CMake Error|error' | Select-Object -Last 25 | ForEach-Object { Say "  $($_.Line)" }
     Fail 2 "configure failed ($($times.configure_s)s); see out\build.log"
   }
-  Set-Content -LiteralPath $configurationStamp -Value $job.sha -ErrorAction Stop
+  Set-Content -LiteralPath $configurationStamp -Value $configuration -ErrorAction Stop
   Say "configure ok ($($times.configure_s)s)"
 }
 $targets = @($job.targets -split '\s+' | Where-Object { $_ })
 $sw.Restart()
-$rc = Run $buildLog 'cmake' (@('--build', $BuildDir, '--config', $job.config, '--parallel', "$jobs") + $buildFlags + @('--target') + $targets)
+if ($objectFiles.Count) {
+  Push-Location $Wt
+  $rc = Run $buildLog 'python' (@('-I', (Join-Path $JobDir 'windows-pr-objects.py'),
+    $BuildDir, $job.config, '--jobs', "$jobs", '--receipt', (Join-Path $Out 'objects.json'),
+    '--only') + $objectFiles)
+  Pop-Location
+} else {
+  $rc = Run $buildLog 'cmake' (@('--build', $BuildDir, '--config', $job.config, '--parallel', "$jobs") + $buildFlags + @('--target') + $targets)
+}
 $times.build_s = [math]::Round($sw.Elapsed.TotalSeconds, 1)
 $stats = (& ccache --print-stats) -join "`n"
 $hits = 0; $miss = 0
 if ($stats -match '(?m)^direct_cache_hit\s+(\d+)') { $hits += [int]$Matches[1] }
 if ($stats -match '(?m)^preprocessed_cache_hit\s+(\d+)') { $hits += [int]$Matches[1] }
 if ($stats -match '(?m)^cache_miss\s+(\d+)') { $miss = [int]$Matches[1] }
-$ccacheLine = "ccache hits=$hits misses=$miss"
+$unsupported = 0
+if ($stats -match '(?m)^unsupported_compiler_option\s+(\d+)') { $unsupported = [int]$Matches[1] }
+$ccacheLine = "ccache hits=$hits misses=$miss unsupported_options=$unsupported"
+if ($unsupported) { Say "WARNING: $unsupported compilations skipped ccache due to unsupported options" }
 if ($rc -ne 0) {
   Select-String -Path $buildLog -Pattern 'FAILED:|error:|error C\d+|error LNK|fatal error' |
     Select-Object -First 40 | ForEach-Object { Say "  $($_.Line)" }
