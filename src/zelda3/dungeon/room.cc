@@ -1717,7 +1717,9 @@ const uint8_t* Room::GraphicsSheetSource(int sheet_id) const {
   }
   // WallSel_RemapBg runs after AbyssGbc_RemapBg (Core/gfx_sheet_table.asm),
   // so Abyss-surviving WallSel room/row sheets override the Abyss GBC style.
-  if (abyss_world_preview_ && compiled_wall_profile_) {
+  // The project's shared base sheets are not remaps: the style replaces them.
+  if (abyss_world_preview_ && compiled_wall_profile_ &&
+      !compiled_wall_profile_->shared_base_sheets.contains(key)) {
     const auto ov = compiled_wall_profile_->sheet_overrides.find(key);
     if (ov != compiled_wall_profile_->sheet_overrides.end() &&
         ov->second.size() == kSheetBytes) {

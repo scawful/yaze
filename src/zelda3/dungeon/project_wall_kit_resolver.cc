@@ -1232,8 +1232,9 @@ ProjectWallKitResolver::BuildWallKitRoomProfile(
   out.sheet_window_remaps = assets.sheet_window_remaps;
   // The build installs shared BG sheets before applying room-specific remaps.
   for (const auto& [id, pixels] : dungeon_base_sheets_)
-    if (!out.sheet_window_remaps.contains(id))
-      out.sheet_overrides.try_emplace(id, pixels);
+    if (!out.sheet_window_remaps.contains(id) &&
+        out.sheet_overrides.try_emplace(id, pixels).second)
+      out.shared_base_sheets.insert(id);
   out.door_frames = assets.door_frames;
 
   if (assets.palette_spec.has_value()) {
