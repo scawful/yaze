@@ -371,6 +371,21 @@ TEST(DungeonDesignAuditTest, MarkersShareASlotOnlyWithTheirFrames) {
   }
 }
 
+TEST(DungeonDesignAuditTest, CompiledDoorChecksTheActualReturnRoom) {
+  auto source = Room(0x01);
+  auto target = Room(0x50);
+  source.doors = {{10, 1, 0x18, 0x50}, {10, 1, 0x16}};
+  target.doors = {{4, 0, 0x18, 0x01}, {4, 0, 0x16}};
+  EXPECT_EQ(DungeonDesignContextRooms(source, 0x128), (std::set<int>{0x50}));
+  EXPECT_EQ(CountRule(Audit({source, target, Room(0x11)}, {0x01}),
+                      kRuleDoorSeamAndDuplicateSlot),
+            0u);
+  target.doors[0].cardinal_target = 0x40;
+  EXPECT_EQ(
+      CountRule(Audit({source, target}, {0x01}), kRuleDoorSeamAndDuplicateSlot),
+      1u);
+}
+
 TEST(DungeonDesignAuditTest, ExitSlotDoesNotNeedOrSupplyAReturnDoor) {
   auto upper = Room(0x31);
   auto lower = Room(0x41);

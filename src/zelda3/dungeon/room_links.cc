@@ -272,13 +272,12 @@ std::optional<bool> RoomIsStaged(std::span<const uint8_t> data, int room) {
 
 // The four scroll sites pass E/W/S/N as 0/1/2/3. Follow this wall's
 // installed JSL, since the table moves when the room loader changes.
-std::optional<DungeonTransitionResolution> ReadCardinalDoor(
-    const Rom& rom, int room, const RoomLinkFacts::Door& door) {
+std::optional<DungeonTransitionResolution> ReadCardinalDoor(const Rom& rom,
+                                                            int room,
+                                                            int direction,
+                                                            int along) {
   constexpr std::array<size_t, 4> hooks = {0x1367E, 0x1371F, 0x137C8, 0x13869};
-  if (!door.outer || door.role != RoomDoorRole::kNeighbor ||
-      door.direction < 0 || door.direction > 3)
-    return std::nullopt;
-  const int side = 3 - door.direction;
+  const int side = 3 - direction;
   const size_t hook = hooks[side];
   const auto& data = rom.vector();
   if (data.size() < hook + 6 || data[hook] != 0xa9 || data[hook + 1] != side ||
@@ -287,7 +286,7 @@ std::optional<DungeonTransitionResolution> ReadCardinalDoor(
 
   DungeonTransitionResolution result;
   result.vanilla_destination =
-      DungeonNeighborRoom(room, door.direction, ResolveRoomCount(&rom));
+      DungeonNeighborRoom(room, direction, ResolveRoomCount(&rom));
   const uint32_t handler = internal::ReadRoomLayoutLe32(data, hook + 2) >> 8;
   uint32_t pc = 0;
   if (!internal::TryResolveRoomLayoutLoRomSpan(data, handler, 96, &pc))
@@ -314,7 +313,7 @@ std::optional<DungeonTransitionResolution> ReadCardinalDoor(
   if (!table)
     return result;
 
-  const int key = side | (door.along >= 32 ? 4 : 0);
+  const int key = side | (along >= 32 ? 4 : 0);
   int destination = -1;
   for (size_t i = 0; i <= 128; ++i) {
     uint32_t row = 0;
@@ -462,6 +461,17 @@ bool IsOuterDoorPosition(int direction, int position) {
     return false;
   }
   return (direction == 0 || direction == 2) ? position < 6 : position >= 6;
+}
+
+std::optional<DungeonTransitionResolution> ResolveCardinalDoor(
+    const Room& room, int direction, uint8_t position) {
+  const auto* rom = room.rom();
+  if (!rom || !rom->is_loaded() || direction < 0 || direction > 3 ||
+      !IsOuterDoorPosition(direction, position))
+    return std::nullopt;
+  const auto [x, y] = DoorPositionManager::PositionToTileCoords(
+      position, static_cast<DoorDirection>(direction));
+  return ReadCardinalDoor(*rom, room.id(), direction, direction < 2 ? x : y);
 }
 
 DungeonTransitionResolution ResolveDungeonTransition(
@@ -738,8 +748,8 @@ RoomLinkFacts CollectLoadedRoomLinkFacts(const Room& room,
                 fact.direction == kDirectionEast)) {
       fact.role = RoomDoorRole::kTeleport;
     }
-    if (facts.transitions)
-      fact.cardinal = ReadCardinalDoor(*room.rom(), room.id(), fact);
+    if (fact.role == RoomDoorRole::kNeighbor)
+      fact.cardinal = ResolveCardinalDoor(room, fact.direction, door.position);
     facts.doors.push_back(fact);
   }
   return facts;

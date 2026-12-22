@@ -298,7 +298,8 @@ struct DoorSpec {
   int direction = 0;
   int position = 0;
   bool is_outer = false;
-  bool connects_rooms = false;
+  int target = -1;
+  bool grid_crossing = false;
   int anchor_x = 0;
   int anchor_y = 0;
   // Exact aperture bounds along the door's opening axis (2 tiles wide).
@@ -1048,8 +1049,18 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
     if (exit_pair && raw == static_cast<uint8_t>(DoorType::ExitMarker))
       continue;
     auto spec = BuildDoorSpec(i, input.doors[i]);
-    spec.connects_rooms =
-        !exit_pair && IsRoomConnectionDoorType(static_cast<DoorType>(raw));
+    if (spec.is_outer && !exit_pair &&
+        IsRoomConnectionDoorType(static_cast<DoorType>(raw))) {
+      const int grid = DungeonNeighborRoom(input.room_id, spec.direction,
+                                           options.room_count);
+      const auto redirect = input.door_targets.find(i);
+      const int target =
+          redirect == input.door_targets.end() ? grid : redirect->second;
+      if (IsDungeonRoomId(target, options.room_count)) {
+        spec.target = target;
+        spec.grid_crossing = target == grid;
+      }
+    }
     room.doors.push_back(spec);
   }
   ApplyOosdDoorOverrides(room);
@@ -1119,10 +1130,7 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
     p.is_outer = door.is_outer;
     p.is_minecart_portal = door.is_minecart_portal;
     p.is_minecart_shutter = door.is_minecart_shutter;
-    if (door.is_outer && door.connects_rooms) {
-      p.target_room_id =
-          DungeonNeighborRoom(room.room_id, door.direction, options.room_count);
-    }
+    p.target_room_id = door.target;
 
     // Interior bias vector points inward from the wall.
     int in_dx = 0;
@@ -1645,7 +1653,7 @@ void BuildExtraEdges(GraphContext& ctx, bool include_inter_room, int room_count,
           const int anchor =
               (d == kDirN || d == kDirS) ? door.anchor_x : door.anchor_y;
           if (along >= anchor - 1 && along <= anchor + 3 &&
-              (!door.connects_rooms ||
+              (!door.grid_crossing ||
                !IsImmediatelyOpenFootDoor(door.raw_type, door.direction))) {
             return true;
           }
@@ -1715,12 +1723,10 @@ void BuildExtraEdges(GraphContext& ctx, bool include_inter_room, int room_count,
 
     // (c) Explicit outer doors (including one-way shutters and OOSD 0x80/0x81).
     for (const auto& door_a : room_a.doors) {
-      if (!door_a.is_outer || !door_a.connects_rooms) {
+      if (door_a.target < 0) {
         continue;
       }
-      const int neighbor_id =
-          DungeonNeighborRoom(room_a.room_id, door_a.direction, room_count);
-      auto it = room_id_to_idx.find(neighbor_id);
+      auto it = room_id_to_idx.find(door_a.target);
       if (it == room_id_to_idx.end()) {
         continue;
       }
@@ -1731,8 +1737,7 @@ void BuildExtraEdges(GraphContext& ctx, bool include_inter_room, int room_count,
           (door_a.direction <= kDirS) ? door_a.anchor_x : door_a.anchor_y;
 
       for (const auto& door_b : room_b.doors) {
-        if (!door_b.is_outer || !door_b.connects_rooms ||
-            door_b.direction != opp) {
+        if (door_b.target != room_a.room_id || door_b.direction != opp) {
           continue;
         }
         const int along_b =
@@ -2184,7 +2189,6 @@ void FinalizeFinding(DungeonPathAuditFinding& f) {
 }
 
 void RunDoorCartMismatchChecks(const std::vector<PreparedRoom>& rooms,
-                               int room_count,
                                std::vector<RoomPathAudit>& room_audits) {
   std::unordered_map<int, size_t> room_id_to_idx;
   for (size_t i = 0; i < rooms.size(); ++i) {
@@ -2231,8 +2235,7 @@ void RunDoorCartMismatchChecks(const std::vector<PreparedRoom>& rooms,
 
         // Check outer partner compatibility when neighbor room is also audited.
         if (door.is_outer) {
-          const int neighbor_id =
-              DungeonNeighborRoom(room.room_id, door.direction, room_count);
+          const int neighbor_id = door.target;
           auto it = room_id_to_idx.find(neighbor_id);
           if (it != room_id_to_idx.end()) {
             const auto& nb = rooms[it->second];
@@ -2240,7 +2243,7 @@ void RunDoorCartMismatchChecks(const std::vector<PreparedRoom>& rooms,
             bool found_partner = false;
             bool compatible_partner = false;
             for (const auto& nd : nb.doors) {
-              if (!nd.is_outer || nd.direction != opp) {
+              if (nd.target != room.room_id || nd.direction != opp) {
                 continue;
               }
               if ((nd.position % 6) == (door.position % 6)) {
@@ -2508,7 +2511,7 @@ DungeonPathAuditReport AuditDungeonPaths(
   }
 
   // 1. Door <-> cart axis/type mismatch checks.
-  RunDoorCartMismatchChecks(rooms, options.room_count, report.rooms);
+  RunDoorCartMismatchChecks(rooms, report.rooms);
 
   // 2. Intra-room portal-pair reachability & bypass checks.
   for (size_t ri = 0; ri < rooms.size(); ++ri) {
@@ -2915,6 +2918,16 @@ std::vector<DungeonPathRoomInput> LoadPathInputs(
     room.LoadObjects();
     input.objects = room.GetTileObjects();
     input.doors = room.GetDoors();
+    const auto links = CollectLoadedRoomLinkFacts(room, nullptr);
+    for (const auto& door : links.doors) {
+      if (door.cardinal) {
+        input.door_targets[door.source_index] = door.cardinal->destination;
+      } else if (door.role == RoomDoorRole::kTeleport && links.transitions) {
+        input.door_targets[door.source_index] =
+            door.direction == kDirE ? links.transitions->east_door.destination
+                                    : links.transitions->west_door.destination;
+      }
+    }
     input.stair_slots_by_object.assign(input.objects.size(), -1);
 
     auto cmap = LoadCustomCollisionMap(rom, room_id);

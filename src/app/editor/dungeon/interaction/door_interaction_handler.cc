@@ -17,6 +17,7 @@
 #include "app/editor/dungeon/interaction/ghost_preview_feedback.h"
 #include "app/gui/core/theme_manager.h"
 #include "zelda3/dungeon/dungeon_limits.h"
+#include "zelda3/dungeon/room_links.h"
 
 namespace yaze::editor {
 
@@ -672,9 +673,23 @@ DoorInteractionHandler::BuildPairBadgeOverlay(const zelda3::Room::Door& door,
   PairBadgeOverlay badge;
   const bool ordinary = door.type == zelda3::DoorType::NormalDoor ||
                         door.type == zelda3::DoorType::NormalDoorLower;
-  if (ordinary) {
-    const int room_count = ctx_->rooms ? static_cast<int>(ctx_->rooms->size())
-                                       : zelda3::kNumberOfRooms;
+  const int room_count = static_cast<int>(ctx_->rooms->size());
+  const auto redirect = zelda3::ResolveCardinalDoor(
+      *current, static_cast<int>(door.direction), door.position);
+  if (redirect && redirect->destination != redirect->vanilla_destination) {
+    // Inspect the actual room without loading it during a draw or offering
+    // to create a matching door in the unrelated grid neighbor.
+    if (!zelda3::IsDungeonRoomId(redirect->destination, room_count))
+      return std::nullopt;
+    badge.target_room_id = redirect->destination;
+    const auto position =
+        door.position < 6 ? door.position + 6 : door.position - 6;
+    std::tie(badge.target_tile_x, badge.target_tile_y) =
+        zelda3::DoorPositionManager::PositionToTileCoords(
+            position, OppositeDir(door.direction));
+    badge.label = absl::StrFormat("inspect 0x%03X", badge.target_room_id);
+    badge.color = neutral_badge;
+  } else if (ordinary) {
     const auto target =
         DungeonConnectionTargetRoom(ctx_->current_room_id, door, room_count);
     if (!target.ok()) {

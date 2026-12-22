@@ -24,6 +24,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -104,6 +105,7 @@ struct DungeonDesignDoor {
   int position = 0;   // 0..11.
   int direction = 0;  // DoorDirection: 0 N, 1 S, 2 W, 3 E.
   int type = 0;       // Raw door type byte (OOSD 0x80..0xFE allowed).
+  std::optional<int> cardinal_target = std::nullopt;
 };
 
 struct DungeonDesignPotItem {

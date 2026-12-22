@@ -2,8 +2,10 @@
 
 #include <array>
 #include <tuple>
+#include <vector>
 
 #include "gtest/gtest.h"
+#include "rom/rom.h"
 
 namespace yaze::editor {
 namespace {
@@ -81,6 +83,26 @@ class DungeonConnectionEditTest : public ::testing::Test {
   zelda3::Room source_{0x55, nullptr};
   zelda3::Room target_{0x56, nullptr};
 };
+
+TEST_F(DungeonConnectionEditTest, UnresolvedInstalledScrollCannotCreateReturn) {
+  // Simulate an unfamiliar installed JSL on just one face of the passage.
+  for (const int side : {0, 1}) {
+    std::vector<uint8_t> data(0x100000, 0);
+    const int hook = side == 0 ? 0x1367e : 0x1371f;
+    data[hook] = 0xa9;
+    data[hook + 1] = side;
+    data[hook + 2] = 0x22;
+    Rom rom;
+    ASSERT_TRUE(rom.LoadFromData(data).ok());
+    source_.SetRom(&rom);
+    target_.SetRom(&rom);
+    const auto plan = Plan();
+    EXPECT_TRUE(absl::IsFailedPrecondition(plan.status()));
+    EXPECT_TRUE(target_.GetDoors().empty());
+    source_.SetRom(nullptr);
+    target_.SetRom(nullptr);
+  }
+}
 
 TEST_F(DungeonConnectionEditTest, ExistingPairWithSameLayerIsExactNoOp) {
   target_.GetDoors() = {MakeDoor(DoorDirection::West, 1)};

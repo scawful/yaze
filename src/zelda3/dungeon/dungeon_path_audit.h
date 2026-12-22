@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -144,6 +145,9 @@ struct DungeonPathRoomInput {
   // layout prefix. -1 means unresolved. Empty preserves the legacy ordinal
   // convention for callers supplying a precomputed synthetic input.
   std::vector<int> stair_slots_by_object;
+  // Raw door index -> installed target. Missing means ordinary grid geometry,
+  // -1 means the installed dispatcher could not be decoded.
+  std::map<size_t, int> door_targets;
 };
 
 struct RoomPathAudit {

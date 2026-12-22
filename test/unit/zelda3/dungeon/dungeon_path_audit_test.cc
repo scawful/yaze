@@ -133,6 +133,32 @@ TEST(DungeonPathAuditTest, OneExitApertureRetainsFrameLayerAndHasNoGridTarget) {
   }
 }
 
+TEST(DungeonKitRouteTest, CompiledDoorReplacesRatherThanAddsAGridRoute) {
+  auto source = MakeWalledFloorRoom(0x01);
+  auto actual = MakeWalledFloorRoom(0x50);
+  auto adjacent = MakeWalledFloorRoom(0x11);
+  source.doors = {MakeDoor(10, DoorDirection::South, 0x16),
+                  MakeDoor(10, DoorDirection::South, 0x00)};
+  actual.doors = adjacent.doors = {MakeDoor(4, DoorDirection::North, 0x00)};
+  source.door_targets[1] = 0x50;
+  actual.door_targets[0] = 0x01;
+  FillRectAttr(source, 31, 60, 32, 63, 0);
+  FillRectAttr(adjacent, 31, 0, 32, 3, 0);
+  auto check = [&](int destination, KitRouteStatus expected) {
+    DungeonKitRouteQuery query{.from = {.room = 0x01, .x = 31, .y = 48},
+                               .to = {.room = destination, .x = 31, .y = 12}};
+    const auto route = FindDungeonKitRoute({source, adjacent, actual}, query);
+    ASSERT_TRUE(route.ok()) << route.status();
+    EXPECT_EQ(route->status, expected);
+  };
+  check(0x50, KitRouteStatus::kPotentialRoute);
+  check(0x11, KitRouteStatus::kAbsentInModel);
+  actual.door_targets[0] = -1;
+  check(0x50, KitRouteStatus::kAbsentInModel);
+  source.door_targets[1] = -1;
+  check(0x11, KitRouteStatus::kAbsentInModel);
+}
+
 TEST(DungeonKitRouteTest, ExitBlocksBothExplicitDoorAndOpenBorderShortcuts) {
   auto upper = MakeWalledFloorRoom(0x31);
   auto lower = MakeWalledFloorRoom(0x41);

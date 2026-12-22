@@ -111,6 +111,12 @@ struct DungeonTransitionResolution {
   DungeonTransitionMethod method = DungeonTransitionMethod::kUnsupported;
 };
 
+// For an outer wall passage, follow the installed scroll handler for this
+// wall half. No override means grid geometry applies. An unreadable installed
+// dispatcher has a result with destination -1 and must not imply a grid link.
+std::optional<DungeonTransitionResolution> ResolveCardinalDoor(
+    const Room& room, int direction, uint8_t position);
+
 const char* DungeonTransitionMethodName(DungeonTransitionMethod method);
 
 // Read the effective compiled target of an active header trigger. Engine slot

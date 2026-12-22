@@ -448,8 +448,8 @@ void RuleDoorSeams(const DungeonDesignRoomInput& room, const Lookup& lookup,
     if (IsUnpairedDoor(door, room)) {
       continue;
     }
-    const int neighbor =
-        DungeonNeighborRoom(room.room_id, door.direction, room_count);
+    const int neighbor = door.cardinal_target.value_or(
+        DungeonNeighborRoom(room.room_id, door.direction, room_count));
     if (neighbor < 0) {
       continue;
     }
@@ -462,6 +462,8 @@ void RuleDoorSeams(const DungeonDesignRoomInput& room, const Lookup& lookup,
     std::vector<const DungeonDesignDoor*> facing;
     for (const auto& candidate : other.doors) {
       if (candidate.direction == opposite &&
+          candidate.cardinal_target.value_or(DungeonNeighborRoom(
+              neighbor, opposite, room_count)) == room.room_id &&
           !IsUnpairedDoor(candidate, other)) {
         facing.push_back(&candidate);
       }
@@ -730,9 +732,11 @@ std::set<int> DungeonDesignContextRooms(const DungeonDesignRoomInput& input,
     }
   }
   for (const auto& door : input.doors) {
-    const int neighbor =
-        DungeonNeighborRoom(input.room_id, door.direction, room_count);
-    if (neighbor >= 0 && neighbor != input.room_id) {
+    if (IsUnpairedDoor(door, input))
+      continue;
+    const int neighbor = door.cardinal_target.value_or(
+        DungeonNeighborRoom(input.room_id, door.direction, room_count));
+    if (IsDungeonRoomId(neighbor, room_count) && neighbor != input.room_id) {
       rooms.insert(neighbor);
     }
   }
@@ -820,6 +824,9 @@ absl::StatusOr<DungeonDesignRoomInput> LoadDungeonDesignRoomInput(Rom* rom,
     out.position = door.position;
     out.direction = static_cast<int>(door.direction);
     out.type = static_cast<int>(static_cast<uint8_t>(door.type));
+    if (const auto redirect =
+            ResolveCardinalDoor(room, out.direction, door.position))
+      out.cardinal_target = redirect->destination;
     input.doors.push_back(out);
   }
   for (const auto& item : room.GetPotItems()) {

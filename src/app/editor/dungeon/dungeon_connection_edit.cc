@@ -6,6 +6,7 @@
 #include "absl/strings/str_format.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_limits.h"
+#include "zelda3/dungeon/room_links.h"
 
 namespace yaze::editor {
 namespace {
@@ -171,6 +172,19 @@ absl::StatusOr<DungeonConnectionPlan> PlanDungeonDoorConnection(
                         ? DoorType::NormalDoor
                         : DoorType::NormalDoorLower;
   const Door return_door = ReturnDoor(source_door, type);
+  // A compiled redirect owns this passage even when the adjacent room has
+  // no door yet. Never create a return in the wrong grid room.
+  const auto changed_target = [](const zelda3::Room& room, const Door& door,
+                                 int expected) {
+    const auto resolved = zelda3::ResolveCardinalDoor(
+        room, static_cast<int>(door.direction), door.position);
+    return resolved && resolved->destination != expected;
+  };
+  if (changed_target(source, source_door, target.id()) ||
+      changed_target(target, return_door, source.id())) {
+    return absl::FailedPreconditionError(
+        "The compiled door destination does not match the adjacent room");
+  }
   const auto& target_doors = target.GetDoors();
   std::optional<size_t> target_index;
   for (size_t i = 0; i < target_doors.size(); ++i) {

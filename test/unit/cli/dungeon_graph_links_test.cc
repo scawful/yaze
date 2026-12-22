@@ -26,6 +26,8 @@
 #include "test_utils/expanded_entrance_fixture.h"
 #include "unique_temp_path.h"
 #include "unit/zelda3/dungeon/room_census_test_rom.h"
+#include "zelda3/dungeon/dungeon_design_audit.h"
+#include "zelda3/dungeon/dungeon_path_audit.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/room_census.h"
 #include "zelda3/dungeon/room_entrance.h"
@@ -138,7 +140,8 @@ TEST_F(DungeonGraphLinksTest, ActiveCardinalDoorFollowsTheSelectedWallHalf) {
   write(0xf2000, {0x38, 0, 1, 0x54, 0, 0, 0, 0xff, 0xff});
   SetTestRoom(data, 0x38, kStreamPc + 0x800,
               TestRoomStream(
-                  {}, {TestDoorBytes(0, kWest, 0), TestDoorBytes(2, kWest, 0)}),
+                  {}, {TestDoorBytes(0, kWest, 0x16),
+                       TestDoorBytes(0, kWest, 0), TestDoorBytes(2, kWest, 0)}),
               0x9400, Header(0));
   SetTestRoom(data, 0x54, kStreamPc + 0x880,
               TestRoomStream({}, {TestDoorBytes(6, kEast, 0)}), 0x9420,
@@ -149,6 +152,7 @@ TEST_F(DungeonGraphLinksTest, ActiveCardinalDoorFollowsTheSelectedWallHalf) {
   auto facts = cache.Get(0x38);
   ASSERT_NE(facts, nullptr);
   ASSERT_EQ(facts->doors.size(), 2u);
+  EXPECT_EQ(facts->doors[0].source_index, 1);
   ASSERT_TRUE(facts->doors[0].cardinal.has_value());
   EXPECT_EQ(facts->doors[0].cardinal->destination, 0x54);
   EXPECT_FALSE(facts->doors[1].cardinal.has_value());
@@ -163,12 +167,31 @@ TEST_F(DungeonGraphLinksTest, ActiveCardinalDoorFollowsTheSelectedWallHalf) {
   }
   EXPECT_TRUE(found);
 
+  // Both audits must follow the same wall half as the graph, even with a
+  // layer marker ahead of a doorway in the stream.
+  auto audit_targets = [](Rom& rom) {
+    std::vector<int> targets;
+    const auto audit = zelda3::AuditDungeonPathsFromRom(&rom, {0x38});
+    for (const auto& room : audit.rooms)
+      for (const auto& portal : room.portals)
+        if (portal.kind == "door")
+          targets.push_back(portal.target_room_id);
+    return targets;
+  };
+  EXPECT_EQ(audit_targets(test_rom), (std::vector<int>{0x54, 0x37}));
+  const auto input = zelda3::LoadDungeonDesignRoomInput(&test_rom, 0x38);
+  ASSERT_TRUE(input.ok()) << input.status();
+  const auto context = zelda3::DungeonDesignContextRooms(*input, 0x128);
+  EXPECT_TRUE(context.contains(0x54));
+  EXPECT_TRUE(context.contains(0x37));
+
   // Both halves match the wildcard, but $149 is still empty in Bank $22.
   write(0xf2000, {0x38, 0, 0x81, 0x49, 1, 0, 0, 0xff, 0xff});
   Rom unstaged;
   ASSERT_TRUE(unstaged.LoadFromData(data).ok());
   zelda3::RoomLinkFactsCache second(&unstaged);
   auto fallback = second.Get(0x38);
+  EXPECT_EQ(audit_targets(unstaged), (std::vector<int>{0x37, 0x37}));
   ASSERT_NE(fallback, nullptr);
   ASSERT_EQ(fallback->doors.size(), 2u);
   for (const auto& door : fallback->doors) {
