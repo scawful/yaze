@@ -222,6 +222,21 @@ absl::Status DungeonEditorV2::BringInRoom(int room_id,
   return ApplyRoomTransfer(plan);
 }
 
+absl::Status DungeonEditorV2::ReapplyRoom(int room_id,
+                                          const DungeonRoomDocument& document,
+                                          uint16_t domains) {
+  RETURN_IF_ERROR(EnsureRoomTransferLoaded(room_id));
+  ASSIGN_OR_RETURN(
+      auto plan,
+      PlanDungeonRoomTransfer(*rooms_.GetIfLoaded(room_id), document,
+                              {.domains = domains, .copy_destinations = true}));
+  if (!plan.changed())
+    return absl::OkStatus();
+  RETURN_IF_ERROR(AssignTransferredWaterMask(*rom_, rooms_, plan));
+  plan.history_label = absl::StrFormat("Your edits to room $%03X", room_id);
+  return PublishRoomTransfer(plan);
+}
+
 void DungeonEditorV2::CaptureTransferSelection(DungeonRoomTransferPlan& plan) {
   auto capture_selection = [&](DungeonCanvasViewer* viewer) {
     if (!viewer || viewer->current_room_id() != plan.target_room_id)
@@ -511,6 +526,11 @@ absl::Status DungeonEditorV2::ApplyRoomTransfer(
   RETURN_IF_ERROR(validate());
   // Gesture finalization can alter shared-table occupancy in another room.
   RETURN_IF_ERROR(PreflightRoomTransfer(plan));
+  return PublishRoomTransfer(plan);
+}
+
+absl::Status DungeonEditorV2::PublishRoomTransfer(
+    const DungeonRoomTransferPlan& plan) {
   RETURN_IF_ERROR(RestoreRoomTransfer(plan.target_room_id, plan.after));
   auto history = plan;
   history.clone_source_before.reset();

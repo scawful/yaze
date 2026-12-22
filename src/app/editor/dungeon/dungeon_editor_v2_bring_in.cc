@@ -36,6 +36,15 @@ void DungeonEditorV2::PrepareForReading(const DungeonEditorV2& like) {
       [](int, zelda3::Room& room) { room.ClearWaterFillDirty(); });
 }
 
+UndoManager DungeonEditorV2::TakeUndoHistory() {
+  FinalizePendingUndoActions();
+  return std::exchange(undo_manager_, UndoManager());
+}
+
+void DungeonEditorV2::RestoreUndoHistory(UndoManager history) {
+  undo_manager_ = std::move(history);
+}
+
 void DungeonEditorV2::SetRoomReview(DungeonRoomReviewProvider provider,
                                     std::string label) {
   if (!provider) {

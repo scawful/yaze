@@ -1,9 +1,12 @@
 #include "app/editor/dungeon/dungeon_bring_in.h"
 
 #include <algorithm>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
@@ -30,6 +33,7 @@ class RoomReader {
   absl::StatusOr<DungeonRoomDocument> Read(int room_id) {
     return editor_->CaptureRoomDocument(room_id);
   }
+  DungeonEditorV2& editor() { return *editor_; }
 
  private:
   // The editor borrows both, so it is declared last and destroyed first.
@@ -44,6 +48,24 @@ bool SameRoom(const DungeonRoomDocument& a, const DungeonRoomDocument& b) {
       return false;
   }
   return true;
+}
+
+uint16_t ChangedDomains(const DungeonRoomDocument& a,
+                        const DungeonRoomDocument& b) {
+  uint16_t domains = 0;
+  for (size_t i = 0; i < kDungeonRoomPartCount; ++i) {
+    const auto part = static_cast<DungeonRoomPart>(i);
+    if (!SameDungeonRoomPart(part, a, b))
+      domains |= DungeonRoomPartDomain(part);
+  }
+  return domains;
+}
+
+absl::Status InRoom(int room_id, const absl::Status& status) {
+  if (status.ok())
+    return status;
+  return absl::Status(status.code(), absl::StrFormat("Room $%03X: %s", room_id,
+                                                     status.message()));
 }
 
 }  // namespace
@@ -236,12 +258,84 @@ BringInAllResult DungeonBringIn::BringInAll(DungeonEditorV2& mine) {
     if (status.ok()) {
       ++result.brought_in;
     } else if (result.status.ok()) {
-      result.status = absl::Status(
-          status.code(), absl::StrFormat("Room $%03X: %s", rooms_[i].room_id,
-                                         status.message()));
+      result.status = InRoom(rooms_[i].room_id, status);
     }
   }
   return result;
+}
+
+absl::StatusOr<std::vector<RoomToKeep>> CaptureUnsavedRooms(
+    DungeonEditorV2& mine) {
+  uint16_t everything = 0;
+  for (size_t i = 0; i < kDungeonRoomPartCount; ++i)
+    everything |= DungeonRoomPartDomain(static_cast<DungeonRoomPart>(i));
+  std::vector<int> ids;
+  mine.rooms().ForEachMaterialized([&](int id, const zelda3::Room& room) {
+    if (room.HasUnsavedChanges())
+      ids.push_back(id);
+  });
+  std::vector<RoomToKeep> rooms;
+  for (const int id : ids) {
+    auto document = mine.CaptureRoomDocument(id);
+    if (!document.ok())
+      return InRoom(id, document.status());
+    rooms.push_back({id, *std::move(document), everything});
+  }
+  return rooms;
+}
+
+absl::StatusOr<std::vector<RoomToKeep>> DungeonBringIn::PlanMoveOnto(
+    const std::vector<uint8_t>& theirs, DungeonEditorV2& mine) {
+  Refresh(mine);
+  std::vector<std::string> undecided;
+  for (const auto& room : rooms_) {
+    if (room.state() == BringInRoomState::kConflict)
+      undecided.push_back(absl::StrFormat("$%03X", room.room_id));
+  }
+  if (!undecided.empty()) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Both sides changed room %s. Pick Mine or Theirs first.",
+        absl::StrJoin(undecided, ", ")));
+  }
+
+  ASSIGN_OR_RETURN(auto unsaved, CaptureUnsavedRooms(mine));
+  ASSIGN_OR_RETURN(auto target, RoomReader::Open(theirs, mine));
+  std::vector<RoomToKeep> keep;
+  const auto add = [&](int id, DungeonRoomDocument document,
+                       const DungeonRoomDocument& other) {
+    if (const auto domains = ChangedDomains(document, other))
+      keep.push_back({id, std::move(document), domains});
+  };
+  for (const auto& room : rooms_) {
+    const auto edited = std::find_if(
+        unsaved.begin(), unsaved.end(),
+        [&](const RoomToKeep& mine) { return mine.room_id == room.room_id; });
+    if (!room.theirs || !room.mine) {
+      if (edited != unsaved.end())
+        return InRoom(room.room_id, absl::FailedPreconditionError(room.reason));
+      continue;
+    }
+    if (edited != unsaved.end())
+      unsaved.erase(edited);
+    // A blocked part cannot be written from here, but it is already in their
+    // file, so it stays as they have it.
+    ASSIGN_OR_RETURN(auto merged, MergeDungeonRoom(room.status, *room.theirs,
+                                                   *room.mine, room.choices));
+    add(room.room_id, std::move(merged.document), *room.theirs);
+  }
+  for (auto& room : unsaved) {
+    const auto other = target->Read(room.room_id);
+    if (!other.ok())
+      return InRoom(room.room_id, other.status());
+    add(room.room_id, std::move(room.document), *other);
+  }
+  // Each check includes the rooms before it, so the last one covers the save.
+  for (const auto& room : keep) {
+    RETURN_IF_ERROR(
+        InRoom(room.room_id, target->editor().BringInRoom(
+                                 room.room_id, room.document, room.domains)));
+  }
+  return keep;
 }
 
 }  // namespace yaze::editor

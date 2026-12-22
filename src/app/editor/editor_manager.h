@@ -885,8 +885,14 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
     kProject,
     kSession,
   };
-  absl::Status ReloadProjectRomImpl(bool discard_unsaved);
-  absl::Status ReloadExternalRomNowImpl(bool discard_unsaved);
+  enum class RomReloadMode {
+    kRefuseUnsaved,
+    kDiscardUnsaved,
+    // The caller holds the unsaved rooms and puts them back afterwards.
+    kUnsavedRoomsHeld,
+  };
+  absl::Status ReloadProjectRomImpl(RomReloadMode mode);
+  absl::Status ReloadExternalRomNowImpl(RomReloadMode mode);
   bool HasUnsavedWorkForExternalReload() const;
   bool ShouldPromptBeforeExternalRomOverwrite() const;
   bool IsExternalRomOverwriteApprovedForDisk(const std::string& path) const;
@@ -1207,6 +1213,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   // to the top of Recent Files.
   absl::Status LoadRawRomForOpen(const std::string& filename, Rom* rom);
   void RecordRawRomOpen(const std::string& filename);
+  friend class EditorManagerBringInTestPeer;
   friend class EditorManagerOpenPathTestPeer;
   absl::Status OpenProjectInternal();
   absl::Status ValidateLyraTerrainProjectContext() const;
@@ -1326,7 +1333,16 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
                         const std::vector<uint8_t>& theirs,
                         const std::string& label, BringInPage& page);
   void DrawBringInRooms(BringInPage& page, bool same_session);
+  void ShowTheirRooms(const std::string& label, BringInPage& page);
   void EndBringIn(size_t session_id);
+  // The comparison with the project's changed file, or null. It stays in force
+  // for the next save after its window closes.
+  std::shared_ptr<BringInPage> SavedFileChangesPage() const;
+  // Continues the open project from the file another writer changed, with the
+  // unsaved rooms on top, so a save overwrites nothing of theirs. Undo then
+  // steps back one kept room at a time, to their version. A failure leaves the
+  // project as it was. Does nothing without SavedFileChangesPage().
+  absl::Status MoveOntoSavedFile();
   void ClosePrivateRomDiff();
   void CloseSavedFileChanges();
   ProposalInboxPanel* proposal_inbox_ = nullptr;  // Owned by window_manager_.

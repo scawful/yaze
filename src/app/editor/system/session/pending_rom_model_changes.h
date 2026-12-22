@@ -6,6 +6,8 @@ struct RomSession;
 
 // Editor changes that a normal session save still needs to serialize into ROM bytes.
 bool HasPendingRomModelChanges(const RomSession& session);
+// The same, leaving out the dungeon editor.
+bool HasPendingRomModelChangesOutsideDungeon(const RomSession& session);
 
 }  // namespace yaze::editor
 

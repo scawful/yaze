@@ -2139,6 +2139,91 @@ TEST_P(DungeonRoomTransferLifecycleTest, BringInAsksWhenBothChangedAPart) {
   ExpectDocument(Target(), mine);
 }
 
+// The file changed under an unsaved session: the session continues from their
+// bytes and puts back what was not theirs to replace.
+TEST_P(DungeonRoomTransferLifecycleTest, MovingOntoTheirFileKeepsUnsavedRooms) {
+  const auto base = rom_.vector();
+  const auto theirs = SavedCopy(rom_, {1, 2}, [](int, zelda3::Room& room) {
+    AddObject(room, 40);
+    AddSprite(room);
+  });
+  AddObject(Source(), 50);
+  AddObject(Target(), 51);
+  const auto mine_0 = CaptureDungeonRoomDocument(Source());
+  const auto mine_1 = CaptureDungeonRoomDocument(Target());
+  auto loaded = DungeonBringIn::Load(&base, theirs, *editor_);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  auto& changes = **loaded;
+
+  // Room 1 is undecided, so nothing is planned.
+  EXPECT_EQ(changes.PlanMoveOnto(theirs, *editor_).status().code(),
+            absl::StatusCode::kFailedPrecondition);
+  changes.Choose(1, DungeonRoomPart::kObjects, RoomPartChoice::kMine);
+  auto keep = changes.PlanMoveOnto(theirs, *editor_);
+  ASSERT_TRUE(keep.ok()) << keep.status();
+  ASSERT_EQ(keep->size(), 2u);
+  EXPECT_EQ(rom_.vector(), base);
+  ExpectDocument(Source(), mine_0);
+  ExpectDocument(Target(), mine_1);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(theirs).ok());
+  DungeonEditorV2 editor(&rom);
+  for (const auto& room : *keep) {
+    const auto status =
+        editor.ReapplyRoom(room.room_id, room.document, room.domains);
+    ASSERT_TRUE(status.ok()) << status;
+  }
+  ASSERT_TRUE(editor.Save().ok());
+  Rom reopened, before;
+  ASSERT_TRUE(reopened.LoadFromData(rom.vector()).ok());
+  ASSERT_TRUE(before.LoadFromData(theirs).ok());
+  for (int id = 0; id < zelda3::kNumberOfRooms; ++id) {
+    SCOPED_TRACE(id);
+    auto now = zelda3::LoadRoomFromRom(&reopened, id);
+    now.LoadSprites();
+    auto then = zelda3::LoadRoomFromRom(&before, id);
+    then.LoadSprites();
+    const auto document = CaptureDungeonRoomDocument(now);
+    const auto file = CaptureDungeonRoomDocument(then);
+    EXPECT_TRUE(
+        SameDungeonRoomPart(DungeonRoomPart::kObjects, document,
+                            id == 0 ? mine_0 : (id == 1 ? mine_1 : file)));
+    EXPECT_TRUE(SameDungeonRoomPart(DungeonRoomPart::kSprites, document, file));
+  }
+  // Undo steps back one kept room at a time, to their version.
+  ASSERT_TRUE(editor.Undo().ok());
+  ASSERT_TRUE(editor.Undo().ok());
+  EXPECT_FALSE(editor.CanUndo());
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest, UnsavedRoomsSurviveABackedOutMove) {
+  AddObject(Source(), 50);
+  const auto mine = CaptureDungeonRoomDocument(Source());
+  auto rooms = CaptureUnsavedRooms(*editor_);
+  ASSERT_TRUE(rooms.ok()) << rooms.status();
+  ASSERT_EQ(rooms->size(), 1u);
+  EXPECT_EQ(rooms->front().room_id, 0);
+  ExpectDocument(Source(), rooms->front().document);
+  ExpectDocument(Source(), mine);
+
+  const auto theirs = SavedCopy(
+      rom_, {1}, [](int, zelda3::Room& room) { AddObject(room, 40); });
+  auto loaded = DungeonBringIn::Load(nullptr, theirs, *editor_);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  auto status = (*loaded)->BringIn(*editor_, 1);
+  EXPECT_FALSE(status.ok());  // No base, so it asks.
+  (*loaded)->ChooseAll(1, RoomPartChoice::kTheirs);
+  status = (*loaded)->BringIn(*editor_, 1);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(UndoDepth(), 1u);
+  auto history = editor_->TakeUndoHistory();
+  EXPECT_FALSE(editor_->CanUndo());
+  editor_->RestoreUndoHistory(std::move(history));
+  EXPECT_EQ(UndoDepth(), 1u);
+  EXPECT_TRUE(editor_->Undo().ok());
+}
+
 TEST_P(DungeonRoomTransferLifecycleTest, BringInWithoutABaseAlwaysAsks) {
   const auto theirs = SavedCopy(
       rom_, {2}, [](int, zelda3::Room& room) { AddObject(room, 40); });

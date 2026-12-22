@@ -954,6 +954,8 @@ absl::Status EditorManager::SaveCurrentSessionBody(bool allow_dialogs) {
     RETURN_IF_ERROR(CheckOrPromptProjectSaveLease(/*allow_dialogs=*/false,
                                                   /*retry_action=*/{}));
   }
+  if (allow_dialogs)
+    RETURN_IF_ERROR(MoveOntoSavedFile());
   if (core::GfxSheetSource::Selected(current_project_)) {
     if (!SessionHasPendingUnsavedWork(GetCurrentSessionIndex())) {
       if (session->native_save_completion_pending)
@@ -1032,6 +1034,8 @@ absl::Status EditorManager::SaveRomImpl(
     // ResumePendingRomSave() helper.
     return ResumePendingRomSave();
   }
+  if (allow_dialogs)
+    RETURN_IF_ERROR(MoveOntoSavedFile());
   // Starting a request clears one-shot bypasses. Carry a user-confirmed
   // lease "Save Anyway" (armed by the project save that dispatched here) into
   // this request; its terminal outcome still clears it.

@@ -684,10 +684,11 @@ absl::Status EditorManager::SwapProjectRom(
 }
 
 absl::Status EditorManager::ReloadProjectRom() {
-  return ReloadProjectRomImpl(/*discard_unsaved=*/false);
+  return ReloadProjectRomImpl(RomReloadMode::kRefuseUnsaved);
 }
 
-absl::Status EditorManager::ReloadProjectRomImpl(bool discard_unsaved) {
+absl::Status EditorManager::ReloadProjectRomImpl(RomReloadMode mode) {
+  const bool discard_unsaved = mode == RomReloadMode::kDiscardUnsaved;
   if (!session_coordinator_) {
     return absl::FailedPreconditionError("No session coordinator");
   }
@@ -706,9 +707,10 @@ absl::Status EditorManager::ReloadProjectRomImpl(bool discard_unsaved) {
   if (reload_path.empty()) {
     return absl::FailedPreconditionError("No active project ROM to reload");
   }
-  if (!discard_unsaved && (SessionHasPendingRomWork(GetCurrentSessionIndex()) ||
-                           session->editors.HasPendingProjectDraftChanges() ||
-                           session->project_dirty)) {
+  if (mode == RomReloadMode::kRefuseUnsaved &&
+      (SessionHasPendingRomWork(GetCurrentSessionIndex()) ||
+       session->editors.HasPendingProjectDraftChanges() ||
+       session->project_dirty)) {
     return absl::FailedPreconditionError(
         "Save or discard ROM or project edits before reloading from disk");
   }
@@ -878,7 +880,8 @@ absl::Status EditorManager::ReloadProjectRomImpl(bool discard_unsaved) {
   }
 
   ResetExternalRomWatch();
-  toast_manager_.Show("Reloaded project ROM from disk", ToastType::kSuccess);
+  if (mode != RomReloadMode::kUnsavedRoomsHeld)
+    toast_manager_.Show("Reloaded project ROM from disk", ToastType::kSuccess);
   return absl::OkStatus();
 }
 
@@ -989,6 +992,7 @@ bool EditorManager::HasUnsavedWorkForExternalReload() const {
 }
 
 void EditorManager::KeepExternalRomEdits() {
+  CloseSavedFileChanges();
   const bool had_conflict =
       external_rom_dirty_conflict_pending_ || external_rom_change_noticed_;
   if (session_coordinator_) {
@@ -1023,14 +1027,14 @@ void EditorManager::KeepExternalRomEdits() {
 }
 
 absl::Status EditorManager::ReloadExternalRomNow() {
-  return ReloadExternalRomNowImpl(/*discard_unsaved=*/false);
+  return ReloadExternalRomNowImpl(RomReloadMode::kRefuseUnsaved);
 }
 
 absl::Status EditorManager::DiscardAndReloadExternalRomNow() {
-  return ReloadExternalRomNowImpl(/*discard_unsaved=*/true);
+  return ReloadExternalRomNowImpl(RomReloadMode::kDiscardUnsaved);
 }
 
-absl::Status EditorManager::ReloadExternalRomNowImpl(bool discard_unsaved) {
+absl::Status EditorManager::ReloadExternalRomNowImpl(RomReloadMode mode) {
   std::optional<DungeonEditorV2::RoomViewportZoomSnapshot> snapshot;
   std::optional<OverworldEditor::ViewportSnapshot> ow_snapshot;
   if (auto* editors = GetCurrentEditorSet()) {
@@ -1043,7 +1047,7 @@ absl::Status EditorManager::ReloadExternalRomNowImpl(bool discard_unsaved) {
       ow_snapshot = overworld->CaptureViewportSnapshot();
     }
   }
-  const absl::Status status = ReloadProjectRomImpl(discard_unsaved);
+  const absl::Status status = ReloadProjectRomImpl(mode);
   if (!status.ok()) {
     return status;
   }
@@ -1602,6 +1606,20 @@ void EditorManager::DrawExternalRomOverwriteConfirmPopup() {
         toast_manager_.Show(std::string(status.message()), ToastType::kError);
       }
     });
+  }
+  ImGui::SameLine();
+  if (ImGui::Button(tr("Bring in..."))) {
+    CancelOverwriteExternalRomSave();
+    QueueDeferredAction([this]() {
+      const absl::Status status = OpenSavedFileChanges();
+      if (!status.ok()) {
+        toast_manager_.Show(std::string(status.message()), ToastType::kError);
+      }
+    });
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+    ImGui::SetTooltip("%s",
+                      tr("Take the new rooms and keep your unsaved edits."));
   }
   ImGui::SameLine();
   if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {

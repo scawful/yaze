@@ -2290,14 +2290,15 @@ bool DungeonEditorV2::HasUnpublishedMinecartTrackChanges() const {
 }
 
 bool DungeonEditorV2::HasPendingDungeonChanges() const {
+  return HasPendingRoomChanges() || HasPendingChangesOutsideRooms();
+}
+
+bool DungeonEditorV2::HasPendingChangesOutsideRooms() const {
   if (HasUnpublishedMinecartTrackChanges()) {
     return true;
   }
   if (object_tile_editor_panel_ != nullptr &&
       object_tile_editor_panel_->HasUnappliedChanges()) {
-    return true;
-  }
-  if (HasPendingRoomChanges()) {
     return true;
   }
   if (std::any_of(entrances_.begin(), entrances_.end(),

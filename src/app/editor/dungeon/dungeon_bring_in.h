@@ -41,6 +41,17 @@ struct BringInRoom {
   BringInRoomState state() const;
 };
 
+// One room of the open project to put back on top of the other copy.
+struct RoomToKeep {
+  int room_id = -1;
+  DungeonRoomDocument document;
+  uint16_t domains = 0;
+};
+
+// Every room with unsaved changes, whole. Reads only.
+absl::StatusOr<std::vector<RoomToKeep>> CaptureUnsavedRooms(
+    DungeonEditorV2& mine);
+
 struct BringInAllResult {
   int brought_in = 0;
   int conflicts = 0;    // Left alone: they need a choice.
@@ -74,6 +85,13 @@ class DungeonBringIn {
   absl::Status BringIn(DungeonEditorV2& mine, int room_id);
   // Every ready room, one Undo step each. Conflicts are left alone.
   BringInAllResult BringInAll(DungeonEditorV2& mine);
+
+  // The rooms that must be put back once the open project continues from
+  // `theirs`, the bytes this list was loaded from. Rooms nobody turned down
+  // take their version. Refused on an undecided conflict or when the result
+  // would not save; edits nothing.
+  absl::StatusOr<std::vector<RoomToKeep>> PlanMoveOnto(
+      const std::vector<uint8_t>& theirs, DungeonEditorV2& mine);
 
  private:
   void RefreshRoom(DungeonEditorV2& mine, BringInRoom& room);

@@ -242,6 +242,17 @@ class DungeonEditorV2 : public Editor {
   // without adding history.
   absl::Status BringInRoom(int room_id, const DungeonRoomDocument& merged,
                            uint16_t domains);
+  // Puts an unsaved room back after the ROM under it was replaced, as one Undo
+  // step. The caller has already checked that it fits, or is restoring a state
+  // that must not be lost.
+  absl::Status ReapplyRoom(int room_id, const DungeonRoomDocument& document,
+                           uint16_t domains);
+  // Replacing the ROM clears history. A caller that backs the replacement out
+  // carries the steps across it with these two.
+  UndoManager TakeUndoHistory();
+  void RestoreUndoHistory(UndoManager history);
+  // Unsaved dungeon work that no room document holds.
+  bool HasPendingChangesOutsideRooms() const;
   absl::Status EditRoomMetadata(int room_id, const RoomMetadataEdit& edit);
   // Shared roomset assignment (background slots 3-6); zero inherits main.
   absl::Status EditRoomGraphicsSheet(int room_id, int slot, int sheet_id);
@@ -1046,6 +1057,7 @@ class DungeonEditorV2 : public Editor {
       const DungeonRoomTransferPlan& plan,
       const DungeonRoomTransferPlan* other = nullptr);
   void CaptureTransferSelection(DungeonRoomTransferPlan& plan);
+  absl::Status PublishRoomTransfer(const DungeonRoomTransferPlan& plan);
   absl::Status RestoreRoomTransfer(int room_id,
                                    const DungeonRoomDocument& document);
   void RefreshSelectionEditViews(int room_id,

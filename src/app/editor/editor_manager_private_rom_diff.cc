@@ -55,6 +55,7 @@ struct PrivateRomDiffView {
   // False for the project's own changed file: its byte list is "Show diff".
   bool has_bytes = true;
   rom::PrivateRomDiff diff;
+  bool shown = true;
   size_t session_id = 0;
   std::string project_file, rom_file, title, status, exported;
   std::string exported_sha256;
@@ -210,6 +211,17 @@ absl::Status EditorManager::OpenSavedFileChanges() {
                       : nullptr;
   if (!session || !session->rom.is_loaded() || session->rom.filename().empty())
     return absl::FailedPreconditionError("Open the project ROM first.");
+  Rom disk;
+  RETURN_IF_ERROR(rom_file_manager_.LoadRom(&disk, session->rom.filename()));
+  const std::string disk_sha256 = ComputeRomFileBytesSha256(disk);
+  if (const auto page = SavedFileChangesPage();
+      page && page->rooms && page->disk_sha256 == disk_sha256) {
+    // The same file again: the choices made so far still stand.
+    private_rom_diff_view_->shown = true;
+    private_rom_diff_view_->focus = true;
+    ShowTheirRooms(tr("Saved file"), *page);
+    return absl::OkStatus();
+  }
   auto view = std::make_shared<PrivateRomDiffView>();
   view->has_bytes = false;
   view->rooms_page = true;
@@ -217,10 +229,8 @@ absl::Status EditorManager::OpenSavedFileChanges() {
   view->session_id = session->session_id();
   view->rom_file = session->rom.filename();
   view->project_file = current_project_.filepath;
-  Rom disk;
-  RETURN_IF_ERROR(rom_file_manager_.LoadRom(&disk, view->rom_file));
   view->bring_in.disk_path = view->rom_file;
-  view->bring_in.disk_sha256 = ComputeRomFileBytesSha256(disk);
+  view->bring_in.disk_sha256 = disk_sha256;
   // The open image is the common start only while it still is what was read
   // from or last written to the file.
   const bool common =
@@ -231,6 +241,18 @@ absl::Status EditorManager::OpenSavedFileChanges() {
                    tr("Saved file"), view->bring_in);
   private_rom_diff_view_ = std::move(view);
   return absl::OkStatus();
+}
+
+std::shared_ptr<BringInPage> EditorManager::SavedFileChangesPage() const {
+  const auto& view = private_rom_diff_view_;
+  const auto* current = GetCurrentRom();
+  if (!view || view->bring_in.disk_sha256.empty() || !current ||
+      GetCurrentSessionId() != view->session_id ||
+      current_project_.filepath != view->project_file ||
+      current->filename() != view->rom_file) {
+    return nullptr;
+  }
+  return {view, &view->bring_in};
 }
 
 void EditorManager::ClosePrivateRomDiff() {
@@ -249,7 +271,7 @@ void EditorManager::CloseSavedFileChanges() {
 
 void EditorManager::DrawPrivateRomDiffForReview() {
   auto view = private_rom_diff_view_;
-  if (!view)
+  if (!view || !view->shown)
     return;
   if (view->focus) {
     ImGui::SetNextWindowSize(ImVec2(660, 520), ImGuiCond_FirstUseEver);
@@ -286,8 +308,14 @@ void EditorManager::DrawPrivateRomDiffForReview() {
     if (view->rooms_page) {
       DrawBringInRooms(view->bring_in, same_session);
       ImGui::End();
-      if (!open)
-        ClosePrivateRomDiff();
+      if (!open) {
+        if (view->bring_in.rooms && !view->bring_in.disk_sha256.empty()) {
+          view->shown = false;
+          EndBringIn(view->session_id);
+        } else {
+          ClosePrivateRomDiff();
+        }
+      }
       return;
     }
     if (ImGui::CollapsingHeader("ROM files")) {

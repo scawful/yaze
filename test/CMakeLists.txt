@@ -921,6 +921,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/authoring_save_workflow_part2_test.cc
     unit/editor/authoring_save_workflow_part3_test.cc
     unit/editor/authoring_save_workflow_part4_test.cc
+    unit/editor/authoring_save_workflow_bring_in_test.cc
     unit/editor/oracle_chest_recovery_save_test.cc
     unit/editor/oracle_hack_workflow_backend_test.cc
     unit/editor/dungeon_canvas_transform_test.cc
