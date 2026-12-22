@@ -78,6 +78,7 @@
 #include "cli/handlers/rom/project_bundle_verify_commands.h"
 #include "cli/handlers/rom/project_commands.h"
 #include "cli/handlers/rom/project_plan_commands.h"
+#include "cli/handlers/rom/proposal_preview_commands.h"
 #include "cli/handlers/rom/review_proposal_commands.h"
 #include "cli/handlers/rom/rom_commands.h"
 #include "cli/handlers/tools/dungeon_doctor_commands.h"
@@ -181,6 +182,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<ProposalListCommandHandler>());
   handlers.push_back(std::make_unique<ProposalOfferCommandHandler>());
   handlers.push_back(std::make_unique<ProposalStateCommandHandler>());
+  handlers.push_back(std::make_unique<ProposalPreviewCommandHandler>());
 
   // ROM commands
   handlers.push_back(std::make_unique<RomReadCommandHandler>());

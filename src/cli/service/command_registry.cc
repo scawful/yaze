@@ -543,11 +543,18 @@ void CommandRegistry::RegisterHandlers(
         metadata.examples = {
             "z3ed proposal-state --project MyProject.yaze --kind workbench "
             "--id room-36 --state landed --commit abc1234 --format=json"};
+      } else if (name == "proposal-preview") {
+        metadata.description =
+            "Write before/after map pictures of a queued private ROM";
+        metadata.examples = {
+            "z3ed proposal-preview --project MyProject.yaze --id rom-1234 "
+            "--out /tmp/rom-1234"};
       } else if (name == "proposal-open") {
         metadata.description =
-            "Open a proposal packet in running editor control or background "
-            "yaze";
+            "Open a queued proposal or packet in running editor control or "
+            "background yaze";
         metadata.examples = {
+            "z3ed proposal-open --project MyProject.yaze --id rom-1234",
             "z3ed proposal-open --packet proposal.json --port 8080",
             "z3ed proposal-open path/to/proposal-dir --no-launch --format "
             "json"};

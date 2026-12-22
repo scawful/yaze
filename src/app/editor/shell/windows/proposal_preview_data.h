@@ -16,6 +16,8 @@ struct ProposalPreviewPage {
   std::string label;
   std::filesystem::path image;
   std::string sha256;
+  // A PNG made in memory. Used instead of the file when not empty.
+  std::vector<uint8_t> image_png;
   // An offer without artwork can still expose the authored tile positions.
   struct Mark {
     enum Kind { kPoint, kPath, kRect } kind;

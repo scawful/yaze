@@ -838,6 +838,29 @@ absl::StatusOr<ProposalQueueEntry> StoreOffer(
 }
 }  // namespace
 
+absl::StatusOr<ProposalQueueEntry> FindQueuedProposal(
+    const std::vector<ProposalQueueEntry>& entries, const std::string& id,
+    const std::string& kind) {
+  const ProposalQueueEntry* found = nullptr;
+  for (const auto& entry : entries) {
+    if (entry.id != id || (!kind.empty() && entry.kind != kind))
+      continue;
+    if (found) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Several queued proposals use the id %s. Choose a kind: %s or %s", id,
+          found->kind, entry.kind));
+    }
+    found = &entry;
+  }
+  if (!found) {
+    return absl::NotFoundError(
+        kind.empty()
+            ? absl::StrFormat("No queued proposal has the id %s", id)
+            : absl::StrFormat("No queued %s proposal has the id %s", kind, id));
+  }
+  return *found;
+}
+
 absl::StatusOr<std::vector<ProposalQueueEntry>> LoadProposalQueue(
     const fs::path& dir) {
   const auto file = ProposalQueueFile(dir);

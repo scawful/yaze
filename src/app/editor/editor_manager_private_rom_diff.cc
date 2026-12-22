@@ -8,6 +8,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/shell/coordinator/ui_coordinator.h"
+#include "app/editor/shell/windows/private_rom_pictures.h"
 #include "app/editor/system/session/pending_rom_model_changes.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_config.h"
@@ -48,6 +49,7 @@ std::string HexRow(const std::vector<uint8_t>& bytes, size_t start,
 
 struct PrivateRomDiffView {
   rom::PrivateRomDiff diff;
+  PrivateRomPictures pictures;
   size_t session_id = 0;
   std::string project_file, rom_file, title, status, exported;
   std::string exported_sha256;
@@ -225,6 +227,8 @@ void EditorManager::DrawPrivateRomDiffForReview() {
     if (!same_session)
       ImGui::TextWrapped(
           "Return to the original session to export this comparison.");
+    view->pictures.Draw(view->diff.baseline, view->diff.candidate,
+                        same_session ? &current_project_ : nullptr);
     if (view->diff.ranges.empty()) {
       ImGui::TextUnformatted("The private ROM matches the baseline.");
     } else {

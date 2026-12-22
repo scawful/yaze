@@ -604,6 +604,36 @@ std::vector<std::string> MapDiffNotes(const MapDiffResult& diff) {
   return notes;
 }
 
+absl::StatusOr<OverworldComparison> CompareOverworlds(Rom* before, Rom* after) {
+  LoadedOverworld before_world;
+  RETURN_IF_ERROR(LoadOverworldForDiff(before, &before_world));
+  LoadedOverworld after_world;
+  RETURN_IF_ERROR(LoadOverworldForDiff(after, &after_world));
+
+  OverworldComparison result;
+  const int map_count = std::max(before_world.map_count, after_world.map_count);
+  result.maps.reserve(map_count);
+  for (int map_id = 0; map_id < map_count; ++map_id) {
+    const auto old_map = MakeMapDiffSnapshot(before, before_world, map_id);
+    const auto new_map = MakeMapDiffSnapshot(after, after_world, map_id);
+    result.maps.push_back(DiffMapSnapshots(old_map, new_map));
+    if (old_map.tiles.empty() || old_map.tiles.size() != new_map.tiles.size())
+      continue;
+    const auto old_tiles = before_world.overworld->Tiles16ForMap(map_id);
+    const auto new_tiles = after_world.overworld->Tiles16ForMap(map_id);
+    int redrawn = 0;
+    for (size_t i = 0; i < old_map.tiles.size(); ++i) {
+      const uint16_t id = old_map.tiles[i];
+      if (id == new_map.tiles[i] && id < old_tiles.size() &&
+          id < new_tiles.size() && old_tiles[id] != new_tiles[id])
+        ++redrawn;
+    }
+    if (redrawn)
+      result.redrawn_cells[map_id] = redrawn;
+  }
+  return result;
+}
+
 std::string MapDiffJson(const MapDiffResult& diff) {
   return BuildMapDiffJson(diff).dump();
 }

@@ -3,10 +3,12 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "cli/service/resources/command_handler.h"
 
 namespace yaze::cli::handlers {
@@ -117,6 +119,17 @@ struct MapDiffResult {
 
 MapDiffResult DiffMapSnapshots(const MapDiffSnapshot& before,
                                const MapDiffSnapshot& after);
+
+// Every map of two loaded ROMs, compared the way overworld-map-diff --all
+// compares them. Both ROMs must already share one page Tile16 setting.
+struct OverworldComparison {
+  std::vector<MapDiffResult> maps;  // index == map id
+  // Cells per map whose Tile16 ID is the same in both ROMs while the Tile16
+  // it names is built from different 8x8 tiles, palettes or flips. The map
+  // comparison itself only reads IDs, so it calls such a map unchanged.
+  std::map<int, int> redrawn_cells;
+};
+absl::StatusOr<OverworldComparison> CompareOverworlds(Rom* before, Rom* after);
 
 // One plain sentence per change, in a fixed order.
 std::vector<std::string> MapDiffSentences(const MapDiffResult& diff);
