@@ -1982,11 +1982,12 @@ void UsagePreviewView::DrawMetatileAssembler() {
   HOVER_HINT("Automatically update grid when selecting tiles on the canvas");
   SameLineIfFits(ButtonWidth("Mirror X"));
   const bool has_pieces = ShownPieceFrame(custom_asset) != nullptr;
-  ImGui::BeginDisabled(has_pieces);
-  if (ImGui::SmallButton("Mirror X")) {
-    MirrorAssembledX();
+  {
+    gui::DisabledScope disabled_mirror(has_pieces);
+    if (ImGui::SmallButton("Mirror X")) {
+      MirrorAssembledX();
+    }
   }
-  ImGui::EndDisabled();
   gui::AutoRegisterLastItem("button", "Mirror assembled X");
   if (!has_pieces) {
     HOVER_HINT("Mirror left columns horizontally onto right columns");
@@ -2374,16 +2375,17 @@ void UsagePreviewView::DrawPieceColors(
     }
     gui::IdScope id(i);
     const bool allowed = scratch_view_->IsColorAllowedForAsset(active_id, i);
-    ImGui::BeginDisabled(!allowed);
-    if (ImGui::ColorButton(
-            "##PieceColor",
-            gui::ConvertSnesColorToImVec4(
-                gfx::SnesColor((*colors)[static_cast<size_t>(i)])),
-            ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop,
-            ImVec2(side, side))) {
-      state_->current_color_index = static_cast<uint8_t>(i);
+    {
+      gui::DisabledScope disabled_color(!allowed);
+      if (ImGui::ColorButton(
+              "##PieceColor",
+              gui::ConvertSnesColorToImVec4(
+                  gfx::SnesColor((*colors)[static_cast<size_t>(i)])),
+              ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop,
+              ImVec2(side, side))) {
+        state_->current_color_index = static_cast<uint8_t>(i);
+      }
     }
-    ImGui::EndDisabled();
     gui::AutoRegisterLastItem("color", absl::StrFormat("Piece color %d", i));
     if (state_->current_color_index == i) {
       ImGui::GetWindowDrawList()->AddRect(

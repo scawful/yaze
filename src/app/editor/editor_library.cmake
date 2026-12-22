@@ -120,6 +120,7 @@ set(
   app/editor/graphics/gfx_group_editor_main.cc
   app/editor/graphics/graphics_editor.cc
   app/editor/graphics/graphics_slot_palette_selection.cc
+  app/editor/graphics/ui/scratch/graphics_scratch_stroke.cc
   app/editor/graphics/ui/scratch/graphics_scratch_view.cc
   app/editor/graphics/graphics_scratch_storage.cc
   app/editor/overworld/shape_presets.cc
