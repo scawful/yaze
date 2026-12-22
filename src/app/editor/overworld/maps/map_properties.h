@@ -158,6 +158,15 @@ class MapPropertiesSystem {
     bg_subscreen_toggle_ = std::move(bg_subscreen);
     fg_subscreen_toggle_ = std::move(fg_subscreen);
   }
+  struct PerScreenSubscreenControls {
+    std::function<bool(int)> bg_is_on;
+    std::function<void(int, bool)> set_bg;
+    std::function<bool(int)> fg_is_on;
+    std::function<void(int, bool)> set_fg;
+  };
+  void SetPerScreenSubscreenControls(PerScreenSubscreenControls controls) {
+    per_screen_subscreen_ = std::move(controls);
+  }
   void SetEventOverlayControls(
       ContextViewToggle preview_toggle, ContextViewToggle edit_toggle,
       std::function<bool(const OverworldContextTarget&)> has_tile_at,
@@ -309,6 +318,7 @@ class MapPropertiesSystem {
   ContextViewToggle overlay_toggle_;
   ContextViewToggle bg_subscreen_toggle_;
   ContextViewToggle fg_subscreen_toggle_;
+  PerScreenSubscreenControls per_screen_subscreen_;
   ContextViewToggle event_overlay_preview_toggle_;
   ContextViewToggle event_overlay_edit_toggle_;
   std::function<bool(const OverworldContextTarget&)>

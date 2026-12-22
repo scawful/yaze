@@ -255,6 +255,8 @@ set(
   app/editor/overworld/overworld_editor_context.cc
   app/editor/overworld/overworld_map_merge.cc
   app/editor/overworld/overworld_map_review.cc
+  app/editor/overworld/overworld_png_export.cc
+  app/editor/overworld/overworld_png_export_ui.cc
   app/editor/overworld/live_proposal_editor.cc
   app/editor/overworld/project_graphics_source.cc
   app/editor/overworld/project_graphics_source_ui.cc

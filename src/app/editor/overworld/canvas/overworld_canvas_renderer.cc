@@ -1853,11 +1853,13 @@ void OverworldCanvasRenderer::DrawMapWithAreaLayersOnCanvas(
     return;
 
   OverlayLayer* layer = nullptr;
-  if (editor_->show_bg_subscreen_layer_ || editor_->show_fg_subscreen_layer_) {
+  const bool show_bg = editor_->bg_subscreen_layer_enabled_for(map_index);
+  const bool show_fg = editor_->fg_subscreen_layer_enabled_for(map_index);
+  if (show_bg || show_fg) {
     layer = EnsureOverlayLayer(map_index);
   }
-  if (editor_->show_bg_subscreen_layer_ && layer && layer->background &&
-      layer->bitmap.is_active() && layer->bitmap.texture()) {
+  if (show_bg && layer && layer->background && layer->bitmap.is_active() &&
+      layer->bitmap.texture()) {
     canvas.DrawBitmap(layer->bitmap, offset, scale, 255);
   }
 
@@ -1868,8 +1870,8 @@ void OverworldCanvasRenderer::DrawMapWithAreaLayersOnCanvas(
   }
 
   // 4. Foreground Subscreen Layer (semi-transparent over terrain and events).
-  if (editor_->show_fg_subscreen_layer_ && layer && !layer->background &&
-      layer->bitmap.is_active() && layer->bitmap.texture()) {
+  if (show_fg && layer && !layer->background && layer->bitmap.is_active() &&
+      layer->bitmap.texture()) {
     canvas.DrawBitmap(layer->bitmap, offset, scale,
                       layer->bitmap.depth() == 32 ? 255 : 128);
   }

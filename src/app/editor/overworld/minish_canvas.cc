@@ -553,6 +553,8 @@ void OverworldEditor::DrawMinishCanvas() {
     minish_canvas_.ZoomIn();
   if (button("Fit"))
     minish_fit_ = true;
+  if (button("Export PNG"))
+    OpenPngExportDialog(OverworldPngExportTarget::kMinishWorld);
   plan_art::SurfacePlane plane{};
   const bool bound = ResolveMinishPlan(plane).ok();
   if (bound) {

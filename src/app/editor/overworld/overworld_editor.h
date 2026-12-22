@@ -40,6 +40,7 @@
 #include "app/editor/overworld/maps/map_refresh_coordinator.h"
 #include "app/editor/overworld/maps/map_texture_coordinator.h"
 #include "app/editor/overworld/minish_terrain.h"
+#include "app/editor/overworld/overworld_png_export.h"
 #include "app/editor/overworld/overworld_undo_actions.h"
 #include "app/editor/overworld/painting/tile_painting_manager.h"
 #include "app/editor/overworld/project_graphics_import.h"
@@ -451,12 +452,35 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   absl::Status CheckRomReplacement(const Rom& replacement) const;
   bool bg_subscreen_layer_enabled() const { return show_bg_subscreen_layer_; }
   bool fg_subscreen_layer_enabled() const { return show_fg_subscreen_layer_; }
+  bool bg_subscreen_layer_enabled_for(int map_id) const;
+  bool fg_subscreen_layer_enabled_for(int map_id) const;
+  bool has_screen_subscreen_override(int map_id) const;
+  void SetBgSubscreenLayerFor(int map_id, bool enabled);
+  void SetFgSubscreenLayerFor(int map_id, bool enabled);
+  void ClearScreenSubscreenOverrides();
+  OverworldSubscreenVisibility CaptureSubscreenVisibility() const;
+  void ApplySubscreenVisibility(const OverworldSubscreenVisibility& visibility);
   void ToggleBgSubscreenLayer() {
     show_bg_subscreen_layer_ = !show_bg_subscreen_layer_;
+    auto vis = CaptureSubscreenVisibility();
+    vis.ClearBackgroundOverrides();
+    screen_subscreen_overrides_ = std::move(vis.per_screen);
   }
   void ToggleFgSubscreenLayer() {
     show_fg_subscreen_layer_ = !show_fg_subscreen_layer_;
+    auto vis = CaptureSubscreenVisibility();
+    vis.ClearForegroundOverrides();
+    screen_subscreen_overrides_ = std::move(vis.per_screen);
   }
+  void OpenPngExportDialog(OverworldPngExportTarget target);
+  absl::StatusOr<OverworldPngImage> RenderPngExport(
+      const OverworldPngExportOptions& options);
+  absl::Status ExportPngToFileWithDialog(
+      const OverworldPngExportOptions& options);
+  absl::Status CopyPngExportToClipboard(
+      const OverworldPngExportOptions& options,
+      const std::string& pasteboard = "");
+  void DrawPngExportModal();
   bool event_overlay_preview_enabled() const {
     return show_event_overlay_preview_;
   }
@@ -1595,6 +1619,18 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   // shown by default, like the game; toolbar/view toggles hide them.
   bool show_bg_subscreen_layer_ = true;
   bool show_fg_subscreen_layer_ = true;
+  std::map<int, ScreenSubscreenOverride> screen_subscreen_overrides_;
+  struct PngExportDialogState {
+    bool pending_open = false;
+    OverworldPngExportOptions options;
+    std::string status_message;
+    bool status_is_error = false;
+    std::vector<OverworldScreenOverlayInfo> overlay_cache;
+    OverworldPngExportTarget cached_target = OverworldPngExportTarget::kKalyxo;
+    size_t cached_map_count = 0;
+    bool overlay_cache_valid = false;
+  };
+  PngExportDialogState png_export_dialog_;
   bool show_event_overlay_preview_ = false;
   bool event_overlay_edit_mode_ = false;
   bool event_overlay_erase_tool_ = false;
