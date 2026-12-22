@@ -464,9 +464,15 @@ SpriteRuntimeContracts ParseRuntimeContracts(
   contracts.assignments = ReadSpriteBuildAssignments(code_root);
   const auto resolver =
       ReadTextFileIfExists(sprites / "sprite_sheet_b0_slot.asm");
-  if (resolver.find("Sprite_SheetB0_GetChrSlotOffset:") != std::string::npos &&
-      resolver.find("$00DB58, X : CMP.b #$3D : BEQ .slot1") !=
-          std::string::npos) {
+  const auto b0 = resolver.find("Sprite_SheetB0_GetChrSlotOffset:");
+  const auto shared_lookup = resolver.find("Sprite_FindSheetChrBase:", b0);
+  const bool generic = shared_lookup != std::string::npos &&
+                       resolver.find("LDA.b #$3D", b0) < shared_lookup &&
+                       resolver.find("CMP.l $00DB58, X : BEQ .slot1",
+                                     shared_lookup) != std::string::npos;
+  if (b0 != std::string::npos &&
+      (generic || resolver.find("$00DB58, X : CMP.b #$3D : BEQ .slot1", b0) !=
+                      std::string::npos)) {
     const auto calls_resolver = [&](const char* file) {
       const auto source = ReadTextFileIfExists(sprites / "Enemies" / file);
       return source.find("JSL Sprite_SheetB0_GetChrSlotOffset|$800000") !=

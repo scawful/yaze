@@ -6,6 +6,8 @@ The `z3ed` command-line tool provides ROM inspection, validation, AI-assisted ed
 
 ## Command Categories
 
+[Check sprite graphics rows and stage a private copy](spriteset-slots.md)
+
 ### Doctor Suite (Diagnostics)
 
 Validate and repair ROM data integrity.

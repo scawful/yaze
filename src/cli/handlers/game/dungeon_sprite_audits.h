@@ -305,12 +305,16 @@ class SpritesetSlotCommandHandler : public resources::CommandHandler {
     return "Shared spriteset slot";
   }
   std::string GetUsage() const override {
-    return "gfx-spriteset-slot --row <hex> --slot <0..3> --expect-raw <hex> "
-           "--sheet <global hex> --project-context <project.yaze> "
-           "[--world <0..4>] [--write --out <new temporary .sfc>]";
+    return "gfx-spriteset-slot --project-context <project.yaze> "
+           "(--plan <edits.json> | --row <hex> --slot <0..3> --expect-raw "
+           "<hex> "
+           "--sheet <global hex> [--world <0..4>]) [--write --out <new "
+           "temporary .sfc>]";
   }
   Descriptor Describe() const override;
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    if (parser.HasFlag("plan") || parser.GetString("plan"))
+      return parser.RequireArgs({"plan", "project-context"});
     return parser.RequireArgs(
         {"row", "slot", "expect-raw", "sheet", "project-context"});
   }

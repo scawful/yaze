@@ -1123,6 +1123,65 @@ TEST(DungeonSpriteAuditsTest, SpriteSlotRequiresAnUnusedRowForExplicitWorld) {
   EXPECT_EQ(parsed.at("changed_bytes"), 1);
   EXPECT_EQ(parsed.at("dry_run"), true);
   EXPECT_TRUE(before == rom.vector());
+
+  namespace fs = std::filesystem;
+  const auto root = fs::temp_directory_path() / "yaze-sprite-plan-verify";
+  ASSERT_TRUE(fs::create_directory(root));
+  const auto plan = root / "plan.json", output = root / "private.sfc";
+  auto edits = nlohmann::json::parse(R"json([
+    {"row":"37","before":"00000000","slot":0,"sheet":"B0","world":0,
+     "clone_from":"0F","source_before":"33494E3B"},
+    {"row":"78","before":"0E0F1850","slot":0,"sheet":"B0","users":["room:123"]}
+  ])json");
+  auto check_plan = [&](const nlohmann::json& changes) {
+    std::ofstream(plan) << changes.dump();
+    SpritesetSlotCommandHandler handler;
+    report.clear();
+    return handler.Run({"--format=json", "--project-context", file, "--plan",
+                        plan.string(), "--write", "--out", output.string()},
+                       &rom, &report);
+  };
+  auto reject = [&](const nlohmann::json& changes) {
+    EXPECT_FALSE(check_plan(changes).ok());
+    EXPECT_FALSE(fs::exists(output));
+    EXPECT_TRUE(rom.vector() == before);
+  };
+  auto invalid = edits;
+  invalid[1]["users"] = {"room:124"};
+  reject(invalid);
+  invalid = edits;
+  invalid[1]["before"] = "0E0F1851";
+  reject(invalid);
+  invalid = edits;
+  invalid[0]["source_before"] = "33494E3C";
+  reject(invalid);
+  invalid = edits;
+  invalid[0]["row"] = "40";
+  invalid[0]["before"] = "47492B2D";
+  reject(invalid);
+  invalid = edits;
+  invalid[0]["world"] = 3;
+  reject(invalid);
+  invalid = edits;
+  invalid.push_back(edits[0]);
+  reject(invalid);
+  const auto wrote = check_plan(edits);
+  ASSERT_TRUE(wrote.ok()) << wrote;
+  EXPECT_TRUE(before == rom.vector());
+  const auto result = nlohmann::json::parse(report);
+  EXPECT_EQ(result.at("changed_bytes"), 5);
+  EXPECT_EQ(result.at("edits")[0].at("after"), "3D494E3B");
+  auto expected = before;
+  const std::array<uint8_t, 4> cloned = {0x3D, 0x49, 0x4E, 0x3B};
+  std::copy(cloned.begin(), cloned.end(),
+            expected.begin() + zelda3::kSpriteBlocksetTablePc + 0x37 * 4);
+  expected[zelda3::kSpriteBlocksetTablePc + 0x78 * 4] = 0x3D;
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(output.string()).ok());
+  EXPECT_TRUE(reopened.vector() == expected);
+  EXPECT_FALSE(check_plan(edits).ok());
+  EXPECT_TRUE(rom.vector() == before);
+  fs::remove_all(root);
 }
 
 }  // namespace
