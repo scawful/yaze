@@ -316,6 +316,35 @@ void CheckSlotOverwrites(const zelda3::SpriteRequirementsCatalog& catalog,
   }
 }
 
+void EmitVramConflicts(
+    resources::OutputFormatter& formatter,
+    const std::vector<zelda3::DynamicVramSlotConflict>& rows) {
+  formatter.BeginArray("dynamic_vram_conflicts");
+  for (const auto& vc : rows) {
+    formatter.BeginObject();
+    formatter.AddField("slot", static_cast<int>(vc.slot));
+    formatter.AddField("dynamic_sprite_id", Hex2(vc.dynamic_sprite_id));
+    formatter.AddField("dynamic_sprite_name", vc.dynamic_sprite_name);
+    formatter.AddField("static_sprite_id", Hex2(vc.static_sprite_id));
+    formatter.AddField("static_sprite_name", vc.static_sprite_name);
+    formatter.BeginArray("static_allowed_sheets");
+    for (uint8_t s : vc.static_allowed_sheets) {
+      formatter.AddArrayItem(Hex2(s));
+    }
+    formatter.EndArray();
+    formatter.AddField("basis", std::string(vc.full_slot ? "full_slot"
+                                            : vc.overlapping_tiles.empty()
+                                                ? "unknown_tiles"
+                                                : "tile_intersection"));
+    formatter.BeginArray("overlapping_tiles");
+    for (uint8_t tile : vc.overlapping_tiles)
+      formatter.AddArrayItem(Hex2(tile));
+    formatter.EndArray();
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+}
+
 void EmitOverwrites(resources::OutputFormatter& formatter,
                     const std::vector<SpriteSlotOverwrite>& rows) {
   formatter.BeginArray("slot_overwrites");
@@ -1002,7 +1031,15 @@ absl::StatusOr<OverworldSpriteLoadAuditResult> AuditOverworldSpriteLoads(
           audit.sprite_count >= options.slow_sprite_threshold ||
           audit.estimated_oam_tiles >= options.slow_tile_threshold;
 
-      const bool has_issue = !audit.slot_overwrites.empty() ||
+      if (use_project_catalog && audit.spriteset_ok) {
+        audit.dynamic_vram_conflicts = zelda3::FindDynamicVramSlotConflicts(
+            present_ids, loc, requirements);
+        // Full-slot overwrites already have precise actor coordinates.
+        std::erase_if(audit.dynamic_vram_conflicts,
+                      [](const auto& hit) { return hit.full_slot; });
+      }
+      const bool has_issue = !audit.dynamic_vram_conflicts.empty() ||
+                             !audit.slot_overwrites.empty() ||
                              !audit.missing_gfx.empty() ||
                              !audit.stream_error.empty() || !audit.spriteset_ok;
       if (!options.only_issues || has_issue) {
@@ -1555,22 +1592,7 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
       formatter.EndObject();
     }
     formatter.EndArray();
-    formatter.BeginArray("dynamic_vram_conflicts");
-    for (const auto& vc : report.dynamic_vram_conflicts) {
-      formatter.BeginObject();
-      formatter.AddField("slot", static_cast<int>(vc.slot));
-      formatter.AddField("dynamic_sprite_id", Hex2(vc.dynamic_sprite_id));
-      formatter.AddField("dynamic_sprite_name", vc.dynamic_sprite_name);
-      formatter.AddField("static_sprite_id", Hex2(vc.static_sprite_id));
-      formatter.AddField("static_sprite_name", vc.static_sprite_name);
-      formatter.BeginArray("static_allowed_sheets");
-      for (uint8_t s : vc.static_allowed_sheets) {
-        formatter.AddArrayItem(Hex2(s));
-      }
-      formatter.EndArray();
-      formatter.EndObject();
-    }
-    formatter.EndArray();
+    EmitVramConflicts(formatter, report.dynamic_vram_conflicts);
     formatter.BeginArray("sprites");
     for (const SpriteTypeLoad& type : report.types) {
       formatter.BeginObject();
@@ -1672,6 +1694,7 @@ absl::Status OverworldSpriteLoadAuditCommandHandler::Execute(
                    AuditOverworldSpriteLoads(*rom, options, req_ptr));
 
   int missing_area_phases = 0;
+  int partial_conflicts = 0;
   int overwrites = 0;
   int missing_placements = 0;
   int unmapped_placements = 0;
@@ -1683,6 +1706,29 @@ absl::Status OverworldSpriteLoadAuditCommandHandler::Execute(
     for (const auto& row : area.slot_overwrites) {
       ++overwrites;
       findings.push_back(OverwriteFinding(row, area.map_id, area.game_state));
+    }
+    for (const auto& vc : area.dynamic_vram_conflicts) {
+      ++partial_conflicts;
+      DiagnosticFinding f;
+      f.id = "overworld_sprite_dynamic_vram_overlap";
+      f.severity = DiagnosticSeverity::kWarning;
+      f.location = absl::StrFormat("map %s phase %d slot %d", Hex2(area.map_id),
+                                   area.game_state, vc.slot);
+      f.finding_key = absl::StrFormat(
+          "overworld_sprite_load_audit.dynamic_vram.m%02X.p%d.slot%d.d%02X.s%"
+          "02X",
+          area.map_id, area.game_state, vc.slot, vc.dynamic_sprite_id,
+          vc.static_sprite_id);
+      f.message =
+          vc.overlapping_tiles.empty()
+              ? absl::StrFormat(
+                    "%s and %s share slot %d. Check the draw tiles.",
+                    vc.dynamic_sprite_name, vc.static_sprite_name, vc.slot)
+              : absl::StrFormat("%s writes %s tiles %s", vc.dynamic_sprite_name,
+                                vc.static_sprite_name,
+                                FormatHexList(vc.overlapping_tiles));
+      f.jump_target = JumpTarget{"overworld", area.map_id};
+      findings.push_back(std::move(f));
     }
     if (!area.missing_gfx.empty())
       ++missing_area_phases;
@@ -1753,6 +1799,7 @@ absl::Status OverworldSpriteLoadAuditCommandHandler::Execute(
   formatter.AddField("area_phase_count",
                      static_cast<int>(audit_result.areas.size()));
   formatter.AddField("missing_gfx_area_phases", missing_area_phases);
+  formatter.AddField("dynamic_vram_conflicts", partial_conflicts);
   formatter.AddField("slot_overwrite_count", overwrites);
   formatter.AddField("missing_gfx_placements", missing_placements);
   formatter.AddField("unmapped_placements", unmapped_placements);
@@ -1780,6 +1827,7 @@ absl::Status OverworldSpriteLoadAuditCommandHandler::Execute(
       formatter.AddField("stream_error", area.stream_error);
     }
     EmitOverwrites(formatter, area.slot_overwrites);
+    EmitVramConflicts(formatter, area.dynamic_vram_conflicts);
     formatter.BeginArray("missing_gfx");
     for (const auto& issue : area.missing_gfx) {
       EmitPlacementIssue(formatter, issue);

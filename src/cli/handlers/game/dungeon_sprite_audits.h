@@ -244,6 +244,7 @@ struct OverworldAreaPhaseSpriteAudit {
   bool likely_lag = false;
   std::string stream_error;
   std::vector<SpriteAuditPlacementIssue> missing_gfx;
+  std::vector<zelda3::DynamicVramSlotConflict> dynamic_vram_conflicts;
   std::vector<SpriteSlotOverwrite> slot_overwrites;
 };
 

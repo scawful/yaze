@@ -1430,20 +1430,24 @@ std::vector<DynamicVramSlotConflict> FindDynamicVramPlacementConflicts(
         }
         // A sparse upload and a fully described reader can share the same
         // slot. Retain the warning whenever either footprint is unknown.
-        if (!dyn_info->boss_dma && !ContainsByte(dyn_info->full_slots, slot) &&
-            evals[j].matched_slot == slot) {
+        std::vector<uint8_t> overlap;
+        const bool full = ContainsByte(dyn_info->full_slots, slot);
+        if (!dyn_info->boss_dma && !full && evals[j].matched_slot == slot) {
           const auto footprint = DescribeSpriteSheetFootprint(
               unique_ids[j].id, placements[j], *catalog);
-          bool has_tiles = false, touches = false;
-          for (const auto tile : dyn_info->tiles) {
-            if (tile / 64 != slot)
+          if (footprint.limitation.empty() && footprint.reads.any() &&
+              footprint.load.ok()) {
+            bool known = false;
+            for (const auto tile : dyn_info->tiles) {
+              if (tile / 64 != slot)
+                continue;
+              known = true;
+              if (footprint.reads.test(tile))
+                overlap.push_back(tile);
+            }
+            if (known && overlap.empty())
               continue;
-            has_tiles = true;
-            touches |= footprint.reads.test(tile);
           }
-          if (has_tiles && !touches && footprint.limitation.empty() &&
-              footprint.reads.any() && footprint.load.ok())
-            continue;
         }
         std::vector<uint8_t> allowed;
         if (evals[j].expected_primary &&
@@ -1464,6 +1468,8 @@ std::vector<DynamicVramSlotConflict> FindDynamicVramPlacementConflicts(
             .static_sprite_name = evals[j].resolved_name,
             .slot = static_cast<uint8_t>(slot),
             .static_allowed_sheets = std::move(allowed),
+            .overlapping_tiles = std::move(overlap),
+            .full_slot = full,
         });
       }
     }

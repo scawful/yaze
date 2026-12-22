@@ -3,7 +3,6 @@
 
 #include <array>
 #include <bitset>
-#include <compare>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -288,12 +287,17 @@ struct DynamicVramSlotConflict {
   std::string static_sprite_name;
   uint8_t slot = 0;
   std::vector<uint8_t> static_allowed_sheets;
+  // Empty on conservative reports. These are absolute Page 1 tile numbers.
+  std::vector<uint8_t> overlapping_tiles;
+  bool full_slot = false;
 };
 
 struct SpriteActorRef {
   uint8_t id;
   std::optional<uint8_t> subtype;
-  auto operator<= > (const SpriteActorRef&) const = default;
+  bool operator<(const SpriteActorRef& other) const {
+    return id != other.id ? id < other.id : subtype < other.subtype;
+  }
 };
 
 std::vector<DynamicVramSlotConflict> FindDynamicVramPlacementConflicts(

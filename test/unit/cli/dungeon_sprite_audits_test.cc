@@ -657,6 +657,46 @@ TEST(DungeonSpriteAuditsTest, OverworldSpriteLoadAuditSyntheticRom) {
   EXPECT_EQ(m40_doc["areas"][0]["effective_sheets"][0].get<std::string>(),
             "0xB5");
 
+  // A sparse uploader is neither a full-slot overwrite nor automatically
+  // safe. Prove an exact intersection, a disjoint reader and unknown tiles.
+  rom.mutable_vector().at(0x4CB55) = 0xA9;
+  const auto run_mask = [&](std::string_view tile) {
+    auto rules = nlohmann::json::parse(
+        R"json({"schema":"oracle.sprite_requirements.v1","sprites":[
+      {"id":"0x00","name":"Raven","kind":"static_sheet","slot":3,"allowed_sheets":["0x84"]},
+      {"id":"0xA9","name":"Wolfos","kind":"dynamic_vram",
+       "dynamic_vram":{"vram_slots":[3],"tiles":["0xC1","0xC2"],"full_slots":[]}}]})json");
+    if (!tile.empty())
+      rules["sprites"][0]["specific_tiles"] = nlohmann::json::array(
+          {{{"slot", 3},
+            {"tiles", nlohmann::json::array({std::string(tile)})}}});
+    {
+      std::ofstream os(req_path);
+      os << rules;
+    }
+    std::string output;
+    EXPECT_TRUE(
+        handler
+            .Run({"--requirements=" + req_path.string(), "--only-issues",
+                  "--map=0", "--state=0", "--format=json"},
+                 &rom, &output)
+            .ok());
+    return nlohmann::json::parse(output, nullptr, false);
+  };
+  auto hit = run_mask("0xC1");
+  ASSERT_EQ(hit["areas"].size(), 1u);
+  EXPECT_EQ(hit["slot_overwrite_count"], 0);
+  EXPECT_EQ(hit["dynamic_vram_conflicts"], 1);
+  EXPECT_EQ(hit["areas"][0]["dynamic_vram_conflicts"][0]["overlapping_tiles"],
+            nlohmann::json::array({"0xC1"}));
+  EXPECT_EQ(hit["findings"][0]["id"], "overworld_sprite_dynamic_vram_overlap");
+  auto safe = run_mask("0xE4");
+  EXPECT_EQ(safe["dynamic_vram_conflicts"], 0);
+  EXPECT_TRUE(safe["areas"].empty());
+  auto unknown = run_mask("");
+  ASSERT_EQ(unknown["dynamic_vram_conflicts"], 1);
+  EXPECT_EQ(unknown["areas"][0]["dynamic_vram_conflicts"][0]["basis"],
+            "unknown_tiles");
   fs::remove_all(tmp_dir, ec);
 }
 
