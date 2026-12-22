@@ -104,11 +104,38 @@ enum class DoorType : uint8_t {
       0x66  ///< Unusable glitchy/stairs down (lower layer)
 };
 
-// The normal door paints the frame and the exit marker gives it exit behavior.
-// The two records deliberately occupy one encoded slot.
+// A marker record draws nothing. It shares the slot of the door that paints the
+// frame and gives that doorway its behavior, so the pair is not a duplicate.
+
+// Exit behavior. ALTTP rooms use $00 for house and dungeon exits, and $02 for
+// the long doorway of the Sanctuary ($012).
 constexpr bool IsExitMarkerPair(DoorType a, DoorType b) {
-  return (a == DoorType::NormalDoor && b == DoorType::ExitMarker) ||
-         (b == DoorType::NormalDoor && a == DoorType::ExitMarker);
+  constexpr auto is_frame = [](DoorType type) {
+    return type == DoorType::NormalDoor || type == DoorType::NormalDoorLower;
+  };
+  return (is_frame(a) && b == DoorType::ExitMarker) ||
+         (is_frame(b) && a == DoorType::ExitMarker);
+}
+
+// BG layer change. Original rooms pair the marker with $02 ($061, $113) and
+// $40 ($060, $062). No original room pairs it with $00 or $18. Those two come
+// from the door code: Underworld_LoadSingleDoorTileType ($01D51F) adds $10 to
+// any open doorway tile $80-$8F, and OperateShutterDoors ($01D38F) runs it again
+// when a $18 shutter moves.
+constexpr bool IsLayerSwapMarkerPair(DoorType a, DoorType b) {
+  constexpr auto is_frame = [](DoorType type) {
+    return type == DoorType::NormalDoor || type == DoorType::NormalDoorLower ||
+           type == DoorType::NormalDoorOneSidedShutter ||
+           type == DoorType::DoubleSidedShutter;
+  };
+  return (is_frame(a) && b == DoorType::LayerSwapMarker) ||
+         (is_frame(b) && a == DoorType::LayerSwapMarker);
+}
+
+// Whether two door records may occupy one encoded slot. Callers still refuse a
+// third record.
+constexpr bool CanShareDoorSlot(DoorType a, DoorType b) {
+  return IsExitMarkerPair(a, b) || IsLayerSwapMarkerPair(a, b);
 }
 
 /**

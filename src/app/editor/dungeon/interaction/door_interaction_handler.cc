@@ -50,7 +50,7 @@ absl::Status CheckChangedSlots(const std::vector<zelda3::Room::Door>& before,
   const auto previous = by_slot(before);
   for (const auto& [slot, types] : by_slot(after)) {
     if (types.size() == 1 ||
-        (types.size() == 2 && zelda3::IsExitMarkerPair(types[0], types[1])))
+        (types.size() == 2 && zelda3::CanShareDoorSlot(types[0], types[1])))
       continue;
     const auto old = previous.find(slot);
     if (old != previous.end() &&

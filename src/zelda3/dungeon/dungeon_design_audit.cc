@@ -440,7 +440,7 @@ void RuleDoorSeams(const DungeonDesignRoomInput& room, const Lookup& lookup,
   }
   for (const auto& [slot, types] : slot_types) {
     const int count = static_cast<int>(types.size());
-    if (count > 1 && !(count == 2 && IsExitMarkerPair(types[0], types[1]))) {
+    if (count > 1 && !(count == 2 && CanShareDoorSlot(types[0], types[1]))) {
       Add(out, kRuleDoorSeamAndDuplicateSlot, DungeonDesignSeverity::kError,
           room.room_id, -1, -1, -1,
           absl::StrFormat("%d doors share the %s wall slot pos=%d.", count,

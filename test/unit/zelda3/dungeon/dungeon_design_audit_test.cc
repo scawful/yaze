@@ -1,11 +1,17 @@
 #include "zelda3/dungeon/dungeon_design_audit.h"
 
 #include <algorithm>
+#include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include "zelda3/dungeon/door_types.h"
+#include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_pattern.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -316,6 +322,53 @@ TEST(DungeonDesignAuditTest, ExitMarkerAndNormalDoorUseOneSlot) {
   EXPECT_EQ(
       CountRule(Audit({room}, {room.room_id}), kRuleDoorSeamAndDuplicateSlot),
       1u);
+}
+
+// The writer's slot check and the audit must agree on every pair of records.
+TEST(DungeonDesignAuditTest, MarkersShareASlotOnlyWithTheirFrames) {
+  const std::set<std::pair<int, int>> allowed = {
+      {0x00, 0x12}, {0x02, 0x12},                               // Exit marker.
+      {0x00, 0x16}, {0x02, 0x16}, {0x40, 0x16}, {0x18, 0x16}};  // Layer swap.
+  const std::vector<int> types = {0x00, 0x02, 0x0A, 0x12, 0x14, 0x16,
+                                  0x18, 0x1C, 0x40, 0x44, 0x46};
+  const auto slot_ok = [](const std::vector<int>& held, int added) {
+    zelda3::Room room(0x30, nullptr);
+    for (int type : held) {
+      const auto [b1, b2] = DoorPositionManager::EncodeDoorBytes(
+          2, DoorTypeFromRaw(static_cast<uint8_t>(type)), DoorDirection::South);
+      room.AddDoor(zelda3::Room::Door::FromRomBytes(b1, b2));
+    }
+    return CheckDoorSlotOccupancy(room, DoorDirection::South, 2,
+                                  DoorTypeFromRaw(static_cast<uint8_t>(added)),
+                                  std::nullopt)
+        .ok();
+  };
+  const auto audit_ok = [](const std::vector<int>& held) {
+    auto room = Room(0x30);
+    for (int type : held)
+      room.doors.push_back({2, 1, type});
+    const auto report = Audit({room}, {0x30}, {"door_seam_and_duplicate_slot"});
+    return std::none_of(report.findings.begin(), report.findings.end(),
+                        [](const auto& finding) {
+                          return finding.message.find("share") !=
+                                 std::string::npos;
+                        });
+  };
+  for (int a : types) {
+    for (int b : types) {
+      SCOPED_TRACE(testing::Message() << std::hex << a << " + " << b);
+      const bool expected = allowed.count({a, b}) || allowed.count({b, a});
+      EXPECT_EQ(slot_ok({a}, b), expected);
+      EXPECT_EQ(audit_ok({a, b}), expected);
+      if (!expected)
+        continue;
+      for (int third : types) {
+        SCOPED_TRACE(testing::Message() << "third " << std::hex << third);
+        EXPECT_FALSE(slot_ok({a, b}, third));
+        EXPECT_FALSE(audit_ok({a, b, third}));
+      }
+    }
+  }
 }
 
 TEST(DungeonDesignAuditTest, DoorSeamPartnerPositionAndShutterSymmetry) {

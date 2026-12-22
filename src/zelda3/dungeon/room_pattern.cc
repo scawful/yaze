@@ -201,7 +201,7 @@ absl::Status CheckDoorSlotOccupancy(const Room& room, DoorDirection direction,
     const auto& door = doors[i];
     if (moving == i || door.position != position || door.direction != direction)
       continue;
-    if (!paired && IsExitMarkerPair(door.type, type)) {
+    if (!paired && CanShareDoorSlot(door.type, type)) {
       paired = true;
       continue;
     }

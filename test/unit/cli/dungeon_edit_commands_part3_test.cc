@@ -1766,6 +1766,36 @@ TEST(DungeonEditCommandsTest,
     ASSERT_EQ(room.GetDoors().size(), 1u);
     EXPECT_EQ(static_cast<uint8_t>(room.GetDoors()[0].type), 0x00);
   }
+
+  // 4. The layer-swap marker shares the same slot, and nothing joins the pair.
+  {
+    handlers::DungeonPlaceDoorCommandHandler handler;
+    std::string output;
+    const absl::Status status =
+        handler.Run({"--room=0x0147", "--dir=south", "--pos=1", "--type=0x16",
+                     manifest_arg, "--write", "--format=json"},
+                    &rom, &output);
+    ASSERT_TRUE(status.ok()) << status << "\n" << output;
+    for (const char* third :
+         {"--type=0x00", "--type=0x12", "--type=0x16", "--type=0x18"}) {
+      output.clear();
+      const absl::Status refused =
+          handler.Run({"--room=0x0147", "--dir=south", "--pos=1", third,
+                       manifest_arg, "--format=json"},
+                      &rom, &output);
+      EXPECT_TRUE(absl::IsFailedPrecondition(refused))
+          << third << ": " << refused;
+      EXPECT_THAT(std::string(refused.message()),
+                  HasSubstr("Door slot already used"));
+    }
+
+    Rom reopened;
+    ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+    const zelda3::Room room = zelda3::LoadRoomFromRom(&reopened, 0x0147);
+    ASSERT_EQ(room.GetDoors().size(), 2u);
+    EXPECT_EQ(static_cast<uint8_t>(room.GetDoors()[0].type), 0x00);
+    EXPECT_EQ(static_cast<uint8_t>(room.GetDoors()[1].type), 0x16);
+  }
 }
 
 TEST(DungeonEditCommandsTest,

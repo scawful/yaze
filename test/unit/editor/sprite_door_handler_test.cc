@@ -1,5 +1,5 @@
-#include "app/editor/dungeon/inspectors/dungeon_sprite_variant_picker.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
+#include "app/editor/dungeon/inspectors/dungeon_sprite_variant_picker.h"
 #include "app/editor/dungeon/interaction/door_interaction_handler.h"
 #include "app/editor/dungeon/interaction/interaction_context.h"
 #include "app/editor/dungeon/interaction/item_interaction_handler.h"
@@ -399,7 +399,8 @@ TEST(DungeonSpriteVariantsTest, FiltersConflictsAndForeignWorlds) {
   EXPECT_EQ(DungeonSpriteVariants(nullptr).Find(11), nullptr);
 }
 
-TEST_F(SpriteInteractionHandlerTest, RepeatKeepsVariantAndLayerUntilBrushChange) {
+TEST_F(SpriteInteractionHandlerTest,
+       RepeatKeepsVariantAndLayerUntilBrushChange) {
   handler_.SetSpriteId(0x66, 11, 1);
   handler_.BeginPlacement();
   ASSERT_TRUE(handler_.HandleClick(80, 80));
@@ -885,6 +886,26 @@ TEST_F(DoorInteractionHandlerTest,
   ASSERT_TRUE(handler_.HandleClick(x, y));
   ASSERT_EQ(rooms_[0].GetDoors().size(), 2u);
   handler_.SetDoorType(zelda3::DoorType::SmallKeyDoor);
+  handler_.BeginPlacement();
+  const auto before = mutation_count_;
+  EXPECT_TRUE(handler_.HandleClick(x, y));
+  EXPECT_EQ(handler_.placement_block_reason(),
+            DoorInteractionHandler::PlacementBlockReason::kSlotOccupied);
+  EXPECT_EQ(rooms_[0].GetDoors().size(), 2u);
+  EXPECT_EQ(mutation_count_, before);
+}
+
+TEST_F(DoorInteractionHandlerTest,
+       LayerSwapMarkerSharesShutterSlotButThirdDoorIsRejected) {
+  AddLoadedDoor(0, 0, zelda3::DoorType::DoubleSidedShutter,
+                zelda3::DoorDirection::North);
+  const auto [x, y] = zelda3::DoorPositionManager::PositionToPixelCoords(
+      0, zelda3::DoorDirection::North);
+  handler_.SetDoorType(zelda3::DoorType::LayerSwapMarker);
+  handler_.BeginPlacement();
+  ASSERT_TRUE(handler_.HandleClick(x, y));
+  ASSERT_EQ(rooms_[0].GetDoors().size(), 2u);
+  handler_.SetDoorType(zelda3::DoorType::ExitMarker);
   handler_.BeginPlacement();
   const auto before = mutation_count_;
   EXPECT_TRUE(handler_.HandleClick(x, y));
