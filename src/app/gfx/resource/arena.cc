@@ -64,13 +64,33 @@ void Arena::ClearTextureQueue() {
   texture_command_queue_.clear();
 }
 
+namespace {
+void DeferTextureOnce(std::vector<TextureHandle>& retired,
+                      TextureHandle texture) {
+  if (texture &&
+      std::find(retired.begin(), retired.end(), texture) == retired.end())
+    retired.push_back(texture);
+}
+}  // namespace
+
 void Arena::DropTextureCommands(const Bitmap& bitmap) {
   if (!alive_)
     return;
-  std::erase_if(Get().texture_command_queue_,
-                [&bitmap](const TextureCommand& command) {
-                  return command.bitmap == &bitmap;
+  auto& arena = Get();
+  bool destroy_pending = false;
+  std::erase_if(arena.texture_command_queue_,
+                [&bitmap, &destroy_pending](const TextureCommand& command) {
+                  if (command.bitmap != &bitmap)
+                    return false;
+                  destroy_pending |=
+                      command.type == TextureCommandType::DESTROY &&
+                      command.generation == bitmap.generation();
+                  return true;
                 });
+  // A close can retire the bitmap before the renderer processes its destroy.
+  // Keep only the handle, and only for the generation that requested it.
+  if (destroy_pending && !arena.is_shutdown_)
+    DeferTextureOnce(arena.retired_texture_handles_, bitmap.texture());
 }
 
 void Arena::RetireBitmap(Bitmap& bitmap) {
@@ -78,13 +98,8 @@ void Arena::RetireBitmap(Bitmap& bitmap) {
   // still alive so no later generation check dereferences freed memory.
   DropTextureCommands(bitmap);
 
-  const TextureHandle texture = bitmap.texture();
-  if (!is_shutdown_ && texture != nullptr &&
-      std::find(retired_texture_handles_.begin(),
-                retired_texture_handles_.end(),
-                texture) == retired_texture_handles_.end()) {
-    retired_texture_handles_.push_back(texture);
-  }
+  if (!is_shutdown_)
+    DeferTextureOnce(retired_texture_handles_, bitmap.texture());
 
   // Detach before returning the surface so a second retirement is a no-op and
   // the soon-to-be-destroyed Bitmap no longer advertises live resources.
