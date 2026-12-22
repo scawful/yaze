@@ -442,6 +442,8 @@ final class StudioUITests: XCTestCase {
     let y = 0.5 - 4*step/size.height
     let dx = 3*step/size.width
     point(0.5,y).press(forDuration:0.12,thenDragTo:point(0.5+dx,y))
+    XCTAssertTrue(app.buttons["Save"].isEnabled,"The first drag must hit the north wall. Canvas \(canvas.frame)")
+    capture("First wall move")
     point(0.5+dx,y).press(forDuration:0.12,thenDragTo:point(0.5+dx*2,y))
     tap("Undo")
     XCTAssertTrue(app.buttons["Save"].isEnabled)

@@ -107,6 +107,12 @@ private final class StudioInputView: UIView, UIPencilInteractionDelegate {
     super.init(frame: frame)
     isMultipleTouchEnabled = true
     backgroundColor = .clear
+    // Expose the same bounds that receive the touches. A grouped SwiftUI
+    // element can include the background under the navigation bar, shifting
+    // accessibility coordinates away from the pixels the user can see.
+    isAccessibilityElement = true
+    accessibilityIdentifier = "studio.canvas"
+    accessibilityTraits = .adjustable
     // Raw UIKit touches preserve exact Pencil and simultaneous finger positions.
     // Claim canvas drags so iOS 26's full-width Back gesture cannot cancel a stroke.
     canvasDrag.cancelsTouchesInView = false
@@ -117,6 +123,13 @@ private final class StudioInputView: UIView, UIPencilInteractionDelegate {
     addInteraction(pencil)
   }
   required init?(coder: NSCoder) { nil }
+
+  override func accessibilityIncrement() { adjustZoom(by:2) }
+  override func accessibilityDecrement() { adjustZoom(by:0.5) }
+  private func adjustZoom(by factor: CGFloat) {
+    camera.scale(by:factor)
+    onCamera(camera)
+  }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
@@ -230,6 +243,7 @@ private final class StudioInputView: UIView, UIPencilInteractionDelegate {
 private struct StudioInput: UIViewRepresentable {
   @Binding var camera: StudioCamera
   let document: CGSize
+  let label: String
   let panOnly, pencilOnly: Bool
   let pencilTap: () -> Void
   let touch: (StudioTouch) -> Void
@@ -237,6 +251,8 @@ private struct StudioInput: UIViewRepresentable {
   func makeUIView(context: Context) -> StudioInputView { StudioInputView(frame: .zero) }
   func updateUIView(_ view: StudioInputView, context: Context) {
     view.document = document
+    view.accessibilityLabel = label
+    view.accessibilityValue = "\(Int(camera.zoom * 100)) percent"
     view.camera = camera
     view.panOnly = panOnly
     view.pencilOnly = pencilOnly
@@ -264,19 +280,13 @@ struct StudioViewport: View {
       context.clip(to: Path(projection.bounds))
       draw(&context, projection)
     }
-    .background(Color(uiColor: .secondarySystemBackground))
+    .accessibilityHidden(true)
+    .background(Color(uiColor: .secondarySystemBackground), ignoresSafeAreaEdges: [])
     .overlay {
-      StudioInput(camera: $camera, document: size, panOnly: panOnly, pencilOnly: pencilOnly,
+      StudioInput(camera: $camera, document: size, label:label, panOnly: panOnly, pencilOnly: pencilOnly,
                   pencilTap: pencilTap, touch: touch)
     }
     .clipped()
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(label)
-    .accessibilityIdentifier("studio.canvas")
-    .accessibilityValue("\(Int(camera.zoom * 100)) percent")
-    .accessibilityAdjustableAction { direction in
-      camera.scale(by: direction == .increment ? 2 : 0.5)
-    }
   }
 }
 
