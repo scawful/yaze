@@ -62,6 +62,12 @@ Bitmap::Bitmap(int width, int height, int depth,
   SetPalette(palette);
 }
 
+Bitmap::~Bitmap() {
+  if (arena_may_hold_commands_) {
+    Arena::ForgetDestroyedBitmap(*this);
+  }
+}
+
 Bitmap::Bitmap(const Bitmap& other)
     : width_(other.width_),
       height_(other.height_),
