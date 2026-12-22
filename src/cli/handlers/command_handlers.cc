@@ -372,6 +372,8 @@ CreateCliCommandHandlers() {
       std::make_unique<OverworldPreviewPackExportCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldPreviewPackEditCommandHandler>());
+  handlers.push_back(
+      std::make_unique<OverworldPreviewPackImportFormationCommandHandler>());
   handlers.push_back(std::make_unique<KitPageImportCommandHandler>());
   handlers.push_back(std::make_unique<GfxSourceImportCommandHandler>());
 

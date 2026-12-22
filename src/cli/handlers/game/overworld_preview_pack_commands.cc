@@ -853,6 +853,100 @@ absl::Status OverworldPreviewPackExportCommandHandler::Execute(
   return absl::OkStatus();
 }
 
+namespace {
+
+// The planned bytes of a pack's three files and which of them differ from the
+// files that were read.
+struct PlannedPack {
+  std::string resident_text;
+  std::string meta_text;
+  std::string manifest_text;
+  bool resident_changed = false;
+  bool meta_changed = false;
+  bool manifest_changed = false;
+};
+
+// Writes a planned pack ("out": a new copy, "in-place": the changed files),
+// reads every file back and reloads the result through the preview loader.
+absl::Status WritePack(const PreviewPack& pack, const std::string& mode,
+                       const std::string& out, const PlannedPack& planned,
+                       resources::OutputFormatter& formatter) {
+  fs::path out_root = pack.root;
+  if (mode == "out") {
+    out_root = fs::absolute(out);
+    std::error_code ec;
+    if (fs::equivalent(out_root, pack.root, ec)) {
+      return absl::InvalidArgumentError(
+          "--out is the pack itself; use --in-place to edit in place");
+    }
+    RETURN_IF_ERROR(EnsureNewDirectory(out_root));
+    if (pack.manifest) {
+      // The whole manifest directory, so the copy loads on its own.
+      fs::copy(
+          pack.root, out_root,
+          fs::copy_options::recursive | fs::copy_options::overwrite_existing,
+          ec);
+      if (ec) {
+        return absl::InternalError("Cannot copy pack root: " + ec.message());
+      }
+    }
+  }
+  std::vector<std::string> written;
+  if (mode == "out" || planned.resident_changed) {
+    RETURN_IF_ERROR(WriteAndReadBack(out_root / pack.resident_relative,
+                                     planned.resident_text));
+    written.push_back(pack.resident_relative);
+  }
+  if (mode == "out" || planned.meta_changed) {
+    RETURN_IF_ERROR(
+        WriteAndReadBack(out_root / pack.metadata.relative, planned.meta_text));
+    written.push_back(pack.metadata.relative);
+  }
+  if (pack.manifest && (mode == "out" || planned.manifest_changed)) {
+    RETURN_IF_ERROR(WriteAndReadBack(out_root / pack.manifest->relative,
+                                     planned.manifest_text));
+    written.push_back(pack.manifest->relative);
+  }
+  // Reload: the written pack must parse to what was planned.
+  PreviewPack reloaded;
+  if (pack.manifest) {
+    ASSIGN_OR_RETURN(reloaded,
+                     LoadPreviewPackFromManifest(
+                         out_root / pack.manifest->relative, pack.parent_map));
+    zelda3::OverworldGraphicsDisplayOverrides overrides;
+    ASSIGN_OR_RETURN(auto preview,
+                     core::LoadOverworldGraphicsPreview(
+                         (out_root / pack.manifest->relative).string(), nullptr,
+                         &overrides));
+    const auto& tiles = preview.at(pack.parent_map);
+    for (int i = 0; i < CharCount(pack); ++i) {
+      const auto it = tiles.find(static_cast<uint16_t>(pack.base_char + i));
+      if (it == tiles.end() ||
+          it->second != DecodePackTile8(pack.resident.data() + i * 32)) {
+        return absl::DataLossError(absl::StrFormat(
+            "Preview loader readback differs at character %d", i));
+      }
+    }
+  } else {
+    ASSIGN_OR_RETURN(reloaded,
+                     LoadPreviewPackDirectory(out_root, pack.base_char));
+  }
+  if (reloaded.resident != pack.resident ||
+      reloaded.metadata.json != pack.metadata.json) {
+    return absl::DataLossError("Pack reload differs from the planned edit");
+  }
+  formatter.AddField("written", true);
+  formatter.AddField("out_root", out_root.string());
+  formatter.BeginArray("written_files");
+  for (const auto& file : written)
+    formatter.AddArrayItem(file);
+  formatter.EndArray();
+  formatter.AddField("readback_verified", true);
+  return absl::OkStatus();
+}
+
+}  // namespace
+
 // -------------------------------------------------------------------- edit
 
 resources::CommandHandler::Descriptor
@@ -1317,77 +1411,459 @@ absl::Status OverworldPreviewPackEditCommandHandler::Execute(
   }
 
   // 9. Write and read back.
-  fs::path out_root = pack.root;
-  if (mode == "out") {
-    out_root = fs::absolute(*parser.GetString("out"));
-    std::error_code ec;
-    if (fs::equivalent(out_root, pack.root, ec)) {
-      return absl::InvalidArgumentError(
-          "--out is the pack itself; use --in-place to edit in place");
+  return WritePack(pack, mode, parser.GetString("out").value_or(""),
+                   {resident_text, meta_text, manifest_text, resident_changed,
+                    meta_changed, manifest_changed},
+                   formatter);
+}
+
+// ---------------------------------------------------------- import formation
+
+namespace {
+
+constexpr int kClear = -1;  // no art here: the backing shows through
+
+// A PNG as BGR555 words, kClear where alpha is 0.
+struct ColorCanvas {
+  int width = 0;
+  int height = 0;
+  std::vector<int> pixels;
+  int& at(int x, int y) { return pixels[y * width + x]; }
+  int at(int x, int y) const { return pixels[y * width + x]; }
+};
+
+using ColorTile8 = std::array<int, 64>;
+
+absl::StatusOr<ColorCanvas> ReadColorPng(const std::string& path) {
+  ASSIGN_OR_RETURN(auto bytes, util::ReadBinaryFile(path));
+  ASSIGN_OR_RETURN(auto png, util::DecodePng(bytes));
+  ColorCanvas canvas{png.width, png.height, {}};
+  canvas.pixels.reserve(png.width * png.height);
+  for (int i = 0; i < png.width * png.height; ++i) {
+    std::array<uint8_t, 4> c{};
+    if (png.indexed) {
+      if (png.indices[i] >= png.palette.size())
+        return absl::InvalidArgumentError("PNG index past its palette: " +
+                                          path);
+      c = png.palette[png.indices[i]];
+    } else {
+      std::copy_n(png.rgba.begin() + i * 4, 4, c.begin());
     }
-    RETURN_IF_ERROR(EnsureNewDirectory(out_root));
-    if (pack.manifest) {
-      // The whole manifest directory, so the copy loads on its own.
-      fs::copy(
-          pack.root, out_root,
-          fs::copy_options::recursive | fs::copy_options::overwrite_existing,
-          ec);
-      if (ec) {
-        return absl::InternalError("Cannot copy pack root: " + ec.message());
-      }
+    if (c[3] != 0 && c[3] != 255) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "%s has a half-transparent pixel at %d,%d; use alpha 0 or 255", path,
+          i % png.width, i / png.width));
+    }
+    canvas.pixels.push_back(c[3] == 0 ? kClear
+                                      : (c[0] >> 3) | ((c[1] >> 3) << 5) |
+                                            ((c[2] >> 3) << 10));
+  }
+  return canvas;
+}
+
+absl::StatusOr<std::vector<int>> ParseInts(std::string_view text, size_t count,
+                                           const std::string& what) {
+  std::vector<int> values;
+  for (std::string_view part : absl::StrSplit(text, ',')) {
+    ASSIGN_OR_RETURN(int value, ParseInt(part, what));
+    values.push_back(value);
+  }
+  if (values.size() != count) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s needs %d comma-separated values: %s", what, count,
+                        std::string(text)));
+  }
+  return values;
+}
+
+struct FormationCell {
+  int x = 0;
+  int y = 0;
+  int tile16 = 0;
+  int backing = -1;
+  int priority_mask = 0;  // bit q: quadrant q draws over Link
+};
+
+// Colors one display word draws: kClear where the character has index 0.
+ColorTile8 WordColors(const std::vector<uint8_t>& resident, int base_char,
+                      const std::vector<int>& palette, int word) {
+  const auto pixels =
+      DecodePackTile8(resident.data() + ((word & 0x3FF) - base_char) * 32);
+  const int row = (word >> 10) & 7;
+  ColorTile8 colors{};
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 8; ++x) {
+      const int value = pixels[((word & 0x8000) ? 7 - y : y) * 8 +
+                               ((word & 0x4000) ? 7 - x : x)];
+      colors[y * 8 + x] = value == 0 ? kClear : palette[row * 16 + value];
     }
   }
-  std::vector<std::string> written;
-  if (mode == "out" || resident_changed) {
-    RETURN_IF_ERROR(
-        WriteAndReadBack(out_root / pack.resident_relative, resident_text));
-    written.push_back(pack.resident_relative);
+  return colors;
+}
+
+}  // namespace
+
+resources::CommandHandler::Descriptor
+OverworldPreviewPackImportFormationCommandHandler::Describe() const {
+  Descriptor desc;
+  desc.display_name = "overworld-preview-pack-import-formation";
+  desc.summary =
+      "Import a PNG formation over a named backing Tile16 as the display art "
+      "of hand-listed Tile16 ids in a graphics-preview pack: exact colors, "
+      "character reuse, dry-run, copy-out and readback.";
+  return desc;
+}
+
+absl::Status OverworldPreviewPackImportFormationCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  RETURN_IF_ERROR(ValidatePackSource(parser));
+  const int modes = (parser.HasFlag("dry-run") ? 1 : 0) +
+                    (parser.GetString("out").has_value() ? 1 : 0) +
+                    (parser.HasFlag("in-place") ? 1 : 0);
+  if (modes != 1) {
+    return absl::InvalidArgumentError(
+        "Pass exactly one of --dry-run, --out <new dir> or --in-place");
   }
-  if (mode == "out" || meta_changed) {
-    RETURN_IF_ERROR(
-        WriteAndReadBack(out_root / pack.metadata.relative, meta_text));
-    written.push_back(pack.metadata.relative);
+  if (!parser.GetString("png").has_value())
+    return absl::InvalidArgumentError("--png <file> is required");
+  if (parser.GetStrings("cell").empty()) {
+    return absl::InvalidArgumentError(
+        "List every Tile16 to draw: --cell <x>,<y>=<tile16>[/<backing>]");
   }
-  if (pack.manifest && (mode == "out" || manifest_changed)) {
-    RETURN_IF_ERROR(
-        WriteAndReadBack(out_root / pack.manifest->relative, manifest_text));
-    written.push_back(pack.manifest->relative);
-  }
-  // Reload: the written pack must parse to what was planned.
-  PreviewPack reloaded;
-  if (pack.manifest) {
-    ASSIGN_OR_RETURN(reloaded,
-                     LoadPreviewPackFromManifest(
-                         out_root / pack.manifest->relative, pack.parent_map));
-    zelda3::OverworldGraphicsDisplayOverrides overrides;
-    ASSIGN_OR_RETURN(auto preview,
-                     core::LoadOverworldGraphicsPreview(
-                         (out_root / pack.manifest->relative).string(), nullptr,
-                         &overrides));
-    const auto& tiles = preview.at(pack.parent_map);
-    for (int i = 0; i < count; ++i) {
-      const auto it = tiles.find(static_cast<uint16_t>(pack.base_char + i));
-      if (it == tiles.end() ||
-          it->second != DecodePackTile8(pack.resident.data() + i * 32)) {
-        return absl::DataLossError(absl::StrFormat(
-            "Preview loader readback differs at character %d", i));
-      }
-    }
-  } else {
-    ASSIGN_OR_RETURN(reloaded,
-                     LoadPreviewPackDirectory(out_root, pack.base_char));
-  }
-  if (reloaded.resident != pack.resident || reloaded.metadata.json != meta) {
-    return absl::DataLossError("Pack reload differs from the planned edit");
-  }
-  formatter.AddField("written", true);
-  formatter.AddField("out_root", out_root.string());
-  formatter.BeginArray("written_files");
-  for (const auto& file : written)
-    formatter.AddArrayItem(file);
-  formatter.EndArray();
-  formatter.AddField("readback_verified", true);
   return absl::OkStatus();
+}
+
+absl::Status OverworldPreviewPackImportFormationCommandHandler::Execute(
+    Rom*, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  ASSIGN_OR_RETURN(auto pack, LoadPackArgs(parser));
+  auto& meta = pack.metadata.json;
+  if (!meta.contains("palette") || !meta["palette"].is_array()) {
+    return absl::FailedPreconditionError(
+        "Pack metadata has no 128-word palette to match colors against");
+  }
+  const auto palette = meta["palette"].get<std::vector<int>>();
+  const auto slots = AnimSlots(meta);
+  auto& words = DisplayWords(meta);
+  const ojson original_words = words;
+
+  // 1. The art: PNG, minus cleared boxes, plus layers, with listed recolors.
+  ASSIGN_OR_RETURN(auto canvas, ReadColorPng(*parser.GetString("png")));
+  if (canvas.width % 16 != 0 || canvas.height % 16 != 0) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("--png is %dx%d; it must be whole 16x16 cells",
+                        canvas.width, canvas.height));
+  }
+  for (const auto& spec : parser.GetStrings("clear")) {
+    ASSIGN_OR_RETURN(auto box, ParseInts(spec, 4, "--clear"));
+    if (box[0] < 0 || box[1] < 0 || box[2] <= 0 || box[3] <= 0 ||
+        box[0] + box[2] > canvas.width || box[1] + box[3] > canvas.height) {
+      return absl::InvalidArgumentError("--clear box is outside the PNG: " +
+                                        spec);
+    }
+    for (int y = box[1]; y < box[1] + box[3]; ++y) {
+      for (int x = box[0]; x < box[0] + box[2]; ++x)
+        canvas.at(x, y) = kClear;
+    }
+  }
+  for (const auto& spec : parser.GetStrings("layer")) {
+    const size_t split = spec.rfind('@');
+    if (split == std::string::npos)
+      return absl::InvalidArgumentError("--layer needs <png>@<x>,<y>: " + spec);
+    ASSIGN_OR_RETURN(auto layer, ReadColorPng(spec.substr(0, split)));
+    ASSIGN_OR_RETURN(auto at, ParseInts(spec.substr(split + 1), 2, "--layer"));
+    if (at[0] < 0 || at[1] < 0 || at[0] + layer.width > canvas.width ||
+        at[1] + layer.height > canvas.height) {
+      return absl::InvalidArgumentError("--layer does not fit the PNG: " +
+                                        spec);
+    }
+    for (int y = 0; y < layer.height; ++y) {
+      for (int x = 0; x < layer.width; ++x) {
+        if (layer.at(x, y) != kClear)
+          canvas.at(at[0] + x, at[1] + y) = layer.at(x, y);
+      }
+    }
+  }
+  std::map<int, int> recolor;
+  for (const auto& spec : parser.GetStrings("color")) {
+    ASSIGN_OR_RETURN(auto parts, SplitAssign(spec, "--color"));
+    ASSIGN_OR_RETURN(int from, ParseRanged(parts.first, "--color", 0, 0x7FFF));
+    ASSIGN_OR_RETURN(int to, ParseRanged(parts.second, "--color", 0, 0x7FFF));
+    recolor[from] = to;
+  }
+  int recolored = 0;
+  for (int& pixel : canvas.pixels) {
+    if (const auto it = recolor.find(pixel); it != recolor.end()) {
+      pixel = it->second;
+      ++recolored;
+    }
+  }
+
+  // 2. Cells.
+  int default_backing = -1;
+  if (parser.GetString("backing").has_value()) {
+    ASSIGN_OR_RETURN(default_backing, ParseRanged(*parser.GetString("backing"),
+                                                  "--backing", 0, 0xFFF));
+  }
+  std::vector<FormationCell> cells;
+  std::set<int> targets;
+  for (const auto& spec : parser.GetStrings("cell")) {
+    ASSIGN_OR_RETURN(auto parts, SplitAssign(spec, "--cell"));
+    ASSIGN_OR_RETURN(auto at, ParseInts(parts.first, 2, "--cell"));
+    FormationCell cell{at[0], at[1], 0, default_backing, 0};
+    const std::vector<std::string> ids = absl::StrSplit(parts.second, '/');
+    if (ids.size() > 2)
+      return absl::InvalidArgumentError("--cell has too many ids: " + spec);
+    ASSIGN_OR_RETURN(cell.tile16, ParseRanged(ids[0], "--cell", 0, 0xFFF));
+    if (ids.size() == 2) {
+      ASSIGN_OR_RETURN(cell.backing, ParseRanged(ids[1], "--cell", 0, 0xFFF));
+    }
+    if (cell.x < 0 || cell.y < 0 || cell.x >= canvas.width / 16 ||
+        cell.y >= canvas.height / 16) {
+      return absl::InvalidArgumentError("--cell is outside the PNG: " + spec);
+    }
+    if (!targets.insert(cell.tile16).second) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Tile16 0x%03X is listed twice", cell.tile16));
+    }
+    if (words.contains(std::to_string(cell.tile16)) &&
+        !parser.HasFlag("replace")) {
+      return absl::AlreadyExistsError(absl::StrFormat(
+          "Tile16 0x%03X already has display art; pass --replace to change it",
+          cell.tile16));
+    }
+    cells.push_back(cell);
+  }
+  for (const auto& cell : cells) {
+    if (targets.contains(cell.backing)) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Tile16 0x%03X is both a target and a backing", cell.backing));
+    }
+  }
+  for (const auto& spec : parser.GetStrings("priority-cell")) {
+    const std::vector<std::string> parts = absl::StrSplit(spec, ':');
+    ASSIGN_OR_RETURN(auto at, ParseInts(parts[0], 2, "--priority-cell"));
+    int mask = parts.size() == 1 ? 15 : 0;
+    if (parts.size() > 2)
+      return absl::InvalidArgumentError("Bad --priority-cell: " + spec);
+    if (parts.size() == 2) {
+      ASSIGN_OR_RETURN(auto quadrants, ParsePackIndexList(parts[1]));
+      for (int q : quadrants) {
+        if (q > 3)
+          return absl::InvalidArgumentError("Quadrants are 0-3: " + spec);
+        mask |= 1 << q;
+      }
+    }
+    const auto it = std::find_if(cells.begin(), cells.end(), [&](auto& c) {
+      return c.x == at[0] && c.y == at[1];
+    });
+    if (it == cells.end()) {
+      return absl::InvalidArgumentError(
+          "--priority-cell names a cell without --cell: " + spec);
+    }
+    it->priority_mask = mask;
+  }
+  ASSIGN_OR_RETURN(
+      auto rows, ParsePackIndexList(parser.GetString("rows").value_or("2-7")));
+  if (rows.empty() || rows.back() > 7)
+    return absl::InvalidArgumentError("--rows takes palette rows 0-7");
+  int char_limit = 448;  // the animation slots start here
+  if (parser.GetString("char-limit").has_value()) {
+    ASSIGN_OR_RETURN(char_limit, ParseRanged(*parser.GetString("char-limit"),
+                                             "--char-limit", 1, 1024));
+  }
+
+  // 3. Compose, match and add characters.
+  const int original_count = CharCount(pack);
+  int reused = 0;
+  int kept_backing = 0;
+  nlohmann::json placed = nlohmann::json::array();
+  nlohmann::json misfits = nlohmann::json::array();
+  std::map<std::vector<int>, int> seen_tiles;
+  for (const auto& [key, value] : original_words.items()) {
+    if (!targets.contains(std::stoi(key)))
+      seen_tiles.emplace(value.get<std::vector<int>>(), std::stoi(key));
+  }
+  for (const auto& cell : cells) {
+    std::vector<int> cell_words;
+    for (int q = 0; q < 4; ++q) {
+      const int left = cell.x * 16 + (q % 2) * 8;
+      const int top = cell.y * 16 + (q / 2) * 8;
+      ColorTile8 art{};
+      int clear = 0;
+      for (int p = 0; p < 64; ++p) {
+        art[p] = canvas.at(left + p % 8, top + p / 8);
+        clear += art[p] == kClear;
+      }
+      const int priority = (cell.priority_mask >> q & 1) ? 0x2000 : 0;
+      if (clear > 0) {
+        if (cell.backing < 0) {
+          return absl::InvalidArgumentError(absl::StrFormat(
+              "Cell %d,%d quadrant %d has transparent pixels; name what shows "
+              "through with --backing or --cell <x>,<y>=<id>/<backing>",
+              cell.x, cell.y, q));
+        }
+        const std::string key = std::to_string(cell.backing);
+        if (!original_words.contains(key)) {
+          return absl::NotFoundError(absl::StrFormat(
+              "Backing Tile16 0x%03X has no display words in this pack",
+              cell.backing));
+        }
+        const int word = original_words[key][q].get<int>();
+        if (clear == 64) {
+          cell_words.push_back(word | priority);
+          ++kept_backing;
+          continue;
+        }
+        const int character = word & 0x3FF;
+        if (std::find(slots.begin(), slots.end(), character) != slots.end()) {
+          return absl::FailedPreconditionError(absl::StrFormat(
+              "Backing Tile16 0x%03X quadrant %d is animated; art over it "
+              "would freeze one frame",
+              cell.backing, q));
+        }
+        if (character < pack.base_char ||
+            character >= pack.base_char + original_count) {
+          return absl::FailedPreconditionError(absl::StrFormat(
+              "Backing Tile16 0x%03X quadrant %d uses character %d, which "
+              "this pack does not supply",
+              cell.backing, q, character));
+        }
+        const auto under =
+            WordColors(pack.resident, pack.base_char, palette, word);
+        for (int p = 0; p < 64; ++p) {
+          if (art[p] == kClear)
+            art[p] = under[p];
+        }
+      }
+      // Rows that hold every color. Color 0 of a row is transparent.
+      std::vector<std::pair<int, std::array<uint8_t, 64>>> fits;
+      std::set<int> fewest_missing;
+      for (int row : rows) {
+        std::array<uint8_t, 64> values{};
+        std::set<int> missing;
+        for (int p = 0; p < 64; ++p) {
+          if (art[p] == kClear)
+            continue;
+          int value = 1;
+          while (value < 16 && palette[row * 16 + value] != art[p])
+            ++value;
+          if (value == 16)
+            missing.insert(art[p]);
+          else
+            values[p] = static_cast<uint8_t>(value);
+        }
+        if (missing.empty())
+          fits.emplace_back(row, values);
+        else if (fewest_missing.empty() ||
+                 missing.size() < fewest_missing.size())
+          fewest_missing = missing;
+      }
+      if (fits.empty()) {
+        std::vector<std::string> colors;
+        for (int color : fewest_missing)
+          colors.push_back(absl::StrFormat("0x%04X", color));
+        misfits.push_back({{"cell", {cell.x, cell.y}},
+                           {"quadrant", q},
+                           {"missing_from_closest_row", colors}});
+        cell_words.push_back(0);
+        continue;
+      }
+      int found = -1;
+      for (const auto& [row, values] : fits) {
+        for (int c = 0; c < CharCount(pack) && found < 0; ++c) {
+          for (int flip = 0; flip < 4 && found < 0; ++flip) {
+            const int word = (pack.base_char + c) | (row << 10) | (flip << 14);
+            if (WordColors(pack.resident, pack.base_char, palette, word) == art)
+              found = word;
+          }
+        }
+        if (found >= 0)
+          break;
+      }
+      if (found >= 0) {
+        ++reused;
+      } else {
+        found = (pack.base_char + CharCount(pack)) | (fits[0].first << 10);
+        pack.resident.resize(pack.resident.size() + 32);
+        EncodePackTile8(fits[0].second,
+                        pack.resident.data() + pack.resident.size() - 32);
+      }
+      cell_words.push_back(found | priority);
+    }
+    nlohmann::json row = {{"cell", {cell.x, cell.y}},
+                          {"tile16", absl::StrFormat("0x%03X", cell.tile16)},
+                          {"display_words", cell_words}};
+    if (const auto [it, added] = seen_tiles.emplace(cell_words, cell.tile16);
+        !added) {
+      row["same_art_as"] = absl::StrFormat("0x%03X", it->second);
+    }
+    placed.push_back(row);
+    words[std::to_string(cell.tile16)] = cell_words;
+  }
+  if (!misfits.empty()) {
+    formatter.AddRawJsonField("palette_misfits", misfits.dump());
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "%d quadrants fit no single palette row (first: cell %d,%d quadrant "
+        "%d, missing %s). Nothing was written.",
+        misfits.size(), misfits[0]["cell"][0].get<int>(),
+        misfits[0]["cell"][1].get<int>(), misfits[0]["quadrant"].get<int>(),
+        misfits[0]["missing_from_closest_row"].dump()));
+  }
+  const int count = CharCount(pack);
+  if (pack.base_char + count > char_limit) {
+    return absl::ResourceExhaustedError(absl::StrFormat(
+        "The pack would end at character %d, past --char-limit %d",
+        pack.base_char + count, char_limit));
+  }
+  for (int slot : slots) {
+    if (slot >= pack.base_char && slot < pack.base_char + count) {
+      return absl::ResourceExhaustedError(absl::StrFormat(
+          "The new characters would reach animation slot %d", slot));
+    }
+  }
+  SortDisplayWords(meta);
+  RETURN_IF_ERROR(ValidateMetadata(meta));
+  if (ojson* area = AreaOf(pack)) {
+    (*area)["transfers"][0]["byte_count"] =
+        static_cast<int>(pack.resident.size());
+  }
+
+  // 4. Report and write.
+  const bool resident_changed = pack.resident != pack.original_resident;
+  const bool meta_changed = words != original_words;
+  const bool manifest_changed = pack.manifest && resident_changed;
+  const std::string resident_text(pack.resident.begin(), pack.resident.end());
+  const std::string meta_text = meta_changed ? SerializePackJson(pack.metadata)
+                                             : pack.metadata.original_text;
+  const std::string manifest_text = !pack.manifest ? std::string()
+                                    : manifest_changed
+                                        ? SerializePackJson(*pack.manifest)
+                                        : pack.manifest->original_text;
+  const std::string mode = parser.HasFlag("dry-run")    ? "dry-run"
+                           : parser.HasFlag("in-place") ? "in-place"
+                                                        : "out";
+  formatter.AddField("mode", mode);
+  formatter.AddField("pack_root", pack.root.string());
+  formatter.AddField("cell_count", static_cast<int>(cells.size()));
+  formatter.AddField("characters_before", original_count);
+  formatter.AddField("characters_added", count - original_count);
+  formatter.AddField("characters_after", count);
+  formatter.AddField("characters_left", char_limit - pack.base_char - count);
+  formatter.AddField("quadrants_reused", reused);
+  formatter.AddField("quadrants_all_backing", kept_backing);
+  formatter.AddField("pixels_recolored", recolored);
+  formatter.AddRawJsonField("cells", placed.dump());
+  formatter.AddField("resident_sha256_after", Sha(resident_text));
+  formatter.AddField("metadata_sha256_after", Sha(meta_text));
+  if (mode == "dry-run") {
+    formatter.AddField("written", false);
+    return absl::OkStatus();
+  }
+  return WritePack(pack, mode, parser.GetString("out").value_or(""),
+                   {resident_text, meta_text, manifest_text, resident_changed,
+                    meta_changed, manifest_changed},
+                   formatter);
 }
 
 }  // namespace handlers

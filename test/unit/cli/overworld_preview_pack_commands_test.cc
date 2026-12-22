@@ -447,5 +447,178 @@ TEST_F(PreviewPackCommandTest, DryRunAndOutputGuards) {
   EXPECT_EQ(Meta(pack_)["palette"][5], 1);
 }
 
+class PreviewPackImportFormationTest : public PreviewPackCommandTest {
+ protected:
+  // Display colors of one quadrant of `tile16`, kNone where index 0 shows.
+  static constexpr int kNone = -1;
+  std::vector<int> Colors(const fs::path& dir, int tile16, int q) {
+    const auto meta = Meta(dir);
+    const auto text = ReadText(dir / "resident.4bpp");
+    const int word = meta["display_words"][std::to_string(tile16)][q];
+    const auto pixels = DecodePackTile8(
+        reinterpret_cast<const uint8_t*>(text.data()) + (word & 0x3FF) * 32);
+    std::vector<int> colors(64);
+    for (int p = 0; p < 64; ++p) {
+      const int x = (word & 0x4000) ? 7 - p % 8 : p % 8;
+      const int y = (word & 0x8000) ? 7 - p / 8 : p / 8;
+      const int value = pixels[y * 8 + x];
+      colors[p] =
+          value ? meta["palette"][((word >> 10) & 7) * 16 + value].get<int>()
+                : kNone;
+    }
+    return colors;
+  }
+
+  // A 32x16 PNG (two cells) of BGR555 words; kNone is transparent.
+  fs::path WriteArt(const std::vector<int>& art, int width, int height,
+                    const std::string& name = "art.png") {
+    std::vector<uint8_t> rgba;
+    for (int color : art) {
+      for (int shift : {0, 5, 10})
+        rgba.push_back(color < 0 ? 0 : ((color >> shift) & 31) << 3);
+      rgba.push_back(color < 0 ? 0 : 255);
+    }
+    const auto png = util::EncodeRgbaPng(width, height, rgba);
+    EXPECT_TRUE(png.ok());
+    const fs::path path = root_ / name;
+    EXPECT_TRUE(util::WriteBinaryFile(path.string(), *png).ok());
+    return path;
+  }
+
+  absl::Status Import(std::vector<std::string> flags,
+                      nlohmann::json* json = nullptr) {
+    OverworldPreviewPackImportFormationCommandHandler handler;
+    std::vector<std::string> args = {"--manifest", manifest_.string(), "--map",
+                                     "0x90"};
+    args.insert(args.end(), flags.begin(), flags.end());
+    return Run(handler, args, json);
+  }
+
+  static int Pal(int row, int value) {
+    return ((row * 16 + value) * 251) & 0x7FFF;
+  }
+};
+
+TEST_F(PreviewPackImportFormationTest, ComposesArtOverTheNamedBacking) {
+  // Cell 0: one art color of row 4 in its top-left quadrant, the rest clear.
+  std::vector<int> art(16 * 16, kNone);
+  for (int x = 0; x < 4; ++x)
+    art[x] = Pal(4, 9);
+  const auto png = WriteArt(art, 16, 16);
+  const auto before = Meta(pack_);
+  nlohmann::json report;
+  const fs::path out = root_ / "out";
+  ASSERT_TRUE(Import({"--png", png.string(), "--cell", "0,0=400/5",
+                      "--priority-cell", "0,0:0", "--out", out.string()},
+                     &report)
+                  .ok());
+  EXPECT_EQ(report["characters_added"], 1);
+  EXPECT_EQ(report["quadrants_all_backing"], 3);
+  const fs::path dir = out / "pack";
+  auto expected = Colors(dir, 5, 0);
+  for (int x = 0; x < 4; ++x)
+    expected[x] = Pal(4, 9);
+  EXPECT_EQ(Colors(dir, 400, 0), expected);
+  const auto after = Meta(dir);
+  EXPECT_EQ(after["display_words"]["400"][0].get<int>() & 0x2000, 0x2000);
+  // Untouched quadrants are the backing's own words.
+  for (int q = 1; q < 4; ++q)
+    EXPECT_EQ(after["display_words"]["400"][q],
+              before["display_words"]["5"][q]);
+  // Everything that was there stays, and the manifest covers the new bytes.
+  for (const auto& [key, value] : before["display_words"].items())
+    EXPECT_EQ(after["display_words"][key], value) << key;
+  EXPECT_EQ(after["palette"], before["palette"]);
+  EXPECT_EQ(ReadText(dir / "resident.4bpp").substr(0, kChars * 32),
+            ReadText(pack_ / "resident.4bpp"));
+  const auto manifest = ojson::parse(ReadText(out / "preview-v1.json"));
+  EXPECT_EQ(manifest["areas"][0]["transfers"][0]["byte_count"],
+            (kChars + 1) * 32);
+}
+
+TEST_F(PreviewPackImportFormationTest, ReusesFlippedCharacters) {
+  // An L in row 6, then its horizontal and vertical mirrors and itself.
+  std::vector<int> art(16 * 16);
+  for (int y = 0; y < 16; ++y) {
+    for (int x = 0; x < 16; ++x) {
+      const int lx = x < 8 ? x : 15 - x;
+      const int ly = y < 8 ? y : 15 - y;
+      art[y * 16 + x] = Pal(6, lx == 0 || ly == 7 ? 3 : 11);
+    }
+  }
+  const auto png = WriteArt(art, 16, 16);
+  nlohmann::json report;
+  const fs::path out = root_ / "out";
+  ASSERT_TRUE(Import({"--png", png.string(), "--cell", "0,0=400", "--out",
+                      out.string()},
+                     &report)
+                  .ok());
+  EXPECT_EQ(report["characters_added"], 1);
+  EXPECT_EQ(report["quadrants_reused"], 3);
+  const auto words = Meta(out / "pack")["display_words"]["400"];
+  EXPECT_EQ(words[1].get<int>(), words[0].get<int>() | 0x4000);
+  EXPECT_EQ(words[2].get<int>(), words[0].get<int>() | 0x8000);
+  EXPECT_EQ(words[3].get<int>(), words[0].get<int>() | 0xC000);
+}
+
+TEST_F(PreviewPackImportFormationTest, ClearLayerAndColorAreExact) {
+  const std::vector<int> art(16 * 16, Pal(3, 2));
+  const auto png = WriteArt(art, 16, 16);
+  const int stray = 0x7FFF;
+  const auto layer = WriteArt(std::vector<int>(4, stray), 2, 2, "crest.png");
+  const fs::path out = root_ / "out";
+  nlohmann::json report;
+  ASSERT_TRUE(Import({"--png", png.string(), "--clear", "8,8,8,8", "--layer",
+                      layer.string() + "@1,2", "--color",
+                      absl::StrFormat("%d=%d", stray, Pal(3, 7)), "--cell",
+                      "0,0=400/7", "--out", out.string()},
+                     &report)
+                  .ok());
+  EXPECT_EQ(report["pixels_recolored"], 4);
+  std::vector<int> expected(64, Pal(3, 2));
+  for (int p : {17, 18, 25, 26})
+    expected[p] = Pal(3, 7);
+  EXPECT_EQ(Colors(out / "pack", 400, 0), expected);
+  EXPECT_EQ(Colors(out / "pack", 400, 3), Colors(out / "pack", 7, 3));
+}
+
+TEST_F(PreviewPackImportFormationTest, RefusalsWriteNothing) {
+  std::vector<int> art(16 * 16, kNone);
+  art[0] = Pal(2, 1);
+  art[1] = Pal(5, 1);  // two rows in one quadrant
+  const auto png = WriteArt(art, 16, 16);
+  const auto resident = ReadText(pack_ / "resident.4bpp");
+  const auto metadata = ReadText(pack_ / "metadata.json");
+  const std::string p = png.string();
+  nlohmann::json report;
+  EXPECT_FALSE(
+      Import({"--png", p, "--cell", "0,0=400/5", "--in-place"}, &report).ok());
+  // Transparent without a backing, an animated backing, an id in use, an id
+  // twice, and a full pack.
+  const auto one = WriteArt(
+      [&] {
+        std::vector<int> a(16 * 16, kNone);
+        a[0] = Pal(4, 9);
+        return a;
+      }(),
+      16, 16, "one.png");
+  const std::string o = one.string();
+  EXPECT_FALSE(Import({"--png", o, "--cell", "0,0=400", "--in-place"}).ok());
+  EXPECT_FALSE(
+      Import({"--png", o, "--cell", "0,0=400/300", "--in-place"}).ok());
+  EXPECT_FALSE(Import({"--png", o, "--cell", "0,0=6/5", "--in-place"}).ok());
+  EXPECT_FALSE(Import({"--png", o, "--cell", "0,0=400/5", "--cell", "0,0=400/5",
+                       "--in-place"})
+                   .ok());
+  EXPECT_FALSE(Import({"--png", o, "--cell", "0,0=400/5", "--char-limit", "20",
+                       "--in-place"})
+                   .ok());
+  ASSERT_TRUE(
+      Import({"--png", o, "--cell", "0,0=400/5", "--dry-run"}, &report).ok());
+  EXPECT_FALSE(report["written"].get<bool>());
+  EXPECT_EQ(ReadText(pack_ / "resident.4bpp"), resident);
+  EXPECT_EQ(ReadText(pack_ / "metadata.json"), metadata);
+}
+
 }  // namespace
 }  // namespace yaze::cli::handlers

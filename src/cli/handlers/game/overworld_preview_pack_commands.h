@@ -142,6 +142,43 @@ class OverworldPreviewPackEditCommandHandler
                        resources::OutputFormatter& formatter) override;
 };
 
+/**
+ * @brief Import a finished PNG formation into a graphics-preview pack as the
+ * display art of hand-listed Tile16 ids.
+ *
+ * The art keeps its exact BGR555 colors. Transparent pixels show a named
+ * backing Tile16 (its pack display words), so a gate can stand in this area's
+ * own water. Each 8x8 quadrant must fit one palette row; characters already in
+ * the pack are reused, flipped ones included. Only display art changes: the
+ * global Tile16 definition, and so the collision, stays with the chosen id.
+ */
+class OverworldPreviewPackImportFormationCommandHandler
+    : public resources::CommandHandler {
+ public:
+  std::string GetName() const override {
+    return "overworld-preview-pack-import-formation";
+  }
+  std::string GetUsage() const override {
+    return "overworld-preview-pack-import-formation (--pack <dir> "
+           "[--base-char <n>] | --manifest <preview.json> --map <id>) "
+           "--png <RGBA or indexed png> [--clear <x>,<y>,<w>,<h>]... "
+           "[--layer <png>@<x>,<y>]... [--color <bgr555>=<bgr555>]... "
+           "--cell <x>,<y>=<tile16>[/<backing tile16>]... "
+           "[--backing <tile16>] [--priority-cell <x>,<y>[:<quadrants>]]... "
+           "[--rows <list, default 2-7>] [--char-limit <n, default 448>] "
+           "[--replace] (--dry-run | --out <new dir> | --in-place)";
+  }
+  std::string GetDefaultFormat() const override { return "json"; }
+  std::string GetOutputTitle() const override {
+    return "Preview Pack Formation Import";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze
