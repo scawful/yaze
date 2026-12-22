@@ -48,7 +48,8 @@ struct PrivateRomAreaPicture {
 class PrivateRomPreview {
  public:
   // `project` may be null. It supplies the ROM layout and graphics settings,
-  // and is only read during this call.
+  // and is only read during this call. Its expected ROM hash is not applied,
+  // so check the bytes against the queue entry first.
   static absl::StatusOr<std::unique_ptr<PrivateRomPreview>> Create(
       const std::vector<uint8_t>& baseline,
       const std::vector<uint8_t>& candidate,
@@ -58,7 +59,8 @@ class PrivateRomPreview {
   const std::vector<PrivateRomChangedArea>& areas() const;
   bool bytes_differ() const;
   int compared_maps() const;
-  // Screens whose Tile16 cells could not be read, with the reason.
+  // What the pictures do not cover: screens whose Tile16 cells could not be
+  // read, with the reason, and graphics that come from the project.
   const std::vector<std::string>& not_compared() const;
   // Why there is nothing to draw. Empty when areas() is not.
   std::string EmptyReason() const;

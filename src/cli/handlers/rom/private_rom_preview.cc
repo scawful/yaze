@@ -19,6 +19,7 @@
 #include "app/service/render_service.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "core/features.h"
+#include "core/gfx_sheet_source.h"
 #include "core/project.h"
 #include "core/rom_settings.h"
 #include "core/source_artifact_publisher.h"
@@ -206,10 +207,25 @@ absl::StatusOr<std::unique_ptr<PrivateRomPreview>> PrivateRomPreview::Create(
     state->areas.push_back(std::move(area));
 
   if (!state->areas.empty()) {
+    // The expected hash names the project's own ROM, so no private copy can
+    // match it. The caller has already checked both files against the SHA-256
+    // recorded with the offer. The ROM role and graphics layout checks stay.
+    std::optional<project::YazeProject> render_project;
+    if (project) {
+      render_project = *project;
+      render_project->rom_metadata.expected_hash.clear();
+    }
+    const auto* sources = render_project ? &*render_project : nullptr;
     RETURN_IF_ERROR(app::service::LoadProjectRenderGameData(
-        state->before, project, state->before_data));
+        state->before, sources, state->before_data));
     RETURN_IF_ERROR(app::service::LoadProjectRenderGameData(
-        state->after, project, state->after_data));
+        state->after, sources, state->after_data));
+    if (project && (core::GfxSheetSource::Selected(*project) ||
+                    !project->overworld_graphics_preview.empty())) {
+      state->not_compared.push_back(
+          "Both pictures use the project's source graphics. A private ROM's "
+          "own changes to those graphics are not shown.");
+    }
     ASSIGN_OR_RETURN(auto graphics, ResolveOverworldRenderGraphicsPreview(
                                         project, std::nullopt));
     state->graphics_preview = std::move(graphics.preview);

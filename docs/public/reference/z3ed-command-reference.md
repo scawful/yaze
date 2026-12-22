@@ -1007,6 +1007,8 @@ ROM is still the baseline: `same_as_baseline`, `same_as_private`,
 
 Only overworld maps are drawn. `not_compared` lists what the pictures do not
 cover, so a private ROM with only dungeon or code changes has no pictures.
+When the project selects source graphics, both sides use them, so changes a
+private ROM makes to those graphics are not shown.
 
 `proposal-open --id` opens a queued entry of any kind in the project that is
 already open in yaze. It does not start yaze or switch projects:

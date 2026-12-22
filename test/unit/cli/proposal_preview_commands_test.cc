@@ -15,12 +15,14 @@
 #include <gtest/gtest.h>
 
 #include "absl/cleanup/cleanup.h"
+#include "app/service/project_render_data.h"
 #include "cli/handlers/game/overworld_map_diff_commands.h"
 #include "cli/handlers/rom/private_rom_preview.h"
 #include "cli/handlers/rom/proposal_preview_commands.h"
 #include "cli/handlers/rom/review_proposal_commands.h"
 #include "cli/service/command_registry.h"
 #include "core/features.h"
+#include "core/gfx_sheet_source.h"
 #include "core/project.h"
 #include "core/proposal_queue.h"
 #include "core/rom_settings.h"
@@ -32,6 +34,7 @@
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "unit/zelda3/overworld_allocation_test_rom.h"
 #include "util/indexed_png.h"
+#include "zelda3/game_data.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_item.h"
 
@@ -340,6 +343,66 @@ TEST_F(ProposalPreviewCommandsTest, ProjectOptInCoversPrivatePageTile16Roms) {
   ASSERT_TRUE(preview.ok()) << preview.status();
   EXPECT_TRUE((*preview)->areas().empty());
   EXPECT_EQ((*preview)->compared_maps(), 192);
+}
+
+TEST_F(ProposalPreviewCommandsTest, DrawsPrivateRomsUnderAnExpectedHash) {
+  // The project records its own ROM's hash and selects source graphics. No
+  // private ROM can match that hash, and it must still be drawn.
+  auto before = DrawableRom();
+  before[0x7FD9] = 1;  // US graphics tables
+  auto after = before;
+  after[kMap83FirstSpriteX] = 0x18;
+  const std::vector<uint8_t> baseline(before.begin(), before.end());
+  const std::vector<uint8_t> candidate(after.begin(), after.end());
+
+  const std::vector<uint8_t> pixels(4096, 3);
+  WriteFile(dir_ / "Data/graphics/sheet.txt",
+            core::GfxSheetSource::EncodeText(pixels));
+  const json spec = {
+      {"schema_version", 2},
+      {"start", "0x40D000"},
+      {"capacity", "0x3000"},
+      {"encoding", "lz2"},
+      {"sheets", json::array({{{"global_sheet", 0xF6},
+                               {"source", "sheet.txt"},
+                               {"decoded_sha256",
+                                core::GfxSheetSource::DecodedSha256(pixels)},
+                               {"why", "private ROM picture fixture"}}})}};
+  WriteFile(dir_ / "Data/graphics/source_sprite_sheets.json", spec.dump());
+
+  project::YazeProject project;
+  project.filepath = (dir_ / "Bound.yaze").string();
+  project.code_folder = dir_.string();
+  project.name = "Bound";
+  project.feature_flags = flags_;
+  project.graphics_sheets.source_spec =
+      "Data/graphics/source_sprite_sheets.json";
+  project.graphics_sheets.source_spec_sha1 =
+      core::GfxSheetSource::SpecSha1(spec.dump());
+  project.rom_metadata.expected_hash = std::string(40, 'a');
+  const auto saved = project.Save();
+  ASSERT_TRUE(saved.ok()) << saved;
+
+  // Every other render of this project still refuses a foreign ROM.
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(candidate).ok());
+  zelda3::GameData data;
+  const auto refused =
+      app::service::LoadProjectRenderGameData(rom, &project, data);
+  EXPECT_THAT(std::string(refused.message()),
+              HasSubstr("expected ROM identity"));
+
+  auto preview =
+      handlers::PrivateRomPreview::Create(baseline, candidate, &project);
+  ASSERT_TRUE(preview.ok()) << preview.status();
+  ASSERT_EQ((*preview)->areas().size(), 1u);
+  EXPECT_THAT((*preview)->not_compared(),
+              ElementsAre(HasSubstr("project's source graphics")));
+  const auto picture = (*preview)->Render((*preview)->areas().front());
+  ASSERT_TRUE(picture.ok()) << picture.status();
+  EXPECT_FALSE(picture->before_png.empty());
+  EXPECT_NE(picture->before_png, picture->after_png);
+  EXPECT_EQ(project.rom_metadata.expected_hash, std::string(40, 'a'));
 }
 
 class ProposalOpenByIdTest : public ProposalPreviewCommandsTest {
