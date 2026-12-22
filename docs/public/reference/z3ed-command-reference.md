@@ -992,9 +992,11 @@ On a native overworld ROM, every tracked sprite, entrance and return uses one of
 255 placement slots. A deleted sprite keeps its slot until the ROM is saved and
 reopened, so Undo can restore it. `placement_slots_total` and
 `placement_slots_available` report the table after the edit, and
-`placement_slots_warning` appears when 16 or fewer slots are left. With no slot
-left, adding fails with `RESOURCE_EXHAUSTED`; `overworld-move-sprite --id`
-changes an existing sprite without using a slot.
+`placement_slots_warning` appears when 16 or fewer slots are left. The table only
+records placement IDs for Yaze. With no slot left, a new sprite is still added,
+without an ID, and can be moved, changed and removed like the sprites the game
+came with. The real limits are 128 sprites in one list and the space for the
+lists. Adding still fails with `RESOURCE_EXHAUSTED` when either is full.
 
 Sprite lists for maps `$00-$9F` also share one fixed block of ROM.
 `main_sprite_bytes_total` and `main_sprite_bytes_available` report it, with

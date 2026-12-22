@@ -454,6 +454,7 @@ absl::StatusOr<std::vector<gfx::Tile16>> ReadMap16Tiles(
 // Room left in the native placement table. Every placement ever added holds a
 // slot until it is deleted, saved and reopened, so the count of live sprites
 // alone does not say how many more can be placed.
+// A full table does not stop sprite adds: they go in without a placement ID.
 struct NativePlacementCapacity {
   int total = 0;
   int available = 0;  // unused slots plus deleted sprites that can give theirs

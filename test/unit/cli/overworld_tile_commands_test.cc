@@ -672,7 +672,7 @@ TEST_F(OverworldTileRomTest, NativePairKeepsExitPlacementAndHistory) {
 }
 
 TEST_F(OverworldTileRomTest, NativeAddSpriteReportsPlacementSlots) {
-  for (const size_t spare : {size_t{100}, size_t{10}}) {
+  for (const size_t spare : {size_t{100}, size_t{10}, size_t{0}}) {
     SCOPED_TRACE(spare);
     test::native_overworld::NativeDirectoryFixture fixture(192);
     ASSERT_NO_FATAL_FAILURE(SeedValidationFixture(&fixture));
@@ -704,9 +704,9 @@ TEST_F(OverworldTileRomTest, NativeAddSpriteReportsPlacementSlots) {
     ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
     EXPECT_EQ(json.value("placement_slots_total", 0), 255) << json.dump();
     EXPECT_EQ(json.value("placement_slots_available", -1),
-              static_cast<int>(spare) - 1)
+              spare == 0 ? 0 : static_cast<int>(spare) - 1)
         << json.dump();
-    EXPECT_EQ(json.contains("placement_slots_warning"), spare == 10)
+    EXPECT_EQ(json.contains("placement_slots_warning"), spare <= 10)
         << json.dump();
     // Map $B0 stores its lists elsewhere, so this add leaves them alone.
     const auto room = rom::MeasureNativeMainSpriteData(fixture.bytes, {});
