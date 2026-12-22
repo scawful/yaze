@@ -229,6 +229,14 @@ class DungeonEditorV2 : public Editor {
   absl::StatusOr<std::function<absl::Status()>> PrepareRoomExchange(
       int first, int second, std::string* summary);
   absl::Status ApplyRoomTransfer(const DungeonRoomTransferPlan& plan);
+  // Authored content of one room, loading it when needed. Reads only.
+  absl::StatusOr<DungeonRoomDocument> CaptureRoomDocument(int room_id);
+  // Replaces the selected domains of one room with content merged from another
+  // copy of the project, as one Undo step. The room must still fit beside every
+  // other unsaved room; otherwise nothing changes. An identical room succeeds
+  // without adding history.
+  absl::Status BringInRoom(int room_id, const DungeonRoomDocument& merged,
+                           uint16_t domains);
   absl::Status EditRoomMetadata(int room_id, const RoomMetadataEdit& edit);
   // Shared roomset assignment (background slots 3-6); zero inherits main.
   absl::Status EditRoomGraphicsSheet(int room_id, int slot, int sheet_id);
@@ -1018,6 +1026,7 @@ class DungeonEditorV2 : public Editor {
   absl::Status PreflightRoomTransfer(
       const DungeonRoomTransferPlan& plan,
       const DungeonRoomTransferPlan* other = nullptr);
+  void CaptureTransferSelection(DungeonRoomTransferPlan& plan);
   absl::Status RestoreRoomTransfer(int room_id,
                                    const DungeonRoomDocument& document);
   void RefreshSelectionEditViews(int room_id,

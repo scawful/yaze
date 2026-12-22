@@ -857,9 +857,18 @@ absl::StatusOr<uint32_t> FindFirstFit(
         return begin;
       }
     }
-    return absl::ResourceExhaustedError(
-        absl::StrFormat("No %u-byte allocation fits fixed pointer bank 0x%02X",
-                        size, layout.pointer_bank));
+    uint32_t largest = 0;
+    for (const auto& interval : free_intervals) {
+      const uint32_t begin = std::max(interval.begin, bank_begin);
+      const uint32_t end = std::min(interval.end, bank_end);
+      if (begin < end)
+        largest = std::max(largest, end - begin);
+    }
+    return absl::ResourceExhaustedError(absl::StrFormat(
+        "Not enough ROM space in fixed pointer bank 0x%02X: %u bytes short. "
+        "This room needs %u bytes in one piece, but the largest free gap is "
+        "%u bytes",
+        layout.pointer_bank, size - largest, size, largest));
   }
 
   for (const auto& interval : free_intervals) {
@@ -878,13 +887,21 @@ absl::StatusOr<uint32_t> FindFirstFit(
       candidate = bank_end;
     }
   }
+  // One stream cannot cross a LoROM bank, so measure usable pieces only.
   uint32_t largest = 0;
-  for (const auto& interval : free_intervals)
-    largest = std::max(largest, interval.end - interval.begin);
+  for (const auto& interval : free_intervals) {
+    for (uint32_t begin = interval.begin; begin < interval.end;) {
+      const uint32_t bank_end = ((begin / kLoRomBankSize) + 1) * kLoRomBankSize;
+      const uint32_t end = std::min(interval.end, bank_end);
+      if (EncodePointer(layout, begin).ok())
+        largest = std::max(largest, end - begin);
+      begin = end;
+    }
+  }
   return absl::ResourceExhaustedError(absl::StrFormat(
-      "Not enough ROM space: this room needs %u bytes in one piece, but the "
-      "largest free gap is %u bytes",
-      size, largest));
+      "Not enough ROM space: %u bytes short. This room needs %u bytes in one "
+      "piece, but the largest free gap is %u bytes",
+      size - std::min(size, largest), size, largest));
 }
 
 void ConsumeInterval(std::vector<DungeonStreamPcRange>* free_intervals,

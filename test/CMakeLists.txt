@@ -546,6 +546,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_room_edit_test.cc
     unit/editor/dungeon_selection_edit_test.cc
     unit/editor/dungeon_connection_edit_test.cc
+    unit/editor/dungeon_room_merge_test.cc
     unit/editor/dungeon_room_transfer_test.cc
     unit/editor/dungeon_selection_edits_lifecycle_test.cc
     unit/editor/dungeon_connection_edits_lifecycle_test.cc

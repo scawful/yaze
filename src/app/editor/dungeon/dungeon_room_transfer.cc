@@ -226,6 +226,16 @@ bool SameDungeonRoomDocument(const DungeonRoomDocument& a,
          SameWater(a.water, b.water);
 }
 
+bool SameDungeonRoomObjects(const DungeonRoomDocument& a,
+                            const DungeonRoomDocument& b) {
+  return SamePortableObjectContents(a.contents, b.contents);
+}
+
+bool SameDungeonRoomWater(const DungeonRoomDocument& a,
+                          const DungeonRoomDocument& b) {
+  return SameWater(a.water, b.water);
+}
+
 bool DungeonRoomTransferPlan::changed() const {
   return !SameDungeonRoomDocument(before, after);
 }
