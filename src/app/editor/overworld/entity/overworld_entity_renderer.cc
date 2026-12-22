@@ -1,5 +1,6 @@
 #include "overworld_entity_renderer.h"
 #include "zelda3/overworld/quest_actor_preview.h"
+#include "zelda3/overworld/quest_placements.h"
 
 #include <algorithm>
 #include <cmath>
@@ -31,6 +32,14 @@ namespace editor {
 
 using namespace ImGui;
 using EntityType = zelda3::GameEntity::EntityType;
+
+OverworldEntityRenderer::OverworldEntityRenderer(zelda3::Overworld* overworld,
+                                                 gui::Canvas* canvas)
+    : quests_(std::make_unique<zelda3::QuestPlacements>()),
+      overworld_(overworld),
+      canvas_(canvas) {}
+
+OverworldEntityRenderer::~OverworldEntityRenderer() = default;
 
 ImVec4 EntityMarkerColor(const gui::Theme& theme, EntityType type,
                          bool is_hole) {
@@ -426,6 +435,7 @@ void DrawQuestActor(const gui::CanvasRuntime& rt, ImVec2 origin, int x, int y,
 }
 }  // namespace
 void OverworldEntityRenderer::LoadQuests(const project::YazeProject* project) {
+  auto& quests = *quests_;
   quests = {};
   quest_message.clear();
   quest_art.clear();
@@ -455,14 +465,13 @@ void OverworldEntityRenderer::DrawQuestControls(
     LoadQuests(project);
   if (!quest_message.empty())
     ImGui::TextWrapped("%s", quest_message.c_str());
+  auto& quests = *quests_;
   for (auto& g : quests.groups) {
     if (g.area != map_id)
       continue;
     ImGui::PushID(g.name.c_str());
     if (ImGui::CollapsingHeader(g.name.c_str())) {
-      ImGui::TextWrapped(
-          "Shift quest positions in tiles. Terrain and normal sprites stay in "
-          "place. Save terrain separately and Build to play.");
+      ImGui::TextUnformatted("Group shift in tiles");
       if (!entity_visibility_.sprites)
         ImGui::Checkbox("Show sprites", &entity_visibility_.sprites);
       ImGui::InputInt("Right", &g.dx);
@@ -480,7 +489,29 @@ void OverworldEntityRenderer::DrawQuestControls(
                         -511, 511, "%d px");
         ImGui::PopID();
       }
-      bool fits = quests.Fits(g);
+      const bool fits = quests.Fits(g);
+      if (!g.offsets.empty()) {
+        const bool shifted = g.dx || g.dy;
+        ImGui::TextDisabled("%d linked trigger%s%s",
+                            static_cast<int>(g.offsets.size()),
+                            g.offsets.size() == 1 ? "" : "s",
+                            !shifted && g.changed() ? " unchanged" : "");
+        if (shifted && fits) {
+          // Allow two pairs side by side when the panel is wide enough.
+          const float pair_width = ImGui::CalcTextSize("$FFFF -> $FFFF").x;
+          const bool two_columns =
+              ImGui::GetContentRegionAvail().x >=
+              2 * pair_width + ImGui::GetStyle().ItemSpacing.x;
+          for (size_t i = 0; i < g.offsets.size(); ++i) {
+            const auto& offset = g.offsets[i];
+            if (two_columns && (i % 2))
+              ImGui::SameLine();
+            ImGui::Text("$%04X -> $%04X", offset.value, g.MovedOffset(offset));
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip("%s", offset.key.c_str());
+          }
+        }
+      }
       if (!fits)
         ImGui::TextUnformatted("Outside this map");
       if (ImGui::Button("Reset preview"))
@@ -533,6 +564,7 @@ void OverworldEntityRenderer::DrawSpritesForWorld(const gui::CanvasRuntime& rt,
   }
   const bool draw_labels =
       entity_visibility_.labels && ShouldRenderEntityLabels(rt.scale);
+  const auto& quests = *quests_;
   for (const auto& g : quests.groups) {
     if (OverworldCanvasLayout::WorldForMap(g.area) != world || !quests.Fits(g))
       continue;

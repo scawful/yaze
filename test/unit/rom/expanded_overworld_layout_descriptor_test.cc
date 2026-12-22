@@ -6,6 +6,73 @@ namespace {
 
 using namespace expanded_overworld_layout_test_support;
 
+TEST(QuestPlacementsTest, LinkedTriggersPreviewExactlyWhatSaveWrites) {
+  const std::string data = R"(!Area = $AB
+!PoolX = $06D0
+!PoolY = $0AB0
+!West = $059A
+!East = $059C
+!SouthWest = $061A
+!SouthEast = $061C
+!FrogX = $07A4
+!FrogY = $0B00
+; @quest Area Frog Choir
+; @point Pool 32 32
+; @point Frog 16 16 46 6
+; @offset West 0 0
+; @offset East 1 0
+; @offset SouthWest 0 1
+; @offset SouthEast 1 1
+)";
+  zelda3::QuestPlacements doc, reopened;
+  ASSERT_TRUE(doc.Parse(data));
+  auto& g = doc.groups.front();
+  ASSERT_EQ(g.offsets.size(), 4);
+  g.points[1].adjustment[0] = 16;
+  g.points[1].adjustment[1] = -8;
+  ASSERT_TRUE(reopened.Parse(doc.Moved()));
+  for (size_t i = 0; i < g.offsets.size(); ++i) {
+    EXPECT_EQ(g.MovedOffset(g.offsets[i]), g.offsets[i].value);
+    EXPECT_EQ(reopened.groups[0].offsets[i].value, g.offsets[i].value);
+  }
+  g.Reset();
+  EXPECT_EQ(doc.Moved(), data);
+  g.dx = 2;
+  g.dy = -1;
+  const std::array<int, 4> expected = {0x51E, 0x520, 0x59E, 0x5A0};
+  const auto moved = doc.Moved();
+  EXPECT_EQ(moved.size(), data.size());
+  ASSERT_TRUE(reopened.Parse(moved));
+  for (size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_EQ(g.MovedOffset(g.offsets[i]), expected[i]);
+    EXPECT_EQ(reopened.groups[0].offsets[i].key, g.offsets[i].key);
+    EXPECT_EQ(reopened.groups[0].offsets[i].value, expected[i]);
+  }
+  g.dx = 20;
+  EXPECT_FALSE(doc.Fits(g));
+  EXPECT_TRUE(doc.Moved().empty());
+}
+
+TEST(QuestPlacementsTest, RejectsTriggerOutsideMapEvenWhenAnchorStillFits) {
+  zelda3::QuestPlacements doc;
+  const std::string source = R"(!Area = $80
+!PoolX = $0000
+!PoolY = $0000
+!Trigger = $003E
+; @quest Area Spring
+; @point Pool 16 16
+; @offset Trigger 31 0
+)";
+  ASSERT_TRUE(doc.Parse(source));
+  doc.groups[0].dx = 1;
+  EXPECT_FALSE(doc.Fits(doc.groups[0]));
+  EXPECT_TRUE(doc.Moved().empty());
+  // A four-digit write must never overwrite the next bytes in the include.
+  auto truncated = source;
+  truncated.replace(source.find("$003E"), 5, "$3E");
+  EXPECT_FALSE(doc.Parse(truncated));
+}
+
 TEST(QuestPlacementsTest, GroupMoveReopensWithPixelsAndMap16InSync) {
   const std::string data = R"(!Area = $AB
 !PoolX = $06D0

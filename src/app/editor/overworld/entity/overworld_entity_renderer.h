@@ -8,7 +8,6 @@
 #include <memory>
 #include <vector>
 #include "app/editor/sprite/actor_canvas_preview.h"
-#include "zelda3/overworld/quest_placements.h"
 
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/editor/overworld/entity/entity_visibility.h"
@@ -24,6 +23,9 @@
 
 namespace yaze {
 class Rom;
+namespace zelda3 {
+struct QuestPlacements;
+}  // namespace zelda3
 namespace project {
 struct YazeProject;
 }  // namespace project
@@ -81,8 +83,8 @@ class OverworldEntityRenderer {
   /// Optional: true when a sprite occurrence in @p phase cannot load its
   /// sheets on its own parent map. Drawn as a warning outline on the canvas.
   std::function<bool(const zelda3::Sprite&, int phase)> sprite_invalid_fn;
-  OverworldEntityRenderer(zelda3::Overworld* overworld, gui::Canvas* canvas)
-      : overworld_(overworld), canvas_(canvas) {}
+  OverworldEntityRenderer(zelda3::Overworld* overworld, gui::Canvas* canvas);
+  ~OverworldEntityRenderer();
 
   struct PlacementPreview {
     zelda3::SpritePreviewImage image;
@@ -185,7 +187,7 @@ class OverworldEntityRenderer {
   // Read-only bird / flute markers. Loaded from the ROM plus project symbols.
   void LoadQuests(const project::YazeProject* project);
   void DrawQuestControls(int map_id, const project::YazeProject* project);
-  zelda3::QuestPlacements quests;
+  std::unique_ptr<zelda3::QuestPlacements> quests_;
   std::filesystem::path quest_path;
   std::string quest_art, quest_message;
   void ReloadFlyLocations(const Rom& rom, const project::YazeProject* project);

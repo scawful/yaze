@@ -18,11 +18,19 @@ struct QuestPlacements {
     int adjustment[2] = {};
   };
   struct Group {
+    struct Offset {
+      std::string key;
+      int value;
+    };
     std::string name;
     int area = 0;
     std::vector<Point> points;
-    std::vector<size_t> offsets;
+    std::vector<Offset> offsets;
     int dx = 0, dy = 0;
+    int MovedOffset(const Offset& offset) const {
+      // One word per tile in the engine's 64-column Map16 buffer.
+      return offset.value + 2 * (64 * dy + dx);
+    }
     bool changed() const {
       return dx || dy ||
              std::any_of(points.begin(), points.end(), [](const Point& p) {
@@ -42,12 +50,18 @@ struct QuestPlacements {
   bool Parse(const std::string& bytes) {
     *this = {};
     source = bytes;
-    std::map<std::string, std::pair<int, size_t>> values;
+    struct Literal {
+      int number;
+      size_t width;
+    };
+    std::map<std::string, Literal> values;
     std::set<std::string> used;
-    auto read = [&](const std::string& key, int& v) {
+    auto read = [&](const std::string& key, int& v, size_t width = 4) {
       if (!values.count(key) || !used.insert(key).second)
         return false;
-      v = values.at(key).first;
+      if (width && values.at(key).width != width)
+        return false;
+      v = values.at(key).number;
       return true;
     };
     std::istringstream in(bytes);
@@ -72,8 +86,8 @@ struct QuestPlacements {
         if (result.ec != std::errc{} || result.ptr != end ||
             values.count(key) || v < 0)
           return false;
-        values[key] = {v, pos + line.find('$') + 1};
-        positions[key] = values[key].second;
+        values[key] = {v, lit.size() - 1};
+        positions[key] = pos + line.find('$') + 1;
       } else if (op == ";") {
         if (!(tokens >> op) || op[0] != '@')
           continue;
@@ -81,7 +95,7 @@ struct QuestPlacements {
           return false;
         if (op == "@quest") {
           Group g;
-          if (!read(key, g.area) || g.area < 128 || g.area >= 192 ||
+          if (!read(key, g.area, 0) || g.area < 128 || g.area >= 192 ||
               !std::getline(tokens >> std::ws, g.name))
             return false;
           groups.push_back(g);
@@ -114,7 +128,7 @@ struct QuestPlacements {
           if (p.x % 16 || p.y % 16 || x >= 32 || y >= 32 ||
               v != 2 * (y * 64 + x))
             return false;
-          g.offsets.push_back(positions.at(key));
+          g.offsets.push_back({key, v});
         } else
           return false;
       } else
@@ -132,6 +146,12 @@ struct QuestPlacements {
   static bool Fits(const Group& g) {
     if (g.dx < -31 || g.dy < -31 || g.dx > 31 || g.dy > 31)
       return false;
+    for (const auto& offset : g.offsets) {
+      const int tile = offset.value / 2;
+      const int x = tile % 64 + g.dx, y = tile / 64 + g.dy;
+      if (x < 0 || x >= 32 || y < 0 || y >= 32)
+        return false;
+    }
     for (const auto& p : g.points) {
       for (int delta : p.adjustment)
         if (delta < -511 || delta > 511 || (p.chr < 0 && delta))
@@ -160,11 +180,8 @@ struct QuestPlacements {
         write(positions.at(p.key + "X"), p.x + 16 * g.dx + p.adjustment[0]);
         write(positions.at(p.key + "Y"), p.y + 16 * g.dy + p.adjustment[1]);
       }
-      for (auto at : g.offsets) {
-        int v = 0;
-        std::from_chars(source.data() + at, source.data() + at + 4, v, 16);
-        write(at, v + 2 * (64 * g.dy + g.dx));
-      }
+      for (const auto& offset : g.offsets)
+        write(positions.at(offset.key), g.MovedOffset(offset));
     }
     return out;
   }
