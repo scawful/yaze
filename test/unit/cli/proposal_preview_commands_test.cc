@@ -155,7 +155,7 @@ TEST_F(ProposalPreviewCommandsTest, WritesOneBeforeAfterPicturePerChangedArea) {
 
   // The two halves show the same screen with the sprite in another place.
   const auto png = ReadFile(out_ / "map-83.png");
-  const auto image = util::DecodePng({png.begin(), png.end()});
+  const auto image = ::yaze::util::DecodePng({png.begin(), png.end()});
   ASSERT_TRUE(image.ok()) << image.status();
   ASSERT_EQ(image->width, 512 * 2 + 8);
   ASSERT_EQ(image->height, 512 + 24);

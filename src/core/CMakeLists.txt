@@ -49,6 +49,7 @@ set(YAZE_CORE_LIB_SOURCES
   project_native_import.cc
   actor_proposal.cc
   planning_ops_index.cc
+  plan_work_snapshot.cc
   project_plan.cc
   project_plan_agent.cc
   terrain_catalog.cc

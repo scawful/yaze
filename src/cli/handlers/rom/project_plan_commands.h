@@ -46,7 +46,7 @@ class PlanStatusCommandHandler : public resources::CommandHandler {
   std::string GetName() const override { return "plan-status"; }
   std::string GetUsage() const override {
     return "plan-status (--project <file.yaze> | --plan <plan.json>) "
-           "[--format <json|text>]";
+           "[--work <query|all>] [--format <json|text>]";
   }
   bool RequiresRom() const override { return false; }
   Descriptor Describe() const override;
