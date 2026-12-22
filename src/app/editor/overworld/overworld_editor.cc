@@ -811,6 +811,13 @@ void OverworldEditor::Initialize() {
        [this]() { ToggleBgSubscreenLayer(); }},
       {[this]() { return fg_subscreen_layer_enabled(); },
        [this]() { ToggleFgSubscreenLayer(); }});
+  map_properties_system_->SetPerScreenSubscreenControls(
+      {.bg_is_on =
+           [this](int id) { return bg_subscreen_layer_enabled_for(id); },
+       .set_bg = [this](int id, bool on) { SetBgSubscreenLayerFor(id, on); },
+       .fg_is_on =
+           [this](int id) { return fg_subscreen_layer_enabled_for(id); },
+       .set_fg = [this](int id, bool on) { SetFgSubscreenLayerFor(id, on); }});
   map_properties_system_->SetEventOverlayControls(
       {[this]() { return event_overlay_preview_enabled(); },
        [this]() { ToggleEventOverlayPreview(); }},
@@ -1809,6 +1816,8 @@ absl::Status OverworldEditor::Update() {
 
     ImGui::EndPopup();
   }
+
+  DrawPngExportModal();
 
   // ===========================================================================
   // Centralized Entity Interaction Logic (extracted to dedicated method)
@@ -5754,6 +5763,42 @@ void OverworldEditor::DrawOverworldMenu(const MenuHostActions& host_actions) {
     if (ImGui::MenuItem(ICON_MD_SYNC " Reload Project Graphics", nullptr, false,
                         ow_loaded && TerrainProject() != nullptr)) {
       report_status(ReloadProjectGraphics());
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem(ICON_MD_IMAGE " Export PNG Render...", nullptr, false,
+                        ow_loaded)) {
+      OverworldPngExportTarget initial_target =
+          OverworldPngExportTarget::kKalyxo;
+      if (editing_minish && !bg_active_) {
+        initial_target = OverworldPngExportTarget::kMinishWorld;
+      } else if (current_world_ == 1) {
+        initial_target = OverworldPngExportTarget::kEonAbyss;
+      } else if (current_world_ == 2) {
+        initial_target = OverworldPngExportTarget::kSpecialOverworld;
+      }
+      OpenPngExportDialog(initial_target);
+    }
+    if (ImGui::BeginMenu(ICON_MD_CONTENT_COPY " Copy PNG to Clipboard",
+                         ow_loaded)) {
+      auto copy_target = [&](OverworldPngExportTarget target, bool enabled) {
+        if (ImGui::MenuItem(OverworldPngExportTargetLabel(target), nullptr,
+                            false, enabled)) {
+          OverworldPngExportOptions opts;
+          opts.target = target;
+          opts.subscreen = CaptureSubscreenVisibility();
+          if (minish_) {
+            opts.selected_minish_index = minish_->index();
+          }
+          report_status(CopyPngExportToClipboard(opts));
+        }
+      };
+      copy_target(OverworldPngExportTarget::kKalyxo, ow_loaded);
+      copy_target(OverworldPngExportTarget::kEonAbyss, ow_loaded);
+      copy_target(OverworldPngExportTarget::kSpecialOverworld, ow_loaded);
+      copy_target(OverworldPngExportTarget::kStitchedKalyxoSpecial, ow_loaded);
+      copy_target(OverworldPngExportTarget::kMinishWorld,
+                  ow_loaded && MinishAvailable());
+      ImGui::EndMenu();
     }
     ImGui::Separator();
     {

@@ -655,6 +655,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/tile16_slot_index_test.cc
     unit/editor/tile16_editor_shortcuts_test.cc
     unit/editor/overworld_canvas_layout_test.cc
+    unit/editor/overworld_png_export_test.cc
     unit/editor/canvas_navigation_manager_test.cc
     unit/editor/map_refresh_coordinator_test.cc
     unit/editor/overworld_sheet_preview_test.cc

@@ -587,6 +587,32 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
                             auto_bg ? tr("Background") : tr("Foreground"));
       }
 
+      if (per_screen_subscreen_.bg_is_on && per_screen_subscreen_.set_bg &&
+          per_screen_subscreen_.fg_is_on && per_screen_subscreen_.set_fg) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(tr("Screen Display"));
+        ImGui::TableSetColumnIndex(1);
+        const bool is_bg_active = zelda3::ResolveSubscreenLayerIsBackground(
+            rendered, cur_placement, header);
+        bool show_bg = per_screen_subscreen_.bg_is_on(current_map);
+        {
+          gui::DisabledScope bg_dis(!available || !is_bg_active);
+          if (ImGui::Checkbox(tr("BG##ScreenSubscreenBg"), &show_bg)) {
+            per_screen_subscreen_.set_bg(current_map, show_bg);
+          }
+        }
+        ImGui::SameLine();
+        bool show_fg = per_screen_subscreen_.fg_is_on(current_map);
+        {
+          gui::DisabledScope fg_dis(!available || is_bg_active);
+          if (ImGui::Checkbox(tr("FG##ScreenSubscreenFg"), &show_fg)) {
+            per_screen_subscreen_.set_fg(current_map, show_fg);
+          }
+        }
+      }
+
       ImGui::TableNextRow();
       ImGui::TableSetColumnIndex(0);
       ImGui::TextDisabled("%s", tr("Source"));
@@ -1037,6 +1063,32 @@ void MapPropertiesSystem::SetupCanvasContextMenu(
                fg_subscreen_toggle_, nullptr);
   } else {
     add_toggle(ICON_MD_LAYERS, "Subscreen Layers", overlay_toggle_, nullptr);
+  }
+  if (target.map_id >= 0 && per_screen_subscreen_.bg_is_on &&
+      per_screen_subscreen_.set_bg && per_screen_subscreen_.fg_is_on &&
+      per_screen_subscreen_.set_fg) {
+    const int screen_id = target.map_id;
+    gui::CanvasMenuItem bg_item(
+        absl::StrFormat("Screen $%02X: Background Subscreen", screen_id),
+        ICON_MD_FLIP_TO_BACK, [this, screen_id]() {
+          const bool cur = per_screen_subscreen_.bg_is_on(screen_id);
+          per_screen_subscreen_.set_bg(screen_id, !cur);
+        });
+    bg_item.checked_condition = [this, screen_id]() {
+      return per_screen_subscreen_.bg_is_on(screen_id);
+    };
+    view_menu.subitems.push_back(std::move(bg_item));
+
+    gui::CanvasMenuItem fg_item(
+        absl::StrFormat("Screen $%02X: Foreground Subscreen", screen_id),
+        ICON_MD_FLIP_TO_FRONT, [this, screen_id]() {
+          const bool cur = per_screen_subscreen_.fg_is_on(screen_id);
+          per_screen_subscreen_.set_fg(screen_id, !cur);
+        });
+    fg_item.checked_condition = [this, screen_id]() {
+      return per_screen_subscreen_.fg_is_on(screen_id);
+    };
+    view_menu.subitems.push_back(std::move(fg_item));
   }
   if (!view_menu.subitems.empty()) {
     view_menu.subitems.back().separator_after = true;
