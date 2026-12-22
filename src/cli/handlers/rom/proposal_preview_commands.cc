@@ -179,7 +179,7 @@ absl::Status ProposalPreviewCommandHandler::Execute(
   const json live =
       DescribeLiveRom(project.GetAbsolutePath(project.rom_filename), entry);
   json report = {
-      {"schema", "yaze.proposal_preview.v1"},
+      {"schema", "yaze.private-rom-pictures.v1"},
       {"id", entry.id},
       {"kind", entry.kind},
       {"title", entry.title},
