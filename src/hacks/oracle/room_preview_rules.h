@@ -267,6 +267,31 @@ struct CompiledRoomSheetEntry {
   uint32_t stream_snes = 0;
 };
 
+// In current builds Kalyxo intercepts a subset of sheets before the ordinary
+// remapper. Require both early JMLs and the CPX #$16 pass-through to reach
+// the same table. Never scan for an orphaned table elsewhere in the ROM.
+inline bool FollowKalyxoRemap(const std::vector<uint8_t>& bytes, size_t& pc) {
+  // clang-format off
+  static constexpr int16_t kKalyxo[] = {
+      0xAF,0x1B,0,0x7E,0xD0,4,0x5C,-1,-1,-1,  // outside
+      0xAF,0xCA,0xF3,0x7E,0xC9,0x40,0xD0,4,0x5C,-1,-1,-1,  // Abyss
+      0x5A,0xE0,0x0E,0,0xF0,-1,0xE0,0,0,0xF0,-1,0xE0,2,0,0xF0,-1,
+      0xE0,0x0A,0,0xF0,-1,0xE0,0x61,0,0xF0,-1,0xE0,1,0,0xF0,-1,
+      0xE0,3,0,0xF0,-1,0xE0,0x10,0,0x90,-1,0xE0,0x16,0,0xB0,-1};
+  // clang-format on
+  static constexpr int16_t kPass[] = {0x7a, 0x5c, -1, -1, -1};
+  if (!detail::MatchesCode(bytes, pc, kKalyxo))
+    return false;
+  const size_t pass =
+      pc + sizeof(kKalyxo) / sizeof(kKalyxo[0]) + bytes[pc + 67];
+  const uint32_t target = detail::ReadLe24(bytes, pc + 7);
+  return bytes[pc + 67] < 0x80 && pc / 0x8000 == (pass + 4) / 0x8000 &&
+         detail::MatchesCode(bytes, pass, kPass) &&
+         detail::ReadLe24(bytes, pc + 19) == target &&
+         detail::ReadLe24(bytes, pass + 2) == target &&
+         detail::TryLoRomSpan(bytes, target, 71, &pc);
+}
+
 // Decode the unguarded WallSel_RoomSheetTable scan inside WallSel_RemapBg
 // (reached via $00:E78F -> GfxSheet_GetPtr_BgCA -> JSL WallSel_RemapBg).
 // These entries run before the $7EF3CA == $40 Abyss guard in WallSel_RemapBg
@@ -293,6 +318,8 @@ inline std::vector<CompiledRoomSheetEntry> CompiledRoomSheetTableEntries(
     }
   }
   if (remap_pc == 0)
+    return entries;
+  if (bytes[remap_pc + 5] == 4 && !FollowKalyxoRemap(bytes, remap_pc))
     return entries;
   if (bytes[remap_pc] != 0xAF || bytes[remap_pc + 1] != 0x1B ||
       bytes[remap_pc + 2] != 0x00 || bytes[remap_pc + 3] != 0x7E ||
@@ -384,26 +411,18 @@ inline bool MatchesProjectSelectorHashes(std::string_view name,
          wrapper_sha256 == kSpillwayWrapperAlternate;
 }
 
-// The kit declares the room stream but the words and palette are code
-// overrides. Both verified wrappers have identical dispatch. Only Glacia's
-// unrelated room $DC style row and its comment differ.
-inline bool MatchesProjectSelector(std::string_view name, std::string_view kit,
-                                   const std::filesystem::path& kit_path,
-                                   const std::filesystem::path& code_folder) {
-  if (name != "d4_zora_dark" || kit != "zora_dark_v10")
-    return false;
-  const auto dungeons = code_folder / "Dungeons";
-  const auto definition = core::ComputeSourceArtifactFileSha256(kit_path);
-  const auto selector = core::ComputeSourceArtifactFileSha256(
-      dungeons / "wall_profile_selector.asm");
-  const auto wrapper = core::ComputeSourceArtifactFileSha256(
-      dungeons / "abyss_gbc_interiors.asm");
-  return definition.ok() && selector.ok() && wrapper.ok() &&
-         MatchesProjectSelectorHashes(name, kit, *definition, *selector,
-                                      *wrapper);
-}
+// Verify the compiled and source overrides independently. A successful
+// compiled check returns the stream reached by the active remapper.
+bool MatchesProjectSelector(std::string_view name, std::string_view kit,
+                            const std::filesystem::path& kit_path,
+                            const std::filesystem::path& code_folder);
+std::optional<uint32_t> CompiledSpillwaySheet(const std::vector<uint8_t>& rom);
 
 inline bool MatchesCompiledSelector(const std::vector<uint8_t>& rom) {
+  return CompiledSpillwaySheet(rom).has_value();
+}
+
+inline bool MatchesLegacyCompiledSelector(const std::vector<uint8_t>& rom) {
   // Headerless PC spans, in dispatch order. Include both the entry points
   // and their callees so stale, unreferenced assembled data cannot opt in.
   constexpr std::pair<size_t, size_t> spans[] = {

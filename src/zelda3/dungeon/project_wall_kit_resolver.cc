@@ -382,6 +382,101 @@ absl::StatusOr<KitSource> ResolvePreviewKit(
 
 }  // namespace
 
+bool room_preview_rules::MatchesProjectSelector(
+    std::string_view name, std::string_view kit,
+    const std::filesystem::path& kit_path,
+    const std::filesystem::path& code_folder) {
+  if (name != "d4_zora_dark" || kit != "zora_dark_v10")
+    return false;
+  const auto dungeons = code_folder / "Dungeons";
+  const auto definition = ReadTextFile(kit_path);
+  const auto selector = ReadTextFile(dungeons / "wall_profile_selector.asm");
+  const auto wrapper = ReadTextFile(dungeons / "abyss_gbc_interiors.asm");
+  if (!definition.ok() || !selector.ok() || !wrapper.ok())
+    return false;
+  if (MatchesProjectSelectorHashes(
+          name, kit, core::ComputeSourceArtifactSha256(*definition),
+          core::ComputeSourceArtifactSha256(*selector),
+          core::ComputeSourceArtifactSha256(*wrapper)))
+    return true;
+
+  // Unrelated kit artwork and late selector tables change often. Check
+  // the room binding, then only the routines that drive this override.
+  const auto spec = nlohmann::json::parse(*definition, nullptr, false);
+  const nlohmann::json required = {{"profile", "d4_zora_dark"},
+                                   {"kit", "zora_dark_v10"},
+                                   {"sync_style", "0x85"}};
+  const nlohmann::json binding = {
+      {"room", "037"},
+      {"slot", 5},
+      {"remap_from", "0x22"},
+      {"copy_of", "0x22"},
+      {"source", std::string(kRoomSheet)},
+      {"stream_bank", "0x44"},
+      {"decoded_sha256",
+       "17d586e9909b1284b861c3359500e6c8b8287c678d7ced4463e3a82736a33f84"}};
+  auto includes = [](const auto& obj, const auto& fields) {
+    for (auto it = fields.begin(); it != fields.end(); ++it)
+      if (!obj.contains(it.key()) || obj.at(it.key()) != it.value())
+        return false;
+    return true;
+  };
+  if (!includes(spec, required) || !spec.contains("rooms") ||
+      !spec["rooms"].is_array() ||
+      std::count(spec["rooms"].begin(), spec["rooms"].end(), "037") != 1 ||
+      !spec.contains("room_sheets") || !spec["room_sheets"].is_array())
+    return false;
+  bool bound = false;
+  for (const auto& row : spec["room_sheets"]) {
+    if (!row.is_object() || !row.contains("room"))
+      return false;
+    if (row["room"] != "037")
+      continue;
+    if (bound || !includes(row, binding))
+      return false;
+    bound = true;
+  }
+  if (!bound)
+    return false;
+
+  auto hooked = [](std::string_view source, std::string_view hook) {
+    std::string normalized;
+    for (auto raw : absl::StrSplit(
+             absl::string_view(source.data(), source.size()), '\n')) {
+      std::string line(raw.substr(0, raw.find(';')));
+      absl::RemoveExtraAsciiWhitespace(&line);
+      if (!line.empty())
+        absl::StrAppend(&normalized, "\n", line);
+    }
+    normalized.push_back('\n');
+    return normalized.find(hook) != std::string::npos;
+  };
+  if (!hooked(*selector, "\norg $018979\nJSL WallSel_Sub1\n") ||
+      !hooked(*wrapper, "\norg $1BEE74\nJML AbyssGbc_PalWrap\nNOP\n"))
+    return false;
+
+  // Same active instructions as Oracle 997398fc7. Exclude comments and
+  // post-routine declarations. Keep the branch destinations in each slice.
+  std::string code;
+  auto take = [&](const auto& source, std::string_view label,
+                  std::string_view end = "\n}\n") {
+    const auto body = detail::AsmRoutine(source, label);
+    const auto pos = body.find(end);
+    if (pos == std::string::npos)
+      return false;
+    code.append(body, 0, pos + end.size());
+    return true;
+  };
+  return take(*selector, "WallSel_Sub1", "\n.not_spillway\n") &&
+         take(*selector, "WallSel_D4SpillwayCarpet") &&
+         take(*selector, "WallSel_D4SpillwayStyle") &&
+         take(*selector, "WallSel_LoadExpandedPalD4") &&
+         take(*wrapper, "AbyssGbc_PalWrap", "\n.abyss_pal\n") &&
+         take(*wrapper, "AbyssGbc_GetStyle") &&
+         core::ComputeSourceArtifactSha256(code) ==
+             "1bf435a07a42cb93211adacead3845c9f9767698e76035d0867634be0206492e";
+}
+
 absl::StatusOr<std::optional<ProjectWallKitResolver>>
 ProjectWallKitResolver::LoadFromCodeFolder(
     const std::filesystem::path& code_folder, bool abyss_world) {

@@ -483,13 +483,6 @@ TEST(ProjectWallKitResolverTest, OracleSourceTreeMatchesSpillway) {
       oracle_root / "Dungeons" / "Data" / "kits" / "zora_dark_v10.kit.json";
   const auto wrapper_path =
       oracle_root / "Dungeons" / "abyss_gbc_interiors.asm";
-  const auto selector_hash =
-      core::ComputeSourceArtifactFileSha256(selector_path);
-  ASSERT_TRUE(selector_hash.ok()) << selector_hash.status();
-  ASSERT_TRUE(room_preview_rules::MatchesWallSelectorHash(*selector_hash))
-      << "Unrecognized wall_profile_selector.asm in YAZE_ORACLE_ROOT: "
-      << *selector_hash;
-
   EXPECT_TRUE(room_preview_rules::MatchesProjectSelector(
       "d4_zora_dark", "zora_dark_v10", kit_path, oracle_root));
   const auto light_world =
@@ -504,7 +497,7 @@ TEST(ProjectWallKitResolverTest, OracleSourceTreeMatchesSpillway) {
   EXPECT_EQ((*spillway)->primary_world_override->room_id, 0x37);
   EXPECT_TRUE((*spillway)->primary_world_override->sheets.contains(0x22));
 
-  // Control: real kit + real wrapper with a 1-line-mutated selector is refused.
+  // Allow comments, refuse a stale binding or a changed palette operation.
   TempCodeFolder mutated;
   std::error_code ec;
   const auto copied_kit =
@@ -523,8 +516,67 @@ TEST(ProjectWallKitResolverTest, OracleSourceTreeMatchesSpillway) {
     out << in.rdbuf() << "\n; unknown pin control\n";
     ASSERT_TRUE(out.good());
   }
+  EXPECT_TRUE(room_preview_rules::MatchesProjectSelector(
+      "d4_zora_dark", "zora_dark_v10", copied_kit, mutated.path()));
+
+  std::ifstream input(kit_path);
+  auto spec = nlohmann::json::parse(input);
+  ASSERT_TRUE(spec["room_sheets"].is_array() && !spec["room_sheets"].empty());
+  spec["room_sheets"][0]["source"] = "wrong.txt";
+  std::ofstream(copied_kit) << spec.dump();
   EXPECT_FALSE(room_preview_rules::MatchesProjectSelector(
       "d4_zora_dark", "zora_dark_v10", copied_kit, mutated.path()));
+  ASSERT_TRUE(std::filesystem::copy_file(
+      kit_path, copied_kit, std::filesystem::copy_options::overwrite_existing,
+      ec));
+  std::ifstream selector(selector_path);
+  std::string code((std::istreambuf_iterator<char>(selector)), {});
+  auto pos = code.find("LDA.w #$1CEE");
+  ASSERT_NE(pos, std::string::npos);
+  code.replace(pos, 12, "LDA.w #$1CEF");
+  mutated.WriteFile("Dungeons/wall_profile_selector.asm", code);
+  EXPECT_FALSE(room_preview_rules::MatchesProjectSelector(
+      "d4_zora_dark", "zora_dark_v10", copied_kit, mutated.path()));
+}
+
+TEST(ProjectWallKitResolverTest, SpillwayFollowsTheActiveCompiledHooks) {
+  const char* fixture = std::getenv("YAZE_TEST_SPILLWAY_ROM");
+  if (!fixture || !*fixture)
+    GTEST_SKIP() << "Set YAZE_TEST_SPILLWAY_ROM to a compiled Oracle cartridge";
+  std::ifstream input(fixture, std::ios::binary);
+  ASSERT_TRUE(input.good());
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), {});
+  const auto stream = room_preview_rules::CompiledSpillwaySheet(bytes);
+  ASSERT_TRUE(stream.has_value());
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  const auto meta = LoadWallKitMetadata(rom);
+  ASSERT_TRUE(meta.ok() && meta->has_value()) << meta.status();
+  const auto room = (**meta).ResolveRoom(rom, 0x37);
+  ASSERT_TRUE(room.ok() && room->has_value()) << room.status();
+  ASSERT_TRUE((*room)->primary_world_override.has_value());
+  EXPECT_TRUE((*room)->primary_world_override->sheets.contains(0x22));
+  // A stale, unreferenced copy must never substitute for any damaged hook.
+  for (const auto pc : {0x8979, 0xDEE74, 0x678F}) {
+    bytes[pc] ^= 1;
+    EXPECT_FALSE(room_preview_rules::MatchesCompiledSelector(bytes));
+    bytes[pc] ^= 1;
+  }
+  size_t sub, carpet;
+  const auto target = room_preview_rules::detail::ReadLe24(bytes, 0x897a);
+  ASSERT_TRUE(
+      room_preview_rules::detail::TryLoRomSpan(bytes, target, 11, &sub));
+  ASSERT_TRUE(room_preview_rules::detail::TryLoRomSpan(
+      bytes,
+      (target & 0xff0000) |
+          room_preview_rules::detail::ReadLe16(bytes, sub + 9),
+      58, &carpet));
+  bytes[carpet + 33] ^= 1;
+  EXPECT_FALSE(room_preview_rules::MatchesCompiledSelector(bytes));
+  bytes[carpet + 33] ^= 1;
+  ASSERT_TRUE(room_preview_rules::MatchesCompiledSelector(bytes));
+  bytes.resize(0xDEE78);
+  EXPECT_FALSE(room_preview_rules::MatchesCompiledSelector(bytes));
 }
 
 TEST(ProjectWallKitResolverTest, BlankColumnCapsPrecedeKitCharacterMapping) {
