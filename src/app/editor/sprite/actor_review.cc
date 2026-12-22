@@ -180,12 +180,11 @@ std::optional<core::ActorFrame> DefaultFrame(const ActorProposal& p,
                                              const Scene& scene,
                                              EditorManager& m) {
   auto* project = m.GetCurrentProject();
-  const auto* layout = zelda3::SpriteOamRegistry::GetPreviewOverride(
-      p.sprite_id,
-      project ? project->hack_manifest.hack_name() : std::string{});
-  if (!layout)
-    layout = zelda3::SpriteOamRegistry::GetLayout(p.sprite_id);
-  if (!layout || layout->graphics_resource || layout->tiles.empty())
+  const auto* layout = zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+      p.sprite_id, project ? project->hack_manifest.hack_name() : std::string{},
+      scene.dungeon ? zelda3::SpritePreviewScope::kDungeon
+                    : zelda3::SpritePreviewScope::kOverworld);
+  if (!layout || layout->NeedsArt() || layout->tiles.empty())
     return {};
   auto first = layout->tiles.front();
   int left = first.x_offset, top = first.y_offset, right = left + 8,

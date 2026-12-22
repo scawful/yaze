@@ -1069,7 +1069,8 @@ absl::StatusOr<ApothecaryPixelSheet> DecodeCustomGfxLiveSheet(
 absl::StatusOr<ApothecaryPixelSheet> DecodeRomSpriteLiveSheet(
     int sprite_id, Rom* rom, const zelda3::GameData* game_data,
     const ApothecaryPlacement* hint_placement,
-    const zelda3::Overworld* cached_overworld, std::string_view hack_name) {
+    const zelda3::Overworld* cached_overworld, std::string_view hack_name,
+    zelda3::SpritePreviewResourceCache* resources) {
   if (sprite_id < 0 || sprite_id > 0xFF) {
     return absl::InvalidArgumentError("Sprite ID out of 0x00..0xFF range");
   }
@@ -1160,11 +1161,26 @@ absl::StatusOr<ApothecaryPixelSheet> DecodeRomSpriteLiveSheet(
   }
 
   if (buffer_ready) {
-    const auto* layout =
-        zelda3::SpriteOamRegistry::GetPreviewOverride(sid, hack_name);
-    if (!layout)
-      layout = zelda3::SpriteOamRegistry::GetLayout(sid);
-    const auto preview = zelda3::RenderSpritePreview(sp, gfx_buffer, layout);
+    zelda3::SpritePreviewPlacement placement;
+    if (hint_placement &&
+        hint_placement->kind != ApothecaryPlacement::Kind::kChest) {
+      const bool room =
+          hint_placement->kind == ApothecaryPlacement::Kind::kUnderworld;
+      placement.scope = room ? zelda3::SpritePreviewScope::kDungeon
+                             : zelda3::SpritePreviewScope::kOverworld;
+      placement.location =
+          static_cast<uint16_t>(hint_placement->map_or_room_id);
+      placement.tile = std::pair{hint_placement->x, hint_placement->y};
+      if (room)
+        placement.subtype = subtype;
+    }
+    const auto* layout = zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+        sid, hack_name, placement);
+    const auto art = resources != nullptr
+                         ? resources->GetGraphics(layout, game_data)
+                         : std::span<const uint8_t>{};
+    const auto preview =
+        zelda3::RenderSpritePreview(sp, gfx_buffer, layout, art);
     if (preview.status == zelda3::SpritePreviewStatus::kOk &&
         preview.width > 0 && preview.height > 0 &&
         preview.indices.size() == static_cast<size_t>(preview.width) *

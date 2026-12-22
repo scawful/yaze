@@ -45,6 +45,11 @@ SpritePreviewImage RenderSpritePreview(
     image.reason = "Overlord: an invisible spawner with no sprite art";
     return image;
   }
+  if (uses_layout && layout->unavailable_reason != nullptr) {
+    image.status = SpritePreviewStatus::kPlaceholder;
+    image.reason = layout->unavailable_reason;
+    return image;
+  }
   if (uses_layout && layout->graphics_sheet &&
       layout_resource.size() != GraphicsSheetStore::kSheetBytes) {
     image.status = SpritePreviewStatus::kMissingResource;
@@ -59,6 +64,15 @@ SpritePreviewImage RenderSpritePreview(
     image.reason = absl::StrFormat(
         "OAM layout '%s' needs OBJ page '%s' under the project assets folder",
         layout->name, layout->graphics_resource);
+    return image;
+  }
+
+  if (uses_layout && !layout->uploads.empty() &&
+      layout_resource.size() != layout->UploadBytes()) {
+    image.status = SpritePreviewStatus::kMissingResource;
+    image.reason = absl::StrFormat(
+        "OAM layout '%s' needs '%s' under the project code or assets folder",
+        layout->name, layout->uploads.front().path);
     return image;
   }
 

@@ -1351,25 +1351,24 @@ void OverworldEntityWorkbench::RefreshSpritePicker(
 }
 
 SpriteThumbChoice ChooseSpriteThumbLayout(int sprite_id, bool oracle_compatible,
-                                          std::string_view hack_name) {
+                                          std::string_view hack_name,
+                                          std::optional<uint16_t> map_id) {
   SpriteThumbChoice choice;
   if (!oracle_compatible || sprite_id < 0 || sprite_id > 0xFF) {
     return choice;  // Vanilla controls: layout == nullptr, vanilla art.
   }
   // Overworld table, not the dungeon one: $39 Zora Baby stays vanilla here.
-  if (const auto* layout = zelda3::SpriteOamRegistry::GetPreviewOverride(
-          static_cast<uint8_t>(sprite_id), hack_name)) {
+  if (const auto* layout = zelda3::SpriteOamRegistry::GetProjectPreview(
+          static_cast<uint8_t>(sprite_id), hack_name,
+          {zelda3::SpritePreviewScope::kOverworld, std::nullopt, map_id})) {
+    if (layout->unavailable_reason) {
+      choice.source = SpriteThumbSource::kUnavailable;
+      choice.reason = absl::StrFormat("Preview unavailable: %s. %s",
+                                      layout->name, layout->unavailable_reason);
+      return choice;
+    }
     choice.source = SpriteThumbSource::kOverride;
     choice.layout = layout;
-    return choice;
-  }
-  // Oracle reuses vanilla $2C (Lumberjack) as Goriya. No OAM layout exists
-  // for it yet, so say so rather than draw the wrong enemy.
-  if (sprite_id == 0x2C) {
-    choice.source = SpriteThumbSource::kUnavailable;
-    choice.reason =
-        "Preview unavailable: Oracle's Goriya has no preview layout yet "
-        "(vanilla art here would be the Lumberjack).";
   }
   return choice;
 }
@@ -1403,14 +1402,15 @@ bool OverworldEntityWorkbench::DrawPickerThumbnail(OverworldEditor& editor,
   const bool context_changed =
       oracle ? sprite_resources_.SetContext(
                    project->filepath,
-                   project->GetAbsolutePath(project->assets_folder), hack_name)
+                   project->GetAbsolutePath(project->assets_folder), hack_name,
+                   project->GetAbsolutePath(project->code_folder))
              : sprite_resources_.SetContext({}, {}, {});
   if (context_changed) {
     thumb_cache_.clear();  // Different project or hack: nothing carries over.
   }
   auto* game_data = editor.game_data();
-  const SpriteThumbChoice choice =
-      ChooseSpriteThumbLayout(sprite_id, oracle, hack_name);
+  const SpriteThumbChoice choice = ChooseSpriteThumbLayout(
+      sprite_id, oracle, hack_name, static_cast<uint16_t>(map_id));
   const uint64_t revision =
       choice.layout ? choice.layout->SheetRevision(game_data) : 0;
   const uint64_t key = thumb_keys_.ContextKey(
@@ -1441,9 +1441,7 @@ bool OverworldEntityWorkbench::DrawPickerThumbnail(OverworldEditor& editor,
     const auto& gfx = map->current_graphics();
     std::span<const uint8_t> resource;
     const bool layout_needs_art =
-        choice.layout != nullptr &&
-        (choice.layout->graphics_resource != nullptr ||
-         choice.layout->graphics_sheet.has_value());
+        choice.layout != nullptr && choice.layout->NeedsArt();
     if (layout_needs_art) {
       resource = sprite_resources_.GetGraphics(choice.layout, game_data);
     }
@@ -1457,9 +1455,15 @@ bool OverworldEntityWorkbench::DrawPickerThumbnail(OverworldEditor& editor,
           "Preview unavailable: this Oracle sprite's art resource is missing "
           "from the project.";
     } else {
+      // A vanilla choice carries no project layout, so use the game's own pose.
+      const auto* layout =
+          choice.layout ? choice.layout
+                        : zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+                              static_cast<uint8_t>(sprite_id), {},
+                              zelda3::SpritePreviewScope::kOverworld);
       image = zelda3::RenderSpritePreview(
-          sprite, std::span<const uint8_t>(gfx.data(), gfx.size()),
-          choice.layout, resource);
+          sprite, std::span<const uint8_t>(gfx.data(), gfx.size()), layout,
+          resource);
       if (image.status != zelda3::SpritePreviewStatus::kOk &&
           image.reason.empty()) {
         image.reason = "Preview unavailable for this sprite.";

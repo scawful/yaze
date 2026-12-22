@@ -448,6 +448,18 @@ void OverworldEditor::Initialize() {
                                                int phase) {
     return IsSpritePlacementInvalid(sprite, phase);
   };
+  entity_renderer_->sprite_art_fn = [this]() -> OverworldSpriteArt {
+    const auto* project = dependencies_.project;
+    if (project == nullptr || !project->hack_manifest.loaded()) {
+      return {};
+    }
+    OverworldSpriteArt art{project->hack_manifest.hack_name(),
+                           &entity_renderer_->sprite_resources, game_data_};
+    art.resources->SetContext(
+        project->filepath, project->GetAbsolutePath(project->assets_folder),
+        art.hack_name, project->GetAbsolutePath(project->code_folder));
+    return art;
+  };
   flight_path_overlay_ = std::make_unique<FlightPathOverlay>();
   collision_overlay_ = std::make_unique<OverworldCollisionOverlay>();
   diagnostics_overlay_ = std::make_unique<OverworldDiagnosticsOverlay>();

@@ -316,10 +316,12 @@ TEST_F(RegisteredSpritePreviewTest, FrameOwnershipUsesSelectedEntryWorld) {
 }
 
 TEST_F(RegisteredSpritePreviewTest, DefaultPanelExplainsMissingLayout) {
+  // The Octorok's rock is one of the few sprites without a layout.
+  SpriteEditorPreviewTestPeer::Select(*editor_, 0x0C);
   Draw();
   Draw();
   EXPECT_NE(log_.find("Experimental static preview"), std::string::npos);
-  EXPECT_NE(log_.find("No static OAM layout for sprite $00"),
+  EXPECT_NE(log_.find("No static OAM layout for sprite $0C"),
             std::string::npos);
   EXPECT_EQ(log_.find("Graphics sheet"), std::string::npos);
 }
@@ -426,7 +428,7 @@ TEST_F(RegisteredSpritePreviewTest,
   EXPECT_NE(log_.find("Sprite: Stalfos (0xA7)"), std::string::npos);
   Select(0x0B);
   EXPECT_EQ(SpriteEditorPreviewTestPeer::CurrentId(*editor_), 0x0B);
-  EXPECT_NE(log_.find("Sprite: Chicken (0x0B)"), std::string::npos);
+  EXPECT_NE(log_.find("Sprite: Cucco (0x0B)"), std::string::npos);
 }
 
 TEST_F(RegisteredSpritePreviewTest,
@@ -513,7 +515,11 @@ TEST_F(RegisteredSpritePreviewTest,
   deps_.project = &project_;
   editor_->SetDependencies(deps_);
   Select(0xB1);
-  EXPECT_NE(log_.find("Sprite: Puffstool (0xB1)"), std::string::npos);
+  EXPECT_NE(log_.find("requires external graphics "
+                      "(Data/graphics/enemies/puffstool_4bpp.4bpp)"),
+            std::string::npos);
+  Select(0x71);
+  EXPECT_NE(log_.find("Sprite: Leever (0x71)"), std::string::npos);
   EXPECT_TRUE(
       HasPixel(SpriteEditorPreviewTestPeer::VanillaBitmap(*editor_), 2));
   Select(0x88);

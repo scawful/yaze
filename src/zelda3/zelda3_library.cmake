@@ -147,6 +147,7 @@ set(
   zelda3/sprite/sprite_sheet_slots.cc
   zelda3/sprite/sprite_frame_ownership.cc
   zelda3/sprite/sprite_preview_export.cc
+  zelda3/sprite/sprite_preview_layouts.cc
   zelda3/sprite/sprite_builder.cc
   zelda3/sprite/sprite_catalog.cc
   zelda3/sprite/sprite_capabilities.cc

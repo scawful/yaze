@@ -552,8 +552,7 @@ class RoomMatrixContent : public WindowContent {
 
           // Tooltip with room info and thumbnail preview
           if (cell_hovered &&
-              (!fixed_preview_mode_ ||
-               (preview_height <= 0 && ImGui::GetIO().KeyAlt))) {
+              (!fixed_preview_mode_ || preview_height <= 0.0f)) {
             ImGui::BeginTooltip();
             // Use project-aware room label when available.
             ImGui::Text("%s",
@@ -1009,8 +1008,6 @@ class RoomMatrixContent : public WindowContent {
     if (ImGui::IsItemHovered()) {
       ImGui::BeginTooltip();
       ImGui::TextUnformatted(tr("Room matrix options"));
-      if (fixed_preview_mode_ && !show_room_preview_)
-        ImGui::TextDisabled("%s", tr("Hold Alt over a room to preview it."));
       ImGui::TextDisabled("%d loaded rooms",
                           rooms_ ? static_cast<int>(rooms_->LoadedCount())
                                  : active_rooms_->Size);
@@ -1025,8 +1022,8 @@ class RoomMatrixContent : public WindowContent {
       if (fixed_preview_mode_) {
         ImGui::MenuItem(tr("Room preview"), nullptr, &show_room_preview_);
         gui::AutoRegisterLastItem("menuitem", "Room preview");
-        ImGui::SetItemTooltip(
-            "%s", tr("Hold Alt over a room for a temporary preview."));
+        ImGui::SetItemTooltip("%s", tr("Keep the preview below the grid "
+                                       "instead of beside the cursor."));
       }
       ImGui::Checkbox(tr("Full palette colors"), &full_palette_);
       ImGui::TextDisabled("Open rooms are underlined in soft mode.");

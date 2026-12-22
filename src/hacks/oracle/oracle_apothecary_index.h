@@ -22,6 +22,7 @@ class Rom;
 namespace zelda3 {
 struct GameData;
 class Overworld;
+class SpritePreviewResourceCache;
 }  // namespace zelda3
 
 namespace core {
@@ -252,7 +253,8 @@ absl::StatusOr<ApothecaryPixelSheet> DecodeRomSpriteLiveSheet(
     int sprite_id, Rom* rom, const zelda3::GameData* game_data,
     const ApothecaryPlacement* hint_placement = nullptr,
     const zelda3::Overworld* cached_overworld = nullptr,
-    std::string_view hack_name = {});
+    std::string_view hack_name = {},
+    zelda3::SpritePreviewResourceCache* resources = nullptr);
 
 absl::StatusOr<ApothecaryPixelSheet> DecodeRomItemSheet(
     uint8_t item_id, const zelda3::GameData* game_data);

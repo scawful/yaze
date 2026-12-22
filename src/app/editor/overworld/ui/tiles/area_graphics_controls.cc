@@ -1630,15 +1630,23 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                   // OBJ palettes belong to OAM entries, not CHR sheets. Prefer the
                   // row covering most tiles of this slot in the selected phase.
                   std::array<std::array<int, 8>, 4> votes{};
+                  const std::string hack_name =
+                      editor->project()
+                          ? editor->project()->hack_manifest.hack_name()
+                          : std::string{};
                   if (const auto* sprites =
                           editor->overworld_.mutable_sprites(spr_phase)) {
                     for (const auto& sprite : *sprites) {
                       if (sprite.deleted() || sprite.map_id() != map->parent())
                         continue;
                       const auto* layout =
-                          zelda3::SpriteOamRegistry::GetLayout(sprite.id());
-                      if (!layout || layout->graphics_resource ||
-                          layout->graphics_sheet)
+                          zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+                              sprite.id(), hack_name,
+                              {zelda3::SpritePreviewScope::kOverworld,
+                               std::nullopt,
+                               static_cast<uint16_t>(map->parent()),
+                               std::pair{int{sprite.nx()}, int{sprite.ny()}}});
+                      if (!layout || layout->NeedsArt())
                         continue;
                       for (const auto& tile : layout->tiles) {
                         if (tile.tile_id > 0x1FF || tile.palette >= 8)

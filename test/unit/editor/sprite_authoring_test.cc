@@ -16,7 +16,10 @@
 namespace yaze::editor {
 namespace {
 TEST(SpriteAuthoringTest, VanillaCopyPreservesOffsetsAndPaintOrder) {
-  auto frame = sprite_authoring::CopyVanillaLayout(zelda3::kVultureLayout);
+  auto frame = sprite_authoring::CopyVanillaLayout(
+      {.sprite_id = 0x01,
+       .name = "Two tiles",
+       .tiles = {{0, 0, 0x20, 2, true}, {0, -16, 0x00, 2, true}}});
   ASSERT_EQ(frame.Tiles.size(), 2);
   EXPECT_EQ(sprite_authoring::OffsetX(frame.Tiles[0]), 0);
   EXPECT_EQ(sprite_authoring::OffsetY(frame.Tiles[0]), -16);

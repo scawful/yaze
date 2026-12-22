@@ -223,13 +223,18 @@ const zelda3::SpriteOamLayout* DungeonRenderingHelpers::GetPotItemSpriteLayout(
   // verified static layout (and every unknown byte) draw no sprite.
   if (const auto id = zelda3::PotItemSpriteId(item_id)) {
     sprite_id = *id;
-    // Same project-aware resolution as room sprites: a loaded project's
-    // override wins, otherwise the vanilla layout.
-    layout = zelda3::SpriteOamRegistry::GetDungeonPreviewOverride(sprite_id,
-                                                                  hack_name);
-    if (layout == nullptr) {
-      layout = zelda3::SpriteOamRegistry::GetLayout(sprite_id);
-    }
+    // Same project-aware resolution as room sprites.
+    layout = zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+        sprite_id, hack_name, zelda3::SpritePreviewScope::kDungeon);
+    // Oracle reuses $D3 for Ganondorf and retired the secret that spawned the
+    // Stal (Sprites/Bosses/ganondorf.asm:64), so this code drops nothing there.
+    const bool retired =
+        zelda3::ClassifyPotItem(item_id) ==
+            zelda3::PotItemIconKind::kBushStal &&
+        zelda3::SpriteOamRegistry::GetProjectPreview(
+            sprite_id, hack_name, zelda3::SpritePreviewScope::kDungeon);
+    if (retired || (layout && layout->unavailable_reason))
+      layout = nullptr;
   }
   if (out_sprite_id != nullptr) {
     *out_sprite_id = sprite_id;

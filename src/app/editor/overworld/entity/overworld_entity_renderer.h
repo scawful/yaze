@@ -6,6 +6,9 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 #include "app/editor/sprite/actor_canvas_preview.h"
 
@@ -19,6 +22,7 @@
 #include "zelda3/overworld/fly_locations.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_exit.h"
+#include "zelda3/sprite/sprite_oam_tables.h"
 #include "zelda3/sprite/sprite_preview_export.h"
 
 namespace yaze {
@@ -69,6 +73,13 @@ ImVec4 ApplyEntityMarkerOpacity(ImVec4 color, bool hovered, bool selected);
 /// or selected.
 int ApplyEntityGlyphAlpha(int base_alpha, bool hovered, bool selected);
 
+/// The open project's own sprite art. An empty hack name means vanilla.
+struct OverworldSpriteArt {
+  std::string hack_name;
+  zelda3::SpritePreviewResourceCache* resources = nullptr;
+  const zelda3::GameData* game_data = nullptr;
+};
+
 /**
  * @class OverworldEntityRenderer
  * @brief Handles visualization of all overworld entities (entrances, exits,
@@ -90,9 +101,17 @@ class OverworldEntityRenderer {
     zelda3::SpritePreviewImage image;
     zelda3::SpriteCgram colors;
   };
-  static PlacementPreview PreviewForMap(const zelda3::OverworldMap& map,
-                                        int phase, uint8_t sprite_id,
-                                        uint8_t tile_x = 0);
+  // `tile` is the placement inside `map`, which owns the area. Some actors
+  // look different depending on where they stand.
+  static PlacementPreview PreviewForMap(
+      const zelda3::OverworldMap& map, int phase, uint8_t sprite_id,
+      std::optional<zelda3::SpritePreviewPlacement::Tile> tile = std::nullopt,
+      const OverworldSpriteArt& art = {});
+
+  /// Optional: the open project's sprite art, read once per sprite pass.
+  std::function<OverworldSpriteArt()> sprite_art_fn;
+  /// Decoded art files for sprite_art_fn to point at.
+  zelda3::SpritePreviewResourceCache sprite_resources;
 
   // ==========================================================================
   // Modern CanvasRuntime-based rendering methods (Phase 2)

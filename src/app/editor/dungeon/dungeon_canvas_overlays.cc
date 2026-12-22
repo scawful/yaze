@@ -164,7 +164,9 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
           project_ ? project_->filepath : std::string{},
           project_ ? project_->GetAbsolutePath(project_->assets_folder)
                    : std::string{},
-          hack_name)) {
+          hack_name,
+          project_ ? project_->GetAbsolutePath(project_->code_folder)
+                   : std::string{})) {
     sprite_preview_cache_.Clear();
     item_preview_cache_.Clear();
   }
@@ -239,16 +241,21 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
           guard && guard_sheet && !guard_view_.page().empty();
       const auto* preview_layout =
           draw_guard ? &guard_view_.BoundLayout(sprite.id(), guard->facing)
-                     : zelda3::SpriteOamRegistry::GetDungeonPreviewOverride(
-                           sprite.id(), hack_name);
+                     : zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+                           sprite.id(), hack_name,
+                           {zelda3::SpritePreviewScope::kDungeon,
+                            sprite.subtype(), static_cast<uint16_t>(room.id()),
+                            std::pair{int{sprite.nx()}, int{sprite.ny()}}});
       const auto sheet_revision =
           preview_layout ? preview_layout->SheetRevision(game_data_) : 0;
       const SpritePreviewKey preview_key{
-          room.graphics_revision(), sprite.id(),
+          room.graphics_revision(),
+          sprite.id(),
           draw_guard ? 32 + static_cast<int>(guard->facing) : sprite.subtype(),
           sprite.IsOverlord(),
           zelda3::SpriteOamRegistry::UsesAlternateStalfosPalette(sprite.id(),
-                                                                 sprite.nx())};
+                                                                 sprite.nx()),
+          preview_layout};
       // Revision zero means the room has not assembled its graphics yet and
       // is not a reusable graphics identity.
       auto* preview = room.graphics_revision() != 0
@@ -265,6 +272,9 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
         CachedSpritePreview rendered{*preview_sprite.preview_graphics(),
                                      preview_sprite.preview_bounds(),
                                      sheet_revision};
+        // A stub tile is not this sprite's art. Keep the plain marker.
+        if (preview_sprite.preview_is_placeholder())
+          rendered.pixels.clear();
         if (room.graphics_revision() != 0) {
           preview =
               sprite_preview_cache_.Insert(preview_key, std::move(rendered));
@@ -294,9 +304,7 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
                       sprite_color);
       }
 
-      std::string full_name = preview_layout != nullptr
-                                  ? preview_layout->name
-                                  : zelda3::GetSpriteLabel(sprite.id());
+      const std::string full_name = zelda3::GetSpriteLabel(sprite.id());
       std::string sprite_text;
       if (full_name.length() > 12) {
         sprite_text = absl::StrFormat("%02X %s..", sprite.id(),
@@ -363,7 +371,9 @@ void DungeonCanvasViewer::RenderPotItems(const gui::CanvasRuntime& rt,
           project_ ? project_->filepath : std::string{},
           project_ ? project_->GetAbsolutePath(project_->assets_folder)
                    : std::string{},
-          hack_name)) {
+          hack_name,
+          project_ ? project_->GetAbsolutePath(project_->code_folder)
+                   : std::string{})) {
     sprite_preview_cache_.Clear();
     item_preview_cache_.Clear();
   }

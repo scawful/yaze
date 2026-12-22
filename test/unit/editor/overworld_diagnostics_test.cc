@@ -1202,11 +1202,12 @@ TEST(SpriteThumbnailLayoutTest, ZoraBabyIsDungeonOnlyInOverworld) {
   EXPECT_EQ(c.layout, nullptr);
 }
 
-TEST(SpriteThumbnailLayoutTest, OracleGoriyaIsUnavailableNotLumberjack) {
+TEST(SpriteThumbnailLayoutTest, OracleGoriyaIsNotLumberjack) {
   const auto c = ChooseSpriteThumbLayout(0x2C, true, "Oracle of Secrets");
-  EXPECT_EQ(c.source, SpriteThumbSource::kUnavailable);
-  EXPECT_EQ(c.layout, nullptr);
-  EXPECT_NE(c.reason.find("Goriya"), std::string::npos);
+  EXPECT_EQ(c.source, SpriteThumbSource::kOverride);
+  ASSERT_NE(c.layout, nullptr);
+  EXPECT_NE(std::string_view(c.layout->name).find("Goriya"),
+            std::string_view::npos);
 }
 
 TEST(SpriteThumbnailLayoutTest, OverrideWithoutArtIsNotOkPreview) {

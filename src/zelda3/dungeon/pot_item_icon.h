@@ -17,6 +17,7 @@ enum class PotItemIconKind : uint8_t {
   kGreenRupee,
   kBlueRupee,
   kHeart,
+  kRandomDrop,
   kKey,
   kSmallMagic,
   kLargeMagic,
@@ -38,24 +39,25 @@ enum class PotItemIconKind : uint8_t {
   kUnknown,
 };
 
-// The single code -> kind table for pot item icons. Code 4 is listed as
-// "Heart (4)" by the inspector but as "Random drop" by overworld_item.h; it
-// stays a heart here, matching the editor's names, until usdasm settles it.
+// The single code -> kind table for pot item icons. Code 4 rolls one of codes
+// $13-$16 (green rupee, fairy, heart or nothing) each time; see SpawnSecret,
+// $06:8275 in usdasm bank_06.
 constexpr PotItemIconKind ClassifyPotItem(uint8_t item) {
   switch (item) {
     case 0:
     case 22:
       return PotItemIconKind::kNothing;
     case 1:
+    case 19:
       return PotItemIconKind::kGreenRupee;
     case 2:
       return PotItemIconKind::kRockHoarder;
     case 3:
       return PotItemIconKind::kBee;
     case 4:
+      return PotItemIconKind::kRandomDrop;
     case 6:
     case 11:
-    case 19:
     case 21:
       return PotItemIconKind::kHeart;
     case 5:
@@ -98,32 +100,36 @@ constexpr PotItemIconKind ClassifyPotItem(uint8_t item) {
   }
 }
 
-// Sprite whose static OAM layout draws this kind. Only kinds with a verified
-// layout in sprite_oam_tables.h have one; bomb, arrow, fairy, rock hoarder,
-// bee, landmine and the room-mechanic kinds intentionally have none rather
-// than borrowing another item's art.
+// The sprite the game spawns for this kind, from Sprite_SpawnSecret.ID
+// ($06:81F4 in usdasm bank_06). Only sprites with a registered pose are
+// listed; random drops, bees, soldiers and room mechanics have none and draw no
+// art rather than borrowing another item's.
 constexpr std::optional<uint8_t> PotItemSpriteId(PotItemIconKind kind) {
   switch (kind) {
     case PotItemIconKind::kGreenRupee:
-      return 0xDA;
+      return 0xD9;
     case PotItemIconKind::kBlueRupee:
-      return 0xDB;
+      return 0xDA;
     case PotItemIconKind::kHeart:
-      return 0xDE;
+      return 0xD8;
     case PotItemIconKind::kKey:
-      return 0xDF;
+      return 0xE4;
     case PotItemIconKind::kSmallMagic:
-      return 0xE1;
+      return 0xDF;
     case PotItemIconKind::kLargeMagic:
-      return 0xE2;
+      return 0xE0;
+    case PotItemIconKind::kBomb:
+      return 0xDC;
+    case PotItemIconKind::kArrow:
+      return 0xE1;
+    case PotItemIconKind::kFairy:
+      return 0xE3;
+    case PotItemIconKind::kRockHoarder:
+      return 0x3E;
     case PotItemIconKind::kCucco:
       return 0x0B;
-    case PotItemIconKind::kGreenSoldier:
-      return 0x0E;
     case PotItemIconKind::kBushStal:
-      return 0xA7;
-    case PotItemIconKind::kBlueSoldier:
-      return 0x0F;
+      return 0xD3;
     default:
       return std::nullopt;
   }

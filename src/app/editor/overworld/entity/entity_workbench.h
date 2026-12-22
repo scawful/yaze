@@ -57,7 +57,8 @@ struct SpriteThumbChoice {
 // `hack_name` must satisfy the registry's Oracle name match (the caller
 // normalises it). Uses the overworld table, so $39 (dungeon-only) stays vanilla.
 SpriteThumbChoice ChooseSpriteThumbLayout(int sprite_id, bool oracle_compatible,
-                                          std::string_view hack_name);
+                                          std::string_view hack_name,
+                                          std::optional<uint16_t> map_id = {});
 
 /**
  * @class OverworldEntityWorkbench

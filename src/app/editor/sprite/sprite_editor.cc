@@ -600,10 +600,10 @@ absl::Status SpriteEditor::Find() {
 }
 
 const zelda3::SpriteOamLayout* SpriteEditor::CurrentPreviewLayout() const {
-  const auto id = static_cast<uint8_t>(current_sprite_id_);
-  const auto* override = zelda3::SpriteOamRegistry::GetPreviewOverride(
-      id, project() ? project()->hack_manifest.hack_name() : "");
-  return override ? override : zelda3::SpriteOamRegistry::GetLayout(id);
+  return zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+      static_cast<uint8_t>(current_sprite_id_),
+      project() ? project()->hack_manifest.hack_name() : "",
+      zelda3::SpritePreviewScope::kAny);
 }
 
 void SpriteEditor::DrawVanillaSpriteEditor() {
@@ -691,6 +691,17 @@ void SpriteEditor::DrawSpriteCanvas() {
 
     // Static layouts are preview references, not a complete game renderer.
     const auto* layout = CurrentPreviewLayout();
+    if (vanilla_preview_resources_.SetContext(
+            project() ? project()->filepath : std::string{},
+            project() ? project()->GetAbsolutePath(project()->assets_folder)
+                      : std::string{},
+            project() ? project()->hack_manifest.hack_name() : std::string{},
+            project() ? project()->GetAbsolutePath(project()->code_folder)
+                      : std::string{})) {
+      vanilla_preview_needs_update_ = true;
+    }
+    const auto art =
+        vanilla_preview_resources_.GetGraphics(layout, game_data());
     ImGui::SetCursorPos(ImVec2(10, 10));
     ImGui::TextColored(gui::GetWarningColor(), "Experimental static preview");
     if (!layout) {
@@ -698,15 +709,25 @@ void SpriteEditor::DrawSpriteCanvas() {
           "No static OAM layout for sprite $%02X. Open or import a ZSM in "
           "Custom Sprites to preview authored frames.",
           current_sprite_id_);
-    } else if (layout->graphics_resource) {
-      ImGui::TextWrapped(
-          "%s ($%02X) requires external graphics (%s). This editor does not "
-          "yet preview that graphics source.",
-          layout->name, layout->sprite_id, layout->graphics_resource);
-      DrawCustomGfxAssetJumpList(FindMatchingCustomGfxAssetsForKeyOrName(
-          layout->graphics_resource, layout->name));
+    } else if (layout->unavailable_reason) {
+      ImGui::TextWrapped("%s ($%02X): %s", layout->name, layout->sprite_id,
+                         layout->unavailable_reason);
+    } else if (layout->NeedsArt() && art.empty()) {
+      const std::string name(layout->ArtName());
+      if (name.empty()) {
+        ImGui::TextWrapped("%s ($%02X) requires graphics sheet $%02X.",
+                           layout->name, layout->sprite_id,
+                           *layout->graphics_sheet);
+      } else {
+        ImGui::TextWrapped(
+            "%s ($%02X) requires external graphics (%s). That file isn't in "
+            "the open project.",
+            layout->name, layout->sprite_id, name.c_str());
+        DrawCustomGfxAssetJumpList(
+            FindMatchingCustomGfxAssetsForKeyOrName(name, layout->name));
+      }
     } else {
-      RenderVanillaSprite(*layout);
+      RenderVanillaSprite(*layout, art);
       if (!pipeline.graphics_status->ok() || !pipeline.palette_status->ok()) {
         const auto& error = !pipeline.graphics_status->ok()
                                 ? *pipeline.graphics_status
@@ -2487,7 +2508,8 @@ void SpriteEditor::LoadSpritePalettes(bool use_asset_binding) {
   pipeline.drawer->SetPalettes(pipeline.palettes);
 }
 
-void SpriteEditor::RenderVanillaSprite(const zelda3::SpriteOamLayout& layout) {
+void SpriteEditor::RenderVanillaSprite(const zelda3::SpriteOamLayout& layout,
+                                       std::span<const uint8_t> art) {
   auto pipeline = Pipeline(false);
   // Ensure graphics buffer is loaded
   RefreshSpritePreviewGraphics(false);
@@ -2510,9 +2532,19 @@ void SpriteEditor::RenderVanillaSprite(const zelda3::SpriteOamLayout& layout) {
   int origin_y = 64;
 
   if (pipeline.graphics_status->ok() && pipeline.palette_status->ok()) {
+    // The sheet pickers keep showing the selected sheets, so the sprite's own
+    // art goes over a copy.
+    if (layout.NeedsArt()) {
+      vanilla_preview_gfx_ = *pipeline.gfx_buffer;
+      if (zelda3::ApplyPreviewArt(layout, art, vanilla_preview_gfx_)) {
+        pipeline.drawer->SetGraphicsBuffer(vanilla_preview_gfx_.data(),
+                                           8 * 4096);
+      }
+    }
     pipeline.drawer->DrawFrame(vanilla_preview_bitmap_,
                                sprite_authoring::CopyVanillaLayout(layout),
                                origin_x, origin_y);
+    pipeline.drawer->SetGraphicsBuffer(pipeline.gfx_buffer->data(), 8 * 4096);
   }
 
   // Build combined 128-color palette (8 sub-palettes × 16 colors)

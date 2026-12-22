@@ -1367,7 +1367,8 @@ SpriteEditorPanel::GetOrCreateSpritePreview(int sprite_id,
       project ? project->filepath : std::string{},
       project ? project->GetAbsolutePath(project->assets_folder)
               : std::string{},
-      hack_name);
+      hack_name,
+      project ? project->GetAbsolutePath(project->code_folder) : std::string{});
   if (resources_changed || cached_room_id_ != room.id() ||
       cached_spriteset_ != room.spriteset() ||
       cached_graphics_revision_ != room.graphics_revision() ||
@@ -1379,18 +1380,22 @@ SpriteEditorPanel::GetOrCreateSpritePreview(int sprite_id,
     cached_game_data_ = game_data;
   }
 
-  const auto* override_layout =
-      zelda3::SpriteOamRegistry::GetDungeonPreviewOverride(
-          static_cast<uint8_t>(sprite_id), hack_name);
+  // The picker shows a sprite before it is placed, so it has no subtype yet.
+  const zelda3::SpritePreviewPlacement placement{
+      zelda3::SpritePreviewScope::kDungeon, std::nullopt,
+      static_cast<uint16_t>(room.id())};
+  const auto* override_layout = zelda3::SpriteOamRegistry::GetProjectPreview(
+      static_cast<uint8_t>(sprite_id), hack_name, placement);
   const bool is_custom = ResolveSpriteInfo(sprite_id, nullptr).is_custom;
   // Do not force a hardcoded vanilla OAM layout onto a custom project sprite
   // that lacks a project preview override.
   const auto* preview_layout =
       override_layout != nullptr
           ? override_layout
-          : (is_custom ? nullptr
-                       : zelda3::SpriteOamRegistry::GetLayout(
-                             static_cast<uint8_t>(sprite_id)));
+          : (is_custom
+                 ? nullptr
+                 : zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+                       static_cast<uint8_t>(sprite_id), hack_name, placement));
   const auto sheet_revision =
       preview_layout ? preview_layout->SheetRevision(game_data) : 0;
   auto it = sprite_preview_cache_.find(sprite_id);
@@ -1431,8 +1436,8 @@ SpriteEditorPanel::GetOrCreateSpritePreview(int sprite_id,
                 : absl::StrFormat("No visible pose on sheet $%02X.",
                                   *cached.sheet);
       }
-    } else if (override_layout->graphics_resource != nullptr) {
-      cached.resource_name = override_layout->graphics_resource;
+    } else if (override_layout->NeedsArt()) {
+      cached.resource_name = std::string(override_layout->ArtName());
       cached.source_label = absl::StrFormat("Asset %s", cached.resource_name);
       if (image.status != zelda3::SpritePreviewStatus::kOk) {
         cached.warning =
@@ -1442,6 +1447,9 @@ SpriteEditorPanel::GetOrCreateSpritePreview(int sprite_id,
                 : absl::StrFormat("No visible pose in %s.",
                                   cached.resource_name);
       }
+    } else if (override_layout->unavailable_reason != nullptr) {
+      cached.source_label = "No static preview";
+      cached.warning = override_layout->unavailable_reason;
     } else {
       cached.source_label = "Room spriteset";
       if (image.status != zelda3::SpritePreviewStatus::kOk) {
@@ -1452,7 +1460,9 @@ SpriteEditorPanel::GetOrCreateSpritePreview(int sprite_id,
     sprite.RenderPreviewGraphics(room_gfx_span, preview_layout, resource);
     if (sprite.IsOverlord()) {
       cached.status = zelda3::SpritePreviewStatus::kOverlord;
-    } else if (preview_layout == nullptr && sprite.preview_is_placeholder()) {
+    } else if (preview_layout != nullptr
+                   ? preview_layout->unavailable_reason != nullptr
+                   : sprite.preview_is_placeholder()) {
       cached.status = zelda3::SpritePreviewStatus::kPlaceholder;
     } else if (sprite.preview_graphics() != nullptr &&
                !sprite.preview_graphics()->empty()) {
@@ -1464,6 +1474,10 @@ SpriteEditorPanel::GetOrCreateSpritePreview(int sprite_id,
         !sprite.preview_graphics()->empty()) {
       cached.pixels = *sprite.preview_graphics();
       cached.bounds = sprite.preview_bounds();
+    }
+    if (preview_layout != nullptr &&
+        preview_layout->unavailable_reason != nullptr) {
+      cached.warning = preview_layout->unavailable_reason;
     }
   }
   auto [inserted_it, _] =
@@ -1710,7 +1724,9 @@ void SpriteEditorPanel::DrawSpriteLibrary(bool split_for_room_list,
               tip += "\nOverlord spawner (no sprite art)";
             } else if (preview.status ==
                        zelda3::SpritePreviewStatus::kPlaceholder) {
-              tip += "\nNo static preview routine";
+              tip += "\n";
+              tip += preview.warning.empty() ? "No static preview routine"
+                                             : preview.warning;
             }
             if (instruction) {
               tip += "\n";

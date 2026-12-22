@@ -125,6 +125,34 @@ class RoomMatrixFixedPreviewTest : public ::testing::Test {
   std::unique_ptr<RoomMatrixContent> matrix_;
 };
 
+TEST_F(RoomMatrixFixedPreviewTest, PlainHoverPreviewsTheRoomBesideTheCursor) {
+  const auto tooltip_open = [this]() {
+    for (auto* window : context_->Windows) {
+      if (window->Active && (window->Flags & ImGuiWindowFlags_Tooltip))
+        return true;
+    }
+    return false;
+  };
+  Frame();
+  Frame();
+  EXPECT_FALSE(tooltip_open());
+  const auto cell = Cell(0x50);
+  ASSERT_TRUE(cell.has_value());
+  auto& io = ImGui::GetIO();
+  ASSERT_FALSE(io.KeyAlt);
+  io.AddMousePosEvent((cell->bounds.min_x + cell->bounds.max_x) * 0.5f,
+                      (cell->bounds.min_y + cell->bounds.max_y) * 0.5f);
+  Frame();
+  Frame();
+  EXPECT_TRUE(tooltip_open());
+  EXPECT_EQ(clicked_, -1);
+  EXPECT_EQ(current_, 0x20);
+  io.AddMousePosEvent(-1000, -1000);
+  Frame();
+  Frame();
+  EXPECT_FALSE(tooltip_open());
+}
+
 TEST_F(RoomMatrixFixedPreviewTest,
        HoverRetainsStablePreviewAndClickAloneNavigates) {
   Frame();

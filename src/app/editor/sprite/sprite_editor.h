@@ -352,7 +352,8 @@ class SpriteEditor : public Editor {
                                     bool force_active_buffer = false);
   void LoadSpriteGraphicsBuffer(bool use_asset_binding = true);
   void LoadSpritePalettes(bool use_asset_binding = true);
-  void RenderVanillaSprite(const zelda3::SpriteOamLayout& layout);
+  void RenderVanillaSprite(const zelda3::SpriteOamLayout& layout,
+                           std::span<const uint8_t> art);
   bool ShouldShowHoverDetails() const;
   void ShowHoverHint(const char* hint) const;
   void DrawHoverDetailsToggle(const char* id_suffix);
@@ -452,6 +453,9 @@ class SpriteEditor : public Editor {
   bool gfx_buffer_loaded_ = false;
   SpriteDrawer vanilla_sprite_drawer_;
   std::vector<uint8_t> vanilla_gfx_buffer_;
+  // The selected sprite's own art, over a copy of the sheets above.
+  zelda3::SpritePreviewResourceCache vanilla_preview_resources_;
+  std::vector<uint8_t> vanilla_preview_gfx_;
   gfx::PaletteGroup vanilla_palettes_;
   bool vanilla_gfx_buffer_loaded_ = false;
   std::array<gfx::Bitmap, 8> external_sheet_previews_;

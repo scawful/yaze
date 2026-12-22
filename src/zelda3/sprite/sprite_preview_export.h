@@ -63,7 +63,7 @@ struct SpritePreviewImage {
  * @brief Renders `sprite` the way the dungeon canvas does, then crops it.
  *
  * `layout` and `layout_resource` are the values the GUI passes:
- * SpriteOamRegistry::GetDungeonPreviewOverride() for rooms and
+ * SpriteOamRegistry::ResolvePreviewLayout() for the sprite and
  * SpritePreviewResourceCache::GetGraphics(). The sprite is copied; the
  * caller's preview buffer is untouched.
  */

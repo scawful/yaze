@@ -32,12 +32,13 @@ namespace yaze::editor {
 namespace {
 
 constexpr std::array<const char*, 28> kPotItemNames = {
-    "Nothing",       "Green Rupee", "Rock",          "Bee",        "Heart (4)",
-    "Bomb (4)",      "Heart",       "Blue Rupee",    "Key",        "Arrow (5)",
-    "Bomb (1)",      "Heart",       "Magic (Small)", "Full Magic", "Cucco",
-    "Green Soldier", "Bush Stal",   "Blue Soldier",  "Landmine",   "Heart",
-    "Fairy",         "Heart",       "Nothing (22)",  "Hole",       "Warp",
-    "Staircase",     "Bombable",    "Switch"};
+    "Nothing",       "Green Rupee",  "Rock",         "Bee",
+    "Random drop",   "Bomb (4)",     "Heart",        "Blue Rupee",
+    "Key",           "Arrow (5)",    "Bomb (1)",     "Heart",
+    "Magic (Small)", "Full Magic",   "Cucco",        "Green Soldier",
+    "Bush Stal",     "Blue Soldier", "Landmine",     "Green Rupee",
+    "Fairy",         "Heart",        "Nothing (22)", "Hole",
+    "Warp",          "Staircase",    "Bombable",     "Switch"};
 
 void DrawEntityHeader(const char* icon, const std::string& kind_and_index,
                       const std::string& hex_badge,

@@ -634,8 +634,11 @@ PreviewImage SpriteUsagePreview::RenderFrame(const SheetPixels& sheets) const {
     CopySheet(SheetOrRom(sheets, slots_[slot]), buffer, 8 + slot);
   }
   zelda3::Sprite sprite(sprite_id_, 0, 0, 0, 0);
-  const auto* layout =
-      zelda3::SpriteOamRegistry::GetPreviewOverride(sprite_id_, hack_name_);
+  const auto* layout = zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+      sprite_id_, hack_name_, zelda3::SpritePreviewScope::kAny);
+  if (layout && layout->unavailable_reason) {
+    return image;
+  }
   sprite.RenderPreviewGraphics(buffer, layout);
   const SDL_Rect bounds = sprite.preview_bounds();
   const auto* pixels = sprite.preview_graphics();

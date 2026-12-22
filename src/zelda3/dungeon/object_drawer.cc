@@ -4296,6 +4296,7 @@ void yaze::zelda3::ObjectDrawer::DrawPotItem(uint8_t item_id, int x, int y,
 
     // Hearts (red tones)
     case zelda3::PotItemIconKind::kHeart:
+    case zelda3::PotItemIconKind::kRandomDrop:
       // NOTE: Avoid palette indices 0/16/32/.. which are transparent in SNES
       // CGRAM rows. Using 5 gives a consistently visible indicator.
       color_idx = 5;

@@ -197,6 +197,13 @@ class Sprite : public GameEntity {
   SDL_Rect bounding_box_{};
 };
 
+// Copies the art a layout brings with it (`art`, from SpritePreviewResourceCache)
+// into `obj_tiles`: 512 OBJ tiles as 8bpp pixels, 16 tiles per row. Returns
+// false, changing nothing, when the layout needs art and `art` doesn't hold it.
+bool ApplyPreviewArt(const SpriteOamLayout& layout,
+                     std::span<const uint8_t> art,
+                     std::span<uint8_t> obj_tiles);
+
 }  // namespace zelda3
 }  // namespace yaze
 

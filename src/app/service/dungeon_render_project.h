@@ -23,6 +23,7 @@ inline absl::Status BindDungeonRenderProject(
       req.sprite_art.project_path = project->filepath;
       req.sprite_art.assets_path =
           project->GetAbsolutePath(project->assets_folder);
+      req.sprite_art.code_path = project->GetAbsolutePath(project->code_folder);
     }
     if (active_manifest != nullptr && active_manifest->loaded()) {
       req.sprite_art.hack_name = active_manifest->hack_name();

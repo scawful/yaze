@@ -197,6 +197,8 @@ struct RenderRequest {
     std::string project_path;
     std::string assets_path;
     std::string hack_name;
+    // Oracle keeps some sprite art beside the code that uploads it.
+    std::string code_path;
   } sprite_art;
 };
 

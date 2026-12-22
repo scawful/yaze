@@ -24,6 +24,7 @@
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "zelda3/game_data.h"
+#include "zelda3/sprite/sprite_oam_tables.h"
 
 namespace yaze::editor {
 namespace {
@@ -343,12 +344,17 @@ const ApothecaryPreviewTexture* ApothecaryPanel::AcquireLivePreview(
     const core::ApothecaryPlacement* hint =
         entry.placements.empty() ? nullptr : &entry.placements.front();
     std::string hack_name;
+    zelda3::SpritePreviewResourceCache resources;
     if (auto* project = ContentRegistry::Context::current_project();
         project != nullptr && project->hack_manifest.loaded()) {
       hack_name = project->hack_manifest.hack_name();
+      resources.SetContext(
+          project->filepath, project->GetAbsolutePath(project->assets_folder),
+          hack_name, project->GetAbsolutePath(project->code_folder));
     }
-    sheet_or = core::DecodeRomSpriteLiveSheet(
-        entry.numeric_sprite_id, rom, game_data, hint, nullptr, hack_name);
+    sheet_or =
+        core::DecodeRomSpriteLiveSheet(entry.numeric_sprite_id, rom, game_data,
+                                       hint, nullptr, hack_name, &resources);
   }
 
   if (!sheet_or.ok() && entry.category == core::ApothecaryCategory::kItem &&

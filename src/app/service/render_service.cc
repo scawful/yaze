@@ -610,12 +610,15 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
     const auto& context = req.sprite_art;
     zelda3::SpritePreviewResourceCache resources;
     resources.SetContext(context.project_path, context.assets_path,
-                         context.hack_name);
+                         context.hack_name, context.code_path);
     const auto colors =
         zelda3::BuildDungeonSpriteRenderPalette(room, game_data_);
     for (const auto& sprite : room.GetSprites()) {
-      const auto* layout = zelda3::SpriteOamRegistry::GetDungeonPreviewOverride(
-          sprite.id(), context.hack_name);
+      const auto* layout = zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+          sprite.id(), context.hack_name,
+          {zelda3::SpritePreviewScope::kDungeon, sprite.subtype(),
+           static_cast<uint16_t>(room.id()),
+           std::pair{int{sprite.nx()}, int{sprite.ny()}}});
       const auto image = zelda3::RenderSpritePreview(
           sprite, room.get_gfx_buffer(), layout,
           resources.GetGraphics(layout, game_data_));

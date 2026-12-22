@@ -46,10 +46,11 @@ absl::Status SpriteEditor::CreateSpriteAssetFromVanilla(int sprite_id) {
   if (sprite_id < 0 || sprite_id > 255)
     return absl::OutOfRangeError("Sprite ID must be 0..255");
   CommitUndoTransaction();
-  const auto* layout = zelda3::SpriteOamRegistry::GetPreviewOverride(
-      sprite_id, project() ? project()->hack_manifest.hack_name() : "");
-  if (!layout)
-    layout = zelda3::SpriteOamRegistry::GetLayout(sprite_id);
+  const auto* layout = zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+      sprite_id, project() ? project()->hack_manifest.hack_name() : "",
+      zelda3::SpritePreviewScope::kAny);
+  if (layout && layout->unavailable_reason)
+    layout = nullptr;
   CreateNewZSprite();
   std::copy_n(vanilla_sheets_, 8, current_sheets_);
   std::copy_n(vanilla_sheets_, 8,

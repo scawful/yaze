@@ -537,18 +537,22 @@ TEST(SpriteRenderPreviewTest, PuffstoolOverrideRequiresOracleProfile) {
   ASSERT_NE(layout, nullptr);
   EXPECT_EQ(SpriteOamRegistry::GetPreviewOverride(0xB1, "oracle of secrets"),
             layout);
-  ASSERT_EQ(layout->tiles.size(), 2u);
-  EXPECT_EQ(layout->tiles[0].tile_id, 0x1D0);
-  EXPECT_EQ(layout->tiles[0].y_offset, 0);
-  EXPECT_EQ(layout->tiles[1].tile_id, 0x1C0);
-  EXPECT_EQ(layout->tiles[1].y_offset, -8);
+  // puffstool.asm frame 0: two feet, then the cap, from its own uploaded art.
+  ASSERT_EQ(layout->tiles.size(), 3u);
+  EXPECT_EQ(layout->tiles[0].tile_id, 0x1C7);
+  EXPECT_EQ(layout->tiles[1].tile_id, 0x1C6);
+  EXPECT_EQ(layout->tiles[2].tile_id, 0x1C0);
+  EXPECT_EQ(layout->tiles[2].y_offset, -8);
+  EXPECT_TRUE(layout->tiles[2].size_16x16);
   for (const auto& tile : layout->tiles) {
-    EXPECT_EQ(tile.x_offset, 0);
-    EXPECT_EQ(tile.palette, 1);
-    EXPECT_TRUE(tile.size_16x16);
+    EXPECT_EQ(tile.palette, 4);
     EXPECT_FALSE(tile.flip_x);
     EXPECT_FALSE(tile.flip_y);
   }
+  ASSERT_EQ(layout->uploads.size(), 1u);
+  EXPECT_STREQ(layout->uploads[0].path,
+               "Data/graphics/enemies/puffstool_4bpp.4bpp");
+  EXPECT_EQ(layout->uploads[0].tile, 0x1C0);
 }
 
 TEST(SpriteRenderPreviewTest, PuffstoolUsesSourceTilesOffsetsAndPalette) {
@@ -572,8 +576,12 @@ TEST(SpriteRenderPreviewTest, PuffstoolUsesSourceTilesOffsetsAndPalette) {
   const auto vanilla = *sprite.preview_graphics();
   EXPECT_EQ(vanilla[16 + 16 * kPreviewSize], 0x9D);
 
-  sprite.RenderPreviewGraphics(graphics, SpriteOamRegistry::GetPreviewOverride(
-                                             0xB1, "Oracle of Secrets"));
+  const SpriteOamLayout layout{
+      .sprite_id = 0xB1,
+      .name = "Overlapping mushroom",
+      .tiles = {{0, 0, 0x1D0, 1, true, false, false},
+                {0, -8, 0x1C0, 1, true, false, false}}};
+  sprite.RenderPreviewGraphics(graphics, &layout);
   const auto& preview = *sprite.preview_graphics();
   EXPECT_EQ(std::count_if(preview.begin(), preview.end(),
                           [](uint8_t pixel) { return pixel != 0; }),
@@ -839,6 +847,96 @@ TEST_F(SpritePreviewResourceCacheTest, MissingAndMalformedAssetsClearOldArt) {
                                  cache.GetGraphics(layout));
     EXPECT_TRUE(sprite.preview_graphics()->empty()) << folder;
   }
+}
+
+TEST_F(SpritePreviewResourceCacheTest, UploadsReplaceOnlyTheirOwnTiles) {
+  const auto* layout =
+      SpriteOamRegistry::GetPreviewOverride(0xB1, "Oracle of Secrets");
+  ASSERT_NE(layout, nullptr);
+  ASSERT_EQ(layout->uploads.size(), 1u);
+  const auto art_path = root_ / "code" / layout->uploads[0].path;
+  std::vector<uint8_t> planar(0x400, 0);
+  FillPlanarTile(planar, 0, 5);  // top left of the cap
+  FillPlanarTile(planar, 6, 9);  // left foot
+
+  SpritePreviewResourceCache cache;
+  const auto load = [&](const char* project) {
+    cache.SetContext(project, "", "Oracle of Secrets",
+                     (root_ / "code").string());
+    return cache.GetGraphics(layout);
+  };
+  const std::vector<uint8_t> room(kGraphicsBufferSize, 7);
+  Sprite sprite(0xB1, 11, 18, 0, 0);
+  EXPECT_TRUE(load("missing").empty());
+  sprite.RenderPreviewGraphics(room, layout, cache.GetGraphics(layout));
+  EXPECT_TRUE(sprite.preview_graphics()->empty());
+
+  std::filesystem::create_directories(art_path.parent_path());
+  const auto write = [&](size_t size) {
+    std::ofstream file(art_path, std::ios::binary | std::ios::trunc);
+    file.write(reinterpret_cast<const char*>(planar.data()), size);
+  };
+  write(planar.size() - 1);
+  EXPECT_TRUE(load("short").empty());
+  write(planar.size());
+  const auto art = load("present");
+  ASSERT_EQ(art.size(), layout->UploadBytes());
+  sprite.RenderPreviewGraphics(room, layout, art);
+  const auto& preview = *sprite.preview_graphics();
+  ASSERT_EQ(preview.size(), kPreviewSize * kPreviewSize);
+  // Room pixels are all 7, so any 7 here would be the room's art.
+  EXPECT_EQ(std::count_if(preview.begin(), preview.end(),
+                          [](uint8_t pixel) { return (pixel & 15) == 7; }),
+            0);
+  EXPECT_EQ(preview[16 + 8 * kPreviewSize], 0xC5);
+  EXPECT_EQ(preview[16 + 24 * kPreviewSize], 0xC9);
+}
+
+TEST_F(SpritePreviewResourceCacheTest, BlockOrderedArtIsPutBackInRows) {
+  const auto* layout = SpriteOamRegistry::GetProjectPreview(
+      0x16, "Oracle of Secrets", {SpritePreviewScope::kDungeon, 0, 0x11A});
+  ASSERT_NE(layout, nullptr);
+  ASSERT_EQ(layout->uploads.size(), 1u);
+  ASSERT_TRUE(layout->uploads[0].blocks);
+  ASSERT_EQ(layout->uploads[0].count, 32);
+  const auto path = root_ / "code" / layout->uploads[0].path;
+  std::filesystem::create_directories(path.parent_path());
+  std::vector<uint8_t> file(32 * 32);
+  for (size_t i = 0; i < file.size(); ++i)
+    file[i] = static_cast<uint8_t>(i / 32);
+  std::ofstream(path, std::ios::binary)
+      .write(reinterpret_cast<const char*>(file.data()), file.size());
+  SpritePreviewResourceCache cache;
+  cache.SetContext("blocks", "", "Oracle of Secrets",
+                   (root_ / "code").string());
+  const auto art = cache.GetGraphics(layout);
+  ASSERT_EQ(art.size(), file.size());
+  // Tiles 4-7 are the second block: columns 2-3 of both rows.
+  EXPECT_EQ(art[1 * 32], 1);
+  EXPECT_EQ(art[2 * 32], 4);
+  EXPECT_EQ(art[3 * 32], 5);
+  EXPECT_EQ(art[16 * 32], 2);
+  EXPECT_EQ(art[18 * 32], 6);
+  EXPECT_EQ(art[31 * 32], 31);
+}
+
+TEST(SpriteRenderPreviewTest, UploadedArtLeavesOtherRoomTilesAlone) {
+  SpriteOamLayout layout{.sprite_id = 0x01, .name = "Two uploads"};
+  layout.uploads = {{"a.4bpp", 0, 0x100, 1}, {"b.4bpp", 3, 0x1FF, 1}};
+  std::vector<uint8_t> art(64, 0);
+  FillPlanarTile(art, 0, 3);
+  FillPlanarTile(art, 1, 12);
+  std::vector<uint8_t> tiles(512 * 64, 7);
+  ASSERT_TRUE(ApplyPreviewArt(layout, art, tiles));
+  EXPECT_EQ(tiles[(0x100 / 16) * 1024], 3);
+  EXPECT_EQ(tiles[(0x100 / 16) * 1024 + 8], 7);
+  EXPECT_EQ(tiles.back(), 12);
+  EXPECT_EQ(std::count(tiles.begin(), tiles.end(), 7), 510 * 64);
+
+  const auto before = tiles;
+  EXPECT_FALSE(ApplyPreviewArt(layout, {}, tiles));
+  EXPECT_FALSE(ApplyPreviewArt(layout, std::span(art).subspan(1), tiles));
+  EXPECT_EQ(tiles, before);
 }
 
 TEST(SpriteRenderPreviewTest, OracleManhandlaRealAssetMatchesStaticHead) {

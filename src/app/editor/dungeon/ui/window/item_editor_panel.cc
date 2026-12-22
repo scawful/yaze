@@ -222,7 +222,8 @@ ItemEditorPanel::GetOrCreateItemPreview(uint8_t item_id,
       project ? project->filepath : std::string{},
       project ? project->GetAbsolutePath(project->assets_folder)
               : std::string{},
-      hack_name);
+      hack_name,
+      project ? project->GetAbsolutePath(project->code_folder) : std::string{});
   if (resources_changed ||
       cached_item_graphics_revision_ != room.graphics_revision()) {
     item_preview_cache_.clear();

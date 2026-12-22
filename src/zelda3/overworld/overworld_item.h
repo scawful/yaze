@@ -141,7 +141,7 @@ const std::vector<std::string> kSecretItemNames = {
     "Bush Stal",      // 16
     "Blue Soldier",   // 17
     "Landmine",       // 18
-    "Heart",          // 19
+    "Green Rupee",    // 19
     "Fairy",          // 20
     "Heart",          // 21
     "Nothing ",       // 22

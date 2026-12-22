@@ -358,9 +358,10 @@ void OverworldEntityRenderer::DrawItemsForWorld(const gui::CanvasRuntime& rt,
 }
 
 OverworldEntityRenderer::PlacementPreview
-OverworldEntityRenderer::PreviewForMap(const zelda3::OverworldMap& map,
-                                       int phase, uint8_t sprite_id,
-                                       uint8_t tile_x) {
+OverworldEntityRenderer::PreviewForMap(
+    const zelda3::OverworldMap& map, int phase, uint8_t sprite_id,
+    std::optional<zelda3::SpritePreviewPlacement::Tile> tile,
+    const OverworldSpriteArt& art) {
   if (phase != map.game_state() || map.current_graphics().size() < 0x10000 ||
       map.current_palette().size() < 256) {
     return {};
@@ -369,18 +370,31 @@ OverworldEntityRenderer::PreviewForMap(const zelda3::OverworldMap& map,
   // Use a fresh pose to avoid copying the placement's old 64 KiB CHR buffer.
   zelda3::Sprite pose;
   pose.set_id(sprite_id);
-  pose.SetOverworldArea(map.index(), tile_x, 0);
-  const auto* layout = zelda3::SpriteOamRegistry::GetLayout(sprite_id);
-  if (layout && (layout->graphics_resource || layout->graphics_sheet))
-    layout = nullptr;
-  return {zelda3::RenderSpritePreview(pose, map.current_graphics(), layout),
+  if (tile) {
+    pose.SetOverworldArea(map.index(), static_cast<uint8_t>(tile->first),
+                          static_cast<uint8_t>(tile->second));
+  } else {
+    pose.SetOverworldArea(map.index(), 0, 0);
+  }
+  // Art outside the map's graphics renders as missing, so only the marker
+  // shows. Falling back to the vanilla sprite would be the wrong actor.
+  const auto* layout = zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+      sprite_id, art.hack_name,
+      {zelda3::SpritePreviewScope::kOverworld, std::nullopt,
+       static_cast<uint16_t>(map.index()), tile});
+  const auto resource = art.resources
+                            ? art.resources->GetGraphics(layout, art.game_data)
+                            : std::span<const uint8_t>{};
+  return {zelda3::RenderSpritePreview(pose, map.current_graphics(), layout,
+                                      resource),
           zelda3::SpriteCgramFromPalette(map.current_palette())};
 }
 
 namespace {
 void DrawPlacement(ImDrawList* draw, ImVec2 origin, float scale,
                    const zelda3::OverworldMap* map, int phase, uint8_t id,
-                   float x, float y, int alpha = 255) {
+                   float x, float y, const OverworldSpriteArt& art,
+                   int alpha = 255) {
   if (!draw || !map || scale <= 0.f)
     return;
   const ImVec2 anchor(origin.x + x * scale, origin.y + y * scale);
@@ -391,9 +405,15 @@ void DrawPlacement(ImDrawList* draw, ImVec2 origin, float scale,
       anchor.y + margin < lo.y || anchor.y - margin > hi.y)
     return;
 
-  // Preserve placement parity for alternate palettes (e.g. $A7).
-  auto preview = OverworldEntityRenderer::PreviewForMap(
-      *map, phase, id, static_cast<int>(x / 16.f) & 0x3F);
+  // x and y are world pixels. The game picks some looks and palettes from the
+  // tile inside the area.
+  const int column = map->index() % 0x40 % 8;
+  const int row = map->index() % 0x40 / 8;
+  const zelda3::SpritePreviewPlacement::Tile tile{
+      (static_cast<int>(x / 16.f) - column * 32) & 0x3F,
+      (static_cast<int>(y / 16.f) - row * 32) & 0x3F};
+  auto preview =
+      OverworldEntityRenderer::PreviewForMap(*map, phase, id, tile, art);
   if (alpha < 255) {
     for (auto& color : preview.colors)
       color.a = static_cast<uint8_t>(color.a * alpha / 255);
@@ -565,6 +585,8 @@ void OverworldEntityRenderer::DrawSpritesForWorld(const gui::CanvasRuntime& rt,
   const bool draw_labels =
       entity_visibility_.labels && ShouldRenderEntityLabels(rt.scale);
   const auto& quests = *quests_;
+  const OverworldSpriteArt art =
+      sprite_art_fn ? sprite_art_fn() : OverworldSpriteArt{};
   for (const auto& g : quests.groups) {
     if (OverworldCanvasLayout::WorldForMap(g.area) != world || !quests.Fits(g))
       continue;
@@ -622,7 +644,7 @@ void OverworldEntityRenderer::DrawSpritesForWorld(const gui::CanvasRuntime& rt,
       if (core::FeatureFlags::get().overworld.kDrawOverworldSprites) {
         DrawPlacement(rt.draw_list, origin, rt.scale,
                       overworld_->overworld_map(sprite.map_id()), game_state,
-                      sprite.id(), sprite_x, sprite_y,
+                      sprite.id(), sprite_x, sprite_y, art,
                       ApplyEntityGlyphAlpha(255, is_hovered, is_selected));
       }
 
@@ -635,7 +657,8 @@ void OverworldEntityRenderer::DrawSpritesForWorld(const gui::CanvasRuntime& rt,
   if (preview && ghost->position && ghost->art.empty()) {
     DrawPlacement(rt.draw_list, origin, rt.scale,
                   overworld_->overworld_map(ghost->target), game_state,
-                  ghost->sprite_id, ghost->position->x, ghost->position->y);
+                  ghost->sprite_id, ghost->position->x, ghost->position->y,
+                  art);
   }
   if (preview)
     ghost->Draw(
@@ -854,6 +877,8 @@ void OverworldEntityRenderer::DrawSprites(int current_world, int game_state,
   float scale = canvas_->global_scale();
   const bool draw_labels =
       entity_visibility_.labels && ShouldRenderEntityLabels(scale);
+  const OverworldSpriteArt art =
+      sprite_art_fn ? sprite_art_fn() : OverworldSpriteArt{};
   int i = 0;
   for (auto& sprite : *overworld_->mutable_sprites(game_state)) {
     // Filter sprites by current world - only show sprites for the current world
@@ -888,7 +913,7 @@ void OverworldEntityRenderer::DrawSprites(int current_world, int game_state,
         DrawPlacement(canvas_->draw_list(),
                       {zero.x + scroll.x, zero.y + scroll.y}, scale,
                       overworld_->overworld_map(sprite.map_id()), game_state,
-                      sprite.id(), sprite_x, sprite_y,
+                      sprite.id(), sprite_x, sprite_y, art,
                       ApplyEntityGlyphAlpha(255, is_hovered, is_selected));
       }
 

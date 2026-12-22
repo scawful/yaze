@@ -178,11 +178,21 @@ class DungeonCanvasViewerTestPeer {
   static auto* CachedSpritePreview(DungeonCanvasViewer& viewer,
                                    const zelda3::Room& room,
                                    const zelda3::Sprite& sprite) {
+    const auto* project = viewer.project_;
+    const auto* layout = zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+        sprite.id(),
+        project && project->hack_manifest.loaded()
+            ? std::string_view(project->hack_manifest.hack_name())
+            : std::string_view{},
+        {zelda3::SpritePreviewScope::kDungeon, sprite.subtype(),
+         static_cast<uint16_t>(room.id()),
+         std::pair{int{sprite.nx()}, int{sprite.ny()}}});
     return viewer.sprite_preview_cache_.Peek(
         {room.graphics_revision(), sprite.id(), sprite.subtype(),
          sprite.IsOverlord(),
          zelda3::SpriteOamRegistry::UsesAlternateStalfosPalette(sprite.id(),
-                                                                sprite.nx())});
+                                                                sprite.nx()),
+         layout});
   }
 
   static size_t SpritePreviewCacheSize(const DungeonCanvasViewer& viewer) {
@@ -2271,8 +2281,14 @@ class DungeonCanvasSpritePreviewCacheTest
         DungeonCanvasViewerTestPeer::CachedSpritePreview(viewer_, room, sprite);
     ASSERT_NE(cached, nullptr);
     auto expected = sprite;
-    const auto* layout = zelda3::SpriteOamRegistry::GetPreviewOverride(
-        sprite.id(), project_.hack_manifest.hack_name());
+    const auto* layout = zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+        sprite.id(),
+        project_.hack_manifest.loaded()
+            ? std::string_view(project_.hack_manifest.hack_name())
+            : std::string_view{},
+        {zelda3::SpritePreviewScope::kDungeon, sprite.subtype(),
+         static_cast<uint16_t>(room.id()),
+         std::pair{int{sprite.nx()}, int{sprite.ny()}}});
     expected.RenderPreviewGraphics(room.get_gfx_buffer(), layout, resource);
     EXPECT_EQ(cached->pixels, *expected.preview_graphics());
     const auto bounds = expected.preview_bounds();
@@ -2649,12 +2665,12 @@ INSTANTIATE_TEST_SUITE_P(
     ExtendedArt, DungeonCanvasSpritePreviewBoundsTest,
     ::testing::Values(
         SpritePreviewCanvasCase{0x00, {0, 0, 16, 16}, "StandardSprite"},
-        SpritePreviewCanvasCase{0x7E, {0, -56, 16, 58}, "ClockwiseFirebar"},
+        SpritePreviewCanvasCase{0x7E, {0, -64, 16, 64}, "ClockwiseFirebar"},
         SpritePreviewCanvasCase{0x7F,
                                 {0, -56, 16, 58},
                                 "CounterclockwiseFirebar"},
-        SpritePreviewCanvasCase{0x80, {-56, 0, 72, 16}, "HorizontalFirebar"},
-        SpritePreviewCanvasCase{0xC7, {0, -30, 16, 46}, "Pokey"},
+        SpritePreviewCanvasCase{0x80, {0, 0, 16, 16}, "Winder"},
+        SpritePreviewCanvasCase{0xC7, {0, -18, 16, 34}, "Pokey"},
         SpritePreviewCanvasCase{0x92, {0, 32, 48, 48}, "HelmasaurKing"}),
     [](const ::testing::TestParamInfo<SpritePreviewCanvasCase>& info) {
       return info.param.name;

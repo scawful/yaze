@@ -4,6 +4,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -12,6 +15,7 @@
 #include "zelda3/game_data.h"
 #include "zelda3/sprite/sprite.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
+#include "zelda3/sprite/sprite_preview_layouts.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -48,6 +52,18 @@ std::vector<uint8_t> PuffstoolGraphics() {
   graphics[GraphicsIndexForTilePixel(0x3D0, 0, 0)] = 3;
   graphics[GraphicsIndexForTilePixel(0x3E0, 0, 0)] = 4;
   return graphics;
+}
+
+// Two overlapping 16x16 entries that read the room's own tiles. The golden PNG
+// was drawn from this pose, so it stays fixed here instead of following the
+// project's current Puffstool.
+const SpriteOamLayout& OverlappingPuffstool() {
+  static const SpriteOamLayout layout{
+      .sprite_id = 0xB1,
+      .name = "Puffstool",
+      .tiles = {{0, 0, 0x1D0, 1, true, false, false},
+                {0, -8, 0x1C0, 1, true, false, false}}};
+  return layout;
 }
 
 TEST(SpritePreviewExportTest, CropsToOpaquePixelsAndKeepsRoomAnchor) {
@@ -191,18 +207,158 @@ TEST(SpritePreviewExportTest, ZoraBabyMissingSheetNeverUsesTheRoomNpc) {
 TEST(SpritePreviewExportTest, ZoraBabyOverrideIsOracleDungeonOnly) {
   constexpr auto kOracle = "Oracle of Secrets";
   EXPECT_EQ(SpriteOamRegistry::GetPreviewOverride(0x39, kOracle), nullptr);
-  EXPECT_EQ(SpriteOamRegistry::GetLayout(0x39), nullptr);
+  // Vanilla $39 is the locksmith, a different actor.
+  const auto* vanilla = SpriteOamRegistry::GetLayout(0x39);
+  ASSERT_NE(vanilla, nullptr);
+  EXPECT_NE(vanilla,
+            SpriteOamRegistry::GetDungeonPreviewOverride(0x39, kOracle));
   EXPECT_EQ(SpriteOamRegistry::GetDungeonPreviewOverride(0x39, ""), nullptr);
   EXPECT_EQ(SpriteOamRegistry::GetDungeonPreviewOverride(0x39, "Other Oracle"),
             nullptr);
   EXPECT_NE(
       SpriteOamRegistry::GetDungeonPreviewOverride(0x39, "oracle of secrets"),
       nullptr);
-  for (int id = 0; id < 256; ++id) {
-    if (id != 0x39) {
-      EXPECT_EQ(SpriteOamRegistry::GetDungeonPreviewOverride(id, kOracle),
-                SpriteOamRegistry::GetPreviewOverride(id, kOracle));
+}
+
+TEST(SpritePreviewExportTest, OracleArtFollowsSubtypeAndPlace) {
+  constexpr auto kOracle = "Oracle of Secrets";
+  const auto find = [&](uint8_t id, const SpritePreviewPlacement& placement) {
+    return SpriteOamRegistry::GetProjectPreview(id, kOracle, placement);
+  };
+  constexpr auto kDungeon = SpritePreviewScope::kDungeon;
+  const auto* plain = find(0xB1, {kDungeon, 0, 0x04A});
+  const auto* spore = find(0xB1, {kDungeon, 1, 0x04A});
+  ASSERT_NE(plain, nullptr);
+  ASSERT_NE(spore, nullptr);
+  EXPECT_STREQ(plain->name, "Puffstool");
+  EXPECT_STREQ(spore->name, "Puffstool Spore");
+  // A subtype nobody drew says so instead of borrowing another form.
+  const auto* unknown = find(0xB1, {kDungeon, 0x1F, 0x04A});
+  ASSERT_NE(unknown, nullptr);
+  EXPECT_NE(unknown->unavailable_reason, nullptr);
+  // The overworld stores no subtype, so it shows the first form.
+  EXPECT_EQ(find(0xB1, SpritePreviewScope::kOverworld), plain);
+
+  const auto* boss = find(0x88, {kDungeon, 0, 0x5A});
+  const auto* elsewhere = find(0x88, {kDungeon, 0, 0x8C});
+  ASSERT_NE(boss, nullptr);
+  ASSERT_NE(elsewhere, nullptr);
+  EXPECT_STREQ(boss->name, "Manhandla (D1 Boss)");
+  EXPECT_STREQ(elsewhere->name, "Manhandla (Abyss)");
+  EXPECT_EQ(SpriteOamRegistry::GetProjectPreview(0x88, "", {kDungeon, 0, 0x5A}),
+            nullptr);
+}
+
+TEST(SpritePreviewExportTest, OracleRoomsChangeSharedActors) {
+  constexpr auto kDungeon = SpritePreviewScope::kDungeon;
+  const auto name = [](uint8_t id, uint8_t subtype, uint16_t room) {
+    const auto* layout = SpriteOamRegistry::ResolvePreviewLayout(
+        id, "Oracle of Secrets", {kDungeon, subtype, room});
+    return std::string(layout ? layout->name : "none");
+  };
+  const auto palette = [](uint8_t id, uint16_t room) {
+    return int{SpriteOamRegistry::ResolvePreviewLayout(id, "Oracle of Secrets",
+                                                       {kDungeon, 0, room})
+                   ->tiles.front()
+                   .palette};
+  };
+  EXPECT_EQ(name(0xB7, 0, 0xBB), "Blind's maiden");
+  EXPECT_NE(name(0xB7, 0, 0xBC), "Blind's maiden");
+  EXPECT_EQ(name(0x83, 0, 0x10C), "Green Mimic");
+  EXPECT_EQ(name(0x84, 0, 0x10C), "Red Mimic");
+  EXPECT_NE(name(0x83, 0, 0x4C), "Green Mimic");
+  // Every goron in a D6 crew room is the plain one, whatever its subtype.
+  EXPECT_EQ(name(0xF2, 6, 0xB9), name(0xF2, 0, 0xB9));
+  EXPECT_NE(name(0xF2, 6, 0xBA), name(0xF2, 0, 0xB9));
+  // The game colours pull switches by room.
+  EXPECT_EQ(palette(0x04, 0xCE), 6);
+  EXPECT_EQ(palette(0x04, 0x25), 0);
+  EXPECT_EQ(palette(0x06, 0x3F), 6);
+  EXPECT_EQ(name(0x61, 0, 0x91), "Beamos (Sky)");
+  EXPECT_NE(name(0x61, 0, 0x90), "Beamos (Sky)");
+}
+
+TEST(SpritePreviewExportTest, OraclePicksCrowdLooksFromWhereTheyStand) {
+  constexpr auto kOverworld = SpritePreviewScope::kOverworld;
+  constexpr auto kDungeon = SpritePreviewScope::kDungeon;
+  EXPECT_EQ(OracleLookAt(0x2F, kOverworld, 0x86, 9, 11), 7);
+  EXPECT_EQ(OracleLookAt(0x2F, kOverworld, 0x8D, 3, 3), 4);
+  EXPECT_EQ(OracleLookAt(0x2F, kOverworld, 0x86, 33, 34), 3);
+  EXPECT_EQ(OracleLookAt(0x2F, kDungeon, 0x129, 9, 11), std::nullopt);
+  EXPECT_EQ(OracleLookAt(0x3E, kDungeon, 0xF7, 5, 18), 1);
+  EXPECT_EQ(OracleLookAt(0x3E, kOverworld, 0x84, 1, 1), 2);
+  EXPECT_EQ(OracleLookAt(0xF2, kOverworld, 0x36, 13, 39), 3);
+  EXPECT_EQ(OracleLookAt(0xF2, kOverworld, 0xB0, 46, 39), 0);
+  EXPECT_EQ(OracleLookAt(0xF2, kOverworld, 0xB2, 13, 39), std::nullopt);
+  EXPECT_EQ(OracleLookAt(0xF1, kOverworld, 0x40, 2, 0), 1);
+  EXPECT_EQ(OracleLookAt(0xF1, kOverworld, 0x40, 6, 0), 1);
+  EXPECT_EQ(OracleLookAt(0xF1, kOverworld, 0x40, 8, 8), 0);
+  EXPECT_EQ(OracleLookAt(0xB8, kOverworld, 0xA0, 45, 19), 0x09);
+  EXPECT_EQ(OracleLookAt(0xB8, kOverworld, 0xA0, 1, 1), std::nullopt);
+  EXPECT_EQ(OracleLookAt(0x08, kOverworld, 0x36, 13, 39), std::nullopt);
+
+  const auto find = [](const SpritePreviewPlacement& placement, uint8_t id) {
+    return SpriteOamRegistry::GetProjectPreview(id, "Oracle of Secrets",
+                                                placement);
+  };
+  const auto* chief =
+      find({kOverworld, std::nullopt, 0xB3, std::pair{31, 49}}, 0xBB);
+  const auto* trader =
+      find({kOverworld, std::nullopt, 0xB3, std::pair{36, 48}}, 0xBB);
+  ASSERT_NE(chief, nullptr);
+  ASSERT_NE(trader, nullptr);
+  EXPECT_STREQ(chief->name, "Crescent thief chief");
+  EXPECT_STREQ(trader->name, "Crescent shield trader");
+  // A subtype the room sets wins over the spot.
+  EXPECT_EQ(find({kDungeon, 2, 0xF7, std::pair{5, 18}}, 0x3E),
+            find({kDungeon, 2, 0xF7}, 0x3E));
+  EXPECT_EQ(find({kDungeon, 0, 0xF7, std::pair{5, 18}}, 0x3E),
+            find({kDungeon, 1, 0xF7}, 0x3E));
+}
+
+TEST(SpritePreviewExportTest, PreviewPosesNameUsableTilesAndFiles) {
+  const auto check = [](const SpriteOamLayout& layout) {
+    if (layout.unavailable_reason) {
+      EXPECT_TRUE(layout.tiles.empty()) << layout.name;
+      return;
     }
+    EXPECT_FALSE(layout.tiles.empty()) << layout.name;
+    for (const auto& tile : layout.tiles) {
+      EXPECT_LT(tile.tile_id, 0x200) << layout.name;
+      EXPECT_LT(tile.palette, 8) << layout.name;
+    }
+    for (const auto& upload : layout.uploads) {
+      EXPECT_STRNE(upload.path, "") << layout.name;
+      EXPECT_GT(upload.count, 0) << layout.name;
+      EXPECT_LE(upload.tile + upload.count, 0x200) << layout.name;
+    }
+  };
+  for (const auto& layout : VanillaPreviewLayouts())
+    check(layout);
+  for (const auto& preview : OraclePreviewLayouts())
+    check(preview.layout);
+}
+
+TEST(SpritePreviewExportTest, UnavailablePosesSayWhyAndAreNotRealLayouts) {
+  const std::vector<uint8_t> graphics(kGraphicsBufferSize, 1);
+  int unavailable = 0;
+  for (int id = 0; id < 256; ++id) {
+    const auto* layout = SpriteOamRegistry::ResolvePreviewLayout(
+        id, "", SpritePreviewScope::kAny);
+    if (!layout || !layout->unavailable_reason)
+      continue;
+    ++unavailable;
+    EXPECT_TRUE(layout->tiles.empty()) << id;
+    EXPECT_EQ(SpriteOamRegistry::GetLayout(id), nullptr) << id;
+    const auto image =
+        RenderSpritePreview(Sprite(id, 0, 0, 0, 0), graphics, layout);
+    EXPECT_EQ(image.status, SpritePreviewStatus::kPlaceholder) << id;
+    EXPECT_EQ(image.reason, layout->unavailable_reason) << id;
+  }
+  EXPECT_GT(unavailable, 0);
+  for (const auto* layout : SpriteOamRegistry::GetAllLayouts()) {
+    EXPECT_EQ(layout->unavailable_reason, nullptr) << layout->name;
+    EXPECT_FALSE(layout->tiles.empty()) << layout->name;
   }
 }
 
@@ -214,8 +370,7 @@ TEST(SpritePreviewExportTest, EncodeRefusesUnrenderedPreviews) {
 
 TEST(SpritePreviewExportTest, DigestTracksPixelsAnchorAndUsedColorsOnly) {
   const auto graphics = PuffstoolGraphics();
-  const auto* layout =
-      SpriteOamRegistry::GetPreviewOverride(0xB1, "Oracle of Secrets");
+  const auto* layout = &OverlappingPuffstool();
   const auto image =
       RenderSpritePreview(Sprite(0xB1, 11, 18, 0, 0), graphics, layout);
   ASSERT_EQ(image.status, SpritePreviewStatus::kOk);
@@ -238,9 +393,7 @@ TEST(SpritePreviewExportTest, DigestTracksPixelsAnchorAndUsedColorsOnly) {
 // so this checks the renderer, crop/anchor and encoder together.
 TEST(SpritePreviewExportTest, PuffstoolMatchesGoldenPng) {
   const auto graphics = PuffstoolGraphics();
-  const auto* layout =
-      SpriteOamRegistry::GetPreviewOverride(0xB1, "Oracle of Secrets");
-  ASSERT_NE(layout, nullptr);
+  const auto* layout = &OverlappingPuffstool();
   const auto image =
       RenderSpritePreview(Sprite(0xB1, 11, 18, 0, 0), graphics, layout);
   ASSERT_EQ(image.status, SpritePreviewStatus::kOk) << image.reason;

@@ -1,14 +1,23 @@
 #include "zelda3/sprite/sprite_oam_tables.h"
+#include "zelda3/sprite/sprite_preview_layouts.h"
 #include "zelda3/sprite/sprite_requirements.h"
 
 #include <algorithm>
-#include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <map>
+#include <sstream>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
+#include "absl/strings/numbers.h"
+#include "absl/strings/str_split.h"
+#include "absl/strings/strip.h"
+#include "app/gfx/util/compression.h"
 #include "zelda3/game_data.h"
 
 namespace yaze {
@@ -16,71 +25,179 @@ namespace zelda3 {
 
 namespace {
 
-// Oracle Sprites/NPCs/followers.asm, UploadZoraBabyGraphicsPrep and $06BD9C.
-// Follower 9 loads sheet $59 + $73. Its idle transfer maps 16x16 blocks 0
-// and 5 (source CHR $00/$0A) to OBJ $20/$22. The head wins the overlap.
-// $03 XOR ($47 AND $0F) selects OBJ palette 2, page 0.
-const SpriteOamLayout kOracleZoraBabyPreview = {
-    .sprite_id = 0x39,
-    .name = "Zora Baby",
-    .tiles = {{0, -8, 0x00, 2, true, false, false},
-              {0, 0, 0x0A, 2, true, false, false}},
-    .required_sheets = {},
-    .graphics_sheet = 0xCC};
+bool IsOracleOfSecrets(std::string_view hack_name) {
+  // Per call, never global state: switching projects cannot keep old art.
+  return absl::StrContainsIgnoreCase(hack_name, "oracle of secrets");
+}
 
-// Oracle Sprites/Enemies/puffstool.asm, Sprite_Puffstool_Draw frame 0:
-// CHR C0/D0, properties 33 (page 1, OBJ palette 1), 16x16 at (0,-8)/(0,0).
-// Core/sprite_macros.asm DrawSprite emits the source entries in reverse order.
-// This is a source-backed static preview, not an emulator-verified animation.
-const SpriteOamLayout kOraclePuffstoolPreview = {
-    .sprite_id = 0xB1,
-    .name = "Puffstool",
-    .tiles = {{0, 0, 0x1D0, 1, true, false, false},
-              {0, -8, 0x1C0, 1, true, false, false}},
-    .required_sheets = {0, 0, 0, 0}};
-
-// Oracle Sprites/Bosses/manhandla.asm, Sprite_Manhandla_Draw frame 0. Its
-// descending loop emits CHR20 at (0,8) before CHR00 at (0,-8); properties $33
-// select OBJ page 1 and palette 1. This is the static front head, not the spawned
-// heads, BG body, or Big Chuchu phase. ApplyManhandlaGraphics loads an external
-// $2000-byte page at VRAM $5000; ordinary base-ROM room sheets are not this art.
-const SpriteOamLayout kOracleManhandlaPreview = {
-    .sprite_id = 0x88,
-    .name = "Manhandla (static head)",
-    .tiles = {{0, 8, 0x120, 1, true, false, false},
-              {0, -8, 0x100, 1, true, false, false}},
-    .required_sheets = {0, 0, 0, 0},
-    .graphics_resource = "Bosses/manhandla.bin"};
-
-// usdasm bank_0D SpriteDraw_Stalfos .oam_groups frame 0 ($0D:C0F3): CHR $00
-// at (0,-10) and CHR $06 at (0,0), both 16x16. SpriteData_OAMProp[$A7] = $19
-// selects OBJ page 1 and palette 4, so the tiles are OAM 0x100/0x106: the
-// first spriteset slot. required_sheets stays empty; the preview draws from
-// the current spriteset slots (Sprite Editor > Spriteset preview).
-const SpriteOamLayout kStalfosLayout = {
-    .sprite_id = 0xA7,
-    .name = "Stalfos",
-    .tiles = {{0, -10, 0x100, 4, true, false, false},  // Head, first in OAM
-              {0, 0, 0x106, 4, true, false, false}},   // Body
-    .required_sheets = {0, 0, 0, 0}};
-
-// Static registry of all sprite layouts
 const std::unordered_map<uint8_t, const SpriteOamLayout*>& GetLayoutMap() {
-  static const std::unordered_map<uint8_t, const SpriteOamLayout*> layouts = {
-      {0x01, &kVultureLayout},        {0x08, &kOctorokLayout},
-      {0x0B, &kChickenLayout},        {0x0E, &kGreenSoldierLayout},
-      {0x0F, &kBlueSoldierLayout},    {0x10, &kRedSoldierLayout},
-      {0x29, &kBlueGuardLayout},      {0x41, &kGreenPatrolLayout},
-      {0x44, &kArmosKnightLayout},    {0x4B, &kOctoballoonLayout},
-      {0x53, &kRedEyegoreLayout},     {0x54, &kGreenEyegoreLayout},
-      {0x64, &kMoblinLayout},         {0x81, &kHinoxLayout},
-      {0x88, &kUncleLayout},          {0xA7, &kStalfosLayout},
-      {0xD8, &kHeartContainerLayout}, {0xDA, &kGreenRupeeLayout},
-      {0xDB, &kBlueRupeeLayout},      {0xDC, &kRedRupeeLayout},
-      {0xDE, &kSmallHeartLayout},     {0xDF, &kKeyLayout},
-      {0xE1, &kSmallMagicLayout},     {0xE2, &kLargeMagicLayout},
-  };
+  static const auto layouts = [] {
+    std::unordered_map<uint8_t, const SpriteOamLayout*> map;
+    for (const auto& layout : VanillaPreviewLayouts())
+      map.emplace(layout.sprite_id, &layout);
+    return map;
+  }();
   return layouts;
+}
+
+// Rooms of the Eon Abyss dungeons: Fortress of Secrets, Shrine of Power,
+// Shrine of Courage and the Abyss.
+bool IsEonRoom(uint16_t room) {
+  static constexpr auto kRooms = std::to_array<uint16_t>({
+      0x04, 0x07, 0x0C, 0x0D, 0x13, 0x14, 0x15, 0x17, 0x1C, 0x1D, 0x23,
+      0x24, 0x2D, 0x32, 0x33, 0x3D, 0x43, 0x4C, 0x4D, 0x53, 0x5C, 0x5D,
+      0x63, 0x6B, 0x6C, 0x6D, 0x73, 0x74, 0x75, 0x76, 0x7B, 0x7C, 0x7D,
+      0x83, 0x84, 0x85, 0x86, 0x8B, 0x8C, 0x8D, 0x9B, 0x9C, 0x9D,
+  });
+  return std::binary_search(kRooms.begin(), kRooms.end(), room);
+}
+
+bool IsInEonAbyss(const SpritePreviewPlacement& placement) {
+  if (!placement.location)
+    return false;
+  if (placement.scope == SpritePreviewScope::kOverworld)
+    return *placement.location >= 0x40 && *placement.location < 0x80;
+  return placement.scope == SpritePreviewScope::kDungeon &&
+         IsEonRoom(*placement.location);
+}
+
+// How closely `preview` fits, or -1. A named place beats a subtype, and a
+// subtype beats a world.
+int MatchPreview(const ProjectSpritePreview& preview,
+                 const SpritePreviewPlacement& placement) {
+  int score = 0;
+  if (preview.scope != SpritePreviewScope::kAny &&
+      preview.scope != placement.scope) {
+    return -1;
+  }
+  if (!preview.places.empty()) {
+    if (!placement.location ||
+        std::find(preview.places.begin(), preview.places.end(),
+                  *placement.location) == preview.places.end()) {
+      return -1;
+    }
+    score += 4;
+  }
+  if (preview.subtype != ProjectSpritePreview::kEverySubtype) {
+    if (placement.subtype && preview.subtype != *placement.subtype)
+      return -1;
+    score += 2;
+  }
+  if (preview.world != SpritePreviewWorld::kEither) {
+    if ((preview.world == SpritePreviewWorld::kEon) != IsInEonAbyss(placement))
+      return -1;
+    score += 1;
+  }
+  return score;
+}
+
+std::vector<uint8_t> ReadArtFile(const std::filesystem::path& path) {
+  // The largest sheet any preview uses is well under this.
+  constexpr std::streamoff kMaxBytes = 0x40000;
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  if (!file || file.tellg() <= 0 || file.tellg() > kMaxBytes)
+    return {};
+  std::vector<uint8_t> bytes(static_cast<size_t>(file.tellg()));
+  file.seekg(0);
+  if (!file.read(reinterpret_cast<char*>(bytes.data()), bytes.size()))
+    return {};
+  return bytes;
+}
+
+// Collects the db bytes after `label`, across any labels that follow, until
+// another kind of statement ends the block.
+std::vector<uint8_t> ReadInlineArt(const std::string& source,
+                                   std::string_view label) {
+  std::vector<uint8_t> bytes;
+  std::istringstream lines(source);
+  std::string raw;
+  bool found = false;
+  while (std::getline(lines, raw)) {
+    std::string_view line = raw;
+    line = absl::StripAsciiWhitespace(line.substr(0, line.find(';')));
+    if (!found) {
+      found =
+          absl::ConsumePrefix(&line, label) && absl::ConsumePrefix(&line, ":");
+      if (!found)
+        continue;
+      line = absl::StripAsciiWhitespace(line);
+    }
+    if (line.empty() || line.back() == ':')
+      continue;
+    if (!absl::ConsumePrefix(&line, "db "))
+      break;
+    for (std::string_view value : absl::StrSplit(line, ',')) {
+      value = absl::StripAsciiWhitespace(value);
+      uint32_t byte = 0;
+      if (!absl::ConsumePrefix(&value, "$") ||
+          !absl::SimpleHexAtoi(value, &byte) || byte > 0xFF) {
+        return {};
+      }
+      bytes.push_back(static_cast<uint8_t>(byte));
+    }
+  }
+  return bytes;
+}
+
+// The game's 3bpp transfer: planes 0-1, then plane 2 with an empty plane 3.
+std::vector<uint8_t> Expand3bpp(const std::vector<uint8_t>& packed) {
+  std::vector<uint8_t> tiles(packed.size() / 24 * 32, 0);
+  for (size_t tile = 0; tile < tiles.size() / 32; ++tile) {
+    const uint8_t* from = packed.data() + tile * 24;
+    uint8_t* to = tiles.data() + tile * 32;
+    std::copy_n(from, 16, to);
+    for (size_t row = 0; row < 8; ++row)
+      to[16 + row * 2] = from[16 + row];
+  }
+  return tiles;
+}
+
+std::vector<uint8_t> LoadArt(const std::filesystem::path& root,
+                             std::string_view name) {
+  const size_t hash = name.find('#');
+  auto bytes = ReadArtFile(root / std::string(name.substr(0, hash)));
+  if (bytes.empty())
+    return {};
+  const bool packed =
+      absl::EndsWith(name, ".lz2") || absl::EndsWith(name, "#lz2");
+  if (hash != std::string_view::npos && !packed)
+    return ReadInlineArt({bytes.begin(), bytes.end()}, name.substr(hash + 1));
+  if (packed) {
+    const auto unpacked = gfx::lc_lz2::DecompressExact(
+        bytes.data(), bytes.size(), 0, 0x1000, /*big_endian_copy=*/false);
+    return unpacked.ok() ? Expand3bpp(unpacked->data) : std::vector<uint8_t>{};
+  }
+  return bytes;
+}
+
+// Concatenates every upload, or returns nothing if any part is missing.
+std::vector<uint8_t> LoadUploads(
+    const std::vector<SpriteArtUpload>& uploads,
+    const std::vector<std::filesystem::path>& roots) {
+  std::map<std::string_view, std::vector<uint8_t>> files;
+  std::vector<uint8_t> art;
+  for (const auto& upload : uploads) {
+    const auto [file, added] = files.try_emplace(upload.path);
+    for (auto root = roots.begin();
+         added && file->second.empty() && root != roots.end(); ++root) {
+      file->second = LoadArt(*root, upload.path);
+    }
+    const size_t begin = upload.source_tile * size_t{32};
+    const size_t size = upload.count * size_t{32};
+    if (file->second.size() < begin + size)
+      return {};
+    for (size_t i = 0; i < upload.count; ++i) {
+      const size_t row = i / 16, column = i % 16;
+      const size_t tile = upload.blocks ? (row / 2 * 8 + column / 2) * 4 +
+                                              row % 2 * 2 + column % 2
+                                        : i;
+      if (tile >= upload.count)
+        return {};
+      const auto source = file->second.begin() + begin + tile * 32;
+      art.insert(art.end(), source, source + 32);
+    }
+  }
+  return art;
 }
 
 }  // namespace
@@ -88,36 +205,81 @@ const std::unordered_map<uint8_t, const SpriteOamLayout*>& GetLayoutMap() {
 const SpriteOamLayout* SpriteOamRegistry::GetLayout(uint8_t sprite_id) {
   const auto& layouts = GetLayoutMap();
   auto it = layouts.find(sprite_id);
-  if (it != layouts.end()) {
+  // Callers that count tiles or sheets need a real pose.
+  if (it != layouts.end() && it->second->unavailable_reason == nullptr) {
     return it->second;
   }
   return nullptr;
 }
 
+const SpriteOamLayout* SpriteOamRegistry::GetProjectPreview(
+    uint8_t sprite_id, std::string_view hack_name,
+    const SpritePreviewPlacement& placement) {
+  if (!IsOracleOfSecrets(hack_name))
+    return nullptr;
+  SpritePreviewPlacement actual = placement;
+  // Oracle's prep routines keep a subtype the room sets and otherwise pick one
+  // from the spot. Overworld records have no subtype to set.
+  if (placement.subtype.value_or(0) == 0 && placement.location &&
+      placement.tile) {
+    if (const auto spot =
+            OracleLookAt(sprite_id, placement.scope, *placement.location,
+                         placement.tile->first, placement.tile->second)) {
+      actual.subtype = spot;
+    }
+  }
+  const SpriteOamLayout* best = nullptr;
+  int best_score = -1;
+  for (const auto& preview : OraclePreviewLayouts()) {
+    if (preview.layout.sprite_id != sprite_id)
+      continue;
+    // The first of equally close entries wins.
+    if (const int score = MatchPreview(preview, actual); score > best_score) {
+      best = &preview.layout;
+      best_score = score;
+    }
+  }
+  return best;
+}
+
+const SpriteOamLayout* SpriteOamRegistry::ResolvePreviewLayout(
+    uint8_t sprite_id, std::string_view hack_name,
+    const SpritePreviewPlacement& placement) {
+  if (const auto* project =
+          GetProjectPreview(sprite_id, hack_name, placement)) {
+    return project;
+  }
+  const auto& layouts = GetLayoutMap();
+  const auto it = layouts.find(sprite_id);
+  return it != layouts.end() ? it->second : nullptr;
+}
+
+bool SpriteOamRegistry::IsProjectPreview(const SpriteOamLayout* layout,
+                                         std::string_view hack_name) {
+  if (!layout || !IsOracleOfSecrets(hack_name))
+    return false;
+  const auto previews = OraclePreviewLayouts();
+  return std::any_of(
+      previews.begin(), previews.end(),
+      [layout](const auto& preview) { return &preview.layout == layout; });
+}
+
 const SpriteOamLayout* SpriteOamRegistry::GetPreviewOverride(
     uint8_t sprite_id, std::string_view hack_name) {
-  if ((sprite_id != 0xB1 && sprite_id != 0x88) || hack_name.empty()) {
-    return nullptr;
-  }
-  // Match the existing Oracle hack-workflow name fallback. This is per-call,
-  // never global state, so switching projects cannot retain an old override.
-  std::string normalized(hack_name);
-  std::transform(normalized.begin(), normalized.end(), normalized.begin(),
-                 [](unsigned char c) { return std::tolower(c); });
-  if (normalized.find("oracle") == std::string::npos) {
-    return nullptr;
-  }
-  return sprite_id == 0x88 ? &kOracleManhandlaPreview
-                           : &kOraclePuffstoolPreview;
+  return GetProjectPreview(sprite_id, hack_name,
+                           SpritePreviewScope::kOverworld);
 }
 
 const SpriteOamLayout* SpriteOamRegistry::GetDungeonPreviewOverride(
     uint8_t sprite_id, std::string_view hack_name) {
-  if (sprite_id == kOracleZoraBabyPreview.sprite_id &&
-      absl::EqualsIgnoreCase(hack_name, "Oracle of Secrets")) {
-    return &kOracleZoraBabyPreview;
-  }
-  return GetPreviewOverride(sprite_id, hack_name);
+  return GetProjectPreview(sprite_id, hack_name, SpritePreviewScope::kDungeon);
+}
+
+size_t SpriteOamLayout::UploadBytes() const {
+  size_t bytes = 0;
+  for (const auto& upload : uploads)
+    bytes += upload.count * size_t{32};
+  return bytes;
 }
 
 uint64_t SpriteOamLayout::SheetRevision(const GameData* game_data) const {
@@ -133,15 +295,16 @@ uint64_t SpriteOamLayout::SheetRevision(const GameData* game_data) const {
 
 bool SpritePreviewResourceCache::SetContext(std::string_view project_path,
                                             std::string_view assets_path,
-                                            std::string_view hack_name) {
+                                            std::string_view hack_name,
+                                            std::string_view code_path) {
   if (project_path_ == project_path && assets_path_ == assets_path &&
-      hack_name_ == hack_name) {
+      hack_name_ == hack_name && code_path_ == code_path) {
     return false;
   }
   project_path_ = project_path;
   assets_path_ = assets_path;
   hack_name_ = hack_name;
-  resource_.clear();
+  code_path_ = code_path;
   graphics_.clear();
   return true;
 }
@@ -151,47 +314,57 @@ std::span<const uint8_t> SpritePreviewResourceCache::GetGraphics(
   if (layout && layout->graphics_sheet) {
     const auto sheet = *layout->graphics_sheet;
     if (!layout->SheetRevision(game_data) ||
-        SpriteOamRegistry::GetDungeonPreviewOverride(layout->sprite_id,
-                                                     hack_name_) != layout) {
+        !SpriteOamRegistry::IsProjectPreview(layout, hack_name_)) {
       return {};
     }
     const auto pixels = game_data->GraphicsSheetPixels(sheet);
     return {pixels.data(), pixels.size()};
   }
-  if (layout == nullptr || layout->graphics_resource == nullptr ||
-      project_path_.empty() || assets_path_.empty() ||
-      SpriteOamRegistry::GetPreviewOverride(layout->sprite_id, hack_name_) ==
-          nullptr) {
+  if (layout == nullptr || project_path_.empty() ||
+      (layout->graphics_resource == nullptr && layout->uploads.empty()) ||
+      !SpriteOamRegistry::IsProjectPreview(layout, hack_name_)) {
     return {};
   }
-  if (resource_ == layout->graphics_resource) {
-    return graphics_;
+  const auto [entry, added] = graphics_.try_emplace(layout);
+  auto& graphics = entry->second;
+  if (!added) {
+    return graphics;
   }
-  resource_ = layout->graphics_resource;
-  graphics_.clear();
+  const std::filesystem::path assets(assets_path_);
+  if (!layout->uploads.empty()) {
+    std::vector<std::filesystem::path> roots;
+    if (!code_path_.empty())
+      roots.emplace_back(code_path_);
+    if (!assets_path_.empty())
+      roots.push_back(assets);
+    graphics = LoadUploads(layout->uploads, roots);
+    return graphics;
+  }
+  if (assets_path_.empty()) {
+    return graphics;
+  }
   // Match ApplyManhandlaGraphics' whole OBJ page transfer, not a partial file.
   // Read at most this small fixed payload; reject truncated or oversized files.
   constexpr size_t kObjPageBytes = 0x2000;
-  const std::filesystem::path assets(assets_path_);
-  auto path = assets / resource_;
+  auto path = assets / layout->graphics_resource;
   // Projects may point assets_folder at the sprite folder or its parent.
   // An existing direct asset owns the preview, even when malformed.
   std::error_code error;
   if (std::filesystem::symlink_status(path, error).type() ==
       std::filesystem::file_type::not_found) {
-    path = assets / "Sprites" / resource_;
+    path = assets / "Sprites" / layout->graphics_resource;
   }
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   if (!file || file.tellg() != static_cast<std::streamoff>(kObjPageBytes)) {
-    return {};
+    return graphics;
   }
   file.seekg(0);
-  graphics_.resize(kObjPageBytes);
-  if (!file.read(reinterpret_cast<char*>(graphics_.data()), graphics_.size()) ||
+  graphics.resize(kObjPageBytes);
+  if (!file.read(reinterpret_cast<char*>(graphics.data()), graphics.size()) ||
       file.peek() != std::char_traits<char>::eof()) {
-    graphics_.clear();
+    graphics.clear();
   }
-  return graphics_;
+  return graphics;
 }
 
 std::optional<std::array<uint8_t, 4>> SpriteOamRegistry::GetRequiredSheets(
@@ -274,7 +447,8 @@ std::vector<const SpriteOamLayout*> SpriteOamRegistry::GetAllLayouts() {
   const auto& layouts = GetLayoutMap();
   result.reserve(layouts.size());
   for (const auto& [id, layout] : layouts) {
-    result.push_back(layout);
+    if (layout->unavailable_reason == nullptr)
+      result.push_back(layout);
   }
   return result;
 }

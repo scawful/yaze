@@ -208,7 +208,7 @@ class SpriteUsagePreview {
   /// Sets the spriteset (sheets for OAM slots 4-7) and the palette source:
   /// the sprite palette of dungeon room `palette_room`, or the default sprite
   /// preview palettes when it is -1. `hack_name` selects project sprite
-  /// layouts (SpriteOamRegistry::GetPreviewOverride).
+  /// layouts (SpriteOamRegistry::ResolvePreviewLayout).
   absl::Status Configure(Rom* rom, zelda3::GameData* game_data, int spriteset,
                          int palette_room, std::string hack_name = {});
 

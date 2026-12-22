@@ -545,15 +545,21 @@ void Sprite::Draw() {
     DrawSpriteTile((x * 16), (y * 16), 2, 30, 10);
   } else if (id_ == 0x28)  // Npcs
   {
+    // Ids 0x28-0x3F without a routine of their own share this stub tile.
+    // It is not the sprite's art, so previews report it as a placeholder.
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x29)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x2A)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x2B)  // ???
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x2C)  // Lumberjack
   {
@@ -579,21 +585,27 @@ void Sprite::Draw() {
     DrawSpriteTile((x * 16) + 40, (y * 16), 8, 26, 12);       // Head
   } else if (id_ == 0x2D)                                     // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x2E)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x2F)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x30)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x31)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x32)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   }
   /*
@@ -604,12 +616,15 @@ void Sprite::Draw() {
   */
   else if (id_ == 0x34)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x35)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x36)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   }
   /*
@@ -620,26 +635,33 @@ void Sprite::Draw() {
   */
   else if (id_ == 0x38)  // Arrowtarget
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x39)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x3A)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x3B)  // Dash item
   {
   } else if (id_ == 0x3C)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x3D)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x3E)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x3F)  // Npcs
   {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 14, 22, 10);
   } else if (id_ == 0x40)  // Lightning lock (agah tower)
   {
@@ -1203,6 +1225,57 @@ void Sprite::Draw() {
   bounding_box_.h = height_;
 }
 
+namespace {
+constexpr size_t kObjTiles = 0x200;
+constexpr size_t kObjTileBytes = kObjTiles * 64;
+// Room and map graphics hold 512 background tiles before the OBJ tiles.
+constexpr size_t kObjTileOffset = 0x200 * 64;
+}  // namespace
+
+bool ApplyPreviewArt(const SpriteOamLayout& layout,
+                     std::span<const uint8_t> art,
+                     std::span<uint8_t> obj_tiles) {
+  if (obj_tiles.size() < kObjTileBytes) {
+    return false;
+  }
+  const auto copy_tile = [&](size_t source, size_t tile_id) {
+    if (tile_id >= kObjTiles) {
+      return;
+    }
+    const auto tile = gfx::UnpackBppTile(art, source, 4);
+    const size_t offset = (tile_id / 16) * 1024 + (tile_id % 16) * 8;
+    for (size_t row = 0; row < 8; ++row) {
+      std::copy_n(tile.data + row * 8, 8,
+                  obj_tiles.begin() + offset + row * 128);
+    }
+  };
+  if (layout.graphics_sheet) {
+    if (art.size() != GraphicsSheetStore::kSheetBytes) {
+      return false;
+    }
+    std::copy(art.begin(), art.end(), obj_tiles.begin());
+  } else if (layout.graphics_resource != nullptr) {
+    constexpr size_t kPageTiles = 0x100;
+    if (art.size() != kPageTiles * 32) {
+      return false;
+    }
+    for (size_t i = 0; i < kPageTiles; ++i) {
+      copy_tile(i * 32, kPageTiles + i);
+    }
+  } else if (!layout.uploads.empty()) {
+    if (art.size() != layout.UploadBytes()) {
+      return false;
+    }
+    size_t source = 0;
+    for (const auto& upload : layout.uploads) {
+      for (size_t i = 0; i < upload.count; ++i, source += 32) {
+        copy_tile(source, upload.tile + i);
+      }
+    }
+  }
+  return true;
+}
+
 void Sprite::RenderPreviewGraphics(std::span<const uint8_t> graphics,
                                    const SpriteOamLayout* layout_override,
                                    std::span<const uint8_t> graphics_resource) {
@@ -1211,40 +1284,24 @@ void Sprite::RenderPreviewGraphics(std::span<const uint8_t> graphics,
     return;
   }
 
-  std::vector<uint8_t> resource_graphics;
-  const bool uses_layout =
-      layout_override != nullptr && layout_override->sprite_id == id_;
-  if (uses_layout && layout_override->graphics_sheet) {
-    // Give this preview its own OBJ slot 0. No other room sprite sees the
-    // follower transfer, and no stale room tiles can bleed through.
-    constexpr size_t kObjOffset = 512 * 64;
-    if (graphics_resource.size() != GraphicsSheetStore::kSheetBytes) {
+  std::vector<uint8_t> own_graphics;
+  if (layout_override != nullptr && layout_override->sprite_id == id_ &&
+      layout_override->NeedsArt()) {
+    if (layout_override->graphics_sheet) {
+      // Give this preview its own OBJ page. No other room sprite sees the
+      // follower transfer, and no stale room tiles can bleed through.
+      own_graphics.resize(kObjTileOffset + kObjTileBytes);
+    } else if (graphics.size() >= kObjTileOffset + kObjTileBytes) {
+      own_graphics.assign(graphics.begin(), graphics.end());
+    } else {
       return;
     }
-    resource_graphics.resize(kObjOffset + graphics_resource.size());
-    std::copy(graphics_resource.begin(), graphics_resource.end(),
-              resource_graphics.begin() + kObjOffset);
-    graphics = resource_graphics;
-  } else if (uses_layout && layout_override->graphics_resource != nullptr) {
-    // Dynamic graphics are preview-local: never replace the room's sheets or
-    // use unrelated room art when the external OBJ page is unavailable.
-    constexpr size_t kObjPageBytes = 0x2000;
-    constexpr size_t kPageOneOffset = 0x300 * 64;
-    if (graphics_resource.size() != kObjPageBytes ||
-        graphics.size() < kPageOneOffset + kObjPageBytes * 2) {
+    if (!ApplyPreviewArt(
+            *layout_override, graphics_resource,
+            std::span(own_graphics).subspan(kObjTileOffset, kObjTileBytes))) {
       return;
     }
-    resource_graphics.assign(graphics.begin(), graphics.end());
-    for (size_t tile_id = 0; tile_id < 256; ++tile_id) {
-      const auto tile = gfx::UnpackBppTile(graphics_resource, tile_id * 32, 4);
-      const size_t tile_offset =
-          kPageOneOffset + (tile_id / 16) * 1024 + (tile_id % 16) * 8;
-      for (size_t row = 0; row < 8; ++row) {
-        std::copy_n(tile.data + row * 8, 8,
-                    resource_graphics.begin() + tile_offset + row * 128);
-      }
-    }
-    graphics = resource_graphics;
+    graphics = own_graphics;
   }
 
   external_gfx_ = graphics.data();
@@ -1340,6 +1397,11 @@ void Sprite::DrawSpriteTile(int x, int y, int srcx, int srcy, int pal,
     return;
   }
 
+  // The OBJ sheet is 16 tiles wide and 32 rows tall. A routine that reads
+  // past it is drawing some other tile, so its picture cannot be trusted.
+  if (srcx + sizex > 16 || srcy + sizey > 32) {
+    preview_placeholder_ = true;
+  }
   int drawid_ = (srcx + (srcy * 16)) + 512;
 
   // Validate drawid_ is within reasonable bounds

@@ -63,7 +63,7 @@ struct SpriteContext {
   int phase = -1;
   int spriteset = 0;  // room header spriteset or area sprite graphics id
   int palette = 0;    // room header palette or area sprite palette id
-  const zelda3::GameData* room_data = nullptr;
+  const zelda3::GameData* game_data = nullptr;
   std::vector<uint8_t> graphics;
   zelda3::SpriteCgram cgram{};
   std::string warning;
@@ -106,7 +106,7 @@ SpriteContext LoadRoomContext(zelda3::Room& room,
   context.id = room.id();
   context.spriteset = room.spriteset();
   context.palette = room.palette();
-  context.room_data = &game_data;
+  context.game_data = &game_data;
   // The canvas reads Room::get_gfx_buffer() after these two steps.
   room.LoadRoomGraphics();
   room.CopyRoomGraphicsToBuffer();
@@ -117,6 +117,7 @@ SpriteContext LoadRoomContext(zelda3::Room& room,
 }
 
 absl::StatusOr<SpriteContext> LoadAreaContext(zelda3::Overworld& overworld,
+                                              const zelda3::GameData& game_data,
                                               int area, int phase) {
   if (area < 0 || area >= overworld.materialized_map_count()) {
     return absl::OutOfRangeError(
@@ -138,6 +139,7 @@ absl::StatusOr<SpriteContext> LoadAreaContext(zelda3::Overworld& overworld,
   context.kind = "area";
   context.id = area;
   context.phase = phase;
+  context.game_data = &game_data;
   context.spriteset = map->sprite_graphics(phase);
   context.palette = map->sprite_palette(phase);
   context.graphics = map->current_graphics();
@@ -163,36 +165,47 @@ class SpritePreviewWriter {
     if (project != nullptr && project->hack_manifest.loaded()) {
       hack_name_ = project->hack_manifest.hack_name();
     }
-    resources_.SetContext(project ? project->filepath : std::string{},
-                          project
-                              ? project->GetAbsolutePath(project->assets_folder)
-                              : std::string{},
-                          hack_name_);
+    resources_.SetContext(
+        project ? project->filepath : std::string{},
+        project ? project->GetAbsolutePath(project->assets_folder)
+                : std::string{},
+        hack_name_,
+        project ? project->GetAbsolutePath(project->code_folder)
+                : std::string{});
   }
 
   const std::string& hack_name() const { return hack_name_; }
 
   absl::StatusOr<const RenderedSprite*> Render(const SpriteContext& context,
                                                const zelda3::Sprite& sprite) {
+    zelda3::SpritePreviewPlacement placement{
+        zelda3::SpritePreviewScope::kOverworld, std::nullopt,
+        static_cast<uint16_t>(context.id),
+        std::pair{int{sprite.nx()}, int{sprite.ny()}}};
+    if (context.kind == "room") {
+      // Overworld sprite records carry no subtype.
+      placement.scope = zelda3::SpritePreviewScope::kDungeon;
+      placement.subtype = sprite.subtype();
+    }
+    const auto* layout = zelda3::SpriteOamRegistry::ResolvePreviewLayout(
+        sprite.id(), hack_name_, placement);
     const CacheKey cache_key{
-        context.key, sprite.id(), sprite.IsOverlord(),
+        context.key,
+        sprite.id(),
+        sprite.subtype(),
+        sprite.IsOverlord(),
         zelda3::SpriteOamRegistry::UsesAlternateStalfosPalette(sprite.id(),
-                                                               sprite.nx())};
+                                                               sprite.nx()),
+        layout};
     if (const auto it = cache_.find(cache_key); it != cache_.end()) {
       return &it->second;
     }
-    const auto* layout =
-        context.room_data
-            ? zelda3::SpriteOamRegistry::GetDungeonPreviewOverride(sprite.id(),
-                                                                   hack_name_)
-            : zelda3::SpriteOamRegistry::GetPreviewOverride(sprite.id(),
-                                                            hack_name_);
     RenderedSprite rendered;
     rendered.name = layout != nullptr ? std::string(layout->name)
                                       : zelda3::GetSpriteLabel(sprite.id());
     rendered.image = zelda3::RenderSpritePreview(
         sprite, context.graphics, layout,
-        resources_.GetGraphics(layout, context.room_data));
+        resources_.GetGraphics(layout, context.game_data));
     if (rendered.image.status == zelda3::SpritePreviewStatus::kOk) {
       const std::string digest =
           zelda3::SpritePreviewDigest(rendered.image, context.cgram);
@@ -275,7 +288,8 @@ class SpritePreviewWriter {
   size_t image_count() const { return images_.size(); }
 
  private:
-  using CacheKey = std::tuple<std::string, int, bool, bool>;
+  using CacheKey = std::tuple<std::string, int, int, bool, bool,
+                              const zelda3::SpriteOamLayout*>;
 
   static void AddUnique(Json& array, const std::string& value) {
     for (const auto& item : array) {
@@ -445,7 +459,8 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
       ASSIGN_OR_RETURN(const int phase, ParsePhase(parser));
       overworld.emplace(rom, game_data.get());
       RETURN_IF_ERROR(overworld->Load(rom));
-      ASSIGN_OR_RETURN(context, LoadAreaContext(*overworld, area, phase));
+      ASSIGN_OR_RETURN(context,
+                       LoadAreaContext(*overworld, *game_data, area, phase));
       // Overworld sprites have no subtype or overlord byte.
       subtype = 0;
     }
@@ -563,7 +578,7 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
           by_area[sprite.map_id()].emplace_back(list_index, &sprite);
       }
       for (const auto& [area, placed] : by_area) {
-        auto context = LoadAreaContext(overworld, area, phase);
+        auto context = LoadAreaContext(overworld, *game_data, area, phase);
         if (!context.ok()) {
           // Keep the placements visible: report every one as unsupported.
           SpriteContext failed;
