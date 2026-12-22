@@ -220,6 +220,13 @@ class DungeonWorkbenchContent : public WindowContent {
   void OpenWallKitStudioTool();
   bool PopOutActiveTool();
 
+  // While `viewer` returns one for the current room, it is drawn beside it.
+  void SetReviewViewerProvider(
+      std::function<DungeonCanvasViewer*(int room_id)> viewer,
+      std::string label) {
+    get_review_viewer_ = std::move(viewer);
+    review_label_ = std::move(label);
+  }
   void SetPrimaryCanvasDrawnCallback(
       std::function<void(DungeonCanvasViewer&)> cb) {
     on_primary_canvas_drawn_ = std::move(cb);
@@ -330,6 +337,10 @@ class DungeonWorkbenchContent : public WindowContent {
                       DungeonCanvasViewer* primary_viewer);
   void DrawRoomDocumentTabs(DungeonCanvasViewer* primary_viewer);
   void DrawSplitView(DungeonCanvasViewer& primary_viewer);
+  void DrawSplitPanes(DungeonCanvasViewer& primary_viewer,
+                      DungeonCanvasViewer* other, int other_room_id,
+                      const std::string& active_title,
+                      const std::string& other_title);
   void DrawInspectorPane(float width, float height, float button_size,
                          bool compact, DungeonCanvasViewer* viewer);
   void DrawInspectorHeader(float button_size, bool compact);
@@ -394,6 +405,8 @@ class DungeonWorkbenchContent : public WindowContent {
   // Workbench-owned UI state (was in DungeonEditorV2, moved here Phase 6.2).
   int previous_room_id_ = -1;
   bool split_view_enabled_ = false;
+  std::function<DungeonCanvasViewer*(int)> get_review_viewer_;
+  std::string review_label_;
   int compare_room_id_ = -1;
   int bulk_nudge_dx_ = 0;
   int bulk_nudge_dy_ = 0;

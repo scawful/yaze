@@ -48,6 +48,8 @@ set(
   app/editor/dungeon/dungeon_selection_edit.cc
   app/editor/dungeon/dungeon_connection_edit.cc
   app/editor/dungeon/dungeon_room_merge.cc
+  app/editor/dungeon/dungeon_bring_in.cc
+  app/editor/dungeon/dungeon_editor_v2_bring_in.cc
   app/editor/dungeon/dungeon_room_transfer.cc
   app/editor/dungeon/dungeon_room_document_file.cc
   app/editor/dungeon/dungeon_room_transfer_json.cc

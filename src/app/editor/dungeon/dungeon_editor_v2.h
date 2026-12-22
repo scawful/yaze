@@ -97,6 +97,11 @@ enum class DungeonRoomNavigationDirection {
   kRight,
 };
 
+struct DungeonRoomReview;
+// Another version of a room, or null when there is none to show.
+using DungeonRoomReviewProvider =
+    std::function<const DungeonRoomDocument*(int room_id)>;
+
 /**
  * @brief DungeonEditorV2 - Simplified dungeon editor using component delegation
  *
@@ -351,6 +356,15 @@ class DungeonEditorV2 : public Editor {
   // Reloads same-address ROM state in place so rooms, viewers, and workspace
   // panel bindings retain stable addresses.
   absl::Status RefreshRomBackedState();
+
+  // Gives a scratch editor over another ROM the overlays `like` reads with, so
+  // CaptureRoomDocument compares the same content. For reading only.
+  void PrepareForReading(const DungeonEditorV2& like);
+  // While set, the Workbench shows the provided version beside the open room,
+  // read-only and drawn with this project's graphics. An empty provider ends
+  // it. Provided documents must stay put until then.
+  void SetRoomReview(DungeonRoomReviewProvider provider, std::string label);
+  DungeonCanvasViewer* GetRoomReviewViewer(int room_id);
   Rom* rom() const { return rom_; }
   // Expanded ($F7 object / $80..$FE door) catalog cached for the loaded ROM,
   // or null before Load() or when the ROM carries no OOSO/OOSD tables.
@@ -564,6 +578,7 @@ class DungeonEditorV2 : public Editor {
   // Texture processing (critical for rendering)
   void ProcessDeferredTextures();
   void ReloadWaterFillZones();
+  void DropRoomReviewCache();
   // Expanded catalog lifecycle. Reload decodes OOSO/OOSD (plus the project's
   // hack manifest JSON overlay when one is loaded) and rebinds every consumer;
   // Ensure loads once per ROM; Detach nulls every consumer pointer first and
@@ -701,8 +716,10 @@ class DungeonEditorV2 : public Editor {
   // Helper to get or create the workbench viewers for the active/compare room
   DungeonCanvasViewer* GetWorkbenchViewer();
   DungeonCanvasViewer* GetWorkbenchCompareViewer(int room_id);
+  // `rooms` is what the viewer shows; null means the open rooms.
   void RefreshViewerRuntimeContext(DungeonCanvasViewer* viewer, int room_id,
-                                   bool rebind_project = false);
+                                   bool rebind_project = false,
+                                   DungeonRoomStore* rooms = nullptr);
   void ConfigureEditableViewer(DungeonCanvasViewer* viewer);
   bool ConsumeRoomCanvasDeleteShortcut(DungeonCanvasViewer& viewer);
   void ExpireStaleRoomCanvasDeleteShortcut();
@@ -813,6 +830,8 @@ class DungeonEditorV2 : public Editor {
       kMaxCachedViewers};
   std::unique_ptr<DungeonCanvasViewer> workbench_viewer_;
   std::unique_ptr<DungeonCanvasViewer> workbench_compare_viewer_;
+  // Shared only so the type can stay in dungeon_editor_v2_bring_in.cc.
+  std::shared_ptr<DungeonRoomReview> room_review_;
 
   gui::PaletteEditorWidget palette_editor_;
   // Panel pointers. WorkspaceWindowManager owns these when available; fallback

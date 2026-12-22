@@ -10,6 +10,7 @@
 
 #include "absl/cleanup/cleanup.h"
 #include "app/editor/dungeon/d4_water_overlay.h"
+#include "app/editor/dungeon/dungeon_bring_in.h"
 #include "app/editor/dungeon/dungeon_exchange_routes.h"
 #include "app/editor/dungeon/dungeon_room_transfer.h"
 #include "app/editor/dungeon/workspace/room_matrix_content.h"
@@ -2003,6 +2004,211 @@ TEST_P(DungeonRoomTransferLifecycleTest,
   EXPECT_NE(rom_.vector(), bytes_before);  // Room data itself was written.
   EXPECT_EQ(block_table(), table_before);
   EXPECT_EQ(rom_.vector()[kVanillaBlocks], table_before[0]);
+}
+
+// Another copy of the open project, edited and saved through its own editor.
+std::vector<uint8_t> SavedCopy(
+    const Rom& start, const std::vector<int>& changed,
+    const std::function<void(int, zelda3::Room&)>& edit) {
+  Rom rom;
+  EXPECT_TRUE(rom.LoadFromData(start.vector()).ok());
+  DungeonEditorV2 editor(&rom);
+  for (const int id : changed) {
+    auto& room = editor.rooms()[id];
+    room = zelda3::LoadRoomFromRom(&rom, id);
+    room.LoadSprites();
+    edit(id, room);
+  }
+  for (const int id : changed) {
+    const auto status = editor.SaveRoom(id);
+    EXPECT_TRUE(status.ok()) << status;
+  }
+  return rom.vector();
+}
+
+void AddObject(zelda3::Room& room, int x) {
+  room.AddTileObject(zelda3::RoomObject(0x07, x, 44, 0, 0));
+  room.MarkObjectStreamDirty();
+}
+
+void AddSprite(zelda3::Room& room) {
+  room.GetSprites().emplace_back(0x41, 9, 9, 0, 0);
+  room.MarkSpritesDirty();
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest,
+       BringInTakesOtherRoomsAndKeepsUnsavedOnes) {
+  const auto base = rom_.vector();
+  const auto theirs = SavedCopy(rom_, {1, 2}, [](int id, zelda3::Room& room) {
+    AddObject(room, 40 + id);
+    if (id == 2)
+      AddSprite(room);
+  });
+  AddObject(Source(), 50);
+  const auto mine_0 = CaptureDungeonRoomDocument(Source());
+  const auto base_1 = CaptureDungeonRoomDocument(Target());
+  const auto base_2 = CaptureDungeonRoomDocument(editor_->rooms()[2]);
+
+  auto loaded = DungeonBringIn::Load(&base, theirs, *editor_);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  auto& changes = **loaded;
+  ASSERT_EQ(changes.rooms().size(), 2u);
+  EXPECT_EQ(changes.rooms()[0].room_id, 1);
+  EXPECT_EQ(changes.rooms()[1].room_id, 2);
+  EXPECT_EQ(changes.Count(BringInRoomState::kReady), 2);
+  EXPECT_EQ(rom_.vector(), base);
+  EXPECT_EQ(UndoDepth(), 0u);
+
+  const auto all = changes.BringInAll(*editor_);
+  EXPECT_TRUE(all.status.ok()) << all.status;
+  EXPECT_EQ(all.brought_in, 2);
+  EXPECT_EQ(all.conflicts, 0);
+  EXPECT_EQ(UndoDepth(), 2u);
+  EXPECT_EQ(changes.Count(BringInRoomState::kBroughtIn), 2);
+  ExpectDocument(Source(), mine_0);
+  EXPECT_EQ(rom_.vector(), base);
+
+  // Undo takes back one room, and the list notices.
+  ASSERT_TRUE(editor_->Undo().ok());
+  ExpectDocument(editor_->rooms()[2], base_2);
+  changes.Refresh(*editor_);
+  EXPECT_EQ(changes.Find(2)->state(), BringInRoomState::kReady);
+  EXPECT_EQ(changes.Find(1)->state(), BringInRoomState::kBroughtIn);
+
+  const auto saved = editor_->Save();
+  ASSERT_TRUE(saved.ok()) << saved;
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromData(rom_.vector()).ok());
+  Rom before;
+  ASSERT_TRUE(before.LoadFromData(base).ok());
+  for (int id = 0; id < zelda3::kNumberOfRooms; ++id) {
+    SCOPED_TRACE(id);
+    auto now = zelda3::LoadRoomFromRom(&reopened, id);
+    now.LoadSprites();
+    auto then = zelda3::LoadRoomFromRom(&before, id);
+    then.LoadSprites();
+    ExpectDocument(now,
+                   id == 0   ? mine_0
+                   : id == 1 ? *changes.Find(1)->theirs
+                             : CaptureDungeonRoomDocument(then),
+                   true);
+  }
+  EXPECT_FALSE(SameDungeonRoomDocument(base_1, *changes.Find(1)->theirs));
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest, BringInAsksWhenBothChangedAPart) {
+  const auto base = rom_.vector();
+  const auto theirs = SavedCopy(rom_, {1}, [](int, zelda3::Room& room) {
+    AddObject(room, 40);
+    AddSprite(room);
+  });
+  AddObject(Target(), 50);
+  const auto mine = CaptureDungeonRoomDocument(Target());
+
+  auto loaded = DungeonBringIn::Load(&base, theirs, *editor_);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  auto& changes = **loaded;
+  ASSERT_NE(changes.Find(1), nullptr);
+  EXPECT_EQ(changes.Find(1)->state(), BringInRoomState::kConflict);
+  EXPECT_EQ(changes.Find(1)->status.at(DungeonRoomPart::kSprites),
+            RoomPartState::kTheirs);
+  ExpectRejectedWithoutChanges([&] { return changes.BringIn(*editor_, 1); });
+  const auto all = changes.BringInAll(*editor_);
+  EXPECT_EQ(all.brought_in, 0);
+  EXPECT_EQ(all.conflicts, 1);
+  ExpectDocument(Target(), mine);
+
+  // Mine keeps the objects. Their sprites do not depend on that choice.
+  changes.Choose(1, DungeonRoomPart::kObjects, RoomPartChoice::kMine);
+  auto status = changes.BringIn(*editor_, 1);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(UndoDepth(), 1u);
+  const auto mixed = CaptureDungeonRoomDocument(Target());
+  EXPECT_TRUE(SameDungeonRoomPart(DungeonRoomPart::kObjects, mixed, mine));
+  EXPECT_TRUE(SameDungeonRoomPart(DungeonRoomPart::kSprites, mixed,
+                                  *changes.Find(1)->theirs));
+  EXPECT_EQ(changes.Find(1)->state(), BringInRoomState::kKeptMine);
+
+  // Theirs replaces them, and Undo returns my version.
+  changes.Choose(1, DungeonRoomPart::kObjects, RoomPartChoice::kTheirs);
+  status = changes.BringIn(*editor_, 1);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(changes.Find(1)->state(), BringInRoomState::kBroughtIn);
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_TRUE(editor_->Undo().ok());
+  ExpectDocument(Target(), mine);
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest, BringInWithoutABaseAlwaysAsks) {
+  const auto theirs = SavedCopy(
+      rom_, {2}, [](int, zelda3::Room& room) { AddObject(room, 40); });
+  auto loaded = DungeonBringIn::Load(nullptr, theirs, *editor_);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  ASSERT_EQ((*loaded)->rooms().size(), 1u);
+  EXPECT_FALSE((*loaded)->has_base());
+  EXPECT_EQ((*loaded)->Find(2)->state(), BringInRoomState::kConflict);
+}
+
+TEST_P(DungeonRoomTransferLifecycleTest, ReviewShowsTheirRoomWithoutEditing) {
+  const auto base = rom_.vector();
+  const auto theirs = SavedCopy(
+      rom_, {1}, [](int, zelda3::Room& room) { AddObject(room, 40); });
+  auto loaded = DungeonBringIn::Load(&base, theirs, *editor_);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  const auto mine = CaptureDungeonRoomDocument(Target());
+  const auto* changes = loaded->get();
+  editor_->SetRoomReview(
+      [changes](int id) -> const DungeonRoomDocument* {
+        const auto* room = changes->Find(id);
+        return room && room->theirs ? &*room->theirs : nullptr;
+      },
+      "Theirs");
+  EXPECT_EQ(editor_->GetRoomReviewViewer(0), nullptr);
+  auto* viewer = editor_->GetRoomReviewViewer(1);
+  ASSERT_NE(viewer, nullptr);
+  ASSERT_NE(viewer->rooms(), nullptr);
+  ExpectDocument((*viewer->rooms())[1], *changes->Find(1)->theirs);
+  EXPECT_FALSE(viewer->IsObjectInteractionEnabled());
+  EXPECT_EQ(editor_->GetRoomReviewViewer(1), viewer);
+  ExpectDocument(Target(), mine);
+  EXPECT_FALSE(editor_->HasPendingDungeonChanges());
+  editor_->SetRoomReview({}, {});
+  EXPECT_EQ(editor_->GetRoomReviewViewer(1), nullptr);
+}
+
+TEST_P(DungeonRoomTightSwapTest, BringInThatDoesNotFitChangesNothing) {
+  const auto base = rom_.vector();
+  // Their copy keeps the same rooms at other addresses, with space to grow.
+  Rom loose;
+  ASSERT_TRUE(loose.LoadFromData(base).ok());
+  for (int id = 0; id < zelda3::kNumberOfRooms; ++id) {
+    const int slot = std::min(id, 3);
+    const auto stream = zelda3::ReadDungeonObjectStream(rom_, id);
+    ASSERT_TRUE(stream.ok()) << stream.status();
+    const auto doors =
+        zelda3::DungeonObjectDoorListOffset(stream->encoded_stream);
+    ASSERT_TRUE(doors.ok());
+    const int pc = kObjectPc + 0x2000 + slot * 0x400;
+    ASSERT_TRUE(loose.WriteVector(pc, stream->encoded_stream).ok());
+    WritePointer(loose, kObjectTablePc + id * 3, pc);
+    WritePointer(loose, zelda3::kDoorPointers + id * 3, pc + *doors);
+  }
+  const auto theirs = SavedCopy(loose, {1}, [](int, zelda3::Room& room) {
+    for (int i = 0; i < 40; ++i)
+      AddObject(room, 4 + i);
+  });
+  auto loaded = DungeonBringIn::Load(&base, theirs, *editor_);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  // Moving a room is not a change to it.
+  ASSERT_EQ((*loaded)->rooms().size(), 1u);
+  EXPECT_EQ((*loaded)->rooms()[0].room_id, 1);
+
+  absl::Status refused;
+  ExpectRejectedWithoutChanges(
+      [&] { return refused = (*loaded)->BringIn(*editor_, 1); });
+  EXPECT_NE(refused.message().find("bytes short"), std::string::npos)
+      << refused;
+  EXPECT_EQ((*loaded)->Find(1)->state(), BringInRoomState::kReady);
 }
 
 INSTANTIATE_TEST_SUITE_P(ViewerModes, DungeonRoomTransferLifecycleTest,
