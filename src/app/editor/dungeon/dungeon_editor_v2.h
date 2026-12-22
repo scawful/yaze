@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1007,7 +1008,7 @@ class DungeonEditorV2 : public Editor {
   absl::Status PublishDungeonList(const std::string& expected,
                                   const std::string& replacement);
   void RefreshDungeonListViews();
-  absl::Status SwapRoomLabelOverrides(int first, int second);
+  absl::Status ApplyRoomNameOverrides(const std::map<int, std::string>& names);
   std::string DescribeSwapConnections(int first, int second);
   // `full_scan_room` also gets its stairs resolved; -1 for doors only.
   zelda3::RoomLinkFactsLookup MakeRoomFactsLookup(int full_scan_room);

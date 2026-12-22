@@ -238,8 +238,21 @@ DungeonEditorV2::PlanSwappedDungeonList() const {
 absl::StatusOr<std::optional<core::SourceArtifactUpdate>>
 DungeonEditorV2::PlanRoomSwapOwnership(project::YazeProject* project) const {
   ASSIGN_OR_RETURN(auto list, PlanSwappedDungeonList());
-  for (const auto& [first, second] : pending_room_swaps_)
-    dungeon_project_labels::SwapRoomOverrides(project, first, second);
+  const auto names = dungeon_project_labels::PlanSwappedRoomNames(
+      *project, pending_room_swaps_);
+  dungeon_project_labels::ApplyRoomNames(project, names);
+  // The descriptor's copies of the old list names would outlive the swap.
+  const auto& listed = project->hack_manifest.project_registry().room_labels();
+  if (auto rooms = project->resource_labels.find("room");
+      rooms != project->resource_labels.end()) {
+    for (const auto& [room, name] : names) {
+      const auto copy = rooms->second.find(std::to_string(room));
+      const auto source = listed.find(std::to_string(room));
+      if (copy != rooms->second.end() && source != listed.end() &&
+          copy->second == source->second)
+        rooms->second.erase(copy);
+    }
+  }
   if (!list || !list->changed())
     return std::nullopt;
   ASSIGN_OR_RETURN(auto path, DungeonRegistryPath());
@@ -260,11 +273,14 @@ absl::Status DungeonEditorV2::PublishRoomSwapOwnership() {
   if (pending_room_swaps_.empty())
     return absl::OkStatus();
   ASSIGN_OR_RETURN(const auto list, PlanSwappedDungeonList());
+  std::map<int, std::string> names;
+  if (dependencies_.project)
+    names = dungeon_project_labels::PlanSwappedRoomNames(*dependencies_.project,
+                                                         pending_room_swaps_);
   if (list)
     RETURN_IF_ERROR(PublishDungeonList(list->before, list->after));
-  const auto swaps = std::exchange(pending_room_swaps_, {});
-  for (const auto& [first, second] : swaps)
-    RETURN_IF_ERROR(SwapRoomLabelOverrides(first, second));
+  pending_room_swaps_.clear();
+  RETURN_IF_ERROR(ApplyRoomNameOverrides(names));
   room_selector_.InvalidateRoomLabelCache();
   return absl::OkStatus();
 }

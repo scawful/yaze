@@ -1743,6 +1743,86 @@ TEST(EditorManagerProjectActionsTest,
       dungeon->AssignRoomToDungeon(0x25, "D1", std::nullopt)));
   EXPECT_EQ(ReadFile(list), outside);
 }
+
+TEST(EditorManagerProjectActionsTest, SwappedRoomNamesFollowUnlistedRooms) {
+  ScopedImGuiContext imgui;
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  ::yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+
+  ScopedTempDir temp_dir(MakeTempDir("yaze_project_room_names"));
+  const auto rom_path = temp_dir.path / "game.sfc";
+  const auto project_path = temp_dir.path / "game.yaze";
+  WriteRomFile(rom_path, "ROOM NAME ROM");
+  WriteProjectFile(project_path, "Room Names", rom_path);
+  const auto planning = temp_dir.path / "Docs" / "Dev" / "Planning";
+  std::filesystem::create_directories(planning);
+  const auto list = planning / "dungeons.json";
+  std::ofstream(list, std::ios::binary) << R"json({
+  "dungeons": [
+    {"id": "D1", "name": "Grotto", "vanilla_name": "", "rooms": [
+      {"id": "0x25", "name": "Grotto — Hall", "grid_row": 2, "grid_col": 5,
+       "type": "normal", "palette": 0, "blockset": 0, "spriteset": 0,
+       "tag1": 0, "tag2": 0}],
+     "stairs": [], "holewarps": [], "doors": []}]
+})json";
+  // The label file repeats the dungeon's name and names a room outside it.
+  std::ofstream(planning / "oracle_resource_labels.json", std::ios::binary)
+      << R"json({"room": {"0x25": "Grotto — Hall",
+                          "0x50": "Fairy Fountain — Room $050",
+                          "0x60": "Room $060"}})json";
+  ASSERT_OK(manager->OpenRomOrProject(project_path.string()));
+  auto* dungeon = manager->GetCurrentEditorSet()->GetDungeonEditor();
+  ASSERT_NE(dungeon, nullptr);
+  const auto name = [&](int room) {
+    return dungeon_project_labels::GetRoomLabel(manager->GetCurrentProject(),
+                                                room);
+  };
+  const auto swap = [&](int first, int second) {
+    dungeon->TrackRoomSwap(first, second);
+    ASSERT_OK(dungeon->PublishRoomSwapOwnership());
+  };
+  const auto expect_original = [&] {
+    EXPECT_EQ(name(0x25), "Grotto — Hall");
+    EXPECT_EQ(name(0x50), "Fairy Fountain — Room $050");
+    EXPECT_EQ(name(0x60), "Room $060");
+    for (const int room : {0x25, 0x50, 0x60}) {
+      EXPECT_FALSE(dungeon_project_labels::HasCustomRoomLabel(
+          manager->GetCurrentProject(), room))
+          << room;
+    }
+  };
+  expect_original();
+
+  // A dungeon room trades with a free one: its old number keeps no name.
+  swap(0x25, 0x60);
+  EXPECT_EQ(name(0x60), "Grotto — Hall");
+  EXPECT_EQ(name(0x25), "Room $025");
+  swap(0x25, 0x60);
+  expect_original();
+
+  // Neither room is in a dungeon.
+  swap(0x50, 0x60);
+  EXPECT_EQ(name(0x60), "Fairy Fountain — Room $060");
+  EXPECT_EQ(name(0x50), "Room $050");
+  swap(0x60, 0x50);
+  expect_original();
+
+  // A dungeon room trades with a named one, and the names survive a reopen.
+  swap(0x25, 0x50);
+  EXPECT_EQ(name(0x50), "Grotto — Hall");
+  EXPECT_EQ(name(0x25), "Fairy Fountain — Room $025");
+  ASSERT_OK(manager->SaveProject());
+  project::YazeProject reopened;
+  ASSERT_OK(reopened.Open(project_path.string()));
+  EXPECT_EQ(dungeon_project_labels::GetRoomLabel(&reopened, 0x50),
+            "Grotto — Hall");
+  EXPECT_EQ(dungeon_project_labels::GetRoomLabel(&reopened, 0x25),
+            "Fairy Fountain — Room $025");
+  swap(0x25, 0x50);
+  expect_original();
+}
 #endif
 
 TEST(EditorManagerProjectActionsTest,
