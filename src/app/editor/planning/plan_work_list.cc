@@ -19,6 +19,7 @@
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "nlohmann/json.hpp"
+#include "zelda3/common.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 
 namespace yaze::editor {
@@ -55,7 +56,7 @@ std::string TargetLabel(std::string_view target) {
     return {};
   if (kind == "room" && number < zelda3::kMaxExpandedDungeonRooms)
     return absl::StrCat("Room $", digits);
-  if (kind == "map" && number <= 0xBF)
+  if (kind == "map" && number < zelda3::kExpandedMapCount)
     return absl::StrCat("Map $", digits);
   if (kind == "sprite" && number <= 0xFF)
     return absl::StrCat("Sprite $", digits);
@@ -210,7 +211,9 @@ std::string PlanWorkList::Draw(const std::string& plan_path,
   const double now = ImGui::GetTime();
   Refresh(plan_path, now);
   if (!error_.empty()) {
+    ImGui::PushTextWrapPos(0.f);
     gui::ColoredText(error_.c_str(), gui::GetWarningColor());
+    ImGui::PopTextWrapPos();
     return {};
   }
   if (snapshot_.items.empty())
@@ -231,9 +234,12 @@ std::string PlanWorkList::Draw(const std::string& plan_path,
   if (snapshot_.items.empty())
     return {};
   ImGui::TextDisabled("%s", snapshot_.as_of.c_str());
-  if (!snapshot_.MatchesSave(saved))
-    gui::ColoredText("Different or unknown save. Recheck before merging.",
+  if (!snapshot_.MatchesSave(saved)) {
+    ImGui::PushTextWrapPos(0.f);
+    gui::ColoredText("Save mismatch or unknown. Recheck before merging.",
                      gui::GetWarningColor());
+    ImGui::PopTextWrapPos();
+  }
   const PlanWorkItem* focus = nullptr;
   size_t count = 0;
   for (const auto& item : snapshot_.items) {
@@ -247,7 +253,8 @@ std::string PlanWorkList::Draw(const std::string& plan_path,
     ImGui::TextDisabled("No matching work");
     return {};
   }
-  if (ImGui::BeginListBox("##work-areas",
+  if (count > 1 &&
+      ImGui::BeginListBox("##work-areas",
                           ImVec2(-1, ImGui::GetTextLineHeightWithSpacing() *
                                              std::min<size_t>(count, 6) +
                                          style.FramePadding.y * 2))) {
@@ -283,7 +290,12 @@ std::string PlanWorkList::Draw(const std::string& plan_path,
     copied_until_ = 0;
   }
   ImGui::TextWrapped("%s", focus->title.c_str());
-  ImGui::TextDisabled("%s", focus->owner.c_str());
+  ImGui::PushTextWrapPos(0.f);
+  if (count == 1)
+    ImGui::TextDisabled("%s · %s", focus->state.c_str(), focus->owner.c_str());
+  else
+    ImGui::TextDisabled("%s", focus->owner.c_str());
+  ImGui::PopTextWrapPos();
   bool first = true;
   for (const auto& target : focus->targets) {
     const auto label = TargetLabel(target);

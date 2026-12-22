@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "absl/strings/str_format.h"
+#include "app/editor/oracle/oracle_workflow_navigation.h"
 #include "app/editor/oracle/panels/item_progression_panel.h"
 #include "app/editor/oracle/panels/world_atlas_panel.h"
 #include "app/editor/oracle/planning_board_data.h"
@@ -152,6 +154,24 @@ TEST(PlanWorkListTest, SwitchingPlanOrPartialRefreshCannotReuseOldJumps) {
   EXPECT_EQ(line, "private draft remains");
 }
 
+TEST(PlanWorkListTest, ExpandedMapsReachTheSameOverworldNavigationBus) {
+  EventBus bus;
+  int map = -1;
+  bus.Subscribe<JumpToMapRequestEvent>(
+      [&](const JumpToMapRequestEvent& e) { map = e.map_id; });
+  for (const int id : {0x00, 0x9F, 0xA0, 0xAA, 0xBF}) {
+    const auto key = absl::StrFormat("map:0x%02X", id);
+    auto entry = ExampleLevelWork();
+    entry["items"][0]["targets"][0] = key;
+    ASSERT_TRUE(PlanWorkSnapshot::Parse(entry.dump()).ok());
+    EXPECT_TRUE(DispatchWorkflowTargetJump(key, &bus).dispatched);
+    EXPECT_EQ(map, id);
+  }
+  EXPECT_FALSE(DispatchWorkflowTargetJump("map:0xC0", &bus).dispatched);
+  EXPECT_FALSE(DispatchWorkflowTargetJump("map:-1", &bus).dispatched);
+  EXPECT_EQ(map, 0xBF);
+}
+
 TEST(PlanWorkListTest, OpensProjectReportAndKeepsVersionWithEveryRequest) {
   const char* source = std::getenv("YAZE_PLAN_WORK_FIXTURE");
   if (!source || !*source)
@@ -163,7 +183,11 @@ TEST(PlanWorkListTest, OpensProjectReportAndKeepsVersionWithEveryRequest) {
   const auto& report = list.snapshot();
   ASSERT_FALSE(report.items.empty());
   EXPECT_TRUE(report.MatchesSave(report.saved_sha1));
+  EventBus bus;
   for (const auto& item : report.items) {
+    for (const auto& target : item.targets)
+      EXPECT_TRUE(DispatchWorkflowTargetJump(target, &bus).dispatched)
+          << target;
     const auto text = report.Brief(item);
     for (const auto& field :
          {item.next, item.check, item.cleanup, report.saved_sha1})
