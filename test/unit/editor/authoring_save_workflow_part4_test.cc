@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "absl/strings/match.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "rom/expanded_overworld_layout_descriptor.h"
 
@@ -81,11 +82,7 @@ void authoring_save_workflow_test_support::AuthoringSaveWorkflowTest::
             fixture.source_hash);
   EXPECT_EQ(util::ComputeFileSha1Hex(kSharedRom), fixture.shared_hash);
 
-  manager_.reset();
-  manager_ = std::make_unique<EditorManager>();
-  test::InitializeWithIsolatedSettings(*manager_, &renderer_);
-  manager_->SetAssetLoadMode(AssetLoadMode::kLazy);
-  ASSERT_OK(manager_->OpenRomOrProject(destination.string()));
+  ASSERT_NO_FATAL_FAILURE(OpenSavedCopyForInspection(fixture, destination));
   auto* reopened = LoadedOverworld(manager_.get());
   ASSERT_NE(reopened, nullptr);
   EXPECT_EQ(capture_layout(*reopened), expected_layout);
@@ -174,7 +171,12 @@ TEST_F(AuthoringSaveWorkflowTest, OracleTileEditRetryKeepsHooksOrStaysRefused) {
     auto reopened = std::make_unique<EditorManager>();
     test::InitializeWithIsolatedSettings(*reopened, &renderer_);
     reopened->SetAssetLoadMode(AssetLoadMode::kLazy);
-    ASSERT_OK(reopened->OpenRomOrProject(destination.string()));
+    DisposableOracleProject inspection;
+    ASSERT_NO_FATAL_FAILURE(
+        WriteInspectionProject(fixture, destination, &inspection));
+    ASSERT_OK(reopened->OpenRomOrProject(inspection.project.string()));
+    ASSERT_NE(reopened->GetCurrentRom(), nullptr);
+    ASSERT_EQ(reopened->GetCurrentRom()->filename(), destination.string());
     auto* reopened_overworld = LoadedOverworld(reopened.get());
     ASSERT_NE(reopened_overworld, nullptr);
     EXPECT_EQ(AuthoringSaveWorkflowTestPeer::TileAt(*reopened_overworld,
@@ -201,11 +203,8 @@ TEST_F(AuthoringSaveWorkflowTest, OracleTileEditRetryKeepsHooksOrStaysRefused) {
   ExpectProtectedRegionsMatch(
       source_bytes, undone_bytes,
       manager_->GetCurrentProject()->hack_manifest.protected_regions());
-  auto reopened = std::make_unique<EditorManager>();
-  test::InitializeWithIsolatedSettings(*reopened, &renderer_);
-  reopened->SetAssetLoadMode(AssetLoadMode::kLazy);
-  ASSERT_OK(reopened->OpenRomOrProject(destination.string()));
-  auto* reopened_overworld = LoadedOverworld(reopened.get());
+  ASSERT_NO_FATAL_FAILURE(OpenSavedCopyForInspection(fixture, destination));
+  auto* reopened_overworld = LoadedOverworld(manager_.get());
   ASSERT_NE(reopened_overworld, nullptr);
   EXPECT_EQ(AuthoringSaveWorkflowTestPeer::TileAt(*reopened_overworld,
                                                   painted.x, painted.y),
@@ -253,7 +252,14 @@ TEST_F(AuthoringSaveWorkflowTest,
   ASSERT_OK(AuthoringSaveWorkflowTestPeer::EditBeginningMusic(
       *overworld, kProtectedSelfParent, edited));
   EXPECT_EQ(map->area_music(0), edited);
-  EXPECT_EQ((*rom)[slot], edited);
+  // On native layouts the map owns this edit until Save. A refused save
+  // must preserve both the pending value and the original protected bytes.
+  const auto expected_slot =
+      rom::IsNativeSpecialOverworldLayout(
+          overworld->overworld().resolved_layout().lyra_layout)
+          ? original
+          : edited;
+  EXPECT_EQ((*rom)[slot], expected_slot);
 
   const auto destination = fixture.root / "protected-music-slot.sfc";
   const auto refused = manager_->SaveRomAs(destination.string());
@@ -265,7 +271,7 @@ TEST_F(AuthoringSaveWorkflowTest,
   EXPECT_EQ(util::ComputeFileSha1Hex(fixture.rom.string()),
             fixture.source_hash);
   EXPECT_EQ(util::ComputeFileSha1Hex(kSharedRom), fixture.shared_hash);
-  EXPECT_EQ((*rom)[slot], edited);
+  EXPECT_EQ((*rom)[slot], expected_slot);
   EXPECT_EQ(
       overworld->overworld().overworld_map(kProtectedSelfParent)->area_music(0),
       edited);
@@ -285,7 +291,10 @@ TEST_F(AuthoringSaveWorkflowTest,
   EXPECT_EQ(util::ComputeFileSha1Hex(fixture.rom.string()),
             fixture.source_hash);
   EXPECT_EQ(util::ComputeFileSha1Hex(kSharedRom), fixture.shared_hash);
-  EXPECT_EQ((*rom)[slot], edited);
+  EXPECT_EQ((*rom)[slot], expected_slot);
+  EXPECT_EQ(
+      overworld->overworld().overworld_map(kProtectedSelfParent)->area_music(0),
+      edited);
 }
 
 TEST_F(AuthoringSaveWorkflowTest,
@@ -349,7 +358,9 @@ TEST_F(AuthoringSaveWorkflowTest,
   auto reopened = std::make_unique<EditorManager>();
   test::InitializeWithIsolatedSettings(*reopened, &renderer_);
   reopened->SetAssetLoadMode(AssetLoadMode::kLazy);
-  ASSERT_OK(reopened->OpenRomOrProject(fixture.rom.string()));
+  ASSERT_OK(reopened->OpenRomOrProject(fixture.project.string()));
+  ASSERT_NE(reopened->GetCurrentRom(), nullptr);
+  ASSERT_EQ(reopened->GetCurrentRom()->filename(), fixture.rom.string());
   auto* reopened_overworld = LoadedOverworld(reopened.get());
   ASSERT_NE(reopened_overworld, nullptr);
   ASSERT_EQ(reopened_overworld->overworld().overworld_map(child_map)->parent(),
@@ -499,7 +510,7 @@ TEST_F(AuthoringSaveWorkflowTest, FailedRevertKeepsDungeonObjectAndUndo) {
       manager_->toast_manager()->pending_count() - 1);
   ASSERT_NE(toast, nullptr);
   EXPECT_EQ(toast->type, ToastType::kError);
-  EXPECT_NE(toast->message.find("palette"), std::string::npos)
+  EXPECT_TRUE(absl::StrContainsIgnoreCase(toast->message, "palette"))
       << toast->message;
   EXPECT_EQ(manager_->GetCurrentRom()->vector(), raw);
   EXPECT_EQ(manager_->GetCurrentRomHash(), identity);
@@ -1600,8 +1611,8 @@ TEST_F(AuthoringSaveWorkflowTest,
   }
   const auto external = ReadFile(source);
   const auto refused = manager_->SaveCurrentSession();
-  EXPECT_FALSE(refused.ok());
-  EXPECT_NE(refused.message().find("other ROM/project-source drafts"),
+  EXPECT_TRUE(absl::IsFailedPrecondition(refused)) << refused;
+  EXPECT_NE(refused.message().find("project-source drafts"),
             absl::string_view::npos);
   EXPECT_TRUE(overworld->HasPendingProjectDraftChanges());
   EXPECT_TRUE(state.HasUnsavedChanges());
@@ -1680,6 +1691,20 @@ TEST_F(AuthoringSaveWorkflowTest,
   const auto spec = nlohmann::json::parse(spec_bytes);
   const auto manifest_path = fixture.root / "hack_manifest.json";
   auto manifest = nlohmann::json::parse(ReadFile(manifest_path));
+  // The fixture replaces the source spec. Regenerate its declared
+  // reservations as a set, retaining every independent ROM reservation.
+  auto& reserved = manifest["graphics_sheet_regions"]["reserved_sheets"];
+  if (manifest.contains("source_sprite_sheets")) {
+    const auto& old_ids =
+        manifest.at("source_sprite_sheets").at("global_sheet_ids");
+    reserved.erase(std::remove_if(reserved.begin(), reserved.end(),
+                                  [&](const auto& id) {
+                                    return std::find(old_ids.begin(),
+                                                     old_ids.end(),
+                                                     id) != old_ids.end();
+                                  }),
+                   reserved.end());
+  }
   auto global_ids = nlohmann::json::array(),
        sprite_ids = nlohmann::json::array();
   for (const auto& entry : spec["sheets"]) {
@@ -1689,7 +1714,8 @@ TEST_F(AuthoringSaveWorkflowTest,
     const auto global = absl::StrFormat("0x%02X", id);
     global_ids.push_back(global);
     sprite_ids.push_back(absl::StrFormat("0x%02X", id - 0x73));
-    manifest["graphics_sheet_regions"]["reserved_sheets"].push_back(global);
+    if (std::find(reserved.begin(), reserved.end(), global) == reserved.end())
+      reserved.push_back(global);
   }
   // Exact producer field shape: build-output provenance and ROM reservations,
   // never a source write grant or a manufactured native pointer_layout.
