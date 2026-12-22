@@ -53,7 +53,8 @@ if __name__ == "__main__":
     build = Path(sys.argv[1])
     config = sys.argv[2]
     database = json.loads((build / "compile_commands.json").read_bytes())
-    objects = select(Path.cwd(), database, config, changed_files())
+    # Match the resolved sources: Windows temp paths can use short 8.3 names.
+    objects = select(Path.cwd().resolve(), database, config, changed_files())
     print(
         f"Selected {len(objects)} Windows objects. Configuration checked.", flush=True
     )
