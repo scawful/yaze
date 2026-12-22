@@ -192,6 +192,8 @@ absl::Status GraphicsEditor::BeginSaveTransaction() {
     return absl::FailedPreconditionError(
         "Commit or cancel the floating paste in Graphics before saving "
         "(Enter to commit, Esc to cancel)");
+  if (usage_preview_view_)
+    usage_preview_view_->FinishReleasedPaint();
   if (pixel_editor_panel_) {
     pixel_editor_panel_->FinishReleasedGesture();
     if (pixel_editor_panel_->HasActiveStroke())
@@ -396,6 +398,7 @@ void GraphicsEditor::EnsureScratchView() {
     image_import_view_->SetScratchView(scratch_view_.get());
   }
   if (usage_preview_view_) {
+    usage_preview_view_->SetScratchView(scratch_view_.get());
     if (custom_preview_cache_) {
       usage_preview_view_->SetCustomPreviewCache(custom_preview_cache_.get());
     }
@@ -2422,6 +2425,8 @@ absl::Status GraphicsEditor::Update() {
   // Panels are now drawn via WorkspaceWindowManager::DrawAllVisiblePanels()
   // This Update() only handles editor-level state and keyboard shortcuts
 
+  if (usage_preview_view_)
+    usage_preview_view_->FinishReleasedPaint();
   // Show store changes (undo, redo, imports) in the Arena's display copies.
   if (scratch_view_) {
     scratch_view_->PollSync().IgnoreError();
@@ -2442,6 +2447,8 @@ absl::Status GraphicsEditor::Undo() {
   // They have their own history and never touch sheet data.
   if (pixel_editor_panel_ && pixel_editor_panel_->annotation_tool().active())
     return pixel_editor_panel_->annotation_tool().Undo();
+  if (usage_preview_view_)
+    usage_preview_view_->FinishReleasedPaint();
   if (pixel_editor_panel_)
     pixel_editor_panel_->FinishReleasedGesture();
   if (pixel_editor_panel_ && pixel_editor_panel_->HasActiveStroke())
@@ -2458,6 +2465,8 @@ absl::Status GraphicsEditor::Undo() {
 absl::Status GraphicsEditor::Redo() {
   if (pixel_editor_panel_ && pixel_editor_panel_->annotation_tool().active())
     return pixel_editor_panel_->annotation_tool().Redo();
+  if (usage_preview_view_)
+    usage_preview_view_->FinishReleasedPaint();
   if (pixel_editor_panel_)
     pixel_editor_panel_->FinishReleasedGesture();
   if (pixel_editor_panel_ && pixel_editor_panel_->HasActiveStroke())
@@ -3311,6 +3320,8 @@ bool GraphicsEditor::IsWorkbenchWindowOpen() const {
 
 void GraphicsEditor::DrawWorkbench() {
   EnsureWorkbenchFrameStateLoaded();
+  if (usage_preview_view_)
+    usage_preview_view_->FinishReleasedPaint();
   if (scratch_view_) {
     scratch_view_->PollSync().IgnoreError();
     scratch_view_->FinishGesture();

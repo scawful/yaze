@@ -76,7 +76,27 @@ const CustomGfxPagePreview* CustomGfxPreviewCache::Find(
   return it == entries_.end() ? nullptr : &it->second;
 }
 
+const std::array<uint16_t, 16>* CustomGfxPreviewCache::GetOrLoadPalette(
+    const core::CustomGfxManifest& manifest, const core::CustomGfxAsset& asset,
+    const std::string& palette_key) {
+  auto [it, inserted] = palettes_.try_emplace({asset.id, palette_key});
+  if (inserted) {
+    core::CustomGfxPage page;
+    page.palette_key = palette_key;
+    const auto path = core::ResolveCustomGfxPalettePath(manifest, asset, page);
+    if (path.ok()) {
+      if (const auto words = core::LoadBgr555PaletteFile(*path); words.ok()) {
+        it->second = *words;
+      }
+    }
+  }
+  return it->second.has_value() ? &*it->second : nullptr;
+}
+
 void CustomGfxPreviewCache::InvalidateAsset(const std::string& asset_id) {
+  std::erase_if(palettes_, [&](const auto& entry) {
+    return entry.first.first == asset_id;
+  });
   for (auto it = entries_.begin(); it != entries_.end();) {
     if (it->first.first == asset_id) {
       gfx::Arena::Get().RetireBitmap(it->second.bitmap);
@@ -89,6 +109,9 @@ void CustomGfxPreviewCache::InvalidateAsset(const std::string& asset_id) {
 
 void CustomGfxPreviewCache::InvalidatePage(const std::string& asset_id,
                                            size_t page_index) {
+  std::erase_if(palettes_, [&](const auto& entry) {
+    return entry.first.first == asset_id;
+  });
   auto it = entries_.find(CacheKey{asset_id, page_index});
   if (it != entries_.end()) {
     gfx::Arena::Get().RetireBitmap(it->second.bitmap);
@@ -101,6 +124,7 @@ void CustomGfxPreviewCache::Clear() {
     gfx::Arena::Get().RetireBitmap(entry.bitmap);
   }
   entries_.clear();
+  palettes_.clear();
   deferred_loads_ = false;
 }
 

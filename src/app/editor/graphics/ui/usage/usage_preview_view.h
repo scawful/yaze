@@ -8,8 +8,10 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "app/editor/graphics/assembled_paint.h"
 #include "app/editor/graphics/custom_gfx_preview_cache.h"
 #include "app/editor/graphics/focused_tile_edit.h"
 #include "app/editor/graphics/graphics_editor_state.h"
@@ -22,6 +24,8 @@
 #include "zelda3/gfx_sheet_inventory.h"
 
 namespace yaze::editor {
+
+class GraphicsScratchView;
 
 // Matches a traced shared-use entry against a user filter query (room hex like
 // "$04A"/"0x4a"/"4a", object hex, or reason keywords like "pixels"/"palette").
@@ -72,6 +76,12 @@ class UsagePreviewView {
   void SetCustomPreviewCache(CustomGfxPreviewCache* cache) {
     custom_preview_cache_ = cache;
   }
+  // The document that Assembled painting writes to. Without it the Assembled
+  // view stays read-only.
+  void SetScratchView(GraphicsScratchView* view) { scratch_view_ = view; }
+  // Ends an Assembled stroke once the button is up, including when the tab was
+  // hidden before the release. Undo, Redo and Save call it first.
+  void FinishReleasedPaint();
   void RequestAssembledTab() {
     request_assembled_tab_ = true;
     mode_ = Mode::kMetatile;
@@ -109,6 +119,7 @@ class UsagePreviewView {
 
  private:
   friend class UsagePreviewViewTestPeer;
+  friend class AssembledPaintTestPeer;
   friend class AuthoringSaveWorkflowTestPeer;
   enum class Mode { kRoom, kSprite, kTile16, kMetatile };
 
@@ -130,6 +141,45 @@ class UsagePreviewView {
       const GraphicsScratchAsset* scratch,
       const std::optional<ActiveCustomAssetInfo>& custom_asset,
       uint64_t* out_hash) const;
+
+  assembled_paint::Figure ShownFigure(
+      const std::optional<ActiveCustomAssetInfo>& custom_asset) const;
+  // Open document behind a source page, or 0 when that page is not open.
+  uint64_t PageDocument(
+      uint64_t active_id,
+      const std::optional<ActiveCustomAssetInfo>& custom_asset, int page) const;
+  // The frame on screen when it is made of pieces, otherwise nullptr.
+  const core::CustomGfxPreviewFrame* ShownPieceFrame(
+      const std::optional<ActiveCustomAssetInfo>& custom_asset) const;
+  // Colors for a piece on `page` with palette `key`, or nullptr when the
+  // palette file cannot be read.
+  const std::array<uint16_t, 16>* PiecePalette(
+      const std::optional<ActiveCustomAssetInfo>& custom_asset, int page,
+      const std::string& key) const;
+  // Color index at a source pixel, or -1 when its page is not loaded.
+  int SourceColorIndex(uint64_t active_id,
+                       const std::optional<ActiveCustomAssetInfo>& custom_asset,
+                       const assembled_paint::SourcePixel& pixel) const;
+  std::optional<assembled_paint::SourcePixel> StrokePixelAt(
+      uint64_t active_id,
+      const std::optional<ActiveCustomAssetInfo>& custom_asset,
+      const assembled_paint::Figure& figure, int x, int y);
+  void DrawPieceColors(uint64_t active_id,
+                       const std::optional<ActiveCustomAssetInfo>& custom_asset,
+                       const assembled_paint::Figure& figure);
+  void HandleAssembledPaint(
+      uint64_t active_id,
+      const std::optional<ActiveCustomAssetInfo>& custom_asset, ImVec2 origin,
+      float zoom);
+  bool BeginAssembledPaint(
+      uint64_t active_id,
+      const std::optional<ActiveCustomAssetInfo>& custom_asset,
+      const assembled_paint::Figure& figure);
+  void PaintAssembledLine(
+      uint64_t active_id,
+      const std::optional<ActiveCustomAssetInfo>& custom_asset,
+      const assembled_paint::Figure& figure, int x, int y);
+  void EndAssembledPaint();
 
   void EnsureTables();
   void RefreshRoomContexts();
@@ -268,6 +318,21 @@ class UsagePreviewView {
   float metatile_zoom_ = 6.0f;
   uint64_t metatile_hash_ = 0;
   gfx::Bitmap metatile_bitmap_;
+
+  // Assembled painting. Pixels live only in the scratch document.
+  GraphicsScratchView* scratch_view_ = nullptr;
+  bool assembled_painting_ = false;
+  bool assembled_wait_for_release_ = false;
+  uint64_t assembled_paint_source_ = 0;
+  int assembled_last_x_ = 0;
+  int assembled_last_y_ = 0;
+  std::string assembled_paint_error_;
+  // Palette key of the piece last clicked or picked. The color strip shows it.
+  std::string assembled_palette_;
+  // Source pixel chosen for each assembled pixel of this stroke, so going over
+  // a pixel twice does not reach the piece behind it.
+  std::map<std::pair<int, int>, std::optional<assembled_paint::SourcePixel>>
+      assembled_stroke_pixels_;
 };
 
 }  // namespace yaze::editor

@@ -140,8 +140,91 @@ absl::StatusOr<uint16_t> ParseAllowedIndexMask(const Json& guardrails,
   return mask;
 }
 
+absl::StatusOr<std::vector<CustomGfxPreviewPiece>> ParsePreviewPieces(
+    const Json& pieces_json, const CustomGfxAsset& asset, int width_px,
+    int height_px) {
+  if (!pieces_json.is_array() || pieces_json.empty()) {
+    return BadManifest("preview_poses pieces must be a non-empty array: " +
+                       asset.id);
+  }
+  std::vector<CustomGfxPreviewPiece> pieces;
+  pieces.reserve(pieces_json.size());
+  for (const auto& piece_json : pieces_json) {
+    if (!piece_json.is_object()) {
+      return BadManifest("preview_poses piece must be an object: " + asset.id);
+    }
+    CustomGfxPreviewPiece piece;
+    const std::pair<const char*, int*> required[] = {{"tile", &piece.tile},
+                                                     {"x", &piece.x},
+                                                     {"y", &piece.y},
+                                                     {"size", &piece.size}};
+    for (const auto& [key, value] : required) {
+      if (!piece_json.contains(key) ||
+          !piece_json.at(key).is_number_integer()) {
+        return BadManifest(absl::StrFormat(
+            "preview_poses piece needs integer %s: %s", key, asset.id));
+      }
+      *value = piece_json.at(key).get<int>();
+    }
+    const std::pair<const char*, bool*> flips[] = {{"h_flip", &piece.h_flip},
+                                                   {"v_flip", &piece.v_flip}};
+    for (const auto& [key, value] : flips) {
+      if (!piece_json.contains(key)) {
+        continue;
+      }
+      if (!piece_json.at(key).is_boolean()) {
+        return BadManifest(absl::StrFormat(
+            "preview_poses piece %s must be boolean: %s", key, asset.id));
+      }
+      *value = piece_json.at(key).get<bool>();
+    }
+    if (piece_json.contains("page")) {
+      if (!piece_json.at("page").is_number_integer() ||
+          piece_json.at("page").get<int>() < -1) {
+        return BadManifest(
+            "preview_poses piece page must be an integer >= -1: " + asset.id);
+      }
+      piece.page = piece_json.at("page").get<int>();
+    }
+    if (piece_json.contains("palette")) {
+      if (!piece_json.at("palette").is_string()) {
+        return BadManifest("preview_poses piece palette must be a string: " +
+                           asset.id);
+      }
+      piece.palette = piece_json.at("palette").get<std::string>();
+      if (piece.palette != "primary" &&
+          !asset.companion_pals.contains(piece.palette)) {
+        return BadManifest(absl::StrFormat(
+            "preview_poses piece palette \"%s\" is not in companion_pals: %s",
+            piece.palette, asset.id));
+      }
+    }
+    if (piece.size != 8 && piece.size != 16) {
+      return BadManifest("preview_poses piece size must be 8 or 16: " +
+                         asset.id);
+    }
+    const int span = piece.size / 8 - 1;
+    if (piece.tile < 0 || piece.tile > 63 || piece.tile % 16 + span > 15 ||
+        piece.tile / 16 + span > 3) {
+      return BadManifest(
+          absl::StrFormat("preview_poses piece tile %d does not fit a %dx%d "
+                          "piece in the sheet: %s",
+                          piece.tile, piece.size, piece.size, asset.id));
+    }
+    if (piece.x < 0 || piece.y < 0 || piece.x > width_px - piece.size ||
+        piece.y > height_px - piece.size) {
+      return BadManifest(absl::StrFormat(
+          "preview_poses piece at (%d, %d) is outside the %dx%d pose: %s",
+          piece.x, piece.y, width_px, height_px, asset.id));
+    }
+    pieces.push_back(std::move(piece));
+  }
+  return pieces;
+}
+
 absl::StatusOr<std::vector<CustomGfxPreviewPose>> ParsePreviewPoses(
-    const Json& poses_json, const std::string& asset_id) {
+    const Json& poses_json, const CustomGfxAsset& asset) {
+  const std::string& asset_id = asset.id;
   if (!poses_json.is_array()) {
     return BadManifest("preview_poses must be an array: " + asset_id);
   }
@@ -206,6 +289,17 @@ absl::StatusOr<std::vector<CustomGfxPreviewPose>> ParsePreviewPoses(
         frame.frame_ms = frame_json.at("frame_ms").get<int>();
         if (frame.frame_ms <= 0) {
           return BadManifest("preview_poses frame_ms must be > 0: " + asset_id);
+        }
+      }
+      if (frame_json.contains("pieces")) {
+        ASSIGN_OR_RETURN(
+            frame.pieces,
+            ParsePreviewPieces(frame_json.at("pieces"), asset,
+                               pose.width_tiles * 8, pose.height_tiles * 8));
+        // `tiles` beside `pieces` is the grid that older builds show.
+        if (!frame_json.contains("tiles")) {
+          pose.frames.push_back(std::move(frame));
+          continue;
         }
       }
       if (!frame_json.contains("tiles") || !frame_json.at("tiles").is_array() ||
@@ -731,7 +825,7 @@ absl::StatusOr<CustomGfxManifest> CustomGfxManifest::Parse(
     }
     if (entry.contains("preview_poses")) {
       ASSIGN_OR_RETURN(asset.preview_poses,
-                       ParsePreviewPoses(entry.at("preview_poses"), asset.id));
+                       ParsePreviewPoses(entry.at("preview_poses"), asset));
     }
     if (entry.contains("associations") && !entry.at("associations").is_null()) {
       ASSIGN_OR_RETURN(
