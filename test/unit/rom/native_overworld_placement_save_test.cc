@@ -602,5 +602,51 @@ TEST_F(NativePlacementSaveTest, WarnsWhileTheTableStillHasRoom) {
   }
 }
 
+// This fixture's list pool for maps $00-$9F is already full. The insert itself
+// succeeds and only Save would refuse, so the insert has to say so.
+TEST_F(NativePlacementSaveTest, WarnsWhenMainSpriteListsWillNotFit) {
+  const char* path = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!path || !std::filesystem::exists(path))
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS";
+  Rom legacy;
+  ASSERT_TRUE(legacy.LoadFromData(ReadBytes(path)).ok());
+  zelda3::Overworld reference(&legacy);
+  ASSERT_TRUE(reference.Load(&legacy).ok());
+  NativeDirectoryFixture fixture;
+  fixture.SeedLoadedLegacyForModelTest(legacy, reference);
+  Rom document;
+  ASSERT_TRUE(document.LoadFromData(fixture.bytes).ok());
+  zelda3::Overworld world(&document);
+  ASSERT_TRUE(world.Load(&document).ok());
+  ASSERT_TRUE(world.LoadSprites().ok());
+  const auto before = world.native_main_sprite_data();
+  ASSERT_TRUE(before.has_value());
+  EXPECT_LE(before->used, before->total);
+  auto save_status = [&] {
+    const auto edits = world.PrepareNativeSpriteSave();
+    return edits.ok()
+               ? rom::PlanNativeOverworldSpriteSave(document.vector(), *edits)
+                     .status()
+               : edits.status();
+  };
+  editor::EntityMutationService service(world);
+  // Control: the Lyra Sea maps use another pool.
+  const auto sea = service.InsertEntity("sprite", ImVec2(16, 3104), 0xB0, 1);
+  ASSERT_TRUE(sea.ok()) << sea.status;
+  EXPECT_EQ(sea.warning_message.find("maps $00-$9F"), std::string::npos)
+      << sea.warning_message;
+  EXPECT_EQ(world.native_main_sprite_data()->used, before->used);
+
+  const auto main = service.InsertEntity("sprite", ImVec2(1040, 16), 2, 1);
+  ASSERT_TRUE(main.ok()) << main.status;
+  EXPECT_NE(main.warning_message.find("Save will be refused"),
+            std::string::npos)
+      << main.warning_message;
+  EXPECT_GT(world.native_main_sprite_data()->used, before->total);
+  EXPECT_EQ(save_status().code(), absl::StatusCode::kResourceExhausted);
+  world.mutable_sprites(1)->back().set_deleted(true);
+  EXPECT_EQ(world.native_main_sprite_data()->used, before->used);
+}
+
 }  // namespace
 }  // namespace yaze

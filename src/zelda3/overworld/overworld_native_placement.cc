@@ -29,6 +29,9 @@ absl::Status PlacementInvalidArgument(std::string_view message) {
 
 // Warn while there is still time to clean up.
 constexpr int kLowPlacementSlots = 16;
+// A sprite takes 3 bytes, but making one phase differ from another that shared
+// its list stores that whole list again. 64 bytes covers a 20-sprite list.
+constexpr int kLowSpriteDataBytes = 64;
 
 // Undo, Redo and area history reach a placement through its model row, and rows
 // deleted in this session stay in the model. Only a tombstone that was loaded
@@ -353,6 +356,34 @@ std::string NativePlacementCapacityWarning(
         " To free one, delete a sprite, then save and reopen the ROM. Changing "
         "an existing sprite's type uses no slot.";
   return text;
+}
+
+std::string NativeSpriteDataWarning(const rom::NativeSpriteDataRoom& room) {
+  const int left = room.total - room.used;
+  if (left > kLowSpriteDataBytes)
+    return "";
+  if (left < 0)
+    return absl::StrFormat(
+        "Sprite lists for maps $00-$9F are %d bytes over their %d-byte limit. "
+        "Save will be refused until sprites there are removed.",
+        -left, room.total);
+  return absl::StrFormat(
+      "%d of %d bytes left for sprite lists on maps $00-$9F. A sprite takes 3; "
+      "making day and night lists differ stores the whole list again.",
+      left, room.total);
+}
+
+std::optional<rom::NativeSpriteDataRoom> Overworld::native_main_sprite_data()
+    const {
+  if (!rom_ || !rom::IsNativeSpecialOverworldLayout(descriptor_layout_))
+    return std::nullopt;
+  const auto edits = PrepareNativeSpriteSave();
+  if (!edits.ok())
+    return std::nullopt;
+  const auto room = rom::MeasureNativeMainSpriteData(rom_->vector(), *edits);
+  if (!room.ok())
+    return std::nullopt;
+  return *room;
 }
 
 std::optional<NativePlacementCapacity> Overworld::native_placement_capacity()

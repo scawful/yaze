@@ -715,6 +715,12 @@ reopened, so Undo can restore it. `placement_slots_total` and
 left, adding fails with `RESOURCE_EXHAUSTED`; `overworld-move-sprite --id`
 changes an existing sprite without using a slot.
 
+Sprite lists for maps `$00-$9F` also share one fixed block of ROM.
+`main_sprite_bytes_total` and `main_sprite_bytes_available` report it, with
+`main_sprite_bytes_warning` at 64 bytes or fewer. A sprite takes 3 bytes, and
+identical lists are stored once, so making the day and night lists of a map
+differ stores that whole list again.
+
 ### Graphics Sheet Commands
 - `gfx-sheet-inventory [--reserved <ids>] [--flagged <ids>] [--labels-csv <file>] [--out <file.json>]`
   lists all 223 sheets with storage, empty 16x16 blocks, reserved/flagged

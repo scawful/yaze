@@ -461,6 +461,7 @@ struct NativePlacementCapacity {
 // Empty while there is comfortable room for more sprites.
 std::string NativePlacementCapacityWarning(
     const NativePlacementCapacity& capacity);
+std::string NativeSpriteDataWarning(const rom::NativeSpriteDataRoom& room);
 
 class Overworld {
   friend class OverworldModelTestPeer;
@@ -560,6 +561,9 @@ class Overworld {
                                                      Sprite* sprite);
   // Empty for layouts without a placement table.
   std::optional<NativePlacementCapacity> native_placement_capacity() const;
+  // Sprite list bytes for maps $00-$9F, counting unsaved edits. Unlike the
+  // placement table, running out is only refused at Save.
+  std::optional<rom::NativeSpriteDataRoom> native_main_sprite_data() const;
   absl::StatusOr<OverworldSpriteSavePlan> PrepareSpriteSave() const;
   absl::Status SaveSprites();
 
