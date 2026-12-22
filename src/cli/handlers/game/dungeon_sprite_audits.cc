@@ -3,11 +3,15 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
+#include <tuple>
 #include <utility>
+
+#include <nlohmann/json.hpp>
 
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
@@ -431,13 +435,28 @@ absl::StatusOr<ResolvedRequirements> ResolveRequirementsCatalog(
     code_root = fs::path(*code_arg);
   }
 
-  // 1. Explicit --requirements <json> (fails closed).
+  // 1. Explicit --requirements <json> (canonicalized; fails closed).
   if (auto req_arg = parser.GetString("requirements");
       req_arg.has_value() && !req_arg->empty()) {
+    std::error_code ec;
+    fs::path abs_req = fs::absolute(fs::path(*req_arg), ec);
+    if (ec) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Invalid --requirements path '%s'", *req_arg));
+    }
+    fs::path canonical_req = fs::weakly_canonical(abs_req, ec);
+    if (ec) {
+      canonical_req = abs_req;
+    }
+    if (!fs::is_regular_file(canonical_req, ec) || ec) {
+      return absl::NotFoundError(absl::StrFormat(
+          "--requirements file not found: '%s'", canonical_req.string()));
+    }
     ASSIGN_OR_RETURN(auto catalog,
                      zelda3::SpriteRequirementsCatalog::LoadFromFile(
-                         fs::path(*req_arg), code_root));
-    return ResolvedRequirements{std::move(catalog), "project_json", *req_arg};
+                         canonical_req, code_root));
+    return ResolvedRequirements{std::move(catalog), "project_json",
+                                canonical_req.string()};
   }
 
   // 2. Explicit --project or --project-context <path.yaze|.yazeproj>.
@@ -1271,6 +1290,80 @@ absl::Status DungeonEncounterCensusCommandHandler::Execute(
   return absl::OkStatus();
 }
 
+namespace {
+
+absl::Status EmitAuditComparison(
+    const resources::ArgumentParser& parser,
+    const std::vector<DiagnosticFinding>& current_findings,
+    resources::OutputFormatter& formatter) {
+  auto compare_arg = parser.GetString("compare");
+  if (!compare_arg.has_value() || compare_arg->empty()) {
+    return absl::OkStatus();
+  }
+  std::ifstream in(*compare_arg);
+  if (!in.is_open()) {
+    return absl::NotFoundError(
+        absl::StrFormat("--compare file not found: '%s'", *compare_arg));
+  }
+  const auto doc =
+      nlohmann::json::parse(in, nullptr, /*allow_exceptions=*/false);
+  if (doc.is_discarded() || !doc.is_object() || !doc.contains("findings") ||
+      !doc["findings"].is_array()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "--compare file '%s' must be audit JSON containing a 'findings' array",
+        *compare_arg));
+  }
+
+  using FindingKey = std::tuple<std::string, std::string, std::string>;
+  std::set<FindingKey> base_set;
+  for (const auto& f : doc["findings"]) {
+    if (!f.is_object()) {
+      continue;
+    }
+    base_set.emplace(f.value("id", ""), f.value("location", ""),
+                     f.value("message", ""));
+  }
+  std::set<FindingKey> cur_set;
+  for (const auto& f : current_findings) {
+    cur_set.emplace(f.id, f.location, f.message);
+  }
+  auto emit_diff_list = [&](const char* field, const std::set<FindingKey>& lhs,
+                            const std::set<FindingKey>& rhs) {
+    formatter.BeginArray(field);
+    for (const auto& k : lhs) {
+      if (rhs.contains(k)) {
+        continue;
+      }
+      formatter.BeginObject();
+      formatter.AddField("id", std::get<0>(k));
+      formatter.AddField("location", std::get<1>(k));
+      formatter.AddField("message", std::get<2>(k));
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+  };
+  int added_count = 0;
+  for (const auto& k : cur_set) {
+    added_count += !base_set.contains(k);
+  }
+  int removed_count = 0;
+  for (const auto& k : base_set) {
+    removed_count += !cur_set.contains(k);
+  }
+  formatter.BeginObject("comparison");
+  formatter.AddField("baseline_path", *compare_arg);
+  formatter.AddField("baseline_count", static_cast<int>(base_set.size()));
+  formatter.AddField("current_count", static_cast<int>(cur_set.size()));
+  formatter.AddField("added_count", added_count);
+  formatter.AddField("removed_count", removed_count);
+  emit_diff_list("added", cur_set, base_set);
+  emit_diff_list("removed", base_set, cur_set);
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
+}  // namespace
+
 resources::CommandHandler::Descriptor
 DungeonSpriteLoadAuditCommandHandler::Describe() const {
   resources::CommandHandler::Descriptor descriptor;
@@ -1287,6 +1380,8 @@ DungeonSpriteLoadAuditCommandHandler::Describe() const {
       {"--code-folder",
        "Project code folder containing Data/qa/sprite_requirements.json.", ""},
       {"--requirements", "Explicit path to sprite_requirements.json.", ""},
+      {"--compare", "Baseline audit JSON to emit added/removed finding deltas.",
+       ""},
       {"--only-issues",
        "Only emit rooms with missing graphics or unreadable spritesets.", ""},
       {"--slow-sprites", "Sprite count that marks a room slow.", "8"},
@@ -1631,7 +1726,7 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
     EmitFindingObject(formatter, f);
   }
   formatter.EndArray();
-  return absl::OkStatus();
+  return EmitAuditComparison(parser, findings, formatter);
 }
 
 resources::CommandHandler::Descriptor
@@ -1650,6 +1745,8 @@ OverworldSpriteLoadAuditCommandHandler::Describe() const {
       {"--code-folder",
        "Project code folder containing Data/qa/sprite_requirements.json.", ""},
       {"--requirements", "Explicit path to sprite_requirements.json.", ""},
+      {"--compare", "Baseline audit JSON to emit added/removed finding deltas.",
+       ""},
       {"--no-tail", "Skip tail special-world maps 0xA0..0xBF.", ""},
       {"--roots-only", "Only audit root parent maps (parent == map_id).", ""},
       {"--slow-sprites", "Sprite count that marks an area-phase slow.", "12"},
@@ -1851,7 +1948,7 @@ absl::Status OverworldSpriteLoadAuditCommandHandler::Execute(
     EmitFindingObject(formatter, f);
   }
   formatter.EndArray();
-  return absl::OkStatus();
+  return EmitAuditComparison(parser, findings, formatter);
 }
 
 }  // namespace yaze::cli::handlers

@@ -1402,5 +1402,88 @@ TEST(DungeonSpriteAuditTest,
   }
 }
 
+TEST(DungeonSpriteAuditTest,
+     SkyGateSetSwapsOw87Spriteset10To09OnlyWhenDeclared) {
+  std::vector<uint8_t> data(0x200000, 0);
+  // ss=0x10 lacks 0xC8; ss=0x09 puts raw 0x55 (global 0xC8) in Slot 2.
+  const size_t ss10 = zelda3::kSpriteBlocksetTablePc + 0x10 * 4;
+  data[ss10 + 0] = 0x3D;
+  data[ss10 + 1] = 0x0D;
+  data[ss10 + 2] = 0x0C;
+  data[ss10 + 3] = 0x10;
+  const size_t ss09 = zelda3::kSpriteBlocksetTablePc + 0x09 * 4;
+  data[ss09 + 0] = 0x1F;
+  data[ss09 + 1] = 0x49;
+  data[ss09 + 2] = 0x55;
+  data[ss09 + 3] = 0x42;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+
+  zelda3::SpriteRuntimeContracts active;
+  active.assignments.sky_gate_swaps_87_to_09 = true;
+  const std::vector<uint8_t> actors = {0x73};
+
+  auto swapped = zelda3::BuildOverworldSpriteLocationContext(
+      rom, 0x87, 0x87, 1, 0x10, actors, true, &active);
+  ASSERT_TRUE(swapped.ok()) << swapped.status();
+  EXPECT_EQ(swapped->effective_sheets[2], 0xC8);
+
+  // Disabled contract or any other map/spriteset preserves raw ss=0x10.
+  zelda3::SpriteRuntimeContracts inactive;
+  auto raw_87 = zelda3::BuildOverworldSpriteLocationContext(
+      rom, 0x87, 0x87, 1, 0x10, actors, true, &inactive);
+  ASSERT_TRUE(raw_87.ok()) << raw_87.status();
+  EXPECT_EQ(raw_87->effective_sheets[2], 0x7F);
+
+  auto other_map = zelda3::BuildOverworldSpriteLocationContext(
+      rom, 0x88, 0x88, 1, 0x10, actors, true, &active);
+  ASSERT_TRUE(other_map.ok()) << other_map.status();
+  EXPECT_EQ(other_map->effective_sheets[2], 0x7F);
+}
+
+TEST(DungeonSpriteAuditTest,
+     RequirementsPathCanonicalizesAndCompareReportsDeltas) {
+  namespace fs = std::filesystem;
+  const auto root = fs::temp_directory_path() / "yaze-audit-compare-verify";
+  fs::remove_all(root);
+  ASSERT_TRUE(fs::create_directories(root));
+  const auto baseline = root / "baseline.json";
+  std::ofstream(baseline) << R"json({"findings":[
+    {"id":"old_issue","location":"room 0x001","message":"stale warning"}
+  ]})json";
+
+  std::vector<uint8_t> data(0x200000, 0);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+
+  DungeonSpriteLoadAuditCommandHandler handler;
+  std::string out;
+  const auto missing_req = handler.Run(
+      {"--room=0x000", "--requirements=" + (root / "missing.json").string(),
+       "--format=json"},
+      &rom, &out);
+  EXPECT_TRUE(absl::IsNotFound(missing_req)) << missing_req;
+
+  const auto bad_cmp = handler.Run(
+      {"--room=0x000", "--compare=" + (root / "no_cmp.json").string(),
+       "--format=json"},
+      &rom, &out);
+  EXPECT_TRUE(absl::IsNotFound(bad_cmp)) << bad_cmp;
+
+  out.clear();
+  const auto compared = handler.Run(
+      {"--room=0x000", "--compare=" + baseline.string(), "--format=json"}, &rom,
+      &out);
+  ASSERT_TRUE(compared.ok()) << compared;
+  const auto parsed = nlohmann::json::parse(out, nullptr, false);
+  ASSERT_FALSE(parsed.is_discarded()) << out;
+  ASSERT_TRUE(parsed.contains("comparison"));
+  EXPECT_EQ(parsed["comparison"]["baseline_count"], 1);
+  EXPECT_EQ(parsed["comparison"]["removed_count"], 1);
+  EXPECT_EQ(parsed["comparison"]["removed"][0]["id"], "old_issue");
+
+  fs::remove_all(root);
+}
+
 }  // namespace
 }  // namespace yaze::cli::handlers

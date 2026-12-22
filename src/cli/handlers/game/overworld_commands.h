@@ -263,7 +263,7 @@ class OverworldListSpritesCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const {
     return "overworld-list-sprites [--screen <screen_id>] [--phase <0|1|2>] "
-           "[--format <json|text>]";
+           "[--sprite <hex id>] [--format <json|text>]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
