@@ -652,8 +652,10 @@ std::optional<DoorInteractionHandler::PairBadgeOverlay>
 DoorInteractionHandler::BuildPairBadgeOverlay(const zelda3::Room::Door& door,
                                               ImVec2 door_pos, ImVec2 door_size,
                                               float scale) const {
-  if (is_dragging_ || !ctx_ || !ctx_->rooms ||
-      !zelda3::IsRoomConnectionDoorType(door.type)) {
+  if (is_dragging_ || !ctx_ || !ctx_->rooms)
+    return std::nullopt;
+  const auto* current = ctx_->rooms->GetIfMaterialized(ctx_->current_room_id);
+  if (!current || !zelda3::IsRoomConnectionDoor(door, current->GetDoors())) {
     return std::nullopt;
   }
 
@@ -733,7 +735,7 @@ DoorInteractionHandler::BuildPairBadgeOverlay(const zelda3::Room::Door& door,
     for (size_t i = 0; i < neighbor_doors.size(); ++i) {
       const auto& nd = neighbor_doors[i];
       if (nd.direction != opposite ||
-          !zelda3::IsRoomConnectionDoorType(nd.type)) {
+          !zelda3::IsRoomConnectionDoor(nd, neighbor_doors)) {
         continue;
       }
 

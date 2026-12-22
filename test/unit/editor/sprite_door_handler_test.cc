@@ -1408,6 +1408,24 @@ TEST_F(DoorInteractionHandlerTest,
   EXPECT_EQ(navigation_count, 0);
 }
 
+TEST_F(DoorInteractionHandlerTest, ExitFrameSuppressesNeighborBadge) {
+  using Dir = zelda3::DoorDirection;
+  using Type = zelda3::DoorType;
+  ctx_.current_room_id = 0;
+  AddLoadedDoor(0, 10, Type::NormalDoorLower, Dir::South);
+  AddLoadedDoor(0, 10, Type::ExitMarker, Dir::South);
+  AddLoadedDoor(0x10, 4, Type::NormalDoorLower, Dir::North);
+  int visits = 0;
+  ctx_.on_door_pair_navigation = [&](int, std::optional<size_t>, int, int) {
+    ++visits;
+  };
+  handler_.SetContext(&ctx_);
+  handler_.SelectDoor(0);
+  const auto [x, y, w, h] = rooms_[0].GetDoors()[0].GetEditorBounds();
+  EXPECT_FALSE(handler_.HandleOverlayClick(x + 4, y + h + 4));
+  EXPECT_EQ(visits, 0);
+}
+
 TEST_F(DoorInteractionHandlerTest,
        ReciprocalPairSearchSkipsControlMarkerTargets) {
   ctx_.current_room_id = 0;

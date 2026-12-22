@@ -113,6 +113,50 @@ int CountFindings(const std::vector<DungeonPathAuditFinding>& findings,
 // 1. Cart bypass on foot vs wide chasm requiring cart
 // ---------------------------------------------------------------------------
 
+TEST(DungeonPathAuditTest, OneExitApertureRetainsFrameLayerAndHasNoGridTarget) {
+  for (int frame : {0x00, 0x02}) {
+    auto room = MakeWalledFloorRoom(0x31);
+    room.doors = {MakeDoor(10, DoorDirection::South, 0x12),
+                  MakeDoor(10, DoorDirection::South, frame)};
+    const auto report = AuditDungeonPaths({room});
+    ASSERT_EQ(report.rooms.size(), 1u);
+    int apertures = 0;
+    for (const auto& p : report.rooms[0].portals) {
+      if (p.kind != "door")
+        continue;
+      ++apertures;
+      EXPECT_EQ(p.door_type, frame);
+      EXPECT_EQ(p.layer, frame == 0x02 ? 1 : 0);
+      EXPECT_EQ(p.target_room_id, -1);
+    }
+    EXPECT_EQ(apertures, 1);
+  }
+}
+
+TEST(DungeonKitRouteTest, ExitBlocksBothExplicitDoorAndOpenBorderShortcuts) {
+  auto upper = MakeWalledFloorRoom(0x31);
+  auto lower = MakeWalledFloorRoom(0x41);
+  upper.doors = {MakeDoor(10, DoorDirection::South, 0)};
+  lower.doors = {MakeDoor(4, DoorDirection::North, 0)};
+  DungeonKitRouteQuery query{.from = {.room = 0x31, .x = 31, .y = 48},
+                             .to = {.room = 0x41, .x = 31, .y = 12}};
+  auto check = [&](KitRouteStatus expected) {
+    const auto route = FindDungeonKitRoute({upper, lower}, query);
+    ASSERT_TRUE(route.ok()) << route.status();
+    EXPECT_EQ(route->status, expected);
+  };
+  check(KitRouteStatus::kPotentialRoute);
+  upper.doors.push_back(MakeDoor(10, DoorDirection::South, 0x12));
+  check(KitRouteStatus::kAbsentInModel);
+  FillRectAttr(upper, 31, 60, 32, 63, 0);
+  FillRectAttr(lower, 31, 0, 32, 3, 0);
+  check(KitRouteStatus::kAbsentInModel);
+  std::swap(query.from, query.to);
+  check(KitRouteStatus::kAbsentInModel);
+  upper.doors.pop_back();
+  check(KitRouteStatus::kPotentialRoute);
+}
+
 TEST(DungeonKitRouteTest, WalksAroundPitWithCartAndFeatherWithheld) {
   auto room = MakeWalledFloorRoom(0x97);
   FillRectAttr(room, 24, 40, 31, 59, 0x20);

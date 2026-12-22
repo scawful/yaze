@@ -457,12 +457,13 @@ class DungeonMapPanel : public WindowContent {
             if (!neighbor || !neighbor->IsLoaded()) {
               return false;
             }
-            return std::any_of(
-                neighbor->GetDoors().begin(), neighbor->GetDoors().end(),
-                [direction](const auto& door) {
-                  return door.direction == direction &&
-                         zelda3::IsRoomConnectionDoorType(door.type);
-                });
+            return std::any_of(neighbor->GetDoors().begin(),
+                               neighbor->GetDoors().end(),
+                               [direction, neighbor](const auto& door) {
+                                 return door.direction == direction &&
+                                        zelda3::IsRoomConnectionDoor(
+                                            door, neighbor->GetDoors());
+                               });
           },
           nullptr, warp_tags);
       for (const auto& link : outgoing) {

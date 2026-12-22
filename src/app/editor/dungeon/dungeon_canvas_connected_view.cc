@@ -178,7 +178,7 @@ DungeonConnectedRoomLinkDiagnostics CollectDungeonConnectedRoomLinkDiagnostics(
   const int active_room_count = zelda3::ResolveRoomCount(room.rom());
   for (size_t door_index = 0; door_index < doors.size(); ++door_index) {
     const auto& door = doors[door_index];
-    if (!zelda3::IsRoomConnectionDoorType(door.type)) {
+    if (!zelda3::IsRoomConnectionDoor(door, doors)) {
       continue;
     }
 
@@ -445,7 +445,8 @@ bool DungeonCanvasViewer::RoomHasNonExitDoorInDirection(
   }
 
   for (const auto& door : room->GetDoors()) {
-    if (door.direction == dir && zelda3::IsRoomConnectionDoorType(door.type)) {
+    if (door.direction == dir &&
+        zelda3::IsRoomConnectionDoor(door, room->GetDoors())) {
       return true;
     }
   }

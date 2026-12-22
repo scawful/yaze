@@ -385,16 +385,13 @@ bool IsShutterClassDoor(int type) {
 }
 
 // Doors that never pair with a door in the grid neighbor.
-bool IsUnpairedDoor(const DungeonDesignDoor& door) {
+bool IsUnpairedDoor(const DungeonDesignDoor& door,
+                    const DungeonDesignRoomInput& room) {
   if (door.type >= 0x80) {
     return false;
   }
-  const DoorType type = DoorTypeFromRaw(static_cast<uint8_t>(door.type));
-  if (IsExitDoorType(type)) {
+  if (!IsRoomConnectionDoor(door, room.doors)) {
     return true;
-  }
-  if (door.type == 0x12 || door.type == 0x14 || door.type == 0x16) {
-    return true;  // Exit / dungeon-swap / layer-swap markers.
   }
   if (door.type >= 0x20 && door.type <= 0x26) {
     return true;  // Key-stair doors lock a stair object.
@@ -448,7 +445,7 @@ void RuleDoorSeams(const DungeonDesignRoomInput& room, const Lookup& lookup,
     }
   }
   for (const auto& door : room.doors) {
-    if (IsUnpairedDoor(door)) {
+    if (IsUnpairedDoor(door, room)) {
       continue;
     }
     const int neighbor =
@@ -464,7 +461,8 @@ void RuleDoorSeams(const DungeonDesignRoomInput& room, const Lookup& lookup,
     const int opposite = door.direction ^ 1;
     std::vector<const DungeonDesignDoor*> facing;
     for (const auto& candidate : other.doors) {
-      if (candidate.direction == opposite && !IsUnpairedDoor(candidate)) {
+      if (candidate.direction == opposite &&
+          !IsUnpairedDoor(candidate, other)) {
         facing.push_back(&candidate);
       }
     }

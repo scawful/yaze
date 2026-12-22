@@ -104,8 +104,8 @@ enum class DoorType : uint8_t {
       0x66  ///< Unusable glitchy/stairs down (lower layer)
 };
 
-// A marker record draws nothing. It shares the slot of the door that paints the
-// frame and gives that doorway its behavior, so the pair is not a duplicate.
+// A marker can give a frame its behavior without creating a second doorway.
+// Drawing depends on direction (see IsNonvisualDoorMarker).
 
 // Exit behavior. ALTTP rooms use $00 for house and dungeon exits, and $02 for
 // the long doorway of the Sanctuary ($012).
@@ -417,6 +417,32 @@ constexpr bool IsRoomConnectionDoorType(DoorType type,
     return IsRoomConnectionDoorType(expanded_base_behavior);
   }
   return IsRoomConnectionDoorType(type);
+}
+
+// Read the live slot in either Room::Door or DungeonDesignDoor form. An exit
+// uses its frame's aperture and layer, but never reaches the next grid room.
+// Keep malformed stacks visible to the duplicate and seam checks.
+template <typename Door, typename Doors>
+constexpr bool IsPairedExitSlot(const Door& door, const Doors& doors) {
+  const auto type = static_cast<DoorType>(door.type);
+  if (type != DoorType::NormalDoor && type != DoorType::NormalDoorLower &&
+      type != DoorType::ExitMarker)
+    return false;
+  int count = 0;
+  bool paired = false;
+  for (const auto& record : doors) {
+    if (door.position != record.position || door.direction != record.direction)
+      continue;
+    ++count;
+    paired |= IsExitMarkerPair(type, static_cast<DoorType>(record.type));
+  }
+  return count == 2 && paired;
+}
+
+template <typename Door, typename Doors>
+constexpr bool IsRoomConnectionDoor(const Door& door, const Doors& doors) {
+  return IsRoomConnectionDoorType(static_cast<DoorType>(door.type)) &&
+         !IsPairedExitSlot(door, doors);
 }
 
 /**

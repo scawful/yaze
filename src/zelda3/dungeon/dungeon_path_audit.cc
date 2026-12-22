@@ -298,6 +298,7 @@ struct DoorSpec {
   int direction = 0;
   int position = 0;
   bool is_outer = false;
+  bool connects_rooms = false;
   int anchor_x = 0;
   int anchor_y = 0;
   // Exact aperture bounds along the door's opening axis (2 tiles wide).
@@ -1043,7 +1044,13 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
         raw == static_cast<uint8_t>(DoorType::DungeonSwapMarker)) {
       continue;
     }
-    room.doors.push_back(BuildDoorSpec(i, input.doors[i]));
+    const bool exit_pair = IsPairedExitSlot(input.doors[i], input.doors);
+    if (exit_pair && raw == static_cast<uint8_t>(DoorType::ExitMarker))
+      continue;
+    auto spec = BuildDoorSpec(i, input.doors[i]);
+    spec.connects_rooms =
+        !exit_pair && IsRoomConnectionDoorType(static_cast<DoorType>(raw));
+    room.doors.push_back(spec);
   }
   ApplyOosdDoorOverrides(room);
   ApplyDoorFrameThroats(room);
@@ -1112,8 +1119,7 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
     p.is_outer = door.is_outer;
     p.is_minecart_portal = door.is_minecart_portal;
     p.is_minecart_shutter = door.is_minecart_shutter;
-    if (door.is_outer &&
-        IsRoomConnectionDoorType(static_cast<DoorType>(door.raw_type))) {
+    if (door.is_outer && door.connects_rooms) {
       p.target_room_id =
           DungeonNeighborRoom(room.room_id, door.direction, options.room_count);
     }
@@ -1629,10 +1635,9 @@ void BuildExtraEdges(GraphContext& ctx, bool include_inter_room, int room_count,
       const int rj = it->second;
       const auto& room_b = ctx.rooms[static_cast<size_t>(rj)];
 
-      // Check if an outer door on either side is a closed/shutter door covering
-      // `along`, in which case we must NOT add an open-border walk edge there.
-      auto blocked_by_closed_door = [](const PreparedRoom& r, int d,
-                                       int along) {
+      // A walkable exit aperture leaves the dungeon. Do not bypass it with a
+      // generic border edge into the adjacent grid room.
+      auto blocks_crossing = [](const PreparedRoom& r, int d, int along) {
         for (const auto& door : r.doors) {
           if (!door.is_outer || door.direction != d) {
             continue;
@@ -1640,7 +1645,8 @@ void BuildExtraEdges(GraphContext& ctx, bool include_inter_room, int room_count,
           const int anchor =
               (d == kDirN || d == kDirS) ? door.anchor_x : door.anchor_y;
           if (along >= anchor - 1 && along <= anchor + 3 &&
-              !IsImmediatelyOpenFootDoor(door.raw_type, door.direction)) {
+              (!door.connects_rooms ||
+               !IsImmediatelyOpenFootDoor(door.raw_type, door.direction))) {
             return true;
           }
         }
@@ -1653,8 +1659,8 @@ void BuildExtraEdges(GraphContext& ctx, bool include_inter_room, int room_count,
         const int ay = (dir == kDirS) ? (kGrid - 2) : along;
         const int bx = (dir == kDirE) ? 0 : along;
         const int by = (dir == kDirS) ? 0 : along;
-        if (blocked_by_closed_door(room_a, dir, along) ||
-            blocked_by_closed_door(room_b, opp, along)) {
+        if (blocks_crossing(room_a, dir, along) ||
+            blocks_crossing(room_b, opp, along)) {
           continue;
         }
         if (room_a.FootWalkable(0, ax, ay) && room_b.FootWalkable(0, bx, by)) {
@@ -1709,7 +1715,7 @@ void BuildExtraEdges(GraphContext& ctx, bool include_inter_room, int room_count,
 
     // (c) Explicit outer doors (including one-way shutters and OOSD 0x80/0x81).
     for (const auto& door_a : room_a.doors) {
-      if (!door_a.is_outer) {
+      if (!door_a.is_outer || !door_a.connects_rooms) {
         continue;
       }
       const int neighbor_id =
@@ -1725,7 +1731,8 @@ void BuildExtraEdges(GraphContext& ctx, bool include_inter_room, int room_count,
           (door_a.direction <= kDirS) ? door_a.anchor_x : door_a.anchor_y;
 
       for (const auto& door_b : room_b.doors) {
-        if (!door_b.is_outer || door_b.direction != opp) {
+        if (!door_b.is_outer || !door_b.connects_rooms ||
+            door_b.direction != opp) {
           continue;
         }
         const int along_b =

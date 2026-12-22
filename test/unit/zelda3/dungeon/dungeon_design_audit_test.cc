@@ -371,6 +371,26 @@ TEST(DungeonDesignAuditTest, MarkersShareASlotOnlyWithTheirFrames) {
   }
 }
 
+TEST(DungeonDesignAuditTest, ExitSlotDoesNotNeedOrSupplyAReturnDoor) {
+  auto upper = Room(0x31);
+  auto lower = Room(0x41);
+  for (int type : {0x00, 0x02}) {
+    upper.doors = {{10, 1, type}, {10, 1, 0x12}};
+    lower.doors.clear();
+    EXPECT_EQ(CountRule(Audit({upper, lower}, {0x31, 0x41}),
+                        kRuleDoorSeamAndDuplicateSlot),
+              0u);
+    lower.doors.push_back({4, 0, type});
+    const auto report = Audit({upper, lower}, {0x31, 0x41});
+    ASSERT_EQ(CountRule(report, kRuleDoorSeamAndDuplicateSlot), 1u);
+    EXPECT_EQ(report.findings.front().room_id, 0x41);
+    upper.doors.back().type = 0x16;
+    EXPECT_EQ(CountRule(Audit({upper, lower}, {0x31, 0x41}),
+                        kRuleDoorSeamAndDuplicateSlot),
+              0u);
+  }
+}
+
 TEST(DungeonDesignAuditTest, DoorSeamPartnerPositionAndShutterSymmetry) {
   // Room 0x31's south wall meets room 0x41's north wall.
   auto upper = Room(0x31);

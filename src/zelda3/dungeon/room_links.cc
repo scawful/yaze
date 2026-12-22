@@ -725,7 +725,9 @@ RoomLinkFacts CollectLoadedRoomLinkFacts(const Room& room,
     fact.along = (fact.direction <= 1) ? tile_x : tile_y;
     fact.outer = IsOuterDoorPosition(fact.direction, door.position);
     fact.type = static_cast<uint8_t>(door.type);
-    if (IsExitDoorType(door.type)) {
+    // Preserve both records and their indices for the inspector. Neither
+    // face of this exit is a link to the next room on the grid.
+    if (IsExitDoorType(door.type) || IsPairedExitSlot(door, room.GetDoors())) {
       fact.role = RoomDoorRole::kExit;
     } else if (!IsRoomConnectionDoorType(door.type)) {
       continue;  // Layer and dungeon swap markers.

@@ -3734,6 +3734,26 @@ TEST(DungeonCanvasViewerNavigationTest,
   EXPECT_NE(report.find("original=(0x18,0x00)"), std::string::npos);
 }
 
+TEST(DungeonCanvasViewerConnectedGraphTest, ExitFrameCannotOpenANeighbor) {
+  using Dir = zelda3::DoorDirection;
+  using Type = zelda3::DoorType;
+  zelda3::Room room;
+  ClearRoomLinks(&room);
+  room.AddDoor(MakeDoor(Dir::North, Type::NormalDoorLower));
+  room.AddDoor(MakeDoor(Dir::North, Type::ExitMarker));
+  room.AddDoor(MakeDoor(Dir::West, Type::NormalDoor));
+  const auto facts = zelda3::CollectLoadedRoomLinkFacts(room, nullptr);
+  ASSERT_EQ(facts.doors.size(), 3u);
+  EXPECT_EQ(facts.doors[0].role, zelda3::RoomDoorRole::kExit);
+  EXPECT_EQ(facts.doors[1].role, zelda3::RoomDoorRole::kExit);
+  EXPECT_EQ(facts.doors[2].role, zelda3::RoomDoorRole::kNeighbor);
+  const auto links = CollectDungeonConnectedRoomLinks(
+      0x44, room, [](int, Dir) { return true; });
+  ASSERT_EQ(links.size(), 1u);
+  EXPECT_EQ(links.front().to_room_id, 0x43);
+  EXPECT_EQ(links.front().door_index, 2);
+}
+
 TEST(DungeonCanvasViewerConnectedGraphTest,
      CollectDungeonConnectedRoomLinksUsesReciprocalDoorsAndTransportTargets) {
   zelda3::Room room;

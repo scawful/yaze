@@ -535,8 +535,8 @@ class DungeonRemoveDoorCommandHandler : public resources::CommandHandler {
 /**
  * @brief Add one door to a room (vanilla even type or OOSD expanded 0x80+).
  *
- * Refuses duplicate (direction, position) slots and expanded doors that are not
- * compiled into the ROM OOSD table. Dry-run by default; --write commits.
+ * One frame per (direction, position), plus a compatible exit or layer marker.
+ * Expanded doors must exist in the ROM OOSD table. Dry-run unless --write.
  */
 class DungeonPlaceDoorCommandHandler : public resources::CommandHandler {
  public:
