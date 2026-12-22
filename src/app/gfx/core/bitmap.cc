@@ -127,6 +127,11 @@ Bitmap& Bitmap::operator=(const Bitmap& other) {
   return *this;
 }
 
+Bitmap::~Bitmap() {
+  if (in_texture_queue_)
+    Arena::DropTextureCommands(*this);
+}
+
 Bitmap::Bitmap(Bitmap&& other) noexcept
     : width_(other.width_),
       height_(other.height_),

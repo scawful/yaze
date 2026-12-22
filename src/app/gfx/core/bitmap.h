@@ -116,7 +116,7 @@ class Bitmap {
   /**
    * @brief Destructor
    */
-  ~Bitmap() = default;
+  ~Bitmap();
 
   /**
    * @brief Create a bitmap with the given dimensions and data
@@ -451,6 +451,9 @@ class Bitmap {
   // Generation counter for staleness detection in deferred operations
   // Incremented on each Create() call to detect reused/reallocated bitmaps
   uint32_t generation_ = 0;
+  // Set once a texture command names this address. Belongs to the object, so
+  // copies and moves leave it alone.
+  bool in_texture_queue_ = false;
   static inline uint32_t next_generation_ = 1;
 
   // Pointer to the texture pixels

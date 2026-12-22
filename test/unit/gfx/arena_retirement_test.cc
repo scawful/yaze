@@ -65,6 +65,23 @@ TEST(ArenaRetirementTest,
   EXPECT_EQ(ActiveSurfaceCount(arena), active_surfaces_before);
 }
 
+TEST(ArenaRetirementTest, ADestroyedBitmapLeavesTheTextureQueue) {
+  Arena& arena = Arena::Get();
+  arena.ClearTextureQueue();
+  Bitmap kept(8, 8, 8, std::vector<uint8_t>(64, 2));
+  {
+    Bitmap closed(8, 8, 8, std::vector<uint8_t>(64, 1));
+    arena.QueueTextureCommand(Arena::TextureCommandType::CREATE, &closed);
+    arena.QueueTextureCommand(Arena::TextureCommandType::UPDATE, &kept);
+    const Bitmap copy = closed;
+    ASSERT_EQ(arena.texture_command_queue_size(), 2u);
+  }
+  EXPECT_EQ(arena.texture_command_queue_size(), 1u);
+  EXPECT_TRUE(
+      arena.HasPendingTextureCommand(Arena::TextureCommandType::UPDATE, &kept));
+  arena.ClearTextureQueue();
+}
+
 TEST(ArenaRetirementTest, FailedHandleDestroyRemainsQueuedForRetry) {
   Arena& arena = Arena::Get();
   arena.ClearTextureQueue();

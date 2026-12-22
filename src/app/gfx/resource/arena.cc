@@ -29,9 +29,11 @@ Arena& Arena::Get() {
 Arena::Arena() : bg1_(512, 512), bg2_(512, 512) {
   layer1_buffer_.fill(0);
   layer2_buffer_.fill(0);
+  alive_ = true;
 }
 
 Arena::~Arena() {
+  alive_ = false;
   // Use the safe shutdown method that handles cleanup properly
   Shutdown();
 }
@@ -40,6 +42,8 @@ void Arena::QueueTextureCommand(TextureCommandType type, Bitmap* bitmap) {
   // Store generation at queue time for staleness detection
   uint32_t gen = bitmap ? bitmap->generation() : 0;
   texture_command_queue_.push_back({type, bitmap, gen});
+  if (bitmap)
+    bitmap->in_texture_queue_ = true;
 }
 
 bool Arena::HasPendingTextureCommand(TextureCommandType type,
@@ -60,13 +64,19 @@ void Arena::ClearTextureQueue() {
   texture_command_queue_.clear();
 }
 
-void Arena::RetireBitmap(Bitmap& bitmap) {
-  // Texture commands retain Bitmap addresses. Remove them while the owner is
-  // still alive so no later generation check dereferences freed memory.
-  std::erase_if(texture_command_queue_,
+void Arena::DropTextureCommands(const Bitmap& bitmap) {
+  if (!alive_)
+    return;
+  std::erase_if(Get().texture_command_queue_,
                 [&bitmap](const TextureCommand& command) {
                   return command.bitmap == &bitmap;
                 });
+}
+
+void Arena::RetireBitmap(Bitmap& bitmap) {
+  // Texture commands retain Bitmap addresses. Remove them while the owner is
+  // still alive so no later generation check dereferences freed memory.
+  DropTextureCommands(bitmap);
 
   const TextureHandle texture = bitmap.texture();
   if (!is_shutdown_ && texture != nullptr &&
