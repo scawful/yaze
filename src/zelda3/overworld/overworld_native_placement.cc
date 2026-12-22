@@ -333,9 +333,31 @@ absl::Status Overworld::ReserveNativeAuthoringSpritePlacement(int phase,
   }
   draft.schema_version = PlacementSchema(
       draft, native_authoring_metadata_baseline_->schema_version);
-  if (draft.placements.size() >= rom::kNativeAuthoringMetadataSlots)
-    return absl::ResourceExhaustedError(
-        "Native authoring metadata has no free slots");
+  size_t slot = draft.placements.size();
+  if (slot >= rom::kNativeAuthoringMetadataSlots) {
+    // Undo, Redo and area history reach a placement through its model row, and
+    // rows deleted in this session stay in the model. Only a tombstone that was
+    // loaded from the ROM, with no row left to restore, can give up its slot.
+    std::set<uint32_t> model_ids;
+    for (const auto& sprites : all_sprites_)
+      for (const auto& value : sprites)
+        if (value.placement_id())
+          model_ids.insert(*value.placement_id());
+    const auto& saved = native_authoring_metadata_baseline_->placements;
+    for (slot = 0; slot < saved.size(); ++slot) {
+      const auto& p = saved[slot];
+      if (p.state == rom::NativePlacementState::kDeleted &&
+          std::holds_alternative<rom::NativeAuthoringSpritePlacement>(
+              p.value) &&
+          draft.placements[slot] == p && !model_ids.contains(p.id))
+        break;
+    }
+    if (slot == saved.size())
+      return absl::ResourceExhaustedError(
+          "Native authoring metadata has no free slots. Sprites deleted since "
+          "this ROM was opened keep theirs for Undo; save and reopen the ROM "
+          "to free them");
+  }
   if (draft.next_placement_id == std::numeric_limits<uint32_t>::max())
     return absl::ResourceExhaustedError(
         "Native placement identity allocation is exhausted");
@@ -359,15 +381,19 @@ absl::Status Overworld::ReserveNativeAuthoringSpritePlacement(int phase,
   if (row >= 128)
     return absl::ResourceExhaustedError("Native sprite list is full");
   const uint32_t id = draft.next_placement_id++;
-  draft.placements.push_back(
-      {id, rom::NativePlacementState::kBound,
-       rom::NativeAuthoringSpritePlacement{
-           static_cast<uint8_t>(phase),
-           static_cast<uint8_t>(map_id),
-           static_cast<uint8_t>(row),
-           {static_cast<uint8_t>((y / 16) | sprite->overworld_y_flags()),
-            static_cast<uint8_t>((x / 16) | sprite->overworld_x_flags()),
-            sprite->id()}}});
+  rom::NativeAuthoringPlacement placement{
+      id, rom::NativePlacementState::kBound,
+      rom::NativeAuthoringSpritePlacement{
+          static_cast<uint8_t>(phase),
+          static_cast<uint8_t>(map_id),
+          static_cast<uint8_t>(row),
+          {static_cast<uint8_t>((y / 16) | sprite->overworld_y_flags()),
+           static_cast<uint8_t>((x / 16) | sprite->overworld_x_flags()),
+           sprite->id()}}};
+  if (slot < draft.placements.size())
+    draft.placements[slot] = std::move(placement);
+  else
+    draft.placements.push_back(std::move(placement));
   const auto encoded = rom::EncodeNativeOverworldAuthoringMetadata(
       draft, materialized_map_count(),
       static_cast<uint16_t>(resolved_layout_.exit_capacity));
