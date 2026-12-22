@@ -97,10 +97,8 @@ void PrivateRomPictures::Draw(const std::vector<uint8_t>& baseline,
     ImGui::TextUnformatted(areas.front().Label().c_str());
   }
   const auto& area = areas[s.selected];
-  for (const auto& map : area.maps) {
-    for (const auto& sentence : map.Sentences())
-      ImGui::TextWrapped("%02X: %s", map.diff.map_id, sentence.c_str());
-  }
+  for (const auto& map : area.maps)
+    ImGui::TextWrapped("%02X: %s", map.diff.map_id, map.Summary().c_str());
   auto& picture = s.pictures[s.selected];
   if (!picture) {
     if (!s.announced) {
@@ -128,6 +126,15 @@ void PrivateRomPictures::Draw(const std::vector<uint8_t>& baseline,
   }
   for (const auto& warning : (**picture).warnings)
     gui::TextMutedWrapped("%s", warning.c_str());
+  // A redrawn screen lists hundreds of cells, so the list stays closed and
+  // below the pictures.
+  if (ImGui::TreeNode("Every change")) {
+    for (const auto& map : area.maps) {
+      for (const auto& sentence : map.Sentences())
+        ImGui::TextWrapped("%02X: %s", map.diff.map_id, sentence.c_str());
+    }
+    ImGui::TreePop();
+  }
 }
 
 }  // namespace yaze::editor

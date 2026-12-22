@@ -23,7 +23,10 @@ struct PrivateRomChangedMap {
   int redrawn_cells = 0;  // same Tile16 IDs, different Tile16 artwork
 
   std::vector<std::string> Categories() const;
+  // One line per changed cell or entity. A redrawn screen has hundreds.
   std::vector<std::string> Sentences() const;
+  // The same changes as counts on one line: "402 Tile16 cells, 1 sprite change".
+  std::string Summary() const;
 };
 
 // A picture covers a whole area, so the changed screens of a 2x2 area share

@@ -318,6 +318,25 @@ TEST_F(ProposalPreviewCommandsTest, RedrawnTile16IsAChangeWithTheSameIds) {
   EXPECT_EQ(comparison->redrawn_cells.at(0x83), 32 * 32);
 }
 
+TEST_F(ProposalPreviewCommandsTest, SummaryCountsChangesOnOneLine) {
+  handlers::PrivateRomChangedMap map;
+  map.diff.map_id = 0x9E;
+  map.diff.parent_before = map.diff.parent_after = 0x9E;
+  for (int i = 0; i < 402; ++i)
+    map.diff.tiles.push_back({i % 32, i / 32, 0x2C3, 0xF31});
+  map.redrawn_cells = 1;
+  map.diff.sprites[0].added.emplace_back();
+  map.diff.sprites[2].moved.emplace_back();
+  map.diff.items.removed.emplace_back();
+  EXPECT_EQ(map.Summary(),
+            "402 Tile16 cells, 1 cell with redrawn Tile16 artwork, "
+            "2 sprite changes, 1 item change");
+  EXPECT_EQ(map.Sentences().size(), 406u);
+
+  map.diff.before_present = false;
+  EXPECT_EQ(map.Summary(), "map exists only in the after ROM");
+}
+
 TEST_F(ProposalPreviewCommandsTest, ProjectOptInCoversPrivatePageTile16Roms) {
   // A private ROM never has the project's ROM path or expected hash, so only
   // the saved opt-in can let its page Tile16 format load.

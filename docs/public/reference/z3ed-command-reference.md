@@ -997,8 +997,8 @@ writes:
 - `map-XX.png` for each changed overworld area, with the baseline on the left
   and the private ROM on the right. A large area gets one picture, named after
   its parent map.
-- `preview.json`, which lists the changed maps, what changed on each one, the
-  picture files and any render warnings.
+- `preview.json`, which lists the changed maps, a one-line `summary` and every
+  change for each one, the picture files and any render warnings.
 
 It stops when either ROM is missing or no longer matches the SHA-256 recorded
 with the offer. `live_rom.status` in `preview.json` says whether the project

@@ -111,6 +111,39 @@ std::vector<std::string> PrivateRomChangedMap::Sentences() const {
   return sentences;
 }
 
+std::string PrivateRomChangedMap::Summary() const {
+  // Screens that were added, removed or moved to another area say so in words.
+  MapDiffResult placement;
+  placement.map_id = diff.map_id;
+  placement.before_present = diff.before_present;
+  placement.after_present = diff.after_present;
+  placement.parent_before = diff.parent_before;
+  placement.parent_after = diff.parent_after;
+  auto parts = MapDiffSentences(placement);
+  if (diff.before_present != diff.after_present)
+    return absl::StrJoin(parts, ", ");
+
+  const auto count = [&parts](size_t n, const char* one, const char* many) {
+    if (n)
+      parts.push_back(absl::StrFormat("%d %s", n, n == 1 ? one : many));
+  };
+  const auto entities = [](const MapDiffEntityResult& result) {
+    return result.added.size() + result.removed.size() + result.moved.size() +
+           result.changed.size();
+  };
+  size_t sprites = 0;
+  for (const auto& state : diff.sprites)
+    sprites += entities(state);
+  count(diff.tiles.size(), "Tile16 cell", "Tile16 cells");
+  count(redrawn_cells, "cell with redrawn Tile16 artwork",
+        "cells with redrawn Tile16 artwork");
+  count(sprites, "sprite change", "sprite changes");
+  count(entities(diff.entrances), "entrance change", "entrance changes");
+  count(entities(diff.exits), "exit change", "exit changes");
+  count(entities(diff.items), "item change", "item changes");
+  return absl::StrJoin(parts, ", ");
+}
+
 std::string PrivateRomChangedArea::Label() const {
   return absl::StrCat(
       maps.size() == 1 ? "Map " : "Maps ",
