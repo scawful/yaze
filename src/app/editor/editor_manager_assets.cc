@@ -923,8 +923,9 @@ absl::Status EditorManager::SaveCurrentSessionImpl(bool allow_dialogs) {
     return SaveRom();
   }
   ++external_rom_save_depth_;
-  const absl::Status status = SaveCurrentSessionBody(allow_dialogs);
+  absl::Status status = SaveCurrentSessionBody(allow_dialogs);
   --external_rom_save_depth_;
+  status = SettleSavedFile(status);
   if (status.ok() && external_rom_save_depth_ == 0) {
     ConsumeExternalRomOverwriteApproval();
   }
@@ -955,7 +956,8 @@ absl::Status EditorManager::SaveCurrentSessionBody(bool allow_dialogs) {
                                                   /*retry_action=*/{}));
   }
   if (allow_dialogs)
-    RETURN_IF_ERROR(MoveOntoSavedFile());
+    RETURN_IF_ERROR(MoveOntoSavedFile(
+        [this]() { return SaveCurrentSession(/*allow_dialogs=*/true); }));
   if (core::GfxSheetSource::Selected(current_project_)) {
     if (!SessionHasPendingUnsavedWork(GetCurrentSessionIndex())) {
       if (session->native_save_completion_pending)
@@ -1035,7 +1037,7 @@ absl::Status EditorManager::SaveRomImpl(
     return ResumePendingRomSave();
   }
   if (allow_dialogs)
-    RETURN_IF_ERROR(MoveOntoSavedFile());
+    RETURN_IF_ERROR(MoveOntoSavedFile([this]() { return SaveRom(); }));
   // Starting a request clears one-shot bypasses. Carry a user-confirmed
   // lease "Save Anyway" (armed by the project save that dispatched here) into
   // this request; its terminal outcome still clears it.
@@ -1050,6 +1052,7 @@ absl::Status EditorManager::SaveRomImpl(
     FinishPendingRomSaveAttempt(status);
   }
   --external_rom_save_depth_;
+  status = SettleSavedFile(status);
   if (status.ok() && external_rom_save_depth_ == 0) {
     ConsumeExternalRomOverwriteApproval();
   }
@@ -1096,7 +1099,7 @@ absl::Status EditorManager::ResumePendingRomSave() {
   const auto save_as_filename = rom_lifecycle_.pending_rom_save_as_filename();
   auto status = SaveRomInternal(save_as_filename);
   FinishPendingRomSaveAttempt(status);
-  return status;
+  return SettleSavedFile(status);
 }
 
 void EditorManager::RefreshWorkflowActionsIfChanged() {

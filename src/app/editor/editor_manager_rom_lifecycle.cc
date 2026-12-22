@@ -687,7 +687,8 @@ absl::Status EditorManager::ReloadProjectRom() {
   return ReloadProjectRomImpl(RomReloadMode::kRefuseUnsaved);
 }
 
-absl::Status EditorManager::ReloadProjectRomImpl(RomReloadMode mode) {
+absl::Status EditorManager::ReloadProjectRomImpl(
+    RomReloadMode mode, const std::string& expected_sha256) {
   const bool discard_unsaved = mode == RomReloadMode::kDiscardUnsaved;
   if (!session_coordinator_) {
     return absl::FailedPreconditionError("No session coordinator");
@@ -719,6 +720,10 @@ absl::Status EditorManager::ReloadProjectRomImpl(RomReloadMode mode) {
       reload_path, session->session_id()));
   Rom replacement_rom;
   RETURN_IF_ERROR(rom_file_manager_.LoadRom(&replacement_rom, reload_path));
+  if (!expected_sha256.empty() &&
+      ComputeRomFileBytesSha256(replacement_rom) != expected_sha256) {
+    return absl::AbortedError("the file changed again while it was being read");
+  }
   replacement_rom.ClearDirty();
   AdmitProjectSessionPageTile16(*session, &replacement_rom);
   RETURN_IF_ERROR(rom_lifecycle_.CheckRomOpenPolicy(&replacement_rom));
@@ -1034,7 +1039,8 @@ absl::Status EditorManager::DiscardAndReloadExternalRomNow() {
   return ReloadExternalRomNowImpl(RomReloadMode::kDiscardUnsaved);
 }
 
-absl::Status EditorManager::ReloadExternalRomNowImpl(RomReloadMode mode) {
+absl::Status EditorManager::ReloadExternalRomNowImpl(
+    RomReloadMode mode, const std::string& expected_sha256) {
   std::optional<DungeonEditorV2::RoomViewportZoomSnapshot> snapshot;
   std::optional<OverworldEditor::ViewportSnapshot> ow_snapshot;
   if (auto* editors = GetCurrentEditorSet()) {
@@ -1047,7 +1053,7 @@ absl::Status EditorManager::ReloadExternalRomNowImpl(RomReloadMode mode) {
       ow_snapshot = overworld->CaptureViewportSnapshot();
     }
   }
-  const absl::Status status = ReloadProjectRomImpl(mode);
+  const absl::Status status = ReloadProjectRomImpl(mode, expected_sha256);
   if (!status.ok()) {
     return status;
   }

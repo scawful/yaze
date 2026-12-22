@@ -115,6 +115,9 @@ void EditorManager::UpdateEditorState() {
   status_ = absl::OkStatus();
   PollProjectWorkflowTasks();
   PollExternalRomChange();
+  // Closing a save question ends that save without calling it again.
+  if (before_saved_file_)
+    SettleSavedFile(absl::CancelledError()).IgnoreError();
   PollProjectAssets();
   PollProjectRegistryChange();
   PollCanvasAnnotationsChange();

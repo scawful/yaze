@@ -51,6 +51,10 @@ class UndoManager {
   /// Undoes what the group did and drops it. Redo history is kept.
   absl::Status CancelGroup();
 
+  /// Undoes and forgets the newest steps until `size` are left, for work that
+  /// turned out not to fit together.
+  absl::Status DropBackTo(size_t size);
+
   bool CanUndo() const { return !group_ && !undo_stack_.empty(); }
   bool CanRedo() const { return !group_ && !redo_stack_.empty(); }
 

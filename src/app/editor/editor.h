@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_CORE_EDITOR_H
 #define YAZE_APP_CORE_EDITOR_H
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <functional>
@@ -313,6 +314,12 @@ class Editor {
   }
 
   const UndoManager& undo_manager() const { return undo_manager_; }
+  // Makes room for `count` more steps, so none of them pushes out another.
+  void KeepUndoSteps(size_t count) {
+    undo_manager_.SetMaxStackSize(
+        std::max(undo_manager_.GetMaxStackSize(),
+                 undo_manager_.UndoStackSize() + count));
+  }
 
   virtual absl::Status Find() = 0;
 

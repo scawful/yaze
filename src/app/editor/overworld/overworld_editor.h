@@ -688,6 +688,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   /// Keeps `map_id` marked for this frame. -1 shows nothing.
   void ReviewMap(int map_id);
   void DrawMapReview();
+  // Undoes the newest BringInMap steps of `maps` until `steps` are left.
+  absl::Status TakeBackBringIns(size_t steps, const std::vector<int>& maps,
+                                bool was_dirty);
   void RefreshAreaDisplay(int map_id) {
     RefreshMapProperties(map_id);
     (void)RefreshMapPalette(map_id);

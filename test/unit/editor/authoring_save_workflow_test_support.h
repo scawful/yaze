@@ -69,6 +69,7 @@
 #include "imgui/imgui_internal.h"
 #include "nlohmann/json.hpp"
 #include "oracle_rom_fixture.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/snes.h"
 #include "test_utils.h"
 #include "testing.h"
@@ -654,6 +655,22 @@ class AuthoringSaveWorkflowTest : public ::testing::Test {
   DisposableOracleProject CopyProject(const char* name) {
     return CopyProjectFrom(name, kSharedRom, kSharedProject, kSharedManifest,
                            kSharedCollision);
+  }
+
+  // Opts a disposable project into the Tile16 layout its own ROM uses, as the
+  // real project does.
+  void AdmitPageTile16(const DisposableOracleProject& fixture) {
+    const auto image = ReadFile(fixture.rom);
+    const auto layout = rom::InspectLyraLayout(image.data(), image.size());
+    if (layout.presence != rom::LyraLayoutPresence::kValid ||
+        layout.revision != 5) {
+      return;
+    }
+    project::YazeProject copy;
+    ASSERT_OK(copy.Open(fixture.project.string()));
+    copy.experimental_page_tile16 = true;
+    copy.rom_metadata.expected_hash = fixture.source_hash;
+    ASSERT_OK(copy.Save());
   }
 
   void BindGraphicsSources(const DisposableOracleProject& fixture) {

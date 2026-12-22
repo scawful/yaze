@@ -562,9 +562,9 @@ absl::Status EditorManager::SaveProject(
     bool allow_dialogs, std::function<absl::Status()> retry_action) {
   ++external_rom_save_depth_;
   const bool lease_bypass_armed = rom_lifecycle_.ShouldBypassLockLease();
-  const absl::Status status =
-      SaveProjectImpl(allow_dialogs, std::move(retry_action));
+  absl::Status status = SaveProjectImpl(allow_dialogs, std::move(retry_action));
   --external_rom_save_depth_;
+  status = SettleSavedFile(status);
   if (status.ok() && lease_bypass_armed) {
     // The lock-lease bypass is single-use, as in SaveRomInternal.
     rom_lifecycle_.ConsumeLockLeaseBypass();
@@ -587,7 +587,8 @@ absl::Status EditorManager::SaveProjectImpl(
   RETURN_IF_ERROR(
       CheckOrPromptProjectSaveLease(allow_dialogs, std::move(retry_action)));
   if (allow_dialogs)
-    RETURN_IF_ERROR(MoveOntoSavedFile());
+    RETURN_IF_ERROR(MoveOntoSavedFile(
+        [this]() { return SaveProject(/*allow_dialogs=*/true); }));
   CaptureActiveProjectEditingState();
   if (session_coordinator_) {
     if (auto* session = session_coordinator_->GetActiveRomSession();

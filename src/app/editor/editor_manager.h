@@ -84,6 +84,7 @@ struct ProposalWorkspace;
 }  // namespace yaze::core
 
 namespace yaze::editor {
+struct BeforeSavedFile;
 struct BringInPage;
 struct ItemHistory;
 struct PrivateRomDiffView;
@@ -901,8 +902,11 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
     // The caller holds the unsaved rooms and puts them back afterwards.
     kUnsavedRoomsHeld,
   };
-  absl::Status ReloadProjectRomImpl(RomReloadMode mode);
-  absl::Status ReloadExternalRomNowImpl(RomReloadMode mode);
+  absl::Status ReloadProjectRomImpl(RomReloadMode mode,
+                                    const std::string& expected_sha256 = "");
+  // `expected_sha256` refuses a file that changed since it was checked.
+  absl::Status ReloadExternalRomNowImpl(
+      RomReloadMode mode, const std::string& expected_sha256 = "");
   bool HasUnsavedWorkForExternalReload() const;
   bool ShouldPromptBeforeExternalRomOverwrite() const;
   bool IsExternalRomOverwriteApprovedForDisk(const std::string& path) const;
@@ -1364,7 +1368,13 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   // unsaved rooms on top, so a save overwrites nothing of theirs. Undo then
   // steps back one kept room at a time, to their version. A failure leaves the
   // project as it was. Does nothing without SavedFileChangesPage().
-  absl::Status MoveOntoSavedFile();
+  // `retry` runs if the user has to confirm a project lock first.
+  absl::Status MoveOntoSavedFile(std::function<absl::Status()> retry);
+  absl::Status ReturnToBeforeSavedFile(BeforeSavedFile& before);
+  // Ends MoveOntoSavedFile once its save has: a save that failed or was
+  // cancelled puts the open project and its Undo history back.
+  absl::Status SettleSavedFile(const absl::Status& save_status);
+  std::shared_ptr<BeforeSavedFile> before_saved_file_;
   void ClosePrivateRomDiff();
   void CloseSavedFileChanges();
   ProposalInboxPanel* proposal_inbox_ = nullptr;  // Owned by window_manager_.

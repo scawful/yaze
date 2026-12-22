@@ -22,6 +22,11 @@ class EditorManagerBringInTestPeer {
   static std::shared_ptr<BringInPage> Page(const EditorManager& manager) {
     return manager.SavedFileChangesPage();
   }
+  static absl::Status Reload(EditorManager& manager,
+                             const std::string& sha256) {
+    return manager.ReloadExternalRomNowImpl(
+        EditorManager::RomReloadMode::kUnsavedRoomsHeld, sha256);
+  }
   // Every older version of one room, without waiting for frames.
   static std::shared_ptr<ItemHistory> ReadHistory(EditorManager& manager) {
     auto history = manager.OpenedItemHistory();
@@ -33,8 +38,6 @@ class EditorManagerBringInTestPeer {
 
 namespace {
 
-constexpr int kMine = 5;
-
 class BringInWorkflowTest : public AuthoringSaveWorkflowTest {
  protected:
   void SetUp() override {
@@ -42,6 +45,7 @@ class BringInWorkflowTest : public AuthoringSaveWorkflowTest {
     if (IsSkipped())
       return;
     fixture_ = CopyProject("yaze_bring_in_save");
+    ASSERT_NO_FATAL_FAILURE(AdmitPageTile16(fixture_));
     ASSERT_NO_FATAL_FAILURE(Open(fixture_));
     manager_->SetAutoReloadCleanOnExternalChange(false);
     ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kDungeon));
@@ -49,15 +53,19 @@ class BringInWorkflowTest : public AuthoringSaveWorkflowTest {
         EditorType::kDungeon);
     ASSERT_NE(editor_, nullptr);
     before_ = ReadFile(fixture_.rom);
-    // Two rooms with something to move, away from the one edited here.
-    for (int id = kMine + 1; id < 0x100 && others_.size() < 2; ++id) {
+    // Four rooms with something to move: one edited here, two finished
+    // elsewhere and one for both.
+    std::vector<int> rooms;
+    for (int id = 0; id < 0x100 && rooms.size() < 4; ++id) {
       const auto document = editor_->CaptureRoomDocument(id);
-      ASSERT_OK(document.status());
-      if (document->contents.sprites.size() >= 2 &&
+      if (document.ok() && document->contents.sprites.size() >= 2 &&
           document->contents.objects.size() >= 2)
-        others_.push_back(id);
+        rooms.push_back(id);
     }
-    ASSERT_EQ(others_.size(), 2u);
+    ASSERT_EQ(rooms.size(), 4u);
+    mine_ = rooms[0];
+    others_ = {rooms[1], rooms[2]};
+    conflict_ = rooms[3];
   }
 
   static void MoveObject(zelda3::Room& room) {
@@ -77,12 +85,19 @@ class BringInWorkflowTest : public AuthoringSaveWorkflowTest {
     room.MarkSpritesDirty();
   }
 
+  // Another copy of the ROM is read the way the open one was.
+  void Admit(Rom& rom) {
+    if (manager_->GetCurrentRom()->experimental_page_tile16())
+      rom.EnableExperimentalPageTile16();
+  }
+
   using EditRoom = std::function<void(DungeonEditorV2&, zelda3::Room&)>;
   // The version opened here with `rooms` finished by another writer.
   void Edit(const std::vector<int>& rooms, const EditRoom& edit,
             std::vector<uint8_t>* result) {
     Rom rom;
     ASSERT_OK(rom.LoadFromData(before_));
+    Admit(rom);
     zelda3::GameData game_data;
     DungeonEditorV2 editor(&rom);
     editor.SetGameData(&game_data);
@@ -127,6 +142,7 @@ class BringInWorkflowTest : public AuthoringSaveWorkflowTest {
       const std::vector<uint8_t>& bytes) {
     Rom rom;
     EXPECT_OK(rom.LoadFromData(bytes));
+    Admit(rom);
     zelda3::GameData game_data;
     DungeonEditorV2 editor(&rom);
     editor.SetGameData(&game_data);
@@ -168,11 +184,13 @@ class BringInWorkflowTest : public AuthoringSaveWorkflowTest {
   DungeonEditorV2* editor_ = nullptr;
   std::vector<uint8_t> before_, theirs_;
   std::vector<int> others_;
+  int mine_ = -1;
+  int conflict_ = -1;
 };
 
 TEST_F(BringInWorkflowTest, SaveKeepsTheirRoomsAndMyUnsavedRoom) {
-  MoveObject(editor_->rooms()[kMine]);
-  const auto mine = Room(kMine);
+  MoveObject(editor_->rooms()[mine_]);
+  const auto mine = Room(mine_);
   ASSERT_NO_FATAL_FAILURE(
       OthersSave(others_, [](DungeonEditorV2&, zelda3::Room& room) {
         MoveObject(room);
@@ -192,7 +210,7 @@ TEST_F(BringInWorkflowTest, SaveKeepsTheirRoomsAndMyUnsavedRoom) {
   for (const int id : others_)
     ASSERT_OK(changes.BringIn(*editor_, id));
   EXPECT_TRUE(Same(Room(others_[0]), *changes.Find(others_[0])->theirs));
-  EXPECT_TRUE(Same(Room(kMine), mine));
+  EXPECT_TRUE(Same(Room(mine_), mine));
   // One step takes back the second room only.
   ASSERT_OK(editor_->Undo());
   changes.Refresh(*editor_);
@@ -205,31 +223,29 @@ TEST_F(BringInWorkflowTest, SaveKeepsTheirRoomsAndMyUnsavedRoom) {
   EXPECT_FALSE(editor_->HasPendingDungeonChanges());
   const auto saved = ReadFile(fixture_.rom);
   auto rooms = ReadRooms(saved);
-  EXPECT_EQ(Changed(ReadRooms(theirs_), rooms), std::vector<int>{kMine});
+  EXPECT_EQ(Changed(ReadRooms(theirs_), rooms), std::vector<int>{mine_});
   EXPECT_EQ(Changed(ReadRooms(before_), rooms),
-            (std::vector<int>{kMine, others_[0], others_[1]}));
-  EXPECT_TRUE(Same(rooms.at(kMine), mine));
+            (std::vector<int>{mine_, others_[0], others_[1]}));
+  EXPECT_TRUE(Same(rooms.at(mine_), mine));
 
   // Undo after the save steps back to their version of my room.
   ASSERT_TRUE(editor_->CanUndo());
   ASSERT_OK(editor_->Undo());
-  EXPECT_TRUE(Same(Room(kMine), ReadRooms(theirs_).at(kMine)));
+  EXPECT_TRUE(Same(Room(mine_), ReadRooms(theirs_).at(mine_)));
 
   manager_.reset();
   ASSERT_NO_FATAL_FAILURE(Open(fixture_));
   ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kDungeon));
   editor_ = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
       EditorType::kDungeon);
-  EXPECT_TRUE(Same(Room(kMine), mine));
+  EXPECT_TRUE(Same(Room(mine_), mine));
   EXPECT_TRUE(Same(Room(others_[1]), rooms.at(others_[1])));
 }
 
 // The whole trip through the comparison window: an agent's finished copy, one
 // unsaved room here, and one room the agent and I both changed.
 TEST_F(BringInWorkflowTest, RoomsComeInFromAnAgentsCopyInTheWindow) {
-  const int conflict = others_[1] + 1;
-  if (Room(conflict).contents.objects.empty())
-    GTEST_SKIP() << "The next room has no objects to disagree about.";
+  const int conflict = conflict_;
   ASSERT_NO_FATAL_FAILURE(Edit(
       {others_[0], others_[1], conflict},
       [](DungeonEditorV2&, zelda3::Room& room) { MoveObject(room); },
@@ -240,11 +256,11 @@ TEST_F(BringInWorkflowTest, RoomsComeInFromAnAgentsCopyInTheWindow) {
       root / "proposals", fixture_.rom, root / "agent.sfc");
   ASSERT_OK(offer.status());
 
-  MoveObject(editor_->rooms()[kMine]);
+  MoveObject(editor_->rooms()[mine_]);
   auto& shared = editor_->rooms()[conflict];
   MoveObject(shared);
   MoveObject(shared);
-  const auto mine = Room(kMine);
+  const auto mine = Room(mine_);
   const auto mine_shared = Room(conflict);
 
   ASSERT_OK(manager_->OpenPrivateRomDiffForReview(*offer));
@@ -255,7 +271,7 @@ TEST_F(BringInWorkflowTest, RoomsComeInFromAnAgentsCopyInTheWindow) {
   // Two rooms are ready. The disputed one waits for a choice.
   Draw(window->GetID("###BringInReady"));
   EXPECT_EQ(editor_->undo_manager().UndoStackSize(), undo_before + 2);
-  EXPECT_TRUE(Same(Room(kMine), mine));
+  EXPECT_TRUE(Same(Room(mine_), mine));
   EXPECT_TRUE(Same(Room(conflict), mine_shared));
   const auto theirs = ReadRooms(theirs_);
   EXPECT_TRUE(Same(Room(others_[0]), theirs.at(others_[0])));
@@ -271,48 +287,48 @@ TEST_F(BringInWorkflowTest, RoomsComeInFromAnAgentsCopyInTheWindow) {
   ASSERT_OK(manager_->SaveRom());
   const auto rooms = ReadRooms(ReadFile(fixture_.rom));
   EXPECT_EQ(Changed(ReadRooms(before_), rooms),
-            (std::vector<int>{kMine, others_[0], conflict}));
-  EXPECT_TRUE(Same(rooms.at(kMine), mine));
+            (std::vector<int>{mine_, others_[0], conflict}));
+  EXPECT_TRUE(Same(rooms.at(mine_), mine));
   EXPECT_TRUE(Same(rooms.at(conflict), mine_shared));
   EXPECT_TRUE(Same(rooms.at(others_[0]), theirs.at(others_[0])));
 }
 
 TEST_F(BringInWorkflowTest, SaveAsksWhenBothChangedTheRoom) {
-  MoveObject(editor_->rooms()[kMine]);
+  MoveObject(editor_->rooms()[mine_]);
   ASSERT_NO_FATAL_FAILURE(
-      OthersSave({kMine}, [](DungeonEditorV2&, zelda3::Room& room) {
+      OthersSave({mine_}, [](DungeonEditorV2&, zelda3::Room& room) {
         MoveObject(room);
         MoveObject(room);
         MoveSprite(room);
       }));
-  const auto mine = Room(kMine);
+  const auto mine = Room(mine_);
   ASSERT_OK(manager_->OpenSavedFileChanges());
   const auto page = EditorManagerBringInTestPeer::Page(*manager_);
   ASSERT_NE(page, nullptr);
   ASSERT_NE(page->rooms, nullptr) << page->unavailable;
-  const auto* room = page->rooms->Find(kMine);
+  const auto* room = page->rooms->Find(mine_);
   ASSERT_NE(room, nullptr);
   EXPECT_EQ(room->state(), BringInState::kConflict);
   EXPECT_FALSE(manager_->SaveRom().ok());
   EXPECT_EQ(ReadFile(fixture_.rom), theirs_);
-  EXPECT_TRUE(Same(Room(kMine), mine));
+  EXPECT_TRUE(Same(Room(mine_), mine));
   EXPECT_TRUE(editor_->HasPendingDungeonChanges());
 
   // My layout, their sprites.
-  page->rooms->Choose(kMine, DungeonRoomPart::kObjects,
+  page->rooms->Choose(mine_, DungeonRoomPart::kObjects,
                       BringInPartChoice::kMine);
   const auto theirs = ReadRooms(theirs_);
   ASSERT_OK(manager_->SaveRom());
   const auto rooms = ReadRooms(ReadFile(fixture_.rom));
-  EXPECT_EQ(Changed(theirs, rooms), std::vector<int>{kMine});
+  EXPECT_EQ(Changed(theirs, rooms), std::vector<int>{mine_});
   EXPECT_TRUE(
-      SameDungeonRoomPart(DungeonRoomPart::kObjects, rooms.at(kMine), mine));
-  EXPECT_TRUE(SameDungeonRoomPart(DungeonRoomPart::kSprites, rooms.at(kMine),
-                                  theirs.at(kMine)));
+      SameDungeonRoomPart(DungeonRoomPart::kObjects, rooms.at(mine_), mine));
+  EXPECT_TRUE(SameDungeonRoomPart(DungeonRoomPart::kSprites, rooms.at(mine_),
+                                  theirs.at(mine_)));
 }
 
 TEST_F(BringInWorkflowTest, OtherUnsavedWorkStillStopsTheSave) {
-  MoveObject(editor_->rooms()[kMine]);
+  MoveObject(editor_->rooms()[mine_]);
   ASSERT_NO_FATAL_FAILURE(OthersSave(
       others_, [](DungeonEditorV2&, zelda3::Room& room) { MoveObject(room); }));
   ASSERT_OK(manager_->OpenSavedFileChanges());
@@ -320,13 +336,77 @@ TEST_F(BringInWorkflowTest, OtherUnsavedWorkStillStopsTheSave) {
   auto* rom = manager_->GetCurrentRom();
   constexpr int kTitlePc = 0x7FC0;
   ASSERT_OK(rom->WriteByte(kTitlePc, rom->vector()[kTitlePc] ^ 1));
-  const auto mine = Room(kMine);
+  const auto mine = Room(mine_);
   const auto bytes = rom->vector();
   EXPECT_FALSE(manager_->SaveRom().ok());
   EXPECT_EQ(ReadFile(fixture_.rom), theirs_);
   EXPECT_EQ(manager_->GetCurrentRom()->vector(), bytes);
-  EXPECT_TRUE(Same(Room(kMine), mine));
+  EXPECT_TRUE(Same(Room(mine_), mine));
   EXPECT_TRUE(editor_->HasPendingDungeonChanges());
+}
+
+// The file is checked again at the moment it is read into the session.
+TEST_F(BringInWorkflowTest, AFileThatChangesAgainIsNeverJoined) {
+  MoveObject(editor_->rooms()[mine_]);
+  const auto mine = Room(mine_);
+  ASSERT_NO_FATAL_FAILURE(OthersSave(
+      others_, [](DungeonEditorV2&, zelda3::Room& room) { MoveObject(room); }));
+  const auto refused =
+      EditorManagerBringInTestPeer::Reload(*manager_, std::string(64, '0'));
+  EXPECT_EQ(refused.code(), absl::StatusCode::kAborted) << refused;
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), before_);
+
+  ASSERT_OK(manager_->OpenSavedFileChanges());
+  const auto listed = theirs_;
+  ASSERT_NO_FATAL_FAILURE(OthersSave(
+      {conflict_},
+      [](DungeonEditorV2&, zelda3::Room& room) { MoveSprite(room); }));
+  ASSERT_NE(theirs_, listed);
+  EXPECT_FALSE(manager_->SaveRom().ok());
+  EXPECT_EQ(ReadFile(fixture_.rom), theirs_);
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), before_);
+  EXPECT_TRUE(Same(Room(mine_), mine));
+  EXPECT_TRUE(editor_->HasPendingDungeonChanges());
+}
+
+// A save that fails after joining their file leaves the project as it was,
+// with its Undo steps, and the next save goes through.
+TEST_F(BringInWorkflowTest, AFailedSaveGivesBackTheProjectAndItsUndo) {
+  const auto original = Room(mine_);
+  // Brought in as edits, so each one is an Undo step.
+  std::vector<uint8_t> edited;
+  ASSERT_NO_FATAL_FAILURE(Edit(
+      {mine_}, [](DungeonEditorV2&, zelda3::Room& room) { MoveObject(room); },
+      &edited));
+  auto edits = DungeonBringIn::Load(&before_, edited, *editor_);
+  ASSERT_OK(edits.status());
+  ASSERT_OK((*edits)->BringIn(*editor_, mine_));
+  const auto mine = Room(mine_);
+  const size_t steps = editor_->undo_manager().UndoStackSize();
+  ASSERT_GT(steps, 0u);
+  ASSERT_NO_FATAL_FAILURE(OthersSave(
+      others_, [](DungeonEditorV2&, zelda3::Room& room) { MoveObject(room); }));
+  ASSERT_OK(manager_->OpenSavedFileChanges());
+  {
+    test::ScopedRomStagingFailure disk_full;
+    EXPECT_FALSE(manager_->SaveRom().ok());
+  }
+  EXPECT_EQ(ReadFile(fixture_.rom), theirs_);
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), before_);
+  EXPECT_TRUE(Same(Room(mine_), mine));
+  EXPECT_TRUE(editor_->HasPendingDungeonChanges());
+  EXPECT_EQ(editor_->undo_manager().UndoStackSize(), steps);
+  ASSERT_OK(editor_->Undo());
+  EXPECT_TRUE(Same(Room(mine_), original));
+  ASSERT_OK(editor_->Redo());
+  EXPECT_TRUE(Same(Room(mine_), mine));
+
+  manager_->PollExternalRomChangeForTest();
+  ASSERT_OK(manager_->OpenSavedFileChanges());
+  ASSERT_OK(manager_->SaveRom());
+  const auto rooms = ReadRooms(ReadFile(fixture_.rom));
+  EXPECT_EQ(Changed(ReadRooms(theirs_), rooms), std::vector<int>{mine_});
+  EXPECT_TRUE(Same(rooms.at(mine_), mine));
 }
 
 // Rooms $140 and up have fixed homes that nothing can repack yet.
@@ -336,6 +416,7 @@ TEST_F(BringInWorkflowTest, ExpandedRoomsBringInSettingsOnlyAndSayWhy) {
     GTEST_SKIP() << "This project has no rooms from $140.";
   Rom rom;
   ASSERT_OK(rom.LoadFromData(before_));
+  Admit(rom);
   zelda3::GameData game_data;
   DungeonEditorV2 editor(&rom);
   editor.SetGameData(&game_data);
@@ -367,8 +448,8 @@ TEST_F(BringInWorkflowTest, HistoryRestoresOneRoomAndNothingElse) {
   std::filesystem::create_directories(fixture_.root / "Backups" / "agent");
   ASSERT_NO_FATAL_FAILURE(
       WriteFile(fixture_.root / "Backups" / "agent" / "old.sfc", before_));
-  MoveObject(editor_->rooms()[kMine]);
-  const auto mine = Room(kMine);
+  MoveObject(editor_->rooms()[mine_]);
+  const auto mine = Room(mine_);
 
   ASSERT_OK(manager_->OpenItemHistory(EditorType::kDungeon, id));
   const auto history = EditorManagerBringInTestPeer::ReadHistory(*manager_);
@@ -385,13 +466,13 @@ TEST_F(BringInWorkflowTest, HistoryRestoresOneRoomAndNothingElse) {
   ASSERT_OK(history->versions[1].room->BringIn(*editor_, id));
   EXPECT_EQ(editor_->undo_manager().UndoStackSize(), steps + 1);
   EXPECT_TRUE(Same(Room(id), first));
-  EXPECT_TRUE(Same(Room(kMine), mine));
+  EXPECT_TRUE(Same(Room(mine_), mine));
   ASSERT_OK(editor_->Undo());
   EXPECT_TRUE(Same(Room(id), second));
   ASSERT_OK(editor_->Redo());
   ASSERT_OK(manager_->SaveRom());
   EXPECT_EQ(Changed(ReadRooms(before_), ReadRooms(ReadFile(fixture_.rom))),
-            std::vector<int>{kMine});
+            std::vector<int>{mine_});
 }
 
 // A restore point is compared like an agent's copy, so rooms come back singly.
@@ -400,8 +481,8 @@ TEST_F(BringInWorkflowTest, ARestorePointGivesBackItsRooms) {
   for (const int id : others_)
     MoveObject(editor_->rooms()[id]);
   ASSERT_OK(manager_->SaveRom());
-  MoveObject(editor_->rooms()[kMine]);
-  const auto mine = Room(kMine);
+  MoveObject(editor_->rooms()[mine_]);
+  const auto mine = Room(mine_);
 
   const auto points = manager_->GetRestorePoints();
   const auto point = std::find_if(
@@ -417,7 +498,7 @@ TEST_F(BringInWorkflowTest, ARestorePointGivesBackItsRooms) {
   const auto before = ReadRooms(before_);
   EXPECT_TRUE(Same(Room(others_[0]), before.at(others_[0])));
   EXPECT_TRUE(Same(Room(others_[1]), before.at(others_[1])));
-  EXPECT_TRUE(Same(Room(kMine), mine));
+  EXPECT_TRUE(Same(Room(mine_), mine));
 }
 
 // Rooms that no longer fit together stop the whole save, and say by how much.

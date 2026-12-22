@@ -1,6 +1,7 @@
 #include "app/editor/overworld/overworld_bring_in.h"
 
 #include <algorithm>
+#include <map>
 #include <utility>
 
 #include "absl/strings/str_cat.h"
@@ -20,6 +21,9 @@ class OverworldBringIn::Copy {
       const std::vector<uint8_t>& bytes, const zelda3::Overworld& like) {
     auto copy = std::make_unique<Copy>();
     RETURN_IF_ERROR(copy->rom_.LoadFromData(bytes));
+    // Loading clears it. A copy of this project uses this project's format.
+    if (like.rom() && like.rom()->experimental_page_tile16())
+      copy->rom_.EnableExperimentalPageTile16();
     RETURN_IF_ERROR(
         copy->overworld_.Load(&copy->rom_, like.layout_inspect_options()));
     if (copy->overworld_.descriptor_layout().revision !=
@@ -132,7 +136,7 @@ absl::StatusOr<std::unique_ptr<OverworldBringIn>> OverworldBringIn::Load(
       }
     }
     if (!their_map.ok()) {
-      if (!result->base_)
+      if (!result->base_ && !open.Read(id).ok())
         continue;
       map.reason = absl::StrCat("Their map could not be read: ",
                                 their_map.status().message());
@@ -206,11 +210,18 @@ void OverworldBringIn::ChooseAll(int map_id, BringInPartChoice choice) {
 }
 
 absl::Status OverworldBringIn::BringIn(OverworldEditor& mine, int map_id) {
-  return BringIn(mine, map_id, {});
+  return BringIn(mine, map_id, nullptr);
 }
 
-absl::Status OverworldBringIn::BringIn(OverworldEditor& mine, int map_id,
-                                       const std::set<int>& together) {
+absl::StatusOr<OverworldMapDocument> OverworldBringIn::Merged(
+    const BringInMap& map) const {
+  return MergeOverworldMap(map.base ? &*map.base : nullptr, *map.theirs,
+                           *map.mine, map.choices);
+}
+
+absl::Status OverworldBringIn::BringIn(
+    OverworldEditor& mine, int map_id,
+    const std::map<int, OverworldMapDocument>* together) {
   auto* map = FindMutable(map_id);
   if (!map)
     return absl::NotFoundError("That map has no changes to bring in");
@@ -220,9 +231,7 @@ absl::Status OverworldBringIn::BringIn(OverworldEditor& mine, int map_id,
   }
   if (!map->reason.empty())
     return absl::FailedPreconditionError(map->reason);
-  ASSIGN_OR_RETURN(const auto merged,
-                   MergeOverworldMap(map->base ? &*map->base : nullptr,
-                                     *map->theirs, *map->mine, map->choices));
+  ASSIGN_OR_RETURN(const auto merged, Merged(*map));
   if (SameMap(merged, *map->mine))
     return absl::OkStatus();
   RETURN_IF_ERROR(
@@ -238,30 +247,71 @@ BringInAllResult OverworldBringIn::BringInAll(OverworldEditor& mine) {
   BringInAllResult result;
   Refresh(mine);
   result.conflicts = Count(BringInState::kConflict);
-  std::vector<int> waiting;
-  std::set<int> together;
+  // Decided before anything changes, so a redraw is judged against what each
+  // map will really hold, including tiles painted here.
+  std::map<int, OverworldMapDocument> together;
+  std::map<int, OverworldMapDocument> untouched;
   for (const auto& map : maps_) {
     if (map.state() != BringInState::kReady)
       continue;
-    waiting.push_back(map.map_id);
-    if (map.choices[static_cast<size_t>(OverworldMapPart::kTiles)] !=
-        BringInPartChoice::kMine)
-      together.insert(map.map_id);
+    auto merged = Merged(map);
+    if (!merged.ok()) {
+      if (result.status.ok())
+        result.status = InMap(map.map_id, merged.status());
+      continue;
+    }
+    together.emplace(map.map_id, *std::move(merged));
+    untouched.emplace(map.map_id, *map.mine);
   }
-  // One map can wait for another, for example when an exit moved between them,
-  // so refused maps get another turn while anything still goes in.
-  for (bool progress = true; progress && !waiting.empty();) {
-    result.status = absl::OkStatus();
-    const size_t before = waiting.size();
-    std::erase_if(waiting, [&](int map_id) {
-      const auto status = BringIn(mine, map_id, together);
-      if (!status.ok() && result.status.ok())
-        result.status = InMap(map_id, status);
-      return status.ok();
-    });
-    result.brought_in += static_cast<int>(before - waiting.size());
-    progress = waiting.size() < before;
+
+  const size_t steps = mine.undo_manager().UndoStackSize();
+  const bool was_dirty = mine.overworld().rom()->dirty();
+  // Every map brought in here stays undoable.
+  mine.KeepUndoSteps(together.size());
+  while (!together.empty()) {
+    std::vector<int> waiting, done;
+    for (const auto& [map_id, merged] : together)
+      waiting.push_back(map_id);
+    // One map can wait for another, for example when an exit moved between
+    // them, so refused maps get another turn while anything still goes in.
+    absl::Status refused;
+    for (bool progress = true; progress && !waiting.empty();) {
+      refused = absl::OkStatus();
+      const size_t before = waiting.size();
+      std::erase_if(waiting, [&](int map_id) {
+        const auto status = BringIn(mine, map_id, &together);
+        if (status.ok())
+          done.push_back(map_id);
+        else if (refused.ok())
+          refused = InMap(map_id, status);
+        return status.ok();
+      });
+      progress = waiting.size() < before;
+    }
+    if (result.status.ok())
+      result.status = refused;
+    // A map that stayed out must look as it did. If a shared tile was redrawn
+    // under it, start over without it.
+    OverworldMapReader reader(mine.overworld());
+    const bool disturbed =
+        std::any_of(waiting.begin(), waiting.end(), [&](int map_id) {
+          const auto now = reader.Read(map_id);
+          return !now.ok() || !SameMap(*now, untouched.at(map_id));
+        });
+    if (!disturbed) {
+      result.brought_in = static_cast<int>(done.size());
+      break;
+    }
+    if (const auto status = mine.TakeBackBringIns(steps, done, was_dirty);
+        !status.ok()) {
+      result.status = status;
+      result.brought_in = static_cast<int>(done.size());
+      break;
+    }
+    for (const int map_id : waiting)
+      together.erase(map_id);
   }
+  Refresh(mine);
   return result;
 }
 

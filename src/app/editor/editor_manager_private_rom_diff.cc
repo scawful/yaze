@@ -412,6 +412,11 @@ void EditorManager::DrawPrivateRomDiffForReview() {
           QueueDeferredAction([this, view]() {
             if (private_rom_diff_view_ != view)
               return;
+            // Another project may have come to the front since this frame.
+            if (GetCurrentSessionId() != view->session_id) {
+              view->reading_maps = false;
+              return;
+            }
             LoadBringInMaps(&view->diff.baseline, view->diff.candidate,
                             view->bring_in);
           });

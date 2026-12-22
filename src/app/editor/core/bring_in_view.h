@@ -16,7 +16,7 @@ class BringInModel {
   struct Words {
     const char* column;      // "Room"
     const char* none;        // "No room changes"
-    const char* none_help;   // "Every room in that copy matches yours."
+    const char* none_help;   // "That copy changed no rooms."
     const char* select;      // "Select a room to compare it."
     const char* bring_in;    // "Bring in this room"
     const char* brought_in;  // "Rooms brought in"

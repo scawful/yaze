@@ -1,6 +1,7 @@
 #include "app/editor/editor_manager_bring_in.h"
 
 #include <array>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
@@ -91,7 +92,8 @@ void EditorManager::ShowTheirRooms(const std::string& label,
       label);
 }
 
-absl::Status EditorManager::MoveOntoSavedFile() {
+absl::Status EditorManager::MoveOntoSavedFile(
+    std::function<absl::Status()> retry) {
   const auto page = SavedFileChangesPage();
   if (!page || !page->rooms || rom_lifecycle_.HasPendingRomSave())
     return absl::OkStatus();
@@ -130,36 +132,33 @@ absl::Status EditorManager::MoveOntoSavedFile() {
     return keep.status();
   }
   const int left_alone = page->rooms->Count(BringInState::kReady);
+  // Asked before anything moves, so "not now" leaves the project alone.
+  RETURN_IF_ERROR(
+      CheckOrPromptProjectSaveLease(/*allow_dialogs=*/true, std::move(retry)));
 
-  // Loading a ROM rebuilds every room and clears history. Hold both in case
-  // this has to be backed out.
-  ASSIGN_OR_RETURN(const auto unsaved, CaptureUnsavedRooms(*editor));
-  Rom previous = session->rom;
-  const std::string previous_sha256 = session->rom_baseline->backing_sha256;
-  auto history = editor->TakeUndoHistory();
-  const auto put_back = [editor](const std::vector<RoomToKeep>& rooms) {
-    absl::Status first;
-    for (const auto& room : rooms)
-      first.Update(
+  // Loading a ROM rebuilds every room and clears history. Hold both until the
+  // save has gone through.
+  auto before = std::make_shared<BeforeSavedFile>();
+  before->session_id = session->session_id();
+  before->path = path;
+  before->backing_sha256 = session->rom_baseline->backing_sha256;
+  before->joined_sha256 = page->disk_sha256;
+  ASSIGN_OR_RETURN(before->unsaved, CaptureUnsavedRooms(*editor));
+  before->rom = session->rom;
+  before->history = editor->TakeUndoHistory();
+  absl::Status status = ReloadExternalRomNowImpl(
+      RomReloadMode::kUnsavedRoomsHeld, page->disk_sha256);
+  if (!status.ok()) {
+    // The session still holds the open ROM; only its rooms were rebuilt.
+    before->rom = Rom();
+  } else {
+    for (const auto& room : *keep) {
+      status.Update(
           editor->ReapplyRoom(room.room_id, room.document, room.domains));
-    return first;
-  };
-  absl::Status status =
-      ReloadExternalRomNowImpl(RomReloadMode::kUnsavedRoomsHeld);
-  if (status.ok()) {
-    status = put_back(*keep);
-    if (!status.ok()) {
-      const absl::Status restored =
-          ReplaceActiveSessionRom(std::move(previous), path);
-      if (!restored.ok())
-        LOG_ERROR("EditorManager", "Could not return to the open ROM: %s",
-                  std::string(restored.message()).c_str());
-      session->rom_baseline->backing_sha256 = previous_sha256;
     }
   }
   if (!status.ok()) {
-    const absl::Status restored = put_back(unsaved);
-    editor->RestoreUndoHistory(std::move(history));
+    const absl::Status restored = ReturnToBeforeSavedFile(*before);
     return absl::Status(
         status.code(),
         absl::StrCat("Nothing was saved: ", status.message(),
@@ -167,6 +166,8 @@ absl::Status EditorManager::MoveOntoSavedFile() {
                                    : ". Some unsaved rooms could not be put "
                                      "back; check them before saving"));
   }
+  before->joined_steps = editor->undo_manager().UndoStackSize();
+  before_saved_file_ = std::move(before);
   // Older steps hold whole rooms from before their changes, so undoing one
   // could drop their work. Each kept room is one step back to their version.
   if (left_alone > 0) {
@@ -178,6 +179,74 @@ absl::Status EditorManager::MoveOntoSavedFile() {
         ToastType::kInfo);
   }
   return absl::OkStatus();
+}
+
+absl::Status EditorManager::ReturnToBeforeSavedFile(BeforeSavedFile& before) {
+  auto* session = session_coordinator_->GetActiveRomSession();
+  auto* editor = session ? DungeonEditorOf(&session->editors) : nullptr;
+  if (!editor)
+    return absl::FailedPreconditionError("The dungeon editor is not open");
+  absl::Status status;
+  if (before.rom.is_loaded()) {
+    status = ReplaceActiveSessionRom(std::move(before.rom), before.path);
+    if (!status.ok()) {
+      LOG_ERROR("EditorManager", "Could not return to the open ROM: %s",
+                std::string(status.message()).c_str());
+      return status;
+    }
+    session->rom_baseline->backing_sha256 = before.backing_sha256;
+  }
+  for (const auto& room : before.unsaved) {
+    status.Update(
+        editor->ReapplyRoom(room.room_id, room.document, room.domains));
+  }
+  editor->RestoreUndoHistory(std::move(before.history));
+  return status;
+}
+
+absl::Status EditorManager::SettleSavedFile(const absl::Status& save_status) {
+  if (!before_saved_file_)
+    return save_status;
+  if (save_status.ok()) {
+    before_saved_file_.reset();
+    return save_status;
+  }
+  // A question is still open, or an outer save has not finished.
+  if (external_rom_save_depth_ > 0 || rom_lifecycle_.HasPendingRomSave())
+    return save_status;
+  auto* session = session_coordinator_
+                      ? session_coordinator_->GetActiveRomSession()
+                      : nullptr;
+  if (!session || session->session_id() != before_saved_file_->session_id) {
+    for (size_t i = 0; session_coordinator_ &&
+                       i < session_coordinator_->GetTotalSessionCount();
+         ++i) {
+      const auto* other =
+          static_cast<RomSession*>(session_coordinator_->GetSession(i));
+      if (other && other->session_id() == before_saved_file_->session_id)
+        return save_status;  // Put back when its project is in front again.
+    }
+    before_saved_file_.reset();
+    return save_status;
+  }
+  const auto before = std::exchange(before_saved_file_, nullptr);
+  auto* editor = DungeonEditorOf(&session->editors);
+  // The file was written after all, or work went on while a question was open.
+  // Going back would lose that, so the project stays on the changed file.
+  if (!editor || session->rom.filename() != before->path ||
+      session->rom_baseline->backing_sha256 != before->joined_sha256 ||
+      editor->undo_manager().UndoStackSize() != before->joined_steps) {
+    return save_status;
+  }
+  if (const auto restored = ReturnToBeforeSavedFile(*before); !restored.ok()) {
+    return absl::Status(
+        save_status.code(),
+        absl::StrCat(save_status.message(),
+                     ". Some unsaved rooms could not be put back; check them "
+                     "before saving: ",
+                     restored.message()));
+  }
+  return save_status;
 }
 
 void EditorManager::EndBringIn(size_t session_id) {

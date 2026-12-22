@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -115,9 +114,9 @@ struct OverworldMapSource {
   const std::vector<zelda3::OverworldExit>& exits;
   // The common start, when there is one.
   const zelda3::Overworld* base = nullptr;
-  // Areas that take the other copy's drawings in the same go. A shared Tile16
-  // is redrawn only when every map showing it is among them.
-  std::set<int> together;
+  // What other areas will hold after the same go, by parent map. A shared
+  // Tile16 is redrawn only when every other map showing it wants it that way.
+  const std::map<int, OverworldMapDocument>* together = nullptr;
 };
 
 const char* OverworldMapPartName(OverworldMapPart part);

@@ -114,7 +114,8 @@ class RoomModel final
   Words words() const override {
     return {tr("Room"),
             tr("No room changes"),
-            tr("Every room in that copy matches yours."),
+            tr("That copy changed no rooms. Pit damage and dungeon entrances "
+               "aren't compared."),
             tr("Select a room to compare it."),
             tr("Bring in this room"),
             tr("Rooms brought in")};
@@ -147,7 +148,8 @@ class MapModel final
   Words words() const override {
     return {tr("Map"),
             tr("No map changes"),
-            tr("Every map in that copy matches yours."),
+            tr("That copy changed no maps. Graphics, palettes and event "
+               "overlays aren't compared."),
             tr("Select a map to compare it."),
             tr("Bring in this map"),
             tr("Maps brought in")};

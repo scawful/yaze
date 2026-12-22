@@ -124,6 +124,17 @@ absl::Status UndoManager::Undo() {
   return absl::OkStatus();
 }
 
+absl::Status UndoManager::DropBackTo(size_t size) {
+  if (group_)
+    return absl::FailedPreconditionError("An edit is still being applied");
+  while (undo_stack_.size() > size) {
+    if (const auto status = undo_stack_.back()->Undo(); !status.ok())
+      return status;
+    undo_stack_.pop_back();
+  }
+  return absl::OkStatus();
+}
+
 absl::Status UndoManager::Redo() {
   if (group_) {
     return absl::FailedPreconditionError("An edit is still being applied");

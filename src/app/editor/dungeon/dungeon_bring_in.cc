@@ -23,6 +23,9 @@ class RoomReader {
       const std::vector<uint8_t>& bytes, const DungeonEditorV2& like) {
     auto reader = std::make_unique<RoomReader>();
     RETURN_IF_ERROR(reader->rom_.LoadFromData(bytes));
+    // Loading clears it. A copy of this project uses this project's format.
+    if (like.rom() && like.rom()->experimental_page_tile16())
+      reader->rom_.EnableExperimentalPageTile16();
     reader->game_data_ = std::make_unique<zelda3::GameData>();
     reader->editor_ = std::make_unique<DungeonEditorV2>(&reader->rom_);
     reader->editor_->SetGameData(reader->game_data_.get());
@@ -138,7 +141,7 @@ absl::StatusOr<std::unique_ptr<DungeonBringIn>> DungeonBringIn::Load(
       }
     }
     if (!theirs_doc.ok()) {
-      if (!room.base)
+      if (!room.base && !mine.CaptureRoomDocument(id).ok())
         continue;
       room.reason = absl::StrFormat("Their room could not be read: %s",
                                     theirs_doc.status().message());
@@ -246,6 +249,8 @@ absl::Status DungeonBringIn::BringIn(DungeonEditorV2& mine, int room_id) {
 BringInAllResult DungeonBringIn::BringInAll(DungeonEditorV2& mine) {
   BringInAllResult result;
   Refresh(mine);
+  // Every room brought in here stays undoable.
+  mine.KeepUndoSteps(static_cast<size_t>(Count(BringInState::kReady)));
   for (size_t i = 0; i < rooms_.size(); ++i) {
     const auto state = rooms_[i].state();
     if (state == BringInState::kConflict)
