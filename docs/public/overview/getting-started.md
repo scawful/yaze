@@ -51,13 +51,21 @@ supported features and AI configuration.
 ## Tips
 
 - **Backups**: Automatic backups are enabled by default. Each save creates a
-  timestamped backup. Use `File > ROM Backups... > Restore` to stage a backup
+  timestamped backup. Use `Tools > ROM Analysis > Restore Points... > Restore` to stage one
   in the current session, inspect it, then use `Save ROM` to commit it. Keep
   **Backup Before Save** enabled so that commit also preserves the ROM version
   it replaces. Autosave remains paused until you either commit with `Save ROM`
-  or choose `Discard Restored Backup` in the ROM Backups popup to abandon the
+  or choose `Discard Restored Backup` in the Restore Points popup to abandon the
   staged ROM-buffer edits and reload the unchanged backing ROM. Resolve pending
   dungeon-room or palette edits before discarding.
+- **Bring in changes**: when the project file changes on disk, or someone hands
+  you a private copy of the ROM, review it room by room and map by map. Bring in
+  what you want; each room or map is one Undo step and your other unsaved work
+  stays. Rooms `$140` and up can bring in settings only.
+- **History**: right-click a room in the room list, or the overworld canvas, and
+  choose **History...** to compare older saved copies and restore just that room
+  or map. Name a copy worth keeping in `Restore Points...`; named ones are never
+  pruned.
 - **Overworld vs. World Map**: the Overworld Editor edits playable areas; Screen
   Editor > Overworld Map edits the pause-menu map art.
 - **Experiment Flags**: Try new features via `File > Options > Experiment Flags`.

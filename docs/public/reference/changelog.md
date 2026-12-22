@@ -15,6 +15,10 @@ Stabilization release line after v0.9.0. See `docs/public/release-notes.md`
 - Desktop build and test stabilization across Linux, macOS, and Windows,
   including signed-overflow guards for Tile16 toolbar and sheet grid row
   calculations.
+- Bring in changes: compare a private ROM or the changed project file by room and
+  overworld map, choose per part where both sides changed, and take each one as a
+  single Undo step beside unsaved work. ROM Backups is now Restore Points, with
+  named copies, and rooms and maps have a History.
 - Content-bound compiled build receipts that reject superseded cartridges and
   cap recorded ROM sizes, plus safer room-state and proposal draft checks.
 - Expanded `z3ed` dungeon and overworld authoring support (`dungeon-move-torch`,

@@ -1588,7 +1588,7 @@ TEST(EditorManagerOpenPathTest, RawRomOpenRecordsRecentFileOnlyOnSuccess) {
   EXPECT_FALSE(InRecentFiles(scripted_rom));
   EXPECT_EQ(list.front(), opened_rom.string());
 
-  // ROM Backups > Open leaves the list.
+  // Restore Points > Open leaves the list.
   ASSERT_OK(manager->OpenRomOrProject(
       backup_rom.string(), EditorManager::LoadOptionsPrompt::kAskBackupCopy));
   EXPECT_FALSE(InRecentFiles(backup_rom));
