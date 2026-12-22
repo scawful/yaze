@@ -20,6 +20,7 @@
 #include "core/project.h"
 #include "oracle_rom_fixture.h"
 #include "rom/rom.h"
+#include "rom/snes.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room_links.h"
 #include "zelda3/gfx_sheet_storage.h"
@@ -534,6 +535,77 @@ TEST(DungeonSpriteAuditsTest, YazeProjectSpriteRequirementsRoundTrip) {
             custom_req.lexically_normal());
 
   fs::remove_all(tmp_dir, ec);
+}
+
+constexpr char kWhirlpoolCatalog[] = R"json({
+  "schema":"oracle.sprite_requirements.v1","sprites":[
+    {"id":"0xBA","name":"Whirlpool","kind":"static_sheet","slot":3,
+     "allowed_sheets":["0x84"],"scope":"both","overrides":[]},
+    {"id":"0x37","name":"Waterfall","kind":"static_sheet","slot":3,
+     "allowed_sheets":["0x84"],"scope":"both","overrides":[]}
+  ]})json";
+
+TEST(DungeonSpriteAuditsTest, FixedPageNeverExemptsAnUnverifiedWhirlpool) {
+  using Status = zelda3::SpriteLoadStatus;
+  const auto catalog =
+      zelda3::SpriteRequirementsCatalog::ParseJson(kWhirlpoolCatalog);
+  ASSERT_TRUE(catalog.ok()) << catalog.status();
+  Rom unknown;
+  ASSERT_TRUE(unknown.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  auto ctx =
+      zelda3::BuildOverworldSpriteLocationContext(unknown, 0x35, 0x35, 2, 0x39);
+  ASSERT_TRUE(ctx.ok()) << ctx.status();
+  ctx->effective_sheets[3] = 0xB7;
+  auto check = [&](int id) {
+    return zelda3::EvaluateSpriteLocationLoad(id, *ctx, &*catalog).status;
+  };
+  EXPECT_EQ(check(0xBA), Status::kMissingSheet);
+  ctx->fixed_whirlpool_draw = true;
+  EXPECT_EQ(check(0xBA), Status::kExemptPage0);
+  EXPECT_EQ(check(0x37), Status::kMissingSheet);
+  const auto fp = zelda3::DescribeSpriteSheetFootprint(0xBA, *ctx, *catalog);
+  EXPECT_FALSE(fp.reads.any());
+  EXPECT_FALSE(fp.writes.any());
+  EXPECT_NE(fp.limitation.find("$7A"), std::string::npos);
+  ctx->scope = zelda3::SpriteRequirementScope::kDungeon;
+  EXPECT_EQ(check(0xBA), Status::kMissingSheet);
+  ctx->effective_sheets[3] = 0x84;
+  EXPECT_EQ(check(0xBA), Status::kSatisfied);
+}
+
+TEST(DungeonSpriteAuditsTest, WhirlpoolDrawDependsOnDispatchPageAndCharacter) {
+  const char* file = std::getenv("YAZE_TEST_WHIRLPOOL_ROM");
+  if (!file || !*file)
+    GTEST_SKIP()
+        << "Set YAZE_TEST_WHIRLPOOL_ROM to a measured Oracle cartridge";
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(file).ok());
+  auto verified = [](const Rom& cart, int area, int phase, int group,
+                     bool enabled = true) {
+    auto ctx = zelda3::BuildOverworldSpriteLocationContext(
+        cart, area, area, phase, group, {}, enabled);
+    EXPECT_TRUE(ctx.ok()) << ctx.status();
+    return ctx.ok() && ctx->fixed_whirlpool_draw;
+  };
+  EXPECT_TRUE(verified(rom, 0x0F, 1, 3));
+  EXPECT_TRUE(verified(rom, 0x0F, 2, 3));
+  EXPECT_TRUE(verified(rom, 0x35, 2, 0x0E));
+  EXPECT_TRUE(verified(rom, 0x35, 2, 0x39));
+  EXPECT_FALSE(verified(rom, 0x1B, 2, 0x39));
+  EXPECT_FALSE(verified(rom, 0x35, 1, 0x39));
+  EXPECT_FALSE(verified(rom, 0x35, 2, 0x39, false));
+  EXPECT_FALSE(verified(rom, 0x0F, 2, 4));
+  for (const auto address :
+       {0x1E8BB5, 0x0DB85C, 0x0DB413, 0x1EEE56, 0x1EEE5A, 0x1EEED2, 0x06DBF0,
+        0x06DC10, 0x06DBBE, 0x06DAE3}) {
+    auto bytes = rom.vector();
+    const size_t pc = SnesToPc(address);
+    ASSERT_LT(pc, bytes.size());
+    bytes[pc] ^= 1;
+    Rom changed;
+    ASSERT_TRUE(changed.LoadFromData(bytes).ok());
+    EXPECT_FALSE(verified(changed, 0x35, 2, 0x39)) << std::hex << address;
+  }
 }
 
 TEST(DungeonSpriteAuditsTest, OverworldSpriteLoadAuditSyntheticRom) {
