@@ -49,6 +49,18 @@ StateText Describe(BringInState state) {
   return {};
 }
 
+StateText Describe(BringInState state, bool versions) {
+  if (versions && state == BringInState::kReady) {
+    return {ICON_MD_HISTORY, tr("Different"),
+            tr("This version differs from the open one."), gui::GetInfoColor()};
+  }
+  if (versions && state == BringInState::kBroughtIn) {
+    return {ICON_MD_CHECK, tr("Open now"), tr("The open one has this content."),
+            gui::GetSuccessColor()};
+  }
+  return Describe(state);
+}
+
 void Tooltip(const std::string& text) {
   if (!text.empty() &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled |
@@ -83,7 +95,8 @@ void BringInView::Draw(BringInModel& model) {
   if (!model.contains(selected_))
     selected_ = -1;
 
-  DrawActions(model);
+  if (!model.words().versions)
+    DrawActions(model);
   const auto parts = selected_ >= 0 ? model.parts(selected_)
                                     : std::vector<BringInModel::Part>();
   const float row = ImGui::GetFrameHeightWithSpacing();
@@ -166,7 +179,7 @@ void BringInView::DrawList(BringInModel& model, float height) {
       const auto changed = Names(model.parts(id));
       ImGui::TextUnformatted(changed.c_str());
       ImGui::TableNextColumn();
-      const auto text = Describe(model.state(id));
+      const auto text = Describe(model.state(id), model.words().versions);
       gui::ColoredText(absl::StrFormat("%s %s", text.icon, text.label).c_str(),
                        text.color);
       const auto reason = model.reason(id);
@@ -213,24 +226,27 @@ void BringInView::DrawParts(BringInModel& model,
       const bool mine = part.blocked || part.choice == BringInPartChoice::kMine;
       {
         gui::DisabledScope disabled(part.blocked || !model.can_edit());
-        if (gui::ToggleButton(tr("Mine"), mine))
+        if (gui::ToggleButton(words.versions ? tr("Now") : tr("Mine"), mine))
           model.Choose(selected_, part.index, BringInPartChoice::kMine);
         Tooltip(part.blocked ? reason : tr("Keep this part as you have it."));
         ImGui::SameLine();
-        if (gui::ToggleButton(tr("Theirs"), theirs))
+        if (gui::ToggleButton(words.versions ? tr("Then") : tr("Theirs"),
+                              theirs))
           model.Choose(selected_, part.index, BringInPartChoice::kTheirs);
-        Tooltip(part.blocked ? reason : tr("Use their version of this part."));
+        Tooltip(part.blocked     ? reason
+                : words.versions ? tr("Put this part back.")
+                                 : tr("Use their version of this part."));
       }
       ImGui::TableNextColumn();
       ImGui::AlignTextToFramePadding();
-      if (part.state == BringInPartState::kConflict) {
+      if (part.state == BringInPartState::kConflict && !words.versions) {
         gui::ColoredText(ICON_MD_WARNING, gui::GetWarningColor());
         Tooltip(model.has_base() ? tr("You both changed this.")
                                  : tr("The two copies differ here."));
         ImGui::SameLine();
       }
       ImGui::TextUnformatted(model.change(selected_, part.index).c_str());
-      Tooltip(tr("Yours -> theirs"));
+      Tooltip(words.versions ? tr("Now -> then") : tr("Yours -> theirs"));
     }
     ImGui::EndTable();
   }
@@ -242,14 +258,16 @@ void BringInView::DrawParts(BringInModel& model,
     if (ImGui::Button(words.bring_in)) {
       const auto status = model.BringIn(selected_);
       failed_ = !status.ok();
-      message_ = failed_
-                     ? std::string(status.message())
-                     : absl::StrFormat("%s: %s", model.name(selected_),
-                                       tr("Brought in. Undo takes it back."));
+      message_ =
+          failed_ ? std::string(status.message())
+                  : absl::StrFormat(
+                        "%s: %s", model.name(selected_),
+                        words.versions ? tr("Restored. Undo takes it back.")
+                                       : tr("Brought in. Undo takes it back."));
     }
     Tooltip(state == BringInState::kConflict
                 ? tr("Pick Mine or Theirs for each marked part first.")
-                : Describe(state).help);
+                : Describe(state, words.versions).help);
     ImGui::SameLine();
   }
   if (!message_.empty()) {

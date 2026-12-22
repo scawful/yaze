@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <memory>
@@ -5,6 +6,7 @@
 
 #include "app/editor/dungeon/dungeon_bring_in.h"
 #include "app/editor/editor_manager_bring_in.h"
+#include "app/editor/editor_manager_history.h"
 #include "core/proposal_queue.h"
 #include "unit/editor/authoring_save_workflow_test_support.h"
 
@@ -24,6 +26,14 @@ class EditorManagerBringInTestPeer {
   static absl::Status ReloadReviewedRooms(EditorManager& manager) {
     return manager.ReloadExternalRomNowImpl(
         EditorManager::RomReloadMode::kUnsavedRoomsHeld);
+  }
+
+  // Every older version of one room, without waiting for frames.
+  static std::shared_ptr<ItemHistory> ReadHistory(EditorManager& manager) {
+    auto history = manager.OpenedItemHistory();
+    while (history && !history->Resting())
+      manager.ReadItemHistory(*history);
+    return history;
   }
 };
 
@@ -288,6 +298,10 @@ TEST_F(BringInWorkflowTest, RoomsComeInFromAnAgentsCopyInTheWindow) {
   EXPECT_TRUE(Same(Room(others_[0]), theirs.at(others_[0])));
   EXPECT_TRUE(Same(Room(others_[1]), theirs.at(others_[1])));
   EXPECT_EQ(ReadFile(fixture_.rom), before_);
+  const auto points = manager_->GetRestorePoints();
+  ASSERT_EQ(points.size(), 1u);
+  EXPECT_EQ(points[0].name, "Before bringing in " + offer->title);
+  EXPECT_EQ(ReadFile(points[0].path), before_);
 
   ASSERT_OK(editor_->Undo());
   Draw();
@@ -377,6 +391,70 @@ TEST_F(BringInWorkflowTest, ExpandedRoomsBringInSettingsOnlyAndSayWhy) {
   ASSERT_OK((*changes)->BringIn(*editor_, kExpanded));
   EXPECT_TRUE(SameDungeonRoomPart(DungeonRoomPart::kSettings, Room(kExpanded),
                                   *found->theirs));
+}
+
+// An older room comes back from the project's own saved copies as one step.
+TEST_F(BringInWorkflowTest, HistoryRestoresOneRoomAndNothingElse) {
+  const int id = others_[0];
+  const auto first = Room(id);
+  MoveObject(editor_->rooms()[id]);
+  ASSERT_OK(manager_->SaveRom());
+  const auto second = Room(id);
+  // A copy an agent left in the folder has the same first version.
+  std::filesystem::create_directories(fixture_.root / "Backups" / "agent");
+  ASSERT_NO_FATAL_FAILURE(
+      WriteFile(fixture_.root / "Backups" / "agent" / "old.sfc", before_));
+  MoveObject(editor_->rooms()[kMine]);
+  const auto mine = Room(kMine);
+
+  ASSERT_OK(manager_->OpenItemHistory(EditorType::kDungeon, id));
+  const auto history = EditorManagerBringInTestPeer::ReadHistory(*manager_);
+  ASSERT_NE(history, nullptr);
+  EXPECT_EQ(history->unreadable, 0);
+  ASSERT_EQ(history->versions.size(), 2u);
+  EXPECT_TRUE(Same(*history->versions[0].room->Find(id)->theirs, second));
+  EXPECT_TRUE(Same(*history->versions[1].room->Find(id)->theirs, first));
+  EXPECT_EQ(history->versions[0].room->Find(id)->state(),
+            BringInState::kBroughtIn);
+  Draw();
+
+  const size_t steps = editor_->undo_manager().UndoStackSize();
+  ASSERT_OK(history->versions[1].room->BringIn(*editor_, id));
+  EXPECT_EQ(editor_->undo_manager().UndoStackSize(), steps + 1);
+  EXPECT_TRUE(Same(Room(id), first));
+  EXPECT_TRUE(Same(Room(kMine), mine));
+  ASSERT_OK(editor_->Undo());
+  EXPECT_TRUE(Same(Room(id), second));
+  ASSERT_OK(editor_->Redo());
+  ASSERT_OK(manager_->SaveRom());
+  EXPECT_EQ(Changed(ReadRooms(before_), ReadRooms(ReadFile(fixture_.rom))),
+            std::vector<int>{kMine});
+}
+
+// A restore point is compared like an agent's copy, so rooms come back singly.
+TEST_F(BringInWorkflowTest, ARestorePointGivesBackItsRooms) {
+  ASSERT_OK(manager_->SaveRestorePoint("Before the big change"));
+  for (const int id : others_)
+    MoveObject(editor_->rooms()[id]);
+  ASSERT_OK(manager_->SaveRom());
+  MoveObject(editor_->rooms()[kMine]);
+  const auto mine = Room(kMine);
+
+  const auto points = manager_->GetRestorePoints();
+  const auto point = std::find_if(
+      points.begin(), points.end(),
+      [](const auto& entry) { return entry.name == "Before the big change"; });
+  ASSERT_NE(point, points.end());
+  EXPECT_TRUE(point->keep);
+  ASSERT_OK(manager_->CompareWithRestorePoint(*point));
+  Draw();
+  auto* window = ImGui::FindWindowByName("###PrivateRomComparison");
+  ASSERT_NE(window, nullptr);
+  Draw(window->GetID("###BringInReady"));
+  const auto before = ReadRooms(before_);
+  EXPECT_TRUE(Same(Room(others_[0]), before.at(others_[0])));
+  EXPECT_TRUE(Same(Room(others_[1]), before.at(others_[1])));
+  EXPECT_TRUE(Same(Room(kMine), mine));
 }
 
 }  // namespace

@@ -381,6 +381,11 @@ void OverworldEditor::Initialize() {
       },
       [this]() -> absl::Status { return this->RefreshTile16Blockset(); },
       [this](int map_index) { this->ForceRefreshGraphics(map_index); });
+  if (dependencies_.show_history) {
+    map_properties_system_->SetHistoryCallback([this](int map_id) {
+      dependencies_.show_history(EditorType::kOverworld, map_id);
+    });
+  }
   map_properties_system_->SetVisualEditCallback(
       [this](int map_id, OverworldPropertyField field) {
         if (!map_refresh_) {

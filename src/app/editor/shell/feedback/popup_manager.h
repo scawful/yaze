@@ -6,8 +6,10 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "absl/status/status.h"
+#include "app/editor/system/session/rom_file_manager.h"
 
 namespace yaze {
 namespace editor {
@@ -201,6 +203,12 @@ class PopupManager {
   void DrawDataIntegrityPopup();
   void DrawDungeonPotItemSaveConfirmPopup();
   void DrawRomBackupManagerPopup();
+  struct RestorePointList {
+    std::string rom;  // The file these belong to.
+    std::vector<RomFileManager::BackupEntry> entries;
+    std::string name;  // Typed for the next restore point.
+  };
+  RestorePointList restore_points_;
   void DrawRomWriteConfirmPopup();
   void DrawWriteConflictWarningPopup();
   void DrawUnsavedSessionChangesPopup();

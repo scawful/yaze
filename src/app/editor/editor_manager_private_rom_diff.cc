@@ -1,5 +1,6 @@
 #include "app/editor/editor_manager.h"
 #include "app/editor/editor_manager_bring_in.h"
+#include "app/editor/editor_manager_history.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -56,6 +57,9 @@ struct PrivateRomDiffView {
   bool reading_maps = false;
   // False for the project's own changed file: its byte list is "Show diff".
   bool has_bytes = true;
+  bool has_maps = true;
+  // Set when this window lists older versions of one room or map instead.
+  std::shared_ptr<ItemHistory> history;
   rom::PrivateRomDiff diff;
   bool shown = true;
   size_t session_id = 0;
@@ -196,22 +200,82 @@ absl::Status EditorManager::OpenPrivateRomDiffForReview(
   view->rom_file = active_rom->filename();
   view->project_file = current_project_.filepath;
   view->title = entry.title;
+  view->bring_in.source = entry.title;
   view->selected.resize(view->diff.ranges.size());
   view->Filter();
   ClosePrivateRomDiff();
-  LoadBringInRooms(&view->diff.baseline, view->diff.candidate,
-                   tr("Private copy"), view->bring_in);
-  // Maps take a moment to read, so they wait for their tab unless there is
-  // nothing to show under Rooms.
-  if (view->bring_in.rooms && !view->bring_in.rooms->rooms().empty()) {
-    view->page = PrivateRomDiffView::Page::kRooms;
-  } else {
-    LoadBringInMaps(&view->diff.baseline, view->diff.candidate, view->bring_in);
-    if (view->bring_in.maps && !view->bring_in.maps->maps().empty())
-      view->page = PrivateRomDiffView::Page::kMaps;
-  }
+  LoadComparisonPages(*view, tr("Private copy"));
   private_rom_diff_view_ = std::move(view);
   return absl::OkStatus();
+}
+
+void EditorManager::LoadComparisonPages(PrivateRomDiffView& view,
+                                        const std::string& label) {
+  LoadBringInRooms(&view.diff.baseline, view.diff.candidate, label,
+                   view.bring_in);
+  // Maps take a moment to read, so they wait for their tab unless there is
+  // nothing to show under Rooms.
+  if (view.bring_in.rooms && !view.bring_in.rooms->rooms().empty()) {
+    view.page = PrivateRomDiffView::Page::kRooms;
+    return;
+  }
+  LoadBringInMaps(&view.diff.baseline, view.diff.candidate, view.bring_in);
+  if (view.bring_in.maps && !view.bring_in.maps->maps().empty())
+    view.page = PrivateRomDiffView::Page::kMaps;
+}
+
+absl::Status EditorManager::CompareWithRestorePoint(
+    const RomFileManager::BackupEntry& point) {
+  auto* session = session_coordinator_
+                      ? session_coordinator_->GetActiveRomSession()
+                      : nullptr;
+  if (!session || !session->rom.is_loaded() || session->rom.filename().empty())
+    return absl::FailedPreconditionError("Open the project ROM first.");
+  Rom saved, older;
+  RETURN_IF_ERROR(saved.LoadFromFile(session->rom.filename()));
+  RETURN_IF_ERROR(older.LoadFromFile(point.path));
+  auto view = std::make_shared<PrivateRomDiffView>();
+  view->has_bytes = false;
+  view->page = PrivateRomDiffView::Page::kRooms;
+  view->title = absl::StrFormat("%s  %s", RestorePointTime(point),
+                                RestorePointName(point));
+  view->bring_in.source = view->title;
+  view->session_id = session->session_id();
+  view->rom_file = session->rom.filename();
+  view->project_file = current_project_.filepath;
+  // Measured from the saved file, so unsaved edits count as mine and bringing
+  // one in puts back what the older copy had.
+  view->diff.baseline = saved.vector();
+  view->diff.candidate = older.vector();
+  ClosePrivateRomDiff();
+  LoadComparisonPages(*view, tr("Older copy"));
+  private_rom_diff_view_ = std::move(view);
+  return absl::OkStatus();
+}
+
+absl::Status EditorManager::OpenItemHistory(EditorType type, int id) {
+  auto* session = session_coordinator_
+                      ? session_coordinator_->GetActiveRomSession()
+                      : nullptr;
+  if (!session || !session->rom.is_loaded() || session->rom.filename().empty())
+    return absl::FailedPreconditionError("Open the project ROM first.");
+  RETURN_IF_ERROR(EnsureEditorAssetsLoaded(type));
+  auto view = std::make_shared<PrivateRomDiffView>();
+  view->has_bytes = false;
+  view->has_maps = false;
+  view->page = PrivateRomDiffView::Page::kRooms;
+  view->session_id = session->session_id();
+  view->rom_file = session->rom.filename();
+  view->project_file = current_project_.filepath;
+  view->history = StartItemHistory(type, id);
+  view->title = view->history->name;
+  ClosePrivateRomDiff();
+  private_rom_diff_view_ = std::move(view);
+  return absl::OkStatus();
+}
+
+std::shared_ptr<ItemHistory> EditorManager::OpenedItemHistory() const {
+  return private_rom_diff_view_ ? private_rom_diff_view_->history : nullptr;
 }
 
 absl::Status EditorManager::OpenSavedFileChanges() {
@@ -233,6 +297,7 @@ absl::Status EditorManager::OpenSavedFileChanges() {
   }
   auto view = std::make_shared<PrivateRomDiffView>();
   view->has_bytes = false;
+  view->has_maps = false;
   view->page = PrivateRomDiffView::Page::kRooms;
   view->title = tr("Changes in the saved file");
   view->session_id = session->session_id();
@@ -288,7 +353,10 @@ void EditorManager::DrawPrivateRomDiffForReview() {
     view->focus = false;
   }
   bool open = true;
-  if (ImGui::Begin("Bring in changes###PrivateRomComparison", &open)) {
+  const auto window =
+      absl::StrFormat("%s###PrivateRomComparison",
+                      view->history ? tr("History") : tr("Bring in changes"));
+  if (ImGui::Begin(window.c_str(), &open)) {
     ImGui::TextUnformatted(view->title.c_str());
     const auto owns_view = [this, &view]() {
       const auto* current = GetCurrentRom();
@@ -299,7 +367,7 @@ void EditorManager::DrawPrivateRomDiffForReview() {
     const bool same_session = owns_view();
     // The tabs only pick a page. Each page is drawn after the bar, so its
     // controls keep the window's own IDs.
-    if (view->has_bytes && ImGui::BeginTabBar("##bring_in_pages")) {
+    if (view->has_maps && ImGui::BeginTabBar("##bring_in_pages")) {
       const auto tab = [&view](const char* label,
                                PrivateRomDiffView::Page page) {
         const bool pick = view->pick_page && view->page == page;
@@ -312,13 +380,25 @@ void EditorManager::DrawPrivateRomDiffForReview() {
       };
       tab(tr("Rooms"), PrivateRomDiffView::Page::kRooms);
       tab(tr("Maps"), PrivateRomDiffView::Page::kMaps);
-      tab(tr("ROM bytes"), PrivateRomDiffView::Page::kBytes);
+      if (view->has_bytes)
+        tab(tr("ROM bytes"), PrivateRomDiffView::Page::kBytes);
       view->pick_page = false;
       ImGui::EndTabBar();
     }
     if (view->page != PrivateRomDiffView::Page::kBytes) {
       auto& changes = view->bring_in;
-      if (view->page == PrivateRomDiffView::Page::kRooms) {
+      if (view->history) {
+        // One copy per frame keeps the editor usable while it reads.
+        if (same_session && !view->history->reading &&
+            !view->history->Resting()) {
+          view->history->reading = true;
+          QueueDeferredAction([this, view]() {
+            if (private_rom_diff_view_ == view)
+              ReadItemHistory(*view->history);
+          });
+        }
+        DrawItemHistory(*view->history, same_session);
+      } else if (view->page == PrivateRomDiffView::Page::kRooms) {
         DrawBringInRooms(changes, same_session);
       } else if (changes.maps || !changes.maps_unavailable.empty()) {
         DrawBringInMaps(changes, same_session);

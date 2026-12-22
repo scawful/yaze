@@ -1,5 +1,6 @@
 #include "app/editor/system/session/rom_file_manager.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -137,6 +138,107 @@ TEST(RomFileManagerTest, InterruptedBackupNeverAppearsInRestoreList) {
   EXPECT_EQ(ReadBinaryFile(backups.front().path), original);
 }
 #endif
+
+TEST(RomFileManagerTest, NamedRestorePointsKeepTheirNameAndSurvivePruning) {
+  ScopedTempDir temp(MakeUniqueTempDir("yaze_restore_points"));
+  // A project bundle's ROM has no extension.
+  const auto path = temp.path() / "rom";
+  WriteBinaryFile(path, std::vector<uint8_t>(512 * 1024, 0xAA));
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(path.string()).ok());
+  RomFileManager manager(nullptr);
+  manager.SetBackupBeforeSave(true);
+  manager.SetBackupFolder((temp.path() / "backups").string());
+  manager.SetBackupRetentionCount(1);
+  manager.SetBackupKeepDaily(false);
+
+  ASSERT_TRUE(manager.CreateBackup(&rom, "Before the harbor", true).ok());
+  for (uint8_t fill : {0xBB, 0xCC}) {
+    WriteBinaryFile(path, std::vector<uint8_t>(512 * 1024, fill));
+    ASSERT_TRUE(manager.CreateRestorePoint(&rom, "Before bringing in").ok());
+  }
+
+  const auto points = manager.ListBackups(path.string());
+  ASSERT_EQ(points.size(), 2u);
+  const auto kept = std::find_if(points.begin(), points.end(),
+                                 [](const auto& p) { return p.keep; });
+  ASSERT_NE(kept, points.end());
+  EXPECT_EQ(kept->name, "Before the harbor");
+  EXPECT_EQ(ReadBinaryFile(kept->path)[0], 0xAA);
+  const auto& other = points[kept == points.begin() ? 1 : 0];
+  EXPECT_EQ(other.name, "Before bringing in");
+  // The pruned copy took its name file with it.
+  size_t files = 0;
+  for ([[maybe_unused]] const auto& entry :
+       std::filesystem::directory_iterator(temp.path() / "backups"))
+    ++files;
+  EXPECT_EQ(files, 4u);
+}
+
+TEST(RomFileManagerTest, AnUnchangedFileNeedsNoSecondRestorePoint) {
+  ScopedTempDir temp(MakeUniqueTempDir("yaze_restore_points_same"));
+  const auto path = temp.path() / "game.sfc";
+  WriteBinaryFile(path, std::vector<uint8_t>(512 * 1024, 0xAA));
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(path.string()).ok());
+  RomFileManager manager(nullptr);
+  manager.SetBackupFolder((temp.path() / "backups").string());
+
+  manager.SetBackupBeforeSave(false);
+  ASSERT_TRUE(manager.CreateRestorePoint(&rom, "Off").ok());
+  EXPECT_TRUE(manager.ListBackups(path.string()).empty());
+
+  manager.SetBackupBeforeSave(true);
+  ASSERT_TRUE(manager.CreateRestorePoint(&rom, "First").ok());
+  ASSERT_TRUE(manager.CreateRestorePoint(&rom, "Second").ok());
+  const auto points = manager.ListBackups(path.string());
+  ASSERT_EQ(points.size(), 1u);
+  EXPECT_EQ(points[0].name, "First");
+
+  // A plain save copy of the same bytes takes the name instead of a second copy.
+  WriteBinaryFile(path, std::vector<uint8_t>(512 * 1024, 0xBB));
+  ASSERT_TRUE(manager.CreateSaveBackup(&rom).ok());
+  ASSERT_TRUE(manager.CreateRestorePoint(&rom, "Third").ok());
+  const auto named = manager.ListBackups(path.string());
+  ASSERT_EQ(named.size(), 2u);
+  EXPECT_EQ(named[0].name, "Third");
+}
+
+TEST(RomFileManagerTest, RestorePointsIncludeCopiesOthersMadeButNeverPrune) {
+  ScopedTempDir temp(MakeUniqueTempDir("yaze_restore_points_loose"));
+  const auto path = temp.path() / "rom";
+  const auto folder = temp.path() / "backups";
+  const std::vector<uint8_t> bytes(512 * 1024, 0xAA);
+  WriteBinaryFile(path, bytes);
+  std::filesystem::create_directories(folder / "older");
+  std::filesystem::create_directories(folder / "half.partial");
+  WriteBinaryFile(folder / "rom.pre-harbor.sfc", bytes);
+  WriteBinaryFile(folder / "older" / "rom.start", bytes);
+  WriteBinaryFile(folder / "half.partial" / "image", bytes);
+  WriteBinaryFile(folder / "receipt.json", {'{', '}'});
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(path.string()).ok());
+  RomFileManager manager(nullptr);
+  manager.SetBackupFolder(folder.string());
+  manager.SetBackupRetentionCount(1);
+  manager.SetBackupKeepDaily(false);
+  ASSERT_TRUE(manager.CreateBackup(&rom).ok());
+  ASSERT_TRUE(manager.PruneBackups(path.string()).ok());
+
+  EXPECT_EQ(manager.ListBackups(path.string()).size(), 1u);
+  std::vector<std::string> loose;
+  for (const auto& point : manager.ListRestorePoints(path.string()))
+    if (!point.managed)
+      loose.push_back(point.filename);
+  std::sort(loose.begin(), loose.end());
+  EXPECT_EQ(loose, (std::vector<std::string>{"older/rom.start",
+                                             "rom.pre-harbor.sfc"}));
+
+  // Beside the ROM, its neighbors are other files, not versions of it.
+  manager.SetBackupFolder("");
+  WriteBinaryFile(temp.path() / "other.sfc", bytes);
+  EXPECT_TRUE(manager.ListRestorePoints(path.string()).empty());
+}
 
 TEST(RomFileManagerTest, SaveRomAsWritesExactPathWithoutTouchingSource) {
   ScopedTempDir temp(MakeUniqueTempDir("yaze_rom_save_as"));

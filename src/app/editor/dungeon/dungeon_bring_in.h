@@ -55,6 +55,12 @@ class DungeonBringIn {
   static absl::StatusOr<std::unique_ptr<DungeonBringIn>> Load(
       const std::vector<uint8_t>* base, const std::vector<uint8_t>& theirs,
       DungeonEditorV2& mine);
+  // One room of an older copy, set to take all of it. It is listed even when
+  // it matches the open room.
+  static absl::StatusOr<std::unique_ptr<DungeonBringIn>> LoadVersion(
+      const std::vector<uint8_t>& copy, int room_id, DungeonEditorV2& mine);
+  // Whether two LoadVersion results hold the same room content.
+  static bool SameVersion(const DungeonBringIn& a, const DungeonBringIn& b);
 
   const std::vector<BringInRoom>& rooms() const { return rooms_; }
   const BringInRoom* Find(int room_id) const;
@@ -80,6 +86,9 @@ class DungeonBringIn {
       const std::vector<uint8_t>& theirs, DungeonEditorV2& mine);
 
  private:
+  static absl::StatusOr<std::unique_ptr<DungeonBringIn>> Load(
+      const std::vector<uint8_t>* base, const std::vector<uint8_t>& theirs,
+      DungeonEditorV2& mine, std::optional<int> only);
   void RefreshRoom(DungeonEditorV2& mine, BringInRoom& room);
   BringInRoom* FindMutable(int room_id);
 

@@ -1220,6 +1220,11 @@ void DungeonEditorV2::Initialize() {
       [this](int room_id, RoomSelectionIntent intent) {
         OnRoomSelected(room_id, intent);
       });
+  if (dependencies_.show_history) {
+    room_selector_.SetHistoryCallback([this](int room_id) {
+      dependencies_.show_history(EditorType::kDungeon, room_id);
+    });
+  }
   room_selector_.SetRoomLabelEditCallback(
       [this](int room_id, std::optional<std::string> label) {
         return ApplyRoomLabelEdit(room_id, std::move(label));

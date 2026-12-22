@@ -2317,6 +2317,12 @@ void EditorManager::ConfigureEditorDependencies(EditorSet* editor_set, Rom* rom,
           core::CheckNativeSaveReceiptOwner(current_project_.filepath));
     return RetireNativeSaveTransfer("rebound");
   };
+  deps.show_history = [this](EditorType type, int id) {
+    QueueDeferredAction([this, type, id]() {
+      if (auto status = OpenItemHistory(type, id); !status.ok())
+        toast_manager_.Show(std::string(status.message()), ToastType::kError);
+    });
+  };
   deps.gfx_group_workspace = editor_set->gfx_group_workspace();
 
   editor_set->ApplyDependencies(deps);

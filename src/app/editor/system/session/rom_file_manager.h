@@ -57,7 +57,13 @@ class RomFileManager {
       const std::filesystem::path& collision_source = {},
       const std::optional<std::string>& disk_collision = std::nullopt);
   absl::Status OpenRomOrProject(Rom* rom, const std::string& filename);
-  absl::Status CreateBackup(Rom* rom);
+  // Copies the saved file, not unsaved edits. A named copy is a restore point;
+  // `keep` protects it from pruning.
+  absl::Status CreateBackup(Rom* rom, const std::string& name = {},
+                            bool keep = false);
+  // A named copy to return to before a change that brings in other work. Does
+  // nothing when backups are off or the newest one already holds this file.
+  absl::Status CreateRestorePoint(Rom* rom, const std::string& name);
   absl::Status CreateSaveBackup(Rom* rom) {
     return backup_before_save_ ? CreateBackup(rom) : absl::OkStatus();
   }
@@ -74,9 +80,16 @@ class RomFileManager {
     std::string filename;
     std::time_t timestamp = 0;
     uintmax_t size_bytes = 0;
+    std::string name;     // Empty for the plain copy made before a save.
+    bool keep = false;    // Named by hand, so never pruned.
+    bool managed = true;  // False for a copy somebody else put in the folder.
   };
 
   std::vector<BackupEntry> ListBackups(const std::string& rom_filename) const;
+  // ListBackups plus every other copy of this ROM in the project's backup
+  // folder, newest first. Reads only.
+  std::vector<BackupEntry> ListRestorePoints(
+      const std::string& rom_filename) const;
   absl::Status PruneBackups(const std::string& rom_filename) const;
 
   // Utility helpers
@@ -99,6 +112,11 @@ class RomFileManager {
   bool backup_keep_daily_ = true;
   int backup_keep_daily_days_ = 14;
 };
+
+// "Dec 21 20:15", or "Unknown time".
+std::string RestorePointTime(const RomFileManager::BackupEntry& point);
+// The name it was given, or what an unnamed copy is.
+std::string RestorePointName(const RomFileManager::BackupEntry& point);
 
 }  // namespace editor
 }  // namespace yaze

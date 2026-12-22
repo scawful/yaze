@@ -76,6 +76,27 @@ OverworldBringIn::~OverworldBringIn() = default;
 absl::StatusOr<std::unique_ptr<OverworldBringIn>> OverworldBringIn::Load(
     const std::vector<uint8_t>* base, const std::vector<uint8_t>& theirs,
     OverworldEditor& mine) {
+  return Load(base, theirs, mine, std::nullopt);
+}
+
+absl::StatusOr<std::unique_ptr<OverworldBringIn>> OverworldBringIn::LoadVersion(
+    const std::vector<uint8_t>& copy, int map_id, OverworldEditor& mine) {
+  ASSIGN_OR_RETURN(auto version, Load(nullptr, copy, mine, map_id));
+  const auto* map = version->Find(map_id);
+  if (!map || !map->theirs)
+    return absl::NotFoundError("That copy has no readable version of it");
+  version->ChooseAll(map_id, BringInPartChoice::kTheirs);
+  return version;
+}
+
+bool OverworldBringIn::SameVersion(const OverworldBringIn& a,
+                                   const OverworldBringIn& b) {
+  return SameMap(*a.maps_.front().theirs, *b.maps_.front().theirs);
+}
+
+absl::StatusOr<std::unique_ptr<OverworldBringIn>> OverworldBringIn::Load(
+    const std::vector<uint8_t>* base, const std::vector<uint8_t>& theirs,
+    OverworldEditor& mine, std::optional<int> only) {
   if (!mine.overworld().is_loaded())
     return absl::FailedPreconditionError("Open the overworld first");
   if (zelda3::IsCompiledSplitTableRom(theirs)) {
@@ -84,16 +105,19 @@ absl::StatusOr<std::unique_ptr<OverworldBringIn>> OverworldBringIn::Load(
         "from.");
   }
   auto result = std::unique_ptr<OverworldBringIn>(new OverworldBringIn());
-  ASSIGN_OR_RETURN(result->theirs_, Copy::Open(theirs, mine.overworld()));
+  ASSIGN_OR_RETURN(const auto their_copy, Copy::Open(theirs, mine.overworld()));
+  result->exits_ = *their_copy->overworld().exits();
   if (base) {
     ASSIGN_OR_RETURN(result->base_, Copy::Open(*base, mine.overworld()));
   }
 
   OverworldMapReader open(mine.overworld());
-  for (const int id : result->theirs_->reader().Areas()) {
+  for (const int id : their_copy->reader().Areas()) {
+    if (only && id != *only)
+      continue;
     BringInMap map;
     map.map_id = id;
-    auto their_map = result->theirs_->reader().Read(id);
+    auto their_map = their_copy->reader().Read(id);
     if (result->base_) {
       auto base_map = result->base_->reader().Read(id);
       // The same unreadable map on both sides is old damage, not a change.
@@ -116,7 +140,8 @@ absl::StatusOr<std::unique_ptr<OverworldBringIn>> OverworldBringIn::Load(
       map.theirs = *std::move(their_map);
       result->RefreshMap(open, map);
       // Without a base, equal maps are simply not changes.
-      if (!result->base_ && map.mine && map.theirs->SameArea(*map.mine) &&
+      if (!result->base_ && !only && map.mine &&
+          map.theirs->SameArea(*map.mine) &&
           std::none_of(map.parts.begin(), map.parts.end(), IsPending))
         continue;
     }
@@ -201,7 +226,7 @@ absl::Status OverworldBringIn::BringIn(OverworldEditor& mine, int map_id,
   if (SameMap(merged, *map->mine))
     return absl::OkStatus();
   RETURN_IF_ERROR(
-      mine.BringInMap(merged, {.exits = *theirs_->overworld().exits(),
+      mine.BringInMap(merged, {.exits = exits_,
                                .base = base_ ? &base_->overworld() : nullptr,
                                .together = together}));
   OverworldMapReader reader(mine.overworld());
