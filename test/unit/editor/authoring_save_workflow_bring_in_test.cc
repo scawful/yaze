@@ -457,5 +457,52 @@ TEST_F(BringInWorkflowTest, ARestorePointGivesBackItsRooms) {
   EXPECT_TRUE(Same(Room(kMine), mine));
 }
 
+// Rooms that no longer fit together stop the whole save, and say by how much.
+TEST_F(BringInWorkflowTest, SaveThatDoesNotFitWritesNothing) {
+  ASSERT_NO_FATAL_FAILURE(Edit(
+      {others_[0]},
+      [](DungeonEditorV2&, zelda3::Room& room) { MoveObject(room); },
+      &theirs_));
+  const auto root = fixture_.rom.parent_path();
+  ASSERT_NO_FATAL_FAILURE(WriteFile(root / "agent.sfc", theirs_));
+  const auto offer = core::OfferPrivateRomToQueue(
+      root / "proposals", fixture_.rom, root / "agent.sfc");
+  ASSERT_OK(offer.status());
+
+  // Fill more rooms than the object area has room for.
+  std::map<int, std::vector<zelda3::RoomObject>> small;
+  for (int id = others_[1] + 1; id < 0x100 && small.size() < 14; ++id) {
+    ASSERT_OK(editor_->CaptureRoomDocument(id).status());
+    auto& room = editor_->rooms()[id];
+    auto objects = room.GetTileObjects();
+    if (objects.empty())
+      continue;
+    small[id] = objects;
+    objects.resize(380, objects.front());
+    room.SetTileObjects(objects);
+  }
+  ASSERT_OK(manager_->OpenPrivateRomDiffForReview(*offer));
+  Draw();
+  auto* window = ImGui::FindWindowByName("###PrivateRomComparison");
+  ASSERT_NE(window, nullptr);
+  Draw(window->GetID("###BringInReady"));
+  const auto brought = Room(others_[0]);
+  EXPECT_TRUE(Same(brought, ReadRooms(theirs_).at(others_[0])));
+
+  const auto status = manager_->SaveRom();
+  ASSERT_FALSE(status.ok());
+  EXPECT_NE(status.message().find("bytes short"), std::string::npos) << status;
+  EXPECT_EQ(ReadFile(fixture_.rom), before_);
+  // Nothing in the session was lost. Making room lets the same save through.
+  EXPECT_TRUE(Same(Room(others_[0]), brought));
+  for (const auto& [id, objects] : small) {
+    EXPECT_EQ(editor_->rooms()[id].GetTileObjects().size(), 380u);
+    editor_->rooms()[id].SetTileObjects(objects);
+  }
+  ASSERT_OK(manager_->SaveRom());
+  EXPECT_EQ(Changed(ReadRooms(before_), ReadRooms(ReadFile(fixture_.rom))),
+            std::vector<int>{others_[0]});
+}
+
 }  // namespace
 }  // namespace yaze::editor

@@ -67,7 +67,7 @@ constexpr const char* kSaveAs = "Save As..";
 constexpr const char* kSaveScope = "Save Scope";
 constexpr const char* kNewProject = "New Project";
 constexpr const char* kManageProject = "Manage Project";
-constexpr const char* kRomBackups = "ROM Backups";
+constexpr const char* kRomBackups = "Restore Points";
 
 // Information
 constexpr const char* kAbout = "About";
