@@ -620,6 +620,11 @@ and hole-warp changes validate the complete serializer footprint: the selected
 room's 14-byte header and its two-byte message ID. Successful non-mock writes
 require a completed destination backup before replacement.
 
+`--property bg2 --value 0`-`7` sets the BG2 mode in header byte 0 bits 5-7 and
+keeps the dark-room bit and collision mode. A room with deep water needs a
+nonzero value: with `0` the game treats the water as a drop to the floor below
+and Link never starts to swim.
+
 The collision and water-fill JSON import commands validate without mutation
 when `--dry-run` is present. Without it, they immediately save the active ROM
 with a required backup. `--sandbox` redirects that save and backup to the

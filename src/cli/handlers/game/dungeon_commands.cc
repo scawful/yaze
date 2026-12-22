@@ -1529,7 +1529,7 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
   const bool is_room_header =
       prop == "palette" || prop == "blockset" || prop == "spriteset" ||
       prop == "effect" || prop == "tag1" || prop == "tag2" ||
-      prop == "holewarp" || prop == "dark" || stair_index >= 0;
+      prop == "holewarp" || prop == "dark" || prop == "bg2" || stair_index >= 0;
   const int property_max = is_layout ? 0x07 : (is_floor ? 0x0F : 0xFF);
   const bool native_spriteset =
       prop == "spriteset" && IsNativeDungeonLayout(*rom);
@@ -1547,6 +1547,16 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
   if (prop == "dark" && parsed_value != 0 && parsed_value != 1) {
     const absl::Status property_status =
         absl::InvalidArgumentError("Property dark must be 0 (lit) or 1 (dark)");
+    formatter.AddField("status", "error");
+    formatter.AddField("error", std::string(property_status.message()));
+    formatter.EndObject();
+    return property_status;
+  }
+  // Header byte 0 bits 5-7: the BG2 mode. 0 turns the sub-screen off, and the
+  // game then treats deep water as a drop to the floor below.
+  if (prop == "bg2" && (parsed_value < 0 || parsed_value > 7)) {
+    const absl::Status property_status = absl::InvalidArgumentError(
+        "Property bg2 must be in range 0..7 (use dark for a dark room)");
     formatter.AddField("status", "error");
     formatter.AddField("error", std::string(property_status.message()));
     formatter.EndObject();
@@ -1635,12 +1645,16 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
     room.SetBg2(parsed_value != 0
                     ? ZELDA3_BG2_DARK_ROOM
                     : static_cast<background2>(room.layer2_mode() & 0x07));
+  } else if (prop == "bg2") {
+    // Unlike SetBg2, this keeps the dark-room bit.
+    room.SetLayer2Mode(static_cast<uint8_t>(parsed_value));
   } else {
     const absl::Status property_status =
         absl::InvalidArgumentError(absl::StrFormat(
             "Unsupported property: %s (supported: palette, blockset, "
             "spriteset, layout, layout_id, floor1, floor2, effect, tag1, "
-            "tag2, holewarp, dark, stair1..stair4, stair1_room..stair4_room, "
+            "tag2, holewarp, dark, bg2, stair1..stair4, "
+            "stair1_room..stair4_room, "
             "staircase1..staircase4, staircase1_room..staircase4_room)",
             property));
     formatter.AddField("status", "error");
@@ -1672,6 +1686,8 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
         return r.holewarp();
       if (prop == "dark")
         return r.IsLight() ? 1 : 0;  // IsLight() is the bit-0 dark flag
+      if (prop == "bg2")
+        return r.layer2_mode();
       if (prop == "floor1")
         return r.floor1();
       if (prop == "floor2")
@@ -1702,8 +1718,9 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
       const std::map<std::string, uint32_t> kHeaderOffset = {
           {"palette", 1},  {"blockset", 2}, {"spriteset", kSpritesetOffset},
           {"effect", 4},   {"tag1", 5},     {"tag2", 6},
-          {"holewarp", 9}, {"dark", 0},     {"stair1", 10},
-          {"stair2", 11},  {"stair3", 12},  {"stair4", 13}};
+          {"holewarp", 9}, {"dark", 0},     {"bg2", 0},
+          {"stair1", 10},  {"stair2", 11},  {"stair3", 12},
+          {"stair4", 13}};
       const uint32_t field_pc = ranges->front().first + kHeaderOffset.at(prop);
       for (size_t pc = 0; pc < candidate.size(); ++pc) {
         if (candidate[pc] != baseline[pc] && pc != field_pc) {

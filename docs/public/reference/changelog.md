@@ -24,6 +24,8 @@ Stabilization release line after v0.9.0. See `docs/public/release-notes.md`
 - Expanded `z3ed` dungeon and overworld authoring support (`dungeon-move-torch`,
   named dungeon objects in `list-objects`/`describe-room`/`room-diff`,
   staircase property aliases, and multi-world graphics source imports).
+- `dungeon-set-room-property --property bg2` sets the room's BG2 mode and keeps
+  its dark-room bit.
 - CI and release hygiene: explicit skipped reporting when `ORACLE_ROM_URL` is
   unset, and preparation for unpublished v0.9.1 release package dry runs
   without reusing the v0.9.0 tag.
