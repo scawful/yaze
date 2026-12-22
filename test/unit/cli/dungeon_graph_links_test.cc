@@ -287,6 +287,31 @@ TEST_F(DungeonGraphLinksTest, ApproachRequiresTheSelectedWaterObjects) {
   EXPECT_FALSE(discover.Run(request, &rom_, &output).ok());
 }
 
+TEST_F(DungeonGraphLinksTest, ApproachIdentifiesTheCorrectDoorOnASharedWall) {
+  auto data = BuildGraphTestRom();
+  SetTestRoom(data, 0x053, kStreamPc + 0x1000,
+              TestRoomStream({}, {TestDoorBytes(0, kNorth, 0x00),
+                                  TestDoorBytes(2, kNorth, 0x00)}),
+              0x9600, Header(0));
+  SetTestRoom(data, 0x043, kStreamPc + 0x1040,
+              TestRoomStream({}, {TestDoorBytes(8, kSouth, 0x00)}), 0x9610,
+              Header(0));
+  ASSERT_TRUE(rom_.LoadFromData(data).ok());
+  handlers::DungeonDiscoverCommandHandler discover;
+  auto result =
+      Run(discover, {"--room=0x43", "--approach", "--depth=1"}, "approach");
+  for (const auto& edge : result.at("toward_target")) {
+    if (edge.at("from") != "0x053")
+      continue;
+    EXPECT_EQ(edge.at("type"), "door_north");
+    EXPECT_EQ(edge.at("door_index"), 1);
+    EXPECT_EQ(edge.at("door_side"), "right");
+    EXPECT_GT(edge.at("door_tile_x").get<int>(), 32);
+    return;
+  }
+  FAIL() << "Missing north doorway";
+}
+
 TEST_F(DungeonGraphLinksTest, ApproachesFollowOnlyActiveIncomingLinks) {
   handlers::DungeonDiscoverCommandHandler discover;
   auto find = [&](std::string room) {

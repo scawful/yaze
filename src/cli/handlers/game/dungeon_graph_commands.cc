@@ -96,7 +96,8 @@ std::string HeaderLinkType(const zelda3::RoomLink& link) {
 }
 
 void AddLinkObject(resources::OutputFormatter& formatter,
-                   const zelda3::RoomLink& link) {
+                   const zelda3::RoomLink& link,
+                   const zelda3::RoomLinkFacts* source = nullptr) {
   formatter.BeginObject();
   formatter.AddField("from", RoomHex(link.from));
   formatter.AddField("to", link.raw_to >= 0 ? RoomHex(link.raw_to) : "unknown");
@@ -108,6 +109,30 @@ void AddLinkObject(resources::OutputFormatter& formatter,
                        RoomHex(link.transition->vanilla_destination));
   }
   formatter.AddField("type", HeaderLinkType(link));
+  // A wall can have two exits with different destinations. Identify the
+  // original door even when layer markers have been filtered from the graph.
+  if (source && link.door >= 0 &&
+      static_cast<size_t>(link.door) < source->doors.size()) {
+    const auto& door = source->doors[link.door];
+    formatter.AddField("door_index", door.source_index);
+    formatter.AddField("door_tile_x", door.tile_x);
+    formatter.AddField("door_tile_y", door.tile_y);
+    bool before = false;
+    bool after = false;
+    for (const auto& other : source->doors) {
+      if (!other.outer || other.direction != door.direction)
+        continue;
+      before |= other.along < door.along;
+      after |= other.along > door.along;
+    }
+    if (before || after) {
+      const bool horizontal = door.direction <= 1;
+      const char* side = before && after ? "middle"
+                         : horizontal    ? (before ? "right" : "left")
+                                         : (before ? "lower" : "upper");
+      formatter.AddField("door_side", side);
+    }
+  }
   formatter.AddField("kind", zelda3::RoomReferenceKindName(link.kind));
   formatter.AddField("strong", link.strong);
   formatter.AddField("detail", link.detail);
@@ -300,7 +325,7 @@ absl::Status DiscoverApproaches(Rom& rom, int target, int max_depth,
   formatter.BeginArray("toward_target");
   for (int room : queue)
     if (next[room])
-      AddLinkObject(formatter, *next[room]);
+      AddLinkObject(formatter, *next[room], lookup(room));
   formatter.EndArray();
   formatter.EndObject();
   return absl::OkStatus();
