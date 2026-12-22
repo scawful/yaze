@@ -340,6 +340,131 @@ TEST_F(NativePlacementSaveTest, HistoryFailureRetryAndColdReopen) {
   EXPECT_EQ(ReadBytes(source), disk_before);
 }
 
+TEST_F(NativePlacementSaveTest, FullTableReusesDeletedSlotsAfterReopen) {
+  const char* path = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!path || !std::filesystem::exists(path))
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS";
+  const auto flags = core::FeatureFlags::get();
+  auto restore_flags =
+      absl::MakeCleanup([&] { core::FeatureFlags::get() = flags; });
+  core::FeatureFlags::get().overworld.kSaveOverworldMaps = false;
+  core::FeatureFlags::get().overworld.kSaveOverworldSprites = true;
+  core::FeatureFlags::get().overworld.kSaveOverworldProperties = true;
+  Rom legacy;
+  ASSERT_TRUE(legacy.LoadFromData(ReadBytes(path)).ok());
+  zelda3::Overworld reference(&legacy);
+  ASSERT_TRUE(reference.Load(&legacy).ok());
+  NativeDirectoryFixture fixture;
+  fixture.SeedLoadedLegacyForModelTest(legacy, reference);
+  fixture.UpgradeToRevision4();
+  auto full = fixture.SeedCanonicalPlacementRows();
+  // Fill the table with endpoint plans, which must keep their exact slots.
+  while (full.placements.size() < rom::kNativeAuthoringMetadataSlots) {
+    full.placements.push_back({full.next_placement_id++,
+                               rom::NativePlacementState::kPending,
+                               rom::NativeAuthoringDoorPlacement{
+                                   0xB0, 0, 0, std::nullopt, std::nullopt}});
+  }
+  const auto encoded = rom::EncodeNativeOverworldAuthoringMetadata(full, 192);
+  ASSERT_TRUE(encoded.ok());
+  std::copy(encoded->begin(), encoded->end(),
+            fixture.bytes.begin() + fixture.Entry(412).pc_address);
+  GrowActorFixture(fixture);
+  const auto root = test::UniqueTempPath("slots");
+  std::filesystem::create_directories(root);
+  auto cleanup = absl::MakeCleanup([&] { std::filesystem::remove_all(root); });
+  const auto source = root / "in.sfc";
+  WriteBytes(source, fixture.bytes);
+
+  std::unique_ptr<editor::EditorManager> manager;
+  editor::OverworldEditor* editor = nullptr;
+  auto open = [&] {
+    editor = nullptr;
+    manager = std::make_unique<editor::EditorManager>();
+    test::InitializeWithIsolatedSettings(*manager, renderer_.get());
+    manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+    manager->user_settings().prefs().backup_before_save = false;
+    ASSERT_TRUE(manager->OpenRomOrProject(source.string()).ok());
+    ASSERT_TRUE(
+        manager->EnsureEditorAssetsLoaded(editor::EditorType::kOverworld).ok());
+    editor = manager->GetCurrentEditorSet()->GetOverworldEditor();
+    editor->SetPreviewStoryState(1);
+    ASSERT_TRUE(editor->overworld().LoadSprites().ok());
+  };
+  auto insert = [&](float x) {
+    return editor->entity_mutation_service()->InsertEntity(
+        "sprite", ImVec2(x, 3104), 0xB0, 1);
+  };
+  auto cold = [&] {
+    Rom reopened;
+    EXPECT_TRUE(reopened.LoadFromFile(source.string()).ok());
+    return Metadata(reopened);
+  };
+
+  ASSERT_NO_FATAL_FAILURE(open());
+  EXPECT_EQ(insert(32).status.code(), absl::StatusCode::kResourceExhausted);
+  auto* service = editor->entity_mutation_service();
+  for (uint32_t id : {0x5005u, 0x5002u}) {
+    ASSERT_TRUE(service->DeleteSprite(FindId(editor->overworld(), id), 1).ok());
+  }
+  ASSERT_TRUE(manager->SaveCurrentSession(false).ok());
+  // This session's Undo can still restore both sprites, so their slots stay.
+  const auto held = insert(32);
+  EXPECT_EQ(held.status.code(), absl::StatusCode::kResourceExhausted);
+  EXPECT_NE(held.status.message().find("reopen"), absl::string_view::npos)
+      << held.status;
+  ASSERT_TRUE(editor->Undo().ok());
+  ASSERT_TRUE(manager->SaveCurrentSession(false).ok());
+  EXPECT_EQ(cold().placements[1].state, rom::NativePlacementState::kBound);
+  ASSERT_TRUE(editor->Redo().ok());
+  ASSERT_TRUE(manager->SaveCurrentSession(false).ok());
+  const auto deleted = cold();
+  ASSERT_EQ(deleted.placements.size(), rom::kNativeAuthoringMetadataSlots);
+  ASSERT_EQ(deleted.placements[1].state, rom::NativePlacementState::kDeleted);
+  ASSERT_EQ(deleted.placements[2].state, rom::NativePlacementState::kDeleted);
+
+  ASSERT_NO_FATAL_FAILURE(open());
+  const auto first = insert(32);
+  ASSERT_TRUE(first.ok()) << first.status;
+  const auto first_id =
+      static_cast<zelda3::Sprite*>(first.entity)->placement_id();
+  EXPECT_EQ(first_id, full.next_placement_id);
+  // Undo and Redo keep the new identity bound to the slot it took.
+  ASSERT_TRUE(editor->Undo().ok());
+  ASSERT_TRUE(manager->SaveCurrentSession(false).ok());
+  EXPECT_EQ(cold().placements[1].id, first_id);
+  EXPECT_EQ(cold().placements[1].state, rom::NativePlacementState::kDeleted);
+  ASSERT_TRUE(editor->Redo().ok());
+  const auto second = insert(64);
+  ASSERT_TRUE(second.ok()) << second.status;
+  const auto second_id =
+      static_cast<zelda3::Sprite*>(second.entity)->placement_id();
+  // Only two slots were deleted; live records are never taken.
+  EXPECT_EQ(insert(96).status.code(), absl::StatusCode::kResourceExhausted);
+  ASSERT_TRUE(manager->SaveCurrentSession(false).ok());
+
+  const auto after = cold();
+  ASSERT_EQ(after.placements.size(), deleted.placements.size());
+  EXPECT_EQ(after.next_placement_id, full.next_placement_id + 2);
+  for (size_t i = 0; i < after.placements.size(); ++i) {
+    SCOPED_TRACE(i);
+    if (i == 1 || i == 2) {
+      EXPECT_EQ(after.placements[i].id, i == 1 ? first_id : second_id);
+      EXPECT_EQ(after.placements[i].state, rom::NativePlacementState::kBound);
+    } else if (i > 4) {
+      EXPECT_EQ(after.placements[i], deleted.placements[i]);
+    } else {
+      EXPECT_EQ(after.placements[i].id, deleted.placements[i].id);
+      EXPECT_EQ(after.placements[i].state, deleted.placements[i].state);
+    }
+  }
+  ASSERT_NO_FATAL_FAILURE(open());
+  EXPECT_NE(FindId(editor->overworld(), *first_id), nullptr);
+  EXPECT_NE(FindId(editor->overworld(), *second_id), nullptr);
+  EXPECT_EQ(FindId(editor->overworld(), 0x5002), nullptr);
+  EXPECT_EQ(FindId(editor->overworld(), 0x5005), nullptr);
+}
+
 TEST_F(NativePlacementSaveTest, CapacityAndAllocatorRefuseBeforeInsertion) {
   const char* path = std::getenv("YAZE_TEST_ROM_OOS");
   if (!path || !std::filesystem::exists(path))
