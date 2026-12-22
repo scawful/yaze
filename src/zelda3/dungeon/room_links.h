@@ -12,7 +12,8 @@
 //   an unused byte 0 is no reference. OOSS v1 hooks can replace the target
 //   with a 16-bit room or clear the high byte when returning from expanded rooms.
 // - Grid neighbors: edge doors lead to +-1 / +-16 on the same $A1 page, with
-//   no wrap across a row or page edge (DungeonNeighborRoom).
+//   no wrap across a row or page edge (DungeonNeighborRoom). Compiled OOSR
+//   cardinal doors can redirect one half or both halves of an outer wall.
 // - Teleport doors (door type 0x46 on an east or west wall): the edge
 //   transition loads stair slot 4 (east, $02:B670 LDA $7EC004) or slot 3
 //   (west, $02:B711 LDA $7EC003) instead of the grid neighbor.
@@ -99,6 +100,8 @@ enum class DungeonTransitionMethod {
   kOossFallback,
   kOossUnstagedFallback,
   kUnsupported,
+  kOosrCardinal,
+  kOosrCardinalUnstaged,
 };
 
 struct DungeonTransitionResolution {
@@ -157,6 +160,8 @@ struct RoomLinkFacts {
     uint8_t type = 0;  // zelda3::DoorType value.
     int tile_x = 0;
     int tile_y = 0;
+    int source_index = -1;  // Index before filtering layer and swap markers.
+    std::optional<DungeonTransitionResolution> cardinal;
   };
   std::vector<Door> doors;  // Every door except layer/dungeon swap markers.
 };

@@ -171,6 +171,9 @@ DungeonConnectedRoomLinkDiagnostics CollectDungeonConnectedRoomLinkDiagnostics(
     const std::set<uint8_t>& warp_tag_ids) {
   DungeonConnectedRoomLinkDiagnostics result;
 
+  const auto loaded_facts = zelda3::CollectLoadedRoomLinkFacts(
+      room, room.game_data() ? &room.game_data()->pit_damage_table : nullptr);
+  const auto& facts = link_facts ? *link_facts : loaded_facts;
   const auto& doors = room.GetDoors();
   const int active_room_count = zelda3::ResolveRoomCount(room.rom());
   for (size_t door_index = 0; door_index < doors.size(); ++door_index) {
@@ -179,9 +182,14 @@ DungeonConnectedRoomLinkDiagnostics CollectDungeonConnectedRoomLinkDiagnostics(
       continue;
     }
 
-    const int neighbor =
-        NeighborRoomId(room_id, door.direction, active_room_count);
-    if (neighbor < 0) {
+    int neighbor = NeighborRoomId(room_id, door.direction, active_room_count);
+    const auto match = std::find_if(
+        facts.doors.begin(), facts.doors.end(), [door_index](const auto& fact) {
+          return fact.source_index == static_cast<int>(door_index);
+        });
+    if (match != facts.doors.end() && match->cardinal)
+      neighbor = match->cardinal->destination;
+    if (neighbor < 0 || neighbor >= active_room_count) {
       continue;
     }
     if (has_reciprocal_door &&
@@ -280,9 +288,6 @@ DungeonConnectedRoomLinkDiagnostics CollectDungeonConnectedRoomLinkDiagnostics(
 
   // A header byte alone is not a traversable edge. Reuse the census rules
   // so damaging pits, redefined tags and a consumed zero destination agree.
-  const auto loaded_facts = zelda3::CollectLoadedRoomLinkFacts(
-      room, room.game_data() ? &room.game_data()->pit_damage_table : nullptr);
-  const auto& facts = link_facts ? *link_facts : loaded_facts;
   const auto shared_links = zelda3::CollectRoomLinks(
       room_id, [&](int id) { return id == room_id ? &facts : nullptr; },
       warp_tag_ids, active_room_count);
