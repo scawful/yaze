@@ -339,7 +339,10 @@ TEST_F(BringInMapsTest, ARefusedMapKeepsItsOldTiles) {
       Redraw(together[id], tile);
     }
     auto exit = moved;
-    exit.record.map_id_ = static_cast<uint16_t>(second);
+    // Its position is in world pixels, so it moves with the map.
+    exit.record.x_ = (second % 8) * 512 + 256;
+    exit.record.y_ = (second % 64) / 8 * 512 + 256;
+    exit.record.UpdateMapProperties(static_cast<uint16_t>(second), nullptr);
     together[second].exits = {exit};
     for (const auto& [id, target] : together) {
       ASSERT_OK(

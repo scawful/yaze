@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "app/editor/dungeon/dungeon_bring_in.h"
+#include "app/editor/dungeon/dungeon_room_transfer.h"
 #include "app/editor/editor_manager_bring_in.h"
 #include "app/editor/editor_manager_history.h"
 #include "core/proposal_queue.h"
@@ -540,6 +541,14 @@ TEST_F(BringInWorkflowTest, SaveThatDoesNotFitWritesNothing) {
       root / "proposals", fixture_.rom, root / "agent.sfc");
   ASSERT_OK(offer.status());
 
+  ASSERT_OK(manager_->OpenPrivateRomDiffForReview(*offer));
+  Draw();
+  auto* window = ImGui::FindWindowByName("###PrivateRomComparison");
+  ASSERT_NE(window, nullptr);
+  Draw(window->GetID("###BringInReady"));
+  const auto brought = Room(others_[0]);
+  EXPECT_TRUE(Same(brought, ReadRooms(theirs_).at(others_[0])));
+
   // Fill more rooms than the object area has room for.
   std::map<int, std::vector<zelda3::RoomObject>> small;
   for (int id = others_[1] + 1; id < 0x100 && small.size() < 14; ++id) {
@@ -552,18 +561,16 @@ TEST_F(BringInWorkflowTest, SaveThatDoesNotFitWritesNothing) {
     objects.resize(380, objects.front());
     room.SetTileObjects(objects);
   }
-  ASSERT_OK(manager_->OpenPrivateRomDiffForReview(*offer));
-  Draw();
-  auto* window = ImGui::FindWindowByName("###PrivateRomComparison");
-  ASSERT_NE(window, nullptr);
-  Draw(window->GetID("###BringInReady"));
-  const auto brought = Room(others_[0]);
-  EXPECT_TRUE(Same(brought, ReadRooms(theirs_).at(others_[0])));
 
   const auto status = manager_->SaveRom();
   ASSERT_FALSE(status.ok());
   EXPECT_NE(status.message().find("bytes short"), std::string::npos) << status;
   EXPECT_EQ(ReadFile(fixture_.rom), before_);
+  // Bringing in a room rehearses that save, so it is refused as clearly.
+  const auto refused = editor_->BringInRoom(
+      others_[0], ReadRooms(before_).at(others_[0]), kTransferAll);
+  EXPECT_NE(refused.message().find("bytes short"), std::string::npos)
+      << refused;
   // Nothing in the session was lost. Making room lets the same save through.
   EXPECT_TRUE(Same(Room(others_[0]), brought));
   for (const auto& [id, objects] : small) {
