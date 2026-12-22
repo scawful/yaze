@@ -1753,6 +1753,70 @@ TEST_F(DungeonRenderCommandsTest, GlovePotPreviewOnlyChangesNativeRaster) {
   EXPECT_EQ(draw(preview), edited);
 }
 
+TEST_F(DungeonRenderCommandsTest, AbyssPotsUseTheGamesOtherWorldTiles) {
+  auto& manager = zelda3::CustomObjectManager::Get();
+  const auto prior = manager.SnapshotState();
+  const absl::Cleanup restore = [&] {
+    manager.RestoreState(prior);
+  };
+  manager.RestoreState({});
+  constexpr int kLight = zelda3::kRoomObjectTileAddress + 0x0E82;
+  constexpr int kDark = zelda3::kRoomObjectTileAddress + 0x0E92;
+  constexpr std::array<uint16_t, 4> light{0x0D28, 0x0D38, 0x4D28, 0x4D38};
+  constexpr std::array<uint16_t, 4> dark{0x0D01, 0x0D1C, 0x4D01, 0x4D1C};
+  constexpr int kBlock = 0xF96;  // A 2x2 neighbor that never swaps.
+  for (int entry : {zelda3::kRoomObjectSubtype1 + 2 * 0x95,
+                    zelda3::kRoomObjectSubtype1 + 2 * 0xBC,
+                    zelda3::kRoomObjectSubtype3 + 2 * (0xFAF - 0xF80),
+                    zelda3::kRoomObjectSubtype3 + 2 * (kBlock - 0xF80)})
+    ASSERT_TRUE(rom_.WriteShort(entry, 0x0E82).ok());
+  for (size_t i = 0; i < 4; ++i) {
+    ASSERT_TRUE(rom_.WriteShort(kLight + i * 2, light[i]).ok());
+    ASSERT_TRUE(rom_.WriteShort(kDark + i * 2, dark[i]).ok());
+  }
+  // LDA.l $7EF3CA : BEQ +3 : LDX.w #$0E92
+  ASSERT_TRUE(rom_.WriteVector(0xB3D5, {0xAF, 0xCA, 0xF3, 0x7E, 0xF0, 0x03,
+                                        0xA2, 0x92, 0x0E})
+                  .ok());
+  const auto original = rom_.vector();
+  gfx::BackgroundBuffer bg1(512, 512), bg2(512, 512);
+  const auto draw = [&](int id, bool abyss,
+                        const std::map<uint32_t, uint16_t>* overrides =
+                            nullptr) {
+    zelda3::ObjectDrawer drawer(&rom_, 0, nullptr);
+    drawer.SetCompiledWallProfileOverride(std::nullopt);
+    drawer.SetTilePatternWordOverrides(overrides);
+    drawer.SetAbyssWorldPreview(abyss);
+    std::vector<zelda3::ObjectDrawer::TileTrace> trace;
+    drawer.SetTraceCollector(&trace, true);
+    zelda3::RoomObject obj(id, 8, 12, 0);
+    EXPECT_TRUE(drawer.DrawObject(obj, bg1, bg2, gfx::PaletteGroup{}).ok());
+    std::array<uint16_t, 4> first{};
+    for (const auto& cell : trace) {
+      const int x = cell.x_tile - 8, y = cell.y_tile - 12;
+      if (x >= 0 && x < 2 && y >= 0 && y < 2)
+        first[2 * x + y] =
+            cell.tile_id | ((cell.flags >> 3) << 10) | ((cell.flags & 1) << 14);
+    }
+    return first;
+  };
+  for (int id : {0x095, 0x0BC, 0xFAF}) {
+    SCOPED_TRACE(id);
+    EXPECT_EQ(draw(id, false), light);
+    EXPECT_EQ(draw(id, true), dark);
+  }
+  EXPECT_EQ(draw(kBlock, true), light);
+  const std::map<uint32_t, uint16_t> staged{{kDark, 0x0D12}};
+  auto edited = dark;
+  edited[0] = 0x0D12;
+  EXPECT_EQ(draw(0xFAF, true, &staged), edited);
+  EXPECT_EQ(draw(0xFAF, false, &staged), light);
+  EXPECT_EQ(rom_.vector(), original);
+  // A rewritten pot routine keeps the object table's art.
+  rom_.mutable_data()[0xB3D5] ^= 1;
+  EXPECT_EQ(draw(0xFAF, true), light);
+}
+
 TEST_F(DungeonRenderObjectPlanTest, SpillwayRequiresSelectorAndVerifiedDonor) {
   zelda3::WallKitRoomProfile profile;
   EXPECT_FALSE(zelda3::room_preview_rules::MatchesProfile(0x37, profile));

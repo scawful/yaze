@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <optional>
 
 #include "absl/strings/str_format.h"
@@ -59,6 +60,29 @@ bool CanPreviewGlovePot(const Rom& rom, const std::array<uint16_t, 4>& words,
       return false;
   }
   return true;
+}
+
+// The table offset RoomDraw_SinglePot loads outside the Light World:
+// LDA.l $7EF3CA : BEQ +3 : LDX.w #obj0E92. The operand comes from the ROM, and
+// a rewritten routine disables the swap instead of guessing its art.
+std::optional<int> OtherWorldPotTilePc(const Rom& rom) {
+  constexpr size_t kWorldCheck = 0xB3D5;
+  constexpr uint8_t kCode[] = {0xAF, 0xCA, 0xF3, 0x7E, 0xF0, 0x03, 0xA2};
+  const auto& bytes = rom.vector();
+  if (bytes.size() < kWorldCheck + std::size(kCode) + 2 ||
+      !std::equal(std::begin(kCode), std::end(kCode),
+                  bytes.begin() + kWorldCheck))
+    return std::nullopt;
+  const size_t operand = kWorldCheck + std::size(kCode);
+  const int pc =
+      kRoomObjectTileAddress + (bytes[operand] | (bytes[operand + 1] << 8));
+  if (static_cast<size_t>(pc) + 8 > bytes.size())
+    return std::nullopt;
+  return pc;
+}
+
+bool IsWorldPot(int object_id) {
+  return object_id == 0x095 || object_id == 0x0BC || object_id == 0xFAF;
 }
 
 bool LockSurface(SDL_Surface* surface) {
@@ -623,6 +647,30 @@ absl::Status ObjectDrawer::DrawObject(
       source_tiles.clear();
       for (uint16_t word : *words)
         source_tiles.push_back(gfx::WordToTileInfo(word));
+      render_tiles = source_tiles;
+    }
+  }
+  if (abyss_world_preview_ && rom_ && IsWorldPot(object.id_)) {
+    if (const auto pc = OtherWorldPotTilePc(*rom_)) {
+      const DungeonTilePatterns* active_patterns =
+          (!ignore_tile_patterns_ && *patterns) ? patterns->get() : nullptr;
+      source_tiles.clear();
+      for (int i = 0; i < 4; ++i) {
+        const uint32_t word_pc = static_cast<uint32_t>(*pc + i * 2);
+        uint16_t word =
+            rom_->vector()[word_pc] | (rom_->vector()[word_pc + 1] << 8);
+        if (active_patterns) {
+          const auto it = active_patterns->words.find(word_pc);
+          if (it != active_patterns->words.end())
+            word = it->second;
+        }
+        if (tile_pattern_word_overrides_) {
+          const auto it = tile_pattern_word_overrides_->find(word_pc);
+          if (it != tile_pattern_word_overrides_->end())
+            word = it->second;
+        }
+        source_tiles.push_back(gfx::WordToTileInfo(word));
+      }
       render_tiles = source_tiles;
     }
   }

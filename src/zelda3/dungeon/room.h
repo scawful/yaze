@@ -1299,6 +1299,7 @@ class Room {
     compiled_wall_profile_loaded_ = false;
     MarkGraphicsDirty();
   }
+  bool abyss_world_preview() const { return abyss_world_preview_; }
   const std::shared_ptr<const abyss_gbc::StyleView>& abyss_style_preview()
       const {
     return abyss_style_preview_;

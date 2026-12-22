@@ -54,6 +54,7 @@ absl::StatusOr<std::vector<zelda3::ObjectDrawer::TileTrace>> TraceObjectPattern(
                               room.get_gfx_buffer().data());
   drawer.SetRoomTag2(static_cast<int>(room.tag2()));
   drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
+  drawer.SetAbyssWorldPreview(room.abyss_world_preview());
   drawer.SetBG1RevealMaskSource(gfx::BG1RevealMaskSource::kBG2Objects);
   std::vector<zelda3::ObjectDrawer::TileTrace> trace;
   gfx::PaletteGroup palette;

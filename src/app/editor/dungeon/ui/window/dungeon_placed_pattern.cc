@@ -49,6 +49,7 @@ std::string CharacterClients(Rom& rom, const zelda3::Room& room,
   if (override)
     drawer.SetCompiledWallProfileOverride(profile);
   drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
+  drawer.SetAbyssWorldPreview(room.abyss_world_preview());
   drawer.SetTilePatternWordOverrides(&room.tile_pattern_word_overrides());
   drawer.SetExpandedEntityCatalog(room.expanded_catalog());
   drawer.SetBG1RevealMaskSource(gfx::BG1RevealMaskSource::kBG2Objects);
