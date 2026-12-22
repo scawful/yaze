@@ -228,6 +228,17 @@ PlanNativeOverworldSpriteSave(
     std::span<const NativeOverworldSpriteEdit> edits,
     const NativeOverworldAuthoringMetadata* placement_witness = nullptr);
 
+// Bytes the sprite lists of maps $00-$9F need after `edits`, against the fixed
+// pool Save packs them into. `used` can exceed `total`; that Save is refused.
+// Maps $A0 and up use the tail pool, which can grow.
+struct NativeSpriteDataRoom {
+  int total = 0;
+  int used = 0;
+};
+absl::StatusOr<NativeSpriteDataRoom> MeasureNativeMainSpriteData(
+    const std::vector<uint8_t>& baseline,
+    std::span<const NativeOverworldSpriteEdit> edits);
+
 // Explicit property edits are applied only after the terrain candidate passes
 // its ownership check. Existing native map slots are mirrored atomically;
 // Geometry requires a complete parent/size/navigation row for every changed

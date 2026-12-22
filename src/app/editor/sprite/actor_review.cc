@@ -330,6 +330,8 @@ absl::Status ApplyActorPlacement(const ActorProposal& p, EditorManager& m) {
                                             p.insertion_properties[1]);
       if (result.ok())
         ow->SetCurrentEntity(result.entity);
+      if (result.has_warning())
+        m.toast_manager()->Show(result.warning_message, ToastType::kWarning);
       return result.status;
     }
     auto* s = &(*scene.sprites)[index];

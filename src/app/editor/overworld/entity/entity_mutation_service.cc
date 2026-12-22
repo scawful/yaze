@@ -306,6 +306,21 @@ EntityMutationService::MutationResult EntityMutationService::InsertSpriteAt(
       result.warning_code = "SPR-GFX-001";
       result.warning_message = warning;
     }
+    const auto warn = [&result](const char* code, const std::string& text) {
+      if (text.empty())
+        return;
+      if (result.warning_message.empty())
+        result.warning_code = code;
+      else
+        result.warning_message += "\n";
+      result.warning_message += text;
+    };
+    if (const auto capacity = overworld_.native_placement_capacity())
+      warn("SPR-SLOT-001", zelda3::NativePlacementCapacityWarning(*capacity));
+    if (resolved_map_id < 0xA0) {
+      if (const auto room = overworld_.native_main_sprite_data())
+        warn("SPR-DATA-001", zelda3::NativeSpriteDataWarning(*room));
+    }
   } else {
     result.status = res.status();
     result.error_message =

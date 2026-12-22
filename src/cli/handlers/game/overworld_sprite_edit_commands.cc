@@ -729,6 +729,22 @@ absl::Status OverworldSpriteEditCommandHandler::ExecuteWithContext(
     if (CaptureNativeLists(reloaded) != expected)
       return absl::DataLossError(
           "Native sprite lists did not read back as planned");
+    // Counted on the reloaded ROM: what the next edit will find.
+    if (const auto capacity = reloaded.native_placement_capacity()) {
+      formatter.AddField("placement_slots_total", capacity->total);
+      formatter.AddField("placement_slots_available", capacity->available);
+      const auto low = zelda3::NativePlacementCapacityWarning(*capacity);
+      if (!low.empty())
+        formatter.AddField("placement_slots_warning", low);
+    }
+    if (const auto room = reloaded.native_main_sprite_data()) {
+      formatter.AddField("main_sprite_bytes_total", room->total);
+      formatter.AddField("main_sprite_bytes_available",
+                         room->total - room->used);
+      const auto low = zelda3::NativeSpriteDataWarning(*room);
+      if (!low.empty())
+        formatter.AddField("main_sprite_bytes_warning", low);
+    }
 
     if (!do_write) {
       formatter.AddField("write_status", "dry-run");
