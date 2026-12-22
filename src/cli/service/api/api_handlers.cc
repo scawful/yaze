@@ -26,6 +26,7 @@
 #include "app/emu/debug/symbol_provider.h"
 #include "app/service/dungeon_render_project.h"
 #include "app/service/render_service.h"
+#include "cli/handlers/game/dungeon_abyss_gbc_commands.h"
 #include "cli/service/ai/agent_backend_registry.h"
 #include "cli/service/api/bonjour_publisher.h"
 #include "cli/service/command_registry.h"
@@ -33,6 +34,7 @@
 #include "core/project.h"
 #include "core/proposal_queue.h"
 #include "core/source_artifact_publisher.h"
+#include "hacks/oracle/room_preview_rules.h"
 #include "httplib.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
@@ -616,11 +618,21 @@ void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
   }
 
   yaze::app::service::RenderRequest render_req;
+  if (req.has_param("entrance")) {
+    int entrance = 0;
+    if (!ParseIntQueryParam(req, res, "entrance", entrance))
+      return;
+    render_req.entrance_id = entrance;
+  }
   if (req.has_param("graphics_entrance")) {
     int entrance = 0;
     if (!ParseIntQueryParam(req, res, "graphics_entrance", entrance))
       return;
     render_req.graphics_entrance_id = entrance;
+  }
+  if (req.has_param("ignore_legacy_tile_patterns")) {
+    const auto val = req.get_param_value("ignore_legacy_tile_patterns");
+    render_req.ignore_legacy_tile_patterns = (val == "1" || val == "true");
   }
   render_req.room_id = room_id;
   render_req.overlay_flags = overlay_flags;
@@ -632,15 +644,59 @@ void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
   }
 
   std::optional<zelda3::ExpandedEntityCatalog> catalog;
+  yaze::app::service::ScopedCustomObjectProjectBinding custom_objects_binding;
   if (rom && !project_path.empty()) {
     project::YazeProject project;
     auto status = project.Open(project_path);
+    if (status.ok()) {
+      status = custom_objects_binding.Bind(
+          project, rom, render_req.ignore_legacy_tile_patterns);
+    }
+    const bool abyss_gbc = req.has_param("abyss_gbc") &&
+                           (req.get_param_value("abyss_gbc") == "1" ||
+                            req.get_param_value("abyss_gbc") == "true");
+    const std::string abyss_style =
+        req.has_param("abyss_style") ? req.get_param_value("abyss_style") : "";
+    if (abyss_gbc || !abyss_style.empty()) {
+      render_req.abyss_world_preview = true;
+    }
     if (status.ok()) {
       std::string profile, kit;
       status = app::service::BindDungeonRenderProject(
           *rom, &project,
           project.hack_manifest.loaded() ? &project.hack_manifest : nullptr,
           true, render_req, catalog, profile, kit);
+    }
+    if (status.ok() && render_req.abyss_world_preview &&
+        !project.code_folder.empty()) {
+      const auto data_dir =
+          std::filesystem::path(project.GetAbsolutePath(project.code_folder)) /
+          zelda3::abyss_gbc::kDataDirRelative;
+      auto view_or =
+          cli::handlers::LoadAbyssGbcRoomView(data_dir, room_id, abyss_style);
+      if (!view_or.ok()) {
+        status = view_or.status();
+      } else if (view_or->has_value()) {
+        auto local =
+            std::make_shared<zelda3::abyss_gbc::StyleView>((*view_or)->view);
+        if (room_id == 0xAC) {
+          auto meta = zelda3::LoadWallKitMetadata(*rom);
+          if (!meta.ok()) {
+            status = meta.status();
+          } else {
+            const auto header = zelda3::room_preview_rules::AbyssHeader(
+                room_id, rom->vector(), *meta,
+                project.GetAbsolutePath(project.code_folder));
+            if (header &&
+                (*meta ||
+                 (render_req.project_wall_profile_fallback &&
+                  render_req.project_wall_profile_fallback->profile_id == 4))) {
+              local->header = header;
+            }
+          }
+        }
+        render_req.abyss_style_preview = std::move(local);
+      }
     }
     if (!status.ok()) {
       res.status = 503;
@@ -672,6 +728,11 @@ void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
   res.set_header("X-Room-Id", std::to_string(room_id));
   res.set_header("X-Room-Width", std::to_string(result.width));
   res.set_header("X-Room-Height", std::to_string(result.height));
+  res.set_header("X-Room-Main-Blockset", std::to_string(result.main_blockset));
+  if (!result.main_blockset_source.empty()) {
+    res.set_header("X-Room-Main-Blockset-Source", result.main_blockset_source);
+  }
+  res.set_header("X-Room-Palette", std::to_string(result.resolved_palette_id));
 }
 
 void HandleRenderOverworld(

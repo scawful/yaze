@@ -13,6 +13,7 @@
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
+#include "app/service/dungeon_render_project.h"
 #include "app/service/render_service.h"
 #include "cli/service/resources/command_context.h"
 #include "core/gfx_sheet_policy_adapter.h"
@@ -268,19 +269,16 @@ absl::Status WriteCropArtifact(
   req.graphics_entrance_id = graphics_entrance_id;
   req.ignore_legacy_tile_patterns = ignore_legacy_patterns;
 
-  ASSIGN_OR_RETURN(const auto compiled_meta, zelda3::LoadWallKitMetadata(*rom));
-  if (!compiled_meta.has_value() && active_project != nullptr &&
-      !active_project->code_folder.empty()) {
-    const auto code_folder =
-        active_project->GetAbsolutePath(active_project->code_folder);
-    ASSIGN_OR_RETURN(
-        auto resolver,
-        zelda3::ProjectWallKitResolver::LoadFromCodeFolder(code_folder));
-    if (resolver.has_value() && resolver->HasRoom(room_id)) {
-      ASSIGN_OR_RETURN(req.project_wall_profile_fallback,
-                       resolver->ResolveForRoom(room_id, *rom));
-    }
-  }
+  std::optional<zelda3::ExpandedEntityCatalog> expanded_catalog;
+  std::string profile_name;
+  std::string kit_name;
+  const core::HackManifest* manifest =
+      (active_project != nullptr && active_project->hack_manifest.loaded())
+          ? &active_project->hack_manifest
+          : nullptr;
+  RETURN_IF_ERROR(app::service::BindDungeonRenderProject(
+      *rom, active_project, manifest, /*allow_wall_fallback=*/true, req,
+      expanded_catalog, profile_name, kit_name));
 
   ASSIGN_OR_RETURN(const auto render, render_service.RenderDungeonRoom(req));
   ASSIGN_OR_RETURN(const auto decoded, util::DecodePng(render.png_data));

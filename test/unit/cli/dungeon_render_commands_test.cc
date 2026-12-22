@@ -33,6 +33,7 @@
 #include "absl/strings/str_format.h"
 #include "app/gfx/render/background_buffer.h"
 #include "app/gfx/util/compression.h"
+#include "app/service/dungeon_render_project.h"
 #include "app/service/render_service.h"
 #include "cli/handlers/command_handlers.h"
 #include "cli/service/rom/rom_sandbox_manager.h"
@@ -5125,6 +5126,347 @@ TEST_F(DungeonRenderBaselineOfTest,
                    "--project-context=" + project_.filepath,
                    "--baseline-of=" + saved_path_.string()},
                   &rom_, &out)));
+}
+
+TEST(DungeonRenderAccuracyTest,
+     MainBlocksetSourcePrecedenceAndObject32StateRestore) {
+  auto fixture = test::BuildOracleGfxSheetTestRom();
+  auto bytes = std::move(fixture.bytes);
+  if (bytes.size() < 0x240000) {
+    bytes.resize(0x240000, 0);
+  }
+  bytes[zelda3::kGfxGroupsPointer] = 0x73;
+  bytes[zelda3::kGfxGroupsPointer + 1] = 0xE0;
+  for (uint16_t i = 0; i < 20; ++i) {
+    const uint16_t word =
+        static_cast<uint16_t>(i * zelda3::kDungeonPaletteBytes);
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2] = word & 0xFF;
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2 + 1] = (word >> 8) & 0xFF;
+  }
+  for (int i = 0; i < 20; ++i) {
+    for (int c = 0; c < 90; ++c) {
+      const size_t pc = zelda3::kDungeonsPalettes +
+                        static_cast<size_t>(i) * 180 +
+                        static_cast<size_t>(c) * 2;
+      const uint16_t color =
+          static_cast<uint16_t>(((i + 1) * 0x0421 + c * 0x0143) & 0x7FFF);
+      bytes[pc] = color & 0xFF;
+      bytes[pc + 1] = (color >> 8) & 0xFF;
+    }
+  }
+  bytes[zelda3::kRoomHeaderPointer] = 0x00;
+  bytes[zelda3::kRoomHeaderPointer + 1] = 0x80;
+  bytes[zelda3::kRoomHeaderPointer + 2] = 0x02;
+  bytes[zelda3::kRoomHeaderPointerBank] = 0x02;
+  bytes[0x010000 + 0x05 * 2] = 0x00;
+  bytes[0x010000 + 0x05 * 2 + 1] = 0x90;
+  bytes[0x011000 + 2] = 0x02;  // header blockset = 2
+  bytes[zelda3::kRoomObjectSubtype1 + 0x002 * 2] = 0xC8;
+  bytes[zelda3::kRoomObjectSubtype1 + 0x002 * 2 + 1] = 0x02;
+  bytes[zelda3::kRoomObjectPointer + 0] = 0x00;
+  bytes[zelda3::kRoomObjectPointer + 1] = 0x80;
+  bytes[zelda3::kRoomObjectPointer + 2] = 0x0E;
+  constexpr int kRoomObjTablePc = 0x070000;
+  for (int r = 0; r < zelda3::kLegacyDungeonRoomCount; ++r) {
+    bytes[kRoomObjTablePc + r * 3 + 0] = 0x00;
+    bytes[kRoomObjTablePc + r * 3 + 1] = 0x80;
+    bytes[kRoomObjTablePc + r * 3 + 2] = 0x20;
+  }
+  bytes[0x100000] = 0x00;
+  bytes[0x100001] = 0x00;
+  bytes[0x100002] = 0xFF;
+  bytes[0x100003] = 0xFF;
+  bytes[0x100004] = 0xFF;
+  bytes[0x100005] = 0xFF;
+  bytes[0x100006] = 0xF0;
+  bytes[0x100007] = 0xFF;
+  bytes[0x100008] = 0xFF;
+  bytes[0x100009] = 0xFF;
+  for (int l = 0; l < 8; ++l) {
+    bytes[zelda3::kRoomObjectLayoutPointer + l * 3 + 0] = 0x00;
+    bytes[zelda3::kRoomObjectLayoutPointer + l * 3 + 1] = 0x81;
+    bytes[zelda3::kRoomObjectLayoutPointer + l * 3 + 2] = 0x20;
+  }
+  bytes[0x100100] = 0xFF;
+  bytes[0x100101] = 0xFF;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  zelda3::GameData game_data;
+  ASSERT_TRUE(zelda3::LoadGameData(rom, game_data).ok());
+  ASSERT_GT(game_data.main_blockset_ids.size(), 5u);
+  game_data.room_default_entrances.assign(zelda3::kLegacyDungeonRoomCount, {});
+
+  // Seed a stale Object 0x32 runtime count and verify RenderDungeonRoom
+  // restores the CustomObjectManager state cleanly even without compiled slots.
+  auto& manager = zelda3::CustomObjectManager::Get();
+  const auto orig_state = manager.SnapshotState();
+  absl::Cleanup restore = [&]() {
+    manager.RestoreState(orig_state);
+  };
+  auto stale_state = orig_state;
+  stale_state.custom_file_map[0x32] = {"slot0.bin"};
+  stale_state.object32_runtime_count = 10;
+  manager.RestoreState(stale_state);
+  const bool saved_prison =
+      core::FeatureFlags::get().kEnableObject32PrisonSlots;
+  absl::Cleanup restore_flag = [&]() {
+    core::FeatureFlags::get().kEnableObject32PrisonSlots = saved_prison;
+  };
+  core::FeatureFlags::get().kEnableObject32PrisonSlots = false;
+
+  app::service::RenderService service(&rom, &game_data);
+
+  // 1. No default entrance -> header_fallback.
+  {
+    app::service::RenderRequest req;
+    req.room_id = 0x05;
+    auto res = service.RenderDungeonRoom(req);
+    ASSERT_TRUE(res.ok()) << res.status();
+    EXPECT_EQ(res->main_blockset_source, "header_fallback");
+    EXPECT_EQ(manager.SnapshotState().object32_runtime_count, 10);
+  }
+
+  // 2. Dungeon-map default -> inferred_default.
+  game_data.room_default_entrances[0x05].source =
+      zelda3::RoomEntranceSource::kDungeonMap;
+  game_data.room_default_entrances[0x05].main_blockset = 3;
+  {
+    app::service::RenderRequest req;
+    req.room_id = 0x05;
+    auto res = service.RenderDungeonRoom(req);
+    ASSERT_TRUE(res.ok()) << res.status();
+    EXPECT_EQ(res->main_blockset_source, "inferred_default");
+    EXPECT_EQ(res->main_blockset, 3);
+  }
+
+  // 3. Direct default -> direct_default.
+  game_data.room_default_entrances[0x05].source =
+      zelda3::RoomEntranceSource::kDirect;
+  game_data.room_default_entrances[0x05].main_blockset = 4;
+  {
+    app::service::RenderRequest req;
+    req.room_id = 0x05;
+    auto res = service.RenderDungeonRoom(req);
+    ASSERT_TRUE(res.ok()) << res.status();
+    EXPECT_EQ(res->main_blockset_source, "direct_default");
+    EXPECT_EQ(res->main_blockset, 4);
+  }
+
+  // 4. preview_header -> preview_header.
+  {
+    app::service::RenderRequest req;
+    req.room_id = 0x05;
+    req.preview_header = app::service::RenderRequest::PreviewHeader{
+        .main_blockset = 1, .secondary_blockset = 2, .palette = 0};
+    auto res = service.RenderDungeonRoom(req);
+    ASSERT_TRUE(res.ok()) << res.status();
+    EXPECT_EQ(res->main_blockset_source, "preview_header");
+    EXPECT_EQ(res->main_blockset, 1);
+  }
+
+  // 5. Abyss profile-4 header override -> abyss_header.
+  {
+    app::service::RenderRequest req;
+    req.room_id = 0x05;
+    req.abyss_world_preview = true;
+    auto style = std::make_shared<zelda3::abyss_gbc::StyleView>();
+    style->header = zelda3::abyss_gbc::StyleView::Header{
+        .main_blockset = 5, .secondary_blockset = 2, .palette = 0};
+    req.abyss_style_preview = style;
+    zelda3::WallKitRoomProfile fallback;
+    fallback.profile_id = 4;
+    req.project_wall_profile_fallback = fallback;
+    auto res = service.RenderDungeonRoom(req);
+    ASSERT_TRUE(res.ok()) << res.status();
+    EXPECT_EQ(res->main_blockset_source, "abyss_header");
+    EXPECT_EQ(res->main_blockset, 5);
+  }
+}
+
+TEST(DungeonRenderAccuracyTest,
+     ScopedCustomObjectBindingRestoresOnExitAndFailure) {
+  const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto dir = std::filesystem::temp_directory_path() /
+                   ("yaze_scoped_co_bind_" + std::to_string(now));
+  std::filesystem::create_directories(dir / "custom_objects");
+  absl::Cleanup rm = [&]() {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  };
+
+  auto& manager = zelda3::CustomObjectManager::Get();
+  const auto orig_state = manager.SnapshotState();
+  const bool orig_prison = core::FeatureFlags::get().kEnableObject32PrisonSlots;
+  absl::Cleanup restore = [&]() {
+    manager.RestoreState(orig_state);
+    core::FeatureFlags::get().kEnableObject32PrisonSlots = orig_prison;
+  };
+
+  auto sentinel = orig_state;
+  sentinel.base_path = "/sentinel/path";
+  sentinel.dungeon_tile_patterns = "/sentinel/patterns.json";
+  sentinel.custom_file_map[0x32] = {"sentinel.bin"};
+  sentinel.object32_runtime_count = 10;
+  manager.RestoreState(sentinel);
+  core::FeatureFlags::get().kEnableObject32PrisonSlots = true;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+
+  project::YazeProject proj;
+  proj.filepath = (dir / "test.yaze").string();
+  proj.custom_objects_folder = "custom_objects";
+  proj.custom_object_files[0x32] = {"slot0.bin"};
+  proj.feature_flags.kEnableObject32PrisonSlots = false;
+  {
+    app::service::ScopedCustomObjectProjectBinding binding;
+    ASSERT_TRUE(binding.Bind(proj, &rom).ok());
+    EXPECT_FALSE(core::FeatureFlags::get().kEnableObject32PrisonSlots);
+    EXPECT_EQ(manager.SnapshotState().object32_runtime_count, 11);
+  }
+  EXPECT_TRUE(core::FeatureFlags::get().kEnableObject32PrisonSlots);
+  EXPECT_EQ(manager.SnapshotState().base_path, "/sentinel/path");
+  EXPECT_EQ(manager.SnapshotState().dungeon_tile_patterns,
+            "/sentinel/patterns.json");
+  EXPECT_EQ(manager.SnapshotState().object32_runtime_count, 10);
+
+  // Failure path (invalid tile patterns path) also restores cleanly.
+  proj.dungeon_tile_patterns = "missing_patterns.json";
+  {
+    app::service::ScopedCustomObjectProjectBinding binding;
+    EXPECT_FALSE(binding.Bind(proj, &rom).ok());
+  }
+  EXPECT_TRUE(core::FeatureFlags::get().kEnableObject32PrisonSlots);
+  EXPECT_EQ(manager.SnapshotState().base_path, "/sentinel/path");
+  EXPECT_EQ(manager.SnapshotState().object32_runtime_count, 10);
+}
+
+TEST(DungeonRenderAccuracyTest,
+     BindDungeonRenderProjectSurfacesCorruptCatalogError) {
+  const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto dir = std::filesystem::temp_directory_path() /
+                   ("yaze_bind_corrupt_cat_" + std::to_string(now));
+  std::filesystem::create_directories(dir / "Data" / "dungeons");
+  absl::Cleanup rm = [&]() {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  };
+  {
+    std::ofstream out(dir / "Data" / "dungeons" / "expanded_objects.json");
+    out << "{not valid json";
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  project::YazeProject proj;
+  proj.filepath = (dir / "test.yaze").string();
+  proj.code_folder = dir.string();
+  app::service::RenderRequest req;
+  req.room_id = 0x05;
+  std::optional<zelda3::ExpandedEntityCatalog> catalog;
+  std::string profile;
+  std::string kit;
+  const auto st = app::service::BindDungeonRenderProject(
+      rom, &proj, nullptr, /*allow_wall_fallback=*/false, req, catalog, profile,
+      kit);
+  EXPECT_FALSE(st.ok());
+}
+
+TEST(DungeonRenderAccuracyTest, AbyssGbcStaleCoverageEmitsWarning) {
+  const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto dir = std::filesystem::temp_directory_path() /
+                   ("yaze_abyss_stale_cov_" + std::to_string(now));
+  const auto abyss_dir = dir / "abyss_gbc";
+  std::filesystem::create_directories(abyss_dir);
+  absl::Cleanup rm = [&]() {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  };
+
+  auto fixture = test::BuildOracleGfxSheetTestRom();
+  auto bytes = std::move(fixture.bytes);
+  if (bytes.size() < 0x240000) {
+    bytes.resize(0x240000, 0);
+  }
+  bytes[zelda3::kGfxGroupsPointer] = 0x73;
+  bytes[zelda3::kGfxGroupsPointer + 1] = 0xE0;
+  for (uint16_t i = 0; i < 20; ++i) {
+    const uint16_t word =
+        static_cast<uint16_t>(i * zelda3::kDungeonPaletteBytes);
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2] = word & 0xFF;
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2 + 1] = (word >> 8) & 0xFF;
+  }
+  bytes[zelda3::kRoomHeaderPointer] = 0x00;
+  bytes[zelda3::kRoomHeaderPointer + 1] = 0x80;
+  bytes[zelda3::kRoomHeaderPointer + 2] = 0x02;
+  bytes[zelda3::kRoomHeaderPointerBank] = 0x02;
+  bytes[0x010000 + 0x05 * 2] = 0x00;
+  bytes[0x010000 + 0x05 * 2 + 1] = 0x90;
+  bytes[zelda3::kRoomObjectPointer] = 0x00;
+  bytes[zelda3::kRoomObjectPointer + 1] = 0x80;
+  bytes[zelda3::kRoomObjectPointer + 2] = 0x0E;
+  constexpr int kRoomObjTablePc = 0x070000;
+  for (int r = 0; r < zelda3::kLegacyDungeonRoomCount; ++r) {
+    bytes[kRoomObjTablePc + r * 3 + 0] = 0x00;
+    bytes[kRoomObjTablePc + r * 3 + 1] = 0x80;
+    bytes[kRoomObjTablePc + r * 3 + 2] = 0x20;
+  }
+  bytes[0x100000] = 0x00;
+  bytes[0x100001] = 0x00;
+  bytes[0x100002] = 0xFF;
+  bytes[0x100003] = 0xFF;
+  bytes[0x100004] = 0xFF;
+  bytes[0x100005] = 0xFF;
+  bytes[0x100006] = 0xF0;
+  bytes[0x100007] = 0xFF;
+  bytes[0x100008] = 0xFF;
+  bytes[0x100009] = 0xFF;
+  for (int l = 0; l < 8; ++l) {
+    bytes[zelda3::kRoomObjectLayoutPointer + l * 3 + 0] = 0x00;
+    bytes[zelda3::kRoomObjectLayoutPointer + l * 3 + 1] = 0x81;
+    bytes[zelda3::kRoomObjectLayoutPointer + l * 3 + 2] = 0x20;
+  }
+  bytes[0x100100] = 0xFF;
+  bytes[0x100101] = 0xFF;
+
+  const auto rom_path = dir / "base.sfc";
+  {
+    std::ofstream out(rom_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    ASSERT_TRUE(out.good());
+  }
+  {
+    std::ofstream out(abyss_dir / "styles.json");
+    out << R"({"schema_version": 1, "styles": [{"name": "house", "rooms": ["0x005"]}]})";
+  }
+  {
+    std::string pal_json = "[";
+    for (int i = 0; i < 90; ++i) {
+      if (i > 0) {
+        pal_json += ",";
+      }
+      pal_json += absl::StrFormat("\"%04X\"", ((i + 3) * 0x0211) & 0x7FFF);
+    }
+    pal_json += "]";
+    std::ofstream out(abyss_dir / "coverage.json");
+    out << "{\"styles\": {\"house\": {\"rooms\": [], \"palette_words\": "
+        << pal_json << ", \"sheets\": {}}}}";
+  }
+
+  handlers::DungeonRenderCommandHandler handler;
+  std::string out;
+  const auto st =
+      handler.Run({"--rom=" + rom_path.string(), "--room=0x05", "--abyss-gbc",
+                   "--abyss-dir=" + abyss_dir.string(),
+                   "--output=" + (dir / "out.png").string(), "--format=json"},
+                  nullptr, &out);
+  ASSERT_TRUE(st.ok()) << st << "\n" << out;
+  const auto json = nlohmann::json::parse(out);
+  ASSERT_TRUE(json.contains("abyss_gbc"));
+  EXPECT_FALSE(json.at("abyss_gbc").at("generated").get<bool>());
+  EXPECT_TRUE(json.at("abyss_gbc").contains("warning"));
+  EXPECT_TRUE(json.contains("main_blockset_source"));
 }
 
 }  // namespace

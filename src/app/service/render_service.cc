@@ -14,6 +14,7 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/platform/sdl_compat.h"
 #include "app/service/headless_overlay_renderer.h"
+#include "core/features.h"
 #include "util/indexed_png.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
@@ -24,6 +25,7 @@
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_art_trace.h"
 #include "zelda3/dungeon/room_collision.h"
+#include "zelda3/dungeon/room_default_entrance.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_layer_manager.h"
 #include "zelda3/overworld/overworld.h"
@@ -348,16 +350,14 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   if (suppressed_legacy_tile_patterns) {
     custom_objects.SetTilePatternsSource("");
   }
-  bool admitted_compiled_object32 = false;
-  if (const auto mapped = saved_custom_objects.custom_file_map.find(0x32);
-      mapped != saved_custom_objects.custom_file_map.end() &&
-      mapped->second.size() >
-          static_cast<size_t>(saved_custom_objects.object32_runtime_count)) {
-    admitted_compiled_object32 =
-        custom_objects.AdmitCompiledObject32Slots(*rom_).ok();
+  bool checked_compiled_object32 = false;
+  if (saved_custom_objects.custom_file_map.contains(0x32) &&
+      !core::FeatureFlags::get().kEnableObject32PrisonSlots) {
+    checked_compiled_object32 = true;
+    (void)custom_objects.AdmitCompiledObject32Slots(*rom_);
   }
   absl::Cleanup restore_custom_objects = [&]() {
-    if (admitted_compiled_object32 || suppressed_legacy_tile_patterns) {
+    if (checked_compiled_object32 || suppressed_legacy_tile_patterns) {
       custom_objects.RestoreState(saved_custom_objects);
     }
   };
@@ -664,6 +664,42 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   result.width = out_w;
   result.height = out_h;
   result.main_blockset = room.resolved_main_blockset();
+  const bool used_abyss_header =
+      req.abyss_world_preview && req.abyss_style_preview != nullptr &&
+      req.abyss_style_preview->header.has_value() &&
+      req.wall_kit_preview_mode.value_or(
+          zelda3::Room::WallKitPreviewMode::kAuto) ==
+          zelda3::Room::WallKitPreviewMode::kAuto &&
+      room.compiled_wall_profile().has_value() &&
+      room.compiled_wall_profile()->profile_id == 4 &&
+      req.abyss_style_preview->header->main_blockset != 0xFF &&
+      req.abyss_style_preview->header->main_blockset <
+          game_data_->main_blockset_ids.size();
+  if (used_abyss_header) {
+    result.main_blockset_source = "abyss_header";
+  } else {
+    const auto resolution = zelda3::ResolveRoomMainBlockset(
+        room.id(), room.blockset(), entrance_blockset.value_or(0xFF),
+        *game_data_);
+    switch (resolution.source) {
+      case zelda3::RoomMainBlocksetSource::kExplicitPreview:
+        result.main_blockset_source =
+            req.preview_header ? "preview_header" : "explicit_entrance";
+        break;
+      case zelda3::RoomMainBlocksetSource::kDirectDefault:
+        result.main_blockset_source = "direct_default";
+        break;
+      case zelda3::RoomMainBlocksetSource::kInferredDefault:
+        result.main_blockset_source = "inferred_default";
+        break;
+      case zelda3::RoomMainBlocksetSource::kHeaderFallback:
+        result.main_blockset_source = "header_fallback";
+        break;
+      case zelda3::RoomMainBlocksetSource::kZeroFallback:
+        result.main_blockset_source = "zero_fallback";
+        break;
+    }
+  }
   result.effective_blockset = room.EffectiveBlockset();
   result.resolved_palette_id = room.ResolveDungeonPaletteId();
   if (const auto animated_sheet = room.resolved_animated_sheet();

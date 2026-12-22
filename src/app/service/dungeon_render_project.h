@@ -2,12 +2,93 @@
 #define YAZE_APP_SERVICE_DUNGEON_RENDER_PROJECT_H_
 
 #include "app/service/render_service.h"
+#include "core/features.h"
 #include "core/project.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/custom_object_authoring.h"
 #include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/project_wall_kit_resolver.h"
 
 namespace yaze::app::service {
+
+// Temporarily binds a project's CustomObjectManager state (file maps, folder,
+// legacy tile patterns, source slots, and object 0x32 slot verification) for a
+// single render and restores the previous singleton state on scope exit.
+class ScopedCustomObjectProjectBinding {
+ public:
+  ScopedCustomObjectProjectBinding() = default;
+  ~ScopedCustomObjectProjectBinding() { Restore(); }
+  ScopedCustomObjectProjectBinding(const ScopedCustomObjectProjectBinding&) =
+      delete;
+  ScopedCustomObjectProjectBinding& operator=(
+      const ScopedCustomObjectProjectBinding&) = delete;
+
+  absl::Status Bind(const project::YazeProject& project, const Rom* rom,
+                    bool ignore_legacy_tile_patterns = false) {
+    Restore();
+    auto& manager = zelda3::CustomObjectManager::Get();
+    saved_state_ = manager.SnapshotState();
+    saved_prison_flag_ = core::FeatureFlags::get().kEnableObject32PrisonSlots;
+    active_ = true;
+
+    core::FeatureFlags::get().kEnableObject32PrisonSlots =
+        project.feature_flags.kEnableObject32PrisonSlots;
+    if (!project.custom_object_files.empty()) {
+      manager.SetObjectFileMap(project.custom_object_files);
+    } else {
+      manager.ClearObjectFileMap();
+    }
+    if (!project.custom_objects_folder.empty()) {
+      manager.Initialize(
+          project.GetAbsolutePath(project.custom_objects_folder));
+    } else {
+      manager.Initialize("");
+    }
+    manager.SetTilePatternsSource(
+        (ignore_legacy_tile_patterns || project.dungeon_tile_patterns.empty())
+            ? ""
+            : project.GetAbsolutePath(project.dungeon_tile_patterns));
+    zelda3::SyncCustomObjectSourceSlots(
+        manager, project.code_folder.empty()
+                     ? std::string{}
+                     : project.GetAbsolutePath(project.code_folder));
+    if (project.feature_flags.kEnableObject32PrisonSlots) {
+      const auto admitted =
+          manager.AdmitObject32PrisonSlots(project.custom_object_asset_sha256);
+      if (!admitted.ok()) {
+        manager.ClearObject32PrisonSlots();
+        Restore();
+        return admitted;
+      }
+    } else {
+      manager.ClearObject32PrisonSlots();
+      if (rom != nullptr && rom->is_loaded()) {
+        (void)manager.AdmitCompiledObject32Slots(*rom);
+      }
+    }
+    const auto patterns = manager.GetTilePatterns();
+    if (!patterns.ok()) {
+      Restore();
+      return patterns.status();
+    }
+    return absl::OkStatus();
+  }
+
+  void Restore() {
+    if (!active_) {
+      return;
+    }
+    zelda3::CustomObjectManager::Get().RestoreState(saved_state_);
+    core::FeatureFlags::get().kEnableObject32PrisonSlots = saved_prison_flag_;
+    active_ = false;
+  }
+
+ private:
+  bool active_ = false;
+  bool saved_prison_flag_ = false;
+  zelda3::CustomObjectManager::State saved_state_{};
+};
 
 inline absl::Status BindDungeonRenderProject(
     Rom& active_rom, const project::YazeProject* project,
@@ -49,6 +130,9 @@ inline absl::Status BindDungeonRenderProject(
       auto cat_or =
           zelda3::ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
               active_rom, active_manifest, manifest_root, code_folder);
+      if (!cat_or.ok() && !absl::IsNotFound(cat_or.status())) {
+        return cat_or.status();
+      }
       if (cat_or.ok() &&
           (!cat_or->objects().empty() || !cat_or->doors().empty())) {
         expanded_catalog.emplace(std::move(*cat_or));
