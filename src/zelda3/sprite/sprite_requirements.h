@@ -192,6 +192,8 @@ struct SpriteLocationContext {
   std::optional<uint8_t> actor_subtype;
   // The room identity alone does not prove that a compiled guard can draw.
   bool castle_upload = false;
+  // Verified $BA dispatch, fixed-page property and all four rotations.
+  bool fixed_whirlpool_draw = false;
 };
 
 enum class SpriteLoadStatus : uint8_t {

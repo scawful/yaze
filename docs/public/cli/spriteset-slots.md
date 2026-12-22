@@ -9,6 +9,18 @@ z3ed gfx-spriteset-slot --rom="$bundle/rom" --project-context="$bundle/project.y
 
 Use the effective table index and a slot from 0 through 3. A raw byte of zero is empty. Other bytes encode the global sheet ID minus `0x73`. Supply `--world` only for unused rows. World 0 is Light, 1 Dark, 2 Special, 3 Dungeon and 4 Minish. Change compiler-owned rows at their source.
 
+## Share a change with another editor
+
+When a single-slot preview changes a used row in a native project with a code folder, its JSON includes `review_plan`. Save that array with the proposal. It contains all four original bytes and every consumer, including child maps and rooms with empty sprite lists. The next editor can check the plan against a newer save without copying IDs by hand.
+
+```sh
+jq -e '.review_plan | select(type == "array" and length > 0)' preview.json > edits.json
+z3ed gfx-spriteset-slot --rom="$bundle/rom" --project-context="$bundle/project.yaze" \
+  --plan=edits.json --format=json
+```
+
+Generate a fresh preview if the row or its users changed. Review the resulting graphics in each affected phase. A clean comparison checks the requested bytes and consumers. The actor's draw routine determines which graphic appears.
+
 ## Stage multiple rows together
 
 For a shared row where several slots must change together, supply four global sheet IDs in slot order. For example, `{"row":"78","before":"0E0F1850","sheets":["B0","82","95","C3"],"users":["room:123"]}` changes slots 0 and 2. The tool checks the full old row, every consumer and all four sheets in each affected world. A compiler assignment in any slot blocks a full row change. Use the single slot form to preserve empty slots.

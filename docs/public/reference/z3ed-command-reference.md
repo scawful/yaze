@@ -620,6 +620,11 @@ and hole-warp changes validate the complete serializer footprint: the selected
 room's 14-byte header and its two-byte message ID. Successful non-mock writes
 require a completed destination backup before replacement.
 
+`--property bg2 --value 0`-`7` sets the BG2 mode in header byte 0 bits 5-7 and
+keeps the dark-room bit and collision mode. A room with deep water needs a
+nonzero value: with `0` the game treats the water as a drop to the floor below
+and Link never starts to swim.
+
 The collision and water-fill JSON import commands validate without mutation
 when `--dry-run` is present. Without it, they immediately save the active ROM
 with a required backup. `--sandbox` redirects that save and backup to the
@@ -661,7 +666,8 @@ variable `YAZE_EXPERIMENTAL_PAGE_TILE16=1` (exactly `1`; other values are
 ignored). The variable has the same effect as passing the flag on every command:
 writes still need `--write` (and `--allow-project-rom` for a project ROM), and
 commands that name the flag explicitly, such as `--native-source` imports and
-`overworld-apply-endpoint-plan`, still require it.
+`overworld-apply-endpoint-plan`, still require it. `proposal-preview` reads
+hash-checked private copies, so the project's saved setting is enough there.
 
 - `overworld-describe-map --screen <hex>`
 - `overworld-get-tile --map <hex> --x <area_tile_x> --y <area_tile_y>`
@@ -1010,8 +1016,8 @@ writes the following files.
 - `map-XX.png` for each changed overworld area, with the baseline on the left
   and the private ROM on the right. A large area gets one picture, named after
   its parent map.
-- `preview.json`, which lists the changed maps, what changed on each one, the
-  picture files and any render warnings.
+- `preview.json`, which lists the changed maps, a one-line `summary` and every
+  change for each one, the picture files and any render warnings.
 
 It stops when either ROM is missing or no longer matches the SHA-256 recorded
 with the offer. `live_rom.status` in `preview.json` says whether the project
@@ -1020,6 +1026,8 @@ ROM is still the baseline: `same_as_baseline`, `same_as_private`,
 
 Only overworld maps are drawn. `not_compared` lists what the pictures do not
 cover, so a private ROM with only dungeon or code changes has no pictures.
+When the project selects source graphics, both sides use them, so changes a
+private ROM makes to those graphics are not shown.
 
 `proposal-open --id` opens a queued entry of any kind in the project that is
 already open in yaze. The active project stays open. Choose **Pictures** beside

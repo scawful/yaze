@@ -12,6 +12,7 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "core/source_artifact_publisher.h"
 #include "hacks/oracle/fortress_sprite_graphics.h"
 #include "nlohmann/json.hpp"
 #include "rom/snes.h"
@@ -22,6 +23,37 @@ namespace yaze::zelda3 {
 namespace {
 
 using nlohmann::json;
+
+// Oracle's test_overworld_sprite_art.py walks these draw paths on the CPU.
+// The low bit in the OAM property selects the page. An $EE on page 0
+// references global $7A, regardless of the variable sheet in SP3.
+bool HasFixedWhirlpoolDraw(const Rom& rom, int map, int phase, int row) {
+  if (phase != 1 && phase != 2)
+    return false;
+  const bool measured =
+      (map == 0x0A && (row == 7 || row == 4)) || (map == 0x0F && row == 3) ||
+      ((map == 0x15 || map == 0x18 || map == 0x33 || map == 0x35) &&
+       row == 4) ||
+      (map == 0x35 && phase == 2 && (row == 0x0E || row == 0x39));
+  if (!measured)
+    return false;
+  // Match check_sprite_sheet_compat._measured_outdoor_draws, including the
+  // dispatch table and the branch that sends Castle to a different handler.
+  constexpr std::pair<uint32_t, size_t> spans[] = {
+      {0x1E8BB5, 2},  {0x0DB85C, 21}, {0x0DB413, 1},
+      {0x1EEE56, 10}, {0x1EEEA5, 49}, {0x06DBF0, 8},
+      {0x06DC10, 60}, {0x06DBBE, 1},  {0x06DAE3, 1},
+  };
+  std::string code;
+  for (const auto& [address, length] : spans) {
+    const auto pc = SnesToPc(address);
+    if (pc + length > rom.size())
+      return false;
+    code.append(reinterpret_cast<const char*>(rom.data() + pc), length);
+  }
+  return core::ComputeSourceArtifactSha256(code) ==
+         "db82ac275529b6bd89a77c7ccd7ad811207722575d9593dbf95f625f7151939a";
+}
 
 // Oracle's room-local loaders are linked independently on each build. Validate
 // both cache paths, the exact dispatch and the draw before changing a binding.
@@ -1376,6 +1408,8 @@ absl::StatusOr<SpriteLocationContext> BuildOverworldSpriteLocationContext(
   ctx.parent_id = parent_id;
   ctx.phase = phase;
   ctx.effective_spr_gfx = spr_gfx;
+  ctx.fixed_whirlpool_draw = apply_oracle_load_overrides &&
+                             HasFixedWhirlpoolDraw(rom, map_id, phase, spr_gfx);
   auto raw = ReadSpriteBlocksetRaw(rom, ctx.effective_spr_gfx);
   if (!raw.ok())
     return raw.status();
@@ -1456,6 +1490,15 @@ SpriteLoadEvaluation EvaluateSpriteLocationLoad(
   std::optional<SpriteSlotRequirement> primary = entry->primary;
   std::optional<SpriteSlotRequirement> alt_slot = entry->alt_slot;
   const auto* ov = FindOverride(*entry, ctx, *catalog);
+  if (!ov && sprite_id == 0xBA &&
+      ctx.scope == SpriteRequirementScope::kOverworld &&
+      ctx.fixed_whirlpool_draw && entry->name == "Whirlpool" &&
+      entry->kind == SpriteRequirementKind::kStaticSheet && primary &&
+      primary->slot == 3 && entry->scope != SpriteRequirementScope::kDungeon) {
+    eval.status = SpriteLoadStatus::kExemptPage0;
+    eval.note = "Whirlpool uses fixed sheet $7A, page 0, tile $EE";
+    return eval;
+  }
   if (ov) {
     eval.matched_override = true;
     eval.note = ov->note;

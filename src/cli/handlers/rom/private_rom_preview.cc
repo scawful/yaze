@@ -19,6 +19,7 @@
 #include "app/service/render_service.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "core/features.h"
+#include "core/gfx_sheet_source.h"
 #include "core/project.h"
 #include "core/rom_settings.h"
 #include "core/source_artifact_publisher.h"
@@ -110,6 +111,39 @@ std::vector<std::string> PrivateRomChangedMap::Sentences() const {
   return sentences;
 }
 
+std::string PrivateRomChangedMap::Summary() const {
+  // Screens that were added, removed or moved to another area say so in words.
+  MapDiffResult placement;
+  placement.map_id = diff.map_id;
+  placement.before_present = diff.before_present;
+  placement.after_present = diff.after_present;
+  placement.parent_before = diff.parent_before;
+  placement.parent_after = diff.parent_after;
+  auto parts = MapDiffSentences(placement);
+  if (diff.before_present != diff.after_present)
+    return absl::StrJoin(parts, ", ");
+
+  const auto count = [&parts](size_t n, const char* one, const char* many) {
+    if (n)
+      parts.push_back(absl::StrFormat("%d %s", n, n == 1 ? one : many));
+  };
+  const auto entities = [](const MapDiffEntityResult& result) {
+    return result.added.size() + result.removed.size() + result.moved.size() +
+           result.changed.size();
+  };
+  size_t sprites = 0;
+  for (const auto& state : diff.sprites)
+    sprites += entities(state);
+  count(diff.tiles.size(), "Tile16 cell", "Tile16 cells");
+  count(redrawn_cells, "cell with redrawn Tile16 artwork",
+        "cells with redrawn Tile16 artwork");
+  count(sprites, "sprite change", "sprite changes");
+  count(entities(diff.entrances), "entrance change", "entrance changes");
+  count(entities(diff.exits), "exit change", "exit changes");
+  count(entities(diff.items), "item change", "item changes");
+  return absl::StrJoin(parts, ", ");
+}
+
 std::string PrivateRomChangedArea::Label() const {
   return absl::StrCat(
       maps.size() == 1 ? "Map " : "Maps ",
@@ -172,10 +206,14 @@ absl::StatusOr<std::unique_ptr<PrivateRomPreview>> PrivateRomPreview::Create(
 
   const ScopedProjectSettings settings(state->addresses, state->flags);
   for (Rom* rom : {&state->before, &state->after}) {
-    if (project)
-      rom::AdmitProjectExperimentalPageTile16(*project, rom);
-    if (rom::EnvRequestsExperimentalPageTile16())
+    // These are copies in memory, never saved. The saved project's opt-in covers
+    // them, as it does for live proposals: a private ROM has its own path and
+    // hash, so the check that ties the opt-in to the project's own ROM file
+    // would refuse every one.
+    if ((project && project->experimental_page_tile16) ||
+        rom::EnvRequestsExperimentalPageTile16()) {
       rom->EnableExperimentalPageTile16();
+    }
   }
 
   ASSIGN_OR_RETURN(auto comparison,
@@ -202,10 +240,25 @@ absl::StatusOr<std::unique_ptr<PrivateRomPreview>> PrivateRomPreview::Create(
     state->areas.push_back(std::move(area));
 
   if (!state->areas.empty()) {
+    // The expected hash names the project's own ROM, so no private copy can
+    // match it. The caller has already checked both files against the SHA-256
+    // recorded with the offer. The ROM role and graphics layout checks stay.
+    std::optional<project::YazeProject> render_project;
+    if (project) {
+      render_project = *project;
+      render_project->rom_metadata.expected_hash.clear();
+    }
+    const auto* sources = render_project ? &*render_project : nullptr;
     RETURN_IF_ERROR(app::service::LoadProjectRenderGameData(
-        state->before, project, state->before_data));
+        state->before, sources, state->before_data));
     RETURN_IF_ERROR(app::service::LoadProjectRenderGameData(
-        state->after, project, state->after_data));
+        state->after, sources, state->after_data));
+    if (project && (core::GfxSheetSource::Selected(*project) ||
+                    !project->overworld_graphics_preview.empty())) {
+      state->not_compared.push_back(
+          "Both pictures use the project's source graphics. A private ROM's "
+          "own changes to those graphics are not shown.");
+    }
     ASSIGN_OR_RETURN(auto graphics, ResolveOverworldRenderGraphicsPreview(
                                         project, std::nullopt));
     state->graphics_preview = std::move(graphics.preview);

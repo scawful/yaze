@@ -196,6 +196,67 @@ absl::StatusOr<SpritePartition> ReadSpritePartition(
   }
   return result;
 }
+
+// A list in a later phase can also be an input to a source patch. Keep the
+// existing locations of unchanged streams when possible. A fully packed save
+// is still available if the gaps cannot accommodate all the changed lists.
+using SpritePointers = std::map<std::vector<uint8_t>, uint16_t>;
+void TryToKeepMainSpriteLocations(const std::vector<uint8_t>& baseline,
+                                  const LyraLayoutInspection& layout,
+                                  const SpritePartition& pool,
+                                  SpritePointers& shared,
+                                  std::vector<uint8_t>& payload) {
+  const size_t size = pool.end - pool.begin;
+  std::vector<uint8_t> occupied(size, 0);
+  SpritePointers assigned;
+  for (size_t phase = 0; phase < pool.lists.size(); ++phase) {
+    const auto table = Entry(layout, 16 + phase).pc_address;
+    for (size_t map = 0; map < pool.count; ++map) {
+      const auto& bytes = pool.lists[phase][map];
+      auto& pointer = assigned[bytes];
+      if (pointer != 0)
+        continue;
+      // ReadSpritePartition already checked all original pointers and mirrors.
+      const auto old = Word(baseline, table + map * 2);
+      const size_t at = pool.bank_base + old;
+      if (bytes.size() > pool.end - at ||
+          !std::equal(bytes.begin(), bytes.end(), baseline.begin() + at))
+        continue;
+      auto pos = occupied.begin() + (at - pool.begin);
+      if (std::find(pos, pos + bytes.size(), 1) != pos + bytes.size())
+        return;
+      std::fill_n(pos, bytes.size(), 1);
+      pointer = old;
+    }
+  }
+  // Place the largest new lists first. A shared list consumes one slot, even
+  // if several maps or phases start using it in the same edit.
+  std::vector<SpritePointers::iterator> pending;
+  for (auto it = assigned.begin(); it != assigned.end(); ++it)
+    if (it->second == 0)
+      pending.push_back(it);
+  std::stable_sort(pending.begin(), pending.end(), [](auto a, auto b) {
+    return a->first.size() > b->first.size();
+  });
+  for (const auto it : pending) {
+    const auto length = it->first.size();
+    const auto pos = std::search_n(occupied.begin(), occupied.end(), length, 0);
+    if (pos == occupied.end())
+      return;
+    std::fill_n(pos, length, 1);
+    it->second = static_cast<uint16_t>(pool.begin - pool.bank_base +
+                                       (pos - occupied.begin()));
+  }
+  // Keep holes byte-for-byte intact. They are available to a later edit,
+  // and are not counted by MeasureNativeMainSpriteData.
+  const auto used_end = std::find(occupied.rbegin(), occupied.rend(), 1).base();
+  payload.assign(baseline.begin() + pool.begin,
+                 baseline.begin() + pool.begin + (used_end - occupied.begin()));
+  for (const auto it : pending)
+    std::copy(it->first.begin(), it->first.end(),
+              payload.begin() + (pool.bank_base + it->second - pool.begin));
+  shared = std::move(assigned);
+}
 }  // namespace
 
 absl::StatusOr<NativeSpriteDataRoom> MeasureNativeMainSpriteData(
@@ -302,8 +363,10 @@ PlanNativeOverworldSpriteSave(
                                           partition == 0 ? 0 : 100, false);
     if (!data_status.ok())
       return data_status;
-    std::map<std::vector<uint8_t>, uint16_t> shared;
+    SpritePointers shared;
     std::vector<uint8_t> payload;
+    if (partition == 0)
+      TryToKeepMainSpriteLocations(baseline, layout, *pool, shared, payload);
     for (int phase = 0; phase < 3; ++phase) {
       const auto& table = Entry(layout, 16 + phase);
       const size_t at = table.pc_address + first * 2;

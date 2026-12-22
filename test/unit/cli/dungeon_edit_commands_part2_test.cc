@@ -1516,6 +1516,37 @@ TEST(DungeonEditCommandsTest,
   EXPECT_EQ(ReadFile(backups.front()), disk_before);
 }
 
+TEST(DungeonEditCommandsTest, SetRoomPropertyBg2ChangesOnlyTheModeBits) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  const uint8_t byte_before = rom.vector()[kRoomHeaderDataPc];
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+
+  for (const int mode : {4, 0, 6}) {
+    SCOPED_TRACE(mode);
+    std::vector<uint8_t> expected = rom.vector();
+    // The dark bit and the collision mode below bits 5-7 must survive.
+    expected[kRoomHeaderDataPc] =
+        static_cast<uint8_t>((byte_before & 0x1F) | (mode << 5));
+    std::string output;
+    const absl::Status status =
+        handler.Run({"--mock-rom", "--room=0x00", "--property=bg2",
+                     absl::StrFormat("--value=%d", mode), "--format=json"},
+                    &rom, &output);
+    ASSERT_TRUE(status.ok()) << status;
+    EXPECT_EQ(rom.vector(), expected);
+  }
+
+  const std::vector<uint8_t> before = rom.vector();
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--mock-rom", "--room=0x00", "--property=bg2",
+                   "--value=0x08", "--format=json"},
+                  &rom, &output);
+  ExpectInvalidArgument(status, "bg2 must be in range 0..7");
+  EXPECT_EQ(rom.vector(), before);
+}
+
 TEST(DungeonEditCommandsTest, SetRoomPropertySavesBackupAndReopens) {
   Rom rom;
   InitializeRoomHeaderRom(&rom);
