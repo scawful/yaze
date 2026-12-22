@@ -1,5 +1,9 @@
 #include "cli/handlers/game/dungeon_edit_commands_internal.h"
 
+#include <array>
+#include <vector>
+
+#include "absl/strings/str_split.h"
 #include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/room_entrance.h"
 
@@ -61,6 +65,54 @@ absl::StatusOr<std::optional<bool>> ParseOptionalBoolFlag(
         "Invalid --%s value '%s' (expected 0|1|true|false)", name, *raw));
   }
   return parsed;
+}
+
+// One camera-boundary byte: its JSON name and the record member it edits.
+// Order matches the eight bytes stored per entrance in kScrollEdge.
+struct CameraBoundaryField {
+  const char* name;
+  uint8_t zelda3::RoomEntrance::* member;
+};
+
+constexpr std::array<CameraBoundaryField, 8> kCameraBoundaryFields = {{
+    {"camera_boundary_qn", &zelda3::RoomEntrance::camera_boundary_qn_},
+    {"camera_boundary_fn", &zelda3::RoomEntrance::camera_boundary_fn_},
+    {"camera_boundary_qs", &zelda3::RoomEntrance::camera_boundary_qs_},
+    {"camera_boundary_fs", &zelda3::RoomEntrance::camera_boundary_fs_},
+    {"camera_boundary_qw", &zelda3::RoomEntrance::camera_boundary_qw_},
+    {"camera_boundary_fw", &zelda3::RoomEntrance::camera_boundary_fw_},
+    {"camera_boundary_qe", &zelda3::RoomEntrance::camera_boundary_qe_},
+    {"camera_boundary_fe", &zelda3::RoomEntrance::camera_boundary_fe_},
+}};
+
+absl::StatusOr<std::optional<std::array<uint8_t, 8>>> ParseCameraBoundaries(
+    const resources::ArgumentParser& parser) {
+  const auto raw = parser.GetString("camera-boundaries");
+  if (!raw.has_value()) {
+    if (parser.HasFlag("camera-boundaries")) {
+      return absl::InvalidArgumentError(
+          "--camera-boundaries requires eight hex bytes");
+    }
+    return std::nullopt;
+  }
+  const std::vector<std::string> parts = absl::StrSplit(*raw, ',');
+  std::array<uint8_t, 8> values{};
+  if (parts.size() != values.size()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "--camera-boundaries requires eight comma-separated hex bytes "
+        "(qn,fn,qs,fs,qw,fw,qe,fe), got %d",
+        static_cast<int>(parts.size())));
+  }
+  for (size_t i = 0; i < values.size(); ++i) {
+    int parsed = 0;
+    if (!ParseHexString(parts[i], &parsed) || parsed < 0 || parsed > 0xFF) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Invalid --camera-boundaries byte %d '%s'",
+                          static_cast<int>(i), parts[i]));
+    }
+    values[i] = static_cast<uint8_t>(parsed);
+  }
+  return values;
 }
 
 std::string FormatFieldValue(uint16_t value, uint32_t width) {
@@ -225,6 +277,8 @@ absl::Status DungeonSetEntranceCommandHandler::Execute(
   ASSIGN_OR_RETURN(
       const auto opt_camera_trigger_y,
       ParseOptionalHexInRange(parser, "camera-trigger-y", 0x0000, 0xFFFF));
+  ASSIGN_OR_RETURN(const auto opt_camera_boundaries,
+                   ParseCameraBoundaries(parser));
   ASSIGN_OR_RETURN(const auto opt_faces_down,
                    ParseOptionalBoolFlag(parser, "faces-down"));
 
@@ -382,6 +436,19 @@ absl::Status DungeonSetEntranceCommandHandler::Execute(
     record_field("camera_trigger_y", zelda3::EntranceField::kCameraYTrigger, 2,
                  before.camera_trigger_y_, val);
     edited.camera_trigger_y_ = val;
+  }
+  if (opt_camera_boundaries.has_value()) {
+    for (size_t i = 0; i < kCameraBoundaryFields.size(); ++i) {
+      const auto& boundary = kCameraBoundaryFields[i];
+      const uint8_t val = (*opt_camera_boundaries)[i];
+      record_field(boundary.name, zelda3::EntranceField::kScrollEdge, 1,
+                   before.*boundary.member, val);
+      edits.back().primary_pc += static_cast<uint32_t>(i);
+      if (edits.back().legacy_pc.has_value()) {
+        *edits.back().legacy_pc += static_cast<uint32_t>(i);
+      }
+      edited.*boundary.member = val;
+    }
   }
   if (opt_faces_down.has_value()) {
     edited.set_faces_down(*opt_faces_down);

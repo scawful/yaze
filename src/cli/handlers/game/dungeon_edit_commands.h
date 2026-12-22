@@ -778,6 +778,7 @@ class DungeonSetEntranceCommandHandler : public resources::CommandHandler {
            "[--scroll-quadrant <hex>] [--music <hex>] [--x <hex>] [--y <hex>] "
            "[--camera-x <hex>] [--camera-y <hex>] "
            "[--camera-trigger-x <hex>] [--camera-trigger-y <hex>] "
+           "[--camera-boundaries <qn,fn,qs,fs,qw,fw,qe,fe>] "
            "[--faces-down <0|1>] [--expect-dungeon-id <hex>] "
            "[--expect-exit <hex>] [--expect-room <hex>] "
            "[--no-sync-legacy] [--manifest <path>] [--write] "
@@ -797,6 +798,10 @@ class DungeonSetEntranceCommandHandler : public resources::CommandHandler {
         {"exit", "Overworld door tilemap word kEntranceExit (0x0000-0xFFFF)",
          ""},
         {"room", "Destination room ID in hex", ""},
+        {"camera-boundaries",
+         "Eight comma-separated hex bytes in stored order: "
+         "qn,fn,qs,fs,qw,fw,qe,fe",
+         ""},
         {"expect-dungeon-id", "Optional CAS guard for current dungeon_id byte",
          ""},
         {"expect-exit", "Optional CAS guard for current kEntranceExit word",
