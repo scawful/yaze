@@ -1155,6 +1155,79 @@ TEST(LyraLayoutDescriptorTest,
   }
 }
 
+TEST(LyraLayoutDescriptorTest, MainSpriteEditKeepsOtherNightRowsInPlace) {
+  // An area regroup can change a list in phase 0. Moving the unrelated night
+  // list breaks a source patch which owns its bytes at a fixed address.
+  NativeDirectoryFixture fixture;
+  fixture.SeedNativeSpritePrefix();
+  constexpr int kNight = 0x4C882;
+  constexpr int kRow = 0x1A * 2;
+  const std::vector<uint8_t> night = {2, 3, 0x52, 0xFF};
+  std::copy(night.begin(), night.end(), fixture.bytes.begin() + kNight);
+  const int table = fixture.Entry(18).pc_address;
+  fixture.Word(table + kRow, 0xC882);
+  fixture.Word(0x1416B8 + kRow, 0xC882);
+  fixture.Seal();
+
+  const std::vector<uint8_t> moved = {1, 4, 0x62, 4, 6, 0x52, 0xFF};
+  std::vector<rom::NativeOverworldSpriteEdit> edits = {
+      {0, 0x86, moved}, {1, 0x86, moved}, {2, 0x1A, night}};
+  const auto plan = rom::PlanNativeOverworldSpriteSave(fixture.bytes, edits);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  auto image = fixture.bytes;
+  for (const auto& write : *plan)
+    std::copy(write.bytes.begin(), write.bytes.end(),
+              image.begin() + write.address);
+  auto pointer = [&](int pc) {
+    return image[pc] | (image[pc + 1] << 8);
+  };
+  EXPECT_EQ(pointer(table + kRow), 0xC882);
+  EXPECT_EQ(pointer(0x1416B8 + kRow), 0xC882);
+  EXPECT_TRUE(std::equal(night.begin(), night.end(), image.begin() + kNight));
+  // Other maps still share the old empty list. The two new lists share one
+  // allocation even though the pool now follows physical order.
+  EXPECT_EQ(pointer(0x141438), 0xC881);
+  const int picked = pointer(0x141438 + 2 * 0x86);
+  EXPECT_EQ(picked, pointer(0x141578 + 2 * 0x86));
+  EXPECT_EQ(picked, pointer(fixture.Entry(16).pc_address + 2 * 0x86));
+  EXPECT_TRUE(
+      std::equal(moved.begin(), moved.end(), image.begin() + 0x40000 + picked));
+  const auto room = rom::MeasureNativeMainSpriteData(fixture.bytes, edits);
+  ASSERT_TRUE(room.ok()) << room.status();
+  EXPECT_EQ(room->used, 12);
+}
+
+TEST(LyraLayoutDescriptorTest, MainSpriteSaveCompactsWhenTheGapsAreTooSmall) {
+  NativeDirectoryFixture fixture;
+  fixture.SeedNativeSpritePrefix();
+  // A twelve-byte pool, four pinned bytes in the middle and the empty list at
+  // the start. Only a compact layout can hold one more seven-byte list.
+  fixture.Word(0x4C298, 0xC88D);
+  const std::vector<uint8_t> old = {2, 3, 0x52, 0xFF};
+  std::copy(old.begin(), old.end(), fixture.bytes.begin() + 0x4C886);
+  fixture.Word(fixture.Entry(18).pc_address, 0xC886);
+  fixture.Word(0x1416B8, 0xC886);
+  fixture.Seal();
+  const std::vector<rom::NativeOverworldSpriteEdit> edits = {
+      {0, 0x86, {1, 4, 0x62, 4, 6, 0x52, 0xFF}}};
+  const auto plan = rom::PlanNativeOverworldSpriteSave(fixture.bytes, edits);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  auto image = fixture.bytes;
+  for (const auto& write : *plan)
+    std::copy(write.bytes.begin(), write.bytes.end(),
+              image.begin() + write.address);
+  for (const auto& [pc, expected] :
+       std::array<std::pair<int, std::vector<uint8_t>>, 2>{
+           {{0x1416B8, old}, {0x141438 + 2 * 0x86, edits.front().value}}}) {
+    const auto at = 0x40000 + image[pc] + (image[pc + 1] << 8);
+    ASSERT_GE(at, 0x4C881);
+    ASSERT_LE(at + expected.size(), 0x4C88D);
+    EXPECT_TRUE(
+        std::equal(expected.begin(), expected.end(), image.begin() + at));
+  }
+  EXPECT_EQ(image[0x4C88D], fixture.bytes[0x4C88D]);
+}
+
 // The measured size must be the size Save writes, up to the last byte.
 TEST(LyraLayoutDescriptorTest, MainSpriteDataMeasureMatchesTheSavePlan) {
   NativeDirectoryFixture fixture;

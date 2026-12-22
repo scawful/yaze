@@ -12,7 +12,7 @@ using namespace authoring_save_workflow_test_support;
 
 void authoring_save_workflow_test_support::AuthoringSaveWorkflowTest::
     QualifySpecialArea(zelda3::AreaSizeEnum size, int child, int x, int y) {
-  constexpr int kParent = 0x86;
+  const int kParent = child - (size == zelda3::AreaSizeEnum::WideArea ? 1 : 8);
   const auto fixture = CopyProject("yaze_oracle_special_area_save");
   Open(fixture);
   ASSERT_TRUE(core::FeatureFlags::get().overworld.kSaveOverworldMaps);
@@ -93,8 +93,32 @@ void authoring_save_workflow_test_support::AuthoringSaveWorkflowTest::
 }
 
 TEST_F(AuthoringSaveWorkflowTest, OracleWideSpecialAreaCanvasSaveReopens) {
-  // $86 -> $87, crossing the east edge at local Tile16 x=31.
-  QualifySpecialArea(zelda3::AreaSizeEnum::WideArea, 0x87, 6 * 32 + 31, 4);
+  // $8E -> $8F crosses the east seam without moving the Tower return.
+  QualifySpecialArea(zelda3::AreaSizeEnum::WideArea, 0x8F, 6 * 32 + 31, 32 + 4);
+}
+
+TEST_F(AuthoringSaveWorkflowTest, OracleWideRegroupKeepsCustomTowerReturn) {
+  const auto fixture = CopyProject("yaze_keep_tower_return");
+  Open(fixture);
+  auto* editor = LoadedOverworld(manager_.get());
+  ASSERT_NE(editor, nullptr);
+  auto& world = editor->overworld();
+  // Reproduce the $87 return even on a fixture predating the Tower. Its
+  // vertical scroll is 32 pixels above the automatic value for this spawn.
+  world.mutable_exits()->emplace_back(0x90, 0x87, 0x00D0, 56, 3712, 168, 3832,
+                                      167, 3839, 0, 0, 0, 0);
+  const auto before = world.CaptureNativeAreaSnapshot();
+  ASSERT_TRUE(before.ok()) << before.status();
+  const auto status = AuthoringSaveWorkflowTestPeer::EditAreaSize(
+      *editor, 0x86, zelda3::AreaSizeEnum::WideArea);
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  EXPECT_TRUE(absl::StrContains(status.message(), "custom scroll/camera"))
+      << status;
+  const auto after = world.CaptureNativeAreaSnapshot();
+  ASSERT_TRUE(after.ok()) << after.status();
+  EXPECT_EQ(*after, *before);
+  EXPECT_EQ(util::ComputeFileSha1Hex(fixture.rom.string()),
+            fixture.source_hash);
 }
 
 TEST_F(AuthoringSaveWorkflowTest, OracleTallSpecialAreaCanvasSaveReopens) {
