@@ -278,6 +278,64 @@ TEST(SpritePreviewExportTest, OracleRoomsChangeSharedActors) {
   EXPECT_NE(name(0x61, 0, 0x90), "Beamos (Sky)");
 }
 
+// Rooms $05C and $0B1 list sprite sets without the Leever and Slime sheets, so
+// a pose read from the room's own sheets drew part of another sprite there.
+TEST(SpritePreviewExportTest, OracleActorsKeepTheirSheetInEveryRoom) {
+  constexpr auto kOverworld = SpritePreviewScope::kOverworld;
+  constexpr auto kDungeon = SpritePreviewScope::kDungeon;
+  const auto resolve = [](uint8_t id, const SpritePreviewPlacement& placement) {
+    return SpriteOamRegistry::ResolvePreviewLayout(id, "Oracle of Secrets",
+                                                   placement);
+  };
+  struct Case {
+    uint8_t id;
+    SpritePreviewPlacement placement;
+    uint16_t sheet;
+  };
+  const Case cases[] = {
+      {0x07, {kDungeon, 1, 0x119}, 0xBF},  {0x07, {kOverworld, 0, 0x17}, 0xBF},
+      {0x0A, {kOverworld, 0, 0x40}, 0xB5}, {0x18, {kDungeon, 0, 0x06F}, 0x91},
+      {0x1E, {kDungeon, 0, 0x08A}, 0xC5},  {0x41, {kOverworld, 0, 0x30}, 0xBC},
+      {0x42, {kOverworld, 0, 0x30}, 0xBC}, {0x59, {kOverworld, 0, 0x2A}, 0xB5},
+      {0x5A, {kOverworld, 0, 0x29}, 0xB5}, {0x5B, {kDungeon, 0, 0x00C}, 0x92},
+      {0x5C, {kDungeon, 0, 0x00C}, 0x92},  {0x6D, {kDungeon, 0, 0x0AB}, 0x8F},
+      {0x6F, {kDungeon, 0, 0x0E9}, 0x8F},  {0x71, {kDungeon, 0, 0x05C}, 0x8E},
+      {0x8A, {kDungeon, 0, 0x13D}, 0xC5},  {0x8F, {kDungeon, 0, 0x0B1}, 0x93},
+      {0xA4, {kDungeon, 0, 0x08A}, 0x82},  {0xAE, {kOverworld, 0, 0x35}, 0x84},
+      {0xAE, {kOverworld, 0, 0x75}, 0x8C}, {0xAF, {kDungeon, 0, 0x095}, 0x82},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(::testing::Message() << "sprite " << int{test.id} << " place "
+                                      << *test.placement.location);
+    const auto* layout = resolve(test.id, test.placement);
+    ASSERT_NE(layout, nullptr);
+    ASSERT_TRUE(layout->graphics_sheet.has_value());
+    EXPECT_EQ(*layout->graphics_sheet, test.sheet);
+    for (const auto& tile : layout->tiles) {
+      EXPECT_LT(tile.tile_id, 0x40);
+    }
+  }
+
+  // Dungeon ID $16 is the whole Zora Temple, not room $016.
+  for (const uint16_t room : {0x016, 0x034, 0x035}) {
+    const auto* urchin = resolve(0xAE, {kDungeon, 0, room});
+    ASSERT_NE(urchin, nullptr);
+    EXPECT_STREQ(urchin->name, "Sea Urchin (Zora Temple)");
+    EXPECT_FALSE(urchin->uploads.empty());
+  }
+  // Bean soil and the vendor share an ID.
+  EXPECT_STREQ(resolve(0x07, {kOverworld, 0, 0x2D})->name,
+               "Magic Bean flower (grown)");
+  EXPECT_STREQ(resolve(0x07, {kOverworld, 0, 0x17})->name, "Bean Vendor");
+
+  // Actors with real room-by-room art still follow the room's sheets.
+  EXPECT_FALSE(resolve(0x04, {kDungeon, 0, 0x04})->graphics_sheet.has_value());
+  EXPECT_FALSE(
+      resolve(0x41, {kOverworld, 0, 0x1B})->graphics_sheet.has_value());
+  EXPECT_FALSE(
+      resolve(0x5A, {kOverworld, 0, 0x40})->graphics_sheet.has_value());
+}
+
 TEST(SpritePreviewExportTest, OraclePicksCrowdLooksFromWhereTheyStand) {
   constexpr auto kOverworld = SpritePreviewScope::kOverworld;
   constexpr auto kDungeon = SpritePreviewScope::kDungeon;
