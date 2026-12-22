@@ -31,7 +31,19 @@ struct Binding {
   bool both, editable;
 };
 
-enum class Kind { kTerrain, kRoom, kSheet, kStudy, kSprite, kObjectArt };
+enum class Kind {
+  kTerrain,
+  kRoom,
+  kSheet,
+  kStudy,
+  kSprite,
+  kObjectArt,
+  kDialogue
+};
+struct DialogueDraft {
+  int id = 0;
+  std::string bank, before, after;
+};
 struct Review {
   Kind kind;
   int id = 0, variant = 0;
@@ -43,12 +55,15 @@ struct Review {
   std::string pixels, study;
   int bpp = 0;
   std::vector<core::ActorPixel> edits;
+  std::vector<DialogueDraft> dialogue_drafts;
+  std::string dialogue_diff;
   // Sprite packs and room-bound tiles can only become independent drawings.
   std::vector<GraphicsScratchAsset> draft_pages;
   bool detached() const {
     return kind == Kind::kStudy || kind == Kind::kSprite ||
            kind == Kind::kObjectArt;
   }
+  bool read_only() const { return kind == Kind::kDialogue; }
 };
 
 std::filesystem::path Home();

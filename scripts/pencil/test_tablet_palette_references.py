@@ -115,6 +115,23 @@ with tempfile.TemporaryDirectory() as tmp:
     query = dict(kind="dungeon", page=1, version=version, variant=-1)
     assert request(dict(query=query))["reference"] == ref
     assert request(dict(query=query, change=change))["outcome"] == "review"
+    # Any playable map palette can be queried using the paired anchor page.
+    other_ow = dict(kind="playable", page=0x2E)
+    original_run_native = Fake.run_native
+    def run_native_with_ow(tmp, src, *args):
+        if args[0] == "overworld-tile16-catalog":
+            return dict(doc, map="0x2E")
+        return original_run_native(tmp, src, *args)
+    Fake.run_native = staticmethod(run_native_with_ow)
+    try:
+        assert request(dict(query=other_ow))["reference"]["target"]["page"] == 0x2E
+        try:
+            request(dict(query=dict(kind="playable", page=192)))
+            raise AssertionError("out-of-range overworld palette accepted")
+        except Fake.Conflict:
+            pass
+    finally:
+        Fake.run_native = staticmethod(original_run_native)
     custom = dict(kind="bound", page=0, key=targets[0]["target"]["key"],
                   version=version, sourceHash="b"*64)
     assert request(dict(query=custom))["reference"]["target"] == targets[0]["target"]

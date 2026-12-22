@@ -163,10 +163,13 @@ struct CompanionTabView: View {
           }.padding(.horizontal).background(.bar)
         }
       } else {
-        YazeHome {
+        YazeHome(reviews: {
           selectedTab = .proposals
           reviewing = true
-        }
+        }, openTab: { tab in
+          selectedTab = tab
+          reviewing = true
+        })
       }
       #endif
     }

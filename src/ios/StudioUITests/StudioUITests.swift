@@ -542,4 +542,100 @@ final class StudioUITests: XCTestCase {
     XCTAssertTrue(app.navigationBars["Mac & Sync"].waitForExistence(timeout:8))
     capture("Mac and Sync")
   }
+
+  func testOraclePlanningToolsAndDialogue() {
+    XCTAssertTrue(app.buttons["home.planning.reference"].waitForExistence(timeout:12), app.debugDescription)
+    capture("Home planning strip")
+
+    tap("home.planning.reference")
+    XCTAssertTrue(app.navigationBars["Project reference"].waitForExistence(timeout:8))
+    XCTAssertTrue(app.staticTexts["Cistern Test Hall"].waitForExistence(timeout:8))
+    capture("Reference locations")
+    tap("Story")
+    XCTAssertTrue(app.staticTexts["EV-001"].waitForExistence(timeout:8))
+    tap("Claims")
+    XCTAssertTrue(app.staticTexts["rom:bank$2A"].waitForExistence(timeout:8))
+    tap("States")
+    XCTAssertTrue(app.staticTexts["$04B"].waitForExistence(timeout:8))
+    tap("Home")
+
+    tap("home.tools")
+    tap("home.tools.palettes")
+    XCTAssertTrue(app.navigationBars["Palettes"].waitForExistence(timeout:8))
+    XCTAssertTrue(app.buttons["palettes.openOverworld"].waitForExistence(timeout:8))
+    capture("Palettes hub")
+    tap("Home")
+
+    tap("home.tools")
+    tap("home.tools.dialogue")
+    XCTAssertTrue(app.navigationBars["Dialogue"].waitForExistence(timeout:8))
+    XCTAssertTrue(app.buttons["dialogue.scope.2"].waitForExistence(timeout:8))
+    tap("dialogue.scope.2")
+    XCTAssertTrue(app.staticTexts["Compiler source"].waitForExistence(timeout:8))
+    capture("Dialogue expanded filter")
+    tap("dialogue.scope.0")
+    let firstMsg = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "$012")).firstMatch
+    XCTAssertTrue(firstMsg.waitForExistence(timeout:8))
+    firstMsg.tap()
+    let editor = app.textViews["dialogue.editor"].firstMatch
+    XCTAssertTrue(editor.waitForExistence(timeout:8))
+    editor.tap()
+    editor.typeText(" This extra clause intentionally exceeds thirty-two characters.")
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "(max 32)")).firstMatch.waitForExistence(timeout:8))
+    capture("Dialogue textbox warning")
+    tap("Save draft")
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@", "Saved locally.")).firstMatch.waitForExistence(timeout:8))
+    app.terminate()
+    app.launch()
+    tap("home.tools")
+    tap("home.tools.dialogue")
+    tap("dialogue.scope.3")
+    XCTAssertTrue(app.staticTexts["Draft"].waitForExistence(timeout:8))
+    capture("Dialogue drafts persisted")
+  }
+
+  func testOverworldAndDungeonGraphics916() {
+    XCTAssertTrue(app.buttons["home.overworld"].waitForExistence(timeout:12), app.debugDescription)
+    XCUIDevice.shared.orientation = .landscapeLeft
+    defer { XCUIDevice.shared.orientation = .portrait }
+    let deadline = Date().addingTimeInterval(5)
+    while app.frame.width < app.frame.height && Date() < deadline {
+      RunLoop.current.run(until:Date().addingTimeInterval(0.2))
+    }
+    Thread.sleep(forTimeInterval:0.6)
+
+    tap("Dungeon")
+    if !app.buttons["studio.room.75"].waitForExistence(timeout:5) {
+      tap("Dungeon")
+    }
+    tap("studio.room.75")
+    verifyCanvas("Dungeon room")
+    tap("studio.room.graphics")
+    XCTAssertTrue(app.buttons["studio.room.palette"].waitForExistence(timeout:8))
+    let slot0 = app.buttons["Open sheet slot 0, sheet $8E"].firstMatch
+    XCTAssertTrue(slot0.waitForExistence(timeout:8))
+    capture("Dungeon room graphics panel")
+    slot0.tap()
+    verifyCanvas("Sheet pixel canvas")
+    tap("Done")
+    verifyCanvas("Dungeon room")
+    tap("Sprites")
+    XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Glow moth")).firstMatch.waitForExistence(timeout:8))
+    capture("Dungeon sprites icons")
+    tap("BackButton")
+    if !app.buttons["home.overworld"].waitForExistence(timeout:4) {
+      tap("Home")
+    }
+
+    tap("home.overworld")
+    XCTAssertTrue(app.buttons["Graphics shelf"].waitForExistence(timeout:12), app.debugDescription)
+    XCTAssertTrue(app.buttons["Map palette"].exists)
+    XCTAssertTrue(app.buttons["Shelf layout"].exists)
+    capture("Overworld full toolbar")
+    tap("Graphics shelf")
+    capture("Overworld graphics shelf")
+    tap("Shelf layout")
+    tap("Bottom")
+    capture("Overworld bottom shelf")
+  }
 }

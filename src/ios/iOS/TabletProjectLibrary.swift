@@ -177,6 +177,36 @@ struct TabletLibraryData: Decodable {
   let routePackets:[TabletRoutePacket]?
   #endif
   let dialogueRevision:String?
+  struct PlanningLocation: Codable, Identifiable {
+    struct RoomRef: Codable {
+      let roomId, name, floor: String
+    }
+    let id, kind, name, entrance, entranceRoom, owScreen, theme, boss, dungeonItem, bigChestRoom: String
+    let blockset, palette: Int?
+    let rooms: [RoomRef]
+  }
+  struct PlanningEvent: Codable, Identifiable {
+    let id, name, flags, locations, scripts, textIds, evidence, verified, notes: String
+  }
+  struct PlanningClaim: Codable, Identifiable {
+    let id, surface, resource, owner, label, mode, start, end: String
+  }
+  struct PlanningRoomState: Codable, Identifiable {
+    let room, mode: String
+    let clearTags: [String]
+    var id: String { room }
+  }
+  struct PlanningDungeon: Codable, Identifiable {
+    let id, name, entranceRoom: String
+    let expectedBlockset, expectedPalette: Int?
+    let roomCount: Int
+  }
+  let locations: [PlanningLocation]?
+  let events: [PlanningEvent]?
+  let claims: [PlanningClaim]?
+  let roomStates: [PlanningRoomState]?
+  let dungeons: [PlanningDungeon]?
+  let planningRevision: String?
   let sheetChecked: Bool?
   struct Floor: Codable, Equatable {
     let slot, ordinal, basements: Int
@@ -206,6 +236,11 @@ struct TabletLibraryData: Decodable {
       guard version==key.version,let rev=dialogueRevision,rev.count==64,rev.allSatisfy({$0.isHexDigit}),
             let messages,!messages.isEmpty,spriteLinks != nil,chestLinks != nil else { return false }
       return Set(messages.map(\.id)).count==messages.count && messages.allSatisfy { (0...65535).contains($0.id) }
+    }
+    if kind=="planning" {
+      guard version==key.version,let rev=planningRevision,rev.count==64,rev.allSatisfy({$0.isHexDigit}),
+            locations != nil,events != nil,claims != nil,roomStates != nil,dungeons != nil else { return false }
+      return true
     }
     guard version == key.version, image != nil else { return false }
     if kind == "squares" {
@@ -248,7 +283,7 @@ extension YazePencilClient {
       throw LibraryError.unstaged
     }
     guard result.matches(key) else { throw YazePencilError.stale }
-    if key != .catalog && key.kind != "dialogue" {
+    if key != .catalog && key.kind != "dialogue" && key.kind != "planning" {
       let room = key.kind == "room"
       let map = key.kind == "squares"
       guard let png = result.image, let image = UIImage(data:png)?.cgImage,
@@ -319,8 +354,8 @@ enum TabletDomain: String, Identifiable, CaseIterable {
 }
 
 enum TabletLibraryIntent: String, CaseIterable {
-  case browse, palette = "Room palette", dialogue = "Dialogue", plan = "Plan Art"
-  case sprites = "Sprites", squares = "Map squares"
+  case browse, palette = "Room palette", palettes = "Palettes", dialogue = "Dialogue", plan = "Plan Art"
+  case sprites = "Sprites", squares = "Map squares", reference = "Reference"
   func title(_ domain:TabletDomain) -> String { self == .browse ? domain.rawValue : rawValue }
   static func route(_ name:String) -> (TabletDomain,Self)? {
     if let domain = TabletDomain(rawValue:name) { return (domain,.browse) }
@@ -546,6 +581,8 @@ struct TabletProjectLibrary: View {
                                       initialEntry:resumeKey)
     case .squares: TabletSquares(client:client,page:page,enabled:enabled,
       key:.init(kind:"squares",id:0,variant:0,version:catalog.version))
+    case .palettes: TabletPaletteHub(client:client,page:page,enabled:enabled,catalog:catalog)
+    case .reference: TabletOracleReference(client:client,page:page,enabled:enabled,version:catalog.version,catalog:catalog)
     default: TabletDialogue(client:client,page:page,enabled:enabled,version:catalog.version,room:nil)
     }
   }
@@ -633,7 +670,7 @@ struct TabletProjectLibrary: View {
   var body: some View {
     NavigationStack {
       Group {
-        if [.sprites, .dialogue, .squares].contains(intent), let catalog {
+        if [.sprites, .dialogue, .squares, .palettes, .reference].contains(intent), let catalog {
           standalone(catalog)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -647,7 +684,7 @@ struct TabletProjectLibrary: View {
       .task(id:attempt) {
         if openedIntent && catalog != nil && attempt == 0 { return }
         if !openedIntent && startMinish { window = 4 }
-        if !openedIntent, attempt == 0, [.sprites, .dialogue, .squares].contains(intent),
+        if !openedIntent, attempt == 0, [.sprites, .dialogue, .squares, .palettes, .reference].contains(intent),
            let list = try? client.cachedLibrary(.catalog, page:page) {
           catalog = list
           saved = client.downloaded(page:page, version:list.version)
@@ -1221,6 +1258,112 @@ struct TabletDoors:View {
   }
 }
 
+/// Pure Swift mirror of desktop `ValidateMessageLineWidths` (`kMaxLineWidth = 32`)
+/// with separate reporting for unresolved `[D:xx]` dictionary tokens.
+enum TabletDialogueLint {
+  struct Line: Equatable {
+    let number: Int
+    let text: String
+    let visibleChars: Int
+    let dictionaryTokens: Int
+    let breaker: String
+    let whitespaceOnly: Bool
+    var exceedsLimit: Bool { visibleChars > 32 && !whitespaceOnly }
+  }
+
+  static func lines(in message: String) -> [Line] {
+    var result: [Line] = []
+    var current = ""
+    var visible = 0
+    var dictTokens = 0
+    var allSpaces = true
+    var i = message.startIndex
+    var lineNum = 1
+    while i < message.endIndex {
+      let ch = message[i]
+      if ch == "[" {
+        guard let close = message[i...].firstIndex(of: "]") else { break }
+        let token = String(message[i...close])
+        i = message.index(after: close)
+        if ["[1]", "[2]", "[3]", "[V]", "[K]"].contains(token) {
+          result.append(Line(number: lineNum, text: current, visibleChars: visible,
+                             dictionaryTokens: dictTokens, breaker: token,
+                             whitespaceOnly: allSpaces))
+          lineNum += 1
+          current = ""
+          visible = 0
+          dictTokens = 0
+          allSpaces = true
+        } else {
+          if token.hasPrefix("[D:") { dictTokens += 1 }
+          current += token
+        }
+        continue
+      }
+      if ch != " " { allSpaces = false }
+      visible += 1
+      current.append(ch)
+      i = message.index(after: i)
+    }
+    if !current.isEmpty || result.isEmpty {
+      result.append(Line(number: lineNum, text: current, visibleChars: visible,
+                         dictionaryTokens: dictTokens, breaker: "",
+                         whitespaceOnly: allSpaces))
+    }
+    return result
+  }
+
+  static func warnings(in message: String) -> [String] {
+    lines(in: message).compactMap { line in
+      guard line.exceedsLimit else { return nil }
+      return "Line \(line.number): \(line.visibleChars) visible characters (max 32)"
+    }
+  }
+}
+
+enum TabletDialogueDraftStore {
+  struct Revision: Codable {
+    let version, source: String
+    let before: TabletLibraryData.Message
+    let after: String
+  }
+
+  static func folder(version: String, revision: String) -> URL {
+    URL.applicationSupportDirectory.appendingPathComponent("Yaze/Dialogue/\(version)/\(revision)")
+  }
+
+  static func file(version: String, revision: String, id: Int) -> URL {
+    folder(version: version, revision: revision).appendingPathComponent("\(id).json")
+  }
+
+  static func loadAll(version: String, revision: String) -> [Int: Revision] {
+    let dir = folder(version: version, revision: revision)
+    guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+    else { return [:] }
+    var result: [Int: Revision] = [:]
+    for url in files where url.pathExtension == "json" {
+      guard let bytes = try? Data(contentsOf: url),
+            let rev = try? JSONDecoder().decode(Revision.self, from: bytes),
+            rev.version == version, rev.source == revision else { continue }
+      result[rev.before.id] = rev
+    }
+    return result
+  }
+
+  static func exportURL(version: String, revision: String, drafts: [Revision]) throws -> URL {
+    struct Bundle: Codable {
+      let schema, version, dialogueRevision: String
+      let drafts: [Revision]
+    }
+    let url = FileManager.default.temporaryDirectory
+      .appendingPathComponent("yaze-dialogue-drafts-\(version.prefix(8)).json")
+    let bundle = Bundle(schema: "yaze.ipad.dialogue_drafts.v1", version: version,
+                        dialogueRevision: revision, drafts: drafts.sorted { $0.before.id < $1.before.id })
+    try JSONEncoder().encode(bundle).write(to: url, options: .atomic)
+    return url
+  }
+}
+
 struct TabletDialogue:View {
   let client:YazePencilClient
   let page:Int
@@ -1230,26 +1373,83 @@ struct TabletDialogue:View {
   @State private var library:TabletLibraryData?
   @State private var query=""
   @State private var section=0
+  @State private var scope=0 // 0 All, 1 ROM, 2 Expanded, 3 Drafts, 4 Linked
   @State private var status="Loading dialogue…"
+  @State private var drafts:[Int:TabletDialogueDraftStore.Revision]=[:]
+  @State private var sending=false
+  @State private var reviewMessage=""
+  @State private var exportFile:URL?
   private var key:TabletLibraryKey { .init(kind:"dialogue",id:0,variant:0,version:version) }
+
+  private func reloadDrafts() {
+    guard let data=library, let rev=data.dialogueRevision else { drafts=[:]; exportFile=nil; return }
+    let loaded=TabletDialogueDraftStore.loadAll(version:data.version,revision:rev)
+    drafts=loaded
+    let changed=loaded.values.filter { $0.after != $0.before.text }
+    exportFile=changed.isEmpty ? nil : (try? TabletDialogueDraftStore.exportURL(
+      version:data.version,revision:rev,drafts:Array(changed)))
+  }
 
   private func load() async {
     library=try? client.cachedLibrary(key,page:page)
+    reloadDrafts()
     if enabled {
-      do { library=try await client.fetchLibrary(key,page:page);status="Paired Mac snapshot";return }
-      catch { if Task.isCancelled { return } }
+      do {
+        library=try await client.fetchLibrary(key,page:page)
+        status="Paired Mac snapshot"
+        reloadDrafts()
+        return
+      } catch { if Task.isCancelled { return } }
     }
     status=library==nil ? "Connect to the updated Mac helper to download dialogue." : "Last downloaded dialogue"
   }
 
+  private func sendBatchReview(_ data:TabletLibraryData) async {
+    guard let rev=data.dialogueRevision else { return }
+    let changed=drafts.values.filter { $0.after != $0.before.text }.sorted { $0.before.id < $1.before.id }
+    guard !changed.isEmpty else { reviewMessage="No changed drafts to send."; return }
+    struct Entry:Encodable { let id:Int; let bank,before,after:String }
+    struct Body:Encodable { let version,dialogueRevision:String; let drafts:[Entry] }
+    struct Request:Encodable { let anchor:String; let dialogueReview:Body }
+    struct Reply:Decodable { let receipt:String; let staged:Int; let area:Int }
+    sending=true
+    defer { sending=false }
+    do {
+      let anchor=try TabletWorldPage.source(page).base
+      let body=Body(version:data.version,dialogueRevision:rev,drafts:changed.prefix(64).map {
+        Entry(id:$0.before.id,bank:$0.before.bank,before:$0.before.text,after:$0.after)
+      })
+      let response=try await YazePencilClient().call("world",body:JSONEncoder().encode(Request(anchor:anchor,dialogueReview:body)),pageID:page)
+      let reply=try JSONDecoder().decode(Reply.self,from:response)
+      guard reply.staged>=1,reply.area==page,reply.receipt.count==64,reply.receipt.allSatisfy(\.isHexDigit)
+      else { throw YazePencilError.invalid }
+      try? StudioDelivery(id:reply.receipt,title:"Dialogue · \(reply.staged) msgs",date:Date()).record(area:page)
+      reviewMessage="Mac review \(reply.receipt.prefix(10)) staged (\(reply.staged)). Source unchanged."
+    } catch YazePencilError.stale {
+      reviewMessage="Mac dialogue changed. Refresh before sending. Drafts kept."
+    } catch {
+      reviewMessage="Review unconfirmed. Check Wi-Fi and updated Mac helper. Drafts kept."
+    }
+  }
+
   @ViewBuilder func link(_ data:TabletLibraryData,_ id:Int?,_ title:String) -> some View {
     if let id,let row=data.messages?.first(where:{$0.id==id}) {
+      let draft=drafts[id]
+      let modified=draft != nil && draft?.after != row.text
+      let conflict=draft != nil && draft?.before.text != row.text
       NavigationLink {
-        TabletMessage(data:data,row:row)
+        TabletMessage(data:data,row:row,page:page,enabled:enabled,onSaved:reloadDrafts)
       } label: {
-        VStack(alignment:.leading) {
-          Text(title)
-          Text(String(format:"$%03X · ",id)+(row.text.isEmpty ? "Empty message" : row.text))
+        VStack(alignment:.leading,spacing:3) {
+          HStack(spacing:6) {
+            Text(title).font(.caption.weight(.semibold))
+            if conflict {
+              Text("Conflict").font(.caption2.weight(.bold)).foregroundStyle(.orange)
+            } else if modified {
+              Text("Draft").font(.caption2.weight(.bold)).foregroundStyle(Color.studioAccent)
+            }
+          }
+          Text(String(format:"$%03X · ",id)+(row.text.isEmpty ? "Empty message" : (modified ? (draft?.after ?? row.text) : row.text)))
             .font(.caption).foregroundStyle(.secondary).lineLimit(2)
         }
       }
@@ -1260,9 +1460,43 @@ struct TabletDialogue:View {
 
   private func found(_ text:String) -> Bool { query.isEmpty || text.localizedCaseInsensitiveContains(query) }
 
+  private func matchesScope(_ data:TabletLibraryData,_ row:TabletLibraryData.Message) -> Bool {
+    switch scope {
+    case 1: return row.bank == "ROM"
+    case 2: return row.bank != "ROM"
+    case 3: return drafts[row.id] != nil && drafts[row.id]?.after != row.text
+    case 4:
+      return (data.spriteLinks ?? []).contains { $0.message == row.id }
+        || (data.chestLinks ?? []).contains { $0.message == row.id }
+    default: return true
+    }
+  }
+
   var body:some View {
+    let draftCount=drafts.values.filter { $0.after != $0.before.text }.count
     List {
-      Text(status).font(.caption)
+      Section {
+        Text(status).font(.caption).foregroundStyle(.secondary)
+        if draftCount > 0 {
+          HStack(spacing:10) {
+            Text("\(draftCount) local draft\(draftCount == 1 ? "" : "s")")
+              .font(.caption.weight(.semibold)).foregroundStyle(Color.studioAccent)
+            Spacer()
+            if let exportFile {
+              ShareLink("Export",item:exportFile).font(.caption.weight(.semibold))
+            }
+            if let data=library, enabled {
+              Button(sending ? "Sending…" : "Send review") {
+                Task { await sendBatchReview(data) }
+              }.font(.caption.weight(.semibold)).disabled(sending)
+                .accessibilityIdentifier("dialogue.sendReview")
+            }
+          }
+        }
+        if !reviewMessage.isEmpty {
+          Text(reviewMessage).font(.caption).foregroundStyle(.secondary)
+        }
+      }
       if let data=library {
         Picker("Show",selection:$section) {
           Text("Messages").tag(0)
@@ -1270,8 +1504,25 @@ struct TabletDialogue:View {
           Text("Items & chests").tag(2)
         }.pickerStyle(.segmented)
         if section==0 {
+          ScrollView(.horizontal) {
+            HStack(spacing:8) {
+              ForEach(Array(["All","ROM","Expanded","Drafts","Linked"].enumerated()),id:\.offset) { idx, title in
+                Button(title) { scope = idx }
+                  .font(.caption.weight(.semibold))
+                  .padding(.horizontal,12).frame(minHeight:34)
+                  .background(scope == idx ? Color.studioAccent.opacity(0.18) : Color(uiColor:.tertiarySystemFill),
+                              in:Capsule())
+                  .foregroundStyle(scope == idx ? Color.studioAccent : .primary)
+                  .accessibilityAddTraits(scope == idx ? .isSelected : [])
+                  .accessibilityIdentifier("dialogue.scope.\(idx)")
+              }
+            }.padding(.vertical,2)
+          }.scrollIndicators(.hidden)
+            .accessibilityIdentifier("dialogue.scope")
           ForEach(data.messages ?? []) { row in
-            if found(String(format:"$%03X ",row.id)+row.text) { link(data,row.id,row.bank) }
+            if matchesScope(data,row) && found(String(format:"$%03X ",row.id)+row.text+(drafts[row.id]?.after ?? "")) {
+              link(data,row.id,row.bank)
+            }
           }
         } else if section==1 {
           Text("Literal sprite script references. Conditional dialogue can vary.").font(.caption)
@@ -1300,43 +1551,119 @@ struct TabletDialogue:View {
       }
     }.navigationTitle("Dialogue").searchable(text:$query,prompt:"Name, text or $ID")
       .onChange(of:section) { _,_ in query="" }
+      .onAppear { reloadDrafts() }
+      .refreshable { await load() }
       .task { if library==nil { section=room==nil ? 0 : 2;await load() } }
   }
 }
 
 struct TabletMessage:View {
-  struct Revision:Codable {
-    let version,source:String
-    let before:TabletLibraryData.Message
-    let after:String
-  }
+  typealias Revision = TabletDialogueDraftStore.Revision
   let data:TabletLibraryData
   let row:TabletLibraryData.Message
+  var page:Int = TabletResume.lastArea
+  var enabled:Bool = false
+  var onSaved: (() -> Void)? = nil
   @State private var text=""
   @State private var status=""
   @State private var ready=false
   @State private var saved:String?
+  @State private var sending=false
   private var file:URL {
-    URL.applicationSupportDirectory.appendingPathComponent("Yaze/Dialogue/\(data.version)/\(data.dialogueRevision ?? "")/\(row.id).json")
+    TabletDialogueDraftStore.file(version:data.version,revision:data.dialogueRevision ?? "",id:row.id)
   }
+  private static let tokens = ["[2]", "[3]", "[K]", "[V]", "[CH2I]", "[L]"]
+
+  private func saveDraft() {
+    do {
+      let draft=Revision(version:data.version,source:data.dialogueRevision ?? "",before:row,after:text)
+      try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+      try JSONEncoder().encode(draft).write(to:file,options:.atomic)
+      saved=text;status="Saved locally. All linked uses share this message."
+      onSaved?()
+    } catch { status="Could not save this draft." }
+  }
+
+  private func sendReview() async {
+    guard let rev=data.dialogueRevision, text != row.text else { return }
+    struct Entry:Encodable { let id:Int; let bank,before,after:String }
+    struct Body:Encodable { let version,dialogueRevision:String; let drafts:[Entry] }
+    struct Request:Encodable { let anchor:String; let dialogueReview:Body }
+    struct Reply:Decodable { let receipt:String; let staged:Int; let area:Int }
+    sending=true
+    defer { sending=false }
+    do {
+      let anchor=try TabletWorldPage.source(page).base
+      let body=Body(version:data.version,dialogueRevision:rev,drafts:[Entry(id:row.id,bank:row.bank,before:row.text,after:text)])
+      let response=try await YazePencilClient().call("world",body:JSONEncoder().encode(Request(anchor:anchor,dialogueReview:body)),pageID:page)
+      let reply=try JSONDecoder().decode(Reply.self,from:response)
+      guard reply.staged==1,reply.area==page,reply.receipt.count==64,reply.receipt.allSatisfy(\.isHexDigit)
+      else { throw YazePencilError.invalid }
+      try? StudioDelivery(id:reply.receipt,title:String(format:"Dialogue $%03X",row.id),date:Date()).record(area:page)
+      status="Mac review \(reply.receipt.prefix(10)) staged. Project unchanged."
+    } catch YazePencilError.stale {
+      status="Mac dialogue changed. Refresh library. Local draft kept."
+    } catch {
+      status="Review unconfirmed. Check Wi-Fi and updated Mac helper. Local draft kept."
+    }
+  }
+
   var body:some View {
+    let lines=TabletDialogueLint.lines(in:text)
+    let warnings=TabletDialogueLint.warnings(in:text)
     Form {
       Section(row.bank) {
         Text(row.text.isEmpty ? "Empty message" : row.text).textSelection(.enabled)
       }
       Section("Draft on this iPad") {
         TextEditor(text:$text).font(.body.monospaced()).frame(minHeight:150)
+          .accessibilityIdentifier("dialogue.editor")
+        ScrollView(.horizontal) {
+          HStack(spacing:8) {
+            ForEach(Self.tokens,id:\.self) { token in
+              Button(token) { text += token }
+                .font(.caption.monospaced().weight(.semibold))
+                .buttonStyle(.bordered).controlSize(.small)
+            }
+          }
+        }.scrollIndicators(.hidden)
         Text("Keep control codes in brackets. Check encoding and line breaks on Mac.").font(.caption)
-        Button("Save draft") {
-          do {
-            let draft=Revision(version:data.version,source:data.dialogueRevision ?? "",before:row,after:text)
-            try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
-            try JSONEncoder().encode(draft).write(to:file,options:.atomic)
-            saved=text;status="Saved locally. All linked uses share this message."
-          } catch { status="Could not save this draft." }
-        }.disabled(!ready || saved==text)
-        Text(status)
+        HStack(spacing:16) {
+          Button("Save draft") { saveDraft() }.disabled(!ready || saved==text)
+          if ready && text != row.text {
+            Button("Reset") { text=row.text }
+          }
+          if ready && enabled && saved==text && text != row.text {
+            Button(sending ? "Sending…" : "Send to Mac") { Task { await sendReview() } }
+              .disabled(sending)
+          }
+        }
+        if !status.isEmpty { Text(status).font(.caption) }
         if saved==text { ShareLink("Share dialogue draft",item:file) }
+      }
+      Section("Textbox check (max 32 chars/line)") {
+        ForEach(lines,id:\.number) { line in
+          VStack(alignment:.leading,spacing:2) {
+            HStack {
+              Text("L\(line.number)").font(.caption2.monospaced().weight(.bold))
+                .foregroundStyle(line.exceedsLimit ? .orange : .secondary)
+              Text("\(line.visibleChars)/32" + (line.dictionaryTokens > 0 ? " + \(line.dictionaryTokens) [D:]" : ""))
+                .font(.caption2.monospaced())
+                .foregroundStyle(line.exceedsLimit ? .orange : .secondary)
+              Spacer()
+              if !line.breaker.isEmpty {
+                Text(line.breaker).font(.caption2.monospaced()).foregroundStyle(Color.studioAccent)
+              }
+            }
+            Text(line.text.isEmpty ? " " : line.text)
+              .font(.caption.monospaced())
+              .foregroundStyle(line.exceedsLimit ? .orange : .primary)
+          }
+        }
+        if !warnings.isEmpty {
+          Label(warnings.joined(separator:" · "),systemImage:"exclamationmark.triangle")
+            .font(.caption).foregroundStyle(.orange)
+        }
       }
       Section("Linked uses") {
         ForEach((data.spriteLinks ?? []).filter { $0.message==row.id }) { ref in

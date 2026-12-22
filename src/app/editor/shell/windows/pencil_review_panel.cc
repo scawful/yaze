@@ -42,6 +42,8 @@ std::string Title(const Review& r) {
     return r.variant < 0 ? absl::StrFormat("Sprite $%02X", r.id)
                          : absl::StrFormat("Sprite $%02X · subtype $%02X", r.id,
                                            r.variant);
+  if (r.kind == Kind::kDialogue)
+    return "Dialogue";
   if (r.kind == Kind::kRoom)
     return absl::StrFormat("Room $%03X", r.id);
   return absl::StrFormat("Sheet $%02X", r.id);
@@ -51,6 +53,10 @@ ProposalPreviewPage Page(const Review& r) {
   ProposalPreviewPage page{};
   page.image = r.image;
   page.sha256 = r.image_sha;
+  if (r.kind == Kind::kDialogue)
+    return Hold(
+        "Dialogue reviews are read-only here. Apply approved wording in "
+        "Message Editor.");
   if (r.terrain) {
     page.label = "Saved map · outlined cells will change";
     for (const auto& c : r.terrain->cells)
@@ -78,6 +84,10 @@ absl::Status Check(EditorManager& manager, const Review& r, bool apply) {
   auto* editors = manager.GetCurrentEditorSet();
   if (!editors)
     return Hold("Open the paired project first.");
+  if (r.kind == Kind::kDialogue)
+    return Hold(
+        "Dialogue reviews are read-only here. Apply approved wording in "
+        "Message Editor.");
   if (r.terrain) {
     RETURN_IF_ERROR(manager.EnsureEditorAssetsLoaded(EditorType::kOverworld));
     auto* world = editors->GetEditorAs<OverworldEditor>(EditorType::kOverworld);
@@ -100,6 +110,8 @@ absl::Status Check(EditorManager& manager, const Review& r, bool apply) {
     RETURN_IF_ERROR(world->OfferLiveProposal(*r.terrain).status());
     return world->AcceptLiveProposal(r.terrain->id).status();
   }
+  if (r.kind == Kind::kDialogue)
+    return "Dialogue";
   if (r.kind == Kind::kRoom) {
     RETURN_IF_ERROR(manager.EnsureEditorAssetsLoaded(EditorType::kDungeon));
     auto* dungeon = editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon);
@@ -240,14 +252,32 @@ class Inbox {
     if (selected_) {
       const auto& r = *selected_;
       ImGui::TextWrapped("%s · %s", Title(r).c_str(), r.summary.c_str());
-      preview_.DrawPage(r.revision, page_);
+      if (r.kind == Kind::kDialogue) {
+        if (ImGui::BeginChild("DialogueDiff", ImVec2(0, 220),
+                              ImGuiChildFlags_Borders,
+                              ImGuiWindowFlags_HorizontalScrollbar)) {
+          ImGui::TextUnformatted(r.dialogue_diff.c_str());
+        }
+        ImGui::EndChild();
+        for (const auto& entry : r.dialogue_drafts) {
+          const auto label =
+              absl::StrFormat("$%03X · %s", entry.id, entry.bank.c_str());
+          if (ImGui::TreeNode(label.c_str())) {
+            ImGui::TextWrapped("Before: %s", entry.before.c_str());
+            ImGui::TextWrapped("After: %s", entry.after.c_str());
+            ImGui::TreePop();
+          }
+        }
+      } else {
+        preview_.DrawPage(r.revision, page_);
+      }
       if (r.terrain && ImGui::TreeNode("Tile changes")) {
         for (auto& c : r.terrain->cells)
           ImGui::Text("(%d, %d)  $%03X → $%03X", c.x, c.y, c.expected,
                       c.proposed);
         ImGui::TreePop();
       }
-      if (!applied_) {
+      if (!applied_ && !r.read_only()) {
         gui::DisabledScope disabled(!status_.ok());
         if (ImGui::Button(r.detached() ? "Copy to Scratch" : "Apply")) {
           status_ = Apply(manager);
@@ -299,8 +329,10 @@ class Inbox {
   absl::Status Load(EditorManager& manager) {
     ASSIGN_OR_RETURN(auto version, SavedVersion(source_));
     ASSIGN_OR_RETURN(auto r, Read(source_, version, paths_[index_]));
-    page_ = Page(r);
-    RETURN_IF_ERROR(ReadProposalPreviewImage(page_).status());
+    if (r.kind != Kind::kDialogue) {
+      page_ = Page(r);
+      RETURN_IF_ERROR(ReadProposalPreviewImage(page_).status());
+    }
     selected_ = std::move(r);
     return Check(manager, *selected_, false);
   }

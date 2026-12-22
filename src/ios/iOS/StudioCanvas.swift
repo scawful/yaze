@@ -485,12 +485,26 @@ struct StudioSNESColor: View {
     }.frame(minHeight:44)
   }
 
+  static func rgbHex(_ word: Int) -> String {
+    let r = ((word & 31) * 255 + 15) / 31
+    let g = (((word >> 5) & 31) * 255 + 15) / 31
+    let b = (((word >> 10) & 31) * 255 + 15) / 31
+    return String(format: "#%02X%02X%02X", r, g, b)
+  }
+
   var body: some View {
     VStack(spacing:0) {
       RoundedRectangle(cornerRadius:8)
         .fill(Color(red:Double(word & 31)/31,green:Double((word>>5)&31)/31,blue:Double((word>>10)&31)/31))
         .frame(height:32)
-        .accessibilityLabel(String(format:"Preview $%04X",word))
+        .overlay(alignment:.trailing) {
+          Text(String(format:"$%04X · %@",word,Self.rgbHex(word)))
+            .font(.caption2.monospaced().weight(.semibold))
+            .padding(.horizontal,6).padding(.vertical,2)
+            .background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:5))
+            .padding(4)
+        }
+        .accessibilityLabel(String(format:"Preview $%04X, %@",word,Self.rgbHex(word)))
       channel("R",shift:0,tint:.red)
       channel("G",shift:5,tint:.green)
       channel("B",shift:10,tint:.blue)
