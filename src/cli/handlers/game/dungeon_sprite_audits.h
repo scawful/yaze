@@ -176,6 +176,8 @@ struct RoomSpriteLoadInput {
   std::vector<EncounterSprite> sprite_placements;
   std::optional<uint8_t> saved_world;
   std::vector<uint8_t> reaching_worlds;
+  bool castle_upload = false;
+  bool spark_slot2_draw = false;
 };
 
 struct SpriteTypeLoad {

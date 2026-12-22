@@ -157,8 +157,11 @@ inline std::optional<Payload> VerifiedPayload(const Rom& rom,
 template <size_t N>
 inline bool RosterMatches(const Rom& rom, int room,
                           std::span<const uint8_t> placements,
-                          const uint8_t (&expected)[N]) {
-  if (!std::ranges::equal(placements, expected))
+                          const uint8_t (&expected)[N],
+                          bool castle_key_drop = false) {
+  // Castle $72 has a small-key marker following the spear soldier.
+  // The marker is in the raw stream but does not consume an actor index.
+  if (placements.size() + (castle_key_drop ? 1 : 0) != N)
     return false;
   const auto table = rom.ReadWord(kRoomsSpritePointer);
   if (!table.ok() || *table < 0x8000)
@@ -174,13 +177,18 @@ inline bool RosterMatches(const Rom& rom, int room,
   if (start + 3 * N >= rom.size())
     return false;
   const auto* bytes = rom.data() + start;
+  size_t actor = 0;
   for (const uint8_t id : expected) {
-    // Extra subtype, layer or key markers invalidate this known draw.
-    if ((bytes[0] | bytes[1]) >= 32 || bytes[2] != id)
+    if (castle_key_drop && id == 0xE4) {
+      if (bytes[0] != 0xFE || bytes[1] != 0 || bytes[2] != id)
+        return false;
+    } else if (actor >= placements.size() || placements[actor++] != id ||
+               (bytes[0] | bytes[1]) >= 32 || bytes[2] != id) {
       return false;
+    }
     bytes += 3;
   }
-  return bytes[0] == 0xFF;
+  return actor == placements.size() && bytes[0] == 0xFF;
 }
 
 inline std::optional<uint8_t> PairSlot(const Rom& rom, int room, uint8_t group,

@@ -1063,6 +1063,39 @@ TEST(DungeonSpriteAuditsTest, SubtypeRulesArePerPlacementIncludingSharedIds) {
   EXPECT_FALSE(audit().missing_gfx);
 }
 
+TEST(DungeonSpriteAuditsTest, BeamUsesAnotherSlotWhileAlternateDoesNot) {
+  const auto rules = R"json({
+    "schema":"oracle.sprite_requirements.v1","sprites":[
+     {"id":"0xB4","name":"Transfer","kind":"dynamic_vram","scope":"both",
+      "dynamic_vram":{"vram_slots":[3],"tiles":["0xC5"]}},
+     {"id":"0x9B","name":"Wizard","kind":"static_sheet","scope":"both",
+      "slot":2,"allowed_sheets":["0x98"],"specific_tiles":[
+      {"slot":2,"tiles":["0x86"]},{"slot":3,"tiles":["0xC5","0xD2"],"additional_read":true}]},
+     {"id":"0x2C","name":"Alternate","kind":"static_sheet","scope":"both",
+      "slot":3,"allowed_sheets":["0xAB"],"alt_slot":{"slot":1,"allowed_sheets":["0xAB"]},
+      "specific_tiles":[{"slot":1,"tiles":["0x45"]},{"slot":3,"tiles":["0xC5"]}]}]})json";
+  const auto check = [&](const std::string& doc, size_t count) {
+    auto catalog = zelda3::SpriteRequirementsCatalog::ParseJson(doc);
+    ASSERT_TRUE(catalog.ok()) << catalog.status();
+    zelda3::SpriteLocationContext ctx;
+    ctx.effective_sheets = {0, 0xAB, 0x98, 0xC5};
+    const std::array<uint8_t, 3> ids = {0xB4, 0x9B, 0x2C};
+    const auto rows = zelda3::FindDynamicVramSlotConflicts(ids, ctx, &*catalog);
+    ASSERT_EQ(rows.size(), count);
+    if (!count)
+      return;
+    EXPECT_EQ(rows.front().static_sprite_id, 0x9B);
+    EXPECT_EQ(rows.front().slot, 3);
+    EXPECT_EQ(rows.front().overlapping_tiles, std::vector<uint8_t>{0xC5});
+  };
+  check(rules, 1);
+  std::string other(rules);
+  other.replace(other.find("0xC5"), 4, "0xF6");
+  check(other, 0);
+  other.replace(other.find("0xD2"), 4, "0x42");
+  EXPECT_FALSE(zelda3::SpriteRequirementsCatalog::ParseJson(other).ok());
+}
+
 TEST(DungeonSpriteAuditsTest, SparseUploadSkipsOnlyProvenDisjointStaticReads) {
   auto catalog = zelda3::SpriteRequirementsCatalog::ParseJson(R"json({
     "schema":"oracle.sprite_requirements.v1","sprites":[

@@ -152,6 +152,27 @@ TEST(PlanWorkListTest, SwitchingPlanOrPartialRefreshCannotReuseOldJumps) {
   EXPECT_EQ(line, "private draft remains");
 }
 
+TEST(PlanWorkListTest, OpensProjectReportAndKeepsVersionWithEveryRequest) {
+  const char* source = std::getenv("YAZE_PLAN_WORK_FIXTURE");
+  if (!source || !*source)
+    GTEST_SKIP()
+        << "Set YAZE_PLAN_WORK_FIXTURE to a project plan with a report";
+  PlanWorkList list;
+  list.Refresh(source, 0, true);
+  ASSERT_TRUE(list.error().empty()) << list.error();
+  const auto& report = list.snapshot();
+  ASSERT_FALSE(report.items.empty());
+  EXPECT_TRUE(report.MatchesSave(report.saved_sha1));
+  for (const auto& item : report.items) {
+    const auto text = report.Brief(item);
+    for (const auto& field :
+         {item.next, item.check, item.cleanup, report.saved_sha1})
+      EXPECT_NE(text.find(field), std::string::npos);
+    for (const auto& target : item.targets)
+      EXPECT_TRUE(item.Matches(target));
+  }
+}
+
 class PopoutTestContent final : public WindowContent {
  public:
   PopoutTestContent(std::string id, std::string name, std::string category,

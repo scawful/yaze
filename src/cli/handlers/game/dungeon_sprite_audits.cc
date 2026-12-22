@@ -752,6 +752,8 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
     loc_ctx.raw_sheets =
         zelda3::RawSpritesetToGlobalSheets(room.spriteset_values);
     loc_ctx.effective_sheets = report.effective_sheets;
+    loc_ctx.spark_slot2_draw = room.spark_slot2_draw;
+    loc_ctx.castle_upload = room.castle_upload;
     loc_ctx.saved_world = room.saved_world;
     report.saved_world = room.saved_world;
     report.reaching_worlds = room.reaching_worlds;
@@ -1364,14 +1366,8 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
         values.ok()) {
       input.spriteset_values = *values;
       input.sheets = zelda3::SpriteSheetSlots(input.spriteset_values, true);
-      const auto raw_global =
-          zelda3::RawSpritesetToGlobalSheets(input.spriteset_values);
       input.effective_sheets =
-          req_ptr != nullptr
-              ? zelda3::ApplyLoadTimeSheetOverrides(
-                    raw_global, zelda3::SpriteRequirementScope::kDungeon,
-                    room_id, input.effective_spr_gfx, {}, &req_ptr->contracts())
-              : raw_global;
+          zelda3::RawSpritesetToGlobalSheets(input.spriteset_values);
     } else {
       input.spriteset_ok = false;
     }
@@ -1388,6 +1384,19 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
       input.sprite_placements.push_back(EncounterSprite{
           sprite.id(), sprite.nx(), sprite.ny(), false, sprite.key_drop(),
           static_cast<uint8_t>(sprite.subtype())});
+    }
+    if (req_ptr && input.spriteset_ok) {
+      // Resolve the same cartridge-backed readers as the in-editor inspector.
+      const std::vector<uint8_t> placement_ids(input.sprite_ids.begin(),
+                                               input.sprite_ids.end());
+      auto loc = zelda3::BuildDungeonSpriteLocationContext(
+          *rom, room_id, static_cast<uint8_t>(input.spriteset), placement_ids,
+          true, &req_ptr->contracts());
+      if (!loc.ok())
+        return loc.status();
+      input.effective_sheets = loc->effective_sheets;
+      input.spark_slot2_draw = loc->spark_slot2_draw;
+      input.castle_upload = loc->castle_upload;
     }
     inputs.push_back(std::move(input));
   }

@@ -49,6 +49,8 @@ struct SpriteSlotRequirement {
 struct SpriteSpecificTiles {
   uint8_t slot = 0;
   std::vector<uint8_t> tiles;
+  // A weapon or projectile read that coexists with the primary binding.
+  bool additional_read = false;
 };
 
 struct SpriteDynamicVramInfo {
@@ -70,6 +72,7 @@ struct SpriteOverrideCondition {
   std::optional<SpriteSlotRequirement> loaded_slot_not_in;
   std::string contract_area;
   std::string contract_area_set;
+  bool needs_castle_upload = false;
 };
 
 struct SpriteRequirementOverride {
@@ -184,6 +187,8 @@ struct SpriteLocationContext {
   std::optional<uint8_t> saved_world;
   // Only known for a specific placement. Unknown variants remain conservative.
   std::optional<uint8_t> actor_subtype;
+  // The room identity alone does not prove that a compiled guard can draw.
+  bool castle_upload = false;
 };
 
 enum class SpriteLoadStatus : uint8_t {
