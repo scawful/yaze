@@ -8,6 +8,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -448,6 +449,19 @@ absl::StatusOr<std::vector<gfx::Tile16>> ReadMap16Tiles(
 absl::StatusOr<std::vector<gfx::Tile16>> ReadMap16Tiles(
     const Rom& rom, const OverworldLayoutOptions& options, bool* expanded);
 
+// Room left in the native placement table. Every placement ever added holds a
+// slot until it is deleted, saved and reopened, so the count of live sprites
+// alone does not say how many more can be placed.
+struct NativePlacementCapacity {
+  int total = 0;
+  int available = 0;  // unused slots plus deleted sprites that can give theirs
+  int held = 0;       // sprites deleted since opening; freed by save + reopen
+};
+
+// Empty while there is comfortable room for more sprites.
+std::string NativePlacementCapacityWarning(
+    const NativePlacementCapacity& capacity);
+
 class Overworld {
   friend class OverworldModelTestPeer;
 
@@ -544,6 +558,8 @@ class Overworld {
       const rom::NativeAuthoringPlacement& placement);
   absl::Status ReserveNativeAuthoringSpritePlacement(int phase, int map_id,
                                                      Sprite* sprite);
+  // Empty for layouts without a placement table.
+  std::optional<NativePlacementCapacity> native_placement_capacity() const;
   absl::StatusOr<OverworldSpriteSavePlan> PrepareSpriteSave() const;
   absl::Status SaveSprites();
 

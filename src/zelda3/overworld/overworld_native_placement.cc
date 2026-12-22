@@ -1,12 +1,16 @@
 #include "zelda3/overworld/overworld.h"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <optional>
 #include <set>
+#include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
+#include "absl/strings/str_format.h"
 #include "rom/native_overworld_authoring_metadata.h"
 #include "util/macro.h"
 
@@ -21,6 +25,34 @@ absl::Status PlacementPrecondition(std::string_view message) {
 }
 absl::Status PlacementInvalidArgument(std::string_view message) {
   return absl::InvalidArgumentError(message);
+}
+
+// Warn while there is still time to clean up.
+constexpr int kLowPlacementSlots = 16;
+
+// Undo, Redo and area history reach a placement through its model row, and rows
+// deleted in this session stay in the model. Only a tombstone that was loaded
+// from the ROM, with no row left to restore, can give up its slot.
+std::vector<size_t> ReusablePlacementSlots(
+    const rom::NativeOverworldAuthoringMetadata& saved,
+    const rom::NativeOverworldAuthoringMetadata& draft,
+    const std::array<std::vector<Sprite>, 3>& model) {
+  std::set<uint32_t> model_ids;
+  for (const auto& sprites : model)
+    for (const auto& sprite : sprites)
+      if (sprite.placement_id())
+        model_ids.insert(*sprite.placement_id());
+  std::vector<size_t> slots;
+  for (size_t slot = 0;
+       slot < std::min(saved.placements.size(), draft.placements.size());
+       ++slot) {
+    const auto& p = saved.placements[slot];
+    if (p.state == rom::NativePlacementState::kDeleted &&
+        std::holds_alternative<rom::NativeAuthoringSpritePlacement>(p.value) &&
+        draft.placements[slot] == p && !model_ids.contains(p.id))
+      slots.push_back(slot);
+  }
+  return slots;
 }
 
 uint16_t PlacementSchema(const rom::NativeOverworldAuthoringMetadata& metadata,
@@ -304,6 +336,49 @@ absl::Status Overworld::BindNativeEndpointPlacement(uint32_t id, uint16_t row) {
   return absl::InvalidArgumentError("Selected placement is not an endpoint");
 }
 
+std::string NativePlacementCapacityWarning(
+    const NativePlacementCapacity& capacity) {
+  if (capacity.available > kLowPlacementSlots)
+    return "";
+  std::string text = capacity.available > 0
+                         ? absl::StrFormat("%d of %d placement slots left.",
+                                           capacity.available, capacity.total)
+                         : absl::StrFormat("All %d placement slots are in use.",
+                                           capacity.total);
+  if (capacity.held > 0)
+    absl::StrAppendFormat(&text, " Save and reopen the ROM to free %d more.",
+                          capacity.held);
+  else
+    text +=
+        " To free one, delete a sprite, then save and reopen the ROM. Changing "
+        "an existing sprite's type uses no slot.";
+  return text;
+}
+
+std::optional<NativePlacementCapacity> Overworld::native_placement_capacity()
+    const {
+  if (!native_authoring_metadata_draft_ || !native_authoring_metadata_baseline_)
+    return std::nullopt;
+  const auto& draft = *native_authoring_metadata_draft_;
+  const auto reusable = ReusablePlacementSlots(
+      *native_authoring_metadata_baseline_, draft, all_sprites_);
+  std::set<uint32_t> deleted_rows;
+  for (const auto& sprites : all_sprites_)
+    for (const auto& sprite : sprites)
+      if (sprite.placement_id() && sprite.deleted())
+        deleted_rows.insert(*sprite.placement_id());
+  NativePlacementCapacity capacity;
+  capacity.total = static_cast<int>(rom::kNativeAuthoringMetadataSlots);
+  capacity.available = capacity.total -
+                       static_cast<int>(draft.placements.size()) +
+                       static_cast<int>(reusable.size());
+  // A row deleted here may not be a tombstone in the draft until the next save.
+  capacity.held = static_cast<int>(std::count_if(
+      draft.placements.begin(), draft.placements.end(),
+      [&](const auto& p) { return deleted_rows.contains(p.id); }));
+  return capacity;
+}
+
 absl::Status Overworld::ReserveNativeAuthoringSpritePlacement(int phase,
                                                               int map_id,
                                                               Sprite* sprite) {
@@ -335,28 +410,12 @@ absl::Status Overworld::ReserveNativeAuthoringSpritePlacement(int phase,
       draft, native_authoring_metadata_baseline_->schema_version);
   size_t slot = draft.placements.size();
   if (slot >= rom::kNativeAuthoringMetadataSlots) {
-    // Undo, Redo and area history reach a placement through its model row, and
-    // rows deleted in this session stay in the model. Only a tombstone that was
-    // loaded from the ROM, with no row left to restore, can give up its slot.
-    std::set<uint32_t> model_ids;
-    for (const auto& sprites : all_sprites_)
-      for (const auto& value : sprites)
-        if (value.placement_id())
-          model_ids.insert(*value.placement_id());
-    const auto& saved = native_authoring_metadata_baseline_->placements;
-    for (slot = 0; slot < saved.size(); ++slot) {
-      const auto& p = saved[slot];
-      if (p.state == rom::NativePlacementState::kDeleted &&
-          std::holds_alternative<rom::NativeAuthoringSpritePlacement>(
-              p.value) &&
-          draft.placements[slot] == p && !model_ids.contains(p.id))
-        break;
-    }
-    if (slot == saved.size())
+    const auto reusable = ReusablePlacementSlots(
+        *native_authoring_metadata_baseline_, draft, all_sprites_);
+    if (reusable.empty())
       return absl::ResourceExhaustedError(
-          "Native authoring metadata has no free slots. Sprites deleted since "
-          "this ROM was opened keep theirs for Undo; save and reopen the ROM "
-          "to free them");
+          NativePlacementCapacityWarning(*native_placement_capacity()));
+    slot = reusable.front();
   }
   if (draft.next_placement_id == std::numeric_limits<uint32_t>::max())
     return absl::ResourceExhaustedError(

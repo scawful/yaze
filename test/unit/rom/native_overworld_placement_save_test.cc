@@ -572,7 +572,8 @@ TEST_F(NativePlacementSaveTest, WarnsWhileTheTableStillHasRoom) {
     ASSERT_TRUE(near_full.ok()) << near_full.status;
     EXPECT_TRUE(says(near_full, "16 of 255 placement slots left"))
         << near_full.warning_message;
-    EXPECT_FALSE(says(near_full, "reopen")) << near_full.warning_message;
+    EXPECT_FALSE(says(near_full, "reopen the ROM to free"))
+        << near_full.warning_message;
 
     // A sprite deleted now keeps its slot for Undo until the ROM is reopened.
     ASSERT_TRUE(service.DeleteSprite(FindId(world, 0x5002), 1).ok());
@@ -593,8 +594,7 @@ TEST_F(NativePlacementSaveTest, WarnsWhileTheTableStillHasRoom) {
         EXPECT_TRUE(says(result, "All 255 placement slots are in use"))
             << result.warning_message;
     }
-    // Every slot is live: reopening would free nothing, so do not suggest it
-    // as the whole answer.
+    // Every slot is live, so only deleting a sprite can make room.
     const auto refused = insert();
     EXPECT_EQ(refused.status.code(), absl::StatusCode::kResourceExhausted);
     EXPECT_NE(refused.status.message().find("All 255"), absl::string_view::npos)
