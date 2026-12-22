@@ -106,12 +106,13 @@ class AgentBuildTest(unittest.TestCase):
             "CMAKE_GENERATOR:INTERNAL=Ninja Multi-Config\n"
             f"CMAKE_CONFIGURATION_TYPES:STRING={config}\n")
 
-    def invoke(self, *args, extra_env=None, allow_new_build=True):
+    def invoke(self, *args, extra_env=None, allow_new_build=True, route_host=False):
         output = io.StringIO()
         with mock.patch.dict(os.environ, {**self.env, **(extra_env or {})}, clear=True), \
                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             options = ["--allow-new-build"] if allow_new_build else []
-            result = build.main([*options, *args], root=self.root, platform="Darwin")
+            result = build.main([*options, *args], root=self.root, platform="Darwin",
+                                route_host=route_host)
         return result, output.getvalue()
 
     def calls(self):
@@ -396,6 +397,48 @@ class AgentBuildTest(unittest.TestCase):
                                           "GIT_WORK_TREE": str(self.root)}):
             with self.assertRaisesRegex(build.BuildError, "commit differs"):
                 build.reuse_checkout(self.root, other)
+
+    def test_preflight_refuses_invalid_and_cold_requests_before_waiting(self):
+        with mock.patch.object(build, "host_build_command") as route:
+            for args in (("clean",), ("yaze",)):
+                status, output = self.invoke(*args, allow_new_build=False, route_host=True)
+                self.assertEqual(status, 2, output)
+            self.pressure = (20 * 2**30, 0.0, 32768.0)
+            status, output = self.invoke("z3ed", route_host=True)
+            self.assertEqual(status, 2, output)
+            self.assertIn("free disk", output)
+            self.cache(self.directory / "retired-checkout")
+            status, output = self.invoke("yaze", route_host=True)
+            self.assertEqual(status, 2, output)
+            self.assertIn("retired-checkout", output)
+            self.assertIn(str(self.root), output)
+            route.assert_not_called()
+        self.assertFalse(self.calls())
+
+    def test_valid_host_request_routes_once_and_rechecks_cache_after_wait(self):
+        gate = self.directory / ".config/oos/yaze_build_lock.py"
+        gate.parent.mkdir(parents=True)
+        gate.touch()
+        env = {"HOME": str(self.directory)}
+        self.cache()
+        with mock.patch.object(build.os, "execv", side_effect=SystemExit(0)) as launch:
+            with self.assertRaises(SystemExit):
+                self.invoke("z3ed", route_host=True, extra_env=env, allow_new_build=False)
+            command = launch.call_args[0][1]
+            self.assertEqual(command[1:5], [str(gate), "run", "--lane", "yaze-build"])
+            self.assertEqual(command[-1], "z3ed")
+            self.assertFalse(self.calls())
+            # Simulate a cache change while this request was queued.
+            env.update(OOS_HEAVY_LOCK_LANE="yaze-build", OOS_HEAVY_LOCK_OWNER_PID="123")
+            self.cache(self.directory / "moved")
+            status, output = self.invoke("z3ed", route_host=True, extra_env=env)
+            self.assertEqual(status, 2, output)
+            self.assertFalse(self.calls())
+            self.cache()
+            status, output = self.invoke("z3ed", route_host=True, extra_env=env)
+            self.assertEqual(status, 0, output)
+            self.assertEqual(len(self.calls()), 1)
+            launch.assert_called_once()
 
     def test_unknown_build_mode_falls_back_to_desk(self):
         self.cache()
