@@ -1314,6 +1314,7 @@ TEST(DungeonSpriteAuditsTest, SpriteSlotRequiresAnUnusedRowForExplicitWorld) {
   const auto parsed = nlohmann::json::parse(report);
   EXPECT_EQ(parsed.at("unused_row_world"), 0);
   EXPECT_TRUE(parsed.at("shared_users").empty());
+  EXPECT_FALSE(parsed.contains("review_plan"));
   EXPECT_EQ(parsed.at("changed_bytes"), 1);
   EXPECT_EQ(parsed.at("dry_run"), true);
   EXPECT_TRUE(before == rom.vector());
@@ -1340,6 +1341,15 @@ TEST(DungeonSpriteAuditsTest, SpriteSlotRequiresAnUnusedRowForExplicitWorld) {
     EXPECT_FALSE(fs::exists(output));
     EXPECT_TRUE(rom.vector() == before);
   };
+  ASSERT_TRUE(inspect("0x78", "0x0E", "", report).ok());
+  const auto pinned = nlohmann::json::parse(report).at("review_plan");
+  ASSERT_EQ(pinned, nlohmann::json::array({edits[1]}));
+  ASSERT_TRUE(check_plan(pinned).ok());
+  EXPECT_EQ(nlohmann::json::parse(report).at("changed_bytes"), 1);
+  ASSERT_TRUE(fs::remove(output));
+  auto stale = pinned;
+  stale[0]["users"] = {"room:124"};
+  reject(stale);
   auto invalid = edits;
   invalid[1]["users"] = {"room:124"};
   reject(invalid);

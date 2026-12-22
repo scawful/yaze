@@ -417,6 +417,20 @@ absl::Status SpritesetSlotCommandHandler::Execute(
     int count = 0;
     for (int s = 0; s < 4; ++s)
       count += row[s] != after[s];
+    // A handoff must preserve child map phases and rooms with no current
+    // actors. Build the reusable plan from the same full scan we just checked.
+    if (!plan && !out && native && !project.code_folder.empty() &&
+        !edit.world && count > 0) {
+      Json consumers = Json::array();
+      for (const auto& user : users.at(edit.row))
+        consumers.push_back(user.Key());
+      const Json pinned = {{"row", absl::StrFormat("%02X", edit.row)},
+                           {"before", RowHex(row)},
+                           {"slot", edit.slot},
+                           {"sheet", absl::StrFormat("%02X", edit.sheet)},
+                           {"users", consumers}};
+      formatter.AddRawJsonField("review_plan", Json::array({pinned}).dump());
+    }
     row = after;
     ASSIGN_OR_RETURN(auto diff, zelda3::DiffGfxGroups(staged, *data));
     if (diff.changed_bytes != count || diff.main_blocksets ||
