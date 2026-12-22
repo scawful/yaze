@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "app/editor/graphics/assembled_paint.h"
@@ -147,6 +148,25 @@ class UsagePreviewView {
   uint64_t PageDocument(
       uint64_t active_id,
       const std::optional<ActiveCustomAssetInfo>& custom_asset, int page) const;
+  // The frame on screen when it is made of pieces, otherwise nullptr.
+  const core::CustomGfxPreviewFrame* ShownPieceFrame(
+      const std::optional<ActiveCustomAssetInfo>& custom_asset) const;
+  // Colors for a piece on `page` with palette `key`, or nullptr when the
+  // palette file cannot be read.
+  const std::array<uint16_t, 16>* PiecePalette(
+      const std::optional<ActiveCustomAssetInfo>& custom_asset, int page,
+      const std::string& key) const;
+  // Color index at a source pixel, or -1 when its page is not loaded.
+  int SourceColorIndex(uint64_t active_id,
+                       const std::optional<ActiveCustomAssetInfo>& custom_asset,
+                       const assembled_paint::SourcePixel& pixel) const;
+  std::optional<assembled_paint::SourcePixel> StrokePixelAt(
+      uint64_t active_id,
+      const std::optional<ActiveCustomAssetInfo>& custom_asset,
+      const assembled_paint::Figure& figure, int x, int y);
+  void DrawPieceColors(uint64_t active_id,
+                       const std::optional<ActiveCustomAssetInfo>& custom_asset,
+                       const assembled_paint::Figure& figure);
   void HandleAssembledPaint(
       uint64_t active_id,
       const std::optional<ActiveCustomAssetInfo>& custom_asset, ImVec2 origin,
@@ -307,6 +327,12 @@ class UsagePreviewView {
   int assembled_last_x_ = 0;
   int assembled_last_y_ = 0;
   std::string assembled_paint_error_;
+  // Palette key of the piece last clicked or picked. The color strip shows it.
+  std::string assembled_palette_;
+  // Source pixel chosen for each assembled pixel of this stroke, so going over
+  // a pixel twice does not reach the piece behind it.
+  std::map<std::pair<int, int>, std::optional<assembled_paint::SourcePixel>>
+      assembled_stroke_pixels_;
 };
 
 }  // namespace yaze::editor

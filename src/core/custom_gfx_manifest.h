@@ -39,10 +39,27 @@ struct CustomGfxPreviewCell {
   int page = -1;
 };
 
+// One 8x8 or 16x16 sprite piece placed at a pixel offset inside a pose. A
+// 16x16 piece draws tile, +1, +16 and +17 and flips as a whole.
+struct CustomGfxPreviewPiece {
+  int tile = 0;
+  int x = 0;
+  int y = 0;
+  int size = 8;
+  bool h_flip = false;
+  bool v_flip = false;
+  int page = -1;
+  // "primary" or a companion_pals key. Empty uses the page's own palette.
+  std::string palette;
+};
+
 // One frame of an animated assembled preview pose.
 struct CustomGfxPreviewFrame {
   std::vector<CustomGfxPreviewCell> tiles;
   int frame_ms = 180;
+  // Overlapping pieces, frontmost first (OAM order). Shown instead of `tiles`
+  // when not empty.
+  std::vector<CustomGfxPreviewPiece> pieces;
 };
 
 // Optional named assembled pose sequence declared in a custom graphics asset.

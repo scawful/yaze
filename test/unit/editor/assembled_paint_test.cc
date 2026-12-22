@@ -1,5 +1,7 @@
 #include "app/editor/graphics/assembled_paint.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -9,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "app/editor/graphics/custom_gfx_preview_cache.h"
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/editor/graphics/ui/usage/usage_preview_view.h"
 #include "app/gfx/resource/arena.h"
@@ -31,13 +34,33 @@ class AssembledPaintTestPeer {
     view.pose_playing_ = false;
     view.ApplyPoseFrame(pose, frame);
   }
+  static void ShowPose(UsagePreviewView& view,
+                       const UsagePreviewView::ActiveCustomAssetInfo& info,
+                       int pose) {
+    view.active_pose_index_ = pose;
+    ShowFrame(view, info.asset.preview_poses[static_cast<size_t>(pose)], 0);
+  }
+  static usage_preview::PreviewImage Image(
+      const UsagePreviewView& view, const GraphicsScratchAsset* scratch,
+      const UsagePreviewView::ActiveCustomAssetInfo& info) {
+    uint64_t hash = 0;
+    return view.BuildAssembledPreviewImage(scratch, info, &hash);
+  }
+  static const std::string& Palette(const UsagePreviewView& view) {
+    return view.assembled_palette_;
+  }
 };
 
 namespace {
 
 using assembled_paint::DescribeOtherUses;
 using assembled_paint::Figure;
+using assembled_paint::PickPixel;
+using assembled_paint::PiecePixelAt;
+using assembled_paint::SourcePixel;
 using assembled_paint::SourcePixelAt;
+using assembled_paint::SpotsUsingTile;
+using assembled_paint::StrokePixel;
 
 // 2x2 figure: plain, h-flipped, v-flipped on page 1, empty.
 Figure TestFigure() {
@@ -126,6 +149,61 @@ TEST(AssembledPaintMappingTest, NamesEveryOtherPlaceATileIsDrawn) {
   figure.cells[0] = {36, false, false, -1};
   EXPECT_EQ(DescribeOtherUses({}, figure, *shared, -1, 0),
             "another spot in this grid");
+}
+
+TEST(AssembledPaintMappingTest, FlipsA16x16PieceAsAWhole) {
+  Figure figure;
+  figure.cols = figure.rows = 3;
+  figure.pieces = {{2, 5, 3, 16, true, true}};
+  // Top left of the flipped piece is the bottom right of tile 2+17.
+  auto pixel = PiecePixelAt(figure, 0, 5, 3);
+  ASSERT_TRUE(pixel);
+  EXPECT_EQ(pixel->tile, 19);
+  EXPECT_EQ(pixel->x, 2 * 8 + 15);
+  EXPECT_EQ(pixel->y, 15);
+  pixel = PiecePixelAt(figure, 0, 5 + 15, 3 + 1);
+  ASSERT_TRUE(pixel);
+  EXPECT_EQ(pixel->tile, 18);
+  EXPECT_EQ(pixel->x, 2 * 8);
+  EXPECT_EQ(pixel->y, 14);
+  EXPECT_FALSE(PiecePixelAt(figure, 0, 4, 3));
+  EXPECT_FALSE(PiecePixelAt(figure, 0, 21, 3));
+  EXPECT_FALSE(PiecePixelAt(figure, 1, 5, 3));
+
+  // Tile 3 is the right column of the source, so it shows at bottom left.
+  const auto spots = SpotsUsingTile(figure, 0, 3);
+  ASSERT_EQ(spots.size(), 1u);
+  EXPECT_EQ(spots[0].x, 5);
+  EXPECT_EQ(spots[0].y, 11);
+}
+
+TEST(AssembledPaintMappingTest, PicksTheFrontmostOpaquePiece) {
+  Figure figure;
+  figure.cols = figure.rows = 1;
+  figure.pieces = {{1, 0, 0, 8}, {2, 0, 0, 8}, {3, 0, 0, 8}};
+  figure.pieces[0].palette = "sp2";
+  figure.pieces[1].palette = figure.pieces[2].palette = "primary";
+  std::vector<int> colors = {0, 0, 0, 0};  // By tile
+  const auto color_at = [&](const SourcePixel& pixel) {
+    return colors[static_cast<size_t>(pixel.tile)];
+  };
+  const auto pick = [&] {
+    return PickPixel(figure, 0, 0, color_at)->tile;
+  };
+  const auto stroke = [&](const char* palette) {
+    const auto pixel = StrokePixel(figure, 0, 0, palette, color_at);
+    return pixel ? pixel->tile : -1;
+  };
+  EXPECT_EQ(pick(), 1);  // Everything transparent: frontmost piece
+  EXPECT_EQ(stroke("primary"), 2);
+  colors = {0, 0, 0, 7};
+  EXPECT_EQ(pick(), 3);
+  EXPECT_EQ(stroke("primary"), 3);
+  EXPECT_EQ(stroke("sp2"), 1);  // Grows the front piece over the body
+  colors = {0, 5, 0, 7};
+  EXPECT_EQ(pick(), 1);
+  EXPECT_EQ(stroke("sp2"), 1);
+  EXPECT_EQ(stroke("primary"), -1);  // Hidden behind the front piece
 }
 
 // Drives the real Assembled tab with mouse events over a two-page sheet.
@@ -429,6 +507,132 @@ TEST_F(AssembledPaintTest, WithoutADocumentTheViewIsReadOnly) {
   view_->SetScratchView(nullptr);
   Draw();
   EXPECT_FALSE(Canvas());
+}
+
+// A 16x16 pose with two palettes, front to back: a hat (tile 40, "sp2") at
+// (4,2), then a body drawn from one 8x16 half and its mirror ("primary").
+class AssembledPiecesTest : public AssembledPaintTest {
+ protected:
+  void SetUp() override {
+    AssembledPaintTest::SetUp();
+    std::string sp2(32, '\0');
+    sp2[2 * 3] = '\x1F';  // Color 3 is red.
+    std::ofstream(directory_ / "sp2.pal", std::ios::binary) << sp2;
+    auto& asset = info_.asset;
+    asset.companion_pals["sp2"] = "sp2.pal";
+    core::CustomGfxPreviewPose pose;
+    pose.name = "Pieces";
+    pose.frames.resize(1);
+    pose.frames[0].pieces = {{40, 4, 2, 8, false, false, -1, "sp2"},
+                             {17, 0, 0, 8},
+                             {33, 0, 8, 8},
+                             {17, 8, 0, 8, true},
+                             {33, 8, 8, 8, true}};
+    asset.preview_poses.push_back(pose);
+    info_.manifest.assets = {asset};
+    view_->SetCustomPreviewCache(&cache_);
+    ShowPose(1);
+  }
+  void TearDown() override {
+    AssembledPaintTest::TearDown();
+    cache_.Clear();
+  }
+  void ShowPose(int index) {
+    AssembledPaintTestPeer::ShowPose(*view_, info_, index);
+    Draw();
+  }
+  std::array<uint8_t, 4> Shown(int x, int y) {
+    const auto image = AssembledPaintTestPeer::Image(
+        *view_, scratch_->AssetById(page0_), info_);
+    std::array<uint8_t, 4> color{};
+    std::copy_n(image.pixels.begin() + (y * image.width + x) * 4, 4,
+                color.begin());
+    return color;
+  }
+  static std::array<uint8_t, 4> Rgba(uint16_t c) {
+    const auto channel = [&](int shift) {
+      return static_cast<uint8_t>((c >> shift & 31) * 255 / 31);
+    };
+    return {channel(0), channel(5), channel(10), 255};
+  }
+
+  CustomGfxPreviewCache cache_;
+};
+
+TEST_F(AssembledPiecesTest, PaintsAndShowsEachPieceInItsOwnPalette) {
+  const auto before = Pixels(page0_);
+  ClickAt(5, 3);  // Everything transparent: the hat is in front.
+  const size_t hat = (2 * 8 + 1) * 128 + 8 * 8 + 1;
+  EXPECT_EQ(Changed(before, Pixels(page0_)), std::vector<size_t>{hat});
+  EXPECT_EQ(Pixels(page0_)[hat], 3);
+  EXPECT_EQ(AssembledPaintTestPeer::Palette(*view_), "sp2");
+  EXPECT_EQ(Shown(5, 3), (std::array<uint8_t, 4>{255, 0, 0, 255}));
+  Draw();
+  EXPECT_NE(log_.find("Colors: sp2 palette"), std::string::npos) << log_;
+
+  const auto with_hat = Pixels(page0_);
+  ClickAt(0, 0);  // Only the body is here.
+  EXPECT_EQ(Changed(with_hat, Pixels(page0_)),
+            std::vector<size_t>{8 * 128 + 8});
+  EXPECT_EQ(AssembledPaintTestPeer::Palette(*view_), "primary");
+  const auto body = Rgba(scratch_->AssetById(page0_)->palette[3]);
+  EXPECT_EQ(Shown(0, 0), body);
+  EXPECT_EQ(Shown(15, 0), body);  // Mirrored half
+  EXPECT_NE(Shown(0, 0), Shown(5, 3));
+  EXPECT_EQ(Shown(1, 1)[3], 0);
+  Draw();
+  EXPECT_NE(log_.find("another spot in this pose"), std::string::npos) << log_;
+}
+
+TEST_F(AssembledPiecesTest, ClickReachesTheBodyThroughATransparentHat) {
+  MoveTo(1, 3);
+  Button(0, true);
+  MoveTo(5, 3);  // The drag began on the body, so it stays on the body.
+  Button(0, false);
+  const auto painted = Pixels(page0_);
+  EXPECT_EQ(painted[(8 + 3) * 128 + 8 + 5], 3);
+  EXPECT_EQ(painted[(16 + 1) * 128 + 64 + 1], 0);
+  state_.current_color_index = 6;
+  ClickAt(5, 3);  // The hat is transparent here and the body is not.
+  EXPECT_EQ(Pixels(page0_)[(8 + 3) * 128 + 8 + 5], 6);
+  EXPECT_EQ(Pixels(page0_)[(16 + 1) * 128 + 64 + 1], 0);
+}
+
+TEST_F(AssembledPiecesTest, EraserDoesNotReachThePieceBehind) {
+  MoveTo(0, 3);
+  Button(0, true);
+  MoveTo(7, 3);
+  Button(0, false);
+  const auto body = Pixels(page0_);
+  // A drag that begins on the hat grows it over the body.
+  MoveTo(5, 4);
+  Button(0, true);
+  MoveTo(5, 3);
+  Button(0, false);
+  const size_t hat = (16 + 1) * 128 + 64 + 1;
+  ASSERT_EQ(Pixels(page0_)[hat], 3);
+  state_.current_tool = PixelTool::kEraser;
+  MoveTo(5, 3);
+  Button(0, true);
+  MoveTo(6, 3);
+  MoveTo(5, 3);
+  Button(0, false);
+  EXPECT_EQ(Pixels(page0_)[hat], 0);
+  EXPECT_EQ(Pixels(page0_)[(8 + 3) * 128 + 8 + 5], 3);
+  EXPECT_EQ(Pixels(page0_)[(8 + 3) * 128 + 8 + 6], 3);
+  ASSERT_TRUE(history_.Undo().ok());
+  EXPECT_EQ(Pixels(page0_)[hat], 3);
+  ASSERT_TRUE(history_.Undo().ok());
+  EXPECT_EQ(Pixels(page0_), body);
+}
+
+TEST_F(AssembledPiecesTest, GridPoseStillUsesThePagePalette) {
+  ShowPose(0);
+  ClickAt(8, 5);
+  EXPECT_EQ(Pixels(page0_)[5 * 128 + 23], 3);
+  EXPECT_EQ(Shown(8, 5), Rgba(scratch_->AssetById(page0_)->palette[3]));
+  Draw();
+  EXPECT_EQ(log_.find("Colors:"), std::string::npos) << log_;
 }
 
 }  // namespace

@@ -4,7 +4,6 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
-#include <set>
 
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
@@ -96,6 +95,13 @@ void QueueTexture(gfx::Bitmap& bitmap) {
       bitmap.texture() ? gfx::Arena::TextureCommandType::UPDATE
                        : gfx::Arena::TextureCommandType::CREATE,
       &bitmap);
+}
+
+std::string PagePaletteKey(const core::CustomGfxAsset& asset, int page) {
+  const size_t index = static_cast<size_t>(std::max(0, page));
+  return index < asset.pages.size() && !asset.pages[index].palette_key.empty()
+             ? asset.pages[index].palette_key
+             : "primary";
 }
 
 }  // namespace
@@ -1633,6 +1639,17 @@ usage_preview::PreviewImage UsagePreviewView::BuildAssembledPreviewImage(
     const GraphicsScratchAsset* scratch,
     const std::optional<ActiveCustomAssetInfo>& custom_asset,
     uint64_t* out_hash) const {
+  const auto to_colors = [](const std::array<uint16_t, 16>& words) {
+    std::array<SDL_Color, 16> colors{};
+    for (size_t i = 0; i < colors.size(); ++i) {
+      const uint16_t c = words[i];
+      colors[i] = {static_cast<Uint8>((c & 31) * 255 / 31),
+                   static_cast<Uint8>(((c >> 5) & 31) * 255 / 31),
+                   static_cast<Uint8>(((c >> 10) & 31) * 255 / 31),
+                   static_cast<Uint8>(i == 0 ? 0 : 255)};
+    }
+    return colors;
+  };
   usage_preview::PreviewImage img;
   const int cols = std::clamp(assembled_cols_, 1, 8);
   const int rows = std::clamp(assembled_rows_, 1, 8);
@@ -1648,13 +1665,7 @@ usage_preview::PreviewImage UsagePreviewView::BuildAssembledPreviewImage(
 
   if (scratch != nullptr) {
     src_pixels = scratch->pixels;
-    for (int i = 0; i < 16; ++i) {
-      const uint16_t c = scratch->palette[i];
-      pal[i] = {static_cast<Uint8>((c & 31) * 255 / 31),
-                static_cast<Uint8>(((c >> 5) & 31) * 255 / 31),
-                static_cast<Uint8>(((c >> 10) & 31) * 255 / 31),
-                static_cast<Uint8>(i == 0 ? 0 : 255)};
-    }
+    pal = to_colors(scratch->palette);
   } else if (state_ != nullptr) {
     const auto& sheets = gfx::Arena::Get().gfx_sheets();
     if (state_->current_sheet_id >= sheets.size() ||
@@ -1705,6 +1716,73 @@ usage_preview::PreviewImage UsagePreviewView::BuildAssembledPreviewImage(
   img.pixels.assign(static_cast<size_t>(out_w) * static_cast<size_t>(out_h) * 4,
                     0);
 
+  // Pixels and colors behind a slot. The active page when `page` is -1.
+  using PageSource =
+      std::pair<const std::vector<uint8_t>*, std::array<SDL_Color, 16>>;
+  const auto page_source = [&](int page) -> PageSource {
+    if (page < 0 || !custom_asset.has_value() ||
+        static_cast<size_t>(page) == custom_asset->page_index) {
+      return {&src_pixels, pal};
+    }
+    const size_t index = static_cast<size_t>(page);
+    if (scratch != nullptr && scratch_view_ != nullptr) {
+      // An open page shows its unsaved pixels, not the file on disk.
+      const auto* open_page =
+          scratch_view_->FindCustomSheetPage(custom_asset->asset.id, index);
+      if (open_page != nullptr && open_page->pixels.size() >= 128u * 32u) {
+        return {&open_page->pixels, to_colors(open_page->palette)};
+      }
+    }
+    if (custom_preview_cache_ != nullptr &&
+        index < custom_asset->asset.pages.size()) {
+      const auto* cached = custom_preview_cache_->GetOrLoad(
+          custom_asset->manifest, custom_asset->asset, index);
+      if (cached != nullptr && cached->loaded && cached->bitmap.is_active() &&
+          cached->bitmap.vector().size() >= 128u * 32u) {
+        return {&cached->bitmap.vector(), to_colors(cached->palette)};
+      }
+    }
+    return {&src_pixels, pal};
+  };
+
+  if (ShownPieceFrame(custom_asset) != nullptr) {
+    const auto figure = ShownFigure(custom_asset);
+    for (size_t i = figure.pieces.size(); i-- > 0;) {
+      const auto& piece = figure.pieces[i];
+      auto [pixels, colors] = page_source(piece.page);
+      const int page = piece.page < 0 ? figure.active_page : piece.page;
+      if (const auto* words = PiecePalette(custom_asset, page, piece.palette)) {
+        colors = to_colors(*words);
+      }
+      for (int y = piece.y; y < std::min(out_h, piece.y + piece.size); ++y) {
+        for (int x = piece.x; x < std::min(out_w, piece.x + piece.size); ++x) {
+          const auto source = assembled_paint::PiecePixelAt(figure, i, x, y);
+          if (!source.has_value()) {
+            continue;
+          }
+          const uint8_t index =
+              (*pixels)[static_cast<size_t>(source->y) * 128 + source->x] &
+              0x0F;
+          if (index == 0) {
+            continue;
+          }
+          const size_t out = (static_cast<size_t>(y) * out_w + x) * 4;
+          img.pixels[out + 0] = colors[index].r;
+          img.pixels[out + 1] = colors[index].g;
+          img.pixels[out + 2] = colors[index].b;
+          img.pixels[out + 3] = 255;
+        }
+      }
+    }
+    for (const uint8_t byte : img.pixels) {
+      hash = (hash ^ byte) * kFnvPrime;
+    }
+    if (out_hash != nullptr) {
+      *out_hash = hash;
+    }
+    return img;
+  }
+
   for (int r = 0; r < rows; ++r) {
     for (int c = 0; c < cols; ++c) {
       const size_t q = static_cast<size_t>(r * cols + c);
@@ -1715,50 +1793,7 @@ usage_preview::PreviewImage UsagePreviewView::BuildAssembledPreviewImage(
       if (slot.tile < 0 || slot.tile > 63) {
         continue;
       }
-      const std::vector<uint8_t>* cell_pixels = &src_pixels;
-      std::array<SDL_Color, 16> cell_pal = pal;
-      const std::vector<uint8_t>* cached_vec = nullptr;
-      const GraphicsScratchAsset* open_page = nullptr;
-      if (scratch != nullptr && scratch_view_ != nullptr && slot.page >= 0 &&
-          custom_asset.has_value() &&
-          static_cast<size_t>(slot.page) != custom_asset->page_index) {
-        open_page = scratch_view_->FindCustomSheetPage(
-            custom_asset->asset.id, static_cast<size_t>(slot.page));
-      }
-      if (open_page != nullptr && open_page->pixels.size() >= 128u * 32u) {
-        // An open page shows its unsaved pixels, not the file on disk.
-        cell_pixels = &open_page->pixels;
-        for (int i = 0; i < 16; ++i) {
-          const uint16_t col15 = open_page->palette[i];
-          cell_pal[i] = {static_cast<Uint8>((col15 & 31) * 255 / 31),
-                         static_cast<Uint8>(((col15 >> 5) & 31) * 255 / 31),
-                         static_cast<Uint8>(((col15 >> 10) & 31) * 255 / 31),
-                         static_cast<Uint8>(i == 0 ? 0 : 255)};
-        }
-      } else if (slot.page >= 0 && custom_asset.has_value() &&
-                 static_cast<size_t>(slot.page) != custom_asset->page_index &&
-                 custom_preview_cache_ != nullptr &&
-                 static_cast<size_t>(slot.page) <
-                     custom_asset->asset.pages.size()) {
-        if (const auto* cached = custom_preview_cache_->GetOrLoad(
-                custom_asset->manifest, custom_asset->asset,
-                static_cast<size_t>(slot.page))) {
-          if (cached->loaded && cached->bitmap.is_active() &&
-              cached->bitmap.vector().size() >= 128u * 32u) {
-            cached_vec = &cached->bitmap.vector();
-            cell_pixels = cached_vec;
-            for (int i = 0; i < 16; ++i) {
-              const uint16_t col15 = cached->palette[i];
-              cell_pal[i] = {
-                  static_cast<Uint8>((col15 & 31) * 255 / 31),
-                  static_cast<Uint8>(((col15 >> 5) & 31) * 255 / 31),
-                  static_cast<Uint8>(((col15 >> 10) & 31) * 255 / 31),
-                  static_cast<Uint8>(i == 0 ? 0 : 255)};
-            }
-          }
-        }
-      }
-
+      const auto [cell_pixels, cell_pal] = page_source(slot.page);
       const int tile_x = (slot.tile % 16) * 8;
       const int tile_y = (slot.tile / 16) * 8;
       const int dst_ox = c * 8;
@@ -1838,7 +1873,14 @@ void UsagePreviewView::DrawMetatileAssembler() {
         ResponsiveLabeledItemWidth("##AssembledPose", 9.0f));
     if (ImGui::BeginCombo("##AssembledPose", current_pose_label)) {
       if (ImGui::Selectable(tr("Manual Grid"), active_pose_index_ < 0)) {
+        const auto* piece_frame = ShownPieceFrame(custom_asset);
+        const bool no_grid =
+            piece_frame != nullptr && piece_frame->tiles.empty();
         active_pose_index_ = -1;
+        if (no_grid) {
+          const int base_tile = SelectedTileIndex();
+          AutoPopulateFromTileAnchor(base_tile % 16, base_tile / 16);
+        }
         metatile_hash_ = 0;
       }
       for (size_t i = 0; i < poses.size(); ++i) {
@@ -1939,11 +1981,18 @@ void UsagePreviewView::DrawMetatileAssembler() {
   }
   HOVER_HINT("Automatically update grid when selecting tiles on the canvas");
   SameLineIfFits(ButtonWidth("Mirror X"));
+  const bool has_pieces = ShownPieceFrame(custom_asset) != nullptr;
+  ImGui::BeginDisabled(has_pieces);
   if (ImGui::SmallButton("Mirror X")) {
     MirrorAssembledX();
   }
+  ImGui::EndDisabled();
   gui::AutoRegisterLastItem("button", "Mirror assembled X");
-  HOVER_HINT("Mirror left columns horizontally onto right columns");
+  if (!has_pieces) {
+    HOVER_HINT("Mirror left columns horizontally onto right columns");
+  } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tr("This pose is made of pieces, not a grid."));
+  }
   SameLineIfFits(CheckboxWidth("Seams"));
   ImGui::Checkbox("Seams", &metatile_show_seams_);
 
@@ -1952,7 +2001,7 @@ void UsagePreviewView::DrawMetatileAssembler() {
 
   const int cols = std::clamp(assembled_cols_, 1, 8);
   const int rows = std::clamp(assembled_rows_, 1, 8);
-  if (ImGui::CollapsingHeader(tr("Tile Slots"))) {
+  if (!has_pieces && ImGui::CollapsingHeader(tr("Tile Slots"))) {
     const float em = EmSize();
     const float slot_input_w =
         std::min(ImGui::GetContentRegionAvail().x, em * 3.0f);
@@ -2045,7 +2094,15 @@ void UsagePreviewView::DrawMetatileAssembler() {
                  ImVec2(origin.x + draw_w, origin.y + draw_h), ImVec2(0, 0),
                  ImVec2(1, 1));
   }
-  if (metatile_show_seams_) {
+  if (const auto* piece_frame = ShownPieceFrame(custom_asset);
+      metatile_show_seams_ && piece_frame != nullptr) {
+    for (const auto& piece : piece_frame->pieces) {
+      const ImVec2 min(origin.x + static_cast<float>(piece.x) * effective_zoom,
+                       origin.y + static_cast<float>(piece.y) * effective_zoom);
+      const float side = static_cast<float>(piece.size) * effective_zoom;
+      dl->AddRect(min, ImVec2(min.x + side, min.y + side), seam_col);
+    }
+  } else if (metatile_show_seams_) {
     const float tile_px = 8.0f * effective_zoom;
     for (int c = 1; c < cols; ++c) {
       const float sx = origin.x + static_cast<float>(c) * tile_px;
@@ -2093,7 +2150,91 @@ assembled_paint::Figure UsagePreviewView::ShownFigure(
     const auto& slot = metatile_slots_[i];
     figure.cells.push_back({slot.tile, slot.h_flip, slot.v_flip, slot.page});
   }
+  if (const auto* frame = ShownPieceFrame(custom_asset)) {
+    figure.pieces = frame->pieces;
+    // Name the page's own palette, so equal palettes compare equal.
+    for (auto& piece : figure.pieces) {
+      if (piece.palette.empty()) {
+        piece.palette =
+            PagePaletteKey(custom_asset->asset,
+                           piece.page < 0 ? figure.active_page : piece.page);
+      }
+    }
+  }
   return figure;
+}
+
+const core::CustomGfxPreviewFrame* UsagePreviewView::ShownPieceFrame(
+    const std::optional<ActiveCustomAssetInfo>& custom_asset) const {
+  if (!custom_asset.has_value() || active_pose_index_ < 0) {
+    return nullptr;
+  }
+  const auto& poses = custom_asset->asset.preview_poses;
+  const size_t index = static_cast<size_t>(active_pose_index_);
+  if (index >= poses.size() ||
+      active_pose_frame_ >= poses[index].frames.size()) {
+    return nullptr;
+  }
+  const auto& frame = poses[index].frames[active_pose_frame_];
+  return frame.pieces.empty() ? nullptr : &frame;
+}
+
+const std::array<uint16_t, 16>* UsagePreviewView::PiecePalette(
+    const std::optional<ActiveCustomAssetInfo>& custom_asset, int page,
+    const std::string& key) const {
+  if (!custom_asset.has_value()) {
+    return nullptr;
+  }
+  const auto& asset = custom_asset->asset;
+  if (key == PagePaletteKey(asset, page) && scratch_view_ != nullptr &&
+      state_->active_scratch_asset_id.has_value()) {
+    const auto* document = scratch_view_->AssetById(
+        PageDocument(*state_->active_scratch_asset_id, custom_asset, page));
+    if (document != nullptr) {
+      return &document->palette;  // Includes unsaved palette edits.
+    }
+  }
+  return custom_preview_cache_ != nullptr
+             ? custom_preview_cache_->GetOrLoadPalette(custom_asset->manifest,
+                                                       asset, key)
+             : nullptr;
+}
+
+int UsagePreviewView::SourceColorIndex(
+    uint64_t active_id,
+    const std::optional<ActiveCustomAssetInfo>& custom_asset,
+    const assembled_paint::SourcePixel& pixel) const {
+  const size_t offset = static_cast<size_t>(pixel.y) * 128 + pixel.x;
+  if (const auto* asset = scratch_view_->AssetById(
+          PageDocument(active_id, custom_asset, pixel.page))) {
+    return offset < asset->pixels.size() ? asset->pixels[offset] : -1;
+  }
+  const auto* page =
+      custom_preview_cache_ != nullptr && custom_asset.has_value()
+          ? custom_preview_cache_->Find(custom_asset->asset.id,
+                                        static_cast<size_t>(pixel.page))
+          : nullptr;
+  if (page == nullptr || !page->loaded ||
+      offset >= page->bitmap.vector().size()) {
+    return -1;
+  }
+  return page->bitmap.vector()[offset] & 0x0F;
+}
+
+std::optional<assembled_paint::SourcePixel> UsagePreviewView::StrokePixelAt(
+    uint64_t active_id,
+    const std::optional<ActiveCustomAssetInfo>& custom_asset,
+    const assembled_paint::Figure& figure, int x, int y) {
+  const auto [it, inserted] =
+      assembled_stroke_pixels_.try_emplace({x, y}, std::nullopt);
+  if (inserted) {
+    it->second = assembled_paint::StrokePixel(
+        figure, x, y, assembled_palette_,
+        [&](const assembled_paint::SourcePixel& pixel) {
+          return std::max(0, SourceColorIndex(active_id, custom_asset, pixel));
+        });
+  }
+  return it->second;
 }
 
 uint64_t UsagePreviewView::PageDocument(
@@ -2143,16 +2284,10 @@ bool UsagePreviewView::BeginAssembledPaint(
   // A drag can cross onto another page. Open those pages before the stroke,
   // because opening one is its own Undo step.
   if (custom_asset.has_value()) {
-    std::set<int> pages;
-    for (const auto& cell : figure.cells) {
-      const auto page = assembled_paint::ResolvePage(
-          cell.page, figure.active_page, figure.page_count);
-      if (cell.tile >= 0 && page.has_value() &&
-          PageDocument(active_id, custom_asset, *page) == 0) {
-        pages.insert(*page);
+    for (const int page : assembled_paint::PagesUsed(figure)) {
+      if (PageDocument(active_id, custom_asset, page) != 0) {
+        continue;
       }
-    }
-    for (const int page : pages) {
       const auto status = scratch_view_->OpenCustomSheetPage(
           custom_asset->manifest, custom_asset->asset,
           static_cast<size_t>(page));
@@ -2168,6 +2303,7 @@ bool UsagePreviewView::BeginAssembledPaint(
   }
   assembled_painting_ = true;
   assembled_paint_source_ = active_id;
+  assembled_stroke_pixels_.clear();
   return true;
 }
 
@@ -2186,7 +2322,7 @@ void UsagePreviewView::PaintAssembledLine(
         std::lround(assembled_last_x_ + t * (x - assembled_last_x_)));
     const int py = static_cast<int>(
         std::lround(assembled_last_y_ + t * (y - assembled_last_y_)));
-    const auto pixel = assembled_paint::SourcePixelAt(figure, px, py);
+    const auto pixel = StrokePixelAt(active_id, custom_asset, figure, px, py);
     if (!pixel.has_value()) {
       continue;
     }
@@ -2209,6 +2345,63 @@ void UsagePreviewView::PaintAssembledLine(
   assembled_last_y_ = y;
 }
 
+void UsagePreviewView::DrawPieceColors(
+    uint64_t active_id,
+    const std::optional<ActiveCustomAssetInfo>& custom_asset,
+    const assembled_paint::Figure& figure) {
+  const auto shown = std::find_if(
+      figure.pieces.begin(), figure.pieces.end(),
+      [&](const auto& piece) { return piece.palette == assembled_palette_; });
+  const auto& piece =
+      shown != figure.pieces.end() ? *shown : figure.pieces.front();
+  assembled_palette_ = piece.palette;
+  const auto* colors = PiecePalette(
+      custom_asset, piece.page < 0 ? figure.active_page : piece.page,
+      piece.palette);
+  if (colors == nullptr) {
+    gui::TextWrapScope wrap_scope(0.0f);
+    gui::StyleColorGuard color_guard(ImGuiCol_Text, gui::GetErrorColor());
+    ImGui::Text(tr("Palette %s could not be read."), piece.palette.c_str());
+    return;
+  }
+  ImGui::Text(tr("Colors: %s palette"), piece.palette.c_str());
+  const float side = std::min(ImGui::GetFrameHeight(),
+                              ImGui::GetContentRegionAvail().x / 16.0f);
+  gui::StyleVarGuard spacing(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 4.0f));
+  for (int i = 0; i < 16; ++i) {
+    if (i > 0) {
+      ImGui::SameLine();
+    }
+    gui::IdScope id(i);
+    const bool allowed = scratch_view_->IsColorAllowedForAsset(active_id, i);
+    ImGui::BeginDisabled(!allowed);
+    if (ImGui::ColorButton(
+            "##PieceColor",
+            gui::ConvertSnesColorToImVec4(
+                gfx::SnesColor((*colors)[static_cast<size_t>(i)])),
+            ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop,
+            ImVec2(side, side))) {
+      state_->current_color_index = static_cast<uint8_t>(i);
+    }
+    ImGui::EndDisabled();
+    gui::AutoRegisterLastItem("color", absl::StrFormat("Piece color %d", i));
+    if (state_->current_color_index == i) {
+      ImGui::GetWindowDrawList()->AddRect(
+          ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+          ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 2.0f);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (!allowed) {
+        ImGui::SetTooltip(tr("Color %d is locked in this sheet."), i);
+      } else if (i == 0) {
+        ImGui::SetTooltip("%s", tr("Color 0 (transparent)"));
+      } else {
+        ImGui::SetTooltip(tr("Color %d"), i);
+      }
+    }
+  }
+}
+
 void UsagePreviewView::HandleAssembledPaint(
     uint64_t active_id,
     const std::optional<ActiveCustomAssetInfo>& custom_asset, ImVec2 origin,
@@ -2225,30 +2418,18 @@ void UsagePreviewView::HandleAssembledPaint(
                     ? static_cast<int>(std::floor((mouse.y - origin.y) / zoom))
                     : -1;
   std::optional<assembled_paint::SourcePixel> pixel;
-  if (hovered) {
-    pixel = assembled_paint::SourcePixelAt(figure, x, y);
+  if (hovered && assembled_painting_) {
+    pixel = StrokePixelAt(active_id, custom_asset, figure, x, y);
+  } else if (hovered) {
+    pixel = assembled_paint::PickPixel(
+        figure, x, y, [&](const assembled_paint::SourcePixel& source) {
+          return std::max(0, SourceColorIndex(active_id, custom_asset, source));
+        });
   }
-  const auto source_index = [&]() -> std::optional<int> {
-    if (!pixel.has_value()) {
-      return std::nullopt;
+  const auto use_piece_palette = [&] {
+    if (pixel.has_value() && !figure.pieces.empty()) {
+      assembled_palette_ = figure.pieces[pixel->cell].palette;
     }
-    const uint64_t document =
-        PageDocument(active_id, custom_asset, pixel->page);
-    if (const auto* asset = scratch_view_->AssetById(document)) {
-      return asset->pixels[static_cast<size_t>(pixel->y) * 128 + pixel->x];
-    }
-    const auto* page =
-        custom_preview_cache_ != nullptr && custom_asset.has_value()
-            ? custom_preview_cache_->Find(custom_asset->asset.id,
-                                          static_cast<size_t>(pixel->page))
-            : nullptr;
-    if (page == nullptr || !page->loaded ||
-        page->bitmap.vector().size() < 128u * 32u) {
-      return std::nullopt;
-    }
-    return page->bitmap
-               .vector()[static_cast<size_t>(pixel->y) * 128 + pixel->x] &
-           0x0F;
   };
 
   // Another command can end the stroke while the button is still down.
@@ -2266,13 +2447,17 @@ void UsagePreviewView::HandleAssembledPaint(
   } else if (hovered &&
              (right_clicked ||
               (picking && ImGui::IsMouseClicked(ImGuiMouseButton_Left)))) {
-    if (const auto index = source_index()) {
-      if (scratch_view_->IsColorAllowedForAsset(active_id, *index)) {
-        state_->current_color_index = static_cast<uint8_t>(*index);
+    const int index = pixel.has_value()
+                          ? SourceColorIndex(active_id, custom_asset, *pixel)
+                          : -1;
+    if (index >= 0) {
+      if (scratch_view_->IsColorAllowedForAsset(active_id, index)) {
+        state_->current_color_index = static_cast<uint8_t>(index);
+        use_piece_palette();
         assembled_paint_error_.clear();
       } else {
         assembled_paint_error_ =
-            absl::StrFormat("Palette index %d is locked by guardrail", *index);
+            absl::StrFormat("Palette index %d is locked by guardrail", index);
       }
     }
   } else if (hovered && !picking && !assembled_painting_ &&
@@ -2280,6 +2465,7 @@ void UsagePreviewView::HandleAssembledPaint(
              ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
     assembled_last_x_ = x;
     assembled_last_y_ = y;
+    use_piece_palette();
     if (BeginAssembledPaint(active_id, custom_asset, figure)) {
       PaintAssembledLine(active_id, custom_asset, figure, x, y);
     }
@@ -2299,15 +2485,14 @@ void UsagePreviewView::HandleAssembledPaint(
     const ImU32 cursor_col = ImGui::GetColorU32(ImGuiCol_Text);
     const ImU32 shared_col =
         ImGui::ColorConvertFloat4ToU32(gui::GetWarningColor());
-    for (const size_t cell :
-         assembled_paint::CellsUsingTile(figure, pixel->page, pixel->tile)) {
-      if (cell == pixel->cell) {
+    for (const auto& spot :
+         assembled_paint::SpotsUsingTile(figure, pixel->page, pixel->tile)) {
+      if (spot.cell == pixel->cell) {
         continue;
       }
       const float tile_px = 8.0f * zoom;
-      const ImVec2 min(
-          origin.x + static_cast<float>(cell % figure.cols) * tile_px,
-          origin.y + static_cast<float>(cell / figure.cols) * tile_px);
+      const ImVec2 min(origin.x + static_cast<float>(spot.x) * zoom,
+                       origin.y + static_cast<float>(spot.y) * zoom);
       dl->AddRect(min, ImVec2(min.x + tile_px, min.y + tile_px), shared_col,
                   0.0f, 2.0f);
     }
@@ -2316,15 +2501,30 @@ void UsagePreviewView::HandleAssembledPaint(
     dl->AddRect(min, ImVec2(min.x + zoom, min.y + zoom), cursor_col);
   }
 
+  if (!figure.pieces.empty()) {
+    DrawPieceColors(active_id, custom_asset, figure);
+  }
+
   // Two reserved lines, so the image never moves under the pencil.
   const bool erasing = state_->current_tool == PixelTool::kEraser;
   const int color = erasing ? 0 : state_->current_color_index;
-  if (const auto* asset = scratch_view_->AssetById(active_id);
-      asset != nullptr && color < static_cast<int>(asset->palette.size())) {
+  const auto* asset = scratch_view_->AssetById(active_id);
+  const std::array<uint16_t, 16>* colors =
+      asset != nullptr ? &asset->palette : nullptr;
+  std::string palette;
+  if (!figure.pieces.empty()) {
+    // The color this paint would show on the piece under the pointer.
+    palette = pixel.has_value() ? figure.pieces[pixel->cell].palette
+                                : assembled_palette_;
+    colors = PiecePalette(custom_asset,
+                          pixel.has_value() ? pixel->page : figure.active_page,
+                          palette);
+  }
+  if (colors != nullptr && color < static_cast<int>(colors->size())) {
     const float side = ImGui::GetTextLineHeight();
     ImGui::ColorButton(
         "##AssembledColor",
-        gui::ConvertSnesColorToImVec4(gfx::SnesColor(asset->palette[color])),
+        gui::ConvertSnesColorToImVec4(gfx::SnesColor((*colors)[color])),
         ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop,
         ImVec2(side, side));
     ImGui::SameLine();
@@ -2334,7 +2534,10 @@ void UsagePreviewView::HandleAssembledPaint(
     const char* tool = picking   ? tr("Eyedropper")
                        : erasing ? tr("Eraser")
                                  : tr("Pencil");
-    if (pixel.has_value()) {
+    if (pixel.has_value() && !palette.empty()) {
+      ImGui::Text(tr("%s, color %d | Tile %d, %s palette"), tool, color,
+                  pixel->tile, palette.c_str());
+    } else if (pixel.has_value()) {
       ImGui::Text(tr("%s, color %d | Tile %d"), tool, color, pixel->tile);
     } else {
       ImGui::Text(tr("%s, color %d"), tool, color);
