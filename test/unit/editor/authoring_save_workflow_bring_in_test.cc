@@ -451,16 +451,22 @@ TEST_F(BringInWorkflowTest, ExpandedRoomsBringInSettingsOnlyAndSayWhy) {
   DungeonEditorV2 editor(&rom);
   editor.SetGameData(&game_data);
   editor.PrepareForReading(*editor_);
-  // Some of these rooms are empty slots with no room behind them.
+  // Some of these rooms are empty slots, and the hack's own code owns the
+  // settings of others. Use the first one that can be edited.
   const int room_count = zelda3::ResolveRoomCount(rom);
   int expanded = 0x140;
-  while (expanded < room_count && !editor.CaptureRoomDocument(expanded).ok())
-    ++expanded;
+  for (; expanded < room_count; ++expanded) {
+    if (!editor.CaptureRoomDocument(expanded).ok())
+      continue;
+    auto& room = editor.rooms()[expanded];
+    room.SetPalette((room.palette() + 1) % 8);
+    const absl::Status saved = editor.SaveRoom(expanded);
+    if (saved.ok())
+      break;
+    ASSERT_TRUE(absl::IsPermissionDenied(saved)) << saved;
+  }
   if (expanded >= room_count)
-    GTEST_SKIP() << "This project has no rooms from $140.";
-  auto& room = editor.rooms()[expanded];
-  room.SetPalette((room.palette() + 1) % 8);
-  ASSERT_OK(editor.SaveRoom(expanded));
+    GTEST_SKIP() << "This project has no editable rooms from $140.";
   auto changes = DungeonBringIn::Load(&before_, rom.vector(), *editor_);
   ASSERT_OK(changes.status());
   const auto* found = (*changes)->Find(expanded);
