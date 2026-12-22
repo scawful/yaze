@@ -1,5 +1,6 @@
 #include "app/editor/editor_manager_internal.h"
 
+#include "app/editor/editor_manager_bring_in.h"
 #include "app/editor/shell/dialogs/new_project_dialog.h"
 #include "rom/expanded_overworld_layout_descriptor.h"
 #include "util/rom_hash.h"
@@ -719,6 +720,17 @@ absl::Status EditorManager::ReloadProjectRomImpl(RomReloadMode mode) {
       reload_path, session->session_id()));
   Rom replacement_rom;
   RETURN_IF_ERROR(rom_file_manager_.LoadRom(&replacement_rom, reload_path));
+  if (mode == RomReloadMode::kUnsavedRoomsHeld) {
+    // Another writer can save between planning the room merge and loading
+    // this replacement. Only adopt the exact file that was reviewed.
+    const auto review = SavedFileChangesPage();
+    if (!review ||
+        ComputeRomFileBytesSha256(replacement_rom) != review->disk_sha256) {
+      return absl::AbortedError(
+          "The saved file changed during review. Review the latest rooms "
+          "before saving again.");
+    }
+  }
   replacement_rom.ClearDirty();
   AdmitProjectSessionPageTile16(*session, &replacement_rom);
   RETURN_IF_ERROR(rom_lifecycle_.CheckRomOpenPolicy(&replacement_rom));
