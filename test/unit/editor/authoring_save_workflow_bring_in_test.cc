@@ -444,6 +444,10 @@ TEST_F(BringInWorkflowTest, AFailedSaveGivesBackTheProjectAndItsUndo) {
 
 // Rooms $140 and up have fixed homes that nothing can repack yet.
 TEST_F(BringInWorkflowTest, ExpandedRoomsBringInSettingsOnlyAndSayWhy) {
+  // The hack's own code owns some of these settings, and this project blocks
+  // writing there. That guard is not what this test is about.
+  manager_->GetCurrentProject()->rom_metadata.write_policy =
+      project::RomWritePolicy::kAllow;
   Rom rom;
   ASSERT_OK(rom.LoadFromData(before_));
   Admit(rom);
@@ -451,22 +455,16 @@ TEST_F(BringInWorkflowTest, ExpandedRoomsBringInSettingsOnlyAndSayWhy) {
   DungeonEditorV2 editor(&rom);
   editor.SetGameData(&game_data);
   editor.PrepareForReading(*editor_);
-  // Some of these rooms are empty slots, and the hack's own code owns the
-  // settings of others. Use the first one that can be edited.
+  // Some of these rooms are empty slots with no room behind them.
   const int room_count = zelda3::ResolveRoomCount(rom);
   int expanded = 0x140;
-  for (; expanded < room_count; ++expanded) {
-    if (!editor.CaptureRoomDocument(expanded).ok())
-      continue;
-    auto& room = editor.rooms()[expanded];
-    room.SetPalette((room.palette() + 1) % 8);
-    const absl::Status saved = editor.SaveRoom(expanded);
-    if (saved.ok())
-      break;
-    ASSERT_TRUE(absl::IsPermissionDenied(saved)) << saved;
-  }
+  while (expanded < room_count && !editor.CaptureRoomDocument(expanded).ok())
+    ++expanded;
   if (expanded >= room_count)
-    GTEST_SKIP() << "This project has no editable rooms from $140.";
+    GTEST_SKIP() << "This project has no rooms from $140.";
+  auto& room = editor.rooms()[expanded];
+  room.SetPalette((room.palette() + 1) % 8);
+  ASSERT_OK(editor.SaveRoom(expanded));
   auto changes = DungeonBringIn::Load(&before_, rom.vector(), *editor_);
   ASSERT_OK(changes.status());
   const auto* found = (*changes)->Find(expanded);
