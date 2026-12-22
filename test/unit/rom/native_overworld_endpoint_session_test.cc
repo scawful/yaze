@@ -217,6 +217,46 @@ class NativeEndpointSessionTest : public test::HeadlessEditorTest {
     EXPECT_FALSE(world.HasPendingNativeEndpointChanges());
   }
 
+  void CheckEndpointSaveKeepsSpriteReservation() {
+    PrepareBindingRows();
+    ASSERT_FALSE(HasFatalFailure());
+    BindBoth();
+    ASSERT_FALSE(HasFatalFailure());
+    auto& world = editor_->overworld();
+    auto* service = editor_->entity_mutation_service();
+    ASSERT_NE(service, nullptr);
+    const auto inserted =
+        service->InsertEntity("sprite", ImVec2(32, 3104), 0xB0, 1);
+    ASSERT_TRUE(inserted.ok()) << inserted.status;
+    const auto identity =
+        static_cast<zelda3::Sprite*>(inserted.entity)->placement_id();
+    ASSERT_TRUE(identity.has_value());
+    const auto reserved_next =
+        world.native_authoring_metadata()->next_placement_id;
+    const auto partial = manager_->SaveCurrentSession(false);
+    EXPECT_EQ(partial.code(), absl::StatusCode::kFailedPrecondition);
+    EXPECT_EQ(partial.message(), "Save left unsaved project or ROM work");
+    const auto endpoints_only = DiskMetadata();
+    EXPECT_EQ(endpoints_only.schema_version, 2);
+    EXPECT_EQ(FindPlacement(endpoints_only, *identity), nullptr);
+    EXPECT_NE(FindPlacement(*world.native_authoring_metadata(), *identity),
+              nullptr);
+    EXPECT_EQ(world.native_authoring_metadata()->next_placement_id,
+              reserved_next);
+    EXPECT_TRUE(world.HasPendingNativeSpriteChanges());
+    EXPECT_FALSE(world.HasPendingNativeEndpointChanges());
+    ExpectSpritePayloadUnchanged();
+    core::FeatureFlags::get().overworld.kSaveOverworldSprites = true;
+    ASSERT_TRUE(manager_->SaveCurrentSession(false).ok());
+    EXPECT_NE(FindPlacement(DiskMetadata(), *identity), nullptr);
+    EXPECT_FALSE(world.HasPendingNativeSpriteChanges());
+    ReopenSession();
+    ASSERT_FALSE(HasFatalFailure());
+    EXPECT_EQ(
+        editor_->overworld().native_authoring_metadata()->next_placement_id,
+        reserved_next);
+  }
+
   void MoveEndpoints() {
     auto& world = editor_->overworld();
     auto* entrance = &world.entrances()[kEntranceRow];
@@ -555,42 +595,39 @@ TEST_F(NativeEndpointSessionTest,
 
 TEST_F(NativeEndpointSessionTest,
        EndpointSavePreservesDisabledSpriteReservationAndAllocator) {
-  PrepareBindingRows();
+  CheckEndpointSaveKeepsSpriteReservation();
+}
+
+// Every slot is occupied and only slot 7 holds a deleted sprite.
+class NativeEndpointFullTableSessionTest : public NativeEndpointSessionTest {
+ protected:
+  void CustomizeMetadata(
+      rom::NativeOverworldAuthoringMetadata& metadata) override {
+    metadata.placements.push_back(
+        {metadata.next_placement_id++, rom::NativePlacementState::kDeleted,
+         rom::NativeAuthoringSpritePlacement{1, 0xB0, 5, {1, 1, 0x52}}});
+    while (metadata.placements.size() < rom::kNativeAuthoringMetadataSlots) {
+      metadata.placements.push_back(
+          {metadata.next_placement_id++, rom::NativePlacementState::kPending,
+           rom::NativeAuthoringDoorPlacement{0xB0, 0, 0, std::nullopt,
+                                             std::nullopt}});
+    }
+  }
+};
+
+TEST_F(NativeEndpointFullTableSessionTest,
+       EndpointSaveKeepsSpriteThatReusesDeletedSlot) {
+  const auto before = DiskMetadata();
+  ASSERT_EQ(before.placements.size(), rom::kNativeAuthoringMetadataSlots);
+  CheckEndpointSaveKeepsSpriteReservation();
   ASSERT_FALSE(HasFatalFailure());
-  BindBoth();
-  ASSERT_FALSE(HasFatalFailure());
-  auto& world = editor_->overworld();
-  auto* service = editor_->entity_mutation_service();
-  ASSERT_NE(service, nullptr);
-  const auto inserted =
-      service->InsertEntity("sprite", ImVec2(32, 3104), 0xB0, 1);
-  ASSERT_TRUE(inserted.ok()) << inserted.status;
-  const auto identity =
-      static_cast<zelda3::Sprite*>(inserted.entity)->placement_id();
-  ASSERT_TRUE(identity.has_value());
-  const auto reserved_next =
-      world.native_authoring_metadata()->next_placement_id;
-  const auto partial = manager_->SaveCurrentSession(false);
-  EXPECT_EQ(partial.code(), absl::StatusCode::kFailedPrecondition);
-  EXPECT_EQ(partial.message(), "Save left unsaved project or ROM work");
-  const auto endpoints_only = DiskMetadata();
-  EXPECT_EQ(endpoints_only.schema_version, 2);
-  EXPECT_EQ(FindPlacement(endpoints_only, *identity), nullptr);
-  EXPECT_NE(FindPlacement(*world.native_authoring_metadata(), *identity),
-            nullptr);
-  EXPECT_EQ(world.native_authoring_metadata()->next_placement_id,
-            reserved_next);
-  EXPECT_TRUE(world.HasPendingNativeSpriteChanges());
-  EXPECT_FALSE(world.HasPendingNativeEndpointChanges());
-  ExpectSpritePayloadUnchanged();
-  core::FeatureFlags::get().overworld.kSaveOverworldSprites = true;
-  ASSERT_TRUE(manager_->SaveCurrentSession(false).ok());
-  EXPECT_NE(FindPlacement(DiskMetadata(), *identity), nullptr);
-  EXPECT_FALSE(world.HasPendingNativeSpriteChanges());
-  ReopenSession();
-  ASSERT_FALSE(HasFatalFailure());
-  EXPECT_EQ(editor_->overworld().native_authoring_metadata()->next_placement_id,
-            reserved_next);
+  const auto after = DiskMetadata();
+  ASSERT_EQ(after.placements.size(), before.placements.size());
+  for (size_t i = 0; i < after.placements.size(); ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(after.placements[i].id,
+              i == 7 ? before.next_placement_id : before.placements[i].id);
+  }
 }
 
 TEST_F(NativeEndpointSessionTest,

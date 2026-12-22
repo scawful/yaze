@@ -42,6 +42,12 @@ absl::Status ValidateNativeAuthoringSpriteTransition(
       continue;
     }
     const auto& old = expected.placements[i];
+    // A full table may give a saved sprite tombstone's slot to a new sprite.
+    // The identity still comes from the unused range, so none is ever reused.
+    if (sprite && value.id >= expected.next_placement_id &&
+        old.state == NativePlacementState::kDeleted &&
+        std::holds_alternative<NativeAuthoringSpritePlacement>(old.value))
+      continue;
     if (value.id != old.id || value.value.index() != old.value.index())
       return absl::FailedPreconditionError(
           "Native placement order, identity and kind are immutable");

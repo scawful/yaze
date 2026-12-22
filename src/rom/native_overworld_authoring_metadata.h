@@ -67,7 +67,9 @@ struct NativeAuthoringPlacement {
 struct NativeOverworldAuthoringMetadata {
   uint32_t next_placement_id = 1;
   // Dense source order, including tombstones. IDs are never reused; deletion
-  // retains the typed payload and consumes its slot. No sorting or compaction.
+  // retains the typed payload and its slot. Once every slot is occupied, a new
+  // sprite may replace a saved sprite tombstone in place under a new ID, so
+  // source order need not follow ID order. No sorting or compaction.
   std::vector<NativeAuthoringPlacement> placements;
   // Preserve the loaded version; only an explicit caller chooses an upgrade.
   // Kept after the original fields for aggregate-initializer compatibility.
@@ -88,7 +90,8 @@ struct NativeOverworldAuthoringMetadata {
 // and row present (including zero), unique per live (kind,row). Pending and
 // deleted endpoints do not own runtime rows. Structural encoding does not
 // establish agreement with those runtime rows. Unoccupied slots are all zero.
-// Tombstones retain their identity/payload. Live sprite bindings are unique.
+// Tombstones retain their identity/payload until replaced. Live sprite bindings
+// are unique.
 // materialized_count is the validated native map domain (160 or 192).
 absl::StatusOr<NativeOverworldAuthoringMetadata>
 DecodeNativeOverworldAuthoringMetadata(std::span<const uint8_t> bytes,
@@ -102,7 +105,8 @@ EncodeNativeOverworldAuthoringMetadata(
 
 // Sprite-only normal Save preserves schema, identities, order and endpoints.
 // Reactivating an existing sprite identity supports Undo after Save; allocating
-// a new identity must append above the saved allocator watermark.
+// a new identity must come from above the saved allocator watermark, and either
+// append or replace a sprite that `expected` already records as deleted.
 absl::Status ValidateNativeAuthoringSpriteTransition(
     const NativeOverworldAuthoringMetadata& expected,
     const NativeOverworldAuthoringMetadata& proposed,
