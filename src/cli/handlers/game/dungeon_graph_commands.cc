@@ -650,11 +650,11 @@ absl::Status DungeonDiscoverCommandHandler::Execute(
     std::optional<uint8_t> water;
     auto value = parser.GetString("water-state");
     if (value || parser.HasFlag("water-state")) {
-      uint8_t byte = 0;
-      if (!value || !ParseHexString(*value, &byte))
+      uint32_t byte = 0;
+      if (!value || !ParseHexString(*value, &byte) || byte > 0xFF)
         return absl::InvalidArgumentError(
             "--water-state expects a hex byte from $7EF411");
-      water = byte;
+      water = static_cast<uint8_t>(byte);
     }
     return DiscoverApproaches(*rom, start_room, max_depth, *warp_tags, water,
                               formatter);
