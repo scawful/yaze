@@ -406,8 +406,7 @@ absl::Status LoadObjectArt(Review& review, const Json& packet,
 }
 
 absl::Status LoadDialogue(Review& review, const Json& packet,
-                          const std::string& version,
-                          const std::string& diff_text) {
+                          const std::string& version) {
   if (packet.at("schema") != "yaze.ipad.dialogue_review.v1" ||
       packet.at("version") != version)
     return Refuse(
@@ -431,14 +430,16 @@ absl::Status LoadDialogue(Review& review, const Json& packet,
     auto bank = item.at("bank").get<std::string>();
     auto before = item.at("before").get<std::string>();
     auto after = item.at("after").get<std::string>();
-    if (before == after || after.size() > 4096)
+    if (bank.size() > 128 || bank.find_first_of("\r\n") != std::string::npos ||
+        bank.find('\0') != std::string::npos ||
+        before.find('\0') != std::string::npos ||
+        after.find('\0') != std::string::npos || before == after ||
+        after.size() > 4096)
       return Refuse("Invalid dialogue diff entry.");
     review.dialogue_drafts.push_back(
         {msg_id, std::move(bank), std::move(before), std::move(after)});
   }
   review.id = review.dialogue_drafts.front().id;
-  review.dialogue_diff = diff_text;
-  review.revision = ComputeSourceArtifactSha256(rev + diff_text);
   review.summary =
       review.dialogue_drafts.size() == 1
           ? absl::StrFormat("Message $%03X", review.id)
@@ -605,11 +606,10 @@ absl::StatusOr<Review> Read(const Source& source, const std::string& version,
     } else if (dialogue) {
       if (key != receipt)
         return Refuse("The dialogue review changed since sync.");
-      ASSIGN_OR_RETURN(auto diff_text, ReadFile(parent / "diff.txt", kMB));
-      RETURN_IF_ERROR(
-          LoadDialogue(review, Json::parse(bytes), version, diff_text));
-      review.revision =
-          ComputeSourceArtifactSha256(version + receipt + review.revision);
+      // The versioned receipt covers the message records. diff.txt is a
+      // separate export for readers outside the editor and may be stale.
+      RETURN_IF_ERROR(LoadDialogue(review, Json::parse(bytes), version));
+      review.revision = receipt;
       return review;
     } else if (object) {
       if (key != receipt)

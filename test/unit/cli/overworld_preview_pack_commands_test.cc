@@ -456,6 +456,34 @@ TEST_F(PreviewPackCommandTest, AnimationSlotsAndFramesReadBack) {
   EXPECT_FALSE(Meta(cleared).contains("animation"));
 }
 
+TEST_F(PreviewPackCommandTest, CopyNeverNestsInsideItsSource) {
+  const auto original = ReadText(manifest_);
+  const auto nested = pack_ / "scratch" / "copy";
+  const auto option = std::vector<std::string>{"--compile-resident", "on"};
+  EXPECT_FALSE(EditManifest(option, nested).ok());
+  EXPECT_FALSE(fs::exists(pack_ / "scratch"));
+  EXPECT_EQ(ReadText(manifest_), original);
+
+  std::error_code ec;
+  const auto alias = root_ / "alias";
+  fs::create_directory_symlink(pack_, alias, ec);
+  if (!ec) {
+    EXPECT_FALSE(EditManifest(option, alias / "copy").ok());
+    EXPECT_FALSE(fs::exists(pack_ / "copy"));
+  }
+  // A sibling with a common string prefix is a valid destination.
+  EXPECT_TRUE(EditManifest(option, root_ / "graphics-preview-copy").ok());
+  EXPECT_EQ(ReadText(manifest_), original);
+}
+
+TEST_F(PreviewPackCommandTest, ManifestCopyRejectsNestedProjectsBeforeWriting) {
+  const auto output = root_ / "draft";
+  WriteText(pack_ / "old.yazeproj" / "project.yaze", "private");
+  EXPECT_FALSE(EditManifest({"--compile-resident", "on"}, output).ok());
+  EXPECT_FALSE(fs::exists(output));
+  EXPECT_EQ(ReadText(pack_ / "old.yazeproj" / "project.yaze"), "private");
+}
+
 TEST_F(PreviewPackCommandTest, CompileFlagsEditManifestArea) {
   const auto out = root_ / "out";
   nlohmann::json report;

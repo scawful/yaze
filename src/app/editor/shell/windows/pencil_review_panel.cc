@@ -8,9 +8,11 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/events/core_events.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/graphics/graphics_plane_check.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/windows/pencil_review.h"
 #include "app/editor/shell/windows/proposal_preview.h"
 #include "app/editor/shell/windows/proposal_preview_data.h"
@@ -49,14 +51,50 @@ std::string Title(const Review& r) {
   return absl::StrFormat("Sheet $%02X", r.id);
 }
 
+void DrawDialogue(const Review& r, size_t session_id) {
+  const bool many = r.dialogue_drafts.size() > 1;
+  for (const auto& entry : r.dialogue_drafts) {
+    gui::IdScope item(entry.id);
+    const auto label = absl::StrFormat("$%03X · %s", entry.id, entry.bank);
+    if (many) {
+      ImGui::SetNextItemOpen(&entry == &r.dialogue_drafts.front(),
+                             ImGuiCond_Once);
+      if (!ImGui::CollapsingHeader(label.c_str()))
+        continue;
+    }
+    auto* bus = ContentRegistry::Context::event_bus();
+    {
+      gui::DisabledScope disabled(bus == nullptr);
+      if (gui::SmallIconButton(ICON_MD_OPEN_IN_NEW) && bus)
+        bus->Publish(JumpToMessageRequestEvent::Create(entry.id, session_id));
+    }
+    ImGui::SetItemTooltip("Open $%03X in Message Editor", entry.id);
+    ImGui::SameLine();
+    if (gui::SmallIconButton(ICON_MD_CONTENT_COPY))
+      ImGui::SetClipboardText(entry.after.c_str());
+    ImGui::SetItemTooltip("Copy proposed text");
+    if (!many) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", label.c_str());
+    }
+    const auto line = [](const char* mark, const char* hint,
+                         const std::string& text) {
+      ImGui::TextDisabled("%s", mark);
+      ImGui::SetItemTooltip("%s", hint);
+      ImGui::SameLine();
+      ImGui::PushTextWrapPos(0.0f);
+      ImGui::TextUnformatted(text.empty() ? "(empty)" : text.c_str());
+      ImGui::PopTextWrapPos();
+    };
+    line("-", "Saved text at sync", entry.before);
+    line("+", "Proposed text", entry.after);
+  }
+}
+
 ProposalPreviewPage Page(const Review& r) {
   ProposalPreviewPage page{};
   page.image = r.image;
   page.sha256 = r.image_sha;
-  if (r.kind == Kind::kDialogue)
-    return Hold(
-        "Dialogue reviews are read-only here. Apply approved wording in "
-        "Message Editor.");
   if (r.terrain) {
     page.label = "Saved map · outlined cells will change";
     for (const auto& c : r.terrain->cells)
@@ -84,10 +122,9 @@ absl::Status Check(EditorManager& manager, const Review& r, bool apply) {
   auto* editors = manager.GetCurrentEditorSet();
   if (!editors)
     return Hold("Open the paired project first.");
-  if (r.kind == Kind::kDialogue)
-    return Hold(
-        "Dialogue reviews are read-only here. Apply approved wording in "
-        "Message Editor.");
+  if (r.read_only())
+    return apply ? Hold("Use Message Editor to change the text.")
+                 : absl::OkStatus();
   if (r.terrain) {
     RETURN_IF_ERROR(manager.EnsureEditorAssetsLoaded(EditorType::kOverworld));
     auto* world = editors->GetEditorAs<OverworldEditor>(EditorType::kOverworld);
@@ -110,8 +147,6 @@ absl::Status Check(EditorManager& manager, const Review& r, bool apply) {
     RETURN_IF_ERROR(world->OfferLiveProposal(*r.terrain).status());
     return world->AcceptLiveProposal(r.terrain->id).status();
   }
-  if (r.kind == Kind::kDialogue)
-    return "Dialogue";
   if (r.kind == Kind::kRoom) {
     RETURN_IF_ERROR(manager.EnsureEditorAssetsLoaded(EditorType::kDungeon));
     auto* dungeon = editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon);
@@ -251,24 +286,10 @@ class Inbox {
     }
     if (selected_) {
       const auto& r = *selected_;
-      ImGui::TextWrapped("%s · %s", Title(r).c_str(), r.summary.c_str());
       if (r.kind == Kind::kDialogue) {
-        if (ImGui::BeginChild("DialogueDiff", ImVec2(0, 220),
-                              ImGuiChildFlags_Borders,
-                              ImGuiWindowFlags_HorizontalScrollbar)) {
-          ImGui::TextUnformatted(r.dialogue_diff.c_str());
-        }
-        ImGui::EndChild();
-        for (const auto& entry : r.dialogue_drafts) {
-          const auto label =
-              absl::StrFormat("$%03X · %s", entry.id, entry.bank.c_str());
-          if (ImGui::TreeNode(label.c_str())) {
-            ImGui::TextWrapped("Before: %s", entry.before.c_str());
-            ImGui::TextWrapped("After: %s", entry.after.c_str());
-            ImGui::TreePop();
-          }
-        }
+        DrawDialogue(r, session_);
       } else {
+        ImGui::TextWrapped("%s · %s", Title(r).c_str(), r.summary.c_str());
         preview_.DrawPage(r.revision, page_);
       }
       if (r.terrain && ImGui::TreeNode("Tile changes")) {

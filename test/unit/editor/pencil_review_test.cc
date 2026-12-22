@@ -426,7 +426,7 @@ TEST_F(PencilReviewTest,
   EXPECT_FALSE(Read(source, version, path).ok());
 }
 
-TEST_F(PencilReviewTest, DialogueReviewReadsDiffAndRejectsTampering) {
+TEST_F(PencilReviewTest, DialogueReviewUsesOnlyReceiptedText) {
   const std::string dialogue_rev(64, 'd');
   Json doc = {
       {"schema", "yaze.ipad.dialogue_review.v1"},
@@ -451,12 +451,20 @@ TEST_F(PencilReviewTest, DialogueReviewReadsDiffAndRejectsTampering) {
   EXPECT_EQ(r->id, 0x12);
   EXPECT_EQ(r->dialogue_drafts.size(), 1u);
   EXPECT_EQ(r->dialogue_drafts[0].after, "New line.");
-  EXPECT_NE(r->dialogue_diff.find("+New line."), std::string::npos);
+  EXPECT_EQ(r->dialogue_drafts[0].before, "Old line.");
+  Write(dir / "diff.txt", "+A stale unverified export.\n");
+  auto stale = Read(source, version, dir / "review.json");
+  ASSERT_TRUE(stale.ok()) << stale.status();
+  EXPECT_EQ(stale->revision, r->revision);
+  EXPECT_EQ(stale->dialogue_drafts.front().after, "New line.");
   EXPECT_FALSE(Read(source, std::string(64, 'a'), dir / "review.json").ok());
   Write(dir / "review.json", "{}");
   EXPECT_FALSE(Read(source, version, dir / "review.json").ok());
   Write(dir / "review.json", data);
   fs::remove(dir / "diff.txt");
+  EXPECT_TRUE(Read(source, version, dir / "review.json").ok());
+  doc["drafts"][0]["after"] = "Unapproved change.";
+  Write(dir / "review.json", doc.dump());
   EXPECT_FALSE(Read(source, version, dir / "review.json").ok());
 }
 }  // namespace

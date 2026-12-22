@@ -484,6 +484,47 @@ absl::StatusOr<std::vector<uint8_t>> EncodeAnimationPng(
   return util::EncodeIndexedPng(width, height, indices, PngPalette(meta));
 }
 
+// A manifest copy walks the whole source directory. Check existing parents
+// by identity too, so aliases and case-insensitive filesystems cannot make
+// the destination a child of the source.
+absl::Status CheckPackCopy(const PreviewPack& pack,
+                           const fs::path& destination) {
+  const auto& root = pack.root;
+  std::error_code ec;
+  auto cursor = fs::weakly_canonical(destination, ec);
+  if (ec || cursor.empty())
+    return absl::InvalidArgumentError("Cannot resolve the pack destination");
+  for (;;) {
+    if (fs::exists(cursor, ec) && fs::equivalent(cursor, root, ec))
+      return absl::InvalidArgumentError(
+          "Choose an output outside the original pack");
+    if (ec)
+      return absl::InvalidArgumentError("Cannot check the pack destination");
+    const auto parent = cursor.parent_path();
+    if (parent == cursor)
+      break;
+    cursor = parent;
+  }
+  if (pack.manifest) {
+    // A standalone manifest copy must not pull another checkout or project
+    // into the result. Reject links so a copy preserves every required file.
+    const fs::recursive_directory_iterator end;
+    for (fs::recursive_directory_iterator it(root, ec); !ec && it != end;
+         it.increment(ec)) {
+      const auto& p = it->path();
+      const auto type = it->symlink_status(ec);
+      if (ec || (!fs::is_directory(type) && !fs::is_regular_file(type)) ||
+          p.filename() == ".git" || p.filename() == ".claude" ||
+          p.extension() == ".yazeproj" || p.filename() == "project.yaze")
+        return absl::InvalidArgumentError(
+            "Use a standalone graphics pack without linked files or projects");
+    }
+    if (ec)
+      return absl::InvalidArgumentError("Cannot inspect the graphics pack");
+  }
+  return absl::OkStatus();
+}
+
 absl::Status EnsureNewDirectory(const fs::path& directory) {
   std::error_code ec;
   if (fs::exists(directory, ec)) {
@@ -984,17 +1025,13 @@ absl::Status WritePack(const PreviewPack& pack, const std::string& mode,
   if (mode == "out") {
     out_root = fs::absolute(out);
     std::error_code ec;
-    if (fs::equivalent(out_root, pack.root, ec)) {
-      return absl::InvalidArgumentError(
-          "--out is the pack itself; use --in-place to edit in place");
-    }
+    RETURN_IF_ERROR(CheckPackCopy(pack, out_root));
     RETURN_IF_ERROR(EnsureNewDirectory(out_root));
     if (pack.manifest) {
       // The whole manifest directory, so the copy loads on its own.
-      fs::copy(
-          pack.root, out_root,
-          fs::copy_options::recursive | fs::copy_options::overwrite_existing,
-          ec);
+      fs::copy(pack.root, out_root,
+               fs::copy_options::recursive | fs::copy_options::skip_symlinks,
+               ec);
       if (ec) {
         return absl::InternalError("Cannot copy pack root: " + ec.message());
       }

@@ -56,7 +56,6 @@ struct Review {
   int bpp = 0;
   std::vector<core::ActorPixel> edits;
   std::vector<DialogueDraft> dialogue_drafts;
-  std::string dialogue_diff;
   // Sprite packs and room-bound tiles can only become independent drawings.
   std::vector<GraphicsScratchAsset> draft_pages;
   bool detached() const {
