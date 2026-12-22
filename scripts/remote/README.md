@@ -23,7 +23,16 @@ scripts/remote/mm-test.sh --help
 
 Run it from any yaze checkout on the Mac. The branch can be local-only: the
 script asks the PC which commits it already has and sends the rest as a
-`git bundle`. Each job gets its own directory in `build/remote-mm/<slug>/<job>/`.
+`git bundle`.
+
+Run `~/src/scripts/yaze-mm HEAD --results` first to see the local reports for
+the exact commit, including their filters and queue time. This takes no slot.
+The default is `~/.local/state/yaze/remote-mm/<full commit>/<job>/` and honors
+`XDG_STATE_HOME`. Removing a merged checkout leaves the results available.
+Use `--out` for a separate destination that you manage. The pre-push check
+also reads existing checkout reports. It rechecks the test files and ignores
+build-only receipts, partial transfers and jobs with no passing cases.
+
 For a quick compile from a committed checkout on the Mac, use
 `~/src/scripts/yaze-mm HEAD --object src/zelda3/dungeon/room_links.cc`.
 Repeat `--object` for another source or header under `src/` or `test/`.

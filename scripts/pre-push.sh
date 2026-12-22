@@ -14,7 +14,7 @@
 #   --build-dir <dir>     Build directory to use (default: build)
 #   --help                Show this help text
 #
-# A passing scripts/remote/mm-test.sh test run of HEAD (build/remote-mm/*/summary.txt)
+# A passing scripts/remote/mm-test.sh test run of exactly HEAD
 # replaces the local build and smoke tests. Pure documentation pushes also skip
 # C++ build/smoke while still running the ROM guard and registration checks.
 #
@@ -103,36 +103,12 @@ check_cmake_configured() {
 # A passing scripts/remote/mm-test.sh test run of exactly HEAD stands in for the
 # local build and smoke tests, so checkouts that build on the Windows box can push.
 use_remote_proof() {
-  local head summary clean
-  head="$(git rev-parse HEAD)"
-  for summary in build/remote-mm/*/summary.txt; do
-    [[ -f "$summary" ]] || continue
-    clean="$(tr -d '\r' < "$summary")"
-    if grep -qx "sha=$head" <<< "$clean" && grep -qx "exit=0" <<< "$clean" \
-        && ! grep -qx "mode=build" <<< "$clean"; then
-      # A successful remote process can still select zero tests. Check actual
-      # cases, including older receipts produced before that harness guard.
-      if ! python3 - "${summary%/summary.txt}/junit.xml" <<'PY'
-import sys
-import xml.etree.ElementTree as ET
-try:
-    cases = list(ET.parse(sys.argv[1]).getroot().iter("testcase"))
-    failed = any(c.find("failure") is not None or c.find("error") is not None
-                 or c.get("status") == "fail" for c in cases)
-    passed = any(c.find("skipped") is None
-                 and c.get("status") not in ("notrun", "disabled")
-                 and c.get("result") != "skipped" for c in cases)
-    sys.exit(0 if passed and not failed else 1)
-except (OSError, ET.ParseError):
-    sys.exit(1)
-PY
-      then
-        continue
-      fi
-      print_ok "Remote proof for ${head:0:9}: ${summary%/summary.txt} ($(grep -m1 '^mode=' <<< "$clean"))"
-      return 0
-    fi
-  done
+  local head proof
+  head="$(git rev-parse HEAD)" || return 1
+  if proof="$(python3 -I "$SCRIPT_DIR/remote/mm_results.py" --proof "$head" "$(git rev-parse --show-toplevel)")"; then
+    print_ok "Remote proof for ${head:0:9} · $proof"
+    return 0
+  fi
   return 1
 }
 

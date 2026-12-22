@@ -3,14 +3,16 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from mm_results import read_reports  # noqa: E402
+from mm_results import read_reports, receipt_root  # noqa: E402
 
 
 SHA = "1234567890" * 4
@@ -35,6 +37,67 @@ class ReportsTest(unittest.TestCase):
 
     def check_reports(self):
         return read_reports(self.root, SHA, "filter")
+
+    def proof(self, commit=SHA):
+        return subprocess.run(
+            [sys.executable, "-I", str(HERE / "mm_results.py"), "--proof",
+             commit, str(self.root)], env=dict(os.environ, XDG_STATE_HOME=str(self.root)),
+            text=True, capture_output=True, timeout=5)
+
+    def test_cross_checkout_proof_requires_complete_transfer_and_all_binaries(self):
+        with patch.dict(os.environ, XDG_STATE_HOME=str(self.root)):
+            job = receipt_root(SHA) / "job"
+        job.mkdir(parents=True)
+        for src in [self.primary, self.cli, self.summary]:
+            shutil.copyfile(src, job / src.name)
+        self.assertEqual(self.proof().returncode, 1)
+        (job / ".verified").write_text(SHA)
+        self.assertIn("2 passed", self.proof().stdout)
+        self.assertEqual(self.proof("a" * 40).returncode, 1)
+        (job / self.cli.name).write_text('<testsuite><testcase><failure/></testcase></testsuite>')
+        self.assertEqual(self.proof().returncode, 1)
+        (job / self.cli.name).unlink()
+        self.assertEqual(self.proof().returncode, 1)
+
+    def test_nested_checkout_reports_reject_skips_only_and_build_only(self):
+        job = self.root / "build" / "remote-mm" / "branch" / "job"
+        job.mkdir(parents=True)
+        for src in [self.primary, self.cli, self.summary]:
+            shutil.copyfile(src, job / src.name)
+        self.assertEqual(self.proof().returncode, 0)
+        for case in job.glob("*.xml"):
+            case.write_text('<testsuite><testcase><skipped/></testcase></testsuite>')
+        self.assertEqual(self.proof().returncode, 1)
+        (job / self.summary.name).write_text(
+            f"sha={SHA}\nchecked_head={SHA}\nmode=build\nexit=0\nreports=\n")
+        self.assertEqual(self.proof().returncode, 1)
+
+    def test_old_flat_receipts_stay_local(self):
+        folder = self.root / "build" / "remote-mm" / "branch"
+        folder.mkdir(parents=True)
+        (folder / "summary.txt").write_text(f"sha={SHA}\nmode=filter\nexit=0\n")
+        shutil.copyfile(self.primary, folder / self.primary.name)
+        self.assertEqual(self.proof().returncode, 0)
+        with patch.dict(os.environ, XDG_STATE_HOME=str(self.root)):
+            job = receipt_root(SHA) / "job"
+        job.parent.mkdir(parents=True)
+        folder.rename(job)
+        (job / ".verified").write_text(SHA)
+        self.assertEqual(self.proof().returncode, 1)
+
+    def test_results_mode_is_local_even_on_a_miss(self):
+        ssh = self.root / "ssh"
+        ssh.write_text('#!/bin/sh\ntouch "$MM_TEST_CALLED"\nexit 44\n')
+        ssh.chmod(0o700)
+        marker = self.root / "called"
+        env = dict(os.environ, XDG_STATE_HOME=str(self.root), MM_TEST_CALLED=str(marker),
+                   PATH=f'{self.root}:{os.environ["PATH"]}')
+        result = subprocess.run(
+            ["bash", str(HERE / "mm-test.sh"), "HEAD", "--results"],
+            cwd=HERE.parents[1], capture_output=True, text=True, timeout=5, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.root / "yaze").exists())
 
     def test_all_binaries_are_counted(self):
         self.assertEqual(self.check_reports(), (2, [], 1, "0"))

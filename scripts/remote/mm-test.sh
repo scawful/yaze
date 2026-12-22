@@ -18,7 +18,8 @@
 #   --clean                 reconfigure and clean registered build outputs first
 #   --no-ccache              compile without ccache (cold timings, cache debugging)
 #   --preset <name>          CMake configure preset (default: ci-windows)
-#   --out <dir>              local results dir (default: build/remote-mm/<slug>/<job>)
+#   --results                show local reports for this commit without connecting
+#   --out <dir>              override the default per-commit results directory
 #   --oos-rom <path>         copy a SHA-256-bound private Oracle test fixture
 # Default (no options): build yaze_test_unit and run ctest label "unit".
 #
@@ -41,6 +42,8 @@ preset="ci-windows"
 ref="" filter="" gtest_args="" full=0 clean=0 ccache=1 jobs="" out_dir="" targets=()
 oos_rom="" oos_rom_sha256=""
 objects=()
+request_count=$#
+list_results=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage 0 ;;
@@ -54,6 +57,7 @@ while [[ $# -gt 0 ]]; do
     --no-ccache) ccache=0; shift ;;
     --preset) preset="${2:?--preset needs a value}"; shift 2 ;;
     --out) out_dir="${2:?--out needs a value}"; shift 2 ;;
+    --results) list_results=1; shift ;;
     --oos-rom) oos_rom="${2:?--oos-rom needs a path}"; shift 2 ;;
     -*) die "unknown option $1 (see --help)" ;;
     *) [[ -z "$ref" ]] || die "only one ref allowed"; ref="$1"; shift ;;
@@ -69,6 +73,11 @@ done
 repo_root="$(git rev-parse --show-toplevel)" || die "run inside a yaze checkout"
 sha="$(git rev-parse --verify --quiet --end-of-options "${ref}^{commit}")" || die "unknown ref: $ref"
 git cat-file -e "$sha:src/cli" 2>/dev/null || die "expected a yaze commit"
+reader="$(dirname "$0")/mm_results.py"
+if [[ $list_results -eq 1 ]]; then
+  [[ $request_count -eq 2 ]] || die "use --results with a ref only"
+  exec python3 -I "$reader" --results "$sha" "$repo_root"
+fi
 if [[ ${#objects[@]} -gt 0 ]]; then
   [[ ${#targets[@]} -eq 0 && $full -eq 0 && $clean -eq 0 && -z "$filter$gtest_args$oos_rom" ]] ||
     die "--object is compile-only; omit --target, --clean, tests and ROMs"
@@ -90,7 +99,11 @@ elif git show-ref --verify --quiet "refs/remotes/$ref"; then name="${ref#*/}"
 else name="rev-${sha:0:12}"; fi
 slug="$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-48)"
 [[ "$slug" != . && "$slug" != .. ]] || die "invalid slug"
-out_dir="${out_dir:-$repo_root/build/remote-mm/$slug/$job_id}"
+shared=0
+if [[ -z "$out_dir" ]]; then
+  shared=1
+  out_dir="$(python3 -I "$reader" --directory "$sha")/$job_id"
+fi
 [[ ! -e "$out_dir" && ! -L "$out_dir" ]] || die "choose a new --out directory: $out_dir"
 [[ "$filter" =~ ^[A-Za-z0-9_*?:./-]*$ ]] || die "filter may only use [A-Za-z0-9_*?:./-]"
 gtest_args_re='^[A-Za-z0-9_=,.:/ -]*$'
@@ -220,9 +233,13 @@ if ! scp -q -r -o BatchMode=yes -o LogLevel=ERROR "$host:$remote_job/out/*" "$ou
   if [[ $rc -eq 0 ]]; then rc=3; fi
 fi
 if [[ "$rc" -lt 2 ]]; then
-  if ! python3 -I "$(dirname "$0")/mm_results.py" "$out_dir" "$sha" "$mode" ${objects[@]+"${objects[@]}"}; then
+  if ! python3 -I "$reader" "$out_dir" "$sha" "$mode" ${objects[@]+"${objects[@]}"}; then
     rc=1
   fi
+fi
+if [[ $shared -eq 1 && $rc -eq 0 ]]; then
+  # A second checkout must not reuse a half-copied job.
+  printf '%s\n' "$sha" > "$out_dir/.verified"
 fi
 if [[ -f "$out_dir/failure.txt" ]]; then
   echo "[mac] failure receipt: $out_dir/failure.txt"
