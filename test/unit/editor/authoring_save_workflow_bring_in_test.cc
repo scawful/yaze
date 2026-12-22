@@ -29,6 +29,17 @@ class EditorManagerBringInTestPeer {
         EditorManager::RomReloadMode::kUnsavedRoomsHeld);
   }
 
+  // Editors read their session's copy of the project.
+  static void AllowProtectedWrites(EditorManager& manager) {
+    manager.current_project_.rom_metadata.write_policy =
+        project::RomWritePolicy::kAllow;
+    auto* session = manager.session_coordinator_->GetActiveRomSession();
+    ASSERT_NE(session, nullptr);
+    if (session->project_context)
+      session->project_context->rom_metadata.write_policy =
+          project::RomWritePolicy::kAllow;
+  }
+
   // Every older version of one room, without waiting for frames.
   static std::shared_ptr<ItemHistory> ReadHistory(EditorManager& manager) {
     auto history = manager.OpenedItemHistory();
@@ -446,8 +457,7 @@ TEST_F(BringInWorkflowTest, AFailedSaveGivesBackTheProjectAndItsUndo) {
 TEST_F(BringInWorkflowTest, ExpandedRoomsBringInSettingsOnlyAndSayWhy) {
   // The hack's own code owns some of these settings, and this project blocks
   // writing there. That guard is not what this test is about.
-  manager_->GetCurrentProject()->rom_metadata.write_policy =
-      project::RomWritePolicy::kAllow;
+  EditorManagerBringInTestPeer::AllowProtectedWrites(*manager_);
   Rom rom;
   ASSERT_OK(rom.LoadFromData(before_));
   Admit(rom);
