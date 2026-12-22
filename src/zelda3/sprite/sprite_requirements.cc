@@ -13,6 +13,7 @@
 #include "hacks/oracle/fortress_sprite_graphics.h"
 #include "nlohmann/json.hpp"
 #include "rom/snes.h"
+#include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
 
 namespace yaze::zelda3 {
@@ -460,6 +461,7 @@ SpriteRuntimeContracts ParseRuntimeContracts(
   }
 
   const auto sprites = code_root / "Sprites";
+  contracts.assignments = ReadSpriteBuildAssignments(code_root);
   const auto resolver =
       ReadTextFileIfExists(sprites / "sprite_sheet_b0_slot.asm");
   if (resolver.find("Sprite_SheetB0_GetChrSlotOffset:") != std::string::npos &&
@@ -605,6 +607,14 @@ const SpriteRequirementOverride* FindOverride(
     const SpriteRequirementEntry& entry, const SpriteLocationContext& ctx,
     const SpriteRequirementsCatalog& catalog) {
   for (const auto& ov : entry.overrides) {
+    // MinecartGate_Dispatch shares $B7 with the web and keeps the original
+    // Blind Maiden in $0BB, even for subtypes 5 and 6.
+    if (entry.id == 0xB7 && ov.name == "MinecartGate" &&
+        (ctx.scope != SpriteRequirementScope::kDungeon ||
+         ctx.context_id == 0xBB ||
+         (ctx.actor_subtype && *ctx.actor_subtype != 5 &&
+          *ctx.actor_subtype != 6)))
+      continue;
     if (MatchesOverrideCondition(ov.when, ctx, catalog.contracts()))
       return &ov;
   }
@@ -983,6 +993,15 @@ std::array<uint8_t, 4> ApplyLoadTimeSheetOverrides(
   const SpriteRuntimeContracts& c =
       contracts != nullptr ? *contracts : default_contracts;
 
+  // The compiler requires the whole row to be blank. Never hide a partial
+  // edit or replace the actual values in a compiled cartridge.
+  if (scope == SpriteRequirementScope::kOverworld &&
+      effective_spr_gfx >= 0x33 && effective_spr_gfx <= 0x36 &&
+      eff == std::array<uint8_t, 4>{}) {
+    if (const auto& row = c.assignments.sea_rows[effective_spr_gfx - 0x33])
+      eff = RawSpritesetToGlobalSheets(*row);
+  }
+
   // 1. OW $40 ss=$18 + EonOwl ($0A) present -> Slot 0 = $B5.
   if (scope == SpriteRequirementScope::kOverworld &&
       context_id == c.eon_owl_area &&
@@ -1312,6 +1331,23 @@ std::vector<DynamicVramSlotConflict> FindDynamicVramSlotConflicts(
         if (i == j || !SpriteUsesStaticSlot(entries[j], evals[j], slot)) {
           continue;
         }
+        // A sparse upload and a fully described reader can share the same
+        // slot. Retain the warning whenever either footprint is unknown.
+        if (!dyn_info->boss_dma && !ContainsByte(dyn_info->full_slots, slot) &&
+            evals[j].matched_slot == slot) {
+          const auto footprint =
+              DescribeSpriteSheetFootprint(unique_ids[j], ctx, *catalog);
+          bool has_tiles = false, touches = false;
+          for (const auto tile : dyn_info->tiles) {
+            if (tile / 64 != slot)
+              continue;
+            has_tiles = true;
+            touches |= footprint.reads.test(tile);
+          }
+          if (has_tiles && !touches && footprint.limitation.empty() &&
+              footprint.reads.any() && footprint.load.ok())
+            continue;
+        }
         std::vector<uint8_t> allowed;
         if (evals[j].expected_primary &&
             evals[j].expected_primary->slot == slot) {
@@ -1386,19 +1422,88 @@ SpriteBuildAssignments ReadSpriteBuildAssignments(
   static const std::regex row_pair_patch(
       R"((^|\n)\s*org\s+\$00DD1F\s+db\s+\$3D,\s*\$0F,\s*\$22,\s*\$56\s+db\s+\$3D,\s*\$0F,\s*\$22,\s*\$52\s+assert)",
       std::regex::icase);
-  return {
+  const auto mushroom = ReadTextFileIfExists(code_root / "Sprites" / "Objects" /
+                                             "stretch_mushroom.asm");
+  using Rule = SpriteBuildAssignments::MushroomSheets;
+  auto rule = Rule::kNone;
+  if (mushroom.find("$00DB57,X : CMP.b #$8A : BEQ .first") != std::string::npos)
+    rule = Rule::kLegacyFd;
+  if (const auto lookup = mushroom.find("Mushroom_FindSheet:");
+      lookup != std::string::npos &&
+      mushroom.find("LDY.b #$86", lookup) != std::string::npos &&
+      mushroom.find("LDY.b #$8A", lookup) != std::string::npos &&
+      mushroom.find("CMP.l $00DB57,X", lookup) != std::string::npos)
+    rule = Rule::kWorldSplit;
+  SpriteBuildAssignments assignments{
       std::regex_search(ReadTextFileIfExists(enemies / "helmet_chuchu.asm"),
                         slot_patch),
       std::regex_search(ReadTextFileIfExists(enemies / "booki.asm"),
                         row_pair_patch),
-      ReadTextFileIfExists(code_root / "Sprites" / "Objects" /
-                           "stretch_mushroom.asm")
-              .find("$00DB57,X : CMP.b #$8A : BEQ .first") != std::string::npos,
-      ProjectDeclaresDirectC9Row(code_root)};
+      rule, ProjectDeclaresDirectC9Row(code_root)};
+  const auto flags =
+      ReadTextFileIfExists(code_root / "Config/module_flags.asm");
+  static const std::regex sprites_enabled(
+      R"((^|\n)\s*!DISABLE_SPRITES\s*=\s*0\s*(;|\n|$))");
+  if (!std::regex_search(flags, sprites_enabled))
+    return assignments;
+  // Read the four direct db rows. Reject expressions, truncated blocks and
+  // unrelated org statements instead of guessing a compiled value.
+  std::istringstream source(
+      ReadTextFileIfExists(code_root / "Overworld/custom_gfx.asm"));
+  std::string line;
+  int next = -1;
+  static const std::regex db(
+      R"(^db\$([\da-f]{2}),\$([\da-f]{2}),\$([\da-f]{2}),\$([\da-f]{2})$)");
+  while (std::getline(source, line)) {
+    line = line.substr(0, line.find(';'));
+    std::erase_if(line, [](unsigned char ch) { return std::isspace(ch); });
+    if (line.empty())
+      continue;
+    std::transform(line.begin(), line.end(), line.begin(),
+                   [](unsigned char ch) { return std::tolower(ch); });
+    if (line == "org$00dc23" || line == "org$00dc27") {
+      next = line == "org$00dc23" ? 0 : 1;
+      continue;
+    }
+    if (next < 0)
+      continue;
+    std::smatch match;
+    if (!std::regex_match(line, match, db)) {
+      next = -1;
+      continue;
+    }
+    std::array<uint8_t, 4> row{};
+    for (int slot = 0; slot < 4; ++slot)
+      row[slot] =
+          static_cast<uint8_t>(std::stoi(match[slot + 1].str(), nullptr, 16));
+    assignments.sea_rows[next] = row;
+    next = (next == 0 || next == 3) ? -1 : next + 1;
+  }
+  return assignments;
+}
+
+std::optional<uint8_t> SpriteBuildAssignments::DuplicateMushroomSheet(
+    const std::array<uint8_t, 4>& bytes, GfxSheetWindowWorld world) const {
+  uint8_t raw = 0x8A;
+  if (mushrooms == MushroomSheets::kNone)
+    return std::nullopt;
+  if (mushrooms == MushroomSheets::kWorldSplit) {
+    if (world == GfxSheetWindowWorld::kDungeon)
+      raw = 0x86;
+    else if (world != GfxSheetWindowWorld::kLightWorld)
+      return std::nullopt;
+  }
+  if (std::count(bytes.begin(), bytes.end(), raw) > 1)
+    return static_cast<uint8_t>(kSpriteBlocksetGlobalSheetBase + raw);
+  return std::nullopt;
 }
 
 std::optional<uint8_t> SpriteBuildAssignments::RawByte(int row,
                                                        int slot) const {
+  if (row >= 0x33 && row <= 0x36 && slot >= 0 && slot < 4) {
+    if (const auto& programmed = sea_rows[row - 0x33])
+      return (*programmed)[slot];
+  }
   if (assigns_6b_slot1 && row == 0x6B && slot == 1)
     return 0x3D;
   if (assigns_72_73 && (row == 0x72 || row == 0x73) && slot >= 0 && slot < 4) {
@@ -1447,20 +1552,25 @@ SpriteSheetFootprint DescribeSpriteSheetFootprint(
     return out;
   }
   const int slot = out.load.matched_slot;
-  const bool reads_fd =
-      (id == 0x66 || id == 0xB1) && entry->primary &&
-      entry->primary->allowed_sheets == std::vector<uint8_t>{0xFD};
-  if (reads_fd && out.load.status != SpriteLoadStatus::kExemptOverride &&
-      std::count(context.raw_sheets.begin(), context.raw_sheets.end(), 0xFD) >
-          1) {
+  const auto& primary = out.load.expected_primary;
+  const int mushroom_sheet = (id == 0x66 || id == 0xB1) && primary &&
+                                     primary->allowed_sheets.size() == 1
+                                 ? primary->allowed_sheets.front()
+                                 : -1;
+  const bool mushroom = mushroom_sheet == 0xFD ||
+                        (mushroom_sheet == 0xF9 &&
+                         context.scope == SpriteRequirementScope::kDungeon);
+  if (mushroom && std::count(context.raw_sheets.begin(),
+                             context.raw_sheets.end(), mushroom_sheet) > 1) {
     out.load.status = SpriteLoadStatus::kUnmapped;
     out.load.matched_slot = -1;
-    out.limitation = "Multiple $FD slots. Drawing selects the first.";
+    out.limitation = absl::StrFormat(
+        "Multiple $%02X slots. Drawing selects the first.", mushroom_sheet);
     return out;
   }
   if ((out.load.matched_override || !out.load.note.empty()) &&
-      !(reads_fd && slot >= 0 && context.raw_sheets[slot] == 0xFD &&
-        context.effective_sheets[slot] == 0xFD)) {
+      !(mushroom && slot >= 0 && context.raw_sheets[slot] == mushroom_sheet &&
+        context.effective_sheets[slot] == mushroom_sheet)) {
     out.limitation = out.load.note.empty() ? "Scene-specific tiles unresolved"
                                            : out.load.note;
     return out;

@@ -21,6 +21,7 @@
 #include "rom/rom.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room_links.h"
+#include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_map.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
@@ -945,6 +946,136 @@ TEST(DungeonSpriteAuditsTest, InvalidUploadSlotsAreNeverAnExemption) {
         slots + "}}]}]}");
     EXPECT_FALSE(catalog.ok()) << slots;
   }
+}
+
+TEST(DungeonSpriteAuditsTest, DungeonWebDispatchKeepsRealGateChecks) {
+  auto catalog = zelda3::SpriteRequirementsCatalog::ParseJson(R"json({
+    "schema":"oracle.sprite_requirements.v1","sprites":[
+    {"id":"0xB7","name":"DungeonWeb","kind":"page0","scope":"both",
+     "overrides":[{"when":{"scope":"dungeon"},"name":"MinecartGate",
+                   "slot":1,"allowed_sheets":["0x82"]}]}]})json");
+  ASSERT_TRUE(catalog.ok()) << catalog.status();
+  RoomSpriteLoadInput room;
+  room.room_id = 0xCE;
+  room.spriteset_ok = true;
+  room.spriteset_values = {0, 0x20, 0, 0};
+  for (const int subtype : {0, 1, 2, 5, 6}) {
+    room.sprite_placements.push_back(
+        {0xB7, subtype, 5, false, 0, static_cast<uint8_t>(subtype)});
+  }
+  const auto result = AuditSpriteLoads({room}, nullptr, {}, &*catalog);
+  ASSERT_EQ(result.size(), 1u);
+  ASSERT_EQ(result[0].placement_issues.size(), 2u);
+  EXPECT_EQ(result[0].placement_issues[0].x, 5);
+  EXPECT_EQ(result[0].placement_issues[1].x, 6);
+  room.spriteset_values[1] = 0x0F;
+  EXPECT_FALSE(AuditSpriteLoads({room}, nullptr, {}, &*catalog)[0].missing_gfx);
+  room.spriteset_values[1] = 0x20;
+  room.room_id = 0xBB;
+  EXPECT_FALSE(AuditSpriteLoads({room}, nullptr, {}, &*catalog)[0].missing_gfx);
+}
+
+TEST(DungeonSpriteAuditsTest, SparseUploadSkipsOnlyProvenDisjointStaticReads) {
+  auto catalog = zelda3::SpriteRequirementsCatalog::ParseJson(R"json({
+    "schema":"oracle.sprite_requirements.v1","sprites":[
+     {"id":"0xB4","name":"NightPoe","kind":"dynamic_vram","scope":"both",
+      "dynamic_vram":{"vram_slots":[3],"tiles":["0xEC","0xED","0xFC","0xFD"]}},
+     {"id":"0x1E","name":"Switch","kind":"static_sheet","scope":"both",
+      "slot":3,"allowed_sheets":["0xC5"],"specific_tiles":[{"slot":3,"tiles":["0xE4","0xF4"]}]},
+     {"id":"0x8A","name":"Control","kind":"static_sheet","scope":"both",
+      "slot":3,"allowed_sheets":["0xC5"],"specific_tiles":[{"slot":3,"tiles":["0xE6","0xFD"]}]},
+     {"id":"0x36","name":"Unknown","kind":"static_sheet","scope":"both",
+      "slot":3,"allowed_sheets":["0xC5"]}]})json");
+  ASSERT_TRUE(catalog.ok()) << catalog.status();
+  zelda3::SpriteLocationContext ctx;
+  ctx.context_id = 0xBE;
+  ctx.effective_sheets = {0, 0, 0, 0xC5};
+  const std::array<uint8_t, 4> actors = {0xB4, 0x1E, 0x8A, 0x36};
+  const auto rows =
+      zelda3::FindDynamicVramSlotConflicts(actors, ctx, &*catalog);
+  ASSERT_EQ(rows.size(), 2u);
+  EXPECT_EQ(rows[0].static_sprite_id, 0x36);
+  EXPECT_EQ(rows[1].static_sprite_id, 0x8A);
+  ctx.effective_sheets[3] = 0;
+  EXPECT_EQ(zelda3::FindDynamicVramSlotConflicts(actors, ctx, &*catalog).size(),
+            3u);
+}
+
+TEST(DungeonSpriteAuditsTest,
+     NativeMushroomsFollowWorldAndPreservePipeOverride) {
+  using World = zelda3::GfxSheetWindowWorld;
+  zelda3::SpriteBuildAssignments source;
+  source.mushrooms =
+      zelda3::SpriteBuildAssignments::MushroomSheets::kWorldSplit;
+  const std::array<uint8_t, 4> fd = {0x8A, 0, 0, 0x8A}, f9 = {0x86, 0, 0, 0x86};
+  EXPECT_EQ(source.DuplicateMushroomSheet(fd, World::kLightWorld), 0xFD);
+  EXPECT_EQ(source.DuplicateMushroomSheet(f9, World::kDungeon), 0xF9);
+  EXPECT_FALSE(source.DuplicateMushroomSheet(f9, World::kLightWorld));
+  EXPECT_FALSE(source.DuplicateMushroomSheet(fd, World::kDungeon));
+  EXPECT_FALSE(source.DuplicateMushroomSheet(fd, World::kSpecialWorld));
+  auto catalog = zelda3::SpriteRequirementsCatalog::ParseJson(R"json({
+    "schema":"oracle.sprite_requirements.v1","sprites":[
+    {"id":"0xB1","name":"Puffstool","kind":"static_sheet","scope":"both",
+     "slot":3,"allowed_sheets":["0xF9"],"alt_slot":{"slot":1,"allowed_sheets":["0xF9"]},
+     "specific_tiles":[{"slot":0,"tiles":["0x00"]},{"slot":1,"tiles":["0x40"]},{"slot":3,"tiles":["0xC0"]}],
+     "overrides":[
+       {"when":{"scope":"ow","context_ids":["0x22"]},"slot":0,"allowed_sheets":["0xFD"]},
+       {"when":{"scope":"dungeon","context_ids":["0x123"]},"slot":0,"allowed_sheets":["0xF9"]},
+       {"when":{"scope":"dungeon","context_ids":["0x91"]},"exempt":true,"name":"Pipe"}
+     ]}]})json");
+  ASSERT_TRUE(catalog.ok()) << catalog.status();
+  zelda3::SpriteLocationContext ctx;
+  const auto inspect = [&](std::array<uint8_t, 4> sheets) {
+    ctx.raw_sheets = ctx.effective_sheets = sheets;
+    return zelda3::DescribeSpriteSheetFootprint(0xB1, ctx, *catalog);
+  };
+  ctx.context_id = 0x123;
+  EXPECT_TRUE(inspect({0xF9, 0, 0, 0}).reads.test(0));
+  EXPECT_FALSE(inspect({0xF9, 0, 0, 0xF9}).load.ok());
+  ctx.context_id = 0x12;
+  EXPECT_TRUE(inspect({0, 0xF9, 0, 0}).reads.test(0x40));
+  EXPECT_TRUE(inspect({0, 0, 0, 0xF9}).reads.test(0xC0));
+  ctx.context_id = 0x91;
+  EXPECT_FALSE(inspect({0xF9, 0, 0, 0xF9}).reads.any());
+  ctx.scope = zelda3::SpriteRequirementScope::kOverworld;
+  ctx.context_id = 0x22;
+  EXPECT_TRUE(inspect({0xFD, 0, 0, 0}).reads.test(0));
+  EXPECT_FALSE(inspect({0xFD, 0xFD, 0, 0}).load.ok());
+}
+
+TEST(DungeonSpriteAuditsTest, CompilerRowsOnlyPreviewBlankSourceTables) {
+  namespace fs = std::filesystem;
+  const auto root = fs::temp_directory_path() / "yaze-test-native-sea-rows";
+  ASSERT_TRUE(fs::create_directory(root));
+  fs::create_directories(root / "Overworld");
+  fs::create_directories(root / "Config");
+  std::ofstream(root / "Config/module_flags.asm") << "!DISABLE_SPRITES = 0\n";
+  std::ofstream(root / "Overworld/custom_gfx.asm")
+      << "org $00DC23 ; set 33\n db $74, $75, $76, $44 ; Cove\n"
+         "org $00DC27\n db $4B,$2A,$38,$77\n db $48,$49,$0C,$77\n db "
+         "$3D,$49,$12,$77\n";
+  auto catalog = zelda3::SpriteRequirementsCatalog::ParseJson(
+      R"json({"schema":"oracle.sprite_requirements.v1","sprites":[]})json",
+      root);
+  ASSERT_TRUE(catalog.ok()) << catalog.status();
+  auto& contract = catalog->contracts();
+  EXPECT_EQ(contract.assignments.RawByte(0x33, 0), 0x74);
+  EXPECT_EQ(contract.assignments.RawByte(0x36, 3), 0x77);
+  EXPECT_FALSE(contract.assignments.RawByte(0x37, 0));
+  auto preview = [&](uint8_t row, std::array<uint8_t, 4> input) {
+    return zelda3::ApplyLoadTimeSheetOverrides(
+        input, zelda3::SpriteRequirementScope::kOverworld, 0x81, row, {},
+        &contract);
+  };
+  EXPECT_EQ(preview(0x33, {}),
+            (std::array<uint8_t, 4>{0xE7, 0xE8, 0xE9, 0xB7}));
+  EXPECT_EQ(preview(0x34, {})[3], 0xEA);
+  EXPECT_EQ(preview(0x35, {})[3], 0xEA);
+  EXPECT_EQ(preview(0x36, {})[3], 0xEA);
+  EXPECT_EQ(preview(0x33, {1, 0, 0, 0})[3], 0);
+  std::ofstream(root / "Config/module_flags.asm") << "!DISABLE_SPRITES = 1\n";
+  EXPECT_FALSE(zelda3::ReadSpriteBuildAssignments(root).RawByte(0x33, 0));
+  fs::remove_all(root);
 }
 
 TEST(DungeonSpriteAuditsTest, SpriteSlotRequiresAnUnusedRowForExplicitWorld) {

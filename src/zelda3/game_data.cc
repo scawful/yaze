@@ -697,10 +697,14 @@ absl::Status WriteNativeSpritesetChanges(
   std::vector<rom::PlannedWrite> writes;
   for (int row = 0; row < kSpriteBlocksetTableCount; ++row) {
     const auto& values = data.spriteset_ids[row];
-    if (source.unique_fd && values != (*data.saved_spriteset_ids)[row] &&
-        std::count(values.begin(), values.end(), 0x8A) > 1)
-      return absl::FailedPreconditionError(
-          absl::StrFormat("Spriteset $%02X has multiple $FD slots", row));
+    if (values != (*data.saved_spriteset_ids)[row]) {
+      for (const auto world : users[row]) {
+        if (auto duplicate = source.DuplicateMushroomSheet(values, world))
+          return absl::FailedPreconditionError(absl::StrFormat(
+              "Spriteset $%02X has multiple $%02X slots in world %d", row,
+              *duplicate, static_cast<int>(world)));
+      }
+    }
     for (int slot = 0; slot < 4; ++slot) {
       const uint32_t pc = tables.sprite + row * 4 + slot;
       const uint8_t expected = (*data.saved_spriteset_ids)[row][slot];

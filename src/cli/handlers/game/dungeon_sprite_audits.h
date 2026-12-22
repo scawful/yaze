@@ -35,6 +35,7 @@ struct EncounterSprite {
   int y = 0;
   bool overlord = false;
   int key_drop = 0;
+  std::optional<uint8_t> subtype = std::nullopt;
 };
 
 struct EncounterRoom {

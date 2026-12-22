@@ -17,6 +17,8 @@
 
 namespace yaze::zelda3 {
 
+enum class GfxSheetWindowWorld : uint8_t;
+
 inline constexpr char kProjectSpriteRequirementsPath[] =
     "Data/qa/sprite_requirements.json";
 inline constexpr char kSpriteRequirementsSchemaV1[] =
@@ -102,9 +104,16 @@ struct SpriteRequirementEntry {
 struct SpriteBuildAssignments {
   bool assigns_6b_slot1 = false;
   bool assigns_72_73 = false;
-  bool unique_fd = false;
+  enum class MushroomSheets { kNone, kLegacyFd, kWorldSplit };
+  MushroomSheets mushrooms = MushroomSheets::kNone;
   bool direct_c9_row = false;
+  // Rows written by Overworld/custom_gfx.asm into an empty editable table.
+  std::array<std::optional<std::array<uint8_t, 4>>, 4> sea_rows{};
   std::optional<uint8_t> RawByte(int row, int slot) const;
+  // Mushroom_FindSheet takes the first matching table byte. Check the
+  // actual window so a Glacia cave or Power Shrine sheet remains independent.
+  std::optional<uint8_t> DuplicateMushroomSheet(
+      const std::array<uint8_t, 4>& bytes, GfxSheetWindowWorld world) const;
 };
 
 bool ProjectDeclaresDirectC9Row(const std::filesystem::path& code_root);
@@ -112,6 +121,7 @@ SpriteBuildAssignments ReadSpriteBuildAssignments(
     const std::filesystem::path& code_root);
 
 struct SpriteRuntimeContracts {
+  SpriteBuildAssignments assignments;
   std::bitset<256> first_b0_readers;
   int girl_maku_area = 0x5A;
   std::vector<int> sea_zora_cast_ow_areas = {0xA6};
@@ -171,6 +181,8 @@ struct SpriteLocationContext {
   bool spark_slot2_draw = false;
   // Optional known world flag ($7EF3CA) for world-gated Prep checks.
   std::optional<uint8_t> saved_world;
+  // Only known for a specific placement. Unknown variants remain conservative.
+  std::optional<uint8_t> actor_subtype;
 };
 
 enum class SpriteLoadStatus : uint8_t {

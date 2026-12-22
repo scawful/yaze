@@ -726,10 +726,13 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
       present.insert(pair.first);
     if (use_project_catalog) {
       int actor_index = 0;
-      auto eval_one = [&](int id, int x, int y) {
+      auto eval_one = [&](int id, int x, int y,
+                          std::optional<uint8_t> subtype) {
         present_ids.push_back(static_cast<uint8_t>(id));
+        auto placement = loc_ctx;
+        placement.actor_subtype = subtype;
         const auto eval = zelda3::EvaluateSpriteLocationLoad(
-            static_cast<uint8_t>(id), loc_ctx, requirements);
+            static_cast<uint8_t>(id), placement, requirements);
         if (eval.world_gate_mismatch && room.saved_world.has_value() &&
             eval.world_gate.has_value()) {
           report.world_gate_issues.push_back(SpriteWorldGateIssue{
@@ -743,7 +746,7 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
           });
         }
         if (room.spriteset_ok) {
-          CheckSlotOverwrites(*requirements, loc_ctx, present, eval,
+          CheckSlotOverwrites(*requirements, placement, present, eval,
                               actor_index, x, y, report.slot_overwrites);
         }
         if (room.spriteset_ok && !eval.ok()) {
@@ -775,13 +778,17 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
         for (const auto& sp : room.sprite_placements) {
           if (sp.overlord || sp.id < 0 || sp.id > 255)
             continue;
-          eval_one(sp.id, sp.x, sp.y);
+          eval_one(sp.id, sp.x, sp.y, sp.subtype);
+          // Keep a real gate in the room summary if a web is present too.
+          if (sp.id == 0xB7 &&
+              (!loc_ctx.actor_subtype || sp.subtype == 5 || sp.subtype == 6))
+            loc_ctx.actor_subtype = sp.subtype;
         }
       } else {
         for (int id : room.sprite_ids) {
           if (id < 0 || id > 255)
             continue;
-          eval_one(id, 0, 0);
+          eval_one(id, 0, 0, std::nullopt);
         }
       }
       report.dynamic_vram_conflicts = zelda3::FindDynamicVramSlotConflicts(
@@ -1529,7 +1536,8 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
       }
       input.sprite_ids.push_back(sprite.id());
       input.sprite_placements.push_back(EncounterSprite{
-          sprite.id(), sprite.nx(), sprite.ny(), false, sprite.key_drop()});
+          sprite.id(), sprite.nx(), sprite.ny(), false, sprite.key_drop(),
+          static_cast<uint8_t>(sprite.subtype())});
     }
     inputs.push_back(std::move(input));
   }

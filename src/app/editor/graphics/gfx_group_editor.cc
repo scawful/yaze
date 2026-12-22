@@ -376,10 +376,6 @@ void GfxGroupEditor::DrawActorComparison(int id) {
     }
   }
   ctx.raw_sheets = zelda3::RawSpritesetToGlobalSheets(row);
-  if (build_assignments_.unique_fd &&
-      std::count(row.begin(), row.end(), 0x8A) > 1)
-    ImGui::TextWrapped(
-        "Remove duplicate $FD assignments before saving this row.");
   ctx.effective_sheets = zelda3::ApplyLoadTimeSheetOverrides(
       ctx.raw_sheets, ctx.scope, ctx.context_id, id, selected_actors_,
       &catalog.contracts());
@@ -392,6 +388,10 @@ void GfxGroupEditor::DrawActorComparison(int id) {
     return;
   }
   ImGui::Text("Sheet world %d", static_cast<int>(*world));
+  if (auto duplicate = build_assignments_.DuplicateMushroomSheet(row, *world))
+    ImGui::TextWrapped(
+        "Remove duplicate $%02X assignments before saving this row.",
+        *duplicate);
   const auto report =
       zelda3::CompareSpriteGroup(selected_actors_, ctx, catalog, poses);
   const auto& actors = report.actors;
@@ -466,11 +466,10 @@ void GfxGroupEditor::DrawActorComparison(int id) {
       auto candidate = ctx;
       candidate.effective_spr_gfx = other;
       auto bytes = game_data_->spriteset_ids[other];
-      if (build_assignments_.unique_fd &&
-          std::count(bytes.begin(), bytes.end(), 0x8A) > 1)
-        continue;
       for (int i = 0; i < 4; ++i)
         bytes[i] = build_assignments_.RawByte(other, i).value_or(bytes[i]);
+      if (build_assignments_.DuplicateMushroomSheet(bytes, *world))
+        continue;
       if (std::any_of(bytes.begin(), bytes.end(),
                       [](auto b) { return b > 0xFE - 0x73; }))
         continue;
