@@ -154,8 +154,8 @@ void BringInView::DrawList(BringInModel& model, float height) {
   if (!ImGui::BeginTable("##bring_in_list", 3, kFlags, ImVec2(0, height)))
     return;
   ImGui::TableSetupColumn(model.words().column,
-                          ImGuiTableColumnFlags_WidthStretch, 3);
-  ImGui::TableSetupColumn(tr("Changed"), ImGuiTableColumnFlags_WidthStretch, 3);
+                          ImGuiTableColumnFlags_WidthStretch, 5);
+  ImGui::TableSetupColumn(tr("Changed"), ImGuiTableColumnFlags_WidthStretch, 2);
   ImGui::TableSetupColumn(tr("Status"), ImGuiTableColumnFlags_WidthFixed,
                           gui::ScaledPx(120.0f));
   ImGui::TableSetupScrollFreeze(0, 1);
@@ -178,6 +178,7 @@ void BringInView::DrawList(BringInModel& model, float height) {
       ImGui::TableNextColumn();
       const auto changed = Names(model.parts(id));
       ImGui::TextUnformatted(changed.c_str());
+      Tooltip(changed);
       ImGui::TableNextColumn();
       const auto text = Describe(model.state(id), model.words().versions);
       gui::ColoredText(absl::StrFormat("%s %s", text.icon, text.label).c_str(),
