@@ -1026,10 +1026,8 @@ absl::Status CustomObjectManager::AdmitSourceDeclaredSlots(
   ClearSourceDeclaredSlots(object_id);
   if (object_id == 0x6E) {
     if (source_filenames.size() < 2 ||
-        (source_filenames[0] != "prison_table.bin" &&
-         !source_filenames[0].empty()) ||
-        (source_filenames[1] != "minish_wall_hole.bin" &&
-         !source_filenames[1].empty())) {
+        source_filenames[0] != "prison_table.bin" ||
+        source_filenames[1] != "minish_wall_hole.bin") {
       return absl::InvalidArgumentError(
           "0x6E admission must start with prison_table.bin then "
           "minish_wall_hole.bin");
@@ -1047,8 +1045,7 @@ absl::Status CustomObjectManager::AdmitSourceDeclaredSlots(
           "declared subtype");
     }
     for (int subtype = 0; subtype < declared; ++subtype) {
-      if (!source_filenames[subtype].empty() &&
-          (*list)[static_cast<size_t>(subtype)] != source_filenames[subtype]) {
+      if ((*list)[static_cast<size_t>(subtype)] != source_filenames[subtype]) {
         return absl::FailedPreconditionError(absl::StrFormat(
             "0x6E subtype %02X: project maps %s, source declares %s", subtype,
             (*list)[static_cast<size_t>(subtype)], source_filenames[subtype]));
@@ -1056,11 +1053,8 @@ absl::Status CustomObjectManager::AdmitSourceDeclaredSlots(
     }
     const auto& base_path = ActiveContext().state.base_path;
     for (int subtype = 2; subtype < declared; ++subtype) {
-      const std::string& asset_name =
-          source_filenames[subtype].empty()
-              ? (*list)[static_cast<size_t>(subtype)]
-              : source_filenames[subtype];
-      RETURN_IF_ERROR(LoadCustomObjectAsset(base_path, asset_name).status());
+      RETURN_IF_ERROR(
+          LoadCustomObjectAsset(base_path, source_filenames[subtype]).status());
     }
     if (declared > 2) {
       ActiveContext().state.source_declared_counts[object_id] = declared;
@@ -1110,7 +1104,8 @@ absl::Status CustomObjectManager::AdmitSourceDeclaredSlots(
 }
 
 void CustomObjectManager::ClearSourceDeclaredSlots(int object_id) {
-  if (object_id == 0x6E) SetInlineWallHole(false);
+  if (object_id == 0x6E)
+    SetInlineWallHole(false);
   auto& admitted = ActiveContext().state.source_declared_counts;
   if (admitted.erase(object_id) > 0) {
     InvalidateCaches();
