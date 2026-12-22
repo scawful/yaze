@@ -208,5 +208,47 @@ TEST_F(BringInMapsTest, TheComparisonWindowOpensOnMapsWhenNoRoomChanged) {
   EXPECT_EQ(ReadFile(fixture_.rom), before_);
 }
 
+TEST_F(BringInMapsTest, TableOrderIsNotAChange) {
+  const int id = maps_[0];
+  bool swapped = false;
+  for (int state = 0; state < 3; ++state) {
+    auto* sprites = editor_->overworld().mutable_sprites(state);
+    std::vector<size_t> here;
+    for (size_t i = 0; i < sprites->size(); ++i) {
+      if ((*sprites)[i].map_id() == id)
+        here.push_back(i);
+    }
+    if (here.size() >= 2) {
+      std::swap((*sprites)[here[0]], (*sprites)[here[1]]);
+      swapped = true;
+    }
+  }
+  ASSERT_TRUE(swapped);
+  EXPECT_TRUE(Same(ReadOne(id), before_maps_.at(id)));
+}
+
+TEST_F(BringInMapsTest, AnOlderMapComesBackAsOneStep) {
+  const int id = maps_[0];
+  auto loaded = OverworldBringIn::LoadVersion(theirs_, id, *editor_);
+  ASSERT_OK(loaded.status());
+  auto& version = **loaded;
+  ASSERT_EQ(version.maps().size(), 1u);
+  EXPECT_EQ(version.Find(id)->state(), BringInState::kReady);
+  const auto same = OverworldBringIn::LoadVersion(theirs_, id, *editor_);
+  const auto other = OverworldBringIn::LoadVersion(before_, id, *editor_);
+  ASSERT_OK(same.status());
+  ASSERT_OK(other.status());
+  EXPECT_TRUE(OverworldBringIn::SameVersion(version, **same));
+  EXPECT_FALSE(OverworldBringIn::SameVersion(version, **other));
+  EXPECT_EQ((*other)->Find(id)->state(), BringInState::kBroughtIn);
+
+  const size_t steps = editor_->undo_manager().UndoStackSize();
+  ASSERT_OK(version.BringIn(*editor_, id));
+  EXPECT_EQ(editor_->undo_manager().UndoStackSize(), steps + 1);
+  EXPECT_TRUE(Same(ReadOne(id), theirs_maps_.at(id)));
+  ASSERT_OK(editor_->Undo());
+  EXPECT_TRUE(Same(ReadOne(id), before_maps_.at(id)));
+}
+
 }  // namespace
 }  // namespace yaze::editor

@@ -1003,7 +1003,7 @@ void MenuOrchestrator::AddRomAnalysisMenuItems() {
           "Create Backup", ICON_MD_BACKUP, [this]() { OnCreateBackup(); },
           nullptr, [this]() { return HasActiveRom(); })
       .Item(
-          "ROM Backups...", ICON_MD_BACKUP,
+          "Restore Points...", ICON_MD_HISTORY,
           [this]() { popup_manager_.Show(PopupID::kRomBackups); }, nullptr,
           [this]() { return HasActiveRom(); })
       .Item(

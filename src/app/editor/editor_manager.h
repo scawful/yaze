@@ -85,6 +85,7 @@ struct ProposalWorkspace;
 
 namespace yaze::editor {
 struct BringInPage;
+struct ItemHistory;
 struct PrivateRomDiffView;
 class ProposalInboxPanel;
 class AgentEditor;
@@ -315,6 +316,10 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   void CancelDescriptorConflict();
 
   std::vector<editor::RomFileManager::BackupEntry> GetRomBackups() const;
+  // Those plus every other copy kept in the project's backup folder.
+  std::vector<editor::RomFileManager::BackupEntry> GetRestorePoints() const;
+  // Copies the saved file under a name. Pruning never removes it.
+  absl::Status SaveRestorePoint(const std::string& name);
   bool IsRomBackupRestorePending() const;
   absl::Status RestoreRomBackup(const std::string& backup_path);
   absl::Status DiscardPendingRomBackupRestore();
@@ -631,6 +636,11 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
       const core::ProposalQueueEntry& entry);
   // The project's own file changed on disk: compare and merge it here.
   absl::Status OpenSavedFileChanges();
+  // An older saved copy of this project, room by room and map by map.
+  absl::Status CompareWithRestorePoint(
+      const RomFileManager::BackupEntry& point);
+  // Older versions of one room (kDungeon) or map (kOverworld).
+  absl::Status OpenItemHistory(EditorType type, int id);
   void DrawPrivateRomDiffForReview();
   absl::Status SaveProjectAs();
   absl::Status SaveProjectAs(const std::string& filepath);
@@ -1337,6 +1347,15 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
                        const std::vector<uint8_t>& theirs, BringInPage& page);
   void DrawBringInMaps(BringInPage& page, bool same_session);
   void ShowTheirRooms(const std::string& label, BringInPage& page);
+  std::string BringInItemName(EditorType type, int id) const;
+  void ShowBringInItem(EditorType type, int id);
+  absl::Status SaveBringInRestorePoint(const BringInPage& page);
+  void LoadComparisonPages(PrivateRomDiffView& view, const std::string& label);
+  std::shared_ptr<ItemHistory> StartItemHistory(EditorType type, int id) const;
+  std::shared_ptr<ItemHistory> OpenedItemHistory() const;
+  // Reads the next saved copy and lists the item if its content is new.
+  void ReadItemHistory(ItemHistory& history);
+  void DrawItemHistory(ItemHistory& history, bool same_session);
   void EndBringIn(size_t session_id);
   // The comparison with the project's changed file, or null. It stays in force
   // for the next save after its window closes.

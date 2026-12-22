@@ -72,6 +72,9 @@ class MapPropertiesSystem {
   // Rebuilds the whole area (or every area sharing a table) after a palette
   // or graphics edit, including texture upload. When unset, edits fall back
   // to RefreshOverworldMap.
+  void SetHistoryCallback(std::function<void(int)> callback) {
+    history_callback_ = std::move(callback);
+  }
   void SetVisualEditCallback(VisualEditCallback callback) {
     refresh_visual_edit_ = std::move(callback);
   }
@@ -276,6 +279,7 @@ class MapPropertiesSystem {
       entity_insert_callback_;
 
   // Callback for tile16 editing from context menu
+  std::function<void(int)> history_callback_;
   std::function<void(const OverworldContextTarget&)> edit_tile16_callback_;
   std::function<bool(const OverworldContextTarget&)> sample_tile16_callback_;
   std::function<void(const OverworldContextTarget&)> edit_graphics_callback_;

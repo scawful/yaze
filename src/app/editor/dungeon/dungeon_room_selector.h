@@ -150,6 +150,9 @@ class DungeonRoomSelector {
   using GroupColorEditCallback =
       std::function<absl::Status(const std::string&, std::optional<ImU32>)>;
 
+  void SetHistoryCallback(std::function<void(int)> callback) {
+    history_callback_ = std::move(callback);
+  }
   void SetRoomLabelEditCallback(RoomLabelEditCallback callback) {
     room_label_edit_callback_ = std::move(callback);
   }
@@ -225,6 +228,7 @@ class DungeonRoomSelector {
 
   // Callback for entrance selection events
   std::function<void(int)> entrance_selected_callback_;
+  std::function<void(int)> history_callback_;
   RoomLabelEditCallback room_label_edit_callback_;
   GroupLabelEditCallback group_label_edit_callback_;
   GroupColorEditCallback group_color_edit_callback_;

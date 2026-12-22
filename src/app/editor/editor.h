@@ -202,6 +202,8 @@ struct EditorDependencies {
   // native save receipt owner and retires the prior native transfer, as the
   // coordinated Save does. Unset in tests and headless tools.
   std::function<absl::Status()> before_source_publish;
+  // Lists older saved versions of one room (kDungeon) or map (kOverworld).
+  std::function<void(EditorType, int id)> show_history;
 
   // Extract sub-structs for passing to components that only need a subset.
   CoreDependencies GetCoreDeps() const {

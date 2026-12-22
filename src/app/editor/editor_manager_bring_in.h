@@ -13,6 +13,7 @@ namespace yaze::editor {
 // Room and map changes from another copy of the project, shown inside the private ROM
 // comparison window.
 struct BringInPage {
+  std::string source;  // What the other copy is called.
   std::shared_ptr<DungeonBringIn> rooms;
   BringInView rooms_view;
   std::string unavailable;  // Why `rooms` is null.

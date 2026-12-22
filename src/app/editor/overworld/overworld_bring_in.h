@@ -41,6 +41,12 @@ class OverworldBringIn {
   static absl::StatusOr<std::unique_ptr<OverworldBringIn>> Load(
       const std::vector<uint8_t>* base, const std::vector<uint8_t>& theirs,
       OverworldEditor& mine);
+  // One map of an older copy, set to take all of it. It is listed even when
+  // it matches the open map.
+  static absl::StatusOr<std::unique_ptr<OverworldBringIn>> LoadVersion(
+      const std::vector<uint8_t>& copy, int map_id, OverworldEditor& mine);
+  // Whether two LoadVersion results hold the same map content.
+  static bool SameVersion(const OverworldBringIn& a, const OverworldBringIn& b);
 
   const std::vector<BringInMap>& maps() const { return maps_; }
   const BringInMap* Find(int map_id) const;
@@ -63,13 +69,16 @@ class OverworldBringIn {
   class Copy;
 
   OverworldBringIn();
+  static absl::StatusOr<std::unique_ptr<OverworldBringIn>> Load(
+      const std::vector<uint8_t>* base, const std::vector<uint8_t>& theirs,
+      OverworldEditor& mine, std::optional<int> only);
   void RefreshMap(OverworldMapReader& mine, BringInMap& map);
   absl::Status BringIn(OverworldEditor& mine, int map_id,
                        const std::set<int>& together);
   BringInMap* FindMutable(int map_id);
 
   std::unique_ptr<Copy> base_;
-  std::unique_ptr<Copy> theirs_;
+  std::vector<zelda3::OverworldExit> exits_;  // Every exit of their copy.
   std::vector<BringInMap> maps_;
 };
 

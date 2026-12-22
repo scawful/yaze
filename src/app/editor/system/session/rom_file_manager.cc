@@ -6,12 +6,14 @@
 #include <filesystem>
 #include <fstream>
 #include <unordered_set>
+#include <vector>
 
 #include "absl/strings/str_format.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/session/collision_source_pairing.h"
 #include "rom/rom.h"
 #include "util/file_util.h"
+#include "util/i18n/tr.h"
 #include "util/log.h"
 #include "zelda3/game_data.h"
 
@@ -37,6 +39,65 @@ std::string DayKey(std::time_t timestamp) {
   char buffer[16];
   std::strftime(buffer, sizeof(buffer), "%Y-%m-%d", &local_tm);
   return std::string(buffer);
+}
+
+// A restore point's name sits beside its copy, so the copy stays a plain ROM.
+// The first line is the name; a second line "keep" protects it from pruning.
+constexpr char kNameSuffix[] = ".name";
+
+std::filesystem::path NameFileOf(const std::string& backup_path) {
+  return backup_path + kNameSuffix;
+}
+
+bool WriteBackupName(const std::string& backup_path, std::string name,
+                     bool keep) {
+  std::replace(name.begin(), name.end(), '\n', ' ');
+  std::ofstream file(NameFileOf(backup_path), std::ios::trunc);
+  file << name << "\n" << (keep ? "keep\n" : "");
+  file.close();
+  return file.good();
+}
+
+void ReadBackupName(RomFileManager::BackupEntry& backup) {
+  std::ifstream file(NameFileOf(backup.path));
+  std::string line;
+  std::getline(file, backup.name);
+  backup.keep = std::getline(file, line) && line == "keep";
+}
+
+bool SameFileBytes(const std::string& a, const std::string& b) {
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(a, ec);
+  if (ec || size != std::filesystem::file_size(b, ec) || ec)
+    return false;
+  std::ifstream left(a, std::ios::binary), right(b, std::ios::binary);
+  std::vector<char> l(1 << 16), r(1 << 16);
+  while (left && right) {
+    left.read(l.data(), static_cast<std::streamsize>(l.size()));
+    right.read(r.data(), static_cast<std::streamsize>(r.size()));
+    if (left.gcount() != right.gcount() ||
+        !std::equal(l.begin(), l.begin() + left.gcount(), r.begin()))
+      return false;
+  }
+  return left.eof() && right.eof();
+}
+
+bool NewestFirst(const RomFileManager::BackupEntry& a,
+                 const RomFileManager::BackupEntry& b) {
+  return a.timestamp > b.timestamp;
+}
+
+RomFileManager::BackupEntry DescribeBackup(
+    const std::filesystem::directory_entry& entry) {
+  RomFileManager::BackupEntry backup;
+  std::error_code ec;
+  backup.path = entry.path().string();
+  backup.filename = entry.path().filename().string();
+  backup.size_bytes = entry.file_size(ec);
+  const auto ftime = entry.last_write_time(ec);
+  if (!ec)
+    backup.timestamp = ToTimeT(ftime);
+  return backup;
 }
 
 }  // namespace
@@ -195,7 +256,25 @@ absl::Status RomFileManager::OpenRomOrProject(Rom* rom,
   return LoadRom(rom, filename);
 }
 
-absl::Status RomFileManager::CreateBackup(Rom* rom) {
+absl::Status RomFileManager::CreateRestorePoint(Rom* rom,
+                                                const std::string& name) {
+  if (!backup_before_save_)
+    return absl::OkStatus();
+  if (!IsRomLoaded(rom))
+    return absl::FailedPreconditionError("No ROM loaded to backup");
+  const auto backups = ListBackups(rom->filename());
+  if (!backups.empty() &&
+      SameFileBytes(backups.front().path, rom->filename())) {
+    if (backups.front().name.empty() &&
+        !WriteBackupName(backups.front().path, name, /*keep=*/false))
+      return absl::InternalError("The restore point could not be named");
+    return absl::OkStatus();
+  }
+  return CreateBackup(rom, name);
+}
+
+absl::Status RomFileManager::CreateBackup(Rom* rom, const std::string& name,
+                                          bool keep) {
   if (!IsRomLoaded(rom)) {
     return absl::FailedPreconditionError("No ROM loaded to backup");
   }
@@ -219,7 +298,14 @@ absl::Status RomFileManager::CreateBackup(Rom* rom) {
     if (std::filesystem::exists(backup_filename, ec)) {
       ec = std::make_error_code(std::errc::file_exists);
     } else if (!ec && std::filesystem::copy_file(source_filename, staged, ec)) {
-      std::filesystem::rename(staged, backup_filename, ec);
+      if (!name.empty() && !WriteBackupName(backup_filename, name, keep))
+        ec = std::make_error_code(std::errc::io_error);
+      else
+        std::filesystem::rename(staged, backup_filename, ec);
+      if (ec) {
+        std::error_code ignored;
+        std::filesystem::remove(NameFileOf(backup_filename), ignored);
+      }
     }
     std::error_code ignored;
     std::filesystem::remove(staged, ignored);
@@ -239,8 +325,10 @@ absl::Status RomFileManager::CreateBackup(Rom* rom) {
   }
 
   if (toast_manager_) {
-    toast_manager_->Show(absl::StrFormat("Backup created: %s", backup_filename),
-                         ToastType::kSuccess);
+    toast_manager_->Show(
+        name.empty() ? absl::StrFormat("Backup created: %s", backup_filename)
+                     : absl::StrFormat("Restore point saved: %s", name),
+        ToastType::kSuccess);
   }
 
   auto prune_status = PruneBackups(source_filename);
@@ -375,22 +463,57 @@ std::vector<RomFileManager::BackupEntry> RomFileManager::ListBackups(
       continue;
     }
 
-    BackupEntry backup;
-    backup.path = path.string();
-    backup.filename = filename;
-    backup.size_bytes = entry.file_size(ec);
-    auto ftime = entry.last_write_time(ec);
-    if (!ec) {
-      backup.timestamp = ToTimeT(ftime);
-    }
+    auto backup = DescribeBackup(entry);
+    ReadBackupName(backup);
     backups.push_back(std::move(backup));
   }
 
-  std::sort(backups.begin(), backups.end(),
-            [](const BackupEntry& a, const BackupEntry& b) {
-              return a.timestamp > b.timestamp;
-            });
+  std::sort(backups.begin(), backups.end(), NewestFirst);
   return backups;
+}
+
+std::vector<RomFileManager::BackupEntry> RomFileManager::ListRestorePoints(
+    const std::string& rom_filename) const {
+  auto points = ListBackups(rom_filename);
+  // Without a folder of its own, the backup folder is wherever the ROM sits,
+  // and its neighbors there are not versions of it.
+  if (rom_filename.empty() || backup_folder_.empty())
+    return points;
+  const size_t managed = points.size();
+  std::error_code ec;
+  const auto rom_size = std::filesystem::file_size(rom_filename, ec);
+  if (ec)
+    return points;
+  const std::filesystem::path folder = GetBackupDirectory(rom_filename);
+  const auto known = [&](const std::string& path) {
+    return std::any_of(
+        points.begin(), points.begin() + static_cast<ptrdiff_t>(managed),
+        [&path](const BackupEntry& point) { return point.path == path; });
+  };
+  for (std::filesystem::recursive_directory_iterator
+           it(folder,
+              std::filesystem::directory_options::skip_permission_denied, ec),
+       end;
+       !ec && it != end; it.increment(ec)) {
+    const auto& entry = *it;
+    std::error_code skip;
+    // A copy still being written sits in "<name>.partial" until it is whole.
+    if (entry.is_directory(skip) && entry.path().extension() == ".partial") {
+      it.disable_recursion_pending();
+      continue;
+    }
+    if (!entry.is_regular_file(skip) || entry.file_size(skip) != rom_size ||
+        std::filesystem::equivalent(entry.path(), rom_filename, skip) ||
+        known(entry.path().string())) {
+      continue;
+    }
+    auto point = DescribeBackup(entry);
+    point.filename = entry.path().lexically_relative(folder).generic_string();
+    point.managed = false;
+    points.push_back(std::move(point));
+  }
+  std::sort(points.begin(), points.end(), NewestFirst);
+  return points;
 }
 
 absl::Status RomFileManager::PruneBackups(
@@ -400,6 +523,7 @@ absl::Status RomFileManager::PruneBackups(
   }
 
   auto backups = ListBackups(rom_filename);
+  std::erase_if(backups, [](const BackupEntry& backup) { return backup.keep; });
   if (backups.size() <= static_cast<size_t>(backup_retention_count_)) {
     return absl::OkStatus();
   }
@@ -443,7 +567,9 @@ absl::Status RomFileManager::PruneBackups(
     if (remove_ec) {
       LOG_WARN("RomFileManager", "Failed to delete backup: %s",
                backup.path.c_str());
+      continue;
     }
+    std::filesystem::remove(NameFileOf(backup.path), remove_ec);
   }
 
   return absl::OkStatus();
@@ -470,6 +596,26 @@ bool RomFileManager::IsValidRomFile(const std::string& filename) const {
   }
 
   return true;
+}
+
+std::string RestorePointTime(const RomFileManager::BackupEntry& point) {
+  if (point.timestamp == 0)
+    return tr("Unknown time");
+  std::tm local_tm{};
+#ifdef _WIN32
+  localtime_s(&local_tm, &point.timestamp);
+#else
+  localtime_r(&point.timestamp, &local_tm);
+#endif
+  char buffer[32];
+  std::strftime(buffer, sizeof(buffer), "%b %d %H:%M", &local_tm);
+  return buffer;
+}
+
+std::string RestorePointName(const RomFileManager::BackupEntry& point) {
+  if (!point.name.empty())
+    return point.name;
+  return point.managed ? tr("Before save") : point.filename;
 }
 
 }  // namespace yaze::editor

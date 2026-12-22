@@ -983,6 +983,8 @@ void DungeonRoomSelector::DrawRoomRowContextMenu(
       room_selected_callback_(room_id);
     }
   }
+  if (history_callback_ && ImGui::MenuItem(ICON_MD_HISTORY " History..."))
+    history_callback_(room_id);
   ImGui::Separator();
   if (ImGui::MenuItem(ICON_MD_CONTENT_COPY " Copy Room ID")) {
     ImGui::SetClipboardText(absl::StrFormat("0x%03X", room_id).c_str());

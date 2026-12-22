@@ -20,6 +20,9 @@ class BringInModel {
     const char* select;      // "Select a room to compare it."
     const char* bring_in;    // "Bring in this room"
     const char* brought_in;  // "Rooms brought in"
+    // The rows are older versions of one item. Each is taken on its own, so
+    // there is no bring-in-everything button and nothing is in conflict.
+    bool versions = false;
   };
   struct Part {
     int index = 0;

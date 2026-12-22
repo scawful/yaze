@@ -932,6 +932,12 @@ void MapPropertiesSystem::SetupCanvasContextMenu(
     add(std::move(related_menu), ICON_MD_ACCOUNT_TREE, true);
   }
 
+  if (has_metadata && history_callback_) {
+    add(gui::CanvasMenuItem("History...",
+                            [this, map_id]() { history_callback_(map_id); }),
+        ICON_MD_HISTORY, true);
+  }
+
   // --- Clipboard: area properties (graphics, palettes, music, message) ------
   if (has_metadata && shared_clipboard) {
     add(gui::CanvasMenuItem(

@@ -116,6 +116,7 @@ set(
   app/editor/editor_manager_project_build.cc
   app/editor/editor_manager_project_io.cc
   app/editor/editor_manager_bring_in.cc
+  app/editor/editor_manager_history.cc
   app/editor/editor_manager_private_rom_diff.cc
   app/editor/editor_manager_proposals.cc
   app/editor/editor_manager_project_views.cc
@@ -316,6 +317,7 @@ set(
   app/editor/shell/dialogs/rom_load_options_dialog.cc
   app/editor/shell/feedback/feature_hint_manager.cc
   app/editor/shell/feedback/popup_manager.cc
+  app/editor/shell/feedback/rom_backups_popup.cc
   app/editor/shell/feedback/ui_friction_report.cc
   app/editor/shell/feedback/ui_friction_reporter.cc
   app/editor/shell/windows/dashboard_panel.cc

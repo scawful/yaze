@@ -82,6 +82,27 @@ BringInState BringInRoom::state() const {
 absl::StatusOr<std::unique_ptr<DungeonBringIn>> DungeonBringIn::Load(
     const std::vector<uint8_t>* base, const std::vector<uint8_t>& theirs,
     DungeonEditorV2& mine) {
+  return Load(base, theirs, mine, std::nullopt);
+}
+
+absl::StatusOr<std::unique_ptr<DungeonBringIn>> DungeonBringIn::LoadVersion(
+    const std::vector<uint8_t>& copy, int room_id, DungeonEditorV2& mine) {
+  ASSIGN_OR_RETURN(auto version, Load(nullptr, copy, mine, room_id));
+  const auto* room = version->Find(room_id);
+  if (!room || !room->theirs)
+    return absl::NotFoundError("That copy has no readable version of it");
+  version->ChooseAll(room_id, BringInPartChoice::kTheirs);
+  return version;
+}
+
+bool DungeonBringIn::SameVersion(const DungeonBringIn& a,
+                                 const DungeonBringIn& b) {
+  return SameRoom(*a.rooms_.front().theirs, *b.rooms_.front().theirs);
+}
+
+absl::StatusOr<std::unique_ptr<DungeonBringIn>> DungeonBringIn::Load(
+    const std::vector<uint8_t>* base, const std::vector<uint8_t>& theirs,
+    DungeonEditorV2& mine, std::optional<int> only) {
   if (mine.rom() == nullptr || !mine.rom()->is_loaded())
     return absl::FailedPreconditionError("Open the project ROM first");
   if (zelda3::IsCompiledSplitTableRom(theirs)) {
@@ -100,6 +121,8 @@ absl::StatusOr<std::unique_ptr<DungeonBringIn>> DungeonBringIn::Load(
   const int my_count = zelda3::ResolveRoomCount(*mine.rom());
   const auto layout = zelda3::ResolveDungeonRoomLayout(mine.rom()->vector());
   for (int id = 0; id < their_rooms->count(); ++id) {
+    if (only && id != *only)
+      continue;
     BringInRoom room;
     room.room_id = id;
     auto theirs_doc = their_rooms->Read(id);
@@ -136,7 +159,7 @@ absl::StatusOr<std::unique_ptr<DungeonBringIn>> DungeonBringIn::Load(
       if (!room.mine && room.reason.empty())
         room.reason = "Your copy of this room could not be read.";
       // Without a base, equal rooms are simply not changes.
-      if (!base && room.mine && !room.status.pending())
+      if (!base && !only && room.mine && !room.status.pending())
         continue;
     }
     result->rooms_.push_back(std::move(room));

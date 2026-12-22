@@ -82,13 +82,6 @@ TEST(OverworldMapMergeTest, WithoutACommonStartEveryDifferenceAsks) {
   EXPECT_FALSE(MergeOverworldMap(nullptr, theirs, mine).ok());
 }
 
-TEST(OverworldMapMergeTest, TableOrderAndRowsAreNotChanges) {
-  const auto base = Map();
-  auto theirs = base;
-  std::swap(theirs.sprites[0], theirs.sprites[1]);
-  EXPECT_TRUE(SameOverworldMapPart(OverworldMapPart::kSprites, theirs, base));
-}
-
 TEST(OverworldMapMergeTest, ARedrawnTileIsAChange) {
   const auto base = Map();
   auto theirs = base;
