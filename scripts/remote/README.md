@@ -24,6 +24,17 @@ scripts/remote/mm-test.sh --help
 Run it from any yaze checkout on the Mac. The branch can be local-only: the
 script asks the PC which commits it already has and sends the rest as a
 `git bundle`. Each job gets its own directory in `build/remote-mm/<slug>/<job>/`.
+For a quick compile from a committed checkout on the Mac, use
+`~/src/scripts/yaze-mm HEAD --object src/zelda3/dungeon/room_links.cc`.
+Repeat `--object` for another source or header under `src/` or `test/`.
+The Windows PR selector builds the requested translation units, direct
+header consumers it can resolve and their generated prerequisites. Each
+named file needs a match. The command records the exact Windows outputs in
+`objects.json` and checks them against the requested commit and files.
+This step checks compilation only. Use a focused filter for behavior or
+build the executable when linkage matters. A filter already builds its
+own test target, so pick the one check that answers the question.
+
 Use a new path for `--out`. Each result records the checkout, slot, queue wait,
 build time, test time and, when built, the identity reported by z3ed. The Mac
 checks the commit and every expected JUnit file before reporting success.
@@ -71,9 +82,10 @@ Details:
   `hash_dir` off) is shared by all worktrees, and CPM sources (gRPC etc.) are
   shared in `yaze-remote\cpm`, so a new branch recompiles mostly from cache.
   The CPM cache stays outside base_dir to keep Ninja's include paths short.
-  CMake uses `/std:c++latest`, embedded debug information and no precompiled
-  headers for compatibility with clang-cl and ccache. Check the measured
-  cache hits and misses in the receipt.
+  The runner keeps C++23, embedded debug information and no precompiled
+  headers. The CMake project hook passes the dialect through `-Xclang=-std=`
+  so ccache can parse the command. Check hits, misses and `unsupported_options`
+  in the receipt. Unsupported options bypass the cache entirely.
 - **Load.** The build runs at BelowNormal priority. Parallelism defaults to the
   core count capped by free RAM (about 1.2 GB per job); override with `--jobs`.
 - **Test isolation.** Tests run with `YAZE_USER_DOCUMENTS_DIR`,

@@ -1,5 +1,6 @@
 """Evidence required for remote Yaze jobs. Tests run without SSH."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -70,6 +71,23 @@ class ReportsTest(unittest.TestCase):
         self.cli.unlink()
         self.summary.write_text(f"sha={SHA}\nchecked_head={SHA}\nmode=build\nexit=0\nreports=\n")
         self.assertEqual(read_reports(self.root, SHA, "build"), (0, [], 0, "0"))
+
+    def test_objects_require_the_requested_files_and_real_outputs(self):
+        self.primary.unlink()
+        self.cli.unlink()
+        self.summary.write_text(f"sha={SHA}\nchecked_head={SHA}\nmode=build\nexit=0\n"
+                                "targets=selected-objects\nconfig=Debug\nreports=\n")
+        files = ["src/demo.cc"]
+        details = {"sha": SHA, "files": files, "config": "Debug", "objects": []}
+        report = self.root / "objects.json"
+        report.write_text(json.dumps(details))
+        with self.assertRaisesRegex(ValueError, "empty object"):
+            read_reports(self.root, SHA, "build", files)
+        details["objects"] = ["src/sample.dir/Debug/demo.cc.obj"]
+        report.write_text(json.dumps(details))
+        with self.assertRaisesRegex(ValueError, "source"):
+            read_reports(self.root, SHA, "build", ["src/other.cc"])
+        self.assertEqual(read_reports(self.root, SHA, "build", files), (0, [], 0, "0"))
 
     def test_existing_output_refused_before_contacting_host(self):
         # Resolve the script while HEAD belongs to a real Yaze checkout.

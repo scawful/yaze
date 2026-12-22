@@ -238,7 +238,7 @@ absl::StatusOr<DungeonTile8Trace> TraceDungeonTile8Room(
   const bool oracle = oracle_project ||
                       zelda3::Oosr2RoomInspection::HasDescriptor(rom.vector());
   zelda3::ObjectDrawer drawer(&rom, room.id(), room.get_gfx_buffer().data());
-  drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
+  drawer.SetRoomGraphics(room);
   gfx::BackgroundBuffer bg1, bg2;
   gfx::PaletteGroup palettes;
   std::vector<zelda3::ObjectDrawer::TileTrace> tiles;

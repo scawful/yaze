@@ -750,7 +750,7 @@ absl::Status DungeonObjectValidateCommandHandler::Execute(
     room.LoadObjects();
     RETURN_IF_ERROR(room.object_load_status());
     for (auto& drawer : profile_drawers) {
-      drawer->SetRoomFloorGraphics(room.floor1(), room.floor2());
+      drawer->SetRoomGraphics(room);
     }
     const auto& room_objects = room.GetTileObjects();
     room_object_count = static_cast<int>(room_objects.size());

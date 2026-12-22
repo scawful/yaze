@@ -746,7 +746,7 @@ absl::StatusOr<WallJointInspectResult> InspectWallJoint(
       room->wall_kit_preview_mode() != Room::WallKitPreviewMode::kAuto) {
     drawer.SetCompiledWallProfileOverride(active_profile);
   }
-  drawer.SetRoomFloorGraphics(room->floor1(), room->floor2());
+  drawer.SetRoomGraphics(*room);
   drawer.SetIgnoreTilePatterns(request.ignore_legacy_tile_patterns);
   if (request.tile_pattern_word_overrides != nullptr &&
       !request.tile_pattern_word_overrides->empty()) {
@@ -1403,7 +1403,7 @@ absl::StatusOr<WallJointInspectResult> InspectWallJoint(
       if (cand_profile.has_value()) {
         cand_drawer.SetCompiledWallProfileOverride(cand_profile);
       }
-      cand_drawer.SetRoomFloorGraphics(cand.floor1(), cand.floor2());
+      cand_drawer.SetRoomGraphics(cand);
       cand_drawer.SetIgnoreTilePatterns(request.ignore_legacy_tile_patterns);
       cand_drawer.SetRoomTag2(static_cast<int>(cand.tag2()));
       std::array<uint16_t, kRoomTilemapWords> cand_bg1{};

@@ -696,6 +696,39 @@ std::vector<SpriteOamLayout> BuildVanillaLayouts() {
   };
 }
 
+// Sprite_Darknut_Draw frame 2 (down). The Shrine keeps this pose, including
+// both halves of the sword, but transfers the art over the Pig Moblin sheet.
+SpriteOamLayout LightDarknut(bool shrine) {
+  SpriteOamLayout pose{.sprite_id = 0x1D,
+                       .name = shrine ? "Darknut (Shrine of Power)" : "Darknut",
+                       .tiles = {Small(0, 20, 0x1FF, 4), Small(0, 12, 0x1EF, 4),
+                                 Big(0, 0, 0x1E2, 4)}};
+  if (shrine) {
+    // Sprites/Enemies/shrine_power_darknut_gfx.asm, both upload paths.
+    constexpr auto art = "Data/graphics/enemies/shrine_power_084_darknut.4bpp";
+    pose.uploads = {{art, 0, 0x1E0, 10},
+                    {art, 10, 0x1EF, 1},
+                    {art, 11, 0x1F0, 10},
+                    {art, 21, 0x1FF, 1}};
+  }
+  return pose;
+}
+
+// AbyssGbcEnm_Darknut_DrawBody uses a single 16x16 tile. In the three
+// FortressEnemy_Slot rooms the knight shares a packed sheet with Goriya.
+// Keep the upload local to the preview so a missing donor cannot silently
+// display whatever occupies the corresponding base ROM tile.
+SpriteOamLayout AbyssDarknut(uint16_t slot_base, bool paired) {
+  constexpr auto pair =
+      "Data/graphics/editable/abyss_gbc_enemies/fortress_pair.lz2";
+  constexpr auto sheet =
+      "Data/graphics/editable/abyss_gbc_enemies/sheet_8e.lz2";
+  return {.sprite_id = 0x1D,
+          .name = "Darknut (Eon Abyss)",
+          .tiles = {Big(0, 0, slot_base + (paired ? 0x0C : 0x26), 1)},
+          .uploads = {{paired ? pair : sheet, 0, slot_base, 64}}};
+}
+
 std::vector<ProjectSpritePreview> BuildOracleLayouts() {
   return {
       // Oracle's OAM properties give the Geldman palette 3.
@@ -1023,13 +1056,21 @@ std::vector<ProjectSpritePreview> BuildOracleLayouts() {
                   .uploads = {{"Data/graphics/editable/abyss_gbc_npcs/runtime/"
                                "rt_ow_animals_cast.lz2",
                                0, 0x1C0, 32}}}},
-      // Sprites/Enemies/darknut.asm:619 Sprite_Darknut_Draw frame 2 (down)
       {.scope = SpritePreviewScope::kDungeon,
        .subtype = 0x00,
-       .layout = {.sprite_id = 0x1D,
-                  .name = "Darknut",
-                  .tiles = {Small(0, 20, 0x1FF, 4), Small(0, 12, 0x1EF, 4),
-                            Big(0, 0, 0x1E2, 4)}}},
+       .layout = LightDarknut(false)},
+      {.scope = SpritePreviewScope::kDungeon,
+       .subtype = 0x00,
+       .places = {0x73, 0x75, 0x76, 0x83, 0x84, 0x85, 0x86},
+       .layout = LightDarknut(true)},
+      {.scope = SpritePreviewScope::kDungeon,
+       .subtype = 0x00,
+       .places = {0x6D},
+       .layout = AbyssDarknut(0x1C0, true)},
+      {.scope = SpritePreviewScope::kDungeon,
+       .subtype = 0x00,
+       .places = {0x7C, 0x8C},
+       .layout = AbyssDarknut(0x180, true)},
       // Sprites/Enemies/castle_darknut.asm:230 CastleDarknut_TryDraw pose 0 (down)
       {.scope = SpritePreviewScope::kDungeon,
        .subtype = 0x00,
@@ -1048,12 +1089,10 @@ std::vector<ProjectSpritePreview> BuildOracleLayouts() {
                                0x1D0, 8},
                               {"Data/graphics/enemies/castle/sheet.bin", 232,
                                0x1D8, 1}}}},
-      // Sprites/Enemies/darknut.asm Abyss branch
+      // Including Fortress entrance $00C (RoomHazard_Slot3).
       {.subtype = 0x00,
        .world = SpritePreviewWorld::kEon,
-       .layout = {.sprite_id = 0x1D,
-                  .name = "Darknut (Eon Abyss)",
-                  .tiles = {Big(0, 0, 0x1E6, 1)}}},
+       .layout = AbyssDarknut(0x1C0, false)},
       {.layout = Unavailable(0x1D, "Darknut", kUnknownLook)},
       // Sprites/NPCs/tingle.asm:330
       {.subtype = 0x00,

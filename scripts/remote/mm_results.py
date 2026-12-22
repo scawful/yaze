@@ -1,12 +1,13 @@
 """Check the job identity and each expected MM test executable's report."""
 
+import json
 from pathlib import Path
 import re
 import sys
 import xml.etree.ElementTree as ET
 
 
-def read_reports(folder, requested, mode):
+def read_reports(folder, requested, mode, object_files=()):
     fields = {}
     for line in (folder / "summary.txt").read_text(encoding="utf-8-sig").splitlines():
         name, delim, value = line.partition("=")
@@ -18,6 +19,24 @@ def read_reports(folder, requested, mode):
         raise ValueError("remote checkout differs from requested commit")
     if fields.get("mode") != mode:
         raise ValueError("remote mode differs from request")
+    if object_files or fields.get("targets") == "selected-objects":
+        if not object_files or fields.get("targets") != "selected-objects" or mode != "build":
+            raise ValueError("object request differs from remote target")
+        path = folder / "objects.json"
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("missing object receipt")
+        detail = json.loads(path.read_text(encoding="utf-8"))
+        config = fields.get("config")
+        if (not isinstance(detail, dict) or detail.get("sha") != requested
+                or detail.get("files") != list(object_files)
+                or not config or detail.get("config") != config):
+            raise ValueError("object source, commit or configuration mismatch")
+        outputs = detail.get("objects")
+        if (not isinstance(outputs, list) or not outputs or any(
+                not isinstance(p, str) or not p.endswith(".obj") or config not in Path(p).parts
+                for p in outputs)):
+            raise ValueError("invalid or empty object result")
+        print(f"[mac] {len(outputs)} Windows objects checked, compile only")
     if "z3ed" in fields.get("targets", "").split():
         cli = fields.get("z3ed_commit", "")
         if len(cli) < 7 or not requested.startswith(cli):
@@ -64,10 +83,10 @@ def failed(case):
             or case.get("status") in ("fail", "failed", "error"))
 
 
-def main(folder, commit, mode):
+def main(folder, commit, mode, object_files=()):
     if not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("invalid requested commit")
-    passed, failures, skipped, code = read_reports(folder, commit, mode)
+    passed, failures, skipped, code = read_reports(folder, commit, mode, object_files)
     total = passed + len(failures) + skipped
     if mode != "build":
         print(f"[mac] tests: {passed} passed, {len(failures)} failed, {skipped} skipped (of {total})")
@@ -82,6 +101,6 @@ def main(folder, commit, mode):
 
 if __name__ == "__main__":
     try:
-        sys.exit(main(Path(sys.argv[1]), sys.argv[2], sys.argv[3]))
+        sys.exit(main(Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4:]))
     except (ValueError, OSError, ET.ParseError) as exc:
         sys.exit(f"[mac] incomplete MM evidence: {exc}")

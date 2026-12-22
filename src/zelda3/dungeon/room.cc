@@ -2358,7 +2358,7 @@ absl::Status Room::RenderObjectsToBackgroundChecked(RoomArtTrace* art) {
   if (has_wall_override) {
     drawer.SetCompiledWallProfileOverride(std::move(wall_override));
   }
-  drawer.SetRoomFloorGraphics(floor1_graphics_, floor2_graphics_);
+  drawer.SetRoomGraphics(*this);
   drawer.SetIgnoreTilePatterns(ignore_tile_patterns_preview_);
   drawer.SetTilePatternWordOverrides(tile_pattern_word_overrides_.empty()
                                          ? nullptr

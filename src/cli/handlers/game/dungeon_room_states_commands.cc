@@ -1304,7 +1304,7 @@ TraceSavedRoom25InProcess(Rom* rom, const ParsedD4ObjectStream& saved) {
   std::vector<zelda3::ObjectDrawer::TileTrace> trace;
   zelda3::ObjectDrawer drawer(rom, kD4HubRoomId, nullptr);
   drawer.SetTraceCollector(&trace, /*trace_only=*/true);
-  drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
+  drawer.SetRoomGraphics(room);
   gfx::BackgroundBuffer bg1(512, 512);
   gfx::BackgroundBuffer bg2(512, 512);
   gfx::PaletteGroup palette_group;

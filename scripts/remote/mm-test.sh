@@ -12,6 +12,8 @@
 #   --full                   run ctest label "stable" (unit + integration, as CI does)
 #   --target <cmake target>  build this target instead (repeatable); without
 #                            --filter/--full this is a build-only run
+#   --object <src/...>       compile a source or direct header consumers only
+#                            (repeatable, also accepts test/...)
 #   --jobs <n>               build/test parallelism (default: sized to free RAM)
 #   --clean                 reconfigure and clean registered build outputs first
 #   --no-ccache              compile without ccache (cold timings, cache debugging)
@@ -30,7 +32,7 @@
 # See scripts/remote/README.md.
 set -euo pipefail
 
-usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-3}"; }
+usage() { sed -n '2,/^# See scripts\/remote\/README.md/p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-3}"; }
 die() { echo "mm-test: $*" >&2; exit 3; }
 
 host="${MM_HOST:-}"
@@ -38,6 +40,7 @@ remote_root="${MM_REMOTE_ROOT:-src/yaze-remote}"
 preset="ci-windows"
 ref="" filter="" gtest_args="" full=0 clean=0 ccache=1 jobs="" out_dir="" targets=()
 oos_rom="" oos_rom_sha256=""
+objects=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage 0 ;;
@@ -45,6 +48,7 @@ while [[ $# -gt 0 ]]; do
     --gtest-args) gtest_args="${2:?--gtest-args needs a value}"; shift 2 ;;
     --full) full=1; shift ;;
     --target) targets+=("${2:?--target needs a value}"); shift 2 ;;
+    --object) objects+=("${2:?--object needs a file}"); shift 2 ;;
     --jobs) jobs="${2:?--jobs needs a value}"; shift 2 ;;
     --clean) clean=1; shift ;;
     --no-ccache) ccache=0; shift ;;
@@ -65,6 +69,21 @@ done
 repo_root="$(git rev-parse --show-toplevel)" || die "run inside a yaze checkout"
 sha="$(git rev-parse --verify --quiet --end-of-options "${ref}^{commit}")" || die "unknown ref: $ref"
 git cat-file -e "$sha:src/cli" 2>/dev/null || die "expected a yaze commit"
+if [[ ${#objects[@]} -gt 0 ]]; then
+  [[ ${#targets[@]} -eq 0 && $full -eq 0 && $clean -eq 0 && -z "$filter$gtest_args$oos_rom" ]] ||
+    die "--object is compile-only; omit --target, --clean, tests and ROMs"
+  [[ ${#objects[@]} -le 32 ]] || die "select at most 32 files per job"
+  for file in "${objects[@]}"; do
+    [[ "$file" =~ ^(src|test)/([a-zA-Z0-9_+.-]+/)*[a-zA-Z0-9_+.-]+\.(cc|c|cpp|cxx|h|hh|hpp|hxx|inc|inl)$ &&
+       "$file" != *'/../'* && "$file" != *'/./'* && ${#file} -le 220 ]] || die "invalid project source: $file"
+    [[ "$(git cat-file -t "$sha:$file" 2>/dev/null)" == blob ]] || die "file missing from $ref: $file"
+  done
+  # The installed runner also carries the CI selector for older checkouts.
+  selector="$(dirname "$0")/windows-pr-objects.py"
+  [[ -f "$selector" ]] || selector="$(dirname "$0")/../../.github/workflows/scripts/windows-pr-objects.py"
+  [[ -f "$selector" ]] || die "missing Windows object selector"
+  targets+=(selected-objects)
+fi
 job_id="$(date +%Y%m%d-%H%M%S)-$$-${RANDOM}"
 if git show-ref --verify --quiet "refs/heads/$ref"; then name="$ref"
 elif git show-ref --verify --quiet "refs/remotes/$ref"; then name="${ref#*/}"
@@ -163,6 +182,7 @@ mode=$mode
 preset=$preset
 config=${MM_CONFIG:-RelWithDebInfo}
 targets=${targets[*]}
+objects=${objects[*]-}
 filter=$filter
 gtest_args=$gtest_args
 jobs=$jobs
@@ -177,6 +197,7 @@ oos_rom_sha=$oos_rom_sha256
 who=$(whoami)@$(hostname -s)
 EOF
 files=("$(dirname "$0")/mm-build.ps1" "$(dirname "$0")/mm-queue.ps1" "$tmp/job.txt")
+if [[ ${#objects[@]} -gt 0 ]]; then files+=("$selector"); fi
 [[ -n "$bundle" ]] && files+=("$tmp/mm.bundle")
 scp -q -o BatchMode=yes -o LogLevel=ERROR "${files[@]}" "$host:$remote_job/" || die "scp to $host failed"
 if [[ -n "$oos_rom" ]]; then
@@ -199,7 +220,7 @@ if ! scp -q -r -o BatchMode=yes -o LogLevel=ERROR "$host:$remote_job/out/*" "$ou
   if [[ $rc -eq 0 ]]; then rc=3; fi
 fi
 if [[ "$rc" -lt 2 ]]; then
-  if ! python3 -I "$(dirname "$0")/mm_results.py" "$out_dir" "$sha" "$mode"; then
+  if ! python3 -I "$(dirname "$0")/mm_results.py" "$out_dir" "$sha" "$mode" ${objects[@]+"${objects[@]}"}; then
     rc=1
   fi
 fi

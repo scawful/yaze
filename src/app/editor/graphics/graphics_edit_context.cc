@@ -53,7 +53,7 @@ absl::StatusOr<std::vector<zelda3::ObjectDrawer::TileTrace>> TraceObjectPattern(
   zelda3::ObjectDrawer drawer(room.rom(), room.id(),
                               room.get_gfx_buffer().data());
   drawer.SetRoomTag2(static_cast<int>(room.tag2()));
-  drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
+  drawer.SetRoomGraphics(room);
   drawer.SetBG1RevealMaskSource(gfx::BG1RevealMaskSource::kBG2Objects);
   std::vector<zelda3::ObjectDrawer::TileTrace> trace;
   gfx::PaletteGroup palette;
@@ -420,7 +420,7 @@ absl::StatusOr<GraphicsEditContext> MakeDungeonDoorGraphicsEditContext(
   zelda3::ObjectDrawer drawer(room.rom(), room.id(),
                               room.get_gfx_buffer().data());
   drawer.SetRoomTag2(static_cast<int>(room.tag2()));
-  drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
+  drawer.SetRoomGraphics(room);
   zelda3::ObjectDrawer::DoorDef def{door.type, door.direction, door.position};
   const auto traced =
       drawer.TraceDoorTiles(def, door_index, room.GetDungeonState());
