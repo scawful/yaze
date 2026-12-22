@@ -324,6 +324,36 @@ absl::StatusOr<uint8_t> ParseByte(const json& value, std::string_view field) {
   return static_cast<uint8_t>(*parsed);
 }
 
+absl::StatusOr<SpriteDynamicVramInfo> ParseDynamicVramInfo(const json& dyn) {
+  SpriteDynamicVramInfo info;
+  if (dyn.contains("reads_slots") && dyn["reads_slots"].is_array()) {
+    auto v = ParseByteArray(dyn["reads_slots"], "dynamic_vram.reads_slots");
+    if (!v.ok())
+      return v.status();
+    info.reads_slots = std::move(*v);
+  }
+  if (dyn.contains("vram_slots") && dyn["vram_slots"].is_array()) {
+    auto v = ParseByteArray(dyn["vram_slots"], "dynamic_vram.vram_slots");
+    if (!v.ok())
+      return v.status();
+    info.vram_slots = std::move(*v);
+  }
+  if (dyn.contains("full_slots") && dyn["full_slots"].is_array()) {
+    auto v = ParseByteArray(dyn["full_slots"], "dynamic_vram.full_slots");
+    if (!v.ok())
+      return v.status();
+    info.full_slots = std::move(*v);
+  }
+  if (dyn.contains("tiles") && dyn["tiles"].is_array()) {
+    auto v = ParseByteArray(dyn["tiles"], "dynamic_vram.tiles");
+    if (!v.ok())
+      return v.status();
+    info.tiles = std::move(*v);
+  }
+  info.boss_dma = dyn.value("boss_dma", false);
+  return info;
+}
+
 absl::StatusOr<SpriteRequirementScope> ParseScope(const json& value,
                                                   std::string_view field) {
   if (!value.is_string()) {
@@ -679,34 +709,10 @@ absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
     }
 
     if (item.contains("dynamic_vram") && item["dynamic_vram"].is_object()) {
-      const auto& dyn = item["dynamic_vram"];
-      SpriteDynamicVramInfo info;
-      if (dyn.contains("reads_slots") && dyn["reads_slots"].is_array()) {
-        auto v = ParseByteArray(dyn["reads_slots"], "dynamic_vram.reads_slots");
-        if (!v.ok())
-          return v.status();
-        info.reads_slots = std::move(*v);
-      }
-      if (dyn.contains("vram_slots") && dyn["vram_slots"].is_array()) {
-        auto v = ParseByteArray(dyn["vram_slots"], "dynamic_vram.vram_slots");
-        if (!v.ok())
-          return v.status();
-        info.vram_slots = std::move(*v);
-      }
-      if (dyn.contains("full_slots") && dyn["full_slots"].is_array()) {
-        auto v = ParseByteArray(dyn["full_slots"], "dynamic_vram.full_slots");
-        if (!v.ok())
-          return v.status();
-        info.full_slots = std::move(*v);
-      }
-      if (dyn.contains("tiles") && dyn["tiles"].is_array()) {
-        auto v = ParseByteArray(dyn["tiles"], "dynamic_vram.tiles");
-        if (!v.ok())
-          return v.status();
-        info.tiles = std::move(*v);
-      }
-      info.boss_dma = dyn.value("boss_dma", false);
-      entry.dynamic_vram = std::move(info);
+      auto info = ParseDynamicVramInfo(item["dynamic_vram"]);
+      if (!info.ok())
+        return info.status();
+      entry.dynamic_vram = std::move(*info);
     }
 
     if (item.contains("specific_tiles") && item["specific_tiles"].is_array()) {
@@ -825,6 +831,12 @@ absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
             if (!parsed_alt.ok())
               return parsed_alt.status();
             parsed_ov.alt_slot = std::move(*parsed_alt);
+          }
+          if (ov.contains("dynamic_vram") && ov["dynamic_vram"].is_object()) {
+            auto info = ParseDynamicVramInfo(ov["dynamic_vram"]);
+            if (!info.ok())
+              return info.status();
+            parsed_ov.dynamic_vram = std::move(*info);
           }
         }
         entry.overrides.push_back(std::move(parsed_ov));
@@ -1143,6 +1155,10 @@ SpriteLoadEvaluation EvaluateSpriteLocationLoad(
         eval.diagnostic_code = "SPR-GFX-002";
         return eval;
       }
+      if (ov.dynamic_vram.has_value()) {
+        eval.status = SpriteLoadStatus::kExemptDynamic;
+        return eval;
+      }
       if (ov.primary.has_value()) {
         primary = ov.primary;
       }
@@ -1201,6 +1217,27 @@ SpriteLoadEvaluation EvaluateSpriteLocationLoad(
   return eval;
 }
 
+const SpriteDynamicVramInfo* ResolveEffectiveDynamicVram(
+    const SpriteRequirementEntry* entry, const SpriteLocationContext& ctx,
+    const SpriteRequirementsCatalog* catalog) {
+  if (entry == nullptr || catalog == nullptr) {
+    return nullptr;
+  }
+  for (const auto& ov : entry->overrides) {
+    if (!MatchesOverrideCondition(ov.when, ctx, catalog->contracts())) {
+      continue;
+    }
+    if (ov.dynamic_vram.has_value()) {
+      return &*ov.dynamic_vram;
+    }
+    if (ov.exempt || ov.unmapped || ov.primary.has_value()) {
+      return nullptr;
+    }
+    break;
+  }
+  return entry->dynamic_vram.has_value() ? &*entry->dynamic_vram : nullptr;
+}
+
 bool DynamicVramWritesSlot(const SpriteDynamicVramInfo& info, int slot) {
   if (slot < 0 || slot > 3) {
     return false;
@@ -1252,11 +1289,13 @@ std::vector<DynamicVramSlotConflict> FindDynamicVramSlotConflicts(
 
   for (size_t i = 0; i < unique_ids.size(); ++i) {
     const SpriteRequirementEntry* dyn_entry = entries[i];
-    if (dyn_entry == nullptr || !dyn_entry->dynamic_vram.has_value()) {
+    const SpriteDynamicVramInfo* dyn_info =
+        ResolveEffectiveDynamicVram(dyn_entry, ctx, catalog);
+    if (dyn_info == nullptr) {
       continue;
     }
     for (int slot = 0; slot < 4; ++slot) {
-      if (!DynamicVramWritesSlot(*dyn_entry->dynamic_vram, slot)) {
+      if (!DynamicVramWritesSlot(*dyn_info, slot)) {
         continue;
       }
       for (size_t j = 0; j < unique_ids.size(); ++j) {

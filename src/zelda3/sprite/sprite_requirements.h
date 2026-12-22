@@ -76,6 +76,7 @@ struct SpriteRequirementOverride {
   std::string name;
   std::optional<SpriteSlotRequirement> primary;
   std::optional<SpriteSlotRequirement> alt_slot;
+  std::optional<SpriteDynamicVramInfo> dynamic_vram;
   std::string note;
 };
 
@@ -248,6 +249,13 @@ absl::StatusOr<SpriteLocationContext> BuildOverworldSpriteLocationContext(
 SpriteLoadEvaluation EvaluateSpriteLocationLoad(
     uint8_t sprite_id, const SpriteLocationContext& ctx,
     const SpriteRequirementsCatalog* catalog = nullptr);
+
+// Returns the active dynamic VRAM descriptor for `entry` in `ctx` (a matching
+// override's `dynamic_vram` takes precedence over the top-level field; an
+// exempt/unmapped/static override suppresses the top-level field).
+const SpriteDynamicVramInfo* ResolveEffectiveDynamicVram(
+    const SpriteRequirementEntry* entry, const SpriteLocationContext& ctx,
+    const SpriteRequirementsCatalog* catalog);
 
 // True when `info` dynamically writes Page-1 VRAM `slot` (0..3) via
 // `vram_slots` or `full_slots`. Read-only `reads_slots` do not count as writes.
