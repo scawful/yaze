@@ -612,6 +612,47 @@ TEST_F(OverworldTileRomTest,
   }
 }
 
+TEST_F(OverworldTileRomTest, NativeAddSpriteReportsPlacementSlots) {
+  for (const size_t spare : {size_t{100}, size_t{10}}) {
+    SCOPED_TRACE(spare);
+    test::native_overworld::NativeDirectoryFixture fixture(192);
+    ASSERT_NO_FATAL_FAILURE(SeedValidationFixture(&fixture));
+    fixture.UpgradeToRevision4();
+    auto metadata = fixture.SeedCanonicalPlacementRows();
+    while (metadata.placements.size() <
+           rom::kNativeAuthoringMetadataSlots - spare) {
+      metadata.placements.push_back(
+          {metadata.next_placement_id++, rom::NativePlacementState::kPending,
+           rom::NativeAuthoringDoorPlacement{0xB0, 0, 0, std::nullopt,
+                                             std::nullopt}});
+    }
+    const auto encoded =
+        rom::EncodeNativeOverworldAuthoringMetadata(metadata, 192);
+    ASSERT_TRUE(encoded.ok()) << encoded.status();
+    std::copy(encoded->begin(), encoded->end(),
+              fixture.bytes.begin() + fixture.Entry(412).pc_address);
+    fixture.Entry(100).count = 512;
+    fixture.Seal();
+    Rom native;
+    ASSERT_TRUE(native.LoadFromData(fixture.bytes).ok());
+    handlers::OverworldAddSpriteCommandHandler handler;
+    absl::Status status;
+    const auto json =
+        RunJson(handler,
+                {"--screen=0xB0", "--phase=1", "--id=0x52", "--x=4", "--y=4",
+                 "--allow-placement-at=0xB0,4,4"},
+                &native, &status);
+    ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+    EXPECT_EQ(json.value("placement_slots_total", 0), 255) << json.dump();
+    EXPECT_EQ(json.value("placement_slots_available", -1),
+              static_cast<int>(spare) - 1)
+        << json.dump();
+    EXPECT_EQ(json.contains("placement_slots_warning"), spare == 10)
+        << json.dump();
+    EXPECT_EQ(native.vector(), fixture.bytes);
+  }
+}
+
 TEST_F(OverworldTileRomTest, LegacyValidationDoesNotInventTailPointerRows) {
   if (overworld_->materialized_map_count() != 160) {
     GTEST_SKIP() << "This control requires a legacy160 fixture";
