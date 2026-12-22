@@ -181,7 +181,22 @@ absl::Status DiscoverApproaches(Rom& rom, int target, int max_depth,
   ASSIGN_OR_RETURN(int count, ActiveRegularEntranceLimit(rom));
   zelda3::RoomLinkFactsCache cache(&rom);
   const int rooms = cache.room_count();
-  const auto lookup = cache.AsLookup();
+  // Runtime-selected streams cannot supply outgoing edges or evidence
+  // of a reciprocal door. A known entry can still lead into such a room.
+  std::vector<std::string> unavailable(rooms);
+  if (zelda3::HasCompiledRoomObjectHook(rom.vector())) {
+    for (int room = 0; room < rooms; ++room) {
+      auto table = zelda3::ResolveRoomObjectTableForInspection(rom, room);
+      if (!table.ok())
+        unavailable[room] = std::string(table.status().message());
+    }
+  }
+  const zelda3::RoomLinkFactsLookup lookup =
+      [&](int room) -> const zelda3::RoomLinkFacts* {
+    if (room < 0 || room >= rooms || !unavailable[room].empty())
+      return nullptr;
+    return cache.Get(room);
+  };
   std::vector<std::vector<zelda3::RoomLink>> incoming(rooms);
   for (int room = 0; room < rooms; ++room) {
     for (auto& link :
@@ -225,6 +240,16 @@ absl::Status DiscoverApproaches(Rom& rom, int target, int max_depth,
   formatter.AddField("target_room", RoomHex(target));
   formatter.AddField("max_depth", max_depth);
   formatter.AddField("unresolved_entrances", skipped);
+  formatter.BeginArray("unresolved_rooms");
+  for (int room = 0; room < rooms; ++room) {
+    if (unavailable[room].empty())
+      continue;
+    formatter.BeginObject();
+    formatter.AddField("room_id", RoomHex(room));
+    formatter.AddField("reason", unavailable[room]);
+    formatter.EndObject();
+  }
+  formatter.EndArray();
   formatter.AddField("basis",
                      "Directed room connections only. Check doors, floor and "
                      "equipment at the approach.");
