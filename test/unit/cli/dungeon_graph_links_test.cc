@@ -121,6 +121,37 @@ class DungeonGraphLinksTest : public ::testing::Test {
   Rom rom_;
 };
 
+TEST_F(DungeonGraphLinksTest, ApproachesFollowOnlyActiveIncomingLinks) {
+  handlers::DungeonDiscoverCommandHandler discover;
+  auto find = [&](std::string room) {
+    return Run(discover, {"--room=" + room, "--approach", "--depth=1"},
+               "approach");
+  };
+  // $05 points at $20 in the expanded table. Its east door teleports to $33.
+  auto result = find("0x33");
+  bool seen = false;
+  for (const auto& row : result.at("starts")) {
+    if (row.at("room_id") != "0x020")
+      continue;
+    EXPECT_EQ(row.at("changes"), 1);
+    EXPECT_NE(row.at("entrances").dump().find("0x05"), std::string::npos);
+    seen = true;
+  }
+  EXPECT_TRUE(seen);
+  for (const auto& edge : result.at("toward_target")) {
+    EXPECT_TRUE(edge.at("strong").get<bool>());
+    EXPECT_EQ(edge.at("to"), "0x033");
+  }
+  // A room number crossing a row boundary and an unused stair byte are
+  // both bad shortcuts.
+  for (auto [target, wrong] :
+       {std::pair{"0x30", "0x02F"}, std::pair{"0x11D", "0x119"}}) {
+    auto other = find(target);
+    for (const auto& row : other.at("starts"))
+      EXPECT_NE(row.at("room_id"), wrong);
+  }
+}
+
 TEST_F(DungeonGraphLinksTest, EntranceTablesMatchTheGame) {
   const auto target = zelda3::ReadDungeonEntranceTarget(rom_, 0x05);
   ASSERT_TRUE(target.has_value());

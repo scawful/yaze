@@ -31,6 +31,8 @@
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/resource_labels.h"
 
+#include "test_utils/ooss_transition_fixture.h"
+
 namespace yaze::zelda3 {
 namespace {
 
@@ -45,10 +47,7 @@ class DungeonTransitionResolverTest : public ::testing::Test {
     Put(0xC3D0, {0x22, 0x0c, 0x9e, 0x6c, 0xea, 0xea});   // Indexed stair.
     Put(0x394BA, {0xaf, 0x00, 0xc0, 0x7e, 0x85, 0xa0});  // Vanilla pit.
     Put(0x3D146, {0x22, 0x41, 0x9e, 0x6c, 0xea, 0xea});  // Oracle warp.
-    Put(0x361E00, {'O', 'O', 'S', 'S', 1, 0, 3, 0, 0xca, 0x9e, 0x6c, 0});
-    Put(0x361E56, {0xbf, 0xca, 0x9e, 0x6c});
-    Put(0x361E66, {0xdf, 0xcc, 0x9e, 0x6c});
-    Put(0x361E6E, {0xbf, 0xcd, 0x9e, 0x6c});
+    ::yaze::test::PutOossResolver(bytes, 3);
     Put(0x361ECA, {0xcc, 0, 2, 0x2f, 1, 0x2a, 1, 0, 0x2b, 1, 0x20, 0, 1, 0x41,
                    1, 0xff, 0xff});
     Put(0x110000 + 2 * 0x12f, {0x00, 0x80});
@@ -70,6 +69,38 @@ TEST_F(DungeonTransitionResolverTest, DistinguishesOverrideReturnAndRawHeader) {
   EXPECT_EQ(back.method, DungeonTransitionMethod::kOossFallback);
   EXPECT_EQ(back.vanilla_destination, 0x1cc);
   EXPECT_EQ(back.destination, 0xcc);
+}
+
+TEST_F(DungeonTransitionResolverTest, CabinClampMovesLookupForAllFourWrappers) {
+  ::yaze::test::PutOossResolver(rom.mutable_vector(), 3, true);
+  Put(0x361EEE, {0xcc, 0, 3, 0x2f, 1, 0xab, 0, 4, 0xe9, 0, 0xe9, 0, 0, 0xab, 0,
+                 0xff, 0xff});
+  Put(0x13670, {0x22, 0x1f, 0x9e, 0x6c, 0xea, 0xea});
+  Put(0x13711, {0x22, 0x30, 0x9e, 0x6c, 0xea, 0xea});
+  Put(0x394ba, {0x22, 0x41, 0x9e, 0x6c, 0xea, 0xea});
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0xcc, 3, 0).destination, 0x12f);
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0xcc, 3, 0,
+                                     DungeonTransitionTrigger::kWestDoor)
+                .destination,
+            0x12f);
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0xab, 4, 0,
+                                     DungeonTransitionTrigger::kEastDoor)
+                .destination,
+            0xe9);
+  EXPECT_EQ(
+      ResolveDungeonTransition(rom, 0xe9, 0, 0, DungeonTransitionTrigger::kPit)
+          .destination,
+      0xab);
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0xe9, 0, 0,
+                                     DungeonTransitionTrigger::kWarpTile)
+                .destination,
+            0xab);
+  // The old lookup still exists in this fixture, but is no longer called.
+  Put(0x361E17, {0x52, 0x9e});
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0xcc, 3, 0).destination, -1);
+  Put(0x361E17, {0x76, 0x9e});
+  Put(0x361E8B, {0xcc});
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0xcc, 3, 0).destination, -1);
 }
 
 TEST_F(DungeonTransitionResolverTest, ErasedHookIsNotAVanillaHeaderLoad) {

@@ -79,11 +79,11 @@ class DungeonDiscoverCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "dungeon-discover"; }
   std::string GetDescription() const {
-    return "Auto-discover all rooms reachable from an entrance or room";
+    return "Explore room links or find nearby entrances leading to a room";
   }
   std::string GetUsage() const override {
     return "dungeon-discover --rom <path> "
-           "[--entrance <entrance_id>|--room <room_id>] "
+           "[--entrance <entrance_id>|--room <room_id> [--approach]] "
            "[--depth <max_depth>] [--project <code folder|.yaze>] "
            "[--format <json|text>]";
   }
