@@ -17,12 +17,6 @@ final class StudioUITests: XCTestCase {
     continueAfterFailure = false
     let linked = name.contains("testLinked")
     app.launchArguments = ["-Yaze.World.sync", linked ? "YES" : "NO", "-Yaze.Tablet.resume", "NO", "-AppleLanguages", "(en)"]
-    if name.contains("testImGuiDocument") {
-      let path = try XCTUnwrap(ProcessInfo.processInfo.environment["YAZE_IMGUI_DOCUMENT"])
-      XCTAssertTrue(path.contains("/CoreSimulator/") &&
-        (path.hasSuffix("/Documents/Fixture.sfc") || path.hasSuffix("/Documents/Fixture.yazeproj")))
-      app.launchArguments.append(path)
-    }
     app.launchEnvironment["YAZE_STUDIO_OFFLINE_TEST"] = "1"
     app.launch()
   }
@@ -214,7 +208,18 @@ final class StudioUITests: XCTestCase {
   }
 
   func testImGuiDocument() {
-    tap("home.imgui")
+    // The data container UUID can change when Xcode installs the runner.
+    // Open the copied bundle through the actual Projects browser.
+    tap("Projects")
+    let fixture = app.buttons["project.open.Fixture"].firstMatch
+    XCTAssertTrue(fixture.waitForExistence(timeout:40))
+    fixture.tap()
+    let closed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:fixture)
+    if XCTWaiter.wait(for:[closed],timeout:45) != .completed {
+      capture("Project open error")
+      XCTFail("The portable project did not open.\n" + app.debugDescription)
+      return
+    }
     let picker = app.buttons["imgui.editors"].firstMatch
     XCTAssertTrue(picker.waitForExistence(timeout:40))
     for name in ["Dungeon","Graphics"] {
@@ -358,6 +363,36 @@ final class StudioUITests: XCTestCase {
     XCTAssertTrue(app.buttons["studio.sheet.142"].waitForExistence(timeout:8))
     tap("studio.sheet.142")
     verifyCanvas("Sheet pixel canvas")
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+  }
+
+  func testCachedSpritePalettes() {
+    func ink2() -> String {
+      let button = app.buttons["Ink 2"].firstMatch
+      XCTAssertTrue(button.waitForExistence(timeout:10))
+      let value = button.value as? String ?? ""
+      XCTAssertTrue(value.hasPrefix("#") && value.count == 7)
+      XCTAssertNotEqual(value, "#484848")
+      capture("Ink 2 " + value)
+      return value
+    }
+    XCTAssertTrue(app.buttons["home.sprite.14.-1"].waitForExistence(timeout:15))
+    capture("Downloaded sprites")
+    tap("home.sprite.14.-1")
+    tap("Edit pose")
+    verifyCanvas("Sprite pixel canvas")
+    let single = ink2()
+    tap("Sheet")
+    verifyCanvas("Sheet pixel canvas")
+    XCTAssertEqual(ink2(),single)
+    app.terminate()
+    app.launch()
+    tap("home.sprite.239.-1")
+    tap("Edit pose")
+    verifyCanvas("Sprite pixel canvas")
+    let first = ink2()
+    tap("Frame 8")
+    XCTAssertNotEqual(ink2(),first)
     XCTAssertFalse(app.buttons["Save"].isEnabled)
   }
 

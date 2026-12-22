@@ -19,11 +19,26 @@ struct SpriteStudioPacket: Decodable {
   }
 
   struct Pose: Decodable {
+    struct Palette: Decodable {
+      let sheet, row: Int
+      let colors: [Int]
+      let source: String
+      var valid: Bool {
+        (0x73..<0xDF).contains(sheet) && (0..<8).contains(row) &&
+        colors.count == 8 && colors.first == 0 && colors.allSatisfy { (0...0xffffff).contains($0) } &&
+        (1...80).contains(source.utf8.count)
+      }
+    }
     let label: String
     let frames: [[Cell]]
     let clips: [Clip]
+    var palettes: [Palette]? = nil
     var valid: Bool {
-      (1...256).contains(frames.count) && frames.allSatisfy { cells in
+      if let palettes {
+        guard palettes.count <= 64, palettes.allSatisfy(\.valid),
+              Set(palettes.map { $0.sheet * 8 + $0.row }).count == palettes.count else { return false }
+      }
+      return (1...256).contains(frames.count) && frames.allSatisfy { cells in
         (1...512).contains(cells.count) && cells.allSatisfy {
           (-128...135).contains($0.x) && (-112...151).contains($0.y) &&
           (0..<512).contains($0.obj) && (0..<4).contains($0.flip) && (0..<8).contains($0.row)
@@ -98,6 +113,17 @@ struct SpriteStudioPacket: Decodable {
     let colors: [Int]
     let digest, half: String
     let project: Bool
+
+    // One sheet can be drawn through multiple OBJ rows, even in the same
+    // frame. A room export already carries its exact row and palette half.
+    func resolved(_ pose: Pose, cell: Cell, room: Int?) -> Self {
+      guard room == nil, let sheet = cell.sheet,
+            let palette = pose.palettes?.first(where: { $0.sheet == sheet && $0.row == cell.row }),
+            palette.valid else { return self }
+      return Self(indices:indices,colors:palette.colors,digest:digest,
+                  half:palette.source,project:project)
+    }
+
     var valid: Bool {
       indices.count == 4096 && indices.allSatisfy { $0 < 8 } && colors.count == 8 &&
         colors.allSatisfy { (0...0xffffff).contains($0) } &&
@@ -216,7 +242,7 @@ struct TabletSpriteStudio: View {
     var result = [Int:SpriteStudioPacket.Art]()
     for (i,c) in pose.frames[0].enumerated() {
       if let k = SpriteStudioPacket.key(c,room:source.room?.id,row:nil,version:version) {
-        result[i] = thumbnails[k]
+        result[i] = thumbnails[k]?.resolved(pose,cell:c,room:source.room?.id)
       }
     }
     return result
@@ -272,7 +298,13 @@ struct TabletSpriteStudio: View {
     }
     var images = [String:UIImage]()
     for row in all where images[row.asset] == nil {
-      if let data = row.thumbnail { images[row.asset] = UIImage(data:data) }
+      if let drawing = row.drawing,
+         let image = StudioPixelBoard.image(drawing.indices,map:.portrait(drawing.indices),
+                                           palettes:[drawing.colors.map(StudioPose.rgba)]) {
+        images[row.asset] = UIImage(cgImage:image)
+      } else if let data = row.thumbnail {
+        images[row.asset] = UIImage(data:data)
+      }
     }
     portraits = images
     rows = all.sorted { priority($0) < priority($1) }
@@ -519,7 +551,9 @@ private struct SpriteStudioDetail: View {
     let sequence = pose.clips.indices.contains(clip) ? pose.clips[clip] : nil
     let first = sequence?.first ?? 0, last = sequence?.last ?? pose.frames.count-1
     let art = cells.indices.reduce(into:[Int:Packet.Art]()) { result,i in
-      if let k = key(cells[i]) { result[i] = sheets[k] }
+      if let k = key(cells[i]) {
+        result[i] = sheets[k]?.resolved(pose,cell:cells[i],room:source.room?.id)
+      }
     }
     let drafts = cells.indices.reduce(into:[Int:Data]()) { result,i in
       if !original, let sheet = cells[i].sheet, art[i] != nil { result[i] = local[sheet] }
@@ -544,7 +578,8 @@ private struct SpriteStudioDetail: View {
           Toggle("Compare \(label) with source",isOn:$original)
         }
       }
-      Text(status + (source.room == nil ? " · Grayscale indices" : " · Room palette preview"))
+      let palette = source.room == nil ? art[selected]?.half ?? art[0]?.half : "Room palette preview"
+      Text(status + (palette.map { " · " + $0 } ?? ""))
       Text("Outlines mark unresolved tiles. Sheet requirements describe expected art. Runtime uploads may differ.")
         .font(.caption).foregroundStyle(.secondary)
       if !pose.clips.isEmpty {

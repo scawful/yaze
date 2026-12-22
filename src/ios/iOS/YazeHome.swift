@@ -99,7 +99,7 @@ private struct HomeLibrary {
       if let drawing = row.drawing {
         let art = StudioNPC(entry:row,drawing:drawing,version:catalog.version,shared:1)
         if let model = try? art.open(), let (bytes,kind) = try? StudioDrawingChoice.preview(model),
-           let draft = StudioPixelBoard.image(bytes,map:StudioPixelMap(width:128,height:bytes.count/128),
+           let draft = StudioPixelBoard.image(bytes,map:.portrait(bytes),
                                               palettes:[drawing.colors.map(StudioPose.rgba)]) {
           image = UIImage(cgImage:draft)
           detail = kind == "Source" ? "Artwork" : kind
@@ -114,12 +114,24 @@ private struct HomeLibrary {
         if let sheet = frame.first?.sheet,
            let preview = StudioPose(entry:row,version:catalog.version,frame:0,clip:0,sheet:sheet,
                                     room:nil,override:nil,art:art),
-           let binding = art.first(where:{ $0.key.id == sheet })?.value,
-           let map = preview.map(frame:0,bytes:binding.indices),
-           let result = StudioPixelBoard.image(binding.indices,map:map,palettes:preview.palettes) {
-          image = UIImage(cgImage:result)
+           let binding = art.first(where:{ $0.key.id == sheet })?.value {
+          var indices = binding.indices
+          let sheetKey = TabletLibraryKey(kind:"sheet",id:sheet,variant:0,version:catalog.version)
+          if let packet = try? client.cachedLibrary(sheetKey,page:page), preview.matches(packet),
+             let model = try? TabletPainting(sheet:packet,folder:TabletPainting.folder),
+             let (draft,label) = try? StudioDrawingChoice.preview(model), draft.count == 4096 {
+            indices = draft
+            if label != "Source" { detail = label }
+          }
+          if let map = preview.map(frame:0,bytes:indices),
+             let result = StudioPixelBoard.image(indices,map:map,palettes:preview.palettes) {
+            image = UIImage(cgImage:result)
+          }
         }
       }
+      // Keep recent shortcuts, but give other shelf positions to actual
+      // artwork. Geometry-only entries stay available in search and Sprites.
+      guard image != nil || recent.contains(key) else { continue }
       home.sprites.append(HomeDocument(id:key,title:row.name,detail:detail,image:image))
       if home.sprites.count == 6 { break }
       await Task.yield()

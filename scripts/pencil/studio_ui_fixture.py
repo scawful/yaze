@@ -152,6 +152,49 @@ def make_project(home, version=VERSION, link=None):
     (art/"ready").touch()
 
 
+def make_poses(home, source):
+    """Use only the checked single-row and mixed-row sprite files from the private cache."""
+    art = home / "YazePencil/Oracle"
+    lib = home / "Yaze/Overworld" / BASE / "Library"
+    if lib.exists() or (art / "ready").exists() or source.is_symlink() or not source.is_dir():
+        raise ValueError("Use a fresh simulator and a dedicated sprite cache")
+
+    def read(kind, ident, variant=0):
+        file = source / f"{kind}-{ident}-{variant}.json"
+        if file.is_symlink() or not file.is_file():
+            raise ValueError("Missing local data")
+        data = json.loads(file.read_bytes())
+        if (data["kind"], data["id"], data["variant"]) != (kind, ident, variant):
+            raise ValueError("Mismatched cache entry")
+        return data
+
+    roster = read("sprites", 0)
+    version = roster["version"]
+    if len(version) != 64 or any(c not in "0123456789abcdef" for c in version):
+        raise ValueError("Invalid version")
+    sheets, entries = [], []
+    for sprite, sheet, rows in [(14, 138, [1]), (239, 141, [6, 4])]:
+        entry, = [v for v in roster["directory"] if v["sprite"] == sprite and v["subtype"] == -1]
+        pose = entry["pose"]
+        colors = {p["row"]: p["colors"] for p in pose["palettes"] if p["sheet"] == sheet}
+        if any(pose["frames"][i*7][0]["row"] != r for i, r in enumerate(rows)) or set(colors) != set(rows):
+            raise ValueError("Expected the known sprite frames and their authored OBJ rows")
+        for kind, variant in [("sheet", 0), ("spriteArt", -1)]:
+            value = read(kind, sheet, variant)
+            if value["version"] != version:
+                raise ValueError("Inconsistent cache")
+            write(lib/version/f"{kind}-{sheet}-{variant}.json", **value)
+        print("Sprite", sprite, "ink 2", [f"#{colors[r][2]:06X}" for r in rows], flush=True)
+        entries.append(entry)
+        sheets.append(dict(id=sheet, name=entry["name"], detail="Pose check"))
+    roster["directory"] = entries
+    write(lib/version/"sprites-0-0.json", **roster)
+    write(lib/"catalog-0-0.json", version=version, id=0, variant=0, kind="catalog",
+          rooms=[], sheets=sheets)
+    write(art/"97.json", base=BASE, art="c"*64, pngHash="d"*64, count=4096, tiles=[0]*1024)
+    (art/"ready").touch()
+
+
 def make_rooms(home, source):
     """Copy just two checked room/entrance pairs into a disposable offline library."""
     art = home / "YazePencil/Oracle"
@@ -195,6 +238,8 @@ if __name__ == "__main__":
         raise SystemExit("Expected a fresh Simulator app support directory")
     if len(sys.argv) == 4 and sys.argv[2] == "--rooms":
         make_rooms(target, Path(sys.argv[3]))
+    elif len(sys.argv) == 4 and sys.argv[2] == "--poses":
+        make_poses(target, Path(sys.argv[3]))
     elif len(sys.argv) == 3:
         sample = json.loads(Path(sys.argv[2]).read_bytes())
         if sample["link"]["host"] != "127.0.0.1":

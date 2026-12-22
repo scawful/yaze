@@ -54,6 +54,15 @@ for viewport in [CGSize(width:320,height:580),CGSize(width:740,height:268),CGSiz
   }
 }
 print("86,016 sheet point round trips, pinch anchors, zoom limits and pan clamping passed")
+do {
+  var ink = Data(repeating:0,count:8192)
+  precondition(StudioPixelMap.portrait(ink).width == 128)
+  ink[254] = 2
+  ink[8191] = 1
+  let cropped = StudioPixelMap.portrait(ink)
+  precondition(cropped.width == 2 && cropped.height == 63)
+  precondition(cropped.offsets?.first == 254 && cropped.offsets?.last == 8191)
+}
 let map = StudioPixelMap(width:8,height:8)
 let zero = Data(repeating:0,count:64)
 func paint(_ tool:StudioPixelTool, _ bytes:Data=zero, _ width:Int=1, _ ink:UInt8=3) -> StudioStroke {
@@ -173,6 +182,38 @@ let key = SpriteStudioPacket.key(actor.pose!.frames[0][0],room:nil,row:nil,versi
 let source = try decoder.decode(TabletLibraryData.self,from:data("sheet-142-0"))
 let pose = StudioPose(entry:actor,version:version,frame:0,clip:0,sheet:142,room:nil,override:nil,art:[key:art])!
 precondition(pose.matches(source))
+do {
+  let first = actor.pose!.frames[0][0]
+  let red = SpriteStudioPacket.Pose.Palette(sheet:142, row:0,
+    colors:[0,0xff0000,2,3,4,5,6,7], source:"Test red")
+  let blue = SpriteStudioPacket.Pose.Palette(sheet:142, row:6,
+    colors:[0,0x0000ff,2,3,4,5,6,7], source:"Test blue")
+  let reused = SpriteStudioPacket.Cell(x:8,y:0,obj:first.obj,flip:0,row:6,piece:1,sheet:142)
+  let other = SpriteStudioPacket.Cell(x:16,y:0,obj:first.obj+1,flip:0,row:6,piece:2,sheet:142)
+  var p = SpriteStudioPacket.Pose(label:"Two rows", frames:[[first,other],[reused],[first,reused]], clips:[])
+  p.palettes = [red,blue]
+  precondition(p.valid)
+  let expected = art.resolved(p,cell:first,room:nil)
+  precondition(expected.colors == red.colors && expected.digest == art.digest && expected.indices == art.indices)
+  precondition(art.resolved(p,cell:reused,room:nil).colors == blue.colors)
+  precondition(art.resolved(p,cell:first,room:54).colors == art.colors)
+  let entry = SpriteStudioPacket.Entry(sprite:7,subtype:-1,name:"Moth",category:"",group:"",asset:"",
+    paths:[],messages:[],pose:p)
+  let multi = StudioPose(entry:entry,version:version,frame:0,clip:0,sheet:142,
+    room:nil,override:nil,art:[key:art])!
+  precondition(multi.palettes[0] == red.colors.map(StudioPose.rgba))
+  precondition(multi.palettes[6] == blue.colors.map(StudioPose.rgba))
+  precondition(multi.sheetRows(frame:0)[0] == 0 && multi.sheetRows(frame:0)[1] == 6)
+  precondition(multi.sheetRows(frame:1)[0] == 6 && multi.sheetRows(frame:1)[63] == 8)
+  precondition(multi.sheetRows(frame:2)[0] == 8)
+  let mixed = multi.map(frame:2,bytes:art.indices)!
+  precondition(mixed.offsets![0] == mixed.offsets![8] && mixed.paletteRows![0] == 0 && mixed.paletteRows![8] == 6)
+  p.palettes = [red,red]
+  precondition(!p.valid)
+  p.palettes = [.init(sheet:142,row:6,colors:[0,1],source:"Incomplete")]
+  precondition(!p.valid)
+  print("PASS two OBJ rows per pose, shared tile colors, room precedence and malformed palettes")
+}
 precondition(StudioPose(entry:actor,version:version,frame:0,clip:0,sheet:143,room:nil,override:nil,art:[key:art]) == nil)
 let frame = pose.map(frame:1,bytes:art.indices)!
 precondition(frame.offsets![0] == 16 && frame.offsets![255] == 15*128+31)

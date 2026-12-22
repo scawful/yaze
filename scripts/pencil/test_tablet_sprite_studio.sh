@@ -59,6 +59,9 @@ for bad in [dict(overrides=[{}]),dict(allowed_sheets=[142,143]),dict(allowed_she
 assert poses(source.replace('db 0,2','db 0,3'),rule) is None
 assert not poses(source.replace('0, 1, 12','0, 3, 12'),rule)['clips']
 def inspect(*args):
+    if args[0] == "palette-get-colors":
+        # Legacy reader without palette support.
+        return {}
     assert args[:3]==('gfx-export','--sheet=0x8E','--palette=room-sprite:0x56:3')
     img=Image.new('P',(128,32))
     img.putpalette(bytes(range(24)))

@@ -15,6 +15,23 @@ struct StudioPixelMap {
     self.paletteRows = paletteRows
   }
 
+  // A portrait pack often uses only the first 16 columns. Trim empty
+  // margins for thumbnails, retaining every nontransparent pixel and the
+  // original sheet offsets. Never crop the source, editor or export.
+  static func portrait(_ indices: Data) -> Self {
+    let full = Self(width:128, height:indices.count / 128)
+    var left = 128, right = -1, top = full.height, bottom = -1
+    for (i, ink) in indices.enumerated() where ink != 0 {
+      left = min(left,i%128)
+      right = max(right,i%128)
+      top = min(top,i/128)
+      bottom = max(bottom,i/128)
+    }
+    guard left <= right, top <= bottom else { return full }
+    let offsets = (top...bottom).flatMap { y in (left...right).map { y * 128 + $0 } }
+    return Self(width:right-left+1,height:bottom-top+1,offsets:offsets)
+  }
+
   func cell(_ point: CGPoint) -> Int? {
     guard point.x >= 0, point.y >= 0, point.x < CGFloat(width), point.y < CGFloat(height) else { return nil }
     return Int(point.y) * width + Int(point.x)
@@ -271,6 +288,7 @@ struct StudioSwatches: View {
           }
           .id(n)
           .accessibilityLabel(n == 0 ? "Transparent" : "Ink \(n)")
+          .accessibilityValue(n == 0 ? "" : String(format:"#%02X%02X%02X",word & 255,(word >> 8) & 255,(word >> 16) & 255))
           .accessibilityAddTraits(selected == n ? .isSelected : [])
         }
       }

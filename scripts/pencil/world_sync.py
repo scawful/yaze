@@ -855,6 +855,15 @@ def object_sheet_review(room, proposal):
     return results
 
 
+def _library_packet(kind, ident, variant, payload, inspect, work, project, rom, version):
+    if kind == "room" and variant != -2:
+        payload["roomBinding"] = 2
+    if kind in ("room", "sheet"):
+        from tablet_sheet_policy import annotate
+        annotate(payload.get("art"), inspect, work, project, rom, version)
+    return dict(version=version, kind=kind, id=ident, variant=variant, **payload)
+
+
 def stage_object_art(home, root, project, rom, area, version, proposal, config):
     key = proposal["room"]
     ident, variant = key["id"], key["variant"]
@@ -864,9 +873,15 @@ def stage_object_art(home, root, project, rom, area, version, proposal, config):
         raise Conflict()
     with tempfile.TemporaryDirectory(dir=home) as tmp:
         source = prepare_native(tmp, home, root, rom, config, project)
-        room = library_preview(lambda *args: run_native(tmp, source, *args),
-                               Path(tmp), "room", ident, variant)
+        def inspect(*args):
+            return run_native(tmp, source, *args)
+
+        room = library_preview(inspect, Path(tmp), "room", ident, variant)
         sheets = object_sheet_review(room, proposal)
+        # A preloaded iPad may be the first reader of this entrance. Keep
+        # the precise render used for validation available for Mac review.
+        binding = _library_packet("room", ident, variant, room, inspect,
+                                  Path(tmp), project, rom, version)
         if source.read_bytes() != rom:
             raise Conflict()
         package = Path(tmp) / "review"
@@ -901,6 +916,8 @@ def stage_object_art(home, root, project, rom, area, version, proposal, config):
         (package / "review.json").write_bytes(manifest)
         if (root / "project.yaze").read_bytes() != project or (root / "rom").read_bytes() != rom:
             raise Conflict()
+        publish(home / "sync" / "library" / f"room-{ident}-{variant}.json",
+                json.dumps(binding).encode())
         dest = home / "sync" / "object-art" / digest(manifest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         if not dest.exists():
@@ -1156,19 +1173,17 @@ def library_reply(home, root, project, rom, config, version, area, request):
             def inspect(*args):
                 return run_native(tmp, src, *args)
 
-            payload = (dict(directory=tablet_sprite_studio.directory(root / "compiler-source")
+            preview = (tablet_sprite_studio.preview_for_sheet(cache.parent, version, ident)
+                       if kind == "spriteArt" and variant == -1 else None)
+            payload = (dict(directory=tablet_sprite_studio.directory(root / "compiler-source", inspect)
                             if config.get("code_folder") == "compiler-source" else []) if kind == "sprites"
-                       else tablet_sprite_studio.art(inspect, Path(tmp), ident, variant) if kind == "spriteArt"
+                       else tablet_sprite_studio.art(inspect, Path(tmp), ident, variant, preview) if kind == "spriteArt"
                        else dialogue_library(inspect, Path(tmp), root, rom, config) if kind == "dialogue"
                        else dungeon_squares(inspect, Path(tmp), project, rom) if kind == "squares"
                        else library_catalog(inspect, project) if kind == "catalog"
                        else library_preview(inspect, Path(tmp), kind, ident, variant))
-            if kind == "room" and variant != -2:
-                payload["roomBinding"] = 2
-            if kind in ("room", "sheet"):
-                from tablet_sheet_policy import annotate
-                annotate(payload.get("art"), inspect, Path(tmp), project, rom, version)
-            data = dict(version=version, kind=kind, id=ident, variant=variant, **payload)
+            data = _library_packet(kind, ident, variant, payload, inspect,
+                                   Path(tmp), project, rom, version)
             if src.read_bytes() != rom:
                 raise Conflict()
         if (root / "project.yaze").read_bytes() != project or (root / "rom").read_bytes() != rom:

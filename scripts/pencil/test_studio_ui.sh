@@ -10,13 +10,15 @@ case "$mode" in
   project) selection=(-skip-testing:yaze_studio_ui/StudioUITests/testLinkedProject
                       -skip-testing:yaze_studio_ui/StudioUITests/testLinkedDesktop
                       -skip-testing:yaze_studio_ui/StudioUITests/testImGuiDocument
+                      -skip-testing:yaze_studio_ui/StudioUITests/testCachedSpritePalettes
                       -skip-testing:yaze_studio_ui/StudioUITests/testCachedEntrancePairs) ;;
   imgui) selection=(-only-testing:yaze_studio_ui/StudioUITests/testImGuiDocument) ;;
+  poses) selection=(-only-testing:yaze_studio_ui/StudioUITests/testCachedSpritePalettes) ;;
   rooms) selection=(-only-testing:yaze_studio_ui/StudioUITests/testCachedEntrancePairs) ;;
   paired) selection=(-only-testing:yaze_studio_ui/StudioUITests/testLinkedProject) ;;
   linked) selection=(-only-testing:yaze_studio_ui/StudioUITests/testLinkedDesktop) ;;
   unpaired) selection=(-only-testing:yaze_studio_ui/StudioUITests/testLocalDrawing) ;;
-  *) echo "Expected project, rooms, imgui, linked, paired or unpaired" >&2; exit 2 ;;
+  *) echo "Expected project, rooms, poses, imgui, linked, paired or unpaired" >&2; exit 2 ;;
 esac
 runtime=${4:-$(xcrun simctl list runtimes -j | python3 -c '
 import json, sys
@@ -38,43 +40,33 @@ xcrun simctl install "$sim" "$app"
 support="$(xcrun simctl get_app_container "$sim" "$id" data)/Library/Application Support"
 args=(-project src/ios/yaze_ios.xcodeproj -scheme YazeStudioUITests -configuration Debug -derivedDataPath "$derived")
 if [[ "$mode" == imgui ]]; then
-  # Pass a copy inside this disposable installation to the normal file-open
-  # path. The test runner only receives the sandbox copy, never the original.
+  # Use the app's real local Projects directory. Xcode can reinstall the
+  # test target under a different absolute data path before the test runs.
   root=$(xcrun simctl get_app_container "$sim" "$id" data)
-  mkdir -p "$root/Documents"
-  if [[ -d "${YAZE_STUDIO_FIXTURE:?Pass a disposable test ROM or portable project}" ]]; then
-    doc="$root/Documents/Fixture.yazeproj"
-    # Do not follow links out of the disposable fixture or let the test open
-    # desktop paths from a non-portable descriptor.
-    python3 -B - "$YAZE_STUDIO_FIXTURE" "$doc" <<'PY'
+  mkdir -p "$root/Documents/Yaze/Projects"
+  doc="$root/Documents/Yaze/Projects/Fixture.yazeproj"
+  python3 -B - "${YAZE_STUDIO_FIXTURE:?Pass a disposable test ROM or portable project}" "$doc" <<'PY'
 from pathlib import Path
-import sys
+import hashlib, shutil, sys
 sys.path.insert(0, 'scripts/pencil')
 from studio_ui_fixture import copy_project
-copy_project(Path(sys.argv[1]),Path(sys.argv[2]))
+source, doc = map(Path,sys.argv[1:])
+if source.is_dir():
+    copy_project(source,doc)
+else:
+    if source.is_symlink() or source.suffix.lower() not in (".sfc", ".smc"):
+        raise ValueError("Use a test ROM or a portable project")
+    doc.mkdir()
+    shutil.copyfile(source, doc/"rom")
+    digest = hashlib.sha1((doc/"rom").read_bytes()).hexdigest()
+    (doc/"project.yaze").write_text(
+        "[project]\nname=Fixture\nproject_id=mobile-fixture\n"
+        f"[rom]\nrole=dev\nexpected_hash={digest}\n[files]\nrom_filename=rom\n")
 PY
-  else
-    doc="$root/Documents/Fixture.sfc"
-    cp "$YAZE_STUDIO_FIXTURE" "$doc"
-  fi
-  python3 -B - "$derived/Build/Products" "$report/Isolated.xctestrun" "$doc" <<'PY'
-import plistlib, sys
-from pathlib import Path
-folder, output, copy = map(Path,sys.argv[1:])
-spec, = folder.glob("YazeStudioUITests_*.xctestrun")
-data = plistlib.loads(spec.read_bytes())
-data["yaze_studio_ui"]["EnvironmentVariables"]["YAZE_IMGUI_DOCUMENT"] = str(copy)
-def resolve(v):
-    if isinstance(v,dict):
-        return {k:resolve(x) for k,x in v.items()}
-    if isinstance(v,list):
-        return [resolve(x) for x in v]
-    return v.replace("__TESTROOT__", str(folder)) if isinstance(v,str) else v
-output.write_bytes(plistlib.dumps(resolve(data)))
-PY
-  args=(-xctestrun "$report/Isolated.xctestrun")
 elif [[ "$mode" == linked || "$mode" == paired ]]; then
   python3 -B scripts/pencil/studio_ui_fixture.py "$support" "${YAZE_STUDIO_FIXTURE:?Use test_studio_linked_ui.py for the linked UI test}"
+elif [[ "$mode" == poses ]]; then
+  python3 -B scripts/pencil/studio_ui_fixture.py "$support" --poses "${YAZE_STUDIO_FIXTURE:?Pass the isolated color cache}"
 elif [[ "$mode" == rooms ]]; then
   python3 -B scripts/pencil/studio_ui_fixture.py "$support" --rooms "${YAZE_STUDIO_FIXTURE:?Pass the isolated two-room cache folder}"
 elif [[ "$mode" == project ]]; then
@@ -91,13 +83,39 @@ fi
 tail -25 "$report/test.log"
 if [[ $code -ne 0 ]]; then exit "$code"; fi
 if [[ "$mode" == imgui ]]; then
-  if [[ -d "$doc" ]]; then
+  root=$(xcrun simctl get_app_container "$sim" "$id" data)
+  doc="$root/Documents/Yaze/Projects/Fixture.yazeproj"
+  if [[ -d "$YAZE_STUDIO_FIXTURE" ]]; then
     cmp "$YAZE_STUDIO_FIXTURE/rom" "$doc/rom"
     cmp "$YAZE_STUDIO_FIXTURE/project.yaze" "$doc/project.yaze"
   else
-    cmp "$YAZE_STUDIO_FIXTURE" "$doc"
+    cmp "$YAZE_STUDIO_FIXTURE" "$doc/rom"
   fi
   echo "Switched Dungeon and Graphics in ImGui, returned to Home and verified the ROM copy was unchanged"
+  exit 0
+fi
+if [[ "$mode" == poses ]]; then
+  python3 -B - "$YAZE_STUDIO_FIXTURE" "$report/frames/manifest.json" <<'PY'
+import json, re, sys
+from pathlib import Path
+cache, manifest = map(Path, sys.argv[1:])
+roster = json.loads((cache/"sprites-0-0.json").read_bytes())["directory"]
+expected = []
+for ident, frame in [(14,0),(14,0),(239,0),(239,7)]:
+    entry, = [r for r in roster if r["sprite"] == ident and r["subtype"] == -1]
+    cell = entry["pose"]["frames"][frame][0]
+    ink, = [p["colors"][2] for p in entry["pose"]["palettes"]
+            if (p["sheet"],p["row"]) == (cell["sheet"],cell["row"])]
+    expected.append(f"{ink:06X}")
+captured = []
+for test in json.loads(manifest.read_bytes()):
+    for image in test["attachments"]:
+        m = re.match("Ink 2 [^a-fA-F0-9]*([a-fA-F0-9]{6})",image["suggestedHumanReadableName"])
+        if m:
+            captured.append((image["timestamp"],m[1]))
+assert [s for _,s in sorted(captured)] == expected, (captured, expected)
+print("Verified pose, sheet and two frame colors against the cached OBJ rows", expected)
+PY
   exit 0
 fi
 if [[ "$mode" == linked || "$mode" == paired || "$mode" == rooms ]]; then exit 0; fi

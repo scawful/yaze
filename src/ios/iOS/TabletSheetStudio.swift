@@ -478,12 +478,25 @@ struct TabletSheetStudio: View {
       }
     }
   }
+  private var sheetColors: [[UInt32]] {
+    guard let sprite else { return colors }
+    return sprite.palettes + [colors[0]]
+  }
+
   private var rawMap: StudioPixelMap {
+    if let sprite {
+      let rows = sprite.sheetRows(frame:playback.frame)
+      return StudioPixelMap(width:128,height:32,
+        paletteRows:(0..<4096).map { rows[$0 / 1024 * 16 + $0 % 128 / 8] })
+    }
     let high = Set(binding.page.upper ?? [])
     return StudioPixelMap(width: 128, height: 32, paletteRows: high.isEmpty ? nil :
       (0..<4096).map { high.contains($0/1024*16 + $0%128/8) ? 1 : 0 })
   }
   private var currentPalette: [UInt32] {
+    if let sprite, !playback.frames, (0..<64).contains(tile) {
+      return sheetColors[sprite.sheetRows(frame:playback.frame)[tile]]
+    }
     if let sprite, playback.frames, sprite.pose.frames.indices.contains(playback.frame),
        let cell = sprite.pose.frames[playback.frame].first(where: { $0.tile == tile && $0.sheet == sprite.sheet })
          ?? sprite.pose.frames[playback.frame].first(where: { $0.sheet == sprite.sheet }) {
@@ -511,7 +524,7 @@ struct TabletSheetStudio: View {
   @ViewBuilder private var canvas: some View {
     if let map = playback.frames ? frameMap(playback.frame) : rawMap {
       StudioPixelBoard(brush: $brush, map: map, bytes: brush.compare ? base : bytes,
-                       palettes: playback.frames ? frameColors : colors,
+                       palettes: playback.frames ? frameColors : sheetColors,
                        writable: restriction == nil && !playback.playing,
                        selection: brush.tool == .select && !playback.frames ? selection : nil,
                        select: { selection = $0 }, underlay: previous,

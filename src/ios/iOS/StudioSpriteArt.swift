@@ -9,6 +9,7 @@ struct StudioPose {
   let pose: SpriteStudioPacket.Pose
   let palettes: [[UInt32]]
   private let left, top, width, height: Int
+  private let tileRows: [Int]
   let paletteNote: String
 
   static func rgba(_ value: Int) -> UInt32 {
@@ -23,12 +24,19 @@ struct StudioPose {
     var byRow = [[UInt32]](repeating: [], count: 8)
     var digest: String?
     var checked = Set<TabletLibraryKey>()
+    var sources = Set<String>()
+    var used = [Set<Int>](repeating: [], count: 64)
     for cell in all where cell.sheet == sheet {
       guard let key = SpriteStudioPacket.key(cell, room: room, row: override, version: version),
             let image = art[key], digest == nil || image.digest == digest else { return nil }
       if checked.insert(key).inserted, !image.valid { return nil }
       digest = image.digest
-      byRow[cell.row] = image.colors.map(Self.rgba)
+      used[cell.tile].insert(cell.row)
+      if byRow[cell.row].isEmpty {
+        let resolved = image.resolved(pose,cell:cell,room:room)
+        byRow[cell.row] = resolved.colors.map(Self.rgba)
+        sources.insert(resolved.half)
+      }
     }
     guard let digest, let left = all.map(\.x).min(), let right = all.map(\.x).max(),
           let top = all.map(\.y).min(), let bottom = all.map(\.y).max() else { return nil }
@@ -42,10 +50,25 @@ struct StudioPose {
     self.digest = digest
     self.pose = pose
     self.palettes = byRow
+    self.tileRows = used.map { $0.count == 1 ? ($0.first ?? 8) : 8 }
     self.initialFrame = frame
     self.initialClip = clip
     self.paletteNote = room.map { String(format: "Room $%03X", $0) +
-      (override.map { " · Preview row \($0)" } ?? " · Authored rows") } ?? "Grayscale indices"
+      (override.map { " · Preview row \($0)" } ?? " · Authored rows") } ?? (sources.count == 1 ? sources.first ?? "Index preview" : "Per-piece OBJ rows")
+  }
+
+  // Row 8 is the sheet's original preview. A tile outside the pose, or
+  // reused through conflicting rows, has no single character palette.
+  func sheetRows(frame: Int) -> [Int] {
+    guard pose.frames.indices.contains(frame) else { return tileRows }
+    var rows = tileRows
+    var seen: [Int:Int] = [:]
+    for cell in pose.frames[frame] where cell.sheet == sheet {
+      if let row = seen[cell.tile], row != cell.row { rows[cell.tile] = 8 }
+      else { rows[cell.tile] = cell.row }
+      seen[cell.tile] = rows[cell.tile]
+    }
+    return rows
   }
 
   func matches(_ packet: TabletLibraryData) -> Bool {

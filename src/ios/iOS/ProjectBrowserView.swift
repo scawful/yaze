@@ -3,6 +3,8 @@ import UniformTypeIdentifiers
 
 /// iCloud-aware project document browser with sync status icons.
 struct ProjectBrowserView: View {
+  @Environment(\.dismiss) private var dismiss
+  @State private var openError: String?
   @ObservedObject var documentManager: YazeDocumentManager
   @ObservedObject var settingsStore: YazeSettingsStore
   @ObservedObject var desktopClient: DesktopAPIClient
@@ -58,6 +60,12 @@ struct ProjectBrowserView: View {
       }
 
       Section("Projects") {
+        if let openError {
+          Label(openError, systemImage: "exclamationmark.triangle")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("project.openError")
+        }
         if documentManager.documents.isEmpty {
           ContentUnavailableView("No Projects",
                                 systemImage: "folder.badge.questionmark",
@@ -83,6 +91,7 @@ struct ProjectBrowserView: View {
                 .foregroundStyle(syncColor(for: doc.syncStatus))
             }
           }
+          .accessibilityIdentifier("project.open." + doc.name)
           .swipeActions(edge: .trailing) {
             if doc.syncStatus == .conflict {
               Button("Resolve") {
@@ -167,9 +176,12 @@ struct ProjectBrowserView: View {
       documentManager.downloadDocument(at: doc.url)
       return
     }
+    openError = nil
     do {
       try YazeProjectOpenService.openBundle(at: doc.url, settingsStore: settingsStore)
+      dismiss()
     } catch {
+      openError = error.localizedDescription
       settingsStore.statusMessage = "Open failed: \(error.localizedDescription)"
     }
   }

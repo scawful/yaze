@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import re
+import subprocess
 from pathlib import Path
 
 from PIL import Image
@@ -216,12 +217,122 @@ def review_drawing(code, version, draft):
                 colors=source["colors"], original=source["indices"], **draft), image
 
 
-def directory(code):
+class PreviewPalettes:
+    """Saved ROM swatches for the same unplaced preview used by desktop Yaze.
+
+    Room-specific exports keep their room binding. Without a placement the
+    roster may name a world. Otherwise use DefaultSpritePreviewPalettes.
+    """
+
+    def __init__(self, inspect):
+        self.inspect = inspect
+        self.groups = {}
+
+    def group(self, name, index, count):
+        key = name, index
+        if key not in self.groups:
+            self.groups[key] = None
+            try:
+                value = self.inspect("palette-get-colors", "--group=" + name,
+                                     "--index=" + str(index))["Palette Colors"]
+                if (value["group"] != name or value["palette_index"] != index
+                        or value["color_count"] != count or len(value["colors"]) != count):
+                    raise ValueError()
+                colors = []
+                for i, entry in enumerate(value["colors"]):
+                    code = re.match(rf"^{i}: #([a-fA-F0-9]{{6}})(?: |$)", entry)
+                    if not code:
+                        raise ValueError()
+                    colors.append(int(code[1], 16))
+                self.groups[key] = colors
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                # Older helpers may lack a palette reader. Preserve index
+                # inspection and never invent a room or substitute another row.
+                pass
+        return self.groups[key]
+
+    def row(self, sheet, row, dark):
+        # IsHighHalfSpriteSheet and OutdoorSpriteColors map 3bpp ink 1
+        # to either column 1 or column 9. Ink zero is transparent in both.
+        high = sheet - 0x73 in (0x52, 0x53, 0x5A, 0x5B, 0x5C, 0x5E, 0x5F)
+        name = "Dark World" if dark else "Light World"
+        if 1 <= row <= 4:
+            table = self.group("global_sprites", int(dark), 60)
+            start = (row - 1) * 15 + (8 if high else 0)
+            colors = table and table[start:start + 7]
+        elif row in (5, 6) and not high:
+            name = "Preview"
+            colors = self.group("sprites_aux3", row - 5, 7)
+        elif row == 0 and not high:
+            colors = self.group("sprites_aux1", 3 if dark else 1, 7)
+        elif row in (0, 6):
+            colors = self.group("sprites_aux2", (9 if dark else 7) - (row == 6), 7)
+        elif row == 5:
+            name = "Starting gear"
+            sword, shield = self.group("swords", 0, 3), self.group("shields", 0, 4)
+            colors = sword and shield and sword + shield
+        elif row == 7:
+            name = "Starting armor"
+            table = self.group("armors", 0, 15)
+            colors = table and (table[8:] if high else table[:7])
+        else:
+            return None
+        if colors and len(colors) == 7:
+            return dict(sheet=sheet, row=row, colors=[0] + colors,
+                        source=f"{name} · OBJ {row} · " + ("high" if high else "low"))
+        return None
+
+    def attach(self, pose, people):
+        worlds = {p.get("world_scope") for p in people if p.get("active", True)}
+        cells = sorted({(c["sheet"], c["row"]) for frame in pose["frames"]
+                        for c in frame if c["sheet"] is not None})
+        rows = [self.row(sheet, row, worlds == {"DW"}) for sheet, row in cells]
+        if rows and all(rows):
+            pose["palettes"] = rows
+
+
+def preview_for_sheet(folder, version, sheet):
+    """A legacy viewer can use a single unambiguous palette from this roster."""
+    file = folder / "sprites-0-0.json"
+    if not file.is_file():
+        return None
+    result = None
+    try:
+        packet = json.loads(file.read_bytes())
+        if (packet.get("version") != version or packet.get("kind") != "sprites"
+                or packet.get("id") != 0 or packet.get("variant") != 0):
+            return None
+        for entry in packet["directory"]:
+            pose = entry.get("pose") or {}
+            used = {cell["row"] for frame in pose.get("frames", [])
+                    for cell in frame if cell["sheet"] == sheet}
+            if not used:
+                continue
+            candidates = [p for p in pose.get("palettes", []) if p["sheet"] == sheet]
+            if len(candidates) != 1 or used != {candidates[0]["row"]}:
+                return None
+            palette = candidates[0]
+            colors = palette["colors"]
+            if (len(colors) != 8 or colors[0] != 0
+                    or any(type(c) is not int or not 0 <= c <= 0xffffff for c in colors)
+                    or not isinstance(palette["source"], str) or not palette["source"]
+                    or (result and result != palette)):
+                return None
+            result = palette
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        # The directory is optional. Do not lose the indexed sheet when a
+        # cached roster is incomplete or was written by an older version.
+        return None
+    return result
+
+
+def directory(code, inspect=None):
     if Path(code).is_symlink():
         raise ValueError("Unbound compiler source")
     code = Path(code).resolve()
 
     portraits = {}
+    palettes = PreviewPalettes(inspect) if inspect else None
 
     def portrait(rel):
         # A roster entry names a packed sheet. Never guess an animation or
@@ -313,6 +424,8 @@ def directory(code):
             for n in npcs
             if number(n.get("sprite_id", roster.get("sprite_id"))) == ident
         ]
+        if palettes and pose:
+            palettes.attach(pose, people)
         for n in people:
             variants.pop(n.get("subtype", -1), None)
         base = (
@@ -358,7 +471,7 @@ def directory(code):
     return rows
 
 
-def art(inspect, work, sheet, variant):
+def art(inspect, work, sheet, variant, preview=None):
     if not 0x73 <= sheet < 0xDF or not -1 <= variant < 336 * 8:
         raise ValueError()
     spec = "gray" if variant == -1 else f"room-sprite:0x{variant//8:X}:{variant%8}"
@@ -381,6 +494,9 @@ def art(inspect, work, sheet, variant):
         colors = [
             int.from_bytes(bytes(palette[i : i + 3]), "big") for i in range(0, 24, 3)
         ]
+        if variant == -1 and preview and preview["sheet"] == sheet:
+            colors = preview["colors"]
+            half = preview["source"]
         return dict(
             spriteArt=dict(
                 indices=base64.b64encode(raw).decode(),

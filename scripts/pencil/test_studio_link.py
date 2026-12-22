@@ -41,6 +41,57 @@ class StudioTests(unittest.TestCase):
     def send(self, **message):
         return ws.sync(self.home, 97, dict(anchor=self.source["base"], **message))
 
+    def test_pose_colors_use_authored_rows_and_world(self):
+        calls = []
+
+        def inspect(command, group, index):
+            self.assertEqual(command, "palette-get-colors")
+            name = group.split("=")[1]
+            n = int(index.split("=")[1])
+            calls.append((name, n))
+            size = {"global_sprites": 60, "sprites_aux3": 7, "armors": 15,
+                    "swords": 3, "shields": 4}[name]
+            colors = [f"{i}: #{n * 256 + i + 1:06X} (RGB)" for i in range(size)]
+            return {"Palette Colors": dict(group=name, palette_index=n,
+                                           color_count=size, colors=colors)}
+
+        source = sprites.PreviewPalettes(inspect)
+        cell = dict(sheet=0x8a, row=1)
+        pose = dict(frames=[[cell, cell], [cell, dict(sheet=None, row=2)]])
+        source.attach(pose, [dict(world_scope="DW"), dict(world_scope="LW", active=False)])
+        self.assertEqual(len(pose["palettes"]), 1)
+        dark = pose["palettes"][0]
+        self.assertEqual(dark["colors"], [0] + list(range(257, 264)))
+        self.assertEqual(dark["source"], "Dark World · OBJ 1 · low")
+        self.assertEqual(source.row(0xc5, 4, True)["colors"], [0] + list(range(310, 317)))
+        self.assertEqual(calls, [("global_sprites", 1)])
+        self.assertEqual(source.row(0xc5, 7, False)["colors"][1:], list(range(9,16)))
+        self.assertEqual(source.row(0xc5, 5, False)["colors"], [0,1,2,3,1,2,3,4])
+        self.assertNotEqual(source.row(0x82, 5, False), source.row(0x82, 6, False))
+        invalid = sprites.PreviewPalettes(lambda *a: {"Palette Colors": {}})
+        self.assertIsNone(invalid.row(0x8a, 1, True))
+        cache = self.home / "sprites-0-0.json"
+        directory = [dict(pose=pose), dict(pose=None)]
+        packet = dict(kind="sprites", id=0, variant=0, version=self.version, directory=directory)
+
+        def from_cache(version=self.version):
+            cache.write_text(json.dumps(packet))
+            return sprites.preview_for_sheet(self.home, version, 0x8a)
+
+        self.assertEqual(from_cache(), dark)
+        self.assertIsNone(from_cache("old"))
+        shared = dict(frames=[[cell]])
+        directory.append(dict(pose=shared))
+        self.assertIsNone(from_cache())
+        source.attach(shared, [])
+        self.assertIsNone(from_cache())  # Same sheet and row in two worlds
+        shared["frames"][0].append(dict(sheet=0x8a, row=6))
+        source.attach(shared, [dict(world_scope="DW")])
+        self.assertIsNone(from_cache())  # Different OBJ rows in one pose
+        self.assertEqual(len(shared["palettes"]), 2)
+        cache.write_text("{")
+        self.assertIsNone(sprites.preview_for_sheet(self.home, self.version, 0x8a))
+
     def test_invitation_lifetime_and_custody(self):
         code = link.invitation(self.home,self.pair)
         auth = "Bearer " + code["token"]
@@ -160,17 +211,31 @@ class StudioTests(unittest.TestCase):
     def test_object_art_receipt_stays_with_its_entrance(self):
         key = dict(kind="room",id=101,variant=50,version=self.version)
         before = bytes(4096)
-        sheet = dict(sheet=8,window="Room override",backing=0,colors=list(range(16)),row=0)
-        room = dict(objects=[dict(index=0,id=256,x=0,y=0)],art=dict(
-            pages=[sheet],sheets=[dict(limit=7,indices=base64.b64encode(before).decode())],
+        sheet = dict(sheet=8,window="Room override",backing=0,colors=list(range(16)),row=0,upper=[])
+        room = dict(incomplete=False,objects=[dict(index=0,id=256,x=0,y=0)],art=dict(
+            pages=[sheet],sheets=[dict(limit=7,fingerprint=ws.digest(before),
+                                       indices=base64.b64encode(before).decode())],
             assembly=[[dict(page=0,tile=33)]]))
         tile = dict(page=0,tile=33,sheet=8,window="Room override",fingerprint=ws.digest(before),
                     after=base64.b64encode(bytes([3])*64).decode())
         draft = dict(room=key,occurrence=0,changes=[tile])
         with patch.object(ws,"prepare_native",return_value=self.home/"rom"), \
                 patch.object(ws,"library_preview",return_value=room):
+            # Start without a Mac cache. A room preloaded on the iPad must
+            # still open for desktop review with its exact entrance binding.
+            binding = self.home / "sync/library/room-101-50.json"
+            self.assertFalse(binding.exists())
             reply = self.send(objectArtV2=draft)
+            saved = json.loads(binding.read_bytes())
+            self.assertEqual({k:saved[k] for k in key},key)
+            self.assertEqual(saved["roomBinding"],2)
+            self.assertEqual(saved["objects"],room["objects"])
+            self.assertEqual(saved["art"]["sheets"][0]["fingerprint"],ws.digest(before))
+            self.assertTrue(saved["art"]["pages"][0]["reserved"])
+            self.assertFalse(binding.with_name("room-101--1.json").exists())
+            binding.unlink()
             self.assertEqual(reply,self.send(objectArtV2=draft))
+            self.assertEqual(json.loads(binding.read_bytes()),saved)
             self.assertEqual((reply["area"],reply["room"],reply["occurrence"]),(97,key,0))
             path = self.home / "sync/object-art" / reply["receipt"]
             self.assertEqual(ws.digest((path/"review.json").read_bytes()),reply["receipt"])

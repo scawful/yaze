@@ -91,6 +91,12 @@ locally or send a project review.
   skinning. Pause playback to paint. **Sprites** opens project poses or
   indexed artwork when available. Pose edits follow the source tiles,
   including mirrored and repeated uses. Unverified poses stay read-only.
+  Each piece uses its own OBJ palette row. With a room selected, the
+  palette comes from that room. Other poses use the saved world colors
+  when known, with desktop preview defaults for unplaced sprites and
+  area-dependent inks. An index preview means the palette is unavailable.
+  In sheet view, tiles shared across rows follow the current frame.
+  Unassigned or ambiguous tiles keep the sheet preview colors.
   If the directory lists candidate source sheets, choose a sheet to edit
   it directly. This leaves the character’s sheet assignment intact.
 - **Shared draft** changes local uses of the same verified source.
@@ -329,6 +335,13 @@ For a ROM-backed ImGui check, set YAZE_STUDIO_FIXTURE to a disposable
 ROM or self-contained .yazeproj with relative paths, then run the same
 script with the final argument imgui. It checks both editor selections,
 returns through Home and compares the sandbox files against the originals.
+For a private sprite color check use the final argument poses with
+YAZE_STUDIO_FIXTURE set to a versioned library folder containing the
+roster and global sheet and spriteArt packets for $8A and $8D. The test
+checks that $0E keeps its palette when switching to Sheet and that $EF
+changes rows on frame eight. It compares the ink values from the
+accessibility tree with the source and saves screenshots for visual review.
+No game data belongs in Git.
 
 Use `test_studio_pair.sh <disposable-simulator-UDID>` with a booted, private
 simulator to exercise QR decoding and pinned TLS on loopback. Its optional
