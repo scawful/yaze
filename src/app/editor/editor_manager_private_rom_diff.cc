@@ -1,4 +1,5 @@
 #include "app/editor/editor_manager.h"
+#include "app/editor/editor_manager_bring_in.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -15,6 +16,7 @@
 #include "imgui/imgui.h"
 #include "rom/private_rom_diff.h"
 #include "util/file_util.h"
+#include "util/i18n/tr.h"
 #include "util/macro.h"
 
 namespace yaze::editor {
@@ -47,6 +49,11 @@ std::string HexRow(const std::vector<uint8_t>& bytes, size_t start,
 }  // namespace
 
 struct PrivateRomDiffView {
+  BringInPage bring_in;
+  bool rooms_page = false;
+  bool pick_page = true;  // Applies rooms_page to the tabs once.
+  // False for the project's own changed file: its byte list is "Show diff".
+  bool has_bytes = true;
   rom::PrivateRomDiff diff;
   size_t session_id = 0;
   std::string project_file, rom_file, title, status, exported;
@@ -175,7 +182,6 @@ absl::Status EditorManager::OpenPrivateRomDiffForReview(
   if (!active_rom || !active_rom->is_loaded())
     return absl::FailedPreconditionError(
         "Open the project ROM to compare the proposal.");
-  RETURN_IF_ERROR(CheckComparisonSource(*this));
   auto view = std::make_shared<PrivateRomDiffView>();
   ASSIGN_OR_RETURN(
       view->diff,
@@ -189,8 +195,56 @@ absl::Status EditorManager::OpenPrivateRomDiffForReview(
   view->title = entry.title;
   view->selected.resize(view->diff.ranges.size());
   view->Filter();
+  ClosePrivateRomDiff();
+  LoadBringInRooms(&view->diff.baseline, view->diff.candidate,
+                   tr("Private copy"), view->bring_in);
+  view->rooms_page =
+      view->bring_in.rooms && !view->bring_in.rooms->rooms().empty();
   private_rom_diff_view_ = std::move(view);
   return absl::OkStatus();
+}
+
+absl::Status EditorManager::OpenSavedFileChanges() {
+  auto* session = session_coordinator_
+                      ? session_coordinator_->GetActiveRomSession()
+                      : nullptr;
+  if (!session || !session->rom.is_loaded() || session->rom.filename().empty())
+    return absl::FailedPreconditionError("Open the project ROM first.");
+  auto view = std::make_shared<PrivateRomDiffView>();
+  view->has_bytes = false;
+  view->rooms_page = true;
+  view->title = tr("Changes in the saved file");
+  view->session_id = session->session_id();
+  view->rom_file = session->rom.filename();
+  view->project_file = current_project_.filepath;
+  Rom disk;
+  RETURN_IF_ERROR(rom_file_manager_.LoadRom(&disk, view->rom_file));
+  view->bring_in.disk_path = view->rom_file;
+  view->bring_in.disk_sha256 = ComputeRomFileBytesSha256(disk);
+  // The open image is the common start only while it still is what was read
+  // from or last written to the file.
+  const bool common =
+      session->rom_baseline && session->rom_baseline->backing_sha256 ==
+                                   ComputeRomFileBytesSha256(session->rom);
+  ClosePrivateRomDiff();
+  LoadBringInRooms(common ? &session->rom.vector() : nullptr, disk.vector(),
+                   tr("Saved file"), view->bring_in);
+  private_rom_diff_view_ = std::move(view);
+  return absl::OkStatus();
+}
+
+void EditorManager::ClosePrivateRomDiff() {
+  if (!private_rom_diff_view_)
+    return;
+  EndBringIn(private_rom_diff_view_->session_id);
+  private_rom_diff_view_.reset();
+}
+
+void EditorManager::CloseSavedFileChanges() {
+  if (private_rom_diff_view_ &&
+      !private_rom_diff_view_->bring_in.disk_sha256.empty()) {
+    ClosePrivateRomDiff();
+  }
 }
 
 void EditorManager::DrawPrivateRomDiffForReview() {
@@ -203,8 +257,39 @@ void EditorManager::DrawPrivateRomDiffForReview() {
     view->focus = false;
   }
   bool open = true;
-  if (ImGui::Begin("Private ROM comparison###PrivateRomComparison", &open)) {
+  if (ImGui::Begin("Bring in changes###PrivateRomComparison", &open)) {
     ImGui::TextUnformatted(view->title.c_str());
+    const auto owns_view = [this, &view]() {
+      const auto* current = GetCurrentRom();
+      return current && GetCurrentSessionId() == view->session_id &&
+             current_project_.filepath == view->project_file &&
+             current->filename() == view->rom_file;
+    };
+    const bool same_session = owns_view();
+    // The tabs only pick a page. Each page is drawn after the bar, so its
+    // controls keep the window's own IDs.
+    if (view->has_bytes && ImGui::BeginTabBar("##bring_in_pages")) {
+      const auto page = [&view](const char* label, bool rooms) {
+        const bool pick = view->pick_page && view->rooms_page == rooms;
+        if (ImGui::BeginTabItem(label, nullptr,
+                                pick ? ImGuiTabItemFlags_SetSelected : 0)) {
+          if (!view->pick_page)
+            view->rooms_page = rooms;
+          ImGui::EndTabItem();
+        }
+      };
+      page(tr("Rooms"), true);
+      page(tr("ROM bytes"), false);
+      view->pick_page = false;
+      ImGui::EndTabBar();
+    }
+    if (view->rooms_page) {
+      DrawBringInRooms(view->bring_in, same_session);
+      ImGui::End();
+      if (!open)
+        ClosePrivateRomDiff();
+      return;
+    }
     if (ImGui::CollapsingHeader("ROM files")) {
       ImGui::TextWrapped("Baseline  %s",
                          view->diff.baseline_path.string().c_str());
@@ -215,13 +300,6 @@ void EditorManager::DrawPrivateRomDiffForReview() {
           "Offsets use loaded ROM bytes. The merged copy keeps the current "
           "ROM's copier header.");
     }
-    const auto owns_view = [this, &view]() {
-      const auto* current = GetCurrentRom();
-      return current && GetCurrentSessionId() == view->session_id &&
-             current_project_.filepath == view->project_file &&
-             current->filename() == view->rom_file;
-    };
-    const bool same_session = owns_view();
     if (!same_session)
       ImGui::TextWrapped(
           "Return to the original session to export this comparison.");
@@ -367,6 +445,6 @@ void EditorManager::DrawPrivateRomDiffForReview() {
   }
   ImGui::End();
   if (!open)
-    private_rom_diff_view_.reset();
+    ClosePrivateRomDiff();
 }
 }  // namespace yaze::editor

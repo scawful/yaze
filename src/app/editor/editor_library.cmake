@@ -49,6 +49,7 @@ set(
   app/editor/dungeon/dungeon_connection_edit.cc
   app/editor/dungeon/dungeon_room_merge.cc
   app/editor/dungeon/dungeon_bring_in.cc
+  app/editor/dungeon/dungeon_bring_in_view.cc
   app/editor/dungeon/dungeon_editor_v2_bring_in.cc
   app/editor/dungeon/dungeon_room_transfer.cc
   app/editor/dungeon/dungeon_room_document_file.cc
@@ -114,6 +115,7 @@ set(
   app/editor/editor_manager_frame.cc
   app/editor/editor_manager_project_build.cc
   app/editor/editor_manager_project_io.cc
+  app/editor/editor_manager_bring_in.cc
   app/editor/editor_manager_private_rom_diff.cc
   app/editor/editor_manager_proposals.cc
   app/editor/editor_manager_project_views.cc

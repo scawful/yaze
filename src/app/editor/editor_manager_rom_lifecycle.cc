@@ -883,6 +883,7 @@ absl::Status EditorManager::ReloadProjectRomImpl(bool discard_unsaved) {
 }
 
 void EditorManager::ResetExternalRomWatch() {
+  CloseSavedFileChanges();
   if (external_rom_change_noticed_) {
     status_bar_.ClearNotification();
     external_rom_change_noticed_ = false;
@@ -1360,6 +1361,7 @@ void EditorManager::DrawExternalRomReloadBanner() {
       const float pad_x = ImGui::GetStyle().FramePadding.x * 2.0f;
       const float gap_x = ImGui::GetStyle().ItemSpacing.x;
       const float buttons_w =
+          ImGui::CalcTextSize("Bring in...").x + pad_x + gap_x +
           ImGui::CalcTextSize("Keep my edits").x + pad_x + gap_x +
           ImGui::CalcTextSize("Discard and reload...").x + pad_x + gap_x +
           ImGui::CalcTextSize("Show diff").x + pad_x;
@@ -1369,6 +1371,18 @@ void EditorManager::DrawExternalRomReloadBanner() {
         ImGui::SameLine();
       }
 
+      if (ImGui::Button("Bring in...##ExternalBannerBringIn")) {
+        QueueDeferredAction([this]() {
+          const absl::Status st = OpenSavedFileChanges();
+          if (!st.ok()) {
+            toast_manager_.Show(std::string(st.message()), ToastType::kError);
+          }
+        });
+      }
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("Take the new rooms and keep your unsaved edits.");
+      }
+      ImGui::SameLine();
       if (ImGui::Button("Keep my edits##ExternalBannerKeep")) {
         QueueDeferredAction([this]() { KeepExternalRomEdits(); });
       }

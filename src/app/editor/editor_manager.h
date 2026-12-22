@@ -84,6 +84,7 @@ struct ProposalWorkspace;
 }  // namespace yaze::core
 
 namespace yaze::editor {
+struct BringInPage;
 struct PrivateRomDiffView;
 class ProposalInboxPanel;
 class AgentEditor;
@@ -628,6 +629,8 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   void OpenProposalInbox();
   absl::Status OpenPrivateRomDiffForReview(
       const core::ProposalQueueEntry& entry);
+  // The project's own file changed on disk: compare and merge it here.
+  absl::Status OpenSavedFileChanges();
   void DrawPrivateRomDiffForReview();
   absl::Status SaveProjectAs();
   absl::Status SaveProjectAs(const std::string& filepath);
@@ -1318,6 +1321,14 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
 
   bool was_project_editor_active_ = false;
   std::shared_ptr<PrivateRomDiffView> private_rom_diff_view_;
+  // Without a base, every difference needs a choice.
+  void LoadBringInRooms(const std::vector<uint8_t>* base,
+                        const std::vector<uint8_t>& theirs,
+                        const std::string& label, BringInPage& page);
+  void DrawBringInRooms(BringInPage& page, bool same_session);
+  void EndBringIn(size_t session_id);
+  void ClosePrivateRomDiff();
+  void CloseSavedFileChanges();
   ProposalInboxPanel* proposal_inbox_ = nullptr;  // Owned by window_manager_.
   std::string proposal_queue_origin_project_;
   struct ReviewedOverworldPacket {
