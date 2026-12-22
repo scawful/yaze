@@ -472,7 +472,7 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   // Keep ordinary diagnostic exports available even when the compiler
   // descriptor is incomplete. An authored overlay must use a bound tree.
   std::string object_status = "unconfigured";
-  if (compiled && !project_->custom_objects_folder.empty()) {
+  if (project_ != nullptr && !project_->custom_objects_folder.empty()) {
     namespace fs = std::filesystem;
     const auto folder =
         project_->GetAbsolutePath(project_->custom_objects_folder);
@@ -486,14 +486,14 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     } else {
       object_status = available ? "project_files" : "directory_unavailable";
     }
-    if (parser.HasFlag("authored-placements") &&
+    if (compiled && parser.HasFlag("authored-placements") &&
         object_status != "project_files") {
       return absl::FailedPreconditionError(absl::StrFormat(
           "Compiled custom_objects_folder %s (%s). Check the retained Build "
           "descriptor before exporting authored placements.",
           folder, object_status));
     }
-    if (available) {
+    if (compiled && available) {
       for (const auto& mapping : project_->custom_object_files) {
         for (const auto& name : mapping.second) {
           if (name.empty())
@@ -720,9 +720,12 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   const auto uncovered =
       oracle::placements::UpperStampsWithoutArt(authored, room_id);
 
-  // Explicit Abyss models the pre-crystal HeaderGfx branch. A primary
-  // preview never infers retry state from the room number.
-  if (abyss_view && room_id == 0xAC && !try_kit) {
+  // Explicit Abyss models the pre-crystal HeaderGfx branch. Attach it to the
+  // Abyss style view (matching DungeonAbyssGbcController::ApplyToRoom) so
+  // Room::LoadRoomGraphics applies it as render-local rows only under
+  // WallKitPreviewMode::kAuto and compiled profile 4.
+  if (abyss_view && room_id == 0xAC && !try_kit &&
+      req.abyss_style_preview != nullptr) {
     namespace rules = zelda3::room_preview_rules;
     ASSIGN_OR_RETURN(const auto meta, zelda3::LoadWallKitMetadata(active_rom));
     const auto header = rules::AbyssHeader(
@@ -731,8 +734,10 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     if (header &&
         (meta || (req.project_wall_profile_fallback &&
                   req.project_wall_profile_fallback->profile_id == 4))) {
-      req.preview_header = app::service::RenderRequest::PreviewHeader{
-          header->main_blockset, header->secondary_blockset, header->palette};
+      auto local = std::make_shared<zelda3::abyss_gbc::StyleView>(
+          *req.abyss_style_preview);
+      local->header = header;
+      req.abyss_style_preview = std::move(local);
     }
   }
 
@@ -1123,6 +1128,14 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
       formatter.AddField("assigned", abyss_room_view->assigned);
       formatter.AddField("voter", abyss_room_view->voter);
       formatter.AddField("generated", abyss_room_view->generated);
+      if (!abyss_room_view->generated) {
+        formatter.AddField(
+            "warning",
+            absl::StrFormat(
+                "coverage.json does not include room 0x%03X under style '%s'; "
+                "regenerate Abyss GBC assets to match styles.json",
+                room_id, abyss_room_view->style_name));
+      }
       formatter.BeginArray("sheets_overridden");
       for (const auto& [sheet_id, pixels] :
            abyss_room_view->view.sheet_overrides) {
@@ -1270,6 +1283,14 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
                      legacy_patterns_configured);
   formatter.AddField("legacy_tile_patterns_ignored",
                      result.legacy_tile_patterns_ignored);
+  if (!result.main_blockset_source.empty()) {
+    formatter.AddField("main_blockset_source", result.main_blockset_source);
+  }
+  if (project_ != nullptr && !project_->custom_objects_folder.empty()) {
+    formatter.AddField("custom_objects_folder",
+                       project_->custom_objects_folder);
+    formatter.AddField("custom_object_assets", object_status);
+  }
   AddDefaultEntranceReport(formatter, game_data, room_id);
   int entrance =
       req.graphics_entrance_id.value_or(req.entrance_id.value_or(-1));

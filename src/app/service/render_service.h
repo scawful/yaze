@@ -222,6 +222,7 @@ struct RenderResult {
   int height = 0;
   // Actual resolved context, captured after the room has rendered.
   int main_blockset = -1;
+  std::string main_blockset_source;
   int effective_blockset = -1;
   int resolved_palette_id = -1;
   int resolved_animated_sheet = -1;
