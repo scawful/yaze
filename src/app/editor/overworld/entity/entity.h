@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,7 @@
 #include "zelda3/overworld/overworld_item.h"
 #include "zelda3/resource_labels.h"
 #include "zelda3/sprite/sprite.h"
+#include "zelda3/sprite/sprite_directory.h"
 
 namespace yaze {
 namespace editor {
@@ -247,6 +249,9 @@ struct SpriteTableState {
   // Draws a real sprite thumbnail of `size` px and returns true, or returns
   // false when no preview art exists (a neutral placeholder is drawn).
   std::function<bool(int id, float size)> draw_thumbnail;
+  // Optional project sprite catalog (not owned) for showing subtype names in
+  // row tooltips.
+  const std::map<int, zelda3::SpriteDirectoryEntry>* sprite_catalog = nullptr;
 };
 
 struct SpriteEditorPopupState {
@@ -255,7 +260,14 @@ struct SpriteEditorPopupState {
   std::string placement_warning;
   // Filled by the host for the sprite being replaced (map, phase, outgoing).
   SpritePickerModel picker;
+  // Optional project sprite catalog (not owned) for subtype labels/table.
+  const std::map<int, zelda3::SpriteDirectoryEntry>* sprite_catalog = nullptr;
 };
+
+/// Resolve an area and pixel position through the project catalog. An unknown
+/// or code-selected role has no label, including on older project catalogs.
+std::string OverworldSpriteRole(const zelda3::SpriteDirectoryEntry* entry,
+                                int area, int pixel_x, int pixel_y);
 
 /// Plain-language name for a placement class, used in headers and tests.
 const char* SpritePickerViewLabel(SpritePickerView view);

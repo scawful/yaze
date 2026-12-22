@@ -33,9 +33,15 @@ struct SpriteDirectoryVariant {
   std::string room_scope;
   std::string notes;
   std::string placement_notes;
+  bool concrete_subtype = true;
 };
 
 struct SpriteDirectoryEntry {
+  // Optional project-authored roles for overworld records. Coordinates are
+  // local Tile16 units. A map-wide role has no position constraint.
+  struct OverworldRole {
+    int map, x, y, subtype;
+  };
   int id = 0;
   std::string vanilla_name;  // Base-game name without the "XX " prefix.
   std::string project_name;  // Project label; empty for kVanilla.
@@ -44,6 +50,11 @@ struct SpriteDirectoryEntry {
   std::vector<std::string> source_paths;
   std::vector<std::string> asm_names;
   std::vector<SpriteDirectoryVariant> variants;
+  std::vector<OverworldRole> overworld_roles;
+
+  // Never guess a variant from a default-initialized subtype byte.
+  const SpriteDirectoryVariant* OverworldVariant(int map, int x, int y) const;
+  std::string VariantSummary(bool dungeon) const;
 
   // Project name when there is one, else the vanilla name, else "Unused".
   std::string DisplayName() const;

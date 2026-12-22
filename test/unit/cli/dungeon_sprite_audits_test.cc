@@ -1344,5 +1344,63 @@ TEST(DungeonSpriteAuditsTest, SpriteSlotRequiresAnUnusedRowForExplicitWorld) {
   fs::remove_all(root);
 }
 
+TEST(DungeonSpriteAuditTest,
+     OverrideSpecificTilesClearDisjointOverlapAndKeepRealOverlap) {
+  auto make_catalog = [](const std::string& ov_specific_json) {
+    const std::string doc =
+        R"json({"schema":"oracle.sprite_requirements.v1","sprites":[
+          {"id":"0x77","name":"DekuLeaf","kind":"dynamic_vram","scope":"both",
+           "dynamic_vram":{"reads_slots":[],"vram_slots":[2],
+             "tiles":["0x80","0x81","0x82","0x83","0x90","0x91","0x92","0x93"]}},
+          {"id":"0xA0","name":"DekuScrubNPC","kind":"static_sheet","slot":0,
+           "allowed_sheets":["0xA6"],"scope":"both",
+           "overrides":[{"when":{"scope":"ow","context_ids":["0xA8"]},
+             "name":"DekuVillageCast","slot":2,"allowed_sheets":["0xB8"],
+             "note":"OW A8 cast")json" +
+        ov_specific_json + R"json(}]}]})json";
+    return zelda3::LoadSpriteRequirementsFromJson(doc);
+  };
+
+  zelda3::SpriteLocationContext ctx;
+  ctx.scope = zelda3::SpriteRequirementScope::kOverworld;
+  ctx.context_id = 0xA8;
+  ctx.parent_id = 0xA8;
+  ctx.phase = 1;
+  ctx.raw_sheets = {0x96, 0x97, 0xB8, 0x98};
+  ctx.effective_sheets = ctx.raw_sheets;
+  const std::vector<uint8_t> actors = {0x77, 0xA0};
+
+  // Disjoint override tiles clear the false conflict.
+  auto disjoint = make_catalog(
+      R"json(,"specific_tiles":[{"slot":2,"tiles":["0x84","0x85","0xB4","0xB5"]}])json");
+  ASSERT_TRUE(disjoint.ok()) << disjoint.status();
+  EXPECT_TRUE(
+      zelda3::FindDynamicVramSlotConflicts(actors, ctx, &*disjoint).empty());
+
+  // A real overlapping tile still raises SPR-VRAM-001.
+  auto overlap = make_catalog(
+      R"json(,"specific_tiles":[{"slot":2,"tiles":["0x80","0x84"]}])json");
+  ASSERT_TRUE(overlap.ok()) << overlap.status();
+  const auto real_conflicts =
+      zelda3::FindDynamicVramSlotConflicts(actors, ctx, &*overlap);
+  ASSERT_EQ(real_conflicts.size(), 1u);
+  EXPECT_EQ(real_conflicts[0].slot, 2);
+
+  // Without override specific_tiles, the warning stays conservatively active.
+  auto unknown = make_catalog("");
+  ASSERT_TRUE(unknown.ok()) << unknown.status();
+  EXPECT_EQ(zelda3::FindDynamicVramSlotConflicts(actors, ctx, &*unknown).size(),
+            1u);
+  for (const auto* invalid :
+       {"null", "[]", R"([{"slot":2,"tiles":["0x44"]}])",
+        R"([{"slot":1,"tiles":["0x44"]}])",
+        R"([{"slot":1,"tiles":["0x44"],"additional_read":true}])",
+        R"([{"slot":2,"tiles":["0x84"]},{"slot":2,"tiles":["0x88"]}])"}) {
+    EXPECT_FALSE(
+        make_catalog(std::string(",\"specific_tiles\":") + invalid).ok())
+        << invalid;
+  }
+}
+
 }  // namespace
 }  // namespace yaze::cli::handlers

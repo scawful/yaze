@@ -1,8 +1,11 @@
 #ifndef YAZE_APP_EDITOR_OVERWORLD_ENTITY_ENTITY_WORKBENCH_H
 #define YAZE_APP_EDITOR_OVERWORLD_ENTITY_ENTITY_WORKBENCH_H
 
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -21,6 +24,7 @@
 #include "zelda3/overworld/overworld_item.h"
 #include "zelda3/overworld/special_entrance_inspector.h"
 #include "zelda3/sprite/sprite.h"
+#include "zelda3/sprite/sprite_directory.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
 #include "zelda3/sprite/sprite_preview_export.h"
 
@@ -134,7 +138,14 @@ class OverworldEntityWorkbench : public WindowContent {
   int choice_phase_ = -1;
   bool ChoiceContextCurrent(const OverworldEditor& editor) const;
   void BindChoiceContext(const OverworldEditor& editor);
+  const std::map<int, zelda3::SpriteDirectoryEntry>* EnsureSpriteCatalog();
+  const zelda3::SpriteDirectoryEntry* LookupSpriteCatalogEntry(int sprite_id);
   zelda3::GameEntity* editing_entity_ = nullptr;
+
+  std::map<int, zelda3::SpriteDirectoryEntry> sprite_catalog_;
+  std::string sprite_catalog_code_root_;
+  std::optional<std::filesystem::file_time_type> sprite_catalog_stamp_;
+  std::chrono::steady_clock::time_point next_catalog_check_{};
 
   zelda3::GameEntity* pending_open_editor_entity_ = nullptr;
   ExitEditorPopupState exit_popup_state_;
