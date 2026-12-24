@@ -93,6 +93,36 @@ std::vector<Token> Tokenize(absl::string_view usage) {
   return tokens;
 }
 
+// The schema's flat required list cannot represent a branch dependency.
+// Mark the whole enclosing scope for a bar, not just its neighboring flags.
+std::vector<bool> FindConditionalScopes(const std::vector<Token>& tokens,
+                                        size_t first) {
+  const size_t root = tokens.size();
+  std::vector<bool> conditional(root + 1, false);
+  std::vector<size_t> scopes{root};
+  for (size_t i = first; i < tokens.size(); ++i) {
+    switch (tokens[i].kind) {
+      case TokenKind::kOpenOptional:
+        conditional[i] = true;
+        [[fallthrough]];
+      case TokenKind::kOpenGroup:
+        scopes.push_back(i);
+        break;
+      case TokenKind::kClose:
+        if (scopes.size() > 1) {
+          scopes.pop_back();
+        }
+        break;
+      case TokenKind::kBar:
+        conditional[scopes.back()] = true;
+        break;
+      case TokenKind::kWord:
+        break;
+    }
+  }
+  return conditional;
+}
+
 std::string NormalizeHint(absl::string_view hint) {
   absl::ConsumeSuffix(&hint, "...");
   if (hint.size() >= 2 && hint.front() == '<' && hint.back() == '>') {
@@ -155,15 +185,14 @@ std::vector<UsageParameter> ParseUsageParameters(absl::string_view usage) {
   }
 
   std::vector<UsageParameter> parameters;
-  std::vector<bool> group_is_optional;
-  bool after_bar = false;
+  const std::vector<bool> conditional_scopes =
+      FindConditionalScopes(tokens, index);
+  std::vector<bool> group_is_conditional{conditional_scopes.back()};
 
   auto add = [&](UsageParameter parameter) {
     parameter.required =
-        !after_bar &&
-        std::none_of(group_is_optional.begin(), group_is_optional.end(),
-                     [](bool optional) { return optional; });
-    after_bar = false;
+        std::none_of(group_is_conditional.begin(), group_is_conditional.end(),
+                     [](bool conditional) { return conditional; });
     const bool duplicate = std::any_of(
         parameters.begin(), parameters.end(), [&](const UsageParameter& p) {
           return p.name == parameter.name &&
@@ -179,18 +208,14 @@ std::vector<UsageParameter> ParseUsageParameters(absl::string_view usage) {
     switch (token.kind) {
       case TokenKind::kOpenOptional:
       case TokenKind::kOpenGroup:
-        group_is_optional.push_back(token.kind == TokenKind::kOpenOptional);
+        group_is_conditional.push_back(conditional_scopes[index]);
         break;
       case TokenKind::kClose:
-        if (!group_is_optional.empty()) {
-          group_is_optional.pop_back();
+        if (group_is_conditional.size() > 1) {
+          group_is_conditional.pop_back();
         }
         break;
       case TokenKind::kBar:
-        if (!parameters.empty()) {
-          parameters.back().required = false;
-        }
-        after_bar = true;
         break;
       case TokenKind::kWord: {
         absl::string_view word = token.text;
