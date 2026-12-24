@@ -6,9 +6,7 @@ Owner: [`backend-infra-engineer` with editor owners](agents/personas.md)
 
 Created: 2026-09-14
 
-Last reviewed: 2026-10-27
-
-Next review: 2026-10-06
+Last reviewed: 2026-12-10
 
 Universe task: `task_20260923T000806Z_4560` ([coordination system](agents/universe-coordination-spec.md))
 
@@ -48,16 +46,35 @@ The [z3dk v0.8.0 integration proposal](plans/z3dk-integration-0.8.0.md) remains
 overdue for a scope refresh; it must not displace dungeon completion. See the
 [plan directory guide](plans/README.md) for navigation.
 
-## Reviewed baseline and immediate sequence
+## Release preparation after v0.9.0
 
-Current dungeon source is `339cc9cdf` on
+[Yaze v0.9.0](https://github.com/scawful/yaze/releases/tag/v0.9.0) is the
+published desktop baseline. Use the release ladder's patch-release scope for
+a stabilization cut. The graphics and screen persistence milestone remains
+the scope of [v0.10.0](plans/release-ladder-0x-2026.md#0100).
+
+1. Restore the desktop build and stable tests on upstream `master`. Use the
+   candidate's Windows, macOS, and Linux results when reviewing integration.
+2. Review local changes by workflow. Keep graphics source import and
+   per-world save together through a project reopen. Check expanded dungeon
+   rendering against the project's room and entrance, then verify any change
+   advertised as editable through Undo/Redo and Save ROM. Qualify the
+   matching Build/Run for Oracle authoring work.
+3. Freeze the selected source and run the
+   [release checklist](release-checklist.md), including the three-platform
+   unpublished Release run and the Windows package's ROM open/save/reopen.
+   Record the build SHA and package results in the release PR.
+
+## September and October review baseline
+
+The dungeon source reviewed at that point was `339cc9cdf` on
 `codex/editor-parity-dungeon-authoring`: room clone/import plus qualification
 repairs and lossless interchange for the reported oversized Oracle rooms.
 The app/unit targets build and 1,000 focused tests pass. Claude separately
 reported disposable-ROM save/reopen qualification of the preceding source
 `bb185d1ae` / documentation `30e5c4681`; this is not a new runtime result for
 the current source. See the
-[current handoff](agents/dungeon-workbench-placement-handoff-2026-09-22.md#current-oracle-interchange-repair-candidate-2026-09-23)
+[September handoff](agents/dungeon-workbench-placement-handoff-2026-09-22.md#current-oracle-interchange-repair-candidate-2026-09-23)
 for exact limits and the remaining Oracle export/runtime checks.
 
 The urgent overworld regression lane is independent of new dungeon features.
