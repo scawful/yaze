@@ -14,12 +14,6 @@ if [[ ! -x "$UNIVERSE_COORD" ]]; then
   exit 1
 fi
 
-default_project_key() {
-  local root="${PROJECT_ROOT:-$(pwd)}"
-  root="$(cd "$root" && pwd)"
-  printf "%s" "$root" | sed 's#^/##; s#/#:#g'
-}
-
 needs_project_default() {
   case "${1:-}" in
     task-add|task-list|task-claim|task-heartbeat|task-handoff|task-complete|task-generate-board)
@@ -50,7 +44,7 @@ fi
 shift || true
 
 if needs_project_default "$cmd" && ! has_project_arg "$@"; then
-  exec "$UNIVERSE_COORD" "$cmd" --project-key "$(default_project_key)" "$@"
+  exec "$UNIVERSE_COORD" "$cmd" --project-key yaze "$@"
 fi
 
 exec "$UNIVERSE_COORD" "$cmd" "$@"
