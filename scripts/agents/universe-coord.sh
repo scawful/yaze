@@ -24,12 +24,17 @@ Commands:
   init
   rebuild-state
   task-add --title <text> [--agent <id>] [--project-key <key>] [--priority <A|B|C>] [--note <text>] [--tags <a,b,c>]
-  task-list [--project-key <key>] [--checkout <path>] [--status <open|active|complete|all>] [--format <text|json>]
+  task-list [--project-key <key>] [--checkout <path>] [--status <open|active|complete|all>] [--role <name>] [--id <id>] [--format <text|brief|json>]
   task-claim --id <task_id> --agent <id> [--note <text>]
   task-heartbeat --id <task_id> --agent <id> [--note <text>]
   task-handoff --id <task_id> --agent <id> --to <id> [--note <text>]
   task-complete --id <task_id> --agent <id> [--note <text>]
   task-generate-board [--project-key <key>] [--out <path>]
+
+Optional fields on task writes:
+  --role <name>         Responsibility that survives a change of agent
+  --next-action <text>  Next concrete action (cleared on completion)
+  --evidence <text>     Result and reference to its inputs or artifact
 
 Environment:
   UNIVERSE_DIR   root directory for events/state (default: ~/.context/agent-universe)
@@ -106,6 +111,10 @@ evt = {
     "note": os.environ.get("EV_NOTE", ""),
     "source": os.environ.get("EV_SOURCE", "universe-coord.sh"),
 }
+for field in ("role", "next_action", "evidence"):
+    value = os.environ.get("EV_" + field.upper(), "").strip()
+    if value:
+        evt[field] = value
 if os.environ.get("EV_EXPECTED"):
     evt["if_version"] = os.environ["EV_EXPECTED"]
 print(json.dumps(evt, separators=(",", ":"), ensure_ascii=False))
@@ -120,6 +129,9 @@ task_add() {
       --agent) agent="${2:-}"; shift 2 ;;
       --project-key) project_key="${2:-}"; shift 2 ;;
       --priority) priority="${2:-}"; shift 2 ;;
+      --role) EV_ROLE="${2:-}"; shift 2 ;;
+      --next-action) EV_NEXT_ACTION="${2:-}"; shift 2 ;;
+      --evidence) EV_EVIDENCE="${2:-}"; shift 2 ;;
       --note) note="${2:-}"; shift 2 ;;
       --tags) tags="${2:-}"; shift 2 ;;
       *) echo "error: unknown arg: $1" >&2; return 2 ;;
@@ -161,6 +173,9 @@ task_claim() {
       --id) id="${2:-}"; shift 2 ;;
       --agent) agent="${2:-}"; shift 2 ;;
       --project-key) project_key="${2:-}"; shift 2 ;;
+      --role) EV_ROLE="${2:-}"; shift 2 ;;
+      --next-action) EV_NEXT_ACTION="${2:-}"; shift 2 ;;
+      --evidence) EV_EVIDENCE="${2:-}"; shift 2 ;;
       --note) note="${2:-}"; shift 2 ;;
       *) echo "error: unknown arg: $1" >&2; return 2 ;;
     esac
@@ -191,6 +206,9 @@ task_heartbeat() {
       --id) id="${2:-}"; shift 2 ;;
       --agent) agent="${2:-}"; shift 2 ;;
       --project-key) project_key="${2:-}"; shift 2 ;;
+      --role) EV_ROLE="${2:-}"; shift 2 ;;
+      --next-action) EV_NEXT_ACTION="${2:-}"; shift 2 ;;
+      --evidence) EV_EVIDENCE="${2:-}"; shift 2 ;;
       --note) note="${2:-}"; shift 2 ;;
       *) echo "error: unknown arg: $1" >&2; return 2 ;;
     esac
@@ -222,6 +240,9 @@ task_handoff() {
       --agent) agent="${2:-}"; shift 2 ;;
       --to) to="${2:-}"; shift 2 ;;
       --project-key) project_key="${2:-}"; shift 2 ;;
+      --role) EV_ROLE="${2:-}"; shift 2 ;;
+      --next-action) EV_NEXT_ACTION="${2:-}"; shift 2 ;;
+      --evidence) EV_EVIDENCE="${2:-}"; shift 2 ;;
       --note) note="${2:-}"; shift 2 ;;
       *) echo "error: unknown arg: $1" >&2; return 2 ;;
     esac
@@ -256,6 +277,9 @@ task_complete() {
       --id) id="${2:-}"; shift 2 ;;
       --agent) agent="${2:-}"; shift 2 ;;
       --project-key) project_key="${2:-}"; shift 2 ;;
+      --role) EV_ROLE="${2:-}"; shift 2 ;;
+      --next-action) EV_NEXT_ACTION="${2:-}"; shift 2 ;;
+      --evidence) EV_EVIDENCE="${2:-}"; shift 2 ;;
       --note) note="${2:-}"; shift 2 ;;
       *) echo "error: unknown arg: $1" >&2; return 2 ;;
     esac
@@ -279,10 +303,12 @@ task_complete() {
 }
 
 task_list() {
-  local checkout="" project_key="" status="all" format="text"
+  local checkout="" role="" id="" project_key="" status="all" format="text"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --project-key) project_key="${2:-}"; shift 2 ;;
+      --role) role="${2:-}"; shift 2 ;;
+      --id) id="${2:-}"; shift 2 ;;
       --checkout) checkout="${2:-}"; shift 2 ;;
       --status) status="${2:-}"; shift 2 ;;
       --format) format="${2:-}"; shift 2 ;;
@@ -290,7 +316,7 @@ task_list() {
     esac
   done
 
-  python3 -B - "$EVENTS_FILE" "$project_key" "$status" "$format" "$SCRIPT_DIR" "$checkout" <<'PY'
+  python3 -B - "$EVENTS_FILE" "$project_key" "$status" "$format" "$SCRIPT_DIR" "$checkout" "$role" "$id" <<'PY'
 import json
 import sys
 
@@ -298,10 +324,12 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[5])
 from universe_store import select
 
-path, project_key, status_filter, fmt, _, checkout = sys.argv[1:]
+path, project_key, status_filter, fmt, _, checkout, role, task_id = sys.argv[1:]
 if checkout:
     checkout = str(Path(checkout).resolve()).lstrip("/").replace("/", ":")
-tasks = list(select(path, project_key, checkout))
+tasks = [t for t in select(path, project_key, checkout)
+         if (not role or t.get("role") == role)
+         and (not task_id or t["task_id"] == task_id)]
 if status_filter != "all":
     tasks = [t for t in tasks if t.get("status") == status_filter]
 
@@ -313,6 +341,16 @@ if fmt == "json":
 
 if not tasks:
     print("(no tasks)")
+    raise SystemExit(0)
+
+if fmt == "brief":
+    for task in tasks:
+        print(f"{task['task_id']} [{task['status']}] {task['title']}")
+        print(f"  Owner: {task['assignee']}  Role: {task.get('role', '-')}")
+        for key, label in (("handoff_note", "Handoff"), ("evidence", "Evidence"),
+                           ("next_action", "Next"), ("version", "Version")):
+            if task.get(key):
+                print(f"  {label}: {task[key]}")
     raise SystemExit(0)
 
 print("task_id\tstatus\tassignee\tpriority\ttitle")
@@ -409,6 +447,7 @@ cmd_rebuild_state() {
 
 main() {
   local cmd="${1:-}"
+  local -x EV_ROLE="" EV_NEXT_ACTION="" EV_EVIDENCE=""
   if [[ -z "$cmd" ]]; then
     usage
     exit 2

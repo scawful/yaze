@@ -73,9 +73,16 @@ def apply(tasks, event):
     task["updated_at"] = ts or task["updated_at"]
     task["project_key"] = event.get("project_key", task["project_key"])
     task["last_note"] = event.get("note", task["last_note"])
-    task["history"].append(
-        {k: event.get(k, "") for k in ("event_id", "type", "ts", "agent", "note")}
-    )
+    entry = {k: event.get(k, "") for k in ("event_id", "type", "ts", "agent", "note")}
+    for field in ("role", "next_action", "evidence"):
+        if event.get(field):
+            task[field] = entry[field] = event[field]
+    if kind == "task_handoff" and event.get("yaze_protocol") == 2:
+        entry["to"] = event.get("to", "")
+
+    if kind == "task_completed":
+        task.pop("next_action", None)
+    task["history"].append(entry)
     if kind == "task_added":
         for field in ("title", "priority", "tags"):
             task[field] = event.get(field, task[field])
@@ -155,6 +162,11 @@ def select(path, project, checkout=""):
             continue
         if canonical(key) == "yaze":
             task["project_key"] = "yaze"
+        # Synthesize handoff details for v1 records without rewriting history.
+        for entry in reversed(task["history"]):
+            if entry["type"] == "task_handoff":
+                task["handoff_note"] = entry["note"]
+                break
         task["version"] = task["history"][-1]["event_id"]
         yield task
 

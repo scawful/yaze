@@ -85,6 +85,66 @@ class Ownership(unittest.TestCase):
         self.cli("task-heartbeat", "--id", tid, "--agent", other, code=2)
         self.assertEqual(self.tasks()[0]["status"], "complete")
 
+    def test_role_and_evidence_survive_pickup(self):
+        tid = self.cli("task-add", "--title", "Persistence", "--role", "save")
+        self.cli("task-claim", "--id", tid, "--agent", "A")
+        self.cli(
+            "task-handoff",
+            "--id",
+            tid,
+            "--agent",
+            "A",
+            "--to",
+            "B",
+            "--note",
+            "Preserve session",
+            "--evidence",
+            "Reopened input 12",
+            "--next-action",
+            "Match build receipt",
+        )
+        self.env["PROJECT_ROOT"] = str(self.second)
+        self.cli("task-claim", "--id", tid, "--agent", "B")
+        self.cli("task-heartbeat", "--id", tid, "--agent", "B", "--note", "Checking")
+        self.cli(
+            "task-heartbeat",
+            "--id",
+            tid,
+            "--agent",
+            "A",
+            "--role",
+            "other",
+            "--evidence",
+            "stale",
+            code=2,
+        )
+        self.cli("rebuild-state")
+        (task,) = self.tasks("--role", "save")
+        self.assertEqual(self.tasks("--role", "other"), [])
+        self.assertEqual(task["handoff_note"], "Preserve session")
+        self.assertEqual(task["history"][2]["to"], "B")
+        brief = self.cli("task-list", "--id", tid, "--format", "brief")
+        for text in (
+            "Owner: B",
+            "Role: save",
+            "Match build receipt",
+            "Reopened input 12",
+        ):
+            self.assertIn(text, brief)
+        self.cli(
+            "task-complete",
+            "--id",
+            tid,
+            "--agent",
+            "B",
+            "--evidence",
+            "Receipt matched",
+        )
+        (done,) = self.tasks("--id", tid)
+        self.assertNotIn("next_action", done)
+        self.assertEqual(done["evidence"], "Receipt matched")
+        self.assertEqual(done["history"][2]["evidence"], "Reopened input 12")
+
     def test_mixed_clients(self):
         key = str(self.first).lstrip("/").replace("/", ":")
 

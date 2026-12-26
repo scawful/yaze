@@ -74,6 +74,28 @@ coord=/path/to/updated/yaze/scripts/agents/coord
   Its list and board replay the log. Its next write or `rebuild-state` refreshes
   the cache. A rebuild alone does not start the transition.
 
+## Carry a role and evidence through a handoff
+
+The responsibility belongs to the task. The assignee is the current agent.
+Use short optional fields on task writes. Omitted fields persist even when a
+legacy client updates its note. Specify the matching input and artifact in
+the evidence. The CLI records this statement without checking its accuracy.
+
+```bash
+coord=scripts/agents/coord
+"$coord" task-handoff --id "$task" --agent "$owner" --to "$successor" \
+  --role native-save --evidence "Cold reopen passed for fixture 12, see report/12.json" \
+  --next-action "Match the build receipt to fixture 12" --note "Preserve the open session"
+"$coord" task-list --role native-save --format brief
+"$coord" task-claim --id "$task" --agent "$successor" --if-version "$version"
+"$coord" task-list --id "$task" --format brief
+```
+
+Use the version printed by the brief. Claiming reserves responsibility. It
+does not prove the successor acted. After doing the work, record the observed
+result with `--evidence`. JSON history retains prior observations and their
+authors. Completion clears the next action. Default tabular output is unchanged.
+
 ## Event Model (JSONL)
 Each line is one event object:
 - `event_id`
