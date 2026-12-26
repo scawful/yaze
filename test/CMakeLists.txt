@@ -43,9 +43,11 @@ if(YAZE_BUILD_TESTS)
   # targets plus the editor/GUI unit target; all three share the `unit` label.
   set(YAZE_TEST_SHARDS_yaze_test_core 4)
   set(YAZE_TEST_SHARDS_yaze_test_cli 2)
-  # Seven buckets separate the build workflow, graphics save, special overworld
-  # and write conflict fixtures that collide with six (Linux run 49653596185).
-  set(YAZE_TEST_SHARDS_yaze_test_unit 7)
+  # Ten buckets put the slowest fixtures in separate shards. With seven,
+  # ProjectBuildWorkflowStateTest and NativeSaveReceiptIntegrationTest (about
+  # 220 s and 200 s on Linux) shared shard 2, which timed out in run 50974115878.
+  # A new count moves fixtures between shards, so check where the slow ones land.
+  set(YAZE_TEST_SHARDS_yaze_test_unit 10)
   set(YAZE_TEST_SHARDS_yaze_test_integration 1)
   # A shard runs hundreds of cases. Under `taskpolicy -b` (efficiency cores,
   # about 5x slower) the heaviest unit shard takes about 180 s, so allow 600 s.
