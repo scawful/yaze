@@ -446,6 +446,7 @@ class PixelEditorPanel : public WindowContent {
   /**
    * @brief Draw the mini navigation map
    */
+  friend class PixelOverviewTestPeer;
   void DrawMiniMap();
 
   /**
@@ -709,6 +710,11 @@ class PixelEditorPanel : public WindowContent {
 
   std::string advanced_tools_status_;
   bool advanced_tools_status_is_error_ = false;
+
+  // The View popup can precede the canvas in the current frame.
+  ImVec4 overview_clip_{};
+  float overview_zoom_ = 0.0f;
+  int overview_frame_ = -2;
 
   // Canvas panning (Hand tool, or the middle mouse button with any tool).
   bool HandlePanInput();

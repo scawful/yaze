@@ -23,6 +23,7 @@
 #include "app/editor/graphics/palette_controls_panel.h"
 #include "app/editor/graphics/palette_controls_panel_internal.h"
 #include "app/editor/graphics/pixel_index_command.h"
+#include "app/editor/graphics/pixel_overview_geometry.h"
 #include "app/editor/graphics/sheet_png_transfer.h"
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/gfx/resource/arena.h"
@@ -3642,6 +3643,12 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
         ImVec2(entry_screen.x + scroll.x, entry_screen.y + scroll.y);
     last_canvas_inner_size_ = available;
     last_canvas_origin_ = ActiveCanvas().zero_point();
+    const auto* draw = ActiveCanvas().draw_list();
+    const ImVec2 lo = draw->GetClipRectMin();
+    const ImVec2 hi = draw->GetClipRectMax();
+    overview_clip_ = ImVec4(lo.x, lo.y, hi.x, hi.y);
+    overview_zoom_ = zoom;
+    overview_frame_ = ImGui::GetFrameCount();
     last_rendered_zoom_ = zoom;
     last_rendered_sheet_ = state_->current_sheet_id;
     last_rendered_scratch_id_ = state_->active_scratch_asset_id;
@@ -4011,6 +4018,7 @@ void PixelEditorPanel::DrawSymmetryGuide(int sheet_w, int sheet_h) {
 }
 
 void PixelEditorPanel::DrawCanvas() {
+  overview_frame_ = -2;
   // Prune any open scratch tabs whose assets were deleted.
   if (scratch_view_) {
     for (auto it = state_->open_scratch_assets.begin();
@@ -4595,7 +4603,7 @@ void PixelEditorPanel::DrawIndexSwapBody() {
 }
 
 void PixelEditorPanel::DrawMiniMap() {
-  if (state_->open_sheets.empty()) {
+  if (state_->open_sheets.empty() && !IsEditingScratch()) {
     ImGui::TextDisabled(tr("No sheet"));
     return;
   }
@@ -4616,8 +4624,26 @@ void PixelEditorPanel::DrawMiniMap() {
       ImVec2(pos.x + mini_width, pos.y + mini_height), ImVec2(0, 0),
       ImVec2(1, 1), IM_COL32_WHITE);
 
-  // Draw viewport rectangle
-  // TODO: Calculate actual viewport bounds based on scroll position
+  // The sheet origin already includes scroll and centering. Use the actual
+  // image clip, not the size of the child (which includes tabs and padding).
+  if (rendering_popout_key_.empty() &&
+      overview_frame_ >= ImGui::GetFrameCount() - 1 &&
+      last_rendered_sheet_ == state_->current_sheet_id &&
+      last_rendered_scratch_id_ == state_->active_scratch_asset_id &&
+      overview_zoom_ == ActiveZoom()) {
+    const auto visible = PixelOverviewVisibleRect(
+        last_canvas_origin_, ImVec2(overview_clip_.x, overview_clip_.y),
+        ImVec2(overview_clip_.z, overview_clip_.w),
+        ImVec2(sheet.width(), sheet.height()), overview_zoom_);
+    if (visible) {
+      const ImVec2 lo = pos + visible->min * mini_scale;
+      const ImVec2 hi = pos + visible->max * mini_scale;
+      auto* draw = ImGui::GetWindowDrawList();
+      draw->AddRect(lo, hi, ImGui::GetColorU32(IM_COL32_BLACK), 0.0f, 3.0f);
+      draw->AddRect(lo, hi, ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f,
+                    1.5f);
+    }
+  }
 
   ImGui::Dummy(ImVec2(mini_width, mini_height));
 }
