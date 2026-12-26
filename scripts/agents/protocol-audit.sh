@@ -210,7 +210,8 @@ errors = []
 
 # Extract task classes from AGENTS.md (lines like "- `ui_ux_editor`")
 agents_text = agents_md.read_text(encoding="utf-8")
-agents_classes = set(re.findall(r"^- `([a-z_]+)`$", agents_text, re.MULTILINE))
+classification = agents_text.partition("### 1) Task Classification")[2].split("\n### ", 1)[0]
+agents_classes = set(re.findall(r"^- `([a-z_]+)`(?:[ \t]+.*)?$", classification, re.MULTILINE))
 
 # Extract task classes and primary personas from routing-personas.md table rows
 routing_text = routing_md.read_text(encoding="utf-8")

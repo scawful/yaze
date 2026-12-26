@@ -3,8 +3,7 @@
 Status: ACTIVE  
 Owner: `ai-infra-architect`  
 Created: 2026-02-24  
-Last Reviewed: 2026-02-24  
-Next Review: 2026-03-03
+Last Reviewed: 2026-12-26
 
 ## Goal
 Replace manual coordination-board updates with a local, cross-project event log that agents can read/write directly.
@@ -37,6 +36,43 @@ Supported commands:
 - `task-handoff`
 - `task-complete`
 - `task-generate-board`
+
+## Yaze worktrees and rolling upgrades
+
+Run the updated `scripts/agents/coord` from any checkout. A checkout on an older
+branch can call the updated wrapper by absolute path while keeping its own working
+directory. Use the **same task ID and agent ID**. No re-import, release, claim
+reset or new task is required. Do not remove the log or edit its history.
+
+```bash
+# Set this to a checkout containing the updated scripts.
+coord=/path/to/updated/yaze/scripts/agents/coord
+"$coord" task-list --status active --format json
+"$coord" task-list --checkout "$PWD"
+"$coord" task-heartbeat --id "$task" --agent "$owner"
+"$coord" task-handoff --id "$task" --agent "$owner" --to "$successor"
+"$coord" task-claim --id "$task" --agent "$successor"
+```
+
+- The wrapper uses project `yaze`. Listing and board generation include legacy
+  path keys ending in `yaze`, `yaze-worktrees` paths and Yaze's nested Claude
+  worktrees. Explicit non-Yaze projects stay separate. JSON shows the last known
+  checkout when available. Older records with only a project name can lack it.
+- New tasks without an agent are available to claim. A named assignment reserves
+  the task. Same-owner retries are harmless. A handoff reserves the open task for
+  the named recipient. Claim before sending a heartbeat. Only the current owner
+  can hand off or complete. The recipient can also complete directly as in v1.
+- A conflict exits 2 and reports the recorded owner. Reread the task. Never
+  infer abandonment from age. For a conditional update pass `--if-version`
+  with the task's JSON `version` (last accepted event ID).
+- The first upgraded Yaze event carries `yaze_protocol: 2`. Earlier assignments
+  replay with historical semantics. Later conflicting events from old writers
+  remain in the audit log but do not change the upgraded view. Existing raw
+  project keys stay intact for old readers. New records use `yaze`.
+- Old scripts may still report success on a conflict, overwrite the derived
+  cache or miss tasks in another checkout. Use the updated wrapper for decisions.
+  Its list and board replay the log. Its next write or `rebuild-state` refreshes
+  the cache. A rebuild alone does not start the transition.
 
 ## Event Model (JSONL)
 Each line is one event object:

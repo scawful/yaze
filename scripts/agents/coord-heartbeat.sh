@@ -3,8 +3,7 @@
 #
 # Convenience helper around scripts/agents/coord task-heartbeat.
 # - If --id is provided, heartbeats that task.
-# - Otherwise, selects the most recent active task for the project,
-#   preferring tasks assigned to --agent.
+# - Otherwise, selects only an active task owned by --agent.
 
 set -euo pipefail
 
@@ -75,7 +74,7 @@ if [[ -z "$task_id" ]]; then
   task_json="$("$COORD_BIN" "${list_args[@]}")"
 
   selected="$(
-    COORD_TASK_JSON="$task_json" python3 - "$agent" "$recent_min" <<'PY'
+    python3 - "$agent" "$recent_min" 3<<<"$task_json" <<'PY'
 import json
 import os
 import sys
@@ -84,7 +83,8 @@ from datetime import datetime
 
 agent = sys.argv[1]
 recent_min = float(sys.argv[2])
-raw = os.environ.get("COORD_TASK_JSON", "")
+with os.fdopen(3) as source:
+    raw = source.read()
 
 if not raw:
     raise SystemExit(10)
@@ -126,7 +126,9 @@ if not rows:
 
 rows.sort(key=lambda item: item[0], reverse=True)
 preferred = [row for row in rows if str(row[2].get("assignee", "")) == agent]
-chosen = preferred[0] if preferred else rows[0]
+if not preferred:
+    raise SystemExit(20)
+chosen = preferred[0]
 
 task = chosen[2]
 print(
@@ -136,7 +138,7 @@ print(
             str(task.get("assignee", "")),
             str(task.get("title", "")),
             f"{chosen[1]:.1f}",
-            "agent-preferred" if preferred else "latest-active",
+            "agent-preferred",
         ]
     )
 )
@@ -144,7 +146,7 @@ PY
   )" || {
     code=$?
     if [[ "$code" -eq 20 ]]; then
-      echo "error: no active task candidates found (check --recent-min / --project-key)" >&2
+      echo "error: no active task owned by this agent (check --recent-min / --project-key)" >&2
     else
       echo "error: failed to auto-select task (code=$code)" >&2
     fi

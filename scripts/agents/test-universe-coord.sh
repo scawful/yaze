@@ -160,7 +160,7 @@ wrapper = json.loads((o / "import-wrapper-dry.json").read_text())
 assert wrapper["mode"] == "dry-run"
 
 wrapper_tasks = json.loads((o / "wrapper-list.json").read_text())
-expected_project_key = str(pathlib.Path.cwd()).lstrip("/").replace("/", ":")
+expected_project_key = "yaze"
 assert any(t.get("project_key", "") == expected_project_key for t in wrapper_tasks), (
     f"wrapper default project key missing (expected {expected_project_key})"
 )
@@ -184,6 +184,7 @@ assert hb_events, "helper heartbeat event not recorded on preferred task"
 print("OK", len(state["tasks"]), len(tasks), apply["events_appended"])
 PY
 
+  python3 "$SCRIPT_DIR/tests/test_universe_ownership.py"
   echo "PASS: universe coordination scripts"
   echo "tmp_universe=$tmp_universe"
   echo "tmp_output=$tmp_out"
