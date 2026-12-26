@@ -10,6 +10,7 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UNIVERSE_DIR="${UNIVERSE_DIR:-$HOME/.context/agent-universe}"
 EVENTS_FILE="$UNIVERSE_DIR/events.jsonl"
 STATE_FILE="$UNIVERSE_DIR/state.json"
@@ -23,16 +24,22 @@ Commands:
   init
   rebuild-state
   task-add --title <text> [--agent <id>] [--project-key <key>] [--priority <A|B|C>] [--note <text>] [--tags <a,b,c>]
-  task-list [--project-key <key>] [--status <open|active|complete|all>] [--format <text|json>]
+  task-list [--project-key <key>] [--checkout <path>] [--status <open|active|complete|all>] [--role <name>] [--id <id>] [--format <text|brief|json>]
   task-claim --id <task_id> --agent <id> [--note <text>]
   task-heartbeat --id <task_id> --agent <id> [--note <text>]
   task-handoff --id <task_id> --agent <id> --to <id> [--note <text>]
   task-complete --id <task_id> --agent <id> [--note <text>]
   task-generate-board [--project-key <key>] [--out <path>]
 
+Optional fields on task writes:
+  --role <name>         Responsibility that survives a change of agent
+  --next-action <text>  Next concrete action (cleared on completion)
+  --evidence <text>     Result and reference to its inputs or artifact
+
 Environment:
   UNIVERSE_DIR   root directory for events/state (default: ~/.context/agent-universe)
-  PROJECT_ROOT   optional project path used by default project-key derivation
+  PROJECT_ROOT   checkout path (wrapper defaults to project yaze)
+  Use --if-version <event_id> on claim, heartbeat, handoff or complete for conditional updates.
 EOF
 }
 
@@ -51,16 +58,6 @@ new_id() {
   printf "%s_%s_%s" "$prefix" "$(date -u +%Y%m%dT%H%M%SZ)" "$RANDOM"
 }
 
-ensure_storage() {
-  mkdir -p "$UNIVERSE_DIR"
-  touch "$EVENTS_FILE"
-  if [[ ! -f "$STATE_FILE" ]]; then
-    cat >"$STATE_FILE" <<'EOF'
-{"version":1,"updated_at":"","tasks":{}}
-EOF
-  fi
-}
-
 acquire_lock() {
   local attempts=0
   while ! mkdir "$LOCK_DIR" 2>/dev/null; do
@@ -77,129 +74,16 @@ release_lock() {
   rmdir "$LOCK_DIR" 2>/dev/null || true
 }
 
-rebuild_state_locked() {
-  python3 - "$EVENTS_FILE" "$STATE_FILE" <<'PY'
-import json
-import os
-import sys
-from datetime import datetime, timezone
-
-events_path = sys.argv[1]
-state_path = sys.argv[2]
-
-tasks = {}
-
-def now_iso():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-def task_default(task_id):
-    return {
-        "task_id": task_id,
-        "title": "",
-        "project_key": "",
-        "priority": "B",
-        "tags": [],
-        "status": "open",
-        "assignee": "",
-        "created_at": "",
-        "updated_at": "",
-        "completed_at": "",
-        "last_note": "",
-        "history": [],
-    }
-
-with open(events_path, "r", encoding="utf-8") as f:
-    for raw in f:
-        raw = raw.strip()
-        if not raw:
-            continue
-        try:
-            event = json.loads(raw)
-        except json.JSONDecodeError:
-            continue
-
-        task_id = event.get("task_id")
-        if not task_id:
-            continue
-        task = tasks.setdefault(task_id, task_default(task_id))
-        etype = event.get("type", "")
-        ts = event.get("ts", "")
-
-        task["updated_at"] = ts or task["updated_at"]
-        task["project_key"] = event.get("project_key", task["project_key"])
-        task["last_note"] = event.get("note", task["last_note"])
-        task["history"].append({
-            "event_id": event.get("event_id", ""),
-            "type": etype,
-            "ts": ts,
-            "agent": event.get("agent", ""),
-            "note": event.get("note", ""),
-        })
-
-        if etype == "task_added":
-            task["title"] = event.get("title", task["title"])
-            task["priority"] = event.get("priority", task["priority"])
-            task["tags"] = event.get("tags", task["tags"])
-            task["status"] = "open"
-            task["assignee"] = event.get("agent", task["assignee"])
-            task["created_at"] = ts or task["created_at"]
-        elif etype == "task_claimed":
-            task["status"] = "active"
-            task["assignee"] = event.get("agent", task["assignee"])
-        elif etype == "task_heartbeat":
-            if task["status"] == "open":
-                task["status"] = "active"
-            if event.get("agent"):
-                task["assignee"] = event.get("agent")
-        elif etype == "task_handoff":
-            task["status"] = "open"
-            task["assignee"] = event.get("to", "")
-        elif etype == "task_completed":
-            task["status"] = "complete"
-            task["completed_at"] = ts
-            if event.get("agent"):
-                task["assignee"] = event.get("agent")
-
-state = {
-    "version": 1,
-    "updated_at": now_iso(),
-    "tasks": tasks,
-}
-
-tmp_path = state_path + ".tmp"
-with open(tmp_path, "w", encoding="utf-8") as out:
-    json.dump(state, out, indent=2, sort_keys=True)
-    out.write("\n")
-os.replace(tmp_path, state_path)
-PY
-}
+write_locked() (
+  mkdir -p "$UNIVERSE_DIR"
+  acquire_lock || exit 1
+  trap release_lock EXIT
+  touch "$EVENTS_FILE"
+  python3 "$SCRIPT_DIR/universe_store.py" "$UNIVERSE_DIR" "${1:-}"
+)
 
 append_event_line() {
-  local line="$1"
-  if [[ -z "$line" ]]; then
-    echo "error: refusing to append empty event line" >&2
-    return 2
-  fi
-  if ! python3 - "$line" <<'PY'
-import json
-import sys
-
-json.loads(sys.argv[1])
-PY
-  then
-    echo "error: refusing to append invalid JSON event" >&2
-    return 2
-  fi
-  ensure_storage
-  acquire_lock
-  trap release_lock RETURN
-  printf "%s\n" "$line" >> "$EVENTS_FILE"
-  rebuild_state_locked
-}
-
-read_state_json() {
-  ensure_storage
-  cat "$STATE_FILE"
+  write_locked "$1"
 }
 
 emit_event_json() {
@@ -227,6 +111,12 @@ evt = {
     "note": os.environ.get("EV_NOTE", ""),
     "source": os.environ.get("EV_SOURCE", "universe-coord.sh"),
 }
+for field in ("role", "next_action", "evidence"):
+    value = os.environ.get("EV_" + field.upper(), "").strip()
+    if value:
+        evt[field] = value
+if os.environ.get("EV_EXPECTED"):
+    evt["if_version"] = os.environ["EV_EXPECTED"]
 print(json.dumps(evt, separators=(",", ":"), ensure_ascii=False))
 PY
 }
@@ -239,6 +129,9 @@ task_add() {
       --agent) agent="${2:-}"; shift 2 ;;
       --project-key) project_key="${2:-}"; shift 2 ;;
       --priority) priority="${2:-}"; shift 2 ;;
+      --role) EV_ROLE="${2:-}"; shift 2 ;;
+      --next-action) EV_NEXT_ACTION="${2:-}"; shift 2 ;;
+      --evidence) EV_EVIDENCE="${2:-}"; shift 2 ;;
       --note) note="${2:-}"; shift 2 ;;
       --tags) tags="${2:-}"; shift 2 ;;
       *) echo "error: unknown arg: $1" >&2; return 2 ;;
@@ -273,12 +166,16 @@ task_add() {
 }
 
 task_claim() {
-  local id="" agent="" project_key="" note=""
+  local expected="" id="" agent="" project_key="" note=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --if-version) expected="${2:-}"; shift 2 ;;
       --id) id="${2:-}"; shift 2 ;;
       --agent) agent="${2:-}"; shift 2 ;;
       --project-key) project_key="${2:-}"; shift 2 ;;
+      --role) EV_ROLE="${2:-}"; shift 2 ;;
+      --next-action) EV_NEXT_ACTION="${2:-}"; shift 2 ;;
+      --evidence) EV_EVIDENCE="${2:-}"; shift 2 ;;
       --note) note="${2:-}"; shift 2 ;;
       *) echo "error: unknown arg: $1" >&2; return 2 ;;
     esac
@@ -291,6 +188,7 @@ task_claim() {
     EV_EVENT_ID="$(new_id evt)" \
     EV_TYPE="task_claimed" \
     EV_TS="$(now_iso_utc)" \
+    EV_EXPECTED="$expected" \
     EV_TASK_ID="$id" \
     EV_PROJECT_KEY="$project_key" \
     EV_AGENT="$agent" \
@@ -301,12 +199,16 @@ task_claim() {
 }
 
 task_heartbeat() {
-  local id="" agent="" project_key="" note=""
+  local expected="" id="" agent="" project_key="" note=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --if-version) expected="${2:-}"; shift 2 ;;
       --id) id="${2:-}"; shift 2 ;;
       --agent) agent="${2:-}"; shift 2 ;;
       --project-key) project_key="${2:-}"; shift 2 ;;
+      --role) EV_ROLE="${2:-}"; shift 2 ;;
+      --next-action) EV_NEXT_ACTION="${2:-}"; shift 2 ;;
+      --evidence) EV_EVIDENCE="${2:-}"; shift 2 ;;
       --note) note="${2:-}"; shift 2 ;;
       *) echo "error: unknown arg: $1" >&2; return 2 ;;
     esac
@@ -319,6 +221,7 @@ task_heartbeat() {
     EV_EVENT_ID="$(new_id evt)" \
     EV_TYPE="task_heartbeat" \
     EV_TS="$(now_iso_utc)" \
+    EV_EXPECTED="$expected" \
     EV_TASK_ID="$id" \
     EV_PROJECT_KEY="$project_key" \
     EV_AGENT="$agent" \
@@ -329,13 +232,17 @@ task_heartbeat() {
 }
 
 task_handoff() {
-  local id="" agent="" to="" project_key="" note=""
+  local expected="" id="" agent="" to="" project_key="" note=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --if-version) expected="${2:-}"; shift 2 ;;
       --id) id="${2:-}"; shift 2 ;;
       --agent) agent="${2:-}"; shift 2 ;;
       --to) to="${2:-}"; shift 2 ;;
       --project-key) project_key="${2:-}"; shift 2 ;;
+      --role) EV_ROLE="${2:-}"; shift 2 ;;
+      --next-action) EV_NEXT_ACTION="${2:-}"; shift 2 ;;
+      --evidence) EV_EVIDENCE="${2:-}"; shift 2 ;;
       --note) note="${2:-}"; shift 2 ;;
       *) echo "error: unknown arg: $1" >&2; return 2 ;;
     esac
@@ -351,6 +258,7 @@ task_handoff() {
     EV_EVENT_ID="$(new_id evt)" \
     EV_TYPE="task_handoff" \
     EV_TS="$(now_iso_utc)" \
+    EV_EXPECTED="$expected" \
     EV_TASK_ID="$id" \
     EV_PROJECT_KEY="$project_key" \
     EV_AGENT="$agent" \
@@ -362,12 +270,16 @@ task_handoff() {
 }
 
 task_complete() {
-  local id="" agent="" project_key="" note=""
+  local expected="" id="" agent="" project_key="" note=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --if-version) expected="${2:-}"; shift 2 ;;
       --id) id="${2:-}"; shift 2 ;;
       --agent) agent="${2:-}"; shift 2 ;;
       --project-key) project_key="${2:-}"; shift 2 ;;
+      --role) EV_ROLE="${2:-}"; shift 2 ;;
+      --next-action) EV_NEXT_ACTION="${2:-}"; shift 2 ;;
+      --evidence) EV_EVIDENCE="${2:-}"; shift 2 ;;
       --note) note="${2:-}"; shift 2 ;;
       *) echo "error: unknown arg: $1" >&2; return 2 ;;
     esac
@@ -380,6 +292,7 @@ task_complete() {
     EV_EVENT_ID="$(new_id evt)" \
     EV_TYPE="task_completed" \
     EV_TS="$(now_iso_utc)" \
+    EV_EXPECTED="$expected" \
     EV_TASK_ID="$id" \
     EV_PROJECT_KEY="$project_key" \
     EV_AGENT="$agent" \
@@ -390,31 +303,33 @@ task_complete() {
 }
 
 task_list() {
-  local project_key="" status="all" format="text"
+  local checkout="" role="" id="" project_key="" status="all" format="text"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --project-key) project_key="${2:-}"; shift 2 ;;
+      --role) role="${2:-}"; shift 2 ;;
+      --id) id="${2:-}"; shift 2 ;;
+      --checkout) checkout="${2:-}"; shift 2 ;;
       --status) status="${2:-}"; shift 2 ;;
       --format) format="${2:-}"; shift 2 ;;
       *) echo "error: unknown arg: $1" >&2; return 2 ;;
     esac
   done
 
-  ensure_storage
-  python3 - "$STATE_FILE" "$project_key" "$status" "$format" <<'PY'
+  python3 -B - "$EVENTS_FILE" "$project_key" "$status" "$format" "$SCRIPT_DIR" "$checkout" "$role" "$id" <<'PY'
 import json
 import sys
 
-state_path = sys.argv[1]
-project_key = sys.argv[2]
-status_filter = sys.argv[3]
-fmt = sys.argv[4]
-with open(state_path, "r", encoding="utf-8") as f:
-    state = json.load(f)
-tasks = list(state.get("tasks", {}).values())
+from pathlib import Path
+sys.path.insert(0, sys.argv[5])
+from universe_store import select
 
-if project_key:
-    tasks = [t for t in tasks if t.get("project_key") == project_key]
+path, project_key, status_filter, fmt, _, checkout, role, task_id = sys.argv[1:]
+if checkout:
+    checkout = str(Path(checkout).resolve()).lstrip("/").replace("/", ":")
+tasks = [t for t in select(path, project_key, checkout)
+         if (not role or t.get("role") == role)
+         and (not task_id or t["task_id"] == task_id)]
 if status_filter != "all":
     tasks = [t for t in tasks if t.get("status") == status_filter]
 
@@ -426,6 +341,16 @@ if fmt == "json":
 
 if not tasks:
     print("(no tasks)")
+    raise SystemExit(0)
+
+if fmt == "brief":
+    for task in tasks:
+        print(f"{task['task_id']} [{task['status']}] {task['title']}")
+        print(f"  Owner: {task['assignee']}  Role: {task.get('role', '-')}")
+        for key, label in (("handoff_note", "Handoff"), ("evidence", "Evidence"),
+                           ("next_action", "Next"), ("version", "Version")):
+            if task.get(key):
+                print(f"  {label}: {task[key]}")
     raise SystemExit(0)
 
 print("task_id\tstatus\tassignee\tpriority\ttitle")
@@ -450,20 +375,17 @@ task_generate_board() {
     esac
   done
 
-  ensure_storage
   local markdown
-  markdown="$(python3 - "$STATE_FILE" "$project_key" <<'PY'
+  markdown="$(python3 -B - "$EVENTS_FILE" "$project_key" "$SCRIPT_DIR" <<'PY'
 import json
 import sys
 from datetime import datetime, timezone
 
-state_path = sys.argv[1]
+sys.path.insert(0, sys.argv[3])
+from universe_store import select
+
 project_key = sys.argv[2]
-with open(state_path, "r", encoding="utf-8") as f:
-    state = json.load(f)
-tasks = list(state.get("tasks", {}).values())
-if project_key:
-    tasks = [t for t in tasks if t.get("project_key") == project_key]
+tasks = list(select(sys.argv[1], project_key))
 
 def sort_desc(items):
     return sorted(items, key=lambda t: (t.get("updated_at",""), t.get("task_id","")), reverse=True)
@@ -477,7 +399,7 @@ lines = []
 lines.append("# Coordination Snapshot (Generated)")
 lines.append("")
 lines.append(f"- Generated: `{generated}`")
-lines.append(f"- Source: `~/.context/agent-universe/state.json`")
+lines.append(f"- Source: `~/.context/agent-universe/events.jsonl`")
 if project_key:
     lines.append(f"- Project Key: `{project_key}`")
 lines.append("")
@@ -514,23 +436,18 @@ PY
 }
 
 cmd_init() {
-  ensure_storage
-  acquire_lock
-  trap release_lock RETURN
-  rebuild_state_locked
+  write_locked
   echo "initialized: $UNIVERSE_DIR"
 }
 
 cmd_rebuild_state() {
-  ensure_storage
-  acquire_lock
-  trap release_lock RETURN
-  rebuild_state_locked
+  write_locked
   echo "rebuilt: $STATE_FILE"
 }
 
 main() {
   local cmd="${1:-}"
+  local -x EV_ROLE="" EV_NEXT_ACTION="" EV_EVIDENCE=""
   if [[ -z "$cmd" ]]; then
     usage
     exit 2
