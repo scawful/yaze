@@ -20,6 +20,7 @@
 #include "app/editor/graphics/link_sprite_panel.h"
 #include "app/editor/graphics/palette_controls_panel.h"
 #include "app/editor/graphics/pixel_editor_panel.h"
+#include "app/editor/graphics/pixel_overview_geometry.h"
 #include "app/editor/graphics/sheet_browser_panel.h"
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/editor/graphics/ui/usage/usage_preview_view.h"
@@ -32,6 +33,7 @@
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/canvas/canvas_rendering.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/ui_helpers.h"
 #include "core/project.h"
 #include "imgui/imgui_internal.h"
 #include "unique_temp_path.h"
@@ -39,6 +41,12 @@
 #include "zelda3/game_data.h"
 
 namespace yaze::editor {
+class PixelOverviewTestPeer {
+ public:
+  static void Draw(PixelEditorPanel& panel) { panel.DrawMiniMap(); }
+  static void Canvas(PixelEditorPanel& panel) { panel.DrawCanvas(); }
+};
+
 class UsagePreviewViewTestPeer {
  public:
   static gfx::Bitmap& SourceBitmap(UsagePreviewView& view) {
@@ -102,6 +110,42 @@ class UsagePreviewViewTestPeer {
   }
 };
 namespace {
+
+TEST(PixelOverviewGeometryTest, ClipsAndUnscalesVisibleSheet) {
+  const auto visible = PixelOverviewVisibleRect(
+      ImVec2(-80, -40), ImVec2(0, 0), ImVec2(120, 160), ImVec2(128, 128), 4.0f);
+  ASSERT_TRUE(visible.has_value());
+  EXPECT_FLOAT_EQ(visible->min.x, 20.0f);
+  EXPECT_FLOAT_EQ(visible->min.y, 10.0f);
+  EXPECT_FLOAT_EQ(visible->max.x, 50.0f);
+  EXPECT_FLOAT_EQ(visible->max.y, 50.0f);
+}
+
+TEST(PixelOverviewGeometryTest, ClampsFullAndPartialSheetEdges) {
+  const auto full = PixelOverviewVisibleRect(
+      ImVec2(10, 20), ImVec2(0, 0), ImVec2(1000, 1000), ImVec2(128, 64), 2.0f);
+  ASSERT_TRUE(full.has_value());
+  EXPECT_FLOAT_EQ(full->min.x, 0.0f);
+  EXPECT_FLOAT_EQ(full->min.y, 0.0f);
+  EXPECT_FLOAT_EQ(full->max.x, 128.0f);
+  EXPECT_FLOAT_EQ(full->max.y, 64.0f);
+  const auto edge =
+      PixelOverviewVisibleRect(ImVec2(-240, -112), ImVec2(0, 0),
+                               ImVec2(100, 100), ImVec2(128, 64), 2.0f);
+  ASSERT_TRUE(edge.has_value());
+  EXPECT_FLOAT_EQ(edge->min.x, 120.0f);
+  EXPECT_FLOAT_EQ(edge->min.y, 56.0f);
+  EXPECT_FLOAT_EQ(edge->max.x, 128.0f);
+  EXPECT_FLOAT_EQ(edge->max.y, 64.0f);
+}
+
+TEST(PixelOverviewGeometryTest, RejectsInvisibleOrInvalidViewport) {
+  EXPECT_FALSE(PixelOverviewVisibleRect(ImVec2(200, 200), ImVec2(0, 0),
+                                        ImVec2(100, 100), ImVec2(128, 128),
+                                        1.0f));
+  EXPECT_FALSE(PixelOverviewVisibleRect(
+      ImVec2(0, 0), ImVec2(0, 0), ImVec2(100, 100), ImVec2(128, 128), 0.0f));
+}
 
 class GraphicsWorkspaceLayoutTest : public ::testing::Test {
  protected:
@@ -1033,6 +1077,70 @@ TEST_F(GraphicsWorkspaceLayoutTest,
       state_.SetTool(PixelTool::kPencil);
     }
   }
+  EXPECT_TRUE(state_.modified_sheets.empty());
+}
+
+TEST_F(GraphicsWorkspaceLayoutTest, OverviewTracksZoomScrollAndFit) {
+  PixelEditorPanel pixel(&state_, nullptr);
+  state_.open_sheets.insert(0);
+  state_.SetZoom(16);
+  ImRect bounds;
+  ImVec2 size(340, 200);
+  const auto frame = [&] {
+    Frame([&] {
+      // Draw the overview before the canvas, as in the View popup.
+      const ImVec2 pos = ImGui::GetCursorScreenPos();
+      auto* draw = ImGui::GetWindowDrawList();
+      const int start = draw->VtxBuffer.Size;
+      PixelOverviewTestPeer::Draw(pixel);
+      bounds = ImRect(FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX);
+      for (int i = start; i < draw->VtxBuffer.Size; ++i) {
+        const auto& v = draw->VtxBuffer[i];
+        if (v.col == ImGui::GetColorU32(gui::GetSelectedColor())) {
+          bounds.Add(ImVec2(v.pos.x - pos.x, v.pos.y - pos.y));
+        }
+      }
+      ImGui::BeginChild("##CanvasArea", size, ImGuiChildFlags_None,
+                        ImGuiWindowFlags_HorizontalScrollbar);
+      PixelOverviewTestPeer::Canvas(pixel);
+      ImGui::EndChild();
+    });
+  };
+  // Allow the tab bar and scrollbar extents to settle.
+  for (int i = 0; i < 5; ++i)
+    frame();
+  auto* canvas = ActiveChild("##CanvasArea");
+  ASSERT_NE(canvas, nullptr);
+  ASSERT_FALSE(bounds.IsInverted());
+  const auto initial = bounds;
+  ASSERT_GT(canvas->ScrollMax.x, 160);
+  ASSERT_GT(canvas->ScrollMax.y, 128);
+  ImGui::SetScrollX(canvas, 160);
+  ImGui::SetScrollY(canvas, 128);
+  frame();
+  frame();
+  EXPECT_NEAR(bounds.Min.x - initial.Min.x, 5, 0.6f);
+  ASSERT_TRUE(SheetOrigin().has_value());
+  EXPECT_NEAR(bounds.Min.y,
+              (canvas->InnerClipRect.Min.y - SheetOrigin()->y) / 32, 1);
+  EXPECT_GT(bounds.Min.y, initial.Min.y);
+  EXPECT_NEAR(bounds.GetWidth(), initial.GetWidth(), 0.6f);
+  state_.SetZoom(8);
+  frame();
+  EXPECT_TRUE(bounds.IsInverted());  // No outline from the previous zoom.
+  frame();
+  EXPECT_NEAR(bounds.GetWidth(), initial.GetWidth() * 2, 2);
+  size = ImVec2(520, 300);
+  frame();
+  frame();
+  EXPECT_GT(bounds.GetWidth(), initial.GetWidth() * 2);
+  state_.SetZoom(2);
+  for (int i = 0; i < 4; ++i)
+    frame();
+  EXPECT_NEAR(bounds.Min.x, 0, 1);
+  EXPECT_NEAR(bounds.Min.y, 0, 1);
+  EXPECT_NEAR(bounds.Max.x, 64, 1);
+  EXPECT_NEAR(bounds.Max.y, 16, 1);
   EXPECT_TRUE(state_.modified_sheets.empty());
 }
 
