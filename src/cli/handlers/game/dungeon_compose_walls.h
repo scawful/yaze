@@ -8,8 +8,9 @@ class DungeonComposeWalls : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "dungeon-compose-walls"; }
   std::string GetUsage() const override {
-    return "dungeon-compose-walls --room=<hex> --outline='x,y;x,y;...' "
-           "[--open] [--family=upper|lower] [--bg=bg1|bg2 | --list=0|1|2] "
+    return "dungeon-compose-walls --room=<hex> [--outline='x,y;x,y;...'] "
+           "[--strip-door-surrounds] [--open] [--family=upper|lower] "
+           "[--bg=bg1|bg2 | --list=0|1|2] "
            "[--stairs='north,x,y;south,x,y'] [--protect='x,y,w,h;...'] "
            "[--replace=i,j,...] [--oracle-rails [--rail-margin=n]] "
            "[--surface=material|--floor-fill] [--interior-only] [--use-layout] "

@@ -455,6 +455,50 @@ std::vector<MinecartDockCandidate> FindCandidateReturnDockCells(
   return out;
 }
 
+RailStrokePlan PlanStraightRailCompaction(const Room& room) {
+  RailStrokePlan plan;
+  plan.room_id = room.id();
+  plan.collision_after = room.custom_collision();
+  const auto& objects = room.GetTileObjects();
+  for (size_t i = 0; i < objects.size();) {
+    const auto& first = objects[i];
+    const int sub = first.size();
+    const int id = sub == 0   ? 0x57
+                   : sub == 1 ? 0x58
+                   : sub == 7 ? 0x59
+                   : sub == 6 ? 0x5A
+                              : 0;
+    if (!id || first.id_ != 0x31 || first.is_expanded_ || first.x() > 62 ||
+        first.y() > 62) {
+      plan.objects_after.push_back(first);
+      ++i;
+      continue;
+    }
+    const bool horizontal = IsResizableHorizontalMinecartTrack(id);
+    int count = 1;
+    while (count < 16 && i + count < objects.size()) {
+      const auto& next = objects[i + count];
+      if (next.id_ != 0x31 || next.is_expanded_ || next.size() != sub ||
+          next.GetLayerValue() != first.GetLayerValue() || next.x() > 62 ||
+          next.y() > 62 ||
+          next.x() != first.x() + (horizontal ? 2 * count : 0) ||
+          next.y() != first.y() + (horizontal ? 0 : 2 * count))
+        break;
+      ++count;
+    }
+    if (count == 1) {
+      plan.objects_after.push_back(first);
+    } else {
+      plan.objects_after.emplace_back(id, first.x(), first.y(), count - 1,
+                                      first.GetLayerValue());
+      for (int j = 0; j < count; ++j)
+        plan.touched_cells.emplace_back(objects[i + j].x(), objects[i + j].y());
+    }
+    i += count;
+  }
+  return plan;
+}
+
 absl::StatusOr<RailStrokePlan> PlanRailCenterlineStroke(
     const Room& room, std::span<const std::pair<int, int>> centerline_tiles,
     RailStrokeStyle style, RailCrossingPolicy crossing_policy,

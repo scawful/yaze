@@ -145,6 +145,37 @@ Rom BuildTestOverworldRom(bool enable_oost_world1) {
   return rom;
 }
 
+TEST(OostTile16BankTest, InitializeDedicatedBanksInEitherOrder) {
+  for (int first : {1, 2}) {
+    auto base = BuildTestOverworldRom(false);
+    const auto original = base.vector();
+    auto copy = PlanOostBankCopy(base, first);
+    ASSERT_TRUE(copy.ok()) << copy.status();
+    EXPECT_EQ(base.vector(), original);
+    Rom next;
+    ASSERT_TRUE(next.LoadFromData(*copy).ok());
+    EXPECT_FALSE(PlanOostBankCopy(next, first).ok());
+    auto both = PlanOostBankCopy(next, 3 - first);
+    ASSERT_TRUE(both.ok()) << both.status();
+    auto header = InspectOostTile16Layout(*both);
+    ASSERT_TRUE(header.ok() && header->has_value());
+    for (auto spans :
+         {(**header).World1PcSpans(), (**header).World2PcSpans()}) {
+      size_t offset = (**header).world0_pc;
+      for (auto [begin, end] : spans) {
+        EXPECT_TRUE(std::equal(both->begin() + begin, both->begin() + end,
+                               original.begin() + offset));
+        offset += end - begin;
+      }
+    }
+    auto occupied = original;
+    occupied[first == 1 ? kOostDefaultWorld1HiPc : kOostDefaultWorld2LoPc] =
+        0x42;
+    ASSERT_TRUE(base.LoadFromData(occupied).ok());
+    EXPECT_FALSE(PlanOostBankCopy(base, first).ok());
+  }
+}
+
 TEST(OostTile16BankTest, AbsentOnLegacyRomReturnsNullopt) {
   Rom rom;
   std::vector<uint8_t> bytes(0x200000, 0xFF);
@@ -589,6 +620,58 @@ TEST(Tile16InventoryTest, JoinsTerrainMaterialTagsAndDuplicateFilter) {
   EXPECT_EQ(report.entries[retireable[0]].tile_id, 0x800);
 }
 
+TEST(Tile16SwapTest, CatalogPackingRejectsOverflowAndKeepsPinnedIDs) {
+  Rom rom = BuildTestOverworldRom(true);
+  Overworld ow(&rom);
+  ASSERT_TRUE(ow.Load(&rom).ok());
+  auto& grid = ow.GetMapTiles(1);
+  for (auto& col : grid)
+    std::fill(col.begin(), col.end(), 0x695);
+  grid[0][0] = 0x302;
+  grid[0][1] = 0x303;
+  grid[256][0] = 0x789;
+  const auto tile_before = ow.tiles16_for_world(1)[0x695];
+  const auto before = grid;
+  Tile16Catalog catalog;
+  catalog.world_scope = "abyss_world1";
+  catalog.categories.push_back(
+      {.id = "bridge", .range_start = 0x302, .range_end = 0x303});
+  std::map<uint16_t, std::set<std::string>> pins = {{0x302, {"ASM"}}};
+  EXPECT_FALSE(PackWorld1Tile16Catalog(ow, catalog, pins).ok());
+  catalog.tiles[0x695].category = "bridge";
+  catalog.tiles[0x303].category = "bridge";
+  EXPECT_FALSE(PackWorld1Tile16Catalog(ow, catalog, pins).ok());
+  EXPECT_EQ(grid, before);
+  catalog.categories[0].range_end = 0x304;
+  auto packed = PackWorld1Tile16Catalog(ow, catalog, pins);
+  ASSERT_TRUE(packed.ok()) << packed.status();
+  EXPECT_EQ(grid[0][0], 0x302);
+  EXPECT_EQ(grid[0][1], 0x303);
+  EXPECT_EQ(grid[0][2], 0x304);
+  EXPECT_EQ(grid[255][255], 0x304);
+  EXPECT_EQ(grid[256][0], 0x789);
+  {
+    auto& flags = core::FeatureFlags::get();
+    const auto saved_flags = flags;
+    absl::Cleanup restore([&]() { flags = saved_flags; });
+    flags.overworld.kSaveOverworldMaps = true;
+    flags.overworld.kSaveOverworldProperties = false;
+    flags.overworld.kSaveOverworldSprites = false;
+    flags.overworld.kSaveOverworldEntrances = false;
+    flags.overworld.kSaveOverworldExits = false;
+    flags.overworld.kSaveOverworldItems = false;
+    flags.kSaveAllPalettes = false;
+    flags.kSaveGfxGroups = false;
+    const auto save_status = ow.SaveNativeTerrain();
+    ASSERT_TRUE(save_status.ok()) << save_status;
+  }
+
+  Overworld reopened(&rom);
+  ASSERT_TRUE(reopened.Load(&rom).ok());
+  EXPECT_EQ(reopened.GetMapTiles(1)[0][2], 0x304);
+  EXPECT_TRUE(SameTile16(tile_before, reopened.tiles16_for_world(1)[0x304]));
+}
+
 TEST(Tile16SwapTest, SafeSwapRemapRelocateGuardsAndUndoRedo) {
   Rom rom = BuildTestOverworldRom(/*enable_oost_world1=*/true);
   Overworld ow(&rom);
@@ -643,6 +726,46 @@ TEST(Tile16SwapTest, SafeSwapRemapRelocateGuardsAndUndoRedo) {
   EXPECT_EQ(pin_preview->affected_b_cells, 2);
   EXPECT_EQ(pin_preview->total_affected_cells, 6);
   EXPECT_FALSE(ApplyTile16Swap(&ow, pinned_req).ok());
+
+  Tile16SwapRequest refs = pinned_req;
+  refs.mode = Tile16SwapMode::kSwapReferencesOnly;
+  refs.external_pins.clear();
+  refs.external_pins[0x302] = {"target"};
+  EXPECT_FALSE(ApplyTile16Swap(&ow, refs).ok());
+  refs.external_pins.clear();
+  auto subset = refs;
+  subset.selected_maps = std::set<int>{};
+  EXPECT_FALSE(PreviewTile16Swap(ow, subset).ok());
+  subset.selected_maps = std::set<int>{0x40, 0x01};
+  EXPECT_FALSE(PreviewTile16Swap(ow, subset).ok());
+  subset.selected_maps = std::set<int>{0x41, 0x42};
+  const auto outside = PreviewTile16Swap(ow, subset);
+  ASSERT_TRUE(outside.ok()) << outside.status();
+  EXPECT_EQ(outside->total_affected_cells, 0);
+  subset.selected_maps->insert(0x40);
+  subset.mode = Tile16SwapMode::kSwapBoth;
+  EXPECT_FALSE(PreviewTile16Swap(ow, subset).ok());
+  subset.mode = Tile16SwapMode::kRemapReferences;
+  std::swap(subset.tile_a, subset.tile_b);
+  const auto selected = PreviewTile16Swap(ow, subset);
+  ASSERT_TRUE(selected.ok()) << selected.status();
+  EXPECT_EQ(selected->total_affected_cells, 2);
+  subset.reject_hazard_target = true;
+  EXPECT_FALSE(ApplyTile16Swap(&ow, subset).ok());
+  const auto preview = PreviewTile16Swap(ow, refs);
+  ASSERT_TRUE(preview.ok()) << preview.status();
+  EXPECT_FALSE(preview->modifies_definitions);
+  EXPECT_EQ(preview->total_affected_cells, 6);
+  const auto exchanged = ApplyTile16Swap(&ow, refs);
+  ASSERT_TRUE(exchanged.ok()) << exchanged.status();
+  EXPECT_EQ(ow.GetMapTiles(1)[0][0], 0x302);
+  EXPECT_EQ(ow.GetMapTiles(1)[4][0], 0x695);
+  EXPECT_EQ(ow.GetMapTiles(0)[0][0], 0x695);
+  EXPECT_TRUE(SameTile16(ow.tiles16_for_world(1)[0x695], orig_w1_695));
+  EXPECT_TRUE(SameTile16(ow.tiles16_for_world(1)[0x302], orig_w1_302));
+  ASSERT_TRUE(UndoTile16Swap(&ow, *exchanged).ok());
+  EXPECT_EQ(ow.GetMapTiles(1)[0][0], 0x695);
+  EXPECT_EQ(ow.GetMapTiles(1)[4][0], 0x302);
 
   // 3. Swap Both (Defs + Refs) on World 1 with allow_pinned=true
   pinned_req.allow_pinned = true;

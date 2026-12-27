@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "absl/strings/str_format.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "util/macro.h"
 
 namespace yaze::zelda3 {
@@ -46,6 +47,70 @@ absl::Status WriteMap16SliceAtPc(Rom* rom, uint32_t table_pc,
 }
 
 }  // namespace
+
+absl::StatusOr<std::vector<uint8_t>> PlanOostBankCopy(const Rom& source,
+                                                      int world) {
+  if (world != 1 && world != 2)
+    return absl::InvalidArgumentError("Expected world 1 or 2");
+  const auto layout = source.InspectLyraLayout();
+  if (!rom::IsNativeSpecialOverworldLayout(layout) || layout.has_stale_crcs() ||
+      source.has_copier_header())
+    return absl::FailedPreconditionError(
+        "Requires a clean unheadered native directory");
+  const auto entry = std::find_if(
+      layout.entries.begin(), layout.entries.end(), [](const auto& e) {
+        return e.id == 400 && e.count == 4096 && e.stride == 8;
+      });
+  if (entry == layout.entries.end())
+    return absl::FailedPreconditionError("Missing shared Tile16 table");
+  ASSIGN_OR_RETURN(auto existing, InspectOostHeader(source));
+  auto header = existing.value_or(OostTile16BankHeader{});
+  if (header.tile16_count != 4096 || header.world_count != 3 ||
+      (world == 1 ? header.world1_active() : header.world2_active()))
+    return absl::FailedPreconditionError(
+        "Incompatible or already active OOST bank");
+  const auto& bytes = source.vector();
+  auto vacant = [&](size_t start, size_t size) {
+    return start <= bytes.size() && size <= bytes.size() - start &&
+           std::all_of(bytes.begin() + start, bytes.begin() + start + size,
+                       [](uint8_t b) { return b == 0 || b == 0xff; });
+  };
+  if (!existing) {
+    if (!vacant(kOostHeaderPc, kOostHeaderSize))
+      return absl::FailedPreconditionError("OOST metadata space is occupied");
+    header.world0_snes = entry->snes_address;
+    header.world2_snes = entry->snes_address;
+  }
+  if (world == 1) {
+    header.flags |= kOostFlagWorld1Active | kOostFlagWorld1Split16K;
+    header.world1_snes = kOostDefaultWorld1Snes;
+    header.world1_hi_snes = kOostDefaultWorld1HiSnes;
+  } else {
+    header.flags |= kOostFlagWorld2Active | kOostFlagWorld2Split16K;
+    header.world2_snes = kOostDefaultWorld2LoSnes;
+    header.world2_hi_snes = kOostDefaultWorld2HiSnes;
+  }
+  ASSIGN_OR_RETURN(auto encoded, EncodeOostHeaderBytes(header));
+  auto image = bytes;
+  std::copy(encoded.begin(), encoded.end(), image.begin() + kOostHeaderPc);
+  // Validate both banks against each other and the native directory before copying.
+  ASSIGN_OR_RETURN(auto parsed, InspectOostTile16Layout(image, &layout));
+  if (!parsed || parsed->world0_pc != entry->pc_address)
+    return absl::FailedPreconditionError(
+        "Shared bank disagrees with native directory");
+  const auto spans =
+      world == 1 ? parsed->World1PcSpans() : parsed->World2PcSpans();
+  size_t offset = entry->pc_address;
+  for (const auto& [start, end] : spans) {
+    if (!vacant(start, end - start))
+      return absl::FailedPreconditionError("Destination half-bank is occupied");
+    std::copy_n(bytes.begin() + offset, end - start, image.begin() + start);
+    offset += end - start;
+  }
+  if (offset != entry->pc_address + 32768)
+    return absl::DataLossError("Incomplete Tile16 copy");
+  return image;
+}
 
 absl::StatusOr<std::optional<OostTile16BankHeader>> InspectOostHeader(
     const Rom& rom) {

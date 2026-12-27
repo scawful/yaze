@@ -57,11 +57,18 @@ class RomWriteCommandHandler : public resources::CommandHandler {
     return "Write raw bytes to ROM at an address (dry-run unless --write)";
   }
   std::string GetUsage() const override {
-    return "rom-write --address <hex> --data <hex_string> [--write] "
+    return "rom-write (--address <hex> --data <hex_string> | --patch "
+           "<reviewed.json>) [--write] "
            "[--allow-project-rom] [--allow-lyra-layout-writes]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    if (parser.HasFlag("patch") || parser.GetString("patch")) {
+      if (parser.GetString("address") || parser.GetString("data"))
+        return absl::InvalidArgumentError(
+            "Use --patch without --address or --data");
+      return parser.RequireArgs({"patch"});
+    }
     return parser.RequireArgs({"address", "data"});
   }
 

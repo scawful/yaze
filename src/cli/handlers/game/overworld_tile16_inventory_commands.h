@@ -9,6 +9,36 @@
 
 namespace yaze::cli::handlers {
 
+class OverworldInitTile16BankCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "overworld-init-tile16-bank"; }
+  std::string GetDescription() const {
+    return "Preview a shared Tile16 bank copy into a vacant native OOST world";
+  }
+  Descriptor Describe() const override {
+    Descriptor d;
+    d.display_name = GetName();
+    d.summary = GetDescription();
+    d.entries = {{"--clean-sheet",
+                  "Pack World 1 using catalog categories and project pins", ""},
+                 {"--catalog", "Abyss Tile16 catalog JSON", ""},
+                 {"--asm-root", "Source root for pinned tiles", ""},
+                 {"--pins", "Pin manifest", ""},
+                 {"--world", "Dedicated world 1 or 2", ""},
+                 {"--output", "New scratch ROM path", ""},
+                 {"--write", "Save and verify the new image", ""}};
+    return d;
+  }
+  std::string GetUsage() const override {
+    return "overworld-init-tile16-bank --world 1|2 [--clean-sheet --catalog "
+           "FILE --asm-root DIR --pins FILE] [--write --output "
+           "<new.sfc>] [--format json]";
+  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 // `z3ed overworld-tile16-stats`
 // Live Tile16 frequency, category, hazard ($64/$65), ASM-pin, and OOST v1
 // World-1 bank inventory command.
@@ -100,12 +130,17 @@ class OverworldTile16SwapCommandHandler : public resources::CommandHandler {
         {"--tile-a", "Source Tile16 ID in hex (e.g. 0x695)", ""},
         {"--tile-b", "Target Tile16 ID in hex (e.g. 0x302)", ""},
         {"--mode",
-         "Operation mode: swap-both|swap-defs|remap|relocate (default "
+         "Operation mode: swap-both|swap-defs|swap-refs|remap|relocate "
+         "(default "
          "swap-both)",
          "swap-both"},
         {"--scope", "Cell scope: map|world|all (default world)", "world"},
         {"--world", "Target world when --scope=world: 0|lw, 1|dw, 2|sw", "0"},
         {"--map", "Target map ID in hex when --scope=map (e.g. 0x58)", ""},
+        {"--maps",
+         "Comma-separated hex maps within --world for remap or swap-refs", ""},
+        {"--reject-hazard-target", "Refuse $64/$65 bank targets during remap",
+         ""},
         {"--clear-source",
          "With --mode=relocate, zero out source Tile16 A definition", ""},
         {"--catalog", "Optional path to tile16 catalog JSON", ""},
@@ -131,8 +166,9 @@ class OverworldTile16SwapCommandHandler : public resources::CommandHandler {
 
   std::string GetUsage() const override {
     return "overworld-tile16-swap --tile-a <hex> --tile-b <hex> "
-           "[--mode swap-both|swap-defs|remap|relocate] "
-           "[--scope map|world|all] [--world 0|1|2|lw|dw|sw] [--map <hex>] "
+           "[--mode swap-both|swap-defs|swap-refs|remap|relocate] "
+           "[--scope map|world|all] [--maps <hex,...>] "
+           "[--reject-hazard-target] [--world 0|1|2|lw|dw|sw] [--map <hex>] "
            "[--clear-source] [--catalog <file.json>] "
            "[--pins <file.json[,...]>] [--project <path>] [--asm-root <dir>] "
            "[--allow-pinned] [--force] [--write] [--output <rom.sfc>] "

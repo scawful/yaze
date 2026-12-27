@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -160,15 +161,19 @@ absl::StatusOr<zelda3::Tile16SwapMode> ParseSwapModeArg(
   if (lower == "swap-defs" || lower == "defs" || lower == "definitions") {
     return zelda3::Tile16SwapMode::kSwapDefinitionsOnly;
   }
+  if (lower == "swap-refs") {
+    return zelda3::Tile16SwapMode::kSwapReferencesOnly;
+  }
   if (lower == "remap" || lower == "replace" || lower == "refs") {
     return zelda3::Tile16SwapMode::kRemapReferences;
   }
   if (lower == "relocate" || lower == "move") {
     return zelda3::Tile16SwapMode::kRelocate;
   }
-  return absl::InvalidArgumentError(absl::StrFormat(
-      "Invalid --mode '%s' (expected swap-both|swap-defs|remap|relocate)",
-      raw));
+  return absl::InvalidArgumentError(
+      absl::StrFormat("Invalid --mode '%s' (expected "
+                      "swap-both|swap-defs|swap-refs|remap|relocate)",
+                      raw));
 }
 
 absl::StatusOr<zelda3::Tile16SwapScope> ParseSwapScopeArg(
@@ -511,6 +516,111 @@ absl::Status OverworldTile16StatsCommandHandler::Execute(
 }
 
 // =============================================================================
+static absl::Status SaveTile16Terrain(zelda3::Overworld& overworld) {
+  auto& flags = core::FeatureFlags::get();
+  const auto saved_flags = flags;
+  absl::Cleanup restore_flags([&]() { flags = saved_flags; });
+  flags.overworld.kSaveOverworldMaps = true;
+  flags.overworld.kSaveOverworldProperties = false;
+  flags.overworld.kSaveOverworldSprites = false;
+  flags.overworld.kSaveOverworldEntrances = false;
+  flags.overworld.kSaveOverworldExits = false;
+  flags.overworld.kSaveOverworldItems = false;
+  flags.kSaveAllPalettes = false;
+  flags.kSaveGfxGroups = false;
+  return overworld.SaveNativeTerrain();
+}
+
+absl::Status OverworldInitTile16BankCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  const auto world = parser.GetString("world").value_or("");
+  if (world != "1" && world != "2")
+    return absl::InvalidArgumentError("--world must be 1 or 2");
+  if (parser.HasFlag("write") &&
+      parser.GetString("output").value_or("").empty())
+    return absl::InvalidArgumentError("--write requires --output");
+  return absl::OkStatus();
+}
+
+absl::Status OverworldInitTile16BankCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  RETURN_IF_ERROR(ValidateArgs(parser));
+  if (!rom || !rom->is_loaded())
+    return absl::FailedPreconditionError("ROM not loaded");
+  const int world = *parser.GetString("world") == "1" ? 1 : 2;
+  ASSIGN_OR_RETURN(auto image, zelda3::PlanOostBankCopy(*rom, world));
+  formatter.AddField("world", world);
+  formatter.AddField("definitions", 4096);
+  if (parser.HasFlag("clean-sheet")) {
+    if (world != 1 || parser.GetString("catalog").value_or("").empty() ||
+        parser.GetString("asm-root").value_or("").empty() ||
+        parser.GetStrings("pins").empty())
+      return absl::InvalidArgumentError(
+          "Clean sheet requires world 1, catalog, asm-root and pins");
+    Rom work;
+    RETURN_IF_ERROR(work.LoadFromData(image));
+    std::optional<zelda3::Tile16Catalog> catalog;
+    std::map<uint16_t, std::set<std::string>> pins;
+    RETURN_IF_ERROR(
+        LoadOptionalCatalogAndPins(work, project_, parser, &catalog, &pins));
+    if (!catalog)
+      return absl::InvalidArgumentError("Missing catalog");
+    auto ow = std::make_unique<zelda3::Overworld>(&work);
+    RETURN_IF_ERROR(ow->Load(&work));
+    const auto before = ow->GetMapTiles(1);
+    const auto original = ow->tiles16_for_world(1);
+    ASSIGN_OR_RETURN(const int count,
+                     zelda3::PackWorld1Tile16Catalog(*ow, *catalog, pins));
+    RETURN_IF_ERROR(SaveTile16Terrain(*ow));
+    auto check = std::make_unique<zelda3::Overworld>(&work);
+    RETURN_IF_ERROR(check->Load(&work));
+    const auto& grid = check->GetMapTiles(1);
+    const auto& defs = check->tiles16_for_world(1);
+    if (grid != ow->GetMapTiles(1) || defs.size() != original.size())
+      return absl::DataLossError("World 1 failed native readback");
+    for (size_t x = 0; x < 8 * 32; ++x)
+      for (size_t y = 0; y < 8 * 32; ++y) {
+        const auto& a = original[before[x][y]];
+        const auto& b = defs[grid[x][y]];
+        if (gfx::TileInfoToWord(a.tile0_) != gfx::TileInfoToWord(b.tile0_) ||
+            gfx::TileInfoToWord(a.tile1_) != gfx::TileInfoToWord(b.tile1_) ||
+            gfx::TileInfoToWord(a.tile2_) != gfx::TileInfoToWord(b.tile2_) ||
+            gfx::TileInfoToWord(a.tile3_) != gfx::TileInfoToWord(b.tile3_))
+          return absl::DataLossError("Changed Tile8 definition during repack");
+      }
+    image = work.vector();
+    formatter.AddField("world1_populated_entries", count);
+  }
+  if (!parser.HasFlag("write")) {
+    formatter.AddField("written", false);
+    return absl::OkStatus();
+  }
+  RETURN_IF_ERROR(rom->CheckLayoutSaveable());
+  if (rom->write_fence_depth() != 0)
+    return absl::PermissionDeniedError(
+        "Cannot initialize a bank within a write fence");
+  const auto path = *parser.GetString("output");
+  std::error_code ec;
+  const auto status = std::filesystem::symlink_status(path, ec);
+  if (status.type() != std::filesystem::file_type::not_found ||
+      IsOracleProjectRomPath(std::filesystem::path(path)))
+    return absl::PermissionDeniedError("Requires a new scratch output path");
+  Rom candidate;
+  RETURN_IF_ERROR(candidate.LoadFromData(image));
+  Rom::SaveSettings settings;
+  settings.filename = path;
+  settings.require_backup = true;
+  RETURN_IF_ERROR(candidate.SaveToFile(settings));
+  Rom reopened;
+  RETURN_IF_ERROR(reopened.LoadFromFile(path));
+  if (reopened.vector() != image)
+    return absl::DataLossError("Bank copy differs after reopening");
+  formatter.AddField("written", true);
+  formatter.AddField("verified_reload", true);
+  return absl::OkStatus();
+}
+
 // OverworldTile16SwapCommandHandler
 // =============================================================================
 
@@ -605,6 +715,23 @@ absl::Status OverworldTile16SwapCommandHandler::Execute(
   req.scope = scope;
   req.target_world = target_world;
   req.target_map_id = target_map;
+  req.reject_hazard_target = parser.HasFlag("reject-hazard-target");
+  if (parser.HasFlag("maps") || parser.GetString("maps").has_value()) {
+    const auto maps = parser.GetString("maps").value_or("");
+    if (maps.empty() || maps.back() == ',' ||
+        parser.GetString("map").has_value()) {
+      return absl::InvalidArgumentError("Use --maps=0x60,0x61 without --map");
+    }
+    req.selected_maps.emplace();
+    std::istringstream stream(maps);
+    std::string token;
+    while (std::getline(stream, token, ',')) {
+      ASSIGN_OR_RETURN(
+          const int id,
+          ParseHexIntArg(token, "--maps", 0, zelda3::kExpandedMapCount - 1));
+      req.selected_maps->insert(id);
+    }
+  }
   req.clear_source_on_relocate = parser.HasFlag("clear-source");
   req.allow_pinned = allow_pinned;
   req.allow_overwrite_used_target = force;
@@ -682,18 +809,7 @@ absl::Status OverworldTile16SwapCommandHandler::Execute(
   // Persist changes using either native terrain path or conventional save path.
   const auto lyra_layout = rom->InspectLyraLayout();
   if (rom::IsNativeSpecialOverworldLayout(lyra_layout)) {
-    auto& flags = core::FeatureFlags::get();
-    const auto saved_flags = flags;
-    absl::Cleanup restore_flags([&]() { flags = saved_flags; });
-    flags.overworld.kSaveOverworldMaps = true;
-    flags.overworld.kSaveOverworldProperties = false;
-    flags.overworld.kSaveOverworldSprites = false;
-    flags.overworld.kSaveOverworldEntrances = false;
-    flags.overworld.kSaveOverworldExits = false;
-    flags.overworld.kSaveOverworldItems = false;
-    flags.kSaveAllPalettes = false;
-    flags.kSaveGfxGroups = false;
-    RETURN_IF_ERROR(overworld.SaveNativeTerrain());
+    RETURN_IF_ERROR(SaveTile16Terrain(overworld));
   } else {
     ScopedRomTransaction tx(*rom);
     if (preview.modifies_definitions) {

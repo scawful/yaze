@@ -10,6 +10,20 @@
 namespace yaze::zelda3 {
 namespace {
 
+TEST(DoorPositionManagerTest, ManualSurroundChecksBothFacesAndExcludesPillars) {
+  const auto match = DoorPositionManager::IsManualSurround;
+  constexpr auto normal = DoorType::NormalDoor;
+  EXPECT_TRUE(match(0, DoorDirection::North, normal, 5, 13, 3, 0));
+  EXPECT_TRUE(match(0, DoorDirection::West, normal, 0x81, 1, 18, 0));
+  EXPECT_TRUE(match(6, DoorDirection::North, normal, 6, 17, 27, 1));
+  EXPECT_TRUE(match(6, DoorDirection::West, normal, 0x65, 27, 14, 0));
+  EXPECT_FALSE(match(0, DoorDirection::North, normal, 5, 63, 57, 0));
+  EXPECT_FALSE(match(0, DoorDirection::North, normal, 0x65, 13, 3, 0));
+  EXPECT_FALSE(match(0, DoorDirection::North, normal, 5, 13, 3, 2));
+  EXPECT_FALSE(
+      match(0, DoorDirection::North, static_cast<DoorType>(0x12), 5, 13, 3, 0));
+}
+
 TEST(DoorPositionManagerTest, PositionToTileCoordsMatchesUsdasmTables) {
   const std::array<std::pair<int, int>, 12> kNorthExpected = {
       std::pair{14, 4},  std::pair{30, 4},  std::pair{46, 4},

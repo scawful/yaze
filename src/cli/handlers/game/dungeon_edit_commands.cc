@@ -1775,46 +1775,47 @@ absl::Status DungeonSetCollisionTileCommandHandler::Execute(
 
   bool do_write = parser.HasFlag("write");
 
-  // Parse tile specifications: "x,y,tile;x,y,tile;..."
+  // Rectangle dimensions are counts in Tile8 cells, never inclusive ends.
   struct TileSpec {
     int x, y, tile;
+    bool clear = false;
   };
   std::vector<TileSpec> specs;
-
-  for (absl::string_view entry :
-       absl::StrSplit(tiles_str, ';', absl::SkipEmpty())) {
-    std::vector<std::string> parts =
-        absl::StrSplit(entry, ',', absl::SkipEmpty());
-    if (parts.size() != 3) {
+  std::set<int> targets;
+  int marker = -1;
+  if (parser.HasFlag("replace-marker") || parser.GetString("replace-marker")) {
+    ASSIGN_OR_RETURN(auto value, GetRequiredString(parser, "replace-marker"));
+    if (!ParseHexString(value, &marker) || marker < 1 || marker > 255) {
+      return absl::InvalidArgumentError("--replace-marker needs 0x01..0xFF");
+    }
+  }
+  for (absl::string_view entry : absl::StrSplit(tiles_str, ';')) {
+    std::vector<std::string> parts = absl::StrSplit(entry, ',');
+    int x, y, tile;
+    int width = 1, height = 1;
+    if ((parts.size() != 3 && parts.size() != 5) ||
+        !absl::SimpleAtoi(parts[0], &x) || !absl::SimpleAtoi(parts[1], &y) ||
+        (parts.size() == 5 && (!absl::SimpleAtoi(parts[2], &width) ||
+                               !absl::SimpleAtoi(parts[3], &height))) ||
+        !ParseHexString(parts.back(), &tile)) {
       return absl::InvalidArgumentError(absl::StrFormat(
-          "Invalid tile spec '%s'. Expected x,y,tile (e.g. 10,5,0xB7)", entry));
+          "Invalid tile spec '%s'. Expected x,y,tile or x,y,w,h,tile", entry));
     }
-    TileSpec spec;
-
-    // x and y are decimal tile coords
-    if (!absl::SimpleAtoi(parts[0], &spec.x)) {
+    if (x < 0 || x >= 64 || y < 0 || y >= 64 || width <= 0 || height <= 0 ||
+        width > 64 - x || height > 64 - y) {
+      return absl::InvalidArgumentError("Tile rectangle out of range (0-63)");
+    }
+    if (tile < 0 || tile > 255 || (marker >= 0 && tile != marker)) {
       return absl::InvalidArgumentError(
-          absl::StrFormat("Invalid X coord '%s'", parts[0]));
+          "Tile must be 0x00-0xFF and match --replace-marker when provided");
     }
-    if (!absl::SimpleAtoi(parts[1], &spec.y)) {
-      return absl::InvalidArgumentError(
-          absl::StrFormat("Invalid Y coord '%s'", parts[1]));
+    for (int row = y; row < y + height; ++row) {
+      for (int col = x; col < x + width; ++col) {
+        if (targets.insert(row * 64 + col).second || marker < 0) {
+          specs.push_back({col, row, tile});
+        }
+      }
     }
-    if (!ParseHexString(parts[2], &spec.tile)) {
-      return absl::InvalidArgumentError(
-          absl::StrFormat("Invalid tile value '%s'. Must be hex.", parts[2]));
-    }
-
-    // Validate ranges
-    if (spec.x < 0 || spec.x > 63 || spec.y < 0 || spec.y > 63) {
-      return absl::InvalidArgumentError(absl::StrFormat(
-          "Tile coords (%d,%d) out of range (0-63)", spec.x, spec.y));
-    }
-    if (spec.tile < 0 || spec.tile > 0xFF) {
-      return absl::InvalidArgumentError("Tile value must be 0x00-0xFF");
-    }
-
-    specs.push_back(spec);
   }
 
   if (specs.empty()) {
@@ -1824,18 +1825,37 @@ absl::Status DungeonSetCollisionTileCommandHandler::Execute(
   // Load room with custom collision data
   zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
 
+  if (marker >= 0) {
+    for (int cell = 0; cell < 4096; ++cell) {
+      const int x = cell % 64, y = cell / 64;
+      if (!room.HasCollisionOverride(x, y))
+        continue;
+      if (room.GetCollisionTile(x, y) == marker) {
+        if (!targets.count(cell))
+          specs.push_back({x, y, 0, true});
+      } else if (targets.count(cell)) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Marker overlaps another collision override at %d,%d", x, y));
+      }
+    }
+  }
+
   formatter.BeginObject("Set Collision Tiles");
   formatter.AddHexField("room_id", room_id, 2);
   formatter.AddField("had_custom_collision", room.has_custom_collision());
   formatter.AddField("tile_count", static_cast<int>(specs.size()));
   formatter.AddField("mode", do_write ? "write" : "dry-run");
 
-  // Every tuple sets an explicit override; 00 is floor, not removal.
+  // Only obsolete markers clear overrides. Explicit 00 still sets floor.
   formatter.BeginArray("changes");
   for (const auto& spec : specs) {
     uint8_t old_value = room.GetCollisionTile(spec.x, spec.y);
     const bool old_override_present = room.HasCollisionOverride(spec.x, spec.y);
-    room.SetCollisionTile(spec.x, spec.y, static_cast<uint8_t>(spec.tile));
+    if (spec.clear) {
+      room.ClearCollisionTile(spec.x, spec.y);
+    } else {
+      room.SetCollisionTile(spec.x, spec.y, static_cast<uint8_t>(spec.tile));
+    }
 
     formatter.BeginObject();
     formatter.AddField("x", spec.x);

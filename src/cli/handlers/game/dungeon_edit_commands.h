@@ -741,7 +741,7 @@ class DungeonSetCollisionTileCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "dungeon-set-collision-tile --room <hex> "
-           "--tiles <x,y,tile>[;<x,y,tile>...] "
+           "--tiles <x,y,tile|x,y,w,h,tile>[;...] [--replace-marker <hex>] "
            "[--write] [--allow-lyra-layout-writes|--experimental-page-tile16] "
            "[--format <json|text>]";
   }

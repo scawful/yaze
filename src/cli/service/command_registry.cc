@@ -321,8 +321,14 @@ void CommandRegistry::RegisterHandlers(
             "--report=/tmp/preflight.json"};
       } else if (name == "dungeon-set-collision-tile") {
         metadata.description =
-            "Set one or more custom collision tiles in a dungeon room";
+            "Set one or more custom collision tiles or rectangles "
+            "(x,y,w,h,tile). "
+            "--replace-marker clears only that marker outside the supplied set "
+            "and refuses conflicts inside it. Explicit 00 sets floor.";
         metadata.examples = {
+            "z3ed dungeon-set-collision-tile --room=0x27 "
+            "--tiles=\"5,41,48,3,0xF5;42,15,3,26,0xF5\" --replace-marker=0xF5 "
+            "--rom=/tmp/oos-work.sfc --format=json",
             "z3ed dungeon-set-collision-tile --room=0xB8 "
             "--tiles=\"10,5,0xB7;50,45,0xBA\" --rom=/tmp/oos-work.sfc "
             "--format=json",
@@ -555,6 +561,8 @@ void CommandRegistry::RegisterHandlers(
             "z3ed rom-compare --rom=target.sfc --baseline=vanilla.sfc"};
       } else if (name == "rom-write") {
         metadata.examples = {
+            "z3ed rom-write --rom=/tmp/oos-work.sfc --patch=reviewed.json "
+            "--format=json",
             "z3ed rom-write --rom=/tmp/oos-work.sfc --address=0x15819C "
             "--data=\"0C\" --write --format=json"};
       }

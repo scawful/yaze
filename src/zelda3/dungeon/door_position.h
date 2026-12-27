@@ -30,6 +30,12 @@ namespace zelda3 {
  */
 class DoorPositionManager {
  public:
+  // Short manual jambs beside a stored door, including both faces of a
+  // dividing wall. These are review candidates, never automatic deletions.
+  static bool IsManualSurround(uint8_t position, DoorDirection direction,
+                               DoorType type, int object_id, int x, int y,
+                               int size);
+
   // Room dimensions in tiles (64x64 for standard rooms)
   static constexpr int kRoomWidthTiles = 64;
   static constexpr int kRoomHeightTiles = 64;
