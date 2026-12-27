@@ -224,6 +224,32 @@ TEST(MinecartRouteModelTest,
   EXPECT_EQ(blocked.end_room_id, 0x99);
 }
 
+TEST(MinecartEditOpsTest, StraightCompactionRespectsOrderListAndRunLimit) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  Room room(0x89, &rom);
+  auto& objects = room.GetTileObjects();
+  for (int i = 0; i < 17; ++i)
+    objects.emplace_back(0x31, i * 2, 10, 7, 0);
+  objects.emplace_back(0x31, 34, 10, 7, 1);
+  objects.emplace_back(0x31, 12, 14, 1, 1);
+  objects.emplace_back(0x31, 12, 16, 1, 1);
+  objects.emplace_back(0x01, 12, 18, 1, 1);
+  objects.emplace_back(0x31, 12, 18, 1, 1);
+  room.custom_collision().SetOverride(15, 0xB7);
+  const auto plan = PlanStraightRailCompaction(room);
+  ASSERT_EQ(plan.objects_after.size(), 6u);
+  EXPECT_EQ(plan.objects_after[0].id_, 0x59);
+  EXPECT_EQ(plan.objects_after[0].size(), 15);
+  EXPECT_EQ(plan.objects_after[1].id_, 0x31);
+  EXPECT_EQ(plan.objects_after[2].GetLayerValue(), 1);
+  EXPECT_EQ(plan.objects_after[3].id_, 0x58);
+  EXPECT_EQ(plan.objects_after[3].size(), 1);
+  EXPECT_EQ(plan.objects_after[4].id_, 1);
+  EXPECT_EQ(plan.objects_after[5].id_, 0x31);
+  EXPECT_EQ(plan.collision_after, room.custom_collision());
+}
+
 TEST(MinecartEditOpsTest, AttachAndMoveReturnDockPreserveOrderAndStarts) {
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());

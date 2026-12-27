@@ -324,6 +324,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldTile16StatsCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldTile16WorkspaceCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldInitTile16BankCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16SwapCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16CatalogCommandHandler>());
   handlers.push_back(std::make_unique<OverworldScratchListCommandHandler>());

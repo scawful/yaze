@@ -144,6 +144,44 @@ uint8_t DoorPositionManager::SnapToNearestPosition(int canvas_x, int canvas_y,
   return static_cast<uint8_t>(start_pos + nearest_idx);
 }
 
+bool DoorPositionManager::IsManualSurround(uint8_t position,
+                                           DoorDirection direction,
+                                           DoorType type, int object_id, int x,
+                                           int y, int size) {
+  const int code = static_cast<uint8_t>(type);
+  if (size < 0 || size > 1 || position >= 12 || code == 0x12 || code == 0x14 ||
+      code == 0x16) {
+    return false;
+  }
+  const bool horizontal =
+      direction == DoorDirection::North || direction == DoorDirection::South;
+  const bool jamb = horizontal ? (object_id == 0x05 || object_id == 0x06 ||
+                                  object_id == 0x3A || object_id == 0x3B)
+                               : (object_id == 0x65 || object_id == 0x66 ||
+                                  object_id == 0x76 || object_id == 0x77 ||
+                                  object_id == 0x81 || object_id == 0x82);
+  if (!jamb)
+    return false;
+  auto matches = [&](uint8_t pos, DoorDirection face) {
+    const auto [tx, ty] = PositionToTileCoords(pos, face);
+    const int along = horizontal ? x - tx : y - ty;
+    const int across = horizontal ? y - ty : x - tx;
+    const int offset =
+        face == DoorDirection::North || face == DoorDirection::West ? -1 : 1;
+    return std::abs(across - offset) <= 1 &&
+           (std::abs(along + 1) <= 1 || std::abs(along - 3) <= 1);
+  };
+  if (matches(position, direction))
+    return true;
+  if (position < 6)
+    return false;
+  if (direction == DoorDirection::North)
+    return matches(position - 6, DoorDirection::South);
+  if (direction == DoorDirection::West)
+    return matches(position - 6, DoorDirection::East);
+  return false;
+}
+
 std::pair<int, int> DoorPositionManager::PositionToTileCoords(
     uint8_t position, DoorDirection direction) {
   int pos_idx = position & 0x0F;

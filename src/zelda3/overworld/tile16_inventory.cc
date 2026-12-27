@@ -183,7 +183,8 @@ std::vector<int> ResolveSwapMapIds(const Overworld& ow,
       break;
     case Tile16SwapScope::kWorld:
       for (int id = 0; id < map_count; ++id) {
-        if (WorldForOverworldMap(id) == req.target_world) {
+        if (WorldForOverworldMap(id) == req.target_world &&
+            (!req.selected_maps || req.selected_maps->count(id))) {
           map_ids.push_back(id);
         }
       }
@@ -854,6 +855,78 @@ void AttachTile16DuplicateSummaries(
   }
 }
 
+absl::StatusOr<int> PackWorld1Tile16Catalog(
+    Overworld& ow, const Tile16Catalog& catalog,
+    const std::map<uint16_t, std::set<std::string>>& pins) {
+  if (!ow.HasDedicatedWorldTile16(1) || catalog.world_scope != "abyss_world1")
+    return absl::InvalidArgumentError("Requires World 1 and an Abyss catalog");
+  auto& grid = ow.GetMapTiles(1);
+  auto& defs = *ow.mutable_tiles16_for_world(1);
+  // GetMapTiles has a 512-square backing store. Only 8x8 physical
+  // pages of 32x32 Tile16s belong to the world.
+  constexpr size_t side = 8 * 32;
+  if (defs.size() != 4096 || grid.size() < side)
+    return absl::FailedPreconditionError("Incomplete Abyss data");
+  std::set<uint16_t> used, fixed;
+  for (size_t x = 0; x < side; ++x) {
+    const auto& col = grid[x];
+    if (col.size() < side)
+      return absl::FailedPreconditionError("Incomplete Abyss column");
+    used.insert(col.begin(), col.begin() + side);
+  }
+  for (const auto& pin : pins)
+    fixed.insert(pin.first);
+  for (const auto& pin : CollectBankEventOverlayPins(ow, 1))
+    fixed.insert(pin.first);
+  for (const auto& [id, row] : catalog.tiles)
+    if (row.pinned)
+      fixed.insert(id);
+  std::vector<gfx::Tile16> next(defs.size());
+  std::map<uint16_t, uint16_t> mapping;
+  for (auto id : fixed) {
+    if (id >= defs.size())
+      return absl::OutOfRangeError("Invalid pinned tile");
+    next[id] = defs[id];
+    mapping[id] = id;
+  }
+  std::map<std::string, std::pair<int, int>> bands;
+  for (const auto& row : catalog.categories) {
+    if (row.range_end >= defs.size() || row.range_start > row.range_end ||
+        !bands.emplace(row.id, std::make_pair(row.range_start, row.range_end))
+             .second)
+      return absl::InvalidArgumentError("Invalid catalog category");
+  }
+  auto occupied = fixed;
+  for (auto id : used) {
+    if (id >= defs.size())
+      return absl::OutOfRangeError("Invalid world tile");
+    if (fixed.count(id))
+      continue;
+    const auto* row = catalog.Find(id);
+    if (!row || !bands.count(row->category))
+      return absl::FailedPreconditionError(
+          absl::StrFormat("No category for 0x%03X", id));
+    auto& [slot, last] = bands.at(row->category);
+    while (slot <= last && occupied.count(slot))
+      ++slot;
+    if (slot > last)
+      return absl::ResourceExhaustedError("No free slot in " + row->category);
+    next[slot] = defs[id];
+    mapping[id] = slot;
+    occupied.insert(slot++);
+  }
+  for (size_t x = 0; x < side; ++x)
+    for (size_t y = 0; y < side; ++y)
+      grid[x][y] = mapping.at(grid[x][y]);
+  defs.swap(next);
+  return static_cast<int>(used.size());
+}
+
+static bool SwapsBothReferences(Tile16SwapMode mode) {
+  return mode == Tile16SwapMode::kSwapBoth ||
+         mode == Tile16SwapMode::kSwapReferencesOnly;
+}
+
 absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
     const Overworld& overworld, const Tile16SwapRequest& request) {
   if (!overworld.is_loaded()) {
@@ -870,7 +943,7 @@ absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
        request.mode == Tile16SwapMode::kSwapDefinitionsOnly ||
        request.mode == Tile16SwapMode::kRelocate);
   const bool modifies_cells =
-      page_replace || (request.mode == Tile16SwapMode::kSwapBoth ||
+      page_replace || (SwapsBothReferences(request.mode) ||
                        request.mode == Tile16SwapMode::kRemapReferences ||
                        request.mode == Tile16SwapMode::kRelocate);
 
@@ -890,6 +963,28 @@ absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
         "Dedicated OOST v1 per-world Tile16 bank is active: scope definition "
         "swaps to a specific world (--scope=world --world=0|1|2) to prevent "
         "cross-bank mismatch");
+  }
+
+  if (request.selected_maps) {
+    if (request.scope != Tile16SwapScope::kWorld ||
+        request.selected_maps->empty() ||
+        (request.mode != Tile16SwapMode::kRemapReferences &&
+         request.mode != Tile16SwapMode::kSwapReferencesOnly)) {
+      return absl::InvalidArgumentError(
+          "--maps requires a nonempty world subset with remap or swap-refs");
+    }
+    for (int id : *request.selected_maps) {
+      if (id < 0 || id >= overworld.materialized_map_count() ||
+          WorldForOverworldMap(id) != request.target_world) {
+        return absl::InvalidArgumentError("Selected map outside target world");
+      }
+    }
+  }
+  if (request.reject_hazard_target &&
+      (request.mode != Tile16SwapMode::kRemapReferences ||
+       request.scope == Tile16SwapScope::kAllWorlds)) {
+    return absl::InvalidArgumentError(
+        "--reject-hazard-target requires a single-world remap");
   }
 
   const int world_bank = ResolveSwapWorldBank(overworld, request);
@@ -920,6 +1015,11 @@ absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
       overworld, world_bank, request.tile_b, request.catalog,
       request.external_pins, overlay_pins, &preview.tile_b_pinned,
       &preview.tile_b_hazard_64, &preview.tile_b_hazard_65, &pin_b_sources);
+
+  if (request.reject_hazard_target &&
+      (preview.tile_b_hazard_64 || preview.tile_b_hazard_65)) {
+    return absl::FailedPreconditionError("Replacement contains $64/$65 hazard");
+  }
 
   if (page_replace) {
     const auto& layout = overworld.descriptor_layout();
@@ -988,14 +1088,13 @@ absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
         for (int y = y0; y < y_end; ++y) {
           const uint16_t tid = col[y];
           if ((tid == request.tile_a ||
-               (request.mode == Tile16SwapMode::kSwapBoth &&
-                tid == request.tile_b)) &&
+               (SwapsBothReferences(request.mode) && tid == request.tile_b)) &&
               preview.first_placements.size() < 8)
             preview.first_placements.push_back({map_id, x - x0, y - y0});
           if (tid == request.tile_a) {
             ++preview.affected_a_cells;
             ++map_changed;
-          } else if (request.mode == Tile16SwapMode::kSwapBoth &&
+          } else if (SwapsBothReferences(request.mode) &&
                      tid == request.tile_b) {
             ++preview.affected_b_cells;
             ++map_changed;
@@ -1022,10 +1121,10 @@ absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
   // Warnings & safety guards
   // Every swap mode mutates Tile16 A (either changing its definition or
   // remapping/relocating its map cells without rewriting event_overlay streams
-  // or ASM pins). Modes that write Tile16 B's definition also mutate B.
+  // or ASM pins). Bidirectional swaps also mutate B references.
   const bool mutates_a = true;
   const bool mutates_b =
-      (request.mode == Tile16SwapMode::kSwapBoth ||
+      (SwapsBothReferences(request.mode) ||
        request.mode == Tile16SwapMode::kSwapDefinitionsOnly ||
        request.mode == Tile16SwapMode::kRelocate);
 
@@ -1042,7 +1141,7 @@ absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
     preview.has_pin_warning = true;
     preview.requires_force = true;
     preview.warnings.push_back(absl::StrFormat(
-        "ASM-PINNED: Tile16 0x%03X definition would be modified (pinned by: "
+        "ASM-PINNED: Tile16 0x%03X would be modified (pinned by: "
         "%s)",
         request.tile_b,
         pin_b_sources.empty() ? "ASM/event_overlay"
@@ -1158,7 +1257,7 @@ absl::StatusOr<Tile16SwapUndoRecord> ApplyTile16Swap(
           uint16_t next = cur;
           if (cur == request.tile_a) {
             next = request.tile_b;
-          } else if (request.mode == Tile16SwapMode::kSwapBoth &&
+          } else if (SwapsBothReferences(request.mode) &&
                      cur == request.tile_b) {
             next = request.tile_a;
           }
@@ -1175,7 +1274,7 @@ absl::StatusOr<Tile16SwapUndoRecord> ApplyTile16Swap(
   record.description =
       absl::StrFormat("%s Tile16 0x%03X %s 0x%03X (%zu cells)",
                       Tile16SwapModeName(request.mode), request.tile_a,
-                      (request.mode == Tile16SwapMode::kSwapBoth ||
+                      (SwapsBothReferences(request.mode) ||
                        request.mode == Tile16SwapMode::kSwapDefinitionsOnly)
                           ? "<->"
                           : "->",
@@ -1272,6 +1371,8 @@ const char* Tile16SwapModeName(Tile16SwapMode mode) {
       return "Swap Defs + Refs";
     case Tile16SwapMode::kSwapDefinitionsOnly:
       return "Swap Defs Only";
+    case Tile16SwapMode::kSwapReferencesOnly:
+      return "Swap Refs Only";
     case Tile16SwapMode::kRemapReferences:
       return "Remap Refs";
     case Tile16SwapMode::kRelocate:

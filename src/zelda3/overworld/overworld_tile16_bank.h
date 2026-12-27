@@ -16,6 +16,10 @@
 
 namespace yaze::zelda3 {
 
+// Copy native directory entry 400 to unused OOST half-banks on a new image.
+absl::StatusOr<std::vector<uint8_t>> PlanOostBankCopy(const Rom& rom,
+                                                      int world);
+
 // Inspects the 32-byte OOST v1 header at PC 0x07FF10 ($0F:FF10).
 // Returns std::nullopt when no "OOST" magic is present (vanilla/legacy ROMs).
 // Returns InvalidArgumentError when "OOST" magic is present but malformed or

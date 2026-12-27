@@ -240,6 +240,10 @@ resources::CommandHandler::Descriptor DungeonComposeWalls::Describe() const {
        ""},
       {"--rail-margin",
        "Additional Tile8 clearance around Oracle rails (default 0)", ""},
+      {"--strip-door-surrounds",
+       "Plan removal of short manual jambs flanking stored doors. Review "
+       "the hash-bound plan before applying. Use alone.",
+       ""},
       {"--interior-only",
        "Furnish the supplied floor boundary inside existing walls", ""},
       {"--surface",
@@ -283,7 +287,7 @@ resources::CommandHandler::Descriptor DungeonComposeWalls::Describe() const {
 
 absl::Status DungeonComposeWalls::ValidateArgs(
     const resources::ArgumentParser& parser) {
-  RETURN_IF_ERROR(parser.RequireArgs({"room", "outline"}));
+  RETURN_IF_ERROR(parser.RequireArgs({"room"}));
   for (const char* key :
        {"bg", "family", "list", "stairs", "protect", "replace", "dress",
         "sample", "at", "donor", "rail-margin", "surface", "access-entrance",
@@ -292,6 +296,21 @@ absl::Status DungeonComposeWalls::ValidateArgs(
       return absl::InvalidArgumentError(
           absl::StrFormat("--%s requires a value", key));
   }
+  const bool has_outline = parser.GetString("outline").has_value();
+  const bool strip = parser.HasFlag("strip-door-surrounds");
+  if (parser.HasExplicitValue("strip-door-surrounds") ||
+      (strip && (has_outline || parser.GetString("replace") ||
+                 parser.GetString("protect") || parser.GetString("stairs") ||
+                 parser.GetString("door-cuts") || parser.GetString("list") ||
+                 parser.GetString("family") || parser.GetString("bg") ||
+                 parser.GetString("surface") || parser.GetString("dress") ||
+                 parser.HasFlag("floor-fill") || parser.HasFlag("use-layout") ||
+                 parser.HasFlag("oracle-rails") || parser.HasFlag("open")))) {
+    return absl::InvalidArgumentError("Use --strip-door-surrounds alone");
+  }
+  if (!strip && !has_outline)
+    return absl::InvalidArgumentError(
+        "Provide --outline or --strip-door-surrounds");
   if (parser.HasExplicitValue("oracle-rails") ||
       parser.HasExplicitValue("use-layout") ||
       parser.HasExplicitValue("floor-fill") ||
@@ -371,8 +390,8 @@ absl::Status DungeonComposeWalls::Execute(
     outline.object_list = (*bg == "bg2") ? 1 : 0;
   }
 
-  const auto vertices = *parser.GetString("outline");
-  for (auto vertex : absl::StrSplit(vertices, ';')) {
+  const auto vertices = parser.GetString("outline").value_or("");
+  for (auto vertex : absl::StrSplit(vertices, ';', absl::SkipEmpty())) {
     ASSIGN_OR_RETURN(auto p, Tuple<2>(vertex));
     outline.vertices.push_back({p[0], p[1]});
   }
@@ -405,7 +424,26 @@ absl::Status DungeonComposeWalls::Execute(
   auto room = zelda3::LoadRoomFromRomWithObjectStream(rom, room_id,
                                                       stream.encoded_stream);
   const auto& objects = room.GetTileObjects();
+  if (!room.object_load_status().ok())
+    return room.object_load_status();
   std::set<int> replace;
+  if (parser.HasFlag("strip-door-surrounds")) {
+    for (size_t i = 0; i < objects.size(); ++i) {
+      const auto& o = objects[i];
+      if (o.is_expanded_ || !zelda3::UsesRoomObjectStream(o))
+        continue;
+      for (const auto& door : room.GetDoors()) {
+        if (zelda3::DoorPositionManager::IsManualSurround(
+                door.position, door.direction, door.type, o.id_, o.x(), o.y(),
+                o.size())) {
+          replace.insert(static_cast<int>(i));
+          break;
+        }
+      }
+    }
+    if (replace.empty())
+      return absl::NotFoundError("No short manual door surrounds in this room");
+  }
   if (auto indices = parser.GetString("replace")) {
     for (auto field : absl::StrSplit(*indices, ',')) {
       ASSIGN_OR_RETURN(int i,
@@ -509,7 +547,9 @@ absl::Status DungeonComposeWalls::Execute(
 
   bool interior_only = parser.HasFlag("interior-only");
   std::vector<zelda3::WallPiece> pieces;
-  if (interior_only) {
+  if (parser.HasFlag("strip-door-surrounds")) {
+    // Removal only. No new wall pieces.
+  } else if (interior_only) {
     RETURN_IF_ERROR(zelda3::ValidateFloorOutline(outline));
   } else {
     ASSIGN_OR_RETURN(pieces, zelda3::ComposeDungeonWalls(outline, obstacles));

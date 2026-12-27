@@ -130,11 +130,13 @@ class DungeonMinecartDrawRailCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "dungeon-minecart-draw-rail"; }
   std::string GetDescription() const {
-    return "Draw a centerline minecart rail stroke with crossing checks";
+    return "Draw a centerline stroke or compact consecutive Oracle straight "
+           "rails";
   }
   std::string GetUsage() const override {
     return "dungeon-minecart-draw-rail --room <hex> "
-           "--path \"x0,y0;x1,y1;...\" [--style <floor|pit>] "
+           "(--compact-straights | --path \"x0,y0;x1,y1;...\") [--style "
+           "<floor|pit>] "
            "[--crossing <ask|junction|separate-floor>] [--cap-endpoints] "
            "[--manifest <json>] [--write] [--format <json|text>]";
   }

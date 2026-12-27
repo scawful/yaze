@@ -897,6 +897,39 @@ TEST(DungeonEditCommandsTest, SetCollisionTileRejectsRoomIdOutOfRange) {
   ExpectInvalidArgument(status, "Room ID out of range");
 }
 
+TEST(DungeonEditCommandsTest, CollisionMarkerRectanglesReopenAndPreserveFloor) {
+  Rom rom;
+  InitializeCollisionEditRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  std::string output;
+  auto apply = [&](std::string tiles, bool replace) {
+    handlers::DungeonSetCollisionTileCommandHandler handler;
+    std::vector<std::string> args = {"--room=0x00", "--tiles=" + tiles,
+                                     "--format=json", "--write"};
+    if (replace)
+      args.push_back("--replace-marker=0xF5");
+    return handler.Run(args, &rom, &output);
+  };
+  ASSERT_TRUE(apply("4,5,0x00;10,5,0xF5", false).ok());
+  const auto baseline = rom.vector();
+  EXPECT_FALSE(apply("63,63,2,1,0xF5", true).ok());
+  EXPECT_FALSE(apply("4,5,2,2,0xF5", true).ok());
+  EXPECT_FALSE(apply("4,5,2,2,0x00", true).ok());
+  EXPECT_EQ(rom.vector(), baseline);
+  ASSERT_TRUE(apply("11,5,2,2,0xF5;12,6,0xF5", true).ok());
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+  const auto map = zelda3::LoadCustomCollisionMap(&reopened, 0);
+  ASSERT_TRUE(map.ok()) << map.status();
+  EXPECT_TRUE(map->HasOverride(5 * 64 + 4));
+  EXPECT_FALSE(map->HasOverride(5 * 64 + 10));
+  for (int index : {331, 332, 395, 396})
+    EXPECT_EQ(map->tiles[index], 0xF5);
+  EXPECT_FALSE(map->HasOverride(6 * 64 + 13));
+}
+
 TEST(DungeonEditCommandsTest, SetCollisionTileRejectsMalformedTileTuple) {
   handlers::DungeonSetCollisionTileCommandHandler handler;
   std::string output;

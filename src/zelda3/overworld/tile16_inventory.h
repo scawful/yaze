@@ -72,6 +72,11 @@ struct Tile16Catalog {
   }
 };
 
+// Repack a newly initialized World 1 in memory, preserving fixed IDs.
+absl::StatusOr<int> PackWorld1Tile16Catalog(
+    Overworld& ow, const Tile16Catalog& catalog,
+    const std::map<uint16_t, std::set<std::string>>& pins);
+
 absl::StatusOr<Tile16Catalog> ParseTile16CatalogJson(
     std::string_view json_text, std::string_view source_path = {});
 absl::StatusOr<Tile16Catalog> LoadTile16CatalogFromFile(
@@ -265,6 +270,8 @@ enum class Tile16SwapMode {
   kRelocate = 3,
   // Copy the effective definition into a fresh page-local row for B.
   kReplaceOnPage = 4,
+  // Exchange placements in scope without modifying either tile definition.
+  kSwapReferencesOnly = 5,
 };
 
 enum class Tile16SwapScope {
@@ -285,6 +292,9 @@ struct Tile16SwapRequest {
   bool allow_overwrite_used_target = false;
   const Tile16Catalog* catalog = nullptr;
   std::map<uint16_t, std::set<std::string>> external_pins;
+  // Restrict reference edits to a nonempty subset of the target world.
+  std::optional<std::set<int>> selected_maps;
+  bool reject_hazard_target = false;
 };
 
 struct Tile16SwapPreview {

@@ -1606,6 +1606,14 @@ absl::Status DungeonMinecartAttachDockCommandHandler::Execute(
 
 absl::Status DungeonMinecartDrawRailCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
+  if (parser.HasFlag("compact-straights")) {
+    if (parser.HasExplicitValue("compact-straights") ||
+        parser.GetString("path") || parser.GetString("style") ||
+        parser.GetString("crossing") || parser.HasFlag("cap-endpoints"))
+      return absl::InvalidArgumentError(
+          "Use --compact-straights without stroke options");
+    return parser.RequireArgs({"room"});
+  }
   return parser.RequireArgs({"room", "path"});
 }
 
@@ -1617,9 +1625,14 @@ absl::Status DungeonMinecartDrawRailCommandHandler::Execute(
     return absl::InvalidArgumentError("Invalid --room hex ID");
   }
 
+  if (!rom || !rom->is_loaded() || room_id < 0 ||
+      room_id >= zelda3::ResolveRoomCount(rom->vector()))
+    return absl::InvalidArgumentError("Room outside loaded ROM");
+  const bool compact = parser.HasFlag("compact-straights");
+  const std::string path_text = parser.GetString("path").value_or("");
   std::vector<std::pair<int, int>> path;
-  for (std::string_view pt : absl::StrSplit(parser.GetString("path").value(),
-                                            ';', absl::SkipEmpty())) {
+  for (std::string_view pt :
+       absl::StrSplit(path_text, ';', absl::SkipEmpty())) {
     std::vector<std::string_view> coords =
         absl::StrSplit(pt, ',', absl::SkipEmpty());
     if (coords.size() != 2) {
@@ -1662,14 +1675,19 @@ absl::Status DungeonMinecartDrawRailCommandHandler::Execute(
 
   zelda3::Room room = zelda3::LoadRoomHeaderFromRom(rom, room_id);
   room.LoadObjects();
+  RETURN_IF_ERROR(room.object_load_status());
   if (auto col = zelda3::LoadCustomCollisionMap(rom, room_id); col.ok()) {
     room.custom_collision() = *col;
   }
   const int objects_before = static_cast<int>(room.GetTileObjects().size());
 
-  ASSIGN_OR_RETURN(const auto plan,
-                   zelda3::PlanRailCenterlineStroke(room, path, style, crossing,
-                                                    cap_endpoints));
+  zelda3::RailStrokePlan plan;
+  if (compact) {
+    plan = zelda3::PlanStraightRailCompaction(room);
+  } else {
+    ASSIGN_OR_RETURN(plan, zelda3::PlanRailCenterlineStroke(
+                               room, path, style, crossing, cap_endpoints));
+  }
 
   formatter.BeginObject("Minecart Draw Rail Stroke");
   formatter.AddField("room_id", FormatRoomHex(room_id));
@@ -1688,7 +1706,12 @@ absl::Status DungeonMinecartDrawRailCommandHandler::Execute(
   formatter.EndArray();
   formatter.AddField("write", do_write);
 
-  if (do_write) {
+  if (compact) {
+    formatter.AddField(
+        "objects_saved",
+        objects_before - static_cast<int>(plan.objects_after.size()));
+  }
+  if (do_write && (!compact || !plan.touched_cells.empty())) {
     if (!plan.ambiguous_crossings.empty()) {
       formatter.AddField("status", "ambiguous_crossing");
       formatter.EndObject();
@@ -1703,8 +1726,10 @@ absl::Status DungeonMinecartDrawRailCommandHandler::Execute(
     mutable_room.MarkObjectsDirty();
     RETURN_IF_ERROR(
         mutable_room.SaveObjects(obj_layout ? &(*obj_layout) : nullptr));
-    RETURN_IF_ERROR(
-        zelda3::WriteTrackCollision(rom, room_id, plan.collision_after));
+    if (!compact) {
+      RETURN_IF_ERROR(
+          zelda3::WriteTrackCollision(rom, room_id, plan.collision_after));
+    }
     if (!rom->filename().empty()) {
       Rom::SaveSettings settings;
       settings.require_backup = true;

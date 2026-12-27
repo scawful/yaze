@@ -77,6 +77,10 @@ struct RailStrokePlan {
   std::vector<std::string> warnings;
 };
 
+// Only combine adjacent stream records. An intervening object is a paint
+// order barrier, even if its footprint has not been decoded.
+RailStrokePlan PlanStraightRailCompaction(const Room& room);
+
 // Plans a single-gesture rail centerline stroke over 16px-aligned `(tile_x,
 // tile_y)` points. Preserves all unrelated objects and manual collision outside
 // the stroke footprint, and reports ambiguous crossings instead of silently

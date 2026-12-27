@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "absl/strings/str_format.h"
+#include "cli/handlers/game/overworld_tile16_inventory_commands.h"
 #include "cli/handlers/graphics/hex_commands.h"
 #include "cli/handlers/rom/rom_commands.h"
 #include "cli/handlers/tools/rom_compare_commands.h"
@@ -73,6 +74,63 @@ class RomWriteCommandTest : public ::testing::Test {
   std::vector<uint8_t> image_;
   Rom rom_;
 };
+
+TEST_F(RomWriteCommandTest, InitTileBankOnlyWritesANewImage) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  fixture.bytes.resize(0x400000);
+  fixture.Seal();
+  ASSERT_TRUE(rom_.LoadFromData(fixture.bytes).ok());
+  handlers::OverworldInitTile16BankCommandHandler handler;
+  const auto output = dir_ / "bank.sfc";
+  const auto path = "--output=" + output.string();
+  auto preview = RunJson(handler, {"--world=1", path});
+  ASSERT_EQ(preview["written"], false);
+  EXPECT_FALSE(std::filesystem::exists(output));
+  auto result = RunJson(handler, {"--world=1", path, "--write"});
+  ASSERT_EQ(result["verified_reload"], true);
+  EXPECT_EQ(rom_.vector(), fixture.bytes);
+  const auto before = ReadBytes(output);
+  absl::Status status;
+  RunJson(handler, {"--world=2", path, "--write"}, &status);
+  EXPECT_FALSE(status.ok());
+  EXPECT_EQ(before, ReadBytes(output));
+}
+
+TEST_F(RomWriteCommandTest, ReviewedPatchChecksAllPreimagesBeforeSavingOnce) {
+  const auto path = dir_ / "review.json";
+  const auto flag = "--patch=" + path.string();
+  auto put = [&](std::string pc, std::string before) {
+    nlohmann::json patch;
+    patch["edits"] = nlohmann::json::array(
+        {{{"pc", "0x100"},
+          {"snes", "$008100"},
+          {"before", "9C"},
+          {"after", "AA"}},
+         {{"pc", pc}, {"before", before}, {"after", "01 02"}}});
+    std::ofstream(path) << patch.dump();
+  };
+  for (const auto& dest : {"0x200", "0x100", "0xFFFFFF"}) {
+    put(dest, "11 22");
+    handlers::RomWriteCommandHandler handler;
+    absl::Status status;
+    RunJson(handler, {flag, "--write"}, &status);
+    EXPECT_FALSE(status.ok());
+    EXPECT_EQ(rom_.vector(), image_);
+    EXPECT_EQ(ReadBytes(work_), image_);
+  }
+  put("0x200", "0000");
+  handlers::RomWriteCommandHandler dry, write, replay;
+  EXPECT_EQ(RunJson(dry, {flag})["pending_edits"], 2);
+  EXPECT_EQ(ReadBytes(work_), image_);
+  EXPECT_EQ(RunJson(write, {flag, "--write"})["verified_reload"], true);
+  auto expected = image_;
+  expected[0x100] = 0xAA;
+  expected[0x200] = 1;
+  expected[0x201] = 2;
+  EXPECT_EQ(ReadBytes(work_), expected);
+  EXPECT_EQ(RunJson(replay, {flag, "--write"})["write_status"],
+            "already-applied");
+}
 
 TEST_F(RomWriteCommandTest, RomWriteDefaultsToDryRun) {
   handlers::RomWriteCommandHandler handler;

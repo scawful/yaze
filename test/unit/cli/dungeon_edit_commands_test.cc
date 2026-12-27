@@ -1,3 +1,4 @@
+#include "cli/handlers/game/dungeon_compose_walls.h"
 #include "unit/cli/dungeon_edit_commands_test_support.h"
 #include "unit/zelda3/dungeon/room_census_test_rom.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
@@ -2820,5 +2821,30 @@ TEST(DungeonEditCommandsTest, MoveTorchDryRunWriteAndNotFound) {
   }
 }
 
+TEST(DungeonComposeWallsSculptorTest, StripPlanTargetsShortJambOnly) {
+  auto bytes = NativeObjectRouteImage();
+  const uint32_t layout0_pc = SnesToPc(zelda3::kRoomLayoutPointers[0]);
+  bytes[layout0_pc] = bytes[layout0_pc + 1] = 0xFF;
+  const std::vector<uint8_t> stream = {
+      0,    0,    13 * 4, 3 * 4, 5,    17 * 4, 3 * 4 + 3, 6,    0xFF,
+      0xFF, 0xFF, 0xFF,   0xF0,  0xFF, 0,      0x1C,      0xFF, 0xFF};
+  std::copy(stream.begin(), stream.end(),
+            bytes.begin() + kNativeSourceStreamPc);
+  PutLong(bytes, kObjectPointerTablePc, PcToSnes(kNativeSourceStreamPc));
+  PutLong(bytes, zelda3::kDoorPointers, PcToSnes(kNativeSourceStreamPc + 14));
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  handlers::DungeonComposeWalls handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--room=0x00", "--strip-door-surrounds", "--format=json"},
+                  &rom, &output);
+  ASSERT_TRUE(status.ok()) << status << output;
+  const auto edits = nlohmann::json::parse(output).at("edits");
+  ASSERT_EQ(edits.size(), 1u);
+  EXPECT_EQ(edits[0]["op"], "remove");
+  EXPECT_EQ(edits[0]["index"], 0);
+  EXPECT_EQ(rom.vector(), bytes);
+}
 }  // namespace
 }  // namespace yaze::cli
