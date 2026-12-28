@@ -25,8 +25,10 @@ struct UsageParameter {
 // Parses the conventional usage grammar: `[...]` marks optional groups,
 // `a | b` marks alternatives, `--flag <hint>` / `--flag=<hint>` / `--flag
 // literal` take values, and bare `--flag` is a boolean switch. The leading
-// command name is skipped. Unrecognized tokens are ignored, so free-form
-// usage text degrades to fewer parameters rather than an error.
+// command name is skipped. A flag inside an alternative branch is not
+// unconditionally required; the command itself validates branch constraints.
+// Unrecognized tokens are ignored, so free-form usage text degrades to fewer
+// parameters rather than an error.
 std::vector<UsageParameter> ParseUsageParameters(absl::string_view usage);
 
 // JSON Schema object compatible with function-calling `parameters`. Property
