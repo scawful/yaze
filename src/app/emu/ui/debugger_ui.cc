@@ -374,13 +374,13 @@ void RenderBreakpointList(Emulator* emu) {
   }
 
   static char bp_addr_input[16] = "00FFD9";
+  static char bp_condition_input[64] = "";
   static bool confirm_clear_all = false;
-  const auto parsed_addr = ParseBreakpointAddress(bp_addr_input);
   bool submit_add = false;
 
   {
     gui::ScopedTabularFont tabular;
-    ImGui::SetNextItemWidth(140);
+    ImGui::SetNextItemWidth(std::min(140.0f, ImGui::GetContentRegionAvail().x));
     if (ImGui::InputTextWithHint("##bp_mgr_addr", "$00FFD9", bp_addr_input,
                                  sizeof(bp_addr_input),
                                  ImGuiInputTextFlags_CharsUppercase |
@@ -388,28 +388,41 @@ void RenderBreakpointList(Emulator* emu) {
       submit_add = true;
     }
   }
-  ImGui::SameLine();
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+  if (ImGui::InputTextWithHint("##bp_mgr_condition", "Condition (optional)",
+                               bp_condition_input, sizeof(bp_condition_input),
+                               ImGuiInputTextFlags_EnterReturnsTrue)) {
+    submit_add = true;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "Compare A, X, Y, or PC, e.g. A == $0010. A/X/Y are "
+        "full 16-bit register values.");
+  }
+
+  const auto parsed_addr = ParseBreakpointAddress(bp_addr_input);
+  const bool valid_condition = BreakpointManager::IsValidCondition(
+      BreakpointManager::Type::EXECUTE, bp_condition_input);
+  const bool can_add = parsed_addr.has_value() && valid_condition;
   {
-    gui::DisabledScope disabled_add_bp(!parsed_addr.has_value());
+    gui::DisabledScope disabled_add_bp(!can_add);
     if (ImGui::Button(ICON_MD_ADD " Add Breakpoint")) {
       submit_add = true;
     }
   }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip(
-        parsed_addr.has_value()
-            ? "Add 65816 execute breakpoint (checked during CPU execution)"
-            : "Enter a valid 24-bit hex address (e.g. $00FFD9 or 0x00FFD9)");
+    ImGui::SetTooltip(can_add ? "Add a 65816 execute breakpoint"
+                              : "Enter a valid address and optional condition");
   }
 
-  if (submit_add && parsed_addr.has_value()) {
+  if (submit_add && can_add) {
     bp_manager.AddBreakpoint(*parsed_addr, BreakpointManager::Type::EXECUTE,
-                             BreakpointManager::CpuType::CPU_65816, "",
+                             BreakpointManager::CpuType::CPU_65816,
+                             bp_condition_input,
                              absl::StrFormat("BP at $%06X", *parsed_addr));
     confirm_clear_all = false;
   }
 
-  ImGui::SameLine();
   if (!confirm_clear_all) {
     gui::DisabledScope disabled_clear(breakpoints.empty());
     if (ImGui::Button(ICON_MD_CLEAR_ALL " Clear All")) {
@@ -425,7 +438,6 @@ void RenderBreakpointList(Emulator* emu) {
       bp_manager.ClearAll();
       confirm_clear_all = false;
     }
-    ImGui::SameLine();
     if (ImGui::Button("Cancel##clear_all_bp")) {
       confirm_clear_all = false;
     }
@@ -436,15 +448,20 @@ void RenderBreakpointList(Emulator* emu) {
         ConvertColorToImVec4(theme.error), ICON_MD_ERROR_OUTLINE
         " Invalid 24-bit hex address (expected $000000-$FFFFFF)");
   }
+  if (!valid_condition) {
+    ImGui::TextColored(ConvertColorToImVec4(theme.error),
+                       "Invalid condition. Try A == $0010 or X >= 16.");
+  }
   AddSpacing();
 
   breakpoints = bp_manager.GetAllBreakpoints();
   if (!breakpoints.empty()) {
-    if (ImGui::BeginTable("BreakpointTable", 5,
+    if (ImGui::BeginTable("BreakpointTable", 6,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
       ImGui::TableSetupColumn("On", ImGuiTableColumnFlags_WidthFixed, 34);
       ImGui::TableSetupColumn("CPU", ImGuiTableColumnFlags_WidthFixed, 56);
       ImGui::TableSetupColumn("Address", ImGuiTableColumnFlags_WidthFixed, 84);
+      ImGui::TableSetupColumn("Condition", ImGuiTableColumnFlags_WidthStretch);
       ImGui::TableSetupColumn("Hits", ImGuiTableColumnFlags_WidthFixed, 54);
       ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthStretch);
       ImGui::TableHeadersRow();
@@ -469,6 +486,13 @@ void RenderBreakpointList(Emulator* emu) {
               ConvertColorToImVec4(bp.enabled ? theme.accent
                                               : theme.text_disabled),
               "$%06X", bp.address);
+        }
+
+        ImGui::TableNextColumn();
+        if (bp.condition.empty()) {
+          ImGui::TextDisabled("None");
+        } else {
+          ImGui::TextUnformatted(bp.condition.c_str());
         }
 
         ImGui::TableNextColumn();

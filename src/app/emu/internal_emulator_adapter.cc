@@ -1,5 +1,6 @@
 #include "app/emu/internal_emulator_adapter.h"
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 
 #include <chrono>
@@ -102,6 +103,20 @@ CpuKind FromCpuType(BreakpointManager::CpuType cpu) {
     default:
       return CpuKind::k65816;
   }
+}
+
+BreakpointSnapshot ToBreakpointSnapshot(
+    const BreakpointManager::Breakpoint& breakpoint) {
+  return {
+      .id = breakpoint.id,
+      .address = breakpoint.address,
+      .kind = FromBreakpointType(breakpoint.type),
+      .cpu = FromCpuType(breakpoint.cpu),
+      .enabled = breakpoint.enabled,
+      .condition = breakpoint.condition,
+      .description = breakpoint.description,
+      .hit_count = breakpoint.hit_count,
+  };
 }
 
 }  // namespace
@@ -300,15 +315,12 @@ absl::Status InternalEmulatorAdapter::RunToBreakpoint(
   while (instruction_count++ < kMaxInstructions) {
     uint32_t pc = (cpu.PB << 16) | cpu.PC;
     if (bp_manager.ShouldBreakOnExecute(
-            pc, BreakpointManager::CpuType::CPU_65816)) {
+            pc, BreakpointManager::CpuType::CPU_65816,
+            BreakpointManager::ExecuteRegisters{cpu.A, cpu.X, cpu.Y})) {
       response->hit = true;
       auto* last_hit = bp_manager.GetLastHit();
       if (last_hit) {
-        response->breakpoint.id = last_hit->id;
-        response->breakpoint.address = last_hit->address;
-        response->breakpoint.kind = FromBreakpointType(last_hit->type);
-        response->breakpoint.cpu = FromCpuType(last_hit->cpu);
-        response->breakpoint.enabled = last_hit->enabled;
+        response->breakpoint = ToBreakpointSnapshot(*last_hit);
       }
       CaptureCPUState(&response->cpu_state);
       return absl::OkStatus();
@@ -324,9 +336,19 @@ absl::StatusOr<uint32_t> InternalEmulatorAdapter::AddBreakpoint(
     const std::string& condition, const std::string& description) {
   if (!emulator_)
     return absl::UnavailableError("Emulator not initialized");
+  const auto manager_type = ToBreakpointType(type);
+  if (cpu == CpuKind::kSpc700 &&
+      (manager_type == BreakpointManager::Type::CONDITIONAL ||
+       !absl::StripAsciiWhitespace(condition).empty())) {
+    return absl::UnimplementedError(
+        "Conditional breakpoints are not supported on the internal SPC700");
+  }
+  if (!BreakpointManager::IsValidCondition(manager_type, condition)) {
+    return absl::InvalidArgumentError("Invalid breakpoint condition");
+  }
   auto& bp_manager = emulator_->breakpoint_manager();
-  return bp_manager.AddBreakpoint(addr, ToBreakpointType(type), ToCpuType(cpu),
-                                  condition, description);
+  return bp_manager.AddBreakpoint(addr, manager_type, ToCpuType(cpu), condition,
+                                  description);
 }
 
 absl::Status InternalEmulatorAdapter::RemoveBreakpoint(uint32_t breakpoint_id) {
@@ -351,13 +373,7 @@ std::vector<BreakpointSnapshot> InternalEmulatorAdapter::ListBreakpoints() {
 
   auto breakpoints = emulator_->breakpoint_manager().GetAllBreakpoints();
   for (const auto& bp : breakpoints) {
-    BreakpointSnapshot info;
-    info.id = bp.id;
-    info.address = bp.address;
-    info.kind = FromBreakpointType(bp.type);
-    info.cpu = FromCpuType(bp.cpu);
-    info.enabled = bp.enabled;
-    result.push_back(info);
+    result.push_back(ToBreakpointSnapshot(bp));
   }
   return result;
 }
