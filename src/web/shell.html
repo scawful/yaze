@@ -719,7 +719,9 @@
     <div id="rename-dialog" class="modal" role="dialog" aria-modal="true" aria-label="Rename File" style="display: none;">
       <div class="modal-content rename-dialog-content">
         <h3>Rename File</h3>
-        <input type="text" id="rename-input" class="rename-input" placeholder="Enter new name">
+        <input type="text" id="rename-input" class="rename-input" placeholder="Enter new name"
+          aria-label="New filename" aria-describedby="rename-error">
+        <p id="rename-error" class="rename-error" role="alert"></p>
         <div class="confirm-dialog-buttons">
           <button class="nav-btn" onclick="fileManager.cancelRename()">Cancel</button>
           <button class="nav-btn" onclick="fileManager.confirmRename()">Rename</button>

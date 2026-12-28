@@ -468,6 +468,7 @@ var fileManager = {
   // Rename file with dialog
   renameFile: function(path) {
     this.pendingRenamePath = path;
+    this.setRenameError('');
     var filename = path.split('/').pop();
     var input = document.getElementById('rename-input');
     if (input) {
@@ -478,36 +479,43 @@ var fileManager = {
     if (input) input.focus();
   },
 
+  setRenameError: function(message) {
+    var error = document.getElementById('rename-error');
+    var input = document.getElementById('rename-input');
+    if (error) error.textContent = message;
+    if (input) input.setAttribute('aria-invalid', message ? 'true' : 'false');
+  },
+
   confirmRename: function() {
+    if (!this.pendingRenamePath) return;
     var input = document.getElementById('rename-input');
     var newName = input ? input.value.trim() : '';
 
-    if (!newName || !this.pendingRenamePath) {
-      alert('Please enter a valid filename');
+    if (!newName || newName === '.' || newName === '..' || /[/\\\0]/.test(newName)) {
+      this.setRenameError('Enter a filename, not a path.');
       return;
     }
 
-    // Build new path
     var oldPath = this.pendingRenamePath;
-    var dir = oldPath.substring(0, oldPath.lastIndexOf('/'));
-    var newPath = dir + '/' + newName;
-
+    var newPath = oldPath.slice(0, oldPath.lastIndexOf('/') + 1) + newName;
     if (oldPath !== newPath) {
-      var success = FilesystemManager.renameFile(oldPath, newPath);
-      if (success) {
-        console.log('File renamed:', oldPath, '->', newPath);
-      } else {
-        alert('Failed to rename file');
+      if (FilesystemManager.fileExists(newPath)) {
+        this.setRenameError('A file or folder with that name already exists.');
+        return;
+      }
+      if (!FilesystemManager.renameFile(oldPath, newPath)) {
+        this.setRenameError('Could not rename this file. Try again or choose another name.');
+        return;
       }
     }
 
-    this.pendingRenamePath = null;
-    document.getElementById('rename-dialog').style.display = 'none';
+    this.cancelRename();
     this.refreshList();
   },
 
   cancelRename: function() {
     this.pendingRenamePath = null;
+    this.setRenameError('');
     document.getElementById('rename-dialog').style.display = 'none';
   },
 
