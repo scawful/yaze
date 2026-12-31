@@ -261,6 +261,8 @@ class GraphicsEditor : public Editor {
   absl::Status OpenTradeIconInPixelEditor(const std::string& asset_id,
                                           const std::string& icon_source,
                                           size_t page_index);
+  absl::Status OpenSharedPalette(const std::string& group, int index,
+                                 int color);
   absl::Status OpenProjectSourceInPixelEditor(
       const std::filesystem::path& path, int bpp, size_t page,
       const gfx::SnesPalette& palette = {});

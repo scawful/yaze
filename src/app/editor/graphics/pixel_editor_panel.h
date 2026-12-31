@@ -291,6 +291,7 @@ class PixelEditorPanel : public WindowContent {
   void DrawSourceContext();
   void DrawActiveContextBar();
   void DrawPrimaryToolStrip();
+  void DrawItemFrames(const GraphicsScratchAsset& asset);
   void DrawQuickPaletteSelector();
   void DrawZoomCluster();
   void DrawDonorControls();

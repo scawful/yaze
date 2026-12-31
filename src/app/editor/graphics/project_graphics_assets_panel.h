@@ -50,6 +50,7 @@ class ProjectGraphicsAssetsPanel : public WindowContent {
   void ClearFilters() {
     search_buf_[0] = '\0';
     format_filter_ = 0;
+    item_sources_only_ = false;
   }
 
   // Resolves a companion .pal file (<stem>_yaze_palette.pal, <stem>.pal, or
@@ -139,6 +140,7 @@ class ProjectGraphicsAssetsPanel : public WindowContent {
   std::array<char, 512> root_path_buf_{};
   std::array<char, 128> search_buf_{};
   int format_filter_ = 0;  // 0 All, 1 4bpp, 2 3bpp, 3 2bpp, 4 Manifest, 5 PNG
+  bool item_sources_only_ = false;
 
   std::vector<zelda3::ProjectGraphicsAsset> preview_assets_;
   std::map<std::string, std::vector<int>> preview_map_badges_;
