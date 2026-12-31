@@ -30,6 +30,7 @@
 #include "app/editor/graphics/resolved_graphics_context_view.h"
 #include "app/editor/menu/menu_shortcut_labels.h"
 #include "app/editor/menu/status_bar.h"
+#include "app/editor/palette/palette_editor.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/session/user_settings.h"
@@ -1400,6 +1401,19 @@ absl::Status GraphicsEditor::OpenTradeIconInPixelEditor(
   if (dependencies_.window_manager)
     dependencies_.window_manager->OpenWindow("graphics.usage_preview");
   return absl::OkStatus();
+}
+
+absl::Status GraphicsEditor::OpenSharedPalette(const std::string& group,
+                                               int index, int color) {
+  auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
+  auto* editors = manager ? manager->GetCurrentEditorSet() : nullptr;
+  auto* palette =
+      editors ? editors->GetEditorAs<PaletteEditor>(EditorType::kPalette)
+              : nullptr;
+  if (!palette)
+    return absl::FailedPreconditionError("Palette editor is unavailable");
+  RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kPalette));
+  return palette->OpenGroupPanelFloating(group, index, color);
 }
 
 absl::Status GraphicsEditor::OpenProjectSourceInPixelEditor(

@@ -1,13 +1,16 @@
 #include "app/editor/graphics/graphics_scratch_asset.h"
+#include "app/editor/graphics/planar_item_frame.h"
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
 #include <string_view>
 #include <thread>
+#include "zelda3/graphics/project_graphics_asset_catalog.h"
 
 #include "absl/cleanup/cleanup.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
@@ -319,6 +322,87 @@ TEST_F(GraphicsScratchFileTest, ImportsSavesReopensAndUndoesDetachedAssets) {
   ASSERT_TRUE(history_.Redo().ok());
   ASSERT_TRUE(view.Flush().ok());
   EXPECT_EQ(view.library().assets.size(), 1);
+}
+
+TEST_F(GraphicsScratchFileTest, ItemFramesProjectRoundTrip) {
+  const char* source = std::getenv("YAZE_ITEM_SOURCE_ROOT");
+  if (!source)
+    GTEST_SKIP() << "Set YAZE_ITEM_SOURCE_ROOT to a project code folder";
+  const auto catalog = zelda3::DiscoverProjectGraphicsAssets(source);
+  int checked = 0;
+  for (const auto& dir :
+       {"Data/graphics/items", "Data/graphics/item_receipts", "Items/gfx"}) {
+    for (const auto& entry : std::filesystem::directory_iterator(
+             std::filesystem::path(source) / dir)) {
+      const auto& file = entry.path();
+      const auto ext = file.extension();
+      if (ext != ".2bpp" && ext != ".3bpp" && ext != ".4bpp" && ext != ".bin")
+        continue;
+      SCOPED_TRACE(file.string());
+      if (ext != ".bin") {
+        EXPECT_TRUE(std::any_of(catalog.begin(), catalog.end(),
+                                [&](const auto& a) { return a.path == file; }));
+      }
+      // Source is read only. Exercise the actual project writer on a copy.
+      const auto copy =
+          folder_ / (std::to_string(checked++) + file.filename().string());
+      std::filesystem::copy_file(file, copy);
+      const auto before = ReadBinaryFile(copy);
+      const int depth = ext == ".2bpp" ? 2 : ext == ".3bpp" ? 3 : 4;
+      UndoManager history;
+      GraphicsScratchView view(&state_, &history, copy.string() + ".json");
+      ASSERT_TRUE(view.OpenProjectSourcePage(copy.string(), depth, 0).ok());
+      const auto* asset = view.AssetById(view.selected_id());
+      ASSERT_NE(asset, nullptr);
+      const int last = asset->TileCount() - 1;
+      const int pos = PlanarItemFrame{1, 1, last}.Pixel(7, 7, last + 1);
+      ASSERT_TRUE(
+          view.PaintSelectedPixel(pos % 128, pos / 128, asset->pixels[pos] ^ 1)
+              .ok());
+      ASSERT_TRUE(view.SaveProjectPages().ok());
+      auto expected = before;
+      expected[last * 8 * depth + 14] ^= 1;
+      EXPECT_EQ(ReadBinaryFile(copy), expected);
+    }
+  }
+  EXPECT_GT(checked, 0);
+  RecordProperty("item_files", checked);
+}
+
+TEST_F(GraphicsScratchFileTest, ItemFramesEditUndoRetryReopen) {
+  const auto file = folder_ / "gust_jar_gbc.4bpp";
+  const std::vector<uint8_t> base(1280, 0);
+  std::ofstream(file, std::ios::binary)
+      .write(reinterpret_cast<const char*>(base.data()), base.size());
+  GraphicsScratchView view(&state_, &history_, path_.string());
+  ASSERT_TRUE(view.OpenProjectSourcePage(file.string(), 4, 0).ok());
+  const auto id = view.selected_id();
+  const PlanarItemFrame down{2, 2, 9};
+  EXPECT_EQ(down.Label(file.filename().string(), 9), "Down charged");
+  EXPECT_EQ(down.Pixel(16, 15, 40), -1);
+  EXPECT_EQ(down.Pixel(15, 15, 39), -1);
+  for (int x : {0, 15}) {
+    const int pos = down.Pixel(x, 15, 40);
+    ASSERT_TRUE(view.PaintSelectedPixel(pos % 128, pos / 128, 1).ok());
+  }
+  ASSERT_TRUE(history_.Undo().ok());
+  EXPECT_EQ(view.AssetById(id)->pixels[down.Pixel(15, 15, 40)], 0);
+  ASSERT_TRUE(history_.Redo().ok());
+  EXPECT_FALSE(
+      view.SaveProjectPages([] { return absl::AbortedError("Conflict"); })
+          .ok());
+  EXPECT_EQ(ReadBinaryFile(file), base);
+  EXPECT_EQ(view.selected_id(), id);
+  ASSERT_TRUE(view.SaveProjectPages().ok());
+  auto expected = base;
+  expected[38 * 32 + 14] = 128;
+  expected[39 * 32 + 14] = 1;
+  EXPECT_EQ(ReadBinaryFile(file), expected);
+  GraphicsScratchView reopened(&state_, &history_, path_.string());
+  ASSERT_TRUE(reopened.OpenProjectSourcePage(file.string(), 4, 0).ok());
+  EXPECT_EQ(reopened.AssetById(reopened.selected_id())
+                ->pixels[down.Pixel(15, 15, 40)],
+            1);
 }
 
 TEST_F(GraphicsScratchFileTest,

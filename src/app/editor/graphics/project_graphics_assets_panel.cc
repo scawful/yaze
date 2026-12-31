@@ -588,6 +588,36 @@ void ProjectGraphicsAssetsPanel::RescanForScope() {
     }
   }
 
+  // Bare .bin files have no inherent bit depth. Only expose sources the
+  // project declares as compiled 4bpp, never padded editing copies.
+  if (custom_manifest_cache_ && !code_root.empty() &&
+      (asset_scope_ == AssetScope::kAllProject ||
+       asset_scope_ == AssetScope::kCodeFolder)) {
+    std::set<std::filesystem::path> seen;
+    for (const auto& a : assets_)
+      seen.insert(a.path.lexically_normal());
+    for (const auto& entry : custom_manifest_cache_->assets) {
+      const auto& rel = entry.compiled_4bpp;
+      if (!rel.ends_with(".bin"))
+        continue;
+      const auto path = core::ResolveCustomGfxAssetPath(code_root, rel);
+      if (!path.ok() || !seen.insert(path->lexically_normal()).second)
+        continue;
+      std::error_code ec;
+      const auto bytes = std::filesystem::file_size(*path, ec);
+      if (ec || !bytes || bytes % 32 || bytes > kMaxPreviewFileBytes)
+        continue;
+      zelda3::ProjectGraphicsAsset asset;
+      asset.path = *path;
+      asset.name = path->filename().string();
+      asset.relative_path = rel;
+      asset.format = zelda3::ProjectGraphicsAssetFormat::kRaw4bpp;
+      asset.file_size = bytes;
+      asset.tile_count = static_cast<int>(bytes / 32);
+      assets_.push_back(std::move(asset));
+    }
+  }
+
   RefreshAssetListMetadata(ContentRegistry::Context::current_project());
 
   if (!prev_path.empty()) {
@@ -767,6 +797,14 @@ void ProjectGraphicsAssetsPanel::SelectAsset(int index) {
     palette_source_ = PaletteSource::kGrayscale;
   }
 
+  const auto name = asset.path.filename().string();
+  if ((name == "gust_jar_gbc.4bpp" || name == "gust_jar_world.4bpp") &&
+      ContentRegistry::Context::game_data()) {
+    palette_source_ = PaletteSource::kGlobalSprites;
+    palette_index_ = 0;
+    palette_row_offset_ = name == "gust_jar_gbc.4bpp" ? 1 : 3;
+  }
+
   RebuildPreviewBitmap(/*palette_only=*/false);
 }
 
@@ -792,7 +830,11 @@ int ProjectGraphicsAssetsPanel::PaletteRowStride() const {
   }
   if (palette_source_ == PaletteSource::kHud && decoded_planar_.bpp == 2)
     return 4;
-  return palette_source_ == PaletteSource::kDungeonMain ? 15 : 16;
+  // Global OBJ rows store colors 1..15, with transparent zero implicit.
+  return (palette_source_ == PaletteSource::kDungeonMain ||
+          palette_source_ == PaletteSource::kGlobalSprites)
+             ? 15
+             : 16;
 }
 
 int ProjectGraphicsAssetsPanel::MaxPaletteRowOffset() const {
@@ -863,9 +905,8 @@ gfx::SnesPalette ProjectGraphicsAssetsPanel::BuildSelectedPalette() const {
   // Index 0 acts as transparent/backdrop in SNES tiles.
   result.AddColor(gfx::SnesColor(24, 24, 30));
   for (int i = 1; i < color_count; ++i) {
-    const size_t src_idx = (palette_source_ == PaletteSource::kDungeonMain)
-                               ? (base + static_cast<size_t>(i - 1))
-                               : (base + static_cast<size_t>(i));
+    const size_t src_idx = (stride == 15) ? (base + static_cast<size_t>(i - 1))
+                                          : (base + static_cast<size_t>(i));
     if (src_idx < full_pal.size()) {
       result.AddColor(full_pal[src_idx]);
     } else {
@@ -1024,6 +1065,14 @@ std::vector<int> ProjectGraphicsAssetsPanel::BuildVisibleAssetIndices() const {
   visible.reserve(assets_.size());
   for (int i = 0; i < static_cast<int>(assets_.size()); ++i) {
     const auto& asset = assets_[i];
+    if (item_sources_only_) {
+      const auto rel = ToLowerStr(asset.relative_path);
+      if (!zelda3::BitsPerPixelForFormat(asset.format) ||
+          !(rel.starts_with("data/graphics/items/") ||
+            rel.starts_with("data/graphics/item_receipts/") ||
+            rel.starts_with("items/gfx/")))
+        continue;
+    }
     if (!MatchesFormatFilter(asset.format, format_filter_)) {
       continue;
     }
@@ -1224,6 +1273,9 @@ void ProjectGraphicsAssetsPanel::DrawHeaderControls(int filtered_count) {
   }
   ImGui::Combo("##fmt_filter", &format_filter_, kFormatFilterLabels,
                IM_ARRAYSIZE(kFormatFilterLabels));
+
+  SameLineIfFits(ButtonWidth("Item frames") + ImGui::GetFrameHeight());
+  ImGui::Checkbox("Item frames", &item_sources_only_);
 
   // Row 3: Concise count & special badges.
   int count_expanded_slots = 0;
@@ -1852,6 +1904,23 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
     palette_changed = true;
   }
 
+  const auto filename = asset.path.filename().string();
+  if (filename == "gust_jar_gbc.4bpp" || filename == "gust_jar_world.4bpp") {
+    auto choose = [&](int row) {
+      palette_source_ = PaletteSource::kGlobalSprites;
+      palette_row_offset_ = row;
+      palette_index_ = std::clamp(palette_index_, 0,
+                                  std::max(0, AvailablePaletteCount() - 1));
+      palette_changed = true;
+    };
+    if (filename == "gust_jar_world.4bpp") {
+      if (ImGui::SmallButton("Jar (SP4)"))
+        choose(3);
+      ImGui::SameLine();
+    }
+    if (ImGui::SmallButton("Wind / GBC (SP2)"))
+      choose(1);
+  }
   const int pal_count = AvailablePaletteCount();
   if (palette_source_ == PaletteSource::kCompanionPal &&
       companion_palette_.has_value()) {
@@ -1880,6 +1949,29 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
           std::clamp(palette_row_offset_, 0, MaxPaletteRowOffset());
       palette_changed = true;
     }
+    SameLineIfFits(ButtonWidth("Edit shared palette"));
+    if (ImGui::SmallButton("Edit shared palette")) {
+      constexpr const char* groups[] = {"", "dungeon_main", "ow_main",
+                                        "global_sprites", "hud"};
+      const int source = static_cast<int>(palette_source_);
+      const auto graphics =
+          CurrentTypedWindowContext<GraphicsEditor>("Graphics");
+      if (graphics && source >= 1 && source <= 4) {
+        const auto opened = graphics->OpenSharedPalette(
+            groups[source], palette_index_,
+            palette_row_offset_ * PaletteRowStride());
+        action_status_is_error_ = !opened.ok();
+        action_status_ = opened.ok() ? "Opened shared ROM palette"
+                                     : std::string(opened.message());
+      } else {
+        action_status_is_error_ = true;
+        action_status_ = "Open Graphics to edit this shared palette";
+      }
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(
+          "Changes affect all art using this ROM palette. "
+          "Save the project to keep palette edits.");
     const int max_row = MaxPaletteRowOffset();
     if (max_row > 0) {
       SameLineIfFits(LabeledControlWidth("Row", em * 5.0f));

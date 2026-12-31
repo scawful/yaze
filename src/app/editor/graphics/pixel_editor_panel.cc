@@ -1849,6 +1849,8 @@ void PixelEditorPanel::DrawPrimaryToolStrip() {
     }
   } else if (scratch != nullptr &&
              scratch_view_->IsProjectSourcePage(scratch->id)) {
+    place_inline(ImGui::CalcTextSize("Frames").x + pad_x);
+    DrawItemFrames(*scratch);
     place_inline(ImGui::CalcTextSize(ICON_MD_SAVE " Save Source").x + pad_x);
     gui::DisabledScope disabled(HasActiveStroke());
     if (ImGui::SmallButton(ICON_MD_SAVE " Save Source")) {

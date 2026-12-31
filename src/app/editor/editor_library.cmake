@@ -124,6 +124,7 @@ set(
   app/editor/graphics/palette_controls_panel.cc
   app/editor/graphics/paletteset_editor_panel.cc
   app/editor/graphics/pixel_editor_annotations.cc
+  app/editor/graphics/pixel_editor_item_frames.cc
   app/editor/graphics/pixel_editor_panel.cc
   app/editor/graphics/pixel_editor_donor.cc
   app/editor/graphics/pixel_editor_tablet.cc
